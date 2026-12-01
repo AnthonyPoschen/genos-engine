@@ -1345,7 +1345,7 @@ pub fn inspection(workspace: &Workspace, lift: f32) -> genos_mcp::inspect::MeshI
         dir: workspace.dir.display().to_string(),
         revision: workspace.revision,
         lift,
-        parts: workspace.parts.iter().map(|part| part_inspection(part, &workspace.textures)).collect(),
+        parts: workspace.parts.iter().map(|part| part_inspection(part, &workspace.textures, &workspace.dir)).collect(),
         textures: workspace
             .textures
             .iter()
@@ -1353,6 +1353,7 @@ pub fn inspection(workspace: &Workspace, lift: f32) -> genos_mcp::inspect::MeshI
                 name: texture.name.clone(),
                 width: texture.width,
                 height: texture.height,
+                path: texture.path.clone().or_else(|| texture_file(&workspace.dir, &texture.name)),
             })
             .collect(),
         bones: workspace
@@ -1368,7 +1369,16 @@ pub fn inspection(workspace: &Workspace, lift: f32) -> genos_mcp::inspect::MeshI
     }
 }
 
-fn part_inspection(part: &Part, textures: &[genos_workbench::TextureImage]) -> genos_mcp::inspect::MeshPartInspection {
+fn texture_file(dir: &std::path::Path, name: &str) -> Option<String> {
+    let direct = dir.join(name);
+    if direct.is_file() {
+        return Some(direct.display().to_string());
+    }
+    let nested = dir.join("textures").join(name);
+    nested.is_file().then(|| nested.display().to_string())
+}
+
+fn part_inspection(part: &Part, textures: &[genos_workbench::TextureImage], dir: &std::path::Path) -> genos_mcp::inspect::MeshPartInspection {
     let mut ids = part.vertex_ids.clone();
     ids.sort_unstable();
     ids.dedup();
@@ -1397,6 +1407,11 @@ fn part_inspection(part: &Part, textures: &[genos_workbench::TextureImage]) -> g
         min,
         max,
         texture_names: used.iter().filter_map(|index| textures.get(*index).map(|texture| texture.name.clone())).collect(),
+        texture_paths: used
+            .iter()
+            .filter_map(|index| textures.get(*index))
+            .map(|texture| texture.path.clone().or_else(|| texture_file(dir, &texture.name)))
+            .collect(),
     }
 }
 
@@ -4059,8 +4074,8 @@ mod tests {
     fn a_textured_shade_gives_each_face_a_place_in_its_image() {
         use genos_workbench::TextureImage;
         // The checker comes first, then each texture to its right.
-        let red = TextureImage { name: "red".into(), width: 4, height: 2, pixels: [255, 0, 0, 255].repeat(8), alpha_cutoff: None };
-        let blue = TextureImage { name: "blue".into(), width: 2, height: 2, pixels: [0, 0, 255, 64].repeat(4), alpha_cutoff: Some(0.5) };
+        let red = TextureImage { name: "red".into(), width: 4, height: 2, pixels: [255, 0, 0, 255].repeat(8), alpha_cutoff: None, path: None };
+        let blue = TextureImage { name: "blue".into(), width: 2, height: 2, pixels: [0, 0, 255, 64].repeat(4), alpha_cutoff: Some(0.5), path: None };
         let atlas = super::atlas(&[red, blue]);
         assert_eq!((atlas.width, atlas.height), (128 + 6, 128));
         assert_eq!(atlas.rects, vec![[128, 0, 4, 2], [132, 0, 2, 2]]);
@@ -4070,15 +4085,15 @@ mod tests {
         assert_eq!(texel(133, 0), [0, 0, 255, 64]);
         assert_eq!(atlas.cutoffs, [0.0, 0.5]);
         // No cutoff: a half-clear texel stands over mid grey.
-        let clear = TextureImage { name: "clear".into(), width: 1, height: 1, pixels: vec![255, 0, 0, 0], alpha_cutoff: None };
+        let clear = TextureImage { name: "clear".into(), width: 1, height: 1, pixels: vec![255, 0, 0, 0], alpha_cutoff: None, path: None };
         assert_eq!(super::atlas(&[clear]).rgba[128 * 4..][..4], [128, 128, 128, 255]);
         assert_eq!((texel(0, 0), texel(16, 0)), (vec![48, 48, 48, 255], vec![224, 224, 224, 255]));
 
         let mut view = view();
         view.shade = "textured".to_string();
         let textures = vec![
-            TextureImage { name: "red".into(), width: 4, height: 2, pixels: [255, 0, 0, 255].repeat(8), alpha_cutoff: None },
-            TextureImage { name: "blue".into(), width: 2, height: 2, pixels: [0, 0, 255, 64].repeat(4), alpha_cutoff: Some(0.5) },
+            TextureImage { name: "red".into(), width: 4, height: 2, pixels: [255, 0, 0, 255].repeat(8), alpha_cutoff: None, path: None },
+            TextureImage { name: "blue".into(), width: 2, height: 2, pixels: [0, 0, 255, 64].repeat(4), alpha_cutoff: Some(0.5), path: None },
         ];
         let workspace = view.workspace.as_mut().expect("workspace");
         workspace.textures = textures;

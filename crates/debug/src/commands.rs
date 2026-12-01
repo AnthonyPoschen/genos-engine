@@ -28,6 +28,9 @@ pub const SECTIONS: [&str; 6] = ["scene", "lighting", "render", "capture", "edit
 /// picture. `editor` is the program's own knobs and windows. `mesh` is the
 /// mesh viewer and mesh-workbench.
 pub fn section_of(name: &str) -> &'static str {
+    if matches!(name, "set_transform" | "set_material" | "spawn" | "delete" | "undo") {
+        return "scene";
+    }
     let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
     if name.starts_with("mesh_") {
         "mesh"

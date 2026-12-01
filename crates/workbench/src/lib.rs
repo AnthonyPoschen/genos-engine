@@ -78,6 +78,8 @@ pub struct TextureImage {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+    /// File the image was read from, when the project records one.
+    pub path: Option<String>,
     /// A texel with less alpha than this is not drawn. `None`: the image is
     /// shown over mid grey by its alpha, as mesh-workbench previews it.
     pub alpha_cutoff: Option<f32>,
@@ -431,7 +433,12 @@ fn read_textures(mesh: &Value) -> Vec<TextureImage> {
             let want = usize::try_from(u64::from(width) * u64::from(height) * 4).ok()?;
             #[expect(clippy::as_conversions, clippy::cast_possible_truncation, reason = "an alpha threshold in 0..1")]
             let alpha_cutoff = texture.get("alpha_cutoff").and_then(Value::as_f64).map(|cutoff| cutoff as f32);
-            (pixels.len() == want).then(|| TextureImage { name: name.clone(), width, height, pixels, alpha_cutoff })
+            let path = texture
+                .get("path")
+                .or_else(|| texture.get("file"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            (pixels.len() == want).then(|| TextureImage { name: name.clone(), width, height, pixels, alpha_cutoff, path })
         })
         .collect()
 }

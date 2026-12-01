@@ -1,6 +1,6 @@
 # Agent inspection
 
-An agent on the editor's MCP port can list the live entities, read each one's meshes, materials, clips and skeleton, ask which of them face the camera, read an asset file's metadata, and take the current picture.
+An agent on the editor's MCP port can list the live entities, read each one's meshes, materials, clips and skeleton, ask which of them face the camera, read an asset file's metadata, take the current picture, and edit a transform, a material, a spawn, or a delete. Each edit is one undo step and is written to a scene file.
 
 ## Goal
 
@@ -10,7 +10,7 @@ An edit request arrives with the scene in front of the camera: which entities ex
 
 Entity ids for placed objects are the scene store's handles, written `index:generation`. Generation `0` is never issued. The id stays until that object is removed. A reused slot has a new generation, so a saved id does not name the next object.
 
-A glTF instance of the open model is `gltf:<index>` in file order. A mesh-workbench object is `mesh:<object id>`. Those ids last while that model stays open. One open model is published at a time.
+A glTF instance and a mesh-workbench object are rows in the scene store. Their ids are the same `index:generation` handles. A reload of the same asset updates those rows in place when the instance count matches, so the handles stay. The rows are not on a draw list, so the picture is unchanged.
 
 The picture's readback is the presented colour. There is no entity-id buffer. `screenshot` says so when `picking` is true. It does not add a shader.
 
@@ -18,11 +18,13 @@ Analytic shapes report the corner counts of the tracer mesh in `crates/render/sr
 
 ## Code
 
-- `crates/mcp/src/inspect.rs` builds the catalogue and answers `list_entities`, `get_entity`, `entities_in_view` and `get_asset`.
+- `crates/mcp/src/inspect.rs` reads the bound host scene and answers `list_entities`, `get_entity`, `entities_in_view`, `get_asset`, `set_transform`, `set_material`, `spawn`, `delete`, and `undo`.
 - The frame publishes the live scene from `Tools::before_draw` (`crates/debug/src/tools.rs`) before it runs the queue. The aspect is the picture's width over its height.
 - A glTF load (`build_entry` in `crates/scene-program`) publishes that file's instances, materials, clips and skins. `GltfScene::image_uris` keeps an external image URI. A `data:` URI and a buffer image stay `None`.
 - A mesh workspace publishes from `mesh_world` and from `MeshView::reload`.
-- MCP lists the four commands under `scene.*` (`scene.list_entities`, and the same for the others). The name without the section still runs and warns once.
+- MCP lists the commands under `scene.*`. `set_material` stays in `scene` even though the name contains `material`. The name without the section still runs and warns once.
+- `Tools::before_draw` copies the drawn scene into the MCP host, runs the queue, then copies an edit back onto the drawn scene. The launch snapshot is not kept. The catalogue does not keep a second list of records.
+- An edit writes `genos-scene 1` text. The path is the open scene file with the extension `gscene`, or `./genos-debug/scene/scene.gscene` when the scene has no file. `scene.undo` restores the previous step and writes that text again.
 - `screenshot` is a builtin next to `take_screenshot`. Both wait on the same shot slot (`wait_shot`). The editor sets the readback flag from `take_shot_request` and encodes the presented colour with the existing PNG encoder. The reply is an MCP image plus the path, the byte length and the size. `capture` still writes a chosen file through the command queue.
 
 `get_asset` reads a path with the loaders that already exist: glTF, OBJ, the material text, PNG, JPEG, `.gcook` and `.gtex`. Cooked geometry does not carry materials. Those stay on the source file.
@@ -35,15 +37,17 @@ The handles `floor`, `wall:<n>`, `solid:<n>` and `light:<n>` are still the edit 
 
 ## Limits
 
-These tools do not edit. There is no move, no material swap, no spawn by entity id, and no write-back to the scene file.
+`scene.set_transform` writes translation, rotation, and scale. A model row stores all three. A solid stores translation as position, yaw from the quaternion about +Y, size from scale X, and height from scale Y. The floor stores translation and scale X/Z as half extents. A light stores translation.
 
-glTF instances and mesh-workbench objects are not rows in the scene store. They are not replicated, and they disappear when another model is published. A scene entity's parent is reported. A glTF node's parent is not a separate id. The instance transform is the world matrix.
+`scene.set_material` writes `path` on a named slot of a model, and `metallic`, `roughness`, and `base_color` on that material. On a solid or the floor, `base_color` writes the paint. `scene.spawn` loads a glTF file and returns the first new id. `scene.delete` refuses the floor.
 
-The mesh viewer's textures have a name and a size. They have no file path. Analytic paints have factors and no texture slots.
+A mesh texture keeps a file path when the project has `path` or `file`, or when that name is a file next to the workspace or under `textures/`. An embedded image with no file stays null.
+
+glTF node parents are not separate ids. The instance transform is the world matrix. `GltfSurface`, the CPU tracer copy, still drops names, URIs, skins and clips. The model row is the copy the tools read.
 
 `GltfSurface`, the CPU tracer copy, still drops names, URIs, skins and clips. The inspection copy is the one `publish_gltf` keeps.
 
-The editor's `Host` scene is the scene at launch. `set_object` edits that copy. The inspection catalogue follows the scene the frame draws. Those two copies are not the same store.
+`set_object` still edits the host. The next frame replaces that host from the drawn scene unless an edit tool has marked the host dirty. Two allocations remain: the frame's scene and the host. They match after each edit is copied back.
 
 Screen coverage is the viewport box of the corners that land in front of the camera. A box that contains the camera and still meets the frustum reports coverage 1. Lights are a small box at their position, so their coverage is near zero and distance orders them.
 
@@ -58,7 +62,7 @@ No new ADR. The loopback MCP session and the scene handles stay as [Scene](../sc
 ## Networking
 
 - Replicated state: none. The catalogue is a copy in the process that draws. Entity ids name that process's scene store.
-- Authority: the process that owns the scene. The MCP listener is loopback. This slice does not write the store.
+- Authority: the process that draws. The MCP listener is loopback. An edit is local to that process and is written to the scene file.
 - Prediction / rollback: none.
 - Determinism: the same scene, the same open model and the same camera pose produce the same ids, the same order and the same counts.
 - Headless server: the tools answer from the published catalogue with no window. `screenshot` waits until a frame stores a PNG. A gameplay server does not bind this port.
@@ -72,5 +76,10 @@ No new ADR. The loopback MCP session and the scene handles stay as [Scene](../sc
 | The frame has not published a camera | `entities_in_view` returns an error |
 | The picture did not arrive before `timeout_s` | `screenshot` returns an error |
 | `picking` is requested and no id buffer exists | `screenshot` returns `picking: null` and `picking_reason` |
+| The id is not a live row | `set_transform`, `set_material`, and `delete` return an error naming the id |
+| `delete` names the floor | `delete` returns an error |
+| `spawn` is not a glTF file, or the file has no instances | `spawn` returns an error |
+| The scene file cannot be created | the edit returns the write error |
+| `undo` with an empty stack | `undo` returns an error |
 
 There is no tunable in this slice. `aspect`, `limit`, `picking` and `timeout_s` are arguments.

@@ -238,6 +238,8 @@ pub struct Scene {
     pub(crate) wall_order: Vec<SceneHandle>,
     pub(crate) solid_order: Vec<SceneHandle>,
     pub(crate) light_order: Vec<SceneHandle>,
+    /// glTF instances and mesh-workbench objects. Not a draw list.
+    pub(crate) model_order: Vec<SceneHandle>,
     /// Parent writes a walk rejected because they would cycle.
     pub cycle_rejects: u32,
     /// World pose of each draw-list row. Filled when the store clock or the

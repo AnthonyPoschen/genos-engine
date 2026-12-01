@@ -14,6 +14,7 @@ mod hdr;
 mod hierarchy;
 mod lighting;
 mod menu;
+mod model;
 mod objects;
 mod particles;
 mod reflections;
@@ -61,6 +62,7 @@ pub use lighting::{
     RESTIR_SPATIAL_RADIUS, RESTIR_SPLIT_PASSES,
 };
 pub use menu::{parse_focus_policy, parse_menu_visible, FocusPolicy, MenuCli, MenuSettings};
+pub use model::{Model, ModelClip, ModelJoint, ModelMaterial, ModelSlot};
 pub use objects::{move_placed, publish, Published};
 pub use particles::{
     apply_particle_arg, particle_flag_needs_value, ParticleCli, ParticleEnv, ParticleLight,

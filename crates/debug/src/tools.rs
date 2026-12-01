@@ -618,8 +618,10 @@ impl Tools {
     /// the view. True when the example must read the picture back this frame.
     pub fn before_draw(&mut self, ctx: &mut Ctx) -> bool {
         let aspect = f64::from(ctx.renderer.width().max(1)) / f64::from(ctx.renderer.height().max(1));
+        genos_mcp::inspect::pull_drawn(ctx.host.scene(), ctx.camera);
         genos_mcp::inspect::publish_scene(ctx.host.scene(), ctx.camera, aspect as f32);
         self.accept_commands(Some(ctx));
+        genos_mcp::inspect::push_edits(ctx.host.scene());
         self.poll_scene_loads(ctx);
         self.poll_scene_commands(ctx);
         self.apply_edits(ctx.host.scene());
@@ -2061,7 +2063,15 @@ impl Tools {
                     None => Err(format!("{name} needs a mesh scene; load one with load_scene")),
                 }
             }
-            "list_entities" | "get_entity" | "entities_in_view" | "get_asset" => {
+            "list_entities"
+            | "get_entity"
+            | "entities_in_view"
+            | "get_asset"
+            | "set_transform"
+            | "set_material"
+            | "spawn"
+            | "delete"
+            | "undo" => {
                 reply(genos_mcp::inspect::dispatch(name, args.0)?)
             }
             _ => Err(format!("unknown command {name}")),
