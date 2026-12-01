@@ -96,8 +96,7 @@ impl Islands {
                 }
             }
         }
-        for slot in 0..self.direct.len() {
-            let id = self.direct[slot];
+        for &id in &self.direct {
             let Some(body) = bodies.get_mut(index_of(id)) else {
                 continue;
             };
@@ -164,14 +163,19 @@ impl Islands {
             }
         }
         for &id in &self.ids {
-            let Some(body) = bodies.get_mut(index_of(id)) else {
+            let index = index_of(id);
+            let Some(body) = bodies.get(index) else {
                 continue;
             };
             if !dynamic_live(body) || body.sleeping {
                 continue;
             }
             let held = !vehicles.is_empty()
-                && crate::vehicle::actuator_holds_awake(vehicles, index_of(id));
+                && (crate::vehicle::holds_awake(vehicles, body, index)
+                    || crate::vehicle::actuator_holds_awake(vehicles, index));
+            let Some(body) = bodies.get_mut(index) else {
+                continue;
+            };
             let calm = body.velocity.length() < linear
                 && body.angular_velocity.length() < angular
                 && !body.motor

@@ -19,8 +19,8 @@ Each record uses these headings:
 
 ## Records
 
-- [Input](input.md) owns the keyboard, the mouse, the gamepad slots, and the action maps.
-- [Window](window.md) owns the Wayland seat, focus, pointer lock, and fullscreen.
+- [Input](input.md) owns the keyboard, the mouse, the gamepad slots, the touch points, and the action maps.
+- [Window](window.md) owns the Wayland seat, the X11 fallback, focus, pointer lock, and fullscreen.
 - [Math](math.md) owns positions, directions, matrices, quaternions, the headless exposure curves, and the proposed bloom chain.
 - [Physics](physics.md) owns the collision step, including mass, friction, springs, capsule, box, and mesh shapes, and the fracture hot-swap. The next pipeline is [physics/plan.md](physics/plan.md).
 - [Fracture](fracture.md) owns the offline Voronoi cook and the `.gfract` asset. The step does not cook.
@@ -32,7 +32,11 @@ Each record uses these headings:
 - [Reflections design](reflections-design.md): specular reflections, planar mirrors, portals, and water ([ADR 0019](../adr/0019-reflections.md), accepted).
 - [Bake](bake.md) owns the import-time GI data per mesh: sparse SDFs, surface cache cards and their cache.
 - [Loading](loading.md) owns images, textures, texture maps, meshes, animations, PCM samples, and fonts.
+- [Animation](animation.md) owns glTF skins, clip sampling, blends, the state machine, root motion, and the foot IK hook ([ADR 0038](../adr/0038-animation-adopts-design-and-fills-gaps.md)).
 - [Asset loading](asset-loading.md) is the design for import, offline cook, and async streaming of glTF models (ADR 0020).
+- [Editor status](editor-status.md) says where the editor stands and what is missing.
+- [Editor checklist](editor-checklist.md) is the running list for the editor and mesh work: the decisions, what is done, and what is next.
+- [Mesh workbench](mesh-workbench.md) is the mesh viewer and the agent's path to mesh-workbench: a workspace opens as a `mesh` scene and the picture follows its edits.
 - [Audio](audio.md) owns playback, Doppler, stereo image, and direct-path transmission. The plan for one mix and device-output-only writes is [audio-design.md](audio-design.md) ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
 - [Scripting](scripting.md) owns Rhai for games and mods.
 - [Debugging](debugging.md) owns the shared debug scaffolding, the per-system binaries under `debug/<system>/`, the probes, the commands, the scripts, the captures, and the ground-truth reference.
@@ -41,11 +45,11 @@ Each record uses these headings:
 
 These are plans. They are not system records. A step edits the matching record when it changes a goal, an intent, a game use, or a limit.
 
-- [Job system](job-system.md): a fiber-free work-stealing pool, serial when the server or a replay needs one order. Proposed.
-- [Scene ECS](ecs-scene.md): archetype storage, a stable scene handle, a transform parent, and change records for lighting. Proposed.
+- [Job system](job-system.md): a fiber-free work-stealing pool, serial when the server or a replay needs one order. Accepted ([ADR 0031](../adr/0031-job-system.md)). The crate is `genos-jobs`. The camera loop does not call it yet.
+- [Scene ECS](ecs-scene.md): archetype storage, a stable scene handle, a transform parent, and change records for lighting. Accepted ([ADR 0032](../adr/0032-scene-ecs-and-transform-hierarchy.md)). The tables are `genos-ecs`. `publish` copies the draw lists into a store. The vecs stay until `FixedPart` stops using a vec index.
 - [Asset plan](assets/plan.md): import, the cook, the cache, streaming, packaging, pre-fractured chunks, shared asset ids, and the assets debug binary.
 - [CCD and destruction](physics-ccd-destruction-design.md): speculative contacts, time-of-impact sub-steps, offline Voronoi chunks, and the bond graph ([ADR 0016](../adr/0016-physics-ccd-destruction.md)). Accepted. Speculative contacts, swept time of impact, and the hot-swap are in the physics step. `slice_chunk` is not.
-- [Vehicle domains](../adr/0040-vehicle-domains.md): ground, aircraft, and space forces on one chassis body ([ADR 0040](../adr/0040-vehicle-domains.md)). Proposed. G1 wheel rays, S1 thruster forces, and S2, the wide orbit, are in the physics step as trials. The orbit is one chassis state. It is not a gravity source. Aircraft and sea are not in the step. Sea stays buoyancy and quadratic drag, and it is not a stage.
+- [Vehicle domains](../adr/0040-vehicle-domains.md): ground, aircraft, and space forces on one chassis body ([ADR 0040](../adr/0040-vehicle-domains.md)). Proposed. G1 wheel rays, A1 aircraft forces, the T1 landing trial, and S1 thruster forces are in the physics step. Sea is not. Sea stays buoyancy and quadratic drag, and it is not a stage. The orbit is not in the step.
 - [PBR materials design](pbr-materials-design.md): glTF metallic-roughness, the shared shade, textures, and emissive lights ([ADR 0014](../adr/0014-pbr-materials.md)). Proposed. It does not copy the mesh-loading parsers.
 - [Rendering extras plan](rendering/extras-plan.md): materials, shadows outside the lighting pass, particles, post, terrain, foliage, water, sky, decals, and culling. Client culling follows the asset plan's relevancy set.
 - [HDR output design](hdr-output-design.md): scene-referred colour, exposure, AgX, bloom, HDR10 on Linux and scRGB on Windows ([ADR 0015](../adr/0015-hdr-output.md)). The metric gate is `crates/render/tests/hdr_output_gate.rs`.
@@ -53,6 +57,8 @@ These are plans. They are not system records. A step edits the matching record w
 - [Fog and volumetric lighting](fog-and-volumetric-lighting-design.md): a budgeted froxel volume, height fog, local volumes, shadowed shafts, and a world-cache read. [ADR 0018](../adr/0018-fog-and-volumetric-lighting.md) is accepted. The froxel holds height fog and local volumes. Sun and point-lamp shafts use traced shadows. The world-cache read waits for lighting phase 3. `fog-check` grades the closed forms and each live renderer row. `debug/lighting` exposes the Fog page and `get_fog_settings`, `set_fog_settings`, and `get_fog_stats`.
 - [UI plan](ui/plan.md): retained elements, text, input, and binding an element to replicated state. Steps that read `DamageTracker` require PR #5.
 - [Lamp layering](lamp-layering-design.md): optional baked GI layer for a static point lamp, and fast-blend settling for the shared live layer ([ADR 0017](../adr/0017-lamp-layering.md), proposed).
+- [ReSTIR DI plan](lighting/restir-di-plan.md): CPU reference first, then small GPU stages. The 4070 check is one batched run at the end ([ADR 0022](../adr/0022-lighting-v3-compute-architecture.md) stage C).
 - [Audio design](audio-design.md): one mix in `genos-audio`, device outputs that only write that mix, disk-fed clips, reverb zones, a later mix of propagation paths, and a bit-identical offline hash ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
+- [Navigation](navigation.md): tiled navigation meshes, a sparse volume graph, and several planners behind one trait ([ADR 0043](../adr/0043-navigation-planners.md)). Proposed. A* with a funnel is the first planner. There is no crate.
 
 The crate map and the frame loop are in [Architecture](../architecture.md). The words are in `CONTEXT.md`.

@@ -1,3 +1,4 @@
+#![cfg(not(target_os = "windows"))]
 #![expect(
     clippy::expect_used,
     reason = "the quit-gap harness aborts when weston or a binary fixture fails"
@@ -16,8 +17,9 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use genos_window::{
-    gap_within_budget, parse_quit_gap, parse_quit_phases, parse_quit_total, phases_within_budget,
-    PhaseSample, QUIT_GAP_PREFIX, QUIT_TOTAL_PREFIX,
+    gap_within_budget, parse_quit_gap, parse_quit_phases, parse_quit_total, parse_visible_quit,
+    phases_within_budget, PhaseSample, DRIVER_RELEASE_LINE, QUIT_GAP_PREFIX, QUIT_TOTAL_PREFIX,
+    VISIBLE_QUIT_PREFIX,
 };
 
 const ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
@@ -64,10 +66,8 @@ const FULL_PHASES: &[&str] = &[
     "destroy_swapchain",
     "destroy_objects",
     "destroy_surface",
-    "destroy_device",
-    "destroy_instance",
+    "driver_release",
     "unmap",
-    "device_drop",
     "exit_tail",
 ];
 
@@ -79,21 +79,30 @@ fn every_binary_answers_pings_while_it_quits() {
         let run = launch(&seat, &spec, None).expect(spec.label);
         let gap = must_gap(spec.label, &run);
         let total = must_total(spec.label, &run);
+        let visible = must_visible(spec.label, &run);
         let phases = phases_of(&run);
         print_phases(spec.label, gap, total, &phases);
-        measured.push((spec.label, gap, total));
+        println!("MEASURE {}_visible_quit_ms={visible:.3}", spec.label);
+        measured.push((spec.label, gap, total, visible));
         assert_finished(&spec, &run);
         assert_rendered(&spec, &run);
-        assert_clean(spec.label, gap, total, &phases, &run);
+        assert_clean(spec.label, gap, total, visible, &phases, &run);
     }
     for spec in plants() {
         let run = launch(&seat, &spec, Some("2000")).expect(spec.label);
         let gap = must_gap(spec.label, &run);
         let total = must_total(spec.label, &run);
+        let visible = must_visible(spec.label, &run);
         let phases = phases_of(&run);
         print_phases(spec.label, gap, total, &phases);
+        println!("MEASURE {}_visible_quit_ms={visible:.3}", spec.label);
         assert_finished(&spec, &run);
         assert_rendered(&spec, &run);
+        assert!(
+            gap_within_budget(visible),
+            "{} planted stall stretched the visible quit to {visible:.1} ms",
+            spec.label
+        );
         assert!(
             !gap_within_budget(gap),
             "{} planted stall must fail the budget, gap {gap:.1} ms; clean runs {measured:?}",
@@ -132,10 +141,12 @@ fn every_binary_answers_pings_while_it_quits() {
         let run = launch(&seat, &spec, None).expect(spec.label);
         let gap = must_gap(spec.label, &run);
         let total = must_total(spec.label, &run);
+        let visible = must_visible(spec.label, &run);
         let phases = phases_of(&run);
         print_phases(spec.label, gap, total, &phases);
+        println!("MEASURE {}_visible_quit_ms={visible:.3}", spec.label);
         assert_finished(&spec, &run);
-        assert_clean(spec.label, gap, total, &phases, &run);
+        assert_clean(spec.label, gap, total, visible, &phases, &run);
         // `lifecycle_frames_presented=0` also contains "frames=", so match
         // the binary's own `<name> frames=N` line.
         let frames_line = format!("{} frames=", spec.name);
@@ -160,7 +171,12 @@ fn every_binary_answers_pings_while_it_quits() {
 /// from a binary that never rendered proves nothing.
 fn assert_rendered(spec: &Spec, run: &Finished) {
     let text = format!("{}\n{}", run.stdout, run.stderr);
-    for bad in ["swapchain failed", "already has a fifo", "-1000000000", "previous swapchain"] {
+    for bad in [
+        "swapchain failed",
+        "already has a fifo",
+        "-1000000000",
+        "previous swapchain",
+    ] {
         assert!(
             !text.contains(bad),
             "{} swapchain creation failed ({bad})\nstdout {}\nstderr {}",
@@ -239,7 +255,7 @@ fn first_paths() -> Vec<Spec> {
                 "--size",
                 "320x180",
                 "--preset",
-                "potato",
+                "fallback",
                 "--scale",
                 "small",
                 "--no-panel",
@@ -257,7 +273,7 @@ fn first_paths() -> Vec<Spec> {
                 "--size",
                 "320x180",
                 "--preset",
-                "potato",
+                "fallback",
                 "--scale",
                 "small",
             ],
@@ -275,7 +291,7 @@ fn first_paths() -> Vec<Spec> {
                 "--size",
                 "320x180",
                 "--preset",
-                "potato",
+                "fallback",
                 "--scene",
                 "stress",
             ],
@@ -292,7 +308,7 @@ fn first_paths() -> Vec<Spec> {
                 "--size",
                 "320x180",
                 "--preset",
-                "potato",
+                "fallback",
                 "--scene",
                 "stress",
             ],
@@ -308,7 +324,7 @@ fn later_paths() -> Vec<Spec> {
             "lighting_check",
             "genos-lighting",
             18771,
-            &["--check", "--size", "320x180", "--preset", "potato"],
+            &["--check", "--size", "320x180", "--preset", "fallback"],
             None,
             &[0, 1],
         ),
@@ -346,7 +362,7 @@ fn later_paths() -> Vec<Spec> {
                 "--size",
                 "320x180",
                 "--preset",
-                "potato",
+                "fallback",
                 "--scene",
                 "stress",
             ],
@@ -384,7 +400,7 @@ fn early_closes() -> Vec<Spec> {
                 "--size",
                 "320x180",
                 "--preset",
-                "potato",
+                "fallback",
                 "--scale",
                 "small",
                 "--no-panel",
@@ -404,7 +420,7 @@ fn early_closes() -> Vec<Spec> {
                 "--size",
                 "320x180",
                 "--preset",
-                "potato",
+                "fallback",
                 "--scene",
                 "stress",
                 "--lifecycle-close-early",
@@ -436,7 +452,7 @@ fn plants() -> Vec<Spec> {
                 "--size",
                 "320x180",
                 "--preset",
-                "potato",
+                "fallback",
                 "--scale",
                 "small",
                 "--no-panel",
@@ -455,7 +471,7 @@ fn plants() -> Vec<Spec> {
                 "--size",
                 "320x180",
                 "--preset",
-                "potato",
+                "fallback",
                 "--scene",
                 "stress",
             ],
@@ -521,6 +537,21 @@ fn must_total(name: &str, run: &Finished) -> f64 {
         .expect("quit total line")
 }
 
+fn visible_of(run: &Finished) -> Option<f64> {
+    parse_visible_quit(&run.stdout).or_else(|| parse_visible_quit(&run.stderr))
+}
+
+fn must_visible(name: &str, run: &Finished) -> f64 {
+    visible_of(run)
+        .ok_or_else(|| {
+            format!(
+                "{name} printed no {VISIBLE_QUIT_PREFIX}: stdout {} stderr {}",
+                run.stdout, run.stderr
+            )
+        })
+        .expect("visible quit line")
+}
+
 fn phase_ms(phases: &[PhaseSample], name: &str) -> f64 {
     phases
         .iter()
@@ -535,15 +566,37 @@ fn print_phases(label: &str, gap: f64, total: f64, phases: &[PhaseSample]) {
     }
 }
 
-fn assert_clean(label: &str, gap: f64, total: f64, phases: &[PhaseSample], run: &Finished) {
+fn assert_clean(
+    label: &str,
+    gap: f64,
+    total: f64,
+    visible: f64,
+    phases: &[PhaseSample],
+    run: &Finished,
+) {
     assert!(
         gap_within_budget(gap),
         "{label} quit gap {gap:.1} ms is outside the 100 ms ping budget"
     );
     assert!(
+        gap_within_budget(visible),
+        "{label} visible quit {visible:.1} ms is outside the 100 ms budget (window gone to process exit)"
+    );
+    assert!(
         phases_within_budget(phases, total),
         "{label} phase or total is outside the 100 ms budget, total {total:.1} phases {phases:?}"
     );
+    let text = format!("{}\n{}", run.stdout, run.stderr);
+    assert!(
+        text.contains(DRIVER_RELEASE_LINE),
+        "{label} did not leave the driver to process exit\n{text}"
+    );
+    for held in ["destroy_device", "destroy_instance"] {
+        assert!(
+            !phases.iter().any(|phase| phase.name == held),
+            "{label} waited in {held}; that driver call is off the quit path. phases {phases:?}"
+        );
+    }
     for name in FULL_PHASES {
         assert!(
             phases.iter().any(|phase| phase.name == *name),
@@ -581,17 +634,15 @@ fn launch(seat: &Seat, spec: &Spec, block_ms: Option<&str>) -> Result<Finished, 
         .env("VK_ICD_FILENAMES", ICD)
         .env("VK_DRIVER_FILES", ICD)
         .env("GENOS_MCP_PORT", spec.port.to_string())
-        // Every binary quits at the Potato preset. genos-camera and
+        // Every binary quits at the Fallback preset. genos-camera and
         // `genos-stress lighting-ref` have no `--preset` argument, so the
-        // mirror sets it for them; the others pass `--preset potato`, which
-        // wins over this. Without it camera and lighting-ref run High, whose
-        // GI allocates and clears the compiled 1,048,576-slot world cache
-        // (~368 MiB). lavapipe keeps those pages until vkDestroyInstance,
-        // so their quit measured ~85 ms of driver memory release, not
-        // teardown. This gate measures teardown. The real fix is the lighting
-        // VRAM item in the roadmap (per-preset world-cache slot counts),
-        // which stays on the lighting side. Rename to `fallback` with #135.
-        .env("GENOS_LIGHTING_PRESET", "potato")
+        // mirror sets it for them; the others pass `--preset fallback`, which
+        // wins over this. The device reads that launch before it sizes the
+        // cache. Without it, camera and lighting-ref run High, whose GI
+        // allocates the compiled 1,048,576-slot world cache. lavapipe keeps
+        // those pages until vkDestroyDevice, so their quit measured the
+        // driver memory release, not teardown. This gate measures teardown.
+        .env("GENOS_LIGHTING_PRESET", "fallback")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

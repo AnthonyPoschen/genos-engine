@@ -14,7 +14,7 @@ A preset is a named table of knob values and nothing more. `LightingSettings::pr
 
 ## Tiers and hardware targets
 
-Master currently has these `LightingPreset` values: `Potato`, `DayCycle`, `Gi1Bounce`, `Low`, `Medium` and `High` (the default). `ReflectionPreset` has `Potato`, `Low`, `Medium` and `High`. Potato runs direct light, traced shadows and a flat ambient, with no GI buffers. It is the fallback, not a tuned player tier. `DayCycle` and `Gi1Bounce` are test steps between Potato and Low. Ultra is planned in ADR 0023 but not in code yet.
+Master currently has these `LightingPreset` values: `Fallback`, `DayCycle`, `Gi1Bounce`, `Low`, `Medium` and `High` (the default). `ReflectionPreset` has `Fallback`, `Low`, `Medium` and `High`. Fallback runs direct light, traced shadows and a flat ambient, with no GI buffers. It is the fallback, not a tuned player tier. `DayCycle` and `Gi1Bounce` are test steps between Fallback and Low. Ultra is planned in ADR 0023 but not in code yet.
 
 | Tier | Target hardware | Frame budget |
 |---|---|---|
@@ -27,13 +27,13 @@ Master currently has these `LightingPreset` values: `Potato`, `DayCycle`, `Gi1Bo
 - Low upscales with FSR, which is planned in ADR 0023 and not yet implemented.
 - A knob value that misses its tier's frame-time or VRAM gate moves down a tier.
 
-Pending: PR #135 (unmerged) renames `Potato` to `Fallback` (name `fallback`, with `potato` kept as a deprecated alias) in `LightingPreset`, `ReflectionPreset` and `PromotePreset`.
+Pending: PR #135 (unmerged) renames `Fallback` to `Fallback` (name `fallback`, with `potato` kept as a deprecated alias) in `LightingPreset`, `ReflectionPreset` and `PromotePreset`.
 
 ## Adding a setting
 
 1. **Field.** Add the field to the feature's settings struct, for example a sub-struct of `LightingSettings`. Give it a `set_key` key and include it in `to_text` and `parse`.
 2. **Per-preset defaults.** Set the High value in the defaults, then override it in `LightingSettings::preset` for each tier that differs. Pick the values from a measured cost on the tier's target hardware, not from a guess.
-3. **CLI.** If a tool needs it at launch, add an argument that goes through `set_key`. The `--preset` handling in `debug/lighting/src/main.rs` is the pattern. If you also add an environment variable, it must mirror that argument, and it must be registered in `lint/env_mirrors.toml` as `mirror`.
+3. **CLI.** If a tool needs it at launch, add an argument that goes through `set_key`. The `--preset` handling in `crates/scene-program/src/lib.rs` is the pattern. If you also add an environment variable, it must mirror that argument, and it must be registered in `lint/env_mirrors.toml` as `mirror`.
 4. **MCP.** Usually you don't need to do anything, because `get_lighting_settings` and `set_lighting_settings` already carry every key. A new feature struct gets its own `get_*` and `set_*` pair in `crates/debug/src/commands.rs`, and the read should return measurements that show the effect.
 5. **Runtime apply.** The renderer reads the value every frame. A size change rebuilds its buffers, and a plain value change takes effect on the next draw. Never cache the value at startup.
 6. **Test.** Add a round-trip and `set_key` test next to `crates/scene/tests/lighting_settings.rs`. If the knob changes the picture, add a check over MCP, following `crates/debug/tests/lighting_mcp.rs`.

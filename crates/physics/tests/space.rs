@@ -1,7 +1,8 @@
 //! S1 thruster force and torque on one chassis body.
 //!
-//! This fixture does not store an orbit. Gravity stays `World.gravity`. The
-//! fixture sets it to zero. The wide orbit is `tests/orbit.rs`.
+//! The space payload does not add a body. This fixture does not store an orbit.
+//! Gravity stays `World.gravity`. The fixture sets it to zero. The wide orbit
+//! is `tests/orbit.rs`.
 
 use genos_math::{Quat, Vec3};
 use genos_physics::{step, Body, MotionQuality, Presence, SpaceCraft, Thruster, Vehicle, World};

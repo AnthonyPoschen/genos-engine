@@ -62,7 +62,7 @@ Primitives use closest points (`primitive_contact`). A mesh tests each convex pi
 
 The character controller (`crates/input/src/action.rs`, `character_controller`) binds `move` and `look`. It does not create a body.
 
-`genos-load` animation (`crates/load/src/animation.rs`) is one transform track (translation, quaternion, scale). [Loading](../loading.md) says glTF skins, morph targets, and glTF animations are ignored, and the text animation does not move a mesh. There is no skeleton, so nothing can plant a foot.
+The one-node text clip is gone. Skeletal sampling lives in `crates/scene/src/animation.rs` and can move a physics body by root motion. A foot plant is still the later IK hook: physics owns the ground query, and the pelvis offset does not move the body.
 
 `genos-math` components are `f32` (`crates/math/src/lib.rs`). The camera far plane is 200 m (`CAMERA_FAR` in `camera.rs`).
 
@@ -602,7 +602,7 @@ Each step is one commit. The `Deviation:` line says where the step leaves a sour
 
 ### Vehicles (P27–P32) wait on ADR 0040
 
-P27–P32 are the wheeled-car and thruster sketches in this plan. They are not a reviewed vehicle decision. [ADR 0040](../../adr/0040-vehicle-domains.md) is **Proposed**. It keeps ground, aircraft, and space as separate payloads on one chassis body, and it leaves sea as uncommitted buoyancy and quadratic drag. G1 is in the step as a trial: four wheel rays and an explicit spring-damper, a `usize` chassis index, and a ray against a plane or a box. P27 stays unchecked because that box still asks for `BodyId`, a P10 soft step, and a cylinder cast. P28–P32 stay unchecked. S1 thruster force is in the step as a trial. S2 is the private orbit helper from P32, in the step as a trial. It does not pull other bodies. P52 has not turned it into a gravity source. A1 and sea are not in the step. The boxes below stay so the original fixtures remain written down.
+P27–P32 are the wheeled-car and thruster sketches in this plan. They are not a reviewed vehicle decision. [ADR 0040](../../adr/0040-vehicle-domains.md) is **Proposed**. It keeps ground, aircraft, and space as separate payloads on one chassis body, and it leaves sea as uncommitted buoyancy and quadratic drag. G1 is in the step as a trial: four wheel rays and an explicit spring-damper, a `usize` chassis index, and a ray against a plane or a box. P27 stays unchecked because that box still asks for `BodyId`, a P10 soft step, and a cylinder cast. P28's simplified slip curve is in the step on the G1 chassis, as an explicit force capped by the spring load. P29's gearbox and open differential are in the step on that chassis: the clutch is 0 or 1, and driven wheels with positive inertia integrate `omega`. The boxes below record that. A1 is in the step as a trial on that same record: steady lift, drag, and thrust at the centre of mass. T1 is in the step as a trial: those two payloads on one chassis. S1 thruster force is in the step as a trial. S2, the wide orbit, is in the step as a trial. P30 and P31 stay unchecked. Sea is not in the step. The boxes below stay so the original fixtures remain written down.
 
 ### P27. Wheel suspension
 
@@ -615,7 +615,7 @@ P27–P32 are the wheeled-car and thruster sketches in this plan. They are not a
 
 ### P28. Tyre slip
 
-- [ ] **Files:** `vehicle.rs`. Test `crates/physics/tests/vehicle.rs`.
+- [x] **Files:** `vehicle.rs`. Test `crates/physics/tests/vehicle.rs`. The curve is an explicit force on the G1 chassis, not a contact impulse. `slip_denom` defaults to 1 m/s. `|slip| > 1` holds `mu_slide`. Radius 0 applies no slip force. Lateral slip is `atan2(lateral speed, |forward speed|)`, the angle from the direction of travel, so straight reverse is not `mu_slide` sideways.
 - **Behavior:** Longitudinal slip is `(wheel_omega * radius - contact_speed_forward) / max(|contact_speed|, slip_denom)`. Lateral slip is the angle between the wheel heading and the contact velocity. A simplified curve: friction rises linearly to `mu_peak` at `slip_peak` (defaults 1.0 and 0.1) and falls to `mu_slide` (default 0.7) at slip 1. The impulse is capped by the suspension normal load.
 - **Test:** `a_locked_wheel_slows_the_car_and_a_free_wheel_rolls`
   - Chassis at 10 m/s, wheel omega 0, `mu_peak` 1. After 1 second speed is below 6 m/s.
@@ -625,7 +625,7 @@ P27–P32 are the wheeled-car and thruster sketches in this plan. They are not a
 
 ### P29. Engine, gearbox, differential
 
-- [ ] **Files:** `vehicle.rs`. Test `crates/physics/tests/vehicle.rs`.
+- [x] **Files:** `vehicle.rs`. Test `crates/physics/tests/vehicle.rs`. The clutch engages only for the bit pattern of `1.0`. Wheel `omega` integrates only when a drive block is present and the wheel inertia is positive. The axle share is an explicit torque, not a constraint row. In the grip region the tyre slope is implicit, so `1/60` does not flip `omega`.
 - **Behavior:** Torque curve is a table of `(rpm, torque)` in N·m, linearly interpolated. Gearbox is a list of ratios, including a negative reverse, plus a final drive. `gear` is an index the game sets. Engine omega comes from the driven wheels through the engaged ratio. An open differential writes equal drive torque to the driven wheels. Clutch is 0 or 1 in this step.
 - **Test:** `first_gear_drives_forward_and_an_open_diff_spins_the_free_wheel`
   - Throttle 1, gear 0, ratio 3, curve `(0 rpm, 200 N·m)` to `(5 000 rpm, 200 N·m)`. After 2 seconds the chassis velocity X is positive and greater than 1 m/s.
@@ -654,13 +654,13 @@ P27–P32 are the wheeled-car and thruster sketches in this plan. They are not a
 
 ### P32. Thrusters and a large orbit
 
-- [ ] **Files:** `vehicle.rs`. Test `crates/physics/tests/vehicle.rs`.
-- **Behavior:** A thruster is a local position, a local direction, and a max force. Throttle is 0 to 1. Force and torque (`r × F`) are applied to the chassis. Gravity may be zero. The orbit helper integrates `WidePos` with `f64` and `GM` (m³/s²): acceleration `-GM * r / |r|³`, velocity Verlet as in the gravity section. It does not use `Body.position` for the integration state. After each physics step the body pose is the orbit state minus `World::origin`. P52 turns this helper into a gravity source. This test stays green after that.
+- [x] **Files:** `vehicle.rs`. Test `crates/physics/tests/orbit.rs` for the orbit and `crates/physics/tests/space.rs` for the thruster. The orbit is a private helper, not the gravity field. Uniform `World.gravity` is not added to the orbit chassis. A contact does not keep that chassis's linear pose. `genos-math` stays `f32`.
+- **Behavior:** A thruster is a local position, a local direction, and a max force. Throttle is 0 to 1. Force and torque (`r × F`) are applied to the chassis. Gravity may be zero. The orbit helper integrates `WidePos` with `f64` and `GM` (m³/s²): acceleration `-GM * r / |r|³` plus the live thrusters' world force over mass, velocity Verlet as in the gravity section. It does not use `Body.position` for the integration state. After each physics step the body pose is the orbit state minus `World::origin`. P52 turns this helper into a gravity source. This test stays green after that.
 - **Test:** `a_thruster_in_zero_gravity_matches_force_and_torque`
   - Mass 1 000 kg, force 1 000 N through the center, 1 second, gravity 0. Velocity equals `(1, 0, 0)` ± `1e-3`. A second thruster at local `(0, 2, 0)` pushing +X produces angular velocity about Z of `torque / inertia` within 1% (inertia is the box inertia from P1).
 - **Test:** `a_circular_orbit_at_1e7_metres_keeps_its_radius`
   - Radius `1e7` m, `GM = 3.986e14`, circular speed `sqrt(GM / r)`, 200 steps of 1 s in `f64`. Radius stays within 0.05 m of `1e7`. The body `f32` position after an origin shift onto the ship is within 1 m of the origin.
-- **Deviation:** a thruster is a local force and torque on the chassis. The orbit state is `WidePos` integrated with velocity Verlet. `Body.position` is the pose after subtracting `World::origin`. P52 turns this helper into a gravity source.
+- **Deviation:** a thruster is a local force and torque on the chassis. The orbit state is `WidePos` integrated with velocity Verlet, and the live thrust acceleration is added to the central term. `Body.position` is the pose after subtracting `World::origin`. Uniform gravity is not added to the orbit chassis. A contact does not keep the linear pose. P52 turns this helper into a gravity source.
 - **Commit:** `physics: thrust in zero gravity and integrate a wide orbit`
 
 ### P33. Seeded Voronoi cells

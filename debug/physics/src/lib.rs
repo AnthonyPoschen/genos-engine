@@ -38,6 +38,8 @@ pub struct StepRecord {
     pub solver_bodies: u32,
     pub wheel_rays: u32,
     pub vehicle_count: u32,
+    pub tyre_contacts: u32,
+    pub drive_wheels: u32,
     /// Wide radius of the first orbit, or 0 when the scene has none.
     pub orbit_radius_m: f64,
 }
@@ -46,7 +48,7 @@ impl StepRecord {
     #[must_use]
     pub fn json(&self, scene: &str) -> String {
         format!(
-            "{{\"scene\":\"{scene}\",\"step\":{},\"step_us\":{},\"bodies\":{},\"ccd_applied\":{},\"toi_failed\":{},\"toi_deferred\":{},\"pair_slices\":{},\"dynamic_pair_impulses\":{},\"linear_energy\":{:.6},\"rotational_energy\":{:.6},\"max_speed\":{:.6},\"min_y\":{:.6},\"hash\":\"{:016x}\",\"contact_points\":{},\"sleeping_bodies\":{},\"pair_tests\":{},\"broadphase_builds\":{},\"tree_nodes\":{},\"islands\":{},\"awake_bodies\":{},\"solver_bodies\":{},\"wheel_rays\":{},\"vehicle_count\":{},\"orbit_radius_m\":{:.6}}}",
+            "{{\"scene\":\"{scene}\",\"step\":{},\"step_us\":{},\"bodies\":{},\"ccd_applied\":{},\"toi_failed\":{},\"toi_deferred\":{},\"pair_slices\":{},\"dynamic_pair_impulses\":{},\"linear_energy\":{:.6},\"rotational_energy\":{:.6},\"max_speed\":{:.6},\"min_y\":{:.6},\"hash\":\"{:016x}\",\"contact_points\":{},\"sleeping_bodies\":{},\"pair_tests\":{},\"broadphase_builds\":{},\"tree_nodes\":{},\"islands\":{},\"awake_bodies\":{},\"solver_bodies\":{},\"wheel_rays\":{},\"vehicle_count\":{},\"tyre_contacts\":{},\"drive_wheels\":{},\"orbit_radius_m\":{:.6}}}",
             self.step,
             self.step_us,
             self.bodies,
@@ -70,12 +72,14 @@ impl StepRecord {
             self.solver_bodies,
             self.wheel_rays,
             self.vehicle_count,
+            self.tyre_contacts,
+            self.drive_wheels,
             self.orbit_radius_m,
         )
     }
 }
 
-/// FNV-1a over every body's pose and velocities, then each wheel length.
+/// FNV-1a over every body's pose and velocities, then each wheel length and omega.
 /// An orbit also mixes its wide position, wide velocity, and gravitational parameter.
 /// `World.origin` is mixed on every world.
 #[must_use]
@@ -105,8 +109,9 @@ pub fn state_hash(world: &World) -> u64 {
         let Some(genos_physics::GroundContact::Wheeled(ground)) = vehicle.ground else {
             continue;
         };
-        for length in ground.lengths {
-            mix_f32(&mut hash, length);
+        for (length, wheel) in ground.lengths.iter().zip(ground.wheels.iter()) {
+            mix_f32(&mut hash, *length);
+            mix_f32(&mut hash, wheel.omega);
         }
     }
     for vehicle in &world.vehicles {
@@ -203,6 +208,8 @@ impl Session {
             hash: state_hash(&self.world),
             wheel_rays: stats.wheel_rays,
             vehicle_count: stats.vehicle_count,
+            tyre_contacts: stats.tyre_contacts,
+            drive_wheels: stats.drive_wheels,
             orbit_radius_m: orbit_radius_m(&self.world),
             contact_points: stats.contact_points,
             sleeping_bodies: stats.sleeping_bodies,
@@ -491,6 +498,10 @@ mod tests {
         let line = record.json("chassis_rest");
         assert!(line.contains("\"wheel_rays\":4"));
         assert!(line.contains("\"vehicle_count\":1"));
+        assert_eq!(record.tyre_contacts, 0);
+        assert_eq!(record.drive_wheels, 0);
+        assert!(line.contains("\"tyre_contacts\":0"));
+        assert!(line.contains("\"drive_wheels\":0"));
         assert!(genos_mcp::parse(&line).is_ok());
         let before = record.hash;
         let Some(genos_physics::GroundContact::Wheeled(ref mut ground)) =
@@ -501,6 +512,240 @@ mod tests {
         };
         ground.lengths[0] += 0.01;
         assert_ne!(state_hash(&session.world), before);
+    }
+
+    #[test]
+    fn locked_wheel_slows_and_the_hash_covers_omega() {
+        let Some(scene) = find("locked_wheel") else {
+            assert!(find("locked_wheel").is_some());
+            return;
+        };
+        let mut session = Session::load(scene);
+        let mut twin = Session::load(scene);
+        let first = session.step();
+        let twin_first = twin.step();
+        assert_eq!(first.tyre_contacts, 4);
+        assert_eq!(first.wheel_rays, 4);
+        assert_eq!(first.hash, twin_first.hash);
+        let line = first.json("locked_wheel");
+        assert!(line.contains("\"tyre_contacts\":4"));
+        assert!(genos_mcp::parse(&line).is_ok());
+        let before = first.hash;
+        assert!(
+            set_first_omega(&mut session.world, 0.25),
+            "locked scene has no wheeled ground"
+        );
+        assert_ne!(state_hash(&session.world), before);
+        assert!(set_first_omega(&mut session.world, 0.0));
+        assert_eq!(state_hash(&session.world), before);
+        for _ in 1..60 {
+            session.step();
+            twin.step();
+        }
+        let last = session.records.last().copied();
+        let twin_last = twin.records.last().copied();
+        let (Some(last), Some(twin_last)) = (last, twin_last) else {
+            assert!(session.records.last().is_some());
+            return;
+        };
+        assert_eq!(last.hash, twin_last.hash);
+        assert!(
+            last.max_speed < 6.0,
+            "locked scene speed {}",
+            last.max_speed
+        );
+        assert_eq!(last.tyre_contacts, 4);
+    }
+
+    fn set_first_omega(world: &mut genos_physics::World, omega: f32) -> bool {
+        let Some(vehicle) = world.vehicles.first_mut() else {
+            return false;
+        };
+        let Some(genos_physics::GroundContact::Wheeled(ref mut ground)) = vehicle.ground else {
+            return false;
+        };
+        let Some(wheel) = ground.wheels.first_mut() else {
+            return false;
+        };
+        wheel.omega = omega;
+        true
+    }
+
+    #[test]
+    fn first_gear_drives_and_counts_driven_wheels() {
+        let Some(scene) = find("first_gear") else {
+            assert!(find("first_gear").is_some());
+            return;
+        };
+        let mut session = Session::load(scene);
+        let mut twin = Session::load(scene);
+        let first = session.step();
+        let twin_first = twin.step();
+        assert_eq!(first.drive_wheels, 4);
+        assert_eq!(first.wheel_rays, 4);
+        assert_eq!(first.hash, twin_first.hash);
+        let line = first.json("first_gear");
+        assert!(line.contains("\"drive_wheels\":4"));
+        assert!(genos_mcp::parse(&line).is_ok());
+        for _ in 1..120 {
+            session.step();
+            twin.step();
+        }
+        let last = session.records.last().copied();
+        let twin_last = twin.records.last().copied();
+        let (Some(last), Some(twin_last)) = (last, twin_last) else {
+            assert!(session.records.last().is_some());
+            return;
+        };
+        assert_eq!(last.hash, twin_last.hash);
+        assert!(last.max_speed > 1.0, "first gear speed {}", last.max_speed);
+        assert_eq!(last.drive_wheels, 4);
+
+        let mut open = Session::load(scene);
+        assert!(set_clutch(&mut open.world, 0.0), "first gear has no clutch");
+        let opened = open.step();
+        assert_eq!(opened.drive_wheels, 0);
+        assert!(
+            opened.max_speed < 1.0,
+            "open clutch speed {}",
+            opened.max_speed
+        );
+    }
+
+    fn set_clutch(world: &mut genos_physics::World, clutch: f32) -> bool {
+        let Some(vehicle) = world.vehicles.first_mut() else {
+            return false;
+        };
+        let Some(genos_physics::GroundContact::Wheeled(ref mut ground)) = vehicle.ground else {
+            return false;
+        };
+        let Some(drive) = ground.drive.as_mut() else {
+            return false;
+        };
+        drive.clutch = clutch;
+        true
+    }
+
+    #[test]
+    fn aero_trim_holds_altitude_and_casts_no_rays() {
+        let scene = find("aero_trim").unwrap_or(&SCENES[0]);
+        let mut session = Session::load(scene);
+        assert_eq!(session.scene.name, "aero_trim");
+        let record = session.step();
+        assert_eq!(record.wheel_rays, 0);
+        assert_eq!(record.vehicle_count, 1);
+        let line = record.json("aero_trim");
+        assert!(line.contains("\"wheel_rays\":0"));
+        assert!(line.contains("\"vehicle_count\":1"));
+        assert!(genos_mcp::parse(&line).is_ok());
+        session.run(119);
+        let body = session.world.bodies[0];
+        assert_eq!(body.position.y.to_bits(), 100.0_f32.to_bits());
+        assert_eq!(body.velocity.x.to_bits(), 50.0_f32.to_bits());
+        assert_eq!(body.velocity.y.to_bits(), 0.0_f32.to_bits());
+        assert_eq!(body.angular_velocity, genos_math::Vec3::ZERO);
+        assert_eq!(session.world.step_stats.wheel_rays, 0);
+        assert!(replay(scene, 120).is_ok());
+    }
+
+    #[test]
+    fn an_asleep_aero_trim_wakes_on_the_first_step() {
+        let scene = find("aero_trim").unwrap_or(&SCENES[0]);
+        assert_eq!(scene.name, "aero_trim");
+        let mut session = Session::load(scene);
+        assert!(
+            session.world.vehicles[0].aircraft.is_some(),
+            "aero trim has no aircraft"
+        );
+        let Some(aircraft) = session.world.vehicles[0].aircraft else {
+            return;
+        };
+        let inverse_mass = session.world.bodies[0].inverse_mass;
+        session.world.bodies[0].sleeping = true;
+        session.world.bodies[0].sleep_time = 0.5;
+        session.world.bodies[0].velocity = genos_math::Vec3::ZERO;
+        let record = session.step();
+        let body = session.world.bodies[0];
+        let thrust = aircraft.throttle * aircraft.thrust_max;
+        assert!(!body.sleeping, "aero_trim stayed asleep");
+        assert_eq!(
+            body.velocity.x.to_bits(),
+            ((thrust * inverse_mass) * (1.0 / 60.0)).to_bits(),
+            "thrust {}",
+            body.velocity.x
+        );
+        assert_eq!(
+            body.velocity.y.to_bits(),
+            (genos_physics::GRAVITY.y * (1.0 / 60.0)).to_bits(),
+            "fall {}",
+            body.velocity.y
+        );
+        assert_eq!(body.velocity.z.to_bits(), 0.0_f32.to_bits());
+        assert!(!body.motor);
+        assert!(body.spring.is_none());
+        assert_eq!(record.wheel_rays, 0);
+        assert_eq!(record.sleeping_bodies, 0);
+        assert_eq!(record.vehicle_count, 1);
+        assert!(replay(scene, 120).is_ok(), "aero_trim replay diverged");
+    }
+
+    #[test]
+    fn gear_miss_matches_the_aircraft_and_casts_four_rays() {
+        let scene = find("gear_miss").unwrap_or(&SCENES[0]);
+        let mut session = Session::load(scene);
+        assert_eq!(session.scene.name, "gear_miss");
+        let record = session.step();
+        assert_eq!(record.wheel_rays, 4);
+        assert_eq!(record.vehicle_count, 1);
+        let line = record.json("gear_miss");
+        assert!(line.contains("\"wheel_rays\":4"));
+        assert!(genos_mcp::parse(&line).is_ok());
+        session.run(119);
+        let body = session.world.bodies[0];
+        assert_eq!(body.position.y.to_bits(), 100.0_f32.to_bits());
+        assert_eq!(body.velocity.x.to_bits(), 50.0_f32.to_bits());
+        assert_eq!(body.velocity.y.to_bits(), 0.0_f32.to_bits());
+        assert_eq!(body.angular_velocity, genos_math::Vec3::ZERO);
+        assert_eq!(session.world.step_stats.wheel_rays, 4);
+        assert!(!body.motor);
+        assert!(replay(scene, 120).is_ok(), "gear_miss replay diverged");
+        assert!(
+            checkpoint(scene, 20, 120).is_ok(),
+            "gear_miss checkpoint diverged"
+        );
+    }
+
+    #[test]
+    fn gear_plane_shares_the_weight() {
+        let scene = find("gear_plane").unwrap_or(&SCENES[0]);
+        let mut session = Session::load(scene);
+        assert_eq!(session.scene.name, "gear_plane");
+        session.run(180);
+        let body = session.world.bodies[session.world.vehicles[0].chassis];
+        let height_error = (body.position.y - 0.386_954).abs();
+        assert!(
+            height_error < 0.02,
+            "centre y {} is {height_error} m from 0.386954",
+            body.position.y
+        );
+        assert!(
+            body.velocity.y.abs() < 0.05,
+            "vertical speed {}",
+            body.velocity.y
+        );
+        assert!(
+            (body.velocity.x - 20.0).abs() < 0.05,
+            "forward speed {}",
+            body.velocity.x
+        );
+        assert_eq!(session.world.step_stats.wheel_rays, 4);
+        assert!(!body.motor);
+        assert!(body.spring.is_none());
+        assert!(replay(scene, 180).is_ok(), "gear_plane replay diverged");
+        assert!(
+            checkpoint(scene, 30, 180).is_ok(),
+            "gear_plane checkpoint diverged"
+        );
     }
 
     #[test]

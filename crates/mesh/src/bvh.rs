@@ -22,10 +22,6 @@
     clippy::must_use_candidate,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
-#![expect(
-    clippy::needless_range_loop,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
 
 //! A binned-SAH bounding volume hierarchy over triangles.
 //!
@@ -346,9 +342,8 @@ fn build_node(
     }
     // Binned SAH over the widest useful axes.
     let mut best: Option<(f32, usize, f32)> = None;
-    for axis in 0..3 {
-        let lo = box_c.min[axis];
-        let extent = box_c.max[axis] - lo;
+    for (axis, (&lo, &hi)) in box_c.min.iter().zip(&box_c.max).enumerate() {
+        let extent = hi - lo;
         if extent <= 0.0 {
             continue;
         }

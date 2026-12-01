@@ -1,17 +1,59 @@
-#![expect(clippy::as_conversions, reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md")]
-#![expect(clippy::cast_lossless, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::cast_possible_truncation, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::cast_precision_loss, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::cast_sign_loss, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::float_cmp, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::if_same_then_else, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::manual_midpoint, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::map_unwrap_or, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::must_use_candidate, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::needless_pass_by_value, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::struct_excessive_bools, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::too_many_lines, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::wildcard_enum_match_arm, reason = "TODO(lint-2026-10-14): pre-existing wildcard match. docs/LINT_RULES.md")]
+#![expect(
+    clippy::as_conversions,
+    reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::cast_lossless,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::cast_possible_truncation,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::cast_precision_loss,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::cast_sign_loss,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::float_cmp,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::if_same_then_else,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::manual_midpoint,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::map_unwrap_or,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::must_use_candidate,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::needless_pass_by_value,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::struct_excessive_bools,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::too_many_lines,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "TODO(lint-2026-10-14): pre-existing wildcard match. docs/LINT_RULES.md"
+)]
 
 //! The lighting panel, the lamp sun, and the pointer step the camera frame uses.
 
@@ -48,6 +90,11 @@ pub const MENU_HIDE: u32 = u32::MAX - 5000;
 /// Press on the corner tab while the menu is hidden. The caller shows the menu.
 pub const MENU_SHOW: u32 = u32::MAX - 5001;
 const TITLE_ROW: u32 = u32::MAX - 5002;
+/// The title bar's float or dock button on a panel with [`State::dockable`].
+pub const MENU_DOCK: u32 = u32::MAX - 5003;
+const TOP_BAR: u32 = u32::MAX - 5004;
+/// Height of [`top_bar`], in pixels.
+pub const TOP_BAR_HEIGHT: f32 = 30.0;
 /// The settings panel. A game sets this id's [`InputPolicy`].
 pub const PANEL_ID: u32 = u32::MAX - 4095;
 
@@ -116,17 +163,26 @@ impl Pointer {
 #[derive(Clone, Debug)]
 pub struct State {
     pub panel_offset: [f32; 2],
-    pointer_x: f32,
-    pointer_y: f32,
-    down: bool,
-    dragging: bool,
+    /// `Some(top)`: the block panel is a drawer on the right edge of the
+    /// viewport, `top` pixels down, reaching 8 pixels short of the bottom,
+    /// and a drag does not move it. `None`: it floats at `panel_offset`.
+    pub dock: Option<f32>,
+    /// The block panel's title bar has a button that fires [`Action::Press`]
+    /// with [`MENU_DOCK`]: "float" while docked, "dock" while floating. The
+    /// game changes `dock`.
+    pub dockable: bool,
+    pub(crate) pointer_x: f32,
+    pub(crate) pointer_y: f32,
+    pub(crate) down: bool,
+    pub(crate) dragging: bool,
     /// Axis of the slider held by the current press.
     sliding: Option<u8>,
     /// Game slider held by the current press.
-    held: Option<u32>,
+    pub(crate) held: Option<u32>,
     /// The current press missed the panel, so look capture stays on.
-    look_hold: bool,
-    focus: Option<u32>,
+    pub(crate) look_hold: bool,
+    /// The element id that receives keys. A press sets it. A miss clears it.
+    pub focus: Option<u32>,
     /// Dropdown whose list is open. The list paints over the rest of the panel.
     open_drop: Option<u32>,
     drop_highlight: usize,
@@ -152,6 +208,22 @@ pub struct State {
     /// Per-panel wheel and key policy. Empty means the older path, which takes
     /// keys and the pointer the way it did before policies existed.
     pub input: FocusManager,
+    /// Outline masks for [`crate::TextFace::Outline`]. `None` keeps the bitmap.
+    pub outline: Option<crate::outline::OutlineFont>,
+    /// Role colors for [`crate::frame`]. The lighting panel does not read this.
+    pub theme: crate::theme::Theme,
+    /// Popup, dialog, or tooltip in front of the root. One layer at a time.
+    pub(crate) layer: Option<crate::layers::OpenLayer>,
+    /// Node under the pointer while a tooltip delay runs.
+    pub(crate) tooltip_id: Option<u32>,
+    /// Seconds the pointer has stayed on `tooltip_id`.
+    pub(crate) tooltip_secs: f32,
+    /// Node `frame` last dragged. Its rect keeps [`Self::drag_offset`].
+    pub(crate) drag_id: Option<u32>,
+    /// Pixels added to `drag_id` after layout.
+    pub(crate) drag_offset: [f32; 2],
+    /// Caret for each text field, keyed by element id. Missing means `0, 0`.
+    pub(crate) carets: BTreeMap<u32, crate::Caret>,
 }
 
 impl Default for State {
@@ -177,9 +249,19 @@ impl Default for State {
             section_frame: BTreeSet::new(),
             collapsed_sections: BTreeSet::new(),
             selected_tabs: BTreeMap::new(),
+            dock: None,
+            dockable: false,
             panel_hover: false,
             scroll: 0.0,
             input: FocusManager::default(),
+            outline: None,
+            theme: crate::theme::theme_dark(),
+            layer: None,
+            tooltip_id: None,
+            tooltip_secs: 0.0,
+            drag_id: None,
+            drag_offset: [0.0, 0.0],
+            carets: BTreeMap::new(),
         }
     }
 }
@@ -256,6 +338,11 @@ impl State {
         self.focus
     }
 
+    /// True while [`crate::frame`] is moving a draggable node.
+    pub fn dragging(&self) -> bool {
+        self.dragging
+    }
+
     fn toggle_section(&mut self, id: u32) {
         self.section_seen.insert(id);
         if !self.collapsed_sections.remove(&id) {
@@ -289,6 +376,8 @@ pub struct Paint {
     pub w: f32,
     pub h: f32,
     pub color: [f32; 3],
+    /// 1 is opaque. 0 draws nothing. The outline face stores coverage here.
+    pub alpha: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -302,6 +391,14 @@ pub struct Frame {
     pub tooltip: Option<String>,
     /// Events the panel took. A false field belongs to the game.
     pub consumed: Consumed,
+    /// Dirty rectangles. Empty until `DamageTracker` from PR #5 is on master.
+    pub damage: Vec<Rect>,
+    /// Events from [`crate::frame`]. The lighting panel leaves this empty.
+    pub events: Vec<crate::kind::Event>,
+    /// Radial marks from [`crate::frame`]. The lighting panel leaves this empty.
+    pub segments: Vec<crate::Segment>,
+    /// A navigation code changed focus or fired an event this frame.
+    pub keys_captured: bool,
 }
 
 /// Lay out the lighting panel and the lamp sun. Apply hover, press, and drag.
@@ -394,6 +491,10 @@ pub fn lighting_frame(
         look_capture,
         tooltip: None,
         consumed: Consumed::default(),
+        damage: Vec::new(),
+        events: Vec::new(),
+        segments: Vec::new(),
+        keys_captured: false,
     }
 }
 
@@ -501,8 +602,7 @@ impl PanelDropdown {
     fn selected_name(&self) -> String {
         self.choices
             .get(self.selected_index())
-            .map(|choice| choice.name.clone())
-            .unwrap_or_default()
+            .map_or_default(|choice| choice.name.clone())
     }
 }
 
@@ -553,8 +653,7 @@ impl PanelSlider {
     /// Discrete named steps. `value` selects the nearest step.
     pub fn named(id: u32, value: f64, steps: Vec<SliderStep>) -> Self {
         let text = slider::nearest_index(&steps, value)
-            .map(|index| steps[index].name.clone())
-            .unwrap_or_default();
+            .map_or_default(|index| steps[index].name.clone());
         let min = steps.first().map(|step| step.value).unwrap_or(0.0);
         let max = steps.last().map(|step| step.value).unwrap_or(min);
         Self {
@@ -710,7 +809,7 @@ pub fn button_panel_blocks(
     let mut tab_ids = Vec::new();
     collect_blocks(state, blocks, &mut visible, &mut section_ids, &mut tab_ids);
     let max_width = viewport[0] / 3.0;
-    let panel = block_panel(state, title, blocks, Some(max_width));
+    let panel = block_panel(state, title, blocks, Some(max_width), viewport[1]);
     finish_panel(
         state,
         panel,
@@ -727,7 +826,7 @@ pub fn button_panel_blocks(
 
 fn drag_panel(state: &mut State, pointer: Pointer) {
     let press_edge = pointer.down && !state.down;
-    if state.dragging && pointer.down && !press_edge {
+    if state.dock.is_none() && state.dragging && pointer.down && !press_edge {
         state.panel_offset[0] += pointer.x - state.pointer_x;
         state.panel_offset[1] += pointer.y - state.pointer_y;
     }
@@ -760,7 +859,7 @@ fn panel_tree(
     let inner = max_width.map(|width| (width - 16.0).max(text::CELL_W));
     panel
         .children
-        .push(title_bar(own + 1, title, fill, inner, palette, hide));
+        .push(title_bar(own + 1, title, fill, inner, palette, hide, None));
     if sections.is_empty() {
         for (index, item) in rows.iter().enumerate() {
             panel.children.push(row_node(
@@ -817,7 +916,7 @@ fn panel_tree(
     panel
 }
 
-fn block_panel(state: &State, title: &str, blocks: &[PanelBlock], max_width: Option<f32>) -> Node {
+fn block_panel(state: &State, title: &str, blocks: &[PanelBlock], max_width: Option<f32>, viewport_h: f32) -> Node {
     let palette = state.palette;
     let fill = surface(palette);
     let own = PANEL_ID;
@@ -827,6 +926,20 @@ fn block_panel(state: &State, title: &str, blocks: &[PanelBlock], max_width: Opt
     panel.gap = 6.0;
     panel.place = Some(Place::point([0.0, 0.0], [0.0, 0.0], state.panel_offset));
     panel.draggable = true;
+    if let Some(top) = state.dock {
+        // A drawer: its top-right corner on the viewport's right edge.
+        panel.place = Some(Place::point([1.0, 0.0], [1.0, 0.0], [0.0, top]));
+        panel.draggable = false;
+        panel.height = Sizing::Fit {
+            // The page scrolls from 8 pixels above the bottom edge: the
+            // drawer ends there, so an empty one does not scroll.
+            min: (viewport_h - top - 8.0).max(0.0),
+            max: f32::INFINITY,
+        };
+    }
+    let dock_word = state
+        .dockable
+        .then_some(if state.dock.is_some() { "float" } else { "dock" });
     paint_looks(&mut panel, chrome_looks(palette));
     if let Some(max_width) = max_width {
         panel.width = Sizing::Fit {
@@ -837,7 +950,7 @@ fn block_panel(state: &State, title: &str, blocks: &[PanelBlock], max_width: Opt
     let inner = max_width.map(|width| (width - 16.0).max(text::CELL_W));
     panel
         .children
-        .push(title_bar(own + 1, title, fill, inner, palette, true));
+        .push(title_bar(own + 1, title, fill, inner, palette, true, dock_word));
     let columns = inner.map(check_columns).unwrap_or(CHECK_COLUMNS);
     let cell = inner
         .map(|width| check_cell(width, columns))
@@ -1122,10 +1235,7 @@ fn focusable_ids(
         let widget = bars.iter().any(|bar| bar.id == item.id)
             || drops.iter().any(|drop| drop.id == item.id)
             || checks.iter().any(|check| check.id == item.id)
-            || matches!(
-                item.action,
-                Some(Action::Press(_) | Action::Toggle { .. })
-            );
+            || matches!(item.action, Some(Action::Press(_) | Action::Toggle { .. }));
         if widget {
             ranked.push((rect.y, rect.x, item.id));
         }
@@ -1266,6 +1376,7 @@ fn title_bar(
     inner: Option<f32>,
     palette: Option<Palette>,
     hide: bool,
+    dock: Option<&'static str>,
 ) -> Node {
     if !hide {
         return capped_label(label_id, title, fill, inner);
@@ -1279,9 +1390,18 @@ fn title_bar(
             max: inner,
         };
     }
-    let label_max = inner.map(|width| (width - 64.0).max(text::CELL_W));
+    let buttons = if dock.is_some() { 128.0 } else { 64.0 };
+    let label_max = inner.map(|width| (width - buttons).max(text::CELL_W));
     row.children
         .push(capped_label(label_id, title, fill, label_max));
+    if let Some(word) = dock {
+        row.children.push(control(
+            MENU_DOCK,
+            word,
+            Action::Press(MENU_DOCK),
+            palette,
+        ));
+    }
     row.children.push(control(
         MENU_HIDE,
         "hide",
@@ -1289,6 +1409,87 @@ fn title_bar(
         palette,
     ));
     row
+}
+
+/// A bar across the top of the viewport, [`TOP_BAR_HEIGHT`] tall, with one
+/// button for each of `buttons`, left to right. A press on a button fires
+/// [`Action::Press`] with its id; `selected` draws it held. A press on the
+/// bar is not a press on the picture: `look_capture` is true only for a
+/// press that missed the bar. The bar keeps its own [`State`].
+pub fn top_bar(state: &mut State, buttons: &[PanelButton], viewport: [f32; 2], pointer: Pointer) -> Frame {
+    refresh_palette(state);
+    let palette = state.palette;
+    let mut bar = Node::new(TOP_BAR);
+    bar.direction = Direction::LeftToRight;
+    bar.pad = Pad::all(3.0);
+    bar.gap = 4.0;
+    bar.width = Sizing::Fixed(viewport[0]);
+    bar.height = Sizing::Fixed(TOP_BAR_HEIGHT);
+    bar.place = Some(Place::point([0.0, 0.0], [0.0, 0.0], [0.0, 0.0]));
+    paint_looks(&mut bar, chrome_looks(palette));
+    for button in buttons {
+        let mut node = control(button.id, &button.text, Action::Press(button.id), palette);
+        if button.selected {
+            let looks = control_looks(palette);
+            node.idle = looks.pressed;
+            node.hover = looks.pressed;
+            node.pressed = looks.pressed;
+        }
+        bar.children.push(node);
+    }
+    let items = layout::layout(&bar, Space::Screen, viewport, None);
+    let press_edge = pointer.down && !state.down;
+    let hit = items
+        .iter()
+        .rev()
+        .find(|item| item.rect.contains(pointer.x, pointer.y));
+    let mut actions = Vec::new();
+    let mut look_capture = false;
+    if press_edge {
+        if let Some(item) = hit {
+            state.look_hold = false;
+            if let Some(action) = item.action {
+                actions.push(action);
+            }
+        } else {
+            state.look_hold = true;
+            look_capture = true;
+        }
+    } else if pointer.down && state.look_hold {
+        look_capture = true;
+    }
+    let mut shown = Vec::new();
+    let mut paints = Vec::new();
+    for item in &items {
+        let look = choose(item, pointer.down, hit.map(|hit| hit.id), None);
+        shown.push(Shown {
+            id: item.id,
+            rect: item.rect,
+            look,
+            idle: item.idle,
+            text: item.text.clone(),
+        });
+        push_paints(&mut paints, item, look, palette, None, false);
+    }
+    state.pointer_x = pointer.x;
+    state.pointer_y = pointer.y;
+    state.down = pointer.down;
+    state.panel_hover = hit.is_some();
+    if !pointer.down {
+        state.look_hold = false;
+    }
+    Frame {
+        shown,
+        paints,
+        actions,
+        look_capture,
+        tooltip: None,
+        consumed: Consumed::default(),
+        damage: Vec::new(),
+        events: Vec::new(),
+        segments: Vec::new(),
+        keys_captured: false,
+    }
 }
 
 /// A small tab in the top-left corner. A press fires [`Action::Press`] with [`MENU_SHOW`].
@@ -1344,6 +1545,10 @@ pub fn show_menu_tab(state: &mut State, viewport: [f32; 2], pointer: Pointer) ->
         look_capture,
         tooltip: None,
         consumed: Consumed::default(),
+        damage: Vec::new(),
+        events: Vec::new(),
+        segments: Vec::new(),
+        keys_captured: false,
     }
 }
 
@@ -1561,7 +1766,7 @@ impl PageScroll {
         let mut rect = item.rect;
         if let Some(clip) = self.clip {
             if self.body.contains(&item.id) {
-                rect = intersect(rect, clip).unwrap_or(Rect {
+                rect = layout::intersect(rect, clip).unwrap_or(Rect {
                     x: 0.0,
                     y: 0.0,
                     w: 0.0,
@@ -1701,22 +1906,6 @@ fn sticky_item(items: &[Item], id: u32, panel_id: u32, strips: &[u32]) -> bool {
     false
 }
 
-fn intersect(a: Rect, b: Rect) -> Option<Rect> {
-    let x0 = a.x.max(b.x);
-    let y0 = a.y.max(b.y);
-    let x1 = (a.x + a.w).min(b.x + b.w);
-    let y1 = (a.y + a.h).min(b.y + b.h);
-    if x1 <= x0 || y1 <= y0 {
-        None
-    } else {
-        Some(Rect {
-            x: x0,
-            y: y0,
-            w: x1 - x0,
-            h: y1 - y0,
-        })
-    }
-}
 
 struct PanelTargets<'a> {
     sections: &'a [u32],
@@ -1894,7 +2083,9 @@ fn finish_panel(
             consumed.wheel = true;
         }
         list_closed = was_open.is_some() && state.open_drop.is_none() && pointer.key_dismiss;
-        if keys_open && !legacy && (pointer.key_dec || pointer.key_inc || pointer.key_activate || list_closed)
+        if keys_open
+            && !legacy
+            && (pointer.key_dec || pointer.key_inc || pointer.key_activate || list_closed)
         {
             consumed.keys = true;
         }
@@ -1944,8 +2135,7 @@ fn finish_panel(
                 drops: &drops,
                 checks: &checks,
             };
-            if step_or_move_focus(state, &items, &page, &widgets, pointer, &mut actions)
-            {
+            if step_or_move_focus(state, &items, &page, &widgets, pointer, &mut actions) {
                 consumed.keys = true;
             }
             if pointer.key_activate
@@ -1979,7 +2169,8 @@ fn finish_panel(
             }
         }
     }
-    if policy.is_some_and(|policy| policy.wheel == FocusPolicy::Modal) && pointer.wheel_y.abs() >= 1.0e-4
+    if policy.is_some_and(|policy| policy.wheel == FocusPolicy::Modal)
+        && pointer.wheel_y.abs() >= 1.0e-4
     {
         consumed.wheel = true;
     }
@@ -2017,7 +2208,7 @@ fn finish_panel(
         };
         if let Some(clip) = clip {
             for paint in &mut part {
-                if let Some(rect) = intersect(
+                if let Some(rect) = layout::intersect(
                     Rect {
                         x: paint.x,
                         y: paint.y,
@@ -2080,6 +2271,10 @@ fn finish_panel(
         look_capture,
         tooltip,
         consumed,
+        damage: Vec::new(),
+        events: Vec::new(),
+        segments: Vec::new(),
+        keys_captured: false,
     }
 }
 
@@ -2524,7 +2719,7 @@ fn push_tip(out: &mut Vec<Paint>, viewport: [f32; 2], anchor_x: f32, anchor_y: f
 
 /// Write one control onto the first lamp. Intensity scales `Light.color`.
 pub fn apply_lamp(scene: &mut Scene, action: Action) {
-    let Some(light) = scene.lights.first_mut() else {
+    let Some(light) = scene.light_at_mut(0) else {
         return;
     };
     match action {
@@ -3046,6 +3241,7 @@ fn push_rect(out: &mut Vec<Paint>, rect: Rect, color: [f32; 3]) {
         w: rect.w,
         h: rect.h,
         color,
+        alpha: 1.0,
     });
 }
 
@@ -3102,5 +3298,6 @@ fn push_blot(out: &mut Vec<Paint>, blot: Blot, color: [f32; 3]) {
         w: blot.w,
         h: blot.h,
         color,
+        alpha: 1.0,
     });
 }

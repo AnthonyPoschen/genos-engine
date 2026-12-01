@@ -4,6 +4,9 @@
 //! and instances, plus the existing `.gbake` key per mesh from
 //! `genos_bake::load_or_bake`. The cook builds no SDF of its own.
 //!
+//! Each mesh also gets the geometry-LOD stage 1 chain: four levels from
+//! `meshopt_simplify` (100/50/25/12.5 %), object-space error in metres.
+//!
 //! The record is a `.gcook` file named by the source `AssetId`. Its header lists
 //! every input hash and the settings hash, so an unchanged input is skipped
 //! without decoding it. A SHA-256 trailer covers the whole file, so a load that
@@ -12,6 +15,7 @@
 
 mod format;
 pub mod ktx2;
+mod lod;
 mod package;
 mod parallel;
 mod texture;
@@ -19,10 +23,17 @@ mod texture;
 use std::path::{Path, PathBuf};
 
 use genos_bake::{load_or_bake, BakeMesh, BakeSettings};
-use genos_load::{hex, sha256, ByteSource, GltfMesh, ImportDoc, LoadError, MeshInstance, Sha256};
+use genos_load::{
+    decode_skin, encode_skin, hex, sha256, skin_path, ByteSource, GltfMesh, ImportDoc, LoadError,
+    MeshInstance, Sha256, SkinCook, SkinPrimitive,
+};
 
 pub use format::{decode, encode, Input, FORMAT_VERSION, MAGIC};
-pub use package::{manifest, package, Manifest};
+pub use lod::{
+    lod_chain, lod_cover_budget_hits, LOD_COUNT, LOD_COVER_QUERY_BUDGET, LOD_COVER_STOP_M,
+    LOD_RATIOS, LOD_TARGET_ERROR_M,
+};
+pub use package::{manifest, package, package_files, Manifest, PackageFile};
 pub use parallel::{map_by_cost, Threads};
 pub use texture::{
     cook_textures, cook_textures_file, cook_textures_with, decode_textures, encode_image,
@@ -30,12 +41,15 @@ pub use texture::{
     CookedTextures, TEXTURE_MAGIC, TEXTURE_VERSION,
 };
 
-/// One cooked mesh: the glTF primitives as imported and the bake key.
+/// One cooked mesh: the glTF primitives as imported, the bake key, and the LOD chain.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CookedMesh {
+    /// Level 0. The draw path still reads this until a later stage selects a level.
     pub mesh: GltfMesh,
     /// `BakeMesh::content_key` for the cook's bake settings.
     pub bake_key: u64,
+    /// Four levels. Level 0 matches `mesh` and its error is 0.
+    pub lods: Vec<genos_load::MeshLod>,
 }
 
 /// A cooked source file.
@@ -96,6 +110,7 @@ impl From<std::io::Error> for CookError {
 pub fn settings_hash(s: &BakeSettings) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(&FORMAT_VERSION.to_le_bytes());
+    lod::stamp_settings(&mut h);
     for v in [s.voxels_per_side, s.voxel_min, s.voxel_max, s.card_texel] {
         h.update(&v.to_bits().to_le_bytes());
     }
@@ -139,8 +154,10 @@ pub fn cook_with(
         |&i| {
             let baked =
                 load_or_bake(&BakeMesh::from_gltf(scene, i), settings).map_err(CookError::Bake)?;
+            let mesh = scene.meshes[i].clone();
             Ok(CookedMesh {
-                mesh: scene.meshes[i].clone(),
+                lods: lod::lod_chain(&mesh),
+                mesh,
                 bake_key: baked.key,
             })
         },
@@ -197,6 +214,8 @@ pub struct AssetCook {
     pub record: (Outcome, PathBuf),
     /// The `.gtex`, when textures were asked for.
     pub textures: Option<(Outcome, PathBuf)>,
+    /// The `.gskin`, when the source has a skin.
+    pub skin: Option<(Outcome, PathBuf)>,
 }
 
 /// Cook a glTF file's `.gcook` and, with `textures`, its `.gtex`. Each record
@@ -221,9 +240,14 @@ pub fn cook_asset(
     let id = sha256(&bytes);
     let path = cooked_path(out, &id);
     let tex_path = textures_path(out, &id);
+    let skin_file = skin_path(out, &id);
     let mesh_fresh =
         std::fs::read(&path).is_ok_and(|existing| up_to_date(&existing, &bytes, dir, settings));
     let tex_fresh = !textures || texture::textures_fresh(&tex_path, &bytes, dir);
+    let skin_bytes = std::fs::read(&skin_file).ok();
+    let skin_fresh = skin_bytes
+        .as_deref()
+        .is_some_and(|existing| skin_up_to_date(existing, &bytes, dir, settings));
     let outcome = |fresh: bool| {
         if fresh {
             Outcome::UpToDate
@@ -231,11 +255,16 @@ pub fn cook_asset(
             Outcome::Cooked
         }
     };
-    let result = AssetCook {
+    let mut result = AssetCook {
         record: (outcome(mesh_fresh), path.clone()),
         textures: textures.then(|| (outcome(tex_fresh), tex_path.clone())),
+        skin: skin_bytes
+            .is_some()
+            .then(|| (outcome(skin_fresh), skin_file.clone())),
     };
-    if mesh_fresh && tex_fresh {
+    // A missing `.gskin` beside a fresh `.gcook` is a rigid asset. Removing the
+    // skin file does not rebuild it until the geometry record is stale.
+    if mesh_fresh && tex_fresh && (skin_fresh || skin_bytes.is_none()) {
         return Ok(result);
     }
     let doc = genos_load::import_bytes(&bytes, &|uri| {
@@ -256,6 +285,17 @@ pub fn cook_asset(
         }
         Ok(())
     };
+    let write_skin = || -> Result<Option<(Outcome, PathBuf)>, CookError> {
+        let Some(scene) = doc.scene.as_ref() else {
+            return Ok(None);
+        };
+        if scene.skins.is_empty() {
+            return Ok(None);
+        }
+        let encoded = encode_skin(&skin_of(&doc, settings)?).map_err(skin_error)?;
+        genos_load::write_atomic(&skin_file, &encoded.bytes)?;
+        Ok(Some((Outcome::Cooked, skin_file.clone())))
+    };
     if threads.get() > 1 && !mesh_fresh && !tex_fresh {
         std::thread::scope(|scope| {
             let tex = scope.spawn(write_tex);
@@ -268,7 +308,75 @@ pub fn cook_asset(
         write_mesh()?;
         write_tex()?;
     }
+    if !skin_fresh {
+        result.skin = write_skin()?;
+        if result.skin.is_none() {
+            let _ = std::fs::remove_file(&skin_file);
+        }
+    }
     Ok(result)
+}
+
+fn skin_error(err: genos_load::CookedError) -> CookError {
+    match err {
+        genos_load::CookedError::Corrupt(why) => CookError::Corrupt(why),
+        genos_load::CookedError::Io(err) => CookError::Io(err),
+    }
+}
+
+fn skin_of(doc: &ImportDoc, settings: &BakeSettings) -> Result<SkinCook, CookError> {
+    let scene = doc.scene.as_ref().ok_or(CookError::NoScene)?;
+    let mut primitives = Vec::new();
+    let mut primitive_mesh = Vec::new();
+    for (mesh_index, mesh) in scene.meshes.iter().enumerate() {
+        for primitive in &mesh.primitives {
+            primitives.push(SkinPrimitive {
+                joints: primitive.joints.clone(),
+                weights: primitive.weights.clone(),
+            });
+            primitive_mesh.push(mesh_index);
+        }
+    }
+    let mut mesh_skin = vec![None; scene.meshes.len()];
+    for instance in &scene.instances {
+        if instance.skin.is_some() && mesh_skin.get(instance.mesh) == Some(&None) {
+            mesh_skin[instance.mesh] = instance.skin;
+        }
+    }
+    Ok(SkinCook {
+        asset_id: doc.asset_id,
+        settings: settings_hash(settings),
+        inputs: inputs_of(doc)
+            .into_iter()
+            .map(|input| (input.uri, input.hash))
+            .collect(),
+        skins: scene.skins.clone(),
+        clips: scene.clips.clone(),
+        instance_skins: scene
+            .instances
+            .iter()
+            .map(|instance| instance.skin)
+            .collect(),
+        mesh_skin,
+        primitives,
+        primitive_mesh,
+        notes: scene.skin_notes.clone(),
+    })
+}
+
+fn skin_up_to_date(existing: &[u8], source: &[u8], dir: &Path, settings: &BakeSettings) -> bool {
+    let Ok(decoded) = decode_skin(existing) else {
+        return false;
+    };
+    if decoded.asset_id != sha256(source) || decoded.settings != settings_hash(settings) {
+        return false;
+    }
+    let inputs = decoded
+        .inputs
+        .into_iter()
+        .map(|(uri, hash)| Input { uri, hash })
+        .collect::<Vec<_>>();
+    inputs_match(&inputs, source, dir)
 }
 
 fn up_to_date(existing: &[u8], source: &[u8], dir: &Path, settings: &BakeSettings) -> bool {

@@ -26,6 +26,11 @@ cargo run --release -p genos-physics-debug -- --mcp                           # 
 | `layer_filter` | Two overlapping debris spheres. | `pair_tests` stays 0 |
 | `sleep_island` | Two separated stacks. | both islands sleep; a displaced sphere wakes one |
 | `chassis_rest` | 1 200 kg chassis, four wheel rays, static plane, awake for 180 steps. | `a_chassis_rests_on_four_springs` |
+| `locked_wheel` | That chassis at the settled height, 10 m/s, wheels locked, slip curve on, 60 steps. | `a_locked_wheel_slows_the_car_and_a_free_wheel_rolls` |
+| `first_gear` | That chassis at rest, throttle 1, gear 0, ratio 3, open differential, 120 steps. | `first_gear_drives_forward_and_an_open_diff_spins_the_free_wheel` |
+| `aero_trim` | 1 000 kg aircraft trimmed at 50 m/s and 100 m for 120 steps. | `a_trimmed_aircraft_holds_altitude_and_speed` |
+| `gear_miss` | A1 aircraft plus four wheel rays that miss, for 120 steps. | `a_gear_that_misses_matches_the_aircraft` |
+| `gear_plane` | 1 000 kg aircraft on four springs at 20 m/s, awake for 180 steps. | `a_gear_on_the_plane_shares_the_weight` |
 | `thruster` | 1 000 kg cube, one offset thruster, gravity zero, 60 steps. | `a_thruster_in_zero_gravity_matches_force_and_torque` |
 | `orbit` | Circular orbit at 1e7 m, gravity zero, a second body with no orbit, 200 steps of 1/60 s. | `a_circular_orbit_at_1e7_metres_keeps_its_radius` |
 
@@ -38,11 +43,13 @@ files describe lighting geometry and have no bodies, masses or velocities.
 `pair_slices`, `dynamic_pair_impulses`, `linear_energy`, `rotational_energy`,
 `max_speed`, `min_y`, `hash`, `contact_points`, `sleeping_bodies`,
 `pair_tests`, `broadphase_builds`, `tree_nodes`, `islands`, `awake_bodies`,
-`solver_bodies`, `wheel_rays`, `vehicle_count`, and `orbit_radius_m`. `hash`
-is FNV-1a over every body's pose and velocities, then each stored wheel length,
-bit for bit. An orbit also mixes its wide position, wide velocity, and
-gravitational parameter. The hash then mixes `World.origin`. Equal hashes at a
-step mean equal state. A world with no vehicle hashes the bodies and the origin.
+`solver_bodies`, `wheel_rays`, `vehicle_count`, `tyre_contacts`, `drive_wheels`, and `orbit_radius_m`. `hash` is
+FNV-1a over every body's pose and velocities, then each stored wheel length
+and that wheel's omega, bit for bit. An orbit also mixes its wide position, wide velocity, and
+gravitational parameter. The hash then mixes `World.origin`. Equal hashes at a step mean equal state.
+A world with no vehicle hashes the bodies and the origin. `tyre_contacts` counts wheels
+that applied a slip force. A G1 ray with radius 0 stays at 0. `drive_wheels`
+counts driven wheels that received a non-zero axle share. An open clutch stays at 0.
 `orbit_radius_m` is 0 when the scene has no orbit.
 
 ## MCP and `POST /cmd/<name>`
@@ -57,10 +64,14 @@ step mean equal state. A world with no vehicle hashes the bodies and the origin.
 A picker hotkey, presets, a loop and screenshots all need a window. They come
 with a debug draw.
 
-`chassis_rest` is the G1 trial, `thruster` is the S1 trial, and `orbit` is
-the S2 trial from [ADR 0040](../../docs/adr/0040-vehicle-domains.md). The
-thruster scene starts awake. A chassis that begins that scene asleep, with the
-thruster already open, wakes on the first step. The orbit scene steps at 1/60 s.
-The 200 steps of 1 s radius gate is the physics test, not this harness. The ADR
-stays proposed. A1 would add `aero_trim` on this same headless path. That scene
-is not here. Sea has no scene.
+`chassis_rest` is the G1 trial, `locked_wheel` is the P28 slip curve, `first_gear`
+is the P29 gearbox and open differential, `aero_trim` is the A1 trial,
+`gear_miss` with `gear_plane` is the T1 trial, `thruster` is the S1 trial, and
+`orbit` is the S2 trial from [ADR 0040](../../docs/adr/0040-vehicle-domains.md). `aero_trim` starts
+awake. A chassis that begins that scene asleep, with the trim throttle already
+open and its velocity cleared, wakes on the first step and takes that step's
+gravity. `thruster` starts awake. A chassis that begins that scene asleep, with
+the thruster already open, wakes on the first step. The orbit scene steps at 1/60 s.
+The 200 steps of 1 s radius gate is the physics test, not this harness. The ADR stays proposed.
+An idle space payload does not change a landing chassis. A live thruster does.
+Sea has no scene. Steering is not a scene here.

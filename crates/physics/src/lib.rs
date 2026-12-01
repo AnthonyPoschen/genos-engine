@@ -29,11 +29,12 @@
 //! contact run in that call. Contact tests the pairs the static tree and the
 //! dynamic tree report. A static body is not in the dynamic tree, and two
 //! statics are not a pair.
-//! Gravity is along -Y. There is no air drag. Shapes are a sphere, a capsule,
-//! a box, a plane, and a mesh reduced to a few convex pieces.
+//! Gravity is along -Y. A body has no air drag unless an aircraft payload is
+//! set. Shapes are a sphere, a capsule, a box, a plane, and a mesh reduced to
+//! a few convex pieces.
 //! A vehicle is optional state on one chassis body. An empty vehicle list
 //! leaves this step unchanged. A wide orbit, when set, replaces that chassis
-//! linear pose after the gyroscopic step.
+//! linear pose after the gyroscopic step and again after contact.
 
 mod broadphase;
 mod ccd;
@@ -45,7 +46,8 @@ mod solver;
 mod vehicle;
 
 pub use vehicle::{
-    chassis_rest_world, circular_orbit_world, thruster_world, Aircraft, GroundContact, Orbit,
+    aero_trim_world, chassis_rest_world, circular_orbit_world, first_gear_world, gear_miss_world,
+    gear_plane_world, locked_wheel_world, thruster_world, Aircraft, Drive, GroundContact, Orbit,
     SpaceCraft, Thruster, Vehicle, Wheel, WheeledGround, WidePos, ORBIT_GM, ORBIT_RADIUS_M,
 };
 
@@ -278,6 +280,12 @@ pub struct StepStats {
     pub wheel_rays: u32,
     /// Vehicles stored on the world. An empty list stays zero.
     pub vehicle_count: u32,
+    /// Wheels that applied a slip force this step. A miss, a sleep, and a
+    /// wheel with no radius stay at zero.
+    pub tyre_contacts: u32,
+    /// Driven wheels that received a non-zero axle share this step. An open
+    /// clutch, a missing drive block, and a gear index past the ratio list stay at zero.
+    pub drive_wheels: u32,
 }
 
 impl StepStats {
@@ -298,6 +306,8 @@ impl StepStats {
             solver_bodies: 0,
             wheel_rays: 0,
             vehicle_count: 0,
+            tyre_contacts: 0,
+            drive_wheels: 0,
         }
     }
 }
@@ -630,6 +640,7 @@ pub fn step(world: &mut World, dt: f32) {
     world.change_records.clear();
     world.islands.bind(world.broadphase.dynamic_ids());
     if !world.vehicles.is_empty() {
+        vehicle::wake_sleeping_aircraft(world);
         vehicle::wake_sleeping_thrusters(world);
     }
     let gravity = world.gravity;
@@ -694,9 +705,9 @@ pub fn step(world: &mut World, dt: f32) {
         world.speculative_margin,
         &mut world.step_stats,
     );
-    if !world.vehicles.is_empty() {
-        vehicle::sync_orbits(world, dt);
-    }
+    // The orbit advanced in the space pass. Drop the extra translation from
+    // `integrate_body` so the contact query sees the wide pose.
+    publish_orbits(world);
     // The narrow phase is built once. Later passes move the stored local
     // points with the bodies and separate again, without another SAT.
     world.broadphase.prepare(&world.bodies);
@@ -716,9 +727,19 @@ pub fn step(world: &mut World, dt: f32) {
             pass == 0,
         ));
     }
+    // A contact push does not keep a second linear pose. Sleep reads this velocity.
+    publish_orbits(world);
     close_step(world, hits, dt);
     if !world.breakables.is_empty() {
         destruction::after_step(world, dt);
+    }
+    // Destruction can move the chassis. Write the wide pose again.
+    publish_orbits(world);
+}
+
+fn publish_orbits(world: &mut World) {
+    if !world.vehicles.is_empty() {
+        vehicle::publish_orbit_poses(world);
     }
 }
 

@@ -1,0 +1,117 @@
+//! Named production guards for lighting and render picture gates.
+//!
+//! A shipping build never enables the `knockout` feature, so [`guard`] is
+//! always true. Tests that prove a gate grades the production behaviour run
+//! with `--features knockout` and `GENOS_KNOCKOUT` set to the guard they are
+//! removing. The gate must then go red.
+
+/// The surface-cache value writes.
+///
+/// Stage F0 knocks this out so a presented-frame test can prove it reads the
+/// picture. The passes still run: dropping the cache dispatches faults
+/// lavapipe. The freeze bit stops the value write, so the probe mix stays.
+/// There is no tile-fill pass yet.
+pub const CACHE_FILL: &str = "cache_fill";
+
+/// Include direct lamp and sun light in the presented compose.
+pub const DIRECT_IN_COMPOSE: &str = "direct_in_compose";
+
+/// Include bounce (indirect) light in the presented compose.
+pub const BOUNCE_IN_COMPOSE: &str = "bounce_in_compose";
+
+/// A moving point lamp keeps a smooth wall.
+///
+/// Shipping pipelines specialize constant 0 to 4. Nonzero turns on the
+/// importance cutoff (the value is not a lamp count) and constant 2 to 1
+/// (a changed ball keeps history and reweights it). Constant 1 is the cache
+/// slot count. Knocking this out sets 0 and 2 to 0: the pixel takes the
+/// reservoir, and a changed ball drops that history. The presented wall grains.
+pub const MOVING_LAMP_WALL: &str = "moving_lamp_wall";
+
+/// A pixel shadow of a lamp or the sun aims at the disc.
+///
+/// Knocking this out aims that ray at the centre, so the presented penumbra
+/// collapses to a hard edge.
+pub const LAMP_DISC: &str = "lamp_disc";
+
+/// The cone-traced cascades size their tables from the voxel layer's cap.
+///
+/// Knocking this out sizes them for a sixteenth of the screen's probes, so
+/// cascade 0 runs past its cap, probes are dropped, and which ones depends on
+/// the GPU's thread order: the presented frame no longer comes back bit for bit.
+pub const CONE_TABLE_CAP: &str = "cone_table_cap";
+
+/// The cone-traced cascades seat each probe on its field voxel's surface.
+///
+/// Knocking this out seats it on the mean of the pixels it stands for (the
+/// stage-2 rule): the seat follows what the camera sees, and a turn moves it.
+pub const CONE_FIELD_SEAT: &str = "cone_field_seat";
+
+/// The cone-traced cascades write every point lamp into the lamp hash each frame.
+///
+/// Knocking this out writes the lamps once, when the field becomes resident,
+/// and keeps that hash (the lamps baked into the field, as before): a lamp
+/// that moves leaves its light where it was.
+pub const CONE_LAMP_FOLLOW: &str = "cone_lamp_follow";
+
+/// The cone-traced cascades give a metal its specular light: the sun's and
+/// the lamps' highlights and the specular cone (`cone_cascades.specular`).
+///
+/// Knocking this out draws a metal with its diffuse albedo alone, base
+/// colour times (1 - metallic), as before: a full metal is black.
+pub const CONE_SPECULAR: &str = "cone_specular";
+
+/// True when the named production guard is in force.
+#[must_use]
+#[inline]
+pub fn guard(name: &str) -> bool {
+    #[cfg(not(feature = "knockout"))]
+    {
+        let _ = name;
+        true
+    }
+    #[cfg(feature = "knockout")]
+    {
+        !knocked_out(name)
+    }
+}
+
+#[cfg(feature = "knockout")]
+fn knocked_out(name: &str) -> bool {
+    knockout_list().iter().any(|item| item == name)
+}
+
+/// Comma-separated guard names listed in `GENOS_KNOCKOUT`.
+#[cfg(feature = "knockout")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "test-only feature: CI sets GENOS_KNOCKOUT for one cargo test process"
+)]
+fn knockout_list() -> Vec<String> {
+    match std::env::var("GENOS_KNOCKOUT") {
+        Ok(value) => value
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_string)
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+#[cfg(all(test, not(feature = "knockout")))]
+mod tests {
+    #[test]
+    fn a_named_guard_stays_on_in_the_shipping_build() {
+        assert!(super::guard(super::CACHE_FILL));
+        assert!(super::guard(super::DIRECT_IN_COMPOSE));
+        assert!(super::guard(super::BOUNCE_IN_COMPOSE));
+        assert!(super::guard(super::MOVING_LAMP_WALL));
+        assert!(super::guard(super::LAMP_DISC));
+        assert!(super::guard(super::CONE_TABLE_CAP));
+        assert!(super::guard(super::CONE_FIELD_SEAT));
+        assert!(super::guard(super::CONE_LAMP_FOLLOW));
+        assert!(super::guard(super::CONE_SPECULAR));
+        assert!(super::guard("unknown_guard"));
+    }
+}

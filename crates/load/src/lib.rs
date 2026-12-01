@@ -8,16 +8,18 @@
 //! Decoders read bytes. They do not open a window, an audio device, or a socket.
 //! [`FileSource`] and [`MemorySource`] share one decode path.
 
-mod animation;
+mod adpcm;
 mod bin;
 mod cache;
 mod cooked;
 mod emitters;
 mod error;
 mod gltf;
+mod gskin;
 mod import;
 mod inflate;
 mod jpeg;
+mod lod;
 mod material;
 mod mesh;
 mod mips;
@@ -25,6 +27,7 @@ mod pages;
 mod png;
 mod sha256;
 mod shade;
+mod skin;
 mod source;
 mod stream;
 mod texture;
@@ -32,11 +35,10 @@ mod ttf;
 mod vram;
 mod wav;
 
-pub use animation::{Animation, Transform, TransformKey};
 pub use cache::{object_path, store_import, store_object, write_atomic};
 pub use cooked::{
     cooked_path, decode_geometry, decode_images, textures_path, CookedError, CookedGeometry,
-    CookedImage, CookedImages, Package,
+    CookedImage, CookedImages, Package, GCOOK_VERSION,
 };
 pub use emitters::{
     double_count, furnace_wall, material_flag_needs_value, settled_wall, should_promote, Enclosure,
@@ -47,14 +49,27 @@ pub use gltf::{
     image_spaces, transform_point, AlphaMode, GltfMesh, GltfScene, LoadPhases, MeshInstance,
     PbrMaterial, Primitive, Sampler, TextureSlot,
 };
+pub use gskin::{
+    decode_skin, encode_skin, skin_path, DecodedSkin, EncodedSkin, SkinCook, SkinPrimitive,
+    GSKIN_MAGIC, GSKIN_VERSION,
+};
 pub use import::{import_bytes, import_file, ImportDoc, Note, Support};
+pub use lod::{
+    max_axis_scale, nearest_view_depth, screen_error_px, select_lod, view_for_instance,
+    LodInstance, LodView, MeshLod, LOD_BIAS_LOW, LOD_ERROR_PX_HIGH, LOD_ERROR_PX_LOW,
+    LOD_ERROR_PX_MED, LOD_HYSTERESIS,
+};
 pub use material::Material;
 pub use mesh::{Mesh, Triangle};
 pub use mips::{mip_chain, normal_from_bytes, Mip, MipSpace};
 pub use pages::{mib_f32, miss_colour, HotReload, MaterialWatch};
 pub use png::Image;
-pub use sha256::{hex, sha256, Sha256};
+pub use sha256::{hex, sha256, AssetId, Sha256};
 pub use shade::{shade_sets, shade_uv, ShadeSample};
+pub use skin::{
+    joint_index, pack_influences, rest_model, sample_channel, sample_clip, Channel, ChannelPath,
+    Clip, InfluenceFlags, Interpolation, Joint, PackedInfluences, Skin, IDENTITY_BIND,
+};
 pub use source::{ByteSource, FileSource, MemorySource};
 pub use stream::{
     gate_rows, texel_rho, wanted_mip, BusMeter, Derivatives, GateRows, PendingCopy, Sampled,
@@ -66,6 +81,9 @@ pub use vram::{
     headroom_bytes, is_device_oom, retry_device_alloc, AllocError, Budget as VramBudget, Headroom,
     HeapSlice, DEFAULT_HEADROOM_FLOOR_MB, DEFAULT_HEADROOM_PERCENT, DEVICE_OOM,
     FALLBACK_HEAP_DIVISOR,
+};
+pub use adpcm::{
+    audio_cook_fallbacks, cook_ima, load_audio, parse_cooked, resident_clip, CookedAudio, ImaCursor,
 };
 pub use wav::Pcm;
 
@@ -156,11 +174,6 @@ pub fn load_mesh(source: &dyn ByteSource) -> Result<Mesh, LoadError> {
 /// Decode a text material description.
 pub fn load_material(source: &dyn ByteSource) -> Result<Material, LoadError> {
     material::decode_material(&read(source)?)
-}
-
-/// Decode a text animation clip.
-pub fn load_animation(source: &dyn ByteSource) -> Result<Animation, LoadError> {
-    animation::decode_animation(&read(source)?)
 }
 
 /// Decode a 16-bit PCM WAV.

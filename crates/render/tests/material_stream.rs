@@ -69,33 +69,38 @@ fn open() -> (
     let mut window = Window::open_proof(640, 360).expect("proof window");
     let frame = window.pump();
     let (renderer, permit) =
-        Renderer::open(window.display, window.surface, frame.width, frame.height).expect("renderer");
+        Renderer::open(window.display, window.surface, frame.width, frame.height)
+            .expect("renderer");
     let owner = genos_window::Lifecycle::new(window, renderer, permit);
     (guard, owner)
 }
 
 fn scene() -> Scene {
-    Scene {
-        floor: Floor {
-            position: Vec3::new(0.0, 0.0, 0.0),
-            half_x: 8.0,
-            half_z: 8.0,
-            color: [0.0, 0.0, 0.0],
-        },
-        walls: Vec::new(),
-        solids: Vec::new(),
-        lights: Vec::new(),
-        ceiling: None,
-        sky: None,
-        lighting: genos_scene::LightingSettings::default(),
-        debug: genos_scene::DebugSettings::default(),
-        fps_counter: genos_scene::FpsCounterSettings::default(),
-        event_loop: genos_scene::EventLoopSettings::default(),
-        hdr: genos_scene::HdrSettings::default(),
-        fog: genos_scene::FogSettings::default(),
-        reflections: genos_scene::ReflectionSettings::default(),
-        menu: genos_scene::MenuSettings::default(),
-    }
+    {
+        let mut __scene = Scene::from_lists(
+            Floor {
+                position: Vec3::new(0.0, 0.0, 0.0),
+                half_x: 8.0,
+                half_z: 8.0,
+                color: [0.0, 0.0, 0.0],
+            },
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        __scene.ceiling = None;
+        __scene.sky = None;
+        __scene.lighting = genos_scene::LightingSettings::default();
+        __scene.debug = genos_scene::DebugSettings::default();
+        __scene.fps_counter = genos_scene::FpsCounterSettings::default();
+        __scene.event_loop = genos_scene::EventLoopSettings::default();
+        __scene.hdr = genos_scene::HdrSettings::default();
+        __scene.fog = genos_scene::FogSettings::default();
+        __scene.reflections = genos_scene::ReflectionSettings::default();
+        __scene.menu = genos_scene::MenuSettings::default();
+        __scene.particles = genos_scene::ParticleSettings::default();
+        __scene
+        }
 }
 
 fn checker_atlas() -> MaterialAtlas {
@@ -145,6 +150,7 @@ fn world() -> World {
             normals: Vec::new(),
             texcoords,
             color: [1.0, 1.0, 1.0],
+            colors: Vec::new(),
             pose: identity_pose(),
             emission: [0.0; 3],
             surface: Some(0),
@@ -184,6 +190,7 @@ fn stream_card(span: f32, place_z: f32, bounds_z: f32) -> Object {
             normals: Vec::new(),
             texcoords: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
             color: [1.0, 1.0, 1.0],
+            colors: Vec::new(),
             pose: identity_pose(),
             emission: [0.0; 3],
             surface: None,
@@ -193,9 +200,7 @@ fn stream_card(span: f32, place_z: f32, bounds_z: f32) -> Object {
 
 fn push_stream(world: &mut World, size: u32, red: u8, span: f32, place_z: f32, bounds_z: f32) {
     let object = world.objects.len();
-    world
-        .objects
-        .push(stream_card(span, place_z, bounds_z));
+    world.objects.push(stream_card(span, place_z, bounds_z));
     world.stream_textures.push(StreamedTexture {
         atlas: solid_atlas(size, red),
         object,
@@ -511,4 +516,35 @@ fn the_renderer_reports_the_live_streamer() {
     );
     assert!(line.contains(&format!("budget={}", stats.budget)), "{line}");
     eprintln!("material_stats {line}");
+}
+
+/// A scene program draws one world, then loads another. The second world's
+/// atlas has to reach the picture as the first world's would.
+#[test]
+fn a_world_swapped_in_after_the_first_draws_shows_its_atlas() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_debug_view(DebugView {
+        mode: ViewMode::Albedo,
+        lamp: 0,
+    });
+    let camera = Camera::new(0.0, 4.0, 0.0);
+    let plain = World::from_scene(scene());
+    for _ in 0..3 {
+        let _frame = draw(window, renderer, &plain, &camera);
+    }
+    let textured = world();
+    let mut brightest = 0u8;
+    let mut finest = None;
+    for _ in 0..8 {
+        let frame = draw(window, renderer, &textured, &camera);
+        brightest = channel_max(&frame, 2);
+        finest = renderer.material_residency().1;
+    }
+    eprintln!("swapped_world brightest {brightest} finest {finest:?} texel {:?}", renderer.material_texel());
+    assert!(
+        brightest >= 40,
+        "the swapped-in world's atlas is not in the picture: brightest {brightest} finest {finest:?}"
+    );
 }

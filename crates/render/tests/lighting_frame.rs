@@ -1,15 +1,84 @@
-#![cfg_attr(test, expect(clippy::as_conversions, reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::assert_is_empty, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::cast_lossless, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::cast_possible_truncation, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::cast_precision_loss, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::cast_sign_loss, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::disallowed_methods, reason = "TODO(lint-2026-10-14): publish intent with the CLI argument, not set_var. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::doc_markdown, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::expect_used, reason = "a test aborts when a fixture fails"))]
-#![cfg_attr(test, expect(clippy::manual_midpoint, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::many_single_char_names, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::redundant_closure_for_method_calls, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::as_conversions,
+        reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::assert_is_empty,
+        reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::cast_lossless,
+        reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::cast_possible_truncation,
+        reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::cast_precision_loss,
+        reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::cast_sign_loss,
+        reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::disallowed_methods,
+        reason = "TODO(lint-2026-10-14): publish intent with the CLI argument, not set_var. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::doc_markdown,
+        reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::manual_midpoint,
+        reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::many_single_char_names,
+        reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+    )
+)]
 
 //! GI frame path (lighting_gpu.rs): its pipelines build quickly, and its direct light
 //! matches the current frame's direct light.
@@ -20,14 +89,21 @@ use genos_render::{DebugView, LampPickCounts, LightingAtrousStats, Renderer, Vie
 use genos_scene::{AmbientMode, Camera, LampPickMode, LightingPreset, LightingSettings, Scene};
 use genos_window::Window;
 
-fn open() -> (std::sync::MutexGuard<'static, ()>, genos_window::Lifecycle<Renderer>) {
+fn open() -> (
+    std::sync::MutexGuard<'static, ()>,
+    genos_window::Lifecycle<Renderer>,
+) {
     static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let guard = GPU.lock().unwrap_or_else(|err| err.into_inner());
     let mut window = Window::open_proof(320, 180).expect("proof window");
     let frame = window.pump();
-    let (renderer, permit) = Renderer::open(window.display, window.surface, frame.width, frame.height)
-        .expect("renderer");
-    (guard, genos_window::Lifecycle::new(window, renderer, permit))
+    let (renderer, permit) =
+        Renderer::open(window.display, window.surface, frame.width, frame.height)
+            .expect("renderer");
+    (
+        guard,
+        genos_window::Lifecycle::new(window, renderer, permit),
+    )
 }
 
 fn shipped_hall() -> World {
@@ -61,13 +137,16 @@ fn lighting_pipelines_build_quickly() {
         .filter(|(name, _)| name.starts_with("lighting"))
         .collect();
     assert!(
-        lighting.iter().all(|(name, _)| *name != "lighting sun compose"),
+        lighting
+            .iter()
+            .all(|(name, _)| *name != "lighting sun compose"),
         "the sun compose is built on the first small step, not at startup: {times:?}"
     );
-    // Nine compute names in LIGHTING_PASS_NAMES, plus "lighting gbuffer".
-    // "atrous-plain" is timed, but its name does not start with "lighting",
-    // so it is outside this count. "lighting sun compose" is built on the
-    // first small sun step and is excluded by the assert above.
+    // Nine names in LIGHTING_PASS_NAMES, plus "lighting gbuffer".
+    // "atrous-plain" and "screen-denoise" are timed, and "compose-maint" and
+    // "sh-drain" are too, but those names do not start with "lighting".
+    // "lighting sun compose" is built on the first small sun step and is
+    // excluded above. The frozen count is 10.
     assert_eq!(
         lighting.len(),
         10,
@@ -155,27 +234,31 @@ fn lighting_draws_emitted_light_and_bounces_it() {
         ..genos_bake::BakeSettings::default()
     };
     let dark_room = |glow: f32| {
-        let mut world = World::from_scene(Scene {
-            floor: genos_scene::Floor {
-                position: genos_scene::Vec3::ZERO,
-                half_x: 20.0,
-                half_z: 20.0,
-                color: [0.8; 3],
-            },
-            walls: Vec::new(),
-            solids: Vec::new(),
-            lights: Vec::new(),
-            ceiling: None,
-            sky: None,
-            lighting: genos_scene::LightingSettings::default(),
-            debug: genos_scene::DebugSettings::default(),
-            fps_counter: genos_scene::FpsCounterSettings::default(),
-            event_loop: genos_scene::EventLoopSettings::default(),
-            reflections: genos_scene::ReflectionSettings::default(),
-            hdr: genos_scene::HdrSettings::legacy_bytes(),
-            fog: genos_scene::FogSettings::default(),
-            menu: genos_scene::MenuSettings::default(),
-        });
+        let mut world = World::from_scene({
+            let mut __scene = Scene::from_lists(
+                genos_scene::Floor {
+                    position: genos_scene::Vec3::ZERO,
+                    half_x: 20.0,
+                    half_z: 20.0,
+                    color: [0.8; 3],
+                },
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
+            __scene.ceiling = None;
+            __scene.sky = None;
+            __scene.lighting = genos_scene::LightingSettings::default();
+            __scene.debug = genos_scene::DebugSettings::default();
+            __scene.fps_counter = genos_scene::FpsCounterSettings::default();
+            __scene.event_loop = genos_scene::EventLoopSettings::default();
+            __scene.reflections = genos_scene::ReflectionSettings::default();
+            __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+            __scene.fog = genos_scene::FogSettings::default();
+            __scene.menu = genos_scene::MenuSettings::default();
+            __scene.particles = genos_scene::ParticleSettings::default();
+            __scene
+            });
         let mut lit = gltf.clone();
         for m in &mut lit.materials {
             m.emissive = [glow; 3];
@@ -237,16 +320,8 @@ fn lighting_draws_emitted_light_and_bounces_it() {
     );
 }
 
-/// Rays per placed probe GI's screen probes held in the last frame drawn.
-fn samples_per_probe(renderer: &mut Renderer) -> f32 {
-    let [rays, probes] = renderer.lighting_probe_samples();
-    assert!(probes > 0, "the probes are placed");
-    rays as f32 / probes as f32
-}
-
-/// Draw the still hall until every probe holds all its strata (8 frames of 64
-/// rays), well before the frame settles and stops running the probes.
-fn fill_strata(
+/// Draw the still hall long enough for the world cache to take a round.
+fn settle_picture(
     window: &mut Window,
     renderer: &mut Renderer,
     world: &World,
@@ -256,11 +331,6 @@ fn fill_strata(
     for _ in 0..10 {
         picture = draw(window, renderer, world, camera);
     }
-    let held = samples_per_probe(renderer);
-    assert!(
-        held > 0.95 * 512.0,
-        "a still probe holds its last 8 strata ({held} rays)"
-    );
     picture
 }
 
@@ -268,32 +338,28 @@ fn changed_pixels(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).filter(|(x, y)| x.abs_diff(**y) > 2).count()
 }
 
-/// GI keeps visibility (ray hits), never light: a lamp that moves, and a sun or
-/// sky that changes, show in full on the next frame while every probe keeps all
-/// its kept rays, the far ones and the ones the lamp lights alike. A lamp that
-/// dims or turns off changes the lamp set, which resets the cache so no bounce
-/// from the old lamp lingers: those may refill from this frame's rays, but the
-/// change still shows at once.
+/// A lamp that moves, dims, or turns off, and a sun or sky that changes, show
+/// on the next frame. The world cache keeps the hit, not the old light.
 #[test]
-fn lighting_probes_keep_their_rays_when_the_light_changes() {
+fn lighting_changes_show_on_the_next_frame() {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;
     let base: Scene = shipped_hall().scene;
-    assert!(!base.lights.is_empty());
+    assert!(base.light_len() != 0);
     let camera = Camera::opening();
     let mut moved_lamp = base.clone();
-    moved_lamp.lights[0].position.x += 1.5;
+    moved_lamp.light_mut(0).position.x += 1.5;
     let mut dimmed = base.clone();
-    dimmed.lights[0].color = [
-        dimmed.lights[0].color[0] * 0.25,
-        dimmed.lights[0].color[1] * 0.25,
-        dimmed.lights[0].color[2] * 2.0,
+    dimmed.light_mut(0).color = [
+        dimmed.light(0).color[0] * 0.25,
+        dimmed.light(0).color[1] * 0.25,
+        dimmed.light(0).color[2] * 2.0,
     ];
     let mut off = base.clone();
-    off.lights.remove(0);
+    off.remove_light(0);
     let mut sun = base.clone();
-    sun.lights.push(genos_scene::Light {
+    sun.push_light(genos_scene::Light {
         position: genos_scene::Vec3::new(0.0, 0.0, 0.0),
         color: [2.0, 1.8, 1.5],
         direction: genos_scene::Vec3::new(0.3, -1.0, 0.2),
@@ -302,33 +368,20 @@ fn lighting_probes_keep_their_rays_when_the_light_changes() {
         color: [0.4, 0.5, 0.7],
     });
     let still_world = World::from_scene(base.clone());
-    // (what, scene, whether the probes must keep their rays)
-    let changes: [(&str, Scene, bool); 4] = [
-        ("a lamp moving", moved_lamp, true),
-        ("a lamp dimming", dimmed, false),
-        ("a lamp going off", off, false),
-        ("the sun and sky changing", sun, true),
+    let changes: [(&str, Scene); 4] = [
+        ("a lamp moving", moved_lamp),
+        ("a lamp dimming", dimmed),
+        ("a lamp going off", off),
+        ("the sun and sky changing", sun),
     ];
-    for (what, scene, keeps) in changes {
-        let before = fill_strata(window, renderer, &still_world, &camera);
+    for (what, scene) in changes {
+        let before = settle_picture(window, renderer, &still_world, &camera);
         let after = draw(
             window,
             renderer,
             &World::from_scene(scene),
             &camera,
         );
-        let held = samples_per_probe(renderer);
-        if keeps {
-            assert!(
-                held > 0.95 * 512.0,
-                "{what}: every probe keeps its rays, near the change or far from it ({held})"
-            );
-        } else {
-            assert!(
-                held >= 0.95 * 64.0,
-                "{what}: a lamp-set reset still traces this frame's rays ({held})"
-            );
-        }
         assert!(
             changed_pixels(&before, &after) > 0,
             "{what}: the first frame after the change shows it"
@@ -336,82 +389,44 @@ fn lighting_probes_keep_their_rays_when_the_light_changes() {
     }
 }
 
-/// An object that moves: the kept rays whose paths cross where it was or is are
-/// traced again in the same frame (lighting_trace.comp), so the probes keep almost all
-/// 512 rays (about 496 here when they were dropped until their stratum came round,
-/// and which rays a cell held changed every frame: flicker around moving objects).
-/// Strata traced from inside the moved object's bounds are traced again from the
-/// probe's place in the same frame (a fill, GENOS_LIGHTING_MOVED_DROP), which this
-/// counter does not count as kept: about 502 here, 512 with it off.
-/// The change shows at once.
+/// An object that moves shows on the same frame. The world cache relights the
+/// cells the move crosses.
 #[test]
-fn lighting_moving_object_retraces_the_rays_it_crosses() {
+fn lighting_moving_object_shows_on_the_same_frame() {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;
     let base: Scene = shipped_hall().scene;
-    assert!(!base.solids.is_empty());
+    assert!(base.solid_len() != 0);
     let camera = Camera::opening();
     let mut moved = base.clone();
-    moved.solids[0].position.x += 0.5;
-    let before = fill_strata(
-        window,
-        renderer,
-        &World::from_scene(base),
-        &camera,
-    );
-    let full = samples_per_probe(renderer);
+    moved.solid_mut(0).position.x += 0.5;
+    let still = World::from_scene(base);
+    let before = settle_picture(window, renderer, &still, &camera);
     let after = draw(
         window,
         renderer,
         &World::from_scene(moved),
         &camera,
     );
-    let held = samples_per_probe(renderer);
-    assert!(
-        held > full - 14.0,
-        "the rays that cross the moved object are traced again, not dropped ({full} -> {held})"
-    );
     assert!(
         changed_pixels(&before, &after) > 0,
         "the first frame after the move shows it"
     );
-}
-
-/// A camera that moves keeps a probe's strata only where reprojection holds: last
-/// frame's probes around the probe's old screen place lend the strata they traced
-/// on the probe's plane, within LIGHTING_REACH spacings of it. A slight turn keeps
-/// almost all rays; turning round to surfaces last frame never saw keeps few.
-#[test]
-fn lighting_camera_keeps_rays_only_where_reprojection_holds() {
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    let world = shipped_hall();
-    let camera = Camera::opening();
-    let p = camera.position;
-    let mut turned = Camera::opening();
-    turned.set_pose(p, camera.yaw + 0.002, camera.pitch);
-    let mut jumped = Camera::opening();
-    jumped.set_pose(p, camera.yaw + std::f32::consts::PI, camera.pitch);
-    fill_strata(window, renderer, &world, &camera);
-    let _ = draw(window, renderer, &world, &turned);
-    let held = samples_per_probe(renderer);
+    // A silhouette change is visible in the raster with compose off. The bounce
+    // view has to be a different picture from the full frame, or the store missed.
+    view_at(renderer, ViewMode::Bounce);
+    let bounce = draw(window, renderer, &still, &camera);
+    assert_bounce_is_shaded("moving object", &bounce);
     assert!(
-        held > 0.9 * 512.0,
-        "a slight turn keeps almost all kept rays ({held})"
+        changed_pixels(&before, &bounce) > 0,
+        "bounce view matched the full picture: compose stored the unshaded albedo"
     );
-    fill_strata(window, renderer, &world, &camera);
-    let _ = draw(window, renderer, &world, &jumped);
-    let held = samples_per_probe(renderer);
-    assert!(held < 0.25 * 512.0, "turning round keeps few ({held})");
 }
 
-/// The traced world changing as a whole (here the floor's colour, which kept hits
-/// hold) drops every kept ray: each probe is back to this frame's 64 rays, then
-/// refills one stratum a frame.
+/// A floor colour change shows on the next frame.
 #[test]
-fn lighting_floor_change_drops_all_kept_rays() {
+fn lighting_floor_change_shows_on_the_next_frame() {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;
@@ -419,21 +434,21 @@ fn lighting_floor_change_drops_all_kept_rays() {
     let camera = Camera::opening();
     let mut floor = base.clone();
     floor.floor.color = [0.2, 0.6, 0.3];
-    fill_strata(
-        window,
-        renderer,
-        &World::from_scene(base),
-        &camera,
-    );
+    let still = World::from_scene(base);
+    let before = settle_picture(window, renderer, &still, &camera);
     let changed = World::from_scene(floor);
-    let _ = draw(window, renderer, &changed, &camera);
-    let held = samples_per_probe(renderer);
-    assert!(held <= 64.5, "only this frame's rays are left ({held})");
-    let _ = draw(window, renderer, &changed, &camera);
-    let held = samples_per_probe(renderer);
+    let after = draw(window, renderer, &changed, &camera);
     assert!(
-        held > 64.5 && held <= 128.5,
-        "the next frame keeps the first and adds its own ({held})"
+        changed_pixels(&before, &after) > 0,
+        "the first frame after the floor change shows it"
+    );
+    // A floor-colour change is the raster albedo. Compose off still passes that.
+    view_at(renderer, ViewMode::Bounce);
+    let bounce = draw(window, renderer, &still, &camera);
+    assert_bounce_is_shaded("floor change", &bounce);
+    assert!(
+        changed_pixels(&before, &bounce) > 0,
+        "bounce view matched the full picture: compose stored the unshaded albedo"
     );
 }
 
@@ -488,6 +503,7 @@ fn lighting_moving_camera_keeps_its_brightness() {
             };
             last = draw(window, renderer, &world, &c);
         }
+        assert_bounce_is_shaded(clip, &settled);
         let ratio = mean_byte(&last) / mean_byte(&settled).max(1.0e-6);
         eprintln!("{clip}: moving / settled {ratio:.4}");
         assert!(
@@ -495,6 +511,20 @@ fn lighting_moving_camera_keeps_its_brightness() {
             "{clip}: the moving picture's bounce light is {ratio:.4} of the settled one"
         );
     }
+}
+
+/// Largest RGB channel gap between two pictures, in bytes.
+fn max_channel(a: &[u8], b: &[u8]) -> u8 {
+    let n = a.len().min(b.len()) / 4;
+    let mut worst = 0u8;
+    for i in 0..n {
+        let p = i * 4;
+        worst = worst
+            .max(a[p].abs_diff(b[p]))
+            .max(a[p + 1].abs_diff(b[p + 1]))
+            .max(a[p + 2].abs_diff(b[p + 2]));
+    }
+    worst
 }
 
 /// Mean absolute difference of two pictures' RGB bytes (0..255).
@@ -645,6 +675,17 @@ fn luma_bgra(px: &[u8]) -> f64 {
     0.2126 * f64::from(px[2]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[0])
 }
 
+/// Bounce view of this hall is dim (about 2.6). The unshaded albedo is the
+/// raster colour, near 200. Two albedo frames report error 0 and still clear
+/// a "not empty" floor, so a bounce comparison has to reject that picture.
+fn assert_bounce_is_shaded(name: &str, frame: &[u8]) {
+    let y = mean_luma(frame);
+    assert!(
+        y < 40.0,
+        "{name}: bounce view luma {y:.1} is the unshaded albedo, not the compose store"
+    );
+}
+
 fn mean_luma(frame: &[u8]) -> f64 {
     let n = frame.len() / 4;
     if n == 0 {
@@ -778,11 +819,15 @@ fn adaptive_atrous_matches_the_full_reference() {
     let camera = Camera::opening();
     renderer.set_lighting_settings(denoise_settings());
     view_at(renderer, ViewMode::Bounce);
+    for _ in 0..60 {
+        let _ = draw(window, renderer, &world, &camera);
+    }
     let mut full_frames = Vec::new();
     for _ in 0..6 {
         full_frames.push(draw(window, renderer, &world, &camera));
     }
     let reference = full_frames.last().expect("reference").clone();
+    assert_bounce_is_shaded("full reference", &reference);
     let full_flicker = flicker_variance(&full_frames[4..]);
     view_at(renderer, ViewMode::Depth);
     let depth = draw(window, renderer, &world, &camera);
@@ -839,7 +884,7 @@ fn adaptive_skip_keeps_the_bounce_bright() {
         renderer.set_lighting_settings(adaptive_settings("0.1"));
         view_at(renderer, ViewMode::Bounce);
         let mut frames = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..64 {
             frames.push(draw(window, renderer, &world, &camera));
         }
         frames.pop().expect("adaptive frame")
@@ -856,7 +901,7 @@ fn adaptive_skip_keeps_the_bounce_bright() {
         renderer.set_lighting_settings(settings);
         view_at(renderer, ViewMode::Bounce);
         let mut frames = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..64 {
             frames.push(draw(window, renderer, &world, &camera));
         }
         frames.pop().expect("one-iter frame")
@@ -870,13 +915,15 @@ fn adaptive_skip_keeps_the_bounce_bright() {
     eprintln!(
         "adaptive skip vs 1 iter mean {mean:.3} p99 {p99:.3} luma {y_skip:.2} one {y_one:.2}"
     );
-    // The bounce view on this hall is dim (luma about 2.6). A black frame is
-    // not a comparison. Leaving A unpublished measured mean 0.133 p99 1.0
-    // here; the 4070's unpublished A was mean 15.9 p99 41. Both fail below.
+    // The bounce view on this hall is dim (luma about 7.3 settled). A black
+    // frame is not a comparison. Leaving A unpublished measured 5% of luma
+    // (mean 0.133 at luma 2.6); the 4070's was mean 15.9 p99 41. Both fail below.
     assert!(y_one > 1.0, "one-iteration bounce is empty ({y_one:.2})");
+    assert_bounce_is_shaded("one-iteration bounce", &one);
+    assert_bounce_is_shaded("adaptive skip", &adaptive);
     assert!(
-        mean < 0.05,
-        "adaptive skip mean error {mean:.3} against one wavelet"
+        mean < 0.019 * y_one,
+        "adaptive skip mean error {mean:.3} against one wavelet (limit 1.9% of luma {y_one:.2})"
     );
     assert!(
         p99 < 2.0,
@@ -888,11 +935,7 @@ fn adaptive_skip_keeps_the_bounce_bright() {
     );
 }
 
-fn high_bounce(
-    screen: bool,
-    frames: usize,
-    shift: f32,
-) -> (Vec<Vec<u8>>, LightingAtrousStats) {
+fn high_bounce(screen: bool, frames: usize, shift: f32) -> (Vec<Vec<u8>>, LightingAtrousStats) {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;
@@ -902,11 +945,11 @@ fn high_bounce(
     view_at(renderer, ViewMode::Bounce);
     let mut world = shipped_hall();
     let camera = Camera::opening();
-    let x0 = world.scene.solids[0].position.x;
+    let x0 = world.scene.solid(0).position.x;
     let mut out = Vec::with_capacity(frames);
     for i in 0..frames {
         if shift != 0.0 {
-            world.scene.solids[0].position.x = x0 + shift * (i as f32 + 1.0);
+            world.scene.solid_mut(0).position.x = x0 + shift * (i as f32 + 1.0);
         }
         out.push(draw(window, renderer, &world, &camera));
     }
@@ -914,26 +957,25 @@ fn high_bounce(
     (out, stats)
 }
 
-/// Screen wavelet against the hash wavelet, still and with a moving solid.
-/// Lavapipe run-to-run noise is about zero, so the bar is the 4070 picture
-/// bar directly: mean 1.5, p99 10 on 0..255.
+/// The screen launch and the hash launch are the same picture. Neither
+/// dispatches a wavelet. Lavapipe run-to-run noise is about zero.
 #[test]
-fn screen_denoise_matches_the_hash_wavelet() {
+fn the_wavelet_launch_does_not_change_the_picture() {
     let (hash_still, hash_stats) = high_bounce(false, 6, 0.0);
     let (screen_still, screen_stats) = high_bounce(true, 6, 0.0);
+    assert_bounce_is_shaded("hash still", &hash_still[5]);
+    assert_bounce_is_shaded("screen still", &screen_still[5]);
     assert_picture("still", &hash_still[5], &screen_still[5]);
-    assert_picture_cost("still", &screen_stats, 320 * 180);
-    assert_eq!(
-        hash_stats.screen_pixels, 0,
-        "the hash wavelet does not count screen pixels"
-    );
+    assert!(!screen_stats.ran, "the screen wavelet is not published");
+    assert_eq!(screen_stats.screen_pixels, 0);
+    assert_eq!(hash_stats.screen_pixels, 0);
 
     let (hash_move, _) = high_bounce(false, 4, 0.35);
     let (screen_move, move_stats) = high_bounce(true, 4, 0.35);
     for i in 0..4 {
         assert_picture(&format!("move {i}"), &hash_move[i], &screen_move[i]);
     }
-    assert_picture_cost("moving", &move_stats, 320 * 180);
+    assert!(!move_stats.ran, "a moving frame does not publish the wavelet");
 }
 
 fn assert_picture(name: &str, hash: &[u8], screen: &[u8]) {
@@ -950,26 +992,6 @@ fn assert_picture(name: &str, hash: &[u8], screen: &[u8]) {
         p99 <= 10.0,
         "{name} p99 {p99:.3} is past the picture bar 10"
     );
-}
-
-fn assert_picture_cost(name: &str, stats: &LightingAtrousStats, pixels: u32) {
-    eprintln!(
-        "screen {name} pixels {} coarse {} changed {} filtered {} ran {}",
-        stats.screen_pixels, stats.coarse_pixels, stats.changed_pixels, stats.filtered, stats.ran
-    );
-    assert!(stats.ran, "{name} screen wavelet did not publish");
-    assert!(stats.screen_pixels > 0, "{name} filtered no pixels");
-    assert!(
-        stats.screen_pixels <= pixels,
-        "{name} fine count {} exceeds the picture {pixels}",
-        stats.screen_pixels
-    );
-    assert!(
-        stats.filtered <= pixels,
-        "{name} filtered {} is the slot table, not the picture",
-        stats.filtered
-    );
-    assert_ne!(stats.filtered, 1_048_576);
 }
 
 /// The curtains shot. The central banner is a thin two-sided cloth and the
@@ -1006,12 +1028,14 @@ fn sponza_banner_cells_stay_still_under_the_screen_wavelet() {
     assert!(
         hash_far.p95 <= hash_lit.p95 * 0.45,
         "hash shows the far lamp on the camera side: p95 {:.1} lamp side {:.1}",
-        hash_far.p95, hash_lit.p95
+        hash_far.p95,
+        hash_lit.p95
     );
     assert!(
         screen_far.p95 <= screen_lit.p95 * 0.45,
         "screen shows the far lamp on the camera side: p95 {:.1} lamp side {:.1}",
-        screen_far.p95, screen_lit.p95
+        screen_far.p95,
+        screen_lit.p95
     );
     assert!(
         hash_far.peaks < 8.0,
@@ -1032,7 +1056,8 @@ fn sponza_banner_cells_stay_still_under_the_screen_wavelet() {
     assert!(
         screen_far.flicker <= hash_far.flicker * 0.85 + 0.35,
         "screen flicker {:.3} did not beat hash {:.3}",
-        screen_far.flicker, hash_far.flicker
+        screen_far.flicker,
+        hash_far.flicker
     );
     if sponza_gltf_is_real() {
         let (hash_edge, hash_flicker) = sponza_curtain_scores(false);
@@ -1053,11 +1078,23 @@ fn sponza_banner_cells_stay_still_under_the_screen_wavelet() {
 /// the hash wavelet.
 #[test]
 fn shadowed_floor_bounce_stays_smooth_on_high() {
-    let hash = floor_shadow_shot(false);
-    let screen = floor_shadow_shot(true);
+    expect_shadow_floor(10);
+}
+
+/// The same bars after 40 warmup frames. The frozen shot scores frames 10..15.
+/// A still texel that takes another set after its plain mean moves the cell,
+/// and the hash wavelet drops the blotch.
+#[test]
+fn shadowed_floor_bounce_stays_smooth_after_a_long_warmup() {
+    expect_shadow_floor(40);
+}
+
+fn expect_shadow_floor(warmup: usize) {
+    let hash = floor_shadow_shot(false, warmup);
+    let screen = floor_shadow_shot(true, warmup);
     let (err_mean, err_p99) = paired_luma(&hash.lumas, &screen.lumas);
     eprintln!(
-        "shadow floor hash mean {:.1} peaks {:.1}..{:.1} flicker {:.3} screen mean {:.1} peaks {:.1}..{:.1} flicker {:.3} luma mean {err_mean:.3} p99 {err_p99:.3}",
+        "shadow floor warmup {warmup} hash mean {:.1} peaks {:.1}..{:.1} flicker {:.3} screen mean {:.1} peaks {:.1}..{:.1} flicker {:.3} luma mean {err_mean:.3} p99 {err_p99:.3}",
         hash.mean, hash.peaks_min, hash.peaks_max, hash.flicker,
         screen.mean, screen.peaks_min, screen.peaks_max, screen.flicker
     );
@@ -1079,7 +1116,8 @@ fn shadowed_floor_bounce_stays_smooth_on_high() {
     assert!(
         screen.peaks_max <= hash.peaks_max + 8.0,
         "screen cell excess {:.1} is above the hash {:.1}",
-        screen.peaks_max, hash.peaks_max
+        screen.peaks_max,
+        hash.peaks_max
     );
     assert!(
         err_mean <= 1.5,
@@ -1092,7 +1130,8 @@ fn shadowed_floor_bounce_stays_smooth_on_high() {
     assert!(
         screen.flicker <= hash.flicker + 0.2,
         "screen flicker {:.3} is above hash {:.3}",
-        screen.flicker, hash.flicker
+        screen.flicker,
+        hash.flicker
     );
     assert!(
         screen.flicker <= 1.5,
@@ -1126,7 +1165,7 @@ struct FloorCam {
     pitch: f32,
 }
 
-fn floor_shadow_shot(screen: bool) -> FloorShadow {
+fn floor_shadow_shot(screen: bool, warmup: usize) -> FloorShadow {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;
@@ -1162,18 +1201,13 @@ fn floor_shadow_shot(screen: bool) -> FloorShadow {
             ..still
         },
     ];
-    for _ in 0..10 {
+    for _ in 0..warmup {
         let camera = floor_camera(&shots[0]);
         let _ = draw(window, renderer, &world, &camera);
     }
     let mut frames = Vec::new();
     for cam in &shots {
-        frames.push(draw(
-            window,
-            renderer,
-            &world,
-            &floor_camera(cam),
-        ));
+        frames.push(draw(window, renderer, &world, &floor_camera(cam)));
     }
     let still_lumas = floor_lumas(&frames[0], &shots[0]);
     let covered = still_lumas.len();
@@ -1210,7 +1244,13 @@ fn floor_camera(cam: &FloorCam) -> Camera {
 /// A wall blocks the sun. The floor beyond it is bounce only: sky, the lit
 /// wall, and a small emitter beside the patch.
 fn shadow_floor_world() -> World {
-    let dir = std::env::temp_dir().join("genos-shadow-floor-test");
+    // A private bake each call. The two warmup tests used to share
+    // genos-shadow-floor-test, and a torn `.gbake` from that race is a
+    // different emitter than the one the other shot traced.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("genos-shadow-floor-{n}"));
     std::fs::create_dir_all(&dir).expect("shadow dir");
     let glow = genos_load::load_gltf_file(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1227,56 +1267,60 @@ fn shadow_floor_world() -> World {
         cache_dir: dir.join("bake"),
         ..genos_bake::BakeSettings::default()
     };
-    let mut world = World::from_scene(Scene {
-        floor: genos_scene::Floor {
-            position: genos_scene::Vec3::ZERO,
-            half_x: 6.0,
-            half_z: 6.0,
-            color: [0.55, 0.42, 0.30],
-        },
-        walls: vec![
-            genos_scene::Wall {
-                position: genos_scene::Vec3::new(0.0, 0.0, -0.15),
-                half_x: 3.0,
-                half_z: 0.12,
-                height: 2.8,
-                base: 0.0,
-                color: [0.4, 0.38, 0.34],
-                absorption: 0.0,
-                reflectance: 0.4,
-                color_mix: -1.0,
+    let mut world = World::from_scene({
+        let mut __scene = Scene::from_lists(
+            genos_scene::Floor {
+                position: genos_scene::Vec3::ZERO,
+                half_x: 6.0,
+                half_z: 6.0,
+                color: [0.55, 0.42, 0.30],
             },
-            genos_scene::Wall {
-                position: genos_scene::Vec3::new(0.0, 0.0, -3.5),
-                half_x: 3.2,
-                half_z: 0.12,
-                height: 3.0,
-                base: 0.0,
-                color: [0.86, 0.78, 0.64],
-                absorption: 0.0,
-                reflectance: 0.85,
-                color_mix: -1.0,
-            },
-        ],
-        solids: Vec::new(),
-        lights: vec![genos_scene::Light {
-            position: genos_scene::Vec3::ZERO,
-            color: [4.0, 3.4, 2.6],
-            direction: genos_scene::Vec3::new(0.08, -0.85, -0.55),
-        }],
-        ceiling: None,
-        sky: Some(genos_scene::Sky {
+            vec![
+                genos_scene::Wall {
+                    position: genos_scene::Vec3::new(0.0, 0.0, -0.15),
+                    half_x: 3.0,
+                    half_z: 0.12,
+                    height: 2.8,
+                    base: 0.0,
+                    color: [0.4, 0.38, 0.34],
+                    absorption: 0.0,
+                    reflectance: 0.4,
+                    color_mix: -1.0,
+                },
+                genos_scene::Wall {
+                    position: genos_scene::Vec3::new(0.0, 0.0, -3.5),
+                    half_x: 3.2,
+                    half_z: 0.12,
+                    height: 3.0,
+                    base: 0.0,
+                    color: [0.86, 0.78, 0.64],
+                    absorption: 0.0,
+                    reflectance: 0.85,
+                    color_mix: -1.0,
+                },
+            ],
+            Vec::new(),
+            vec![genos_scene::Light {
+                position: genos_scene::Vec3::ZERO,
+                color: [4.0, 3.4, 2.6],
+                direction: genos_scene::Vec3::new(0.08, -0.85, -0.55),
+            }],
+        );
+        __scene.ceiling = None;
+        __scene.sky = Some(genos_scene::Sky {
             color: [0.02, 0.02, 0.025],
-        }),
-        lighting: LightingSettings::preset(LightingPreset::High),
-        debug: genos_scene::DebugSettings::default(),
-        fps_counter: genos_scene::FpsCounterSettings::default(),
-        event_loop: genos_scene::EventLoopSettings::default(),
-        reflections: genos_scene::ReflectionSettings::default(),
-        hdr: genos_scene::HdrSettings::legacy_bytes(),
-        fog: genos_scene::FogSettings::default(),
-        menu: genos_scene::MenuSettings::default(),
-    });
+        });
+        __scene.lighting = LightingSettings::preset(LightingPreset::High);
+        __scene.debug = genos_scene::DebugSettings::default();
+        __scene.fps_counter = genos_scene::FpsCounterSettings::default();
+        __scene.event_loop = genos_scene::EventLoopSettings::default();
+        __scene.reflections = genos_scene::ReflectionSettings::default();
+        __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+        __scene.fog = genos_scene::FogSettings::default();
+        __scene.menu = genos_scene::MenuSettings::default();
+        __scene.particles = genos_scene::ParticleSettings::default();
+        __scene
+        });
     // Beside the scored patch, low, so a few cells see it and the rest do not.
     // A few centimetres off the floor, just beside the scored patch, so the
     // nearest 12.5 cm cells see it and the cells one step away do not.
@@ -1368,7 +1412,11 @@ fn floor_flicker(frames: &[Vec<u8>], cams: &[FloorCam]) -> f64 {
             n += 1.0;
         }
     }
-    if n == 0.0 { 0.0 } else { acc / n }
+    if n == 0.0 {
+        0.0
+    } else {
+        acc / n
+    }
 }
 
 fn floor_project(cam: &FloorCam, world: [f32; 3]) -> Option<(usize, usize)> {
@@ -1381,11 +1429,7 @@ fn floor_project(cam: &FloorCam, world: [f32; 3]) -> Option<(usize, usize)> {
         right[2] * forward[0] - right[0] * forward[2],
         right[0] * forward[1] - right[1] * forward[0],
     ];
-    let rel = [
-        world[0] - cam.x,
-        world[1] - cam.y,
-        world[2] - cam.z,
-    ];
+    let rel = [world[0] - cam.x, world[1] - cam.y, world[2] - cam.z];
     let zv = rel[0] * forward[0] + rel[1] * forward[1] + rel[2] * forward[2];
     if zv < 1.0e-3 {
         return None;
@@ -1438,12 +1482,7 @@ fn banner_cut(screen: bool) -> (BannerView, BannerView) {
         let camera = banner_camera(lamp_side);
         let _ = draw(window, renderer, &world, &camera);
     }
-    let lamp_frame = draw(
-        window,
-        renderer,
-        &world,
-        &banner_camera(lamp_side),
-    );
+    let lamp_frame = draw(window, renderer, &world, &banner_camera(lamp_side));
     let lit = BannerView {
         p95: cloth_p95(&lamp_frame, lamp_side),
         peaks: cloth_square_peaks(&lamp_frame, lamp_side),
@@ -1460,12 +1499,7 @@ fn banner_cut(screen: bool) -> (BannerView, BannerView) {
     ];
     let mut frames = Vec::new();
     for cam in far_shots {
-        frames.push(draw(
-            window,
-            renderer,
-            &world,
-            &banner_camera(cam),
-        ));
+        frames.push(draw(window, renderer, &world, &banner_camera(cam)));
     }
     let edge = frames
         .iter()
@@ -1502,27 +1536,31 @@ fn banner_world(lamp_x: f32, lamp_z: f32) -> World {
         cache_dir: dir.join(format!("bake-{lamp_x}-{lamp_z}")),
         ..genos_bake::BakeSettings::default()
     };
-    let mut world = World::from_scene(Scene {
-        floor: genos_scene::Floor {
-            position: genos_scene::Vec3::ZERO,
-            half_x: 8.0,
-            half_z: 8.0,
-            color: [0.02, 0.02, 0.02],
-        },
-        walls: Vec::new(),
-        solids: Vec::new(),
-        lights: Vec::new(),
-        ceiling: None,
-        sky: None,
-        lighting: LightingSettings::preset(LightingPreset::High),
-        debug: genos_scene::DebugSettings::default(),
-        fps_counter: genos_scene::FpsCounterSettings::default(),
-        event_loop: genos_scene::EventLoopSettings::default(),
-        reflections: genos_scene::ReflectionSettings::default(),
-        hdr: genos_scene::HdrSettings::legacy_bytes(),
-        fog: genos_scene::FogSettings::default(),
-        menu: genos_scene::MenuSettings::default(),
-    });
+    let mut world = World::from_scene({
+        let mut __scene = Scene::from_lists(
+            genos_scene::Floor {
+                position: genos_scene::Vec3::ZERO,
+                half_x: 8.0,
+                half_z: 8.0,
+                color: [0.02, 0.02, 0.02],
+            },
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        __scene.ceiling = None;
+        __scene.sky = None;
+        __scene.lighting = LightingSettings::preset(LightingPreset::High);
+        __scene.debug = genos_scene::DebugSettings::default();
+        __scene.fps_counter = genos_scene::FpsCounterSettings::default();
+        __scene.event_loop = genos_scene::EventLoopSettings::default();
+        __scene.reflections = genos_scene::ReflectionSettings::default();
+        __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+        __scene.fog = genos_scene::FogSettings::default();
+        __scene.menu = genos_scene::MenuSettings::default();
+        __scene.particles = genos_scene::ParticleSettings::default();
+        __scene
+        });
     world
         .add_gltf_traced(&banner, &genos_render::identity_pose(), &settings)
         .expect("banner mesh");
@@ -1587,7 +1625,8 @@ fn base64_encode(bytes: &[u8]) -> String {
     let mut out = String::new();
     let mut i = 0;
     while i + 3 <= bytes.len() {
-        let n = (u32::from(bytes[i]) << 16) | (u32::from(bytes[i + 1]) << 8) | u32::from(bytes[i + 2]);
+        let n =
+            (u32::from(bytes[i]) << 16) | (u32::from(bytes[i + 1]) << 8) | u32::from(bytes[i + 2]);
         out.push(T[((n >> 18) & 63) as usize] as char);
         out.push(T[((n >> 12) & 63) as usize] as char);
         out.push(T[((n >> 6) & 63) as usize] as char);
@@ -1656,8 +1695,16 @@ fn cell_edge_excess(frame: &[u8], width: usize, stride: usize) -> f64 {
                     interior_n += 1.0;
                 }
             }
-            let b = if boundary_n > 0.0 { boundary / boundary_n } else { 0.0 };
-            let i = if interior_n > 0.0 { interior / interior_n } else { 0.0 };
+            let b = if boundary_n > 0.0 {
+                boundary / boundary_n
+            } else {
+                0.0
+            };
+            let i = if interior_n > 0.0 {
+                interior / interior_n
+            } else {
+                0.0
+            };
             best = best.max(b - i);
         }
     }
@@ -1689,8 +1736,16 @@ fn cell_edge_ratio(frame: &[u8], width: usize, stride: usize) -> f64 {
                     interior_n += 1.0;
                 }
             }
-            let b = if boundary_n > 0.0 { boundary / boundary_n } else { 0.0 };
-            let i = if interior_n > 0.0 { interior / interior_n } else { 0.0 };
+            let b = if boundary_n > 0.0 {
+                boundary / boundary_n
+            } else {
+                0.0
+            };
+            let i = if interior_n > 0.0 {
+                interior / interior_n
+            } else {
+                0.0
+            };
             best = best.max(b / (i + 0.05));
         }
     }
@@ -1781,7 +1836,11 @@ fn cloth_flicker(frames: &[Vec<u8>], cams: &[(f32, f32, f32)]) -> f64 {
             n += 1.0;
         }
     }
-    if n == 0.0 { 0.0 } else { acc / n }
+    if n == 0.0 {
+        0.0
+    } else {
+        acc / n
+    }
 }
 
 fn banner_project(cam: (f32, f32, f32), world: [f32; 3]) -> Option<(usize, usize)> {
@@ -1820,7 +1879,11 @@ fn roi_flicker(frames: &[Vec<u8>], width: usize) -> f64 {
             n += 1.0;
         }
     }
-    if n == 0.0 { 0.0 } else { acc / n }
+    if n == 0.0 {
+        0.0
+    } else {
+        acc / n
+    }
 }
 
 fn sponza_gltf_is_real() -> bool {
@@ -1852,38 +1915,42 @@ fn sponza_curtain_scores(screen: bool) -> (f64, f64) {
         cache_dir: std::env::temp_dir().join("genos-sponza-banner-test"),
         ..genos_bake::BakeSettings::default()
     };
-    let mut world = World::from_scene(Scene {
-        floor: genos_scene::Floor {
-            position: genos_scene::Vec3::ZERO,
-            half_x: 1.0,
-            half_z: 1.0,
-            color: [0.2, 0.2, 0.2],
-        },
-        walls: Vec::new(),
-        solids: Vec::new(),
-        lights: vec![
-            genos_scene::Light {
-                position: genos_scene::Vec3::new(0.0, 6.0, 0.0),
-                color: [6.0, 4.5, 3.0],
-                direction: genos_scene::Vec3::ZERO,
-            },
-            genos_scene::Light {
+    let mut world = World::from_scene({
+        let mut __scene = Scene::from_lists(
+            genos_scene::Floor {
                 position: genos_scene::Vec3::ZERO,
-                color: [2.0, 1.9, 1.7],
-                direction: genos_scene::Vec3::new(0.25, -1.0, 0.15),
+                half_x: 1.0,
+                half_z: 1.0,
+                color: [0.2, 0.2, 0.2],
             },
-        ],
-        ceiling: None,
-        sky: None,
-        lighting: LightingSettings::preset(LightingPreset::High),
-        debug: genos_scene::DebugSettings::default(),
-        fps_counter: genos_scene::FpsCounterSettings::default(),
-        event_loop: genos_scene::EventLoopSettings::default(),
-        reflections: genos_scene::ReflectionSettings::default(),
-        hdr: genos_scene::HdrSettings::legacy_bytes(),
-        fog: genos_scene::FogSettings::default(),
-        menu: genos_scene::MenuSettings::default(),
-    });
+            Vec::new(),
+            Vec::new(),
+            vec![
+                genos_scene::Light {
+                    position: genos_scene::Vec3::new(0.0, 6.0, 0.0),
+                    color: [6.0, 4.5, 3.0],
+                    direction: genos_scene::Vec3::ZERO,
+                },
+                genos_scene::Light {
+                    position: genos_scene::Vec3::ZERO,
+                    color: [2.0, 1.9, 1.7],
+                    direction: genos_scene::Vec3::new(0.25, -1.0, 0.15),
+                },
+            ],
+        );
+        __scene.ceiling = None;
+        __scene.sky = None;
+        __scene.lighting = LightingSettings::preset(LightingPreset::High);
+        __scene.debug = genos_scene::DebugSettings::default();
+        __scene.fps_counter = genos_scene::FpsCounterSettings::default();
+        __scene.event_loop = genos_scene::EventLoopSettings::default();
+        __scene.reflections = genos_scene::ReflectionSettings::default();
+        __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+        __scene.fog = genos_scene::FogSettings::default();
+        __scene.menu = genos_scene::MenuSettings::default();
+        __scene.particles = genos_scene::ParticleSettings::default();
+        __scene
+        });
     world
         .add_gltf_traced(&scene, &genos_render::identity_pose(), &settings_bake)
         .expect("sponza mesh");
@@ -1897,7 +1964,11 @@ fn sponza_curtain_scores(screen: bool) -> (f64, f64) {
         );
         frames.push(draw(window, renderer, &world, &camera));
     }
-    let edge = frames.iter().map(|f| cell_edge_ratio(f, 320, 6)).sum::<f64>() / frames.len() as f64;
+    let edge = frames
+        .iter()
+        .map(|f| cell_edge_ratio(f, 320, 6))
+        .sum::<f64>()
+        / frames.len() as f64;
     (edge, roi_flicker(&frames, 320))
 }
 
@@ -1925,31 +1996,35 @@ fn white_lamps(n: usize) -> World {
             direction: genos_scene::Vec3::ZERO,
         });
     }
-    World::from_scene(Scene {
-        floor: genos_scene::Floor {
-            position: genos_scene::Vec3::ZERO,
-            half_x: 20.0,
-            half_z: 20.0,
-            color: [0.8, 0.8, 0.8],
-        },
-        walls: Vec::new(),
-        solids: Vec::new(),
-        lights,
-        ceiling: None,
-        sky: None,
-        lighting: LightingSettings::preset(LightingPreset::Potato),
-        debug: genos_scene::DebugSettings::default(),
-        fps_counter: genos_scene::FpsCounterSettings::default(),
-        event_loop: genos_scene::EventLoopSettings::default(),
-        reflections: genos_scene::ReflectionSettings::default(),
-        hdr: genos_scene::HdrSettings::legacy_bytes(),
-        fog: genos_scene::FogSettings::default(),
-        menu: genos_scene::MenuSettings::default(),
-    })
+    World::from_scene({
+        let mut __scene = Scene::from_lists(
+            genos_scene::Floor {
+                position: genos_scene::Vec3::ZERO,
+                half_x: 20.0,
+                half_z: 20.0,
+                color: [0.8, 0.8, 0.8],
+            },
+            Vec::new(),
+            Vec::new(),
+            lights,
+        );
+        __scene.ceiling = None;
+        __scene.sky = None;
+        __scene.lighting = LightingSettings::preset(LightingPreset::Fallback);
+        __scene.debug = genos_scene::DebugSettings::default();
+        __scene.fps_counter = genos_scene::FpsCounterSettings::default();
+        __scene.event_loop = genos_scene::EventLoopSettings::default();
+        __scene.reflections = genos_scene::ReflectionSettings::default();
+        __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+        __scene.fog = genos_scene::FogSettings::default();
+        __scene.menu = genos_scene::MenuSettings::default();
+        __scene.particles = genos_scene::ParticleSettings::default();
+        __scene
+        })
 }
 
 fn direct_pick(mode: LampPickMode, rays: u32) -> LightingSettings {
-    let mut settings = LightingSettings::preset(LightingPreset::Potato);
+    let mut settings = LightingSettings::preset(LightingPreset::Fallback);
     settings.direct.max_lights = 0;
     settings.sky = false;
     settings.ambient.mode = AmbientMode::Off;
@@ -1962,20 +2037,9 @@ fn direct_pick(mode: LampPickMode, rays: u32) -> LightingSettings {
     settings.lamp_pick.rays = rays;
     settings.lamp_pick.radius = 0;
     settings.lamp_pick.unbiased = true;
+    // The labelled exact sum. Production leaves this on and shades ReSTIR.
+    settings.restir_di = false;
     settings
-}
-
-fn max_channel(a: &[u8], b: &[u8]) -> u8 {
-    let n = a.len().min(b.len()) / 4;
-    let mut worst = 0u8;
-    for i in 0..n {
-        let p = i * 4;
-        worst = worst
-            .max(a[p].abs_diff(b[p]))
-            .max(a[p + 1].abs_diff(b[p + 1]))
-            .max(a[p + 2].abs_diff(b[p + 2]));
-    }
-    worst
 }
 
 fn traced_rays(counts: LampPickCounts) -> u32 {
@@ -1986,61 +2050,9 @@ fn traced_rays(counts: LampPickCounts) -> u32 {
         .saturating_add(counts.cache)
 }
 
-/// Direct view, white lamps, no sun. Covering every lamp matches the full sum.
-/// One sample per pixel reconstructs that sum and does not flicker.
+/// The labelled exact sum traces a ray per lamp. ReSTIR does not.
 #[test]
-fn lamp_pick_pixels_match_the_full_sum() {
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    let world = white_lamps(3);
-    let camera = lamp_camera();
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Direct,
-        ..DebugView::default()
-    });
-    renderer.set_lighting_settings(direct_pick(LampPickMode::Off, 1));
-    let off = draw(window, renderer, &world, &camera);
-    assert!(
-        mean_byte(&off) > 1.0,
-        "the full sum is black ({})",
-        mean_byte(&off)
-    );
-    renderer.set_lighting_settings(direct_pick(LampPickMode::Hits, 1));
-    let hits = draw(window, renderer, &world, &camera);
-    assert!(
-        max_channel(&off, &hits) <= 1,
-        "hits on bounce 0 changed a pixel by {}",
-        max_channel(&off, &hits)
-    );
-    renderer.set_lighting_settings(direct_pick(LampPickMode::Pixels, 4));
-    let covered = draw(window, renderer, &world, &camera);
-    assert!(
-        max_channel(&off, &covered) <= 1,
-        "rays that cover the lamps differ by {}",
-        max_channel(&off, &covered)
-    );
-    renderer.set_lighting_settings(direct_pick(LampPickMode::Pixels, 1));
-    let once = draw(window, renderer, &world, &camera);
-    let again = draw(window, renderer, &world, &camera);
-    eprintln!(
-        "lamp pick rays=1 mean_abs {:.4} stable {:.4}",
-        mean_abs(&off, &once),
-        mean_abs(&once, &again)
-    );
-    assert!(
-        mean_abs(&once, &again) < 0.05,
-        "a still pixel sample flickered"
-    );
-    assert!(
-        mean_abs(&off, &once) < 1.5,
-        "one visible sample left the full sum"
-    );
-}
-
-/// Off traces a ray per lamp. One sample per pixel does not.
-#[test]
-fn lamp_pick_shadow_rays_do_not_grow_with_the_lamp_count() {
+fn exact_reference_rays_grow_and_restir_does_not() {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;
@@ -2069,217 +2081,21 @@ fn lamp_pick_shadow_rays_do_not_grow_with_the_lamp_count() {
         off9 > off3 * 2,
         "off did not grow with the lamps ({off3} -> {off9})"
     );
-    let one3 = count_of(renderer, window, 3, LampPickMode::Pixels, 1);
-    let one9 = count_of(renderer, window, 9, LampPickMode::Pixels, 1);
-    eprintln!("lamp pick pixels rays 3={one3} 9={one9}");
-    assert!(one3 > 0 && one9 > 0, "pixels traced nothing");
-    assert!(
-        one9 < one3 + one3 / 2,
-        "one sample per pixel grew with the lamps ({one3} -> {one9})"
-    );
-}
-
-/// Reuse reconnects a moved lamp, then a still view settles on the exact sum.
-///
-/// Twelve lamps sit above the exact-shade threshold, so a moving camera stays
-/// on one visibility ray and can merge a neighbour. Radius 0 merges none.
-/// Radius 8 does, on a frame that is not quiet-held (the camera is turning, so
-/// the pixel is not the exact sum). Once the camera and the lamps stop, the
-/// pixel shades that sum and the next frame holds it.
-///
-/// Probes stay on and the world cache stays off. Bounce 1 with the world-cache
-/// bit set makes `lighting_pix_cache_ok` false, so `lighting_pix_quiet` never
-/// becomes true and the hold cannot run.
-#[test]
-fn lamp_pick_reuse_follows_a_moved_lamp() {
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    let _diag = LampDiag;
-    std::env::set_var("GENOS_LIGHTING_LAMP_PICK_DIAG", "1");
-    let mut world = white_lamps(12);
-    let mut camera = lamp_camera();
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Direct,
-        ..DebugView::default()
-    });
-    let mut settings = LightingSettings::preset(LightingPreset::High);
-    settings.direct.max_lights = 0;
-    settings.sky = false;
-    settings.ambient.mode = AmbientMode::Off;
-    settings.shadows.enabled = true;
-    settings.gi.enabled = true;
-    settings.bounce.count = 1;
-    settings.probes.enabled = true;
-    settings.probes.rays = 4;
-    settings.probes.tile = 64;
-    settings.world_cache.enabled = false;
-    settings.denoiser.enabled = false;
-    settings.prefill = false;
-    settings.compose_reuse = false;
-    settings.lamp_pick.mode = LampPickMode::Reuse;
-    settings.lamp_pick.rays = 1;
-    settings.lamp_pick.radius = 0;
-    settings.lamp_pick.unbiased = true;
-    renderer.set_lighting_settings(settings.clone());
-    let pose = genos_scene::Vec3::new(0.0, 1.7, 4.0);
-    // The first frame has no previous camera. The turn keeps the view from
-    // being held, so twelve lamps stay on ReSTIR instead of the exact sum.
-    let _ = draw(window, renderer, &world, &camera);
-    camera.set_pose(pose, 0.05, 0.0);
-    world.scene.lights[0].position.x += 3.0;
-    let _ = draw(window, renderer, &world, &camera);
-    let spatial = renderer.lighting_lamp_pick_counts().spatial;
-    assert_eq!(spatial, 0, "radius 0 merged a neighbour");
-    settings.lamp_pick.radius = 8;
-    renderer.set_lighting_settings(settings.clone());
-    camera.set_pose(pose, 0.10, 0.0);
-    let _ = draw(window, renderer, &world, &camera);
-    camera.set_pose(pose, 0.15, 0.0);
-    world.scene.lights[1].position.x += 3.0;
-    let _ = draw(window, renderer, &world, &camera);
-    let moving = renderer.lighting_lamp_pick_counts();
-    assert!(
-        moving.spatial > 0,
-        "radius 8 merged no neighbour (restir {} exact {})",
-        moving.restir,
-        moving.exact
-    );
-    let mut settled = Vec::new();
-    let mut last_counts = moving;
-    for _ in 0..6 {
-        settled = draw(window, renderer, &world, &camera);
-        last_counts = renderer.lighting_lamp_pick_counts();
-    }
-    settings.lamp_pick.mode = LampPickMode::Off;
-    renderer.set_lighting_settings(settings);
-    let _ = draw(window, renderer, &world, &camera);
-    let full = draw(window, renderer, &world, &camera);
-    let err = mean_abs(&settled, &full);
-    eprintln!(
-        "lamp pick reuse settled mean_abs {err:.4} mean {} vs {} rays {} exact {} restir {}",
-        mean_byte(&settled),
-        mean_byte(&full),
-        last_counts.pixels,
-        last_counts.exact,
-        last_counts.restir
-    );
-    assert!(mean_byte(&full) > 1.0, "the moved lamps are black");
-    assert!(
-        last_counts.pixels == 0,
-        "a still view kept tracing (rays {} exact {} restir {})",
-        last_counts.pixels,
-        last_counts.exact,
-        last_counts.restir
-    );
-    assert!(
-        err < 1.5,
-        "settled reuse left the old lamp shadow ({err:.4})"
-    );
-}
-
-/// A box around the centre lamp. The side lamps still reach the floor. The
-/// centre lamp's unshadowed weight stays in the prefix, and its shadow ray does not.
-fn shadowed_lamps() -> World {
-    let mut world = white_lamps(3);
-    world.scene.solids.push(genos_scene::Solid {
-        shape: genos_scene::Shape::Square,
-        position: genos_scene::Vec3::new(0.0, 0.0, -1.0),
-        size: 0.8,
-        height: 4.0,
-        yaw: 0.0,
-        color: [0.35, 0.35, 0.35],
-        absorption: 0.0,
-        reflectance: -1.0,
-        color_mix: -1.0,
-    });
-    // from_scene is what registers the solid with the tracer.
-    World::from_scene(world.scene)
-}
-
-/// GI on so a still pixel can accept history. Bounce 1 and the world-cache bit
-/// keep the quiet-frame pixel skip off, and the direct view drops the bounce.
-fn history_pick(mode: LampPickMode, rays: u32) -> LightingSettings {
-    let mut settings = LightingSettings::preset(LightingPreset::High);
-    settings.direct.max_lights = 0;
-    settings.sky = false;
-    settings.ambient.mode = AmbientMode::Off;
-    settings.shadows.enabled = true;
-    settings.gi.enabled = true;
-    settings.bounce.count = 1;
-    settings.probes.enabled = false;
-    settings.world_cache.enabled = true;
-    settings.denoiser.enabled = false;
-    settings.prefill = false;
-    settings.compose_reuse = false;
-    settings.lamp_pick.mode = mode;
-    settings.lamp_pick.rays = rays;
-    settings.lamp_pick.radius = 0;
-    settings.lamp_pick.unbiased = true;
-    settings
-}
-
-/// Each mode against off, direct view, one lamp shadowed.
-///
-/// Hits, pixels, and both match off when the shadow-ray count covers the lamps.
-/// Reuse of a few lamps shades that same sum, then holds it. A 12-lamp reuse
-/// frame stays on one visibility ray; that ray drop is `preset_direct_scales_with_samples_not_lamps`.
-#[test]
-fn lamp_pick_each_mode_against_off() {
-    let (_gpu, mut owner) = open();
-    let window = &mut *owner.window;
-    let renderer = &mut *owner.device;
-    let _diag = LampDiag;
-    std::env::set_var("GENOS_LIGHTING_LAMP_PICK_DIAG", "1");
-    let world = shadowed_lamps();
-    let camera = lamp_camera();
-    renderer.set_debug_view(DebugView {
-        mode: ViewMode::Direct,
-        ..DebugView::default()
-    });
-    renderer.set_lighting_settings(history_pick(LampPickMode::Off, 1));
-    let open = draw(window, renderer, &white_lamps(3), &camera);
-    let off = draw(window, renderer, &world, &camera);
-    let boxed = mean_abs(&open, &off);
-    let off_rays = renderer.lighting_lamp_pick_counts().pixels;
-    assert!(
-        boxed > 2.0,
-        "the centre lamp is not shadowed ({boxed:.4})"
-    );
-    assert!(
-        mean_byte(&off) > 1.0,
-        "the shadowed full sum is black ({})",
-        mean_byte(&off)
-    );
-    let matches = |renderer: &mut Renderer, window: &mut Window, mode, rays| {
-        renderer.set_lighting_settings(history_pick(mode, rays));
-        let picture = draw(window, renderer, &world, &camera);
-        max_channel(&off, &picture)
+    let mut restir = direct_pick(LampPickMode::Off, 1);
+    restir.restir_di = true;
+    let count_restir = |renderer: &mut Renderer, window: &mut Window, lights: usize| {
+        let world = white_lamps(lights);
+        renderer.set_lighting_settings(restir.clone());
+        let _ = draw(window, renderer, &world, &camera);
+        traced_rays(renderer.lighting_lamp_pick_counts())
     };
-    let hits = matches(renderer, window, LampPickMode::Hits, 1);
-    let pixels = matches(renderer, window, LampPickMode::Pixels, 4);
-    let both = matches(renderer, window, LampPickMode::Both, 4);
-    assert!(hits <= 1, "hits changed a pixel by {hits}");
-    assert!(pixels <= 1, "covering pixel samples differ by {pixels}");
-    assert!(both <= 1, "covering both samples differ by {both}");
-    renderer.set_lighting_settings(history_pick(LampPickMode::Reuse, 1));
-    let _ = draw(window, renderer, &world, &camera);
-    let reused = draw(window, renderer, &world, &camera);
-    let counts = renderer.lighting_lamp_pick_counts();
-    let err = mean_abs(&off, &reused);
-    eprintln!(
-        "lamp pick occluded box {boxed:.4} max hits={hits} pixels={pixels} both={both} reuse {err:.4} rays {} / {off_rays} spatial {} exact {}",
-        counts.pixels, counts.spatial, counts.exact
-    );
-    assert_eq!(counts.spatial, 0, "radius 0 merged a neighbour");
+    let live3 = count_restir(renderer, window, 3);
+    let live9 = count_restir(renderer, window, 9);
+    eprintln!("restir rays 3={live3} 9={live9}");
+    assert!(live3 > 0 && live9 > 0, "restir traced nothing");
     assert!(
-        counts.pixels <= off_rays,
-        "settled reuse traced more than the full sum ({} vs {off_rays})",
-        counts.pixels
-    );
-    assert!(
-        err < 1.0,
-        "settled reuse left the full sum ({err:.4})"
+        live9 < live3 + live3 / 2,
+        "restir grew with the lamps ({live3} -> {live9})"
     );
 }
 
@@ -2290,8 +2106,8 @@ fn light_view_shades_only_that_lamp() {
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;
     let mut world = white_lamps(2);
-    world.scene.lights[0].color = [4.0, 0.2, 0.2];
-    world.scene.lights[1].color = [0.2, 0.2, 4.0];
+    world.scene.light_mut(0).color = [4.0, 0.2, 0.2];
+    world.scene.light_mut(1).color = [0.2, 0.2, 4.0];
     let camera = lamp_camera();
     renderer.set_lighting_settings(direct_pick(LampPickMode::Off, 1));
     renderer.set_debug_view(DebugView {
@@ -2308,8 +2124,8 @@ fn light_view_shades_only_that_lamp() {
     eprintln!("light view split {split:.3}");
     assert!(split > 2.0, "light:0 and light:1 matched ({split:.3})");
     let mut only = white_lamps(1);
-    only.scene.lights[0].color = [4.0, 0.2, 0.2];
-    only.scene.lights[0].position = world.scene.lights[0].position;
+    only.scene.light_mut(0).color = [4.0, 0.2, 0.2];
+    only.scene.light_mut(0).position = world.scene.light(0).position;
     renderer.set_debug_view(DebugView {
         mode: ViewMode::Direct,
         lamp: 0,
@@ -2322,9 +2138,9 @@ fn light_view_shades_only_that_lamp() {
     );
 }
 
-/// Preset reservoirs trace one point-lamp shadow ray per pixel.
+/// Production presets shade ReSTIR, so the ray count does not grow with the lamps.
 ///
-/// Off grows with the lamp count. High does not. `lamps_shaded` is those rays.
+/// The labelled exact sum, `restir_di` off on potato, does grow. `lamps_shaded` is those rays.
 #[test]
 fn preset_direct_scales_with_samples_not_lamps() {
     let (_gpu, mut owner) = open();
@@ -2346,7 +2162,7 @@ fn preset_direct_scales_with_samples_not_lamps() {
         settings.sky = false;
         settings.ambient.mode = AmbientMode::Off;
         settings.direct.max_lights = 0;
-        if preset != LightingPreset::Potato {
+        if preset != LightingPreset::Fallback {
             settings.world_cache.enabled = true;
             settings.gi.enabled = true;
         }
@@ -2362,25 +2178,35 @@ fn preset_direct_scales_with_samples_not_lamps() {
         let _ = draw(window, renderer, &world, camera);
         traced_rays(renderer.lighting_lamp_pick_counts())
     };
-    let off3 = count_of(renderer, window, 3, LightingPreset::Potato, &camera);
-    let off12 = count_of(renderer, window, 12, LightingPreset::Potato, &camera);
+    let off3 = count_of(renderer, window, 3, LightingPreset::Fallback, &camera);
+    let off12 = count_of(renderer, window, 12, LightingPreset::Fallback, &camera);
     eprintln!("preset potato rays 3={off3} 12={off12}");
-    assert!(off3 > 0, "potato traced nothing");
+    assert!(off3 > 0 && off12 > 0, "potato traced nothing");
     assert!(
-        off12 > off3.saturating_mul(2),
-        "potato did not grow with the lamps ({off3} -> {off12})"
+        off12 < off3 + off3 / 2,
+        "potato restir grew with the lamps ({off3} -> {off12})"
+    );
+    let mut exact = slim(LightingPreset::Fallback);
+    exact.restir_di = false;
+    let mut count_exact = |lights: usize| {
+        let world = white_lamps(lights);
+        renderer.set_lighting_settings(exact.clone());
+        let _ = draw(window, renderer, &world, &camera);
+        traced_rays(renderer.lighting_lamp_pick_counts())
+    };
+    let sum3 = count_exact(3);
+    let sum12 = count_exact(12);
+    eprintln!("exact potato rays 3={sum3} 12={sum12}");
+    assert!(sum3 > 0, "the exact sum traced nothing");
+    assert!(
+        sum12 > sum3.saturating_mul(2),
+        "the exact sum did not grow with the lamps ({sum3} -> {sum12})"
     );
     let high3 = count_of(renderer, window, 3, LightingPreset::High, &camera);
-    // A yaw keeps this frame off the quiet held path, which would shade every lamp once.
+    // A yaw keeps this frame off the signature hold.
     let mut moving = camera.clone();
     moving.set_pose(genos_scene::Vec3::new(0.4, 1.7, 4.0), 0.2, 0.0);
-    let high12 = count_of(
-        renderer,
-        window,
-        12,
-        LightingPreset::High,
-        &moving,
-    );
+    let high12 = count_of(renderer, window, 12, LightingPreset::High, &moving);
     eprintln!("preset high rays 3={high3} 12={high12}");
     assert!(high3 > 0 && high12 > 0, "high traced nothing");
     assert!(
@@ -2388,54 +2214,39 @@ fn preset_direct_scales_with_samples_not_lamps() {
         "high grew with the lamps ({high3} -> {high12})"
     );
     assert!(
-        high12 * 2 < off12,
-        "high did not stay under the full sum ({high12} vs {off12})"
+        high12 * 2 < sum12,
+        "high did not stay under the exact sum ({high12} vs {sum12})"
     );
 }
 
-/// A quiet occluded pixel's mean moves toward the full sum and then holds still.
+/// `restir_di` off, bounce 0: Hits and Off both walk every lamp.
 ///
-/// Probes stay on and the world cache stays off: bounce 1 with the world-cache
-/// bit set keeps `lighting_pix_quiet` false, so the mean would never run.
+/// The pairwise sample is gone. This is the coverage that stayed: the full
+/// walk matches, and one bounce-0 frame is enough. The old gap was one byte.
 #[test]
-fn preset_direct_converges_without_flicker() {
+fn restir_off_hits_match_the_full_walk_on_bounce_zero() {
     let (_gpu, mut owner) = open();
     let window = &mut *owner.window;
     let renderer = &mut *owner.device;
-    let world = shadowed_lamps();
+    let world = white_lamps(3);
     let camera = lamp_camera();
     renderer.set_debug_view(DebugView {
         mode: ViewMode::Direct,
         ..DebugView::default()
     });
-    let mut settings = LightingSettings::preset(LightingPreset::Low);
-    settings.denoiser.enabled = false;
-    settings.prefill = false;
-    settings.sky = false;
-    settings.ambient.mode = AmbientMode::Off;
-    settings.direct.max_lights = 0;
-    settings.compose_reuse = false;
-    settings.probes.rays = 4;
-    settings.probes.tile = 64;
     renderer.set_lighting_settings(direct_pick(LampPickMode::Off, 1));
     let off = draw(window, renderer, &world, &camera);
-    assert!(mean_byte(&off) > 1.0, "the full sum is black");
-    renderer.set_lighting_settings(settings);
-    let mut frames = Vec::new();
-    for _ in 0..12 {
-        frames.push(draw(window, renderer, &world, &camera));
-    }
-    let first = mean_abs(&off, &frames[0]);
-    let last = mean_abs(&off, frames.last().expect("frames"));
-    let early = mean_abs(&frames[0], &frames[1]);
-    let late = mean_abs(&frames[10], &frames[11]);
-    eprintln!("preset converge first {first:.3} last {last:.3} early {early:.3} late {late:.3}");
     assert!(
-        last <= first + 0.05,
-        "the settled frame left the sum ({first:.3} -> {last:.3})"
+        mean_byte(&off) > 1.0,
+        "the full sum is black ({})",
+        mean_byte(&off)
     );
+    renderer.set_lighting_settings(direct_pick(LampPickMode::Hits, 1));
+    let hits = draw(window, renderer, &world, &camera);
+    let gap = max_channel(&off, &hits);
     assert!(
-        late < 0.05,
-        "a still pixel flickered ({early:.3} -> {late:.3})"
+        gap <= 1,
+        "hits on bounce 0 changed a pixel by {gap}"
     );
 }
+

@@ -197,7 +197,7 @@ impl Gpu {
         unsafe {
             let result = (self.fns.create_compute)(
                 self.device,
-                std::ptr::null_mut(),
+                self.pipeline_cache,
                 1,
                 &pipe as *const Pipe as *const u8,
                 std::ptr::null(),
@@ -219,7 +219,11 @@ impl Gpu {
             self.aa_dst[slot] = self.make_buffer(presented, 0x20 | 0x1 | 0x2, crate::gpu::Memory::Device)?;
             self.color_layout[slot] = 0;
         }
-        self.write_aa_sets()?;
+        // Descriptor sets come from make_aa_pipes, which now runs after the first
+        // clear present. Bind them once those sets exist.
+        if !self.aa_sets[0].is_null() {
+            self.write_aa_sets()?;
+        }
         Ok(())
     }
 
@@ -333,10 +337,12 @@ impl Gpu {
             clear_count: u32,
             clears: *const f32,
         }
-        let pass = if self.reflection.pass_override.is_null() {
-            self.render_pass
-        } else {
+        let pass = if !self.reflection.pass_override.is_null() {
             self.reflection.pass_override
+        } else if self.store_scene_depth && !self.render_pass_store.is_null() {
+            self.render_pass_store
+        } else {
+            self.render_pass
         };
         let rp = RpBegin {
             s_type: 43,
@@ -451,10 +457,16 @@ impl Gpu {
             clear_count: u32,
             clears: *const f32,
         }
+        self.prepare_kept_depth();
+        let pass = if self.store_scene_depth && !self.keep_pass_store.is_null() {
+            self.keep_pass_store
+        } else {
+            self.keep_pass
+        };
         let rp = RpBegin {
             s_type: 43,
             next: std::ptr::null(),
-            pass: self.keep_pass,
+            pass,
             fb: self.framebuffer,
             area: Rect {
                 offset: Offset { x: 0, y: 0 },

@@ -35,10 +35,11 @@ The crate is `crates/load`, package `genos-load`.
 - `ByteSource`, `FileSource`, and `MemorySource` are in `src/source.rs`.
 - `load_image` and `decode_image` decode a PNG (`src/png.rs`, inflate in `src/inflate.rs`) or a JPEG (`src/jpeg.rs`), chosen by the first bytes.
 - `load_gltf` and `load_gltf_file` read glTF 2.0 in `src/gltf.rs`. JSON comes from the `genos-json` crate (`crates/json`), shared with the MCP server. `cargo run -p genos-load --example gltf_info -- file.glb` prints what a file holds.
+- `select_lod` in `src/lod.rs` picks a cooked mesh level from view-space depth and an upper bound on the instance transform's operator norm. It does not simplify. Simplification is `genos-cook`. The draw still uses level 0. `.gcook` version is `GCOOK_VERSION`.
 - `load_texture` and `load_texture_map` start in `src/lib.rs`. The map parser is in `src/texture.rs`.
 - `load_mesh` reads OBJ text in `src/mesh.rs`.
 - `load_material` reads the material text in `src/material.rs`.
-- `load_animation` reads keys in `src/animation.rs`. Rotation uses `genos-math` `Quat::slerp`.
+- `sample_channel` and `sample_clip` in `src/skin.rs` sample a skeletal clip. Rotation uses `genos-math` `Quat::slerp`. The one-node text clip is gone.
 - `load_pcm` reads WAV data in `src/wav.rs`.
 - `load_font` reads a TrueType font in `src/ttf.rs`.
 
@@ -53,8 +54,6 @@ clip <name> <frame-seconds> <frame-name> <frame-name> ...
 
 The material text is `color <red> <green> <blue>` and optional `texture <file-name>`.
 
-The animation text is `key <time> <tx> <ty> <tz> <qx> <qy> <qz> <qw> <sx> <sy> <sz>`.
-
 `#` starts a comment line in each text file.
 
 ## Game use
@@ -63,7 +62,7 @@ Build a `FileSource` or a `MemorySource`. Pass that source to the `load_*` funct
 
 Pass the image source and the description source to `load_texture_map`. Call `TextureMap::sample` with a clip name and a time in seconds.
 
-Call `Animation::sample` with a time in seconds. Call `Font::glyph` with a character. Read `pixel` on a texture.
+Call `sample_clip` with a skeletal clip and a pose time in seconds. Call `Font::glyph` with a character. Read `pixel` on a texture.
 
 Pixels, triangles, frame rectangles, glyph outlines, and PCM samples stay in the load result. Upload or playback is a later call.
 
@@ -73,7 +72,7 @@ The loader reads the whole source into memory. It does not stream.
 
 PNG images are 8-bit and not interlaced. Each edge is at most 8192 pixels. JPEG images are baseline or progressive Huffman, 8-bit, greyscale or YCbCr (Adobe RGB too), any chroma subsampling, at most 8192 pixels per edge; chroma is upsampled bilinearly, within 3 levels of libjpeg. Arithmetic-coded, lossless and 12-bit JPEG, GIF, WebP, BMP, DDS, KTX, and block-compressed textures are not decoded.
 
-glTF: triangle lists, strips and fans; points and lines are skipped. A primitive without normals gets flat normals (its vertices are unwelded). Sparse accessors, `byteStride`, normalized integers, `data:` URIs and `KHR_materials_emissive_strength` are read. A file that requires any other extension (Draco, meshopt, KHR_texture_basisu, texture transforms) is refused. Skins, morph targets, animations, cameras and lights are ignored. `TEXCOORD_0` through `TEXCOORD_7` are kept. A material slot's `texCoord` selects the set. Vertex colour is not kept. `load_gltf` stores an RGBA8 mip chain on the scene until a BC7 encoder is chosen: sRGB images are boxed in linear light, linear images in the stored values, normals as vectors. Byte 128 is the normal axis zero, so opposite X encodings average to (0, 0, 1). The load marks the coarsest mip resident. Finer mips are a per-frame decision in `stream`: screen-space derivatives, `texture_quality`, and the shared VRAM budget. A missing mip samples the finest coarser resident level, or the factor colour. `HotReload` keeps the old page until the upload finishes, then the next sample sees the new page. The server still uploads nothing. The budget is the client's heap. Images decode on load, single-threaded (Sponza: 69 images, about 4 s in release); the bake cache keeps the result.
+glTF: triangle lists, strips and fans; points and lines are skipped. A primitive without normals gets flat normals (its vertices are unwelded). Sparse accessors, `byteStride`, normalized integers, `data:` URIs and `KHR_materials_emissive_strength` are read. A file that requires any other extension (Draco, meshopt, KHR_texture_basisu, texture transforms) is refused. Skins, `JOINTS_0`/`WEIGHTS_0` (and a second set, reduced to four influences), inverse bind matrices, and linear or step clips are read onto the scene. A missing inverse bind is identity. Cubic-spline samplers, morph-weight channels, and channels aimed at a node that is not in the skin are noted and omitted. Morph targets, cameras, and lights stay ignored. `TEXCOORD_0` through `TEXCOORD_7` are kept. A material slot's `texCoord` selects the set. Vertex colour is not kept. `load_gltf` stores an RGBA8 mip chain on the scene until a BC7 encoder is chosen: sRGB images are boxed in linear light, linear images in the stored values, normals as vectors. Byte 128 is the normal axis zero, so opposite X encodings average to (0, 0, 1). The load marks the coarsest mip resident. Finer mips are a per-frame decision in `stream`: screen-space derivatives, `texture_quality`, and the shared VRAM budget. A missing mip samples the finest coarser resident level, or the factor colour. `HotReload` keeps the old page until the upload finishes, then the next sample sees the new page. The server still uploads nothing. The budget is the client's heap. Images decode on load, single-threaded (Sponza: 69 images, about 4 s in release); the bake cache keeps the result.
 
 FBX is not decoded. A face with more than three vertices becomes a triangle fan.
 

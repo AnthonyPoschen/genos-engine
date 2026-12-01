@@ -6,10 +6,12 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::lod::MeshLod;
 use crate::{hex, object_path, sha256, GltfMesh, MeshInstance, Primitive};
 
 const GCOOK_MAGIC: &[u8; 4] = b"GCK1";
-const GCOOK_VERSION: u32 = 1;
+/// `.gcook` format. The cook writes this same constant (`FORMAT_VERSION` is a re-export).
+pub const GCOOK_VERSION: u32 = 2;
 const GTEX_MAGIC: &[u8; 4] = b"GTX1";
 const GTEX_VERSION: u32 = 1;
 const NONE: u32 = u32::MAX;
@@ -49,7 +51,10 @@ impl From<std::io::Error> for CookedError {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CookedGeometry {
     pub asset_id: [u8; 32],
+    /// Level 0 of each mesh. The draw path reads this.
     pub meshes: Vec<GltfMesh>,
+    /// One chain per mesh, parallel to [`Self::meshes`].
+    pub lods: Vec<Vec<MeshLod>>,
     pub instances: Vec<MeshInstance>,
 }
 
@@ -111,43 +116,70 @@ impl Package {
     ///
     /// A missing file is I/O. A hash that differs is corrupt.
     pub fn verify(&self, dir: &Path) -> Result<usize, CookedError> {
+        self.verify_parts(dir, true)
+    }
+
+    /// Geometry, textures, and source objects. A `skin=` token is recognized and
+    /// not checked, so a bad `.gskin` can keep the rigid mesh.
+    ///
+    /// # Errors
+    ///
+    /// A missing geometry file is I/O. A hash that differs is corrupt.
+    pub fn verify_geometry(&self, dir: &Path) -> Result<usize, CookedError> {
+        self.verify_parts(dir, false)
+    }
+
+    fn verify_parts(&self, dir: &Path, check_skin: bool) -> Result<usize, CookedError> {
         for line in &self.lines {
-            let mut parts = line.split(' ');
-            let asset = parts.next().ok_or(CookedError::Corrupt("manifest line"))?;
-            let cook = parts
-                .next()
-                .and_then(|p| p.strip_prefix("cook="))
-                .ok_or(CookedError::Corrupt("manifest line"))?;
-            let inputs = parts
-                .next()
-                .and_then(|p| p.strip_prefix("inputs="))
-                .ok_or(CookedError::Corrupt("manifest line"))?;
-            let id = unhex(asset)?;
-            if hex(&sha256(&std::fs::read(cooked_path(dir, &id))?)) != cook {
-                return Err(CookedError::Corrupt(
-                    "record hash differs from the manifest",
-                ));
-            }
-            if let Some(gtex) = parts.next() {
-                let gtex = gtex
-                    .strip_prefix("gtex=")
-                    .ok_or(CookedError::Corrupt("manifest line"))?;
-                if hex(&sha256(&std::fs::read(textures_path(dir, &id))?)) != gtex {
-                    return Err(CookedError::Corrupt(
-                        "texture hash differs from the manifest",
-                    ));
-                }
-            }
-            for input in inputs.split(',') {
-                let bytes = std::fs::read(object_path(dir, &unhex(input)?))?;
-                if hex(&sha256(&bytes)) != input {
-                    return Err(CookedError::Corrupt("object hash differs from its name"));
-                }
-            }
+            verify_line(dir, line, check_skin)?;
         }
         Ok(self.lines.len())
     }
+}
 
+fn verify_line(dir: &Path, line: &str, check_skin: bool) -> Result<(), CookedError> {
+    let mut parts = line.split(' ');
+    let asset = parts.next().ok_or(CookedError::Corrupt("manifest line"))?;
+    let cook = parts
+        .next()
+        .and_then(|p| p.strip_prefix("cook="))
+        .ok_or(CookedError::Corrupt("manifest line"))?;
+    let inputs = parts
+        .next()
+        .and_then(|p| p.strip_prefix("inputs="))
+        .ok_or(CookedError::Corrupt("manifest line"))?;
+    let id = unhex(asset)?;
+    if hex(&sha256(&std::fs::read(cooked_path(dir, &id))?)) != cook {
+        return Err(CookedError::Corrupt(
+            "record hash differs from the manifest",
+        ));
+    }
+    let (gtex, skin) = side_files(parts)?;
+    if let Some(gtex) = gtex {
+        if hex(&sha256(&std::fs::read(textures_path(dir, &id))?)) != gtex {
+            return Err(CookedError::Corrupt(
+                "texture hash differs from the manifest",
+            ));
+        }
+    }
+    if let Some(skin) = skin.filter(|_| check_skin) {
+        let path = crate::skin_path(dir, &id);
+        let bytes = std::fs::read(&path)?;
+        if hex(&sha256(&bytes)) != skin {
+            return Err(CookedError::Corrupt("skin hash differs from the manifest"));
+        }
+        crate::decode_skin(&bytes)?;
+    }
+    for input in inputs.split(',') {
+        let bytes = std::fs::read(object_path(dir, &unhex(input)?))?;
+        if hex(&sha256(&bytes)) != input {
+            return Err(CookedError::Corrupt("object hash differs from its name"));
+        }
+    }
+    Ok(())
+}
+
+impl Package {
     /// The manifest line whose asset id is `id`, if the package lists it.
     #[must_use]
     pub fn line_for(&self, id: &[u8; 32]) -> Option<&str> {
@@ -190,36 +222,27 @@ pub fn decode_geometry(bytes: &[u8]) -> Result<CookedGeometry, CookedError> {
         let _hash = r.array::<32>()?;
     }
     let mut meshes = Vec::new();
+    let mut chains = Vec::new();
     for _ in 0..r.len()? {
         let _bake_key = r.array::<8>()?;
         let name = r.opt_str()?;
-        let mut primitives = Vec::new();
+        let mut lods = Vec::new();
         for _ in 0..r.len()? {
-            let material = r.u32()?;
-            let positions = r.vecs::<3>()?;
-            let normals = r.vecs::<3>()?;
-            let texcoords = r.vecs::<2>()?;
-            let mut texcoord_sets = Vec::new();
+            let error_m = f32::from_bits(r.u32()?);
+            let mut primitives = Vec::new();
             for _ in 0..r.len()? {
-                texcoord_sets.push(r.vecs::<2>()?);
+                primitives.push(r.primitive()?);
             }
-            let tangents = r.vecs::<4>()?;
-            let mut indices = Vec::new();
-            for _ in 0..r.len()? {
-                indices.push(r.u32()?);
-            }
-            primitives.push(Primitive {
-                positions,
-                normals,
-                texcoords,
-                texcoord_sets,
-                tangents,
-                indices,
-                material: (material != NONE)
-                    .then(|| usize::try_from(material).ok())
-                    .flatten(),
+            lods.push(MeshLod {
+                error_m,
+                primitives,
             });
         }
+        let primitives = lods
+            .first()
+            .map(|level| level.primitives.clone())
+            .ok_or(CookedError::Corrupt("gcook lod"))?;
+        chains.push(lods);
         meshes.push(GltfMesh { name, primitives });
     }
     let mut instances = Vec::new();
@@ -234,6 +257,7 @@ pub fn decode_geometry(bytes: &[u8]) -> Result<CookedGeometry, CookedError> {
             mesh,
             node_name,
             transform,
+            skin: None,
         });
     }
     let notes = r.len()?;
@@ -246,6 +270,7 @@ pub fn decode_geometry(bytes: &[u8]) -> Result<CookedGeometry, CookedError> {
     Ok(CookedGeometry {
         asset_id,
         meshes,
+        lods: chains,
         instances,
     })
 }
@@ -355,6 +380,27 @@ fn checked_body(bytes: &[u8]) -> Result<&[u8], CookedError> {
     Ok(body)
 }
 
+fn side_files<'a>(
+    parts: impl Iterator<Item = &'a str>,
+) -> Result<(Option<&'a str>, Option<&'a str>), CookedError> {
+    let mut gtex = None;
+    let mut skin = None;
+    for token in parts {
+        if let Some(hash) = token.strip_prefix("gtex=") {
+            if gtex.replace(hash).is_some() {
+                return Err(CookedError::Corrupt("manifest line"));
+            }
+        } else if let Some(hash) = token.strip_prefix("skin=") {
+            if skin.replace(hash).is_some() {
+                return Err(CookedError::Corrupt("manifest line"));
+            }
+        } else {
+            return Err(CookedError::Corrupt("manifest line"));
+        }
+    }
+    Ok((gtex, skin))
+}
+
 fn unhex(s: &str) -> Result<[u8; 32], CookedError> {
     let mut out = [0u8; 32];
     if s.len() != 64 {
@@ -414,6 +460,34 @@ impl<'a> R<'a> {
         let some = self.take(1)?[0] != 0;
         let s = self.str()?;
         Ok(some.then_some(s))
+    }
+    fn primitive(&mut self) -> Result<Primitive, CookedError> {
+        let material = self.u32()?;
+        let positions = self.vecs::<3>()?;
+        let normals = self.vecs::<3>()?;
+        let texcoords = self.vecs::<2>()?;
+        let mut texcoord_sets = Vec::new();
+        for _ in 0..self.len()? {
+            texcoord_sets.push(self.vecs::<2>()?);
+        }
+        let tangents = self.vecs::<4>()?;
+        let mut indices = Vec::new();
+        for _ in 0..self.len()? {
+            indices.push(self.u32()?);
+        }
+        Ok(Primitive {
+            positions,
+            normals,
+            texcoords,
+            texcoord_sets,
+            tangents,
+            indices,
+            material: (material != NONE)
+                .then(|| usize::try_from(material).ok())
+                .flatten(),
+            joints: Vec::new(),
+            weights: Vec::new(),
+        })
     }
     fn vecs<const N: usize>(&mut self) -> Result<Vec<[f32; N]>, CookedError> {
         let n = self.len()?;

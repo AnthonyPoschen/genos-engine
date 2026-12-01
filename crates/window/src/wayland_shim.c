@@ -13,6 +13,8 @@
 #include "pointer-constraints-unstable-v1-client-protocol.h"
 #include "relative-pointer-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
+#include "genos_pump.h"
+#include "linux_host.h"
 
 #ifndef MFD_CLOEXEC
 #define MFD_CLOEXEC 1U
@@ -50,6 +52,8 @@ struct GenosWindow {
     int key_escape;
     int resized;
     int mouse_left;
+    int mouse_right;
+    int mouse_middle;
     uint8_t keys_down[256];
     struct zwp_pointer_constraints_v1 *constraints;
     struct zwp_relative_pointer_manager_v1 *relative_manager;
@@ -76,35 +80,25 @@ struct GenosWindow {
     int fullscreen;
     /* Positive is wheel up. Cleared after pump copies it out. */
     double wheel_y;
-    int wheel_axis;
-    int wheel_120;
+    double wheel_axis;
+    double wheel_120;
+    double wheel_discrete;
+    int wheel_has_120;
+    int wheel_has_discrete;
 };
 
-struct GenosPump {
-    int width;
-    int height;
-    int closing;
-    int focused;
-    int mouse_dx;
-    int mouse_dy;
-    int capture_click;
-    int key_w;
-    int key_a;
-    int key_s;
-    int key_d;
-    int key_escape;
-    int resized;
-    int mouse_left;
-    uint8_t keys_down[256];
-    int pointer_locked;
-    int clicked_while_focused;
-    int fullscreen;
-    int pointer_x;
-    int pointer_y;
-    void *display;
-    void *surface;
-    double wheel_y;
-};
+int genos_wayland_copy_extra(void *window, struct GenosExtra *out) {
+    if (!out) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+    if (window) {
+        struct GenosWindow *win = window;
+        out->mouse_right = win->mouse_right;
+        out->mouse_middle = win->mouse_middle;
+    }
+    return 0;
+}
 
 static void apply_cursor(struct GenosWindow *win);
 static void make_map_buffer(struct GenosWindow *win);
@@ -232,21 +226,44 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
             win->clicked_while_focused = 1;
             /* The frame locks the pointer after it accepts the click. */
         }
+    } else if (button == 0x111) { /* BTN_RIGHT */
+        win->mouse_right = state == WL_POINTER_BUTTON_STATE_PRESSED;
+    } else if (button == 0x112) { /* BTN_MIDDLE */
+        win->mouse_middle = state == WL_POINTER_BUTTON_STATE_PRESSED;
     }
 }
 
+/* One wheel event reaches the client as up to three values in one pointer
+ * frame: the continuous axis (15 units a notch on a click wheel), the discrete
+ * notch count, and value120 (120 a notch). They are kept apart here and
+ * pointer_frame takes one of them, so the wheel is in notches. */
+#define GENOS_AXIS_UNITS_PER_NOTCH 15.0
 static void pointer_axis(void *data, struct wl_pointer *pointer, uint32_t time, uint32_t axis, wl_fixed_t value) {
     (void)pointer; (void)time;
-    /* Wayland's vertical axis is positive downward. The frame's wheel is positive up. */
     if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) {
         return;
     }
     struct GenosWindow *win = data;
-    win->wheel_y -= wl_fixed_to_double(value);
-    win->wheel_axis = 1;
+    win->wheel_axis += wl_fixed_to_double(value);
 }
 static void pointer_frame(void *data, struct wl_pointer *pointer) {
-    (void)data; (void)pointer;
+    (void)pointer;
+    struct GenosWindow *win = data;
+    /* Wayland's vertical axis is positive downward. The frame's wheel is positive up.
+     * value120 is the finest notch count; then the discrete count; a touchpad
+     * sends the continuous axis alone. */
+    if (win->wheel_has_120) {
+        win->wheel_y -= win->wheel_120 / 120.0;
+    } else if (win->wheel_has_discrete) {
+        win->wheel_y -= win->wheel_discrete;
+    } else {
+        win->wheel_y -= win->wheel_axis / GENOS_AXIS_UNITS_PER_NOTCH;
+    }
+    win->wheel_axis = 0;
+    win->wheel_120 = 0;
+    win->wheel_discrete = 0;
+    win->wheel_has_120 = 0;
+    win->wheel_has_discrete = 0;
 }
 static void pointer_axis_source(void *data, struct wl_pointer *pointer, uint32_t source) {
     (void)data; (void)pointer; (void)source;
@@ -257,19 +274,20 @@ static void pointer_axis_stop(void *data, struct wl_pointer *pointer, uint32_t t
 static void pointer_axis_discrete(void *data, struct wl_pointer *pointer, uint32_t axis, int32_t discrete) {
     (void)pointer;
     struct GenosWindow *win = data;
-    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL || win->wheel_axis || win->wheel_120) {
+    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) {
         return;
     }
-    win->wheel_y -= (double)discrete;
+    win->wheel_discrete += (double)discrete;
+    win->wheel_has_discrete = 1;
 }
 static void pointer_axis_value120(void *data, struct wl_pointer *pointer, uint32_t axis, int32_t value) {
     (void)pointer;
     struct GenosWindow *win = data;
-    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL || win->wheel_axis) {
+    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) {
         return;
     }
-    win->wheel_y -= (double)value / 120.0;
-    win->wheel_120 = 1;
+    win->wheel_120 += (double)value;
+    win->wheel_has_120 = 1;
 }
 static void pointer_axis_relative_direction(void *data, struct wl_pointer *pointer, uint32_t axis, uint32_t direction) {
     (void)data; (void)pointer; (void)axis; (void)direction;
@@ -673,7 +691,7 @@ static void release_pointer_lock(struct GenosWindow *win) {
     apply_cursor(win);
 }
 
-struct GenosWindow *genos_window_open_on(
+struct GenosWindow *genos_wayland_open_on(
     int width,
     int height,
     const char *app_id,
@@ -740,11 +758,11 @@ struct GenosWindow *genos_window_open_on(
     return win;
 }
 
-struct GenosWindow *genos_window_open(int width, int height, const char *app_id, const char *title) {
-    return genos_window_open_on(width, height, app_id, title, NULL);
+struct GenosWindow *genos_wayland_open(int width, int height, const char *app_id, const char *title) {
+    return genos_wayland_open_on(width, height, app_id, title, NULL);
 }
 
-void genos_window_pump(struct GenosWindow *win, struct GenosPump *out) {
+void genos_wayland_pump(struct GenosWindow *win, struct GenosPump *out) {
     if (!win || !out) {
         return;
     }
@@ -772,9 +790,8 @@ void genos_window_pump(struct GenosWindow *win, struct GenosPump *out) {
     out->display = win->display;
     out->surface = win->surface;
     out->wheel_y = win->wheel_y;
+    out->minimized = 0;
     win->wheel_y = 0;
-    win->wheel_axis = 0;
-    win->wheel_120 = 0;
     win->mouse_dx = 0;
     win->mouse_dy = 0;
     win->capture_click = 0;
@@ -782,21 +799,17 @@ void genos_window_pump(struct GenosWindow *win, struct GenosPump *out) {
     win->resized = 0;
 }
 
-int genos_window_pump_size(void) {
-    return (int)sizeof(struct GenosPump);
-}
-
 /* Dispatch the socket without copying input out. A side thread calls this while
  * the frame thread is inside a device wait, so a ping is answered and the next
  * genos_window_pump still sees the keys and the pointer. */
-void genos_window_dispatch(struct GenosWindow *win) {
+void genos_wayland_dispatch(struct GenosWindow *win) {
     if (!win || !win->display) {
         return;
     }
     pump_events(win);
 }
 
-int genos_window_set_title(struct GenosWindow *win, const char *title) {
+int genos_wayland_set_title(struct GenosWindow *win, const char *title) {
     if (!win || !win->toplevel || !title) {
         return -1;
     }
@@ -805,7 +818,7 @@ int genos_window_set_title(struct GenosWindow *win, const char *title) {
     return 0;
 }
 
-int genos_window_set_fullscreen(struct GenosWindow *win, int fullscreen) {
+int genos_wayland_set_fullscreen(struct GenosWindow *win, int fullscreen) {
     if (!win || !win->toplevel) {
         return -1;
     }
@@ -819,7 +832,7 @@ int genos_window_set_fullscreen(struct GenosWindow *win, int fullscreen) {
     return 0;
 }
 
-int genos_window_set_pointer_capture(struct GenosWindow *win, int capture) {
+int genos_wayland_set_pointer_capture(struct GenosWindow *win, int capture) {
     if (!win) {
         return -1;
     }
@@ -844,7 +857,7 @@ int genos_window_set_pointer_capture(struct GenosWindow *win, int capture) {
     return 0;
 }
 
-void genos_window_destroy(struct GenosWindow *win) {
+void genos_wayland_destroy(struct GenosWindow *win) {
     if (!win) {
         return;
     }

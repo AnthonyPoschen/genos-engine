@@ -49,16 +49,28 @@ The state in which a window receives the keyboard and the pointer from the displ
 _Avoid_: Active, selected
 
 **Input system**:
-The owner of the keyboard, the mouse, and the gamepad slots.
+The owner of the keyboard, the mouse, the gamepad slots, and the touch points.
 _Avoid_: Input manager, event bus
 
 **Device**:
-The keyboard, the mouse, or one gamepad slot.
+The keyboard, the mouse, one gamepad slot, or the touch surface.
 _Avoid_: Controller, peripheral
 
 **Gamepad slot**:
 A stable player slot for one gamepad. Slot 0 stays player one while that gamepad is disconnected.
 _Avoid_: Joystick index, controller id
+
+**Glyph set**:
+The picture family for the device the player is using: keyboard and mouse, Xbox, PlayStation, Steam Deck, a generic gamepad, or touch. The input system reports the active family.
+_Avoid_: Icon theme, prompt set
+
+**Touch point**:
+One finger sample: an id, a position, and a phase. The window writes the points. The input system does not read the touch hardware.
+_Avoid_: Touch event, pointer event
+
+**Gesture**:
+A tap, a swipe, or a pinch recognized from touch points. An action binds one gesture.
+_Avoid_: Touch event, flick
 
 **Input code**:
 The shared token for a key, a mouse button, or a gamepad control.
@@ -81,8 +93,12 @@ The view a game uses to look at the world.
 _Avoid_: Viewport, spectator
 
 **Scene handle**:
-A stable name for one floor, wall, solid, or light in the live scene. The floor name is `floor`.
+A stable name for one placed object. It is an index plus a generation. A stale generation misses after the slot is reused. The floor's handle is index 0, generation 1, and its MCP string stays `floor`. A handle may name a parent. The world translation is that parent's world transform times the local position.
 _Avoid_: Entity id
+
+**Prefab**:
+A `.gprefab` file of components. Spawning it copies those components onto new scene handles. An override is a component on the instance. The room script stays a script.
+_Avoid_: Blueprint
 
 **Agent endpoint**:
 The loopback MCP session on the running camera. An agent reads and edits the live scene there.
@@ -129,11 +145,11 @@ An upper bound on how fast a gap can close: `gap / (|v_a − v_b| + |ω_a| r_a +
 _Avoid_: Closest-point velocity, time of impact scale
 
 **Physics step**:
-One update that moves bodies by gravity, contact, and springs. A speculative body can stop inside its margin. A swept pair advances to the time of impact. A broken bond swaps in chunk bodies from a fracture asset. A vehicle, when present, adds domain forces on one chassis body before that body is integrated.
+One update that moves bodies by gravity, contact, and springs. A speculative body can stop inside its margin. A swept pair advances to the time of impact. A broken bond swaps in chunk bodies from a fracture asset. A vehicle, when present, adds domain forces on one chassis body before that body is integrated. A wide orbit on that chassis replaces the linear pose after the step.
 _Avoid_: Lighting ray, cascade
 
 **Vehicle**:
-Extra state on one chassis body. The chassis is that body's index. Ground, aircraft, and space are optional payloads. A wheel, a wing, and a thruster are not bodies.
+Extra state on one chassis body. The chassis is that body's index. Ground, aircraft, and space are optional payloads. A wheel, a wing, and a thruster are not bodies. The aircraft payload applies steady lift, drag, and thrust at the centre of mass. Its lift coefficient is stored. Angle of attack is not read. The landing trial sets that payload and wheeled ground together. Space combined with either is outside the current trial.
 _Avoid_: Body id, pawn
 
 **Chassis payload**:
@@ -144,16 +160,24 @@ _Avoid_: Shared stick, component
 A segment from a wheel's attach point along its chassis-frame direction, from the minimum length to the maximum length, excluding the chassis. G1 hits a plane or a box. A mesh is a miss. The suspension force is a spring-damper along that ray.
 _Avoid_: Speculative contact, time of impact
 
+**Tyre slip**:
+The ground payload's in-plane force from a wheel's spin against its contact speed. Longitudinal slip is `(omega * radius - forward speed) / max(planar speed, slip denominator)`. Lateral slip is the angle from the direction of travel, `atan2(lateral speed, |forward speed|)`. The force uses a three-point curve and is capped by the suspension load. It is not a contact-solver row. A wheel with no positive radius applies none.
+_Avoid_: Pacejka, wheel body
+
+**Gearbox**:
+The ground payload's torque path when a drive block is present. A table of rpm and torque is interpolated. `gear` picks a ratio, including a negative reverse, then a final drive. Engine speed is the mean spin of the driven wheels through that ratio. An open differential writes the same torque to each driven wheel. The clutch is 0 or 1. Wheel spin integrates from that torque and the tyre reaction. No drive block leaves wheel spin as the game wrote it.
+_Avoid_: Limited-slip differential, clutch slip
+
 **Thruster**:
 A force on the space payload. Throttle times max force along the chassis-frame direction, and torque `r × F` about the chassis origin. The existing integrator consumes that torque. Gravity stays the world's gravity.
 _Avoid_: Rocket body, orbit
 
 **Wide position**:
-The `f64` metres of an orbit's integration state. The chassis pose is that position minus the world origin, stored as `f32`. Math positions stay `f32`.
+The `f64` metres of an orbit's integration state, and of the world origin subtracted from it. The chassis pose is that position minus the origin, stored as `f32`. Math positions stay `f32`.
 _Avoid_: f32 position, double vector
 
 **Orbit**:
-The wide position, wide velocity, and gravitational parameter on a space payload. The step integrates them with velocity Verlet. A body with no orbit is not pulled.
+The wide position, wide velocity, and gravitational parameter on a space payload. The step integrates them with velocity Verlet. A live thruster's force over mass is part of that acceleration. A body with no orbit is not pulled.
 _Avoid_: Thruster, gravity field
 
 **Bond**:
@@ -303,3 +327,31 @@ _Avoid_: Reverb volume, audio volume
 **Command tape**:
 The timed mix commands an offline render plays. The cross-platform test hashes that render.
 _Avoid_: Event list, sound script
+
+**Navigation mesh**:
+The walkable ground as convex polygons, baked from collision geometry for one agent profile.
+_Avoid_: Waypoint graph, recast mesh
+
+**Navigation tile**:
+One square of a navigation mesh that can be rebuilt on its own.
+_Avoid_: Chunk, sector
+
+**Agent profile**:
+The radius, height, step, and slope a navigation mesh was baked for.
+_Avoid_: Character class, capsule
+
+**Off-mesh link**:
+A jump, a ladder, or a door crossing that is not a walk along polygons.
+_Avoid_: Portal, teleporter
+
+**Planner**:
+The search that computes a path on a navigation mesh or on the sparse volume graph.
+_Avoid_: Behavior tree, AI controller
+
+**Corridor**:
+The polygon sequence a planner returns, together with the taut path pulled through that sequence.
+_Avoid_: Spline, steering path
+
+**Navigation intent**:
+The replicated goal and the next corner. A player runtime follows it and does not search.
+_Avoid_: Path blob, flow field
