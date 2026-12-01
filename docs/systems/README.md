@@ -40,6 +40,7 @@ Each record uses these headings:
 - [Audio](audio.md) owns playback, Doppler, stereo image, and direct-path transmission. The plan for one mix and device-output-only writes is [audio-design.md](audio-design.md) ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
 - [Scripting](scripting.md) owns Rhai for games and mods.
 - [Debugging](debugging.md) owns the shared debug scaffolding, the per-system binaries under `debug/<system>/`, the probes, the commands, the scripts, the captures, and the ground-truth reference.
+- [Editor gizmos](editor/gizmos.md) own the virtual objects on a selection: translate, rotate, scale, and a component handle such as a vision range. They are not placed in the game world ([ADR 0044](../adr/0044-editor-gizmos.md), proposed).
 
 ## Plans
 

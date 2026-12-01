@@ -1,0 +1,16 @@
+[package]
+name = "genos-gizmos-debug"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "genos-gizmos"
+path = "src/main.rs"
+
+[dependencies]
+genos-gizmo = { path = "../../crates/gizmo" }
+genos-math = { path = "../../crates/math" }

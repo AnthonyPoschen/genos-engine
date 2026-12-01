@@ -41,6 +41,7 @@ crates/math/        package genos-math
 crates/physics/     package genos-physics
 crates/fracture/    package genos-fracture
 crates/ecs/         package genos-ecs
+crates/gizmo/       package genos-gizmo
 crates/jobs/        package genos-jobs
 crates/scene/       package genos-scene
 crates/mcp/         package genos-mcp
@@ -49,6 +50,7 @@ debug/scene-lib/    package genos-scene-lib
 debug/lighting/     package genos-lighting
 debug/ecs/          package genos-ecs-debug
 debug/jobs/         package genos-jobs-debug
+debug/gizmos/       package genos-gizmos-debug
 crates/window/      package genos-window
 crates/ui/          package genos-ui
 crates/render/      package genos-render
@@ -74,6 +76,8 @@ examples/camera/    package genos-camera
 `genos-ecs` stores placed objects in archetype tables. A scene handle is an index plus a generation. A parent-link component cannot be stored in a cycle, and it cannot be retargeted through a mutable borrow. Each component cell stores the tick of its last write and can encode itself to bytes, so a replication pass can send one component. The crate does not open a window or a socket. The headless check is the `genos-ecs` binary in `genos-ecs-debug`: `--check` writes `./genos-debug/ecs/metrics.json`. `--out` changes that directory.
 
 `genos-jobs` runs a frame of jobs on a work-stealing deque. Serial mode is the server tick and the replay. The headless check is the `genos-jobs` binary in `genos-jobs-debug`: `--check` writes `./genos-debug/jobs/metrics.json`. `--out` changes that directory. `--jobs-workers`, `--jobs-order`, and `--jobs-budget-ms` are mirrored by `GENOS_JOBS_WORKERS`, `GENOS_JOBS_ORDER`, and `GENOS_JOBS_BUDGET_MS` when the argument was omitted.
+
+`genos-gizmo` is the editor gizmo session. It is not a runtime crate: `genos-scene` does not depend on it. A component registers a source. The session picks and drags handles and writes the pose fields the scene stores today (`move_placed`, `Solid.yaw`). The headless check is the `genos-gizmos` binary: `--check` writes `./genos-debug/gizmos/metrics.json`, `overlay.svg`, and `review.txt`. `--out` changes that directory. `GENOS_GIZMOS_OUT` applies only when `--out` was omitted. See [editor gizmos](systems/editor/gizmos.md).
 
 `genos-lighting-ref` is the CPU checker for lighting pictures. It holds the metrics, the verdicts, and the audit report, and it does not open a window or a Vulkan device. `reflections-check` is a binary in that crate: analytic gates for specular reflections, mirrors, portals, and water. It writes `./genos-debug/reflections/metrics.json`. The optics it grades live are `genos-math` `optics`, and the GLSL mirror is compiled with the renderer. The reflection passes are not in this crate. See [the reflections design](systems/reflections-design.md). `genos-stress lighting-ref` is the driver: it owns the scenes, calls the path tracer, and on a machine with Vulkan captures live frames. `make lighting-ref-check` runs it. `MODE=lavapipe-small` is the small wiring check. Pictures and reports are written under `./genos-debug/` in the current directory. The metric core is its own crate so the defect self-test can run without the renderer. `gi-check` remains the scripted picture gate inside the stress runner.
 

@@ -96,6 +96,14 @@ _Avoid_: Viewport, spectator
 A stable name for one placed object. It is an index plus a generation. A stale generation misses after the slot is reused. The floor's handle is index 0, generation 1, and its MCP string stays `floor`. A handle may name a parent. The world translation is that parent's world transform times the local position.
 _Avoid_: Entity id
 
+**Gizmo**:
+A virtual object the editor draws on a selection so the author can drag it. Translate, rotate, and scale are three modes of the pose gizmo. A component registers its own gizmo, such as a vision range. Dragging a handle writes that component. A gizmo is not placed in the game world.
+_Avoid_: Widget, manipulator
+
+**Virtual object**:
+The primitives and handles of one gizmo. They exist for visualisation and for the drag. They are not solids, lights, or colliders.
+_Avoid_: Entity, prop
+
 **Prefab**:
 A `.gprefab` file of components. Spawning it copies those components onto new scene handles. An override is a component on the instance. The room script stays a script.
 _Avoid_: Blueprint
