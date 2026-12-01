@@ -44,9 +44,9 @@ fn set_handle_emits_a_change_record() {
     );
     eval(&mut scene, &source).expect("set");
     let deltas = scene.object_world().changes_since(cursor);
-    assert_eq!(deltas.len(), 1);
-    assert_eq!(deltas[0].component, "solid");
-    assert_eq!(deltas[0].handle, handle);
+    assert_eq!(deltas.len(), 2);
+    assert!(deltas.iter().any(|delta| delta.component == "solid" && delta.handle == handle));
+    assert!(deltas.iter().any(|delta| delta.component == "transform" && delta.handle == handle));
     assert_eq!(scene.solid(0).position.x.to_bits(), 4.0_f32.to_bits());
     assert_eq!(scene.rhai_calls, 1);
     assert_eq!(scene.full_compares, 0);

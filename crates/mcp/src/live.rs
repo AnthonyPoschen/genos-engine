@@ -41,7 +41,7 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use genos_scene::{
-    look_direction, Camera, Floor, Light, LocalTransform, Quat, Scene, SceneHandle, Shape, Solid,
+    look_direction, Camera, Light, LocalTransform, Quat, Scene, SceneHandle, Shape, Solid,
     Vec3, Wall, PITCH_LIMIT,
 };
 
@@ -588,6 +588,18 @@ fn write_one(
         }
         Ok(false) => Ok(()),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+fn apply_pose_handle(scene: &mut Scene, handle: SceneHandle, patch: &Patch) {
+    if let Some(position) = patch.position {
+        let _ = scene.move_object(handle, position.x, position.y, position.z);
+    }
+    if let Some(rotation) = patch.rotation {
+        let _ = scene.set_rotation(handle, rotation);
+    }
+    if let Some(scale) = patch.scale {
+        let _ = scene.set_scale(handle, scale);
     }
 }
 

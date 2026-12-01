@@ -76,7 +76,6 @@ pub use reflections::{
     ReflectionSettings, ReflectionTracer,
 };
 pub use edit::EditError;
-pub use genos_ecs::SceneHandle;
 pub use live_script::eval;
 pub use script::{load_path, load_str};
 pub use settings::EngineSettings;
