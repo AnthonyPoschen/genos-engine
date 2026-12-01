@@ -312,7 +312,11 @@ fn a_null_device_publishes_the_bus_gain_without_opening_alsa() {
     }));
     let started = Instant::now();
     let mut stats = stream.stats();
-    while stats.music_gain.to_bits() != 0 && started.elapsed() < Duration::from_secs(2) {
+    // The gain is stored before the period counter, so a gain of zero is not
+    // yet a written period.
+    while (stats.music_gain.to_bits() != 0 || stats.periods_written < 1)
+        && started.elapsed() < Duration::from_secs(2)
+    {
         std::thread::yield_now();
         stats = stream.stats();
     }
@@ -321,7 +325,10 @@ fn a_null_device_publishes_the_bus_gain_without_opening_alsa() {
         0,
         "non-finite music gain stays silent"
     );
-    assert!(stats.periods_written >= 1);
+    assert!(
+        stats.periods_written >= 1,
+        "the null device wrote a period"
+    );
     assert_eq!(stats.world_gain.to_bits(), 1.0f32.to_bits());
     stream.stop();
 }
