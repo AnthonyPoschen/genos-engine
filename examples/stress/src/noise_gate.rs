@@ -23,9 +23,8 @@ use genos_debug::png;
 use genos_debug::{Image, RefSetup};
 use genos_render::{DebugView, LampPickCounts, LampShadeGate, Renderer, ViewMode, World};
 use genos_scene::{
-    AmbientMode, Camera, Floor, FogSettings, FpsCounterSettings, HdrSettings, Light, LightingPreset,
-    ParticleSettings,
-    LightingSettings, MenuSettings, Scene, Shape, Solid, Vec3,
+    AmbientMode, Camera, Floor, FogSettings, FpsCounterSettings, HdrSettings, Light,
+    LightingPreset, LightingSettings, MenuSettings, ParticleSettings, Scene, Shape, Solid, Vec3,
 };
 use genos_window::Window;
 
@@ -374,7 +373,12 @@ fn write_gate_files(
     std::fs::write(out.join("metrics.json"), report_json(report)).map_err(|err| err.to_string())?;
     png::write_png(&out.join("live-still.png"), width, height, &live.last_still)?;
     png::write_png(&out.join("live-pan.png"), width, height, &live.last_pan)?;
-    png::write_png(&out.join("exact-still.png"), width, height, &exact.last_still)?;
+    png::write_png(
+        &out.join("exact-still.png"),
+        width,
+        height,
+        &exact.last_still,
+    )?;
     png::write_png(&out.join("exact-pan.png"), width, height, &exact.last_pan)?;
     Ok(())
 }
@@ -411,13 +415,12 @@ fn capture_pass(
         if i + 1 == config.settle || (i + 1) % 50 == 0 {
             let c = renderer.lighting_lamp_pick_counts();
             eprintln!(
-                "noise-gate {label} settle {}/{} rays {} exact {} restir {} copied {}",
+                "noise-gate {label} settle {}/{} rays {} exact {} restir {}",
                 i + 1,
                 config.settle,
                 c.pixels,
                 c.exact,
-                c.restir,
-                c.copied
+                c.restir
             );
         }
     }
@@ -431,8 +434,8 @@ fn capture_pass(
         still.push(y);
     }
     eprintln!(
-        "noise-gate {label} still rays {} exact {} restir {} copied {}",
-        still_counts.pixels, still_counts.exact, still_counts.restir, still_counts.copied
+        "noise-gate {label} still rays {} exact {} restir {}",
+        still_counts.pixels, still_counts.exact, still_counts.restir
     );
     let mut pan = Vec::with_capacity(usize::try_from(config.frames).unwrap_or(0));
     let mut last_pan = Vec::new();
@@ -451,8 +454,8 @@ fn capture_pass(
         pan.push(y);
     }
     eprintln!(
-        "noise-gate {label} pan rays {} exact {} restir {} copied {}",
-        pan_counts.pixels, pan_counts.exact, pan_counts.restir, pan_counts.copied
+        "noise-gate {label} pan rays {} exact {} restir {}",
+        pan_counts.pixels, pan_counts.exact, pan_counts.restir
     );
     Ok(Pass {
         still,
@@ -491,7 +494,7 @@ fn solo_frames(
     pose: &Camera,
 ) -> Result<Vec<Vec<f32>>, String> {
     let mut solos = Vec::new();
-    for lamp in 0..world.scene.lights.len() {
+    for lamp in 0..world.scene.light_len() {
         renderer.set_debug_view(DebugView {
             mode: ViewMode::Light,
             lamp: u32::try_from(lamp).unwrap_or(0),
@@ -560,38 +563,41 @@ fn overlap_world(n: u32) -> World {
             direction: Vec3::ZERO,
         });
     }
-    let scene = Scene {
-        floor: Floor {
-            position: Vec3::ZERO,
-            half_x: 20.0,
-            half_z: 20.0,
-            color: [0.8, 0.8, 0.8],
-        },
-        walls: Vec::new(),
-        solids: vec![Solid {
-            shape: Shape::Square,
-            position: Vec3::new(0.0, 0.0, -1.0),
-            size: 0.8,
-            height: 3.0,
-            yaw: 0.0,
-            color: [0.35, 0.35, 0.35],
-            absorption: 0.0,
-            reflectance: -1.0,
-            color_mix: -1.0,
-        }],
-        lights,
-        ceiling: None,
-        sky: None,
-        lighting: LightingSettings::preset(LightingPreset::Fallback),
-        debug: genos_scene::DebugSettings::default(),
-        fps_counter: FpsCounterSettings::default(),
-        event_loop: genos_scene::EventLoopSettings::default(),
-        menu: MenuSettings::default(),
-        reflections: genos_scene::ReflectionSettings::default(),
-        hdr: HdrSettings::legacy_bytes(),
-        fog: FogSettings::default(),
-        particles: ParticleSettings::default(),
-    };
+    let scene = {
+        let mut __scene = Scene::from_lists(
+            Floor {
+                position: Vec3::ZERO,
+                half_x: 20.0,
+                half_z: 20.0,
+                color: [0.8, 0.8, 0.8],
+            },
+            Vec::new(),
+            vec![Solid {
+                shape: Shape::Square,
+                position: Vec3::new(0.0, 0.0, -1.0),
+                size: 0.8,
+                height: 3.0,
+                yaw: 0.0,
+                color: [0.35, 0.35, 0.35],
+                absorption: 0.0,
+                reflectance: -1.0,
+                color_mix: -1.0,
+            }],
+            lights,
+        );
+        __scene.ceiling = None;
+        __scene.sky = None;
+        __scene.lighting = LightingSettings::preset(LightingPreset::Fallback);
+        __scene.debug = genos_scene::DebugSettings::default();
+        __scene.fps_counter = FpsCounterSettings::default();
+        __scene.event_loop = genos_scene::EventLoopSettings::default();
+        __scene.menu = MenuSettings::default();
+        __scene.reflections = genos_scene::ReflectionSettings::default();
+        __scene.hdr = HdrSettings::legacy_bytes();
+        __scene.fog = FogSettings::default();
+        __scene.particles = ParticleSettings::default();
+        __scene
+        };
     World::from_scene(scene)
 }
 
@@ -601,10 +607,13 @@ fn gate_lighting(preset: Option<LightingPreset>, specular: bool) -> LightingSett
     } else {
         let mut settings = LightingSettings::preset(LightingPreset::High);
         settings.bounce.count = 1;
-        settings.probes.enabled = true;
+        // Pixel reuse of the direct shade needs the work buffer the world cache
+        // allocates. The graded view is direct, so that cache is not the bounce
+        // on screen.
+        settings.probes.enabled = false;
         settings.probes.rays = 4;
         settings.probes.tile = 64;
-        settings.world_cache.enabled = false;
+        settings.world_cache.enabled = true;
         settings.denoiser.enabled = false;
         settings.prefill = false;
         settings.gi.enabled = true;
@@ -672,8 +681,8 @@ mod tests {
         assert!(!config.specular);
         assert_eq!(config.lamps, 16);
         let world = overlap_world(16);
-        assert_eq!(world.scene.lights.len(), 16);
-        let sum: f32 = world.scene.lights.iter().map(|lamp| lamp.color[0]).sum();
+        assert_eq!(world.scene.light_len(), 16);
+        let sum: f32 = world.scene.lights().map(|lamp| lamp.color[0]).sum();
         assert!((sum - 3.0).abs() < 1.0e-4, "{sum}");
     }
 }

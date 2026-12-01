@@ -93,7 +93,7 @@ The view a game uses to look at the world.
 _Avoid_: Viewport, spectator
 
 **Scene handle**:
-A stable name for one placed object. It is an index plus a generation. A stale generation misses after the slot is reused. The floor's handle is index 0, generation 1, and its MCP string stays `floor`.
+A stable name for one placed object. It is an index plus a generation. A stale generation misses after the slot is reused. The floor's handle is index 0, generation 1, and its MCP string stays `floor`. A handle may name a parent. The world translation is that parent's world transform times the local position.
 _Avoid_: Entity id
 
 **Prefab**:
@@ -319,3 +319,31 @@ _Avoid_: Reverb volume, audio volume
 **Command tape**:
 The timed mix commands an offline render plays. The cross-platform test hashes that render.
 _Avoid_: Event list, sound script
+
+**Navigation mesh**:
+The walkable ground as convex polygons, baked from collision geometry for one agent profile.
+_Avoid_: Waypoint graph, recast mesh
+
+**Navigation tile**:
+One square of a navigation mesh that can be rebuilt on its own.
+_Avoid_: Chunk, sector
+
+**Agent profile**:
+The radius, height, step, and slope a navigation mesh was baked for.
+_Avoid_: Character class, capsule
+
+**Off-mesh link**:
+A jump, a ladder, or a door crossing that is not a walk along polygons.
+_Avoid_: Portal, teleporter
+
+**Planner**:
+The search that computes a path on a navigation mesh or on the sparse volume graph.
+_Avoid_: Behavior tree, AI controller
+
+**Corridor**:
+The polygon sequence a planner returns, together with the taut path pulled through that sequence.
+_Avoid_: Spline, steering path
+
+**Navigation intent**:
+The replicated goal and the next corner. A player runtime follows it and does not search.
+_Avoid_: Path blob, flow field

@@ -84,12 +84,12 @@ These bind every step.
 | Composite glyphs, kerning, hinting | missing | `ttf.rs` returns an error for a composite glyph. |
 | Content-addressed cache for source files | done | `crates/load/src/cache.rs` `store_object`, `store_import`: SHA-256 (`sha256.rs`) at `<dir>/objects/<hex>`, temp file then rename. The bake cache stays FNV-1a. |
 | Import document | done | `crates/load/src/import.rs` `ImportDoc`, `import_file`. Unused glTF arrays are kept as JSON with a `Note`. `examples/import_report.rs`. |
-| Offline cook to `.gcook` | partial | `crates/cook` (`genos-cook`). Geometry, instances and the bake key, with input hashes and a SHA-256 trailer. Images cook to a separate `.gtex` (next row). Materials cook to a sibling `.gmat` (ADR 0035 amendment A): factors, image sizes, and one mean and emission per primitive. A line with `mat=` loads without the glTF. Meshlets are not cooked yet. The renderer reads `.gcook` when `--cooked DIR` is set (ADR 0035). |
+| Offline cook to `.gcook` | partial | `crates/cook` (`genos-cook`). Geometry, instances and the bake key, with input hashes and a SHA-256 trailer. Images cook to a separate `.gtex` (next row). Materials, meshlets and LOD are not cooked yet. The renderer reads `.gcook` when `--cooked DIR` is set (ADR 0035). |
 | Meshopt, meshlets, LOD | partial | Stage 1 discrete chain is cooked (`meshopt_simplify`, 4 levels, 50/25/12.5 %, object-space error in `.gcook`). `select_lod` uses the screen-error metric. Meshlets, the cluster DAG, and GPU cull are not built. |
 | BC7, ASTC, KTX2, Basis | partial | `crates/cook/src/ktx2.rs` writes and reads KTX2 (BC7 unorm / sRGB, BC5, ASTC 4×4 formats named). `crates/cook/src/texture.rs` cooks every glTF image with `genos_load::mip_chain` in the space from `image_spaces`: colour BC7 sRGB, data BC7 unorm, normals BC5. Encoder `intel_tex_2` (ISPC), a cook-only dependency in place of the step 12 Basis vendor. BC7 mode 2 stays on: the SSE2, SSE4 and AVX kernels encode a four-colour block at 12 dB when the basic profile skips it, and a CPU without AVX2 dispatches to those kernels. Record `<asset>.gtex`, same input hashes, settings hash and SHA-256 trailer as `.gcook`; `genos-cook --textures`. No ASTC encode yet. `--cooked DIR` copies those blocks into the #77 atlases (ADR 0035). |
 | Virtual textures, mesh streaming, GPU-driven scene draws | missing | Lighting uses `vkCmdDispatchIndirect` (`lighting_gpu.rs`). Scene draws use `vkCmdDraw`. |
 | Hot reload of a cooked file | missing | Shaders are compiled by `crates/render/build.rs` at build time. |
-| Package manifest | done | `crates/cook/src/package.rs`. One line per asset; `genos-cook --verify DIR` checks every hash, including `mat=` when that token is present. |
+| Package manifest | done | `crates/cook/src/package.rs`. One line per asset; `genos-cook --verify DIR` checks every hash. |
 | Pre-fractured chunks | missing | `crates/physics/src/mesh.rs` builds at most 6 boxes or one 12-vertex hull. That is a collider, not a fracture. |
 | Bake cards on the GPU | partial | `cards.rs` writes them into `.gbake`. `add_gltf_traced` uploads the SDF only. |
 
@@ -118,7 +118,7 @@ The note is one line: the path in the file, the feature name, and `used` or `loa
 | Float WAV, ADPCM, Ogg, Opus, MP3, FLAC | Keep the bytes. Record channels and rate when the header is readable | missing | `loaded, unsupported`. The mixer stays 16-bit interleaved. |
 | MP4, WebM, image-sequence folders | Keep the bytes. Record duration when the header says it | missing | `loaded, unsupported`. No decoder in the frame. |
 | TrueType | Keep the file and the simple glyph outlines | `used` for simple glyphs | Composites, kerning, and hinting: `loaded, unsupported`. |
-| Text material, texture map, text animation | Keep the text and the decoded value | `used` | Same. The animation still does not move a mesh until a later runtime commit. |
+| Text material, texture map | Keep the text and the decoded value | `used` | The one-node text animation was removed. Skeletal clips sample in `crates/scene`. |
 
 ### glTF features
 
@@ -138,9 +138,9 @@ The note is one line: the path in the file, the feature name, and `used` or `loa
 | `KHR_texture_transform` | Keep the transform | `loaded, unsupported`. `load_gltf` still refuses it when it is required. |
 | `KHR_lights_punctual` | Keep the light nodes | `loaded, unsupported`. Scene lamps stay the Rhai `light` call. |
 | `KHR_materials_emissive_strength` | `used` | `used` |
-| Skins (`JOINTS_0`, `WEIGHTS_0`, inverse bind) | Keep the accessors and the skin JSON | `loaded, unsupported`. GI design says a skinned mesh uses a proxy, not an exact SDF. |
+| Skins (`JOINTS_0`, `WEIGHTS_0`, inverse bind) | `used` on `Primitive` and in `.gskin` | The cook writes `GSK1`. A bad trailer keeps the rigid mesh. GI design says a skinned mesh uses a proxy, not an exact SDF. |
 | Morph targets and weights | Keep the deltas | `loaded, unsupported` |
-| Animation clips (translation, rotation, scale, weights) | Keep the samplers | `loaded, unsupported`. The text `Animation` type stays the one the game samples today. |
+| Animation clips (translation, rotation, scale, weights) | Linear and step channels on a skin joint are `used` | Weight channels and cubic-spline samplers stay noted and omitted. The CPU runtime samples the skeletal clip. |
 | Cameras | Keep the camera JSON | `loaded, unsupported`. The game camera stays `genos-scene`. |
 | `EXT_mesh_gpu_instancing` | Keep the instance attributes | `loaded, unsupported` until the instance buffer consumes them. The node instances already drawn are `used`. |
 | `KHR_mesh_quantization` | Keep the quantized accessors | Already dequantized by `component` when the accessor is normalized. Mark the extension `used` once a fixture proves a quantized file. |
@@ -603,7 +603,7 @@ Files: `debug/assets/Cargo.toml`, `debug/assets/src/main.rs`, `debug/assets/src/
 
 The commands, knobs, views, and failure probes are the debug-binary section. `--headless` loads `LoadProfile::Sim` and writes metrics JSON. It does not open a window. The windowed path depends on `genos-window`, `genos-render`, and `genos-ui`. The headless path depends on `genos-load`, `genos-cook`, `genos-debug`, and `genos-scene`.
 
-Test: `cargo test -p genos-assets-view`. `metrics_for(LoadProfile::Sim, cube fixture)` reports one asset, texture bytes 0, and the same sim hash on a second call. A relevant page marked evicted sets `evicted_relevant`. A truncated byte source sets `error` to truncated. A skin note from step 1 is `LoadedUnsupported`.
+Test: `cargo test -p genos-assets-view`. `metrics_for(LoadProfile::Sim, cube fixture)` reports one asset, texture bytes 0, and the same sim hash on a second call. A relevant page marked evicted sets `evicted_relevant`. A truncated byte source sets `error` to truncated. A morph-target note is `LoadedUnsupported`. A skin note is `Used`.
 
 GPU proof, owner:
 

@@ -23,6 +23,7 @@
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
 
+use genos_ecs::SceneHandle;
 use genos_math::{Mat4, Quat, Vec3};
 use genos_physics::{step, Body, World, GRAVITY};
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -67,6 +68,18 @@ pub struct Actions {
 
 #[derive(Clone, Debug)]
 pub struct Camera {
+    /// Tangent of half the vertical field of view. [`DEFAULT_VIEW_TAN`] is the
+    /// 60 degree lens every scene uses. A smaller value is a longer lens: the
+    /// mesh viewer's orthographic view stands far back with a narrow one.
+    /// The picture, the lighting's position rebuild and the frame fog follow
+    /// it; reflections and the reference tracer assume the default.
+    pub view_tan: f32,
+    /// Above 0 the view is a parallel (orthographic) projection and this is
+    /// half the picture's height in metres. 0 is a perspective view. The
+    /// eye still has a place: the picture is what lies in front of the plane
+    /// through it. The mesh viewer sets it; reflections, the fog and the
+    /// reference tracer do not know it.
+    pub parallel_half: f32,
     pub position: Vec3,
     pub yaw: f32,
     pub pitch: f32,
@@ -103,6 +116,8 @@ impl Camera {
         let mut physics = World::new(GRAVITY);
         physics.insert(view_capsule(position));
         Self {
+            view_tan: DEFAULT_VIEW_TAN,
+            parallel_half: 0.0,
             position,
             yaw,
             pitch: 0.0,
@@ -118,7 +133,7 @@ impl Camera {
     /// Bind a looping path to one solid. The solid should already sit on the first position.
     /// Returns false when `solid` is not in `scene`.
     pub fn codimate(&mut self, scene: &Scene, solid: usize, motion: Codimation) -> bool {
-        if solid >= scene.solids.len() {
+        if solid >= scene.solid_len() {
             return false;
         }
         if let Some(slot) = self.codimations.iter_mut().find(|slot| slot.solid == solid) {
@@ -133,6 +148,21 @@ impl Camera {
         }
         self.arm_solid(solid);
         true
+    }
+
+    /// Bind a looping path to the solid named by `handle`.
+    ///
+    /// Returns false when the handle is not a live solid.
+    pub fn codimate_handle(
+        &mut self,
+        scene: &Scene,
+        handle: SceneHandle,
+        motion: Codimation,
+    ) -> bool {
+        let Some(index) = scene.solid_index(handle) else {
+            return false;
+        };
+        self.codimate(scene, index, motion)
     }
 
     /// Hold or resume the path on `solid`. A hold leaves the solid where it is.
@@ -151,27 +181,52 @@ impl Camera {
     pub fn attach_scene(&mut self, scene: &Scene) {
         let mut physics = World::new(GRAVITY);
         let floor = &scene.floor;
+        let place = scene.floor_translation();
+        let floor_center = if same_point(place, floor.position) {
+            Vec3::new(floor.position.x, -FLOOR_HALF_Y, floor.position.z)
+        } else {
+            Vec3::new(
+                place.x,
+                -FLOOR_HALF_Y + (place.y - floor.position.y),
+                place.z,
+            )
+        };
         physics.insert(Body::cuboid(
-            Vec3::new(floor.position.x, -FLOOR_HALF_Y, floor.position.z),
+            floor_center,
             0.0,
             Vec3::new(floor.half_x, FLOOR_HALF_Y, floor.half_z),
         ));
-        for wall in &scene.walls {
-            physics.insert(Body::cuboid(
+        for index in 0..scene.wall_len() {
+            let wall = scene.wall(index);
+            let center = scene.wall_point(
+                index,
                 Vec3::new(
                     wall.position.x,
-                    wall.base + wall.height * 0.5,
+                    wall.position.y + wall.base + wall.height * 0.5,
                     wall.position.z,
                 ),
+            );
+            let mut body = Body::cuboid(
+                center,
                 0.0,
                 Vec3::new(wall.half_x, wall.height * 0.5, wall.half_z),
+            );
+            let yaw = scene.wall_yaw(index);
+            if yaw != 0.0 {
+                body.orientation = Quat::from_axis_angle(Vec3::Y, yaw);
+            }
+            physics.insert(body);
+        }
+        for index in 0..scene.solid_len() {
+            let solid = scene.solid(index);
+            physics.insert(solid_collider_at(
+                solid,
+                scene.solid_point(index, solid.position),
+                scene.solid_yaw(index),
             ));
         }
-        for solid in &scene.solids {
-            physics.insert(solid_collider(solid));
-        }
         self.view = physics.insert(view_capsule(self.position));
-        self.solid_origin = Some(1 + scene.walls.len());
+        self.solid_origin = Some(1 + scene.wall_len());
         self.physics = physics;
         let count = self.codimations.len();
         for index in 0..count {
@@ -235,21 +290,21 @@ fn view_capsule(eye: Vec3) -> Body {
     body
 }
 
-fn solid_collider(solid: &Solid) -> Body {
+fn solid_collider_at(solid: &Solid, origin: Vec3, yaw: f32) -> Body {
     match solid.shape {
         Shape::Square => {
             let half = solid.size * 0.5;
             let mut body = Body::cuboid(
-                solid.position + Vec3::Y * center_lift(solid),
+                origin + Vec3::Y * center_lift(solid),
                 0.0,
                 Vec3::new(half, solid.height * 0.5, half),
             );
-            body.orientation = Quat::from_axis_angle(Vec3::Y, solid.yaw);
+            body.orientation = Quat::from_axis_angle(Vec3::Y, yaw);
             body
         }
         Shape::Circle => {
             let radius = solid.size * 0.5;
-            Body::mesh(solid.position, 0.0, &cylinder(radius, solid.height, 16))
+            Body::mesh(origin, 0.0, &cylinder(radius, solid.height, 16))
         }
     }
 }
@@ -296,6 +351,33 @@ pub fn listener_state(camera: &Camera) -> (Vec3, Vec3, Vec3) {
     )
 }
 
+fn same_point(world: Vec3, local: Vec3) -> bool {
+    world.x.to_bits() == local.x.to_bits()
+        && world.y.to_bits() == local.y.to_bits()
+        && world.z.to_bits() == local.z.to_bits()
+}
+
+/// A path sample is parent-local. A root's sample is already the body position.
+fn path_world(scene: &Scene, solid_index: usize, local: Vec3) -> Vec3 {
+    let Some(handle) = scene.solid_handle(solid_index) else {
+        return local;
+    };
+    let Some((origin, yaw)) = crate::hierarchy::parent_basis(scene, handle) else {
+        return local;
+    };
+    origin + Quat::from_axis_angle(Vec3::Y, yaw).rotate(local)
+}
+
+fn path_local(scene: &Scene, solid_index: usize, world: Vec3) -> Vec3 {
+    let Some(handle) = scene.solid_handle(solid_index) else {
+        return world;
+    };
+    let Some((origin, yaw)) = crate::hierarchy::parent_basis(scene, handle) else {
+        return world;
+    };
+    Quat::from_axis_angle(Vec3::Y, -yaw).rotate(world - origin)
+}
+
 /// Vertical distance from a solid's scene position to its collider center.
 fn center_lift(solid: &Solid) -> f32 {
     match solid.shape {
@@ -317,7 +399,7 @@ fn drive_codimations(camera: &mut Camera, scene: &Scene, dt: f32) {
     for index in 0..count {
         let solid_index = camera.codimations[index].solid;
         let lift = {
-            let Some(solid) = scene.solids.get(solid_index) else {
+            let Some(solid) = scene.solid_at(solid_index) else {
                 continue;
             };
             center_lift(solid)
@@ -343,7 +425,8 @@ fn drive_codimations(camera: &mut Camera, scene: &Scene, dt: f32) {
         }
         let before = camera.codimations[index].motion.sample();
         camera.codimations[index].motion.advance(dt);
-        let after = camera.codimations[index].motion.sample();
+        let after_local = camera.codimations[index].motion.sample();
+        let after = path_world(scene, solid_index, after_local);
         let woke = {
             let body = &mut camera.physics.bodies[body_index];
             let woke = body.inverse_mass == 0.0;
@@ -359,7 +442,7 @@ fn drive_codimations(camera: &mut Camera, scene: &Scene, dt: f32) {
         let body = &mut camera.physics.bodies[body_index];
         let current = body.position - Vec3::Y * lift;
         let mut delta = after - current;
-        let path_step = (after - before).length();
+        let path_step = (after_local - before).length();
         let distance = delta.length();
         if distance > path_step && distance > 1.0e-8 {
             delta = delta * (path_step / distance);
@@ -384,10 +467,14 @@ fn write_codimations(camera: &Camera, scene: &mut Scene) {
             continue;
         };
         let position = body.position;
-        let Some(solid) = scene.solids.get_mut(slot.solid) else {
+        let Some(lift) = scene.solid_at(slot.solid).map(center_lift) else {
             continue;
         };
-        solid.position = position - Vec3::Y * center_lift(solid);
+        let local = path_local(scene, slot.solid, position - Vec3::Y * lift);
+        let Some(solid) = scene.solid_at_mut(slot.solid) else {
+            continue;
+        };
+        solid.position = local;
     }
 }
 
@@ -444,12 +531,11 @@ pub fn update(camera: &mut Camera, scene: &mut Scene, actions: &Actions, dt: f32
 /// Column-major view-projection for a Vulkan clip space with Y flipped.
 pub fn view_proj(camera: &Camera, aspect: f32) -> [f32; 16] {
     let view = view_matrix(camera);
-    let proj = perspective(
-        60.0_f32.to_radians(),
-        aspect.max(0.01),
-        CAMERA_NEAR,
-        CAMERA_FAR,
-    );
+    let proj = if camera.parallel_half > 0.0 {
+        parallel(camera.parallel_half, aspect.max(0.01), CAMERA_NEAR, CAMERA_FAR)
+    } else {
+        perspective(camera.view_tan.max(1.0e-4), aspect.max(0.01), CAMERA_NEAR, CAMERA_FAR)
+    };
     (proj * view).cols
 }
 
@@ -484,8 +570,11 @@ fn view_matrix(camera: &Camera) -> Mat4 {
 pub const CAMERA_NEAR: f32 = 0.05;
 pub const CAMERA_FAR: f32 = 200.0;
 
-fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
-    let h = 1.0 / (fovy * 0.5).tan();
+/// Tangent of half of 60 degrees: the field of view of [`Camera::new`].
+pub const DEFAULT_VIEW_TAN: f32 = 0.577_350_26;
+
+fn perspective(view_tan: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let h = 1.0 / view_tan;
     let w = h / aspect;
     let mut cols = [0.0; 16];
     cols[0] = w;
@@ -493,6 +582,18 @@ fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
     cols[10] = far / (near - far);
     cols[11] = -1.0;
     cols[14] = (far * near) / (near - far);
+    Mat4::from_cols(cols)
+}
+
+/// A parallel projection for the same clip space as [`perspective`]: Y
+/// flipped, depth 0 at `near` and 1 at `far`. `half_height` is in metres.
+fn parallel(half_height: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let mut cols = [0.0; 16];
+    cols[0] = 1.0 / (half_height * aspect);
+    cols[5] = -1.0 / half_height;
+    cols[10] = 1.0 / (near - far);
+    cols[14] = near / (near - far);
+    cols[15] = 1.0;
     Mat4::from_cols(cols)
 }
 

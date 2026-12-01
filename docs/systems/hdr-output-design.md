@@ -199,11 +199,70 @@ The upsample is a 3×3 tent: 0.25 at the centre, 0.125 on the edges, 0.0625 on t
 | `shutter` | seconds | 1/60 |
 | `adapt_down` | seconds, exposure falling (scene got brighter) | 0.40 |
 | `adapt_up` | seconds, exposure rising (scene got darker) | 0.80 |
+| `adapt_strength` | 0..1, the most auto exposure follows the meter away from its neutral point (see "Highlight key") | 0.7 on the auto presets; 1 on legacy bytes |
+| `adapt_anchor_seconds` | deprecated, does nothing (auto exposure once moved from a slow anchor); accepted so old settings load, with a warning | - |
+| `adapt_knee_stops` | stops from the neutral point at which exposure follows half of `adapt_strength`; under it little, past it most; 0 is a flat share | 4 on the auto presets; 0 on legacy bytes |
+| `adapt_neutral_ev100` | the neutral point: the EV100 at which the scene's dark places look dark and its bright places bright; auto exposure moves from it | 1 on the auto presets; 0 on legacy bytes |
+| `adapt_dark_stops` | the most stops auto exposure opens under the neutral point in a dark place; 0 is no limit | 0.5 on the auto presets; 0 on legacy bytes |
+| `adapt_bright_stops` | the most stops auto exposure closes over the neutral point in a bright place; 0 is no limit | 0.25 on the auto presets; 0 on legacy bytes |
+| `highlight_percentile` | 0.5..1, the luminance share that sets the highlight key | 0.98 |
+| `highlight_stops` | 0.5..10, stops above mid-grey the highlight key places that luminance | 3 |
 | `display` | `agx`, `aces`, `legacy` | `agx`. `aces` presents the legacy shoulder until `aces2_rec709` is the Academy CTL |
 | `bloom` | `off`, `on` | `on` from phase 4; `off` on Fallback |
 | `bloom_intensity` | float, scales the pyramid add | 0.05 (0 on Fallback) |
 | `bloom_levels` | 0..6 | 6 on High, 5 Medium, 4 Low, 0 Fallback |
 | `output` | `auto`, `sdr`, `hdr10`, `scrgb` | `auto` on Medium and High; forced `sdr` on Fallback and Low |
+| `transition` | seconds, 0 or more. The look transition | 0 on every preset |
+
+### Highlight key
+
+The meter puts the mean of the middle 80% of pixels at mid-grey. Standing in shadow with sunlight in view, that mean is the shadow, so exposure opened until the sunlit floor clipped: in Sponza, at the arcade pose of `tools/lighting/exposure_gate.py`, 3.8% of pixels clipped and exposure swung 3.6 stops between the arcade and the courtyard (25 Nov 2026).
+
+Auto exposure (`auto_ev100_neutral` in `crates/render/src/hdr_output.rs`) has a fixed neutral point, `adapt_neutral_ev100`: the exposure at which the scene's dark places look dark and its bright places bright. Each frame's target moves from the neutral point toward this frame's meter by `adapt_share`: `adapt_strength` × Δ² / (Δ² + `adapt_knee_stops`²) of the difference Δ, in either direction, never opens past the highlight key, and is then held within `adapt_dark_stops` under the neutral point and `adapt_bright_stops` over it. So a darker place still feels darker however long the eye stays there. How fast the picture reaches the target is still `adapt_down` and `adapt_up`.
+
+Before 26 Nov 2026 the target moved from an anchor, the metered EV averaged over `adapt_anchor_seconds` (a minute). Standing in a dark place for a minute brought the anchor there, and the place was exposed as any other: in Sponza the far wall of the upper gallery, 4 stops under the court, looked black from the court's end and ordinary from beside it (Anthony: too drastic; a darker place should still feel darker; no moving anchor, a neutral point with a least and a most). Sponza, cone mode, with the neutral point at 1: the meter and the highlight key alone would settle at -2.1 by the gallery's far wall, 1.2 in the arcade looking out, 1.7 in the court and 2.1 in the gallery looking along it. With limits of 2 and 2 the gallery's two ends were still exposed 3 stops apart and looked alike once the eye had settled at each; limits of 1 under and half a stop over still let the eye adjust too much to the darker end; the limits are half a stop under and a quarter over, so the ends are exposed 0.75 stops apart at most. `genos-debug/exp.py` captures each place at each of those exposures.
+
+HDR10 and scRGB output (`hdr_agx.comp`, `nits_of_colour`) scale a display colour into nits by the factor its brightest channel takes, so the stretch above graphics white keeps the colour's hue. Stretching each channel apart turned a bright warm light's red toward the peak while its blue stayed under white, and the lamp glowed orange-red on an HDR display (Anthony, 25 Nov 2026).
+
+### Camera cut
+
+Auto exposure starts again at a camera cut. A cut is a camera move of more than 2 m in one frame (`EXPOSURE_CUT_DISTANCE`): a checkpoint jump, a teleport, a scene load. For 4 frames (`EXPOSURE_CUT_FRAMES`, the meter's delay) the scale is a quarter of the scale before the cut. Then it is half the new view's target, one stop under, and the usual adaptation brings it up. Until 23 Nov 2026 a cut kept the old scale: a jump from Sponza's dark corner to the atrium started at 3.9 times the atrium's exposure, with the bloom that goes with it, and fell for 40 frames. Now the peak after that jump is 1.0 times the settled value. Fixed and camera modes are not changed. The three numbers are constants, not settings. Failure modes: a fast vehicle that covers 2 m in a frame reads as a cut and dips, and a cut shorter than 2 m keeps the old scale. Probe: `render.get_hdr` returns the exposure scale each frame; the `jump` line of `make sponza-gate` grades it; `a_camera_cut_starts_exposure_under_the_new_view_and_never_over_it` is the unit test. Replicated state: none. Authority: the machine that shades. Prediction / rollback: none. Determinism: the same camera path and meter readings give the same scale. Headless server: a server that does not shade has no exposure.
+
+### Look transition
+
+A game changes the look in play: a cave mouth lowers the compensation and the bloom. `transition` is the seconds that change takes. `0` applies it on the next frame, and the picture bytes are the ones the renderer drew before this key existed.
+
+With `transition` above 0 the renderer keeps its own copy of three values and moves each toward the scene's value every frame: `ev100`, `compensation`, and the bloom intensity. The other keys step.
+
+```text
+v += (target − v) × (1 − exp(−3 × dt / transition))
+```
+
+The curve is an exponential approach. It covers 95% of the distance after `transition` seconds. When `v` is within 0.0001 of the target it lands on the target. `dt` is 1/60 s for every frame, the same fixed step the adaptation uses. A target that moves again before the blend lands is followed from where `v` is.
+
+Bloom that is switched off keeps its pass while the intensity fades to 0, and then the pass stops. Bloom that is switched on rises from 0. A fade from 0.05 reaches 0 after about twice `transition`.
+
+The transition comes before the adaptation. The adaptation (`adapt_down`, `adapt_up`) still smooths the exposure scale on top, in every mode. In `auto` mode `ev100` is the meter's, and only `compensation` and bloom blend. `iso`, `aperture`, and `shutter` do not blend. `legacy_bytes` does not blend. The first frame has nothing to blend from and draws the scene's value. A scene load is a change like any other: the new scene's `transition` blends from the old scene's look.
+
+The maths is `step_look` in `crates/render/src/hdr_output.rs`, with unit tests. No GPU gate measures a blend yet.
+
+### The look in a scene file
+
+A scene file in `debug/scenes/` stores its look as one line per key:
+
+```text
+hdr KEY VALUE
+```
+
+`KEY` and `VALUE` are the ones `HdrSettings::set_key` takes, for example `hdr compensation -1`, `hdr bloom_intensity 0.02`, and `hdr exposure_mode auto`. A bad key or a bad value fails the load of the scene directory with the file and the line number.
+
+The order is: the lighting preset's defaults (`HdrSettings::for_preset`), then the scene file's `hdr` lines, then the arguments, then the `GENOS_HDR_*` mirrors of omitted arguments. A key the file does not name keeps the preset's value. A mesh scene's own defaults (bloom off, fixed EV 1.2) come before the file's lines.
+
+`save_hdr_to_scene` (public name `render.save_hdr_to_scene`) and the Output page's `Save look to scene` button write the scene's value back. The file's `hdr` lines are removed. One line is appended for each of `exposure_mode`, `ev100`, `compensation`, `iso`, `aperture`, `shutter`, `adapt_down`, `adapt_up`, `display`, `bloom`, `bloom_intensity`, `bloom_levels`, and `transition`. `output` is the machine's choice, `histogram_bins` follows the preset, and `legacy_bytes` is internal, so those three are not written. Every other line and comment is kept byte for byte. The new text is written to a temporary file beside the scene file and renamed over it.
+
+The value saved is `Scene.hdr`: what `set_hdr_settings` and the Output page wrote. An argument or a `GENOS_HDR_*` mirror is not saved, and it still wins on the next start. The command replies `scene`, `path`, and `lines` (the lines written). A scene that was not read from a file is refused. Every scene in `debug/scenes/` and in a `--scenes` directory has a file.
+
+The program reads the scene files at startup. An edit to a file by hand needs a restart. A save also updates the running program's copy, so `scene.load` of that scene in the same run opens with the saved look.
 
 GPU images, all `R16G16B16A16_SFLOAT` unless noted:
 
@@ -231,7 +290,7 @@ Adaptation is exponential on the exposure scale:
 e += (target − e) × (1 − exp(−dt / τ))
 ```
 
-`τ` is `adapt_down` when the target is below `e`, and `adapt_up` when it is above. When `|target − e| / max(e, 10⁻⁶) < 0.001`, `e` is held. **Departure from a pure exponential:** the hold is ours. It is the no-flicker rule. A still histogram must not move the picture by a ulp per frame.
+`dt` is the wall seconds since the previous frame (`Renderer::set_frame_dt`; a script or a fixed step passes that step), so the adaptation and the look transition take the same time at every frame rate. Until 23 Nov 2026 `dt` was a constant 1/60 s and a 40 fps session adapted at two thirds of the set speed. `get_hdr` replies `frame_dt`. `τ` is `adapt_down` when the target is below `e`, and `adapt_up` when it is above. When `|target − e| / max(e, 10⁻⁶) < 0.001`, `e` is held. **Departure from a pure exponential:** the hold is ours. It is the no-flicker rule. A still histogram must not move the picture by a ulp per frame.
 
 The one-frame latency of the histogram is a departure from a textbook meter that finishes inside the frame. It is how the draw stays free of a fence wait, which [renderer.md](renderer.md) already requires.
 
@@ -337,7 +396,7 @@ The §7 ceilings are not rows. They are not measured, and comparing them to them
 
 HDR output is a renderer pass, not a new system. It does not add `debug/hdr/`. The lighting binary (`debug/lighting`) gains an Output page when phase 1 lands. The page is the shared scaffolding: the scene picker, checkpoints, reset, replay, screenshots, sliders, the guided-review panel, and the headless CLI. No new binary.
 
-The menu draws glossary terms. Exposure mode, display, and output are dropdowns. EV100, compensation, ISO, aperture, shutter, bloom intensity, and bloom levels are sliders. There is no description string and no tooltip. The exposure phase draws this page and serves `get_hdr`. The surface list is the swapchain pair in use. Swapchain selection fills that list. The output row is labeled `SDR output` because that is the glossary headword for the swapchain image; the choices are `auto`, `sdr`, `hdr10`, and `scrgb`.
+The menu draws glossary terms. Exposure mode, display, and output are dropdowns. EV100, compensation, ISO, aperture, shutter, adapt down (0.05 to 5 s), adapt up (0.05 to 5 s), adapt strength (0 to 1), highlight percentile (0.5 to 1), highlight stops (0.5 to 10), look transition (0 to 5 s), bloom intensity, and bloom levels are sliders. `Save look to scene` is the page's one button. Its row then reads `Saved to <file>` or `Not saved: <reason>`. The menu layout names are `hdr_adapt_down`, `hdr_adapt_up`, `hdr_transition`, and `hdr_save`. There is no description string and no tooltip. The exposure phase draws this page and serves `get_hdr`. The surface list is the swapchain pair in use. Swapchain selection fills that list. The output row is labeled `SDR output` because that is the glossary headword for the swapchain image; the choices are `auto`, `sdr`, `hdr10`, and `scrgb`.
 
 Probes, one per failure mode. They land with the phase that can fail that way. Names are the MCP catalogue in `crates/debug/src/commands.rs`, so MCP, `POST /cmd`, and Rhai share the JSON.
 
@@ -352,7 +411,7 @@ Probes, one per failure mode. They land with the phase that can fail that way. N
 | HDR was asked and the surface is SDR | `get_hdr` lists every `(format, color_space)` and the chosen mode |
 | The legacy bytes moved | `legacy_shader`. The stored picture is the plain compose of the shipped hall |
 
-`get_hdr_settings` and `set_hdr_settings` are the settings commands. Arguments:
+`get_hdr_settings` and `set_hdr_settings` are the settings commands. `save_hdr_to_scene` writes the look into the scene file (section 5). Arguments:
 
 ```text
 --exposure-mode auto|camera|fixed
@@ -363,16 +422,20 @@ Probes, one per failure mode. They land with the phase that can fail that way. N
 --shutter F
 --adapt-down F
 --adapt-up F
+--adapt-strength F
+--highlight-percentile F
+--highlight-stops F
 --hdr-display agx|aces|legacy
 --display agx|aces|legacy   (only when the value is one of those three; otherwise it is the Wayland display name)
 --bloom on|off
 --bloom-intensity F
 --bloom-levels N
 --output auto|sdr|hdr10|scrgb
+--hdr-transition F
 --out DIR
 ```
 
-`GENOS_HDR_EXPOSURE_MODE`, `GENOS_HDR_EV100`, `GENOS_HDR_COMPENSATION`, `GENOS_HDR_ISO`, `GENOS_HDR_APERTURE`, `GENOS_HDR_SHUTTER`, `GENOS_HDR_ADAPT_DOWN`, `GENOS_HDR_ADAPT_UP`, `GENOS_HDR_DISPLAY`, `GENOS_HDR_BLOOM`, `GENOS_HDR_BLOOM_INTENSITY`, `GENOS_HDR_BLOOM_LEVELS`, `GENOS_HDR_OUTPUT`, and `GENOS_HDR_OUT` mirror those arguments. The thirteen design-table keys are the first thirteen. `GENOS_HDR_OUT` mirrors `--out`. The argument wins. The variable applies only when the argument was omitted. `--help` lists each one. The debug menu does not. `get_hdr` and the lighting stats return `hdr_ms`, `post_ms_device`, `hdr_vram_bytes`, and `post_vram_device`. `post_ms_device` is `hdr_ms`: bloom plus the display pass, one frame behind, zero when the device has no timestamps. `post_vram_device` is the post buffers in MiB. The 1.50 ms ceiling is the 4070 at 1440p and the Deck at 800p. The gate applies it on a hardware device. A software rasterizer prints a finite positive timestamp and is not that score. The allocation ceiling is the preset row in §7. There is no 96 MiB ceiling.
+`GENOS_HDR_EXPOSURE_MODE`, `GENOS_HDR_EV100`, `GENOS_HDR_COMPENSATION`, `GENOS_HDR_ISO`, `GENOS_HDR_APERTURE`, `GENOS_HDR_SHUTTER`, `GENOS_HDR_ADAPT_DOWN`, `GENOS_HDR_ADAPT_UP`, `GENOS_HDR_ADAPT_STRENGTH`, `GENOS_HDR_HIGHLIGHT_PERCENTILE`, `GENOS_HDR_HIGHLIGHT_STOPS`, `GENOS_HDR_DISPLAY`, `GENOS_HDR_BLOOM`, `GENOS_HDR_BLOOM_INTENSITY`, `GENOS_HDR_BLOOM_LEVELS`, `GENOS_HDR_OUTPUT`, `GENOS_HDR_TRANSITION`, and `GENOS_HDR_OUT` mirror those arguments. The fourteen design-table keys are the first fourteen. `GENOS_HDR_OUT` mirrors `--out`. The argument wins. The variable applies only when the argument was omitted. `--help` lists each one. The debug menu does not. `get_hdr` and the lighting stats return `hdr_ms`, `post_ms_device`, `hdr_vram_bytes`, and `post_vram_device`. `post_ms_device` is `hdr_ms`: bloom plus the display pass, one frame behind, zero when the device has no timestamps. `post_vram_device` is the post buffers in MiB. The 1.50 ms ceiling is the 4070 at 1440p and the Deck at 800p. The gate applies it on a hardware device. A software rasterizer prints a finite positive timestamp and is not that score. The allocation ceiling is the preset row in §7. There is no 96 MiB ceiling.
 
 Screenshots and the histogram dump go to `./genos-debug/hdr-output/` unless `--out` is set. Nothing is written under `$HOME`.
 
@@ -419,6 +482,8 @@ The path tracer stays the GI reference. Bloom and the display transform are grad
 - **Determinism:** the CPU clip of the GPU bin counts is deterministic. The GPU binning is not cross-device deterministic. The analytic gate is deterministic. Pixels are not.
 - **Headless server:** no swapchain, no pyramid, no histogram. It can store the struct and forward it.
 
+The look transition and the scene-file look keep those five lines. Replicated state: `HdrSettings`, which now carries `transition`; the blended values are not replicated. Authority: the client that presents. Prediction / rollback: none; a rollback does not replay a blend. Determinism: the blend is a fixed 1/60 s step on the CPU, the same on every machine for the same frame count; frame counts differ between clients, so the pixels do not. Headless server: it stores and forwards the struct and runs no blend. A scene-file save is an editor action on the machine that holds the file.
+
 ## 11. Papers and departures
 
 Collected so a phase cannot drift in silence. Lighting departures also belong in the lighting record when a phase changes lighting. This pass does not.
@@ -460,3 +525,38 @@ P2 is before P5 on purpose. AgX is not invertible. Shipping it before the linear
 4. FXAA's shader is 8-bit. Phase 6 skips it on HDR10 and on scRGB rather than widening it in the same change.
 5. ADR 0013's 8 ms lighting cap is 1080p. The stress sum at 1440p is unmeasured. Post stays at 1.20 ms on High either way.
 6. Whether `display=aces` ships in phase 5 or in a later phase depends on the Academy transform fitting in the display pass without a LUT asset. A LUT under `assets/` is a last resort and needs the asset record. A fit that is not the Academy's code does not ship under the name ACES.
+
+## 14. Exposure: future work
+
+Recorded on 23 Nov 2026 from a live session. The camera walked out of the lit room into the unlit gap between two walls, then into the lit room. The picture went to full white and took about 9 s to settle.
+
+Measured (`render.get_hdr`, polled during a scripted walk, `adapt_down=0.4`, `adapt_up=0.8`):
+
+| Quantity | Value |
+|---|---|
+| Median scene luminance in the gap | about 2⁻¹⁴ |
+| Median scene luminance in the room | about 2⁻²·⁵ (12 stops brighter) |
+| Exposure scale in the gap | about 1,960 (EV100 −11.2) |
+| Exposure scale in the room | 0.43 (EV100 +1.0) |
+| Time from the room appearing to a scale under 30× | 3.5 s |
+| Time to within 2× of the target | 6.5 s |
+| Time to settle | 9 s |
+
+Causes:
+
+1. **The step was a constant 1/60 s.** Fixed on 23 Nov 2026: the step is the wall time between frames (§5). The session ran at 40 to 53 fps, so the effective `adapt_down` was about 0.8 s.
+2. **The adaptation is exponential on the linear scale, not in stops.** The time to cross a jump is `τ × ln(ratio)`. A fall of 12 stops is 8.4 time constants, and each stop costs the same time. A rise is the opposite: the scale covers most of the linear distance in the first fraction of `adapt_up`, so 0.1 s in the gap is already about 9 stops over the room's exposure and 0.5 s is within about one stop of the gap's. An eye is slow to adapt to the dark and quick to recover from the light. The engine does the reverse.
+3. **Auto exposure has no limit.** An unlit view drives the meter to EV100 −11 and the scale to about 2,000.
+4. **The camera-cut rule does not see a walk.** It applies only when the camera moves more than `EXPOSURE_CUT_DISTANCE` (2 m) in one frame.
+
+The settings today are `adapt_down` and `adapt_up` only. They set the speed. Nothing sets the shape or the range.
+
+Work to do, in this order:
+
+1. **Adapt in stops.** Step `log2(scale)`, not the scale. A jump then takes time in proportion to the stops it crosses, in both directions, and a short pass through a dark place moves the exposure only part of the way.
+2. **A range for auto exposure.** A minimum and a maximum EV100 (or a maximum scale) for the meter's result, so an unlit view cannot ask for a scale of thousands.
+3. **A curve a person can define and edit.** The owner asked for this. Candidates: a speed in stops per second for each direction in place of a time constant; a different speed for a large gap than for a small one; a delay before the dark adaptation starts; a meter curve that maps the metered EV100 to the target EV100 (the compensation curve of Unreal and Frostbite). Each value follows `docs/engine/settings-principles.md`: a serializable setting, on the MCP catalogue, on the Output page, with a probe.
+4. **A metered jump as a cut.** A change of more than a set number of stops in one frame can start the exposure near the new target, as the 2 m rule does.
+5. **A gate.** A scripted walk from a lit view through an unlit one and back, with a ceiling on the seconds the picture is above a set share of white pixels.
+
+Also open: the frame-counted constants that a person sees as time are not yet in seconds. `EXPOSURE_CUT_FRAMES` is one. The lighting ones (`CASCADE_CHANGE_FRAMES`, `LIGHTING_WRC_REFRESH_FRAMES`, `LIGHTING_WRC_CHANGE_FRAMES`, `LIGHTING_BOOST_FRAMES`, `LIGHTING_SETTLE_FRAMES`) and the loader's `STARVE_FRAMES` need a check each.

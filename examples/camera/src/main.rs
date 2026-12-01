@@ -154,8 +154,7 @@ struct PendingProfile {
 /// The red square in `scene.rhai`.
 fn red_box_index(scene: &Scene) -> Option<usize> {
     scene
-        .solids
-        .iter()
+        .solids()
         .position(|solid| solid.color[0] > 0.9 && solid.color[1] < 0.05 && solid.color[2] < 0.05)
 }
 
@@ -208,6 +207,7 @@ fn main() {
 }
 
 fn run() -> Result<i32, String> {
+    genos_window::set_seat_notifier(genos_jobs::note_seat_enter, genos_jobs::note_seat_leave);
     let mut frames = None;
     let mut readback = None;
     let mut trace = false;
@@ -371,19 +371,30 @@ fn run() -> Result<i32, String> {
         genos_window::request_full_driver_destroy();
     }
     let scene_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(&scene_name);
+    let window_at = Instant::now();
     let mut window = if proof {
         Window::open_proof(size.0, size.1)?
     } else {
         Window::open(size.0, size.1)?
     };
+    eprintln!(
+        "genos-startup window: {:.1} ms",
+        window_at.elapsed().as_secs_f64() * 1000.0
+    );
     window.install_seat_pump();
     Renderer::set_blocker(genos_window::seat_enter, genos_window::seat_leave);
     let first = window.pump();
     if first.closing {
         return Ok(0);
     }
+    let renderer_at = Instant::now();
     let (renderer, permit) =
         Renderer::open(window.display, window.surface, first.width, first.height)?;
+    eprintln!(
+        "genos-startup Renderer::open call: {:.1} ms (window to renderer ready {:.1} ms)",
+        renderer_at.elapsed().as_secs_f64() * 1000.0,
+        window_at.elapsed().as_secs_f64() * 1000.0
+    );
     let server_hold = std::sync::Arc::new(std::sync::Mutex::new(None));
     let mut owner = genos_window::Lifecycle::new(window, renderer, permit);
     if let Some(stall) = block_ms {
@@ -432,12 +443,12 @@ fn run() -> Result<i32, String> {
     }
     if let Some((x, y, z)) = lamp {
         host.with_frame(|scene, _| {
-            scene.lights = vec![genos_scene::Light {
+            scene.set_lights(vec![genos_scene::Light {
                 position: genos_scene::Vec3::new(x, y, z),
                 color: [1.0, 1.0, 1.0],
 
                 direction: genos_scene::Vec3::ZERO,
-            }];
+            }]);
         });
     }
     let server = genos_mcp::Server::start_on(host.clone(), genos_mcp::listen_port())?;
@@ -576,8 +587,7 @@ fn run() -> Result<i32, String> {
         wireframe = toggle_wireframe(wireframe, &input, view.captured);
         let lamp = world
             .scene
-            .lights
-            .first()
+            .light_at(0)
             .map(|light| [light.position.x, light.position.y, light.position.z]);
         let mut scene_cpu = scene_at.elapsed();
         // ui
@@ -738,6 +748,7 @@ fn run() -> Result<i32, String> {
             overlay.clear();
         }
         renderer.set_particle_dt(if paused { 0.0 } else { dt });
+        renderer.set_frame_dt(dt);
         let draw_at = Instant::now();
         let (pixels, timing) = if detailed {
             let (pixels, timing) =
@@ -750,10 +761,11 @@ fn run() -> Result<i32, String> {
         };
         let stats = renderer.settle_stats();
         genos_mcp::publish_lighting(&format!(
-            "stable: {}\nstill_frames: {}\npicture_settled: {}\n",
+            "stable: {}\nstill_frames: {}\npicture_settled: {}\ncache_rays: {}\n",
             stats.settled,
             stats.still_frames,
             renderer.picture_settled(),
+            stats.cache_rays,
         ));
         let draw_cpu = timing
             .map(|timing| timing.cpu)
@@ -794,10 +806,9 @@ fn run() -> Result<i32, String> {
             }
         }
         if live_shot {
-            let png = pixels
-                .as_ref()
-                .map(|pixels| encode_png(renderer.width(), renderer.height(), pixels))
-                .unwrap_or_default();
+            let png = pixels.as_ref().map_or_default(|pixels| {
+                encode_png(renderer.width(), renderer.height(), pixels)
+            });
             genos_mcp::finish_shot(&png);
         }
         if want_read && (readback.is_some() || shot.is_some()) {
@@ -899,30 +910,33 @@ impl SceneLoad {
 }
 
 fn loading_world() -> World {
-    World::from_scene(Scene {
-        floor: Floor {
-            position: Vec3::new(0.0, 0.0, 0.0),
-            half_x: 2.0,
-            half_z: 2.0,
-            color: [0.15, 0.15, 0.16],
-        },
-        walls: Vec::new(),
-        solids: Vec::new(),
-        lights: Vec::new(),
-        ceiling: None,
-        sky: Some(Sky {
+    World::from_scene({
+        let mut __scene = Scene::from_lists(
+            Floor {
+                position: Vec3::new(0.0, 0.0, 0.0),
+                half_x: 2.0,
+                half_z: 2.0,
+                color: [0.15, 0.15, 0.16],
+            },
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        __scene.ceiling = None;
+        __scene.sky = Some(Sky {
             color: [0.02, 0.02, 0.025],
-        }),
-        lighting: LightingSettings::preset(LightingPreset::Fallback),
-        debug: DebugSettings::default(),
-        fps_counter: FpsCounterSettings::default(),
-        event_loop: EventLoopSettings::default(),
-        reflections: ReflectionSettings::default(),
-        hdr: genos_scene::HdrSettings::legacy_bytes(),
-        fog: FogSettings::default(),
-        particles: ParticleSettings::default(),
-        menu: MenuSettings::default(),
-    })
+        });
+        __scene.lighting = LightingSettings::preset(LightingPreset::Fallback);
+        __scene.debug = DebugSettings::default();
+        __scene.fps_counter = FpsCounterSettings::default();
+        __scene.event_loop = EventLoopSettings::default();
+        __scene.reflections = ReflectionSettings::default();
+        __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+        __scene.fog = FogSettings::default();
+        __scene.menu = MenuSettings::default();
+        __scene.particles = ParticleSettings::default();
+        __scene
+        })
 }
 
 /// Decode the scene on a worker while the mapped window keeps pumping.
@@ -1229,7 +1243,7 @@ impl Bench {
         let seconds: f32 = value
             .parse()
             .map_err(|_| format!("GENOS_BENCH={value} is not seconds"))?;
-        if scene.lights.is_empty() {
+        if scene.light_len() == 0 {
             return Err("GENOS_BENCH needs a lamp in the scene".into());
         }
         let now = Instant::now();
@@ -1240,14 +1254,14 @@ impl Bench {
             Err(_) => BENCH_FLICKER_FRAMES,
         };
         let drag = red_box_index(scene)
-            .or((!scene.solids.is_empty()).then_some(0))
-            .map(|i| (i, scene.solids[i].position));
+            .or((scene.solid_len() != 0).then_some(0))
+            .map(|i| (i, scene.solid(i).position));
         Ok(Some(Self {
             camera,
             phase: BenchPhase::Warmup,
             phase_start: now,
             span: Duration::from_secs_f32((seconds / 3.0).max(1.0)),
-            home: scene.lights[0].position,
+            home: scene.light(0).position,
             last: None,
             frames: Vec::new(),
             lines: Vec::new(),
@@ -1263,7 +1277,7 @@ impl Bench {
                 frames: flicker_frames,
                 ..Flicker::default()
             },
-            solids: scene.solids.iter().map(|s| s.position).collect(),
+            solids: scene.solids().map(|s| s.position).collect(),
             converge: Converge::default(),
         }))
     }
@@ -1340,8 +1354,7 @@ impl Bench {
                 self.shot = Some(format!("{:?}_{ms:05}ms.png", self.phase).to_lowercase());
             }
         }
-        let lamp = &mut scene.lights[0].position;
-        *lamp = match self.phase {
+        scene.light_mut(0).position = match self.phase {
             BenchPhase::Warmup | BenchPhase::Still | BenchPhase::Up => self.home,
             // About one turn every six seconds, around the boxes.
             BenchPhase::Moving => Vec3::new(1.0 + 2.5 * t.cos(), 2.5, -1.0 + 2.5 * t.sin()),
@@ -1363,12 +1376,13 @@ impl Bench {
                 BenchPhase::DragFlicker => out - self.drag_flicker.drawn as f32 * BENCH_DRAG_STEP,
                 _ => 0.0,
             };
-            scene.solids[index].position = start + Vec3::new(x, 0.0, 0.0);
+            scene.solid_mut(index).position = start + Vec3::new(x, 0.0, 0.0);
         }
         if self.phase == BenchPhase::Switch {
             let shift = Vec3::new(BENCH_SWITCH_SHIFT, 0.0, BENCH_SWITCH_SHIFT);
-            for (solid, start) in scene.solids.iter_mut().zip(&self.solids) {
-                solid.position = *start + shift;
+            let count = scene.solid_len().min(self.solids.len());
+            for (index, solid) in self.solids.iter().take(count).enumerate() {
+                scene.solid_mut(index).position = *solid + shift;
             }
         }
         false

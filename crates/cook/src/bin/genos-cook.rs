@@ -1,10 +1,8 @@
 //! Cook glTF files into `.gcook` records and a package manifest, and check a package.
 //!
 //! `genos-cook [--out DIR] [--texel METRES] [--voxels-per-side N] FILE.gltf|FILE.glb ...`
-//! cooks each file into `DIR/cooked/<asset>.gcook` and `DIR/cooked/<asset>.gmat`
-//! (default `target/cook`), stores the source objects under `DIR/objects/`, and
-//! writes `DIR/package.manifest`. The manifest line gains ` mat=<sha256>` after
-//! `gtex=` when that record was written.
+//! cooks each file into `DIR/cooked/<asset>.gcook` (default `target/cook`), stores
+//! the source objects under `DIR/objects/`, and writes `DIR/package.manifest`.
 //! An input whose record already matches every input hash and the settings is
 //! reported `up to date` and not rebuilt.
 //!
@@ -15,8 +13,9 @@
 //! for normals, full mips), with the same up-to-date rule. Off by default.
 //!
 //! `genos-cook --verify DIR` is the load-time check: it hashes every record,
-//! texture record, material record and object the manifest names, decodes each
-//! record, and prints the timings. A line without `mat=` does not require a `.gmat`.
+//! texture record, skin record and object the manifest names, decodes each
+//! record, and prints the timings. A skinned source also writes
+//! `DIR/cooked/<asset>.gskin` and a `skin=` token.
 //!
 //! `genos-cook --compare FILE` cooks one file in memory and compares the loaded
 //! record with a direct `load_gltf_file`, printing both times. Exit 1 on a difference.
@@ -27,7 +26,7 @@ use std::time::Instant;
 use genos_bake::{BakeMode, BakeSettings};
 use genos_cook::{
     cook, cook_asset, cooked_path, decode, encode, load_cooked, load_textures, map_by_cost,
-    package_with, textures_path, AssetCook, Manifest, Outcome, Threads,
+    package_files, textures_path, AssetCook, Manifest, Outcome, PackageFile, Threads,
 };
 
 fn main() -> std::process::ExitCode {
@@ -73,7 +72,7 @@ fn run() -> Result<(), String> {
                 );
             }
             "-h" | "--help" => {
-                println!("genos-cook [--out DIR] [--texel METRES] [--voxels-per-side N] [--textures] [--threads N] FILE ...\n  writes DIR/cooked/<asset>.gcook, DIR/cooked/<asset>.gmat, and mat= on the manifest\ngenos-cook --verify DIR\ngenos-cook --compare FILE ...");
+                println!("genos-cook [--out DIR] [--texel METRES] [--voxels-per-side N] [--textures] [--threads N] FILE ...\nA skinned source also writes DIR/cooked/<asset>.gskin and a skin= manifest token.\ngenos-cook --verify DIR\ngenos-cook --compare FILE ...");
                 return Ok(());
             }
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
@@ -129,7 +128,7 @@ fn cook_all(
             AssetCook {
                 record,
                 textures,
-                materials,
+                skin,
             },
             cook_ms,
         ) = result?;
@@ -144,16 +143,25 @@ fn cook_all(
         let gtex = textures
             .map(|(outcome, path)| report_textures(file, outcome, &path))
             .transpose()?;
-        let (mat_outcome, mat_path) = materials;
-        let mat = report_materials(file, mat_outcome, &mat_path)?;
+        let skin_hash = skin
+            .map(|(_, path)| std::fs::read(&path).map(|bytes| genos_load::sha256(&bytes)))
+            .transpose()
+            .map_err(|e| e.to_string())?;
         records.push((
             load_cooked(&path).map_err(|e| e.to_string())?,
             gtex,
-            Some(mat),
+            skin_hash,
         ));
     }
-    let entries: Vec<_> = records.iter().map(|(c, g, m)| (c, *g, *m)).collect();
-    let text = package_with(&entries).text();
+    let entries: Vec<PackageFile<'_>> = records
+        .iter()
+        .map(|(cooked, gtex, skin)| PackageFile {
+            cooked,
+            gtex: *gtex,
+            skin: *skin,
+        })
+        .collect();
+    let text = package_files(&entries).text();
     genos_load::write_atomic(&out.join("package.manifest"), text.as_bytes())
         .map_err(|e| e.to_string())?;
     println!(
@@ -187,22 +195,6 @@ fn report_textures(file: &Path, outcome: Outcome, path: &Path) -> Result<[u8; 32
     Ok(genos_load::sha256(&bytes))
 }
 
-/// Print a material record's size and return its file hash.
-fn report_materials(file: &Path, outcome: Outcome, path: &Path) -> Result<[u8; 32], String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let record = genos_load::decode_materials(&bytes).map_err(|e| e.to_string())?;
-    println!(
-        "{}: materials {} {} ({} materials, {} shades, {} bytes)",
-        file.display(),
-        what(outcome),
-        path.display(),
-        record.materials.len(),
-        record.primitive_shade.len(),
-        bytes.len()
-    );
-    Ok(genos_load::sha256(&bytes))
-}
-
 fn verify(dir: &Path) -> Result<(), String> {
     let start = Instant::now();
     let text = std::fs::read_to_string(dir.join("package.manifest")).map_err(|e| e.to_string())?;
@@ -212,36 +204,26 @@ fn verify(dir: &Path) -> Result<(), String> {
     let load = Instant::now();
     let mut triangles = 0;
     let mut images = 0;
-    let mut materials = 0;
     for line in &m.lines {
         let id = line.split(' ').next().unwrap_or_default();
         let path = cooked_path(dir, &unhex(id)?);
         let c = load_cooked(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if line.split(' ').any(|part| part.starts_with("gtex=")) {
+        if line.contains(" gtex=") {
             let tex = textures_path(dir, &unhex(id)?);
             images += load_textures(&tex)
                 .map_err(|e| format!("{}: {e}", tex.display()))?
                 .textures
                 .len();
         }
-        if line.split(' ').any(|part| part.starts_with("mat=")) {
-            let mat = genos_load::materials_path(dir, &unhex(id)?);
-            materials += genos_load::decode_materials(
-                &std::fs::read(&mat).map_err(|e| format!("{}: {e}", mat.display()))?,
-            )
-            .map_err(|e| format!("{}: {e}", mat.display()))?
-            .materials
-            .len();
-        }
         triangles += c
             .meshes
             .iter()
-            .flat_map(|mesh| &mesh.mesh.primitives)
+            .flat_map(|m| &m.mesh.primitives)
             .map(|p| p.indices.len() / 3)
             .sum::<usize>();
     }
     println!(
-        "verify: {n} assets ok, {triangles} triangles, {images} cooked images, {materials} materials, hash check {checked:.2} ms, decode {:.2} ms",
+        "verify: {n} assets ok, {triangles} triangles, {images} cooked images, hash check {checked:.2} ms, decode {:.2} ms",
         ms(load)
     );
     Ok(())

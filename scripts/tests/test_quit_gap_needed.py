@@ -73,8 +73,9 @@ class QuitGapFilter(unittest.TestCase):
             "crates/mcp/src/lib.rs",
             "crates/input/src/lib.rs",
             "examples/stress/src/main.rs",
-            "debug/lighting/src/main.rs",
+            "crates/scene-program/src/lib.rs",
             "crates/ecs/src/world.rs",
+            "crates/jobs/src/pool.rs",
             "Cargo.lock",
             ".github/workflows/lint.yml",
         ):
@@ -88,7 +89,6 @@ class QuitGapFilter(unittest.TestCase):
         for path in (
             "docs/systems/lighting.md",
             "README.md",
-            "crates/jobs/src/pool.rs",
             "debug/particles/src/main.rs",
         ):
             with self.subTest(path=path):

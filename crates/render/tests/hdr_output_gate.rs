@@ -1245,7 +1245,7 @@ fn capture_levels(
     world.scene.lighting = LightingSettings::preset(LightingPreset::Fallback);
     world.scene.hdr = gpu_settings(levels);
     draw_once(window, renderer, &world, camera)?;
-    if let Some(light) = world.scene.lights.first_mut() {
+    if let Some(light) = world.scene.light_at_mut(0) {
         light.color = [6.0, 0.3, 0.1];
     }
     let pixels = draw_once(window, renderer, &world, camera)?;
@@ -1311,7 +1311,7 @@ fn hot_bloom(
     world: &mut World,
     camera: &Camera,
 ) -> Result<f64, String> {
-    if let Some(light) = world.scene.lights.first_mut() {
+    if let Some(light) = world.scene.light_at_mut(0) {
         light.color = [1.0e6, 1.0e6, 1.0e6];
     }
     let _ = draw_once(window, renderer, world, camera)?;
@@ -1669,6 +1669,13 @@ fn capture_legacy() -> LegacyGrab {
     // Fallback's ambient sits under 0.64, so the shoulder never runs. Raised
     // ambient puts the plain compose onto the curve this row grades.
     world.scene.lighting.ambient.intensity = 8.0;
+    // The stored shoulder is the labelled exact compose. Potato leaves
+    // `restir_di` on, and that shade is one new reservoir sample each frame:
+    // the converging mean lives in the lamp-pick reservoir, potato's lamp
+    // mode is off, so `lamp_pix` stays false and the mean does not run.
+    // Two presented frames then differ. This row grades the shoulder, on the
+    // exact path. `LEGACY_CODE_MAX` stays 0.
+    world.scene.lighting.restir_di = false;
     world.scene.hdr = HdrSettings::legacy_bytes();
     let opened = open_grade_renderer();
     let mut owner = match opened {

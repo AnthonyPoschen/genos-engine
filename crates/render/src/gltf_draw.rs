@@ -98,7 +98,7 @@ impl World {
         place: &[f32; 16],
         affects_light: bool,
     ) -> Vec<usize> {
-        self.add_gltf_parts(scene, place, affects_light, None, None)
+        self.add_gltf_parts(scene, place, affects_light, None)
             .into_iter()
             .map(|p| p.object)
             .collect()
@@ -113,7 +113,7 @@ impl World {
         place: &[f32; 16],
         settings: &genos_bake::BakeSettings,
     ) -> Result<Vec<usize>, genos_bake::BakeError> {
-        let parts = self.add_gltf_parts(scene, place, false, None, None);
+        let parts = self.add_gltf_parts(scene, place, false, None);
         let mut sdfs: Vec<Option<std::sync::Arc<genos_bake::MeshSdf>>> =
             vec![None; scene.meshes.len()];
         let mut instance_at = usize::MAX;
@@ -164,35 +164,50 @@ impl World {
         Ok(parts.into_iter().map(|p| p.object).collect())
     }
 
+    /// [`World::add_gltf_traced`] for a static level: every mesh instance is
+    /// drawn as usual, and the tracer gets one merged field in the scene's
+    /// space ([`genos_bake::load_or_bake_level`]) in place of one field per
+    /// mesh. A ray then marches one field, at the level voxel, and a hit takes
+    /// the albedo of its brick. The field follows the first part's object.
+    pub fn add_gltf_level(
+        &mut self,
+        scene: &GltfScene,
+        place: &[f32; 16],
+        settings: &genos_bake::BakeSettings,
+    ) -> Result<Vec<usize>, genos_bake::BakeError> {
+        let parts = self.add_gltf_parts(scene, place, false, None);
+        let baked = genos_bake::load_or_bake_level(
+            &genos_bake::BakeMesh::from_gltf_scene(scene),
+            settings,
+        )?;
+        let weight: f32 = parts.iter().map(|p| p.triangles as f32).sum::<f32>().max(1.0);
+        let mean = |pick: fn(&GltfPart) -> [f32; 3]| -> [f32; 3] {
+            std::array::from_fn(|c| {
+                parts.iter().map(|p| pick(p)[c] * p.triangles as f32).sum::<f32>() / weight
+            })
+        };
+        if !baked.sdf.bricks.is_empty() {
+            self.fields.push(crate::mesh_field::FieldInstance {
+                sdf: std::sync::Arc::new(baked.sdf),
+                pose: *place,
+                albedo: mean(|p| p.color),
+                emission: mean(|p| p.emission),
+                object: parts.first().map(|p| p.object),
+            });
+        }
+        Ok(parts.into_iter().map(|p| p.object).collect())
+    }
+
     pub(crate) fn add_gltf_cooked(
         &mut self,
         scene: &GltfScene,
         images: &[genos_load::CookedImage],
-        shades: &[genos_load::PrimitiveShade],
         place: &[f32; 16],
         affects_light: bool,
     ) -> Vec<usize> {
-        self.add_gltf_parts(scene, place, affects_light, Some(images), Some(shades))
+        self.add_gltf_parts(scene, place, affects_light, Some(images))
             .into_iter()
             .map(|p| p.object)
-            .collect()
-    }
-
-    /// Place `scene` using stored shades and the source-image atlas.
-    ///
-    /// `shades` is one entry per primitive in mesh order. When that count
-    /// matches, those values replace [`surface_mean`]. A mesh instanced twice
-    /// uses the same entries both times.
-    pub(crate) fn add_gltf_shaded(
-        &mut self,
-        scene: &GltfScene,
-        shades: &[genos_load::PrimitiveShade],
-        place: &[f32; 16],
-        affects_light: bool,
-    ) -> Vec<usize> {
-        self.add_gltf_parts(scene, place, affects_light, None, Some(shades))
-            .into_iter()
-            .map(|part| part.object)
             .collect()
     }
 
@@ -202,16 +217,7 @@ impl World {
         place: &[f32; 16],
         affects_light: bool,
         cooked: Option<&[genos_load::CookedImage]>,
-        shades: Option<&[genos_load::PrimitiveShade]>,
     ) -> Vec<GltfPart> {
-        let prim_total: usize = scene.meshes.iter().map(|mesh| mesh.primitives.len()).sum();
-        let shades = shades.filter(|list| list.len() == prim_total);
-        let mut mesh_base = Vec::with_capacity(scene.meshes.len());
-        let mut cursor = 0usize;
-        for mesh in &scene.meshes {
-            mesh_base.push(cursor);
-            cursor += mesh.primitives.len();
-        }
         let mut color_shelf = Shelf::from_atlas(&self.color_atlas);
         let mut normal_shelf = Shelf::from_atlas(&self.normal_atlas);
         let mut block_color = None;
@@ -226,22 +232,14 @@ impl World {
             let Some(mesh) = scene.meshes.get(instance.mesh) else {
                 continue;
             };
-            for (prim_index, primitive) in mesh.primitives.iter().enumerate() {
+            for primitive in &mesh.primitives {
                 let (vertices, normals, texcoords) = expand(primitive);
                 if vertices.is_empty() {
                     continue;
                 }
                 let material = primitive.material.and_then(|m| scene.materials.get(m));
-                let stored = mesh_base.get(instance.mesh).and_then(|base| {
-                    shades.and_then(|list| {
-                        list.get(base + prim_index)
-                            .map(|shade| (shade.mean, shade.emission))
-                    })
-                });
-                let (mean, glow) = stored.unwrap_or_else(|| {
-                    material.map_or(([1.0; 3], [0.0; 3]), |m| {
-                        surface_mean(m, &scene.images, primitive)
-                    })
+                let (mean, glow) = material.map_or(([1.0; 3], [0.0; 3]), |m| {
+                    surface_mean(m, &scene.images, primitive)
                 });
                 let surface = primitive.material.and_then(|index| {
                     *ready.entry(index).or_insert_with(|| {
@@ -315,6 +313,7 @@ impl World {
                         normals,
                         texcoords: if has_uv { texcoords } else { Vec::new() },
                         color: draw_color,
+                        colors: Vec::new(),
                         pose,
                         emission: glow,
                         surface,
@@ -369,6 +368,20 @@ fn expand(primitive: &Primitive) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>
     }
     if !have_uv {
         texcoords.clear();
+    }
+    // The shaders read a negative u as "this vertex has no uv" and shade the
+    // vertex colour. A tiled glTF has real negative coordinates: Sponza's
+    // floor ran to u = -1.89, drew untextured, and with metallic factor 1 and
+    // no metallic texel its diffuse albedo was black. The atlas fetch wraps,
+    // so a whole-number shift per triangle reads the same texels.
+    for corners in texcoords.chunks_exact_mut(3) {
+        let least = corners.iter().fold(f32::INFINITY, |m, uv| m.min(uv[0]));
+        if least < 0.0 && least.is_finite() {
+            let shift = (-least).ceil();
+            for uv in corners {
+                uv[0] += shift;
+            }
+        }
     }
     (vertices, normals, texcoords)
 }
@@ -452,7 +465,8 @@ fn build_surface(
     color: &mut Shelf,
     normal: &mut Shelf,
 ) -> Surface {
-    let store_metal = matches!(m.alpha_mode, AlphaMode::Opaque) && m.metallic_roughness_texture.is_some();
+    let store_metal =
+        matches!(m.alpha_mode, AlphaMode::Opaque) && m.metallic_roughness_texture.is_some();
     let color_rect = place_image(color, bake_diffuse(m, images, store_metal));
     let (normal_image, flat_normal, rough_in_alpha) = bake_normal_rough(m, images);
     let normal_rect = place_image(normal, normal_image);
@@ -475,9 +489,35 @@ fn build_surface(
         cutoff: alpha_cutoff(m.alpha_mode),
         two_sided: m.double_sided,
         roughness: m.roughness,
-        metallic: if flags & MAT_BASE != 0 { m.metallic } else { 0.0 },
+        metallic: if flags & MAT_BASE == 0 {
+            0.0
+        } else if !store_metal && m.metallic_roughness_texture.is_some() {
+            mean_metallic(m, images)
+        } else {
+            m.metallic
+        },
         material_flags: flags,
     }
+}
+
+/// The metallic a masked or blended material shades with. Its atlas alpha is
+/// the cutoff test, so the metallic texture has no channel there. The factor
+/// alone is wrong when a texture scales it: Sponza's leaves have factor 1 and
+/// a texture of 0, and shaded black. This is the texture's mean over a 32 by
+/// 32 grid, times the factor.
+fn mean_metallic(m: &PbrMaterial, images: &[Image]) -> f32 {
+    const SIDE: u16 = 32;
+    let mut sum = 0.0f32;
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let uv = [
+                (f32::from(x) + 0.5) / f32::from(SIDE),
+                (f32::from(y) + 0.5) / f32::from(SIDE),
+            ];
+            sum += shade_uv(m, images, uv).metallic;
+        }
+    }
+    sum / f32::from(SIDE * SIDE)
 }
 
 fn alpha_cutoff(mode: AlphaMode) -> f32 {
@@ -522,7 +562,11 @@ fn fit_shelf(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
 /// colour, not baked here. Opaque materials with a metallic-roughness texture
 /// store metallic in alpha; every other material keeps the base texture's alpha
 /// for the cutoff test.
-fn bake_diffuse(m: &PbrMaterial, images: &[Image], store_metal: bool) -> Option<(u32, u32, Vec<u8>)> {
+fn bake_diffuse(
+    m: &PbrMaterial,
+    images: &[Image],
+    store_metal: bool,
+) -> Option<(u32, u32, Vec<u8>)> {
     let slot = m.base_color_texture?;
     let img = images.get(slot.image)?;
     let pixels = (img.width as usize)
@@ -553,15 +597,26 @@ fn bake_diffuse(m: &PbrMaterial, images: &[Image], store_metal: bool) -> Option<
     Some((img.width, img.height, out))
 }
 
-/// Normal atlas plus roughness in alpha when a metallic-roughness image has texels.
+/// Normal atlas plus roughness in alpha when a metallic-roughness texture exists.
 /// `flat` is a generated normal (rgb 0.5, 0.5, 1) used only to carry roughness.
-/// A stored width and height with an empty pixel buffer is not a sampleable image.
-fn bake_normal_rough(m: &PbrMaterial, images: &[Image]) -> (Option<(u32, u32, Vec<u8>)>, bool, bool) {
-    let rough = roughness_texels(m, images);
+fn bake_normal_rough(
+    m: &PbrMaterial,
+    images: &[Image],
+) -> (Option<(u32, u32, Vec<u8>)>, bool, bool) {
+    let rough = m.metallic_roughness_texture.is_some();
     let Some((w, h, mut rgba)) = copy_normal(m, images) else {
-        let Some(img) = rough else {
+        if !rough {
+            return (None, false, false);
+        }
+        let Some(slot) = m.metallic_roughness_texture else {
             return (None, false, false);
         };
+        let Some(img) = images.get(slot.image) else {
+            return (None, false, false);
+        };
+        if img.width == 0 || img.height == 0 {
+            return (None, false, false);
+        }
         let mut rgba = vec![0u8; (img.width as usize) * (img.height as usize) * 4];
         fill_roughness(m, images, img.width, img.height, &mut rgba);
         for px in rgba.chunks_exact_mut(4) {
@@ -571,24 +626,10 @@ fn bake_normal_rough(m: &PbrMaterial, images: &[Image]) -> (Option<(u32, u32, Ve
         }
         return (Some((img.width, img.height, rgba)), true, true);
     };
-    if rough.is_some() {
+    if rough {
         fill_roughness(m, images, w, h, &mut rgba);
     }
-    (Some((w, h, rgba)), false, rough.is_some())
-}
-
-/// The metallic-roughness image, only when its pixel buffer covers `width * height`.
-fn roughness_texels<'a>(m: &PbrMaterial, images: &'a [Image]) -> Option<&'a Image> {
-    let slot = m.metallic_roughness_texture?;
-    let img = images.get(slot.image)?;
-    let width = usize::try_from(img.width).ok()?;
-    let height = usize::try_from(img.height).ok()?;
-    let pixels = width.saturating_mul(height).saturating_mul(4);
-    if width == 0 || height == 0 || img.pixels.len() < pixels {
-        None
-    } else {
-        Some(img)
-    }
+    (Some((w, h, rgba)), false, rough)
 }
 
 fn fill_roughness(m: &PbrMaterial, images: &[Image], w: u32, h: u32, rgba: &mut [u8]) {
@@ -813,28 +854,31 @@ mod tests {
     #[test]
     fn a_gltf_cube_becomes_a_mesh_draw_with_its_pose_and_colour() {
         let scene = genos_load::load_gltf_file(fixture("cube.gltf")).unwrap();
-        let mut world = World::from_scene(genos_scene::Scene {
-            floor: genos_scene::Floor {
-                position: genos_scene::Vec3::ZERO,
-                half_x: 5.0,
-                half_z: 5.0,
-                color: [1.0; 3],
-            },
-            walls: Vec::new(),
-            solids: Vec::new(),
-            lights: Vec::new(),
-            ceiling: None,
-            sky: None,
-            lighting: genos_scene::LightingSettings::default(),
-            debug: genos_scene::DebugSettings::default(),
-            fps_counter: genos_scene::FpsCounterSettings::default(),
-            event_loop: genos_scene::EventLoopSettings::default(),
-            reflections: genos_scene::ReflectionSettings::default(),
-            hdr: genos_scene::HdrSettings::legacy_bytes(),
-            fog: genos_scene::FogSettings::default(),
-            particles: genos_scene::ParticleSettings::default(),
-            menu: genos_scene::MenuSettings::default(),
-        });
+        let mut world = World::from_scene({
+            let mut __scene = genos_scene::Scene::from_lists(
+                genos_scene::Floor {
+                    position: genos_scene::Vec3::ZERO,
+                    half_x: 5.0,
+                    half_z: 5.0,
+                    color: [1.0; 3],
+                },
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
+            __scene.ceiling = None;
+            __scene.sky = None;
+            __scene.lighting = genos_scene::LightingSettings::default();
+            __scene.debug = genos_scene::DebugSettings::default();
+            __scene.fps_counter = genos_scene::FpsCounterSettings::default();
+            __scene.event_loop = genos_scene::EventLoopSettings::default();
+            __scene.reflections = genos_scene::ReflectionSettings::default();
+            __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+            __scene.fog = genos_scene::FogSettings::default();
+            __scene.menu = genos_scene::MenuSettings::default();
+            __scene.particles = genos_scene::ParticleSettings::default();
+            __scene
+            });
         let before = world.objects.len();
         let mut place = identity_pose();
         place[13] = 1.0; // lift 1 m
@@ -902,6 +946,56 @@ mod tests {
     }
 
     #[test]
+    fn a_masked_material_takes_its_metallic_from_the_texture() {
+        // Sponza's leaves: metallic factor 1, a metallic texel of 0, alpha
+        // mask. The atlas alpha is the cutoff test, so the factor alone was
+        // used and the leaves shaded black.
+        use genos_load::{Sampler, TextureSlot};
+        let slot = |image| {
+            Some(TextureSlot {
+                image,
+                texcoord: 0,
+                sampler: Sampler::default(),
+                scale: 1.0,
+            })
+        };
+        let texel = |blue: u8| Image {
+            width: 1,
+            height: 1,
+            pixels: vec![0, 128, blue, 255],
+        };
+        let images = [texel(0), texel(255)];
+        let leaf = |image| genos_load::PbrMaterial {
+            metallic: 1.0,
+            metallic_roughness_texture: slot(image),
+            alpha_mode: genos_load::AlphaMode::Mask(0.5),
+            ..genos_load::PbrMaterial::default()
+        };
+        assert!(mean_metallic(&leaf(0), &images) < 1.0e-6, "a texel of 0 is not metal");
+        assert!((mean_metallic(&leaf(1), &images) - 1.0).abs() < 1.0e-6, "a texel of 1 is metal");
+    }
+
+    #[test]
+    fn a_negative_u_is_shifted_by_a_whole_number() {
+        // A negative u reads as "no uv" in the shaders. Sponza's floor has them.
+        let primitive = genos_load::Primitive {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            texcoords: vec![[-1.89, 0.25], [0.5, -4.95], [2.62, 0.0]],
+            indices: vec![0, 1, 2],
+            ..genos_load::Primitive::default()
+        };
+        let (_, _, uv) = expand(&primitive);
+        assert_eq!(uv.len(), 3);
+        for (was, now) in primitive.texcoords.iter().zip(&uv) {
+            assert!(now[0] >= 0.0, "u {} is still negative", now[0]);
+            let shift = now[0] - was[0];
+            assert!((shift - 2.0).abs() < 1.0e-5, "shift {shift} is not the whole number 2");
+            assert!((now[1] - was[1]).abs() < 1.0e-6, "v changed");
+        }
+    }
+
+    #[test]
     fn textured_colour_is_the_mean_linear_texel() {
         let img = Image {
             width: 2,
@@ -912,28 +1006,31 @@ mod tests {
     }
 
     fn empty_world() -> World {
-        World::from_scene(genos_scene::Scene {
-            floor: genos_scene::Floor {
-                position: genos_scene::Vec3::ZERO,
-                half_x: 5.0,
-                half_z: 5.0,
-                color: [1.0; 3],
-            },
-            walls: Vec::new(),
-            solids: Vec::new(),
-            lights: Vec::new(),
-            ceiling: None,
-            sky: None,
-            lighting: genos_scene::LightingSettings::default(),
-            debug: genos_scene::DebugSettings::default(),
-            fps_counter: genos_scene::FpsCounterSettings::default(),
-            event_loop: genos_scene::EventLoopSettings::default(),
-            reflections: genos_scene::ReflectionSettings::default(),
-            hdr: genos_scene::HdrSettings::legacy_bytes(),
-            fog: genos_scene::FogSettings::default(),
-            particles: genos_scene::ParticleSettings::default(),
-            menu: genos_scene::MenuSettings::default(),
-        })
+        World::from_scene({
+            let mut __scene = genos_scene::Scene::from_lists(
+                genos_scene::Floor {
+                    position: genos_scene::Vec3::ZERO,
+                    half_x: 5.0,
+                    half_z: 5.0,
+                    color: [1.0; 3],
+                },
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
+            __scene.ceiling = None;
+            __scene.sky = None;
+            __scene.lighting = genos_scene::LightingSettings::default();
+            __scene.debug = genos_scene::DebugSettings::default();
+            __scene.fps_counter = genos_scene::FpsCounterSettings::default();
+            __scene.event_loop = genos_scene::EventLoopSettings::default();
+            __scene.reflections = genos_scene::ReflectionSettings::default();
+            __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+            __scene.fog = genos_scene::FogSettings::default();
+            __scene.menu = genos_scene::MenuSettings::default();
+            __scene.particles = genos_scene::ParticleSettings::default();
+            __scene
+            })
     }
 
     fn textured_quad(metallic: f32, alpha_mode: genos_load::AlphaMode) -> genos_load::GltfScene {
@@ -972,6 +1069,7 @@ mod tests {
             mesh: 0,
             node_name: None,
             transform: identity_pose(),
+            skin: None,
         });
         scene
     }
@@ -1020,7 +1118,10 @@ mod tests {
         let scene = textured_quad(1.0, genos_load::AlphaMode::Opaque);
         let mut world = empty_world();
         world.add_gltf(&scene, &identity_pose(), false);
-        assert_eq!(world.color_atlas.rgba[0], 255, "base colour stays in the atlas");
+        assert_eq!(
+            world.color_atlas.rgba[0], 255,
+            "base colour stays in the atlas"
+        );
         assert_eq!(world.color_atlas.rgba[1], 0);
         assert_eq!(world.color_atlas.rgba[2], 0);
         let surface = world.objects.iter().find_map(|object| {
@@ -1068,6 +1169,7 @@ mod tests {
             mesh: 0,
             node_name: None,
             transform: identity_pose(),
+            skin: None,
         });
         empty_world().add_gltf(&scene, &identity_pose(), false);
     }

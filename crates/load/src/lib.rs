@@ -9,14 +9,13 @@
 //! [`FileSource`] and [`MemorySource`] share one decode path.
 
 mod adpcm;
-mod animation;
 mod bin;
 mod cache;
 mod cooked;
-mod cooked_material;
 mod emitters;
 mod error;
 mod gltf;
+mod gskin;
 mod import;
 mod inflate;
 mod jpeg;
@@ -28,7 +27,7 @@ mod pages;
 mod png;
 mod sha256;
 mod shade;
-mod shade_mean;
+mod skin;
 mod source;
 mod stream;
 mod texture;
@@ -36,16 +35,10 @@ mod ttf;
 mod vram;
 mod wav;
 
-pub use animation::{Animation, Transform, TransformKey};
 pub use cache::{object_path, store_import, store_object, write_atomic};
 pub use cooked::{
     cooked_path, decode_geometry, decode_images, textures_path, CookedError, CookedGeometry,
     CookedImage, CookedImages, Package, GCOOK_VERSION,
-};
-pub use cooked_material::{
-    decode_materials, encode_materials, load_covered, load_covered_or_source, materials_path,
-    CookedMaterials, CoveredAsset, CoveredFallback, PrimitiveShade, MATERIAL_MAGIC,
-    MATERIAL_VERSION,
 };
 pub use emitters::{
     double_count, furnace_wall, material_flag_needs_value, settled_wall, should_promote, Enclosure,
@@ -53,8 +46,12 @@ pub use emitters::{
 };
 pub use error::LoadError;
 pub use gltf::{
-    image_spaces, importer_entries, reset_importer_entries, transform_point, AlphaMode, GltfMesh,
-    GltfScene, LoadPhases, MeshInstance, PbrMaterial, Primitive, Sampler, TextureSlot,
+    image_spaces, transform_point, AlphaMode, GltfMesh, GltfScene, LoadPhases, MeshInstance,
+    PbrMaterial, Primitive, Sampler, TextureSlot,
+};
+pub use gskin::{
+    decode_skin, encode_skin, skin_path, DecodedSkin, EncodedSkin, SkinCook, SkinPrimitive,
+    GSKIN_MAGIC, GSKIN_VERSION,
 };
 pub use import::{import_bytes, import_file, ImportDoc, Note, Support};
 pub use lod::{
@@ -69,7 +66,10 @@ pub use pages::{mib_f32, miss_colour, HotReload, MaterialWatch};
 pub use png::Image;
 pub use sha256::{hex, sha256, AssetId, Sha256};
 pub use shade::{shade_sets, shade_uv, ShadeSample};
-pub use shade_mean::primitive_shades;
+pub use skin::{
+    joint_index, pack_influences, rest_model, sample_channel, sample_clip, Channel, ChannelPath,
+    Clip, InfluenceFlags, Interpolation, Joint, PackedInfluences, Skin, IDENTITY_BIND,
+};
 pub use source::{ByteSource, FileSource, MemorySource};
 pub use stream::{
     gate_rows, texel_rho, wanted_mip, BusMeter, Derivatives, GateRows, PendingCopy, Sampled,
@@ -174,11 +174,6 @@ pub fn load_mesh(source: &dyn ByteSource) -> Result<Mesh, LoadError> {
 /// Decode a text material description.
 pub fn load_material(source: &dyn ByteSource) -> Result<Material, LoadError> {
     material::decode_material(&read(source)?)
-}
-
-/// Decode a text animation clip.
-pub fn load_animation(source: &dyn ByteSource) -> Result<Animation, LoadError> {
-    animation::decode_animation(&read(source)?)
 }
 
 /// Decode a 16-bit PCM WAV.

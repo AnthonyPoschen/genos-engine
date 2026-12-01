@@ -51,7 +51,7 @@ The crate is `crates/scene`, package `genos-scene`.
 - `GET /shot.png` and the tool `take_screenshot` return the live picture. The light is not settled first.
 - `POST /settings` and the tool `set_lighting` change the sun, the sky, the boxes, the moving-lamp share, and the time of day.
 - `Scene.lighting` is the lighting settings (`crates/scene/src/lighting.rs`), the reference [engine feature setting](../engine/settings-principles.md). A scene file sets them with `lighting_preset("fallback")`, `lighting("bounces=1; ambient=curve; time_of_day=18")`, and `time_of_day(18)`. `get_lighting_settings`, `set_lighting_settings`, `list_presets`, and `apply_preset` read and edit that struct over MCP and return the last GPU pass times. The stress knobs write the same struct. The panel tool `set_lighting` is a different patch. The record is [lighting/toggles.md](lighting/toggles.md).
-- `Scene.menu` is the debug menu (`crates/scene/src/menu.rs`): `visible`, `tab`, `collapsed`, `wheel`, and `keys`. A scene file sets it with `menu("visible=hidden; tab=GI; collapsed=world; wheel=hover; keys=click")`. `wheel` and `keys` are `hover`, `modal`, `click`, or `passive`. `--menu shown|hidden` wins over `GENOS_MENU` for `visible`. `get_menu_settings` and `set_menu_settings` read and edit that struct. `fold` and `open` add or remove one section key.
+- `Scene.menu` is the debug menu (`crates/scene/src/menu.rs`): `visible`, `tab`, `collapsed`, `wheel`, `keys`, and `place`. A scene file sets it with `menu("visible=hidden; tab=GI; collapsed=world; wheel=hover; keys=click")`. `wheel` and `keys` are `hover`, `modal`, `click`, or `passive`. `place` is `docked` or `floating`: where the editor's top bar opens a page; the tabbed menu does not read it. `--menu shown|hidden` wins over `GENOS_MENU` for `visible`. `get_menu_settings` and `set_menu_settings` read and edit that struct. `fold` and `open` add or remove one section key.
 - `Scene.event_loop` is the longest event-loop stall (`crates/scene/src/event_loop.rs`): `longest_stall_ms`. The frame writes it. The Perf page shows it. `get_event_loop` and `set_event_loop` read and edit it. Writing `0` clears the mark. The budget is 100 ms. See [window](window.md).
 - `sun` is `freeze` or `run`. `sky` is `on` or `off`. `boxes` is `still` or `move`. `dynamic` is 0 to 100. `day` is 0 to 1.
 - The record path is `$XDG_RUNTIME_DIR/genos/mcp/<pid>.json`.
@@ -94,11 +94,11 @@ A new room is a new script. Register a new function on the Rhai host before a sc
 
 ## Limits
 
-The capsule does not jump or crouch. The step does not turn it. There is one room script. There is no scene graph. The scene types have no entity id. The agent endpoint assigns a handle, and that handle stays until removal.
+The capsule does not jump or crouch. The step does not turn it. There is one room script. A placed object may name a parent handle. The world translation is the parent's world transform times the local position. Scale stays `(1, 1, 1)`. Removing an object writes each direct child's world translation into that child's local position, and a square's world yaw into its yaw, then drops parent links that named the removed object. World poses are one scratch in list order, read by index, and rebuilt when the store clock or the floor position changes. The scene types have no entity id. The agent endpoint assigns a handle, and that handle stays until removal.
 
 The endpoint listens on `127.0.0.1` only. The endpoint stops when that camera process exits. An edit is not written to the script.
 
-A codimation translates one solid. It does not rotate or scale that solid. The script cannot author a path. A slice longer than the collider can still pass through it. The picture places a wall or a square solid from `position.x`, `position.z`, and `height`. The picture does not follow `position.y`.
+A codimation translates one solid. It does not rotate or scale that solid. The script cannot author a path. A slice longer than the collider can still pass through it. The picture places a wall or a square solid from its world translation, including Y, plus `height` (and a wall's `base`). A root with no parent and a zero Y keeps the previous picture.
 
 This crate does not march light. The ground-plane march is in the renderer.
 

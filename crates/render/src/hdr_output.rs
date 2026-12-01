@@ -12,6 +12,33 @@ pub use genos_math::tonemap::{
     SCRGB_NITS_PER_CODE,
 };
 
+/// A camera move of more than this in one frame is a cut, not a walk, metres.
+pub const EXPOSURE_CUT_DISTANCE: f32 = 2.0;
+/// Frames auto exposure waits after a cut for a meter reading of the new view.
+/// The meter reads a finished frame, two flights back.
+pub const EXPOSURE_CUT_FRAMES: u8 = 4;
+/// The exposure scale while it waits: this share of the scale before the cut.
+pub const EXPOSURE_CUT_HOLD: f64 = 0.25;
+/// The scale it then starts from: this share of the new view's target, one stop
+/// under, so the picture comes up to its exposure and never down from a
+/// blown-out one.
+pub const EXPOSURE_CUT_START: f64 = 0.5;
+
+/// Auto exposure across a camera cut. `left` is the frames still to wait
+/// (`EXPOSURE_CUT_FRAMES` on the cut frame, 1 on the last). `before` is the
+/// scale when the camera cut. `target` is the new view's metered scale.
+///
+/// Until 23 Nov 2026 a cut kept the old scale and adapted from it. A jump from
+/// a dark corner to a sunlit hall started at four times the hall's exposure,
+/// with the bloom that goes with it, and fell for 40 frames.
+pub fn cut_exposure(left: u8, before: f64, target: f64) -> f64 {
+    if left > 1 {
+        before * EXPOSURE_CUT_HOLD
+    } else {
+        target * EXPOSURE_CUT_START
+    }
+}
+
 pub const FORMAT_BGRA8: i32 = 44;
 pub const FORMAT_RGBA8: i32 = 37;
 pub const FORMAT_A2R10: i32 = 58;
@@ -498,6 +525,92 @@ pub fn histogram_ev100_from_counts(counts: &[u32]) -> f64 {
         return 0.0;
     }
     acc / f64::from(seen) + 8.0_f64.log2()
+}
+
+/// log2 luminance under which `share` of the counted pixels fall (a bin
+/// centre). `None` when nothing was counted.
+#[must_use]
+pub fn histogram_percentile_log2(counts: &[u32], share: f64) -> Option<f64> {
+    let bins = counts.len().min(4096);
+    let counts = &counts[..bins];
+    // Counted in f64: whole counts up to 2^53 add exactly.
+    let total: f64 = counts.iter().map(|c| f64::from(*c)).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let want = (share.clamp(0.0, 1.0) * total).ceil().max(1.0);
+    let mut seen = 0.0_f64;
+    for (index, count) in counts.iter().enumerate() {
+        seen += f64::from(*count);
+        if seen >= want {
+            return Some(bin_center(index, bins));
+        }
+    }
+    Some(bin_center(bins - 1, bins))
+}
+
+/// Auto exposure about a slow anchor: the target moves `adapt_share` of the
+/// way from `anchor` (the metered EV averaged over seconds, the caller's) to
+/// this frame's metered EV, in either direction, and never opens past the
+/// highlight key (the EV that puts the `percentile` luminance `stops` above
+/// mid-grey). So a step into shade or a look into the light changes exposure
+/// by a share of the difference, and the bright areas do not clip.
+#[must_use]
+pub fn auto_ev100_anchored(counts: &[u32], strength: f64, knee: f64, percentile: f64, stops: f64, anchor: f64) -> f64 {
+    let metered = histogram_ev100_from_counts(counts);
+    let target = anchor + adapt_share(metered - anchor, strength, knee) * (metered - anchor);
+    match histogram_percentile_log2(counts, percentile) {
+        Some(high) => target.max(high + 8.0_f64.log2() - stops),
+        None => target,
+    }
+}
+
+/// The share of a difference of `delta` stops from the anchor that exposure
+/// follows: `strength` times delta² / (delta² + knee²). A small difference
+/// (shade beside sun) moves exposure little, a large one (a black room
+/// looking out) most of `strength` (Anthony, 25 Nov 2026). A knee of 0 is a
+/// flat `strength`.
+#[must_use]
+pub fn adapt_share(delta: f64, strength: f64, knee: f64) -> f64 {
+    let d2 = delta * delta;
+    let k2 = knee * knee;
+    let curve = if d2 + k2 > 0.0 { d2 / (d2 + k2) } else { 1.0 };
+    strength.clamp(0.0, 1.0) * curve
+}
+
+/// Auto exposure about a fixed neutral point: [`auto_ev100_anchored`] from
+/// `neutral`, then held within `dark` stops under it and `bright` stops over
+/// it (0: no limit on that side). The limits come last, past the highlight
+/// key: a dark place stays darker than the neutral point's picture of it by
+/// what the limit leaves, however long the eye stays (Anthony, 26 Nov 2026).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn auto_ev100_neutral(counts: &[u32], strength: f64, knee: f64, percentile: f64, stops: f64, neutral: f64, dark: f64, bright: f64) -> f64 {
+    let ev = auto_ev100_anchored(counts, strength, knee, percentile, stops, neutral);
+    let low = if dark > 0.0 { neutral - dark } else { f64::NEG_INFINITY };
+    let high = if bright > 0.0 { neutral + bright } else { f64::INFINITY };
+    ev.clamp(low, high)
+}
+
+/// Auto exposure's EV100 for one histogram. The meter's EV places the mean
+/// at mid-grey ([`histogram_ev100_from_counts`]). The highlight key is the EV
+/// that places the `percentile` luminance `stops` above where the mean goes.
+/// When the frame meters darker than that key (standing in shadow with sun
+/// in view), exposure follows the meter only `strength` of the way from the
+/// key, so the lit areas keep their shape. A frame whose highlights sit
+/// within `stops` of the mean (a dark room, an even view) adapts fully.
+#[must_use]
+pub fn auto_ev100(counts: &[u32], strength: f64, percentile: f64, stops: f64) -> f64 {
+    let metered = histogram_ev100_from_counts(counts);
+    let Some(high) = histogram_percentile_log2(counts, percentile) else {
+        return metered;
+    };
+    let key = high + 8.0_f64.log2() - stops;
+    if metered >= key {
+        metered
+    } else {
+        key + strength.clamp(0.0, 1.0) * (metered - key)
+    }
 }
 
 /// Max relative change over 8 identical frames, starting on the target.
@@ -1524,6 +1637,89 @@ pub fn bloom_modes(levels: u32) -> Vec<u32> {
     modes
 }
 
+/// The three values a look transition blends: the fixed EV100, the
+/// compensation in stops, and the bloom intensity the display pass adds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HdrLook {
+    pub ev100: f64,
+    pub compensation: f64,
+    pub bloom_intensity: f64,
+}
+
+impl HdrLook {
+    /// Where `hdr` asks the look to be. Bloom that is off, or has no level, is intensity 0.
+    #[must_use]
+    pub fn target(hdr: &genos_scene::HdrSettings) -> Self {
+        let bloom_on = hdr.bloom && hdr.bloom_levels > 0;
+        Self {
+            ev100: hdr.ev100,
+            compensation: hdr.compensation,
+            bloom_intensity: if bloom_on { hdr.bloom_intensity.max(0.0) } else { 0.0 },
+        }
+    }
+}
+
+/// A blended value this close to its target lands on it.
+pub const LOOK_SNAP: f64 = 1.0e-4;
+
+/// One value's step toward `target`: an exponential approach that covers 95%
+/// of the distance in `transition` seconds (`1 − e^(−3·dt/transition)` of the
+/// rest each step), and lands on `target` once within [`LOOK_SNAP`].
+/// `transition` of 0 or less is `target`.
+#[must_use]
+pub fn step_look_value(current: f64, target: f64, dt: f64, transition: f64) -> f64 {
+    if !matches!(transition.partial_cmp(&0.0), Some(std::cmp::Ordering::Greater)) || !current.is_finite() {
+        return target;
+    }
+    let next = current + (target - current) * (1.0 - (-3.0 * dt.max(0.0) / transition).exp());
+    if (target - next).abs() <= LOOK_SNAP {
+        target
+    } else {
+        next
+    }
+}
+
+/// The settings this frame draws with, and the look to carry to the next frame.
+///
+/// With `transition` 0, with `legacy_bytes`, or on the first frame (`current`
+/// is `None`), the settings are `target` unchanged. Otherwise `ev100`,
+/// `compensation`, and the bloom intensity are `current` moved one
+/// [`step_look_value`] toward `target`. Bloom that was switched off stays on
+/// while its intensity fades to 0, and bloom that was switched on rises from 0.
+#[must_use]
+pub fn step_look(
+    current: Option<HdrLook>,
+    target: &genos_scene::HdrSettings,
+    dt: f64,
+) -> (genos_scene::HdrSettings, HdrLook) {
+    let goal = HdrLook::target(target);
+    let moving = matches!(target.transition.partial_cmp(&0.0), Some(std::cmp::Ordering::Greater));
+    let Some(current) = current.filter(|_| moving && !target.legacy_bytes) else {
+        return (target.clone(), goal);
+    };
+    let step = |from: f64, to: f64| step_look_value(from, to, dt, target.transition);
+    let look = HdrLook {
+        ev100: step(current.ev100, goal.ev100),
+        compensation: step(current.compensation, goal.compensation),
+        bloom_intensity: step(current.bloom_intensity, goal.bloom_intensity),
+    };
+    if look == goal {
+        // The blend has landed: the scene's own words, bit for bit.
+        return (target.clone(), goal);
+    }
+    let mut drawn = target.clone();
+    drawn.ev100 = look.ev100;
+    drawn.compensation = look.compensation;
+    if look.bloom_intensity > 0.0 && target.bloom_levels > 0 {
+        drawn.bloom = true;
+        drawn.bloom_intensity = look.bloom_intensity;
+    } else if goal.bloom_intensity > 0.0 {
+        // Rising from 0 and not above it yet.
+        drawn.bloom_intensity = 0.0;
+    }
+    (drawn, look)
+}
+
 /// Levels the GPU actually builds. Legacy bytes, bloom off, or intensity 0 store nothing.
 #[must_use]
 pub fn bloom_level_count(hdr: &genos_scene::HdrSettings) -> u32 {
@@ -1988,6 +2184,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_camera_cut_starts_exposure_under_the_new_view_and_never_over_it() {
+        // Dark corner (scale 3.0) to a sunlit hall (target 0.7).
+        let before = 3.0;
+        let target = 0.7;
+        let mut left = EXPOSURE_CUT_FRAMES;
+        let mut shown = Vec::new();
+        while left > 0 {
+            shown.push(cut_exposure(left, before, target));
+            left -= 1;
+        }
+        // While it waits for the meter it is dimmer than before the cut.
+        assert!(shown[..shown.len() - 1].iter().all(|s| *s < before * 0.5));
+        // Then it starts one stop under the new view, and adapts up from there.
+        let start = shown[shown.len() - 1];
+        assert!((start - target * 0.5).abs() < 1.0e-9);
+        let mut scale = start;
+        for _ in 0..600 {
+            scale = step_exposure(scale, target, 1.0 / 60.0, 0.40, 0.80);
+            assert!(scale <= target + 1.0e-6, "exposure rose past the target: {scale}");
+        }
+        assert!((scale - target).abs() < 0.01);
+    }
+
+    #[test]
     fn the_agx_lattice_is_agx_rec709() {
         let lo = agx_lut_linear(0);
         let hi = agx_lut_linear(AGX_LUT_N - 1);
@@ -2005,6 +2225,118 @@ mod tests {
         assert!(aces2_rec709([1.0, 1.0, 1.0]).is_none());
     }
 
+    fn look_settings() -> genos_scene::HdrSettings {
+        let mut hdr = genos_scene::HdrSettings::for_preset(genos_scene::LightingPreset::High);
+        hdr.exposure_mode = genos_scene::ExposureMode::Fixed;
+        hdr
+    }
+
+    /// The settings of each frame at 1/60 s, up to the frame that draws `target`.
+    /// A blend that never lands returns 10 000 frames, and the caller's checks fail.
+    fn run_look(from: &genos_scene::HdrSettings, target: &genos_scene::HdrSettings) -> Vec<genos_scene::HdrSettings> {
+        let mut look = Some(HdrLook::target(from));
+        let mut frames = Vec::new();
+        for _ in 0..10_000 {
+            let (drawn, next) = step_look(look, target, 1.0 / 60.0);
+            look = Some(next);
+            let landed = drawn == *target;
+            frames.push(drawn);
+            if landed {
+                break;
+            }
+        }
+        frames
+    }
+
+    #[test]
+    fn a_look_change_blends_and_lands_on_the_target() {
+        let from = look_settings();
+        let mut target = from.clone();
+        target.transition = 1.0;
+        target.compensation = -2.0;
+        target.ev100 = 4.0;
+        target.bloom_intensity = 0.25;
+        let frames = run_look(&from, &target);
+        // The first frame has left the old look and is nowhere near the new one.
+        assert!(frames[0].compensation < 0.0 && frames[0].compensation > -0.2);
+        assert!(frames[0].ev100 > 0.0 && frames[0].ev100 < 0.4);
+        assert!(frames[0].bloom_intensity > 0.05 && frames[0].bloom_intensity < 0.07);
+        // No frame moves a value away from the target or past it.
+        let mut last = from.clone();
+        for frame in &frames {
+            assert!(frame.compensation <= last.compensation && frame.compensation >= -2.0);
+            assert!(frame.ev100 >= last.ev100 && frame.ev100 <= 4.0);
+            assert!(frame.bloom_intensity >= last.bloom_intensity && frame.bloom_intensity <= 0.25);
+            assert!(frame.bloom);
+            last = frame.clone();
+        }
+        // 95% of the way after `transition` seconds: 60 frames.
+        let at = &frames[59];
+        assert!((at.compensation - -2.0 * (1.0 - (-3.0_f64).exp())).abs() < 1.0e-9);
+        assert!((at.ev100 - 4.0 * (1.0 - (-3.0_f64).exp())).abs() < 1.0e-9);
+        // The last frame is the target, bit for bit, within a few transitions.
+        assert_eq!(frames.last(), Some(&target));
+        assert!(frames.len() > 60 && frames.len() < 60 * 5, "{}", frames.len());
+        // A step is the same fraction of what is left, whatever the distance.
+        let half = step_look_value(0.0, 8.0, 0.5, 1.0);
+        assert!((half - 8.0 * (1.0 - (-1.5_f64).exp())).abs() < 1.0e-12);
+        assert_eq!(step_look_value(7.999_95, 8.0, 1.0 / 60.0, 1.0).to_bits(), 8.0_f64.to_bits());
+    }
+
+    #[test]
+    fn zero_transition_steps_at_once() {
+        let from = look_settings();
+        let mut target = from.clone();
+        target.compensation = -2.0;
+        target.ev100 = 4.0;
+        target.bloom = false;
+        let (drawn, look) = step_look(Some(HdrLook::target(&from)), &target, 1.0 / 60.0);
+        assert_eq!(drawn, target);
+        assert_eq!(look, HdrLook::target(&target));
+        // The first frame has nothing to blend from.
+        target.transition = 3.0;
+        let (drawn, look) = step_look(None, &target, 1.0 / 60.0);
+        assert_eq!(drawn, target);
+        assert_eq!(look.bloom_intensity.to_bits(), 0.0_f64.to_bits());
+        // Legacy bytes never blend.
+        let mut legacy = genos_scene::HdrSettings::legacy_bytes();
+        legacy.transition = 3.0;
+        legacy.compensation = 1.0;
+        let (drawn, _) = step_look(Some(HdrLook::target(&from)), &legacy, 1.0 / 60.0);
+        assert_eq!(drawn, legacy);
+        assert_eq!(step_look_value(1.0, 5.0, 1.0 / 60.0, 0.0).to_bits(), 5.0_f64.to_bits());
+        assert_eq!(step_look_value(1.0, 5.0, 1.0 / 60.0, -1.0).to_bits(), 5.0_f64.to_bits());
+        assert_eq!(step_look_value(1.0, 5.0, 1.0 / 60.0, f64::NAN).to_bits(), 5.0_f64.to_bits());
+    }
+
+    #[test]
+    fn bloom_fades_out_before_the_pass_stops_and_fades_in_from_zero() {
+        let mut on = look_settings();
+        on.transition = 0.5;
+        let mut off = on.clone();
+        off.bloom = false;
+
+        let frames = run_look(&on, &off);
+        assert!(frames.len() > 30);
+        let mut last = on.bloom_intensity;
+        for frame in &frames[..frames.len() - 1] {
+            // The pass still runs, at a falling intensity.
+            assert!(frame.bloom);
+            assert_eq!(bloom_level_count(frame), on.bloom_levels);
+            assert!(frame.bloom_intensity < last && frame.bloom_intensity > 0.0);
+            last = frame.bloom_intensity;
+        }
+        assert!(last <= LOOK_SNAP * 1.2, "{last}");
+        assert_eq!(frames.last(), Some(&off));
+        assert_eq!(frames.last().map(bloom_level_count), Some(0));
+
+        let frames = run_look(&off, &on);
+        assert!(frames[0].bloom && frames[0].bloom_intensity > 0.0);
+        assert!(frames[0].bloom_intensity < on.bloom_intensity * 0.2);
+        assert!(frames.windows(2).all(|pair| pair[0].bloom_intensity < pair[1].bloom_intensity));
+        assert_eq!(frames.last(), Some(&on));
+    }
+
     #[test]
     fn pack_f32_is_round_to_nearest_even() {
         assert_eq!(pack_f32(0.0).to_bits(), 0x0000_0000);
@@ -2017,6 +2349,66 @@ mod tests {
         assert_eq!(pack_f32(1.0 / 60.0).to_bits(), 0x3c88_8889);
         assert!(pack_f32(f64::NAN).is_nan());
         assert_eq!(pack_f32(f64::INFINITY).to_bits(), 0x7f80_0000);
+    }
+
+    /// A frame of `dark` pixels at luminance `low` and `bright` at `high`.
+    fn split_counts(dark: usize, low: f64, bright: usize, high: f64) -> Vec<u32> {
+        let mut samples = vec![low; dark];
+        samples.extend(std::iter::repeat_n(high, bright));
+        histogram_counts(&samples, 256)
+    }
+
+    #[test]
+    fn auto_exposure_in_shadow_with_sun_in_view_holds_back_from_the_mean() {
+        // Most of the view in shadow, a fifth of it sunlit 6 stops brighter.
+        let counts = split_counts(800, 0.02, 200, 0.02 * 64.0);
+        let metered = histogram_ev100_from_counts(&counts);
+        let partial = auto_ev100(&counts, 0.7, 0.98, 3.0);
+        let full = auto_ev100(&counts, 1.0, 0.98, 3.0);
+        let held = auto_ev100(&counts, 0.0, 0.98, 3.0);
+        assert!((full - metered).abs() < 1.0e-12, "strength 1 is the plain meter");
+        assert!(partial > metered + 0.5, "exposure opens less: {partial} vs {metered}");
+        assert!(held > partial, "strength 0 holds the highlight key");
+        // At strength 0 the sunlit pixels sit 3 stops above where the mean goes.
+        let sun_log2 = (0.02_f64 * 64.0).log2();
+        assert!((held - (sun_log2 + 3.0 - 3.0)).abs() < 0.2, "{held}");
+    }
+
+    #[test]
+    fn auto_exposure_in_an_evenly_dark_room_adapts_fully() {
+        let counts = split_counts(900, 0.002, 100, 0.004);
+        let metered = histogram_ev100_from_counts(&counts);
+        assert!((auto_ev100(&counts, 0.7, 0.98, 3.0) - metered).abs() < 1.0e-12);
+        assert_eq!(auto_ev100(&[], 0.7, 0.98, 3.0), 0.0);
+    }
+
+    /// Stepping from the neutral point's light into shade a few stops darker
+    /// moves exposure only `strength` of the way; the limits hold it within
+    /// their stops of the neutral point; and the highlight key still caps how
+    /// far exposure opens.
+    #[test]
+    fn auto_exposure_moves_a_share_of_the_way_from_its_neutral_point_and_no_further_than_its_limits() {
+        let shade = split_counts(900, 0.002, 100, 0.004);
+        let metered = histogram_ev100_from_counts(&shade);
+        let anchor = metered + 3.0;
+        let ev = auto_ev100_anchored(&shade, 0.15, 0.0, 0.98, 100.0, anchor);
+        assert!((ev - (anchor - 0.15 * 3.0)).abs() < 1.0e-9, "ev {ev}, anchor {anchor}, metered {metered}");
+        // With a knee, a small difference moves exposure far less than a large one.
+        assert!(adapt_share(1.0, 0.7, 4.0) < 0.05 && adapt_share(7.0, 0.7, 4.0) > 0.5);
+        // From a neutral point 6 stops over the meter, a limit of 2 stops
+        // holds exposure 2 under it; with no limit it follows the share.
+        let neutral = metered + 6.0;
+        let held = auto_ev100_neutral(&shade, 1.0, 0.0, 0.98, 100.0, neutral, 2.0, 2.0);
+        assert!((held - (neutral - 2.0)).abs() < 1.0e-9, "held {held}, neutral {neutral}");
+        let free = auto_ev100_neutral(&shade, 1.0, 0.0, 0.98, 100.0, neutral, 0.0, 0.0);
+        assert!((free - metered).abs() < 1.0e-9, "free {free}, metered {metered}");
+        // A bright view closes no more than the limit over the neutral point.
+        let closed = auto_ev100_neutral(&shade, 1.0, 0.0, 0.98, 100.0, metered - 6.0, 2.0, 1.5);
+        assert!((closed - (metered - 6.0 + 1.5)).abs() < 1.0e-9, "closed {closed}");
+        // With the key 2 stops above mid-grey, exposure opens no further than it.
+        let key_capped = auto_ev100_anchored(&shade, 1.0, 0.0, 0.98, 2.0, metered - 10.0);
+        let high = histogram_percentile_log2(&shade, 0.98).unwrap_or(f64::NAN);
+        assert!((key_capped - metered.max(high + 1.0)).abs() < 1.0e-9, "{key_capped} {metered} {high}");
     }
 
     #[test]

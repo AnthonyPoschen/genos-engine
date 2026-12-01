@@ -1,18 +1,44 @@
-#![expect(clippy::as_conversions, reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md")]
-#![expect(clippy::cast_precision_loss, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::excessive_precision, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::many_single_char_names, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::map_unwrap_or, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::must_use_candidate, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::unreadable_literal, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![cfg_attr(test, expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails"))]
+#![expect(
+    clippy::as_conversions,
+    reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::cast_precision_loss,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::excessive_precision,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::many_single_char_names,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::map_unwrap_or,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::must_use_candidate,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::unreadable_literal,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![cfg_attr(
+    test,
+    expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
+)]
 
 //! Geometric light at a surface. No probe field and no gather shader.
 //!
 //! Direct light uses the same lamp unit as the picture: cosine over inverse square,
 //! a sun as a lamp 7 m away, and a ray that stops on the first wall, solid, floor or
-//! roof. Bounce is a cosine-weighted hemisphere. A hit returns that surface's direct
-//! light. A miss returns the sky.
+//! roof. An exact light is a disc. A point lamp has radius [`LAMP_RADIUS`]. The sun
+//! has angular radius [`SUN_DISC`] at the 80 m target. The irradiance is the centre
+//! formula times the visible fraction of that disc. Bounce is a cosine-weighted
+//! hemisphere. A hit returns that surface's direct light. A miss returns the sky.
 
 use genos_scene::{Scene, Shape, Solid, Wall};
 
@@ -20,6 +46,10 @@ const LAMBERT: f32 = 0.254647909;
 const LAMP_UNIT: f32 = 72.0;
 const LAMP_RADIUS: f32 = 0.1;
 const PI: f32 = std::f32::consts::PI;
+/// Mean solar semi-diameter, radians (IAU). The sun's shadow samples lie on this disc.
+pub const SUN_DISC: f32 = 0.00465047;
+/// Stratified samples on the disc for [`direct_light`]. The penumbra test asks for more.
+const DISC_SAMPLES: u32 = 16;
 
 /// Rec.709 luminance.
 pub fn luminance(rgb: [f32; 3]) -> f32 {
@@ -80,8 +110,9 @@ pub fn direct_light(scene: &Scene, origin: [f32; 3], normal: [f32; 3]) -> [f32; 
     direct_light_in(scene, scene, origin, normal)
 }
 
-/// What a tracer sees: the analytic shapes of a [`Scene`] or its triangles
-/// ([`crate::SceneMesh`]). Lamps and the sky always come from the scene.
+/// What a tracer sees: the analytic shapes of a [`Scene`], its triangles
+/// ([`crate::SceneMesh`]) or a glTF model's ([`crate::GltfSurface`]). Lamps and
+/// the sky always come from the scene.
 pub trait Surfaces: Sync {
     /// The first surface along `dir` within `reach`; the normal faces the ray.
     fn first_hit(&self, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Option<Hit>;
@@ -106,6 +137,15 @@ impl Surfaces for Scene {
     }
 }
 
+impl Surfaces for crate::gltf_surface::GltfSurface {
+    fn first_hit(&self, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Option<Hit> {
+        self.trace(origin, dir, reach)
+    }
+    fn blocked(&self, from: [f32; 3], to: [f32; 3]) -> bool {
+        self.occluded(from, to)
+    }
+}
+
 impl Surfaces for crate::scene_mesh::SceneMesh {
     fn first_hit(&self, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Option<Hit> {
         self.trace(origin, dir, reach)
@@ -116,35 +156,71 @@ impl Surfaces for crate::scene_mesh::SceneMesh {
 }
 
 /// [`direct_light`] from `scene`'s lamps, with shadows from `surfaces`.
+///
+/// Each light is a disc. The irradiance is the centre point formula times the
+/// fraction of the disc that is not blocked. A fully lit point matches the
+/// old point lamp. A fully covered disc adds nothing.
 pub fn direct_light_in(
     scene: &Scene,
     surfaces: &dyn Surfaces,
     origin: [f32; 3],
     normal: [f32; 3],
 ) -> [f32; 3] {
+    direct_light_disc(scene, surfaces, origin, normal, DISC_SAMPLES)
+}
+
+/// [`direct_light_in`] with `samples` stratified points on each disc.
+///
+/// `samples` is rounded up to a square. The picture's shader draws one point
+/// per frame and keeps the mean. This is the integral that mean converges to.
+pub fn direct_light_samples(
+    scene: &Scene,
+    origin: [f32; 3],
+    normal: [f32; 3],
+    samples: u32,
+) -> [f32; 3] {
+    direct_light_disc(scene, scene, origin, normal, samples.max(1))
+}
+
+fn direct_light_disc(
+    scene: &Scene,
+    surfaces: &dyn Surfaces,
+    origin: [f32; 3],
+    normal: [f32; 3],
+    samples: u32,
+) -> [f32; 3] {
     if surfaces.inside(origin) {
         return [0.0; 3];
     }
     let mut sum = [0.0; 3];
-    for light in &scene.lights {
-        let (toward, dist2, target) = lamp_toward(light, origin);
+    for index in 0..scene.light_len() {
+        let color = scene.light(index).color;
+        let (toward, dist2, target) = lamp_toward(scene, index, origin);
         let nd = dot(toward, normal);
         if nd <= 0.0 {
             continue;
         }
-        if surfaces.blocked(origin, target) {
+        let vis = disc_fraction(
+            surfaces,
+            origin,
+            target,
+            disc_radius(scene.light(index), origin, target),
+            samples,
+        );
+        if vis <= 0.0 {
             continue;
         }
-        let scale_l = nd * LAMP_UNIT / dist2.max(LAMP_RADIUS * LAMP_RADIUS);
-        sum = add(sum, scale(light.color, scale_l));
+        let scale_l = nd * LAMP_UNIT / dist2.max(LAMP_RADIUS * LAMP_RADIUS) * vis;
+        sum = add(sum, scale(color, scale_l));
     }
     sum
 }
 
-/// Each lamp that reaches `origin` unshadowed: the unit direction toward it and
-/// the irradiance it lands with (cosine included, the picture's lamp unit). The
-/// sum of the irradiances is [`direct_light_in`]. The reference tracer weights
-/// each lamp by a specular lobe with these.
+/// Each lamp that reaches `origin`: the unit direction toward its centre and
+/// the irradiance it lands with (cosine included, the picture's lamp unit,
+/// times the visible fraction of its disc). The sum of the irradiances is
+/// [`direct_light_in`]. The reference tracer weights each lamp by a specular
+/// lobe with these. The direction stays the centre.
 pub fn lamps_in(
     scene: &Scene,
     surfaces: &dyn Surfaces,
@@ -155,33 +231,141 @@ pub fn lamps_in(
         return Vec::new();
     }
     let mut out = Vec::new();
-    for light in &scene.lights {
-        let (toward, dist2, target) = lamp_toward(light, origin);
+    for index in 0..scene.light_len() {
+        let color = scene.light(index).color;
+        let (toward, dist2, target) = lamp_toward(scene, index, origin);
         let nd = dot(toward, normal);
-        if nd <= 0.0 || surfaces.blocked(origin, target) {
+        if nd <= 0.0 {
             continue;
         }
-        let scale_l = nd * LAMP_UNIT / dist2.max(LAMP_RADIUS * LAMP_RADIUS);
-        out.push((toward, scale(light.color, scale_l)));
+        let vis = disc_fraction(
+            surfaces,
+            origin,
+            target,
+            disc_radius(scene.light(index), origin, target),
+            DISC_SAMPLES,
+        );
+        if vis <= 0.0 {
+            continue;
+        }
+        let scale_l = nd * LAMP_UNIT / dist2.max(LAMP_RADIUS * LAMP_RADIUS) * vis;
+        out.push((toward, scale(color, scale_l)));
     }
     out
 }
 
 /// True when `p` is strictly inside `solid` (the test [`Surfaces::inside`] uses).
 pub fn solid_contains(solid: &Solid, p: [f32; 3]) -> bool {
-    inside_solid(p, solid)
+    inside_solid_local(p, solid)
 }
 
-fn lamp_toward(light: &genos_scene::Light, origin: [f32; 3]) -> ([f32; 3], f32, [f32; 3]) {
-    let span = light.direction.length_squared();
+fn disc_radius(light: &genos_scene::Light, origin: [f32; 3], target: [f32; 3]) -> f32 {
+    if light.direction.length_squared() > 1.0e-8 {
+        return length(sub(target, origin)) * SUN_DISC.tan();
+    }
+    LAMP_RADIUS
+}
+
+/// One uniform point on the disc of `radius` about `centre`, perpendicular to
+/// the ray from `origin`. `u` and `v` are in [0, 1). Area measure is `u` under
+/// the square root (PBRT, uniform disc, pdf 1/(π R²)).
+fn disc_aim(origin: [f32; 3], centre: [f32; 3], radius: f32, u: f32, v: f32) -> [f32; 3] {
+    let axis = sub(centre, origin);
+    let dist = length(axis);
+    if dist < 1.0e-4 {
+        return centre;
+    }
+    let axis = scale(axis, 1.0 / dist);
+    let r = radius * u.sqrt();
+    let (s, c) = (v * std::f32::consts::TAU).sin_cos();
+    let helper = if axis[1].abs() > 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let tx = normalize(cross(helper, axis));
+    let ty = cross(axis, tx);
+    add(centre, scale(add(scale(tx, c), scale(ty, s)), r))
+}
+
+/// Side of the stratified grid. `round(sqrt(samples))`, in integers, so a
+/// perfect square stays that root and a half step rounds away from zero.
+fn disc_side(samples: u32) -> u32 {
+    let floor = samples.isqrt().max(1);
+    let next = floor.saturating_add(1);
+    let under = samples.saturating_sub(floor.saturating_mul(floor));
+    let over = next.saturating_mul(next).saturating_sub(samples);
+    if over < under { next } else { floor }
+}
+
+fn disc_fraction(
+    surfaces: &dyn Surfaces,
+    origin: [f32; 3],
+    centre: [f32; 3],
+    radius: f32,
+    samples: u32,
+) -> f32 {
+    let side = disc_side(samples);
+    let total = side.saturating_mul(side).max(1);
+    let mut lit = 0u32;
+    for j in 0..side {
+        for i in 0..side {
+            let u = (i as f32 + 0.5) / side as f32;
+            let v = (j as f32 + 0.5) / side as f32;
+            let aim = disc_aim(origin, centre, radius, u, v);
+            if !surfaces.blocked(origin, aim) {
+                lit += 1;
+            }
+        }
+    }
+    lit as f32 / total as f32
+}
+
+/// `solid_contains` after moving `p` into solid `index`'s world frame.
+pub fn solid_contains_at(scene: &Scene, index: usize, p: [f32; 3]) -> bool {
+    inside_solid(scene, index, p)
+}
+
+pub(crate) fn lamp_toward(
+    scene: &Scene,
+    index: usize,
+    origin: [f32; 3],
+) -> ([f32; 3], f32, [f32; 3]) {
+    let direction = spin_light(scene.light(index).direction, scene.light_yaw(index));
+    let span = direction.length_squared();
     if span > 1.0e-8 {
-        let toward = scale(xyz(light.direction), -1.0 / span.sqrt());
+        let toward = scale(xyz(direction), -1.0 / span.sqrt());
         return (toward, 49.0, add(origin, scale(toward, 80.0)));
     }
-    let toward = sub(xyz(light.position), origin);
+    let position = scene.light(index).position;
+    let place = scene.light_translation(index);
+    let at = if same_point(place, position) {
+        position
+    } else {
+        place
+    };
+    let toward = sub(xyz(at), origin);
     let dist = length(toward).max(1.0e-4);
     let dir = scale(toward, 1.0 / dist);
-    (dir, dist * dist, xyz(light.position))
+    (dir, dist * dist, xyz(at))
+}
+
+fn spin_light(direction: genos_scene::Vec3, yaw: f32) -> genos_scene::Vec3 {
+    if yaw == 0.0 {
+        return direction;
+    }
+    let (sin, cos) = yaw.sin_cos();
+    genos_scene::Vec3::new(
+        direction.x * cos + direction.z * sin,
+        direction.y,
+        -direction.x * sin + direction.z * cos,
+    )
+}
+
+fn same_point(world: genos_scene::Vec3, local: genos_scene::Vec3) -> bool {
+    world.x.to_bits() == local.x.to_bits()
+        && world.y.to_bits() == local.y.to_bits()
+        && world.z.to_bits() == local.z.to_bits()
 }
 
 /// Mean incoming radiance over a cosine hemisphere.
@@ -292,7 +476,10 @@ fn path_in(scene: &Scene, origin: [f32; 3], dir: [f32; 3], hits: u32, seed: u32)
 pub struct Hit {
     pub point: [f32; 3],
     pub normal: [f32; 3],
+    /// Diffuse albedo: paint, or a glTF base colour × (1 − metallic).
     pub albedo: [f32; 3],
+    /// Emitted radiance. Zero on analytic shapes.
+    pub emissive: [f32; 3],
 }
 
 /// The first floor, roof, wall or solid face along `dir` from `origin`, within `reach`.
@@ -307,6 +494,7 @@ pub fn trace(scene: &Scene, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Opti
                     point: add(origin, scale(dir, t)),
                     normal,
                     albedo,
+                    emissive: [0.0; 3],
                 });
             }
         };
@@ -336,14 +524,14 @@ pub fn trace(scene: &Scene, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Opti
             }
         }
     }
-    for wall in &scene.walls {
-        if let Some((t, n)) = hit_wall(origin, dir, wall, best_t) {
-            consider(t, n, wall.color, &mut best_t, &mut best);
+    for index in 0..scene.wall_len() {
+        if let Some((t, n)) = hit_wall(scene, index, origin, dir, best_t) {
+            consider(t, n, scene.wall(index).color, &mut best_t, &mut best);
         }
     }
-    for solid in &scene.solids {
-        if let Some((t, n)) = hit_solid(origin, dir, solid, best_t) {
-            consider(t, n, solid.color, &mut best_t, &mut best);
+    for index in 0..scene.solid_len() {
+        if let Some((t, n)) = hit_solid(scene, index, origin, dir, best_t) {
+            consider(t, n, scene.solid(index).color, &mut best_t, &mut best);
         }
     }
     best
@@ -390,28 +578,55 @@ fn occluded(scene: &Scene, from: [f32; 3], to: [f32; 3]) -> bool {
 }
 
 fn on_floor(scene: &Scene, x: f32, z: f32) -> bool {
-    (x - scene.floor.position.x).abs() <= scene.floor.half_x + 0.05
-        && (z - scene.floor.position.z).abs() <= scene.floor.half_z + 0.05
+    let half_x = scene.floor.half_x;
+    let half_z = scene.floor.half_z;
+    let position = scene.floor.position;
+    let place = scene.floor_translation();
+    let (fx, fz) = if same_point(place, position) {
+        (position.x, position.z)
+    } else {
+        (place.x, place.z)
+    };
+    (x - fx).abs() <= half_x + 0.05 && (z - fz).abs() <= half_z + 0.05
 }
 
 fn point_inside(scene: &Scene, p: [f32; 3]) -> bool {
     if p[1] < -0.02 {
         return false;
     }
-    for wall in &scene.walls {
-        if inside_wall(p, wall) {
+    for index in 0..scene.wall_len() {
+        if inside_wall(scene, index, p) {
             return true;
         }
     }
-    for solid in &scene.solids {
-        if inside_solid(p, solid) {
+    for index in 0..scene.solid_len() {
+        if inside_solid(scene, index, p) {
             return true;
         }
     }
     false
 }
 
-fn inside_wall(p: [f32; 3], wall: &Wall) -> bool {
+fn inside_wall(scene: &Scene, index: usize, p: [f32; 3]) -> bool {
+    let anchor = scene.wall_translation(index);
+    let yaw = scene.wall_yaw(index);
+    let wall = scene.wall(index);
+    if yaw == 0.0 && same_point(anchor, wall.position) {
+        return inside_wall_local(p, wall);
+    }
+    let y_shift = anchor.y - wall.position.y;
+    let (sin, cos) = yaw.sin_cos();
+    let dx = p[0] - anchor.x;
+    let dz = p[2] - anchor.z;
+    let local = [
+        wall.position.x + dx * cos - dz * sin,
+        p[1] - y_shift,
+        wall.position.z + dx * sin + dz * cos,
+    ];
+    inside_wall_local(local, wall)
+}
+
+fn inside_wall_local(p: [f32; 3], wall: &Wall) -> bool {
     // Strictly inside. A sample lifted 0.02 m off a face must stay outside, or the
     // underside of a roof reads as inside the slab and loses its lamp.
     p[1] > wall.base + 1.0e-4
@@ -420,7 +635,22 @@ fn inside_wall(p: [f32; 3], wall: &Wall) -> bool {
         && (p[2] - wall.position.z).abs() < wall.half_z - 1.0e-4
 }
 
-fn inside_solid(p: [f32; 3], solid: &Solid) -> bool {
+fn inside_solid(scene: &Scene, index: usize, p: [f32; 3]) -> bool {
+    let anchor = scene.solid_translation(index);
+    let yaw = trace_yaw(scene, index);
+    let solid = scene.solid(index);
+    if yaw.to_bits() == solid.yaw.to_bits() && same_point(anchor, solid.position) {
+        return inside_solid_local(p, solid);
+    }
+    let y_shift = anchor.y - solid.position.y;
+    let moved = [p[0], p[1] - y_shift, p[2]];
+    let mut posed = solid.clone();
+    posed.position = anchor;
+    posed.yaw = yaw;
+    inside_solid_local(moved, &posed)
+}
+
+fn inside_solid_local(p: [f32; 3], solid: &Solid) -> bool {
     if p[1] <= 1.0e-4 || p[1] >= solid.height - 1.0e-4 {
         return false;
     }
@@ -432,7 +662,55 @@ fn inside_solid(p: [f32; 3], solid: &Solid) -> bool {
     }
 }
 
-fn hit_wall(origin: [f32; 3], dir: [f32; 3], wall: &Wall, t_max: f32) -> Option<(f32, [f32; 3])> {
+fn hit_wall(
+    scene: &Scene,
+    index: usize,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    t_max: f32,
+) -> Option<(f32, [f32; 3])> {
+    let anchor = scene.wall_translation(index);
+    let yaw = scene.wall_yaw(index);
+    let wall = scene.wall(index);
+    if yaw == 0.0 && same_point(anchor, wall.position) {
+        return hit_wall_local(origin, dir, wall, t_max);
+    }
+    let y_shift = anchor.y - wall.position.y;
+    let (sin, cos) = yaw.sin_cos();
+    let dx = origin[0] - anchor.x;
+    let dz = origin[2] - anchor.z;
+    let local_o = [
+        wall.position.x + dx * cos - dz * sin,
+        origin[1] - y_shift,
+        wall.position.z + dx * sin + dz * cos,
+    ];
+    let local_d = [
+        dir[0] * cos - dir[2] * sin,
+        dir[1],
+        dir[0] * sin + dir[2] * cos,
+    ];
+    let (t, normal) = hit_wall_local(local_o, local_d, wall, t_max)?;
+    Some((t, spin_normal(yaw, normal)))
+}
+
+fn spin_normal(yaw: f32, normal: [f32; 3]) -> [f32; 3] {
+    if yaw == 0.0 {
+        return normal;
+    }
+    let (sin, cos) = yaw.sin_cos();
+    [
+        normal[0] * cos + normal[2] * sin,
+        normal[1],
+        -normal[0] * sin + normal[2] * cos,
+    ]
+}
+
+fn hit_wall_local(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    wall: &Wall,
+    t_max: f32,
+) -> Option<(f32, [f32; 3])> {
     let min = [
         wall.position.x - wall.half_x,
         wall.base,
@@ -446,7 +724,38 @@ fn hit_wall(origin: [f32; 3], dir: [f32; 3], wall: &Wall, t_max: f32) -> Option<
     hit_box(origin, dir, min, max, t_max)
 }
 
+fn trace_yaw(scene: &Scene, index: usize) -> f32 {
+    let stored = scene.solid(index).yaw;
+    let shape = scene.solid(index).shape;
+    let world = scene.solid_yaw(index);
+    match shape {
+        Shape::Square => world,
+        Shape::Circle => world + stored,
+    }
+}
+
 fn hit_solid(
+    scene: &Scene,
+    index: usize,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    t_max: f32,
+) -> Option<(f32, [f32; 3])> {
+    let anchor = scene.solid_translation(index);
+    let yaw = trace_yaw(scene, index);
+    let solid = scene.solid(index);
+    if yaw.to_bits() == solid.yaw.to_bits() && same_point(anchor, solid.position) {
+        return hit_solid_local(origin, dir, solid, t_max);
+    }
+    let y_shift = anchor.y - solid.position.y;
+    let moved = [origin[0], origin[1] - y_shift, origin[2]];
+    let mut posed = solid.clone();
+    posed.position = anchor;
+    posed.yaw = yaw;
+    hit_solid_local(moved, dir, &posed, t_max)
+}
+
+fn hit_solid_local(
     origin: [f32; 3],
     dir: [f32; 3],
     solid: &Solid,
@@ -640,28 +949,31 @@ mod tests {
     use genos_scene::{Floor, Light, Scene, Solid, Vec3, Wall};
 
     fn room(lights: Vec<Light>, walls: Vec<Wall>, solids: Vec<Solid>) -> Scene {
-        Scene {
-            floor: Floor {
-                position: Vec3::ZERO,
-                half_x: 8.0,
-                half_z: 8.0,
-                color: [1.0, 1.0, 1.0],
-            },
-            walls,
-            solids,
-            lights,
-            ceiling: None,
-            sky: None,
-            lighting: genos_scene::LightingSettings::default(),
-            debug: genos_scene::DebugSettings::default(),
-            fps_counter: genos_scene::FpsCounterSettings::default(),
-            event_loop: genos_scene::EventLoopSettings::default(),
-            reflections: genos_scene::ReflectionSettings::default(),
-            hdr: genos_scene::HdrSettings::legacy_bytes(),
-            fog: genos_scene::FogSettings::default(),
-            particles: genos_scene::ParticleSettings::default(),
-            menu: genos_scene::MenuSettings::default(),
-        }
+        {
+            let mut __scene = Scene::from_lists(
+                Floor {
+                    position: Vec3::ZERO,
+                    half_x: 8.0,
+                    half_z: 8.0,
+                    color: [1.0, 1.0, 1.0],
+                },
+                walls,
+                solids,
+                lights,
+            );
+            __scene.ceiling = None;
+            __scene.sky = None;
+            __scene.lighting = genos_scene::LightingSettings::default();
+            __scene.debug = genos_scene::DebugSettings::default();
+            __scene.fps_counter = genos_scene::FpsCounterSettings::default();
+            __scene.event_loop = genos_scene::EventLoopSettings::default();
+            __scene.reflections = genos_scene::ReflectionSettings::default();
+            __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+            __scene.fog = genos_scene::FogSettings::default();
+            __scene.menu = genos_scene::MenuSettings::default();
+            __scene.particles = genos_scene::ParticleSettings::default();
+            __scene
+            }
     }
 
     #[test]
@@ -730,7 +1042,7 @@ mod tests {
         assert!(luminance(direct) < 1.0e-4, "direct leaks {direct:?}");
         assert!(luminance(floor) > 0.01, "no bounce {floor:?}");
         // Behind the wall nothing lit is in sight within one bounce.
-        let lone = room(scene.lights.clone(), vec![wall], Vec::new());
+        let lone = room(scene.lights_cloned(), vec![wall], Vec::new());
         let behind = radiance(&lone, [0.0, 0.0, 1.5], [0.0, 1.0, 0.0], [1.0, 1.0, 1.0]);
         assert!(
             luminance(behind) < 1.0e-3,
@@ -761,5 +1073,122 @@ mod tests {
     #[test]
     fn the_tone_curve_undoes_below_the_bend() {
         assert!((linear_from_display(0.25) - 0.25).abs() < 1.0e-5);
+    }
+
+    fn penumbra_scene(wall: bool) -> Scene {
+        let lamp = Light {
+            position: Vec3::new(0.0, 3.0, 0.0),
+            color: [1.0, 1.0, 1.0],
+            direction: Vec3::ZERO,
+        };
+        let walls = if wall {
+            vec![Wall {
+                position: Vec3::new(0.0, 0.0, 1.0),
+                half_x: 2.0,
+                half_z: 0.05,
+                height: 1.5,
+                base: 0.0,
+                color: [1.0, 1.0, 1.0],
+                absorption: 0.0,
+                reflectance: -1.0,
+                color_mix: -1.0,
+            }]
+        } else {
+            Vec::new()
+        };
+        room(vec![lamp], walls, Vec::new())
+    }
+
+    #[test]
+    fn an_open_disc_matches_the_centre_and_a_covered_disc_is_dark() {
+        let open = penumbra_scene(false);
+        let origin = [0.0, 0.02, 0.4];
+        let normal = [0.0, 1.0, 0.0];
+        let lit = direct_light(&open, origin, normal);
+        let toward = [0.0, 3.0 - origin[1], -origin[2]];
+        let dist = (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt();
+        let nd = toward[1] / dist;
+        let dist2 = dist * dist;
+        let centre = nd * 72.0 / dist2.max(0.1 * 0.1);
+        assert!(
+            (lit[0] - centre).abs() < 1.0e-3,
+            "open disc {lit:?} centre {centre}"
+        );
+        let blocked = penumbra_scene(true);
+        let shadow = direct_light_samples(&blocked, [0.0, 0.02, 1.4], normal, 64);
+        assert!(
+            luminance(shadow) < 1.0e-4,
+            "the wall does not cover the disc {shadow:?}"
+        );
+        let clear = direct_light_samples(&blocked, [0.0, 0.02, 3.2], normal, 64);
+        let open_far = direct_light_samples(&open, [0.0, 0.02, 3.2], normal, 64);
+        assert!(
+            (clear[0] - open_far[0]).abs() < 1.0e-3,
+            "a point past the graze is not fully lit: blocked {clear:?} open {open_far:?}"
+        );
+    }
+
+    #[test]
+    fn a_wall_opens_a_disc_penumbra() {
+        let scene = penumbra_scene(true);
+        let normal = [0.0, 1.0, 0.0];
+        let mut lo = None;
+        let mut hi = None;
+        let mut mid = 0u32;
+        let mut prev = 0.0;
+        for step in 0..40 {
+            let z = 1.6 + step as f32 * 0.03;
+            let y = luminance(direct_light_samples(
+                &scene,
+                [0.0, 0.02, z],
+                normal,
+                64,
+            ));
+            let open = luminance(direct_light_samples(
+                &penumbra_scene(false),
+                [0.0, 0.02, z],
+                normal,
+                16,
+            ));
+            let vis = if open > 1.0e-6 { y / open } else { 0.0 };
+            if vis > 0.2 && vis < 0.8 {
+                mid += 1;
+            }
+            if lo.is_none() && vis >= 0.2 {
+                lo = Some(z);
+            }
+            if hi.is_none() && vis >= 0.8 {
+                hi = Some(z);
+            }
+            if step > 0 {
+                assert!(
+                    vis + 0.08 >= prev,
+                    "the penumbra steps backward at z {z}: {vis} after {prev}"
+                );
+            }
+            prev = vis;
+        }
+        assert!(
+            lo.is_some() && hi.is_some(),
+            "the profile never crosses 0.2 and 0.8: lo {lo:?} hi {hi:?}"
+        );
+        let lo = lo.unwrap();
+        let hi = hi.unwrap();
+        let width = hi - lo;
+        assert!(
+            width > 0.06 && width < 0.40,
+            "penumbra width {width} m (z {lo}..{hi}), expected the 0.1 m disc"
+        );
+        assert!(mid >= 2, "the profile has no partial samples ({mid})");
+        let direct = include_str!("../shaders/lighting_direct.comp");
+        let rays = include_str!("../shaders/scene_rays.glsl");
+        assert!(
+            direct.contains("const float SUN_DISC = 0.00465047;"),
+            "the shader sun disc drifted from {SUN_DISC}"
+        );
+        assert!(
+            rays.contains("const float LAMP_RADIUS = 0.1;"),
+            "the shader lamp radius drifted"
+        );
     }
 }
