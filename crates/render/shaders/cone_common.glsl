@@ -266,6 +266,8 @@ uint cone_cones_at(int c) {
 // the voxel layer), 16..18 that point's normal; 20..27 the probes of the next
 // cascade the merge reads and 28.. unused.
 const uint CONE_PROBE_SEATED = 11u;
+const uint CONE_PROBE_BOUNCE = 15u;
+const uint CONE_PROBE_LAMPS = 19u;
 const uint CONE_FLAG_SEATED = 1u;
 const uint CONE_FLAG_WORLD = 2u;
 // The hash entry's count of screen references (pixels, and the cascade below's
@@ -1023,7 +1025,8 @@ int cone_crossed(int level, vec3 from, vec3 to, vec3 dir) {
                     continue;
                 }
             }
-            for (int d = 0; d < 6; d++) {
+            for (int ax = 0; ax < 3; ax++) {
+                int d = 2 * ax + (dir[ax] > 0.0 ? 1 : 0);
                 vec3 axis = cone_axis(d);
                 if (-dot(dir, axis) <= CONE_TOWARD_MIN) {
                     continue;
@@ -1039,7 +1042,6 @@ int cone_crossed(int level, vec3 from, vec3 to, vec3 dir) {
                 b_area.y = abs(b_area.y);
                 uint pw = r + 12u + uint(3 * d);
                 vec2 p0 = unpackHalf2x16(crec.fv[pw]);
-                int ax = d / 2;
                 vec3 low = vec3(cell) * size;
                 float centre = low[ax] + p0.x * size;
                 float sa = (from[ax] - centre) * axis[ax];
@@ -1179,7 +1181,8 @@ void cone_coarse(int level, vec3 at, vec3 dir, bool lamps, out float cover, out 
         if (!cone_past_horizon(t, base + o, size)) {
             continue;
         }
-        for (int d = 0; d < 6; d++) {
+        for (int ax = 0; ax < 3; ax++) {
+            int d = 2 * ax + (dir[ax] > 0.0 ? 1 : 0);
             float toward = -dot(dir, cone_axis(d));
             if (toward <= 0.0) {
                 continue;
@@ -1195,8 +1198,7 @@ void cone_coarse(int level, vec3 at, vec3 dir, bool lamps, out float cover, out 
                 // leaves the surface's front goes the same way through the
                 // same voxel.
                 cone_back_near = true;
-                vec2 pair = unpackHalf2x16(ccoarse.cw[t + CONE_VOXEL_PLANES + uint(d / 2)]);
-                int ax = d / 2;
+                vec2 pair = unpackHalf2x16(ccoarse.cw[t + CONE_VOXEL_PLANES + uint(ax)]);
                 float plane = (float((base + o)[ax]) + ((d & 1) == 0 ? pair.x : pair.y)) * size;
                 if ((at[ax] - plane) * cone_axis(d)[ax] > 0.0) {
                     // Twice over: a surface is counted by the points on
@@ -1450,45 +1452,25 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
     }
 }
 
-const float CONE_PASS_STEPS = 16.0;
-// The share of light that passes from `from` to `to` at the refine level,
-// stopping one step short of `to`.
+const float CONE_PASS_LIFT_MIN = 0.06;
+const float CONE_PASS_LIFT_SKINS = 1.5;
+const float CONE_PASS_TMIN = 0.02;
+// Whether the straight path from `from` to `to` is unobstructed against the
+// scene tracer (analytic shapes and mesh SDF). Lifting both ends along the
+// surface normal (cone_horizon_n) clears the own surface's SDF skin while
+// still catching intervening walls, columns, curtains, and floor slabs.
 float cone_passing(vec3 from, vec3 to) {
-    vec3 way = to - from;
+    float lift = max(CONE_PASS_LIFT_MIN, CONE_PASS_LIFT_SKINS * mf_skin());
+    vec3 a = cone_horizon_on ? from + cone_horizon_n * lift : from;
+    vec3 b = cone_horizon_on ? to + cone_horizon_n * lift : to;
+    vec3 way = b - a;
     float length_ = length(way);
-    if (length_ <= CONE_TINY) {
+    float end = length_ - lift;
+    if (end <= CONE_PASS_TMIN) {
         return 1.0;
     }
-    vec3 dir = way / length_;
-    float end = max(length_ - cone_size(CONE_REFINE), 0.0);
-    float blocked = 0.0;
-    float u = 0.0;
-    // About CONE_PASS_STEPS steps at most: a test over many metres (a coarse
-    // probe to a coarser one) reads a level coarse enough for that. At
-    // 12.5 cm a step whatever the length, the few longest tests set how long
-    // the whole pass ran.
-    int least = clamp(int(ceil(log2(length_ / (CONE_PASS_STEPS * CONE_BASE)))), CONE_REFINE, CONE_COARSEST);
-    while (u < end && blocked < 1.0) {
-        // Past the refine level's clip volume, the finest whole level's cover.
-        int level = cone_held_level(least, from + dir * u);
-        float next = min(u + cone_size(level), end);
-        if (level <= CONE_REFINE) {
-            int n = cone_crossed(CONE_REFINE, from + dir * u, from + dir * next, dir);
-            for (int i = 0; i < n; i++) {
-                blocked += cone_met[i].cover;
-            }
-        } else {
-            float cov;
-            vec3 li;
-            float lc;
-            vec3 ll;
-            cone_coarse(level, from + dir * (CONE_HALF * (u + next)), dir, false, cov, li, lc, ll);
-            // And the backs the line goes through (cone_back_crossed).
-            blocked += cov + cone_back_crossed(level, from + dir * u, from + dir * next, dir);
-        }
-        u = next;
-    }
-    return max(1.0 - blocked, 0.0);
+    SceneHit hit;
+    return trace_ray(a, way / length_, CONE_PASS_TMIN, end, hit) ? 0.0 : 1.0;
 }
 
 // A cone record: light, the share passed, the luma-weighted direction.
@@ -2056,6 +2038,31 @@ float cone_map_penumbra(uint word, float far, int side) {
     float radius = uintBitsToFloat(cwork.w[CONE_MAP_HEAD + 8u]);
     return radius * max(far - near, 0.0) / max(near, CONE_TINY) * float(side) / (far * CONE_MAP_SPAN);
 }
+// Bilinear blend over the four cells around `at` for CONE_MAP_COVERED corner
+// cells: replaces a flat-shaded diamond block at sharp V-corners with a smooth
+// taper from its neighbouring edge and one-surface cells, at zero ray cost.
+float cone_map_covered_blend(uint cells, int side, vec2 at, float far, float slack, bool back, float soft) {
+    vec2 g = at - CONE_HALF;
+    ivec2 b = ivec2(floor(g));
+    vec2 w = g - vec2(b);
+    float sum = 0.0;
+    float wsum = 0.0;
+    for (int k = 0; k < 4; k++) {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        ivec2 c = clamp(b + o, ivec2(0), ivec2(side - 1));
+        vec2 wv = mix(vec2(1.0) - w, w, vec2(o));
+        float wt = wv.x * wv.y;
+        uint idx = cells + CONE_MAP_WORDS * uint(c.y * side + c.x);
+        uint cw = cwork.w[idx];
+        uint cm = (cw >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE;
+        float csoft = cm == CONE_MAP_EDGE ? max(soft, min(cone_map_penumbra(cw, far, side), CONE_MAP_WIDE_MOST)) : soft;
+        vec2 local = clamp(at - vec2(c), vec2(0.0), vec2(1.0));
+        sum += wt * cone_map_shows(cw, cwork.w[idx + 1u], local, far, slack, back, csoft);
+        wsum += wt;
+    }
+    return wsum > 0.0 ? sum / wsum : 0.0;
+}
+
 float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float slack) {
     vec3 toward = pos - from;
     float far = length(toward);
@@ -2110,6 +2117,16 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
     } else if (kind == CONE_MAP_EDGE) {
         cone_map_wide = cone_map_penumbra(word, far, side);
         soft = max(soft, min(cone_map_wide, CONE_MAP_WIDE_MOST));
+    } else if (kind == CONE_MAP_COVERED) {
+        float held = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
+        vec2 fars = unpackHalf2x16(cwork.w[first + 1u]);
+        if (far <= held + min(slack, CONE_HALF * (fars.x - held))) {
+            return back ? 0.0 : 1.0;
+        }
+        if (back || far > fars.y + slack) {
+            return 0.0;
+        }
+        return cone_map_covered_blend(cells, side, at, far, slack, back, soft);
     }
     return cone_map_shows(word, cwork.w[first + 1u], f, far, slack, back, soft);
 }
@@ -2208,6 +2225,9 @@ float field_sun(vec3 pos, vec3 n) {
 // A sun share this close to 0 or 1 is taken as it is; between, the pixel
 // marches its own ray.
 const float CONE_SUN_EDGE = 0.02;
+const float CONE_SUN_RAY_LIFT = 0.02;
+const float CONE_SUN_RAY_SKINS = 2.0;
+const float CONE_SUN_RAY_PAST = 0.01;
 
 // The sun's light on the pixel: its share from the field (field_sun), lit
 // as the old direct pass lights a pixel (lamp_light, albedo over pi).
@@ -2241,12 +2261,14 @@ vec3 cone_sun(vec3 pos, vec3 n, bool two_sided, bool march, out bool edge) {
                 if (share > CONE_SUN_EDGE && share < 1.0 - CONE_SUN_EDGE) {
                     edge = true;
                     if (march) {
-                        // Not shadowed by the surface the pixel is on.
-                        cone_horizon_on = true;
-                        cone_horizon_at = pos;
-                        cone_horizon_n = n;
-                        share = 1.0 - sun_blocked(from, -normalize(lamp.pos.xyz), CONE_FINEST);
-                        cone_horizon_on = false;
+                        SceneHit hit;
+                        share = trace_ray(
+                            from,
+                            -normalize(lamp.pos.xyz),
+                            max(CONE_SUN_RAY_LIFT, CONE_SUN_RAY_SKINS * mf_skin() + CONE_SUN_RAY_PAST),
+                            CONE_REACH,
+                            hit
+                        ) ? 0.0 : 1.0;
                     }
                 }
             }

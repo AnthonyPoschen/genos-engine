@@ -1055,7 +1055,11 @@ impl Gpu {
         let turning = self.cone.sun_turns > 0;
         self.cone.sun_turns = if fresh { 0 } else { self.cone.sun_turns.saturating_sub(1) };
         light_push[4] = (self.cone.frames & 0x3fff_ffff) | if fresh { 0x8000_0000 } else { 0 } | if turning { 0x4000_0000 } else { 0 };
-        self.cone_dispatch(9, light_push, line(fine_bricks * CONE_BRICK_VOXELS + coarse_bricks * CONE_PADDED_VOXELS));
+        self.cone_dispatch(9, light_push, line((fine_bricks + coarse_bricks) * CONE_BRICK_VOXELS));
+        self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+        let mut apron_push = light_push;
+        apron_push[3] = 1;
+        self.cone_dispatch(9, apron_push, line(coarse_bricks * CONE_PADDED_VOXELS));
         self.cone_stamp(1);
         // The clears below are transfers: order them after every compute read
         // and write of the work buffer before them, the light pass's included;
@@ -1182,12 +1186,12 @@ impl Gpu {
                 let most = (u64::from(map_tiles) * 2 + maps_lamps * 16).min(CONE_MAP_LIST);
                 self.cone_dispatch(17, push(0), line(most * CONE_MAP_TILE_CELLS));
                 compute(self);
-                let mut seen_push = push(0);
-                seen_push[3] = 1;
-                self.cone_dispatch(15, seen_push, line(layout.cap[0]));
-                compute(self);
                 self.cone.maps_new = false;
             }
+            let mut seen_push = push(0);
+            seen_push[3] = 1;
+            self.cone_dispatch(15, seen_push, line(layout.cap[0]));
+            compute(self);
             self.cone.lamps_frozen = true;
         }
         self.cone_stamp(14);

@@ -83,10 +83,10 @@ fn settled(
     view: DebugView,
 ) -> PresentedFrame {
     renderer.set_debug_view(view);
-    if !world.scene.lighting.cone.enabled {
-        renderer.reset_lighting_cache();
-    } else {
+    if world.scene.lighting.cone.enabled {
         wait_cone_ready(window, renderer, world, camera);
+    } else {
+        renderer.reset_lighting_cache();
     }
     let mut frame = None;
     for _ in 0..SETTLE_FRAMES {

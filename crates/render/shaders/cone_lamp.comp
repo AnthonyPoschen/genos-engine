@@ -119,4 +119,46 @@ void main() {
         float seen = 1.0 - cone_ray_blocked(start, lamp.pos.xyz, clamp(lod - 1, CONE_FINEST, CONE_COARSEST));
         cwork.w[cone_seen_of(i) + k] = floatBitsToUint(seen);
     }
+    if (seeing) {
+        // Precompute this probe's axis-facing bounce and direct-lamp irradiance
+        // once per cascade-0 probe so cone_light.comp reads two packed words
+        // instead of re-integrating every cone and lamp per voxel face.
+        vec3 n_face = cone_axis(cone_key_face(cwork.w[r]));
+        uint theta = cone_theta(0);
+        uint dirs = cone_dirs(0);
+        vec3 sum = vec3(0.0);
+        float weight = 0.0;
+        for (uint bin = 0u; bin < dirs; bin++) {
+            float cosine = dot(cone_bin_dir(bin, theta), n_face);
+            if (cosine <= 0.0) {
+                continue;
+            }
+            vec3 l;
+            float th;
+            vec3 m;
+            if (cone_get(cone_merged_at(0, i, bin), l, th, m)) {
+                sum += l * cosine;
+            }
+            weight += cosine;
+        }
+        vec3 bounce_irr = weight > 0.0 ? sum * (CONE_PI / weight) : vec3(0.0);
+        cwork.w[r + CONE_PROBE_BOUNCE] = lighting_pack_rgb9e5(max(bounce_irr, vec3(0.0)));
+        vec3 lamp_irr = vec3(0.0);
+        if (cone_direct_lamps_on()) {
+            uint seen_at = cone_seen_of(i);
+            vec3 from_face = cone_word3(r + 8u) + n_face * (CONE_LIFT * cone_size(CONE_FINEST));
+            for (uint k = 0u; k < CONE_TARGETS; k++) {
+                uint id = cwork.w[list + k];
+                if (id == 0u) {
+                    break;
+                }
+                float share = uintBitsToFloat(cwork.w[seen_at + k]);
+                if (share > 0.0) {
+                    vec3 target;
+                    lamp_irr += lamp_light(scene_lamp(id - 1u), from_face, n_face, false, target) * share;
+                }
+            }
+        }
+        cwork.w[r + CONE_PROBE_LAMPS] = lighting_pack_rgb9e5(max(lamp_irr, vec3(0.0)));
+    }
 }

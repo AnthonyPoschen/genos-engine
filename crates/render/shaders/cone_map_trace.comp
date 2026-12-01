@@ -40,6 +40,12 @@ const int CONE_MAP_RING = 8;
 const float CONE_MAP_RING_WIDE = 0.3;
 const int CONE_MAP_HALVINGS_MOVING = 2;
 
+// Margin around a fitted edge line within which a ray is not counted as a
+// mismatch, and the most disagreeing rays allowed before falling back from a
+// single straight edge to CONE_MAP_COVERED (a sharp corner or thin slit).
+const float CONE_MAP_EDGE_TOL = 0.08;
+const int CONE_MAP_EDGE_MISMATCH = 2;
+
 Lamp map_lamp;
 ivec2 map_cell;
 int map_side;
@@ -360,7 +366,20 @@ void main() {
                         across = -across;
                     }
                     through = CONE_HALF * (ends[0] + ends[1]);
-                    packed = cone_map_pack_edge(map_near_most, across, through);
+                    // Validate the fitted straight line against the cell's own
+                    // rays: if a second silhouette (a V-corner or narrow slit)
+                    // enters the same cell, keep CONE_MAP_COVERED instead of
+                    // drawing a single edge line across the corner.
+                    int bad = 0;
+                    for (int k = 0; k < rays; k++) {
+                        float signed_d = dot(across, places[k] - through);
+                        if ((nears[k] && signed_d > CONE_MAP_EDGE_TOL) || (!nears[k] && signed_d < -CONE_MAP_EDGE_TOL)) {
+                            bad++;
+                        }
+                    }
+                    if (bad <= CONE_MAP_EDGE_MISMATCH) {
+                        packed = cone_map_pack_edge(map_near_most, across, through);
+                    }
                 }
             }
         }
