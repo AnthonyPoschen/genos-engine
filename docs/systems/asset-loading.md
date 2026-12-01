@@ -17,7 +17,7 @@ A game loads glTF 2.0 models (`.gltf`, `.glb`) with PBR metallic-roughness mater
 | SDF + six cards `.gbake` | done | `crates/bake` |
 | Scene-file read off the frame thread | done | `run_pumped`, thread `genos-scene-load` |
 | Import document, cook to engine format, package, mesh streaming | cook writes `.gcook`, `.gtex`, `.gskin`; package and streaming still this design | `crates/cook`, `crates/load` |
-| Agent source directory (`gsrc`) | prototype, proposed ([ADR 0044](../adr/0044-agent-source-assets.md)) | `crates/source`. Parses and writes the directory and builds an `ImportDoc`. Does not cook. |
+| Agent source directory (`gsrc`) | prototype, proposed ([ADR 0044](../adr/0044-agent-source-assets.md)) | `crates/source` parses and writes the directory and builds an `ImportDoc`. `genos-cook --source` cooks that directory. |
 | Placing a glTF node tree as scene objects | missing | this design, §6 |
 
 ## 3. Pipeline: import → cook → runtime load
