@@ -241,6 +241,9 @@ pub struct Scene {
     pub full_compares: u32,
     /// Times a live script ran. Physics replay does not increment it.
     pub rhai_calls: u32,
+    /// Scheduler knobs. The client default is [`genos_jobs::JobSettings::low`].
+    /// A headless server sets [`genos_jobs::JobSettings::server`].
+    pub jobs: genos_jobs::JobSettings,
     /// World pose of each draw-list row. Filled when the store clock or the
     /// floor position changes, then read by index.
     pub(crate) poses: PoseCache,
