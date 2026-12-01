@@ -521,7 +521,7 @@ mod tests {
     use genos_math::{Quat, Vec3};
 
     #[test]
-    fn scene_yaw_round_trips_and_positive_yaw_aims_toward_plus_x() {
+    fn scene_yaw_round_trips_and_positive_yaw_aims_toward_minus_x() {
         for yaw in [-1.2_f32, -0.8, -0.4, 0.0, 0.4, 0.8, 1.2] {
             let rotation = rotation_from_scene_yaw(yaw);
             let back = scene_yaw_radians(rotation);
