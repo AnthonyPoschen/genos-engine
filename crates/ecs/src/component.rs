@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::SceneHandle;
+
 /// Failure while reading component bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeError {
@@ -52,5 +54,26 @@ pub trait Component: Clone + Send + Sync + 'static {
         let mut out = Vec::new();
         self.encode(&mut out);
         out
+    }
+
+    /// `true` when this component is a parent link.
+    ///
+    /// The store then refuses a write that would cycle or name a dead handle,
+    /// and it refuses [`crate::World::get_mut`] and [`crate::World::borrow_mut`]
+    /// for this type. The link is written with [`crate::World::insert`], which
+    /// is also what a decoded delta uses.
+    #[must_use]
+    fn is_edge() -> bool {
+        false
+    }
+
+    /// The handle this link points at.
+    ///
+    /// `None` when [`Self::is_edge`] is false. An edge that returns `None`
+    /// is refused.
+    #[must_use]
+    fn edge_target(&self) -> Option<SceneHandle> {
+        let _ = self;
+        None
     }
 }

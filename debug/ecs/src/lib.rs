@@ -27,7 +27,7 @@ genos-ecs: headless scene-store check
 
   --check            spawn, edit one component, reject a stale handle
   --out DIR          write metrics.json here (default ./genos-debug/ecs)
-  --mutate NAME      planted bug: stale_accept or skip_tick
+  --mutate NAME      planted bug: stale_accept, skip_tick, or allow_cycle
   -h, --help         this text
 
 A passing --check writes metrics.json and exits 0. A mutation exits non-zero.
@@ -82,7 +82,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
                 let Some(name) = args.next() else {
                     return Err("--mutate needs a name".into());
                 };
-                if name != "stale_accept" && name != "skip_tick" {
+                if name != "stale_accept" && name != "skip_tick" && name != "allow_cycle" {
                     return Err(format!("unknown mutation {name}"));
                 }
                 options.mutate = Some(name);
@@ -106,7 +106,8 @@ pub fn output_dir(options: &Options) -> PathBuf {
 ///
 /// `--mutate skip_tick` drops the edit, so no health delta is emitted.
 /// `--mutate stale_accept` treats the despawned handle as a successful write.
-/// The assertions stay the ones a correct store must pass, so either planted
+/// `--mutate allow_cycle` treats a parent cycle as a successful write.
+/// The assertions stay the ones a correct store must pass, so a planted
 /// bug makes the check fail.
 ///
 /// # Errors
@@ -145,15 +146,73 @@ pub fn run_check(mutate: Option<&str>) -> Result<Stats, String> {
     if world.stats().stale_rejects != 1 {
         return Err("stale_rejects did not count the refused write".into());
     }
+    let parent = world.spawn().map_err(|err| err.to_string())?;
+    let child = world
+        .spawn_with(Kin { of: parent })
+        .map_err(|err| err.to_string())?;
+    let cycle = if mutate == Some("allow_cycle") {
+        // Planted bug: a link that loops is treated as stored.
+        Ok(())
+    } else {
+        world.insert(parent, Kin { of: child })
+    };
+    if cycle != Err(StoreError::Cycle) {
+        return Err("a parent cycle was stored".into());
+    }
+    if world.get::<Kin>(parent).is_some() {
+        return Err("the refused cycle was written".into());
+    }
+    if world.stats().cycle_rejects != 1 {
+        return Err("cycle_rejects did not count the refused link".into());
+    }
+    world.audit()?;
     Ok(world.stats())
+}
+
+#[derive(Clone, Copy)]
+struct Kin {
+    of: genos_ecs::SceneHandle,
+}
+
+impl Component for Kin {
+    fn component_name() -> &'static str {
+        "kin"
+    }
+
+    fn is_edge() -> bool {
+        true
+    }
+
+    fn edge_target(&self) -> Option<genos_ecs::SceneHandle> {
+        Some(self.of)
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        push_u32(out, self.of.index());
+        push_u32(out, self.of.generation());
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut input = bytes;
+        let index = read_u32(&mut input)?;
+        let generation = read_u32(&mut input)?;
+        if !input.is_empty() {
+            return Err(DecodeError::Trailing);
+        }
+        let Some(of) = genos_ecs::SceneHandle::new(index, generation) else {
+            return Err(DecodeError::Truncated);
+        };
+        Ok(Self { of })
+    }
 }
 
 /// `metrics.json` for one check.
 #[must_use]
 pub fn metrics_json(stats: &Stats, audit: &str) -> String {
     format!(
-        "{{\n  \"alive\": {},\n  \"free\": {},\n  \"archetypes\": {},\n  \"clock\": {},\n  \"stale_rejects\": {},\n  \"audit\": \"{audit}\"\n}}\n",
-        stats.alive, stats.free, stats.archetypes, stats.clock, stats.stale_rejects
+        "{{\n  \"alive\": {},\n  \"free\": {},\n  \"archetypes\": {},\n  \"clock\": {},\n  \"stale_rejects\": {},\n  \"cycle_rejects\": {},\n  \"audit\": \"{audit}\"\n}}\n",
+        stats.alive, stats.free, stats.archetypes, stats.clock, stats.stale_rejects,
+        stats.cycle_rejects
     )
 }
 

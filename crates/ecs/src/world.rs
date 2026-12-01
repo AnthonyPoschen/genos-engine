@@ -20,6 +20,10 @@ pub enum StoreError {
     Unknown,
     /// [`Component::decode`] refused the bytes.
     Decode,
+    /// The link would make the object an ancestor of itself.
+    Cycle,
+    /// An edge has no target, or a mutable borrow tried to retarget one.
+    Edge,
 }
 
 impl fmt::Display for StoreError {
@@ -30,6 +34,8 @@ impl fmt::Display for StoreError {
             Self::Full => formatter.write_str("scene handle table is full"),
             Self::Unknown => formatter.write_str("unknown component"),
             Self::Decode => formatter.write_str("component bytes did not decode"),
+            Self::Cycle => formatter.write_str("parent link would cycle"),
+            Self::Edge => formatter.write_str("an edge is written with insert"),
         }
     }
 }
@@ -71,6 +77,8 @@ pub struct Stats {
     pub clock: u32,
     /// Writes refused because the handle was stale.
     pub stale_rejects: u32,
+    /// Parent links refused because they would cycle.
+    pub cycle_rejects: u32,
 }
 
 /// Exclusive access to one component. Dropping it after a write stores the tick.
@@ -230,9 +238,11 @@ impl<T: Component> Column for TypedCol<T> {
 struct Kind {
     type_id: TypeId,
     name: &'static str,
+    edge: bool,
     make: fn() -> Box<dyn Column>,
     apply: fn(&mut World, SceneHandle, &[u8]) -> Result<(), StoreError>,
     remove: fn(&mut World, SceneHandle) -> Result<(), StoreError>,
+    read_target: fn(&dyn Column, usize) -> Option<SceneHandle>,
 }
 
 #[derive(Clone)]
@@ -261,6 +271,7 @@ pub struct World {
     removals: Vec<Removal>,
     clock: u32,
     stale_rejects: u32,
+    cycle_rejects: u32,
 }
 
 impl Default for World {
@@ -279,6 +290,7 @@ impl Clone for World {
             removals: self.removals.clone(),
             clock: self.clock,
             stale_rejects: self.stale_rejects,
+            cycle_rejects: self.cycle_rejects,
         }
     }
 }
@@ -295,6 +307,7 @@ impl World {
             removals: Vec::new(),
             clock: 1,
             stale_rejects: 0,
+            cycle_rejects: 0,
         }
     }
 
@@ -337,6 +350,7 @@ impl World {
             archetypes: as_u32(self.archetypes.len()),
             clock: self.clock,
             stale_rejects: self.stale_rejects,
+            cycle_rejects: self.cycle_rejects,
         }
     }
 
@@ -344,7 +358,8 @@ impl World {
     ///
     /// # Errors
     ///
-    /// A string naming the first broken row. A healthy store returns `Ok(())`.
+    /// A string naming the first broken row or a parent cycle. A healthy store
+    /// returns `Ok(())`.
     pub fn audit(&self) -> Result<(), String> {
         for (arch_index, arch) in self.archetypes.iter().enumerate() {
             for column in &arch.columns {
@@ -356,6 +371,7 @@ impl World {
                 self.audit_row(arch_index, row, *handle)?;
             }
         }
+        self.audit_edges()?;
         for index in &self.free {
             let Some(slot_index) = usize::try_from(*index).ok() else {
                 return Err("free index".into());
@@ -431,8 +447,12 @@ impl World {
     ///
     /// [`StoreError::Stale`] when the handle is not live.
     /// [`StoreError::Missing`] when the object has no `T`.
+    /// [`StoreError::Edge`] when `T` is a parent link. Insert the link instead.
     pub fn get_mut<T: Component>(&mut self, handle: SceneHandle) -> Result<Mut<'_, T>, StoreError> {
         let (archetype, row) = self.place(handle)?;
+        if T::is_edge() {
+            return Err(StoreError::Edge);
+        }
         let World {
             clock, archetypes, ..
         } = self;
@@ -465,8 +485,12 @@ impl World {
     ///
     /// [`StoreError::Stale`] when the handle is not live.
     /// [`StoreError::Missing`] when the object has no `T`.
+    /// [`StoreError::Edge`] when `T` is a parent link. Insert the link instead.
     pub fn borrow_mut<T: Component>(&mut self, handle: SceneHandle) -> Result<&mut T, StoreError> {
         let (archetype, row) = self.place(handle)?;
+        if T::is_edge() {
+            return Err(StoreError::Edge);
+        }
         let tick = self.take_tick();
         let typed = self.column_mut::<T>(archetype).ok_or(StoreError::Missing)?;
         if let Some(stored) = typed.ticks.get_mut(row) {
@@ -488,7 +512,11 @@ impl World {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Stale`] when the handle is not live.
+    /// [`StoreError::Stale`] when the handle is not live, or an edge names a
+    /// handle that is not live.
+    /// [`StoreError::Cycle`] when an edge would make the object an ancestor of
+    /// itself. The previous link stays, and [`Stats::cycle_rejects`] increments.
+    /// [`StoreError::Edge`] when an edge names no target.
     /// [`StoreError::Full`] when a row index does not fit in `u32`.
     /// [`StoreError::Unknown`] when a column cannot be built.
     pub fn insert<T: Component>(
@@ -498,6 +526,9 @@ impl World {
     ) -> Result<(), StoreError> {
         self.ensure_kind::<T>()?;
         let (from, row) = self.place(handle)?;
+        if T::is_edge() {
+            self.check_edge(handle, &value)?;
+        }
         let type_id = TypeId::of::<T>();
         if self
             .archetypes
@@ -654,6 +685,8 @@ impl World {
     /// [`StoreError::Unknown`] when a payload's name was not registered.
     /// [`StoreError::Decode`] when the bytes are not that component.
     /// [`StoreError::Stale`] when a payload names a handle that is not live.
+    /// [`StoreError::Cycle`] when the payload is an edge that would cycle.
+    /// [`StoreError::Edge`] when an edge payload names no target.
     pub fn apply_delta(&mut self, delta: &ComponentDelta) -> Result<(), StoreError> {
         if delta.bytes.is_empty() {
             return self.apply_removal(delta.handle, delta.component);
@@ -742,13 +775,83 @@ impl World {
         if name.is_empty() || self.kinds.iter().any(|kind| kind.name == name) {
             return Err(StoreError::Unknown);
         }
+        let edge = T::is_edge();
         self.kinds.push(Kind {
             type_id,
             name,
+            edge,
             make: make_column::<T>,
             apply: apply_component::<T>,
             remove: remove_component::<T>,
+            read_target: if edge { read_edge::<T> } else { read_no_edge },
         });
+        Ok(())
+    }
+
+    fn note_cycle(&mut self) {
+        self.cycle_rejects = self.cycle_rejects.saturating_add(1);
+    }
+
+    /// Refuse a parent link that is missing, stale, or cyclic.
+    ///
+    /// The walk starts at the new target, so the child's current link is not
+    /// part of the path being checked.
+    fn check_edge<T: Component>(
+        &mut self,
+        child: SceneHandle,
+        value: &T,
+    ) -> Result<(), StoreError> {
+        let Some(target) = value.edge_target() else {
+            return Err(StoreError::Edge);
+        };
+        if !self.alive(target) {
+            self.note_stale();
+            return Err(StoreError::Stale);
+        }
+        if self.edge_reaches::<T>(target, child) {
+            self.note_cycle();
+            return Err(StoreError::Cycle);
+        }
+        Ok(())
+    }
+
+    fn edge_reaches<T: Component>(&self, mut cursor: SceneHandle, goal: SceneHandle) -> bool {
+        let limit = self.slots.len().saturating_add(1);
+        for _ in 0..limit {
+            if cursor == goal {
+                return true;
+            }
+            let Some(next) = self.get::<T>(cursor).and_then(Component::edge_target) else {
+                return false;
+            };
+            cursor = next;
+        }
+        true
+    }
+
+    fn audit_edges(&self) -> Result<(), String> {
+        for kind in &self.kinds {
+            if !kind.edge {
+                continue;
+            }
+            let mut edges = Vec::new();
+            for arch in &self.archetypes {
+                let Some(col_index) = arch.index_of(kind.type_id) else {
+                    continue;
+                };
+                let Some(column) = arch.columns.get(col_index) else {
+                    return Err(format!("edge column {}", kind.name));
+                };
+                for (row, owner) in arch.entities.iter().enumerate() {
+                    if let Some(target) = (kind.read_target)(column.as_ref(), row) {
+                        edges.push((*owner, target));
+                    }
+                }
+            }
+            if edge_list_cycles(&edges) {
+                return Err(format!("edge {} cycles", kind.name));
+            }
+        }
         Ok(())
     }
 
@@ -1055,6 +1158,37 @@ impl World {
             .as_any_mut()
             .downcast_mut::<TypedCol<T>>()
     }
+}
+
+fn read_no_edge(_column: &dyn Column, _row: usize) -> Option<SceneHandle> {
+    None
+}
+
+fn read_edge<T: Component>(column: &dyn Column, row: usize) -> Option<SceneHandle> {
+    column
+        .as_any()
+        .downcast_ref::<TypedCol<T>>()?
+        .values
+        .get(row)?
+        .edge_target()
+}
+
+fn edge_list_cycles(edges: &[(SceneHandle, SceneHandle)]) -> bool {
+    for (start, _) in edges {
+        let mut cursor = *start;
+        let mut seen = Vec::new();
+        for _ in 0..=edges.len() {
+            if seen.contains(&cursor) {
+                return true;
+            }
+            seen.push(cursor);
+            let Some((_, next)) = edges.iter().find(|(owner, _)| *owner == cursor) else {
+                break;
+            };
+            cursor = *next;
+        }
+    }
+    false
 }
 
 fn make_column<T: Component>() -> Box<dyn Column> {
