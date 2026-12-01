@@ -531,6 +531,10 @@ fn isqrt(value: u64) -> u64 {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the funnel restart stays in one loop so the apex and both sides move together"
+)]
 fn funnel(portals: &[Portal], start_at: Vertex, goal_at: Vertex, out: &mut Vec<Vertex>) {
     out.clear();
     if portals.is_empty() {
@@ -698,10 +702,10 @@ mod tests {
         let corner = points
             .iter()
             .find(|point| point.x.get() == -1_000)
-            .expect("left corner");
+            .unwrap();
         assert_eq!(corner.y.get(), 800);
         assert_eq!(corner.z.get(), 1_000);
         assert_eq!(points[0].y.get(), 100);
-        assert_eq!(points.last().expect("goal").y.get(), 100);
+        assert_eq!(points.last().unwrap().y.get(), 100);
     }
 }
