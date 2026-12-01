@@ -66,7 +66,6 @@ fn place_far(stage: &mut Stage, x: f32) {
         .expect("red box");
     let solid = scene.solid_mut(red);
     solid.position = Vec3::new(x, 0.4, 4.0);
-    solid.yaw = 0.0;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -246,7 +245,6 @@ fn box_at(stage: &mut Stage, x: f32, y: f32, z: f32, size: f32, height: f32) {
     solid.position = Vec3::new(x, y, z);
     solid.size = size;
     solid.height = height;
-    solid.yaw = 0.0;
 }
 
 fn push_spread(stage: &mut Stage) {
@@ -264,7 +262,6 @@ fn push_spread(stage: &mut Stage) {
             position: Vec3::new(x, 0.0, z),
             size: 2.5,
             height: 2.0,
-            yaw: 0.0,
             color: [0.2, 0.2, 0.2 + f32::from(u8::try_from(i).unwrap_or(0)) * 0.05],
             absorption: 0.0,
             reflectance: -1.0,

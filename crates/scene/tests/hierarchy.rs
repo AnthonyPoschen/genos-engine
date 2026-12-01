@@ -3,22 +3,28 @@
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use genos_scene::{
-    set_parent, update, Actions, Camera, Codimation, Easing, Floor, HierarchyError, Scene, Shape,
-    Solid, Vec3,
+    set_parent, update, Actions, Camera, Codimation, Easing, Floor, HierarchyError, Quat, Scene,
+    Shape, Solid, Vec3,
 };
 
-fn solid_at(position: Vec3, yaw: f32) -> Solid {
+fn solid_at(position: Vec3) -> Solid {
     Solid {
         shape: Shape::Square,
         position,
         size: 1.0,
         height: 2.0,
-        yaw,
         color: [1.0, 1.0, 1.0],
         absorption: 0.0,
         reflectance: -1.0,
         color_mix: -1.0,
     }
+}
+
+fn turn(scene: &mut Scene, index: usize, yaw: f32) {
+    let handle = scene.solid_handle(index).expect("solid");
+    scene
+        .set_rotation(handle, Quat::from_axis_angle(Vec3::Y, yaw))
+        .expect("turn");
 }
 
 fn room(solids: Vec<Solid>) -> Scene {
@@ -38,9 +44,10 @@ fn room(solids: Vec<Solid>) -> Scene {
 #[test]
 fn child_follows_parent() {
     let mut scene = room(vec![
-        solid_at(Vec3::new(1.0, 2.0, 3.0), std::f32::consts::FRAC_PI_2),
-        solid_at(Vec3::new(4.0, 0.0, 0.0), 0.0),
+        solid_at(Vec3::new(1.0, 2.0, 3.0)),
+        solid_at(Vec3::new(4.0, 0.0, 0.0)),
     ]);
+    turn(&mut scene, 0, std::f32::consts::FRAC_PI_2);
     let parent = scene.solid_handle(0).expect("parent");
     let child = scene.solid_handle(1).expect("child");
     set_parent(&mut scene, child, parent).expect("link");
@@ -57,7 +64,8 @@ fn child_follows_parent() {
     );
 
     // A root at y 0 still draws its center at half the height.
-    let flat = room(vec![solid_at(Vec3::new(2.0, 0.0, -1.0), 0.4)]);
+    let mut flat = room(vec![solid_at(Vec3::new(2.0, 0.0, -1.0))]);
+    turn(&mut flat, 0, 0.4);
     let handle = flat.solid_handle(0).expect("flat");
     let center = flat.world_point(handle, Vec3::new(2.0, 1.0, -1.0));
     assert_eq!(center, Vec3::new(2.0, 1.0, -1.0));
@@ -66,8 +74,8 @@ fn child_follows_parent() {
 #[test]
 fn a_cycle_is_rejected() {
     let mut scene = room(vec![
-        solid_at(Vec3::ZERO, 0.0),
-        solid_at(Vec3::new(1.0, 0.0, 0.0), 0.0),
+        solid_at(Vec3::ZERO),
+        solid_at(Vec3::new(1.0, 0.0, 0.0)),
     ]);
     let parent = scene.solid_handle(0).expect("parent");
     let child = scene.solid_handle(1).expect("child");
@@ -86,7 +94,7 @@ fn a_cycle_is_rejected() {
 
 #[test]
 fn codimate_handle_names_the_solid() {
-    let scene = room(vec![solid_at(Vec3::ZERO, 0.0)]);
+    let scene = room(vec![solid_at(Vec3::ZERO)]);
     let handle = scene.solid_handle(0).expect("solid");
     let motion = Codimation::new(
         vec![Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0)],
@@ -103,9 +111,10 @@ fn codimate_handle_names_the_solid() {
 #[test]
 fn despawn_keeps_the_child_at_its_world_position() {
     let mut scene = room(vec![
-        solid_at(Vec3::new(1.0, 2.0, 3.0), std::f32::consts::FRAC_PI_2),
-        solid_at(Vec3::new(4.0, 0.0, 0.0), 0.0),
+        solid_at(Vec3::new(1.0, 2.0, 3.0)),
+        solid_at(Vec3::new(4.0, 0.0, 0.0)),
     ]);
+    turn(&mut scene, 0, std::f32::consts::FRAC_PI_2);
     let parent = scene.solid_handle(0).expect("parent");
     let child = scene.solid_handle(1).expect("child");
     set_parent(&mut scene, child, parent).expect("link");
@@ -126,18 +135,19 @@ fn despawn_keeps_the_child_at_its_world_position() {
         .get::<genos_scene::Parent>(child)
         .is_none());
     assert!(
-        (scene.solid(0).yaw - std::f32::consts::FRAC_PI_2).abs() < 1.0e-5,
+        (scene.local_yaw(child) - std::f32::consts::FRAC_PI_2).abs() < 1.0e-4,
         "baked yaw {}",
-        scene.solid(0).yaw
+        scene.local_yaw(child)
     );
 }
 
 #[test]
 fn a_codimated_child_stays_under_a_turned_parent() {
     let mut scene = room(vec![
-        solid_at(Vec3::new(10.0, 0.0, 0.0), std::f32::consts::FRAC_PI_2),
-        solid_at(Vec3::new(4.0, 0.0, 0.0), 0.0),
+        solid_at(Vec3::new(10.0, 0.0, 0.0)),
+        solid_at(Vec3::new(4.0, 0.0, 0.0)),
     ]);
+    turn(&mut scene, 0, std::f32::consts::FRAC_PI_2);
     let parent = scene.solid_handle(0).expect("parent");
     let child = scene.solid_handle(1).expect("child");
     set_parent(&mut scene, child, parent).expect("link");
@@ -171,7 +181,7 @@ fn a_codimated_child_stays_under_a_turned_parent() {
 
 #[test]
 fn a_stale_parent_writes_nothing() {
-    let mut scene = room(vec![solid_at(Vec3::ZERO, 0.0)]);
+    let mut scene = room(vec![solid_at(Vec3::ZERO)]);
     let child = scene.solid_handle(0).expect("child");
     let missing = genos_ecs::SceneHandle::new(9, 1).expect("missing");
     let error = set_parent(&mut scene, child, missing).expect_err("stale");
@@ -186,7 +196,7 @@ fn a_stale_parent_writes_nothing() {
 
 #[test]
 fn random_parent_links_stay_a_forest() {
-    let solids: Vec<_> = (0..8).map(|_| solid_at(Vec3::ZERO, 0.0)).collect();
+    let solids: Vec<_> = (0..8).map(|_| solid_at(Vec3::ZERO)).collect();
     let mut scene = room(solids);
     let handles: Vec<_> = (0..8)
         .map(|index| scene.solid_handle(index).expect("solid"))

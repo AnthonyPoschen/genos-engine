@@ -497,7 +497,6 @@ fn box_at(x: f32, z: f32, color: [f32; 3]) -> Solid {
         position: Vec3::new(x, 0.0, z),
         size: 1.0,
         height: 1.2,
-        yaw: 0.0,
         color,
         absorption: 0.0,
         reflectance: -1.0,

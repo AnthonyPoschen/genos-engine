@@ -6,17 +6,18 @@
 use std::sync::RwLock;
 
 use genos_ecs::{SceneHandle, World};
-use genos_math::Vec3;
+use genos_math::{Mat4, Vec3};
 
 use crate::{
     DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, LightingSettings,
     MenuSettings, ReflectionSettings,
 };
 
-/// World translations and yaws in draw-list order, reused across a frame.
+/// World matrices in draw-list order, reused across a frame.
 ///
 /// Slot 0 is the floor, then the walls, the solids, and the lights. Readers
 /// index a slot. The vecs keep their capacity, so a later frame does not allocate.
+/// `yaw` is the yaw about +Y of that matrix, for the analytic picture.
 #[derive(Clone)]
 pub(crate) struct PoseScratch {
     pub(crate) clock: u32,
@@ -25,9 +26,7 @@ pub(crate) struct PoseScratch {
     pub(crate) floor_z: u32,
     pub(crate) origin: Vec<Vec3>,
     pub(crate) yaw: Vec<f32>,
-    pub(crate) ready: Vec<u8>,
-    /// Parent slot, or `origin.len()` when the object is a root.
-    pub(crate) parent: Vec<usize>,
+    pub(crate) world: Vec<Mat4>,
 }
 
 impl PoseScratch {
@@ -39,8 +38,7 @@ impl PoseScratch {
             floor_z: 0,
             origin: Vec::new(),
             yaw: Vec::new(),
-            ready: Vec::new(),
-            parent: Vec::new(),
+            world: Vec::new(),
         }
     }
 }
@@ -174,9 +172,6 @@ pub struct Solid {
     pub position: Vec3,
     pub size: f32,
     pub height: f32,
-    /// Turn about +Y in radians. Positive turns +X toward -Z, the same sense as
-    /// [`Quat::from_axis_angle`](genos_math::Quat) about +Y. A circle ignores it.
-    pub yaw: f32,
     pub color: [f32; 3],
     /// Nepers per meter along the straight path. Zero leaves the level unchanged.
     pub absorption: f32,

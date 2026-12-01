@@ -12,6 +12,7 @@ use genos_ecs::{
 };
 use genos_math::Vec3;
 
+use crate::transform::LocalTransform;
 use crate::types::{Floor, Light, Scene, Shape, Solid, Wall};
 
 impl Component for Floor {
@@ -99,7 +100,6 @@ impl Component for Solid {
         push_vec3(out, self.position);
         push_f32(out, self.size);
         push_f32(out, self.height);
-        push_f32(out, self.yaw);
         push_color(out, self.color);
         push_f32(out, self.absorption);
         push_f32(out, self.reflectance);
@@ -112,7 +112,6 @@ impl Component for Solid {
         let position = read_vec3(&mut input)?;
         let size = read_f32(&mut input)?;
         let height = read_f32(&mut input)?;
-        let yaw = read_f32(&mut input)?;
         let color = read_color(&mut input)?;
         let absorption = read_f32(&mut input)?;
         let reflectance = read_f32(&mut input)?;
@@ -124,7 +123,6 @@ impl Component for Solid {
                 position,
                 size,
                 height,
-                yaw,
                 color,
                 absorption,
                 reflectance,
@@ -162,7 +160,7 @@ impl Component for Light {
 }
 
 impl Scene {
-    /// Write a new position on the live row.
+    /// Write a new position on the live row and on the transform component.
     ///
     /// An unchanged position does not write, so it emits no delta. The floor
     /// field tracks the floor row. A stale handle increments
@@ -180,18 +178,34 @@ impl Scene {
         z: f32,
     ) -> Result<(), StoreError> {
         let next = Vec3::new(x, y, z);
-        if try_move::<Floor>(self, handle, next)? {
+        let placed = if try_move::<Floor>(self, handle, next)? {
             self.floor.position = next;
-            return Ok(());
-        }
-        if try_move::<Wall>(self, handle, next)?
-            || try_move::<Solid>(self, handle, next)?
-            || try_move::<Light>(self, handle, next)?
-        {
-            Ok(())
+            true
         } else {
-            Err(StoreError::Missing)
+            try_move::<Wall>(self, handle, next)?
+                || try_move::<Solid>(self, handle, next)?
+                || try_move::<Light>(self, handle, next)?
+        };
+        if !placed {
+            return Err(StoreError::Missing);
         }
+        write_transform_translation(self, handle, next)
+    }
+}
+
+fn write_transform_translation(
+    scene: &mut Scene,
+    handle: SceneHandle,
+    translation: Vec3,
+) -> Result<(), StoreError> {
+    match scene.objects.get::<LocalTransform>(handle) {
+        Some(pose) if same_vec(pose.translation, translation) => Ok(()),
+        Some(pose) => {
+            let mut pose = *pose;
+            pose.translation = translation;
+            scene.objects.insert(handle, pose)
+        }
+        None => Ok(()),
     }
 }
 
@@ -212,7 +226,7 @@ where
     }
 }
 
-trait Positioned {
+pub(crate) trait Positioned {
     fn position(&self) -> Vec3;
     fn set_position(&mut self, position: Vec3);
 }

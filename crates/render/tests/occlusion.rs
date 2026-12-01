@@ -139,7 +139,6 @@ fn wall(x: f32, z: f32, width: f32, depth: f32, height: f32) -> Wall {
 
 fn solid(shape: Shape, size: f32, height: f32) -> Solid {
     Solid {
-        yaw: 0.0,
         shape,
         position: Vec3::new(0.0, 0.0, 0.0),
         size,
@@ -424,7 +423,11 @@ fn a_turning_box_keeps_its_faces_lit_every_frame() {
     let eye = [0.0f32, -4.0];
     for step in 0..=36 {
         let yaw = (step as f32 * 5.0).to_radians();
-        world.scene.solid_mut(0).yaw = yaw;
+        let handle = world.scene.solid_handle(0).expect("solid");
+        world
+            .scene
+            .set_rotation(handle, genos_scene::Quat::from_axis_angle(genos_scene::Vec3::Y, yaw))
+            .expect("turn");
         let pixels = draw(window, renderer, &world, &camera);
         let (s, c) = yaw.sin_cos();
         // The four side faces: outward normals local -Z, +X, +Z, -X turned by yaw
