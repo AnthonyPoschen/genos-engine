@@ -1,9 +1,9 @@
 #version 450
 // Cone-traced cascades: the lamp maps' rays (cone_common.glsl, Lamp maps).
-// A thread a texel of a listed tile (cone_map_list.comp): sixteen rays from
+// A thread a cell of a listed tile (cone_map_list.comp): sixteen rays from
 // the lamp through the old path's tracer (trace_ray: the analytic shapes
 // and the mesh distance fields). Where they meet two surfaces, more rays
-// find the line in the texel where the near one's silhouette runs
+// find the line in the cell where the near one's silhouette runs
 // (cone_common.glsl, cone_map_shows).
 // Through the cone field the shadow's edge had the voxels' steps and light
 // came through cloth and leaves; this tracer is also twenty times quicker. The tile's first thread writes the
@@ -15,15 +15,15 @@ layout(local_size_x = 64) in;
 
 const uint CONE_MAP_LIST_LAMP = 16u;
 const uint CONE_MAP_LIST_TILE = 0xffffu;
-const uint CONE_MAP_TILE_TEXELS = CONE_MAP_TILE * CONE_MAP_TILE;
-// The rays of a texel: one at each corner, then the rest spread
-// inside. A straight silhouette that crosses a texel parts its corners, so
-// the corner rays find every such texel, and two texels side by side agree
+const uint CONE_MAP_TILE_CELLS = CONE_MAP_TILE * CONE_MAP_TILE;
+// The rays of a cell: one at each corner, then the rest spread
+// inside. A straight silhouette that crosses a cell parts its corners, so
+// the corner rays find every such cell, and two cells side by side agree
 // at the corner they share. (Without them a silhouette that cut a corner
 // between the rays was missed, and the corner was a tooth on the edge.)
 const int CONE_MAP_CORNERS = 4;
 const int CONE_MAP_RAYS = 20;
-// The widest gap in a texel's distances parts two surfaces when it is this
+// The widest gap in a cell's distances parts two surfaces when it is this
 // many times the next widest.
 const float CONE_MAP_GAP = 3.0;
 // The inside rays: a grid of this many a side, each ray at a place in its
@@ -34,22 +34,22 @@ const int CONE_MAP_INSIDE = 16;
 // the near surface stopped and one it did not: to a 32nd of their distance.
 const int CONE_MAP_HALVINGS = 5;
 // The ring about a point of the silhouette: its rays, its radius in
-// texels, and the halvings that find each change on it (fewer for a lamp
+// cells, and the halvings that find each change on it (fewer for a lamp
 // on the move).
 const int CONE_MAP_RING = 8;
 const float CONE_MAP_RING_WIDE = 0.3;
 const int CONE_MAP_HALVINGS_MOVING = 2;
 
 Lamp map_lamp;
-ivec2 map_texel;
+ivec2 map_cell;
 int map_side;
 float map_lift;
 float map_reach;
 // Rays that go less than this far are the near surface's.
 float map_split;
-// How far the lamp's ray through `at` (in the texel, 0 to 1) goes.
+// How far the lamp's ray through `at` (in the cell, 0 to 1) goes.
 float map_ray(vec2 at) {
-    vec3 dir = cone_oct_dir((vec2(map_texel) + at) / float(map_side));
+    vec3 dir = cone_oct_dir((vec2(map_cell) + at) / float(map_side));
     SceneHit hit;
     // From a finest voxel out: what the lamp hangs from is beside it.
     return trace_ray(map_lamp.pos.xyz, dir, map_lift, map_reach, hit) ? min(hit.t, CONE_MAP_OPEN) : CONE_MAP_OPEN;
@@ -68,7 +68,7 @@ bool map_near(vec2 at) {
     return depth < map_split;
 }
 
-// The rays of the texel, and which side of a split each is on, for
+// The rays of the cell, and which side of a split each is on, for
 // map_plane.
 float map_depths[CONE_MAP_RAYS];
 vec2 map_places[CONE_MAP_RAYS];
@@ -76,8 +76,8 @@ bool map_side_of[CONE_MAP_RAYS];
 // A plane takes this many rays at least.
 const int CONE_MAP_PLANE_RAYS = 3;
 // The plane through the inverse distances of the rays on side `side`
-// (least squares): how they change across the texel, the distance at the
-// texel's middle, and (returned) the furthest any of those rays lies from
+// (least squares): how they change across the cell, the distance at the
+// cell's middle, and (returned) the furthest any of those rays lies from
 // it; CONE_FAR where no plane fits (a ray into open air, rays in a row).
 float map_plane(int rays, bool side, out vec2 slope, out float middle) {
     vec2 mid_at = vec2(0.0);
@@ -126,8 +126,8 @@ float map_plane(int rays, bool side, out vec2 slope, out float middle) {
 
 void main() {
     uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
-    uint entry = i / CONE_MAP_TILE_TEXELS;
-    uint word = i % CONE_MAP_TILE_TEXELS;
+    uint entry = i / CONE_MAP_TILE_CELLS;
+    uint word = i % CONE_MAP_TILE_CELLS;
     if (entry >= min(cwork.w[CONE_MAP_COUNT], cwork.w[CONE_MAP_HEAD + 7u])) {
         return;
     }
@@ -142,7 +142,7 @@ void main() {
     uint tiles = CONE_MAP_TILES_SIDE << uint(level);
     ivec2 tile = ivec2(within % tiles, within / tiles);
     map_side = int(CONE_MAP_SIDE << uint(level));
-    map_texel = tile * int(CONE_MAP_TILE) + ivec2(int(word % CONE_MAP_TILE), int(word / CONE_MAP_TILE));
+    map_cell = tile * int(CONE_MAP_TILE) + ivec2(int(word % CONE_MAP_TILE), int(word / CONE_MAP_TILE));
     map_lamp = scene_lamp(lamp);
     map_lift = cone_size(CONE_FINEST);
     map_reach = map_lamp.color.w > 0.0 ? map_lamp.color.w : CONE_REACH;
@@ -248,7 +248,7 @@ void main() {
         near_at /= stopped;
         far_at /= float(rays) - stopped;
         vec2 across = far_at - near_at;
-        // The texel holds the near surface's furthest distance: the
+        // The cell holds the near surface's furthest distance: the
         // furthest a ray it stopped went (the rays that find the line
         // among them, which run to its rim); its second word, the far
         // surface's furthest. All that is hidden
@@ -262,9 +262,9 @@ void main() {
             across = normalize(across);
             // The near ray and the far ray that stand closest: the
             // silhouette runs between them. (Asking that one line part all
-            // the rays left out the texels where a ray along the near
+            // the rays left out the cells where a ray along the near
             // surface's rim read between the two depths: along an arch's
-            // shadow one texel in five held a covered share, a bump.)
+            // shadow one cell in five held a covered share, a bump.)
             vec2 last_near = near_at;
             vec2 first_far = far_at;
             float near_depth = before;
@@ -299,7 +299,7 @@ void main() {
                 }
                 // A silhouette keeps its step in distance however close
                 // the two rays stand; one surface that runs away from the
-                // lamp at a low angle does not, and the texel is all one
+                // lamp at a low angle does not, and the cell is all one
                 // surface.
                 bool parted = far_depth - near_depth > cone_map_apart(near_depth);
                 vec2 through = CONE_HALF * (last_near + first_far);
@@ -307,7 +307,7 @@ void main() {
                 // two places where the near surface's rays give way to the
                 // far one's and back, each found by halving; the line runs
                 // through both. A ring that changes more or less than twice
-                // (a corner, something thin) leaves the texel its covered
+                // (a corner, something thin) leaves the cell its covered
                 // share.
                 bool ring[CONE_MAP_RING];
                 int changes = 0;
@@ -365,7 +365,7 @@ void main() {
             }
         }
     }
-    uint out_at = cone_map_texels(lamp, level) + CONE_MAP_WORDS * uint(map_texel.y * map_side + map_texel.x);
+    uint out_at = cone_map_cells(lamp, level) + CONE_MAP_WORDS * uint(map_cell.y * map_side + map_cell.x);
     cwork.w[out_at] = packed;
     cwork.w[out_at + 1u] = two ? packHalf2x16(vec2(map_far_least, sorted[rays - 1])) : one_more;
     if (word == 0u) {

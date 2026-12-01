@@ -14,6 +14,9 @@ const float CONE_VIEW_GREY = 0.25;
 // no light.
 float shade_weight = 0.0;
 float shade_dark = 0.0;
+float shade_sight_ratio = 0.0;
+const float CONE_SIGHT_GOOD = 0.25;
+const float CONE_SIGHT_BAD = 2.0;
 
 // The pick's record of the probes of one level: for each candidate in the
 // hash, its directions with no light, its lit ones and its mean radiance.
@@ -116,6 +119,7 @@ vec3 level_irradiance(int lod, vec3 pos, vec3 n, float share) {
     float weights[8];
     ivec3 own = cone_cell(pos, n, cone_spacing(lod, 0));
     int count = cone_weights(0, lod, cone_face(n), pos, (pc.lamp.x & 2u) != 0u, pos + n * CONE_SURFACE_LIFT, own, probes, weights);
+    shade_sight_ratio = cone_sight_tested > 0.0 ? cone_sight_blocked / cone_sight_tested : 0.0;
     if (cone_pick_at != 0u) {
         pick_probes(cone_pick_at, lod, own, count);
     }
@@ -214,6 +218,7 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
     float read_weight = shade_weight;
     float least_weight = shade_weight;
     float dark = shade_dark;
+    float sight_ratio = shade_sight_ratio;
     if (lo != hi && w_hi < 1.0) {
         if (picked) {
             cone_pick_at = CONE_PICK + CONE_PICK_HEAD + CONE_PICK_LEVEL;
@@ -222,6 +227,7 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
         read_weight = mix(shade_weight, read_weight, w_hi);
         least_weight = min(least_weight, shade_weight);
         dark = mix(shade_dark, dark, w_hi);
+        sight_ratio = mix(shade_sight_ratio, sight_ratio, w_hi);
     }
     cone_pick_at = 0u;
     if (picked) {
@@ -229,12 +235,15 @@ vec3 cone_pixel_gather(uint pixel, vec3 pos, vec3 n, bool pick) {
         cwork.w[CONE_PICK + 11u] = floatBitsToUint(field_sun(pos, n));
         cwork.w[CONE_PICK] = pixel + 1u;
     }
-    uint view = (pc.lamp.x >> CONE_VIEW_SHIFT) & 3u;
+    uint view = cone_view();
     if (view == CONE_VIEW_COVERAGE) {
         return least_weight <= 0.0 ? vec3(CONE_VIEW_RED, 0.0, 0.0) : (least_weight <= CONE_PASS_FLOOR ? vec3(CONE_VIEW_RED, CONE_VIEW_RED, 0.0) : vec3(read_weight));
     }
     if (view == CONE_VIEW_DARK) {
         return mix(vec3(CONE_VIEW_GREY), vec3(CONE_VIEW_RED, 0.0, 0.0), dark);
+    }
+    if (view == CONE_VIEW_SIGHT_FAIL) {
+        return mix(vec3(0.0, CONE_SIGHT_GOOD, 0.0), vec3(CONE_SIGHT_BAD, 0.0, 0.0), sight_ratio);
     }
     return irradiance;
 }

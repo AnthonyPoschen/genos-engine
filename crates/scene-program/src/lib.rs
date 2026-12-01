@@ -388,28 +388,11 @@ use menu_layout::{load_menu_layout, menu_folds, section_id, strip_id, tab_id, Me
 /// Ordered grades and numeric knobs. An on/off switch is not in this list.
 const SLIDER_KNOBS: &[&str] = &[
     "lighting_preset",
-    "lighting_bounces",
-    "lighting_direct_lights",
-    "lighting_direct_refresh",
-    "lighting_direct_scale",
-    "lighting_lamp_pick_samples",
-    "lighting_lamp_pick_candidates",
-    "lighting_lamp_pick_radius",
-    "lighting_lamp_pick_history",
-    "lighting_restir_spatial_neighbors",
-    "lighting_restir_spatial_radius",
-    "lighting_restir_resolution_scale",
-    "lighting_restir_candidates",
-    "lighting_gi_refresh",
-    "lighting_budget_shift",
-    "lighting_surface_cache_firefly_sigma",
-    "lighting_surface_cache_ray_budget",
-    "lighting_surface_cache_dormant_rays",
-    "lighting_world_stale",
-    "lighting_denoise_iters",
-    "lighting_denoise_variance",
-    "lighting_screen_verify",
-    "lighting_world_verify",
+    "lighting_cone_probe_px",
+    "lighting_cone_theta",
+    "lighting_cone_count",
+    "lighting_cone_lamp_radius",
+    "lighting_cone_lamp_map_tiles",
     "density",
     "height",
     "thickness",
@@ -426,10 +409,10 @@ const SLIDER_KNOBS: &[&str] = &[
 ];
 /// Unordered choices. A long list of scenes uses the same dropdown.
 const DROP_KNOBS: &[&str] = &[
-    "lighting_shadow_filter",
+    "lighting_cone_view",
+    "lighting_cone_finest_probe",
+    "lighting_cone_shade_scale",
     "lighting_ambient",
-    "lighting_lamp_pick",
-    "lighting_surface_cache_blend",
     "fog_view",
     // The mesh viewer's choices. New names go at the end: the menu ID is the index.
     "mesh_pick",
@@ -439,9 +422,8 @@ const DROP_KNOBS: &[&str] = &[
     "mesh_session",
     "mesh_workspace",
 ];
-const VIEWS: [&str; 10] = [
-    "full", "direct", "bounce", "albedo", "normal", "depth", "texels", "variance", "path",
-    "voxels",
+const VIEWS: [&str; 9] = [
+    "full", "direct", "bounce", "albedo", "normal", "depth", "variance", "path", "voxels",
 ];
 
 struct Options {
@@ -736,7 +718,7 @@ fn run() -> Result<i32, String> {
     tools.set_out_dir(opts.out.join("shots"));
     tools.set_gi_dir(opts.out.join("gi"));
     if opts.unfilled {
-        tools.set_view(ViewMode::Texels);
+        tools.set_view(ViewMode::Voxels);
     }
     if opts.frames.is_some() || opts.script.is_some() {
         tools.set_fixed_step(Some(STEP));
@@ -3059,7 +3041,6 @@ fn view_name(mode: ViewMode) -> &'static str {
         ViewMode::Albedo => "albedo",
         ViewMode::Normal => "normal",
         ViewMode::Depth => "depth",
-        ViewMode::Texels => "texels",
         ViewMode::Variance => "variance",
         ViewMode::Path => "path",
         ViewMode::Voxels => "voxels",
@@ -4088,34 +4069,24 @@ fn fog_counter_row(app: &App, setting: &str) -> PanelRow {
 fn menu_label(name: &str, fallback: &str) -> String {
     match name {
         "lighting_preset" => "Preset",
-        "lighting_bounces" => "Bounce count",
-        "lighting_direct" => "Direct light",
-        "lighting_direct_specular" => "Direct specular",
-        "lighting_direct_refresh" => "Direct refresh frames",
-        "lighting_gi_refresh" => "GI refresh frames",
-        "lighting_budget_shift" => "Ray budget shift",
-        "lighting_lamp_pick" => "Lamp pick",
-        "lighting_lamp_pick_samples" => "Samples",
-        "lighting_lamp_pick_candidates" => "Candidates",
-        "lighting_probe_rays" => "Screen probe rays", // removed term, kept for the old key
-        "lighting_probe_stale" => "Probe stale frames",
-        "lighting_probes" => "Screen probes",
-        "lighting_world_cache" => "Surface light cache",
-        "lighting_world_stale" => "Cache stale frames",
-        "lighting_denoise" => "Denoiser",
-        "lighting_denoise_iters" => "Denoiser iterations",
-        "lighting_denoise_variance" => "Denoiser variance",
-        "lighting_denoise_launch" => "Denoiser launch",
-        "lighting_denoise_adaptive" => "Adaptive denoise",
-        "lighting_sky" => "Sky light",
-        "lighting_prefill" => "Pre-fill",
-        "lighting_ambient" => "Ambient fill",
-        "lighting_shadow_filter" => "Shadow cell cache",
-        "lighting_gi" => "GI",
-        "lighting_emissive" => "Emissive",
         "lighting_cone_cascades" => "Cone-traced cascades",
-        "lighting_cone_specular" => "Cone specular",
-        "lighting_compose_reuse" => "Compose reuse",
+        "lighting_cone_direct_lamps" => "Direct lamps",
+        "lighting_cone_sun" => "Sun light",
+        "lighting_cone_bounce" => "Cascade bounce",
+        "lighting_cone_specular" => "Metal specular",
+        "lighting_cone_world_layer" => "World layer",
+        "lighting_cone_sight_test" => "Visibility sight test",
+        "lighting_cone_view" => "Debug view",
+        "lighting_cone_probe_px" => "Voxel pixel size",
+        "lighting_cone_theta" => "Cascade directions",
+        "lighting_cone_count" => "Cascade count",
+        "lighting_cone_finest_probe" => "Finest voxel",
+        "lighting_cone_shade_scale" => "Gather scale",
+        "lighting_cone_lamp_radius" => "Lamp radius",
+        "lighting_cone_lamp_map_tiles" => "Lamp map tiles",
+        "lighting_sky" => "Sky light",
+        "lighting_emissive" => "Emissive",
+        "lighting_ambient" => "Fallback ambient",
         "lighting_full_effort" => "Full effort",
         _ => fallback,
     }
@@ -4577,7 +4548,6 @@ fn view_from_name(name: &str) -> ViewMode {
         "albedo" => ViewMode::Albedo,
         "normal" => ViewMode::Normal,
         "depth" => ViewMode::Depth,
-        "texels" => ViewMode::Texels,
         "variance" => ViewMode::Variance,
         "path" => ViewMode::Path,
         "voxels" => ViewMode::Voxels,
@@ -5220,27 +5190,31 @@ mod tests {
             "Scene",
             "Checkpoint",
             "View",
-            "Shadow cell cache",
-            "Ambient fill",
-            "Lamp pick",
-            "Surface cache blend",
+            "Debug view",
+            "Finest voxel",
+            "Gather scale",
+            "Fallback ambient",
         ] {
             assert!(dropdowns.contains(&label), "missing dropdown {label}");
         }
-        let lamp = rows
+        let inspect = rows
             .iter()
-            .find(|row| row.label == "Lamp pick")
-            .expect("lamp pick dropdown")
+            .find(|row| row.label == "Debug view")
+            .expect("debug view dropdown")
             .dropdown
             .as_ref()
             .unwrap();
-        let lamp_names: Vec<&str> = lamp
+        let inspect_names: Vec<&str> = inspect
             .choices
             .iter()
             .map(|choice| choice.name.as_str())
             .collect();
-        assert_eq!(lamp_names, ["off", "hits", "pixels", "both", "reuse"]);
-        assert_eq!(lamp.value, 4.0, "high uses the lamp reservoir (reuse)");
+        assert!(inspect_names.contains(&"light"));
+        assert!(inspect_names.contains(&"direct"));
+        assert!(inspect_names.contains(&"bounce"));
+        assert!(inspect_names.contains(&"voxel_field"));
+        assert!(inspect_names.contains(&"lamp_map"));
+        assert!(inspect_names.contains(&"sight_fail"));
         let sliders: Vec<&str> = rows
             .iter()
             .filter(|row| row.slider.is_some())
@@ -5248,36 +5222,29 @@ mod tests {
             .collect();
         for label in [
             "Preset",
-            "Bounce count",
-            "Max lights",
-            "Direct refresh frames",
-            "Direct scale",
-            "GI refresh frames",
-            "Ray budget shift",
-            "Firefly sigma",
-            "Ray budget",
-            "Dormant rays",
-            "Cache stale frames",
-            "Denoiser iterations",
-            "Denoiser variance",
+            "Voxel pixel size",
+            "Cascade directions",
+            "Cascade count",
+            "Lamp radius",
+            "Lamp map tiles",
         ] {
             assert!(sliders.contains(&label), "missing slider {label}");
         }
-        assert!(!sliders.contains(&"Shadow cell cache"));
-        assert!(!sliders.contains(&"Ambient fill"));
+        assert!(!sliders.contains(&"Fallback ambient"));
         let checks: Vec<&str> = rows
             .iter()
             .flat_map(|row| row.checks.iter().map(|check| check.text.as_str()))
             .collect();
         for label in [
-            "Direct light",
-            "Shadows",
-            "GI",
-            "Denoiser",
-            "Surface light cache",
-            "Attach movers",
+            "Cone-traced cascades",
+            "Direct lamps",
+            "Sun light",
+            "Cascade bounce",
+            "Metal specular",
+            "World layer",
+            "Visibility sight test",
             "Sky light",
-            "Pre-fill",
+            "Emissive",
             "Full effort",
             "Show",
         ] {
@@ -5285,14 +5252,17 @@ mod tests {
         }
         let names: Vec<String> = app.knobs().into_iter().map(|knob| knob.name).collect();
         for name in [
-            "lighting_bounces",
-            "lighting_direct",
-            "lighting_world_cache",
-            "lighting_denoise",
+            "lighting_cone_cascades",
+            "lighting_cone_direct_lamps",
+            "lighting_cone_sun",
+            "lighting_cone_bounce",
+            "lighting_cone_specular",
+            "lighting_cone_world_layer",
+            "lighting_cone_sight_test",
+            "lighting_cone_view",
             "lighting_sky",
-            "lighting_prefill",
+            "lighting_emissive",
             "lighting_ambient",
-            "lighting_shadow_filter",
         ] {
             assert!(names.iter().any(|knob| knob == name), "config name {name}");
         }
@@ -5318,19 +5288,7 @@ mod tests {
         assert!(names.contains(&"gi-1bounce"));
         assert!(names.contains(&"high"));
         assert!(rows.iter().all(|row| row.label != "Screen probe rays"), "removed from the menu");
-        let denoise = rows
-            .iter()
-            .find(|row| row.label == "Denoiser iterations")
-            .unwrap()
-            .slider
-            .as_ref()
-            .unwrap();
-        let denoise_names: Vec<&str> = denoise
-            .steps
-            .iter()
-            .map(|step| step.name.as_str())
-            .collect();
-        assert_eq!(denoise_names, ["1", "3", "5"]);
+        assert!(rows.iter().all(|row| row.label != "Denoiser iterations"), "old denoiser culled");
 
         let Some(path) = std::env::var_os("GENOS_MENU_SHOT") else {
             return;
@@ -5559,10 +5517,7 @@ mod tests {
             [
                 "Scene",
                 "Pipeline",
-                "Lamps",
-                "GI",
-                "Denoise",
-                "Shadows",
+                "Cascades",
                 "Perf",
                 "Reflections",
                 "Output",
@@ -5572,23 +5527,22 @@ mod tests {
         );
         let scene = tabs.tabs.iter().find(|tab| tab.title == "Scene").unwrap();
         assert!(matches!(scene.blocks[0], genos_ui::PanelBlock::Rows(_)));
-        let direct = tabs.tabs.iter().find(|tab| tab.title == "Lamps").unwrap();
-        assert!(direct.blocks.iter().any(|block| matches!(
+        let cascades = tabs.tabs.iter().find(|tab| tab.title == "Cascades").unwrap();
+        assert!(cascades.blocks.iter().any(|block| matches!(
             block,
             genos_ui::PanelBlock::Section(section)
-                if section.title == "Lamps"
+                if section.title == "Inspect"
                     && !section.collapsed
-                    && section.rows.iter().any(|row| row.label == "Max lights")
+                    && section.rows.iter().any(|row| row.label == "Debug view")
         )));
-        let gi = tabs.tabs.iter().find(|tab| tab.title == "GI").unwrap();
-        assert!(gi.blocks.iter().any(|block| matches!(
+        assert!(cascades.blocks.iter().any(|block| matches!(
             block,
-            genos_ui::PanelBlock::Section(section) if section.title == "Indirect" && !section.collapsed
+            genos_ui::PanelBlock::Section(section) if section.title == "Cascades" && !section.collapsed
         )));
-        assert!(gi.blocks.iter().any(|block| matches!(
+        assert!(cascades.blocks.iter().any(|block| matches!(
             block,
             genos_ui::PanelBlock::Section(section)
-                if section.title == "World cache" && section.collapsed
+                if section.title == "Fallback" && section.collapsed
         )));
         let info = tabs.tabs.iter().find(|tab| tab.title == "Info").unwrap();
         assert!(matches!(
@@ -5596,8 +5550,8 @@ mod tests {
             genos_ui::PanelBlock::Rows(rows) if rows[0].label == app.entry().review
         ));
         let flat = super::panel_rows(&app, ViewMode::Full, &fps);
-        assert!(flat.iter().any(|row| row.label == "Bounce count"));
-        assert!(flat.iter().any(|row| row.label == "Shadow cell cache"));
+        assert!(flat.iter().any(|row| row.label == "Debug view"));
+        assert!(flat.iter().any(|row| row.label == "Voxel pixel size"));
         assert!(flat.iter().any(|row| row.label.starts_with("direct ")));
         assert!(flat.iter().any(|row| row.label.starts_with("rays ")));
         assert!(flat.iter().all(|row| !row.label.contains("hides.")));
@@ -5610,10 +5564,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("genos-menu-{}", std::process::id()));
         super::save_menu_folds(&dir, &ui, &folds).expect("save");
         let names = super::load_menu_folds(&dir).expect("load");
-        assert!(names.iter().any(|name| name == "world"));
-        assert!(names.iter().all(|name| name != "direct" && name != "gi"));
-        super::save_menu_tab(&dir, "GI").expect("tab");
-        assert_eq!(super::load_menu_tab(&dir).as_deref(), Some("GI"));
+        assert!(names.iter().any(|name| name == "fallback"));
+        assert!(names.iter().all(|name| name != "inspect" && name != "quality"));
+        super::save_menu_tab(&dir, "Cascades").expect("tab");
+        assert_eq!(super::load_menu_tab(&dir).as_deref(), Some("Cascades"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5706,7 +5660,7 @@ mod tests {
         let folds = super::menu_folds(&menu);
         let blocks = super::panel_blocks(&app, ViewMode::Full, &fps, &menu);
         let mut ui = genos_ui::State::default();
-        ui.select_tab(super::strip_id(0), super::tab_id("Lamps"));
+        ui.select_tab(super::strip_id(0), super::tab_id("Cascades"));
         let _ = genos_ui::button_panel_blocks(
             &mut ui,
             "stress",
@@ -5715,15 +5669,19 @@ mod tests {
             &genos_scene::Camera::opening(),
             genos_ui::Pointer::default(),
         );
-        assert!(ui.section_known(super::section_id("direct")));
-        assert!(!ui.section_collapsed(super::section_id("direct")));
+        assert!(ui.section_known(super::section_id("inspect")));
+        assert!(!ui.section_collapsed(super::section_id("inspect")));
         let mut tracked_collapsed = super::merge_collapsed(&[], &ui, &folds);
-        let mut tracked_tab = "Lamps".to_string();
-        app.scene().menu.tab = "Lamps".into();
+        let mut tracked_tab = "Cascades".to_string();
+        app.scene().menu.tab = "Cascades".into();
         app.scene().menu.collapsed = tracked_collapsed.clone();
-        app.scene().menu.set_key("fold", "direct").expect("fold");
-        app.scene().menu.set_key("tab", "GI").expect("tab");
-        assert_eq!(app.scene().menu.collapsed, vec!["direct".to_string()]);
+        app.scene().menu.set_key("fold", "inspect").expect("fold");
+        app.scene().menu.set_key("tab", "Pipeline").expect("tab");
+        assert!(
+            app.scene().menu.collapsed.iter().any(|name| name == "inspect"),
+            "collapsed={:?}",
+            app.scene().menu.collapsed
+        );
         let mut menu_open = true;
         let dir = std::env::temp_dir().join(format!("genos-fold-tab-{}", std::process::id()));
         super::pull_menu(
@@ -5756,30 +5714,30 @@ mod tests {
             },
         )
         .expect("push");
-        assert_eq!(app.scene().menu.tab, "GI");
+        assert_eq!(app.scene().menu.tab, "Pipeline");
         assert!(
             app.scene()
                 .menu
                 .collapsed
                 .iter()
-                .any(|name| name == "direct"),
+                .any(|name| name == "inspect"),
             "collapsed={:?}",
             app.scene().menu.collapsed
         );
         let saved = super::load_menu_folds(&dir).expect("fold file");
         assert!(
-            saved.iter().any(|name| name == "direct"),
+            saved.iter().any(|name| name == "inspect"),
             "fold file={saved:?}"
         );
 
-        // The lamps page left the section open, and the stored list already
-        // names it. Showing GI must not drop that fold.
-        ui.fold_section(super::section_id("direct"), false);
-        app.scene().menu.collapsed = vec!["direct".to_string()];
-        tracked_collapsed = vec!["direct".to_string()];
-        app.scene().menu.tab = "GI".into();
-        tracked_tab = "GI".into();
-        ui.select_tab(super::strip_id(0), super::tab_id("GI"));
+        // The cascades page left the section open, and the stored list already
+        // names it. Showing Pipeline must not drop that fold.
+        ui.fold_section(super::section_id("inspect"), false);
+        app.scene().menu.collapsed = vec!["inspect".to_string()];
+        tracked_collapsed = vec!["inspect".to_string()];
+        app.scene().menu.tab = "Pipeline".into();
+        tracked_tab = "Pipeline".into();
+        ui.select_tab(super::strip_id(0), super::tab_id("Pipeline"));
         let _ = genos_ui::button_panel_blocks(
             &mut ui,
             "stress",
@@ -5802,10 +5760,10 @@ mod tests {
             },
         )
         .expect("push again");
-        assert_eq!(app.scene().menu.tab, "GI");
+        assert_eq!(app.scene().menu.tab, "Pipeline");
         assert_eq!(
             app.scene().menu.collapsed,
-            vec!["direct".to_string()],
+            vec!["inspect".to_string()],
             "a fold on another page was dropped"
         );
         let _ = std::fs::remove_dir_all(&dir);

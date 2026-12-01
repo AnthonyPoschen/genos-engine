@@ -12,8 +12,8 @@
 // light moves that share of the way there each frame (push lamp.w, from the
 // frame's time and cone_gpu.rs CONE_BOUNCE_SECONDS); a field just resident
 // takes it at once. No lamp is looked up: a lamp costs only its points in
-// the lamp pass. One thread per fine-brick bit, then per coarse texel
-// (aprons too: a texel is lit as its own voxel, so an apron matches its
+// the lamp pass. One thread per fine-brick bit, then per coarse voxel
+// (aprons too: a voxel is lit as its own voxel, so an apron matches its
 // owner).
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 64) in;
@@ -27,7 +27,7 @@ const float CONE_KEY_INSET = 0.01;
 const float CONE_HALF_MAX = 16384.0;
 // Twice a half float's relative resolution (2^-10).
 const float CONE_HALF_GRAIN = 0.002;
-const uint CONE_PADDED_TEXELS = 1000u;
+const uint CONE_PADDED_VOXELS = 1000u;
 
 // The probe a face takes its light from: never one behind the face's plane
 // (more than CONE_CARRIED_BEHIND finest voxels: Anthony, 26 Nov 2026, a
@@ -143,7 +143,7 @@ bool carried(int level, vec3 seat, int face, vec3 n, out vec3 irradiance) {
                 // every such probe passed over a third of the bounce went
                 // (Anthony, 26 Nov 2026: too dark where the probes were
                 // culled; take a healthy probe near by).
-                bool sees = off <= max(CONE_CARRIED_BEFORE * cone_size(CONE_FINEST), CONE_HALF * cone_size(level));
+                bool sees = off <= max(CONE_CARRIED_BEFORE * cone_size(CONE_FINEST), CONE_HALF * cone_size(level)) || !cone_sight_light_on();
                 if (!sees) {
                     // To the probe's seat itself: cone_passing stops a step
                     // short of its end, and the surface the probe sits on
@@ -249,7 +249,7 @@ float sun_share(vec3 from, int level) {
 // The sun's light on a face at `from` facing `n`, `share` of it seen.
 vec3 sun_light(vec3 from, vec3 n, float share) {
     Lamp sun;
-    if (share <= 0.0 || !the_sun(from, sun)) {
+    if (!cone_sun_on() || share <= 0.0 || !the_sun(from, sun)) {
         return vec3(0.0);
     }
     vec3 target;
@@ -297,7 +297,8 @@ vec3 target_light(int level, ivec3 cell, int face, vec3 albedo, float share, boo
     }
     // The pixels take the cones' irradiance with SCENE_LAMBERT and direct
     // light over pi (cone_shade.comp); a voxel sends the same.
-    return albedo * (probe * SCENE_LAMBERT + sun_light(from, normal, share) * (1.0 / CONE_PI));
+    vec3 bounce_term = cone_bounce_on() ? probe * SCENE_LAMBERT : vec3(0.0);
+    return albedo * (bounce_term + sun_light(from, normal, share) * (1.0 / CONE_PI));
 }
 
 // Whether a face holds any light (its light words), and the field is not new.
@@ -310,7 +311,7 @@ bool face_lit(uint rg_word, uint b_word) {
 }
 
 // Each face's sun share: marched again this frame when `again`, else kept.
-// `words` are the record's or texel's two sun words; written when marched.
+// `words` are the record's or voxel's two sun words; written when marched.
 void face_suns(int level, ivec3 cell, bool again, inout uint word0, inout uint word1, out float shares[6]) {
     vec4 a = unpackUnorm4x8(word0);
     vec4 b = unpackUnorm4x8(word1);
@@ -411,13 +412,13 @@ void main() {
         return;
     }
     uint j = i - fine_threads;
-    if (j >= ctab.info.w * CONE_PADDED_TEXELS) {
+    if (j >= ctab.info.w * CONE_PADDED_VOXELS) {
         return;
     }
-    uint slot = j / CONE_PADDED_TEXELS;
-    uint k = j % CONE_PADDED_TEXELS;
+    uint slot = j / CONE_PADDED_VOXELS;
+    uint k = j % CONE_PADDED_VOXELS;
     ivec3 local = ivec3(int(k) % CONE_PADDED, (int(k) / CONE_PADDED) % CONE_PADDED, int(k) / (CONE_PADDED * CONE_PADDED));
-    uint t = cone_coarse_texel(slot, local);
+    uint t = cone_coarse_voxel(slot, local);
     uint o = ctab.info.y + slot * 4u;
     ivec3 cell = ivec3(int(ctab.table[o]), int(ctab.table[o + 1u]), int(ctab.table[o + 2u])) * CONE_BRICK + local - ivec3(1);
     int level = int(ctab.table[o + 3u]);
@@ -428,11 +429,11 @@ void main() {
     if (!any_area) {
         return;
     }
-    vec2 rg = unpackHalf2x16(ccoarse.cw[t + CONE_TEXEL_ALBEDO]);
-    vec3 albedo = vec3(rg, unpackHalf2x16(ccoarse.cw[t + CONE_TEXEL_ALBEDO + 1u]).x);
+    vec2 rg = unpackHalf2x16(ccoarse.cw[t + CONE_VOXEL_ALBEDO]);
+    vec3 albedo = vec3(rg, unpackHalf2x16(ccoarse.cw[t + CONE_VOXEL_ALBEDO + 1u]).x);
     float toward = uintBitsToFloat(pc.lamp.w);
     float shares[6];
-    face_suns(level, cell, sun_turn(j + 0x40000000u), ccoarse.cw[t + CONE_TEXEL_SUN], ccoarse.cw[t + CONE_TEXEL_SUN + 1u], shares);
+    face_suns(level, cell, sun_turn(j + 0x40000000u), ccoarse.cw[t + CONE_VOXEL_SUN], ccoarse.cw[t + CONE_VOXEL_SUN + 1u], shares);
     for (int d = 0; d < 6; d++) {
         if (unpackHalf2x16(ccoarse.cw[t + uint(2 * d + 1)]).y > 0.0) {
             write_light(ccoarse.cw[t + uint(2 * d)], ccoarse.cw[t + uint(2 * d + 1)], target_light(level, cell, d, albedo, shares[d], face_lit(ccoarse.cw[t + uint(2 * d)], ccoarse.cw[t + uint(2 * d + 1)])), toward);

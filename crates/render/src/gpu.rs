@@ -185,19 +185,9 @@ mod media_check;
 mod particle_pass;
 mod pass_sync;
 mod stage;
-mod texel_detail;
-mod texel_ray_cut;
 mod traffic;
 
-pub use texel_detail::TexelDetailPlant;
 pub use traffic::VkTraffic;
-
-/// Return lavapipe's compiler scratch to the OS. The software fixture calls
-/// this after it drops the device that planted the read-only scene, and before
-/// it opens the device that compiles the reader. A product frame does not call it.
-pub fn release_software_compiler_heap() {
-    texel_detail::release_compiler_heap();
-}
 
 #[path = "debug_view.rs"]
 mod debug_view;
@@ -1230,6 +1220,18 @@ impl Renderer {
                 lamp: saved_debug_view.lamp,
             };
         }
+        self.gpu.cone.debug_view_mode = self.debug.view.mode;
+        if world.scene.lighting.cone.enabled
+            && matches!(
+                self.debug.view.mode,
+                crate::ViewMode::Direct
+                    | crate::ViewMode::Bounce
+                    | crate::ViewMode::Light
+                    | crate::ViewMode::Voxels
+            )
+        {
+            self.debug.view.mode = crate::ViewMode::Full;
+        }
         self.debug.apply(&mut pack);
         self.debug.view = saved_debug_view;
         self.gpu.upload_scene(&pack)?;
@@ -1362,72 +1364,6 @@ impl Renderer {
     /// with `genos_math::media`. This does not present.
     pub fn media_closed_forms(&mut self) -> Result<[f32; 5], String> {
         self.gpu.media_closed_forms()
-    }
-
-    /// One lavapipe dispatch of `lighting_screen_probe_indirect` with the
-    /// production cache. The rows are the stage 3 covered and uncovered cases.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the device rejects the dispatch.
-    pub fn texel_detail_prod(&mut self) -> Result<Vec<f32>, String> {
-        self.gpu.texel_detail_prod()
-    }
-
-    /// Like [`Self::texel_detail_prod`], with the mover-pool slide measurement on
-    /// (`lamp.w = 1`).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the device rejects the dispatch.
-    pub fn texel_detail_prod_slide(&mut self) -> Result<Vec<f32>, String> {
-        self.gpu.texel_detail_prod_slide()
-    }
-
-    /// Compose stored-id lattice load (`GENOS_COMPOSE_NO_WALK`) for the mover
-    /// warm-up prior. Slide `warm_ok` locks the live gather only.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the device rejects the dispatch.
-    pub fn texel_detail_prod_compose_lattice(&mut self) -> Result<Vec<f32>, String> {
-        self.gpu.texel_detail_prod_compose_lattice()
-    }
-
-    /// Writing specialization with `lamp.x = 1`. The returned bytes are the
-    /// planted cache and key table. Drop this renderer before compiling the
-    /// reader: lavapipe keeps the compiler heap until the device is gone.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the device rejects the dispatch.
-    pub fn texel_detail_prod_plant(&mut self) -> Result<TexelDetailPlant, String> {
-        self.gpu.texel_detail_prod_plant()
-    }
-
-    /// The same production function compiled with `LIGHTING_SC_WRITES` false.
-    /// `plant` was captured by [`Self::texel_detail_prod_plant`] on a device
-    /// that has since been dropped.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the device rejects the dispatch.
-    pub fn texel_detail_prod_readonly(
-        &mut self,
-        plant: TexelDetailPlant,
-    ) -> Result<Vec<f32>, String> {
-        self.gpu.texel_detail_prod_readonly(plant)
-    }
-
-    /// One lavapipe dispatch of `lighting_compact_hold_texel_rays`.
-    ///
-    /// The rows are the stage 4 agreement cases. The shader does not trace.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the device rejects the dispatch.
-    pub fn texel_ray_cut(&mut self) -> Result<Vec<f32>, String> {
-        self.gpu.texel_ray_cut()
     }
 
     /// Milliseconds of one `media_check.comp` dispatch, from device timestamps.
@@ -2112,10 +2048,6 @@ struct Gpu {
     audio_fence: Handle,
     /// Lazy `media_check.comp` dispatch. Absent until the parity test asks.
     media_check: Option<media_check::Pipe>,
-    /// Lazy ADR 0039 stage 3 production dispatch. Absent until that test asks.
-    texel_detail: Option<texel_detail::Pipe>,
-    /// Lazy ADR 0039 stage 4 ray-cut dispatch. Absent until that test asks.
-    texel_ray_cut: Option<texel_ray_cut::Pipe>,
     /// Last `media_check.comp` timestamp span, milliseconds. `None` before a dispatch.
     media_ms: Option<f64>,
     /// Workgroups for the next media dispatch. The parity check uses 1.
@@ -3051,8 +2983,6 @@ impl Gpu {
                 audio_cmd: std::ptr::null_mut(),
                 audio_fence: std::ptr::null_mut(),
                 media_check: None,
-                texel_detail: None,
-                texel_ray_cut: None,
                 media_ms: None,
                 media_groups: 1,
                 particle_pass: None,
@@ -10231,8 +10161,6 @@ impl Gpu {
             self.destroy_buffer(&mut audio_rays);
             self.destroy_buffer(&mut audio_gains);
             self.destroy_media_check();
-            self.destroy_texel_detail();
-            self.destroy_texel_ray_cut();
             self.destroy_particle_pass();
             self.destroy_froxel();
             if !self.audio_fence.is_null() {

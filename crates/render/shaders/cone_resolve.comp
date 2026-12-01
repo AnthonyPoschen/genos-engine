@@ -31,6 +31,135 @@ const float CONE_MATCH_NEAR = 0.03;
 const int CONE_RESOLVE_LAMPS = 8;
 // Under this total weight the pixel has no match and gathers for itself.
 const float CONE_MATCH_LEAST = 0.05;
+const float CONE_DBG_GRID_WIDTH = 0.06;
+const float CONE_DBG_GRID_DARK = 0.35;
+const float CONE_DBG_BRIGHT = 1.5;
+const float CONE_DBG_MID = 0.6;
+const float CONE_DBG_LOW = 0.15;
+const float CONE_DBG_TILE_LINE = 0.08;
+
+vec3 cone_level_colour(int lod) {
+    if (lod <= 2) {
+        return vec3(CONE_DBG_LOW, CONE_DBG_BRIGHT, CONE_DBG_BRIGHT);
+    }
+    if (lod == 3) {
+        return vec3(CONE_DBG_LOW, CONE_DBG_BRIGHT, CONE_DBG_LOW);
+    }
+    if (lod == 4) {
+        return vec3(CONE_DBG_BRIGHT, CONE_DBG_BRIGHT, CONE_DBG_LOW);
+    }
+    if (lod == 5) {
+        return vec3(CONE_DBG_BRIGHT, CONE_DBG_MID, CONE_DBG_LOW);
+    }
+    if (lod == 6) {
+        return vec3(CONE_DBG_BRIGHT, CONE_DBG_LOW, CONE_DBG_LOW);
+    }
+    return vec3(CONE_DBG_BRIGHT, CONE_DBG_LOW, CONE_DBG_BRIGHT);
+}
+
+vec3 cone_debug_cascade_level(vec3 pos, vec3 n) {
+    int lo;
+    int hi;
+    float w_hi;
+    cone_pixel_levels(pos, lo, hi, w_hi);
+    float s = cone_spacing(hi, 0);
+    vec3 f = fract((pos - n * (CONE_HALF * CONE_HALF * s)) / s);
+    vec3 edge = min(f, vec3(1.0) - f);
+    float line = min(edge.x, min(edge.y, edge.z)) < CONE_DBG_GRID_WIDTH ? CONE_DBG_GRID_DARK : 1.0;
+    vec3 col = mix(cone_level_colour(lo), cone_level_colour(hi), w_hi);
+    return col * line;
+}
+
+vec3 cone_debug_voxel_field(vec3 pos, vec3 n) {
+    int face = cone_face(n);
+    int level = cone_held_level(CONE_FINEST, pos);
+    float s = cone_size(level);
+    ivec3 cell = cone_cell(pos, n, s);
+    if (level <= CONE_REFINE) {
+        uint rec = cone_record(level, cell);
+        if (rec != CONE_NO_BRICK) {
+            vec2 rg = unpackHalf2x16(crec.fv[rec + uint(2 * face)]);
+            vec2 ba = unpackHalf2x16(crec.fv[rec + uint(2 * face + 1)]);
+            if (ba.y > 0.0) {
+                return vec3(rg, ba.x) / ba.y;
+            }
+        }
+    } else {
+        uint slot = cone_entry(level, cell);
+        if (slot != CONE_NO_BRICK) {
+            uint t = cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
+            vec2 rg = unpackHalf2x16(ccoarse.cw[t + uint(2 * face)]);
+            vec2 ba = unpackHalf2x16(ccoarse.cw[t + uint(2 * face + 1)]);
+            if (ba.y > 0.0) {
+                return vec3(rg, ba.x) / ba.y;
+            }
+        }
+    }
+    return vec3(CONE_DBG_BRIGHT, 0.0, CONE_DBG_BRIGHT);
+}
+
+vec3 cone_debug_lamp_map(vec3 pos, vec3 n, bool two_sided) {
+    uint count = cone_map_lamps();
+    uint best = ~0u;
+    float best_lum = 0.0;
+    vec3 from = pos + n * CONE_SURFACE_LIFT;
+    for (uint id = 0u; id < count; id++) {
+        Lamp lamp = scene_lamp(id);
+        if (lamp.pos.w > CONE_SUN_MARK) {
+            continue;
+        }
+        vec3 target;
+        vec3 contrib = lamp_light(lamp, from, n, two_sided, target);
+        float lum = dot(contrib, CONE_LUMA);
+        if (lum > best_lum) {
+            best_lum = lum;
+            best = id;
+        }
+    }
+    if (best == ~0u) {
+        return vec3(CONE_DBG_LOW);
+    }
+    Lamp lamp = scene_lamp(best);
+    vec3 toward = pos - lamp.pos.xyz;
+    float far = length(toward);
+    if (far <= CONE_TINY) {
+        return vec3(CONE_DBG_LOW);
+    }
+    int wanted = cone_map_level(far, pos);
+    int level = -1;
+    uint side = 0u;
+    vec2 uv = cone_oct(toward / far);
+    for (int k = wanted; k >= 0; k--) {
+        uint s = CONE_MAP_SIDE << uint(k);
+        ivec2 c = min(ivec2(floor(uv * float(s))), ivec2(int(s) - 1));
+        ivec2 tile = c / int(CONE_MAP_TILE);
+        uint tw = cone_map_tile(best, k, tile);
+        if (cwork.w[tw + 1u] != 0u) {
+            level = k;
+            side = s;
+            break;
+        }
+    }
+    if (level < 0) {
+        return vec3(CONE_DBG_LOW);
+    }
+    vec2 at = uv * float(side);
+    ivec2 c = min(ivec2(floor(at)), ivec2(int(side) - 1));
+    uint word = cwork.w[cone_map_cells(best, level) + CONE_MAP_WORDS * uint(c.y * int(side) + c.x)];
+    uint mode = (word >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE;
+    vec3 col = vec3(CONE_DBG_LOW, CONE_DBG_MID, CONE_DBG_BRIGHT);
+    if (mode == CONE_MAP_ONE) {
+        col = vec3(CONE_DBG_LOW, CONE_DBG_BRIGHT, CONE_DBG_BRIGHT);
+    } else if (mode == CONE_MAP_EDGE) {
+        col = vec3(CONE_DBG_LOW, CONE_DBG_BRIGHT, CONE_DBG_LOW);
+    } else if (mode == CONE_MAP_COVERED) {
+        col = vec3(CONE_DBG_BRIGHT, CONE_DBG_LOW, CONE_DBG_LOW);
+    }
+    vec2 tf = fract(at / float(CONE_MAP_TILE));
+    vec2 te = min(tf, vec2(1.0) - tf);
+    float border = min(te.x, te.y) < CONE_DBG_TILE_LINE ? CONE_DBG_GRID_DARK : 1.0;
+    return col * border;
+}
 
 void main() {
     uvec2 p = gl_GlobalInvocationID.xy;
@@ -111,25 +240,38 @@ void main() {
             }
         }
     }
+    if (cone_resolve_debug_view()) {
+        uint view = cone_view();
+        vec3 dbg = view == CONE_VIEW_CASCADE_LEVEL
+            ? cone_debug_cascade_level(pos, n)
+            : (view == CONE_VIEW_VOXEL_FIELD ? cone_debug_voxel_field(pos, n) : cone_debug_lamp_map(pos, n, two_sided));
+        gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(dbg);
+        return;
+    }
     if (cone_probe_view()) {
         // A debug view (cone_cascades.view): its colour, in place of the light.
         gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(weight > 0.0 ? light / weight : vec3(0.0));
         return;
     }
+    uint view = cone_view();
+    bool want_bounce = cone_bounce_on() && view != CONE_VIEW_DIRECT;
+    bool want_lamps = cone_direct_lamps_on() && view != CONE_VIEW_BOUNCE;
+    bool want_sun = cone_sun_on() && view != CONE_VIEW_BOUNCE;
     ConeMetal metal;
     bool shiny = cone_metal(p, n, two_sided, metal);
     vec3 specular = vec3(0.0);
     vec3 irradiance = vec3(0.0);
     if (weight >= CONE_MATCH_LEAST) {
-        irradiance = light / weight;
-        if (shiny) {
-            specular += cone_metal_gathered(metal, irradiance);
+        vec3 bounce_irr = want_bounce ? light / weight : vec3(0.0);
+        irradiance = bounce_irr;
+        if (shiny && want_bounce) {
+            specular += cone_metal_gathered(metal, bounce_irr);
         }
         // The lamps: each one's light on this pixel, from its own distance
         // and angle to the lamp, by the share of it the probes see
         // (cone_lamp_share: no ray from the pixel).
         vec3 from = pos + n * CONE_SURFACE_LIFT;
-        for (int e = 0; e < CONE_RESOLVE_LAMPS; e++) {
+        for (int e = 0; e < CONE_RESOLVE_LAMPS && want_lamps; e++) {
             if (lamps[e] == 0u) {
                 break;
             }
@@ -145,10 +287,10 @@ void main() {
         cwork.w[cone_fill_at() + atomicAdd(cwork.w[CONE_FILL_COUNT], 1u)] = pixel;
     }
     uint emitted = gbuf_word(pixel, 3u);
-    vec3 glow = emitted == ~0u ? vec3(0.0) : lighting_unpack_rgb9e5(emitted);
-    bool edge;
-    vec3 sun = cone_sun(pos, n, two_sided, false, edge);
-    if (edge) {
+    vec3 glow = emitted == ~0u || view == CONE_VIEW_DIRECT || view == CONE_VIEW_BOUNCE ? vec3(0.0) : lighting_unpack_rgb9e5(emitted);
+    bool edge = false;
+    vec3 sun = want_sun ? cone_sun(pos, n, two_sided, false, edge) : vec3(0.0);
+    if (want_sun && edge) {
         // A shadow edge crosses the voxels about the pixel: the sun pass
         // (cone_sun.comp) marches its ray and adds its sun.
         sun = vec3(0.0);
@@ -156,10 +298,10 @@ void main() {
     }
     if (shiny) {
         vec3 toward;
-        if (cone_sun_toward(pos + n * CONE_SURFACE_LIFT, toward)) {
+        if (want_sun && cone_sun_toward(pos + n * CONE_SURFACE_LIFT, toward)) {
             specular += cone_metal_direct(metal, toward, sun);
         }
-        if (cone_specular_share(metal.rough) > 0.0) {
+        if (want_bounce && cone_specular_share(metal.rough) > 0.0) {
             // The specular pass (cone_specular.comp) adds its cone.
             cwork.w[cone_specular_at() + atomicAdd(cwork.w[CONE_SPECULAR_COUNT], 1u)] = pixel;
         }

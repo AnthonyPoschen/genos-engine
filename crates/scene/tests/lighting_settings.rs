@@ -14,14 +14,11 @@
     expect(clippy::unwrap_used, reason = "a test aborts when a fixture fails")
 )]
 
-//! Lighting settings: presets, the text form, and a scene file that overrides them.
+//! Lighting settings: presets, cone cascades isolation switches and views,
+//! the text form, and a scene file that overrides them.
 
 use genos_scene::{
-    load_str, AmbientMode, EngineSettings, LampPickMode, LightingPreset, LightingSettings,
-    LAMP_PICK_CANDIDATES_HIGH, LAMP_PICK_CANDIDATES_LOW, LAMP_PICK_CANDIDATES_MEDIUM,
-    LAMP_PICK_SPATIAL_RADIUS,
-    SurfaceCacheBlend, LIGHTING_BOUNCES_UNLIMITED, LIGHTING_DEFAULT_SC_FLAGS,
-    LIGHTING_TOGGLE_BOUNCE_ONLY, LIGHTING_TOGGLE_CELLS_ONLY, LIGHTING_TOGGLE_DIRECT_ONLY,
+    load_str, AmbientMode, ConeView, EngineSettings, LightingPreset, LightingSettings,
 };
 
 fn room() -> &'static str {
@@ -35,446 +32,82 @@ fn room() -> &'static str {
 }
 
 #[test]
-fn surface_cache_attach_movers_round_trips() {
-    let mut settings = LightingSettings::default();
-    assert!(settings.surface_cache.attach_movers);
-    settings
-        .set_key("surface_cache.attach_movers", "off")
-        .unwrap();
-    assert!(!settings.surface_cache.attach_movers);
-    let parsed = LightingSettings::parse(&settings.to_text()).unwrap();
-    assert!(!parsed.surface_cache.attach_movers);
-    assert_eq!(parsed.preset_label(), "custom");
-    settings
-        .set_key("surface_cache.attach_movers", "on")
-        .unwrap();
-    assert!(settings.surface_cache.attach_movers);
-    assert!(settings
-        .set_key("surface_cache.attach_movers", "maybe")
-        .is_err());
-}
-
-#[test]
-fn surface_cache_mover_texels_round_trips_and_presets() {
-    let high = LightingSettings::preset(LightingPreset::High);
-    assert_eq!(high.surface_cache.mover_texels, 32_768);
-    let medium = LightingSettings::preset(LightingPreset::Medium);
-    assert_eq!(medium.surface_cache.mover_texels, 16_384);
-    let low = LightingSettings::preset(LightingPreset::Low);
-    assert_eq!(low.surface_cache.mover_texels, 4_096);
-    let mut settings = high;
-    settings
-        .set_key("surface_cache.mover_texels", "1024")
-        .unwrap();
-    assert_eq!(settings.surface_cache.mover_texels, 1024);
-    let parsed = LightingSettings::parse(&settings.to_text()).unwrap();
-    assert_eq!(parsed.surface_cache.mover_texels, 1024);
-    settings
-        .set_key("surface_cache.mover_texels", "999999")
-        .unwrap();
-    settings.sanitize();
-    assert_eq!(settings.surface_cache.mover_texels, 32_768);
-}
-
-#[test]
-fn surface_cache_sh_probe_retire_round_trips() {
-    let high = LightingSettings::preset(LightingPreset::High);
-    assert!(high.surface_cache.sh_probe_retire);
-    let mut settings = high;
-    settings.set_key("surface_cache.sh_texel_detail", "off").unwrap();
-    settings
-        .set_key("surface_cache.sh_probe_retire", "on")
-        .unwrap();
-    assert!(settings.surface_cache.sh_probe_retire);
-    let parsed = LightingSettings::parse(&settings.to_text()).unwrap();
-    assert!(parsed.surface_cache.sh_probe_retire);
-    assert!(
-        !parsed.surface_cache.sh_texel_detail,
-        "probe retire does not turn the detail seed on"
-    );
-    settings
-        .set_key("surface_cache.sh_probe_retire", "off")
-        .unwrap();
-    assert!(!settings.surface_cache.sh_probe_retire);
-    assert!(settings
-        .set_key("surface_cache.sh_probe_retire", "maybe")
-        .is_err());
-}
-
-#[test]
-fn surface_cache_sh_texel_ray_cut_round_trips() {
-    let high = LightingSettings::preset(LightingPreset::High);
-    assert!(high.surface_cache.sh_texel_ray_cut);
-    let mut settings = high;
-    settings.set_key("surface_cache.sh_texel_detail", "off").unwrap();
-    settings
-        .set_key("surface_cache.sh_texel_ray_cut", "on")
-        .unwrap();
-    assert!(settings.surface_cache.sh_texel_ray_cut);
-    let parsed = LightingSettings::parse(&settings.to_text()).unwrap();
-    assert!(parsed.surface_cache.sh_texel_ray_cut);
-    assert!(
-        !parsed.surface_cache.sh_texel_detail,
-        "the ray cut does not turn the detail seed on"
-    );
-    settings
-        .set_key("surface_cache.sh_texel_ray_cut", "off")
-        .unwrap();
-    assert!(!settings.surface_cache.sh_texel_ray_cut);
-    assert!(settings
-        .set_key("surface_cache.sh_texel_ray_cut", "maybe")
-        .is_err());
-}
-
-#[test]
-fn surface_cache_sh_texel_detail_round_trips() {
-    let mut settings = LightingSettings::default();
-    assert!(settings.surface_cache.sh_texel_detail);
-    settings.set_key("surface_cache.sh_cells", "off").unwrap();
-    settings
-        .set_key("surface_cache.sh_texel_detail", "on")
-        .unwrap();
-    assert!(settings.surface_cache.sh_texel_detail);
-    let parsed = LightingSettings::parse(&settings.to_text()).unwrap();
-    assert!(parsed.surface_cache.sh_texel_detail);
-    assert!(
-        !parsed.surface_cache.sh_cells,
-        "texel detail does not turn the cell store on"
-    );
-    settings
-        .set_key("surface_cache.sh_texel_detail", "off")
-        .unwrap();
-    assert!(!settings.surface_cache.sh_texel_detail);
-    assert!(settings
-        .set_key("surface_cache.sh_texel_detail", "maybe")
-        .is_err());
-}
-
-#[test]
-fn surface_cache_sh_cells_round_trips() {
-    let mut settings = LightingSettings::default();
-    assert!(settings.surface_cache.sh_cells);
-    settings.set_key("surface_cache.sh_cells", "off").unwrap();
-    assert!(!settings.surface_cache.sh_cells);
-    let parsed = LightingSettings::parse(&settings.to_text()).unwrap();
-    assert!(!parsed.surface_cache.sh_cells);
-    assert_eq!(parsed.preset_label(), "custom");
-    settings.set_key("surface_cache.sh_cells", "on").unwrap();
-    assert!(settings.surface_cache.sh_cells);
-    assert!(settings.set_key("surface_cache.sh_cells", "maybe").is_err());
-}
-
-#[test]
-fn cells_only_toggle_parses() {
-    let mut settings = LightingSettings::default();
-    settings.set_key("toggles", "cells_only").unwrap();
-    assert_eq!(settings.experiments.toggles, LIGHTING_TOGGLE_CELLS_ONLY);
-    let parsed = LightingSettings::parse(&settings.to_text()).unwrap();
-    assert_eq!(parsed.experiments.toggles, LIGHTING_TOGGLE_CELLS_ONLY);
-}
-
-#[test]
-fn surface_cache_drain_sigma_round_trips_and_rejects_negatives() {
-    let mut settings = LightingSettings::default();
-    assert!((settings.surface_cache.drain_sigma - 4.0).abs() < 1.0e-6);
-    settings.set_key("surface_cache.drain_sigma", "2.5").unwrap();
-    let parsed = LightingSettings::parse(&settings.to_text()).unwrap();
-    assert!((parsed.surface_cache.drain_sigma - 2.5).abs() < 1.0e-6);
-    assert_eq!(parsed.preset_label(), "custom");
-    settings.set_key("surface_cache.drain_sigma", "0").unwrap();
-    assert_eq!(settings.surface_cache.drain_sigma, 0.0);
-    assert!(settings.set_key("surface_cache.drain_sigma", "-1").is_err());
-    assert!(settings.set_key("surface_cache.drain_sigma", "nan").is_err());
-    settings.surface_cache.drain_sigma = f32::INFINITY;
-    settings.sanitize();
-    assert!((settings.surface_cache.drain_sigma - 4.0).abs() < 1.0e-6);
-    settings.set_key("surface_cache.drain_sigma", "4").unwrap();
-    assert_eq!(settings.preset_label(), "high");
-}
-
-#[test]
-fn fine_band_distances_round_trip_and_the_rank_knobs_are_ignored() {
-    let settings = LightingSettings::default();
-    assert!((settings.surface_cache.fine_lod_create - 6.0).abs() < 1.0e-6);
-    assert!((settings.surface_cache.fine_lod_drop - 8.0).abs() < 1.0e-6);
-    let mut settings = settings;
-    settings.set_key("surface_cache.fine_lod_create", "4").unwrap();
-    settings.set_key("surface_cache.fine_lod_drop", "3").unwrap();
-    settings.set_key("surface_cache.fine_lod_lookahead", "1.5").unwrap();
-    settings.sanitize();
-    assert!((settings.surface_cache.fine_lod_drop - 4.0).abs() < 1.0e-6);
-    let parsed = LightingSettings::parse(&settings.to_text()).unwrap();
-    assert!((parsed.surface_cache.fine_lod_create - 4.0).abs() < 1.0e-6);
-    assert!((parsed.surface_cache.fine_lod_lookahead - 1.5).abs() < 1.0e-6);
-    let text = settings.to_text();
-    assert!(!text.contains("fine_budget_share"));
-    assert!(!text.contains("fine_screen_boost"));
-    assert!(!text.contains("fine_close_boost"));
-    let kept = text.clone();
-    settings
-        .set_key("surface_cache.fine_budget_share", "0.2")
-        .unwrap();
-    settings
-        .set_key("surface_cache.fine_screen_boost", "2")
-        .unwrap();
-    settings
-        .set_key("surface_cache.fine_close_boost", "0")
-        .unwrap();
-    assert_eq!(settings.to_text(), kept);
-}
-
-#[test]
-fn surface_cache_blend_and_firefly_sigma_round_trip() {
-    let mut settings = LightingSettings::default();
-    assert_eq!(settings.surface_cache.blend, SurfaceCacheBlend::Msme);
-    assert!((settings.surface_cache.firefly_sigma - 8.0).abs() < 1.0e-6);
-    settings.set_key("surface_cache.blend", "hold").unwrap();
-    settings
-        .set_key("surface_cache.firefly_sigma", "0")
-        .unwrap();
-    let parsed = LightingSettings::parse(&settings.to_text()).unwrap();
-    assert_eq!(parsed.surface_cache.blend, SurfaceCacheBlend::Hold);
-    assert_eq!(parsed.surface_cache.firefly_sigma, 0.0);
-    assert_eq!(parsed.preset_label(), "custom");
-    assert!(settings.set_key("surface_cache.blend", "snap").is_err());
-    assert!(settings
-        .set_key("surface_cache.firefly_sigma", "-2")
-        .is_err());
-    settings.set_key("surface_cache.blend", "msme").unwrap();
-    settings
-        .set_key("surface_cache.firefly_sigma", "8")
-        .unwrap();
-    assert_eq!(settings.preset_label(), "high");
-    settings
-        .set_key("surface_cache.ray_budget", "2048")
-        .unwrap();
-    settings.set_key("surface_cache.dormant_rays", "4").unwrap();
-    let budget = LightingSettings::parse(&settings.to_text()).unwrap();
-    assert_eq!(budget.surface_cache.ray_budget, 2048);
-    assert_eq!(budget.surface_cache.dormant_rays, 4);
-    settings
-        .set_key("surface_cache.dormant_rays", "20")
-        .unwrap();
-    assert_eq!(settings.surface_cache.dormant_rays, 16);
-    assert_eq!(budget.preset_label(), "custom");
-}
-
-#[test]
 fn the_engine_settings_trait_reads_and_writes_lighting() {
     let settings = LightingSettings::preset(LightingPreset::Low);
     let text = EngineSettings::to_text(&settings);
     let parsed = <LightingSettings as EngineSettings>::parse(&text).expect("parse");
     assert_eq!(parsed, settings);
     let mut edited = parsed;
-    EngineSettings::set_key(&mut edited, "probe_rays", "32").unwrap();
-    assert_eq!(edited.probes.rays, 32);
-    assert!(edited.direct.enabled);
+    EngineSettings::set_key(&mut edited, "cone_cascades.probe_px", "14").unwrap();
+    assert_eq!(edited.cone.probe_px, 14);
+    assert!(edited.cone.enabled);
     assert_eq!(edited.preset_label(), "custom");
     assert!(EngineSettings::to_text(&edited).starts_with("preset=custom\n"));
     let round =
         <LightingSettings as EngineSettings>::parse(&EngineSettings::to_text(&edited)).unwrap();
-    assert_eq!(round.probes.rays, 32);
+    assert_eq!(round.cone.probe_px, 14);
     assert_eq!(round.preset_label(), "custom");
-}
-
-#[test]
-fn lamp_pick_round_trips_and_rejects_a_bad_mode() {
-    let mut settings = LightingSettings::preset(LightingPreset::High);
-    assert_eq!(settings.lamp_pick.mode, LampPickMode::Reuse);
-    assert_eq!(settings.lamp_pick.candidates, LAMP_PICK_CANDIDATES_HIGH);
-    assert_eq!(settings.lamp_pick.radius, LAMP_PICK_SPATIAL_RADIUS);
-    assert!(settings.lamp_pick.unbiased);
-    assert_eq!(settings.direct.max_lights, 0);
-    settings.set_key("lamp_pick", "hits").unwrap();
-    settings.set_key("lamp_pick_candidates", "8").unwrap();
-    settings.set_key("lamp_pick_rays", "1").unwrap();
-    settings.set_key("lamp_pick_radius", "0").unwrap();
-    settings.set_key("lamp_pick_history", "20").unwrap();
-    settings.set_key("lamp_pick_unbiased", "1").unwrap();
-    settings.set_key("direct_lights", "3").unwrap();
-    let parsed = LightingSettings::parse(&settings.to_text()).unwrap();
-    assert_eq!(parsed, settings);
-    assert_eq!(parsed.direct.max_lights, 3);
-    assert_eq!(parsed.lamp_pick.rays, 1);
-    assert!(settings.set_key("lamp_pick", "restir").is_err());
-    settings.set_key("lamp_pick_samples", "2").unwrap();
-    assert_eq!(settings.lamp_pick.rays, 2);
-    assert_eq!(settings.direct.max_lights, 3);
-    settings.set_key("lamp_pick_reuse", "on").unwrap();
-    assert_eq!(settings.lamp_pick.mode, LampPickMode::Reuse);
-    settings.set_key("lamp_pick_reuse", "off").unwrap();
-    assert_eq!(settings.lamp_pick.mode, LampPickMode::Both);
-    assert_eq!(settings.lamp_pick.rays, 2);
-    settings
-        .set_key("lamp_pick", "reuse (experimental)")
-        .unwrap();
-    assert_eq!(settings.lamp_pick.mode, LampPickMode::Reuse);
-}
-
-#[test]
-fn gi_presets_shade_pixels_with_restir() {
-    let low = LightingSettings::preset(LightingPreset::Low);
-    assert!(low.restir_di);
-    assert_eq!(low.lamp_pick.mode, LampPickMode::Reuse);
-    assert_eq!(low.lamp_pick.candidates, LAMP_PICK_CANDIDATES_LOW);
-    assert_eq!(low.lamp_pick.radius, 0, "low is temporal only");
-    assert!(low.lamp_pick.unbiased);
-    let medium = LightingSettings::preset(LightingPreset::Medium);
-    assert!(medium.restir_di);
-    assert_eq!(medium.lamp_pick.mode, LampPickMode::Reuse);
-    assert_eq!(medium.lamp_pick.candidates, LAMP_PICK_CANDIDATES_MEDIUM);
-    assert_eq!(medium.lamp_pick.radius, LAMP_PICK_SPATIAL_RADIUS);
-    let high = LightingSettings::preset(LightingPreset::High);
-    assert!(high.restir_di);
-    assert_eq!(high.lamp_pick.mode, LampPickMode::Reuse);
-    assert_eq!(high.lamp_pick.candidates, LAMP_PICK_CANDIDATES_HIGH);
-    assert_eq!(high.lamp_pick.radius, LAMP_PICK_SPATIAL_RADIUS);
-    assert_eq!(
-        LightingSettings::preset(LightingPreset::Gi1Bounce)
-            .lamp_pick
-            .mode,
-        LampPickMode::Hits
-    );
-    for preset in [LightingPreset::Fallback, LightingPreset::DayCycle] {
-        let settings = LightingSettings::preset(preset);
-        assert_eq!(
-            settings.lamp_pick.mode,
-            LampPickMode::Off,
-            "{}",
-            preset.name()
-        );
-    }
-    let fallback = LightingSettings::preset(LightingPreset::Fallback);
-    // The reservoir samples every lamp. The old 8 was a production cap.
-    assert_eq!(fallback.direct.max_lights, 0);
-    assert_eq!(
-        LightingSettings::preset(LightingPreset::Low).direct.max_lights,
-        0
-    );
-    assert_eq!(
-        LightingSettings::preset(LightingPreset::Medium)
-            .direct
-            .max_lights,
-        0
-    );
-    assert!(!fallback.gi.enabled);
-}
-
-#[test]
-fn restir_pass_cost_round_trips_and_clamps() {
-    let mut settings = LightingSettings::default();
-    assert_eq!(settings.restir_spatial_neighbors, 4);
-    assert_eq!(settings.restir_spatial_radius, 2);
-    assert_eq!(settings.restir_resolution_scale, 1);
-    assert_eq!(settings.restir_candidates, 4);
-    assert_eq!(settings.restir_spatial_checkerboard, 0);
-    assert_eq!(settings.restir_split_passes, 0);
-    settings.set_key("restir_spatial_neighbors", "8").expect("neighbors");
-    settings.set_key("restir_resolution_scale", "9").expect("scale");
-    settings.set_key("restir_candidates", "0").expect("candidates");
-    assert_eq!(settings.restir_spatial_neighbors, 8);
-    assert_eq!(settings.restir_resolution_scale, 4);
-    assert_eq!(settings.restir_candidates, 1);
-    let parsed = LightingSettings::parse(&settings.to_text()).expect("parse");
-    assert_eq!(parsed.restir_spatial_neighbors, 8);
-    assert_eq!(parsed.restir_resolution_scale, 4);
-    assert_eq!(parsed.restir_candidates, 1);
 }
 
 #[test]
 fn the_text_form_round_trips_every_preset() {
     for preset in LightingPreset::all() {
         let settings = LightingSettings::preset(*preset);
-        let parsed = LightingSettings::parse(&settings.to_text()).expect(preset.name());
+        let text = settings.to_text();
+        assert!(
+            !text.contains("mover_texels") // retired
+                && !text.contains("sh_texel_detail") // retired
+                && !text.contains("denoise_launch")
+                && !text.contains("lamp_pick"),
+            "culled keys stay out of to_text for {}",
+            preset.name()
+        );
+        let parsed = LightingSettings::parse(&text).expect(preset.name());
         assert_eq!(parsed, settings, "{}", preset.name());
     }
 }
 
 #[test]
-fn fallback_is_direct_shadows_and_flat_ambient() {
-    let fallback = LightingSettings::preset(LightingPreset::Fallback);
-    assert!(fallback.direct.enabled);
-    assert!(fallback.shadows.enabled);
-    assert!(!fallback.gi.enabled);
-    assert_eq!(fallback.bounce.count, 0);
-    assert!(!fallback.probes.enabled);
-    assert!(!fallback.world_cache.enabled);
-    assert!(!fallback.denoiser.enabled);
-    assert!(!fallback.allocates_cache());
-    assert_eq!(fallback.ambient.mode, AmbientMode::Constant);
-    assert!(!fallback.gpu_buckets(1).compact);
-    assert!(!fallback.gpu_buckets(1).cache_rays);
-    assert!(fallback.gpu_buckets(1).direct);
-    assert!(fallback.gpu_buckets(1).shadows);
-}
+fn cone_isolation_switches_and_views_round_trip() {
+    let mut settings = LightingSettings::preset(LightingPreset::High);
+    assert!(settings.cone.enabled);
+    assert!(settings.cone.direct_lamps);
+    assert!(settings.cone.sun);
+    assert!(settings.cone.bounce);
+    assert!(settings.cone.world_layer);
+    assert!(settings.cone.sight_test);
+    assert_eq!(settings.cone.view, ConeView::Light);
 
-#[test]
-fn high_launches_the_screen_wavelet_and_the_key_overrides_it() {
-    let high = LightingSettings::preset(LightingPreset::High);
-    assert!(high.denoiser.screen);
-    assert!(high.to_text().contains("denoise_launch=screen"));
-    assert_eq!(high.preset_label(), "high");
-    for preset in LightingPreset::all() {
-        if *preset == LightingPreset::High {
-            continue;
-        }
-        let settings = LightingSettings::preset(*preset);
-        assert!(
-            !settings.denoiser.screen,
-            "{} keeps the hash launch",
-            preset.name()
-        );
-        assert!(
-            settings.to_text().contains("denoise_launch=hash"),
-            "{}",
-            preset.name()
-        );
+    for (key, value) in [
+        ("cone_cascades.direct_lamps", "off"),
+        ("cone_cascades.sun", "0"),
+        ("cone_cascades.bounce", "off"),
+        ("cone_cascades.world_layer", "false"),
+        ("cone_cascades.sight_test", "no"),
+    ] {
+        settings.set_key(key, value).expect(key);
     }
-    // `--denoise-launch` and `GENOS_LIGHTING_DENOISE_LAUNCH` overlay this key
-    // after the preset, the same path `set_key` uses.
-    let mut over = high.clone();
-    over.set_key("denoise_launch", "hash").unwrap();
-    assert!(!over.denoiser.screen);
-    assert!(over.to_text().contains("denoise_launch=hash"));
-    assert_eq!(over.preset_label(), "custom");
-    over.set_key("denoise_launch", "screen").unwrap();
-    assert!(over.denoiser.screen);
-    assert_eq!(over.preset_label(), "high");
-    over.set_key("denoise_screen", "off").unwrap();
-    assert!(!over.denoiser.screen);
-    over.set_key("denoise_screen", "on").unwrap();
-    assert!(over.denoiser.screen);
-    let parsed = LightingSettings::parse(&over.to_text()).unwrap();
-    assert!(parsed.denoiser.screen);
-    over.set_key("full_effort", "on").unwrap();
-    assert!(!over.denoiser.screen);
-    over.set_key("full_effort", "off").unwrap();
-    assert!(over.denoiser.screen);
-    assert_eq!(over, LightingSettings::preset(LightingPreset::High));
+    assert!(!settings.cone.direct_lamps);
+    assert!(!settings.cone.sun);
+    assert!(!settings.cone.bounce);
+    assert!(!settings.cone.world_layer);
+    assert!(!settings.cone.sight_test);
+
+    for view in ConeView::all() {
+        settings
+            .set_key("cone_cascades.view", view.name())
+            .expect(view.name());
+        assert_eq!(settings.cone.view, *view);
+        let parsed = LightingSettings::parse(&settings.to_text()).expect(view.name());
+        assert_eq!(parsed.cone.view, *view);
+        assert_eq!(parsed.cone, settings.cone);
+    }
+    assert!(settings.set_key("cone_cascades.view", "texels").is_err());
+    assert!(settings.set_key("cone_cascades.bounce", "maybe").is_err());
 }
 
 #[test]
-fn full_effort_spends_the_maximum_and_rewrites_every_pixel() {
-    let mut settings = LightingSettings::preset(LightingPreset::Low);
-    settings.set_key("full_effort", "on").unwrap();
-    assert!(settings.is_full_effort());
-    assert_eq!(settings.gi.budget_shift, 0);
-    assert_eq!(settings.probe_rays(), 64);
-    assert_eq!(settings.bounce.count, LIGHTING_BOUNCES_UNLIMITED);
-    assert_eq!(settings.denoiser.iterations, 5);
-    assert_eq!(settings.denoiser.dirty_fraction, 0.0);
-    assert!(!settings.compose_reuse);
-    assert_eq!(settings.direct.resolution_scale, 1);
-    assert_eq!(settings.preset_label(), "custom");
-    let text = settings.to_text();
-    let parsed = LightingSettings::parse(&text).unwrap();
-    assert!(parsed.is_full_effort());
-    settings.set_key("full_effort", "off").unwrap();
-    assert_eq!(settings, LightingSettings::preset(LightingPreset::High));
-}
-
-#[test]
-fn day_cycle_and_one_bounce_sit_between_fallback_and_low() {
+fn quality_presets_use_cone_cascades_and_fallback_stays_direct() {
     let names: Vec<_> = LightingPreset::all()
         .iter()
         .map(|preset| preset.name())
@@ -483,98 +116,66 @@ fn day_cycle_and_one_bounce_sit_between_fallback_and_low() {
         names,
         ["fallback", "day-cycle", "gi-1bounce", "low", "medium", "high"]
     );
+
+    let fallback = LightingSettings::preset(LightingPreset::Fallback);
+    assert!(!fallback.cone.enabled);
+    assert!(fallback.direct.enabled);
+    assert!(fallback.shadows.enabled);
+    assert!(!fallback.gi.enabled);
+    assert!(!fallback.allocates_cache());
+    assert_eq!(fallback.ambient.mode, AmbientMode::Constant);
+
     let day = LightingSettings::preset(LightingPreset::DayCycle);
+    assert!(!day.cone.enabled);
     assert!(!day.gi.enabled);
-    assert_eq!(day.bounce.count, 0);
     assert!(day.shadows.enabled);
     assert!(day.sky);
     assert_eq!(day.ambient.mode, AmbientMode::Curve);
     assert!(!day.allocates_cache());
-    let one = LightingSettings::preset(LightingPreset::Gi1Bounce);
-    assert!(one.gi.enabled);
-    assert_eq!(one.bounce.count, 1);
-    assert!(one.world_cache.enabled);
-    assert!(!one.denoiser.enabled);
-    assert!(!one.prefill);
-    assert_eq!(one.probe_rays(), 64);
-    assert!(!one.probes_this_frame(1));
-    assert!(one.cache_rays_this_frame(1));
-    assert!(!one.surface_cache.sh_texel_detail && !one.surface_cache.sh_probe_retire);
-    let fallback = LightingSettings::preset(LightingPreset::Fallback);
-    assert!(!fallback.surface_cache.sh_cells && !day.surface_cache.sh_cells);
-    assert!(!day.surface_cache.sh_texel_detail && !fallback.surface_cache.sh_probe_retire);
-    let high = LightingSettings::preset(LightingPreset::High);
-    assert_eq!(high.bounce.count, LIGHTING_BOUNCES_UNLIMITED);
-    assert_eq!(high.probe_rays(), 64);
-    assert_eq!(high.denoiser.iterations, 5);
-    assert!(high.world_cache.enabled);
-    assert!(high.prefill);
-}
 
-#[test]
-fn high_is_the_tuned_path() {
+    let one = LightingSettings::preset(LightingPreset::Gi1Bounce);
+    assert!(one.cone.enabled);
+    assert!(!one.cone.world_layer);
+    assert!(!one.gi.enabled);
+
+    let low = LightingSettings::preset(LightingPreset::Low);
+    assert!(low.cone.enabled);
+    assert_eq!(low.cone.probe_px, 24);
+    assert_eq!(low.cone.count, 3);
+    assert!(!low.cone.specular);
+
+    let medium = LightingSettings::preset(LightingPreset::Medium);
+    assert!(medium.cone.enabled);
+    assert_eq!(medium.cone.probe_px, 16);
+    assert_eq!(medium.cone.count, 4);
+    assert!(medium.cone.specular);
+
     let high = LightingSettings::default();
     assert_eq!(high.preset, LightingPreset::High);
-    assert!(high.gi.enabled);
-    assert_eq!(high.bounce.count, LIGHTING_BOUNCES_UNLIMITED);
-    assert_eq!(high.probe_rays(), 64);
-    assert_eq!(high.denoiser.iterations, 5);
-    assert!(high.denoiser.screen);
-    assert!(!high.denoiser.adaptive);
-    assert!(high.denoiser.plain());
-    let medium = LightingSettings::preset(LightingPreset::Medium);
-    assert_eq!(medium.denoiser.iterations, 3);
-    assert!(!medium.denoiser.screen);
-    assert!(!medium.denoiser.adaptive);
-    assert!(medium.denoiser.plain());
-    let low = LightingSettings::preset(LightingPreset::Low);
-    assert_eq!(low.denoiser.iterations, 1);
-    assert!(!low.denoiser.adaptive);
-    assert!(low.denoiser.plain());
-    assert!(high.surface_cache.sh_cells && high.surface_cache.sh_texel_detail);
-    assert!(high.surface_cache.sh_texel_ray_cut && high.surface_cache.sh_probe_retire);
-    assert!(medium.surface_cache.sh_cells && medium.surface_cache.sh_texel_detail);
-    assert!(medium.surface_cache.sh_texel_ray_cut && medium.surface_cache.sh_probe_retire);
-    assert!(!low.surface_cache.sh_cells && !low.surface_cache.sh_texel_detail);
-    assert!(!low.surface_cache.sh_texel_ray_cut && !low.surface_cache.sh_probe_retire);
-    assert!((high.denoiser.variance_threshold - 0.02).abs() < 1.0e-6);
-    assert_eq!(high.world_mode(), 3);
-    assert!(high.allocates_cache());
-    let buckets = high.gpu_buckets(1);
-    assert!(buckets.direct && buckets.shadows && !buckets.place && !buckets.probe_trace);
-    assert!(!buckets.gather && !buckets.filter);
-    assert!(buckets.cache && buckets.cache_rays && buckets.atrous && buckets.prefill);
+    assert!(high.cone.enabled);
+    assert_eq!(high.cone.probe_px, 12);
+    assert_eq!(high.cone.theta, 2);
+    assert_eq!(high.cone.count, 5);
+    assert!(high.cone.specular);
+    assert!(high.cone.world_layer);
+    assert!(!high.gi.enabled);
+    assert!(!high.allocates_cache());
 }
 
 #[test]
-fn a_partial_line_overlays_a_preset() {
-    let mut settings = LightingSettings::preset(LightingPreset::High);
-    settings.set_key("bounces", "1").unwrap();
-    settings.set_key("denoise_iters", "3").unwrap();
-    settings.set_key("denoise_adaptive", "on").unwrap();
-    assert_eq!(settings.bounce.count, 1);
-    assert_eq!(settings.denoiser.iterations, 3);
-    assert!(settings.denoiser.adaptive);
-    let text = settings.to_text();
-    assert!(text.contains("denoise_adaptive=1"));
-    let parsed = LightingSettings::parse(&text).unwrap();
-    assert!(parsed.denoiser.adaptive);
-    assert!(!settings.probes_this_frame(1));
-    assert!(settings.cache_rays_this_frame(1));
-    assert!(settings.atrous_this_frame(1));
-    let mut two = settings.clone();
-    two.set_key("bounces", "2").unwrap();
-    assert!(two.cache_rays_this_frame(1));
-    assert_eq!(two.world_mode(), 3);
-    let mut off = settings;
-    off.set_key("bounces", "0").unwrap();
-    assert!(!off.probes_this_frame(1));
-    assert!(!off.cache_rays_this_frame(1));
-    assert!(!off.atrous_this_frame(1));
-    assert!(!off.allocates_cache());
-    let mut bad = LightingSettings::preset(LightingPreset::High);
-    let err = bad.set_key("bounces", "4").unwrap_err();
-    assert!(err.contains("0, 1, 2"), "{err}");
+fn full_effort_switches_cone_cascades_to_full_resolution() {
+    let mut settings = LightingSettings::preset(LightingPreset::Low);
+    settings.set_key("full_effort", "on").unwrap();
+    assert!(settings.is_full_effort());
+    assert!(settings.cone.enabled);
+    assert_eq!(settings.cone.probe_px, 8);
+    assert_eq!(settings.cone.shade_scale, 1);
+    assert_eq!(settings.cone.count, 5);
+    assert_eq!(settings.preset_label(), "custom");
+    let parsed = LightingSettings::parse(&settings.to_text()).unwrap();
+    assert!(parsed.is_full_effort());
+    settings.set_key("full_effort", "off").unwrap();
+    assert_eq!(settings, LightingSettings::preset(LightingPreset::High));
 }
 
 #[test]
@@ -585,6 +186,7 @@ fn a_scene_file_overrides_the_lighting_defaults() {
     );
     let scene = load_str(&source).expect("scene");
     assert_eq!(scene.lighting.preset, LightingPreset::Fallback);
+    assert!(!scene.lighting.cone.enabled);
     assert!(!scene.lighting.gi.enabled);
     assert!(!scene.lighting.allocates_cache());
     assert_eq!(scene.lighting.direct.max_lights, 3);
@@ -686,62 +288,3 @@ fn the_ambient_curve_interpolates_and_scales_the_sky_from_noon() {
     assert_eq!(scene.lighting.ambient.mode, AmbientMode::Curve);
     assert!((scene.lighting.time_of_day - 9.0).abs() < 1.0e-5);
 }
-
-#[test]
-fn experiment_defaults_match_the_old_environment_defaults() {
-    for preset in LightingPreset::all() {
-        let x = LightingSettings::preset(*preset).experiments;
-        assert!(!x.cache_async);
-        assert_eq!(x.cache_hz, 0.0);
-        assert!(!x.cache_picks);
-        assert!(x.fill);
-        assert!(x.young_only);
-        assert_eq!(x.world_cap, 0);
-        assert_eq!(x.sc_settle, 0);
-        assert_eq!(x.sc_flags, LIGHTING_DEFAULT_SC_FLAGS);
-        assert_eq!(x.toggles, 0);
-    }
-    assert_eq!(LightingSettings::default().preset_label(), "high");
-}
-
-#[test]
-fn experiment_keys_round_trip() {
-    let mut settings = LightingSettings::default();
-    for (key, value) in [
-        ("cache_async", "on"),
-        ("cache_hz", "7.5"),
-        ("cache_picks", "1"),
-        ("fill", "off"),
-        ("young_only", "0"),
-        ("world_cap", "24"),
-        ("sc_settle", "300"),
-        ("sc_flags", "8192"),
-        ("toggles", "direct_only,bounce_only"),
-    ] {
-        settings.set_key(key, value).expect(key);
-    }
-    let x = settings.experiments;
-    assert!(x.cache_async && x.cache_picks && !x.fill && !x.young_only);
-    assert_eq!((x.cache_hz, x.world_cap, x.sc_settle, x.sc_flags), (7.5, 24, 300, 8192));
-    assert_eq!(x.toggles, LIGHTING_TOGGLE_DIRECT_ONLY | LIGHTING_TOGGLE_BOUNCE_ONLY);
-    let text = settings.to_text();
-    assert!(text.contains("toggles=direct_only,bounce_only"));
-    let parsed = LightingSettings::parse(&text).unwrap();
-    assert_eq!(parsed.experiments, x);
-    assert_eq!(parsed.preset_label(), "custom");
-    let back = LightingSettings::parse(&LightingSettings::default().to_text()).unwrap();
-    assert_eq!(back, LightingSettings::default());
-}
-
-#[test]
-fn experiment_keys_reject_bad_values() {
-    let mut settings = LightingSettings::default();
-    assert!(settings.set_key("toggles", "freeze_everything").is_err());
-    assert!(settings.set_key("sc_flags", "-1").is_err());
-    assert!(settings.set_key("fill", "maybe").is_err());
-    settings.set_key("world_cap", "5000").unwrap();
-    assert_eq!(settings.experiments.world_cap, 999);
-    settings.set_key("toggles", "none").unwrap();
-    assert_eq!(settings.experiments.toggles, 0);
-}
-
