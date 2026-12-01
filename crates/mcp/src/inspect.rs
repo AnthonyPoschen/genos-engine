@@ -138,11 +138,14 @@ pub fn set_scene_file(path: impl Into<std::path::PathBuf>) {
 }
 
 /// Replace the camera the frustum test uses. The entities are the host's scene.
-pub fn publish_scene(_scene: &Scene, camera: &Camera, aspect: f32) {
+///
+/// `aspect` is width divided by height. A finite positive value is stored for
+/// the view matrix. Anything else leaves the previous aspect in place.
+pub fn publish_scene(_scene: &Scene, camera: &Camera, aspect: f64) {
     let mut store = lock();
     store.camera = Some(camera.clone());
-    if aspect.is_finite() && aspect > 0.0 {
-        store.aspect = aspect;
+    if let Some(narrowed) = narrow_aspect(aspect) {
+        store.aspect = narrowed;
     }
 }
 
@@ -906,8 +909,9 @@ fn entities_in_view(args: &Value) -> Result<Value, String> {
         (camera, store.aspect)
     };
     let aspect = match args.get("aspect").and_then(Value::as_f64) {
-        Some(value) if value.is_finite() && value > 0.0 => narrow_aspect(value),
-        Some(_) => return Err("aspect is a positive number".into()),
+        Some(value) => {
+            narrow_aspect(value).ok_or_else(|| "aspect is a positive number".to_string())?
+        }
         None => stored_aspect,
     };
     let limit = match args.get("limit") {
@@ -2266,11 +2270,17 @@ fn vec3_of(value: genos_scene::Vec3) -> [f32; 3] {
     [value.x, value.y, value.z]
 }
 
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "aspect was checked finite and positive before the narrowing"
-)]
-fn narrow_aspect(value: f64) -> f32 {
-    value as f32
+/// Width/height as the `f32` the view matrix takes.
+///
+/// A non-finite, non-positive, or out-of-range ratio is rejected.
+fn narrow_aspect(value: f64) -> Option<f32> {
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let parsed = format!("{value}").parse::<f32>().ok()?;
+    if parsed.is_finite() && parsed > 0.0 {
+        Some(parsed)
+    } else {
+        None
+    }
 }

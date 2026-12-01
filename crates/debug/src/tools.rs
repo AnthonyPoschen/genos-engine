@@ -617,9 +617,10 @@ impl Tools {
     /// Run queued commands, put back the edits the example's update undid, and set
     /// the view. True when the example must read the picture back this frame.
     pub fn before_draw(&mut self, ctx: &mut Ctx) -> bool {
-        let aspect = f64::from(ctx.renderer.width().max(1)) / f64::from(ctx.renderer.height().max(1));
+        let aspect =
+            f64::from(ctx.renderer.width().max(1)) / f64::from(ctx.renderer.height().max(1));
         genos_mcp::inspect::pull_drawn(ctx.host.scene(), ctx.camera);
-        genos_mcp::inspect::publish_scene(ctx.host.scene(), ctx.camera, aspect as f32);
+        genos_mcp::inspect::publish_scene(ctx.host.scene(), ctx.camera, aspect);
         self.accept_commands(Some(ctx));
         genos_mcp::inspect::push_edits(ctx.host.scene());
         self.poll_scene_loads(ctx);

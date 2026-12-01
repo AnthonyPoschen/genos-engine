@@ -114,7 +114,7 @@ pub enum ToolResult {
 
 impl Host {
     pub fn new(scene: Scene, camera: Camera) -> Self {
-        crate::inspect::publish_scene(&scene, &camera, crate::inspect::aspect());
+        crate::inspect::publish_scene(&scene, &camera, f64::from(crate::inspect::aspect()));
         let host = Self {
             shared: std::sync::Arc::new(Shared {
                 inner: Mutex::new(Inner {
@@ -180,7 +180,11 @@ impl Host {
             let scene_before = inner.scene.clone();
             let pose_before = pose(&inner.camera);
             let result = body(&mut inner.scene, &mut inner.camera);
-            crate::inspect::publish_scene(&inner.scene, &inner.camera, crate::inspect::aspect());
+            crate::inspect::publish_scene(
+                &inner.scene,
+                &inner.camera,
+                f64::from(crate::inspect::aspect()),
+            );
             let scene_changed = inner.scene != scene_before;
             let pose_changed = pose(&inner.camera) != pose_before;
             if scene_changed {
