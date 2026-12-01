@@ -180,3 +180,112 @@ is `./genos-debug/verdict/pr-watch/state.json` unless `--state` is set.
 ```sh
 python3 scripts/verdict/pr-watch.py
 ```
+
+## RTX 4070 benchmark
+
+`scripts/verdict-4070.sh` scores a results directory from the bench and
+capture tools. It prints a metric table and one verdict line. Exit 0 is
+PASS, 1 is FAIL, and 2 is UNSURE. This script prints the table as well as
+the line, because the four numbers are the evidence. The same text is
+`verdict.txt` under `./genos-debug/verdict/4070/`, or under `--out`.
+
+```sh
+scripts/verdict-4070.sh ./genos-debug/4070
+scripts/verdict-4070.sh ./genos-debug/4070 --reference 52875490 --out ./genos-debug/verdict/4070
+```
+
+`GENOS_VERDICT_4070_REFERENCE` mirrors `--reference`. `GENOS_VERDICT_OUT`
+mirrors `--out`. The flag wins when both are set.
+
+### Pinned reference
+
+The default id is `52875490`, commit
+`528754908f83b9dd016687d2493b723155028529`
+(https://github.com/AnthonyPoschen/genos-engine/pull/302, 18 Nov 2026,
+"lighting: restore the uniform floor and rank the texel compose reads").
+The files live in `scripts/verdict/refs/52875490/`.
+
+| Metric | Pinned value | Where it was recorded |
+|---|---|---|
+| mid luma | 0.16 | PR 302 fill-knockout table, lavapipe hall 320×180 High, frame 40, middle third |
+| overall luma | 0.23 | Mean of that table's top 0.35, mid 0.16, and bottom 0.18 |
+| long-run energy | 127.74 | Not run on `52875490` (PR 302 left the 1280×720 frame 400). `66de65274fee9f18e8a7f46ab2959cd376fecaed` measured the uniform floor that commit restored: frame 400 whole-frame sRGB luma 127.74. The mid third on that line, 107.35, is not mid luma |
+| lighting ms | absent | No RTX 4070 `--profile-passes` or `GPU_MS` capture is stored for this commit |
+
+A candidate compared with this pin is UNSURE on lighting ms until
+`--reference` points at a directory that has a lighting sample.
+
+### What the directory contains
+
+The script reads every text file under the directory.
+
+- `--profile-passes` CSV. Header from `examples/stress/src/main.rs`:
+  `frame,candidates_ms,temporal_ms,spatial_ms,prepare_ms,shade_visibility_ms,cache_hit_shading_ms,cache_round_ms,sh_prep_ms,cache_rays_ms,compose_ms,filter_ms,direct_ms,compact_ms,lighting_span_ms`.
+  Lighting ms is the median of `lighting_span_ms`. That column is the
+  `lighting` field of `GPU_MS`. The first two draws are not rows.
+- `GPU_MS` lines, when the CSV is absent. `lighting=` is the sample.
+  `fps=` is recorded and is not a metric. `LIGHTING_MS total` is not the
+  sample: that total leaves pass 9 out.
+- Fill-knockout luma print:
+  `bands top T mid M bottom B left L right R`.
+  Mid luma is `M`. Overall luma is `(T + M + B) / 3`, the three vertical
+  thirds. The weights are linear Rec.709 (`pixel_luminance`).
+- Long-run energy print:
+  `fill energy: frame N sRGB luma all A mid M`.
+  The metric is `A` from the highest `N`. `M` on that line is the frame-400
+  middle third in sRGB codes and is not mid luma.
+- Other `fps=` lines (`BENCH`, a script log) mark the file as a timing log.
+  They do not fill lighting ms.
+
+When the CSV and a `GPU_MS` line both exist, the CSV is the sample. If the
+two medians differ by more than the pass tolerance, lighting ms is UNSURE.
+
+### Tolerances
+
+| Metric | PASS | FAIL | UNSURE |
+|---|---|---|---|
+| mid luma | within 0.01 | beyond 0.03 | between, or the noise band crosses either line |
+| overall luma | within 0.01 | beyond 0.03 | same |
+| long-run energy | within 2 sRGB codes | beyond 8 sRGB codes | same. 8 codes is the half-width of the fill-knockout window 120..136 around 128 |
+| lighting ms | within 5% of the reference | beyond 10% | same. 10% is twice 5%, `noise_multiple` in `crates/lighting-ref/lighting-ref.conf` |
+
+One sample has no noise band. Two samples use half the gap. More samples
+use half of p90 minus p10. A missing candidate sample or a missing reference
+sample is UNSURE. Different `GPU_MS` picture sizes are UNSURE for lighting ms.
+
+FAIL wins over UNSURE when one metric is outside and another is missing.
+The fast test is `python3 scripts/verdict/tests/test_4070.py`. A threshold
+change adds a fixture there first.
+
+The owner's machine produces the directory. Lavapipe times are not this
+verdict.
+
+```sh
+cargo run --release -p genos-stress -- --proof --size 2560x1440 --preset high \
+  --frames 90 --still-boxes --freeze-sun --dynamic 0 --gpu-times 30 \
+  --profile-passes ./genos-debug/4070/passes.csv
+```
+
+Redirect stderr into `./genos-debug/4070/fps.log` so the `GPU_MS` lines are
+in the directory. Copy the fill-knockout and `fill energy` lines from the
+`cargo test --release -p genos-stress --test fill_knockout -- --nocapture`
+log into that same directory. Those commands stay on the RTX 4070.
+
+### Networking
+
+- Replicated state: none. The verdict reads files the operator already wrote.
+- Authority: the machine that ran the capture.
+- Prediction / rollback: none.
+- Determinism: the same files and the same pin produce the same table.
+- Headless server: a server that does not shade does not produce the capture. The script itself does not open a device.
+
+### Failure modes
+
+| Failure | Probe |
+|---|---|
+| A metric file was not copied into the directory | That row says `missing` and the line is UNSURE |
+| The pin has no lighting sample | `lighting_ms` says reference missing |
+| `--profile-passes` and `GPU_MS` disagree | The row reason is `profile-passes and GPU_MS disagree` |
+| The noise band crosses the pass or fail line | The row reason is `noise band crosses the tolerance` |
+| The picture sizes in `GPU_MS` differ | The row reason is `picture size differs` |
+| The long run washed out (the old 175-code hall) | `long_run_energy` is FAIL |
