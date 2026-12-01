@@ -223,9 +223,15 @@ def _parse_log(path: Path, text: str, capture: Capture) -> None:
 
 
 def _choose_lighting(capture: Capture) -> None:
-    """Prefer the profile-passes CSV. A disagreeing GPU_MS median is recorded."""
+    """Prefer the profile-passes CSV. A disagreeing GPU_MS median is recorded.
+
+    Picture sizes stay on the series either way. Two ``GPU_MS`` sizes, or a
+    size that differs from the reference, are UNSURE even when the CSV is the
+    sample.
+    """
     csv_mid = capture.lighting_csv.median()
     gpu_mid = capture.lighting_gpu.median()
+    capture.lighting_ms.sizes.update(capture.lighting_gpu.sizes)
     if csv_mid is not None:
         capture.lighting_ms.values.extend(capture.lighting_csv.values)
         capture.lighting_ms.notes.extend(capture.lighting_csv.notes)
@@ -233,7 +239,6 @@ def _choose_lighting(capture: Capture) -> None:
             capture.lighting_ms.notes.append(f"gpu_ms_median={gpu_mid:.4f}")
         return
     capture.lighting_ms.values.extend(capture.lighting_gpu.values)
-    capture.lighting_ms.sizes.update(capture.lighting_gpu.sizes)
     capture.lighting_ms.notes.extend(capture.lighting_gpu.notes)
 
 

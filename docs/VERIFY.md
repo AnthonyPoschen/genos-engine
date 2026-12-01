@@ -251,7 +251,8 @@ two medians differ by more than the pass tolerance, lighting ms is UNSURE.
 
 One sample has no noise band. Two samples use half the gap. More samples
 use half of p90 minus p10. A missing candidate sample or a missing reference
-sample is UNSURE. Different `GPU_MS` picture sizes are UNSURE for lighting ms.
+sample is UNSURE. Different `GPU_MS` picture sizes are UNSURE for lighting ms,
+including when a `--profile-passes` CSV is the sample.
 
 FAIL wins over UNSURE when one metric is outside and another is missing.
 The fast test is `python3 scripts/verdict/tests/test_4070.py`. A threshold

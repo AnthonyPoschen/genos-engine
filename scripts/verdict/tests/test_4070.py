@@ -168,6 +168,26 @@ class Verdict4070Tests(unittest.TestCase):
             self.assertAlmostEqual(pin.long_run_energy.median() or 0.0, 127.74)
             self.assertIsNone(pin.lighting_ms.median())
 
+    def test_picture_size_disagrees_when_the_csv_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            reference = root / "reference"
+            results = root / "results"
+            write_run(
+                reference,
+                csv=passes_csv("8.2000"),
+                logs=gpu_line("8.200", size="2560x1440"),
+            )
+            write_run(
+                results,
+                csv=passes_csv("8.2000"),
+                logs=gpu_line("8.200", size="320x180"),
+            )
+            done = self.run_case(results, reference)
+            self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+            self.assertIn("picture size differs", done.stdout)
+            self.assertTrue(done.stdout.strip().splitlines()[-1].startswith("UNSURE "))
+
     def test_profile_passes_wins_and_a_far_gpu_ms_line_is_unsure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
