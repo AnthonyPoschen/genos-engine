@@ -16,15 +16,14 @@ When an author selects an object, the editor draws handles and the author drags 
 - Snap is a uniform step. Zero turns that snap off.
 - The overlay is lines and triangles after the frame. Strokes match `ScreenLine` (`a`, `b`, `width`, `color`). The default draw is x-ray (`depth_test` false). It does not change lighting, GI, or the scene shaders.
 - No mode is bound to a key. `editor_gizmo_mode` cycles or sets the mode.
-- The pose written today is the scene's: `move_placed` takes the translation, `Solid.yaw` takes the yaw about +Y. That yaw is `Quat::from_axis_angle` about +Y. Positive yaw turns local +X toward -Z, so local -Z turns toward -X. The camera's `look_direction` uses the other sign: its positive yaw aims toward +X. The gizmo writes `Solid.yaw`, not the camera yaw.
-- A scale that is not `(1, 1, 1)` stays on the subject. `scale_held` counts it. The scene stores unit scale until a TRS component lands.
+- The pose written today is the scene's local transform. `move_object` takes the translation. `set_rotation` takes the quaternion. `set_scale` takes the scale, and a scale that is not `(1, 1, 1)` is stored. `set_local` takes all three. `local_yaw` and `world_yaw` read the yaw about +Y. That yaw is `Quat::from_axis_angle` about +Y. Positive yaw turns local +X toward -Z, so local -Z turns toward -X. The camera's `look_direction` uses the other sign: its positive yaw aims toward +X. The gizmo writes the solid's rotation, not the camera yaw.
 
 ## Code
 
 - `crates/gizmo` (`genos-gizmo`): the registry, primitives, handles, picking, drag, undo, the pose gizmo, the vision gizmo, and the overlay lists.
 - `debug/gizmos` (`genos-gizmos`): `--check` writes `./genos-debug/gizmos/metrics.json`, `overlay.svg`, and `review.txt`. `--out` overrides that directory. `GENOS_GIZMOS_OUT` applies only when `--out` was omitted. Scenes are `debug/scenes/gizmos/*.gizmo`. `--scene` picks one. `--loop N` runs it from the start, N times. `--mutate axis_free` is the planted fault.
 - `crates/debug`: `editor_gizmo_list`, `editor_gizmo_select`, `editor_gizmo_mode`, `editor_gizmo_drive`, `editor_gizmo_undo`, `editor_gizmo_redo`, `editor_gizmo_settings`. They publish as `editor.gizmo_*`. A `picture` field wins over the live camera.
-- `crates/scene/tests/gizmo_pose.rs`: the host writes a drag with `move_placed` and `Solid.yaw`, then reads `world_yaw`.
+- `crates/scene/tests/gizmo_pose.rs`: the host writes a drag with `move_object`, `set_rotation`, and `set_scale`, then reads `local_yaw`, `world_yaw`, and the stored scale.
 
 The interaction core does not link the renderer. A host copies strokes into `ScreenLine` after the frame. This slice does not add that copy to the frame loop, so the running picture is unchanged.
 
@@ -36,7 +35,6 @@ A game does not draw gizmos and does not call this crate. The editor does.
 
 - There is no window and no hotkey. The scene picker is `--scene`. Presets are `front`, `above`, and `corner` in the scene file. Reset is loading the file again. Replay is `--loop` or a second `--scene` of the same file. The guided review is `review.txt` next to the SVG.
 - The frame loop does not consume the overlay yet. The SVG is the picture this slice produces.
-- Scale is held, not stored on the scene.
 - The vision gizmo is the custom example. It is not an NPC component on the scene. Its scalars are `range` (metres) and `angle_deg` (half-angle, degrees).
 - A selection is a list of scene-handle indices. Picking tests only that list. The handle cap is 64.
 
@@ -58,9 +56,9 @@ A game does not draw gizmos and does not call this crate. The editor does.
 |---|---|---|
 | Missed pick | The pointer is farther than `pick_px` from every handle. | `stats.misses`. A corner pixel hovers nothing. |
 | Axis leak | An axis drag changes another axis. | The translation's other components. `--mutate axis_free` makes `--check` fail. |
-| Ring sign | The yaw came out the wrong way. | `ring_degrees` in `metrics.json`. A quarter turn about +Y is +90 degrees of `Solid.yaw`. |
+| Ring sign | The yaw came out the wrong way. | `ring_degrees` in `metrics.json`. A quarter turn about +Y is +90 degrees of `local_yaw`. |
 | Stale generation | The subject was replaced during the drag. | `stats.stale_rejects`. `end` refuses and the preview is restored. |
-| Scale not stored | The scale is not unit and the scene cannot keep it. | `stats.scale_held` and `ScenePoseWrite.scale_held`. |
+| Scale dropped | A non-unit scale drag does not stay on the local transform. | `scale_x` in `metrics.json`, and `set_scale` read back by `--check`. |
 | Behind the camera | The grab does not project. | `stats.behind`. The drive returns an error. |
 | Snap off | A step of 0 does not quantise. | `editor_gizmo_settings`. `snap_translation` 0 leaves a 1.4 m drag at 1.4 m. |
 | Empty selection | Nothing is selected, so nothing is drawn. | The overlay stroke list is empty. |

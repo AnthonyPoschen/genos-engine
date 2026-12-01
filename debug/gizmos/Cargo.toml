@@ -14,3 +14,4 @@ path = "src/main.rs"
 [dependencies]
 genos-gizmo = { path = "../../crates/gizmo" }
 genos-math = { path = "../../crates/math" }
+genos-scene = { path = "../../crates/scene" }

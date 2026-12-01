@@ -8,7 +8,7 @@ The living note is [`docs/systems/editor/gizmos.md`](../systems/editor/gizmos.md
 
 Selecting a placed object in the editor should show handles the author can drag. Translate, rotate, and scale are three modes of one gizmo. A vision range, a light range, or a trigger volume is a different gizmo on the same object. The editor must not match on the component. The component opts in.
 
-The scene on `master` stores a translation and a yaw about +Y. `move_placed` writes the translation on the published store. `Solid.yaw` is the yaw, the same angle as `Quat::from_axis_angle` about +Y. Scale stays `(1, 1, 1)`. A full TRS component is in flight and is not on `master`. This decision writes the fields that exist today and keeps a scale the scene cannot store yet.
+The scene stores a local transform: translation, a quaternion, and a scale. `Scene::move_object` writes the translation. `set_rotation` writes the quaternion. `set_scale` writes the scale, including a scale that is not `(1, 1, 1)`. `set_local` writes all three. `local_yaw` and `world_yaw` read the yaw about +Y back from the quaternion, the same angle as `Quat::from_axis_angle` about +Y. This decision writes those fields. It does not keep a scale that the scene cannot store.
 
 The picture basis is the scene camera: Y up, yaw 0 of the camera looks along -Z, pixel `(0, 0)` is the top left. `ScreenLine` in `genos-render` is the existing overlay line (`a`, `b`, `width`, `color`).
 
@@ -20,7 +20,7 @@ Conner, Snibbe, Herndon, Robbins, Zeleznik, and van Dam, "Three-Dimensional Widg
 2. `GizmoSource` is registered under a component key (`pose`, `vision`). The editor's interaction core sees handles and constraints. It does not name the component.
 3. A gizmo declares primitives (line, arc, cone, disc, arrow, box, billboard) and handles. A handle has one constraint: an axis, a plane, a rotation ring, a uniform scale, an axis scale, or a scalar (a distance along a direction, or an angle on a plane).
 4. Picking tests screen distance and a ray test. Both must pass. The nearer handle wins. A drag projects onto the constraint that was armed at the press. Snap is a uniform step. Zero means snap is off. Multi-select applies one world delta to every selected subject that has the property.
-5. A drag writes through the subject's typed fields. One pointer-up is one undo step. The host copies the pose onto the scene with `move_placed` and `Solid.yaw`. A scale that is not unit stays on the subject and is marked held until a TRS component can store it.
+5. A drag writes through the subject's typed fields. One pointer-up is one undo step. The host copies the pose onto the scene with `move_object`, `set_rotation`, and `set_scale`, or with one `set_local`. A scale that is not unit is stored on the local transform.
 6. Handle length is a constant number of pixels. The world length is that count times metres-per-pixel at the handle's depth.
 7. The agent commands are `editor_gizmo_list`, `editor_gizmo_select`, `editor_gizmo_mode`, `editor_gizmo_drive`, `editor_gizmo_undo`, `editor_gizmo_redo`, and `editor_gizmo_settings`. They publish as `editor.gizmo_*`. A `picture` field on the command wins over the live camera.
 8. The draw is an overlay of lines and triangles after the frame. Strokes match `ScreenLine` field for field. The pass is depth-tested or x-ray. It is not an input to lighting, GI, or the scene shaders.
@@ -42,4 +42,4 @@ Conner, Snibbe, Herndon, Robbins, Zeleznik, and van Dam, "Three-Dimensional Widg
 
 ## Consequences
 
-`genos-gizmo` depends on `genos-math` and `genos-json`. The scene crate does not depend on it. A host test in `genos-scene` uses it as a dev-dependency and writes through `move_placed` and `Solid.yaw`. The debug binary is `genos-gizmos`. It has no window. The scene picker is `--scene`.
+`genos-gizmo` depends on `genos-math` and `genos-json`. The scene crate does not depend on it. A host test in `genos-scene` uses it as a dev-dependency and writes through `move_object`, `set_rotation`, and `set_scale`. The debug binary is `genos-gizmos`. It has no window. The scene picker is `--scene`. `--check` also writes a non-unit scale through `set_scale` and reads it back.

@@ -458,7 +458,7 @@ pub fn scene_forward(rotation: Quat) -> Vec3 {
     unit(rotation.rotate(Vec3::new(0.0, 0.0, -1.0)))
 }
 
-/// Yaw about +Y in radians, the value `Solid.yaw` and `world_yaw` store.
+/// Yaw about +Y in radians, the value `local_yaw` and `world_yaw` read.
 ///
 /// This is the angle passed to [`Quat::from_axis_angle`](genos_math::Quat::from_axis_angle)
 /// about +Y. Yaw 0 aims local -Z along world -Z. Positive yaw turns local +X
@@ -475,32 +475,25 @@ pub fn rotation_from_scene_yaw(yaw_radians: f32) -> Quat {
     Quat::from_axis_angle(Vec3::Y, yaw_radians)
 }
 
-/// What the scene writers can store today.
+/// The pose a host writes with `Scene::move_object`, `set_rotation`, and
+/// `set_scale`. `set_local` takes the same three fields as one local transform.
 ///
-/// `translation` is the `x, y, z` of `move_placed`. `yaw_radians` is
-/// `Solid.yaw`. `scale_held` is true when the scale is not `(1, 1, 1)`:
-/// the scene keeps unit scale until a TRS component lands, and the gizmo
-/// still keeps the scale on the subject.
+/// `yaw_radians` is what `local_yaw` reads back from `rotation`.
 #[derive(Clone, Copy, Debug)]
 pub struct ScenePoseWrite {
     pub translation: Vec3,
     pub yaw_radians: f32,
     pub rotation: Quat,
     pub scale: Vec3,
-    pub scale_held: bool,
 }
 
 #[must_use]
 pub fn scene_pose_write(translation: Vec3, rotation: Quat, scale: Vec3) -> ScenePoseWrite {
-    let scale_held = (scale.x - 1.0).abs() > 1.0e-4
-        || (scale.y - 1.0).abs() > 1.0e-4
-        || (scale.z - 1.0).abs() > 1.0e-4;
     ScenePoseWrite {
         translation,
         yaw_radians: scene_yaw_radians(rotation),
         rotation,
         scale,
-        scale_held,
     }
 }
 

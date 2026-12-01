@@ -4,6 +4,7 @@
 //! `./genos-debug/gizmos/` unless `--out` names another directory. It does
 //! not open a window. The scene picker is `--scene`.
 
+mod pose;
 mod scene_file;
 
 use std::fs;
@@ -182,6 +183,13 @@ pub fn shipped_scenes() -> &'static [(&'static str, &'static str)] {
 pub fn run_check(options: &Options) -> Result<CheckReport, String> {
     let axis_free = options.mutate.as_deref() == Some("axis_free");
     let report = self_check(axis_free)?;
+    let persisted = pose::scale_persists()?;
+    if (persisted - report.scale_x).abs() > 0.05 {
+        return Err(format!(
+            "the scene kept scale {persisted}, the drag wrote {}",
+            report.scale_x
+        ));
+    }
     for (name, text) in SCENES {
         let scene = run_scene(text, axis_free).map_err(|err| format!("{name}: {err}"))?;
         if scene.expects == 0 {
@@ -202,7 +210,7 @@ pub fn run_check(options: &Options) -> Result<CheckReport, String> {
 #[must_use]
 pub fn metrics_json(report: &CheckReport) -> String {
     format!(
-        "{{\n  \"axis_delta_x\": {axis:.6},\n  \"axis_off_axis\": {off:.6},\n  \"ring_degrees\": {ring:.6},\n  \"range_after\": {range:.6},\n  \"range_undone\": {undone:.6},\n  \"angle_after\": {angle:.6},\n  \"multi_delta\": {multi:.6},\n  \"screen_px\": {screen:.6},\n  \"strokes\": {strokes},\n  \"triangles\": {triangles},\n  \"stale_rejects\": {stale},\n  \"picks\": {picks},\n  \"misses\": {misses}\n}}\n",
+        "{{\n  \"axis_delta_x\": {axis:.6},\n  \"axis_off_axis\": {off:.6},\n  \"ring_degrees\": {ring:.6},\n  \"range_after\": {range:.6},\n  \"range_undone\": {undone:.6},\n  \"angle_after\": {angle:.6},\n  \"multi_delta\": {multi:.6},\n  \"scale_x\": {scale:.6},\n  \"screen_px\": {screen:.6},\n  \"strokes\": {strokes},\n  \"triangles\": {triangles},\n  \"stale_rejects\": {stale},\n  \"picks\": {picks},\n  \"misses\": {misses}\n}}\n",
         axis = report.axis_delta_x,
         off = report.axis_off_axis,
         ring = report.ring_degrees,
@@ -210,6 +218,7 @@ pub fn metrics_json(report: &CheckReport) -> String {
         undone = report.range_undone,
         angle = report.angle_after,
         multi = report.multi_delta,
+        scale = report.scale_x,
         screen = report.screen_px,
         strokes = report.strokes,
         triangles = report.triangles,

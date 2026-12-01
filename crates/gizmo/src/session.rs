@@ -1,8 +1,8 @@
 //! The gizmo session: selection, hover, drag, undo, and the agent commands.
 //!
 //! Edits land on the subjects here. A host copies [`scene_pose_write`] onto
-//! the scene with `move_placed` and `Solid.yaw`. The session does not open a
-//! socket and does not draw with Vulkan.
+//! the scene with `Scene::move_object`, `set_rotation`, and `set_scale`.
+//! The session does not open a socket and does not draw with Vulkan.
 
 use genos_json::{self, Value};
 use genos_math::{Quat, Vec3};
@@ -35,7 +35,6 @@ pub struct Stats {
     pub stale_rejects: u32,
     pub handles_tested: u32,
     pub primitives: u32,
-    pub scale_held: u32,
     pub capped: u32,
 }
 
@@ -337,9 +336,6 @@ impl Session {
         }
         let after = self.current_snapshots(&drag.before);
         if snapshots_differ(&drag.before, &after) {
-            if after.iter().any(|snap| scale_held(&snap.scale)) {
-                self.stats.scale_held = self.stats.scale_held.saturating_add(1);
-            }
             self.undo.push(Patch {
                 before: drag.before,
                 after,
@@ -1047,12 +1043,6 @@ fn snapshots_differ(before: &[Snapshot], after: &[Snapshot]) -> bool {
     })
 }
 
-fn scale_held(scale: &Vec3) -> bool {
-    (scale.x - 1.0).abs() > 1.0e-4
-        || (scale.y - 1.0).abs() > 1.0e-4
-        || (scale.z - 1.0).abs() > 1.0e-4
-}
-
 fn scale_along(scale: Vec3, rotation: Quat, direction: Vec3, factor: f32) -> Vec3 {
     let local = [
         rotation.rotate(Vec3::X).dot(direction).abs(),
@@ -1096,10 +1086,6 @@ fn subject_value(subject: &Subject, pose: &ScenePoseWrite, descs: &[GizmoDesc]) 
         ("yaw_radians", num(pose.yaw_radians)),
         ("yaw_deg", num(pose.yaw_radians.to_degrees())),
         ("scale", vec3_value(subject.scale)),
-        (
-            "scene_scale",
-            genos_json::string(if pose.scale_held { "held" } else { "unit" }),
-        ),
         ("scalars", genos_json::array(scalars)),
         ("gizmos", genos_json::array(gizmos)),
     ])
@@ -1153,7 +1139,6 @@ fn stats_value(stats: &Stats) -> Value {
             genos_json::int(i64::from(stats.handles_tested)),
         ),
         ("primitives", genos_json::int(i64::from(stats.primitives))),
-        ("scale_held", genos_json::int(i64::from(stats.scale_held))),
         ("capped", genos_json::int(i64::from(stats.capped))),
     ])
 }

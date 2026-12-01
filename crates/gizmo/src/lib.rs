@@ -7,9 +7,8 @@
 //!
 //! - Replicated state: none. The stroke list, the hover, and the drag live in
 //!   the editor process. The edit that a drag commits is a component write the
-//!   scene already replicates (`move_placed` for translation, `Solid.yaw` for
-//!   the yaw about +Y). A scale that is not `(1, 1, 1)` stays on the subject
-//!   until a TRS component can store it.
+//!   scene already replicates (`Scene::move_object` for translation,
+//!   `set_rotation` for the quaternion, `set_scale` for the scale).
 //! - Authority: the editor process. A runtime does not draw gizmos. The
 //!   component write uses the authority of the process that owns the scene.
 //! - Prediction / rollback: none. The undo stack is the editor's history, not
@@ -76,6 +75,8 @@ pub struct CheckReport {
     pub range_undone: f32,
     pub angle_after: f32,
     pub multi_delta: f32,
+    /// Local X scale after a `scale.x` drag that doubles the axis.
+    pub scale_x: f32,
     pub screen_px: f32,
     pub strokes: u32,
     pub triangles: u32,
@@ -100,6 +101,7 @@ pub fn self_check(axis_free: bool) -> Result<CheckReport, String> {
     let ring_degrees = check_ring(&mut session)?;
     let vision = check_vision(&mut session)?;
     let multi_delta = check_multi(&mut session)?;
+    let scale_x = check_scale(&mut session)?;
     let screen_px = check_screen_size()?;
     check_stale(&mut session)?;
     let drawn = check_overlay(&mut session)?;
@@ -115,6 +117,7 @@ pub fn self_check(axis_free: bool) -> Result<CheckReport, String> {
         range_undone: vision.1,
         angle_after: vision.2,
         multi_delta,
+        scale_x,
         screen_px,
         strokes: drawn.0,
         triangles: drawn.1,
@@ -283,6 +286,32 @@ fn check_multi(session: &mut Session) -> Result<f32, String> {
     Ok(a)
 }
 
+fn check_scale(session: &mut Session) -> Result<f32, String> {
+    session.set_mode(Mode::Scale);
+    session.set_picture(front_picture(200.0, 100.0));
+    session.replace(vec![Subject::pose(1, 1, Vec3::ZERO, 0.0)]);
+    let grab = session.grab(1, "scale.x").ok_or("scale.x missing")?;
+    let from = session.picture().project(grab).ok_or("scale behind")?;
+    let to = session
+        .picture()
+        .project(grab * 2.0)
+        .ok_or("scale target behind")?;
+    let report = session.drive(1, "scale.x", from, to)?;
+    if (report.scale.y - 1.0).abs() > 1.0e-3 || (report.scale.z - 1.0).abs() > 1.0e-3 {
+        return Err(format!("scale.x changed another axis: {:?}", report.scale));
+    }
+    if (report.scale.x - 2.0).abs() > 0.05 {
+        return Err(format!("scale.x became {:?}, expected 2", report.scale));
+    }
+    let kept = session.subject(1).ok_or("subject")?.scale.x;
+    if (kept - report.scale.x).abs() > 1.0e-4 {
+        return Err(format!(
+            "the scale drag did not stay on the subject: {kept}"
+        ));
+    }
+    Ok(report.scale.x)
+}
+
 fn check_screen_size() -> Result<f32, String> {
     let near = Picture::looking(
         Vec3::new(0.0, 0.0, 5.0),
@@ -311,6 +340,7 @@ fn check_screen_size() -> Result<f32, String> {
 }
 
 fn check_stale(session: &mut Session) -> Result<(), String> {
+    session.set_mode(Mode::Translate);
     session.replace(vec![Subject::pose(1, 1, Vec3::ZERO, 0.0)]);
     session.set_picture(front_picture(200.0, 100.0));
     let grab = session.grab(1, "translate.x").ok_or("stale grab")?;
