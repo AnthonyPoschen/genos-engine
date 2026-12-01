@@ -50,7 +50,7 @@ The lighting debug binary (`debug/lighting`) writes screenshots, dumps, and logs
 
 ## Lint before push
 
-Run `scripts/install-git-hooks.sh` once per clone. It installs a pre-push hook that runs `scripts/lint.sh` and leaves unrelated hook commands in place. Cloud bootstrap (`.cursor/install.sh`) runs the installer. A local hook is not enforcement: `git push --no-verify` skips it, and a clone does not have the hook until the installer runs. CI remains the authority. The baseline-growth check in `docs/LINT_RULES.md` is a proposal until Anthony confirms the label and the owner line.
+Run `scripts/install-git-hooks.sh` once per clone. It installs a pre-push hook that runs `scripts/lint.sh` and leaves unrelated hook commands in place. Cloud bootstrap (`.cursor/install.sh`) runs the installer. A local hook is not enforcement: `git push --no-verify` skips it, and a clone does not have the hook until the installer runs. CI remains the authority. File size and the compose SPIR-V ceiling are `scripts/max-file-size.sh`, documented in `docs/LINT_RULES.md`. Raising a recorded ceiling needs the label `baseline-growth-approved`, an owner line, and a commit that touches only baseline files.
 
 ## Lighting terminology
 

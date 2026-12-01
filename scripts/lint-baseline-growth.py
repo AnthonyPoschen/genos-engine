@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Proposal: fail a pull request that raises a lint baseline ceiling.
 
-This is a proposal for Anthony to confirm. It is not a confirmed rule and it
-is not a standing permission to raise a ceiling. The default label
-`baseline-growth-approved` is not a label this repository already has, and
-this script does not create one.
+The default label `baseline-growth-approved` is on the repository. This
+script does not create it, and it is not a standing permission to raise a
+ceiling. A raise still needs that label, an owner line, and a commit that
+touches only baseline files.
 
 An added entry is a path whose last-wins count is higher at the pull request
 head than at the merge-base of ``--base-sha`` (the pull request's base SHA)
@@ -12,10 +12,14 @@ and ``--head-sha``. A renamed path counts as an addition. A lower count, a
 deleted path, a reorder, or a duplicate that does not change the last-wins
 count passes.
 
-When anything was added, both of these are required:
+When anything was added, all of these are required:
 
 * the pull request carries the label from ``--label``
 * the previous line of that entry is ``# owner: <who> — <why>``
+* every commit in the range that raises a ceiling touches only baseline
+  files. A commit that lowers a count may change other files. The
+  introducing snapshot of ``lint/max-file-size.txt`` is that file's first
+  revision; later raises of it are gated like the other baselines.
 
 ``--label`` wins over ``GENOS_BASELINE_GROWTH_LABEL``. The environment
 variable applies only when ``--label`` is omitted. The owner line is a ``#``
@@ -54,7 +58,13 @@ OWNER_RE = re.compile(
 )
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-BASELINE_RE = re.compile(r"^lint/(?:.+/)?[^/]*baseline[^/]*\.txt$")
+# max-file-size.txt is the file-size ratchet. Its name does not contain
+# "baseline", so a gate that predates this pattern does not treat the
+# introducing snapshot as growth. Once this pattern is on the default
+# branch, a later raise of that file is growth.
+BASELINE_RE = re.compile(
+    r"^lint/(?:.+/)?(?:[^/]*baseline[^/]*\.txt|max-file-size\.txt)$"
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -337,6 +347,59 @@ def collect(repo: Path, base_sha: str, head_sha: str) -> tuple[str, list[Added]]
     return merge, added
 
 
+def _commit_paths(repo: Path, parent: str, commit: str) -> list[str]:
+    proc = _git(repo, ["diff-tree", "-r", "--name-only", "--no-commit-id", parent, commit])
+    if proc.returncode != 0:
+        raise GitError(f"cannot read the paths in {commit}. Fail closed.")
+    return [line for line in proc.stdout.decode("utf-8", errors="replace").splitlines() if line]
+
+
+def mixed_raise_commits(repo: Path, merge: str, head_sha: str) -> list[str]:
+    """Commits that raise a ceiling and also change a non-baseline path.
+
+    A lower count may share a commit with the code that removed the
+    violation. A raise may not: that commit's paths are all baseline files.
+    """
+    listed = _git(repo, ["rev-list", "--reverse", f"{merge}..{head_sha}"])
+    if listed.returncode != 0:
+        raise GitError("cannot list commits in the pull request. Fail closed.")
+    problems: list[str] = []
+    for commit in listed.stdout.decode("utf-8", errors="replace").splitlines():
+        commit = commit.strip()
+        if not SHA_RE.fullmatch(commit):
+            raise GitError("rev-list returned a non-sha. Fail closed.")
+        parent_proc = _git(repo, ["rev-parse", "--verify", f"{commit}^"])
+        if parent_proc.returncode != 0:
+            raise GitError(f"{commit} has no parent. Fail closed.")
+        parent = parent_proc.stdout.decode("utf-8", errors="replace").strip()
+        if not SHA_RE.fullmatch(parent):
+            raise GitError("parent is not a sha. Fail closed.")
+        paths = _commit_paths(repo, parent, commit)
+        baseline_paths = [path for path in paths if _is_baseline(path)]
+        if not baseline_paths:
+            continue
+        raised = False
+        for path in baseline_paths:
+            old = _file_at(repo, parent, path) or ""
+            new = _file_at(repo, commit, path) or ""
+            if additions_in_text(old, new, path):
+                raised = True
+                break
+        if not raised:
+            continue
+        others = [path for path in paths if not _is_baseline(path)]
+        if not others:
+            continue
+        shown = ", ".join(others[:4])
+        if len(others) > 4:
+            shown = f"{shown}, +{len(others) - 4} more"
+        problems.append(
+            f"{commit[:12]} raises a ceiling and also changes {shown}. "
+            "A raise belongs in a commit that touches only baseline files."
+        )
+    return problems
+
+
 def evaluate(
     repo: Path,
     base_sha: str,
@@ -347,6 +410,7 @@ def evaluate(
 ) -> Outcome:
     try:
         merge, added = collect(repo, base_sha, head_sha)
+        mixed = mixed_raise_commits(repo, merge, head_sha) if added else []
     except GitError as exc:
         return Outcome(2, (f"baseline-growth: {exc}",))
     except ParseError as exc:
@@ -363,7 +427,18 @@ def evaluate(
             labels = fetch_labels()
         except MetadataError as exc:
             return Outcome(2, (f"baseline-growth: {exc}",))
-    return judge(added, labels, required_label)
+    outcome = judge(added, labels, required_label)
+    if not mixed:
+        return outcome
+    messages = list(mixed)
+    if outcome.code != 0:
+        messages.extend(outcome.messages)
+    else:
+        messages.append(
+            "baseline-growth: the label and the owner lines are present. "
+            "The raise is still in a commit that changes other files."
+        )
+    return Outcome(1, tuple(messages))
 
 
 def resolve_label(flag: str | None, env: Mapping[str, str]) -> str:
