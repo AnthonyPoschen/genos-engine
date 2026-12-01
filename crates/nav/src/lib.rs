@@ -3,8 +3,8 @@
 //! Tiles are built from axis-aligned solids. Vertices are integer millimetres.
 //! A floor that continues into the next tile keeps a border portal on the
 //! shared edge. `AStarFunnel` searches the polygon graph and pulls a funnel
-//! through that corridor. This crate does not call Vulkan and it does not
-//! own `step`.
+//! through that corridor. A corner keeps the portal vertex's height. This
+//! crate does not call Vulkan and it does not own `step`.
 //!
 //! - Replicated state: none in this stage. The mesh and the planner stay on
 //!   the authority. `NavIntent` is a later stage.

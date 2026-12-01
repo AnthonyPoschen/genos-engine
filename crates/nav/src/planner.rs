@@ -163,8 +163,10 @@ struct Live {
 #[derive(Clone, Copy)]
 struct Portal {
     left_x: i32,
+    left_y: i32,
     left_z: i32,
     right_x: i32,
+    right_y: i32,
     right_z: i32,
 }
 
@@ -371,8 +373,10 @@ impl AStarFunnel {
         self.portals.clear();
         self.push_portal(Portal {
             left_x: start_at.x.get(),
+            left_y: start_at.y.get(),
             left_z: start_at.z.get(),
             right_x: start_at.x.get(),
+            right_y: start_at.y.get(),
             right_z: start_at.z.get(),
         });
         let hops = self.chain.len();
@@ -384,15 +388,19 @@ impl AStarFunnel {
             };
             self.push_portal(Portal {
                 left_x: left.x.get(),
+                left_y: left.y.get(),
                 left_z: left.z.get(),
                 right_x: right.x.get(),
+                right_y: right.y.get(),
                 right_z: right.z.get(),
             });
         }
         self.push_portal(Portal {
             left_x: goal_at.x.get(),
+            left_y: goal_at.y.get(),
             left_z: goal_at.z.get(),
             right_x: goal_at.x.get(),
+            right_y: goal_at.y.get(),
             right_z: goal_at.z.get(),
         });
         let before = self.points.capacity();
@@ -529,10 +537,13 @@ fn funnel(portals: &[Portal], start_at: Vertex, goal_at: Vertex, out: &mut Vec<V
         return;
     }
     let mut apex_x = portals[0].left_x;
+    let mut apex_y = portals[0].left_y;
     let mut apex_z = portals[0].left_z;
     let mut left_x = apex_x;
+    let mut left_y = apex_y;
     let mut left_z = apex_z;
     let mut right_x = apex_x;
+    let mut right_y = apex_y;
     let mut right_z = apex_z;
     let mut left_i = 0usize;
     let mut right_i = 0usize;
@@ -567,15 +578,23 @@ fn funnel(portals: &[Portal], start_at: Vertex, goal_at: Vertex, out: &mut Vec<V
                 ) > 0
             {
                 right_x = portal.right_x;
+                right_y = portal.right_y;
                 right_z = portal.right_z;
                 right_i = index;
             } else {
-                out.push(point_xz(left_x, left_z, start_at, goal_at));
+                out.push(point(
+                    Millimetre::new(left_x),
+                    Millimetre::new(left_y),
+                    Millimetre::new(left_z),
+                ));
                 apex_x = left_x;
+                apex_y = left_y;
                 apex_z = left_z;
                 right_x = apex_x;
+                right_y = apex_y;
                 right_z = apex_z;
                 left_x = apex_x;
+                left_y = apex_y;
                 left_z = apex_z;
                 right_i = left_i;
                 index = left_i + 1;
@@ -596,15 +615,23 @@ fn funnel(portals: &[Portal], start_at: Vertex, goal_at: Vertex, out: &mut Vec<V
                 ) < 0
             {
                 left_x = portal.left_x;
+                left_y = portal.left_y;
                 left_z = portal.left_z;
                 left_i = index;
             } else {
-                out.push(point_xz(right_x, right_z, start_at, goal_at));
+                out.push(point(
+                    Millimetre::new(right_x),
+                    Millimetre::new(right_y),
+                    Millimetre::new(right_z),
+                ));
                 apex_x = right_x;
+                apex_y = right_y;
                 apex_z = right_z;
                 left_x = apex_x;
+                left_y = apex_y;
                 left_z = apex_z;
                 right_x = apex_x;
+                right_y = apex_y;
                 right_z = apex_z;
                 left_i = right_i;
                 index = right_i + 1;
@@ -622,19 +649,6 @@ fn funnel(portals: &[Portal], start_at: Vertex, goal_at: Vertex, out: &mut Vec<V
     }
 }
 
-fn point_xz(x: i32, z: i32, start_at: Vertex, goal_at: Vertex) -> Vertex {
-    let y = if x == goal_at.x.get() && z == goal_at.z.get() {
-        goal_at.y
-    } else {
-        start_at.y
-    };
-    Vertex {
-        x: Millimetre::new(x),
-        y,
-        z: Millimetre::new(z),
-    }
-}
-
 /// Positive when `(cx, cz)` is left of the directed segment.
 fn side(ax: i32, az: i32, bx: i32, bz: i32, cx: i32, cz: i32) -> i64 {
     let bx = i64::from(bx) - i64::from(ax);
@@ -642,4 +656,52 @@ fn side(ax: i32, az: i32, bx: i32, bz: i32, cx: i32, cz: i32) -> i64 {
     let cx = i64::from(cx) - i64::from(ax);
     let cz = i64::from(cz) - i64::from(az);
     bx * cz - cx * bz
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{funnel, Portal};
+    use crate::tile::{Millimetre, Vertex};
+
+    fn at(x: i32, y: i32, z: i32) -> Vertex {
+        Vertex {
+            x: Millimetre::new(x),
+            y: Millimetre::new(y),
+            z: Millimetre::new(z),
+        }
+    }
+
+    fn portal(left: Vertex, right: Vertex) -> Portal {
+        Portal {
+            left_x: left.x.get(),
+            left_y: left.y.get(),
+            left_z: left.z.get(),
+            right_x: right.x.get(),
+            right_y: right.y.get(),
+            right_z: right.z.get(),
+        }
+    }
+
+    #[test]
+    fn a_funnel_corner_keeps_the_portal_vertex_height() {
+        let start = at(0, 100, 0);
+        let goal = at(0, 100, 4_000);
+        let raised = at(-1_000, 800, 1_000);
+        let portals = [
+            portal(start, start),
+            portal(raised, at(1_000, 800, 1_000)),
+            portal(at(2_000, 900, 500), at(2_000, 900, 500)),
+            portal(goal, goal),
+        ];
+        let mut points = Vec::new();
+        funnel(&portals, start, goal, &mut points);
+        let corner = points
+            .iter()
+            .find(|point| point.x.get() == -1_000)
+            .expect("left corner");
+        assert_eq!(corner.y.get(), 800);
+        assert_eq!(corner.z.get(), 1_000);
+        assert_eq!(points[0].y.get(), 100);
+        assert_eq!(points.last().expect("goal").y.get(), 100);
+    }
 }
