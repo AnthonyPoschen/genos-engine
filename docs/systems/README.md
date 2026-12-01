@@ -35,6 +35,7 @@ Each record uses these headings:
 - [Animation](animation.md) owns glTF skins, clip sampling, blends, the state machine, root motion, and the foot IK hook ([ADR 0038](../adr/0038-animation-adopts-design-and-fills-gaps.md)).
 - [Asset loading](asset-loading.md) is the design for import, offline cook, and async streaming of glTF models (ADR 0020).
 - [Editor status](editor-status.md) says where the editor stands and what is missing.
+- [Agent inspection](editor/agent-inspection.md) is the MCP catalogue of entities, assets and the current picture.
 - [Editor checklist](editor-checklist.md) is the running list for the editor and mesh work: the decisions, what is done, and what is next.
 - [Mesh workbench](mesh-workbench.md) is the mesh viewer and the agent's path to mesh-workbench: a workspace opens as a `mesh` scene and the picture follows its edits.
 - [Audio](audio.md) owns playback, Doppler, stereo image, and direct-path transmission. The plan for one mix and device-output-only writes is [audio-design.md](audio-design.md) ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).

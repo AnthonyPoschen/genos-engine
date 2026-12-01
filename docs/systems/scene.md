@@ -58,6 +58,7 @@ The crate is `crates/scene`, package `genos-scene`.
 - When `XDG_RUNTIME_DIR` is empty, the path is `/tmp/genos-mcp-<uid>/<pid>.json`.
 - The resource URI is `genos://scene`.
 - Handles are `floor`, `wall:<id>`, `solid:<id>`, and `light:<id>`.
+- Inspection ids are the store handles, `index:generation`. `list_entities`, `get_entity`, `entities_in_view` and `get_asset` read them. The record is [agent inspection](editor/agent-inspection.md).
 
 - `Wall.base` is the height of the underside. 0 stands on the floor. The script call `raised_wall(x, z, width, depth, height, base)` places a lintel, a sill, a beam or a roof slab.
 - `Solid.yaw` turns a square solid about +Y in radians, the sense of `Quat::from_axis_angle` about +Y. The collider, the picture and the light use it. A circle ignores it.

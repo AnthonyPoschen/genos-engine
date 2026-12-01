@@ -1339,6 +1339,82 @@ fn set_source(path: Option<PathBuf>) {
     }
 }
 
+/// The open workspace, for the agent catalogue. Texture slots keep names, not file paths.
+pub fn inspection(workspace: &Workspace, lift: f32) -> genos_mcp::inspect::MeshInspection {
+    genos_mcp::inspect::MeshInspection {
+        dir: workspace.dir.display().to_string(),
+        revision: workspace.revision,
+        lift,
+        parts: workspace.parts.iter().map(|part| part_inspection(part, &workspace.textures)).collect(),
+        textures: workspace
+            .textures
+            .iter()
+            .map(|texture| genos_mcp::inspect::MeshTextureInspection {
+                name: texture.name.clone(),
+                width: texture.width,
+                height: texture.height,
+            })
+            .collect(),
+        bones: workspace
+            .bones
+            .iter()
+            .map(|bone| genos_mcp::inspect::MeshBoneInspection { name: bone.name.clone(), parent: bone.parent.clone() })
+            .collect(),
+        clips: workspace
+            .clips
+            .iter()
+            .map(|clip| genos_mcp::inspect::MeshClipInspection { name: clip.name.clone(), duration: clip.duration })
+            .collect(),
+    }
+}
+
+fn part_inspection(part: &Part, textures: &[genos_workbench::TextureImage]) -> genos_mcp::inspect::MeshPartInspection {
+    let mut ids = part.vertex_ids.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut used = Vec::new();
+    for slot in &part.face_textures {
+        if let Some(index) = *slot {
+            if !used.contains(&index) {
+                used.push(index);
+            }
+        }
+    }
+    let submeshes = if part.face_ids.is_empty() {
+        0
+    } else if used.is_empty() {
+        1
+    } else {
+        used.len()
+    };
+    let (min, max) = part_bounds(part);
+    genos_mcp::inspect::MeshPartInspection {
+        object: part.object,
+        name: part.name.clone(),
+        vertices: u64::try_from(ids.len()).unwrap_or(u64::MAX),
+        triangles: u64::try_from(part.triangles()).unwrap_or(u64::MAX),
+        submeshes: u64::try_from(submeshes).unwrap_or(u64::MAX),
+        min,
+        max,
+        texture_names: used.iter().filter_map(|index| textures.get(*index).map(|texture| texture.name.clone())).collect(),
+    }
+}
+
+fn part_bounds(part: &Part) -> ([f32; 3], [f32; 3]) {
+    if part.positions.is_empty() {
+        return (part.origin, part.origin);
+    }
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for position in &part.positions {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(position[axis]);
+            max[axis] = max[axis].max(position[axis]);
+        }
+    }
+    (min, max)
+}
+
 /// The workspace a mesh scene draws: the replayed state, else `project.json`.
 pub fn load_shown(dir: &std::path::Path) -> Result<Workspace, String> {
     let source = SOURCE.lock().ok().and_then(|source| source.clone());
@@ -2851,6 +2927,10 @@ impl MeshView {
         // The mesh changed under the pose: sample it again.
         self.posed = None;
         self.repose = self.pose.is_some();
+        let lift = self.lift();
+        if let Some(workspace) = &self.workspace {
+            genos_mcp::inspect::publish_mesh(&inspection(workspace, lift));
+        }
     }
 
     /// Sample the pose again after a reload. A clip the edit removed leaves
