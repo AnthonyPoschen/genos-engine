@@ -1,4 +1,4 @@
-# 0044: The editor shell stays on genos-ui
+# 0045: The editor shell stays on genos-ui
 
 Status: **Proposed**. Anthony Poschen reviews this before the live editor drops its drawer. This file does not accept itself. The prototype in this change is a headless dock beside that drawer. It does not replace it.
 

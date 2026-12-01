@@ -124,7 +124,7 @@ Decisions 1 and 4 reverse what the first commits built: the viewer lives in `deb
 - [x] A top bar with a button for each menu page, in the editor only (`Program::top_bar`; `genos_ui::top_bar`). A click opens the page, a click on the open page's button closes it. Tests: `crates/ui/tests/top_bar.rs`, `the_top_bar_has_a_button_for_each_page_and_the_drawer_holds_one_page`. Read from pictures of the window (docked, floating, closed), and clicked with the real pointer by `mesh_pointer_check.sh`.
 - [x] The page is a drawer docked on the right edge, or a panel that drags: `float` and `dock` in its title bar, `place` on the menu settings and over MCP.
 - [x] The gizmo and the words on the picture stand clear of the bar and of a docked drawer (`MeshView::hud_inset`). The Objects panel opens on the left.
-- [ ] The picture gets narrower for a docked drawer. The renderer has no sub-viewport for the main picture. [ADR 0044](../adr/0044-editor-shell-stays-on-genos-ui.md) adds a viewport leaf that shows a clear-colour target. That leaf does not narrow this picture, and the drawer above is still the live editor.
+- [ ] The picture gets narrower for a docked drawer. The renderer has no sub-viewport for the main picture. [ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md) adds a viewport leaf that shows a clear-colour target. That leaf does not narrow this picture, and the drawer above is still the live editor.
 - [ ] `place` kept across runs, as the open page and the folds are.
 - [ ] The asset list on the left, in place of the Objects panel.
 - [ ] The right-click menu on an asset or an object (a right click in place; a right drag stays the box).

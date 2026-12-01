@@ -4,7 +4,7 @@ The UI owns layout, pointer hits, and the lighting panel. A menu and an in-game 
 
 ## Goal
 
-A game places UI on the viewport or on a world point. Focus, hover, and press change the look of an element. A player can drag a panel. On Omarchy, the lighting panel uses the current theme colors. A theme change updates those colors without a process restart. A camera frame shows the current frame rate and a line graph of stage time. The editor dock, the curve editor, and the node wires live in the same crate. [ADR 0044](../adr/0044-editor-shell-stays-on-genos-ui.md) is proposed. The live editor still uses the drawer below.
+A game places UI on the viewport or on a world point. Focus, hover, and press change the look of an element. A player can drag a panel. On Omarchy, the lighting panel uses the current theme colors. A theme change updates those colors without a process restart. A camera frame shows the current frame rate and a line graph of stage time. The editor dock, the curve editor, and the node wires live in the same crate. [ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md) is proposed. The live editor still uses the drawer below.
 
 ## Intent
 
@@ -107,7 +107,7 @@ P pauses the graph. A drag inspects one interval. L follows live frames again.
 
 ## Editor shell
 
-`DockShell` is the editor layout in [ADR 0044](../adr/0044-editor-shell-stays-on-genos-ui.md). It is not on the live editor window yet. The drawer in Intent stays the editor a person sees.
+`DockShell` is the editor layout in [ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md). It is not on the live editor window yet. The drawer in Intent stays the editor a person sees.
 
 The tree is three splits. The vertical split keeps the bottom leaf. The top row is the outliner, the viewport, and the inspector. A splitter is 6 pixels. A title is 22 pixels. A ratio stays in `0.15..=0.85`. The bottom leaf has two tabs: curves, then nodes.
 
@@ -145,7 +145,7 @@ The graph draws one point per 250 ms average, joined by 2 px lines (`ProfileView
 
 `FpsOverlay` is the small frame-rate plate. `genos-lighting` draws it at the bottom right when `Scene.fps_counter` is on. The plate shows frames per second and the average frame time in milliseconds. The number changes at `rate_hz`. The default is 4 Hz. A disabled overlay does not keep a window and does not build text.
 
-The editor shell does not sample a `VkImage`. The viewport leaf shows the clear colour, and `inspect` says `shown` is `clear`. There is no tear-off dock. The node graph is ports and wires, not a shader graph. There is no screen reader. A channel does not insert past 32 keys. The live editor still uses the drawer. [ADR 0044](../adr/0044-editor-shell-stays-on-genos-ui.md) deletes that drawer in a later step.
+The editor shell does not sample a `VkImage`. The viewport leaf shows the clear colour, and `inspect` says `shown` is `clear`. There is no tear-off dock. The node graph is ports and wires, not a shader graph. There is no screen reader. A channel does not insert past 32 keys. The live editor still uses the drawer. [ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md) deletes that drawer in a later step.
 
 The expansion into a full set of UI elements is planned in [plan.md](ui/plan.md). This record stays the behavior that is in the crate today. The crate does not open a socket. Dirty rectangles are not in this tree. PR #5 adds `DamageTracker`, and the plan marks every step that reads it with **requires #5**.
 
@@ -164,4 +164,4 @@ The plan's networking contract, stated here for the rubric:
 - The sun is a world-space indicator. It has no axis handles.
 - [ADR 0007](../adr/0007-native-calls-go-to-the-system-and-vulkan.md) keeps this reader on the Rust standard library.
 - The reader does not take a TOML crate or a file watcher.
-- [ADR 0044](../adr/0044-editor-shell-stays-on-genos-ui.md) keeps the editor dock, the curve editor, and the node wires on this crate. egui, iced, Slint, and Dear ImGui stay out.
+- [ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md) keeps the editor dock, the curve editor, and the node wires on this crate. egui, iced, Slint, and Dear ImGui stay out.
