@@ -11,21 +11,21 @@
 // enclosed rooms graded 40% to 85% too dark). A face a probe already holds
 // (a pixel's at that level) is left alone. World probes are
 // traced on CONE_WORLD_CASCADES cascades and nothing on screen reads them.
-// One thread a coarse texel of the field's bricks.
+// One thread a coarse voxel of the field's bricks.
 #extension GL_GOOGLE_include_directive : require
 layout(local_size_x = 64) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
 
-const uint CONE_PADDED_TEXELS = 1000u;
+const uint CONE_PADDED_VOXELS = 1000u;
 
 void main() {
     uint j = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
-    if (j >= ctab.info.w * CONE_PADDED_TEXELS) {
+    if (j >= ctab.info.w * CONE_PADDED_VOXELS) {
         return;
     }
-    uint slot = j / CONE_PADDED_TEXELS;
-    uint k = j % CONE_PADDED_TEXELS;
+    uint slot = j / CONE_PADDED_VOXELS;
+    uint k = j % CONE_PADDED_VOXELS;
     ivec3 local = ivec3(int(k) % CONE_PADDED, (int(k) / CONE_PADDED) % CONE_PADDED, int(k) / (CONE_PADDED * CONE_PADDED));
     // The brick's own voxels: the apron belongs to the brick beside it.
     if (any(lessThan(local, ivec3(1))) || any(greaterThan(local, ivec3(CONE_BRICK)))) {
@@ -50,7 +50,7 @@ void main() {
     if (reach > (level == CONE_WORLD_NEAR ? CONE_WORLD_NEAR_REACH : CONE_WORLD_FAR_REACH)) {
         return;
     }
-    uint t = cone_coarse_texel(slot, local);
+    uint t = cone_coarse_voxel(slot, local);
     for (int face = 0; face < 6; face++) {
         if (unpackHalf2x16(ccoarse.cw[t + uint(2 * face + 1)]).y <= 0.0) {
             continue;

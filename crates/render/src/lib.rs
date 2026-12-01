@@ -73,8 +73,7 @@ pub use gpu::{
     DebugView, DirectSample, DrawProfile, GiSample, GpuKind, LampPickCounts, LampReport,
     LampShadeGate, LightingAtrousStats,
     LightingChangeHead, LightingSunStats, MaterialStats, Renderer, ScreenLine, ScreenRect,
-    SettleStats, TexelDetailPlant, UnfilledControl, UnfilledStats, ViewMode, VkTraffic,
-    release_software_compiler_heap,
+    SettleStats, UnfilledControl, UnfilledStats, ViewMode, VkTraffic,
 };
 pub use hdr_output::{
     aces2_rec709, agx_display_linear, agx_rec709, bloom_commute_error, bloom_downsample,

@@ -159,23 +159,23 @@ pub struct ConeField {
     pub fine_bricks: Vec<u32>,
     pub fine_voxels: Vec<u32>,
     pub coarse_bricks: u32,
-    /// Texels along the atlas's x, y and z.
+    /// Voxels along the atlas's x, y and z.
     pub atlas: [u32; 3],
     /// Seven RGBA16F atlases: the six ways (rgb light sent, a area), then the
     /// lamps (rgb light, a area).
     pub faces: [Vec<u16>; 7],
-    /// One byte a texel: 255 where a surface is in the voxel or one of its 26
+    /// One byte a voxel: 255 where a surface is in the voxel or one of its 26
     /// neighbours.
     pub occupancy: Vec<u8>,
-    /// One word a texel: the voxel's seat word ([`seat_word`]), 0 where none.
+    /// One word a voxel: the voxel's seat word ([`seat_word`]), 0 where none.
     pub coarse_seats: Vec<u32>,
-    /// Three halves a texel: the voxel's mean albedo.
+    /// Three halves a voxel: the voxel's mean albedo.
     pub coarse_albedo: Vec<u16>,
-    /// Six halves a texel: for each way, where that way's surface lies along
+    /// Six halves a voxel: for each way, where that way's surface lies along
     /// its axis, in voxels from the voxel's low side (0 where it has none), so
     /// a probe of that face sits on its own side of a slab.
     pub coarse_planes: Vec<u16>,
-    /// Each coarse texel's ways' fronts ([`face_fronts`]), six halves a texel.
+    /// Each coarse voxel's ways' fronts ([`face_fronts`]), six halves a voxel.
     pub coarse_fronts: Vec<u16>,
     /// For every fine brick and every coarse brick, by its index (fine) or
     /// atlas slot (coarse): its brick coordinates and level, so a pass that
@@ -211,9 +211,9 @@ impl ConeField {
         (slot != NO_BRICK).then_some(slot)
     }
 
-    /// The texel of a coarse voxel in the atlases, or `None` where no brick is.
+    /// The voxel of a coarse voxel in the atlases, or `None` where no brick is.
     #[must_use]
-    pub fn texel(&self, level: u8, cell: [i32; 3]) -> Option<[u32; 3]> {
+    pub fn atlas_voxel(&self, level: u8, cell: [i32; 3]) -> Option<[u32; 3]> {
         if level <= PLANE_COARSEST {
             return None;
         }
@@ -274,7 +274,7 @@ impl ConeField {
             let (blue, area) = unpack_half2(self.fine_voxels[r + 2 * way + 1]);
             return Some((area, [red, green, blue]));
         }
-        let t = self.texel(level, cell)?;
+        let t = self.atlas_voxel(level, cell)?;
         let i = self.flat(t)? * 4;
         let f = self.faces.get(way)?;
         Some((half_to_f32(f[i + 3]), [half_to_f32(f[i]), half_to_f32(f[i + 1]), half_to_f32(f[i + 2])]))
@@ -370,7 +370,7 @@ impl ConeField {
                     let (hi_v, _) = unpack_half2(self.fine_voxels[r + 14 + 3 * d]);
                     (area, low[ax] + p0x * size, Some([low[u] + lo_u * size, low[u] + hi_u * size, low[v] + lo_v * size, low[v] + hi_v * size]))
                 } else {
-                    let Some(t) = self.texel(level, cell) else { continue };
+                    let Some(t) = self.atlas_voxel(level, cell) else { continue };
                     let Some(i) = self.flat(t) else { continue };
                     let area = half_to_f32(self.faces[d][i * 4 + 3]);
                     (area, low[ax] + half_to_f32(self.coarse_planes[i * 6 + d]) * size, None)
@@ -489,7 +489,7 @@ fn half_floor(v: f32) -> i32 {
 
 /// The scene's surfaces as points for the field, built on every core: as
 /// [`surface_points`], but only a triangle whose material has holes casts the
-/// short ray (which keeps a point only where the texel is not a hole, and
+/// short ray (which keeps a point only where the voxel is not a hole, and
 /// gives its albedo); a solid triangle's points read their albedo from the
 /// material at their texture coordinate.
 #[must_use]
@@ -1023,7 +1023,7 @@ impl FieldVoxels {
         let padded = u32::try_from(PADDED).unwrap_or(0);
         let slabs = coarse.div_ceil(ATLAS_BRICKS * ATLAS_BRICKS).max(1);
         let atlas = [ATLAS_BRICKS * padded, ATLAS_BRICKS * padded, slabs * padded];
-        let texels = usize::try_from(atlas[0] * atlas[1] * atlas[2]).unwrap_or(0);
+        let voxels = usize::try_from(atlas[0] * atlas[1] * atlas[2]).unwrap_or(0);
         let mut field = ConeField {
             levels,
             table,
@@ -1031,18 +1031,18 @@ impl FieldVoxels {
             fine_voxels: Vec::new(),
             coarse_bricks: coarse,
             atlas,
-            faces: std::array::from_fn(|_| vec![0u16; texels * 4]),
-            occupancy: vec![0u8; texels],
-            coarse_seats: vec![0u32; texels],
-            coarse_albedo: vec![0u16; texels * 3],
-            coarse_planes: vec![0u16; texels * 6],
-            coarse_fronts: vec![0u16; texels * 6],
+            faces: std::array::from_fn(|_| vec![0u16; voxels * 4]),
+            occupancy: vec![0u8; voxels],
+            coarse_seats: vec![0u32; voxels],
+            coarse_albedo: vec![0u16; voxels * 3],
+            coarse_planes: vec![0u16; voxels * 6],
+            coarse_fronts: vec![0u16; voxels * 6],
             fine_origins: vec![[0; 4]; usize::try_from(fine).unwrap_or(0)],
             coarse_origins: vec![[0; 4]; usize::try_from(coarse).unwrap_or(0)],
             voxels: self.cells.len(),
             points: self.points,
         };
-        // The coarse texels are looked up on every core, a share of the
+        // The coarse voxels are looked up on every core, a share of the
         // bricks each, then written in.
         let coarse_placed: Vec<(u8, [i32; 3], u32)> = placed.iter().copied().filter(|(l, _, _)| *l > PLANE_COARSEST).collect();
         let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
@@ -1050,7 +1050,7 @@ impl FieldVoxels {
         let atlas = field.atlas;
         let flat = |t: [u32; 3]| usize::try_from((t[2] * atlas[1] + t[1]) * atlas[0] + t[0]).ok();
         let near = &near;
-        let texels: Vec<Vec<PlacedTexel>> = std::thread::scope(|scope| {
+        let voxels: Vec<Vec<PlacedVoxel>> = std::thread::scope(|scope| {
             let handles: Vec<_> = coarse_placed
                 .chunks(chunk)
                 .map(|part| {
@@ -1081,12 +1081,12 @@ impl FieldVoxels {
                 .collect();
             handles.into_iter().filter_map(|h| h.join().ok()).collect()
         });
-        for (i, occupied, voxel) in texels.into_iter().flatten() {
+        for (i, occupied, voxel) in voxels.into_iter().flatten() {
             if occupied {
                 field.occupancy[i] = u8::MAX;
             }
             if let Some((voxel, seat, planes, fronts)) = voxel {
-                coarse_texel(&mut field, i, &voxel);
+                coarse_voxel(&mut field, i, &voxel);
                 field.coarse_seats[i] = seat;
                 let albedo = mean_albedo(&voxel);
                 field.coarse_albedo[i * 3..i * 3 + 3].copy_from_slice(&albedo.map(f32_to_half));
@@ -1169,7 +1169,7 @@ fn fill_blocks(field: &mut ConeField, placed: &[(u8, [i32; 3], u32)]) {
     }
 }
 
-/// A coarse voxel's texels in the face atlases at flat texel `i`.
+/// A coarse voxel's voxels in the face atlases at flat voxel `i`.
 /// The area way `d` of a voxel is written with: its own; or, where it has
 /// none and the way opposite has, that way's area negated: the surface's
 /// back. A back sends no light, seats no probe and takes none (every reader
@@ -1195,7 +1195,7 @@ fn plane_way(voxel: &Voxel, d: usize) -> Option<usize> {
     }
 }
 
-fn coarse_texel(field: &mut ConeField, i: usize, voxel: &Voxel) {
+fn coarse_voxel(field: &mut ConeField, i: usize, voxel: &Voxel) {
     for d in 0..6 {
         let light = voxel.light[d];
         field.faces[d][i * 4..i * 4 + 4].copy_from_slice(&[f32_to_half(light[0]), f32_to_half(light[1]), f32_to_half(light[2]), f32_to_half(written_area(voxel, d))]);
@@ -1292,9 +1292,9 @@ fn mean_albedo(voxel: &Voxel) -> V3 {
 /// level, cell, way, cover).
 pub type SunBlock = (f32, u8, [i32; 3], usize, f32);
 
-/// A coarse texel placed by a brick thread: (index, whether it is new, and
+/// A coarse voxel placed by a brick thread: (index, whether it is new, and
 /// its voxel, seat word and plane offsets when it has a surface).
-type PlacedTexel = (usize, bool, Option<(Voxel, u32, [u16; 6], [u16; 6])>);
+type PlacedVoxel = (usize, bool, Option<(Voxel, u32, [u16; 6], [u16; 6])>);
 
 /// it can sit just outside the cell). 0 when the voxel has no surface.
 #[must_use]
@@ -1517,8 +1517,8 @@ mod tests {
                 let at = field.record(level, cell).expect("a fine record");
                 field.fine_voxels[at + FINE_SEAT]
             } else {
-                let t = field.texel(level, cell).expect("a coarse texel");
-                field.coarse_seats[field.flat(t).expect("texel")]
+                let t = field.atlas_voxel(level, cell).expect("a coarse voxel");
+                field.coarse_seats[field.flat(t).expect("voxel")]
             };
             let seat = seat_point(word, cell, size).expect("a seat");
             // On the wall plane, inside the voxel's square of the wall.
@@ -1538,14 +1538,14 @@ mod tests {
         let level = PLANE_COARSEST + 1;
         let size = voxel_size(level);
         // The wall voxel at the high y edge of a brick, read from the brick
-        // above through its apron: the same texel values.
+        // above through its apron: the same voxel values.
         let cell = cell_of([1.0 - 0.1 * size, 7.5 * size, 0.3], size);
-        let t = field.texel(level, cell).expect("a brick");
+        let t = field.atlas_voxel(level, cell).expect("a brick");
         let above = [cell[0], cell[1] + 1, cell[2]];
-        let ta = field.texel(level, above).expect("the brick above");
-        // The apron texel under `above` in its brick is one below it in y.
+        let ta = field.atlas_voxel(level, above).expect("the brick above");
+        // The apron voxel under `above` in its brick is one below it in y.
         let apron = [ta[0], ta[1] - 1, ta[2]];
-        let i = field.flat(t).expect("texel") * 4;
+        let i = field.flat(t).expect("voxel") * 4;
         let j = field.flat(apron).expect("apron") * 4;
         assert_eq!(field.faces[0][i..i + 4], field.faces[0][j..j + 4]);
         assert!(half_to_f32(field.faces[0][i + 3]) > 0.0);

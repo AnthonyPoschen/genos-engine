@@ -619,6 +619,12 @@ fn gate_lighting(preset: Option<LightingPreset>, specular: bool) -> LightingSett
         settings.gi.enabled = true;
         settings
     };
+    if settings.cone.enabled {
+        settings.cone.enabled = false;
+        settings.direct.enabled = true;
+        settings.restir_di = true;
+        settings.lamp_pick = genos_scene::LampPickSettings::reservoir(8, 16);
+    }
     settings.direct.max_lights = 0;
     settings.sky = false;
     settings.ambient.mode = AmbientMode::Off;

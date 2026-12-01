@@ -54,6 +54,27 @@ fn shipped_hall() -> World {
 /// of both schedules, kept four captures at any start phase within 0.10%.
 const SETTLE_FRAMES: usize = 16;
 
+fn wait_cone_ready(
+    window: &mut Window,
+    renderer: &mut Renderer,
+    world: &World,
+    camera: &Camera,
+) {
+    if !world.scene.lighting.cone.enabled {
+        return;
+    }
+    let mut ready = false;
+    for _ in 0..3000 {
+        let _ = PresentedFrame::from_draw(window, renderer, world, camera);
+        let stats = renderer.cone_stats().expect("cone stats");
+        if stats.first().is_some_and(|s| s.probes > 0) && renderer.cone_field_fine() {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "the cone field never became resident");
+}
+
 fn settled(
     window: &mut Window,
     renderer: &mut Renderer,
@@ -62,7 +83,11 @@ fn settled(
     view: DebugView,
 ) -> PresentedFrame {
     renderer.set_debug_view(view);
-    renderer.reset_lighting_cache();
+    if world.scene.lighting.cone.enabled {
+        wait_cone_ready(window, renderer, world, camera);
+    } else {
+        renderer.reset_lighting_cache();
+    }
     let mut frame = None;
     for _ in 0..SETTLE_FRAMES {
         frame = Some(PresentedFrame::from_draw(window, renderer, world, camera));
