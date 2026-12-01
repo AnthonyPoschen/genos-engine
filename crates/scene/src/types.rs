@@ -235,6 +235,12 @@ pub struct Scene {
     pub(crate) light_order: Vec<SceneHandle>,
     /// Parent writes a walk rejected because they would cycle.
     pub cycle_rejects: u32,
+    /// Field patches. A one-field edit does not clone the scene.
+    pub(crate) edits: crate::edit::UndoRing,
+    /// Full-scene clones taken to detect an edit. A one-field edit leaves this at 0.
+    pub full_compares: u32,
+    /// Times a live script ran. Physics replay does not increment it.
+    pub rhai_calls: u32,
     /// World pose of each draw-list row. Filled when the store clock or the
     /// floor position changes, then read by index.
     pub(crate) poses: PoseCache,

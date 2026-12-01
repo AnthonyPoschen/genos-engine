@@ -4,6 +4,7 @@
 //! Positions and directions use `genos-math`.
 
 mod animation;
+mod edit;
 mod camera;
 mod codimation;
 mod debug_settings;
@@ -73,6 +74,8 @@ pub use reflections::{
     check_reflection_arg, reflection_flag_needs_value, Caustics, ReflectionCli, ReflectionEnv,
     ReflectionSettings, ReflectionTracer,
 };
+pub use edit::EditError;
+pub use genos_ecs::SceneHandle;
 pub use script::{load_path, load_str};
 pub use settings::EngineSettings;
 pub use types::{
