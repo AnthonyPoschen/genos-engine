@@ -12,7 +12,7 @@ This plan is based on `gi-v2`. PR #5 (`cursor/frame-output-reuse-6556`) adds `Da
 
 ## Global Constraints
 
-- [ADR 0007](../../adr/0007-native-calls-go-to-the-system-and-vulkan.md): engine code calls the operating system or Vulkan. A third-party crate does not own the window, the input, the renderer, the audio, or the network. The Rust standard library stays. When the standard library has no equivalent, the helper lives in this repository. Dear ImGui, egui, Slint, Yoga, Taffy, HarfBuzz, Parley, AccessKit, and any UI markup crate stay out.
+- [ADR 0007](../../adr/0007-native-calls-go-to-the-system-and-vulkan.md): engine code calls the operating system or Vulkan. A third-party crate does not own the window, the input, the renderer, the audio, or the network. The Rust standard library stays. When the standard library has no equivalent, the helper lives in this repository. Dear ImGui, egui, Slint, Yoga, Taffy, HarfBuzz, Parley, AccessKit, and any UI markup crate stay out. [ADR 0044](../../adr/0044-editor-shell-stays-on-genos-ui.md) confirms that ban and puts the editor dock, the curve editor, and the node wires on this crate.
 - [ADR 0009](../../adr/0009-rhai-is-the-scripting-language.md): Rhai is the scripting language. This plan does not add a second UI language.
 - The workspace denies compiler warnings. `cargo build --workspace` passes. Run `cargo test -p <crate>` for every crate a step touches. A new file in an existing crate inherits the workspace lints.
 - `genos-ui` does not open a window and does not call Vulkan. `docs/architecture.md` states that. Headless tests compare paint lists. They do not boot Weston or a GPU.

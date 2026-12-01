@@ -1,0 +1,16 @@
+[package]
+name = "genos-ui-debug"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "genos-ui-debug"
+path = "src/main.rs"
+
+[dependencies]
+genos-json = { path = "../../crates/json" }
+genos-ui = { path = "../../crates/ui" }

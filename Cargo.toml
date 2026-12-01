@@ -42,6 +42,7 @@ members = [
     "debug/ecs",
     "debug/input",
     "debug/jobs",
+    "debug/ui",
 ]
 
 [workspace.lints.rust]

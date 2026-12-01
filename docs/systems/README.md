@@ -26,7 +26,7 @@ Each record uses these headings:
 - [Fracture](fracture.md) owns the offline Voronoi cook and the `.gfract` asset. The step does not cook.
 - [Scene](scene.md) owns the camera, the scripted layout, the coordinate frame, and the agent endpoint.
 - [Renderer](renderer.md) owns the Vulkan draw, the world, and culling.
-- [UI](ui.md) owns layout, pointer hits, and the lighting panel.
+- [UI](ui.md) owns layout, pointer hits, the lighting panel, and the editor dock prototype ([ADR 0044](../adr/0044-editor-shell-stays-on-genos-ui.md)).
 - [Lighting](lighting/README.md): how GI lights the picture (direct, shadows, GI, references, checks), each component against Lumen and the papers. Its debug tooling is the reference standard, inventoried in [the debug standard](lighting/debug-standard.md). The path-trace picture check is [the reference check](lighting/reference-check.md).
 - [GI design](gi-design.md): meshes, two tracers, a surface cache and screen probes ([ADR 0012](../adr/0012-gi.md)).
 - [Reflections design](reflections-design.md): specular reflections, planar mirrors, portals, and water ([ADR 0019](../adr/0019-reflections.md), accepted).

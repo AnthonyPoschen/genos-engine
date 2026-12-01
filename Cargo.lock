@@ -544,10 +544,19 @@ name = "genos-ui"
 version = "0.1.0"
 dependencies = [
  "genos-input",
+ "genos-json",
  "genos-load",
  "genos-render",
  "genos-scene",
  "genos-window",
+]
+
+[[package]]
+name = "genos-ui-debug"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+ "genos-ui",
 ]
 
 [[package]]

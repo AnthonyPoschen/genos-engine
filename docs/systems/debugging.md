@@ -107,6 +107,8 @@ genos-stress --proof --no-panel --size 320x180 \
 genos-stress ... --script FILE --trace   # also a screenshot after every changing step
 ```
 
+The UI shell check is `debug/ui`, package `genos-ui-debug`, binary `genos-ui-debug`. `--check` lays out the editor dock, moves a key, undoes it, and rewires a port, then writes `./genos-debug/ui/metrics.json`. `--out` changes that directory. `GENOS_UI_OUT` applies only when `--out` was omitted. `--mutate skip_undo` is a planted bug and must fail the check. The binary does not open a window. [ADR 0044](../adr/0044-editor-shell-stays-on-genos-ui.md) is the shell.
+
 The lighting binary is `debug/lighting`, package `genos-lighting`. It loads
 `debug/scenes/` (parsed by `debug/scene-lib`, package `genos-scene-lib`).
 Arguments choose the run. An environment variable applies only when the matching

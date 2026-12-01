@@ -4,7 +4,7 @@ The UI owns layout, pointer hits, and the lighting panel. A menu and an in-game 
 
 ## Goal
 
-A game places UI on the viewport or on a world point. Focus, hover, and press change the look of an element. A player can drag a panel. On Omarchy, the lighting panel uses the current theme colors. A theme change updates those colors without a process restart. A camera frame shows the current frame rate and a line graph of stage time.
+A game places UI on the viewport or on a world point. Focus, hover, and press change the look of an element. A player can drag a panel. On Omarchy, the lighting panel uses the current theme colors. A theme change updates those colors without a process restart. A camera frame shows the current frame rate and a line graph of stage time. The editor dock, the curve editor, and the node wires live in the same crate. [ADR 0044](../adr/0044-editor-shell-stays-on-genos-ui.md) is proposed. The live editor still uses the drawer below.
 
 ## Intent
 
@@ -78,6 +78,7 @@ The crate is `crates/ui`, package `genos-ui`.
 - `FpsOverlay` is in `src/fps.rs`. It draws one frame-rate line. Off, `note` returns without accumulating time or building glyphs. On, the glyphs are rebuilt at `rate_hz` (default 4, one 250 ms average) and the frames in between reuse those rectangles.
 - `FocusPolicy` is in `genos-scene` (`crates/scene/src/menu.rs`). `InputPolicy`, `FocusManager`, and `Consumed` are in `src/focus.rs`. `MenuSettings.wheel` and `MenuSettings.keys` store the debug menu's two policies. `State::set_input_policy` writes the manager. `PANEL_ID` is the settings panel.
 
+- The editor shell is `src/shell.rs` (`DockShell`), `src/dock.rs`, `src/curve.rs`, `src/nodes.rs`, and `src/handles.rs`. `inspect` and `drive` are JSON. The headless check is `debug/ui`, package `genos-ui-debug`.
 - `button_panel` lays out a draggable panel of labelled button rows (`PanelRow`, `PanelButton`). A press fires `Action::Press(id)` with the game's id. `selected` draws a button in its pressed look. Ids from `u32::MAX - 4095` up belong to the panel. A row may end in a `PanelSlider`. A press anywhere on the track sets the value under the pointer and a held press follows it, firing `Action::Slide { id, value }` each frame the value changes. With `steps` empty, the value snaps to `step` (`0` is continuous). Named `steps` (`SliderStep`, in `src/slider.rs`) space the names evenly on the track and report each step's own value, so the values need not be evenly spaced. Small dim names sit at the ticks. The current name is brighter. When those names would overlap, only the selected name is drawn. While the pointer is on the slider, `Frame.tooltip` is the name and the exact value, and the same text is painted above the thumb. `Pointer.wheel_y` positive steps toward the maximum. `Pointer.key_dec` and `Pointer.key_inc` are press edges: they step the slider under the pointer, or the slider that has UI focus. The stress example builds its numeric sliders from `genos-debug` knobs. The lighting debug binary groups those rows into folding sections (`button_panel_sections`, `PanelSection`). On/off marks in a section sit in a three-column grid. Each cell is the same width and the label wraps inside the cell. A press on a section title fires `Action::Press` with that id and folds the rows under it. `State` remembers the fold, so the next frame keeps it. `State::fold_section` sets a fold before the first frame. The lighting debug binary uses a dropdown for scene, checkpoint, view, shadow filter, and ambient, a slider for each ordered lighting grade, and a checkbox for each on/off switch. The frame-rate plate is a checkbox on the FPS row, and its update rate is the numeric slider on that row. A row may hold a `PanelDropdown`. The closed box shows the selected choice. A press opens a list over the rest of the panel. The list shows six rows and scrolls. The row under the pointer is highlighted. Arrow keys move that highlight, Enter picks it, and Escape or a press outside closes the list without a choice. The wheel scrolls the list and does not step a slider while it is open. A row may also hold `PanelCheck` marks. A press fires `Action::Toggle` with the next on state. The mark is a filled square inside the box. The caller passes `on` on the next frame.
 
 ## Game use
@@ -98,9 +99,35 @@ Basic mode and detailed mode call `profile_overlay` and draw those paints. Detai
 
 A game calls `State::set_input_policy` with the panel id. `PANEL_ID` is the settings panel. `wheel` and `keys` are separate `FocusPolicy` values: `Modal`, `Hover`, `ClickToFocus`, or `Passive`. `State::focused_panel` and `State::set_focused_panel` query and arm click-to-focus. `State::focused_control` is the control arrows move inside that panel. `Frame.consumed` reports `pointer`, `wheel`, `keys`, and `blur`. A false field falls through to the game. A panel with no policy keeps the older path and leaves `consumed` false. Click-to-focus arms on a click over the panel. A click outside does not set `consumed.pointer`, and `look_capture` stays true, so the game receives that press. Escape or grave (`Pointer.key_blur`) releases it and sets `consumed.blur`. Escape closes an open dropdown first. Modal sets `consumed.pointer` on a click outside and keeps `look_capture` false. It also sets `consumed.keys` on any key edge, including grave, which sets `consumed.blur` so a menu chord can leave the panel up. Hover delivers keys only while the pointer is over the panel. Passive ignores the pointer and the keys. A press then sets `look_capture` and fires no action. While keys are allowed, arrows walk checks, sliders, dropdowns, and press targets from top to bottom, then left to right. A focused slider steps instead. Enter activates the focused control. `Pointer.tab_next` and `Pointer.tab_prev` cycle a tab strip only while keys are allowed. The wheel policy gates the page, a slider, and an open dropdown. `Consumed.wheel` is true when one of those moved. A modal wheel policy also sets it for any notch, even when nothing moved.
 
+`DockShell::editor` builds the prototype dock: outliner, viewport, inspector, and a bottom leaf that is either the curve editor or the node graph. `frame` returns paints, segments, and grabs for a viewport size. `pointer` is one press, drag, or release. `drive` applies one JSON object. `inspect` returns the same document an agent reads. The viewport leaf fills with `ClearTarget`. The colour in this prototype is `[0.15, 0.42, 0.62]`. It is not a scene image.
+
 `genos-lighting` draws the settings menu with `button_panel_blocks`. The panel's width is at most one third of the viewport. Every label wraps on spaces inside that width. A word with no spaces stays on one line, and glyphs that do not fit are left out, so the panel stays within that width. The groups come from `crates/scene-program/menu.txt`. A line is `tab | section key | title | open or closed | setting`. A tab of `-` sits outside the tab strip. A section key of `-` puts the rows on the tab with no fold. The shipped pages are Scene, Pipeline, Lamps, GI, Denoise, Shadows, Perf, and Info. The Lamps page keeps an open fold of that name. GI keeps an open Indirect fold and a closed World cache fold. The other pages are short, so they have no fold. Edit that file, or point `GENOS_MENU_LAYOUT` at another file of the same shape, and restart. Control labels use the lighting glossary. Config keys stay the same. The title is the scene name. A press on a title changes the fold, and the binary writes the folded names to `<out>/menu/collapsed.txt`. A fold for a section that is not on the open page stays in that list. A `fold` sent with a new page stays. A press on a tab writes the page name to `<out>/menu/tab.txt`. The next launch reads both files. `]` and `[` change the page while the menu has the keys. Tab and shift-Tab do that too. The default key policy is click-to-focus, so a click on the menu is required first. The first grave releases that focus and leaves the menu up. The next grave hides it. F1 hides it either way. The title bar has a hide button. While the menu is hidden, a menu tab in the top-left corner shows it again. Shown or hidden, the open page, the folded section keys, and the wheel and key policies are `MenuSettings` on the scene. `--menu hidden` hides the panel. `get_menu_settings` and `set_menu_settings` read and write the same fields. Perf sets the policies from Wheel focus and Key focus. F toggles the frame-rate plate. F3 is the same key. The menu does not print those keys.
 
 P pauses the graph. A drag inspects one interval. L follows live frames again.
+
+## Editor shell
+
+`DockShell` is the editor layout in [ADR 0044](../adr/0044-editor-shell-stays-on-genos-ui.md). It is not on the live editor window yet. The drawer in Intent stays the editor a person sees.
+
+The tree is three splits. The vertical split keeps the bottom leaf. The top row is the outliner, the viewport, and the inspector. A splitter is 6 pixels. A title is 22 pixels. A ratio stays in `0.15..=0.85`. The bottom leaf has two tabs: curves, then nodes.
+
+The curve leaf lists Scene, Cube, Lamp, Camera, and Animation. Animation holds Scale, and Scale holds X, Y, and Z. X is red `[0.90, 0.28, 0.24]`, Y is green `[0.30, 0.78, 0.36]`, and Z is blue `[0.32, 0.52, 0.92]`. A channel has at most 32 keys. A key stores time, value, and two tangent offsets in the same units, relative to the key. Hermite mirrors a dragged tangent through the key. Bezier leaves the other tangent. The plot has a ruler, a playhead, a loop band, snap, and wheel zoom about the pointer while the button is up. The default loop is on, from 0 to 0.6 seconds. The default playhead is 0.3 seconds.
+
+The node leaf has Scale (outputs X, Y, Z) and Preview (input Value). One input takes one wire. An output does not connect to an output. The connector is a cubic Bezier in panel pixels.
+
+A grab is a point or a rectangle. A point inside its radius wins. Otherwise the last rectangle that contains the pointer wins, so a disclosure mark is tested before the row under it. One drag is one undo step. A press on a key that does not move it records the selection. A drag that moves the key is the only step for that gesture. Playhead, snap, zoom, pan, loop, tab, expand, collapse, and the clear colour are not undo steps.
+
+`drive` ops are `undo`, `redo`, `select`, `key`, `tangent`, `insert_key`, `ease`, `interp`, `wire`, `ratio`, `playhead`, `snap`, `zoom`, `pan`, `loop`, `tab`, `expand`, `collapse`, and `clear`. `inspect` returns panels, ratios, selection, expanded rows, the value at the playhead, the clear target (`shown` is `clear`), channels, wires, node positions, undo and redo lengths, and grabs.
+
+`genos-ui-debug --check` runs the script and writes `./genos-debug/ui/metrics.json`. `--out` changes that directory. `GENOS_UI_OUT` applies only when `--out` was omitted. `--mutate skip_undo` is the planted bug: the key stays moved and the check fails.
+
+The shell's networking contract:
+
+- Replicated state: none. Keys, wires, splits, and the clear colour stay in the editor process.
+- Authority: that process. An agent writes them through `drive` or, later, the MCP catalogue.
+- Prediction / rollback: none. Undo is the editor history, not a simulation rollback.
+- Determinism: the same shell and the same `drive` text produce the same `inspect` text.
+- Headless server: `genos-ui-debug --check` draws no window. A gameplay server does not run it.
 
 ## Limits
 
@@ -117,6 +144,8 @@ The graph has no pan, no zoom, and no free scroll. Pause holds the current windo
 The graph draws one point per 250 ms average, joined by 2 px lines (`ProfileView.segments`, drawn as thin quads in the overlay draw). It does not draw one point per frame.
 
 `FpsOverlay` is the small frame-rate plate. `genos-lighting` draws it at the bottom right when `Scene.fps_counter` is on. The plate shows frames per second and the average frame time in milliseconds. The number changes at `rate_hz`. The default is 4 Hz. A disabled overlay does not keep a window and does not build text.
+
+The editor shell does not sample a `VkImage`. The viewport leaf shows the clear colour, and `inspect` says `shown` is `clear`. There is no tear-off dock. The node graph is ports and wires, not a shader graph. There is no screen reader. A channel does not insert past 32 keys. The live editor still uses the drawer. [ADR 0044](../adr/0044-editor-shell-stays-on-genos-ui.md) deletes that drawer in a later step.
 
 The expansion into a full set of UI elements is planned in [plan.md](ui/plan.md). This record stays the behavior that is in the crate today. The crate does not open a socket. Dirty rectangles are not in this tree. PR #5 adds `DamageTracker`, and the plan marks every step that reads it with **requires #5**.
 
@@ -135,3 +164,4 @@ The plan's networking contract, stated here for the rubric:
 - The sun is a world-space indicator. It has no axis handles.
 - [ADR 0007](../adr/0007-native-calls-go-to-the-system-and-vulkan.md) keeps this reader on the Rust standard library.
 - The reader does not take a TOML crate or a file watcher.
+- [ADR 0044](../adr/0044-editor-shell-stays-on-genos-ui.md) keeps the editor dock, the curve editor, and the node wires on this crate. egui, iced, Slint, and Dear ImGui stay out.
