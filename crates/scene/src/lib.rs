@@ -14,6 +14,7 @@ mod fps_counter;
 mod hdr;
 mod hierarchy;
 mod lighting;
+mod live_script;
 mod menu;
 mod objects;
 mod particles;
@@ -76,6 +77,7 @@ pub use reflections::{
 };
 pub use edit::EditError;
 pub use genos_ecs::SceneHandle;
+pub use live_script::eval;
 pub use script::{load_path, load_str};
 pub use settings::EngineSettings;
 pub use types::{
