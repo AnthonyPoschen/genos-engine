@@ -531,6 +531,7 @@ mod skin_fallback {
         let text = package_files(&[PackageFile {
             cooked: &record,
             gtex: None,
+            mat: None,
             skin: Some(sha256(&bytes)),
         }])
         .text();
