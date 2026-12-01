@@ -109,6 +109,16 @@ fn gsrc_skin_matches_gltf_skin() {
     gltf_skin.inputs.clear();
     src_skin.inputs.clear();
     assert_eq!(gltf_skin, src_skin);
+    let skin_file = skin_path(&src_out, &src_id);
+    std::fs::remove_file(&skin_file).unwrap();
+    let rebuilt = cook_source(&source, &src_out, &s, Threads::all()).unwrap();
+    assert_eq!(rebuilt.record.0, Outcome::UpToDate);
+    assert_eq!(
+        rebuilt.skin.as_ref().map(|item| item.0),
+        Some(Outcome::Cooked)
+    );
+    let restored = decode_skin(&std::fs::read(&skin_file).unwrap()).unwrap();
+    assert_eq!(restored.skins.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

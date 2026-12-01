@@ -302,9 +302,10 @@ fn cook_imported(
             .is_some()
             .then(|| (outcome(skin_fresh), skin_file.clone())),
     };
-    // A missing `.gskin` beside a fresh `.gcook` is a rigid asset. Removing the
-    // skin file does not rebuild it until the geometry record is stale.
-    if mesh_fresh && tex_fresh && (skin_fresh || skin_bytes.is_none()) {
+    // A rigid source has no skin file. A source that names a rig or a glTF
+    // skin must rewrite a missing `.gskin` even when the mesh is current.
+    let missing_skin_is_rigid = skin_bytes.is_none() && !source_may_have_skin(bytes);
+    if mesh_fresh && tex_fresh && (skin_fresh || missing_skin_is_rigid) {
         return Ok(result);
     }
     let doc = load()?;
@@ -415,6 +416,19 @@ fn skin_up_to_date(existing: &[u8], source: &[u8], dir: &Path, settings: &BakeSe
         .map(|(uri, hash)| Input { uri, hash })
         .collect::<Vec<_>>();
     inputs_match(&inputs, source, dir)
+}
+
+/// A `gsrc` manifest names a rig, or the source bytes contain a glTF `"skins"` key.
+///
+/// A rigid source takes the fresh-mesh path when `.gskin` is absent. A source
+/// that may have a skin does not, so a deleted skin file is written again.
+fn source_may_have_skin(bytes: &[u8]) -> bool {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        if text.starts_with("gsrc ") {
+            return text.lines().any(|line| line.starts_with("rig "));
+        }
+    }
+    bytes.windows(7).any(|window| window == b"\"skins\"")
 }
 
 fn up_to_date(existing: &[u8], source: &[u8], dir: &Path, settings: &BakeSettings) -> bool {
