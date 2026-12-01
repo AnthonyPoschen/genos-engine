@@ -689,7 +689,10 @@ fn parse_id(id: &str) -> Result<SceneHandle, String> {
 fn optional_f32(value: &Value, key: &str) -> Result<Option<f32>, String> {
     match value.get(key) {
         None => Ok(None),
-        Some(item) => item.as_f64().map(narrow_f32).map(Some).ok_or_else(|| format!("{key} is a number")),
+        Some(item) => {
+            let number = item.as_f64().ok_or_else(|| format!("{key} is a number"))?;
+            Ok(Some(narrow_f32(number)?))
+        }
     }
 }
 
@@ -733,14 +736,26 @@ fn vec_n(value: &Value, count: usize) -> Result<Vec<f32>, String> {
     if items.len() != count {
         return Err(format!("expected {count} numbers"));
     }
-    items.iter().map(|item| item.as_f64().map(narrow_f32).ok_or_else(|| "expected a number".to_string())).collect()
+    items
+        .iter()
+        .map(|item| {
+            let number = item
+                .as_f64()
+                .ok_or_else(|| "expected a number".to_string())?;
+            narrow_f32(number)
+        })
+        .collect()
 }
 
-fn narrow_f32(value: f64) -> f32 {
-    #[allow(clippy::as_conversions, clippy::cast_possible_truncation, reason = "a JSON number is stored as f32")]
-    {
-        value as f32
+fn narrow_f32(value: f64) -> Result<f32, String> {
+    if !value.is_finite() {
+        return Err("expected a finite number".into());
     }
+    format!("{value}")
+        .parse::<f32>()
+        .ok()
+        .filter(|parsed| parsed.is_finite())
+        .ok_or_else(|| "expected a finite number".into())
 }
 
 fn scene_path() -> std::path::PathBuf {

@@ -262,37 +262,36 @@ fn number(value: &Value, key: &str) -> Option<u64> {
     value.get(key).and_then(Value::as_u64)
 }
 
-fn narrow(value: f64) -> f32 {
-    #[allow(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "a JSON number is stored as f32 on the model row"
-    )]
-    {
-        value as f32
+fn narrow(value: f64) -> Option<f32> {
+    if !value.is_finite() {
+        return None;
     }
+    format!("{value}")
+        .parse::<f32>()
+        .ok()
+        .filter(|parsed| parsed.is_finite())
 }
 
 fn float(value: &Value, key: &str) -> Option<f32> {
-    value.get(key).and_then(Value::as_f64).map(narrow)
+    narrow(value.get(key)?.as_f64()?)
 }
 
 fn vec3(value: &Value, key: &str) -> Option<[f32; 3]> {
     let items = value.get(key)?.as_array()?;
     Some([
-        narrow(items.first()?.as_f64()?),
-        narrow(items.get(1)?.as_f64()?),
-        narrow(items.get(2)?.as_f64()?),
+        narrow(items.first()?.as_f64()?)?,
+        narrow(items.get(1)?.as_f64()?)?,
+        narrow(items.get(2)?.as_f64()?)?,
     ])
 }
 
 fn vec4(value: &Value, key: &str) -> Option<[f32; 4]> {
     let items = value.get(key)?.as_array()?;
     Some([
-        narrow(items.first()?.as_f64()?),
-        narrow(items.get(1)?.as_f64()?),
-        narrow(items.get(2)?.as_f64()?),
-        narrow(items.get(3)?.as_f64()?),
+        narrow(items.first()?.as_f64()?)?,
+        narrow(items.get(1)?.as_f64()?)?,
+        narrow(items.get(2)?.as_f64()?)?,
+        narrow(items.get(3)?.as_f64()?)?,
     ])
 }
 
