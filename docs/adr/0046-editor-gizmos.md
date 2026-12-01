@@ -1,4 +1,4 @@
-# 0044: Editor gizmos are virtual objects, registered by the component
+# 0046: Editor gizmos are virtual objects, registered by the component
 
 Status: **Proposed** (1 Dec 2026). Anthony Poschen reviews this before it is accepted. This file does not accept itself.
 

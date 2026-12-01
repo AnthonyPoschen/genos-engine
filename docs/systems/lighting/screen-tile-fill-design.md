@@ -1,6 +1,6 @@
 # Screen-tile fill and neighbour sharing for the world cache (design, for review)
 
-Status: **Proposed** (11 Nov 2026). Design only: no engine code, no setting, no shader changes in this PR. Nothing here is accepted until Anthony Poschen reviews it. On acceptance this becomes ADR 0044 (0042 and 0043 are taken on open branches, and 0019, 0040 and 0043 are already duplicated; check for a clash before the number is claimed).
+Status: **Proposed** (11 Nov 2026). Design only: no engine code, no setting, no shader changes in this PR. Nothing here is accepted until Anthony Poschen reviews it. On acceptance this takes the next free ADR number. 0044 is the source-asset proposal on another branch, and this branch's editor gizmos are ADR 0046. 0042 and 0043 are taken, and 0019, 0040 and 0043 are already duplicated. Check for a clash before the number is claimed.
 
 Origin: Anthony, 11 Nov 2026: "if we did a sample per 8x8 then we could also handle neighbour sharing and every cell improves together". The weekly research note (`research/2026-11-11-weekly.md`, PR #264, not yet on this branch) found the Lumen World Cache fill as proposal (A).
 

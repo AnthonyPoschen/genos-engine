@@ -42,7 +42,7 @@ A game does not draw gizmos and does not call this crate. The editor does.
 
 ## Decisions
 
-[ADR 0044](../../adr/0044-editor-gizmos.md) is proposed. It does not accept itself.
+[ADR 0046](../../adr/0046-editor-gizmos.md) is proposed. It does not accept itself.
 
 ## Networking
 
