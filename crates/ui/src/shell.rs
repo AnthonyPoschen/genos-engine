@@ -1252,14 +1252,6 @@ fn ji(value: u32) -> Value {
     genos_json::int(i64::from(value))
 }
 
-#[expect(
-    clippy::as_conversions,
-    reason = "JSON numbers are f64 and curve coordinates are f32"
-)]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "JSON numbers are f64 and curve coordinates are f32"
-)]
 fn f32_of(value: &Value) -> Result<f32, String> {
     let number = value
         .as_f64()
@@ -1267,7 +1259,13 @@ fn f32_of(value: &Value) -> Result<f32, String> {
     if !number.is_finite() {
         return Err("expected a finite number".into());
     }
-    Ok(number as f32)
+    let parsed = format!("{number}")
+        .parse::<f32>()
+        .map_err(|_| "expected a finite number".to_string())?;
+    if !parsed.is_finite() {
+        return Err("expected a finite number".into());
+    }
+    Ok(parsed)
 }
 
 fn required_f32(value: &Value, key: &str) -> Result<f32, String> {
