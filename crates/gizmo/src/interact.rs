@@ -23,8 +23,8 @@ pub struct Hit {
 
 /// Pick the nearest handle that passes both tests.
 ///
-/// Order is depth, then picture pixels, then the handle name. The same
-/// picture and the same handles always pick the same name.
+/// Order is depth, then picture pixels, then ray distance, then the handle
+/// name. The same picture and the same handles always pick the same name.
 #[must_use]
 pub fn pick(handles: &[Handle], picture: Picture, pixel: Pixel, pick_px: f32) -> Option<Hit> {
     let mut best: Option<Hit> = None;
