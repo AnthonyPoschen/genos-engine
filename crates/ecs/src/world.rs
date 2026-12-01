@@ -447,11 +447,13 @@ impl World {
     ///
     /// [`StoreError::Stale`] when the handle is not live.
     /// [`StoreError::Missing`] when the object has no `T`.
-    /// [`StoreError::Edge`] when `T` is a parent link. Insert the link instead.
+    /// [`StoreError::Edge`] when the object has a parent link. Insert the link
+    /// instead. A missing link is [`StoreError::Missing`], and the clock does
+    /// not move.
     pub fn get_mut<T: Component>(&mut self, handle: SceneHandle) -> Result<Mut<'_, T>, StoreError> {
         let (archetype, row) = self.place(handle)?;
         if T::is_edge() {
-            return Err(StoreError::Edge);
+            return Err(self.edge_borrow::<T>(archetype, row));
         }
         let World {
             clock, archetypes, ..
@@ -485,11 +487,13 @@ impl World {
     ///
     /// [`StoreError::Stale`] when the handle is not live.
     /// [`StoreError::Missing`] when the object has no `T`.
-    /// [`StoreError::Edge`] when `T` is a parent link. Insert the link instead.
+    /// [`StoreError::Edge`] when the object has a parent link. Insert the link
+    /// instead. A missing link is [`StoreError::Missing`], and this does not
+    /// take a tick.
     pub fn borrow_mut<T: Component>(&mut self, handle: SceneHandle) -> Result<&mut T, StoreError> {
         let (archetype, row) = self.place(handle)?;
         if T::is_edge() {
-            return Err(StoreError::Edge);
+            return Err(self.edge_borrow::<T>(archetype, row));
         }
         let tick = self.take_tick();
         let typed = self.column_mut::<T>(archetype).ok_or(StoreError::Missing)?;
@@ -790,6 +794,20 @@ impl World {
 
     fn note_cycle(&mut self) {
         self.cycle_rejects = self.cycle_rejects.saturating_add(1);
+    }
+
+    /// [`StoreError::Edge`] when the row holds the link, [`StoreError::Missing`]
+    /// when it does not. Neither arm writes a tick.
+    fn edge_borrow<T: Component>(&self, archetype: usize, row: usize) -> StoreError {
+        let present = self
+            .column::<T>(archetype)
+            .and_then(|typed| typed.values.get(row))
+            .is_some();
+        if present {
+            StoreError::Edge
+        } else {
+            StoreError::Missing
+        }
     }
 
     /// Refuse a parent link that is missing, stale, or cyclic.

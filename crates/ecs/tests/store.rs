@@ -539,9 +539,13 @@ fn a_mutable_borrow_cannot_retarget_an_edge() {
     let mut world = World::new();
     let a = world.spawn().expect("a");
     let b = world.spawn().expect("b");
+    assert_eq!(world.get_mut::<Kin>(a).err(), Some(StoreError::Missing));
+    assert_eq!(world.borrow_mut::<Kin>(a).err(), Some(StoreError::Missing));
     world.insert(b, Kin { of: a }).expect("link");
+    let clock = world.stats().clock;
     assert_eq!(world.get_mut::<Kin>(b).err(), Some(StoreError::Edge));
     assert_eq!(world.borrow_mut::<Kin>(b).err(), Some(StoreError::Edge));
+    assert_eq!(world.stats().clock, clock, "a refused borrow took a tick");
     assert_eq!(world.get::<Kin>(b).expect("link").of, a);
 }
 
