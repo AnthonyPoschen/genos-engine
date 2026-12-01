@@ -12,6 +12,10 @@
 //! `--textures` also cooks every image into `DIR/cooked/<asset>.gtex` (BC7, BC5
 //! for normals, full mips), with the same up-to-date rule. Off by default.
 //!
+//! `--source DIR` cooks one `gsrc` directory. The manifest is the source of
+//! record. `.gcook`, `.gtex`, and `.gskin` (when the asset has a rig) are
+//! always written. It does not take a glTF file in the same command.
+//!
 //! `genos-cook --verify DIR` is the load-time check: it hashes every record,
 //! texture record, skin record and object the manifest names, decodes each
 //! record, and prints the timings. A skinned source also writes
@@ -25,8 +29,8 @@ use std::time::Instant;
 
 use genos_bake::{BakeMode, BakeSettings};
 use genos_cook::{
-    cook, cook_asset, cooked_path, decode, encode, load_cooked, load_textures, map_by_cost,
-    package_files, textures_path, AssetCook, Manifest, Outcome, PackageFile, Threads,
+    cook, cook_asset, cook_source, cooked_path, decode, encode, load_cooked, load_textures,
+    map_by_cost, package_files, textures_path, AssetCook, Manifest, Outcome, PackageFile, Threads,
 };
 
 fn main() -> std::process::ExitCode {
@@ -54,6 +58,7 @@ fn run() -> Result<(), String> {
     let mut mode = Mode::Cook;
     let mut files = Vec::new();
     let mut textures = false;
+    let mut source = None;
     let mut threads = Threads::all();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -65,6 +70,7 @@ fn run() -> Result<(), String> {
             "--verify" => mode = Mode::Verify(value("--verify")?.into()),
             "--compare" => mode = Mode::Compare,
             "--textures" => textures = true,
+            "--source" => source = Some(PathBuf::from(value("--source")?)),
             "--threads" => {
                 threads = Threads(
                     std::num::NonZeroUsize::new(parse(&value("--threads")?)?)
@@ -72,7 +78,7 @@ fn run() -> Result<(), String> {
                 );
             }
             "-h" | "--help" => {
-                println!("genos-cook [--out DIR] [--texel METRES] [--voxels-per-side N] [--textures] [--threads N] FILE ...\nA skinned source also writes DIR/cooked/<asset>.gskin and a skin= manifest token.\ngenos-cook --verify DIR\ngenos-cook --compare FILE ...");
+                println!("genos-cook [--out DIR] [--texel METRES] [--voxels-per-side N] [--textures] [--threads N] FILE ...\nA skinned source also writes DIR/cooked/<asset>.gskin and a skin= manifest token.\ngenos-cook --source DIR [--out DIR] [--texel METRES] [--voxels-per-side N] [--threads N]\n--source cooks a gsrc directory and always writes .gcook, .gtex, and .gskin when the asset has a rig.\ngenos-cook --verify DIR\ngenos-cook --compare FILE ...");
                 return Ok(());
             }
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
@@ -82,7 +88,11 @@ fn run() -> Result<(), String> {
     match mode {
         Mode::Verify(dir) => verify(&dir),
         Mode::Compare => compare(&files, &settings),
-        Mode::Cook => cook_all(&files, &out, &settings, textures, threads),
+        Mode::Cook => match source {
+            Some(dir) if files.is_empty() => cook_one_source(&dir, &out, &settings, threads),
+            Some(_) => Err("--source does not take a glTF file".into()),
+            None => cook_all(&files, &out, &settings, textures, threads),
+        },
     }
 }
 
@@ -95,6 +105,52 @@ fn what(outcome: Outcome) -> &'static str {
         Outcome::Cooked => "cooked",
         Outcome::UpToDate => "up to date",
     }
+}
+
+fn cook_one_source(
+    dir: &Path,
+    out: &Path,
+    settings: &BakeSettings,
+    threads: Threads,
+) -> Result<(), String> {
+    let total = Instant::now();
+    let start = Instant::now();
+    let AssetCook {
+        record,
+        textures,
+        skin,
+    } = cook_source(dir, out, settings, threads).map_err(|err| err.to_string())?;
+    let (outcome, path) = record;
+    let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+    println!(
+        "{}: {} {} ({size} bytes) {:.2} ms",
+        dir.display(),
+        what(outcome),
+        path.display(),
+        ms(start),
+    );
+    let gtex = textures
+        .map(|(outcome, path)| report_textures(dir, outcome, &path))
+        .transpose()?;
+    let skin_hash = skin
+        .map(|(_, path)| std::fs::read(&path).map(|bytes| genos_load::sha256(&bytes)))
+        .transpose()
+        .map_err(|err| err.to_string())?;
+    let cooked = load_cooked(&path).map_err(|err| err.to_string())?;
+    let text = package_files(&[PackageFile {
+        cooked: &cooked,
+        gtex,
+        skin: skin_hash,
+    }])
+    .text();
+    genos_load::write_atomic(&out.join("package.manifest"), text.as_bytes())
+        .map_err(|err| err.to_string())?;
+    println!(
+        "package: 1 assets, {} threads, {:.2} ms",
+        threads.get(),
+        ms(total)
+    );
+    Ok(())
 }
 
 fn cook_all(

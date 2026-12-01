@@ -1,8 +1,10 @@
 //! glTF scenes, OBJ triangles, and the import document the cook reads.
 
+use std::path::Path;
+
 use genos_load::{
-    sha256, AlphaMode, Clip, GltfMesh, GltfScene, Image, ImportDoc, Joint, Mesh as ObjMesh,
-    MeshInstance, Note, PbrMaterial, Primitive, Skin, TextureSlot, IDENTITY_BIND,
+    sha256, AlphaMode, Clip, FileSource, GltfMesh, GltfScene, Image, ImportDoc, Joint,
+    Mesh as ObjMesh, MeshInstance, Note, PbrMaterial, Primitive, Skin, TextureSlot, IDENTITY_BIND,
 };
 
 use crate::error::{bad, SourceError};
@@ -12,6 +14,40 @@ use crate::model::{
 };
 
 const IDENTITY: [f32; 16] = IDENTITY_BIND;
+
+/// Read a glTF, GLB, or OBJ file into a source asset.
+///
+/// `flat` is the text material for an OBJ file. A glTF file ignores it and
+/// refuses it.
+///
+/// # Errors
+///
+/// The file does not load, `flat` is set for a glTF file, or the result fails
+/// validation.
+pub fn import_path(path: &Path, flat: Option<&Path>) -> Result<SourceAsset, SourceError> {
+    let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
+    match ext {
+        "obj" => {
+            let mesh = genos_load::load_mesh(&FileSource::new(path))
+                .map_err(|err| bad(err.to_string()))?;
+            let material = match flat {
+                Some(path) => Some(
+                    genos_load::load_material(&FileSource::new(path))
+                        .map_err(|err| bad(err.to_string()))?,
+                ),
+                None => None,
+            };
+            from_triangles(&mesh, material.as_ref())
+        }
+        "gltf" | "glb" => {
+            if flat.is_some() {
+                return Err(bad("--material is for obj"));
+            }
+            from_import(&genos_load::import_file(path).map_err(|err| bad(err.to_string()))?)
+        }
+        _ => Err(bad("file")),
+    }
+}
 
 /// Build a source asset from a decoded scene.
 ///
@@ -532,9 +568,12 @@ fn material_to_pbr(
         ..PbrMaterial::default()
     };
     for slot in &material.slots {
+        let Some(texture_id) = &slot.texture else {
+            continue;
+        };
         let image = index_of(
             asset.textures.iter().map(|texture| texture.id.as_str()),
-            &slot.texture,
+            texture_id,
         )?;
         let tex = TextureSlot {
             image,
@@ -600,7 +639,7 @@ fn same_orm(roughness: TextureSlot, occlusion: TextureSlot) -> bool {
 fn slot_ref(slot: MapSlot, tex: TextureSlot) -> Result<SlotRef, SourceError> {
     Ok(SlotRef {
         slot,
-        texture: ident("tex", tex.image)?,
+        texture: Some(ident("tex", tex.image)?),
         set: tex.texcoord,
         scale: tex.scale,
         sampler: tex.sampler,

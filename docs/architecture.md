@@ -64,7 +64,7 @@ crates/audio-check/ package genos-audio-check
 examples/camera/    package genos-camera
 ```
 
-`genos-source` reads and writes an agent-editable asset directory (`asset.gsrc` plus sidecars) and builds the import document the cook already takes ([ADR 0044](adr/0044-agent-source-assets.md)). It does not cook, open a window, or upload textures. `genos-source check DIR` prints a one-line summary. `genos-source rewrite DIR` writes the canonical files back. There is no environment variable.
+`genos-source` reads and writes an agent-editable asset directory (`asset.gsrc` plus sidecars). `genos-cook --source DIR` cooks that directory ([ADR 0044](adr/0044-agent-source-assets.md)). The crate does not open a window or upload textures. `genos-source check DIR` prints a one-line summary. `genos-source rewrite DIR` writes the canonical files back. `genos-source import FILE DIR` writes a glTF, GLB, or OBJ file into the directory. There is no environment variable.
 
 `genos-audio` mixes loaded PCM and submits that stereo buffer to the operating system. Direct-path transmission is one compute pass in `genos-render`. The camera scene does not open a sound device. The plan keeps that mix as the only DSP and keeps each device output as a write of the finished buffer ([ADR 0041](adr/0041-one-audio-mix-device-outputs-only.md), [audio design](systems/audio-design.md)).
 

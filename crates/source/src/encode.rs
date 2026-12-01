@@ -349,6 +349,38 @@ fn push_f32(out: &mut Vec<u8>, value: f32) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
+/// Every material names base colour, normal, ORM (or the split maps), and emissive.
+/// A missing map is the factor default, not an invented image.
+fn pbr_defaults(material: &SourceMaterial) -> Vec<crate::model::SlotRef> {
+    use crate::model::{MapSlot, SlotRef};
+    let mut slots = material.slots.clone();
+    let factor = |kind: MapSlot| SlotRef {
+        slot: kind,
+        texture: None,
+        set: 0,
+        scale: 1.0,
+        sampler: Sampler::default(),
+    };
+    let missing = |slots: &[SlotRef], kind: MapSlot| !slots.iter().any(|slot| slot.slot == kind);
+    if missing(&slots, MapSlot::Albedo) {
+        slots.push(factor(MapSlot::Albedo));
+    }
+    if missing(&slots, MapSlot::Normal) {
+        slots.push(factor(MapSlot::Normal));
+    }
+    let orm = !missing(&slots, MapSlot::Orm)
+        || !missing(&slots, MapSlot::MetallicRoughness)
+        || !missing(&slots, MapSlot::Occlusion);
+    if !orm {
+        slots.push(factor(MapSlot::Orm));
+    }
+    if missing(&slots, MapSlot::Emissive) {
+        slots.push(factor(MapSlot::Emissive));
+    }
+    slots.sort_by_key(|slot| slot.slot.order());
+    slots
+}
+
 fn encode_material(material: &SourceMaterial) -> String {
     let mut text = join_line(&["gpbr", "1"]);
     if let Some(name) = &material.name {
@@ -375,14 +407,17 @@ fn encode_material(material: &SourceMaterial) -> String {
             "false"
         },
     ]));
-    for slot in &material.slots {
-        text.push_str(&join_line(&[
-            "slot",
-            slot.slot.name(),
-            &slot.texture,
-            &slot.set.to_string(),
-            &format_f32(slot.scale),
-        ]));
+    for slot in &pbr_defaults(material) {
+        match &slot.texture {
+            None => text.push_str(&join_line(&["slot", slot.slot.name(), "factor"])),
+            Some(texture) => text.push_str(&join_line(&[
+                "slot",
+                slot.slot.name(),
+                texture,
+                &slot.set.to_string(),
+                &format_f32(slot.scale),
+            ])),
+        }
         if slot.sampler != Sampler::default() {
             text.push_str(&join_line(&[
                 "sampler",

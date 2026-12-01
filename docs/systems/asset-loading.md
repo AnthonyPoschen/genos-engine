@@ -42,7 +42,7 @@ Three stages, each a pure function of its inputs plus a settings header, so each
 
 ### Source directory (proposed)
 
-[ADR 0044](../adr/0044-agent-source-assets.md). `genos-source` reads and writes a directory an agent can diff. `genos-source check DIR` prints one summary line or the reason the directory was refused. `genos-source rewrite DIR` writes the canonical files back into `DIR`. There is no environment variable. The cook still reads the `ImportDoc` that directory becomes. `GMT1` stays a cook output.
+[ADR 0044](../adr/0044-agent-source-assets.md). `genos-source` reads and writes a directory an agent can diff. `genos-source check DIR` prints one summary line or the reason the directory was refused. `genos-source rewrite DIR` writes the canonical files back into `DIR`. `genos-source import FILE DIR` writes a glTF, GLB, or OBJ file into that directory. `genos-cook --source DIR` cooks it: `.gcook`, `.gtex`, and `.gskin` when the asset has a rig. The manifest is the source of record. There is no environment variable. `GMT1` stays a cook output.
 
 - Replicated state: none. The directory is a local file.
 - Authority: the machine that has the directory.

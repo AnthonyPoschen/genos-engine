@@ -126,15 +126,13 @@ pub fn apply_edit(asset: &mut SourceAsset, edit: &Edit) -> Result<(), SourceErro
         } => {
             let material = material_mut(&mut next, material)?;
             material.slots.retain(|item| item.slot != *slot);
-            if let Some(texture) = texture {
-                material.slots.push(crate::model::SlotRef {
-                    slot: *slot,
-                    texture: texture.clone(),
-                    set: *set,
-                    scale: *scale,
-                    sampler: genos_load::Sampler::default(),
-                });
-            }
+            material.slots.push(crate::model::SlotRef {
+                slot: *slot,
+                texture: texture.clone(),
+                set: *set,
+                scale: *scale,
+                sampler: genos_load::Sampler::default(),
+            });
         }
         Edit::SetWeights {
             mesh,
