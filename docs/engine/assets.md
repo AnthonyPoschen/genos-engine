@@ -9,7 +9,7 @@ assets/source/<name>/    untouched originals, plus a credits file
 assets/built/<name>/     engine-ready files, when conversion is not cheap
 ```
 
-`assets/source/<name>/` is the archive or the files as the author published them. Do not edit those bytes. Put a `CREDITS.md` next to them with the source URL, the checksum, the licence, and who to name.
+`assets/source/<name>/` is the archive or the files as the author published them. Do not edit those bytes. An agent-editable source directory (`gsrc`, [ADR 0044](../adr/0044-agent-source-assets.md)) is a working copy and does not live in this tree. Put a `CREDITS.md` next to them with the source URL, the checksum, the licence, and who to name.
 
 `assets/built/<name>/` is what the engine loads. Sponza is stored here as a glTF in metres (positions from the OBJ centimetres, times 0.01), with PNG textures. Parsing the 22 MB OBJ and decoding the TGA pack is not cheap enough to repeat on every build, so the built files are in LFS. `scripts/fetch-sponza.py` is the way to pull the originals again, check the checksums, and rewrite the built files.
 
