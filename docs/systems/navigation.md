@@ -1,6 +1,6 @@
 # Navigation (design)
 
-Status: proposed, 10 Nov 2026. Owner: Engine. Stage N1 bakes one tile in `genos-nav`. The ADR is still proposed.
+Status: proposed, 10 Nov 2026. Owner: Engine. Stages N1 and N2 are in `genos-nav`: one tile bakes, and A* with a funnel searches across border portals. The ADR is still proposed.
 
 The decision is [ADR 0043](../adr/0043-navigation-planners.md). This file is the system note. The bake, the planner trait, the research, the budgets, and the stages live in the ADR. When a stage changes a goal, an intent, a game use, or a limit, that stage edits this file.
 
@@ -22,17 +22,21 @@ Compute a path for an agent on a navigation mesh or on a sparse volume graph, fo
 
 The crate is `crates/nav`, package `genos-nav`. It is listed in [Architecture](../architecture.md). `[lints] workspace = true`. It does not call Vulkan.
 
-N1 bakes one 32 m tile. `TileSlot::bake` reads `BakeInput`: an `AgentProfile`, a tile index, the Y origin, and solid boxes whose maximum is exclusive. The published `NavTile` stores vertices as millimetres and convex polygons of three to six vertices. `TileSlot::tile_hash` is the FNV-1a 64 of those millimetre bytes. `TileSlot::poly_cap` counts bakes that would exceed 256 polygons; the previous tile stays. `TileSlot::source_was_simplified` stays 0, because the boxes are the input.
+N1 bakes one 32 m tile. `TileSlot::bake` and `NavMesh::bake` read `BakeInput`: an `AgentProfile`, a tile index, the Y origin, and solid boxes whose maximum is exclusive. The published `NavTile` stores vertices as millimetres and convex polygons of three to six vertices. `TileSlot::tile_hash` is the FNV-1a 64 of those millimetre bytes. `TileSlot::poly_cap` and `NavMesh::poly_cap` count bakes that would exceed 256 polygons; the previous tile stays. `TileSlot::source_was_simplified` stays 0, because the boxes are the input.
 
-Span order is +X then +Z. A region id is the 1-based compact-span index of the span that opened the region. Polygon order is (minimum vertex x, minimum vertex z, region id).
+The heightfield keeps a border of `radius + 1` cells. Erosion and the outer ledge fall in that border. A floor that stops at the tile edge still bakes the N1 interior. A floor that continues into the neighbour leaves a border portal: the contour edge on the shared side. `NavMesh` links portals whose intervals overlap, including a T-junction, and links polygon edges inside a tile the same way. A border portal is not an off-mesh link.
+
+N2 searches that graph. `AStarFunnel` implements `Planner`. `NavGraph::Ground` runs A*; `NavGraph::Volume` returns `SearchStep::Unsupported` and increments `AStarFunnel::unsupported` (`nav.planner_unsupported`). Edge cost is `ceil` of the 3D millimetre length between centroids (`edge_cost_mm`). The heuristic is `floor` of the same length. The open set pops lower `f`, then lower `g`, then lower node id. Neighbour ids are sorted. The funnel pulls the corridor with `i64` cross products. `Budget.expansions_left` counts popped nodes; a spent budget returns `SearchStep::Running` and the next call with the same query resumes. `AStarFunnel::scratch_grew` is false on a warm query after `recycle` put the previous corridor's buffers back. `AStarFunnel::recycle` is the probe for that scratch.
+
+Span order is +X then +Z. A region id is the 1-based compact-span index of the span that opened the region. Polygon order is (minimum vertex x, minimum vertex z, region id). Node order is (tile x, tile z, polygon index).
 
 ## Game use
 
-A game can bake one tile for `walker_human`, `walker_large`, or `ground_vehicle`. It cannot ask for a corridor yet. Later calls are: ask a planner for a corridor, read the wish the avoidance step wrote, and read `NavIntent` for the replicator. A game sets `PlannerSelect` on the archetype. The default is `AStarFunnel`. A game does not link Recast, and it does not run its own search on the mesh.
+A game can bake tiles for `walker_human`, `walker_large`, or `ground_vehicle` and ask `AStarFunnel` for a corridor across those tiles. Later calls are: read the wish the avoidance step wrote, and read `NavIntent` for the replicator. A game sets `PlannerSelect` on the archetype. The default is `AStarFunnel`. A game does not link Recast, and it does not run its own search on the mesh.
 
 ## Limits
 
-No search, no second tile, no off-mesh link, no avoidance, no debug binary, and no replicated field. ADR 0040 still has no vehicle in `step`. A ground vehicle's wish has nowhere to land until that payload exists. Sea has no mesh. The learned planner id is specified and refused. A flying query has no planner until stage N14.
+No dirty-tile rebuild, no off-mesh link, no avoidance, no debug binary, and no replicated field. A search does not allocate on the scratch after the caller recycles the previous corridor; the returned corridor is the result buffer. ADR 0040 still has no vehicle in `step`. A ground vehicle's wish has nowhere to land until that payload exists. Sea has no mesh. The learned planner id is specified and refused. A flying query returns `Unsupported` until stage N14.
 
 The Low ceilings, as layout and as owner's-PC targets, are in ADR 0043: 3.0 ms for one fixture tile, 0.50 ms for the query slice, 0.40 ms avoidance at 200 agents, 1.20 ms avoidance at 1000 agents, and 48 MiB resident for a 1 km² world with two profiles at the polygon cap.
 
