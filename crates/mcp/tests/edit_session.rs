@@ -200,6 +200,16 @@ fn an_agent_edits_the_bound_scene_one_step_at_a_time() {
 
     assert!(is_error(&client.call(14, "scene.delete", &format!(r#"{{"id":"{floor_id}"}}"#))));
 
+    let metallic = client.call(
+        15,
+        "scene.set_material",
+        &format!(r#"{{"id":"{solid_id}","metallic":1}}"#),
+    );
+    assert!(is_error(&metallic));
+    let message = tool_text(&metallic);
+    assert!(message.contains("base_color"), "{message}");
+    assert!(!message.contains("unknown"), "{message}");
+
     stop.store(true, Ordering::SeqCst);
     pump.join().expect("pump");
     let _ = std::fs::remove_file(&file);

@@ -39,7 +39,7 @@ The handles `floor`, `wall:<n>`, `solid:<n>` and `light:<n>` are still the edit 
 
 `scene.set_transform` writes translation, rotation, and scale. A model row stores all three. A solid stores translation as position, yaw from the quaternion about +Y, size from scale X, and height from scale Y. The floor stores translation and scale X/Z as half extents. A light stores translation.
 
-`scene.set_material` writes `path` on a named slot of a model, and `metallic`, `roughness`, and `base_color` on that material. On a solid or the floor, `base_color` writes the paint. `scene.spawn` loads a glTF file and returns the first new id. `scene.delete` refuses the floor.
+`scene.set_material` writes `path` on a named slot of a model, and `metallic`, `roughness`, and `base_color` on that material. On a solid or the floor, `base_color` writes the paint. A request that names a solid or the floor and does not include `base_color` returns an error that the row stores `base_color` only. A wall or a light returns an error that it stores no material. `scene.spawn` loads a glTF file and returns the first new id. `scene.delete` refuses the floor.
 
 A mesh texture keeps a file path when the project has `path` or `file`, or when that name is a file next to the workspace or under `textures/`. An embedded image with no file stays null.
 
@@ -77,6 +77,8 @@ No new ADR. The loopback MCP session and the scene handles stay as [Scene](../sc
 | The picture did not arrive before `timeout_s` | `screenshot` returns an error |
 | `picking` is requested and no id buffer exists | `screenshot` returns `picking: null` and `picking_reason` |
 | The id is not a live row | `set_transform`, `set_material`, and `delete` return an error naming the id |
+| `set_material` names a solid or the floor and sends no `base_color` | the error says the row stores `base_color` only |
+| `set_material` names a wall or a light | the error says that row stores no material |
 | `delete` names the floor | `delete` returns an error |
 | `spawn` is not a glTF file, or the file has no instances | `spawn` returns an error |
 | The scene file cannot be created | the edit returns the write error |

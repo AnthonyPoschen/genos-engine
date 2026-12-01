@@ -1,8 +1,8 @@
 //! Entity, asset and picture catalogue for an agent on the MCP port.
 //!
-//! The frame publishes the scene it is about to draw. A glTF load or a mesh
-//! workspace publishes the open model beside that scene. The tools read the
-//! published copy. They do not write it.
+//! The frame publishes the camera the frustum test uses. Entity rows are the
+//! bound host scene. `set_transform`, `set_material`, `spawn`, `delete`, and
+//! `undo` write that scene and the scene file.
 //!
 //! The record is `docs/systems/editor/agent-inspection.md`.
 
@@ -642,16 +642,30 @@ fn apply_material(
         return scene.replace_model(handle, model).map_err(|err| err.to_string());
     }
     let color = base_color.map(|value| [value[0], value[1], value[2]]);
+    let solid_index =
+        (0..scene.solid_len()).find(|index| scene.solid_handle(*index) == Some(handle));
+    let is_floor = scene.floor_handle() == handle;
     if let Some(color) = color {
-        if let Some(index) = (0..scene.solid_len()).find(|index| scene.solid_handle(*index) == Some(handle)) {
-            scene.solid_at_mut(index).ok_or_else(|| format!("unknown entity {id}"))?.color = color;
+        if let Some(index) = solid_index {
+            scene
+                .solid_at_mut(index)
+                .ok_or_else(|| format!("unknown entity {id}"))?
+                .color = color;
             return Ok(());
         }
-        if scene.floor_handle() == handle {
+        if is_floor {
             scene.floor.color = color;
             scene.sync_floor();
             return Ok(());
         }
+    }
+    if solid_index.is_some() || is_floor {
+        return Err(format!("{id} stores base_color only"));
+    }
+    if (0..scene.wall_len()).any(|index| scene.wall_handle(index) == Some(handle))
+        || (0..scene.light_len()).any(|index| scene.light_handle(index) == Some(handle))
+    {
+        return Err(format!("{id} stores no material"));
     }
     Err(format!("unknown entity {id}"))
 }
