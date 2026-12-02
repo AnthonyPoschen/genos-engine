@@ -61,7 +61,7 @@ pub use fog_pass::{
     FOG_SKIP_EXTINCTION, FOG_SKIP_SHADOW, YAW_FRAMES,
 };
 pub use gate::{
-    guard as gate_guard, BOUNCE_IN_COMPOSE, CACHE_FILL, CONE_FIELD_SEAT, CONE_LAMP_FOLLOW, CONE_SPECULAR, CONE_TABLE_CAP, DIRECT_IN_COMPOSE, LAMP_DISC,
+    guard as gate_guard, BOUNCE_IN_COMPOSE, CACHE_FILL, CONE_CLIP_STABLE, CONE_FIELD_SEAT, CONE_LAMP_FOLLOW, CONE_SPECULAR, CONE_TABLE_CAP, DIRECT_IN_COMPOSE, LAMP_DISC,
     MOVING_LAMP_WALL,
 };
 pub use genos_bake as bake;
@@ -73,8 +73,7 @@ pub use gpu::{
     DebugView, DirectSample, DrawProfile, GiSample, GpuKind, LampPickCounts, LampReport,
     LampShadeGate, LightingAtrousStats,
     LightingChangeHead, LightingSunStats, MaterialStats, Renderer, ScreenLine, ScreenRect,
-    SettleStats, TexelDetailPlant, UnfilledControl, UnfilledStats, ViewMode, VkTraffic,
-    release_software_compiler_heap,
+    SettleStats, UnfilledControl, UnfilledStats, ViewMode, VkTraffic,
 };
 pub use hdr_output::{
     aces2_rec709, agx_display_linear, agx_rec709, bloom_commute_error, bloom_downsample,
@@ -125,7 +124,7 @@ pub use trace::{
     solid_contains, solid_contains_at, trace as trace_ray, Hit as TraceHit, Surfaces, SUN_DISC,
 };
 pub use unfilled::{check_unfilled_arg, unfilled_flag_needs_value};
-pub use world::{MAT_BASE,
+pub use world::{MAT_BASE, MAT_PBR,
     fixed_bounds, identity_pose, in_view, solid_reach, Bounds, Displacement, DrawKind, FixedPart,
     MaterialAtlas, Object, ParticleFrame, ParticleImage, Reflector, ReflectorKind, ShadePlane,
     ShaderSpace, StreamedTexture, Surface, World,

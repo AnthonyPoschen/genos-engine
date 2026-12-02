@@ -86,7 +86,7 @@ use genos_load::{shade_sets, shade_uv, AlphaMode, GltfScene, Image, PbrMaterial,
 
 use crate::world::{
     transform_pose, Bounds, DrawKind, MaterialAtlas, Object, Surface, World, MAT_ALPHA_METAL,
-    MAT_BASE, MAT_FLAT_NORMAL, MAT_NORMAL_ROUGH,
+    MAT_BASE, MAT_FLAT_NORMAL, MAT_NORMAL_ROUGH, MAT_PBR,
 };
 
 impl World {
@@ -470,7 +470,7 @@ fn build_surface(
     let color_rect = place_image(color, bake_diffuse(m, images, store_metal));
     let (normal_image, flat_normal, rough_in_alpha) = bake_normal_rough(m, images);
     let normal_rect = place_image(normal, normal_image);
-    let mut flags = 0;
+    let mut flags = MAT_PBR;
     if color_rect[2] > 0 {
         flags |= MAT_BASE;
     }

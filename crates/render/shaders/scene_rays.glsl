@@ -32,6 +32,9 @@ struct SceneHit {
 
 // Lambertian BRDF of the default reflectance, white paint: 0.8 / pi.
 const float SCENE_LAMBERT = 0.254647909;
+// Exact Lambertian BRDF (1 / pi) for glTF PBR surfaces whose albedo already
+// carries physical diffuse reflectance.
+const float SCENE_INV_PI = 0.318309886;
 
 bool floor_span(vec2 p) {
     vec2 half_e = vec2(max(scene.floor_center.w, 0.5), max(scene.floor_data.x, 0.5));

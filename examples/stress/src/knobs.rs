@@ -15,8 +15,8 @@
 use genos_debug::{Host, Knob};
 use genos_load::{MaterialSettings, TextureQuality};
 use genos_scene::{
-    AmbientMode, FogInspect, FogSettings, LampPickMode, LightingPreset, LightingSettings,
-    ParticleSettings, Scene, ShadowFilter, SurfaceCacheBlend, HIGH_MAX_PARTICLES,
+    AmbientMode, FogInspect, FogSettings, LightingPreset, LightingSettings, ParticleSettings,
+    Scene, HIGH_MAX_PARTICLES,
 };
 
 use crate::building::{self, Layout};
@@ -309,282 +309,78 @@ fn apply_material_knob(materials: &mut MaterialSettings, name: &str, v: f64) -> 
 
 /// The lighting knobs shared with the lighting debug binary.
 pub fn lighting_knobs(lighting: &LightingSettings) -> Vec<Knob> {
+    let view_names: Vec<&str> = genos_scene::ConeView::all()
+        .iter()
+        .map(|view| view.name())
+        .collect();
+    let view_index = genos_scene::ConeView::all()
+        .iter()
+        .position(|view| *view == lighting.cone.view)
+        .unwrap_or(0);
     vec![
         lighting_preset_knob(lighting),
-        Knob::choice(
-            "lighting_bounces",
-            "Bounces",
-            bounce_index(lighting.bounce.count),
-            &["0", "1", "2", "unlimited"],
-        ),
-        Knob::switch("lighting_direct", "Direct", lighting.direct.enabled),
+        Knob::switch("lighting_cone_cascades", "Cone-traced cascades", lighting.cone.enabled),
+        Knob::switch("lighting_cone_direct_lamps", "Direct lamps", lighting.cone.direct_lamps),
+        Knob::switch("lighting_cone_sun", "Sun light", lighting.cone.sun),
+        Knob::switch("lighting_cone_bounce", "Cascade bounce", lighting.cone.bounce),
+        Knob::switch("lighting_cone_specular", "Metal specular", lighting.cone.specular),
+        Knob::switch("lighting_cone_world_layer", "World layer", lighting.cone.world_layer),
+        Knob::switch("lighting_cone_sight_test", "Visibility sight test", lighting.cone.sight_test),
+        Knob::choice("lighting_cone_view", "Debug view", view_index, &view_names),
         Knob::number(
-            "lighting_direct_lights",
-            "Max lights",
-            lighting.direct.max_lights as f64,
-            (0.0, 64.0),
+            "lighting_cone_probe_px",
+            "Voxel pixel size",
+            f64::from(lighting.cone.probe_px),
+            (4.0, 64.0),
+            1.0,
+            " px",
+        ),
+        Knob::number(
+            "lighting_cone_theta",
+            "Cascade directions",
+            f64::from(lighting.cone.theta),
+            (2.0, 8.0),
             1.0,
             "",
         ),
         Knob::number(
-            "lighting_direct_refresh",
-            "Direct refresh",
-            lighting.direct.refresh_frames as f64,
-            (1.0, 30.0),
-            1.0,
-            " frames",
-        ),
-        Knob::number(
-            "lighting_direct_scale",
-            "Direct scale",
-            lighting.direct.resolution_scale as f64,
-            (1.0, 8.0),
+            "lighting_cone_count",
+            "Cascade count",
+            f64::from(lighting.cone.count),
+            (1.0, 5.0),
             1.0,
             "",
-        ),
-        Knob::switch(
-            "lighting_direct_specular",
-            "Direct specular",
-            lighting.direct.specular,
         ),
         Knob::choice(
-            "lighting_lamp_pick",
-            "Lamp pick",
-            lamp_pick_index(lighting.lamp_pick.mode),
-            &["off", "hits", "pixels", "both", "reuse"],
+            "lighting_cone_finest_probe",
+            "Finest voxel",
+            finest_probe_index(lighting.cone.finest_probe),
+            &["0.0625", "0.125", "0.25", "0.5", "1"],
+        ),
+        Knob::choice(
+            "lighting_cone_shade_scale",
+            "Gather scale",
+            shade_scale_index(lighting.cone.shade_scale),
+            &["1", "2", "4"],
         ),
         Knob::number(
-            "lighting_lamp_pick_samples",
-            "Lamp samples",
-            lighting.lamp_pick.rays as f64,
-            (1.0, 4.0),
-            1.0,
-            "",
-        ),
-        Knob::switch(
-            "lighting_lamp_pick_reuse",
-            "Lamp reuse",
-            lighting.lamp_pick.reuse(),
-        ),
-        Knob::number(
-            "lighting_lamp_pick_candidates",
-            "Lamp candidates",
-            lighting.lamp_pick.candidates as f64,
-            (1.0, 32.0),
-            1.0,
-            "",
-        ),
-        Knob::number(
-            "lighting_lamp_pick_radius",
+            "lighting_cone_lamp_radius",
             "Lamp radius",
-            lighting.lamp_pick.radius as f64,
-            (0.0, 64.0),
-            1.0,
-            " px",
-        ),
-        Knob::number(
-            "lighting_lamp_pick_history",
-            "Lamp history",
-            lighting.lamp_pick.history as f64,
-            (1.0, 64.0),
-            1.0,
-            "",
-        ),
-        Knob::switch(
-            "lighting_lamp_pick_unbiased",
-            "Lamp unbiased",
-            lighting.lamp_pick.unbiased,
-        ),
-        Knob::switch("lighting_restir_di", "ReSTIR DI", lighting.restir_di),
-        Knob::number(
-            "lighting_restir_spatial_neighbors",
-            "ReSTIR neighbours",
-            lighting.restir_spatial_neighbors as f64,
-            (0.0, 16.0),
-            1.0,
-            "",
-        ),
-        Knob::number(
-            "lighting_restir_spatial_radius",
-            "ReSTIR radius",
-            lighting.restir_spatial_radius as f64,
-            (0.0, 8.0),
-            1.0,
-            " px",
-        ),
-        Knob::number(
-            "lighting_restir_resolution_scale",
-            "ReSTIR scale",
-            lighting.restir_resolution_scale as f64,
-            (1.0, 4.0),
-            1.0,
-            "",
-        ),
-        Knob::number(
-            "lighting_restir_candidates",
-            "ReSTIR candidates",
-            lighting.restir_candidates as f64,
-            (1.0, 32.0),
-            1.0,
-            "",
-        ),
-        Knob::switch(
-            "lighting_restir_spatial_checkerboard",
-            "ReSTIR checkerboard",
-            lighting.restir_spatial_checkerboard != 0,
-        ),
-        Knob::switch(
-            "lighting_restir_split_passes",
-            "ReSTIR split passes",
-            lighting.restir_split_passes != 0,
-        ),
-        Knob::switch("lighting_shadows", "Shadows", lighting.shadows.enabled),
-        Knob::choice(
-            "lighting_shadow_filter",
-            "Shadow filter",
-            usize::from(lighting.shadows.filter == ShadowFilter::Cell),
-            &["hard", "cell"],
-        ),
-        Knob::switch("lighting_gi", "GI", lighting.gi.enabled),
-        Knob::number(
-            "lighting_gi_refresh",
-            "GI refresh",
-            lighting.gi.refresh_frames as f64,
-            (1.0, 30.0),
-            1.0,
-            " frames",
-        ),
-        Knob::number(
-            "lighting_budget_shift",
-            "Budget shift",
-            lighting.gi.budget_shift as f64,
-            (0.0, 7.0),
-            1.0,
-            "",
-        ),
-        Knob::switch(
-            "lighting_surface_cache_attach_movers",
-            "Attach movers",
-            lighting.surface_cache.attach_movers,
-        ),
-        Knob::switch(
-            "lighting_surface_cache_sh_cells",
-            "SH cells (ADR 0039)",
-            lighting.surface_cache.sh_cells,
-        ),
-        Knob::switch(
-            "lighting_surface_cache_sh_texel_detail",
-            "SH texel detail (ADR 0039)",
-            lighting.surface_cache.sh_texel_detail,
-        ),
-        Knob::switch(
-            "lighting_surface_cache_sh_texel_ray_cut",
-            "SH texel ray cut (ADR 0039)",
-            lighting.surface_cache.sh_texel_ray_cut,
-        ),
-        Knob::choice(
-            "lighting_surface_cache_blend",
-            "Surface cache blend",
-            usize::from(lighting.surface_cache.blend == SurfaceCacheBlend::Hold),
-            &["msme", "hold"],
-        ),
-        Knob::number(
-            "lighting_surface_cache_firefly_sigma",
-            "Firefly sigma",
-            lighting.surface_cache.firefly_sigma as f64,
-            (0.0, 32.0),
-            0.5,
-            " σ",
-        ),
-        Knob::number(
-            "lighting_surface_cache_ray_budget",
-            "Ray budget",
-            lighting.surface_cache.ray_budget as f64,
-            (0.0, 1_048_576.0),
-            1024.0,
-            "",
-        ),
-        Knob::number(
-            "lighting_surface_cache_dormant_rays",
-            "Dormant rays",
-            lighting.surface_cache.dormant_rays as f64,
-            (0.0, 16.0),
-            1.0,
-            "",
-        ),
-        Knob::number(
-            "lighting_fine_lod_create",
-            "Fine band create",
-            f64::from(lighting.surface_cache.fine_lod_create),
-            (0.0, 32.0),
-            0.5,
+            f64::from(lighting.cone.lamp_radius),
+            (0.02, 1.0),
+            0.02,
             " m",
         ),
         Knob::number(
-            "lighting_fine_lod_drop",
-            "Fine band drop",
-            f64::from(lighting.surface_cache.fine_lod_drop),
-            (0.0, 48.0),
-            0.5,
-            " m",
-        ),
-        Knob::number(
-            "lighting_fine_lod_lookahead",
-            "Fine band lookahead",
-            f64::from(lighting.surface_cache.fine_lod_lookahead),
-            (0.0, 16.0),
-            0.25,
-            " m",
-        ),
-        Knob::switch(
-            "lighting_world_cache",
-            "World cache",
-            lighting.world_cache.enabled,
-        ),
-        Knob::number(
-            "lighting_world_stale",
-            "World stale",
-            lighting.world_cache.staleness_frames as f64,
-            (1.0, 1800.0),
-            1.0,
-            " frames",
-        ),
-        Knob::switch("lighting_denoise", "Denoise", lighting.denoiser.enabled),
-        Knob::choice(
-            "lighting_denoise_iters",
-            "Denoise iterations",
-            denoise_index(lighting.denoiser.iterations),
-            &["1", "3", "5"],
-        ),
-        Knob::switch(
-            "lighting_denoise_adaptive",
-            "Adaptive denoise",
-            lighting.denoiser.adaptive,
-        ),
-        Knob::number(
-            "lighting_denoise_variance",
-            "Denoise variance",
-            lighting.denoiser.variance_threshold as f64,
-            (0.0, 0.1),
-            0.005,
+            "lighting_cone_lamp_map_tiles",
+            "Lamp map tiles",
+            f64::from(lighting.cone.lamp_map_tiles),
+            (0.0, 4096.0),
+            64.0,
             "",
-        ),
-        Knob::choice(
-            "lighting_denoise_launch",
-            "Denoise launch",
-            usize::from(lighting.denoiser.screen),
-            &["hash", "screen"],
-        ),
-        Knob::switch(
-            "lighting_compose_reuse",
-            "Compose reuse",
-            lighting.compose_reuse,
         ),
         Knob::switch("lighting_sky", "Lighting sky", lighting.sky),
         Knob::switch("lighting_emissive", "Emissive", lighting.emissive),
-        Knob::switch("lighting_cone_cascades", "Cone-traced cascades", lighting.cone.enabled),
-        Knob::switch("lighting_cone_specular", "Cone specular", lighting.cone.specular),
-        Knob::switch("lighting_prefill", "Prefill", lighting.prefill),
         Knob::switch(
             "lighting_full_effort",
             "Full effort",
@@ -599,6 +395,28 @@ pub fn lighting_knobs(lighting: &LightingSettings) -> Vec<Knob> {
     ]
 }
 
+fn finest_probe_index(metres: f32) -> usize {
+    if metres <= 0.09 {
+        0
+    } else if metres <= 0.18 {
+        1
+    } else if metres <= 0.37 {
+        2
+    } else if metres <= 0.75 {
+        3
+    } else {
+        4
+    }
+}
+
+fn shade_scale_index(scale: u32) -> usize {
+    match scale {
+        0 | 1 => 0,
+        2 | 3 => 1,
+        _ => 2,
+    }
+}
+
 fn lighting_preset_knob(settings: &LightingSettings) -> Knob {
     let label = settings.preset_label();
     let index = LightingPreset::all()
@@ -611,33 +429,6 @@ fn lighting_preset_knob(settings: &LightingSettings) -> Knob {
         .collect();
     names.push("custom");
     Knob::choice("lighting_preset", "Lighting", index, &names)
-}
-
-fn lamp_pick_index(mode: LampPickMode) -> usize {
-    match mode {
-        LampPickMode::Off => 0,
-        LampPickMode::Hits => 1,
-        LampPickMode::Pixels => 2,
-        LampPickMode::Both => 3,
-        LampPickMode::Reuse => 4,
-    }
-}
-
-fn bounce_index(count: u32) -> usize {
-    match count {
-        0 => 0,
-        1 => 1,
-        2 => 2,
-        _ => 3,
-    }
-}
-
-fn denoise_index(iterations: u32) -> usize {
-    match iterations {
-        0 | 1 => 0,
-        2 | 3 => 1,
-        _ => 2,
-    }
 }
 
 fn ambient_index(mode: AmbientMode) -> usize {
@@ -751,7 +542,45 @@ pub fn apply_lighting_knob(
         "lighting_sky" => ("sky", on_off(v)),
         "lighting_emissive" => ("emissive", on_off(v)),
         "lighting_cone_cascades" => ("cone_cascades", on_off(v)),
+        "lighting_cone_direct_lamps" => ("cone_cascades.direct_lamps", on_off(v)),
+        "lighting_cone_sun" => ("cone_cascades.sun", on_off(v)),
+        "lighting_cone_bounce" => ("cone_cascades.bounce", on_off(v)),
         "lighting_cone_specular" => ("cone_cascades.specular", on_off(v)),
+        "lighting_cone_world_layer" => ("cone_cascades.world_layer", on_off(v)),
+        "lighting_cone_sight_test" => ("cone_cascades.sight_test", on_off(v)),
+        "lighting_cone_view" => (
+            "cone_cascades.view",
+            usize::try_from(whole)
+                .ok()
+                .and_then(|i| genos_scene::ConeView::all().get(i))
+                .copied()
+                .unwrap_or(genos_scene::ConeView::Light)
+                .name()
+                .to_string(),
+        ),
+        "lighting_cone_probe_px" => ("cone_cascades.probe_px", whole.clamp(4, 64).to_string()),
+        "lighting_cone_theta" => ("cone_cascades.theta", whole.clamp(2, 8).to_string()),
+        "lighting_cone_count" => ("cone_cascades.count", whole.clamp(1, 5).to_string()),
+        "lighting_cone_finest_probe" => (
+            "cone_cascades.finest_probe",
+            usize::try_from(whole)
+                .ok()
+                .and_then(|i| ["0.0625", "0.125", "0.25", "0.5", "1"].get(i))
+                .copied()
+                .unwrap_or("0.0625")
+                .to_string(),
+        ),
+        "lighting_cone_shade_scale" => (
+            "cone_cascades.shade_scale",
+            usize::try_from(whole)
+                .ok()
+                .and_then(|i| ["1", "2", "4"].get(i))
+                .copied()
+                .unwrap_or("2")
+                .to_string(),
+        ),
+        "lighting_cone_lamp_radius" => ("cone_cascades.lamp_radius", format!("{v}")),
+        "lighting_cone_lamp_map_tiles" => ("cone_cascades.lamp_map_tiles", whole.min(4096).to_string()),
         "lighting_prefill" => ("prefill", on_off(v)),
         "lighting_full_effort" => ("full_effort", on_off(v)),
         "lighting_ambient" => (
@@ -977,41 +806,23 @@ mod tests {
         "scale",
         "layout",
         "lighting_preset",
-        "lighting_bounces",
-        "lighting_direct",
-        "lighting_direct_lights",
-        "lighting_direct_refresh",
-        "lighting_direct_scale",
-        "lighting_direct_specular",
-        "lighting_shadows",
-        "lighting_shadow_filter",
-        "lighting_gi",
-        "lighting_gi_refresh",
-        "lighting_budget_shift",
-        "lighting_surface_cache_attach_movers",
-        "lighting_surface_cache_sh_cells",
-        "lighting_surface_cache_sh_texel_detail",
-        "lighting_surface_cache_sh_texel_ray_cut",
-        "lighting_surface_cache_blend",
-        "lighting_surface_cache_firefly_sigma",
-        "lighting_surface_cache_ray_budget",
-        "lighting_surface_cache_dormant_rays",
-        "lighting_fine_lod_create",
-        "lighting_fine_lod_drop",
-        "lighting_fine_lod_lookahead",
-        "lighting_world_cache",
-        "lighting_world_stale",
-        "lighting_denoise",
-        "lighting_denoise_iters",
-        "lighting_denoise_adaptive",
-        "lighting_denoise_variance",
-        "lighting_denoise_launch",
-        "lighting_compose_reuse",
+        "lighting_cone_cascades",
+        "lighting_cone_direct_lamps",
+        "lighting_cone_sun",
+        "lighting_cone_bounce",
+        "lighting_cone_specular",
+        "lighting_cone_world_layer",
+        "lighting_cone_sight_test",
+        "lighting_cone_view",
+        "lighting_cone_probe_px",
+        "lighting_cone_theta",
+        "lighting_cone_count",
+        "lighting_cone_finest_probe",
+        "lighting_cone_shade_scale",
+        "lighting_cone_lamp_radius",
+        "lighting_cone_lamp_map_tiles",
         "lighting_sky",
         "lighting_emissive",
-        "lighting_cone_cascades",
-        "lighting_cone_specular",
-        "lighting_prefill",
         "lighting_full_effort",
         "lighting_ambient",
     ];
