@@ -58,6 +58,7 @@ The crate is `crates/scene`, package `genos-scene`.
 - When `XDG_RUNTIME_DIR` is empty, the path is `/tmp/genos-mcp-<uid>/<pid>.json`.
 - The resource URI is `genos://scene`.
 - Handles are `floor`, `wall:<id>`, `solid:<id>`, and `light:<id>`.
+- Inspection ids are the store handles, `index:generation`. `list_entities`, `get_entity`, `entities_in_view` and `get_asset` read them. The record is [agent inspection](editor/agent-inspection.md).
 
 - `Wall.base` is the height of the underside. 0 stands on the floor. The script call `raised_wall(x, z, width, depth, height, base)` places a lintel, a sill, a beam or a roof slab.
 - A placed object's local pose is a translation, a quaternion, and a scale (`LocalTransform`, component `transform`). The geometry `position` is that translation. The analytic picture, the collider, and the light still turn by a yaw about +Y taken from the world matrix (`Quat::from_axis_angle` about +Y). A circle uses that same extracted yaw. Non-uniform scale and a turn that is not about +Y stay in the world matrix; the analytic boxes and the collider do not apply them.

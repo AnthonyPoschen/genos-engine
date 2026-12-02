@@ -17,7 +17,7 @@
 
 //! Submit one mixed buffer through the platform device.
 
-use genos_audio::{mix, start_with, AlsaDevice, Barrier, Command, Listener, Source, Vec3};
+use genos_audio::{mix, start_with, AlsaDevice, Barrier, Bus, Command, Listener, Source, Vec3};
 use genos_load::{load_pcm, MemorySource};
 
 fn main() {
@@ -43,6 +43,7 @@ fn main() {
         velocity: Vec3::new(0.0, 0.0, 15.0),
         looping: true,
         positional: true,
+        bus: Bus::for_positional(true),
         transmission: None,
     };
     let wall = Barrier {
@@ -79,6 +80,7 @@ fn main() {
         voice: 0,
         clip: 0,
         positional: true,
+        bus: Bus::for_positional(true),
         looping: true,
         gain: 1.0,
         position: Vec3::new(-2.0, 1.7, -4.0),

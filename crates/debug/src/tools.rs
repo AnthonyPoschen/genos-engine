@@ -627,6 +627,9 @@ impl Tools {
     /// Run queued commands, put back the edits the example's update undid, and set
     /// the view. True when the example must read the picture back this frame.
     pub fn before_draw(&mut self, ctx: &mut Ctx) -> bool {
+        let aspect =
+            f64::from(ctx.renderer.width().max(1)) / f64::from(ctx.renderer.height().max(1));
+        genos_mcp::inspect::publish_scene(ctx.host.scene(), ctx.camera, aspect);
         self.accept_commands(Some(ctx));
         self.poll_scene_loads(ctx);
         self.poll_scene_commands(ctx);
@@ -2104,6 +2107,9 @@ impl Tools {
             | "editor_gizmo_settings" => {
                 self.prepare_gizmo_picture(args.0, ctx)?;
                 reply(self.gizmos.command(name, args.0)?)
+            }
+            "list_entities" | "get_entity" | "entities_in_view" | "get_asset" => {
+                reply(genos_mcp::inspect::dispatch(name, args.0)?)
             }
             _ => Err(format!("unknown command {name}")),
         }

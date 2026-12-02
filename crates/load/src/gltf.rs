@@ -93,6 +93,11 @@ pub struct GltfScene {
     pub meshes: Vec<GltfMesh>,
     pub materials: Vec<PbrMaterial>,
     pub images: Vec<Image>,
+    /// File URI of each image, parallel to [`Self::images`].
+    ///
+    /// `None` is a buffer image or a `data:` URI. The pixels stay on
+    /// [`Self::images`]. A hand-built scene leaves this empty.
+    pub image_uris: Vec<Option<String>>,
     /// Every node with a mesh in the chosen scene, in depth-first node order.
     pub instances: Vec<MeshInstance>,
     /// Mip chain for each image, finest first, down to 1×1. Parallel to
@@ -375,13 +380,16 @@ pub(crate) fn decode_gltf_phased(
 
     // Read every image's bytes here (`resolve` is not Sync), then decode them
     // on all cores. Embedded images are decoded straight from the buffer.
+    let mut image_uris = Vec::new();
     let mut encoded: Vec<std::borrow::Cow<'_, [u8]>> = Vec::new();
     for image in list(&doc, "images") {
+        let uri = image.get("uri").and_then(Value::as_str);
+        image_uris.push(match uri {
+            Some(uri) if !uri.starts_with("data:") => Some(percent_decode_str(uri)),
+            _ => None,
+        });
         encoded.push(
-            match (
-                image.get("uri").and_then(Value::as_str),
-                image.get("bufferView"),
-            ) {
+            match (uri, image.get("bufferView")) {
                 (Some(uri), _) => read_uri(uri, resolve)?.into(),
                 (None, Some(view)) => reader.view(index(view)?)?.into(),
                 _ => return Err(LoadError::Unrecognized),
@@ -503,6 +511,7 @@ pub(crate) fn decode_gltf_phased(
         meshes,
         materials,
         images,
+        image_uris,
         instances,
         mips,
         resident_bytes,

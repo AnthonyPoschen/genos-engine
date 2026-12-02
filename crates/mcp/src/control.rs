@@ -107,6 +107,11 @@ pub fn take_shot_request() -> bool {
     wanted
 }
 
+/// Ask for the picture again. The frame had no pixels to store.
+pub fn requeue_shot() {
+    lock().shot_wanted = true;
+}
+
 /// Store the PNG the client is waiting for and wake it.
 pub fn finish_shot(png: &[u8]) {
     let mut state = lock();

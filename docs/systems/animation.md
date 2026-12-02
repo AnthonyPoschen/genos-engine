@@ -13,7 +13,8 @@ Play glTF skinned characters with blended clips, a data-driven state machine, ro
 | glTF skins, joints, clips | loaded | `crates/load/src/gltf.rs` reads skins, `JOINTS_0` through `JOINTS_3`, and linear/step clips. A non-joint ancestor stays on `Joint.ancestor` and is not baked into the rest TRS. A kept weight sum that is not 1 is divided by that sum. A channel aimed at a node that is not in `skin.joints` is still omitted. Morph targets stay unsupported. |
 | glTF skins in the cook | written | `.gskin` (`GSK1`) beside `.gcook`. A bad trailer stays the rigid mesh. The ancestor matrix is in the joint record. |
 | CPU sampling, blends, state machine, root motion | written | `AnimCharacter` in `crates/scene/src/animation.rs`. Conditions are a compiled predicate, not a per-frame Rhai call. |
-| GPU skin, foot IK | missing | Compute skin and the pelvis offset are the next stages. `pelvis_offset` stays 0 while `ik` is off. |
+| Skeleton, local pose, layers, joint palette | written | `crates/scene/src/pose.rs`. `JointIndex` names a slot. A parent that is not an earlier slot is refused. Sampling calls `sample_clip`. A layer is override or additive, with a per-joint mask. The palette is twelve `f32`s per joint: the upper three rows of `model * inverse_bind`. |
+| GPU skin, foot IK | missing | Compute skin and the pelvis offset are the next stages. `pelvis_offset` stays 0 while `ik` is off. The palette stops at the CPU boundary. |
 
 ## 3. Prior art
 - glTF 2.0 spec (Khronos): skins, `inverseBindMatrices`, `JOINTS_0/WEIGHTS_0`, linear/step/cubic-spline samplers, morph targets.
@@ -36,11 +37,16 @@ Play glTF skinned characters with blended clips, a data-driven state machine, ro
 ## 5. Recommendation
 Stage 1: glTF skins and clips through the cook (ADR 0038 Addition A), CPU sampling (SoA, fixed 60 Hz sim tick), 1D/2D blend spaces, crossfade, compute linear-blend pre-skin. GI keeps the proxy for a skinned mesh. A BLAS refit is not part of this design. Stage 2: data state machine with Rhai conditions, root motion, anim events/notifies. Stage 3: two-bone IK + FABRIK for foot placement (physics hook), look-at. Later: morph targets, motion matching, compression.
 
-**Deviation flags.** None from the papers. Sampling on the CPU (not GPU) is deliberate so the server, which has no device, runs the same code.
+**Deviation flags.** None from the papers. Sampling on the CPU (not GPU) is deliberate so the server, which has no device, runs the same code. The pose core stores one local transform per joint. ozz-animation's structure-of-arrays layout is not used. The sample math and the parent-before-child walk are the same.
 
 ## 6. Determinism for networking
 - Sim tick fixed; pose time = tick × dt, never wall time. Fixed-point-free but order-stable f32 math, no SIMD reassociation in the gameplay pose path.
-- Replicate state-machine state id, clip ids, normalized time and blend weights (quantized 16-bit), not bone transforms.
+- Replicate state-machine state id, clip ids, normalized time and blend weights (quantized 16-bit), not bone transforms. The local pose and the joint palette are derived on the machine that samples. They are not replicated state.
+- Replicated state: the anim state above. The pose core does not add bytes.
+- Authority: server.
+- Prediction / rollback: the owning client predicts the state, then reconciles. The palette is rebuilt from the reconciled state.
+- Determinism: the same tick, clip, and weights produce the same locals. Two pose buffers filled from those inputs match.
+- Headless server: gameplay joints only, on the same CPU path. The palette is not required for a headless step.
 - Server evaluates only gameplay bones (root, hit-boxes) on `LoadProfile::Sim`; clients evaluate the full skeleton. Root motion is server-authoritative, predicted on the owning client, reconciled with rollback of state-machine time.
 - Rubric lines: replicated = anim state; authority = server; prediction = owner client; determinism = tick-based; headless = gameplay bones only.
 
@@ -63,7 +69,9 @@ Stage 1: glTF skins and clips through the cook (ADR 0038 Addition A), CPU sampli
 `anim.sample_ms` (stage wall time), `anim.skin_ms` (GPU skin dispatch), `anim.skinned_count`, `anim.bones`, `anim.vram_mb`, `anim.clip_mb`. Low is the GTX 1060 6 GB at 1080p, inside the 16.6 ms frame: 32 characters × 60 joints, sampling ≤ 1.0 ms, skinning ≤ 0.5 ms, GPU skin buffers ≤ 64 MB. The byte split, the 25 m far distance, and the probes are ADR 0038 Addition C. `anim.clip_mb` is CPU and is not part of the 64 MB. Vulkan 1.3 compute only. Skinned meshes keep the GI proxy. The 0.5 ms measurement is an owner-PC command. Lavapipe timings are not a result.
 
 ## 9. Verification harness and mutation tests
-`crates/load/tests/gltf_skin.rs`, `crates/cook/tests/skin.rs`, `crates/scene/tests/animation_settings.rs`, `crates/render/tests/skinning.rs`, `scripts/anim-walk.rhai`. Gate A is the cook bytes. Gate C is the Low table and the 64 MB sum (ADR 0038). The render test waits until the compute skin pass exists. The replicated record is not a gate in this revision.
+`crates/load/tests/gltf_skin.rs`, `crates/cook/tests/skin.rs`, `crates/scene/tests/animation_settings.rs`, `crates/scene/tests/pose_core.rs`, `crates/render/tests/skinning.rs`, `scripts/anim-walk.rhai`. Gate A is the cook bytes. Gate C is the Low table and the 64 MB sum (ADR 0038). `pose_core` is the CPU palette oracle. The render test waits until the compute skin pass exists. The replicated record is not a gate in this revision.
+
+**Pose-core probes.** A parent that is not before its child: `Skeleton::try_from_joints` returns `ParentNotBeforeChild`, and `genos-animation --pose` prints `rejected_parent_after_child=1`. A non-finite sample time or blend weight: the sample is refused, or the weight contributes 0, and the previous locals stay. A mask whose length is not the joint count: `apply_layers` returns false and does not write. Rest palette identity (`rest_identity=1` in that probe) is the cheap check that `model * inverse_bind` is the bind. `grew=0` is the check that the sample did not allocate. Layer weight and the mask are the tunables; the probe is the pose and the palette those calls write.
 - **Reference oracle**: Khronos glTF-Sample-Assets (RiggedSimple, CesiumMan, Fox) — CPU reference skinning in f64 vs GPU buffer, max vertex error ≤ 1e-4 m.
 - **Picture oracle**: rendered pose vs reference render, ≤ 2/255 mean.
 - **Blend continuity**: crossfade has no joint jump > threshold between frames.
@@ -72,7 +80,7 @@ Stage 1: glTF skins and clips through the cook (ADR 0038 Addition A), CPU sampli
 Mutations (must fail): ignore `inverseBindMatrices`, drop the 4th weight, swap slerp for nlerp without sign fix, wall-clock time, count clip bytes inside the 64 MB, wrong joint parent order.
 
 ## 10. Agent control and verification
-CLI `--anim-play <handle> <clip>`, `--anim-speed`, `--anim-freeze-tick N`. MCP `anim.set_param`, `anim.state` (returns state, clip times, weights for the selected scene handle), `anim.stats`, `view skin-weights|bones`. An agent changes a `.ganim` file, hot-reloads it, plays a scripted sequence and compares bone dumps plus screenshots. The 0.5 ms skin measurement is `genos-animation --measure-skin` on the owner's PC. `genos-animation --settings` prints the Low row. `genos-animation --set key=value` edits one knob and prints the text. `genos-animation --replay` runs 60 ticks of root motion and prints the body displacement. `genos-animation <file.gltf>` prints the import dump: joints, parents, rest TRS, inverse bind, ancestor, clips, influence counts, and the skin notes (missing inverse bind, a reduced fifth weight, an omitted cubic-spline). `genos-animation <file.gskin>` prints the cooked record: joints, parents, clips, influence counts, notes, and `clip_bytes` (`anim.clip_mb` before the unit conversion). That dump is the probe for the import and the cook.
+CLI `--anim-play <handle> <clip>`, `--anim-speed`, `--anim-freeze-tick N`. MCP `anim.set_param`, `anim.state` (returns state, clip times, weights for the selected scene handle), `anim.stats`, `view skin-weights|bones`. An agent changes a `.ganim` file, hot-reloads it, plays a scripted sequence and compares bone dumps plus screenshots. The 0.5 ms skin measurement is `genos-animation --measure-skin` on the owner's PC. `genos-animation --settings` prints the Low row. `genos-animation --set key=value` edits one knob and prints the text. `genos-animation --replay` runs 60 ticks of root motion and prints the body displacement. `genos-animation --pose` prints the two-joint palette probe: rest identity, the child position halfway through a quarter-turn about Z, and the rejected parent order. `genos-animation <file.gltf>` prints the import dump: joints, parents, rest TRS, inverse bind, ancestor, clips, influence counts, and the skin notes (missing inverse bind, a reduced fifth weight, an omitted cubic-spline). `genos-animation <file.gskin>` prints the cooked record: joints, parents, clips, influence counts, notes, and `clip_bytes` (`anim.clip_mb` before the unit conversion). That dump is the probe for the import and the cook.
 
 ## 11. Decisions for Anthony
 1. Graph format: RON/JSON data + Rhai conditions (recommended) vs pure Rhai?

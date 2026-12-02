@@ -39,3 +39,25 @@ ADR 0020 says the runtime loads cooked records with no transcode, and the asset-
 - The colour atlas is the cooked base-colour image, not the RGBA path's `bake_diffuse` product (`base × (1 − metallic)`). The fixture sets metallic to 0 and the base-colour factor to 1, so the two products are the texture. A metal still darkens on the RGBA path and not on the cooked path until the cook stores that product.
 - A block atlas is copied mip-to-mip. `vkCmdBlitImage` does not accept BC formats, so a coarser resident mip is fetched with `texelFetch` at that lod instead of being scaled into mip 0.
 - `debug/lighting --cooked` passes `bc = true`. `genos-stress --cooked` reads `Renderer::bc_textures`.
+
+## Amendment A — material record
+
+Status: **Accepted**. The cook and the loader. The renderer still follows decision 6.
+
+`genos-cook` writes `DIR/cooked/<asset>.gmat`. Magic `GMT1`, version 1, little-endian, then the asset id, each image's width and height with no pixels, the `PbrMaterial` list, and one mean and emission per primitive in mesh order. A SHA-256 trailer covers the bytes before it. The mean is the cook-side copy of `surface_mean`: diffuse albedo is base colour times (1 − metallic). A missing material stores white and no emission.
+
+The manifest gains `mat=<sha256>` after `gtex=` when that file exists, and before `skin=` when that token exists. A line without `mat=` is unchanged. A duplicate token or an unknown token is a bad line.
+
+`Package::verify` and `genos-cook --verify` hash the `.gmat` and decode it when `mat=` is present. They check the asset id inside the file. They do not compare the shade count with the mesh, or a stored width with the cooked image. `load_covered` does both. A shade list whose length is not the primitive count, or a cooked image whose size disagrees with the record, is corrupt. A texture slot whose image index is past the stored size list is corrupt at decode. Any version other than 1 is corrupt.
+
+`load_covered` does not open the source file and does not enter the glTF decoder. `load_covered_or_source` appends `assets fallback <path> <reason>` and loads the source when the package check fails. That source load carries the same per-primitive shade. A missing source adds no meshes.
+
+Decision 6 still applies to the draw. This amendment does not change `World::add_cooked`, the atlases, or the shaders. A later change can read the stored shade.
+
+Rejected: storing the materials inside `GCK1`. Records already on disk would stop loading. A sibling file matches `.gtex` and `.gskin`.
+
+- Replicated state: none. The material record is a local file.
+- Authority: the machine that has the file.
+- Prediction / rollback: none.
+- Determinism: the same record bytes decode to the same materials and shades.
+- Headless server: geometry and materials may load from the package. Textures are not uploaded.

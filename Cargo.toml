@@ -11,6 +11,7 @@ members = [
     "crates/mesh",
     "crates/bake",
     "crates/physics",
+    "crates/nav",
     "crates/fracture",
     "crates/ecs",
     "crates/gizmo",

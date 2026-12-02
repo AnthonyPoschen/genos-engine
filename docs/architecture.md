@@ -39,6 +39,7 @@ Cargo.toml
 crates/input/       package genos-input
 crates/math/        package genos-math
 crates/physics/     package genos-physics
+crates/nav/         package genos-nav
 crates/fracture/    package genos-fracture
 crates/ecs/         package genos-ecs
 crates/gizmo/       package genos-gizmo
@@ -82,6 +83,8 @@ examples/camera/    package genos-camera
 `genos-lighting-ref` is the CPU checker for lighting pictures. It holds the metrics, the verdicts, and the audit report, and it does not open a window or a Vulkan device. `reflections-check` is a binary in that crate: analytic gates for specular reflections, mirrors, portals, and water. It writes `./genos-debug/reflections/metrics.json`. The optics it grades live are `genos-math` `optics`, and the GLSL mirror is compiled with the renderer. The reflection passes are not in this crate. See [the reflections design](systems/reflections-design.md). `genos-stress lighting-ref` is the driver: it owns the scenes, calls the path tracer, and on a machine with Vulkan captures live frames. `make lighting-ref-check` runs it. `MODE=lavapipe-small` is the small wiring check. Pictures and reports are written under `./genos-debug/` in the current directory. The metric core is its own crate so the defect self-test can run without the renderer. `gi-check` remains the scripted picture gate inside the stress runner.
 
 `genos-math` stores positions, directions, and rotations, the headless exposure curves (`tonemap`), and the proposed bloom chain (`bloom`, ADR 0028). The renderer does not call `bloom`. `genos-physics` steps gravity, a move wish, contact, and springs, and hot-swaps a broken fracture asset. `genos-fracture` cooks that asset offline. The camera capsule calls the physics step. The cook does not run inside `step`.
+
+`genos-nav` bakes one navigation tile from axis-aligned solids ([ADR 0043](adr/0043-navigation-planners.md) stage N1). Vertices are integer millimetres. The crate does not call Vulkan, and it does not own `step`. The planner, further tiles, and `debug/navigation` are later stages.
 
 `genos-ui` lays out a tree and reports pointer hits. The UI crate does not open a window. The UI crate does not call Vulkan.
 
