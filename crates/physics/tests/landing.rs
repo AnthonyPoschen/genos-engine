@@ -501,6 +501,7 @@ fn armed_space() -> SpaceCraft {
     SpaceCraft {
         thrusters,
         count: 1,
+        orbit: None,
     }
 }
 

@@ -33,7 +33,8 @@
 //! set. Shapes are a sphere, a capsule, a box, a plane, and a mesh reduced to
 //! a few convex pieces.
 //! A vehicle is optional state on one chassis body. An empty vehicle list
-//! leaves this step unchanged.
+//! leaves this step unchanged. A wide orbit, when set, replaces that chassis
+//! linear pose after the gyroscopic step and again after contact.
 
 mod broadphase;
 mod ccd;
@@ -45,9 +46,9 @@ mod solver;
 mod vehicle;
 
 pub use vehicle::{
-    aero_trim_world, chassis_rest_world, first_gear_world, gear_miss_world, gear_plane_world,
-    locked_wheel_world, thruster_world, Aircraft, Drive, GroundContact, SpaceCraft, Thruster,
-    Vehicle, Wheel, WheeledGround,
+    aero_trim_world, chassis_rest_world, circular_orbit_world, first_gear_world, gear_miss_world,
+    gear_plane_world, locked_wheel_world, thruster_world, Aircraft, Drive, GroundContact, Orbit,
+    SpaceCraft, Thruster, Vehicle, Wheel, WheeledGround, WidePos, ORBIT_GM, ORBIT_RADIUS_M,
 };
 
 pub use destruction::{
@@ -474,14 +475,17 @@ pub struct World {
     islands: island::Islands,
     /// Chassis payloads. Empty from [`World::new`]. A wheel is not a body.
     pub vehicles: Vec<vehicle::Vehicle>,
+    /// Frame subtracted from a wide orbit position to make the `f32` pose.
+    pub origin: vehicle::WidePos,
 }
 
-/// Two worlds are equal when their bodies, gravity, and vehicles are.
+/// Two worlds are equal when their bodies, gravity, vehicles, and origin are.
 impl PartialEq for World {
     fn eq(&self, other: &Self) -> bool {
         self.bodies == other.bodies
             && self.gravity == other.gravity
             && self.vehicles == other.vehicles
+            && self.origin == other.origin
     }
 }
 
@@ -505,7 +509,15 @@ impl World {
             broadphase: broadphase::Broadphase::new(),
             islands: island::Islands::new(),
             vehicles: Vec::new(),
+            origin: vehicle::WidePos::ZERO,
         }
+    }
+
+    /// Rebase every `f32` pose into `origin`, then write each orbit from its wide state.
+    ///
+    /// The wide state stays absolute. A non-finite origin is ignored.
+    pub fn shift_origin(&mut self, origin: vehicle::WidePos) {
+        vehicle::shift_origin(self, origin);
     }
 
     /// Store one body. Returns its index in `bodies`.
@@ -693,6 +705,9 @@ pub fn step(world: &mut World, dt: f32) {
         world.speculative_margin,
         &mut world.step_stats,
     );
+    // The orbit advanced in the space pass. Drop the extra translation from
+    // `integrate_body` so the contact query sees the wide pose.
+    publish_orbits(world);
     // The narrow phase is built once. Later passes move the stored local
     // points with the bodies and separate again, without another SAT.
     world.broadphase.prepare(&world.bodies);
@@ -712,9 +727,19 @@ pub fn step(world: &mut World, dt: f32) {
             pass == 0,
         ));
     }
+    // A contact push does not keep a second linear pose. Sleep reads this velocity.
+    publish_orbits(world);
     close_step(world, hits, dt);
     if !world.breakables.is_empty() {
         destruction::after_step(world, dt);
+    }
+    // Destruction can move the chassis. Write the wide pose again.
+    publish_orbits(world);
+}
+
+fn publish_orbits(world: &mut World) {
+    if !world.vehicles.is_empty() {
+        vehicle::publish_orbit_poses(world);
     }
 }
 
