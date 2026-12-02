@@ -79,6 +79,7 @@ pub fn public_names() -> Vec<(String, String)> {
 /// tool list still reads in groups.
 pub fn specs() -> Vec<CommandSpec> {
     let mut specs = plain_specs();
+    specs.extend(genos_mcp::inspect::command_specs());
     specs.push(spec(
         "list_commands",
         "The command catalogue grouped by section (scene, lighting, render, capture, editor, mesh): each command's name and description. section (optional) gives one section only.",
