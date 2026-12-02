@@ -20,8 +20,8 @@ pub struct Command {
     pub tooltip: &'static str,
 }
 
-/// The stage-1 command list.
-pub const COMMANDS: [Command; 6] = [
+/// Commands the menu, the keys, and the palette share.
+pub const COMMANDS: [Command; 10] = [
     Command {
         id: "open_demo",
         label: "Open demo",
@@ -58,6 +58,30 @@ pub const COMMANDS: [Command; 6] = [
         key: "Ctrl+Shift+R",
         tooltip: "",
     },
+    Command {
+        id: "undo",
+        label: "Undo",
+        key: "Ctrl+Z",
+        tooltip: "",
+    },
+    Command {
+        id: "redo",
+        label: "Redo",
+        key: "Ctrl+Shift+Z",
+        tooltip: "",
+    },
+    Command {
+        id: "duplicate",
+        label: "Duplicate",
+        key: "Ctrl+D",
+        tooltip: "",
+    },
+    Command {
+        id: "delete",
+        label: "Delete",
+        key: "Ctrl+Shift+X",
+        tooltip: "",
+    },
 ];
 
 /// Menu titles. Each entry is the menu's label, with no help sentence.
@@ -82,7 +106,10 @@ pub fn check_label(label: &str) -> Result<(), String> {
 #[must_use]
 pub fn f_key_only(key: &str) -> bool {
     let rest = key.strip_prefix('F').unwrap_or("");
-    matches!(rest, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11" | "12")
+    matches!(
+        rest,
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11" | "12"
+    )
 }
 
 /// Fail when the only binding is an F key.

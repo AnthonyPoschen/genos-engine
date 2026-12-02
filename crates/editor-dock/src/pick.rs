@@ -1,0 +1,313 @@
+//! CPU pick against the scene's walls, solids, and lights.
+//!
+//! A wall is its box. A square solid is its box. A circle solid is its
+//! cylinder. A light is a sphere of [`LIGHT_RADIUS`] metres. The floor is not
+//! a target. The nearest hit along the ray wins. The ray is taken into the
+//! object's yaw and local scale; a parent scale is not.
+
+use genos_scene::{world_point, world_yaw, Quat, Scene, SceneHandle, Shape, Vec3};
+
+use crate::window::local_position;
+
+/// Radius of a light's pick sphere, in metres.
+pub const LIGHT_RADIUS: f32 = 0.25;
+
+/// One ray test.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pick {
+    /// Nearest live object. `None` is a miss.
+    pub handle: Option<SceneHandle>,
+    /// Distance along the ray. `None` on a miss.
+    pub distance: Option<f32>,
+    /// Walls, solids, and lights the ray was tested against.
+    pub tested: u32,
+}
+
+/// Nearest object on `origin + t * direction`, `t >= 0`.
+#[must_use]
+pub fn pick_ray(scene: &Scene, origin: Vec3, direction: Vec3) -> Pick {
+    if direction.length_squared() <= f32::MIN_POSITIVE {
+        return Pick {
+            handle: None,
+            distance: None,
+            tested: 0,
+        };
+    }
+    let direction = direction.normalize();
+    let mut best_t = f32::INFINITY;
+    let mut best: Option<SceneHandle> = None;
+    let mut tested = 0_u32;
+    consider_walls(
+        scene,
+        origin,
+        direction,
+        &mut best_t,
+        &mut best,
+        &mut tested,
+    );
+    consider_solids(
+        scene,
+        origin,
+        direction,
+        &mut best_t,
+        &mut best,
+        &mut tested,
+    );
+    consider_lights(
+        scene,
+        origin,
+        direction,
+        &mut best_t,
+        &mut best,
+        &mut tested,
+    );
+    if best.is_none() {
+        return Pick {
+            handle: None,
+            distance: None,
+            tested,
+        };
+    }
+    Pick {
+        handle: best,
+        distance: Some(best_t),
+        tested,
+    }
+}
+
+fn consider_walls(
+    scene: &Scene,
+    origin: Vec3,
+    direction: Vec3,
+    best_t: &mut f32,
+    best: &mut Option<SceneHandle>,
+    tested: &mut u32,
+) {
+    for index in 0..scene.wall_len() {
+        let Some(handle) = scene.wall_handle(index) else {
+            continue;
+        };
+        let Some(wall) = scene.wall_at(index) else {
+            continue;
+        };
+        *tested = (*tested).saturating_add(1);
+        let Some((local_o, local_d)) = into_local(scene, handle, origin, direction) else {
+            continue;
+        };
+        let min = Vec3::new(
+            wall.position.x - wall.half_x,
+            wall.position.y + wall.base,
+            wall.position.z - wall.half_z,
+        );
+        let max = Vec3::new(
+            wall.position.x + wall.half_x,
+            wall.position.y + wall.base + wall.height,
+            wall.position.z + wall.half_z,
+        );
+        if let Some(t) = ray_aabb(local_o, local_d, min, max) {
+            if t < *best_t {
+                *best_t = t;
+                *best = Some(handle);
+            }
+        }
+    }
+}
+
+fn consider_solids(
+    scene: &Scene,
+    origin: Vec3,
+    direction: Vec3,
+    best_t: &mut f32,
+    best: &mut Option<SceneHandle>,
+    tested: &mut u32,
+) {
+    for index in 0..scene.solid_len() {
+        let Some(handle) = scene.solid_handle(index) else {
+            continue;
+        };
+        let Some(solid) = scene.solid_at(index) else {
+            continue;
+        };
+        *tested = (*tested).saturating_add(1);
+        let Some((local_o, local_d)) = into_local(scene, handle, origin, direction) else {
+            continue;
+        };
+        let hit = match solid.shape {
+            Shape::Square => {
+                let half = solid.size * 0.5;
+                let min = Vec3::new(
+                    solid.position.x - half,
+                    solid.position.y,
+                    solid.position.z - half,
+                );
+                let max = Vec3::new(
+                    solid.position.x + half,
+                    solid.position.y + solid.height,
+                    solid.position.z + half,
+                );
+                ray_aabb(local_o, local_d, min, max)
+            }
+            Shape::Circle => ray_cylinder(
+                local_o,
+                local_d,
+                Vec3::new(solid.position.x, solid.position.y, solid.position.z),
+                solid.size * 0.5,
+                solid.height,
+            ),
+        };
+        if let Some(t) = hit {
+            if t < *best_t {
+                *best_t = t;
+                *best = Some(handle);
+            }
+        }
+    }
+}
+
+fn consider_lights(
+    scene: &Scene,
+    origin: Vec3,
+    direction: Vec3,
+    best_t: &mut f32,
+    best: &mut Option<SceneHandle>,
+    tested: &mut u32,
+) {
+    for index in 0..scene.light_len() {
+        let Some(handle) = scene.light_handle(index) else {
+            continue;
+        };
+        let Some(light) = scene.light_at(index) else {
+            continue;
+        };
+        *tested = (*tested).saturating_add(1);
+        let Some((local_o, local_d)) = into_local(scene, handle, origin, direction) else {
+            continue;
+        };
+        if let Some(t) = ray_sphere(local_o, local_d, light.position, LIGHT_RADIUS) {
+            if t < *best_t {
+                *best_t = t;
+                *best = Some(handle);
+            }
+        }
+    }
+}
+
+fn into_local(
+    scene: &Scene,
+    handle: SceneHandle,
+    origin: Vec3,
+    direction: Vec3,
+) -> Option<(Vec3, Vec3)> {
+    let anchor = local_position(scene, handle)?;
+    let world = world_point(scene, handle, anchor);
+    let yaw = world_yaw(scene, handle);
+    let scale = scene.local_transform(handle).scale;
+    if scale.x.abs() <= f32::MIN_POSITIVE
+        || scale.y.abs() <= f32::MIN_POSITIVE
+        || scale.z.abs() <= f32::MIN_POSITIVE
+    {
+        return None;
+    }
+    let turned = Quat::from_axis_angle(Vec3::Y, -yaw);
+    let delta = turned.rotate(origin - world);
+    let local_o = Vec3::new(
+        anchor.x + delta.x / scale.x,
+        anchor.y + delta.y / scale.y,
+        anchor.z + delta.z / scale.z,
+    );
+    let dir = turned.rotate(direction);
+    let local_d = Vec3::new(dir.x / scale.x, dir.y / scale.y, dir.z / scale.z);
+    Some((local_o, local_d))
+}
+
+fn ray_aabb(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
+    let mut t_near = 0.0_f32;
+    let mut t_far = f32::INFINITY;
+    let axes = [
+        (origin.x, dir.x, min.x, max.x),
+        (origin.y, dir.y, min.y, max.y),
+        (origin.z, dir.z, min.z, max.z),
+    ];
+    for (origin, dir, lo, hi) in axes {
+        if dir.abs() <= f32::MIN_POSITIVE {
+            if origin < lo || origin > hi {
+                return None;
+            }
+            continue;
+        }
+        let mut t1 = (lo - origin) / dir;
+        let mut t2 = (hi - origin) / dir;
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        t_near = t_near.max(t1);
+        t_far = t_far.min(t2);
+        if t_near > t_far {
+            return None;
+        }
+    }
+    if t_far < 0.0 {
+        return None;
+    }
+    Some(t_near.max(0.0))
+}
+
+fn ray_sphere(origin: Vec3, dir: Vec3, center: Vec3, radius: f32) -> Option<f32> {
+    let offset = origin - center;
+    let b = offset.dot(dir);
+    let c = offset.dot(offset) - radius * radius;
+    let disc = b * b - c;
+    if disc < 0.0 {
+        return None;
+    }
+    let root = disc.sqrt();
+    let near = -b - root;
+    if near >= 0.0 {
+        return Some(near);
+    }
+    let far = -b + root;
+    (far >= 0.0).then_some(far)
+}
+
+/// Upright cylinder. `base` is the centre of the bottom cap. `height` is along +Y.
+fn ray_cylinder(origin: Vec3, dir: Vec3, base: Vec3, radius: f32, height: f32) -> Option<f32> {
+    let offset_x = origin.x - base.x;
+    let offset_z = origin.z - base.z;
+    let quad_a = dir.x * dir.x + dir.z * dir.z;
+    let quad_b = 2.0 * (offset_x * dir.x + offset_z * dir.z);
+    let quad_c = offset_x * offset_x + offset_z * offset_z - radius * radius;
+    let mut best: Option<f32> = None;
+    if quad_a > f32::MIN_POSITIVE {
+        let disc: f32 = quad_b * quad_b - 4.0 * quad_a * quad_c;
+        if disc >= 0.0 {
+            let root = disc.sqrt();
+            for t in [
+                (-quad_b - root) / (2.0 * quad_a),
+                (-quad_b + root) / (2.0 * quad_a),
+            ] {
+                if t < 0.0 {
+                    continue;
+                }
+                let y = origin.y + dir.y * t;
+                if y >= base.y && y <= base.y + height {
+                    best = Some(best.map_or(t, |kept: f32| kept.min(t)));
+                }
+            }
+        }
+    }
+    for cap_y in [base.y, base.y + height] {
+        if dir.y.abs() <= f32::MIN_POSITIVE {
+            continue;
+        }
+        let cap_t = (cap_y - origin.y) / dir.y;
+        if cap_t < 0.0 {
+            continue;
+        }
+        let hit_x = origin.x + dir.x * cap_t - base.x;
+        let hit_z = origin.z + dir.z * cap_t - base.z;
+        if hit_x * hit_x + hit_z * hit_z <= radius * radius {
+            best = Some(best.map_or(cap_t, |kept: f32| kept.min(cap_t)));
+        }
+    }
+    best
+}

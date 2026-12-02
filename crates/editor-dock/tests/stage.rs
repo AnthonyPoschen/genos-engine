@@ -44,13 +44,15 @@ fn menu_labels_and_f_keys_follow_the_rules() {
     let narrow = fit_tab("Hierarchy", 20.0);
     assert_eq!(narrow, "…");
     assert!(tab_keeps_words("Hierarchy", &narrow));
-    assert!(tab_keeps_words("World cache", &fit_tab("World cache", 200.0)));
+    assert!(tab_keeps_words(
+        "World cache",
+        &fit_tab("World cache", 200.0)
+    ));
     let editor = Editor::new();
     editor.check_tabs([200.0, 160.0]).expect("tabs");
-    genos_editor_dock::check_commands(&parse_menu(include_str!(
-        "../../../crates/scene-program/menu.txt"
-    ))
-    .expect("menu"))
+    genos_editor_dock::check_commands(
+        &parse_menu(include_str!("../../../crates/scene-program/menu.txt")).expect("menu"),
+    )
     .expect("commands");
 }
 
@@ -84,7 +86,10 @@ fn a_pointer_on_a_row_selects_that_handle() {
     let mut editor = Editor::new();
     editor.open_demo();
     let report = genos_json::parse(&editor.inspect()).expect("json");
-    let leaves = report.get("leaves").and_then(Value::as_array).expect("leaves");
+    let leaves = report
+        .get("leaves")
+        .and_then(Value::as_array)
+        .expect("leaves");
     let hierarchy = leaves
         .iter()
         .find(|leaf| leaf.get("name").and_then(Value::as_str) == Some("hierarchy"))
