@@ -376,6 +376,8 @@ const ID_HDR_ADAPT_BRIGHT: u32 = 5117;
 const ID_HDR_BLOOM: u32 = 5200;
 /// The "Save look to scene" button of the Output page.
 const ID_HDR_SAVE: u32 = 5300;
+/// The "Reset cascades" button of the Cascades page.
+const ID_CONE_RESET: u32 = 5301;
 
 mod menu_layout;
 mod session;
@@ -972,6 +974,8 @@ fn run() -> Result<i32, String> {
                                 app.scene().menu.docked = docked;
                             } else if id == ID_HDR_SAVE {
                                 app.save_look_from_menu();
+                            } else if id == ID_CONE_RESET {
+                                app.reset_cone_from_menu();
                             } else if folds.iter().any(|fold| fold.id == id) {
                                 save_menu_folds(&opts.out, &ui, &folds)?;
                             } else if let Some(name) = tab_title(&menu, id) {
@@ -1994,6 +1998,21 @@ impl App {
             }
         };
         self.look_note = line;
+    }
+
+    /// Reset cone-traced cascade settings to the active preset's defaults,
+    /// keeping `cone.enabled` as currently set.
+    fn reset_cone_from_menu(&mut self) {
+        let preset_name = {
+            let lighting = &mut self.scene().lighting;
+            let enabled = lighting.cone.enabled;
+            let mut defaults = genos_scene::LightingSettings::preset(lighting.preset).cone;
+            defaults.enabled = enabled;
+            lighting.cone = defaults;
+            lighting.sanitize();
+            lighting.preset.name()
+        };
+        self.note(&format!("reset cone cascades to {preset_name} defaults"));
     }
 
     fn scene_ref(&self) -> &Scene {
@@ -3824,6 +3843,17 @@ fn setting_piece(
             dropdown: None,
             checks: Vec::new(),
         })),
+        "lighting_cone_reset" => Some(Piece::Row(PanelRow {
+            label: "Defaults".into(),
+            buttons: vec![genos_ui::PanelButton {
+                id: ID_CONE_RESET,
+                text: RESET_CASCADES_BUTTON.into(),
+                selected: false,
+            }],
+            slider: None,
+            dropdown: None,
+            checks: Vec::new(),
+        })),
         "hdr_output" => {
             let hdr = hdr_of(app);
             drop_row(
@@ -4242,6 +4272,8 @@ fn light_gizmo_lines(scene: &genos_scene::Scene, camera: &Camera, size: [f32; 2]
 
 /// The words on the Output page's save button.
 const SAVE_LOOK_BUTTON: &str = "Save look to scene";
+/// The words on the Cascades page's reset button.
+const RESET_CASCADES_BUTTON: &str = "Reset cascades";
 
 fn hdr_of(app: &App) -> genos_scene::HdrSettings {
     let stored = app.scene_ref().hdr.clone();
@@ -5160,6 +5192,42 @@ mod tests {
     }
 
     #[test]
+    fn reset_cascades_restores_preset_defaults_and_keeps_enabled() {
+        use genos_debug::Host;
+
+        let root = genos_scene_lib::repo_root();
+        let entries = genos_scene_lib::load_dir(&genos_scene_lib::scenes_dir()).expect("scenes");
+        let log = std::fs::File::create(std::env::temp_dir().join("genos-cone-reset.log"))
+            .expect("log");
+        let mut app = super::App::open(entries, root, log).expect("app");
+        let medium = genos_scene::LightingSettings::preset(genos_scene::LightingPreset::Medium);
+        app.scene().lighting = medium.clone();
+        {
+            let cone = &mut app.scene().lighting.cone;
+            cone.probe_px = 48;
+            cone.theta = 6;
+            cone.count = 1;
+            cone.finest_probe = 0.5;
+            cone.shade_scale = 4;
+            cone.lamp_radius = 0.8;
+            cone.lamp_map_tiles = 64;
+            cone.bounce = false;
+            cone.view = genos_scene::ConeView::Bounce;
+        }
+        app.reset_cone_from_menu();
+        assert_eq!(app.scene_ref().lighting.cone, medium.cone);
+
+        let fallback = genos_scene::LightingSettings::preset(genos_scene::LightingPreset::Fallback);
+        app.scene().lighting = fallback.clone();
+        app.scene().lighting.cone.enabled = true;
+        app.scene().lighting.cone.count = 1;
+        app.reset_cone_from_menu();
+        let mut expected = fallback.cone;
+        expected.enabled = true;
+        assert_eq!(app.scene_ref().lighting.cone, expected);
+    }
+
+    #[test]
     fn each_setting_uses_a_dropdown_a_slider_or_a_toggle() {
         use genos_debug::Host;
         use genos_scene::Camera;
@@ -5172,12 +5240,18 @@ mod tests {
         let app = super::App::open(entries, root, log).expect("app");
         let fps = genos_scene::FpsCounterSettings::default();
         let rows = super::panel_rows(&app, ViewMode::Full, &fps);
-        // The one button is an action, not a setting: it saves the look.
+        // Action buttons are explicit menu actions, not settings.
         for row in &rows {
             let texts: Vec<&str> = row.buttons.iter().map(|button| button.text.as_str()).collect();
-            assert!(texts.is_empty() || texts == [super::SAVE_LOOK_BUTTON], "{}: {texts:?}", row.label);
+            assert!(
+                texts.is_empty()
+                    || texts == [super::SAVE_LOOK_BUTTON]
+                    || texts == [super::RESET_CASCADES_BUTTON],
+                "{}: {texts:?}",
+                row.label
+            );
         }
-        assert_eq!(rows.iter().filter(|row| !row.buttons.is_empty()).count(), 1);
+        assert_eq!(rows.iter().filter(|row| !row.buttons.is_empty()).count(), 2);
         for label in ["Adapt down (s)", "Adapt up (s)", "Look transition (s)"] {
             assert!(rows.iter().any(|row| row.label == label && row.slider.is_some()), "missing slider {label}");
         }

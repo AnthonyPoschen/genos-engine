@@ -149,7 +149,8 @@ void main() {
         stored_albedo = vec3(0.0);
     }
     atomicMin(gbuf.words[i * GBUF_STRIDE + 2u], packUnorm4x8(vec4(stored_albedo, two_sided ? 1.0 / 255.0 : 0.0)));
-    uint flags = (v_mat & 1u) != 0u ? 1u : 0u;
+    const uint gbuf_mat_pbr = 16u;
+    uint flags = ((v_mat & 1u) != 0u ? GBUF_FLAG_BASE : 0u) | ((v_mat & gbuf_mat_pbr) != 0u ? GBUF_FLAG_PBR : 0u);
     const float gbuf_flag_byte = 255.0;
     atomicMin(gbuf.words[i * GBUF_STRIDE + 4u], packUnorm4x8(vec4(clamp(rough, 0.0, 1.0), clamp(metal, 0.0, 1.0), 0.0, float(flags) / gbuf_flag_byte)));
     if (v_emit != 0u && !inside_out) {
