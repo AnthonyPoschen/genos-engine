@@ -10,6 +10,7 @@ use std::thread::{Builder, JoinHandle};
 use genos_load::{CookedAudio, Pcm};
 use genos_math::Vec3;
 
+use crate::bus::{Bus, BusGain, BusGains};
 use crate::disk::{spawn_reader, SampleRing};
 use crate::mix::{quantize_into, render_source, Barrier, Listener, Source};
 use crate::path::DevicePath;
@@ -21,6 +22,7 @@ const VOICES: usize = 32;
 struct Voice {
     active: bool,
     clip: u16,
+    bus: Bus,
     positional: bool,
     looping: bool,
     gain: f32,
@@ -37,6 +39,7 @@ impl Voice {
         Self {
             active: false,
             clip: 0,
+            bus: Bus::Music,
             positional: false,
             looping: false,
             gain: 1.0,
@@ -124,6 +127,9 @@ struct Counters {
     rate_rejected: AtomicU64,
     voice_drop: AtomicU64,
     underrun: AtomicU64,
+    world_gain: AtomicU32,
+    music_gain: AtomicU32,
+    ui_gain: AtomicU32,
 }
 
 /// Probes the device thread publishes.
@@ -137,6 +143,12 @@ pub struct AudioStats {
     pub audio_voice_drop: u64,
     pub audio_underrun: u64,
     pub disk_queued: u64,
+    /// World bus amplitude. The probe for `SetBusGain` on World.
+    pub world_gain: f32,
+    /// Music bus amplitude. Zero silences non-positional music.
+    pub music_gain: f32,
+    /// UI bus amplitude. UI is summed after the world tail.
+    pub ui_gain: f32,
 }
 
 /// A running mix thread and its command ring.
@@ -176,6 +188,9 @@ impl Stream {
                 .disk
                 .as_ref()
                 .map_or(0, |ring| u64::try_from(ring.filled()).unwrap_or(0)),
+            world_gain: gain_of(&self.counters.world_gain),
+            music_gain: gain_of(&self.counters.music_gain),
+            ui_gain: gain_of(&self.counters.ui_gain),
         }
     }
 
@@ -283,6 +298,9 @@ fn start_inner<D: DevicePath + 'static>(
         rate_rejected: AtomicU64::new(0),
         voice_drop: AtomicU64::new(0),
         underrun: AtomicU64::new(0),
+        world_gain: AtomicU32::new(1.0f32.to_bits()),
+        music_gain: AtomicU32::new(1.0f32.to_bits()),
+        ui_gain: AtomicU32::new(1.0f32.to_bits()),
     });
     let stop = Arc::new(AtomicBool::new(false));
     let disk = library.disk.clone();
@@ -400,13 +418,20 @@ fn run_device<D: DevicePath>(
         samples: vec![0; frames.saturating_mul(2)],
     };
     let mut voices = [Voice::silent(); VOICES];
+    let mut bus_gains = BusGains::UNITY;
     while !stop.load(Ordering::Acquire) {
         if !device.ready() {
             std::hint::spin_loop();
             continue;
         }
         while let Some(command) = commands.pop() {
-            apply(command, &mut voices, clip_count(clips), counters);
+            apply(
+                command,
+                &mut voices,
+                clip_count(clips),
+                counters,
+                &mut bus_gains,
+            );
         }
         let ear = listener.load();
         acc.fill(0.0);
@@ -422,6 +447,7 @@ fn run_device<D: DevicePath>(
                     window: &mut window,
                     counters,
                 },
+                bus_gains,
             );
         }
         quantize_into(&acc, &mut pcm);
@@ -442,13 +468,13 @@ struct MixIn<'a> {
     counters: &'a Counters,
 }
 
-fn render_voice(voice: &mut Voice, clips: &Library, mix: &mut MixIn<'_>) {
+fn render_voice(voice: &mut Voice, clips: &Library, mix: &mut MixIn<'_>, gains: BusGains) {
     if !voice.active {
         return;
     }
     if let Some(ring) = clips.disk.as_ref() {
         if usize::from(voice.clip) == clips.resident.len() {
-            render_disk(voice, ring, clips, mix);
+            render_disk(voice, ring, clips, mix, gains);
             return;
         }
     }
@@ -462,6 +488,7 @@ fn render_voice(voice: &mut Voice, clips: &Library, mix: &mut MixIn<'_>) {
         velocity: voice.velocity,
         looping: voice.looping,
         positional: voice.positional,
+        bus: voice.bus,
         transmission: voice.transmission,
     };
     voice.cursor = render_source(
@@ -470,12 +497,18 @@ fn render_voice(voice: &mut Voice, clips: &Library, mix: &mut MixIn<'_>) {
         mix.listener,
         mix.barriers,
         mix.rate,
-        voice.gain,
+        output_gain(voice, gains),
         voice.cursor,
     );
 }
 
-fn render_disk(voice: &mut Voice, ring: &SampleRing, clips: &Library, mix: &mut MixIn<'_>) {
+fn render_disk(
+    voice: &mut Voice,
+    ring: &SampleRing,
+    clips: &Library,
+    mix: &mut MixIn<'_>,
+    gains: BusGains,
+) {
     let channels = usize::from(clips.disk_channels).max(1);
     let frames = mix.acc.len() / 2;
     let need = frames.saturating_mul(channels);
@@ -514,6 +547,7 @@ fn render_disk(voice: &mut Voice, ring: &SampleRing, clips: &Library, mix: &mut 
         velocity: voice.velocity,
         looping: false,
         positional: voice.positional,
+        bus: voice.bus,
         transmission: voice.transmission,
     };
     let _ = render_source(
@@ -522,16 +556,40 @@ fn render_disk(voice: &mut Voice, ring: &SampleRing, clips: &Library, mix: &mut 
         mix.listener,
         mix.barriers,
         mix.rate,
-        voice.gain,
+        output_gain(voice, gains),
         0.0,
     );
 }
 
-fn apply(command: Command, voices: &mut [Voice; VOICES], clips: usize, counters: &Counters) {
+fn output_gain(voice: &Voice, gains: BusGains) -> f32 {
+    voice.gain * gains.get(voice.bus).factor()
+}
+
+fn gain_of(slot: &AtomicU32) -> f32 {
+    f32::from_bits(slot.load(Ordering::Relaxed))
+}
+
+fn publish_gain(counters: &Counters, bus: Bus, gain: BusGain) {
+    let bits = gain.factor().to_bits();
+    match bus {
+        Bus::World => counters.world_gain.store(bits, Ordering::Relaxed),
+        Bus::Music => counters.music_gain.store(bits, Ordering::Relaxed),
+        Bus::Ui => counters.ui_gain.store(bits, Ordering::Relaxed),
+    }
+}
+
+fn apply(
+    command: Command,
+    voices: &mut [Voice; VOICES],
+    clips: usize,
+    counters: &Counters,
+    gains: &mut BusGains,
+) {
     match command {
         Command::Play {
             voice,
             clip,
+            bus,
             positional,
             looping,
             gain,
@@ -549,6 +607,7 @@ fn apply(command: Command, voices: &mut [Voice; VOICES], clips: usize, counters:
             *slot = Voice {
                 active: true,
                 clip,
+                bus,
                 positional,
                 looping,
                 gain,
@@ -579,6 +638,10 @@ fn apply(command: Command, voices: &mut [Voice; VOICES], clips: usize, counters:
             if let Some(slot) = voices.get_mut(usize::from(voice)) {
                 slot.transmission = Some(gain.max(0.0));
             }
+        }
+        Command::SetBusGain { bus, gain } => {
+            *gains = gains.set(bus, gain);
+            publish_gain(counters, bus, gain);
         }
     }
 }

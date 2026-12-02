@@ -32,6 +32,7 @@ cargo run --release -p genos-physics-debug -- --mcp                           # 
 | `gear_miss` | A1 aircraft plus four wheel rays that miss, for 120 steps. | `a_gear_that_misses_matches_the_aircraft` |
 | `gear_plane` | 1 000 kg aircraft on four springs at 20 m/s, awake for 180 steps. | `a_gear_on_the_plane_shares_the_weight` |
 | `thruster` | 1 000 kg cube, one offset thruster, gravity zero, 60 steps. | `a_thruster_in_zero_gravity_matches_force_and_torque` |
+| `orbit` | Circular orbit at 1e7 m, gravity zero, a second body with no orbit, 200 steps of 1/60 s. | `a_circular_orbit_at_1e7_metres_keeps_its_radius` |
 
 Scenes are built in code (`src/scenes.rs`). The shared `debug/scenes/*.scene`
 files describe lighting geometry and have no bodies, masses or velocities.
@@ -42,12 +43,14 @@ files describe lighting geometry and have no bodies, masses or velocities.
 `pair_slices`, `dynamic_pair_impulses`, `linear_energy`, `rotational_energy`,
 `max_speed`, `min_y`, `hash`, `contact_points`, `sleeping_bodies`,
 `pair_tests`, `broadphase_builds`, `tree_nodes`, `islands`, `awake_bodies`,
-`solver_bodies`, `wheel_rays`, `vehicle_count`, `tyre_contacts`, and `drive_wheels`. `hash` is
+`solver_bodies`, `wheel_rays`, `vehicle_count`, `tyre_contacts`, `drive_wheels`, and `orbit_radius_m`. `hash` is
 FNV-1a over every body's pose and velocities, then each stored wheel length
-and that wheel's omega, bit for bit. Equal hashes at a step mean equal state.
-A world with no vehicle hashes the bodies only. `tyre_contacts` counts wheels
+and that wheel's omega, bit for bit. An orbit also mixes its wide position, wide velocity, and
+gravitational parameter. The hash then mixes `World.origin`. Equal hashes at a step mean equal state.
+A world with no vehicle hashes the bodies and the origin. `tyre_contacts` counts wheels
 that applied a slip force. A G1 ray with radius 0 stays at 0. `drive_wheels`
 counts driven wheels that received a non-zero axle share. An open clutch stays at 0.
+`orbit_radius_m` is 0 when the scene has no orbit.
 
 ## MCP and `POST /cmd/<name>`
 
@@ -63,11 +66,12 @@ with a debug draw.
 
 `chassis_rest` is the G1 trial, `locked_wheel` is the P28 slip curve, `first_gear`
 is the P29 gearbox and open differential, `aero_trim` is the A1 trial,
-`gear_miss` with `gear_plane` is the T1 trial, and `thruster` is the S1 trial
-from [ADR 0040](../../docs/adr/0040-vehicle-domains.md). `aero_trim` starts
+`gear_miss` with `gear_plane` is the T1 trial, `thruster` is the S1 trial, and
+`orbit` is the S2 trial from [ADR 0040](../../docs/adr/0040-vehicle-domains.md). `aero_trim` starts
 awake. A chassis that begins that scene asleep, with the trim throttle already
 open and its velocity cleared, wakes on the first step and takes that step's
 gravity. `thruster` starts awake. A chassis that begins that scene asleep, with
-the thruster already open, wakes on the first step. The ADR stays proposed.
+the thruster already open, wakes on the first step. The orbit scene steps at 1/60 s.
+The 200 steps of 1 s radius gate is the physics test, not this harness. The ADR stays proposed.
 An idle space payload does not change a landing chassis. A live thruster does.
-Sea has no scene. S1 does not add an orbit scene. Steering is not a scene here.
+Sea has no scene. Steering is not a scene here.

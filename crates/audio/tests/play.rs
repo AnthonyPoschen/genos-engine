@@ -26,7 +26,7 @@
 
 //! Real ALSA submit. A missing device is recorded and is not a silent success.
 
-use genos_audio::{mix, start_with, AlsaDevice, Command, Listener, Source, Vec3};
+use genos_audio::{mix, start_with, AlsaDevice, Bus, Command, Listener, Source, Vec3};
 use genos_load::{load_pcm, MemorySource};
 
 #[test]
@@ -52,6 +52,7 @@ fn alsa_consumes_every_frame_of_the_mix_when_the_device_opens() {
         velocity: Vec3::new(0.0, 0.0, 8.0),
         looping: false,
         positional: true,
+        bus: Bus::for_positional(true),
         transmission: None,
     };
     let mixed = mix(std::slice::from_ref(&source), &listener, &[], 48_000, 2_400);
@@ -68,6 +69,7 @@ fn alsa_consumes_every_frame_of_the_mix_when_the_device_opens() {
         voice: 0,
         clip: 0,
         positional: true,
+        bus: Bus::for_positional(true),
         looping: false,
         gain: 1.0,
         position: Vec3::new(-1.5, 1.7, -3.0),

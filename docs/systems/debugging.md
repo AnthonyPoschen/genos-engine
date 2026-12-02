@@ -56,6 +56,10 @@ that system's features. The agent rubric scores this.
 - `crates/mcp/src/command.rs`: the command queue. `register` lists tools, `call`
   blocks a client, `take`/`reply` run on the frame thread. HTTP: `POST /cmd/<name>`
   with a JSON body, `GET /cmd` for the list. MCP `tools/call` reaches the same queue.
+- `crates/mcp/src/inspect.rs`: `list_entities`, `get_entity`, `entities_in_view` and
+  `get_asset`. The frame publishes the scene in `before_draw`. `screenshot` returns
+  the presented colour on the same slot as `take_screenshot`. The record is
+  [agent inspection](editor/agent-inspection.md).
 - `crates/debug` (`genos-debug`):
   - `tools.rs`: `Tools`. `scene_dt` (pause, step, fixed step), `before_draw` (runs
     commands, puts back light/object/camera edits, sets the view), `overlay`, `after_draw` (feeds waits, captures, flicker windows, references).
