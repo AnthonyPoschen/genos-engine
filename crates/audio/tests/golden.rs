@@ -1,6 +1,6 @@
 //! The offline mix of a stored tape. The hash does not open a device.
 
-use genos_audio::{mix, Barrier, Listener, Source, Vec3};
+use genos_audio::{mix, Barrier, Bus, Listener, Source, Vec3};
 use genos_load::{hex, sha256, Pcm};
 
 const TAPE: &[u8] = include_bytes!("golden/tape.pcm");
@@ -37,7 +37,11 @@ fn covered_paths_match_one_hash_and_each_control_moves_it() {
     let still = doppler_mix(false, true);
     let still_once = doppler_mix(false, false);
     assert_ne!(digest(&doppler), digest(&doppler_once), "doppler wrap");
-    assert_eq!(digest(&still), digest(&still_once), "a still cursor does not wrap");
+    assert_eq!(
+        digest(&still),
+        digest(&still_once),
+        "a still cursor does not wrap"
+    );
 
     let absorbed = exp_mix(2.0);
     let open = exp_mix(0.0);
@@ -48,7 +52,10 @@ fn covered_paths_match_one_hash_and_each_control_moves_it() {
         }
         loudest
     };
-    assert!(peak(&absorbed) > 0, "scaled exp must stay above the noise floor");
+    assert!(
+        peak(&absorbed) > 0,
+        "scaled exp must stay above the noise floor"
+    );
     assert!(
         u32::from(peak(&absorbed)) * 20 < u32::from(peak(&open)),
         "a 2 m wall at 2 nepers needs a non-zero power of two"
@@ -95,22 +102,19 @@ fn loop_mix(looping: bool) -> Vec<i16> {
         velocity: Vec3::ZERO,
         looping,
         positional: false,
+        bus: Bus::for_positional(false),
         transmission: None,
     };
-    mix(
-        std::slice::from_ref(&source),
-        &listener(),
-        &[],
-        48_000,
-        32,
-    )
+    mix(std::slice::from_ref(&source), &listener(), &[], 48_000, 32)
 }
 
 fn doppler_mix(moving: bool, looping: bool) -> Vec<i16> {
     let pcm = Pcm {
         sample_rate: 48_000,
         channels: 1,
-        samples: (0..80).map(|index| i16::try_from(index * 200).unwrap_or(0)).collect(),
+        samples: (0..80)
+            .map(|index| i16::try_from(index * 200).unwrap_or(0))
+            .collect(),
     };
     let source = Source {
         pcm: &pcm,
@@ -122,6 +126,7 @@ fn doppler_mix(moving: bool, looping: bool) -> Vec<i16> {
         },
         looping,
         positional: true,
+        bus: Bus::for_positional(true),
         transmission: None,
     };
     let ear = Listener {
@@ -140,6 +145,7 @@ fn exp_mix(absorption: f32) -> Vec<i16> {
         velocity: Vec3::ZERO,
         looping: false,
         positional: true,
+        bus: Bus::for_positional(true),
         transmission: None,
     };
     let ear = Listener {
@@ -167,6 +173,7 @@ fn clip_mix(amplitude: i16) -> Vec<i16> {
         velocity: Vec3::ZERO,
         looping: false,
         positional: false,
+        bus: Bus::for_positional(false),
         transmission: None,
     };
     mix(&[voice, voice], &listener(), &[], 48_000, 8)
@@ -184,6 +191,7 @@ fn clip_one(amplitude: i16) -> Vec<i16> {
         velocity: Vec3::ZERO,
         looping: false,
         positional: false,
+        bus: Bus::for_positional(false),
         transmission: None,
     };
     mix(std::slice::from_ref(&source), &listener(), &[], 48_000, 8)
@@ -208,6 +216,7 @@ fn scene(pcm: &Pcm) -> Source<'_> {
         velocity: Vec3::new(3.0, 0.0, 12.0),
         looping: true,
         positional: true,
+        bus: Bus::for_positional(true),
         transmission: None,
     }
 }

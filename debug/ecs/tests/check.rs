@@ -25,8 +25,10 @@ fn help_parses_and_check_is_required() {
 fn the_check_passes_and_the_mutations_fail() {
     let stats = run_check(None).expect("check");
     assert_eq!(stats.stale_rejects, 1);
+    assert_eq!(stats.cycle_rejects, 1);
     assert!(run_check(Some("stale_accept")).is_err());
     assert!(run_check(Some("skip_tick")).is_err());
+    assert!(run_check(Some("allow_cycle")).is_err());
 }
 
 #[test]
