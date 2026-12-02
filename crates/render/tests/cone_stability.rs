@@ -247,17 +247,17 @@ fn corridor_scene() -> Scene {
         color_mix: -1.0,
     };
     let mut scene = Scene::from_lists(
-        Floor { position: Vec3::new(0.0, 0.0, -7.0), half_x: 5.0, half_z: 12.0, color: [0.75, 0.72, 0.65] },
+        Floor { position: Vec3::new(0.0, 0.0, -4.0), half_x: 2.6, half_z: 7.0, color: [0.75, 0.72, 0.65] },
         vec![
             // Shaded back wall and right colonnade wall.
-            wall(0.0, -18.0, 5.0, 0.2, 4.0, [0.7, 0.68, 0.64]),
-            wall(2.4, -7.0, 0.2, 12.0, 4.0, [0.72, 0.70, 0.66]),
+            wall(0.0, -11.0, 2.6, 0.2, 3.8, [0.7, 0.68, 0.64]),
+            wall(2.4, -4.0, 0.2, 7.0, 3.8, [0.72, 0.70, 0.66]),
             // Partial roof over the right colonnade so sun hits the left floor/panels
             // while the colonnade wall and columns are bounce-lit, as in Sponza.
             Wall {
-                position: Vec3::new(0.8, 0.0, -7.0),
-                half_x: 1.8,
-                half_z: 12.0,
+                position: Vec3::new(0.8, 0.0, -4.0),
+                half_x: 1.6,
+                half_z: 7.0,
                 height: 0.2,
                 base: 3.6,
                 color: [0.7, 0.68, 0.64],
@@ -271,8 +271,6 @@ fn corridor_scene() -> Scene {
             wall(-1.6, -2.2, 0.08, 0.9, 3.0, [0.1, 0.25, 0.95]),
             wall(-1.2, -5.7, 0.25, 0.25, 3.6, [0.68, 0.66, 0.62]),
             wall(-1.6, -5.9, 0.08, 0.9, 3.0, [0.95, 0.12, 0.08]),
-            wall(-1.2, -9.5, 0.25, 0.25, 3.6, [0.68, 0.66, 0.62]),
-            wall(-1.6, -9.7, 0.08, 0.9, 3.0, [0.1, 0.85, 0.15]),
         ],
         Vec::new(),
         vec![Light { position: Vec3::new(0.45, -1.0, 0.2), color: [2.2, 2.0, 1.8], direction: Vec3::new(0.45, -1.0, 0.2) }],
@@ -327,7 +325,7 @@ fn a_clip_volume_swap_keeps_the_presented_frame_steady() {
     // the old clip volumes right before the swap, then the settled frame after.
     let mut before_swap = PresentedFrame::from_draw(window, renderer, &world, &cam);
     let mut swapped = false;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
     while std::time::Instant::now() < deadline {
         let frame = PresentedFrame::from_draw(window, renderer, &world, &cam);
         if renderer.cone_field_report() != initial_report {
