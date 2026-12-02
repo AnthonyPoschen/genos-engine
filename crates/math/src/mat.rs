@@ -156,6 +156,54 @@ impl Mat4 {
         )
     }
 
+    /// Inverse. A singular matrix returns [`Self::IDENTITY`].
+    #[must_use]
+    pub fn inverse(self) -> Self {
+        let mut aug = [[0.0_f32; 8]; 4];
+        for (row, line) in aug.iter_mut().enumerate() {
+            for (col, cell) in line.iter_mut().enumerate().take(4) {
+                *cell = self.cols[col * 4 + row];
+            }
+            line[4 + row] = 1.0;
+        }
+        for col in 0..4 {
+            let mut pivot = col;
+            let mut best = aug[col][col].abs();
+            for (row, line) in aug.iter().enumerate().skip(col + 1) {
+                let value = line[col].abs();
+                if value > best {
+                    best = value;
+                    pivot = row;
+                }
+            }
+            if best < 1.0e-12 {
+                return Self::IDENTITY;
+            }
+            aug.swap(col, pivot);
+            let div = aug[col][col];
+            for cell in &mut aug[col] {
+                *cell /= div;
+            }
+            let pivot_row = aug[col];
+            for (row, line) in aug.iter_mut().enumerate() {
+                if row == col {
+                    continue;
+                }
+                let factor = line[col];
+                for (index, cell) in line.iter_mut().enumerate() {
+                    *cell -= factor * pivot_row[index];
+                }
+            }
+        }
+        let mut cols = [0.0; 16];
+        for (row, line) in aug.iter().enumerate() {
+            for col in 0..4 {
+                cols[col * 4 + row] = line[4 + col];
+            }
+        }
+        Self::from_cols(cols)
+    }
+
     /// Homogeneous point. The caller divides by `w` when it needs NDC.
     pub fn transform_homogeneous(self, point: Vec3) -> Vec4 {
         let m = &self.cols;

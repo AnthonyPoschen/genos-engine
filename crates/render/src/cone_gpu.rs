@@ -606,7 +606,13 @@ impl Gpu {
     /// within [`CONE_MOVER_SECONDS`].
     fn note_cone_movers(&mut self, scene: &genos_scene::Scene) -> std::collections::BTreeSet<usize> {
         let now = std::time::Instant::now();
-        let poses: Vec<[f32; 5]> = scene.solids().map(|s| [s.position.x, s.position.y, s.position.z, s.yaw, s.size + s.height]).collect();
+        let poses: Vec<[f32; 5]> = (0..scene.solid_len())
+            .map(|index| {
+                let solid = scene.solid(index);
+                let yaw = scene.solid_handle(index).map_or(0.0, |handle| scene.local_yaw(handle));
+                [solid.position.x, solid.position.y, solid.position.z, yaw, solid.size + solid.height]
+            })
+            .collect();
         if poses.len() == self.cone.solid_poses.len() {
             for (i, (a, b)) in poses.iter().zip(&self.cone.solid_poses).enumerate() {
                 if a != b {

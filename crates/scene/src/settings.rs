@@ -21,6 +21,20 @@ pub trait EngineSettings: Clone {
     fn set_key(&mut self, key: &str, value: &str) -> Result<(), String>;
 }
 
+impl EngineSettings for genos_jobs::JobSettings {
+    fn to_text(&self) -> String {
+        genos_jobs::JobSettings::to_text(self)
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        genos_jobs::JobSettings::parse(text)
+    }
+
+    fn set_key(&mut self, key: &str, value: &str) -> Result<(), String> {
+        genos_jobs::JobSettings::set_key(self, key, value)
+    }
+}
+
 impl EngineSettings for crate::LightingSettings {
     fn to_text(&self) -> String {
         crate::LightingSettings::to_text(self)

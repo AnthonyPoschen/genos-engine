@@ -956,24 +956,31 @@ impl Tools {
         }
         let dt = self.dt;
         for (index, edit) in self.objects.iter_mut() {
-            let Some(solid) = scene.solid_at_mut(*index) else {
+            let Some(handle) = scene.solid_handle(*index) else {
                 continue;
             };
-            if let Some((p, yaw)) = edit.frozen {
-                solid.position = p;
-                solid.yaw = yaw;
-                continue;
+            let mut position = scene.solid(*index).position;
+            let mut yaw = scene.local_yaw(handle);
+            if let Some((p, frozen)) = edit.frozen {
+                position = p;
+                yaw = frozen;
+            } else {
+                if let Some(path) = &edit.path {
+                    position = path.at(self.frame);
+                } else if let Some(p) = edit.position {
+                    position = p;
+                }
+                if let Some(stored) = edit.yaw {
+                    yaw = stored;
+                }
+                edit.spun += edit.spin * dt;
+                yaw += edit.spun;
             }
-            if let Some(path) = &edit.path {
-                solid.position = path.at(self.frame);
-            } else if let Some(p) = edit.position {
-                solid.position = p;
-            }
-            if let Some(yaw) = edit.yaw {
-                solid.yaw = yaw;
-            }
-            edit.spun += edit.spin * dt;
-            solid.yaw += edit.spun;
+            let _ = scene.move_object(handle, position.x, position.y, position.z);
+            let _ = scene.set_rotation(
+                handle,
+                genos_scene::Quat::from_axis_angle(genos_scene::Vec3::Y, yaw),
+            );
         }
     }
 
@@ -1237,24 +1244,29 @@ impl Tools {
                 ))
             }
             "light" => self.light_cmd(args, ctx).map(Step::Reply),
-            "objects" => reply(list(
-                ctx.host
-                    .scene()
-                    .solids()
-                    .enumerate()
-                    .map(|(i, s)| {
-                        obj(vec![
-                            ("index", num(i as f64)),
-                            ("position", vec3([s.position.x, s.position.y, s.position.z])),
-                            ("yaw", num(s.yaw as f64)),
-                            ("size", num(s.size as f64)),
-                            ("height", num(s.height as f64)),
-                            ("color", vec3(s.color)),
-                            ("edited", Value::Bool(self.objects.contains_key(&i))),
-                        ])
-                    })
-                    .collect(),
-            )),
+            "objects" => {
+                let scene = ctx.host.scene();
+                let mut rows = Vec::new();
+                for i in 0..scene.solid_len() {
+                    let (position, size, height, color) = {
+                        let solid = scene.solid(i);
+                        (solid.position, solid.size, solid.height, solid.color)
+                    };
+                    let yaw = scene
+                        .solid_handle(i)
+                        .map_or(0.0, |handle| scene.local_yaw(handle));
+                    rows.push(obj(vec![
+                        ("index", num(i as f64)),
+                        ("position", vec3([position.x, position.y, position.z])),
+                        ("yaw", num(yaw as f64)),
+                        ("size", num(size as f64)),
+                        ("height", num(height as f64)),
+                        ("color", vec3(color)),
+                        ("edited", Value::Bool(self.objects.contains_key(&i))),
+                    ]));
+                }
+                reply(list(rows))
+            }
             "object" => {
                 args.only(
                     "object",
@@ -1304,7 +1316,14 @@ impl Tools {
                     edit.spin = s;
                 }
                 match args.bool("freeze")? {
-                    Some(true) => edit.frozen = Some((solid.position, solid.yaw)),
+                    Some(true) => {
+                        let yaw = ctx
+                            .host
+                            .scene()
+                            .solid_handle(index)
+                            .map_or(0.0, |handle| ctx.host.scene().local_yaw(handle));
+                        edit.frozen = Some((solid.position, yaw));
+                    }
                     Some(false) => edit.frozen = None,
                     None => {}
                 }
@@ -1320,7 +1339,14 @@ impl Tools {
                         "position",
                         vec3([solid.position.x, solid.position.y, solid.position.z]),
                     ),
-                    ("yaw", num(solid.yaw as f64)),
+                    (
+                        "yaw",
+                        num(ctx
+                            .host
+                            .scene()
+                            .solid_handle(index)
+                            .map_or(0.0, |handle| ctx.host.scene().local_yaw(handle)) as f64),
+                    ),
                 ];
                 if let Some(r) = edit.roughness {
                     fields.push(("roughness", num(r as f64)));

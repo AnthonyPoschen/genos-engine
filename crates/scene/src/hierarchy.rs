@@ -1,14 +1,17 @@
-//! Parent link and the world translation it produces.
+//! Parent link and the world matrix it produces.
 //!
-//! A root's world translation is its local position. A child's world translation
-//! is the parent's world translation plus the parent's yaw about +Y applied to
-//! the child's local position. Scale stays `(1, 1, 1)`. A cycle is rejected
-//! and the previous parent stays.
+//! A root's world matrix is its local translation, rotation, and scale. A
+//! child's world matrix is the parent's world matrix times the child's local
+//! matrix. One job stage runs per depth. The store rejects a cycle at the
+//! insert, including a decoded delta, and the previous parent stays. A mutable
+//! borrow cannot retarget the link.
 
 use genos_ecs::{push_u32, read_u32, Component, DecodeError, SceneHandle, StoreError};
-use genos_math::{Quat, Vec3};
+use genos_jobs::Order;
+use genos_math::{Mat4, Vec3};
 
-use crate::types::{Scene, Shape};
+use crate::transform::{world_matrices, yaw_about_y, LocalTransform};
+use crate::types::Scene;
 
 /// The parent of one placed object. The root has no `Parent`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +42,14 @@ impl Component for Parent {
         };
         Ok(Self { of })
     }
+
+    fn is_edge() -> bool {
+        true
+    }
+
+    fn edge_target(&self) -> Option<SceneHandle> {
+        Some(self.of)
+    }
 }
 
 /// Why a parent write did not apply.
@@ -64,6 +75,9 @@ impl std::error::Error for HierarchyError {}
 /// Set `child`'s parent. A cycle increments [`Scene::cycle_rejects`] and
 /// leaves the stored parent as it was.
 ///
+/// The store is the check. A direct [`genos_ecs::World::insert`] of [`Parent`]
+/// uses that same check.
+///
 /// # Errors
 ///
 /// [`HierarchyError::Stale`] when either handle is not live.
@@ -73,52 +87,55 @@ pub fn set_parent(
     child: SceneHandle,
     parent: SceneHandle,
 ) -> Result<(), HierarchyError> {
-    if !scene.object_world().alive(child) || !scene.object_world().alive(parent) {
-        return Err(HierarchyError::Stale);
+    match scene.objects.insert(child, Parent { of: parent }) {
+        Ok(()) => Ok(()),
+        Err(StoreError::Cycle) => {
+            scene.cycle_rejects = scene.cycle_rejects.saturating_add(1);
+            Err(HierarchyError::Cycle)
+        }
+        Err(
+            StoreError::Stale
+            | StoreError::Missing
+            | StoreError::Full
+            | StoreError::Unknown
+            | StoreError::Decode
+            | StoreError::Edge,
+        ) => Err(HierarchyError::Stale),
     }
-    if closes_cycle(scene, child, parent) {
-        scene.cycle_rejects = scene.cycle_rejects.saturating_add(1);
-        return Err(HierarchyError::Cycle);
-    }
-    scene
-        .objects
-        .insert(child, Parent { of: parent })
-        .map_err(error_of)
 }
 
-/// World position of `local`, which is expressed in the object's local space.
+/// World position of `local`, which is expressed in the object's local coordinates.
 ///
-/// A handle that is not in this scene returns `local`.
+/// The local origin sits on the object's translation. A handle that is not in
+/// this scene returns `local`.
 #[must_use]
 pub fn world_point(scene: &Scene, handle: SceneHandle, local: Vec3) -> Vec3 {
-    let Some((anchor, _)) = local_anchor(scene, handle) else {
+    let Some(anchor) = local_translation(scene, handle) else {
         return local;
     };
-    let Some((origin, yaw)) = world_anchor(scene, handle) else {
+    let Some(matrix) = world_matrix_of(scene, handle) else {
         return local;
     };
-    origin + Quat::from_axis_angle(Vec3::Y, yaw).rotate(local - anchor)
+    matrix.transform_point(local - anchor)
 }
 
-/// World yaw about +Y. A wall, the floor, and a light contribute `0`.
+/// Yaw about +Y of the world rotation, in radians.
 #[must_use]
 pub fn world_yaw(scene: &Scene, handle: SceneHandle) -> f32 {
-    world_anchor(scene, handle).map_or(0.0, |(_, yaw)| yaw)
+    world_matrix_of(scene, handle).map_or(0.0, matrix_yaw)
 }
 
-/// World pose of `handle`'s parent. `None` when `handle` is a root.
-pub(crate) fn parent_basis(scene: &Scene, handle: SceneHandle) -> Option<(Vec3, f32)> {
+/// World matrix of `handle`'s parent. `None` when `handle` is a root.
+pub(crate) fn parent_world(scene: &Scene, handle: SceneHandle) -> Option<Mat4> {
     let link = scene.object_world().get::<Parent>(handle)?;
-    world_anchor(scene, link.of)
+    world_matrix_of(scene, link.of)
 }
 
-/// Bake each direct child's world translation (and a square's world yaw) into
-/// its local values, then drop parent links that name `dead`.
+/// Bake each direct child's world matrix into its local pose, then drop parent
+/// links that name `dead`.
 ///
-/// The child is still parented while the pose is read, so the baked local
-/// value is the world value. A wall, the floor, and a light have no yaw field;
-/// their orientation is the parent's until the link goes, and only the
-/// translation is kept.
+/// The child is still parented while the matrix is read, so the baked local
+/// pose is the world pose.
 pub(crate) fn detach_orphans(scene: &mut Scene, dead: SceneHandle) {
     let mut children = Vec::new();
     scene.objects.for_each::<Parent>(|handle, parent| {
@@ -127,13 +144,13 @@ pub(crate) fn detach_orphans(scene: &mut Scene, dead: SceneHandle) {
         }
     });
     for child in children {
-        let Some((origin, yaw)) = world_anchor(scene, child) else {
+        let Some(matrix) = world_matrix_of(scene, child) else {
             continue;
         };
         if scene.objects.remove::<Parent>(child).is_err() {
             continue;
         }
-        write_baked(scene, child, origin, yaw);
+        let _ = scene.set_local(child, LocalTransform::decompose(matrix));
     }
 }
 
@@ -165,6 +182,12 @@ impl Scene {
         slot_pose(self, 1 + index).0
     }
 
+    /// World matrix of one object. A missing handle is [`Mat4::IDENTITY`].
+    #[must_use]
+    pub fn world_matrix(&self, handle: SceneHandle) -> Mat4 {
+        world_matrix_of(self, handle).unwrap_or(Mat4::IDENTITY)
+    }
+
     /// World yaw of wall `index`.
     #[must_use]
     pub fn wall_yaw(&self, index: usize) -> f32 {
@@ -180,7 +203,7 @@ impl Scene {
         let Some(anchor) = self.wall_at(index).map(|wall| wall.position) else {
             return local;
         };
-        apply_pose(slot_pose(self, 1 + index), anchor, local)
+        apply_pose(slot_matrix(self, 1 + index), anchor, local)
     }
 
     /// World translation of solid `index`'s position.
@@ -192,7 +215,7 @@ impl Scene {
         slot_pose(self, solid_slot(self, index)).0
     }
 
-    /// World yaw of solid `index`. A circle contributes `0`.
+    /// World yaw of solid `index`.
     #[must_use]
     pub fn solid_yaw(&self, index: usize) -> f32 {
         if index >= self.solid_len() {
@@ -207,7 +230,7 @@ impl Scene {
         let Some(anchor) = self.solid_at(index).map(|solid| solid.position) else {
             return local;
         };
-        apply_pose(slot_pose(self, solid_slot(self, index)), anchor, local)
+        apply_pose(slot_matrix(self, solid_slot(self, index)), anchor, local)
     }
 
     /// World translation of light `index`'s position.
@@ -219,7 +242,7 @@ impl Scene {
         slot_pose(self, light_slot(self, index)).0
     }
 
-    /// World yaw of light `index`. A light contributes `0` of its own.
+    /// World yaw of light `index`.
     #[must_use]
     pub fn light_yaw(&self, index: usize) -> f32 {
         if index >= self.light_len() {
@@ -229,96 +252,29 @@ impl Scene {
     }
 }
 
-fn error_of(error: StoreError) -> HierarchyError {
-    match error {
-        StoreError::Stale
-        | StoreError::Missing
-        | StoreError::Full
-        | StoreError::Unknown
-        | StoreError::Decode => HierarchyError::Stale,
-    }
-}
-
-fn closes_cycle(scene: &Scene, child: SceneHandle, parent: SceneHandle) -> bool {
-    if child == parent {
-        return true;
-    }
-    let mut cursor = parent;
-    for _ in 0..=placed(scene) {
-        if cursor == child {
-            return true;
-        }
-        match scene.object_world().get::<Parent>(cursor) {
-            Some(link) => cursor = link.of,
-            None => return false,
-        }
-    }
-    true
-}
-
 fn placed(scene: &Scene) -> usize {
     1 + scene.wall_len() + scene.solid_len() + scene.light_len()
 }
 
-fn local_anchor(scene: &Scene, handle: SceneHandle) -> Option<(Vec3, f32)> {
-    if handle == scene.floor_handle() {
-        return Some((scene.floor.position, 0.0));
+fn local_translation(scene: &Scene, handle: SceneHandle) -> Option<Vec3> {
+    if pose_slot(scene, handle).is_some() {
+        Some(scene.local_transform(handle).translation)
+    } else {
+        None
     }
-    if let Some(index) = scene.wall_order.iter().position(|item| *item == handle) {
-        let wall = scene.wall_at(index)?;
-        return Some((wall.position, 0.0));
-    }
-    if let Some(index) = scene.solid_order.iter().position(|item| *item == handle) {
-        let solid = scene.solid_at(index)?;
-        let yaw = match solid.shape {
-            Shape::Square => solid.yaw,
-            Shape::Circle => 0.0,
-        };
-        return Some((solid.position, yaw));
-    }
-    if let Some(index) = scene.light_order.iter().position(|item| *item == handle) {
-        let light = scene.light_at(index)?;
-        return Some((light.position, 0.0));
-    }
-    None
 }
 
-fn world_anchor(scene: &Scene, handle: SceneHandle) -> Option<(Vec3, f32)> {
+fn world_matrix_of(scene: &Scene, handle: SceneHandle) -> Option<Mat4> {
     let slot = pose_slot(scene, handle)?;
-    Some(slot_pose(scene, slot))
+    Some(slot_matrix(scene, slot))
 }
 
-fn write_baked(scene: &mut Scene, handle: SceneHandle, origin: Vec3, yaw: f32) {
-    if let Some(index) = scene.solid_index(handle) {
-        if let Some(solid) = scene.solid_at_mut(index) {
-            solid.position = origin;
-            if solid.shape == Shape::Square {
-                solid.yaw = yaw;
-            }
-        }
-        return;
-    }
-    if let Some(index) = scene.wall_order.iter().position(|item| *item == handle) {
-        if let Some(wall) = scene.wall_at_mut(index) {
-            wall.position = origin;
-        }
-        return;
-    }
-    if let Some(index) = scene.light_order.iter().position(|item| *item == handle) {
-        if let Some(light) = scene.light_at_mut(index) {
-            light.position = origin;
-        }
-        return;
-    }
-    if handle == scene.floor_handle() {
-        scene.floor.position = origin;
-        scene.sync_floor();
-    }
+fn matrix_yaw(matrix: Mat4) -> f32 {
+    yaw_about_y(LocalTransform::decompose(matrix).rotation)
 }
 
-fn apply_pose(pose: (Vec3, f32), anchor: Vec3, local: Vec3) -> Vec3 {
-    let (origin, yaw) = pose;
-    origin + Quat::from_axis_angle(Vec3::Y, yaw).rotate(local - anchor)
+fn apply_pose(matrix: Mat4, anchor: Vec3, local: Vec3) -> Vec3 {
+    matrix.transform_point(local - anchor)
 }
 
 fn solid_slot(scene: &Scene, index: usize) -> usize {
@@ -348,12 +304,17 @@ fn pose_slot(scene: &Scene, handle: SceneHandle) -> Option<usize> {
 }
 
 fn slot_pose(scene: &Scene, slot: usize) -> (Vec3, f32) {
+    let matrix = slot_matrix(scene, slot);
+    (
+        Vec3::new(matrix.cols[12], matrix.cols[13], matrix.cols[14]),
+        matrix_yaw(matrix),
+    )
+}
+
+fn slot_matrix(scene: &Scene, slot: usize) -> Mat4 {
     ensure_poses(scene);
     let scratch = read_poses(scene);
-    if slot >= scratch.origin.len() {
-        return (Vec3::ZERO, 0.0);
-    }
-    (scratch.origin[slot], scratch.yaw[slot])
+    scratch.world.get(slot).copied().unwrap_or(Mat4::IDENTITY)
 }
 
 fn read_poses(scene: &Scene) -> std::sync::RwLockReadGuard<'_, crate::types::PoseScratch> {
@@ -381,99 +342,50 @@ fn ensure_poses(scene: &Scene) {
             return;
         }
     }
-    {
-        let mut scratch = write_poses(scene);
-        scratch.origin.resize(count, Vec3::ZERO);
-        scratch.yaw.resize(count, 0.0);
-        scratch.ready.resize(count, 0);
-        scratch.parent.resize(count, count);
-        scratch.ready.fill(0);
-        scratch.parent.fill(count);
-    }
+    let mut locals = vec![Mat4::IDENTITY; count];
+    let mut parents = vec![count; count];
     for slot in 0..count {
-        let Some((handle, local, local_yaw)) = slot_local(scene, slot) else {
+        let Some(handle) = slot_handle(scene, slot) else {
             continue;
         };
-        let parent_slot = scene
+        locals[slot] = scene.local_transform(handle).matrix();
+        if let Some(parent) = scene
             .object_world()
             .get::<Parent>(handle)
             .and_then(|link| pose_slot(scene, link.of))
-            .filter(|parent| *parent != slot);
-        let mut scratch = write_poses(scene);
-        scratch.origin[slot] = local;
-        scratch.yaw[slot] = local_yaw;
-        if let Some(parent) = parent_slot {
-            scratch.parent[slot] = parent;
+            .filter(|parent| *parent != slot)
+        {
+            parents[slot] = parent;
         }
     }
+    let worlds = world_matrices(&locals, &parents, Order::Serial);
     let mut scratch = write_poses(scene);
-    resolve_poses(&mut scratch, count);
+    scratch.origin.resize(count, Vec3::ZERO);
+    scratch.yaw.resize(count, 0.0);
+    scratch.world.resize(count, Mat4::IDENTITY);
+    for slot in 0..count {
+        let matrix = worlds.get(slot).copied().unwrap_or(Mat4::IDENTITY);
+        scratch.origin[slot] = Vec3::new(matrix.cols[12], matrix.cols[13], matrix.cols[14]);
+        scratch.yaw[slot] = matrix_yaw(matrix);
+        scratch.world[slot] = matrix;
+    }
     scratch.clock = clock;
     scratch.floor_x = floor_x;
     scratch.floor_y = floor_y;
     scratch.floor_z = floor_z;
 }
 
-fn resolve_poses(scratch: &mut crate::types::PoseScratch, count: usize) {
-    for _ in 0..count {
-        let mut moved = false;
-        for slot in 0..count {
-            if scratch.ready[slot] == 1 {
-                continue;
-            }
-            let parent = scratch.parent[slot];
-            if parent == count || scratch.ready[parent] == 1 {
-                if parent != count {
-                    let (origin, yaw) = compose(
-                        scratch.origin[parent],
-                        scratch.yaw[parent],
-                        scratch.origin[slot],
-                        scratch.yaw[slot],
-                    );
-                    scratch.origin[slot] = origin;
-                    scratch.yaw[slot] = yaw;
-                }
-                scratch.ready[slot] = 1;
-                moved = true;
-            }
-        }
-        if !moved {
-            break;
-        }
-    }
-}
-
-fn compose(origin: Vec3, yaw: f32, local: Vec3, local_yaw: f32) -> (Vec3, f32) {
-    (
-        origin + Quat::from_axis_angle(Vec3::Y, yaw).rotate(local),
-        yaw + local_yaw,
-    )
-}
-
-fn slot_local(scene: &Scene, slot: usize) -> Option<(SceneHandle, Vec3, f32)> {
+fn slot_handle(scene: &Scene, slot: usize) -> Option<SceneHandle> {
     let walls = scene.wall_len();
     let solids = scene.solid_len();
     if slot == 0 {
-        return Some((scene.floor_handle(), scene.floor.position, 0.0));
+        return Some(scene.floor_handle());
     }
     if slot <= walls {
-        let index = slot - 1;
-        let handle = scene.wall_handle(index)?;
-        let position = scene.wall_at(index)?.position;
-        return Some((handle, position, 0.0));
+        return scene.wall_handle(slot - 1);
     }
     if slot <= walls + solids {
-        let index = slot - 1 - walls;
-        let handle = scene.solid_handle(index)?;
-        let solid = scene.solid_at(index)?;
-        let yaw = match solid.shape {
-            Shape::Square => solid.yaw,
-            Shape::Circle => 0.0,
-        };
-        return Some((handle, solid.position, yaw));
+        return scene.solid_handle(slot - 1 - walls);
     }
-    let index = slot - 1 - walls - solids;
-    let handle = scene.light_handle(index)?;
-    let position = scene.light_at(index)?.position;
-    Some((handle, position, 0.0))
+    scene.light_handle(slot - 1 - walls - solids)
 }

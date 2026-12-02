@@ -228,12 +228,14 @@ fn builtin_tools() -> Vec<Value> {
         ),
         tool(
             "set_object",
-            "Change stored fields on the object with this handle.",
+            "Change stored fields on the object with this handle. rotation is a quaternion (x, y, z, w). scale is three factors.",
             schema(
                 &["handle"],
                 vec![
                     ("handle", string_schema()),
                     ("position", vec3_schema()),
+                    ("rotation", quat_schema()),
+                    ("scale", vec3_schema()),
                     ("half_x", number_schema()),
                     ("half_z", number_schema()),
                     ("height", number_schema()),
@@ -252,6 +254,8 @@ fn builtin_tools() -> Vec<Value> {
                 vec![
                     ("kind", enum_schema(&["wall", "solid", "light"])),
                     ("position", vec3_schema()),
+                    ("rotation", quat_schema()),
+                    ("scale", vec3_schema()),
                     ("half_x", number_schema()),
                     ("half_z", number_schema()),
                     ("height", number_schema()),
@@ -345,6 +349,15 @@ fn string_schema() -> Value {
 
 fn number_schema() -> Value {
     json::object([("type", json::string("number"))])
+}
+
+fn quat_schema() -> Value {
+    json::object([
+        ("type", json::string("array")),
+        ("minItems", json::int(4)),
+        ("maxItems", json::int(4)),
+        ("items", number_schema()),
+    ])
 }
 
 fn vec3_schema() -> Value {

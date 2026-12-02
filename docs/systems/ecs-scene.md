@@ -1,6 +1,6 @@
 # Scene ECS (design)
 
-Status: accepted, 10 Nov 2026. Owner: Engine. The tables are `genos-ecs` (`crates/ecs`). `Scene` stores the floor, walls, solids, and lights in that world. Draw order is a handle list per kind (`crates/scene/src/scene_store.rs`). `World::from_scene` rebuilds `FixedPart::Wall(usize)` and `FixedPart::Solid(usize)` from that order, so the ordinal is still the list index (ADR 0032). The typed `Vec`s are gone. `Parent` is a component. A cycle is rejected. The picture uses the world translation, and a root with zero Y keeps the previous vertical center. Prefabs, `NetId`, undo, and Rhai get/set are not built. The headless store check is `debug/ecs`.
+Status: accepted, 10 Nov 2026. Owner: Engine. The tables are `genos-ecs` (`crates/ecs`). `Scene` stores the floor, walls, solids, and lights in that world. Draw order is a handle list per kind (`crates/scene/src/scene_store.rs`). `World::from_scene` rebuilds `FixedPart::Wall(usize)` and `FixedPart::Solid(usize)` from that order, so the ordinal is still the list index (ADR 0032). The typed `Vec`s are gone. `Parent` is a component. The store rejects a cycle on every insert, including a decoded delta, and a mutable borrow cannot retarget the link. The picture uses the world translation, and a root with zero Y keeps the previous vertical center. Prefabs and `NetId` are not built. Undo is a ring of one-field patches on `Scene`; a one-field edit leaves `full_compares` at 0, and a dead generation writes nothing. `eval` registers `get`, `set`, and `parent` against live handles. A physics step does not run Rhai. The headless store check is `debug/ecs`.
 
 The live scene is four arrays and a side table of names. That is enough for one scripted room. It is not enough for the four systems that have to name an object and find it again later. [Animation](animation.md) needs a parent link for joints. The [physics plan](physics/plan.md) scales to thousands of bodies and says snapshot order is `NetId` order once bodies live on stable ids. Save, load, and MCP undo need a name that survives a removal and a reload. Lighting invalidation needs a change record per object that moved, which [ADR 0013](../adr/0013-lighting-invalidation-is-local.md) already specifies and the scene does not yet emit. The [job system](job-system.md) runs the wide passes; this design is the storage those passes iterate.
 
@@ -17,7 +17,7 @@ One table of placed objects, each with a scene handle that a save file, an undo 
 | Piece | State | Code |
 |---|---|---|
 | Scene storage | One `Floor` field plus the same rows in a `genos-ecs` world. Walls, solids, and lights are handle-order lists. Settings structs stay on `Scene` | `Scene` in `crates/scene/src/types.rs`, lists in `crates/scene/src/scene_store.rs` |
-| Object store | `publish` copies the floor, walls, solids, and lights into a fresh world. Two publishes of the same lists share handles. `walls()`, `solids()`, and `lights()` are views of the handle order | `publish` / `move_placed` in `crates/scene/src/objects.rs` |
+| Object store | The rows are the scene world. `walls()`, `solids()`, and `lights()` are views of the handle order. A second published world is not kept | `Scene` in `crates/scene/src/scene_store.rs` |
 | Ids on the objects | None. `Wall`, `Solid`, and `Light` have no handle field | `types.rs` |
 | Live names | A side table. `Handles::index` assigns from 1 every time a `Host` is built. The strings are `floor`, `wall:<id>`, `solid:<id>`, `light:<id>` | `crates/mcp/src/live.rs` |
 | Edit path | `set_object` / `spawn_object` / `remove_object`. A geometry edit calls `Camera::attach_scene`, which rebuilds colliders. The `.rhai` file is not written | `live.rs`; [scene record](scene.md) limits |
@@ -25,7 +25,7 @@ One table of placed objects, each with a scene handle that a save file, an undo 
 | Draw keys | `FixedPart::Wall(usize)` and `FixedPart::Solid(usize)` are ordinals in the handle-order lists. A removal of an earlier object still shifts every later ordinal. The lighting key is rebuilt from that ordinal in the same frame | `World::from_scene` in `crates/render/src/world.rs` |
 | Physics handles | `World::insert` returns a `usize`. `Body` has no id. The plan's `BodyId` is `{ index: u32, generation: u32 }` and is not built yet | `crates/physics/src/lib.rs`; [physics plan](physics/plan.md) P2 |
 | Codimation | Keyed by the solid's vec index | `Camera::codimate` in `crates/scene/src/camera.rs` |
-| Hierarchy | None. `Solid.yaw` is one angle about +Y. The picture places a wall or a square solid from `position.x`, `position.z`, and `height`, and ignores `position.y` | [scene record](scene.md) limits |
+| Hierarchy | Local translation, quaternion, and scale. The picture still extracts a yaw about +Y from the world matrix for analytic boxes | [scene record](scene.md) limits |
 | Authoring | Rhai `floor`, `wall`, `raised_wall`, `solid`, `light`, `roof`, once, into those vecs | `load_str` in `crates/scene/src/script.rs` |
 | Lighting changes | Destruction emits `ChunkChange` when `emit_change_records` is set. A headless server sets that flag false. A moved solid does not emit a change record | `crates/physics/src/destruction.rs`, `crates/physics/src/lib.rs` |
 | Undo and prefabs | Not built. [Agent-driven editing](agent-driven-editing.md) names both as later work | — |
@@ -105,9 +105,9 @@ A prefab is a `.gprefab` file in that same grammar, without the world settings (
 
 ## 7. Transform hierarchy
 
-Each object has a local translation, a quaternion, and a scale, and a world transform computed from them. `Parent` is a scene handle. The root's world transform equals its local transform. A child's world transform is the parent's world transform times the child's local transform. The multiply is the `genos-math` matrix and quaternion the renderer already uses. Scale is uniform until a mesh import needs a non-uniform scale; the column stores three floats so the glTF node can land later, and the first cut writes `(1, 1, 1)`.
+Each object has a local translation, a quaternion, and a scale, and a world matrix computed from them. `Parent` is a scene handle. The root's world matrix equals its local matrix. A child's world matrix is the parent's world matrix times the child's local matrix. The local matrix is `translation * rotation * scale` (`genos-math`, column vectors). The column stores the three scale factors and the hierarchy multiplies them, including a non-uniform scale. The analytic picture still extracts a yaw about +Y from the world matrix; that extraction does not apply scale or a non-yaw turn to the boxes.
 
-The update walks depth by depth. Every node at one depth is independent, so the [job system](job-system.md) can run that depth as a parallel Must stage and reduce in handle order. A cycle is rejected at the moment `Parent` is written. The write does not apply.
+The update walks depth by depth. Every node at one depth is independent, so the [job system](job-system.md) can run that depth as a parallel Must stage and reduce in handle order. A cycle is rejected at the moment `Parent` is written, inside the store, so a direct insert and a decoded delta use the same check. `get_mut` and `borrow_mut` refuse the link. The write does not apply.
 
 Who writes the root:
 

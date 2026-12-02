@@ -12,6 +12,7 @@ genos-json = { path = "../json" }
 genos-load = { path = "../load" }
 genos-math = { path = "../math" }
 genos-ecs = { path = "../ecs" }
+genos-jobs = { path = "../jobs" }
 genos-physics = { path = "../physics" }
 rhai = "=1.26.0"
 
