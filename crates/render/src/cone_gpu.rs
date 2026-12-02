@@ -43,7 +43,17 @@ const CONE_SPECULAR_COUNT_AT: u64 = 53;
 /// ([`crate::gate::CONE_TABLE_CAP`]).
 const CONE_KNOCKOUT_SHARE: u64 = 16;
 /// Work-buffer layout, as `cone_common.glsl` has it.
-const CONE_HEADER_WORDS: u64 = 640;
+const CONE_HEADER_WORDS: u64 = 1536;
+/// Active moving-solid AABBs in the work-buffer header (`cone_common.glsl`
+/// CONE_MOVER_COUNT / CONE_MOVER_DATA): count word, then up to
+/// [`CONE_MAX_MOVERS`] records of 12 f32 words (curr_min, curr_max, prev_min,
+/// prev_max). Used by `cone_sun` for moving-object sun shadows and by
+/// `cone_map_list.comp` to re-trace still-lamp tiles crossed by movers.
+const CONE_MOVER_COUNT_AT: u64 = 576;
+const CONE_MOVER_DATA_AT: u64 = 580;
+const CONE_MAX_MOVERS: usize = 64;
+/// World-space padding around a mover's AABB for still-lamp tile invalidation.
+const CONE_MOVER_MAP_PAD: f32 = 0.04;
 /// The pixel pick's record in the header (`cone_common.glsl` CONE_PICK).
 const CONE_PICK_AT: u64 = 256;
 const CONE_PICK_HEAD: usize = 16;
@@ -349,6 +359,9 @@ struct ConeGpu {
     /// Each solid's pose last frame, and the solids that moved within
     /// [`CONE_MOVER_SECONDS`]: the field leaves them out.
     solid_poses: Vec<[f32; 5]>,
+    solid_bounds: Vec<([f32; 3], [f32; 3])>,
+    mover_words: Vec<u32>,
+    mover_count: u32,
     movers: std::collections::BTreeMap<usize, std::time::Instant>,
     /// The solids left out of the field in use, and of the one building.
     field_movers: std::collections::BTreeSet<usize>,
@@ -424,6 +437,9 @@ impl ConeGpu {
             layout: ConeLayout::default(),
             report: String::new(),
             solid_poses: Vec::new(),
+            solid_bounds: Vec::new(),
+            mover_words: Vec::new(),
+            mover_count: 0,
             movers: std::collections::BTreeMap::new(),
             field_movers: std::collections::BTreeSet::new(),
             building_movers: std::collections::BTreeSet::new(),
@@ -703,25 +719,107 @@ fn cone_effective(settings: &mut genos_scene::LightingSettings) {
     settings.compose_reuse = false;
 }
 
+/// World-space AABB of `solid` at its current scene transform.
+fn cone_solid_aabb(
+    scene: &genos_scene::Scene,
+    index: usize,
+    solid: &genos_scene::Solid,
+) -> ([f32; 3], [f32; 3]) {
+    let place = scene.solid_point(
+        index,
+        genos_scene::Vec3::new(
+            solid.position.x,
+            solid.position.y + solid.height * 0.5,
+            solid.position.z,
+        ),
+    );
+    let yaw = scene.solid_yaw(index);
+    let half = solid.size * 0.5;
+    let reach = match solid.shape {
+        genos_scene::Shape::Circle => half,
+        genos_scene::Shape::Square => half * (yaw.cos().abs() + yaw.sin().abs()),
+    };
+    let hy = solid.height * 0.5;
+    (
+        [place.x - reach, place.y - hy, place.z - reach],
+        [place.x + reach, place.y + hy, place.z + reach],
+    )
+}
+
 impl Gpu {
     /// Build, upload and size the cone field for this world when cone mode is on.
     /// Note which solids moved since last frame; the solids that moved
-    /// within [`CONE_MOVER_SECONDS`].
+    /// within [`CONE_MOVER_SECONDS`]. Also builds the compact GPU mover AABB
+    /// table (`mover_words`) for sun shadows and still-lamp tile invalidation.
     fn note_cone_movers(&mut self, scene: &genos_scene::Scene) -> std::collections::BTreeSet<usize> {
         let now = std::time::Instant::now();
-        let poses: Vec<[f32; 5]> = scene.solids().map(|s| [s.position.x, s.position.y, s.position.z, s.yaw, s.size + s.height]).collect();
+        let poses: Vec<[f32; 5]> = scene
+            .solids()
+            .enumerate()
+            .map(|(i, s)| {
+                let p = scene.solid_point(i, s.position);
+                [p.x, p.y, p.z, scene.solid_yaw(i), s.size + s.height]
+            })
+            .collect();
+        let bounds: Vec<([f32; 3], [f32; 3])> = scene
+            .solids()
+            .enumerate()
+            .map(|(i, s)| cone_solid_aabb(scene, i, s))
+            .collect();
+        let mut moved_now = std::collections::BTreeSet::new();
         if poses.len() == self.cone.solid_poses.len() {
             for (i, (a, b)) in poses.iter().zip(&self.cone.solid_poses).enumerate() {
                 if a != b {
                     self.cone.movers.insert(i, now);
+                    moved_now.insert(i);
                 }
             }
         } else {
             self.cone.movers.clear();
+            self.cone.solid_bounds.clear();
         }
+        let prev_bounds = std::mem::replace(&mut self.cone.solid_bounds, bounds);
         self.cone.solid_poses = poses;
         self.cone.movers.retain(|_, at| now.duration_since(*at).as_secs_f32() < CONE_MOVER_SECONDS);
-        self.cone.movers.keys().copied().collect()
+        let active: std::collections::BTreeSet<usize> = self.cone.movers.keys().copied().collect();
+        self.cone.mover_words.clear();
+        let mut count = 0u32;
+        for &i in active.union(&self.cone.field_movers) {
+            if count as usize >= CONE_MAX_MOVERS {
+                break;
+            }
+            let Some(&(curr_min, curr_max)) = self.cone.solid_bounds.get(i) else {
+                continue;
+            };
+            let (prev_min, prev_max) = if moved_now.contains(&i) {
+                prev_bounds.get(i).copied().unwrap_or((curr_min, curr_max))
+            } else {
+                // Sentinel (prev_min.x > prev_max.x): omitted from field for sun
+                // shadows, but did not move this frame so still-lamp tiles stay valid.
+                ([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0])
+            };
+            let pad = CONE_MOVER_MAP_PAD;
+            let cmin = [curr_min[0] - pad, curr_min[1] - pad, curr_min[2] - pad];
+            let cmax = [curr_max[0] + pad, curr_max[1] + pad, curr_max[2] + pad];
+            let pmin = if prev_min[0] <= prev_max[0] {
+                [prev_min[0] - pad, prev_min[1] - pad, prev_min[2] - pad]
+            } else {
+                prev_min
+            };
+            let pmax = if prev_min[0] <= prev_max[0] {
+                [prev_max[0] + pad, prev_max[1] + pad, prev_max[2] + pad]
+            } else {
+                prev_max
+            };
+            for v in [cmin, cmax, pmin, pmax] {
+                for c in v {
+                    self.cone.mover_words.push(c.to_bits());
+                }
+            }
+            count += 1;
+        }
+        self.cone.mover_count = count;
+        active
     }
 
     fn sync_cone(&mut self, world: &World, eye: [f32; 3]) -> Result<(), String> {
@@ -1116,10 +1214,21 @@ impl Gpu {
         self.memory_barrier(0x800, 0x1000, 0x20 | 0x40, 0x1000);
         let prev = self.cone.prev_eye.map_or([0u32; 4], |e| [e[0].to_bits(), e[1].to_bits(), e[2].to_bits(), 1]);
         let sun_idx = [self.cone.sun_index];
+        let mover_count = [self.cone.mover_count];
         unsafe {
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_PREV_EYE_AT * 4, 16, prev.as_ptr().cast::<c_void>());
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_SUN_INDEX_AT * 4, 4, sun_idx.as_ptr().cast::<c_void>());
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_PREV_PLANES_AT * 4, 96, self.cone.prev_planes.as_ptr().cast::<c_void>());
+            (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_MOVER_COUNT_AT * 4, 4, mover_count.as_ptr().cast::<c_void>());
+            if !self.cone.mover_words.is_empty() {
+                (self.fns.cmd_update_buffer)(
+                    self.cmd,
+                    self.cone.work.buffer,
+                    CONE_MOVER_DATA_AT * 4,
+                    (self.cone.mover_words.len() * 4) as u64,
+                    self.cone.mover_words.as_ptr().cast::<c_void>(),
+                );
+            }
         }
         self.memory_barrier(0x1000, 0x800, 0x1000, 0x20 | 0x40);
         let (fine_bricks, coarse_bricks) = self.cone.bricks;

@@ -86,10 +86,20 @@ uint carried_beside(int lod, vec3 seat, int face, vec3 n, vec3 eye, int level) {
         if (found == CONE_NO_BRICK || found >= cone_cap(0) || (cwork.w[cone_probe(0, found) + CONE_PROBE_SEATED] & CONE_FLAG_SEATED) == 0u) {
             continue;
         }
-        float off = dot(cone_word3(cone_probe(0, found) + 8u) - seat, n);
+        vec3 to = cone_word3(cone_probe(0, found) + 8u);
+        float off = dot(to - seat, n);
         if (off >= -CONE_CARRIED_BEHIND * cone_size(CONE_FINEST) && abs(off) <= nearest) {
-            nearest = abs(off);
-            best = found;
+            bool sees = !cone_sight_light_on();
+            if (!sees) {
+                cone_horizon_on = true;
+                cone_horizon_n = n;
+                sees = cone_passing(seat, to) > CONE_HALF;
+                cone_horizon_on = false;
+            }
+            if (sees) {
+                nearest = abs(off);
+                best = found;
+            }
         }
     }
     return best;
@@ -188,11 +198,14 @@ bool carried(int level, vec3 seat, int face, vec3 n, bool in_frustum, bool in_wo
         }
         uint found = cwork.w[at + 8u];
         if (found != CONE_NO_BRICK && found < cone_cap(0) && (cwork.w[cone_probe(0, found) + CONE_PROBE_SEATED] & CONE_FLAG_SEATED) != 0u) {
-            float off = dot(cone_word3(cone_probe(0, found) + 8u) - seat, n);
+            vec3 to = cone_word3(cone_probe(0, found) + 8u);
+            vec3 diff = to - seat;
+            float off = dot(diff, n);
             if (off >= -CONE_CARRIED_BEHIND * cone_size(CONE_FINEST)) {
-                bool sees = off <= max(CONE_CARRIED_BEFORE * cone_size(CONE_FINEST), CONE_HALF * cone_size(level)) || !cone_sight_light_on();
+                float near_plane = max(CONE_CARRIED_BEFORE * cone_size(CONE_FINEST), CONE_HALF * cone_size(level));
+                float near_3d = max(near_plane, cone_size(level));
+                bool sees = (off <= near_plane && dot(diff, diff) <= near_3d * near_3d) || !cone_sight_light_on();
                 if (!sees) {
-                    vec3 to = cone_word3(cone_probe(0, found) + 8u);
                     cone_horizon_on = true;
                     cone_horizon_n = n;
                     sees = cone_passing(seat, to) > CONE_HALF;
@@ -240,14 +253,43 @@ bool the_sun(vec3 at, out Lamp sun) {
 const float CONE_SUN_LIFT = 0.02;
 const float CONE_SUN_SKINS = 2.0;
 const float CONE_SUN_PAST = 0.01;
+const float CONE_SUN_MOVER_STEP = 0.02;
+const int CONE_SUN_MOVER_STEPS = 4;
+
+bool cone_point_in_mover(vec3 p) {
+    uint count = min(cwork.w[CONE_MOVER_COUNT], CONE_MAX_MOVERS);
+    for (uint m = 0u; m < count; m++) {
+        uint base = CONE_MOVER_DATA + m * CONE_MOVER_STRIDE;
+        vec3 bmin = cone_word3(base);
+        vec3 bmax = cone_word3(base + 3u);
+        if (all(greaterThanEqual(p, bmin)) && all(lessThanEqual(p, bmax))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 float sun_share(vec3 from, int level) {
     Lamp sun;
     if (!the_sun(from, sun)) {
         return 1.0;
     }
     vec3 toward = -normalize(sun.pos.xyz);
-    SceneHit hit;
-    return trace_ray(from, toward, max(CONE_SUN_LIFT, CONE_SUN_SKINS * mf_skin() + CONE_SUN_PAST), CONE_REACH, hit) ? 0.0 : 1.0;
+    float tmin = max(CONE_SUN_LIFT, CONE_SUN_SKINS * mf_skin() + CONE_SUN_PAST);
+    for (int step_ = 0; step_ < CONE_SUN_MOVER_STEPS; step_++) {
+        SceneHit hit;
+        if (!trace_ray(from, toward, tmin, CONE_REACH, hit)) {
+            return 1.0;
+        }
+        // Moving solids are excluded from the static field; skip hits on them
+        // so the static sun field never bakes a ghost shadow where a mover
+        // stood when the field built (cone_sun tests movers live each frame).
+        if (!cone_point_in_mover(from + toward * hit.t)) {
+            return 0.0;
+        }
+        tmin = hit.t + CONE_SUN_MOVER_STEP;
+    }
+    return 0.0;
 }
 
 // The sun's light on a face at `from` facing `n`, `share` of it seen.
