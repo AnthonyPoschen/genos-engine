@@ -15,13 +15,13 @@ crates/render/shaders/lighting_cascade_upper_trace.comp 2
 crates/render/shaders/lighting_check.comp 4
 crates/render/shaders/lighting_common.glsl 35
 crates/render/shaders/lighting_compact.comp 2
-crates/render/shaders/lighting_compose.comp 29
+crates/render/shaders/lighting_compose.comp 22
 crates/render/shaders/lighting_direct.comp 27
 crates/render/shaders/lighting_lamp_pick.glsl 7
 crates/render/shaders/lighting_pack.glsl 6
-crates/render/shaders/lighting_sun_compose.comp 24
+crates/render/shaders/lighting_sun_compose.comp 17
 crates/render/shaders/lighting_trace.comp 2
-crates/render/shaders/material_atlas.glsl 9
+crates/render/shaders/material_atlas.glsl 6
 crates/render/shaders/mesh_field.glsl 19
 crates/render/shaders/overlay.frag 10
 crates/render/shaders/reflections_check.comp 71

@@ -163,6 +163,7 @@ impl SceneMesh {
             normal,
             albedo: self.materials[tri.material as usize].albedo,
             emissive: self.materials[tri.material as usize].emissive,
+            pbr: false,
         })
     }
 

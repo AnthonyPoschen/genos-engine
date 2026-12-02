@@ -198,16 +198,48 @@ float tent(int dx, int dy) {
     return TENT_CORNER;
 }
 
+const float TENT_1D_CENTER = 0.5;
+const float TENT_1D_SIDE = 0.25;
+
 vec3 upsample3(uint base, uint src_w, uint src_h, uvec2 p, uint dst_w, uint dst_h) {
+    if (src_w == 0u || src_h == 0u) {
+        return vec3(0.0);
+    }
     float u = (float(p.x) + TEXEL_CENTER) / float(max(dst_w, 1u));
     float v = (float(p.y) + TEXEL_CENTER) / float(max(dst_h, 1u));
+    float px = u * float(src_w) - TEXEL_CENTER;
+    float py = v * float(src_h) - TEXEL_CENTER;
+    int x0 = int(floor(px));
+    int y0 = int(floor(py));
+    float tx = px - float(x0);
+    float ty = py - float(y0);
+    float wx[4] = float[4](
+        TENT_1D_SIDE * (1.0 - tx),
+        TENT_1D_CENTER - TENT_1D_SIDE * tx,
+        TENT_1D_SIDE + TENT_1D_SIDE * tx,
+        TENT_1D_SIDE * tx
+    );
+    float wy[4] = float[4](
+        TENT_1D_SIDE * (1.0 - ty),
+        TENT_1D_CENTER - TENT_1D_SIDE * ty,
+        TENT_1D_SIDE + TENT_1D_SIDE * ty,
+        TENT_1D_SIDE * ty
+    );
     vec3 acc = vec3(0.0);
-    for (int dy = -1; dy <= 1; dy++) {
-        for (int dx = -1; dx <= 1; dx++) {
-            float su = u + float(dx) / float(max(src_w, 1u));
-            float sv = v + float(dy) / float(max(src_h, 1u));
-            acc += tent(dx, dy) * bilinear(base, src_w, src_h, su, sv);
+    for (int ky = 0; ky < 4; ky++) {
+        int sy = y0 + ky - 1;
+        if (sy < 0 || uint(sy) >= src_h) {
+            continue;
         }
+        uint row = uint(sy) * src_w;
+        vec3 row_acc = vec3(0.0);
+        for (int kx = 0; kx < 4; kx++) {
+            int sx = x0 + kx - 1;
+            if (sx >= 0 && uint(sx) < src_w) {
+                row_acc += wx[kx] * load_bloom(base, row + uint(sx));
+            }
+        }
+        acc += wy[ky] * row_acc;
     }
     return acc;
 }

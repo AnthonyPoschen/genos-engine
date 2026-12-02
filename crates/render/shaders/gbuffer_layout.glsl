@@ -4,7 +4,8 @@
 //   2 albedo rgb and a flags byte (bit 0 two-sided)
 //   3 emission, then the direct pass overwrites it with direct light
 //   4 roughness, metallic, unused, material flags (unorm4x8). Flag bit 0:
-//     rgb is base colour, and readers scale it by (1 - metallic).
+//     rgb is base colour, and readers scale it by (1 - metallic). Flag bit 1:
+//     glTF PBR surface (exact 1 / pi diffuse BRDF instead of 0.8 / pi).
 //   5 object / transform id (0 = none). Skinned meshes store the top-weight
 //     bone id so mover texels attach like GIBS §1.5.
 #ifndef GBUFFER_LAYOUT_GLSL
@@ -46,6 +47,8 @@ void gbuf_clear_pixel(uint pixel) {
 // slot is already the diffuse albedo (analytic shapes).
 const float GBUF_UNORM_BYTE = 255.0;
 const float GBUF_UNORM_ROUND = 0.5;
+const uint GBUF_FLAG_BASE = 1u;
+const uint GBUF_FLAG_PBR = 2u;
 
 void gbuf_material(uint pixel, out vec3 base, out float rough, out float metal) {
     vec4 albedo = unpackUnorm4x8(gbuf.words[pixel * GBUF_STRIDE + 2u]);

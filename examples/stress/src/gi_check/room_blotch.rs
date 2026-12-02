@@ -24,7 +24,7 @@ use std::process::Command;
 
 use genos_debug::reference::{self, RefSetup, Reference};
 use genos_debug::Image;
-use genos_scene::{LightingSettings, Scene, LIGHTING_TOGGLE_CELLS_ONLY};
+use genos_scene::{LightingSettings, Scene};
 
 use super::metrics;
 use super::ROOM_BLOTCH_LIMIT;
@@ -1060,35 +1060,23 @@ fn judge_pose(refs: &Path, pose: &Pose, seconds: f32) -> Result<Reference, Issue
 fn flags_of(text: &str) -> Result<(), Issue> {
     let settings = LightingSettings::parse(text)
         .map_err(|err| issue(Class::WrongFlags, format!("settings did not parse: {err}")))?;
-    if settings.experiments.toggles != LIGHTING_TOGGLE_CELLS_ONLY {
-        return Err(issue(
-            Class::WrongFlags,
-            format!("toggles bits are {}", settings.experiments.toggles),
-        ));
+    if !settings.cone.enabled {
+        return Err(issue(Class::WrongFlags, "cone_cascades is off"));
     }
-    if !settings.surface_cache.sh_cells {
-        return Err(issue(Class::WrongFlags, "surface_cache.sh_cells is off"));
+    if !settings.cone.direct_lamps {
+        return Err(issue(Class::WrongFlags, "cone_cascades.direct_lamps is off"));
     }
-    if settings.experiments.cache_async {
-        return Err(issue(Class::WrongFlags, "cache_async is on"));
+    if !settings.cone.sun {
+        return Err(issue(Class::WrongFlags, "cone_cascades.sun is off"));
     }
-    if settings.experiments.sc_settle != 0 {
-        return Err(issue(
-            Class::WrongFlags,
-            format!("sc_settle is {}", settings.experiments.sc_settle),
-        ));
+    if !settings.cone.bounce {
+        return Err(issue(Class::WrongFlags, "cone_cascades.bounce is off"));
     }
-    if settings.world_cache.cell_metres.to_bits() != cell_metres().to_bits() {
-        return Err(issue(
-            Class::WrongFlags,
-            format!("world_cell is {}", settings.world_cache.cell_metres),
-        ));
+    if !settings.cone.world_layer {
+        return Err(issue(Class::WrongFlags, "cone_cascades.world_layer is off"));
     }
-    if settings.world_mode() != 3 {
-        return Err(issue(
-            Class::WrongFlags,
-            format!("world mode is {}", settings.world_mode()),
-        ));
+    if !settings.cone.sight_test {
+        return Err(issue(Class::WrongFlags, "cone_cascades.sight_test is off"));
     }
     if settings.time_of_day.to_bits() != frozen_time_of_day().to_bits() {
         return Err(issue(
@@ -1217,10 +1205,10 @@ fn judge_capture(text: &str) -> Vec<Issue> {
             .split_once(&marker)
             .map(|(_, rest)| rest)
             .unwrap_or("");
-        if !setting_is(flat, "sc_settle", "0") {
+        if !setting_is(flat, "cone_cascades", "1") {
             issues.push(issue(
                 Class::WrongFlags,
-                format!("{} resolved settings omit sc_settle=0", pose.name),
+                format!("{} resolved settings omit cone_cascades=1", pose.name),
             ));
             continue;
         }
@@ -1338,10 +1326,10 @@ fn judge_resolved_file(dir: &Path, pose: &Pose) -> Vec<Issue> {
             )];
         }
     };
-    if !setting_is(&text, "sc_settle", "0") {
+    if !setting_is(&text, "cone_cascades", "1") {
         return vec![issue(
             Class::WrongFlags,
-            format!("{} resolved file omits sc_settle=0", pose.name),
+            format!("{} resolved file omits cone_cascades=1", pose.name),
         )];
     }
     match flags_of(&text) {
@@ -2245,9 +2233,6 @@ mod tests {
 
     fn settings_text(mut edit: impl FnMut(&mut LightingSettings)) -> String {
         let mut settings = LightingSettings::preset(LightingPreset::High);
-        settings.surface_cache.sh_cells = true;
-        settings.experiments.toggles = LIGHTING_TOGGLE_CELLS_ONLY;
-        settings.experiments.cache_async = false;
         settings.time_of_day = frozen_time_of_day();
         edit(&mut settings);
         settings.to_text()
@@ -2358,41 +2343,39 @@ mod tests {
     fn resolved_flags_require_cells_only_sh_async_off_and_25_cm() {
         let text = settings_text(|_| {});
         assert!(!text.contains("world_mode="));
-        assert!(text.contains("sc_settle=0"));
+        assert!(text.contains("cone_cascades=1"));
         assert!(flags_of(&text).is_ok());
-        let settle = settings_text(|settings| settings.experiments.sc_settle = 300);
-        assert_eq!(flags_of(&settle).unwrap_err().class, Class::WrongFlags);
+        let cone_off = settings_text(|settings| settings.cone.enabled = false);
+        assert_eq!(flags_of(&cone_off).unwrap_err().class, Class::WrongFlags);
         let eye = eye();
-        let flags = settle.replace('\n', " || ");
+        let flags = cone_off.replace('\n', " || ");
         let log = format!(
             "pose room-a x={} y={} z={} yaw={} pitch={}\nsettle pose=room-a settled=true frames=10 still_frames=300 wall_ms=1\nresolved pose=room-a {flags}\n",
             eye[0], eye[1], eye[2], poses()[0].yaw, pitch()
         );
         assert_eq!(judge_capture(&log)[0].class, Class::WrongFlags);
-        let async_on = settings_text(|settings| settings.experiments.cache_async = true);
-        assert_eq!(flags_of(&async_on).unwrap_err().class, Class::WrongFlags);
-        let axis = settings_text(|settings| settings.surface_cache.sh_cells = false);
-        assert_eq!(flags_of(&axis).unwrap_err().class, Class::WrongFlags);
-        let toggles = settings_text(|settings| settings.experiments.toggles = 0);
-        assert_eq!(flags_of(&toggles).unwrap_err().class, Class::WrongFlags);
-        let extra = settings_text(|settings| {
-            settings.experiments.toggles = LIGHTING_TOGGLE_CELLS_ONLY | 1;
-        });
-        assert_eq!(flags_of(&extra).unwrap_err().class, Class::WrongFlags);
-        let coarse = settings_text(|settings| settings.world_cache.cell_metres = 0.5);
-        assert_eq!(flags_of(&coarse).unwrap_err().class, Class::WrongFlags);
+        let lamps_off = settings_text(|settings| settings.cone.direct_lamps = false);
+        assert_eq!(flags_of(&lamps_off).unwrap_err().class, Class::WrongFlags);
+        let sun_off = settings_text(|settings| settings.cone.sun = false);
+        assert_eq!(flags_of(&sun_off).unwrap_err().class, Class::WrongFlags);
+        let bounce_off = settings_text(|settings| settings.cone.bounce = false);
+        assert_eq!(flags_of(&bounce_off).unwrap_err().class, Class::WrongFlags);
+        let world_off = settings_text(|settings| settings.cone.world_layer = false);
+        assert_eq!(flags_of(&world_off).unwrap_err().class, Class::WrongFlags);
+        let sight_off = settings_text(|settings| settings.cone.sight_test = false);
+        assert_eq!(flags_of(&sight_off).unwrap_err().class, Class::WrongFlags);
         let noon = settings_text(|settings| settings.time_of_day = 12.0);
         assert_eq!(flags_of(&noon).unwrap_err().class, Class::SunNotFrozen);
         let omitted = settings_text(|_| {})
             .lines()
-            .filter(|line| !line.starts_with("sc_settle="))
+            .filter(|line| !line.starts_with("cone_cascades="))
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
             flags_of(&omitted).is_ok(),
-            "a missing sc_settle line still parses as the default 0"
+            "a missing cone_cascades line still parses as the High default 1"
         );
-        assert!(!setting_is(&omitted, "sc_settle", "0"));
+        assert!(!setting_is(&omitted, "cone_cascades", "1"));
         let log = format!(
             "pose room-a x={} y={} z={} yaw={} pitch={}\nsettle pose=room-a settled=true frames=10 still_frames=300 wall_ms=1\nresolved pose=room-a {}\n",
             eye[0],
@@ -2405,7 +2388,7 @@ mod tests {
         let issues = judge_capture(&log);
         assert_eq!(issues[0].class, Class::WrongFlags);
         assert!(
-            issues[0].detail.contains("sc_settle=0"),
+            issues[0].detail.contains("cone_cascades=1"),
             "{}",
             issues[0].detail
         );
@@ -2415,7 +2398,7 @@ mod tests {
         );
         let empty_issues = judge_capture(&empty);
         assert_eq!(empty_issues[0].class, Class::WrongFlags);
-        assert!(empty_issues[0].detail.contains("sc_settle=0"));
+        assert!(empty_issues[0].detail.contains("cone_cascades=1"));
     }
 
     #[test]
@@ -2654,7 +2637,7 @@ mod tests {
         assert!(SCRIPT.contains("shoot(\"room-a\", -0.679, eye, pitch)"));
         assert!(SCRIPT.contains("shoot(\"room-b\", -36.0 * 0.0174533, eye, pitch)"));
         assert_eq!(SCRIPT.matches("save_text(").count(), 1);
-        assert!(SCRIPT.contains("sc_settle=0"));
+        assert!(SCRIPT.contains("cone_cascades=1"));
         assert!(SCRIPT.contains("width: 320"));
         assert!(SCRIPT.contains("height: 180"));
     }
