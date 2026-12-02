@@ -52,15 +52,16 @@ float agx_exp_curve(float x, float scale, float transition_x, float transition_y
     return scale * (inner / pow(1.0 + signed_p, 1.0 / AGX_POWER)) + transition_y;
 }
 
+const float AGX_X_PIVOT = 0.60606060606060608;
+const float AGX_Y_PIVOT = 0.48943708957387833;
+const float AGX_SCALE_TOE = -0.56567560665437455;
+const float AGX_SCALE_SHOULDER = 0.71519828627904436;
+
 float agx_sigmoid(float x) {
-    float x_pivot = (-AGX_LOG_MIN_C) / (AGX_LOG_MAX_C - AGX_LOG_MIN_C);
-    float y_pivot = pow(AGX_MID, 1.0 / AGX_SLOPE);
-    float scale_toe = -agx_scale_factor(1.0, 1.0, 1.0 - x_pivot, 1.0 - y_pivot);
-    float scale_shoulder = agx_scale_factor(1.0, 1.0, x_pivot, y_pivot);
-    if (x < x_pivot) {
-        return agx_exp_curve(x, scale_toe, x_pivot, y_pivot);
+    if (x < AGX_X_PIVOT) {
+        return agx_exp_curve(x, AGX_SCALE_TOE, AGX_X_PIVOT, AGX_Y_PIVOT);
     }
-    return agx_exp_curve(x, scale_shoulder, x_pivot, y_pivot);
+    return agx_exp_curve(x, AGX_SCALE_SHOULDER, AGX_X_PIVOT, AGX_Y_PIVOT);
 }
 
 float agx_curve(float x) {

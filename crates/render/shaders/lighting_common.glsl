@@ -227,6 +227,20 @@ vec3 lighting_eye_dir(uvec2 p) {
                      + ndc.y * t * scene.view_up.xyz);
 }
 
+// Slim G-buffer surface read: position and normal only (2 words instead of 5).
+bool lighting_pos_normal(uvec2 p, out vec3 pos, out vec3 n) {
+    uint pixel = p.y * pc.dims.x + p.x;
+    float dist = uintBitsToFloat(gbuf_word(pixel, 0u));
+    pos = vec3(0.0);
+    n = vec3(0.0, 1.0, 0.0);
+    if (!(dist > 0.0)) {
+        return false;
+    }
+    pos = lighting_eye_origin(p) + lighting_eye_dir(p) * dist;
+    n = lighting_unpack_normal(gbuf_word(pixel, 1u));
+    return true;
+}
+
 // G-buffer surface at pixel p: false where the pixel shows nothing.
 bool lighting_surface(uvec2 p, out vec3 pos, out vec3 n, out vec3 albedo, out bool two_sided) {
     uint pixel = p.y * pc.dims.x + p.x;
@@ -245,10 +259,21 @@ bool lighting_surface(uvec2 p, out vec3 pos, out vec3 n, out vec3 albedo, out bo
     albedo = a.rgb;
     two_sided = (uint(a.a * 255.0 + 0.5) & 1u) != 0u;
     vec4 mr = unpackUnorm4x8(gbuf_word(pixel, 4u));
-    if ((uint(mr.a * GBUF_UNORM_BYTE + GBUF_UNORM_ROUND) & 1u) != 0u) {
+    if ((uint(mr.a * GBUF_UNORM_BYTE + GBUF_UNORM_ROUND) & GBUF_FLAG_BASE) != 0u) {
         albedo *= (1.0 - mr.g);
     }
     return true;
+}
+
+// Diffuse BRDF factor for pixel p: exact 1 / pi on glTF PBR surfaces
+// (GBUF_FLAG_PBR), 0.8 / pi (SCENE_LAMBERT) on analytic paint surfaces.
+float lighting_lambert(uvec2 p) {
+    uint pixel = p.y * pc.dims.x + p.x;
+    vec4 mr = unpackUnorm4x8(gbuf_word(pixel, 4u));
+    if ((uint(mr.a * GBUF_UNORM_BYTE + GBUF_UNORM_ROUND) & GBUF_FLAG_PBR) != 0u) {
+        return SCENE_INV_PI;
+    }
+    return SCENE_LAMBERT;
 }
 
 // ---- Tracer interface (gi-design.md "Tracer interface") ---------------------

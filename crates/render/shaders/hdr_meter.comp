@@ -2,7 +2,7 @@
 // Log-luminance histogram of every scene pixel, plus a short still check.
 // The CPU reads the header after the fence and clips the tails. Luma stays here.
 #extension GL_GOOGLE_include_directive : require
-layout(local_size_x = 64) in;
+layout(local_size_x = 256) in;
 
 layout(push_constant) uniform Push {
     uvec4 dims;
@@ -25,6 +25,11 @@ const float LOG_LO = -16.0;
 const float LOG_HI = 15.999;
 const float LOG_SPAN = 32.0;
 const float STILL_MOVE = 0.01;
+const uint METER_MAX_BINS = 256u;
+
+shared uint s_bins[METER_MAX_BINS];
+shared uint s_moved;
+shared uint s_total;
 
 float scene_y(vec3 c) {
     return dot(c, vec3(REC709_R, REC709_G, REC709_B));
@@ -41,39 +46,57 @@ uint bin_of(float y, uint bins) {
 }
 
 void main() {
+    uint lid = gl_LocalInvocationIndex;
+    s_bins[lid] = 0u;
+    if (lid == 0u) {
+        s_moved = 0u;
+        s_total = 0u;
+    }
+    barrier();
+
     uint width = pc.dims.x;
     uint height = pc.dims.y;
     uint pixels = width * height;
+    uint bins = min(pc.dims.z, METER_MAX_BINS);
     uint i = gl_GlobalInvocationID.x;
-    if (i >= pixels) {
-        return;
-    }
-    float y = scene_y(scene_load(i).rgb);
-    uint bins = pc.dims.z;
-    if (pc.params.w != 0u && y > 0.0 && bins > 0u) {
-        if (bins > 256u) {
-            bins = 256u;
+    if (i < pixels) {
+        float y = scene_y(scene_load(i).rgb);
+        if (pc.params.w != 0u && y > 0.0 && bins > 0u) {
+            atomicAdd(s_bins[bin_of(y, bins)], 1u);
         }
-        atomicAdd(meter.words[bin_of(y, bins)], 1u);
-    }
-    uint stride = pc.params.z;
-    if (stride == 0u || (i % stride) != 0u) {
-        return;
-    }
-    uint slot = i / stride;
-    uint slots = pc.dims.w;
-    if (slot >= slots) {
-        return;
-    }
-    uint ping = pc.params.y & 1u;
-    uint next = 1u - ping;
-    uint luma_base = pc.lamp.x;
-    if (pc.params.x != 0u) {
-        float prev = uintBitsToFloat(meter.words[luma_base + ping * slots + slot]);
-        atomicAdd(meter.words[bins + 1u], 1u);
-        if (abs(prev - y) > STILL_MOVE) {
-            atomicAdd(meter.words[bins], 1u);
+        uint stride = pc.params.z;
+        if (stride != 0u && (i % stride) == 0u) {
+            uint slot = i / stride;
+            uint slots = pc.dims.w;
+            if (slot < slots) {
+                uint ping = pc.params.y & 1u;
+                uint next = 1u - ping;
+                uint luma_base = pc.lamp.x;
+                if (pc.params.x != 0u) {
+                    float prev = uintBitsToFloat(meter.words[luma_base + ping * slots + slot]);
+                    atomicAdd(s_total, 1u);
+                    if (abs(prev - y) > STILL_MOVE) {
+                        atomicAdd(s_moved, 1u);
+                    }
+                }
+                meter.words[luma_base + next * slots + slot] = floatBitsToUint(y);
+            }
         }
     }
-    meter.words[luma_base + next * slots + slot] = floatBitsToUint(y);
+    barrier();
+
+    if (lid < bins) {
+        uint count = s_bins[lid];
+        if (count != 0u) {
+            atomicAdd(meter.words[lid], count);
+        }
+    }
+    if (lid == 0u && bins > 0u) {
+        if (s_moved != 0u) {
+            atomicAdd(meter.words[bins], s_moved);
+        }
+        if (s_total != 0u) {
+            atomicAdd(meter.words[bins + 1u], s_total);
+        }
+    }
 }
