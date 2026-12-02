@@ -186,6 +186,7 @@ const uint CONE_IND_SPECULAR = 227u;
 const uint CONE_SPECULAR_COUNT_WORD = 53u;
 const uint CONE_SUN_INDEX = 230u;
 const uint CONE_PREV_PLANES = 231u;
+const uint CONE_PREV_CLIP = 1352u;
 const uint CONE_INDIRECT_MAX_X = 65535u;
 void cone_write_indirect(uint at, uint items) {
     if (items == 0u) {
@@ -234,6 +235,8 @@ const uint CONE_SUN_FLAG = 1024u;
 const uint CONE_BOUNCE_FLAG = 2048u;
 const uint CONE_SIGHT_LIGHT_FLAG = 4096u;
 const uint CONE_SKY_FLAG = 8192u;
+const uint CONE_WORLD_LAYER_FLAG = 16384u;
+const uint CONE_CLIP_STABLE_FLAG = 32768u;
 
 uint cone_view() {
     return (pc.lamp.x >> CONE_VIEW_SHIFT) & CONE_VIEW_MASK;
@@ -252,6 +255,12 @@ bool cone_sight_light_on() {
 }
 bool cone_sky_on() {
     return (pc.lamp.x & CONE_SKY_FLAG) != 0u && any(greaterThan(scene.sky.rgb, vec3(0.0)));
+}
+bool cone_world_layer_on() {
+    return (pc.lamp.x & CONE_WORLD_LAYER_FLAG) != 0u;
+}
+bool cone_clip_stable_on() {
+    return (pc.lamp.x & CONE_CLIP_STABLE_FLAG) != 0u;
 }
 const uint CONE_PREV_EYE = 92u;   // last frame's eye (float bits xyz), then 1 when its probes are in the buffer
 const uint CONE_HASH_WORDS = 10u;  // key, count, sum xyz, normal sum xyz, probe, screen references
@@ -311,12 +320,13 @@ const uint CONE_HASH_SCREEN = 9u;
 // layer must cost a fraction of the screen's): 2 m voxels within 8 m of the
 // eye, 4 m ones out to 16 m; traced on CONE_WORLD_CASCADES cascades (the far
 // field taken from the sky), and a CONE_WORLD_SHARE of them each frame.
-const int CONE_WORLD_NEAR = 7;
-const float CONE_WORLD_NEAR_REACH = 8.0;
-const int CONE_WORLD_FAR = 8;
-const float CONE_WORLD_FAR_REACH = 16.0;
+const int CONE_WORLD_NEAR = 6;
+const float CONE_WORLD_NEAR_REACH = 12.0;
+const float CONE_WORLD_BLEND = 4.0;
+const int CONE_WORLD_FAR = 7;
+const float CONE_WORLD_FAR_REACH = 24.0;
 const int CONE_WORLD_CASCADES = 2;
-const uint CONE_WORLD_SHARE = 4u;
+const uint CONE_WORLD_SHARE = 8u;
 // No cell: a cone_weights `own` that matches none.
 const ivec3 CONE_NO_CELL = ivec3(-2147483647);
 uint cone_probe(int c, uint i) {
@@ -372,6 +382,12 @@ uint cone_hash_of(uint key) {
     key ^= key >> 16u;
     return key;
 }
+uint cone_world_turn_hash(ivec3 far_block, int face) {
+    uint h = cone_hash_of(uint(face) + 1u);
+    h = cone_hash_of(h + uint(far_block.x));
+    h = cone_hash_of(h + uint(far_block.y));
+    return cone_hash_of(h + uint(far_block.z));
+}
 // The hash slot (word offset) of `key` in cascade c, claimed when `insert`.
 uint cone_slot(int c, uint key, bool insert) {
     uint size = cone_hash_size(c);
@@ -424,11 +440,15 @@ const int CONE_PARENT_ONLY = 3;
 // CONE_CLIP_FADE voxels inside it) and is at least that past it. From where
 // the eye is each frame, so a turn of the head changes nothing.
 const float CONE_CLIP_FADE = 16.0;
+const float CONE_CLIP_SAFE_MOVE = 2.5;
 float cone_level_from(vec3 pos, vec3 eye) {
     float per_pixel = CONE_HALVES * scene.view_right.w / float(pc.dims.y);
     float px = float(pc.params.w);
     float reach = max(length(pos - eye), CONE_TINY);
     float level = log2(CONE_NEAREST * px * per_pixel * reach / CONE_BASE);
+    bool stable = cone_clip_stable_on();
+    vec3 away = abs(pos - eye);
+    float eye_box = max(away.x, max(away.y, away.z));
     for (int k = CONE_FINEST; k < CONE_WHOLE_FINEST; k++) {
         ivec4 c = ctab.clip[k - CONE_FINEST];
         if (c.w == 0) {
@@ -436,9 +456,48 @@ float cone_level_from(vec3 pos, vec3 eye) {
         }
         float inside = -1.0;
         if (c.w > 0) {
-            vec3 g = pos / cone_size(k) - vec3(c.xyz);
+            float size_k = cone_size(k);
+            vec3 g = pos / size_k - vec3(c.xyz);
             vec3 m = min(g, vec3(float(c.w)) - g);
             inside = min(m.x, min(m.y, m.z));
+            if (stable) {
+                float safe_half = (CONE_HALF * float(c.w) - float(CONE_BRICK)) * size_k - CONE_CLIP_SAFE_MOVE;
+                inside = min(inside, (safe_half - eye_box) / size_k);
+            }
+        }
+        level = max(level, float(k) + 1.0 - clamp(inside / CONE_CLIP_FADE, 0.0, 1.0));
+    }
+    return level;
+}
+float cone_level_from_prev(vec3 pos, vec3 eye) {
+    float per_pixel = CONE_HALVES * scene.view_right.w / float(pc.dims.y);
+    float px = float(pc.params.w);
+    float reach = max(length(pos - eye), CONE_TINY);
+    float level = log2(CONE_NEAREST * px * per_pixel * reach / CONE_BASE);
+    bool stable = cone_clip_stable_on();
+    vec3 away = abs(pos - eye);
+    float eye_box = max(away.x, max(away.y, away.z));
+    for (int k = CONE_FINEST; k < CONE_WHOLE_FINEST; k++) {
+        uint at = CONE_PREV_CLIP + 4u * uint(k - CONE_FINEST);
+        ivec4 c = ivec4(
+            int(cwork.w[at]),
+            int(cwork.w[at + 1u]),
+            int(cwork.w[at + 2u]),
+            int(cwork.w[at + 3u])
+        );
+        if (c.w == 0) {
+            continue;
+        }
+        float inside = -1.0;
+        if (c.w > 0) {
+            float size_k = cone_size(k);
+            vec3 g = pos / size_k - vec3(c.xyz);
+            vec3 m = min(g, vec3(float(c.w)) - g);
+            inside = min(m.x, min(m.y, m.z));
+            if (stable) {
+                float safe_half = (CONE_HALF * float(c.w) - float(CONE_BRICK)) * size_k - CONE_CLIP_SAFE_MOVE;
+                inside = min(inside, (safe_half - eye_box) / size_k);
+            }
         }
         level = max(level, float(k) + 1.0 - clamp(inside / CONE_CLIP_FADE, 0.0, 1.0));
     }
@@ -1132,6 +1191,7 @@ void cone_fine_lamp(int level, vec3 at, out float cover, out vec3 light) {
     }
 }
 
+const float CONE_HORIZON_EPS = 0.01;
 bool cone_past_horizon(uint t, ivec3 cell, float size) {
     if (!cone_horizon_on) {
         return true;
@@ -1143,7 +1203,7 @@ bool cone_past_horizon(uint t, ivec3 cell, float size) {
     uvec3 q = uvec3(word, word >> 10u, word >> 20u) & uvec3(1023u);
     vec3 mean = (vec3(cell) + vec3(q) * CONE_SEAT_STEP - CONE_HALF) * size;
     vec3 away = mean - cone_horizon_at;
-    return dot(away, cone_horizon_n) > 0.0 || dot(away, away) > CONE_HORIZON_NEAR * CONE_HORIZON_NEAR * size * size;
+    return dot(away, cone_horizon_n) > CONE_HORIZON_EPS * size || dot(away, away) > CONE_HORIZON_NEAR * CONE_HORIZON_NEAR * size * size;
 }
 
 // A coarse face whose area fills this share of its voxel blocks a thin ray
@@ -1382,6 +1442,9 @@ float cone_back_crossed(int level, vec3 a, vec3 b, vec3 dir) {
             continue;
         }
         uint t = cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
+        if (!cone_past_horizon(t, cell, size)) {
+            continue;
+        }
         for (int d = 0; d < 6; d++) {
             vec3 axis = cone_axis(d);
             if (-dot(dir, axis) <= CONE_TOWARD_MIN) {
@@ -1428,6 +1491,7 @@ float cone_field_exit_all(vec3 from, vec3 dir) {
 }
 void cone_march_least(vec3 start, vec3 dir, float width, float least, float done, float end, inout float covered, inout vec3 light) {
     float finest = least;
+    int least_level = clamp(int(ceil(log2(least / CONE_BASE))), CONE_FINEST, cone_most_level);
     end = min(end, cone_field_exit_all(start, dir));
     while (done < end && covered < CONE_FULL) {
         float wide = max(width * done, finest);
@@ -1452,6 +1516,30 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
             }
             continue;
         }
+        // A clear step adds nothing. Skip it, and the clear steps after it
+        // while the step size stays the one this sample used: the next read
+        // is then a sample the unskipped march would have taken. A coarser
+        // step would land somewhere else and miss a surface.
+        if (cone_refine_depth <= 0 && level >= CONE_WHOLE_FINEST
+            && cone_clear(level, start + dir * (from + CONE_HALF * step))) {
+            done = to;
+            for (int hop = 0; hop < 8; hop++) {
+                if (done >= end || covered >= CONE_FULL) {
+                    break;
+                }
+                float wide_h = max(width * done, finest);
+                int level_h = clamp(int(ceil(log2(wide_h / CONE_BASE))), CONE_FINEST, cone_most_level);
+                if (level_h != level) {
+                    break;
+                }
+                float step_h = cone_size(level_h);
+                if (!cone_clear(level, start + dir * (done + CONE_HALF * step_h))) {
+                    break;
+                }
+                done = min(done + step_h, end);
+            }
+            continue;
+        }
         float cov;
         vec3 li;
         float lc;
@@ -1473,7 +1561,7 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
         } else if (cov > 0.0 || cone_back_near) {
             float u = from;
             while (u < to && covered < CONE_FULL) {
-                int floor_level = max(cone_held_level(CONE_REFINE, start + dir * u), level - cone_refine_depth);
+                int floor_level = max(max(least_level, cone_held_level(CONE_REFINE, start + dir * u)), level - cone_refine_depth);
                 int l = max(level - 1, floor_level);
                 while (l > floor_level && cone_occupied(l, start, dir, u, min(u + cone_size(l), to))) {
                     l--;
@@ -1528,11 +1616,16 @@ float cone_passing(vec3 from, vec3 to) {
 }
 
 // A cone record: light, the share passed, the luma-weighted direction.
-void cone_put(uint at, vec3 light, float through, vec3 moment) {
+const float CONE_TAG_WORLD = 2.0;
+const float CONE_TAG_MID = 1.5;
+void cone_put_kind(uint at, vec3 light, float through, vec3 moment, bool world) {
     cwork.w[at] = packHalf2x16(light.rg);
     cwork.w[at + 1u] = packHalf2x16(vec2(light.b, through));
     cwork.w[at + 2u] = packHalf2x16(moment.xy);
-    cwork.w[at + 3u] = packHalf2x16(vec2(moment.z, 1.0));
+    cwork.w[at + 3u] = packHalf2x16(vec2(moment.z, world ? CONE_TAG_WORLD : 1.0));
+}
+void cone_put(uint at, vec3 light, float through, vec3 moment) {
+    cone_put_kind(at, light, through, moment, false);
 }
 bool cone_get(uint at, out vec3 light, out float through, out vec3 moment) {
     vec2 a = unpackHalf2x16(cwork.w[at]);

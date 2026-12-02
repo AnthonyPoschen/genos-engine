@@ -34,6 +34,10 @@ const CONE_BOUNCE_FLAG: u32 = 2048;
 const CONE_SIGHT_LIGHT_FLAG: u32 = 4096;
 /// Push flag: sky light is on (`lighting.sky`).
 const CONE_SKY_FLAG: u32 = 8192;
+/// Push flag: world-layer probes are on (`cone_cascades.world_layer`).
+const CONE_WORLD_LAYER_FLAG: u32 = 16_384;
+/// Push flag: clip-swap and walk stability guard (`crate::gate::CONE_CLIP_STABLE`).
+const CONE_CLIP_STABLE_FLAG: u32 = 32_768;
 /// Header word of the specular list's offset (`cone_specular.glsl`
 /// CONE_SPECULAR_LAYOUT), and of its count, cleared each frame
 /// (CONE_SPECULAR_COUNT).
@@ -169,6 +173,7 @@ const CONE_IND_SUN_AT: u64 = 224;
 const CONE_IND_SPECULAR_AT: u64 = 227;
 const CONE_SUN_INDEX_AT: u64 = 230;
 const CONE_PREV_PLANES_AT: u64 = 231;
+const CONE_PREV_CLIP_AT: u64 = 1352;
 /// Points on each lamp's sphere (`cone_lamps.comp`), and the field levels it
 /// is written at: the most lamp-hash entries one lamp can fill.
 const CONE_LAMP_POINTS: u64 = 256;
@@ -392,9 +397,14 @@ struct ConeGpu {
     time_pool: Handle,
     time_flight: Option<usize>,
     /// Current and previous frame view-projection frustum planes (6 normalized
-    /// planes as `f32::to_bits`), scene sun index, and geometry key for lamp maps.
+    /// planes as `f32::to_bits`), previous/resident/next clip boxes (3 fine
+    /// clip levels × 4 i32 words as u32 bits), scene sun index, and geometry
+    /// key for lamp maps.
     view_proj: [f32; 16],
     prev_planes: [u32; 24],
+    field_clip: [u32; 12],
+    next_clip: [u32; 12],
+    prev_clip: [u32; 12],
     sun_index: u32,
     map_scene_key: (u64, u64, u64),
 }
@@ -458,6 +468,9 @@ impl ConeGpu {
             time_flight: None,
             view_proj: [0.0; 16],
             prev_planes: [0; 24],
+            field_clip: [0; 12],
+            next_clip: [0; 12],
+            prev_clip: [0; 12],
             sun_index: u32::MAX,
             map_scene_key: (0, 0, 0),
         }
@@ -648,7 +661,13 @@ fn cone_build(scene: &genos_scene::Scene, gltf: Option<&crate::gltf_surface::Glt
         started.elapsed().as_secs_f64()
     );
     let bricks = (u64::try_from(field.fine_origins.len()).unwrap_or(u64::MAX), u64::try_from(field.coarse_origins.len()).unwrap_or(u64::MAX));
-    ConeBuilt { bytes, report: if fine { report } else { format!("coarse levels only: {report}") }, fine, bricks }
+    let mut clip = [0u32; 12];
+    for (k, level) in field.levels.iter().take(3).enumerate() {
+        for (a, &v) in level.clip.iter().enumerate() {
+            clip[k * 4 + a] = v.cast_unsigned();
+        }
+    }
+    ConeBuilt { bytes, report: if fine { report } else { format!("coarse levels only: {report}") }, fine, bricks, clip }
 }
 
 /// A built field as the GPU takes it, packed on the build thread.
@@ -659,13 +678,17 @@ struct ConeBuilt {
     fine: bool,
     /// Fine and coarse bricks: the light pass's threads.
     bricks: (u64, u64),
+    /// Clip boxes of the three fine clip levels (levels 2..5) as raw u32 words.
+    clip: [u32; 12],
 }
 
 /// A field's build and upload time before one has been measured (seconds).
 const CONE_BUILD_SECONDS: f32 = 1.5;
-/// The furthest ahead of the eye a field is centred (metres): the finest
-/// clip volume's width, so a walker who stops is still at its edge.
-const CONE_LEAD_MOST: f32 = 8.0;
+/// The furthest ahead of the eye a field is centred (metres): kept within the
+/// finest clip volume's inner core (4 m half-width minus 1 m fade = 3 m) and
+/// equal to [`crate::cone_field::CLIP_MOVE`] so stopping never strands the eye
+/// outside its own fine clip volume or triggers a snap-back rebuild.
+const CONE_LEAD_MOST: f32 = 2.0;
 /// A field is in use from when it arrives until the next does, a build's
 /// time later: its middle is where the eye is halfway through that.
 const CONE_LEAD_BUILDS: f32 = 1.5;
@@ -954,7 +977,7 @@ impl Gpu {
 
     /// A built field: new buffers, and its bytes queued for upload.
     fn cone_take_field(&mut self, key: u64, built: ConeBuilt) -> Result<(), String> {
-        let ConeBuilt { bytes, report, bricks, .. } = built;
+        let ConeBuilt { bytes, report, bricks, clip, .. } = built;
         self.cone.report = report;
         let share = self.light_families();
         if self.cone.ready && self.cone.next.is_empty() {
@@ -967,6 +990,7 @@ impl Gpu {
             self.cone.pending = bytes.into_iter().enumerate().map(|(k, b)| (k, b, 0)).collect();
             self.cone.next_full = false;
             self.cone.next_bricks = bricks;
+            self.cone.next_clip = clip;
             self.cone.key = key;
             return Ok(());
         }
@@ -991,6 +1015,8 @@ impl Gpu {
         }
         self.cone.pending = bytes.into_iter().enumerate().map(|(k, b)| (k, b, 0)).collect();
         self.cone.bricks = bricks;
+        self.cone.field_clip = clip;
+        self.cone.prev_clip = clip;
         self.cone.fresh = true;
         self.cone.ready = false;
         self.cone.lamps_frozen = false;
@@ -1063,6 +1089,7 @@ impl Gpu {
         }
         self.cone.next_full = false;
         self.cone.bricks = self.cone.next_bricks;
+        self.cone.field_clip = self.cone.next_clip;
         self.cone.fresh = true;
         self.cone.lamps_frozen = false;
         if self.lighting.ready {
@@ -1191,7 +1218,9 @@ impl Gpu {
             | if cone.direct_lamps { CONE_DIRECT_LAMPS_FLAG } else { 0 }
             | if cone.sun { CONE_SUN_FLAG } else { 0 }
             | if cone.bounce { CONE_BOUNCE_FLAG } else { 0 }
-            | if self.lighting.settings.sky { CONE_SKY_FLAG } else { 0 };
+            | if self.lighting.settings.sky { CONE_SKY_FLAG } else { 0 }
+            | if cone.world_layer { CONE_WORLD_LAYER_FLAG } else { 0 }
+            | if crate::gate::guard(crate::gate::CONE_CLIP_STABLE) { CONE_CLIP_STABLE_FLAG } else { 0 };
         let push = |c: u32| [w, h, finest, 0, c, theta, count, cone.probe_px, flags, CONE_T0.to_bits(), radius, 0];
         // Knockout only: the lamps written once and kept, as when the field held them.
         let write_lamps = crate::gate::guard(crate::gate::CONE_LAMP_FOLLOW) || !self.cone.lamps_frozen;
@@ -1219,6 +1248,7 @@ impl Gpu {
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_PREV_EYE_AT * 4, 16, prev.as_ptr().cast::<c_void>());
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_SUN_INDEX_AT * 4, 4, sun_idx.as_ptr().cast::<c_void>());
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_PREV_PLANES_AT * 4, 96, self.cone.prev_planes.as_ptr().cast::<c_void>());
+            (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_PREV_CLIP_AT * 4, 48, self.cone.prev_clip.as_ptr().cast::<c_void>());
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_MOVER_COUNT_AT * 4, 4, mover_count.as_ptr().cast::<c_void>());
             if !self.cone.mover_words.is_empty() {
                 (self.fns.cmd_update_buffer)(
@@ -1285,7 +1315,7 @@ impl Gpu {
         light_push[4] = (self.cone.frames & 0x1fff_ffff)
             | if fresh { 0x8000_0000 } else { 0 }
             | if turning { 0x4000_0000 } else { 0 }
-            | if prev_world_full || flushing { 0x2000_0000 } else { 0 };
+            | if prev_world_full { 0x2000_0000 } else { 0 };
         self.cone_dispatch(9, light_push, line((fine_bricks + coarse_bricks) * CONE_BRICK_VOXELS));
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
         let mut apron_push = light_push;
@@ -1477,6 +1507,7 @@ impl Gpu {
         self.cone_stamp(19);
         self.cone.prev_eye = Some(self.cone.eye);
         self.cone.prev_planes = cone_frustum_planes(&self.cone.view_proj);
+        self.cone.prev_clip = self.cone.field_clip;
     }
 
     /// Last frame's counts for each cascade. Waits for that frame. Empty
@@ -1688,5 +1719,21 @@ impl Gpu {
         self.cone.key = 0;
         self.cone.has_fine = false;
         self.cone.pending.clear();
+    }
+}
+
+#[cfg(test)]
+mod cone_clip_lead {
+    use super::{cone_clip_stale, cone_eye_ahead};
+
+    #[test]
+    fn velocity_lead_keeps_stopped_eye_inside_clip_move_radius() {
+        let eye = [14.5, 1.7, 23.5];
+        let fast_walk = [-12.0, 0.0, -18.0];
+        let built = cone_eye_ahead(eye, fast_walk, 1.5);
+        assert!(
+            !cone_clip_stale(built, eye),
+            "velocity lead placed clip center {built:?} past CLIP_MOVE from stopped eye {eye:?}"
+        );
     }
 }

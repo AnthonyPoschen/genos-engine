@@ -14,8 +14,6 @@ layout(local_size_x = 64) in;
 #include "cone_common.glsl"
 
 const uint CONE_MAP_LIST_LAMP = 16u;
-const uint CONE_MAP_LIST_LAMP_MASK = 0x7fffu;
-const uint CONE_MAP_LIST_FAST = 0x80000000u;
 const uint CONE_MAP_LIST_TILE = 0xffffu;
 const uint CONE_MAP_TILE_CELLS = CONE_MAP_TILE * CONE_MAP_TILE;
 // The rays of a cell: one at each corner, then the rest spread
@@ -152,8 +150,7 @@ void main() {
         return;
     }
     uint listed = cwork.w[cwork.w[CONE_MAP_HEAD + 6u] + entry];
-    bool mover_fast = (listed & CONE_MAP_LIST_FAST) != 0u;
-    uint lamp = (listed >> CONE_MAP_LIST_LAMP) & CONE_MAP_LIST_LAMP_MASK;
+    uint lamp = listed >> CONE_MAP_LIST_LAMP;
     uint t = listed & CONE_MAP_LIST_TILE;
     int level = 0;
     while (level + 1 < CONE_MAP_LEVELS && t >= cone_map_before(level + 1, CONE_MAP_TILES_FIRST)) {
@@ -172,7 +169,7 @@ void main() {
     // a zero-error plane), and the silhouette found once. Its tiles are traced
     // in full once it stands still.
     uint frame = cwork.w[CONE_MAP_HEAD + 3u];
-    bool moving = mover_fast || cwork.w[cone_map_lamp(lamp) + CONE_MAP_LAMP_MOVED] + 1u >= frame;
+    bool moving = cwork.w[cone_map_lamp(lamp) + CONE_MAP_LAMP_MOVED] + 1u >= frame;
     int rays = moving ? CONE_MAP_MOVING_RAYS : CONE_MAP_RAYS;
     float depths[CONE_MAP_RAYS];
     float sorted[CONE_MAP_RAYS];

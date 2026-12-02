@@ -19,7 +19,6 @@ layout(local_size_x = 64) in;
 #include "cone_common.glsl"
 
 const uint CONE_MAP_LIST_LAMP = 16u;
-const uint CONE_MAP_LIST_FAST = 0x80000000u;
 // A still lamp's tile takes several times a moving lamp's rays, and waits
 // for nothing: such tiles take this share of the budget a frame, counted
 // one by one (by the list's length alone, every thread saw room before any
@@ -196,7 +195,7 @@ void main() {
     }
     uint slot = atomicAdd(cwork.w[CONE_MAP_COUNT], 1u);
     if (slot < cwork.w[CONE_MAP_HEAD + 7u]) {
-        cwork.w[cwork.w[CONE_MAP_HEAD + 6u] + slot] = (lamp << CONE_MAP_LIST_LAMP) | t | (mover_hit ? CONE_MAP_LIST_FAST : 0u);
+        cwork.w[cwork.w[CONE_MAP_HEAD + 6u] + slot] = (lamp << CONE_MAP_LIST_LAMP) | t;
         atomicAdd(cwork.w[CONE_MAP_LISTED + uint(level)], 1u);
     }
 }
