@@ -412,6 +412,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-nav"
+version = "0.1.0"
+
+[[package]]
 name = "genos-particles"
 version = "0.1.0"
 dependencies = [
