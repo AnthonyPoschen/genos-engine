@@ -9,9 +9,78 @@ layout(local_size_x = 64) in;
 #include "lighting_common.glsl"
 #include "cone_common.glsl"
 
+const float CONE_COMPACT_RAY_MIN = 0.001;
+
+// If a coarse corner probe's seat lies strictly inside a perpendicular solid
+// (wall, floor, or ceiling sharing its voxel), push it out onto the open-air
+// side of that perpendicular surface. Open-air probes exit immediately on
+// `!scene_inside(seat)`.
+void cone_unbury_corner_seat(ivec3 cell, float spacing, int face, float lift, inout vec3 mean, inout vec3 seat) {
+    if (!scene_inside(seat)) {
+        return;
+    }
+    int ax = face / 2;
+    vec3 cell_lo = vec3(cell) * spacing;
+    vec3 cell_hi = (vec3(cell) + vec3(1.0)) * spacing;
+    for (int a = 0; a < 3; a++) {
+        if (a == ax) {
+            continue;
+        }
+        vec3 axis = vec3(0.0);
+        axis[a] = 1.0;
+        float d_hi = cell_hi[a] - seat[a];
+        if (d_hi > CONE_COMPACT_RAY_MIN) {
+            vec3 p_hi = seat;
+            p_hi[a] = cell_hi[a];
+            SceneHit hit_in;
+            if (!scene_inside(p_hi) && trace_ray(p_hi, -axis, CONE_COMPACT_RAY_MIN, d_hi, hit_in)) {
+                float coord = min(p_hi[a] - hit_in.t + lift, cell_hi[a]);
+                seat[a] = coord;
+                mean[a] = coord;
+                if (!scene_inside(seat)) {
+                    return;
+                }
+                continue;
+            }
+        }
+        float d_lo = seat[a] - cell_lo[a];
+        if (d_lo > CONE_COMPACT_RAY_MIN) {
+            vec3 p_lo = seat;
+            p_lo[a] = cell_lo[a];
+            SceneHit hit_in;
+            if (!scene_inside(p_lo) && trace_ray(p_lo, axis, CONE_COMPACT_RAY_MIN, d_lo, hit_in)) {
+                float coord = max(p_lo[a] + hit_in.t - lift, cell_lo[a]);
+                seat[a] = coord;
+                mean[a] = coord;
+                if (!scene_inside(seat)) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 void main() {
+    if (pc.dims.w == 1u) {
+        if (gl_GlobalInvocationID.x == 0u) {
+            int c = int(pc.params.x);
+            uint probes = min(cwork.w[CONE_COUNTS + uint(c)], cone_cap(c));
+            cone_write_indirect(CONE_IND_PROBES + uint(c) * 3u, probes);
+            cone_write_indirect(CONE_IND_CONES + uint(c) * 3u, probes * cone_dirs(c));
+        }
+        return;
+    }
+    if (pc.dims.w == 2u) {
+        if (gl_GlobalInvocationID.x == 0u) {
+            uint pixels = pc.dims.x * pc.dims.y;
+            cone_write_indirect(CONE_IND_FILL, min(cwork.w[CONE_FILL_COUNT], pixels));
+            cone_write_indirect(CONE_IND_SUN, min(cwork.w[CONE_SUN_COUNT], pixels));
+            cone_write_indirect(CONE_IND_SPECULAR, min(cwork.w[CONE_SPECULAR_COUNT_WORD], pixels));
+        }
+        return;
+    }
     int c = int(pc.params.x);
-    uint i = gl_GlobalInvocationID.x;
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
     if (i >= cone_hash_size(c)) {
         return;
     }
@@ -51,15 +120,21 @@ void main() {
         normal = cone_axis(face);
         held = 1.0;
         if (!cone_seat_face(lod + c, cell, face, mean)) {
-            // The voxel's centre, not its pixels' mean: that moves with the
-            // view, and the light on it popped as the camera moved (gate C).
-            mean = (vec3(cell) + CONE_HALF) * cone_spacing(lod, c);
+            // The voxel's centre (or front face for an unseated mover, so its
+            // probe sits outside the solid rather than inside it), never its
+            // pixels' mean: that moves with the view (gate C).
+            vec3 offset = lod + c > CONE_COARSEST ? vec3(CONE_HALF) : vec3(CONE_HALF) + CONE_HALF * normal;
+            mean = (vec3(cell) + offset) * cone_spacing(lod, c);
             atomicAdd(cwork.w[CONE_SEAT_FALLBACK + uint(c)], 1u);
             // Past the field's coarsest level no cell has a seat; those count as seated.
             seated = lod + c > CONE_COARSEST ? 1u : 0u;
         }
     }
-    vec3 seat = mean + (held > CONE_SEAT_HELD ? normal * CONE_LIFT * cone_size(CONE_FINEST) : vec3(0.0));
+    float lift = CONE_LIFT * cone_size(CONE_FINEST);
+    vec3 seat = mean + (held > CONE_SEAT_HELD ? normal * lift : vec3(0.0));
+    if (seated != 0u && lod + c > CONE_REFINE && lod + c <= CONE_COARSEST && (pc.lamp.x & CONE_PIXEL_SEAT) == 0u) {
+        cone_unbury_corner_seat(cell, cone_spacing(lod, c), face, lift, mean, seat);
+    }
     uint r = cone_probe(c, index);
     cwork.w[r] = key;
     cwork.w[r + 1u] = uint(lod);
@@ -75,4 +150,6 @@ void main() {
     cone_put3(r + 8u, seat);
     cone_put3(r + 12u, mean);
     cone_put3(r + 16u, normal);
+    // Pre-lookup last frame's probe index once per probe (overwritten later by cone_weights).
+    cwork.w[r + 20u] = cone_prev_find(c, lod, cell, face);
 }

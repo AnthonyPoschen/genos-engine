@@ -185,17 +185,6 @@ mod media_check;
 mod particle_pass;
 mod pass_sync;
 mod stage;
-mod texel_detail;
-mod texel_ray_cut;
-
-/// Return lavapipe's compiler scratch to the OS. The software fixture calls
-/// this after it drops the device that planted the read-only scene, and before
-/// it opens the device that compiles the reader. A product frame does not call it.
-pub fn release_software_compiler_heap() {
-    texel_detail::release_compiler_heap();
-}
-
-pub use texel_detail::TexelDetailPlant;
 mod traffic;
 
 pub use traffic::VkTraffic;
@@ -1121,7 +1110,7 @@ impl Renderer {
                     let block = if self.shapes.contains(*key) {
                         self.shapes.use_mesh(*key, &[])
                     } else {
-                        let local = pack::build_shape(source);
+                        let local = pack::build_shape(world, source);
                         self.shapes.use_mesh(*key, &local)
                     };
                     let Some(block) = block else {
@@ -1230,6 +1219,18 @@ impl Renderer {
                 mode: crate::ViewMode::Bounce,
                 lamp: saved_debug_view.lamp,
             };
+        }
+        self.gpu.cone.debug_view_mode = self.debug.view.mode;
+        if world.scene.lighting.cone.enabled
+            && matches!(
+                self.debug.view.mode,
+                crate::ViewMode::Direct
+                    | crate::ViewMode::Bounce
+                    | crate::ViewMode::Light
+                    | crate::ViewMode::Voxels
+            )
+        {
+            self.debug.view.mode = crate::ViewMode::Full;
         }
         self.debug.apply(&mut pack);
         self.debug.view = saved_debug_view;
@@ -1363,72 +1364,6 @@ impl Renderer {
     /// with `genos_math::media`. This does not present.
     pub fn media_closed_forms(&mut self) -> Result<[f32; 5], String> {
         self.gpu.media_closed_forms()
-    }
-
-    /// One lavapipe dispatch of `lighting_screen_probe_indirect` with the
-    /// production cache. The rows are the stage 3 covered and uncovered cases.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the device rejects the dispatch.
-    pub fn texel_detail_prod(&mut self) -> Result<Vec<f32>, String> {
-        self.gpu.texel_detail_prod()
-    }
-
-    /// Like [`Self::texel_detail_prod`], with the mover-pool slide measurement on
-    /// (`lamp.w = 1`).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the device rejects the dispatch.
-    pub fn texel_detail_prod_slide(&mut self) -> Result<Vec<f32>, String> {
-        self.gpu.texel_detail_prod_slide()
-    }
-
-    /// Compose stored-id lattice load (`GENOS_COMPOSE_NO_WALK`) for the mover
-    /// warm-up prior. Slide `warm_ok` locks the live gather only.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the device rejects the dispatch.
-    pub fn texel_detail_prod_compose_lattice(&mut self) -> Result<Vec<f32>, String> {
-        self.gpu.texel_detail_prod_compose_lattice()
-    }
-
-    /// Writing specialization with `lamp.x = 1`. The returned bytes are the
-    /// planted cache and key table. Drop this renderer before compiling the
-    /// reader: lavapipe keeps the compiler heap until the device is gone.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the device rejects the dispatch.
-    pub fn texel_detail_prod_plant(&mut self) -> Result<TexelDetailPlant, String> {
-        self.gpu.texel_detail_prod_plant()
-    }
-
-    /// The same production function compiled with `LIGHTING_SC_WRITES` false.
-    /// `plant` was captured by [`Self::texel_detail_prod_plant`] on a device
-    /// that has since been dropped.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the device rejects the dispatch.
-    pub fn texel_detail_prod_readonly(
-        &mut self,
-        plant: TexelDetailPlant,
-    ) -> Result<Vec<f32>, String> {
-        self.gpu.texel_detail_prod_readonly(plant)
-    }
-
-    /// One lavapipe dispatch of `lighting_compact_hold_texel_rays`.
-    ///
-    /// The rows are the stage 4 agreement cases. The shader does not trace.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the device rejects the dispatch.
-    pub fn texel_ray_cut(&mut self) -> Result<Vec<f32>, String> {
-        self.gpu.texel_ray_cut()
     }
 
     /// Milliseconds of one `media_check.comp` dispatch, from device timestamps.
@@ -2113,10 +2048,6 @@ struct Gpu {
     audio_fence: Handle,
     /// Lazy `media_check.comp` dispatch. Absent until the parity test asks.
     media_check: Option<media_check::Pipe>,
-    /// Lazy ADR 0039 stage 3 production dispatch. Absent until that test asks.
-    texel_detail: Option<texel_detail::Pipe>,
-    /// Lazy ADR 0039 stage 4 ray-cut dispatch. Absent until that test asks.
-    texel_ray_cut: Option<texel_ray_cut::Pipe>,
     /// Last `media_check.comp` timestamp span, milliseconds. `None` before a dispatch.
     media_ms: Option<f64>,
     /// Workgroups for the next media dispatch. The parity check uses 1.
@@ -3052,8 +2983,6 @@ impl Gpu {
                 audio_cmd: std::ptr::null_mut(),
                 audio_fence: std::ptr::null_mut(),
                 media_check: None,
-                texel_detail: None,
-                texel_ray_cut: None,
                 media_ms: None,
                 media_groups: 1,
                 particle_pass: None,
@@ -4056,7 +3985,8 @@ impl Gpu {
         self.draws = draws;
     }
 
-    /// Copy dirty shape ranges. A new tail does not wait. A reused span waits for both frames.
+    /// Copy dirty shape ranges into device-local VRAM. A new tail does not wait.
+    /// A reused span waits for both frames.
     fn upload_shapes(&mut self, pool: &crate::pool::MeshPool) -> Result<(), String> {
         let verts = pool.vertices();
         if verts.is_empty() {
@@ -4064,64 +3994,120 @@ impl Gpu {
         }
         let stride = std::mem::size_of::<GpuVertex>() as u64;
         let bytes = verts.len() as u64 * stride;
-        let reuse = pool
-            .dirty()
+        let grow = self.shapes.size < bytes;
+        let dirty = pool.dirty();
+        if !grow && dirty.is_empty() {
+            return Ok(());
+        }
+        let reuse = dirty
             .iter()
             .any(|(offset, _)| *offset < self.shapes_submitted);
-        if reuse || self.shapes.size < bytes {
+        if reuse || grow {
             self.wait_all_inflight()?;
         }
-        if self.shapes.size < bytes {
+        if grow {
             let next = self.make_buffer(
                 bytes.max(self.shapes.size.saturating_mul(2)).max(4096),
-                0x80,
-                Memory::Upload,
+                0x80 | 0x2,
+                Memory::Device,
             )?;
-            self.write_verts_at(&next, 0, verts)?;
+            let count = u32::try_from(verts.len()).unwrap_or(u32::MAX);
+            self.upload_verts_to_device(&next, verts, &[(0, count)])?;
             let mut old = std::mem::replace(&mut self.shapes, next);
             self.destroy_buffer(&mut old);
         } else {
             let shapes = copy_buffer(&self.shapes);
-            for &(offset, count) in pool.dirty() {
-                let start = offset as usize;
-                let end = start + count as usize;
-                self.write_verts_at(&shapes, offset, &verts[start..end])?;
-            }
+            self.upload_verts_to_device(&shapes, verts, dirty)?;
         }
         self.shapes_submitted = verts.len() as u32;
         Ok(())
     }
 
-    fn write_verts_at(
+    fn upload_verts_to_device(
         &self,
-        buffer: &Buffer,
-        first: u32,
+        dst: &Buffer,
         verts: &[GpuVertex],
+        spans: &[(u32, u32)],
     ) -> Result<(), String> {
-        if verts.is_empty() {
-            return Ok(());
+        #[repr(C)]
+        struct BufferCopy {
+            src: u64,
+            dst: u64,
+            size: u64,
         }
         let stride = std::mem::size_of::<GpuVertex>() as u64;
-        let offset = first as u64 * stride;
-        let bytes = verts.len() as u64 * stride;
-        let end = offset + bytes;
-        if buffer.size < end {
-            return Err("shape buffer is smaller than the block".into());
+        let mut total = 0u64;
+        for &(offset, count) in spans {
+            if count == 0 {
+                continue;
+            }
+            let end = (u64::from(offset) + u64::from(count)) * stride;
+            if dst.size < end {
+                return Err("shape buffer is smaller than the block".into());
+            }
+            total = total.saturating_add(u64::from(count) * stride);
         }
-        unsafe {
-            let mut mapped = std::ptr::null_mut();
-            check(
-                (self.fns.map_mem)(self.device, buffer.memory, 0, end, 0, &mut mapped),
-                "map shape block",
-            )?;
-            copy_to_mapped(
-                (mapped as *mut u8).add(offset as usize),
-                verts.as_ptr() as *const u8,
-                bytes as usize,
-            );
-            (self.fns.unmap_mem)(self.device, buffer.memory);
+        if total == 0 {
+            return Ok(());
         }
-        Ok(())
+        let mut staging = self.make_buffer(total, 0x1, Memory::Upload)?;
+        let mut copies = Vec::with_capacity(spans.len());
+        let upload_res = (|| -> Result<(), String> {
+            unsafe {
+                let mut mapped = std::ptr::null_mut();
+                check(
+                    (self.fns.map_mem)(self.device, staging.memory, 0, total, 0, &mut mapped),
+                    "map shape staging",
+                )?;
+                let mut cursor = 0u64;
+                for &(offset, count) in spans {
+                    if count == 0 {
+                        continue;
+                    }
+                    let start = offset as usize;
+                    let end = start + count as usize;
+                    let bytes = u64::from(count) * stride;
+                    copy_to_mapped(
+                        (mapped as *mut u8).add(cursor as usize),
+                        verts[start..end].as_ptr() as *const u8,
+                        bytes as usize,
+                    );
+                    copies.push(BufferCopy {
+                        src: cursor,
+                        dst: u64::from(offset) * stride,
+                        size: bytes,
+                    });
+                    cursor = cursor.saturating_add(bytes);
+                }
+                (self.fns.unmap_mem)(self.device, staging.memory);
+            }
+            let pool = self.cache_copy_pool()?;
+            let cmd = match self.cache_copy_cmd(pool) {
+                Ok(cmd) => cmd,
+                Err(err) => {
+                    self.drop_copy_pool(pool);
+                    return Err(err);
+                }
+            };
+            self.oracle_barrier(cmd, 0x4000, 0x1000, 0x4000, 0x800);
+            unsafe {
+                (self.fns.cmd_copy_buffer)(
+                    cmd,
+                    staging.buffer,
+                    dst.buffer,
+                    u32::try_from(copies.len()).unwrap_or(0),
+                    copies.as_ptr().cast::<u8>(),
+                );
+            }
+            // TRANSFER_WRITE -> VERTEX_INPUT / VERTEX_ATTRIBUTE_READ.
+            self.oracle_barrier(cmd, 0x1000, 0x4, 0x1000, 0x4);
+            let ended = unsafe { check((self.fns.end_cmd)(cmd), "end shape copy") };
+            let submitted = ended.and_then(|()| self.oracle_submit(cmd));
+            self.drop_copy_pool(pool);
+            submitted
+        })();
+        self.destroy_buffer(&mut staging);
+        upload_res
     }
 
     fn write_instances(&mut self, items: &[InstanceRec]) -> Result<(), String> {
@@ -4507,6 +4493,7 @@ impl Gpu {
             self.init_fresh_atlas();
             self.update_resident_scene()?;
             self.update_resident_fields()?;
+            self.cone.view_proj = *matrix;
             self.cone_upload()?;
             let swap = self.swap_images[index as usize];
             // The acquire semaphore is waited in color output. The layout
@@ -5442,23 +5429,16 @@ impl Gpu {
         let pixels = bytes / 4;
         let tail = pixels.saturating_mul(8);
         let need = tail.saturating_add(bytes);
-        let memory = self.lighting.hdr_encode.memory;
+        let buffer = self.lighting.hdr_encode.buffer;
         let size = self.lighting.hdr_encode.size;
-        if memory.is_null() || usize::try_from(size).unwrap_or(0) < need {
+        if buffer.is_null() || usize::try_from(size).unwrap_or(0) < need {
             return Err("hdr readback: encode buffer missing".to_string());
         }
-        let mut out = vec![0u8; bytes];
-        unsafe {
-            let mut mapped = std::ptr::null_mut();
-            check(
-                (self.fns.map_mem)(self.device, memory, 0, size, 0, &mut mapped),
-                "map hdr readback",
-            )?;
-            let words = mapped as *const u8;
-            std::ptr::copy_nonoverlapping(words.add(tail), out.as_mut_ptr(), bytes);
-            (self.fns.unmap_mem)(self.device, memory);
-        }
-        Ok(out)
+        self.copy_device_range(
+            buffer,
+            u64::try_from(tail).unwrap_or(0),
+            u64::try_from(bytes).unwrap_or(0),
+        )
     }
 
     fn picture_host_bytes(&self) -> u64 {
@@ -8335,9 +8315,11 @@ impl Gpu {
         if due.is_empty() && republish.is_empty() {
             return Ok(());
         }
-        // The previous fill finished with the fence. Put the chain back so this
-        // submit's page copy still has bytes, then the command buffer wipes it.
-        self.restore_staging()?;
+        // The previous fill finished with the fence. Restore only the mip slices
+        // due for copy in this submit, then wipe those ranges after the copy.
+        if !due.is_empty() {
+            self.restore_staging(&due)?;
+        }
         unsafe {
             check(
                 (self.fns.reset_fences)(self.device, 1, &self.transfer_fence),
@@ -8346,31 +8328,33 @@ impl Gpu {
             check((self.fns.reset_cmd)(self.transfer_cmd, 0), "transfer reset")?;
             self.begin_reused(self.transfer_cmd)?;
         }
-        self.staging_barrier(0x4000, 0x1000, 0x4000, 0x800);
         let mut copied = 0u64;
-        let mut filled = Vec::new();
-        for (index, level) in &due {
-            let bytes = self.record_mip_copy(*index, *level);
-            if bytes > 0 {
-                copied = copied.saturating_add(bytes);
-                filled.push((*index, *level));
+        if !due.is_empty() {
+            self.staging_barrier(0x4000, 0x1000, 0x4000, 0x800);
+            let mut filled = Vec::new();
+            for (index, level) in &due {
+                let bytes = self.record_mip_copy(*index, *level);
+                if bytes > 0 {
+                    copied = copied.saturating_add(bytes);
+                    filled.push((*index, *level));
+                }
             }
-        }
-        for (index, level) in filled {
-            if let Some(page) = self
-                .stream_pages
-                .iter_mut()
-                .find(|page| page.index == index && page.level == level)
-            {
-                page.copied = true;
-                page.layout = 6;
+            for (index, level) in filled {
+                if let Some(page) = self
+                    .stream_pages
+                    .iter_mut()
+                    .find(|page| page.index == index && page.level == level)
+                {
+                    page.copied = true;
+                    page.layout = 6;
+                }
             }
+            // The page images now hold the texels. Wipe staging before the atlas
+            // write so a buffer copy into the atlas cannot supply them.
+            self.staging_barrier(0x1000, 0x1000, 0x800, 0x1000);
+            self.scrub_staging(&due);
+            self.staging_barrier(0x1000, 0x1000, 0x1000, 0x800);
         }
-        // The page images now hold the texels. Wipe staging before the atlas
-        // write so a buffer copy into the atlas cannot supply them.
-        self.staging_barrier(0x1000, 0x1000, 0x800, 0x1000);
-        self.scrub_staging();
-        self.staging_barrier(0x1000, 0x1000, 0x1000, 0x800);
         self.prepare_atlas_draw(true);
         self.prepare_atlas_draw(false);
         let show = self.ready_to_show();
@@ -8687,32 +8671,65 @@ impl Gpu {
         }
     }
 
-    fn restore_staging(&self) -> Result<(), String> {
-        for source in &self.stream_sources {
+    fn restore_staging(&self, due: &[(usize, u32)]) -> Result<(), String> {
+        for &(index, level) in due {
+            let Some(source) = self
+                .stream_sources
+                .iter()
+                .find(|source| source.index == index)
+            else {
+                continue;
+            };
             if source.staging.buffer.is_null() {
                 continue;
             }
-            let mut packed = Vec::new();
-            for level in &source.chain.levels {
-                packed.extend_from_slice(&level.rgba);
-            }
-            if packed.is_empty() {
+            let Some(slot) = usize::try_from(level).ok() else {
+                continue;
+            };
+            let Some(mip) = source.chain.levels.get(slot) else {
+                continue;
+            };
+            if mip.rgba.is_empty() {
                 continue;
             }
-            self.write_buffer(&source.staging, &packed)?;
+            let offset = source.mip_offset.get(slot).copied().unwrap_or(0);
+            self.write_buffer_at(&source.staging, offset, &mip.rgba)?;
         }
         Ok(())
     }
 
-    fn scrub_staging(&self) {
-        for source in &self.stream_sources {
+    fn scrub_staging(&self, due: &[(usize, u32)]) {
+        for &(index, level) in due {
+            let Some(source) = self
+                .stream_sources
+                .iter()
+                .find(|source| source.index == index)
+            else {
+                continue;
+            };
             let buffer = source.staging.buffer;
-            let size = source.staging.size & !3;
-            if buffer.is_null() || size < 4 {
+            let limit = source.staging.size & !3;
+            if buffer.is_null() || limit < 4 {
+                continue;
+            }
+            let Some(slot) = usize::try_from(level).ok() else {
+                continue;
+            };
+            let Some(mip) = source.chain.levels.get(slot) else {
+                continue;
+            };
+            let offset = source.mip_offset.get(slot).copied().unwrap_or(0);
+            let start = offset & !3;
+            let end = offset
+                .saturating_add(u64::try_from(mip.rgba.len()).unwrap_or(0))
+                .saturating_add(3)
+                & !3;
+            let end = end.min(limit);
+            if end <= start {
                 continue;
             }
             unsafe {
-                (self.fns.cmd_fill_buffer)(self.transfer_cmd, buffer, 0, size, 0);
+                (self.fns.cmd_fill_buffer)(self.transfer_cmd, buffer, start, end - start, 0);
             }
         }
     }
@@ -10232,8 +10249,6 @@ impl Gpu {
             self.destroy_buffer(&mut audio_rays);
             self.destroy_buffer(&mut audio_gains);
             self.destroy_media_check();
-            self.destroy_texel_detail();
-            self.destroy_texel_ray_cut();
             self.destroy_particle_pass();
             self.destroy_froxel();
             if !self.audio_fence.is_null() {
