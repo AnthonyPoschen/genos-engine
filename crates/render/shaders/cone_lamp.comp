@@ -101,7 +101,10 @@ void main() {
             ivec2 at = ivec2(cone_oct(-dir) * float(side));
             for (int e = 0; e < 4; e++) {
                 ivec2 t = cone_map_wrap(at + (ivec2(e & 1, e >> 1) * 2 - 1) * int(CONE_MAP_TILE / 2u), side);
-                cwork.w[cone_map_tile(id - 1u, level, t / int(CONE_MAP_TILE)) + 2u] = frame;
+                uint tile_at = cone_map_tile(id - 1u, level, t / int(CONE_MAP_TILE)) + 2u;
+                if (cwork.w[tile_at] != frame) {
+                    cwork.w[tile_at] = frame;
+                }
             }
             continue;
         }

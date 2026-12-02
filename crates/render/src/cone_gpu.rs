@@ -131,7 +131,6 @@ const CONE_MAP_LAMPS: u64 = 64;
 const CONE_MAP_TILES: u64 = 5456;
 const CONE_MAP_LAMP_WORDS: u64 = 8 + CONE_MAP_TILES * 5 + 698_368;
 const CONE_MAP_LIST: u64 = 8192;
-const CONE_MAP_TILE_CELLS: u64 = 64;
 const CONE_MAP_LEVELS: usize = 5;
 /// Header words of the gather grid's and the fill list's offsets
 /// (`cone_common.glsl` CONE_GATHER_LAYOUT).
@@ -151,6 +150,15 @@ const CONE_LIGHT_FLUSH_FRAMES: u32 = 4;
 /// Threads the light pass runs a fine brick and a coarse brick.
 const CONE_BRICK_VOXELS: u64 = 512;
 const CONE_PADDED_VOXELS: u64 = 1000;
+const CONE_APRON_VOXELS: u64 = 488;
+const CONE_IND_PROBES_AT: u64 = 188;
+const CONE_IND_CONES_AT: u64 = 203;
+const CONE_IND_MAP_TRACE_AT: u64 = 218;
+const CONE_IND_FILL_AT: u64 = 221;
+const CONE_IND_SUN_AT: u64 = 224;
+const CONE_IND_SPECULAR_AT: u64 = 227;
+const CONE_SUN_INDEX_AT: u64 = 230;
+const CONE_PREV_PLANES_AT: u64 = 231;
 /// Points on each lamp's sphere (`cone_lamps.comp`), and the field levels it
 /// is written at: the most lamp-hash entries one lamp can fill.
 const CONE_LAMP_POINTS: u64 = 256;
@@ -370,6 +378,12 @@ struct ConeGpu {
     /// the last recorded frame stamped.
     time_pool: Handle,
     time_flight: Option<usize>,
+    /// Current and previous frame view-projection frustum planes (6 normalized
+    /// planes as `f32::to_bits`), scene sun index, and geometry key for lamp maps.
+    view_proj: [f32; 16],
+    prev_planes: [u32; 24],
+    sun_index: u32,
+    map_scene_key: (u64, u64, u64),
 }
 
 impl ConeGpu {
@@ -426,8 +440,33 @@ impl ConeGpu {
             prev_world_full: false,
             time_pool: std::ptr::null_mut(),
             time_flight: None,
+            view_proj: [0.0; 16],
+            prev_planes: [0; 24],
+            sun_index: u32::MAX,
+            map_scene_key: (0, 0, 0),
         }
     }
+}
+
+fn cone_frustum_planes(m: &[f32; 16]) -> [u32; 24] {
+    let row = |r: usize| [m[r], m[4 + r], m[8 + r], m[12 + r]];
+    let add = |a: [f32; 4], b: [f32; 4]| [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]];
+    let sub = |a: [f32; 4], b: [f32; 4]| [a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3]];
+    let r0 = row(0);
+    let r1 = row(1);
+    let r2 = row(2);
+    let r3 = row(3);
+    let raw = [add(r3, r0), sub(r3, r0), add(r3, r1), sub(r3, r1), r2, sub(r3, r2)];
+    let mut out = [0u32; 24];
+    for (i, p) in raw.iter().enumerate() {
+        let len = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        let inv = if len > 1.0e-8 { 1.0 / len } else { 0.0 };
+        out[i * 4] = (p[0] * inv).to_bits();
+        out[i * 4 + 1] = (p[1] * inv).to_bits();
+        out[i * 4 + 2] = (p[2] * inv).to_bits();
+        out[i * 4 + 3] = (p[3] * inv).to_bits();
+    }
+    out
 }
 
 /// What a cone-cascade field depends on: the world and its glTF model. The
@@ -755,6 +794,13 @@ impl Gpu {
         // Room for at least 16 lamps, so lamps added in play rarely resize it.
         let lamps = cone_point_lamps(&world.scene).max(16).next_power_of_two();
         self.cone.scene_lights = u32::try_from(world.scene.light_len()).unwrap_or(u32::MAX);
+        self.cone.sun_index = (0..world.scene.light_len())
+            .find(|&i| {
+                let d = world.scene.light(i).direction;
+                d.x * d.x + d.y * d.y + d.z * d.z > 1.0e-8
+            })
+            .and_then(|i| u32::try_from(i).ok())
+            .unwrap_or(u32::MAX);
         let sun_key = cone_sun_key(&world.scene);
         if sun_key != self.cone.sun_key {
             self.cone.sun_key = sun_key;
@@ -785,7 +831,7 @@ impl Gpu {
             let mut old = std::mem::replace(&mut self.cone.work, Buffer::empty());
             self.destroy_buffer(&mut old);
             let share = self.light_families();
-            self.cone.work = self.make_buffer_queues(words * 4, 0x20 | 0x2, Memory::Device, &share)?;
+            self.cone.work = self.make_buffer_queues(words * 4, 0x100 | 0x20 | 0x2, Memory::Device, &share)?;
             self.cone.work_shape = shape;
             self.cone.maps_at = maps_at;
             self.cone.maps_lamps = mapped;
@@ -935,6 +981,14 @@ impl Gpu {
         }
     }
 
+    fn cone_dispatch_indirect(&self, pipe: usize, push: [u32; 12], word_offset: u64) {
+        unsafe {
+            (self.fns.cmd_bind_pipe)(self.cmd, 1, self.cone.pipes[pipe]);
+            (self.fns.cmd_push)(self.cmd, self.lighting.layout, 0x20, 0, LIGHTING_PC_BYTES, push.as_ptr().cast::<c_void>());
+            (self.fns.cmd_dispatch_indirect)(self.cmd, self.cone.work.buffer, word_offset * 4);
+        }
+    }
+
     /// Write cone timestamp `index` of this frame (0 resets the frame's set).
     fn cone_stamp(&self, index: u32) {
         if self.cone.time_pool.is_null() {
@@ -1061,17 +1115,22 @@ impl Gpu {
         // buffer, keyed from last frame's eye.
         self.memory_barrier(0x800, 0x1000, 0x20 | 0x40, 0x1000);
         let prev = self.cone.prev_eye.map_or([0u32; 4], |e| [e[0].to_bits(), e[1].to_bits(), e[2].to_bits(), 1]);
+        let sun_idx = [self.cone.sun_index];
         unsafe {
             (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_PREV_EYE_AT * 4, 16, prev.as_ptr().cast::<c_void>());
+            (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_SUN_INDEX_AT * 4, 4, sun_idx.as_ptr().cast::<c_void>());
+            (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_PREV_PLANES_AT * 4, 96, self.cone.prev_planes.as_ptr().cast::<c_void>());
         }
         self.memory_barrier(0x1000, 0x800, 0x1000, 0x20 | 0x40);
         let (fine_bricks, coarse_bricks) = self.cone.bricks;
         let now = std::time::Instant::now();
         // The lamp maps' head: where they are, the time, the frame's and
-        // the field's numbers, the frame's budget of tiles.
+        // the scene geometry's numbers, the frame's budget of tiles.
         let maps_at = self.cone.maps_at;
         let maps_lamps = self.cone.maps_lamps;
-        if self.cone.fresh {
+        let map_scene_key = (self.cone.key, self.mesh_field_key, self.lighting.trace_key);
+        if self.cone.map_scene_key != map_scene_key {
+            self.cone.map_scene_key = map_scene_key;
             self.cone.map_field = self.cone.map_field.wrapping_add(1).max(1);
         }
         let map_ms = now.duration_since(*self.cone.map_started.get_or_insert(now)).as_millis();
@@ -1117,12 +1176,12 @@ impl Gpu {
         light_push[4] = (self.cone.frames & 0x1fff_ffff)
             | if fresh { 0x8000_0000 } else { 0 }
             | if turning { 0x4000_0000 } else { 0 }
-            | if prev_world_full { 0x2000_0000 } else { 0 };
+            | if prev_world_full || flushing { 0x2000_0000 } else { 0 };
         self.cone_dispatch(9, light_push, line((fine_bricks + coarse_bricks) * CONE_BRICK_VOXELS));
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
         let mut apron_push = light_push;
         apron_push[3] = 1;
-        self.cone_dispatch(9, apron_push, line(coarse_bricks * CONE_PADDED_VOXELS));
+        self.cone_dispatch(9, apron_push, line(coarse_bricks * CONE_APRON_VOXELS));
         self.cone_stamp(1);
         // The clears below are transfers: order them after every compute read
         // and write of the work buffer before them, the light pass's included;
@@ -1168,6 +1227,7 @@ impl Gpu {
 
         }
         let compute = |gpu: &Self| gpu.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
+        let compute_ind = |gpu: &Self| gpu.memory_barrier(0x800, 0x800 | 0x2, 0x40, 0x20 | 0x40 | 0x1);
         self.memory_barrier(0x1000, 0x800, 0x1000, 0x20 | 0x40);
         let pixels = (w.div_ceil(8), h.div_ceil(8));
         // (The lamps are not written into the field's hash: the cascade-0
@@ -1198,15 +1258,19 @@ impl Gpu {
         self.cone_stamp(4);
         for c in 0..count {
             if c > 0 {
-                self.cone_dispatch(8, push(c), line(layout.cap[c as usize - 1]));
+                self.cone_dispatch_indirect(8, push(c), CONE_IND_PROBES_AT + u64::from(c - 1) * 3);
                 compute(self);
             }
             self.cone_dispatch(1, push(c), line(layout.hash[c as usize]));
             compute(self);
+            let mut arg_push = push(c);
+            arg_push[3] = 1;
+            self.cone_dispatch(1, arg_push, (1, 1));
+            compute_ind(self);
         }
         self.cone_stamp(5);
         for c in 1..count {
-            self.cone_dispatch(2, push(c), line(layout.cap[c as usize]));
+            self.cone_dispatch_indirect(2, push(c), CONE_IND_PROBES_AT + u64::from(c) * 3);
             compute(self);
         }
         self.cone_stamp(6);
@@ -1215,13 +1279,13 @@ impl Gpu {
                 let mut trace_push = push(c);
                 trace_push[3] = self.cone.frames;
                 trace_push[11] = period;
-                self.cone_dispatch(3, trace_push, line(layout.cap[c as usize] * layout.dirs[c as usize]));
+                self.cone_dispatch_indirect(3, trace_push, CONE_IND_CONES_AT + u64::from(c) * 3);
                 compute(self);
             }
             self.cone_stamp(7 + c);
         }
         for c in 0..count.saturating_sub(1) {
-            self.cone_dispatch(4, push(c), line(layout.cap[c as usize]));
+            self.cone_dispatch_indirect(4, push(c), CONE_IND_PROBES_AT + u64::from(c) * 3);
         }
         compute(self);
         self.cone_stamp(12);
@@ -1229,34 +1293,37 @@ impl Gpu {
         // are its merged ones), into the other half of the buffer: the
         // trace has kept what it keeps of last frame's records there.
         for c in (0..count).rev() {
-            self.cone_dispatch(5, push(c), line(layout.cap[c as usize] * layout.dirs[c as usize]));
+            self.cone_dispatch_indirect(5, push(c), CONE_IND_CONES_AT + u64::from(c) * 3);
             compute(self);
         }
         self.cone_stamp(13);
         // Each cascade-0 probe's rays at its lamp targets. Knockout only
         // ([`crate::gate::CONE_LAMP_FOLLOW`]): once, then never again.
         if write_lamps && (cone.direct_lamps || cone.bounce || cone.view == genos_scene::ConeView::LampMap) {
-            self.cone_dispatch(15, push(0), line(layout.cap[0]));
+            self.cone_dispatch_indirect(15, push(0), CONE_IND_PROBES_AT);
             compute(self);
-            if maps_lamps > 0 {
+            let active_lamps = maps_lamps.min(u64::from(self.cone.scene_lights));
+            if active_lamps > 0 {
                 // The lamps that moved, the tiles asked for, the tiles to
                 // trace, their rays, then each probe's own share.
                 let mut map_push = push(0);
-                self.cone_dispatch(16, map_push, line(maps_lamps));
+                self.cone_dispatch(16, map_push, line(active_lamps));
                 compute(self);
                 for mode in 1..4 {
                     map_push[3] = mode;
-                    self.cone_dispatch(16, map_push, line(maps_lamps * CONE_MAP_TILES));
+                    self.cone_dispatch(16, map_push, line(active_lamps * CONE_MAP_TILES));
                     compute(self);
                 }
-                let most = (u64::from(map_tiles) * 2 + maps_lamps * 16).min(CONE_MAP_LIST);
-                self.cone_dispatch(17, push(0), line(most * CONE_MAP_TILE_CELLS));
+                map_push[3] = 4;
+                self.cone_dispatch(16, map_push, (1, 1));
+                compute_ind(self);
+                self.cone_dispatch_indirect(17, push(0), CONE_IND_MAP_TRACE_AT);
                 compute(self);
                 self.cone.maps_new = false;
             }
             let mut seen_push = push(0);
             seen_push[3] = 1;
-            self.cone_dispatch(15, seen_push, line(layout.cap[0]));
+            self.cone_dispatch_indirect(15, seen_push, CONE_IND_PROBES_AT);
             compute(self);
             self.cone.lamps_frozen = true;
         }
@@ -1279,23 +1346,28 @@ impl Gpu {
         spread_push[11] = scale;
         self.cone_dispatch(12, spread_push, pixels);
         compute(self);
+        let mut list_args = push(0);
+        list_args[3] = 2;
+        self.cone_dispatch(1, list_args, (1, 1));
+        compute_ind(self);
         self.cone_stamp(16);
-        self.cone_dispatch(13, spread_push, line(u64::from(w) * u64::from(h)));
+        self.cone_dispatch_indirect(13, spread_push, CONE_IND_FILL_AT);
         compute(self);
         self.cone_stamp(17);
         if cone.sun && matches!(view, 0 | 3 | 4) {
-            self.cone_dispatch(11, push(0), line(u64::from(w) * u64::from(h)));
+            self.cone_dispatch_indirect(11, push(0), CONE_IND_SUN_AT);
             compute(self);
         }
         self.cone_stamp(18);
         // The metal pixels the resolve listed: one specular cone each. With
         // the specular light off none is listed and the pass is not run.
         if specular {
-            self.cone_dispatch(18, push(0), line(u64::from(w) * u64::from(h)));
+            self.cone_dispatch_indirect(18, push(0), CONE_IND_SPECULAR_AT);
             compute(self);
         }
         self.cone_stamp(19);
         self.cone.prev_eye = Some(self.cone.eye);
+        self.cone.prev_planes = cone_frustum_planes(&self.cone.view_proj);
     }
 
     /// Last frame's counts for each cascade. Waits for that frame. Empty

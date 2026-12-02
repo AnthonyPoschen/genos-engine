@@ -4436,6 +4436,7 @@ impl Gpu {
             self.init_fresh_atlas();
             self.update_resident_scene()?;
             self.update_resident_fields()?;
+            self.cone.view_proj = *matrix;
             self.cone_upload()?;
             let swap = self.swap_images[index as usize];
             // The acquire semaphore is waited in color output. The layout
