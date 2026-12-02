@@ -21,6 +21,60 @@ const float CONE_LAMP_BEHIND = -0.6;
 const int CONE_MAP_PROBE_UP = 2;
 // The least share of the lamps' light a lamp is counted at: three levels.
 const float CONE_MAP_SHARE_LEAST = 0.015625;
+// Margin (metres) behind a solid level-0 wall before a probe treats a lamp as
+// deeply occluded across its entire neighbourhood (skipping finer map levels
+// and resolve evaluation).
+const float CONE_OCCLUDED_PAD = 0.5;
+const float CONE_OCCLUDED_MIN = 1.0;
+const float CONE_OCCLUDED_MARK = -1.0;
+
+// True when the 5-cell level-0 cross around `uv` (center + 4 cardinal
+// neighbours) has every cell's furthest ray strictly nearer than `far - margin`,
+// proving no pixel near this probe can see `lamp` regardless of cell mode.
+bool cone_map_deep_occluded(uint lamp, vec2 uv, float far, float margin, bool require_current) {
+    uint version = cwork.w[cone_map_lamp(lamp)];
+    if (version == 0u) {
+        return false;
+    }
+    int side = int(CONE_MAP_SIDE);
+    ivec2 center = min(ivec2(floor(uv * float(side))), ivec2(side - 1));
+    uint cells = cone_map_cells(lamp, 0);
+    float limit = far - margin;
+    if (limit <= 0.0) {
+        return false;
+    }
+    ivec2 offsets[5] = ivec2[5](ivec2(0, 0), ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+    for (int k = 0; k < 5; k++) {
+        ivec2 c = cone_map_wrap(center + offsets[k], side);
+        uint tile = cone_map_tile(lamp, 0, c / int(CONE_MAP_TILE));
+        uint tv = cwork.w[tile];
+        if (tv == 0u || (require_current && tv != version)) {
+            return false;
+        }
+        uint idx = cells + CONE_MAP_WORDS * uint(c.y * side + c.x);
+        uint word = cwork.w[idx];
+        uint mode = (word >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE;
+        float max_depth;
+        if (mode == CONE_MAP_ONE) {
+            max_depth = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
+        } else if (mode == CONE_MAP_PLANE) {
+            float held = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
+            vec2 slope = unpackHalf2x16(cwork.w[idx + 1u]);
+            float middle = 1.0 / max(held, CONE_TINY);
+            float turn = CONE_HALF * (abs(slope.x) + abs(slope.y));
+            float off = float(word >> CONE_MAP_SPAN_SHIFT) * CONE_MAP_OFF_STEP;
+            max_depth = 1.0 / max(middle - turn, 1.0 / CONE_MAP_OPEN) + off;
+        } else {
+            // CONE_MAP_EDGE or CONE_MAP_COVERED: word+1 high half holds the
+            // furthest ray in the cell (cone_map_trace.comp sorted[rays - 1]).
+            max_depth = unpackHalf2x16(cwork.w[idx + 1u]).y;
+        }
+        if (max_depth >= limit) {
+            return false;
+        }
+    }
+    return true;
+}
 
 void main() {
     uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
@@ -85,11 +139,26 @@ void main() {
         }
         int level = cone_map_level(far, start);
         if (id - 1u < mapped) {
+            float margin = max(CONE_HALVES * cone_spacing(lod, 0) + CONE_OCCLUDED_PAD, CONE_OCCLUDED_MIN);
+            vec2 uv = cone_oct(-dir);
             if (seeing) {
                 // The share the probe's own place gets, for the bounce
                 // (cone_light.comp): two levels up, a probe's width of map.
                 float seen = cone_lamp_lit(id - 1u, lamp.pos.xyz, start, false, max(level - CONE_MAP_PROBE_UP, 0), 1.0);
+                if (seen <= 0.0 && cone_map_deep_occluded(id - 1u, uv, far, margin, true)) {
+                    seen = CONE_OCCLUDED_MARK;
+                }
                 cwork.w[cone_seen_of(i) + k] = floatBitsToUint(seen);
+                continue;
+            }
+            if (cone_map_deep_occluded(id - 1u, uv, far, margin, false)) {
+                // Deep behind a solid wall: keep only level 0 alive so moving
+                // lamps detect turning a corner without tracing finer tiles.
+                ivec2 c0 = min(ivec2(uv * float(CONE_MAP_SIDE)), ivec2(int(CONE_MAP_SIDE) - 1));
+                uint tile_at = cone_map_tile(id - 1u, 0, c0 / int(CONE_MAP_TILE)) + 2u;
+                if (cwork.w[tile_at] != frame) {
+                    cwork.w[tile_at] = frame;
+                }
                 continue;
             }
             // Ask for the lamp's map here: the tiles about the probe's place
@@ -98,7 +167,7 @@ void main() {
             float share = clamp(dot(arrives, CONE_LUMA) / max(all, CONE_TINY), CONE_MAP_SHARE_LEAST, 1.0);
             level = max(level - int(floor(-CONE_HALF * log2(share))), 0);
             int side = int(CONE_MAP_SIDE << uint(level));
-            ivec2 at = ivec2(cone_oct(-dir) * float(side));
+            ivec2 at = ivec2(uv * float(side));
             for (int e = 0; e < 4; e++) {
                 ivec2 t = cone_map_wrap(at + (ivec2(e & 1, e >> 1) * 2 - 1) * int(CONE_MAP_TILE / 2u), side);
                 uint tile_at = cone_map_tile(id - 1u, level, t / int(CONE_MAP_TILE)) + 2u;
@@ -147,20 +216,31 @@ void main() {
         vec3 bounce_irr = weight > 0.0 ? sum * (CONE_PI / weight) : vec3(0.0);
         cwork.w[r + CONE_PROBE_BOUNCE] = lighting_pack_rgb9e5(max(bounce_irr, vec3(0.0)));
         vec3 lamp_irr = vec3(0.0);
-        if (cone_direct_lamps_on()) {
-            uint seen_at = cone_seen_of(i);
-            vec3 from_face = cone_word3(r + 8u) + n_face * (CONE_LIFT * cone_size(CONE_FINEST));
-            for (uint k = 0u; k < CONE_TARGETS; k++) {
-                uint id = cwork.w[list + k];
-                if (id == 0u) {
-                    break;
-                }
-                float share = uintBitsToFloat(cwork.w[seen_at + k]);
-                if (share > 0.0) {
-                    vec3 target;
-                    lamp_irr += lamp_light(scene_lamp(id - 1u), from_face, n_face, false, target) * share;
-                }
+        uint seen_at = cone_seen_of(i);
+        uint write_k = 0u;
+        vec3 from_face = cone_word3(r + 8u) + n_face * (CONE_LIFT * cone_size(CONE_FINEST));
+        bool direct_on = cone_direct_lamps_on();
+        for (uint k = 0u; k < CONE_TARGETS; k++) {
+            uint id = cwork.w[list + k];
+            if (id == 0u) {
+                break;
             }
+            float share = uintBitsToFloat(cwork.w[seen_at + k]);
+            if (share < 0.0) {
+                continue;
+            }
+            if (write_k != k) {
+                cwork.w[list + write_k] = id;
+                cwork.w[seen_at + write_k] = floatBitsToUint(share);
+            }
+            write_k++;
+            if (direct_on && share > 0.0) {
+                vec3 target;
+                lamp_irr += lamp_light(scene_lamp(id - 1u), from_face, n_face, false, target) * share;
+            }
+        }
+        if (write_k < CONE_TARGETS) {
+            cwork.w[list + write_k] = 0u;
         }
         cwork.w[r + CONE_PROBE_LAMPS] = lighting_pack_rgb9e5(max(lamp_irr, vec3(0.0)));
     }
