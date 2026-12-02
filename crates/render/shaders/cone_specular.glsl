@@ -20,8 +20,8 @@
 #define CONE_SPECULAR_GLSL
 #include "pbr_brdf.glsl"
 
-// Push lamp.x bit 6: the specular light is on.
-const uint CONE_SPECULAR_FLAG = 64u;
+// Push lamp.x bit 8: the specular light is on.
+const uint CONE_SPECULAR_FLAG = 256u;
 // Header word (cleared each frame): pixels listed for the specular pass.
 const uint CONE_SPECULAR_COUNT = 53u;
 // Header word of the specular list's offset: a pixel index a word.
@@ -56,7 +56,7 @@ bool cone_specular_on() {
 }
 // The view that draws the specular light alone (cone_cascades.view=specular).
 bool cone_specular_view() {
-    return ((pc.lamp.x >> CONE_VIEW_SHIFT) & 3u) == CONE_VIEW_SPECULAR;
+    return cone_view() == CONE_VIEW_SPECULAR;
 }
 uint cone_specular_at() {
     return cwork.w[CONE_SPECULAR_LAYOUT];

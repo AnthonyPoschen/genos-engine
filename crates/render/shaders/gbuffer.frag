@@ -102,16 +102,20 @@ void main() {
             metal = texel.a;
         }
         if (v_normal_atlas.z > 0.5) {
-            if ((v_mat & 8u) == 0u) {
-                // ADR 0035: Z is rebuilt from RG on the RGBA8 path and the BC5 path.
-                vec3 mapped = material_normal_at(v_normal_atlas, v_uv);
-                vec2 xy = mapped.xy * kSnormToSigned - 1.0;
-                float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
-                mapped = vec3(mapped.xy, z * kSignedToSnorm + kSignedToSnorm);
-                n = material_perturb(n, v_pos, v_uv, mapped);
-            }
-            if ((v_mat & 4u) != 0u) {
-                rough = material_normal_alpha(v_normal_atlas, v_uv);
+            bool want_normal = (v_mat & 8u) == 0u;
+            bool want_rough = (v_mat & 4u) != 0u;
+            if (want_normal || want_rough) {
+                vec4 norm_tex = material_normal_fetch(v_normal_atlas, v_uv);
+                if (want_normal) {
+                    // ADR 0035: Z is rebuilt from RG on the RGBA8 path and the BC5 path.
+                    vec2 xy = norm_tex.xy * kSnormToSigned - 1.0;
+                    float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
+                    vec3 mapped = vec3(norm_tex.xy, z * kSignedToSnorm + kSignedToSnorm);
+                    n = material_perturb(n, v_pos, v_uv, mapped);
+                }
+                if (want_rough) {
+                    rough = norm_tex.a;
+                }
             }
         }
     }
@@ -149,7 +153,8 @@ void main() {
         stored_albedo = vec3(0.0);
     }
     atomicMin(gbuf.words[i * GBUF_STRIDE + 2u], packUnorm4x8(vec4(stored_albedo, two_sided ? 1.0 / 255.0 : 0.0)));
-    uint flags = (v_mat & 1u) != 0u ? 1u : 0u;
+    const uint gbuf_mat_pbr = 16u;
+    uint flags = ((v_mat & 1u) != 0u ? GBUF_FLAG_BASE : 0u) | ((v_mat & gbuf_mat_pbr) != 0u ? GBUF_FLAG_PBR : 0u);
     const float gbuf_flag_byte = 255.0;
     atomicMin(gbuf.words[i * GBUF_STRIDE + 4u], packUnorm4x8(vec4(clamp(rough, 0.0, 1.0), clamp(metal, 0.0, 1.0), 0.0, float(flags) / gbuf_flag_byte)));
     if (v_emit != 0u && !inside_out) {
