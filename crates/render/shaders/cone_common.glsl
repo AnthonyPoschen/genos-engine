@@ -1516,6 +1516,30 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
             }
             continue;
         }
+        // A clear step adds nothing. Skip it, and the clear steps after it
+        // while the step size stays the one this sample used: the next read
+        // is then a sample the unskipped march would have taken. A coarser
+        // step would land somewhere else and miss a surface.
+        if (cone_refine_depth <= 0 && level >= CONE_WHOLE_FINEST
+            && cone_clear(level, start + dir * (from + CONE_HALF * step))) {
+            done = to;
+            for (int hop = 0; hop < 8; hop++) {
+                if (done >= end || covered >= CONE_FULL) {
+                    break;
+                }
+                float wide_h = max(width * done, finest);
+                int level_h = clamp(int(ceil(log2(wide_h / CONE_BASE))), CONE_FINEST, cone_most_level);
+                if (level_h != level) {
+                    break;
+                }
+                float step_h = cone_size(level_h);
+                if (!cone_clear(level, start + dir * (done + CONE_HALF * step_h))) {
+                    break;
+                }
+                done = min(done + step_h, end);
+            }
+            continue;
+        }
         float cov;
         vec3 li;
         float lc;
