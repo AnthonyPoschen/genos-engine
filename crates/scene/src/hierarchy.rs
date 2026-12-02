@@ -2,8 +2,9 @@
 //!
 //! A root's world translation is its local position. A child's world translation
 //! is the parent's world translation plus the parent's yaw about +Y applied to
-//! the child's local position. Scale stays `(1, 1, 1)`. A cycle is rejected
-//! and the previous parent stays.
+//! the child's local position. Scale stays `(1, 1, 1)`. The store rejects a
+//! cycle at the insert, including a decoded delta, and the previous parent
+//! stays. A mutable borrow cannot retarget the link.
 
 use genos_ecs::{push_u32, read_u32, Component, DecodeError, SceneHandle, StoreError};
 use genos_math::{Quat, Vec3};
@@ -39,6 +40,14 @@ impl Component for Parent {
         };
         Ok(Self { of })
     }
+
+    fn is_edge() -> bool {
+        true
+    }
+
+    fn edge_target(&self) -> Option<SceneHandle> {
+        Some(self.of)
+    }
 }
 
 /// Why a parent write did not apply.
@@ -64,6 +73,9 @@ impl std::error::Error for HierarchyError {}
 /// Set `child`'s parent. A cycle increments [`Scene::cycle_rejects`] and
 /// leaves the stored parent as it was.
 ///
+/// The store is the check. A direct [`genos_ecs::World::insert`] of [`Parent`]
+/// uses that same check.
+///
 /// # Errors
 ///
 /// [`HierarchyError::Stale`] when either handle is not live.
@@ -73,17 +85,21 @@ pub fn set_parent(
     child: SceneHandle,
     parent: SceneHandle,
 ) -> Result<(), HierarchyError> {
-    if !scene.object_world().alive(child) || !scene.object_world().alive(parent) {
-        return Err(HierarchyError::Stale);
+    match scene.objects.insert(child, Parent { of: parent }) {
+        Ok(()) => Ok(()),
+        Err(StoreError::Cycle) => {
+            scene.cycle_rejects = scene.cycle_rejects.saturating_add(1);
+            Err(HierarchyError::Cycle)
+        }
+        Err(
+            StoreError::Stale
+            | StoreError::Missing
+            | StoreError::Full
+            | StoreError::Unknown
+            | StoreError::Decode
+            | StoreError::Edge,
+        ) => Err(HierarchyError::Stale),
     }
-    if closes_cycle(scene, child, parent) {
-        scene.cycle_rejects = scene.cycle_rejects.saturating_add(1);
-        return Err(HierarchyError::Cycle);
-    }
-    scene
-        .objects
-        .insert(child, Parent { of: parent })
-        .map_err(error_of)
 }
 
 /// World position of `local`, which is expressed in the object's local space.
@@ -227,33 +243,6 @@ impl Scene {
         }
         slot_pose(self, light_slot(self, index)).1
     }
-}
-
-fn error_of(error: StoreError) -> HierarchyError {
-    match error {
-        StoreError::Stale
-        | StoreError::Missing
-        | StoreError::Full
-        | StoreError::Unknown
-        | StoreError::Decode => HierarchyError::Stale,
-    }
-}
-
-fn closes_cycle(scene: &Scene, child: SceneHandle, parent: SceneHandle) -> bool {
-    if child == parent {
-        return true;
-    }
-    let mut cursor = parent;
-    for _ in 0..=placed(scene) {
-        if cursor == child {
-            return true;
-        }
-        match scene.object_world().get::<Parent>(cursor) {
-            Some(link) => cursor = link.of,
-            None => return false,
-        }
-    }
-    true
 }
 
 fn placed(scene: &Scene) -> usize {

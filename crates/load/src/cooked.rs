@@ -109,8 +109,10 @@ impl Package {
         Self::parse(&text)
     }
 
-    /// Every named record, texture record, and source object is present and
-    /// hashes to the manifest. Returns the asset count.
+    /// Every named record, texture record, material record, and source object
+    /// is present and hashes to the manifest. A line without `mat=` does not
+    /// look for a `.gmat`. A `mat=` file is decoded and its asset id is checked.
+    /// Returns the asset count.
     ///
     /// # Errors
     ///
@@ -119,8 +121,9 @@ impl Package {
         self.verify_parts(dir, true)
     }
 
-    /// Geometry, textures, and source objects. A `skin=` token is recognized and
-    /// not checked, so a bad `.gskin` can keep the rigid mesh.
+    /// Geometry, textures, material records, and source objects. A `skin=` token
+    /// is recognized and not checked, so a bad `.gskin` can keep the rigid mesh.
+    /// A `mat=` token is checked, so a bad `.gmat` fails this load.
     ///
     /// # Errors
     ///
@@ -138,31 +141,33 @@ impl Package {
 }
 
 fn verify_line(dir: &Path, line: &str, check_skin: bool) -> Result<(), CookedError> {
-    let mut parts = line.split(' ');
-    let asset = parts.next().ok_or(CookedError::Corrupt("manifest line"))?;
-    let cook = parts
-        .next()
-        .and_then(|p| p.strip_prefix("cook="))
-        .ok_or(CookedError::Corrupt("manifest line"))?;
-    let inputs = parts
-        .next()
-        .and_then(|p| p.strip_prefix("inputs="))
-        .ok_or(CookedError::Corrupt("manifest line"))?;
-    let id = unhex(asset)?;
-    if hex(&sha256(&std::fs::read(cooked_path(dir, &id))?)) != cook {
+    let parsed = parse_manifest_line(line)?;
+    let id = unhex(parsed.asset)?;
+    if hex(&sha256(&std::fs::read(cooked_path(dir, &id))?)) != parsed.cook {
         return Err(CookedError::Corrupt(
             "record hash differs from the manifest",
         ));
     }
-    let (gtex, skin) = side_files(parts)?;
-    if let Some(gtex) = gtex {
+    if let Some(gtex) = parsed.gtex {
         if hex(&sha256(&std::fs::read(textures_path(dir, &id))?)) != gtex {
             return Err(CookedError::Corrupt(
                 "texture hash differs from the manifest",
             ));
         }
     }
-    if let Some(skin) = skin.filter(|_| check_skin) {
+    if let Some(mat) = parsed.mat {
+        let bytes = std::fs::read(crate::materials_path(dir, &id))?;
+        if hex(&sha256(&bytes)) != mat {
+            return Err(CookedError::Corrupt(
+                "material hash differs from the manifest",
+            ));
+        }
+        let decoded = crate::decode_materials(&bytes)?;
+        if decoded.asset_id != id {
+            return Err(CookedError::Corrupt("gmat asset id"));
+        }
+    }
+    if let Some(skin) = parsed.skin.filter(|_| check_skin) {
         let path = crate::skin_path(dir, &id);
         let bytes = std::fs::read(&path)?;
         if hex(&sha256(&bytes)) != skin {
@@ -170,13 +175,76 @@ fn verify_line(dir: &Path, line: &str, check_skin: bool) -> Result<(), CookedErr
         }
         crate::decode_skin(&bytes)?;
     }
-    for input in inputs.split(',') {
+    for input in parsed.inputs.split(',') {
         let bytes = std::fs::read(object_path(dir, &unhex(input)?))?;
         if hex(&sha256(&bytes)) != input {
             return Err(CookedError::Corrupt("object hash differs from its name"));
         }
     }
     Ok(())
+}
+
+/// One `package.manifest` line. Hashes are lowercase hex. A repeated token or
+/// an unknown token is corrupt.
+pub(crate) struct ManifestLine<'a> {
+    pub asset: &'a str,
+    pub cook: &'a str,
+    pub inputs: &'a str,
+    pub gtex: Option<&'a str>,
+    pub mat: Option<&'a str>,
+    pub skin: Option<&'a str>,
+}
+
+pub(crate) fn parse_manifest_line(line: &str) -> Result<ManifestLine<'_>, CookedError> {
+    let mut parts = line.split(' ');
+    let asset = parts
+        .next()
+        .filter(|token| !token.is_empty())
+        .ok_or(CookedError::Corrupt("manifest line"))?;
+    let cook = parts
+        .next()
+        .and_then(|token| token.strip_prefix("cook="))
+        .ok_or(CookedError::Corrupt("manifest line"))?;
+    let inputs = parts
+        .next()
+        .and_then(|token| token.strip_prefix("inputs="))
+        .ok_or(CookedError::Corrupt("manifest line"))?;
+    let mut gtex = None;
+    let mut mat = None;
+    let mut skin = None;
+    for token in parts {
+        if let Some(hash) = token.strip_prefix("gtex=") {
+            if gtex.replace(hash).is_some() {
+                return Err(CookedError::Corrupt("manifest line"));
+            }
+        } else if let Some(hash) = token.strip_prefix("mat=") {
+            if mat.replace(hash).is_some() {
+                return Err(CookedError::Corrupt("manifest line"));
+            }
+        } else if let Some(hash) = token.strip_prefix("skin=") {
+            if skin.replace(hash).is_some() {
+                return Err(CookedError::Corrupt("manifest line"));
+            }
+        } else {
+            return Err(CookedError::Corrupt("manifest line"));
+        }
+    }
+    unhex(asset)?;
+    unhex(cook)?;
+    for token in [gtex, mat, skin].into_iter().flatten() {
+        unhex(token)?;
+    }
+    for input in inputs.split(',') {
+        unhex(input)?;
+    }
+    Ok(ManifestLine {
+        asset,
+        cook,
+        inputs,
+        gtex,
+        mat,
+        skin,
+    })
 }
 
 impl Package {
@@ -378,27 +446,6 @@ fn checked_body(bytes: &[u8]) -> Result<&[u8], CookedError> {
         return Err(CookedError::Corrupt("content hash mismatch"));
     }
     Ok(body)
-}
-
-fn side_files<'a>(
-    parts: impl Iterator<Item = &'a str>,
-) -> Result<(Option<&'a str>, Option<&'a str>), CookedError> {
-    let mut gtex = None;
-    let mut skin = None;
-    for token in parts {
-        if let Some(hash) = token.strip_prefix("gtex=") {
-            if gtex.replace(hash).is_some() {
-                return Err(CookedError::Corrupt("manifest line"));
-            }
-        } else if let Some(hash) = token.strip_prefix("skin=") {
-            if skin.replace(hash).is_some() {
-                return Err(CookedError::Corrupt("manifest line"));
-            }
-        } else {
-            return Err(CookedError::Corrupt("manifest line"));
-        }
-    }
-    Ok((gtex, skin))
 }
 
 fn unhex(s: &str) -> Result<[u8; 32], CookedError> {

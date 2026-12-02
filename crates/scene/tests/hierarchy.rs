@@ -75,6 +75,7 @@ fn a_cycle_is_rejected() {
     let error = set_parent(&mut scene, parent, child).expect_err("cycle");
     assert_eq!(error, HierarchyError::Cycle);
     assert_eq!(scene.cycle_rejects, 1);
+    assert_eq!(scene.object_world().stats().cycle_rejects, 1);
     let still = scene.object_world().get::<genos_scene::Parent>(child);
     assert_eq!(still.map(|link| link.of), Some(parent));
     assert!(scene
@@ -166,4 +167,72 @@ fn a_codimated_child_stays_under_a_turned_parent() {
         (local.x - 4.0).abs() < 1.0e-3 && local.y.abs() < 1.0e-3 && local.z.abs() < 1.0e-3,
         "local drifted to {local:?}"
     );
+}
+
+#[test]
+fn a_stale_parent_writes_nothing() {
+    let mut scene = room(vec![solid_at(Vec3::ZERO, 0.0)]);
+    let child = scene.solid_handle(0).expect("child");
+    let missing = genos_ecs::SceneHandle::new(9, 1).expect("missing");
+    let error = set_parent(&mut scene, child, missing).expect_err("stale");
+    assert_eq!(error, HierarchyError::Stale);
+    assert!(scene
+        .object_world()
+        .get::<genos_scene::Parent>(child)
+        .is_none());
+    assert_eq!(scene.object_world().stats().stale_rejects, 1);
+    assert_eq!(scene.cycle_rejects, 0);
+}
+
+#[test]
+fn random_parent_links_stay_a_forest() {
+    let solids: Vec<_> = (0..8).map(|_| solid_at(Vec3::ZERO, 0.0)).collect();
+    let mut scene = room(solids);
+    let handles: Vec<_> = (0..8)
+        .map(|index| scene.solid_handle(index).expect("solid"))
+        .collect();
+    let mut state = 0xC0FF_EE00_u64;
+    let mut rejects = 0u32;
+    for _ in 0..200 {
+        let child = handles[pick(&mut state, handles.len())];
+        let parent = handles[pick(&mut state, handles.len())];
+        let error = set_parent(&mut scene, child, parent);
+        assert_ne!(error, Err(HierarchyError::Stale), "live handles were stale");
+        if error == Err(HierarchyError::Cycle) {
+            rejects += 1;
+        }
+        assert!(!parent_cycle(&scene, &handles));
+        scene.object_world().audit().expect("audit");
+    }
+    assert_eq!(scene.cycle_rejects, rejects);
+    assert_eq!(scene.object_world().stats().cycle_rejects, rejects);
+    assert!(rejects > 0);
+}
+
+fn parent_cycle(scene: &Scene, handles: &[genos_ecs::SceneHandle]) -> bool {
+    for start in handles {
+        let mut cursor = *start;
+        let mut seen = Vec::new();
+        for _ in 0..=handles.len() {
+            if seen.contains(&cursor) {
+                return true;
+            }
+            seen.push(cursor);
+            match scene.object_world().get::<genos_scene::Parent>(cursor) {
+                Some(link) => cursor = link.of,
+                None => break,
+            }
+        }
+    }
+    false
+}
+
+fn pick(state: &mut u64, len: usize) -> usize {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1);
+    // The low bits of this generator are a short cycle. The high bits are not.
+    let mixed = *state >> 33;
+    let width = u64::try_from(len).unwrap_or(1).max(1);
+    usize::try_from(mixed % width).unwrap_or(0)
 }

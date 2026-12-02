@@ -26,7 +26,7 @@ Where the editor stands on 23 Nov 2026 (branch `lighting-v3`), and what is missi
 
 **The mouse.** Left drag orbits, middle drag pans, the wheel zooms, right drag is the box.
 
-**Editing through MCP.** The tools are in six sections (scene, lighting, render, capture, editor, mesh); 16 are mesh tools. A Claude Code session sees 90 tools in all.
+**Editing through MCP.** The tools are in six sections (scene, lighting, render, capture, editor, mesh); 16 are mesh tools. A Claude Code session sees 90 tools in all. `scene.list_entities`, `scene.get_entity`, `scene.entities_in_view` and `scene.get_asset` read the live catalogue, and `screenshot` returns the presented colour. The gap and the edit tools that are still missing are in [agent inspection](editor/agent-inspection.md).
 
 - `mesh_context` gives one packet: the note, the selection, each selected face's vertices, centre and normal, the camera, the objects in view, the latest edits, and a screenshot.
 - `mesh_commands` lists mesh-workbench's 143 commands with their fields, read from the linked version's help.
