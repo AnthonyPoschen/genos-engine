@@ -72,7 +72,7 @@ pub use particles::{
 };
 pub use pose::{
     apply_layers, blend_additive, blend_override, pose_probe_text, sample_pose, write_palette,
-    write_rest, JointIndex, LayerMode, LayerSample, LocalTransform, PoseBuffers, Skeleton,
+    write_rest, JointIndex, LayerMode, LayerSample, JointTransform, PoseBuffers, Skeleton,
     SkeletonError, SkeletonJoint, SkinMatrix,
 };
 pub use reflections::{

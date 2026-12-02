@@ -46,13 +46,13 @@ impl JointIndex {
 
 /// Local translation, rotation, and scale. Rotation is x, y, z, w.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LocalTransform {
+pub struct JointTransform {
     pub translation: Vec3,
     pub rotation: Quat,
     pub scale: Vec3,
 }
 
-impl LocalTransform {
+impl JointTransform {
     /// Origin, no turn, scale 1.
     pub const IDENTITY: Self = Self {
         translation: Vec3::ZERO,
@@ -86,7 +86,7 @@ pub struct SkeletonJoint {
     /// An earlier slot, or none for a root.
     pub parent: Option<JointIndex>,
     pub inverse_bind: Mat4,
-    pub rest: LocalTransform,
+    pub rest: JointTransform,
     /// Non-joint nodes between the parent joint and this joint. Identity when
     /// the parent node is the parent joint.
     pub ancestor: Mat4,
@@ -194,7 +194,7 @@ impl Skeleton {
                 name: joint.name.clone(),
                 parent: parent_index(joint.parent, id)?,
                 inverse_bind: Mat4::from_cols(joint.inverse_bind),
-                rest: LocalTransform::from_parts(joint.translation, joint.rotation, joint.scale),
+                rest: JointTransform::from_parts(joint.translation, joint.rotation, joint.scale),
                 ancestor: Mat4::from_cols(joint.ancestor),
             });
         }
@@ -277,15 +277,15 @@ pub struct LayerSample<'a> {
     pub mode: LayerMode,
     pub weight: f32,
     pub mask: &'a [f32],
-    pub pose: &'a [LocalTransform],
+    pub pose: &'a [JointTransform],
 }
 
 /// Scratch for one skeleton. [`Self::bind`] is the only allocation.
 #[derive(Clone, Debug)]
 pub struct PoseBuffers {
     trs: Vec<[f32; 10]>,
-    pose: Vec<LocalTransform>,
-    layer: Vec<LocalTransform>,
+    pose: Vec<JointTransform>,
+    layer: Vec<JointTransform>,
     models: Vec<Mat4>,
     palette: Vec<SkinMatrix>,
 }
@@ -296,20 +296,20 @@ impl PoseBuffers {
     pub fn bind(joints: usize) -> Self {
         Self {
             trs: vec![[0.0; 10]; joints],
-            pose: vec![LocalTransform::IDENTITY; joints],
-            layer: vec![LocalTransform::IDENTITY; joints],
+            pose: vec![JointTransform::IDENTITY; joints],
+            layer: vec![JointTransform::IDENTITY; joints],
             models: vec![Mat4::IDENTITY; joints],
             palette: vec![SkinMatrix { rows: [0.0; 12] }; joints],
         }
     }
 
     #[must_use]
-    pub fn pose(&self) -> &[LocalTransform] {
+    pub fn pose(&self) -> &[JointTransform] {
         &self.pose
     }
 
     #[must_use]
-    pub fn layer_pose(&self) -> &[LocalTransform] {
+    pub fn layer_pose(&self) -> &[JointTransform] {
         &self.layer
     }
 
@@ -373,7 +373,7 @@ impl PoseBuffers {
 
 /// Copy the rest locals. Returns false when the lengths differ, and writes nothing.
 #[must_use]
-pub fn write_rest(skeleton: &Skeleton, pose: &mut [LocalTransform]) -> bool {
+pub fn write_rest(skeleton: &Skeleton, pose: &mut [JointTransform]) -> bool {
     if pose.len() != skeleton.len() {
         return false;
     }
@@ -393,7 +393,7 @@ pub fn sample_pose(
     clip: &Clip,
     time: f32,
     trs: &mut [[f32; 10]],
-    pose: &mut [LocalTransform],
+    pose: &mut [JointTransform],
 ) -> bool {
     if !time.is_finite() || trs.len() != skeleton.len() || pose.len() != skeleton.len() {
         return false;
@@ -407,7 +407,7 @@ pub fn sample_pose(
         trs,
     );
     for (slot, packed) in pose.iter_mut().zip(trs.iter().copied()) {
-        *slot = LocalTransform::from_packed(packed);
+        *slot = JointTransform::from_packed(packed);
     }
     true
 }
@@ -421,11 +421,11 @@ pub fn sample_pose(
 /// only when `dest` is not aliased with `from` or `to`. Callers pass distinct slices.
 #[must_use]
 pub fn blend_override(
-    from: &[LocalTransform],
-    to: &[LocalTransform],
+    from: &[JointTransform],
+    to: &[JointTransform],
     weight: f32,
     mask: &[f32],
-    dest: &mut [LocalTransform],
+    dest: &mut [JointTransform],
 ) -> bool {
     if from.len() != dest.len() || to.len() != dest.len() || mask_refused(mask, dest.len()) {
         return false;
@@ -443,11 +443,11 @@ pub fn blend_override(
 /// first). Scale multiplies. The weight 0 copy is bit-exact.
 #[must_use]
 pub fn blend_additive(
-    base: &[LocalTransform],
-    delta: &[LocalTransform],
+    base: &[JointTransform],
+    delta: &[JointTransform],
     weight: f32,
     mask: &[f32],
-    dest: &mut [LocalTransform],
+    dest: &mut [JointTransform],
 ) -> bool {
     if base.len() != dest.len() || delta.len() != dest.len() || mask_refused(mask, dest.len()) {
         return false;
@@ -462,7 +462,7 @@ pub fn blend_additive(
 ///
 /// Every layer is checked before the first write. A bad length leaves `pose`.
 #[must_use]
-pub fn apply_layers(pose: &mut [LocalTransform], layers: &[LayerSample<'_>]) -> bool {
+pub fn apply_layers(pose: &mut [JointTransform], layers: &[LayerSample<'_>]) -> bool {
     for layer in layers {
         if layer.pose.len() != pose.len() || mask_refused(layer.mask, pose.len()) {
             return false;
@@ -490,7 +490,7 @@ pub fn apply_layers(pose: &mut [LocalTransform], layers: &[LayerSample<'_>]) -> 
 #[must_use]
 pub fn write_palette(
     skeleton: &Skeleton,
-    pose: &[LocalTransform],
+    pose: &[JointTransform],
     models: &mut [Mat4],
     palette: &mut [SkinMatrix],
 ) -> bool {
@@ -534,21 +534,21 @@ fn joint_weight(weight: f32, mask: &[f32], index: usize) -> f32 {
     (weight * mask_weight).clamp(0.0, 1.0)
 }
 
-fn mix_override(from: LocalTransform, to: LocalTransform, weight: f32) -> LocalTransform {
+fn mix_override(from: JointTransform, to: JointTransform, weight: f32) -> JointTransform {
     if weight <= 0.0 {
         return from;
     }
     if weight >= 1.0 {
         return to;
     }
-    LocalTransform {
+    JointTransform {
         translation: lerp_vec(from.translation, to.translation, weight),
         rotation: from.rotation.slerp(to.rotation, weight),
         scale: lerp_vec(from.scale, to.scale, weight),
     }
 }
 
-fn mix_additive(base: LocalTransform, delta: LocalTransform, weight: f32) -> LocalTransform {
+fn mix_additive(base: JointTransform, delta: JointTransform, weight: f32) -> JointTransform {
     if weight <= 0.0 {
         return base;
     }
@@ -560,9 +560,9 @@ fn mix_additive(base: LocalTransform, delta: LocalTransform, weight: f32) -> Loc
     let scale = if weight >= 1.0 {
         delta.scale
     } else {
-        lerp_vec(LocalTransform::IDENTITY.scale, delta.scale, weight)
+        lerp_vec(JointTransform::IDENTITY.scale, delta.scale, weight)
     };
-    LocalTransform {
+    JointTransform {
         translation: base.translation + delta.translation * weight,
         rotation: mul_quat(base.rotation, rotation),
         scale: Vec3::new(
@@ -586,7 +586,7 @@ fn mul_quat(left: Quat, right: Quat) -> Quat {
     )
 }
 
-fn local_matrix(local: LocalTransform) -> Mat4 {
+fn local_matrix(local: JointTransform) -> Mat4 {
     Mat4::from_translation(local.translation)
         * Mat4::from_quat(unit_or_identity(local.rotation))
         * Mat4::from_scale(local.scale)
@@ -661,9 +661,9 @@ fn quarter_turn_skeleton() -> Skeleton {
         name: "child".into(),
         parent: Some(JointIndex::new(0)),
         inverse_bind: Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0)),
-        rest: LocalTransform {
+        rest: JointTransform {
             translation: Vec3::new(0.0, 1.0, 0.0),
-            ..LocalTransform::IDENTITY
+            ..JointTransform::IDENTITY
         },
         ancestor: Mat4::IDENTITY,
     };
@@ -671,7 +671,7 @@ fn quarter_turn_skeleton() -> Skeleton {
         name: "root".into(),
         parent: None,
         inverse_bind: Mat4::IDENTITY,
-        rest: LocalTransform::IDENTITY,
+        rest: JointTransform::IDENTITY,
         ancestor: Mat4::IDENTITY,
     };
     Skeleton::try_from_joints(vec![root, child]).unwrap_or_else(|_| Skeleton {
@@ -706,14 +706,14 @@ fn bad_parent_order() -> Result<Skeleton, SkeletonError> {
             name: "child".into(),
             parent: Some(JointIndex::new(1)),
             inverse_bind: Mat4::IDENTITY,
-            rest: LocalTransform::IDENTITY,
+            rest: JointTransform::IDENTITY,
             ancestor: Mat4::IDENTITY,
         },
         SkeletonJoint {
             name: "root".into(),
             parent: None,
             inverse_bind: Mat4::IDENTITY,
-            rest: LocalTransform::IDENTITY,
+            rest: JointTransform::IDENTITY,
             ancestor: Mat4::IDENTITY,
         },
     ])
