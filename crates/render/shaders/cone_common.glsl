@@ -186,6 +186,7 @@ const uint CONE_IND_SPECULAR = 227u;
 const uint CONE_SPECULAR_COUNT_WORD = 53u;
 const uint CONE_SUN_INDEX = 230u;
 const uint CONE_PREV_PLANES = 231u;
+const uint CONE_PREV_CLIP = 1352u;
 const uint CONE_INDIRECT_MAX_X = 65535u;
 void cone_write_indirect(uint at, uint items) {
     if (items == 0u) {
@@ -431,6 +432,32 @@ float cone_level_from(vec3 pos, vec3 eye) {
     float level = log2(CONE_NEAREST * px * per_pixel * reach / CONE_BASE);
     for (int k = CONE_FINEST; k < CONE_WHOLE_FINEST; k++) {
         ivec4 c = ctab.clip[k - CONE_FINEST];
+        if (c.w == 0) {
+            continue;
+        }
+        float inside = -1.0;
+        if (c.w > 0) {
+            vec3 g = pos / cone_size(k) - vec3(c.xyz);
+            vec3 m = min(g, vec3(float(c.w)) - g);
+            inside = min(m.x, min(m.y, m.z));
+        }
+        level = max(level, float(k) + 1.0 - clamp(inside / CONE_CLIP_FADE, 0.0, 1.0));
+    }
+    return level;
+}
+float cone_level_from_prev(vec3 pos, vec3 eye) {
+    float per_pixel = CONE_HALVES * scene.view_right.w / float(pc.dims.y);
+    float px = float(pc.params.w);
+    float reach = max(length(pos - eye), CONE_TINY);
+    float level = log2(CONE_NEAREST * px * per_pixel * reach / CONE_BASE);
+    for (int k = CONE_FINEST; k < CONE_WHOLE_FINEST; k++) {
+        uint at = CONE_PREV_CLIP + 4u * uint(k - CONE_FINEST);
+        ivec4 c = ivec4(
+            int(cwork.w[at]),
+            int(cwork.w[at + 1u]),
+            int(cwork.w[at + 2u]),
+            int(cwork.w[at + 3u])
+        );
         if (c.w == 0) {
             continue;
         }
@@ -1132,6 +1159,7 @@ void cone_fine_lamp(int level, vec3 at, out float cover, out vec3 light) {
     }
 }
 
+const float CONE_HORIZON_EPS = 0.01;
 bool cone_past_horizon(uint t, ivec3 cell, float size) {
     if (!cone_horizon_on) {
         return true;
@@ -1143,7 +1171,7 @@ bool cone_past_horizon(uint t, ivec3 cell, float size) {
     uvec3 q = uvec3(word, word >> 10u, word >> 20u) & uvec3(1023u);
     vec3 mean = (vec3(cell) + vec3(q) * CONE_SEAT_STEP - CONE_HALF) * size;
     vec3 away = mean - cone_horizon_at;
-    return dot(away, cone_horizon_n) > 0.0 || dot(away, away) > CONE_HORIZON_NEAR * CONE_HORIZON_NEAR * size * size;
+    return dot(away, cone_horizon_n) > CONE_HORIZON_EPS * size || dot(away, away) > CONE_HORIZON_NEAR * CONE_HORIZON_NEAR * size * size;
 }
 
 // A coarse face whose area fills this share of its voxel blocks a thin ray
@@ -1382,6 +1410,9 @@ float cone_back_crossed(int level, vec3 a, vec3 b, vec3 dir) {
             continue;
         }
         uint t = cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
+        if (!cone_past_horizon(t, cell, size)) {
+            continue;
+        }
         for (int d = 0; d < 6; d++) {
             vec3 axis = cone_axis(d);
             if (-dot(dir, axis) <= CONE_TOWARD_MIN) {

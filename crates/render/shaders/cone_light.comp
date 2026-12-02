@@ -146,7 +146,7 @@ bool carried(int level, vec3 seat, int face, vec3 n, bool in_frustum, bool in_wo
     int cand[5];
     int cand_n = 0;
     if (in_frustum) {
-        int about = int(ceil(max(cone_level_from(seat, eye), float(cone_finest_probe()))));
+        int about = int(ceil(max(cone_level_from_prev(seat, eye), float(cone_finest_probe()))));
         if (level < about) {
             cand[0] = about - 1;
             cand[1] = about;
@@ -256,13 +256,27 @@ const float CONE_SUN_PAST = 0.01;
 const float CONE_SUN_MOVER_STEP = 0.02;
 const int CONE_SUN_MOVER_STEPS = 4;
 
-bool cone_point_in_mover(vec3 p) {
+bool cone_mover_exit(vec3 origin, vec3 dir, float hit_t, out float exit_t) {
     uint count = min(cwork.w[CONE_MOVER_COUNT], CONE_MAX_MOVERS);
+    if (count == 0u) {
+        return false;
+    }
+    vec3 p = origin + dir * hit_t;
+    vec3 safe_dir = vec3(
+        abs(dir.x) > CONE_TINY ? dir.x : (dir.x < 0.0 ? -CONE_TINY : CONE_TINY),
+        abs(dir.y) > CONE_TINY ? dir.y : (dir.y < 0.0 ? -CONE_TINY : CONE_TINY),
+        abs(dir.z) > CONE_TINY ? dir.z : (dir.z < 0.0 ? -CONE_TINY : CONE_TINY)
+    );
+    vec3 inv_dir = vec3(1.0) / safe_dir;
     for (uint m = 0u; m < count; m++) {
         uint base = CONE_MOVER_DATA + m * CONE_MOVER_STRIDE;
         vec3 bmin = cone_word3(base);
         vec3 bmax = cone_word3(base + 3u);
         if (all(greaterThanEqual(p, bmin)) && all(lessThanEqual(p, bmax))) {
+            vec3 t0 = (bmin - origin) * inv_dir;
+            vec3 t1 = (bmax - origin) * inv_dir;
+            vec3 hi = max(t0, t1);
+            exit_t = max(min(hi.x, min(hi.y, hi.z)), hit_t);
             return true;
         }
     }
@@ -281,13 +295,14 @@ float sun_share(vec3 from, int level) {
         if (!trace_ray(from, toward, tmin, CONE_REACH, hit)) {
             return 1.0;
         }
-        // Moving solids are excluded from the static field; skip hits on them
-        // so the static sun field never bakes a ghost shadow where a mover
-        // stood when the field built (cone_sun tests movers live each frame).
-        if (!cone_point_in_mover(from + toward * hit.t)) {
+        // Moving solids are excluded from the static field; jump past the
+        // mover's AABB exit so the static sun field never bakes a ghost shadow
+        // where a mover stood when the field built (cone_sun tests movers live).
+        float exit_t;
+        if (!cone_mover_exit(from, toward, hit.t, exit_t)) {
             return 0.0;
         }
-        tmin = hit.t + CONE_SUN_MOVER_STEP;
+        tmin = exit_t + CONE_SUN_MOVER_STEP;
     }
     return 0.0;
 }
@@ -565,7 +580,7 @@ void main() {
         bool has_sun = cone_sun_on() && the_sun(center, sun);
         vec3 away_prev = abs(center - prev_eye);
         bool in_world_far = has_prev && max(away_prev.x, max(away_prev.y, away_prev.z)) <= CONE_WORLD_FAR_REACH + far_side + size;
-        int v_about = has_prev ? int(ceil(max(cone_level_from(center, prev_eye), float(cone_finest_probe())))) : CONE_FINEST;
+        int v_about = has_prev ? int(ceil(max(cone_level_from_prev(center, prev_eye), float(cone_finest_probe())))) : CONE_FINEST;
         bool in_frustum = has_prev && prev_frustum_visible(center, size * CONE_FRUSTUM_VOXEL_PAD + cone_size(min(v_about + 1, CONE_MAX_LOD)) * CONE_FRUSTUM_PROBE_PAD);
         for (int d = 0; d < 6; d++) {
             if ((active_mask & (1u << uint(d))) != 0u) {
@@ -630,7 +645,7 @@ void main() {
     bool has_sun = cone_sun_on() && the_sun(center, sun);
     vec3 away_prev = abs(center - prev_eye);
     bool in_world_far = has_prev && max(away_prev.x, max(away_prev.y, away_prev.z)) <= CONE_WORLD_FAR_REACH + far_side + size;
-    int v_about = has_prev ? int(ceil(max(cone_level_from(center, prev_eye), float(cone_finest_probe())))) : CONE_FINEST;
+    int v_about = has_prev ? int(ceil(max(cone_level_from_prev(center, prev_eye), float(cone_finest_probe())))) : CONE_FINEST;
     bool in_frustum = has_prev && prev_frustum_visible(center, size * CONE_FRUSTUM_VOXEL_PAD + cone_size(min(v_about + 1, CONE_MAX_LOD)) * CONE_FRUSTUM_PROBE_PAD);
     for (int d = 0; d < 6; d++) {
         if ((active_mask & (1u << uint(d))) != 0u) {
