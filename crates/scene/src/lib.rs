@@ -16,6 +16,7 @@ mod lighting;
 mod menu;
 mod objects;
 mod particles;
+mod pose;
 mod reflections;
 mod scene_store;
 mod script;
@@ -66,6 +67,11 @@ pub use particles::{
     apply_particle_arg, particle_flag_needs_value, ParticleCli, ParticleEnv, ParticleLight,
     ParticlePreset, ParticleSettings, DEFAULT_SEED, HIGH_MAX_PARTICLES, LOW_MAX_PARTICLES,
     MAX_PARTICLE_SLOTS, MEDIUM_MAX_PARTICLES, SPAWN_COUNT,
+};
+pub use pose::{
+    apply_layers, blend_additive, blend_override, pose_probe_text, sample_pose, write_palette,
+    write_rest, JointIndex, LayerMode, LayerSample, LocalTransform, PoseBuffers, Skeleton,
+    SkeletonError, SkeletonJoint, SkinMatrix,
 };
 pub use reflections::{
     check_reflection_arg, reflection_flag_needs_value, Caustics, ReflectionCli, ReflectionEnv,

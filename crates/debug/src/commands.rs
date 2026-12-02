@@ -353,6 +353,10 @@ fn animation_specs() -> Vec<CommandSpec> {
             "The animation settings text: max_skinned, update_rate_far_hz, far_distance_m, dqs, ik. Low is 32, 15 Hz, 25 m, dqs off, ik off. The value lives on the character component. genos-animation --settings prints the Low row. Clip bytes are anim.clip_mb and are not in the 64 MB skin budget.",
         ),
         spec(
+            "anim.pose",
+            "CPU pose probe. genos-animation --pose prints joints, rest_identity, half_child_x, half_child_y, rejected_parent_after_child, grew, and palette_bytes. rest_identity is 1 when the rest palette leaves a bind-space point in place. rejected_parent_after_child is 1 when a parent slot is not before its child. grew is 0 when the sample did not allocate. No device and no skin shader.",
+        ),
+        spec(
             "set_animation_settings",
             "Partial animation update. Keys are max_skinned, update_rate_far_hz, far_distance_m, dqs, and ik, with or without the animation. prefix. genos-animation --set key=value checks one knob and prints the text. The character keeps the value. Locomotion params are local. This command does not send a pose.",
         ),
