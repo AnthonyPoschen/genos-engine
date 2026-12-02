@@ -9,7 +9,7 @@ checkpoint dark-corner 8 1.5 3.5 yaw 2.356194 pitch -0.1
 # dark-corner is dark on purpose. --check stands at the atrium.
 check atrium mean 8
 sun 0.25 -1 0.15 2.0 1.9 1.7
-sky 0.12 0.15 0.20
+sky 0.35 0.44 0.58
 # Lamps stand at least 0.7 m clear of every surface. The first set had one 7 cm
 # from the hanging drape in the atrium centre and one inside its folds: the
 # drape blew out, the path reference was all fireflies, and bounce flickered.
