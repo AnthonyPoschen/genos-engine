@@ -37,6 +37,15 @@ const float CONE_DBG_BRIGHT = 1.5;
 const float CONE_DBG_MID = 0.6;
 const float CONE_DBG_LOW = 0.15;
 const float CONE_DBG_TILE_LINE = 0.08;
+// Gather-grid tile cached in shared memory per 8x8 workgroup (fits scale 2..4).
+const uint CONE_RESOLVE_WG = 8u;
+const uint CONE_RESOLVE_CACHE_SIDE = 6u;
+const uint CONE_RESOLVE_CACHE = CONE_RESOLVE_CACHE_SIDE * CONE_RESOLVE_CACHE_SIDE;
+
+shared uint sh_word[CONE_RESOLVE_CACHE];
+shared vec3 sh_pos[CONE_RESOLVE_CACHE];
+shared vec3 sh_n[CONE_RESOLVE_CACHE];
+shared uint sh_lamps[CONE_RESOLVE_CACHE * CONE_PIXEL_LAMPS];
 
 vec3 cone_level_colour(int lod) {
     if (lod <= 2) {
@@ -162,6 +171,34 @@ vec3 cone_debug_lamp_map(vec3 pos, vec3 n, bool two_sided) {
 }
 
 void main() {
+    uint scale = max(pc.lamp.w, 1u);
+    uvec2 cells = cone_gather_cells(scale);
+    ivec2 cache_origin = ivec2(0);
+    if (scale > 1u) {
+        vec2 wg_at = (vec2(gl_WorkGroupID.xy * CONE_RESOLVE_WG) - float(scale / 2u)) / float(scale);
+        cache_origin = ivec2(floor(wg_at));
+        uint li = gl_LocalInvocationIndex;
+        if (li < CONE_RESOLVE_CACHE) {
+            ivec2 cell = cache_origin + ivec2(int(li % CONE_RESOLVE_CACHE_SIDE), int(li / CONE_RESOLVE_CACHE_SIDE));
+            uint word = CONE_GATHER_NONE;
+            vec3 cpos = vec3(0.0);
+            vec3 cn = vec3(0.0);
+            if (all(greaterThanEqual(cell, ivec2(0))) && all(lessThan(cell, ivec2(cells)))) {
+                uint slot = cone_gather_at() + (uint(cell.y) * cells.x + uint(cell.x)) * CONE_GATHER_WORDS;
+                uint w = cwork.w[slot];
+                if (w != CONE_GATHER_NONE && lighting_pos_normal(cone_gather_pixel(uvec2(cell), scale), cpos, cn)) {
+                    word = w;
+                    for (uint t = 0u; t < CONE_PIXEL_LAMPS; t++) {
+                        sh_lamps[li * CONE_PIXEL_LAMPS + t] = cwork.w[slot + 1u + t];
+                    }
+                }
+            }
+            sh_word[li] = word;
+            sh_pos[li] = cpos;
+            sh_n[li] = cn;
+        }
+        barrier();
+    }
     uvec2 p = gl_GlobalInvocationID.xy;
     if (any(greaterThanEqual(p, pc.dims.xy))) {
         return;
@@ -174,16 +211,28 @@ void main() {
         return;
     }
     uint pixel = p.y * pc.dims.x + p.x;
-    uint scale = max(pc.lamp.w, 1u);
-    uvec2 cells = cone_gather_cells(scale);
+    if (cone_resolve_debug_view()) {
+        uint view = cone_view();
+        vec3 dbg = view == CONE_VIEW_CASCADE_LEVEL
+            ? cone_debug_cascade_level(pos, n)
+            : (view == CONE_VIEW_VOXEL_FIELD ? cone_debug_voxel_field(pos, n) : cone_debug_lamp_map(pos, n, two_sided));
+        gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(dbg);
+        return;
+    }
+    uint view = cone_view();
+    bool want_bounce = cone_bounce_on() && view != CONE_VIEW_DIRECT;
+    bool want_lamps = cone_direct_lamps_on() && view != CONE_VIEW_BOUNCE && !cone_probe_view();
+    bool want_sun = cone_sun_on() && view != CONE_VIEW_BOUNCE;
     vec3 light = vec3(0.0);
     float weight = 0.0;
     // The lamps of the gathered pixels matched, and each one's share seen.
     uint lamps[CONE_RESOLVE_LAMPS];
     float seen[CONE_RESOLVE_LAMPS];
-    for (int k = 0; k < CONE_RESOLVE_LAMPS; k++) {
-        lamps[k] = 0u;
-        seen[k] = 0.0;
+    if (want_lamps) {
+        for (int k = 0; k < CONE_RESOLVE_LAMPS; k++) {
+            lamps[k] = 0u;
+            seen[k] = 0.0;
+        }
     }
     if (scale == 1u) {
         uint slot = cone_gather_at() + pixel * CONE_GATHER_WORDS;
@@ -191,9 +240,14 @@ void main() {
         if (word != CONE_GATHER_NONE) {
             light = lighting_unpack_rgb9e5(word);
             weight = 1.0;
-            for (uint t = 0u; t < CONE_PIXEL_LAMPS; t++) {
-                lamps[t] = cone_lamp_word_id(cwork.w[slot + 1u + t]);
-                seen[t] = cone_lamp_word_seen(cwork.w[slot + 1u + t]);
+            for (uint t = 0u; t < CONE_PIXEL_LAMPS && want_lamps; t++) {
+                uint lw = cwork.w[slot + 1u + t];
+                uint id = cone_lamp_word_id(lw);
+                if (id == 0u) {
+                    break;
+                }
+                lamps[t] = id;
+                seen[t] = cone_lamp_word_seen(lw);
             }
         }
     } else {
@@ -203,23 +257,16 @@ void main() {
         ivec2 base = ivec2(floor(at));
         vec2 f = at - vec2(base);
         float tolerance = max(CONE_MATCH_NEAR, CONE_MATCH_PLANE * length(pos - scene.eye.xyz));
+        ivec2 rel_base = base - cache_origin;
         for (int k = 0; k < 4; k++) {
-            ivec2 cell = base + ivec2(k & 1, k >> 1);
-            if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, ivec2(cells)))) {
-                continue;
-            }
-            uint slot = cone_gather_at() + (uint(cell.y) * cells.x + uint(cell.x)) * CONE_GATHER_WORDS;
-            uint word = cwork.w[slot];
+            ivec2 rc = rel_base + ivec2(k & 1, k >> 1);
+            uint ci = uint(rc.y) * CONE_RESOLVE_CACHE_SIDE + uint(rc.x);
+            uint word = sh_word[ci];
             if (word == CONE_GATHER_NONE) {
                 continue;
             }
-            vec3 other;
-            vec3 other_n;
-            vec3 other_albedo;
-            bool other_two;
-            if (!lighting_surface(cone_gather_pixel(uvec2(cell), scale), other, other_n, other_albedo, other_two)) {
-                continue;
-            }
+            vec3 other = sh_pos[ci];
+            vec3 other_n = sh_n[ci];
             vec2 near = mix(vec2(1.0) - f, f, vec2(k & 1, k >> 1));
             float facing = smoothstep(CONE_MATCH_FACING, CONE_MATCH_FACING_FULL, dot(n, other_n));
             float plane = 1.0 - clamp(abs(dot(other - pos, n)) / tolerance, 0.0, 1.0);
@@ -228,35 +275,31 @@ void main() {
             float w = (near.x * near.y + CONE_MATCH_LEAST) * facing * plane;
             light += lighting_unpack_rgb9e5(word) * w;
             weight += w;
-            for (uint t = 0u; t < CONE_PIXEL_LAMPS && w > 0.0; t++) {
-                uint id = cone_lamp_word_id(cwork.w[slot + 1u + t]);
-                for (int e = 0; e < CONE_RESOLVE_LAMPS && id != 0u; e++) {
-                    if (lamps[e] == 0u || lamps[e] == id) {
-                        lamps[e] = id;
-                        seen[e] += w * cone_lamp_word_seen(cwork.w[slot + 1u + t]);
+            if (want_lamps && w > 0.0) {
+                uint lbase = ci * CONE_PIXEL_LAMPS;
+                for (uint t = 0u; t < CONE_PIXEL_LAMPS; t++) {
+                    uint lw = sh_lamps[lbase + t];
+                    uint id = cone_lamp_word_id(lw);
+                    if (id == 0u) {
                         break;
+                    }
+                    float lseen = cone_lamp_word_seen(lw);
+                    for (int e = 0; e < CONE_RESOLVE_LAMPS; e++) {
+                        if (lamps[e] == 0u || lamps[e] == id) {
+                            lamps[e] = id;
+                            seen[e] += w * lseen;
+                            break;
+                        }
                     }
                 }
             }
         }
-    }
-    if (cone_resolve_debug_view()) {
-        uint view = cone_view();
-        vec3 dbg = view == CONE_VIEW_CASCADE_LEVEL
-            ? cone_debug_cascade_level(pos, n)
-            : (view == CONE_VIEW_VOXEL_FIELD ? cone_debug_voxel_field(pos, n) : cone_debug_lamp_map(pos, n, two_sided));
-        gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(dbg);
-        return;
     }
     if (cone_probe_view()) {
         // A debug view (cone_cascades.view): its colour, in place of the light.
         gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(weight > 0.0 ? light / weight : vec3(0.0));
         return;
     }
-    uint view = cone_view();
-    bool want_bounce = cone_bounce_on() && view != CONE_VIEW_DIRECT;
-    bool want_lamps = cone_direct_lamps_on() && view != CONE_VIEW_BOUNCE;
-    bool want_sun = cone_sun_on() && view != CONE_VIEW_BOUNCE;
     ConeMetal metal;
     bool shiny = cone_metal(p, n, two_sided, metal);
     vec3 specular = vec3(0.0);
