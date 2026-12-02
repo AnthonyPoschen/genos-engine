@@ -128,21 +128,24 @@ vec3 level_irradiance(int lod, vec3 pos, vec3 n, float share) {
         shade_weight += weights[k];
     }
     // Each lamp's share seen, over the probes read.
-    for (int k = 0; k < count && shade_weight > 0.0; k++) {
+    float inv_shade_w = shade_weight > 0.0 ? share / shade_weight : 0.0;
+    for (int k = 0; k < count && inv_shade_w > 0.0; k++) {
         uint list = cone_targets_of(0, probes[k]);
         uint seen = cone_seen_of(probes[k]);
+        float pw = inv_shade_w * weights[k];
         for (uint t = 0u; t < CONE_TARGETS; t++) {
             uint id = cwork.w[list + t];
             if (id == 0u) {
                 break;
             }
-            gather_lamp_add(id, share * weights[k] / shade_weight * uintBitsToFloat(cwork.w[seen + t]));
+            gather_lamp_add(id, pw * uintBitsToFloat(cwork.w[seen + t]));
         }
     }
     float faced = 0.0;
     float unlit = 0.0;
     uint theta = cone_theta(0);
     uint dirs = cone_dirs(0);
+    uint merged_base = cwork.w[CONE_MERGED_LAYOUT];
     vec3 sum = vec3(0.0);
     float weight = 0.0;
     for (uint bin = 0u; bin < dirs; bin++) {
@@ -158,7 +161,7 @@ vec3 level_irradiance(int lod, vec3 pos, vec3 n, float share) {
             vec3 l;
             float th;
             vec3 mm;
-            if (cone_get(cone_merged_at(0, probes[k], bin), l, th, mm)) {
+            if (cone_get(merged_base + (probes[k] * dirs + bin) * CONE_CONE_WORDS, l, th, mm)) {
                 v += l * weights[k];
                 m += mm * weights[k];
                 wsum += weights[k];

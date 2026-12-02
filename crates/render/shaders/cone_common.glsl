@@ -173,6 +173,30 @@ const uint CONE_LAYOUT = 64u;   // per cascade 5 words: hash size, cap, hash, pr
 const uint CONE_CLEARED = 64u;  // header words cleared every frame
 const uint CONE_INSERT_DROPPED = 32u; // pixels whose probe found no hash slot, per cascade
 const uint CONE_HEADER_WORDS = 640u;
+const uint CONE_IND_PROBES = 188u;
+const uint CONE_IND_CONES = 203u;
+const uint CONE_IND_MAP_TRACE = 218u;
+const uint CONE_IND_FILL = 221u;
+const uint CONE_IND_SUN = 224u;
+const uint CONE_IND_SPECULAR = 227u;
+const uint CONE_SPECULAR_COUNT_WORD = 53u;
+const uint CONE_SUN_INDEX = 230u;
+const uint CONE_PREV_PLANES = 231u;
+const uint CONE_INDIRECT_MAX_X = 65535u;
+void cone_write_indirect(uint at, uint items) {
+    if (items == 0u) {
+        cwork.w[at] = 0u;
+        cwork.w[at + 1u] = 1u;
+        cwork.w[at + 2u] = 1u;
+        return;
+    }
+    uint groups = (items + 63u) >> 6u;
+    uint gx = min(groups, CONE_INDIRECT_MAX_X);
+    uint gy = (groups + gx - 1u) / gx;
+    cwork.w[at] = gx;
+    cwork.w[at + 1u] = gy;
+    cwork.w[at + 2u] = 1u;
+}
 // The pixel pick's record (cone_shade.comp writes it for the pixel in push
 // dims.w; cone_gpu.rs cone_pick reads it): 16 words of the pixel, then a
 // CONE_PICK_LEVEL block for each level it reads (8 words, then
@@ -1378,14 +1402,30 @@ float cone_back_crossed(int level, vec3 a, vec3 b, vec3 dir) {
     return min(cover, 1.0);
 }
 int cone_most_level = CONE_COARSEST;
+int cone_refine_depth = CONE_REFINE_DEPTH;
 void cone_march_least(vec3 start, vec3 dir, float width, float least, float done, float end, inout float covered, inout vec3 light);
 void cone_march(vec3 start, vec3 dir, float width, float done, float end, inout float covered, inout vec3 light) {
     cone_march_least(start, dir, width, cone_size(CONE_FINEST), done, end, covered, light);
 }
 // As cone_march, never reading finer than a cone `least` metres across: a
 // coarse voxel's sun march walks at its own size.
+float cone_field_exit_all(vec3 from, vec3 dir) {
+    int k = CONE_WHOLE_FINEST - CONE_FINEST;
+    ivec3 dims = ctab.lv[2 * k + 1].xyz;
+    if (dims.x <= 0 || dims.y <= 0 || dims.z <= 0) {
+        return 0.0;
+    }
+    float side = cone_size(CONE_WHOLE_FINEST) * float(CONE_BRICK);
+    float pad = cone_size(cone_most_level);
+    vec3 low = vec3(ctab.lv[2 * k].xyz) * side - vec3(pad);
+    vec3 high = vec3(ctab.lv[2 * k].xyz + dims) * side + vec3(pad);
+    vec3 edge = mix(low, high, step(vec3(0.0), dir));
+    vec3 t = mix((edge - from) / dir, vec3(CONE_FAR), lessThan(abs(dir), vec3(CONE_TINY)));
+    return max(min(t.x, min(t.y, t.z)), 0.0);
+}
 void cone_march_least(vec3 start, vec3 dir, float width, float least, float done, float end, inout float covered, inout vec3 light) {
     float finest = least;
+    end = min(end, cone_field_exit_all(start, dir));
     while (done < end && covered < CONE_FULL) {
         float wide = max(width * done, finest);
         int level = clamp(int(ceil(log2(wide / CONE_BASE))), CONE_FINEST, cone_most_level);
@@ -1401,7 +1441,12 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
             for (int i = 0; i < n && covered < CONE_FULL; i++) {
                 cone_take(covered, light, cone_met[i]);
             }
-            done = to;
+            if (n == 0) {
+                float skip = cone_clear_run(level, start + dir * to, dir);
+                done = min(to + skip, end);
+            } else {
+                done = to;
+            }
             continue;
         }
         float cov;
@@ -1413,17 +1458,19 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
         if (lc > 0.0) {
             light += ll * min(lc, 1.0 - covered);
         }
-        if (cov > 0.0 || cone_back_near) {
+        if (cone_refine_depth <= 0) {
+            float seen = min(cov, 1.0 - covered);
+            if (seen > 0.0) {
+                light += li * seen;
+                covered += seen;
+            }
+            if (cone_back_near && covered < CONE_FULL) {
+                covered += min(cone_back_crossed(level, start + dir * from, start + dir * to, dir), 1.0 - covered);
+            }
+        } else if (cov > 0.0 || cone_back_near) {
             float u = from;
             while (u < to && covered < CONE_FULL) {
-                // The finest level the field holds here: the refine level
-                // inside its clip volume, else the finest whole level, whose
-                // filtered cover is taken in place of the crossing test.
-                // Not finer than CONE_REFINE_DEPTH levels under the cone's own:
-                // a cone metres wide gains nothing from a walk at 12.5 cm, and
-                // from far off every step re-walked to the finest level cost a
-                // frame three times the old path's (Anthony, 25 Nov 2026).
-                int floor_level = max(cone_held_level(CONE_REFINE, start + dir * u), level - CONE_REFINE_DEPTH);
+                int floor_level = max(cone_held_level(CONE_REFINE, start + dir * u), level - cone_refine_depth);
                 int l = max(level - 1, floor_level);
                 while (l > floor_level && cone_occupied(l, start, dir, u, min(u + cone_size(l), to))) {
                     l--;

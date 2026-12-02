@@ -27,7 +27,9 @@ const float CONE_KEY_INSET = 0.01;
 const float CONE_HALF_MAX = 16384.0;
 // Twice a half float's relative resolution (2^-10).
 const float CONE_HALF_GRAIN = 0.002;
-const uint CONE_PADDED_VOXELS = 1000u;
+const uint CONE_APRON_VOXELS = 488u;
+const float CONE_FRUSTUM_VOXEL_PAD = 1.5;
+const float CONE_FRUSTUM_PROBE_PAD = 2.0;
 
 // The probe a face takes its light from: never one behind the face's plane
 // (more than CONE_CARRIED_BEHIND finest voxels: Anthony, 26 Nov 2026, a
@@ -92,44 +94,77 @@ uint carried_beside(int lod, vec3 seat, int face, vec3 n, vec3 eye, int level) {
     }
     return best;
 }
-bool carried(int level, vec3 seat, int face, vec3 n, out vec3 irradiance) {
+bool prev_frustum_visible(vec3 center, float radius) {
+    for (uint p = 0u; p < 6u; p++) {
+        uint at = CONE_PREV_PLANES + p * 4u;
+        vec4 pl = vec4(
+            uintBitsToFloat(cwork.w[at]),
+            uintBitsToFloat(cwork.w[at + 1u]),
+            uintBitsToFloat(cwork.w[at + 2u]),
+            uintBitsToFloat(cwork.w[at + 3u])
+        );
+        if (dot(pl.xyz, center) + pl.w < -radius) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool carried(int level, vec3 seat, int face, vec3 n, bool in_frustum, bool in_world_far, out vec3 irradiance) {
     irradiance = vec3(0.0);
     carried_turn = false;
     if (cwork.w[CONE_PREV_EYE + 3u] == 0u) {
         return false;
     }
+    if (!in_frustum && !in_world_far) {
+        return false;
+    }
     vec3 eye = vec3(uintBitsToFloat(cwork.w[CONE_PREV_EYE]), uintBitsToFloat(cwork.w[CONE_PREV_EYE + 1u]), uintBitsToFloat(cwork.w[CONE_PREV_EYE + 2u]));
     uint probe = CONE_NO_BRICK;
-    // The levels a probe can be at here: the two a pixel at the seat reads
-    // (cone_pixel_levels, from last frame's eye) and one either side, for a
-    // pixel a cell away whose level differs, and the world layer's one. The
-    // others are not looked up: a face no probe sat on (most of the field)
-    // paid a lookup at each of twenty-one levels.
-    int about = int(ceil(max(cone_level_from(seat, eye), float(cone_finest_probe()))));
-    // The one world level a face is lit from: the 2 m voxel that holds it
-    // when the world layer put a probe there (its middle within the near
-    // reach of last frame's eye, cone_world.comp), else the 4 m one. Either
-    // one that happened to be there, a face took the 2 m probe's light one
-    // frame and the 4 m probe's another (each comes a frame in four), and a
-    // still picture flickered.
     float fine_side = cone_size(CONE_WORLD_NEAR);
-    vec3 off = abs((floor(seat / fine_side) + CONE_HALF) * fine_side - eye);
-    int world = max(off.x, max(off.y, off.z)) <= CONE_WORLD_NEAR_REACH ? CONE_WORLD_NEAR : CONE_WORLD_FAR;
-    int cand[5];
-    if (level < about) {
-        cand[0] = about - 1;
-        cand[1] = about;
-        cand[2] = about - 2;
-        cand[3] = about + 1;
-        cand[4] = world;
-    } else {
-        cand[0] = about;
-        cand[1] = about - 1;
-        cand[2] = about + 1;
-        cand[3] = world;
-        cand[4] = about - 2;
+    vec3 off_near = abs((floor(seat / fine_side) + CONE_HALF) * fine_side - eye);
+    int world = max(off_near.x, max(off_near.y, off_near.z)) <= CONE_WORLD_NEAR_REACH ? CONE_WORLD_NEAR : CONE_WORLD_FAR;
+    if (in_world_far) {
+        ivec3 block = ivec3(floor(seat / cone_size(world))) >> 1;
+        uint last = (pc.params.x & CONE_CARRIED_FRAME) - 1u;
+        carried_turn = (pc.params.x & CONE_CARRIED_FULL) != 0u
+            || cone_hash_of(cone_key_from(world, block, 0, face, eye) + 1u) % CONE_WORLD_SHARE == last % CONE_WORLD_SHARE;
     }
-    for (int step_ = 0; step_ < 5 && probe == CONE_NO_BRICK; step_++) {
+    if (!in_frustum && !carried_turn) {
+        return false;
+    }
+    int cand[5];
+    int cand_n = 0;
+    if (in_frustum) {
+        int about = int(ceil(max(cone_level_from(seat, eye), float(cone_finest_probe()))));
+        if (level < about) {
+            cand[0] = about - 1;
+            cand[1] = about;
+            cand[2] = about - 2;
+            cand[3] = about + 1;
+            cand_n = 4;
+            if (carried_turn) {
+                cand[4] = world;
+                cand_n = 5;
+            }
+        } else {
+            cand[0] = about;
+            cand[1] = about - 1;
+            cand[2] = about + 1;
+            if (carried_turn) {
+                cand[3] = world;
+                cand[4] = about - 2;
+                cand_n = 5;
+            } else {
+                cand[3] = about - 2;
+                cand_n = 4;
+            }
+        }
+    } else if (carried_turn) {
+        cand[0] = world;
+        cand_n = 1;
+    }
+    for (int step_ = 0; step_ < cand_n && probe == CONE_NO_BRICK; step_++) {
         int lod = cand[step_];
         if (lod < CONE_FINEST || lod > CONE_MAX_LOD) {
             continue;
@@ -153,16 +188,8 @@ bool carried(int level, vec3 seat, int face, vec3 n, out vec3 irradiance) {
         }
         uint found = cwork.w[at + 8u];
         if (found != CONE_NO_BRICK && found < cone_cap(0) && (cwork.w[cone_probe(0, found) + CONE_PROBE_SEATED] & CONE_FLAG_SEATED) != 0u) {
-            // A probe on the face's own surface (CONE_CARRIED_BEHIND); else
-            // the next level is looked up.
             float off = dot(cone_word3(cone_probe(0, found) + 8u) - seat, n);
             if (off >= -CONE_CARRIED_BEHIND * cone_size(CONE_FINEST)) {
-                // Before the face and off its surface: only a probe the face
-                // sees. One that stands past a wall is in another light; one
-                // on a ledge over a floor is in the floor's own, and with
-                // every such probe passed over a third of the bounce went
-                // (Anthony, 26 Nov 2026: too dark where the probes were
-                // culled; take a healthy probe near by).
                 bool sees = off <= max(CONE_CARRIED_BEFORE * cone_size(CONE_FINEST), CONE_HALF * cone_size(level)) || !cone_sight_light_on();
                 if (!sees) {
                     vec3 to = cone_word3(cone_probe(0, found) + 8u);
@@ -177,14 +204,6 @@ bool carried(int level, vec3 seat, int face, vec3 n, out vec3 irradiance) {
             }
         }
     }
-    // The world layer's turn last frame (cone_world.comp: the light pass
-    // runs before it, on the probes it put in the frame before). On its
-    // turn a face with none of its own takes one on its surface from its
-    // block (carried_beside).
-    ivec3 block = ivec3(floor(seat / cone_size(world))) >> 1;
-    uint last = (pc.params.x & CONE_CARRIED_FRAME) - 1u;
-    carried_turn = (pc.params.x & CONE_CARRIED_FULL) != 0u
-        || cone_hash_of(cone_key_from(world, block, 0, face, eye) + 1u) % CONE_WORLD_SHARE == last % CONE_WORLD_SHARE;
     if (probe == CONE_NO_BRICK && carried_turn) {
         probe = carried_beside(world, seat, face, n, eye, level);
     }
@@ -202,15 +221,11 @@ bool carried(int level, vec3 seat, int face, vec3 n, out vec3 irradiance) {
 const float CONE_SUN_WIDTH = 0.0093;
 const uint CONE_SUN_SHARE = 8u;
 
-// The first sun of the lamp grid's sun list (scene_rays.glsl lamps_at), or
-// false when the scene has none.
 bool the_sun(vec3 at, out Lamp sun) {
-    LampList list = lamps_at(at);
-    for (uint k = 0u; k < list.suns.y; k++) {
-        sun = lamp_list_get(list, k);
-        if (sun.pos.w > CONE_SUN_MARK) {
-            return true;
-        }
+    uint si = cwork.w[CONE_SUN_INDEX];
+    if (si < scene.lamp_count) {
+        sun = scene_lamp(si);
+        return true;
     }
     return false;
 }
@@ -283,7 +298,7 @@ bool seat_from_coarse(uint t, ivec3 cell, float size, int face, out vec3 at) {
 // nothing when no probe sat there) and the sun, `share` of it seen (the
 // field's own march, sun_share). Each side of a thin surface is lit on its
 // own side. No lamp is looked up here: a lamp costs the lamp pass's points only.
-vec3 target_light_at(int level, ivec3 cell, int face, vec3 seat, vec3 albedo, float share, bool lit, bool has_sun, Lamp sun) {
+vec3 target_light_at(int level, ivec3 cell, int face, vec3 seat, vec3 albedo, float share, bool lit, bool has_sun, Lamp sun, bool in_frustum, bool in_world_far) {
     if (dot(albedo, albedo) <= 0.0) {
         return vec3(0.0);
     }
@@ -300,7 +315,7 @@ vec3 target_light_at(int level, ivec3 cell, int face, vec3 seat, vec3 albedo, fl
     // takes no probe's light: held, it kept for ever what it had when last
     // on screen, and the picture after turning away and back was another
     // (gate D).
-    if (!carried(level, inside, face, normal, probe) && lit && !carried_turn) {
+    if (!carried(level, inside, face, normal, in_frustum, in_world_far, probe) && lit && !carried_turn) {
         // Within the world layer's reach its probes come a share of the
         // frames at a time: hold this face's bounce until its turn. Only a
         // face that has light to hold: one never lit (a new field) takes the
@@ -411,14 +426,23 @@ void main() {
     uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
     if (pc.dims.w == 1u) {
         // Pass 2: copy coarse brick apron voxels from their owning neighbor brick's interior.
-        if (i >= ctab.info.w * CONE_PADDED_VOXELS) {
+        if (i >= ctab.info.w * CONE_APRON_VOXELS) {
             return;
         }
-        uint slot = i / CONE_PADDED_VOXELS;
-        uint k = i % CONE_PADDED_VOXELS;
-        ivec3 local = ivec3(int(k) % CONE_PADDED, (int(k) / CONE_PADDED) % CONE_PADDED, int(k) / (CONE_PADDED * CONE_PADDED));
-        if (all(greaterThan(local, ivec3(0))) && all(lessThan(local, ivec3(CONE_PADDED - 1)))) {
-            return;
+        uint slot = i / CONE_APRON_VOXELS;
+        uint k = i % CONE_APRON_VOXELS;
+        ivec3 local;
+        if (k < 200u) {
+            uint m = k < 100u ? k : k - 100u;
+            local = ivec3(int(m % 10u), int(m / 10u), k < 100u ? 0 : 9);
+        } else if (k < 360u) {
+            uint m = k - 200u;
+            uint n_ = m < 80u ? m : m - 80u;
+            local = ivec3(int(n_ % 10u), m < 80u ? 0 : 9, 1 + int(n_ / 10u));
+        } else {
+            uint m = k - 360u;
+            uint n_ = m < 64u ? m : m - 64u;
+            local = ivec3(m < 64u ? 0 : 9, 1 + int(n_ % 8u), 1 + int(n_ / 8u));
         }
         uint o = ctab.info.y + slot * 4u;
         ivec3 cell = ivec3(int(ctab.table[o]), int(ctab.table[o + 1u]), int(ctab.table[o + 2u])) * CONE_BRICK + local - ivec3(1);
@@ -427,8 +451,11 @@ void main() {
         if (owner == CONE_NO_BRICK) {
             return;
         }
-        uint dst = cone_coarse_voxel(slot, local);
         uint src = cone_coarse_voxel(owner, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
+        if ((ccoarse.cw[src + CONE_VOXEL_SEAT] & 0x80000000u) == 0u) {
+            return;
+        }
+        uint dst = cone_coarse_voxel(slot, local);
         for (uint w = 0u; w < 12u; w++) {
             ccoarse.cw[dst + w] = ccoarse.cw[src + w];
         }
@@ -437,6 +464,11 @@ void main() {
         return;
     }
     uint fine_threads = ctab.info.z * CONE_BRICK_VOXELS;
+    bool has_prev = cwork.w[CONE_PREV_EYE + 3u] != 0u;
+    vec3 prev_eye = has_prev
+        ? vec3(uintBitsToFloat(cwork.w[CONE_PREV_EYE]), uintBitsToFloat(cwork.w[CONE_PREV_EYE + 1u]), uintBitsToFloat(cwork.w[CONE_PREV_EYE + 2u]))
+        : vec3(0.0);
+    float far_side = cone_size(CONE_WORLD_FAR);
     if (i < fine_threads) {
         uint brick = i / CONE_BRICK_VOXELS;
         uint bit = i % CONE_BRICK_VOXELS;
@@ -452,18 +484,50 @@ void main() {
         ivec3 local = ivec3(int(bit) % CONE_BRICK, (int(bit) / CONE_BRICK) % CONE_BRICK, int(bit) / (CONE_BRICK * CONE_BRICK));
         ivec3 cell = ivec3(int(ctab.table[o]), int(ctab.table[o + 1u]), int(ctab.table[o + 2u])) * CONE_BRICK + local;
         int level = int(ctab.table[o + 3u]);
-        vec2 rg = unpackHalf2x16(crec.fv[rec + CONE_RECORD_ALBEDO]);
-        vec3 albedo = vec3(rg, unpackHalf2x16(crec.fv[rec + CONE_RECORD_ALBEDO + 1u]).x);
-        float toward = uintBitsToFloat(pc.lamp.w);
         float size = cone_size(level);
-        float shares[6];
-        face_suns(level, cell, sun_turn(rec), crec.fv[rec + CONE_RECORD_SUN], crec.fv[rec + CONE_RECORD_SUN + 1u], shares);
-        Lamp sun;
-        bool has_sun = cone_sun_on() && the_sun((vec3(cell) + CONE_HALF) * size, sun);
+        bool full_light = (pc.params.x & (0x80000000u | 0x40000000u | CONE_CARRIED_FULL)) != 0u || !has_prev;
+        bool march_sun = sun_turn(rec);
+        float fine_side = cone_size(CONE_WORLD_NEAR);
+        uint last = (pc.params.x & CONE_CARRIED_FRAME) - 1u;
+        vec3 seats[6];
+        uint active_mask = 0u;
         for (int d = 0; d < 6; d++) {
             if (unpackHalf2x16(crec.fv[rec + uint(2 * d + 1)]).y > 0.0) {
                 vec3 seat = seat_from_fine(rec, cell, size, d);
-                write_light(crec.fv[rec + uint(2 * d)], crec.fv[rec + uint(2 * d + 1)], target_light_at(level, cell, d, seat, albedo, shares[d], face_lit(crec.fv[rec + uint(2 * d)], crec.fv[rec + uint(2 * d + 1)]), has_sun, sun), toward);
+                if (!full_light && !march_sun) {
+                    vec3 inside = clamp(seat, (vec3(cell) + CONE_KEY_INSET) * size, (vec3(cell) + 1.0 - CONE_KEY_INSET) * size);
+                    vec3 off_near = abs((floor(inside / fine_side) + CONE_HALF) * fine_side - prev_eye);
+                    int world = max(off_near.x, max(off_near.y, off_near.z)) <= CONE_WORLD_NEAR_REACH ? CONE_WORLD_NEAR : CONE_WORLD_FAR;
+                    ivec3 block = ivec3(floor(inside / cone_size(world))) >> 1;
+                    if (cone_hash_of(cone_key_from(world, block, 0, d, prev_eye) + 1u) % CONE_WORLD_SHARE != last % CONE_WORLD_SHARE) {
+                        continue;
+                    }
+                }
+                seats[d] = seat;
+                active_mask |= 1u << uint(d);
+            }
+        }
+        if (active_mask == 0u && !march_sun) {
+            return;
+        }
+        float shares[6];
+        face_suns(level, cell, march_sun, crec.fv[rec + CONE_RECORD_SUN], crec.fv[rec + CONE_RECORD_SUN + 1u], shares);
+        if (active_mask == 0u) {
+            return;
+        }
+        vec2 rg = unpackHalf2x16(crec.fv[rec + CONE_RECORD_ALBEDO]);
+        vec3 albedo = vec3(rg, unpackHalf2x16(crec.fv[rec + CONE_RECORD_ALBEDO + 1u]).x);
+        float toward = uintBitsToFloat(pc.lamp.w);
+        vec3 center = (vec3(cell) + CONE_HALF) * size;
+        Lamp sun;
+        bool has_sun = cone_sun_on() && the_sun(center, sun);
+        vec3 away_prev = abs(center - prev_eye);
+        bool in_world_far = has_prev && max(away_prev.x, max(away_prev.y, away_prev.z)) <= CONE_WORLD_FAR_REACH + far_side + size;
+        int v_about = has_prev ? int(ceil(max(cone_level_from(center, prev_eye), float(cone_finest_probe())))) : CONE_FINEST;
+        bool in_frustum = has_prev && prev_frustum_visible(center, size * CONE_FRUSTUM_VOXEL_PAD + cone_size(min(v_about + 1, CONE_MAX_LOD)) * CONE_FRUSTUM_PROBE_PAD);
+        for (int d = 0; d < 6; d++) {
+            if ((active_mask & (1u << uint(d))) != 0u) {
+                write_light(crec.fv[rec + uint(2 * d)], crec.fv[rec + uint(2 * d + 1)], target_light_at(level, cell, d, seats[d], albedo, shares[d], face_lit(crec.fv[rec + uint(2 * d)], crec.fv[rec + uint(2 * d + 1)]), has_sun, sun, in_frustum, in_world_far), toward);
             }
         }
         return;
@@ -477,30 +541,58 @@ void main() {
     ivec3 inner = ivec3(int(k) % CONE_BRICK, (int(k) / CONE_BRICK) % CONE_BRICK, int(k) / (CONE_BRICK * CONE_BRICK));
     ivec3 local = inner + ivec3(1);
     uint t = cone_coarse_voxel(slot, local);
+    if ((ccoarse.cw[t + CONE_VOXEL_SEAT] & 0x80000000u) == 0u) {
+        return;
+    }
     uint o = ctab.info.y + slot * 4u;
     ivec3 cell = ivec3(int(ctab.table[o]), int(ctab.table[o + 1u]), int(ctab.table[o + 2u])) * CONE_BRICK + inner;
     int level = int(ctab.table[o + 3u]);
-    bool any_area = false;
+    float size = cone_size(level);
+    bool full_light = (pc.params.x & (0x80000000u | 0x40000000u | CONE_CARRIED_FULL)) != 0u || !has_prev;
+    bool march_sun = sun_turn(j + 0x40000000u);
+    float fine_side = cone_size(CONE_WORLD_NEAR);
+    uint last = (pc.params.x & CONE_CARRIED_FRAME) - 1u;
+    vec3 seats[6];
+    uint active_mask = 0u;
     for (int d = 0; d < 6; d++) {
-        any_area = any_area || unpackHalf2x16(ccoarse.cw[t + uint(2 * d + 1)]).y > 0.0;
+        if (unpackHalf2x16(ccoarse.cw[t + uint(2 * d + 1)]).y > 0.0) {
+            vec3 seat;
+            if (seat_from_coarse(t, cell, size, d, seat)) {
+                if (!full_light && !march_sun) {
+                    vec3 inside = clamp(seat, (vec3(cell) + CONE_KEY_INSET) * size, (vec3(cell) + 1.0 - CONE_KEY_INSET) * size);
+                    vec3 off_near = abs((floor(inside / fine_side) + CONE_HALF) * fine_side - prev_eye);
+                    int world = max(off_near.x, max(off_near.y, off_near.z)) <= CONE_WORLD_NEAR_REACH ? CONE_WORLD_NEAR : CONE_WORLD_FAR;
+                    ivec3 block = ivec3(floor(inside / cone_size(world))) >> 1;
+                    if (cone_hash_of(cone_key_from(world, block, 0, d, prev_eye) + 1u) % CONE_WORLD_SHARE != last % CONE_WORLD_SHARE) {
+                        continue;
+                    }
+                }
+                seats[d] = seat;
+                active_mask |= 1u << uint(d);
+            }
+        }
     }
-    if (!any_area) {
+    if (active_mask == 0u && !march_sun) {
+        return;
+    }
+    float shares[6];
+    face_suns(level, cell, march_sun, ccoarse.cw[t + CONE_VOXEL_SUN], ccoarse.cw[t + CONE_VOXEL_SUN + 1u], shares);
+    if (active_mask == 0u) {
         return;
     }
     vec2 rg = unpackHalf2x16(ccoarse.cw[t + CONE_VOXEL_ALBEDO]);
     vec3 albedo = vec3(rg, unpackHalf2x16(ccoarse.cw[t + CONE_VOXEL_ALBEDO + 1u]).x);
     float toward = uintBitsToFloat(pc.lamp.w);
-    float size = cone_size(level);
-    float shares[6];
-    face_suns(level, cell, sun_turn(j + 0x40000000u), ccoarse.cw[t + CONE_VOXEL_SUN], ccoarse.cw[t + CONE_VOXEL_SUN + 1u], shares);
+    vec3 center = (vec3(cell) + CONE_HALF) * size;
     Lamp sun;
-    bool has_sun = cone_sun_on() && the_sun((vec3(cell) + CONE_HALF) * size, sun);
+    bool has_sun = cone_sun_on() && the_sun(center, sun);
+    vec3 away_prev = abs(center - prev_eye);
+    bool in_world_far = has_prev && max(away_prev.x, max(away_prev.y, away_prev.z)) <= CONE_WORLD_FAR_REACH + far_side + size;
+    int v_about = has_prev ? int(ceil(max(cone_level_from(center, prev_eye), float(cone_finest_probe())))) : CONE_FINEST;
+    bool in_frustum = has_prev && prev_frustum_visible(center, size * CONE_FRUSTUM_VOXEL_PAD + cone_size(min(v_about + 1, CONE_MAX_LOD)) * CONE_FRUSTUM_PROBE_PAD);
     for (int d = 0; d < 6; d++) {
-        if (unpackHalf2x16(ccoarse.cw[t + uint(2 * d + 1)]).y > 0.0) {
-            vec3 seat;
-            if (seat_from_coarse(t, cell, size, d, seat)) {
-                write_light(ccoarse.cw[t + uint(2 * d)], ccoarse.cw[t + uint(2 * d + 1)], target_light_at(level, cell, d, seat, albedo, shares[d], face_lit(ccoarse.cw[t + uint(2 * d)], ccoarse.cw[t + uint(2 * d + 1)]), has_sun, sun), toward);
-            }
+        if ((active_mask & (1u << uint(d))) != 0u) {
+            write_light(ccoarse.cw[t + uint(2 * d)], ccoarse.cw[t + uint(2 * d + 1)], target_light_at(level, cell, d, seats[d], albedo, shares[d], face_lit(ccoarse.cw[t + uint(2 * d)], ccoarse.cw[t + uint(2 * d + 1)]), has_sun, sun, in_frustum, in_world_far), toward);
         }
     }
 }

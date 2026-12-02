@@ -102,16 +102,20 @@ void main() {
             metal = texel.a;
         }
         if (v_normal_atlas.z > 0.5) {
-            if ((v_mat & 8u) == 0u) {
-                // ADR 0035: Z is rebuilt from RG on the RGBA8 path and the BC5 path.
-                vec3 mapped = material_normal_at(v_normal_atlas, v_uv);
-                vec2 xy = mapped.xy * kSnormToSigned - 1.0;
-                float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
-                mapped = vec3(mapped.xy, z * kSignedToSnorm + kSignedToSnorm);
-                n = material_perturb(n, v_pos, v_uv, mapped);
-            }
-            if ((v_mat & 4u) != 0u) {
-                rough = material_normal_alpha(v_normal_atlas, v_uv);
+            bool want_normal = (v_mat & 8u) == 0u;
+            bool want_rough = (v_mat & 4u) != 0u;
+            if (want_normal || want_rough) {
+                vec4 norm_tex = material_normal_fetch(v_normal_atlas, v_uv);
+                if (want_normal) {
+                    // ADR 0035: Z is rebuilt from RG on the RGBA8 path and the BC5 path.
+                    vec2 xy = norm_tex.xy * kSnormToSigned - 1.0;
+                    float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
+                    vec3 mapped = vec3(norm_tex.xy, z * kSignedToSnorm + kSignedToSnorm);
+                    n = material_perturb(n, v_pos, v_uv, mapped);
+                }
+                if (want_rough) {
+                    rough = norm_tex.a;
+                }
             }
         }
     }

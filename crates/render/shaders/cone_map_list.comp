@@ -30,6 +30,13 @@ void main() {
     uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
     uint mapped = cone_map_lamps();
     uint mode = pc.dims.w;
+    if (mode == 4u) {
+        if (i == 0u) {
+            uint count = min(cwork.w[CONE_MAP_COUNT], cwork.w[CONE_MAP_HEAD + 7u]);
+            cone_write_indirect(CONE_IND_MAP_TRACE, count * CONE_MAP_TILE * CONE_MAP_TILE);
+        }
+        return;
+    }
     if (mode == 0u) {
         if (i >= mapped || i >= scene.lamp_count) {
             return;

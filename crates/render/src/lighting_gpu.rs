@@ -1725,13 +1725,14 @@ impl Gpu {
         self.lighting.hdr_encode = if encode_bytes == 0 {
             Buffer::empty()
         } else {
-            // Storage for the encode pass, transfer-src when the fp16 image is copied.
-            self.make_buffer(encode_bytes, 0x20 | 0x1, Memory::Upload)?
+            // Device-local storage for the encode pass and fp16 transfer-src; host
+            // readbacks stage through copy_device_range on demand.
+            self.make_buffer(encode_bytes, 0x20 | 0x1, Memory::Device)?
         };
         self.lighting.bloom = if chain.bloom_bytes == 0 {
             Buffer::empty()
         } else {
-            self.make_buffer(chain.bloom_bytes, 0x20, Memory::Upload)?
+            self.make_buffer(chain.bloom_bytes, 0x20 | 0x1, Memory::Device)?
         };
         // Storage for the histogram, transfer so the header can be cleared and copied.
         // One device buffer per flight. Mailbox used to fill one buffer from
@@ -3852,66 +3853,33 @@ impl Gpu {
 
     /// Unpack `count` RGBA16F texels starting `texel` texels into the encode buffer.
     fn read_fp16_region(&self, texel: usize, count: usize) -> Result<Vec<f32>, String> {
-        if count == 0 || self.lighting.hdr_encode.memory.is_null() {
+        if count == 0 || self.lighting.hdr_encode.buffer.is_null() {
             return Ok(Vec::new());
-        }
-        let bytes = texel.saturating_add(count).saturating_mul(8);
-        if self.lighting.hdr_encode.size < u64::try_from(bytes).unwrap_or(u64::MAX) {
-            return Ok(Vec::new());
-        }
-        let mut raw = vec![0u8; bytes];
-        unsafe {
-            let mut mapped = std::ptr::null_mut();
-            if (self.fns.map_mem)(
-                self.device,
-                self.lighting.hdr_encode.memory,
-                0,
-                self.lighting.hdr_encode.size,
-                0,
-                &mut mapped,
-            ) != 0
-            {
-                return Ok(Vec::new());
-            }
-            std::ptr::copy_nonoverlapping(mapped.cast::<u8>(), raw.as_mut_ptr(), bytes);
-            (self.fns.unmap_mem)(self.device, self.lighting.hdr_encode.memory);
         }
         let start = texel.saturating_mul(8);
-        let end = start.saturating_add(count.saturating_mul(8));
-        let slice = raw.get(start..end).unwrap_or(&[]);
-        if slice.len() < count.saturating_mul(8) {
+        let len = count.saturating_mul(8);
+        let end = start.saturating_add(len);
+        if self.lighting.hdr_encode.size < u64::try_from(end).unwrap_or(u64::MAX) {
             return Ok(Vec::new());
         }
-        Ok(crate::hdr_output::rgba_f32_from_rgba16f(slice, count))
+        let raw = self.copy_device_range(
+            self.lighting.hdr_encode.buffer,
+            u64::try_from(start).unwrap_or(0),
+            u64::try_from(len).unwrap_or(0),
+        )?;
+        if raw.len() < len {
+            return Ok(Vec::new());
+        }
+        Ok(crate::hdr_output::rgba_f32_from_rgba16f(&raw, count))
     }
 
     /// Full-resolution bloom, reconstructed by tent-upsampling the finest stored mip.
     fn read_bloom_host(&self) -> Result<Vec<f32>, String> {
         let levels = crate::hdr_output::bloom_level_count(&self.lighting.hdr);
-        if levels == 0 || self.lighting.bloom.memory.is_null() || self.lighting.bloom.size == 0 {
+        if levels == 0 || self.lighting.bloom.buffer.is_null() || self.lighting.bloom.size == 0 {
             return Ok(Vec::new());
         }
-        let size = usize::try_from(self.lighting.bloom.size).unwrap_or(0);
-        if size == 0 {
-            return Ok(Vec::new());
-        }
-        let mut raw = vec![0u8; size];
-        unsafe {
-            let mut mapped = std::ptr::null_mut();
-            if (self.fns.map_mem)(
-                self.device,
-                self.lighting.bloom.memory,
-                0,
-                self.lighting.bloom.size,
-                0,
-                &mut mapped,
-            ) != 0
-            {
-                return Ok(Vec::new());
-            }
-            std::ptr::copy_nonoverlapping(mapped.cast::<u8>(), raw.as_mut_ptr(), size);
-            (self.fns.unmap_mem)(self.device, self.lighting.bloom.memory);
-        }
+        let raw = self.copy_device_range(self.lighting.bloom.buffer, 0, self.lighting.bloom.size)?;
         Ok(crate::hdr_output::bloom_rgba_from_chain(
             &raw,
             self.extent_w,
@@ -4108,7 +4076,7 @@ impl Gpu {
             0,
             0,
         ];
-        let groups = u32::try_from(pixels.div_ceil(64)).unwrap_or(u32::MAX).max(1);
+        let groups = u32::try_from(pixels.div_ceil(256)).unwrap_or(u32::MAX).max(1);
         unsafe {
             (self.fns.cmd_bind_pipe)(self.cmd, 1, self.lighting.meter_pipe);
             (self.fns.cmd_push)(
@@ -4733,9 +4701,27 @@ impl Gpu {
             || !self.lighting.settings.gi.enabled
             || blocks > LIGHTING_COMPOSE_CAP
             || (self.particle_stamped && !self.lighting.hdr.legacy_bytes);
+        // legacy_bytes keeps the plain compose shader. The HDR compile is the
+        // one that stores scene radiance, and the AgX pass overwrites every
+        // pixel of `out` from `scene_lin`, so the raster-to-out seed copy is
+        // skipped when AgX display runs.
+        let mut hdr_compose = !self.lighting.hdr.legacy_bytes;
+        if hdr_compose {
+            if let Err(err) = self.ensure_hdr_compose() {
+                eprintln!("lighting: hdr compose off: {err}");
+                hdr_compose = false;
+            }
+        }
+        let mut agx_display = hdr_compose;
+        if agx_display {
+            if let Err(err) = self.ensure_agx_pipe() {
+                eprintln!("lighting: display pass off: {err}");
+                agx_display = false;
+            }
+        }
         // The raster colour as the base: pixels with no surface keep it. A held
         // frame keeps last frame's picture in the buffer instead.
-        if compose_full {
+        if compose_full && !agx_display {
             self.copy_image_buffer(image, 6, self.lighting.out.buffer, w, h, true, 0);
         }
         self.memory_barrier(0x80 | 0x1000, 0x800, 0x40 | 0x1000, 0x20 | 0x40);
@@ -4828,28 +4814,15 @@ impl Gpu {
                 sun_compose = false;
             }
         }
-        // legacy_bytes keeps the plain compose shader. The HDR compile is the
-        // one that stores scene radiance.
-        let mut hdr_compose = !self.lighting.hdr.legacy_bytes;
-        if hdr_compose {
-            if let Err(err) = self.ensure_hdr_compose() {
-                eprintln!("lighting: hdr compose off: {err}");
-                hdr_compose = false;
-            }
-        }
-        let mut agx_display = hdr_compose;
-        if agx_display {
-            if let Err(err) = self.ensure_agx_pipe() {
-                eprintln!("lighting: display pass off: {err}");
-                agx_display = false;
-            }
-        }
         let mut gpu_bloom = agx_display && self.bloom_active();
         if gpu_bloom {
             if let Err(err) = self.ensure_bloom_pipe() {
                 eprintln!("lighting: gpu bloom off: {err}");
                 gpu_bloom = false;
             }
+        }
+        if agx_display {
+            pc[9] |= 1 << 22;
         }
         if !sun_compose {
             self.lighting.sun_bounce_live = false;
