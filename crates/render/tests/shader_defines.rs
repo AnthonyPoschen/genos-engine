@@ -79,24 +79,6 @@ const PRODUCTION: &[ShaderCompile] = &[
         flags: &[],
     },
     ShaderCompile {
-        label: "texel detail",
-        compiler: "glslc",
-        src: "shaders/texel_detail_prod.comp",
-        flags: &[],
-    },
-    ShaderCompile {
-        label: "texel detail readonly",
-        compiler: "glslc",
-        src: "shaders/texel_detail_prod.comp",
-        flags: &["-DLIGHTING_SC_WRITES=false", "-DPROD_READONLY=1"],
-    },
-    ShaderCompile {
-        label: "texel detail no walk",
-        compiler: "glslc",
-        src: "shaders/texel_detail_prod.comp",
-        flags: &["-DGENOS_COMPOSE_NO_WALK=1"],
-    },
-    ShaderCompile {
         label: "direct",
         compiler: "glslc",
         src: "shaders/lighting_direct.comp",

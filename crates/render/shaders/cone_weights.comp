@@ -16,7 +16,7 @@ const float CONE_MERGE_PLANE_FLOOR = 0.001;
 
 void main() {
     int c = int(pc.params.x);
-    uint i = gl_GlobalInvocationID.x;
+    uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
     if (i >= min(cwork.w[CONE_COUNTS + uint(c)], cone_cap(c))) {
         return;
     }
