@@ -14,6 +14,8 @@ layout(local_size_x = 64) in;
 #include "cone_common.glsl"
 
 const uint CONE_MAP_LIST_LAMP = 16u;
+const uint CONE_MAP_LIST_LAMP_MASK = 0x7fffu;
+const uint CONE_MAP_LIST_FAST = 0x80000000u;
 const uint CONE_MAP_LIST_TILE = 0xffffu;
 const uint CONE_MAP_TILE_CELLS = CONE_MAP_TILE * CONE_MAP_TILE;
 // The rays of a cell: one at each corner, then the rest spread
@@ -22,7 +24,15 @@ const uint CONE_MAP_TILE_CELLS = CONE_MAP_TILE * CONE_MAP_TILE;
 // at the corner they share. (Without them a silhouette that cut a corner
 // between the rays was missed, and the corner was a tooth on the edge.)
 const int CONE_MAP_CORNERS = 4;
-const int CONE_MAP_RAYS = 20;
+const int CONE_MAP_MOVING_RAYS = 5;
+const int CONE_MAP_RAYS = 21;
+// Plane-fit error thresholds: flat walls have near-zero residual, whereas a
+// concave 90-degree crease dips behind the fitted plane between samples.
+const float CONE_MAP_PLANE_FLAT = 0.003;
+const float CONE_MAP_PLANE_OFF_SCALE = 2.0;
+const float CONE_MAP_PLANE_MAX_OFF = 0.12;
+
+shared uint tile_refine;
 // The widest gap in a cell's distances parts two surfaces when it is this
 // many times the next widest.
 const float CONE_MAP_GAP = 3.0;
@@ -131,6 +141,10 @@ float map_plane(int rays, bool side, out vec2 slope, out float middle) {
 }
 
 void main() {
+    if (gl_LocalInvocationID.x == 0u) {
+        tile_refine = 0u;
+    }
+    barrier();
     uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
     uint entry = i / CONE_MAP_TILE_CELLS;
     uint word = i % CONE_MAP_TILE_CELLS;
@@ -138,7 +152,8 @@ void main() {
         return;
     }
     uint listed = cwork.w[cwork.w[CONE_MAP_HEAD + 6u] + entry];
-    uint lamp = listed >> CONE_MAP_LIST_LAMP;
+    bool mover_fast = (listed & CONE_MAP_LIST_FAST) != 0u;
+    uint lamp = (listed >> CONE_MAP_LIST_LAMP) & CONE_MAP_LIST_LAMP_MASK;
     uint t = listed & CONE_MAP_LIST_TILE;
     int level = 0;
     while (level + 1 < CONE_MAP_LEVELS && t >= cone_map_before(level + 1, CONE_MAP_TILES_FIRST)) {
@@ -152,23 +167,28 @@ void main() {
     map_lamp = scene_lamp(lamp);
     map_lift = cone_size(CONE_FINEST);
     map_reach = map_lamp.color.w > 0.0 ? map_lamp.color.w : CONE_REACH;
-    // A lamp on the move (it moved this frame or the last): the corner
-    // rays alone, and the silhouette found once. Its tiles are traced in full once it stands still (the
-    // tile's field number is left at none, so the list takes it again as
-    // room allows).
+    // A lamp on the move (it moved this frame or the last): four corners plus
+    // a centre ray (so concave 90-degree creases are detected instead of fit as
+    // a zero-error plane), and the silhouette found once. Its tiles are traced
+    // in full once it stands still.
     uint frame = cwork.w[CONE_MAP_HEAD + 3u];
-    bool moving = cwork.w[cone_map_lamp(lamp) + CONE_MAP_LAMP_MOVED] + 1u >= frame;
-    int rays = moving ? CONE_MAP_CORNERS : CONE_MAP_RAYS;
+    bool moving = mover_fast || cwork.w[cone_map_lamp(lamp) + CONE_MAP_LAMP_MOVED] + 1u >= frame;
+    int rays = moving ? CONE_MAP_MOVING_RAYS : CONE_MAP_RAYS;
     float depths[CONE_MAP_RAYS];
     float sorted[CONE_MAP_RAYS];
     vec2 places[CONE_MAP_RAYS];
     float near = CONE_MAP_OPEN;
     float far = 0.0;
     for (int k = 0; k < rays; k++) {
-        places[k] = k < CONE_MAP_CORNERS
-            ? vec2(k & 1, k >> 1)
-            : (vec2((k - CONE_MAP_CORNERS) % CONE_MAP_GRID, (k - CONE_MAP_CORNERS) / CONE_MAP_GRID)
-                + (vec2(((k - CONE_MAP_CORNERS) * 5) % CONE_MAP_INSIDE, ((k - CONE_MAP_CORNERS) * 11) % CONE_MAP_INSIDE) + CONE_HALF) / float(CONE_MAP_INSIDE)) / float(CONE_MAP_GRID);
+        if (k < CONE_MAP_CORNERS) {
+            places[k] = vec2(k & 1, k >> 1);
+        } else if (k == CONE_MAP_CORNERS) {
+            places[k] = vec2(CONE_HALF, CONE_HALF);
+        } else {
+            int j = k - CONE_MAP_MOVING_RAYS;
+            places[k] = (vec2(j % CONE_MAP_GRID, j / CONE_MAP_GRID)
+                + (vec2((j * 5) % CONE_MAP_INSIDE, (j * 11) % CONE_MAP_INSIDE) + CONE_HALF) / float(CONE_MAP_INSIDE)) / float(CONE_MAP_GRID);
+        }
         depths[k] = map_ray(places[k]);
         near = min(near, depths[k]);
         far = max(far, depths[k]);
@@ -212,8 +232,9 @@ void main() {
     float middle;
     float worst = map_plane(rays, true, slope, middle);
     float det = worst < CONE_FAR ? 1.0 : 0.0;
-    bool flat_ = far < CONE_MAP_OPEN && det > CONE_TINY;
-    uint one = flat_ ? cone_map_pack_plane(middle, worst) : cone_map_pack_one(near, far);
+    float plane_off = worst > CONE_MAP_PLANE_FLAT ? worst * CONE_MAP_PLANE_OFF_SCALE : worst;
+    bool flat_ = far < CONE_MAP_OPEN && det > CONE_TINY && plane_off <= CONE_MAP_PLANE_MAX_OFF;
+    uint one = flat_ ? cone_map_pack_plane(middle, plane_off) : cone_map_pack_one(near, far);
     uint one_more = flat_ ? packHalf2x16(slope) : 0u;
     uint packed = one;
     bool two = false;
@@ -387,6 +408,10 @@ void main() {
     uint out_at = cone_map_cells(lamp, level) + CONE_MAP_WORDS * uint(map_cell.y * map_side + map_cell.x);
     cwork.w[out_at] = packed;
     cwork.w[out_at + 1u] = two ? packHalf2x16(vec2(map_far_least, sorted[rays - 1])) : one_more;
+    if (two) {
+        tile_refine = 1u;
+    }
+    barrier();
     if (word == 0u) {
         uint at = cone_map_tile(lamp, level, tile);
         uint version = cwork.w[cone_map_lamp(lamp)];
@@ -396,7 +421,7 @@ void main() {
         if (!kept) {
             cwork.w[at + 1u] = cwork.w[CONE_MAP_HEAD + 2u];
         }
-        cwork.w[at + 3u] = moving ? 0u : cwork.w[CONE_MAP_HEAD + 4u];
+        cwork.w[at + 3u] = (moving ? 0u : cwork.w[CONE_MAP_HEAD + 4u]) | (tile_refine != 0u ? CONE_MAP_TILE_REFINE_BIT : 0u);
         cwork.w[at + 4u] = frame;
     }
 }

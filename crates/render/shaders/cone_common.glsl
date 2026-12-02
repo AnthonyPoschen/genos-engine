@@ -172,7 +172,11 @@ const uint CONE_GATHER_NONE = 0xffffffffu; // a gathered pixel with no surface
 const uint CONE_LAYOUT = 64u;   // per cascade 5 words: hash size, cap, hash, probes, cones (cone_gpu.rs)
 const uint CONE_CLEARED = 64u;  // header words cleared every frame
 const uint CONE_INSERT_DROPPED = 32u; // pixels whose probe found no hash slot, per cascade
-const uint CONE_HEADER_WORDS = 640u;
+const uint CONE_HEADER_WORDS = 1536u;
+const uint CONE_MOVER_COUNT = 576u;
+const uint CONE_MOVER_DATA = 580u;
+const uint CONE_MOVER_STRIDE = 12u;
+const uint CONE_MAX_MOVERS = 64u;
 const uint CONE_IND_PROBES = 188u;
 const uint CONE_IND_CONES = 203u;
 const uint CONE_IND_MAP_TRACE = 218u;
@@ -1042,17 +1046,10 @@ int cone_crossed(int level, vec3 from, vec3 to, vec3 dir) {
                 continue;
             }
             // Behind the horizon of what is being marched (cone_horizon_on):
-            // the surface it starts from. A voxel of a curved or folded
-            // surface holds planes of several ways, and a cone that left one
-            // of them crossed another of the same voxel.
-            if (cone_horizon_on) {
-                uint word = crec.fv[r + CONE_SEAT_WORD];
-                uvec3 q = uvec3(word, word >> 10u, word >> 20u) & uvec3(1023u);
-                vec3 away = (vec3(cell) + vec3(q) * CONE_SEAT_STEP - CONE_HALF) * size - cone_horizon_at;
-                if ((word & 0x80000000u) != 0u && dot(away, cone_horizon_n) <= 0.0 && dot(away, away) <= CONE_HORIZON_NEAR * CONE_HORIZON_NEAR * size * size) {
-                    continue;
-                }
-            }
+            // checked on each face's actual hit point below rather than the
+            // whole voxel's mean, so a perpendicular wall at a 90-degree corner
+            // is never skipped when the corner voxel's mean lies slightly
+            // behind the starting surface.
             for (int ax = 0; ax < 3; ax++) {
                 int d = 2 * ax + (dir[ax] > 0.0 ? 1 : 0);
                 vec3 axis = cone_axis(d);
@@ -1080,6 +1077,12 @@ int cone_crossed(int level, vec3 from, vec3 to, vec3 dir) {
                 int u = (ax + 1) % 3;
                 int v = (ax + 2) % 3;
                 vec3 hit = from + (to - from) * (sa / (sa - sb));
+                if (cone_horizon_on) {
+                    vec3 away = hit - cone_horizon_at;
+                    if (dot(away, cone_horizon_n) <= 0.0 && dot(away, away) <= CONE_HORIZON_NEAR * CONE_HORIZON_NEAR * size * size) {
+                        continue;
+                    }
+                }
                 if (int(floor(hit[u] / size)) != cell[u] || int(floor(hit[v] / size)) != cell[v]) {
                     continue;
                 }
@@ -1621,9 +1624,6 @@ int cone_weights(int c, int lod, int face, vec3 at, bool see, vec3 from, ivec3 o
             cwork.w[pick] |= seated_probe ? 2u : 0u;
             cone_put3(pick + 6u, cone_word3(cone_probe(c, probe) + 8u));
         }
-        if (!seated_probe && cell != own) {
-            continue;
-        }
         if (see) {
             float passed = cone_passing(from, cone_word3(cone_probe(c, probe) + 8u));
             cone_sight_tested += 1.0;
@@ -1844,6 +1844,10 @@ const uint CONE_MAP_LAMP_MOVED = 4u;
 // which it has been kept current, the frame a probe last asked for it, the
 // field's number it was traced in, the frame it was traced.
 const uint CONE_MAP_TILE_WORDS = 5u;
+// Bit 31 of a tile's word 3 (field number): set when any cell in the tile
+// holds a silhouette edge, covered corner, or non-planar bend that benefits
+// from finer child levels.
+const uint CONE_MAP_TILE_REFINE_BIT = 0x80000000u;
 const uint CONE_MAP_TILES = 5456u;
 // A cell is two words. The first's low half is a distance from the lamp;
 // CONE_MAP_MODE says what the cell holds.
@@ -2148,15 +2152,6 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
                 float penumbra = cone_map_penumbra(beside, far, side);
                 float reach = max(soft, min(penumbra, CONE_MAP_WIDE_MOST));
                 if (away < reach) {
-                    // The edge's line where it meets the side between the
-                    // two cells (the pixel's nearest point on that side),
-                    // fading into this cell's own answer over the width.
-                    // (The line carried on into this cell drew a dark
-                    // triangle in it wherever the line was not along the
-                    // side: this cell's rays all met one lit surface. With
-                    // the penumbra's width, half a cell, the triangles
-                    // stood along a lamp's shadow on a wall, Anthony
-                    // 27 Nov 2026.)
                     cone_map_wide = penumbra;
                     vec2 edge_at = vec2(o.x < 0 ? 0.0 : (o.x > 0 ? 1.0 : f.x), o.y < 0 ? 0.0 : (o.y > 0 ? 1.0 : f.y));
                     float there = cone_map_shows(beside, cwork.w[other + 1u], edge_at - vec2(o), far, slack, back, reach);
@@ -2207,12 +2202,17 @@ float cone_lamp_lit(uint lamp, vec3 from, vec3 pos, bool back, int wanted, float
             // it, and the picture after turning away and back was sharper
             // than before (gate D).
             if (k == wanted && version != 0u) {
-                // For the next frame: this frame's list has run.
-                cwork.w[tile + 2u] = cwork.w[CONE_MAP_HEAD + 3u] + 1u;
+                // For the next frame: this frame's list has run. Guard against
+                // redundant writes so millions of pixels do not contend on the
+                // same tile header word in L2.
+                uint next_frame = cwork.w[CONE_MAP_HEAD + 3u] + 1u;
+                if (cwork.w[tile + 2u] != next_frame) {
+                    cwork.w[tile + 2u] = next_frame;
+                }
             }
             continue;
         }
-        float w = k == 0 ? 1.0 : clamp(float(now - cwork.w[tile + 1u]) / CONE_MAP_FADE_MS, 0.0, 1.0);
+        float w = (k == 0 || (cwork.w[tile + 3u] & CONE_MAP_TILE_REFINE_BIT) == 0u) ? 1.0 : clamp(float(now - cwork.w[tile + 1u]) / CONE_MAP_FADE_MS, 0.0, 1.0);
         if (w <= 0.0) {
             continue;
         }
@@ -2288,43 +2288,74 @@ const float CONE_SUN_RAY_PAST = 0.01;
 // (cone_sun.comp, march true) marches it: a few pixels in a hundred march,
 // and scattered among the others they held every thread beside them for the
 // length of their march (13 of the shade's 29 ms in Sponza).
-vec3 cone_sun(vec3 pos, vec3 n, bool two_sided, bool march, out bool edge) {
-    edge = false;
-    vec3 from = pos + n * CONE_SURFACE_LIFT;
-    LampList list = lamps_at(from);
-    vec3 sum = vec3(0.0);
-    float share = -1.0;
-    for (uint k = 0u; k < list.suns.y; k++) {
-        Lamp lamp = lamp_list_get(list, k);
-        if (lamp.pos.w <= CONE_SUN_MARK) {
-            continue;
-        }
-        vec3 target;
-        vec3 light = lamp_light(lamp, from, n, two_sided, target);
-        if (light.r + light.g + light.b > 0.0) {
-            if (share < 0.0) {
-                share = field_sun(pos, n);
-                // The voxels around the pixel see part of the sun: a shadow
-                // edge crosses them. The pixel marches its own thin ray
-                // through the field's finest levels for a crisp edge
-                // (Anthony, 25 Nov 2026); fully lit and fully shadowed pixels
-                // keep the voxels' share, and the bounce always does.
-                if (share > CONE_SUN_EDGE && share < 1.0 - CONE_SUN_EDGE) {
-                    edge = true;
-                    if (march) {
-                        SceneHit hit;
-                        share = trace_ray(
-                            from,
-                            -normalize(lamp.pos.xyz),
-                            max(CONE_SUN_RAY_LIFT, CONE_SUN_RAY_SKINS * mf_skin() + CONE_SUN_RAY_PAST),
-                            CONE_REACH,
-                            hit
-                        ) ? 0.0 : 1.0;
-                    }
-                }
-            }
-            sum += light * share;
+bool cone_ray_hits_aabb(vec3 origin, vec3 inv_dir, vec3 bmin, vec3 bmax, float tmin) {
+    vec3 t0 = (bmin - origin) * inv_dir;
+    vec3 t1 = (bmax - origin) * inv_dir;
+    vec3 lo = min(t0, t1);
+    vec3 hi = max(t0, t1);
+    float enter = max(max(lo.x, lo.y), max(lo.z, tmin));
+    float exit_ = min(min(hi.x, hi.y), hi.z);
+    return exit_ >= enter;
+}
+
+bool cone_sun_hits_mover(vec3 origin, vec3 dir) {
+    uint count = min(cwork.w[CONE_MOVER_COUNT], CONE_MAX_MOVERS);
+    if (count == 0u) {
+        return false;
+    }
+    vec3 safe_dir = vec3(
+        abs(dir.x) > CONE_TINY ? dir.x : (dir.x < 0.0 ? -CONE_TINY : CONE_TINY),
+        abs(dir.y) > CONE_TINY ? dir.y : (dir.y < 0.0 ? -CONE_TINY : CONE_TINY),
+        abs(dir.z) > CONE_TINY ? dir.z : (dir.z < 0.0 ? -CONE_TINY : CONE_TINY)
+    );
+    vec3 inv_dir = vec3(1.0) / safe_dir;
+    for (uint m = 0u; m < count; m++) {
+        uint base = CONE_MOVER_DATA + m * CONE_MOVER_STRIDE;
+        vec3 bmin = cone_word3(base);
+        vec3 bmax = cone_word3(base + 3u);
+        if (cone_ray_hits_aabb(origin, inv_dir, bmin, bmax, CONE_SURFACE_LIFT)) {
+            return true;
         }
     }
-    return sum;
+    return false;
+}
+
+vec3 cone_sun(vec3 pos, vec3 n, bool two_sided, bool march, out bool edge) {
+    edge = false;
+    uint si = cwork.w[CONE_SUN_INDEX];
+    if (si >= scene.lamp_count) {
+        return vec3(0.0);
+    }
+    Lamp lamp = scene_lamp(si);
+    if (lamp.pos.w <= CONE_SUN_MARK) {
+        return vec3(0.0);
+    }
+    vec3 from = pos + n * CONE_SURFACE_LIFT;
+    vec3 target;
+    vec3 light = lamp_light(lamp, from, n, two_sided, target);
+    if (light.r + light.g + light.b <= 0.0) {
+        return vec3(0.0);
+    }
+    float share = field_sun(pos, n);
+    // The voxels around the pixel see part of the sun: a shadow edge crosses
+    // them. Moving solids are left out of the static field, so a sunlit pixel
+    // whose sun ray intersects any active mover's AABB also marches its exact
+    // shadow ray.
+    bool static_edge = share > CONE_SUN_EDGE && share < 1.0 - CONE_SUN_EDGE;
+    bool mover_edge = !static_edge && share >= 1.0 - CONE_SUN_EDGE
+        && cone_sun_hits_mover(from, -normalize(lamp.pos.xyz));
+    if (static_edge || mover_edge) {
+        edge = true;
+        if (march) {
+            SceneHit hit;
+            share = trace_ray(
+                from,
+                -normalize(lamp.pos.xyz),
+                max(CONE_SUN_RAY_LIFT, CONE_SUN_RAY_SKINS * mf_skin() + CONE_SUN_RAY_PAST),
+                CONE_REACH,
+                hit
+            ) ? 0.0 : 1.0;
+        }
+    }
+    return light * share;
 }
