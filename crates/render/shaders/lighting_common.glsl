@@ -227,6 +227,20 @@ vec3 lighting_eye_dir(uvec2 p) {
                      + ndc.y * t * scene.view_up.xyz);
 }
 
+// Slim G-buffer surface read: position and normal only (2 words instead of 5).
+bool lighting_pos_normal(uvec2 p, out vec3 pos, out vec3 n) {
+    uint pixel = p.y * pc.dims.x + p.x;
+    float dist = uintBitsToFloat(gbuf_word(pixel, 0u));
+    pos = vec3(0.0);
+    n = vec3(0.0, 1.0, 0.0);
+    if (!(dist > 0.0)) {
+        return false;
+    }
+    pos = lighting_eye_origin(p) + lighting_eye_dir(p) * dist;
+    n = lighting_unpack_normal(gbuf_word(pixel, 1u));
+    return true;
+}
+
 // G-buffer surface at pixel p: false where the pixel shows nothing.
 bool lighting_surface(uvec2 p, out vec3 pos, out vec3 n, out vec3 albedo, out bool two_sided) {
     uint pixel = p.y * pc.dims.x + p.x;
