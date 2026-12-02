@@ -139,11 +139,15 @@ const CONE_GATHER_LAYOUT_AT: u64 = 96;
 /// Header words of last frame's eye and whether its probes are in the work
 /// buffer (`cone_common.glsl` CONE_PREV_EYE), for the light pass.
 const CONE_PREV_EYE_AT: u64 = 92;
-/// The bounce's short history (Anthony, 25 Nov 2026): each frame a voxel's
-/// light moves `1 - exp(-dt / CONE_BOUNCE_SECONDS)` of the way to what last
-/// frame's probes and this frame's suns give it, so a bounce settles in a few
-/// tenths of a second whatever the frame rate. The direct light does not wait.
-const CONE_BOUNCE_SECONDS: f32 = 0.1;
+/// Frame-time window (seconds) used to pick the steady-state cone keep period
+/// ([`CONE_KEEP_FRAMES`]). Voxels themselves update immediately (`toward = 1.0`)
+/// with no exponential history lag.
+const CONE_KEEP_WINDOW: f32 = 0.1;
+/// Frames after any light or sky change during which kept cones are bypassed
+/// (`period = 1`) and all world-layer probes refresh each frame so multi-bounce
+/// light settles in a few frames instead of waiting on cached cones or
+/// quarter-rate world turns.
+const CONE_LIGHT_FLUSH_FRAMES: u32 = 4;
 /// Threads the light pass runs a fine brick and a coarse brick.
 const CONE_BRICK_VOXELS: u64 = 512;
 const CONE_PADDED_VOXELS: u64 = 1000;
@@ -355,6 +359,13 @@ struct ConeGpu {
     /// frames of the re-march still to run after they changed.
     sun_key: u64,
     sun_turns: u32,
+    /// Hash of all lights, sky, and cone light-contribution toggles from the
+    /// previous frame, plus remaining flush frames (`period = 1`, full world
+    /// layer) and whether last frame ran a full world-layer pass.
+    light_key: u64,
+    light_key_set: bool,
+    light_flush: u32,
+    prev_world_full: bool,
     /// The passes' timestamp pool ([`CONE_STAMPS`] a flight), and the flight
     /// the last recorded frame stamped.
     time_pool: Handle,
@@ -409,6 +420,10 @@ impl ConeGpu {
             pick: None,
             sun_key: 0,
             sun_turns: 0,
+            light_key: 0,
+            light_key_set: false,
+            light_flush: 0,
+            prev_world_full: false,
             time_pool: std::ptr::null_mut(),
             time_flight: None,
         }
@@ -454,6 +469,42 @@ fn cone_sun_key(scene: &genos_scene::Scene) -> u64 {
             light.color.iter().any(|c| *c > 0.0).hash(&mut h);
         }
     }
+    h.finish()
+}
+
+/// Hash of every light's pose and radiance, sky radiance, and cone light toggles
+/// so any edit flushes kept cones and quarter-rate world turns immediately.
+fn cone_light_key(scene: &genos_scene::Scene, settings: &genos_scene::LightingSettings) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    scene.light_len().hash(&mut h);
+    for i in 0..scene.light_len() {
+        let light = scene.light(i);
+        [
+            light.position.x.to_bits(),
+            light.position.y.to_bits(),
+            light.position.z.to_bits(),
+            light.direction.x.to_bits(),
+            light.direction.y.to_bits(),
+            light.direction.z.to_bits(),
+            light.color[0].to_bits(),
+            light.color[1].to_bits(),
+            light.color[2].to_bits(),
+        ]
+        .hash(&mut h);
+    }
+    scene
+        .sky
+        .as_ref()
+        .map(|s| s.color.map(f32::to_bits))
+        .hash(&mut h);
+    [
+        settings.sky,
+        settings.cone.direct_lamps,
+        settings.cone.sun,
+        settings.cone.bounce,
+    ]
+    .hash(&mut h);
     h.finish()
 }
 
@@ -708,6 +759,14 @@ impl Gpu {
         if sun_key != self.cone.sun_key {
             self.cone.sun_key = sun_key;
             self.cone.sun_turns = CONE_SUN_SHARE;
+        }
+        let light_key = cone_light_key(&world.scene, &self.lighting.settings);
+        if !self.cone.light_key_set {
+            self.cone.light_key = light_key;
+            self.cone.light_key_set = true;
+        } else if light_key != self.cone.light_key {
+            self.cone.light_key = light_key;
+            self.cone.light_flush = CONE_LIGHT_FLUSH_FRAMES;
         }
         // A map for each of the scene's lights (a sun's is never asked for).
         let mapped = if cone.lamp_map_tiles == 0 { 0 } else { (world.scene.light_len() as u64).max(16).next_power_of_two().min(CONE_MAP_LAMPS) };
@@ -1030,34 +1089,35 @@ impl Gpu {
         ];
         let dt = self.cone.lit_at.map_or(1.0, |t| now.duration_since(t).as_secs_f32().min(1.0));
         let fresh = self.cone.fresh;
+        let flushing = self.cone.light_flush > 0;
+        let prev_world_full = self.cone.prev_world_full;
         // A probe traces its cones one frame in `period` and keeps them the
-        // others (cone_trace.comp): every frame while a field is new or no
-        // last frame is in the buffer. (The light pass stays every frame: a
-        // voxel lit one frame in a few fell out of step with the world
-        // layer's turns, some never met their probe, and the picture after
-        // a turn away and back differed in 110,000 pixels.) At least every second frame even when
-        // frames are long: with a period of one a slow frame did all the
-        // work and stayed slow.
-        let period: u32 = if fresh || prev[3] != 1 {
+        // others (cone_trace.comp): every frame while a field is new, while
+        // lights/sky are flushing, or when no last frame is in the buffer.
+        let period: u32 = if fresh || prev[3] != 1 || flushing {
             1
-        } else if dt * 3.0 <= CONE_BOUNCE_SECONDS {
+        } else if dt * 3.0 <= CONE_KEEP_WINDOW {
             CONE_KEEP_FRAMES
-        } else if dt * 2.0 <= CONE_BOUNCE_SECONDS {
+        } else if dt * 2.0 <= CONE_KEEP_WINDOW {
             3
         } else {
             2
         };
-        let toward = if fresh { 1.0 } else { 1.0 - (-dt / CONE_BOUNCE_SECONDS).exp() };
+        let toward: f32 = 1.0;
         self.cone.lit_at = Some(now);
         self.cone.fresh = false;
         let mut light_push = push(0);
         light_push[11] = toward.to_bits();
         // The frame's count for the sun shares' turns; bit 31 marches every
         // face (a new field), bit 30 this frame's share of them (a sun
-        // turned within the last CONE_SUN_SHARE frames).
+        // turned within the last CONE_SUN_SHARE frames), bit 29 marks that
+        // last frame ran a full world-layer pass so no face holds stale light.
         let turning = self.cone.sun_turns > 0;
         self.cone.sun_turns = if fresh { 0 } else { self.cone.sun_turns.saturating_sub(1) };
-        light_push[4] = (self.cone.frames & 0x3fff_ffff) | if fresh { 0x8000_0000 } else { 0 } | if turning { 0x4000_0000 } else { 0 };
+        light_push[4] = (self.cone.frames & 0x1fff_ffff)
+            | if fresh { 0x8000_0000 } else { 0 }
+            | if turning { 0x4000_0000 } else { 0 }
+            | if prev_world_full { 0x2000_0000 } else { 0 };
         self.cone_dispatch(9, light_push, line((fine_bricks + coarse_bricks) * CONE_BRICK_VOXELS));
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
         let mut apron_push = light_push;
@@ -1126,7 +1186,10 @@ impl Gpu {
         // once from this frame's probes, and a face with none took the sun
         // alone: three quarters of the faces off screen lost their bounce
         // for that frame and the picture dipped (gate G).
-        world_push[4] = u32::from(self.cone.next_full);
+        let world_full = self.cone.next_full || flushing;
+        world_push[4] = u32::from(world_full);
+        self.cone.prev_world_full = world_full && cone.world_layer;
+        self.cone.light_flush = self.cone.light_flush.saturating_sub(1);
         self.cone.frames = self.cone.frames.wrapping_add(1);
         if cone.world_layer {
             self.cone_dispatch(10, world_push, line(coarse_bricks * CONE_PADDED_VOXELS));
