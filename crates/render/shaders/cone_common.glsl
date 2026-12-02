@@ -11,7 +11,7 @@
 // lamps' sphere radius in metres, as float bits; lamp.w, in the light pass
 // only, the share of the way a voxel's light moves this frame (float bits).
 
-// head: atlas texels xyz, coarse bricks. lv[2k]: brick origin xyz and the
+// head: atlas voxels xyz, coarse bricks. lv[2k]: brick origin xyz and the
 // table offset of level k + 2; lv[2k + 1]: the table's dims in bricks.
 // clip[k]: level k + 2's clip volume, corner xyz and side in its voxels
 // (side 0: the whole scene, below 0: nothing; cone_field.rs FieldLevel::clip).
@@ -37,7 +37,7 @@ layout(std430, set = 0, binding = 2) readonly buffer ConeFine {
 layout(std430, set = 0, binding = 3) buffer ConeRecords {
     uint fv[];
 } crec;
-// 26 words a coarse texel (the last three each way's front along its axis): light and area for each way and the lamps
+// 26 words a coarse voxel (the last three each way's front along its axis): light and area for each way and the lamps
 // (2 words each, 7 of them), then the occupancy word, the seat word, the
 // albedo (2 words), each way's surface along its axis (3 words), each way's
 // sun share (2 words). The light and the sun share are written by the light
@@ -74,11 +74,11 @@ const uint CONE_RECORD_ALBEDO = 33u;
 // A seat word (cone_field.rs seat_word_of): bit 31 set when the voxel has
 // surface, 10 bits an axis over its cell from half a voxel below to half past.
 const uint CONE_SEAT_WORD = 32u;
-const uint CONE_TEXEL_SEAT = 15u;
-const uint CONE_TEXEL_ALBEDO = 16u;
-const uint CONE_TEXEL_SUN = 21u;    // unorm8 a way: the sun share each way sees
-const uint CONE_TEXEL_FRONTS = 23u; // half2 a pair of ways: each way's front along its axis, in voxels
-const uint CONE_TEXEL_PLANES = 18u; // half2 a pair of ways: each way's surface along its axis, in voxels
+const uint CONE_VOXEL_SEAT = 15u;
+const uint CONE_VOXEL_ALBEDO = 16u;
+const uint CONE_VOXEL_SUN = 21u;    // unorm8 a way: the sun share each way sees
+const uint CONE_VOXEL_FRONTS = 23u; // half2 a pair of ways: each way's front along its axis, in voxels
+const uint CONE_VOXEL_PLANES = 18u; // half2 a pair of ways: each way's surface along its axis, in voxels
 // A level is chosen when its voxel is at least this share of the wanted
 // size: the nearest level in log2, as the rounding before had it.
 const float CONE_NEAREST = 0.70710678;
@@ -88,7 +88,7 @@ const float CONE_BEHIND = 0.25;
 // The knockout's pixel sums: points relative to the eye in 1/256 m.
 const float CONE_FIXED = 256.0;
 const uint CONE_PIXEL_SEAT = 4u;
-const uint CONE_TEXEL = 26u;
+const uint CONE_VOXEL = 26u;
 const float CONE_REACH = 200.0;
 const float CONE_FULL = 0.98;
 const float CONE_GROWTH = 4.0;
@@ -172,7 +172,36 @@ const uint CONE_GATHER_NONE = 0xffffffffu; // a gathered pixel with no surface
 const uint CONE_LAYOUT = 64u;   // per cascade 5 words: hash size, cap, hash, probes, cones (cone_gpu.rs)
 const uint CONE_CLEARED = 64u;  // header words cleared every frame
 const uint CONE_INSERT_DROPPED = 32u; // pixels whose probe found no hash slot, per cascade
-const uint CONE_HEADER_WORDS = 640u;
+const uint CONE_HEADER_WORDS = 1536u;
+const uint CONE_MOVER_COUNT = 576u;
+const uint CONE_MOVER_DATA = 580u;
+const uint CONE_MOVER_STRIDE = 12u;
+const uint CONE_MAX_MOVERS = 64u;
+const uint CONE_IND_PROBES = 188u;
+const uint CONE_IND_CONES = 203u;
+const uint CONE_IND_MAP_TRACE = 218u;
+const uint CONE_IND_FILL = 221u;
+const uint CONE_IND_SUN = 224u;
+const uint CONE_IND_SPECULAR = 227u;
+const uint CONE_SPECULAR_COUNT_WORD = 53u;
+const uint CONE_SUN_INDEX = 230u;
+const uint CONE_PREV_PLANES = 231u;
+const uint CONE_PREV_CLIP = 1352u;
+const uint CONE_INDIRECT_MAX_X = 65535u;
+void cone_write_indirect(uint at, uint items) {
+    if (items == 0u) {
+        cwork.w[at] = 0u;
+        cwork.w[at + 1u] = 1u;
+        cwork.w[at + 2u] = 1u;
+        return;
+    }
+    uint groups = (items + 63u) >> 6u;
+    uint gx = min(groups, CONE_INDIRECT_MAX_X);
+    uint gy = (groups + gx - 1u) / gx;
+    cwork.w[at] = gx;
+    cwork.w[at + 1u] = gy;
+    cwork.w[at + 2u] = 1u;
+}
 // The pixel pick's record (cone_shade.comp writes it for the pixel in push
 // dims.w; cone_gpu.rs cone_pick reads it): 16 words of the pixel, then a
 // CONE_PICK_LEVEL block for each level it reads (8 words, then
@@ -188,13 +217,51 @@ const uint CONE_PICK_DIRS = 8u;
 // The pixel's own probe's next-cascade probes the merge reads, at each
 // level: four words each (seat, weight).
 const uint CONE_PICK_UP_AT = 512u;
-// Push lamp.x bits 4 and 5: the debug view (cone_cascades.view): 1 the
-// probe coverage, 2 the dark directions, 3 the specular light alone
-// (cone_specular.glsl).
+// Push lamp.x bits 4..7: debug view (`cone_cascades.view`), bits 8..12: isolation flags.
 const uint CONE_VIEW_SHIFT = 4u;
+const uint CONE_VIEW_MASK = 15u;
+const uint CONE_VIEW_LIGHT = 0u;
 const uint CONE_VIEW_COVERAGE = 1u;
 const uint CONE_VIEW_DARK = 2u;
 const uint CONE_VIEW_SPECULAR = 3u;
+const uint CONE_VIEW_DIRECT = 4u;
+const uint CONE_VIEW_BOUNCE = 5u;
+const uint CONE_VIEW_CASCADE_LEVEL = 6u;
+const uint CONE_VIEW_VOXEL_FIELD = 7u;
+const uint CONE_VIEW_LAMP_MAP = 8u;
+const uint CONE_VIEW_SIGHT_FAIL = 9u;
+const uint CONE_DIRECT_LAMPS_FLAG = 512u;
+const uint CONE_SUN_FLAG = 1024u;
+const uint CONE_BOUNCE_FLAG = 2048u;
+const uint CONE_SIGHT_LIGHT_FLAG = 4096u;
+const uint CONE_SKY_FLAG = 8192u;
+const uint CONE_WORLD_LAYER_FLAG = 16384u;
+const uint CONE_CLIP_STABLE_FLAG = 32768u;
+
+uint cone_view() {
+    return (pc.lamp.x >> CONE_VIEW_SHIFT) & CONE_VIEW_MASK;
+}
+bool cone_direct_lamps_on() {
+    return (pc.lamp.x & CONE_DIRECT_LAMPS_FLAG) != 0u;
+}
+bool cone_sun_on() {
+    return (pc.lamp.x & CONE_SUN_FLAG) != 0u;
+}
+bool cone_bounce_on() {
+    return (pc.lamp.x & CONE_BOUNCE_FLAG) != 0u;
+}
+bool cone_sight_light_on() {
+    return (pc.lamp.x & CONE_SIGHT_LIGHT_FLAG) != 0u;
+}
+bool cone_sky_on() {
+    return (pc.lamp.x & CONE_SKY_FLAG) != 0u && any(greaterThan(scene.sky.rgb, vec3(0.0)));
+}
+bool cone_world_layer_on() {
+    return (pc.lamp.x & CONE_WORLD_LAYER_FLAG) != 0u;
+}
+bool cone_clip_stable_on() {
+    return (pc.lamp.x & CONE_CLIP_STABLE_FLAG) != 0u;
+}
 const uint CONE_PREV_EYE = 92u;   // last frame's eye (float bits xyz), then 1 when its probes are in the buffer
 const uint CONE_HASH_WORDS = 10u;  // key, count, sum xyz, normal sum xyz, probe, screen references
 const uint CONE_PROBE_WORDS = 32u; // see cone_probe_* below
@@ -240,6 +307,8 @@ uint cone_cones_at(int c) {
 // the voxel layer), 16..18 that point's normal; 20..27 the probes of the next
 // cascade the merge reads and 28.. unused.
 const uint CONE_PROBE_SEATED = 11u;
+const uint CONE_PROBE_BOUNCE = 15u;
+const uint CONE_PROBE_LAMPS = 19u;
 const uint CONE_FLAG_SEATED = 1u;
 const uint CONE_FLAG_WORLD = 2u;
 // The hash entry's count of screen references (pixels, and the cascade below's
@@ -251,12 +320,13 @@ const uint CONE_HASH_SCREEN = 9u;
 // layer must cost a fraction of the screen's): 2 m voxels within 8 m of the
 // eye, 4 m ones out to 16 m; traced on CONE_WORLD_CASCADES cascades (the far
 // field taken from the sky), and a CONE_WORLD_SHARE of them each frame.
-const int CONE_WORLD_NEAR = 7;
-const float CONE_WORLD_NEAR_REACH = 8.0;
-const int CONE_WORLD_FAR = 8;
-const float CONE_WORLD_FAR_REACH = 16.0;
+const int CONE_WORLD_NEAR = 6;
+const float CONE_WORLD_NEAR_REACH = 12.0;
+const float CONE_WORLD_BLEND = 4.0;
+const int CONE_WORLD_FAR = 7;
+const float CONE_WORLD_FAR_REACH = 24.0;
 const int CONE_WORLD_CASCADES = 2;
-const uint CONE_WORLD_SHARE = 4u;
+const uint CONE_WORLD_SHARE = 8u;
 // No cell: a cone_weights `own` that matches none.
 const ivec3 CONE_NO_CELL = ivec3(-2147483647);
 uint cone_probe(int c, uint i) {
@@ -312,6 +382,12 @@ uint cone_hash_of(uint key) {
     key ^= key >> 16u;
     return key;
 }
+uint cone_world_turn_hash(ivec3 far_block, int face) {
+    uint h = cone_hash_of(uint(face) + 1u);
+    h = cone_hash_of(h + uint(far_block.x));
+    h = cone_hash_of(h + uint(far_block.y));
+    return cone_hash_of(h + uint(far_block.z));
+}
 // The hash slot (word offset) of `key` in cascade c, claimed when `insert`.
 uint cone_slot(int c, uint key, bool insert) {
     uint size = cone_hash_size(c);
@@ -364,11 +440,15 @@ const int CONE_PARENT_ONLY = 3;
 // CONE_CLIP_FADE voxels inside it) and is at least that past it. From where
 // the eye is each frame, so a turn of the head changes nothing.
 const float CONE_CLIP_FADE = 16.0;
+const float CONE_CLIP_SAFE_MOVE = 2.5;
 float cone_level_from(vec3 pos, vec3 eye) {
     float per_pixel = CONE_HALVES * scene.view_right.w / float(pc.dims.y);
     float px = float(pc.params.w);
     float reach = max(length(pos - eye), CONE_TINY);
     float level = log2(CONE_NEAREST * px * per_pixel * reach / CONE_BASE);
+    bool stable = cone_clip_stable_on();
+    vec3 away = abs(pos - eye);
+    float eye_box = max(away.x, max(away.y, away.z));
     for (int k = CONE_FINEST; k < CONE_WHOLE_FINEST; k++) {
         ivec4 c = ctab.clip[k - CONE_FINEST];
         if (c.w == 0) {
@@ -376,9 +456,48 @@ float cone_level_from(vec3 pos, vec3 eye) {
         }
         float inside = -1.0;
         if (c.w > 0) {
-            vec3 g = pos / cone_size(k) - vec3(c.xyz);
+            float size_k = cone_size(k);
+            vec3 g = pos / size_k - vec3(c.xyz);
             vec3 m = min(g, vec3(float(c.w)) - g);
             inside = min(m.x, min(m.y, m.z));
+            if (stable) {
+                float safe_half = (CONE_HALF * float(c.w) - float(CONE_BRICK)) * size_k - CONE_CLIP_SAFE_MOVE;
+                inside = min(inside, (safe_half - eye_box) / size_k);
+            }
+        }
+        level = max(level, float(k) + 1.0 - clamp(inside / CONE_CLIP_FADE, 0.0, 1.0));
+    }
+    return level;
+}
+float cone_level_from_prev(vec3 pos, vec3 eye) {
+    float per_pixel = CONE_HALVES * scene.view_right.w / float(pc.dims.y);
+    float px = float(pc.params.w);
+    float reach = max(length(pos - eye), CONE_TINY);
+    float level = log2(CONE_NEAREST * px * per_pixel * reach / CONE_BASE);
+    bool stable = cone_clip_stable_on();
+    vec3 away = abs(pos - eye);
+    float eye_box = max(away.x, max(away.y, away.z));
+    for (int k = CONE_FINEST; k < CONE_WHOLE_FINEST; k++) {
+        uint at = CONE_PREV_CLIP + 4u * uint(k - CONE_FINEST);
+        ivec4 c = ivec4(
+            int(cwork.w[at]),
+            int(cwork.w[at + 1u]),
+            int(cwork.w[at + 2u]),
+            int(cwork.w[at + 3u])
+        );
+        if (c.w == 0) {
+            continue;
+        }
+        float inside = -1.0;
+        if (c.w > 0) {
+            float size_k = cone_size(k);
+            vec3 g = pos / size_k - vec3(c.xyz);
+            vec3 m = min(g, vec3(float(c.w)) - g);
+            inside = min(m.x, min(m.y, m.z));
+            if (stable) {
+                float safe_half = (CONE_HALF * float(c.w) - float(CONE_BRICK)) * size_k - CONE_CLIP_SAFE_MOVE;
+                inside = min(inside, (safe_half - eye_box) / size_k);
+            }
         }
         level = max(level, float(k) + 1.0 - clamp(inside / CONE_CLIP_FADE, 0.0, 1.0));
     }
@@ -462,8 +581,12 @@ uint cone_lamp_size() {
 // Whether the view draws a probe colour in place of the light (coverage,
 // dark); the specular view draws light.
 bool cone_probe_view() {
-    uint view = (pc.lamp.x >> CONE_VIEW_SHIFT) & 3u;
-    return view == CONE_VIEW_COVERAGE || view == CONE_VIEW_DARK;
+    uint view = cone_view();
+    return view == CONE_VIEW_COVERAGE || view == CONE_VIEW_DARK || view == CONE_VIEW_SIGHT_FAIL;
+}
+bool cone_resolve_debug_view() {
+    uint view = cone_view();
+    return view == CONE_VIEW_CASCADE_LEVEL || view == CONE_VIEW_VOXEL_FIELD || view == CONE_VIEW_LAMP_MAP;
 }
 uint cone_gather_at() {
     return cwork.w[CONE_GATHER_LAYOUT];
@@ -745,12 +868,12 @@ uint cone_record(int level, ivec3 cell) {
     }
     return (cfine.fb[h] + cfine.fb[h + 17u + word] + bitCount(bits & (mask - 1u))) * CONE_RECORD;
 }
-// A coarse texel (first word) of the padded brick that holds `cell`, at the
+// A coarse voxel (first word) of the padded brick that holds `cell`, at the
 // brick-relative padded index `local` (0..9), or CONE_NO_BRICK.
-uint cone_coarse_texel(uint slot, ivec3 local) {
+uint cone_coarse_voxel(uint slot, ivec3 local) {
     uvec3 place = uvec3(slot % CONE_ATLAS_BRICKS, (slot / CONE_ATLAS_BRICKS) % CONE_ATLAS_BRICKS, slot / (CONE_ATLAS_BRICKS * CONE_ATLAS_BRICKS));
     uvec3 t = place * uint(CONE_PADDED) + uvec3(local);
-    return ((t.z * ctab.head.y + t.y) * ctab.head.x + t.x) * CONE_TEXEL;
+    return ((t.z * ctab.head.y + t.y) * ctab.head.x + t.x) * CONE_VOXEL;
 }
 
 vec3 cone_axis(int d) {
@@ -785,8 +908,8 @@ bool cone_seat(int level, ivec3 cell, out vec3 mean, out vec3 normal, out float 
         if (slot == CONE_NO_BRICK) {
             return false;
         }
-        uint t = cone_coarse_texel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
-        word = ccoarse.cw[t + CONE_TEXEL_SEAT];
+        uint t = cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
+        word = ccoarse.cw[t + CONE_VOXEL_SEAT];
         area_at = t;
         stride = 1u;
     }
@@ -826,12 +949,12 @@ float cone_face_area(int level, ivec3 cell, int face) {
     if (slot == CONE_NO_BRICK) {
         return 0.0;
     }
-    uint t = cone_coarse_texel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
+    uint t = cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
     return unpackHalf2x16(ccoarse.cw[t + uint(2 * face + 1)]).y;
 }
 
-// The word and byte of `face`'s sun share in a fine record or coarse texel
-// that starts at `at` (CONE_RECORD_SUN or CONE_TEXEL_SUN past it).
+// The word and byte of `face`'s sun share in a fine record or coarse voxel
+// that starts at `at` (CONE_RECORD_SUN or CONE_VOXEL_SUN past it).
 float cone_sun_share_at(uint word, int face) {
     return unpackUnorm4x8(word)[face & 3];
 }
@@ -846,7 +969,7 @@ float cone_face_sun(int level, ivec3 cell, int face) {
         word = crec.fv[cone_record(level, cell) + CONE_RECORD_SUN + uint(face / 4)];
     } else {
         uint slot = cone_entry(level, cell);
-        word = ccoarse.cw[cone_coarse_texel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1)) + CONE_TEXEL_SUN + uint(face / 4)];
+        word = ccoarse.cw[cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1)) + CONE_VOXEL_SUN + uint(face / 4)];
     }
     return cone_sun_share_at(word, face);
 }
@@ -889,8 +1012,8 @@ bool cone_seat_face(int level, ivec3 cell, int face, out vec3 at) {
     // The voxel's mean point, moved along the face's axis onto that way's own
     // surface: the underside of a slab, not its middle.
     uint slot = cone_entry(level, cell);
-    uint t = cone_coarse_texel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
-    vec2 pair = unpackHalf2x16(ccoarse.cw[t + CONE_TEXEL_FRONTS + uint(face / 2)]);
+    uint t = cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
+    vec2 pair = unpackHalf2x16(ccoarse.cw[t + CONE_VOXEL_FRONTS + uint(face / 2)]);
     int ax = face / 2;
     at[ax] = (float(cell[ax]) + ((face & 1) == 0 ? pair.x : pair.y)) * size;
     return true;
@@ -982,18 +1105,12 @@ int cone_crossed(int level, vec3 from, vec3 to, vec3 dir) {
                 continue;
             }
             // Behind the horizon of what is being marched (cone_horizon_on):
-            // the surface it starts from. A voxel of a curved or folded
-            // surface holds planes of several ways, and a cone that left one
-            // of them crossed another of the same voxel.
-            if (cone_horizon_on) {
-                uint word = crec.fv[r + CONE_SEAT_WORD];
-                uvec3 q = uvec3(word, word >> 10u, word >> 20u) & uvec3(1023u);
-                vec3 away = (vec3(cell) + vec3(q) * CONE_SEAT_STEP - CONE_HALF) * size - cone_horizon_at;
-                if ((word & 0x80000000u) != 0u && dot(away, cone_horizon_n) <= 0.0 && dot(away, away) <= CONE_HORIZON_NEAR * CONE_HORIZON_NEAR * size * size) {
-                    continue;
-                }
-            }
-            for (int d = 0; d < 6; d++) {
+            // checked on each face's actual hit point below rather than the
+            // whole voxel's mean, so a perpendicular wall at a 90-degree corner
+            // is never skipped when the corner voxel's mean lies slightly
+            // behind the starting surface.
+            for (int ax = 0; ax < 3; ax++) {
+                int d = 2 * ax + (dir[ax] > 0.0 ? 1 : 0);
                 vec3 axis = cone_axis(d);
                 if (-dot(dir, axis) <= CONE_TOWARD_MIN) {
                     continue;
@@ -1009,7 +1126,6 @@ int cone_crossed(int level, vec3 from, vec3 to, vec3 dir) {
                 b_area.y = abs(b_area.y);
                 uint pw = r + 12u + uint(3 * d);
                 vec2 p0 = unpackHalf2x16(crec.fv[pw]);
-                int ax = d / 2;
                 vec3 low = vec3(cell) * size;
                 float centre = low[ax] + p0.x * size;
                 float sa = (from[ax] - centre) * axis[ax];
@@ -1020,6 +1136,12 @@ int cone_crossed(int level, vec3 from, vec3 to, vec3 dir) {
                 int u = (ax + 1) % 3;
                 int v = (ax + 2) % 3;
                 vec3 hit = from + (to - from) * (sa / (sa - sb));
+                if (cone_horizon_on) {
+                    vec3 away = hit - cone_horizon_at;
+                    if (dot(away, cone_horizon_n) <= 0.0 && dot(away, away) <= CONE_HORIZON_NEAR * CONE_HORIZON_NEAR * size * size) {
+                        continue;
+                    }
+                }
                 if (int(floor(hit[u] / size)) != cell[u] || int(floor(hit[v] / size)) != cell[v]) {
                     continue;
                 }
@@ -1069,18 +1191,19 @@ void cone_fine_lamp(int level, vec3 at, out float cover, out vec3 light) {
     }
 }
 
+const float CONE_HORIZON_EPS = 0.01;
 bool cone_past_horizon(uint t, ivec3 cell, float size) {
     if (!cone_horizon_on) {
         return true;
     }
-    uint word = ccoarse.cw[t + CONE_TEXEL_SEAT];
+    uint word = ccoarse.cw[t + CONE_VOXEL_SEAT];
     if ((word & 0x80000000u) == 0u) {
         return true;
     }
     uvec3 q = uvec3(word, word >> 10u, word >> 20u) & uvec3(1023u);
     vec3 mean = (vec3(cell) + vec3(q) * CONE_SEAT_STEP - CONE_HALF) * size;
     vec3 away = mean - cone_horizon_at;
-    return dot(away, cone_horizon_n) > 0.0 || dot(away, away) > CONE_HORIZON_NEAR * CONE_HORIZON_NEAR * size * size;
+    return dot(away, cone_horizon_n) > CONE_HORIZON_EPS * size || dot(away, away) > CONE_HORIZON_NEAR * CONE_HORIZON_NEAR * size * size;
 }
 
 // A coarse face whose area fills this share of its voxel blocks a thin ray
@@ -1144,12 +1267,13 @@ void cone_coarse(int level, vec3 at, vec3 dir, bool lamps, out float cover, out 
         if (wt <= 0.0) {
             continue;
         }
-        uint t = cone_coarse_texel(slot, base + o - origin + ivec3(1));
+        uint t = cone_coarse_voxel(slot, base + o - origin + ivec3(1));
         cone_reads += 1.0;
         if (!cone_past_horizon(t, base + o, size)) {
             continue;
         }
-        for (int d = 0; d < 6; d++) {
+        for (int ax = 0; ax < 3; ax++) {
+            int d = 2 * ax + (dir[ax] > 0.0 ? 1 : 0);
             float toward = -dot(dir, cone_axis(d));
             if (toward <= 0.0) {
                 continue;
@@ -1165,8 +1289,7 @@ void cone_coarse(int level, vec3 at, vec3 dir, bool lamps, out float cover, out 
                 // leaves the surface's front goes the same way through the
                 // same voxel.
                 cone_back_near = true;
-                vec2 pair = unpackHalf2x16(ccoarse.cw[t + CONE_TEXEL_PLANES + uint(d / 2)]);
-                int ax = d / 2;
+                vec2 pair = unpackHalf2x16(ccoarse.cw[t + CONE_VOXEL_PLANES + uint(ax)]);
                 float plane = (float((base + o)[ax]) + ((d & 1) == 0 ? pair.x : pair.y)) * size;
                 if ((at[ax] - plane) * cone_axis(d)[ax] > 0.0) {
                     // Twice over: a surface is counted by the points on
@@ -1200,7 +1323,7 @@ bool cone_occupied(int level, vec3 start, vec3 dir, float a, float b) {
             continue;
         }
         ivec3 local = cell - (cell >> 3) * CONE_BRICK + ivec3(1);
-        if (ccoarse.cw[cone_coarse_texel(slot, local) + 14u] != 0u) {
+        if (ccoarse.cw[cone_coarse_voxel(slot, local) + 14u] != 0u) {
             return true;
         }
     }
@@ -1218,7 +1341,7 @@ bool cone_clear(int level, vec3 at) {
     if (slot == CONE_NO_BRICK) {
         return true;
     }
-    return ccoarse.cw[cone_coarse_texel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1)) + 14u] == 0u;
+    return ccoarse.cw[cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1)) + 14u] == 0u;
 }
 // How far a ray from `at` along `dir` goes before it leaves the voxel of
 // side `size` that holds `at`.
@@ -1318,7 +1441,10 @@ float cone_back_crossed(int level, vec3 a, vec3 b, vec3 dir) {
         if (slot == CONE_NO_BRICK) {
             continue;
         }
-        uint t = cone_coarse_texel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
+        uint t = cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
+        if (!cone_past_horizon(t, cell, size)) {
+            continue;
+        }
         for (int d = 0; d < 6; d++) {
             vec3 axis = cone_axis(d);
             if (-dot(dir, axis) <= CONE_TOWARD_MIN) {
@@ -1328,7 +1454,7 @@ float cone_back_crossed(int level, vec3 a, vec3 b, vec3 dir) {
             if (area >= 0.0) {
                 continue;
             }
-            vec2 pair = unpackHalf2x16(ccoarse.cw[t + CONE_TEXEL_PLANES + uint(d / 2)]);
+            vec2 pair = unpackHalf2x16(ccoarse.cw[t + CONE_VOXEL_PLANES + uint(d / 2)]);
             int ax = d / 2;
             float plane = (float(cell[ax]) + ((d & 1) == 0 ? pair.x : pair.y)) * size;
             float sa = (a[ax] - plane) * axis[ax];
@@ -1342,14 +1468,31 @@ float cone_back_crossed(int level, vec3 a, vec3 b, vec3 dir) {
     return min(cover, 1.0);
 }
 int cone_most_level = CONE_COARSEST;
+int cone_refine_depth = CONE_REFINE_DEPTH;
 void cone_march_least(vec3 start, vec3 dir, float width, float least, float done, float end, inout float covered, inout vec3 light);
 void cone_march(vec3 start, vec3 dir, float width, float done, float end, inout float covered, inout vec3 light) {
     cone_march_least(start, dir, width, cone_size(CONE_FINEST), done, end, covered, light);
 }
 // As cone_march, never reading finer than a cone `least` metres across: a
 // coarse voxel's sun march walks at its own size.
+float cone_field_exit_all(vec3 from, vec3 dir) {
+    int k = CONE_WHOLE_FINEST - CONE_FINEST;
+    ivec3 dims = ctab.lv[2 * k + 1].xyz;
+    if (dims.x <= 0 || dims.y <= 0 || dims.z <= 0) {
+        return 0.0;
+    }
+    float side = cone_size(CONE_WHOLE_FINEST) * float(CONE_BRICK);
+    float pad = cone_size(cone_most_level);
+    vec3 low = vec3(ctab.lv[2 * k].xyz) * side - vec3(pad);
+    vec3 high = vec3(ctab.lv[2 * k].xyz + dims) * side + vec3(pad);
+    vec3 edge = mix(low, high, step(vec3(0.0), dir));
+    vec3 t = mix((edge - from) / dir, vec3(CONE_FAR), lessThan(abs(dir), vec3(CONE_TINY)));
+    return max(min(t.x, min(t.y, t.z)), 0.0);
+}
 void cone_march_least(vec3 start, vec3 dir, float width, float least, float done, float end, inout float covered, inout vec3 light) {
     float finest = least;
+    int least_level = clamp(int(ceil(log2(least / CONE_BASE))), CONE_FINEST, cone_most_level);
+    end = min(end, cone_field_exit_all(start, dir));
     while (done < end && covered < CONE_FULL) {
         float wide = max(width * done, finest);
         int level = clamp(int(ceil(log2(wide / CONE_BASE))), CONE_FINEST, cone_most_level);
@@ -1365,7 +1508,36 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
             for (int i = 0; i < n && covered < CONE_FULL; i++) {
                 cone_take(covered, light, cone_met[i]);
             }
+            if (n == 0) {
+                float skip = cone_clear_run(level, start + dir * to, dir);
+                done = min(to + skip, end);
+            } else {
+                done = to;
+            }
+            continue;
+        }
+        // A clear step adds nothing. Skip it, and the clear steps after it
+        // while the step size stays the one this sample used: the next read
+        // is then a sample the unskipped march would have taken. A coarser
+        // step would land somewhere else and miss a surface.
+        if (cone_refine_depth <= 0 && level >= CONE_WHOLE_FINEST
+            && cone_clear(level, start + dir * (from + CONE_HALF * step))) {
             done = to;
+            for (int hop = 0; hop < 8; hop++) {
+                if (done >= end || covered >= CONE_FULL) {
+                    break;
+                }
+                float wide_h = max(width * done, finest);
+                int level_h = clamp(int(ceil(log2(wide_h / CONE_BASE))), CONE_FINEST, cone_most_level);
+                if (level_h != level) {
+                    break;
+                }
+                float step_h = cone_size(level_h);
+                if (!cone_clear(level, start + dir * (done + CONE_HALF * step_h))) {
+                    break;
+                }
+                done = min(done + step_h, end);
+            }
             continue;
         }
         float cov;
@@ -1377,17 +1549,19 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
         if (lc > 0.0) {
             light += ll * min(lc, 1.0 - covered);
         }
-        if (cov > 0.0 || cone_back_near) {
+        if (cone_refine_depth <= 0) {
+            float seen = min(cov, 1.0 - covered);
+            if (seen > 0.0) {
+                light += li * seen;
+                covered += seen;
+            }
+            if (cone_back_near && covered < CONE_FULL) {
+                covered += min(cone_back_crossed(level, start + dir * from, start + dir * to, dir), 1.0 - covered);
+            }
+        } else if (cov > 0.0 || cone_back_near) {
             float u = from;
             while (u < to && covered < CONE_FULL) {
-                // The finest level the field holds here: the refine level
-                // inside its clip volume, else the finest whole level, whose
-                // filtered cover is taken in place of the crossing test.
-                // Not finer than CONE_REFINE_DEPTH levels under the cone's own:
-                // a cone metres wide gains nothing from a walk at 12.5 cm, and
-                // from far off every step re-walked to the finest level cost a
-                // frame three times the old path's (Anthony, 25 Nov 2026).
-                int floor_level = max(cone_held_level(CONE_REFINE, start + dir * u), level - CONE_REFINE_DEPTH);
+                int floor_level = max(max(least_level, cone_held_level(CONE_REFINE, start + dir * u)), level - cone_refine_depth);
                 int l = max(level - 1, floor_level);
                 while (l > floor_level && cone_occupied(l, start, dir, u, min(u + cone_size(l), to))) {
                     l--;
@@ -1420,53 +1594,38 @@ void cone_march_least(vec3 start, vec3 dir, float width, float least, float done
     }
 }
 
-const float CONE_PASS_STEPS = 16.0;
-// The share of light that passes from `from` to `to` at the refine level,
-// stopping one step short of `to`.
+const float CONE_PASS_LIFT_MIN = 0.06;
+const float CONE_PASS_LIFT_SKINS = 1.5;
+const float CONE_PASS_TMIN = 0.02;
+// Whether the straight path from `from` to `to` is unobstructed against the
+// scene tracer (analytic shapes and mesh SDF). Lifting both ends along the
+// surface normal (cone_horizon_n) clears the own surface's SDF skin while
+// still catching intervening walls, columns, curtains, and floor slabs.
 float cone_passing(vec3 from, vec3 to) {
-    vec3 way = to - from;
+    float lift = max(CONE_PASS_LIFT_MIN, CONE_PASS_LIFT_SKINS * mf_skin());
+    vec3 a = cone_horizon_on ? from + cone_horizon_n * lift : from;
+    vec3 b = cone_horizon_on ? to + cone_horizon_n * lift : to;
+    vec3 way = b - a;
     float length_ = length(way);
-    if (length_ <= CONE_TINY) {
+    float end = length_ - lift;
+    if (end <= CONE_PASS_TMIN) {
         return 1.0;
     }
-    vec3 dir = way / length_;
-    float end = max(length_ - cone_size(CONE_REFINE), 0.0);
-    float blocked = 0.0;
-    float u = 0.0;
-    // About CONE_PASS_STEPS steps at most: a test over many metres (a coarse
-    // probe to a coarser one) reads a level coarse enough for that. At
-    // 12.5 cm a step whatever the length, the few longest tests set how long
-    // the whole pass ran.
-    int least = clamp(int(ceil(log2(length_ / (CONE_PASS_STEPS * CONE_BASE)))), CONE_REFINE, CONE_COARSEST);
-    while (u < end && blocked < 1.0) {
-        // Past the refine level's clip volume, the finest whole level's cover.
-        int level = cone_held_level(least, from + dir * u);
-        float next = min(u + cone_size(level), end);
-        if (level <= CONE_REFINE) {
-            int n = cone_crossed(CONE_REFINE, from + dir * u, from + dir * next, dir);
-            for (int i = 0; i < n; i++) {
-                blocked += cone_met[i].cover;
-            }
-        } else {
-            float cov;
-            vec3 li;
-            float lc;
-            vec3 ll;
-            cone_coarse(level, from + dir * (CONE_HALF * (u + next)), dir, false, cov, li, lc, ll);
-            // And the backs the line goes through (cone_back_crossed).
-            blocked += cov + cone_back_crossed(level, from + dir * u, from + dir * next, dir);
-        }
-        u = next;
-    }
-    return max(1.0 - blocked, 0.0);
+    SceneHit hit;
+    return trace_ray(a, way / length_, CONE_PASS_TMIN, end, hit) ? 0.0 : 1.0;
 }
 
 // A cone record: light, the share passed, the luma-weighted direction.
-void cone_put(uint at, vec3 light, float through, vec3 moment) {
+const float CONE_TAG_WORLD = 2.0;
+const float CONE_TAG_MID = 1.5;
+void cone_put_kind(uint at, vec3 light, float through, vec3 moment, bool world) {
     cwork.w[at] = packHalf2x16(light.rg);
     cwork.w[at + 1u] = packHalf2x16(vec2(light.b, through));
     cwork.w[at + 2u] = packHalf2x16(moment.xy);
-    cwork.w[at + 3u] = packHalf2x16(vec2(moment.z, 1.0));
+    cwork.w[at + 3u] = packHalf2x16(vec2(moment.z, world ? CONE_TAG_WORLD : 1.0));
+}
+void cone_put(uint at, vec3 light, float through, vec3 moment) {
+    cone_put_kind(at, light, through, moment, false);
 }
 bool cone_get(uint at, out vec3 light, out float through, out vec3 moment) {
     vec2 a = unpackHalf2x16(cwork.w[at]);
@@ -1511,12 +1670,17 @@ uint cone_record_at(int c, uint probe, uint bin) {
 const float CONE_PASS_FLOOR = 0.001;
 // Where cone_weights writes the pixel pick's level block (0: no pick).
 uint cone_pick_at = 0u;
+// Last cone_weights call's sight-test counts, for CONE_VIEW_SIGHT_FAIL.
+float cone_sight_tested = 0.0;
+float cone_sight_blocked = 0.0;
 int cone_weights(int c, int lod, int face, vec3 at, bool see, vec3 from, ivec3 own, out uint probes[8], out float weights[8]) {
     float s = cone_spacing(lod, c);
     vec3 g = at / s - CONE_HALF;
     vec3 base = floor(g);
     vec3 f = g - base;
     int n = 0;
+    cone_sight_tested = 0.0;
+    cone_sight_blocked = 0.0;
     for (int k = 0; k < 8; k++) {
         probes[k] = CONE_NO_BRICK;
         weights[k] = 0.0;
@@ -1553,11 +1717,12 @@ int cone_weights(int c, int lod, int face, vec3 at, bool see, vec3 from, ivec3 o
             cwork.w[pick] |= seated_probe ? 2u : 0u;
             cone_put3(pick + 6u, cone_word3(cone_probe(c, probe) + 8u));
         }
-        if (!seated_probe && cell != own) {
-            continue;
-        }
         if (see) {
             float passed = cone_passing(from, cone_word3(cone_probe(c, probe) + 8u));
+            cone_sight_tested += 1.0;
+            if (passed <= CONE_PASS_FLOOR) {
+                cone_sight_blocked += 1.0;
+            }
             if (pick != 0u) {
                 cwork.w[pick + 3u] = floatBitsToUint(passed);
             }
@@ -1607,7 +1772,7 @@ const float CONE_SUN_STEP = 0.1;
 // How much of a thin ray from `from` along `dir` the field's surfaces block:
 // the sun is half a degree wide, so it is a ray, not a cone. At a fine level
 // the planes the ray crosses (cone_crossed); at a coarse one the faces whose
-// plane (each way's surface along its axis, CONE_TEXEL_PLANES) the ray
+// plane (each way's surface along its axis, CONE_VOXEL_PLANES) the ray
 // crosses inside the cell, each by the share of the cell's side its area
 // fills. A coarse voxel's whole cross-section is a wide cone's cover, and
 // counted a thin ray that passed a column's cell as blocked. Steps are a
@@ -1707,7 +1872,7 @@ float coarse_crossed(int level, vec3 a, vec3 b, vec3 dir) {
         if (slot == CONE_NO_BRICK) {
             continue;
         }
-        uint t = cone_coarse_texel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
+        uint t = cone_coarse_voxel(slot, (cell & ivec3(CONE_BRICK - 1)) + ivec3(1));
         if (!cone_past_horizon(t, cell, size)) {
             continue;
         }
@@ -1721,7 +1886,7 @@ float coarse_crossed(int level, vec3 a, vec3 b, vec3 dir) {
             if (area <= 0.0) {
                 continue;
             }
-            vec2 pair = unpackHalf2x16(ccoarse.cw[t + CONE_TEXEL_PLANES + uint(d / 2)]);
+            vec2 pair = unpackHalf2x16(ccoarse.cw[t + CONE_VOXEL_PLANES + uint(d / 2)]);
             int ax = d / 2;
             float plane = (float(cell[ax]) + ((d & 1) == 0 ? pair.x : pair.y)) * size;
             float sa = (a[ax] - plane) * axis[ax];
@@ -1745,10 +1910,10 @@ float coarse_crossed(int level, vec3 a, vec3 b, vec3 dir) {
 // Lamp maps. Each point lamp (the first CONE_MAP_HEAD + 1 of the scene's
 // lights) keeps a map of how far its light goes in each direction before
 // the field blocks it: an octahedral square at CONE_MAP_LEVELS sizes (32 to
-// 512 texels a side), in tiles of CONE_MAP_TILE by CONE_MAP_TILE texels. A
+// 512 cells a side), in tiles of CONE_MAP_TILE by CONE_MAP_TILE cells. A
 // pixel is lit by a lamp where the map's depth toward it is not short of
 // the pixel (cone_lamp_lit): a shadow's edge is where the lamp sees it, at
-// the map's texel, not at the probes' spacing, and no ray is cast from a
+// the map's cell, not at the probes' spacing, and no ray is cast from a
 // pixel. A tile is traced (cone_map_trace.comp) when a probe on screen asks
 // for it (cone_lamp.comp) and it is not current: the lamp moved since, or
 // the field changed. A still lamp's tiles are traced once.
@@ -1765,50 +1930,54 @@ const int CONE_MAP_LEVELS = 5;
 const uint CONE_MAP_SIDE = 32u;
 const uint CONE_MAP_TILE = 8u;
 // A lamp's words: its version (raised when it moves; 0: never seen), its
-// place and the frame it last moved; then its tiles, then its texels.
+// place and the frame it last moved; then its tiles, then its cells.
 const uint CONE_MAP_LAMP_HEAD = 8u;
 const uint CONE_MAP_LAMP_MOVED = 4u;
 // A tile's words: the lamp's version it was traced at, the time (ms) since
 // which it has been kept current, the frame a probe last asked for it, the
 // field's number it was traced in, the frame it was traced.
 const uint CONE_MAP_TILE_WORDS = 5u;
+// Bit 31 of a tile's word 3 (field number): set when any cell in the tile
+// holds a silhouette edge, covered corner, or non-planar bend that benefits
+// from finer child levels.
+const uint CONE_MAP_TILE_REFINE_BIT = 0x80000000u;
 const uint CONE_MAP_TILES = 5456u;
-// A texel is two words. The first's low half is a distance from the lamp;
-// CONE_MAP_MODE says what the texel holds.
+// A cell is two words. The first's low half is a distance from the lamp;
+// CONE_MAP_MODE says what the cell holds.
 // One surface: the furthest its rays went (the low half) and the nearest as
 // a share of that. A pixel no further than the furthest is lit.
-// A plane: one surface. The low half is its distance at the texel's
+// A plane: one surface. The low half is its distance at the cell's
 // middle, the second word how its inverse distance changes across the
-// texel (two halves; a plane's inverse distance runs straight across), and
-// the high bits how far the texel's rays lie from that plane at most. A
+// cell (two halves; a plane's inverse distance runs straight across), and
+// the high bits how far the cell's rays lie from that plane at most. A
 // pixel is lit where it is no further than the plane there and that. (With one
-// furthest distance for the texel, a column's side that runs back to the
+// furthest distance for the cell, a column's side that runs back to the
 // wall it stands on left the wall beside it lit: the wall is no further
 // than where the column meets it. The column's short shadow on the wall
-// was drawn in teeth a texel long, Anthony 26 Nov 2026.)
+// was drawn in teeth a cell long, Anthony 26 Nov 2026.)
 // An edge: two surfaces. The low half is the near one's furthest distance;
 // a pixel within the slack of it is on the near surface, lit. A pixel past
 // it is lit by which side it stands of the line where the near surface's
-// silhouette runs in the texel (its normal's angle, toward the far side,
-// and its distance from the texel's middle), found with rays
+// silhouette runs in the cell (its normal's angle, toward the far side,
+// and its distance from the cell's middle), found with rays
 // (cone_map_trace.comp): a shadow's edge is as straight as the silhouette
 // at any size on screen. A pixel past the far surface's furthest distance
 // (the second word, with its nearest) is dark.
 // Covered: as an edge, with the share of its rays the near surface stopped
 // in place of a line, where no one line parts them (a corner, something
-// thinner than the texel).
-// All distances are straight from the lamp. (Brought to the texel's middle
+// thinner than the cell).
+// All distances are straight from the lamp. (Brought to the cell's middle
 // along each surface's plane, so one surface gave one depth, a wall the
 // lamp lights at a low angle read as two surfaces or as none, and its
 // shadows were drawn with streaks and teeth, Sponza 26 Nov 2026. Before
-// that: one depth a texel moved an edge a whole texel at a time; a covered
-// share a texel, read with its neighbours, still drew the texels.)
-// Two words a texel: the first as below; the second, where the texel holds
+// that: one depth a cell moved an edge a whole cell at a time; a covered
+// share a cell, read with its neighbours, still drew the cells.)
+// Two words a cell: the first as below; the second, where the cell holds
 // two surfaces, the far one's nearest and furthest distances (two halves). (That distance was once a
 // step of four past the first word's: by the step, light fell on what
 // stood behind the far surface.)
 const uint CONE_MAP_WORDS = 2u;
-const uint CONE_MAP_TEXEL_WORDS = 698368u;
+const uint CONE_MAP_CELL_WORDS = 698368u;
 const uint CONE_MAP_HALF_BITS = 0xffffu;
 const uint CONE_MAP_MODE_SHIFT = 16u;
 const uint CONE_MAP_MODE = 3u;
@@ -1816,7 +1985,7 @@ const uint CONE_MAP_ONE = 0u;
 const uint CONE_MAP_EDGE = 1u;
 const uint CONE_MAP_COVERED = 2u;
 const uint CONE_MAP_PLANE = 3u;
-// The rays of a plane texel lie within so many of these metres of its plane.
+// The rays of a plane cell lie within so many of these metres of its plane.
 const float CONE_MAP_OFF_STEP = 0.001;
 // One surface: its nearest, as the share of the furthest it falls short.
 const uint CONE_MAP_SPAN_SHIFT = 18u;
@@ -1828,7 +1997,7 @@ const uint CONE_MAP_ANGLES = 64u;
 const uint CONE_MAP_OFFSET_SHIFT = 26u;
 const uint CONE_MAP_OFFSETS = 63u;
 const float CONE_MAP_TURN = 6.2831853;
-// Two surfaces in a texel are this far apart at least, and this share of
+// Two surfaces in a cell are this far apart at least, and this share of
 // their distance; a pixel half that before the far one is on the near one.
 const float CONE_MAP_APART = 0.02;
 const float CONE_MAP_APART_SHARE = 0.004;
@@ -1860,8 +2029,8 @@ uint cone_map_pack_covered(float near, float cover) {
     uint steps = uint(round(clamp(cover, 0.0, 1.0) * float(CONE_MAP_OFFSETS)));
     return cone_map_half(near) | (CONE_MAP_COVERED << CONE_MAP_MODE_SHIFT) | (steps << CONE_MAP_OFFSET_SHIFT);
 }
-const uint CONE_MAP_LAMP_WORDS = CONE_MAP_LAMP_HEAD + CONE_MAP_TILES * CONE_MAP_TILE_WORDS + CONE_MAP_TEXEL_WORDS;
-// The first tiles a side and texel words of the coarsest level.
+const uint CONE_MAP_LAMP_WORDS = CONE_MAP_LAMP_HEAD + CONE_MAP_TILES * CONE_MAP_TILE_WORDS + CONE_MAP_CELL_WORDS;
+// The first tiles a side and cell words of the coarsest level.
 const uint CONE_MAP_TILES_SIDE = 4u;
 const uint CONE_MAP_TILES_FIRST = 16u;
 const uint CONE_MAP_WORDS_FIRST = 2048u;
@@ -1872,13 +2041,13 @@ const float CONE_MAP_OPEN = 60000.0;
 // A finer level's tile is blended in over this long once it is kept
 // current, so a shadow sharpens and never jumps.
 const float CONE_MAP_FADE_MS = 150.0;
-// The sphere's square root of area over a side's texels: a texel's angle.
+// The sphere's square root of area over a side's cells: a cell's angle.
 const float CONE_MAP_SPAN = 3.5449;
-// A map texel this many screen pixels wide at the pixel is fine enough, and
-// one CONE_MAP_SOFT metres wide: nine texels are read, so a shadow's edge
+// A map cell this many screen pixels wide at the pixel is fine enough, and
+// one CONE_MAP_SOFT metres wide: nine cells are read, so a shadow's edge
 // is blended over twice that, the 12.5 cm the old path's shadow filter
 // has. Finer, the edge showed the mesh distance field's own steps as teeth
-// a texel long. (While the maps were traced through the cone field the
+// a cell long. (While the maps were traced through the cone field the
 // least width was the field's voxel at the pixel; far from the eye that
 // was 25 cm and more, and the edges there were drawn in steps.)
 const float CONE_MAP_PIXELS = 1.0;
@@ -1899,8 +2068,8 @@ uint cone_map_lamps() {
 uint cone_map_lamp(uint lamp) {
     return cwork.w[CONE_MAP_HEAD] + lamp * CONE_MAP_LAMP_WORDS;
 }
-// The words of level `level`'s first tile and first texel: the levels
-// before it hold 16, 64, 256 .. tiles and four times the texels each.
+// The words of level `level`'s first tile and first cell: the levels
+// before it hold 16, 64, 256 .. tiles and four times the cells each.
 uint cone_map_before(int level, uint first) {
     return first * ((1u << uint(2 * level)) - 1u) / 3u;
 }
@@ -1908,7 +2077,7 @@ uint cone_map_tile(uint lamp, int level, ivec2 tile) {
     uint side = CONE_MAP_TILES_SIDE << uint(level);
     return cone_map_lamp(lamp) + CONE_MAP_LAMP_HEAD + (cone_map_before(level, CONE_MAP_TILES_FIRST) + uint(tile.y) * side + uint(tile.x)) * CONE_MAP_TILE_WORDS;
 }
-uint cone_map_texels(uint lamp, int level) {
+uint cone_map_cells(uint lamp, int level) {
     return cone_map_lamp(lamp) + CONE_MAP_LAMP_HEAD + CONE_MAP_TILES * CONE_MAP_TILE_WORDS + cone_map_before(level, CONE_MAP_WORDS_FIRST);
 }
 // A direction's place on the octahedral square (0 to 1), and back.
@@ -1926,7 +2095,7 @@ vec3 cone_oct_dir(vec2 uv) {
     n.xy -= vec2(n.x >= 0.0 ? t : -t, n.y >= 0.0 ? t : -t);
     return normalize(n);
 }
-// A texel past the square's edge is the one mirrored along that edge.
+// A cell past the square's edge is the one mirrored along that edge.
 ivec2 cone_map_wrap(ivec2 t, int side) {
     if (t.x < 0 || t.x >= side) {
         t = ivec2(clamp(t.x, 0, side - 1), side - 1 - t.y);
@@ -1936,24 +2105,24 @@ ivec2 cone_map_wrap(ivec2 t, int side) {
     }
     return clamp(t, ivec2(0), ivec2(side - 1));
 }
-// The level whose texel at `far` from the lamp is CONE_MAP_PIXELS pixels
+// The level whose cell at `far` from the lamp is CONE_MAP_PIXELS pixels
 // wide where the eye sees `pos`.
 int cone_map_level(float far, vec3 pos) {
     float per_pixel = CONE_HALVES * scene.view_right.w / float(pc.dims.y);
     float want = max(CONE_MAP_PIXELS * per_pixel * length(pos - scene.eye.xyz), CONE_MAP_SOFT);
     return clamp(int(ceil(log2(far * CONE_MAP_SPAN / (float(CONE_MAP_SIDE) * want)))), 0, CONE_MAP_LEVELS - 1);
 }
-// The share of the lamp a texel shows a pixel `there` metres from the lamp
-// that stands at `at` in the texel (0 to 1 across it; outside it, the
-// texel's line is carried on). `slack` is how far short of the pixel the
+// The share of the lamp a cell shows a pixel `there` metres from the lamp
+// that stands at `at` in the cell (0 to 1 across it; outside it, the
+// cell's line is carried on). `slack` is how far short of the pixel the
 // map may fall; `back` a pixel turned from the lamp, lit only where the
 // lamp's rays go past it (a surface the tracer holds shades its own back);
-// `soft` the edge's width in texels.
+// `soft` the edge's width in cells.
 // The tracer's surface stands its skin (mf_skin) off the pixel's, and along
 // the lamp's ray that is the skin over the cosine of the ray's angle to the
 // pixel's normal, the cosine no less than CONE_MAP_LEAN_LEAST. cone_map_lean
 // is that factor for the pixel being lit; 0 where the asker has no normal (a
-// probe), and then a plane texel shows what its furthest corner shows.
+// probe), and then a plane cell shows what its furthest corner shows.
 const float CONE_MAP_LEAN_LEAST = 0.1;
 float cone_map_lean = 0.0;
 float cone_map_shows(uint word, uint more, vec2 at, float there, float slack, bool back, float soft) {
@@ -1974,7 +2143,7 @@ float cone_map_shows(uint word, uint more, vec2 at, float there, float slack, bo
         float nearest = held * (1.0 - float(word >> CONE_MAP_SPAN_SHIFT) / float(CONE_MAP_SPANS));
         return (back ? there <= nearest - slack : there <= held + slack) ? 1.0 : 0.0;
     }
-    // Two surfaces: the texel holds the near one's furthest distance
+    // Two surfaces: the cell holds the near one's furthest distance
     // (cone_map_trace.comp). Within the slack of it is the near surface,
     // lit; further is the far one, lit on its side of the line.
     // Where the far surface is nearer than twice the slack, half way to it
@@ -1995,18 +2164,18 @@ float cone_map_shows(uint word, uint more, vec2 at, float there, float slack, bo
     return smoothstep(-soft, soft, side);
 }
 // The share of the lamp at `from` that level `level` of its map shows
-// reaching `pos`: what the texel it stands in shows at its distance. Where
-// that texel is all one surface and the pixel is within the edge's width of
-// a texel beside it that holds an edge, that texel's line carried on: the
-// edge's blend does not stop at the texel's side. (Carried further, a line
+// reaching `pos`: what the cell it stands in shows at its distance. Where
+// that cell is all one surface and the pixel is within the edge's width of
+// a cell beside it that holds an edge, that cell's line carried on: the
+// edge's blend does not stop at the cell's side. (Carried further, a line
 // that ends at a corner cut dark shapes out of the lit floor past it.)
 // A lamp has a width (cone_cascades.lamp_radius, the map head's ninth word),
 // so a shadow's edge has a penumbra: half as wide, at the pixel, as the
 // lamp's radius by how far the pixel is past the near surface over how far
 // that is from the lamp. An edge is blended over that, or a pixel if wider.
-// A level reads its own texels and those beside them, so it blends no wider
-// than CONE_MAP_WIDE_MOST of a texel. (Read from a coarser level, a wider
-// penumbra was drawn in that level's texels: they see too much to hold one
+// A level reads its own cells and those beside them, so it blends no wider
+// than CONE_MAP_WIDE_MOST of a cell. (Read from a coarser level, a wider
+// penumbra was drawn in that level's cells: they see too much to hold one
 // clean line.) (With every edge a pixel wide, the steps of the tracer's
 // distance field along an arch showed in its shadow on a wall metres past
 // it, Anthony 26 Nov 2026.)
@@ -2017,6 +2186,31 @@ float cone_map_penumbra(uint word, float far, int side) {
     float radius = uintBitsToFloat(cwork.w[CONE_MAP_HEAD + 8u]);
     return radius * max(far - near, 0.0) / max(near, CONE_TINY) * float(side) / (far * CONE_MAP_SPAN);
 }
+// Bilinear blend over the four cells around `at` for CONE_MAP_COVERED corner
+// cells: replaces a flat-shaded diamond block at sharp V-corners with a smooth
+// taper from its neighbouring edge and one-surface cells, at zero ray cost.
+float cone_map_covered_blend(uint cells, int side, vec2 at, float far, float slack, bool back, float soft) {
+    vec2 g = at - CONE_HALF;
+    ivec2 b = ivec2(floor(g));
+    vec2 w = g - vec2(b);
+    float sum = 0.0;
+    float wsum = 0.0;
+    for (int k = 0; k < 4; k++) {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        ivec2 c = clamp(b + o, ivec2(0), ivec2(side - 1));
+        vec2 wv = mix(vec2(1.0) - w, w, vec2(o));
+        float wt = wv.x * wv.y;
+        uint idx = cells + CONE_MAP_WORDS * uint(c.y * side + c.x);
+        uint cw = cwork.w[idx];
+        uint cm = (cw >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE;
+        float csoft = cm == CONE_MAP_EDGE ? max(soft, min(cone_map_penumbra(cw, far, side), CONE_MAP_WIDE_MOST)) : soft;
+        vec2 local = clamp(at - vec2(c), vec2(0.0), vec2(1.0));
+        sum += wt * cone_map_shows(cw, cwork.w[idx + 1u], local, far, slack, back, csoft);
+        wsum += wt;
+    }
+    return wsum > 0.0 ? sum / wsum : 0.0;
+}
+
 float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float slack) {
     vec3 toward = pos - from;
     float far = length(toward);
@@ -2024,17 +2218,17 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
     vec2 at = cone_oct(toward / far) * float(side);
     ivec2 base = min(ivec2(floor(at)), ivec2(side - 1));
     vec2 f = at - vec2(base);
-    // The edge's least half width in texels: a pixel's, or CONE_MAP_EDGE_WIDE.
+    // The edge's least half width in cells: a pixel's, or CONE_MAP_EDGE_WIDE.
     float per_pixel = CONE_HALVES * scene.view_right.w / float(pc.dims.y);
     float wide = max(per_pixel * length(pos - scene.eye.xyz), CONE_MAP_EDGE_WIDE);
     float soft = CONE_HALF * wide * float(side) / (far * CONE_MAP_SPAN);
-    uint texels = cone_map_texels(lamp, level);
-    uint first = texels + CONE_MAP_WORDS * uint(base.y * side + base.x);
+    uint cells = cone_map_cells(lamp, level);
+    uint first = cells + CONE_MAP_WORDS * uint(base.y * side + base.x);
     uint word = cwork.w[first];
     uint kind = (word >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE;
     cone_map_wide = 0.0;
     if (kind == CONE_MAP_ONE || kind == CONE_MAP_PLANE) {
-        // The texel is one surface: an edge in a texel beside it, where the
+        // The cell is one surface: an edge in a cell beside it, where the
         // pixel is within that edge's width of the side between them.
         vec2 to_side = min(f, vec2(1.0) - f);
         ivec2 step_ = ivec2(f.x < CONE_MAP_WIDE_MOST ? -1 : 1, f.y < CONE_MAP_WIDE_MOST ? -1 : 1);
@@ -2045,21 +2239,12 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
             if (away >= CONE_MAP_WIDE_MOST || any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, ivec2(side)))) {
                 continue;
             }
-            uint other = texels + CONE_MAP_WORDS * uint(t.y * side + t.x);
+            uint other = cells + CONE_MAP_WORDS * uint(t.y * side + t.x);
             uint beside = cwork.w[other];
             if (((beside >> CONE_MAP_MODE_SHIFT) & CONE_MAP_MODE) == CONE_MAP_EDGE) {
                 float penumbra = cone_map_penumbra(beside, far, side);
                 float reach = max(soft, min(penumbra, CONE_MAP_WIDE_MOST));
                 if (away < reach) {
-                    // The edge's line where it meets the side between the
-                    // two texels (the pixel's nearest point on that side),
-                    // fading into this texel's own answer over the width.
-                    // (The line carried on into this texel drew a dark
-                    // triangle in it wherever the line was not along the
-                    // side: this texel's rays all met one lit surface. With
-                    // the penumbra's width, half a texel, the triangles
-                    // stood along a lamp's shadow on a wall, Anthony
-                    // 27 Nov 2026.)
                     cone_map_wide = penumbra;
                     vec2 edge_at = vec2(o.x < 0 ? 0.0 : (o.x > 0 ? 1.0 : f.x), o.y < 0 ? 0.0 : (o.y > 0 ? 1.0 : f.y));
                     float there = cone_map_shows(beside, cwork.w[other + 1u], edge_at - vec2(o), far, slack, back, reach);
@@ -2071,6 +2256,16 @@ float cone_map_taps(uint lamp, int level, vec3 from, vec3 pos, bool back, float 
     } else if (kind == CONE_MAP_EDGE) {
         cone_map_wide = cone_map_penumbra(word, far, side);
         soft = max(soft, min(cone_map_wide, CONE_MAP_WIDE_MOST));
+    } else if (kind == CONE_MAP_COVERED) {
+        float held = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
+        vec2 fars = unpackHalf2x16(cwork.w[first + 1u]);
+        if (far <= held + min(slack, CONE_HALF * (fars.x - held))) {
+            return back ? 0.0 : 1.0;
+        }
+        if (back || far > fars.y + slack) {
+            return 0.0;
+        }
+        return cone_map_covered_blend(cells, side, at, far, slack, back, soft);
     }
     return cone_map_shows(word, cwork.w[first + 1u], f, far, slack, back, soft);
 }
@@ -2100,12 +2295,17 @@ float cone_lamp_lit(uint lamp, vec3 from, vec3 pos, bool back, int wanted, float
             // it, and the picture after turning away and back was sharper
             // than before (gate D).
             if (k == wanted && version != 0u) {
-                // For the next frame: this frame's list has run.
-                cwork.w[tile + 2u] = cwork.w[CONE_MAP_HEAD + 3u] + 1u;
+                // For the next frame: this frame's list has run. Guard against
+                // redundant writes so millions of pixels do not contend on the
+                // same tile header word in L2.
+                uint next_frame = cwork.w[CONE_MAP_HEAD + 3u] + 1u;
+                if (cwork.w[tile + 2u] != next_frame) {
+                    cwork.w[tile + 2u] = next_frame;
+                }
             }
             continue;
         }
-        float w = k == 0 ? 1.0 : clamp(float(now - cwork.w[tile + 1u]) / CONE_MAP_FADE_MS, 0.0, 1.0);
+        float w = (k == 0 || (cwork.w[tile + 3u] & CONE_MAP_TILE_REFINE_BIT) == 0u) ? 1.0 : clamp(float(now - cwork.w[tile + 1u]) / CONE_MAP_FADE_MS, 0.0, 1.0);
         if (w <= 0.0) {
             continue;
         }
@@ -2169,6 +2369,9 @@ float field_sun(vec3 pos, vec3 n) {
 // A sun share this close to 0 or 1 is taken as it is; between, the pixel
 // marches its own ray.
 const float CONE_SUN_EDGE = 0.02;
+const float CONE_SUN_RAY_LIFT = 0.02;
+const float CONE_SUN_RAY_SKINS = 2.0;
+const float CONE_SUN_RAY_PAST = 0.01;
 
 // The sun's light on the pixel: its share from the field (field_sun), lit
 // as the old direct pass lights a pixel (lamp_light, albedo over pi).
@@ -2178,41 +2381,74 @@ const float CONE_SUN_EDGE = 0.02;
 // (cone_sun.comp, march true) marches it: a few pixels in a hundred march,
 // and scattered among the others they held every thread beside them for the
 // length of their march (13 of the shade's 29 ms in Sponza).
-vec3 cone_sun(vec3 pos, vec3 n, bool two_sided, bool march, out bool edge) {
-    edge = false;
-    vec3 from = pos + n * CONE_SURFACE_LIFT;
-    LampList list = lamps_at(from);
-    vec3 sum = vec3(0.0);
-    float share = -1.0;
-    for (uint k = 0u; k < list.suns.y; k++) {
-        Lamp lamp = lamp_list_get(list, k);
-        if (lamp.pos.w <= CONE_SUN_MARK) {
-            continue;
-        }
-        vec3 target;
-        vec3 light = lamp_light(lamp, from, n, two_sided, target);
-        if (light.r + light.g + light.b > 0.0) {
-            if (share < 0.0) {
-                share = field_sun(pos, n);
-                // The voxels around the pixel see part of the sun: a shadow
-                // edge crosses them. The pixel marches its own thin ray
-                // through the field's finest levels for a crisp edge
-                // (Anthony, 25 Nov 2026); fully lit and fully shadowed pixels
-                // keep the voxels' share, and the bounce always does.
-                if (share > CONE_SUN_EDGE && share < 1.0 - CONE_SUN_EDGE) {
-                    edge = true;
-                    if (march) {
-                        // Not shadowed by the surface the pixel is on.
-                        cone_horizon_on = true;
-                        cone_horizon_at = pos;
-                        cone_horizon_n = n;
-                        share = 1.0 - sun_blocked(from, -normalize(lamp.pos.xyz), CONE_FINEST);
-                        cone_horizon_on = false;
-                    }
-                }
-            }
-            sum += light * share;
+bool cone_ray_hits_aabb(vec3 origin, vec3 inv_dir, vec3 bmin, vec3 bmax, float tmin) {
+    vec3 t0 = (bmin - origin) * inv_dir;
+    vec3 t1 = (bmax - origin) * inv_dir;
+    vec3 lo = min(t0, t1);
+    vec3 hi = max(t0, t1);
+    float enter = max(max(lo.x, lo.y), max(lo.z, tmin));
+    float exit_ = min(min(hi.x, hi.y), hi.z);
+    return exit_ >= enter;
+}
+
+bool cone_sun_hits_mover(vec3 origin, vec3 dir) {
+    uint count = min(cwork.w[CONE_MOVER_COUNT], CONE_MAX_MOVERS);
+    if (count == 0u) {
+        return false;
+    }
+    vec3 safe_dir = vec3(
+        abs(dir.x) > CONE_TINY ? dir.x : (dir.x < 0.0 ? -CONE_TINY : CONE_TINY),
+        abs(dir.y) > CONE_TINY ? dir.y : (dir.y < 0.0 ? -CONE_TINY : CONE_TINY),
+        abs(dir.z) > CONE_TINY ? dir.z : (dir.z < 0.0 ? -CONE_TINY : CONE_TINY)
+    );
+    vec3 inv_dir = vec3(1.0) / safe_dir;
+    for (uint m = 0u; m < count; m++) {
+        uint base = CONE_MOVER_DATA + m * CONE_MOVER_STRIDE;
+        vec3 bmin = cone_word3(base);
+        vec3 bmax = cone_word3(base + 3u);
+        if (cone_ray_hits_aabb(origin, inv_dir, bmin, bmax, CONE_SURFACE_LIFT)) {
+            return true;
         }
     }
-    return sum;
+    return false;
+}
+
+vec3 cone_sun(vec3 pos, vec3 n, bool two_sided, bool march, out bool edge) {
+    edge = false;
+    uint si = cwork.w[CONE_SUN_INDEX];
+    if (si >= scene.lamp_count) {
+        return vec3(0.0);
+    }
+    Lamp lamp = scene_lamp(si);
+    if (lamp.pos.w <= CONE_SUN_MARK) {
+        return vec3(0.0);
+    }
+    vec3 from = pos + n * CONE_SURFACE_LIFT;
+    vec3 target;
+    vec3 light = lamp_light(lamp, from, n, two_sided, target);
+    if (light.r + light.g + light.b <= 0.0) {
+        return vec3(0.0);
+    }
+    float share = field_sun(pos, n);
+    // The voxels around the pixel see part of the sun: a shadow edge crosses
+    // them. Moving solids are left out of the static field, so a sunlit pixel
+    // whose sun ray intersects any active mover's AABB also marches its exact
+    // shadow ray.
+    bool static_edge = share > CONE_SUN_EDGE && share < 1.0 - CONE_SUN_EDGE;
+    bool mover_edge = !static_edge && share >= 1.0 - CONE_SUN_EDGE
+        && cone_sun_hits_mover(from, -normalize(lamp.pos.xyz));
+    if (static_edge || mover_edge) {
+        edge = true;
+        if (march) {
+            SceneHit hit;
+            share = trace_ray(
+                from,
+                -normalize(lamp.pos.xyz),
+                max(CONE_SUN_RAY_LIFT, CONE_SUN_RAY_SKINS * mf_skin() + CONE_SUN_RAY_PAST),
+                CONE_REACH,
+                hit
+            ) ? 0.0 : 1.0;
+        }
+    }
+    return light * share;
 }

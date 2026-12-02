@@ -166,21 +166,9 @@ jobs:
             -p genos-render --test gpu_budget --test shader_loops --test particle_resident --test instance_stride \
             -p genos-stress --test lighting_ref_check --test lighting_ref_generate --test noise_gate \
             -- --test-threads=1
-          # The splotch gate. Limits stay in bounce_residual.rs. One lavapipe
-          # thread keeps the High hall inside the house pod's memory.
-          LP_NUM_THREADS=1 cargo test --locked -p genos-stress --test bounce_residual \
-            floor_speckle_is_under_the_bar_and_splotch_is_not -- --test-threads=1 --exact
-
-  fill-knockout:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: lavapipe and a headless Weston
-        run: |
-          bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config glslc glslang-tools spirv-tools
-      - name: presented-frame fill gate, passes and goes red with cache_fill knocked out
-        run: ./scripts/ci-fill-knockout.sh
+          # Cone-cascade stability and specular gates for the default lighting path.
+          LP_NUM_THREADS=1 cargo test --locked -p genos-render \
+            --test cone_stability --test cone_specular -- --test-threads=1
 
   gpu-integrity:
     runs-on: ${{ vars.GE_RUNNER == 'house' && fromJSON('["self-hosted","house","genos-engine"]') || 'ubuntu-latest' }}
