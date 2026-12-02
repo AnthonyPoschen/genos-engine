@@ -1,9 +1,27 @@
-#![expect(clippy::as_conversions, reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md")]
-#![expect(clippy::cast_lossless, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::cast_possible_truncation, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::cast_precision_loss, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::manual_midpoint, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
-#![expect(clippy::map_unwrap_or, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md")]
+#![expect(
+    clippy::as_conversions,
+    reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::cast_lossless,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::cast_possible_truncation,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::cast_precision_loss,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::manual_midpoint,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
+#![expect(
+    clippy::map_unwrap_or,
+    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+)]
 
 //! Mix loaded PCM into one device-rate stereo buffer.
 
@@ -20,6 +38,7 @@ pub fn allocating_mix_entries() -> u64 {
     ALLOCATING_MIX_ENTRIES.load(Ordering::Relaxed)
 }
 
+use crate::bus::{Bus, BusGain, BusGains};
 use crate::space::{distance_gain, doppler_ratio, pan_gains, transmission_gain};
 
 /// Where the listener is, which way they face, and how they move.
@@ -33,9 +52,10 @@ pub struct Listener {
 /// One playing clip.
 ///
 /// A positional clip takes Doppler, stereo balance, distance, and transmission.
-/// A non-positional clip is music or UI: the mix copies it with no pitch shift
-/// and no world loss. `transmission` replaces the barrier walk when the GPU
-/// pass already computed that gain.
+/// A non-positional clip is copied with no pitch shift and no world loss.
+/// `bus` picks World, Music, or UI and does not replace `positional`.
+/// `transmission` replaces the barrier walk when the GPU pass already computed
+/// that gain.
 #[derive(Clone, Copy, Debug)]
 pub struct Source<'a> {
     pub pcm: &'a Pcm,
@@ -43,6 +63,8 @@ pub struct Source<'a> {
     pub velocity: Vec3,
     pub looping: bool,
     pub positional: bool,
+    /// World, Music, or UI. [`Bus::for_positional`] is the default mapping.
+    pub bus: Bus,
     pub transmission: Option<f32>,
 }
 
@@ -56,8 +78,10 @@ pub struct Barrier {
 
 /// Mix `sources` into `frames` of interleaved stereo at `device_rate`.
 ///
-/// The returned buffer is the only allocation. The sum uses a stack scratch
-/// and [`mix_into`] does not allocate.
+/// Bus gains are unity, so this matches the pre-bus mix. The returned buffer
+/// is the only allocation. The sum uses a stack scratch and [`mix_into`] does
+/// not allocate.
+#[must_use]
 pub fn mix(
     sources: &[Source<'_>],
     listener: &Listener,
@@ -65,12 +89,34 @@ pub fn mix(
     device_rate: u32,
     frames: usize,
 ) -> Vec<i16> {
+    mix_buses(
+        sources,
+        listener,
+        barriers,
+        device_rate,
+        frames,
+        BusGains::UNITY,
+    )
+}
+
+/// [`mix`] with explicit bus gains. A silent bus adds nothing.
+///
+/// The returned buffer is the only allocation.
+#[must_use]
+pub fn mix_buses(
+    sources: &[Source<'_>],
+    listener: &Listener,
+    barriers: &[Barrier],
+    device_rate: u32,
+    frames: usize,
+    gains: BusGains,
+) -> Vec<i16> {
     ALLOCATING_MIX_ENTRIES.fetch_add(1, Ordering::Relaxed);
     if device_rate == 0 || frames == 0 {
         return Vec::new();
     }
     let mut out = vec![0i16; frames.saturating_mul(2)];
-    write_mix(&mut out, sources, listener, barriers, device_rate);
+    write_mix(&mut out, sources, listener, barriers, device_rate, gains);
     out
 }
 
@@ -82,6 +128,7 @@ fn write_mix(
     listener: &Listener,
     barriers: &[Barrier],
     device_rate: u32,
+    gains: BusGains,
 ) {
     let mut scratch = [0.0f32; SCRATCH_FRAMES * 2];
     let total = out.len() / 2;
@@ -100,7 +147,7 @@ fn write_mix(
                     listener,
                     barriers,
                     device_rate,
-                    1.0,
+                    gains.get(source.bus).factor(),
                     cursor0,
                 );
             }
@@ -111,7 +158,7 @@ fn write_mix(
     }
 }
 
-/// Add every voice into `out`.
+/// Add every voice into `out` at unity bus gains.
 ///
 /// `out` is interleaved stereo and is cleared first. The caller owns the
 /// buffer. This function does not allocate.
@@ -122,12 +169,82 @@ pub fn mix_into(
     barriers: &[Barrier],
     device_rate: u32,
 ) {
+    mix_into_buses(
+        out,
+        sources,
+        listener,
+        barriers,
+        device_rate,
+        BusGains::UNITY,
+    );
+}
+
+/// [`mix_into`] with explicit bus gains. This function does not allocate.
+pub fn mix_into_buses(
+    out: &mut [f32],
+    sources: &[Source<'_>],
+    listener: &Listener,
+    barriers: &[Barrier],
+    device_rate: u32,
+    gains: BusGains,
+) {
+    render_all(out, sources, listener, barriers, device_rate, gains, None);
+}
+
+/// Add one bus into `out`, scaled by `gain`, and clear the buffer first.
+///
+/// The world tail is [`crate::apply_reverb`] on a World buffer. Music and UI
+/// stay dry: render them here and add them after the tail. This function does
+/// not allocate.
+pub fn mix_bus_into(
+    out: &mut [f32],
+    sources: &[Source<'_>],
+    listener: &Listener,
+    barriers: &[Barrier],
+    device_rate: u32,
+    bus: Bus,
+    gain: BusGain,
+) {
+    let gains = BusGains::UNITY.set(bus, gain);
+    render_all(
+        out,
+        sources,
+        listener,
+        barriers,
+        device_rate,
+        gains,
+        Some(bus),
+    );
+}
+
+fn render_all(
+    out: &mut [f32],
+    sources: &[Source<'_>],
+    listener: &Listener,
+    barriers: &[Barrier],
+    device_rate: u32,
+    gains: BusGains,
+    only: Option<Bus>,
+) {
     out.fill(0.0);
     if device_rate == 0 || out.len() < 2 {
         return;
     }
     for source in sources {
-        let _ = render_source(out, source, listener, barriers, device_rate, 1.0, 0.0);
+        if let Some(bus) = only {
+            if source.bus != bus {
+                continue;
+            }
+        }
+        let _ = render_source(
+            out,
+            source,
+            listener,
+            barriers,
+            device_rate,
+            gains.get(source.bus).factor(),
+            0.0,
+        );
     }
 }
 
