@@ -582,38 +582,36 @@ mod probe_still_tests {
     }
 
     #[test]
-    fn a_settled_probe_only_frame_keeps_pixel_direct_and_compose() {
-        let mut off = LightingSettings::preset(LightingPreset::High);
-        off.world_cache.enabled = false;
-        let busy = groups(&off, false, true);
-        assert_eq!(busy.counts[B_CACHE_RAYS as usize], 0, "no world cache, no cache rays");
-        assert_eq!(busy.counts[B_PLACE as usize], 0);
-        assert_eq!(busy.counts[B_HIT as usize], 0);
-        assert_eq!(busy.counts[B_DIRECT as usize], 1);
-        assert_eq!(busy.counts[B_COMPOSE as usize], 1);
-        let quiet = groups(&off, true, true);
-        assert_eq!(quiet.counts[B_CACHE_RAYS as usize], 0);
-        assert_eq!(quiet.counts[B_HIT as usize], 0);
-        assert_eq!(quiet.counts[B_TRACE as usize], 0);
-        assert_eq!(quiet.counts[B_ATROUS as usize], 0);
-        assert_eq!(quiet.counts[B_DIRECT as usize], 1);
-        assert_eq!(quiet.counts[B_COMPOSE as usize], 1);
-        assert_eq!(quiet.pixel_only, 1);
+    fn cone_presets_do_not_schedule_old_surface_cache_passes() {
+        for preset in [
+            LightingPreset::High,
+            LightingPreset::Medium,
+            LightingPreset::Low,
+            LightingPreset::Gi1Bounce,
+        ] {
+            let settings = LightingSettings::preset(preset);
+            assert!(settings.cone.enabled, "{}", preset.name());
+            let busy = groups(&settings, false, true);
+            assert_eq!(busy.counts[B_CACHE_RAYS as usize], 0, "{}", preset.name());
+            assert_eq!(busy.counts[B_PLACE as usize], 0, "{}", preset.name());
+            assert_eq!(busy.counts[B_GATHER as usize], 0, "{}", preset.name());
+            assert_eq!(busy.counts[B_FILTER as usize], 0, "{}", preset.name());
+            assert_eq!(busy.counts[B_ATROUS as usize], 0, "{}", preset.name());
+        }
     }
 
     #[test]
-    fn a_settled_surface_cache_frame_keeps_the_ray_budget() {
-        let settings = LightingSettings::preset(LightingPreset::High);
-        let idle = groups(&settings, true, false);
-        assert_eq!(idle.counts[B_CACHE_RAYS as usize], 0, "no round, no cache rays");
-        assert!(idle.counts[B_DIRECT as usize] > 0);
-        let quiet = groups(&settings, true, true);
-        assert!(
-            quiet.counts[B_CACHE_RAYS as usize] > 0,
-            "a settled high frame still dispatches the cache budget"
-        );
-        assert!(quiet.counts[B_HIT as usize] > 0);
-        assert!(quiet.counts[B_DIRECT as usize] > 0);
+    fn fallback_schedules_direct_and_compose_without_a_cache() {
+        let fallback = LightingSettings::preset(LightingPreset::Fallback);
+        let busy = groups(&fallback, false, true);
+        assert_eq!(busy.counts[B_CACHE_RAYS as usize], 0);
+        assert_eq!(busy.counts[B_DIRECT as usize], 1);
+        assert_eq!(busy.counts[B_COMPOSE as usize], 1);
+        let bytes = pack_lighting_ctrl(&fallback, 0, 1.0, 0, 0);
+        let bits = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let bounce = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        assert_eq!(bounce, 0);
+        assert_eq!(bits & CTRL_GI, 0);
     }
 
     #[test]
@@ -628,160 +626,6 @@ mod probe_still_tests {
         assert_eq!(bits & CTRL_GI, 0, "no cache, so the shader must not index one");
         assert_eq!(bits & CTRL_BOUNCE_UNLIMITED, 0);
         assert_eq!(bits & CTRL_BOUNCE_READS, 0);
-        let high = pack_lighting_ctrl(&LightingSettings::preset(LightingPreset::High), 0, 1.0, 0, 0);
-        let high_bits = u32::from_le_bytes(high[0..4].try_into().unwrap());
-        let high_bounce = u32::from_le_bytes(high[8..12].try_into().unwrap());
-        assert_eq!(high_bounce, u32::MAX);
-        assert_ne!(high_bits & CTRL_GI, 0);
-        assert_ne!(high_bits & CTRL_BOUNCE_UNLIMITED, 0);
-    }
-
-    #[test]
-    fn lower_bounce_counts_record_fewer_dispatches() {
-        let counts = |bounce: u32| {
-            let mut settings = LightingSettings::preset(LightingPreset::High);
-            settings.bounce.count = bounce;
-            light_groups(&settings, 1, false, true, 320, 180, 40, 40 * 64, 8).counts
-        };
-        let zero = counts(0);
-        let one = counts(1);
-        let two = counts(2);
-        let sum = |counts: [u32; BUCKETS]| counts.iter().copied().sum::<u32>();
-        assert!(
-            sum(zero) < sum(one),
-            "bounce 0 dispatched {} and bounce 1 dispatched {}",
-            sum(zero),
-            sum(one)
-        );
-        assert!(
-            sum(one) <= sum(two),
-            "bounce 1 dispatched {} and bounce 2 dispatched {}",
-            sum(one),
-            sum(two)
-        );
-        assert_eq!(zero[B_PLACE as usize], 0);
-        assert_eq!(zero[B_TRACE as usize], 0);
-        assert_eq!(zero[B_CACHE_RAYS as usize], 0);
-        assert_eq!(zero[B_ATROUS as usize], 0);
-        assert_eq!(zero[B_HIT as usize], 0);
-        assert!(zero[B_DIRECT as usize] > 0);
-        assert!(zero[B_COMPOSE as usize] > 0);
-        assert_eq!(one[B_PLACE as usize], 0);
-        assert_eq!(one[B_TRACE as usize], 0);
-        assert_eq!(one[B_GATHER as usize], 0);
-        assert_eq!(one[B_FILTER as usize], 0);
-        assert!(one[B_CACHE_RAYS as usize] > 0);
-        assert!(one[B_DIRECT as usize] > 0);
-        assert!(one[B_COMPOSE as usize] > 0);
-        assert!(two[B_CACHE_RAYS as usize] > 0);
-        assert_eq!(two[B_ATROUS as usize], 0);
-        assert!(two[B_HIT as usize] > 0);
-        assert_eq!(two[B_PLACE as usize], 0);
-        assert_eq!(two[B_TRACE as usize], 0);
-        assert_eq!(two[B_GATHER as usize], 0);
-        assert_eq!(two[B_FILTER as usize], 0);
-    }
-
-    #[test]
-    fn a_moving_high_frame_does_not_schedule_the_fill_allocator() {
-        let high = LightingSettings::preset(LightingPreset::High);
-        let moving = groups(&high, false, true);
-        assert!(
-            moving.groups.iter().all(|g| g.2 != LIGHTING_ARGS + 4
-                && g.2 != LIGHTING_ARGS + 5
-                && g.2 != LIGHTING_ARGS + 6),
-            "the fill histogram and emit passes are gone"
-        );
-        let visit = moving.groups.iter().position(|g| g.2 == 1 && g.0 == 0);
-        let plan = moving.groups.iter().position(|g| g.2 == LIGHTING_ARGS);
-        assert!(visit < plan, "the args pass still follows the slot visit");
-    }
-
-    #[test]
-    fn a_cache_round_keeps_one_resolve_dispatch() {
-        let high = LightingSettings::preset(LightingPreset::High);
-        let moving = groups(&high, false, true);
-        let resolve: Vec<_> = moving
-            .groups
-            .iter()
-            .copied()
-            .filter(|g| g.0 == 6 && g.2 == LIGHTING_DENSE_ENTRIES)
-            .collect();
-        assert!(
-            moving.groups.len() <= 31,
-            "pass stamps stop before the ReSTIR queries ({})",
-            moving.groups.len()
-        );
-        assert_eq!(resolve.len(), 1, "the fill resolve phases are gone");
-        assert_eq!(resolve[0].1, 0);
-        let idle = groups(&high, true, false);
-        assert_eq!(
-            idle.groups.iter().filter(|g| g.0 == 6).count(),
-            0,
-            "a settled frame does not resolve"
-        );
-    }
-
-    #[test]
-    fn a_settled_high_frame_stays_on_the_tuned_idle_list() {
-        let high = LightingSettings::preset(LightingPreset::High);
-        let busy = groups(&high, false, true);
-        assert!(busy.counts[B_CACHE_RAYS as usize] > 0);
-        assert_eq!(busy.counts[B_ATROUS as usize], 0);
-        let quiet = groups(&high, true, false);
-        assert_eq!(quiet.pixel_only, 0);
-        assert_eq!(quiet.counts[B_DIRECT as usize], 1);
-        assert_eq!(quiet.counts[B_COMPOSE as usize], 1);
-        assert_eq!(quiet.counts[B_CACHE as usize], 1);
-        assert_eq!(quiet.counts[B_CACHE_RAYS as usize], 0);
-        assert_eq!(quiet.counts[B_ATROUS as usize], 0);
-        assert_eq!(quiet.groups.len(), 3);
-        assert!(
-            quiet.groups.iter().all(|g| g.2 != LIGHTING_ARGS + 4),
-            "a settled frame does not schedule fill"
-        );
-        assert_eq!(quiet.groups[1].0, SH_PREP_PASS);
-        assert_eq!(quiet.tags[1], B_CACHE);
-        assert_eq!(quiet.groups[2].0, 7);
-    }
-
-    #[test]
-    fn the_wavelet_is_not_dispatched() {
-        let high = LightingSettings::preset(LightingPreset::High);
-        let screen_groups = groups(&high, false, true);
-        let picture: Vec<_> = screen_groups
-            .groups
-            .iter()
-            .filter(|(pass, _, _)| *pass == 8)
-            .collect();
-        assert!(picture.is_empty(), "the screen wavelet is not a pass");
-        assert_eq!(screen_groups.atrous_stages, Vec::<u32>::new());
-        let mut hash_settings = high.clone();
-        hash_settings
-            .set_key("denoise_launch", "hash")
-            .expect("denoise_launch");
-        let hash = groups(&hash_settings, false, true);
-        let hash_atrous: Vec<_> = hash
-            .groups
-            .iter()
-            .filter(|(pass, _, _)| *pass == 8)
-            .collect();
-        assert!(hash_atrous.is_empty(), "the hash wavelet is not a pass");
-        let medium = groups(
-            &LightingSettings::preset(LightingPreset::Medium),
-            false,
-            true,
-        );
-        assert!(
-            medium.groups.iter().all(|(pass, _, _)| *pass != 8),
-            "medium does not launch the wavelet"
-        );
-        let bytes = pack_lighting_ctrl(&high, 0, 1.0, 0, 0);
-        let bits = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
-        assert_ne!(bits & CTRL_DENOISE_SCREEN, 0);
-        let off = pack_lighting_ctrl(&hash_settings, 0, 1.0, 0, 0);
-        let off_bits = u32::from_le_bytes(off[0..4].try_into().unwrap());
-        assert_eq!(off_bits & CTRL_DENOISE_SCREEN, 0);
     }
 
     #[test]
@@ -846,21 +690,5 @@ mod probe_still_tests {
         assert!(!restir_off_is_exact(false, LampPickMode::Reuse, LampShadeGate::Exact));
         assert!(!restir_off_is_exact(false, LampPickMode::Reuse, LampShadeGate::Random));
         assert!(!restir_off_is_exact(false, LampPickMode::Reuse, LampShadeGate::Broken));
-    }
-
-    #[test]
-    fn screen_probe_passes_are_not_dispatched() {
-        let mut on = LightingSettings::preset(LightingPreset::High);
-        on.surface_cache.sh_cells = true;
-        on.surface_cache.sh_texel_detail = true;
-        on.surface_cache.sh_probe_retire = true;
-        on.sanitize();
-        let groups = groups(&on, false, true);
-        assert_eq!(groups.counts[B_PLACE as usize], 0);
-        assert_eq!(groups.counts[B_GATHER as usize], 0);
-        assert_eq!(groups.counts[B_FILTER as usize], 0);
-        assert!(groups.counts[B_CACHE_RAYS as usize] > 0);
-        assert!(groups.counts[B_DIRECT as usize] > 0);
-        assert!(groups.counts[B_COMPOSE as usize] > 0);
     }
 }

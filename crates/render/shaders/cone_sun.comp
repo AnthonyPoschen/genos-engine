@@ -36,5 +36,6 @@ void main() {
         specular = cone_metal_direct(metal, toward, sun);
     }
     vec3 lit = lighting_unpack_rgb9e5(gbuf_word(pixel, 3u));
-    gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(lit + (cone_specular_view() ? specular : albedo * (1.0 / CONE_PI) * sun + specular));
+    float brdf = lighting_lambert(p);
+    gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(lit + (cone_specular_view() ? specular : albedo * brdf * sun + specular));
 }
