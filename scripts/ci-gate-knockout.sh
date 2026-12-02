@@ -15,6 +15,7 @@ tests=(
   "cone_stability:the_cone_cascades_drop_nothing_and_turn_back_to_the_same_frame:${CONE_CAP_GUARD:-cone_table_cap}"
   "cone_stability:a_turn_of_the_head_does_not_move_a_cone_probe:${CONE_SEAT_GUARD:-cone_field_seat}"
   "cone_stability:a_moved_lamp_lights_from_its_new_place_in_the_next_frame:${CONE_LAMP_GUARD:-cone_lamp_follow}"
+  "cone_stability:a_clip_volume_swap_keeps_the_presented_frame_steady:${CONE_CLIP_STABLE_GUARD:-cone_clip_stable}"
   "cone_specular:a_metal_shows_what_it_reflects:${CONE_SPECULAR_GUARD:-cone_specular}"
 )
 

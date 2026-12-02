@@ -5,7 +5,7 @@ knob("sun_speed", 0.0);
 camera(#{ position: [12.5, 1.7, 20.0], look_at: [12.5, 1.0, 8.0] });
 let settled = wait_settled(#{ timeout_frames: 400 });
 log(`settled ${settled.settled} after ${settled.frames} frames, ${settled.wall_ms} ms wall`);
-for mode in ["full", "direct", "bounce", "nobounce", "albedo", "normal", "depth", "texels"] {
+for mode in ["full", "direct", "bounce", "nobounce", "albedo", "normal", "depth", "voxels"] {
     shot(`view-${mode}`, mode);
 }
 let full = luminance(#{});
