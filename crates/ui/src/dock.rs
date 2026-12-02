@@ -12,12 +12,17 @@ const MIN_RATIO: f32 = 0.15;
 const MAX_RATIO: f32 = 0.85;
 
 /// Pull a split ratio into the range a drag is allowed to set.
+///
+/// A finite value outside the range takes the near end. Positive infinity
+/// takes the high end and negative infinity the low end, matching
+/// [`f32::clamp`]. NaN has no end, so it takes the low end and the panel
+/// stays open.
 #[must_use]
 pub fn clamp_ratio(ratio: f32) -> f32 {
-    if ratio.is_finite() {
-        ratio.clamp(MIN_RATIO, MAX_RATIO)
-    } else {
+    if ratio.is_nan() {
         MIN_RATIO
+    } else {
+        ratio.clamp(MIN_RATIO, MAX_RATIO)
     }
 }
 

@@ -22,4 +22,4 @@ pub use checks::{
     COMMANDS, LABEL_LIMIT, LEAF_TITLES, MENUS,
 };
 pub use pages::{parse_menu, setting_keys, DebugPage, DebugRow};
-pub use window::{prove, Editor};
+pub use window::{prove, Editor, HIERARCHY_ROW_H};

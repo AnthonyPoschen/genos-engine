@@ -79,10 +79,24 @@ pub fn check_label(label: &str) -> Result<(), String> {
 }
 
 /// True when `key` is F1–F12 with no modifier.
+///
+/// `F5` and the input name `key_f5` are the same key. A chord (`Ctrl+F5`)
+/// is not only an F key.
 #[must_use]
 pub fn f_key_only(key: &str) -> bool {
-    let rest = key.strip_prefix('F').unwrap_or("");
-    matches!(rest, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11" | "12")
+    let key = key.trim();
+    if key.is_empty() || key.contains('+') {
+        return false;
+    }
+    let name = key.strip_prefix("key_").unwrap_or(key);
+    let number = name
+        .strip_prefix('F')
+        .or_else(|| name.strip_prefix('f'))
+        .unwrap_or("");
+    matches!(
+        number,
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11" | "12"
+    )
 }
 
 /// Fail when the only binding is an F key.

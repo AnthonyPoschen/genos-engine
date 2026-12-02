@@ -15,7 +15,9 @@ use genos_ui::Rect;
 use crate::checks::{self, Command, COMMANDS, LEAF_TITLES};
 use crate::pages::{self, DebugPage};
 
-const ROW_H: f32 = 20.0;
+/// Height of one hierarchy row, in pixels. A pointer test uses this so a
+/// click lands on a row instead of the gap the layout does not draw.
+pub const HIERARCHY_ROW_H: f32 = 20.0;
 const VIEW: [f32; 2] = [1280.0, 720.0];
 
 /// One hierarchy row.
@@ -471,11 +473,11 @@ impl Editor {
         let rows = self.visible_rows();
         let mut cursor = content.y;
         for row in &rows {
-            if y >= cursor && y < cursor + ROW_H {
+            if y >= cursor && y < cursor + HIERARCHY_ROW_H {
                 let handle = row.handle;
                 return self.select(handle);
             }
-            cursor += ROW_H;
+            cursor += HIERARCHY_ROW_H;
         }
         Ok(())
     }
@@ -700,6 +702,9 @@ fn command_json() -> Value {
 /// The selection, the frame, a tab, or a menu label failed the check.
 pub fn prove(split_selection: bool) -> Result<(), String> {
     let mut editor = Editor::new();
+    if editor.page_titles().is_empty() {
+        return Err("debug menu produced no pages".into());
+    }
     if split_selection {
         editor.split_selection();
     }
@@ -708,6 +713,20 @@ pub fn prove(split_selection: bool) -> Result<(), String> {
     editor.drive(r#"{"do":"command","id":"frame_selection"}"#)?;
     editor.drive(r#"{"do":"ratio","id":1,"ratio":0.01}"#)?;
     let report = genos_json::parse(&editor.inspect())?;
+    let leaves = report
+        .get("leaves")
+        .and_then(Value::as_array)
+        .ok_or("inspect has no leaves")?;
+    if leaves.len() != 4 {
+        return Err(format!("leaf count is {}", leaves.len()));
+    }
+    let names: Vec<&str> = leaves
+        .iter()
+        .filter_map(|leaf| leaf.get("name").and_then(Value::as_str))
+        .collect();
+    if names != ["hierarchy", "viewport", "inspector", "debug"] {
+        return Err(format!("leaves are {names:?}"));
+    }
     let selection = report.get("selection").ok_or("inspect has no selection")?;
     let inspector = report.get("inspector").ok_or("inspect has no inspector")?;
     if selection != inspector {
@@ -720,13 +739,31 @@ pub fn prove(split_selection: bool) -> Result<(), String> {
     if kind != "solid" {
         return Err(format!("inspector kind is {kind}"));
     }
+    let frame = report
+        .get("frame")
+        .and_then(Value::as_array)
+        .ok_or("inspect has no frame")?;
+    let point: Vec<f64> = frame.iter().filter_map(Value::as_f64).collect();
+    let framed = |index: usize, want: f64| {
+        point
+            .get(index)
+            .is_some_and(|value| (*value - want).abs() <= 0.001)
+    };
+    if point.len() != 3 || !framed(0, 2.0) || !framed(1, 0.0) || !framed(2, 1.0) {
+        return Err(format!(
+            "frame is {point:?}, the child solid's world position is [2, 0, 1]"
+        ));
+    }
     let ratio = report
         .get("ratios")
         .and_then(Value::as_array)
-        .and_then(|rows| rows.first())
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("id").and_then(Value::as_i64) == Some(1))
+        })
         .and_then(|row| row.get("ratio"))
         .and_then(Value::as_f64)
-        .ok_or("inspect has no ratio")?;
+        .ok_or("split 1 has no ratio")?;
     if (ratio - 0.15).abs() > 0.001 {
         return Err(format!("ratio 0.01 stayed {ratio}"));
     }
@@ -743,6 +780,11 @@ pub fn prove(split_selection: bool) -> Result<(), String> {
     let depth = solid.get("depth").and_then(Value::as_i64).unwrap_or(0);
     if depth != 1 {
         return Err(format!("Solid 1 depth is {depth}"));
+    }
+    let same = selection.get("index") == solid.get("index")
+        && selection.get("generation") == solid.get("generation");
+    if !same {
+        return Err("selection handle is not the Solid 1 row".into());
     }
     Ok(())
 }

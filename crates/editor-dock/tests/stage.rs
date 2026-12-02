@@ -3,7 +3,7 @@
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use genos_editor_dock::{
-    check_key, f_key_only, fit_tab, parse_menu, prove, setting_keys, tab_keeps_words, Editor,
+    check_key, check_label, f_key_only, fit_tab, prove, tab_keeps_words, Editor, HIERARCHY_ROW_H,
 };
 use genos_json::Value;
 
@@ -18,6 +18,34 @@ fn a_split_selection_fails_the_check() {
     assert!(err.contains("inspector"), "{err}");
 }
 
+/// One data line of `menu.txt`: tab, then setting. Comments and blanks are out.
+fn menu_table(text: &str) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+        assert_eq!(parts.len(), 5, "{line}");
+        rows.push((parts[0].to_string(), parts[4].to_string()));
+    }
+    rows
+}
+
+/// The drawer's tab strip: first-seen tab order, later lines of that tab appended.
+fn pages_like_the_drawer(rows: &[(String, String)]) -> Vec<(String, Vec<String>)> {
+    let mut pages: Vec<(String, Vec<String>)> = Vec::new();
+    for (tab, setting) in rows {
+        if let Some(page) = pages.iter_mut().find(|page| &page.0 == tab) {
+            page.1.push(setting.clone());
+        } else {
+            pages.push((tab.clone(), vec![setting.clone()]));
+        }
+    }
+    pages
+}
+
 #[test]
 fn debug_rows_match_the_menu_file() {
     let text = include_str!("../../../crates/scene-program/menu.txt");
@@ -27,31 +55,65 @@ fn debug_rows_match_the_menu_file() {
     ))
     .expect("menu.txt");
     assert_eq!(text, disk);
-    let pages = parse_menu(text).expect("menu");
+    let table = menu_table(text);
+    let pages = pages_like_the_drawer(&table);
     let editor = Editor::new();
-    assert_eq!(editor.debug_settings(), setting_keys(&pages));
-    assert!(editor.debug_settings().contains(&"scene".to_string()));
-    assert!(editor.debug_settings().contains(&"lighting_gi".to_string()));
+    let flat: Vec<String> = pages.iter().flat_map(|(_, rows)| rows.clone()).collect();
+    assert_eq!(editor.debug_settings(), flat);
+    assert_eq!(
+        editor.page_titles(),
+        pages.iter().map(|(title, _)| title.clone()).collect::<Vec<_>>()
+    );
+    let scene = pages.iter().find(|page| page.0 == "Scene").expect("Scene");
+    assert_eq!(
+        scene.1,
+        ["scene", "checkpoint", "view", "lighting_preset", "sky"]
+    );
+    assert_eq!(pages.iter().filter(|page| page.0 == "Perf").count(), 1);
+    let perf = pages.iter().find(|page| page.0 == "Perf").expect("Perf");
+    let unfilled = perf.1.iter().position(|setting| setting == "unfilled_tint").expect("tint");
+    let fps = perf.1.iter().position(|setting| setting == "fps").expect("fps");
+    assert!(unfilled < fps, "the later Perf block stays on the Perf page");
 }
 
 #[test]
 fn menu_labels_and_f_keys_follow_the_rules() {
     assert!(f_key_only("F5"));
     assert!(f_key_only("F12"));
+    assert!(f_key_only("key_f1"));
+    assert!(f_key_only("key_f12"));
     assert!(!f_key_only("Ctrl+Shift+P"));
+    assert!(!f_key_only("Ctrl+F1"));
     assert!(check_key("F1").is_err());
+    assert!(check_key("key_f5").is_err());
     assert!(check_key("Ctrl+O").is_ok());
+    assert!(check_key("Ctrl+F1").is_ok());
+    assert!(check_label("Save the scene.").is_err());
+    assert!(check_label("Open demo").is_ok());
+    assert!(check_label(&"x".repeat(25)).is_err());
     let narrow = fit_tab("Hierarchy", 20.0);
     assert_eq!(narrow, "…");
     assert!(tab_keeps_words("Hierarchy", &narrow));
+    // Four cells fit "Hier" and not "Hier…". The label stays whole.
+    assert_eq!(fit_tab("Hierarchy", 48.0), "…");
+    assert_eq!(fit_tab("World cache", 80.0), "World…");
     assert!(tab_keeps_words("World cache", &fit_tab("World cache", 200.0)));
     let editor = Editor::new();
     editor.check_tabs([200.0, 160.0]).expect("tabs");
-    genos_editor_dock::check_commands(&parse_menu(include_str!(
+    genos_editor_dock::check_commands(&genos_editor_dock::parse_menu(include_str!(
         "../../../crates/scene-program/menu.txt"
     ))
     .expect("menu"))
     .expect("commands");
+}
+
+#[test]
+fn a_ratio_past_either_end_clamps_to_that_end() {
+    assert!((genos_ui::dock::clamp_ratio(0.01) - 0.15).abs() < 0.001);
+    assert!((genos_ui::dock::clamp_ratio(2.0) - 0.85).abs() < 0.001);
+    assert!((genos_ui::dock::clamp_ratio(f32::INFINITY) - 0.85).abs() < 0.001);
+    assert!((genos_ui::dock::clamp_ratio(f32::NEG_INFINITY) - 0.15).abs() < 0.001);
+    assert!((genos_ui::dock::clamp_ratio(f32::NAN) - 0.15).abs() < 0.001);
 }
 
 #[test]
@@ -84,19 +146,42 @@ fn a_pointer_on_a_row_selects_that_handle() {
     let mut editor = Editor::new();
     editor.open_demo();
     let report = genos_json::parse(&editor.inspect()).expect("json");
+    assert_eq!(
+        report.get("inspector_kind").and_then(Value::as_str),
+        Some("floor")
+    );
+    let rows = report.get("rows").and_then(Value::as_array).expect("rows");
+    let solid_at = rows
+        .iter()
+        .position(|row| row.get("name").and_then(Value::as_str) == Some("Solid 1"))
+        .expect("solid row");
     let leaves = report.get("leaves").and_then(Value::as_array).expect("leaves");
     let hierarchy = leaves
         .iter()
         .find(|leaf| leaf.get("name").and_then(Value::as_str) == Some("hierarchy"))
         .expect("hierarchy");
     let x = hierarchy.get("x").and_then(Value::as_f64).expect("x") + 4.0;
-    let y = hierarchy.get("y").and_then(Value::as_f64).expect("y") + 4.0;
+    let row = f64::from(u32::try_from(solid_at).expect("row index"));
+    let y = hierarchy.get("y").and_then(Value::as_f64).expect("y")
+        + row * f64::from(HIERARCHY_ROW_H)
+        + 4.0;
     let text = format!(r#"{{"do":"pointer","x":{x},"y":{y},"down":true}}"#);
     editor.drive(&text).expect("pointer");
     let after = genos_json::parse(&editor.inspect()).expect("json");
-    let kind = after
-        .get("inspector_kind")
-        .and_then(Value::as_str)
-        .expect("kind");
-    assert_eq!(kind, "floor");
+    assert_eq!(
+        after.get("inspector_kind").and_then(Value::as_str),
+        Some("solid")
+    );
+    let solid = rows
+        .iter()
+        .find(|row| row.get("name").and_then(Value::as_str) == Some("Solid 1"))
+        .expect("solid");
+    assert_eq!(
+        after.get("selection").and_then(|value| value.get("index")),
+        solid.get("index")
+    );
+    assert_eq!(
+        after.get("inspector").and_then(|value| value.get("generation")),
+        solid.get("generation")
+    );
 }

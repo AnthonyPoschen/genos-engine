@@ -8,11 +8,11 @@ A person, or an agent, opens a scene in the dock, selects an object in the hiera
 
 ## Intent
 
-- The engine does not depend on this crate. `genos-editor-dock` depends on `genos-scene` and `genos-ui`.
+- The engine does not depend on this crate. `genos-editor-dock` depends on `genos-scene` and `genos-ui`. A `cargo metadata` check fails when a crate under `crates/` that is not itself an editor crate names an editor crate. `deny.toml` bans `genos-editor-dock` except as a dependency of `genos-editor-debug`.
 - The dock tree is `genos_ui::dock::editor_tree`. This crate names the leaves Hierarchy, Viewport, Inspector, and Debug.
 - A selection is one scene handle. The hierarchy and the inspector read that handle.
 - A menu label has no explanatory sentence. A tab label is one line and never breaks inside a word. No command is bound only to F1–F12.
-- The debug rows are the settings in `crates/scene-program/menu.txt`, in that file's order.
+- The debug rows are the settings in `crates/scene-program/menu.txt`. Pages follow the drawer's tabs: first-seen tab order, rows in file order inside a tab, and a later block of the same tab appended to that page.
 
 ## Code
 
@@ -53,3 +53,4 @@ ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch
 | Ratio closed a panel | A split was dragged to nothing | `drive` `ratio` and `inspect` field `ratios`; 0.01 clamps to 0.15 |
 | Layout overflow | A tab or a menu label wraps or becomes a sentence | `check_tabs` and `check_commands` |
 | Lost snapshot | Restore did not put the selection back | `remember`, then `restore`; `inspect` matches |
+| Boundary | A crate under `crates/` that is not an editor crate names one | `a_runtime_crate_does_not_depend_on_an_editor_crate` reads `cargo metadata` |
