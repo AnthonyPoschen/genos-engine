@@ -63,14 +63,9 @@ struct MediaModules {
     check: PathBuf,
     inject: PathBuf,
     integrate: PathBuf,
-    texel_detail: PathBuf,
-    texel_detail_ro: PathBuf,
-    texel_detail_slide: PathBuf,
-    texel_detail_compose_lattice: PathBuf,
-    texel_ray_cut: PathBuf,
 }
 
-/// Media and froxel modules, and the two compile-only checks that sit with them.
+/// Media and froxel modules, and the compile-only checks that sit with them.
 fn compile_media_modules(out: &std::path::Path) -> MediaModules {
     // Compile check only: no pass includes lighting_check.comp yet.
     let _lighting_check = compile(
@@ -90,54 +85,7 @@ fn compile_media_modules(out: &std::path::Path) -> MediaModules {
             "shaders/froxel_integrate.comp",
             &out.join("froxel_integrate.comp.spv"),
         ),
-        texel_detail: compile_texel_detail(
-            "shaders/texel_detail_prod.comp",
-            &out.join("texel_detail_prod.comp.spv"),
-            &[],
-            true,
-        ),
-        // Same production function, compose's read-only specialization.
-        // PROD_READONLY drops the writing rows and folds the fixture's one head
-        // to literals. Dead arms are then removed, and large functions get
-        // DontInline. Without that fold the reader was killed on a 16 GiB
-        // lavapipe cgroup (anon-rss 14711896 kB) before its assertions.
-        texel_detail_ro: compile_texel_detail(
-            "shaders/texel_detail_prod.comp",
-            &out.join("texel_detail_prod_ro.comp.spv"),
-            &["-DLIGHTING_SC_WRITES=false", "-DPROD_READONLY=1"],
-            true,
-        ),
-        // Lean slide measurement: no screen-probe include, no 37-row fixture.
-        texel_detail_slide: compile_texel_detail(
-            "shaders/texel_detail_prod.comp",
-            &out.join("texel_detail_prod_slide.comp.spv"),
-            &["-DPROD_SLIDE_ONLY=1"],
-            true,
-        ),
-        // Compose stored-id lattice load (GENOS_COMPOSE_NO_WALK). Locks the
-        // warm-up prior path lighting_compose.comp actually runs; slide's
-        // warm_ok is the live gather only.
-        texel_detail_compose_lattice: compile_texel_detail(
-            "shaders/texel_detail_prod.comp",
-            &out.join("texel_detail_prod_compose_lattice.comp.spv"),
-            &["-DPROD_COMPOSE_LATTICE=1", "-DGENOS_COMPOSE_NO_WALK=1"],
-            true,
-        ),
-        // One specialization. No screen-probe include and no DontInline edit.
-        texel_ray_cut: compile(
-            "shaders/texel_ray_cut_prod.comp",
-            &out.join("texel_ray_cut_prod.comp.spv"),
-        ),
     };
-    // Not embedded. The two modules above are the lavapipe fixture and keep
-    // the neighbour walk. Picture compose defines GENOS_COMPOSE_NO_WALK, and
-    // this file calls the same helpers, so that define has to compile too.
-    let _ = compile_texel_detail(
-        "shaders/texel_detail_prod.comp",
-        &out.join("texel_detail_prod_no_walk.comp.spv"),
-        &["-DGENOS_COMPOSE_NO_WALK=1"],
-        false,
-    );
     // Not embedded: catches errors in a piece no pass includes yet.
     let reflections_check = "shaders/reflections_check.comp";
     println!("cargo:rerun-if-changed={reflections_check}");
@@ -235,7 +183,7 @@ fn write_shader_glue(
     std::fs::write(
         &glue,
         format!(
-            "pub static VERT_SPV: &[u8] = include_bytes!(\"{}\");\npub static FRAG_SPV: &[u8] = include_bytes!(\"{}\");\npub static DEPTH_MASK_SPV: &[u8] = include_bytes!(\"{}\");\npub static WIRE_VERT_SPV: &[u8] = include_bytes!(\"{}\");\npub static WIRE_FRAG_SPV: &[u8] = include_bytes!(\"{}\");\npub static AUDIO_SPV: &[u8] = include_bytes!(\"{}\");\npub static FXAA_SPV: &[u8] = include_bytes!(\"{}\");\npub static MEDIA_CHECK_SPV: &[u8] = include_bytes!(\"{}\");\npub static FROXEL_INJECT_SPV: &[u8] = include_bytes!(\"{}\");\npub static FROXEL_INTEGRATE_SPV: &[u8] = include_bytes!(\"{}\");\npub static TEXEL_DETAIL_PROD_SPV: &[u8] = include_bytes!(\"{}\");\npub static TEXEL_DETAIL_PROD_RO_SPV: &[u8] = include_bytes!(\"{}\");\npub static TEXEL_DETAIL_PROD_SLIDE_SPV: &[u8] = include_bytes!(\"{}\");\npub static TEXEL_DETAIL_PROD_COMPOSE_LATTICE_SPV: &[u8] = include_bytes!(\"{}\");\npub static TEXEL_RAY_CUT_SPV: &[u8] = include_bytes!(\"{}\");\n",
+            "pub static VERT_SPV: &[u8] = include_bytes!(\"{}\");\npub static FRAG_SPV: &[u8] = include_bytes!(\"{}\");\npub static DEPTH_MASK_SPV: &[u8] = include_bytes!(\"{}\");\npub static WIRE_VERT_SPV: &[u8] = include_bytes!(\"{}\");\npub static WIRE_FRAG_SPV: &[u8] = include_bytes!(\"{}\");\npub static AUDIO_SPV: &[u8] = include_bytes!(\"{}\");\npub static FXAA_SPV: &[u8] = include_bytes!(\"{}\");\npub static MEDIA_CHECK_SPV: &[u8] = include_bytes!(\"{}\");\npub static FROXEL_INJECT_SPV: &[u8] = include_bytes!(\"{}\");\npub static FROXEL_INTEGRATE_SPV: &[u8] = include_bytes!(\"{}\");\n",
             raster.vert.display(),
             raster.frag.display(),
             raster.depth_mask.display(),
@@ -245,12 +193,7 @@ fn write_shader_glue(
             raster.fxaa.display(),
             media.check.display(),
             media.inject.display(),
-            media.integrate.display(),
-            media.texel_detail.display(),
-            media.texel_detail_ro.display(),
-            media.texel_detail_slide.display(),
-            media.texel_detail_compose_lattice.display(),
-            media.texel_ray_cut.display()
+            media.integrate.display()
         ),
     )
     .unwrap();
@@ -362,8 +305,6 @@ fn rerun_shader_pieces() {
         "froxel_common.glsl",
         "froxel_inject.comp",
         "froxel_integrate.comp",
-        "texel_detail_prod.comp",
-        "texel_ray_cut_prod.comp",
         "froxel_compose.glsl",
         "lighting_check.comp",
         "lighting_sh_drain.comp",
@@ -524,231 +465,6 @@ fn compile(src: &str, dest: &std::path::Path) -> PathBuf {
 fn compile_glslc_define(src: &str, dest: &std::path::Path, define: &str) -> PathBuf {
     let flag = format!("-D{define}");
     compile_args(src, dest, &[&flag])
-}
-
-/// The lavapipe fixture, and the compile check that passes
-/// `GENOS_COMPOSE_NO_WALK`. Inlining the compose function at every mover
-/// shade makes the compiler heap exceed a 16 GB software-test budget.
-/// `DontInline` does not change the GLSL those functions run. The embedded
-/// fixture keeps the neighbour walk. Every compose compile defines
-/// `GENOS_COMPOSE_NO_WALK`. `tests/shader_defines.rs` compiles each production
-/// define combination, including that one on this file.
-fn compile_texel_detail(
-    src: &str,
-    dest: &std::path::Path,
-    extra: &[&str],
-    dont_inline: bool,
-) -> PathBuf {
-    let path = compile_args(src, dest, extra);
-    if extra.iter().any(|flag| flag.contains("PROD_READONLY")) {
-        fold_readonly_module(&path);
-    }
-    if !dont_inline {
-        return path;
-    }
-    let mut bytes = std::fs::read(&path).expect("texel detail spirv");
-    let mut i = 5usize;
-    let n = bytes.len() / 4;
-    let mut fn_ctrl: Option<usize> = None;
-    let mut fn_start = 0usize;
-    while i < n {
-        let word = u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("spirv word"));
-        let count = usize::try_from(word >> 16).expect("spirv word count");
-        let op = word & 0xffff;
-        if count == 0 || i + count > n {
-            panic!("texel detail spirv is truncated");
-        }
-        if op == 54 && count >= 4 {
-            fn_ctrl = Some(i + 3);
-            fn_start = i;
-        } else if op == 56 {
-            // Only the large functions. Marking every helper DontInline keeps a
-            // separate copy of each and the compiler heap does not fit.
-            if let Some(ctrl_i) = fn_ctrl {
-                if i - fn_start > 200 {
-                    let at = ctrl_i * 4;
-                    let ctrl =
-                        u32::from_le_bytes(bytes[at..at + 4].try_into().expect("spirv control"));
-                    let ctrl = (ctrl & !1) | 2;
-                    bytes[at..at + 4].copy_from_slice(&ctrl.to_le_bytes());
-                }
-            }
-            fn_ctrl = None;
-        }
-        i += count;
-    }
-    std::fs::write(&path, &bytes).expect("write texel detail spirv");
-    path
-}
-
-const OP_CONSTANT_TRUE: u32 = 41;
-const OP_CONSTANT_FALSE: u32 = 42;
-const OP_CONSTANT: u32 = 43;
-const OP_CONSTANT_NULL: u32 = 46;
-const OP_FUNCTION: u32 = 54;
-const OP_FUNCTION_END: u32 = 56;
-const OP_FUNCTION_CALL: u32 = 57;
-const OP_LOAD: u32 = 61;
-const OP_STORE: u32 = 62;
-const OP_ACCESS_CHAIN: u32 = 65;
-const OP_COPY_OBJECT: u32 = 83;
-const OP_RETURN: u32 = 253;
-const OP_RETURN_VALUE: u32 = 254;
-
-fn spirv_words(bytes: &[u8]) -> Vec<u32> {
-    if !bytes.len().is_multiple_of(4) {
-        panic!("spirv length {} is not a multiple of 4", bytes.len());
-    }
-    let (chunks, _) = bytes.as_chunks::<4>();
-    chunks
-        .iter()
-        .map(|chunk| u32::from_le_bytes(*chunk))
-        .collect()
-}
-
-fn spirv_bytes(words: &[u32]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(words.len() * 4);
-    for word in words {
-        bytes.extend_from_slice(&word.to_le_bytes());
-    }
-    bytes
-}
-
-fn spirv_instruction(words: &[u32], index: usize) -> (usize, u32) {
-    let word = words.get(index).copied().expect("spirv word");
-    let count = usize::try_from(word >> 16).expect("spirv word count");
-    if count == 0 || index + count > words.len() {
-        panic!("readonly spirv is truncated");
-    }
-    (count, word & 0xffff)
-}
-
-fn module_constants(words: &[u32]) -> std::collections::BTreeSet<u32> {
-    let mut constants = std::collections::BTreeSet::new();
-    let mut index = 5usize;
-    while index < words.len() {
-        let (count, op) = spirv_instruction(words, index);
-        if op == OP_FUNCTION {
-            break;
-        }
-        if matches!(
-            op,
-            OP_CONSTANT | OP_CONSTANT_TRUE | OP_CONSTANT_FALSE | OP_CONSTANT_NULL
-        ) && count >= 3
-        {
-            constants.insert(words[index + 2]);
-        }
-        index += count;
-    }
-    constants
-}
-
-/// Functions whose body only returns one module-scope constant. A call to one
-/// of these is the constant: both arms of the caller's branch stay in the
-/// module until that call is a copy.
-fn trivial_returns(
-    words: &[u32],
-    constants: &std::collections::BTreeSet<u32>,
-) -> std::collections::BTreeMap<u32, u32> {
-    let mut found = std::collections::BTreeMap::new();
-    let mut index = 5usize;
-    while index < words.len() {
-        let (count, op) = spirv_instruction(words, index);
-        if op != OP_FUNCTION || count < 3 {
-            index += count;
-            continue;
-        }
-        let id = words[index + 2];
-        index += count;
-        let mut returned: Option<u32> = None;
-        let mut rejected = false;
-        let mut ended = false;
-        while index < words.len() {
-            let (inner, inner_op) = spirv_instruction(words, index);
-            if matches!(
-                inner_op,
-                OP_LOAD | OP_STORE | OP_ACCESS_CHAIN | OP_FUNCTION_CALL | OP_RETURN
-            ) {
-                rejected = true;
-            }
-            if inner_op == OP_RETURN_VALUE {
-                if returned.is_some() {
-                    rejected = true;
-                }
-                returned = Some(words[index + 1]);
-            }
-            index += inner;
-            if inner_op == OP_FUNCTION_END {
-                ended = true;
-                break;
-            }
-        }
-        if ended && !rejected {
-            if let Some(value) = returned {
-                if constants.contains(&value) {
-                    found.insert(id, value);
-                }
-            }
-        }
-    }
-    found
-}
-
-fn inline_constant_returns(words: &mut [u32]) -> usize {
-    let constants = module_constants(words);
-    let trivial = trivial_returns(words, &constants);
-    let mut replaced = 0usize;
-    let mut index = 5usize;
-    while index < words.len() {
-        let (count, op) = spirv_instruction(words, index);
-        if op == OP_FUNCTION_CALL && count == 4 {
-            let callee = words[index + 3];
-            if let Some(constant) = trivial.get(&callee) {
-                words[index] = (4 << 16) | OP_COPY_OBJECT;
-                words[index + 3] = *constant;
-                replaced += 1;
-            }
-        }
-        index += count;
-    }
-    replaced
-}
-
-/// The read-only fixture uses one head. The shader macros turn that head into
-/// literals, but glslc still leaves the helpers that *call* those literals as
-/// real functions, so both arms survive. Copy the constant returns, then let
-/// spirv-opt drop the dead arms. `simplify-instructions` stays off: it can
-/// reassociate floats, and the fixture's thresholds are frozen.
-fn fold_readonly_module(path: &std::path::Path) {
-    let folded = path.with_extension("fold.spv");
-    let mut bytes = std::fs::read(path).expect("read readonly spirv");
-    for _ in 0..8 {
-        let mut words = spirv_words(&bytes);
-        let replaced = inline_constant_returns(&mut words);
-        bytes = spirv_bytes(&words);
-        std::fs::write(path, &bytes).expect("write readonly spirv");
-        let status = Command::new("spirv-opt")
-            .args([
-                "--ccp",
-                "--eliminate-dead-code-aggressive",
-                "--eliminate-dead-functions",
-                "--eliminate-dead-branches",
-                path.to_str().unwrap(),
-                "-o",
-                folded.to_str().unwrap(),
-            ])
-            .status()
-            .expect("spirv-opt (package spirv-tools)");
-        if !status.success() {
-            panic!("spirv-opt failed for {}", path.display());
-        }
-        bytes = std::fs::read(&folded).expect("read folded spirv");
-        if replaced == 0 {
-            break;
-        }
-    }
-    let _ = std::fs::remove_file(&folded);
-    std::fs::write(path, &bytes).expect("write folded spirv");
 }
 
 fn compile_args(src: &str, dest: &std::path::Path, extra: &[&str]) -> PathBuf {

@@ -376,6 +376,8 @@ const ID_HDR_ADAPT_BRIGHT: u32 = 5117;
 const ID_HDR_BLOOM: u32 = 5200;
 /// The "Save look to scene" button of the Output page.
 const ID_HDR_SAVE: u32 = 5300;
+/// The "Reset cascades" button of the Cascades page.
+const ID_CONE_RESET: u32 = 5301;
 
 mod menu_layout;
 mod session;
@@ -388,28 +390,11 @@ use menu_layout::{load_menu_layout, menu_folds, section_id, strip_id, tab_id, Me
 /// Ordered grades and numeric knobs. An on/off switch is not in this list.
 const SLIDER_KNOBS: &[&str] = &[
     "lighting_preset",
-    "lighting_bounces",
-    "lighting_direct_lights",
-    "lighting_direct_refresh",
-    "lighting_direct_scale",
-    "lighting_lamp_pick_samples",
-    "lighting_lamp_pick_candidates",
-    "lighting_lamp_pick_radius",
-    "lighting_lamp_pick_history",
-    "lighting_restir_spatial_neighbors",
-    "lighting_restir_spatial_radius",
-    "lighting_restir_resolution_scale",
-    "lighting_restir_candidates",
-    "lighting_gi_refresh",
-    "lighting_budget_shift",
-    "lighting_surface_cache_firefly_sigma",
-    "lighting_surface_cache_ray_budget",
-    "lighting_surface_cache_dormant_rays",
-    "lighting_world_stale",
-    "lighting_denoise_iters",
-    "lighting_denoise_variance",
-    "lighting_screen_verify",
-    "lighting_world_verify",
+    "lighting_cone_probe_px",
+    "lighting_cone_theta",
+    "lighting_cone_count",
+    "lighting_cone_lamp_radius",
+    "lighting_cone_lamp_map_tiles",
     "density",
     "height",
     "thickness",
@@ -426,10 +411,10 @@ const SLIDER_KNOBS: &[&str] = &[
 ];
 /// Unordered choices. A long list of scenes uses the same dropdown.
 const DROP_KNOBS: &[&str] = &[
-    "lighting_shadow_filter",
+    "lighting_cone_view",
+    "lighting_cone_finest_probe",
+    "lighting_cone_shade_scale",
     "lighting_ambient",
-    "lighting_lamp_pick",
-    "lighting_surface_cache_blend",
     "fog_view",
     // The mesh viewer's choices. New names go at the end: the menu ID is the index.
     "mesh_pick",
@@ -439,9 +424,8 @@ const DROP_KNOBS: &[&str] = &[
     "mesh_session",
     "mesh_workspace",
 ];
-const VIEWS: [&str; 10] = [
-    "full", "direct", "bounce", "albedo", "normal", "depth", "texels", "variance", "path",
-    "voxels",
+const VIEWS: [&str; 9] = [
+    "full", "direct", "bounce", "albedo", "normal", "depth", "variance", "path", "voxels",
 ];
 
 struct Options {
@@ -736,7 +720,7 @@ fn run() -> Result<i32, String> {
     tools.set_out_dir(opts.out.join("shots"));
     tools.set_gi_dir(opts.out.join("gi"));
     if opts.unfilled {
-        tools.set_view(ViewMode::Texels);
+        tools.set_view(ViewMode::Voxels);
     }
     if opts.frames.is_some() || opts.script.is_some() {
         tools.set_fixed_step(Some(STEP));
@@ -990,6 +974,8 @@ fn run() -> Result<i32, String> {
                                 app.scene().menu.docked = docked;
                             } else if id == ID_HDR_SAVE {
                                 app.save_look_from_menu();
+                            } else if id == ID_CONE_RESET {
+                                app.reset_cone_from_menu();
                             } else if folds.iter().any(|fold| fold.id == id) {
                                 save_menu_folds(&opts.out, &ui, &folds)?;
                             } else if let Some(name) = tab_title(&menu, id) {
@@ -1223,7 +1209,8 @@ fn run() -> Result<i32, String> {
         }
         drawn += 1;
         let last = opts.frames.is_some_and(|limit| drawn >= limit);
-        let want_read = tools_read || last;
+        let shot = genos_mcp::take_shot_request();
+        let want_read = tools_read || last || shot;
         // The box or the lasso being dragged in a mesh scene.
         #[cfg(feature = "mesh")]
         let outline = app.mesh.as_ref().map(mesh_view::MeshView::region_outline).unwrap_or_default();
@@ -1273,6 +1260,14 @@ fn run() -> Result<i32, String> {
                     "genos-startup pipeline {name}: {:.1} ms",
                     took.as_secs_f64() * 1000.0
                 );
+            }
+        }
+        if shot {
+            match pixels.as_deref() {
+                Some(pixels) if !pixels.is_empty() => {
+                    genos_mcp::finish_shot(&png::encode_png(renderer.width(), renderer.height(), pixels));
+                }
+                _ => genos_mcp::requeue_shot(),
             }
         }
         tools.after_draw(
@@ -1557,11 +1552,12 @@ fn mesh_show(_root: &Path, workspace: &str, _sun: Option<&Sun>, _sky: Option<[f3
 #[cfg(feature = "mesh")]
 fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lamp]) -> Result<World, String> {
     let workspace = mesh_view::load_shown(dir)?;
+    let lift = -workspace.min[1];
+    genos_mcp::inspect::publish_mesh(&mesh_view::inspection(&workspace, lift));
     let size = (0..3)
         .map(|axis| workspace.max[axis] - workspace.min[axis])
         .fold(0.0f32, f32::max);
     let reach = (size * MESH_GROUND_SCALE).max(MESH_GROUND_MIN);
-    let lift = -workspace.min[1];
     let mut scene = {
         let mut __scene = Scene::from_lists(
             Floor {
@@ -2012,6 +2008,21 @@ impl App {
             }
         };
         self.look_note = line;
+    }
+
+    /// Reset cone-traced cascade settings to the active preset's defaults,
+    /// keeping `cone.enabled` as currently set.
+    fn reset_cone_from_menu(&mut self) {
+        let preset_name = {
+            let lighting = &mut self.scene().lighting;
+            let enabled = lighting.cone.enabled;
+            let mut defaults = genos_scene::LightingSettings::preset(lighting.preset).cone;
+            defaults.enabled = enabled;
+            lighting.cone = defaults;
+            lighting.sanitize();
+            lighting.preset.name()
+        };
+        self.note(&format!("reset cone cascades to {preset_name} defaults"));
     }
 
     fn scene_ref(&self) -> &Scene {
@@ -2471,10 +2482,10 @@ impl Host for App {
                 view.overlay_stale = true;
             } else if name == "mesh_clip" {
                 let clips: Vec<String> = view.workspace.iter().flat_map(|w| w.clips.iter().map(|c| c.name.clone())).collect();
-                let pick = (value.round().max(0.0) as usize).checked_sub(1).and_then(|i| clips.get(i).cloned());
+                let pick = round_index(value).checked_sub(1).and_then(|i| clips.get(i).cloned());
                 view.set_pose(pick.map(|clip| (clip, 0.0)))?;
             } else if let Some((clip, _)) = view.pose.clone() {
-                view.set_pose(Some((clip, value.max(0.0) as f32)))?;
+                view.set_pose(Some((clip, genos_math::f32_from_f64(value.max(0.0)))))?;
             }
             self.refresh_mesh_overlay();
             return Ok(());
@@ -2510,7 +2521,7 @@ impl Host for App {
         #[cfg(feature = "mesh")]
         if name == "mesh_replay" {
             let view = self.mesh.as_mut().ok_or("mesh_replay needs a mesh scene")?;
-            view.scrub(value.round().max(0.0) as u64)?;
+            view.scrub(u64::try_from(round_index(value)).unwrap_or(u64::MAX))?;
             self.follow_mesh();
             self.refresh_mesh_overlay();
             return Ok(());
@@ -2518,7 +2529,7 @@ impl Host for App {
         #[cfg(feature = "mesh")]
         if name == "mesh_shade" {
             let view = self.mesh.as_mut().ok_or("mesh_shade needs a mesh scene")?;
-            let at = (value.round().max(0.0) as usize).min(mesh_view::SHADES.len() - 1);
+            let at = round_index(value).min(mesh_view::SHADES.len() - 1);
             view.shade = mesh_view::SHADES[at].to_string();
             view.display_stale = true;
             return Ok(());
@@ -2530,7 +2541,7 @@ impl Host for App {
         #[cfg(feature = "mesh")]
         if name == "mesh_workspace" {
             let view = self.mesh.as_mut().ok_or("mesh_workspace needs a mesh scene")?;
-            let dir = view.found.get(value.round().max(0.0) as usize).ok_or("no such workspace")?.clone();
+            let dir = view.found.get(round_index(value)).ok_or("no such workspace")?.clone();
             mesh_view::set_workspace(Some(dir));
             // Look now, not at the next poll.
             view.rebuild = true;
@@ -2543,13 +2554,13 @@ impl Host for App {
         #[cfg(feature = "mesh")]
         if name == "mesh_session" {
             let view = self.mesh.as_mut().ok_or("mesh_session needs a mesh scene")?;
-            return view.pick_session(value.round().max(0.0) as usize);
+            return view.pick_session(round_index(value));
         }
         #[cfg(feature = "mesh")]
         if name == "mesh_solo" {
             let view = self.mesh.as_mut().ok_or("mesh_solo needs a mesh scene")?;
             let objects: Vec<u64> = view.workspace.iter().flat_map(|w| w.parts.iter().map(|p| p.object)).collect();
-            let at = value.round().max(0.0) as usize;
+            let at = round_index(value);
             view.hidden = match at.checked_sub(1).and_then(|i| objects.get(i)) {
                 Some(keep) => objects.iter().copied().filter(|id| id != keep).collect(),
                 None => std::collections::BTreeSet::new(),
@@ -2560,7 +2571,7 @@ impl Host for App {
         #[cfg(feature = "mesh")]
         if name == "mesh_pick" {
             let view = self.mesh.as_mut().ok_or("mesh_pick needs a mesh scene")?;
-            let at = (value.round().max(0.0) as usize).min(mesh_view::PICK_MODES.len() - 1);
+            let at = round_index(value).min(mesh_view::PICK_MODES.len() - 1);
             view.pick_mode = mesh_view::PICK_MODES[at].to_string();
             return Ok(());
         }
@@ -2742,6 +2753,7 @@ fn cooked_dir() -> Option<PathBuf> {
 }
 
 fn build_entry(root: &Path, entry: &Entry) -> Result<Show, String> {
+    genos_mcp::inspect::clear_attached();
     match &entry.kind {
         Kind::Stress(spec) => {
             let scale = Scale::parse(&spec.scale)?;
@@ -2854,6 +2866,7 @@ fn build_entry(root: &Path, entry: &Entry) -> Result<Show, String> {
             // The CPU reference traces the model's triangles (`reference`, `compare`).
             // The cooked path draws the same model, so it keeps the same surface.
             world.keep_gltf_surface(&model, &identity_pose());
+            genos_mcp::inspect::publish_gltf(&full, &model);
             Ok(Show::Still(world))
         }
     }
@@ -3059,7 +3072,6 @@ fn view_name(mode: ViewMode) -> &'static str {
         ViewMode::Albedo => "albedo",
         ViewMode::Normal => "normal",
         ViewMode::Depth => "depth",
-        ViewMode::Texels => "texels",
         ViewMode::Variance => "variance",
         ViewMode::Path => "path",
         ViewMode::Voxels => "voxels",
@@ -3070,6 +3082,23 @@ fn view_name(mode: ViewMode) -> &'static str {
 
 fn panel_title(app: &App) -> String {
     app.entry().name.clone()
+}
+
+/// The index a knob, a dropdown or a whole number names: rounded, and 0 below
+/// 0. `as` saturates, so a value past `usize::MAX` is `usize::MAX` and NaN is 0.
+pub(crate) fn round_index(value: f64) -> usize {
+    value.round().max(0.0) as usize
+}
+
+/// The panel id of row `at` in a list whose first id is `base`. The lists are
+/// short; an index past `u32::MAX` would saturate, not wrap.
+fn row_id(base: u32, at: usize) -> u32 {
+    base.saturating_add(u32::try_from(at).unwrap_or(u32::MAX))
+}
+
+/// The item of `list` whose panel id is `id`, when `id` is one of the list's ids.
+fn list_at<T>(list: &[T], base: u32, id: u32) -> Option<&T> {
+    list.get(usize::try_from(id.checked_sub(base)?).ok()?)
 }
 
 fn index_steps(names: impl IntoIterator<Item = impl Into<String>>) -> Vec<SliderStep> {
@@ -3128,7 +3157,7 @@ fn knob_row(app: &App, index: usize, name: &str) -> Option<PanelRow> {
     }
     let slider = if knob.choices.is_empty() {
         PanelSlider::range(
-            ID_KNOB + index as u32,
+            row_id(ID_KNOB, index),
             knob.value,
             knob.min,
             knob.max,
@@ -3136,7 +3165,7 @@ fn knob_row(app: &App, index: usize, name: &str) -> Option<PanelRow> {
             knob.text,
         )
     } else {
-        named_slider(ID_KNOB + index as u32, knob.value, knob.choices)
+        named_slider(row_id(ID_KNOB, index), knob.value, knob.choices)
     };
     Some(PanelRow {
         label,
@@ -3325,9 +3354,9 @@ fn mesh_panel_rows(app: &App, setting: &str) -> Option<Vec<PanelRow>> {
         .into_iter()
         .enumerate()
         .map(|(at, line)| {
-            let mut checks = vec![PanelCheck { id: first + at as u32, text: line.check.into(), on: line.on }];
+            let mut checks = vec![PanelCheck { id: row_id(first, at), text: line.check.into(), on: line.on }];
             // A collection's row folds its objects away.
-            checks.extend(line.open.map(|open| PanelCheck { id: ID_MESH_FOLD + at as u32, text: "open".into(), on: open }));
+            checks.extend(line.open.map(|open| PanelCheck { id: row_id(ID_MESH_FOLD, at), text: "open".into(), on: open }));
             PanelRow { label: line.label, buttons: Vec::new(), slider: None, dropdown: None, checks }
         })
         .collect();
@@ -3826,6 +3855,17 @@ fn setting_piece(
             dropdown: None,
             checks: Vec::new(),
         })),
+        "lighting_cone_reset" => Some(Piece::Row(PanelRow {
+            label: "Defaults".into(),
+            buttons: vec![genos_ui::PanelButton {
+                id: ID_CONE_RESET,
+                text: RESET_CASCADES_BUTTON.into(),
+                selected: false,
+            }],
+            slider: None,
+            dropdown: None,
+            checks: Vec::new(),
+        })),
         "hdr_output" => {
             let hdr = hdr_of(app);
             drop_row(
@@ -3849,7 +3889,7 @@ fn setting_piece(
                     .iter()
                     .position(|item| item.name == name)?;
                 Some(Piece::Check(PanelCheck {
-                    id: ID_SWITCH + index as u32,
+                    id: row_id(ID_SWITCH, index),
                     text: menu_label(name, &knob.label),
                     on: knob.value >= 0.5,
                 }))
@@ -4032,7 +4072,7 @@ fn drop_knob_row(app: &App, index: usize, name: &str) -> Option<PanelRow> {
     }
     drop_row(
         &menu_label(name, &knob.label),
-        ID_DROP + index as u32,
+        row_id(ID_DROP, index),
         knob.value,
         knob.choices,
     )
@@ -4071,34 +4111,24 @@ fn fog_counter_row(app: &App, setting: &str) -> PanelRow {
 fn menu_label(name: &str, fallback: &str) -> String {
     match name {
         "lighting_preset" => "Preset",
-        "lighting_bounces" => "Bounce count",
-        "lighting_direct" => "Direct light",
-        "lighting_direct_specular" => "Direct specular",
-        "lighting_direct_refresh" => "Direct refresh frames",
-        "lighting_gi_refresh" => "GI refresh frames",
-        "lighting_budget_shift" => "Ray budget shift",
-        "lighting_lamp_pick" => "Lamp pick",
-        "lighting_lamp_pick_samples" => "Samples",
-        "lighting_lamp_pick_candidates" => "Candidates",
-        "lighting_probe_rays" => "Screen probe rays", // removed term, kept for the old key
-        "lighting_probe_stale" => "Probe stale frames",
-        "lighting_probes" => "Screen probes",
-        "lighting_world_cache" => "Surface light cache",
-        "lighting_world_stale" => "Cache stale frames",
-        "lighting_denoise" => "Denoiser",
-        "lighting_denoise_iters" => "Denoiser iterations",
-        "lighting_denoise_variance" => "Denoiser variance",
-        "lighting_denoise_launch" => "Denoiser launch",
-        "lighting_denoise_adaptive" => "Adaptive denoise",
-        "lighting_sky" => "Sky light",
-        "lighting_prefill" => "Pre-fill",
-        "lighting_ambient" => "Ambient fill",
-        "lighting_shadow_filter" => "Shadow cell cache",
-        "lighting_gi" => "GI",
-        "lighting_emissive" => "Emissive",
         "lighting_cone_cascades" => "Cone-traced cascades",
-        "lighting_cone_specular" => "Cone specular",
-        "lighting_compose_reuse" => "Compose reuse",
+        "lighting_cone_direct_lamps" => "Direct lamps",
+        "lighting_cone_sun" => "Sun light",
+        "lighting_cone_bounce" => "Cascade bounce",
+        "lighting_cone_specular" => "Metal specular",
+        "lighting_cone_world_layer" => "World layer",
+        "lighting_cone_sight_test" => "Visibility sight test",
+        "lighting_cone_view" => "Debug view",
+        "lighting_cone_probe_px" => "Voxel pixel size",
+        "lighting_cone_theta" => "Cascade directions",
+        "lighting_cone_count" => "Cascade count",
+        "lighting_cone_finest_probe" => "Finest voxel",
+        "lighting_cone_shade_scale" => "Gather scale",
+        "lighting_cone_lamp_radius" => "Lamp radius",
+        "lighting_cone_lamp_map_tiles" => "Lamp map tiles",
+        "lighting_sky" => "Sky light",
+        "lighting_emissive" => "Emissive",
+        "lighting_ambient" => "Fallback ambient",
         "lighting_full_effort" => "Full effort",
         _ => fallback,
     }
@@ -4254,6 +4284,8 @@ fn light_gizmo_lines(scene: &genos_scene::Scene, camera: &Camera, size: [f32; 2]
 
 /// The words on the Output page's save button.
 const SAVE_LOOK_BUTTON: &str = "Save look to scene";
+/// The words on the Cascades page's reset button.
+const RESET_CASCADES_BUTTON: &str = "Reset cascades";
 
 fn hdr_of(app: &App) -> genos_scene::HdrSettings {
     let stored = app.scene_ref().hdr.clone();
@@ -4373,8 +4405,7 @@ fn slide(app: &mut App, id: u32, value: f64) -> Result<(), String> {
         app.scene()
             .hdr
             .set_key("bloom_levels", &format!("{levels:.0}"))?;
-    } else if (ID_KNOB..ID_KNOB + SLIDER_KNOBS.len() as u32).contains(&id) {
-        let name = SLIDER_KNOBS[(id - ID_KNOB) as usize];
+    } else if let Some(&name) = list_at(SLIDER_KNOBS, ID_KNOB, id) {
         app.set_knob(name, value)?;
     }
     Ok(())
@@ -4388,7 +4419,7 @@ fn select(
     id: u32,
     value: f64,
 ) -> Result<(), String> {
-    let index = value.round().max(0.0) as usize;
+    let index = round_index(value);
     if id == ID_SCENE {
         if index != app.index && index < app.entries.len() {
             switch_to(app, index, None, camera, tools, renderer)?;
@@ -4449,8 +4480,7 @@ fn select(
             .copied()
             .unwrap_or("sdr");
         app.scene().hdr.set_key("output", mode)?;
-    } else if (ID_DROP..ID_DROP + DROP_KNOBS.len() as u32).contains(&id) {
-        let name = DROP_KNOBS[(id - ID_DROP) as usize];
+    } else if let Some(&name) = list_at(DROP_KNOBS, ID_DROP, id) {
         app.set_knob(name, value)?;
     }
     Ok(())
@@ -4562,7 +4592,6 @@ fn view_from_name(name: &str) -> ViewMode {
         "albedo" => ViewMode::Albedo,
         "normal" => ViewMode::Normal,
         "depth" => ViewMode::Depth,
-        "texels" => ViewMode::Texels,
         "variance" => ViewMode::Variance,
         "path" => ViewMode::Path,
         "voxels" => ViewMode::Voxels,
@@ -4585,7 +4614,7 @@ fn picture_stats(bgra: &[u8]) -> (f32, f32) {
     }
     let mean = sum / n;
     let var = (sum2 / n - mean * mean).max(0.0);
-    (mean as f32, var.sqrt() as f32)
+    (genos_math::f32_from_f64(mean), genos_math::f32_from_f64(var.sqrt()))
 }
 
 /// Perf labels for the last recorded GI sample. Empty until a sample lands.
@@ -5175,6 +5204,42 @@ mod tests {
     }
 
     #[test]
+    fn reset_cascades_restores_preset_defaults_and_keeps_enabled() {
+        use genos_debug::Host;
+
+        let root = genos_scene_lib::repo_root();
+        let entries = genos_scene_lib::load_dir(&genos_scene_lib::scenes_dir()).expect("scenes");
+        let log = std::fs::File::create(std::env::temp_dir().join("genos-cone-reset.log"))
+            .expect("log");
+        let mut app = super::App::open(entries, root, log).expect("app");
+        let medium = genos_scene::LightingSettings::preset(genos_scene::LightingPreset::Medium);
+        app.scene().lighting = medium.clone();
+        {
+            let cone = &mut app.scene().lighting.cone;
+            cone.probe_px = 48;
+            cone.theta = 6;
+            cone.count = 1;
+            cone.finest_probe = 0.5;
+            cone.shade_scale = 4;
+            cone.lamp_radius = 0.8;
+            cone.lamp_map_tiles = 64;
+            cone.bounce = false;
+            cone.view = genos_scene::ConeView::Bounce;
+        }
+        app.reset_cone_from_menu();
+        assert_eq!(app.scene_ref().lighting.cone, medium.cone);
+
+        let fallback = genos_scene::LightingSettings::preset(genos_scene::LightingPreset::Fallback);
+        app.scene().lighting = fallback.clone();
+        app.scene().lighting.cone.enabled = true;
+        app.scene().lighting.cone.count = 1;
+        app.reset_cone_from_menu();
+        let mut expected = fallback.cone;
+        expected.enabled = true;
+        assert_eq!(app.scene_ref().lighting.cone, expected);
+    }
+
+    #[test]
     fn each_setting_uses_a_dropdown_a_slider_or_a_toggle() {
         use genos_debug::Host;
         use genos_scene::Camera;
@@ -5187,12 +5252,18 @@ mod tests {
         let app = super::App::open(entries, root, log).expect("app");
         let fps = genos_scene::FpsCounterSettings::default();
         let rows = super::panel_rows(&app, ViewMode::Full, &fps);
-        // The one button is an action, not a setting: it saves the look.
+        // Action buttons are explicit menu actions, not settings.
         for row in &rows {
             let texts: Vec<&str> = row.buttons.iter().map(|button| button.text.as_str()).collect();
-            assert!(texts.is_empty() || texts == [super::SAVE_LOOK_BUTTON], "{}: {texts:?}", row.label);
+            assert!(
+                texts.is_empty()
+                    || texts == [super::SAVE_LOOK_BUTTON]
+                    || texts == [super::RESET_CASCADES_BUTTON],
+                "{}: {texts:?}",
+                row.label
+            );
         }
-        assert_eq!(rows.iter().filter(|row| !row.buttons.is_empty()).count(), 1);
+        assert_eq!(rows.iter().filter(|row| !row.buttons.is_empty()).count(), 2);
         for label in ["Adapt down (s)", "Adapt up (s)", "Look transition (s)"] {
             assert!(rows.iter().any(|row| row.label == label && row.slider.is_some()), "missing slider {label}");
         }
@@ -5205,27 +5276,31 @@ mod tests {
             "Scene",
             "Checkpoint",
             "View",
-            "Shadow cell cache",
-            "Ambient fill",
-            "Lamp pick",
-            "Surface cache blend",
+            "Debug view",
+            "Finest voxel",
+            "Gather scale",
+            "Fallback ambient",
         ] {
             assert!(dropdowns.contains(&label), "missing dropdown {label}");
         }
-        let lamp = rows
+        let inspect = rows
             .iter()
-            .find(|row| row.label == "Lamp pick")
-            .expect("lamp pick dropdown")
+            .find(|row| row.label == "Debug view")
+            .expect("debug view dropdown")
             .dropdown
             .as_ref()
             .unwrap();
-        let lamp_names: Vec<&str> = lamp
+        let inspect_names: Vec<&str> = inspect
             .choices
             .iter()
             .map(|choice| choice.name.as_str())
             .collect();
-        assert_eq!(lamp_names, ["off", "hits", "pixels", "both", "reuse"]);
-        assert_eq!(lamp.value, 4.0, "high uses the lamp reservoir (reuse)");
+        assert!(inspect_names.contains(&"light"));
+        assert!(inspect_names.contains(&"direct"));
+        assert!(inspect_names.contains(&"bounce"));
+        assert!(inspect_names.contains(&"voxel_field"));
+        assert!(inspect_names.contains(&"lamp_map"));
+        assert!(inspect_names.contains(&"sight_fail"));
         let sliders: Vec<&str> = rows
             .iter()
             .filter(|row| row.slider.is_some())
@@ -5233,36 +5308,29 @@ mod tests {
             .collect();
         for label in [
             "Preset",
-            "Bounce count",
-            "Max lights",
-            "Direct refresh frames",
-            "Direct scale",
-            "GI refresh frames",
-            "Ray budget shift",
-            "Firefly sigma",
-            "Ray budget",
-            "Dormant rays",
-            "Cache stale frames",
-            "Denoiser iterations",
-            "Denoiser variance",
+            "Voxel pixel size",
+            "Cascade directions",
+            "Cascade count",
+            "Lamp radius",
+            "Lamp map tiles",
         ] {
             assert!(sliders.contains(&label), "missing slider {label}");
         }
-        assert!(!sliders.contains(&"Shadow cell cache"));
-        assert!(!sliders.contains(&"Ambient fill"));
+        assert!(!sliders.contains(&"Fallback ambient"));
         let checks: Vec<&str> = rows
             .iter()
             .flat_map(|row| row.checks.iter().map(|check| check.text.as_str()))
             .collect();
         for label in [
-            "Direct light",
-            "Shadows",
-            "GI",
-            "Denoiser",
-            "Surface light cache",
-            "Attach movers",
+            "Cone-traced cascades",
+            "Direct lamps",
+            "Sun light",
+            "Cascade bounce",
+            "Metal specular",
+            "World layer",
+            "Visibility sight test",
             "Sky light",
-            "Pre-fill",
+            "Emissive",
             "Full effort",
             "Show",
         ] {
@@ -5270,14 +5338,17 @@ mod tests {
         }
         let names: Vec<String> = app.knobs().into_iter().map(|knob| knob.name).collect();
         for name in [
-            "lighting_bounces",
-            "lighting_direct",
-            "lighting_world_cache",
-            "lighting_denoise",
+            "lighting_cone_cascades",
+            "lighting_cone_direct_lamps",
+            "lighting_cone_sun",
+            "lighting_cone_bounce",
+            "lighting_cone_specular",
+            "lighting_cone_world_layer",
+            "lighting_cone_sight_test",
+            "lighting_cone_view",
             "lighting_sky",
-            "lighting_prefill",
+            "lighting_emissive",
             "lighting_ambient",
-            "lighting_shadow_filter",
         ] {
             assert!(names.iter().any(|knob| knob == name), "config name {name}");
         }
@@ -5303,19 +5374,7 @@ mod tests {
         assert!(names.contains(&"gi-1bounce"));
         assert!(names.contains(&"high"));
         assert!(rows.iter().all(|row| row.label != "Screen probe rays"), "removed from the menu");
-        let denoise = rows
-            .iter()
-            .find(|row| row.label == "Denoiser iterations")
-            .unwrap()
-            .slider
-            .as_ref()
-            .unwrap();
-        let denoise_names: Vec<&str> = denoise
-            .steps
-            .iter()
-            .map(|step| step.name.as_str())
-            .collect();
-        assert_eq!(denoise_names, ["1", "3", "5"]);
+        assert!(rows.iter().all(|row| row.label != "Denoiser iterations"), "old denoiser culled");
 
         let Some(path) = std::env::var_os("GENOS_MENU_SHOT") else {
             return;
@@ -5374,6 +5433,11 @@ mod tests {
         std::fs::write(path, genos_debug::png::encode_rgb(width, height, &rgb)).expect("png");
     }
 
+    /// A pixel coordinate: `as` saturates, so a negative or NaN value is 0.
+    fn px(value: f32) -> u32 {
+        value as u32
+    }
+
     fn raster_menu(paints: &[Paint]) -> (u32, u32, Vec<u8>) {
         let mut max_x = 8.0f32;
         let mut max_y = 8.0f32;
@@ -5382,19 +5446,19 @@ mod tests {
             max_y = max_y.max(paint.y + paint.h);
         }
         let margin = 12.0;
-        let width = (max_x + margin).ceil() as u32;
-        let height = (max_y + margin).ceil() as u32;
+        let width = px((max_x + margin).ceil());
+        let height = px((max_y + margin).ceil());
         let mut rgb = vec![8u8; (width * height * 3) as usize];
         for paint in paints {
             let color = [
-                (paint.color[0].clamp(0.0, 1.0) * 255.0) as u8,
-                (paint.color[1].clamp(0.0, 1.0) * 255.0) as u8,
-                (paint.color[2].clamp(0.0, 1.0) * 255.0) as u8,
+                u8::try_from(px(paint.color[0].clamp(0.0, 1.0) * 255.0)).unwrap_or(u8::MAX),
+                u8::try_from(px(paint.color[1].clamp(0.0, 1.0) * 255.0)).unwrap_or(u8::MAX),
+                u8::try_from(px(paint.color[2].clamp(0.0, 1.0) * 255.0)).unwrap_or(u8::MAX),
             ];
-            let x0 = paint.x.floor().max(0.0) as u32;
-            let y0 = paint.y.floor().max(0.0) as u32;
-            let x1 = ((paint.x + paint.w).ceil() as u32).min(width);
-            let y1 = ((paint.y + paint.h).ceil() as u32).min(height);
+            let x0 = px(paint.x.floor().max(0.0));
+            let y0 = px(paint.y.floor().max(0.0));
+            let x1 = px((paint.x + paint.w).ceil()).min(width);
+            let y1 = px((paint.y + paint.h).ceil()).min(height);
             for y in y0..y1 {
                 for x in x0..x1 {
                     let i = ((y * width + x) * 3) as usize;
@@ -5539,10 +5603,7 @@ mod tests {
             [
                 "Scene",
                 "Pipeline",
-                "Lamps",
-                "GI",
-                "Denoise",
-                "Shadows",
+                "Cascades",
                 "Perf",
                 "Reflections",
                 "Output",
@@ -5552,23 +5613,22 @@ mod tests {
         );
         let scene = tabs.tabs.iter().find(|tab| tab.title == "Scene").unwrap();
         assert!(matches!(scene.blocks[0], genos_ui::PanelBlock::Rows(_)));
-        let direct = tabs.tabs.iter().find(|tab| tab.title == "Lamps").unwrap();
-        assert!(direct.blocks.iter().any(|block| matches!(
+        let cascades = tabs.tabs.iter().find(|tab| tab.title == "Cascades").unwrap();
+        assert!(cascades.blocks.iter().any(|block| matches!(
             block,
             genos_ui::PanelBlock::Section(section)
-                if section.title == "Lamps"
+                if section.title == "Inspect"
                     && !section.collapsed
-                    && section.rows.iter().any(|row| row.label == "Max lights")
+                    && section.rows.iter().any(|row| row.label == "Debug view")
         )));
-        let gi = tabs.tabs.iter().find(|tab| tab.title == "GI").unwrap();
-        assert!(gi.blocks.iter().any(|block| matches!(
+        assert!(cascades.blocks.iter().any(|block| matches!(
             block,
-            genos_ui::PanelBlock::Section(section) if section.title == "Indirect" && !section.collapsed
+            genos_ui::PanelBlock::Section(section) if section.title == "Cascades" && !section.collapsed
         )));
-        assert!(gi.blocks.iter().any(|block| matches!(
+        assert!(cascades.blocks.iter().any(|block| matches!(
             block,
             genos_ui::PanelBlock::Section(section)
-                if section.title == "World cache" && section.collapsed
+                if section.title == "Fallback" && section.collapsed
         )));
         let info = tabs.tabs.iter().find(|tab| tab.title == "Info").unwrap();
         assert!(matches!(
@@ -5576,8 +5636,8 @@ mod tests {
             genos_ui::PanelBlock::Rows(rows) if rows[0].label == app.entry().review
         ));
         let flat = super::panel_rows(&app, ViewMode::Full, &fps);
-        assert!(flat.iter().any(|row| row.label == "Bounce count"));
-        assert!(flat.iter().any(|row| row.label == "Shadow cell cache"));
+        assert!(flat.iter().any(|row| row.label == "Debug view"));
+        assert!(flat.iter().any(|row| row.label == "Voxel pixel size"));
         assert!(flat.iter().any(|row| row.label.starts_with("direct ")));
         assert!(flat.iter().any(|row| row.label.starts_with("rays ")));
         assert!(flat.iter().all(|row| !row.label.contains("hides.")));
@@ -5590,10 +5650,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("genos-menu-{}", std::process::id()));
         super::save_menu_folds(&dir, &ui, &folds).expect("save");
         let names = super::load_menu_folds(&dir).expect("load");
-        assert!(names.iter().any(|name| name == "world"));
-        assert!(names.iter().all(|name| name != "direct" && name != "gi"));
-        super::save_menu_tab(&dir, "GI").expect("tab");
-        assert_eq!(super::load_menu_tab(&dir).as_deref(), Some("GI"));
+        assert!(names.iter().any(|name| name == "fallback"));
+        assert!(names.iter().all(|name| name != "inspect" && name != "quality"));
+        super::save_menu_tab(&dir, "Cascades").expect("tab");
+        assert_eq!(super::load_menu_tab(&dir).as_deref(), Some("Cascades"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5686,7 +5746,7 @@ mod tests {
         let folds = super::menu_folds(&menu);
         let blocks = super::panel_blocks(&app, ViewMode::Full, &fps, &menu);
         let mut ui = genos_ui::State::default();
-        ui.select_tab(super::strip_id(0), super::tab_id("Lamps"));
+        ui.select_tab(super::strip_id(0), super::tab_id("Cascades"));
         let _ = genos_ui::button_panel_blocks(
             &mut ui,
             "stress",
@@ -5695,15 +5755,19 @@ mod tests {
             &genos_scene::Camera::opening(),
             genos_ui::Pointer::default(),
         );
-        assert!(ui.section_known(super::section_id("direct")));
-        assert!(!ui.section_collapsed(super::section_id("direct")));
+        assert!(ui.section_known(super::section_id("inspect")));
+        assert!(!ui.section_collapsed(super::section_id("inspect")));
         let mut tracked_collapsed = super::merge_collapsed(&[], &ui, &folds);
-        let mut tracked_tab = "Lamps".to_string();
-        app.scene().menu.tab = "Lamps".into();
+        let mut tracked_tab = "Cascades".to_string();
+        app.scene().menu.tab = "Cascades".into();
         app.scene().menu.collapsed = tracked_collapsed.clone();
-        app.scene().menu.set_key("fold", "direct").expect("fold");
-        app.scene().menu.set_key("tab", "GI").expect("tab");
-        assert_eq!(app.scene().menu.collapsed, vec!["direct".to_string()]);
+        app.scene().menu.set_key("fold", "inspect").expect("fold");
+        app.scene().menu.set_key("tab", "Pipeline").expect("tab");
+        assert!(
+            app.scene().menu.collapsed.iter().any(|name| name == "inspect"),
+            "collapsed={:?}",
+            app.scene().menu.collapsed
+        );
         let mut menu_open = true;
         let dir = std::env::temp_dir().join(format!("genos-fold-tab-{}", std::process::id()));
         super::pull_menu(
@@ -5736,30 +5800,30 @@ mod tests {
             },
         )
         .expect("push");
-        assert_eq!(app.scene().menu.tab, "GI");
+        assert_eq!(app.scene().menu.tab, "Pipeline");
         assert!(
             app.scene()
                 .menu
                 .collapsed
                 .iter()
-                .any(|name| name == "direct"),
+                .any(|name| name == "inspect"),
             "collapsed={:?}",
             app.scene().menu.collapsed
         );
         let saved = super::load_menu_folds(&dir).expect("fold file");
         assert!(
-            saved.iter().any(|name| name == "direct"),
+            saved.iter().any(|name| name == "inspect"),
             "fold file={saved:?}"
         );
 
-        // The lamps page left the section open, and the stored list already
-        // names it. Showing GI must not drop that fold.
-        ui.fold_section(super::section_id("direct"), false);
-        app.scene().menu.collapsed = vec!["direct".to_string()];
-        tracked_collapsed = vec!["direct".to_string()];
-        app.scene().menu.tab = "GI".into();
-        tracked_tab = "GI".into();
-        ui.select_tab(super::strip_id(0), super::tab_id("GI"));
+        // The cascades page left the section open, and the stored list already
+        // names it. Showing Pipeline must not drop that fold.
+        ui.fold_section(super::section_id("inspect"), false);
+        app.scene().menu.collapsed = vec!["inspect".to_string()];
+        tracked_collapsed = vec!["inspect".to_string()];
+        app.scene().menu.tab = "Pipeline".into();
+        tracked_tab = "Pipeline".into();
+        ui.select_tab(super::strip_id(0), super::tab_id("Pipeline"));
         let _ = genos_ui::button_panel_blocks(
             &mut ui,
             "stress",
@@ -5782,10 +5846,10 @@ mod tests {
             },
         )
         .expect("push again");
-        assert_eq!(app.scene().menu.tab, "GI");
+        assert_eq!(app.scene().menu.tab, "Pipeline");
         assert_eq!(
             app.scene().menu.collapsed,
-            vec!["direct".to_string()],
+            vec!["inspect".to_string()],
             "a fold on another page was dropped"
         );
         let _ = std::fs::remove_dir_all(&dir);

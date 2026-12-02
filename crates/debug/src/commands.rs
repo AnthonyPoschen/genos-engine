@@ -79,6 +79,7 @@ pub fn public_names() -> Vec<(String, String)> {
 /// tool list still reads in groups.
 pub fn specs() -> Vec<CommandSpec> {
     let mut specs = plain_specs();
+    specs.extend(genos_mcp::inspect::command_specs());
     specs.push(spec(
         "list_commands",
         "The command catalogue grouped by section (scene, lighting, render, capture, editor, mesh): each command's name and description. section (optional) gives one section only.",
@@ -136,7 +137,7 @@ fn plain_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "view",
-            "What the picture shows: mode full, direct, bounce, nobounce (direct), albedo, normal, depth, light:I, texels, variance, path, voxels.",
+            "What the picture shows: mode full, direct, bounce, nobounce (direct), albedo, normal, depth, light:I, variance, path, voxels.",
         ),
         spec(
             "capture",
@@ -351,6 +352,10 @@ fn animation_specs() -> Vec<CommandSpec> {
         spec(
             "get_animation_settings",
             "The animation settings text: max_skinned, update_rate_far_hz, far_distance_m, dqs, ik. Low is 32, 15 Hz, 25 m, dqs off, ik off. The value lives on the character component. genos-animation --settings prints the Low row. Clip bytes are anim.clip_mb and are not in the 64 MB skin budget.",
+        ),
+        spec(
+            "anim.pose",
+            "CPU pose probe. genos-animation --pose prints joints, rest_identity, half_child_x, half_child_y, rejected_parent_after_child, grew, and palette_bytes. rest_identity is 1 when the rest palette leaves a bind-space point in place. rejected_parent_after_child is 1 when a parent slot is not before its child. grew is 0 when the sample did not allocate. No device and no skin shader.",
         ),
         spec(
             "set_animation_settings",

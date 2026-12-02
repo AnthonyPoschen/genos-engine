@@ -1,0 +1,15 @@
+[package]
+name = "genos-nav"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Navigation-mesh bake. One tile, integer millimetres, monotone regions."
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[[bench]]
+name = "tile"
+harness = false
