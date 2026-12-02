@@ -39,13 +39,13 @@ fn shoot(name, yaw, eye, pitch) {
     let settings = get_lighting_settings();
     log(`resolved pose=${name} ${flatten(settings.text)}`);
     save_text(`resolved-${name}.txt`, settings.text);
-    require(settings.text.contains("toggles=cells_only"), `wrong-flags toggles ${name}`);
-    require(settings.text.contains("surface_cache.sh_cells=1"), `wrong-flags sh_cells ${name}`);
-    require(settings.text.contains("cache_async=0"), `wrong-flags cache_async ${name}`);
-    require(settings.text.contains("world_cell=0.25"), `wrong-flags world_cell ${name}`);
-    require(settings.text.contains("world_cache=1"), `wrong-flags world_cache ${name}`);
-    require(settings.text.contains("bounces=unlimited"), `wrong-flags bounces ${name}`);
-    require(settings.text.contains("sc_settle=0"), `wrong-flags sc_settle ${name}`);
+    require(settings.text.contains("preset=high"), `wrong-flags preset ${name}`);
+    require(settings.text.contains("cone_cascades=1"), `wrong-flags cone_cascades ${name}`);
+    require(settings.text.contains("cone_cascades.direct_lamps=1"), `wrong-flags direct_lamps ${name}`);
+    require(settings.text.contains("cone_cascades.sun=1"), `wrong-flags sun ${name}`);
+    require(settings.text.contains("cone_cascades.bounce=1"), `wrong-flags bounce ${name}`);
+    require(settings.text.contains("cone_cascades.world_layer=1"), `wrong-flags world_layer ${name}`);
+    require(settings.text.contains("cone_cascades.sight_test=1"), `wrong-flags sight_test ${name}`);
 }
 
 shoot("room-a", -0.679, eye, pitch);

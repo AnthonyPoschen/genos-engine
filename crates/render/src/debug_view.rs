@@ -3,15 +3,7 @@
     reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md"
 )]
 #![expect(
-    clippy::cast_possible_truncation,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![expect(
     clippy::cast_precision_loss,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![expect(
-    clippy::doc_markdown,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
 #![expect(
@@ -41,13 +33,6 @@ pub enum ViewMode {
     Depth,
     /// Direct light only, as `Direct`; kept for the tools' lamp view.
     Light,
-    /// Surface cache population. Red's low 7 bits are the texel's own-mean
-    /// luma (0–127) and its high bit is set when the cache ray origin is
-    /// inside geometry. Green is the seed luma. Blue's low 7 bits are the
-    /// set count and its high bit is set when the cell is coarser than
-    /// 12.5 cm. The bytes are exact (no dither). A hash miss is (0, 0, 0)
-    /// plus the size bits.
-    Texels,
     /// Short-term relative standard deviation of the cache entry under each
     /// pixel. Grey is a missing or unallocated entry. Blue is quiet, red is noisy.
     Variance,
@@ -64,8 +49,8 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
-    /// In the compose pass's code order (lighting_compose.comp).
-    pub const ALL: [ViewMode; 11] = [
+    /// Available view modes in menu order.
+    pub const ALL: [ViewMode; 10] = [
         Self::Full,
         Self::Direct,
         Self::Bounce,
@@ -73,7 +58,6 @@ impl ViewMode {
         Self::Normal,
         Self::Depth,
         Self::Light,
-        Self::Texels,
         Self::Variance,
         Self::Path,
         Self::Voxels,
@@ -88,7 +72,6 @@ impl ViewMode {
             Self::Normal => "normal",
             Self::Depth => "depth",
             Self::Light => "light",
-            Self::Texels => "texels",
             Self::Variance => "variance",
             Self::Path => "path",
             Self::Voxels => "voxels",
@@ -100,7 +83,18 @@ impl ViewMode {
     }
 
     fn code(self) -> u32 {
-        Self::ALL.iter().position(|m| *m == self).unwrap_or(0) as u32
+        match self {
+            Self::Full => 0,
+            Self::Direct => 1,
+            Self::Bounce => 2,
+            Self::Albedo => 3,
+            Self::Normal => 4,
+            Self::Depth => 5,
+            Self::Light => 6,
+            Self::Variance => 8,
+            Self::Path => 9,
+            Self::Voxels => 10,
+        }
     }
 }
 
@@ -300,9 +294,8 @@ mod tests {
     fn voxels_is_the_next_compose_mode() {
         assert_eq!(ViewMode::parse("voxels"), Some(ViewMode::Voxels));
         assert_eq!(ViewMode::Voxels.name(), "voxels");
-        assert_eq!(ViewMode::ALL.len(), 11);
+        assert_eq!(ViewMode::ALL.len(), 10);
         assert_eq!(ViewMode::Full.code(), 0);
-        assert_eq!(ViewMode::Texels.code(), 7);
         assert_eq!(ViewMode::Path.code(), 9);
         assert_eq!(ViewMode::Voxels.code(), 10);
     }
