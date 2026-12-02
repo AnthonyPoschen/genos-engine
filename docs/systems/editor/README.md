@@ -1,6 +1,6 @@
 # The editor
 
-The editor is the program a person makes a game in. It is a separate program on the engine's crates ([ADR 0047](../../adr/0047-the-editor-is-a-program-on-the-engine.md), proposed). This record holds the audit, the layout, the interface rules and the staged plan. The older pieces are [editor status](../editor-status.md), [editor checklist](../editor-checklist.md), [UI](../ui.md) and [mesh workbench](../mesh-workbench.md). The gizmo note is on [PR #337](https://github.com/AnthonyPoschen/genos-engine/pull/337) (`docs/systems/editor/gizmos.md`, ADR 0046, proposed).
+The editor is the program a person makes a game in. It is a separate binary and it does not ship with a final game ([ADR 0047](../../adr/0047-the-editor-is-a-program-on-the-engine.md)). The engine is a Rust SDK. This record holds the audit, the layout, the interface rules and the staged plan. The older pieces are [editor status](../editor-status.md), [editor checklist](../editor-checklist.md), [UI](../ui.md) and [mesh workbench](../mesh-workbench.md). The gizmo note is on [PR #337](https://github.com/AnthonyPoschen/genos-engine/pull/337) (`docs/systems/editor/gizmos.md`, ADR 0046, proposed).
 
 ## Goal
 
@@ -8,7 +8,8 @@ A person opens the editor, sees a scene in a viewport and its objects in a tree,
 
 ## Intent
 
-- The engine never depends on the editor (ADR 0047 item 1). A check keeps it.
+- The editor never ships with a final game (ADR 0047 item 1, decided 3 Dec 2026 AEDT). Editor-only UI, tools and debug panels stay out of the crates a shipped game links. A check keeps that.
+- The engine is a Rust SDK (ADR 0047 item 2, decided the same day). Build cooks assets and runs cargo: a prebuilt player for a script-only project, a compiled game crate when the project has Rust, and a plain `cargo build` stays valid.
 - Every edit is a command, a scene write, and one undo step. A drag is one step.
 - A selection is a list of scene handles. A picture, an inspector row and a gizmo read the same list.
 - The editor does not change lighting, GI or `gpu.rs`. Picking uses the scene's colliders on the CPU. A pick of a mesh workspace reuses `mesh_pick`.
@@ -21,7 +22,7 @@ A person opens the editor, sees a scene in a viewport and its objects in a tree,
 
 ## Game use
 
-A game does not call the editor. The editor calls the scene store, the renderer and the UI. A shipped game links no editor crate. The five networking lines are below.
+A game does not call the editor. The editor calls the scene store, the renderer and the UI. A shipped game links the SDK and no editor crate, and it does not link editor-only UI, tools or debug panels. The five networking lines are below.
 
 ## Audit: what is on `master` (389aca27)
 
@@ -48,11 +49,11 @@ Two stacks are open, and they do not share an undo or a scene file. #330, #336 a
 
 ## Layout
 
-One window. The dock tree is #335's `DockShell`. Which crate owns that tree is pending (ADR 0047 item 2).
+One window. The dock tree is #335's `DockShell`. Extract moves that tree to editor-side crates. `genos-ui` keeps the widgets a shipped game uses. The amendment to ADR 0045 is proposed in that stage.
 
 ```
 +--------------------------------------------------------------+
-| Scene   Edit   View   Play  [ Play ][ Stop ]        (command) |
+| Scene   Edit   View   Play   Build  [ Play ][ Stop ]        (command) |
 +------------+-------------------------------+-----------------+
 | Hierarchy  |        Viewport               | Inspector       |
 |            |                               |                 |
@@ -69,12 +70,13 @@ One window. The dock tree is #335's `DockShell`. Which crate owns that tree is p
 - **Debug** is the menu pages that exist today (Scene, Mesh, Pipeline, Cascades, Reflections, Perf, Output, Fog, Info), in one panel with tabs, as the menu draws them now. It moves from the drawer to a dock leaf. Its pages are not rewritten.
 - **Console** shows the log and takes a command from the same list the palette uses.
 - **Command palette** (control and shift and P) lists every command with its key. It is the way to a command with no key.
+- **Build** cooks assets and then runs cargo. A script-only project gets the prebuilt player. A project with Rust code compiles a game crate. A plain `cargo build` of the SDK stays valid. Which projects count as script-only waits on the gameplay model. The shipping layout of the output stays proposed.
 
 ### Play and stop
 
 Play clones the scene and the camera, then runs the clock. Stop restores that clone and the selection by handle. Edits made while playing are dropped and are marked so. Pause and single step are the `time` and `step` commands that already exist, with the step held. The editor starts paused, so an edit is not also a simulation.
 
-The clone is taken at play. `Host::with_frame` clones the scene to detect an edit, and #340 stops the edit path from doing that. Lighting change records (ADR 0032 stage E5) are not built, on master or on #340. Play calls `genos_scene::update` with the frame dt, which is the physics and codimation step the editor skips today (`fly` passes dt 0). `App::advance` keeps turning still-scene suns and advancing a stress stage. Rhai builds a scene when it loads. It does not run every frame on master. A per-frame script is the gameplay decision, and play does not choose one.
+The clone is taken at play. `Host::with_frame` clones the scene to detect an edit, and #340 stops the edit path from doing that. Lighting change records (ADR 0032 stage E5) are not built, on master or on #340. Play calls `genos_scene::update` with the frame dt, which is the physics and codimation step the editor skips today (`fly` passes dt 0). `App::advance` keeps turning still-scene suns and advancing a stress stage. Rhai builds a scene when it loads. It does not run every frame on master. A per-frame script is the gameplay decision. Research on that model is under way, and play does not choose one.
 
 ## Interface rules, with their checks
 
@@ -90,27 +92,32 @@ Each stage is one or two PRs, separately verifiable. Order is by what a person s
 
 | Stage | What a person gets | Verified by | Base |
 |---|---|---|---|
-| 0 | The boundary check. `cargo metadata` fails when `genos-render`, `examples/camera` or `examples/stress` depends on an editor crate. `deny.toml` gains a ban for each editor crate, with `genos-editor` as the wrapper, when that crate appears | A planted dependency fails the check. No behaviour change | master |
-| 1 | The editor window is the dock: Viewport, Hierarchy, Inspector, Console, the palette, and the Debug leaf holding the pages listed above. Hierarchy lists `Parent` and selects. The viewport frames the selection. Orbit, pan, zoom and `F` move with the mesh viewport, and `F` is no longer the only binding. The three interface checks | A headless dock drive (`inspect` and `drive`) opens a scene, selects from the tree, and shows the same handle in the Inspector. The tab and menu tests. The Debug pages render the same rows as the drawer | #335. If Anthony moves the dock out of `genos-ui`, that move is the commit before this one |
+| 0 | The boundary check. `cargo metadata` fails when a shipped game's graph (`genos-render`, `examples/camera`) depends on an editor crate, an editor-only UI crate, an editor-only tool, or an editor-only debug panel. `deny.toml` gains a ban for each editor crate, with `genos-editor` as the wrapper, when that crate appears | A planted dependency fails the check. No behaviour change | master |
+| Extract | The editor window leaves `genos-scene-program` and lives in the `genos-editor` binary. `genos-lighting` keeps the lighting loop. This stage proposes the amendment to ADR 0045: the dock, the curves, the node graph and the handles move to editor-side crates, and `genos-ui` keeps the widgets a shipped game uses | `genos-lighting` still runs its gates. `genos-render` and `examples/camera` link no editor-only UI. The editor still opens a window | master, and #335 for the dock move. The amendment is proposed here. It is not accepted by this record |
+| 1 | The editor window is the dock: Viewport, Hierarchy, Inspector, Console, the palette, and the Debug leaf holding the pages listed above. Hierarchy lists `Parent` and selects. The viewport frames the selection. Orbit, pan, zoom and `F` move with the mesh viewport, and `F` is no longer the only binding. The three interface checks | A headless dock drive (`inspect` and `drive`) opens a scene, selects from the tree, and shows the same handle in the Inspector. The tab and menu tests. The Debug pages render the same rows as the drawer | Extract |
 | 2 | Click to pick in the viewport. The inspector writes `set_field` with undo and redo. Reparent by drag. Rename, duplicate, delete, each one undo step | Pick tests per shape. A `set_field` through the #340 ring, then undo, restores the bytes. A drag-reparent that would cycle is refused and writes nothing | #340, which brings #336 and #330. #342's snapshot undo is a different stack and is not this ring |
 | 3 | Gizmos in the viewport: the translate, rotate and scale cycle, a component's handles, snap. One drag is one step on the #340 ring | #337's check, plus the frame loop drawing the overlay | stage 1, stage 2, and #337. The crate stays `genos-gizmo` while ADR 0046 is proposed |
 | 4 | Play, pause, step and stop. Play calls `genos_scene::update` with the frame dt. The editor starts paused. Stop restores the cloned scene, the camera and the selection | A codimated solid moves while the clock runs and is back on stop. `time` and `step` still pause and single-step | stage 1 |
 | 5 | Held-button fly on the mesh viewport, frame all, saved views, a second viewport | Camera tests. Two leaves draw two cameras. Free fly on a non-mesh scene is the `fly` that already runs | stage 1 |
 | 6 | The assets panel lists a directory given by a path argument. Editing a mesh, a material or a clip, and seeing a PBR edit, waits until ADR 0044 is accepted | The list test needs no manifest. A material edit, once the format is accepted, writes the source text and the #338 cook reads it | the list on stage 1. The editor half is #334 and #338, and it waits |
-| 7 | Curve editor and the node graph as panels, from #335, in whichever crate item 2 of ADR 0047 names | The #335 proof, driven from the panel | #335, after the crate choice |
+| 7 | Curve editor and the node graph as panels, from #335, in the editor-side crates Extract names | The #335 proof, driven from the panel | Extract |
+| Build | The Build command cooks assets and runs cargo. A script-only project gets the prebuilt player. A project with Rust code compiles a game crate. A plain `cargo build` of the SDK still works. The shipping layout of the output stays proposed | A script-only fixture invokes the player. A fixture with a game crate compiles. `cargo build -p genos-render` links no editor crate | Extract. Which projects are script-only waits on the gameplay model |
 | 8 | Parity: every command from the stages above is a tool, and the selection, the open scene and a screenshot are readable. #333's inspect tools are the read side. #342's writer and its snapshot undo stay unused until the scene grammar is accepted | A script does what a person did, over MCP | #333 for inspect. #342 is not the undo and not the file |
-| Loop | The hole item 1 does not close: `genos-scene-program` is still the editor and `genos-lighting`. A later change can move the editor window off that crate. This plan does not schedule it, and it does not claim the boundary holds for that crate | `genos-lighting` still links no editor crate | after stage 1, only if Anthony asks for the split |
-| Pending | Open and save a project and a scene. Prefabs. A logic or script inspector. The dock's crate | Waits on the product decisions below | Anthony |
+| Pending | Open and save a project and a scene. Prefabs. A logic or script inspector. The shipping layout | Waits on the product decisions below | Anthony |
 
-Stages 1 and 2 are the first builds. Stage 3 follows when #337 lands. Stage 6's editor half and stage 7 follow the decisions they name.
+Extract is the first build that moves code. Stage 0 can land beside it. Stages 1 and 2 follow Extract. Stage 3 follows when #337 lands. Stage 6's editor half, stage 7 and Build follow the decisions they name.
+
+## Decided, 3 Dec 2026 (AEDT)
+
+**The editor is a separate binary and never ships with a final game.** Editor-only UI, editor-only tools and editor-only debug panels stay out of the crates a shipped game links. ADR 0002 keeps the binary in this repository. A second repository stays rejected. Extract is the stage that pulls the editor window out of `genos-scene-program`.
+
+**The engine is a Rust SDK.** Build cooks assets and runs cargo. A script-only project gets a prebuilt player. A project with Rust code compiles a game crate. A plain `cargo build` of the SDK stays valid. The shipping layout of that output is still proposed.
+
+**The dock leaves `genos-ui`.** ADR 0045, still proposed, says the shell stays in `genos-ui`. Item 1 needs an amendment: the dock, the curves, the node graph and the handles move to editor-side crates, and `genos-ui` keeps the widgets a shipped game uses. Extract proposes that amendment. This record does not accept it. ADR 0046 still names the gizmo crate `genos-gizmo` and the binary `genos-gizmos`.
 
 ## Pending, Anthony's decisions
 
-The audit found these. Each stays **proposed**. A recommendation is a way to choose, and no stage builds it.
-
-**Engine shape: editor plus player, or an SDK.** Proposed. The editor-as-a-program rule holds for either one: the player and an SDK would be built from the same crates, with no edge back to an editor crate. ADR 0002 keeps the editor in this repository and rejected a second repository. Checklist decision 1 (22 Nov 2026) makes the editor its own binary, for making games and assets. A later split is a new decision. It is the choice that changes shipping, and this record does not make it.
-
-**Which crate holds the dock.** Proposed. ADR 0045 keeps `DockShell`, the curves, the node graph and the handles in `genos-ui`. ADR 0047 item 2 leaves that crate open because `genos-render` already depends on `genos-ui`. ADR 0046 names the gizmo crate `genos-gizmo` and the binary `genos-gizmos`. A rename waits with the crate choice.
+These stay **proposed**. A recommendation is a way to choose, and no stage builds it.
 
 **The project and its manifest.** Proposed. One shape Anthony has described is a `genos.toml` at the root (name, start scene, settings, asset roots), found by walking up from the current directory, with a path argument when the walk is not how the process was started.
 
@@ -120,17 +127,17 @@ The audit found these. Each stays **proposed**. A recommendation is a way to cho
 
 **Scene and prefab files.** Proposed for the editor, even though the names are already taken. ADR 0032 (accepted) says `.gscene` is the saved room and `.gprefab` is a data file: an instance copies components and stores overrides. [`CONTEXT.md`](../../../CONTEXT.md) defines Prefab the same way. The line grammar in [ECS scene §6](../ecs-scene.md) (one object per line: handle, parent handle, components in the `EngineSettings` text form) is stage E6 and is not built. #330 records that gap. #342 writes a different text file, header `genos-scene 1`, under a `.gscene` extension: `model` and `solid` lines, yaw and size, no parent, and a snapshot undo that is not the #340 ring. The `debug/scenes/*.scene` files stay the lighting gates. They share a suffix with nothing in this decision. This record does not choose a grammar, and it does not reject a layout. No stage writes a scene file.
 
-**The gameplay logic model.** Proposed. Rhai builds a scene today ([ADR 0009](../../adr/0009-rhai-is-the-scripting-language.md)). Whether an object's behaviour is a script file, a component whose fields the inspector edits, or Rust in a game crate is open. The inspector edits fields the scene write already accepts. A registration scheme for those fields stays inside this decision. Play and stop run the clock and `Camera::update`. They do not pick the model.
+**The gameplay logic model.** Proposed. Research is under way. Rhai builds a scene today ([ADR 0009](../../adr/0009-rhai-is-the-scripting-language.md)). Whether an object's behaviour is a script file, a component whose fields the inspector edits, or Rust in a game crate is open. The inspector edits fields the scene write already accepts. A registration scheme for those fields stays inside this decision. Play and stop run the clock and `genos_scene::update`. They do not pick the model. Which projects count as script-only for Build waits here too.
 
-**Shipping.** Proposed. What a build contains (the cooked package, a player binary, settings) follows the engine-shape choice. ADR 0035 stays the cooked-load rule it is. It is not a decision that a shipped game reads no manifest.
+**Shipping layout.** Proposed. Item 2 decides the three build targets. It does not decide the on-disk layout of a shipped game (where the cooked package, the player and the settings sit). ADR 0035 stays the cooked-load rule it is. It is not a decision that a shipped game reads no manifest.
 
 ## Limits
 
-The dock's crate, the manifest, the scene grammar, the gameplay model, shipping and the engine shape are proposed. The shared frame loop in `genos-scene-program` stays until a later change extracts the editor window. Undo of a delete is still open on #340. A per-frame Rhai script is not in this plan. The editor does not write `.gscene` or `.gprefab`.
+The manifest, the scene grammar, the gameplay model and the shipping layout are proposed. Extract moves the editor window out of `genos-scene-program` and proposes the ADR 0045 amendment. Until that stage lands, the shared loop is the hole in item 1. Undo of a delete is still open on #340. A per-frame Rhai script is not in this plan. The editor does not write `.gscene` or `.gprefab`.
 
 ## Decisions
 
-- [ADR 0047](../../adr/0047-the-editor-is-a-program-on-the-engine.md), proposed. This record.
+- [ADR 0047](../../adr/0047-the-editor-is-a-program-on-the-engine.md). Items 1 and 2 decided by Anthony on 3 Dec 2026 (AEDT). The rest of that ADR stays proposed. This record.
 - [ADR 0002](../../adr/0002-runtime-and-editor-share-one-repository.md) and [ADR 0006](../../adr/0006-editor-is-linux-first.md). The editor depends on runtime crates. A second repository was rejected.
 - [ADR 0042](../../adr/0042-mesh-workbench-is-linked-into-the-editor.md). Only the editor binary links mesh-workbench, through `Program::mesh_session`.
 - [ADR 0032](../../adr/0032-scene-ecs-and-transform-hierarchy.md) and [ECS scene](../ecs-scene.md). The file names and E6. The editor does not treat the unbuilt grammar as chosen.
@@ -159,4 +166,4 @@ The commands are the drive. The palette, the buttons and MCP call that list. The
 | Lost edit | An undo step does not restore the bytes | `editor_undo` returns the bytes before and after. The tests compare |
 | Play leak | Stop does not restore the scene | `editor_play_state` holds the snapshot hash. A check compares it to the scene hash after stop |
 | Layout overflow | A tab or a menu label wraps or clips | The interface checks above |
-| Boundary | `genos-render`, `examples/camera` or `examples/stress` names an editor crate | The `cargo metadata` check |
+| Boundary | A shipped game's graph (`genos-render` or `examples/camera`) names an editor crate, an editor-only UI crate, an editor-only tool, or an editor-only debug panel | The `cargo metadata` check |
