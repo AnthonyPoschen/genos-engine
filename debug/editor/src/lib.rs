@@ -1,4 +1,4 @@
-//! Headless check for the stage-1 editor window.
+//! Headless check for the editor window.
 //!
 //! The binary writes `metrics.json` under `./genos-debug/editor/` unless
 //! `--out` names another directory. It does not open a window.
@@ -121,7 +121,7 @@ pub fn output_dir(options: &Options) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("genos-debug/editor"))
 }
 
-/// Run the stage-1 script.
+/// Open the demo, undo a field edit, and pick the wall.
 ///
 /// # Errors
 ///

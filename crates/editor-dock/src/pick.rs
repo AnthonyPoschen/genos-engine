@@ -1,11 +1,15 @@
 //! CPU pick against the scene's walls, solids, and lights.
 //!
 //! A wall is its box. A square solid is its box. A circle solid is its
-//! cylinder. A light is a sphere of [`LIGHT_RADIUS`] metres. The floor is not
-//! a target. The nearest hit along the ray wins. The ray is taken into the
-//! object's yaw and local scale; a parent scale is not.
+//! cylinder. A light is a sphere of [`LIGHT_RADIUS`] metres in local space.
+//! The floor is not a target. The nearest hit along the ray wins. The ray is
+//! transformed by the inverse of the object's world matrix, so a parent's
+//! translation, rotation, and scale apply. A singular matrix is not a target.
 
-use genos_scene::{world_point, world_yaw, Quat, Scene, SceneHandle, Shape, Vec3};
+use genos_scene::{Scene, SceneHandle, Shape, Vec3};
+
+/// Squared error allowed when `inverse * matrix` is applied to a probe point.
+const INVERSE_TOLERANCE: f32 = 1.0e-8;
 
 use crate::window::local_position;
 
@@ -90,10 +94,10 @@ fn consider_walls(
         let Some(wall) = scene.wall_at(index) else {
             continue;
         };
-        *tested = (*tested).saturating_add(1);
         let Some((local_o, local_d)) = into_local(scene, handle, origin, direction) else {
             continue;
         };
+        *tested = (*tested).saturating_add(1);
         let min = Vec3::new(
             wall.position.x - wall.half_x,
             wall.position.y + wall.base,
@@ -128,10 +132,10 @@ fn consider_solids(
         let Some(solid) = scene.solid_at(index) else {
             continue;
         };
-        *tested = (*tested).saturating_add(1);
         let Some((local_o, local_d)) = into_local(scene, handle, origin, direction) else {
             continue;
         };
+        *tested = (*tested).saturating_add(1);
         let hit = match solid.shape {
             Shape::Square => {
                 let half = solid.size * 0.5;
@@ -179,10 +183,10 @@ fn consider_lights(
         let Some(light) = scene.light_at(index) else {
             continue;
         };
-        *tested = (*tested).saturating_add(1);
         let Some((local_o, local_d)) = into_local(scene, handle, origin, direction) else {
             continue;
         };
+        *tested = (*tested).saturating_add(1);
         if let Some(t) = ray_sphere(local_o, local_d, light.position, LIGHT_RADIUS) {
             if t < *best_t {
                 *best_t = t;
@@ -199,24 +203,18 @@ fn into_local(
     direction: Vec3,
 ) -> Option<(Vec3, Vec3)> {
     let anchor = local_position(scene, handle)?;
-    let world = world_point(scene, handle, anchor);
-    let yaw = world_yaw(scene, handle);
-    let scale = scene.local_transform(handle).scale;
-    if scale.x.abs() <= f32::MIN_POSITIVE
-        || scale.y.abs() <= f32::MIN_POSITIVE
-        || scale.z.abs() <= f32::MIN_POSITIVE
-    {
+    let matrix = scene.world_matrix(handle);
+    let inverse = matrix.inverse();
+    let probe = Vec3::new(1.0, 2.0, 3.0);
+    let roundtrip = (inverse * matrix).transform_point(probe);
+    if (roundtrip - probe).length_squared() > INVERSE_TOLERANCE {
         return None;
     }
-    let turned = Quat::from_axis_angle(Vec3::Y, -yaw);
-    let delta = turned.rotate(origin - world);
-    let local_o = Vec3::new(
-        anchor.x + delta.x / scale.x,
-        anchor.y + delta.y / scale.y,
-        anchor.z + delta.z / scale.z,
-    );
-    let dir = turned.rotate(direction);
-    let local_d = Vec3::new(dir.x / scale.x, dir.y / scale.y, dir.z / scale.z);
+    let local_o = anchor + inverse.transform_point(origin);
+    let local_d = inverse.transform_vector(direction);
+    if local_d.length_squared() <= f32::MIN_POSITIVE {
+        return None;
+    }
     Some((local_o, local_d))
 }
 
@@ -254,18 +252,22 @@ fn ray_aabb(origin: Vec3, dir: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
 
 fn ray_sphere(origin: Vec3, dir: Vec3, center: Vec3, radius: f32) -> Option<f32> {
     let offset = origin - center;
-    let b = offset.dot(dir);
-    let c = offset.dot(offset) - radius * radius;
-    let disc = b * b - c;
+    let quad_a = dir.dot(dir);
+    if quad_a <= f32::MIN_POSITIVE {
+        return None;
+    }
+    let quad_b = offset.dot(dir);
+    let quad_c = offset.dot(offset) - radius * radius;
+    let disc = quad_b * quad_b - quad_a * quad_c;
     if disc < 0.0 {
         return None;
     }
     let root = disc.sqrt();
-    let near = -b - root;
+    let near = (-quad_b - root) / quad_a;
     if near >= 0.0 {
         return Some(near);
     }
-    let far = -b + root;
+    let far = (-quad_b + root) / quad_a;
     (far >= 0.0).then_some(far)
 }
 

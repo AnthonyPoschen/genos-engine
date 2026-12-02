@@ -1,8 +1,10 @@
 //! The editor window: hierarchy, viewport, inspector, and debug pages.
 //!
 //! Hierarchy lists the scene and selects. A viewport ray picks a wall, a
-//! solid, or a light. The inspector writes one field through the scene undo
-//! ring. Rename, duplicate, delete, and reparent are one undo step each.
+//! solid, or a light. The inspector writes one field through `Scene::set_field`.
+//! Undo restores the bits stored on the editor step. Rename, duplicate,
+//! delete, and reparent of an object that already has a parent are one undo
+//! step each.
 //! The bottom leaf is the lighting debug menu. An agent uses
 //! [`Editor::inspect`] and [`Editor::drive`].
 //!

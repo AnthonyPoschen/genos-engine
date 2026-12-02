@@ -1,4 +1,4 @@
-//! The stage-1 editor window: hierarchy, viewport, inspector, and debug pages.
+//! The editor window: hierarchy, viewport, inspector, and debug pages.
 //!
 //! The dock tree is [`genos_ui::dock::editor_tree`]. This crate paints the
 //! leaves and owns the selection. It does not open a window and it does not
@@ -791,18 +791,45 @@ impl Editor {
         if handles.is_empty() {
             return Err("nothing selected".into());
         }
-        let mut wrote = 0_u32;
+        let mut writes = Vec::new();
         for handle in handles {
+            let before = match field_value(&self.scene, handle, field) {
+                Ok(bits) => bits,
+                Err(FieldMiss::Unknown) => continue,
+                Err(FieldMiss::Stale) => {
+                    self.undo_scene_patches(writes.len());
+                    return Err("scene handle is stale".into());
+                }
+            };
             match self.scene.set_field(handle, field, value) {
-                Ok(true) => wrote = wrote.saturating_add(1),
+                Ok(true) => {
+                    let Ok(after) = field_value(&self.scene, handle, field) else {
+                        self.undo_scene_patches(writes.len().saturating_add(1));
+                        return Err("field was not read".into());
+                    };
+                    let Ok(name) = self.row_name(handle) else {
+                        self.undo_scene_patches(writes.len().saturating_add(1));
+                        return Err("scene handle is stale".into());
+                    };
+                    writes.push(FieldWrite {
+                        name,
+                        handle,
+                        field: field.to_string(),
+                        before,
+                        after,
+                    });
+                }
                 Ok(false) | Err(EditError::Unknown) => {}
-                Err(err) => return Err(err.to_string()),
+                Err(err) => {
+                    self.undo_scene_patches(writes.len());
+                    return Err(err.to_string());
+                }
             }
         }
-        if wrote == 0 {
+        if writes.is_empty() {
             return Err(format!("field {field} was not written"));
         }
-        self.push_step(Step::Fields(wrote));
+        self.push_step(Step::Fields(writes));
         self.rebuild();
         Ok(())
     }
@@ -831,6 +858,12 @@ impl Editor {
         Ok(())
     }
 
+    /// Move `child` under `parent`.
+    ///
+    /// An object that already has a parent records one undo step. A root has
+    /// no parent row. [`set_parent`] can add one, and [`Scene`] keeps the
+    /// component store private, so this crate cannot remove that row. The
+    /// link is applied and left off the undo ring.
     fn reparent(&mut self, child: SceneHandle, parent: SceneHandle) -> Result<(), String> {
         let before = self
             .scene
@@ -860,6 +893,8 @@ impl Editor {
     fn duplicate(&mut self) -> Result<(), String> {
         let handle = self.selection.ok_or("nothing selected")?;
         let mut snapshot = self.snapshot(handle)?;
+        // A copy is a new object. The live children stay on the original.
+        snapshot.children.clear();
         let live = self.birth(&snapshot)?;
         if let Some(given) = self.names.get(&(live.index(), live.generation())) {
             snapshot.name.clone_from(given);
@@ -889,27 +924,9 @@ impl Editor {
         let Some(step) = self.undo.pop() else {
             return Err("undo ring is empty".into());
         };
-        match &step {
-            Step::Fields(count) => {
-                for _ in 0..*count {
-                    self.scene.undo().map_err(|err| err.to_string())?;
-                }
-            }
-            Step::Rename { key, before, .. } => {
-                self.names.insert(*key, before.clone());
-            }
-            Step::Reparent { child, before, .. } => {
-                set_parent(&mut self.scene, *child, *before).map_err(|err| err.to_string())?;
-            }
-            Step::Birth(snapshot) => {
-                let handle = self.row_named(&snapshot.name)?;
-                self.forget(handle)?;
-            }
-            Step::Death(snapshot) => {
-                let live = self.birth(snapshot)?;
-                self.rebuild();
-                self.select(live)?;
-            }
+        if let Err(err) = self.revert_step(&step) {
+            self.undo.push(step);
+            return Err(err);
         }
         self.redo.push(step);
         self.rebuild();
@@ -920,32 +937,240 @@ impl Editor {
         let Some(step) = self.redo.pop() else {
             return Err("redo ring is empty".into());
         };
-        match &step {
-            Step::Fields(count) => {
-                for _ in 0..*count {
-                    self.scene.redo().map_err(|err| err.to_string())?;
-                }
+        if let Err(err) = self.reapply_step(&step) {
+            self.redo.push(step);
+            return Err(err);
+        }
+        self.undo.push(step);
+        self.rebuild();
+        Ok(())
+    }
+
+    /// Field steps restore stored bits. They do not call [`Scene::undo`]: a
+    /// freed generation leaves its patch on that ring and blocks older patches.
+    fn revert_step(&mut self, step: &Step) -> Result<(), String> {
+        match step {
+            Step::Fields(writes) => self.revert_fields(writes),
+            Step::Rename { key, before, after } => {
+                let handle = self.resolve_named(*key, after)?;
+                self.names
+                    .insert((handle.index(), handle.generation()), before.clone());
+                Ok(())
             }
-            Step::Rename { key, after, .. } => {
-                self.names.insert(*key, after.clone());
+            Step::Reparent { child, before, .. } => {
+                set_parent(&mut self.scene, *child, *before).map_err(|err| err.to_string())
+            }
+            Step::Birth(snapshot) => {
+                let handle = self.row_named(&snapshot.name)?;
+                self.forget(handle)
+            }
+            Step::Death(snapshot) => {
+                let live = self.birth(snapshot)?;
+                self.rebuild();
+                self.select(live)
+            }
+        }
+    }
+
+    fn reapply_step(&mut self, step: &Step) -> Result<(), String> {
+        match step {
+            Step::Fields(writes) => self.reapply_fields(writes),
+            Step::Rename { key, before, after } => {
+                let handle = self.resolve_named(*key, before)?;
+                self.names
+                    .insert((handle.index(), handle.generation()), after.clone());
+                Ok(())
             }
             Step::Reparent { child, after, .. } => {
-                set_parent(&mut self.scene, *child, *after).map_err(|err| err.to_string())?;
+                set_parent(&mut self.scene, *child, *after).map_err(|err| err.to_string())
             }
             Step::Birth(snapshot) => {
                 let live = self.birth(snapshot)?;
                 self.rebuild();
-                self.select(live)?;
+                self.select(live)
             }
             Step::Death(snapshot) => {
                 let handle = self.row_named(&snapshot.name)?;
                 self.forget(handle)?;
                 self.selection = None;
                 self.inspector = None;
+                Ok(())
             }
         }
-        self.undo.push(step);
-        self.rebuild();
+    }
+
+    fn revert_fields(&mut self, writes: &[FieldWrite]) -> Result<(), String> {
+        let mut done = 0_usize;
+        let mut failure = None;
+        for write in writes.iter().rev() {
+            if let Err(err) = self.apply_field(write, write.before) {
+                failure = Some(err);
+                break;
+            }
+            done = done.saturating_add(1);
+        }
+        if let Some(err) = failure {
+            self.restore_fields(writes.iter().rev().take(done), true);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn reapply_fields(&mut self, writes: &[FieldWrite]) -> Result<(), String> {
+        let mut done = 0_usize;
+        let mut failure = None;
+        for write in writes {
+            if let Err(err) = self.apply_field(write, write.after) {
+                failure = Some(err);
+                break;
+            }
+            done = done.saturating_add(1);
+        }
+        if let Some(err) = failure {
+            self.restore_fields(writes.iter().take(done), false);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn restore_fields<'a>(&mut self, writes: impl Iterator<Item = &'a FieldWrite>, forward: bool) {
+        for write in writes {
+            let value = if forward { write.after } else { write.before };
+            let _ = self.apply_field(write, value);
+        }
+    }
+
+    fn apply_field(&mut self, write: &FieldWrite, value: FieldValue) -> Result<(), String> {
+        let handle = self.resolve_handle(write.handle, &write.name)?;
+        match value {
+            FieldValue::Pose(pose) => {
+                self.scene
+                    .set_local(handle, pose)
+                    .map_err(|err| err.to_string())?;
+            }
+            FieldValue::Num(bits) => {
+                self.write_number(handle, &write.field, f32::from_bits(bits))?;
+            }
+            FieldValue::Color(bits) => self.write_color(handle, bits)?,
+            FieldValue::Shape(shape) => self.write_shape(handle, shape)?,
+        }
+        Ok(())
+    }
+
+    fn resolve_handle(&self, handle: SceneHandle, name: &str) -> Result<SceneHandle, String> {
+        if self.rows.iter().any(|row| row.handle == handle) {
+            return Ok(handle);
+        }
+        self.row_named(name)
+    }
+
+    fn resolve_named(&self, key: (u32, u32), name: &str) -> Result<SceneHandle, String> {
+        if let Some(handle) = SceneHandle::new(key.0, key.1) {
+            if self.rows.iter().any(|row| row.handle == handle) {
+                return Ok(handle);
+            }
+        }
+        self.row_named(name)
+    }
+
+    fn row_name(&self, handle: SceneHandle) -> Result<String, String> {
+        self.rows
+            .iter()
+            .find(|row| row.handle == handle)
+            .map(|row| row.name.clone())
+            .ok_or_else(|| "scene handle is stale".to_string())
+    }
+
+    fn undo_scene_patches(&mut self, count: usize) {
+        for _ in 0..count {
+            if self.scene.undo().is_err() {
+                break;
+            }
+        }
+    }
+
+    fn write_number(&mut self, handle: SceneHandle, field: &str, value: f32) -> Result<(), String> {
+        if handle == self.scene.floor_handle() {
+            match field {
+                "half_x" => self.scene.floor.half_x = value,
+                "half_z" => self.scene.floor.half_z = value,
+                _ => return Err(format!("field {field} was not written")),
+            }
+            self.scene.sync_floor();
+            return Ok(());
+        }
+        if let Some(index) = wall_index(&self.scene, handle) {
+            let Some(wall) = self.scene.wall_at_mut(index) else {
+                return Err("scene handle is stale".into());
+            };
+            match field {
+                "half_x" => wall.half_x = value,
+                "half_z" => wall.half_z = value,
+                "height" => wall.height = value,
+                "base" => wall.base = value,
+                "absorption" => wall.absorption = value,
+                _ => return Err(format!("field {field} was not written")),
+            }
+            return Ok(());
+        }
+        if let Some(index) = self.scene.solid_index(handle) {
+            let Some(solid) = self.scene.solid_at_mut(index) else {
+                return Err("scene handle is stale".into());
+            };
+            match field {
+                "size" => solid.size = value,
+                "height" => solid.height = value,
+                "absorption" => solid.absorption = value,
+                _ => return Err(format!("field {field} was not written")),
+            }
+            return Ok(());
+        }
+        Err(format!("field {field} was not written"))
+    }
+
+    fn write_color(&mut self, handle: SceneHandle, bits: [u32; 3]) -> Result<(), String> {
+        let color = [
+            f32::from_bits(bits[0]),
+            f32::from_bits(bits[1]),
+            f32::from_bits(bits[2]),
+        ];
+        if handle == self.scene.floor_handle() {
+            self.scene.floor.color = color;
+            self.scene.sync_floor();
+            return Ok(());
+        }
+        if let Some(index) = wall_index(&self.scene, handle) {
+            let Some(wall) = self.scene.wall_at_mut(index) else {
+                return Err("scene handle is stale".into());
+            };
+            wall.color = color;
+            return Ok(());
+        }
+        if let Some(index) = self.scene.solid_index(handle) {
+            let Some(solid) = self.scene.solid_at_mut(index) else {
+                return Err("scene handle is stale".into());
+            };
+            solid.color = color;
+            return Ok(());
+        }
+        if let Some(index) = light_index(&self.scene, handle) {
+            let Some(light) = self.scene.light_at_mut(index) else {
+                return Err("scene handle is stale".into());
+            };
+            light.color = color;
+            return Ok(());
+        }
+        Err("scene handle is stale".into())
+    }
+
+    fn write_shape(&mut self, handle: SceneHandle, shape: Shape) -> Result<(), String> {
+        let Some(index) = self.scene.solid_index(handle) else {
+            return Err("field shape was not written".into());
+        };
+        let Some(solid) = self.scene.solid_at_mut(index) else {
+            return Err("scene handle is stale".into());
+        };
+        solid.shape = shape;
         Ok(())
     }
 
@@ -1106,6 +1331,75 @@ impl Default for Editor {
     }
 }
 
+fn field_value(scene: &Scene, handle: SceneHandle, field: &str) -> Result<FieldValue, FieldMiss> {
+    if !scene.object_world().alive(handle) {
+        return Err(FieldMiss::Stale);
+    }
+    if matches!(field, "x" | "y" | "z" | "rotation" | "scale") {
+        return Ok(FieldValue::Pose(scene.local_transform(handle)));
+    }
+    if field == "color" {
+        return color_value(scene, handle).ok_or(FieldMiss::Stale);
+    }
+    if field == "shape" {
+        let Some(index) = scene.solid_index(handle) else {
+            return Err(FieldMiss::Unknown);
+        };
+        let solid = scene.solid_at(index).ok_or(FieldMiss::Stale)?;
+        return Ok(FieldValue::Shape(solid.shape));
+    }
+    number_value(scene, handle, field)
+}
+
+fn color_value(scene: &Scene, handle: SceneHandle) -> Option<FieldValue> {
+    let color = if handle == scene.floor_handle() {
+        scene.floor.color
+    } else if let Some(index) = wall_index(scene, handle) {
+        scene.wall_at(index)?.color
+    } else if let Some(index) = scene.solid_index(handle) {
+        scene.solid_at(index)?.color
+    } else {
+        let index = light_index(scene, handle)?;
+        scene.light_at(index)?.color
+    };
+    Some(FieldValue::Color([
+        color[0].to_bits(),
+        color[1].to_bits(),
+        color[2].to_bits(),
+    ]))
+}
+
+fn number_value(scene: &Scene, handle: SceneHandle, field: &str) -> Result<FieldValue, FieldMiss> {
+    let value = if handle == scene.floor_handle() {
+        match field {
+            "half_x" => scene.floor.half_x,
+            "half_z" => scene.floor.half_z,
+            _ => return Err(FieldMiss::Unknown),
+        }
+    } else if let Some(index) = wall_index(scene, handle) {
+        let wall = scene.wall_at(index).ok_or(FieldMiss::Stale)?;
+        match field {
+            "half_x" => wall.half_x,
+            "half_z" => wall.half_z,
+            "height" => wall.height,
+            "base" => wall.base,
+            "absorption" => wall.absorption,
+            _ => return Err(FieldMiss::Unknown),
+        }
+    } else if let Some(index) = scene.solid_index(handle) {
+        let solid = scene.solid_at(index).ok_or(FieldMiss::Stale)?;
+        match field {
+            "size" => solid.size,
+            "height" => solid.height,
+            "absorption" => solid.absorption,
+            _ => return Err(FieldMiss::Unknown),
+        }
+    } else {
+        return Err(FieldMiss::Unknown);
+    };
+    Ok(FieldValue::Num(value.to_bits()))
+}
+
 fn floor() -> Floor {
     Floor {
         position: Vec3::new(0.0, 0.0, 0.0),
@@ -1192,10 +1486,36 @@ const FIELD_KEYS: [&str; 12] = [
     "color",
 ];
 
-/// One editor undo step. A field step counts the scene patches it pushed.
+/// Bits of one field write. Pose fields store the whole local transform.
+#[derive(Clone, Copy, Debug)]
+enum FieldValue {
+    Pose(LocalTransform),
+    Num(u32),
+    Color([u32; 3]),
+    Shape(Shape),
+}
+
+/// Why a field could not be read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldMiss {
+    Stale,
+    Unknown,
+}
+
+/// One object in a field step. `name` finds it again after a new generation.
+#[derive(Clone, Debug)]
+struct FieldWrite {
+    name: String,
+    handle: SceneHandle,
+    field: String,
+    before: FieldValue,
+    after: FieldValue,
+}
+
+/// One editor undo step. A field step stores the bits it wrote.
 #[derive(Clone, Debug)]
 enum Step {
-    Fields(u32),
+    Fields(Vec<FieldWrite>),
     Rename {
         key: (u32, u32),
         before: String,
