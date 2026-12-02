@@ -42,7 +42,8 @@ const uint CONE_PADDED_VOXELS = 1000u;
 // bounce went, the floor's faces under a ledge among them.
 const float CONE_CARRIED_BEHIND = 0.5;
 const float CONE_CARRIED_BEFORE = 2.0;
-const uint CONE_CARRIED_FRAME = 0x3fffffffu;
+const uint CONE_CARRIED_FRAME = 0x1fffffffu;
+const uint CONE_CARRIED_FULL = 0x20000000u;
 // Last frame's irradiance at a voxel of `level` whose seat is `seat`,
 // facing `n`: from the cascade-0 probe whose cell holds the seat at the
 // level nearest the voxel's that has one (pixels put probes at one level a
@@ -182,7 +183,8 @@ bool carried(int level, vec3 seat, int face, vec3 n, out vec3 irradiance) {
     // block (carried_beside).
     ivec3 block = ivec3(floor(seat / cone_size(world))) >> 1;
     uint last = (pc.params.x & CONE_CARRIED_FRAME) - 1u;
-    carried_turn = cone_hash_of(cone_key_from(world, block, 0, face, eye) + 1u) % CONE_WORLD_SHARE == last % CONE_WORLD_SHARE;
+    carried_turn = (pc.params.x & CONE_CARRIED_FULL) != 0u
+        || cone_hash_of(cone_key_from(world, block, 0, face, eye) + 1u) % CONE_WORLD_SHARE == last % CONE_WORLD_SHARE;
     if (probe == CONE_NO_BRICK && carried_turn) {
         probe = carried_beside(world, seat, face, n, eye, level);
     }
@@ -372,7 +374,7 @@ bool sun_turn(uint index) {
     if ((frame & 0x40000000u) == 0u) {
         return false;
     }
-    return cone_hash_of(index * 2654435761u + 1u) % CONE_SUN_SHARE == (frame & 0x3fffffffu) % CONE_SUN_SHARE;
+    return cone_hash_of(index * 2654435761u + 1u) % CONE_SUN_SHARE == (frame & CONE_CARRIED_FRAME) % CONE_SUN_SHARE;
 }
 
 // Write a voxel's light: its old light moved `toward` share of the way to
