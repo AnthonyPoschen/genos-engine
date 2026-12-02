@@ -21,6 +21,7 @@ members = [
     "crates/window",
     "crates/render",
     "crates/ui",
+    "crates/editor-dock",
     "crates/lighting-ref",
     "crates/restir-ref",
     "crates/restir-gpu",
@@ -43,6 +44,7 @@ members = [
     "debug/input",
     "debug/jobs",
     "debug/ui",
+    "debug/editor",
 ]
 
 [workspace.lints.rust]

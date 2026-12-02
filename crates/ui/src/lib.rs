@@ -31,7 +31,7 @@ mod snapshot;
 mod text;
 mod theme;
 mod curve;
-mod dock;
+pub mod dock;
 mod handles;
 mod nodes;
 mod shell;

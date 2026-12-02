@@ -1,8 +1,3 @@
-#![expect(
-    unreachable_pub,
-    reason = "sibling modules call these; lib.rs re-exports the agent-facing types"
-)]
-
 //! Dock layout. A split keeps a ratio. A leaf is one panel.
 //!
 //! The ratio is clamped so a drag cannot close a panel. Tabs inside a leaf are
@@ -15,6 +10,16 @@ const TITLE: f32 = 22.0;
 /// A ratio outside this range is pulled back in.
 const MIN_RATIO: f32 = 0.15;
 const MAX_RATIO: f32 = 0.85;
+
+/// Pull a split ratio into the range a drag is allowed to set.
+#[must_use]
+pub fn clamp_ratio(ratio: f32) -> f32 {
+    if ratio.is_finite() {
+        ratio.clamp(MIN_RATIO, MAX_RATIO)
+    } else {
+        MIN_RATIO
+    }
+}
 
 /// Which panel a leaf is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +72,7 @@ pub struct Split {
 
 impl Split {
     fn clamped(&self) -> f32 {
-        self.ratio.clamp(MIN_RATIO, MAX_RATIO)
+        clamp_ratio(self.ratio)
     }
 }
 
@@ -224,7 +229,7 @@ pub fn set_ratio(node: &mut DockNode, id: u32, ratio: f32) -> bool {
         DockNode::Leaf(_) => false,
         DockNode::Split(split) => {
             if split.id == id {
-                split.ratio = ratio.clamp(MIN_RATIO, MAX_RATIO);
+                split.ratio = clamp_ratio(ratio);
                 return true;
             }
             set_ratio(&mut split.first, id, ratio) || set_ratio(&mut split.second, id, ratio)

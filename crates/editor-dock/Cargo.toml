@@ -1,0 +1,14 @@
+[package]
+name = "genos-editor-dock"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+genos-ecs = { path = "../ecs" }
+genos-json = { path = "../json" }
+genos-scene = { path = "../scene" }
+genos-ui = { path = "../ui" }
