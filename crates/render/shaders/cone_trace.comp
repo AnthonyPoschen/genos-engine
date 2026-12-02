@@ -104,7 +104,9 @@ void main() {
     cone_march(start, dir, width, from, end, covered, light);
     float through = 1.0 - covered;
     if (last) {
-        light += scene.sky.rgb * through;
+        if (cone_sky_on()) {
+            light += scene.sky.rgb * through;
+        }
         through = 0.0;
     }
     cone_put(at, light, through, dir * dot(light, CONE_LUMA));

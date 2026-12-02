@@ -205,6 +205,7 @@ const uint CONE_DIRECT_LAMPS_FLAG = 512u;
 const uint CONE_SUN_FLAG = 1024u;
 const uint CONE_BOUNCE_FLAG = 2048u;
 const uint CONE_SIGHT_LIGHT_FLAG = 4096u;
+const uint CONE_SKY_FLAG = 8192u;
 
 uint cone_view() {
     return (pc.lamp.x >> CONE_VIEW_SHIFT) & CONE_VIEW_MASK;
@@ -220,6 +221,9 @@ bool cone_bounce_on() {
 }
 bool cone_sight_light_on() {
     return (pc.lamp.x & CONE_SIGHT_LIGHT_FLAG) != 0u;
+}
+bool cone_sky_on() {
+    return (pc.lamp.x & CONE_SKY_FLAG) != 0u && any(greaterThan(scene.sky.rgb, vec3(0.0)));
 }
 const uint CONE_PREV_EYE = 92u;   // last frame's eye (float bits xyz), then 1 when its probes are in the buffer
 const uint CONE_HASH_WORDS = 10u;  // key, count, sum xyz, normal sum xyz, probe, screen references

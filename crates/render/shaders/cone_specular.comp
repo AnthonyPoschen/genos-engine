@@ -44,7 +44,9 @@ void main() {
     vec3 light = vec3(0.0);
     cone_march(pos + m.n * (CONE_LIFT * finest), dir, width, CONE_START_GAP * finest, CONE_REACH, covered, light);
     cone_horizon_on = false;
-    light += scene.sky.rgb * (1.0 - covered);
+    if (cone_sky_on()) {
+        light += scene.sky.rgb * (1.0 - covered);
+    }
     vec3 lit = lighting_unpack_rgb9e5(gbuf_word(pixel, 3u));
     gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(lit + cone_metal_env(m) * cone_specular_share(m.rough) * light);
 }
