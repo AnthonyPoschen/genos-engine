@@ -10,8 +10,9 @@
 //! The record is a `.gcook` file named by the source `AssetId`. Its header lists
 //! every input hash and the settings hash, so an unchanged input is skipped
 //! without decoding it. A SHA-256 trailer covers the whole file, so a load that
-//! returns a record has checked it. The runtime still loads source files; the
-//! cooked path is opt-in and does not change a draw.
+//! returns a record has checked it. The cook also writes a `.gmat` material
+//! record. A manifest line with `mat=` can be loaded without the source file.
+//! The draw still reads materials from the source until a later change.
 
 mod format;
 pub mod ktx2;
@@ -24,8 +25,9 @@ use std::path::{Path, PathBuf};
 
 use genos_bake::{load_or_bake, BakeMesh, BakeSettings};
 use genos_load::{
-    decode_skin, encode_skin, hex, sha256, skin_path, ByteSource, GltfMesh, ImportDoc, LoadError,
-    MeshInstance, Sha256, SkinCook, SkinPrimitive,
+    decode_materials, decode_skin, encode_materials, encode_skin, hex, materials_path,
+    primitive_shades, sha256, skin_path, ByteSource, GltfMesh, ImportDoc, LoadError, MeshInstance,
+    Sha256, SkinCook, SkinPrimitive,
 };
 
 pub use format::{decode, encode, Input, FORMAT_VERSION, MAGIC};
@@ -214,6 +216,9 @@ pub struct AssetCook {
     pub record: (Outcome, PathBuf),
     /// The `.gtex`, when textures were asked for.
     pub textures: Option<(Outcome, PathBuf)>,
+    /// The `.gmat`. A fresh geometry cook rewrites it, because a changed input
+    /// can change a shade. Bake settings alone do not.
+    pub materials: (Outcome, PathBuf),
     /// The `.gskin`, when the source has a skin.
     pub skin: Option<(Outcome, PathBuf)>,
 }
@@ -240,10 +245,14 @@ pub fn cook_asset(
     let id = sha256(&bytes);
     let path = cooked_path(out, &id);
     let tex_path = textures_path(out, &id);
+    let mat_path = materials_path(out, &id);
     let skin_file = skin_path(out, &id);
     let mesh_fresh =
         std::fs::read(&path).is_ok_and(|existing| up_to_date(&existing, &bytes, dir, settings));
     let tex_fresh = !textures || texture::textures_fresh(&tex_path, &bytes, dir);
+    let mat_fresh = materials_fresh(&mat_path, &id);
+    // A shade follows the source inputs. Bake settings change `.gcook` only.
+    let mesh_inputs = mesh_inputs_match(&path, &bytes, dir);
     let skin_bytes = std::fs::read(&skin_file).ok();
     let skin_fresh = skin_bytes
         .as_deref()
@@ -258,13 +267,14 @@ pub fn cook_asset(
     let mut result = AssetCook {
         record: (outcome(mesh_fresh), path.clone()),
         textures: textures.then(|| (outcome(tex_fresh), tex_path.clone())),
+        materials: (outcome(mat_fresh && mesh_inputs), mat_path.clone()),
         skin: skin_bytes
             .is_some()
             .then(|| (outcome(skin_fresh), skin_file.clone())),
     };
     // A missing `.gskin` beside a fresh `.gcook` is a rigid asset. Removing the
     // skin file does not rebuild it until the geometry record is stale.
-    if mesh_fresh && tex_fresh && (skin_fresh || skin_bytes.is_none()) {
+    if mesh_fresh && tex_fresh && mat_fresh && (skin_fresh || skin_bytes.is_none()) {
         return Ok(result);
     }
     let doc = genos_load::import_bytes(&bytes, &|uri| {
@@ -314,7 +324,40 @@ pub fn cook_asset(
             let _ = std::fs::remove_file(&skin_file);
         }
     }
+    if !mat_fresh || !mesh_inputs {
+        write_materials(&doc, &id, &mat_path)?;
+    }
     Ok(result)
+}
+
+fn mesh_inputs_match(path: &Path, source: &[u8], dir: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|existing| {
+        format::decode_header(&existing)
+            .is_ok_and(|header| inputs_match(&header.inputs, source, dir))
+    })
+}
+
+fn materials_fresh(path: &Path, asset_id: &[u8; 32]) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| {
+        decode_materials(&bytes).is_ok_and(|decoded| decoded.asset_id == *asset_id)
+    })
+}
+
+fn write_materials(doc: &ImportDoc, asset_id: &[u8; 32], path: &Path) -> Result<(), CookError> {
+    let scene = doc.scene.as_ref().ok_or(CookError::NoScene)?;
+    let record = genos_load::CookedMaterials {
+        asset_id: *asset_id,
+        image_size: scene
+            .images
+            .iter()
+            .map(|image| [image.width, image.height])
+            .collect(),
+        materials: scene.materials.clone(),
+        primitive_shade: primitive_shades(scene),
+    };
+    let bytes = encode_materials(&record).map_err(skin_error)?;
+    genos_load::write_atomic(path, &bytes)?;
+    Ok(())
 }
 
 fn skin_error(err: genos_load::CookedError) -> CookError {

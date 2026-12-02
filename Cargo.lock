@@ -392,7 +392,9 @@ version = "0.1.0"
 name = "genos-mcp"
 version = "0.1.0"
 dependencies = [
+ "genos-ecs",
  "genos-json",
+ "genos-load",
  "genos-physics",
  "genos-render",
  "genos-scene",
@@ -410,6 +412,10 @@ dependencies = [
  "gpt-mesh",
  "serde_json",
 ]
+
+[[package]]
+name = "genos-nav"
+version = "0.1.0"
 
 [[package]]
 name = "genos-particles"

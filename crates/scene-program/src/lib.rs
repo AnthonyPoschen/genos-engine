@@ -1209,7 +1209,8 @@ fn run() -> Result<i32, String> {
         }
         drawn += 1;
         let last = opts.frames.is_some_and(|limit| drawn >= limit);
-        let want_read = tools_read || last;
+        let shot = genos_mcp::take_shot_request();
+        let want_read = tools_read || last || shot;
         // The box or the lasso being dragged in a mesh scene.
         #[cfg(feature = "mesh")]
         let outline = app.mesh.as_ref().map(mesh_view::MeshView::region_outline).unwrap_or_default();
@@ -1259,6 +1260,14 @@ fn run() -> Result<i32, String> {
                     "genos-startup pipeline {name}: {:.1} ms",
                     took.as_secs_f64() * 1000.0
                 );
+            }
+        }
+        if shot {
+            match pixels.as_deref() {
+                Some(pixels) if !pixels.is_empty() => {
+                    genos_mcp::finish_shot(&png::encode_png(renderer.width(), renderer.height(), pixels));
+                }
+                _ => genos_mcp::requeue_shot(),
             }
         }
         tools.after_draw(
@@ -1543,11 +1552,12 @@ fn mesh_show(_root: &Path, workspace: &str, _sun: Option<&Sun>, _sky: Option<[f3
 #[cfg(feature = "mesh")]
 fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lamp]) -> Result<World, String> {
     let workspace = mesh_view::load_shown(dir)?;
+    let lift = -workspace.min[1];
+    genos_mcp::inspect::publish_mesh(&mesh_view::inspection(&workspace, lift));
     let size = (0..3)
         .map(|axis| workspace.max[axis] - workspace.min[axis])
         .fold(0.0f32, f32::max);
     let reach = (size * MESH_GROUND_SCALE).max(MESH_GROUND_MIN);
-    let lift = -workspace.min[1];
     let mut scene = {
         let mut __scene = Scene::from_lists(
             Floor {
@@ -2743,6 +2753,7 @@ fn cooked_dir() -> Option<PathBuf> {
 }
 
 fn build_entry(root: &Path, entry: &Entry) -> Result<Show, String> {
+    genos_mcp::inspect::clear_attached();
     match &entry.kind {
         Kind::Stress(spec) => {
             let scale = Scale::parse(&spec.scale)?;
@@ -2855,6 +2866,7 @@ fn build_entry(root: &Path, entry: &Entry) -> Result<Show, String> {
             // The CPU reference traces the model's triangles (`reference`, `compare`).
             // The cooked path draws the same model, so it keeps the same surface.
             world.keep_gltf_surface(&model, &identity_pose());
+            genos_mcp::inspect::publish_gltf(&full, &model);
             Ok(Show::Still(world))
         }
     }

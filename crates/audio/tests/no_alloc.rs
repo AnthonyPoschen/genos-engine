@@ -13,8 +13,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use genos_audio::{
-    calling_thread, mix_into, start_disk, start_with, Barrier, Command, FakeDevice, Listener,
-    Source, Vec3,
+    calling_thread, mix_bus_into, mix_into, mix_into_buses, start_disk, start_with, Barrier, Bus,
+    BusGain, BusGains, Command, FakeDevice, Listener, Source, Vec3,
 };
 use genos_load::Pcm;
 
@@ -68,6 +68,7 @@ fn mix_into_does_not_allocate() {
         velocity: Vec3::new(1.0, 0.0, 6.0),
         looping: true,
         positional: true,
+        bus: Bus::for_positional(true),
         transmission: None,
     };
     let listener = Listener {
@@ -81,6 +82,8 @@ fn mix_into_does_not_allocate() {
         absorption: 2.0,
     };
     let mut out = vec![0.0f32; 480 * 2];
+    let mut gained = vec![0.0f32; 480 * 2];
+    let mut world = vec![0.0f32; 480 * 2];
     PANICKED.store(false, Ordering::SeqCst);
     WATCH.store(calling_thread(), Ordering::SeqCst);
     ARMED.store(true, Ordering::SeqCst);
@@ -91,8 +94,27 @@ fn mix_into_does_not_allocate() {
         std::slice::from_ref(&barrier),
         48_000,
     );
+    mix_into_buses(
+        &mut gained,
+        std::slice::from_ref(&source),
+        &listener,
+        std::slice::from_ref(&barrier),
+        48_000,
+        BusGains::UNITY,
+    );
+    mix_bus_into(
+        &mut world,
+        std::slice::from_ref(&source),
+        &listener,
+        std::slice::from_ref(&barrier),
+        48_000,
+        Bus::World,
+        BusGain::UNITY,
+    );
     ARMED.store(false, Ordering::SeqCst);
     WATCH.store(0, Ordering::SeqCst);
+    assert_eq!(out, gained);
+    assert_eq!(out, world);
     assert!(out.iter().any(|sample| *sample != 0.0));
 }
 
@@ -125,13 +147,21 @@ fn the_quantum_callback_does_not_allocate() {
         voice: 0,
         clip: 0,
         positional: true,
+        bus: Bus::for_positional(true),
         looping: true,
         gain: 1.0,
         position: Vec3::new(-1.0, 0.0, -2.0),
         velocity: Vec3::ZERO,
     }));
+    assert!(stream.push(Command::SetBusGain {
+        bus: Bus::Music,
+        gain: BusGain::SILENT,
+    }));
     PANICKED.store(false, Ordering::SeqCst);
-    assert!(capture.worker() != 0, "the audio thread has not reached ready");
+    assert!(
+        capture.worker() != 0,
+        "the audio thread has not reached ready"
+    );
     WATCH.store(capture.worker(), Ordering::SeqCst);
     ARMED.store(true, Ordering::SeqCst);
     capture.release(1);
@@ -185,6 +215,7 @@ fn a_disk_quantum_does_not_allocate() {
         voice: 0,
         clip: 0,
         positional: false,
+        bus: Bus::for_positional(false),
         looping: true,
         gain: 1.0,
         position: Vec3::ZERO,

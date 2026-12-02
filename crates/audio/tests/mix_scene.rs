@@ -1,12 +1,39 @@
-#![cfg_attr(test, expect(clippy::as_conversions, reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::bool_to_int_with_if, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::cast_possible_truncation, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::cast_precision_loss, reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"))]
-#![cfg_attr(test, expect(clippy::expect_used, reason = "a test aborts when a fixture fails"))]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::as_conversions,
+        reason = "TODO(lint-2026-10-14): pre-existing cast. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::bool_to_int_with_if,
+        reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::cast_possible_truncation,
+        reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::cast_precision_loss,
+        reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
+    )
+)]
+#![cfg_attr(
+    test,
+    expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
+)]
 
 //! The shipped mix, fed by loaded PCM. Pitch, image, and level are measured on the buffer.
 
-use genos_audio::{mix, Barrier, Listener, Source, Vec3};
+use genos_audio::{mix, Barrier, Bus, Listener, Source, Vec3};
 use genos_load::{load_pcm, MemorySource, Pcm};
 
 const RATE: u32 = 48_000;
@@ -161,6 +188,7 @@ fn barriers_change_positional_level_only() {
         velocity: Vec3::new(0.0, 0.0, 40.0),
         looping: true,
         positional: false,
+        bus: Bus::for_positional(false),
         transmission: Some(0.0),
     };
     let open = mix(std::slice::from_ref(&dry), &listener, &[], RATE, 4_000);
@@ -179,6 +207,7 @@ fn barriers_change_positional_level_only() {
         velocity: Vec3::ZERO,
         looping: true,
         positional: true,
+        bus: Bus::for_positional(true),
         transmission: Some(0.0),
     };
     let silent = mix(std::slice::from_ref(&muted), &listener, &[], RATE, 2_000);
@@ -195,6 +224,7 @@ fn one_shot_loop_and_simultaneous_sources() {
         velocity: Vec3::ZERO,
         looping: false,
         positional: false,
+        bus: Bus::for_positional(false),
         transmission: None,
     };
     let ended = mix(std::slice::from_ref(&once), &listener, &[], RATE, 800);
@@ -218,6 +248,7 @@ fn one_shot_loop_and_simultaneous_sources() {
         velocity: Vec3::new(10.0, 60.0, 10.0),
         looping: true,
         positional: true,
+        bus: Bus::for_positional(true),
         transmission: None,
     };
     let high_source = Source {
@@ -226,6 +257,7 @@ fn one_shot_loop_and_simultaneous_sources() {
         velocity: Vec3::new(0.0, 0.0, 50.0),
         looping: false,
         positional: false,
+        bus: Bus::for_positional(false),
         transmission: None,
     };
     let both = mix(&[low_source, high_source], &listener, &[], RATE, FRAMES);
@@ -298,6 +330,7 @@ fn play(
         velocity,
         looping: true,
         positional: true,
+        bus: Bus::for_positional(true),
         transmission: None,
     };
     mix(
