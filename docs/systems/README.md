@@ -34,6 +34,7 @@ Each record uses these headings:
 - [Loading](loading.md) owns images, textures, texture maps, meshes, animations, PCM samples, and fonts.
 - [Animation](animation.md) owns glTF skins, clip sampling, blends, the state machine, root motion, and the foot IK hook ([ADR 0038](../adr/0038-animation-adopts-design-and-fills-gaps.md)).
 - [Asset loading](asset-loading.md) is the design for import, offline cook, and async streaming of glTF models (ADR 0020).
+- [The editor](editor/README.md) is the design for the program a person makes a game in: panels, the staged plan, and the decisions that wait on Anthony ([ADR 0047](../adr/0047-the-editor-is-a-program-on-the-engine.md), proposed).
 - [Editor status](editor-status.md) says where the editor stands and what is missing.
 - [Editor checklist](editor-checklist.md) is the running list for the editor and mesh work: the decisions, what is done, and what is next.
 - [Mesh workbench](mesh-workbench.md) is the mesh viewer and the agent's path to mesh-workbench: a workspace opens as a `mesh` scene and the picture follows its edits.
