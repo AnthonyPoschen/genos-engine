@@ -34,6 +34,10 @@ const CONE_BOUNCE_FLAG: u32 = 2048;
 const CONE_SIGHT_LIGHT_FLAG: u32 = 4096;
 /// Push flag: sky light is on (`lighting.sky`).
 const CONE_SKY_FLAG: u32 = 8192;
+/// Push flag: world-layer probes are on (`cone_cascades.world_layer`).
+const CONE_WORLD_LAYER_FLAG: u32 = 16_384;
+/// Push flag: clip-swap and walk stability guard (`crate::gate::CONE_CLIP_STABLE`).
+const CONE_CLIP_STABLE_FLAG: u32 = 32_768;
 /// Header word of the specular list's offset (`cone_specular.glsl`
 /// CONE_SPECULAR_LAYOUT), and of its count, cleared each frame
 /// (CONE_SPECULAR_COUNT).
@@ -1214,7 +1218,9 @@ impl Gpu {
             | if cone.direct_lamps { CONE_DIRECT_LAMPS_FLAG } else { 0 }
             | if cone.sun { CONE_SUN_FLAG } else { 0 }
             | if cone.bounce { CONE_BOUNCE_FLAG } else { 0 }
-            | if self.lighting.settings.sky { CONE_SKY_FLAG } else { 0 };
+            | if self.lighting.settings.sky { CONE_SKY_FLAG } else { 0 }
+            | if cone.world_layer { CONE_WORLD_LAYER_FLAG } else { 0 }
+            | if crate::gate::guard(crate::gate::CONE_CLIP_STABLE) { CONE_CLIP_STABLE_FLAG } else { 0 };
         let push = |c: u32| [w, h, finest, 0, c, theta, count, cone.probe_px, flags, CONE_T0.to_bits(), radius, 0];
         // Knockout only: the lamps written once and kept, as when the field held them.
         let write_lamps = crate::gate::guard(crate::gate::CONE_LAMP_FOLLOW) || !self.cone.lamps_frozen;
@@ -1309,7 +1315,7 @@ impl Gpu {
         light_push[4] = (self.cone.frames & 0x1fff_ffff)
             | if fresh { 0x8000_0000 } else { 0 }
             | if turning { 0x4000_0000 } else { 0 }
-            | if prev_world_full || flushing { 0x2000_0000 } else { 0 };
+            | if prev_world_full { 0x2000_0000 } else { 0 };
         self.cone_dispatch(9, light_push, line((fine_bricks + coarse_bricks) * CONE_BRICK_VOXELS));
         self.memory_barrier(0x800, 0x800, 0x40, 0x20 | 0x40);
         let mut apron_push = light_push;

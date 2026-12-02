@@ -64,8 +64,8 @@ void main() {
         // may not take finds the others of its block there that frame
         // (cone_light.comp carried).
         // (The light pass reckons the same turn: cone_light.comp carried.)
-        uint block = cone_key(level, cell >> 1, 0, face);
-        bool turn = pc.params.x != 0u || (cone_hash_of(block + 1u) % CONE_WORLD_SHARE) == pc.lamp.w % CONE_WORLD_SHARE;
+        ivec3 far_block = cell >> (CONE_WORLD_FAR - level + 1);
+        bool turn = pc.params.x != 0u || (cone_world_turn_hash(far_block, face) % CONE_WORLD_SHARE) == pc.lamp.w % CONE_WORLD_SHARE;
         if (key == CONE_EMPTY || !turn) {
             continue;
         }

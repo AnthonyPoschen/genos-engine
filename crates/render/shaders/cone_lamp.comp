@@ -86,6 +86,7 @@ void main() {
     vec3 way = cone_word3(r + 16u);
     vec3 start = seat + way * (CONE_LIFT * cone_size(CONE_FINEST));
     int lod = int(cwork.w[r + 1u]);
+    bool world = (cwork.w[r + CONE_PROBE_SEATED] & CONE_FLAG_WORLD) != 0u;
     uint list = cone_targets_of(0, i);
     // The probe's targets: the scene's point lamps that reach it, this
     // frame's (a sun has no range; lamp_light leaves out a lamp past its
@@ -164,8 +165,13 @@ void main() {
             // Ask for the lamp's map here: the tiles about the probe's place
             // in it, at the level its distance wants less a level for each
             // quarter its share of the light falls short of all of it.
+            // A world probe feeds bounce only (seeing reads level - CONE_MAP_PROBE_UP),
+            // so it requests only that coarse map level and never starves screen tiles.
             float share = clamp(dot(arrives, CONE_LUMA) / max(all, CONE_TINY), CONE_MAP_SHARE_LEAST, 1.0);
             level = max(level - int(floor(-CONE_HALF * log2(share))), 0);
+            if (world) {
+                level = max(level - CONE_MAP_PROBE_UP, 0);
+            }
             int side = int(CONE_MAP_SIDE << uint(level));
             ivec2 at = ivec2(uv * float(side));
             for (int e = 0; e < 4; e++) {

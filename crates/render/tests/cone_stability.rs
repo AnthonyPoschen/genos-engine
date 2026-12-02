@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_field_seat` and `cone_lamp_follow` and these go red.
+//! `cone_field_seat`, `cone_lamp_follow` and `cone_clip_stable` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_FIELD_SEAT, CONE_LAMP_FOLLOW, CONE_TABLE_CAP};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_FIELD_SEAT, CONE_LAMP_FOLLOW, CONE_TABLE_CAP};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -229,4 +229,121 @@ fn a_moved_lamp_lights_from_its_new_place_in_the_next_frame() {
     assert!(strong > 100, "only {strong} pixels changed by {LAMP_CHANGE} codes when the lamp moved (guard {CONE_LAMP_FOLLOW})");
     assert!(lagging * 10 <= strong, "{lagging} of {strong} pixels held under half their change in the frame the lamp moved in (guard {CONE_LAMP_FOLLOW})");
     assert_eq!(elsewhere, 0, "{elsewhere} pixels differ from the lamp built where it moved (guard {CONE_LAMP_FOLLOW})");
+}
+
+/// A corridor with columns beside bright coloured walls across the fine clip
+/// boundaries (`±4 m` at level 2, `±8 m` at level 3), lit by sun and bounce
+/// with exposure fixed.
+fn corridor_scene() -> Scene {
+    let wall = |x: f32, z: f32, hx: f32, hz: f32, height: f32, color: [f32; 3]| Wall {
+        position: Vec3::new(x, 0.0, z),
+        half_x: hx,
+        half_z: hz,
+        height,
+        base: 0.0,
+        color,
+        absorption: 0.0,
+        reflectance: -1.0,
+        color_mix: -1.0,
+    };
+    let mut scene = Scene::from_lists(
+        Floor { position: Vec3::new(0.0, 0.0, -7.0), half_x: 5.0, half_z: 12.0, color: [0.75, 0.72, 0.65] },
+        vec![
+            // Shaded back wall and right colonnade wall.
+            wall(0.0, -18.0, 5.0, 0.2, 4.0, [0.7, 0.68, 0.64]),
+            wall(2.4, -7.0, 0.2, 12.0, 4.0, [0.72, 0.70, 0.66]),
+            // Partial roof over the right colonnade so sun hits the left floor/panels
+            // while the colonnade wall and columns are bounce-lit, as in Sponza.
+            Wall {
+                position: Vec3::new(0.8, 0.0, -7.0),
+                half_x: 1.8,
+                half_z: 12.0,
+                height: 0.2,
+                base: 3.6,
+                color: [0.7, 0.68, 0.64],
+                absorption: 0.0,
+                reflectance: -1.0,
+                color_mix: -1.0,
+            },
+            // Columns along the left side with bright coloured panels right behind them,
+            // straddling the 4 m (level 2) and 8 m (level 3) clip boundaries from z = 2.
+            wall(-1.2, -2.0, 0.25, 0.25, 3.6, [0.68, 0.66, 0.62]),
+            wall(-1.6, -2.2, 0.08, 0.9, 3.0, [0.1, 0.25, 0.95]),
+            wall(-1.2, -5.7, 0.25, 0.25, 3.6, [0.68, 0.66, 0.62]),
+            wall(-1.6, -5.9, 0.08, 0.9, 3.0, [0.95, 0.12, 0.08]),
+            wall(-1.2, -9.5, 0.25, 0.25, 3.6, [0.68, 0.66, 0.62]),
+            wall(-1.6, -9.7, 0.08, 0.9, 3.0, [0.1, 0.85, 0.15]),
+        ],
+        Vec::new(),
+        vec![Light { position: Vec3::new(0.45, -1.0, 0.2), color: [2.2, 2.0, 1.8], direction: Vec3::new(0.45, -1.0, 0.2) }],
+    );
+    scene.ceiling = None;
+    scene.sky = Some(genos_scene::Sky { color: [0.35, 0.44, 0.58] });
+    let mut lighting = LightingSettings::preset(LightingPreset::High);
+    lighting.cone.enabled = true;
+    scene.lighting = lighting;
+    scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+    scene
+}
+
+/// Pixels whose display codes jump by at least `limit`.
+fn jumped_pixels(a: &PresentedFrame, b: &PresentedFrame, limit: u8) -> (usize, u8) {
+    let mut count = 0usize;
+    let mut max_delta = 0u8;
+    for (p, q) in a.pixels.chunks(4).zip(b.pixels.chunks(4)) {
+        let delta = (0..3).map(|k| p[k].abs_diff(q[k])).max().unwrap_or(0);
+        if delta > max_delta {
+            max_delta = delta;
+        }
+        if delta >= limit {
+            count += 1;
+        }
+    }
+    (count, max_delta)
+}
+
+/// Walking past `CLIP_MOVE` swaps the fine clip volumes around the new eye,
+/// and holding still across that swap must not pop the presented frame.
+/// Fails when `cone_clip_stable` is knocked out.
+#[test]
+fn a_clip_volume_swap_keeps_the_presented_frame_steady() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let world = World::from_scene(corridor_scene());
+    let mut cam = Camera::opening();
+    cam.set_pose(Vec3::new(0.2, 1.6, 2.0), 0.0, -0.08);
+    resident(window, renderer, &world, &cam);
+    let _ = draw_for(window, renderer, &world, &cam, 0.5);
+    let initial_report = renderer.cone_field_report();
+
+    // Walk forward past CLIP_MOVE (2.0 m) to trigger a clip-volume rebuild.
+    for z in [1.4_f32, 0.8, 0.2, -0.15] {
+        cam.set_pose(Vec3::new(0.2, 1.6, z), 0.0, -0.08);
+        let _ = PresentedFrame::from_draw(window, renderer, &world, &cam);
+    }
+
+    // Hold at z = -0.15 across the field swap: record the frame drawn with
+    // the old clip volumes right before the swap, then the settled frame after.
+    let mut before_swap = PresentedFrame::from_draw(window, renderer, &world, &cam);
+    let mut swapped = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        let frame = PresentedFrame::from_draw(window, renderer, &world, &cam);
+        if renderer.cone_field_report() != initial_report {
+            swapped = true;
+            break;
+        }
+        before_swap = frame;
+    }
+    assert!(swapped, "walking 2.15 m never triggered a clip-volume field swap");
+    let after_swap = draw_for(window, renderer, &world, &cam, 0.6);
+    let (jumped, max_delta) = jumped_pixels(&before_swap, &after_swap, 12);
+    eprintln!("cone gate: clip swap changed {jumped} pixels by >= 12 codes (max {max_delta})");
+    // A handful of direct-sun shadow-edge pixels may reclassify across a fine
+    // clip boundary; a clip-swap GI pop moves thousands (knockout: ~5,800).
+    assert!(
+        jumped <= 16,
+        "{jumped} presented pixels jumped by >= 12 codes across a clip-volume swap (max {max_delta}) (guard {CONE_CLIP_STABLE})"
+    );
 }
