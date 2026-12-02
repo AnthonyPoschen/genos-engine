@@ -225,7 +225,7 @@ bool mf_trace_one(uint i, vec3 origin, vec3 dir, float t0, inout SceneHit hit) {
                     hit.albedo = unpackUnorm4x8(mesh_field.words[hat - 1u + 128u]).rgb;
                 }
             }
-            hit.reflect = SCENE_LAMBERT;
+            hit.reflect = SCENE_INV_PI;
             hit.color_mix = 1.0;
             return true;
         }

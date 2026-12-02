@@ -109,7 +109,12 @@ use genos_scene::{look_direction, Camera, Scene};
 use crate::image::{Image, Region};
 
 const LAMBERT: f32 = 0.254647909;
+const INV_PI: f32 = std::f32::consts::FRAC_1_PI;
 const PI: f32 = std::f32::consts::PI;
+
+fn hit_lambert(hit: &TraceHit) -> f32 {
+    if hit.pbr { INV_PI } else { LAMBERT }
+}
 const REACH: f32 = 200.0;
 /// Vertical field of view of the picture (genos-scene `view_proj`).
 const FOV_Y: f32 = 60.0;
@@ -349,9 +354,10 @@ fn path_from(
         metallic,
         ..hit_shade(first)
     };
-    let mut weight = scale(primary.diffuse_albedo(), LAMBERT);
+    let first_brdf = hit_lambert(first);
+    let mut weight = scale(primary.diffuse_albedo(), first_brdf);
     let mut sum = primary.outgoing(
-        LAMBERT,
+        first_brdf,
         direct_light_in(scene, surfaces, lift(&at), at.normal),
         [0.0; 3],
     );
@@ -370,8 +376,9 @@ fn path_from(
             break;
         };
         let next_shade = hit_shade(&next);
+        let next_brdf = hit_lambert(&next);
         sum = add(sum, mul(weight, next_shade.emissive));
-        weight = mul(weight, scale(next_shade.diffuse_albedo(), LAMBERT));
+        weight = mul(weight, scale(next_shade.diffuse_albedo(), next_brdf));
         sum = add(
             sum,
             mul(
@@ -380,7 +387,7 @@ fn path_from(
             ),
         );
         if bounce >= 2 {
-            let keep = (next.albedo.iter().fold(0.0f32, |m, c| m.max(*c)) * LAMBERT * PI)
+            let keep = (next.albedo.iter().fold(0.0f32, |m, c| m.max(*c)) * next_brdf * PI)
                 .clamp(0.05, 0.95);
             if rng.next() >= keep {
                 break;
@@ -1338,6 +1345,19 @@ mod tests {
         let at = hit_at(&scene, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         let l = mean_path(&scene, &at, 64, 64);
         assert!((l[1] - LAMBERT * PI).abs() < 1.0e-3, "{l:?}");
+    }
+
+    #[test]
+    fn a_pbr_surface_under_a_white_sky_sends_back_its_exact_albedo() {
+        // PBR furnace: irradiance pi * 1, outgoing (albedo / pi) * pi = albedo.
+        let scene = open(Vec::new(), Vec::new(), Some(Sky { color: [1.0; 3] }));
+        let mut at = hit_at(&scene, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        at.albedo = [0.25, 0.5, 0.75];
+        at.pbr = true;
+        let l = mean_path(&scene, &at, 64, 64);
+        for c in 0..3 {
+            assert!((l[c] - at.albedo[c]).abs() < 1.0e-3, "channel {c}: {l:?}");
+        }
     }
 
     #[test]

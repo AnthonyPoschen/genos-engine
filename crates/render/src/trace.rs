@@ -484,6 +484,9 @@ pub struct Hit {
     pub albedo: [f32; 3],
     /// Emitted radiance. Zero on analytic shapes.
     pub emissive: [f32; 3],
+    /// True for glTF PBR surfaces (exact `1 / pi` diffuse BRDF); false for
+    /// analytic shapes (`0.8 / pi` white-paint BRDF).
+    pub pbr: bool,
 }
 
 /// The first floor, roof, wall or solid face along `dir` from `origin`, within `reach`.
@@ -499,6 +502,7 @@ pub fn trace(scene: &Scene, origin: [f32; 3], dir: [f32; 3], reach: f32) -> Opti
                     normal,
                     albedo,
                     emissive: [0.0; 3],
+                    pbr: false,
                 });
             }
         };

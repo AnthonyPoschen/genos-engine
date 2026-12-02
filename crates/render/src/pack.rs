@@ -31,10 +31,6 @@
     expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
 )]
 #![expect(
-    clippy::large_enum_variant,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![expect(
     clippy::many_single_char_names,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
@@ -372,19 +368,15 @@ pub enum ShapeSource {
         radius: f32,
         height: f32,
     },
-    Mesh {
-        positions: Vec<[f32; 3]>,
-        normals: Vec<[f32; 3]>,
-        uvs: Vec<[f32; 2]>,
-        /// Albedo of each vertex. Empty means white, tinted by the draw's colour.
-        colors: Vec<[f32; 3]>,
+    MeshRef {
+        object_index: usize,
         /// 1 lights the face. Above 1.15 marks it two-sided in the G-buffer.
         shade: f32,
     },
     Baked(Vec<GpuVertex>),
 }
 
-pub(crate) fn build_shape(source: &ShapeSource) -> Vec<GpuVertex> {
+pub(crate) fn build_shape(world: &World, source: &ShapeSource) -> Vec<GpuVertex> {
     let white = [1.0, 1.0, 1.0];
     let mut verts = Vec::new();
     match source {
@@ -400,17 +392,23 @@ pub(crate) fn build_shape(source: &ShapeSource) -> Vec<GpuVertex> {
         ShapeSource::Cylinder { radius, height } => {
             push_cylinder(&mut verts, white, 0.0, 0.0, *radius, *height);
         }
-        ShapeSource::Mesh {
-            positions,
-            normals,
-            uvs,
-            colors,
+        ShapeSource::MeshRef {
+            object_index,
             shade,
         } => {
-            let pose = crate::world::identity_pose();
-            push_mesh(
-                &mut verts, positions, normals, uvs, *shade, white, colors, &pose,
-            );
+            if let Some(DrawKind::Mesh {
+                vertices,
+                normals,
+                texcoords,
+                colors,
+                ..
+            }) = world.objects.get(*object_index).map(|o| &o.kind)
+            {
+                let pose = crate::world::identity_pose();
+                push_mesh(
+                    &mut verts, vertices, normals, texcoords, *shade, white, colors, &pose,
+                );
+            }
         }
         ShapeSource::Baked(verts_in) => verts = verts_in.clone(),
     }
@@ -514,13 +512,13 @@ pub fn pack_frame(
             reserved += 1;
             continue;
         }
-        let Some(draw) = pack_draw(world, object, eye, None, color) else {
+        let Some(draw) = pack_draw(world, index, object, eye, None, color, memory) else {
             continue;
         };
         if let PackedDraw::Shape { key, source, .. } = &draw {
             let bytes = memory
                 .shape_bytes(*key)
-                .unwrap_or_else(|| shape_vertex_bytes(source));
+                .unwrap_or_else(|| shape_vertex_bytes(world, source));
             shape_bytes.push((*key, bytes));
         }
         staged.push(StagedDraw::Ready {
@@ -562,10 +560,12 @@ pub fn pack_frame(
                 }
                 let Some(draw) = pack_draw(
                     world,
+                    index,
                     object,
                     eye,
                     places.get(index).copied().flatten(),
                     color,
+                    memory,
                 ) else {
                     continue;
                 };
@@ -630,16 +630,25 @@ fn gpu_object(color: [f32; 3]) -> GpuObject {
     }
 }
 
-pub(crate) fn shape_vertex_bytes(source: &ShapeSource) -> u64 {
-    (build_shape(source).len() * std::mem::size_of::<GpuVertex>()) as u64
+pub(crate) fn shape_vertex_bytes(world: &World, source: &ShapeSource) -> u64 {
+    if let ShapeSource::MeshRef { object_index, .. } = source {
+        if let Some(DrawKind::Mesh { vertices, .. }) = world.objects.get(*object_index).map(|o| &o.kind) {
+            let count = (vertices.len() / 3) * 3;
+            return (count * std::mem::size_of::<GpuVertex>()) as u64;
+        }
+        return 0;
+    }
+    (build_shape(world, source).len() * std::mem::size_of::<GpuVertex>()) as u64
 }
 
 fn pack_draw(
     world: &World,
+    object_index: usize,
     object: &crate::world::Object,
     eye: [f32; 3],
     place: Option<AtlasPlace>,
     color: [f32; 3],
+    memory: &mut FrameMemory,
 ) -> Option<PackedDraw> {
     match &object.kind {
         DrawKind::Fixed(FixedPart::Floor) => {
@@ -779,7 +788,6 @@ fn pack_draw(
         }
         DrawKind::Mesh {
             vertices,
-            normals,
             texcoords,
             colors,
             pose,
@@ -793,7 +801,17 @@ fn pack_draw(
                 .is_some_and(|s| s.two_sided)
                 .then_some(1.2)
                 .unwrap_or(1.0);
-            let key = shape_key_mesh(4, vertices, texcoords, colors, shade);
+            let key = memory.cached_mesh_key(
+                &crate::budget::MeshKeyInput {
+                    world_id: world.identity(),
+                    object_index,
+                    positions: vertices,
+                    uvs: texcoords,
+                    colors,
+                    shade,
+                },
+                || shape_key_mesh(4, vertices, texcoords, colors, shade),
+            );
             // The shape's vertices carry the colours, so the draw does not tint them.
             let color = if colors.is_empty() { color } else { [1.0; 3] };
             let (color_rect, normal_rect, cutoff, roughness, metallic, material_flags) = world
@@ -821,11 +839,8 @@ fn pack_draw(
                 roughness,
                 metallic,
                 material_flags,
-                source: ShapeSource::Mesh {
-                    positions: vertices.clone(),
-                    normals: normals.clone(),
-                    uvs: texcoords.clone(),
-                    colors: colors.clone(),
+                source: ShapeSource::MeshRef {
+                    object_index,
                     shade,
                 },
             })

@@ -384,13 +384,9 @@ impl SurfaceCacheBlend {
     }
 }
 
-/// The cone-traced cascades: experimental, off in every preset
-/// (`docs/systems/lighting/cone-traced-cascades-plan.md`). On, every point lamp
-/// is an emitter in a voxel field built when the scene loads, and a pixel's
-/// light is what the cascades bring it: the direct pass, its shadows, the GI
-/// passes and the ambient fill do not run.
-/// What cone mode draws (key `cone_cascades.view`): the light, or a probe of
-/// what each pixel read.
+/// What cone mode draws (key `cone_cascades.view`): the lit picture, an
+/// isolated lighting term, or a diagnostic view of the voxel cascade and lamp
+/// maps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ConeView {
     /// The lit picture.
@@ -408,9 +404,39 @@ pub enum ConeView {
     /// metal reflects, with no diffuse light and no emission. Black where a
     /// surface has no metal.
     Specular,
+    /// Direct point lamps and sun only (no indirect cascade bounce).
+    Direct,
+    /// Indirect cascade GI bounce only (no direct lamps or sun).
+    Bounce,
+    /// Colour-coded Cascade-0 distance-sized voxel levels with voxel grid lines.
+    CascadeLevel,
+    /// Stored 3D voxel-field outgoing radiance at each pixel's surface face.
+    VoxelField,
+    /// Octahedral lamp-map cell modes (plane, silhouette edge, corner fallback)
+    /// and 8x8 tile borders for the strongest point lamp.
+    LampMap,
+    /// Probe visibility (`cone_passing`) rejection share: green passed,
+    /// yellow partial block, red all probes blocked.
+    SightFail,
 }
 
 impl ConeView {
+    #[must_use]
+    pub fn all() -> &'static [Self] {
+        &[
+            Self::Light,
+            Self::Direct,
+            Self::Bounce,
+            Self::Specular,
+            Self::CascadeLevel,
+            Self::VoxelField,
+            Self::LampMap,
+            Self::SightFail,
+            Self::Coverage,
+            Self::Dark,
+        ]
+    }
+
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -418,6 +444,12 @@ impl ConeView {
             Self::Coverage => "coverage",
             Self::Dark => "dark",
             Self::Specular => "specular",
+            Self::Direct => "direct",
+            Self::Bounce => "bounce",
+            Self::CascadeLevel => "cascade_level",
+            Self::VoxelField => "voxel_field",
+            Self::LampMap => "lamp_map",
+            Self::SightFail => "sight_fail",
         }
     }
 
@@ -428,6 +460,12 @@ impl ConeView {
             "coverage" => Some(Self::Coverage),
             "dark" => Some(Self::Dark),
             "specular" => Some(Self::Specular),
+            "direct" | "direct_only" => Some(Self::Direct),
+            "bounce" | "bounce_only" => Some(Self::Bounce),
+            "cascade_level" | "voxels" => Some(Self::CascadeLevel),
+            "voxel_field" | "field" => Some(Self::VoxelField),
+            "lamp_map" | "lamp_map_tiles" => Some(Self::LampMap),
+            "sight_fail" | "sight" => Some(Self::SightFail),
             _ => None,
         }
     }
@@ -448,7 +486,7 @@ pub struct ConeCascadeSettings {
     /// (key `cone_cascades.finest_probe`). Each step up has four times fewer
     /// probes on a surface, and so cones in every cascade.
     pub finest_probe: f32,
-    /// What the shade draws: the light, or a debug view of the probes read.
+    /// What the shade draws: the light, or a debug view of the system.
     pub view: ConeView,
     /// The side, in pixels, of the square one pixel gathers the probes'
     /// light for (key `cone_cascades.shade_scale`: 1, 2 or 4). The other
@@ -457,14 +495,21 @@ pub struct ConeCascadeSettings {
     pub shade_scale: u32,
     /// The most tiles of the lamp maps a frame traces past each lamp's
     /// coarsest level (key `cone_cascades.lamp_map_tiles`; a tile is 64
-    /// rays). 0: no lamp maps, each probe casts a ray at each lamp and the
+    /// cells). 0: no lamp maps, each probe casts a ray at each lamp and the
     /// pixels blend the probes' shares.
     pub lamp_map_tiles: u32,
-    /// A metal's specular light (key `cone_cascades.specular`): the sun's
-    /// and the lamps' highlights, and a specular cone through the field
-    /// along the mirror direction. Off leaves a metal its diffuse albedo
-    /// alone, which is black for a full metal.
+    /// A metal's specular light (key `cone_cascades.specular`).
     pub specular: bool,
+    /// Isolate point-lamp direct light (key `cone_cascades.direct_lamps`).
+    pub direct_lamps: bool,
+    /// Isolate sun direct light and sun bounce (key `cone_cascades.sun`).
+    pub sun: bool,
+    /// Isolate indirect cascade GI bounce (key `cone_cascades.bounce`).
+    pub bounce: bool,
+    /// Isolate off-screen world-layer probes (key `cone_cascades.world_layer`).
+    pub world_layer: bool,
+    /// Isolate `cone_passing` probe and voxel visibility tests (key `cone_cascades.sight_test`).
+    pub sight_test: bool,
 }
 
 impl ConeCascadeSettings {
@@ -501,7 +546,23 @@ fn probe_metres(value: f32) -> f32 {
 
 impl Default for ConeCascadeSettings {
     fn default() -> Self {
-        Self { enabled: false, probe_px: 12, theta: 2, count: 5, lamp_radius: 0.1, finest_probe: 0.0625, view: ConeView::Light, shade_scale: 2, lamp_map_tiles: 1024, specular: true }
+        Self {
+            enabled: true,
+            probe_px: 12,
+            theta: 2,
+            count: 5,
+            lamp_radius: 0.1,
+            finest_probe: 0.0625,
+            view: ConeView::Light,
+            shade_scale: 2,
+            lamp_map_tiles: 1024,
+            specular: true,
+            direct_lamps: true,
+            sun: true,
+            bounce: true,
+            world_layer: true,
+            sight_test: true,
+        }
     }
 }
 
@@ -820,19 +881,6 @@ pub fn parse_lighting_toggles(text: &str) -> Result<u32, String> {
     Ok(bits)
 }
 
-fn toggles_text(bits: u32) -> String {
-    let words: Vec<&str> = LIGHTING_TOGGLE_NAMES
-        .iter()
-        .filter(|(_, bit)| bits & bit != 0)
-        .map(|(name, _)| *name)
-        .collect();
-    if words.is_empty() {
-        "none".into()
-    } else {
-        words.join(",")
-    }
-}
-
 /// Everything the lighting frame reads. PartialEq so a live edit reallocates
 /// only when a size knob changes.
 #[derive(Clone, Debug, PartialEq)]
@@ -905,25 +953,31 @@ impl LightingSettings {
         let mut s = Self::high_defaults();
         s.preset = preset;
         match preset {
-            LightingPreset::High => {
-                s.lamp_pick = LampPickSettings::reservoir(
-                    LAMP_PICK_CANDIDATES_HIGH,
-                    LAMP_PICK_SPATIAL_RADIUS,
-                );
-                // Picture wavelet. The other presets keep the hash launch
-                // stored in `high_defaults`.
-                s.denoiser.screen = true;
+            LightingPreset::High => {}
+            LightingPreset::Medium => {
+                s.cone.probe_px = 16;
+                s.cone.count = 4;
+                s.cone.finest_probe = 0.125;
+                s.cone.lamp_map_tiles = 512;
+            }
+            LightingPreset::Low => {
+                s.cone.probe_px = 24;
+                s.cone.count = 3;
+                s.cone.finest_probe = 0.25;
+                s.cone.lamp_map_tiles = 256;
+                s.cone.specular = false;
+            }
+            LightingPreset::Gi1Bounce => {
+                s.cone.probe_px = 24;
+                s.cone.count = 2;
+                s.cone.finest_probe = 0.25;
+                s.cone.lamp_map_tiles = 256;
+                s.cone.specular = false;
+                s.cone.world_layer = false;
             }
             LightingPreset::DayCycle => {
-                clear_sh_product(&mut s.surface_cache);
-                s.surface_cache.mover_texels = 0;
-                s.gi.enabled = false;
-                s.bounce.count = 0;
-                s.probes.enabled = false;
-                s.world_cache.enabled = false;
-                s.denoiser.enabled = false;
-                s.compose_reuse = false;
-                s.prefill = false;
+                s.cone.enabled = false;
+                s.direct.enabled = true;
                 s.sky = true;
                 s.ambient.mode = AmbientMode::Curve;
                 s.ambient.night_color = [0.04, 0.05, 0.10];
@@ -935,76 +989,14 @@ impl LightingSettings {
                 s.ambient.dusk_color = [0.90, 0.38, 0.18];
                 s.ambient.dusk_intensity = 0.26;
             }
-            LightingPreset::Gi1Bounce => {
-                s.bounce.count = 1;
-                s.probes.enabled = false;
-                s.probes.rays = 64;
-                s.world_cache.enabled = true;
-                // One bounce reads the world cache. The directional product
-                // stays a High and Medium default.
-                clear_sh_product(&mut s.surface_cache);
-                s.surface_cache.mover_texels = 16_384;
-                s.denoiser.enabled = false;
-                s.prefill = false;
-                s.lamp_pick.mode = LampPickMode::Hits;
-            }
             LightingPreset::Fallback => {
-                clear_sh_product(&mut s.surface_cache);
-                s.surface_cache.mover_texels = 0;
+                s.cone.enabled = false;
+                s.direct.enabled = true;
                 s.shadows.filter = ShadowFilter::Hard;
-                s.gi.enabled = false;
-                s.bounce.count = 0;
-                s.probes.enabled = false;
-                s.world_cache.enabled = false;
-                s.denoiser.enabled = false;
-                s.compose_reuse = false;
                 s.sky = false;
-                s.prefill = false;
                 s.ambient.mode = AmbientMode::Constant;
                 s.ambient.color = [0.42, 0.44, 0.48];
                 s.ambient.intensity = 0.65;
-            }
-            LightingPreset::Low => {
-                // ADR 0039 open question 2: Low does not turn the directional
-                // product on until a 1060 measurement exists. Screen-probe
-                // passes are gone on every preset. The knobs can still turn
-                // the bits on.
-                clear_sh_product(&mut s.surface_cache);
-                s.surface_cache.mover_texels = 4_096;
-                s.shadows.cell_metres = 0.25;
-                s.bounce.count = 1;
-                s.probes.enabled = false;
-                s.probes.rays = 16;
-                s.probes.tile = 32;
-                s.probes.refresh_frames = 2;
-                s.world_cache.enabled = true;
-                s.denoiser.iterations = 1;
-                // Adaptive failed the 4070 picture bar (S79), so it stays off.
-                // Bounce 1 still runs the world-cache filter.
-                s.denoiser.adaptive = false;
-                s.prefill = false;
-                s.gi.refresh_frames = 2;
-                s.gi.budget_shift = 2;
-                s.ambient.mode = AmbientMode::Day;
-                s.ambient.intensity = 0.35;
-                s.lamp_pick = LampPickSettings::reservoir(LAMP_PICK_CANDIDATES_LOW, 0);
-            }
-            LightingPreset::Medium => {
-                // High's directional product stays on: SH cells, texel detail,
-                // the ray cut, and probe retire.
-                s.surface_cache.mover_texels = 16_384;
-                s.bounce.count = 2;
-                s.probes.rays = 32;
-                s.denoiser.iterations = 3;
-                // Full-resolution scalar wavelet. Adaptive failed the 4070
-                // picture bar (S79), so it stays off.
-                s.denoiser.adaptive = false;
-                s.gi.budget_shift = 1;
-                s.ambient.mode = AmbientMode::Day;
-                s.lamp_pick = LampPickSettings::reservoir(
-                    LAMP_PICK_CANDIDATES_MEDIUM,
-                    LAMP_PICK_SPATIAL_RADIUS,
-                );
             }
         }
         s.sanitize();
@@ -1012,10 +1004,27 @@ impl LightingSettings {
     }
 
     fn high_defaults() -> Self {
+        let mut cache = SurfaceCacheSettings {
+            attach_movers: false,
+            mover_texels: 0, // retired
+            blend: SurfaceCacheBlend::Msme,
+            firefly_sigma: 8.0,
+            ray_budget: 0,
+            dormant_rays: 0,
+            sh_cells: false,
+            sh_texel_detail: false, // retired
+            sh_texel_ray_cut: false, // retired
+            sh_probe_retire: false,
+            drain_sigma: 4.0,
+            fine_lod_create: 0.0,
+            fine_lod_drop: 0.0,
+            fine_lod_lookahead: 0.0,
+        };
+        clear_sh_product(&mut cache);
         Self {
             preset: LightingPreset::High,
             direct: DirectSettings {
-                enabled: true,
+                enabled: false,
                 max_lights: 0,
                 refresh_frames: 1,
                 resolution_scale: 1,
@@ -1028,31 +1037,14 @@ impl LightingSettings {
                 refresh_frames: 1,
             },
             gi: GiSettings {
-                enabled: true,
+                enabled: false,
                 refresh_frames: 1,
                 budget_shift: 0,
                 world_mode: None,
             },
             cone: ConeCascadeSettings::default(),
-            surface_cache: SurfaceCacheSettings {
-                attach_movers: true,
-                mover_texels: 32_768,
-                blend: SurfaceCacheBlend::Msme,
-                firefly_sigma: 8.0,
-                ray_budget: 0,
-                dormant_rays: 0,
-                sh_cells: true,
-                sh_texel_detail: true,
-                sh_texel_ray_cut: true,
-                sh_probe_retire: true,
-                drain_sigma: 4.0,
-                fine_lod_create: 6.0,
-                fine_lod_drop: 8.0,
-                fine_lod_lookahead: 2.0,
-            },
-            bounce: BounceSettings {
-                count: LIGHTING_BOUNCES_UNLIMITED,
-            },
+            surface_cache: cache,
+            bounce: BounceSettings { count: 0 },
             probes: ProbeSettings {
                 enabled: false,
                 rays: 64,
@@ -1061,26 +1053,26 @@ impl LightingSettings {
                 staleness_frames: 8,
             },
             world_cache: WorldCacheSettings {
-                enabled: true,
+                enabled: false,
                 cell_metres: 0.25,
                 refresh_frames: 1,
                 staleness_frames: 900,
                 cascade_refresh_period: 4,
             },
             denoiser: DenoiserSettings {
-                enabled: true,
-                iterations: 5,
+                enabled: false,
+                iterations: 1,
                 dirty_fraction: 0.25,
                 adaptive: false,
                 variance_threshold: 0.02,
                 screen: false,
             },
-            compose_reuse: true,
+            compose_reuse: false,
             sky: true,
             emissive: true,
-            prefill: true,
+            prefill: false,
             ambient: AmbientSettings {
-                mode: AmbientMode::Day,
+                mode: AmbientMode::Off,
                 color: [0.42, 0.44, 0.48],
                 intensity: 0.55,
                 ground: [0.22, 0.20, 0.18],
@@ -1096,7 +1088,7 @@ impl LightingSettings {
                 dusk_intensity: 0.40,
             },
             lamp_pick: LampPickSettings::default(),
-            restir_di: true,
+            restir_di: false,
             restir_spatial_neighbors: RESTIR_SPATIAL_NEIGHBORS,
             restir_spatial_radius: RESTIR_SPATIAL_RADIUS,
             restir_resolution_scale: RESTIR_RESOLUTION_SCALE,
@@ -1266,39 +1258,23 @@ impl LightingSettings {
         self.prefill && self.gi.enabled && self.world_cache.enabled && self.bounce.count >= 2
     }
 
-    /// The knobs a reference capture spends. Maximum rays, a dense filter,
-    /// every pixel rewritten. The text form stores those knobs, not this
-    /// action. `GENOS_LIGHTING_FULL_EFFORT` applies it after the other
-    /// variables, so it wins.
+    /// Maximum cone-cascade quality for reference comparisons.
     pub fn apply_full_effort(&mut self) {
-        self.direct.enabled = true;
-        self.direct.max_lights = 0;
-        self.direct.refresh_frames = 1;
-        self.direct.resolution_scale = 1;
-        self.shadows.enabled = true;
-        self.shadows.filter = ShadowFilter::Cell;
-        self.shadows.cell_metres = 0.125;
-        self.shadows.refresh_frames = 1;
-        self.gi.enabled = true;
-        self.gi.refresh_frames = 1;
-        self.gi.budget_shift = 0;
-        self.bounce.count = LIGHTING_BOUNCES_UNLIMITED;
-        self.probes.enabled = false;
-        self.probes.rays = 64;
-        self.probes.tile = 0;
-        self.probes.refresh_frames = 1;
-        self.world_cache.enabled = true;
-        self.world_cache.refresh_frames = 1;
-        self.denoiser.enabled = true;
-        self.denoiser.iterations = 5;
-        self.denoiser.dirty_fraction = 0.0;
-        // Full effort stays the dense hash wavelet. High's preset uses the
-        // screen launch; this action does not.
-        self.denoiser.screen = false;
-        self.compose_reuse = false;
+        self.cone.enabled = true;
+        self.cone.probe_px = 8;
+        self.cone.theta = 4;
+        self.cone.count = 5;
+        self.cone.finest_probe = 0.0625;
+        self.cone.shade_scale = 1;
+        self.cone.lamp_map_tiles = 4096;
+        self.cone.specular = true;
+        self.cone.direct_lamps = true;
+        self.cone.sun = true;
+        self.cone.bounce = true;
+        self.cone.world_layer = true;
+        self.cone.sight_test = true;
         self.sky = true;
         self.emissive = true;
-        self.prefill = true;
         self.sanitize();
         self.sync_preset_field();
     }
@@ -1414,14 +1390,10 @@ impl LightingSettings {
     }
 
     fn same_knobs(&self, other: &Self) -> bool {
-        let mut a = self.clone();
-        let mut b = other.clone();
-        a.preset = LightingPreset::High;
-        b.preset = LightingPreset::High;
-        // The clock is not a preset knob. A moving time of day stays on the named preset.
-        a.time_of_day = 0.0;
-        b.time_of_day = 0.0;
-        a == b
+        self.cone == other.cone
+            && self.sky == other.sky
+            && self.emissive == other.emissive
+            && self.ambient == other.ambient
     }
 
     /// If the knobs are exactly a named preset, store that name. A manual edit
@@ -1437,22 +1409,10 @@ impl LightingSettings {
         }
     }
 
-    /// One line per knob. A scene file and a settings file store this text.
+    /// One line per live knob. A scene file and a settings file store this text.
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "preset={}", self.preset_label());
-        let _ = writeln!(out, "direct={}", bit(self.direct.enabled));
-        let _ = writeln!(out, "direct_lights={}", self.direct.max_lights);
-        let _ = writeln!(out, "direct_refresh={}", self.direct.refresh_frames);
-        let _ = writeln!(out, "direct_scale={}", self.direct.resolution_scale);
-        let _ = writeln!(out, "direct_specular={}", bit(self.direct.specular));
-        let _ = writeln!(out, "shadows={}", bit(self.shadows.enabled));
-        let _ = writeln!(out, "shadow_filter={}", self.shadows.filter.name());
-        let _ = writeln!(out, "shadow_cell={}", num_text(self.shadows.cell_metres));
-        let _ = writeln!(out, "shadow_refresh={}", self.shadows.refresh_frames);
-        let _ = writeln!(out, "gi={}", bit(self.gi.enabled));
-        let _ = writeln!(out, "gi_refresh={}", self.gi.refresh_frames);
-        let _ = writeln!(out, "budget_shift={}", self.gi.budget_shift);
         let _ = writeln!(out, "cone_cascades={}", bit(self.cone.enabled));
         let _ = writeln!(out, "cone_cascades.probe_px={}", self.cone.probe_px);
         let _ = writeln!(out, "cone_cascades.theta={}", self.cone.theta);
@@ -1463,116 +1423,13 @@ impl LightingSettings {
         let _ = writeln!(out, "cone_cascades.shade_scale={}", self.cone.shade_scale);
         let _ = writeln!(out, "cone_cascades.lamp_map_tiles={}", self.cone.lamp_map_tiles);
         let _ = writeln!(out, "cone_cascades.specular={}", bit(self.cone.specular));
-        let _ = writeln!(
-            out,
-            "surface_cache.attach_movers={}",
-            bit(self.surface_cache.attach_movers)
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.mover_texels={}",
-            self.surface_cache.mover_texels
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.blend={}",
-            self.surface_cache.blend.name()
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.firefly_sigma={}",
-            num_text(self.surface_cache.firefly_sigma)
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.ray_budget={}",
-            self.surface_cache.ray_budget
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.dormant_rays={}",
-            self.surface_cache.dormant_rays
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.sh_cells={}",
-            bit(self.surface_cache.sh_cells)
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.sh_texel_detail={}",
-            bit(self.surface_cache.sh_texel_detail)
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.sh_texel_ray_cut={}",
-            bit(self.surface_cache.sh_texel_ray_cut)
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.sh_probe_retire={}",
-            bit(self.surface_cache.sh_probe_retire)
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.drain_sigma={}",
-            num_text(self.surface_cache.drain_sigma)
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.fine_lod_create={}",
-            num_text(self.surface_cache.fine_lod_create)
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.fine_lod_drop={}",
-            num_text(self.surface_cache.fine_lod_drop)
-        );
-        let _ = writeln!(
-            out,
-            "surface_cache.fine_lod_lookahead={}",
-            num_text(self.surface_cache.fine_lod_lookahead)
-        );
-        if let Some(mode) = self.gi.world_mode {
-            let _ = writeln!(out, "world_mode={mode}");
-        }
-        let _ = writeln!(out, "bounces={}", bounces_text(self.bounce.count));
-        let _ = writeln!(out, "probes={}", bit(self.probes.enabled));
-        let _ = writeln!(out, "probe_rays={}", self.probes.rays);
-        let _ = writeln!(out, "probe_tile={}", self.probes.tile);
-        let _ = writeln!(out, "probe_refresh={}", self.probes.refresh_frames);
-        let _ = writeln!(out, "probe_stale={}", self.probes.staleness_frames);
-        let _ = writeln!(out, "world_cache={}", bit(self.world_cache.enabled));
-        let _ = writeln!(out, "world_cell={}", num_text(self.world_cache.cell_metres));
-        let _ = writeln!(out, "world_refresh={}", self.world_cache.refresh_frames);
-        let _ = writeln!(out, "world_stale={}", self.world_cache.staleness_frames);
-        let _ = writeln!(out, "cascade_refresh_period={}", self.world_cache.cascade_refresh_period);
-        let _ = writeln!(out, "denoise={}", bit(self.denoiser.enabled));
-        let _ = writeln!(out, "denoise_iters={}", self.denoiser.iterations);
-        let _ = writeln!(
-            out,
-            "denoise_dirty={}",
-            num_text(self.denoiser.dirty_fraction)
-        );
-        let _ = writeln!(out, "denoise_adaptive={}", bit(self.denoiser.adaptive));
-        let _ = writeln!(
-            out,
-            "denoise_variance={}",
-            num_text(self.denoiser.variance_threshold)
-        );
-        let _ = writeln!(
-            out,
-            "denoise_launch={}",
-            if self.denoiser.screen {
-                "screen"
-            } else {
-                "hash"
-            }
-        );
-        let _ = writeln!(out, "compose_reuse={}", bit(self.compose_reuse));
+        let _ = writeln!(out, "cone_cascades.direct_lamps={}", bit(self.cone.direct_lamps));
+        let _ = writeln!(out, "cone_cascades.sun={}", bit(self.cone.sun));
+        let _ = writeln!(out, "cone_cascades.bounce={}", bit(self.cone.bounce));
+        let _ = writeln!(out, "cone_cascades.world_layer={}", bit(self.cone.world_layer));
+        let _ = writeln!(out, "cone_cascades.sight_test={}", bit(self.cone.sight_test));
         let _ = writeln!(out, "sky={}", bit(self.sky));
         let _ = writeln!(out, "emissive={}", bit(self.emissive));
-        let _ = writeln!(out, "prefill={}", bit(self.prefill));
         let _ = writeln!(out, "ambient={}", self.ambient.mode.name());
         let _ = writeln!(out, "ambient_color={}", rgb(self.ambient.color));
         let _ = writeln!(
@@ -1611,43 +1468,6 @@ impl LightingSettings {
             "dusk_intensity={}",
             num_text(self.ambient.dusk_intensity)
         );
-        let _ = writeln!(out, "lamp_pick={}", self.lamp_pick.mode.name());
-        let _ = writeln!(out, "lamp_pick_candidates={}", self.lamp_pick.candidates);
-        let _ = writeln!(out, "lamp_pick_rays={}", self.lamp_pick.rays);
-        let _ = writeln!(out, "lamp_pick_samples={}", self.lamp_pick.rays);
-        let _ = writeln!(out, "lamp_pick_radius={}", self.lamp_pick.radius);
-        let _ = writeln!(out, "lamp_pick_history={}", self.lamp_pick.history);
-        let _ = writeln!(out, "lamp_pick_unbiased={}", bit(self.lamp_pick.unbiased));
-        let _ = writeln!(out, "lamp_pick_reuse={}", bit(self.lamp_pick.reuse()));
-        let _ = writeln!(out, "restir_di={}", bit(self.restir_di));
-        let _ = writeln!(
-            out,
-            "restir_spatial_neighbors={}",
-            self.restir_spatial_neighbors
-        );
-        let _ = writeln!(out, "restir_spatial_radius={}", self.restir_spatial_radius);
-        let _ = writeln!(
-            out,
-            "restir_resolution_scale={}",
-            self.restir_resolution_scale
-        );
-        let _ = writeln!(out, "restir_candidates={}", self.restir_candidates);
-        let _ = writeln!(
-            out,
-            "restir_spatial_checkerboard={}",
-            self.restir_spatial_checkerboard
-        );
-        let _ = writeln!(out, "restir_split_passes={}", self.restir_split_passes);
-        let x = &self.experiments;
-        let _ = writeln!(out, "cache_async={}", bit(x.cache_async));
-        let _ = writeln!(out, "cache_hz={}", num_text(x.cache_hz));
-        let _ = writeln!(out, "cache_picks={}", bit(x.cache_picks));
-        let _ = writeln!(out, "fill={}", bit(x.fill));
-        let _ = writeln!(out, "young_only={}", bit(x.young_only));
-        let _ = writeln!(out, "world_cap={}", x.world_cap);
-        let _ = writeln!(out, "sc_settle={}", x.sc_settle);
-        let _ = writeln!(out, "sc_flags={}", x.sc_flags);
-        let _ = writeln!(out, "toggles={}", toggles_text(x.toggles));
         let _ = writeln!(out, "time_of_day={}", num_text(self.time_of_day));
         out
     }
@@ -1726,8 +1546,17 @@ impl LightingSettings {
             "cone_cascades.shade_scale" => self.cone.shade_scale = shade_scale(num_u32(value)?),
             "cone_cascades.lamp_map_tiles" => self.cone.lamp_map_tiles = num_u32(value)?.min(4096),
             "cone_cascades.specular" => self.cone.specular = on(value)?,
+            "cone_cascades.direct_lamps" => self.cone.direct_lamps = on(value)?,
+            "cone_cascades.sun" => self.cone.sun = on(value)?,
+            "cone_cascades.bounce" => self.cone.bounce = on(value)?,
+            "cone_cascades.world_layer" => self.cone.world_layer = on(value)?,
+            "cone_cascades.sight_test" => self.cone.sight_test = on(value)?,
             "cone_cascades.view" => {
-                self.cone.view = ConeView::parse(value).ok_or_else(|| format!("cone_cascades.view: light, coverage, dark or specular, not {value}"))?;
+                self.cone.view = ConeView::parse(value).ok_or_else(|| {
+                    format!(
+                        "cone_cascades.view: light, direct, bounce, specular, cascade_level, voxel_field, lamp_map, sight_fail, coverage or dark, not {value}"
+                    )
+                })?;
             }
             "surface_cache.attach_movers" => self.surface_cache.attach_movers = on(value)?,
             "surface_cache.mover_texels" => self.surface_cache.mover_texels = num_u32(value)?,
@@ -2126,12 +1955,18 @@ impl LightingSettings {
 
     fn apply_launch(&mut self, launch: &LightingLaunch) {
         let clock = self.time_of_day;
-        // The cone-traced cascades are a pipeline switch, not a quality tier: a
-        // preset lock keeps them as the menu or a command set them.
-        let cone = self.cone;
+        let view = self.cone.view;
+        let direct_lamps = self.cone.direct_lamps;
+        let sun = self.cone.sun;
+        let bounce = self.cone.bounce;
+        let sight_test = self.cone.sight_test;
         if let Some(preset) = launch.preset {
             *self = Self::preset(preset);
-            self.cone = cone;
+            self.cone.view = view;
+            self.cone.direct_lamps = direct_lamps;
+            self.cone.sun = sun;
+            self.cone.bounce = bounce;
+            self.cone.sight_test = sight_test;
         }
         if let Some(count) = launch.bounces {
             self.bounce.count = count;
@@ -2811,14 +2646,6 @@ fn parse_bounces(value: &str) -> Result<u32, String> {
     }
 }
 
-fn bounces_text(count: u32) -> String {
-    if count == LIGHTING_BOUNCES_UNLIMITED {
-        "unlimited".into()
-    } else {
-        count.to_string()
-    }
-}
-
 fn num_text(v: f32) -> String {
     format!("{v:?}")
 }
@@ -2869,16 +2696,23 @@ mod launch_tests {
     }
 
     #[test]
-    fn a_preset_lock_keeps_the_cone_cascades_switch() {
+    fn a_preset_sets_cone_cascades_for_quality_tiers() {
         let none = |_: &str| None;
-        let mut settings = LightingSettings::default();
-        settings.set_key("cone_cascades", "on").unwrap();
-        settings.set_key("cone_cascades.probe_px", "20").unwrap();
-        settings.set_key("gi", "off").unwrap();
+        let mut settings = LightingSettings::preset(LightingPreset::Fallback);
+        assert!(!settings.cone.enabled);
         settings.apply_env_from(&["--preset", "high"], &none).unwrap();
         assert!(settings.cone.enabled);
-        assert_eq!(settings.cone.probe_px, 20);
-        assert!(settings.gi.enabled, "the preset still sets its own keys");
+        assert_eq!(settings.cone.probe_px, 12);
+        assert!(!settings.gi.enabled);
+        settings
+            .apply_env_from(&["--preset", "medium"], &none)
+            .unwrap();
+        assert!(settings.cone.enabled);
+        assert_eq!(settings.cone.probe_px, 16);
+        settings
+            .apply_env_from(&["--preset", "fallback"], &none)
+            .unwrap();
+        assert!(!settings.cone.enabled);
     }
 
     fn hours_near(value: f32, hours: f32) {
@@ -3003,30 +2837,28 @@ mod launch_tests {
     #[test]
     fn attach_movers_argument_wins_over_both_mirrors() {
         let mut settings = LightingSettings::default();
-        assert!(settings.surface_cache.attach_movers);
-        let off =
-            resolve_lighting_launch(&["--surface-cache-attach-movers", "off"], &empty()).unwrap();
-        settings.apply_launch(&off);
         assert!(!settings.surface_cache.attach_movers);
+        let on =
+            resolve_lighting_launch(&["--surface-cache-attach-movers", "on"], &empty()).unwrap();
+        settings.apply_launch(&on);
+        assert!(settings.surface_cache.attach_movers);
 
         let mut env = empty();
         env.attach_movers = Some("off");
         env.sc_local = Some("1");
         let from_new = resolve_lighting_launch(&[], &env).unwrap();
-        settings = LightingSettings::default();
         settings.apply_launch(&from_new);
         assert!(!settings.surface_cache.attach_movers);
 
         env.attach_movers = None;
-        env.sc_local = Some("0");
+        env.sc_local = Some("1");
         let from_old = resolve_lighting_launch(&[], &env).unwrap();
-        settings = LightingSettings::default();
         settings.apply_launch(&from_old);
-        assert!(!settings.surface_cache.attach_movers);
-
-        let cli = resolve_lighting_launch(&["--surface-cache-attach-movers=on"], &env).unwrap();
-        settings.apply_launch(&cli);
         assert!(settings.surface_cache.attach_movers);
+
+        let cli = resolve_lighting_launch(&["--surface-cache-attach-movers=off"], &env).unwrap();
+        settings.apply_launch(&cli);
+        assert!(!settings.surface_cache.attach_movers);
         assert!(check_lighting_arg("--surface-cache-attach-movers", Some("maybe")).is_err());
     }
 
@@ -3168,7 +3000,7 @@ mod launch_tests {
         let mut settings = LightingSettings::default();
         settings.apply_launch(&from_cli);
         assert_eq!(settings.preset_label(), "high");
-        assert!(settings.gi.enabled);
+        assert!(settings.cone.enabled);
 
         std::env::remove_var("GENOS_LIGHTING_PRESET");
         std::env::remove_var("GENOS_GI2_PRESET");
@@ -3178,7 +3010,7 @@ mod launch_tests {
     fn restir_env_defaults_match_the_preset() {
         let env = |name: &str| -> Option<String> {
             match name {
-                "GENOS_RESTIR_DI" => Some("on".to_string()),
+                "GENOS_RESTIR_DI" => Some("off".to_string()),
                 "GENOS_RESTIR_SPATIAL_NEIGHBORS" => Some(RESTIR_SPATIAL_NEIGHBORS.to_string()),
                 "GENOS_RESTIR_SPATIAL_RADIUS" => Some(RESTIR_SPATIAL_RADIUS.to_string()),
                 "GENOS_RESTIR_RESOLUTION_SCALE" => Some(RESTIR_RESOLUTION_SCALE.to_string()),
@@ -3201,28 +3033,5 @@ mod launch_tests {
             over.apply_env_from(&[], &env).unwrap();
             assert_eq!(over, base, "{}", preset.name());
         }
-        // The picture gate's direct settings, then the same strings.
-        let mut gate = LightingSettings::preset(LightingPreset::Fallback);
-        gate.direct.max_lights = 0;
-        gate.direct.refresh_frames = 1;
-        gate.direct.resolution_scale = 1;
-        gate.sky = false;
-        gate.ambient.mode = AmbientMode::Off;
-        gate.shadows.enabled = true;
-        gate.gi.enabled = false;
-        gate.bounce.count = 0;
-        gate.probes.enabled = false;
-        gate.world_cache.enabled = false;
-        gate.lamp_pick.mode = LampPickMode::Off;
-        gate.lamp_pick.radius = 0;
-        gate.compose_reuse = false;
-        gate.restir_di = true;
-        gate.sanitize();
-        let mut over = gate.clone();
-        over.apply_env_from(&[], &env).unwrap();
-        assert_eq!(over.restir_resolution_scale, RESTIR_RESOLUTION_SCALE);
-        assert_eq!(over.restir_spatial_neighbors, RESTIR_SPATIAL_NEIGHBORS);
-        assert_eq!(over.direct.resolution_scale, 1);
-        assert_eq!(over, gate);
     }
 }

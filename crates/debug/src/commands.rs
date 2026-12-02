@@ -139,7 +139,7 @@ fn plain_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "view",
-            "What the picture shows: mode full, direct, bounce, nobounce (direct), albedo, normal, depth, light:I, texels, variance, path, voxels.",
+            "What the picture shows: mode full, direct, bounce, nobounce (direct), albedo, normal, depth, light:I, variance, path, voxels.",
         ),
         spec(
             "capture",

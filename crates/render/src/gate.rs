@@ -61,6 +61,15 @@ pub const CONE_LAMP_FOLLOW: &str = "cone_lamp_follow";
 /// colour times (1 - metallic), as before: a full metal is black.
 pub const CONE_SPECULAR: &str = "cone_specular";
 
+/// The cone-traced cascades keep clip-volume swaps and bounce updates steady
+/// while walking: eye-centred clip-level fades, per-LOD march floors, and
+/// view-independent world-layer bounce updates.
+///
+/// Knocking this out reverts to clip-box-edge LOD snaps, finest-level marches
+/// across clip edges, and screen-probe bounce mixing: walking past a clip
+/// volume boundary pops the presented frame.
+pub const CONE_CLIP_STABLE: &str = "cone_clip_stable";
+
 /// True when the named production guard is in force.
 #[must_use]
 #[inline]
@@ -112,6 +121,7 @@ mod tests {
         assert!(super::guard(super::CONE_FIELD_SEAT));
         assert!(super::guard(super::CONE_LAMP_FOLLOW));
         assert!(super::guard(super::CONE_SPECULAR));
+        assert!(super::guard(super::CONE_CLIP_STABLE));
         assert!(super::guard("unknown_guard"));
     }
 }
