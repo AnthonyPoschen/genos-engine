@@ -507,6 +507,11 @@ fn meets(positions: &[V3; 3], bounds: Option<(V3, V3)>) -> bool {
     })
 }
 
+/// White-paint reflectance for analytic shapes whose authored colour `[1, 1, 1]`
+/// represents 0.8 diffuse reflectance (`SCENE_LAMBERT = 0.8 / pi`). glTF PBR
+/// surfaces carry physical diffuse reflectance directly and stay unscaled.
+const ANALYTIC_PAINT_REFLECTANCE: f32 = 0.8;
+
 /// As [`surface_shape_points`], with points `step` apart, from the triangles
 /// whose box meets `bounds` only.
 fn shape_points(scene: &Scene, gltf: Option<&GltfSurface>, step: f32, bounds: Option<(V3, V3)>) -> Vec<FieldPoint> {
@@ -514,7 +519,10 @@ fn shape_points(scene: &Scene, gltf: Option<&GltfSurface>, step: f32, bounds: Op
     let mesh = SceneMesh::from_scene(scene);
     for tri in mesh.triangles.iter().filter(|t| meets(&t.positions, bounds)) {
         let normal = normalize(tri.normals[0]);
-        let albedo = mesh.materials.get(usize::try_from(tri.material).unwrap_or(usize::MAX)).map_or([0.0; 3], |m| m.albedo);
+        let albedo = scale(
+            mesh.materials.get(usize::try_from(tri.material).unwrap_or(usize::MAX)).map_or([0.0; 3], |m| m.albedo),
+            ANALYTIC_PAINT_REFLECTANCE,
+        );
         sample_triangle(tri.positions, step, |at, each| {
             points.push((at, normal, each, albedo));
             if tri.two_sided {

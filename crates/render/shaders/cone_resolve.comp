@@ -306,6 +306,7 @@ void main() {
             cwork.w[cone_specular_at() + atomicAdd(cwork.w[CONE_SPECULAR_COUNT], 1u)] = pixel;
         }
     }
-    vec3 diffuse = glow + albedo * SCENE_LAMBERT * irradiance + albedo * (1.0 / CONE_PI) * sun;
+    float brdf = lighting_lambert(p);
+    vec3 diffuse = glow + albedo * brdf * (irradiance + sun);
     gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(cone_specular_view() ? specular : diffuse + specular);
 }

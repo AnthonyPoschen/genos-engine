@@ -13,6 +13,7 @@ struct SceneHit {
     float color_mix;
 };
 const float SCENE_LAMBERT = 0.254647909;
+const float SCENE_INV_PI = 0.318309886;
 #include "mesh_field.glsl"
 
 layout(std430, set = 0, binding = 6) buffer Out {

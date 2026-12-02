@@ -48,5 +48,6 @@ void main() {
         }
     }
     vec3 lit = lighting_unpack_rgb9e5(gbuf_word(pixel, 3u));
-    gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(lit + (cone_specular_view() ? specular : (cone_probe_view() ? irradiance : albedo * SCENE_LAMBERT * irradiance + specular)));
+    float brdf = lighting_lambert(p);
+    gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(lit + (cone_specular_view() ? specular : (cone_probe_view() ? irradiance : albedo * brdf * irradiance + specular)));
 }

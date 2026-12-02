@@ -44,8 +44,6 @@ layout(std430, set = 0, binding = 14) restrict readonly buffer HdrPost {
 #include "hdr_display.glsl"
 #endif
 
-const float LAMBERT = 0.254647909;
-
 #include "hdr_shoulder.glsl"
 
 uint pack_rgb(vec3 rgb) {
@@ -228,9 +226,10 @@ void main() {
         direct = vec3(0.0);
         glow = vec3(0.0);
     }
+    float brdf = lighting_lambert(p);
     vec3 c = (gstats.ctrl_bits & 2097152u) != 0u
-        ? direct + albedo * LAMBERT * bounce + glow
-        : albedo * LAMBERT * (direct + bounce) + glow;
+        ? direct + albedo * brdf * bounce + glow
+        : albedo * brdf * (direct + bounce) + glow;
     // The column is the integral through 64 m plus the height-fog tail. History
     // is off, so this is the pixel's own column and not a reprojection.
     // A zero fog header leaves the radiance alone. The scene image stores that result.
