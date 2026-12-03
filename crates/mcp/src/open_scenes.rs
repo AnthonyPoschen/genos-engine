@@ -4,6 +4,9 @@
 //! that carries `"scene":"b"` reads and writes that copy. The editor takes the
 //! changed copies on its next frame and records them as an agent's edits. No
 //! scene file is written for them: saving waits on the scene file format.
+//!
+//! Undo belongs to the editor's change record. A tool's `undo` is a request
+//! the editor answers by undoing an agent's last change in that scene.
 
 use std::sync::Mutex;
 
@@ -16,11 +19,13 @@ struct Open {
     others: Vec<(String, Scene)>,
     /// Edited by an agent and not yet taken by the editor.
     changed: Vec<String>,
-    /// One entry per edit, newest last. `None` is the viewed scene.
-    undo: Vec<(Option<String>, Scene)>,
+    /// Scenes whose newest agent change the editor is asked to undo. `None` is the viewed scene.
+    requests: Vec<Option<String>>,
+    /// Agent changes the editor's record can undo, by scene. `None` is the viewed scene.
+    steps: Vec<(Option<String>, usize)>,
 }
 
-static OPEN: Mutex<Open> = Mutex::new(Open { viewed: String::new(), others: Vec::new(), changed: Vec::new(), undo: Vec::new() });
+static OPEN: Mutex<Open> = Mutex::new(Open { viewed: String::new(), others: Vec::new(), changed: Vec::new(), requests: Vec::new(), steps: Vec::new() });
 
 fn lock() -> std::sync::MutexGuard<'static, Open> {
     OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -39,18 +44,7 @@ pub enum Target {
 /// the others. A copy an agent changed and the editor has not taken stays.
 pub fn publish(viewed: &str, others: Vec<(String, Scene)>) {
     let mut open = lock();
-    if open.viewed != viewed {
-        // A new scene is in view: an undo step belongs to its scene, not to "the view".
-        let old = std::mem::take(&mut open.viewed);
-        for (target, _) in &mut open.undo {
-            match target {
-                None => *target = Some(old.clone()),
-                Some(name) if name == viewed => *target = None,
-                Some(_) => {}
-            }
-        }
-        viewed.clone_into(&mut open.viewed);
-    }
+    viewed.clone_into(&mut open.viewed);
     let kept: Vec<(String, Scene)> = open
         .changed
         .iter()
@@ -62,7 +56,13 @@ pub fn publish(viewed: &str, others: Vec<(String, Scene)>) {
         .collect();
     let names: Vec<String> = open.others.iter().map(|(name, _)| name.clone()).collect();
     open.changed.retain(|name| names.contains(name));
-    open.undo.retain(|(target, _)| target.as_ref().is_none_or(|name| names.contains(name)));
+    open.requests.retain(|target| target.as_ref().is_none_or(|name| names.contains(name)));
+}
+
+/// How many unviewed scenes an agent edited that the editor has not taken.
+#[must_use]
+pub fn pending() -> usize {
+    lock().changed.len()
 }
 
 /// The scenes an agent edited since the last call, by name.
@@ -104,8 +104,8 @@ impl Target {
         lock().others.iter().find(|(held, _)| held == name).map(|(_, scene)| scene.clone())
     }
 
-    /// Replace an unviewed scene with `next` and keep `before` for undo.
-    pub fn commit_other(&self, before: &Scene, next: &Scene) {
+    /// Replace an unviewed scene with `next`.
+    pub fn commit_other(&self, next: &Scene) {
         let Self::Other(name) = self else { return };
         let mut open = lock();
         if let Some(slot) = open.others.iter_mut().find(|(held, _)| held == name) {
@@ -114,40 +114,42 @@ impl Target {
         if !open.changed.contains(name) {
             open.changed.push(name.clone());
         }
-        open.undo.push((Some(name.clone()), before.clone()));
     }
 
-    /// Keep `before` as the viewed scene's newest undo step.
-    pub fn push_viewed_undo(before: &Scene) {
-        lock().undo.push((None, before.clone()));
-    }
-
-    /// Take this scene's newest undo step.
-    #[must_use]
-    pub fn pop_undo(&self) -> Option<Scene> {
+    /// Count one more agent change in this scene until the editor reports its own count.
+    pub fn note_edit(&self) {
         let key = self.key();
         let mut open = lock();
-        let at = open.undo.iter().rposition(|(target, _)| *target == key)?;
-        Some(open.undo.remove(at).1)
+        match open.steps.iter_mut().find(|(held, _)| *held == key) {
+            Some(slot) => slot.1 = slot.1.saturating_add(1),
+            None => open.steps.push((key, 1)),
+        }
     }
 
-    /// Put an undone scene back in an unviewed slot.
-    pub fn restore_other(&self, scene: &Scene) {
-        let Self::Other(name) = self else { return };
+    /// Ask the editor to undo an agent's last change in this scene.
+    ///
+    /// # Errors
+    ///
+    /// The scene has no agent change to undo.
+    pub fn request_undo(&self) -> Result<(), String> {
+        let key = self.key();
         let mut open = lock();
-        if let Some(slot) = open.others.iter_mut().find(|(held, _)| held == name) {
-            slot.1.clone_from(scene);
-        }
-        if !open.changed.contains(name) {
-            open.changed.push(name.clone());
-        }
+        let slot = open
+            .steps
+            .iter_mut()
+            .find(|(held, _)| *held == key)
+            .filter(|slot| slot.1 > 0)
+            .ok_or_else(|| "nothing to undo".to_string())?;
+        slot.1 -= 1;
+        open.requests.push(key);
+        Ok(())
     }
 
-    /// How many edits this scene can undo.
+    /// How many agent changes this scene can undo.
     #[must_use]
     pub fn undo_steps(&self) -> usize {
         let key = self.key();
-        lock().undo.iter().filter(|(target, _)| *target == key).count()
+        lock().steps.iter().find(|(held, _)| *held == key).map_or(0, |slot| slot.1)
     }
 
     fn key(&self) -> Option<String> {
@@ -156,4 +158,19 @@ impl Target {
             Self::Other(name) => Some(name.clone()),
         }
     }
+}
+
+/// The editor reports how many agent changes each scene can undo. `viewed` is
+/// the scene in view; the rest are the others by name.
+pub fn publish_steps(viewed: usize, others: Vec<(String, usize)>) {
+    let mut open = lock();
+    open.steps = std::iter::once((None, viewed))
+        .chain(others.into_iter().map(|(name, count)| (Some(name), count)))
+        .collect();
+}
+
+/// The scenes an agent asked to undo since the last call, in order.
+/// `None` is the viewed scene.
+pub fn take_undo_requests() -> Vec<Option<String>> {
+    std::mem::take(&mut lock().requests)
 }

@@ -521,16 +521,17 @@ fn delete_entity(args: &Value) -> Result<Value, String> {
 fn undo(args: &Value) -> Result<Value, String> {
     only(args, &["scene"])?;
     let target = crate::open_scenes::target(args)?;
-    let previous = target.pop_undo().ok_or_else(|| "nothing to undo".to_string())?;
-    if target == crate::open_scenes::Target::Viewed {
-        let host = bound()?;
-        host.with_scene(|scene| scene.clone_from(&previous));
-        host.mark_dirty();
-        write_scene(&previous)?;
-    } else {
-        target.restore_other(&previous);
-    }
+    target.request_undo()?;
     Ok(json::object([("undo_steps", steps(&target))]))
+}
+
+/// Write the scene file for a scene the editor changed (an undo).
+///
+/// # Errors
+///
+/// The file cannot be written.
+pub fn save_scene(scene: &Scene) -> Result<(), String> {
+    write_scene(scene)
 }
 
 /// The scene a tool call reads: the host's, or a copy the editor published.
@@ -554,11 +555,12 @@ fn commit(
     }
     if *target == crate::open_scenes::Target::Viewed {
         host.with_scene(|scene| scene.clone_from(next));
-        crate::open_scenes::Target::push_viewed_undo(before);
         host.mark_dirty();
+        target.note_edit();
         write_scene(next)
     } else {
-        target.commit_other(before, next);
+        target.commit_other(next);
+        target.note_edit();
         Ok(())
     }
 }

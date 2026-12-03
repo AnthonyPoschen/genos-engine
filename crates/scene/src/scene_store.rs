@@ -44,7 +44,6 @@ impl Scene {
             light_order: Vec::new(),
             model_order: Vec::new(),
             cycle_rejects: 0,
-            edits: crate::edit::UndoRing::default(),
             full_compares: 0,
             rhai_calls: 0,
             jobs: genos_jobs::JobSettings::low(),

@@ -229,3 +229,25 @@ fn an_mcp_birth_and_death_are_recorded_and_undo_agent_reverses_them() {
     assert_eq!(editor.scene().solid_len(), count);
     assert_eq!(changes(&editor).len(), 0);
 }
+
+#[test]
+fn an_mcp_edit_leaves_a_one_line_note_and_a_ring_that_fades() {
+    let mut editor = demo();
+    let report = genos_json::parse(&editor.inspect()).expect("json");
+    assert_eq!(report.get("note").and_then(Value::as_str), Some(""));
+    let mut edited = editor.scene().clone();
+    let handle = edited.solid_handle(0).expect("solid");
+    edited.set_field(handle, "x", "3.5").expect("mcp edit");
+    editor.adopt_scene(edited);
+    let report = genos_json::parse(&editor.inspect()).expect("json");
+    assert_eq!(report.get("note").and_then(Value::as_str), Some("an agent moved Solid 1"));
+    assert_eq!(report.get("pulse").and_then(Value::as_i64), Some(1));
+    let ring = editor.paint().strokes.len();
+    assert!(ring >= 4, "a ring of strokes is drawn round the changed object: {ring}");
+    for _ in 0..60 {
+        let _ = editor.paint();
+    }
+    let report = genos_json::parse(&editor.inspect()).expect("json");
+    assert_eq!(report.get("pulse").and_then(Value::as_i64), Some(0), "the ring is gone");
+    assert_eq!(report.get("note").and_then(Value::as_str), Some("an agent moved Solid 1"), "the note stays");
+}

@@ -7,7 +7,10 @@
 
 use genos_json::Value;
 
-use super::{field_value, Editor, FieldWrite, Step};
+use super::{field_value, Editor, FieldWrite, Removed, Step};
+
+/// Frames an agent's change keeps its ring: about three-quarters of a second.
+pub(super) const PULSE_FRAMES: u8 = 45;
 
 /// The most changes kept. The oldest go first.
 const HISTORY_LIMIT: usize = 4096;
@@ -170,6 +173,7 @@ impl Editor {
         if writes.is_empty() && born.is_empty() && died.is_empty() {
             return;
         }
+        self.mark_agent_edit(&writes, &born, &died);
         let was = self.author;
         self.author = Author::Agent;
         self.batch = self.batch.saturating_add(1);
@@ -183,6 +187,46 @@ impl Editor {
             self.record(Step::Death(removed));
         }
         self.author = was;
+    }
+
+    /// Say what an agent just changed: one line under the viewport, and a
+    /// brief ring round each object that is still there.
+    fn mark_agent_edit(&mut self, writes: &[FieldWrite], born: &[Removed], died: &[Removed]) {
+        let mut names: Vec<&str> = Vec::new();
+        for name in writes
+            .iter()
+            .map(|write| write.name.as_str())
+            .chain(born.iter().map(|removed| removed.name.as_str()))
+            .chain(died.iter().map(|removed| removed.name.as_str()))
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        self.note = match (names.as_slice(), writes.first(), born.first(), died.first()) {
+            ([name], Some(write), None, None) if write.field == "color" => format!("an agent recoloured {name}"),
+            ([name], Some(_), None, None) => format!("an agent moved {name}"),
+            ([name], None, Some(_), None) => format!("an agent added {name}"),
+            ([name], None, None, Some(_)) => format!("an agent deleted {name}"),
+            (list, ..) => format!("an agent changed {} objects", list.len()),
+        };
+        self.pulse = self
+            .rows
+            .iter()
+            .filter(|row| names.contains(&row.name.as_str()))
+            .map(|row| (row.handle, PULSE_FRAMES))
+            .collect();
+    }
+
+    /// How many of `entries` an agent's undo can step back: its batches.
+    pub(super) fn agent_batches(entries: &[Entry]) -> usize {
+        let mut seen: Vec<u64> = Vec::new();
+        for entry in entries.iter().filter(|entry| entry.author == Author::Agent) {
+            if !seen.contains(&entry.batch) {
+                seen.push(entry.batch);
+            }
+        }
+        seen.len()
     }
 
     /// Undo `who`'s last batch as one step.

@@ -1,4 +1,4 @@
-//! Headless MCP session: edit tools write the bound scene and one undo step each.
+//! Headless MCP session: edit tools write the bound scene and count one undo step each.
 //!
 //! A stand-in frame drains the command queue. No window and no device.
 
@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use genos_mcp::command;
 use genos_mcp::json::{self, Value};
-use genos_mcp::{inspect, Host, Server};
+use genos_mcp::{inspect, open_scenes, Host, Server};
 use genos_scene::{Camera, Floor, Light, Scene, Shape, Solid, Vec3};
 
 fn room() -> Scene {
@@ -178,10 +178,7 @@ fn an_agent_edits_the_bound_scene_one_step_at_a_time() {
 
     let undone = object_of(&client.call(6, "scene.undo", "{}"));
     assert_eq!(undone.get("undo_steps").and_then(Value::as_u64), Some(1));
-    let restored = object_of(&client.call(7, "scene.get_entity", &format!(r#"{{"id":"{solid_id}"}}"#)));
-    let color = restored.get("materials").and_then(Value::as_array).and_then(|items| items.first()).and_then(|item| item.get("base_color"));
-    let red = color.and_then(Value::as_array).and_then(|items| items.first()).and_then(Value::as_f64).expect("red");
-    assert!((red - 0.8).abs() < 0.001, "{red}");
+    assert_eq!(open_scenes::take_undo_requests(), [None], "an undo is a request the editor answers");
 
     let asset = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../load/fixtures/tri.gltf");
     let spawned = object_of(&client.call(8, "scene.spawn", &format!(r#"{{"asset":"{}"}}"#, asset.display())));
@@ -195,7 +192,7 @@ fn an_agent_edits_the_bound_scene_one_step_at_a_time() {
     assert_eq!(removed.get("undo_steps").and_then(Value::as_u64), Some(steps_after_spawn + 1));
     assert!(is_error(&client.call(11, "scene.get_entity", &format!(r#"{{"id":"{spawned_id}"}}"#))));
     let _ = client.call(12, "scene.undo", "{}");
-    assert!(!is_error(&client.call(13, "scene.get_entity", &format!(r#"{{"id":"{spawned_id}"}}"#))));
+    assert_eq!(open_scenes::take_undo_requests().len(), 1);
 
     assert!(is_error(&client.call(14, "scene.delete", &format!(r#"{{"id":"{floor_id}"}}"#))));
 

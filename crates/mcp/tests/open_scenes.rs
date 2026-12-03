@@ -90,10 +90,11 @@ fn a_tool_call_names_an_open_scene_and_leaves_the_viewed_one_alone() {
 
     let undone = call("undo", r#"{"scene":"b"}"#).expect("undo b");
     assert_eq!(undone.get("undo_steps").and_then(Value::as_u64), Some(0));
-    assert!(x_of("b", &id).abs() < 0.001);
-    assert_eq!(open_scenes::take_edits().len(), 1, "an undo is an edit the editor takes");
+    assert_eq!(open_scenes::take_undo_requests(), [Some("b".to_string())], "the editor undoes it");
     assert!(call("undo", r#"{"scene":"b"}"#).is_err(), "b has nothing more to undo");
-    assert!(call("undo", "{}").is_err(), "the viewed scene's undo is its own");
+    assert!(call("undo", "{}").is_err(), "the viewed scene has no agent change here");
+    open_scenes::publish_steps(2, vec![("b".to_string(), 0)]);
+    assert!(call("undo", "{}").is_ok(), "the editor's count is what counts");
 }
 
 #[test]

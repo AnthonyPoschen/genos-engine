@@ -75,7 +75,6 @@ fn replay_does_not_run_rhai() {
     assert!(error.contains("stale"), "{error}");
     assert_eq!(scene.solid(0).position.x.to_bits(), 1.0_f32.to_bits());
     assert_eq!(scene.rhai_calls, 1);
-    assert_eq!(scene.undo_len(), 0);
 }
 
 #[test]

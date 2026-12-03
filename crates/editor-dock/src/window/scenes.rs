@@ -87,10 +87,13 @@ impl Editor {
         }
         let index = self.doc_index(name)?;
         let selection = self.selection;
+        let pulse = std::mem::take(&mut self.pulse);
         self.swap_doc(index);
         let result = edit(self);
         self.swap_doc(index);
         self.selection = selection;
+        // The rings mark objects of the scene in view.
+        self.pulse = pulse;
         self.docs[index].changed = true;
         self.rebuild();
         result
@@ -109,6 +112,23 @@ impl Editor {
         self.docs.iter().map(|doc| (doc.name.clone(), doc.scene.clone())).collect()
     }
 
+    /// How many agent batches each open scene can undo, the viewed one first.
+    #[must_use]
+    pub fn agent_undo_steps(&self) -> Vec<(String, usize)> {
+        let mut list = vec![(self.scene_name.clone(), Self::agent_batches(&self.undo))];
+        list.extend(self.docs.iter().map(|doc| (doc.name.clone(), Self::agent_batches(&doc.undo))));
+        list
+    }
+
+    /// Undo an agent's last batch in scene `name`.
+    ///
+    /// # Errors
+    ///
+    /// No such open scene, or the record refuses the undo.
+    pub fn undo_agent_in(&mut self, name: &str) -> Result<(), String> {
+        self.edit_in(name, |editor| editor.run("undo_agent"))
+    }
+
     /// Take a scene an agent edited by its name. The viewed scene goes through
     /// [`Editor::adopt_scene`]. An unviewed one is marked changed and each
     /// difference is recorded as the agent's.
@@ -121,12 +141,21 @@ impl Editor {
             self.adopt_scene(scene);
             return Ok(());
         }
-        self.edit_in(name, |editor| {
+        let mut note = String::new();
+        let result = self.edit_in(name, |editor| {
             let old = std::mem::replace(&mut editor.scene, scene);
             editor.rebuild();
+            let before = editor.note.clone();
             editor.record_outside_edit(old);
+            if editor.note != before {
+                note = std::mem::replace(&mut editor.note, before);
+            }
             Ok(())
-        })
+        });
+        if !note.is_empty() {
+            self.note = format!("{note} in {name}");
+        }
+        result
     }
 
     fn doc_index(&self, name: &str) -> Result<usize, String> {
