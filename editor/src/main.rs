@@ -272,6 +272,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
         size,
         drawn: 0,
         clock: Instant::now(),
+        born: Instant::now(),
     }))
 }
 
@@ -284,6 +285,8 @@ struct Session {
     size: (u32, u32),
     drawn: u32,
     clock: Instant,
+    /// When the window opened. A double click is measured against it.
+    born: Instant,
 }
 
 /// One frame. `Some(code)` ends the run.
@@ -308,7 +311,12 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     session.input.begin_frame();
     window.write_devices(&mut session.input, &gated);
     let clicks = scripted_press(&opts.presses, session.drawn);
-    step(&mut session.rig, &frame, &gated, &session.input, renderer, clicks)?;
+    // A scripted press runs at a fixed 60 Hz, whatever the frame took.
+    let now_ms = match clicks {
+        Some(_) => u64::from(session.drawn) * 16,
+        None => u64::try_from(session.born.elapsed().as_millis()).unwrap_or(u64::MAX),
+    };
+    step(&mut session.rig, &frame, &gated, &session.input, renderer, clicks, now_ms)?;
     let read = sync_scene(&mut session.rig, renderer);
     let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, renderer);
     session.drawn = session.drawn.saturating_add(1);
@@ -379,12 +387,17 @@ fn step(
     input: &InputSystem,
     renderer: &mut Renderer,
     scripted: Option<([f32; 2], bool)>,
+    now_ms: u64,
 ) -> Result<(), String> {
     rig.live.pump(&mut rig.camera, renderer)?;
     rig.follow_epoch();
     let (at, left) = scripted.unwrap_or(([frame.pointer_x, frame.pointer_y], gated.mouse_left));
-    if let Err(err) = rig.editor.input(&editor_input(at, left, gated, input)) {
+    rig.editor.set_scene_name(rig.live.scene_name());
+    if let Err(err) = rig.editor.input(&editor_input(at, left, gated, input, now_ms)) {
         eprintln!("genos-editor: {err}");
+    }
+    for open in rig.editor.take_opens() {
+        eprintln!("genos-editor: no {} view opens from the editor yet ({})", open.kind.name(), open.asset);
     }
     place(&mut rig.camera, &rig.editor);
     apply_debug(rig, renderer)?;
@@ -415,6 +428,7 @@ fn editor_input(
     left: bool,
     gated: &genos_window::GatedInput,
     input: &InputSystem,
+    now_ms: u64,
 ) -> EditorInput {
     EditorInput {
         x: at[0],
@@ -428,6 +442,7 @@ fn editor_input(
         shift: held(input, InputCode::key_shift_left, InputCode::key_shift_right),
         ctrl: held(input, InputCode::key_control_left, InputCode::key_control_right),
         keys: keys(input),
+        now_ms,
     }
 }
 

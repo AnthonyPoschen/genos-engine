@@ -8,16 +8,17 @@ use genos_ui::Paint;
 
 use crate::debug_panel::{DebugEvent, DebugWidget, Pointer as PanelPointer};
 use crate::widgets::{
-    fill, text, text_width, ADVANCE, BUTTON, DIM, PANEL, SCALE, SELECT, SPLIT, TEXT, TITLE,
+    fill, text, text_width, ADVANCE, BUTTON, DIM, LINK, PANEL, ROW_H, SCALE, SELECT, SPLIT, TEXT,
+    TITLE,
 };
 
 use super::{dock, inside, view_rect, Editor, Leaf, Rect, SceneHandle, Vec3, HIERARCHY_ROW_H};
 
 const INDENT: f32 = 14.0;
-/// Fields a horizontal drag in the inspector changes.
-const SCRUB_FIELDS: [&str; 8] = ["x", "y", "z", "half_x", "half_z", "height", "base", "size"];
-/// Metres per pixel of an inspector drag.
-const SCRUB_STEP: f32 = 0.01;
+/// Two presses on one row this close, in milliseconds, are a double click.
+const DOUBLE_CLICK_MS: u64 = 400;
+/// Gap above the first row of the selection panel, in pixels.
+const PANEL_TOP: f32 = 4.0;
 
 /// An orbit around a target point. Yaw and pitch are the look direction.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -96,6 +97,8 @@ pub struct EditorInput {
     pub shift: bool,
     pub ctrl: bool,
     pub keys: Vec<EditorKey>,
+    /// A clock in milliseconds. Only differences matter: a double click.
+    pub now_ms: u64,
 }
 
 /// The dock rectangles and the gizmo strokes for one frame.
@@ -121,11 +124,6 @@ enum Drag {
     Gizmo(Vec<GizmoStart>),
     Orbit,
     Pan,
-    Scrub {
-        field: &'static str,
-        start: f32,
-        start_x: f32,
-    },
     Hierarchy,
     Splitter {
         id: u32,
@@ -139,13 +137,23 @@ pub(crate) struct Live {
     prev: [bool; 3],
     last: [f32; 2],
     drag: Drag,
-    /// The scrub value shown while the drag is open.
-    scrub_value: Option<f32>,
-    /// The last error a pointer action returned. The inspector shows it.
+    /// The last error a pointer action returned. The selection panel shows it.
     note: String,
+    /// First bill row shown, in rows. The wheel moves it.
+    scroll: usize,
+    /// The clock of the last input frame.
+    now_ms: u64,
+    /// When and on which bill row the last press landed.
+    click: Option<(u64, usize)>,
 }
 
 impl Live {
+    /// A new selection starts at the top of the panel.
+    pub(crate) fn reset_panel(&mut self) {
+        self.scroll = 0;
+        self.click = None;
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             camera: OrbitCamera::new(),
@@ -153,8 +161,10 @@ impl Live {
             prev: [false; 3],
             last: [0.0, 0.0],
             drag: Drag::None,
-            scrub_value: None,
             note: String::new(),
+            scroll: 0,
+            now_ms: 0,
+            click: None,
         }
     }
 }
@@ -319,6 +329,24 @@ impl Editor {
         ])
     }
 
+    /// Window pixel inside the selection panel's row called `label`. For a
+    /// click test.
+    #[must_use]
+    pub fn bill_pixel(&self, label: &str) -> Option<[f32; 2]> {
+        let placed = dock::layout(&self.root, view_rect(self.viewport));
+        let content = placed
+            .leaves
+            .iter()
+            .find(|item| item.leaf == Leaf::Inspector)?
+            .content;
+        let bill = self.bill();
+        let first = self.bill_first(content, bill.len());
+        let at = bill.iter().position(|line| line.label.trim() == label)?;
+        let shown = at.checked_sub(first).filter(|n| *n < self.bill_capacity(content))?;
+        let line = f32::from(u16::try_from(shown).ok()?);
+        Some([content.x + 24.0, content.y + PANEL_TOP + (line + 0.5) * ROW_H])
+    }
+
     /// World position of the gizmo's centre for the selection's primary object.
     #[must_use]
     pub fn gizmo_origin(&mut self) -> Option<Vec3> {
@@ -451,7 +479,7 @@ impl Editor {
         Ok(())
     }
 
-    /// Drive an open orbit, pan, gizmo, scrub, hierarchy, or splitter drag.
+    /// Drive an open orbit, pan, gizmo, hierarchy, or splitter drag.
     /// `true` means this event is finished.
     fn continue_drag(
         &mut self,
@@ -493,23 +521,6 @@ impl Editor {
                     for start in &before {
                         self.preview_gizmo(start);
                     }
-                }
-                Ok(true)
-            }
-            Drag::Scrub {
-                field,
-                start,
-                start_x,
-            } => {
-                let value = start + (x - start_x) * SCRUB_STEP;
-                if released {
-                    self.live.drag = Drag::None;
-                    self.live.scrub_value = None;
-                    if (x - start_x).abs() >= 1.0 {
-                        self.set_field(field, &format!("{value}"))?;
-                    }
-                } else {
-                    self.live.scrub_value = Some(value);
                 }
                 Ok(true)
             }
@@ -555,9 +566,15 @@ impl Editor {
         let pressed = input.buttons[0] && !self.live.prev[0];
         let released = !input.buttons[0] && self.live.prev[0];
         let in_view = viewport.is_some_and(|leaf| inside(leaf.content, x, y));
+        self.live.now_ms = input.now_ms;
         if in_view && input.wheel != 0.0 {
             let camera = &mut self.live.camera;
             camera.distance = (camera.distance * 0.88_f32.powf(input.wheel)).clamp(0.5, 500.0);
+        }
+        if input.wheel != 0.0 {
+            if let Some(leaf) = leaf_of(Leaf::Inspector).filter(|leaf| inside(leaf.content, x, y)) {
+                self.scroll_bill(leaf.content, input.wheel);
+            }
         }
         self.panel.hover(x, y);
         if matches!(self.live.drag, Drag::None) {
@@ -635,23 +652,74 @@ impl Editor {
         }
         if let Some(leaf) = leaf_of(Leaf::Inspector) {
             if inside(leaf.content, x, y) {
-                if let Some(field) = self.field_at(leaf.content, y) {
-                    let start = self
-                        .inspector
-                        .or(self.selection)
-                        .and_then(|handle| self.scene.get_field(handle, field).ok())
-                        .and_then(|text| text.parse::<f32>().ok());
-                    if let Some(start) = start {
-                        self.live.drag = Drag::Scrub {
-                            field,
-                            start,
-                            start_x: x,
-                        };
-                    }
-                }
+                return self.press_bill(leaf.content, y);
             }
         }
         Ok(())
+    }
+
+    /// A press on the selection panel. Two presses on one row that names
+    /// something open it.
+    fn press_bill(&mut self, content: Rect, y: f32) -> Result<(), String> {
+        let Some(row) = self.bill_row_at(content, y) else {
+            self.live.click = None;
+            return Ok(());
+        };
+        let now = self.live.now_ms;
+        let double = self
+            .live
+            .click
+            .is_some_and(|(at, last)| last == row && now.saturating_sub(at) <= DOUBLE_CLICK_MS);
+        if double {
+            self.live.click = None;
+            return self.open_row(row);
+        }
+        self.live.click = Some((now, row));
+        Ok(())
+    }
+
+    /// Rows of the bill that fit in `content`.
+    fn bill_capacity(&self, content: Rect) -> usize {
+        let note = if self.live.note.is_empty() { 0.0 } else { ROW_H };
+        let bottom = content.y + content.h - note;
+        let mut rows = 0;
+        let mut top = content.y + PANEL_TOP;
+        while top + ROW_H <= bottom {
+            rows += 1;
+            top += ROW_H;
+        }
+        rows
+    }
+
+    /// The first bill row on screen, after the wheel.
+    fn bill_first(&self, content: Rect, total: usize) -> usize {
+        self.live
+            .scroll
+            .min(total.saturating_sub(self.bill_capacity(content)))
+    }
+
+    fn bill_row_at(&self, content: Rect, y: f32) -> Option<usize> {
+        let total = self.bill().len();
+        let first = self.bill_first(content, total);
+        let mut top = content.y + PANEL_TOP;
+        for row in first..total.min(first + self.bill_capacity(content)) {
+            if y >= top && y < top + ROW_H {
+                return Some(row);
+            }
+            top += ROW_H;
+        }
+        None
+    }
+
+    /// A wheel notch moves the bill one row. Positive scrolls up.
+    fn scroll_bill(&mut self, content: Rect, wheel: f32) {
+        let most = self.bill().len().saturating_sub(self.bill_capacity(content));
+        let scroll = &mut self.live.scroll;
+        *scroll = if wheel > 0.0 {
+            scroll.saturating_sub(1)
+        } else {
+            (*scroll + 1).min(most)
+        };
     }
 
     fn press_tool(&mut self, id: &str) -> Result<(), String> {
@@ -793,30 +861,6 @@ impl Editor {
         Some([pixel.x, pixel.y])
     }
 
-    fn field_rows(&self) -> Vec<(&'static str, String)> {
-        let Some(handle) = self.inspector.or(self.selection) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for key in super::FIELD_KEYS {
-            if let Ok(text) = self.scene.get_field(handle, key) {
-                out.push((key, text));
-            }
-        }
-        out
-    }
-
-    fn field_at(&self, content: Rect, y: f32) -> Option<&'static str> {
-        let mut cursor = content.y + HIERARCHY_ROW_H + 4.0;
-        for (key, _) in self.field_rows() {
-            if y >= cursor && y < cursor + HIERARCHY_ROW_H {
-                return SCRUB_FIELDS.contains(&key).then_some(key);
-            }
-            cursor += HIERARCHY_ROW_H;
-        }
-        None
-    }
-
     /// Paint the dock and the gizmo strokes.
     #[must_use]
     pub fn paint(&mut self) -> EditorPaint {
@@ -910,46 +954,32 @@ impl Editor {
     }
 
     fn paint_inspector(&self, out: &mut Vec<Paint>, content: Rect) {
-        let mut y = content.y + 2.0;
+        let bill = self.bill();
         let clip = content.w - 12.0;
-        let Some(handle) = self.inspector.or(self.selection) else {
-            return;
-        };
-        let name = self
-            .rows
-            .iter()
-            .find(|row| row.handle == handle)
-            .map_or("", |row| row.name.as_str());
-        text(out, name, content.x + 6.0, y, TEXT, clip);
-        y = content.y + HIERARCHY_ROW_H + 4.0;
-        let scrub = match &self.live.drag {
-            Drag::Scrub { field, .. } => Some(*field),
-            Drag::None
-            | Drag::Gizmo(_)
-            | Drag::Orbit
-            | Drag::Pan
-            | Drag::Hierarchy
-            | Drag::Splitter { .. } => None,
-        };
-        for (key, value) in self.field_rows() {
-            if y + HIERARCHY_ROW_H > content.y + content.h {
-                break;
-            }
-            text(out, key, content.x + 6.0, y + 2.0, DIM, clip);
-            let shown = match (scrub, self.live.scrub_value) {
-                (Some(field), Some(live)) if field == key => format!("{live:.3}"),
-                _ => short_number(&value),
-            };
-            let x = content.x + 6.0 + ADVANCE * 9.0;
-            text(out, &shown, x, y + 2.0, TEXT, content.x + content.w - x);
-            y += HIERARCHY_ROW_H;
+        let value_x = content.x + 6.0 + ADVANCE * 9.0;
+        let first = self.bill_first(content, bill.len());
+        let shown = self.bill_capacity(content);
+        let mut y = content.y + PANEL_TOP;
+        for line in bill.iter().skip(first).take(shown) {
+            text(out, &line.label, content.x + 6.0, y + 2.0, DIM, clip);
+            let color = if line.opens.is_some() { LINK } else { TEXT };
+            text(
+                out,
+                &line.value,
+                value_x,
+                y + 2.0,
+                color,
+                content.x + content.w - value_x - 6.0,
+            );
+            y += ROW_H;
         }
-        if !self.live.note.is_empty() && y + HIERARCHY_ROW_H <= content.y + content.h {
+        if !self.live.note.is_empty() {
+            let bottom = content.y + content.h - ROW_H;
             text(
                 out,
                 &self.live.note,
                 content.x + 6.0,
-                y + 4.0,
+                bottom + 4.0,
                 [0.9, 0.5, 0.4],
                 clip,
             );
@@ -964,15 +994,4 @@ fn reorder(rects: Vec<Paint>) -> Vec<Paint> {
         .partition(|paint| paint.w > SCALE * 2.0 || paint.h > SCALE * 2.0);
     big.extend(small);
     big
-}
-
-/// Three decimals for each number in a field's text.
-fn short_number(text: &str) -> String {
-    text.split_whitespace()
-        .map(|part| {
-            part.parse::<f32>()
-                .map_or_else(|_| part.to_string(), |value| format!("{value:.3}"))
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }

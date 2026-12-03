@@ -46,8 +46,10 @@ struct Shot {
 }
 
 mod live;
+mod selection;
 
 pub use live::{EditorInput, EditorKey, EditorPaint, OrbitCamera};
+pub use selection::{AssetKind, Open};
 
 /// The editor window.
 pub struct Editor {
@@ -80,6 +82,10 @@ pub struct Editor {
     last_pick: Pick,
     /// The running window's camera, gizmos, and pointer drag.
     live: live::Live,
+    /// The open scene's name, for the selection panel.
+    scene_name: String,
+    /// What double clicks asked to open and the editor could not.
+    opens: Vec<Open>,
 }
 
 impl Editor {
@@ -115,6 +121,8 @@ impl Editor {
                 tested: 0,
             },
             live: live::Live::new(),
+            scene_name: String::new(),
+            opens: Vec::new(),
         };
         editor.rebuild();
         editor
@@ -235,6 +243,7 @@ impl Editor {
                 genos_json::int(i64::from(self.scene.cycle_rejects)),
             ),
             ("fields", genos_json::array(self.field_json())),
+            ("bill", genos_json::array(self.bill_json())),
             ("pick", pick_json(&self.last_pick)),
             (
                 "x_bits",
@@ -243,7 +252,7 @@ impl Editor {
             (
                 "review",
                 genos_json::string(
-                    "Select a hierarchy row. The inspector shows that handle. Frame selection writes its world position.",
+                    "Select an object. The selection panel lists its bill of materials. Frame selection writes its world position.",
                 ),
             ),
         ]);
@@ -288,6 +297,13 @@ impl Editor {
                 self.drive_edit(action, value)?;
             }
             "ratio" => self.drive_ratio(value)?,
+            "open" => {
+                let label = value
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .ok_or("open needs label")?;
+                self.open_label(label)?;
+            }
             "viewport" => {
                 let w = value
                     .get("w")
@@ -429,7 +445,15 @@ impl Editor {
     /// Nothing is selected, or the handle is not in the scene.
     pub fn frame_selection(&mut self) -> Result<(), String> {
         let handle = self.selection.ok_or("nothing selected")?;
-        self.frame = self.world_of(handle).ok_or("scene handle is stale")?;
+        let model = self
+            .scene
+            .models()
+            .find(|(item, _)| *item == handle)
+            .map(|(_, model)| model.center);
+        self.frame = self
+            .world_of(handle)
+            .or(model)
+            .ok_or("scene handle is stale")?;
         Ok(())
     }
 
@@ -445,6 +469,7 @@ impl Editor {
         }
         self.selection = Some(handle);
         self.extra.clear();
+        self.live.reset_panel();
         if !self.split_selection {
             self.inspector = Some(handle);
             if let Some(point) = self.world_of(handle) {
@@ -452,6 +477,13 @@ impl Editor {
             }
         }
         Ok(())
+    }
+
+    /// The open scene's name, which the selection panel shows.
+    pub fn set_scene_name(&mut self, name: &str) {
+        if self.scene_name != name {
+            name.clone_into(&mut self.scene_name);
+        }
     }
 
     /// The debug page titles, for the tab check.
@@ -607,6 +639,20 @@ impl Editor {
                 flat.push(entry(&self.scene, handle, &name, "light"));
             }
         }
+        let models: Vec<(SceneHandle, String)> = self
+            .scene
+            .models()
+            .map(|(handle, model)| (handle, model.name.clone()))
+            .collect();
+        for (index, (handle, label)) in models.into_iter().enumerate() {
+            if !label.is_empty() {
+                self.names
+                    .entry((handle.index(), handle.generation()))
+                    .or_insert(label);
+            }
+            let name = self.name_of(handle, "model", index);
+            flat.push(entry(&self.scene, handle, &name, "model"));
+        }
         let mut rows = Vec::new();
         let roots: Vec<SceneHandle> = flat
             .iter()
@@ -669,6 +715,7 @@ impl Editor {
             "wall" => format!("Wall {}", index + 1),
             "solid" => format!("Solid {}", index + 1),
             "light" => format!("Light {}", index + 1),
+            "model" => format!("Model {}", index + 1),
             _ => format!("Object {}", index + 1),
         };
         self.names.insert(key, name.clone());
@@ -1358,7 +1405,8 @@ impl Editor {
                 let index = light_index(&self.scene, handle).ok_or("scene handle is stale")?;
                 (None, None, self.scene.light_at(index).cloned())
             }
-            _ => return Err("the floor stays".into()),
+            "floor" => return Err("the floor stays".into()),
+            _ => return Err("a model changes through an agent".into()),
         };
         Ok(Removed {
             name,
@@ -1677,7 +1725,7 @@ fn leaf_name(leaf: Leaf) -> &'static str {
     match leaf {
         Leaf::Outliner => "hierarchy",
         Leaf::Viewport => "viewport",
-        Leaf::Inspector => "inspector",
+        Leaf::Inspector => "selection",
         Leaf::Bottom => "debug",
     }
 }
@@ -1839,7 +1887,7 @@ pub fn prove(split_selection: bool) -> Result<(), String> {
         .iter()
         .filter_map(|leaf| leaf.get("name").and_then(Value::as_str))
         .collect();
-    if names != ["hierarchy", "viewport", "inspector", "debug"] {
+    if names != ["hierarchy", "viewport", "selection", "debug"] {
         return Err(format!("leaves are {names:?}"));
     }
     let selection = report.get("selection").ok_or("inspect has no selection")?;

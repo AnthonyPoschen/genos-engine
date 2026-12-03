@@ -16,6 +16,10 @@ pub(crate) const HOT: [f32; 3] = [0.36, 0.36, 0.40];
 /// The inset behind a value: a dropdown box, a slider rail, a check box.
 pub(crate) const FIELD: [f32; 3] = [0.10, 0.10, 0.11];
 pub(crate) const EDGE: [f32; 3] = [0.34, 0.34, 0.38];
+/// A value that names something a double click opens.
+pub(crate) const LINK: [f32; 3] = [0.55, 0.75, 1.0];
+/// Height of one row in a panel, in pixels.
+pub(crate) const ROW_H: f32 = 20.0;
 /// Text scale over the 6 by 8 pixel font.
 pub(crate) const SCALE: f32 = 2.0;
 pub(crate) const ADVANCE: f32 = 6.0 * SCALE;
