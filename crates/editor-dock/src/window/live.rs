@@ -12,9 +12,8 @@ use crate::widgets::{
     TITLE,
 };
 
-use super::{dock, inside, view_rect, Editor, Leaf, Rect, SceneHandle, Vec3, HIERARCHY_ROW_H};
+use super::{dock, inside, view_rect, Editor, Leaf, Rect, SceneHandle, Vec3};
 
-const INDENT: f32 = 14.0;
 /// Two presses on one row this close, in milliseconds, are a double click.
 const DOUBLE_CLICK_MS: u64 = 400;
 /// Gap above the first row of the selection panel, in pixels.
@@ -78,6 +77,8 @@ pub enum EditorKey {
     Delete,
     Duplicate,
     Frame,
+    /// Select the parent of the selection.
+    SelectParent,
     /// Escape: drop the whole selection.
     Clear,
     Move,
@@ -124,7 +125,6 @@ enum Drag {
     Gizmo(Vec<GizmoStart>),
     Orbit,
     Pan,
-    Hierarchy,
     Splitter {
         id: u32,
     },
@@ -213,7 +213,6 @@ impl Editor {
             |editor: &Self, handle: SceneHandle| editor.rows.iter().any(|row| row.handle == handle);
         if self.selection.is_some_and(|handle| !alive(self, handle)) {
             self.selection = None;
-            self.inspector = None;
         }
         let extra: Vec<SceneHandle> = self
             .extra
@@ -230,11 +229,9 @@ impl Editor {
         self.scene = scene;
         self.names.clear();
         self.selection = None;
-        self.inspector = None;
         self.extra.clear();
         self.undo.clear();
         self.redo.clear();
-        self.drag = None;
         self.live.drag = Drag::None;
         self.rebuild();
     }
@@ -308,25 +305,6 @@ impl Editor {
     #[must_use]
     pub fn selection(&self) -> Vec<SceneHandle> {
         self.selected()
-    }
-
-    /// Window pixel inside the hierarchy row called `name`.
-    #[must_use]
-    pub fn row_pixel(&self, name: &str) -> Option<[f32; 2]> {
-        let placed = dock::layout(&self.root, view_rect(self.viewport));
-        let leaf = placed
-            .leaves
-            .iter()
-            .find(|item| item.leaf == Leaf::Outliner)?;
-        let at = self
-            .visible_rows()
-            .iter()
-            .position(|row| row.name == name)?;
-        let line = f32::from(u16::try_from(at).ok()?);
-        Some([
-            leaf.content.x + 24.0,
-            leaf.content.y + (line + 0.5) * HIERARCHY_ROW_H,
-        ])
     }
 
     /// Window pixel inside the selection panel's row called `label`. For a
@@ -470,6 +448,7 @@ impl Editor {
                 EditorKey::Delete => self.run("delete")?,
                 EditorKey::Duplicate => self.run("duplicate")?,
                 EditorKey::Frame => self.frame_camera()?,
+                EditorKey::SelectParent => self.run("select_parent")?,
                 EditorKey::Clear => self.clear_selection(),
                 EditorKey::Move => self.live.gizmos.set_mode(Mode::Translate),
                 EditorKey::Rotate => self.live.gizmos.set_mode(Mode::Rotate),
@@ -479,7 +458,7 @@ impl Editor {
         Ok(())
     }
 
-    /// Drive an open orbit, pan, gizmo, hierarchy, or splitter drag.
+    /// Drive an open orbit, pan, gizmo, or splitter drag.
     /// `true` means this event is finished.
     fn continue_drag(
         &mut self,
@@ -520,25 +499,6 @@ impl Editor {
                 } else if self.live.gizmos.drag_to(Pixel::new(x, y)).is_ok() {
                     for start in &before {
                         self.preview_gizmo(start);
-                    }
-                }
-                Ok(true)
-            }
-            Drag::Hierarchy => {
-                if released {
-                    self.live.drag = Drag::None;
-                    if let Some(leaf) = placed
-                        .leaves
-                        .iter()
-                        .find(|item| item.leaf == Leaf::Outliner)
-                    {
-                        self.hierarchy_pointer(
-                            leaf.content,
-                            x,
-                            y,
-                            false,
-                            input.shift || input.ctrl,
-                        )?;
                     }
                 }
                 Ok(true)
@@ -642,12 +602,6 @@ impl Editor {
                 let ray = self.picture().ray(Pixel::new(x, y));
                 let direction = ray.direction.normalize();
                 return self.apply_pick(ray.origin, direction, toggle);
-            }
-        }
-        if let Some(leaf) = leaf_of(Leaf::Outliner) {
-            if inside(leaf.content, x, y) {
-                self.live.drag = Drag::Hierarchy;
-                return self.hierarchy_pointer(leaf.content, x, y, true, toggle);
             }
         }
         if let Some(leaf) = leaf_of(Leaf::Inspector) {
@@ -890,7 +844,7 @@ impl Editor {
                 leaf.title.w - 8.0,
             );
             match leaf.leaf {
-                Leaf::Outliner => self.paint_hierarchy(&mut rects, leaf.content),
+                Leaf::Outliner => {}
                 Leaf::Inspector => self.paint_inspector(&mut rects, leaf.content),
                 Leaf::Bottom => self.panel.paint(leaf.content, self.viewport, &mut rects, &mut over),
                 Leaf::Viewport => {
@@ -925,31 +879,6 @@ impl Editor {
             rects,
             strokes,
             viewport,
-        }
-    }
-
-    fn paint_hierarchy(&self, out: &mut Vec<Paint>, content: Rect) {
-        let selected = self.selected();
-        let mut y = content.y;
-        for row in self.visible_rows() {
-            if y + HIERARCHY_ROW_H > content.y + content.h {
-                break;
-            }
-            let line = Rect {
-                x: content.x,
-                y,
-                w: content.w,
-                h: HIERARCHY_ROW_H,
-            };
-            if selected.contains(&row.handle) {
-                fill(out, line, SELECT);
-            }
-            let mut x = content.x + 6.0;
-            for _ in 0..row.depth {
-                x += INDENT;
-            }
-            text(out, &row.name, x, y + 2.0, TEXT, content.x + content.w - x);
-            y += HIERARCHY_ROW_H;
         }
     }
 

@@ -12,12 +12,10 @@ use genos_json::Value;
 /// Arguments for `genos-editor-debug`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
-    /// Open the demo scene, select from the tree, and check the inspector.
+    /// Open the demo scene, select an object, and check the selection panel.
     pub check: bool,
     /// Directory for `metrics.json`. `None` is `./genos-debug/editor`.
     pub out: Option<PathBuf>,
-    /// Planted bug. The check must fail while this is set.
-    pub mutate: Option<String>,
     /// Print the usage text.
     pub help: bool,
 }
@@ -28,24 +26,21 @@ genos-editor-debug: headless editor check
 
   --check            open the demo, select a solid, edit, undo, and pick
   --out DIR          write metrics.json here (default ./genos-debug/editor)
-  --mutate NAME      planted bug: split_selection
   -h, --help         this text
 
 GENOS_EDITOR_OUT applies only when --out was omitted. The argument wins when
-both are set. A passing --check writes metrics.json and exits 0. A mutation
-exits non-zero. The directory is not under $HOME unless that path was passed in.
+both are set. A passing --check writes metrics.json and exits 0. The directory is not under $HOME unless that path was passed in.
 ";
 
 /// Parse `args`, which are the process arguments after the program name.
 ///
 /// # Errors
 ///
-/// An unknown flag, a missing `--out` directory, or an unknown `--mutate` name.
+/// An unknown flag or a missing `--out` directory.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
         check: false,
         out: None,
-        mutate: None,
         help: false,
     };
     let mut args = args.into_iter();
@@ -58,15 +53,6 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
                     return Err("--out needs a directory".into());
                 };
                 options.out = Some(PathBuf::from(dir));
-            }
-            "--mutate" => {
-                let Some(name) = args.next() else {
-                    return Err("--mutate needs a name".into());
-                };
-                if name != "split_selection" {
-                    return Err(format!("unknown mutation {name}"));
-                }
-                options.mutate = Some(name);
             }
             other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
         }
@@ -126,12 +112,9 @@ pub fn output_dir(options: &Options) -> PathBuf {
 /// # Errors
 ///
 /// The selection, the frame, a tab, or a menu label failed.
-pub fn run_check(mutate: Option<&str>) -> Result<Editor, String> {
+pub fn run_check() -> Result<Editor, String> {
     let mut editor = Editor::new();
-    if mutate == Some("split_selection") {
-        editor.split_selection();
-    }
-    genos_editor_dock::prove(mutate == Some("split_selection"))?;
+    genos_editor_dock::prove()?;
     editor.open_demo();
     editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#)?;
     let before = genos_json::parse(&editor.inspect())?;
@@ -152,7 +135,7 @@ pub fn run_check(mutate: Option<&str>) -> Result<Editor, String> {
     editor.drive(r#"{"do":"pick","x":2,"y":1.5,"z":5,"dx":0,"dy":0,"dz":-1}"#)?;
     let picked = genos_json::parse(&editor.inspect())?;
     let kind = picked
-        .get("inspector_kind")
+        .get("selection_kind")
         .and_then(genos_json::Value::as_str)
         .unwrap_or("");
     if kind != "wall" {
@@ -223,7 +206,7 @@ pub fn execute(options: &Options) -> Result<String, String> {
     if !options.check {
         return Err("--check is required".into());
     }
-    let editor = run_check(options.mutate.as_deref())?;
+    let editor = run_check()?;
     let path = write_metrics(&output_dir(options), &editor)?;
     Ok(format!("wrote {}\n", path.display()))
 }
@@ -241,7 +224,6 @@ mod tests {
         let options = Options {
             check: true,
             out: Some(dir.clone()),
-            mutate: None,
             help: false,
         };
         execute(&options).expect("check");
@@ -249,7 +231,7 @@ mod tests {
         let value = genos_json::parse(&text).expect("json");
         assert_eq!(
             value.get("leaves").and_then(Value::as_i64),
-            Some(4),
+            Some(3),
             "{text}"
         );
         let frame = value.get("frame").and_then(Value::as_array).expect("frame");
@@ -260,13 +242,6 @@ mod tests {
             Some(5),
             "{text}"
         );
-        let bad = Options {
-            check: true,
-            out: Some(dir.join("bad")),
-            mutate: Some("split_selection".into()),
-            help: false,
-        };
-        assert!(execute(&bad).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

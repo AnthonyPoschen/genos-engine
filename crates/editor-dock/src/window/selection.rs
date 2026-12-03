@@ -84,7 +84,7 @@ impl Editor {
     /// nothing is selected.
     #[must_use]
     pub(crate) fn bill(&self) -> Vec<Line> {
-        let Some(handle) = self.inspector.or(self.selection) else {
+        let Some(handle) = self.selection else {
             return Vec::new();
         };
         let Some(row) = self.rows.iter().find(|row| row.handle == handle) else {
