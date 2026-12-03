@@ -130,6 +130,14 @@ enum Drag {
     Splitter {
         id: u32,
     },
+    /// A tuning row's value, dragged from `from` (pixels) off `start`.
+    Tune {
+        session: String,
+        object: String,
+        field: String,
+        from: f32,
+        start: f64,
+    },
 }
 
 /// Window state the headless check does not need.
@@ -532,6 +540,15 @@ impl Editor {
                 }
                 Ok(true)
             }
+            Drag::Tune { session, object, field, from, start } => {
+                if released {
+                    self.live.drag = Drag::None;
+                } else {
+                    let value = start + f64::from(x - from) * super::tuning::DRAG_STEP;
+                    self.tune_set(&session, &object, &field, &format!("{value:.3}"))?;
+                }
+                Ok(true)
+            }
             Drag::Splitter { id } => {
                 if released {
                     self.live.drag = Drag::None;
@@ -635,7 +652,7 @@ impl Editor {
         }
         if let Some(leaf) = leaf_of(Leaf::Inspector) {
             if inside(leaf.content, x, y) {
-                return self.press_bill(leaf.content, y);
+                return self.press_bill(leaf.content, x, y);
             }
         }
         Ok(())
@@ -643,11 +660,23 @@ impl Editor {
 
     /// A press on the selection panel. Two presses on one row that names
     /// something open it.
-    fn press_bill(&mut self, content: Rect, y: f32) -> Result<(), String> {
+    fn press_bill(&mut self, content: Rect, x: f32, y: f32) -> Result<(), String> {
         let Some(row) = self.bill_row_at(content, y) else {
             self.live.click = None;
             return Ok(());
         };
+        if let Some(act) = self.bill().get(row).and_then(|line| line.act.clone()) {
+            self.live.click = None;
+            return match act {
+                super::tuning::RowAct::Lock(name) => self.tune_lock(&name),
+                super::tuning::RowAct::Discard(name) => self.tune_discard(&name),
+                super::tuning::RowAct::Drag { session, object, field } => {
+                    let start = self.tuned_number(&object, &field).ok_or("that value is not a number")?;
+                    self.live.drag = Drag::Tune { session, object, field, from: x, start };
+                    Ok(())
+                }
+            };
+        }
         let now = self.live.now_ms;
         let double = self
             .live

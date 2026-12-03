@@ -3,7 +3,7 @@
 
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
-use genos_editor_dock::Editor;
+use genos_editor_dock::{Editor, EditorInput};
 use genos_json::Value;
 use genos_scene::{set_parent, Floor, Light, Scene, Shape, Solid, Vec3, Wall};
 
@@ -156,4 +156,58 @@ fn a_value_not_in_the_session_or_a_bad_field_is_refused() {
     assert!(editor
         .drive(r#"{"do":"tune_open","name":"bad","values":[{"object":"Solid 1","field":"nope"}]}"#)
         .is_err());
+}
+
+fn pointer(editor: &mut Editor, at: [f32; 2], down: bool) {
+    editor
+        .input(&EditorInput { x: at[0], y: at[1], buttons: [down, false, false], ..EditorInput::default() })
+        .expect("input");
+}
+
+#[test]
+fn a_person_drags_a_tuned_value_in_the_panel_and_locks_it_in() {
+    let mut editor = demo();
+    editor.set_viewport(VIEW);
+    let x = field(&editor, "Solid 1", "x");
+    editor
+        .tune_open("push", &[("Solid 1".to_string(), "x".to_string())])
+        .expect("open");
+    let rows: Vec<String> = {
+        let report = genos_json::parse(&editor.inspect()).expect("json");
+        report
+            .get("bill")
+            .and_then(Value::as_array)
+            .expect("bill")
+            .iter()
+            .filter_map(|row| row.get("label").and_then(Value::as_str).map(str::to_string))
+            .collect()
+    };
+    assert_eq!(rows, ["Tune", "x", "Lock in", "Discard"], "the panel leads the selection panel");
+    let at = editor.bill_pixel("x").expect("value row");
+    pointer(&mut editor, at, false);
+    pointer(&mut editor, at, true);
+    pointer(&mut editor, [at[0] + 50.0, at[1]], true);
+    pointer(&mut editor, [at[0] + 50.0, at[1]], false);
+    let moved: f64 = field(&editor, "Solid 1", "x").parse().expect("number");
+    let before: f64 = x.parse().expect("number");
+    assert!((moved - before - 1.0).abs() < 0.01, "50 px moved the value 1.0: {before} to {moved}");
+    let by: Vec<String> = {
+        let report = genos_json::parse(&editor.inspect()).expect("json");
+        let session = &report.get("tuning").and_then(Value::as_array).expect("tuning")[0];
+        session
+            .get("values")
+            .and_then(Value::as_array)
+            .expect("values")
+            .iter()
+            .filter_map(|v| v.get("by").and_then(Value::as_str).map(str::to_string))
+            .collect()
+    };
+    assert_eq!(by, ["you"]);
+    let lock = editor.bill_pixel("Lock in").expect("lock row");
+    pointer(&mut editor, lock, false);
+    pointer(&mut editor, lock, true);
+    pointer(&mut editor, lock, false);
+    assert_eq!(undo_len(&editor), 1, "the lock folded the drag into one change");
+    let at = editor.bill_pixel("Tune");
+    assert!(at.is_none(), "the panel goes with the session");
 }
