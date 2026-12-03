@@ -498,6 +498,16 @@ pub struct ConeCascadeSettings {
     /// cells). 0: no lamp maps, each probe casts a ray at each lamp and the
     /// pixels blend the probes' shares.
     pub lamp_map_tiles: u32,
+    /// Rays a lamp-map cell takes while its lamp is on the move (key
+    /// `cone_cascades.moving_rays`, [`MOVING_RAYS_MIN`] to [`MOVING_RAYS_MAX`]).
+    /// The four corners and the centre come first; the rest are spread
+    /// inside the cell. [`MOVING_RAYS_MAX`] is the still-lamp count, so a
+    /// moving lamp's tiles are as good as a still one's.
+    pub moving_rays: u32,
+    /// Metres from the eye within which a moving lamp's finer map tiles are
+    /// traced whatever the tile budget says (key `cone_cascades.moving_near`,
+    /// 0 to 64; 0 leaves the budget to cut them all alike).
+    pub moving_near: f32,
     /// A metal's specular light (key `cone_cascades.specular`).
     pub specular: bool,
     /// Isolate point-lamp direct light (key `cone_cascades.direct_lamps`).
@@ -511,6 +521,15 @@ pub struct ConeCascadeSettings {
     /// Isolate `cone_passing` probe and voxel visibility tests (key `cone_cascades.sight_test`).
     pub sight_test: bool,
 }
+
+/// Fewest rays a moving lamp's map cell takes: four corners and the centre.
+pub const MOVING_RAYS_MIN: u32 = 5;
+/// Most rays a lamp-map cell takes, and what a still lamp's cell takes.
+pub const MOVING_RAYS_MAX: u32 = 21;
+/// Rays a moving lamp's map cell takes unless a preset says otherwise.
+pub const MOVING_RAYS_DEFAULT: u32 = 21;
+/// Metres from the eye within which a moving lamp's map tiles skip the budget.
+pub const MOVING_NEAR_DEFAULT: f32 = 8.0;
 
 impl ConeCascadeSettings {
     /// The field level of the finest probe (2 is 6.25 cm, 4 is 25 cm).
@@ -556,6 +575,8 @@ impl Default for ConeCascadeSettings {
             view: ConeView::Light,
             shade_scale: 2,
             lamp_map_tiles: 1024,
+            moving_rays: MOVING_RAYS_DEFAULT,
+            moving_near: MOVING_NEAR_DEFAULT,
             specular: true,
             direct_lamps: true,
             sun: true,
@@ -959,12 +980,14 @@ impl LightingSettings {
                 s.cone.count = 4;
                 s.cone.finest_probe = 0.125;
                 s.cone.lamp_map_tiles = 512;
+                s.cone.moving_rays = 13;
             }
             LightingPreset::Low => {
                 s.cone.probe_px = 24;
                 s.cone.count = 3;
                 s.cone.finest_probe = 0.25;
                 s.cone.lamp_map_tiles = 256;
+                s.cone.moving_rays = MOVING_RAYS_MIN;
                 s.cone.specular = false;
             }
             LightingPreset::Gi1Bounce => {
@@ -1113,6 +1136,8 @@ impl LightingSettings {
         self.cone.count = self.cone.count.clamp(1, 5);
         self.cone.finest_probe = probe_metres(self.cone.finest_probe);
         self.cone.shade_scale = shade_scale(self.cone.shade_scale);
+        self.cone.moving_rays = self.cone.moving_rays.clamp(MOVING_RAYS_MIN, MOVING_RAYS_MAX);
+        self.cone.moving_near = if self.cone.moving_near.is_finite() { self.cone.moving_near.clamp(0.0, 64.0) } else { MOVING_NEAR_DEFAULT };
         self.cone.lamp_radius = if self.cone.lamp_radius.is_finite() { self.cone.lamp_radius.clamp(0.02, 1.0) } else { 0.1 };
         self.surface_cache.firefly_sigma = if self.surface_cache.firefly_sigma.is_finite() {
             self.surface_cache.firefly_sigma.max(0.0)
@@ -1422,6 +1447,8 @@ impl LightingSettings {
         let _ = writeln!(out, "cone_cascades.view={}", self.cone.view.name());
         let _ = writeln!(out, "cone_cascades.shade_scale={}", self.cone.shade_scale);
         let _ = writeln!(out, "cone_cascades.lamp_map_tiles={}", self.cone.lamp_map_tiles);
+        let _ = writeln!(out, "cone_cascades.moving_rays={}", self.cone.moving_rays);
+        let _ = writeln!(out, "cone_cascades.moving_near={}", num_text(self.cone.moving_near));
         let _ = writeln!(out, "cone_cascades.specular={}", bit(self.cone.specular));
         let _ = writeln!(out, "cone_cascades.direct_lamps={}", bit(self.cone.direct_lamps));
         let _ = writeln!(out, "cone_cascades.sun={}", bit(self.cone.sun));
@@ -1545,6 +1572,10 @@ impl LightingSettings {
             "cone_cascades.finest_probe" => self.cone.finest_probe = probe_metres(num_f32(value)?),
             "cone_cascades.shade_scale" => self.cone.shade_scale = shade_scale(num_u32(value)?),
             "cone_cascades.lamp_map_tiles" => self.cone.lamp_map_tiles = num_u32(value)?.min(4096),
+            "cone_cascades.moving_near" => self.cone.moving_near = num_f32(value)?.clamp(0.0, 64.0),
+            "cone_cascades.moving_rays" => {
+                self.cone.moving_rays = num_u32(value)?.clamp(MOVING_RAYS_MIN, MOVING_RAYS_MAX);
+            }
             "cone_cascades.specular" => self.cone.specular = on(value)?,
             "cone_cascades.direct_lamps" => self.cone.direct_lamps = on(value)?,
             "cone_cascades.sun" => self.cone.sun = on(value)?,
@@ -2671,367 +2702,4 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 }
 
 #[cfg(test)]
-mod launch_tests {
-    use super::*;
-
-    fn empty() -> LightingMirrors<'static> {
-        LightingMirrors::default()
-    }
-
-    #[test]
-    fn apply_env_reports_a_bad_argument_or_key() {
-        let none = |_: &str| None;
-        let mut settings = LightingSettings::default();
-        let bad_arg = settings.apply_env_from(&["--bounces", "nope"], &none);
-        assert!(bad_arg.is_err_and(|err| err.contains("--bounces")));
-
-        let gi = |name: &str| (name == "GENOS_LIGHTING_GI").then(|| "nope".to_owned());
-        let bad_key = settings.apply_env_from(&[], &gi);
-        assert!(bad_key.is_err_and(|err| err.contains("GENOS_LIGHTING_GI=nope")));
-
-        let good = |name: &str| (name == "GENOS_LIGHTING_GI").then(|| "off".to_owned());
-        assert!(settings.apply_env_from(&["--bounces", "2"], &good).is_ok());
-        assert_eq!(settings.bounce.count, 2);
-        assert!(!settings.gi.enabled);
-    }
-
-    #[test]
-    fn a_preset_sets_cone_cascades_for_quality_tiers() {
-        let none = |_: &str| None;
-        let mut settings = LightingSettings::preset(LightingPreset::Fallback);
-        assert!(!settings.cone.enabled);
-        settings.apply_env_from(&["--preset", "high"], &none).unwrap();
-        assert!(settings.cone.enabled);
-        assert_eq!(settings.cone.probe_px, 12);
-        assert!(!settings.gi.enabled);
-        settings
-            .apply_env_from(&["--preset", "medium"], &none)
-            .unwrap();
-        assert!(settings.cone.enabled);
-        assert_eq!(settings.cone.probe_px, 16);
-        settings
-            .apply_env_from(&["--preset", "fallback"], &none)
-            .unwrap();
-        assert!(!settings.cone.enabled);
-    }
-
-    fn hours_near(value: f32, hours: f32) {
-        assert!((value - hours).abs() < 1.0e-4, "{value} is not {hours}");
-    }
-
-    #[test]
-    fn arguments_win_and_env_is_the_mirror() {
-        let launch = resolve_lighting_launch(&[], &empty()).unwrap();
-        assert!(launch.preset.is_none());
-        assert!(launch.bounces.is_none());
-        assert!(launch.ambient.is_none());
-        assert!(launch.time_mirror.is_none());
-        let mut settings = LightingSettings::default();
-        settings.time_of_day = 9.5;
-        settings.apply_launch(&launch);
-        assert_eq!(settings.preset_label(), "high");
-        hours_near(settings.time_of_day, 9.5);
-
-        let mut env = empty();
-        env.preset = Some("fallback");
-        env.bounces = Some("0");
-        env.ambient = Some("curve");
-        env.time_of_day = Some("18:24");
-        let from_env = resolve_lighting_launch(&[], &env).unwrap();
-        let mut settings = LightingSettings::default();
-        settings.time_of_day = 9.5;
-        settings.apply_launch(&from_env);
-        assert!(!settings.gi.enabled);
-        assert_eq!(settings.bounce.count, 0);
-        assert_eq!(settings.ambient.mode, AmbientMode::Curve);
-        hours_near(settings.time_of_day, 18.4);
-
-        let forced = resolve_lighting_launch(
-            &[
-                "--preset",
-                "day-cycle",
-                "--bounces=1",
-                "--ambient",
-                "hemisphere",
-                "--time-of-day=06:00",
-            ],
-            &env,
-        )
-        .unwrap();
-        assert_eq!(forced.preset, Some(LightingPreset::DayCycle));
-        assert_eq!(forced.bounces, Some(1));
-        assert_eq!(forced.ambient, Some(AmbientMode::Hemisphere));
-        assert!(forced.time_mirror.is_none());
-        let mut settings = LightingSettings::default();
-        settings.time_of_day = 9.5;
-        settings.apply_launch(&forced);
-        assert!(!settings.gi.enabled);
-        assert_eq!(settings.bounce.count, 1);
-        assert_eq!(settings.ambient.mode, AmbientMode::Hemisphere);
-        hours_near(settings.time_of_day, 9.5);
-        assert_eq!(settings.preset_label(), "custom");
-
-        let held = resolve_lighting_launch(&["--preset=day-cycle"], &empty()).unwrap();
-        let mut settings = LightingSettings::default();
-        settings.time_of_day = 9.5;
-        settings.apply_launch(&held);
-        assert_eq!(settings.preset_label(), "day-cycle");
-        hours_near(settings.time_of_day, 9.5);
-
-        let unlimited = resolve_lighting_launch(&["--bounces", "unlimited"], &env).unwrap();
-        assert_eq!(unlimited.bounces, Some(LIGHTING_BOUNCES_UNLIMITED));
-        assert_eq!(unlimited.preset, Some(LightingPreset::Fallback));
-
-        let mut ignored = empty();
-        ignored.bounces = Some("4");
-        ignored.ambient = Some("nope");
-        ignored.time_of_day = Some("nope");
-        ignored.preset = Some("nope");
-        let soft = resolve_lighting_launch(&[], &ignored).unwrap();
-        assert!(soft.preset.is_none() && soft.bounces.is_none() && soft.ambient.is_none());
-        assert!(soft.time_mirror.is_none());
-
-        assert!(lighting_flag_needs_value("--bounces").unwrap());
-        assert!(lighting_flag_needs_value("--bounces=0").is_some_and(|needs| !needs));
-        assert!(lighting_flag_needs_value("--scale").is_none());
-        assert_eq!(
-            check_lighting_arg("--bounces", None).unwrap_err(),
-            "--bounces needs a value"
-        );
-        assert_eq!(
-            check_lighting_arg("--bounces", Some("4")).unwrap_err(),
-            "--bounces 4 is not 0, 1, 2, or unlimited"
-        );
-        assert_eq!(
-            check_lighting_arg("--ambient", Some("nope")).unwrap_err(),
-            "--ambient nope is not off, constant, hemisphere, day, or curve"
-        );
-        assert_eq!(
-            check_lighting_arg("--preset=", None).unwrap_err(),
-            "--preset needs a value"
-        );
-        assert_eq!(
-            check_lighting_arg("--preset", Some("nope")).unwrap_err(),
-            "--preset nope is not a preset"
-        );
-        assert_eq!(
-            check_lighting_arg("--time-of-day", Some("nope")).unwrap_err(),
-            "--time-of-day nope is not a time of day"
-        );
-        assert_eq!(
-            check_lighting_arg("--time-of-day", Some("18:60")).unwrap_err(),
-            "--time-of-day 18:60 is not a time of day"
-        );
-        assert_eq!(
-            lighting_arg_time_of_day("--time-of-day", Some("22:00")).unwrap(),
-            Some(22.0)
-        );
-        assert_eq!(
-            lighting_arg_time_of_day("--ambient=off", None).unwrap(),
-            None
-        );
-        assert!(check_lighting_arg("--ambient=off", None).is_ok());
-        assert!(check_lighting_arg("--time-of-day=18:24", None).is_ok());
-    }
-
-    #[test]
-    fn attach_movers_argument_wins_over_both_mirrors() {
-        let mut settings = LightingSettings::default();
-        assert!(!settings.surface_cache.attach_movers);
-        let on =
-            resolve_lighting_launch(&["--surface-cache-attach-movers", "on"], &empty()).unwrap();
-        settings.apply_launch(&on);
-        assert!(settings.surface_cache.attach_movers);
-
-        let mut env = empty();
-        env.attach_movers = Some("off");
-        env.sc_local = Some("1");
-        let from_new = resolve_lighting_launch(&[], &env).unwrap();
-        settings.apply_launch(&from_new);
-        assert!(!settings.surface_cache.attach_movers);
-
-        env.attach_movers = None;
-        env.sc_local = Some("1");
-        let from_old = resolve_lighting_launch(&[], &env).unwrap();
-        settings.apply_launch(&from_old);
-        assert!(settings.surface_cache.attach_movers);
-
-        let cli = resolve_lighting_launch(&["--surface-cache-attach-movers=off"], &env).unwrap();
-        settings.apply_launch(&cli);
-        assert!(!settings.surface_cache.attach_movers);
-        assert!(check_lighting_arg("--surface-cache-attach-movers", Some("maybe")).is_err());
-    }
-
-    #[test]
-    fn direct_specular_argument_is_on_or_off() {
-        let on = resolve_lighting_launch(&["--lighting-direct-specular", "on"], &empty()).unwrap();
-        let mut settings = LightingSettings::default();
-        assert!(!settings.direct.specular);
-        settings.apply_launch(&on);
-        assert!(settings.direct.specular);
-        let off = resolve_lighting_launch(&["--lighting-direct-specular=off"], &empty()).unwrap();
-        settings.apply_launch(&off);
-        assert!(!settings.direct.specular);
-        assert!(check_lighting_arg("--lighting-direct-specular", Some("maybe")).is_err());
-    }
-
-    #[test]
-    fn blend_and_firefly_arguments_win_over_the_mirrors() {
-        let mut settings = LightingSettings::default();
-        assert_eq!(settings.surface_cache.blend, SurfaceCacheBlend::Msme);
-        assert!((settings.surface_cache.firefly_sigma - 8.0).abs() < 1.0e-6);
-
-        let mut env = empty();
-        env.blend = Some("hold");
-        env.firefly_sigma = Some("4");
-        let from_env = resolve_lighting_launch(&[], &env).unwrap();
-        settings.apply_launch(&from_env);
-        assert_eq!(settings.surface_cache.blend, SurfaceCacheBlend::Hold);
-        assert!((settings.surface_cache.firefly_sigma - 4.0).abs() < 1.0e-6);
-
-        let cli = resolve_lighting_launch(
-            &[
-                "--surface-cache-blend",
-                "msme",
-                "--surface-cache-firefly-sigma=12",
-            ],
-            &env,
-        )
-        .unwrap();
-        settings.apply_launch(&cli);
-        assert_eq!(settings.surface_cache.blend, SurfaceCacheBlend::Msme);
-        assert!((settings.surface_cache.firefly_sigma - 12.0).abs() < 1.0e-6);
-
-        assert!(check_lighting_arg("--surface-cache-blend", Some("snap")).is_err());
-        assert!(check_lighting_arg("--surface-cache-firefly-sigma", Some("-1")).is_err());
-        assert!(check_lighting_arg("--surface-cache-firefly-sigma", Some("0")).is_ok());
-
-        let rays = resolve_lighting_launch(
-            &[
-                "--surface-cache-ray-budget",
-                "4096",
-                "--surface-cache-dormant-rays=4",
-            ],
-            &empty(),
-        )
-        .unwrap();
-        settings = LightingSettings::default();
-        settings.apply_launch(&rays);
-        assert_eq!(settings.surface_cache.ray_budget, 4096);
-        assert_eq!(settings.surface_cache.dormant_rays, 4);
-        let clamped =
-            resolve_lighting_launch(&["--surface-cache-dormant-rays=20"], &empty()).unwrap();
-        settings = LightingSettings::default();
-        settings.apply_launch(&clamped);
-        assert_eq!(settings.surface_cache.dormant_rays, 16);
-        assert_eq!(settings.surface_cache.blend, SurfaceCacheBlend::Msme);
-    }
-
-    #[test]
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "this test is the alias contract for process env mirrors"
-    )]
-    fn genos_gi2_env_is_a_deprecated_alias() {
-        std::env::remove_var("GENOS_LIGHTING_WORLD_CACHE");
-        std::env::remove_var("GENOS_GI2_WORLD_CACHE");
-        std::env::remove_var("GENOS_LIGHTING_DEBUG");
-        std::env::remove_var("GENOS_GI_DEBUG");
-        std::env::remove_var("GENOS_GI2_DEBUG");
-
-        assert!(lighting_env("GENOS_LIGHTING_WORLD_CACHE").is_err());
-        std::env::set_var("GENOS_GI2_WORLD_CACHE", "0");
-        assert_eq!(lighting_env("GENOS_LIGHTING_WORLD_CACHE").unwrap(), "0");
-        std::env::set_var("GENOS_LIGHTING_WORLD_CACHE", "1");
-        assert_eq!(lighting_env("GENOS_LIGHTING_WORLD_CACHE").unwrap(), "1");
-
-        std::env::set_var("GENOS_GI_DEBUG", "1");
-        assert!(lighting_env_os("GENOS_LIGHTING_DEBUG").is_some());
-        std::env::set_var("GENOS_LIGHTING_DEBUG", "1");
-        assert!(lighting_env_os("GENOS_LIGHTING_DEBUG").is_some());
-
-        std::env::remove_var("GENOS_LIGHTING_WORLD_CACHE");
-        std::env::remove_var("GENOS_GI2_WORLD_CACHE");
-        std::env::remove_var("GENOS_LIGHTING_DEBUG");
-        std::env::remove_var("GENOS_GI_DEBUG");
-        std::env::remove_var("GENOS_GI2_DEBUG");
-    }
-
-    #[test]
-    fn gi2_alias_table_covers_every_lighting_env_and_gi_debug() {
-        assert!(GI2_ENV_ALIASES.iter().any(
-            |&(old, neu)| old == "GENOS_GI2_WORLD_CACHE" && neu == "GENOS_LIGHTING_WORLD_CACHE"
-        ));
-        assert!(GI2_ENV_ALIASES
-            .iter()
-            .any(|&(old, neu)| old == "GENOS_GI_DEBUG" && neu == "GENOS_LIGHTING_DEBUG"));
-        assert!(GI2_ENV_ALIASES
-            .iter()
-            .any(|&(old, neu)| old == "GENOS_GI2_DEBUG" && neu == "GENOS_LIGHTING_DEBUG"));
-    }
-
-    #[test]
-    fn potato_is_a_deprecated_alias_for_fallback() {
-        assert_eq!(LightingPreset::parse("potato"), Some(LightingPreset::Fallback));
-        assert_eq!(LightingPreset::parse("fallback"), Some(LightingPreset::Fallback));
-        assert_eq!(LightingPreset::Fallback.name(), "fallback");
-    }
-
-    #[test]
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "this test is the alias contract for process env mirrors"
-    )]
-    fn cli_flag_beats_deprecated_genos_gi2_env_alias() {
-        std::env::remove_var("GENOS_LIGHTING_PRESET");
-        std::env::remove_var("GENOS_GI2_PRESET");
-        std::env::set_var("GENOS_GI2_PRESET", "fallback");
-
-        let alias = lighting_env("GENOS_LIGHTING_PRESET").unwrap();
-        assert_eq!(alias, "fallback");
-        let mut env = empty();
-        env.preset = Some(alias.as_str());
-
-        let from_alias = resolve_lighting_launch(&[], &env).unwrap();
-        assert_eq!(from_alias.preset, Some(LightingPreset::Fallback));
-
-        let from_cli = resolve_lighting_launch(&["--preset", "high"], &env).unwrap();
-        assert_eq!(from_cli.preset, Some(LightingPreset::High));
-        let mut settings = LightingSettings::default();
-        settings.apply_launch(&from_cli);
-        assert_eq!(settings.preset_label(), "high");
-        assert!(settings.cone.enabled);
-
-        std::env::remove_var("GENOS_LIGHTING_PRESET");
-        std::env::remove_var("GENOS_GI2_PRESET");
-    }
-
-    #[test]
-    fn restir_env_defaults_match_the_preset() {
-        let env = |name: &str| -> Option<String> {
-            match name {
-                "GENOS_RESTIR_DI" => Some("off".to_string()),
-                "GENOS_RESTIR_SPATIAL_NEIGHBORS" => Some(RESTIR_SPATIAL_NEIGHBORS.to_string()),
-                "GENOS_RESTIR_SPATIAL_RADIUS" => Some(RESTIR_SPATIAL_RADIUS.to_string()),
-                "GENOS_RESTIR_RESOLUTION_SCALE" => Some(RESTIR_RESOLUTION_SCALE.to_string()),
-                "GENOS_RESTIR_CANDIDATES" => Some(RESTIR_CANDIDATES.to_string()),
-                "GENOS_RESTIR_SPATIAL_CHECKERBOARD" => {
-                    Some(RESTIR_SPATIAL_CHECKERBOARD.to_string())
-                }
-                "GENOS_RESTIR_SPLIT_PASSES" => Some(RESTIR_SPLIT_PASSES.to_string()),
-                _ => None,
-            }
-        };
-        for preset in [
-            LightingPreset::High,
-            LightingPreset::Fallback,
-            LightingPreset::Gi1Bounce,
-        ] {
-            let mut base = LightingSettings::preset(preset);
-            base.sanitize();
-            let mut over = base.clone();
-            over.apply_env_from(&[], &env).unwrap();
-            assert_eq!(over, base, "{}", preset.name());
-        }
-    }
-}
+mod launch_tests;

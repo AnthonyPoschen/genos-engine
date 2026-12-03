@@ -59,6 +59,7 @@ pub use lighting::{
     ConeCascadeSettings, ConeView, DirectSettings, GiSettings, GpuBuckets, LampPickMode, LampPickSettings,
     LightingExperimentSettings, LightingPreset, LightingSettings, ProbeSettings, ShadowFilter,
     ShadowSettings, SurfaceCacheBlend, SurfaceCacheSettings, WorldCacheSettings,
+    MOVING_NEAR_DEFAULT, MOVING_RAYS_DEFAULT, MOVING_RAYS_MIN,
     LAMP_PICK_CANDIDATES_HIGH, LAMP_PICK_CANDIDATES_LOW, LAMP_PICK_CANDIDATES_MEDIUM,
     LAMP_PICK_SPATIAL_RADIUS, LIGHTING_BOUNCES_UNLIMITED, LIGHTING_DEFAULT_SC_FLAGS,
     LIGHTING_TOGGLE_BOUNCE_ONLY, LIGHTING_TOGGLE_CELLS_ONLY, LIGHTING_TOGGLE_DIRECT_ONLY,

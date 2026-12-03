@@ -1284,6 +1284,8 @@ impl Gpu {
             u32::try_from(maps_at).unwrap_or(0),
             u32::try_from(CONE_MAP_LIST).unwrap_or(0),
             cone.lamp_radius.to_bits(),
+            cone.moving_rays,
+            cone.moving_near.to_bits(),
         ];
         let dt = self.cone.lit_at.map_or(1.0, |t| now.duration_since(t).as_secs_f32().min(1.0));
         let fresh = self.cone.fresh;
@@ -1332,7 +1334,7 @@ impl Gpu {
             if maps_lamps > 0 && self.cone.maps_new {
                 (self.fns.cmd_fill_buffer)(self.cmd, self.cone.work.buffer, maps_at * 4, (CONE_MAP_LIST + maps_lamps * CONE_MAP_LAMP_WORDS) * 4, 0);
             }
-            (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_MAP_HEAD_AT * 4, 36, map_head.as_ptr().cast::<c_void>());
+            (self.fns.cmd_update_buffer)(self.cmd, self.cone.work.buffer, CONE_MAP_HEAD_AT * 4, 44, map_head.as_ptr().cast::<c_void>());
             (self.fns.cmd_update_buffer)(
                 self.cmd,
                 self.cone.work.buffer,

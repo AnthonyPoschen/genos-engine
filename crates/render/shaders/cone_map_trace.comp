@@ -22,8 +22,15 @@ const uint CONE_MAP_TILE_CELLS = CONE_MAP_TILE * CONE_MAP_TILE;
 // at the corner they share. (Without them a silhouette that cut a corner
 // between the rays was missed, and the corner was a tooth on the edge.)
 const int CONE_MAP_CORNERS = 4;
+// The fewest rays a cell takes: the corners and the centre. A lamp on the
+// move takes cone_cascades.moving_rays of them (CONE_MAP_HEAD word 9), at
+// least this many and at most CONE_MAP_RAYS, which is a still lamp's count.
 const int CONE_MAP_MOVING_RAYS = 5;
 const int CONE_MAP_RAYS = 21;
+// The order the inside rays are taken in when a moving lamp takes fewer than
+// all of them: each run of four covers the four quadrants of the 4 by 4
+// grid, so any prefix is spread over the cell and not along one row.
+const int CONE_MAP_INSIDE_ORDER[16] = int[16](0, 10, 3, 12, 5, 15, 6, 9, 1, 2, 4, 7, 8, 11, 13, 14);
 // Plane-fit error thresholds: flat walls have near-zero residual, whereas a
 // concave 90-degree crease dips behind the fitted plane between samples.
 const float CONE_MAP_PLANE_FLAT = 0.003;
@@ -170,7 +177,12 @@ void main() {
     // in full once it stands still.
     uint frame = cwork.w[CONE_MAP_HEAD + 3u];
     bool moving = cwork.w[cone_map_lamp(lamp) + CONE_MAP_LAMP_MOVED] + 1u >= frame;
-    int rays = moving ? CONE_MAP_MOVING_RAYS : CONE_MAP_RAYS;
+    int rays = CONE_MAP_RAYS;
+    if (moving) {
+        rays = clamp(int(cwork.w[CONE_MAP_HEAD + 9u]), CONE_MAP_MOVING_RAYS, CONE_MAP_RAYS);
+    }
+    // A moving lamp that takes every ray is traced as a still one is.
+    bool cheap = moving && rays < CONE_MAP_RAYS;
     float depths[CONE_MAP_RAYS];
     float sorted[CONE_MAP_RAYS];
     vec2 places[CONE_MAP_RAYS];
@@ -183,6 +195,9 @@ void main() {
             places[k] = vec2(CONE_HALF, CONE_HALF);
         } else {
             int j = k - CONE_MAP_MOVING_RAYS;
+            if (rays < CONE_MAP_RAYS) {
+                j = CONE_MAP_INSIDE_ORDER[j];
+            }
             places[k] = (vec2(j % CONE_MAP_GRID, j / CONE_MAP_GRID)
                 + (vec2((j * 5) % CONE_MAP_INSIDE, (j * 11) % CONE_MAP_INSIDE) + CONE_HALF) / float(CONE_MAP_INSIDE)) / float(CONE_MAP_GRID);
         }
@@ -362,7 +377,7 @@ void main() {
                         // From a ray of the first kind to the next, of the other.
                         float a = float(s == 0 ? rises : falls) * turn;
                         float b = a + turn;
-                        for (int h = 0; h < (moving ? CONE_MAP_HALVINGS_MOVING : CONE_MAP_HALVINGS); h++) {
+                        for (int h = 0; h < (cheap ? CONE_MAP_HALVINGS_MOVING : CONE_MAP_HALVINGS); h++) {
                             float m = CONE_HALF * (a + b);
                             bool is_near = map_near(through + CONE_MAP_RING_WIDE * vec2(cos(m), sin(m)));
                             if (is_near == (s == 0)) {
@@ -418,7 +433,7 @@ void main() {
         if (!kept) {
             cwork.w[at + 1u] = cwork.w[CONE_MAP_HEAD + 2u];
         }
-        cwork.w[at + 3u] = (moving ? 0u : cwork.w[CONE_MAP_HEAD + 4u]) | (tile_refine != 0u ? CONE_MAP_TILE_REFINE_BIT : 0u);
+        cwork.w[at + 3u] = (cheap ? 0u : cwork.w[CONE_MAP_HEAD + 4u]) | (tile_refine != 0u ? CONE_MAP_TILE_REFINE_BIT : 0u);
         cwork.w[at + 4u] = frame;
     }
 }

@@ -9,7 +9,9 @@
 //     shadow is in place the frame it moves. A finer level's of a lamp on
 //     the move when the tiles asked for through that level fit the frame's
 //     budget (the head's word 5) and none when they do not: all moving
-//     lamps' shadows soften together, not some tiles of one. Then, while
+//     lamps' shadows soften together, not some tiles of one. Tiles within
+//     the head's word 10 metres of the eye are traced whatever the budget
+//     says and are not counted against it. Then, while
 //     room is left, a still lamp's tiles not yet traced, tiles traced in
 //     an older field and tiles traced with a moving lamp's few rays (their
 //     old depths are in use until then).
@@ -76,6 +78,31 @@ bool cone_map_tile_hits_mover(uint lamp, int level, ivec2 tile) {
         }
     }
     return false;
+}
+
+// Metres from the eye to where a tile of a lamp's map lands: the middle of
+// the tile's direction, to the distance the lamp's coarsest level holds
+// there (the coarsest level is traced every frame, so it is never more than
+// a frame old). Far where that level has none (never traced, or open air).
+float cone_map_tile_eye_distance(uint lamp, int level, ivec2 tile) {
+    float side = float(CONE_MAP_SIDE << uint(level));
+    vec2 uv = (vec2(tile) + vec2(CONE_HALF)) * float(CONE_MAP_TILE) / side;
+    ivec2 cell = min(ivec2(uv * float(CONE_MAP_SIDE)), ivec2(int(CONE_MAP_SIDE) - 1));
+    uint word = cwork.w[cone_map_cells(lamp, 0) + CONE_MAP_WORDS * uint(cell.y * int(CONE_MAP_SIDE) + cell.x)];
+    float depth = unpackHalf2x16(word & CONE_MAP_HALF_BITS).x;
+    if (!(depth > 0.0) || depth >= CONE_MAP_OPEN) {
+        return CONE_MAP_OPEN;
+    }
+    return length(scene_lamp(lamp).pos.xyz + cone_oct_dir(uv) * depth - scene.eye.xyz);
+}
+
+// A finer tile of a lamp on the move that lands within
+// cone_cascades.moving_near metres of the eye (head word 10; 0: none) is
+// traced whatever the budget says, and is not counted against it: the
+// budget cuts the far tiles' levels, never the ones beside the camera.
+bool cone_map_tile_near(uint lamp, int level, ivec2 tile) {
+    float within = uintBitsToFloat(cwork.w[CONE_MAP_HEAD + 10u]);
+    return level > 0 && within > 0.0 && cone_map_tile_eye_distance(lamp, level, tile) <= within;
 }
 
 bool cone_map_parent_wants_refine(uint lamp, int level, ivec2 tile) {
@@ -155,7 +182,7 @@ void main() {
         return;
     }
     if (mode == 2u) {
-        if (requested && !current && moving && cone_map_parent_wants_refine(lamp, level, tile)) {
+        if (requested && !current && moving && cone_map_parent_wants_refine(lamp, level, tile) && !cone_map_tile_near(lamp, level, tile)) {
             atomicAdd(cwork.w[CONE_MAP_ASKED + uint(level)], 1u);
         }
         return;
@@ -182,7 +209,7 @@ void main() {
         for (int k = 1; k <= level; k++) {
             through += cwork.w[CONE_MAP_ASKED + uint(k)];
         }
-        if (level > 0 && through > budget) {
+        if (level > 0 && through > budget && !cone_map_tile_near(lamp, level, tile)) {
             return;
         }
     } else if (!current) {
