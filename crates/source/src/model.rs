@@ -76,7 +76,8 @@ impl MapSlot {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotRef {
     pub slot: MapSlot,
-    pub texture: String,
+    /// `None` is the explicit factor default: no texture, the material factors apply.
+    pub texture: Option<String>,
     /// `TEXCOORD_n`.
     pub set: u32,
     /// Normal scale or occlusion strength. `1` on albedo, ORM, and emissive.
@@ -465,7 +466,13 @@ fn check_material(material: &SourceMaterial, textures: &BTreeSet<&str>) -> Resul
         if !seen.insert(slot.slot.order()) {
             return Err(bad("duplicate slot"));
         }
-        if !textures.contains(slot.texture.as_str()) || !slot.scale.is_finite() {
+        match &slot.texture {
+            Some(id) if id == "factor" || !textures.contains(id.as_str()) => {
+                return Err(bad("slot"));
+            }
+            Some(_) | None => {}
+        }
+        if !slot.scale.is_finite() {
             return Err(bad("slot"));
         }
         if slot.slot == MapSlot::Orm && slot.scale.to_bits() != 1.0f32.to_bits() {

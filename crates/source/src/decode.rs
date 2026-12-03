@@ -684,9 +684,18 @@ fn decode_material(id: &str, bytes: &[u8]) -> Result<SourceMaterial, SourceError
             Some("double_sided") if line.len() == 2 => {
                 material.double_sided = parse_bool(&line[1])?;
             }
+            Some("slot") if line.len() == 3 && line[2] == "factor" => {
+                material.slots.push(SlotRef {
+                    slot: MapSlot::parse(&line[1])?,
+                    texture: None,
+                    set: 0,
+                    scale: 1.0,
+                    sampler: Sampler::default(),
+                });
+            }
             Some("slot") if line.len() == 5 => material.slots.push(SlotRef {
                 slot: MapSlot::parse(&line[1])?,
-                texture: line[2].clone(),
+                texture: Some(line[2].clone()),
                 set: parse_u32(&line[3])?,
                 scale: parse_f32(&line[4])?,
                 sampler: Sampler::default(),

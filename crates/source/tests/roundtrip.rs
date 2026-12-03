@@ -407,3 +407,41 @@ fn set_position_changes_one_vertex() {
     let dir = scratch("edit");
     stable(&asset, &dir);
 }
+
+#[test]
+fn every_material_names_the_four_pbr_slots() {
+    let scene = GltfScene {
+        materials: vec![PbrMaterial::default()],
+        meshes: vec![GltfMesh {
+            primitives: vec![Primitive {
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                indices: vec![0, 1, 2],
+                material: Some(0),
+                ..Primitive::default()
+            }],
+            ..GltfMesh::default()
+        }],
+        instances: vec![MeshInstance {
+            mesh: 0,
+            node_name: None,
+            transform: IDENTITY_BIND,
+            skin: None,
+        }],
+        ..GltfScene::default()
+    };
+    let asset = from_scene(&scene).expect("source");
+    let dir = scratch("factors");
+    write_dir(&dir, &asset).expect("write");
+    let text = std::fs::read_to_string(dir.join("materials/mat0.gpbr")).expect("gpbr");
+    for line in [
+        "slot albedo factor",
+        "slot normal factor",
+        "slot orm factor",
+        "slot emissive factor",
+    ] {
+        assert!(text.lines().any(|row| row == line), "{text}");
+    }
+    let back = to_scene(&read_dir(&dir).expect("read")).expect("scene");
+    assert!(back.materials[0].base_color_texture.is_none());
+    assert_eq!(back.images.len(), 0);
+}

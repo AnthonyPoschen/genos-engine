@@ -1,8 +1,8 @@
-# 0044: An agent edits a text source asset, and the cook still reads an import document
+# 0044: An agent edits a text source asset, and the cook reads that directory
 
 Status: **Proposed** (1 Dec 2026). Anthony Poschen reviews this before it is accepted. This file does not accept itself.
 
-The crate in this change is the prototype: `genos-source`. It parses and writes the directory, and it builds the import document the cook already takes. It does not cook, it does not write `GMT1`, and it does not register MCP commands. The living notes are [asset loading](../systems/asset-loading.md) and [mesh workbench](../systems/mesh-workbench.md). Words stay in `CONTEXT.md`. An animation clip in this file is a skin clip. It is not the PCM clip named Clip there.
+`genos-source` parses and writes the directory. `genos-cook --source DIR` cooks that directory to `.gcook`, `.gtex`, and `.gskin`. The crate does not write `GMT1` and does not register MCP commands. The living notes are [asset loading](../systems/asset-loading.md) and [mesh workbench](../systems/mesh-workbench.md). Words stay in `CONTEXT.md`. An animation clip in this file is a skin clip. It is not the PCM clip named Clip there.
 
 ## Context
 
@@ -22,8 +22,8 @@ No file on `master` names `atk-mesh`. The trial in this repository is the pinned
 
 1. The git source of an editable asset is a directory this repository owns. The manifest is `asset.gsrc`. Sidecars are one text file per mesh, material, rig, and animation clip. Large buffers are files named by stable ids, and every file's SHA-256 is on the manifest line that names it. Adopting `project.json` as that source is rejected. Wrapping atk-mesh so agents edit its commands while git stores its document is rejected.
 2. mesh-workbench stays the modeler, on the pin ADR 0042 already sets. A later bridge may export a workspace into this directory. This change does not move the pin and does not add a git dependency.
-3. The cook does not learn a new input. `to_import` builds an `ImportDoc`: the manifest bytes are `source`, `asset_id` is their SHA-256, and every sidecar is an external in encode order. `to_scene` is the scene inside that document. Mips, residency, and a `GMT1` mean are cook outputs and are not stored.
-4. The prototype crate is `genos-source`. It depends on `genos-load` only. `genos-source check DIR` prints one summary line or the reason the directory was refused. `genos-source rewrite DIR` writes the canonical bytes back. There is no environment variable. MCP names below are the map for a later command. This change does not register them.
+3. `genos-cook --source DIR` reads the directory. The manifest bytes are the source of record: `asset_id` is their SHA-256, and every sidecar is an external. `to_import` is the `ImportDoc` that cook uses. A glTF cook of the same scene matches the mesh, texture, and skin payloads. The file headers differ because they name the source of record. A factor slot is an explicit default and is not an image, so it does not change the bake key or `.gtex`. Mips, residency, and a `GMT1` mean are cook outputs and are not stored.
+4. The prototype crate is `genos-source`. It depends on `genos-load` only. `genos-cook` depends on it for `--source`. `genos-source check DIR` prints one summary line or the reason the directory was refused. `genos-source rewrite DIR` writes the canonical bytes back. `genos-source import FILE DIR [--material FILE]` writes a glTF, GLB, or OBJ file into a new directory. `--material` is the text material for an OBJ file. There is no environment variable. MCP names below are the map for a later command. This change does not register them.
 5. A `gsrc` directory does not live under `assets/source/`. That tree is the untouched archive ([art assets](../engine/assets.md)). Text sidecars are not Git LFS. Content-addressed blobs can be a later LFS rule if a tree of them lands in git.
 
 ## What was rejected
@@ -62,7 +62,7 @@ A path is relative, uses `/`, and has no empty, `.`, or `..` component. The hash
 
 Skin weights for a text primitive go to `weights/<mesh>.gwgt` (`gwgt 1`, then `primitive` and `v <index> <j0 j1 j2 j3> <w0 w1 w2 w3>`). A blob primitive keeps its skin inside the blob and is absent from the weights file. Mixing a weights file onto a primitive that already has joints is refused.
 
-`materials/<id>.gpbr` is `gpbr 1`, optional `name`, then `albedo` (four floats), `metallic`, `roughness`, `emissive` (three), `emissive_strength`, `alpha opaque|blend|mask <cutoff>`, `double_sided true|false`, and slots. A slot is `slot <kind> <texture id> <set> <scale>`. A following `sampler` line is written only when the sampler is not the glTF default (wrap 10497, filters 0). The material id `none` is refused, because `material none` means no material.
+`materials/<id>.gpbr` is `gpbr 1`, optional `name`, then `albedo` (four floats), `metallic`, `roughness`, `emissive` (three), `emissive_strength`, `alpha opaque|blend|mask <cutoff>`, `double_sided true|false`, and slots. A slot is `slot <kind> <texture id> <set> <scale>`, or `slot <kind> factor` when that map is the explicit default and has no image. The writer adds a factor slot for any missing base colour, normal, ORM (or the split maps), and emissive. A following `sampler` line is written only when the sampler is not the glTF default (wrap 10497, filters 0). The texture id `factor` is reserved. The material id `none` is refused, because `material none` means no material.
 
 `rigs/<id>.grig` is one joint per index: `joint <index> "<name>" <parent> <node>`, then `t`, `r` (quaternion x, y, z, w), `s`, `bind` (inverse bind, 16 floats), and `ancestor` (16 floats). `parent` is an index in the same rig, or −1. Notes follow the joints.
 
@@ -100,7 +100,7 @@ Today's `mesh_command` stays on the mesh-workbench session (ADR 0042). These are
 | `asset_summary` | `SourceAsset::summary` |
 | `asset_set_position` | `Edit::SetPosition` |
 | `asset_set_factors` | `Edit::SetFactors` |
-| `asset_set_slot` | `Edit::SetSlot` (`None` clears the slot) |
+| `asset_set_slot` | `Edit::SetSlot` (`None` is the factor slot) |
 | `asset_set_weights` | `Edit::SetWeights` (four influences) |
 | `asset_set_joint` | `Edit::SetJointRest` (translation, rotation, scale) |
 | `asset_set_key` | `Edit::SetKey` |

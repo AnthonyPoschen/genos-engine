@@ -36,7 +36,7 @@ mod error;
 mod model;
 mod text;
 
-pub use convert::{from_import, from_scene, from_triangles, to_import, to_scene};
+pub use convert::{from_import, from_scene, from_triangles, import_path, to_import, to_scene};
 pub use decode::read_dir;
 pub use edit::{apply_edit, Edit};
 pub use encode::{encode_files, write_dir};
