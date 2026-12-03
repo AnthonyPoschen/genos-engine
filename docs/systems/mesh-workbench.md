@@ -125,6 +125,10 @@ None. This is authoring. A finished mesh leaves mesh-workbench as a GLB and ente
 - `project.json` stays the modeler document. The proposed git source for a finished asset is the `gsrc` directory in [ADR 0044](../adr/0044-agent-source-assets.md). The viewer still follows `project.json`.
 - Nothing is pushed: the viewer polls the file's modification time.
 
+## Several open documents
+
+`genos_meshbench::Documents` holds more than one open mesh at once: one bridge per workspace directory, each with its own revision and its own journal. A command goes to one named document and never reaches another. `undo` reverses only that document's last change. Each change that raises the revision is journaled with its author, command names, and the revision before and after. An edit can name the revision it was based on and is refused, with the current revision, when the document has moved. A read changes nothing and is not journaled. The journal lives for the process. The workspace files stay as the bridge writes them. Not yet: MCP names for open, close, journal and per-document commands, and a recovery copy. The plan is the native mesh authoring page, stage 1.
+
 ## Networking
 
 - Replicated state: none. A workspace is local authoring data.
