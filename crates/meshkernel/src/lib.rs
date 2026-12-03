@@ -15,6 +15,8 @@ pub mod document;
 mod edit;
 mod extrude;
 pub mod primitives;
+pub mod skin;
+pub mod surface;
 mod vec3;
 
 use std::collections::BTreeSet;

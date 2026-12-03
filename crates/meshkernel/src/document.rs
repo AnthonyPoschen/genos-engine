@@ -14,6 +14,7 @@ use std::path::Path;
 use genos_json::{array, bool as json_bool, float, int, object, string, Value};
 use genos_meshcheck::topology;
 
+use crate::surface::Projection;
 use crate::{primitives, Change, Mesh};
 
 /// How many edits can be undone.
@@ -204,6 +205,9 @@ fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
 /// Run one command on the mesh. Returns its name and reply.
 fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
     let name = command.get("command").and_then(Value::as_str).ok_or("a command needs command, its name")?;
+    if let Some(reply) = run_surface(mesh, name, command)? {
+        return Ok((name.to_owned(), reply));
+    }
     let reply = match name {
         "describe" => {
             only(command, &["command"])?;
@@ -267,6 +271,64 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         other => return Err(format!("{other} is not a native command")),
     };
     Ok((name.to_owned(), reply))
+}
+
+/// The commands on UVs, skin and the checks. `None` when `name` is not one of them.
+fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
+    Ok(Some(match name {
+        "check" => {
+            only(command, &["command", "triangle_budget", "texture_size"])?;
+            let mut options = genos_meshcheck::Options::default();
+            if command.get("triangle_budget").is_some() {
+                options.triangle_budget = Some(usize::try_from(count(command, "triangle_budget", 0)?).unwrap_or(usize::MAX));
+            }
+            if command.get("texture_size").is_some() {
+                options.texture_size = Some(number(command, "texture_size", 0.0)?);
+            }
+            genos_meshcheck::run(&mesh.model, &options).to_json()
+        }
+        "project_uvs" => {
+            only(command, &["command", "faces", "projection", "axis", "size"])?;
+            let faces = if command.get("faces").is_some() { ids(command, "faces")? } else { Vec::new() };
+            let projection = match command.get("projection").and_then(Value::as_str) {
+                Some("box") => Projection::Box,
+                Some("planar") => Projection::Planar(match command.get("axis").and_then(Value::as_str) {
+                    Some("x") => 0,
+                    Some("y") => 1,
+                    Some("z") => 2,
+                    _ => return Err("a planar projection needs axis: x, y or z".into()),
+                }),
+                _ => return Err("projection is box or planar".into()),
+            };
+            mesh.project_uvs(&faces, projection, number(command, "size", 1.0)?)?;
+            object([("faces", size(if faces.is_empty() { mesh.model.faces.len() } else { faces.len() }))])
+        }
+        "add_bone" => {
+            only(command, &["command", "name", "parent", "position", "tail"])?;
+            let name = command.get("name").and_then(Value::as_str).ok_or("add_bone needs name")?;
+            let tail = if command.get("tail").is_some() { Some(vec3(command, "tail", [0.0; 3])?) } else { None };
+            mesh.add_bone(name, command.get("parent").and_then(Value::as_str), vec3(command, "position", [0.0; 3])?, tail)?;
+            object([("bones", size(mesh.model.bones.len()))])
+        }
+        "set_weights" => {
+            only(command, &["command", "vertices", "weights"])?;
+            let pairs = command.get("weights").and_then(Value::as_array).ok_or("weights is a list of {bone, weight}")?;
+            let list: Vec<(String, f64)> = pairs
+                .iter()
+                .map(|p| Some((p.get("bone")?.as_str()?.to_owned(), p.get("weight")?.as_f64()?)))
+                .collect::<Option<_>>()
+                .ok_or("each weight is {bone, weight}")?;
+            mesh.set_weights(&ids(command, "vertices")?, &list)?;
+            object([])
+        }
+        "auto_weights" => {
+            only(command, &["command", "vertices", "count"])?;
+            let vertices = if command.get("vertices").is_some() { ids(command, "vertices")? } else { Vec::new() };
+            let done = mesh.auto_weights(&vertices, usize::try_from(count(command, "count", 2)?).unwrap_or(0))?;
+            object([("weighted", size(done))])
+        }
+        _ => return Ok(None),
+    }))
 }
 
 fn describe(mesh: &Mesh) -> Value {

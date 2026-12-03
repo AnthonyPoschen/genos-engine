@@ -18,6 +18,8 @@ This is stage 7 of the native mesh authoring plan. A `Mesh` is the checks' `Mode
 | `extrude_faces` | Pushes a region along its normals, with a wall of quads along its boundary. Faces keep their ids. |
 | `inset_faces` | Shrinks faces toward their centres with a ring of quads. |
 | `loop_cut` | A new edge loop across a ring of quads, from one edge, at a position along it. Each quad becomes two; UVs are split with it. It refuses a ring that meets a triangle or an edge with more than two faces. |
+| `project_uvs` | UVs by projection: `planar` along an axis, or `box` (each face along its dominant axis, turned so none is mirrored), `size` mesh units to one UV unit. Replaces the chosen faces' UVs; none chosen means all. |
+| `add_bone`, `set_weights`, `auto_weights` | A bone at rest (head, optional tail, optional parent). Explicit weights (1 to 4 influences, non-negative, summing to 1). Automatic weights to the 1 to 4 nearest bone segments, by one over the squared distance. |
 | `append` | Copies another mesh in with fresh ids. |
 
 Every operation reports a `Change` (vertices and faces added and removed, by id), which is what a journal entry needs. An operation that fails says why and leaves the mesh as it was.
@@ -28,8 +30,8 @@ After each operation a closed mesh is still closed and consistently wound. The t
 
 ## Choices
 
-- Skin weights follow a vertex to its copy (extrude, inset, mirror). Objects are not extended: a new vertex is in no named set until something puts it in one.
-- The walls of an extrude and the rings of an inset carry no UVs. A mesh that has UVs reports them incomplete until they are unwrapped (the UV stage). That is the honest answer, not a bug.
+- Skin weights follow a vertex to its copy (extrude, inset, loop cut, mirror). A mirror copies the weights as they are: it does not swap `_L` and `_R` bones, so a mirrored rig needs its other side's bones and weights set after. Objects are not extended: a new vertex is in no named set until something puts it in one.
+- The walls of an extrude and the rings of an inset carry no UVs. A mesh that has UVs reports them incomplete until `project_uvs` (or the unwrap of the UV stage) maps them. That is the honest answer, not a bug. A projection gives a stretch of 1 on a box or a flat grid; it is not an unwrap, so it overlaps and cuts nothing on a curved mesh.
 - An inset is one face at a time. Two neighbours each get their own ring.
 - Ids come from counters held in the `Mesh`. Loading a model starts after its highest id.
 
@@ -37,7 +39,7 @@ After each operation a closed mesh is still closed and consistently wound. The t
 
 `mesh_doc_open` takes `workspace` (a mesh-workbench workspace) or `native`: `{}` for an empty mesh, `{"primitive": {"kind": "cuboid", "size": [2, 2, 2]}}` (kinds `cuboid`, `cylinder`, `uv_sphere`, `grid`), or `{"import": "dir or project.json"}` to read a mesh-workbench project into a native mesh (read only; the project is not written back). One list, `mesh_docs`, shows both kinds, and a name is held by one kind only.
 
-`mesh_doc_command` takes one command object or a list of up to 1024: `describe` (counts and the topology failures), `read` (every id and position), `add_primitive` (with a `position`), `delete_faces`, `flip_faces`, `translate_vertices`, `weld`, `mirror`, `extrude_faces`, `inset_faces` and `loop_cut`. A list is one edit: the first refusal puts the mesh back and says which command (`command 2 (delete_faces): face 999 does not exist; nothing changed`). A list of reads changes nothing and moves no revision. The reply for a change is its `Change`: the ids added and removed, which the journal entry sits beside.
+`mesh_doc_command` takes one command object or a list of up to 1024: `describe` (counts and the topology failures), `read` (every id and position), `add_primitive` (with a `position`), `delete_faces`, `flip_faces`, `translate_vertices`, `weld`, `mirror`, `extrude_faces`, `inset_faces`, `loop_cut`, `project_uvs`, `add_bone`, `set_weights`, `auto_weights` and `check`. `check` runs all of `genos-meshcheck` (topology, UV, skin, pose, budget; optional `triangle_budget` and `texture_size`) and replies with its report and its failures, and changes nothing. A list is one edit: the first refusal puts the mesh back and says which command (`command 2 (delete_faces): face 999 does not exist; nothing changed`). A list of reads changes nothing and moves no revision. The reply for a change is its `Change`: the ids added and removed, which the journal entry sits beside.
 
 `expect_revision`, the journal (author, command names, revision before and after) and `mesh_doc_undo` work as for the other kind. Undo gives back an exact copy of the mesh as it was before the last edit, up to 64 edits deep, and it is itself journaled. It is a linear undo for the document, not the per-change inverse the plan reaches for later.
 
