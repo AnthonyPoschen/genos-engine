@@ -1,7 +1,7 @@
 #![cfg_attr(test, expect(clippy::expect_used, clippy::panic, reason = "a test aborts when a fixture fails"))]
 
-//! The editor: the scene program opened on the mesh scene, with every scene
-//! in its list. A person looks and selects; an agent edits through the MCP
+//! The mesh viewer (`genos-mesh`): the scene program opened on the mesh scene,
+//! with every scene in its list. A person looks and selects; an agent edits through the MCP
 //! endpoint. The record is `docs/systems/mesh-workbench.md` and the running
 //! list is `docs/systems/editor-checklist.md`.
 //!
@@ -26,7 +26,7 @@ fn open(dir: &Path) -> Result<Box<dyn MeshSession>, String> {
 }
 
 fn main() {
-    genos_scene_program::run_program(Program { mesh_session: Some(open), ..Program::EDITOR })
+    genos_scene_program::run_program(Program { mesh_session: Some(open), ..Program::MESH })
 }
 
 #[cfg(test)]
@@ -51,7 +51,7 @@ mod tests {
         let dir = scratch("edit-loop");
         let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../debug/scenes/mesh/sample/project.json");
         std::fs::copy(sample, dir.join("project.json")).expect("sample");
-        genos_scene_program::use_program(Program { mesh_session: Some(open), ..Program::EDITOR });
+        genos_scene_program::use_program(Program { mesh_session: Some(open), ..Program::MESH });
         genos_scene_program::set_mesh_out_dir(dir.join("out"));
         let mut view = MeshView::new(dir.clone(), None);
         let mut camera = genos_scene::Camera::new(0.0, 4.0, 0.0);

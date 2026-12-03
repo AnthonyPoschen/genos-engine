@@ -27,4 +27,6 @@ pub use checks::{
 };
 pub use pages::{parse_menu, setting_keys, DebugPage, DebugRow};
 pub use pick::{pick_ray, Pick, LIGHT_RADIUS};
-pub use window::{prove, Editor, HIERARCHY_ROW_H};
+pub use window::{
+    prove, Editor, EditorInput, EditorKey, EditorPaint, OrbitCamera, HIERARCHY_ROW_H,
+};

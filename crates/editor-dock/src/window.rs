@@ -44,8 +44,11 @@ struct Shot {
     frame: [f32; 3],
 }
 
+mod live;
+
+pub use live::{EditorInput, EditorKey, EditorPaint, OrbitCamera};
+
 /// The editor window.
-#[derive(Clone, Debug)]
 pub struct Editor {
     root: DockNode,
     scene: Scene,
@@ -72,6 +75,8 @@ pub struct Editor {
     /// When set, a viewport click uses this ray instead of the camera.
     aim: Option<(Vec3, Vec3)>,
     last_pick: Pick,
+    /// The running window's camera, gizmos, and pointer drag.
+    live: live::Live,
 }
 
 impl Editor {
@@ -105,6 +110,7 @@ impl Editor {
                 distance: None,
                 tested: 0,
             },
+            live: live::Live::new(),
         };
         editor.rebuild();
         editor
@@ -793,9 +799,19 @@ impl Editor {
         if handles.is_empty() {
             return Err("nothing selected".into());
         }
+        let list = handles
+            .into_iter()
+            .map(|handle| (handle, field.to_string(), value.to_string()))
+            .collect();
+        self.write_fields(list)
+    }
+
+    /// Write each `(handle, field, value)` and push one undo step.
+    fn write_fields(&mut self, list: Vec<(SceneHandle, String, String)>) -> Result<(), String> {
+        let first = list.first().map_or_else(String::new, |item| item.1.clone());
         let mut writes = Vec::new();
-        for handle in handles {
-            let before = match field_value(&self.scene, handle, field) {
+        for (handle, field, value) in list {
+            let before = match field_value(&self.scene, handle, &field) {
                 Ok(bits) => bits,
                 Err(FieldMiss::Unknown) => continue,
                 Err(FieldMiss::Stale) => {
@@ -803,9 +819,9 @@ impl Editor {
                     return Err("scene handle is stale".into());
                 }
             };
-            match self.scene.set_field(handle, field, value) {
+            match self.scene.set_field(handle, &field, &value) {
                 Ok(true) => {
-                    let Ok(after) = field_value(&self.scene, handle, field) else {
+                    let Ok(after) = field_value(&self.scene, handle, &field) else {
                         self.undo_scene_patches(writes.len().saturating_add(1));
                         return Err("field was not read".into());
                     };
@@ -816,7 +832,7 @@ impl Editor {
                     writes.push(FieldWrite {
                         name,
                         handle,
-                        field: field.to_string(),
+                        field,
                         before,
                         after,
                         via_scene: false,
@@ -830,7 +846,7 @@ impl Editor {
             }
         }
         if writes.is_empty() {
-            return Err(format!("field {field} was not written"));
+            return Err(format!("field {first} was not written"));
         }
         self.push_step(Step::Fields(writes));
         self.rebuild();

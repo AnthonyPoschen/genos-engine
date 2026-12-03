@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 genos-ecs = { path = "../ecs" }
+genos-gizmo = { path = "../gizmo" }
 genos-json = { path = "../json" }
 genos-scene = { path = "../scene" }
 genos-ui = { path = "../ui" }

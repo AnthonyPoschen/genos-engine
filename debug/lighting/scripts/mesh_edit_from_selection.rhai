@@ -1,7 +1,7 @@
 // The whole editing loop, as an agent runs it. A person picks a face and
 // types what they want. The agent reads one context packet, turns the note
 // and the face's normal into a mesh-workbench command, shows it as a preview,
-// commits it, and checks the mesh. Run on genos-editor (it links
+// commits it, and checks the mesh. Run on genos-mesh (it links
 // mesh-workbench). The script builds its own workspace under the output
 // directory, so the sample workspace is not changed.
 load_scene(#{ name: "mesh", checkpoint: "front" });

@@ -105,7 +105,7 @@ genos-lighting — lighting scenes, checkpoints, and the debug picture
 
   --scene NAME           scene file name (debug/scenes). Falls back to GENOS_SCENE,
                          then lighting-stress (genos-lighting) or mesh
-                         (genos-editor). stress is the old name of
+                         (genos-mesh). stress is the old name of
                          lighting-stress and still opens it. genos-lighting
                          does not list mesh scenes
   --scenes DIR           also list the .scene files in DIR (a game's own
@@ -123,7 +123,7 @@ genos-lighting — lighting scenes, checkpoints, and the debug picture
                          when it is the saved scene), --eye, --look and
                          --checkpoint place the camera, --preset and
                          --full-effort keep the lighting settings. On for
-                         genos-editor with a window; off for genos-lighting,
+                         genos-mesh with a window; off for genos-lighting,
                          --headless, --frames, --script and --check.
                          GENOS_SESSION applies only when this is omitted
   --checkpoint NAME      jump here at launch
@@ -274,7 +274,7 @@ genos-lighting — lighting scenes, checkpoints, and the debug picture
   --menu shown|hidden    debug menu (default shown). GENOS_MENU applies only
                          when this is omitted
   --mcp-port N           loopback MCP port (default 8766 for genos-lighting,
-                         8765 for genos-editor). GENOS_MCP_PORT applies
+                         8765 for genos-mesh). GENOS_MCP_PORT applies
                          only when this is omitted. genos-stress stays on 8765
   --out DIR              screenshots, dumps, and logs (default ./genos-debug).
                          GENOS_HDR_OUT applies only when this is omitted
@@ -475,7 +475,7 @@ struct Options {
 /// Loopback port for this binary. `genos-stress` and `genos-camera` stay on 8765.
 const MCP_PORT: u16 = 8766;
 
-/// One program on this frame loop. `genos-lighting` and `genos-editor` are
+/// One program on this frame loop. `genos-lighting` and `genos-mesh` are
 /// the same loop with a different name, port, opening scene and scene list.
 #[derive(Clone, Copy, Debug)]
 pub struct Program {
@@ -495,7 +495,7 @@ pub struct Program {
     pub top_bar: bool,
     /// Opens the mesh-workbench session on a workspace directory, for the
     /// mesh commands that edit. The binary supplies it, so this library does
-    /// not link mesh-workbench: `genos-editor` does, `genos-lighting` does not.
+    /// not link mesh-workbench: `genos-mesh` does, `genos-lighting` does not.
     pub mesh_session: Option<OpenMeshSession>,
     /// Whether the program keeps its session (`--session`) when the launch
     /// does not say.
@@ -530,9 +530,9 @@ impl Program {
     /// The editor: opens on the mesh scene and lists every scene. It takes
     /// the engine's first MCP port, as `genos-camera` and `genos-stress` do.
     /// The binary adds [`Program::mesh_session`].
-    pub const EDITOR: Self = Self {
-        name: "genos-editor",
-        title: "Genos editor",
+    pub const MESH: Self = Self {
+        name: "genos-mesh",
+        title: "Genos mesh",
         mcp_port: genos_mcp::PORT,
         default_scene: "mesh",
         meshes: true,
@@ -547,7 +547,7 @@ static PROGRAM: std::sync::OnceLock<Program> = std::sync::OnceLock::new();
 /// The program this process runs. A test that never called
 /// [`run_program`] gets the editor, which lists every scene.
 fn program() -> Program {
-    *PROGRAM.get_or_init(|| Program::EDITOR)
+    *PROGRAM.get_or_init(|| Program::MESH)
 }
 
 /// Name the program without running its window: the mesh viewer then has
@@ -1549,7 +1549,7 @@ fn mesh_show(root: &Path, workspace: &str, sun: Option<&Sun>, sky: Option<[f32; 
 
 #[cfg(not(feature = "mesh"))]
 fn mesh_show(_root: &Path, workspace: &str, _sun: Option<&Sun>, _sky: Option<[f32; 3]>, _lamps: &[Lamp]) -> Result<Show, String> {
-    Err(format!("{workspace} is a mesh scene: this program is built without the mesh viewer; run genos-editor"))
+    Err(format!("{workspace} is a mesh scene: this program is built without the mesh viewer; run genos-mesh"))
 }
 
 #[cfg(feature = "mesh")]
@@ -5483,7 +5483,7 @@ mod tests {
         use genos_debug::Host as _;
         let root = genos_scene_lib::repo_root();
         let entries = genos_scene_lib::load_dir(&genos_scene_lib::scenes_dir()).expect("scenes");
-        let log = std::fs::File::create(std::env::temp_dir().join("genos-editor-mesh-menu.log"))
+        let log = std::fs::File::create(std::env::temp_dir().join("genos-mesh-mesh-menu.log"))
             .expect("log");
         let mut app = super::App::open(entries, root, log).expect("app");
         let fps = genos_scene::FpsCounterSettings::default();

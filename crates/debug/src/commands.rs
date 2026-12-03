@@ -502,11 +502,11 @@ fn host_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "mesh_preview",
-            "Show an edit before it is committed. commands (a list of mesh-workbench commands, with optional guards) are prepared by mesh-workbench as one transaction and not committed; the reply is its report (diff, new defects, preview_id) and the picture shows the mesh as it would be. commit: true then commits that transaction as one undo step; discard: true drops it. Any other edit, or a second preview, replaces it. The result shown is made on a copy of the workspace under the output directory. Needs a mesh scene in genos-editor.",
+            "Show an edit before it is committed. commands (a list of mesh-workbench commands, with optional guards) are prepared by mesh-workbench as one transaction and not committed; the reply is its report (diff, new defects, preview_id) and the picture shows the mesh as it would be. commit: true then commits that transaction as one undo step; discard: true drops it. Any other edit, or a second preview, replaces it. The result shown is made on a copy of the workspace under the output directory. Needs a mesh scene in genos-mesh.",
         ),
         spec(
             "mesh_commands",
-            "The mesh-workbench commands as its own help documents them. With no field: each command, the tool it goes to (mesh_object, mesh_edit, ...) and the names of its fields; family lists one tool's commands. command: NAME gives that command's reference text (each field's form and what it does) and a JSON schema that names its fields. Read from mesh-workbench's built-in reference, so it follows the linked version; field types are in the text. Needs a mesh scene in genos-editor.",
+            "The mesh-workbench commands as its own help documents them. With no field: each command, the tool it goes to (mesh_object, mesh_edit, ...) and the names of its fields; family lists one tool's commands. command: NAME gives that command's reference text (each field's form and what it does) and a JSON schema that names its fields. Read from mesh-workbench's built-in reference, so it follows the linked version; field types are in the text. Needs a mesh scene in genos-mesh.",
         ),
         spec(
             "mesh_command",
