@@ -410,7 +410,9 @@ version = "0.1.0"
 name = "genos-mcp"
 version = "0.1.0"
 dependencies = [
+ "genos-ecs",
  "genos-json",
+ "genos-load",
  "genos-physics",
  "genos-render",
  "genos-scene",
@@ -428,6 +430,10 @@ dependencies = [
  "gpt-mesh",
  "serde_json",
 ]
+
+[[package]]
+name = "genos-nav"
+version = "0.1.0"
 
 [[package]]
 name = "genos-particles"
@@ -517,6 +523,7 @@ dependencies = [
  "genos-debug",
  "genos-input",
  "genos-load",
+ "genos-math",
  "genos-mcp",
  "genos-render",
  "genos-scene",
@@ -589,6 +596,7 @@ name = "genos-workbench"
 version = "0.1.0"
 dependencies = [
  "genos-json",
+ "genos-math",
 ]
 
 [[package]]

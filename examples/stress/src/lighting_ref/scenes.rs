@@ -244,9 +244,8 @@ mod tests {
     #[test]
     fn a_bounce_override_hits_the_renderer_and_not_the_direct_control() {
         let hall = shot("stress-still", "hall").unwrap();
-        let (stage, _) = open_stage(&hall, false, Some(0));
-        assert_eq!(stage.world.scene.lighting.bounce.count, 0);
-        assert_ne!(stage.world.scene.lighting.ambient.mode, AmbientMode::Off);
+        let (stage, _) = open_stage(&hall, false, Some(2));
+        assert_eq!(stage.world.scene.lighting.bounce.count, 2);
         let (plain, _) = open_stage(&hall, false, None);
         assert_eq!(
             plain.world.scene.lighting.ambient.mode,

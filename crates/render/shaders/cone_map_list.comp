@@ -25,11 +25,90 @@ const uint CONE_MAP_LIST_LAMP = 16u;
 // had taken it, and one frame traced 1,400 tiles in 5 ms).
 const uint CONE_MAP_STILL_SHARE = 8u;
 const uint CONE_MAP_STILL = 171u;
+// Conservative angular half-radius scale for a square octahedral tile.
+const float CONE_MAP_TILE_ANG_SCALE = 0.85;
+
+bool cone_map_sphere_overlaps(vec3 lamp_pos, vec3 tile_dir, float cos_t, float sin_t, float reach, vec3 bmin, vec3 bmax) {
+    vec3 center = CONE_HALF * (bmin + bmax);
+    float radius = length(CONE_HALF * (bmax - bmin));
+    vec3 v = center - lamp_pos;
+    float dist = length(v);
+    if (dist <= radius) {
+        return true;
+    }
+    if (dist - radius > reach) {
+        return false;
+    }
+    float sin_m = min(radius / dist, 1.0);
+    float cos_m = sqrt(max(1.0 - sin_m * sin_m, 0.0));
+    float cos_sum = cos_t * cos_m - sin_t * sin_m;
+    return dot(tile_dir, v / dist) >= cos_sum;
+}
+
+bool cone_map_tile_hits_mover(uint lamp, int level, ivec2 tile) {
+    uint count = min(cwork.w[CONE_MOVER_COUNT], CONE_MAX_MOVERS);
+    if (count == 0u || lamp >= scene.lamp_count) {
+        return false;
+    }
+    Lamp light = scene_lamp(lamp);
+    if (light.pos.w > CONE_SUN_MARK) {
+        return false;
+    }
+    float reach = light.color.w > 0.0 ? light.color.w : CONE_REACH;
+    float side = float(CONE_MAP_SIDE << uint(level));
+    vec2 uv = (vec2(tile) + vec2(CONE_HALF)) * float(CONE_MAP_TILE) / side;
+    vec3 tile_dir = cone_oct_dir(uv);
+    float tile_ang = min(CONE_MAP_TILE_ANG_SCALE * CONE_MAP_SPAN * float(CONE_MAP_TILE) / side, CONE_PI);
+    float cos_t = cos(tile_ang);
+    float sin_t = sin(tile_ang);
+    for (uint m = 0u; m < count; m++) {
+        uint base = CONE_MOVER_DATA + m * CONE_MOVER_STRIDE;
+        vec3 pmin = cone_word3(base + 6u);
+        vec3 pmax = cone_word3(base + 9u);
+        if (pmin.x > pmax.x) {
+            continue;
+        }
+        vec3 cmin = cone_word3(base);
+        vec3 cmax = cone_word3(base + 3u);
+        if (cone_map_sphere_overlaps(light.pos.xyz, tile_dir, cos_t, sin_t, reach, cmin, cmax)
+            || cone_map_sphere_overlaps(light.pos.xyz, tile_dir, cos_t, sin_t, reach, pmin, pmax)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool cone_map_parent_wants_refine(uint lamp, int level, ivec2 tile) {
+    if (level < 2) {
+        return true;
+    }
+    // Walk up to the finest traced ancestor (level-1 down to 1) so an
+    // intentionally-skipped flat level-3 tile does not falsely cause level 4
+    // to treat it as "never traced". Only tiles whose traced ancestor contains
+    // a silhouette edge or covered corner refine further.
+    for (int plevel = level - 1; plevel >= 1; plevel--) {
+        int shift = level - plevel;
+        ivec2 center = tile >> shift;
+        uint pat = cone_map_tile(lamp, plevel, center);
+        if (cwork.w[pat] == 0u) {
+            continue;
+        }
+        return (cwork.w[pat + 3u] & CONE_MAP_TILE_REFINE_BIT) != 0u;
+    }
+    return true;
+}
 
 void main() {
     uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
     uint mapped = cone_map_lamps();
     uint mode = pc.dims.w;
+    if (mode == 4u) {
+        if (i == 0u) {
+            uint count = min(cwork.w[CONE_MAP_COUNT], cwork.w[CONE_MAP_HEAD + 7u]);
+            cone_write_indirect(CONE_IND_MAP_TRACE, count * CONE_MAP_TILE * CONE_MAP_TILE);
+        }
+        return;
+    }
     if (mode == 0u) {
         if (i >= mapped || i >= scene.lamp_count) {
             return;
@@ -59,26 +138,46 @@ void main() {
     ivec2 tile = ivec2(within % side, within / side);
     uint at = cone_map_tile(lamp, level, tile);
     uint frame = cwork.w[CONE_MAP_HEAD + 3u];
-    if (cwork.w[at + 2u] != frame) {
-        return;
-    }
+    bool current = cwork.w[at] == cwork.w[cone_map_lamp(lamp)] && cwork.w[at] != 0u;
+    // A lamp on the move: it moved this frame or the last.
+    bool moving = cwork.w[cone_map_lamp(lamp) + CONE_MAP_LAMP_MOVED] + 1u >= frame;
+    bool requested = cwork.w[at + 2u] == frame;
     if (mode == 1u) {
+        if (!requested) {
+            return;
+        }
         for (int k = level - 1; k >= 0; k--) {
-            cwork.w[cone_map_tile(lamp, k, tile >> (level - k)) + 2u] = frame;
+            uint parent = cone_map_tile(lamp, k, tile >> (level - k)) + 2u;
+            if (cwork.w[parent] != frame) {
+                cwork.w[parent] = frame;
+            }
         }
         return;
     }
-    bool current = cwork.w[at] == cwork.w[cone_map_lamp(lamp)];
-    // A lamp on the move: it moved this frame or the last.
-    bool moving = cwork.w[cone_map_lamp(lamp) + CONE_MAP_LAMP_MOVED] + 1u >= frame;
     if (mode == 2u) {
-        if (!current && moving) {
+        if (requested && !current && moving && cone_map_parent_wants_refine(lamp, level, tile)) {
             atomicAdd(cwork.w[CONE_MAP_ASKED + uint(level)], 1u);
         }
         return;
     }
+    bool mover_hit = !moving && current && cone_map_tile_hits_mover(lamp, level, tile);
+    if (mover_hit) {
+        bool visible = requested || cwork.w[cone_map_tile(lamp, 0, tile >> level) + 2u] == frame;
+        if (!visible) {
+            cwork.w[at] = 0u;
+            return;
+        }
+    } else if (!requested) {
+        return;
+    }
     uint budget = cwork.w[CONE_MAP_HEAD + 5u];
-    if (!current && moving) {
+    if (mover_hit) {
+        // Still lamp crossed by a moving solid: re-trace this tile right away
+        // without the still-lamp throttle or fade lag.
+    } else if (!current && moving) {
+        if (!cone_map_parent_wants_refine(lamp, level, tile)) {
+            return;
+        }
         uint through = 0u;
         for (int k = 1; k <= level; k++) {
             through += cwork.w[CONE_MAP_ASKED + uint(k)];
@@ -91,7 +190,7 @@ void main() {
         if (level > 0 && atomicAdd(cwork.w[CONE_MAP_STILL], 1u) >= budget / CONE_MAP_STILL_SHARE) {
             return;
         }
-    } else if (cwork.w[at + 3u] == cwork.w[CONE_MAP_HEAD + 4u] || atomicAdd(cwork.w[CONE_MAP_STILL], 1u) >= budget / CONE_MAP_STILL_SHARE) {
+    } else if ((cwork.w[at + 3u] & ~CONE_MAP_TILE_REFINE_BIT) == cwork.w[CONE_MAP_HEAD + 4u] || atomicAdd(cwork.w[CONE_MAP_STILL], 1u) >= budget / CONE_MAP_STILL_SHARE) {
         return;
     }
     uint slot = atomicAdd(cwork.w[CONE_MAP_COUNT], 1u);

@@ -1,15 +1,14 @@
 //! Placed objects are rows in the scene store.
 //!
-//! [`crate::Scene`] owns the walls, solids, and lights. [`publish`] copies
-//! that geometry into a new store, floor then walls then solids then lights,
-//! so two publishes of the same lists return the same handles. A menu or
-//! lighting setting is not a row.
+//! [`crate::Scene`] owns the walls, solids, and lights. `walls()`, `solids()`,
+//! and `lights()` read those rows in handle order. A menu or lighting setting
+//! is not a row. There is no second copy of the world.
 //!
 //! `FixedPart` ordinals are positions in that handle order. The renderer
 //! rebuilds them from the lists. The ordinal is not a second copy of the row.
 
 use genos_ecs::{
-    push_f32, push_u32, read_f32, read_u32, Component, DecodeError, SceneHandle, StoreError, World,
+    push_f32, push_u32, read_f32, read_u32, Component, DecodeError, SceneHandle, StoreError,
 };
 use genos_math::Vec3;
 
@@ -162,106 +161,48 @@ impl Component for Light {
     }
 }
 
-/// Copy the draw lists into a new store.
-///
-/// Handles follow spawn order: floor, walls, solids, lights. The same lists
-/// produce the same handles.
-///
-/// # Errors
-///
-/// The store cannot take another object.
-pub fn publish(scene: &Scene) -> Result<World, StoreError> {
-    let mut world = World::new();
-    world.spawn_with(scene.floor.clone())?;
-    for wall in scene.walls() {
-        world.spawn_with(wall.clone())?;
-    }
-    for solid in scene.solids() {
-        world.spawn_with(solid.clone())?;
-    }
-    for light in scene.lights() {
-        world.spawn_with(light.clone())?;
-    }
-    Ok(world)
-}
-
-/// A scene and a store published from its draw lists.
-pub struct Published {
-    /// The scene the store was copied from.
-    pub scene: Scene,
-    /// Rows for the floor, walls, solids, and lights on [`Self::scene`].
-    pub world: World,
-}
-
-impl Published {
-    /// Publish `scene` and keep that store beside it.
+impl Scene {
+    /// Write a new position on the live row.
+    ///
+    /// An unchanged position does not write, so it emits no delta. The floor
+    /// field tracks the floor row. A stale handle increments
+    /// [`genos_ecs::Stats::stale_rejects`] and writes nothing.
     ///
     /// # Errors
     ///
-    /// [`publish`] failed.
-    pub fn new(scene: Scene) -> Result<Self, StoreError> {
-        let world = publish(&scene)?;
-        Ok(Self { scene, world })
-    }
-
-    /// Set menu visibility.
-    ///
-    /// The menu is a setting, not a placed row, so this does not write
-    /// [`Self::world`].
-    ///
-    /// # Errors
-    ///
-    /// The menu key rejected the value.
-    pub fn set_menu_visible(&mut self, visible: bool) -> Result<(), String> {
-        self.scene
-            .menu
-            .set_key("visible", if visible { "shown" } else { "hidden" })
-    }
-}
-
-/// Write a new position on the store row.
-///
-/// This is the published copy. The scene the copy was made from stays as it
-/// was. An unchanged position does not write, so it emits no delta. A stale
-/// handle increments [`genos_ecs::Stats::stale_rejects`] and writes nothing.
-///
-/// # Errors
-///
-/// [`StoreError::Stale`] when `handle` is not live. [`StoreError::Missing`]
-/// when the row is not a floor, wall, solid, or light.
-pub fn move_placed(
-    world: &mut World,
-    handle: SceneHandle,
-    x: f32,
-    y: f32,
-    z: f32,
-) -> Result<(), StoreError> {
-    if try_move::<Floor>(world, handle, x, y, z)?
-        || try_move::<Wall>(world, handle, x, y, z)?
-        || try_move::<Solid>(world, handle, x, y, z)?
-        || try_move::<Light>(world, handle, x, y, z)?
-    {
-        Ok(())
-    } else {
-        Err(StoreError::Missing)
+    /// [`StoreError::Stale`] when `handle` is not live. [`StoreError::Missing`]
+    /// when the row is not a floor, wall, solid, or light.
+    pub fn move_object(
+        &mut self,
+        handle: SceneHandle,
+        x: f32,
+        y: f32,
+        z: f32,
+    ) -> Result<(), StoreError> {
+        let next = Vec3::new(x, y, z);
+        if try_move::<Floor>(self, handle, next)? {
+            self.floor.position = next;
+            return Ok(());
+        }
+        if try_move::<Wall>(self, handle, next)?
+            || try_move::<Solid>(self, handle, next)?
+            || try_move::<Light>(self, handle, next)?
+        {
+            Ok(())
+        } else {
+            Err(StoreError::Missing)
+        }
     }
 }
 
-fn try_move<T>(
-    world: &mut World,
-    handle: SceneHandle,
-    x: f32,
-    y: f32,
-    z: f32,
-) -> Result<bool, StoreError>
+fn try_move<T>(scene: &mut Scene, handle: SceneHandle, next: Vec3) -> Result<bool, StoreError>
 where
     T: Component + Positioned,
 {
-    match world.get_mut::<T>(handle) {
+    match scene.objects.get_mut::<T>(handle) {
         Err(StoreError::Missing) => Ok(false),
         Err(err) => Err(err),
         Ok(mut value) => {
-            let next = Vec3::new(x, y, z);
             if same_vec(value.position(), next) {
                 return Ok(true);
             }

@@ -110,7 +110,7 @@ pub struct Look {
 
 impl Look {
     /// `full`, `direct`, `bounce`, `nobounce` (the same as `direct`), `albedo`,
-    /// `normal`, `depth`, `light:I`, `texels`, `variance`, `path`, `voxels`.
+    /// `normal`, `depth`, `light:I`, `variance`, `path`, `voxels`.
     pub fn parse(spec: &str) -> Result<Self, String> {
         let (head, arg) = match spec.split_once(':') {
             Some((h, a)) => (h.trim(), Some(a.trim())),
@@ -124,7 +124,7 @@ impl Look {
         } else {
             ViewMode::parse(head).ok_or_else(|| {
                 format!(
-                    "unknown view {head}: use full, direct, bounce, nobounce, albedo, normal, depth, light:I, texels, variance, path, voxels"
+                    "unknown view {head}: use full, direct, bounce, nobounce, albedo, normal, depth, light:I, variance, path, voxels"
                 )
             })?
         };
@@ -617,6 +617,9 @@ impl Tools {
     /// Run queued commands, put back the edits the example's update undid, and set
     /// the view. True when the example must read the picture back this frame.
     pub fn before_draw(&mut self, ctx: &mut Ctx) -> bool {
+        let aspect =
+            f64::from(ctx.renderer.width().max(1)) / f64::from(ctx.renderer.height().max(1));
+        genos_mcp::inspect::publish_scene(ctx.host.scene(), ctx.camera, aspect);
         self.accept_commands(Some(ctx));
         self.poll_scene_loads(ctx);
         self.poll_scene_commands(ctx);
@@ -2058,6 +2061,9 @@ impl Tools {
                     }
                     None => Err(format!("{name} needs a mesh scene; load one with load_scene")),
                 }
+            }
+            "list_entities" | "get_entity" | "entities_in_view" | "get_asset" => {
+                reply(genos_mcp::inspect::dispatch(name, args.0)?)
             }
             _ => Err(format!("unknown command {name}")),
         }
@@ -4130,11 +4136,7 @@ mod tests {
     /// Settings text the capture catalogue resolves. This is `LightingSettings`
     /// text, not a string written to satisfy the script's `contains` checks.
     fn capture_settings_text() -> String {
-        let mut settings = genos_scene::LightingSettings::preset(genos_scene::LightingPreset::High);
-        settings.surface_cache.sh_cells = true;
-        settings.experiments.toggles = genos_scene::LIGHTING_TOGGLE_CELLS_ONLY;
-        settings.experiments.cache_async = false;
-        settings.to_text()
+        genos_scene::LightingSettings::preset(genos_scene::LightingPreset::High).to_text()
     }
 
     /// `wait_settled` was taken at the start of this present. Draw that present,
@@ -4431,7 +4433,7 @@ mod tests {
             let resolved =
                 std::fs::read_to_string(run.dir.path.join(format!("resolved-{name}.txt"))).unwrap();
             assert_eq!(resolved, settings_text);
-            assert!(resolved.contains("sc_settle=0"));
+            assert!(resolved.contains("cone_cascades=1"));
             assert!(run.dir.path.join(format!("{name}-live.png")).is_file());
         }
         assert!(run.report.contains("schedule pose=room-a"));

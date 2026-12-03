@@ -1,6 +1,6 @@
 //! The camera pose is the audio listener. The mix hash moves when the camera does.
 
-use genos_audio::{mix, Listener, Source, Vec3};
+use genos_audio::{mix, Bus, Listener, Source, Vec3};
 use genos_load::{hex, sha256, Pcm};
 use genos_scene::{
     listener_state, look_direction, update, Actions, Camera, Floor, LightingSettings, Scene,
@@ -63,6 +63,7 @@ fn digest(listener: &Listener, pcm: &Pcm) -> String {
         velocity: Vec3::new(0.0, 0.0, 4.0),
         looping: true,
         positional: true,
+        bus: Bus::for_positional(true),
         transmission: None,
     };
     let mixed = mix(std::slice::from_ref(&source), listener, &[], 48_000, 64);

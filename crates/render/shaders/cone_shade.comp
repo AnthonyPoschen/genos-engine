@@ -25,9 +25,7 @@ void main() {
     uint slot = cone_gather_at() + (cell.y * cells.x + cell.x) * CONE_GATHER_WORDS;
     vec3 pos;
     vec3 n;
-    vec3 albedo;
-    bool two_sided;
-    if (!lighting_surface(p, pos, n, albedo, two_sided)) {
+    if (!lighting_pos_normal(p, pos, n)) {
         cwork.w[slot] = CONE_GATHER_NONE;
         return;
     }

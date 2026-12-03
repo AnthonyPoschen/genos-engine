@@ -2,7 +2,9 @@
 
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
-use genos_ecs::{push_u32, read_u32, Component, DecodeError, SceneHandle, World};
+use genos_ecs::{
+    push_u32, read_u32, Component, ComponentDelta, DecodeError, SceneHandle, StoreError, World,
+};
 use genos_load::{sha256, AssetId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,4 +475,162 @@ fn scene_handle_new_rejects_generation_zero() {
 fn the_store_is_send() {
     fn assert_send<T: Send>() {}
     assert_send::<World>();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Kin {
+    of: SceneHandle,
+}
+
+impl Component for Kin {
+    fn component_name() -> &'static str {
+        "kin"
+    }
+
+    fn is_edge() -> bool {
+        true
+    }
+
+    fn edge_target(&self) -> Option<SceneHandle> {
+        Some(self.of)
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        push_u32(out, self.of.index());
+        push_u32(out, self.of.generation());
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut input = bytes;
+        let index = read_u32(&mut input)?;
+        let generation = read_u32(&mut input)?;
+        if !input.is_empty() {
+            return Err(DecodeError::Trailing);
+        }
+        let Some(of) = SceneHandle::new(index, generation) else {
+            return Err(DecodeError::Truncated);
+        };
+        Ok(Self { of })
+    }
+}
+
+#[test]
+fn a_parent_chain_stores_and_a_back_edge_does_not() {
+    let mut world = World::new();
+    let a = world.spawn().expect("a");
+    let b = world.spawn().expect("b");
+    let c = world.spawn().expect("c");
+    let self_link = world.insert(a, Kin { of: a });
+    assert_eq!(self_link, Err(StoreError::Cycle));
+    assert!(world.get::<Kin>(a).is_none());
+    world.insert(b, Kin { of: a }).expect("b to a");
+    world.insert(c, Kin { of: b }).expect("c to b");
+    let back = world.insert(a, Kin { of: c });
+    assert_eq!(back, Err(StoreError::Cycle));
+    assert!(world.get::<Kin>(a).is_none());
+    assert_eq!(world.get::<Kin>(b).expect("b").of, a);
+    assert_eq!(world.get::<Kin>(c).expect("c").of, b);
+    assert_eq!(world.stats().cycle_rejects, 2);
+    world.audit().expect("forest");
+}
+
+#[test]
+fn a_mutable_borrow_cannot_retarget_an_edge() {
+    let mut world = World::new();
+    let a = world.spawn().expect("a");
+    let b = world.spawn().expect("b");
+    assert_eq!(world.get_mut::<Kin>(a).err(), Some(StoreError::Missing));
+    assert_eq!(world.borrow_mut::<Kin>(a).err(), Some(StoreError::Missing));
+    world.insert(b, Kin { of: a }).expect("link");
+    let clock = world.stats().clock;
+    assert_eq!(world.get_mut::<Kin>(b).err(), Some(StoreError::Edge));
+    assert_eq!(world.borrow_mut::<Kin>(b).err(), Some(StoreError::Edge));
+    assert_eq!(world.stats().clock, clock, "a refused borrow took a tick");
+    assert_eq!(world.get::<Kin>(b).expect("link").of, a);
+}
+
+#[test]
+fn a_delta_that_would_cycle_is_refused() {
+    let mut world = World::new();
+    let a = world.spawn().expect("a");
+    let b = world.spawn().expect("b");
+    world.insert(b, Kin { of: a }).expect("link");
+    let delta = ComponentDelta {
+        handle: a,
+        component: "kin",
+        tick: 1,
+        bytes: Kin { of: b }.to_bytes(),
+    };
+    assert_eq!(world.apply_delta(&delta), Err(StoreError::Cycle));
+    assert!(world.get::<Kin>(a).is_none());
+    assert_eq!(world.get::<Kin>(b).expect("link").of, a);
+    world.audit().expect("forest");
+}
+
+#[test]
+fn an_edge_to_a_dead_handle_writes_nothing() {
+    let mut world = World::new();
+    let a = world.spawn().expect("a");
+    let b = world.spawn().expect("b");
+    world.despawn(b).expect("despawn");
+    let before = world.stats().stale_rejects;
+    assert_eq!(world.insert(a, Kin { of: b }), Err(StoreError::Stale));
+    assert_eq!(world.stats().stale_rejects, before + 1);
+    assert!(world.get::<Kin>(a).is_none());
+}
+
+#[test]
+fn random_parent_writes_never_store_a_cycle() {
+    let mut world = World::new();
+    let mut live = Vec::new();
+    for _ in 0..12 {
+        live.push(world.spawn_with(Health(1)).expect("spawn"));
+    }
+    let mut state = 0xC0FF_EE00_u64;
+    let mut graveyard = Vec::new();
+    for step in 0..400 {
+        let roll = lcg(&mut state) % 5;
+        if roll == 0 && live.len() > 2 {
+            let index = pick(&mut state, live.len());
+            let dead = live.swap_remove(index);
+            world.despawn(dead).expect("despawn");
+            graveyard.push(dead);
+            live.push(world.spawn_with(Health(1)).expect("reuse"));
+        } else {
+            let child = if roll == 1 && !graveyard.is_empty() {
+                graveyard[pick(&mut state, graveyard.len())]
+            } else {
+                live[pick(&mut state, live.len())]
+            };
+            let parent = live[pick(&mut state, live.len())];
+            let previous = world.get::<Kin>(child).map(|link| link.of);
+            let result = world.insert(child, Kin { of: parent });
+            assert!(
+                matches!(result, Ok(()) | Err(StoreError::Cycle | StoreError::Stale)),
+                "step {step}: {result:?}"
+            );
+            if result.is_ok() {
+                assert_eq!(world.get::<Kin>(child).expect("link").of, parent);
+            } else {
+                assert_eq!(world.get::<Kin>(child).map(|link| link.of), previous);
+            }
+        }
+        let audit = world.audit();
+        assert!(audit.is_ok(), "step {step}: {audit:?}");
+    }
+    assert!(world.stats().cycle_rejects > 0);
+}
+
+fn lcg(state: &mut u64) -> u64 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1);
+    // The low bits of this generator are a short cycle. The high bits are not.
+    *state >> 33
+}
+
+fn pick(state: &mut u64, len: usize) -> usize {
+    let width = u64::try_from(len).unwrap_or(1);
+    let index = lcg(state) % width.max(1);
+    usize::try_from(index).unwrap_or(0)
 }

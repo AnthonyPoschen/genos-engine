@@ -9,9 +9,70 @@
 //! total would pass the budget, unused blocks drop first. The particle image
 //! then shrinks or drops. A shape that fits on its own stays.
 
+use std::collections::HashMap;
+
 use crate::world::ParticleFrame;
 
 const DEFAULT_BUDGET: u64 = 64 * 1024 * 1024;
+const MESH_KEY_CACHE_MIN_VERTS: usize = 256;
+
+pub(crate) struct MeshKeyInput<'a> {
+    pub world_id: u64,
+    pub object_index: usize,
+    pub positions: &'a [[f32; 3]],
+    pub uvs: &'a [[f32; 2]],
+    pub colors: &'a [[f32; 3]],
+    pub shade: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MeshFingerprint {
+    world_id: u64,
+    pos_ptr: usize,
+    pos_len: usize,
+    uv_ptr: usize,
+    uv_len: usize,
+    col_ptr: usize,
+    col_len: usize,
+    shade_bits: u32,
+    sample: [u32; 9],
+}
+
+impl MeshFingerprint {
+    fn of(
+        world_id: u64,
+        positions: &[[f32; 3]],
+        uvs: &[[f32; 2]],
+        colors: &[[f32; 3]],
+        shade: f32,
+    ) -> Self {
+        let len = positions.len();
+        let p0 = positions.first().copied().unwrap_or([0.0; 3]);
+        let pm = positions.get(len / 2).copied().unwrap_or([0.0; 3]);
+        let p1 = positions.last().copied().unwrap_or([0.0; 3]);
+        Self {
+            world_id,
+            pos_ptr: positions.as_ptr() as usize,
+            pos_len: len,
+            uv_ptr: uvs.as_ptr() as usize,
+            uv_len: uvs.len(),
+            col_ptr: colors.as_ptr() as usize,
+            col_len: colors.len(),
+            shade_bits: shade.to_bits(),
+            sample: [
+                p0[0].to_bits(),
+                p0[1].to_bits(),
+                p0[2].to_bits(),
+                pm[0].to_bits(),
+                pm[1].to_bits(),
+                pm[2].to_bits(),
+                p1[0].to_bits(),
+                p1[1].to_bits(),
+                p1[2].to_bits(),
+            ],
+        }
+    }
+}
 
 struct ShapeSlot {
     key: u64,
@@ -45,6 +106,7 @@ pub struct FrameMemory {
     last_rebuilt: bool,
     last_uploaded: bool,
     frames: Vec<ParticleFrame>,
+    mesh_keys: HashMap<usize, (MeshFingerprint, u64)>,
 }
 
 impl Default for FrameMemory {
@@ -69,7 +131,33 @@ impl FrameMemory {
             last_rebuilt: false,
             last_uploaded: false,
             frames: Vec::new(),
+            mesh_keys: HashMap::new(),
         }
+    }
+
+    pub(crate) fn cached_mesh_key(
+        &mut self,
+        input: &MeshKeyInput<'_>,
+        compute: impl FnOnce() -> u64,
+    ) -> u64 {
+        if input.positions.len() < MESH_KEY_CACHE_MIN_VERTS {
+            return compute();
+        }
+        let fp = MeshFingerprint::of(
+            input.world_id,
+            input.positions,
+            input.uvs,
+            input.colors,
+            input.shade,
+        );
+        if let Some(&(cached_fp, key)) = self.mesh_keys.get(&input.object_index) {
+            if cached_fp == fp {
+                return key;
+            }
+        }
+        let key = compute();
+        self.mesh_keys.insert(input.object_index, (fp, key));
+        key
     }
 
     pub fn set_limit(&mut self, limit: u64) {

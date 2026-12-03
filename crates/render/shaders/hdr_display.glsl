@@ -58,16 +58,48 @@ vec3 bloom_bilinear(uint bw, uint bh, float u, float v) {
         + s01 * (1.0 - tx) * ty + s11 * tx * ty;
 }
 
+const float BLOOM_TENT_1D_CENTER = 0.5;
+const float BLOOM_TENT_1D_SIDE = 0.25;
+
 vec3 bloom_tent(uint bw, uint bh, uint x, uint y, uint full_w, uint full_h) {
+    if (bw == 0u || bh == 0u) {
+        return vec3(0.0);
+    }
     float u = (float(x) + BLOOM_TEXEL_CENTER) / float(max(full_w, 1u));
     float v = (float(y) + BLOOM_TEXEL_CENTER) / float(max(full_h, 1u));
+    float px = u * float(bw) - BLOOM_TEXEL_CENTER;
+    float py = v * float(bh) - BLOOM_TEXEL_CENTER;
+    int x0 = int(floor(px));
+    int y0 = int(floor(py));
+    float tx = px - float(x0);
+    float ty = py - float(y0);
+    float wx[4] = float[4](
+        BLOOM_TENT_1D_SIDE * (1.0 - tx),
+        BLOOM_TENT_1D_CENTER - BLOOM_TENT_1D_SIDE * tx,
+        BLOOM_TENT_1D_SIDE + BLOOM_TENT_1D_SIDE * tx,
+        BLOOM_TENT_1D_SIDE * tx
+    );
+    float wy[4] = float[4](
+        BLOOM_TENT_1D_SIDE * (1.0 - ty),
+        BLOOM_TENT_1D_CENTER - BLOOM_TENT_1D_SIDE * ty,
+        BLOOM_TENT_1D_SIDE + BLOOM_TENT_1D_SIDE * ty,
+        BLOOM_TENT_1D_SIDE * ty
+    );
     vec3 acc = vec3(0.0);
-    for (int dy = -1; dy <= 1; dy++) {
-        for (int dx = -1; dx <= 1; dx++) {
-            float su = u + float(dx) / float(max(bw, 1u));
-            float sv = v + float(dy) / float(max(bh, 1u));
-            acc += bloom_tent_w(dx, dy) * bloom_bilinear(bw, bh, su, sv);
+    for (int ky = 0; ky < 4; ky++) {
+        int sy = y0 + ky - 1;
+        if (sy < 0 || uint(sy) >= bh) {
+            continue;
         }
+        uint row = uint(sy) * bw;
+        vec3 row_acc = vec3(0.0);
+        for (int kx = 0; kx < 4; kx++) {
+            int sx = x0 + kx - 1;
+            if (sx >= 0 && uint(sx) < bw) {
+                row_acc += wx[kx] * bloom_load(row + uint(sx));
+            }
+        }
+        acc += wy[ky] * row_acc;
     }
     return acc;
 }

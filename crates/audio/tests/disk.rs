@@ -8,7 +8,7 @@
     )
 )]
 
-use genos_audio::{start_disk, Command, FakeDevice, Listener, Vec3};
+use genos_audio::{start_disk, Bus, Command, FakeDevice, Listener, Vec3};
 use genos_load::{cook_ima, resident_clip, Pcm};
 
 fn long_clip() -> genos_load::CookedAudio {
@@ -54,6 +54,7 @@ fn a_filled_ring_writes_samples() {
         voice: 0,
         clip: 0,
         positional: false,
+        bus: Bus::for_positional(false),
         looping: true,
         gain: 1.0,
         position: Vec3::ZERO,
@@ -89,6 +90,7 @@ fn an_empty_ring_counts_an_underrun() {
         voice: 0,
         clip: 0,
         positional: false,
+        bus: Bus::for_positional(false),
         looping: true,
         gain: 1.0,
         position: Vec3::ZERO,
