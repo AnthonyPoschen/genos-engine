@@ -297,6 +297,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-editor-debug"
+version = "0.1.0"
+dependencies = [
+ "genos-editor-dock",
+ "genos-json",
+]
+
+[[package]]
+name = "genos-editor-dock"
+version = "0.1.0"
+dependencies = [
+ "genos-ecs",
+ "genos-json",
+ "genos-scene",
+ "genos-ui",
+]
+
+[[package]]
 name = "genos-fog-check"
 version = "0.1.0"
 dependencies = [
