@@ -8,7 +8,8 @@
 //! Children in the flow use Clay sizing. A child with a [`Place`] stays out of
 //! that flow. The lighting frame draws a sun on the first lamp and moves that
 //! lamp with notched sliders. On Omarchy, the lighting panel uses the current
-//! theme colors.
+//! theme colors. The editor dock, the curve editor, and the node wires are
+//! [`DockShell`].
 
 mod arc;
 mod controls;
@@ -29,6 +30,11 @@ mod slider;
 mod snapshot;
 mod text;
 mod theme;
+mod curve;
+mod dock;
+mod handles;
+mod nodes;
+mod shell;
 
 /// Idle, hover, and pressed colors. Pointer state picks one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -125,6 +131,8 @@ pub use profile::{
     DRAW_STAGE, GRAPH_BUCKET, GRAPH_WINDOW, OVERLAY_PERIOD, STAGE_COUNT, STAGE_LABELS,
 };
 pub use slider::{SliderStep, LABEL_DIM, LABEL_HOT};
+pub use handles::{Edit, GrabKind, Interpolation, KeyChange, KeyState, Target};
+pub use shell::{ClearTarget, DockFrame, DockPointer, DockShell, LeafBox, Proof, CLEAR_COLOR};
 
 /// Ids for the lighting panel the camera frame submits.
 pub mod id {

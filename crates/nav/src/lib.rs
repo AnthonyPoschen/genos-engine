@@ -1,21 +1,23 @@
-//! Navigation-mesh bake, stage N1 of ADR 0043.
+//! Navigation mesh and the first planner, stages N1 and N2 of ADR 0043.
 //!
-//! One tile is built from axis-aligned solids. Vertices are integer
-//! millimetres. Regions come from the monotone sweep, and each region id is
-//! the span that opened it. The planner, the funnel, further tiles, and the
-//! debug binary are later stages. This crate does not call Vulkan and it does
-//! not own `step`.
+//! Tiles are built from axis-aligned solids. Vertices are integer millimetres.
+//! A floor that continues into the next tile keeps a border portal on the
+//! shared edge. `AStarFunnel` searches the polygon graph and pulls a funnel
+//! through that corridor. A corner keeps the portal vertex's height. This
+//! crate does not call Vulkan and it does not own `step`.
 //!
-//! - Replicated state: none in this stage. The mesh stays on the authority.
-//!   `NavIntent` is a later stage.
-//! - Authority: the process that bakes the tile. A later server is the only
-//!   writer. This crate does not check which process called it.
+//! - Replicated state: none in this stage. The mesh and the planner stay on
+//!   the authority. `NavIntent` is a later stage.
+//! - Authority: the process that bakes and searches. A later server is the
+//!   only writer. This crate does not check which process called it.
 //! - Prediction / rollback: none. A published tile is replaced only by a
-//!   finished bake.
+//!   finished bake. A search does not predict a pose.
 //! - Determinism: the same solids, profile, and tile index produce the same
-//!   millimetre bytes. Span order is +X then +Z. Polygon order is
-//!   (minimum vertex x, minimum vertex z, region id).
-//! - Headless server: no window, no Vulkan, no threads.
+//!   millimetre bytes. The same query pops nodes in `(f, g, node id)` order.
+//!   Span order is +X then +Z. Polygon order is (minimum vertex x, minimum
+//!   vertex z, region id). Node order is (tile x, tile z, polygon index).
+//! - Headless server: no window, no Vulkan, no threads. The bake and the
+//!   search run the same way.
 
 #![cfg_attr(
     test,
@@ -25,12 +27,19 @@
 mod bake;
 mod contour;
 mod heightfield;
+mod mesh;
+mod planner;
 mod polymesh;
 mod profile;
 mod region;
 mod tile;
 
 pub use bake::{BakeError, BakeInput, TileSlot};
+pub use mesh::NavMesh;
+pub use planner::{
+    edge_cost_mm, heuristic_mm, AStarFunnel, Budget, Corridor, NavGraph, Planner, PlannerId, Query,
+    SearchStep, VolumeGraph,
+};
 pub use profile::{AgentProfile, ProfileId};
 pub use tile::{Millimetre, NavTile, Polygon, PolygonId, RegionId, SolidBox, Vertex, VertexId};
 

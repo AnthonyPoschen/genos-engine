@@ -47,6 +47,10 @@ pub(crate) struct Cell {
 }
 
 pub(crate) struct Field {
+    /// World X of cell column 0. A neighbour border shifts this west of the tile.
+    pub origin_x: i32,
+    /// World Z of cell row 0.
+    pub origin_z: i32,
     pub width: u16,
     pub depth: u16,
     pub spans: Vec<CompactSpan>,
@@ -88,25 +92,55 @@ pub(crate) fn build_field(
         climb: profile.climb_voxels(),
         radius: profile.radius_cells(),
     };
-    let mut columns = rasterize(origin_x, origin_y, origin_z, boxes)?;
+    // One extra cell past the radius so the ledge and the chamfer erosion
+    // land in the border. The tile edge itself stays walkable when the floor
+    // continues, and stays a ledge when the neighbour is empty.
+    let border = voxels.radius.saturating_add(1);
+    let width = i32::from(CELLS_PER_EDGE)
+        .checked_add(border.saturating_mul(2))
+        .ok_or(FieldError::Height)?;
+    let shift = border.checked_mul(CELL_MM).ok_or(FieldError::Height)?;
+    let origin_x = origin_x.checked_sub(shift).ok_or(FieldError::Height)?;
+    let origin_z = origin_z.checked_sub(shift).ok_or(FieldError::Height)?;
+    let mut columns = rasterize(origin_x, origin_y, origin_z, width, boxes)?;
     filter_low_hanging(&mut columns, voxels.climb);
-    filter_ledges(&mut columns, voxels.height, voxels.climb);
+    filter_ledges(&mut columns, width, voxels.height, voxels.climb);
     filter_low_height(&mut columns, voxels.height);
-    let mut field = compact(&columns, voxels.height, voxels.climb)?;
+    let width_u = u16::try_from(width).map_err(|_| FieldError::Height)?;
+    let mut field = compact(&columns, width_u, voxels.height, voxels.climb)?;
+    field.origin_x = origin_x;
+    field.origin_z = origin_z;
     erode(&mut field, voxels.radius);
+    null_border(&mut field, border);
     Ok(field)
+}
+
+fn null_border(field: &mut Field, border: i32) {
+    if border <= 0 {
+        return;
+    }
+    let interior_max = i32::from(field.width) - border;
+    for span in &mut field.spans {
+        let cell_x = i32::from(span.x);
+        let cell_z = i32::from(span.z);
+        if cell_x < border || cell_z < border || cell_x >= interior_max || cell_z >= interior_max {
+            span.area = Area::Null;
+        }
+    }
 }
 
 fn rasterize(
     origin_x: i32,
     origin_y: i32,
     origin_z: i32,
+    width: i32,
     boxes: &[SolidBox],
 ) -> Result<Vec<Vec<Span>>, FieldError> {
-    let n = usize::from(CELLS_PER_EDGE) * usize::from(CELLS_PER_EDGE);
+    let side = usize::try_from(width).map_err(|_| FieldError::Height)?;
+    let n = side.checked_mul(side).ok_or(FieldError::Height)?;
     let mut columns = vec![Vec::new(); n];
     for solid in boxes {
-        stamp_box(&mut columns, origin_x, origin_y, origin_z, *solid)?;
+        stamp_box(&mut columns, origin_x, origin_y, origin_z, width, *solid)?;
     }
     Ok(columns)
 }
@@ -116,10 +150,11 @@ fn stamp_box(
     origin_x: i32,
     origin_y: i32,
     origin_z: i32,
+    width: i32,
     solid: SolidBox,
 ) -> Result<(), FieldError> {
-    let (x0, x1) = column_range(solid.min_x().get(), solid.max_x().get(), origin_x);
-    let (z0, z1) = column_range(solid.min_z().get(), solid.max_z().get(), origin_z);
+    let (x0, x1) = column_range(solid.min_x().get(), solid.max_x().get(), origin_x, width);
+    let (z0, z1) = column_range(solid.min_z().get(), solid.max_z().get(), origin_z, width);
     let smin = voxel_floor(solid.min_y().get(), origin_y).ok_or(FieldError::Height)?;
     let smax = voxel_ceil(solid.max_y().get(), origin_y).ok_or(FieldError::Height)?;
     if smin >= smax {
@@ -127,7 +162,6 @@ fn stamp_box(
     }
     let smin = u16::try_from(smin).map_err(|_| FieldError::Height)?;
     let smax = u16::try_from(smax).map_err(|_| FieldError::Height)?;
-    let width = i32::from(CELLS_PER_EDGE);
     for z in z0..z1 {
         for x in x0..x1 {
             let index = usize::try_from(x + z * width).map_err(|_| FieldError::Height)?;
@@ -137,8 +171,7 @@ fn stamp_box(
     Ok(())
 }
 
-fn column_range(min_mm: i32, max_mm: i32, origin: i32) -> (i32, i32) {
-    let edge = i32::from(CELLS_PER_EDGE);
+fn column_range(min_mm: i32, max_mm: i32, origin: i32, edge: i32) -> (i32, i32) {
     let start = ((min_mm - origin).div_euclid(CELL_MM)).clamp(0, edge);
     let end_raw = (max_mm - origin).div_euclid(CELL_MM)
         + i32::from((max_mm - origin).rem_euclid(CELL_MM) != 0);
@@ -211,8 +244,7 @@ fn filter_low_hanging(columns: &mut [Vec<Span>], climb: i32) {
     }
 }
 
-fn filter_ledges(columns: &mut [Vec<Span>], walkable_height: i32, climb: i32) {
-    let width = i32::from(CELLS_PER_EDGE);
+fn filter_ledges(columns: &mut [Vec<Span>], width: i32, walkable_height: i32, climb: i32) {
     let mut clear = Vec::new();
     for z in 0..width {
         for x in 0..width {
@@ -220,7 +252,7 @@ fn filter_ledges(columns: &mut [Vec<Span>], walkable_height: i32, climb: i32) {
             let linear_u = usize::try_from(linear).unwrap_or(0);
             let count = columns[linear_u].len();
             for index in 0..count {
-                if ledge_span(columns, x, z, index, walkable_height, climb) {
+                if ledge_span(columns, width, x, z, index, walkable_height, climb) {
                     clear.push((linear_u, index));
                 }
             }
@@ -233,13 +265,13 @@ fn filter_ledges(columns: &mut [Vec<Span>], walkable_height: i32, climb: i32) {
 
 fn ledge_span(
     columns: &[Vec<Span>],
+    width: i32,
     x: i32,
     z: i32,
     index: usize,
     walkable_height: i32,
     climb: i32,
 ) -> bool {
-    let width = i32::from(CELLS_PER_EDGE);
     let linear = usize::try_from(x + z * width).unwrap_or(0);
     let column = &columns[linear];
     let span = column[index];
@@ -305,9 +337,16 @@ fn filter_low_height(columns: &mut [Vec<Span>], walkable_height: i32) {
     }
 }
 
-fn compact(columns: &[Vec<Span>], walkable_height: i32, climb: i32) -> Result<Field, FieldError> {
-    let width = CELLS_PER_EDGE;
-    let mut cells = vec![Cell { index: 0, count: 0 }; usize::from(width) * usize::from(width)];
+fn compact(
+    columns: &[Vec<Span>],
+    width: u16,
+    walkable_height: i32,
+    climb: i32,
+) -> Result<Field, FieldError> {
+    let cells_len = usize::from(width)
+        .checked_mul(usize::from(width))
+        .ok_or(FieldError::Height)?;
+    let mut cells = vec![Cell { index: 0, count: 0 }; cells_len];
     let mut spans = Vec::new();
     for z in 0..i32::from(width) {
         for x in 0..i32::from(width) {
@@ -343,6 +382,8 @@ fn compact(columns: &[Vec<Span>], walkable_height: i32, climb: i32) -> Result<Fi
     }
     link(&mut spans, &cells, width, walkable_height, climb);
     Ok(Field {
+        origin_x: 0,
+        origin_z: 0,
         width,
         depth: width,
         spans,

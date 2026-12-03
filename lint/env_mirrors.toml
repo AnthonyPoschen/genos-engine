@@ -1751,3 +1751,8 @@ detail = "no CLI argument yet; prints the cascade stamps each frame"
 name = "GENOS_SESSION"
 kind = "mirror"
 detail = "--session"
+
+[[var]]
+name = "GENOS_UI_OUT"
+kind = "mirror"
+detail = "--out"
