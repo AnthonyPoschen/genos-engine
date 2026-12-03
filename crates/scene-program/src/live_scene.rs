@@ -1,6 +1,6 @@
 //! The open scene and the debug settings, for a window that draws its own
-//! panel. The editor shows the lighting program's settings as native dock
-//! controls: this gives it the same rows (`panel`) and applies what a control
+//! panel. The editor shows its Game and scene panel (`editor_menu.txt`) as
+//! native dock controls: this gives it the rows (`panel`) and applies what a control
 //! reports (`apply`) through the same code the lighting program's menu uses.
 //! It draws nothing and reads no pointer.
 
@@ -14,8 +14,8 @@ use genos_ui::{Action, PanelBlock};
 
 use super::panel_actions::apply_setting;
 use super::{
-    jump_camera, load_menu_folds, load_menu_layout, load_menu_tab, loading_world, menu_folds,
-    panel_blocks, panel_title, save_menu_tab, split_mesh_panel, tab_id, tab_title,
+    editor_layout, jump_camera, load_menu_folds, load_menu_tab, loading_world, menu_folds,
+    panel_blocks, panel_title, save_menu_tab, tab_id, tab_title,
     write_fold_names, App, MenuFold, MenuLine, Show,
 };
 
@@ -82,7 +82,7 @@ impl LiveScene {
         let mut app = App::open(entries, genos_scene_lib::repo_root(), log)?;
         app.overlay_fog();
         app.overlay_particles();
-        let (menu, _mesh_panel) = split_mesh_panel(load_menu_layout()?);
+        let menu = editor_layout()?;
         let folds = menu_folds(&menu);
         if let Some(names) = load_menu_folds(out) {
             app.scene().menu.collapsed = names;

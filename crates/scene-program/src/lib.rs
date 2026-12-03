@@ -381,6 +381,8 @@ const ID_CONE_RESET: u32 = 5301;
 
 mod live_scene;
 mod menu_layout;
+#[cfg(test)]
+mod editor_menu;
 mod panel_actions;
 mod session;
 #[cfg(feature = "mesh")]
@@ -390,7 +392,7 @@ pub use mesh_view::{read_catalogue, set_out_dir as set_mesh_out_dir, CommandDoc,
 
 pub use live_scene::{LiveScene, PanelModel};
 use panel_actions::{apply_actions, PanelCtx};
-use menu_layout::{load_menu_layout, menu_folds, section_id, strip_id, tab_id, MenuFold, MenuLine};
+use menu_layout::{editor_layout, load_menu_layout, menu_folds, section_id, strip_id, tab_id, MenuFold, MenuLine};
 /// Ordered grades and numeric knobs. An on/off switch is not in this list.
 const SLIDER_KNOBS: &[&str] = &[
     "lighting_preset",
@@ -3499,6 +3501,15 @@ fn setting_piece(
                 reflections(app).enabled,
             )))
         }
+        // The editor's feature switches: one checkbox each, no row label.
+        "reflections_enabled" => Some(feature_check("Reflections", ID_REFL_ENABLED, reflections(app).enabled)),
+        "reflection_water" => Some(feature_check("Water", ID_REFL_WATER, reflections(app).water)),
+        "bloom" => Some(feature_check("Bloom", ID_HDR_BLOOM, hdr_of(app).bloom)),
+        "fog_on" => {
+            let index = switch_knobs(app).iter().position(|item| item.name == "enabled")?;
+            let knob = app.knobs().into_iter().find(|knob| knob.name == "enabled")?;
+            Some(feature_check("Fog", row_id(ID_SWITCH, index), knob.value >= 0.5))
+        }
         "water" => Some(Piece::Row(reflection_check(
             "water",
             ID_REFL_WATER,
@@ -4123,6 +4134,10 @@ fn menu_label(name: &str, fallback: &str) -> String {
 
 fn reflections(app: &App) -> genos_scene::ReflectionSettings {
     app.scene_ref().reflections.effective()
+}
+
+fn feature_check(text: &str, id: u32, on: bool) -> Piece {
+    Piece::Check(PanelCheck { id, text: text.into(), on })
 }
 
 fn reflection_check(label: &str, id: u32, on: bool) -> PanelRow {
