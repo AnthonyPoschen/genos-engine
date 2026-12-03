@@ -380,6 +380,8 @@ const ID_HDR_SAVE: u32 = 5300;
 const ID_CONE_RESET: u32 = 5301;
 
 mod live_scene;
+#[cfg(feature = "mesh")]
+mod asset_tools;
 mod mesh_documents;
 mod menu_layout;
 #[cfg(test)]
@@ -2639,6 +2641,9 @@ impl Host for App {
         aspect: f32,
     ) -> Option<Result<genos_mcp::json::Value, String>> {
         if let Some(done) = mesh_documents::run(program().mesh_documents, name, args) {
+            return Some(done);
+        }
+        if let Some(done) = asset_tools::run(name, args, &self.entry().name) {
             return Some(done);
         }
         self.follow_mesh();

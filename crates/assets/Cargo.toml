@@ -1,0 +1,13 @@
+[package]
+name = "genos-assets"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The game's assets as a list: by type, by scene use, with thumbnails"
+
+[lints]
+workspace = true
+
+[dependencies]
+genos-json = { path = "../json" }
+genos-load = { path = "../load" }
