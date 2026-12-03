@@ -467,6 +467,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-meshkernel"
+version = "0.1.0"
+dependencies = [
+ "genos-meshcheck",
+]
+
+[[package]]
 name = "genos-nav"
 version = "0.1.0"
 
