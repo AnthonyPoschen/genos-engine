@@ -71,9 +71,13 @@ fn debug_rows_match_the_menu_file() {
     );
     assert_eq!(pages.iter().filter(|page| page.0 == "Perf").count(), 1);
     let perf = pages.iter().find(|page| page.0 == "Perf").expect("Perf");
-    let unfilled = perf.1.iter().position(|setting| setting == "unfilled_tint").expect("tint");
+    let effort = perf
+        .1
+        .iter()
+        .position(|setting| setting == "lighting_full_effort")
+        .expect("effort");
     let fps = perf.1.iter().position(|setting| setting == "fps").expect("fps");
-    assert!(unfilled < fps, "the later Perf block stays on the Perf page");
+    assert!(effort < fps, "the later Perf block stays on the Perf page");
 }
 
 #[test]
