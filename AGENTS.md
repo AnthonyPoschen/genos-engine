@@ -6,6 +6,10 @@ Genos Engine is the runtime and the Linux editor. The hosting service is `../gen
 
 Every coding agent and every planning agent follows `docs/agent-rubric.md`. A reviewer scores the change on that checklist. The pull request includes the self-scored table (`pass`, `fail`, or `n/a`, with evidence). The first scored item is a dedicated debug binary for every engine system, under `debug/<system>/`. The second is observability: every failure mode and every tunable has a probe. Lighting is the reference for both. The inventory is `docs/systems/lighting/debug-standard.md`.
 
+## Design principles
+
+Before you add a feature, an editor surface, an MCP command, an asset path, a scene format, or tooling an agent will use, read `.cursor/skills/design-principles/SKILL.md`. Those principles are how an agent observes a system, reasons about it, and makes a precise edit. Lighting's MCP and debug surface is the worked example.
+
 ## Domain
 
 This repository has one context. Before you add a term or a decision, read `docs/agents/domain.md`.
