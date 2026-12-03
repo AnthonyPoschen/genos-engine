@@ -460,6 +460,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-meshcheck"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+]
+
+[[package]]
 name = "genos-nav"
 version = "0.1.0"
 
