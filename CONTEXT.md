@@ -269,7 +269,7 @@ A UI element placed on a world point. Its screen rectangle follows that point.
 _Avoid_: Billboard, sprite
 
 **Dock**:
-The editor's split layout: outliner, viewport, inspector, and a bottom leaf. A ratio is the share of a split.
+The editor's split layout: viewport, selection panel, and a bottom leaf. A ratio is the share of a split.
 _Avoid_: Widget, window manager
 
 **Keyframe**:

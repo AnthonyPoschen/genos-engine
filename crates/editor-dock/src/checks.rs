@@ -37,7 +37,7 @@ pub const COMMANDS: [Command; 10] = [
     Command {
         id: "select_parent",
         label: "Select parent",
-        key: "",
+        key: "P",
         tooltip: "",
     },
     Command {
@@ -204,4 +204,4 @@ pub fn check_commands(pages: &[DebugPage]) -> Result<(), String> {
 }
 
 /// Leaf titles the stage-1 dock paints, in tree order.
-pub const LEAF_TITLES: [&str; 4] = ["Hierarchy", "Viewport", "Selection", "Debug"];
+pub const LEAF_TITLES: [&str; 3] = ["Viewport", "Selection", "Debug"];

@@ -1,0 +1,527 @@
+//! Rig and skin checks: weights, bones, and how the mesh stretches in pose.
+//!
+//! A pose is a rotation per bone about that bone's rest pivot, as
+//! mesh-workbench poses a clip (euler degrees, X then Y then Z, relative to
+//! the parent). Skinning is linear blend: each vertex follows its bones by
+//! weight. The stress set bends every bone with a parent by 60 degrees each
+//! way about each axis, one bone at a time, and reports where edges stretch
+//! or shrink. Those edges are where a joint needs more geometry.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::model::{length, sub, Bone, Model};
+
+/// Weights summing within this of 1 are normalised.
+const SUM_TOLERANCE: f64 = 1e-3;
+/// Most influences a vertex keeps at cook.
+const MAX_INFLUENCES: usize = 4;
+/// Angle of each stress pose, in degrees.
+const STRESS_DEGREES: f64 = 60.0;
+const WORST: usize = 5;
+
+/// Per-bone weight figures.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoneStat {
+    pub name: String,
+    /// Vertices with any weight on the bone.
+    pub vertices: usize,
+    pub peak: f64,
+    pub above_half: usize,
+    /// Vertices this bone pulls most though it is not one of their two nearest bones.
+    pub far_dominated: usize,
+}
+
+/// A vertex pulled most by a bone that is not among its two nearest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mismatch {
+    pub vertex: u64,
+    pub dominant: String,
+    pub nearest: [String; 2],
+}
+
+/// The weight and bone check.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Skin {
+    pub bones: usize,
+    pub weighted_vertices: usize,
+    pub unweighted_vertices: Vec<u64>,
+    pub off_sum_vertices: Vec<u64>,
+    pub over_influence_vertices: usize,
+    pub unknown_bone_references: usize,
+    pub unused_bones: Vec<String>,
+    pub per_bone: Vec<BoneStat>,
+    pub mismatches: Vec<Mismatch>,
+    pub bones_outside_bounds: Vec<String>,
+    /// Largest distance between a left bone and its mirror, with the pair.
+    pub mirror_error: Option<(f64, String, String)>,
+}
+
+/// An edge that changed length in a pose.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EdgeStretch {
+    pub bone: String,
+    pub pose: String,
+    pub edge: [u64; 2],
+    /// The larger of posed over rest length and its inverse, so 2 means twice as long or half as long.
+    pub ratio: f64,
+}
+
+/// The pose stress test.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pose {
+    pub poses: usize,
+    pub edges_over_limit: usize,
+    /// The worst edge per bone, worst first, for bones that stretch at all.
+    pub worst_per_bone: Vec<EdgeStretch>,
+    pub limit: f64,
+}
+
+type Matrix = [[f64; 4]; 3];
+type Segment = ([f64; 3], [f64; 3]);
+
+const IDENTITY: Matrix = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
+
+fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+    let mut out = [[0.0; 4]; 3];
+    for r in 0..3 {
+        for c in 0..4 {
+            out[r][c] =
+                (0..3).map(|k| a[r][k] * b[k][c]).sum::<f64>() + if c == 3 { a[r][3] } else { 0.0 };
+        }
+    }
+    out
+}
+
+fn apply(m: &Matrix, p: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3])
+}
+
+/// Rotation by euler degrees (X first), about `pivot`.
+fn about(degrees: [f64; 3], pivot: [f64; 3]) -> Matrix {
+    let [x, y, z] = degrees.map(f64::to_radians);
+    let (sx, cx) = x.sin_cos();
+    let (sy, cy) = y.sin_cos();
+    let (sz, cz) = z.sin_cos();
+    let rx = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, cx, -sx, 0.0],
+        [0.0, sx, cx, 0.0],
+    ];
+    let ry = [
+        [cy, 0.0, sy, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [-sy, 0.0, cy, 0.0],
+    ];
+    let rz = [
+        [cz, -sz, 0.0, 0.0],
+        [sz, cz, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let mut m = multiply(&rz, &multiply(&ry, &rx));
+    let turned = apply(&m, pivot);
+    for k in 0..3 {
+        m[k][3] = pivot[k] - turned[k];
+    }
+    m
+}
+
+/// The skinning matrix of every bone for `rotations` (bone name to euler degrees).
+fn skinning(bones: &[Bone], rotations: &BTreeMap<&str, [f64; 3]>) -> BTreeMap<String, Matrix> {
+    let mut out: BTreeMap<String, Matrix> = BTreeMap::new();
+    for _ in 0..=bones.len() {
+        if out.len() == bones.len() {
+            break;
+        }
+        for bone in bones {
+            if out.contains_key(&bone.name) {
+                continue;
+            }
+            let parent = match &bone.parent {
+                None => IDENTITY,
+                Some(name) => match out.get(name) {
+                    Some(m) => *m,
+                    None if bones.iter().any(|b| &b.name == name) => continue,
+                    None => IDENTITY,
+                },
+            };
+            let local = rotations
+                .get(bone.name.as_str())
+                .map_or(IDENTITY, |r| about(*r, bone.position));
+            out.insert(bone.name.clone(), multiply(&parent, &local));
+        }
+    }
+    out
+}
+
+fn distance_to_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let ab = sub(b, a);
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+    let t = if len2 < 1e-18 {
+        0.0
+    } else {
+        ((sub(p, a)[0] * ab[0] + sub(p, a)[1] * ab[1] + sub(p, a)[2] * ab[2]) / len2)
+            .clamp(0.0, 1.0)
+    };
+    length(sub(
+        p,
+        [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t],
+    ))
+}
+
+/// A bone's segments: head to tail, else head to each child, else the head alone.
+fn segments(bones: &[Bone]) -> BTreeMap<&str, Vec<Segment>> {
+    bones
+        .iter()
+        .map(|bone| {
+            let mut list: Vec<_> = bones
+                .iter()
+                .filter(|other| other.parent.as_deref() == Some(bone.name.as_str()))
+                .map(|child| (bone.position, child.position))
+                .collect();
+            if let Some(tail) = bone.tail {
+                list = vec![(bone.position, tail)];
+            }
+            if list.is_empty() {
+                list.push((bone.position, bone.position));
+            }
+            (bone.name.as_str(), list)
+        })
+        .collect()
+}
+
+/// Weights, bones and mirror symmetry.
+#[must_use]
+pub fn check(model: &Model) -> Skin {
+    let mut out = Skin {
+        bones: model.bones.len(),
+        ..Skin::default()
+    };
+    if model.bones.is_empty() {
+        return out;
+    }
+    let names: BTreeSet<&str> = model.bones.iter().map(|b| b.name.as_str()).collect();
+    let segs = segments(&model.bones);
+    let used: BTreeSet<u64> = model.faces.values().flatten().copied().collect();
+    let mut stats: BTreeMap<&str, BoneStat> = model
+        .bones
+        .iter()
+        .map(|b| {
+            (
+                b.name.as_str(),
+                BoneStat {
+                    name: b.name.clone(),
+                    vertices: 0,
+                    peak: 0.0,
+                    above_half: 0,
+                    far_dominated: 0,
+                },
+            )
+        })
+        .collect();
+    for &vertex in &used {
+        let Some(&position) = model.vertices.get(&vertex) else {
+            continue;
+        };
+        let Some(list) = model.weights.get(&vertex).filter(|l| !l.is_empty()) else {
+            out.unweighted_vertices.push(vertex);
+            continue;
+        };
+        out.weighted_vertices += 1;
+        let total: f64 = list.iter().map(|i| i.weight).sum();
+        if (total - 1.0).abs() > SUM_TOLERANCE {
+            out.off_sum_vertices.push(vertex);
+        }
+        if list.len() > MAX_INFLUENCES {
+            out.over_influence_vertices += 1;
+        }
+        out.unknown_bone_references += list
+            .iter()
+            .filter(|i| !names.contains(i.bone.as_str()))
+            .count();
+        for influence in list {
+            if let Some(stat) = stats.get_mut(influence.bone.as_str()) {
+                stat.vertices += 1;
+                stat.peak = stat.peak.max(influence.weight);
+                stat.above_half += usize::from(influence.weight > 0.5);
+            }
+        }
+        let Some(dominant) = list
+            .iter()
+            .filter(|i| names.contains(i.bone.as_str()))
+            .max_by(|a, b| a.weight.total_cmp(&b.weight))
+        else {
+            continue;
+        };
+        let mut near: Vec<(f64, &str)> = segs
+            .iter()
+            .map(|(name, list)| {
+                (
+                    list.iter()
+                        .map(|(a, b)| distance_to_segment(position, *a, *b))
+                        .fold(f64::INFINITY, f64::min),
+                    *name,
+                )
+            })
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
+        let nearest: Vec<&str> = near.iter().take(2).map(|n| n.1).collect();
+        if !nearest.contains(&dominant.bone.as_str()) {
+            if let Some(stat) = stats.get_mut(dominant.bone.as_str()) {
+                stat.far_dominated += 1;
+            }
+            out.mismatches.push(Mismatch {
+                vertex,
+                dominant: dominant.bone.clone(),
+                nearest: [
+                    nearest.first().copied().unwrap_or("").to_owned(),
+                    nearest.get(1).copied().unwrap_or("").to_owned(),
+                ],
+            });
+        }
+    }
+    out.unused_bones = stats
+        .values()
+        .filter(|s| s.vertices == 0)
+        .map(|s| s.name.clone())
+        .collect();
+    out.per_bone = stats.into_values().collect();
+    bounds_and_mirror(model, &mut out);
+    out
+}
+
+fn bounds_and_mirror(model: &Model, out: &mut Skin) {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for p in model.vertices.values() {
+        for k in 0..3 {
+            min[k] = min[k].min(p[k]);
+            max[k] = max[k].max(p[k]);
+        }
+    }
+    if min[0] > max[0] {
+        return;
+    }
+    let pad = 0.02 * length(sub(max, min));
+    for bone in &model.bones {
+        if (0..3).any(|k| bone.position[k] < min[k] - pad || bone.position[k] > max[k] + pad) {
+            out.bones_outside_bounds.push(bone.name.clone());
+        }
+    }
+    let centre = f64::midpoint(min[0], max[0]);
+    for bone in &model.bones {
+        let Some(other) = mirror_name(&bone.name) else {
+            continue;
+        };
+        let Some(partner) = model.bones.iter().find(|b| b.name == other) else {
+            continue;
+        };
+        let mirrored = [
+            2.0 * centre - bone.position[0],
+            bone.position[1],
+            bone.position[2],
+        ];
+        let error = length(sub(mirrored, partner.position));
+        if out
+            .mirror_error
+            .as_ref()
+            .is_none_or(|(worst, _, _)| error > *worst)
+        {
+            out.mirror_error = Some((error, bone.name.clone(), other));
+        }
+    }
+}
+
+/// The right-hand name of a left bone (`_L`, `.L`, `_l`, `.l`, `Left`), if it follows one.
+fn mirror_name(name: &str) -> Option<String> {
+    for (left, right) in [
+        ("_L", "_R"),
+        (".L", ".R"),
+        ("_l", "_r"),
+        (".l", ".r"),
+        ("Left", "Right"),
+        ("left", "right"),
+    ] {
+        if let Some(stem) = name.strip_suffix(left) {
+            return Some(format!("{stem}{right}"));
+        }
+        if let Some(at) = name.find(left) {
+            if left.len() > 2 {
+                return Some(format!(
+                    "{}{right}{}",
+                    &name[..at],
+                    &name[at + left.len()..]
+                ));
+            }
+        }
+    }
+    None
+}
+
+impl Skin {
+    /// Compact failures.
+    #[must_use]
+    pub fn failures(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.bones == 0 {
+            return out;
+        }
+        let mut add = |n: usize, what: &str| {
+            if n > 0 {
+                out.push(format!("{n} {what}"));
+            }
+        };
+        add(self.unweighted_vertices.len(), "vertices with no weights");
+        add(
+            self.off_sum_vertices.len(),
+            "vertices whose weights do not sum to 1",
+        );
+        add(
+            self.unknown_bone_references,
+            "weights naming an unknown bone",
+        );
+        add(
+            self.mismatches.len(),
+            "vertices pulled most by a bone that is not one of their two nearest",
+        );
+        add(self.unused_bones.len(), "bones that weight no vertex");
+        add(
+            self.bones_outside_bounds.len(),
+            "bones outside the mesh bounds",
+        );
+        out
+    }
+}
+
+/// Run the stress poses and report where edges change length by more than `limit`.
+#[must_use]
+pub fn stress(model: &Model, limit: f64) -> Pose {
+    let mut out = Pose {
+        limit,
+        ..Pose::default()
+    };
+    if model.bones.is_empty() || model.weights.is_empty() {
+        return out;
+    }
+    let edges: BTreeSet<(u64, u64)> = model
+        .faces
+        .values()
+        .flat_map(|f| {
+            f.iter()
+                .enumerate()
+                .map(|(i, &a)| (a.min(f[(i + 1) % f.len()]), a.max(f[(i + 1) % f.len()])))
+        })
+        .filter(|(a, b)| a != b && model.vertices.contains_key(a) && model.vertices.contains_key(b))
+        .collect();
+    let mut worst: BTreeMap<&str, EdgeStretch> = BTreeMap::new();
+    for bone in model.bones.iter().filter(|b| b.parent.is_some()) {
+        for axis in 0..3 {
+            for sign in [1.0, -1.0] {
+                let mut degrees = [0.0; 3];
+                degrees[axis] = sign * STRESS_DEGREES;
+                let pose_name = format!(
+                    "{}{}",
+                    if sign > 0.0 { "+" } else { "-" },
+                    ["x", "y", "z"][axis]
+                );
+                let rotations = BTreeMap::from([(bone.name.as_str(), degrees)]);
+                let matrices = skinning(&model.bones, &rotations);
+                let posed = posed_vertices(model, &matrices);
+                out.poses += 1;
+                for &(a, b) in &edges {
+                    let (rest, now) = (
+                        length(sub(model.vertices[&a], model.vertices[&b])),
+                        length(sub(posed[&a], posed[&b])),
+                    );
+                    if rest < 1e-12 {
+                        continue;
+                    }
+                    let ratio = if now > rest {
+                        now / rest
+                    } else if now > 1e-12 {
+                        rest / now
+                    } else {
+                        f64::INFINITY
+                    };
+                    if ratio > limit {
+                        out.edges_over_limit += 1;
+                    }
+                    if ratio > 1.0 + 1e-9
+                        && worst
+                            .get(bone.name.as_str())
+                            .is_none_or(|w| ratio > w.ratio)
+                    {
+                        worst.insert(
+                            bone.name.as_str(),
+                            EdgeStretch {
+                                bone: bone.name.clone(),
+                                pose: pose_name.clone(),
+                                edge: [a, b],
+                                ratio,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let mut list: Vec<EdgeStretch> = worst.into_values().collect();
+    list.sort_by(|a, b| b.ratio.total_cmp(&a.ratio).then(a.bone.cmp(&b.bone)));
+    out.worst_per_bone = list;
+    out
+}
+
+fn posed_vertices(model: &Model, matrices: &BTreeMap<String, Matrix>) -> BTreeMap<u64, [f64; 3]> {
+    model
+        .vertices
+        .iter()
+        .map(|(&id, &rest)| {
+            let list = model.weights.get(&id).map_or(&[][..], Vec::as_slice);
+            let total: f64 = list
+                .iter()
+                .filter(|i| matrices.contains_key(&i.bone))
+                .map(|i| i.weight)
+                .sum();
+            if total <= 0.0 {
+                return (id, rest);
+            }
+            let mut sum = [0.0; 3];
+            for influence in list {
+                if let Some(m) = matrices.get(&influence.bone) {
+                    let p = apply(m, rest);
+                    for k in 0..3 {
+                        sum[k] += p[k] * influence.weight / total;
+                    }
+                }
+            }
+            (id, sum)
+        })
+        .collect()
+}
+
+impl Pose {
+    /// Compact failures: the bones whose worst edge is over the limit.
+    #[must_use]
+    pub fn failures(&self) -> Vec<String> {
+        self.worst_per_bone
+            .iter()
+            .filter(|w| w.ratio > self.limit)
+            .take(WORST)
+            .map(|w| {
+                format!(
+                    "{} {}: edge {}-{} {:.2}x",
+                    w.bone, w.pose, w.edge[0], w.edge[1], w.ratio
+                )
+            })
+            .collect()
+    }
+
+    /// The most any edge changed, for a headline.
+    #[must_use]
+    pub fn worst_ratio(&self) -> f64 {
+        self.worst_per_bone.first().map_or(1.0, |w| w.ratio)
+    }
+}

@@ -132,7 +132,7 @@ impl DockShell {
     #[must_use]
     pub fn editor() -> Self {
         Self {
-            root: dock::editor_tree(),
+            root: dock::shell_tree(),
             rows: rows(),
             expanded: vec![1, 5, 6],
             selection: 7,
