@@ -12,6 +12,9 @@ use crate::model::{
 };
 
 pub const POSE_KEY: &str = "pose";
+/// A subject that carries this turns about +Y only: the renderer draws a
+/// solid, a wall, or a lamp's yaw and no tilt, so only that ring is offered.
+pub const YAW_ONLY_KEY: &str = "pose.yaw_only";
 pub const VISION_KEY: &str = "vision";
 
 const AXIS_X: [f32; 3] = [0.90, 0.22, 0.18];
@@ -140,16 +143,18 @@ impl GizmoSource for PoseGizmo {
                 );
             }
             Mode::Rotate => {
-                ring(
-                    &mut primitives,
-                    &mut handles,
-                    subject,
-                    origin,
-                    axis_x,
-                    length,
-                    "rotate.x",
-                    AXIS_X,
-                );
+                if !subject.has_component(YAW_ONLY_KEY) {
+                    ring(
+                        &mut primitives,
+                        &mut handles,
+                        subject,
+                        origin,
+                        axis_x,
+                        length,
+                        "rotate.x",
+                        AXIS_X,
+                    );
+                }
                 ring(
                     &mut primitives,
                     &mut handles,
@@ -160,16 +165,18 @@ impl GizmoSource for PoseGizmo {
                     "rotate.y",
                     AXIS_Y,
                 );
-                ring(
-                    &mut primitives,
-                    &mut handles,
-                    subject,
-                    origin,
-                    axis_z,
-                    length,
-                    "rotate.z",
-                    AXIS_Z,
-                );
+                if !subject.has_component(YAW_ONLY_KEY) {
+                    ring(
+                        &mut primitives,
+                        &mut handles,
+                        subject,
+                        origin,
+                        axis_z,
+                        length,
+                        "rotate.z",
+                        AXIS_Z,
+                    );
+                }
             }
             Mode::Scale => {
                 scale_axis(

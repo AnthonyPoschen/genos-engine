@@ -379,6 +379,7 @@ const ID_HDR_SAVE: u32 = 5300;
 /// The "Reset cascades" button of the Cascades page.
 const ID_CONE_RESET: u32 = 5301;
 
+mod debug_dock;
 mod menu_layout;
 mod session;
 #[cfg(feature = "mesh")]
@@ -386,6 +387,8 @@ mod mesh_view;
 #[cfg(feature = "mesh")]
 pub use mesh_view::{read_catalogue, set_out_dir as set_mesh_out_dir, CommandDoc, MeshView};
 
+pub use debug_dock::DebugDock;
+use debug_dock::{apply_actions, PanelCtx};
 use menu_layout::{load_menu_layout, menu_folds, section_id, strip_id, tab_id, MenuFold, MenuLine};
 /// Ordered grades and numeric knobs. An on/off switch is not in this list.
 const SLIDER_KNOBS: &[&str] = &[
@@ -590,16 +593,7 @@ fn run() -> Result<i32, String> {
     let mut log = std::fs::File::create(opts.out.join("logs").join("run.log"))
         .map_err(|err| err.to_string())?;
     let root = genos_scene_lib::repo_root();
-    let mut entries = genos_scene_lib::load_dir(&genos_scene_lib::scenes_dir())?;
-    // --scenes DIR (or GENOS_SCENES): a game's own scene files join the list.
-    // A name the list already has keeps its first file.
-    if let Some(dir) = std::env::var_os("GENOS_SCENES").filter(|dir| !dir.is_empty()) {
-        for entry in genos_scene_lib::load_dir(Path::new(&dir))? {
-            if !entries.iter().any(|known| known.name == entry.name) {
-                entries.push(entry);
-            }
-        }
-    }
+    let mut entries = debug_dock::scene_entries()?;
     if !program().meshes {
         entries.retain(|entry| !matches!(entry.kind, Kind::Mesh { .. }));
     }
@@ -962,32 +956,14 @@ fn run() -> Result<i32, String> {
             if let Some((title, blocks)) = page {
                 drew_panel = true;
                 let ui_frame = button_panel_blocks(&mut ui, &title, &blocks, viewport, &camera, pointer);
-                for action in &ui_frame.actions {
-                    match *action {
-                        Action::Slide { id, value } => slide(&mut app, id, value)?,
-                        Action::Select { id, value } => {
-                            select(&mut app, &mut camera, &mut tools, renderer, id, value)?;
-                        }
-                        Action::Toggle { id, on } => toggle(&mut app, id, on)?,
-                        Action::Press(id) => {
-                            if id == MENU_HIDE {
-                                menu_open = false;
-                            } else if id == MENU_DOCK {
-                                let docked = !app.scene().menu.docked;
-                                app.scene().menu.docked = docked;
-                            } else if id == ID_HDR_SAVE {
-                                app.save_look_from_menu();
-                            } else if id == ID_CONE_RESET {
-                                app.reset_cone_from_menu();
-                            } else if folds.iter().any(|fold| fold.id == id) {
-                                save_menu_folds(&opts.out, &ui, &folds)?;
-                            } else if let Some(name) = tab_title(&menu, id) {
-                                save_menu_tab(&opts.out, name)?;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                let mut panel = PanelCtx {
+                    ui: &ui,
+                    menu_open: &mut menu_open,
+                    out: &opts.out,
+                    folds: &folds,
+                    menu: &menu,
+                };
+                apply_actions(&ui_frame.actions, &mut app, &mut camera, &mut tools, renderer, &mut panel)?;
                 if ui.dock.is_some() {
                     drawer_width = ui_frame.shown.iter().find(|shown| shown.id == PANEL_ID).map_or(0.0, |shown| shown.rect.w);
                 }

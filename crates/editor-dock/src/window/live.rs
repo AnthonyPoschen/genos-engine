@@ -82,6 +82,8 @@ pub enum EditorKey {
     Delete,
     Duplicate,
     Frame,
+    /// Escape: drop the whole selection.
+    Clear,
     Move,
     Rotate,
     Scale,
@@ -97,6 +99,7 @@ pub struct EditorInput {
     /// Wheel notches. Positive is toward the screen.
     pub wheel: f32,
     pub shift: bool,
+    pub ctrl: bool,
     pub keys: Vec<EditorKey>,
 }
 
@@ -109,10 +112,18 @@ pub struct EditorPaint {
     pub viewport: Rect,
 }
 
+/// One object a gizmo drag holds: its pose and its sizes when the press began.
+#[derive(Clone, Debug)]
+struct GizmoStart {
+    handle: SceneHandle,
+    pose: genos_scene::LocalTransform,
+    dims: Vec<(&'static str, f32)>,
+}
+
 #[derive(Clone, Debug)]
 enum Drag {
     None,
-    Gizmo(Vec<(SceneHandle, genos_scene::LocalTransform)>),
+    Gizmo(Vec<GizmoStart>),
     Orbit,
     Pan,
     Scrub {
@@ -245,6 +256,62 @@ impl Editor {
         self.live.drag = Drag::None;
     }
 
+    /// Open `scene` as a new document: no selection, no undo history.
+    pub fn open_scene(&mut self, scene: genos_scene::Scene) {
+        self.scene = scene;
+        self.names.clear();
+        self.selection = None;
+        self.inspector = None;
+        self.extra.clear();
+        self.undo.clear();
+        self.redo.clear();
+        self.drag = None;
+        self.live.drag = Drag::None;
+        self.rebuild();
+    }
+
+    /// The Debug leaf's content box in window pixels, `[x, y, w, h]`. The
+    /// window draws the debug pages there and sends them the pointer.
+    #[must_use]
+    pub fn debug_rect(&self) -> Option<[f32; 4]> {
+        let placed = dock::layout(&self.root, view_rect(self.viewport));
+        let leaf = placed.leaves.iter().find(|item| item.leaf == Leaf::Bottom)?;
+        let c = leaf.content;
+        Some([c.x, c.y, c.w, c.h])
+    }
+
+    /// Move the orbit to look from `eye` along `yaw` and `pitch`, keeping its distance.
+    pub fn look_from(&mut self, eye: Vec3, yaw: f32, pitch: f32) {
+        let camera = &mut self.live.camera;
+        camera.yaw = yaw;
+        camera.pitch = pitch.clamp(-1.5, 1.5);
+        camera.target = eye + camera.forward() * camera.distance;
+    }
+
+    /// The selected objects, the primary first.
+    #[must_use]
+    pub fn selection(&self) -> Vec<SceneHandle> {
+        self.selected()
+    }
+
+    /// Window pixel inside the hierarchy row called `name`.
+    #[must_use]
+    pub fn row_pixel(&self, name: &str) -> Option<[f32; 2]> {
+        let placed = dock::layout(&self.root, view_rect(self.viewport));
+        let leaf = placed.leaves.iter().find(|item| item.leaf == Leaf::Outliner)?;
+        let at = self.visible_rows().iter().position(|row| row.name == name)?;
+        let line = f32::from(u16::try_from(at).ok()?);
+        Some([leaf.content.x + 24.0, leaf.content.y + (line + 0.5) * HIERARCHY_ROW_H])
+    }
+
+    /// World position of the gizmo's centre for the selection's primary object.
+    #[must_use]
+    pub fn gizmo_origin(&mut self) -> Option<Vec3> {
+        self.sync_gizmos();
+        let handle = self.selection?;
+        self.live.gizmos.subject(handle.index()).map(|subject| subject.translation)
+    }
+
     /// Window size in pixels.
     pub fn set_viewport(&mut self, viewport: [f32; 2]) {
         self.viewport = viewport;
@@ -260,6 +327,17 @@ impl Editor {
     #[must_use]
     pub fn gizmo_mode(&self) -> &'static str {
         self.live.gizmos.mode().name()
+    }
+
+    /// Set the gizmo mode by name: translate, rotate, or scale.
+    ///
+    /// # Errors
+    ///
+    /// The name is not a mode.
+    pub fn set_gizmo_mode(&mut self, name: &str) -> Result<(), String> {
+        let mode = Mode::parse(name).ok_or_else(|| format!("{name} is not a gizmo mode"))?;
+        self.live.gizmos.set_mode(mode);
+        Ok(())
     }
 
     fn picture(&self) -> Picture {
@@ -279,13 +357,14 @@ impl Editor {
                 continue;
             };
             let local = self.scene.local_transform(handle);
+            let centre = Vec3::new(world[0], world[1], world[2]) + self.pivot_offset(handle);
             subjects.push(Subject {
                 index: handle.index(),
                 generation: handle.generation(),
-                translation: Vec3::new(world[0], world[1], world[2]),
+                translation: centre,
                 rotation: local.rotation,
                 scale: local.scale,
-                components: vec![genos_gizmo::POSE_KEY.to_string()],
+                components: vec![genos_gizmo::POSE_KEY.to_string(), genos_gizmo::YAW_ONLY_KEY.to_string()],
                 scalars: Vec::new(),
             });
         }
@@ -296,13 +375,10 @@ impl Editor {
     fn subject_local(&self, handle: SceneHandle) -> Option<genos_scene::LocalTransform> {
         let subject = self.live.gizmos.subject(handle.index())?;
         let parent = self.rows.iter().find(|row| row.handle == handle)?.parent;
+        let base = subject.translation - self.pivot_offset(handle);
         let translation = match parent {
-            Some(parent) => self
-                .scene
-                .world_matrix(parent)
-                .inverse()
-                .transform_point(subject.translation),
-            None => subject.translation,
+            Some(parent) => self.scene.world_matrix(parent).inverse().transform_point(base),
+            None => base,
         };
         Some(genos_scene::LocalTransform {
             translation,
@@ -335,6 +411,7 @@ impl Editor {
                 EditorKey::Delete => self.run("delete")?,
                 EditorKey::Duplicate => self.run("duplicate")?,
                 EditorKey::Frame => self.frame_camera()?,
+                EditorKey::Clear => self.clear_selection(),
                 EditorKey::Move => self.live.gizmos.set_mode(Mode::Translate),
                 EditorKey::Rotate => self.live.gizmos.set_mode(Mode::Rotate),
                 EditorKey::Scale => self.live.gizmos.set_mode(Mode::Scale),
@@ -393,10 +470,8 @@ impl Editor {
                     return self.finish_gizmo(&before);
                 }
                 if self.live.gizmos.drag_to(Pixel::new(x, y)).is_ok() {
-                    for (handle, _) in &before {
-                        if let Some(local) = self.subject_local(*handle) {
-                            let _ = self.scene.set_local(*handle, local);
-                        }
+                    for start in &before {
+                        self.preview_gizmo(start);
                     }
                 }
                 return Ok(());
@@ -418,7 +493,7 @@ impl Editor {
                 if released {
                     self.live.drag = Drag::None;
                     if let Some(leaf) = leaf_of(Leaf::Outliner) {
-                        return self.hierarchy_pointer(leaf.content, x, y, false, input.shift);
+                        return self.hierarchy_pointer(leaf.content, x, y, false, input.shift || input.ctrl);
                     }
                 }
                 return Ok(());
@@ -439,12 +514,12 @@ impl Editor {
         }
         if pressed {
             self.live.note.clear();
-            return self.press(&placed, x, y, input.shift);
+            return self.press(&placed, x, y, input.shift || input.ctrl);
         }
         Ok(())
     }
 
-    fn press(&mut self, placed: &dock::Layout, x: f32, y: f32, shift: bool) -> Result<(), String> {
+    fn press(&mut self, placed: &dock::Layout, x: f32, y: f32, toggle: bool) -> Result<(), String> {
         let leaf_of = |leaf: Leaf| placed.leaves.iter().find(|item| item.leaf == leaf).copied();
         let viewport = leaf_of(Leaf::Viewport);
         if let Some(bar) = placed.splitters.iter().find(|bar| inside(bar.rect, x, y)) {
@@ -461,24 +536,29 @@ impl Editor {
                 return Ok(());
             }
             if inside(leaf.content, x, y) {
-                if self.live.gizmos.begin(Pixel::new(x, y)).is_ok() {
+                // A shift or control click picks, even on a handle's pixels.
+                if !toggle && self.live.gizmos.begin(Pixel::new(x, y)).is_ok() {
                     let before = self
                         .selected()
                         .into_iter()
-                        .map(|handle| (handle, self.scene.local_transform(handle)))
+                        .map(|handle| GizmoStart {
+                            handle,
+                            pose: self.scene.local_transform(handle),
+                            dims: self.dims_of(handle),
+                        })
                         .collect();
                     self.live.drag = Drag::Gizmo(before);
                     return Ok(());
                 }
                 let ray = self.picture().ray(Pixel::new(x, y));
                 let direction = ray.direction.normalize();
-                return self.apply_pick(ray.origin, direction, shift);
+                return self.apply_pick(ray.origin, direction, toggle);
             }
         }
         if let Some(leaf) = leaf_of(Leaf::Outliner) {
             if inside(leaf.content, x, y) {
                 self.live.drag = Drag::Hierarchy;
-                return self.hierarchy_pointer(leaf.content, x, y, true, shift);
+                return self.hierarchy_pointer(leaf.content, x, y, true, toggle);
             }
         }
         if let Some(leaf) = leaf_of(Leaf::Inspector) {
@@ -495,19 +575,6 @@ impl Editor {
                 }
             }
         }
-        if let Some(leaf) = leaf_of(Leaf::Bottom) {
-            if inside(leaf.content, x, y) && y < leaf.content.y + 22.0 {
-                let count = u32::try_from(self.pages.len()).unwrap_or(1).max(1);
-                let slot = leaf.content.w / f32::from(u16::try_from(count).unwrap_or(1));
-                let mut index = 0_u32;
-                let mut left = leaf.content.x + slot;
-                while left <= x && index + 1 < count {
-                    index += 1;
-                    left += slot;
-                }
-                self.debug_tab = index;
-            }
-        }
         Ok(())
     }
 
@@ -522,31 +589,59 @@ impl Editor {
         Ok(())
     }
 
+    /// Show a drag on the open scene. A move writes the position, a turn
+    /// writes the rotation, and a scale writes the sizes the renderer draws.
+    fn preview_gizmo(&mut self, start: &GizmoStart) {
+        let Some(after) = self.subject_local(start.handle) else {
+            return;
+        };
+        let mut pose = start.pose;
+        match self.live.gizmos.mode() {
+            Mode::Translate => pose.translation = after.translation,
+            Mode::Rotate => pose.rotation = after.rotation,
+            Mode::Scale => {
+                for (field, value) in scaled_dims(&start.dims, ratio(after.scale, start.pose.scale)) {
+                    let _ = self.write_number(start.handle, field, value);
+                }
+            }
+        }
+        let _ = self.scene.set_local(start.handle, pose);
+    }
+
     /// Put the dragged objects back, then write the result as one undo step.
-    fn finish_gizmo(
-        &mut self,
-        before: &[(SceneHandle, genos_scene::LocalTransform)],
-    ) -> Result<(), String> {
+    fn finish_gizmo(&mut self, before: &[GizmoStart]) -> Result<(), String> {
+        let mode = self.live.gizmos.mode();
         let committed = self.live.gizmos.end().unwrap_or(false);
         let mut list = Vec::new();
-        for (handle, pose) in before {
-            let after = self.subject_local(*handle);
-            let _ = self.scene.set_local(*handle, *pose);
+        for start in before {
+            let after = self.subject_local(start.handle);
+            let _ = self.scene.set_local(start.handle, start.pose);
+            for (field, value) in &start.dims {
+                let _ = self.write_number(start.handle, field, *value);
+            }
             let Some(after) = after.filter(|_| committed) else {
                 continue;
             };
-            if after.translation != pose.translation {
-                list.push((*handle, "x".to_string(), format!("{}", after.translation.x)));
-                list.push((*handle, "y".to_string(), format!("{}", after.translation.y)));
-                list.push((*handle, "z".to_string(), format!("{}", after.translation.z)));
-            }
-            if after.rotation != pose.rotation {
-                let r = after.rotation;
-                list.push((*handle, "rotation".to_string(), format!("{} {} {} {}", r.x, r.y, r.z, r.w)));
-            }
-            if after.scale != pose.scale {
-                let s = after.scale;
-                list.push((*handle, "scale".to_string(), format!("{} {} {}", s.x, s.y, s.z)));
+            let handle = start.handle;
+            match mode {
+                Mode::Translate if after.translation != start.pose.translation => {
+                    list.push((handle, "x".to_string(), format!("{}", after.translation.x)));
+                    list.push((handle, "y".to_string(), format!("{}", after.translation.y)));
+                    list.push((handle, "z".to_string(), format!("{}", after.translation.z)));
+                }
+                Mode::Rotate if after.rotation != start.pose.rotation => {
+                    let r = after.rotation;
+                    list.push((handle, "rotation".to_string(), format!("{} {} {} {}", r.x, r.y, r.z, r.w)));
+                }
+                Mode::Scale => {
+                    let now = scaled_dims(&start.dims, ratio(after.scale, start.pose.scale));
+                    for ((field, value), (_, was)) in now.into_iter().zip(&start.dims) {
+                        if (value - was).abs() > f32::EPSILON {
+                            list.push((handle, field.to_string(), format!("{value}")));
+                        }
+                    }
+                }
+                Mode::Translate | Mode::Rotate => {}
             }
         }
         if list.is_empty() {
@@ -652,7 +747,7 @@ impl Editor {
             match leaf.leaf {
                 Leaf::Outliner => self.paint_hierarchy(&mut rects, leaf.content),
                 Leaf::Inspector => self.paint_inspector(&mut rects, leaf.content),
-                Leaf::Bottom => self.paint_debug(&mut rects, leaf.content),
+                Leaf::Bottom => {}
                 Leaf::Viewport => {
                     viewport = leaf.content;
                     let mode = self.gizmo_mode();
@@ -728,38 +823,6 @@ impl Editor {
             text(out, &self.live.note, content.x + 6.0, y + 4.0, [0.9, 0.5, 0.4], clip);
         }
     }
-
-    fn paint_debug(&self, out: &mut Vec<Paint>, content: Rect) {
-        let count = self.pages.len().max(1);
-        let slot = content.w / f32::from(u16::try_from(count).unwrap_or(1));
-        let mut x = content.x;
-        for (index, page) in self.pages.iter().enumerate() {
-            let tab = Rect { x, y: content.y, w: (slot - 2.0).max(0.0), h: 20.0 };
-            let on = u32::try_from(index).is_ok_and(|at| at == self.debug_tab);
-            fill(out, tab, if on { SELECT } else { BUTTON });
-            let fitted = crate::checks::fit_tab(&page.title, tab.w - 6.0);
-            text(out, &fitted, tab.x + 4.0, tab.y + 2.0, TEXT, tab.w - 6.0);
-            x += slot;
-        }
-        let page = usize::try_from(self.debug_tab).ok().and_then(|at| self.pages.get(at));
-        let Some(page) = page else {
-            return;
-        };
-        let mut y = content.y + 26.0;
-        let mut column = content.x + 6.0;
-        let width = 300.0_f32.min(content.w);
-        for row in &page.rows {
-            if y + 18.0 > content.y + content.h {
-                y = content.y + 26.0;
-                column += width;
-            }
-            if column + width > content.x + content.w + 1.0 {
-                break;
-            }
-            text(out, &row.setting, column, y, DIM, width - 12.0);
-            y += 18.0;
-        }
-    }
 }
 
 /// Panel fills first, then text. A fill never covers a label.
@@ -776,4 +839,34 @@ fn short_number(text: &str) -> String {
         .map(|part| part.parse::<f32>().map_or_else(|_| part.to_string(), |value| format!("{value:.3}")))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The sizes a scale drag writes, from the sizes it started with and the
+/// factor per axis. A square solid has one `size` for both ground axes, so
+/// the axis that moved sets it. The height grows up from the base.
+fn scaled_dims(start: &[(&'static str, f32)], factor: Vec3) -> Vec<(&'static str, f32)> {
+    start
+        .iter()
+        .map(|(field, value)| {
+            let by = match *field {
+                "half_x" => factor.x,
+                "half_z" => factor.z,
+                "height" => factor.y,
+                _ => {
+                    if (factor.x - 1.0).abs() >= (factor.z - 1.0).abs() {
+                        factor.x
+                    } else {
+                        factor.z
+                    }
+                }
+            };
+            (*field, (value * by).max(0.01))
+        })
+        .collect()
+}
+
+/// `a` over `b` on each axis. A zero axis in `b` counts as 1.
+fn ratio(a: Vec3, b: Vec3) -> Vec3 {
+    let part = |a: f32, b: f32| if b.abs() > f32::EPSILON { a / b } else { a };
+    Vec3::new(part(a.x, b.x), part(a.y, b.y), part(a.z, b.z))
 }

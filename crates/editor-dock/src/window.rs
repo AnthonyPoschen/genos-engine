@@ -257,38 +257,20 @@ impl Editor {
             .get("do")
             .and_then(Value::as_str)
             .ok_or("drive needs a do string")?;
+        self.drive_action(action, &value)
+    }
+
+    fn drive_action(&mut self, action: &str, value: &Value) -> Result<(), String> {
         match action {
             "open_demo" => self.open_demo(),
-            "select" => {
-                let index = value
-                    .get("index")
-                    .and_then(Value::as_i64)
-                    .ok_or("select needs index")?;
-                let generation = value
-                    .get("generation")
-                    .and_then(Value::as_i64)
-                    .ok_or("select needs generation")?;
-                let index = u32::try_from(index).map_err(|_| "select index is not a handle")?;
-                let generation =
-                    u32::try_from(generation).map_err(|_| "select generation is not a handle")?;
-                let Some(handle) = SceneHandle::new(index, generation) else {
-                    self.stale_rejects = self.stale_rejects.saturating_add(1);
-                    return Err("scene handle is stale".into());
-                };
-                self.select(handle)?;
-            }
-            "select_name" => {
-                let name = value
-                    .get("name")
+            "select" => self.drive_select(value)?,
+            "select_name" => self.drive_select_name(value)?,
+            "gizmo" => {
+                let mode = value
+                    .get("mode")
                     .and_then(Value::as_str)
-                    .ok_or("select_name needs name")?;
-                let handle = self
-                    .rows
-                    .iter()
-                    .find(|row| row.name == name)
-                    .map(|row| row.handle)
-                    .ok_or_else(|| format!("no row named {name}"))?;
-                self.select(handle)?;
+                    .ok_or("gizmo needs mode")?;
+                self.set_gizmo_mode(mode)?;
             }
             "command" => {
                 let id = value
@@ -297,36 +279,11 @@ impl Editor {
                     .ok_or("command needs id")?;
                 self.run(id)?;
             }
-            "pointer" => {
-                let x = value
-                    .get("x")
-                    .and_then(Value::as_f64)
-                    .ok_or("pointer needs x")?;
-                let y = value
-                    .get("y")
-                    .and_then(Value::as_f64)
-                    .ok_or("pointer needs y")?;
-                let down = value.get("down").and_then(Value::as_bool).unwrap_or(false);
-                let shift = value.get("shift").and_then(Value::as_bool).unwrap_or(false);
-                self.pointer(px(x)?, px(y)?, down, shift)?;
-            }
+            "pointer" => self.drive_pointer(value)?,
             "set_field" | "rename" | "reparent" | "pick" | "aim" => {
-                self.drive_edit(action, &value)?;
+                self.drive_edit(action, value)?;
             }
-            "ratio" => {
-                let id = value
-                    .get("id")
-                    .and_then(Value::as_i64)
-                    .ok_or("ratio needs id")?;
-                let ratio = value
-                    .get("ratio")
-                    .and_then(Value::as_f64)
-                    .ok_or("ratio needs ratio")?;
-                let id = u32::try_from(id).map_err(|_| "ratio id is not a split")?;
-                if !dock::set_ratio(&mut self.root, id, px(ratio)?) {
-                    return Err(format!("no split {id}"));
-                }
-            }
+            "ratio" => self.drive_ratio(value)?,
             "viewport" => {
                 let w = value
                     .get("w")
@@ -339,6 +296,69 @@ impl Editor {
                 self.viewport = [px(w)?, px(h)?];
             }
             other => return Err(format!("unknown drive {other}")),
+        }
+        Ok(())
+    }
+
+    fn drive_select(&mut self, value: &Value) -> Result<(), String> {
+        let index = value
+            .get("index")
+            .and_then(Value::as_i64)
+            .ok_or("select needs index")?;
+        let generation = value
+            .get("generation")
+            .and_then(Value::as_i64)
+            .ok_or("select needs generation")?;
+        let index = u32::try_from(index).map_err(|_| "select index is not a handle")?;
+        let generation =
+            u32::try_from(generation).map_err(|_| "select generation is not a handle")?;
+        let Some(handle) = SceneHandle::new(index, generation) else {
+            self.stale_rejects = self.stale_rejects.saturating_add(1);
+            return Err("scene handle is stale".into());
+        };
+        self.select(handle)
+    }
+
+    fn drive_select_name(&mut self, value: &Value) -> Result<(), String> {
+        let name = value
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or("select_name needs name")?;
+        let handle = self
+            .rows
+            .iter()
+            .find(|row| row.name == name)
+            .map(|row| row.handle)
+            .ok_or_else(|| format!("no row named {name}"))?;
+        self.select(handle)
+    }
+
+    fn drive_pointer(&mut self, value: &Value) -> Result<(), String> {
+        let x = value
+            .get("x")
+            .and_then(Value::as_f64)
+            .ok_or("pointer needs x")?;
+        let y = value
+            .get("y")
+            .and_then(Value::as_f64)
+            .ok_or("pointer needs y")?;
+        let down = value.get("down").and_then(Value::as_bool).unwrap_or(false);
+        let shift = value.get("shift").and_then(Value::as_bool).unwrap_or(false);
+        self.pointer(px(x)?, px(y)?, down, shift)
+    }
+
+    fn drive_ratio(&mut self, value: &Value) -> Result<(), String> {
+        let id = value
+            .get("id")
+            .and_then(Value::as_i64)
+            .ok_or("ratio needs id")?;
+        let ratio = value
+            .get("ratio")
+            .and_then(Value::as_f64)
+            .ok_or("ratio needs ratio")?;
+        let id = u32::try_from(id).map_err(|_| "ratio id is not a split")?;
+        if !dock::set_ratio(&mut self.root, id, px(ratio)?) {
+            return Err(format!("no split {id}"));
         }
         Ok(())
     }
@@ -528,7 +548,7 @@ impl Editor {
         x: f32,
         y: f32,
         down: bool,
-        shift: bool,
+        toggle: bool,
     ) -> Result<(), String> {
         let hit = self.row_at(content, y);
         if down {
@@ -536,8 +556,8 @@ impl Editor {
                 return Ok(());
             };
             self.drag = Some(handle);
-            if shift {
-                self.select_add(handle)?;
+            if toggle {
+                self.select_toggle(handle)?;
             } else {
                 self.select(handle)?;
             }
@@ -678,6 +698,39 @@ impl Editor {
             }
         }
         list
+    }
+
+    /// Drop the selection and the inspector's object.
+    fn clear_selection(&mut self) {
+        self.selection = None;
+        self.inspector = None;
+        self.extra.clear();
+    }
+
+    /// A shift or control click: a selected object leaves the group, and an
+    /// unselected one joins it. The next in the group becomes the primary
+    /// when the primary leaves.
+    fn select_toggle(&mut self, handle: SceneHandle) -> Result<(), String> {
+        if self.rows.iter().all(|row| row.handle != handle) {
+            self.stale_rejects = self.stale_rejects.saturating_add(1);
+            return Err("scene handle is stale".into());
+        }
+        if self.extra.contains(&handle) {
+            self.extra.retain(|other| *other != handle);
+        } else if self.selection == Some(handle) {
+            if self.extra.is_empty() {
+                self.clear_selection();
+            } else {
+                let next = self.extra.remove(0);
+                self.selection = Some(next);
+                if !self.split_selection {
+                    self.inspector = Some(next);
+                }
+            }
+        } else {
+            return self.select_add(handle);
+        }
+        Ok(())
     }
 
     fn select_add(&mut self, handle: SceneHandle) -> Result<(), String> {
@@ -1215,21 +1268,45 @@ impl Editor {
         Ok(())
     }
 
-    fn apply_pick(&mut self, origin: Vec3, direction: Vec3, shift: bool) -> Result<(), String> {
+    fn apply_pick(&mut self, origin: Vec3, direction: Vec3, toggle: bool) -> Result<(), String> {
         let hit = pick::pick_ray(&self.scene, origin, direction);
         self.last_pick = hit;
         if let Some(handle) = hit.handle {
-            if shift {
-                self.select_add(handle)?;
+            if toggle {
+                self.select_toggle(handle)?;
             } else {
                 self.select(handle)?;
             }
-        } else if !shift {
-            self.selection = None;
-            self.inspector = None;
-            self.extra.clear();
+        } else if !toggle {
+            self.clear_selection();
         }
         Ok(())
+    }
+
+    /// The sizes a scale writes, as numbers: `size`, `height`, `half_x`, `half_z`.
+    fn dims_of(&self, handle: SceneHandle) -> Vec<(&'static str, f32)> {
+        ["size", "height", "half_x", "half_z"]
+            .into_iter()
+            .filter_map(|field| {
+                let text = self.scene.get_field(handle, field).ok()?;
+                Some((field, text.parse::<f32>().ok()?))
+            })
+            .collect()
+    }
+
+    /// From the position (the base) to the middle of the box the renderer
+    /// draws: half the height above the base.
+    fn pivot_offset(&self, handle: SceneHandle) -> Vec3 {
+        let number = |field: &str| {
+            self.scene
+                .get_field(handle, field)
+                .ok()
+                .and_then(|text| text.parse::<f32>().ok())
+        };
+        match number("height") {
+            Some(height) => Vec3::new(0.0, number("base").unwrap_or(0.0) + height * 0.5, 0.0),
+            None => Vec3::ZERO,
+        }
     }
 
     fn push_step(&mut self, step: Step) {
