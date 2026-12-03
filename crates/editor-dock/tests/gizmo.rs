@@ -331,22 +331,6 @@ fn the_first_of_the_group_can_leave_and_the_next_takes_over() {
 }
 
 #[test]
-fn the_hierarchy_toggles_the_same_way() {
-    let mut editor = editor();
-    let rows: Vec<[f32; 2]> = ["Solid 1", "Solid 2"]
-        .into_iter()
-        .map(|name| editor.row_pixel(name).expect("row"))
-        .collect();
-    click_at(&mut editor, rows[0], false, false);
-    click_at(&mut editor, rows[1], false, true);
-    assert_eq!(editor.selection().len(), 2);
-    click_at(&mut editor, rows[1], false, true);
-    assert_eq!(editor.selection().len(), 1);
-    click_at(&mut editor, rows[0], true, false);
-    assert_eq!(editor.selection(), Vec::new());
-}
-
-#[test]
 fn a_click_on_empty_space_clears_the_selection_and_escape_does_too() {
     let mut editor = editor();
     let (a, b) = (middle_of(&editor, 0), middle_of(&editor, 1));
@@ -366,23 +350,11 @@ fn a_click_on_empty_space_clears_the_selection_and_escape_does_too() {
 }
 
 #[test]
-fn dragging_a_row_onto_another_still_parents_it() {
+fn an_agent_reparents_one_solid_onto_another() {
     let mut editor = editor();
-    let from = editor.row_pixel("Solid 2").expect("row");
-    let onto = editor.row_pixel("Solid 1").expect("row");
-    for (at, left) in [(from, false), (from, true), (onto, true), (onto, false)] {
-        editor
-            .input(&EditorInput {
-                x: at[0],
-                y: at[1],
-                buttons: [left, false, false],
-                ..EditorInput::default()
-            })
-            .expect("input");
-    }
-    let json = genos_json::parse(&editor.inspect()).expect("json");
-    let text = genos_json::encode(&json);
-    assert!(text.contains("Solid 2"), "{text}");
+    editor
+        .drive(r#"{"do":"reparent","child":"Solid 2","parent":"Solid 1"}"#)
+        .expect("reparent");
     let child = editor.scene().solid_handle(1).expect("solid");
     let parent = editor.scene().solid_handle(0).expect("solid");
     let link = editor

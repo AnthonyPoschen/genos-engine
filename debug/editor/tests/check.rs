@@ -9,7 +9,6 @@ fn help_lists_the_arguments() {
     let options = parse_args(["--help".to_string()]).expect("parse");
     let text = execute(&options).expect("help");
     assert!(text.contains("--out"));
-    assert!(text.contains("--mutate"));
     assert!(text.contains("GENOS_EDITOR_OUT"));
 }
 
@@ -18,7 +17,6 @@ fn out_wins_over_the_mirror() {
     let mut options = Options {
         check: true,
         out: Some("given".into()),
-        mutate: None,
         help: false,
     };
     apply_mirror(&mut options, Some("mirrored".into())).expect("mirror");
@@ -31,7 +29,6 @@ fn an_empty_mirror_is_an_error() {
     let mut options = Options {
         check: false,
         out: None,
-        mutate: None,
         help: false,
     };
     assert!(apply_mirror(&mut options, Some(String::new())).is_err());

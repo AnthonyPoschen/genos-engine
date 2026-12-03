@@ -107,7 +107,9 @@ pub struct Layout {
     pub splitters: Vec<SplitterGeom>,
 }
 
-/// The prototype dock: outliner | viewport | inspector, and a bottom leaf.
+/// The editor's layout: the viewport and the selection panel side by side,
+/// and a bottom leaf. There is no hierarchy panel: a person picks in the
+/// viewport.
 #[must_use]
 pub fn editor_tree() -> DockNode {
     DockNode::Split(Split {
@@ -117,12 +119,31 @@ pub fn editor_tree() -> DockNode {
         first: Box::new(DockNode::Split(Split {
             id: 2,
             vertical: false,
-            ratio: 0.18,
+            ratio: 0.70,
+            first: Box::new(DockNode::Leaf(Leaf::Viewport)),
+            second: Box::new(DockNode::Leaf(Leaf::Inspector)),
+        })),
+        second: Box::new(DockNode::Leaf(Leaf::Bottom)),
+    })
+}
+
+/// The curve-editor demo's layout: outliner | viewport | inspector, and a
+/// bottom leaf.
+#[must_use]
+pub fn shell_tree() -> DockNode {
+    DockNode::Split(Split {
+        id: 1,
+        vertical: true,
+        ratio: 0.62,
+        first: Box::new(DockNode::Split(Split {
+            id: 2,
+            vertical: false,
+            ratio: 0.22,
             first: Box::new(DockNode::Leaf(Leaf::Outliner)),
             second: Box::new(DockNode::Split(Split {
                 id: 3,
                 vertical: false,
-                ratio: 0.62,
+                ratio: 0.68,
                 first: Box::new(DockNode::Leaf(Leaf::Viewport)),
                 second: Box::new(DockNode::Leaf(Leaf::Inspector)),
             })),

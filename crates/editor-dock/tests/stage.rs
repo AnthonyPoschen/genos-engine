@@ -3,19 +3,13 @@
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use genos_editor_dock::{
-    check_key, check_label, f_key_only, fit_tab, prove, tab_keeps_words, Editor, HIERARCHY_ROW_H,
+    check_key, check_label, f_key_only, fit_tab, prove, tab_keeps_words, Editor,
 };
 use genos_json::Value;
 
 #[test]
-fn a_select_shows_the_same_handle_in_the_inspector() {
-    prove(false).expect("stage 1");
-}
-
-#[test]
-fn a_split_selection_fails_the_check() {
-    let err = prove(true).expect_err("planted split");
-    assert!(err.contains("inspector"), "{err}");
+fn a_select_shows_the_same_object_in_the_selection_panel() {
+    prove().expect("stage 1");
 }
 
 /// One data line of `menu.txt`: tab, then setting. Comments and blanks are out.
@@ -153,54 +147,4 @@ fn a_stale_handle_is_rejected_and_a_snapshot_restores() {
         .and_then(Value::as_i64)
         .expect("counter");
     assert_eq!(rejects, 1);
-}
-
-#[test]
-fn a_pointer_on_a_row_selects_that_handle() {
-    let mut editor = Editor::new();
-    editor.open_demo();
-    let report = genos_json::parse(&editor.inspect()).expect("json");
-    assert_eq!(
-        report.get("inspector_kind").and_then(Value::as_str),
-        Some("floor")
-    );
-    let rows = report.get("rows").and_then(Value::as_array).expect("rows");
-    let solid_at = rows
-        .iter()
-        .position(|row| row.get("name").and_then(Value::as_str) == Some("Solid 1"))
-        .expect("solid row");
-    let leaves = report
-        .get("leaves")
-        .and_then(Value::as_array)
-        .expect("leaves");
-    let hierarchy = leaves
-        .iter()
-        .find(|leaf| leaf.get("name").and_then(Value::as_str) == Some("hierarchy"))
-        .expect("hierarchy");
-    let x = hierarchy.get("x").and_then(Value::as_f64).expect("x") + 4.0;
-    let row = f64::from(u32::try_from(solid_at).expect("row index"));
-    let y = hierarchy.get("y").and_then(Value::as_f64).expect("y")
-        + row * f64::from(HIERARCHY_ROW_H)
-        + 4.0;
-    let text = format!(r#"{{"do":"pointer","x":{x},"y":{y},"down":true}}"#);
-    editor.drive(&text).expect("pointer");
-    let after = genos_json::parse(&editor.inspect()).expect("json");
-    assert_eq!(
-        after.get("inspector_kind").and_then(Value::as_str),
-        Some("solid")
-    );
-    let solid = rows
-        .iter()
-        .find(|row| row.get("name").and_then(Value::as_str) == Some("Solid 1"))
-        .expect("solid");
-    assert_eq!(
-        after.get("selection").and_then(|value| value.get("index")),
-        solid.get("index")
-    );
-    assert_eq!(
-        after
-            .get("inspector")
-            .and_then(|value| value.get("generation")),
-        solid.get("generation")
-    );
 }

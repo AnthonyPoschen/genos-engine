@@ -1,4 +1,4 @@
-//! The editor window: hierarchy, viewport, inspector, and debug pages.
+//! The editor window: viewport, selection panel, and debug pages.
 //!
 //! The dock tree is [`genos_ui::dock::editor_tree`]. This crate paints the
 //! leaves and owns the selection. It does not open a window and it does not
@@ -20,12 +20,9 @@ use crate::debug_panel::DebugPanel;
 use crate::pages::{self, DebugPage};
 use crate::pick::{self, Pick};
 
-/// Height of one hierarchy row, in pixels. A pointer test uses this so a
-/// click lands on a row instead of the gap the layout does not draw.
-pub const HIERARCHY_ROW_H: f32 = 20.0;
 const VIEW: [f32; 2] = [1280.0, 720.0];
 
-/// One hierarchy row.
+/// One object in the scene: its handle, name, kind, and parent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
     handle: SceneHandle,
@@ -39,7 +36,6 @@ struct Row {
 #[derive(Clone, Debug)]
 struct Shot {
     selection: Option<SceneHandle>,
-    inspector: Option<SceneHandle>,
     debug_tab: u32,
     palette: bool,
     frame: [f32; 3],
@@ -56,15 +52,11 @@ pub struct Editor {
     root: DockNode,
     scene: Scene,
     rows: Vec<Row>,
-    expanded: Vec<u32>,
     selection: Option<SceneHandle>,
-    inspector: Option<SceneHandle>,
     debug_tab: u32,
     palette: bool,
     frame: [f32; 3],
     viewport: [f32; 2],
-    /// Selects in the tree and leaves the inspector on the previous handle.
-    split_selection: bool,
     stale_rejects: u32,
     shot: Option<Shot>,
     pages: Vec<DebugPage>,
@@ -76,7 +68,6 @@ pub struct Editor {
     extra: Vec<SceneHandle>,
     undo: Vec<Step>,
     redo: Vec<Step>,
-    drag: Option<SceneHandle>,
     /// When set, a viewport click uses this ray instead of the camera.
     aim: Option<(Vec3, Vec3)>,
     last_pick: Pick,
@@ -97,14 +88,11 @@ impl Editor {
             root: dock::editor_tree(),
             scene,
             rows: Vec::new(),
-            expanded: Vec::new(),
             selection: None,
-            inspector: None,
             debug_tab: 0,
             palette: false,
             frame: [0.0, 0.0, 0.0],
             viewport: VIEW,
-            split_selection: false,
             stale_rejects: 0,
             shot: None,
             pages: pages::debug_pages(),
@@ -113,7 +101,6 @@ impl Editor {
             extra: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
-            drag: None,
             aim: None,
             last_pick: Pick {
                 handle: None,
@@ -126,11 +113,6 @@ impl Editor {
         };
         editor.rebuild();
         editor
-    }
-
-    /// Plant the check's bug: a select updates the tree and not the inspector.
-    pub fn split_selection(&mut self) {
-        self.split_selection = true;
     }
 
     /// Replace the open scene with a floor, a wall, a child solid, and a light.
@@ -170,14 +152,13 @@ impl Editor {
         self.extra.clear();
         self.undo.clear();
         self.redo.clear();
-        self.drag = None;
         self.rebuild();
         let handle = self.scene.floor_handle();
         let _ = self.select(handle);
         self.remember();
     }
 
-    /// JSON the agent reads: leaves, selection, inspector, frame, debug rows.
+    /// JSON the agent reads: leaves, selection, bill, frame, debug rows.
     #[must_use]
     pub fn inspect(&self) -> String {
         let placed = dock::layout(&self.root, view_rect(self.viewport));
@@ -208,10 +189,9 @@ impl Editor {
             ("leaves", genos_json::array(leaves)),
             ("rows", genos_json::array(rows)),
             ("selection", handle_json(self.selection)),
-            ("inspector", handle_json(self.inspector)),
             (
-                "inspector_kind",
-                genos_json::string(self.kind_of(self.inspector).unwrap_or("")),
+                "selection_kind",
+                genos_json::string(self.kind_of(self.selection).unwrap_or("")),
             ),
             (
                 "frame",
@@ -416,7 +396,6 @@ impl Editor {
     pub fn remember(&mut self) {
         self.shot = Some(Shot {
             selection: self.selection,
-            inspector: self.inspector,
             debug_tab: self.debug_tab,
             palette: self.palette,
             frame: self.frame,
@@ -427,12 +406,10 @@ impl Editor {
     pub fn restore(&mut self) {
         let Some(shot) = self.shot.clone() else {
             self.selection = None;
-            self.inspector = None;
             self.frame = [0.0, 0.0, 0.0];
             return;
         };
         self.selection = shot.selection;
-        self.inspector = shot.inspector;
         self.debug_tab = shot.debug_tab;
         self.palette = shot.palette;
         self.frame = shot.frame;
@@ -457,7 +434,7 @@ impl Editor {
         Ok(())
     }
 
-    /// Select `handle` and show it in the inspector.
+    /// Select `handle` and frame it.
     ///
     /// # Errors
     ///
@@ -470,11 +447,8 @@ impl Editor {
         self.selection = Some(handle);
         self.extra.clear();
         self.live.reset_panel();
-        if !self.split_selection {
-            self.inspector = Some(handle);
-            if let Some(point) = self.world_of(handle) {
-                self.frame = point;
-            }
+        if let Some(point) = self.world_of(handle) {
+            self.frame = point;
         }
         Ok(())
     }
@@ -560,15 +534,6 @@ impl Editor {
         if let Some(leaf) = placed
             .leaves
             .iter()
-            .find(|leaf| leaf.leaf == Leaf::Outliner)
-        {
-            if inside(leaf.content, x, y) {
-                return self.hierarchy_pointer(leaf.content, x, y, down, shift);
-            }
-        }
-        if let Some(leaf) = placed
-            .leaves
-            .iter()
             .find(|leaf| leaf.leaf == Leaf::Viewport)
         {
             if inside(leaf.content, x, y) && down {
@@ -579,40 +544,6 @@ impl Editor {
                 return self.apply_pick(origin, direction, shift);
             }
         }
-        Ok(())
-    }
-
-    fn hierarchy_pointer(
-        &mut self,
-        content: Rect,
-        x: f32,
-        y: f32,
-        down: bool,
-        toggle: bool,
-    ) -> Result<(), String> {
-        let hit = self.row_at(content, y);
-        if down {
-            let Some(handle) = hit else {
-                return Ok(());
-            };
-            self.drag = Some(handle);
-            if toggle {
-                self.select_toggle(handle)?;
-            } else {
-                self.select(handle)?;
-            }
-            return Ok(());
-        }
-        let Some(from) = self.drag.take() else {
-            return Ok(());
-        };
-        let Some(to) = hit else {
-            return Ok(());
-        };
-        if to != from {
-            self.reparent(from, to)?;
-        }
-        let _ = (x, y);
         Ok(())
     }
 
@@ -662,33 +593,7 @@ impl Editor {
         for handle in roots {
             walk(&flat, handle, 0, &mut rows);
         }
-        self.expanded = rows.iter().map(|row| row.handle.index()).collect();
         self.rows = rows;
-    }
-
-    fn visible_rows(&self) -> Vec<Row> {
-        let mut out = Vec::new();
-        for row in &self.rows {
-            if self.row_shown(row) {
-                out.push(row.clone());
-            }
-        }
-        out
-    }
-
-    fn row_shown(&self, row: &Row) -> bool {
-        let mut cursor = row.parent;
-        while let Some(handle) = cursor {
-            if !self.expanded.contains(&handle.index()) {
-                return false;
-            }
-            cursor = self
-                .rows
-                .iter()
-                .find(|item| item.handle == handle)
-                .and_then(|item| item.parent);
-        }
-        true
     }
 
     fn world_of(&self, handle: SceneHandle) -> Option<[f32; 3]> {
@@ -730,18 +635,6 @@ impl Editor {
             .ok_or_else(|| format!("no row named {name}"))
     }
 
-    fn row_at(&self, content: Rect, y: f32) -> Option<SceneHandle> {
-        let rows = self.visible_rows();
-        let mut cursor = content.y;
-        for row in &rows {
-            if y >= cursor && y < cursor + HIERARCHY_ROW_H {
-                return Some(row.handle);
-            }
-            cursor += HIERARCHY_ROW_H;
-        }
-        None
-    }
-
     fn selected(&self) -> Vec<SceneHandle> {
         let mut list = Vec::new();
         if let Some(handle) = self.selection {
@@ -755,10 +648,9 @@ impl Editor {
         list
     }
 
-    /// Drop the selection and the inspector's object.
+    /// Drop the selection.
     fn clear_selection(&mut self) {
         self.selection = None;
-        self.inspector = None;
         self.extra.clear();
     }
 
@@ -778,9 +670,6 @@ impl Editor {
             } else {
                 let next = self.extra.remove(0);
                 self.selection = Some(next);
-                if !self.split_selection {
-                    self.inspector = Some(next);
-                }
             }
         } else {
             return self.select_add(handle);
@@ -815,7 +704,7 @@ impl Editor {
     }
 
     fn field_json(&self) -> Vec<Value> {
-        let Some(handle) = self.inspector.or(self.selection) else {
+        let Some(handle) = self.selection else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -840,8 +729,8 @@ impl Editor {
     }
 
     fn row_values(&self) -> Vec<Value> {
-        self.visible_rows()
-            .into_iter()
+        self.rows
+            .iter()
             .map(|row| {
                 genos_json::object([
                     ("name", genos_json::string(row.name.clone())),
@@ -1041,7 +930,6 @@ impl Editor {
         self.forget(handle)?;
         self.push_step(Step::Death(snapshot));
         self.selection = None;
-        self.inspector = None;
         self.extra.clear();
         self.rebuild();
         Ok(())
@@ -1121,7 +1009,6 @@ impl Editor {
                 let handle = self.row_named(&snapshot.name)?;
                 self.forget(handle)?;
                 self.selection = None;
-                self.inspector = None;
                 Ok(())
             }
         }
@@ -1723,19 +1610,21 @@ fn view_rect(viewport: [f32; 2]) -> Rect {
 
 fn leaf_name(leaf: Leaf) -> &'static str {
     match leaf {
-        Leaf::Outliner => "hierarchy",
+        Leaf::Outliner => "outliner",
         Leaf::Viewport => "viewport",
         Leaf::Inspector => "selection",
         Leaf::Bottom => "debug",
     }
 }
 
+/// The editor's tree has no outliner. The shared enum keeps one for the
+/// curve-editor demo shell, which the editor never lays out.
 fn leaf_title(leaf: Leaf) -> &'static str {
     match leaf {
-        Leaf::Outliner => LEAF_TITLES[0],
-        Leaf::Viewport => LEAF_TITLES[1],
-        Leaf::Inspector => LEAF_TITLES[2],
-        Leaf::Bottom => LEAF_TITLES[3],
+        Leaf::Outliner => leaf.title(),
+        Leaf::Viewport => LEAF_TITLES[0],
+        Leaf::Inspector => LEAF_TITLES[1],
+        Leaf::Bottom => LEAF_TITLES[2],
     }
 }
 
@@ -1858,18 +1747,15 @@ fn command_json() -> Value {
     genos_json::array(items)
 }
 
-/// Open the demo, select the child solid, and require the inspector to match.
+/// Open the demo, select the child solid, and require the selection and its bill to match.
 ///
 /// # Errors
 ///
 /// The selection, the frame, a tab, or a menu label failed the check.
-pub fn prove(split_selection: bool) -> Result<(), String> {
+pub fn prove() -> Result<(), String> {
     let mut editor = Editor::new();
     if editor.page_titles().is_empty() {
         return Err("debug menu produced no pages".into());
-    }
-    if split_selection {
-        editor.split_selection();
     }
     editor.drive(r#"{"do":"open_demo"}"#)?;
     editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#)?;
@@ -1880,27 +1766,35 @@ pub fn prove(split_selection: bool) -> Result<(), String> {
         .get("leaves")
         .and_then(Value::as_array)
         .ok_or("inspect has no leaves")?;
-    if leaves.len() != 4 {
+    if leaves.len() != 3 {
         return Err(format!("leaf count is {}", leaves.len()));
     }
     let names: Vec<&str> = leaves
         .iter()
         .filter_map(|leaf| leaf.get("name").and_then(Value::as_str))
         .collect();
-    if names != ["hierarchy", "viewport", "selection", "debug"] {
+    if names != ["viewport", "selection", "debug"] {
         return Err(format!("leaves are {names:?}"));
     }
     let selection = report.get("selection").ok_or("inspect has no selection")?;
-    let inspector = report.get("inspector").ok_or("inspect has no inspector")?;
-    if selection != inspector {
-        return Err("inspector handle differs from the selection".into());
+    let bill = report
+        .get("bill")
+        .and_then(Value::as_array)
+        .ok_or("inspect has no bill")?;
+    let object = bill
+        .iter()
+        .find(|row| row.get("label").and_then(Value::as_str) == Some("Object"))
+        .and_then(|row| row.get("value"))
+        .and_then(Value::as_str);
+    if object != Some("Solid 1") {
+        return Err(format!("the bill describes {object:?}, the selection is Solid 1"));
     }
     let kind = report
-        .get("inspector_kind")
+        .get("selection_kind")
         .and_then(Value::as_str)
         .unwrap_or("");
     if kind != "solid" {
-        return Err(format!("inspector kind is {kind}"));
+        return Err(format!("selection kind is {kind}"));
     }
     let frame = report
         .get("frame")

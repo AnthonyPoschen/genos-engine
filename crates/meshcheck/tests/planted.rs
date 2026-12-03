@@ -1,0 +1,195 @@
+//! Each check finds a bug planted in a small rigged box, and names where.
+
+#![expect(clippy::expect_used, reason = "tests fail by panicking")]
+
+use genos_meshcheck::{parse, run, Options, Report};
+
+const FACES: [(u32, [u32; 4]); 6] = [
+    (1, [1, 4, 3, 2]),
+    (2, [5, 6, 7, 8]),
+    (3, [1, 2, 6, 5]),
+    (4, [2, 3, 7, 6]),
+    (5, [3, 4, 8, 7]),
+    (6, [4, 1, 5, 8]),
+];
+
+/// A box with three bones: root under the bottom, upper and tip over the top.
+fn project(faces: &[(u32, [u32; 4])], weight_of_vertex_1: &str, uv_scale_face_1: f64) -> String {
+    let points = [
+        (1, [0, 0, 0]),
+        (2, [1, 0, 0]),
+        (3, [1, 1, 0]),
+        (4, [0, 1, 0]),
+        (5, [0, 0, 1]),
+        (6, [1, 0, 1]),
+        (7, [1, 1, 1]),
+        (8, [0, 1, 1]),
+    ];
+    let vertices: Vec<String> = points
+        .iter()
+        .map(|(id, p)| format!("\"{id}\":[{},{},{}]", p[0], p[1], p[2]))
+        .collect();
+    let face_list: Vec<String> = faces
+        .iter()
+        .map(|(id, c)| format!("\"{id}\":{c:?}"))
+        .collect();
+    let uvs: Vec<String> = faces
+        .iter()
+        .map(|(id, c)| {
+            let scale = if *id == 1 { uv_scale_face_1 } else { 1.0 };
+            let corners = [(0.0, 0.0), (scale, 0.0), (scale, 1.0), (0.0, 1.0)];
+            let each: Vec<String> = c
+                .iter()
+                .zip(corners)
+                .map(|(v, (u, w))| format!("\"{v}\":[{},{}]", u * 0.2, w * 0.2))
+                .collect();
+            format!("\"{id}\":{{{}}}", each.join(","))
+        })
+        .collect();
+    let mut weights = vec![format!("\"1\":{weight_of_vertex_1}")];
+    weights
+        .extend(["2", "3", "4"].map(|v| format!("\"{v}\":[{{\"bone\":\"root\",\"weight\":1.0}}]")));
+    weights.extend(["5", "6", "7", "8"].map(|v| {
+        format!(
+            "\"{v}\":[{{\"bone\":\"upper\",\"weight\":0.5}},{{\"bone\":\"tip\",\"weight\":0.5}}]"
+        )
+    }));
+    format!(
+        "{{\"mesh\":{{\"vertices\":{{{}}},\"faces\":{{{}}},\"uvs\":{{{}}},\"objects\":{{\"1\":{{\"name\":\"box\",\"vertices\":[1,2,3,4,5,6,7,8]}}}},\
+         \"rig\":{{\"bones\":[{{\"name\":\"root\",\"parent\":null,\"position\":[0.5,0.5,0.0],\"tail\":[0.5,0.5,0.5]}},\
+         {{\"name\":\"upper\",\"parent\":\"root\",\"position\":[0.5,0.5,0.5],\"tail\":[0.5,0.5,1.0]}},\
+         {{\"name\":\"tip\",\"parent\":\"upper\",\"position\":[0.5,0.5,1.0]}}],\"weights\":{{{}}}}}}}}}",
+        vertices.join(","),
+        face_list.join(","),
+        uvs.join(","),
+        weights.join(",")
+    )
+}
+
+fn good_weight() -> String {
+    "[{\"bone\":\"root\",\"weight\":1.0}]".into()
+}
+
+fn report(text: &str) -> Report {
+    let options = Options {
+        pose_stretch_limit: 10.0,
+        ..Options::default()
+    };
+    run(&parse(text).expect("the fixture parses"), &options)
+}
+
+#[test]
+fn a_clean_box_has_no_failures() {
+    let r = report(&project(&FACES, &good_weight(), 1.0));
+    assert!(r.failures.is_empty(), "{:?}", r.failures);
+    assert_eq!(
+        (
+            r.topology.faces,
+            r.topology.triangles,
+            r.topology.boundary_edges
+        ),
+        (6, 12, 0)
+    );
+    assert_eq!(r.skin.weighted_vertices, 8);
+    assert!(r.uv.stretch_p95 < 1.0 + 1e-9, "{}", r.uv.stretch_p95);
+    assert_eq!(r.pose.poses, 12);
+}
+
+#[test]
+fn a_flipped_face_is_named_by_its_edges() {
+    let mut faces = FACES;
+    faces[1].1 = [5, 8, 7, 6];
+    let r = report(&project(&faces, &good_weight(), 1.0));
+    assert_eq!(
+        r.topology.inconsistent_winding.len(),
+        4,
+        "{:?}",
+        r.topology.inconsistent_winding
+    );
+    assert!(
+        r.failures
+            .iter()
+            .any(|f| f.starts_with("topology:") && f.contains("winding")),
+        "{:?}",
+        r.failures
+    );
+}
+
+#[test]
+fn a_bad_weight_is_named_by_vertex_and_bone() {
+    let r = report(&project(&FACES, "[{\"bone\":\"tip\",\"weight\":1.0}]", 1.0));
+    assert_eq!(r.skin.mismatches.len(), 1);
+    let m = &r.skin.mismatches[0];
+    assert_eq!((m.vertex, m.dominant.as_str()), (1, "tip"));
+    assert!(
+        r.failures.iter().any(|f| f.starts_with("skin:")),
+        "{:?}",
+        r.failures
+    );
+}
+
+#[test]
+fn weights_that_do_not_sum_to_one_and_vertices_without_weights_are_listed() {
+    let r = report(&project(
+        &FACES,
+        "[{\"bone\":\"root\",\"weight\":0.4}]",
+        1.0,
+    ));
+    assert_eq!(r.skin.off_sum_vertices, vec![1]);
+    let r = report(&project(&FACES, "[]", 1.0));
+    assert_eq!(r.skin.unweighted_vertices, vec![1]);
+}
+
+#[test]
+fn a_stretched_face_is_the_worst_uv_face() {
+    let r = report(&project(&FACES, &good_weight(), 4.0));
+    let worst = r.uv.worst.first().expect("a worst face");
+    assert_eq!(worst.face, 1);
+    assert!(worst.stretch > 3.0, "{}", worst.stretch);
+}
+
+#[test]
+fn the_triangle_budget_is_graded() {
+    let model = parse(&project(&FACES, &good_weight(), 1.0)).expect("parses");
+    let r = run(
+        &model,
+        &Options {
+            triangle_budget: Some(10),
+            pose_stretch_limit: 10.0,
+            ..Options::default()
+        },
+    );
+    assert!(
+        r.failures
+            .iter()
+            .any(|f| f.contains("12 triangles over the budget of 10")),
+        "{:?}",
+        r.failures
+    );
+}
+
+#[test]
+fn a_hard_skinned_joint_stretches_in_the_stress_poses() {
+    let model = parse(&project(&FACES, &good_weight(), 1.0)).expect("parses");
+    let r = run(&model, &Options::default());
+    let worst = r.pose.worst_per_bone.first().expect("a bone stretches");
+    assert!(
+        worst.bone == "upper" || worst.bone == "tip",
+        "{}",
+        worst.bone
+    );
+    assert!(worst.ratio > 1.0);
+}
+
+#[test]
+fn the_report_is_json_and_text() {
+    let r = report(&project(&FACES, "[]", 1.0));
+    let text = genos_json::encode(&r.to_json());
+    assert!(text.contains("\"ok\":false"), "{text}");
+    assert!(
+        r.summary()
+            .contains("FAIL skin: 1 vertices with no weights"),
+        "{}",
+        r.summary()
+    );
+}

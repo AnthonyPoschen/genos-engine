@@ -1,5 +1,5 @@
-//! The editor (`genos-editor`, `make editor`): the dock with the hierarchy,
-//! the viewport, the inspector, and the debug pages over the live picture.
+//! The editor (`genos-editor`, `make editor`): the dock with the viewport,
+//! the selection panel, and the debug pages over the live picture.
 //! A click in the viewport picks; the selection gets move, rotate, and scale
 //! gizmos; each edit is one undo step. MCP is on port 8765. The mesh viewer
 //! is the other binary of this package, `genos-mesh` (`make mesh`).
@@ -134,6 +134,7 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     if !control {
         for (code, action) in [
             (InputCode::key_f, EditorKey::Frame),
+            (InputCode::key_p, EditorKey::SelectParent),
             (InputCode::key_w, EditorKey::Move),
             (InputCode::key_e, EditorKey::Rotate),
             (InputCode::key_r, EditorKey::Scale),
