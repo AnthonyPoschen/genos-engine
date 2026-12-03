@@ -1756,3 +1756,8 @@ detail = "--session"
 name = "GENOS_GIZMOS_OUT"
 kind = "mirror"
 detail = "--out"
+
+[[var]]
+name = "GENOS_UI_OUT"
+kind = "mirror"
+detail = "--out"

@@ -106,7 +106,7 @@ impl TileSlot {
     }
 }
 
-fn build_tile(input: &BakeInput<'_>) -> Result<NavTile, BakeError> {
+pub(crate) fn build_tile(input: &BakeInput<'_>) -> Result<NavTile, BakeError> {
     let (origin_x, origin_z) = tile_origin(input.tile_x, input.tile_z).ok_or(BakeError::Tile)?;
     let mut field = build_field(
         input.profile,
@@ -118,7 +118,13 @@ fn build_tile(input: &BakeInput<'_>) -> Result<NavTile, BakeError> {
     .map_err(map_field)?;
     partition(&mut field);
     let contours = build_contours(&field).map_err(|()| BakeError::Partition)?;
-    build_mesh(&contours, origin_x, input.origin_y.get(), origin_z).map_err(map_mesh)
+    build_mesh(
+        &contours,
+        field.origin_x,
+        input.origin_y.get(),
+        field.origin_z,
+    )
+    .map_err(map_mesh)
 }
 
 fn map_field(err: FieldError) -> BakeError {

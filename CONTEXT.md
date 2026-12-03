@@ -268,6 +268,30 @@ _Avoid_: HUD, canvas
 A UI element placed on a world point. Its screen rectangle follows that point.
 _Avoid_: Billboard, sprite
 
+**Dock**:
+The editor's split layout: outliner, viewport, inspector, and a bottom leaf. A ratio is the share of a split.
+_Avoid_: Widget, window manager
+
+**Keyframe**:
+A time and a value on one channel of an editor curve, plus the two tangent offsets around it.
+_Avoid_: Sample, plot point
+
+**Tangent handle**:
+The grab that sets one tangent offset of a keyframe. Hermite mirrors the other offset. Bezier does not.
+_Avoid_: Control point as a name for the key itself
+
+**Playhead**:
+The time the curve editor reads. It is a vertical line on the plot.
+_Avoid_: Cursor, when that word means the pointer
+
+**Port**:
+A point on a node graph where a wire starts or ends. An output connects to one input. An input takes one wire.
+_Avoid_: Pin, socket
+
+**Clear target**:
+The viewport leaf's stand-in image: a width, a height, and a flat colour. It is not a scene render.
+_Avoid_: Framebuffer, when the renderer has not sampled one
+
 **Asset**:
 Data a game holds after a load. An image, a mesh, PCM samples, and a font are assets.
 _Avoid_: Resource, content
