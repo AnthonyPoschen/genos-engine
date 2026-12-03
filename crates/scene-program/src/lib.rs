@@ -96,7 +96,7 @@ use genos_stress::stage::{Scale, Stage};
 use genos_ui::{
     button_panel_blocks, show_menu_tab, top_bar, Action, FpsOverlay, InputPolicy, PanelBlock, PanelCheck,
     PanelDropdown, PanelRow, PanelSection, PanelSlider, PanelTab, PanelTabs, Pointer, SliderStep,
-    State, MENU_DOCK, MENU_HIDE, MENU_SHOW, PANEL_ID, TOP_BAR_HEIGHT,
+    State, MENU_SHOW, PANEL_ID, TOP_BAR_HEIGHT,
 };
 use genos_window::{extent_changed, FocusGate, Window};
 
@@ -379,16 +379,17 @@ const ID_HDR_SAVE: u32 = 5300;
 /// The "Reset cascades" button of the Cascades page.
 const ID_CONE_RESET: u32 = 5301;
 
-mod debug_dock;
+mod live_scene;
 mod menu_layout;
+mod panel_actions;
 mod session;
 #[cfg(feature = "mesh")]
 mod mesh_view;
 #[cfg(feature = "mesh")]
 pub use mesh_view::{read_catalogue, set_out_dir as set_mesh_out_dir, CommandDoc, MeshView};
 
-pub use debug_dock::{DebugDock, DebugWidget};
-use debug_dock::{apply_actions, PanelCtx};
+pub use live_scene::{LiveScene, PanelModel};
+use panel_actions::{apply_actions, PanelCtx};
 use menu_layout::{load_menu_layout, menu_folds, section_id, strip_id, tab_id, MenuFold, MenuLine};
 /// Ordered grades and numeric knobs. An on/off switch is not in this list.
 const SLIDER_KNOBS: &[&str] = &[
@@ -593,7 +594,7 @@ fn run() -> Result<i32, String> {
     let mut log = std::fs::File::create(opts.out.join("logs").join("run.log"))
         .map_err(|err| err.to_string())?;
     let root = genos_scene_lib::repo_root();
-    let mut entries = debug_dock::scene_entries()?;
+    let mut entries = live_scene::scene_entries()?;
     if !program().meshes {
         entries.retain(|entry| !matches!(entry.kind, Kind::Mesh { .. }));
     }
@@ -1005,7 +1006,7 @@ fn run() -> Result<i32, String> {
                     Action::Slide { id, value } => slide(&mut app, id, value)?,
                     Action::Select { id, value } => select(&mut app, &mut camera, &mut tools, renderer, id, value)?,
                     Action::Toggle { id, on } => toggle(&mut app, id, on)?,
-                    Action::Press(id) if id == MENU_HIDE => {
+                    Action::Press(id) if id == genos_ui::MENU_HIDE => {
                         if let Some(view) = &mut app.mesh {
                             view.panel_open = false;
                         }

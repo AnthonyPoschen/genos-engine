@@ -13,7 +13,7 @@ A person, or an agent, opens a scene in the dock, selects an object in the hiera
 - A selection is a set of scene handles. The inspector shows the primary. Shift or Control click in the viewport or the hierarchy toggles a handle in or out of the set. A click on empty viewport space, or Escape, clears the set. Dragging a hierarchy row onto another parents it.
 - A viewport pick hits the nearest wall, square solid, circle solid, or light. The inspector writes one field. Undo restores that edit.
 - A menu label has no explanatory sentence. A tab label is one line and never breaks inside a word. No command is bound only to F1–F12.
-- The Debug leaf is the lighting program's menu, from `crates/scene-program/menu.txt`. Pointer and keys over that leaf go to it. Switching scene reloads the editor model. Hide closes the pages; the menu tab opens them again.
+- The Debug leaf draws the lighting program's settings, from `crates/scene-program/menu.txt`, with the dock's own controls (the same look as the hierarchy and the inspector). Switching scene reloads the editor document. Ctrl+Shift+D opens the next page. A tab label stays on one line; a strip that is too wide scrolls by whole tabs.
 - The rotation gizmo stands at the middle of the drawn box and turns it about +Y where it stands. The renderer draws only that yaw, so the other rings are not offered.
 - The scale gizmo writes the drawn sizes (`size`, `height`, `half_x`, `half_z`) and leaves the position alone.
 
@@ -25,7 +25,7 @@ A person, or an agent, opens a scene in the dock, selects an object in the hiera
 - A left click in the viewport picks through the same camera the renderer draws with (`OrbitCamera::picture`, a full-window gizmo `Picture`). Shift or Control toggles the hit in or out of the selection. A click that hits nothing clears it, and so does Escape.
 - The selection gets the pose gizmo, centred on the drawn box. `W`, `E`, `R` and the Move, Rotate and Scale buttons on the viewport bar set the mode. A move writes `x`, `y`, `z`; a turn writes `rotation` (yaw about +Y); a scale writes `size`, `height`, `half_x` or `half_z`. Each drag is one editor undo step through `Scene::set_field`. Undo and Redo are on the bar and on Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y. Ctrl+D duplicates and Delete deletes.
 - A horizontal drag on a number in the Inspector changes it, as one undo step on release.
-- The Debug pages open on the `room` scene. `--scene` picks another. A change of scene, or of a setting, goes through the same menu code the lighting program uses, and a new scene becomes the editor's document.
+- The Debug pages open on the `room` scene. `--scene` picks another. A change of scene, or of a setting, goes through the same settings code the lighting program uses, and a new scene becomes the editor's document.
 - MCP serves on 8765 (`--mcp-port`, else `GENOS_MCP_PORT`). The debug tools run each frame, so the scene edit tools and `screenshot` work; an agent's edit is adopted by the dock.
 - `--frames N --headless --out DIR` writes `DIR/editor.png` and quits. `--drive JSON` runs an editor command once the scene is open. `--press X,Y` sends a left click at that window pixel; the pointer stays there between clicks so a dropdown list is not closed by a jump. On the Fog page, Enabled is fog, not reflections.
 
@@ -57,7 +57,7 @@ Play and stop, box select, the asset browser, the console, and MCP tools are lat
 
 ## Decisions
 
-ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch) puts new editor code in an editor crate. This crate is that place. The dock widgets stay in `genos-ui` until the move PR.
+ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch) puts new editor code in an editor crate. This crate is that place. The Debug leaf's controls live here, in the same style as the hierarchy and the inspector. The lighting program keeps its own menu.
 
 ## Networking
 

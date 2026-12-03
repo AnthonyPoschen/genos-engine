@@ -16,6 +16,7 @@ use genos_ui::dock::{self, DockNode, Leaf};
 use genos_ui::Rect;
 
 use crate::checks::{self, Command, COMMANDS, LEAF_TITLES};
+use crate::debug_panel::DebugPanel;
 use crate::pages::{self, DebugPage};
 use crate::pick::{self, Pick};
 
@@ -65,6 +66,8 @@ pub struct Editor {
     stale_rejects: u32,
     shot: Option<Shot>,
     pages: Vec<DebugPage>,
+    /// The Debug leaf's controls.
+    panel: DebugPanel,
     /// Object names, keyed by handle index and generation.
     names: BTreeMap<(u32, u32), String>,
     /// Handles added with shift. The primary handle stays in `selection`.
@@ -99,6 +102,7 @@ impl Editor {
             stale_rejects: 0,
             shot: None,
             pages: pages::debug_pages(),
+            panel: DebugPanel::default(),
             names: BTreeMap::new(),
             extra: Vec::new(),
             undo: Vec::new(),
@@ -375,8 +379,12 @@ impl Editor {
             "select_parent" => self.select_parent()?,
             "palette" => self.palette = !self.palette,
             "debug_next" => {
-                let count = u32::try_from(self.pages.len()).unwrap_or(1).max(1);
-                self.debug_tab = self.debug_tab.saturating_add(1) % count;
+                if let Some(id) = self.panel.next_tab() {
+                    self.set_debug_tab(id);
+                } else {
+                    let count = u32::try_from(self.pages.len()).unwrap_or(1).max(1);
+                    self.debug_tab = self.debug_tab.saturating_add(1) % count;
+                }
             }
             "restore" => self.restore(),
             "undo" => self.undo()?,
