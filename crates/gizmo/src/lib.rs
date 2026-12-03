@@ -47,7 +47,7 @@ pub use session::{DriveReport, Session, Stats, Subject};
 pub use settings::GizmoSettings;
 pub use widgets::{
     quat_mul, rotation_from_scene_yaw, scene_forward, scene_pose_write, scene_yaw_radians,
-    GizmoSource, PoseGizmo, Registry, ScenePoseWrite, VisionGizmo, POSE_KEY, VISION_KEY,
+    GizmoSource, PoseGizmo, Registry, ScenePoseWrite, VisionGizmo, POSE_KEY, VISION_KEY, YAW_ONLY_KEY,
 };
 
 use genos_math::{Quat, Vec3};

@@ -1,12 +1,14 @@
 # Editor status
 
-Where the editor stands on 23 Nov 2026 (branch `lighting-v3`), and what is missing. The design is in [mesh workbench](mesh-workbench.md). The item-by-item record, with the evidence for each, is the [editor checklist](editor-checklist.md).
+Where the editor stands on 3 Dec 2026, and what is missing. The design is in [mesh workbench](mesh-workbench.md). The item-by-item record, with the evidence for each, is the [editor checklist](editor-checklist.md).
 
 ## What it is
 
 `genos-editor` (`make editor`) is now the dock editor: see [the editor record](editor/README.md). The mesh viewer described here is `genos-mesh` (`make mesh`), the scene program opened on the mesh scene. A person looks at a mesh-workbench workspace, selects parts of it, and types a note that says what they want. An agent reads that over MCP and makes the edit with mesh-workbench, which is linked into the editor ([ADR 0042](../adr/0042-mesh-workbench-is-linked-into-the-editor.md)). `genos-lighting` (`make stress`) is the same frame loop on the lighting scenes, with no mesh viewer.
 
 ## What works
+
+**The dock (`make editor`).** `genos-editor` opens the Hierarchy, Viewport, Inspector, and Debug leaves over a catalog scene (`room` when none is named). A click in the viewport or the hierarchy selects; Shift or Control toggles a handle in or out of the set; a click on empty space, or Escape, clears it. Dragging a hierarchy row onto another parents it. The pose gizmo stands at the middle of the drawn box: a turn is yaw about +Y in place, and a scale writes the drawn sizes, not a stored scale the renderer ignores. The Debug leaf is the lighting menu: scenes, checkpoints, presets, and settings. Pointer and keys over that leaf go to it. Switching scene reloads the editor model. Hide closes the pages; the menu tab opens them again. See [the editor record](editor/README.md).
 
 **Scenes.** Scene files in `debug/scenes` open by name. The old stress scene is `lighting-stress`; `stress` still opens it. `--scenes DIR` adds another directory's scene files.
 
