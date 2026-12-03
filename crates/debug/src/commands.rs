@@ -108,7 +108,7 @@ pub fn specs() -> Vec<CommandSpec> {
 pub fn mesh_schema(name: &str) -> Option<json::Value> {
     let text = match name {
         "mesh_docs" => r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
-        "mesh_doc_open" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","minLength":1,"description":"The name the document is held under."},"workspace":{"type":"string","description":"The mesh-workbench workspace directory to open."}},"required":["name","workspace"]}"#,
+        "mesh_doc_open" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","minLength":1,"description":"The name the document is held under."},"workspace":{"type":"string","description":"The mesh-workbench workspace directory to open."},"native":{"type":"object","additionalProperties":false,"description":"Open a native mesh instead: {} is empty, primitive is {kind: cuboid|cylinder|uv_sphere|grid, and its sizes}, import is a project directory or project.json to read.","properties":{"primitive":{"type":"object","properties":{"kind":{"type":"string","enum":["cuboid","cylinder","uv_sphere","grid"]}},"required":["kind"],"additionalProperties":true},"import":{"type":"string"}}}},"required":["name"]}"#,
         "mesh_doc_close" | "mesh_doc_journal" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"The open document."}},"required":["name"]}"#,
         "mesh_doc_command" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"The open document the command goes to."},"command":{"description":"One mesh-workbench command object, or a list of up to 1024.","oneOf":[{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":true},{"type":"array","items":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":true},"minItems":1,"maxItems":1024}]},"author":{"type":"string","description":"Who the journal names. Default agent."},"expect_revision":{"type":"integer","minimum":0,"description":"Run only if the document is still at this revision."}},"required":["name","command"]}"#,
         "mesh_doc_undo" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"The open document to undo."},"author":{"type":"string","description":"Who the journal names. Default agent."}},"required":["name"]}"#,
@@ -436,7 +436,7 @@ fn mesh_document_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "mesh_doc_open",
-            "Hold the workspace directory workspace open as the document name and reply with its revision. Refused when the name or the directory is already open. The first mesh_doc_* call starts the set.",
+            "Hold a document open as the name and reply with its revision. workspace is a mesh-workbench workspace directory; native opens a mesh edited by the native kernel (an empty one, a primitive, or an import of a project). Give one of the two. Refused when the name or the directory is already open. The first mesh_doc_* call starts the set.",
         ),
         spec(
             "mesh_doc_close",
@@ -448,7 +448,7 @@ fn mesh_document_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "mesh_doc_command",
-            "Run command (one mesh-workbench command object, or a list of up to 1024 that stops at the first refusal) on the document name and reply with the new revision and mesh-workbench's reply. It never reaches another document. author names the change in the journal. expect_revision runs it only if the document is still at that revision, so an edit based on a stale read is refused with the current revision.",
+            "Run command (one mesh-workbench command object, or a list of up to 1024 that stops at the first refusal) on the document name and reply with the new revision and mesh-workbench's reply. For a native document the command is one of describe, read, add_primitive, delete_faces, flip_faces, translate_vertices, weld, mirror, extrude_faces, inset_faces and loop_cut (ids are vertex and face ids; read lists them); a list is one edit that a refusal undoes whole. It never reaches another document. author names the change in the journal. expect_revision runs it only if the document is still at that revision, so an edit based on a stale read is refused with the current revision.",
         ),
         spec(
             "mesh_doc_undo",

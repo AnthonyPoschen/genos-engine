@@ -245,3 +245,59 @@ fn skin_weights_follow_a_vertex_to_its_extruded_copy() {
         assert_eq!(cube.model.weights.get(new).map(Vec::len), Some(1));
     }
 }
+
+#[test]
+fn a_loop_cut_splits_a_ring_of_quads_and_keeps_a_box_closed() {
+    let mut cube = primitives::cuboid([2.0, 2.0, 2.0]).unwrap_or_default();
+    let change = cube.loop_cut([1, 2], 0.25).unwrap_or_default();
+    let found = clean(&cube);
+    assert_eq!((found.vertices, found.faces), (12, 10));
+    assert_eq!(change.added_vertices.len(), 4);
+    assert_eq!(change.added_faces.len(), 4);
+    assert!(close(volume(&cube), 8.0));
+    // Every cut sits a quarter of the way along x from the side vertex 1 is on.
+    for id in &change.added_vertices {
+        let x = cube.model.vertices.get(id).map_or(f64::NAN, |p| p[0]);
+        assert!(close(x, -0.5), "{x}");
+    }
+}
+
+#[test]
+fn a_loop_cut_stops_where_the_surface_does() {
+    let mut plane = primitives::grid(2.0, 3.0, 2, 3).unwrap_or_default();
+    let change = plane.loop_cut([1, 2], 0.5).unwrap_or_default();
+    assert_eq!(change.added_faces.len(), 2);
+    assert_eq!(plane.model.faces.len(), 8);
+    let found = check(&plane.model);
+    assert_eq!(found.boundary_loops, 1);
+    assert_eq!(found.inconsistent_winding.len(), 0);
+}
+
+#[test]
+fn a_loop_cut_carries_uvs_to_both_halves() {
+    let mut quad = primitives::grid(1.0, 1.0, 1, 1).unwrap_or_default();
+    let uv = [(1, [0.0, 0.0]), (2, [0.0, 1.0]), (3, [1.0, 0.0]), (4, [1.0, 1.0])];
+    quad.model.uvs.insert(1, uv.iter().copied().collect());
+    // Vertices 1 and 2 are the edge along z at x = -0.5.
+    let change = quad.loop_cut([1, 3], 0.25).unwrap_or_default();
+    assert_eq!(change.added_faces.len(), 1);
+    for face in quad.model.faces.keys() {
+        assert_eq!(quad.model.uvs.get(face).map(std::collections::BTreeMap::len), Some(4));
+    }
+    let cut = change.added_vertices[0];
+    let kept = quad.model.uvs.get(&1).and_then(|m| m.get(&cut)).copied();
+    assert_eq!(kept, Some([0.25, 0.0]));
+}
+
+#[test]
+fn a_loop_cut_refuses_triangles_a_missing_edge_and_a_bad_position() {
+    let mut ball = primitives::uv_sphere(1.0, 8, 4).unwrap_or_default();
+    let before = ball.clone();
+    let ring_vertex = ball.model.faces.get(&1).map_or(0, |c| c[1]);
+    let err = ball.loop_cut([1, ring_vertex], 0.5).err().unwrap_or_default();
+    assert!(err.contains("quads only"), "{err}");
+    assert!(ball.loop_cut([1, 9999], 0.5).is_err());
+    assert!(ball.loop_cut([2, 3], 0.0).is_err());
+    assert!(ball.loop_cut([2, 3], 1.0).is_err());
+    assert_eq!(ball, before);
+}

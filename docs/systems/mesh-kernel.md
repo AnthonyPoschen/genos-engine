@@ -1,6 +1,6 @@
 # Mesh kernel
 
-Status: the first set is built as a library (`crates/meshkernel`, `genos-meshkernel`): primitives and the operations that need no solver. It is not wired to MCP or to the open documents yet, and the linked modeler stays the one that edits a mesh an agent has open.
+Status: the first set is built as a library (`crates/meshkernel`, `genos-meshkernel`): primitives and the operations that need no solver. It is reachable over MCP as a native kind of open document (`mesh_doc_open` with `native`), beside the mesh-workbench documents, which stay the ones that edit a workspace. Native documents live in memory; there is no save to a workspace yet.
 
 This is stage 7 of the native mesh authoring plan. A `Mesh` is the checks' `Model` (vertices, faces, UVs, objects, bones, weights, all by id) plus counters that hand out ids and never reuse one. An id an agent or a journal holds names the same vertex or face for the life of the mesh.
 
@@ -17,6 +17,7 @@ This is stage 7 of the native mesh authoring plan. A `Mesh` is the checks' `Mode
 | `mirror` | Adds the mirror image across an axis plane, wound to face out. Vertices on the plane are shared. |
 | `extrude_faces` | Pushes a region along its normals, with a wall of quads along its boundary. Faces keep their ids. |
 | `inset_faces` | Shrinks faces toward their centres with a ring of quads. |
+| `loop_cut` | A new edge loop across a ring of quads, from one edge, at a position along it. Each quad becomes two; UVs are split with it. It refuses a ring that meets a triangle or an edge with more than two faces. |
 | `append` | Copies another mesh in with fresh ids. |
 
 Every operation reports a `Change` (vertices and faces added and removed, by id), which is what a journal entry needs. An operation that fails says why and leaves the mesh as it was.
@@ -32,8 +33,17 @@ After each operation a closed mesh is still closed and consistently wound. The t
 - An inset is one face at a time. Two neighbours each get their own ring.
 - Ids come from counters held in the `Mesh`. Loading a model starts after its highest id.
 
+## Open documents
+
+`mesh_doc_open` takes `workspace` (a mesh-workbench workspace) or `native`: `{}` for an empty mesh, `{"primitive": {"kind": "cuboid", "size": [2, 2, 2]}}` (kinds `cuboid`, `cylinder`, `uv_sphere`, `grid`), or `{"import": "dir or project.json"}` to read a mesh-workbench project into a native mesh (read only; the project is not written back). One list, `mesh_docs`, shows both kinds, and a name is held by one kind only.
+
+`mesh_doc_command` takes one command object or a list of up to 1024: `describe` (counts and the topology failures), `read` (every id and position), `add_primitive` (with a `position`), `delete_faces`, `flip_faces`, `translate_vertices`, `weld`, `mirror`, `extrude_faces`, `inset_faces` and `loop_cut`. A list is one edit: the first refusal puts the mesh back and says which command (`command 2 (delete_faces): face 999 does not exist; nothing changed`). A list of reads changes nothing and moves no revision. The reply for a change is its `Change`: the ids added and removed, which the journal entry sits beside.
+
+`expect_revision`, the journal (author, command names, revision before and after) and `mesh_doc_undo` work as for the other kind. Undo gives back an exact copy of the mesh as it was before the last edit, up to 64 edits deep, and it is itself journaled. It is a linear undo for the document, not the per-change inverse the plan reaches for later.
+
 ## Not yet
 
-- Bevel, loop cut, bridge, merge by selection, and the rest of the modelling list.
+- Bevel, bridge, merge by selection, and the rest of the modelling list.
+- Saving a native document to a workspace or to the source format (ADR 0044).
+- An inverse per `Change`, so one named earlier edit can be undone.
 - Booleans and subdivision (stage 11), UV unwrap (stage 8).
-- The document wiring: the open documents (`mesh_doc_*`) hold mesh-workbench workspaces today. Native editing arrives as a document kind of its own, with the journal taking each `Change` and its inverse, so undo is per document.
