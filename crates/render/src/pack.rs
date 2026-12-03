@@ -415,28 +415,6 @@ pub(crate) fn build_shape(world: &World, source: &ShapeSource) -> Vec<GpuVertex>
     verts
 }
 
-/// `model` turned by `yaw` radians about +Y in place (column-major): +X goes to
-/// (cos, 0, -sin), the same sense as the occluder turn in the light shaders.
-pub(crate) fn turned(mut model: [f32; 16], yaw: f32) -> [f32; 16] {
-    let (s, c) = yaw.sin_cos();
-    model[0] = c;
-    model[2] = -s;
-    model[8] = s;
-    model[10] = c;
-    model
-}
-
-/// Translation, turned about +Y when `yaw` is not zero. A zero yaw keeps the
-/// translation matrix, including its positive zeros.
-fn yaw_model(x: f32, y: f32, z: f32, yaw: f32) -> [f32; 16] {
-    let model = translation(x, y, z);
-    if yaw == 0.0 {
-        model
-    } else {
-        turned(model, yaw)
-    }
-}
-
 fn spin_y(direction: Vec3, yaw: f32) -> Vec3 {
     if yaw == 0.0 {
         return direction;
@@ -632,7 +610,9 @@ fn gpu_object(color: [f32; 3]) -> GpuObject {
 
 pub(crate) fn shape_vertex_bytes(world: &World, source: &ShapeSource) -> u64 {
     if let ShapeSource::MeshRef { object_index, .. } = source {
-        if let Some(DrawKind::Mesh { vertices, .. }) = world.objects.get(*object_index).map(|o| &o.kind) {
+        if let Some(DrawKind::Mesh { vertices, .. }) =
+            world.objects.get(*object_index).map(|o| &o.kind)
+        {
             let count = (vertices.len() / 3) * 3;
             return (count * std::mem::size_of::<GpuVertex>()) as u64;
         }
@@ -692,16 +672,9 @@ fn pack_draw(
         }
         DrawKind::Fixed(FixedPart::Wall(index)) => {
             let wall = world.scene.wall_at(*index).cloned()?;
-            let place = world.scene.wall_point(
-                *index,
-                Vec3::new(
-                    wall.position.x,
-                    wall.position.y + wall.base + wall.height * 0.5,
-                    wall.position.z,
-                ),
-            );
-            let yaw = world.scene.wall_yaw(*index);
+            let handle = world.scene.wall_handle(*index)?;
             let half = [wall.half_x, wall.height * 0.5, wall.half_z];
+            let offset = Vec3::new(0.0, wall.base + wall.height * 0.5, 0.0);
             // A wall lower than the eye shows its top; a raised one (lintel, sill, roof
             // slab) shows its underside too. The fourth key value names the faces.
             let bottom = wall.base > 0.0;
@@ -711,7 +684,7 @@ fn pack_draw(
             );
             Some(PackedDraw::Shape {
                 key,
-                model: yaw_model(place.x, place.y, place.z, yaw),
+                model: crate::world::analytic_model(&world.scene, handle, offset),
                 color,
                 emission: [0.0; 3],
                 color_rect: [0.0; 4],
@@ -733,21 +706,12 @@ fn pack_draw(
                 Shape::Square => {
                     let half = solid.size * 0.5;
                     let extent = [half, solid.height * 0.5, half];
-                    let place = world.scene.solid_point(
-                        *index,
-                        Vec3::new(
-                            solid.position.x,
-                            solid.position.y + solid.height * 0.5,
-                            solid.position.z,
-                        ),
-                    );
+                    let handle = world.scene.solid_handle(*index)?;
+                    let offset = Vec3::new(0.0, solid.height * 0.5, 0.0);
                     let key = shape_key(2, &[extent[0], extent[1], extent[2], 1.0]);
                     Some(PackedDraw::Shape {
                         key,
-                        model: turned(
-                            translation(place.x, place.y, place.z),
-                            world.scene.solid_yaw(*index),
-                        ),
+                        model: crate::world::analytic_model(&world.scene, handle, offset),
                         color,
                         emission: [0.0; 3],
                         color_rect: [0.0; 4],
@@ -766,10 +730,10 @@ fn pack_draw(
                 Shape::Circle => {
                     let radius = solid.size * 0.5;
                     let key = shape_key(3, &[radius, solid.height]);
-                    let place = world.scene.solid_translation(*index);
+                    let handle = world.scene.solid_handle(*index)?;
                     Some(PackedDraw::Shape {
                         key,
-                        model: translation(place.x, place.y, place.z),
+                        model: crate::world::analytic_model(&world.scene, handle, Vec3::ZERO),
                         color,
                         emission: [0.0; 3],
                         color_rect: [0.0; 4],
@@ -1341,108 +1305,55 @@ fn push_object(
             }
         }
         DrawKind::Fixed(FixedPart::Wall(index)) => {
-            if let Some(wall) = world.scene.wall_at(*index).cloned() {
-                let anchor = world.scene.wall_translation(*index);
-                let yaw = world.scene.wall_yaw(*index);
-                let rooted = yaw == 0.0 && same_point(anchor, wall.position);
-                let center = if rooted {
-                    [
-                        wall.position.x,
-                        wall.base + wall.height * 0.5,
-                        wall.position.z,
-                    ]
-                } else {
-                    let place = world.scene.wall_point(
-                        *index,
-                        Vec3::new(
-                            wall.position.x,
-                            wall.position.y + wall.base + wall.height * 0.5,
-                            wall.position.z,
-                        ),
-                    );
-                    [place.x, place.y, place.z]
-                };
+            if let (Some(wall), Some(handle)) = (
+                world.scene.wall_at(*index).cloned(),
+                world.scene.wall_handle(*index),
+            ) {
                 let first = out.len();
                 push_box(
                     out,
                     wall.color,
-                    center,
+                    [0.0, 0.0, 0.0],
                     [wall.half_x, wall.height * 0.5, wall.half_z],
                     true,
                     wall.base > 0.0,
                 );
-                if !rooted {
-                    spin_vertices(out, first, center, yaw);
-                }
+                let model = crate::world::analytic_model(
+                    &world.scene,
+                    handle,
+                    Vec3::new(0.0, wall.base + wall.height * 0.5, 0.0),
+                );
+                transform_shape_vertices(out, first, &model);
             }
         }
         DrawKind::Fixed(FixedPart::Solid(index)) => {
-            if let Some(solid) = world.scene.solid_at(*index).cloned() {
+            if let (Some(solid), Some(handle)) = (
+                world.scene.solid_at(*index).cloned(),
+                world.scene.solid_handle(*index),
+            ) {
+                let first = out.len();
                 match solid.shape {
                     Shape::Square => {
                         let half = solid.size * 0.5;
-                        let anchor = world.scene.solid_translation(*index);
-                        let yaw = world.scene.solid_yaw(*index);
-                        let local_yaw = world
-                            .scene
-                            .solid_handle(*index)
-                            .map_or(0.0, |handle| world.scene.local_yaw(handle));
-                        let rooted = yaw.to_bits() == local_yaw.to_bits()
-                            && same_point(anchor, solid.position);
-                        let (x, box_y, z, turn) = if rooted {
-                            (
-                                solid.position.x,
-                                solid.height * 0.5,
-                                solid.position.z,
-                                local_yaw,
-                            )
-                        } else {
-                            (
-                                anchor.x,
-                                solid.height * 0.5 + (anchor.y - solid.position.y),
-                                anchor.z,
-                                yaw,
-                            )
-                        };
-                        let first = out.len();
                         push_box(
                             out,
                             solid.color,
-                            [0.0, box_y, 0.0],
+                            [0.0, 0.0, 0.0],
                             [half, solid.height * 0.5, half],
                             true,
                             false,
                         );
-                        let model = turned(translation(x, 0.0, z), turn);
-                        for vert in &mut out[first..] {
-                            let [x, y, z] = vert.pos;
-                            vert.pos = [
-                                model[0] * x + model[8] * z + model[12],
-                                y,
-                                model[2] * x + model[10] * z + model[14],
-                            ];
-                            let [nx, ny, nz] = vert.normal;
-                            vert.normal = [
-                                model[0] * nx + model[8] * nz,
-                                ny,
-                                model[2] * nx + model[10] * nz,
-                            ];
-                        }
+                        let model = crate::world::analytic_model(
+                            &world.scene,
+                            handle,
+                            Vec3::new(0.0, solid.height * 0.5, 0.0),
+                        );
+                        transform_shape_vertices(out, first, &model);
                     }
                     Shape::Circle => {
-                        let anchor = world.scene.solid_translation(*index);
-                        let (x, z, y_shift) = if same_point(anchor, solid.position) {
-                            (solid.position.x, solid.position.z, 0.0)
-                        } else {
-                            (anchor.x, anchor.z, anchor.y - solid.position.y)
-                        };
-                        let first = out.len();
-                        push_cylinder(out, solid.color, x, z, solid.size * 0.5, solid.height);
-                        if y_shift != 0.0 {
-                            for vert in &mut out[first..] {
-                                vert.pos[1] += y_shift;
-                            }
-                        }
+                        push_cylinder(out, solid.color, 0.0, 0.0, solid.size * 0.5, solid.height);
+                        let model = crate::world::analytic_model(&world.scene, handle, Vec3::ZERO);
+                        transform_shape_vertices(out, first, &model);
                     }
                 }
             }
@@ -1508,20 +1419,24 @@ fn push_floor(out: &mut Vec<GpuVertex>, world: &World) {
     push_tri(out, [x0, y, z0], [x1, y, z1], [x0, y, z1], n, color);
 }
 
-fn spin_vertices(out: &mut [GpuVertex], first: usize, center: [f32; 3], yaw: f32) {
-    if yaw == 0.0 {
-        return;
-    }
-    let (sin, cos) = yaw.sin_cos();
+/// Move local vertices into the world with a full model, including pitch, roll, and scale.
+fn transform_shape_vertices(out: &mut [GpuVertex], first: usize, model: &[f32; 16]) {
+    let matrix = genos_math::Mat4 { cols: *model };
+    let inverse = matrix.inverse();
     for vert in &mut out[first..] {
-        let x = vert.pos[0] - center[0];
-        let z = vert.pos[2] - center[2];
-        vert.pos[0] = center[0] + x * cos + z * sin;
-        vert.pos[2] = center[2] - x * sin + z * cos;
-        let nx = vert.normal[0];
-        let nz = vert.normal[2];
-        vert.normal[0] = nx * cos + nz * sin;
-        vert.normal[2] = -nx * sin + nz * cos;
+        vert.pos = crate::world::transform_pose(model, vert.pos);
+        let n = Vec3::new(vert.normal[0], vert.normal[1], vert.normal[2]);
+        let c = inverse.cols;
+        let world_n = Vec3::new(
+            Vec3::new(c[0], c[1], c[2]).dot(n),
+            Vec3::new(c[4], c[5], c[6]).dot(n),
+            Vec3::new(c[8], c[9], c[10]).dot(n),
+        );
+        let len = world_n.length();
+        if len > 1.0e-12 {
+            let u = world_n * (1.0 / len);
+            vert.normal = [u.x, u.y, u.z];
+        }
     }
 }
 
@@ -2348,5 +2263,80 @@ mod tests {
             "tracer hit {:?}",
             hit.0
         );
+    }
+
+    #[test]
+    fn a_pitched_and_scaled_solid_keeps_its_authored_size_in_the_shape_key() {
+        use genos_scene::Quat;
+        let mut scene = {
+            let mut __scene = Scene::from_lists(
+                Floor {
+                    position: Vec3::ZERO,
+                    half_x: 4.0,
+                    half_z: 4.0,
+                    color: [1.0; 3],
+                },
+                Vec::new(),
+                vec![Solid {
+                    shape: Shape::Square,
+                    position: Vec3::new(0.0, 0.0, 0.0),
+                    size: 1.0,
+                    height: 2.0,
+                    color: [1.0, 0.0, 0.0],
+                    absorption: 0.0,
+                    reflectance: -1.0,
+                    color_mix: -1.0,
+                }],
+                Vec::new(),
+            );
+            __scene.ceiling = None;
+            __scene.sky = None;
+            __scene.lighting = genos_scene::LightingSettings::default();
+            __scene.debug = genos_scene::DebugSettings::default();
+            __scene.fps_counter = genos_scene::FpsCounterSettings::default();
+            __scene.event_loop = genos_scene::EventLoopSettings::default();
+            __scene.reflections = genos_scene::ReflectionSettings::default();
+            __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
+            __scene.fog = genos_scene::FogSettings::default();
+            __scene.menu = genos_scene::MenuSettings::default();
+            __scene.particles = genos_scene::ParticleSettings::default();
+            __scene
+        };
+        let handle = scene.solid_handle(0).expect("solid");
+        scene
+            .set_rotation(handle, Quat::from_axis_angle(Vec3::X, 0.4))
+            .expect("pitch");
+        scene
+            .set_scale(handle, Vec3::new(2.0, 1.0, 1.0))
+            .expect("scale");
+        assert!((scene.solid_at(0).expect("solid").size - 1.0).abs() < 1.0e-6);
+        let world = World::from_scene(scene);
+        let camera = Camera::opening();
+        let view = view_proj(&camera, 16.0 / 9.0);
+        let mut memory = FrameMemory::default();
+        let pack = pack_frame(&world, &view, [0.0, 2.0, 6.0], &mut memory);
+        let model = pack
+            .draws
+            .iter()
+            .find_map(|draw| match draw {
+                PackedDraw::Shape {
+                    model,
+                    source: ShapeSource::Box { half, .. },
+                    ..
+                } => {
+                    assert!((half[0] - 0.5).abs() < 1.0e-5, "authored half {half:?}");
+                    Some(*model)
+                }
+                _ => None,
+            })
+            .expect("box");
+        // A pitch about X tilts +Y into Z, so the model is not a yaw-about-Y matrix.
+        assert!(
+            model[6].abs() > 0.1 || model[9].abs() > 0.1,
+            "pitch missing: {model:?}"
+        );
+        // Per-axis scale on X is in the first column length.
+        let sx = (model[0] * model[0] + model[1] * model[1] + model[2] * model[2]).sqrt();
+        assert!((sx - 2.0).abs() < 0.05, "scale x {sx}");
     }
 }

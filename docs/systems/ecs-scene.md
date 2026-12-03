@@ -25,7 +25,7 @@ One table of placed objects, each with a scene handle that a save file, an undo 
 | Draw keys | `FixedPart::Wall(usize)` and `FixedPart::Solid(usize)` are ordinals in the handle-order lists. A removal of an earlier object still shifts every later ordinal. The lighting key is rebuilt from that ordinal in the same frame | `World::from_scene` in `crates/render/src/world.rs` |
 | Physics handles | `World::insert` returns a `usize`. `Body` has no id. The plan's `BodyId` is `{ index: u32, generation: u32 }` and is not built yet | `crates/physics/src/lib.rs`; [physics plan](physics/plan.md) P2 |
 | Codimation | Keyed by the solid's vec index | `Camera::codimate` in `crates/scene/src/camera.rs` |
-| Hierarchy | Local translation, quaternion, and scale. The picture still extracts a yaw about +Y from the world matrix for analytic boxes | [scene record](scene.md) limits |
+| Hierarchy | Local translation, quaternion, and scale. The picture applies the full world matrix (rotation and per-axis scale) to analytic boxes; shadows and GI still extract a yaw about +Y | [scene record](scene.md) limits |
 | Authoring | Rhai `floor`, `wall`, `raised_wall`, `solid`, `light`, `roof`, once, into those vecs | `load_str` in `crates/scene/src/script.rs` |
 | Lighting changes | Destruction emits `ChunkChange` when `emit_change_records` is set. A headless server sets that flag false. A moved solid does not emit a change record | `crates/physics/src/destruction.rs`, `crates/physics/src/lib.rs` |
 | Undo and prefabs | Not built. [Agent-driven editing](agent-driven-editing.md) names both as later work | — |
@@ -105,7 +105,7 @@ A prefab is a `.gprefab` file in that same grammar, without the world settings (
 
 ## 7. Transform hierarchy
 
-Each object has a local translation, a quaternion, and a scale, and a world matrix computed from them. `Parent` is a scene handle. The root's world matrix equals its local matrix. A child's world matrix is the parent's world matrix times the child's local matrix. The local matrix is `translation * rotation * scale` (`genos-math`, column vectors). The column stores the three scale factors and the hierarchy multiplies them, including a non-uniform scale. The analytic picture still extracts a yaw about +Y from the world matrix; that extraction does not apply scale or a non-yaw turn to the boxes.
+Each object has a local translation, a quaternion, and a scale, and a world matrix computed from them. `Parent` is a scene handle. The root's world matrix equals its local matrix. A child's world matrix is the parent's world matrix times the child's local matrix. The local matrix is `translation * rotation * scale` (`genos-math`, column vectors). The column stores the three scale factors and the hierarchy multiplies them, including a non-uniform scale. The analytic picture, the CPU tracer, and the editor gizmos apply the full world matrix, including scale and non-yaw rotation. Shadows and GI still extract a yaw about +Y; those shaders are unchanged.
 
 The update walks depth by depth. Every node at one depth is independent, so the [job system](job-system.md) can run that depth as a parallel Must stage and reduce in handle order. A cycle is rejected at the moment `Parent` is written, inside the store, so a direct insert and a decoded delta use the same check. `get_mut` and `borrow_mut` refuse the link. The write does not apply.
 

@@ -6,8 +6,9 @@
 //! per depth: every node at one depth reads its parent and writes its own
 //! slot, so a parallel stage matches the serial product.
 //!
-//! The picture still turns an analytic box by a yaw about +Y taken from that
-//! world matrix. The shaders are unchanged.
+//! The picture, the CPU tracer, and the editor gizmos apply that world matrix
+//! in full (rotation and per-axis scale). Shadows and GI still take only a
+//! yaw about +Y from it; those shaders are unchanged.
 
 use std::sync::Arc;
 

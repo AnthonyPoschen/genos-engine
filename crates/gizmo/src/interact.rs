@@ -23,33 +23,53 @@ pub struct Hit {
 
 /// Pick the nearest handle that passes both tests.
 ///
-/// Order is depth, then picture pixels, then ray distance, then the handle
-/// name. The same picture and the same handles always pick the same name.
+/// Rings under the pointer are ranked by picture-pixel distance, then depth,
+/// then ray distance, then the handle name. Other handles keep depth first,
+/// then picture pixels, then ray distance, then the name. The same picture
+/// and the same handles always pick the same name.
 #[must_use]
 pub fn pick(handles: &[Handle], picture: Picture, pixel: Pixel, pick_px: f32) -> Option<Hit> {
-    let mut best: Option<Hit> = None;
+    let mut best: Option<(Hit, bool)> = None;
     for handle in handles {
         let Some(hit) = test_handle(handle, picture, pixel, pick_px) else {
             continue;
         };
+        let is_ring = matches!(handle.constraint, Constraint::Ring { .. });
         let replace = match &best {
             None => true,
-            Some(current) => {
-                hit.depth < current.depth - 1.0e-4
-                    || ((hit.depth - current.depth).abs() <= 1.0e-4
-                        && (hit.screen_px < current.screen_px - 1.0e-4
-                            || ((hit.screen_px - current.screen_px).abs() <= 1.0e-4
-                                && (hit.ray_distance < current.ray_distance - 1.0e-4
-                                    || ((hit.ray_distance - current.ray_distance).abs()
-                                        <= 1.0e-4
-                                        && hit.name < current.name)))))
-            }
+            Some((current, current_ring)) => closer(&hit, is_ring, current, *current_ring),
         };
         if replace {
-            best = Some(hit);
+            best = Some((hit, is_ring));
         }
     }
-    best
+    best.map(|(hit, _)| hit)
+}
+
+/// True when `a` is earlier than `b` by more than a pixel-sized slack.
+fn earlier(a: f32, b: f32) -> Option<bool> {
+    if a < b - 1.0e-4 {
+        Some(true)
+    } else if b < a - 1.0e-4 {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn closer(hit: &Hit, hit_is_ring: bool, current: &Hit, current_is_ring: bool) -> bool {
+    let by_name = || hit.name < current.name;
+    if hit_is_ring && current_is_ring {
+        earlier(hit.screen_px, current.screen_px)
+            .or_else(|| earlier(hit.depth, current.depth))
+            .or_else(|| earlier(hit.ray_distance, current.ray_distance))
+            .unwrap_or_else(by_name)
+    } else {
+        earlier(hit.depth, current.depth)
+            .or_else(|| earlier(hit.screen_px, current.screen_px))
+            .or_else(|| earlier(hit.ray_distance, current.ray_distance))
+            .unwrap_or_else(by_name)
+    }
 }
 
 fn test_handle(handle: &Handle, picture: Picture, pixel: Pixel, pick_px: f32) -> Option<Hit> {
@@ -381,5 +401,39 @@ mod tests {
         assert_eq!(delta.y, 0.0);
         assert_eq!(delta.z, 0.0);
         assert!(delta.length() < 1.0e-3);
+    }
+
+    fn ring_handle(name: &str, axis: Vec3, radius: f32) -> Handle {
+        let along = crate::model::perpendicular(axis);
+        let across = crate::model::unit(axis).cross(along);
+        let grab = crate::model::unit(along + across) * radius;
+        Handle {
+            name: name.into(),
+            constraint: Constraint::Ring {
+                origin: Vec3::ZERO,
+                axis,
+                radius,
+            },
+            grab,
+        }
+    }
+
+    #[test]
+    fn a_pointer_on_the_yaw_ring_picks_yaw_even_when_another_ring_is_nearer() {
+        let picture = Picture::preset("corner", 1280, 720).expect("picture");
+        let handles = [
+            ring_handle("rotate.x", Vec3::X, 1.0),
+            ring_handle("rotate.y", Vec3::Y, 1.0),
+            ring_handle("rotate.z", Vec3::Z, 1.0),
+        ];
+        for (name, handle) in [
+            ("rotate.x", &handles[0]),
+            ("rotate.y", &handles[1]),
+            ("rotate.z", &handles[2]),
+        ] {
+            let pixel = picture.project(handle.grab).expect("project");
+            let hit = pick(&handles, picture, pixel, 10.0).expect("hit");
+            assert_eq!(hit.name, name, "grab of {name} picked {}", hit.name);
+        }
     }
 }

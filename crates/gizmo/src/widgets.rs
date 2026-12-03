@@ -448,6 +448,10 @@ fn ring(
         segments: 48,
         color: paint(color, subject.hovered == Some(name)),
     });
+    // A 45° point in the ring plane, so the grab is not on another ring's axis.
+    let along = perpendicular(axis);
+    let across = unit(axis).cross(along);
+    let grab_dir = unit(along + across);
     handles.push(Handle {
         name: name.into(),
         constraint: Constraint::Ring {
@@ -455,7 +459,7 @@ fn ring(
             axis,
             radius,
         },
-        grab: origin + perpendicular(axis) * radius,
+        grab: origin + grab_dir * radius,
     });
 }
 

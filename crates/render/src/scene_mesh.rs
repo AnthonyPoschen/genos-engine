@@ -35,7 +35,10 @@
 //! (invisible from inside, like the analytic slab test). A round solid is a
 //! 64-sided prism with smooth side normals, so its shading matches the true
 //! cylinder and only its silhouette moves (by at most 0.12 % of the radius).
+//! Walls and solids are posed by the full world matrix (pitch, roll, and
+//! per-axis scale). Shadows and GI shaders still use yaw only.
 
+use genos_math::{Mat4, Vec3};
 use genos_mesh::{Bvh, MeshTriangle};
 use genos_scene::{Scene, Shape, Solid, Wall};
 
@@ -106,39 +109,34 @@ impl SceneMesh {
         for i in 0..scene.wall_len() {
             let color = scene.wall(i).color;
             let m = material(ShapeRef::Wall(i), color);
-            let anchor = scene.wall_translation(i);
-            let yaw = scene.wall_yaw(i);
             let wall = scene.wall(i).clone();
-            if yaw == 0.0 && same_point(anchor, wall.position) {
-                wall_box(&mut triangles, &wall, m);
-            } else {
-                wall_box_world(&mut triangles, &wall, anchor, yaw, m);
+            let first = triangles.len();
+            wall_box(&mut triangles, &wall, m);
+            if let Some(handle) = scene.wall_handle(i) {
+                pose_triangles(
+                    &mut triangles,
+                    first,
+                    scene.world_matrix(handle),
+                    wall.position,
+                );
             }
         }
         for i in 0..scene.solid_len() {
             let color = scene.solid(i).color;
             let m = material(ShapeRef::Solid(i), color);
-            let anchor = scene.solid_translation(i);
-            let yaw = scene.solid_yaw(i);
-            let local_yaw = scene
-                .solid_handle(i)
-                .map_or(0.0, |handle| scene.local_yaw(handle));
             let solid = scene.solid(i).clone();
-            let rooted = same_point(anchor, solid.position)
-                && (solid.shape == Shape::Circle || yaw.to_bits() == local_yaw.to_bits());
-            if rooted {
-                match solid.shape {
-                    Shape::Square => square_solid(&mut triangles, &solid, local_yaw, m),
-                    Shape::Circle => round_solid(&mut triangles, &solid, m),
-                }
-            } else {
-                let mut posed = solid.clone();
-                posed.position = anchor;
-                let y_shift = anchor.y - solid.position.y;
-                match posed.shape {
-                    Shape::Square => square_solid_at(&mut triangles, &posed, yaw, y_shift, m),
-                    Shape::Circle => round_solid_at(&mut triangles, &posed, y_shift, m),
-                }
+            let first = triangles.len();
+            match solid.shape {
+                Shape::Square => square_solid(&mut triangles, &solid, 0.0, m),
+                Shape::Circle => round_solid(&mut triangles, &solid, m),
+            }
+            if let Some(handle) = scene.solid_handle(i) {
+                pose_triangles(
+                    &mut triangles,
+                    first,
+                    scene.world_matrix(handle),
+                    solid.position,
+                );
             }
         }
         let bvh = Bvh::build(&triangles);
@@ -211,58 +209,28 @@ fn same_point(world: genos_scene::Vec3, local: genos_scene::Vec3) -> bool {
         && world.z.to_bits() == local.z.to_bits()
 }
 
-fn wall_box_world(
-    out: &mut Vec<MeshTriangle>,
-    w: &Wall,
-    anchor: genos_scene::Vec3,
-    yaw: f32,
-    m: u32,
-) {
-    let y_shift = anchor.y - w.position.y;
-    let (sin, cos) = yaw.sin_cos();
-    closed_box(
-        out,
-        |i| {
-            let lx = if i & 1 == 1 { w.half_x } else { -w.half_x };
-            let y = if i & 2 == 2 {
-                w.base + w.height + y_shift
-            } else {
-                w.base + y_shift
-            };
-            let lz = if i & 4 == 4 { w.half_z } else { -w.half_z };
-            [
-                anchor.x + lx * cos + lz * sin,
-                y,
-                anchor.z - lx * sin + lz * cos,
-            ]
-        },
-        m,
-    );
-}
-
-fn square_solid_at(out: &mut Vec<MeshTriangle>, s: &Solid, yaw: f32, y_shift: f32, m: u32) {
-    let h = s.size * 0.5;
-    closed_box(
-        out,
-        |i| {
-            let lx = if i & 1 == 1 { h } else { -h };
-            let y = if i & 2 == 2 { s.height } else { 0.0 };
-            let lz = if i & 4 == 4 { h } else { -h };
-            let mut point = solid_point(s.position, yaw, lx, y, lz);
-            point[1] += y_shift;
-            point
-        },
-        m,
-    );
-}
-
-fn round_solid_at(out: &mut Vec<MeshTriangle>, s: &Solid, y_shift: f32, m: u32) {
-    let first = out.len();
-    round_solid(out, s, m);
-    if y_shift != 0.0 {
-        for tri in &mut out[first..] {
-            for vert in &mut tri.positions {
-                vert[1] += y_shift;
+/// Move locally authored triangles into the world. `anchor` is the geometry
+/// origin the builder used (the object's position).
+fn pose_triangles(out: &mut [genos_mesh::MeshTriangle], first: usize, matrix: Mat4, anchor: Vec3) {
+    let inverse = matrix.inverse();
+    for tri in &mut out[first..] {
+        for pos in &mut tri.positions {
+            let local = Vec3::new(pos[0], pos[1], pos[2]) - anchor;
+            let world = matrix.transform_point(local);
+            *pos = [world.x, world.y, world.z];
+        }
+        for nrm in &mut tri.normals {
+            let n = Vec3::new(nrm[0], nrm[1], nrm[2]);
+            let c = inverse.cols;
+            let world = Vec3::new(
+                Vec3::new(c[0], c[1], c[2]).dot(n),
+                Vec3::new(c[4], c[5], c[6]).dot(n),
+                Vec3::new(c[8], c[9], c[10]).dot(n),
+            );
+            let len = world.length();
+            if len > 1.0e-12 {
+                let u = world * (1.0 / len);
+                *nrm = [u.x, u.y, u.z];
             }
         }
     }
