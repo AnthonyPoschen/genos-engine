@@ -12,7 +12,7 @@ fn a_select_shows_the_same_object_in_the_selection_panel() {
     prove().expect("stage 1");
 }
 
-/// One data line of `menu.txt`: tab, then setting. Comments and blanks are out.
+/// One data line of `editor_menu.txt`: tab, then setting. Comments and blanks are out.
 fn menu_table(text: &str) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     for raw in text.lines() {
@@ -41,19 +41,20 @@ fn pages_like_the_drawer(rows: &[(String, String)]) -> Vec<(String, Vec<String>)
 }
 
 #[test]
-fn debug_rows_match_the_menu_file() {
-    let text = include_str!("../../../crates/scene-program/menu.txt");
+fn debug_rows_match_the_editor_menu_file() {
+    let text = include_str!("../../../crates/scene-program/editor_menu.txt");
     let disk = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../scene-program/menu.txt"
+        "/../scene-program/editor_menu.txt"
     ))
-    .expect("menu.txt");
+    .expect("editor_menu.txt");
     assert_eq!(text, disk);
     let table = menu_table(text);
     let pages = pages_like_the_drawer(&table);
     let editor = Editor::new();
     let flat: Vec<String> = pages.iter().flat_map(|(_, rows)| rows.clone()).collect();
     assert_eq!(editor.debug_settings(), flat);
+    assert_eq!(flat.len(), 16, "the Game and scene panel keeps 16 controls");
     assert_eq!(
         editor.page_titles(),
         pages
@@ -61,24 +62,14 @@ fn debug_rows_match_the_menu_file() {
             .map(|(title, _)| title.clone())
             .collect::<Vec<_>>()
     );
+    assert_eq!(editor.page_titles(), ["Scene", "Features", "Perf"]);
     let scene = pages.iter().find(|page| page.0 == "Scene").expect("Scene");
     assert_eq!(
         scene.1,
-        ["scene", "checkpoint", "view", "lighting_preset", "sky"]
+        ["scene", "checkpoint", "view", "lighting_preset", "sky", "review"]
     );
-    assert_eq!(pages.iter().filter(|page| page.0 == "Perf").count(), 1);
     let perf = pages.iter().find(|page| page.0 == "Perf").expect("Perf");
-    let effort = perf
-        .1
-        .iter()
-        .position(|setting| setting == "lighting_full_effort")
-        .expect("effort");
-    let fps = perf
-        .1
-        .iter()
-        .position(|setting| setting == "fps")
-        .expect("fps");
-    assert!(effort < fps, "the later Perf block stays on the Perf page");
+    assert_eq!(perf.1, ["fps", "stall", "gi_passes", "gi_work", "fog_ms"]);
 }
 
 #[test]
@@ -109,7 +100,7 @@ fn menu_labels_and_f_keys_follow_the_rules() {
     let editor = Editor::new();
     editor.check_tabs([200.0, 160.0]).expect("tabs");
     genos_editor_dock::check_commands(
-        &genos_editor_dock::parse_menu(include_str!("../../../crates/scene-program/menu.txt"))
+        &genos_editor_dock::parse_menu(include_str!("../../../crates/scene-program/editor_menu.txt"))
             .expect("menu"),
     )
     .expect("commands");

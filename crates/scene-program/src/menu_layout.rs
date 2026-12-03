@@ -43,6 +43,17 @@ pub fn load_menu_layout() -> Result<Vec<MenuLine>, String> {
     parse_menu_layout(&text)
 }
 
+/// The editor's Game and scene panel: `editor_menu.txt`, compiled in. It is
+/// the editor's own table. `GENOS_MENU_LAYOUT` and `menu.txt` belong to the
+/// lighting program.
+///
+/// # Errors
+///
+/// Returns an error when the table is not the table shape.
+pub fn editor_layout() -> Result<Vec<MenuLine>, String> {
+    parse_menu_layout(include_str!("../editor_menu.txt"))
+}
+
 /// Parse the table text.
 ///
 /// # Errors

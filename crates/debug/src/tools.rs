@@ -2086,7 +2086,7 @@ impl Tools {
                 self.attach_next = Some(packet);
                 Ok(step)
             }
-            scene_command if scene_command.starts_with("mesh_") => {
+            n if n.starts_with("mesh_") || n.starts_with("editor_asset") => {
                 let aspect = ctx.renderer.width() as f32 / ctx.renderer.height().max(1) as f32;
                 match ctx.host.scene_command(name, args.0, ctx.camera, aspect) {
                     Some(result) => {
@@ -2097,7 +2097,7 @@ impl Tools {
                             None => reply(value),
                         }
                     }
-                    None => Err(format!("{name} needs a mesh scene; load one with load_scene")),
+                    None => Err(format!("{name} needs a mesh scene; load_scene")),
                 }
             }
             "editor_gizmo_list"

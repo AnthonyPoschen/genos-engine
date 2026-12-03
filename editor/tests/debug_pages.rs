@@ -18,8 +18,6 @@ static OUT: AtomicU64 = AtomicU64::new(0);
 
 /// The scene dropdown's id in the program's menu.
 const ID_SCENE: u32 = 2000;
-/// Reflections' Enabled box. The Fog page has its own.
-const ID_REFLECTIONS_ENABLED: u32 = 2900;
 
 fn out_dir() -> PathBuf {
     // Each test gets its own menu tab file; a shared directory races when
@@ -149,18 +147,14 @@ fn a_click_on_the_scene_dropdown_opens_another_scene_in_the_editor() {
 }
 
 #[test]
-fn a_click_on_the_fog_page_toggles_a_setting() {
+fn a_click_on_the_features_tab_toggles_fog() {
     let mut rig = Rig::open();
-    let at = rig.find("Fog", None).centre();
+    let at = rig.find("Features", None).centre();
     rig.click(at);
     let before = rig.live.fog_enabled();
-    let toggle = rig
-        .widgets()
-        .into_iter()
-        .find(|w| w.text.eq_ignore_ascii_case("enabled") && w.id != ID_REFLECTIONS_ENABLED)
-        .expect("no Fog enabled box");
+    let toggle = rig.find("Fog", None);
     rig.click(toggle.centre());
-    assert_ne!(rig.live.fog_enabled(), before, "the Fog enabled box did not change fog");
+    assert_ne!(rig.live.fog_enabled(), before, "the Fog switch did not change fog");
 }
 
 #[test]
@@ -193,7 +187,7 @@ fn every_control_of_the_menu_is_on_a_page() {
         unreachable!("matched a strip");
     };
     let titles: Vec<String> = strip.tabs.iter().map(|tab| tab.title.clone()).collect();
-    assert!(titles.len() >= 7, "pages: {titles:?}");
+    assert_eq!(titles, ["Scene", "Features", "Perf"], "the editor panel has three tabs");
     let mut missing = Vec::new();
     for tab in &strip.tabs {
         let at = rig.find(&tab.title, None).centre();
@@ -255,7 +249,7 @@ fn the_open_page_is_kept_for_the_next_run() {
     let out = out_dir();
     {
         let mut rig = Rig::open_in(&out);
-        let at = rig.find("Fog", None).centre();
+        let at = rig.find("Perf", None).centre();
         rig.click(at);
     }
     let mut live = LiveScene::open(&out, "room").expect("open");
@@ -291,17 +285,23 @@ fn debug_next_opens_the_next_live_page() {
         .and_then(genos_json::Value::as_str)
         .unwrap_or("")
         .to_string();
-    assert_eq!(after, "Pipeline", "debug_next stayed on {after}");
-    // The tab strip shows the new page as selected.
-    let pipeline = rig.find("Pipeline", None);
-    // selected tabs use the selected look; we only check the page's controls appeared
+    assert_eq!(after, "Features", "debug_next stayed on {after}");
     rig.frame([0.0, 0.0], false);
-    assert!(
-        rig.widgets().iter().any(|w| w.text.eq_ignore_ascii_case("Cone-traced cascades")
-            || w.text.eq_ignore_ascii_case("Direct lamps")
-            || w.text.to_ascii_lowercase().contains("cascade")),
-        "Pipeline controls were not shown: {:?}",
-        rig.widgets().iter().map(|w| w.text.clone()).collect::<Vec<_>>()
-    );
-    let _ = pipeline;
+    assert!(rig.widgets().iter().any(|w| w.text.eq_ignore_ascii_case("Water")), "Features switches were not shown");
+}
+
+#[test]
+fn a_tab_the_editor_no_longer_has_opens_the_first_page() {
+    let out = out_dir();
+    std::fs::create_dir_all(out.join("menu")).expect("menu dir");
+    std::fs::write(out.join("menu").join("tab.txt"), "Pipeline\n").expect("old tab");
+    let mut rig = Rig::open_in(&out);
+    rig.frame([0.0, 0.0], false);
+    let tab = genos_json::parse(&rig.editor.inspect()).expect("json")
+        .get("debug_tab")
+        .and_then(genos_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    assert_eq!(tab, "Scene", "an old saved tab left the panel on {tab:?}");
+    rig.find("Scene", None);
 }
