@@ -78,6 +78,8 @@ pub struct Editor {
     hold: bool,
     /// The newest scene an agent handed over during a hold, and how many arrived.
     held: Option<(Scene, u32)>,
+    /// The open scenes the scene dropdown lists, by the value each one is picked with.
+    picker: Vec<(f64, String)>,
     /// Scenes open but not viewed, each with its own undo and tuning.
     docs: Vec<scenes::Doc>,
     /// Tuning sessions an agent or a person has open.
@@ -125,6 +127,7 @@ impl Editor {
             redo: Vec::new(),
             hold: false,
             held: None,
+            picker: Vec::new(),
             docs: Vec::new(),
             tuning: Vec::new(),
             tuning_tag: None,

@@ -294,16 +294,18 @@ impl Editor {
     /// live values. `tab` and `folds` are set when the program changed them.
     pub fn show_debug(
         &mut self,
-        blocks: Vec<genos_ui::PanelBlock>,
+        mut blocks: Vec<genos_ui::PanelBlock>,
         tab: Option<u32>,
         folds: Option<Vec<(u32, bool)>>,
     ) {
+        self.list_open_scenes(&mut blocks);
         self.panel.set_model(blocks, tab, folds);
     }
 
     /// What the Debug leaf's controls reported since the last call.
     pub fn take_debug_events(&mut self) -> Vec<DebugEvent> {
         let events = self.panel.take_events();
+        let events = self.pick_open_scene(events);
         for event in &events {
             if let DebugEvent::Tab(id) = event {
                 self.set_debug_tab(*id);
