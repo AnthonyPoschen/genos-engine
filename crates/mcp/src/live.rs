@@ -66,6 +66,8 @@ struct Inner {
     scene_revision: u64,
     published: u64,
     sessions: HashMap<String, bool>,
+    /// An edit tool changed the scene since the frame last copied it back.
+    dirty: bool,
 }
 
 struct Handles {
@@ -116,7 +118,7 @@ pub enum ToolResult {
 impl Host {
     pub fn new(scene: Scene, camera: Camera) -> Self {
         crate::inspect::publish_scene(&scene, &camera, f64::from(crate::inspect::aspect()));
-        Self {
+        let host = Self {
             shared: std::sync::Arc::new(Shared {
                 inner: Mutex::new(Inner {
                     handles: Handles::index(&scene),
@@ -125,10 +127,51 @@ impl Host {
                     scene_revision: 1,
                     published: 0,
                     sessions: HashMap::new(),
+                    dirty: false,
                 }),
                 changed: Condvar::new(),
             }),
-        }
+        };
+        crate::inspect::bind_host(host.clone());
+        host
+    }
+
+    /// The frame's scene and camera replace the copy this host is holding.
+    pub fn adopt_drawn(&self, scene: &Scene, camera: &Camera) {
+        self.edit(|inner| {
+            inner.scene.clone_from(scene);
+            inner.camera = camera.clone();
+            inner.handles = Handles::index(&inner.scene);
+            inner.dirty = false;
+        });
+    }
+
+    /// Run `body` against the scene this host holds.
+    pub fn with_scene<R>(&self, body: impl FnOnce(&mut Scene) -> R) -> R {
+        self.edit(|inner| body(&mut inner.scene))
+    }
+
+    /// A clone of the scene this host holds.
+    #[must_use]
+    pub fn scene_clone(&self) -> Scene {
+        self.lock().scene.clone()
+    }
+
+    /// True once, after an edit tool marked the scene. The flag clears.
+    pub fn take_dirty(&self) -> bool {
+        self.edit(|inner| {
+            let dirty = inner.dirty;
+            inner.dirty = false;
+            dirty
+        })
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.lock().dirty
+    }
+
+    pub(crate) fn mark_dirty(&self) {
+        self.edit(|inner| inner.dirty = true);
     }
 
     /// Run one frame against the live scene and camera.

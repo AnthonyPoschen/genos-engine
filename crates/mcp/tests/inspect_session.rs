@@ -346,8 +346,15 @@ fn check_entities(client: &Client) {
         .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("floor"))));
     assert!(entities
         .iter()
-        .any(|entity| entity.get("id").and_then(Value::as_str) == Some("gltf:0")));
-    let hero = object_of(&client.call(4, "scene.get_entity", r#"{"id":"gltf:0"}"#));
+        .any(|entity| entity.get("name").and_then(Value::as_str) == Some("hero")));
+    let hero_id = entities
+        .iter()
+        .find(|entity| entity.get("name").and_then(Value::as_str) == Some("hero"))
+        .and_then(|entity| entity.get("id").and_then(Value::as_str))
+        .expect("hero id");
+    assert!(hero_id.contains(':'));
+    assert!(!hero_id.starts_with("gltf:"));
+    let hero = object_of(&client.call(4, "scene.get_entity", &format!(r#"{{"id":"{hero_id}"}}"#)));
     assert_eq!(hero.get("name").and_then(Value::as_str), Some("hero"));
     let mesh = hero
         .get("meshes")

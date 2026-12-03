@@ -710,6 +710,9 @@ fn run() -> Result<i32, String> {
     place_camera(&opts, &mut camera)?;
     let load_world = loading_world();
     let mcp_host = genos_mcp::Host::new(app.scene().clone(), camera.clone());
+    if let Some(path) = app.entry().path.clone() {
+        genos_mcp::inspect::set_scene_file(path.with_extension("gscene"));
+    }
     let mcp_port = opts.mcp_port.unwrap_or_else(mcp_port_from_env);
     let server = genos_mcp::Server::start_on(mcp_host, mcp_port)?;
     *server_hold
@@ -1553,7 +1556,7 @@ fn mesh_show(_root: &Path, workspace: &str, _sun: Option<&Sun>, _sky: Option<[f3
 fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lamp]) -> Result<World, String> {
     let workspace = mesh_view::load_shown(dir)?;
     let lift = -workspace.min[1];
-    genos_mcp::inspect::publish_mesh(&mesh_view::inspection(&workspace, lift));
+    let inspection = mesh_view::inspection(&workspace, lift);
     let size = (0..3)
         .map(|axis| workspace.max[axis] - workspace.min[axis])
         .fold(0.0f32, f32::max);
@@ -1599,6 +1602,8 @@ fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lam
     for lamp in lamps {
         scene.push_light(point_light(lamp));
     }
+    genos_mcp::inspect::attach_mesh(&mut scene, &inspection);
+    genos_mcp::inspect::publish_mesh(&inspection);
     let mut world = World::from_scene(scene);
     // Surface 0: the mesh's textures and the UV checker in one atlas. A part
     // draws with it only in the `textured` and `uv_checker` shades.
@@ -2753,7 +2758,7 @@ fn cooked_dir() -> Option<PathBuf> {
 }
 
 fn build_entry(root: &Path, entry: &Entry) -> Result<Show, String> {
-    genos_mcp::inspect::clear_attached();
+    genos_mcp::inspect::clear_pending_mesh();
     match &entry.kind {
         Kind::Stress(spec) => {
             let scale = Scale::parse(&spec.scale)?;
@@ -2866,6 +2871,7 @@ fn build_entry(root: &Path, entry: &Entry) -> Result<Show, String> {
             // The CPU reference traces the model's triangles (`reference`, `compare`).
             // The cooked path draws the same model, so it keeps the same surface.
             world.keep_gltf_surface(&model, &identity_pose());
+            genos_mcp::inspect::attach_gltf(&mut world.scene, &full, &model);
             genos_mcp::inspect::publish_gltf(&full, &model);
             Ok(Show::Still(world))
         }

@@ -1,20 +1,23 @@
 //! Entity, asset and picture catalogue for an agent on the MCP port.
 //!
-//! The frame publishes the scene it is about to draw. A glTF load or a mesh
-//! workspace publishes the open model beside that scene. The tools read the
-//! published copy. They do not write it.
+//! The frame publishes the camera the frustum test uses. Entity rows are the
+//! bound host scene. `set_transform`, `set_material`, `spawn`, `delete`, and
+//! `undo` write that scene and the scene file.
 //!
 //! The record is `docs/systems/editor/agent-inspection.md`.
 
 use std::path::Path;
 use std::sync::Mutex;
 
-use genos_ecs::SceneHandle;
 use genos_load::{
     decode_geometry, decode_images, load_gltf_file, load_image, load_material, load_mesh, Clip,
     CookedGeometry, FileSource, GltfScene, PbrMaterial, Skin, TextureSlot,
 };
-use genos_scene::{view_proj, Camera, Parent, Quat, Scene, Shape, Solid, Vec3, Wall};
+use genos_ecs::SceneHandle;
+use genos_scene::{
+    view_proj, Camera, Model, ModelClip, ModelJoint, ModelMaterial, ModelSlot, Parent, Quat, Scene,
+    Shape, Solid, Vec3, Wall,
+};
 
 use crate::command::CommandSpec;
 use crate::json::{self, Value};
@@ -23,10 +26,12 @@ use crate::json::{self, Value};
 const CIRCLE_SEGMENTS: u64 = 64;
 
 struct Store {
-    scene: Vec<Record>,
-    attached: Vec<Record>,
     camera: Option<Camera>,
     aspect: f32,
+    file: Option<std::path::PathBuf>,
+    undo: Vec<Scene>,
+    host: Option<crate::live::Host>,
+    pending_mesh: Option<MeshInspection>,
 }
 
 struct Record {
@@ -102,10 +107,12 @@ struct Analytic {
 }
 
 static STORE: Mutex<Store> = Mutex::new(Store {
-    scene: Vec::new(),
-    attached: Vec::new(),
     camera: None,
     aspect: 16.0 / 9.0,
+    file: None,
+    undo: Vec::new(),
+    host: None,
+    pending_mesh: None,
 });
 
 fn lock() -> std::sync::MutexGuard<'static, Store> {
@@ -120,27 +127,53 @@ pub fn aspect() -> f32 {
     lock().aspect
 }
 
-/// Replace the placed-object rows and the camera. The open model stays.
+/// Remember the host whose scene the catalogue reads. `Host::new` calls this.
+pub fn bind_host(host: crate::live::Host) {
+    lock().host = Some(host);
+}
+
+/// The scene file an edit writes. `None` writes `./genos-debug/scene/scene.gscene`.
+pub fn set_scene_file(path: impl Into<std::path::PathBuf>) {
+    lock().file = Some(path.into());
+}
+
+/// Replace the camera the frustum test uses. The entities are the host's scene.
 ///
 /// `aspect` is width divided by height. A finite positive value is stored for
 /// the view matrix. Anything else leaves the previous aspect in place.
-pub fn publish_scene(scene: &Scene, camera: &Camera, aspect: f64) {
+pub fn publish_scene(_scene: &Scene, camera: &Camera, aspect: f64) {
     let mut store = lock();
-    store.scene = scene_records(scene);
     store.camera = Some(camera.clone());
     if let Some(narrowed) = narrow_aspect(aspect) {
         store.aspect = narrowed;
     }
 }
 
-/// Drop the open model. The placed objects stay.
+/// Drop model rows on the host scene. Placed floor, walls, solids, and lights stay.
 pub fn clear_attached() {
-    lock().attached.clear();
+    let Some(host) = lock().host.clone() else {
+        return;
+    };
+    host.with_scene(|scene| {
+        let handles: Vec<_> = scene.models().map(|(handle, _)| handle).collect();
+        for handle in handles {
+            let _ = scene.despawn_model(handle);
+        }
+    });
 }
 
-/// Publish one glTF file as the open model. `path` is the key `get_asset` uses.
-pub fn publish_gltf(path: &Path, scene: &GltfScene) {
-    lock().attached = gltf_records(path, scene);
+/// Spawn one glTF file's instances as scene-store rows on `scene`.
+pub fn attach_gltf(scene: &mut Scene, path: &Path, loaded: &GltfScene) {
+    let models = gltf_models(path, loaded);
+    sync_models(scene, &path.display().to_string(), models);
+}
+
+/// Publish one glTF file onto the bound host scene.
+pub fn publish_gltf(path: &Path, loaded: &GltfScene) {
+    let Some(host) = lock().host.clone() else {
+        return;
+    };
+    host.with_scene(|scene| attach_gltf(scene, path, loaded));
 }
 
 /// One mesh-workbench object, in mesh space. `lift` is applied by [`publish_mesh`].
@@ -155,6 +188,7 @@ pub struct MeshPartInspection {
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub texture_names: Vec<String>,
+    pub texture_paths: Vec<Option<String>>,
 }
 
 /// A texture image the workspace holds. There is no file path.
@@ -163,6 +197,7 @@ pub struct MeshTextureInspection {
     pub name: String,
     pub width: u32,
     pub height: u32,
+    pub path: Option<String>,
 }
 
 /// One bone. `parent` is the parent's name, when it has one.
@@ -192,9 +227,21 @@ pub struct MeshInspection {
     pub clips: Vec<MeshClipInspection>,
 }
 
-/// Publish a mesh workspace as the open model.
+/// Spawn one mesh workspace as scene-store rows on `scene`.
+pub fn attach_mesh(scene: &mut Scene, mesh: &MeshInspection) {
+    sync_models(scene, &mesh.dir, mesh_models(mesh));
+}
+
+/// Publish a mesh workspace onto the bound host scene.
 pub fn publish_mesh(mesh: &MeshInspection) {
-    lock().attached = mesh_records(mesh);
+    let host = {
+        let mut store = lock();
+        store.pending_mesh = Some(mesh.clone());
+        store.host.clone()
+    };
+    if let Some(host) = host {
+        host.with_scene(|scene| attach_mesh(scene, mesh));
+    }
 }
 
 /// The four catalogue commands. Descriptions gain their section prefix in `genos-debug`.
@@ -223,6 +270,49 @@ pub fn command_specs() -> Vec<CommandSpec> {
             name: "get_asset".into(),
             description: "Metadata for a file: glTF, OBJ, a material text, an image, .gcook, or .gtex. path is the file.".into(),
             schema: object_schema(&["path"], &[("path", "File path of the asset.")]),
+        },
+        CommandSpec {
+            name: "set_transform".into(),
+            description: "Set translation, rotation, and scale on one entity. Omitted fields stay. A solid stores yaw and size; a model stores the three values.".into(),
+            schema: object_schema(
+                &["id"],
+                &[
+                    ("id", "The entity id."),
+                    ("translation", "Three numbers, metres."),
+                    ("rotation", "A quaternion, xyzw."),
+                    ("scale", "Three numbers."),
+                ],
+            ),
+        },
+        CommandSpec {
+            name: "set_material".into(),
+            description: "Replace one PBR slot path or the metallic, roughness, and base colour of an entity.".into(),
+            schema: object_schema(
+                &["id"],
+                &[
+                    ("id", "The entity id."),
+                    ("slot", "base_color, metallic_roughness, normal, occlusion, or emissive."),
+                    ("path", "Texture file path for that slot."),
+                    ("metallic", "0 to 1."),
+                    ("roughness", "0 to 1."),
+                    ("base_color", "Three or four numbers."),
+                ],
+            ),
+        },
+        CommandSpec {
+            name: "spawn".into(),
+            description: "Load a glTF file and add its instances as scene-store rows. The reply is the first new id.".into(),
+            schema: object_schema(&["asset"], &[("asset", "File path of the glTF.")]),
+        },
+        CommandSpec {
+            name: "delete".into(),
+            description: "Remove one entity. The floor stays.".into(),
+            schema: object_schema(&["id"], &[("id", "The entity id.")]),
+        },
+        CommandSpec {
+            name: "undo".into(),
+            description: "Put the scene back to where it was before the last edit. One call undoes one edit.".into(),
+            schema: object_schema(&[], &[("none", "unused")]),
         },
     ]
 }
@@ -299,21 +389,22 @@ pub fn dispatch(name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "list_entities" => {
             only(args, &[])?;
-            Ok(json::array(
-                lock().rows().iter().map(|record| summary(record)).collect(),
-            ))
+            Ok(json::array(live_rows().iter().map(summary).collect()))
         }
         "get_entity" => {
             only(args, &["id"])?;
             let id = required_str(args, "id")?;
-            let store = lock();
-            let record = store
-                .rows()
+            let record = live_rows()
                 .into_iter()
                 .find(|record| record.id == id)
                 .ok_or_else(|| format!("unknown entity {id}"))?;
-            Ok(entity_value(record))
+            Ok(entity_value(&record))
         }
+        "set_transform" => set_transform(args),
+        "set_material" => set_material(args),
+        "spawn" => spawn(args),
+        "delete" => delete_entity(args),
+        "undo" => undo(args),
         "entities_in_view" => entities_in_view(args),
         "get_asset" => {
             only(args, &["path"])?;
@@ -322,6 +413,418 @@ pub fn dispatch(name: &str, args: &Value) -> Result<Value, String> {
         }
         _ => Err(format!("unknown command {name}")),
     }
+}
+
+/// Copy the frame's scene into the host, unless an edit is waiting to be copied back.
+/// A pending mesh workspace is written onto `scene` first, so those rows are the ones adopted.
+pub fn pull_drawn(scene: &mut Scene, camera: &Camera) {
+    if let Some(mesh) = lock().pending_mesh.clone() {
+        attach_mesh(scene, &mesh);
+    }
+    let Some(host) = lock().host.clone() else {
+        return;
+    };
+    if !host.is_dirty() {
+        host.adopt_drawn(scene, camera);
+    }
+}
+
+/// The next drawn scene does not keep the previous workspace's model rows.
+pub fn clear_pending_mesh() {
+    lock().pending_mesh = None;
+}
+
+/// Copy a pending edit onto the scene the frame draws.
+pub fn push_edits(scene: &mut Scene) {
+    let Some(host) = lock().host.clone() else {
+        return;
+    };
+    if host.take_dirty() {
+        scene.clone_from(&host.scene_clone());
+    }
+}
+
+fn bound() -> Result<crate::live::Host, String> {
+    lock().host.clone().ok_or_else(|| "no scene is bound".to_string())
+}
+
+fn set_transform(args: &Value) -> Result<Value, String> {
+    only(args, &["id", "translation", "rotation", "scale"])?;
+    let id = required_str(args, "id")?;
+    let translation = optional_vec3(args, "translation")?;
+    let rotation = optional_vec4(args, "rotation")?;
+    let scale = optional_vec3(args, "scale")?;
+    let host = bound()?;
+    let before = host.scene_clone();
+    let mut next = before.clone();
+    apply_transform(&mut next, &id, translation, rotation, scale)?;
+    commit(&host, &before, &next)?;
+    Ok(edited(&id))
+}
+
+fn set_material(args: &Value) -> Result<Value, String> {
+    only(args, &["id", "slot", "path", "metallic", "roughness", "base_color"])?;
+    let id = required_str(args, "id")?;
+    let slot = args.get("slot").and_then(Value::as_str).map(str::to_string);
+    let path = match args.get("path") {
+        None => None,
+        Some(Value::String(path)) => Some(path.clone()),
+        Some(_) => return Err("path is a string".into()),
+    };
+    let metallic = optional_f32(args, "metallic")?;
+    let roughness = optional_f32(args, "roughness")?;
+    let base_color = optional_color(args)?;
+    let host = bound()?;
+    let before = host.scene_clone();
+    let mut next = before.clone();
+    apply_material(&mut next, &id, slot.as_deref(), path, metallic, roughness, base_color)?;
+    commit(&host, &before, &next)?;
+    Ok(edited(&id))
+}
+
+fn spawn(args: &Value) -> Result<Value, String> {
+    only(args, &["asset"])?;
+    let asset = required_str(args, "asset")?;
+    let loaded = load_gltf_file(Path::new(&asset)).map_err(|err| err.to_string())?;
+    let host = bound()?;
+    let before = host.scene_clone();
+    let mut next = before.clone();
+    let prior: Vec<SceneHandle> = next.models().map(|(handle, _)| handle).collect();
+    attach_gltf(&mut next, Path::new(&asset), &loaded);
+    let handle = next
+        .models()
+        .map(|(handle, _)| handle)
+        .find(|handle| !prior.contains(handle))
+        .ok_or_else(|| "the asset has no instances".to_string())?;
+    let id = format!("{}:{}", handle.index(), handle.generation());
+    commit(&host, &before, &next)?;
+    Ok(edited(&id))
+}
+
+fn delete_entity(args: &Value) -> Result<Value, String> {
+    only(args, &["id"])?;
+    let id = required_str(args, "id")?;
+    let host = bound()?;
+    let before = host.scene_clone();
+    let mut next = before.clone();
+    apply_delete(&mut next, &id)?;
+    commit(&host, &before, &next)?;
+    Ok(edited(&id))
+}
+
+fn undo(args: &Value) -> Result<Value, String> {
+    only(args, &[])?;
+    let previous = lock().undo.pop().ok_or_else(|| "nothing to undo".to_string())?;
+    let host = bound()?;
+    host.with_scene(|scene| scene.clone_from(&previous));
+    host.mark_dirty();
+    write_scene(&previous)?;
+    Ok(json::object([("undo_steps", json::int(i64::try_from(lock().undo.len()).unwrap_or(i64::MAX)))]))
+}
+
+fn commit(host: &crate::live::Host, before: &Scene, next: &Scene) -> Result<(), String> {
+    if next == before {
+        return Ok(());
+    }
+    host.with_scene(|scene| scene.clone_from(next));
+    lock().undo.push(before.clone());
+    host.mark_dirty();
+    write_scene(next)
+}
+
+fn edited(id: &str) -> Value {
+    json::object([
+        ("id", json::string(id)),
+        ("undo_steps", json::int(i64::try_from(lock().undo.len()).unwrap_or(i64::MAX))),
+    ])
+}
+
+fn apply_transform(
+    scene: &mut Scene,
+    id: &str,
+    translation: Option<[f32; 3]>,
+    rotation: Option<[f32; 4]>,
+    scale: Option<[f32; 3]>,
+) -> Result<(), String> {
+    let handle = parse_id(id)?;
+    let found = scene.models().find(|(item, _)| *item == handle).map(|(_, model)| model.clone());
+    if let Some(mut model) = found {
+        if let Some(value) = translation {
+            model.translation = value;
+            model.center = value;
+        }
+        if let Some(value) = rotation {
+            model.rotation = value;
+        }
+        if let Some(value) = scale {
+            model.scale = value;
+        }
+        return scene.replace_model(handle, model).map_err(|err| err.to_string());
+    }
+    if scene.floor_handle() == handle {
+        if let Some(value) = translation {
+            scene.floor.position = Vec3::new(value[0], value[1], value[2]);
+        }
+        if let Some(value) = scale {
+            scene.floor.half_x = value[0];
+            scene.floor.half_z = value[2];
+        }
+        scene.sync_floor();
+        return Ok(());
+    }
+    if let Some(index) = (0..scene.solid_len()).find(|index| scene.solid_handle(*index) == Some(handle)) {
+        if let Some(value) = translation {
+            scene.move_object(handle, value[0], value[1], value[2]).map_err(|err| err.to_string())?;
+        }
+        if let Some(value) = rotation {
+            let turn = Quat { x: value[0], y: value[1], z: value[2], w: value[3] };
+            scene.set_rotation(handle, turn).map_err(|err| err.to_string())?;
+        }
+        if let Some(value) = scale {
+            let solid = scene.solid_at_mut(index).ok_or_else(|| format!("unknown entity {id}"))?;
+            solid.size = value[0];
+            solid.height = value[1];
+        }
+        return Ok(());
+    }
+    if let Some(index) = (0..scene.wall_len()).find(|index| scene.wall_handle(*index) == Some(handle)) {
+        let wall = scene.wall_at_mut(index).ok_or_else(|| format!("unknown entity {id}"))?;
+        if let Some(value) = translation {
+            wall.position = Vec3::new(value[0], value[1], value[2]);
+        }
+        if let Some(value) = scale {
+            wall.half_x = value[0];
+            wall.half_z = value[2];
+            wall.height = value[1];
+        }
+        return Ok(());
+    }
+    if let Some(index) = (0..scene.light_len()).find(|index| scene.light_handle(*index) == Some(handle)) {
+        let light = scene.light_at_mut(index).ok_or_else(|| format!("unknown entity {id}"))?;
+        if let Some(value) = translation {
+            light.position = Vec3::new(value[0], value[1], value[2]);
+        }
+        return Ok(());
+    }
+    Err(format!("unknown entity {id}"))
+}
+
+fn apply_material(
+    scene: &mut Scene,
+    id: &str,
+    slot: Option<&str>,
+    path: Option<String>,
+    metallic: Option<f32>,
+    roughness: Option<f32>,
+    base_color: Option<[f32; 4]>,
+) -> Result<(), String> {
+    let handle = parse_id(id)?;
+    let found = scene.models().find(|(item, _)| *item == handle).map(|(_, model)| model.clone());
+    if let Some(mut model) = found {
+        let material = model.materials.first_mut().ok_or_else(|| format!("{id} has no material"))?;
+        if let Some(value) = metallic {
+            material.metallic = value;
+        }
+        if let Some(value) = roughness {
+            material.roughness = value;
+        }
+        if let Some(value) = base_color {
+            material.base_color = value;
+        }
+        if let Some(name) = slot {
+            let found = material.slots.iter_mut().find(|item| item.slot == name);
+            let found = found.ok_or_else(|| format!("{id} has no {name} slot"))?;
+            if let Some(path) = path {
+                found.path = Some(path);
+            }
+        } else if path.is_some() {
+            return Err("path needs a slot".into());
+        }
+        return scene.replace_model(handle, model).map_err(|err| err.to_string());
+    }
+    let color = base_color.map(|value| [value[0], value[1], value[2]]);
+    let solid_index =
+        (0..scene.solid_len()).find(|index| scene.solid_handle(*index) == Some(handle));
+    let is_floor = scene.floor_handle() == handle;
+    if let Some(color) = color {
+        if let Some(index) = solid_index {
+            scene
+                .solid_at_mut(index)
+                .ok_or_else(|| format!("unknown entity {id}"))?
+                .color = color;
+            return Ok(());
+        }
+        if is_floor {
+            scene.floor.color = color;
+            scene.sync_floor();
+            return Ok(());
+        }
+    }
+    if solid_index.is_some() || is_floor {
+        return Err(format!("{id} stores base_color only"));
+    }
+    if (0..scene.wall_len()).any(|index| scene.wall_handle(index) == Some(handle))
+        || (0..scene.light_len()).any(|index| scene.light_handle(index) == Some(handle))
+    {
+        return Err(format!("{id} stores no material"));
+    }
+    Err(format!("unknown entity {id}"))
+}
+
+fn apply_delete(scene: &mut Scene, id: &str) -> Result<(), String> {
+    let handle = parse_id(id)?;
+    if scene.floor_handle() == handle {
+        return Err("the floor stays".into());
+    }
+    if scene.models().any(|(item, _)| item == handle) {
+        return scene.despawn_model(handle).map(|_| ()).map_err(|err| err.to_string());
+    }
+    if let Some(index) = (0..scene.solid_len()).find(|index| scene.solid_handle(*index) == Some(handle)) {
+        scene.remove_solid(index);
+        return Ok(());
+    }
+    if let Some(index) = (0..scene.wall_len()).find(|index| scene.wall_handle(*index) == Some(handle)) {
+        scene.remove_wall(index);
+        return Ok(());
+    }
+    if let Some(index) = (0..scene.light_len()).find(|index| scene.light_handle(*index) == Some(handle)) {
+        scene.remove_light(index);
+        return Ok(());
+    }
+    Err(format!("unknown entity {id}"))
+}
+
+fn parse_id(id: &str) -> Result<SceneHandle, String> {
+    let (index, generation) = id.split_once(':').ok_or_else(|| format!("unknown entity {id}"))?;
+    let index = index.parse().map_err(|_| format!("unknown entity {id}"))?;
+    let generation = generation.parse().map_err(|_| format!("unknown entity {id}"))?;
+    SceneHandle::new(index, generation).ok_or_else(|| format!("unknown entity {id}"))
+}
+
+fn optional_f32(value: &Value, key: &str) -> Result<Option<f32>, String> {
+    match value.get(key) {
+        None => Ok(None),
+        Some(item) => {
+            let number = item.as_f64().ok_or_else(|| format!("{key} is a number"))?;
+            Ok(Some(narrow_f32(number)?))
+        }
+    }
+}
+
+fn optional_vec3(value: &Value, key: &str) -> Result<Option<[f32; 3]>, String> {
+    match value.get(key) {
+        None => Ok(None),
+        Some(item) => {
+            let items = vec_n(item, 3)?;
+            Ok(Some([items[0], items[1], items[2]]))
+        }
+    }
+}
+
+fn optional_vec4(value: &Value, key: &str) -> Result<Option<[f32; 4]>, String> {
+    match value.get(key) {
+        None => Ok(None),
+        Some(item) => {
+            let items = vec_n(item, 4)?;
+            Ok(Some([items[0], items[1], items[2], items[3]]))
+        }
+    }
+}
+
+fn optional_color(value: &Value) -> Result<Option<[f32; 4]>, String> {
+    match value.get("base_color") {
+        None => Ok(None),
+        Some(item) => {
+            let items = item.as_array().ok_or_else(|| "base_color is an array".to_string())?;
+            if items.len() == 3 {
+                let rgb = vec_n(item, 3)?;
+                return Ok(Some([rgb[0], rgb[1], rgb[2], 1.0]));
+            }
+            let rgba = vec_n(item, 4)?;
+            Ok(Some([rgba[0], rgba[1], rgba[2], rgba[3]]))
+        }
+    }
+}
+
+fn vec_n(value: &Value, count: usize) -> Result<Vec<f32>, String> {
+    let items = value.as_array().ok_or_else(|| "a vector is an array".to_string())?;
+    if items.len() != count {
+        return Err(format!("expected {count} numbers"));
+    }
+    items
+        .iter()
+        .map(|item| {
+            let number = item
+                .as_f64()
+                .ok_or_else(|| "expected a number".to_string())?;
+            narrow_f32(number)
+        })
+        .collect()
+}
+
+fn narrow_f32(value: f64) -> Result<f32, String> {
+    if !value.is_finite() {
+        return Err("expected a finite number".into());
+    }
+    format!("{value}")
+        .parse::<f32>()
+        .ok()
+        .filter(|parsed| parsed.is_finite())
+        .ok_or_else(|| "expected a finite number".into())
+}
+
+fn scene_path() -> std::path::PathBuf {
+    lock().file.clone().unwrap_or_else(|| std::path::PathBuf::from("genos-debug/scene/scene.gscene"))
+}
+
+fn write_scene(scene: &Scene) -> Result<(), String> {
+    let path = scene_path();
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+    }
+    let mut lines = vec!["genos-scene 1".to_string()];
+    for (handle, model) in scene.models() {
+        lines.push(format!(
+            "model {}:{} {} {} {} {} {} {} {} {} {} {} {} {}",
+            handle.index(),
+            handle.generation(),
+            model.translation[0],
+            model.translation[1],
+            model.translation[2],
+            model.rotation[0],
+            model.rotation[1],
+            model.rotation[2],
+            model.rotation[3],
+            model.scale[0],
+            model.scale[1],
+            model.scale[2],
+            model.asset,
+            model.name
+        ));
+        for material in &model.materials {
+            lines.push(format!("material {} {} {}", material.name, material.metallic, material.roughness));
+            for slot in &material.slots {
+                lines.push(format!("slot {} {}", slot.slot, slot.path.clone().unwrap_or_default()));
+            }
+        }
+    }
+    for (index, solid) in scene.solids().enumerate() {
+        let handle = scene.solid_handle(index);
+        lines.push(format!(
+            "solid {}:{} {} {} {} {} {} {}",
+            handle.map_or(0, SceneHandle::index),
+            handle.map_or(0, SceneHandle::generation),
+            solid.position.x,
+            solid.position.y,
+            solid.position.z,
+            scene.solid_yaw(index),
+            solid.size,
+            solid.height
+        ));
+    }
+    std::fs::write(&path, lines.join("\n")).map_err(|err| err.to_string())
 }
 
 /// `picking` and `timeout_s` for the screenshot tool.
@@ -413,24 +916,33 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
-impl Store {
-    fn rows(&self) -> Vec<&Record> {
-        self.scene.iter().chain(self.attached.iter()).collect()
+fn live_rows() -> Vec<Record> {
+    let Some(host) = lock().host.clone() else {
+        return Vec::new();
+    };
+    let scene = host.scene_clone();
+    let mut records = scene_records(&scene);
+    for (handle, model) in scene.models() {
+        records.push(model_record(handle, model));
     }
+    records
 }
 
 fn entities_in_view(args: &Value) -> Result<Value, String> {
     only(args, &["aspect", "limit"])?;
-    let store = lock();
-    let camera = store
-        .camera
-        .as_ref()
-        .ok_or_else(|| "no camera has been published".to_string())?;
+    let (camera, stored_aspect) = {
+        let store = lock();
+        let camera = store
+            .camera
+            .clone()
+            .ok_or_else(|| "no camera has been published".to_string())?;
+        (camera, store.aspect)
+    };
     let aspect = match args.get("aspect").and_then(Value::as_f64) {
         Some(value) => {
             narrow_aspect(value).ok_or_else(|| "aspect is a positive number".to_string())?
         }
-        None => store.aspect,
+        None => stored_aspect,
     };
     let limit = match args.get("limit") {
         None => None,
@@ -443,17 +955,16 @@ fn entities_in_view(args: &Value) -> Result<Value, String> {
             .unwrap_or(usize::MAX),
         ),
     };
-    let matrix = view_proj(camera, aspect);
+    let matrix = view_proj(&camera, aspect);
     let eye = [camera.position.x, camera.position.y, camera.position.z];
-    let mut hits: Vec<Hit> = store
-        .rows()
+    let mut hits: Vec<Hit> = live_rows()
         .into_iter()
         .filter(|record| in_view(&matrix, record.center, record.half))
         .map(|record| Hit {
             id: record.id.clone(),
             name: record.name.clone(),
             distance: distance(eye, record.center),
-            coverage: coverage(camera, aspect, record.center, record.half),
+            coverage: coverage(&camera, aspect, record.center, record.half),
         })
         .collect();
     hits.sort_by(|left, right| {
@@ -962,6 +1473,182 @@ fn yaw_quat(yaw: f32) -> [f32; 4] {
     [turn.x, turn.y, turn.z, turn.w]
 }
 
+fn gltf_models(path: &Path, scene: &GltfScene) -> Vec<Model> {
+    gltf_records(path, scene).iter().map(model_from_record).collect()
+}
+
+fn mesh_models(mesh: &MeshInspection) -> Vec<Model> {
+    mesh_records(mesh).iter().map(model_from_record).collect()
+}
+
+fn sync_models(scene: &mut Scene, asset: &str, models: Vec<Model>) {
+    let existing: Vec<SceneHandle> = scene
+        .models()
+        .filter(|(_, model)| model.asset == asset)
+        .map(|(handle, _)| handle)
+        .collect();
+    if existing.len() == models.len() {
+        for (handle, model) in existing.into_iter().zip(models) {
+            let _ = scene.replace_model(handle, model);
+        }
+        return;
+    }
+    for handle in existing {
+        let _ = scene.despawn_model(handle);
+    }
+    for model in models {
+        let _ = scene.spawn_model(model);
+    }
+}
+
+fn model_from_record(record: &Record) -> Model {
+    let mesh = record.detail.meshes.first();
+    Model {
+        name: record.name.clone(),
+        asset: record.asset.clone().unwrap_or_default(),
+        source: mesh.map_or("model", |item| item.source).to_string(),
+        translation: record.translation,
+        rotation: record.rotation,
+        scale: record.scale,
+        vertices: mesh.map_or(0, |item| item.vertices),
+        submeshes: mesh.map_or(0, |item| item.submeshes),
+        triangles: mesh.map_or(0, |item| item.triangles),
+        materials: record
+            .detail
+            .materials
+            .iter()
+            .map(|material| ModelMaterial {
+                name: material.name.clone(),
+                slots: material
+                    .slots
+                    .iter()
+                    .map(|slot| ModelSlot {
+                        slot: slot.slot.to_string(),
+                        path: slot.path.clone(),
+                        texcoord: slot.texcoord,
+                        image: slot.image,
+                    })
+                    .collect(),
+                base_color: material.base_color,
+                metallic: material.metallic,
+                roughness: material.roughness,
+                emissive: material.emissive,
+            })
+            .collect(),
+        clips: record
+            .detail
+            .clips
+            .iter()
+            .map(|clip| ModelClip {
+                name: clip.name.clone(),
+                duration: clip.duration,
+                skin: clip.skin,
+            })
+            .collect(),
+        joints: record.detail.skeleton.as_ref().map_or(Vec::new(), |skeleton| {
+            skeleton
+                .joints
+                .iter()
+                .map(|joint| ModelJoint {
+                    name: joint.name.clone(),
+                    parent: joint.parent,
+                })
+                .collect()
+        }),
+        skeleton: record.detail.skeleton.as_ref().map_or(String::new(), |skeleton| skeleton.name.clone()),
+        center: record.center,
+        half: record.half,
+    }
+}
+
+fn model_record(handle: SceneHandle, model: &Model) -> Record {
+    let source = match model.source.as_str() {
+        "gltf" => "gltf",
+        "mesh" => "mesh",
+        _ => "model",
+    };
+    let mut components = vec!["mesh".into(), "transform".into()];
+    if !model.joints.is_empty() {
+        components.push("skin".into());
+    }
+    if !model.clips.is_empty() {
+        components.push("clips".into());
+    }
+    Record {
+        id: format!("{}:{}", handle.index(), handle.generation()),
+        name: model.name.clone(),
+        translation: model.translation,
+        rotation: model.rotation,
+        scale: model.scale,
+        components,
+        parent: None,
+        asset: Some(model.asset.clone()),
+        center: model.center,
+        half: model.half,
+        detail: Detail {
+            meshes: vec![MeshInfo {
+                name: model.name.clone(),
+                vertices: model.vertices,
+                submeshes: model.submeshes,
+                triangles: model.triangles,
+                source,
+            }],
+            materials: model
+                .materials
+                .iter()
+                .map(|material| MaterialInfo {
+                    name: material.name.clone(),
+                    base_color: material.base_color,
+                    metallic: material.metallic,
+                    roughness: material.roughness,
+                    emissive: material.emissive,
+                    slots: material
+                        .slots
+                        .iter()
+                        .map(|slot| SlotInfo {
+                            slot: slot_name(&slot.slot),
+                            path: slot.path.clone(),
+                            texcoord: slot.texcoord,
+                            image: slot.image,
+                        })
+                        .collect(),
+                })
+                .collect(),
+            clips: model
+                .clips
+                .iter()
+                .map(|clip| ClipInfo {
+                    name: clip.name.clone(),
+                    duration: clip.duration,
+                    skin: clip.skin,
+                })
+                .collect(),
+            skeleton: (!model.joints.is_empty()).then(|| SkeletonInfo {
+                name: model.skeleton.clone(),
+                joints: model
+                    .joints
+                    .iter()
+                    .map(|joint| JointInfo {
+                        name: joint.name.clone(),
+                        parent: joint.parent,
+                    })
+                    .collect(),
+            }),
+            analytic: None,
+        },
+    }
+}
+
+fn slot_name(name: &str) -> &'static str {
+    match name {
+        "metallic_roughness" => "metallic_roughness",
+        "normal" => "normal",
+        "occlusion" => "occlusion",
+        "emissive" => "emissive",
+        _ => "base_color",
+    }
+}
+
 fn gltf_records(path: &Path, scene: &GltfScene) -> Vec<Record> {
     scene
         .instances
@@ -1265,7 +1952,8 @@ fn mesh_records(mesh: &MeshInspection) -> Vec<Record> {
                     materials: part
                         .texture_names
                         .iter()
-                        .map(|name| MaterialInfo {
+                        .enumerate()
+                        .map(|(slot_index, name)| MaterialInfo {
                             name: name.clone(),
                             base_color: [1.0, 1.0, 1.0, 1.0],
                             metallic: 0.0,
@@ -1273,7 +1961,7 @@ fn mesh_records(mesh: &MeshInspection) -> Vec<Record> {
                             emissive: [0.0, 0.0, 0.0],
                             slots: vec![SlotInfo {
                                 slot: "base_color",
-                                path: None,
+                                path: part.texture_paths.get(slot_index).cloned().flatten(),
                                 texcoord: 0,
                                 image: None,
                             }],

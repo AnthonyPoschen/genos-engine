@@ -16,6 +16,7 @@
 
 use genos_ecs::{SceneHandle, World};
 
+use crate::model::Model;
 use crate::transform::{attach_transform, LocalTransform};
 use crate::types::{Floor, Light, Scene, Solid, Wall};
 use crate::{
@@ -41,6 +42,7 @@ impl Scene {
             wall_order: Vec::new(),
             solid_order: Vec::new(),
             light_order: Vec::new(),
+            model_order: Vec::new(),
             cycle_rejects: 0,
             edits: crate::edit::UndoRing::default(),
             full_compares: 0,
@@ -314,6 +316,51 @@ impl Scene {
         }
     }
 
+    /// Models in spawn order. Each is one scene-store row.
+    pub fn models(&self) -> impl Iterator<Item = (SceneHandle, &Model)> {
+        let objects = &self.objects;
+        self.model_order.iter().filter_map(move |handle| {
+            objects.get::<Model>(*handle).map(|model| (*handle, model))
+        })
+    }
+
+    /// Insert a model row. The handle stays until [`Self::despawn_model`].
+    ///
+    /// # Errors
+    ///
+    /// The store cannot take another object.
+    pub fn spawn_model(&mut self, model: Model) -> Result<SceneHandle, genos_ecs::StoreError> {
+        let handle = self.objects.spawn_with(model)?;
+        self.model_order.push(handle);
+        Ok(handle)
+    }
+
+    /// Replace the model on `handle`.
+    ///
+    /// # Errors
+    ///
+    /// `handle` is not a live model row.
+    pub fn replace_model(&mut self, handle: SceneHandle, model: Model) -> Result<(), genos_ecs::StoreError> {
+        if !self.model_order.contains(&handle) {
+            return Err(genos_ecs::StoreError::Stale);
+        }
+        let mut slot = self.objects.get_mut::<Model>(handle)?;
+        *slot = model;
+        Ok(())
+    }
+
+    /// Remove a model row.
+    ///
+    /// # Errors
+    ///
+    /// `handle` is not a live model row.
+    pub fn despawn_model(&mut self, handle: SceneHandle) -> Result<Model, genos_ecs::StoreError> {
+        let model = self.objects.get::<Model>(handle).cloned().ok_or(genos_ecs::StoreError::Stale)?;
+        self.objects.despawn(handle)?;
+        self.model_order.retain(|item| *item != handle);
+        Ok(model)
+    }
+
     pub fn push_light(&mut self, light: Light) {
         let translation = light.position;
         if let Ok(handle) = self.objects.spawn_with(light) {
@@ -452,6 +499,7 @@ impl PartialEq for Scene {
             && self.solids().eq(other.solids())
             && self.lights().eq(other.lights())
             && same_transforms(self, other)
+            && self.models().eq(other.models())
     }
 }
 
