@@ -477,6 +477,15 @@ pub struct Tools {
     base_lights: usize,
     /// Last reflection pass: ray count, view count, GPU time, image bytes.
     reflection_stats: Option<genos_render::ReflectionGrade>,
+    /// Editor gizmos for the current selection. Empty until `editor_gizmo_select`.
+    gizmos: genos_gizmo::Session,
+}
+
+fn picture_pixels(value: u32) -> f32 {
+    match u16::try_from(value) {
+        Ok(small) => f32::from(small),
+        Err(_) => f32::from(u16::MAX),
+    }
 }
 
 impl Default for Tools {
@@ -518,6 +527,7 @@ impl Tools {
             gi_flushed: 0,
             base_lights: 0,
             reflection_stats: None,
+            gizmos: genos_gizmo::Session::standard(),
         }
     }
 
@@ -2088,11 +2098,40 @@ impl Tools {
                     None => Err(format!("{name} needs a mesh scene; load one with load_scene")),
                 }
             }
+            "editor_gizmo_list"
+            | "editor_gizmo_select"
+            | "editor_gizmo_mode"
+            | "editor_gizmo_drive"
+            | "editor_gizmo_undo"
+            | "editor_gizmo_redo"
+            | "editor_gizmo_settings" => {
+                self.prepare_gizmo_picture(args.0, ctx)?;
+                reply(self.gizmos.command(name, args.0)?)
+            }
             "list_entities" | "get_entity" | "entities_in_view" | "get_asset" => {
                 reply(genos_mcp::inspect::dispatch(name, args.0)?)
             }
             _ => Err(format!("unknown command {name}")),
         }
+    }
+
+    /// The live camera fills the gizmo picture unless the command passed one.
+    fn prepare_gizmo_picture(&mut self, args: &Value, ctx: &Ctx) -> Result<(), String> {
+        if let Some(picture) = args.get("picture") {
+            self.gizmos.apply_picture(picture)?;
+            return Ok(());
+        }
+        let width = picture_pixels(ctx.renderer.width());
+        let height = picture_pixels(ctx.renderer.height());
+        self.gizmos.set_picture(genos_gizmo::Picture::looking(
+            ctx.camera.position,
+            genos_scene::look_direction(ctx.camera.yaw, ctx.camera.pitch),
+            width,
+            height,
+            ctx.camera.view_tan,
+            ctx.camera.parallel_half,
+        ));
+        Ok(())
     }
 
     /// Answer the scene commands the host has finished.

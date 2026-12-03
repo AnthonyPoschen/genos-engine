@@ -37,7 +37,10 @@ pub fn section_of(name: &str) -> &'static str {
         "lighting"
     } else if has(&["capture", "luminance", "flicker", "reference", "compare"]) || ["view", "diff", "timing"].contains(&name) {
         "capture"
-    } else if has(&["debug_settings", "fps_counter", "event_loop", "menu_settings", "list_commands"]) || name == "knobs" {
+    } else if name.starts_with("editor_gizmo")
+        || has(&["debug_settings", "fps_counter", "event_loop", "menu_settings", "list_commands"])
+        || name == "knobs"
+    {
         "editor"
     } else {
         "scene"
@@ -205,6 +208,7 @@ fn plain_specs() -> Vec<CommandSpec> {
         ),
     ]
     .into_iter()
+    .chain(gizmo_specs())
     .chain(cone_specs())
     .chain(under_trusted_specs())
     .chain(reflection_specs())
@@ -218,6 +222,39 @@ fn plain_specs() -> Vec<CommandSpec> {
 }
 
 /// The cone-traced cascades' probes (`debug-standard.md`, "Cone-traced cascades probes").
+fn gizmo_specs() -> Vec<CommandSpec> {
+    vec![
+        spec(
+            "editor_gizmo_list",
+            "The gizmos on the current selection: mode, hover, each subject's handles and constraint kind, and the undo stack. A picture field replaces the camera picture for this command.",
+        ),
+        spec(
+            "editor_gizmo_select",
+            "Replace the selection. subjects is a list of {index, generation, translation, yaw_deg or rotation, scale, components, scalars}. picture is optional and wins over the live camera.",
+        ),
+        spec(
+            "editor_gizmo_mode",
+            "Set mode to translate, rotate, scale, or cycle. Cycle is the default. No key is bound to a mode.",
+        ),
+        spec(
+            "editor_gizmo_drive",
+            "Drag one handle. index, handle, from [x, y], to [x, y], picture pixels, origin top left. The reply is the pose and the scalar the drag wrote. One drag is one undo step.",
+        ),
+        spec(
+            "editor_gizmo_undo",
+            "Undo the last gizmo drag. A stale generation is refused and counted.",
+        ),
+        spec(
+            "editor_gizmo_redo",
+            "Redo the last undone gizmo drag.",
+        ),
+        spec(
+            "editor_gizmo_settings",
+            "Read or write the gizmo settings: handle_px, pick_px, snap_translation, snap_rotation_deg, snap_scale, snap_scalar, xray. A text field overlays key=value lines.",
+        ),
+    ]
+}
+
 fn cone_specs() -> Vec<CommandSpec> {
     vec![
         spec("cone_stats", "The cone-traced cascades' counts from the last frame, one entry per cascade: probes the hash held, cap (the probe table size), dropped_compact (probes past the cap, never traced), dropped_insert (pixels whose probe found no hash slot), cones_traced, cones_closed, seat_fallbacks (probes whose voxel the field had no surface for, seated at the cell centre); lamp_dropped, the lamp points the per-frame lamp hash had no slot for; specular_pixels, the pixels with metal that were marched a specular cone (cone_cascades.specular; 0 when it is off); and field, the resident voxel field (points, voxels, bricks, MiB, build seconds; its fine levels are clip volumes about the eye, built again when it moves 2 m). Empty when cone mode has not run. Waits for that frame."),
@@ -504,6 +541,8 @@ mod tests {
             ("capture", "capture.capture"),
             ("load_scene", "scene.load"),
             ("list_scenes", "scene.list_scenes"),
+            ("editor_gizmo_list", "editor.gizmo_list"),
+            ("editor_gizmo_drive", "editor.gizmo_drive"),
         ] {
             assert_eq!(public_name(name), public);
         }
@@ -520,6 +559,8 @@ mod tests {
             ("flicker", "capture"),
             ("knobs", "editor"),
             ("set_menu_settings", "editor"),
+            ("editor_gizmo_list", "editor"),
+            ("editor_gizmo_drive", "editor"),
             ("mesh_rig", "mesh"),
             ("mesh_selection", "mesh"),
         ] {

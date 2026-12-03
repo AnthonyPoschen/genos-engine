@@ -14,6 +14,7 @@ members = [
     "crates/nav",
     "crates/fracture",
     "crates/ecs",
+    "crates/gizmo",
     "crates/jobs",
     "crates/scene",
     "crates/mcp",
@@ -44,6 +45,7 @@ members = [
     "debug/ecs",
     "debug/input",
     "debug/jobs",
+    "debug/gizmos",
     "debug/ui",
 ]
 

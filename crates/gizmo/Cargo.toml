@@ -1,0 +1,13 @@
+[package]
+name = "genos-gizmo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Editor gizmos: virtual objects, handles, and undoable component edits"
+
+[lints]
+workspace = true
+
+[dependencies]
+genos-json = { path = "../json" }
+genos-math = { path = "../math" }

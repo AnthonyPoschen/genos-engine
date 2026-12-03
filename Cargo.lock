@@ -262,6 +262,7 @@ name = "genos-debug"
 version = "0.1.0"
 dependencies = [
  "genos-fog-ref",
+ "genos-gizmo",
  "genos-gpuref",
  "genos-load",
  "genos-mcp",
@@ -314,6 +315,23 @@ name = "genos-fracture"
 version = "0.1.0"
 dependencies = [
  "genos-math",
+]
+
+[[package]]
+name = "genos-gizmo"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+ "genos-math",
+]
+
+[[package]]
+name = "genos-gizmos-debug"
+version = "0.1.0"
+dependencies = [
+ "genos-gizmo",
+ "genos-math",
+ "genos-scene",
 ]
 
 [[package]]
@@ -485,6 +503,7 @@ version = "0.1.0"
 dependencies = [
  "genos-audio",
  "genos-ecs",
+ "genos-gizmo",
  "genos-jobs",
  "genos-json",
  "genos-load",
