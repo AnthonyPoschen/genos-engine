@@ -1,0 +1,198 @@
+//! Live tuning on engine values. An agent exposes values of a light, a
+//! material or any object field; the session snapshots them, anyone changes
+//! them live (each change is a recorded change with its author), and the
+//! session ends one of two ways. Lock-in folds the session's changes into one
+//! recorded change, so one undo reverses all of it. Discard writes the
+//! originals back and drops the session's changes from the record, so the
+//! scene is as it was.
+
+use genos_json::Value;
+use genos_scene::SceneHandle;
+
+use super::record::{Author, Entry};
+use super::{Editor, FieldValue, FieldWrite, Step};
+
+/// One value a session exposes.
+#[derive(Clone, Debug)]
+pub(crate) struct Tuned {
+    object: String,
+    field: String,
+    handle: SceneHandle,
+    /// The bits and the text from before the session.
+    original: FieldValue,
+    original_text: String,
+}
+
+/// A named, open set of values.
+#[derive(Clone, Debug)]
+pub(crate) struct Session {
+    name: String,
+    values: Vec<Tuned>,
+}
+
+impl Editor {
+    /// Open session `name` on `(object, field)` pairs, remembering the values as they stand.
+    ///
+    /// # Errors
+    ///
+    /// The name is taken, a pair is empty, an object has no row, or a field is not one of its fields.
+    pub fn tune_open(&mut self, name: &str, pairs: &[(String, String)]) -> Result<(), String> {
+        if name.is_empty() || pairs.is_empty() {
+            return Err("a tuning session needs a name and values".into());
+        }
+        if self.tuning.iter().any(|session| session.name == name) {
+            return Err(format!("tuning session {name} is already open"));
+        }
+        let mut values = Vec::new();
+        for (object, field) in pairs {
+            let handle = self.row_named(object)?;
+            let original = super::field_value(&self.scene, handle, field)
+                .map_err(|_| format!("{object} has no field {field}"))?;
+            let original_text = self.scene.get_field(handle, field).map_err(|err| err.to_string())?;
+            values.push(Tuned { object: object.clone(), field: field.clone(), handle, original, original_text });
+        }
+        self.tuning.push(Session { name: name.to_string(), values });
+        Ok(())
+    }
+
+    /// Change one exposed value live. The change is recorded with the current author.
+    ///
+    /// # Errors
+    ///
+    /// No such session, the value is not in it, or the write failed.
+    pub fn tune_set(&mut self, name: &str, object: &str, field: &str, value: &str) -> Result<(), String> {
+        let session = self.session(name)?;
+        let tuned = session
+            .values
+            .iter()
+            .find(|tuned| tuned.object == object && tuned.field == field)
+            .ok_or_else(|| format!("{object} {field} is not in tuning session {name}"))?;
+        let handle = self.resolve_handle(tuned.handle, object)?;
+        self.tuning_tag = Some(name.to_string());
+        let result = self.write_fields(vec![(handle, field.to_string(), value.to_string())]);
+        self.tuning_tag = None;
+        result
+    }
+
+    /// Fold the session's changes into one recorded change and close it.
+    ///
+    /// # Errors
+    ///
+    /// No such session.
+    pub fn tune_lock(&mut self, name: &str) -> Result<(), String> {
+        self.session(name)?;
+        let mut folded: Vec<FieldWrite> = Vec::new();
+        for entry in self.undo.iter().filter(|entry| entry.session() == Some(name)) {
+            let Step::Fields(writes) = entry.step() else { continue };
+            for write in writes {
+                match folded.iter_mut().find(|old| old.name == write.name && old.field == write.field) {
+                    Some(old) => {
+                        old.after = write.after;
+                        old.handle = write.handle;
+                    }
+                    None => folded.push(write.clone()),
+                }
+            }
+        }
+        self.undo.retain(|entry| entry.session() != Some(name));
+        self.redo.retain(|entry| entry.session() != Some(name));
+        self.tuning.retain(|session| session.name != name);
+        if !folded.is_empty() {
+            self.record(Step::Fields(folded));
+        }
+        Ok(())
+    }
+
+    /// Write the originals back and close the session, leaving no trace in the record.
+    ///
+    /// # Errors
+    ///
+    /// No such session, or an object is gone.
+    pub fn tune_discard(&mut self, name: &str) -> Result<(), String> {
+        let session = self.session(name)?.clone();
+        for tuned in &session.values {
+            let write = FieldWrite {
+                name: tuned.object.clone(),
+                handle: tuned.handle,
+                field: tuned.field.clone(),
+                before: tuned.original,
+                after: tuned.original,
+            };
+            self.apply_field(&write, tuned.original)?;
+        }
+        self.undo.retain(|entry| entry.session() != Some(name));
+        self.redo.retain(|entry| entry.session() != Some(name));
+        self.tuning.retain(|open| open.name != name);
+        self.rebuild();
+        Ok(())
+    }
+
+    fn session(&self, name: &str) -> Result<&Session, String> {
+        self.tuning.iter().find(|session| session.name == name).ok_or_else(|| format!("no tuning session {name}"))
+    }
+
+    pub(super) fn drive_tune(&mut self, action: &str, value: &Value) -> Result<(), String> {
+        let text = |key: &str| {
+            value.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("{action} needs {key}"))
+        };
+        let name = text("name")?;
+        match action {
+            "tune_open" => {
+                let list = value.get("values").and_then(Value::as_array).ok_or("tune_open needs values")?;
+                let mut pairs = Vec::new();
+                for item in list {
+                    let get = |key: &str| {
+                        item.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("a value needs {key}"))
+                    };
+                    pairs.push((get("object")?, get("field")?));
+                }
+                self.tune_open(&name, &pairs)
+            }
+            "tune_set" => {
+                let number = super::field_text(value)?;
+                self.tune_set(&name, &text("object")?, &text("field")?, &number)
+            }
+            "tune_lock" => self.tune_lock(&name),
+            _ => self.tune_discard(&name),
+        }
+    }
+
+    /// The open sessions for `inspect`: each value with its original, its current text and who last changed it.
+    pub(super) fn tuning_json(&self) -> Value {
+        let sessions = self
+            .tuning
+            .iter()
+            .map(|session| {
+                let values = session
+                    .values
+                    .iter()
+                    .map(|tuned| {
+                        let current = self.scene.get_field(tuned.handle, &tuned.field).unwrap_or_default();
+                        let by = self
+                            .undo
+                            .iter()
+                            .rev()
+                            .filter(|entry| entry.session() == Some(session.name.as_str()))
+                            .find(|entry| {
+                                matches!(entry.step(), Step::Fields(writes)
+                                    if writes.iter().any(|w| w.name == tuned.object && w.field == tuned.field))
+                            })
+                            .map(Entry::author);
+                        genos_json::object([
+                            ("object", genos_json::string(tuned.object.clone())),
+                            ("field", genos_json::string(tuned.field.clone())),
+                            ("original", genos_json::string(tuned.original_text.clone())),
+                            ("current", genos_json::string(current)),
+                            ("by", genos_json::string(by.map_or("nobody", Author::name).to_string())),
+                        ])
+                    })
+                    .collect();
+                genos_json::object([
+                    ("name", genos_json::string(session.name.clone())),
+                    ("values", genos_json::array(values)),
+                ])
+            })
+            .collect();
+        genos_json::array(sessions)
+    }
+}

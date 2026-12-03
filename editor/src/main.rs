@@ -116,8 +116,13 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     let control = held(input, InputCode::key_control_left, InputCode::key_control_right);
     let shift = held(input, InputCode::key_shift_left, InputCode::key_shift_right);
     let mut out = Vec::new();
+    let alt = held(input, InputCode::key_alt_left, InputCode::key_alt_right);
     if control && key(InputCode::key_z) {
-        out.push(if shift { EditorKey::Redo } else { EditorKey::Undo });
+        out.push(match (shift, alt) {
+            (true, _) => EditorKey::Redo,
+            (false, true) => EditorKey::UndoAgent,
+            (false, false) => EditorKey::Undo,
+        });
     }
     if control && key(InputCode::key_y) {
         out.push(EditorKey::Redo);
