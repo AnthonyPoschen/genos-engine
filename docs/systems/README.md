@@ -34,7 +34,7 @@ Each record uses these headings:
 - [Loading](loading.md) owns images, textures, texture maps, meshes, animations, PCM samples, and fonts.
 - [Animation](animation.md) owns glTF skins, clip sampling, blends, the state machine, root motion, and the foot IK hook ([ADR 0038](../adr/0038-animation-adopts-design-and-fills-gaps.md)).
 - [Asset loading](asset-loading.md) is the design for import, offline cook, and async streaming of glTF models (ADR 0020). A proposed editable source directory is [ADR 0044](../adr/0044-agent-source-assets.md) (`genos-source`).
-- [Editor](editor/README.md) is the dock a person edits a scene in. Stage 1 is the window, the hierarchy, and the debug pages.
+- [Editor](editor/README.md) is the dock a person edits a scene in. Stage 1 is the window. Stage 2 picks in the viewport and edits through the undo ring.
 - [Editor status](editor-status.md) says where the editor stands and what is missing.
 - [Agent inspection](editor/agent-inspection.md) is the MCP catalogue of entities, assets and the current picture.
 - [Editor checklist](editor-checklist.md) is the running list for the editor and mesh work: the decisions, what is done, and what is next.

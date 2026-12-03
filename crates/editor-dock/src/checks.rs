@@ -20,8 +20,8 @@ pub struct Command {
     pub tooltip: &'static str,
 }
 
-/// The stage-1 command list.
-pub const COMMANDS: [Command; 6] = [
+/// Commands the menu, the keys, and the palette share.
+pub const COMMANDS: [Command; 10] = [
     Command {
         id: "open_demo",
         label: "Open demo",
@@ -56,6 +56,30 @@ pub const COMMANDS: [Command; 6] = [
         id: "restore",
         label: "Restore session",
         key: "Ctrl+Shift+R",
+        tooltip: "",
+    },
+    Command {
+        id: "undo",
+        label: "Undo",
+        key: "Ctrl+Z",
+        tooltip: "",
+    },
+    Command {
+        id: "redo",
+        label: "Redo",
+        key: "Ctrl+Shift+Z",
+        tooltip: "",
+    },
+    Command {
+        id: "duplicate",
+        label: "Duplicate",
+        key: "Ctrl+D",
+        tooltip: "",
+    },
+    Command {
+        id: "delete",
+        label: "Delete",
+        key: "Ctrl+Shift+X",
         tooltip: "",
     },
 ];

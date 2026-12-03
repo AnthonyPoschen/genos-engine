@@ -62,7 +62,10 @@ fn debug_rows_match_the_menu_file() {
     assert_eq!(editor.debug_settings(), flat);
     assert_eq!(
         editor.page_titles(),
-        pages.iter().map(|(title, _)| title.clone()).collect::<Vec<_>>()
+        pages
+            .iter()
+            .map(|(title, _)| title.clone())
+            .collect::<Vec<_>>()
     );
     let scene = pages.iter().find(|page| page.0 == "Scene").expect("Scene");
     assert_eq!(
@@ -76,7 +79,11 @@ fn debug_rows_match_the_menu_file() {
         .iter()
         .position(|setting| setting == "lighting_full_effort")
         .expect("effort");
-    let fps = perf.1.iter().position(|setting| setting == "fps").expect("fps");
+    let fps = perf
+        .1
+        .iter()
+        .position(|setting| setting == "fps")
+        .expect("fps");
     assert!(effort < fps, "the later Perf block stays on the Perf page");
 }
 
@@ -101,13 +108,16 @@ fn menu_labels_and_f_keys_follow_the_rules() {
     // Four cells fit "Hier" and not "Hier…". The label stays whole.
     assert_eq!(fit_tab("Hierarchy", 48.0), "…");
     assert_eq!(fit_tab("World cache", 80.0), "World…");
-    assert!(tab_keeps_words("World cache", &fit_tab("World cache", 200.0)));
+    assert!(tab_keeps_words(
+        "World cache",
+        &fit_tab("World cache", 200.0)
+    ));
     let editor = Editor::new();
     editor.check_tabs([200.0, 160.0]).expect("tabs");
-    genos_editor_dock::check_commands(&genos_editor_dock::parse_menu(include_str!(
-        "../../../crates/scene-program/menu.txt"
-    ))
-    .expect("menu"))
+    genos_editor_dock::check_commands(
+        &genos_editor_dock::parse_menu(include_str!("../../../crates/scene-program/menu.txt"))
+            .expect("menu"),
+    )
     .expect("commands");
 }
 
@@ -159,7 +169,10 @@ fn a_pointer_on_a_row_selects_that_handle() {
         .iter()
         .position(|row| row.get("name").and_then(Value::as_str) == Some("Solid 1"))
         .expect("solid row");
-    let leaves = report.get("leaves").and_then(Value::as_array).expect("leaves");
+    let leaves = report
+        .get("leaves")
+        .and_then(Value::as_array)
+        .expect("leaves");
     let hierarchy = leaves
         .iter()
         .find(|leaf| leaf.get("name").and_then(Value::as_str) == Some("hierarchy"))
@@ -185,7 +198,9 @@ fn a_pointer_on_a_row_selects_that_handle() {
         solid.get("index")
     );
     assert_eq!(
-        after.get("inspector").and_then(|value| value.get("generation")),
+        after
+            .get("inspector")
+            .and_then(|value| value.get("generation")),
         solid.get("generation")
     );
 }

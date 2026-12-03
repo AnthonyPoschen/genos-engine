@@ -1,19 +1,23 @@
-//! The stage-1 editor window: hierarchy, viewport, inspector, and debug pages.
+//! The editor window: hierarchy, viewport, inspector, and debug pages.
 //!
 //! The dock tree is [`genos_ui::dock::editor_tree`]. This crate paints the
 //! leaves and owns the selection. It does not open a window and it does not
 //! call Vulkan.
 
+use std::collections::BTreeMap;
+
 use genos_ecs::SceneHandle;
 use genos_json::Value;
 use genos_scene::{
-    set_parent, world_point, Floor, Light, Parent, Scene, Shape, Solid, Wall, Vec3,
+    set_parent, world_point, EditError, Floor, HierarchyError, Light, LocalTransform, Parent,
+    Scene, Shape, Solid, Vec3, Wall,
 };
 use genos_ui::dock::{self, DockNode, Leaf};
 use genos_ui::Rect;
 
 use crate::checks::{self, Command, COMMANDS, LEAF_TITLES};
 use crate::pages::{self, DebugPage};
+use crate::pick::{self, Pick};
 
 /// Height of one hierarchy row, in pixels. A pointer test uses this so a
 /// click lands on a row instead of the gap the layout does not draw.
@@ -58,6 +62,16 @@ pub struct Editor {
     stale_rejects: u32,
     shot: Option<Shot>,
     pages: Vec<DebugPage>,
+    /// Object names, keyed by handle index and generation.
+    names: BTreeMap<(u32, u32), String>,
+    /// Handles added with shift. The primary handle stays in `selection`.
+    extra: Vec<SceneHandle>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    drag: Option<SceneHandle>,
+    /// When set, a viewport click uses this ray instead of the camera.
+    aim: Option<(Vec3, Vec3)>,
+    last_pick: Pick,
 }
 
 impl Editor {
@@ -80,6 +94,17 @@ impl Editor {
             stale_rejects: 0,
             shot: None,
             pages: pages::debug_pages(),
+            names: BTreeMap::new(),
+            extra: Vec::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            drag: None,
+            aim: None,
+            last_pick: Pick {
+                handle: None,
+                distance: None,
+                tested: 0,
+            },
         };
         editor.rebuild();
         editor
@@ -123,6 +148,11 @@ impl Editor {
         {
             let _ = set_parent(&mut self.scene, child, parent);
         }
+        self.names.clear();
+        self.extra.clear();
+        self.undo.clear();
+        self.redo.clear();
+        self.drag = None;
         self.rebuild();
         let handle = self.scene.floor_handle();
         let _ = self.select(handle);
@@ -133,33 +163,8 @@ impl Editor {
     #[must_use]
     pub fn inspect(&self) -> String {
         let placed = dock::layout(&self.root, view_rect(self.viewport));
-        let leaves: Vec<Value> = placed
-            .leaves
-            .iter()
-            .map(|leaf| {
-                genos_json::object([
-                    ("name", genos_json::string(leaf_name(leaf.leaf))),
-                    ("title", genos_json::string(leaf_title(leaf.leaf))),
-                    ("x", genos_json::float(f64::from(leaf.content.x))),
-                    ("y", genos_json::float(f64::from(leaf.content.y))),
-                    ("w", genos_json::float(f64::from(leaf.content.w))),
-                    ("h", genos_json::float(f64::from(leaf.content.h))),
-                ])
-            })
-            .collect();
-        let rows: Vec<Value> = self
-            .visible_rows()
-            .into_iter()
-            .map(|row| {
-                genos_json::object([
-                    ("name", genos_json::string(row.name.clone())),
-                    ("kind", genos_json::string(row.kind)),
-                    ("index", genos_json::int(i64::from(row.handle.index()))),
-                    ("generation", genos_json::int(i64::from(row.handle.generation()))),
-                    ("depth", genos_json::int(i64::from(row.depth))),
-                ])
-            })
-            .collect();
+        let leaves = leaf_values(&placed);
+        let rows = self.row_values();
         let tab = usize::try_from(self.debug_tab).unwrap_or(0);
         let page = self.pages.get(tab);
         let debug_rows: Vec<Value> = page.map_or_default(|page| {
@@ -207,6 +212,24 @@ impl Editor {
             ("commands", command_json()),
             ("ratios", genos_json::array(ratios)),
             ("stale_rejects", genos_json::int(i64::from(self.stale_rejects))),
+            (
+                "undo_len",
+                genos_json::int(i64::try_from(self.undo.len()).unwrap_or(0)),
+            ),
+            (
+                "redo_len",
+                genos_json::int(i64::try_from(self.redo.len()).unwrap_or(0)),
+            ),
+            (
+                "cycle_rejects",
+                genos_json::int(i64::from(self.scene.cycle_rejects)),
+            ),
+            ("fields", genos_json::array(self.field_json())),
+            ("pick", pick_json(&self.last_pick)),
+            (
+                "x_bits",
+                genos_json::int(i64::from(self.translation_bits().0)),
+            ),
             (
                 "review",
                 genos_json::string(
@@ -278,9 +301,11 @@ impl Editor {
                     .and_then(Value::as_f64)
                     .ok_or("pointer needs y")?;
                 let down = value.get("down").and_then(Value::as_bool).unwrap_or(false);
-                if down {
-                    self.pointer(px(x)?, px(y)?)?;
-                }
+                let shift = value.get("shift").and_then(Value::as_bool).unwrap_or(false);
+                self.pointer(px(x)?, px(y)?, down, shift)?;
+            }
+            "set_field" | "rename" | "reparent" | "pick" | "aim" => {
+                self.drive_edit(action, &value)?;
             }
             "ratio" => {
                 let id = value
@@ -328,6 +353,10 @@ impl Editor {
                 self.debug_tab = self.debug_tab.saturating_add(1) % count;
             }
             "restore" => self.restore(),
+            "undo" => self.undo()?,
+            "redo" => self.redo()?,
+            "duplicate" => self.duplicate()?,
+            "delete" => self.delete()?,
             other => return Err(format!("unknown command {other}")),
         }
         Ok(())
@@ -381,6 +410,7 @@ impl Editor {
             return Err("scene handle is stale".into());
         }
         self.selection = Some(handle);
+        self.extra.clear();
         if !self.split_selection {
             self.inspector = Some(handle);
             if let Some(point) = self.world_of(handle) {
@@ -459,51 +489,87 @@ impl Editor {
         self.select(parent)
     }
 
-    fn pointer(&mut self, x: f32, y: f32) -> Result<(), String> {
+    fn pointer(&mut self, x: f32, y: f32, down: bool, shift: bool) -> Result<(), String> {
         let placed = dock::layout(&self.root, view_rect(self.viewport));
-        let Some(leaf) = placed.leaves.iter().find(|leaf| leaf.leaf == Leaf::Outliner) else {
+        if let Some(leaf) = placed
+            .leaves
+            .iter()
+            .find(|leaf| leaf.leaf == Leaf::Outliner)
+        {
+            if inside(leaf.content, x, y) {
+                return self.hierarchy_pointer(leaf.content, x, y, down, shift);
+            }
+        }
+        if let Some(leaf) = placed
+            .leaves
+            .iter()
+            .find(|leaf| leaf.leaf == Leaf::Viewport)
+        {
+            if inside(leaf.content, x, y) && down {
+                let (origin, direction) = match self.aim {
+                    Some(ray) => ray,
+                    None => camera_ray(leaf.content, x, y, self.frame)?,
+                };
+                return self.apply_pick(origin, direction, shift);
+            }
+        }
+        Ok(())
+    }
+
+    fn hierarchy_pointer(
+        &mut self,
+        content: Rect,
+        x: f32,
+        y: f32,
+        down: bool,
+        shift: bool,
+    ) -> Result<(), String> {
+        let hit = self.row_at(content, y);
+        if down {
+            let Some(handle) = hit else {
+                return Ok(());
+            };
+            self.drag = Some(handle);
+            if shift {
+                self.select_add(handle)?;
+            } else {
+                self.select(handle)?;
+            }
+            return Ok(());
+        }
+        let Some(from) = self.drag.take() else {
             return Ok(());
         };
-        let content = leaf.content;
-        if x < content.x || y < content.y || x > content.x + content.w || y > content.y + content.h
-        {
+        let Some(to) = hit else {
             return Ok(());
+        };
+        if to != from {
+            self.reparent(from, to)?;
         }
-        let rows = self.visible_rows();
-        let mut cursor = content.y;
-        for row in &rows {
-            if y >= cursor && y < cursor + HIERARCHY_ROW_H {
-                let handle = row.handle;
-                return self.select(handle);
-            }
-            cursor += HIERARCHY_ROW_H;
-        }
+        let _ = (x, y);
         Ok(())
     }
 
     fn rebuild(&mut self) {
         let mut flat = Vec::new();
-        flat.push(entry(
-            &self.scene,
-            self.scene.floor_handle(),
-            "Floor",
-            "floor",
-        ));
+        let floor = self.scene.floor_handle();
+        let floor_name = self.name_of(floor, "floor", 0);
+        flat.push(entry(&self.scene, floor, &floor_name, "floor"));
         for index in 0..self.scene.wall_len() {
             if let Some(handle) = self.scene.wall_handle(index) {
-                let name = format!("Wall {}", index + 1);
+                let name = self.name_of(handle, "wall", index);
                 flat.push(entry(&self.scene, handle, &name, "wall"));
             }
         }
         for index in 0..self.scene.solid_len() {
             if let Some(handle) = self.scene.solid_handle(index) {
-                let name = format!("Solid {}", index + 1);
+                let name = self.name_of(handle, "solid", index);
                 flat.push(entry(&self.scene, handle, &name, "solid"));
             }
         }
         for index in 0..self.scene.light_len() {
             if let Some(handle) = self.scene.light_handle(index) {
-                let name = format!("Light {}", index + 1);
+                let name = self.name_of(handle, "light", index);
                 flat.push(entry(&self.scene, handle, &name, "light"));
             }
         }
@@ -558,12 +624,805 @@ impl Editor {
             .find(|row| row.handle == handle)
             .map(|row| row.kind)
     }
+
+    fn name_of(&mut self, handle: SceneHandle, kind: &str, index: usize) -> String {
+        let key = (handle.index(), handle.generation());
+        if let Some(name) = self.names.get(&key) {
+            return name.clone();
+        }
+        let name = match kind {
+            "floor" => "Floor".to_string(),
+            "wall" => format!("Wall {}", index + 1),
+            "solid" => format!("Solid {}", index + 1),
+            "light" => format!("Light {}", index + 1),
+            _ => format!("Object {}", index + 1),
+        };
+        self.names.insert(key, name.clone());
+        name
+    }
+
+    fn row_named(&self, name: &str) -> Result<SceneHandle, String> {
+        self.rows
+            .iter()
+            .find(|row| row.name == name)
+            .map(|row| row.handle)
+            .ok_or_else(|| format!("no row named {name}"))
+    }
+
+    fn row_at(&self, content: Rect, y: f32) -> Option<SceneHandle> {
+        let rows = self.visible_rows();
+        let mut cursor = content.y;
+        for row in &rows {
+            if y >= cursor && y < cursor + HIERARCHY_ROW_H {
+                return Some(row.handle);
+            }
+            cursor += HIERARCHY_ROW_H;
+        }
+        None
+    }
+
+    fn selected(&self) -> Vec<SceneHandle> {
+        let mut list = Vec::new();
+        if let Some(handle) = self.selection {
+            list.push(handle);
+        }
+        for handle in &self.extra {
+            if !list.contains(handle) {
+                list.push(*handle);
+            }
+        }
+        list
+    }
+
+    fn select_add(&mut self, handle: SceneHandle) -> Result<(), String> {
+        if self.rows.iter().all(|row| row.handle != handle) {
+            self.stale_rejects = self.stale_rejects.saturating_add(1);
+            return Err("scene handle is stale".into());
+        }
+        if self.selection.is_none() {
+            return self.select(handle);
+        }
+        if self.selection != Some(handle) && !self.extra.contains(&handle) {
+            self.extra.push(handle);
+        }
+        Ok(())
+    }
+
+    fn translation_bits(&self) -> (u32, u32, u32) {
+        let Some(handle) = self.selection else {
+            return (0, 0, 0);
+        };
+        let pose = self.scene.local_transform(handle);
+        (
+            pose.translation.x.to_bits(),
+            pose.translation.y.to_bits(),
+            pose.translation.z.to_bits(),
+        )
+    }
+
+    fn field_json(&self) -> Vec<Value> {
+        let Some(handle) = self.inspector.or(self.selection) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for key in FIELD_KEYS {
+            let Ok(text) = self.scene.get_field(handle, key) else {
+                continue;
+            };
+            let mixed = self.selected().iter().any(|other| {
+                *other != handle
+                    && self
+                        .scene
+                        .get_field(*other, key)
+                        .is_ok_and(|value| value != text)
+            });
+            let shown = if mixed { "mixed".to_string() } else { text };
+            out.push(genos_json::object([
+                ("key", genos_json::string(key)),
+                ("value", genos_json::string(shown)),
+            ]));
+        }
+        out
+    }
+
+    fn row_values(&self) -> Vec<Value> {
+        self.visible_rows()
+            .into_iter()
+            .map(|row| {
+                genos_json::object([
+                    ("name", genos_json::string(row.name.clone())),
+                    ("kind", genos_json::string(row.kind)),
+                    ("index", genos_json::int(i64::from(row.handle.index()))),
+                    (
+                        "generation",
+                        genos_json::int(i64::from(row.handle.generation())),
+                    ),
+                    ("depth", genos_json::int(i64::from(row.depth))),
+                ])
+            })
+            .collect()
+    }
+
+    fn drive_edit(&mut self, action: &str, value: &Value) -> Result<(), String> {
+        match action {
+            "set_field" => {
+                let field = value
+                    .get("field")
+                    .and_then(Value::as_str)
+                    .ok_or("set_field needs field")?;
+                let text = field_text(value)?;
+                self.set_field(field, &text)?;
+            }
+            "rename" => {
+                let name = value
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or("rename needs name")?;
+                self.rename(name)?;
+            }
+            "reparent" => {
+                let child = value
+                    .get("child")
+                    .and_then(Value::as_str)
+                    .ok_or("reparent needs child")?;
+                let parent = value
+                    .get("parent")
+                    .and_then(Value::as_str)
+                    .ok_or("reparent needs parent")?;
+                let child = self.row_named(child)?;
+                let parent = self.row_named(parent)?;
+                self.reparent(child, parent)?;
+            }
+            "pick" => {
+                let origin = vec3_of(value, "x", "y", "z")?;
+                let direction = vec3_of(value, "dx", "dy", "dz")?;
+                self.apply_pick(origin, direction, false)?;
+            }
+            "aim" => {
+                let origin = vec3_of(value, "x", "y", "z")?;
+                let direction = vec3_of(value, "dx", "dy", "dz")?;
+                self.aim = Some((origin, direction));
+            }
+            _ => return Err(format!("unknown drive {action}")),
+        }
+        Ok(())
+    }
+
+    fn set_field(&mut self, field: &str, value: &str) -> Result<(), String> {
+        let handles = self.selected();
+        if handles.is_empty() {
+            return Err("nothing selected".into());
+        }
+        let mut writes = Vec::new();
+        for handle in handles {
+            let before = match field_value(&self.scene, handle, field) {
+                Ok(bits) => bits,
+                Err(FieldMiss::Unknown) => continue,
+                Err(FieldMiss::Stale) => {
+                    self.undo_scene_patches(writes.len());
+                    return Err("scene handle is stale".into());
+                }
+            };
+            match self.scene.set_field(handle, field, value) {
+                Ok(true) => {
+                    let Ok(after) = field_value(&self.scene, handle, field) else {
+                        self.undo_scene_patches(writes.len().saturating_add(1));
+                        return Err("field was not read".into());
+                    };
+                    let Ok(name) = self.row_name(handle) else {
+                        self.undo_scene_patches(writes.len().saturating_add(1));
+                        return Err("scene handle is stale".into());
+                    };
+                    writes.push(FieldWrite {
+                        name,
+                        handle,
+                        field: field.to_string(),
+                        before,
+                        after,
+                        via_scene: false,
+                    });
+                }
+                Ok(false) | Err(EditError::Unknown) => {}
+                Err(err) => {
+                    self.undo_scene_patches(writes.len());
+                    return Err(err.to_string());
+                }
+            }
+        }
+        if writes.is_empty() {
+            return Err(format!("field {field} was not written"));
+        }
+        self.push_step(Step::Fields(writes));
+        self.rebuild();
+        Ok(())
+    }
+
+    fn rename(&mut self, name: &str) -> Result<(), String> {
+        if name.is_empty() {
+            return Err("name is empty".into());
+        }
+        let handle = self.selection.ok_or("nothing selected")?;
+        let key = (handle.index(), handle.generation());
+        let before = self
+            .names
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| "Object".to_string());
+        if before == name {
+            return Ok(());
+        }
+        self.names.insert(key, name.to_string());
+        self.push_step(Step::Rename {
+            key,
+            before,
+            after: name.to_string(),
+        });
+        self.rebuild();
+        Ok(())
+    }
+
+    /// Move `child` under `parent`.
+    ///
+    /// An object that already has a parent records one undo step. A root has
+    /// no parent row. [`set_parent`] can add one, and [`Scene`] keeps the
+    /// component store private, so this crate cannot remove that row. The
+    /// link is applied and left off the undo ring.
+    fn reparent(&mut self, child: SceneHandle, parent: SceneHandle) -> Result<(), String> {
+        let before = self
+            .scene
+            .object_world()
+            .get::<Parent>(child)
+            .map(|link| link.of);
+        match set_parent(&mut self.scene, child, parent) {
+            Ok(()) => {}
+            Err(HierarchyError::Cycle) => {
+                return Err("parent link would cycle".into());
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+        let Some(before) = before else {
+            self.rebuild();
+            return Ok(());
+        };
+        self.push_step(Step::Reparent {
+            child,
+            before,
+            after: parent,
+        });
+        self.rebuild();
+        Ok(())
+    }
+
+    fn duplicate(&mut self) -> Result<(), String> {
+        let handle = self.selection.ok_or("nothing selected")?;
+        let mut snapshot = self.snapshot(handle)?;
+        // A copy is a new object. The live children stay on the original.
+        snapshot.children.clear();
+        let live = self.birth(&snapshot)?;
+        if let Some(given) = self.names.get(&(live.index(), live.generation())) {
+            snapshot.name.clone_from(given);
+        }
+        self.push_step(Step::Birth(snapshot));
+        self.rebuild();
+        self.select(live)?;
+        Ok(())
+    }
+
+    fn delete(&mut self) -> Result<(), String> {
+        let handle = self.selection.ok_or("nothing selected")?;
+        if handle == self.scene.floor_handle() {
+            return Err("the floor stays".into());
+        }
+        let snapshot = self.snapshot(handle)?;
+        self.forget(handle)?;
+        self.push_step(Step::Death(snapshot));
+        self.selection = None;
+        self.inspector = None;
+        self.extra.clear();
+        self.rebuild();
+        Ok(())
+    }
+
+    fn undo(&mut self) -> Result<(), String> {
+        let Some(mut step) = self.undo.pop() else {
+            return Err("undo ring is empty".into());
+        };
+        if let Err(err) = self.revert_step(&mut step) {
+            self.undo.push(step);
+            return Err(err);
+        }
+        self.redo.push(step);
+        self.rebuild();
+        Ok(())
+    }
+
+    fn redo(&mut self) -> Result<(), String> {
+        let Some(mut step) = self.redo.pop() else {
+            return Err("redo ring is empty".into());
+        };
+        if let Err(err) = self.reapply_step(&mut step) {
+            self.redo.push(step);
+            return Err(err);
+        }
+        self.undo.push(step);
+        self.rebuild();
+        Ok(())
+    }
+
+    /// A live field edit undoes through [`Scene::undo`]. A freed generation
+    /// leaves its patch on that ring, so that step writes the stored bits
+    /// onto the row that now has the same name.
+    fn revert_step(&mut self, step: &mut Step) -> Result<(), String> {
+        match step {
+            Step::Fields(writes) => self.revert_fields(writes),
+            Step::Rename { key, before, after } => {
+                let handle = self.resolve_named(*key, after)?;
+                self.names
+                    .insert((handle.index(), handle.generation()), before.clone());
+                Ok(())
+            }
+            Step::Reparent { child, before, .. } => {
+                set_parent(&mut self.scene, *child, *before).map_err(|err| err.to_string())
+            }
+            Step::Birth(snapshot) => {
+                let handle = self.row_named(&snapshot.name)?;
+                self.forget(handle)
+            }
+            Step::Death(snapshot) => {
+                let live = self.birth(snapshot)?;
+                self.rebuild();
+                self.select(live)
+            }
+        }
+    }
+
+    fn reapply_step(&mut self, step: &mut Step) -> Result<(), String> {
+        match step {
+            Step::Fields(writes) => self.reapply_fields(writes),
+            Step::Rename { key, before, after } => {
+                let handle = self.resolve_named(*key, before)?;
+                self.names
+                    .insert((handle.index(), handle.generation()), after.clone());
+                Ok(())
+            }
+            Step::Reparent { child, after, .. } => {
+                set_parent(&mut self.scene, *child, *after).map_err(|err| err.to_string())
+            }
+            Step::Birth(snapshot) => {
+                let live = self.birth(snapshot)?;
+                self.rebuild();
+                self.select(live)
+            }
+            Step::Death(snapshot) => {
+                let handle = self.row_named(&snapshot.name)?;
+                self.forget(handle)?;
+                self.selection = None;
+                self.inspector = None;
+                Ok(())
+            }
+        }
+    }
+
+    fn revert_fields(&mut self, writes: &mut [FieldWrite]) -> Result<(), String> {
+        let mut done = 0_usize;
+        let mut failure = None;
+        for write in writes.iter_mut().rev() {
+            if let Err(err) = self.revert_one_field(write) {
+                failure = Some(err);
+                break;
+            }
+            done = done.saturating_add(1);
+        }
+        if let Some(err) = failure {
+            let start = writes.len().saturating_sub(done);
+            for write in &writes[start..] {
+                let _ = self.reapply_one_field(write);
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn reapply_fields(&mut self, writes: &mut [FieldWrite]) -> Result<(), String> {
+        let mut done = 0_usize;
+        let mut failure = None;
+        for write in writes.iter() {
+            if let Err(err) = self.reapply_one_field(write) {
+                failure = Some(err);
+                break;
+            }
+            done = done.saturating_add(1);
+        }
+        if let Some(err) = failure {
+            for write in writes.iter_mut().take(done).rev() {
+                let _ = self.revert_one_field(write);
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn revert_one_field(&mut self, write: &mut FieldWrite) -> Result<(), String> {
+        let live = self.rows.iter().any(|row| row.handle == write.handle);
+        if live {
+            match self.scene.undo() {
+                Ok(()) => {
+                    write.via_scene = true;
+                    return Ok(());
+                }
+                Err(EditError::Stale) => {}
+                Err(err) => return Err(err.to_string()),
+            }
+        }
+        write.via_scene = false;
+        self.apply_field(write, write.before)
+    }
+
+    fn reapply_one_field(&mut self, write: &FieldWrite) -> Result<(), String> {
+        if write.via_scene {
+            return self.scene.redo().map_err(|err| err.to_string());
+        }
+        self.apply_field(write, write.after)
+    }
+
+    fn apply_field(&mut self, write: &FieldWrite, value: FieldValue) -> Result<(), String> {
+        let handle = self.resolve_handle(write.handle, &write.name)?;
+        match value {
+            FieldValue::Pose(pose) => {
+                self.scene
+                    .set_local(handle, pose)
+                    .map_err(|err| err.to_string())?;
+            }
+            FieldValue::Num(bits) => {
+                self.write_number(handle, &write.field, f32::from_bits(bits))?;
+            }
+            FieldValue::Color(bits) => self.write_color(handle, bits)?,
+            FieldValue::Shape(shape) => self.write_shape(handle, shape)?,
+        }
+        Ok(())
+    }
+
+    fn resolve_handle(&self, handle: SceneHandle, name: &str) -> Result<SceneHandle, String> {
+        if self.rows.iter().any(|row| row.handle == handle) {
+            return Ok(handle);
+        }
+        self.row_named(name)
+    }
+
+    fn resolve_named(&self, key: (u32, u32), name: &str) -> Result<SceneHandle, String> {
+        if let Some(handle) = SceneHandle::new(key.0, key.1) {
+            if self.rows.iter().any(|row| row.handle == handle) {
+                return Ok(handle);
+            }
+        }
+        self.row_named(name)
+    }
+
+    fn row_name(&self, handle: SceneHandle) -> Result<String, String> {
+        self.rows
+            .iter()
+            .find(|row| row.handle == handle)
+            .map(|row| row.name.clone())
+            .ok_or_else(|| "scene handle is stale".to_string())
+    }
+
+    fn undo_scene_patches(&mut self, count: usize) {
+        for _ in 0..count {
+            if self.scene.undo().is_err() {
+                break;
+            }
+        }
+    }
+
+    fn write_number(&mut self, handle: SceneHandle, field: &str, value: f32) -> Result<(), String> {
+        if handle == self.scene.floor_handle() {
+            match field {
+                "half_x" => self.scene.floor.half_x = value,
+                "half_z" => self.scene.floor.half_z = value,
+                _ => return Err(format!("field {field} was not written")),
+            }
+            self.scene.sync_floor();
+            return Ok(());
+        }
+        if let Some(index) = wall_index(&self.scene, handle) {
+            let Some(wall) = self.scene.wall_at_mut(index) else {
+                return Err("scene handle is stale".into());
+            };
+            match field {
+                "half_x" => wall.half_x = value,
+                "half_z" => wall.half_z = value,
+                "height" => wall.height = value,
+                "base" => wall.base = value,
+                "absorption" => wall.absorption = value,
+                _ => return Err(format!("field {field} was not written")),
+            }
+            return Ok(());
+        }
+        if let Some(index) = self.scene.solid_index(handle) {
+            let Some(solid) = self.scene.solid_at_mut(index) else {
+                return Err("scene handle is stale".into());
+            };
+            match field {
+                "size" => solid.size = value,
+                "height" => solid.height = value,
+                "absorption" => solid.absorption = value,
+                _ => return Err(format!("field {field} was not written")),
+            }
+            return Ok(());
+        }
+        Err(format!("field {field} was not written"))
+    }
+
+    fn write_color(&mut self, handle: SceneHandle, bits: [u32; 3]) -> Result<(), String> {
+        let color = [
+            f32::from_bits(bits[0]),
+            f32::from_bits(bits[1]),
+            f32::from_bits(bits[2]),
+        ];
+        if handle == self.scene.floor_handle() {
+            self.scene.floor.color = color;
+            self.scene.sync_floor();
+            return Ok(());
+        }
+        if let Some(index) = wall_index(&self.scene, handle) {
+            let Some(wall) = self.scene.wall_at_mut(index) else {
+                return Err("scene handle is stale".into());
+            };
+            wall.color = color;
+            return Ok(());
+        }
+        if let Some(index) = self.scene.solid_index(handle) {
+            let Some(solid) = self.scene.solid_at_mut(index) else {
+                return Err("scene handle is stale".into());
+            };
+            solid.color = color;
+            return Ok(());
+        }
+        if let Some(index) = light_index(&self.scene, handle) {
+            let Some(light) = self.scene.light_at_mut(index) else {
+                return Err("scene handle is stale".into());
+            };
+            light.color = color;
+            return Ok(());
+        }
+        Err("scene handle is stale".into())
+    }
+
+    fn write_shape(&mut self, handle: SceneHandle, shape: Shape) -> Result<(), String> {
+        let Some(index) = self.scene.solid_index(handle) else {
+            return Err("field shape was not written".into());
+        };
+        let Some(solid) = self.scene.solid_at_mut(index) else {
+            return Err("scene handle is stale".into());
+        };
+        solid.shape = shape;
+        Ok(())
+    }
+
+    fn apply_pick(&mut self, origin: Vec3, direction: Vec3, shift: bool) -> Result<(), String> {
+        let hit = pick::pick_ray(&self.scene, origin, direction);
+        self.last_pick = hit;
+        if let Some(handle) = hit.handle {
+            if shift {
+                self.select_add(handle)?;
+            } else {
+                self.select(handle)?;
+            }
+        } else if !shift {
+            self.selection = None;
+            self.inspector = None;
+            self.extra.clear();
+        }
+        Ok(())
+    }
+
+    fn push_step(&mut self, step: Step) {
+        self.undo.push(step);
+        self.redo.clear();
+    }
+
+    fn snapshot(&self, handle: SceneHandle) -> Result<Removed, String> {
+        let kind = self.kind_of(Some(handle)).ok_or("scene handle is stale")?;
+        let name = self
+            .rows
+            .iter()
+            .find(|row| row.handle == handle)
+            .map(|row| row.name.clone())
+            .ok_or("scene handle is stale")?;
+        let parent = self
+            .scene
+            .object_world()
+            .get::<Parent>(handle)
+            .map(|link| link.of);
+        let pose = self.scene.local_transform(handle);
+        let mut children = Vec::new();
+        self.scene.object_world().for_each::<Parent>(|child, link| {
+            if link.of == handle {
+                children.push((child, self.scene.local_transform(child)));
+            }
+        });
+        let (wall, solid, light) = match kind {
+            "wall" => {
+                let index = wall_index(&self.scene, handle).ok_or("scene handle is stale")?;
+                (self.scene.wall_at(index).cloned(), None, None)
+            }
+            "solid" => {
+                let index = self
+                    .scene
+                    .solid_index(handle)
+                    .ok_or("scene handle is stale")?;
+                (None, self.scene.solid_at(index).cloned(), None)
+            }
+            "light" => {
+                let index = light_index(&self.scene, handle).ok_or("scene handle is stale")?;
+                (None, None, self.scene.light_at(index).cloned())
+            }
+            _ => return Err("the floor stays".into()),
+        };
+        Ok(Removed {
+            name,
+            parent,
+            pose,
+            children,
+            wall,
+            solid,
+            light,
+        })
+    }
+
+    fn birth(&mut self, snapshot: &Removed) -> Result<SceneHandle, String> {
+        if let Some(wall) = snapshot.wall.clone() {
+            self.scene.push_wall(wall);
+            let handle = self
+                .scene
+                .wall_handle(self.scene.wall_len().saturating_sub(1))
+                .ok_or("wall was not spawned")?;
+            return self.finish_birth(handle, snapshot);
+        }
+        if let Some(solid) = snapshot.solid.clone() {
+            self.scene.push_solid(solid);
+            let handle = self
+                .scene
+                .solid_handle(self.scene.solid_len().saturating_sub(1))
+                .ok_or("solid was not spawned")?;
+            return self.finish_birth(handle, snapshot);
+        }
+        if let Some(light) = snapshot.light.clone() {
+            self.scene.push_light(light);
+            let handle = self
+                .scene
+                .light_handle(self.scene.light_len().saturating_sub(1))
+                .ok_or("light was not spawned")?;
+            return self.finish_birth(handle, snapshot);
+        }
+        Err("nothing to restore".into())
+    }
+
+    fn finish_birth(
+        &mut self,
+        handle: SceneHandle,
+        snapshot: &Removed,
+    ) -> Result<SceneHandle, String> {
+        self.scene
+            .set_local(handle, snapshot.pose)
+            .map_err(|err| err.to_string())?;
+        if let Some(parent) = snapshot.parent {
+            if self.scene.object_world().alive(parent) {
+                set_parent(&mut self.scene, handle, parent).map_err(|err| err.to_string())?;
+            }
+        }
+        for (child, pose) in &snapshot.children {
+            if self.scene.object_world().alive(*child) {
+                self.scene
+                    .set_local(*child, *pose)
+                    .map_err(|err| err.to_string())?;
+                set_parent(&mut self.scene, *child, handle).map_err(|err| err.to_string())?;
+            }
+        }
+        let taken = self
+            .names
+            .iter()
+            .any(|(key, name)| name == &snapshot.name && handle_alive(&self.scene, *key));
+        let copy = if taken {
+            format!("{} copy", snapshot.name)
+        } else {
+            snapshot.name.clone()
+        };
+        self.names
+            .insert((handle.index(), handle.generation()), copy);
+        Ok(handle)
+    }
+
+    fn forget(&mut self, handle: SceneHandle) -> Result<(), String> {
+        if let Some(index) = wall_index(&self.scene, handle) {
+            let _ = self.scene.remove_wall(index);
+            return Ok(());
+        }
+        if let Some(index) = self.scene.solid_index(handle) {
+            let _ = self.scene.remove_solid(index);
+            return Ok(());
+        }
+        if let Some(index) = light_index(&self.scene, handle) {
+            let _ = self.scene.remove_light(index);
+            return Ok(());
+        }
+        Err("scene handle is stale".into())
+    }
 }
 
 impl Default for Editor {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn field_value(scene: &Scene, handle: SceneHandle, field: &str) -> Result<FieldValue, FieldMiss> {
+    if !scene.object_world().alive(handle) {
+        return Err(FieldMiss::Stale);
+    }
+    if matches!(field, "x" | "y" | "z" | "rotation" | "scale") {
+        return Ok(FieldValue::Pose(scene.local_transform(handle)));
+    }
+    if field == "color" {
+        return color_value(scene, handle).ok_or(FieldMiss::Stale);
+    }
+    if field == "shape" {
+        let Some(index) = scene.solid_index(handle) else {
+            return Err(FieldMiss::Unknown);
+        };
+        let solid = scene.solid_at(index).ok_or(FieldMiss::Stale)?;
+        return Ok(FieldValue::Shape(solid.shape));
+    }
+    number_value(scene, handle, field)
+}
+
+fn color_value(scene: &Scene, handle: SceneHandle) -> Option<FieldValue> {
+    let color = if handle == scene.floor_handle() {
+        scene.floor.color
+    } else if let Some(index) = wall_index(scene, handle) {
+        scene.wall_at(index)?.color
+    } else if let Some(index) = scene.solid_index(handle) {
+        scene.solid_at(index)?.color
+    } else {
+        let index = light_index(scene, handle)?;
+        scene.light_at(index)?.color
+    };
+    Some(FieldValue::Color([
+        color[0].to_bits(),
+        color[1].to_bits(),
+        color[2].to_bits(),
+    ]))
+}
+
+fn number_value(scene: &Scene, handle: SceneHandle, field: &str) -> Result<FieldValue, FieldMiss> {
+    let value = if handle == scene.floor_handle() {
+        match field {
+            "half_x" => scene.floor.half_x,
+            "half_z" => scene.floor.half_z,
+            _ => return Err(FieldMiss::Unknown),
+        }
+    } else if let Some(index) = wall_index(scene, handle) {
+        let wall = scene.wall_at(index).ok_or(FieldMiss::Stale)?;
+        match field {
+            "half_x" => wall.half_x,
+            "half_z" => wall.half_z,
+            "height" => wall.height,
+            "base" => wall.base,
+            "absorption" => wall.absorption,
+            _ => return Err(FieldMiss::Unknown),
+        }
+    } else if let Some(index) = scene.solid_index(handle) {
+        let solid = scene.solid_at(index).ok_or(FieldMiss::Stale)?;
+        match field {
+            "size" => solid.size,
+            "height" => solid.height,
+            "absorption" => solid.absorption,
+            _ => return Err(FieldMiss::Unknown),
+        }
+    } else {
+        return Err(FieldMiss::Unknown);
+    };
+    Ok(FieldValue::Num(value.to_bits()))
 }
 
 fn floor() -> Floor {
@@ -576,7 +1435,10 @@ fn floor() -> Floor {
 }
 
 fn entry(scene: &Scene, handle: SceneHandle, name: &str, kind: &'static str) -> Row {
-    let parent = scene.object_world().get::<Parent>(handle).map(|link| link.of);
+    let parent = scene
+        .object_world()
+        .get::<Parent>(handle)
+        .map(|link| link.of);
     Row {
         handle,
         parent,
@@ -602,7 +1464,7 @@ fn walk(flat: &[Row], handle: SceneHandle, depth: u32, out: &mut Vec<Row>) {
     }
 }
 
-fn local_position(scene: &Scene, handle: SceneHandle) -> Option<Vec3> {
+pub(crate) fn local_position(scene: &Scene, handle: SceneHandle) -> Option<Vec3> {
     if handle == scene.floor_handle() {
         return Some(scene.floor.position);
     }
@@ -638,6 +1500,69 @@ fn px(value: f64) -> Result<f32, String> {
     }
 }
 
+const FIELD_KEYS: [&str; 12] = [
+    "x", "y", "z", "rotation", "scale", "half_x", "half_z", "height", "base", "size", "shape",
+    "color",
+];
+
+/// Bits of one field write. Pose fields store the whole local transform.
+#[derive(Clone, Copy, Debug)]
+enum FieldValue {
+    Pose(LocalTransform),
+    Num(u32),
+    Color([u32; 3]),
+    Shape(Shape),
+}
+
+/// Why a field could not be read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldMiss {
+    Stale,
+    Unknown,
+}
+
+/// One object in a field step. `name` finds it again after a new generation.
+#[derive(Clone, Debug)]
+struct FieldWrite {
+    name: String,
+    handle: SceneHandle,
+    field: String,
+    before: FieldValue,
+    after: FieldValue,
+    /// The live undo went through [`Scene::undo`]. Redo then uses [`Scene::redo`].
+    via_scene: bool,
+}
+
+/// One editor undo step. A field step stores the bits it wrote.
+#[derive(Clone, Debug)]
+enum Step {
+    Fields(Vec<FieldWrite>),
+    Rename {
+        key: (u32, u32),
+        before: String,
+        after: String,
+    },
+    Reparent {
+        child: SceneHandle,
+        before: SceneHandle,
+        after: SceneHandle,
+    },
+    Birth(Removed),
+    Death(Removed),
+}
+
+/// Enough of one object to spawn it again.
+#[derive(Clone, Debug)]
+struct Removed {
+    name: String,
+    parent: Option<SceneHandle>,
+    pose: LocalTransform,
+    children: Vec<(SceneHandle, LocalTransform)>,
+    wall: Option<Wall>,
+    solid: Option<Solid>,
+    light: Option<Light>,
+}
+
 fn view_rect(viewport: [f32; 2]) -> Rect {
     Rect {
         x: 0.0,
@@ -671,7 +1596,100 @@ fn handle_json(handle: Option<SceneHandle>) -> Value {
     };
     genos_json::object([
         ("index", genos_json::int(i64::from(handle.index()))),
-        ("generation", genos_json::int(i64::from(handle.generation()))),
+        (
+            "generation",
+            genos_json::int(i64::from(handle.generation())),
+        ),
+    ])
+}
+
+fn handle_alive(scene: &Scene, key: (u32, u32)) -> bool {
+    SceneHandle::new(key.0, key.1).is_some_and(|handle| scene.object_world().alive(handle))
+}
+
+fn leaf_values(placed: &genos_ui::dock::Layout) -> Vec<Value> {
+    placed
+        .leaves
+        .iter()
+        .map(|leaf| {
+            genos_json::object([
+                ("name", genos_json::string(leaf_name(leaf.leaf))),
+                ("title", genos_json::string(leaf_title(leaf.leaf))),
+                ("x", genos_json::float(f64::from(leaf.content.x))),
+                ("y", genos_json::float(f64::from(leaf.content.y))),
+                ("w", genos_json::float(f64::from(leaf.content.w))),
+                ("h", genos_json::float(f64::from(leaf.content.h))),
+            ])
+        })
+        .collect()
+}
+
+fn wall_index(scene: &Scene, handle: SceneHandle) -> Option<usize> {
+    (0..scene.wall_len()).find(|index| scene.wall_handle(*index) == Some(handle))
+}
+
+fn light_index(scene: &Scene, handle: SceneHandle) -> Option<usize> {
+    (0..scene.light_len()).find(|index| scene.light_handle(*index) == Some(handle))
+}
+
+fn inside(rect: Rect, x: f32, y: f32) -> bool {
+    x >= rect.x && y >= rect.y && x <= rect.x + rect.w && y <= rect.y + rect.h
+}
+
+fn camera_ray(content: Rect, x: f32, y: f32, frame: [f32; 3]) -> Result<(Vec3, Vec3), String> {
+    if content.w <= f32::MIN_POSITIVE || content.h <= f32::MIN_POSITIVE {
+        return Err("viewport has no area".into());
+    }
+    let nx = ((x - content.x) / content.w) * 2.0 - 1.0;
+    let ny = 1.0 - ((y - content.y) / content.h) * 2.0;
+    let eye = Vec3::new(0.0, 4.0, 8.0);
+    let target = Vec3::new(frame[0], frame[1], frame[2]);
+    let forward = (target - eye).normalize();
+    if forward.length_squared() <= f32::MIN_POSITIVE {
+        return Err("camera looks nowhere".into());
+    }
+    let right = forward.cross(Vec3::Y).normalize();
+    let up = right.cross(forward).normalize();
+    let aspect = content.w / content.h;
+    let half = (60.0_f32.to_radians() * 0.5).tan();
+    let direction = (forward + right * (nx * half * aspect) + up * (ny * half)).normalize();
+    if direction.length_squared() <= f32::MIN_POSITIVE {
+        return Err("pick ray is zero".into());
+    }
+    Ok((eye, direction))
+}
+
+fn vec3_of(value: &Value, x: &str, y: &str, z: &str) -> Result<Vec3, String> {
+    let component = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("pick needs {key}"))
+            .and_then(px)
+    };
+    Ok(Vec3::new(component(x)?, component(y)?, component(z)?))
+}
+
+fn field_text(value: &Value) -> Result<String, String> {
+    if let Some(text) = value.get("value").and_then(Value::as_str) {
+        return Ok(text.to_string());
+    }
+    if let Some(number) = value.get("value").and_then(Value::as_f64) {
+        return Ok(format!("{number}"));
+    }
+    Err("set_field needs value".into())
+}
+
+fn pick_json(pick: &Pick) -> Value {
+    genos_json::object([
+        ("handle", handle_json(pick.handle)),
+        (
+            "distance",
+            pick.distance.map_or(Value::Null, |distance| {
+                genos_json::float(f64::from(distance))
+            }),
+        ),
+        ("tested", genos_json::int(i64::from(pick.tested))),
     ])
 }
 

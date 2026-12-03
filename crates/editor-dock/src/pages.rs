@@ -61,7 +61,11 @@ pub fn parse_menu(text: &str) -> Result<Vec<DebugPage>, String> {
             return Err(format!("menu layout line {}: missing a field", index + 1));
         }
         let title = parts[0].to_string();
-        let section = if parts[1] == "-" { String::new() } else { parts[2].to_string() };
+        let section = if parts[1] == "-" {
+            String::new()
+        } else {
+            parts[2].to_string()
+        };
         if pages.last().is_none_or(|page| page.title != title) {
             if let Some(existing) = pages.iter_mut().find(|page| page.title == title) {
                 existing.rows.push(DebugRow {

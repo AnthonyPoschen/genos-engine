@@ -14,7 +14,10 @@ fn runtime_editor_edges(metadata: &Value) -> Vec<String> {
     let mut edges = Vec::new();
     for package in packages {
         let name = package.get("name").and_then(Value::as_str).unwrap_or("");
-        let manifest = package.get("manifest_path").and_then(Value::as_str).unwrap_or("");
+        let manifest = package
+            .get("manifest_path")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if name.starts_with("genos-editor") || !is_runtime_manifest(manifest) {
             continue;
         }
@@ -62,7 +65,10 @@ fn the_checker_rejects_a_runtime_crate_that_names_the_editor() {
     )
     .expect("fixture");
     let edges = runtime_editor_edges(&banned);
-    assert_eq!(edges, vec!["genos-scene depends on genos-editor-dock".to_string()]);
+    assert_eq!(
+        edges,
+        vec!["genos-scene depends on genos-editor-dock".to_string()]
+    );
 }
 
 #[test]

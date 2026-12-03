@@ -1,4 +1,4 @@
-//! Headless check for the stage-1 editor window.
+//! Headless check for the editor window.
 //!
 //! The binary writes `metrics.json` under `./genos-debug/editor/` unless
 //! `--out` names another directory. It does not open a window.
@@ -24,9 +24,9 @@ pub struct Options {
 
 /// Usage text. `--help` prints this and exits 0.
 pub const USAGE: &str = "\
-genos-editor-debug: headless stage-1 editor check
+genos-editor-debug: headless editor check
 
-  --check            open the demo, select a solid, and match the inspector
+  --check            open the demo, select a solid, edit, undo, and pick
   --out DIR          write metrics.json here (default ./genos-debug/editor)
   --mutate NAME      planted bug: split_selection
   -h, --help         this text
@@ -121,7 +121,7 @@ pub fn output_dir(options: &Options) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("genos-debug/editor"))
 }
 
-/// Run the stage-1 script.
+/// Open the demo, undo a field edit, and pick the wall.
 ///
 /// # Errors
 ///
@@ -133,8 +133,33 @@ pub fn run_check(mutate: Option<&str>) -> Result<Editor, String> {
     }
     genos_editor_dock::prove(mutate == Some("split_selection"))?;
     editor.open_demo();
-    editor
-        .drive(r#"{"do":"select_name","name":"Solid 1"}"#)?;
+    editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#)?;
+    let before = genos_json::parse(&editor.inspect())?;
+    let before_bits = before
+        .get("x_bits")
+        .and_then(genos_json::Value::as_i64)
+        .ok_or("inspect has no x_bits")?;
+    editor.drive(r#"{"do":"set_field","field":"x","value":"4"}"#)?;
+    editor.drive(r#"{"do":"command","id":"undo"}"#)?;
+    let after = genos_json::parse(&editor.inspect())?;
+    let after_bits = after
+        .get("x_bits")
+        .and_then(genos_json::Value::as_i64)
+        .ok_or("inspect has no x_bits")?;
+    if before_bits != after_bits {
+        return Err(format!("undo left x bits {after_bits}, want {before_bits}"));
+    }
+    editor.drive(r#"{"do":"pick","x":2,"y":1.5,"z":5,"dx":0,"dy":0,"dz":-1}"#)?;
+    let picked = genos_json::parse(&editor.inspect())?;
+    let kind = picked
+        .get("inspector_kind")
+        .and_then(genos_json::Value::as_str)
+        .unwrap_or("");
+    if kind != "wall" {
+        return Err(format!("pick kind is {kind}"));
+    }
+    editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#)?;
+    editor.drive(r#"{"do":"command","id":"frame_selection"}"#)?;
     Ok(editor)
 }
 
@@ -144,17 +169,31 @@ pub fn metrics_json(editor: &Editor) -> String {
     let report = genos_json::parse(&editor.inspect()).unwrap_or(Value::Null);
     let selection = report.get("selection").cloned().unwrap_or(Value::Null);
     let frame = report.get("frame").cloned().unwrap_or(Value::Null);
-    let rows = report.get("debug_rows").and_then(Value::as_array).map_or(0, |rows| {
-        i64::try_from(rows.len()).unwrap_or(0)
-    });
-    let leaves = report.get("leaves").and_then(Value::as_array).map_or(0, |rows| {
-        i64::try_from(rows.len()).unwrap_or(0)
-    });
+    let rows = report
+        .get("debug_rows")
+        .and_then(Value::as_array)
+        .map_or(0, |rows| i64::try_from(rows.len()).unwrap_or(0));
+    let leaves = report
+        .get("leaves")
+        .and_then(Value::as_array)
+        .map_or(0, |rows| i64::try_from(rows.len()).unwrap_or(0));
     let value = genos_json::object([
         ("leaves", genos_json::int(leaves)),
         ("selection", selection),
         ("frame", frame),
         ("debug_rows", genos_json::int(rows)),
+        (
+            "x_bits",
+            report.get("x_bits").cloned().unwrap_or(Value::Null),
+        ),
+        (
+            "pick_tested",
+            report
+                .get("pick")
+                .and_then(|pick| pick.get("tested"))
+                .cloned()
+                .unwrap_or(Value::Null),
+        ),
         ("audit", genos_json::string("ok")),
     ]);
     format!("{}\n", genos_json::encode(&value))
@@ -208,7 +247,11 @@ mod tests {
         execute(&options).expect("check");
         let text = std::fs::read_to_string(dir.join("metrics.json")).expect("metrics");
         let value = genos_json::parse(&text).expect("json");
-        assert_eq!(value.get("leaves").and_then(Value::as_i64), Some(4), "{text}");
+        assert_eq!(
+            value.get("leaves").and_then(Value::as_i64),
+            Some(4),
+            "{text}"
+        );
         let frame = value.get("frame").and_then(Value::as_array).expect("frame");
         let nums: Vec<i64> = frame.iter().filter_map(Value::as_i64).collect();
         assert_eq!(nums, vec![2, 0, 1], "{text}");
