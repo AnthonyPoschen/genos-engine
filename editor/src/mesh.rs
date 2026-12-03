@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use genos_json::Value;
-use genos_scene_program::{MeshSession, Program};
+use genos_scene_program::{JournalEntry, MeshDocuments, MeshSession, Program};
 
 struct Session(genos_meshbench::Bridge);
 
@@ -25,8 +25,43 @@ fn open(dir: &Path) -> Result<Box<dyn MeshSession>, String> {
     Ok(Box::new(Session(genos_meshbench::Bridge::open(dir)?)))
 }
 
+struct Documents(genos_meshbench::Documents);
+
+impl MeshDocuments for Documents {
+    fn open(&mut self, name: &str, dir: &Path) -> Result<u64, String> {
+        self.0.open(name, dir)
+    }
+    fn close(&mut self, name: &str) -> Result<(), String> {
+        self.0.close(name)
+    }
+    fn names(&self) -> Vec<String> {
+        self.0.names().into_iter().map(str::to_owned).collect()
+    }
+    fn revision(&self, name: &str) -> Result<u64, String> {
+        self.0.revision(name)
+    }
+    fn journal(&self, name: &str) -> Result<Vec<JournalEntry>, String> {
+        Ok(self
+            .0
+            .journal(name)?
+            .iter()
+            .map(|e| JournalEntry { author: e.author.clone(), commands: e.commands.clone(), before: e.before, after: e.after })
+            .collect())
+    }
+    fn execute(&mut self, name: &str, author: &str, request: &Value, expect_revision: Option<u64>) -> Result<Value, String> {
+        self.0.execute(name, author, request, expect_revision)
+    }
+    fn undo(&mut self, name: &str, author: &str) -> Result<Value, String> {
+        self.0.undo(name, author)
+    }
+}
+
+fn open_documents() -> Box<dyn MeshDocuments> {
+    Box::new(Documents(genos_meshbench::Documents::new()))
+}
+
 fn main() {
-    genos_scene_program::run_program(Program { mesh_session: Some(open), ..Program::MESH })
+    genos_scene_program::run_program(Program { mesh_session: Some(open), mesh_documents: Some(open_documents), ..Program::MESH })
 }
 
 #[cfg(test)]
@@ -101,6 +136,33 @@ mod tests {
         assert_eq!(edits[0].get("note").and_then(Value::as_str), Some("pull this face out by 30 cm"), "the edit carries the request");
         drop(view);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two documents held at once: an edit to one is journaled there, moves
+    /// only its revision, and a stale edit is refused.
+    #[test]
+    fn two_documents_edit_apart_through_the_linked_mesh_workbench() {
+        let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../debug/scenes/mesh/sample/project.json");
+        let (a, b) = (scratch("doc-a"), scratch("doc-b"));
+        for dir in [&a, &b] {
+            std::fs::copy(&sample, dir.join("project.json")).expect("sample");
+        }
+        let mut docs = open_documents();
+        assert_eq!(docs.open("a", &a), Ok(1));
+        assert_eq!(docs.open("b", &b), Ok(1));
+        let extrude = genos_json::parse(r#"{"command":"extrude","face":2,"value":[0,0,0.3]}"#).expect("json");
+        docs.execute("a", "rigger", &extrude, Some(1)).expect("edit a");
+        assert_eq!((docs.revision("a"), docs.revision("b")), (Ok(2), Ok(1)));
+        let journal = docs.journal("a").expect("journal");
+        assert_eq!((journal.len(), journal[0].author.as_str(), journal[0].before, journal[0].after), (1, "rigger", 1, 2));
+        assert!(docs.journal("b").expect("journal").is_empty());
+        let stale = docs.execute("a", "rigger", &extrude, Some(1)).expect_err("stale");
+        assert!(stale.contains("stale"), "{stale}");
+        docs.undo("a", "rigger").expect("undo");
+        assert_eq!(docs.revision("b"), Ok(1));
+        for dir in [a, b] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// The catalogue `mesh_commands` serves, read from the linked

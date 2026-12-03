@@ -380,6 +380,7 @@ const ID_HDR_SAVE: u32 = 5300;
 const ID_CONE_RESET: u32 = 5301;
 
 mod live_scene;
+mod mesh_documents;
 mod menu_layout;
 mod panel_actions;
 mod session;
@@ -389,6 +390,7 @@ mod mesh_view;
 pub use mesh_view::{read_catalogue, set_out_dir as set_mesh_out_dir, CommandDoc, MeshView};
 
 pub use live_scene::{LiveScene, PanelModel};
+pub use mesh_documents::{JournalEntry, MeshDocuments, OpenMeshDocuments};
 use panel_actions::{apply_actions, PanelCtx};
 use menu_layout::{load_menu_layout, menu_folds, section_id, strip_id, tab_id, MenuFold, MenuLine};
 /// Ordered grades and numeric knobs. An on/off switch is not in this list.
@@ -501,6 +503,8 @@ pub struct Program {
     /// mesh commands that edit. The binary supplies it, so this library does
     /// not link mesh-workbench: `genos-mesh` does, `genos-lighting` does not.
     pub mesh_session: Option<OpenMeshSession>,
+    /// Opens the several named documents the `mesh_doc_*` tools hold. The binary supplies it.
+    pub mesh_documents: Option<OpenMeshDocuments>,
     /// Whether the program keeps its session (`--session`) when the launch
     /// does not say.
     pub session: bool,
@@ -529,6 +533,7 @@ impl Program {
         meshes: false,
         top_bar: false,
         mesh_session: None,
+        mesh_documents: None,
         session: false,
     };
     /// The editor: opens on the mesh scene and lists every scene. It takes
@@ -542,6 +547,7 @@ impl Program {
         meshes: true,
         top_bar: true,
         mesh_session: None,
+        mesh_documents: None,
         session: true,
     };
 }
@@ -2630,6 +2636,9 @@ impl Host for App {
         camera: &mut Camera,
         aspect: f32,
     ) -> Option<Result<genos_mcp::json::Value, String>> {
+        if let Some(done) = mesh_documents::run(program().mesh_documents, name, args) {
+            return Some(done);
+        }
         self.follow_mesh();
         let mut result = self.mesh.as_mut()?.command(name, args, camera, aspect);
         // A replay step or a return to the live mesh rebuilds the picture now,
