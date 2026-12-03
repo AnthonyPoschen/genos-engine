@@ -5,6 +5,7 @@
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use genos_editor_dock::Editor;
@@ -13,8 +14,13 @@ use genos_scene_program::DebugDock;
 use genos_ui::dock::{self, Leaf};
 use genos_ui::{Pointer, Rect};
 
+static OUT: AtomicU64 = AtomicU64::new(0);
+
 fn out_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("genos-debug-pages-{}", std::process::id()))
+    // Each test gets its own menu tab file; a shared directory races when
+    // the FOG test and the SCENE test run together.
+    let n = OUT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("genos-debug-pages-{}-{n}", std::process::id()))
 }
 
 fn debug_rect(viewport: [f32; 2]) -> [f32; 4] {
