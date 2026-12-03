@@ -1,4 +1,6 @@
-//! The asset list over MCP: `editor_asset_list` and `editor_asset_thumbnail`.
+//! The asset list over MCP: `editor_asset_list`, `editor_asset_thumbnail` and
+//! `editor_asset_panel` (the window's state, so an agent can drive what a
+//! person clicks).
 //!
 //! The list is every asset of the project (models, textures, materials, mesh
 //! workspaces, source assets, scenes, sounds, scripts), by type, with a filter
@@ -10,6 +12,7 @@ use genos_mcp::json::{self, Value};
 
 const LIST_ARGS: [&str; 5] = ["kind", "query", "scene", "offset", "limit"];
 const THUMB_ARGS: [&str; 2] = ["path", "edge"];
+const PANEL_ARGS: [&str; 5] = ["open", "kind", "search", "used_in_scene", "choose"];
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1000;
 const DEFAULT_EDGE: u32 = 64;
@@ -48,6 +51,7 @@ pub fn run(tool: &str, args: &Value, current: &str) -> Option<Result<Value, Stri
     match tool {
         "editor_asset_list" => Some(list(&Library::scan(&root), args, current)),
         "editor_asset_thumbnail" => Some(thumbnail(&Library::scan(&root), args)),
+        "editor_asset_panel" => Some(panel(args)),
         _ => None,
     }
 }
@@ -78,6 +82,28 @@ fn list(library: &Library, args: &Value, current: &str) -> Result<Value, String>
         ("counts", Value::Object(counts)),
         ("assets", json::array(assets)),
     ]))
+}
+
+fn panel(args: &Value) -> Result<Value, String> {
+    only("editor_asset_panel", args, &PANEL_ARGS)?;
+    let flag = |key: &str| match args.get(key) {
+        None => Ok(None),
+        Some(value) => value.as_bool().map(Some).ok_or_else(|| format!("{key} is true or false")),
+    };
+    let kind = match text(args, "kind")? {
+        None => None,
+        Some(name) if name == "all" => Some(crate::asset_panel::Pick::All),
+        Some(name) => Some(crate::asset_panel::Pick::Only(Kind::parse(&name)?)),
+    };
+    let search = text(args, "search")?;
+    let choose = text(args, "choose")?;
+    Ok(crate::asset_panel::ask(&crate::asset_panel::Ask {
+        open: flag("open")?,
+        kind,
+        search: search.as_deref(),
+        used_in_scene: flag("used_in_scene")?,
+        choose: choose.as_deref(),
+    }))
 }
 
 fn thumbnail(library: &Library, args: &Value) -> Result<Value, String> {

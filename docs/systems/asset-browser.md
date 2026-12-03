@@ -28,11 +28,22 @@ The walk covers `assets/` and `debug/scenes/`. Hidden folders, `target`, `node_m
 - `editor_asset_list`: `kind`, `query` (text in the path), `scene`, `offset`, `limit` (default 100, at most 1000). The reply has `total` before paging, `counts` per kind, and each asset's `path`, `kind` and `bytes`. A misspelt field, an unknown kind and an unknown scene are refused by name.
 - `editor_asset_thumbnail`: `path`, `edge` (longer side, default 64, at most 256). Writes a PNG under the discovery folder's `asset-thumbs` and replies with its file, width and height. Only `.png` and `.jpg` textures; anything else is refused with what it is.
 
-Both live in the `editor` section and run in `genos-mesh` (the program with the mesh viewer); `genos-lighting` does not have them.
+- `editor_asset_panel`: sets the window below and replies with its state. `open`, `kind` (`all` or one kind), `search` (empty clears), `used_in_scene`, `choose` (a path to select and preview; empty clears). An agent drives the window the way a person clicks it.
+
+All three live in the `editor` section and run in `genos-mesh` (the program with the mesh viewer); `genos-lighting` does not have them.
+
+## The window
+
+A panel in `crates/scene-program/src/asset_panel.rs`, hidden until asked for: Control, Shift and A opens and closes it, or `editor_asset_panel` does. It is a leaf file with its own state; the frame loop holds two calls (the keys, and the draw after the Objects panel) and the dock pages, the record and the editor menu are not touched.
+
+- Filter: a Kind dropdown (`all` or one kind), a Search button (click, type, Enter ends, Escape clears), and a Used in scene switch that reads the open scene.
+- Assets: 12 rows a page with Prev and Next and the count found, from the same `Library` as `editor_asset_list`. A row shows the path, or the end of it after `..`. Pressing a row selects it.
+- A selected `.png` or `.jpg` shows a 32 texel preview at the bottom left of the view. Other kinds have no preview yet.
+
+While the search is being typed the letters are the search's and not the mesh viewer's note.
 
 ## Not yet
 
-- The window: a tucked-away page, opened on demand, with the list, the type filter, the used-in-scene switch and the thumbnails. It will be a leaf file of its own, apart from the dock pages and the editor menu.
 - Thumbnails for models, meshes and sources (they need a render from the engine's renderer on a GPU), and for `.gtex`.
 - The quality badge per asset.
 - A scene that loads its content from a script: the script's own references.

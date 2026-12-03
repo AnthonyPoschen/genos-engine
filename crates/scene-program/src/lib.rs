@@ -381,6 +381,8 @@ const ID_CONE_RESET: u32 = 5301;
 
 mod live_scene;
 #[cfg(feature = "mesh")]
+mod asset_panel;
+#[cfg(feature = "mesh")]
 mod asset_tools;
 mod menu_layout;
 mod panel_actions;
@@ -862,8 +864,10 @@ fn run() -> Result<i32, String> {
         #[cfg(feature = "mesh")]
         let typed = app.mesh.as_mut().is_some_and(|view| {
             view.control = control;
-            view.type_note(&|code| input.keyboard.pressed(code), shift)
+            !asset_panel::typing() && view.type_note(&|code| input.keyboard.pressed(code), shift)
         });
+        #[cfg(feature = "mesh")]
+        let typed = asset_panel::keys(&|code| input.keyboard.pressed(code), shift, control) || typed;
         // Only the mesh viewer takes typed text.
         #[cfg(not(feature = "mesh"))]
         let typed = {
@@ -1019,6 +1023,12 @@ fn run() -> Result<i32, String> {
             paints.extend(frame.paints);
             look_capture = look_capture && frame.look_capture;
             menu_blur = menu_blur || frame.consumed.blur;
+        }
+        #[cfg(feature = "mesh")]
+        if let Some(drawn) = (!opts.headless && !app.loading()).then(|| asset_panel::draw(&app.entry().name, [size.0 as f32, size.1 as f32], &camera, pointer)).flatten() {
+            paints.extend(drawn.paints);
+            look_capture = look_capture && drawn.look_capture;
+            menu_blur = menu_blur || drawn.blur;
         }
         if keys.pressed(&input, "menu") && !menu_blur {
             menu_open = !menu_open;
