@@ -629,12 +629,9 @@ fn px(value: f64) -> Result<f32, String> {
     if !value.is_finite() {
         return Err("number is not finite".into());
     }
-    #[expect(clippy::as_conversions, reason = "JSON numbers are f64; the dock measures f32 pixels")]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a viewport pixel and a split ratio are inside f32"
-    )]
-    let px = value as f32;
+    let px = format!("{value}")
+        .parse::<f32>()
+        .map_err(|_| "number is outside f32".to_string())?;
     if px.is_finite() {
         Ok(px)
     } else {
