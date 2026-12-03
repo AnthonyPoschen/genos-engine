@@ -15,7 +15,8 @@
 //! A shader is either a mesh-space grid, optionally displaced by a height map,
 //! or a screen-space pass.
 
-use genos_scene::{Scene, Shape, Solid, Vec3};
+use genos_math::Mat4;
+use genos_scene::{Scene, SceneHandle, Shape, Solid, Vec3};
 
 /// Axis-aligned box in world space. Y is up.
 #[derive(Clone, Copy, Debug)]
@@ -247,56 +248,18 @@ pub fn fixed_bounds(scene: &Scene, part: &FixedPart) -> Option<Bounds> {
         }
         FixedPart::Wall(index) => {
             let wall = scene.wall_at(*index).cloned()?;
-            let place = scene.wall_point(
-                *index,
-                Vec3::new(
-                    wall.position.x,
-                    wall.position.y + wall.base + wall.height * 0.5,
-                    wall.position.z,
-                ),
-            );
-            let yaw = scene.wall_yaw(*index);
-            let (half_x, half_z) = if yaw == 0.0 {
-                (wall.half_x, wall.half_z)
-            } else {
-                let (sin, cos) = yaw.sin_cos();
-                (
-                    wall.half_x * cos.abs() + wall.half_z * sin.abs(),
-                    wall.half_x * sin.abs() + wall.half_z * cos.abs(),
-                )
-            };
-            Some(Bounds {
-                center: [place.x, place.y, place.z],
-                half: [half_x, wall.height * 0.5, half_z],
-            })
+            let handle = scene.wall_handle(*index)?;
+            let half = [wall.half_x, wall.height * 0.5, wall.half_z];
+            let offset = Vec3::new(0.0, wall.base + wall.height * 0.5, 0.0);
+            Some(posed_bounds(scene, handle, offset, half))
         }
         FixedPart::Solid(index) => {
             let solid = scene.solid_at(*index).cloned()?;
-            let place = scene.solid_point(
-                *index,
-                Vec3::new(
-                    solid.position.x,
-                    solid.position.y + solid.height * 0.5,
-                    solid.position.z,
-                ),
-            );
-            let yaw = scene.solid_yaw(*index);
-            let local_yaw = scene
-                .solid_handle(*index)
-                .map_or(0.0, |handle| scene.local_yaw(handle));
-            let reach = if yaw.to_bits() == local_yaw.to_bits() {
-                solid_reach(&solid, local_yaw)
-            } else {
-                let half = solid.size * 0.5;
-                match solid.shape {
-                    Shape::Circle => half,
-                    Shape::Square => half * (yaw.cos().abs() + yaw.sin().abs()),
-                }
-            };
-            Some(Bounds {
-                center: [place.x, place.y, place.z],
-                half: [reach, solid.height * 0.5, reach],
-            })
+            let handle = scene.solid_handle(*index)?;
+            let half = solid.size * 0.5;
+            let extent = [half, solid.height * 0.5, half];
+            let offset = Vec3::new(0.0, solid.height * 0.5, 0.0);
+            Some(posed_bounds(scene, handle, offset, extent))
         }
     }
 }
@@ -310,6 +273,48 @@ pub fn solid_reach(solid: &Solid, yaw: f32) -> f32 {
     match solid.shape {
         Shape::Circle => half,
         Shape::Square => half * (yaw.cos().abs() + yaw.sin().abs()),
+    }
+}
+
+/// Column-major model for an analytic box or cylinder: the object's world
+/// matrix, then `offset` in local metres from the geometry origin (the base).
+/// Authored sizes stay on the source; scale lives in the matrix.
+#[must_use]
+pub fn analytic_model(scene: &Scene, handle: SceneHandle, offset: Vec3) -> [f32; 16] {
+    (scene.world_matrix(handle) * Mat4::from_translation(offset)).cols
+}
+
+/// Axis-aligned world bounds of the local box `offset ± half` after the world matrix.
+#[must_use]
+pub fn posed_bounds(scene: &Scene, handle: SceneHandle, offset: Vec3, half: [f32; 3]) -> Bounds {
+    let matrix = scene.world_matrix(handle);
+    let mut min = [f32::MAX; 3];
+    let mut max = [f32::MIN; 3];
+    for dx in [-half[0], half[0]] {
+        for dy in [-half[1], half[1]] {
+            for dz in [-half[2], half[2]] {
+                let p =
+                    matrix.transform_point(Vec3::new(offset.x + dx, offset.y + dy, offset.z + dz));
+                min[0] = min[0].min(p.x);
+                min[1] = min[1].min(p.y);
+                min[2] = min[2].min(p.z);
+                max[0] = max[0].max(p.x);
+                max[1] = max[1].max(p.y);
+                max[2] = max[2].max(p.z);
+            }
+        }
+    }
+    Bounds {
+        center: [
+            f32::midpoint(min[0], max[0]),
+            f32::midpoint(min[1], max[1]),
+            f32::midpoint(min[2], max[2]),
+        ],
+        half: [
+            0.5 * (max[0] - min[0]),
+            0.5 * (max[1] - min[1]),
+            0.5 * (max[2] - min[2]),
+        ],
     }
 }
 

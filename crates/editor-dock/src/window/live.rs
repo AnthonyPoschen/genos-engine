@@ -246,12 +246,18 @@ impl Editor {
     pub fn adopt_scene(&mut self, scene: genos_scene::Scene) {
         self.scene = scene;
         self.rebuild();
-        let alive = |editor: &Self, handle: SceneHandle| editor.rows.iter().any(|row| row.handle == handle);
+        let alive =
+            |editor: &Self, handle: SceneHandle| editor.rows.iter().any(|row| row.handle == handle);
         if self.selection.is_some_and(|handle| !alive(self, handle)) {
             self.selection = None;
             self.inspector = None;
         }
-        let extra: Vec<SceneHandle> = self.extra.iter().copied().filter(|h| alive(self, *h)).collect();
+        let extra: Vec<SceneHandle> = self
+            .extra
+            .iter()
+            .copied()
+            .filter(|h| alive(self, *h))
+            .collect();
         self.extra = extra;
         self.live.drag = Drag::None;
     }
@@ -275,7 +281,10 @@ impl Editor {
     #[must_use]
     pub fn debug_rect(&self) -> Option<[f32; 4]> {
         let placed = dock::layout(&self.root, view_rect(self.viewport));
-        let leaf = placed.leaves.iter().find(|item| item.leaf == Leaf::Bottom)?;
+        let leaf = placed
+            .leaves
+            .iter()
+            .find(|item| item.leaf == Leaf::Bottom)?;
         let c = leaf.content;
         Some([c.x, c.y, c.w, c.h])
     }
@@ -298,10 +307,19 @@ impl Editor {
     #[must_use]
     pub fn row_pixel(&self, name: &str) -> Option<[f32; 2]> {
         let placed = dock::layout(&self.root, view_rect(self.viewport));
-        let leaf = placed.leaves.iter().find(|item| item.leaf == Leaf::Outliner)?;
-        let at = self.visible_rows().iter().position(|row| row.name == name)?;
+        let leaf = placed
+            .leaves
+            .iter()
+            .find(|item| item.leaf == Leaf::Outliner)?;
+        let at = self
+            .visible_rows()
+            .iter()
+            .position(|row| row.name == name)?;
         let line = f32::from(u16::try_from(at).ok()?);
-        Some([leaf.content.x + 24.0, leaf.content.y + (line + 0.5) * HIERARCHY_ROW_H])
+        Some([
+            leaf.content.x + 24.0,
+            leaf.content.y + (line + 0.5) * HIERARCHY_ROW_H,
+        ])
     }
 
     /// World position of the gizmo's centre for the selection's primary object.
@@ -309,7 +327,10 @@ impl Editor {
     pub fn gizmo_origin(&mut self) -> Option<Vec3> {
         self.sync_gizmos();
         let handle = self.selection?;
-        self.live.gizmos.subject(handle.index()).map(|subject| subject.translation)
+        self.live
+            .gizmos
+            .subject(handle.index())
+            .map(|subject| subject.translation)
     }
 
     /// Window size in pixels.
@@ -353,18 +374,21 @@ impl Editor {
         }
         let mut subjects = Vec::new();
         for handle in self.selected() {
-            let Some(world) = self.world_of(handle) else {
+            if self.world_of(handle).is_none() {
                 continue;
-            };
+            }
             let local = self.scene.local_transform(handle);
-            let centre = Vec3::new(world[0], world[1], world[2]) + self.pivot_offset(handle);
+            let centre = self
+                .scene
+                .world_matrix(handle)
+                .transform_point(self.pivot_offset(handle));
             subjects.push(Subject {
                 index: handle.index(),
                 generation: handle.generation(),
                 translation: centre,
                 rotation: local.rotation,
                 scale: local.scale,
-                components: vec![genos_gizmo::POSE_KEY.to_string(), genos_gizmo::YAW_ONLY_KEY.to_string()],
+                components: vec![genos_gizmo::POSE_KEY.to_string()],
                 scalars: Vec::new(),
             });
         }
@@ -375,9 +399,19 @@ impl Editor {
     fn subject_local(&self, handle: SceneHandle) -> Option<genos_scene::LocalTransform> {
         let subject = self.live.gizmos.subject(handle.index())?;
         let parent = self.rows.iter().find(|row| row.handle == handle)?.parent;
-        let base = subject.translation - self.pivot_offset(handle);
+        let pivot = self.pivot_offset(handle);
+        let scaled = Vec3::new(
+            subject.scale.x * pivot.x,
+            subject.scale.y * pivot.y,
+            subject.scale.z * pivot.z,
+        );
+        let base = subject.translation - subject.rotation.rotate(scaled);
         let translation = match parent {
-            Some(parent) => self.scene.world_matrix(parent).inverse().transform_point(base),
+            Some(parent) => self
+                .scene
+                .world_matrix(parent)
+                .inverse()
+                .transform_point(base),
             None => base,
         };
         Some(genos_scene::LocalTransform {
@@ -420,6 +454,99 @@ impl Editor {
         Ok(())
     }
 
+    /// Drive an open orbit, pan, gizmo, scrub, hierarchy, or splitter drag.
+    /// `true` means this event is finished.
+    fn continue_drag(
+        &mut self,
+        placed: &dock::Layout,
+        input: &EditorInput,
+        dx: f32,
+        dy: f32,
+        released: bool,
+    ) -> Result<bool, String> {
+        let (x, y) = (input.x, input.y);
+        match self.live.drag.clone() {
+            Drag::None => Ok(false),
+            Drag::Orbit => {
+                if input.buttons[1] {
+                    let camera = &mut self.live.camera;
+                    camera.yaw += dx * 0.008;
+                    camera.pitch = (camera.pitch - dy * 0.008).clamp(-1.5, 1.5);
+                } else {
+                    self.live.drag = Drag::None;
+                }
+                Ok(true)
+            }
+            Drag::Pan => {
+                if input.buttons[2] {
+                    let picture = self.picture();
+                    let step = picture.world_per_pixel(self.live.camera.distance);
+                    self.live.camera.target = self.live.camera.target - picture.right * (dx * step)
+                        + picture.up * (dy * step);
+                } else {
+                    self.live.drag = Drag::None;
+                }
+                Ok(true)
+            }
+            Drag::Gizmo(before) => {
+                if released {
+                    self.live.drag = Drag::None;
+                    self.finish_gizmo(&before)?;
+                } else if self.live.gizmos.drag_to(Pixel::new(x, y)).is_ok() {
+                    for start in &before {
+                        self.preview_gizmo(start);
+                    }
+                }
+                Ok(true)
+            }
+            Drag::Scrub {
+                field,
+                start,
+                start_x,
+            } => {
+                let value = start + (x - start_x) * SCRUB_STEP;
+                if released {
+                    self.live.drag = Drag::None;
+                    self.live.scrub_value = None;
+                    if (x - start_x).abs() >= 1.0 {
+                        self.set_field(field, &format!("{value}"))?;
+                    }
+                } else {
+                    self.live.scrub_value = Some(value);
+                }
+                Ok(true)
+            }
+            Drag::Hierarchy => {
+                if released {
+                    self.live.drag = Drag::None;
+                    if let Some(leaf) = placed
+                        .leaves
+                        .iter()
+                        .find(|item| item.leaf == Leaf::Outliner)
+                    {
+                        self.hierarchy_pointer(
+                            leaf.content,
+                            x,
+                            y,
+                            false,
+                            input.shift || input.ctrl,
+                        )?;
+                    }
+                }
+                Ok(true)
+            }
+            Drag::Splitter { id } => {
+                if released {
+                    self.live.drag = Drag::None;
+                } else if let Some(bar) = placed.splitters.iter().find(|bar| bar.id == id) {
+                    let ratio = dock::ratio_at(bar, x, y);
+                    dock::set_ratio(&mut self.root, id, ratio);
+                }
+                Ok(true)
+            }
+        }
+    }
+
     fn input_inner(&mut self, input: &EditorInput) -> Result<(), String> {
         self.keys(&input.keys)?;
         let placed = dock::layout(&self.root, view_rect(self.viewport));
@@ -442,72 +569,8 @@ impl Editor {
                 self.live.drag = Drag::Pan;
             }
         }
-        match self.live.drag.clone() {
-            Drag::Orbit => {
-                if input.buttons[1] {
-                    let camera = &mut self.live.camera;
-                    camera.yaw += dx * 0.008;
-                    camera.pitch = (camera.pitch - dy * 0.008).clamp(-1.5, 1.5);
-                } else {
-                    self.live.drag = Drag::None;
-                }
-                return Ok(());
-            }
-            Drag::Pan => {
-                if input.buttons[2] {
-                    let picture = self.picture();
-                    let step = picture.world_per_pixel(self.live.camera.distance);
-                    self.live.camera.target =
-                        self.live.camera.target - picture.right * (dx * step) + picture.up * (dy * step);
-                } else {
-                    self.live.drag = Drag::None;
-                }
-                return Ok(());
-            }
-            Drag::Gizmo(before) => {
-                if released {
-                    self.live.drag = Drag::None;
-                    return self.finish_gizmo(&before);
-                }
-                if self.live.gizmos.drag_to(Pixel::new(x, y)).is_ok() {
-                    for start in &before {
-                        self.preview_gizmo(start);
-                    }
-                }
-                return Ok(());
-            }
-            Drag::Scrub { field, start, start_x } => {
-                let value = start + (x - start_x) * SCRUB_STEP;
-                if released {
-                    self.live.drag = Drag::None;
-                    self.live.scrub_value = None;
-                    if (x - start_x).abs() >= 1.0 {
-                        return self.set_field(field, &format!("{value}"));
-                    }
-                    return Ok(());
-                }
-                self.live.scrub_value = Some(value);
-                return Ok(());
-            }
-            Drag::Hierarchy => {
-                if released {
-                    self.live.drag = Drag::None;
-                    if let Some(leaf) = leaf_of(Leaf::Outliner) {
-                        return self.hierarchy_pointer(leaf.content, x, y, false, input.shift || input.ctrl);
-                    }
-                }
-                return Ok(());
-            }
-            Drag::Splitter { id } => {
-                if released {
-                    self.live.drag = Drag::None;
-                } else if let Some(bar) = placed.splitters.iter().find(|bar| bar.id == id) {
-                    let ratio = dock::ratio_at(bar, x, y);
-                    dock::set_ratio(&mut self.root, id, ratio);
-                }
-                return Ok(());
-            }
-            Drag::None => {}
+        if self.continue_drag(&placed, input, dx, dy, released)? {
+            return Ok(());
         }
         if in_view && !pressed && !input.buttons[0] {
             let _ = self.live.gizmos.hover_at(Pixel::new(x, y));
@@ -570,14 +633,17 @@ impl Editor {
                         .and_then(|handle| self.scene.get_field(handle, field).ok())
                         .and_then(|text| text.parse::<f32>().ok());
                     if let Some(start) = start {
-                        self.live.drag = Drag::Scrub { field, start, start_x: x };
+                        self.live.drag = Drag::Scrub {
+                            field,
+                            start,
+                            start_x: x,
+                        };
                     }
                 }
             }
         }
         Ok(())
     }
-
 
     fn press_tool(&mut self, id: &str) -> Result<(), String> {
         match id {
@@ -590,7 +656,8 @@ impl Editor {
     }
 
     /// Show a drag on the open scene. A move writes the position, a turn
-    /// writes the rotation, and a scale writes the sizes the renderer draws.
+    /// writes the rotation, and a scale writes `LocalTransform.scale`. Geometry
+    /// sizes stay the authored base.
     fn preview_gizmo(&mut self, start: &GizmoStart) {
         let Some(after) = self.subject_local(start.handle) else {
             return;
@@ -598,12 +665,12 @@ impl Editor {
         let mut pose = start.pose;
         match self.live.gizmos.mode() {
             Mode::Translate => pose.translation = after.translation,
-            Mode::Rotate => pose.rotation = after.rotation,
-            Mode::Scale => {
-                for (field, value) in scaled_dims(&start.dims, ratio(after.scale, start.pose.scale)) {
-                    let _ = self.write_number(start.handle, field, value);
-                }
+            // Keep the visual centre: a pitch or roll swings the base.
+            Mode::Rotate => {
+                pose.rotation = after.rotation;
+                pose.translation = after.translation;
             }
+            Mode::Scale => pose.scale = after.scale,
         }
         let _ = self.scene.set_local(start.handle, pose);
     }
@@ -631,17 +698,26 @@ impl Editor {
                 }
                 Mode::Rotate if after.rotation != start.pose.rotation => {
                     let r = after.rotation;
-                    list.push((handle, "rotation".to_string(), format!("{} {} {} {}", r.x, r.y, r.z, r.w)));
-                }
-                Mode::Scale => {
-                    let now = scaled_dims(&start.dims, ratio(after.scale, start.pose.scale));
-                    for ((field, value), (_, was)) in now.into_iter().zip(&start.dims) {
-                        if (value - was).abs() > f32::EPSILON {
-                            list.push((handle, field.to_string(), format!("{value}")));
-                        }
+                    list.push((
+                        handle,
+                        "rotation".to_string(),
+                        format!("{} {} {} {}", r.x, r.y, r.z, r.w),
+                    ));
+                    if after.translation != start.pose.translation {
+                        list.push((handle, "x".to_string(), format!("{}", after.translation.x)));
+                        list.push((handle, "y".to_string(), format!("{}", after.translation.y)));
+                        list.push((handle, "z".to_string(), format!("{}", after.translation.z)));
                     }
                 }
-                Mode::Translate | Mode::Rotate => {}
+                Mode::Scale if after.scale != start.pose.scale => {
+                    let s = after.scale;
+                    list.push((
+                        handle,
+                        "scale".to_string(),
+                        format!("{} {} {}", s.x, s.y, s.z),
+                    ));
+                }
+                Mode::Translate | Mode::Rotate | Mode::Scale => {}
             }
         }
         if list.is_empty() {
@@ -669,7 +745,10 @@ impl Editor {
         let frames = [
             (from, false),
             (from, true),
-            ([f32::midpoint(from[0], to[0]), f32::midpoint(from[1], to[1])], true),
+            (
+                [f32::midpoint(from[0], to[0]), f32::midpoint(from[1], to[1])],
+                true,
+            ),
             (to, true),
             (to, false),
         ];
@@ -735,7 +814,12 @@ impl Editor {
         self.sync_gizmos();
         let placed = dock::layout(&self.root, view_rect(self.viewport));
         let mut rects = Vec::new();
-        let mut viewport = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+        let mut viewport = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+        };
         for leaf in &placed.leaves {
             if leaf.leaf != Leaf::Viewport {
                 fill(&mut rects, leaf.content, PANEL);
@@ -743,7 +827,14 @@ impl Editor {
             fill(&mut rects, leaf.title, TITLE);
             let title = super::leaf_title(leaf.leaf);
             let fitted = crate::checks::fit_tab(title, leaf.title.w - 8.0);
-            text(&mut rects, &fitted, leaf.title.x + 6.0, leaf.title.y + 3.0, TEXT, leaf.title.w - 8.0);
+            text(
+                &mut rects,
+                &fitted,
+                leaf.title.x + 6.0,
+                leaf.title.y + 3.0,
+                TEXT,
+                leaf.title.w - 8.0,
+            );
             match leaf.leaf {
                 Leaf::Outliner => self.paint_hierarchy(&mut rects, leaf.content),
                 Leaf::Inspector => self.paint_inspector(&mut rects, leaf.content),
@@ -752,7 +843,10 @@ impl Editor {
                     viewport = leaf.content;
                     let mode = self.gizmo_mode();
                     for (id, label, rect) in tool_rects(leaf.title) {
-                        let on = matches!((id, mode), ("move", "translate") | ("rotate", "rotate") | ("scale", "scale"));
+                        let on = matches!(
+                            (id, mode),
+                            ("move", "translate") | ("rotate", "rotate") | ("scale", "scale")
+                        );
                         fill(&mut rects, rect, if on { SELECT } else { BUTTON });
                         text(&mut rects, label, rect.x + 6.0, rect.y + 1.0, TEXT, rect.w);
                     }
@@ -767,10 +861,15 @@ impl Editor {
             .strokes
             .into_iter()
             .filter(|stroke| {
-                inside(viewport, stroke.a[0], stroke.a[1]) && inside(viewport, stroke.b[0], stroke.b[1])
+                inside(viewport, stroke.a[0], stroke.a[1])
+                    && inside(viewport, stroke.b[0], stroke.b[1])
             })
             .collect();
-        EditorPaint { rects: reorder(rects), strokes, viewport }
+        EditorPaint {
+            rects: reorder(rects),
+            strokes,
+            viewport,
+        }
     }
 
     fn paint_hierarchy(&self, out: &mut Vec<Paint>, content: Rect) {
@@ -780,7 +879,12 @@ impl Editor {
             if y + HIERARCHY_ROW_H > content.y + content.h {
                 break;
             }
-            let line = Rect { x: content.x, y, w: content.w, h: HIERARCHY_ROW_H };
+            let line = Rect {
+                x: content.x,
+                y,
+                w: content.w,
+                h: HIERARCHY_ROW_H,
+            };
             if selected.contains(&row.handle) {
                 fill(out, line, SELECT);
             }
@@ -799,12 +903,21 @@ impl Editor {
         let Some(handle) = self.inspector.or(self.selection) else {
             return;
         };
-        let name = self.rows.iter().find(|row| row.handle == handle).map_or("", |row| row.name.as_str());
+        let name = self
+            .rows
+            .iter()
+            .find(|row| row.handle == handle)
+            .map_or("", |row| row.name.as_str());
         text(out, name, content.x + 6.0, y, TEXT, clip);
         y = content.y + HIERARCHY_ROW_H + 4.0;
         let scrub = match &self.live.drag {
             Drag::Scrub { field, .. } => Some(*field),
-            Drag::None | Drag::Gizmo(_) | Drag::Orbit | Drag::Pan | Drag::Hierarchy | Drag::Splitter { .. } => None,
+            Drag::None
+            | Drag::Gizmo(_)
+            | Drag::Orbit
+            | Drag::Pan
+            | Drag::Hierarchy
+            | Drag::Splitter { .. } => None,
         };
         for (key, value) in self.field_rows() {
             if y + HIERARCHY_ROW_H > content.y + content.h {
@@ -820,15 +933,23 @@ impl Editor {
             y += HIERARCHY_ROW_H;
         }
         if !self.live.note.is_empty() && y + HIERARCHY_ROW_H <= content.y + content.h {
-            text(out, &self.live.note, content.x + 6.0, y + 4.0, [0.9, 0.5, 0.4], clip);
+            text(
+                out,
+                &self.live.note,
+                content.x + 6.0,
+                y + 4.0,
+                [0.9, 0.5, 0.4],
+                clip,
+            );
         }
     }
 }
 
 /// Panel fills first, then text. A fill never covers a label.
 fn reorder(rects: Vec<Paint>) -> Vec<Paint> {
-    let (mut big, small): (Vec<Paint>, Vec<Paint>) =
-        rects.into_iter().partition(|paint| paint.w > SCALE * 2.0 || paint.h > SCALE * 2.0);
+    let (mut big, small): (Vec<Paint>, Vec<Paint>) = rects
+        .into_iter()
+        .partition(|paint| paint.w > SCALE * 2.0 || paint.h > SCALE * 2.0);
     big.extend(small);
     big
 }
@@ -836,37 +957,10 @@ fn reorder(rects: Vec<Paint>) -> Vec<Paint> {
 /// Three decimals for each number in a field's text.
 fn short_number(text: &str) -> String {
     text.split_whitespace()
-        .map(|part| part.parse::<f32>().map_or_else(|_| part.to_string(), |value| format!("{value:.3}")))
+        .map(|part| {
+            part.parse::<f32>()
+                .map_or_else(|_| part.to_string(), |value| format!("{value:.3}"))
+        })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-/// The sizes a scale drag writes, from the sizes it started with and the
-/// factor per axis. A square solid has one `size` for both ground axes, so
-/// the axis that moved sets it. The height grows up from the base.
-fn scaled_dims(start: &[(&'static str, f32)], factor: Vec3) -> Vec<(&'static str, f32)> {
-    start
-        .iter()
-        .map(|(field, value)| {
-            let by = match *field {
-                "half_x" => factor.x,
-                "half_z" => factor.z,
-                "height" => factor.y,
-                _ => {
-                    if (factor.x - 1.0).abs() >= (factor.z - 1.0).abs() {
-                        factor.x
-                    } else {
-                        factor.z
-                    }
-                }
-            };
-            (*field, (value * by).max(0.01))
-        })
-        .collect()
-}
-
-/// `a` over `b` on each axis. A zero axis in `b` counts as 1.
-fn ratio(a: Vec3, b: Vec3) -> Vec3 {
-    let part = |a: f32, b: f32| if b.abs() > f32::EPSILON { a / b } else { a };
-    Vec3::new(part(a.x, b.x), part(a.y, b.y), part(a.z, b.z))
 }

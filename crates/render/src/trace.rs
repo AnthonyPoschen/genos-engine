@@ -40,6 +40,7 @@
 //! formula times the visible fraction of that disc. Bounce is a cosine-weighted
 //! hemisphere. A hit returns that surface's direct light. A miss returns the sky.
 
+use genos_math::{Mat4, Vec3};
 use genos_scene::{Scene, Shape, Solid, Wall};
 
 const LAMBERT: f32 = 0.254647909;
@@ -615,22 +616,43 @@ fn point_inside(scene: &Scene, p: [f32; 3]) -> bool {
     false
 }
 
-fn inside_wall(scene: &Scene, index: usize, p: [f32; 3]) -> bool {
-    let anchor = scene.wall_translation(index);
-    let yaw = scene.wall_yaw(index);
-    let wall = scene.wall(index);
-    if yaw == 0.0 && same_point(anchor, wall.position) {
-        return inside_wall_local(p, wall);
+fn world_to_local(matrix: Mat4, anchor: Vec3, p: [f32; 3]) -> [f32; 3] {
+    let local = matrix
+        .inverse()
+        .transform_point(Vec3::new(p[0], p[1], p[2]))
+        + anchor;
+    [local.x, local.y, local.z]
+}
+
+fn world_to_local_dir(matrix: Mat4, dir: [f32; 3]) -> [f32; 3] {
+    let d = matrix
+        .inverse()
+        .transform_vector(Vec3::new(dir[0], dir[1], dir[2]));
+    [d.x, d.y, d.z]
+}
+
+fn local_to_world_normal(matrix: Mat4, normal: [f32; 3]) -> [f32; 3] {
+    let n = Vec3::new(normal[0], normal[1], normal[2]);
+    let c = matrix.inverse().cols;
+    let world = Vec3::new(
+        Vec3::new(c[0], c[1], c[2]).dot(n),
+        Vec3::new(c[4], c[5], c[6]).dot(n),
+        Vec3::new(c[8], c[9], c[10]).dot(n),
+    );
+    let len = world.length();
+    if len <= 1.0e-12 {
+        return normal;
     }
-    let y_shift = anchor.y - wall.position.y;
-    let (sin, cos) = yaw.sin_cos();
-    let dx = p[0] - anchor.x;
-    let dz = p[2] - anchor.z;
-    let local = [
-        wall.position.x + dx * cos - dz * sin,
-        p[1] - y_shift,
-        wall.position.z + dx * sin + dz * cos,
-    ];
+    let u = world * (1.0 / len);
+    [u.x, u.y, u.z]
+}
+
+fn inside_wall(scene: &Scene, index: usize, p: [f32; 3]) -> bool {
+    let wall = scene.wall(index);
+    let Some(handle) = scene.wall_handle(index) else {
+        return inside_wall_local(p, wall);
+    };
+    let local = world_to_local(scene.world_matrix(handle), wall.position, p);
     inside_wall_local(local, wall)
 }
 
@@ -644,18 +666,12 @@ fn inside_wall_local(p: [f32; 3], wall: &Wall) -> bool {
 }
 
 fn inside_solid(scene: &Scene, index: usize, p: [f32; 3]) -> bool {
-    let anchor = scene.solid_translation(index);
-    let yaw = trace_yaw(scene, index);
-    let local_yaw = local_solid_yaw(scene, index);
     let solid = scene.solid(index);
-    if yaw.to_bits() == local_yaw.to_bits() && same_point(anchor, solid.position) {
-        return inside_solid_local(p, solid, yaw);
-    }
-    let y_shift = anchor.y - solid.position.y;
-    let moved = [p[0], p[1] - y_shift, p[2]];
-    let mut posed = solid.clone();
-    posed.position = anchor;
-    inside_solid_local(moved, &posed, yaw)
+    let Some(handle) = scene.solid_handle(index) else {
+        return inside_solid_local(p, solid, 0.0);
+    };
+    let local = world_to_local(scene.world_matrix(handle), solid.position, p);
+    inside_solid_local(local, solid, 0.0)
 }
 
 fn inside_solid_local(p: [f32; 3], solid: &Solid, yaw: f32) -> bool {
@@ -677,40 +693,15 @@ fn hit_wall(
     dir: [f32; 3],
     t_max: f32,
 ) -> Option<(f32, [f32; 3])> {
-    let anchor = scene.wall_translation(index);
-    let yaw = scene.wall_yaw(index);
     let wall = scene.wall(index);
-    if yaw == 0.0 && same_point(anchor, wall.position) {
+    let Some(handle) = scene.wall_handle(index) else {
         return hit_wall_local(origin, dir, wall, t_max);
-    }
-    let y_shift = anchor.y - wall.position.y;
-    let (sin, cos) = yaw.sin_cos();
-    let dx = origin[0] - anchor.x;
-    let dz = origin[2] - anchor.z;
-    let local_o = [
-        wall.position.x + dx * cos - dz * sin,
-        origin[1] - y_shift,
-        wall.position.z + dx * sin + dz * cos,
-    ];
-    let local_d = [
-        dir[0] * cos - dir[2] * sin,
-        dir[1],
-        dir[0] * sin + dir[2] * cos,
-    ];
+    };
+    let matrix = scene.world_matrix(handle);
+    let local_o = world_to_local(matrix, wall.position, origin);
+    let local_d = world_to_local_dir(matrix, dir);
     let (t, normal) = hit_wall_local(local_o, local_d, wall, t_max)?;
-    Some((t, spin_normal(yaw, normal)))
-}
-
-fn spin_normal(yaw: f32, normal: [f32; 3]) -> [f32; 3] {
-    if yaw == 0.0 {
-        return normal;
-    }
-    let (sin, cos) = yaw.sin_cos();
-    [
-        normal[0] * cos + normal[2] * sin,
-        normal[1],
-        -normal[0] * sin + normal[2] * cos,
-    ]
+    Some((t, local_to_world_normal(matrix, normal)))
 }
 
 fn hit_wall_local(
@@ -732,16 +723,6 @@ fn hit_wall_local(
     hit_box(origin, dir, min, max, t_max)
 }
 
-fn trace_yaw(scene: &Scene, index: usize) -> f32 {
-    scene.solid_yaw(index)
-}
-
-fn local_solid_yaw(scene: &Scene, index: usize) -> f32 {
-    scene
-        .solid_handle(index)
-        .map_or(0.0, |handle| scene.local_yaw(handle))
-}
-
 fn hit_solid(
     scene: &Scene,
     index: usize,
@@ -749,18 +730,15 @@ fn hit_solid(
     dir: [f32; 3],
     t_max: f32,
 ) -> Option<(f32, [f32; 3])> {
-    let anchor = scene.solid_translation(index);
-    let yaw = trace_yaw(scene, index);
-    let local_yaw = local_solid_yaw(scene, index);
     let solid = scene.solid(index);
-    if yaw.to_bits() == local_yaw.to_bits() && same_point(anchor, solid.position) {
-        return hit_solid_local(origin, dir, solid, yaw, t_max);
-    }
-    let y_shift = anchor.y - solid.position.y;
-    let moved = [origin[0], origin[1] - y_shift, origin[2]];
-    let mut posed = solid.clone();
-    posed.position = anchor;
-    hit_solid_local(moved, dir, &posed, yaw, t_max)
+    let Some(handle) = scene.solid_handle(index) else {
+        return hit_solid_local(origin, dir, solid, 0.0, t_max);
+    };
+    let matrix = scene.world_matrix(handle);
+    let local_o = world_to_local(matrix, solid.position, origin);
+    let local_d = world_to_local_dir(matrix, dir);
+    let (t, normal) = hit_solid_local(local_o, local_d, solid, 0.0, t_max)?;
+    Some((t, local_to_world_normal(matrix, normal)))
 }
 
 fn hit_solid_local(
