@@ -80,7 +80,7 @@ examples/camera/    package genos-camera
 
 `genos-math` stores positions, directions, and rotations, the headless exposure curves (`tonemap`), and the proposed bloom chain (`bloom`, ADR 0028). The renderer does not call `bloom`. `genos-physics` steps gravity, a move wish, contact, and springs, and hot-swaps a broken fracture asset. `genos-fracture` cooks that asset offline. The camera capsule calls the physics step. The cook does not run inside `step`.
 
-`genos-nav` bakes one navigation tile from axis-aligned solids ([ADR 0043](adr/0043-navigation-planners.md) stage N1). Vertices are integer millimetres. The crate does not call Vulkan, and it does not own `step`. The planner, further tiles, and `debug/navigation` are later stages.
+`genos-nav` bakes navigation tiles from axis-aligned solids and searches them with A* and a funnel ([ADR 0043](adr/0043-navigation-planners.md) stages N1 and N2). Vertices are integer millimetres. Border portals link a floor that continues into the next tile. The crate does not call Vulkan, and it does not own `step`. Dirty rebuild, off-mesh links, and `debug/navigation` are later stages.
 
 `genos-ui` lays out a tree and reports pointer hits. The UI crate does not open a window. The UI crate does not call Vulkan.
 

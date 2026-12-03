@@ -3,8 +3,9 @@
 //! A region id is the 1-based compact-span index of the span that opened the
 //! region. Recast's monotone pass then merges regions smaller than a sample
 //! threshold. Both thresholds are 0 here, so the id stays the span the sweep
-//! opened. A border ring for neighbour tiles is a later stage: this tile's
-//! edge is already a ledge.
+//! opened. The heightfield keeps a border of `radius` cells so a floor that
+//! continues into the neighbour is not a ledge. Those border spans are null
+//! area after erosion, and the contour on that line is the tile border.
 
 use crate::heightfield::{Area, Field};
 
@@ -203,6 +204,8 @@ mod tests {
             }
         }
         let mut field = Field {
+            origin_x: 0,
+            origin_z: 0,
             width,
             depth,
             spans,
