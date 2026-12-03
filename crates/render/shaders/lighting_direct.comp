@@ -330,6 +330,11 @@ uint cascade_direct_tag(uint key, uint frame) {
 
 float cascade_lamp_vis(Lamp lamp, vec3 origin, vec3 n, bool two_sided, uint lamp_i, uint bucket) {
     if (restir_pix) {
+    // Every table and lamp-header index is checked against the buffer. Without
+    // the checks, Mesa 26.0 lavapipe faults in this function in the hall's
+    // 400-frame run (CI fill-knockout, since 1a4d991a); the picture is the same
+    // with them (frame 400 sRGB luma 140.44 against 140.49).
+    uint rlen = uint(restir_words.length());
     float size = CASCADE_LAMP_FINE * exp2(float(bucket));
     ivec3 cell = ivec3(floor(origin / max(size, CASCADE_LAMP_FINE)));
     uint axis = lighting_pack_normal(n);
@@ -347,6 +352,7 @@ float cascade_lamp_vis(Lamp lamp, vec3 origin, vec3 n, bool two_sided, uint lamp
         uint want = cascade_direct_tag(key, frame - 1u);
         [[dont_unroll]] for (uint i = 0u; i < CASCADE_DIRECT_PROBE; i++) {
             uint at = prev_base + ((home + i) & mask) * 4u;
+            if (at + 3u >= rlen) { break; }
             uint w = restir_words[at];
             if (w == want) {
                 vis = uintBitsToFloat(restir_words[at + 2u]);
@@ -363,6 +369,7 @@ float cascade_lamp_vis(Lamp lamp, vec3 origin, vec3 n, bool two_sided, uint lamp
     uint mine = ~0u;
     [[dont_unroll]] for (uint i = 0u; i < CASCADE_DIRECT_PROBE; i++) {
         uint at = now_base + ((home + i) & mask) * 4u;
+        if (at + 3u >= rlen) { break; }
         uint w = restir_words[at];
         if (w == tag) {
             break;
@@ -390,6 +397,7 @@ float cascade_lamp_vis(Lamp lamp, vec3 origin, vec3 n, bool two_sided, uint lamp
             uint prev_lamps = restir_words[37u];
             uint bits_at = restir_words[38u];
             [[dont_unroll]] for (uint i = 0u; i < nlamps; i++) {
+                if (base + i * 8u + 7u >= rlen || bits_at + (i >> 5u) >= rlen || prev_lamps + i * 8u + 2u >= rlen) { break; }
                 if (restir_words[base + i * 8u + 7u] != lamp_i) {
                     continue;
                 }

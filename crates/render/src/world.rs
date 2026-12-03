@@ -137,6 +137,8 @@ pub const MAT_ALPHA_METAL: u32 = 2;
 pub const MAT_NORMAL_ROUGH: u32 = 4;
 /// Normal atlas is a flat normal plus roughness. Do not perturb.
 pub const MAT_FLAT_NORMAL: u32 = 8;
+/// glTF PBR surface: albedo already carries physical diffuse reflectance (`1 / pi` BRDF).
+pub const MAT_PBR: u32 = 16;
 
 /// A rectangle in a [`MaterialAtlas`], in texels. `w == 0` means no texture.
 #[derive(Clone, Copy, Debug, Default)]
@@ -150,7 +152,7 @@ pub struct Surface {
     pub roughness: f32,
     /// Metallic factor used when the colour atlas alpha is not metallic.
     pub metallic: f32,
-    /// [`MAT_BASE`], [`MAT_ALPHA_METAL`], [`MAT_NORMAL_ROUGH`], [`MAT_FLAT_NORMAL`].
+    /// [`MAT_BASE`], [`MAT_ALPHA_METAL`], [`MAT_NORMAL_ROUGH`], [`MAT_FLAT_NORMAL`], [`MAT_PBR`].
     pub material_flags: u32,
 }
 
@@ -279,8 +281,11 @@ pub fn fixed_bounds(scene: &Scene, part: &FixedPart) -> Option<Bounds> {
                 ),
             );
             let yaw = scene.solid_yaw(*index);
-            let reach = if yaw.to_bits() == solid.yaw.to_bits() {
-                solid_reach(&solid)
+            let local_yaw = scene
+                .solid_handle(*index)
+                .map_or(0.0, |handle| scene.local_yaw(handle));
+            let reach = if yaw.to_bits() == local_yaw.to_bits() {
+                solid_reach(&solid, local_yaw)
             } else {
                 let half = solid.size * 0.5;
                 match solid.shape {
@@ -296,13 +301,15 @@ pub fn fixed_bounds(scene: &Scene, part: &FixedPart) -> Option<Bounds> {
     }
 }
 
-/// Half width on X and on Z of the ground box around a solid. A square turned by
-/// its yaw reaches out to its corners.
-pub fn solid_reach(solid: &Solid) -> f32 {
+/// Half width on X and on Z of the ground box around a solid.
+///
+/// `yaw` is the yaw about +Y taken from the world matrix. A square's corners
+/// reach `half * (|cos| + |sin|)`.
+pub fn solid_reach(solid: &Solid, yaw: f32) -> f32 {
     let half = solid.size * 0.5;
     match solid.shape {
         Shape::Circle => half,
-        Shape::Square => half * (solid.yaw.cos().abs() + solid.yaw.sin().abs()),
+        Shape::Square => half * (yaw.cos().abs() + yaw.sin().abs()),
     }
 }
 
@@ -564,7 +571,6 @@ fn stand_in(object: &Object) -> Solid {
     };
     let half = object.bounds.half[0].max(object.bounds.half[2]).max(0.05);
     Solid {
-        yaw: 0.0,
         shape: Shape::Square,
         position: genos_scene::Vec3::new(object.bounds.center[0], 0.0, object.bounds.center[2]),
         size: half * 2.0,
@@ -633,7 +639,6 @@ mod tests {
                 },
                 Vec::new(),
                 vec![Solid {
-                    yaw: 0.0,
                     shape: Shape::Square,
                     position: Vec3::new(0.0, 0.0, 0.0),
                     size: 1.5,
@@ -662,7 +667,7 @@ mod tests {
             __scene.menu = genos_scene::MenuSettings::default();
             __scene.particles = genos_scene::ParticleSettings::default();
             __scene
-            }
+        }
     }
 
     #[test]

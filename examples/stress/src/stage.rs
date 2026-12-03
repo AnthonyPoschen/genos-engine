@@ -250,7 +250,9 @@ impl Stage {
         }
         let mut solids = self.world.scene.solids_cloned();
         self.building.place_movers(&mut solids, self.box_clock);
+        let yaws = self.building.mover_yaws(self.box_clock);
         self.world.scene.set_solids(solids);
+        building::apply_turns(&mut self.world.scene, &yaws);
         let mut lights = self.building.lamps(self.mix, self.lamp_clock, self.power);
         lights.extend(building::sun(self.day));
         self.world.scene.set_lights(lights);

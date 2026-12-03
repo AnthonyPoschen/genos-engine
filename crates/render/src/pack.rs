@@ -31,10 +31,6 @@
     expect(clippy::expect_used, reason = "a test aborts when a fixture fails")
 )]
 #![expect(
-    clippy::large_enum_variant,
-    reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
-)]
-#![expect(
     clippy::many_single_char_names,
     reason = "TODO(lint-2026-10-14): pedantic backlog. docs/LINT_RULES.md"
 )]
@@ -372,19 +368,15 @@ pub enum ShapeSource {
         radius: f32,
         height: f32,
     },
-    Mesh {
-        positions: Vec<[f32; 3]>,
-        normals: Vec<[f32; 3]>,
-        uvs: Vec<[f32; 2]>,
-        /// Albedo of each vertex. Empty means white, tinted by the draw's colour.
-        colors: Vec<[f32; 3]>,
+    MeshRef {
+        object_index: usize,
         /// 1 lights the face. Above 1.15 marks it two-sided in the G-buffer.
         shade: f32,
     },
     Baked(Vec<GpuVertex>),
 }
 
-pub(crate) fn build_shape(source: &ShapeSource) -> Vec<GpuVertex> {
+pub(crate) fn build_shape(world: &World, source: &ShapeSource) -> Vec<GpuVertex> {
     let white = [1.0, 1.0, 1.0];
     let mut verts = Vec::new();
     match source {
@@ -400,15 +392,23 @@ pub(crate) fn build_shape(source: &ShapeSource) -> Vec<GpuVertex> {
         ShapeSource::Cylinder { radius, height } => {
             push_cylinder(&mut verts, white, 0.0, 0.0, *radius, *height);
         }
-        ShapeSource::Mesh {
-            positions,
-            normals,
-            uvs,
-            colors,
+        ShapeSource::MeshRef {
+            object_index,
             shade,
         } => {
-            let pose = crate::world::identity_pose();
-            push_mesh(&mut verts, positions, normals, uvs, *shade, white, colors, &pose);
+            if let Some(DrawKind::Mesh {
+                vertices,
+                normals,
+                texcoords,
+                colors,
+                ..
+            }) = world.objects.get(*object_index).map(|o| &o.kind)
+            {
+                let pose = crate::world::identity_pose();
+                push_mesh(
+                    &mut verts, vertices, normals, texcoords, *shade, white, colors, &pose,
+                );
+            }
         }
         ShapeSource::Baked(verts_in) => verts = verts_in.clone(),
     }
@@ -512,13 +512,13 @@ pub fn pack_frame(
             reserved += 1;
             continue;
         }
-        let Some(draw) = pack_draw(world, object, eye, None, color) else {
+        let Some(draw) = pack_draw(world, index, object, eye, None, color, memory) else {
             continue;
         };
         if let PackedDraw::Shape { key, source, .. } = &draw {
             let bytes = memory
                 .shape_bytes(*key)
-                .unwrap_or_else(|| shape_vertex_bytes(source));
+                .unwrap_or_else(|| shape_vertex_bytes(world, source));
             shape_bytes.push((*key, bytes));
         }
         staged.push(StagedDraw::Ready {
@@ -560,10 +560,12 @@ pub fn pack_frame(
                 }
                 let Some(draw) = pack_draw(
                     world,
+                    index,
                     object,
                     eye,
                     places.get(index).copied().flatten(),
                     color,
+                    memory,
                 ) else {
                     continue;
                 };
@@ -609,7 +611,10 @@ enum StagedDraw {
         color: [f32; 3],
         object_index: usize,
     },
-    Particle { index: usize, color: [f32; 3] },
+    Particle {
+        index: usize,
+        color: [f32; 3],
+    },
 }
 
 fn particle_cards(object: &crate::world::Object) -> bool {
@@ -625,16 +630,25 @@ fn gpu_object(color: [f32; 3]) -> GpuObject {
     }
 }
 
-pub(crate) fn shape_vertex_bytes(source: &ShapeSource) -> u64 {
-    (build_shape(source).len() * std::mem::size_of::<GpuVertex>()) as u64
+pub(crate) fn shape_vertex_bytes(world: &World, source: &ShapeSource) -> u64 {
+    if let ShapeSource::MeshRef { object_index, .. } = source {
+        if let Some(DrawKind::Mesh { vertices, .. }) = world.objects.get(*object_index).map(|o| &o.kind) {
+            let count = (vertices.len() / 3) * 3;
+            return (count * std::mem::size_of::<GpuVertex>()) as u64;
+        }
+        return 0;
+    }
+    (build_shape(world, source).len() * std::mem::size_of::<GpuVertex>()) as u64
 }
 
 fn pack_draw(
     world: &World,
+    object_index: usize,
     object: &crate::world::Object,
     eye: [f32; 3],
     place: Option<AtlasPlace>,
     color: [f32; 3],
+    memory: &mut FrameMemory,
 ) -> Option<PackedDraw> {
     match &object.kind {
         DrawKind::Fixed(FixedPart::Floor) => {
@@ -774,7 +788,6 @@ fn pack_draw(
         }
         DrawKind::Mesh {
             vertices,
-            normals,
             texcoords,
             colors,
             pose,
@@ -788,7 +801,17 @@ fn pack_draw(
                 .is_some_and(|s| s.two_sided)
                 .then_some(1.2)
                 .unwrap_or(1.0);
-            let key = shape_key_mesh(4, vertices, texcoords, colors, shade);
+            let key = memory.cached_mesh_key(
+                &crate::budget::MeshKeyInput {
+                    world_id: world.identity(),
+                    object_index,
+                    positions: vertices,
+                    uvs: texcoords,
+                    colors,
+                    shade,
+                },
+                || shape_key_mesh(4, vertices, texcoords, colors, shade),
+            );
             // The shape's vertices carry the colours, so the draw does not tint them.
             let color = if colors.is_empty() { color } else { [1.0; 3] };
             let (color_rect, normal_rect, cutoff, roughness, metallic, material_flags) = world
@@ -816,11 +839,8 @@ fn pack_draw(
                 roughness,
                 metallic,
                 material_flags,
-                source: ShapeSource::Mesh {
-                    positions: vertices.clone(),
-                    normals: normals.clone(),
-                    uvs: texcoords.clone(),
-                    colors: colors.clone(),
+                source: ShapeSource::MeshRef {
+                    object_index,
                     shade,
                 },
             })
@@ -874,7 +894,13 @@ fn shape_key(tag: u64, values: &[f32]) -> u64 {
     hasher.finish()
 }
 
-fn shape_key_mesh(tag: u64, positions: &[[f32; 3]], uvs: &[[f32; 2]], colors: &[[f32; 3]], shade: f32) -> u64 {
+fn shape_key_mesh(
+    tag: u64,
+    positions: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    colors: &[[f32; 3]],
+    shade: f32,
+) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
@@ -1256,10 +1282,7 @@ fn solid_occ(solid: &genos_scene::Solid) -> GpuOcc {
         absorption: solid.absorption,
         reflectance: solid.reflectance,
         color_mix: solid.color_mix,
-        yaw: match solid.shape {
-            Shape::Square => solid.yaw,
-            Shape::Circle => 0.0,
-        },
+        yaw: 0.0,
     }
 }
 
@@ -1360,14 +1383,18 @@ fn push_object(
                         let half = solid.size * 0.5;
                         let anchor = world.scene.solid_translation(*index);
                         let yaw = world.scene.solid_yaw(*index);
-                        let rooted = yaw.to_bits() == solid.yaw.to_bits()
+                        let local_yaw = world
+                            .scene
+                            .solid_handle(*index)
+                            .map_or(0.0, |handle| world.scene.local_yaw(handle));
+                        let rooted = yaw.to_bits() == local_yaw.to_bits()
                             && same_point(anchor, solid.position);
                         let (x, box_y, z, turn) = if rooted {
                             (
                                 solid.position.x,
                                 solid.height * 0.5,
                                 solid.position.z,
-                                solid.yaw,
+                                local_yaw,
                             )
                         } else {
                             (
@@ -1436,7 +1463,9 @@ fn push_object(
                 .is_some_and(|s| s.two_sided)
                 .then_some(1.2)
                 .unwrap_or(1.0);
-            push_mesh(out, vertices, normals, texcoords, shade, *color, colors, pose);
+            push_mesh(
+                out, vertices, normals, texcoords, shade, *color, colors, pose,
+            );
         }
         DrawKind::Particles {
             density,
@@ -2150,7 +2179,6 @@ mod tests {
                     color_mix: -1.0,
                 }],
                 vec![Solid {
-                    yaw: 0.0,
                     shape: Shape::Square,
                     position: Vec3::new(-1.0, 0.0, 0.5),
                     size: 1.0,
@@ -2179,7 +2207,7 @@ mod tests {
             __scene.menu = genos_scene::MenuSettings::default();
             __scene.particles = genos_scene::ParticleSettings::default();
             __scene
-            };
+        };
         let world = World::from_scene(scene);
         let camera = Camera::opening();
         let view = view_proj(&camera, 16.0 / 9.0);
@@ -2238,7 +2266,6 @@ mod tests {
         use crate::world::{DrawKind, FixedPart};
         use genos_scene::set_parent;
         let parent = Solid {
-            yaw: std::f32::consts::FRAC_PI_2,
             shape: Shape::Square,
             position: Vec3::new(10.0, 0.0, 0.0),
             size: 1.0,
@@ -2276,6 +2303,12 @@ mod tests {
             vec![lamp],
         );
         let parent = scene.solid_handle(0).expect("parent");
+        scene
+            .set_rotation(
+                parent,
+                genos_scene::Quat::from_axis_angle(Vec3::Y, std::f32::consts::FRAC_PI_2),
+            )
+            .expect("turn");
         let wall = scene.wall_handle(0).expect("wall");
         let lamp = scene.light_handle(0).expect("lamp");
         set_parent(&mut scene, wall, parent).expect("wall link");

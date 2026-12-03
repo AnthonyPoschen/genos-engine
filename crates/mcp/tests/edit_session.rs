@@ -34,7 +34,6 @@ fn room() -> Scene {
             position: Vec3::ZERO,
             size: 1.0,
             height: 1.0,
-            yaw: 0.0,
             color: [0.8, 0.1, 0.1],
             absorption: 0.0,
             reflectance: -1.0,

@@ -252,6 +252,7 @@ dependencies = [
  "genos-bake",
  "genos-load",
  "genos-mesh",
+ "genos-source",
  "intel_tex_2",
  "meshopt",
 ]
@@ -261,6 +262,7 @@ name = "genos-debug"
 version = "0.1.0"
 dependencies = [
  "genos-fog-ref",
+ "genos-gizmo",
  "genos-gpuref",
  "genos-load",
  "genos-mcp",
@@ -295,6 +297,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-editor-debug"
+version = "0.1.0"
+dependencies = [
+ "genos-editor-dock",
+ "genos-json",
+]
+
+[[package]]
+name = "genos-editor-dock"
+version = "0.1.0"
+dependencies = [
+ "genos-ecs",
+ "genos-json",
+ "genos-scene",
+ "genos-ui",
+]
+
+[[package]]
 name = "genos-fog-check"
 version = "0.1.0"
 dependencies = [
@@ -313,6 +333,23 @@ name = "genos-fracture"
 version = "0.1.0"
 dependencies = [
  "genos-math",
+]
+
+[[package]]
+name = "genos-gizmo"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+ "genos-math",
+]
+
+[[package]]
+name = "genos-gizmos-debug"
+version = "0.1.0"
+dependencies = [
+ "genos-gizmo",
+ "genos-math",
+ "genos-scene",
 ]
 
 [[package]]
@@ -414,6 +451,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-nav"
+version = "0.1.0"
+
+[[package]]
 name = "genos-particles"
 version = "0.1.0"
 dependencies = [
@@ -480,6 +521,8 @@ version = "0.1.0"
 dependencies = [
  "genos-audio",
  "genos-ecs",
+ "genos-gizmo",
+ "genos-jobs",
  "genos-json",
  "genos-load",
  "genos-math",
@@ -501,6 +544,7 @@ dependencies = [
  "genos-debug",
  "genos-input",
  "genos-load",
+ "genos-math",
  "genos-mcp",
  "genos-render",
  "genos-scene",
@@ -527,6 +571,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-source"
+version = "0.1.0"
+dependencies = [
+ "genos-load",
+]
+
+[[package]]
 name = "genos-stress"
 version = "0.1.0"
 dependencies = [
@@ -546,10 +597,19 @@ name = "genos-ui"
 version = "0.1.0"
 dependencies = [
  "genos-input",
+ "genos-json",
  "genos-load",
  "genos-render",
  "genos-scene",
  "genos-window",
+]
+
+[[package]]
+name = "genos-ui-debug"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+ "genos-ui",
 ]
 
 [[package]]
@@ -564,6 +624,7 @@ name = "genos-workbench"
 version = "0.1.0"
 dependencies = [
  "genos-json",
+ "genos-math",
 ]
 
 [[package]]

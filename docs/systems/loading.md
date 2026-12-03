@@ -76,6 +76,8 @@ glTF: triangle lists, strips and fans; points and lines are skipped. A primitive
 
 FBX is not decoded. A face with more than three vertices becomes a triangle fan.
 
+An editable source directory (`gsrc`, [ADR 0044](../adr/0044-agent-source-assets.md)) is not a loader input. `genos-source` turns that directory into the import document the cook already reads. This crate still reads OBJ, the text material, and glTF.
+
 The material stores a file name. It does not sample that texture.
 
 The animation does not move a mesh. WAV playback is the audio system. This crate does not open a device. OGG, MP3, and FLAC are not decoded.

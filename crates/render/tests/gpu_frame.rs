@@ -298,7 +298,6 @@ fn the_gpu_frame_keeps_the_learned_light() {
         }],
         Vec::new(),
         vec![Solid {
-            yaw: 0.0,
             shape: Shape::Square,
             position: Vec3::new(0.0, 0.0, 0.0),
             size: 1.2,
@@ -325,7 +324,6 @@ fn the_gpu_frame_keeps_the_learned_light() {
         }],
         Vec::new(),
         vec![Solid {
-            yaw: 0.0,
             shape: Shape::Square,
             position: Vec3::new(0.0, 0.0, 0.0),
             size: 1.4,
@@ -365,7 +363,6 @@ fn the_gpu_frame_keeps_the_learned_light() {
             color_mix: -1.0,
         }],
         vec![Solid {
-            yaw: 0.0,
             shape: Shape::Square,
             position: Vec3::new(0.0, 0.0, 0.0),
             size: 1.2,
@@ -517,7 +514,6 @@ fn moving_a_middle_solid_moves_it_on_the_gpu() {
         Vec::new(),
         vec![
             Solid {
-                yaw: 0.0,
                 shape: Shape::Square,
                 position: Vec3::new(-2.0, 0.0, 0.0),
                 size: 1.0,
@@ -528,7 +524,6 @@ fn moving_a_middle_solid_moves_it_on_the_gpu() {
                 color_mix: -1.0,
             },
             Solid {
-                yaw: 0.0,
                 shape: Shape::Square,
                 position: Vec3::new(0.0, 0.0, 0.0),
                 size: 1.0,
@@ -539,7 +534,6 @@ fn moving_a_middle_solid_moves_it_on_the_gpu() {
                 color_mix: -1.0,
             },
             Solid {
-                yaw: 0.0,
                 shape: Shape::Square,
                 position: Vec3::new(2.0, 0.0, 0.0),
                 size: 1.0,
@@ -697,7 +691,6 @@ fn the_wall_has_no_bright_dashes_and_the_cube_shadow_keeps_some_light() {
             },
         ],
         vec![Solid {
-            yaw: 0.0,
             shape: Shape::Square,
             position: Vec3::new(0.0, 0.0, 0.0),
             size: 1.5,
@@ -1076,7 +1069,6 @@ fn lit_views_stay_smooth_and_low_lamps_stop_at_the_wall() {
         }],
         vec![wall],
         vec![Solid {
-            yaw: 0.0,
             shape: Shape::Square,
             position: Vec3::new(-0.4, 0.0, -1.5),
             size: 1.3,
@@ -1562,7 +1554,6 @@ fn an_open_floor_falls_off_smoothly_and_a_shadow_keeps_colored_bounce() {
             color_mix: -1.0,
         }],
         vec![Solid {
-            yaw: 0.0,
             shape: Shape::Square,
             position: Vec3::new(0.0, 0.0, 0.0),
             size: 1.2,

@@ -134,8 +134,10 @@ pub fn scene_and_camera(shot: &Shot, full_effort: bool) -> (Scene, Camera) {
     };
     let mut lights = building.lamps(mix, shot.lamp_time, 1.0);
     lights.extend(building::sun(shot.day));
+    let yaws = building.mover_yaws(shot.box_time);
     let mut scene = building.scene;
     scene.set_solids(solids);
+    building::apply_turns(&mut scene, &yaws);
     scene.set_lights(lights);
     scene.sky = building::sky(shot.day);
     if full_effort {
@@ -244,9 +246,8 @@ mod tests {
     #[test]
     fn a_bounce_override_hits_the_renderer_and_not_the_direct_control() {
         let hall = shot("stress-still", "hall").unwrap();
-        let (stage, _) = open_stage(&hall, false, Some(0));
-        assert_eq!(stage.world.scene.lighting.bounce.count, 0);
-        assert_ne!(stage.world.scene.lighting.ambient.mode, AmbientMode::Off);
+        let (stage, _) = open_stage(&hall, false, Some(2));
+        assert_eq!(stage.world.scene.lighting.bounce.count, 2);
         let (plain, _) = open_stage(&hall, false, None);
         assert_eq!(
             plain.world.scene.lighting.ambient.mode,

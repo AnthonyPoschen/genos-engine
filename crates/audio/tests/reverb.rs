@@ -1,7 +1,7 @@
 //! Low and a listener outside a zone match the dry mix. Inside, the tail changes it.
 
 use genos_audio::{
-    apply_reverb, mix_into, zone_index, Listener, Quality, Reverb, Source, Vec3, Zone,
+    apply_reverb, mix_into, zone_index, Bus, Listener, Quality, Reverb, Source, Vec3, Zone,
 };
 use genos_load::Pcm;
 
@@ -22,6 +22,7 @@ fn dry(pcm: &Pcm) -> Vec<f32> {
         velocity: Vec3::ZERO,
         looping: true,
         positional: false,
+        bus: Bus::for_positional(false),
         transmission: None,
     };
     let listener = Listener {

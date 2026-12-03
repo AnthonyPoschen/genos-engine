@@ -1,8 +1,7 @@
 //! `JobSettings`: workers, serial or parallel, the Must budget, and Slack.
 //!
 //! The text form is the same contract as `EngineSettings` (`to_text`, `parse`,
-//! `set_key`). The struct lives here, not on `Scene`, until the scene migration
-//! adds the field. Adding it earlier would rewrite every `Scene` literal.
+//! `set_key`). `Scene::jobs` holds one value. The client default is [`JobSettings::low`].
 
 use crate::Order;
 

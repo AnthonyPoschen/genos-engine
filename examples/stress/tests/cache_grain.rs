@@ -150,7 +150,12 @@ fn inside_scene(scene: &genos_scene::Scene, p: [f32; 3]) -> bool {
             return true;
         }
     }
-    scene.solids().any(|solid| solid_contains(solid, p))
+    (0..scene.solid_len()).any(|index| {
+        let yaw = scene
+            .solid_handle(index)
+            .map_or(0.0, |handle| scene.local_yaw(handle));
+        solid_contains(scene.solid(index), yaw, p)
+    })
 }
 
 fn ray_dir(camera: &Camera, x: u32, y: u32) -> [f32; 3] {

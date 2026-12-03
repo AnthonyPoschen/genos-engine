@@ -1,0 +1,15 @@
+# The Y ring, seen from above so the ring is not edge on.
+eye 0.2 8 0.2
+forward -0.2 -8 -0.2
+view_tan 1
+width 200
+height 100
+subject
+index 1
+generation 1
+translation 0 0 0
+yaw_deg 0
+component pose
+mode rotate
+spin 1 rotate.y 90
+expect yaw_deg 90 1.5

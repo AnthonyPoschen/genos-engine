@@ -573,14 +573,15 @@ fn apply_transform(
         return Ok(());
     }
     if let Some(index) = (0..scene.solid_len()).find(|index| scene.solid_handle(*index) == Some(handle)) {
-        let solid = scene.solid_at_mut(index).ok_or_else(|| format!("unknown entity {id}"))?;
         if let Some(value) = translation {
-            solid.position = Vec3::new(value[0], value[1], value[2]);
+            scene.move_object(handle, value[0], value[1], value[2]).map_err(|err| err.to_string())?;
         }
         if let Some(value) = rotation {
-            solid.yaw = 2.0 * value[1].atan2(value[3]);
+            let turn = Quat { x: value[0], y: value[1], z: value[2], w: value[3] };
+            scene.set_rotation(handle, turn).map_err(|err| err.to_string())?;
         }
         if let Some(value) = scale {
+            let solid = scene.solid_at_mut(index).ok_or_else(|| format!("unknown entity {id}"))?;
             solid.size = value[0];
             solid.height = value[1];
         }
@@ -818,7 +819,7 @@ fn write_scene(scene: &Scene) -> Result<(), String> {
             solid.position.x,
             solid.position.y,
             solid.position.z,
-            solid.yaw,
+            scene.solid_yaw(index),
             solid.size,
             solid.height
         ));

@@ -11,8 +11,10 @@ members = [
     "crates/mesh",
     "crates/bake",
     "crates/physics",
+    "crates/nav",
     "crates/fracture",
     "crates/ecs",
+    "crates/gizmo",
     "crates/jobs",
     "crates/scene",
     "crates/mcp",
@@ -21,10 +23,12 @@ members = [
     "crates/window",
     "crates/render",
     "crates/ui",
+    "crates/editor-dock",
     "crates/lighting-ref",
     "crates/restir-ref",
     "crates/restir-gpu",
     "crates/load",
+    "crates/source",
     "crates/load-check",
     "crates/cook",
     "crates/audio",
@@ -42,6 +46,9 @@ members = [
     "debug/ecs",
     "debug/input",
     "debug/jobs",
+    "debug/gizmos",
+    "debug/ui",
+    "debug/editor",
 ]
 
 [workspace.lints.rust]

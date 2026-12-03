@@ -96,6 +96,14 @@ _Avoid_: Viewport, spectator
 A stable name for one placed object. It is an index plus a generation. A stale generation misses after the slot is reused. The floor's handle is index 0, generation 1, and its MCP string stays `floor`. A handle may name a parent. The world translation is that parent's world transform times the local position.
 _Avoid_: Entity id
 
+**Gizmo**:
+A virtual object the editor draws on a selection so the author can drag it. Translate, rotate, and scale are three modes of the pose gizmo. A component registers its own gizmo, such as a vision range. Dragging a handle writes that component. A gizmo is not placed in the game world.
+_Avoid_: Widget, manipulator
+
+**Virtual object**:
+The primitives and handles of one gizmo. They exist for visualisation and for the drag. They are not solids, lights, or colliders.
+_Avoid_: Entity, prop
+
 **Prefab**:
 A `.gprefab` file of components. Spawning it copies those components onto new scene handles. An override is a component on the instance. The room script stays a script.
 _Avoid_: Blueprint
@@ -145,7 +153,7 @@ An upper bound on how fast a gap can close: `gap / (|v_a − v_b| + |ω_a| r_a +
 _Avoid_: Closest-point velocity, time of impact scale
 
 **Physics step**:
-One update that moves bodies by gravity, contact, and springs. A speculative body can stop inside its margin. A swept pair advances to the time of impact. A broken bond swaps in chunk bodies from a fracture asset. A vehicle, when present, adds domain forces on one chassis body before that body is integrated.
+One update that moves bodies by gravity, contact, and springs. A speculative body can stop inside its margin. A swept pair advances to the time of impact. A broken bond swaps in chunk bodies from a fracture asset. A vehicle, when present, adds domain forces on one chassis body before that body is integrated. A wide orbit on that chassis replaces the linear pose after the step.
 _Avoid_: Lighting ray, cascade
 
 **Vehicle**:
@@ -171,6 +179,14 @@ _Avoid_: Limited-slip differential, clutch slip
 **Thruster**:
 A force on the space payload. Throttle times max force along the chassis-frame direction, and torque `r × F` about the chassis origin. The existing integrator consumes that torque. Gravity stays the world's gravity.
 _Avoid_: Rocket body, orbit
+
+**Wide position**:
+The `f64` metres of an orbit's integration state, and of the world origin subtracted from it. The chassis pose is that position minus the origin, stored as `f32`. Math positions stay `f32`.
+_Avoid_: f32 position, double vector
+
+**Orbit**:
+The wide position, wide velocity, and gravitational parameter on a space payload. The step integrates them with velocity Verlet. A live thruster's force over mass is part of that acceleration. A body with no orbit is not pulled.
+_Avoid_: Thruster, gravity field
 
 **Bond**:
 One link in a breakable: two chunks, or a chunk and the world, plus the shared area and the health left.
@@ -251,6 +267,30 @@ _Avoid_: HUD, canvas
 **World root**:
 A UI element placed on a world point. Its screen rectangle follows that point.
 _Avoid_: Billboard, sprite
+
+**Dock**:
+The editor's split layout: outliner, viewport, inspector, and a bottom leaf. A ratio is the share of a split.
+_Avoid_: Widget, window manager
+
+**Keyframe**:
+A time and a value on one channel of an editor curve, plus the two tangent offsets around it.
+_Avoid_: Sample, plot point
+
+**Tangent handle**:
+The grab that sets one tangent offset of a keyframe. Hermite mirrors the other offset. Bezier does not.
+_Avoid_: Control point as a name for the key itself
+
+**Playhead**:
+The time the curve editor reads. It is a vertical line on the plot.
+_Avoid_: Cursor, when that word means the pointer
+
+**Port**:
+A point on a node graph where a wire starts or ends. An output connects to one input. An input takes one wire.
+_Avoid_: Pin, socket
+
+**Clear target**:
+The viewport leaf's stand-in image: a width, a height, and a flat colour. It is not a scene render.
+_Avoid_: Framebuffer, when the renderer has not sampled one
 
 **Asset**:
 Data a game holds after a load. An image, a mesh, PCM samples, and a font are assets.

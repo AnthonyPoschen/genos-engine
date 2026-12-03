@@ -362,20 +362,20 @@ fn path_world(scene: &Scene, solid_index: usize, local: Vec3) -> Vec3 {
     let Some(handle) = scene.solid_handle(solid_index) else {
         return local;
     };
-    let Some((origin, yaw)) = crate::hierarchy::parent_basis(scene, handle) else {
+    let Some(matrix) = crate::hierarchy::parent_world(scene, handle) else {
         return local;
     };
-    origin + Quat::from_axis_angle(Vec3::Y, yaw).rotate(local)
+    matrix.transform_point(local)
 }
 
 fn path_local(scene: &Scene, solid_index: usize, world: Vec3) -> Vec3 {
     let Some(handle) = scene.solid_handle(solid_index) else {
         return world;
     };
-    let Some((origin, yaw)) = crate::hierarchy::parent_basis(scene, handle) else {
+    let Some(matrix) = crate::hierarchy::parent_world(scene, handle) else {
         return world;
     };
-    Quat::from_axis_angle(Vec3::Y, -yaw).rotate(world - origin)
+    matrix.inverse().transform_point(world)
 }
 
 /// Vertical distance from a solid's scene position to its collider center.
@@ -471,10 +471,10 @@ fn write_codimations(camera: &Camera, scene: &mut Scene) {
             continue;
         };
         let local = path_local(scene, slot.solid, position - Vec3::Y * lift);
-        let Some(solid) = scene.solid_at_mut(slot.solid) else {
+        let Some(handle) = scene.solid_handle(slot.solid) else {
             continue;
         };
-        solid.position = local;
+        let _ = scene.move_object(handle, local.x, local.y, local.z);
     }
 }
 
@@ -532,9 +532,19 @@ pub fn update(camera: &mut Camera, scene: &mut Scene, actions: &Actions, dt: f32
 pub fn view_proj(camera: &Camera, aspect: f32) -> [f32; 16] {
     let view = view_matrix(camera);
     let proj = if camera.parallel_half > 0.0 {
-        parallel(camera.parallel_half, aspect.max(0.01), CAMERA_NEAR, CAMERA_FAR)
+        parallel(
+            camera.parallel_half,
+            aspect.max(0.01),
+            CAMERA_NEAR,
+            CAMERA_FAR,
+        )
     } else {
-        perspective(camera.view_tan.max(1.0e-4), aspect.max(0.01), CAMERA_NEAR, CAMERA_FAR)
+        perspective(
+            camera.view_tan.max(1.0e-4),
+            aspect.max(0.01),
+            CAMERA_NEAR,
+            CAMERA_FAR,
+        )
     };
     (proj * view).cols
 }

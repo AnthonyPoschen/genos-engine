@@ -1,0 +1,20 @@
+# A vision component with no pose gizmo, so the range arrow is the pick.
+eye 0 6 0.4
+forward 0 -6 -2
+view_tan 1
+width 200
+height 160
+subject
+index 7
+generation 1
+translation 0 0 0
+yaw_deg 0
+component vision
+scalar range 4
+scalar angle_deg 30
+drive 7 vision.range 0 0 -2
+expect scalar range 6 0.2
+undo
+expect scalar range 4 0.05
+redo
+expect scalar range 6 0.2

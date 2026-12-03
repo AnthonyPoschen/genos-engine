@@ -1,0 +1,16 @@
+[package]
+name = "genos-editor-debug"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "genos-editor-debug"
+path = "src/main.rs"
+
+[dependencies]
+genos-editor-dock = { path = "../../crates/editor-dock" }
+genos-json = { path = "../../crates/json" }

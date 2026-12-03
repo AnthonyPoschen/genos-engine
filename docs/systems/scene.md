@@ -61,7 +61,7 @@ The crate is `crates/scene`, package `genos-scene`.
 - Inspection ids are the store handles, `index:generation`. `list_entities`, `get_entity`, `entities_in_view` and `get_asset` read them. The record is [agent inspection](editor/agent-inspection.md).
 
 - `Wall.base` is the height of the underside. 0 stands on the floor. The script call `raised_wall(x, z, width, depth, height, base)` places a lintel, a sill, a beam or a roof slab.
-- `Solid.yaw` turns a square solid about +Y in radians, the sense of `Quat::from_axis_angle` about +Y. The collider, the picture and the light use it. A circle ignores it.
+- A placed object's local pose is a translation, a quaternion, and a scale (`LocalTransform`, component `transform`). The geometry `position` is that translation. The analytic picture, the collider, and the light still turn by a yaw about +Y taken from the world matrix (`Quat::from_axis_angle` about +Y). A circle uses that same extracted yaw. Non-uniform scale and a turn that is not about +Y stay in the world matrix; the analytic boxes and the collider do not apply them.
 
 ## Game use
 
@@ -95,7 +95,17 @@ A new room is a new script. Register a new function on the Rhai host before a sc
 
 ## Limits
 
-The capsule does not jump or crouch. The step does not turn it. There is one room script. A placed object may name a parent handle. The world translation is the parent's world transform times the local position. Scale stays `(1, 1, 1)`. Removing an object writes each direct child's world translation into that child's local position, and a square's world yaw into its yaw, then drops parent links that named the removed object. World poses are one scratch in list order, read by index, and rebuilt when the store clock or the floor position changes. The scene types have no entity id. The agent endpoint assigns a handle, and that handle stays until removal.
+The capsule does not jump or crouch. The step does not turn it. There is one room script. A placed object may name a parent handle. The store rejects a link that would cycle, including a direct insert, and a mutable borrow cannot retarget it. `Scene::move_object` writes one live position and the same translation on the transform component; an equal value emits no change. `Scene::set_field` writes one field and pushes one undo patch. Position, rotation, and scale go through `move_object`, `set_rotation`, and `set_scale`. Undo restores that local transform's bits when the generation is still live. `eval` runs `get`, `set`, and `parent` on those handles. A stale generation is a script error. The physics step does not call Rhai. The child's world matrix is the parent's world matrix times the child's local matrix (`translation * rotation * scale`). Removing an object writes each direct child's world matrix back into that child's local translation, rotation, and scale (shear does not survive that split), then drops parent links that named the removed object. World matrices are one scratch in list order, read by index, and rebuilt when the store clock or the floor position changes. The rebuild is one job stage per depth. The scene types have no entity id. The agent endpoint assigns a handle, and that handle stays until removal.
+
+Replicated state: local translation, rotation quaternion, and scale on the transform component. World matrices are derived.
+
+Authority: the session that owns the scene writes the local transform. A replica applies transform deltas.
+
+Prediction / rollback: the local transform is the predicted pose. Rollback restores the component bytes. Rhai does not run inside a replay.
+
+Determinism: one job stage per depth, each node writes its own world matrix, so parallel matches serial. The parent link is an edge the store refuses to cycle.
+
+Headless server: the hierarchy runs in serial order. It does not draw.
 
 The endpoint listens on `127.0.0.1` only. The endpoint stops when that camera process exits. An edit is not written to the script.
 
@@ -110,3 +120,4 @@ This crate does not march light. The ground-plane march is in the renderer.
 - [ADR 0010](../adr/0010-first-proof-is-the-lit-scripted-scene.md) replaces the unlit camera proof. The view now uses a physics capsule. That ADR rejected a physics body for the first proof.
 - [ADR 0009](../adr/0009-rhai-is-the-scripting-language.md) selects Rhai for the layout script.
 - [ADR 0005](../adr/0005-first-proof-is-a-camera-over-shapes.md) is the earlier unlit proof. Do not restore it as the goal.
+- [ADR 0032](../adr/0032-scene-ecs-and-transform-hierarchy.md) is the local transform: translation, quaternion, and scale, and the depth-by-depth world matrix.

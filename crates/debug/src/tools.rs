@@ -110,7 +110,7 @@ pub struct Look {
 
 impl Look {
     /// `full`, `direct`, `bounce`, `nobounce` (the same as `direct`), `albedo`,
-    /// `normal`, `depth`, `light:I`, `texels`, `variance`, `path`, `voxels`.
+    /// `normal`, `depth`, `light:I`, `variance`, `path`, `voxels`.
     pub fn parse(spec: &str) -> Result<Self, String> {
         let (head, arg) = match spec.split_once(':') {
             Some((h, a)) => (h.trim(), Some(a.trim())),
@@ -124,7 +124,7 @@ impl Look {
         } else {
             ViewMode::parse(head).ok_or_else(|| {
                 format!(
-                    "unknown view {head}: use full, direct, bounce, nobounce, albedo, normal, depth, light:I, texels, variance, path, voxels"
+                    "unknown view {head}: use full, direct, bounce, nobounce, albedo, normal, depth, light:I, variance, path, voxels"
                 )
             })?
         };
@@ -477,6 +477,15 @@ pub struct Tools {
     base_lights: usize,
     /// Last reflection pass: ray count, view count, GPU time, image bytes.
     reflection_stats: Option<genos_render::ReflectionGrade>,
+    /// Editor gizmos for the current selection. Empty until `editor_gizmo_select`.
+    gizmos: genos_gizmo::Session,
+}
+
+fn picture_pixels(value: u32) -> f32 {
+    match u16::try_from(value) {
+        Ok(small) => f32::from(small),
+        Err(_) => f32::from(u16::MAX),
+    }
 }
 
 impl Default for Tools {
@@ -518,6 +527,7 @@ impl Tools {
             gi_flushed: 0,
             base_lights: 0,
             reflection_stats: None,
+            gizmos: genos_gizmo::Session::standard(),
         }
     }
 
@@ -961,24 +971,31 @@ impl Tools {
         }
         let dt = self.dt;
         for (index, edit) in self.objects.iter_mut() {
-            let Some(solid) = scene.solid_at_mut(*index) else {
+            let Some(handle) = scene.solid_handle(*index) else {
                 continue;
             };
-            if let Some((p, yaw)) = edit.frozen {
-                solid.position = p;
-                solid.yaw = yaw;
-                continue;
+            let mut position = scene.solid(*index).position;
+            let mut yaw = scene.local_yaw(handle);
+            if let Some((p, frozen)) = edit.frozen {
+                position = p;
+                yaw = frozen;
+            } else {
+                if let Some(path) = &edit.path {
+                    position = path.at(self.frame);
+                } else if let Some(p) = edit.position {
+                    position = p;
+                }
+                if let Some(stored) = edit.yaw {
+                    yaw = stored;
+                }
+                edit.spun += edit.spin * dt;
+                yaw += edit.spun;
             }
-            if let Some(path) = &edit.path {
-                solid.position = path.at(self.frame);
-            } else if let Some(p) = edit.position {
-                solid.position = p;
-            }
-            if let Some(yaw) = edit.yaw {
-                solid.yaw = yaw;
-            }
-            edit.spun += edit.spin * dt;
-            solid.yaw += edit.spun;
+            let _ = scene.move_object(handle, position.x, position.y, position.z);
+            let _ = scene.set_rotation(
+                handle,
+                genos_scene::Quat::from_axis_angle(genos_scene::Vec3::Y, yaw),
+            );
         }
     }
 
@@ -1242,24 +1259,29 @@ impl Tools {
                 ))
             }
             "light" => self.light_cmd(args, ctx).map(Step::Reply),
-            "objects" => reply(list(
-                ctx.host
-                    .scene()
-                    .solids()
-                    .enumerate()
-                    .map(|(i, s)| {
-                        obj(vec![
-                            ("index", num(i as f64)),
-                            ("position", vec3([s.position.x, s.position.y, s.position.z])),
-                            ("yaw", num(s.yaw as f64)),
-                            ("size", num(s.size as f64)),
-                            ("height", num(s.height as f64)),
-                            ("color", vec3(s.color)),
-                            ("edited", Value::Bool(self.objects.contains_key(&i))),
-                        ])
-                    })
-                    .collect(),
-            )),
+            "objects" => {
+                let scene = ctx.host.scene();
+                let mut rows = Vec::new();
+                for i in 0..scene.solid_len() {
+                    let (position, size, height, color) = {
+                        let solid = scene.solid(i);
+                        (solid.position, solid.size, solid.height, solid.color)
+                    };
+                    let yaw = scene
+                        .solid_handle(i)
+                        .map_or(0.0, |handle| scene.local_yaw(handle));
+                    rows.push(obj(vec![
+                        ("index", num(i as f64)),
+                        ("position", vec3([position.x, position.y, position.z])),
+                        ("yaw", num(yaw as f64)),
+                        ("size", num(size as f64)),
+                        ("height", num(height as f64)),
+                        ("color", vec3(color)),
+                        ("edited", Value::Bool(self.objects.contains_key(&i))),
+                    ]));
+                }
+                reply(list(rows))
+            }
             "object" => {
                 args.only(
                     "object",
@@ -1309,7 +1331,14 @@ impl Tools {
                     edit.spin = s;
                 }
                 match args.bool("freeze")? {
-                    Some(true) => edit.frozen = Some((solid.position, solid.yaw)),
+                    Some(true) => {
+                        let yaw = ctx
+                            .host
+                            .scene()
+                            .solid_handle(index)
+                            .map_or(0.0, |handle| ctx.host.scene().local_yaw(handle));
+                        edit.frozen = Some((solid.position, yaw));
+                    }
                     Some(false) => edit.frozen = None,
                     None => {}
                 }
@@ -1325,7 +1354,14 @@ impl Tools {
                         "position",
                         vec3([solid.position.x, solid.position.y, solid.position.z]),
                     ),
-                    ("yaw", num(solid.yaw as f64)),
+                    (
+                        "yaw",
+                        num(ctx
+                            .host
+                            .scene()
+                            .solid_handle(index)
+                            .map_or(0.0, |handle| ctx.host.scene().local_yaw(handle)) as f64),
+                    ),
                 ];
                 if let Some(r) = edit.roughness {
                     fields.push(("roughness", num(r as f64)));
@@ -2064,6 +2100,16 @@ impl Tools {
                     None => Err(format!("{name} needs a mesh scene; load one with load_scene")),
                 }
             }
+            "editor_gizmo_list"
+            | "editor_gizmo_select"
+            | "editor_gizmo_mode"
+            | "editor_gizmo_drive"
+            | "editor_gizmo_undo"
+            | "editor_gizmo_redo"
+            | "editor_gizmo_settings" => {
+                self.prepare_gizmo_picture(args.0, ctx)?;
+                reply(self.gizmos.command(name, args.0)?)
+            }
             "list_entities"
             | "get_entity"
             | "entities_in_view"
@@ -2077,6 +2123,25 @@ impl Tools {
             }
             _ => Err(format!("unknown command {name}")),
         }
+    }
+
+    /// The live camera fills the gizmo picture unless the command passed one.
+    fn prepare_gizmo_picture(&mut self, args: &Value, ctx: &Ctx) -> Result<(), String> {
+        if let Some(picture) = args.get("picture") {
+            self.gizmos.apply_picture(picture)?;
+            return Ok(());
+        }
+        let width = picture_pixels(ctx.renderer.width());
+        let height = picture_pixels(ctx.renderer.height());
+        self.gizmos.set_picture(genos_gizmo::Picture::looking(
+            ctx.camera.position,
+            genos_scene::look_direction(ctx.camera.yaw, ctx.camera.pitch),
+            width,
+            height,
+            ctx.camera.view_tan,
+            ctx.camera.parallel_half,
+        ));
+        Ok(())
     }
 
     /// Answer the scene commands the host has finished.
@@ -4146,11 +4211,7 @@ mod tests {
     /// Settings text the capture catalogue resolves. This is `LightingSettings`
     /// text, not a string written to satisfy the script's `contains` checks.
     fn capture_settings_text() -> String {
-        let mut settings = genos_scene::LightingSettings::preset(genos_scene::LightingPreset::High);
-        settings.surface_cache.sh_cells = true;
-        settings.experiments.toggles = genos_scene::LIGHTING_TOGGLE_CELLS_ONLY;
-        settings.experiments.cache_async = false;
-        settings.to_text()
+        genos_scene::LightingSettings::preset(genos_scene::LightingPreset::High).to_text()
     }
 
     /// `wait_settled` was taken at the start of this present. Draw that present,
@@ -4447,7 +4508,7 @@ mod tests {
             let resolved =
                 std::fs::read_to_string(run.dir.path.join(format!("resolved-{name}.txt"))).unwrap();
             assert_eq!(resolved, settings_text);
-            assert!(resolved.contains("sc_settle=0"));
+            assert!(resolved.contains("cone_cascades=1"));
             assert!(run.dir.path.join(format!("{name}-live.png")).is_file());
         }
         assert!(run.report.contains("schedule pose=room-a"));

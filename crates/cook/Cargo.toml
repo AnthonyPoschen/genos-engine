@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 genos-bake = { path = "../bake" }
 genos-load = { path = "../load" }
+genos-source = { path = "../source" }
 genos-mesh = { path = "../mesh" }
 intel_tex_2 = "0.5"
 meshopt = "0.6"

@@ -25,14 +25,18 @@ void main() {
     if (!lighting_surface(p, pos, n, albedo, two_sided)) {
         return;
     }
-    vec3 irradiance = cone_pixel_gather(pixel, pos, n, false);
+    uint view = cone_view();
+    bool want_bounce = cone_bounce_on() && view != CONE_VIEW_DIRECT;
+    bool want_lamps = cone_direct_lamps_on() && view != CONE_VIEW_BOUNCE && !cone_probe_view();
+    vec3 raw = cone_pixel_gather(pixel, pos, n, false);
+    vec3 irradiance = want_bounce || cone_probe_view() ? raw : vec3(0.0);
     // Its metal's specular light, as the resolve adds it.
     ConeMetal metal;
     bool shiny = cone_metal(p, n, two_sided, metal);
-    vec3 specular = shiny ? cone_metal_gathered(metal, irradiance) : vec3(0.0);
+    vec3 specular = shiny && want_bounce ? cone_metal_gathered(metal, irradiance) : vec3(0.0);
     // Its lamps, as the resolve lights them.
     vec3 from = pos + n * CONE_SURFACE_LIFT;
-    for (uint k = 0u; k < CONE_PIXEL_LAMPS && !cone_probe_view(); k++) {
+    for (uint k = 0u; k < CONE_PIXEL_LAMPS && want_lamps; k++) {
         if (gather_lamp[k] == 0u) {
             break;
         }
@@ -44,5 +48,6 @@ void main() {
         }
     }
     vec3 lit = lighting_unpack_rgb9e5(gbuf_word(pixel, 3u));
-    gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(lit + (cone_specular_view() ? specular : albedo * SCENE_LAMBERT * irradiance + specular));
+    float brdf = lighting_lambert(p);
+    gbuf.words[pixel * GBUF_STRIDE + 3u] = lighting_pack_rgb9e5(lit + (cone_specular_view() ? specular : (cone_probe_view() ? irradiance : albedo * brdf * irradiance + specular)));
 }
