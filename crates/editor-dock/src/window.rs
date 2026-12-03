@@ -43,6 +43,7 @@ struct Shot {
 
 mod live;
 mod record;
+mod scenes;
 mod tuning;
 mod selection;
 
@@ -73,6 +74,8 @@ pub struct Editor {
     /// The change record: every change with its author, oldest first.
     undo: Vec<Entry>,
     redo: Vec<Entry>,
+    /// Scenes open but not viewed, each with its own undo and tuning.
+    docs: Vec<scenes::Doc>,
     /// Tuning sessions an agent or a person has open.
     tuning: Vec<tuning::Session>,
     /// The session the change being written belongs to.
@@ -116,6 +119,7 @@ impl Editor {
             extra: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            docs: Vec::new(),
             tuning: Vec::new(),
             tuning_tag: None,
             author: Author::You,
@@ -232,6 +236,7 @@ impl Editor {
             ("ratios", genos_json::array(ratios)),
             ("stale_rejects", genos_json::int(i64::from(self.stale_rejects))),
             ("changes", self.changes_json()),
+            ("scenes", self.scenes_json()),
             ("tuning", self.tuning_json()),
             (
                 "undo_len",
@@ -282,7 +287,22 @@ impl Editor {
     }
 
     fn drive_action(&mut self, action: &str, value: &Value) -> Result<(), String> {
+        // An edit that names another open scene lands there, and the view stays put.
+        if let Some(scene) = value.get("scene").and_then(Value::as_str) {
+            if scene != self.scene_name
+                && matches!(
+                    action,
+                    "set_field" | "rename" | "reparent" | "tune_open" | "tune_set" | "tune_lock" | "tune_discard"
+                )
+            {
+                return self.edit_in(scene, |editor| editor.drive_action(action, value));
+            }
+        }
         match action {
+            "scene_view" => {
+                let name = value.get("name").and_then(Value::as_str).ok_or("scene_view needs name")?;
+                self.view_scene(name)?;
+            }
             "open_demo" => self.open_demo(),
             "select" => self.drive_select(value)?,
             "select_name" => self.drive_select_name(value)?,
@@ -484,8 +504,10 @@ impl Editor {
     }
 
     /// The open scene's name, which the selection panel shows.
+    ///
+    /// Once more than one scene is open the editor owns the names, and this does nothing.
     pub fn set_scene_name(&mut self, name: &str) {
-        if self.scene_name != name {
+        if self.docs.is_empty() && self.scene_name != name {
             name.clone_into(&mut self.scene_name);
         }
     }
