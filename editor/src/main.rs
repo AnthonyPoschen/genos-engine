@@ -195,6 +195,10 @@ impl Rig {
             self.live.replace_scene(self.editor.scene().clone());
         } else if *self.live.scene() != self.mirror {
             self.editor.adopt_scene(self.live.scene().clone());
+            if self.editor.holding() {
+                // Held: the picture stays as it was until the switch goes off.
+                self.live.replace_scene(self.editor.scene().clone());
+            }
         } else {
             return;
         }

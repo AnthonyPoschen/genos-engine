@@ -74,6 +74,10 @@ pub struct Editor {
     /// The change record: every change with its author, oldest first.
     undo: Vec<Entry>,
     redo: Vec<Entry>,
+    /// While set, an agent's edits to the viewed scene wait in `held`.
+    hold: bool,
+    /// The newest scene an agent handed over during a hold, and how many arrived.
+    held: Option<(Scene, u32)>,
     /// Scenes open but not viewed, each with its own undo and tuning.
     docs: Vec<scenes::Doc>,
     /// Tuning sessions an agent or a person has open.
@@ -119,6 +123,8 @@ impl Editor {
             extra: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            hold: false,
+            held: None,
             docs: Vec::new(),
             tuning: Vec::new(),
             tuning_tag: None,
@@ -237,6 +243,11 @@ impl Editor {
             ("stale_rejects", genos_json::int(i64::from(self.stale_rejects))),
             ("changes", self.changes_json()),
             ("scenes", self.scenes_json()),
+            ("hold", genos_json::bool(self.hold)),
+            (
+                "held",
+                genos_json::int(self.held.as_ref().map_or(0, |held| i64::from(held.1))),
+            ),
             ("tuning", self.tuning_json()),
             (
                 "undo_len",
@@ -434,6 +445,7 @@ impl Editor {
             "restore" => self.restore(),
             "undo" => self.undo_by(self.author)?,
             "undo_agent" => self.undo_by(Author::Agent)?,
+            "hold" => self.set_hold(!self.hold),
             "redo" => self.redo_by(self.author)?,
             "duplicate" => self.duplicate()?,
             "delete" => self.delete()?,

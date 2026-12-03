@@ -172,12 +172,13 @@ impl Live {
 }
 
 /// Buttons on the viewport's title bar, left to right.
-const TOOLS: [(&str, &str); 5] = [
+const TOOLS: [(&str, &str); 6] = [
     ("move", "Move"),
     ("rotate", "Rotate"),
     ("scale", "Scale"),
     ("undo", "Undo"),
     ("redo", "Redo"),
+    ("hold", "Hold"),
 ];
 
 fn tool_rects(title: Rect) -> Vec<(&'static str, &'static str, Rect)> {
@@ -209,9 +210,14 @@ impl Editor {
 
     /// Take a scene an agent edited. The selection drops a handle that died.
     pub fn adopt_scene(&mut self, scene: genos_scene::Scene) {
+        if self.hold {
+            let count = self.held.as_ref().map_or(0, |held| held.1);
+            self.held = Some((scene, count.saturating_add(1)));
+            return;
+        }
         let old = std::mem::replace(&mut self.scene, scene);
         self.rebuild();
-        self.record_outside_edit(&old);
+        self.record_outside_edit(old);
         let alive =
             |editor: &Self, handle: SceneHandle| editor.rows.iter().any(|row| row.handle == handle);
         if self.selection.is_some_and(|handle| !alive(self, handle)) {
@@ -225,6 +231,24 @@ impl Editor {
             .collect();
         self.extra = extra;
         self.live.drag = Drag::None;
+    }
+
+    /// Turn the hold switch on or off. While it is on, an agent's edits to the
+    /// viewed scene queue instead of landing. Turning it off applies them.
+    /// Only the newest queued scene is kept: it already holds the edits before it.
+    pub fn set_hold(&mut self, on: bool) {
+        self.hold = on;
+        if !on {
+            if let Some((scene, _)) = self.held.take() {
+                self.adopt_scene(scene);
+            }
+        }
+    }
+
+    /// Whether the hold switch is on.
+    #[must_use]
+    pub fn holding(&self) -> bool {
+        self.hold
     }
 
     /// Open `scene` as a new document: no selection, no undo history.
@@ -856,10 +880,11 @@ impl Editor {
                     viewport = leaf.content;
                     let mode = self.gizmo_mode();
                     for (id, label, rect) in tool_rects(leaf.title) {
-                        let on = matches!(
-                            (id, mode),
-                            ("move", "translate") | ("rotate", "rotate") | ("scale", "scale")
-                        );
+                        let on = id == "hold" && self.hold
+                            || matches!(
+                                (id, mode),
+                                ("move", "translate") | ("rotate", "rotate") | ("scale", "scale")
+                            );
                         fill(&mut rects, rect, if on { SELECT } else { BUTTON });
                         text(&mut rects, label, rect.x + 6.0, rect.y + 1.0, TEXT, rect.w);
                     }

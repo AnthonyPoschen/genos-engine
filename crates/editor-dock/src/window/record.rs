@@ -124,17 +124,18 @@ impl Editor {
 
     /// An agent changed the scene outside `drive` (an MCP edit). `old` is the
     /// scene before it. Each pose or colour that differs on an object that
-    /// lived through the edit is recorded, as one agent batch, so Ctrl+Z skips
-    /// it and "undo agent" reverses it. A birth or a death is not recorded yet.
-    pub(super) fn record_outside_edit(&mut self, old: &genos_scene::Scene) {
+    /// lived through the edit, each object born and each object that died is
+    /// recorded, as one agent batch, so Ctrl+Z skips it and "undo agent"
+    /// reverses it.
+    pub(super) fn record_outside_edit(&mut self, mut old: genos_scene::Scene) {
         let mut writes = Vec::new();
         for row in &self.rows {
             if !old.object_world().alive(row.handle) {
                 continue;
             }
-            for (field, label) in [("x", "x"), ("color", "color")] {
+            for field in ["x", "color"] {
                 let (Ok(before), Ok(after)) =
-                    (field_value(old, row.handle, field), field_value(&self.scene, row.handle, field))
+                    (field_value(&old, row.handle, field), field_value(&self.scene, row.handle, field))
                 else {
                     continue;
                 };
@@ -142,20 +143,45 @@ impl Editor {
                     writes.push(FieldWrite {
                         name: row.name.clone(),
                         handle: row.handle,
-                        field: label.to_string(),
+                        field: field.to_string(),
                         before,
                         after,
                     });
                 }
             }
         }
-        if writes.is_empty() {
+        let born: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| !old.object_world().alive(row.handle))
+            .filter_map(|row| self.snapshot(row.handle).ok())
+            .collect();
+        // Deaths are read from the old scene, so put it in place for a moment.
+        std::mem::swap(&mut self.scene, &mut old);
+        self.rebuild();
+        let died: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| !old.object_world().alive(row.handle))
+            .filter_map(|row| self.snapshot(row.handle).ok())
+            .collect();
+        std::mem::swap(&mut self.scene, &mut old);
+        self.rebuild();
+        if writes.is_empty() && born.is_empty() && died.is_empty() {
             return;
         }
         let was = self.author;
         self.author = Author::Agent;
         self.batch = self.batch.saturating_add(1);
-        self.record(Step::Fields(writes));
+        if !writes.is_empty() {
+            self.record(Step::Fields(writes));
+        }
+        for removed in born {
+            self.record(Step::Birth(removed));
+        }
+        for removed in died {
+            self.record(Step::Death(removed));
+        }
         self.author = was;
     }
 
