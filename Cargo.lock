@@ -290,10 +290,18 @@ dependencies = [
 name = "genos-editor"
 version = "0.1.0"
 dependencies = [
+ "genos-debug",
+ "genos-editor-dock",
+ "genos-gizmo",
+ "genos-input",
  "genos-json",
+ "genos-mcp",
  "genos-meshbench",
+ "genos-render",
  "genos-scene",
  "genos-scene-program",
+ "genos-ui",
+ "genos-window",
 ]
 
 [[package]]
@@ -309,6 +317,7 @@ name = "genos-editor-dock"
 version = "0.1.0"
 dependencies = [
  "genos-ecs",
+ "genos-gizmo",
  "genos-json",
  "genos-scene",
  "genos-ui",

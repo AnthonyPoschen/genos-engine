@@ -51,7 +51,7 @@ deny = [
     { name = "glfw", reason = "ADR 0007: the window is a native call, not a toolkit" },
     { name = "wgpu", reason = "ADR 0007: the renderer calls Vulkan, not a graphics toolkit" },
     { name = "ash", wrappers = ["genos-gpuref", "genos-single-frame-cascade"], reason = "ADR 0007: the renderer loads libvulkan itself. ash is only the offline ray-query reference and the offline cone-march timing." },
-    { name = "genos-editor-dock", wrappers = ["genos-editor-debug"], reason = "ADR 0047: a crate a game links does not name an editor crate. genos-editor-debug is the wrapper until the editor binary links this crate." },
+    { name = "genos-editor-dock", wrappers = ["genos-editor-debug", "genos-editor"], reason = "ADR 0047: a crate a game links does not name an editor crate. genos-editor-debug is the wrapper until the editor binary links this crate." },
     { name = "vulkano", reason = "ADR 0007: the renderer calls Vulkan, not a graphics toolkit" },
     { name = "x11rb", reason = "ADR 0007: window and input call X11 or Wayland, not a client crate" },
     { name = "cpal", reason = "ADR 0007: audio calls ALSA, WASAPI, or CoreAudio" },

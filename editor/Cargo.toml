@@ -11,11 +11,23 @@ workspace = true
 name = "genos-editor"
 path = "src/main.rs"
 
+# The mesh viewer: the scene program opened on a mesh-workbench workspace.
+[[bin]]
+name = "genos-mesh"
+path = "src/mesh.rs"
+
 [dependencies]
 genos-json = { path = "../crates/json" }
 # mesh-workbench is linked here and nowhere else (ADR 0042).
 genos-meshbench = { path = "../crates/meshbench" }
 genos-scene-program = { path = "../crates/scene-program", features = ["mesh"] }
-
-[dev-dependencies]
+genos-debug = { path = "../crates/debug" }
+genos-editor-dock = { path = "../crates/editor-dock" }
+genos-gizmo = { path = "../crates/gizmo" }
+genos-input = { path = "../crates/input" }
+genos-mcp = { path = "../crates/mcp" }
+genos-render = { path = "../crates/render" }
 genos-scene = { path = "../crates/scene" }
+genos-ui = { path = "../crates/ui" }
+genos-window = { path = "../crates/window" }
+

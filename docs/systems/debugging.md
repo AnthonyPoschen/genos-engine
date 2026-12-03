@@ -90,7 +90,7 @@ curl -s -X POST localhost:8801/cmd/capture -d '{"mode":"direct","path":"/tmp/dir
 curl -s -X POST localhost:8801/cmd/compare -d '{"width":160,"noise":0.03,"prefix":"/tmp/noon"}'
 ```
 
-`--scenes DIR` (mirror `GENOS_SCENES`, used only when the argument is omitted) adds the `.scene` files of `DIR` to the scene list of `genos-lighting` and `genos-editor`, after those of `debug/scenes`; a name already listed keeps its first file. Paths inside a scene file are under the repository.
+`--scenes DIR` (mirror `GENOS_SCENES`, used only when the argument is omitted) adds the `.scene` files of `DIR` to the scene list of `genos-lighting` and `genos-mesh`, after those of `debug/scenes`; a name already listed keeps its first file. Paths inside a scene file are under the repository.
 
 The catalogue is in six sections: `scene`, `lighting`, `render`, `capture`, `editor` and `mesh`. Every command's description starts with its section in brackets, so a flat MCP tool list reads in groups. `list_commands` returns the catalogue grouped by section, and `section` gives one section.
 
@@ -135,7 +135,7 @@ make lighting SCENE=sponza
 
 `make lighting` is the benchmark: release, `--scene` from `SCENE` (default
 `lighting-stress`), and `--gpu-times 30`. `make stress` opens the same program on
-the lighting stress scene. `make editor` runs `genos-editor`, the same frame loop opened on the `mesh` scene
+the lighting stress scene. `make mesh` runs `genos-mesh`, the same frame loop opened on the `mesh` scene
 with MCP port 8765; `genos-lighting` does not list mesh scenes. `make mesh` opens
 the editor on a
 mesh-workbench workspace ([mesh workbench](mesh-workbench.md)); `WORKSPACE=DIR`

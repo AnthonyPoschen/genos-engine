@@ -8,7 +8,7 @@
 //! A mesh scene shows a mesh-workbench workspace. This module keeps what the
 //! person selected in that picture (objects, faces, vertices, a point, a typed
 //! note), answers a pick at a screen point, and runs a mesh-workbench command
-//! on the session the binary supplies (`Program::mesh_session`; `genos-editor`
+//! on the session the binary supplies (`Program::mesh_session`; `genos-mesh`
 //! links `genos-meshbench`, ADR 0042). The record is `docs/systems/mesh-workbench.md`.
 
 use std::collections::BTreeSet;
@@ -752,7 +752,7 @@ fn catalogue() -> Result<&'static [CommandDoc], String> {
     if let Some(known) = CATALOGUE.get() {
         return Ok(known);
     }
-    let open = crate::program().mesh_session.ok_or("this program does not link mesh-workbench: run genos-editor")?;
+    let open = crate::program().mesh_session.ok_or("this program does not link mesh-workbench: run genos-mesh")?;
     let dir = out_dir().join("mesh-catalogue");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
@@ -3444,7 +3444,7 @@ impl MeshView {
         if self.bridge.is_none() {
             let open = crate::program()
                 .mesh_session
-                .ok_or("this program does not link mesh-workbench: run genos-editor to edit a mesh")?;
+                .ok_or("this program does not link mesh-workbench: run genos-mesh to edit a mesh")?;
             self.bridge = Some(Worker::start(open(&self.dir)?));
         }
         Ok(())
@@ -3604,7 +3604,7 @@ impl MeshView {
         std::fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
         std::fs::copy(genos_workbench::project_path(&self.dir), genos_workbench::project_path(&dir))
             .map_err(|err| format!("{}: {err}", dir.display()))?;
-        let open = crate::program().mesh_session.ok_or("this program does not link mesh-workbench: run genos-editor")?;
+        let open = crate::program().mesh_session.ok_or("this program does not link mesh-workbench: run genos-mesh")?;
         let mut scratch = open(&dir)?;
         let shown = scratch.execute(&transaction(true))?;
         drop(scratch);
@@ -4355,7 +4355,7 @@ mod tests {
         let cube = genos_mcp::json::parse(r#"{"command":{"command":"cube"}}"#).expect("json");
         if crate::program().mesh_session.is_none() {
             let refused = view.command("mesh_command", &cube, &mut camera, 1.0).expect_err("no session");
-            assert!(refused.contains("genos-editor"), "{refused}");
+            assert!(refused.contains("genos-mesh"), "{refused}");
             let packet = genos_mcp::json::encode(&view.command("mesh_context", &none, &mut camera, 1.0).expect("context"));
             assert!(packet.contains(r#""command":"cube""#) && packet.contains(r#""ok":false"#) && packet.contains("pull this out"), "{packet}");
         }

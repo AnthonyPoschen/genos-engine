@@ -8,12 +8,25 @@ A person, or an agent, opens a scene in the dock, selects an object in the hiera
 
 ## Intent
 
-- The engine does not depend on this crate. `genos-editor-dock` depends on `genos-scene` and `genos-ui`. A `cargo metadata` check fails when a crate under `crates/` that is not itself an editor crate names an editor crate. `deny.toml` bans `genos-editor-dock` except as a dependency of `genos-editor-debug`.
+- The engine does not depend on this crate. `genos-editor-dock` depends on `genos-scene` and `genos-ui`. A `cargo metadata` check fails when a crate under `crates/` that is not itself an editor crate names an editor crate. `deny.toml` bans `genos-editor-dock` except as a dependency of `genos-editor-debug` and `genos-editor`.
 - The dock tree is `genos_ui::dock::editor_tree`. This crate names the leaves Hierarchy, Viewport, Inspector, and Debug.
 - A selection is one scene handle. The hierarchy and the inspector read that handle.
 - A viewport pick hits the nearest wall, square solid, circle solid, or light. The inspector writes one field. Undo restores that edit.
 - A menu label has no explanatory sentence. A tab label is one line and never breaks inside a word. No command is bound only to F1–F12.
 - The debug rows are the settings in `crates/scene-program/menu.txt`. Pages follow the drawer's tabs: first-seen tab order, rows in file order inside a tab, and a later block of the same tab appended to that page.
+
+## The window
+
+`make editor` runs `genos-editor` (`editor/src/main.rs`). It opens the dock over the live picture: Hierarchy on the left, the Viewport, the Inspector on the right, and the Debug pages below. The renderer draws the whole window and the panels are painted over it, so the viewport's picture is the window's picture seen through the Viewport leaf.
+
+- The camera orbits a target: right drag orbits, middle drag pans, the wheel zooms, `F` frames the selection.
+- A left click in the viewport picks through the same camera the renderer draws with (`OrbitCamera::picture`, a full-window gizmo `Picture`). Shift adds to the selection.
+- The selection gets the pose gizmo. `W`, `E`, `R` and the Move, Rotate and Scale buttons on the viewport bar set the mode. A drag previews on the scene and, on release, writes `x`, `y`, `z`, `rotation` or `scale` through `Scene::set_field` as one editor undo step. Undo and Redo are on the bar and on Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y. Ctrl+D duplicates and Delete deletes.
+- A horizontal drag on a number in the Inspector changes it, as one undo step on release.
+- MCP serves on 8765 (`--mcp-port`, else `GENOS_MCP_PORT`). The debug tools run each frame, so the scene edit tools and `screenshot` work; an agent's edit is adopted by the dock.
+- `--frames N --headless --out DIR` writes `DIR/editor.png` and quits.
+
+The mesh viewer is the package's other binary, `genos-mesh` (`make mesh`).
 
 ## Code
 
@@ -37,7 +50,7 @@ Inspector field edits call `Scene::set_field`. The editor step stores the bits a
 
 Rename, duplicate, delete, and a reparent of an object that already has a parent are one editor step. Duplicate copies that object and leaves its children on the original. A reparent that would cycle is refused and pushes no step. Giving a parent to a root is not an undo step: `set_parent` can add the link, and the scene crate keeps the component store private, so the editor cannot clear the link.
 
-Gizmos, play and stop, box select, the asset browser, the console, and MCP tools are later stages. The debug binary has no world picture, so it writes metrics and not a screenshot. The project file format is still undecided, so the dock opens an in-memory demo scene.
+Play and stop, box select, the asset browser, the console, and MCP tools are later stages. The debug binary has no world picture, so it writes metrics and not a screenshot; `genos-editor --frames` writes the picture. Gizmo triangles are not drawn: the strokes are. The project file format is still undecided, so the dock opens an in-memory demo scene.
 
 ## Decisions
 

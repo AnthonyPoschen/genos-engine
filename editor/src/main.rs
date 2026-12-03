@@ -1,135 +1,328 @@
-#![cfg_attr(test, expect(clippy::expect_used, clippy::panic, reason = "a test aborts when a fixture fails"))]
-
-//! The editor: the scene program opened on the mesh scene, with every scene
-//! in its list. A person looks and selects; an agent edits through the MCP
-//! endpoint. The record is `docs/systems/mesh-workbench.md` and the running
-//! list is `docs/systems/editor-checklist.md`.
+//! The editor (`genos-editor`, `make editor`): the dock with the hierarchy,
+//! the viewport, the inspector, and the debug pages over the live picture.
+//! A click in the viewport picks; the selection gets move, rotate, and scale
+//! gizmos; each edit is one undo step. MCP is on port 8765. The mesh viewer
+//! is the other binary of this package, `genos-mesh` (`make mesh`).
 //!
-//! This binary is the one that links mesh-workbench (ADR 0042): it hands the
-//! scene program the way to open a session.
+//! The model is `genos-editor-dock`. This file is the window, the renderer,
+//! and the MCP host around it. The record is `docs/systems/editor/README.md`.
 
-use std::path::Path;
+use std::path::PathBuf;
+use std::time::Instant;
 
-use genos_json::Value;
-use genos_scene_program::{MeshSession, Program};
+use genos_debug::png;
+use genos_editor_dock::{Editor, EditorInput, EditorKey};
+use genos_input::{InputCode, InputSystem};
+use genos_render::{Renderer, ScreenLine, ScreenRect, World};
+use genos_scene::{Camera, Scene};
+use genos_window::{extent_changed, FocusGate, Window};
 
-struct Session(genos_meshbench::Bridge);
+const USAGE: &str = "\
+genos-editor: the scene editor
 
-impl MeshSession for Session {
-    fn execute(&mut self, request: &Value) -> Result<Value, String> {
-        self.0.execute(request)
-    }
+  --size WxH        window size in pixels (default 1280x720)
+  --mcp-port PORT   loopback MCP port (default 8765; GENOS_MCP_PORT applies
+                    only when this is omitted)
+  --frames N        draw N frames, write a screenshot, and quit
+  --headless        open the proof window (no focus, for checks)
+  --out DIR         where --frames writes editor.png (default ./genos-debug/editor)
+  --help            this text
+";
+
+struct Options {
+    size: (u32, u32),
+    mcp_port: Option<u16>,
+    frames: Option<u32>,
+    headless: bool,
+    out: PathBuf,
 }
 
-fn open(dir: &Path) -> Result<Box<dyn MeshSession>, String> {
-    Ok(Box::new(Session(genos_meshbench::Bridge::open(dir)?)))
+fn options() -> Result<Option<Options>, String> {
+    let mut opts = Options {
+        size: (1280, 720),
+        mcp_port: None,
+        frames: None,
+        headless: false,
+        out: PathBuf::from("genos-debug").join("editor"),
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = |flag: &str| args.next().ok_or_else(|| format!("{flag} needs a value"));
+        match arg.as_str() {
+            "--help" | "-h" => {
+                print!("{USAGE}");
+                return Ok(None);
+            }
+            "--size" => {
+                let text = value("--size")?;
+                let (w, h) = text.split_once('x').ok_or("--size is WxH")?;
+                opts.size = (
+                    w.parse().map_err(|_| "--size width is not a number")?,
+                    h.parse().map_err(|_| "--size height is not a number")?,
+                );
+            }
+            "--mcp-port" => {
+                opts.mcp_port = Some(value("--mcp-port")?.parse().map_err(|_| "--mcp-port is not a port")?);
+            }
+            "--frames" => {
+                opts.frames = Some(value("--frames")?.parse().map_err(|_| "--frames is not a count")?);
+            }
+            "--headless" => opts.headless = true,
+            "--out" => opts.out = PathBuf::from(value("--out")?),
+            other => return Err(format!("unknown argument {other}\n{USAGE}")),
+        }
+    }
+    Ok(Some(opts))
+}
+
+/// The scene the debug tools and the MCP edit tools write.
+struct App {
+    world: World,
+}
+
+impl genos_debug::Host for App {
+    fn scene(&mut self) -> &mut Scene {
+        &mut self.world.scene
+    }
 }
 
 fn main() {
-    genos_scene_program::run_program(Program { mesh_session: Some(open), ..Program::EDITOR })
+    genos_window::release_driver_on_process_exit();
+    let code = match run() {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("genos-editor: {err}");
+            1
+        }
+    };
+    genos_window::exit(code)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A scratch workspace for one test, under the system's temporary directory.
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("genos-editor-test-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("scratch");
-        dir
+fn keys(input: &InputSystem) -> Vec<EditorKey> {
+    let key = |code| input.keyboard.pressed(code);
+    let control = input.keyboard.down(InputCode::key_control_left) || input.keyboard.down(InputCode::key_control_right);
+    let shift = input.keyboard.down(InputCode::key_shift_left) || input.keyboard.down(InputCode::key_shift_right);
+    let mut out = Vec::new();
+    if control && key(InputCode::key_z) {
+        out.push(if shift { EditorKey::Redo } else { EditorKey::Undo });
     }
-
-    /// The editing loop with no window: a selection and a note in the mesh
-    /// viewer, one context call, a preview on the linked mesh-workbench, the
-    /// commit, and the mesh checked. `mesh_edit_from_selection.rhai` runs the
-    /// same loop on the running editor.
-    #[test]
-    fn a_selection_and_a_note_become_a_previewed_and_committed_edit() {
-        use genos_scene_program::MeshView;
-        let dir = scratch("edit-loop");
-        let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../debug/scenes/mesh/sample/project.json");
-        std::fs::copy(sample, dir.join("project.json")).expect("sample");
-        genos_scene_program::use_program(Program { mesh_session: Some(open), ..Program::EDITOR });
-        genos_scene_program::set_mesh_out_dir(dir.join("out"));
-        let mut view = MeshView::new(dir.clone(), None);
-        let mut camera = genos_scene::Camera::new(0.0, 4.0, 0.0);
-        let mut call = |view: &mut MeshView, tool: &str, args: &str| -> Value {
-            let args = genos_json::parse(args).expect("json");
-            let reply = view.command(tool, &args, &mut camera, 1.0).unwrap_or_else(|err| panic!("{tool}: {err}"));
-            // An edit answers with a ticket: wait for the session's thread.
-            match reply.get("genos_pending_ticket").and_then(Value::as_u64) {
-                Some(ticket) => loop {
-                    if let Some(done) = view.poll_edit(ticket) {
-                        break done.unwrap_or_else(|err| panic!("{tool}: {err}"));
-                    }
-                    std::thread::yield_now();
-                },
-                None => reply,
+    if control && key(InputCode::key_y) {
+        out.push(EditorKey::Redo);
+    }
+    if control && key(InputCode::key_d) {
+        out.push(EditorKey::Duplicate);
+    }
+    if key(InputCode::key_delete) {
+        out.push(EditorKey::Delete);
+    }
+    if !control {
+        for (code, action) in [
+            (InputCode::key_f, EditorKey::Frame),
+            (InputCode::key_w, EditorKey::Move),
+            (InputCode::key_e, EditorKey::Rotate),
+            (InputCode::key_r, EditorKey::Scale),
+        ] {
+            if key(code) {
+                out.push(action);
             }
-        };
-        let number = |value: &Value, path: &[&str]| path.iter().try_fold(value, |at, key| at.get(key)).and_then(Value::as_f64);
-        let third = |value: &Value| value.as_array().and_then(|v| v.get(2)).and_then(Value::as_f64);
-
-        // The person: the cube's +Z face, and what they want done with it.
-        call(&mut view, "mesh_selection", r#"{"faces":[2],"note":"pull this face out by 30 cm"}"#);
-        // The agent: one packet says what is wanted and what it is about.
-        let context = call(&mut view, "mesh_context", r#"{"screenshot":false}"#);
-        assert_eq!(context.get("intent").and_then(Value::as_str), Some("pull this face out by 30 cm"));
-        let face = context.get("selected_faces").and_then(Value::as_array).and_then(|faces| faces.first()).cloned().expect("the selected face");
-        assert_eq!(face.get("normal").and_then(third), Some(1.0), "it faces +Z");
-        let before = face.get("centre").and_then(third).expect("centre");
-        // Shown first: the workspace does not move, and the picture's mesh has the new side faces.
-        let preview = call(&mut view, "mesh_preview", r#"{"commands":[{"command":"extrude","face":2,"value":[0,0,0.3]}]}"#);
-        assert_eq!(preview.get("previewing"), Some(&Value::Bool(true)), "{}", genos_json::encode(&preview));
-        view.reload(None);
-        let shown = call(&mut view, "mesh_view", "{}");
-        assert_eq!(number(&shown, &["faces"]), Some(18.0), "the preview's mesh: 14 faces and four sides");
-        assert_eq!(number(&shown, &["preview", "commands"]), Some(1.0));
-        let on_disk = std::fs::read_to_string(dir.join("project.json")).expect("project");
-        assert!(on_disk.contains("\"revision\":1") || on_disk.contains("\"revision\": 1"), "the workspace is still at revision 1");
-        // Agreed: one undo step.
-        let committed = call(&mut view, "mesh_preview", r#"{"commit":true}"#);
-        assert_eq!(number(&committed, &["result", "revision"]), Some(2.0), "{}", genos_json::encode(&committed));
-        view.reload(None);
-        let after = call(&mut view, "mesh_context", r#"{"screenshot":false}"#);
-        let now = after.get("selected_faces").and_then(Value::as_array).and_then(|faces| faces.first()).and_then(|face| face.get("centre")).and_then(third).expect("centre");
-        assert!((now - before - 0.3).abs() < 1.0e-6, "the face moved 0.3 m: {before} to {now}");
-        let edits = after.get("recent_edits").and_then(Value::as_array).map_or_default(<[Value]>::to_vec);
-        assert_eq!(edits.len(), 1);
-        assert_eq!(edits[0].get("note").and_then(Value::as_str), Some("pull this face out by 30 cm"), "the edit carries the request");
-        drop(view);
-        let _ = std::fs::remove_dir_all(&dir);
+        }
     }
+    out
+}
 
-    /// The catalogue `mesh_commands` serves, read from the linked
-    /// mesh-workbench with no window: its commands, the tool each goes to,
-    /// and the types its help and its own refusals give the fields.
-    #[test]
-    fn the_command_catalogue_reads_from_the_linked_mesh_workbench() {
-        let dir = scratch("catalogue");
-        let mut session = open(&dir).expect("session");
-        let found = genos_scene_program::read_catalogue(session.as_mut()).expect("catalogue");
-        let _ = std::fs::remove_dir_all(&dir);
-        let of = |name: &str| found.iter().find(|doc| doc.command == name).unwrap_or_else(|| panic!("{name} is not listed"));
-        let kind = |name: &str, field: &str| of(name).types.iter().find(|(named, _)| named == field).map(|(_, kind)| kind.as_str());
-        // The pinned revision documents about 140 commands.
-        assert!(found.len() >= 130, "{} commands", found.len());
-        assert_eq!(of("extrude").fields, ["face", "value"]);
-        // From a table's wording, from an example, from another command, and
-        // from mesh-workbench's own refusal.
-        assert_eq!(kind("extrude", "value"), Some("array"));
-        assert_eq!(kind("animation_set", "clip"), Some("object"));
-        assert_eq!(kind("sweep", "cap_start"), Some("boolean"));
-        assert_eq!(kind("inspect_uv", "offset"), Some("number"));
-        // The rig commands have no table row; their examples list them.
-        assert!(of("rig_set").fields.contains(&"rig".to_string()));
-        // A render mode is not a command.
-        assert!(!found.iter().any(|doc| doc.command == "face_ids"));
-        let fields: usize = found.iter().map(|doc| doc.fields.len()).sum();
-        let typed: usize = found.iter().map(|doc| doc.types.len()).sum();
-        eprintln!("catalogue: {} commands, {typed} of {fields} fields typed", found.len());
-        assert!(typed * 100 >= fields * 84, "{typed} of {fields} fields typed");
+fn place(camera: &mut Camera, editor: &Editor) {
+    let orbit = editor.camera();
+    camera.view_tan = genos_gizmo::DEFAULT_VIEW_TAN;
+    camera.parallel_half = 0.0;
+    camera.captured = false;
+    camera.set_pose(orbit.eye(), orbit.yaw, orbit.pitch);
+}
+
+fn run() -> Result<i32, String> {
+    let Some(opts) = options()? else {
+        return Ok(0);
+    };
+    let mut editor = Editor::new();
+    editor.open_demo();
+    let (width, height) = opts.size;
+    let mut window = if opts.headless {
+        Window::open_proof_on(width, height, None)?
+    } else {
+        Window::open_named_on(width, height, "genos-editor", "Genos editor", None)?
+    };
+    window.install_seat_pump();
+    Renderer::set_blocker(genos_window::seat_enter, genos_window::seat_leave);
+    let first = window.pump();
+    if first.closing {
+        return Ok(0);
     }
+    let (renderer, permit) = Renderer::open(window.display, window.surface, first.width, first.height)?;
+    let mut owner = genos_window::Lifecycle::new(window, renderer, permit);
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut camera = Camera::opening();
+    editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
+    place(&mut camera, &editor);
+    let mut app = App {
+        world: World::from_scene(editor.scene().clone()),
+    };
+    let host = genos_mcp::Host::new(editor.scene().clone(), camera.clone());
+    let port = opts.mcp_port.unwrap_or_else(genos_mcp::listen_port);
+    let server = genos_mcp::Server::start_on(host, port)?;
+    eprintln!("genos-editor mcp {}", server.url());
+    let mut tools = genos_debug::Tools::new();
+    tools.set_out_dir(opts.out.join("shots"));
+    let mut input = InputSystem::new();
+    let mut focus = FocusGate::default();
+    let mut size = (renderer.width(), renderer.height());
+    let mut drawn = 0_u32;
+    let mut clock = Instant::now();
+    loop {
+        let frame = window.pump();
+        if frame.closing {
+            drop(server);
+            return Ok(tools.quit_code().unwrap_or(0));
+        }
+        if frame.minimized {
+            wait_deadline(std::time::Duration::from_millis(16));
+            continue;
+        }
+        if extent_changed(size.0, size.1, frame.width, frame.height) || frame.resized {
+            renderer.resize(frame.width, frame.height)?;
+            size = (renderer.width(), renderer.height());
+        }
+        editor.set_viewport([f32_of(size.0), f32_of(size.1)]);
+        let gated = focus.gate(&frame);
+        input.begin_frame();
+        window.write_devices(&mut input, &gated);
+        let step = editor_input(&frame, &gated, &input);
+        if let Err(err) = editor.input(&step) {
+            eprintln!("genos-editor: {err}");
+        }
+        let read = sync_scene(&mut editor, &mut app, &mut tools, renderer, &mut camera);
+        let overlay = paint_frame(&mut editor, &tools, renderer);
+        drawn = drawn.saturating_add(1);
+        let last = opts.frames.is_some_and(|limit| drawn >= limit);
+        let shot = genos_mcp::take_shot_request();
+        let want = read || shot || last;
+        let now = Instant::now();
+        let frame_ms = now.saturating_duration_since(clock).as_secs_f64() * 1000.0;
+        clock = now;
+        renderer.set_frame_dt(1.0 / 60.0);
+        let draw_at = Instant::now();
+        let pixels = renderer.draw_with_overlay(&app.world, &camera, &overlay, want, false)?;
+        if shot {
+            send_shot(renderer, pixels.as_deref());
+        }
+        tools.after_draw(
+            renderer,
+            pixels.as_deref(),
+            genos_debug::FrameTiming {
+                frame_ms,
+                draw_ms: draw_at.elapsed().as_secs_f64() * 1000.0,
+                gpu_ms: None,
+            },
+        );
+        if last {
+            write_shot(&opts.out, renderer, pixels.as_deref())?;
+            println!("genos-editor frames={drawn}");
+            drop(server);
+            return Ok(0);
+        }
+        if let Some(code) = tools.quit_code() {
+            drop(server);
+            return Ok(code);
+        }
+    }
+}
+
+fn editor_input(frame: &genos_window::Frame, gated: &genos_window::GatedInput, input: &InputSystem) -> EditorInput {
+    let shift = input.keyboard.down(InputCode::key_shift_left) || input.keyboard.down(InputCode::key_shift_right);
+    EditorInput {
+        x: frame.pointer_x,
+        y: frame.pointer_y,
+        buttons: [
+            gated.mouse_left,
+            input.mouse.down(InputCode::mouse_right),
+            input.mouse.down(InputCode::mouse_middle),
+        ],
+        wheel: gated.wheel_y,
+        shift,
+        keys: keys(input),
+    }
+}
+
+/// The dock rectangles, and the gizmo strokes handed to the renderer.
+fn paint_frame(editor: &mut Editor, tools: &genos_debug::Tools, renderer: &mut Renderer) -> Vec<ScreenRect> {
+    let paint = editor.paint();
+    let mut overlay: Vec<ScreenRect> = paint
+        .rects
+        .iter()
+        .map(|p| ScreenRect { x: p.x, y: p.y, w: p.w, h: p.h, color: p.color })
+        .collect();
+    overlay.extend_from_slice(tools.overlay());
+    let lines: Vec<ScreenLine> = paint
+        .strokes
+        .iter()
+        .map(|s| ScreenLine { a: s.a, b: s.b, width: s.width, color: s.color })
+        .collect();
+    renderer.set_overlay_lines(&lines);
+    overlay
+}
+
+/// Wait out a minimized window without a fixed sleep.
+fn wait_deadline(duration: std::time::Duration) {
+    let deadline = Instant::now() + duration;
+    let pair = (std::sync::Mutex::new(()), std::sync::Condvar::new());
+    while Instant::now() < deadline {
+        let guard = pair.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let _ = pair.1.wait_timeout(guard, remaining);
+    }
+}
+
+/// The editor's edits go to the drawn scene; an agent's come back. True
+/// when a debug command needs this frame read back.
+fn sync_scene(editor: &mut Editor, app: &mut App, tools: &mut genos_debug::Tools, renderer: &mut Renderer, camera: &mut Camera) -> bool {
+    if app.world.scene != *editor.scene() {
+        app.world = World::from_scene(editor.scene().clone());
+    }
+    place(camera, editor);
+    let read = tools.before_draw(&mut genos_debug::Ctx {
+        renderer,
+        camera,
+        host: app,
+    });
+    if app.world.scene != *editor.scene() {
+        editor.adopt_scene(app.world.scene.clone());
+        app.world = World::from_scene(editor.scene().clone());
+    }
+    place(camera, editor);
+    read
+}
+
+/// Answer a live `screenshot` with this frame, or ask for the next one.
+fn send_shot(renderer: &Renderer, pixels: Option<&[u8]>) {
+    match pixels {
+        Some(px) if !px.is_empty() => {
+            genos_mcp::finish_shot(&png::encode_png(renderer.width(), renderer.height(), px));
+        }
+        _ => genos_mcp::requeue_shot(),
+    }
+}
+
+/// `--frames`: the last frame as `<out>/editor.png`.
+fn write_shot(out: &std::path::Path, renderer: &Renderer, pixels: Option<&[u8]>) -> Result<(), String> {
+    let Some(px) = pixels else {
+        return Err("the last frame was not read back".into());
+    };
+    std::fs::create_dir_all(out).map_err(|err| err.to_string())?;
+    let path = out.join("editor.png");
+    png::write_png(&path, renderer.width(), renderer.height(), px)?;
+    println!("genos-editor wrote {}", path.display());
+    Ok(())
+}
+
+fn f32_of(value: u32) -> f32 {
+    u16::try_from(value).map_or(f32::from(u16::MAX), f32::from)
 }

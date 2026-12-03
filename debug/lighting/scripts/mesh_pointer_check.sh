@@ -7,25 +7,25 @@
 # This moves the desktop's own pointer and clicks with it, as the pointer-lock
 # test in crates/window does: it focuses the editor's window, moves the cursor
 # with hyprctl, clicks with ydotool, then puts the cursor and the focus back.
-# It needs Hyprland, ydotool and a built genos-editor.
+# It needs Hyprland, ydotool and a built genos-mesh.
 #
 # RUN IT ON PURPOSE, AT THE KEYBOARD. It takes the pointer and the focus for
 # about twenty seconds. An agent does not run this: it hands it to the person.
 set -u
 PORT=18765
-BIN=target/release/genos-editor
+BIN=target/release/genos-mesh
 OUT=genos-debug
 usage() {
   cat <<'HELP'
 mesh_pointer_check.sh [--port PORT] [--bin PATH] [--out DIR]
 
   --port PORT   MCP port the editor is started on (default 18765)
-  --bin PATH    the genos-editor binary (default target/release/genos-editor)
+  --bin PATH    the genos-mesh binary (default target/release/genos-mesh)
   --out DIR     where the scratch workspace and the editor's files go
                 (default genos-debug)
   -h, --help    this text
 
-Starts genos-editor on a copy of the sample workspace, then with the real
+Starts genos-mesh on a copy of the sample workspace, then with the real
 pointer: clicks the cube, drags to orbit, turns the wheel, middle-drags to pan,
 draws a box (right drag, and Control) and a lasso (Alt), clicks the projection's name, and clicks the top bar.
 Prints PASS or FAIL for each and exits 1 on a failure. The pointer and the
