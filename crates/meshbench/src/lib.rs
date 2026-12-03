@@ -13,6 +13,10 @@ use std::path::{Path, PathBuf};
 
 use genos_json::Value;
 
+mod documents;
+
+pub use documents::{Documents, Entry};
+
 /// The most commands one [`Bridge::execute`] call takes as a list.
 /// mesh-workbench's own server takes the same.
 pub const BATCH_MAX: usize = 1024;
@@ -32,7 +36,10 @@ impl Bridge {
     pub fn open(dir: &Path) -> Result<Self, String> {
         let session = gpt_mesh::session::Session::open_workspace(dir.to_path_buf())
             .map_err(|err| format!("{}: {err}", dir.display()))?;
-        Ok(Self { session, dir: dir.to_path_buf() })
+        Ok(Self {
+            session,
+            dir: dir.to_path_buf(),
+        })
     }
 
     /// The workspace directory this session owns.
@@ -77,9 +84,13 @@ impl Bridge {
                     ("replies", genos_json::array(replies)),
                 ]))
             }
-            Value::Array(_) | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {
-                Err(format!("a mesh command is one command object or a list of 1 to {BATCH_MAX}"))
-            }
+            Value::Array(_)
+            | Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_) => Err(format!(
+                "a mesh command is one command object or a list of 1 to {BATCH_MAX}"
+            )),
         }
     }
 
@@ -87,8 +98,8 @@ impl Bridge {
         if !matches!(request, Value::Object(_)) {
             return Err("a mesh command is an object with a command field".into());
         }
-        let theirs: serde_json::Value =
-            serde_json::from_str(&genos_json::encode(request)).map_err(|err| format!("command: {err}"))?;
+        let theirs: serde_json::Value = serde_json::from_str(&genos_json::encode(request))
+            .map_err(|err| format!("command: {err}"))?;
         let reply = self.session.execute(theirs);
         genos_json::parse(&reply.to_string()).map_err(|err| format!("reply: {err}"))
     }
@@ -107,7 +118,8 @@ mod tests {
     use genos_json::Value;
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("genos-meshbench-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("genos-meshbench-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -122,7 +134,11 @@ mod tests {
         )
         .expect("json");
         let reply = bridge.execute(&make).expect("execute");
-        assert_eq!(reply.get("ok").and_then(Value::as_bool), Some(true), "{reply:?}");
+        assert_eq!(
+            reply.get("ok").and_then(Value::as_bool),
+            Some(true),
+            "{reply:?}"
+        );
         assert_eq!(bridge.revision(), 1);
         let project = std::fs::read_to_string(dir.join("project.json")).expect("project.json");
         let project = genos_json::parse(&project).expect("project json");
@@ -143,9 +159,17 @@ mod tests {
         let reply = bridge.execute(&batch).expect("execute");
         assert_eq!(reply.get("ok").and_then(Value::as_bool), Some(false));
         assert_eq!(reply.get("failed_command").and_then(Value::as_u64), Some(1));
-        assert_eq!(reply.get("replies").and_then(Value::as_array).map(<[Value]>::len), Some(2));
+        assert_eq!(
+            reply
+                .get("replies")
+                .and_then(Value::as_array)
+                .map(<[Value]>::len),
+            Some(2)
+        );
         assert_eq!(bridge.revision(), 1, "the third command did not run");
-        assert!(bridge.execute(&genos_json::parse("3").expect("json")).is_err());
+        assert!(bridge
+            .execute(&genos_json::parse("3").expect("json"))
+            .is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
