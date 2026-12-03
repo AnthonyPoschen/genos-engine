@@ -21,6 +21,7 @@ mod reflections;
 mod scene_store;
 mod script;
 mod settings;
+mod transform;
 mod types;
 
 pub use animation::{
@@ -41,6 +42,7 @@ pub use fog::{
     FogVolume,
 };
 pub use fps_counter::{parse_enabled, parse_rate, FpsCli, FpsCounterSettings};
+pub use genos_ecs::SceneHandle;
 pub use genos_math::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 pub use hdr::{
     hdr_flag_needs_value, DisplayTransform, ExposureMode, HdrCli, HdrEnv, HdrSettings, OutputMode,
@@ -62,6 +64,7 @@ pub use lighting::{
     RESTIR_SPATIAL_RADIUS, RESTIR_SPLIT_PASSES,
 };
 pub use menu::{parse_focus_policy, parse_menu_visible, FocusPolicy, MenuCli, MenuSettings};
+pub use transform::{world_matrices, yaw_about_y, LocalTransform};
 pub use particles::{
     apply_particle_arg, particle_flag_needs_value, ParticleCli, ParticleEnv, ParticleLight,
     ParticlePreset, ParticleSettings, DEFAULT_SEED, HIGH_MAX_PARTICLES, LOW_MAX_PARTICLES,
@@ -69,7 +72,7 @@ pub use particles::{
 };
 pub use pose::{
     apply_layers, blend_additive, blend_override, pose_probe_text, sample_pose, write_palette,
-    write_rest, JointIndex, LayerMode, LayerSample, LocalTransform, PoseBuffers, Skeleton,
+    write_rest, JointIndex, LayerMode, LayerSample, JointTransform, PoseBuffers, Skeleton,
     SkeletonError, SkeletonJoint, SkinMatrix,
 };
 pub use reflections::{

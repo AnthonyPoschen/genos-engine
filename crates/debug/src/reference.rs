@@ -1456,7 +1456,6 @@ mod tests {
             ..lamp(0.0, 2.2, 0.0)
         }]);
         cornell.push_solid(genos_scene::Solid {
-            yaw: 0.4,
             shape: genos_scene::Shape::Square,
             position: Vec3::new(0.8, 0.0, -0.8),
             size: 1.0,
@@ -1466,6 +1465,12 @@ mod tests {
             reflectance: -1.0,
             color_mix: -1.0,
         });
+        if let Some(handle) = cornell.solid_handle(cornell.solid_len().saturating_sub(1)) {
+            let _ = cornell.set_rotation(
+                handle,
+                genos_scene::Quat::from_axis_angle(Vec3::Y, 0.4),
+            );
+        }
         let mut sunny = open(
             Vec::new(),
             vec![wall(0.0, 0.0, 2.0, 0.1, [0.9, 0.1, 0.1])],
@@ -1533,7 +1538,6 @@ mod tests {
             position: Vec3::new(x, 0.0, z),
             size: 0.9,
             height: 1.2,
-            yaw: 0.5,
             color: [0.9, 0.3, 0.2],
             absorption: 0.0,
             reflectance: -1.0,
@@ -1543,6 +1547,14 @@ mod tests {
             solid(genos_scene::Shape::Square, -1.2, -1.0),
             solid(genos_scene::Shape::Circle, 1.2, 0.8),
         ]);
+        for index in 0..scene.solid_len() {
+            if let Some(handle) = scene.solid_handle(index) {
+                let _ = scene.set_rotation(
+                    handle,
+                    genos_scene::Quat::from_axis_angle(Vec3::Y, 0.5),
+                );
+            }
+        }
         let setup = |triangles| RefSetup {
             scene: scene.clone(),
             eye: [0.0, 1.6, 2.7],
@@ -1665,12 +1677,14 @@ mod tests {
             position: Vec3::new(0.0, 0.0, 0.0),
             size: 1.5,
             height: 1.2,
-            yaw: 0.3,
             color: [0.9, 0.8, 0.6],
             absorption: 0.0,
             reflectance: -1.0,
             color_mix: -1.0,
         }]);
+        if let Some(handle) = scene.solid_handle(0) {
+            let _ = scene.set_rotation(handle, genos_scene::Quat::from_axis_angle(Vec3::Y, 0.3));
+        }
         let setup = |materials| RefSetup {
             scene: scene.clone(),
             eye: [0.0, 1.6, 2.7],

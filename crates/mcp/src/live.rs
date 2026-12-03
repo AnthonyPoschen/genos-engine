@@ -41,7 +41,8 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use genos_scene::{
-    look_direction, Camera, Floor, Light, Scene, Shape, Solid, Vec3, Wall, PITCH_LIMIT,
+    look_direction, Camera, Floor, Light, LocalTransform, Quat, Scene, Shape, Solid, Vec3, Wall,
+    PITCH_LIMIT,
 };
 
 use crate::json::{self, Value};
@@ -103,6 +104,8 @@ struct Patch {
     look: Option<Vec3>,
     yaw: Option<f32>,
     pitch: Option<f32>,
+    rotation: Option<Quat>,
+    scale: Option<Vec3>,
 }
 
 pub enum ToolResult {
@@ -336,7 +339,7 @@ fn pose(camera: &Camera) -> (Vec3, u32, u32) {
 fn document(inner: &Inner) -> Value {
     let look = look_direction(inner.camera.yaw, inner.camera.pitch);
     json::object([
-        ("floor", floor_value(&inner.scene.floor)),
+        ("floor", floor_value(&inner.scene)),
         (
             "walls",
             json::array(
@@ -344,7 +347,8 @@ fn document(inner: &Inner) -> Value {
                     .scene
                     .walls()
                     .zip(&inner.handles.walls)
-                    .map(|(wall, id)| wall_value(*id, wall))
+                    .enumerate()
+                    .map(|(index, (wall, id))| wall_value(&inner.scene, index, *id, wall))
                     .collect(),
             ),
         ),
@@ -355,7 +359,8 @@ fn document(inner: &Inner) -> Value {
                     .scene
                     .solids()
                     .zip(&inner.handles.solids)
-                    .map(|(solid, id)| solid_value(*id, solid))
+                    .enumerate()
+                    .map(|(index, (solid, id))| solid_value(&inner.scene, index, *id, solid))
                     .collect(),
             ),
         ),
@@ -366,7 +371,8 @@ fn document(inner: &Inner) -> Value {
                     .scene
                     .lights()
                     .zip(&inner.handles.lights)
-                    .map(|(light, id)| light_value(*id, light))
+                    .enumerate()
+                    .map(|(index, (light, id))| light_value(&inner.scene, index, *id, light))
                     .collect(),
             ),
         ),
@@ -382,20 +388,27 @@ fn document(inner: &Inner) -> Value {
     ])
 }
 
-fn floor_value(floor: &Floor) -> Value {
+fn floor_value(scene: &Scene) -> Value {
+    let floor = &scene.floor;
+    let pose = scene.local_transform(scene.floor_handle());
     json::object([
         ("handle", json::string("floor")),
         ("position", vec3_value(floor.position)),
+        ("rotation", quat_value(pose.rotation)),
+        ("scale", vec3_value(pose.scale)),
         ("half_x", json::float(floor.half_x as f64)),
         ("half_z", json::float(floor.half_z as f64)),
         ("color", color_value(floor.color)),
     ])
 }
 
-fn wall_value(id: u64, wall: &Wall) -> Value {
+fn wall_value(scene: &Scene, index: usize, id: u64, wall: &Wall) -> Value {
+    let pose = pose_of(scene, scene.wall_handle(index));
     json::object([
         ("handle", json::string(format!("wall:{id}"))),
         ("position", vec3_value(wall.position)),
+        ("rotation", quat_value(pose.rotation)),
+        ("scale", vec3_value(pose.scale)),
         ("half_x", json::float(wall.half_x as f64)),
         ("half_z", json::float(wall.half_z as f64)),
         ("height", json::float(wall.height as f64)),
@@ -404,11 +417,14 @@ fn wall_value(id: u64, wall: &Wall) -> Value {
     ])
 }
 
-fn solid_value(id: u64, solid: &Solid) -> Value {
+fn solid_value(scene: &Scene, index: usize, id: u64, solid: &Solid) -> Value {
+    let pose = pose_of(scene, scene.solid_handle(index));
     json::object([
         ("handle", json::string(format!("solid:{id}"))),
         ("shape", json::string(shape_name(solid.shape))),
         ("position", vec3_value(solid.position)),
+        ("rotation", quat_value(pose.rotation)),
+        ("scale", vec3_value(pose.scale)),
         ("size", json::float(solid.size as f64)),
         ("height", json::float(solid.height as f64)),
         ("color", color_value(solid.color)),
@@ -416,10 +432,13 @@ fn solid_value(id: u64, solid: &Solid) -> Value {
     ])
 }
 
-fn light_value(id: u64, light: &Light) -> Value {
+fn light_value(scene: &Scene, index: usize, id: u64, light: &Light) -> Value {
+    let pose = pose_of(scene, scene.light_handle(index));
     json::object([
         ("handle", json::string(format!("light:{id}"))),
         ("position", vec3_value(light.position)),
+        ("rotation", quat_value(pose.rotation)),
+        ("scale", vec3_value(pose.scale)),
         ("color", color_value(light.color)),
     ])
 }
@@ -429,6 +448,21 @@ fn shape_name(shape: Shape) -> &'static str {
         Shape::Square => "square",
         Shape::Circle => "circle",
     }
+}
+
+fn pose_of(scene: &Scene, handle: Option<genos_scene::SceneHandle>) -> LocalTransform {
+    handle.map_or_else(LocalTransform::identity, |handle| {
+        scene.local_transform(handle)
+    })
+}
+
+fn quat_value(value: Quat) -> Value {
+    json::array(vec![
+        json::float(value.x as f64),
+        json::float(value.y as f64),
+        json::float(value.z as f64),
+        json::float(value.w as f64),
+    ])
 }
 
 fn vec3_value(value: Vec3) -> Value {
@@ -463,6 +497,7 @@ fn set_object(inner: &mut Inner, arguments: &Value) -> Result<(), String> {
         }
     }
     apply_slot(inner, slot, &patch);
+    apply_pose(inner, slot, &patch);
     if inner.scene == before {
         return Ok(());
     }
@@ -493,6 +528,11 @@ fn spawn_object(inner: &mut Inner, arguments: &Value) -> Result<String, String> 
             apply_wall(&mut wall, &patch);
             let id = inner.handles.alloc();
             inner.scene.push_wall(wall);
+            if let Some(index) = inner.scene.wall_len().checked_sub(1) {
+                if let Some(handle) = inner.scene.wall_handle(index) {
+                    apply_pose_handle(&mut inner.scene, handle, &patch);
+                }
+            }
             inner.handles.walls.push(id);
             inner.camera.attach_scene(&inner.scene);
             format!("wall:{id}")
@@ -500,7 +540,6 @@ fn spawn_object(inner: &mut Inner, arguments: &Value) -> Result<String, String> 
         "solid" => {
             reject_unused(Kind::Solid, &patch)?;
             let mut solid = Solid {
-                yaw: 0.0,
                 shape: Shape::Square,
                 position: Vec3::ZERO,
                 size: 1.0,
@@ -513,6 +552,11 @@ fn spawn_object(inner: &mut Inner, arguments: &Value) -> Result<String, String> 
             apply_solid(&mut solid, &patch);
             let id = inner.handles.alloc();
             inner.scene.push_solid(solid);
+            if let Some(index) = inner.scene.solid_len().checked_sub(1) {
+                if let Some(handle) = inner.scene.solid_handle(index) {
+                    apply_pose_handle(&mut inner.scene, handle, &patch);
+                }
+            }
             inner.handles.solids.push(id);
             inner.camera.attach_scene(&inner.scene);
             format!("solid:{id}")
@@ -528,6 +572,11 @@ fn spawn_object(inner: &mut Inner, arguments: &Value) -> Result<String, String> 
             apply_light(&mut light, &patch);
             let id = inner.handles.alloc();
             inner.scene.push_light(light);
+            if let Some(index) = inner.scene.light_len().checked_sub(1) {
+                if let Some(handle) = inner.scene.light_handle(index) {
+                    apply_pose_handle(&mut inner.scene, handle, &patch);
+                }
+            }
             inner.handles.lights.push(id);
             format!("light:{id}")
         }
@@ -658,6 +707,30 @@ fn apply_slot(inner: &mut Inner, slot: Slot, patch: &Patch) {
     }
 }
 
+fn apply_pose(inner: &mut Inner, slot: Slot, patch: &Patch) {
+    let handle = match slot {
+        Slot::Floor => Some(inner.scene.floor_handle()),
+        Slot::Wall(index) => inner.scene.wall_handle(index),
+        Slot::Solid(index) => inner.scene.solid_handle(index),
+        Slot::Light(index) => inner.scene.light_handle(index),
+    };
+    if let Some(handle) = handle {
+        apply_pose_handle(&mut inner.scene, handle, patch);
+    }
+}
+
+fn apply_pose_handle(scene: &mut Scene, handle: genos_scene::SceneHandle, patch: &Patch) {
+    if let Some(position) = patch.position {
+        let _ = scene.move_object(handle, position.x, position.y, position.z);
+    }
+    if let Some(rotation) = patch.rotation {
+        let _ = scene.set_rotation(handle, rotation);
+    }
+    if let Some(scale) = patch.scale {
+        let _ = scene.set_scale(handle, scale);
+    }
+}
+
 fn apply_floor(floor: &mut Floor, patch: &Patch) {
     if let Some(position) = patch.position {
         floor.position = position;
@@ -729,34 +802,74 @@ fn geometry_changed(before: &Scene, after: &Scene) -> bool {
         || before.floor.position.z != after.floor.position.z
         || before.floor.half_x != after.floor.half_x
         || before.floor.half_z != after.floor.half_z
+        || pose_differs(
+            before,
+            Some(before.floor_handle()),
+            after,
+            Some(after.floor_handle()),
+        )
     {
         return true;
     }
     if before.wall_len() != after.wall_len() || before.solid_len() != after.solid_len() {
         return true;
     }
-    for (left, right) in before.walls().zip(after.walls()) {
+    for (index, (left, right)) in before.walls().zip(after.walls()).enumerate() {
         if left.position.x != right.position.x
             || left.position.z != right.position.z
             || left.half_x != right.half_x
             || left.half_z != right.half_z
             || left.height != right.height
+            || pose_differs(
+                before,
+                before.wall_handle(index),
+                after,
+                after.wall_handle(index),
+            )
         {
             return true;
         }
     }
-    for (left, right) in before.solids().zip(after.solids()) {
+    for (index, (left, right)) in before.solids().zip(after.solids()).enumerate() {
         if left.shape != right.shape
             || left.position.x != right.position.x
             || left.position.y != right.position.y
             || left.position.z != right.position.z
             || left.size != right.size
             || left.height != right.height
+            || pose_differs(
+                before,
+                before.solid_handle(index),
+                after,
+                after.solid_handle(index),
+            )
         {
             return true;
         }
     }
     false
+}
+
+fn pose_differs(
+    before: &Scene,
+    left: Option<genos_scene::SceneHandle>,
+    after: &Scene,
+    right: Option<genos_scene::SceneHandle>,
+) -> bool {
+    let left = left.map(|handle| before.local_transform(handle));
+    let right = right.map(|handle| after.local_transform(handle));
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            left.rotation.x.to_bits() != right.rotation.x.to_bits()
+                || left.rotation.y.to_bits() != right.rotation.y.to_bits()
+                || left.rotation.z.to_bits() != right.rotation.z.to_bits()
+                || left.rotation.w.to_bits() != right.rotation.w.to_bits()
+                || left.scale.x.to_bits() != right.scale.x.to_bits()
+                || left.scale.y.to_bits() != right.scale.y.to_bits()
+                || left.scale.z.to_bits() != right.scale.z.to_bits()
+        }
+        _ => false,
+    }
 }
 
 fn reject_unused(kind: Kind, patch: &Patch) -> Result<(), String> {
@@ -802,6 +915,8 @@ fn reject_camera_only(patch: &Patch) -> Result<(), String> {
         || patch.shape.is_some()
         || patch.color.is_some()
         || patch.absorption.is_some()
+        || patch.rotation.is_some()
+        || patch.scale.is_some()
     {
         return Err("set_camera takes position, yaw, pitch, or look".into());
     }
@@ -833,10 +948,27 @@ fn parse_patch(value: &Value) -> Result<Patch, String> {
                 });
             }
             "color" => patch.color = Some(parse_color(item)?),
+            "rotation" => patch.rotation = Some(parse_quat(item)?),
+            "scale" => patch.scale = Some(parse_vec3(item)?),
             other => return Err(format!("unknown field {other}")),
         }
     }
     Ok(patch)
+}
+
+fn parse_quat(value: &Value) -> Result<Quat, String> {
+    let Some(items) = value.as_array() else {
+        return Err("rotation must be four numbers".into());
+    };
+    if items.len() != 4 {
+        return Err("rotation must be four numbers".into());
+    }
+    Ok(Quat::new(
+        parse_finite(&items[0], "x")?,
+        parse_finite(&items[1], "y")?,
+        parse_finite(&items[2], "z")?,
+        parse_finite(&items[3], "w")?,
+    ))
 }
 
 fn parse_vec3(value: &Value) -> Result<Vec3, String> {

@@ -16,7 +16,8 @@ A game loads glTF 2.0 models (`.gltf`, `.glb`) with PBR metallic-roughness mater
 | Texture page streaming under `VK_EXT_memory_budget` | done (#77) | `crates/load/src/stream.rs`, `pages.rs`, `vram.rs`; tests `crates/render/tests/material_stream.rs` |
 | SDF + six cards `.gbake` | done | `crates/bake` |
 | Scene-file read off the frame thread | done | `run_pumped`, thread `genos-scene-load` |
-| Import document, cook to engine format, package, mesh streaming | missing | this design |
+| Import document, cook to engine format, package, mesh streaming | cook writes `.gcook`, `.gtex`, `.gskin`; package and streaming still this design | `crates/cook`, `crates/load` |
+| Agent source directory (`gsrc`) | prototype, proposed ([ADR 0044](../adr/0044-agent-source-assets.md)) | `crates/source` parses and writes the directory and builds an `ImportDoc`. `genos-cook --source` cooks that directory. |
 | Placing a glTF node tree as scene objects | missing | this design, §6 |
 
 ## 3. Pipeline: import → cook → runtime load
@@ -38,6 +39,16 @@ Three stages, each a pure function of its inputs plus a settings header, so each
 - Prediction / rollback: none. The load is not a predicted simulation step.
 - Determinism: the same package bytes decode to the same meshes, instances, materials, shades and block rects on every machine.
 - Headless server: geometry and materials may load from the package. Textures are not uploaded. A missing BC feature falls back to source geometry and source images. A `mat=` line still returns the stored shade from `load_covered`.
+
+### Source directory (proposed)
+
+[ADR 0044](../adr/0044-agent-source-assets.md). `genos-source` reads and writes a directory an agent can diff. `genos-source check DIR` prints one summary line or the reason the directory was refused. `genos-source rewrite DIR` writes the canonical files back into `DIR`. `genos-source import FILE DIR` writes a glTF, GLB, or OBJ file into that directory. `genos-cook --source DIR` cooks it: `.gcook`, `.gtex`, and `.gskin` when the asset has a rig. The manifest is the source of record. There is no environment variable. `GMT1` stays a cook output.
+
+- Replicated state: none. The directory is a local file.
+- Authority: the machine that has the directory.
+- Prediction / rollback: none.
+- Determinism: the same bytes decode to the same asset, and encoding that asset repeats the bytes.
+- Headless server: the directory can be read with no GPU. This crate does not upload textures.
 
 Dev loop: a `.glb` passed straight to the runtime is imported and cooked on demand into `~/.cache/genos/cook/` (or `--cook-cache`), keyed by hash, then loaded the same way. Shipping uses `Prebuilt` packages only. Hot reload: a changed source hash recooks and swaps the handle's generation; it emits ADR 0013 change records (material edit ≠ geometry rebuild).
 
@@ -136,6 +147,7 @@ Built before the feature, each step lands with its gate red first.
 | Asset never arrives | `asset.list` state + `failed=` reason |
 | VRAM over budget / OOM | `materials refused`, `assets evictions`, the #77 OOM retry |
 | Nondeterministic cook | A2, `genos-asset verify` |
+| Bad source directory (header, hash, path, id, non-finite number) | `genos-source check DIR` |
 | Bad `.gmat` (hash, version, trailer, shade count, image size) | `genos-cook --verify`, `load_covered`'s error, `assets fallback` from `load_covered_or_source` |
 
 ## 12. Deviations flagged

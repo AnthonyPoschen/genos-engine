@@ -252,6 +252,7 @@ dependencies = [
  "genos-bake",
  "genos-load",
  "genos-mesh",
+ "genos-source",
  "intel_tex_2",
  "meshopt",
 ]
@@ -502,6 +503,7 @@ version = "0.1.0"
 dependencies = [
  "genos-audio",
  "genos-ecs",
+ "genos-jobs",
  "genos-json",
  "genos-load",
  "genos-math",
@@ -547,6 +549,13 @@ dependencies = [
  "genos-scene",
  "genos-scene-lib",
  "genos-stress",
+]
+
+[[package]]
+name = "genos-source"
+version = "0.1.0"
+dependencies = [
+ "genos-load",
 ]
 
 [[package]]
