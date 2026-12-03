@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(nums, vec![2, 0, 1], "{text}");
         assert_eq!(
             value.get("debug_rows").and_then(Value::as_i64),
-            Some(5),
+            Some(6),
             "{text}"
         );
         let _ = std::fs::remove_dir_all(&dir);

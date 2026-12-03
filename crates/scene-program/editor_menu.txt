@@ -1,0 +1,23 @@
+# The editor's Game and scene panel. The editor reads this table, not menu.txt:
+# menu.txt is the standalone lighting program's full debugger and stays whole.
+# Same shape as menu.txt: tab | section key | title | open or closed | setting
+# Setting names are menu.txt's, plus reflections_enabled, reflection_water, bloom,
+# and fog_on: one checkbox each, for the Features tab.
+# Every setting left out here is still set by an MCP command; the test in
+# editor_menu.rs lists each one with its command.
+Scene | - | - | open | scene
+Scene | - | - | open | checkpoint
+Scene | - | - | open | view
+Scene | - | - | open | lighting_preset
+Scene | - | - | open | sky
+Scene | - | - | open | review
+Features | - | - | open | lighting_emissive
+Features | - | - | open | reflections_enabled
+Features | - | - | open | reflection_water
+Features | - | - | open | bloom
+Features | - | - | open | fog_on
+Perf | - | - | open | fps
+Perf | - | - | open | stall
+Perf | - | - | open | gi_passes
+Perf | - | - | open | gi_work
+Perf | - | - | open | fog_ms
