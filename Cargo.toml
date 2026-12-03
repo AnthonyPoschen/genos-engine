@@ -26,6 +26,7 @@ members = [
     "crates/restir-ref",
     "crates/restir-gpu",
     "crates/load",
+    "crates/source",
     "crates/load-check",
     "crates/cook",
     "crates/audio",

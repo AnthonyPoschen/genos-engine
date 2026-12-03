@@ -33,7 +33,7 @@ Each record uses these headings:
 - [Bake](bake.md) owns the import-time GI data per mesh: sparse SDFs, surface cache cards and their cache.
 - [Loading](loading.md) owns images, textures, texture maps, meshes, animations, PCM samples, and fonts.
 - [Animation](animation.md) owns glTF skins, clip sampling, blends, the state machine, root motion, and the foot IK hook ([ADR 0038](../adr/0038-animation-adopts-design-and-fills-gaps.md)).
-- [Asset loading](asset-loading.md) is the design for import, offline cook, and async streaming of glTF models (ADR 0020).
+- [Asset loading](asset-loading.md) is the design for import, offline cook, and async streaming of glTF models (ADR 0020). A proposed editable source directory is [ADR 0044](../adr/0044-agent-source-assets.md) (`genos-source`).
 - [Editor status](editor-status.md) says where the editor stands and what is missing.
 - [Agent inspection](editor/agent-inspection.md) is the MCP catalogue of entities, assets and the current picture.
 - [Editor checklist](editor-checklist.md) is the running list for the editor and mesh work: the decisions, what is done, and what is next.

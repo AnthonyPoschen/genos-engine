@@ -1,0 +1,12 @@
+[package]
+name = "genos-source"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Text source assets an agent can diff, and the cook input they become"
+
+[lints]
+workspace = true
+
+[dependencies]
+genos-load = { path = "../load" }
