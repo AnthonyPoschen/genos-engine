@@ -23,7 +23,7 @@ fn bits(editor: &Editor) -> i64 {
 fn kind_of(editor: &Editor) -> String {
     let report = genos_json::parse(&editor.inspect()).expect("json");
     report
-        .get("inspector_kind")
+        .get("selection_kind")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string()
@@ -82,31 +82,11 @@ fn a_cycle_reparent_writes_nothing() {
 }
 
 #[test]
-fn drag_reparent_undo_restores_the_parent() {
+fn reparent_undo_restores_the_parent() {
     let mut editor = demo();
-    let report = genos_json::parse(&editor.inspect()).expect("json");
-    let hierarchy = report
-        .get("leaves")
-        .and_then(Value::as_array)
-        .expect("leaves")
-        .iter()
-        .find(|leaf| leaf.get("name").and_then(Value::as_str) == Some("hierarchy"))
-        .expect("hierarchy")
-        .clone();
-    let x = hierarchy.get("x").and_then(Value::as_f64).expect("x") + 4.0;
-    let top = hierarchy.get("y").and_then(Value::as_f64).expect("y");
-    let solid_y = top + 20.0 * 2.0 + 4.0;
-    let floor_y = top + 4.0;
     editor
-        .drive(&format!(
-            r#"{{"do":"pointer","x":{x},"y":{solid_y},"down":true}}"#
-        ))
-        .expect("down");
-    editor
-        .drive(&format!(
-            r#"{{"do":"pointer","x":{x},"y":{floor_y},"down":false}}"#
-        ))
-        .expect("up");
+        .drive(r#"{"do":"reparent","child":"Solid 1","parent":"Floor"}"#)
+        .expect("reparent");
     let report = genos_json::parse(&editor.inspect()).expect("json");
     let rows = report.get("rows").and_then(Value::as_array).expect("rows");
     let solid_at = rows

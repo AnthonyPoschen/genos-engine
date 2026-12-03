@@ -289,3 +289,28 @@ fn the_wheel_scrolls_a_long_bill_and_a_new_selection_starts_at_the_top() {
     editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#).expect("select");
     assert!(editor.bill_pixel("Object").is_some());
 }
+
+#[test]
+fn the_editor_has_no_hierarchy_leaf_and_p_selects_the_parent() {
+    let mut editor = Editor::new();
+    editor.open_demo();
+    editor.set_viewport(VIEW);
+    let report = genos_json::parse(&editor.inspect()).expect("json");
+    let names: Vec<&str> = report
+        .get("leaves")
+        .and_then(Value::as_array)
+        .expect("leaves")
+        .iter()
+        .filter_map(|leaf| leaf.get("name").and_then(Value::as_str))
+        .collect();
+    assert_eq!(names, ["viewport", "selection", "debug"]);
+    editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#).expect("select");
+    editor
+        .input(&EditorInput {
+            keys: vec![genos_editor_dock::EditorKey::SelectParent],
+            ..EditorInput::default()
+        })
+        .expect("p");
+    let rows = bill(&editor);
+    assert_eq!(value_of(&rows, "Object"), "Wall 1");
+}

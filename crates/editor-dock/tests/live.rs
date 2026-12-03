@@ -32,7 +32,7 @@ fn a_click_on_the_light_through_the_orbit_camera_selects_it() {
     let at = editor.project(Vec3::new(0.0, 2.0, 0.0)).expect("light in view");
     click(&mut editor, at);
     let value = report(&editor);
-    assert_eq!(value.get("inspector_kind").and_then(Value::as_str), Some("light"), "{at:?}");
+    assert_eq!(value.get("selection_kind").and_then(Value::as_str), Some("light"), "{at:?}");
 }
 
 #[test]
