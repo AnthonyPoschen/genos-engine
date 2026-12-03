@@ -1,0 +1,199 @@
+//! The report as JSON. Id lists show the first 20, with the full count beside them.
+
+use genos_json::{array, float, int, object, string, Value};
+
+use crate::{budget, skin, topology, uv};
+
+pub(crate) fn num(n: usize) -> Value {
+    int(i64::try_from(n).unwrap_or(i64::MAX))
+}
+
+pub(crate) fn ids(list: &[u64]) -> Value {
+    array(
+        list.iter()
+            .take(20)
+            .map(|&id| int(i64::try_from(id).unwrap_or(i64::MAX)))
+            .collect(),
+    )
+}
+
+pub(crate) fn pairs(list: &[[u64; 2]]) -> Value {
+    array(list.iter().take(20).map(|p| ids(p)).collect())
+}
+
+pub(crate) fn topology(t: &topology::Topology) -> Value {
+    object([
+        ("vertices", num(t.vertices)),
+        ("faces", num(t.faces)),
+        ("triangles", num(t.triangles)),
+        ("boundary_loops", num(t.boundary_loops)),
+        ("boundary_edges", num(t.boundary_edges)),
+        ("non_manifold_edges", num(t.non_manifold_edges.len())),
+        ("non_manifold_sample", pairs(&t.non_manifold_edges)),
+        ("inconsistent_winding", num(t.inconsistent_winding.len())),
+        (
+            "inconsistent_winding_sample",
+            pairs(&t.inconsistent_winding),
+        ),
+        ("degenerate_faces", num(t.degenerate_faces.len())),
+        ("degenerate_sample", ids(&t.degenerate_faces)),
+        ("duplicate_faces", num(t.duplicate_faces.len())),
+        ("loose_vertices", num(t.loose_vertices.len())),
+        ("loose_sample", ids(&t.loose_vertices)),
+        ("missing_vertex_faces", num(t.missing_vertex_faces.len())),
+    ])
+}
+
+pub(crate) fn uv(u: &uv::Uv) -> Value {
+    let density = u.density.as_ref().map_or(Value::Null, |d| {
+        object([
+            ("min", float(d.min)),
+            ("median", float(d.median)),
+            ("max", float(d.max)),
+            ("ratio", float(d.ratio)),
+        ])
+    });
+    object([
+        ("unmapped", genos_json::bool(u.unmapped)),
+        ("mapped_faces", num(u.mapped_faces)),
+        ("incomplete_faces", num(u.incomplete_faces.len())),
+        ("degenerate_faces", num(u.degenerate_faces.len())),
+        ("mirrored_faces", num(u.mirrored_faces)),
+        ("out_of_range_faces", num(u.out_of_range_faces)),
+        ("stretch_mean", float(u.stretch_mean)),
+        ("stretch_p95", float(u.stretch_p95)),
+        (
+            "worst",
+            array(
+                u.worst
+                    .iter()
+                    .map(|w| {
+                        object([
+                            ("face", int(i64::try_from(w.face).unwrap_or(i64::MAX))),
+                            ("stretch", float(w.stretch)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("texel_density_px_per_unit", density),
+    ])
+}
+
+pub(crate) fn skin(s: &skin::Skin) -> Value {
+    object([
+        ("bones", num(s.bones)),
+        ("weighted_vertices", num(s.weighted_vertices)),
+        ("unweighted_vertices", num(s.unweighted_vertices.len())),
+        ("unweighted_sample", ids(&s.unweighted_vertices)),
+        ("off_sum_vertices", num(s.off_sum_vertices.len())),
+        ("over_four_influences", num(s.over_influence_vertices)),
+        ("unknown_bone_references", num(s.unknown_bone_references)),
+        (
+            "unused_bones",
+            array(s.unused_bones.iter().map(|n| string(n.clone())).collect()),
+        ),
+        (
+            "bones_outside_bounds",
+            array(
+                s.bones_outside_bounds
+                    .iter()
+                    .map(|n| string(n.clone()))
+                    .collect(),
+            ),
+        ),
+        (
+            "mirror_error",
+            s.mirror_error.as_ref().map_or(Value::Null, |(e, a, b)| {
+                object([
+                    ("distance", float(*e)),
+                    ("left", string(a.clone())),
+                    ("right", string(b.clone())),
+                ])
+            }),
+        ),
+        ("nearest_bone_mismatches", num(s.mismatches.len())),
+        (
+            "mismatch_sample",
+            array(
+                s.mismatches
+                    .iter()
+                    .take(10)
+                    .map(|m| {
+                        object([
+                            ("vertex", int(i64::try_from(m.vertex).unwrap_or(i64::MAX))),
+                            ("dominant", string(m.dominant.clone())),
+                            (
+                                "nearest",
+                                array(m.nearest.iter().map(|n| string(n.clone())).collect()),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "per_bone",
+            array(
+                s.per_bone
+                    .iter()
+                    .map(|b| {
+                        object([
+                            ("bone", string(b.name.clone())),
+                            ("vertices", num(b.vertices)),
+                            ("peak", float(b.peak)),
+                            ("above_half", num(b.above_half)),
+                            ("far_dominated", num(b.far_dominated)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+pub(crate) fn pose(p: &skin::Pose) -> Value {
+    object([
+        ("poses", num(p.poses)),
+        ("limit", float(p.limit)),
+        ("edges_over_limit", num(p.edges_over_limit)),
+        (
+            "worst_per_bone",
+            array(
+                p.worst_per_bone
+                    .iter()
+                    .take(10)
+                    .map(|w| {
+                        object([
+                            ("bone", string(w.bone.clone())),
+                            ("pose", string(w.pose.clone())),
+                            ("edge", ids(&w.edge)),
+                            ("ratio", float(w.ratio)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+pub(crate) fn budget(b: &budget::Budget) -> Value {
+    object([
+        ("budget", b.budget.map_or(Value::Null, num)),
+        (
+            "levels",
+            array(
+                b.levels
+                    .iter()
+                    .map(|l| {
+                        object([
+                            ("lod", int(i64::from(l.lod))),
+                            ("objects", num(l.objects)),
+                            ("triangles", num(l.triangles)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ])
+}
