@@ -4,6 +4,7 @@
 //! Positions and directions use `genos-math`.
 
 mod animation;
+mod edit;
 mod camera;
 mod codimation;
 mod debug_settings;
@@ -13,6 +14,7 @@ mod fps_counter;
 mod hdr;
 mod hierarchy;
 mod lighting;
+mod live_script;
 mod menu;
 mod objects;
 mod particles;
@@ -79,6 +81,8 @@ pub use reflections::{
     check_reflection_arg, reflection_flag_needs_value, Caustics, ReflectionCli, ReflectionEnv,
     ReflectionSettings, ReflectionTracer,
 };
+pub use edit::EditError;
+pub use live_script::eval;
 pub use script::{load_path, load_str};
 pub use settings::EngineSettings;
 pub use types::{

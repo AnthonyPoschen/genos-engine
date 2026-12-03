@@ -41,8 +41,8 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use genos_scene::{
-    look_direction, Camera, Floor, Light, LocalTransform, Quat, Scene, Shape, Solid, Vec3, Wall,
-    PITCH_LIMIT,
+    look_direction, Camera, Light, LocalTransform, Quat, Scene, SceneHandle, Shape, Solid,
+    Vec3, Wall, PITCH_LIMIT,
 };
 
 use crate::json::{self, Value};
@@ -486,7 +486,7 @@ fn set_object(inner: &mut Inner, arguments: &Value) -> Result<(), String> {
     let patch = parse_patch(&without(arguments, &["handle"])?)?;
     let slot = find(inner, handle).ok_or_else(|| format!("unknown handle {handle}"))?;
     reject_unused(slot.kind(), &patch)?;
-    let before = inner.scene.clone();
+    let object = scene_handle(inner, slot).ok_or_else(|| format!("unknown handle {handle}"))?;
     if let Slot::Solid(index) = slot {
         if patch.position.is_some()
             || patch.shape.is_some()
@@ -496,16 +496,117 @@ fn set_object(inner: &mut Inner, arguments: &Value) -> Result<(), String> {
             inner.camera.release_codimation(index);
         }
     }
-    apply_slot(inner, slot, &patch);
-    apply_pose(inner, slot, &patch);
-    if inner.scene == before {
+    let mut touch = Touch { changed: false, geometry: false };
+    write_patch(&mut inner.scene, object, slot, &patch, &mut touch)?;
+    if !touch.changed {
         return Ok(());
     }
-    if geometry_changed(&before, &inner.scene) {
+    if touch.geometry {
         inner.camera.attach_scene(&inner.scene);
     }
     touch_scene(inner);
     Ok(())
+}
+
+fn scene_handle(inner: &Inner, slot: Slot) -> Option<SceneHandle> {
+    match slot {
+        Slot::Floor => Some(inner.scene.floor_handle()),
+        Slot::Wall(index) => inner.scene.wall_handle(index),
+        Slot::Solid(index) => inner.scene.solid_handle(index),
+        Slot::Light(index) => inner.scene.light_handle(index),
+    }
+}
+
+struct Touch {
+    changed: bool,
+    geometry: bool,
+}
+
+fn write_patch(
+    scene: &mut Scene,
+    handle: SceneHandle,
+    slot: Slot,
+    patch: &Patch,
+    touch: &mut Touch,
+) -> Result<(), String> {
+    if let Some(position) = patch.position {
+        let across = !matches!(slot, Slot::Light(_));
+        let vertical = matches!(slot, Slot::Solid(_));
+        write_one(scene, handle, "x", &format!("{}", position.x), across, touch)?;
+        write_one(scene, handle, "y", &format!("{}", position.y), vertical, touch)?;
+        write_one(scene, handle, "z", &format!("{}", position.z), across, touch)?;
+    }
+    if let Some(value) = patch.half_x {
+        write_one(scene, handle, "half_x", &format!("{value}"), true, touch)?;
+    }
+    if let Some(value) = patch.half_z {
+        write_one(scene, handle, "half_z", &format!("{value}"), true, touch)?;
+    }
+    if let Some(value) = patch.height {
+        write_one(scene, handle, "height", &format!("{value}"), true, touch)?;
+    }
+    if let Some(value) = patch.size {
+        write_one(scene, handle, "size", &format!("{value}"), true, touch)?;
+    }
+    if let Some(shape) = patch.shape {
+        let name = match shape {
+            Shape::Square => "square",
+            Shape::Circle => "circle",
+        };
+        write_one(scene, handle, "shape", name, true, touch)?;
+    }
+    if let Some([red, green, blue]) = patch.color {
+        let text = format!("{red} {green} {blue}");
+        write_one(scene, handle, "color", &text, false, touch)?;
+    }
+    if let Some(value) = patch.absorption {
+        write_one(scene, handle, "absorption", &format!("{value}"), false, touch)?;
+    }
+    if let Some(rotation) = patch.rotation {
+        let text = format!(
+            "{} {} {} {}",
+            rotation.x, rotation.y, rotation.z, rotation.w
+        );
+        write_one(scene, handle, "rotation", &text, true, touch)?;
+    }
+    if let Some(scale) = patch.scale {
+        let text = format!("{} {} {}", scale.x, scale.y, scale.z);
+        write_one(scene, handle, "scale", &text, true, touch)?;
+    }
+    Ok(())
+}
+
+fn write_one(
+    scene: &mut Scene,
+    handle: SceneHandle,
+    field: &str,
+    value: &str,
+    counts_geometry: bool,
+    touch: &mut Touch,
+) -> Result<(), String> {
+    match scene.set_field(handle, field, value) {
+        Ok(true) => {
+            touch.changed = true;
+            if counts_geometry {
+                touch.geometry = true;
+            }
+            Ok(())
+        }
+        Ok(false) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn apply_pose_handle(scene: &mut Scene, handle: SceneHandle, patch: &Patch) {
+    if let Some(position) = patch.position {
+        let _ = scene.move_object(handle, position.x, position.y, position.z);
+    }
+    if let Some(rotation) = patch.rotation {
+        let _ = scene.set_rotation(handle, rotation);
+    }
+    if let Some(scale) = patch.scale {
+        let _ = scene.set_scale(handle, scale);
+    }
 }
 
 fn spawn_object(inner: &mut Inner, arguments: &Value) -> Result<String, String> {
@@ -698,54 +799,6 @@ impl Slot {
     }
 }
 
-fn apply_slot(inner: &mut Inner, slot: Slot, patch: &Patch) {
-    match slot {
-        Slot::Floor => apply_floor(&mut inner.scene.floor, patch),
-        Slot::Wall(index) => apply_wall(inner.scene.wall_mut(index), patch),
-        Slot::Solid(index) => apply_solid(inner.scene.solid_mut(index), patch),
-        Slot::Light(index) => apply_light(inner.scene.light_mut(index), patch),
-    }
-}
-
-fn apply_pose(inner: &mut Inner, slot: Slot, patch: &Patch) {
-    let handle = match slot {
-        Slot::Floor => Some(inner.scene.floor_handle()),
-        Slot::Wall(index) => inner.scene.wall_handle(index),
-        Slot::Solid(index) => inner.scene.solid_handle(index),
-        Slot::Light(index) => inner.scene.light_handle(index),
-    };
-    if let Some(handle) = handle {
-        apply_pose_handle(&mut inner.scene, handle, patch);
-    }
-}
-
-fn apply_pose_handle(scene: &mut Scene, handle: genos_scene::SceneHandle, patch: &Patch) {
-    if let Some(position) = patch.position {
-        let _ = scene.move_object(handle, position.x, position.y, position.z);
-    }
-    if let Some(rotation) = patch.rotation {
-        let _ = scene.set_rotation(handle, rotation);
-    }
-    if let Some(scale) = patch.scale {
-        let _ = scene.set_scale(handle, scale);
-    }
-}
-
-fn apply_floor(floor: &mut Floor, patch: &Patch) {
-    if let Some(position) = patch.position {
-        floor.position = position;
-    }
-    if let Some(half_x) = patch.half_x {
-        floor.half_x = half_x;
-    }
-    if let Some(half_z) = patch.half_z {
-        floor.half_z = half_z;
-    }
-    if let Some(color) = patch.color {
-        floor.color = color;
-    }
-}
-
 fn apply_wall(wall: &mut Wall, patch: &Patch) {
     if let Some(position) = patch.position {
         wall.position = position;
@@ -794,81 +847,6 @@ fn apply_light(light: &mut Light, patch: &Patch) {
     }
     if let Some(color) = patch.color {
         light.color = color;
-    }
-}
-
-fn geometry_changed(before: &Scene, after: &Scene) -> bool {
-    if before.floor.position.x != after.floor.position.x
-        || before.floor.position.z != after.floor.position.z
-        || before.floor.half_x != after.floor.half_x
-        || before.floor.half_z != after.floor.half_z
-        || pose_differs(
-            before,
-            Some(before.floor_handle()),
-            after,
-            Some(after.floor_handle()),
-        )
-    {
-        return true;
-    }
-    if before.wall_len() != after.wall_len() || before.solid_len() != after.solid_len() {
-        return true;
-    }
-    for (index, (left, right)) in before.walls().zip(after.walls()).enumerate() {
-        if left.position.x != right.position.x
-            || left.position.z != right.position.z
-            || left.half_x != right.half_x
-            || left.half_z != right.half_z
-            || left.height != right.height
-            || pose_differs(
-                before,
-                before.wall_handle(index),
-                after,
-                after.wall_handle(index),
-            )
-        {
-            return true;
-        }
-    }
-    for (index, (left, right)) in before.solids().zip(after.solids()).enumerate() {
-        if left.shape != right.shape
-            || left.position.x != right.position.x
-            || left.position.y != right.position.y
-            || left.position.z != right.position.z
-            || left.size != right.size
-            || left.height != right.height
-            || pose_differs(
-                before,
-                before.solid_handle(index),
-                after,
-                after.solid_handle(index),
-            )
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn pose_differs(
-    before: &Scene,
-    left: Option<genos_scene::SceneHandle>,
-    after: &Scene,
-    right: Option<genos_scene::SceneHandle>,
-) -> bool {
-    let left = left.map(|handle| before.local_transform(handle));
-    let right = right.map(|handle| after.local_transform(handle));
-    match (left, right) {
-        (Some(left), Some(right)) => {
-            left.rotation.x.to_bits() != right.rotation.x.to_bits()
-                || left.rotation.y.to_bits() != right.rotation.y.to_bits()
-                || left.rotation.z.to_bits() != right.rotation.z.to_bits()
-                || left.rotation.w.to_bits() != right.rotation.w.to_bits()
-                || left.scale.x.to_bits() != right.scale.x.to_bits()
-                || left.scale.y.to_bits() != right.scale.y.to_bits()
-                || left.scale.z.to_bits() != right.scale.z.to_bits()
-        }
-        _ => false,
     }
 }
 

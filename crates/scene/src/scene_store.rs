@@ -42,6 +42,10 @@ impl Scene {
             solid_order: Vec::new(),
             light_order: Vec::new(),
             cycle_rejects: 0,
+            edits: crate::edit::UndoRing::default(),
+            full_compares: 0,
+            rhai_calls: 0,
+            jobs: genos_jobs::JobSettings::low(),
             poses: crate::types::PoseCache::new(),
             ceiling: None,
             sky: None,
@@ -89,6 +93,7 @@ impl Scene {
         scene.hdr.clone_from(&self.hdr);
         scene.fog.clone_from(&self.fog);
         scene.particles.clone_from(&self.particles);
+        scene.jobs = self.jobs;
         scene
     }
 
@@ -442,6 +447,7 @@ impl PartialEq for Scene {
             && self.hdr == other.hdr
             && self.fog == other.fog
             && self.particles == other.particles
+            && self.jobs == other.jobs
             && self.walls().eq(other.walls())
             && self.solids().eq(other.solids())
             && self.lights().eq(other.lights())
@@ -481,6 +487,7 @@ impl std::fmt::Debug for Scene {
             .field("hdr", &self.hdr)
             .field("fog", &self.fog)
             .field("particles", &self.particles)
+            .field("jobs", &self.jobs)
             .finish()
     }
 }
