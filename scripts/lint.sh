@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Workspace lint: clippy, the lossy-cast ceiling, cargo-deny, semgrep,
-# shader constants, and the env-mirror registry.
+# shader constants, the file-size ceiling, and the env-mirror registry.
 # The manifest is virtual, so clippy needs --workspace. `-- -D warnings`
 # matches the workspace rust lint `warnings = "deny"`.
 set -euo pipefail
@@ -14,6 +14,8 @@ fi
 
 python3 scripts/lint-env-mirrors.py --self-test
 python3 scripts/lint-baseline-growth.py --self-test
+bash scripts/max-file-size.sh --self-test
+bash scripts/max-file-size.sh
 python3 scripts/tests/test_git_hooks.py
 python3 scripts/tests/test_quit_gap_needed.py
 python3 scripts/verdict/tests/test_4070.py

@@ -43,6 +43,9 @@ jobs:
           python3 -m venv "${RUNNER_TEMP}/semgrep"
           "${RUNNER_TEMP}/semgrep/bin/pip" install --disable-pip-version-check 'semgrep==1.184.0'
           echo "${RUNNER_TEMP}/semgrep/bin" >> "$GITHUB_PATH"
+      # File size and the compose SPIR-V ceiling run inside lint.sh
+      # (scripts/max-file-size.sh). Raising a recorded ceiling is the
+      # baseline-growth job, and that commit may only touch baseline files.
       - name: lint
         run: ./scripts/lint.sh
 

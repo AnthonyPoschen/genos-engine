@@ -249,22 +249,60 @@ float shade(float x) {
 
 Move each literal onto a `const` or `#define` and lower that file's count. A new shader with a bare fraction fails immediately. Start outside `lighting_cache.glsl`.
 
-## Baseline growth (proposal)
+## File size
 
-Status: a proposal for Anthony to confirm through Skills before anyone treats it as a rule. It is not a standing permission to raise a ceiling. The repository labels today are the GitHub defaults. There is no owner-approval label. This change does not create one, and it does not edit `lint/lossy-cast-baseline.txt` or `lint/shader-magic-baseline.txt`.
+`scripts/max-file-size.sh`, added 2026-12-01. The lint job runs it from `scripts/lint.sh`. Tracked `.rs`, `.glsl`, `.comp`, `.vert`, and `.frag` files may be at most **102400 bytes (100 KiB)**. `.comp`, `.vert`, and `.frag` are the other shader sources the shader-constant lint already reads. None of those three are over the limit today.
 
-`scripts/lint-baseline-growth.py` compares those two files, and any other `lint/*baseline*.txt`, at the pull request head with the same paths at the merge-base of the event's `pull_request.base.sha` and `pull_request.head.sha`. The base SHA is the pull request's base, including a base that is not `master`. An added entry is a path whose last-wins count went up. That includes a new path that replaces a renamed one, and a git rename of the baseline file itself (`git diff -M20%`). A rewrite below that similarity is a new file, so every entry on it is an addition. A lower count, a deleted path, a reorder, or a duplicate line that does not change the last-wins count passes with no label. A new path whose count is `0` does not raise the ceiling the linters enforce (`missing` is already `0`), so it is not an addition.
+`lint/max-file-size.txt` lists every file already over that limit, and the byte size it may not grow past. A file that is not listed fails at the first byte over 102400. A listed file fails when it is larger than its recorded size. A smaller file passes. `--update` lowers a recorded size to the file's current size and drops an entry that is back at or under 102400. It never raises a number and it never adds a path.
 
-When an entry is added, the proposed gate requires both of these:
+Measured 2026-12-01, working-tree bytes:
 
-1. The pull request carries the label `baseline-growth-approved`. That is the default of `--label`. `GENOS_BASELINE_GROWTH_LABEL` is the environment mirror and applies only when `--label` is omitted. The argument wins when both are set. The label is not on the repository. Confirm the exact name before depending on it.
+| File | Bytes |
+|---|---:|
+| `crates/render/src/gpu.rs` | 401034 |
+| `crates/render/shaders/lighting_cache.glsl` | 339837 |
+| `crates/render/src/lighting_gpu.rs` | 328912 |
+| `crates/scene-program/src/lib.rs` | 239478 |
+| `crates/scene-program/src/mesh_view.rs` | 223948 |
+| `debug/single-frame-cascade/src/main.rs` | 175810 |
+| `crates/debug/src/tools.rs` | 171881 |
+| `examples/stress/tests/cache_energy.rs` | 152014 |
+| `crates/scene/src/lighting.rs` | 133874 |
+| `examples/stress/src/gi_check/room_blotch.rs` | 127522 |
+| `crates/render/src/gpu/particle_pass.rs` | 109132 |
+| `crates/render/shaders/cone_common.glsl` | 103333 |
+
+```bash
+./scripts/max-file-size.sh --update
+```
+
+`--max-bytes` wins over `GENOS_MAX_FILE_BYTES`. `--baseline` wins over `GENOS_MAX_FILE_BASELINE`. `--compose-source` wins over `GENOS_COMPOSE_CEILING_SOURCE`. The variable applies only when its argument was omitted.
+
+### Compose SPIR-V ceiling
+
+The picture-compose test in `crates/render/src/lighting_gpu.rs` is `LIGHTING_COMPOSE_SPV.len() < N`. On 2026-11-17 `33712da3` raised `N` from 248000 to 256000 (17:04 UTC, 18 Nov in Australia). `fc68f175` folded the slot count and put `N` back to 248000 the same day. Master still says 248000. This change does not edit that test.
+
+`compose-spirv-ceiling 248000` in `lint/max-file-size.txt` is that `N`. The script reads the constant. A higher constant fails. A lower constant passes, and `--update` lowers the recorded ceiling to match. The recorded number is the ceiling. It does not go up through `--update`.
+
+Raising `compose-spirv-ceiling`, or any other recorded size, is the baseline-growth gate below.
+
+## Baseline growth
+
+The label `baseline-growth-approved` is on the repository. It is not a standing permission to raise a ceiling. This change does not edit `lint/lossy-cast-baseline.txt` or `lint/shader-magic-baseline.txt`.
+
+`scripts/lint-baseline-growth.py` compares those two files, `lint/max-file-size.txt`, and any other `lint/*baseline*.txt`, at the pull request head with the same paths at the merge-base of the event's `pull_request.base.sha` and `pull_request.head.sha`. The base SHA is the pull request's base, including a base that is not `master`. An added entry is a path whose last-wins count went up. That includes a new path that replaces a renamed one, and a git rename of the baseline file itself (`git diff -M20%`). A rewrite below that similarity is a new file, so every entry on it is an addition. A lower count, a deleted path, a reorder, or a duplicate line that does not change the last-wins count passes with no label. A new path whose count is `0` does not raise the ceiling the linters enforce (`missing` is already `0`), so it is not an addition.
+
+When an entry is added, the gate requires all of these:
+
+1. The pull request carries the label `baseline-growth-approved`. That is the default of `--label`. `GENOS_BASELINE_GROWTH_LABEL` is the environment mirror and applies only when `--label` is omitted. The argument wins when both are set.
 2. The line immediately above that entry is `# owner: <who> — <why>`. `<who>` and `<why>` are non-empty. The dash is U+2014 EM DASH. One comment covers the one entry on the next line. A blank line, a second entry, or a hyphen does not count. The check requires the why to be non-empty. It does not grade the sentence.
+3. Every commit in the pull request range that raises a ceiling touches only baseline files (`lint/*baseline*.txt` and `lint/max-file-size.txt`). A commit that lowers a count may change the code that removed the violation. `lint/max-file-size.txt` is named without `baseline` so a gate from before this pattern does not treat the introducing snapshot as growth. Once this script is on the default branch, a later raise of that file is growth.
 
 The workflow `.github/workflows/baseline-growth.yml` reads labels with `GET /repos/{owner}/{repo}/pulls/{n}` using `contents: read` and `pull-requests: read`. For `pull_request_target`, `github.sha` is the default-branch commit, and that is the checkout. A stacked base can predate the gate script, so the job does not check out `pull_request.base.sha`. It fetches that SHA, the base branch, and `refs/pull/<n>/head` from `origin` and reads baseline text with `git show`. The fetched head must match the event head. The worktree stays on `github.sha`. It does not check out the head, it does not fetch a URL from the event, and it does not run the pull request's code. A trusted checkout with no gate script fails closed; the job does not skip the gate. `opened`, `synchronize`, `reopened`, `labeled`, `unlabeled`, and `edited` run the job, so a label change or a body edit retriggers it. Re-running the job from the Actions tab is the manual trigger. The script does not read the pull request body as the why. An API error, a missing token, a bad SHA, a bad ref, or unrelated histories fail the job closed.
 
 `scripts/lint-clippy.py` and `scripts/lint-shader-constants.py` skip blank lines and lines that start with `#`, then take the last word as the count. The owner line is a `#` comment, so those ceilings stay the same. A note on the entry's own line breaks that parse. This gate rejects that shape.
 
-`./scripts/lint.sh` runs `--self-test` only. The label check runs in the workflow, where the pull request metadata exists. The workflow file is active once it is on the default branch. This draft does not change branch protection, so GitHub will not require the check until that is a separate decision.
+`./scripts/lint.sh` runs the growth gate's `--self-test` only. The label check and the baseline-only commit check run in the workflow, where the pull request metadata and the commit range exist. The file-size check itself runs in `lint.sh` on every push. The workflow file is active once it is on the default branch. This draft does not change branch protection, so GitHub will not require the check until that is a separate decision.
 
 `scripts/install-git-hooks.sh` installs a pre-push hook that runs `scripts/lint.sh`. Run it again and it stays as it was. An existing pre-push keeps its other commands. The installer does not replace a symlink or a non-text hook, and it checks that before it creates a dispatcher symlink. It does not wrap `scripts/hooks/pre-push`, because that file is the hook the wrapper calls. A local hook is not enforcement: `git push --no-verify` skips it, and a new clone does not run it until the installer has. CI remains the authority.
 
