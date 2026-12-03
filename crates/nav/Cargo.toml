@@ -3,7 +3,7 @@ name = "genos-nav"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Navigation-mesh bake. One tile, integer millimetres, monotone regions."
+description = "Navigation mesh and A* with a funnel. Integer millimetres."
 
 [lints]
 workspace = true
@@ -12,4 +12,8 @@ workspace = true
 
 [[bench]]
 name = "tile"
+harness = false
+
+[[bench]]
+name = "search"
 harness = false
