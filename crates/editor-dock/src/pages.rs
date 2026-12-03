@@ -1,8 +1,10 @@
-//! Debug pages. The rows are the lighting menu table, in that file's order.
+//! Debug pages: the editor's Game and scene panel. The rows are
+//! `crates/scene-program/editor_menu.txt`, in that file's order. The lighting
+//! program's own table, `menu.txt`, is not read here.
 //!
-//! The drawer reads `crates/scene-program/menu.txt` with the same five fields.
-//! This copy of the grammar keeps the editor crate off the frame loop. A test
-//! reads the file from disk and requires the same setting list.
+//! The panel model reads the same file with the same five fields. This copy of
+//! the grammar keeps the editor crate off the frame loop. A test reads the
+//! file from disk and requires the same setting list.
 
 /// One setting row on a debug page.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,7 +22,7 @@ pub struct DebugPage {
     pub rows: Vec<DebugRow>,
 }
 
-const MENU: &str = include_str!("../../../crates/scene-program/menu.txt");
+const MENU: &str = include_str!("../../../crates/scene-program/editor_menu.txt");
 
 /// The pages compiled from the menu table.
 #[must_use]
