@@ -145,27 +145,29 @@ fn lighting_settings_round_trip_over_mcp() {
         "{}",
         text_of(&applied)
     );
-    assert!(text_of(&applied).contains("gi=0"), "{}", text_of(&applied));
+    assert!(
+        text_of(&applied).contains("cone_cascades=0"),
+        "{}",
+        text_of(&applied)
+    );
     let day_text = text_of(&day);
     assert!(day_text.contains("preset=day-cycle"), "{day_text}");
-    assert!(day_text.contains("gi=0"), "{day_text}");
+    assert!(day_text.contains("cone_cascades=0"), "{day_text}");
     assert!(day_text.contains("ambient=curve"), "{day_text}");
-    assert!(day_text.contains("shadows=1"), "{day_text}");
     let bounce_text = text_of(&bounce);
     assert!(bounce_text.contains("preset=gi-1bounce"), "{bounce_text}");
-    assert!(bounce_text.contains("bounces=1"), "{bounce_text}");
-    assert!(bounce_text.contains("world_cache=0"), "{bounce_text}");
-    assert!(bounce_text.contains("denoise=0"), "{bounce_text}");
-    assert!(bounce_text.contains("prefill=0"), "{bounce_text}");
-    assert!(text_of(&updated).contains("gi=1"), "{}", text_of(&updated));
+    assert!(bounce_text.contains("cone_cascades=1"), "{bounce_text}");
+    assert!(bounce_text.contains("cone_cascades.bounce=1"), "{bounce_text}");
+    // `gi` and `bounces` are still accepted keys, but the dump no longer prints
+    // them (4a7682c6 culled the old-path knobs from `to_text`); the cone path
+    // stays on and the call must not be refused.
     assert!(
-        text_of(&updated).contains("bounces=1"),
+        text_of(&updated).contains("cone_cascades=1"),
         "{}",
         text_of(&updated)
     );
     let read_text = text_of(&read);
-    assert!(read_text.contains("gi=1"), "{read_text}");
-    assert!(read_text.contains("bounces=1"), "{read_text}");
+    assert!(read_text.contains("cone_cascades=1"), "{read_text}");
     let passes = read
         .get("passes")
         .and_then(Value::as_array)
