@@ -385,15 +385,15 @@ fn draw_frame(
 }
 
 /// A scripted click: `--press` entries fire ten frames apart from frame 30,
-/// each as two frames down and one up.
+/// each as two frames down and one up. The pointer stays on the last press
+/// between and after clicks so a dropdown list is not closed by a jump to
+/// the window's default pointer.
 fn scripted_press(presses: &[[f32; 2]], drawn: u32) -> Option<([f32; 2], bool)> {
     let since = drawn.checked_sub(30)?;
-    let at = *presses.get(usize::try_from(since / 10).ok()?)?;
-    match since % 10 {
-        0 | 1 => Some((at, true)),
-        2 => Some((at, false)),
-        _ => None,
-    }
+    let slot = usize::try_from(since / 10).ok()?;
+    let at = *presses.get(slot).or_else(|| presses.last())?;
+    let down = slot < presses.len() && matches!(since % 10, 0 | 1);
+    Some((at, down))
 }
 
 /// One frame of input: the editor's or the Debug leaf's, by who owns the

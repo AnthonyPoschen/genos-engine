@@ -27,7 +27,7 @@ A person, or an agent, opens a scene in the dock, selects an object in the hiera
 - A horizontal drag on a number in the Inspector changes it, as one undo step on release.
 - The Debug pages open on the `room` scene. `--scene` picks another. A change of scene, or of a setting, goes through the same menu code the lighting program uses, and a new scene becomes the editor's document.
 - MCP serves on 8765 (`--mcp-port`, else `GENOS_MCP_PORT`). The debug tools run each frame, so the scene edit tools and `screenshot` work; an agent's edit is adopted by the dock.
-- `--frames N --headless --out DIR` writes `DIR/editor.png` and quits. `--drive JSON` runs an editor command once the scene is open. `--press X,Y` sends a left click at that window pixel.
+- `--frames N --headless --out DIR` writes `DIR/editor.png` and quits. `--drive JSON` runs an editor command once the scene is open. `--press X,Y` sends a left click at that window pixel; the pointer stays there between clicks so a dropdown list is not closed by a jump. On the Fog page, Enabled is fog, not reflections.
 
 The mesh viewer is the package's other binary, `genos-mesh` (`make mesh`).
 

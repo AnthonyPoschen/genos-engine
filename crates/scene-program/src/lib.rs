@@ -324,7 +324,7 @@ const FLY_SPEED: f32 = 5.0;
 const STICK_LOOK: f32 = 2.0;
 const MAX_FRAME_SECONDS: f32 = 0.25;
 const STEP: f32 = 1.0 / 60.0;
-const ID_SCENE: u32 = 2000;
+pub(crate) const ID_SCENE: u32 = 2000;
 const ID_CP: u32 = 2200;
 const ID_VIEW: u32 = 2400;
 const ID_DROP: u32 = 2600;
@@ -387,7 +387,7 @@ mod mesh_view;
 #[cfg(feature = "mesh")]
 pub use mesh_view::{read_catalogue, set_out_dir as set_mesh_out_dir, CommandDoc, MeshView};
 
-pub use debug_dock::DebugDock;
+pub use debug_dock::{DebugDock, DebugWidget};
 use debug_dock::{apply_actions, PanelCtx};
 use menu_layout::{load_menu_layout, menu_folds, section_id, strip_id, tab_id, MenuFold, MenuLine};
 /// Ordered grades and numeric knobs. An on/off switch is not in this list.
@@ -963,7 +963,7 @@ fn run() -> Result<i32, String> {
                     folds: &folds,
                     menu: &menu,
                 };
-                apply_actions(&ui_frame.actions, &mut app, &mut camera, &mut tools, renderer, &mut panel)?;
+                apply_actions(&ui_frame.actions, &mut app, &mut camera, &mut tools, Some(renderer), &mut panel)?;
                 if ui.dock.is_some() {
                     drawer_width = ui_frame.shown.iter().find(|shown| shown.id == PANEL_ID).map_or(0.0, |shown| shown.rect.w);
                 }
@@ -3373,7 +3373,7 @@ fn panel_blocks(
         // lists: a row for each object, a row for each recorded command.
         let pieces: Vec<Piece> = match mesh_panel_rows(app, &line.setting) {
             Some(rows) => rows.into_iter().map(Piece::Row).collect(),
-            None => setting_piece(app, view, fps, &line.setting).into_iter().collect(),
+            None => setting_piece(app, view, fps, &line.setting, line.tab.as_deref()).into_iter().collect(),
         };
         let Some(section) = sections.last_mut() else {
             continue;
@@ -3451,6 +3451,7 @@ fn setting_piece(
     view: ViewMode,
     fps: &FpsCounterSettings,
     setting: &str,
+    tab: Option<&str>,
 ) -> Option<Piece> {
     let view_value = VIEWS
         .iter()
@@ -3490,11 +3491,13 @@ fn setting_piece(
         )
         .map(Piece::Row),
         "fps" => Some(Piece::Row(fps_row(fps, app.scene_ref().debug.light_gizmos))),
-        "enabled" => Some(Piece::Row(reflection_check(
-            "enabled",
-            ID_REFL_ENABLED,
-            reflections(app).enabled,
-        ))),
+        "enabled" if tab.is_some_and(|name| name.eq_ignore_ascii_case("Reflections")) => {
+            Some(Piece::Row(reflection_check(
+                "enabled",
+                ID_REFL_ENABLED,
+                reflections(app).enabled,
+            )))
+        }
         "water" => Some(Piece::Row(reflection_check(
             "water",
             ID_REFL_WATER,

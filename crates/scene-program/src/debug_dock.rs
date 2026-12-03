@@ -14,11 +14,11 @@ use genos_scene_lib::Kind;
 use genos_ui::{button_panel_blocks, show_menu_tab, Action, Pointer, State, MENU_SHOW};
 
 use super::{
-    apply_collapsed, hotkeys, jump_camera, load_menu_folds, load_menu_layout,
-    load_menu_tab, loading_world, menu_folds, panel_blocks, panel_title, pull_menu, push_menu,
+    apply_collapsed, hotkeys, jump_camera, load_menu_folds, load_menu_layout, load_menu_tab,
+    loading_world, menu_folds, panel_blocks, panel_title, pull_menu, push_menu, round_index,
     save_menu_folds, save_menu_tab, select, slide, split_mesh_panel, strip_id, tab_id, tab_title,
-    toggle, App, MenuFold, MenuLine, MenuWrite, Show, ID_CONE_RESET, ID_HDR_SAVE, MENU_DOCK,
-    MENU_HIDE,
+    toggle, App, MenuFold, MenuLine, MenuWrite, Show, ID_CONE_RESET, ID_HDR_SAVE, ID_SCENE,
+    MENU_DOCK, MENU_HIDE,
 };
 
 /// What a press on the panel reaches besides the app.
@@ -36,13 +36,19 @@ pub(crate) fn apply_actions(
     app: &mut App,
     camera: &mut Camera,
     tools: &mut genos_debug::Tools,
-    renderer: &mut Renderer,
+    mut renderer: Option<&mut Renderer>,
     panel: &mut PanelCtx<'_>,
 ) -> Result<(), String> {
     for action in actions {
         match *action {
             Action::Slide { id, value } => slide(app, id, value)?,
-            Action::Select { id, value } => select(app, camera, tools, renderer, id, value)?,
+            Action::Select { id, value } => {
+                if let Some(renderer) = renderer.as_deref_mut() {
+                    select(app, camera, tools, renderer, id, value)?;
+                } else if id == ID_SCENE {
+                    select_scene(app, value, camera, tools)?;
+                }
+            }
             Action::Toggle { id, on } => toggle(app, id, on)?,
             Action::Press(id) => {
                 if id == MENU_HIDE {
@@ -68,6 +74,24 @@ pub(crate) fn apply_actions(
     Ok(())
 }
 
+/// Switch catalog scene without a renderer (tests, and the editor when the
+/// lighting cache is reset later).
+fn select_scene(
+    app: &mut App,
+    value: f64,
+    camera: &mut Camera,
+    tools: &mut genos_debug::Tools,
+) -> Result<(), String> {
+    let index = round_index(value);
+    if index == app.index || index >= app.entries.len() {
+        return Ok(());
+    }
+    let name = app.entries[index].name.clone();
+    app.start_load(&name)?;
+    tools.drop_scene_edits();
+    jump_camera(app, None, camera)
+}
+
 /// The scene catalog: the scene files, then a game's own (`GENOS_SCENES`).
 /// A name the list already has keeps its first file.
 pub(crate) fn scene_entries() -> Result<Vec<genos_scene_lib::Entry>, String> {
@@ -80,6 +104,25 @@ pub(crate) fn scene_entries() -> Result<Vec<genos_scene_lib::Entry>, String> {
         }
     }
     Ok(entries)
+}
+
+/// A laid-out control, in window pixels.
+#[derive(Clone, Debug)]
+pub struct DebugWidget {
+    pub id: u32,
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl DebugWidget {
+    /// The centre of the widget, in window pixels.
+    #[must_use]
+    pub fn centre(&self) -> [f32; 2] {
+        [self.x + self.w * 0.5, self.y + self.h * 0.5]
+    }
 }
 
 /// The debug pages and the scene they act on.
@@ -95,6 +138,8 @@ pub struct DebugDock {
     keys: KeyBindings,
     load_world: World,
     epoch: u64,
+    /// Last layout, in window pixels, for tests and scripted clicks.
+    widgets: Vec<DebugWidget>,
 }
 
 impl DebugDock {
@@ -148,6 +193,7 @@ impl DebugDock {
             keys: debug_keys()?,
             load_world: loading_world(),
             epoch: 0,
+            widgets: Vec::new(),
         })
     }
 
@@ -258,8 +304,10 @@ impl DebugDock {
             key_activate: key(InputCode::key_enter),
             key_dismiss: key(InputCode::key_escape),
             key_blur: key(InputCode::key_grave),
-            tab_prev: self.keys.pressed(input, "tab_prev") || self.keys.pressed(input, "tab_focus_prev"),
-            tab_next: self.keys.pressed(input, "tab_next") || self.keys.pressed(input, "tab_focus_next"),
+            tab_prev: self.keys.pressed(input, "tab_prev")
+                || self.keys.pressed(input, "tab_focus_prev"),
+            tab_next: self.keys.pressed(input, "tab_next")
+                || self.keys.pressed(input, "tab_focus_next"),
         }
     }
 
@@ -290,13 +338,18 @@ impl DebugDock {
         self.ui.dockable = false;
         self.ui.panel_offset = [0.0, 0.0];
         let [left, top, width, height] = rect;
-        let local = Pointer { x: pointer.x - left, y: pointer.y - top, ..pointer };
+        let local = Pointer {
+            x: pointer.x - left,
+            y: pointer.y - top,
+            ..pointer
+        };
         // The panel is at most a third of the viewport wide: ask for three
         // times the leaf so it may use all of it.
         let viewport = [width * 3.0, height];
         let paints = if self.menu_open {
-            self.open_frame(viewport, local, camera, tools, renderer)?
+            self.open_frame(rect, viewport, local, camera, tools, Some(renderer))?
         } else {
+            self.widgets.clear();
             self.closed_frame(viewport, local)
         };
         push_menu(
@@ -317,16 +370,30 @@ impl DebugDock {
 
     fn open_frame(
         &mut self,
+        rect: [f32; 4],
         viewport: [f32; 2],
         pointer: Pointer,
         camera: &mut Camera,
         tools: &mut genos_debug::Tools,
-        renderer: &mut Renderer,
+        renderer: Option<&mut Renderer>,
     ) -> Result<Vec<genos_ui::Paint>, String> {
         let fps_menu = self.app.scene().fps_counter.effective();
         let blocks = panel_blocks(&self.app, tools.view_mode(), &fps_menu, &self.menu);
         let title = panel_title(&self.app);
         let frame = button_panel_blocks(&mut self.ui, &title, &blocks, viewport, camera, pointer);
+        let [left, top, _, _] = rect;
+        self.widgets = frame
+            .shown
+            .iter()
+            .map(|shown| DebugWidget {
+                id: shown.id,
+                text: shown.text.clone().unwrap_or_default(),
+                x: shown.rect.x + left,
+                y: shown.rect.y + top,
+                w: shown.rect.w,
+                h: shown.rect.h,
+            })
+            .collect();
         let mut panel = PanelCtx {
             ui: &self.ui,
             menu_open: &mut self.menu_open,
@@ -334,13 +401,104 @@ impl DebugDock {
             folds: &self.folds,
             menu: &self.menu,
         };
-        apply_actions(&frame.actions, &mut self.app, camera, tools, renderer, &mut panel)?;
+        apply_actions(
+            &frame.actions,
+            &mut self.app,
+            camera,
+            tools,
+            renderer,
+            &mut panel,
+        )?;
         Ok(frame.paints)
+    }
+
+    /// The last frame's widgets, in window pixels.
+    #[must_use]
+    pub fn widgets(&self) -> &[DebugWidget] {
+        &self.widgets
+    }
+
+    /// Apply a pointer in window pixels without a renderer. A scene switch
+    /// still starts, and [`Self::poll_load`] finishes it.
+    ///
+    /// # Errors
+    ///
+    /// A setting or a scene switch failed.
+    pub fn feed(
+        &mut self,
+        rect: [f32; 4],
+        pointer: Pointer,
+        camera: &mut Camera,
+        tools: &mut genos_debug::Tools,
+    ) -> Result<(), String> {
+        pull_menu(
+            &mut self.app,
+            &mut self.ui,
+            &self.folds,
+            &mut self.menu_open,
+            &mut self.tracked_collapsed,
+            &mut self.tracked_tab,
+        );
+        self.ui.dock = None;
+        self.ui.dockable = false;
+        self.ui.panel_offset = [0.0, 0.0];
+        let [_, _, width, height] = rect;
+        let local = Pointer {
+            x: pointer.x - rect[0],
+            y: pointer.y - rect[1],
+            ..pointer
+        };
+        let viewport = [width * 3.0, height];
+        if self.menu_open {
+            let _ = self.open_frame(rect, viewport, local, camera, tools, None)?;
+        } else {
+            self.widgets.clear();
+            let _ = self.closed_frame(viewport, local);
+        }
+        push_menu(
+            &mut self.app,
+            &self.ui,
+            &self.folds,
+            &self.menu,
+            self.menu_open,
+            self.menu_open,
+            &mut MenuWrite {
+                out: &self.out,
+                collapsed: &mut self.tracked_collapsed,
+                tab: &mut self.tracked_tab,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Finish a scene load started by [`Self::feed`].
+    ///
+    /// # Errors
+    ///
+    /// The scene failed to build.
+    pub fn poll_load(&mut self, camera: &mut Camera) -> Result<(), String> {
+        self.app.overlay_fog();
+        self.app.overlay_particles();
+        if self.app.loading() && matches!(self.app.take_load()?, LoadPace::Ready) {
+            self.epoch += 1;
+            jump_camera(&mut self.app, None, camera)?;
+        }
+        Ok(())
+    }
+
+    /// Fog density enabled flag, for the click check.
+    #[must_use]
+    pub fn fog_enabled(&self) -> bool {
+        self.app.scene_ref().fog.enabled
     }
 
     fn closed_frame(&mut self, viewport: [f32; 2], pointer: Pointer) -> Vec<genos_ui::Paint> {
         let frame = show_menu_tab(&mut self.ui, viewport, pointer);
-        if frame.actions.iter().any(|action| matches!(action, Action::Press(id) if *id == MENU_SHOW)) {
+        if frame
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::Press(id) if *id == MENU_SHOW))
+        {
             self.menu_open = true;
         }
         frame.paints
@@ -354,5 +512,11 @@ fn clip(paint: &genos_ui::Paint, rect: [f32; 4]) -> Option<ScreenRect> {
     let y0 = (paint.y + top).max(top);
     let x1 = (paint.x + paint.w + left).min(left + width);
     let y1 = (paint.y + paint.h + top).min(top + height);
-    (x1 > x0 && y1 > y0).then_some(ScreenRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0, color: paint.color })
+    (x1 > x0 && y1 > y0).then_some(ScreenRect {
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
+        color: paint.color,
+    })
 }
