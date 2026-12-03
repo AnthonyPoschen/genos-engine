@@ -50,6 +50,7 @@ debug/scene-lib/    package genos-scene-lib
 debug/lighting/     package genos-lighting
 debug/ecs/          package genos-ecs-debug
 debug/jobs/         package genos-jobs-debug
+debug/ui/           package genos-ui-debug
 crates/window/      package genos-window
 crates/ui/          package genos-ui
 crates/render/      package genos-render
@@ -82,7 +83,7 @@ examples/camera/    package genos-camera
 
 `genos-nav` bakes navigation tiles from axis-aligned solids and searches them with A* and a funnel ([ADR 0043](adr/0043-navigation-planners.md) stages N1 and N2). Vertices are integer millimetres. Border portals link a floor that continues into the next tile. The crate does not call Vulkan, and it does not own `step`. Dirty rebuild, off-mesh links, and `debug/navigation` are later stages.
 
-`genos-ui` lays out a tree and reports pointer hits. The UI crate does not open a window. The UI crate does not call Vulkan.
+`genos-ui` lays out a tree and reports pointer hits. The UI crate does not open a window. The UI crate does not call Vulkan. The editor dock, the curve editor, and the node wires are `DockShell` ([ADR 0045](adr/0045-editor-shell-stays-on-genos-ui.md)). The headless check is `genos-ui-debug` in `debug/ui`: `--check` writes `./genos-debug/ui/metrics.json`. `--out` changes that directory. `GENOS_UI_OUT` applies only when `--out` was omitted.
 
 `genos-input` does not depend on the window or the renderer. Each pump records resize, focus, unfocus, cursor lock, and fullscreen changes. `Window::on` delivers those facts to widgets. `lock_cursor` hides and confines the pointer, and `unlock_cursor` frees it. `set_mode` asks for fullscreen or a normal window. The compositor confirms the mode on a later pump. On Wayland, input maps seat events to input codes. On Win32, Cocoa, and X11, the window pumps the platform queue and writes those devices. It does not poll the keyboard outside the window. The renderer takes a surface from the window. The renderer does not open a window.
 
