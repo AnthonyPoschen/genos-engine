@@ -73,6 +73,8 @@ impl Default for OrbitCamera {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorKey {
     Undo,
+    /// Ctrl+Alt+Z: undo the agent's last batch.
+    UndoAgent,
     Redo,
     Delete,
     Duplicate,
@@ -444,6 +446,7 @@ impl Editor {
         for key in keys {
             match key {
                 EditorKey::Undo => self.run("undo")?,
+                EditorKey::UndoAgent => self.run("undo_agent")?,
                 EditorKey::Redo => self.run("redo")?,
                 EditorKey::Delete => self.run("delete")?,
                 EditorKey::Duplicate => self.run("duplicate")?,

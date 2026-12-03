@@ -42,9 +42,12 @@ struct Shot {
 }
 
 mod live;
+mod record;
 mod selection;
 
 pub use live::{EditorInput, EditorKey, EditorPaint, OrbitCamera};
+use record::Entry;
+pub use record::Author;
 pub use selection::{AssetKind, Open};
 
 /// The editor window.
@@ -66,8 +69,15 @@ pub struct Editor {
     names: BTreeMap<(u32, u32), String>,
     /// Handles added with shift. The primary handle stays in `selection`.
     extra: Vec<SceneHandle>,
-    undo: Vec<Step>,
-    redo: Vec<Step>,
+    /// The change record: every change with its author, oldest first.
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
+    /// Who is changing the scene now: a person's pointer, or `drive`.
+    author: Author,
+    /// The batch the next agent change joins. One `drive` call is one batch.
+    batch: u64,
+    /// The id of the next recorded change.
+    next_change: u64,
     /// When set, a viewport click uses this ray instead of the camera.
     aim: Option<(Vec3, Vec3)>,
     last_pick: Pick,
@@ -101,6 +111,9 @@ impl Editor {
             extra: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            author: Author::You,
+            batch: 0,
+            next_change: 1,
             aim: None,
             last_pick: Pick {
                 handle: None,
@@ -210,6 +223,7 @@ impl Editor {
             ("commands", command_json()),
             ("ratios", genos_json::array(ratios)),
             ("stale_rejects", genos_json::int(i64::from(self.stale_rejects))),
+            ("changes", self.changes_json()),
             (
                 "undo_len",
                 genos_json::int(i64::try_from(self.undo.len()).unwrap_or(0)),
@@ -250,7 +264,12 @@ impl Editor {
             .get("do")
             .and_then(Value::as_str)
             .ok_or("drive needs a do string")?;
-        self.drive_action(action, &value)
+        // A scripted pointer stands in for a person's. Everything else is an agent's.
+        self.author = if action == "pointer" { Author::You } else { Author::Agent };
+        self.batch = self.batch.saturating_add(1);
+        let result = self.drive_action(action, &value);
+        self.author = Author::You;
+        result
     }
 
     fn drive_action(&mut self, action: &str, value: &Value) -> Result<(), String> {
@@ -383,8 +402,9 @@ impl Editor {
                 }
             }
             "restore" => self.restore(),
-            "undo" => self.undo()?,
-            "redo" => self.redo()?,
+            "undo" => self.undo_by(self.author)?,
+            "undo_agent" => self.undo_by(Author::Agent)?,
+            "redo" => self.redo_by(self.author)?,
             "duplicate" => self.duplicate()?,
             "delete" => self.delete()?,
             other => return Err(format!("unknown command {other}")),
@@ -832,7 +852,6 @@ impl Editor {
                         field,
                         before,
                         after,
-                        via_scene: false,
                     });
                 }
                 Ok(false) | Err(EditError::Unknown) => {}
@@ -935,32 +954,6 @@ impl Editor {
         Ok(())
     }
 
-    fn undo(&mut self) -> Result<(), String> {
-        let Some(mut step) = self.undo.pop() else {
-            return Err("undo ring is empty".into());
-        };
-        if let Err(err) = self.revert_step(&mut step) {
-            self.undo.push(step);
-            return Err(err);
-        }
-        self.redo.push(step);
-        self.rebuild();
-        Ok(())
-    }
-
-    fn redo(&mut self) -> Result<(), String> {
-        let Some(mut step) = self.redo.pop() else {
-            return Err("redo ring is empty".into());
-        };
-        if let Err(err) = self.reapply_step(&mut step) {
-            self.redo.push(step);
-            return Err(err);
-        }
-        self.undo.push(step);
-        self.rebuild();
-        Ok(())
-    }
-
     /// A live field edit undoes through [`Scene::undo`]. A freed generation
     /// leaves its patch on that ring, so that step writes the stored bits
     /// onto the row that now has the same name.
@@ -1014,10 +1007,10 @@ impl Editor {
         }
     }
 
-    fn revert_fields(&mut self, writes: &mut [FieldWrite]) -> Result<(), String> {
+    fn revert_fields(&mut self, writes: &[FieldWrite]) -> Result<(), String> {
         let mut done = 0_usize;
         let mut failure = None;
-        for write in writes.iter_mut().rev() {
+        for write in writes.iter().rev() {
             if let Err(err) = self.revert_one_field(write) {
                 failure = Some(err);
                 break;
@@ -1034,10 +1027,10 @@ impl Editor {
         Ok(())
     }
 
-    fn reapply_fields(&mut self, writes: &mut [FieldWrite]) -> Result<(), String> {
+    fn reapply_fields(&mut self, writes: &[FieldWrite]) -> Result<(), String> {
         let mut done = 0_usize;
         let mut failure = None;
-        for write in writes.iter() {
+        for write in writes {
             if let Err(err) = self.reapply_one_field(write) {
                 failure = Some(err);
                 break;
@@ -1045,7 +1038,7 @@ impl Editor {
             done = done.saturating_add(1);
         }
         if let Some(err) = failure {
-            for write in writes.iter_mut().take(done).rev() {
+            for write in writes.iter().take(done).rev() {
                 let _ = self.revert_one_field(write);
             }
             return Err(err);
@@ -1053,26 +1046,13 @@ impl Editor {
         Ok(())
     }
 
-    fn revert_one_field(&mut self, write: &mut FieldWrite) -> Result<(), String> {
-        let live = self.rows.iter().any(|row| row.handle == write.handle);
-        if live {
-            match self.scene.undo() {
-                Ok(()) => {
-                    write.via_scene = true;
-                    return Ok(());
-                }
-                Err(EditError::Stale) => {}
-                Err(err) => return Err(err.to_string()),
-            }
-        }
-        write.via_scene = false;
+    /// Undo goes by value, not through [`Scene::undo`]: that ring is a stack,
+    /// and a change by one author can sit under another's.
+    fn revert_one_field(&mut self, write: &FieldWrite) -> Result<(), String> {
         self.apply_field(write, write.before)
     }
 
     fn reapply_one_field(&mut self, write: &FieldWrite) -> Result<(), String> {
-        if write.via_scene {
-            return self.scene.redo().map_err(|err| err.to_string());
-        }
         self.apply_field(write, write.after)
     }
 
@@ -1252,8 +1232,7 @@ impl Editor {
     }
 
     fn push_step(&mut self, step: Step) {
-        self.undo.push(step);
-        self.redo.clear();
+        self.record(step);
     }
 
     fn snapshot(&self, handle: SceneHandle) -> Result<Removed, String> {
@@ -1565,8 +1544,6 @@ struct FieldWrite {
     field: String,
     before: FieldValue,
     after: FieldValue,
-    /// The live undo went through [`Scene::undo`]. Redo then uses [`Scene::redo`].
-    via_scene: bool,
 }
 
 /// One editor undo step. A field step stores the bits it wrote.
