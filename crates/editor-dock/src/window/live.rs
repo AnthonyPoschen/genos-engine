@@ -720,7 +720,7 @@ impl Editor {
                 (Some(field), Some(live)) if field == key => format!("{live:.3}"),
                 _ => short_number(&value),
             };
-            let x = content.x + 6.0 + ADVANCE * 7.0;
+            let x = content.x + 6.0 + ADVANCE * 9.0;
             text(out, &shown, x, y + 2.0, TEXT, content.x + content.w - x);
             y += HIERARCHY_ROW_H;
         }

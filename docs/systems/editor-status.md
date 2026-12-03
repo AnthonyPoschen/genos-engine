@@ -4,7 +4,7 @@ Where the editor stands on 23 Nov 2026 (branch `lighting-v3`), and what is missi
 
 ## What it is
 
-`genos-editor` (`make editor`) is the scene program opened on the mesh scene. A person looks at a mesh-workbench workspace, selects parts of it, and types a note that says what they want. An agent reads that over MCP and makes the edit with mesh-workbench, which is linked into the editor ([ADR 0042](../adr/0042-mesh-workbench-is-linked-into-the-editor.md)). `genos-lighting` (`make stress`) is the same frame loop on the lighting scenes, with no mesh viewer.
+`genos-editor` (`make editor`) is now the dock editor: see [the editor record](editor/README.md). The mesh viewer described here is `genos-mesh` (`make mesh`), the scene program opened on the mesh scene. A person looks at a mesh-workbench workspace, selects parts of it, and types a note that says what they want. An agent reads that over MCP and makes the edit with mesh-workbench, which is linked into the editor ([ADR 0042](../adr/0042-mesh-workbench-is-linked-into-the-editor.md)). `genos-lighting` (`make stress`) is the same frame loop on the lighting scenes, with no mesh viewer.
 
 ## What works
 

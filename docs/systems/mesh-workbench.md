@@ -6,7 +6,7 @@ The scene program shows and edits the meshes that [mesh-workbench](https://githu
 
 ## Goal
 
-A mesh-workbench workspace opens as a scene in the editor (`genos-editor`, `make editor` or `make mesh`). The editor runs the same frame loop as `genos-lighting` (the library `genos_scene_program`); it opens on the mesh scene, lists every scene, and serves MCP on port 8765. The picture follows the workspace as the agent edits it. The viewer gives the same experience as the mesh-workbench web viewer: orbit, pan and zoom, the render modes, the objects list, replay, and animation. The viewer also does what that web viewer does not: a person selects an object, faces, or vertices, and the agent can read that selection.
+A mesh-workbench workspace opens as a scene in the editor (`genos-mesh`, `make mesh`). The editor runs the same frame loop as `genos-lighting` (the library `genos_scene_program`); it opens on the mesh scene, lists every scene, and serves MCP on port 8765. The picture follows the workspace as the agent edits it. The viewer gives the same experience as the mesh-workbench web viewer: orbit, pan and zoom, the render modes, the objects list, replay, and animation. The viewer also does what that web viewer does not: a person selects an object, faces, or vertices, and the agent can read that selection.
 
 ## What mesh-workbench is
 
@@ -107,7 +107,7 @@ Checked on 22 Nov 2026 with mesh-workbench `c88a38fb`: on an empty workspace, tw
 
 - `crates/workbench`, package `genos-workbench`: `load_workspace`, `Workspace`, `Part`, `triangulate`. It depends on `genos-json` only. It does not open a window or a device.
 - `debug/scene-lib`: `Kind::Mesh { workspace }`.
-- `crates/scene-program` (`genos-scene-program`), the frame loop `genos-editor` and `genos-lighting` run: `mesh_world` builds the world for a mesh scene and `follow_mesh` reloads it. `src/mesh_view.rs` holds the selection, the pick, the pointer, the highlight and wireframe triangles, replay, and the bridge.
+- `crates/scene-program` (`genos-scene-program`), the frame loop `genos-mesh` and `genos-lighting` run: `mesh_world` builds the world for a mesh scene and `follow_mesh` reloads it. `src/mesh_view.rs` holds the selection, the pick, the pointer, the highlight and wireframe triangles, replay, and the bridge.
 - The viewer is the `mesh` feature of `crates/scene-program`: `editor/` turns it on, and `genos-lighting` built alone does not have it. `cargo test -p genos-scene-program --features mesh` runs the viewer's tests.
 - `crates/meshbench`, package `genos-meshbench`: the bridge to the linked mesh-workbench session. The viewer runs the session on a worker thread; a tool call is answered when its command finishes and the picture keeps drawing meanwhile. Only `editor/` (`genos-editor`) depends on it; it passes the scene program the session opener (`Program::mesh_session`, the `MeshSession` trait in `crates/scene-program`).
 - `crates/debug`: `Host::scene_command` carries the `mesh_*` commands to the scene program; `commands.rs` lists them.
