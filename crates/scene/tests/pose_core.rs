@@ -10,7 +10,7 @@ use genos_load::{load_gltf, Channel, ChannelPath, Clip, Interpolation, LoadError
 use genos_math::{Mat4, Quat, Vec3};
 use genos_scene::{
     blend_additive, blend_override, pose_probe_text, JointIndex, LayerMode, LayerSample,
-    LocalTransform, PoseBuffers, Skeleton, SkeletonError, SkeletonJoint, JOINT_BYTES,
+    JointTransform, PoseBuffers, Skeleton, SkeletonError, SkeletonJoint, JOINT_BYTES,
 };
 
 fn no_files(_: &str) -> Result<Vec<u8>, LoadError> {
@@ -28,9 +28,9 @@ fn joint(
         name: name.into(),
         parent,
         inverse_bind: Mat4::from_translation(inverse),
-        rest: LocalTransform {
+        rest: JointTransform {
             translation: rest,
-            ..LocalTransform::IDENTITY
+            ..JointTransform::IDENTITY
         },
         ancestor: Mat4::from_translation(Vec3::new(0.0, ancestor_y, 0.0)),
     }
@@ -170,27 +170,27 @@ fn a_negative_key_takes_the_short_arc() {
 #[test]
 fn blend_endpoints_are_exact_and_the_mask_holds_a_joint() {
     let base = [
-        LocalTransform {
+        JointTransform {
             translation: Vec3::new(0.0, 0.0, 0.0),
-            ..LocalTransform::IDENTITY
+            ..JointTransform::IDENTITY
         },
-        LocalTransform {
+        JointTransform {
             translation: Vec3::new(1.0, 0.0, 0.0),
-            ..LocalTransform::IDENTITY
+            ..JointTransform::IDENTITY
         },
     ];
     let over = [
-        LocalTransform {
+        JointTransform {
             translation: Vec3::new(4.0, 0.0, 0.0),
             rotation: Quat::new(0.0, 0.0, 0.0, -1.0),
-            ..LocalTransform::IDENTITY
+            ..JointTransform::IDENTITY
         },
-        LocalTransform {
+        JointTransform {
             translation: Vec3::new(8.0, 0.0, 0.0),
-            ..LocalTransform::IDENTITY
+            ..JointTransform::IDENTITY
         },
     ];
-    let mut dest = [LocalTransform::IDENTITY; 2];
+    let mut dest = [JointTransform::IDENTITY; 2];
     assert!(blend_override(&base, &over, 0.0, &[], &mut dest));
     assert_eq!(dest[0].translation.x, 0.0);
     assert_eq!(dest[1].translation.x, 1.0);
@@ -221,9 +221,9 @@ fn blend_endpoints_are_exact_and_the_mask_holds_a_joint() {
     assert_eq!(pose[0].translation.x, 0.0);
     assert_eq!(pose[1].translation.x, 8.0);
 
-    let delta = [LocalTransform {
+    let delta = [JointTransform {
         translation: Vec3::new(0.0, 2.0, 0.0),
-        ..LocalTransform::IDENTITY
+        ..JointTransform::IDENTITY
     }];
     let mut one = [pose[0]];
     let additive = [LayerSample {
@@ -237,8 +237,8 @@ fn blend_endpoints_are_exact_and_the_mask_holds_a_joint() {
     assert_eq!(one[0].translation.x, 0.0);
 }
 
-fn apply_bad_mask(pose: &mut [LocalTransform]) -> bool {
-    let other = [LocalTransform::IDENTITY; 2];
+fn apply_bad_mask(pose: &mut [JointTransform]) -> bool {
+    let other = [JointTransform::IDENTITY; 2];
     let mask = [1.0];
     genos_scene::apply_layers(
         pose,
@@ -264,12 +264,12 @@ fn a_non_finite_weight_keeps_the_base_and_two_runs_match() {
     assert_eq!(first.pose(), second.pose());
     assert_eq!(first.palette(), second.palette());
 
-    let base = [LocalTransform::IDENTITY; 1];
-    let over = [LocalTransform {
+    let base = [JointTransform::IDENTITY; 1];
+    let over = [JointTransform {
         translation: Vec3::X,
-        ..LocalTransform::IDENTITY
+        ..JointTransform::IDENTITY
     }];
-    let mut dest = [LocalTransform::IDENTITY; 1];
+    let mut dest = [JointTransform::IDENTITY; 1];
     assert!(blend_override(&base, &over, f32::NAN, &[], &mut dest));
     assert_eq!(dest[0].translation.x, 0.0);
     assert!(!first.sample(&skeleton, &clip, f32::NAN));

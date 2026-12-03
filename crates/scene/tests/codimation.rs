@@ -47,7 +47,6 @@ fn room(blocker: bool) -> Scene {
             walls,
             vec![
                 Solid {
-                    yaw: 0.0,
                     shape: Shape::Square,
                     position: Vec3::ZERO,
                     size: 1.0,
@@ -58,7 +57,6 @@ fn room(blocker: bool) -> Scene {
                     color_mix: -1.0,
                 },
                 Solid {
-                    yaw: 0.0,
                     shape: Shape::Square,
                     position: Vec3::new(-6.0, 0.0, 3.0),
                     size: 1.0,

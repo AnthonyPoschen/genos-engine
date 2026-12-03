@@ -43,15 +43,19 @@ fn a_script_load_repeats_the_same_handles() {
 }
 
 #[test]
-fn a_moved_solid_emits_one_record() {
+fn a_moved_solid_emits_geometry_and_transform() {
     let mut scene = load_str(ROOM).expect("script");
     let solid = scene.solid_handle(0).expect("solid");
     let cursor = scene.object_world().clock();
     scene.move_object(solid, 3.0, 0.0, 1.0).expect("move");
     let deltas = scene.object_world().changes_since(cursor);
-    assert_eq!(deltas.len(), 1);
-    assert_eq!(deltas[0].component, "solid");
-    assert_eq!(deltas[0].handle, solid);
+    assert_eq!(deltas.len(), 2);
+    assert!(deltas
+        .iter()
+        .any(|delta| delta.component == "solid" && delta.handle == solid));
+    assert!(deltas
+        .iter()
+        .any(|delta| delta.component == "transform" && delta.handle == solid));
     assert_eq!(
         scene
             .object_world()

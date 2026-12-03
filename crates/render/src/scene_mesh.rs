@@ -120,23 +120,23 @@ impl SceneMesh {
             let m = material(ShapeRef::Solid(i), color);
             let anchor = scene.solid_translation(i);
             let yaw = scene.solid_yaw(i);
+            let local_yaw = scene
+                .solid_handle(i)
+                .map_or(0.0, |handle| scene.local_yaw(handle));
             let solid = scene.solid(i).clone();
             let rooted = same_point(anchor, solid.position)
-                && (solid.shape == Shape::Circle || yaw.to_bits() == solid.yaw.to_bits());
+                && (solid.shape == Shape::Circle || yaw.to_bits() == local_yaw.to_bits());
             if rooted {
                 match solid.shape {
-                    Shape::Square => square_solid(&mut triangles, &solid, m),
+                    Shape::Square => square_solid(&mut triangles, &solid, local_yaw, m),
                     Shape::Circle => round_solid(&mut triangles, &solid, m),
                 }
             } else {
                 let mut posed = solid.clone();
                 posed.position = anchor;
-                if solid.shape == Shape::Square {
-                    posed.yaw = yaw;
-                }
                 let y_shift = anchor.y - solid.position.y;
                 match posed.shape {
-                    Shape::Square => square_solid_at(&mut triangles, &posed, y_shift, m),
+                    Shape::Square => square_solid_at(&mut triangles, &posed, yaw, y_shift, m),
                     Shape::Circle => round_solid_at(&mut triangles, &posed, y_shift, m),
                 }
             }
@@ -240,7 +240,7 @@ fn wall_box_world(
     );
 }
 
-fn square_solid_at(out: &mut Vec<MeshTriangle>, s: &Solid, y_shift: f32, m: u32) {
+fn square_solid_at(out: &mut Vec<MeshTriangle>, s: &Solid, yaw: f32, y_shift: f32, m: u32) {
     let h = s.size * 0.5;
     closed_box(
         out,
@@ -248,7 +248,7 @@ fn square_solid_at(out: &mut Vec<MeshTriangle>, s: &Solid, y_shift: f32, m: u32)
             let lx = if i & 1 == 1 { h } else { -h };
             let y = if i & 2 == 2 { s.height } else { 0.0 };
             let lz = if i & 4 == 4 { h } else { -h };
-            let mut point = solid_point(s, lx, y, lz);
+            let mut point = solid_point(s.position, yaw, lx, y, lz);
             point[1] += y_shift;
             point
         },
@@ -282,17 +282,18 @@ fn wall_box(out: &mut Vec<MeshTriangle>, w: &Wall, m: u32) {
     );
 }
 
-/// Local (x, z) about the solid's centre to world, as `trace::world_dir` turns it.
-fn solid_point(s: &Solid, lx: f32, y: f32, lz: f32) -> [f32; 3] {
-    let (sn, c) = s.yaw.sin_cos();
+/// Local (x, z) about the solid's centre to world. `yaw` is the yaw about +Y
+/// taken from the world matrix.
+fn solid_point(position: genos_scene::Vec3, yaw: f32, lx: f32, y: f32, lz: f32) -> [f32; 3] {
+    let (sn, c) = yaw.sin_cos();
     [
-        s.position.x + lx * c + lz * sn,
+        position.x + lx * c + lz * sn,
         y,
-        s.position.z - lx * sn + lz * c,
+        position.z - lx * sn + lz * c,
     ]
 }
 
-fn square_solid(out: &mut Vec<MeshTriangle>, s: &Solid, m: u32) {
+fn square_solid(out: &mut Vec<MeshTriangle>, s: &Solid, yaw: f32, m: u32) {
     let h = s.size * 0.5;
     closed_box(
         out,
@@ -300,7 +301,7 @@ fn square_solid(out: &mut Vec<MeshTriangle>, s: &Solid, m: u32) {
             let lx = if i & 1 == 1 { h } else { -h };
             let y = if i & 2 == 2 { s.height } else { 0.0 };
             let lz = if i & 4 == 4 { h } else { -h };
-            solid_point(s, lx, y, lz)
+            solid_point(s.position, yaw, lx, y, lz)
         },
         m,
     );
@@ -352,12 +353,11 @@ mod tests {
             reflectance: -1.0,
             color_mix: -1.0,
         };
-        let solid = |shape: Shape, x: f32, z: f32, yaw: f32| Solid {
+        let solid = |shape: Shape, x: f32, z: f32| Solid {
             shape,
             position: Vec3::new(x, 0.0, z),
             size: 1.2,
             height: 1.5,
-            yaw,
             color: [0.2, 0.6, 0.9],
             absorption: 0.0,
             reflectance: -1.0,
@@ -376,8 +376,8 @@ mod tests {
                     wall(-4.0, -1.0, 3.0, 0.15, 1.0),
                 ],
                 vec![
-                    solid(Shape::Square, -1.0, 2.0, 0.6),
-                    solid(Shape::Circle, 1.5, -3.0, 0.0),
+                    solid(Shape::Square, -1.0, 2.0),
+                    solid(Shape::Circle, 1.5, -3.0),
                 ],
                 Vec::new(),
             );
@@ -395,8 +395,12 @@ mod tests {
             __scene.fog = genos_scene::FogSettings::default();
             __scene.menu = genos_scene::MenuSettings::default();
             __scene.particles = genos_scene::ParticleSettings::default();
-            __scene
+            if let Some(handle) = __scene.solid_handle(0) {
+                let _ =
+                    __scene.set_rotation(handle, genos_scene::Quat::from_axis_angle(Vec3::Y, 0.6));
             }
+            __scene
+        }
     }
 
     /// Rays from many points in many directions meet the same surface in both forms.

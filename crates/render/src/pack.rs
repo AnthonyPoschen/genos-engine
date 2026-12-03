@@ -611,7 +611,10 @@ enum StagedDraw {
         color: [f32; 3],
         object_index: usize,
     },
-    Particle { index: usize, color: [f32; 3] },
+    Particle {
+        index: usize,
+        color: [f32; 3],
+    },
 }
 
 fn particle_cards(object: &crate::world::Object) -> bool {
@@ -891,7 +894,13 @@ fn shape_key(tag: u64, values: &[f32]) -> u64 {
     hasher.finish()
 }
 
-fn shape_key_mesh(tag: u64, positions: &[[f32; 3]], uvs: &[[f32; 2]], colors: &[[f32; 3]], shade: f32) -> u64 {
+fn shape_key_mesh(
+    tag: u64,
+    positions: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    colors: &[[f32; 3]],
+    shade: f32,
+) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
@@ -1273,10 +1282,7 @@ fn solid_occ(solid: &genos_scene::Solid) -> GpuOcc {
         absorption: solid.absorption,
         reflectance: solid.reflectance,
         color_mix: solid.color_mix,
-        yaw: match solid.shape {
-            Shape::Square => solid.yaw,
-            Shape::Circle => 0.0,
-        },
+        yaw: 0.0,
     }
 }
 
@@ -1377,14 +1383,18 @@ fn push_object(
                         let half = solid.size * 0.5;
                         let anchor = world.scene.solid_translation(*index);
                         let yaw = world.scene.solid_yaw(*index);
-                        let rooted = yaw.to_bits() == solid.yaw.to_bits()
+                        let local_yaw = world
+                            .scene
+                            .solid_handle(*index)
+                            .map_or(0.0, |handle| world.scene.local_yaw(handle));
+                        let rooted = yaw.to_bits() == local_yaw.to_bits()
                             && same_point(anchor, solid.position);
                         let (x, box_y, z, turn) = if rooted {
                             (
                                 solid.position.x,
                                 solid.height * 0.5,
                                 solid.position.z,
-                                solid.yaw,
+                                local_yaw,
                             )
                         } else {
                             (
@@ -1453,7 +1463,9 @@ fn push_object(
                 .is_some_and(|s| s.two_sided)
                 .then_some(1.2)
                 .unwrap_or(1.0);
-            push_mesh(out, vertices, normals, texcoords, shade, *color, colors, pose);
+            push_mesh(
+                out, vertices, normals, texcoords, shade, *color, colors, pose,
+            );
         }
         DrawKind::Particles {
             density,
@@ -2167,7 +2179,6 @@ mod tests {
                     color_mix: -1.0,
                 }],
                 vec![Solid {
-                    yaw: 0.0,
                     shape: Shape::Square,
                     position: Vec3::new(-1.0, 0.0, 0.5),
                     size: 1.0,
@@ -2196,7 +2207,7 @@ mod tests {
             __scene.menu = genos_scene::MenuSettings::default();
             __scene.particles = genos_scene::ParticleSettings::default();
             __scene
-            };
+        };
         let world = World::from_scene(scene);
         let camera = Camera::opening();
         let view = view_proj(&camera, 16.0 / 9.0);
@@ -2255,7 +2266,6 @@ mod tests {
         use crate::world::{DrawKind, FixedPart};
         use genos_scene::set_parent;
         let parent = Solid {
-            yaw: std::f32::consts::FRAC_PI_2,
             shape: Shape::Square,
             position: Vec3::new(10.0, 0.0, 0.0),
             size: 1.0,
@@ -2293,6 +2303,12 @@ mod tests {
             vec![lamp],
         );
         let parent = scene.solid_handle(0).expect("parent");
+        scene
+            .set_rotation(
+                parent,
+                genos_scene::Quat::from_axis_angle(Vec3::Y, std::f32::consts::FRAC_PI_2),
+            )
+            .expect("turn");
         let wall = scene.wall_handle(0).expect("wall");
         let lamp = scene.light_handle(0).expect("lamp");
         set_parent(&mut scene, wall, parent).expect("wall link");
