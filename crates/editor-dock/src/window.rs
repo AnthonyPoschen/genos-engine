@@ -108,7 +108,6 @@ impl Editor {
             position: Vec3::new(0.0, 0.0, 1.0),
             size: 1.0,
             height: 1.0,
-            yaw: 0.0,
             color: [0.2, 0.6, 0.3],
             absorption: 0.0,
             reflectance: -1.0,
