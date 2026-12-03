@@ -7,7 +7,7 @@
 
 use genos_json::Value;
 
-use super::{Editor, Step};
+use super::{field_value, Editor, FieldWrite, Step};
 
 /// The most changes kept. The oldest go first.
 const HISTORY_LIMIT: usize = 4096;
@@ -48,8 +48,17 @@ pub(crate) struct Entry {
     step: Step,
 }
 
+/// The pose fields are one value, so a change to any of them touches them all.
+fn family(field: &str) -> &str {
+    if matches!(field, "x" | "y" | "z" | "rotation" | "scale") {
+        "pose"
+    } else {
+        field
+    }
+}
+
 fn overlap(a: &(String, String), b: &(String, String)) -> bool {
-    a.0 == b.0 && (a.1 == b.1 || a.1 == "*" || b.1 == "*")
+    a.0 == b.0 && (family(&a.1) == family(&b.1) || a.1 == "*" || b.1 == "*")
 }
 
 impl Entry {
@@ -111,6 +120,43 @@ impl Editor {
             Step::Birth(removed) => (vec![star(&removed.name)], format!("add {}", removed.name)),
             Step::Death(removed) => (vec![star(&removed.name)], format!("delete {}", removed.name)),
         }
+    }
+
+    /// An agent changed the scene outside `drive` (an MCP edit). `old` is the
+    /// scene before it. Each pose or colour that differs on an object that
+    /// lived through the edit is recorded, as one agent batch, so Ctrl+Z skips
+    /// it and "undo agent" reverses it. A birth or a death is not recorded yet.
+    pub(super) fn record_outside_edit(&mut self, old: &genos_scene::Scene) {
+        let mut writes = Vec::new();
+        for row in &self.rows {
+            if !old.object_world().alive(row.handle) {
+                continue;
+            }
+            for (field, label) in [("x", "x"), ("color", "color")] {
+                let (Ok(before), Ok(after)) =
+                    (field_value(old, row.handle, field), field_value(&self.scene, row.handle, field))
+                else {
+                    continue;
+                };
+                if format!("{before:?}") != format!("{after:?}") {
+                    writes.push(FieldWrite {
+                        name: row.name.clone(),
+                        handle: row.handle,
+                        field: label.to_string(),
+                        before,
+                        after,
+                    });
+                }
+            }
+        }
+        if writes.is_empty() {
+            return;
+        }
+        let was = self.author;
+        self.author = Author::Agent;
+        self.batch = self.batch.saturating_add(1);
+        self.record(Step::Fields(writes));
+        self.author = was;
     }
 
     /// Undo `who`'s last batch as one step.

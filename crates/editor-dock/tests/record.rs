@@ -171,3 +171,24 @@ fn the_record_keeps_far_more_than_thirty_two_changes() {
     let report = genos_json::parse(&editor.inspect()).expect("json");
     assert_eq!(report.get("undo_len").and_then(Value::as_i64), Some(100));
 }
+
+#[test]
+fn an_mcp_edit_outside_drive_is_recorded_as_the_agents() {
+    let mut editor = demo();
+    nudge(&mut editor, "Solid 1");
+    let nudged = x_of(&mut editor, "Solid 1");
+    let second = x_of(&mut editor, "Solid 2");
+    // What the MCP server does: edit its copy of the scene, then the editor adopts it.
+    let mut edited = editor.scene().clone();
+    let handle = edited.solid_handle(1).expect("solid 2");
+    edited.set_field(handle, "x", "3.5").expect("mcp edit");
+    editor.adopt_scene(edited);
+    assert_ne!(x_of(&mut editor, "Solid 2"), second, "the edit landed");
+    let who: Vec<String> = changes(&editor).into_iter().map(|row| row.0).collect();
+    assert_eq!(who, ["an agent", "you"]);
+    editor.run("undo").expect("Ctrl+Z");
+    assert_ne!(x_of(&mut editor, "Solid 2"), second, "Ctrl+Z skipped the MCP edit");
+    assert_ne!(x_of(&mut editor, "Solid 1"), nudged, "Ctrl+Z undid the nudge");
+    editor.run("undo_agent").expect("undo agent");
+    assert_eq!(x_of(&mut editor, "Solid 2"), second, "undo agent reversed the MCP edit");
+}
