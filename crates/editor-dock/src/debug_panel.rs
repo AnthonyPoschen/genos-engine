@@ -367,7 +367,7 @@ impl DebugPanel {
         let mut body = Vec::new();
         self.blocks_cells(&self.blocks, top, &mut flow, &mut body);
         let content_h = flow.height() - body_rect.y;
-        let scroll = self.scroll.min((content_h - body_rect.h).max(0.0)).max(0.0);
+        let scroll = self.scroll.clamp(0.0, (content_h - body_rect.h).max(0.0));
         for cell in &mut body {
             cell.rect.y -= scroll;
             if let Kind::Slider { track, .. } = &mut cell.kind {
@@ -523,7 +523,7 @@ impl DebugPanel {
             x += w + GAP * 2.0;
         }
         if let Some(dropdown) = &row.dropdown {
-            let w = (right - x).min(DROP_MAX).max(0.0);
+            let w = (right - x).clamp(0.0, DROP_MAX);
             let mut made = Cell::new(
                 Rect { x, y: cell.y, w, h: ROW_H },
                 Kind::Drop { dropdown: dropdown.clone() },
@@ -589,11 +589,11 @@ fn list_rows(dropdown: &PanelDropdown) -> usize {
 /// The open list under a dropdown's box, or over it when the window ends first.
 fn list_rect(cell: Rect, dropdown: &PanelDropdown, bounds: [f32; 2]) -> Rect {
     let longest = dropdown.choices.iter().map(|c| text_width(&c.name)).fold(0.0, f32::max);
-    let w = (longest + 16.0).max(cell.w).min(LIST_W_MAX.max(cell.w));
+    let w = (longest + 16.0).clamp(cell.w, LIST_W_MAX.max(cell.w));
     let h = px(list_rows(dropdown)) * ROW_H + 2.0;
     let below = cell.y + cell.h + 1.0;
     let y = if below + h <= bounds[1] { below } else { (cell.y - h - 1.0).max(0.0) };
-    Rect { x: cell.x.min(bounds[0] - w).max(0.0), y, w, h }
+    Rect { x: cell.x.clamp(0.0, (bounds[0] - w).max(0.0)), y, w, h }
 }
 
 fn list_item(list: Rect, row: usize) -> Rect {
@@ -654,7 +654,7 @@ impl DebugPanel {
                 };
             } else {
                 let most = (laid.content_h - laid.body_rect.h).max(0.0);
-                self.scroll = (self.scroll - p.wheel * SCROLL_STEP).min(most).max(0.0);
+                self.scroll = (self.scroll - p.wheel * SCROLL_STEP).clamp(0.0, most);
             }
         }
         if p.pressed {
@@ -765,7 +765,7 @@ impl DebugPanel {
             };
             fill(base, track, FIELD);
             let share = laid.body_rect.h / laid.content_h;
-            let thumb_h = (track.h * share).max(16.0).min(track.h);
+            let thumb_h = (track.h * share).clamp(16.0_f32.min(track.h), track.h);
             let most = (laid.content_h - laid.body_rect.h).max(1.0);
             let top = track.y + (track.h - thumb_h) * (laid.scroll / most);
             fill(base, Rect { y: top, h: thumb_h, ..track }, BUTTON);
@@ -876,7 +876,7 @@ impl DebugPanel {
 fn paint_tip(tip: &str, at: [f32; 2], bounds: [f32; 2], out: &mut Vec<Paint>) {
     let w = text_width(tip) + 12.0;
     let h = GLYPH_H + 8.0;
-    let x = (at[0] + 14.0).min(bounds[0] - w).max(0.0);
+    let x = (at[0] + 14.0).clamp(0.0, (bounds[0] - w).max(0.0));
     let y = if at[1] + 18.0 + h <= bounds[1] { at[1] + 18.0 } else { (at[1] - h - 6.0).max(0.0) };
     let plate = Rect { x, y, w, h };
     fill(out, plate, FIELD);

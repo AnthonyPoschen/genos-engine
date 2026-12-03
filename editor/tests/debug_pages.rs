@@ -94,14 +94,13 @@ impl Rig {
     }
 
     fn find(&self, text: &str, id: Option<u32>) -> DebugWidget {
+        let names: Vec<String> = self.widgets().into_iter().map(|w| w.text).collect();
         let found = self
             .widgets()
             .into_iter()
             .find(|w| w.text.eq_ignore_ascii_case(text) && id.is_none_or(|id| w.id == id));
-        found.unwrap_or_else(|| {
-            let names: Vec<String> = self.widgets().into_iter().map(|w| w.text).collect();
-            panic!("no control {text:?} {id:?} in {names:?}")
-        })
+        assert!(found.is_some(), "no control {text:?} {id:?} in {names:?}");
+        found.expect("control")
     }
 
     fn knob(&mut self, name: &str) -> f64 {

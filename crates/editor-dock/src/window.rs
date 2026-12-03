@@ -378,13 +378,14 @@ impl Editor {
             "frame_selection" => self.frame_selection()?,
             "select_parent" => self.select_parent()?,
             "palette" => self.palette = !self.palette,
-            "debug_next" => match self.panel.next_tab() {
-                Some(id) => self.set_debug_tab(id),
-                None => {
+            "debug_next" => {
+                if let Some(id) = self.panel.next_tab() {
+                    self.set_debug_tab(id);
+                } else {
                     let count = u32::try_from(self.pages.len()).unwrap_or(1).max(1);
                     self.debug_tab = self.debug_tab.saturating_add(1) % count;
                 }
-            },
+            }
             "restore" => self.restore(),
             "undo" => self.undo()?,
             "redo" => self.redo()?,
