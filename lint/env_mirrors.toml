@@ -8,6 +8,11 @@
 # Date added: 2026-10-14.
 
 [[var]]
+name = "GENOS_EDITOR_OUT"
+kind = "mirror"
+detail = "--out"
+
+[[var]]
 name = "GENOS_FPS_COUNTER"
 kind = "mirror"
 detail = "--fps-counter"
