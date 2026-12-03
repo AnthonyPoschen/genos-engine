@@ -1,0 +1,28 @@
+# Byte ceilings for tracked .rs, .glsl, .comp, .vert, and .frag files.
+# Limit: 102400 bytes (100 KiB). A listed file may not grow past its number.
+# scripts/max-file-size.sh --update lowers a number. It never raises one.
+# compose-spirv-ceiling is LIGHTING_COMPOSE_SPV.len() < N in
+# crates/render/src/lighting_gpu.rs. 33712da3 raised N from 248000 to
+# 256000 on 2026-11-17; fc68f175 put it back to 248000. This number is that
+# ceiling. Raising any number is a baseline-growth change: one commit that
+# touches only baseline files, an owner line above the entry, and the label
+# baseline-growth-approved.
+compose-spirv-ceiling 248000
+# owner: Engine — editor and MCP landings (#337, #342, #354, #355 and related) grew it after the 06eaa5a7 snapshot; re-measured at master aa86e173
+crates/debug/src/tools.rs 174968
+# owner: lighting agent — lighting motion-stability (#352) grew it after this snapshot; re-measured at master 06eaa5a7
+crates/render/shaders/cone_common.glsl 112107
+crates/render/shaders/lighting_cache.glsl 339837
+# owner: lighting agent — lighting motion-stability (#352) grew it after this snapshot; re-measured at master 06eaa5a7
+crates/render/src/gpu.rs 401716
+crates/render/src/gpu/particle_pass.rs 109132
+crates/render/src/lighting_gpu.rs 328059
+# owner: Engine — editor and scene-program landings after the lighting re-measure at 06eaa5a7; re-measured at master aa86e173
+crates/scene-program/src/lib.rs 242713
+# owner: Engine — editor and scene-program landings after the lighting re-measure at 06eaa5a7; re-measured at master aa86e173
+crates/scene-program/src/mesh_view.rs 226871
+crates/scene/src/lighting.rs 124990
+# owner: lighting agent — lighting merges grew it after this snapshot; re-measured at master 06eaa5a7
+debug/single-frame-cascade/src/main.rs 175842
+examples/stress/src/gi_check/room_blotch.rs 126970
+examples/stress/tests/cache_energy.rs 152014

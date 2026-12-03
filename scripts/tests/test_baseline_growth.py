@@ -83,6 +83,13 @@ class GuardTest(unittest.TestCase):
     def test_proposed_label_constant(self) -> None:
         self.assertEqual(self.guard.PROPOSED_LABEL, "baseline-growth-approved")
 
+    def test_max_file_size_list_is_a_baseline(self) -> None:
+        self.assertTrue(self.guard._is_baseline("lint/max-file-size.txt"))
+        self.assertTrue(self.guard._is_baseline("lint/nested/max-file-size.txt"))
+        self.assertTrue(self.guard._is_baseline("lint/lossy-cast-baseline.txt"))
+        self.assertFalse(self.guard._is_baseline("docs/max-file-size.txt"))
+        self.assertFalse(self.guard._is_baseline("lint/max-file-size.md"))
+
     def test_owner_comments_do_not_change_linter_ceilings(self) -> None:
         for relative, module in (
             (LOSSY, self.clippy),
@@ -305,6 +312,68 @@ class GitGuardTest(unittest.TestCase):
             self.git("add", "--", name)
         self.git("commit", "-m", message)
         return self.git("rev-parse", "HEAD")
+
+    def test_a_raise_mixed_with_other_files_fails_even_with_the_label(self) -> None:
+        base = self.commit(
+            "base",
+            {LOSSY: "crates/a.rs 1\n", SHADER: "crates/render/shaders/a.comp 1\n"},
+        )
+        head = self.commit(
+            "grow and code",
+            {
+                LOSSY: f"{OWNER}\ncrates/a.rs 2\n",
+                "crates/a.rs": "fn bigger() {}\n",
+            },
+        )
+        outcome = self.guard.evaluate(
+            self.repo,
+            base_sha=base,
+            head_sha=head,
+            labels={self.guard.PROPOSED_LABEL},
+            required_label=self.guard.PROPOSED_LABEL,
+            fetch_labels=self._boom,
+        )
+        self.assertEqual(outcome.code, 1, outcome.messages)
+        text = "\n".join(outcome.messages)
+        self.assertIn("only baseline files", text)
+        self.assertIn("crates/a.rs", text)
+
+    def test_a_raise_in_its_own_commit_passes_with_the_label(self) -> None:
+        base = self.commit(
+            "base",
+            {LOSSY: "crates/a.rs 1\n", SHADER: "crates/render/shaders/a.comp 1\n"},
+        )
+        self.commit("raise", {LOSSY: f"{OWNER}\ncrates/a.rs 2\n"})
+        head = self.commit("code", {"src/a.rs": "fn ok() {}\n"})
+        outcome = self.guard.evaluate(
+            self.repo,
+            base_sha=base,
+            head_sha=head,
+            labels={self.guard.PROPOSED_LABEL},
+            required_label=self.guard.PROPOSED_LABEL,
+            fetch_labels=self._boom,
+        )
+        self.assertEqual(outcome.code, 0, outcome.messages)
+
+    def test_lowering_a_count_may_share_a_commit_with_code(self) -> None:
+        base = self.commit(
+            "base",
+            {LOSSY: "crates/a.rs 5\n", SHADER: "crates/render/shaders/a.comp 1\n"},
+        )
+        head = self.commit(
+            "lower",
+            {LOSSY: "crates/a.rs 1\n", "src/a.rs": "fn smaller() {}\n"},
+        )
+        outcome = self.guard.evaluate(
+            self.repo,
+            base_sha=base,
+            head_sha=head,
+            labels=set(),
+            required_label=self.guard.PROPOSED_LABEL,
+            fetch_labels=self._boom,
+        )
+        self.assertEqual(outcome.code, 0, outcome.messages)
+        self.assertIn("no added entries", "\n".join(outcome.messages))
 
     def test_addition_against_the_pull_request_base_sha(self) -> None:
         base = self.commit("base", {LOSSY: "crates/a.rs 1\n", SHADER: "crates/render/shaders/a.comp 1\n"})
@@ -1022,7 +1091,7 @@ class GitGuardTest(unittest.TestCase):
             )
             return proc.stdout.decode("utf-8").strip()
 
-        git_index("read-tree", "--empty")
+        git_index("read-tree", parent)
         for path in baselines:
             if path in files:
                 blob = git_index("hash-object", "-w", "--stdin", input_bytes=files[path].encode())
@@ -1095,9 +1164,10 @@ class GitGuardTest(unittest.TestCase):
             {**base_files, LOSSY: "crates/a.rs 1\ncrates/b.rs 4\n", **poisoned},
         )
         git(seed, "checkout", "-q", "--detach", base)
+        commit("poisoned scripts, ceilings unchanged", {**base_files, **poisoned})
         owned = commit(
             "growth with owner",
-            {**base_files, LOSSY: f"crates/a.rs 1\n{OWNER}\ncrates/b.rs 4\n", **poisoned},
+            {LOSSY: f"crates/a.rs 1\n{OWNER}\ncrates/b.rs 4\n"},
         )
         git(seed, "checkout", "-q", "--orphan", "main")
         git(seed, "rm", "-rf", "--quiet", ".")
