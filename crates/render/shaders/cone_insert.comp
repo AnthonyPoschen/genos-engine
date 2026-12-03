@@ -23,9 +23,9 @@ void put_level(int lod, vec3 pos, vec3 n, bool counted) {
         cone_mark_screen(slot);
     }
     if (slot != CONE_NO_BRICK && counted) {
-        atomicAdd(cwork.w[slot + 1u], 1u);
         if ((pc.lamp.x & CONE_PIXEL_SEAT) != 0u) {
             // Gate knockout only (gate.rs CONE_FIELD_SEAT): the stage-2 seat.
+            atomicAdd(cwork.w[slot + 1u], 1u);
             ivec3 at = ivec3(round((pos - scene.eye.xyz) * CONE_FIXED));
             ivec3 normal = ivec3(round(n * CONE_FIXED));
             atomicAdd(cwork.w[slot + 2u], uint(at.x));
@@ -34,12 +34,21 @@ void put_level(int lod, vec3 pos, vec3 n, bool counted) {
             atomicAdd(cwork.w[slot + 5u], uint(normal.x));
             atomicAdd(cwork.w[slot + 6u], uint(normal.y));
             atomicAdd(cwork.w[slot + 7u], uint(normal.z));
+        } else if (cwork.w[slot + 1u] == 0u) {
+            atomicOr(cwork.w[slot + 1u], 1u);
         }
     }
     ivec3 base = cone_trilinear_base(pos, s);
     for (int k = 0; k < 8; k++) {
         ivec3 cell = base + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
-        if (cell != own && cone_probe_wanted(lod, 0, cell, face)) {
+        if (cell == own) {
+            continue;
+        }
+        uint nkey = cone_key(lod, cell, 0, face);
+        if (nkey != CONE_EMPTY && cone_slot(0, nkey, false) != CONE_NO_BRICK) {
+            continue;
+        }
+        if (cone_probe_wanted(lod, 0, cell, face)) {
             uint near = cone_insert_probe(0, lod, cell, face);
             if (near != CONE_NO_BRICK) {
                 cone_mark_screen(near);
@@ -55,9 +64,7 @@ void main() {
     }
     vec3 pos;
     vec3 n;
-    vec3 albedo;
-    bool two_sided;
-    if (!lighting_surface(p, pos, n, albedo, two_sided)) {
+    if (!lighting_pos_normal(p, pos, n)) {
         return;
     }
     int lo;

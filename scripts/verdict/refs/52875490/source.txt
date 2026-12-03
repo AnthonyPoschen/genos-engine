@@ -1,0 +1,23 @@
+id: 52875490
+commit: 528754908f83b9dd016687d2493b723155028529
+pull_request: https://github.com/AnthonyPoschen/genos-engine/pull/302
+subject: lighting: restore the uniform floor and rank the texel compose reads
+authored: 2026-11-18T20:35:58Z
+
+Picture bands are the lavapipe fill-knockout print in fill-knockout.log.
+PR 302 table, hall, 320x180, High, frame 40. The printed thirds are top 0.35,
+middle 0.16, bottom 0.18, left 0.27, right 0.19. Late error on that run was
+0.1454. The path-reference thirds on the same table were top 0.376, middle
+0.198, bottom 0.213. The log stores the harness line, two decimal places.
+
+Long-run energy is energy.log. Commit 52875490 did not run frame 400
+(PR 302 says the 1280x720 frame 400 was not run). The number is the lavapipe
+hall frame-400 whole-frame sRGB luma of the uniform floor that commit
+restored, recorded in 66de65274fee9f18e8a7f46ab2959cd376fecaed. The fill
+knockout comment there says this floor measured 127.74 / 107.35. The middle
+third of that frame, 107.35, is not mid_luma. mid_luma is the frame-40
+linear middle third.
+
+Lighting milliseconds were not captured for this commit on the RTX 4070.
+A candidate that includes them is UNSURE on lighting_ms against this pin.
+Pass a --reference directory from a 4070 capture to score that column.

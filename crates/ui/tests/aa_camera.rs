@@ -91,12 +91,7 @@ fn silhouette_world() -> World {
         );
         __scene.ceiling = None;
         __scene.sky = None;
-        // Still pictures are compared byte for byte. Production ReSTIR
-        // resamples a quiet frame, so this fixture stays on the exact sum.
-        __scene.lighting = genos_scene::LightingSettings {
-            restir_di: false,
-            ..genos_scene::LightingSettings::default()
-        };
+        __scene.lighting = genos_scene::LightingSettings::default();
         __scene.debug = genos_scene::DebugSettings::default();
         __scene.fps_counter = genos_scene::FpsCounterSettings::default();
         __scene.event_loop = genos_scene::EventLoopSettings::default();
@@ -199,6 +194,23 @@ fn press_mode(mode_id: u32) -> PictureMode {
     apply_frame_action(&mut scene, action).expect("picture mode")
 }
 
+fn wait_ready(window: &mut Window, renderer: &mut Renderer, world: &World, camera: &Camera) {
+    if !world.scene.lighting.cone.enabled {
+        let _warmup = draw(window, renderer, world, camera);
+        return;
+    }
+    let mut ready = false;
+    for _ in 0..3000 {
+        let _ = draw(window, renderer, world, camera);
+        let stats = renderer.cone_stats().expect("cone stats");
+        if stats.first().is_some_and(|s| s.probes > 0) && renderer.cone_field_fine() {
+            ready = true;
+            break;
+        }
+    }
+    assert!(ready, "the cone field never became resident");
+}
+
 #[test]
 fn the_panel_press_selects_the_next_picture() {
     let (_gpu, mut owner) = open();
@@ -207,7 +219,7 @@ fn the_panel_press_selects_the_next_picture() {
     let world = silhouette_world();
     let camera = Camera::new(0.0, 4.0, 0.0);
     assert_eq!(renderer.antialias(), Antialias::Off);
-    let _warmup = draw(window, renderer, &world, &camera);
+    wait_ready(window, renderer, &world, &camera);
     let off = draw(window, renderer, &world, &camera);
 
     let selected = press_mode(id::AA_FXAA);

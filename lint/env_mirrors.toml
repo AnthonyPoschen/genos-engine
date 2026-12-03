@@ -8,6 +8,11 @@
 # Date added: 2026-10-14.
 
 [[var]]
+name = "GENOS_EDITOR_OUT"
+kind = "mirror"
+detail = "--out"
+
+[[var]]
 name = "GENOS_FPS_COUNTER"
 kind = "mirror"
 detail = "--fps-counter"
@@ -1718,16 +1723,6 @@ kind = "build"
 detail = "glslang -D for the lighting compose maintenance compile; not a process environment variable"
 
 [[var]]
-name = "GENOS_TEXEL_RO_DIR"
-kind = "test"
-detail = "harness only: directory of the planted cache handed from the read-only planter process to the reader process"
-
-[[var]]
-name = "GENOS_TEXEL_RO_ROLE"
-kind = "test"
-detail = "harness only: planter or reader, so the read-only test's child process does not compile both modules"
-
-[[var]]
 name = "GENOS_COMPOSE_NO_WALK"
 kind = "build"
 detail = "glslang -D for every compose compile; the neighbour walk stays in the cache relight and is not a process environment variable"
@@ -1761,6 +1756,11 @@ detail = "no CLI argument yet; prints the cascade stamps each frame"
 name = "GENOS_SESSION"
 kind = "mirror"
 detail = "--session"
+
+[[var]]
+name = "GENOS_GIZMOS_OUT"
+kind = "mirror"
+detail = "--out"
 
 [[var]]
 name = "GENOS_UI_OUT"

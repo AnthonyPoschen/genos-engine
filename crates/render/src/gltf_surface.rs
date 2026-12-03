@@ -344,6 +344,7 @@ fn report(
         normal,
         albedo: shade.diffuse_albedo(),
         emissive: shade.emissive,
+        pbr: true,
     }
 }
 

@@ -39,8 +39,10 @@ Cargo.toml
 crates/input/       package genos-input
 crates/math/        package genos-math
 crates/physics/     package genos-physics
+crates/nav/         package genos-nav
 crates/fracture/    package genos-fracture
 crates/ecs/         package genos-ecs
+crates/gizmo/       package genos-gizmo
 crates/jobs/        package genos-jobs
 crates/scene/       package genos-scene
 crates/mcp/         package genos-mcp
@@ -49,6 +51,7 @@ debug/scene-lib/    package genos-scene-lib
 debug/lighting/     package genos-lighting
 debug/ecs/          package genos-ecs-debug
 debug/jobs/         package genos-jobs-debug
+debug/gizmos/       package genos-gizmos-debug
 debug/ui/           package genos-ui-debug
 crates/window/      package genos-window
 crates/ui/          package genos-ui
@@ -58,11 +61,14 @@ crates/restir-ref/  package genos-restir-ref
 crates/fill-ref/    package genos-fill-ref
 crates/restir-gpu/  package genos-restir-gpu
 crates/load/        package genos-load
+crates/source/      package genos-source
 crates/load-check/  package genos-load-check
 crates/audio/       package genos-audio
 crates/audio-check/ package genos-audio-check
 examples/camera/    package genos-camera
 ```
+
+`genos-source` reads and writes an agent-editable asset directory (`asset.gsrc` plus sidecars). `genos-cook --source DIR` cooks that directory ([ADR 0044](adr/0044-agent-source-assets.md)). The crate does not open a window or upload textures. `genos-source check DIR` prints a one-line summary. `genos-source rewrite DIR` writes the canonical files back. `genos-source import FILE DIR` writes a glTF, GLB, or OBJ file into the directory. There is no environment variable.
 
 `genos-audio` mixes loaded PCM and submits that stereo buffer to the operating system. Direct-path transmission is one compute pass in `genos-render`. The camera scene does not open a sound device. The plan keeps that mix as the only DSP and keeps each device output as a write of the finished buffer ([ADR 0041](adr/0041-one-audio-mix-device-outputs-only.md), [audio design](systems/audio-design.md)).
 
@@ -76,9 +82,13 @@ examples/camera/    package genos-camera
 
 `genos-jobs` runs a frame of jobs on a work-stealing deque. Serial mode is the server tick and the replay. The headless check is the `genos-jobs` binary in `genos-jobs-debug`: `--check` writes `./genos-debug/jobs/metrics.json`. `--out` changes that directory. `--jobs-workers`, `--jobs-order`, and `--jobs-budget-ms` are mirrored by `GENOS_JOBS_WORKERS`, `GENOS_JOBS_ORDER`, and `GENOS_JOBS_BUDGET_MS` when the argument was omitted.
 
+`genos-gizmo` is the editor gizmo session. It is not a runtime crate: `genos-scene` does not depend on it. A component registers a source. The session picks and drags handles and writes the local transform (`move_object`, `set_rotation`, `set_scale`). The headless check is the `genos-gizmos` binary: `--check` writes `./genos-debug/gizmos/metrics.json`, `overlay.svg`, and `review.txt`, and it reads a non-unit scale back from the scene. `--out` changes that directory. `GENOS_GIZMOS_OUT` applies only when `--out` was omitted. See [editor gizmos](systems/editor/gizmos.md).
+
 `genos-lighting-ref` is the CPU checker for lighting pictures. It holds the metrics, the verdicts, and the audit report, and it does not open a window or a Vulkan device. `reflections-check` is a binary in that crate: analytic gates for specular reflections, mirrors, portals, and water. It writes `./genos-debug/reflections/metrics.json`. The optics it grades live are `genos-math` `optics`, and the GLSL mirror is compiled with the renderer. The reflection passes are not in this crate. See [the reflections design](systems/reflections-design.md). `genos-stress lighting-ref` is the driver: it owns the scenes, calls the path tracer, and on a machine with Vulkan captures live frames. `make lighting-ref-check` runs it. `MODE=lavapipe-small` is the small wiring check. Pictures and reports are written under `./genos-debug/` in the current directory. The metric core is its own crate so the defect self-test can run without the renderer. `gi-check` remains the scripted picture gate inside the stress runner.
 
 `genos-math` stores positions, directions, and rotations, the headless exposure curves (`tonemap`), and the proposed bloom chain (`bloom`, ADR 0028). The renderer does not call `bloom`. `genos-physics` steps gravity, a move wish, contact, and springs, and hot-swaps a broken fracture asset. `genos-fracture` cooks that asset offline. The camera capsule calls the physics step. The cook does not run inside `step`.
+
+`genos-nav` bakes navigation tiles from axis-aligned solids and searches them with A* and a funnel ([ADR 0043](adr/0043-navigation-planners.md) stages N1 and N2). Vertices are integer millimetres. Border portals link a floor that continues into the next tile. The crate does not call Vulkan, and it does not own `step`. Dirty rebuild, off-mesh links, and `debug/navigation` are later stages.
 
 `genos-ui` lays out a tree and reports pointer hits. The UI crate does not open a window. The UI crate does not call Vulkan. The editor dock, the curve editor, and the node wires are `DockShell` ([ADR 0045](adr/0045-editor-shell-stays-on-genos-ui.md)). The headless check is `genos-ui-debug` in `debug/ui`: `--check` writes `./genos-debug/ui/metrics.json`. `--out` changes that directory. `GENOS_UI_OUT` applies only when `--out` was omitted.
 

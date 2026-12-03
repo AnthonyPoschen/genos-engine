@@ -137,6 +137,8 @@ pub const MAT_ALPHA_METAL: u32 = 2;
 pub const MAT_NORMAL_ROUGH: u32 = 4;
 /// Normal atlas is a flat normal plus roughness. Do not perturb.
 pub const MAT_FLAT_NORMAL: u32 = 8;
+/// glTF PBR surface: albedo already carries physical diffuse reflectance (`1 / pi` BRDF).
+pub const MAT_PBR: u32 = 16;
 
 /// A rectangle in a [`MaterialAtlas`], in texels. `w == 0` means no texture.
 #[derive(Clone, Copy, Debug, Default)]
@@ -150,7 +152,7 @@ pub struct Surface {
     pub roughness: f32,
     /// Metallic factor used when the colour atlas alpha is not metallic.
     pub metallic: f32,
-    /// [`MAT_BASE`], [`MAT_ALPHA_METAL`], [`MAT_NORMAL_ROUGH`], [`MAT_FLAT_NORMAL`].
+    /// [`MAT_BASE`], [`MAT_ALPHA_METAL`], [`MAT_NORMAL_ROUGH`], [`MAT_FLAT_NORMAL`], [`MAT_PBR`].
     pub material_flags: u32,
 }
 

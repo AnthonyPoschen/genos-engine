@@ -685,6 +685,7 @@ impl Surfaces for Glowing<'_> {
                     normal: normalize(sub(point, *centre)),
                     albedo: [0.0; 3],
                     emissive: *glow,
+                    pbr: false,
                 });
             }
         }

@@ -8,7 +8,8 @@
 use std::time::{Duration, Instant};
 
 use genos_audio::{
-    allocating_mix_entries, mix, start_with, Barrier, Command, FakeDevice, Listener, Source, Vec3,
+    allocating_mix_entries, mix, start_with, Barrier, Bus, Command, FakeDevice, Listener, Source,
+    Vec3,
 };
 use genos_load::{hex, sha256, Pcm};
 
@@ -146,6 +147,7 @@ fn play_command() -> Command {
         voice: 0,
         clip: 0,
         positional: true,
+        bus: Bus::for_positional(true),
         looping: true,
         gain: 1.0,
         position: Vec3::new(-1.5, 1.2, -4.0),
@@ -160,6 +162,7 @@ fn scene(pcm: &Pcm) -> Source<'_> {
         velocity: Vec3::new(3.0, 0.0, 12.0),
         looping: true,
         positional: true,
+        bus: Bus::for_positional(true),
         transmission: None,
     }
 }

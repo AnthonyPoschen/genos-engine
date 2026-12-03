@@ -8,13 +8,19 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use genos_math::Vec3;
 
+use crate::bus::{Bus, BusGain};
+
 /// Commands the frame thread may enqueue. Every variant is `Copy`.
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
     /// Start `voice` on `clip`. `voice` is an index into the 32-voice pool.
+    ///
+    /// `Bus::for_positional` is the default bus: World when `positional` is
+    /// set, Music otherwise. UI is set explicitly.
     Play {
         voice: u8,
         clip: u16,
+        bus: Bus,
         positional: bool,
         looping: bool,
         gain: f32,
@@ -32,6 +38,11 @@ pub enum Command {
     SetTransmission {
         voice: u8,
         gain: f32,
+    },
+    /// Replace one bus amplitude. Master is not a bus.
+    SetBusGain {
+        bus: Bus,
+        gain: BusGain,
     },
 }
 

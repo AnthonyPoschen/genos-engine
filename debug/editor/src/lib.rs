@@ -158,6 +158,8 @@ pub fn run_check(mutate: Option<&str>) -> Result<Editor, String> {
     if kind != "wall" {
         return Err(format!("pick kind is {kind}"));
     }
+    editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#)?;
+    editor.drive(r#"{"do":"command","id":"frame_selection"}"#)?;
     Ok(editor)
 }
 
@@ -171,8 +173,12 @@ pub fn metrics_json(editor: &Editor) -> String {
         .get("debug_rows")
         .and_then(Value::as_array)
         .map_or(0, |rows| i64::try_from(rows.len()).unwrap_or(0));
+    let leaves = report
+        .get("leaves")
+        .and_then(Value::as_array)
+        .map_or(0, |rows| i64::try_from(rows.len()).unwrap_or(0));
     let value = genos_json::object([
-        ("leaves", genos_json::int(4)),
+        ("leaves", genos_json::int(leaves)),
         ("selection", selection),
         ("frame", frame),
         ("debug_rows", genos_json::int(rows)),
@@ -220,4 +226,47 @@ pub fn execute(options: &Options) -> Result<String, String> {
     let editor = run_check(options.mutate.as_deref())?;
     let path = write_metrics(&output_dir(options), &editor)?;
     Ok(format!("wrote {}\n", path.display()))
+}
+
+#[cfg(test)]
+#[expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
+mod tests {
+    use super::{execute, Options};
+    use genos_json::Value;
+
+    #[test]
+    fn a_check_records_the_framed_solid() {
+        let dir = std::env::temp_dir().join(format!("genos-editor-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let options = Options {
+            check: true,
+            out: Some(dir.clone()),
+            mutate: None,
+            help: false,
+        };
+        execute(&options).expect("check");
+        let text = std::fs::read_to_string(dir.join("metrics.json")).expect("metrics");
+        let value = genos_json::parse(&text).expect("json");
+        assert_eq!(
+            value.get("leaves").and_then(Value::as_i64),
+            Some(4),
+            "{text}"
+        );
+        let frame = value.get("frame").and_then(Value::as_array).expect("frame");
+        let nums: Vec<i64> = frame.iter().filter_map(Value::as_i64).collect();
+        assert_eq!(nums, vec![2, 0, 1], "{text}");
+        assert_eq!(
+            value.get("debug_rows").and_then(Value::as_i64),
+            Some(5),
+            "{text}"
+        );
+        let bad = Options {
+            check: true,
+            out: Some(dir.join("bad")),
+            mutate: Some("split_selection".into()),
+            help: false,
+        };
+        assert!(execute(&bad).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

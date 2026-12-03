@@ -8,12 +8,12 @@ A person, or an agent, opens a scene in the dock, selects an object in the hiera
 
 ## Intent
 
-- The engine does not depend on this crate. `genos-editor-dock` depends on `genos-scene` and `genos-ui`.
+- The engine does not depend on this crate. `genos-editor-dock` depends on `genos-scene` and `genos-ui`. A `cargo metadata` check fails when a crate under `crates/` that is not itself an editor crate names an editor crate. `deny.toml` bans `genos-editor-dock` except as a dependency of `genos-editor-debug`.
 - The dock tree is `genos_ui::dock::editor_tree`. This crate names the leaves Hierarchy, Viewport, Inspector, and Debug.
 - A selection is one scene handle. The hierarchy and the inspector read that handle.
 - A viewport pick hits the nearest wall, square solid, circle solid, or light. The inspector writes one field. Undo restores that edit.
 - A menu label has no explanatory sentence. A tab label is one line and never breaks inside a word. No command is bound only to F1–F12.
-- The debug rows are the settings in `crates/scene-program/menu.txt`, in that file's order.
+- The debug rows are the settings in `crates/scene-program/menu.txt`. Pages follow the drawer's tabs: first-seen tab order, rows in file order inside a tab, and a later block of the same tab appended to that page.
 
 ## Code
 
@@ -62,6 +62,7 @@ ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch
 | Layout overflow | A tab or a menu label wraps or becomes a sentence | `check_tabs` and `check_commands` |
 | Lost snapshot | Restore did not put the selection back | `remember`, then `restore`; `inspect` matches |
 | Pick misses a scaled child | A parent's scale was left out of the ray | `pick_ray` on a child under a parent of scale 2: hit at 0.75 m from the centre, miss at 1.5 m |
-| Field undo lost after delete | A new generation left the old bits unrestored | `set_field`, `delete`, `undo`, `undo`; `inspect` field `x_bits` matches the value from before the edit |
+| Field undo lost after delete | A new generation left the old bits unrestored | `set_field`, `delete`, `undo`, `undo`; `inspect` field `x_bits` matches the value from before the edit. A live handle undoes through `Scene::undo` |
 | Root gained a parent | That link is not on the undo ring | `reparent` of a root; `inspect` field `undo_len` stays 0 and `undo` returns an empty ring |
 | Duplicate took the children | The copy became the parent of the live children | `duplicate` on a parent; the original's child stays at depth 1 under the original |
+| Boundary | A crate under `crates/` that is not an editor crate names one | `a_runtime_crate_does_not_depend_on_an_editor_crate` reads `cargo metadata` |

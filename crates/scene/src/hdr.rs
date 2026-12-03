@@ -708,12 +708,11 @@ pub const ADAPT_KNEE_STOPS: f64 = 4.0;
 /// the far wall of its upper gallery -2.1.
 pub const ADAPT_NEUTRAL_EV100: f64 = 1.0;
 /// The default limits (`adapt_dark_stops`, `adapt_bright_stops`): exposure
-/// opens half a stop and closes a quarter at most from the neutral point, so
-/// a darker place still feels darker. (At 2 and 2 the two ends of Sponza's
-/// upper gallery, 4 stops apart, were exposed 3 stops apart and looked alike
-/// once the eye had settled at each; at 1 and 0.5 the eye still adjusted too
-/// much to the darker end, Anthony 26 Nov 2026.)
-pub const ADAPT_DARK_STOPS: f64 = 0.5;
+/// opens up to three stops into deep shade and closes a quarter stop at most
+/// above the neutral point. Small shade differences still move little because
+/// `ADAPT_KNEE_STOPS` damps small deltas, while unlit or sun-only interiors
+/// remain readable without clipping highlights (`HIGHLIGHT_STOPS`).
+pub const ADAPT_DARK_STOPS: f64 = 3.0;
 pub const ADAPT_BRIGHT_STOPS: f64 = 0.25;
 /// The default highlight percentile (`highlight_percentile`).
 pub const HIGHLIGHT_PERCENTILE: f64 = 0.98;

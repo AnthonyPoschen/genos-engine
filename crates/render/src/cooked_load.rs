@@ -365,7 +365,7 @@ pub(crate) fn block_surface(
         .normal_texture
         .and_then(|slot| place_kind(images, &spaces, slot.image, MipSpace::Normal, BC5, normal))
         .unwrap_or([0; 4]);
-    let mut flags = 0;
+    let mut flags = crate::world::MAT_PBR;
     if color_rect[2] > 0 {
         flags |= crate::world::MAT_BASE;
     }
@@ -531,6 +531,7 @@ mod skin_fallback {
         let text = package_files(&[PackageFile {
             cooked: &record,
             gtex: None,
+            mat: None,
             skin: Some(sha256(&bytes)),
         }])
         .text();

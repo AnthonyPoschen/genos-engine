@@ -42,9 +42,14 @@ layout(std430, set = 0, binding = 14) restrict readonly buffer HdrPost {
 } hdr;
 
 #include "hdr_display.glsl"
+const uint LIGHTING_AGX_NEXT = 1u << 22u;
+const uint LIGHTING_CTRL_DIRECT = 1u;
+const uint LIGHTING_CTRL_GI = 4u;
+const uint LIGHTING_CTRL_GLOW = 512u;
+const uint LIGHTING_CTRL_AMBIENT = 4096u;
+const uint LIGHTING_VIEW_MASK = 255u;
+const float LIGHTING_SKY_DEPTH = 1000.0;
 #endif
-
-const float LAMBERT = 0.254647909;
 
 #include "hdr_shoulder.glsl"
 
@@ -81,11 +86,36 @@ void main() {
         return;
     }
     lighting_compose_px = p;
+    uint index = p.y * pc.dims.x + p.x;
+#ifdef GENOS_HDR_COMPOSE
+#ifndef GENOS_COMPOSE_MAINT
+    // Fast path for cone-resolved HDR frames when hdr_agx runs next: only
+    // distance, the resolved radiance in word 3, froxel fog and gbuf clear
+    // are needed; normal/albedo unpack and redundant outc/bloom writes are skipped.
+    if ((pc.lamp.y & LIGHTING_AGX_NEXT) != 0u
+        && (scene.grid_at.w & LIGHTING_VIEW_MASK) == 0u
+        && (gstats.ctrl_bits & (LIGHTING_CTRL_DIRECT | LIGHTING_CTRL_GI | LIGHTING_CTRL_AMBIENT)) == 0u
+        && scene.view_up.w <= 0.0) {
+        uint d = gbuf_word(index, 0u);
+        if (d == ~0u) {
+            scene_store(index, vec4(scene.sky.rgb, LIGHTING_SKY_DEPTH));
+            return;
+        }
+        uint emitted = gbuf_word(index, 3u);
+        vec3 c = emitted == ~0u || (gstats.ctrl_bits & LIGHTING_CTRL_GLOW) == 0u
+            ? vec3(0.0)
+            : lighting_unpack_rgb9e5(emitted);
+        gbuf_clear_pixel(index);
+        c = froxel_compose(c, p, pc.dims.xy);
+        scene_store(index, vec4(c, uintBitsToFloat(d)));
+        return;
+    }
+#endif
+#endif
     vec3 pos;
     vec3 n;
     vec3 albedo;
     bool two_sided;
-    uint index = p.y * pc.dims.x + p.x;
     if (!lighting_surface(p, pos, n, albedo, two_sided)) {
 #ifdef GENOS_HDR_COMPOSE
         // The clear already wrote the toned sky. Keep those bytes. The grade
@@ -169,24 +199,6 @@ void main() {
         outc.px[index] = pack_rgb(shown);
         return;
     }
-    if (mode == 7u) {
-        // Population record (debug_view.rs ViewMode::Texels). No dither: the
-        // bytes are the record. R's low 7 bits are the own-mean luma (0-127)
-        // and its high bit is set when the cache ray origin is inside geometry.
-        // G is the seed luma. B's low 7 bits are the set count (0-127). B's
-        // high bit is set when the cell is coarser than the 12.5 cm texel.
-        vec4 pop = lighting_sc_debug_population(pos, n);
-        float size = pop.x >= 1.0 ? pop.x - 1.0 : pop.x;
-        uint sets_u = uint(min(max(pop.y, 0.0), 127.0));
-        uint coarse = size >= 0.2 ? 128u : 0u;
-        uint own_b = uint(min(clamp(pop.z, 0.0, 1.0) * 127.0 + 0.5, 127.0));
-        if (pop.x >= 1.0) {
-            own_b |= 128u;
-        }
-        shown = vec3(float(own_b) / 255.0, clamp(pop.w, 0.0, 1.0), float(sets_u | coarse) / 255.0);
-        outc.px[index] = pack_rgb(shown);
-        return;
-    }
     vec3 bounce = vec3(0.0);
     bool gi = (gstats.ctrl_bits & 4u) != 0u;
     if (gi && ((gstats.ctrl_bits & 16384u) != 0u || gstats.ctrl_bounce > 0u)) {
@@ -246,15 +258,19 @@ void main() {
         direct = vec3(0.0);
         glow = vec3(0.0);
     }
+    float brdf = lighting_lambert(p);
     vec3 c = (gstats.ctrl_bits & 2097152u) != 0u
-        ? direct + albedo * LAMBERT * bounce + glow
-        : albedo * LAMBERT * (direct + bounce) + glow;
+        ? direct + albedo * brdf * bounce + glow
+        : albedo * brdf * (direct + bounce) + glow;
     // The column is the integral through 64 m plus the height-fog tail. History
     // is off, so this is the pixel's own column and not a reprojection.
     // A zero fog header leaves the radiance alone. The scene image stores that result.
     c = froxel_compose(c, p, pc.dims.xy);
 #ifdef GENOS_HDR_COMPOSE
     scene_store(index, vec4(c, length(pos - scene.eye.xyz)));
+    if ((pc.lamp.y & LIGHTING_AGX_NEXT) != 0u) {
+        return;
+    }
     c = add_bloom(c, index, pc.dims.x, pc.dims.y);
     float exposure = hdr.v.x;
     if (exposure == 0.0) {

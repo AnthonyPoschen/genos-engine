@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use genos_audio::{mix_into, Listener, Source, Vec3};
+use genos_audio::{mix_into, Bus, Listener, Source, Vec3};
 use genos_load::Pcm;
 
 const PLACES: [Vec3; 32] = [
@@ -65,6 +65,7 @@ fn low_quantum_stays_under_one_millisecond() {
             velocity: Vec3::new(0.0, 0.0, 4.0),
             looping: true,
             positional: true,
+            bus: Bus::for_positional(true),
             transmission: None,
         })
         .collect();

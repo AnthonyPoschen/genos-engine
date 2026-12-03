@@ -19,7 +19,9 @@ use crate::checks::{self, Command, COMMANDS, LEAF_TITLES};
 use crate::pages::{self, DebugPage};
 use crate::pick::{self, Pick};
 
-const ROW_H: f32 = 20.0;
+/// Height of one hierarchy row, in pixels. A pointer test uses this so a
+/// click lands on a row instead of the gap the layout does not draw.
+pub const HIERARCHY_ROW_H: f32 = 20.0;
 const VIEW: [f32; 2] = [1280.0, 720.0];
 
 /// One hierarchy row.
@@ -544,7 +546,7 @@ impl Editor {
         if to != from {
             self.reparent(from, to)?;
         }
-        let _ = x;
+        let _ = (x, y);
         Ok(())
     }
 
@@ -651,10 +653,10 @@ impl Editor {
         let rows = self.visible_rows();
         let mut cursor = content.y;
         for row in &rows {
-            if y >= cursor && y < cursor + ROW_H {
+            if y >= cursor && y < cursor + HIERARCHY_ROW_H {
                 return Some(row.handle);
             }
-            cursor += ROW_H;
+            cursor += HIERARCHY_ROW_H;
         }
         None
     }
@@ -817,6 +819,7 @@ impl Editor {
                         field: field.to_string(),
                         before,
                         after,
+                        via_scene: false,
                     });
                 }
                 Ok(false) | Err(EditError::Unknown) => {}
@@ -921,10 +924,10 @@ impl Editor {
     }
 
     fn undo(&mut self) -> Result<(), String> {
-        let Some(step) = self.undo.pop() else {
+        let Some(mut step) = self.undo.pop() else {
             return Err("undo ring is empty".into());
         };
-        if let Err(err) = self.revert_step(&step) {
+        if let Err(err) = self.revert_step(&mut step) {
             self.undo.push(step);
             return Err(err);
         }
@@ -934,10 +937,10 @@ impl Editor {
     }
 
     fn redo(&mut self) -> Result<(), String> {
-        let Some(step) = self.redo.pop() else {
+        let Some(mut step) = self.redo.pop() else {
             return Err("redo ring is empty".into());
         };
-        if let Err(err) = self.reapply_step(&step) {
+        if let Err(err) = self.reapply_step(&mut step) {
             self.redo.push(step);
             return Err(err);
         }
@@ -946,9 +949,10 @@ impl Editor {
         Ok(())
     }
 
-    /// Field steps restore stored bits. They do not call [`Scene::undo`]: a
-    /// freed generation leaves its patch on that ring and blocks older patches.
-    fn revert_step(&mut self, step: &Step) -> Result<(), String> {
+    /// A live field edit undoes through [`Scene::undo`]. A freed generation
+    /// leaves its patch on that ring, so that step writes the stored bits
+    /// onto the row that now has the same name.
+    fn revert_step(&mut self, step: &mut Step) -> Result<(), String> {
         match step {
             Step::Fields(writes) => self.revert_fields(writes),
             Step::Rename { key, before, after } => {
@@ -972,7 +976,7 @@ impl Editor {
         }
     }
 
-    fn reapply_step(&mut self, step: &Step) -> Result<(), String> {
+    fn reapply_step(&mut self, step: &mut Step) -> Result<(), String> {
         match step {
             Step::Fields(writes) => self.reapply_fields(writes),
             Step::Rename { key, before, after } => {
@@ -999,45 +1003,66 @@ impl Editor {
         }
     }
 
-    fn revert_fields(&mut self, writes: &[FieldWrite]) -> Result<(), String> {
+    fn revert_fields(&mut self, writes: &mut [FieldWrite]) -> Result<(), String> {
         let mut done = 0_usize;
         let mut failure = None;
-        for write in writes.iter().rev() {
-            if let Err(err) = self.apply_field(write, write.before) {
+        for write in writes.iter_mut().rev() {
+            if let Err(err) = self.revert_one_field(write) {
                 failure = Some(err);
                 break;
             }
             done = done.saturating_add(1);
         }
         if let Some(err) = failure {
-            self.restore_fields(writes.iter().rev().take(done), true);
+            let start = writes.len().saturating_sub(done);
+            for write in &writes[start..] {
+                let _ = self.reapply_one_field(write);
+            }
             return Err(err);
         }
         Ok(())
     }
 
-    fn reapply_fields(&mut self, writes: &[FieldWrite]) -> Result<(), String> {
+    fn reapply_fields(&mut self, writes: &mut [FieldWrite]) -> Result<(), String> {
         let mut done = 0_usize;
         let mut failure = None;
-        for write in writes {
-            if let Err(err) = self.apply_field(write, write.after) {
+        for write in writes.iter() {
+            if let Err(err) = self.reapply_one_field(write) {
                 failure = Some(err);
                 break;
             }
             done = done.saturating_add(1);
         }
         if let Some(err) = failure {
-            self.restore_fields(writes.iter().take(done), false);
+            for write in writes.iter_mut().take(done).rev() {
+                let _ = self.revert_one_field(write);
+            }
             return Err(err);
         }
         Ok(())
     }
 
-    fn restore_fields<'a>(&mut self, writes: impl Iterator<Item = &'a FieldWrite>, forward: bool) {
-        for write in writes {
-            let value = if forward { write.after } else { write.before };
-            let _ = self.apply_field(write, value);
+    fn revert_one_field(&mut self, write: &mut FieldWrite) -> Result<(), String> {
+        let live = self.rows.iter().any(|row| row.handle == write.handle);
+        if live {
+            match self.scene.undo() {
+                Ok(()) => {
+                    write.via_scene = true;
+                    return Ok(());
+                }
+                Err(EditError::Stale) => {}
+                Err(err) => return Err(err.to_string()),
+            }
         }
+        write.via_scene = false;
+        self.apply_field(write, write.before)
+    }
+
+    fn reapply_one_field(&mut self, write: &FieldWrite) -> Result<(), String> {
+        if write.via_scene {
+            return self.scene.redo().map_err(|err| err.to_string());
+        }
+        self.apply_field(write, write.after)
     }
 
     fn apply_field(&mut self, write: &FieldWrite, value: FieldValue) -> Result<(), String> {
@@ -1465,15 +1490,9 @@ fn px(value: f64) -> Result<f32, String> {
     if !value.is_finite() {
         return Err("number is not finite".into());
     }
-    #[expect(
-        clippy::as_conversions,
-        reason = "JSON numbers are f64; the dock measures f32 pixels"
-    )]
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a viewport pixel and a split ratio are inside f32"
-    )]
-    let px = value as f32;
+    let px = format!("{value}")
+        .parse::<f32>()
+        .map_err(|_| "number is outside f32".to_string())?;
     if px.is_finite() {
         Ok(px)
     } else {
@@ -1510,6 +1529,8 @@ struct FieldWrite {
     field: String,
     before: FieldValue,
     after: FieldValue,
+    /// The live undo went through [`Scene::undo`]. Redo then uses [`Scene::redo`].
+    via_scene: bool,
 }
 
 /// One editor undo step. A field step stores the bits it wrote.
@@ -1695,6 +1716,9 @@ fn command_json() -> Value {
 /// The selection, the frame, a tab, or a menu label failed the check.
 pub fn prove(split_selection: bool) -> Result<(), String> {
     let mut editor = Editor::new();
+    if editor.page_titles().is_empty() {
+        return Err("debug menu produced no pages".into());
+    }
     if split_selection {
         editor.split_selection();
     }
@@ -1703,6 +1727,20 @@ pub fn prove(split_selection: bool) -> Result<(), String> {
     editor.drive(r#"{"do":"command","id":"frame_selection"}"#)?;
     editor.drive(r#"{"do":"ratio","id":1,"ratio":0.01}"#)?;
     let report = genos_json::parse(&editor.inspect())?;
+    let leaves = report
+        .get("leaves")
+        .and_then(Value::as_array)
+        .ok_or("inspect has no leaves")?;
+    if leaves.len() != 4 {
+        return Err(format!("leaf count is {}", leaves.len()));
+    }
+    let names: Vec<&str> = leaves
+        .iter()
+        .filter_map(|leaf| leaf.get("name").and_then(Value::as_str))
+        .collect();
+    if names != ["hierarchy", "viewport", "inspector", "debug"] {
+        return Err(format!("leaves are {names:?}"));
+    }
     let selection = report.get("selection").ok_or("inspect has no selection")?;
     let inspector = report.get("inspector").ok_or("inspect has no inspector")?;
     if selection != inspector {
@@ -1715,13 +1753,31 @@ pub fn prove(split_selection: bool) -> Result<(), String> {
     if kind != "solid" {
         return Err(format!("inspector kind is {kind}"));
     }
+    let frame = report
+        .get("frame")
+        .and_then(Value::as_array)
+        .ok_or("inspect has no frame")?;
+    let point: Vec<f64> = frame.iter().filter_map(Value::as_f64).collect();
+    let framed = |index: usize, want: f64| {
+        point
+            .get(index)
+            .is_some_and(|value| (*value - want).abs() <= 0.001)
+    };
+    if point.len() != 3 || !framed(0, 2.0) || !framed(1, 0.0) || !framed(2, 1.0) {
+        return Err(format!(
+            "frame is {point:?}, the child solid's world position is [2, 0, 1]"
+        ));
+    }
     let ratio = report
         .get("ratios")
         .and_then(Value::as_array)
-        .and_then(|rows| rows.first())
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("id").and_then(Value::as_i64) == Some(1))
+        })
         .and_then(|row| row.get("ratio"))
         .and_then(Value::as_f64)
-        .ok_or("inspect has no ratio")?;
+        .ok_or("split 1 has no ratio")?;
     if (ratio - 0.15).abs() > 0.001 {
         return Err(format!("ratio 0.01 stayed {ratio}"));
     }
@@ -1738,6 +1794,11 @@ pub fn prove(split_selection: bool) -> Result<(), String> {
     let depth = solid.get("depth").and_then(Value::as_i64).unwrap_or(0);
     if depth != 1 {
         return Err(format!("Solid 1 depth is {depth}"));
+    }
+    let same = selection.get("index") == solid.get("index")
+        && selection.get("generation") == solid.get("generation");
+    if !same {
+        return Err("selection handle is not the Solid 1 row".into());
     }
     Ok(())
 }
