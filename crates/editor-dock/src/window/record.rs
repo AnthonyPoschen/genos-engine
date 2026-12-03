@@ -43,6 +43,8 @@ pub(crate) struct Entry {
     /// What it touched, as (object name, field). A field of `*` is the whole object.
     touches: Vec<(String, String)>,
     label: String,
+    /// The tuning session it belongs to, until lock-in or discard.
+    session: Option<String>,
     step: Step,
 }
 
@@ -53,6 +55,18 @@ fn overlap(a: &(String, String), b: &(String, String)) -> bool {
 impl Entry {
     fn clashes(&self, other: &Self) -> Option<&(String, String)> {
         self.touches.iter().find(|mine| other.touches.iter().any(|theirs| overlap(mine, theirs)))
+    }
+}
+
+impl Entry {
+    pub(super) fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+    pub(super) fn author(&self) -> Author {
+        self.author
+    }
+    pub(super) fn step(&self) -> &Step {
+        &self.step
     }
 }
 
@@ -69,6 +83,7 @@ impl Editor {
             batch: self.batch,
             touches,
             label,
+            session: self.tuning_tag.clone(),
             step,
         };
         self.next_change = self.next_change.saturating_add(1);

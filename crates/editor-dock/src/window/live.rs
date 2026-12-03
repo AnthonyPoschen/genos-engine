@@ -233,6 +233,7 @@ impl Editor {
         self.selection = None;
         self.extra.clear();
         self.undo.clear();
+        self.tuning.clear();
         self.redo.clear();
         self.live.drag = Drag::None;
         self.rebuild();

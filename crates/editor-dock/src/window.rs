@@ -43,6 +43,7 @@ struct Shot {
 
 mod live;
 mod record;
+mod tuning;
 mod selection;
 
 pub use live::{EditorInput, EditorKey, EditorPaint, OrbitCamera};
@@ -72,6 +73,10 @@ pub struct Editor {
     /// The change record: every change with its author, oldest first.
     undo: Vec<Entry>,
     redo: Vec<Entry>,
+    /// Tuning sessions an agent or a person has open.
+    tuning: Vec<tuning::Session>,
+    /// The session the change being written belongs to.
+    tuning_tag: Option<String>,
     /// Who is changing the scene now: a person's pointer, or `drive`.
     author: Author,
     /// The batch the next agent change joins. One `drive` call is one batch.
@@ -111,6 +116,8 @@ impl Editor {
             extra: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            tuning: Vec::new(),
+            tuning_tag: None,
             author: Author::You,
             batch: 0,
             next_change: 1,
@@ -164,6 +171,7 @@ impl Editor {
         self.names.clear();
         self.extra.clear();
         self.undo.clear();
+        self.tuning.clear();
         self.redo.clear();
         self.rebuild();
         let handle = self.scene.floor_handle();
@@ -224,6 +232,7 @@ impl Editor {
             ("ratios", genos_json::array(ratios)),
             ("stale_rejects", genos_json::int(i64::from(self.stale_rejects))),
             ("changes", self.changes_json()),
+            ("tuning", self.tuning_json()),
             (
                 "undo_len",
                 genos_json::int(i64::try_from(self.undo.len()).unwrap_or(0)),
@@ -295,6 +304,7 @@ impl Editor {
             "set_field" | "rename" | "reparent" | "pick" | "aim" => {
                 self.drive_edit(action, value)?;
             }
+            "tune_open" | "tune_set" | "tune_lock" | "tune_discard" => self.drive_tune(action, value)?,
             "ratio" => self.drive_ratio(value)?,
             "open" => {
                 let label = value
