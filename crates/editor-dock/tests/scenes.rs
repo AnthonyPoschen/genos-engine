@@ -140,3 +140,19 @@ fn an_unknown_scene_or_a_repeat_name_is_refused() {
     assert!(editor.add_scene("a", demo().scene().clone()).is_err());
     assert!(editor.drive(r#"{"do":"set_field","scene":"c","field":"x","value":"1"}"#).is_err());
 }
+
+#[test]
+fn an_agents_edit_to_an_unviewed_scene_is_recorded_there_and_marked() {
+    let mut editor = two();
+    let mut changed = editor.other_scenes().remove(0).1;
+    let handle = changed.solid_handle(0).expect("solid");
+    changed.set_field(handle, "x", "7").expect("set");
+    editor.adopt_scene_of("b", changed).expect("adopt");
+    assert_eq!(x_of(&editor, 0), "-1", "the viewed scene is as it was");
+    assert_eq!(scenes(&editor), [("a".into(), true, false), ("b".into(), false, true)]);
+    editor.view_scene("b").expect("view b");
+    assert_eq!(x_of(&editor, 0), "7");
+    editor.run("undo_agent").expect("undo agent");
+    assert_eq!(x_of(&editor, 0), "-1", "undo by author reverses the agent's edit in b");
+    assert!(editor.adopt_scene_of("nowhere", editor.scene().clone()).is_err());
+}

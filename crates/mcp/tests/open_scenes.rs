@@ -1,0 +1,107 @@
+//! Agent tools reach a scene the editor holds but does not show.
+//!
+//! The editor publishes the unviewed scenes. A tool call with `"scene":"b"`
+//! reads and writes that copy, with its own undo, and the viewed scene stays.
+
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "a test aborts when a fixture fails"
+)]
+
+use genos_mcp::json::{self, Value};
+use genos_mcp::{inspect, open_scenes, Host};
+use genos_scene::{Camera, Floor, Light, Scene, Shape, Solid, Vec3};
+
+fn room() -> Scene {
+    Scene::from_lists(
+        Floor {
+            position: Vec3::ZERO,
+            half_x: 8.0,
+            half_z: 8.0,
+            color: [0.4, 0.4, 0.4],
+        },
+        Vec::new(),
+        vec![Solid {
+            shape: Shape::Square,
+            position: Vec3::ZERO,
+            size: 1.0,
+            height: 1.0,
+            color: [0.8, 0.1, 0.1],
+            absorption: 0.0,
+            reflectance: -1.0,
+            color_mix: -1.0,
+        }],
+        vec![Light {
+            position: Vec3::new(0.0, 2.0, 0.0),
+            color: [1.0, 1.0, 1.0],
+            direction: Vec3::ZERO,
+        }],
+    )
+}
+
+/// The tool state is process-wide, so the tests take turns.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn call(name: &str, args: &str) -> Result<Value, String> {
+    inspect::dispatch(name, &json::parse(args).expect("args"))
+}
+
+fn solid_id(scene: &str) -> String {
+    let rows = call("list_entities", &format!(r#"{{"scene":"{scene}"}}"#)).expect("list");
+    rows.as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row.get("name").and_then(Value::as_str) == Some("solid"))
+        .and_then(|row| row.get("id"))
+        .and_then(Value::as_str)
+        .expect("solid id")
+        .to_string()
+}
+
+fn x_of(scene: &str, id: &str) -> f64 {
+    let row = call("get_entity", &format!(r#"{{"id":"{id}","scene":"{scene}"}}"#)).expect("entity");
+    row.get("transform")
+        .and_then(|value| value.get("translation"))
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(Value::as_f64)
+        .expect("x")
+}
+
+#[test]
+fn a_tool_call_names_an_open_scene_and_leaves_the_viewed_one_alone() {
+    let _turn = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _host = Host::new(room(), Camera::new(0.0, 4.0, 0.0));
+    open_scenes::publish("a", vec![("b".to_string(), room())]);
+    let id = solid_id("b");
+    let moved = call("set_transform", &format!(r#"{{"id":"{id}","translation":[4,0,1],"scene":"b"}}"#)).expect("move b");
+    assert_eq!(moved.get("undo_steps").and_then(Value::as_u64), Some(1));
+    assert!((x_of("b", &id) - 4.0).abs() < 0.001);
+    assert!(x_of("a", &id).abs() < 0.001, "the viewed scene did not move");
+    assert!(x_of("a", &id).abs() < 0.001);
+    let omitted = call("get_entity", &format!(r#"{{"id":"{id}"}}"#)).expect("viewed by default");
+    assert!(omitted.get("id").is_some());
+
+    let taken = open_scenes::take_edits();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].0, "b");
+    assert_eq!(open_scenes::take_edits().len(), 0, "an edit is taken once");
+
+    let undone = call("undo", r#"{"scene":"b"}"#).expect("undo b");
+    assert_eq!(undone.get("undo_steps").and_then(Value::as_u64), Some(0));
+    assert!(x_of("b", &id).abs() < 0.001);
+    assert_eq!(open_scenes::take_edits().len(), 1, "an undo is an edit the editor takes");
+    assert!(call("undo", r#"{"scene":"b"}"#).is_err(), "b has nothing more to undo");
+    assert!(call("undo", "{}").is_err(), "the viewed scene's undo is its own");
+}
+
+#[test]
+fn an_unknown_scene_is_refused_and_the_viewed_name_means_the_view() {
+    let _turn = TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _host = Host::new(room(), Camera::new(0.0, 4.0, 0.0));
+    open_scenes::publish("a", vec![("b".to_string(), room())]);
+    assert!(call("list_entities", r#"{"scene":"nowhere"}"#).is_err());
+    let rows = call("list_entities", r#"{"scene":"a"}"#).expect("the viewed scene by name");
+    assert!(rows.as_array().is_some_and(|rows| !rows.is_empty()));
+}

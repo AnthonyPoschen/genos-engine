@@ -185,12 +185,15 @@ struct Rig {
     /// The scene both sides last agreed on. A side that differs from it changed.
     mirror: Scene,
     epoch: u64,
+    /// The unviewed scenes the agent tools were last told about.
+    shared: Vec<(String, Scene)>,
 }
 
 impl Rig {
     /// The newer of the editor's scene and the dock's goes to the other. The
     /// editor wins a tie.
     fn reconcile(&mut self) {
+        self.share_open_scenes();
         if *self.editor.scene() != self.mirror {
             self.live.replace_scene(self.editor.scene().clone());
         } else if *self.live.scene() != self.mirror {
@@ -203,6 +206,21 @@ impl Rig {
             return;
         }
         self.mirror = self.editor.scene().clone();
+    }
+
+    /// The agent tools see the scenes the editor holds but does not show, and
+    /// the editor takes what an agent changed in them.
+    fn share_open_scenes(&mut self) {
+        for (name, scene) in genos_mcp::open_scenes::take_edits() {
+            if let Err(err) = self.editor.adopt_scene_of(&name, scene) {
+                eprintln!("genos-editor: {err}");
+            }
+        }
+        let others = self.editor.other_scenes();
+        if others != self.shared {
+            genos_mcp::open_scenes::publish(self.editor.scene_name(), others.clone());
+            self.shared = others;
+        }
     }
 
     /// A scene finished loading: the editor opens it as a new document.
@@ -271,7 +289,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     tools.set_out_dir(opts.out.join("shots"));
     let mirror = editor.scene().clone();
     let size = (renderer.width(), renderer.height());
-    let mut rig = Rig { editor, live, tools, camera, mirror, epoch: 0 };
+    let mut rig = Rig { editor, live, tools, camera, mirror, epoch: 0, shared: Vec::new() };
     rig.reconcile();
     Ok(Some(Session {
         owner,

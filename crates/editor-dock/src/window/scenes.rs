@@ -96,6 +96,39 @@ impl Editor {
         result
     }
 
+    /// The name of the scene in view. Empty before a second scene is open and
+    /// the host has named the first.
+    #[must_use]
+    pub fn scene_name(&self) -> &str {
+        &self.scene_name
+    }
+
+    /// The open scenes that are not in view, by name.
+    #[must_use]
+    pub fn other_scenes(&self) -> Vec<(String, Scene)> {
+        self.docs.iter().map(|doc| (doc.name.clone(), doc.scene.clone())).collect()
+    }
+
+    /// Take a scene an agent edited by its name. The viewed scene goes through
+    /// [`Editor::adopt_scene`]. An unviewed one is marked changed and each
+    /// difference is recorded as the agent's.
+    ///
+    /// # Errors
+    ///
+    /// No such open scene.
+    pub fn adopt_scene_of(&mut self, name: &str, scene: Scene) -> Result<(), String> {
+        if name == self.scene_name {
+            self.adopt_scene(scene);
+            return Ok(());
+        }
+        self.edit_in(name, |editor| {
+            let old = std::mem::replace(&mut editor.scene, scene);
+            editor.rebuild();
+            editor.record_outside_edit(old);
+            Ok(())
+        })
+    }
+
     fn doc_index(&self, name: &str) -> Result<usize, String> {
         self.docs.iter().position(|doc| doc.name == name).ok_or_else(|| format!("no open scene {name}"))
     }

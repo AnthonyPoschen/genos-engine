@@ -14,6 +14,7 @@ pub mod inspect;
 pub mod json;
 mod lighting;
 mod live;
+pub mod open_scenes;
 mod rpc;
 
 pub use control::{
