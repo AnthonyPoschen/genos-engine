@@ -595,11 +595,13 @@ impl PanelDropdown {
         Self { id, value, choices }
     }
 
-    fn selected_index(&self) -> usize {
+    /// The choice the value is nearest to.
+    pub fn selected_index(&self) -> usize {
         slider::nearest_index(&self.choices, self.value).unwrap_or(0)
     }
 
-    fn selected_name(&self) -> String {
+    /// The name of that choice, empty when there are none.
+    pub fn selected_name(&self) -> String {
         self.choices
             .get(self.selected_index())
             .map_or_default(|choice| choice.name.clone())
@@ -667,8 +669,15 @@ impl PanelSlider {
         }
     }
 
-    fn share(&self) -> f32 {
+    /// Where the value sits on the track, 0 at the start and 1 at the end.
+    pub fn share(&self) -> f32 {
         slider::share(self.min, self.max, &self.steps, self.value)
+    }
+
+    /// The value a pointer `t` of the way along the track picks (0 to 1),
+    /// snapped to a step or a named step.
+    pub fn value_at_fraction(&self, t: f64) -> f64 {
+        slider::value_at_fraction(self.min, self.max, self.step, &self.steps, t)
     }
 
     fn value_at(&self, track: Rect, pointer_x: f32) -> f64 {

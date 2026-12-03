@@ -6,18 +6,13 @@ use genos_gizmo::{Mode, Picture, Pixel, Session, Stroke, Subject};
 use genos_scene::look_direction;
 use genos_ui::Paint;
 
+use crate::debug_panel::{DebugEvent, DebugWidget, Pointer as PanelPointer};
+use crate::widgets::{
+    fill, text, text_width, ADVANCE, BUTTON, DIM, PANEL, SCALE, SELECT, SPLIT, TEXT, TITLE,
+};
+
 use super::{dock, inside, view_rect, Editor, Leaf, Rect, SceneHandle, Vec3, HIERARCHY_ROW_H};
 
-const PANEL: [f32; 3] = [0.16, 0.16, 0.17];
-const TITLE: [f32; 3] = [0.22, 0.22, 0.24];
-const SPLIT: [f32; 3] = [0.08, 0.08, 0.09];
-const TEXT: [f32; 3] = [0.86, 0.86, 0.84];
-const DIM: [f32; 3] = [0.55, 0.55, 0.55];
-const SELECT: [f32; 3] = [0.18, 0.36, 0.62];
-const BUTTON: [f32; 3] = [0.28, 0.28, 0.31];
-/// Text scale over the 6 by 8 pixel font.
-const SCALE: f32 = 2.0;
-const ADVANCE: f32 = 6.0 * SCALE;
 const INDENT: f32 = 14.0;
 /// Fields a horizontal drag in the inspector changes.
 const SCRUB_FIELDS: [&str; 8] = ["x", "y", "z", "half_x", "half_z", "height", "base", "size"];
@@ -193,48 +188,6 @@ fn tool_rects(title: Rect) -> Vec<(&'static str, &'static str, Rect)> {
     out
 }
 
-fn text_width(text: &str) -> f32 {
-    let mut width = 0.0;
-    for _ in text.chars() {
-        width += ADVANCE;
-    }
-    width
-}
-
-fn text(out: &mut Vec<Paint>, label: &str, x: f32, y: f32, color: [f32; 3], clip: f32) {
-    let mut shown = String::new();
-    let mut width = 0.0;
-    for ch in label.chars() {
-        if width + ADVANCE > clip {
-            break;
-        }
-        shown.push(ch);
-        width += ADVANCE;
-    }
-    let (paints, _) = genos_ui::small_text(&shown, 0.0, 0.0, color);
-    out.extend(paints.into_iter().map(|p| Paint {
-        x: x + p.x * SCALE,
-        y: y + p.y * SCALE,
-        w: p.w * SCALE,
-        h: p.h * SCALE,
-        color: p.color,
-        alpha: p.alpha,
-    }));
-}
-
-fn fill(out: &mut Vec<Paint>, rect: Rect, color: [f32; 3]) {
-    if rect.w > 0.0 && rect.h > 0.0 {
-        out.push(Paint {
-            x: rect.x,
-            y: rect.y,
-            w: rect.w,
-            h: rect.h,
-            color,
-            alpha: 1.0,
-        });
-    }
-}
-
 impl Editor {
     /// The open scene.
     #[must_use]
@@ -287,6 +240,50 @@ impl Editor {
             .find(|item| item.leaf == Leaf::Bottom)?;
         let c = leaf.content;
         Some([c.x, c.y, c.w, c.h])
+    }
+
+    fn debug_area(&self) -> Option<Rect> {
+        let [x, y, w, h] = self.debug_rect()?;
+        Some(Rect { x, y, w, h })
+    }
+
+    /// Give the Debug leaf its rows: tabs, folds, and controls with their
+    /// live values. `tab` and `folds` are set when the program changed them.
+    pub fn show_debug(
+        &mut self,
+        blocks: Vec<genos_ui::PanelBlock>,
+        tab: Option<u32>,
+        folds: Option<Vec<(u32, bool)>>,
+    ) {
+        self.panel.set_model(blocks, tab, folds);
+    }
+
+    /// What the Debug leaf's controls reported since the last call.
+    pub fn take_debug_events(&mut self) -> Vec<DebugEvent> {
+        let events = self.panel.take_events();
+        for event in &events {
+            if let DebugEvent::Tab(id) = event {
+                self.set_debug_tab(*id);
+            }
+        }
+        events
+    }
+
+    pub(crate) fn set_debug_tab(&mut self, id: u32) {
+        let Some(title) = self.panel.tab_title(id) else {
+            return;
+        };
+        if let Some(index) = self.pages.iter().position(|page| page.title == title) {
+            self.debug_tab = u32::try_from(index).unwrap_or(0);
+        }
+    }
+
+    /// The Debug leaf's controls as laid out now, in window pixels, with the
+    /// choices of an open list. For a click test.
+    #[must_use]
+    pub fn debug_widgets(&self) -> Vec<DebugWidget> {
+        self.debug_area()
+            .map_or_else(Vec::new, |area| self.panel.widgets(area, self.viewport))
     }
 
     /// Move the orbit to look from `eye` along `yaw` and `pitch`, keeping its distance.
@@ -562,7 +559,19 @@ impl Editor {
             let camera = &mut self.live.camera;
             camera.distance = (camera.distance * 0.88_f32.powf(input.wheel)).clamp(0.5, 500.0);
         }
+        self.panel.hover(x, y);
         if matches!(self.live.drag, Drag::None) {
+            if let Some(area) = self.debug_area().filter(|area| self.panel.wants(x, y, *area)) {
+                let pointer = PanelPointer {
+                    x,
+                    y,
+                    pressed,
+                    held: input.buttons[0],
+                    wheel: input.wheel,
+                };
+                self.panel.input(area, self.viewport, pointer);
+                return Ok(());
+            }
             if input.buttons[1] && !self.live.prev[1] && in_view {
                 self.live.drag = Drag::Orbit;
             } else if input.buttons[2] && !self.live.prev[2] && in_view {
@@ -814,6 +823,7 @@ impl Editor {
         self.sync_gizmos();
         let placed = dock::layout(&self.root, view_rect(self.viewport));
         let mut rects = Vec::new();
+        let mut over = Vec::new();
         let mut viewport = Rect {
             x: 0.0,
             y: 0.0,
@@ -838,7 +848,7 @@ impl Editor {
             match leaf.leaf {
                 Leaf::Outliner => self.paint_hierarchy(&mut rects, leaf.content),
                 Leaf::Inspector => self.paint_inspector(&mut rects, leaf.content),
-                Leaf::Bottom => {}
+                Leaf::Bottom => self.panel.paint(leaf.content, self.viewport, &mut rects, &mut over),
                 Leaf::Viewport => {
                     viewport = leaf.content;
                     let mode = self.gizmo_mode();
@@ -865,8 +875,10 @@ impl Editor {
                     && inside(viewport, stroke.b[0], stroke.b[1])
             })
             .collect();
+        let mut rects = reorder(rects);
+        rects.extend(reorder(over));
         EditorPaint {
-            rects: reorder(rects),
+            rects,
             strokes,
             viewport,
         }
