@@ -255,8 +255,8 @@ pub fn lamps_in(
 }
 
 /// True when `p` is strictly inside `solid` (the test [`Surfaces::inside`] uses).
-pub fn solid_contains(solid: &Solid, p: [f32; 3]) -> bool {
-    inside_solid_local(p, solid)
+pub fn solid_contains(solid: &Solid, yaw: f32, p: [f32; 3]) -> bool {
+    inside_solid_local(p, solid, yaw)
 }
 
 fn disc_radius(light: &genos_scene::Light, origin: [f32; 3], target: [f32; 3]) -> f32 {
@@ -295,7 +295,11 @@ fn disc_side(samples: u32) -> u32 {
     let next = floor.saturating_add(1);
     let under = samples.saturating_sub(floor.saturating_mul(floor));
     let over = next.saturating_mul(next).saturating_sub(samples);
-    if over < under { next } else { floor }
+    if over < under {
+        next
+    } else {
+        floor
+    }
 }
 
 fn disc_fraction(
@@ -642,23 +646,23 @@ fn inside_wall_local(p: [f32; 3], wall: &Wall) -> bool {
 fn inside_solid(scene: &Scene, index: usize, p: [f32; 3]) -> bool {
     let anchor = scene.solid_translation(index);
     let yaw = trace_yaw(scene, index);
+    let local_yaw = local_solid_yaw(scene, index);
     let solid = scene.solid(index);
-    if yaw.to_bits() == solid.yaw.to_bits() && same_point(anchor, solid.position) {
-        return inside_solid_local(p, solid);
+    if yaw.to_bits() == local_yaw.to_bits() && same_point(anchor, solid.position) {
+        return inside_solid_local(p, solid, yaw);
     }
     let y_shift = anchor.y - solid.position.y;
     let moved = [p[0], p[1] - y_shift, p[2]];
     let mut posed = solid.clone();
     posed.position = anchor;
-    posed.yaw = yaw;
-    inside_solid_local(moved, &posed)
+    inside_solid_local(moved, &posed, yaw)
 }
 
-fn inside_solid_local(p: [f32; 3], solid: &Solid) -> bool {
+fn inside_solid_local(p: [f32; 3], solid: &Solid, yaw: f32) -> bool {
     if p[1] <= 1.0e-4 || p[1] >= solid.height - 1.0e-4 {
         return false;
     }
-    let (x, z) = local_xz(p[0], p[2], solid);
+    let (x, z) = local_xz(p[0], p[2], solid, yaw);
     let half = solid.size * 0.5 - 1.0e-4;
     match solid.shape {
         Shape::Square => x.abs() < half && z.abs() < half,
@@ -729,13 +733,13 @@ fn hit_wall_local(
 }
 
 fn trace_yaw(scene: &Scene, index: usize) -> f32 {
-    let stored = scene.solid(index).yaw;
-    let shape = scene.solid(index).shape;
-    let world = scene.solid_yaw(index);
-    match shape {
-        Shape::Square => world,
-        Shape::Circle => world + stored,
-    }
+    scene.solid_yaw(index)
+}
+
+fn local_solid_yaw(scene: &Scene, index: usize) -> f32 {
+    scene
+        .solid_handle(index)
+        .map_or(0.0, |handle| scene.local_yaw(handle))
 }
 
 fn hit_solid(
@@ -747,29 +751,30 @@ fn hit_solid(
 ) -> Option<(f32, [f32; 3])> {
     let anchor = scene.solid_translation(index);
     let yaw = trace_yaw(scene, index);
+    let local_yaw = local_solid_yaw(scene, index);
     let solid = scene.solid(index);
-    if yaw.to_bits() == solid.yaw.to_bits() && same_point(anchor, solid.position) {
-        return hit_solid_local(origin, dir, solid, t_max);
+    if yaw.to_bits() == local_yaw.to_bits() && same_point(anchor, solid.position) {
+        return hit_solid_local(origin, dir, solid, yaw, t_max);
     }
     let y_shift = anchor.y - solid.position.y;
     let moved = [origin[0], origin[1] - y_shift, origin[2]];
     let mut posed = solid.clone();
     posed.position = anchor;
-    posed.yaw = yaw;
-    hit_solid_local(moved, dir, &posed, t_max)
+    hit_solid_local(moved, dir, &posed, yaw, t_max)
 }
 
 fn hit_solid_local(
     origin: [f32; 3],
     dir: [f32; 3],
     solid: &Solid,
+    yaw: f32,
     t_max: f32,
 ) -> Option<(f32, [f32; 3])> {
     match solid.shape {
-        Shape::Circle => hit_cylinder(origin, dir, solid, t_max),
+        Shape::Circle => hit_cylinder(origin, dir, solid, yaw, t_max),
         Shape::Square => {
-            let (ox, oz) = local_xz(origin[0], origin[2], solid);
-            let (dx, dz) = local_dir(dir[0], dir[2], solid);
+            let (ox, oz) = local_xz(origin[0], origin[2], solid, yaw);
+            let (dx, dz) = local_dir(dir[0], dir[2], yaw);
             let half = solid.size * 0.5;
             let local_o = [ox, origin[1], oz];
             let local_d = [dx, dir[1], dz];
@@ -780,7 +785,7 @@ fn hit_solid_local(
                 [half, solid.height, half],
                 t_max,
             )?;
-            n = world_dir(n[0], n[2], solid, n[1]);
+            n = world_dir(n[0], n[2], yaw, n[1]);
             Some((t, n))
         }
     }
@@ -790,10 +795,11 @@ fn hit_cylinder(
     origin: [f32; 3],
     dir: [f32; 3],
     solid: &Solid,
+    yaw: f32,
     t_max: f32,
 ) -> Option<(f32, [f32; 3])> {
-    let (ox, oz) = local_xz(origin[0], origin[2], solid);
-    let (dx, dz) = local_dir(dir[0], dir[2], solid);
+    let (ox, oz) = local_xz(origin[0], origin[2], solid, yaw);
+    let (dx, dz) = local_dir(dir[0], dir[2], yaw);
     let radius = solid.size * 0.5;
     let a = dx * dx + dz * dz;
     let b = 2.0 * (ox * dx + oz * dz);
@@ -811,7 +817,7 @@ fn hit_cylinder(
                         let px = ox + dx * t;
                         let pz = oz + dz * t;
                         let len = (px * px + pz * pz).sqrt().max(1.0e-4);
-                        let n = world_dir(px / len, pz / len, solid, 0.0);
+                        let n = world_dir(px / len, pz / len, yaw, 0.0);
                         if best.map(|(bt, _)| t < bt).unwrap_or(true) {
                             best = Some((t, n));
                         }
@@ -877,20 +883,20 @@ fn hit_box(
     Some((t0, normal))
 }
 
-fn local_xz(x: f32, z: f32, solid: &Solid) -> (f32, f32) {
+fn local_xz(x: f32, z: f32, solid: &Solid, yaw: f32) -> (f32, f32) {
     let dx = x - solid.position.x;
     let dz = z - solid.position.z;
-    let (s, c) = solid.yaw.sin_cos();
+    let (s, c) = yaw.sin_cos();
     (dx * c - dz * s, dx * s + dz * c)
 }
 
-fn local_dir(dx: f32, dz: f32, solid: &Solid) -> (f32, f32) {
-    let (s, c) = solid.yaw.sin_cos();
+fn local_dir(dx: f32, dz: f32, yaw: f32) -> (f32, f32) {
+    let (s, c) = yaw.sin_cos();
     (dx * c - dz * s, dx * s + dz * c)
 }
 
-fn world_dir(lx: f32, lz: f32, solid: &Solid, y: f32) -> [f32; 3] {
-    let (s, c) = solid.yaw.sin_cos();
+fn world_dir(lx: f32, lz: f32, yaw: f32, y: f32) -> [f32; 3] {
+    let (s, c) = yaw.sin_cos();
     [lx * c + lz * s, y, -lx * s + lz * c]
 }
 
@@ -977,7 +983,7 @@ mod tests {
             __scene.menu = genos_scene::MenuSettings::default();
             __scene.particles = genos_scene::ParticleSettings::default();
             __scene
-            }
+        }
     }
 
     #[test]
@@ -1030,7 +1036,6 @@ mod tests {
         // A post between the lamp and the floor point shades it; the lit face of
         // the wall in front of it bounces light back.
         let post = Solid {
-            yaw: 0.0,
             shape: genos_scene::Shape::Square,
             position: Vec3::new(0.0, 0.0, -0.65),
             size: 0.2,
@@ -1142,12 +1147,7 @@ mod tests {
         let mut prev = 0.0;
         for step in 0..40 {
             let z = 1.6 + step as f32 * 0.03;
-            let y = luminance(direct_light_samples(
-                &scene,
-                [0.0, 0.02, z],
-                normal,
-                64,
-            ));
+            let y = luminance(direct_light_samples(&scene, [0.0, 0.02, z], normal, 64));
             let open = luminance(direct_light_samples(
                 &penumbra_scene(false),
                 [0.0, 0.02, z],

@@ -34,7 +34,7 @@ The crate is `crates/load`, package `genos-load`.
 
 - `ByteSource`, `FileSource`, and `MemorySource` are in `src/source.rs`.
 - `load_image` and `decode_image` decode a PNG (`src/png.rs`, inflate in `src/inflate.rs`) or a JPEG (`src/jpeg.rs`), chosen by the first bytes.
-- `load_gltf` and `load_gltf_file` read glTF 2.0 in `src/gltf.rs`. JSON comes from the `genos-json` crate (`crates/json`), shared with the MCP server. `cargo run -p genos-load --example gltf_info -- file.glb` prints what a file holds.
+- `load_gltf` and `load_gltf_file` read glTF 2.0 in `src/gltf.rs`. JSON comes from the `genos-json` crate (`crates/json`), shared with the MCP server. `cargo run -p genos-load --example gltf_info -- file.glb` prints what a file holds. `GltfScene::image_uris` is the external file URI of each image, parallel to `images`. A buffer image and a `data:` URI are `None`.
 - `select_lod` in `src/lod.rs` picks a cooked mesh level from view-space depth and an upper bound on the instance transform's operator norm. It does not simplify. Simplification is `genos-cook`. The draw still uses level 0. `.gcook` version is `GCOOK_VERSION`.
 - `load_texture` and `load_texture_map` start in `src/lib.rs`. The map parser is in `src/texture.rs`.
 - `load_mesh` reads OBJ text in `src/mesh.rs`.
@@ -75,6 +75,8 @@ PNG images are 8-bit and not interlaced. Each edge is at most 8192 pixels. JPEG 
 glTF: triangle lists, strips and fans; points and lines are skipped. A primitive without normals gets flat normals (its vertices are unwelded). Sparse accessors, `byteStride`, normalized integers, `data:` URIs and `KHR_materials_emissive_strength` are read. A file that requires any other extension (Draco, meshopt, KHR_texture_basisu, texture transforms) is refused. Skins, `JOINTS_0`/`WEIGHTS_0` (and a second set, reduced to four influences), inverse bind matrices, and linear or step clips are read onto the scene. A missing inverse bind is identity. Cubic-spline samplers, morph-weight channels, and channels aimed at a node that is not in the skin are noted and omitted. Morph targets, cameras, and lights stay ignored. `TEXCOORD_0` through `TEXCOORD_7` are kept. A material slot's `texCoord` selects the set. Vertex colour is not kept. `load_gltf` stores an RGBA8 mip chain on the scene until a BC7 encoder is chosen: sRGB images are boxed in linear light, linear images in the stored values, normals as vectors. Byte 128 is the normal axis zero, so opposite X encodings average to (0, 0, 1). The load marks the coarsest mip resident. Finer mips are a per-frame decision in `stream`: screen-space derivatives, `texture_quality`, and the shared VRAM budget. A missing mip samples the finest coarser resident level, or the factor colour. `HotReload` keeps the old page until the upload finishes, then the next sample sees the new page. The server still uploads nothing. The budget is the client's heap. Images decode on load, single-threaded (Sponza: 69 images, about 4 s in release); the bake cache keeps the result.
 
 FBX is not decoded. A face with more than three vertices becomes a triangle fan.
+
+An editable source directory (`gsrc`, [ADR 0044](../adr/0044-agent-source-assets.md)) is not a loader input. `genos-source` turns that directory into the import document the cook already reads. This crate still reads OBJ, the text material, and glTF.
 
 The material stores a file name. It does not sample that texture.
 

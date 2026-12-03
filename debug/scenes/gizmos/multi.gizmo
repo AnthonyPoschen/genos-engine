@@ -1,0 +1,21 @@
+# One drag moves every selected pose by the same world delta.
+eye 0 0 5
+forward 0 0 -1
+view_tan 1
+width 200
+height 100
+subject
+index 1
+generation 1
+translation 0 0 0
+yaw_deg 0
+component pose
+subject
+index 2
+generation 1
+translation 0 2 0
+yaw_deg 0
+component pose
+drive 1 translate.x 1 0 0
+expect same translation.x
+expect translation.x 1 0.05

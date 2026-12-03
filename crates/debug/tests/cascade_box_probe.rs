@@ -88,7 +88,6 @@ fn scene(yaw: f32) -> Scene {
                 position: Vec3::new(BOX_AT[0], BOX_AT[1], BOX_AT[2]),
                 size: BOX_SIZE,
                 height: BOX_HEIGHT,
-                yaw,
                 color: [0.8, 0.2, 0.15],
                 absorption: 0.0,
                 reflectance: -1.0,
@@ -107,6 +106,12 @@ fn scene(yaw: f32) -> Scene {
         __scene.fog = genos_scene::FogSettings::default();
         __scene.menu = genos_scene::MenuSettings::default();
         __scene.particles = genos_scene::ParticleSettings::default();
+        if let Some(handle) = __scene.solid_handle(0) {
+            let _ = __scene.set_rotation(
+                handle,
+                genos_scene::Quat::from_axis_angle(Vec3::Y, yaw),
+            );
+        }
         __scene
     }
 }
@@ -138,8 +143,8 @@ fn axis_vec(n: [f32; 3]) -> [f32; 3] {
 }
 
 /// The side face of the box a point lies on, as its outward normal.
-fn face_normal(p: [f32; 3], solid: &Solid) -> Option<[f32; 3]> {
-    let (s, c) = solid.yaw.sin_cos();
+fn face_normal(p: [f32; 3], solid: &Solid, yaw: f32) -> Option<[f32; 3]> {
+    let (s, c) = yaw.sin_cos();
     let ex = [c, 0.0, -s];
     let ez = [s, 0.0, c];
     let d = [p[0] - solid.position.x, p[1], p[2] - solid.position.z];
@@ -260,10 +265,20 @@ fn run(yaw: f32) {
         let hold: u32 = std::env::var("PROBE_HOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         if frame + spin >= 64 && frame + hold < 64 {
             let k = (frame + spin - 64) as f32 + 1.0;
-            let solid = world.scene.solid_mut(0);
-            solid.yaw = yaw + 0.01 * k;
-            solid.position.x = BOX_AT[0] + 0.02 * k;
-            *sc.solid_mut(0) = solid.clone();
+            let handle = world.scene.solid_handle(0).expect("solid");
+            let turned = yaw + 0.01 * k;
+            world
+                .scene
+                .set_rotation(
+                    handle,
+                    genos_scene::Quat::from_axis_angle(Vec3::Y, turned),
+                )
+                .expect("turn");
+            world
+                .scene
+                .move_object(handle, BOX_AT[0] + 0.02 * k, BOX_AT[1], BOX_AT[2])
+                .expect("move");
+            *sc.solid_mut(0) = world.scene.solid(0).clone();
         }
         let _ = window.pump();
         renderer.draw(&world, &cam, true).expect("draw").expect("readback");
@@ -283,9 +298,12 @@ fn run(yaw: f32) {
     if std::env::var("PROBE_LAG").is_ok() {
         for lag in 0..4 {
             let mut solid = sc.solid(0).clone();
-            solid.yaw -= 0.01 * lag as f32;
+            let box_yaw = sc
+                .solid_handle(0)
+                .map_or(yaw, |handle| sc.local_yaw(handle))
+                - 0.01 * lag as f32;
             solid.position.x -= 0.02 * lag as f32;
-            let (sn, cs) = solid.yaw.sin_cos();
+            let (sn, cs) = box_yaw.sin_cos();
             let (ex, ez) = ([cs, 0.0, -sn], [sn, 0.0, cs]);
             let mut sum = 0.0f32;
             let mut count = 0u32;
@@ -304,7 +322,10 @@ fn run(yaw: f32) {
     }
     let mut rows = Vec::new();
     for v in voxels.iter().filter(|v| v.weight > 0.5) {
-        let Some(n) = face_normal(v.pos, sc.solid(0)) else { continue };
+        let box_yaw = sc
+            .solid_handle(0)
+            .map_or(0.0, |handle| sc.local_yaw(handle));
+        let Some(n) = face_normal(v.pos, sc.solid(0), box_yaw) else { continue };
         let ax = axis_of(n);
         if v.axis as usize != ax * 2 + usize::from(n[ax] < 0.0) {
             continue;

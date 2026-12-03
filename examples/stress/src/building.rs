@@ -406,6 +406,16 @@ pub struct Building {
     first: Vec<LampSlot>,
 }
 
+/// Write each `(solid index, yaw)` as a quaternion about +Y.
+pub fn apply_turns(scene: &mut Scene, turns: &[(usize, f32)]) {
+    for (index, yaw) in turns {
+        let Some(handle) = scene.solid_handle(*index) else {
+            continue;
+        };
+        let _ = scene.set_rotation(handle, genos_scene::Quat::from_axis_angle(Vec3::Y, *yaw));
+    }
+}
+
 impl Building {
     pub fn new(cols: u32, rows: u32, seed: u64) -> Self {
         let cols = cols.max(1);
@@ -502,7 +512,7 @@ impl Building {
             __scene.menu = genos_scene::MenuSettings::default();
             __scene.particles = genos_scene::ParticleSettings::default();
             __scene
-            };
+        };
         let mut building = Self {
             scene,
             movers,
@@ -511,7 +521,9 @@ impl Building {
         };
         let mut solids = building.scene.solids_cloned();
         building.place_movers(&mut solids, 0.0);
+        let yaws = building.mover_yaws(0.0);
         building.scene.set_solids(solids);
+        apply_turns(&mut building.scene, &yaws);
         building
     }
 
@@ -531,13 +543,26 @@ impl Building {
         self.movers.len()
     }
 
+    /// Yaw of each moving box at `time` seconds, as `(solid index, radians)`.
+    ///
+    /// Apply it with [`apply_turns`] after `set_solids`. The yaw is a quaternion about +Y.
+    #[must_use]
+    pub fn mover_yaws(&self, time: f32) -> Vec<(usize, f32)> {
+        self.movers
+            .iter()
+            .map(|mover| {
+                let (_position, yaw) = mover.at(time);
+                (mover.solid, yaw)
+            })
+            .collect()
+    }
+
     /// Put the moving boxes where they are at `time` seconds.
     pub fn place_movers(&self, solids: &mut [Solid], time: f32) {
         for mover in &self.movers {
             if let Some(solid) = solids.get_mut(mover.solid) {
-                let (position, yaw) = mover.at(time);
+                let (position, _yaw) = mover.at(time);
                 solid.position = position;
-                solid.yaw = yaw;
             }
         }
     }
@@ -794,7 +819,6 @@ fn solid(shape: Shape, u: f32, v: f32, size: f32, height: f32, color: [f32; 3]) 
         position: Vec3::new(u, 0.0, v),
         size,
         height,
-        yaw: 0.0,
         color,
         absorption: 0.0,
         reflectance: -1.0,

@@ -56,6 +56,10 @@ that system's features. The agent rubric scores this.
 - `crates/mcp/src/command.rs`: the command queue. `register` lists tools, `call`
   blocks a client, `take`/`reply` run on the frame thread. HTTP: `POST /cmd/<name>`
   with a JSON body, `GET /cmd` for the list. MCP `tools/call` reaches the same queue.
+- `crates/mcp/src/inspect.rs`: `list_entities`, `get_entity`, `entities_in_view` and
+  `get_asset`. The frame publishes the scene in `before_draw`. `screenshot` returns
+  the presented colour on the same slot as `take_screenshot`. The record is
+  [agent inspection](editor/agent-inspection.md).
 - `crates/debug` (`genos-debug`):
   - `tools.rs`: `Tools`. `scene_dt` (pause, step, fixed step), `before_draw` (runs
     commands, puts back light/object/camera edits, sets the view), `overlay`, `after_draw` (feeds waits, captures, flicker windows, references).
@@ -106,6 +110,8 @@ genos-stress --proof --no-panel --size 320x180 \
   --script examples/stress/scripts/smoke.rhai --report target/debug-reports/smoke
 genos-stress ... --script FILE --trace   # also a screenshot after every changing step
 ```
+
+The UI shell check is `debug/ui`, package `genos-ui-debug`, binary `genos-ui-debug`. `--check` lays out the editor dock, moves a key, undoes it, and rewires a port, then writes `./genos-debug/ui/metrics.json`. `--out` changes that directory. `GENOS_UI_OUT` applies only when `--out` was omitted. `--mutate skip_undo` is a planted bug and must fail the check. The binary does not open a window. [ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md) is the shell.
 
 The lighting binary is `debug/lighting`, package `genos-lighting`. It loads
 `debug/scenes/` (parsed by `debug/scene-lib`, package `genos-scene-lib`).

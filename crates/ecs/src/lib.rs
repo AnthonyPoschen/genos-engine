@@ -4,7 +4,9 @@
 //! that share a component set live in one table, and each column is contiguous.
 //! A write stores a tick on that cell. [`World::changes_since`] returns the
 //! bytes of the cells written after a tick, so one component can be replicated
-//! without the rest of the object.
+//! without the rest of the object. A component that is a parent link
+//! ([`Component::is_edge`]) cannot be stored in a cycle, and it cannot be
+//! retargeted through a mutable borrow.
 //!
 //! The socket, the snapshot codec, and `NetId` belong to a later replication
 //! ADR. This crate does not open a socket.

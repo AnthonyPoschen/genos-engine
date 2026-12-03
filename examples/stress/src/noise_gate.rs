@@ -577,7 +577,6 @@ fn overlap_world(n: u32) -> World {
                 position: Vec3::new(0.0, 0.0, -1.0),
                 size: 0.8,
                 height: 3.0,
-                yaw: 0.0,
                 color: [0.35, 0.35, 0.35],
                 absorption: 0.0,
                 reflectance: -1.0,

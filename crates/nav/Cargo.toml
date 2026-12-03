@@ -1,0 +1,19 @@
+[package]
+name = "genos-nav"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Navigation mesh and A* with a funnel. Integer millimetres."
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[[bench]]
+name = "tile"
+harness = false
+
+[[bench]]
+name = "search"
+harness = false

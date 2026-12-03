@@ -90,6 +90,9 @@ fn call_tool(host: &Host, params: &Value) -> Reply {
             Err(text) => Reply::Result(tool_content(text, true)),
         };
     }
+    if name == "screenshot" {
+        return screenshot(arguments);
+    }
     if name == "set_lighting" {
         return match settings_text(arguments) {
             Ok(text) => match crate::control::post_settings(&text) {
@@ -187,12 +190,70 @@ fn tool_content(text: String, is_error: bool) -> Value {
     ])
 }
 
+fn screenshot(arguments: &Value) -> Reply {
+    let (picking, timeout) = match crate::inspect::screenshot_request(arguments) {
+        Ok(request) => request,
+        Err(text) => return Reply::Result(tool_content(text, true)),
+    };
+    match crate::control::wait_shot(timeout) {
+        Ok(path) => {
+            let png = crate::control::shot_bytes();
+            Reply::Result(tool_image(&png, crate::inspect::screenshot_text(&png, &path, picking)))
+        }
+        Err(text) => Reply::Result(tool_content(text, true)),
+    }
+}
+
+fn tool_image(png: &[u8], text: String) -> Value {
+    json::object([
+        (
+            "content",
+            json::array(vec![
+                json::object([
+                    ("type", json::string("image")),
+                    ("data", json::string(crate::inspect::base64(png))),
+                    ("mimeType", json::string("image/png")),
+                ]),
+                json::object([("type", json::string("text")), ("text", json::string(text))]),
+            ]),
+        ),
+        ("isError", json::bool(false)),
+    ])
+}
+
 fn tools() -> Value {
     let mut list = builtin_tools();
     for spec in crate::command::published() {
         list.push(tool(&spec.name, &spec.description, spec.schema));
     }
     json::array(list)
+}
+
+fn screenshot_tool() -> Value {
+    tool(
+        "screenshot",
+        "Return the current frame as a PNG. The light is not settled first. picking asks for an entity-id buffer; the reply names that the readback is colour only.",
+        schema(
+            &[],
+            vec![
+                (
+                    "picking",
+                    json::object([
+                        ("type", json::string("boolean")),
+                        ("description", json::string("true asks for an entity-id buffer beside the colour.")),
+                    ]),
+                ),
+                (
+                    "timeout_s",
+                    json::object([
+                        ("type", json::string("number")),
+                        ("exclusiveMinimum", json::float(0.0)),
+                        ("description", json::string("Seconds to wait for the frame. Default 5.")),
+                    ]),
+                ),
+            ],
+        ),
+    )
 }
 
 fn builtin_tools() -> Vec<Value> {
@@ -212,6 +273,7 @@ fn builtin_tools() -> Vec<Value> {
             "Save the live picture and return its path. The light is not settled first.",
             schema(&[], vec![]),
         ),
+        screenshot_tool(),
         tool(
             "set_lighting",
             "Change the sun, the sky, the moving boxes, the moving-lamp share, or the time of day.",
@@ -228,12 +290,14 @@ fn builtin_tools() -> Vec<Value> {
         ),
         tool(
             "set_object",
-            "Change stored fields on the object with this handle.",
+            "Change stored fields on the object with this handle. rotation is a quaternion (x, y, z, w). scale is three factors.",
             schema(
                 &["handle"],
                 vec![
                     ("handle", string_schema()),
                     ("position", vec3_schema()),
+                    ("rotation", quat_schema()),
+                    ("scale", vec3_schema()),
                     ("half_x", number_schema()),
                     ("half_z", number_schema()),
                     ("height", number_schema()),
@@ -252,6 +316,8 @@ fn builtin_tools() -> Vec<Value> {
                 vec![
                     ("kind", enum_schema(&["wall", "solid", "light"])),
                     ("position", vec3_schema()),
+                    ("rotation", quat_schema()),
+                    ("scale", vec3_schema()),
                     ("half_x", number_schema()),
                     ("half_z", number_schema()),
                     ("height", number_schema()),
@@ -345,6 +411,15 @@ fn string_schema() -> Value {
 
 fn number_schema() -> Value {
     json::object([("type", json::string("number"))])
+}
+
+fn quat_schema() -> Value {
+    json::object([
+        ("type", json::string("array")),
+        ("minItems", json::int(4)),
+        ("maxItems", json::int(4)),
+        ("items", number_schema()),
+    ])
 }
 
 fn vec3_schema() -> Value {

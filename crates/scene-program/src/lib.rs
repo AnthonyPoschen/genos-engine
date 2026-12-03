@@ -710,6 +710,9 @@ fn run() -> Result<i32, String> {
     place_camera(&opts, &mut camera)?;
     let load_world = loading_world();
     let mcp_host = genos_mcp::Host::new(app.scene().clone(), camera.clone());
+    if let Some(path) = app.entry().path.clone() {
+        genos_mcp::inspect::set_scene_file(path.with_extension("gscene"));
+    }
     let mcp_port = opts.mcp_port.unwrap_or_else(mcp_port_from_env);
     let server = genos_mcp::Server::start_on(mcp_host, mcp_port)?;
     *server_hold
@@ -1209,7 +1212,8 @@ fn run() -> Result<i32, String> {
         }
         drawn += 1;
         let last = opts.frames.is_some_and(|limit| drawn >= limit);
-        let want_read = tools_read || last;
+        let shot = genos_mcp::take_shot_request();
+        let want_read = tools_read || last || shot;
         // The box or the lasso being dragged in a mesh scene.
         #[cfg(feature = "mesh")]
         let outline = app.mesh.as_ref().map(mesh_view::MeshView::region_outline).unwrap_or_default();
@@ -1259,6 +1263,14 @@ fn run() -> Result<i32, String> {
                     "genos-startup pipeline {name}: {:.1} ms",
                     took.as_secs_f64() * 1000.0
                 );
+            }
+        }
+        if shot {
+            match pixels.as_deref() {
+                Some(pixels) if !pixels.is_empty() => {
+                    genos_mcp::finish_shot(&png::encode_png(renderer.width(), renderer.height(), pixels));
+                }
+                _ => genos_mcp::requeue_shot(),
             }
         }
         tools.after_draw(
@@ -1543,11 +1555,12 @@ fn mesh_show(_root: &Path, workspace: &str, _sun: Option<&Sun>, _sky: Option<[f3
 #[cfg(feature = "mesh")]
 fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lamp]) -> Result<World, String> {
     let workspace = mesh_view::load_shown(dir)?;
+    let lift = -workspace.min[1];
+    let inspection = mesh_view::inspection(&workspace, lift);
     let size = (0..3)
         .map(|axis| workspace.max[axis] - workspace.min[axis])
         .fold(0.0f32, f32::max);
     let reach = (size * MESH_GROUND_SCALE).max(MESH_GROUND_MIN);
-    let lift = -workspace.min[1];
     let mut scene = {
         let mut __scene = Scene::from_lists(
             Floor {
@@ -1589,6 +1602,8 @@ fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lam
     for lamp in lamps {
         scene.push_light(point_light(lamp));
     }
+    genos_mcp::inspect::attach_mesh(&mut scene, &inspection);
+    genos_mcp::inspect::publish_mesh(&inspection);
     let mut world = World::from_scene(scene);
     // Surface 0: the mesh's textures and the UV checker in one atlas. A part
     // draws with it only in the `textured` and `uv_checker` shades.
@@ -2743,6 +2758,7 @@ fn cooked_dir() -> Option<PathBuf> {
 }
 
 fn build_entry(root: &Path, entry: &Entry) -> Result<Show, String> {
+    genos_mcp::inspect::clear_pending_mesh();
     match &entry.kind {
         Kind::Stress(spec) => {
             let scale = Scale::parse(&spec.scale)?;
@@ -2855,6 +2871,8 @@ fn build_entry(root: &Path, entry: &Entry) -> Result<Show, String> {
             // The CPU reference traces the model's triangles (`reference`, `compare`).
             // The cooked path draws the same model, so it keeps the same surface.
             world.keep_gltf_surface(&model, &identity_pose());
+            genos_mcp::inspect::attach_gltf(&mut world.scene, &full, &model);
+            genos_mcp::inspect::publish_gltf(&full, &model);
             Ok(Show::Still(world))
         }
     }

@@ -16,6 +16,8 @@
 
 use genos_ecs::{SceneHandle, World};
 
+use crate::model::Model;
+use crate::transform::{attach_transform, LocalTransform};
 use crate::types::{Floor, Light, Scene, Solid, Wall};
 use crate::{
     DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, HdrSettings,
@@ -32,6 +34,7 @@ impl Scene {
     pub fn empty(floor: Floor) -> Self {
         let mut objects = World::new();
         let floor_handle = objects.spawn_with(floor.clone()).expect("floor");
+        attach_transform(&mut objects, floor_handle, floor.position);
         Self {
             floor,
             objects,
@@ -39,7 +42,12 @@ impl Scene {
             wall_order: Vec::new(),
             solid_order: Vec::new(),
             light_order: Vec::new(),
+            model_order: Vec::new(),
             cycle_rejects: 0,
+            edits: crate::edit::UndoRing::default(),
+            full_compares: 0,
+            rhai_calls: 0,
+            jobs: genos_jobs::JobSettings::low(),
             poses: crate::types::PoseCache::new(),
             ceiling: None,
             sky: None,
@@ -87,6 +95,7 @@ impl Scene {
         scene.hdr.clone_from(&self.hdr);
         scene.fog.clone_from(&self.fog);
         scene.particles.clone_from(&self.particles);
+        scene.jobs = self.jobs;
         scene
     }
 
@@ -292,19 +301,70 @@ impl Scene {
     }
 
     pub fn push_wall(&mut self, wall: Wall) {
+        let translation = wall.position;
         if let Ok(handle) = self.objects.spawn_with(wall) {
+            attach_transform(&mut self.objects, handle, translation);
             self.wall_order.push(handle);
         }
     }
 
     pub fn push_solid(&mut self, solid: Solid) {
+        let translation = solid.position;
         if let Ok(handle) = self.objects.spawn_with(solid) {
+            attach_transform(&mut self.objects, handle, translation);
             self.solid_order.push(handle);
         }
     }
 
+    /// Models in spawn order. Each is one scene-store row.
+    pub fn models(&self) -> impl Iterator<Item = (SceneHandle, &Model)> {
+        let objects = &self.objects;
+        self.model_order.iter().filter_map(move |handle| {
+            objects.get::<Model>(*handle).map(|model| (*handle, model))
+        })
+    }
+
+    /// Insert a model row. The handle stays until [`Self::despawn_model`].
+    ///
+    /// # Errors
+    ///
+    /// The store cannot take another object.
+    pub fn spawn_model(&mut self, model: Model) -> Result<SceneHandle, genos_ecs::StoreError> {
+        let handle = self.objects.spawn_with(model)?;
+        self.model_order.push(handle);
+        Ok(handle)
+    }
+
+    /// Replace the model on `handle`.
+    ///
+    /// # Errors
+    ///
+    /// `handle` is not a live model row.
+    pub fn replace_model(&mut self, handle: SceneHandle, model: Model) -> Result<(), genos_ecs::StoreError> {
+        if !self.model_order.contains(&handle) {
+            return Err(genos_ecs::StoreError::Stale);
+        }
+        let mut slot = self.objects.get_mut::<Model>(handle)?;
+        *slot = model;
+        Ok(())
+    }
+
+    /// Remove a model row.
+    ///
+    /// # Errors
+    ///
+    /// `handle` is not a live model row.
+    pub fn despawn_model(&mut self, handle: SceneHandle) -> Result<Model, genos_ecs::StoreError> {
+        let model = self.objects.get::<Model>(handle).cloned().ok_or(genos_ecs::StoreError::Stale)?;
+        self.objects.despawn(handle)?;
+        self.model_order.retain(|item| *item != handle);
+        Ok(model)
+    }
+
     pub fn push_light(&mut self, light: Light) {
+        let translation = light.position;
         if let Ok(handle) = self.objects.spawn_with(light) {
+            attach_transform(&mut self.objects, handle, translation);
             self.light_order.push(handle);
         }
     }
@@ -434,10 +494,25 @@ impl PartialEq for Scene {
             && self.hdr == other.hdr
             && self.fog == other.fog
             && self.particles == other.particles
+            && self.jobs == other.jobs
             && self.walls().eq(other.walls())
             && self.solids().eq(other.solids())
             && self.lights().eq(other.lights())
+            && same_transforms(self, other)
+            && self.models().eq(other.models())
     }
+}
+
+fn same_transforms(left: &Scene, right: &Scene) -> bool {
+    let mut handles = vec![left.floor_handle()];
+    handles.extend(left.wall_order.iter().copied());
+    handles.extend(left.solid_order.iter().copied());
+    handles.extend(left.light_order.iter().copied());
+    handles.iter().all(|handle| {
+        left.local_transform(*handle) == right.local_transform(*handle)
+            && left.objects.get::<LocalTransform>(*handle).is_some()
+                == right.objects.get::<LocalTransform>(*handle).is_some()
+    })
 }
 
 #[allow(clippy::missing_fields_in_debug)]
@@ -460,6 +535,7 @@ impl std::fmt::Debug for Scene {
             .field("hdr", &self.hdr)
             .field("fog", &self.fog)
             .field("particles", &self.particles)
+            .field("jobs", &self.jobs)
             .finish()
     }
 }

@@ -163,10 +163,10 @@ fn sample_y(pixels: &[u8], width: u32, height: u32, camera: &Camera, world: [f32
     luminance([sum[0] / count, sum[1] / count, sum[2] / count])
 }
 
-fn on_foot(solid: &Solid, x: f32, z: f32) -> bool {
+fn on_foot(solid: &Solid, yaw: f32, x: f32, z: f32) -> bool {
     let dx = x - solid.position.x;
     let dz = z - solid.position.z;
-    let (s, c) = solid.yaw.sin_cos();
+    let (s, c) = yaw.sin_cos();
     let lx = c * dx - s * dz;
     let lz = s * dx + c * dz;
     let half = solid.size * 0.5 + 0.2;
@@ -177,7 +177,24 @@ fn on_foot(solid: &Solid, x: f32, z: f32) -> bool {
 }
 
 fn clear_floor(scene: &Scene, x: f32, z: f32) -> bool {
-    scene.solids().all(|solid| !on_foot(solid, x, z))
+    (0..scene.solid_len()).all(|index| {
+        let yaw = scene
+            .solid_handle(index)
+            .map_or(0.0, |handle| scene.local_yaw(handle));
+        !on_foot(scene.solid(index), yaw, x, z)
+    })
+}
+
+fn red_yaw(scene: &Scene) -> f32 {
+    (0..scene.solid_len())
+        .find(|&index| {
+            let solid = scene.solid(index);
+            (solid.color[0] - 0.9).abs() < 0.05
+                && (solid.color[1] - 0.15).abs() < 0.05
+                && (solid.color[2] - 0.1).abs() < 0.05
+        })
+        .and_then(|index| scene.solid_handle(index))
+        .map_or(0.0, |handle| scene.local_yaw(handle))
 }
 
 fn red_box(scene: &Scene) -> &Solid {
@@ -192,8 +209,8 @@ fn red_box(scene: &Scene) -> &Solid {
 }
 
 /// Point on the box face that looks at `eye`, just outside the surface, plus its normal and albedo.
-fn box_face(solid: &Solid, eye: [f32; 3]) -> ([f32; 3], [f32; 3]) {
-    let (s, c) = solid.yaw.sin_cos();
+fn box_face(solid: &Solid, yaw: f32, eye: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let (s, c) = yaw.sin_cos();
     let half = solid.size * 0.5;
     let y = solid.height * 0.5;
     let faces = [
@@ -281,8 +298,9 @@ fn the_small_stress_picture_matches_the_ray_trace() {
     assert!(width >= 1280 && height >= 720, "{width}x{height}");
 
     let box_solid = red_box(scene);
+    let box_yaw = red_yaw(scene);
     let hall_eye = [14.5, 1.7, 23.5];
-    let (face_at, face_n) = box_face(box_solid, hall_eye);
+    let (face_at, face_n) = box_face(box_solid, box_yaw, hall_eye);
     let face_albedo = box_solid.color;
     let hall = aim(hall_eye, face_at);
     let aspect = width as f32 / height as f32;
@@ -491,7 +509,7 @@ fn the_live_picture_tracks_the_ray_trace_within_100ms() {
     assert!(width >= 1280 && height >= 720, "{width}x{height}");
 
     let hall_eye = [14.5, 1.7, 23.5];
-    let (face_at, face_n) = box_face(red_box(&stage.world.scene), hall_eye);
+    let (face_at, face_n) = box_face(red_box(&stage.world.scene), red_yaw(&stage.world.scene), hall_eye);
     let face_albedo = red_box(&stage.world.scene).color;
     let hall = aim(hall_eye, face_at);
     let aspect = width as f32 / height as f32;
@@ -561,7 +579,7 @@ fn the_live_picture_tracks_the_ray_trace_within_100ms() {
 
     for step in 1..=3 {
         stage.advance(0.4);
-        let (face_at, face_n) = box_face(red_box(&stage.world.scene), hall_eye);
+        let (face_at, face_n) = box_face(red_box(&stage.world.scene), red_yaw(&stage.world.scene), hall_eye);
         let albedo = red_box(&stage.world.scene).color;
         let points = [
             Point {

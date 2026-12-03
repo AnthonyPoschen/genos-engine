@@ -6,17 +6,18 @@
 use std::sync::RwLock;
 
 use genos_ecs::{SceneHandle, World};
-use genos_math::Vec3;
+use genos_math::{Mat4, Vec3};
 
 use crate::{
     DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, LightingSettings,
     MenuSettings, ReflectionSettings,
 };
 
-/// World translations and yaws in draw-list order, reused across a frame.
+/// World matrices in draw-list order, reused across a frame.
 ///
 /// Slot 0 is the floor, then the walls, the solids, and the lights. Readers
 /// index a slot. The vecs keep their capacity, so a later frame does not allocate.
+/// `yaw` is the yaw about +Y of that matrix, for the analytic picture.
 #[derive(Clone)]
 pub(crate) struct PoseScratch {
     pub(crate) clock: u32,
@@ -25,9 +26,7 @@ pub(crate) struct PoseScratch {
     pub(crate) floor_z: u32,
     pub(crate) origin: Vec<Vec3>,
     pub(crate) yaw: Vec<f32>,
-    pub(crate) ready: Vec<u8>,
-    /// Parent slot, or `origin.len()` when the object is a root.
-    pub(crate) parent: Vec<usize>,
+    pub(crate) world: Vec<Mat4>,
 }
 
 impl PoseScratch {
@@ -39,8 +38,7 @@ impl PoseScratch {
             floor_z: 0,
             origin: Vec::new(),
             yaw: Vec::new(),
-            ready: Vec::new(),
-            parent: Vec::new(),
+            world: Vec::new(),
         }
     }
 }
@@ -174,9 +172,6 @@ pub struct Solid {
     pub position: Vec3,
     pub size: f32,
     pub height: f32,
-    /// Turn about +Y in radians. Positive turns +X toward -Z, the same sense as
-    /// [`Quat::from_axis_angle`](genos_math::Quat) about +Y. A circle ignores it.
-    pub yaw: f32,
     pub color: [f32; 3],
     /// Nepers per meter along the straight path. Zero leaves the level unchanged.
     pub absorption: f32,
@@ -238,8 +233,19 @@ pub struct Scene {
     pub(crate) wall_order: Vec<SceneHandle>,
     pub(crate) solid_order: Vec<SceneHandle>,
     pub(crate) light_order: Vec<SceneHandle>,
+    /// glTF instances and mesh-workbench objects. Not a draw list.
+    pub(crate) model_order: Vec<SceneHandle>,
     /// Parent writes a walk rejected because they would cycle.
     pub cycle_rejects: u32,
+    /// Field patches. A one-field edit does not clone the scene.
+    pub(crate) edits: crate::edit::UndoRing,
+    /// Full-scene clones taken to detect an edit. A one-field edit leaves this at 0.
+    pub full_compares: u32,
+    /// Times a live script ran. Physics replay does not increment it.
+    pub rhai_calls: u32,
+    /// Scheduler knobs. The client default is [`genos_jobs::JobSettings::low`].
+    /// A headless server sets [`genos_jobs::JobSettings::server`].
+    pub jobs: genos_jobs::JobSettings,
     /// World pose of each draw-list row. Filled when the store clock or the
     /// floor position changes, then read by index.
     pub(crate) poses: PoseCache,

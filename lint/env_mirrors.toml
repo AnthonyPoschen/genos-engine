@@ -8,6 +8,11 @@
 # Date added: 2026-10-14.
 
 [[var]]
+name = "GENOS_EDITOR_OUT"
+kind = "mirror"
+detail = "--out"
+
+[[var]]
 name = "GENOS_FPS_COUNTER"
 kind = "mirror"
 detail = "--fps-counter"
@@ -1751,3 +1756,13 @@ detail = "no CLI argument yet; prints the cascade stamps each frame"
 name = "GENOS_SESSION"
 kind = "mirror"
 detail = "--session"
+
+[[var]]
+name = "GENOS_GIZMOS_OUT"
+kind = "mirror"
+detail = "--out"
+
+[[var]]
+name = "GENOS_UI_OUT"
+kind = "mirror"
+detail = "--out"

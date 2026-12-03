@@ -96,6 +96,14 @@ _Avoid_: Viewport, spectator
 A stable name for one placed object. It is an index plus a generation. A stale generation misses after the slot is reused. The floor's handle is index 0, generation 1, and its MCP string stays `floor`. A handle may name a parent. The world translation is that parent's world transform times the local position.
 _Avoid_: Entity id
 
+**Gizmo**:
+A virtual object the editor draws on a selection so the author can drag it. Translate, rotate, and scale are three modes of the pose gizmo. A component registers its own gizmo, such as a vision range. Dragging a handle writes that component. A gizmo is not placed in the game world.
+_Avoid_: Widget, manipulator
+
+**Virtual object**:
+The primitives and handles of one gizmo. They exist for visualisation and for the drag. They are not solids, lights, or colliders.
+_Avoid_: Entity, prop
+
 **Prefab**:
 A `.gprefab` file of components. Spawning it copies those components onto new scene handles. An override is a component on the instance. The room script stays a script.
 _Avoid_: Blueprint
@@ -259,6 +267,30 @@ _Avoid_: HUD, canvas
 **World root**:
 A UI element placed on a world point. Its screen rectangle follows that point.
 _Avoid_: Billboard, sprite
+
+**Dock**:
+The editor's split layout: outliner, viewport, inspector, and a bottom leaf. A ratio is the share of a split.
+_Avoid_: Widget, window manager
+
+**Keyframe**:
+A time and a value on one channel of an editor curve, plus the two tangent offsets around it.
+_Avoid_: Sample, plot point
+
+**Tangent handle**:
+The grab that sets one tangent offset of a keyframe. Hermite mirrors the other offset. Bezier does not.
+_Avoid_: Control point as a name for the key itself
+
+**Playhead**:
+The time the curve editor reads. It is a vertical line on the plot.
+_Avoid_: Cursor, when that word means the pointer
+
+**Port**:
+A point on a node graph where a wire starts or ends. An output connects to one input. An input takes one wire.
+_Avoid_: Pin, socket
+
+**Clear target**:
+The viewport leaf's stand-in image: a width, a height, and a flat colour. It is not a scene render.
+_Avoid_: Framebuffer, when the renderer has not sampled one
 
 **Asset**:
 Data a game holds after a load. An image, a mesh, PCM samples, and a font are assets.

@@ -26,27 +26,30 @@ Each record uses these headings:
 - [Fracture](fracture.md) owns the offline Voronoi cook and the `.gfract` asset. The step does not cook.
 - [Scene](scene.md) owns the camera, the scripted layout, the coordinate frame, and the agent endpoint.
 - [Renderer](renderer.md) owns the Vulkan draw, the world, and culling.
-- [UI](ui.md) owns layout, pointer hits, and the lighting panel.
+- [UI](ui.md) owns layout, pointer hits, the lighting panel, and the editor dock prototype ([ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md)).
 - [Lighting](lighting/README.md): how GI lights the picture (direct, shadows, GI, references, checks), each component against Lumen and the papers. Its debug tooling is the reference standard, inventoried in [the debug standard](lighting/debug-standard.md). The path-trace picture check is [the reference check](lighting/reference-check.md).
 - [GI design](gi-design.md): meshes, two tracers, a surface cache and screen probes ([ADR 0012](../adr/0012-gi.md)).
 - [Reflections design](reflections-design.md): specular reflections, planar mirrors, portals, and water ([ADR 0019](../adr/0019-reflections.md), accepted).
 - [Bake](bake.md) owns the import-time GI data per mesh: sparse SDFs, surface cache cards and their cache.
 - [Loading](loading.md) owns images, textures, texture maps, meshes, animations, PCM samples, and fonts.
 - [Animation](animation.md) owns glTF skins, clip sampling, blends, the state machine, root motion, and the foot IK hook ([ADR 0038](../adr/0038-animation-adopts-design-and-fills-gaps.md)).
-- [Asset loading](asset-loading.md) is the design for import, offline cook, and async streaming of glTF models (ADR 0020).
+- [Asset loading](asset-loading.md) is the design for import, offline cook, and async streaming of glTF models (ADR 0020). A proposed editable source directory is [ADR 0044](../adr/0044-agent-source-assets.md) (`genos-source`).
+- [Editor](editor/README.md) is the dock a person edits a scene in. Stage 1 is the window. Stage 2 picks in the viewport and edits through the undo ring.
 - [Editor status](editor-status.md) says where the editor stands and what is missing.
+- [Agent inspection](editor/agent-inspection.md) is the MCP catalogue of entities, assets and the current picture.
 - [Editor checklist](editor-checklist.md) is the running list for the editor and mesh work: the decisions, what is done, and what is next.
 - [Mesh workbench](mesh-workbench.md) is the mesh viewer and the agent's path to mesh-workbench: a workspace opens as a `mesh` scene and the picture follows its edits.
 - [Audio](audio.md) owns playback, Doppler, stereo image, and direct-path transmission. The plan for one mix and device-output-only writes is [audio-design.md](audio-design.md) ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
 - [Scripting](scripting.md) owns Rhai for games and mods.
 - [Debugging](debugging.md) owns the shared debug scaffolding, the per-system binaries under `debug/<system>/`, the probes, the commands, the scripts, the captures, and the ground-truth reference.
+- [Editor gizmos](editor/gizmos.md) own the virtual objects on a selection: translate, rotate, scale, and a component handle such as a vision range. They are not placed in the game world ([ADR 0046](../adr/0046-editor-gizmos.md), proposed).
 
 ## Plans
 
 These are plans. They are not system records. A step edits the matching record when it changes a goal, an intent, a game use, or a limit.
 
 - [Job system](job-system.md): a fiber-free work-stealing pool, serial when the server or a replay needs one order. Accepted ([ADR 0031](../adr/0031-job-system.md)). The crate is `genos-jobs`. The camera loop does not call it yet.
-- [Scene ECS](ecs-scene.md): archetype storage, a stable scene handle, a transform parent, and change records for lighting. Accepted ([ADR 0032](../adr/0032-scene-ecs-and-transform-hierarchy.md)). The tables are `genos-ecs`. `publish` copies the draw lists into a store. The vecs stay until `FixedPart` stops using a vec index.
+- [Scene ECS](ecs-scene.md): archetype storage, a stable scene handle, a transform parent, and change records for lighting. Accepted ([ADR 0032](../adr/0032-scene-ecs-and-transform-hierarchy.md)). The tables are `genos-ecs`. The draw lists are handle order over that world. `FixedPart` still uses the list index.
 - [Asset plan](assets/plan.md): import, the cook, the cache, streaming, packaging, pre-fractured chunks, shared asset ids, and the assets debug binary.
 - [CCD and destruction](physics-ccd-destruction-design.md): speculative contacts, time-of-impact sub-steps, offline Voronoi chunks, and the bond graph ([ADR 0016](../adr/0016-physics-ccd-destruction.md)). Accepted. Speculative contacts, swept time of impact, and the hot-swap are in the physics step. `slice_chunk` is not.
 - [Vehicle domains](../adr/0040-vehicle-domains.md): ground, aircraft, and space forces on one chassis body ([ADR 0040](../adr/0040-vehicle-domains.md)). Proposed. G1 wheel rays, A1 aircraft forces, the T1 landing trial, and S1 thruster forces are in the physics step. Sea is not. Sea stays buoyancy and quadratic drag, and it is not a stage. The orbit is not in the step.
@@ -59,6 +62,6 @@ These are plans. They are not system records. A step edits the matching record w
 - [Lamp layering](lamp-layering-design.md): optional baked GI layer for a static point lamp, and fast-blend settling for the shared live layer ([ADR 0017](../adr/0017-lamp-layering.md), proposed).
 - [ReSTIR DI plan](lighting/restir-di-plan.md): CPU reference first, then small GPU stages. The 4070 check is one batched run at the end ([ADR 0022](../adr/0022-lighting-v3-compute-architecture.md) stage C).
 - [Audio design](audio-design.md): one mix in `genos-audio`, device outputs that only write that mix, disk-fed clips, reverb zones, a later mix of propagation paths, and a bit-identical offline hash ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
-- [Navigation](navigation.md): tiled navigation meshes, a sparse volume graph, and several planners behind one trait ([ADR 0043](../adr/0043-navigation-planners.md)). Proposed. A* with a funnel is the first planner. There is no crate.
+- [Navigation](navigation.md): tiled navigation meshes, a sparse volume graph, and several planners behind one trait ([ADR 0043](../adr/0043-navigation-planners.md)). Proposed. Stages N1 and N2 bake tiles and search them with A* and a funnel in `genos-nav`.
 
 The crate map and the frame loop are in [Architecture](../architecture.md). The words are in `CONTEXT.md`.

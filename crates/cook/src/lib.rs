@@ -10,8 +10,9 @@
 //! The record is a `.gcook` file named by the source `AssetId`. Its header lists
 //! every input hash and the settings hash, so an unchanged input is skipped
 //! without decoding it. A SHA-256 trailer covers the whole file, so a load that
-//! returns a record has checked it. The runtime still loads source files; the
-//! cooked path is opt-in and does not change a draw.
+//! returns a record has checked it. The cook also writes a `.gmat` material
+//! record. A manifest line with `mat=` can be loaded without the source file.
+//! The draw still reads materials from the source until a later change.
 
 mod format;
 pub mod ktx2;
@@ -24,8 +25,9 @@ use std::path::{Path, PathBuf};
 
 use genos_bake::{load_or_bake, BakeMesh, BakeSettings};
 use genos_load::{
-    decode_skin, encode_skin, hex, sha256, skin_path, ByteSource, GltfMesh, ImportDoc, LoadError,
-    MeshInstance, Sha256, SkinCook, SkinPrimitive,
+    decode_materials, decode_skin, encode_materials, encode_skin, hex, materials_path,
+    primitive_shades, sha256, skin_path, ByteSource, GltfMesh, ImportDoc, LoadError, MeshInstance,
+    Sha256, SkinCook, SkinPrimitive,
 };
 
 pub use format::{decode, encode, Input, FORMAT_VERSION, MAGIC};
@@ -76,6 +78,8 @@ pub enum CookError {
     Io(std::io::Error),
     /// The `.gcook` bytes are not a record of this version, or its hash does not match.
     Corrupt(&'static str),
+    /// A `gsrc` directory did not read.
+    Source(String),
 }
 
 impl std::fmt::Display for CookError {
@@ -86,6 +90,7 @@ impl std::fmt::Display for CookError {
             Self::Bake(e) => write!(f, "bake: {e}"),
             Self::Io(e) => write!(f, "io: {e}"),
             Self::Corrupt(why) => write!(f, "corrupt .gcook: {why}"),
+            Self::Source(why) => write!(f, "source: {why}"),
         }
     }
 }
@@ -214,6 +219,9 @@ pub struct AssetCook {
     pub record: (Outcome, PathBuf),
     /// The `.gtex`, when textures were asked for.
     pub textures: Option<(Outcome, PathBuf)>,
+    /// The `.gmat`. A fresh geometry cook rewrites it, because a changed input
+    /// can change a shade. Bake settings alone do not.
+    pub materials: (Outcome, PathBuf),
     /// The `.gskin`, when the source has a skin.
     pub skin: Option<(Outcome, PathBuf)>,
 }
@@ -237,17 +245,58 @@ pub fn cook_asset(
         path: source.to_path_buf(),
     })?;
     let dir = source.parent().unwrap_or(Path::new("."));
-    let id = sha256(&bytes);
+    cook_imported(&bytes, dir, out, settings, textures, threads, || {
+        genos_load::import_bytes(&bytes, &|uri| {
+            genos_load::FileSource::new(dir.join(uri)).read_bytes()
+        })
+        .map_err(CookError::Load)
+    })
+}
+
+/// Cook a `gsrc` directory. The manifest is the source of record. Textures and,
+/// when the asset has a rig, the skin record are always written.
+///
+/// # Errors
+///
+/// The directory does not read, a bake fails, or a write fails.
+pub fn cook_source(
+    dir: &Path,
+    out: &Path,
+    settings: &BakeSettings,
+    threads: Threads,
+) -> Result<AssetCook, CookError> {
+    let bytes = std::fs::read(dir.join("asset.gsrc"))?;
+    cook_imported(&bytes, dir, out, settings, true, threads, || {
+        let asset =
+            genos_source::read_dir(dir).map_err(|err| CookError::Source(err.to_string()))?;
+        genos_source::to_import(&asset).map_err(|err| CookError::Source(err.to_string()))
+    })
+}
+
+fn cook_imported(
+    bytes: &[u8],
+    dir: &Path,
+    out: &Path,
+    settings: &BakeSettings,
+    textures: bool,
+    threads: Threads,
+    load: impl FnOnce() -> Result<ImportDoc, CookError>,
+) -> Result<AssetCook, CookError> {
+    let id = sha256(bytes);
     let path = cooked_path(out, &id);
     let tex_path = textures_path(out, &id);
+    let mat_path = materials_path(out, &id);
     let skin_file = skin_path(out, &id);
     let mesh_fresh =
-        std::fs::read(&path).is_ok_and(|existing| up_to_date(&existing, &bytes, dir, settings));
-    let tex_fresh = !textures || texture::textures_fresh(&tex_path, &bytes, dir);
+        std::fs::read(&path).is_ok_and(|existing| up_to_date(&existing, bytes, dir, settings));
+    let tex_fresh = !textures || texture::textures_fresh(&tex_path, bytes, dir);
+    let mat_fresh = materials_fresh(&mat_path, &id);
+    // A shade follows the source inputs. Bake settings change `.gcook` only.
+    let mesh_inputs = mesh_inputs_match(&path, bytes, dir);
     let skin_bytes = std::fs::read(&skin_file).ok();
     let skin_fresh = skin_bytes
         .as_deref()
-        .is_some_and(|existing| skin_up_to_date(existing, &bytes, dir, settings));
+        .is_some_and(|existing| skin_up_to_date(existing, bytes, dir, settings));
     let outcome = |fresh: bool| {
         if fresh {
             Outcome::UpToDate
@@ -258,18 +307,19 @@ pub fn cook_asset(
     let mut result = AssetCook {
         record: (outcome(mesh_fresh), path.clone()),
         textures: textures.then(|| (outcome(tex_fresh), tex_path.clone())),
+        materials: (outcome(mat_fresh && mesh_inputs), mat_path.clone()),
         skin: skin_bytes
             .is_some()
             .then(|| (outcome(skin_fresh), skin_file.clone())),
     };
-    // A missing `.gskin` beside a fresh `.gcook` is a rigid asset. Removing the
-    // skin file does not rebuild it until the geometry record is stale.
-    if mesh_fresh && tex_fresh && (skin_fresh || skin_bytes.is_none()) {
+    // A rigid source has no skin file. A source that names a rig or a glTF
+    // skin must rewrite a missing `.gskin` even when the mesh is current.
+    let missing_skin_is_rigid = skin_bytes.is_none() && !source_may_have_skin(bytes);
+    if mesh_fresh && tex_fresh && mat_fresh && mesh_inputs && (skin_fresh || missing_skin_is_rigid)
+    {
         return Ok(result);
     }
-    let doc = genos_load::import_bytes(&bytes, &|uri| {
-        genos_load::FileSource::new(dir.join(uri)).read_bytes()
-    })?;
+    let doc = load()?;
     let write_mesh = || -> Result<(), CookError> {
         if !mesh_fresh {
             let cooked = cook_with(&doc, settings, threads)?;
@@ -314,7 +364,40 @@ pub fn cook_asset(
             let _ = std::fs::remove_file(&skin_file);
         }
     }
+    if !mat_fresh || !mesh_inputs {
+        write_materials(&doc, &id, &mat_path)?;
+    }
     Ok(result)
+}
+
+fn mesh_inputs_match(path: &Path, source: &[u8], dir: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|existing| {
+        format::decode_header(&existing)
+            .is_ok_and(|header| inputs_match(&header.inputs, source, dir))
+    })
+}
+
+fn materials_fresh(path: &Path, asset_id: &[u8; 32]) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| {
+        decode_materials(&bytes).is_ok_and(|decoded| decoded.asset_id == *asset_id)
+    })
+}
+
+fn write_materials(doc: &ImportDoc, asset_id: &[u8; 32], path: &Path) -> Result<(), CookError> {
+    let scene = doc.scene.as_ref().ok_or(CookError::NoScene)?;
+    let record = genos_load::CookedMaterials {
+        asset_id: *asset_id,
+        image_size: scene
+            .images
+            .iter()
+            .map(|image| [image.width, image.height])
+            .collect(),
+        materials: scene.materials.clone(),
+        primitive_shade: primitive_shades(scene),
+    };
+    let bytes = encode_materials(&record).map_err(skin_error)?;
+    genos_load::write_atomic(path, &bytes)?;
+    Ok(())
 }
 
 fn skin_error(err: genos_load::CookedError) -> CookError {
@@ -377,6 +460,19 @@ fn skin_up_to_date(existing: &[u8], source: &[u8], dir: &Path, settings: &BakeSe
         .map(|(uri, hash)| Input { uri, hash })
         .collect::<Vec<_>>();
     inputs_match(&inputs, source, dir)
+}
+
+/// A `gsrc` manifest names a rig, or the source bytes contain a glTF `"skins"` key.
+///
+/// A rigid source takes the fresh-mesh path when `.gskin` is absent. A source
+/// that may have a skin does not, so a deleted skin file is written again.
+fn source_may_have_skin(bytes: &[u8]) -> bool {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        if text.starts_with("gsrc ") {
+            return text.lines().any(|line| line.starts_with("rig "));
+        }
+    }
+    bytes.windows(7).any(|window| window == b"\"skins\"")
 }
 
 fn up_to_date(existing: &[u8], source: &[u8], dir: &Path, settings: &BakeSettings) -> bool {

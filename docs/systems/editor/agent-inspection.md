@@ -1,0 +1,87 @@
+# Agent inspection
+
+An agent on the editor's MCP port can list the live entities, read each one's meshes, materials, clips and skeleton, ask which of them face the camera, read an asset file's metadata, take the current picture, and edit a transform, a material, a spawn, or a delete. Each edit is one undo step and is written to a scene file.
+
+## Goal
+
+An edit request arrives with the scene in front of the camera: which entities exist, which of them are in view, and for each one the models, animations, textures and materials it uses. The agent can also take a screenshot of that frame.
+
+## Intent
+
+Entity ids for placed objects are the scene store's handles, written `index:generation`. Generation `0` is never issued. The id stays until that object is removed. A reused slot has a new generation, so a saved id does not name the next object.
+
+A glTF instance and a mesh-workbench object are rows in the scene store. Their ids are the same `index:generation` handles. A reload of the same asset updates those rows in place when the instance count matches, so the handles stay. The rows are not on a draw list, so the picture is unchanged.
+
+The picture's readback is the presented colour. There is no entity-id buffer. `screenshot` says so when `picking` is true. It does not add a shader.
+
+Analytic shapes report the corner counts of the tracer mesh in `crates/render/src/scene_mesh.rs`: a floor is 4 corners and 2 triangles, a box is 8 corners and 12 triangles, a round solid is a 64-sided prism (`CIRCLE_SEGMENTS`). That 64 is copied here. A change to the prism updates both.
+
+## Code
+
+- `crates/mcp/src/inspect.rs` reads the bound host scene and answers `list_entities`, `get_entity`, `entities_in_view`, `get_asset`, `set_transform`, `set_material`, `spawn`, `delete`, and `undo`.
+- The frame publishes the live scene from `Tools::before_draw` (`crates/debug/src/tools.rs`) before it runs the queue. The aspect is the picture's width over its height.
+- A glTF load (`build_entry` in `crates/scene-program`) publishes that file's instances, materials, clips and skins. `GltfScene::image_uris` keeps an external image URI. A `data:` URI and a buffer image stay `None`.
+- A mesh workspace publishes from `mesh_world` and from `MeshView::reload`.
+- MCP lists the commands under `scene.*`. `set_material` stays in `scene` even though the name contains `material`. The name without the section still runs and warns once.
+- `Tools::before_draw` copies the drawn scene into the MCP host, runs the queue, then copies an edit back onto the drawn scene. The launch snapshot is not kept. The catalogue does not keep a second list of records.
+- An edit writes `genos-scene 1` text. The path is the open scene file with the extension `gscene`, or `./genos-debug/scene/scene.gscene` when the scene has no file. `scene.undo` restores the previous step and writes that text again.
+- `screenshot` is a builtin next to `take_screenshot`. Both wait on the same shot slot (`wait_shot`). The editor sets the readback flag from `take_shot_request` and encodes the presented colour with the existing PNG encoder. The reply is an MCP image plus the path, the byte length and the size. `capture` still writes a chosen file through the command queue.
+
+`get_asset` reads a path with the loaders that already exist: glTF, OBJ, the material text, PNG, JPEG, `.gcook` and `.gtex`. Cooked geometry does not carry materials. Those stay on the source file.
+
+## Game use
+
+Call the tools on the editor's MCP port. `list_entities` returns `id`, `name`, `transform` (`translation`, `rotation` as x y z w, `scale`) and `components`. `get_entity` adds `meshes` (`vertices`, `submeshes`, `triangles`, `source`), `materials` (factors and `slots` with `slot`, `path`, `texcoord`, `image`), `clips`, `skeleton` and `parent`. `entities_in_view` takes optional `aspect` and `limit` and sorts by screen coverage, then distance, then id. `get_asset` takes `path`. `screenshot` takes optional `picking` and `timeout_s`.
+
+The handles `floor`, `wall:<n>`, `solid:<n>` and `light:<n>` are still the edit handles of `set_object`. They are not these ids.
+
+## Limits
+
+`scene.set_transform` writes translation, rotation, and scale. A model row stores all three. A solid stores translation as position, yaw from the quaternion about +Y, size from scale X, and height from scale Y. The floor stores translation and scale X/Z as half extents. A light stores translation.
+
+`scene.set_material` writes `path` on a named slot of a model, and `metallic`, `roughness`, and `base_color` on that material. On a solid or the floor, `base_color` writes the paint. A request that names a solid or the floor and does not include `base_color` returns an error that the row stores `base_color` only. A wall or a light returns an error that it stores no material. `scene.spawn` loads a glTF file and returns the first new id. `scene.delete` refuses the floor.
+
+A mesh texture keeps a file path when the project has `path` or `file`, or when that name is a file next to the workspace or under `textures/`. An embedded image with no file stays null.
+
+glTF node parents are not separate ids. The instance transform is the world matrix. `GltfSurface`, the CPU tracer copy, still drops names, URIs, skins and clips. The model row is the copy the tools read.
+
+`GltfSurface`, the CPU tracer copy, still drops names, URIs, skins and clips. The inspection copy is the one `publish_gltf` keeps.
+
+`set_object` still edits the host. The next frame replaces that host from the drawn scene unless an edit tool has marked the host dirty. Two allocations remain: the frame's scene and the host. They match after each edit is copied back.
+
+Screen coverage is the viewport box of the corners that land in front of the camera. A box that contains the camera and still meets the frustum reports coverage 1. Lights are a small box at their position, so their coverage is near zero and distance orders them.
+
+No entity-id picking buffer is read back. Object-id shades in the mesh viewer are colours in the picture, not a buffer of ids.
+
+`.mtl`, FBX, and a cooked material that is not on the glTF source are not described.
+
+## Decisions
+
+No new ADR. The loopback MCP session and the scene handles stay as [Scene](../scene.md) describes them. The command queue stays as [Debugging](../debugging.md) describes it.
+
+## Networking
+
+- Replicated state: none. The catalogue is a copy in the process that draws. Entity ids name that process's scene store.
+- Authority: the process that draws. The MCP listener is loopback. An edit is local to that process and is written to the scene file.
+- Prediction / rollback: none.
+- Determinism: the same scene, the same open model and the same camera pose produce the same ids, the same order and the same counts.
+- Headless server: the tools answer from the published catalogue with no window. `screenshot` waits until a frame stores a PNG. A gameplay server does not bind this port.
+
+## Failure modes
+
+| Failure | Probe |
+|---|---|
+| The id was removed or never issued | `get_entity` returns an error naming the id |
+| The asset path is missing or not a known kind | `get_asset` returns an error naming the path |
+| The frame has not published a camera | `entities_in_view` returns an error |
+| The picture did not arrive before `timeout_s` | `screenshot` returns an error |
+| `picking` is requested and no id buffer exists | `screenshot` returns `picking: null` and `picking_reason` |
+| The id is not a live row | `set_transform`, `set_material`, and `delete` return an error naming the id |
+| `set_material` names a solid or the floor and sends no `base_color` | the error says the row stores `base_color` only |
+| `set_material` names a wall or a light | the error says that row stores no material |
+| `delete` names the floor | `delete` returns an error |
+| `spawn` is not a glTF file, or the file has no instances | `spawn` returns an error |
+| The scene file cannot be created | the edit returns the write error |
+| `undo` with an empty stack | `undo` returns an error |
+
+There is no tunable in this slice. `aspect`, `limit`, `picking` and `timeout_s` are arguments.

@@ -233,6 +233,7 @@ fn a_skinned_source_writes_gskin_and_a_bad_trailer_fails_verify() {
     let text = package_files(&[PackageFile {
         cooked: &record,
         gtex: None,
+        mat: None,
         skin: Some(skin_hash),
     }])
     .text();

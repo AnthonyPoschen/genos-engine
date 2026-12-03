@@ -74,7 +74,6 @@ fn solid(x: f32) -> genos_scene::Solid {
         position: genos_scene::Vec3::new(x, 0.0, 0.35),
         size: 0.75,
         height: 1.9,
-        yaw: 0.0,
         color: [0.85, 0.12, 0.1],
         absorption: 0.0,
         reflectance: 0.35,
