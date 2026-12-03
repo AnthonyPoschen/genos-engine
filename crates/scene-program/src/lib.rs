@@ -380,6 +380,8 @@ const ID_HDR_SAVE: u32 = 5300;
 const ID_CONE_RESET: u32 = 5301;
 
 mod live_scene;
+#[cfg(feature = "mesh")]
+mod asset_tools;
 mod menu_layout;
 mod panel_actions;
 mod session;
@@ -2630,6 +2632,9 @@ impl Host for App {
         camera: &mut Camera,
         aspect: f32,
     ) -> Option<Result<genos_mcp::json::Value, String>> {
+        if let Some(done) = asset_tools::run(name, args, &self.entry().name) {
+            return Some(done);
+        }
         self.follow_mesh();
         let mut result = self.mesh.as_mut()?.command(name, args, camera, aspect);
         // A replay step or a return to the live mesh rebuilds the picture now,

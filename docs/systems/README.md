@@ -39,6 +39,7 @@ Each record uses these headings:
 - [Agent inspection](editor/agent-inspection.md) is the MCP catalogue of entities, assets and the current picture.
 - [Editor checklist](editor-checklist.md) is the running list for the editor and mesh work: the decisions, what is done, and what is next.
 - [Mesh workbench](mesh-workbench.md) is the mesh viewer and the agent's path to mesh-workbench: a workspace opens as a `mesh` scene and the picture follows its edits.
+- [Asset browser](asset-browser.md) is the project's assets as one list: by type, with a used-in-scene filter and thumbnails, agent-queryable as `editor_asset_list`.
 - [Audio](audio.md) owns playback, Doppler, stereo image, and direct-path transmission. The plan for one mix and device-output-only writes is [audio-design.md](audio-design.md) ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
 - [Scripting](scripting.md) owns Rhai for games and mods.
 - [Debugging](debugging.md) owns the shared debug scaffolding, the per-system binaries under `debug/<system>/`, the probes, the commands, the scripts, the captures, and the ground-truth reference.

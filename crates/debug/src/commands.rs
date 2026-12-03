@@ -41,6 +41,7 @@ pub fn section_of(name: &str) -> &'static str {
     } else if has(&["capture", "luminance", "flicker", "reference", "compare"]) || ["view", "diff", "timing"].contains(&name) {
         "capture"
     } else if name.starts_with("editor_gizmo")
+        || name.starts_with("editor_asset")
         || has(&["debug_settings", "fps_counter", "event_loop", "menu_settings", "list_commands"])
         || name == "knobs"
     {
@@ -86,6 +87,7 @@ pub fn public_names() -> Vec<(String, String)> {
 pub fn specs() -> Vec<CommandSpec> {
     let mut specs = plain_specs();
     specs.extend(genos_mcp::inspect::command_specs());
+    specs.extend(asset_specs());
     specs.push(spec(
         "list_commands",
         "The command catalogue grouped by section (scene, lighting, render, capture, editor, mesh): each command's name and description. section (optional) gives one section only.",
@@ -106,6 +108,8 @@ pub fn specs() -> Vec<CommandSpec> {
 /// them).
 pub fn mesh_schema(name: &str) -> Option<json::Value> {
     let text = match name {
+        "editor_asset_list" => r#"{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["model","mesh","source","texture","material","sound","scene","script"],"description":"Only this kind."},"query":{"type":"string","description":"Only paths containing this text, any case."},"scene":{"type":"string","description":"Only what this scene uses: a scene name, or current for the open scene."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":1000,"description":"Default 100."}}}"#,
+        "editor_asset_thumbnail" => r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"A png or jpg texture path from editor_asset_list."},"edge":{"type":"integer","minimum":1,"maximum":256,"description":"The longer side in pixels. Default 64."}},"required":["path"]}"#,
         "mesh_context" => r#"{"type":"object","additionalProperties":false,"properties":{"screenshot":{"type":"boolean","description":"false leaves the picture out. Default true: the reply's screenshot gives the saved file's path."},"edits":{"type":"integer","minimum":0,"maximum":32,"description":"How many of the latest edits to list. Default 8."}}}"#,
         "mesh_preview" => r#"{"type":"object","additionalProperties":false,"properties":{"commands":{"type":"array","items":{"type":"object","properties":{"command":{"type":"string","description":"The mesh-workbench command name."}},"required":["command"],"additionalProperties":true},"minItems":1,"maxItems":128,"description":"The edits to prepare as one transaction and show."},"guards":{"type":"object","description":"mesh-workbench transaction guards, for example {\"no_new_defects\": true}."},"commit":{"type":"boolean","description":"true commits the transaction that is shown."},"discard":{"type":"boolean","description":"true drops the preview and shows the live mesh."}}}"#,
         "mesh_commands" => r#"{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string","description":"One mesh-workbench command name: reply with its fields, its reference text and a schema."},"family":{"type":"string","enum":["mesh_object","mesh_select","mesh_material","mesh_rig","mesh_animation","mesh_query","mesh_document","mesh_edit"],"description":"List only that tool's commands."}}}"#,
@@ -421,6 +425,20 @@ fn material_specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// The asset browser's tools.
+fn asset_specs() -> Vec<CommandSpec> {
+    vec![
+        spec(
+            "editor_asset_list",
+            "The project's assets as one list: path, kind and size. Kinds are model, mesh (a mesh-workbench workspace), source (an agent-editable source asset), texture, material, sound, scene and script. kind and query narrow it; scene (a name, or current) keeps only what that scene uses, found from the paths its file names and the textures and buffers those models name. total counts every match; offset and limit page it; counts gives each kind's size. Read from disk on each call. Works in genos-mesh.",
+        ),
+        spec(
+            "editor_asset_thumbnail",
+            "A small picture of a texture asset: writes a PNG at most edge pixels on its longer side (default 64, at most 256) and replies with its file, width and height. Only png and jpg textures; another asset is refused by name.",
+        ),
+    ]
+}
+
 fn host_specs() -> Vec<CommandSpec> {
     vec![
         spec(
@@ -564,6 +582,7 @@ mod tests {
             ("set_menu_settings", "editor"),
             ("editor_gizmo_list", "editor"),
             ("editor_gizmo_drive", "editor"),
+            ("editor_asset_list", "editor"),
             ("mesh_rig", "mesh"),
             ("mesh_selection", "mesh"),
         ] {

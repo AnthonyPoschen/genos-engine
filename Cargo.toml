@@ -6,6 +6,7 @@ members = [
     "crates/fog-ref",
     "crates/json",
     "crates/workbench",
+    "crates/assets",
     "crates/meshbench",
     "crates/scene-program",
     "crates/mesh",
