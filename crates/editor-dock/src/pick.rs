@@ -1,7 +1,8 @@
-//! CPU pick against the scene's walls, solids, and lights.
+//! CPU pick against the scene's walls, solids, lights, and models.
 //!
 //! A wall is its box. A square solid is its box. A circle solid is its
 //! cylinder. A light is a sphere of [`LIGHT_RADIUS`] metres in local space.
+//! A model is its world bounding box.
 //! The floor is not a target. The nearest hit along the ray wins. The ray is
 //! transformed by the inverse of the object's world matrix, so a parent's
 //! translation, rotation, and scale apply. A singular matrix is not a target.
@@ -23,7 +24,7 @@ pub struct Pick {
     pub handle: Option<SceneHandle>,
     /// Distance along the ray. `None` on a miss.
     pub distance: Option<f32>,
-    /// Walls, solids, and lights the ray was tested against.
+    /// Walls, solids, lights, and models the ray was tested against.
     pub tested: u32,
 }
 
@@ -58,6 +59,14 @@ pub fn pick_ray(scene: &Scene, origin: Vec3, direction: Vec3) -> Pick {
         &mut tested,
     );
     consider_lights(
+        scene,
+        origin,
+        direction,
+        &mut best_t,
+        &mut best,
+        &mut tested,
+    );
+    consider_models(
         scene,
         origin,
         direction,
@@ -188,6 +197,35 @@ fn consider_lights(
         };
         *tested = (*tested).saturating_add(1);
         if let Some(t) = ray_sphere(local_o, local_d, light.position, LIGHT_RADIUS) {
+            if t < *best_t {
+                *best_t = t;
+                *best = Some(handle);
+            }
+        }
+    }
+}
+
+fn consider_models(
+    scene: &Scene,
+    origin: Vec3,
+    direction: Vec3,
+    best_t: &mut f32,
+    best: &mut Option<SceneHandle>,
+    tested: &mut u32,
+) {
+    for (handle, model) in scene.models() {
+        *tested = (*tested).saturating_add(1);
+        let min = Vec3::new(
+            model.center[0] - model.half[0],
+            model.center[1] - model.half[1],
+            model.center[2] - model.half[2],
+        );
+        let max = Vec3::new(
+            model.center[0] + model.half[0],
+            model.center[1] + model.half[1],
+            model.center[2] + model.half[2],
+        );
+        if let Some(t) = ray_aabb(origin, direction, min, max) {
             if t < *best_t {
                 *best_t = t;
                 *best = Some(handle);

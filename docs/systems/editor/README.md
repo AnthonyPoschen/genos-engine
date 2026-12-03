@@ -1,30 +1,32 @@
 # Editor
 
-The editor is the dock a person edits a scene in. Stage 1 is the window: Hierarchy, Viewport, Inspector, and the Debug leaf. Stage 2 picks in the viewport and edits through the undo ring. Later stages add gizmos and play. The design note is ADR 0047 on the editor-design branch. This record is the part that is built.
+The editor is the dock a person edits a scene in. Stage 1 is the window: Hierarchy, Viewport, Selection, and the Debug leaf. Stage 2 picks in the viewport and edits through the undo ring. Later stages add gizmos and play. The design note is ADR 0047 on the editor-design branch. This record is the part that is built.
 
 ## Goal
 
-A person, or an agent, opens a scene in the dock, selects an object in the hierarchy, and sees that same handle in the inspector. The viewport frame is that object's world position. The debug leaf shows the lighting menu's pages.
+A person, or an agent, opens a scene in the dock, selects an object, and sees what it is made of in the selection panel. The viewport frame is that object's world position. The debug leaf shows the lighting menu's pages.
 
 ## Intent
 
 - The engine does not depend on this crate. `genos-editor-dock` depends on `genos-scene` and `genos-ui`. A `cargo metadata` check fails when a crate under `crates/` that is not itself an editor crate names an editor crate. `deny.toml` bans `genos-editor-dock` except as a dependency of `genos-editor-debug` and `genos-editor`.
-- The dock tree is `genos_ui::dock::editor_tree`. This crate names the leaves Hierarchy, Viewport, Inspector, and Debug.
-- A selection is a set of scene handles. The inspector shows the primary. Shift or Control click in the viewport or the hierarchy toggles a handle in or out of the set. A click on empty viewport space, or Escape, clears the set. Dragging a hierarchy row onto another parents it.
-- A viewport pick hits the nearest wall, square solid, circle solid, or light. The inspector writes one field. Undo restores that edit.
+- The dock tree is `genos_ui::dock::editor_tree`. This crate names the leaves Hierarchy, Viewport, Selection, and Debug.
+- The editor is agent first: the mouse looks, picks and nudges, and an agent authors. The selection panel is read only. It is a bill of materials for the primary selected object: what it is, its mesh, materials and textures, lights, rig and clips, and problems. A row that names an asset can be opened with a double click. The panel and the agent's `bill` read one description, so they never tell different stories. There is no number field: an exact value is a request to an agent.
+- Opening an asset is a request, `Open { kind, asset }`. The kind picks the viewer. The editor has no viewer for any kind yet, so a double click reports it and nothing opens. A viewer for each kind of asset, the mesh first, plugs in at `Editor::take_opens`.
+- A selection is a set of scene handles. The panel shows the primary. Shift or Control click in the viewport or the hierarchy toggles a handle in or out of the set. A click on empty viewport space, or Escape, clears the set. Dragging a hierarchy row onto another parents it.
+- A viewport pick hits the nearest wall, square solid, circle solid, light, or model. A model is its world bounding box. A gizmo drag writes the pose, and undo restores it.
 - A menu label has no explanatory sentence. A tab label is one line and never breaks inside a word. No command is bound only to F1–F12.
-- The Debug leaf draws the lighting program's settings, from `crates/scene-program/menu.txt`, with the dock's own controls (the same look as the hierarchy and the inspector). Switching scene reloads the editor document. Ctrl+Shift+D opens the next page. A tab label stays on one line; a strip that is too wide scrolls by whole tabs.
+- The Debug leaf draws the lighting program's settings, from `crates/scene-program/menu.txt`, with the dock's own controls (the same look as the hierarchy and the selection panel). Switching scene reloads the editor document. Ctrl+Shift+D opens the next page. A tab label stays on one line; a strip that is too wide scrolls by whole tabs.
 - The rotation gizmo stands at the middle of the drawn box and turns it about +Y where it stands. The renderer draws only that yaw, so the other rings are not offered.
 - The scale gizmo writes the drawn sizes (`size`, `height`, `half_x`, `half_z`) and leaves the position alone.
 
 ## The window
 
-`make editor` runs `genos-editor` (`editor/src/main.rs`). It opens the dock over the live picture: Hierarchy on the left, the Viewport, the Inspector on the right, and the Debug pages below. The renderer draws the whole window and the panels are painted over it, so the viewport's picture is the window's picture seen through the Viewport leaf.
+`make editor` runs `genos-editor` (`editor/src/main.rs`). It opens the dock over the live picture: Hierarchy on the left, the Viewport, the Selection panel on the right, and the Debug pages below. The renderer draws the whole window and the panels are painted over it, so the viewport's picture is the window's picture seen through the Viewport leaf.
 
 - The camera orbits a target: right drag orbits, middle drag pans, the wheel zooms, `F` frames the selection.
 - A left click in the viewport picks through the same camera the renderer draws with (`OrbitCamera::picture`, a full-window gizmo `Picture`). Shift or Control toggles the hit in or out of the selection. A click that hits nothing clears it, and so does Escape.
 - The selection gets the pose gizmo, centred on the drawn box. `W`, `E`, `R` and the Move, Rotate and Scale buttons on the viewport bar set the mode. A move writes `x`, `y`, `z`; a turn writes `rotation` (yaw about +Y); a scale writes `size`, `height`, `half_x` or `half_z`. Each drag is one editor undo step through `Scene::set_field`. Undo and Redo are on the bar and on Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y. Ctrl+D duplicates and Delete deletes.
-- A horizontal drag on a number in the Inspector changes it, as one undo step on release.
+- The Selection panel scrolls with the wheel. A double click on the Mesh row asks for the mesh view.
 - The Debug pages open on the `room` scene. `--scene` picks another. A change of scene, or of a setting, goes through the same settings code the lighting program uses, and a new scene becomes the editor's document.
 - MCP serves on 8765 (`--mcp-port`, else `GENOS_MCP_PORT`). The debug tools run each frame, so the scene edit tools and `screenshot` work; an agent's edit is adopted by the dock.
 - `--frames N --headless --out DIR` writes `DIR/editor.png` and quits. `--drive JSON` runs an editor command once the scene is open. `--press X,Y` sends a left click at that window pixel; the pointer stays there between clicks so a dropdown list is not closed by a jump. On the Fog page, Enabled is fog, not reflections.
@@ -37,7 +39,7 @@ The crate is `crates/editor-dock`, package `genos-editor-dock`.
 
 - `Editor::open_demo` builds a floor, a wall, a child solid, and a light, for the headless check. `genos-editor` opens a catalog scene (`room` when none is named) through `Editor::open_scene`.
 - `pick_ray` tests a wall as a box, a square solid as a box, a circle solid as a cylinder, and a light as a 0.25 m sphere.
-- `Editor::inspect` and `Editor::drive` are the agent API. Both speak JSON. `drive` accepts `set_field`, `rename`, `reparent`, `pick`, `aim`, and `gizmo`.
+- `Editor::inspect` and `Editor::drive` are the agent API. Both speak JSON. `inspect` includes `bill`. `drive` accepts `set_field`, `rename`, `reparent`, `pick`, `aim`, `gizmo`, and `open` (a bill row's label).
 - `Editor::remember` and `Editor::restore` snapshot the selection, the debug page, and the frame.
 - `debug/editor` (`genos-editor-debug`) runs the check with no window and writes `./genos-debug/editor/metrics.json`. `--out` overrides that directory. `GENOS_EDITOR_OUT` applies only when `--out` was omitted.
 
@@ -49,7 +51,7 @@ A game does not link this crate. The editor calls `Scene::from_lists`, `set_pare
 
 A viewport pick uses the inverse of the object's world matrix, so a parent's translation, rotation, and scale apply. The floor is not a target. A singular world matrix is not a target. A light's sphere is 0.25 m in local space before that matrix.
 
-Inspector field edits call `Scene::set_field`. The editor step stores the bits and writes them back on undo and redo, including after delete and undo have spawned a new generation. The editor does not call `Scene::undo` for that step. A freed generation leaves its patch on the scene ring, and that patch blocks older scene patches.
+An agent's `set_field` calls `Scene::set_field`. The editor step stores the bits and writes them back on undo and redo, including after delete and undo have spawned a new generation. The editor does not call `Scene::undo` for that step. A freed generation leaves its patch on the scene ring, and that patch blocks older scene patches.
 
 Rename, duplicate, delete, and a reparent of an object that already has a parent are one editor step. Duplicate copies that object and leaves its children on the original. A reparent that would cycle is refused and pushes no step. Giving a parent to a root is not an undo step: `set_parent` can add the link, and the scene crate keeps the component store private, so the editor cannot clear the link.
 
@@ -57,7 +59,7 @@ Play and stop, box select, the asset browser, the console, and MCP tools are lat
 
 ## Decisions
 
-ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch) puts new editor code in an editor crate. This crate is that place. The Debug leaf's controls live here, in the same style as the hierarchy and the inspector. The lighting program keeps its own menu.
+ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch) puts new editor code in an editor crate. This crate is that place. The Debug leaf's controls live here, in the same style as the hierarchy and the selection panel. The lighting program keeps its own menu.
 
 ## Networking
 
@@ -73,6 +75,7 @@ ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch
 |---|---|---|
 | Stale selection | A handle is not in the open scene | `drive` `select` returns an error and `inspect` field `stale_rejects` increments |
 | Split selection | The inspector handle is not the tree handle | `prove` compares `selection` and `inspector` |
+| Panel and agent disagree | The painted rows differ from `bill` | one description builds both; `tests/selection.rs` reads `bill` and clicks the painted row |
 | Lost frame | Frame selection did not take the world position | `inspect` field `frame` after `frame_selection` |
 | Ratio closed a panel | A split was dragged to nothing | `drive` `ratio` and `inspect` field `ratios`; 0.01 clamps to 0.15 |
 | Layout overflow | A tab or a menu label wraps or becomes a sentence | `check_tabs` and `check_commands` |

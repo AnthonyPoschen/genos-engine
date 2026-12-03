@@ -117,12 +117,12 @@ pub fn editor_tree() -> DockNode {
         first: Box::new(DockNode::Split(Split {
             id: 2,
             vertical: false,
-            ratio: 0.22,
+            ratio: 0.18,
             first: Box::new(DockNode::Leaf(Leaf::Outliner)),
             second: Box::new(DockNode::Split(Split {
                 id: 3,
                 vertical: false,
-                ratio: 0.68,
+                ratio: 0.62,
                 first: Box::new(DockNode::Leaf(Leaf::Viewport)),
                 second: Box::new(DockNode::Leaf(Leaf::Inspector)),
             })),
