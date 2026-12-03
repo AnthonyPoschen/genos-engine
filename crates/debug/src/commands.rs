@@ -86,6 +86,7 @@ pub fn public_names() -> Vec<(String, String)> {
 pub fn specs() -> Vec<CommandSpec> {
     let mut specs = plain_specs();
     specs.extend(genos_mcp::inspect::command_specs());
+    specs.extend(mesh_document_specs());
     specs.push(spec(
         "list_commands",
         "The command catalogue grouped by section (scene, lighting, render, capture, editor, mesh): each command's name and description. section (optional) gives one section only.",
@@ -106,6 +107,11 @@ pub fn specs() -> Vec<CommandSpec> {
 /// them).
 pub fn mesh_schema(name: &str) -> Option<json::Value> {
     let text = match name {
+        "mesh_docs" => r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
+        "mesh_doc_open" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","minLength":1,"description":"The name the document is held under."},"workspace":{"type":"string","description":"The mesh-workbench workspace directory to open."}},"required":["name","workspace"]}"#,
+        "mesh_doc_close" | "mesh_doc_journal" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"The open document."}},"required":["name"]}"#,
+        "mesh_doc_command" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"The open document the command goes to."},"command":{"description":"One mesh-workbench command object, or a list of up to 1024.","oneOf":[{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":true},{"type":"array","items":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":true},"minItems":1,"maxItems":1024}]},"author":{"type":"string","description":"Who the journal names. Default agent."},"expect_revision":{"type":"integer","minimum":0,"description":"Run only if the document is still at this revision."}},"required":["name","command"]}"#,
+        "mesh_doc_undo" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"The open document to undo."},"author":{"type":"string","description":"Who the journal names. Default agent."}},"required":["name"]}"#,
         "mesh_context" => r#"{"type":"object","additionalProperties":false,"properties":{"screenshot":{"type":"boolean","description":"false leaves the picture out. Default true: the reply's screenshot gives the saved file's path."},"edits":{"type":"integer","minimum":0,"maximum":32,"description":"How many of the latest edits to list. Default 8."}}}"#,
         "mesh_preview" => r#"{"type":"object","additionalProperties":false,"properties":{"commands":{"type":"array","items":{"type":"object","properties":{"command":{"type":"string","description":"The mesh-workbench command name."}},"required":["command"],"additionalProperties":true},"minItems":1,"maxItems":128,"description":"The edits to prepare as one transaction and show."},"guards":{"type":"object","description":"mesh-workbench transaction guards, for example {\"no_new_defects\": true}."},"commit":{"type":"boolean","description":"true commits the transaction that is shown."},"discard":{"type":"boolean","description":"true drops the preview and shows the live mesh."}}}"#,
         "mesh_commands" => r#"{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string","description":"One mesh-workbench command name: reply with its fields, its reference text and a schema."},"family":{"type":"string","enum":["mesh_object","mesh_select","mesh_material","mesh_rig","mesh_animation","mesh_query","mesh_document","mesh_edit"],"description":"List only that tool's commands."}}}"#,
@@ -417,6 +423,36 @@ fn material_specs() -> Vec<CommandSpec> {
         spec(
             "get_material_stats",
             "Streamer counters for the frame in force: committed, budget, refused, evictions, thrash, holes, rate, stream_ms. budget is the texture target. rate is the bytes the last step admitted. stream_ms is the base frame time that step saw.",
+        ),
+    ]
+}
+
+/// The tools for several named mesh documents at once.
+fn mesh_document_specs() -> Vec<CommandSpec> {
+    vec![
+        spec(
+            "mesh_docs",
+            "The mesh documents held open, each with its name and revision. A document is a mesh-workbench workspace an agent holds under a name, with its own revision, journal and undo, so several meshes can be edited at once. Works in any scene of genos-mesh; the viewer shows one workspace at a time, and mesh_view workspace chooses it.",
+        ),
+        spec(
+            "mesh_doc_open",
+            "Hold the workspace directory workspace open as the document name and reply with its revision. Refused when the name or the directory is already open. The first mesh_doc_* call starts the set.",
+        ),
+        spec(
+            "mesh_doc_close",
+            "Close the document name. Its journal goes with it; the workspace files stay.",
+        ),
+        spec(
+            "mesh_doc_journal",
+            "The changes made to the document name since it opened, oldest first: author, command names, and the revision before and after. A command that changed nothing is not listed.",
+        ),
+        spec(
+            "mesh_doc_command",
+            "Run command (one mesh-workbench command object, or a list of up to 1024 that stops at the first refusal) on the document name and reply with the new revision and mesh-workbench's reply. It never reaches another document. author names the change in the journal. expect_revision runs it only if the document is still at that revision, so an edit based on a stale read is refused with the current revision.",
+        ),
+        spec(
+            "mesh_doc_undo",
+            "Undo the document name's last change. No other document moves.",
         ),
     ]
 }
