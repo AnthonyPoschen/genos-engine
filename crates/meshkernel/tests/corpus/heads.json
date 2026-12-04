@@ -243,10 +243,9 @@
      ],
      "clean": [
       "eye_line",
-      "mouth_line",
       "landmark_misplaced"
      ],
-     "note": "the block-out report measured eye and mouth lines on the Fairbanks guide; chin recedes into a muzzle"
+     "note": "the block-out report measured eye and mouth lines on the Fairbanks guide; chin recedes into a muzzle; mouth_line left unlabelled: the report's 'mouth on the guide' was not a measurement, and the mesh measures 0.73 of eye-to-chin against Fairbanks' ~0.64"
     },
     {
      "region": "cranium",
@@ -262,7 +261,8 @@
       "lid_missing",
       "feature_shape",
       "eye_shape"
-     ]
+     ],
+     "note": "close renders (front, 45 degrees, from below) show a bare ball sat proud of the face with no lid folding over it"
     },
     {
      "region": "eye_r",
@@ -270,7 +270,8 @@
       "lid_missing",
       "feature_shape",
       "eye_shape"
-     ]
+     ],
+     "note": "close renders (front, 45 degrees, from below) show a bare ball sat proud of the face with no lid folding over it"
     },
     {
      "region": "lip_upper",
@@ -386,7 +387,8 @@
       "lid_missing",
       "feature_shape",
       "eye_shape"
-     ]
+     ],
+     "note": "close renders (front, 45 degrees, from below) show a bare ball sat proud of the face with no lid folding over it"
     },
     {
      "region": "eye_r",
@@ -394,7 +396,8 @@
       "lid_missing",
       "feature_shape",
       "eye_shape"
-     ]
+     ],
+     "note": "close renders (front, 45 degrees, from below) show a bare ball sat proud of the face with no lid folding over it"
     },
     {
      "region": "lip_upper",

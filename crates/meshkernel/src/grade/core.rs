@@ -83,7 +83,14 @@ fn window(params: &Value) -> Result<Window, String> {
 /// `surface_quality` over the region: flagged when it fails its profile.
 pub struct SurfaceQuality {
     pub profile: Profile,
+    /// The lump size it looks for, in world units (0: the kernel's default,
+    /// 4% of the mesh's size), or as a share of the mesh's size.
     pub scale: f64,
+    pub scale_share: f64,
+    /// Relief finer than this share of the mesh's size (skin grain, scan or
+    /// sculpt noise, texture) is smoothed away first, so only the band from
+    /// here up to `scale` is judged. 0 keeps everything.
+    pub ignore_below_share: f64,
     pub laplacian: bool,
     pub skip_masked: bool,
 }
@@ -108,6 +115,8 @@ impl SurfaceQuality {
         Ok(Self {
             profile,
             scale: num(params, "scale", 0.0)?,
+            scale_share: num(params, "scale_share", 0.0)?,
+            ignore_below_share: num(params, "ignore_below_share", 0.0)?,
             laplacian: match text(params, "filter", "taubin")? {
                 "taubin" => false,
                 "laplacian" => true,
@@ -126,14 +135,49 @@ impl Evaluator for SurfaceQuality {
         _named: &BTreeMap<String, Region>,
     ) -> Result<Verdict, Cannot> {
         let only = region.vertices(mesh)?;
+        let size = super::mutate::size(mesh);
+        let mut band = String::new();
+        let filtered;
+        let measured = if self.ignore_below_share > 0.0 {
+            let mut copy = mesh.clone();
+            copy.selection.mode = crate::select::Mode::Vertex;
+            copy.apply_selection(
+                crate::select::SetOp::Set,
+                only.clone(),
+                std::collections::BTreeSet::new(),
+                std::collections::BTreeSet::new(),
+            );
+            match copy.smooth_selection_to_scale(
+                self.ignore_below_share * size,
+                crate::clothing_ops::SmoothMode::Taubin,
+            ) {
+                Ok(_) => {
+                    band = format!(
+                        ", relief under {:.4} ignored",
+                        self.ignore_below_share * size
+                    );
+                }
+                // Finer than two edges: the mesh can't hold relief that fine.
+                Err(why) if why.contains("under two edges") => {}
+                Err(why) => return Err(Cannot::Failed(why)),
+            }
+            filtered = copy;
+            &filtered
+        } else {
+            mesh
+        };
         let scope = Scope {
             only: Some(only),
             skip_masked: self.skip_masked,
-            scale: self.scale,
+            scale: if self.scale_share > 0.0 {
+                self.scale_share * size
+            } else {
+                self.scale
+            },
             laplacian: self.laplacian,
             ..Scope::default()
         };
-        let r = mesh.surface_quality(&self.profile, &scope);
+        let r = measured.surface_quality(&self.profile, &scope);
         Ok(Verdict {
             flagged: !r.pass,
             readings: vec![
@@ -142,7 +186,7 @@ impl Evaluator for SurfaceQuality {
                 ("faults".into(), crate::reference::count(r.faults.len())),
             ],
             note: format!(
-                "{} profile: p95 {:.2}°, {} faults",
+                "{} profile: p95 {:.2}°, {} faults{band}",
                 self.profile.name,
                 r.p95_degrees,
                 r.faults.len()

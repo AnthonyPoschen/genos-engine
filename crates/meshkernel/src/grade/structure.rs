@@ -168,9 +168,9 @@ fn ray_hits(origin: V3, dir: V3, tri: [V3; 3]) -> Option<f64> {
     (distance > 1e-9).then_some(distance)
 }
 
-/// How much of a part's front is covered by the rest of the mesh: rays from
-/// its surface outward from its centre, by zone (top, bottom, centre of the
-/// front). An eyeball wants its top and bottom under lids and its centre
+/// How much of a part's front is covered by the rest of the mesh as seen
+/// along `forward`: from each point on its front, is there a surface between
+/// it and the viewer, by zone (top, bottom, centre of the front). An eyeball wants its top and bottom under lids and its centre
 /// open; a wheel wants its top under the arch.
 pub struct Coverage {
     pub forward: V3,
@@ -240,9 +240,13 @@ impl Evaluator for Coverage {
             } else {
                 continue;
             };
+            // Covered as seen from the front: something lies between this
+            // point of the eyeball and the viewer. Testing outward along
+            // the radius instead counted the head shell an eyeball is sunk
+            // into as a lid (hd-b11, hd-c3: bare balls read fully lidded).
             let covered = tris
                 .iter()
-                .any(|t| ray_hits(*p, dir, *t).is_some_and(|d| d <= radius * self.reach));
+                .any(|t| ray_hits(*p, fw, *t).is_some_and(|d| d <= radius * self.reach));
             zone[k][0] += usize::from(covered);
             zone[k][1] += 1;
         }

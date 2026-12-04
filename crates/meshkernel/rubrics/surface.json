@@ -1,18 +1,103 @@
 {
-  "name": "surface",
-  "about": "Content-agnostic checks with narrow claims: surface relief by profile, and the outline against a reference. Use on any subject; pick the profile for the material.",
-  "checks": [
-    {"name": "silhouette_front", "evaluator": "silhouette", "region": "whole",
-     "params": {"reference": "front", "min_iou": 0.9}, "detects": ["silhouette"]},
-    {"name": "silhouette_side", "evaluator": "silhouette", "region": "whole",
-     "params": {"reference": "side", "min_iou": 0.9}, "detects": ["silhouette"]},
-    {"name": "relief_organic", "evaluator": "surface_quality", "region": "whole",
-     "params": {"profile": "organic"}, "detects": ["stroke_marks", "lumps"]},
-    {"name": "relief_organic_slow", "evaluator": "surface_quality", "region": "whole",
-     "params": {"profile": "organic", "filter": "laplacian"}, "detects": ["banding"]},
-    {"name": "relief_hard_surface", "evaluator": "surface_quality", "region": "whole",
-     "params": {"profile": "hard_surface"}, "detects": ["lumps"]},
-    {"name": "relief_hard_surface_bands", "evaluator": "surface_quality", "region": "whole",
-     "params": {"profile": "hard_surface", "filter": "laplacian"}, "detects": ["banding"]}
-  ]
+ "name": "surface",
+ "about": "Content-agnostic checks with narrow claims: surface relief by profile, and the outline against a reference. Use on any subject; pick the profile for the material. The relief_band checks smooth away relief finer than 1.5% of the mesh's size first (grain, texture, scan or sculpt noise) and judge only the band above it.",
+ "checks": [
+  {
+   "name": "silhouette_front",
+   "evaluator": "silhouette",
+   "region": "whole",
+   "params": {
+    "reference": "front",
+    "min_iou": 0.9
+   },
+   "detects": [
+    "silhouette"
+   ]
+  },
+  {
+   "name": "silhouette_side",
+   "evaluator": "silhouette",
+   "region": "whole",
+   "params": {
+    "reference": "side",
+    "min_iou": 0.9
+   },
+   "detects": [
+    "silhouette"
+   ]
+  },
+  {
+   "name": "relief_organic",
+   "evaluator": "surface_quality",
+   "region": "whole",
+   "params": {
+    "profile": "organic"
+   },
+   "detects": [
+    "stroke_marks",
+    "lumps"
+   ]
+  },
+  {
+   "name": "relief_organic_slow",
+   "evaluator": "surface_quality",
+   "region": "whole",
+   "params": {
+    "profile": "organic",
+    "filter": "laplacian"
+   },
+   "detects": [
+    "banding"
+   ]
+  },
+  {
+   "name": "relief_hard_surface",
+   "evaluator": "surface_quality",
+   "region": "whole",
+   "params": {
+    "profile": "hard_surface"
+   },
+   "detects": [
+    "lumps"
+   ]
+  },
+  {
+   "name": "relief_hard_surface_bands",
+   "evaluator": "surface_quality",
+   "region": "whole",
+   "params": {
+    "profile": "hard_surface",
+    "filter": "laplacian"
+   },
+   "detects": [
+    "banding"
+   ]
+  },
+  {
+   "name": "relief_band",
+   "evaluator": "surface_quality",
+   "region": "whole",
+   "params": {
+    "profile": "organic",
+    "ignore_below_share": 0.015
+   },
+   "detects": [
+    "stroke_marks",
+    "lumps"
+   ]
+  },
+  {
+   "name": "relief_band_slow",
+   "evaluator": "surface_quality",
+   "region": "whole",
+   "params": {
+    "profile": "organic",
+    "filter": "laplacian",
+    "ignore_below_share": 0.015
+   },
+   "detects": [
+    "banding"
+   ]
+  }
+ ]
 }

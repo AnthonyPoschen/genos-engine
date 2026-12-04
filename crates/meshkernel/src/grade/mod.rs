@@ -19,6 +19,7 @@ pub mod core;
 pub mod corpus;
 pub mod feature;
 pub mod harness;
+pub mod mutate;
 pub mod structure;
 
 use std::collections::{BTreeMap, BTreeSet};
