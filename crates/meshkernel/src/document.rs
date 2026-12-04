@@ -1618,6 +1618,14 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             mesh.to_sphere(number(command, "factor", 1.0)?)?;
             with_selection(mesh, &none)
         }
+        "select_to_cylinder" => {
+            only(command, &["command", "factor", "axis"])?;
+            mesh.to_cylinder(
+                number(command, "factor", 1.0)?,
+                vec3(command, "axis", [0.0, 1.0, 0.0])?,
+            )?;
+            with_selection(mesh, &none)
+        }
         "select_shear" => {
             only(command, &["command", "factor", "axis", "along"])?;
             mesh.shear(

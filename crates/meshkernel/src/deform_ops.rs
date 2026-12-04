@@ -178,6 +178,44 @@ impl Mesh {
         Ok(moved)
     }
 
+    /// Round the selection toward a cylinder: about the line through its
+    /// centre along `axis`, each vertex moves `factor` of the way to the
+    /// mean distance from that line. Vertices nearer the line than half the
+    /// mean (a cap's middle) stay, so a capped tube keeps its cap.
+    ///
+    /// # Errors
+    /// Nothing selected, a factor outside 0 to 1, or an axis of zero length.
+    pub fn to_cylinder(&mut self, factor: f64, axis: V3) -> Result<(), String> {
+        if !(0.0..=1.0).contains(&factor) {
+            return Err("the factor is 0 to 1".into());
+        }
+        let axis = unit(axis).ok_or("the axis has a length")?;
+        let chosen = self.selected_or_error()?;
+        let points: Vec<V3> = chosen
+            .iter()
+            .filter_map(|v| self.model.vertices.get(v).copied())
+            .collect();
+        let mid = centroid(&points);
+        let off = |p: V3| {
+            let d = sub(p, mid);
+            sub(d, scale(axis, dot(d, axis)))
+        };
+        let radius = points.iter().map(|p| length(off(*p))).sum::<f64>()
+            / f64::from(u32::try_from(points.len()).unwrap_or(u32::MAX));
+        for v in chosen {
+            let p = self.position(v)?;
+            let r = off(p);
+            let now = length(r);
+            if now < 0.5 * radius {
+                continue;
+            }
+            let goal = scale(r, radius / now);
+            let moved = add(p, scale(sub(goal, r), factor * self.freedom(v)));
+            self.model.vertices.insert(v, moved);
+        }
+        Ok(())
+    }
+
     /// Blend the selection toward a sphere about its centre, as Blender's
     /// To Sphere: `factor` 1 puts every vertex at the mean radius.
     ///
