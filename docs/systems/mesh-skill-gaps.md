@@ -24,25 +24,47 @@ tool missed, (d) tool not doing what it claims.
   - The per-round ripple guard counts the features the fit adds as ripple. On
     a featureless blockout, use a loose `ripple_tolerance` and judge with the
     heat map. (a)
-  - The base UV sphere carries a jaw-taper kink and pole density into every
-    fit. A quad-sphere or cube-sphere base may help; it has not been measured. (b)
+  - The lower-face ledge (jaw-taper kink) seen after the warp: region-scoped
+    Taubin smoothing (`select_smooth` mode taubin, scale 30 then 50 mm, fade
+    10 to 15 mm, box over the lower face, ears excluded) removed it. Face
+    ripple at 16 mm went from 8.4 to 5.6 degrees (b1 was 5.0) and at 32 mm
+    from 17.2 to 11.9. Outline p95 went from 3.5 to 4.6 mm front and from
+    4.6 to 5.8 mm side, which is within the gate. Re-running the warp
+    afterwards brought the ledge back (16 mm ripple 7.3), because the warp
+    concentrates the jaw-corner taper there. So smooth last, or lock the
+    cheeks. The cube-sphere refit was not tried; smoothing won inside the
+    time box. (a)
   - Silhouette gaps with no mesh edge within reach (a neck that is too short)
     are skipped, not grown. Extrude first. (b)
   - Superseded: the per-slice row map with landmark feature windows. Row maps
     band along UV-sphere rows by construction, and it was deleted.
 - **Try next:** cotangent weights instead of inverse edge length; a ripple
   guard that compares against a smoothed copy of the round's own target
-  rather than the round's start.
+  rather than the round's start (not done yet: use `ripple_box` plus a loose
+  `ripple_tolerance` and the heat map meanwhile).
 
 ## Neck and nape
 
-- **Level:** weak. The neck stub is a tilted, partly open wedge from an
-  earlier extrude. The warp reduced neck-back to about 7 mm and nape to
-  about 11 mm, but the shape is still wrong.
-- **Gate:** nape and neck-back spans under 4 mm, and a closed tube in cross
-  section.
-- **Try next:** delete the stub and extrude a fresh ring from the skull-base
-  loop. Hand moves on the existing stub failed. (a)
+- **Level:** working. The rebuild ran entirely through live MCP commands:
+  - `select_bisect` on a plane tilted from the nape to under the chin, then
+    delete the faces below it. This leaves one 62-vertex loop.
+  - `select_boundary`, then `select_fill`, then `select_extrude_steps` (4
+    segments).
+  - Flatten the cap with a `select_scale` of y to 0, and blend the middle
+    rings between the tilted top and the flat bottom.
+  - Delete the cap, then `relax`.
+  - `conform_warp` with the head locked. Side outline p95 is 2.9 mm and max
+    6.7 mm, with nape +3 and neck-back -2.
+  - The bottom is one clean open ring of 62 vertices at y = -0.215: the
+    future head/torso seam.
+- **Known gaps:**
+  - `select_extrude` and `select_extrude_steps` need faces; a boundary loop
+    has to be filled first and the cap deleted after. (a)
+  - Taubin on an open tube shrinks it. Refit with the warp after smoothing. (d)
+  - Small dents remain under the jaw corners where the bisect loop met the
+    jaw.
+- **Try next:** loop cuts on the tube for more rings before sculpting; even
+  out the loop spacing at the cut.
 
 ## Face loops: eye and mouth sockets
 
