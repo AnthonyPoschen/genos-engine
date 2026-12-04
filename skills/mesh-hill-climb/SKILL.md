@@ -5,6 +5,19 @@ description: Use when improving a mesh in rounds against reference silhouettes. 
 
 # Hill-climbing a mesh against references
 
+## Try, score, keep or revert
+
+Before each intent, `checkpoint` (name, note: the tool, parameters and intent; score: the measurement you will compare). Make the edit, score it the same way, and `checkpoint` again with the new score. If it is worse, `checkpoint_revert` to the parent and try something else: the next checkpoint branches from there. `checkpoint_list` shows every try with its parent, note, score and delta. That list is the round's retro log: copy it into the retro, and look for choices that keep losing score.
+
+## Which evaluator, when
+
+Metrics are tools, not gates. Pick the ones that can see the fault you are fixing:
+
+- **Silhouette (`reference_score`) for proportions only.** It stayed at about 0.94 while every facial feature got worse; it can't see anything inside the outline.
+- **`reference_detail` for features:** landmarks for heights, gradient_ncc and detail_ratio in a zoomed window for carving.
+- **`surface_quality` for smoothness, opted in per asset or region.** Organic profile on skin; hard_surface (or an exclusion mask) where creases are meant. Its band check looks for stroke bands at a larger scale than its ripple check; per-step Taubin low-passing alone was blind to the h2 head's banding.
+- **Your own eyes, always.** Never accept a round on scores alone: look at 35° and 90° raking renders and close-ups (`render_view frame feature`) next to photo crops of the same feature.
+
 ## Score
 
 `reference_score` with `name`, an optional `part`, `window`, `rows`, `bands` and `png`.
@@ -46,7 +59,7 @@ Before the first carve and after any proportion change, run `reference_detail` o
 ## Sculpting detail
 
 - Block out proportions on the low mesh first. Then `multires_add` with 2 or 3 levels, and carve on the high level with `brush_stroke` along short paths, with a seed. For paired features (eyes, brows, nostrils, ears, cheekbones), stroke one side with `mirror: "x"`. Don't mirror a stroke that already crosses the middle, such as the mouth line: near the middle it would carve twice. Go back to `multires_level low` for proportion fixes: the carved detail follows.
-- A topology edit on the low level (extrude, loop cut) blocks the way back up. Finish topology before you add the level.
+- A topology edit on the low level (a new part, an extrude, a loop cut) rebuilds the sculpt level and reprojects the detail; new faces and the ring beside an edit start unsculpted. Still finish topology first when you can.
 
 ## Limits
 
