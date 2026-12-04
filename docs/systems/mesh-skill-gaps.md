@@ -508,7 +508,7 @@ tool missed, (d) tool not doing what it claims.
   and undo, not a build recipe.
 
 
-- **Eyes i1 (8:55 AM AEDT, close; rim seating not done):** re-cut both
+- **Eyes i1 (8:41 AM AEDT, close; rim seating not done):** re-cut both
   openings from f1 with the fixed `outline_patch`, saved as
   `hd2-i1-eyes.json` (with its `.history.json`). Almond outlines from the
   eye-outer/eye-inner landmarks at 4250 px/m, sized for `open` 0.364
