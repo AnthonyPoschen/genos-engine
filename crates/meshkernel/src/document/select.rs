@@ -1,0 +1,1296 @@
+//! Document commands: select.
+
+#[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
+use super::*;
+
+/// The selection commands. `None` when `name` is not one of them.
+#[expect(
+    clippy::too_many_lines,
+    reason = "each arm is one command in a dispatch table"
+)]
+pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
+    let none = Change::default();
+    let reply = match name {
+        "select_mode" => {
+            only(command, &["command", "mode"])?;
+            mesh.set_select_mode(crate::select::Mode::parse(text(command, "mode")?)?);
+            selection_json(mesh, false)
+        }
+        "select" => {
+            only(
+                command,
+                &[
+                    "command",
+                    "by",
+                    "op",
+                    "mode",
+                    "vertices",
+                    "edges",
+                    "faces",
+                    "name",
+                    "descendants",
+                    "min",
+                    "max",
+                    "center",
+                    "radius",
+                    "direction",
+                    "angle",
+                    "edge",
+                    "face",
+                    "bone",
+                    "min_weight",
+                    "axis",
+                    "tolerance",
+                    "from",
+                    "to",
+                    "points",
+                    "outward",
+                    "corridor",
+                    "snap",
+                    "max_turn",
+                    "region",
+                    "outline",
+                    "mirror",
+                    "yaw",
+                    "pitch",
+                ],
+            )?;
+            if let Some(mode) = command.get("mode").and_then(Value::as_str) {
+                mesh.set_select_mode(crate::select::Mode::parse(mode)?);
+            }
+            let op = crate::select::SetOp::parse(
+                command.get("op").and_then(Value::as_str).unwrap_or("set"),
+            )?;
+            match text(command, "by")? {
+                "grow" => mesh.grow_selection(),
+                "shrink" => mesh.shrink_selection(),
+                "linked" => mesh.select_linked(),
+                _ => {
+                    let (v, e, f) = select_set(mesh, command)?;
+                    mesh.apply_selection(op, v, e, f);
+                }
+            }
+            selection_json(mesh, false)
+        }
+        "select_skin" => {
+            only(command, &["command", "direction", "angle", "max_turn", "min_share"])?;
+            let toward = if command.get("direction").is_some() { vec3(command, "direction", [0.0, 0.0, 1.0])? } else { [0.0, 0.0, 1.0] };
+            let candidates = if mesh.selection.faces.is_empty() { mesh.model.faces.keys().copied().collect() } else { mesh.selection.faces.clone() };
+            let faces = mesh.outer_skin_faces(&candidates, toward, number(command, "angle", 85.0)?, number(command, "max_turn", 50.0)?, number(command, "min_share", 0.5)?)?;
+            let vertices = faces.iter().filter_map(|f| mesh.model.faces.get(f)).flatten().copied().collect();
+            mesh.apply_selection(crate::select::SetOp::Set, vertices, std::collections::BTreeSet::new(), faces);
+            selection_json(mesh, false)
+        }
+        "select_boundary" => {
+            only(command, &["command", "op"])?;
+            let op = crate::select::SetOp::parse(
+                command.get("op").and_then(Value::as_str).unwrap_or("set"),
+            )?;
+            let edges = mesh.boundary_edges();
+            let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
+            mesh.apply_selection(op, verts, edges, std::collections::BTreeSet::new());
+            selection_json(mesh, false)
+        }
+        "region_set" => {
+            only(command, &["command", "name", "center", "radius", "yaw", "pitch", "reference", "crop", "details", "structure_only"])?;
+            let name = text(command, "name")?.to_owned();
+            let old = mesh.regions.get(&name).cloned();
+            let crop: Vec<f64> = command
+                .get("crop")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+            let mut region = crate::regions::Region {
+                center: vec3(command, "center", old.as_ref().map_or([0.0; 3], |r| r.center))?,
+                radius: number(command, "radius", old.as_ref().map_or(0.0, |r| r.radius))?,
+                yaw: number(command, "yaw", old.as_ref().map_or(0.0, |r| r.yaw))?,
+                pitch: number(command, "pitch", old.as_ref().map_or(0.0, |r| r.pitch))?,
+                reference: command
+                    .get("reference")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| old.as_ref().and_then(|r| r.reference.clone())),
+                crop: match crop[..] {
+                    [a, b, c, d] => [a, b, c, d],
+                    [] => old.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |r| r.crop),
+                    _ => return Err("crop is [left, top, right, bottom] as fractions".into()),
+                },
+                details: old.as_ref().map_or_else(Vec::new, |r| r.details.clone()),
+                landmarks: old.map_or_else(std::collections::BTreeMap::new, |r| r.landmarks),
+            };
+            if !(region.radius > 0.0 && region.radius.is_finite()) {
+                return Err("a region needs a radius above 0".into());
+            }
+            for d in command.get("details").and_then(Value::as_array).into_iter().flatten() {
+                let d = d.as_str().ok_or("details is a list of detail names")?;
+                if !region.details.iter().any(|x| x.name == d) {
+                    region.details.push(crate::regions::Detail { name: d.to_owned(), status: crate::regions::Status::Todo, note: String::new() });
+                }
+            }
+            let mut list = region.checklist();
+            let primary = region.reference.as_deref().and_then(|r| mesh.is_primary_reference(r));
+            let late = crate::subject::late_details(region.details.iter().map(|d| d.name.as_str()));
+            let structure_only = command.get("structure_only").and_then(Value::as_bool) == Some(true);
+            if let Value::Object(pairs) = &mut list {
+                if let Some(is_primary) = primary {
+                    pairs.push(("reference_is_primary".into(), Value::Bool(is_primary)));
+                    if !is_primary && !structure_only {
+                        pairs.push(("warning".into(), string("this reference is not the subject's primary reference: use it for age-independent structure only (proportion, landmarks), never for surface creases or wear; pass structure_only: true to acknowledge")));
+                    }
+                }
+                if !late.is_empty() {
+                    pairs.push(("late_layer".into(), array(late.iter().map(string).collect())));
+                    pairs.push(("late_layer_note".into(), string("these details depend on age or wear: leave them for the final deliberate detail layer, and take them from the primary reference only")));
+                }
+            }
+            mesh.regions.insert(name, region);
+            list
+        }
+        "landmark_set" | "landmark_get" | "landmark_clear" | "pixel_to_world" | "world_to_pixel" => landmark_command(mesh, name, command)?,
+        "subject_set" => {
+            only(command, &["command", "age", "build", "primary_ref", "source", "licence", "notes"])?;
+            let old = mesh.subject.clone().unwrap_or_default();
+            let pick = |key: &str, was: &str| command.get(key).and_then(Value::as_str).map_or_else(|| was.to_owned(), str::to_owned);
+            let subject = crate::subject::Subject {
+                age: pick("age", &old.age),
+                build: pick("build", &old.build),
+                primary_ref: pick("primary_ref", &old.primary_ref),
+                source: pick("source", &old.source),
+                licence: pick("licence", &old.licence),
+                notes: pick("notes", &old.notes),
+            };
+            if subject.age.is_empty() || subject.primary_ref.is_empty() {
+                return Err("a subject needs an age and a primary_ref (the matched front and side reference every target comes from)".into());
+            }
+            let reply = subject.to_value();
+            mesh.subject = Some(subject);
+            reply
+        }
+        "subject_get" => {
+            only(command, &["command"])?;
+            mesh.subject.as_ref().map_or(Value::Null, crate::subject::Subject::to_value)
+        }
+        "region_tick" => {
+            only(command, &["command", "name", "detail", "status", "note"])?;
+            let name = text(command, "name")?;
+            let region = mesh.regions.get_mut(name).ok_or_else(|| format!("no region {name}"))?;
+            let detail = text(command, "detail")?;
+            let entry = region
+                .details
+                .iter_mut()
+                .find(|d| d.name == detail)
+                .ok_or_else(|| format!("region {name} has no detail {detail}; add it with region_set details"))?;
+            entry.status = crate::regions::Status::parse(text(command, "status")?)?;
+            if let Some(note) = command.get("note").and_then(Value::as_str) {
+                note.clone_into(&mut entry.note);
+            }
+            region.checklist()
+        }
+        "region_list" => {
+            only(command, &["command", "name"])?;
+            match command.get("name").and_then(Value::as_str) {
+                Some(name) => mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?.checklist(),
+                None => crate::regions::regions_value(mesh),
+            }
+        }
+        "focus" => {
+            only(command, &["command", "region", "center", "radius", "yaw", "pitch", "size", "isolate", "reference", "crop", "png"])?;
+            let saved = match command.get("region").and_then(Value::as_str) {
+                Some(name) => Some(mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?.clone()),
+                None => None,
+            };
+            let crop: Vec<f64> = command
+                .get("crop")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+            let spec = crate::regions::Focus {
+                center: vec3(command, "center", saved.as_ref().map_or([0.0; 3], |r| r.center))?,
+                radius: number(command, "radius", saved.as_ref().map_or(0.0, |r| r.radius))?,
+                yaw: number(command, "yaw", saved.as_ref().map_or(0.0, |r| r.yaw))?,
+                pitch: number(command, "pitch", saved.as_ref().map_or(0.0, |r| r.pitch))?,
+                size: usize::try_from(count(command, "size", 400)?).unwrap_or(400).clamp(64, 1024),
+                isolate: command.get("isolate").and_then(Value::as_bool) != Some(false),
+                reference: command
+                    .get("reference")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| saved.as_ref().and_then(|r| r.reference.clone())),
+                crop: match crop[..] {
+                    [a, b, c, d] => [a, b, c, d],
+                    _ => saved.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |r| r.crop),
+                },
+            };
+            let path = text(command, "png")?;
+            std::fs::write(path, mesh.focus_png(&spec)?).map_err(|e| format!("could not write {path}: {e}"))?;
+            let (inside, mean_edge) = mesh.edge_stats_near(spec.center, spec.radius);
+            object([
+                ("png", string(path)),
+                ("vertices", size(inside)),
+                ("mean_edge", float(mean_edge)),
+                ("checklist", saved.map_or(Value::Null, |r| r.checklist())),
+            ])
+        }
+        "select_outline_loop" => {
+            only(command, &["command", "point"])?;
+            mesh.select_outline_loop(vec3(command, "point", [0.0; 3])?)?;
+            selection_json(mesh, false)
+        }
+        "select_loop_profile" => {
+            only(command, &["command", "height", "width", "start", "toward", "reverse", "falloff", "relative"])?;
+            let profile = |key: &str| -> Result<Option<crate::loop_profile::Profile>, String> {
+                let Some(list) = command.get(key) else { return Ok(None) };
+                let keys = list
+                    .as_array()
+                    .ok_or_else(|| format!("{key} is [[t, value], ...]"))?
+                    .iter()
+                    .map(|k| match k.as_array().map(|a| (a.first().and_then(Value::as_f64), a.get(1).and_then(Value::as_f64), a.len())) {
+                        Some((Some(t), Some(v), 2)) => Ok((t, v)),
+                        _ => Err(format!("each {key} key is [t, value]")),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                crate::loop_profile::Profile::new(keys).map(Some)
+            };
+            let (moved, span) = mesh.loop_profile(&crate::loop_profile::LoopProfile {
+                height: profile("height")?,
+                width: profile("width")?,
+                start: vec3(command, "start", [0.0; 3])?,
+                toward: if command.get("toward").is_some() { Some(vec3(command, "toward", [0.0; 3])?) } else { None },
+                reverse: command.get("reverse").and_then(Value::as_bool).unwrap_or(false),
+                falloff: number(command, "falloff", 0.0)?,
+                relative: command.get("relative").and_then(Value::as_bool).unwrap_or(false),
+            })?;
+            object([("moved", size(moved)), ("span", float(span))])
+        }
+        "select_smooth_curve" => {
+            only(command, &["command", "factor", "repeat"])?;
+            let repeat = count(command, "repeat", 10)?;
+            let on = mesh.smooth_curve(number(command, "factor", 0.5)?, repeat)?;
+            object([("on_chain", size(on))])
+        }
+        "checkpoint" => {
+            only(command, &["command", "name", "note", "score"])?;
+            let what = command.get("note").and_then(Value::as_str).unwrap_or("");
+            let score = match command.get("score") {
+                Some(_) => Some(number(command, "score", 0.0)?),
+                None => None,
+            };
+            mesh.checkpoint(text(command, "name")?, what, score)?;
+            checkpoint_json(mesh)
+        }
+        "checkpoint_revert" => {
+            only(command, &["command", "name"])?;
+            mesh.revert_to(text(command, "name")?)?;
+            checkpoint_json(mesh)
+        }
+        "checkpoint_prune" => {
+            only(command, &["command", "keep"])?;
+            let keep = usize::try_from(count(command, "keep", 5)?).unwrap_or(usize::MAX);
+            let dropped = mesh.prune_checkpoints(keep);
+            let mut reply = checkpoint_json(mesh);
+            if let Value::Object(pairs) = &mut reply {
+                pairs.push(("dropped".to_owned(), size(dropped)));
+            }
+            reply
+        }
+        "checkpoint_list" => {
+            only(command, &["command"])?;
+            checkpoint_json(mesh)
+        }
+        "select_outline" => {
+            only(command, &["command"])?;
+            let chosen = mesh.selection.faces.clone();
+            if chosen.is_empty() {
+                return Err("select_outline needs selected faces".into());
+            }
+            let mut uses: std::collections::BTreeMap<[u64; 2], usize> = std::collections::BTreeMap::new();
+            for f in &chosen {
+                if let Some(c) = mesh.model.faces.get(f) {
+                    for i in 0..c.len() {
+                        let (a, b) = (c[i], c[(i + 1) % c.len()]);
+                        *uses.entry(if a < b { [a, b] } else { [b, a] }).or_insert(0) += 1;
+                    }
+                }
+            }
+            let edges: std::collections::BTreeSet<[u64; 2]> =
+                uses.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect();
+            let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
+            mesh.set_select_mode(crate::select::Mode::Vertex);
+            mesh.apply_selection(crate::select::SetOp::Set, verts, edges, std::collections::BTreeSet::new());
+            selection_json(mesh, false)
+        }
+        "selection_save" => {
+            only(command, &["command", "name"])?;
+            let name = text(command, "name")?.to_owned();
+            mesh.saved_selections.insert(name, mesh.selection.clone());
+            object([("saved", size(mesh.saved_selections.len()))])
+        }
+        "selection_load" => {
+            only(command, &["command", "name", "op"])?;
+            let name = text(command, "name")?;
+            let saved = mesh
+                .saved_selections
+                .get(name)
+                .cloned()
+                .ok_or_else(|| format!("no saved selection {name}"))?;
+            let op = crate::select::SetOp::parse(
+                command.get("op").and_then(Value::as_str).unwrap_or("set"),
+            )?;
+            let keep = |set: &std::collections::BTreeSet<u64>| {
+                set.iter()
+                    .copied()
+                    .filter(|v| mesh.model.vertices.contains_key(v))
+                    .collect::<std::collections::BTreeSet<u64>>()
+            };
+            let verts = keep(&saved.vertices);
+            let faces: std::collections::BTreeSet<u64> = saved
+                .faces
+                .iter()
+                .copied()
+                .filter(|f| mesh.model.faces.contains_key(f))
+                .collect();
+            let edges: std::collections::BTreeSet<[u64; 2]> = saved
+                .edges
+                .iter()
+                .copied()
+                .filter(|e| verts.contains(&e[0]) && verts.contains(&e[1]))
+                .collect();
+            mesh.apply_selection(op, verts, edges, faces);
+            selection_json(mesh, false)
+        }
+        "selection_inspect" => {
+            only(command, &["command", "ids", "png"])?;
+            let mut reply = selection_json(
+                mesh,
+                command.get("ids").and_then(Value::as_bool) == Some(true),
+            );
+            if let Some(path) = command.get("png").and_then(Value::as_str) {
+                let bytes = crate::raster::selection_png(mesh);
+                std::fs::write(path, &bytes).map_err(|e| format!("could not write {path}: {e}"))?;
+                if let Value::Object(pairs) = &mut reply {
+                    pairs.push(("png".to_owned(), string(path)));
+                    pairs.push(("png_bytes".to_owned(), size(bytes.len())));
+                }
+            }
+            reply
+        }
+        "select_move" => {
+            only(command, &["command", "delta", "proportional", "follow"])?;
+            let delta = vec3(command, "delta", [0.0; 3])?;
+            followed(mesh, command, |m| m.move_selection(delta, proportional_of(command)?))?;
+            with_selection(mesh, &none)
+        }
+        "select_scale" => {
+            only(command, &["command", "factor", "pivot", "proportional", "follow"])?;
+            let factor = match command.get("factor") {
+                Some(Value::Array(_)) => vec3(command, "factor", [1.0; 3])?,
+                _ => [number(command, "factor", 1.0)?; 3],
+            };
+            followed(mesh, command, |m| m.scale_selection(factor, pivot_of(command)?, proportional_of(command)?))?;
+            with_selection(mesh, &none)
+        }
+        "select_rotate" => {
+            only(
+                command,
+                &["command", "axis", "degrees", "pivot", "proportional", "follow"],
+            )?;
+            let (axis, degrees) = (vec3(command, "axis", [0.0, 1.0, 0.0])?, number(command, "degrees", 0.0)?);
+            followed(mesh, command, |m| m.rotate_selection(axis, degrees, pivot_of(command)?, proportional_of(command)?))?;
+            with_selection(mesh, &none)
+        }
+        "select_extrude" => {
+            only(command, &["command", "distance", "direction", "round_outline"])?;
+            let rounds = count(command, "round_outline", 0)?;
+            if rounds > 0 {
+                mesh.round_outline(rounds)?;
+            }
+            let direction = if command.get("direction").is_some() {
+                Some(vec3(command, "direction", [0.0; 3])?)
+            } else {
+                None
+            };
+            let change = mesh.extrude_selection(number(command, "distance", 0.0)?, direction)?;
+            with_selection(mesh, &change)
+        }
+        "select_extrude_steps" => {
+            only(command, &["command", "direction", "segments", "taper"])?;
+            let change = mesh.extrude_steps(
+                vec3(command, "direction", [0.0; 3])?,
+                count(command, "segments", 1)?,
+                number(command, "taper", 1.0)?,
+            )?;
+            with_selection(mesh, &change)
+        }
+        "select_inset" => {
+            only(command, &["command", "thickness", "amount"])?;
+            let thickness = if command.get("thickness").is_some() {
+                "thickness"
+            } else {
+                "amount"
+            };
+            let change = mesh.inset_selection(number(command, thickness, 0.0)?)?;
+            with_selection(mesh, &change)
+        }
+        "select_bevel" => {
+            only(command, &["command", "width", "segments", "profile"])?;
+            let segments = usize::try_from(count(command, "segments", 1)?).unwrap_or(usize::MAX);
+            let change = mesh.bevel_selection(
+                number(command, "width", 0.0)?,
+                segments,
+                number(command, "profile", 0.5)?,
+            )?;
+            with_selection(mesh, &change)
+        }
+        "select_loop_cut" => {
+            only(command, &["command", "position"])?;
+            let change = mesh.loop_cut_selection(number(command, "position", 0.5)?)?;
+            with_selection(mesh, &change)
+        }
+        "select_bridge" => {
+            only(command, &["command"])?;
+            let change = mesh.bridge_selection()?;
+            with_selection(mesh, &change)
+        }
+        "select_fill" => {
+            only(command, &["command"])?;
+            let change = mesh.fill_selection()?;
+            with_selection(mesh, &change)
+        }
+        "select_delete" => {
+            only(command, &["command"])?;
+            let change = mesh.delete_selection()?;
+            with_selection(mesh, &change)
+        }
+        "symmetrize" => {
+            only(command, &["command", "axis", "keep", "weld"])?;
+            let keep_positive = command.get("keep").and_then(Value::as_str).unwrap_or("+") != "-";
+            let change = mesh.symmetrize(
+                axis_of(command)?,
+                keep_positive,
+                number(command, "weld", 1e-4)?,
+            )?;
+            with_selection(mesh, &change)
+        }
+        "select_duplicate" => {
+            only(command, &["command"])?;
+            let change = mesh.duplicate_selection()?;
+            with_selection(mesh, &change)
+        }
+        "select_separate" => {
+            only(command, &["command", "name", "parent"])?;
+            let parent = command.get("parent").and_then(Value::as_str);
+            let change = mesh.separate_selection(text(command, "name")?, parent)?;
+            with_selection(mesh, &change)
+        }
+        "select_shrink_fatten" => {
+            only(command, &["command", "distance", "proportional"])?;
+            mesh.shrink_fatten(number(command, "distance", 0.0)?, proportional_of(command)?)?;
+            with_selection(mesh, &none)
+        }
+        "select_smooth" => {
+            only(command, &["command", "factor", "repeat", "mode", "scale", "fade", "strict"])?;
+            let fade = number(command, "fade", 0.0)?;
+            if !(fade >= 0.0 && fade.is_finite()) {
+                return Err("fade is 0 or more, in world units".into());
+            }
+            let before: std::collections::BTreeMap<u64, [f64; 3]> = if fade > 0.0 {
+                mesh.selection.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).map(|p| (*v, *p))).collect()
+            } else {
+                std::collections::BTreeMap::new()
+            };
+            let mode = crate::clothing_ops::SmoothMode::parse(
+                command
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("laplacian"),
+            )?;
+            if command.get("scale").is_some() {
+                if command.get("repeat").is_some() || command.get("factor").is_some() {
+                    return Err("give scale, or factor and repeat, not both".into());
+                }
+                let asked = number(command, "scale", 0.0)?;
+                let floor = 2.0 * mesh.mean_edge();
+                if asked < floor && command.get("strict").and_then(Value::as_bool) == Some(true) {
+                    return Err(format!("scale {asked} is under two edges here ({floor:.5}); nothing changed (strict). Subdivide first, or give a scale of at least {floor:.5}"));
+                }
+                mesh.smooth_selection_to_scale(asked, mode)?;
+                if asked < floor {
+                    if fade > 0.0 {
+                        mesh.fade_to_selection_edge(&before, fade);
+                    }
+                    let mut reply = with_selection(mesh, &none);
+                    if let Value::Object(pairs) = &mut reply {
+                        pairs.push(("clamped".into(), Value::Bool(true)));
+                        pairs.push(("scale_asked".into(), float(asked)));
+                        pairs.push((
+                            "warning".into(),
+                            string(format!("CLAMPED: scale {asked} is finer than this mesh holds; smoothed at {floor:.5} instead, so the result is rougher-scale than asked")),
+                        ));
+                        pairs.push(("scale_used".into(), float(floor)));
+                        pairs.push((
+                            "note".into(),
+                            string(format!("scale {asked} is under two edges here ({:.5} each), so it was clamped to {floor:.5}, the finest relief this mesh holds; select_subdivide first to smooth finer", floor / 2.0)),
+                        ));
+                    }
+                    return Ok(Some(reply));
+                }
+            } else {
+                mesh.smooth_selection_as(
+                    number(command, "factor", 0.5)?,
+                    count(command, "repeat", 1)?,
+                    mode,
+                )?;
+            }
+            if fade > 0.0 {
+                mesh.fade_to_selection_edge(&before, fade);
+            }
+            with_selection(mesh, &none)
+        }
+        "select_subdivide" => {
+            only(command, &["command"])?;
+            let change = mesh.subdivide_selection()?;
+            with_selection(mesh, &change)
+        }
+        "select_merge" => {
+            only(command, &["command"])?;
+            let change = mesh.merge_at_centre()?;
+            with_selection(mesh, &change)
+        }
+        "select_dissolve_faces" => {
+            only(command, &["command"])?;
+            let change = mesh.dissolve_faces()?;
+            with_selection(mesh, &change)
+        }
+        "select_dissolve_edges" => {
+            only(command, &["command"])?;
+            let change = mesh.dissolve_edges()?;
+            with_selection(mesh, &change)
+        }
+        "recalculate_normals" => {
+            only(command, &["command"])?;
+            let flipped = mesh.recalculate_normals();
+            object([("flipped", array(flipped.into_iter().map(id).collect()))])
+        }
+        "select_triangulate" => {
+            only(command, &["command"])?;
+            let change = mesh.triangulate_selection()?;
+            with_selection(mesh, &change)
+        }
+        "select_tris_to_quads" => {
+            only(command, &["command", "angle"])?;
+            let change = mesh.tris_to_quads(number(command, "angle", 40.0)?)?;
+            with_selection(mesh, &change)
+        }
+        "outline_patch" => outline_patch_command(mesh, command)?,
+        "outline_trace" => outline_trace_command(mesh, command)?,
+        "outline_fit" => outline_fit_command(mesh, command)?,
+        "outline_deviation" => outline_deviation_command(mesh, command)?,
+        "outline_extract" => outline_extract_command(mesh, command)?,
+        "conform_warp" => conform_warp_command(mesh, command)?,
+        "outline_snap" => outline_snap_command(mesh, command)?,
+        "pole_report" => pole_report_command(mesh, command)?,
+        "feature_mark" => {
+            only(command, &["command", "edges", "clear"])?;
+            if command.get("clear").and_then(Value::as_bool) == Some(true) {
+                mesh.feature_lines.clear();
+            }
+            match command.get("edges") {
+                Some(list) => {
+                    let edges: Vec<[u64; 2]> = list
+                        .as_array()
+                        .ok_or("edges is a list of [vertex, vertex]")?
+                        .iter()
+                        .map(|e| {
+                            let ids: Vec<u64> = e.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_u64).collect());
+                            match ids[..] {
+                                [a, b] => Ok([a, b]),
+                                _ => Err("edges is a list of [vertex, vertex]".to_owned()),
+                            }
+                        })
+                        .collect::<Result<_, _>>()?;
+                    mesh.mark_feature_edges(edges);
+                }
+                None if command.get("clear").is_none() => {
+                    let edges: Vec<[u64; 2]> = mesh.selection.edges.iter().copied().collect();
+                    mesh.mark_feature_edges(edges);
+                }
+                None => {}
+            }
+            object([("feature_edges", size(mesh.live_feature_edges().len())), ("zone_vertices", size(mesh.feature_zone().len()))])
+        }
+        "layer_along" => {
+            only(command, &["command", "points", "height", "width", "soft"])?;
+            let layer = crate::Layer {
+                height: number(command, "height", 0.0)?,
+                width: number(command, "width", 0.0)?,
+                soft: number(command, "soft", 1.0)?,
+            };
+            let moved = mesh.layer_along(&point_list(command, "points")?, layer)?;
+            object([("moved", size(moved))])
+        }
+        "select_slide" => {
+            only(command, &["command", "direction", "amount"])?;
+            let moved = mesh.slide_selection(vec3(command, "direction", [0.0, 1.0, 0.0])?, number(command, "amount", 0.5)?)?;
+            object([("moved", size(moved))])
+        }
+        "select_knife" => {
+            only(command, &["command", "points", "depth", "width"])?;
+            let depth = number(command, "depth", 0.0)?;
+            let groove = (depth != 0.0).then(|| crate::Groove { depth, width: number(command, "width", 0.0).unwrap_or(0.0) });
+            let change = mesh.knife(&point_list(command, "points")?, groove)?;
+            with_selection(mesh, &change)
+        }
+        "select_knife_project" => {
+            only(command, &["command", "region", "outline", "mirror", "yaw", "pitch", "center", "closed", "spacing", "depth", "width"])?;
+            let traced = traced_points(mesh, command)?;
+            let closed = command.get("closed").and_then(Value::as_bool) == Some(true);
+            let spacing = number(command, "spacing", 4.0 * mesh.mean_edge())?;
+            let points = mesh.project_outline(&traced.camera, &traced.outline, closed, spacing)?;
+            let depth = number(command, "depth", 0.0)?;
+            let groove = (depth != 0.0).then(|| crate::Groove { depth, width: number(command, "width", 0.0).unwrap_or(0.0) });
+            let change = mesh.knife(&points, groove)?;
+            with_selection(mesh, &change)
+        }
+        "select_bisect" => {
+            only(command, &["command", "point", "normal"])?;
+            let change = mesh.bisect_selection(
+                vec3(command, "point", [0.0; 3])?,
+                vec3(command, "normal", [0.0, 1.0, 0.0])?,
+            )?;
+            with_selection(mesh, &change)
+        }
+        "select_inset_region" => {
+            only(command, &["command", "thickness", "amount", "round_outline"])?;
+            let rounds = count(command, "round_outline", 0)?;
+            if rounds > 0 {
+                mesh.round_outline(rounds)?;
+            }
+            let thickness = if command.get("thickness").is_some() {
+                "thickness"
+            } else {
+                "amount"
+            };
+            let change = mesh.inset_region(number(command, thickness, 0.0)?)?;
+            with_selection(mesh, &change)
+        }
+        "select_extrude_individual" => {
+            only(command, &["command", "distance"])?;
+            let change = mesh.extrude_individual(number(command, "distance", 0.0)?)?;
+            with_selection(mesh, &change)
+        }
+        "select_offset_loop_cut" => {
+            only(command, &["command", "offset", "distance"])?;
+            let world = command.get("distance").is_some();
+            let amount = if world { number(command, "distance", 0.0)? } else { number(command, "offset", 0.2)? };
+            let change = mesh.offset_loop_cut(amount, world)?;
+            with_selection(mesh, &change)
+        }
+        "select_loop_cuts" => {
+            only(command, &["command", "cuts"])?;
+            let change = mesh.loop_cuts(count(command, "cuts", 1)?)?;
+            with_selection(mesh, &change)
+        }
+        "select_shrinkwrap" => {
+            only(command, &["command", "target", "offset", "falloff", "direction"])?;
+            let (target, offset) = (text(command, "target")?, number(command, "offset", 0.0)?);
+            let direction = match command.get("direction") {
+                Some(_) => Some(vec3(command, "direction", [0.0; 3])?),
+                None => None,
+            };
+            let moved = match command.get("falloff") {
+                Some(_) => {
+                    let falloff = number(command, "falloff", 0.0)?;
+                    mesh.shrinkwrap_blend(target, offset, falloff, direction)?
+                }
+                None => mesh.shrinkwrap_along(target, offset, direction)?,
+            };
+            object([("moved", size(moved))])
+        }
+        "select_to_sphere" => {
+            only(command, &["command", "factor"])?;
+            mesh.to_sphere(number(command, "factor", 1.0)?)?;
+            with_selection(mesh, &none)
+        }
+        "select_to_cylinder" => {
+            only(command, &["command", "factor", "axis", "radius"])?;
+            let radius = match command.get("radius") {
+                Some(_) => Some(number(command, "radius", 0.0)?),
+                None => None,
+            };
+            mesh.to_cylinder(
+                number(command, "factor", 1.0)?,
+                vec3(command, "axis", [0.0, 1.0, 0.0])?,
+                radius,
+            )?;
+            with_selection(mesh, &none)
+        }
+        "select_shear" => {
+            only(command, &["command", "factor", "axis", "along"])?;
+            mesh.shear(
+                number(command, "factor", 0.0)?,
+                vec3(command, "axis", [0.0, 1.0, 0.0])?,
+                vec3(command, "along", [1.0, 0.0, 0.0])?,
+            )?;
+            with_selection(mesh, &none)
+        }
+        "select_randomize" => {
+            only(command, &["command", "amount", "seed"])?;
+            mesh.randomize(
+                number(command, "amount", 0.0)?,
+                command.get("seed").and_then(Value::as_u64).unwrap_or(0),
+            )?;
+            with_selection(mesh, &none)
+        }
+        "select_array" => {
+            only(command, &["command", "count", "offset"])?;
+            let change = mesh.array_selection(
+                count(command, "count", 1)?,
+                vec3(command, "offset", [0.0; 3])?,
+            )?;
+            with_selection(mesh, &change)
+        }
+        "brush" => {
+            only(
+                command,
+                &[
+                    "command", "kind", "center", "radius", "strength", "delta", "falloff", "curve",
+                    "feather", "lock", "only",
+                ],
+            )?;
+            let lock = Lock::of(mesh, command)?;
+            let touched = lock.during(mesh, |mesh| {
+                mesh.brush_tip(
+                    crate::deform_ops::Brush::parse(text(command, "kind")?)?,
+                    vec3(command, "center", [0.0; 3])?,
+                    number(command, "radius", 0.0)?,
+                    number(command, "strength", 0.0)?,
+                    vec3(command, "delta", [0.0; 3])?,
+                    &tip_of(command)?,
+                )
+            })?;
+            object([("touched", size(touched))])
+        }
+        "surface_quality" => surface_quality_command(mesh, command)?,
+        "mask_paint" | "mask_selection" | "mask_invert" | "mask_blur" | "mask_clear"
+        | "mask_info" => mask_command(mesh, name, command)?,
+        "reference_set" => {
+            only(
+                command,
+                &[
+                    "command",
+                    "name",
+                    "view",
+                    "path",
+                    "crop",
+                    "tolerance",
+                    "open",
+                    "mirror",
+                    "source",
+                    "licence",
+                ],
+            )?;
+            let defaults = crate::reference::Extract::default();
+            let crop = if command.get("crop").is_some() {
+                let numbers: Vec<usize> = ids(command, "crop")?
+                    .into_iter()
+                    .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+                    .collect();
+                let [left, top, across, down] = numbers[..] else {
+                    return Err("crop is [x, y, width, height]".to_owned());
+                };
+                Some([left, top, across, down])
+            } else {
+                None
+            };
+            let options = crate::reference::Extract {
+                crop,
+                tolerance: u8::try_from(count(
+                    command,
+                    "tolerance",
+                    u32::from(defaults.tolerance),
+                )?)
+                .map_err(|_| "tolerance is 0 to 255".to_owned())?,
+                open: usize::try_from(count(command, "open", 1)?).unwrap_or(1),
+                mirror: command.get("mirror").and_then(Value::as_bool) == Some(true),
+            };
+            let reference = mesh.set_reference(
+                text(command, "name")?,
+                crate::reference::View::parse(
+                    command
+                        .get("view")
+                        .and_then(Value::as_str)
+                        .unwrap_or("front"),
+                )?,
+                text(command, "path")?,
+                (
+                    command
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .unwrap_or("user"),
+                    command
+                        .get("licence")
+                        .and_then(Value::as_str)
+                        .unwrap_or("user-supplied"),
+                ),
+                options,
+            )?;
+            let filled = reference.cells.iter().filter(|c| **c > 0).count();
+            object([
+                ("view", string(reference.view.name())),
+                ("source", string(&reference.source)),
+                ("licence", string(&reference.licence)),
+                ("width", size(reference.width)),
+                ("height", size(reference.height)),
+                ("filled", size(filled)),
+            ])
+        }
+        "reference_check" => {
+            only(command, &["command", "tolerance"])?;
+            let tolerance = number(command, "tolerance", 0.03)?;
+            let marks: Vec<(String, crate::reference::Landmarks)> = mesh
+                .references
+                .iter()
+                .map(|(name, r)| (name.clone(), r.landmarks()))
+                .collect();
+            let mut problems = Vec::new();
+            let all: Vec<(&String, &crate::reference::Reference)> =
+                mesh.references.iter().map(|(n, r)| (n, &**r)).collect();
+            for (i, (a, ra)) in all.iter().enumerate() {
+                for (b, rb) in &all[i + 1..] {
+                    // Views cut from one sheet share a scale: the figure is as tall in each.
+                    if ra.path == rb.path {
+                        let (ha, hb) = (
+                            crate::reference::count(ra.height),
+                            crate::reference::count(rb.height),
+                        );
+                        if (ha - hb).abs() > tolerance * ha.max(hb) {
+                            problems.push(string(format!(
+                                "{a} is {} px tall but {b} is {} px on the same sheet",
+                                ra.height, rb.height
+                            )));
+                        }
+                    }
+                    let (la, lb) = (ra.landmarks(), rb.landmarks());
+                    if (la.neck - lb.neck).abs() > tolerance {
+                        problems.push(string(format!(
+                            "the neck is at {:.3} in {a} but {:.3} in {b}",
+                            la.neck, lb.neck
+                        )));
+                    }
+                }
+            }
+            let references = mesh
+                .references
+                .iter()
+                .zip(&marks)
+                .map(|((name, r), (_, l))| {
+                    object([
+                        ("name", string(name)),
+                        ("view", string(r.view.name())),
+                        ("source", string(&r.source)),
+                        ("licence", string(&r.licence)),
+                        ("height_px", size(r.height)),
+                        ("aspect", float(l.aspect)),
+                        ("neck", float(l.neck)),
+                        ("widest_upper", float(l.widest_upper)),
+                        ("widest_lower", float(l.widest_lower)),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            object([
+                ("consistent", genos_json::bool(problems.is_empty())),
+                ("problems", array(problems)),
+                ("references", array(references)),
+            ])
+        }
+        "reference_detail" => {
+            only(
+                command,
+                &["command", "name", "part", "window", "rows", "bands", "png"],
+            )?;
+            let window = window_of(command)?;
+            let score = mesh.reference_detail(
+                text(command, "name")?,
+                command.get("part").and_then(Value::as_str),
+                &window,
+            )?;
+            let bands = score
+                .bands
+                .iter()
+                .map(|b| {
+                    object([
+                        ("top", float(b.top)),
+                        ("bottom", float(b.bottom)),
+                        ("pixels", size(b.pixels)),
+                        ("gradient_ncc", float(b.gradient_ncc)),
+                        ("detail_ratio", float(b.detail_ratio)),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            let maybe = |value: Option<f64>| value.map_or(Value::Null, float);
+            let landmarks = score
+                .landmarks
+                .iter()
+                .map(|l| {
+                    object([
+                        ("name", string(l.name)),
+                        ("reference", maybe(l.reference)),
+                        ("mesh", maybe(l.mesh)),
+                        ("delta", maybe(l.delta)),
+                        ("delta_world", maybe(l.delta_world)),
+                        ("reference_strength", float(l.reference_strength)),
+                        ("mesh_strength", float(l.mesh_strength)),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            let mut reply = object([
+                ("pixels", size(score.pixels)),
+                ("luma_ncc", float(score.luma_ncc)),
+                ("gradient_ncc", float(score.gradient_ncc)),
+                ("detail_ratio", float(score.detail_ratio)),
+                ("bands", array(bands)),
+                ("landmarks", array(landmarks)),
+            ]);
+            if let Some(path) = command.get("png").and_then(Value::as_str) {
+                std::fs::write(path, score.png())
+                    .map_err(|e| format!("could not write {path}: {e}"))?;
+                if let Value::Object(pairs) = &mut reply {
+                    pairs.push(("png".to_owned(), string(path)));
+                }
+            }
+            reply
+        }
+        "reference_score" => {
+            only(
+                command,
+                &["command", "name", "part", "window", "rows", "bands", "png"],
+            )?;
+            let window = window_of(command)?;
+            let score = mesh.reference_score(
+                text(command, "name")?,
+                command.get("part").and_then(Value::as_str),
+                &window,
+            )?;
+            let bands = score
+                .bands
+                .iter()
+                .map(|b| {
+                    object([
+                        ("top", float(b.top)),
+                        ("bottom", float(b.bottom)),
+                        ("iou", float(b.iou)),
+                        ("reference", size(b.reference)),
+                        ("mesh", size(b.mesh)),
+                        ("missing", size(b.missing)),
+                        ("excess", size(b.excess)),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            let mut reply = object([
+                ("iou", float(score.iou)),
+                ("width", size(score.width)),
+                ("height", size(score.height)),
+                ("bands", array(bands)),
+            ]);
+            if let Some(path) = command.get("png").and_then(Value::as_str) {
+                std::fs::write(path, score.png())
+                    .map_err(|e| format!("could not write {path}: {e}"))?;
+                if let Value::Object(pairs) = &mut reply {
+                    pairs.push(("png".to_owned(), string(path)));
+                }
+            }
+            reply
+        }
+        "multires_add" | "multires_level" | "multires_info" | "multires_apply" => {
+            let info =
+                match name {
+                    "multires_add" => {
+                        only(command, &["command", "levels"])?;
+                        Some(mesh.multires_add(
+                            usize::try_from(count(command, "levels", 2)?).unwrap_or(usize::MAX),
+                        )?)
+                    }
+                    "multires_level" => {
+                        only(command, &["command", "level"])?;
+                        Some(mesh.multires_level(crate::multires::Level::parse(text(
+                            command, "level",
+                        )?)?)?)
+                    }
+                    "multires_apply" => {
+                        only(command, &["command"])?;
+                        mesh.multires_apply()?;
+                        None
+                    }
+                    _ => {
+                        only(command, &["command"])?;
+                        mesh.multires_info()
+                    }
+                };
+            info.map_or_else(
+                || object([("multires", Value::Null)]),
+                |i| {
+                    object([
+                        ("levels", size(i.levels)),
+                        ("active", string(i.active.name())),
+                        ("low_vertices", size(i.low_vertices)),
+                        ("low_faces", size(i.low_faces)),
+                        ("high_vertices", size(i.high_vertices)),
+                        ("high_faces", size(i.high_faces)),
+                        ("max_offset", float(i.max_offset)),
+                        ("mean_offset", float(i.mean_offset)),
+                    ])
+                },
+            )
+        }
+        "brush_stroke" => {
+            only(
+                command,
+                &[
+                    "command",
+                    "kind",
+                    "path",
+                    "radius",
+                    "strength",
+                    "height",
+                    "spacing",
+                    "jitter",
+                    "seed",
+                    "on_surface",
+                    "delta",
+                    "mirror",
+                    "project",
+                    "falloff",
+                    "curve",
+                    "feather",
+                    "lock",
+                    "only",
+                ],
+            )?;
+            let path = point_list(command, "path")?;
+            let kind = crate::deform_ops::Brush::parse(text(command, "kind")?)?;
+            let spacing = number(command, "spacing", 0.25)?;
+            let strength = stroke_strength(command, kind, spacing)?;
+            let stroke = crate::multires::Stroke {
+                kind,
+                path,
+                radius: number(command, "radius", 0.0)?,
+                strength,
+                spacing,
+                jitter: number(command, "jitter", 0.0)?,
+                seed: command.get("seed").and_then(Value::as_u64).unwrap_or(0),
+                on_surface: command.get("on_surface").and_then(Value::as_bool) != Some(false),
+                delta: vec3(command, "delta", [0.0; 3])?,
+                mirror: match command.get("mirror").and_then(Value::as_str) {
+                    None => None,
+                    Some("x") => Some(0),
+                    Some("y") => Some(1),
+                    Some("z") => Some(2),
+                    Some(other) => return Err(format!("mirror is x, y or z, not {other}")),
+                },
+                project: match command.get("project") {
+                    None | Some(Value::Null) => None,
+                    Some(view @ Value::Object(_)) => {
+                        let camera = crate::shade::Camera {
+                            yaw: number(view, "yaw", 0.0)?,
+                            pitch: number(view, "pitch", 0.0)?,
+                            center: [0.0; 3],
+                            extent: 1.0,
+                        };
+                        Some(camera.axes().2)
+                    }
+                    Some(_) => return Err("project is {yaw, pitch}".into()),
+                },
+                tip: tip_of(command)?,
+            };
+            let lock = Lock::of(mesh, command)?;
+            let (dabs, touched) = lock.during(mesh, |mesh| mesh.brush_stroke(&stroke))?;
+            object([("dabs", size(dabs)), ("touched", size(touched))])
+        }
+        "save" => {
+            only(command, &["command", "path"])?;
+            let path = text(command, "path")?;
+            let saved = mesh.save_text();
+            std::fs::write(path, &saved).map_err(|e| format!("could not write {path}: {e}"))?;
+            object([("path", string(path)), ("bytes", size(saved.len()))])
+        }
+        "load" => {
+            only(command, &["command", "path"])?;
+            let path = text(command, "path")?;
+            let read =
+                std::fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
+            *mesh = Mesh::load_text(&read)?;
+            object([
+                ("path", string(path)),
+                ("vertices", size(mesh.model.vertices.len())),
+                ("faces", size(mesh.model.faces.len())),
+                ("multires", genos_json::bool(mesh.multires.is_some())),
+            ])
+        }
+        "probe" => {
+            only(command, &["command", "at", "yaw", "pitch", "center"])?;
+            let at: Vec<f64> = command
+                .get("at")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+            let [right, up] = at[..] else {
+                return Err("at is [right, up] in world units from center".into());
+            };
+            let hit = mesh.probe(
+                [right, up],
+                number(command, "yaw", 0.0)?,
+                number(command, "pitch", 0.0)?,
+                vec3(command, "center", [0.0; 3])?,
+            );
+            match hit {
+                None => object([("hit", genos_json::bool(false))]),
+                Some(h) => object([
+                    ("hit", genos_json::bool(true)),
+                    ("point", array(h.point.iter().map(|x| float(*x)).collect())),
+                    (
+                        "normal",
+                        array(h.normal.iter().map(|x| float(*x)).collect()),
+                    ),
+                    ("face", size(usize::try_from(h.face).unwrap_or(usize::MAX))),
+                    ("part", h.part.map_or(Value::Null, string)),
+                    ("distance", float(h.distance)),
+                    ("front", genos_json::bool(h.front)),
+                ]),
+            }
+        }
+        "render_view" => {
+            only(
+                command,
+                &[
+                    "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
+                    "normals", "radius",
+                ],
+            )?;
+            let yaw = number(command, "yaw", 0.0)?;
+            let pitch = number(command, "pitch", 0.0)?;
+            let framed = match command
+                .get("frame")
+                .and_then(Value::as_str)
+                .unwrap_or("all")
+            {
+                "all" => mesh.frame(&std::collections::BTreeSet::new(), yaw, pitch),
+                "selection" => mesh.frame(&mesh.selection.vertices.clone(), yaw, pitch),
+                "feature" => {
+                    let at = vec3(command, "center", [0.0; 3])?;
+                    let reach = number(command, "radius", 0.0)?;
+                    if !(reach > 0.0 && reach.is_finite()) {
+                        return Err("frame feature needs center and a radius above 0".into());
+                    }
+                    let near = mesh
+                        .model
+                        .vertices
+                        .iter()
+                        .filter(|(_, p)| crate::vec3::length(crate::vec3::sub(**p, at)) <= reach)
+                        .map(|(v, _)| *v)
+                        .collect();
+                    let mut cam = mesh.frame(&near, yaw, pitch);
+                    cam.center = at;
+                    cam.extent = reach;
+                    cam
+                }
+                other => return Err(format!("frame is all, selection or feature, not {other}")),
+            };
+            let camera = crate::shade::Camera {
+                center: vec3(command, "center", framed.center)?,
+                extent: number(command, "extent", framed.extent)?,
+                ..framed
+            };
+            if !(camera.extent.is_finite() && camera.extent > 0.0) {
+                return Err("extent is above zero".into());
+            }
+            let pixels = usize::try_from(count(command, "size", 768)?)
+                .unwrap_or(768)
+                .clamp(64, 2048);
+            let headlight = match command
+                .get("light")
+                .and_then(Value::as_str)
+                .unwrap_or("studio")
+            {
+                "studio" => false,
+                "headlight" => true,
+                other => return Err(format!("light is studio or headlight, not {other}")),
+            };
+            let shaded = mesh.shade(&camera, pixels, headlight);
+            let path = text(command, "png")?;
+            let normals = command.get("normals").and_then(Value::as_bool) == Some(true);
+            std::fs::write(path, shaded.png(normals))
+                .map_err(|e| format!("could not write {path}: {e}"))?;
+            let covered = shaded.covered.iter().filter(|c| **c).count();
+            object([
+                ("png", string(path)),
+                ("size", size(pixels)),
+                ("yaw", float(camera.yaw)),
+                ("pitch", float(camera.pitch)),
+                (
+                    "center",
+                    array(camera.center.iter().map(|c| float(*c)).collect()),
+                ),
+                ("extent", float(camera.extent)),
+                ("covered", size(covered)),
+                ("backfacing", size(shaded.backfacing)),
+            ])
+        }
+        "set_slot" => {
+            only(
+                command,
+                &["command", "name", "order", "alternatives", "active"],
+            )?;
+            let alternatives = command
+                .get("alternatives")
+                .and_then(Value::as_array)
+                .ok_or("alternatives is a list of part names")?
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .ok_or("alternatives is a list of part names")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            mesh.set_slot(crate::layers::Slot {
+                name: text(command, "name")?.to_owned(),
+                order: count(command, "order", 0)?,
+                alternatives,
+                active: command
+                    .get("active")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            })?;
+            slots_json(mesh)
+        }
+        "set_active" => {
+            only(command, &["command", "slot", "part"])?;
+            mesh.set_active(text(command, "slot")?, text(command, "part")?)?;
+            slots_json(mesh)
+        }
+        "slots" => {
+            only(command, &["command"])?;
+            slots_json(mesh)
+        }
+        "layer_check" => {
+            only(command, &["command", "reach"])?;
+            let reports = mesh.layer_check_posed(number(command, "reach", 0.05)?)?;
+            let failing = reports
+                .iter()
+                .filter(|r| !r.rest.vertices.is_empty() || r.worst_pose.is_some())
+                .count();
+            object([
+                ("ok", Value::Bool(failing == 0)),
+                ("pairs", array(reports.iter().map(pair_json).collect())),
+            ])
+        }
+        "push_inside" => {
+            only(command, &["command", "inner", "outer", "reach", "gap"])?;
+            let moved = mesh.push_inside(
+                text(command, "inner")?,
+                text(command, "outer")?,
+                number(command, "reach", 0.05)?,
+                number(command, "gap", 0.002)?,
+            )?;
+            object([("moved", size(moved))])
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(reply))
+}
