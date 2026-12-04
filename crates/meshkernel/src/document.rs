@@ -1484,6 +1484,22 @@ fn pivot_of(command: &Value) -> Result<crate::select::Pivot, String> {
     }
 }
 
+/// Run a selection transform; with `follow` (a strength 0 to 1, or `true`
+/// for 1), carry what it moved back onto the surface as it was before.
+fn followed(mesh: &mut Mesh, command: &Value, op: impl FnOnce(&mut Mesh) -> Result<(), String>) -> Result<(), String> {
+    let strength = match command.get("follow") {
+        None | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(1.0),
+        Some(_) => Some(number(command, "follow", 1.0)?),
+    };
+    let before = strength.map(|_| mesh.model.vertices.clone());
+    op(mesh)?;
+    if let (Some(strength), Some(before)) = (strength, before) {
+        mesh.follow_surface(&before.into_iter().collect(), strength)?;
+    }
+    Ok(())
+}
+
 fn proportional_of(command: &Value) -> Result<Option<crate::select::Proportional>, String> {
     let Some(p) = command.get("proportional") else {
         return Ok(None);
@@ -2020,30 +2036,27 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             reply
         }
         "select_move" => {
-            only(command, &["command", "delta", "proportional"])?;
-            mesh.move_selection(vec3(command, "delta", [0.0; 3])?, proportional_of(command)?)?;
+            only(command, &["command", "delta", "proportional", "follow"])?;
+            let delta = vec3(command, "delta", [0.0; 3])?;
+            followed(mesh, command, |m| m.move_selection(delta, proportional_of(command)?))?;
             with_selection(mesh, &none)
         }
         "select_scale" => {
-            only(command, &["command", "factor", "pivot", "proportional"])?;
+            only(command, &["command", "factor", "pivot", "proportional", "follow"])?;
             let factor = match command.get("factor") {
                 Some(Value::Array(_)) => vec3(command, "factor", [1.0; 3])?,
                 _ => [number(command, "factor", 1.0)?; 3],
             };
-            mesh.scale_selection(factor, pivot_of(command)?, proportional_of(command)?)?;
+            followed(mesh, command, |m| m.scale_selection(factor, pivot_of(command)?, proportional_of(command)?))?;
             with_selection(mesh, &none)
         }
         "select_rotate" => {
             only(
                 command,
-                &["command", "axis", "degrees", "pivot", "proportional"],
+                &["command", "axis", "degrees", "pivot", "proportional", "follow"],
             )?;
-            mesh.rotate_selection(
-                vec3(command, "axis", [0.0, 1.0, 0.0])?,
-                number(command, "degrees", 0.0)?,
-                pivot_of(command)?,
-                proportional_of(command)?,
-            )?;
+            let (axis, degrees) = (vec3(command, "axis", [0.0, 1.0, 0.0])?, number(command, "degrees", 0.0)?);
+            followed(mesh, command, |m| m.rotate_selection(axis, degrees, pivot_of(command)?, proportional_of(command)?))?;
             with_selection(mesh, &none)
         }
         "select_extrude" => {

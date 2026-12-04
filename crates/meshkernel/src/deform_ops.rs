@@ -137,6 +137,47 @@ impl Mesh {
 
     /// Move each selected vertex onto the nearest point of part `target`'s
     /// surface, then `offset` out along that face's normal, as Blender's
+    /// Carry the vertices a transform just moved back onto the surface as it
+    /// was before the move (`before`, every vertex's old position): each
+    /// moved vertex goes `strength` (0 to 1) of the way to the nearest point
+    /// of the old surface. A feature widened or slid across a curved
+    /// surface then wraps round the curve instead of standing off it as a
+    /// shelf. Relief the move carried is pulled to the old surface too, so
+    /// use it for slides and spreads, not for pushing a mass out. Returns
+    /// how many vertices it moved.
+    ///
+    /// # Errors
+    /// A strength outside 0 to 1.
+    pub fn follow_surface(&mut self, before: &std::collections::BTreeMap<u64, V3>, strength: f64) -> Result<usize, String> {
+        if !(0.0..=1.0).contains(&strength) {
+            return Err("follow is a strength from 0 to 1".into());
+        }
+        let mut tris: Vec<[V3; 3]> = Vec::new();
+        for c in self.model.faces.values() {
+            let pts: Vec<V3> = c.iter().filter_map(|v| before.get(v).copied()).collect();
+            for k in 1..pts.len().saturating_sub(1) {
+                tris.push([pts[0], pts[k], pts[k + 1]]);
+            }
+        }
+        let moved: Vec<(u64, V3)> = self
+            .model
+            .vertices
+            .iter()
+            .filter(|(id, p)| before.get(id).is_some_and(|q| length(sub(**p, *q)) > 1e-12))
+            .map(|(id, p)| (*id, *p))
+            .collect();
+        for (id, p) in &moved {
+            let nearest = tris
+                .iter()
+                .map(|t| closest_on_triangle(*p, *t))
+                .min_by(|a, b| length(sub(*a, *p)).total_cmp(&length(sub(*b, *p))));
+            if let Some(q) = nearest {
+                self.model.vertices.insert(*id, add(*p, scale(sub(q, *p), strength)));
+            }
+        }
+        Ok(moved.len())
+    }
+
     /// Shrinkwrap (nearest surface point). Returns how many moved.
     ///
     /// # Errors
