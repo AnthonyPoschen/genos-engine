@@ -301,3 +301,101 @@ fn a_loop_cut_refuses_triangles_a_missing_edge_and_a_bad_position() {
     assert!(ball.loop_cut([2, 3], 1.0).is_err());
     assert_eq!(ball, before);
 }
+
+fn used_unweighted(mesh: &Mesh) -> Vec<u64> {
+    mesh.model
+        .faces
+        .values()
+        .flatten()
+        .copied()
+        .filter(|v| mesh.model.weights.get(v).is_none_or(Vec::is_empty))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn weight_on(mesh: &Mesh, vertex: u64, bone: &str) -> f64 {
+    mesh.model
+        .weights
+        .get(&vertex)
+        .into_iter()
+        .flatten()
+        .find(|influence| influence.bone == bone)
+        .map_or(0.0, |influence| influence.weight)
+}
+
+/// A loop cut sits on the edge, so its skin is a blend of the two ends at `t`.
+#[test]
+fn a_loop_cut_blends_skin_weights_along_the_edge() {
+    let mut cube = primitives::cuboid([1.0, 1.0, 1.0]).unwrap_or_default();
+    cube.add_bone("hip", None, [0.0, -0.5, 0.0], Some([0.0, 0.0, 0.0])).unwrap_or_default();
+    cube.add_bone("spine", Some("hip"), [0.0, 0.0, 0.0], Some([0.0, 0.5, 0.0])).unwrap_or_default();
+    // Bottom ring (y = -0.5): hip. Top ring (y = 0.5): spine.
+    let bottom: Vec<u64> = cube.model.vertices.iter().filter(|(_, p)| p[1] < 0.0).map(|(id, _)| *id).collect();
+    let top: Vec<u64> = cube.model.vertices.iter().filter(|(_, p)| p[1] > 0.0).map(|(id, _)| *id).collect();
+    cube.set_weights(&bottom, &[("hip".into(), 1.0)]).unwrap_or_default();
+    cube.set_weights(&top, &[("spine".into(), 1.0)]).unwrap_or_default();
+    let t = 0.25;
+    // Vertices 1 (bottom) and 4 (top) share a vertical edge of the cuboid.
+    let change = cube.loop_cut([1, 4], t).unwrap_or_default();
+    assert_ne!(change.added_vertices, Vec::<u64>::new());
+    for new in &change.added_vertices {
+        assert!((weight_on(&cube, *new, "hip") - (1.0 - t)).abs() < 1e-9, "vertex {new} hip {}", weight_on(&cube, *new, "hip"));
+        assert!((weight_on(&cube, *new, "spine") - t).abs() < 1e-9, "vertex {new} spine {}", weight_on(&cube, *new, "spine"));
+    }
+}
+
+/// A 10-segment cylinder has 20 vertices. Extrude, inset and loop cut on a
+/// fully weighted, two-bone rig keep every used vertex weighted. A cap
+/// extrude (along the bones) also keeps the pose check clean. A side extrude
+/// still inherits weights; the pose check can name a stretch over the limit
+/// because the new edges sit farther from the bone.
+#[test]
+fn edits_on_a_rigged_cylinder_keep_every_used_vertex_weighted() {
+    let rig = || {
+        let mut mesh = primitives::cylinder(0.5, 2.0, 10).unwrap_or_default();
+        mesh.add_bone("hip", None, [0.0, -1.0, 0.0], Some([0.0, 0.0, 0.0])).unwrap_or_default();
+        mesh.add_bone("spine", Some("hip"), [0.0, 0.0, 0.0], Some([0.0, 1.0, 0.0])).unwrap_or_default();
+        mesh.auto_weights(&[], 2).unwrap_or_default();
+        mesh
+    };
+    let cap = |mesh: &Mesh| {
+        mesh.model
+            .faces
+            .iter()
+            .find(|(_, corners)| corners.iter().all(|v| mesh.model.vertices[v][1] > 0.0))
+            .map_or(0, |(id, _)| *id)
+    };
+    let side = |mesh: &Mesh| {
+        mesh.model
+            .faces
+            .iter()
+            .find(|(_, corners)| corners.len() == 4)
+            .map_or(0, |(id, _)| *id)
+    };
+
+    let mut mesh = rig();
+    assert_eq!(mesh.model.vertices.len(), 20);
+    assert_eq!(used_unweighted(&mesh), Vec::<u64>::new());
+    mesh.extrude_faces(&[cap(&mesh)], 0.5).unwrap_or_default();
+    assert_eq!(used_unweighted(&mesh), Vec::<u64>::new());
+    let report = genos_meshcheck::run(&mesh.model, &genos_meshcheck::Options::default());
+    assert_eq!(report.failures, Vec::<String>::new());
+
+    let mut mesh = rig();
+    mesh.extrude_faces(&[side(&mesh)], 0.5).unwrap_or_default();
+    assert_eq!(mesh.model.vertices.len(), 24);
+    assert_eq!(used_unweighted(&mesh), Vec::<u64>::new());
+    let report = genos_meshcheck::run(&mesh.model, &genos_meshcheck::Options::default());
+    assert_eq!(report.skin.failures(), Vec::<String>::new());
+
+    let mut mesh = rig();
+    let face = side(&mesh);
+    mesh.inset_faces(&[face], 0.3).unwrap_or_default();
+    assert_eq!(used_unweighted(&mesh), Vec::<u64>::new());
+
+    let mut mesh = rig();
+    let corners = mesh.model.faces.get(&side(&mesh)).cloned().unwrap_or_default();
+    mesh.loop_cut([corners[0], corners[1]], 0.5).unwrap_or_default();
+    assert_eq!(used_unweighted(&mesh), Vec::<u64>::new());
+}
