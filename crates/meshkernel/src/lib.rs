@@ -23,6 +23,7 @@ pub mod primitives;
 pub mod skin;
 mod solve;
 mod sparse;
+mod subdivide;
 pub mod surface;
 mod unwrap;
 mod vec3;

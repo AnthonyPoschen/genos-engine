@@ -187,6 +187,8 @@ struct Rig {
     epoch: u64,
     /// The unviewed scenes the agent tools were last told about.
     shared: Vec<(String, Scene)>,
+    /// Relative pointer motion this frame while the pointer is locked.
+    motion: Option<[f32; 2]>,
 }
 
 impl Rig {
@@ -316,7 +318,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     tools.set_out_dir(opts.out.join("shots"));
     let mirror = editor.scene().clone();
     let size = (renderer.width(), renderer.height());
-    let mut rig = Rig { editor, live, tools, camera, mirror, epoch: 0, shared: Vec::new() };
+    let mut rig = Rig { editor, live, tools, camera, mirror, epoch: 0, shared: Vec::new(), motion: None };
     rig.reconcile();
     Ok(Some(Session {
         owner,
@@ -328,6 +330,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
         drawn: 0,
         clock: Instant::now(),
         born: Instant::now(),
+        lock: PointerLock::default(),
     }))
 }
 
@@ -342,6 +345,58 @@ struct Session {
     clock: Instant,
     /// When the window opened. A double click is measured against it.
     born: Instant,
+    /// The pointer lock for a camera drag.
+    lock: PointerLock,
+}
+
+/// Infinite mouse for an orbit or pan drag. While a drag holds the pointer
+/// the window locks it (Wayland pointer constraints with relative motion, or
+/// an X11 grab with raw motion), the editor takes the relative motion, and
+/// the pointer stays where the drag began, so no jump follows the release.
+/// With no lock to be had the drag uses the pointer's own position.
+#[derive(Default)]
+struct PointerLock {
+    /// The lock is asked for.
+    held: bool,
+    /// Where the pointer was when the lock began.
+    frozen: [f32; 2],
+    /// The compositor refused a lock. Not asked for again.
+    refused: bool,
+}
+
+impl PointerLock {
+    /// The pointer position and relative motion the editor sees this frame.
+    fn input(&self, at: [f32; 2], gated: &genos_window::GatedInput) -> ([f32; 2], Option<[f32; 2]>) {
+        if self.held {
+            (self.frozen, Some([gated.mouse_dx, gated.mouse_dy]))
+        } else {
+            (at, None)
+        }
+    }
+
+    /// Follow what the editor wants: lock for a drag, unlock after it.
+    fn follow(&mut self, window: &mut Window, wants: bool, at: [f32; 2]) {
+        if wants && !self.held && !self.refused {
+            match window.lock_cursor() {
+                Ok(()) => {
+                    self.held = true;
+                    self.frozen = at;
+                }
+                Err(err) => {
+                    eprintln!("genos-editor: pointer lock unavailable ({err}); the drag stops at the screen edge");
+                    self.refused = true;
+                }
+            }
+        } else if !wants && self.held {
+            if let Err(err) = window.unlock_cursor() {
+                eprintln!("genos-editor: pointer unlock: {err}");
+            }
+            self.held = false;
+        }
+        if !wants {
+            self.refused = false;
+        }
+    }
 }
 
 /// One frame. `Some(code)` ends the run.
@@ -371,7 +426,15 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         Some(_) => u64::from(session.drawn) * 16,
         None => u64::try_from(session.born.elapsed().as_millis()).unwrap_or(u64::MAX),
     };
-    step(&mut session.rig, &frame, &gated, &session.input, renderer, clicks, now_ms)?;
+    let at = clicks.map_or([frame.pointer_x, frame.pointer_y], |(at, _)| at);
+    // A locked pointer stays where the drag began and its motion comes relative.
+    let (held_at, motion) = session.lock.input([frame.pointer_x, frame.pointer_y], &gated);
+    let scripted = clicks.or_else(|| motion.map(|_| (held_at, gated.mouse_left)));
+    session.rig.motion = if clicks.is_some() { None } else { motion };
+    step(&mut session.rig, &frame, &gated, &session.input, renderer, scripted, now_ms)?;
+    if clicks.is_none() {
+        session.lock.follow(window, session.rig.editor.wants_pointer_lock(), at);
+    }
     let read = sync_scene(&mut session.rig, renderer);
     let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, renderer);
     session.drawn = session.drawn.saturating_add(1);
@@ -448,7 +511,9 @@ fn step(
     rig.follow_epoch();
     let (at, left) = scripted.unwrap_or(([frame.pointer_x, frame.pointer_y], gated.mouse_left));
     rig.editor.set_scene_name(rig.live.scene_name());
-    if let Err(err) = rig.editor.input(&editor_input(at, left, gated, input, now_ms)) {
+    let mut pointer = editor_input(at, left, gated, input, now_ms);
+    pointer.motion = rig.motion;
+    if let Err(err) = rig.editor.input(&pointer) {
         eprintln!("genos-editor: {err}");
     }
     for open in rig.editor.take_opens() {
@@ -498,6 +563,7 @@ fn editor_input(
         ctrl: held(input, InputCode::key_control_left, InputCode::key_control_right),
         keys: keys(input),
         now_ms,
+        motion: None,
     }
 }
 

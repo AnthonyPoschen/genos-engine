@@ -85,7 +85,19 @@ impl Component for Model {
     }
 }
 
+/// What a model row's `source` starts with when the row stands for an open
+/// mesh document placed in the scene. The rest of the text is the
+/// document's name.
+pub const DOCUMENT_SOURCE: &str = "mesh_doc:";
+
 impl Model {
+    /// The open mesh document this row draws, when it is a placed one. The
+    /// inspector's Open mesh button reads this name.
+    #[must_use]
+    pub fn document(&self) -> Option<&str> {
+        self.source.strip_prefix(DOCUMENT_SOURCE)
+    }
+
     fn to_json(&self) -> Value {
         genos_json::object([
             ("name", genos_json::string(self.name.clone())),

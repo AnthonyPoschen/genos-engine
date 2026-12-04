@@ -189,6 +189,21 @@ fn a_hard_skinned_joint_stretches_in_the_stress_poses() {
         worst.bone
     );
     assert!(worst.ratio > 1.0);
+    let fails = r.pose.failures();
+    assert!(
+        fails.iter().any(|f| f.contains("run auto_weights")),
+        "{fails:?}"
+    );
+    assert!(
+        r.pose
+            .over_limit_vertices
+            .iter()
+            .any(|v| fails.iter().any(|f| f.contains(&v.to_string()))),
+        "failures {fails:?} vertices {:?}",
+        r.pose.over_limit_vertices
+    );
+    let json = genos_json::encode(&r.to_json());
+    assert!(json.contains("auto_weights"), "{json}");
 }
 
 #[test]
@@ -394,5 +409,61 @@ fn an_aligned_bone_passes_fit_and_an_offset_bone_fails() {
             .any(|f| f.starts_with("fit:") && f.contains("outside")),
         "{:?}",
         offset.failures
+    );
+}
+
+#[test]
+fn a_pose_failure_names_vertices_far_from_the_bones() {
+    use genos_meshcheck::model::{Bone, Influence, Model};
+    use std::collections::BTreeMap;
+    let influence = |bone: &str| {
+        vec![Influence {
+            bone: bone.into(),
+            weight: 1.0,
+        }]
+    };
+    let model = Model {
+        vertices: BTreeMap::from([
+            (1, [0.0, 0.0, 0.0]),
+            (2, [0.0, 1.0, 0.0]),
+            (3, [4.0, 0.0, 0.0]),
+            (4, [4.0, 1.0, 0.0]),
+        ]),
+        faces: BTreeMap::from([(1, vec![1, 2, 4, 3])]),
+        bones: vec![
+            Bone {
+                name: "hip".into(),
+                parent: None,
+                position: [0.0, 0.0, 0.0],
+                tail: Some([0.0, 1.0, 0.0]),
+            },
+            Bone {
+                name: "spine".into(),
+                parent: Some("hip".into()),
+                position: [0.0, 1.0, 0.0],
+                tail: Some([0.0, 2.0, 0.0]),
+            },
+        ],
+        weights: BTreeMap::from([
+            (1, influence("hip")),
+            (2, influence("spine")),
+            (3, influence("hip")),
+            (4, influence("spine")),
+        ]),
+        ..Model::default()
+    };
+    let r = run(&model, &Options::default());
+    assert!(
+        r.pose.over_limit_vertices.contains(&3) && r.pose.over_limit_vertices.contains(&4),
+        "{:?}",
+        r.pose.over_limit_vertices
+    );
+    let hint = r.pose.hint.as_deref().unwrap_or("");
+    assert!(hint.contains("add a bone"), "{hint}");
+    assert!(hint.contains('3') && hint.contains('4'), "{hint}");
+    assert!(
+        r.failures.iter().any(|f| f.contains("add a bone")),
+        "{:?}",
+        r.failures
     );
 }
