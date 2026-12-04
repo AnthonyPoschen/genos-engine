@@ -33,3 +33,16 @@ fn a_scale_above_two_edges_is_used_as_given() {
     let reply = go(&mut docs, r#"{"command":"select_smooth","mode":"taubin","scale":0.5}"#);
     assert!(reply.as_ref().is_ok_and(|r| r.get("scale_used").is_none()), "{reply:?}");
 }
+
+#[test]
+fn the_clamp_is_loud_and_strict_refuses() {
+    let mut docs = Documents::new();
+    docs.open("g", primitives::uv_sphere(0.5, 24, 16).unwrap_or_default()).ok();
+    assert!(go(&mut docs, r#"{"command":"select","by":"all"}"#).is_ok());
+    let reply = go(&mut docs, r#"{"command":"select_smooth","mode":"taubin","scale":0.0001}"#).unwrap_or(Value::Null);
+    assert_eq!(reply.get("clamped").and_then(Value::as_bool), Some(true), "{reply:?}");
+    assert!(reply.get("warning").and_then(Value::as_str).is_some_and(|w| w.starts_with("CLAMPED")));
+    assert_eq!(reply.get("scale_asked").and_then(Value::as_f64), Some(0.0001));
+    let strict = go(&mut docs, r#"{"command":"select_smooth","mode":"taubin","scale":0.0001,"strict":true}"#);
+    assert!(strict.is_err_and(|e| e.contains("strict")));
+}

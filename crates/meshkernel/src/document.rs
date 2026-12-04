@@ -835,11 +835,23 @@ fn fit_faces(mesh: &Mesh, command: &Value) -> Result<std::collections::BTreeSet<
 }
 
 fn outline_fit_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "region", "outline", "mirror", "part", "radius", "grid", "png", "size", "yaw", "pitch", "center"])?;
+    only(command, &["command", "region", "outline", "mirror", "part", "visible", "strict", "radius", "grid", "png", "size", "yaw", "pitch", "center"])?;
     let traced = traced_points(mesh, command)?;
     let region = command.get("region").and_then(Value::as_str).and_then(|n| mesh.regions.get(n));
     let radius = region.map_or(number(command, "radius", 0.1)?, |r| r.radius);
-    let faces = fit_faces(mesh, command)?;
+    let mut faces = fit_faces(mesh, command)?;
+    if command.get("visible").and_then(Value::as_bool) == Some(true) {
+        faces = mesh.visible_faces(&traced.camera, &faces);
+    }
+    // A selection that is the lasso of this very outline fits it by
+    // construction: the number says nothing about the mesh.
+    let lassoed = mesh.lasso_faces(&traced.camera, &traced.outline);
+    let shared = faces.intersection(&lassoed).count();
+    let union = faces.union(&lassoed).count().max(1);
+    let circular = command.get("part").is_none() && shared * 10 >= union * 9;
+    if circular && command.get("strict").and_then(Value::as_bool) == Some(true) {
+        return Err("the selected faces are the lasso of this same outline, so the fit is circular: fit a part (`part`, with `visible` for what shows) or faces picked another way".into());
+    }
     let grid = usize::try_from(count(command, "grid", 256)?).unwrap_or(256);
     let fit = mesh.outline_fit(&traced.camera, radius, &traced.outline, &faces, grid)?;
     let mut written = Value::Null;
@@ -861,6 +873,15 @@ fn outline_fit_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
         ("mesh_box", four(fit.mesh_box)),
         ("reference_box", four(fit.reference_box)),
         ("faces", size(faces.len())),
+        ("circular", Value::Bool(circular)),
+        (
+            "warning",
+            if circular {
+                string("CIRCULAR: the selected faces are the lasso of this same outline, so this fit says nothing about the mesh; fit a part (`part`, with `visible` for what shows) or faces picked another way")
+            } else {
+                Value::Null
+            },
+        ),
         ("png", written),
     ]))
 }
@@ -868,10 +889,22 @@ fn outline_fit_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
 /// `pole_report`: poles near the border of the selected faces (or a part),
 /// and whether the rings stepped out and in from the border keep its shape.
 fn pole_report_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "region", "part", "rings", "reach", "limit", "png", "size"])?;
+    only(command, &["command", "region", "part", "rings", "reach", "limit", "border", "outline", "mirror", "yaw", "pitch", "center", "png", "size"])?;
     let faces = fit_faces(mesh, command)?;
     let rings = usize::try_from(count(command, "rings", 4)?).unwrap_or(4).min(20);
-    let report = mesh.pole_report(&faces, rings, number(command, "reach", 6.0)?)?;
+    let reference = match command.get("border").and_then(Value::as_str).unwrap_or("selection") {
+        "selection" if command.get("outline").is_none() => crate::poles::Border::Selection,
+        "selection" | "outline" => {
+            if command.get("outline").is_none() {
+                return Err("border outline needs an outline: the feature's border in the region reference's pixels (with region), or view offsets (with yaw, pitch, center)".into());
+            }
+            let traced = traced_points(mesh, command)?;
+            crate::poles::Border::Outline { camera: traced.camera, points: traced.outline }
+        }
+        "features" => crate::poles::Border::Edges(mesh.feature_lines.iter().copied().collect()),
+        other => return Err(format!("border is selection, features or outline, not {other}")),
+    };
+    let report = mesh.pole_report(&faces, rings, number(command, "reach", 6.0)?, &reference)?;
     let mut written = Value::Null;
     if let Some(path) = command.get("png").and_then(Value::as_str) {
         let name = text(command, "region")?;
@@ -2263,7 +2296,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             with_selection(mesh, &none)
         }
         "select_smooth" => {
-            only(command, &["command", "factor", "repeat", "mode", "scale", "fade"])?;
+            only(command, &["command", "factor", "repeat", "mode", "scale", "fade", "strict"])?;
             let fade = number(command, "fade", 0.0)?;
             if !(fade >= 0.0 && fade.is_finite()) {
                 return Err("fade is 0 or more, in world units".into());
@@ -2285,6 +2318,9 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                 }
                 let asked = number(command, "scale", 0.0)?;
                 let floor = 2.0 * mesh.mean_edge();
+                if asked < floor && command.get("strict").and_then(Value::as_bool) == Some(true) {
+                    return Err(format!("scale {asked} is under two edges here ({floor:.5}); nothing changed (strict). Subdivide first, or give a scale of at least {floor:.5}"));
+                }
                 mesh.smooth_selection_to_scale(asked, mode)?;
                 if asked < floor {
                     if fade > 0.0 {
@@ -2292,6 +2328,12 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     }
                     let mut reply = with_selection(mesh, &none);
                     if let Value::Object(pairs) = &mut reply {
+                        pairs.push(("clamped".into(), Value::Bool(true)));
+                        pairs.push(("scale_asked".into(), float(asked)));
+                        pairs.push((
+                            "warning".into(),
+                            string(format!("CLAMPED: scale {asked} is finer than this mesh holds; smoothed at {floor:.5} instead, so the result is rougher-scale than asked")),
+                        ));
                         pairs.push(("scale_used".into(), float(floor)));
                         pairs.push((
                             "note".into(),

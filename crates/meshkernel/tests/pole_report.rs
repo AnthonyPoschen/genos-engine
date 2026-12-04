@@ -72,3 +72,26 @@ fn no_border_or_no_faces_is_refused() {
     let r = report(primitives::uv_sphere(0.5, 12, 6).unwrap_or_default(), all, "");
     assert_eq!(r, Value::Null, "a closed mesh has no border");
 }
+
+fn pole_distance(extra: &str) -> (f64, Option<bool>) {
+    let cap = r#"{"command":"select","by":"box","min":[-1,0.3,-1],"max":[1,1,1]}"#;
+    let r = report(primitives::uv_sphere(0.5, 24, 12).unwrap_or_default(), cap, &format!(r#","reach":1000,"limit":500{extra}"#));
+    let top = r.get("poles").and_then(Value::as_array).and_then(|a| a.iter().find(|p| (num(p, "valence") - 24.0).abs() < 0.5)).cloned().unwrap_or(Value::Null);
+    assert!(top != Value::Null, "{extra}: {r:?}");
+    (num(&top, "border_distance"), flag(&top, "on_border"))
+}
+
+#[test]
+fn distance_can_be_measured_from_a_drawn_border_instead_of_the_selection_edge() {
+    let (own, _) = pole_distance("");
+    assert!(own > 0.4, "to the cap edge, well beyond the drawn ring: {own}");
+    // viewed from above, a circle of radius 0.3 round the pole
+    let ring = "[[0.3,0],[0.212,0.212],[0,0.3],[-0.212,0.212],[-0.3,0],[-0.212,-0.212],[0,-0.3],[0.212,-0.212],[0.3,0]]";
+    let (drawn, on) = pole_distance(&format!(r#","outline":{ring},"yaw":0,"pitch":90,"center":[0,0,0],"border":"outline""#));
+    assert!((drawn - 0.3).abs() < 0.03, "to the drawn ring: {drawn}");
+    assert_eq!(on, Some(false));
+    let through = r#","outline":[[-0.1,0],[0.1,0]],"yaw":0,"pitch":90,"center":[0,0,0],"border":"outline""#;
+    let (zero, on) = pole_distance(through);
+    assert!(zero < 0.01, "{zero}");
+    assert_eq!(on, Some(true), "a line through the pole puts it on the border");
+}

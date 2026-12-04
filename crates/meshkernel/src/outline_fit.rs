@@ -161,6 +161,28 @@ impl Mesh {
         uses.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| [flat(e[0]), flat(e[1])]).collect()
     }
 
+    /// The faces of `faces` the viewer sees first along the view: the
+    /// silhouette of a part as it shows, with the lids, the brow or a
+    /// collar in front of it taking away what they cover.
+    #[must_use]
+    pub fn visible_faces(&self, camera: &Camera, faces: &BTreeSet<u64>) -> BTreeSet<u64> {
+        let (_, _, toward) = camera.axes();
+        faces
+            .iter()
+            .filter(|face| {
+                let Some(corners) = self.model.faces.get(face) else { return false };
+                let pts: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+                if pts.is_empty() {
+                    return false;
+                }
+                let n = f64::from(u32::try_from(pts.len()).unwrap_or(1));
+                let centre = pts.iter().fold([0.0; 3], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]);
+                self.cast_toward(centre, toward).is_some_and(|hit| hit.face == **face || dot(sub(hit.point, centre), toward) < 1e-6)
+            })
+            .copied()
+            .collect()
+    }
+
     /// Lasso select: the faces whose centre, seen from `camera`, lies inside
     /// `outline` (in the view's `[right, up]`) and which the viewer sees
     /// first along the view, so walls behind an opening stay out.

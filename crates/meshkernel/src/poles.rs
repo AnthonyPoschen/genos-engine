@@ -39,9 +39,27 @@ pub struct Ring {
     pub poles_on: Vec<u64>,
 }
 
+/// What distances and `on_border` are measured from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Border {
+    /// The border of the feature faces themselves (a lasso's edge is not
+    /// the feature's edge, so prefer one of the others when it is known).
+    Selection,
+    /// Marked edges, such as the feature lines of a lip border.
+    Edges(Vec<[u64; 2]>),
+    /// A traced outline in a view, `[right, up]` offsets, measured in that
+    /// view (the border of a feature as drawn on a reference).
+    Outline { camera: Camera, points: Vec<[f64; 2]> },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PoleReport {
+    /// The border of the feature faces, drawn orange when another border
+    /// is the reference.
     pub border: Vec<[u64; 2]>,
+    /// The reference border distances were measured from, when not the
+    /// selection's own.
+    pub reference: Option<Border>,
     pub border_loops: usize,
     pub mean_edge: f64,
     pub poles: Vec<Pole>,
@@ -115,7 +133,7 @@ impl Mesh {
     ///
     /// # Errors
     /// An empty feature, or one with no border (the whole closed mesh).
-    pub fn pole_report(&self, feature: &BTreeSet<u64>, rings: usize, reach: f64) -> Result<PoleReport, String> {
+    pub fn pole_report(&self, feature: &BTreeSet<u64>, rings: usize, reach: f64, reference: &Border) -> Result<PoleReport, String> {
         let border = self.border_of(feature);
         if feature.is_empty() || border.is_empty() {
             return Err("the feature needs faces with a border: select part of the surface".into());
@@ -137,17 +155,40 @@ impl Mesh {
         let mean_edge = lengths.iter().sum::<f64>() / f64::from(u32::try_from(lengths.len()).unwrap_or(1)).max(1.0);
         let on_border: BTreeSet<u64> = border.iter().flat_map(|e| e.iter().copied()).collect();
         let inside: BTreeSet<u64> = feature.iter().filter_map(|f| self.model.faces.get(f)).flatten().copied().collect();
+        if let Border::Edges(marked) = reference {
+            if marked.is_empty() {
+                return Err("no border edges are marked: use feature_mark first".into());
+            }
+        }
+        if let Border::Outline { points, .. } = reference {
+            if points.len() < 2 {
+                return Err("the outline border needs at least two points".into());
+            }
+        }
+        let distance_to = |v: u64| -> f64 {
+            let p = point(v);
+            match reference {
+                Border::Selection => border.iter().map(|[a, b]| segment_distance(p, point(*a), point(*b))).fold(f64::INFINITY, f64::min),
+                Border::Edges(marked) => marked.iter().map(|[a, b]| segment_distance(p, point(*a), point(*b))).fold(f64::INFINITY, f64::min),
+                Border::Outline { camera, points } => {
+                    let (right, up, _) = camera.axes();
+                    let d = sub(p, camera.center);
+                    let at = [dot(d, right), dot(d, up), 0.0];
+                    points.windows(2).map(|w| segment_distance(at, [w[0][0], w[0][1], 0.0], [w[1][0], w[1][1], 0.0])).fold(f64::INFINITY, f64::min)
+                }
+            }
+        };
         let mut listed: Vec<Pole> = poles
             .iter()
             .filter_map(|v| {
                 let p = point(*v);
-                let distance = border.iter().map(|[a, b]| segment_distance(p, point(*a), point(*b))).fold(f64::INFINITY, f64::min);
+                let distance = distance_to(*v);
                 (distance <= reach * mean_edge).then(|| Pole {
                     vertex: *v,
                     position: p,
                     valence: neighbours.get(v).map_or(0, BTreeSet::len),
                     border_distance: distance,
-                    on_border: on_border.contains(v),
+                    on_border: if matches!(reference, Border::Selection) { on_border.contains(v) } else { distance < 0.5 * mean_edge },
                     inside: inside.contains(v),
                 })
             })
@@ -176,7 +217,7 @@ impl Mesh {
         found.sort_by_key(|r| r.step);
         let circles = found.iter().all(|r| r.loops == border_loops && r.pinched == 0) && components(&border).1 == 0;
         let non_quads = feature.iter().filter(|f| self.model.faces.get(f).is_some_and(|c| c.len() != 4)).count();
-        Ok(PoleReport { border, border_loops, mean_edge, poles: listed, rings: found, non_quads, circles })
+        Ok(PoleReport { border, reference: (!matches!(reference, Border::Selection)).then(|| reference.clone()), border_loops, mean_edge, poles: listed, rings: found, non_quads, circles })
     }
 
     fn ring_of(&self, faces: &BTreeSet<u64>, step: i64, poles: &BTreeSet<u64>) -> Ring {
@@ -202,7 +243,13 @@ impl Mesh {
             let colour = if ring.step > 0 { [70, 120, 255] } else { [40, 190, 170] };
             marks.extend(ring.edges.iter().map(|[a, b]| (vec![at(*a), at(*b)], false, colour)));
         }
-        marks.extend(report.border.iter().map(|[a, b]| (vec![at(*a), at(*b)], false, [255, 40, 40])));
+        let own = if report.reference.is_some() { [255, 150, 30] } else { [255, 40, 40] };
+        marks.extend(report.border.iter().map(|[a, b]| (vec![at(*a), at(*b)], false, own)));
+        match &report.reference {
+            Some(Border::Edges(marked)) => marks.extend(marked.iter().map(|[a, b]| (vec![at(*a), at(*b)], false, [255, 40, 40]))),
+            Some(Border::Outline { points, .. }) => marks.push((points.clone(), false, [255, 40, 40])),
+            _ => {}
+        }
         for pole in &report.poles {
             let c = flat(pole.position);
             let r = report.mean_edge * if pole.on_border { 0.5 } else { 0.25 };
