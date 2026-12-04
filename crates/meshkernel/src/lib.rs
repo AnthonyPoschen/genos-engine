@@ -13,6 +13,7 @@
 mod arap;
 mod autoseam;
 mod bevel;
+mod clip;
 mod cut;
 pub mod document;
 mod edit;
@@ -27,11 +28,12 @@ pub mod surface;
 mod unwrap;
 mod vec3;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use genos_meshcheck::Model;
 pub use autoseam::{Limits, Unwrap};
 pub use pack::Pack;
+pub use clip::{Clip, Key, Track};
 pub use unwrap::Edge;
 
 /// What one operation added and removed, in ids.
@@ -49,6 +51,8 @@ pub struct Mesh {
     pub model: Model,
     /// Edges the surface is cut along for unwrapping.
     seams: BTreeSet<[u64; 2]>,
+    /// Named animation clips; sampled, not written into the rest mesh.
+    clips: BTreeMap<String, Clip>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -75,6 +79,7 @@ impl Mesh {
             next_face: after(model.faces.keys().next_back()),
             model,
             seams: BTreeSet::new(),
+            clips: BTreeMap::new(),
         }
     }
 

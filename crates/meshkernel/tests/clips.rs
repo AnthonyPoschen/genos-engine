@@ -1,0 +1,205 @@
+//! Clip keyframes and sampling over a rig, through the same skinning as the pose check.
+
+use genos_json::{parse, Value};
+use genos_meshkernel::document::{starting_mesh, Documents};
+use genos_meshkernel::{primitives, Key, Mesh, Track};
+
+fn json(text: &str) -> Value {
+    parse(text).unwrap_or(Value::Null)
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+fn rigged_box() -> Mesh {
+    let mut mesh = primitives::cuboid([2.0, 2.0, 2.0]).unwrap_or_default();
+    mesh.add_bone("hip", None, [0.0, -1.0, 0.0], Some([0.0, 0.0, 0.0]))
+        .ok();
+    mesh.add_bone("spine", Some("hip"), [0.0, 0.0, 0.0], Some([0.0, 1.0, 0.0]))
+        .ok();
+    mesh.auto_weights(&[], 2).ok();
+    mesh
+}
+
+#[test]
+fn a_clip_samples_a_midpoint_rotation_and_moves_skinned_vertices() {
+    let mut mesh = rigged_box();
+    let rest = mesh.model.vertices.clone();
+    mesh.set_clip(
+        "wave",
+        1.0,
+        vec![Track {
+            bone: "spine".into(),
+            keys: vec![
+                Key {
+                    time: 0.0,
+                    rotation: [0.0, 0.0, 0.0],
+                },
+                Key {
+                    time: 1.0,
+                    rotation: [0.0, 0.0, 90.0],
+                },
+            ],
+        }],
+    )
+    .ok();
+    let mid = mesh.sample_clip("wave", 0.5, false).unwrap_or_default();
+    let end = mesh.sample_clip("wave", 1.0, false).unwrap_or_default();
+    // Mid should not be rest: some vertex off the axis moved.
+    let moved = mid.vertices.iter().any(|(id, p)| {
+        rest.get(id)
+            .is_some_and(|q| (p[0] - q[0]).abs() > 1e-6 || (p[2] - q[2]).abs() > 1e-6)
+    });
+    assert!(
+        moved,
+        "a 45 degree sample should move vertices off the y axis"
+    );
+    let mid_spine = mid.bones.get("spine").map(|b| b.position);
+    let end_spine = end.bones.get("spine").map(|b| b.position);
+    // The spine head sits at the rest pivot, so it stays put; the tail swings.
+    let mid_tail = mid
+        .bones
+        .get("spine")
+        .and_then(|b| b.tail)
+        .unwrap_or([0.0; 3]);
+    let end_tail = end
+        .bones
+        .get("spine")
+        .and_then(|b| b.tail)
+        .unwrap_or([0.0; 3]);
+    assert!(close(mid_spine.unwrap_or([0.0; 3])[0], 0.0));
+    assert!(
+        end_tail[0].abs() > mid_tail[0].abs() || end_tail[2].abs() > 0.5,
+        "90 deg moves the tail farther than 45 deg {mid_tail:?} {end_tail:?}"
+    );
+    let _ = end_spine;
+}
+
+#[test]
+fn sampling_holds_the_last_key_and_looping_wraps_to_the_start() {
+    let mut mesh = rigged_box();
+    mesh.set_clip(
+        "wave",
+        1.0,
+        vec![Track {
+            bone: "spine".into(),
+            keys: vec![
+                Key {
+                    time: 0.0,
+                    rotation: [0.0, 0.0, 0.0],
+                },
+                Key {
+                    time: 1.0,
+                    rotation: [0.0, 0.0, 90.0],
+                },
+            ],
+        }],
+    )
+    .ok();
+    let at_end = mesh.sample_clip("wave", 1.0, false).unwrap_or_default();
+    let past = mesh.sample_clip("wave", 4.0, false).unwrap_or_default();
+    let wrapped = mesh.sample_clip("wave", 2.0, true).unwrap_or_default();
+    let start = mesh.sample_clip("wave", 0.0, false).unwrap_or_default();
+    assert_eq!(
+        at_end.bones.get("spine").and_then(|b| b.tail),
+        past.bones.get("spine").and_then(|b| b.tail)
+    );
+    assert_eq!(
+        wrapped.bones.get("spine").and_then(|b| b.tail),
+        start.bones.get("spine").and_then(|b| b.tail)
+    );
+}
+
+#[test]
+fn a_bad_clip_is_refused_and_nothing_changes() {
+    let mut mesh = rigged_box();
+    let before = mesh.clone();
+    assert!(mesh.set_clip("", 1.0, vec![]).is_err());
+    assert!(mesh
+        .set_clip(
+            "wave",
+            1.0,
+            vec![Track {
+                bone: "missing".into(),
+                keys: vec![Key {
+                    time: 0.0,
+                    rotation: [0.0; 3]
+                }]
+            }],
+        )
+        .is_err());
+    assert!(mesh
+        .set_clip(
+            "wave",
+            1.0,
+            vec![Track {
+                bone: "spine".into(),
+                keys: vec![
+                    Key {
+                        time: 0.5,
+                        rotation: [0.0; 3]
+                    },
+                    Key {
+                        time: 0.25,
+                        rotation: [0.0; 3]
+                    }
+                ],
+            }],
+        )
+        .is_err());
+    assert!(mesh.sample_clip("wave", 0.0, false).is_err());
+    assert_eq!(mesh, before);
+}
+
+#[test]
+fn a_document_clip_is_undone_and_a_sample_does_not_move_the_revision() {
+    let mut docs = Documents::new();
+    let mesh = starting_mesh(&json(r#"{"primitive":{"kind":"cuboid","size":[2,2,2]}}"#))
+        .unwrap_or_default();
+    docs.open("box", mesh).ok();
+    let build = r#"[
+        {"command":"add_bone","name":"hip","position":[0,-1,0],"tail":[0,0,0]},
+        {"command":"add_bone","name":"spine","parent":"hip","position":[0,0,0],"tail":[0,1,0]},
+        {"command":"auto_weights","count":2},
+        {"command":"set_clip","name":"wave","duration":1,"tracks":[{"bone":"spine","keys":[{"time":0,"rotation":[0,0,0]},{"time":1,"rotation":[0,0,90]}]}]}
+    ]"#;
+    assert!(docs.execute("box", "agent", &json(build), None).is_ok());
+    let at = docs.revision("box").unwrap_or(0);
+    let sample = docs
+        .execute(
+            "box",
+            "agent",
+            &json(r#"{"command":"sample_clip","name":"wave","time":0.5}"#),
+            None,
+        )
+        .unwrap_or(Value::Null);
+    assert_eq!(docs.revision("box"), Ok(at), "sample is a read");
+    let verts = sample
+        .get("vertices")
+        .and_then(Value::as_array)
+        .map_or(0, <[Value]>::len);
+    assert!(verts >= 8, "{sample:?}");
+    let listed = docs
+        .execute("box", "agent", &json(r#"{"command":"clips"}"#), None)
+        .unwrap_or(Value::Null);
+    assert_eq!(docs.revision("box"), Ok(at));
+    assert!(
+        listed
+            .get("clips")
+            .and_then(Value::as_array)
+            .is_some_and(|c| c
+                .iter()
+                .any(|clip| clip.get("name").and_then(Value::as_str) == Some("wave"))),
+        "{listed:?}"
+    );
+    assert!(docs.undo("box", "agent").is_ok());
+    assert!(docs
+        .execute(
+            "box",
+            "agent",
+            &json(r#"{"command":"sample_clip","name":"wave","time":0}"#),
+            None
+        )
+        .is_err());
+}
