@@ -19,13 +19,11 @@ pub use genos_docstore::{Entry, BATCH, HISTORY};
 mod inspect;
 mod parts;
 mod select;
-mod select_more;
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
 use inspect::*;
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
 use parts::*;
 use select::run_select;
-use select_more::run_select_more;
 
 /// The native documents held open, by name.
 pub type Documents = Store<Mesh>;

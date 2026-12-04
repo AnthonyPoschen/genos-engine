@@ -1210,8 +1210,8 @@ pub(super) fn mask_command(mesh: &mut Mesh, name: &str, command: &Value) -> Resu
 /// `only` (one part: everything else is held). Held vertices are masked
 /// for the one command, then the mask is put back as it was.
 pub(super) struct Lock {
-    held: std::collections::BTreeSet<u64>,
-    keep: Option<std::collections::BTreeSet<u64>>,
+    pub(super) held: std::collections::BTreeSet<u64>,
+    pub(super) keep: Option<std::collections::BTreeSet<u64>>,
 }
 
 impl Lock {

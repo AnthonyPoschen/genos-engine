@@ -244,7 +244,7 @@ pub(super) fn part_json(summary: crate::PartSummary) -> Value {
     ])
 }
 
-type Picked = (
+pub(super) type Picked = (
     std::collections::BTreeSet<u64>,
     std::collections::BTreeSet<[u64; 2]>,
     std::collections::BTreeSet<u64>,
