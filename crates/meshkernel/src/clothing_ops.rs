@@ -82,6 +82,15 @@ impl Mesh {
 
     /// The area-weighted normal at each vertex in `vertices`.
     pub(crate) fn normals_at(&self, vertices: &BTreeSet<u64>) -> BTreeMap<u64, V3> {
+        self.normals_posed(vertices, &self.model.vertices)
+    }
+
+    /// As [`Mesh::normals_at`], with the vertices at `positions` (a pose).
+    pub(crate) fn normals_posed(
+        &self,
+        vertices: &BTreeSet<u64>,
+        positions: &BTreeMap<u64, V3>,
+    ) -> BTreeMap<u64, V3> {
         let mut sum: BTreeMap<u64, V3> = vertices.iter().map(|v| (*v, [0.0; 3])).collect();
         for corners in self.model.faces.values() {
             if !corners.iter().any(|c| vertices.contains(c)) {
@@ -89,7 +98,7 @@ impl Mesh {
             }
             let points: Vec<V3> = corners
                 .iter()
-                .filter_map(|c| self.model.vertices.get(c).copied())
+                .filter_map(|c| positions.get(c).copied())
                 .collect();
             let n = newell(&points);
             for c in corners {

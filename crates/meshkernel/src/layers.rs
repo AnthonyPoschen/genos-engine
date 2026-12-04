@@ -35,7 +35,7 @@ pub struct PairReport {
 }
 
 /// What the layer check found for one inner, outer pair.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Penetration {
     pub inner: String,
     pub outer: String,
@@ -180,7 +180,7 @@ impl Mesh {
         let inner_vertices = self.part_vertices(inner, true)?;
         let outer_faces = self.part_faces(outer)?;
         let tris = self.triangles_of(&outer_faces, positions);
-        let normals = self.normals_at(&inner_vertices);
+        let normals = self.normals_posed(&inner_vertices, positions);
         let mut vertices = Vec::new();
         let mut covered = BTreeSet::new();
         let mut max_depth = 0.0_f64;

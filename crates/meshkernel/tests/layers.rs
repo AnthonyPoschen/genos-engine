@@ -85,3 +85,49 @@ fn without_a_rig_only_rest_is_checked() {
     assert_eq!(reports[0].poses, 0);
     assert_eq!(reports[0].rest.vertices.len(), 8);
 }
+
+#[test]
+fn a_shirt_clear_at_rest_pokes_through_mid_animation() {
+    let mut mesh = dressed([2.2, 2.2, 2.2]);
+    assert!(mesh
+        .add_bone("root", None, [0.0, -1.5, 0.0], Some([0.0, 0.0, 0.0]))
+        .is_ok());
+    assert!(mesh
+        .add_bone(
+            "chest",
+            Some("root"),
+            [0.0, 0.0, 0.0],
+            Some([0.0, 1.0, 0.0])
+        )
+        .is_ok());
+    let shirt = mesh.part_vertices("shirt", false).unwrap_or_default();
+    let vest = mesh.part_vertices("vest", false).unwrap_or_default();
+    let (top, bottom): (Vec<u64>, Vec<u64>) =
+        shirt.iter().partition(|v| mesh.model.vertices[*v][1] > 0.0);
+    assert!(mesh.set_weights(&top, &[("chest".into(), 1.0)]).is_ok());
+    assert!(mesh.set_weights(&bottom, &[("root".into(), 1.0)]).is_ok());
+    assert!(mesh
+        .set_weights(
+            &vest.into_iter().collect::<Vec<_>>(),
+            &[("root".into(), 1.0)]
+        )
+        .is_ok());
+    let reports = mesh.layer_check_posed(0.5).unwrap_or_default();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].rest.vertices.len(), 0, "clear at rest");
+    assert_eq!(
+        reports[0].poses, 6,
+        "the one parented bone, both ways about each axis"
+    );
+    let worst = reports[0].worst_pose.clone().unwrap_or_default();
+    assert!(
+        !worst.1.vertices.is_empty(),
+        "turning the chest 30 degrees pushes the shirt through the vest"
+    );
+    assert!(worst.1.max_depth > 0.0);
+    assert_eq!(
+        reports,
+        mesh.layer_check_posed(0.5).unwrap_or_default(),
+        "deterministic"
+    );
+}
