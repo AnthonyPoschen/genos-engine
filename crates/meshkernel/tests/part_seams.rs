@@ -111,6 +111,14 @@ fn check_reports_a_mismatched_an_open_and_a_broken_seam() {
         panic!("{e}");
     }
     assert!(kinds(&open).contains(&"open"), "{:?}", open.seam_faults());
+    assert_eq!(kinds(&open).iter().filter(|k| **k == "open").count(), 1, "one summary line per open seam: {:?}", open.seam_faults());
+    let mut cut = base.clone();
+    let ring_faces: Vec<u64> = cut.model.faces.iter().filter(|(_, c)| c.iter().any(|v| ring.contains(v)) && c.iter().any(|v| !cut.parts["cap"].vertices.contains(v))).map(|(f, _)| *f).collect();
+    if let Err(e) = cut.delete_faces(&ring_faces) {
+        panic!("{e}");
+    }
+    let summary: Vec<String> = cut.seam_faults().into_iter().filter(|f| f.kind == "open").map(|f| f.detail).collect();
+    assert_eq!(summary, vec!["16 of 16 ring edges have a face on one side only (the other side is not built yet)".to_string()]);
     let mut waiting = Documents::new();
     waiting.open("s", open).ok();
     let check = go(&mut waiting, r#"{"command":"check"}"#);

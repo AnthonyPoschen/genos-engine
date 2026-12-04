@@ -170,6 +170,7 @@ impl Mesh {
                 continue;
             }
             let [a, b] = &seam.sides;
+            let mut open = 0;
             for (i, &v) in seam.ring.iter().enumerate() {
                 let w = seam.ring[(i + 1) % seam.ring.len()];
                 let Some(faces) = edge_faces.get(&key(v, w)) else {
@@ -180,13 +181,17 @@ impl Mesh {
                 let on_a = faces.iter().filter(|f| self.on_side(corners(f), a, b)).count();
                 let on_b = faces.iter().filter(|f| self.on_side(corners(f), b, a)).count();
                 if faces.len() == 1 {
-                    fault("open", format!("ring edge {v}-{w} has a face on one side only"));
+                    open += 1;
                 } else if faces.len() != 2 || on_a == 0 || on_b == 0 {
                     fault(
                         "mismatched",
                         format!("ring edge {v}-{w} has {} faces: {on_a} on {a}, {on_b} on {b}", faces.len()),
                     );
                 }
+            }
+            if open > 0 {
+                let n = seam.ring.len();
+                fault("open", format!("{open} of {n} ring edges have a face on one side only (the other side is not built yet)"));
             }
         }
         out
