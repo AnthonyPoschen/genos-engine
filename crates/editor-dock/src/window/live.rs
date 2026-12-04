@@ -73,6 +73,8 @@ impl Default for OrbitCamera {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorKey {
     Undo,
+    /// Ctrl+Alt+Z: undo the agent's last batch.
+    UndoAgent,
     Redo,
     Delete,
     Duplicate,
@@ -207,8 +209,9 @@ impl Editor {
 
     /// Take a scene an agent edited. The selection drops a handle that died.
     pub fn adopt_scene(&mut self, scene: genos_scene::Scene) {
-        self.scene = scene;
+        let old = std::mem::replace(&mut self.scene, scene);
         self.rebuild();
+        self.record_outside_edit(&old);
         let alive =
             |editor: &Self, handle: SceneHandle| editor.rows.iter().any(|row| row.handle == handle);
         if self.selection.is_some_and(|handle| !alive(self, handle)) {
@@ -231,6 +234,7 @@ impl Editor {
         self.selection = None;
         self.extra.clear();
         self.undo.clear();
+        self.tuning.clear();
         self.redo.clear();
         self.live.drag = Drag::None;
         self.rebuild();
@@ -444,6 +448,7 @@ impl Editor {
         for key in keys {
             match key {
                 EditorKey::Undo => self.run("undo")?,
+                EditorKey::UndoAgent => self.run("undo_agent")?,
                 EditorKey::Redo => self.run("redo")?,
                 EditorKey::Delete => self.run("delete")?,
                 EditorKey::Duplicate => self.run("duplicate")?,
