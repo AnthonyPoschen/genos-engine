@@ -55,7 +55,7 @@ fn view(yaw: f64, outline: Vec<[f64; 2]>) -> View {
 }
 
 fn params() -> Params {
-    Params { rounds: 12, strength: 0.9, tolerance: 0.002, slice: 0.008, smooth: 3.0, locked: BTreeSet::new(), lock_falloff: 0.03, pin_radius: 0.05 }
+    Params { rounds: 12, strength: 0.9, tolerance: 0.002, slice: 0.008, smooth: 3.0, locked: BTreeSet::new(), lock_falloff: 0.03, pin_radius: 0.05, regularise: 4 }
 }
 
 fn all_faces(mesh: &Mesh) -> BTreeSet<u64> {

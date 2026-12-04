@@ -1025,7 +1025,7 @@ fn round_json(r: &crate::conform_warp::Round, scale: f64) -> Value {
 /// one or more views (and landmark pins), so the whole volume follows and
 /// curved surfaces stay curved. Reports each round's numbers, in mm.
 fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "views", "pins", "rounds", "strength", "tolerance", "slice", "smooth", "locked", "locked_part", "lock_falloff", "pin_radius", "part", "all", "unit_scale"])?;
+    only(command, &["command", "views", "pins", "rounds", "strength", "tolerance", "slice", "smooth", "locked", "locked_part", "lock_falloff", "pin_radius", "regularise", "part", "all", "unit_scale"])?;
     let items = command.get("views").and_then(Value::as_array).ok_or("conform_warp needs views: a list of {region, outline} (outline in the reference's pixels)")?;
     let scale = number(command, "unit_scale", 1000.0)?;
     let faces: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) { mesh.model.faces.keys().copied().collect() } else { fit_faces(mesh, command)? };
@@ -1088,6 +1088,7 @@ fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Strin
         locked,
         lock_falloff: number(command, "lock_falloff", radius * 0.1)?,
         pin_radius: number(command, "pin_radius", radius * 0.3)?,
+        regularise: usize::try_from(count(command, "regularise", 10)?).unwrap_or(10).min(200),
     };
     let report = mesh.conform_warp(&views, &pins, &faces, &params)?;
     Ok(object([

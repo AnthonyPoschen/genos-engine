@@ -57,6 +57,8 @@ pub struct Params {
     pub lock_falloff: f64,
     /// Distance over which a pin's pull fades out.
     pub pin_radius: f64,
+    /// Passes that smooth each view's displacement field over the mesh.
+    pub regularise: usize,
 }
 
 /// A view's score.
@@ -195,6 +197,8 @@ impl Mesh {
         let rows = slice_map(&dev, 0, params.slice, params.smooth);
         let cols = if view.vertical { slice_map(&dev, 1, params.slice, params.smooth) } else { None };
         let now: BTreeMap<u64, V3> = scope.iter().filter_map(|id| self.model.vertices.get(id).map(|p| (*id, *p))).collect();
+        let mut step: BTreeMap<u64, V3> = BTreeMap::new();
+        let mut lock_weights: BTreeMap<u64, f64> = BTreeMap::new();
         for (id, at) in &now {
             let offset = sub(*at, view.camera.center);
             let (across, height) = (dot(offset, right), dot(offset, up));
@@ -206,11 +210,36 @@ impl Mesh {
                 let (scale, shift) = map.at(across);
                 (scale - 1.0) * height + shift
             });
-            let fade = lock_fade(locked, *at, params.lock_falloff);
+            step.insert(*id, std::array::from_fn(|k| strength * (right[k] * along_right + up[k] * along_up)));
+            lock_weights.insert(*id, lock_fade(locked, *at, params.lock_falloff));
+        }
+        // Regularise: smooth the displacement field over the mesh, so no ripple
+        // finer than the rings survives, then fade it out round locked vertices.
+        let mut around: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for corners in faces.iter().filter_map(|id| self.model.faces.get(id)) {
+            for (i, a) in corners.iter().enumerate() {
+                around.entry(*a).or_default().push(corners[(i + 1) % corners.len()]);
+                around.entry(corners[(i + 1) % corners.len()]).or_default().push(*a);
+            }
+        }
+        for _ in 0..params.regularise {
+            let next: BTreeMap<u64, V3> = step
+                .iter()
+                .map(|(id, d)| {
+                    let near: Vec<&V3> = around.get(id).map_or_else(Vec::new, |n| n.iter().filter_map(|j| step.get(j)).collect());
+                    if near.is_empty() {
+                        return (*id, *d);
+                    }
+                    let n = f(near.len());
+                    (*id, std::array::from_fn(|k| 0.5 * d[k] + 0.5 * near.iter().map(|p| p[k]).sum::<f64>() / n))
+                })
+                .collect();
+            step = next;
+        }
+        for (id, at) in &now {
+            let (d, fade) = (step[id], lock_weights[id]);
             if let Some(p) = self.model.vertices.get_mut(id) {
-                for k in 0..3 {
-                    p[k] = at[k] + fade * strength * (right[k] * along_right + up[k] * along_up);
-                }
+                *p = [at[0] + d[0] * fade, at[1] + d[1] * fade, at[2] + d[2] * fade];
             }
         }
         Ok(())
