@@ -387,6 +387,25 @@ tool missed, (d) tool not doing what it claims.
     27-vertex rim. The fix needs a region remesh round the eye, and lid
     thickness and corner folds come after that.
   - Saved as `hd2-g1-lids-wip.json`. f1 is still the accepted state.
+- **Face loops and lid slide (8:08 AM AEDT):**
+  - `rim_rings` (PR #513, 5d19dbd3) adds even concentric loops round a
+    selected rim, projected back onto the surface as it was. On a sphere
+    hole with 3 rings over 6 mm, the steps between rings are
+    2 mm ± 0.5 mm. No face folds, there is still one open loop of the same
+    length, and the faults are refused. A general isotropic remesh is kept
+    away from the eyes and mouth because it would destroy these loops.
+  - `lid_open` sliding the skin along the original surface (with a
+    clearance check against the ball, a falloff of at least twice the
+    largest rim move, and skin following the nearest rim edge rather than
+    a blend from across the opening) is parked on `mesh-lid-slide-wip`.
+    Its ringed-eye test still fails: the 4 mm ripple max goes from 23° to
+    85–95°. With a test eye whose skin wraps the ball, it starts at 86°
+    (the crease where the wrap meets the flat skin) and reaches 171°, a
+    fold about 10 mm from centre on the diagonals. The corner rim moves
+    (about 7 mm) are much bigger than the lid moves, and the skin can't
+    follow that difference without folding. (a)
+  - Not started: rings and lids on hd2, lid thickness and corner folds,
+    the chin region remesh, the span-targeted move, undo persistence.
 - **Stacked CI (6:00 AM AEDT):** stacked PRs do get CI (`pull_request`, no
   branch filter).
   - `lint-from-master` failed on `document.rs` over 100 KiB from #453
