@@ -152,7 +152,7 @@ pub fn load_manifest(
         let id = field("id");
         let doc = field("doc");
         let path = root.join(&doc);
-        let mesh = match std::fs::read_to_string(&path)
+        let mut mesh = match std::fs::read_to_string(&path)
             .map_err(|err| format!("{}: {err}", path.display()))
             .and_then(|t| Mesh::load_text(&t))
         {
@@ -169,6 +169,25 @@ pub fn load_manifest(
                     name.clone(),
                     Region::from_value(r).map_err(|err| format!("{id} {name}: {err}"))?,
                 );
+            }
+        }
+        // Name a part from an existing region's vertices, so a carved
+        // feature can be labelled for an attachment check that measures a part.
+        if let Some(Value::Object(pairs)) = e.get("parts_from") {
+            for (part, from) in pairs {
+                let from = from
+                    .as_str()
+                    .ok_or_else(|| format!("{id} parts_from.{part} is a region name"))?;
+                let region = regions
+                    .get(from)
+                    .ok_or_else(|| format!("{id} parts_from.{part}: no region {from}"))?;
+                let ids: Vec<u64> = region
+                    .vertices(&mesh)
+                    .map_err(|err| format!("{id} parts_from.{part}: {err}"))?
+                    .into_iter()
+                    .collect();
+                mesh.add_part(part, None, &ids, &[])
+                    .map_err(|err| format!("{id} parts_from.{part}: {err}"))?;
             }
         }
         let labels = e

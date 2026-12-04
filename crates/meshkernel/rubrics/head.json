@@ -188,8 +188,9 @@
       "axis": 2
      }
     },
-    "min": 0.52,
-    "max": 0.72
+    "target": 0.64,
+    "tolerance": 0.04,
+    "reference_key": "mouth_line"
    },
    "detects": [
     "mouth_line"
