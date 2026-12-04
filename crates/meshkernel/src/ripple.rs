@@ -23,6 +23,9 @@ pub struct ScaleSummary {
     pub max: f64,
     /// The vertex with the largest angle and where it is.
     pub worst: Option<(u64, [f64; 3])>,
+    /// How many vertices were scored at this scale (the rest were left out
+    /// as intended form).
+    pub scored: usize,
 }
 
 /// The measure over a scope.
@@ -80,6 +83,16 @@ impl Mesh {
     /// of the scope does not bias the angle.
     #[must_use]
     pub fn ripple(&self, scope: &BTreeSet<u64>, scales: &[f64]) -> Ripple {
+        self.ripple_excluding(scope, scales, &BTreeSet::new())
+    }
+
+    /// [`Mesh::ripple`] that leaves out intended form: at each scale, a
+    /// vertex within that scale of any vertex in `seeds` (an opening's rim,
+    /// a marked crease such as a lip parting) is not scored, because its
+    /// neighbourhood holds the crease. Left-out angles read 0 in
+    /// `per_vertex` and are not in the summaries.
+    #[must_use]
+    pub fn ripple_excluding(&self, scope: &BTreeSet<u64>, scales: &[f64], seeds: &BTreeSet<u64>) -> Ripple {
         let every: BTreeSet<u64> = self.model.vertices.keys().copied().collect();
         let normals = self.normals_at(&every);
         let areas = self.vertex_areas();
@@ -122,17 +135,52 @@ impl Mesh {
                 .collect();
             per_vertex.insert(*v, angles);
         }
+        let mut seed_grid: BTreeMap<[i64; 3], Vec<[f64; 3]>> = BTreeMap::new();
+        for v in seeds {
+            if let Some(p) = self.model.vertices.get(v) {
+                seed_grid.entry(cell_of(*p, reach)).or_default().push(*p);
+            }
+        }
+        let mut masked: BTreeMap<u64, Vec<bool>> = BTreeMap::new();
+        if !seed_grid.is_empty() {
+            for (v, angles) in &mut per_vertex {
+                let Some(at) = self.model.vertices.get(v) else { continue };
+                let home = cell_of(*at, reach);
+                let mut nearest = f64::MAX;
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            for q in seed_grid.get(&[home[0] + dx, home[1] + dy, home[2] + dz]).map_or(&[][..], |l| &l[..]) {
+                                let gap = sub(*q, *at);
+                                nearest = nearest.min(dot(gap, gap).sqrt());
+                            }
+                        }
+                    }
+                }
+                let out: Vec<bool> = scales.iter().map(|r| nearest <= *r).collect();
+                for (a, o) in angles.iter_mut().zip(&out) {
+                    if *o {
+                        *a = 0.0;
+                    }
+                }
+                masked.insert(*v, out);
+            }
+        }
         let summary = scales
             .iter()
             .enumerate()
             .map(|(k, scale)| {
-                let mut values: Vec<(f64, u64)> = per_vertex.iter().map(|(v, a)| (a[k], *v)).collect();
+                let mut values: Vec<(f64, u64)> = per_vertex
+                    .iter()
+                    .filter(|(v, _)| !masked.get(*v).is_some_and(|m| m[k]))
+                    .map(|(v, a)| (a[k], *v))
+                    .collect();
                 values.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let count = values.len();
                 let mean = values.iter().map(|x| x.0).sum::<f64>() / f64::from(u32::try_from(count.max(1)).unwrap_or(u32::MAX));
                 let p95 = values.get(count.saturating_sub(1) * 95 / 100).map_or(0.0, |x| x.0);
                 let worst = values.last().and_then(|(_, v)| self.model.vertices.get(v).map(|p| (*v, *p)));
-                ScaleSummary { scale: *scale, mean, p95, max: values.last().map_or(0.0, |x| x.0), worst }
+                ScaleSummary { scale: *scale, mean, p95, max: values.last().map_or(0.0, |x| x.0), worst, scored: count }
             })
             .collect();
         Ripple { scales: summary, per_vertex }

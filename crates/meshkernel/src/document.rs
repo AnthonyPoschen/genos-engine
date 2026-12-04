@@ -1111,7 +1111,7 @@ fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Strin
 /// `ripple_report`: a multi-scale ripple and banding measure over a scope,
 /// worst vertices, and an optional heat png from a region's view.
 fn ripple_report_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "part", "all", "scales", "limit", "top", "region", "png", "size", "within"])?;
+    only(command, &["command", "part", "all", "scales", "limit", "top", "region", "png", "size", "within", "exclude_intended", "exclude_openings", "exclude_parts"])?;
     let scope: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) {
         mesh.model.vertices.keys().copied().collect()
     } else if let Some(name) = command.get("part").and_then(Value::as_str) {
@@ -1123,7 +1123,22 @@ fn ripple_report_command(mesh: &Mesh, command: &Value) -> Result<Value, String> 
     };
     let scales: Vec<f64> = if command.get("scales").is_some() { ids_f64(command, "scales")? } else { vec![0.004, 0.008, 0.016, 0.032] };
     let limit = number(command, "limit", 4.0)?;
-    let ripple = mesh.ripple(&scope, &scales);
+    let mut scope = scope;
+    if let Some(names) = command.get("exclude_parts").and_then(Value::as_array) {
+        for name in names {
+            let name = name.as_str().ok_or("exclude_parts lists part names")?;
+            let part = mesh.parts.get(name).ok_or_else(|| format!("no part {name}"))?;
+            scope.retain(|v| !part.vertices.contains(v));
+        }
+    }
+    let mut seeds = std::collections::BTreeSet::new();
+    if command.get("exclude_intended").and_then(Value::as_bool) == Some(true) {
+        seeds.extend(mesh.feature_zone());
+    }
+    if command.get("exclude_openings").and_then(Value::as_bool) == Some(true) {
+        seeds.extend(mesh.boundary_edges().into_iter().flatten());
+    }
+    let ripple = mesh.ripple_excluding(&scope, &scales, &seeds);
     let top = usize::try_from(count(command, "top", 6)?).unwrap_or(6);
     let mut worst: Vec<(f64, u64, usize)> = ripple.per_vertex.iter().flat_map(|(v, a)| a.iter().enumerate().map(move |(k, x)| (*x, *v, k))).collect();
     worst.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -1165,6 +1180,7 @@ fn ripple_report_command(mesh: &Mesh, command: &Value) -> Result<Value, String> 
             ("p95_deg", float(s.p95)),
             ("max_deg", float(s.max)),
             ("flagged", size(flagged(k))),
+            ("scored", size(s.scored)),
             ("worst_at", s.worst.map_or(Value::Null, |(_, p)| array(p.iter().map(|c| float(*c)).collect()))),
         ])).collect())),
         ("index_deg", float(ripple.index())),
