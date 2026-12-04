@@ -209,6 +209,24 @@ fn seams_unwrap_and_pack_are_commands_that_measure_and_undo() {
 }
 
 #[test]
+fn a_rounded_bevel_command_reports_the_mesh_check() {
+    let mut docs = Documents::new();
+    open(&mut docs, "crate", CUBE);
+    let twin = starting_mesh(&json(CUBE)).unwrap_or_default();
+    let top = twin.model.faces.values().find(|c| c.iter().all(|v| twin.model.vertices.get(v).is_some_and(|p| p[1] > 0.0))).cloned().unwrap_or_default();
+    let rim: Vec<String> = (0..4).map(|i| format!("[{},{}]", top[i], top[(i + 1) % 4])).collect();
+    let rim = rim.join(",");
+    let said = run(&mut docs, "crate", &format!(r#"{{"command":"bevel_edges","edges":[{rim}],"width":0.25,"segments":6,"profile":0.5}}"#)).unwrap_or(Value::Null);
+    assert_eq!(said.get("added_faces").and_then(Value::as_array).map(<[Value]>::len), Some(24));
+    let check = said.get("check").cloned().unwrap_or(Value::Null);
+    assert_eq!(check.get("failures").and_then(Value::as_array).map(<[Value]>::len), Some(0), "{check:?}");
+    assert_eq!(check.get("boundary_edges").and_then(Value::as_u64), Some(0));
+    assert_eq!(check.get("faces").and_then(Value::as_u64), Some(30));
+    assert!(run(&mut docs, "crate", &format!(r#"{{"command":"bevel_edges","edges":[{rim}],"width":0.1,"segments":0}}"#)).is_err_and(|e| e.contains("segments")));
+    assert!(run(&mut docs, "crate", &format!(r#"{{"command":"bevel_edges","edges":[{rim}],"width":0.1,"profile":2}}"#)).is_err_and(|e| e.contains("profile")));
+}
+
+#[test]
 fn unwrap_uvs_on_a_closed_sphere_with_no_seams_cuts_it_and_passes() {
     let mut docs = Documents::new();
     open(&mut docs, "ball", r#"{"primitive":{"kind":"uv_sphere","radius":1,"segments":16,"rings":8}}"#);
