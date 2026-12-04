@@ -3,9 +3,11 @@
 //! Each selected face splits as Catmull-Clark's topology does (a quad per
 //! corner, meeting at the face centre, through the edge midpoints), but the
 //! new points stay on the old flat faces: smooth or sculpt afterwards. A
-//! face outside the selection that shares a split edge takes the midpoint
-//! into its corner list, so the surface stays closed, with no T-junction
-//! cracks; that face gains a side (a quad becomes a five-sided face).
+//! face outside the selection that shares a split edge is rebuilt as a
+//! transition: quads (and at most one triangle) around a new centre, through
+//! the midpoints, so the surface stays closed with no T-junction cracks and
+//! no five- or six-sided faces, whose fan triangulation shades as stair
+//! steps along the edge of the subdivided area once it is smoothed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -79,7 +81,7 @@ impl Mesh {
             }
             if grew {
                 self.model.uvs.remove(&face);
-                self.model.faces.insert(face, out);
+                self.close_with_transition(face, &corners, &out, &mut change)?;
             }
         }
         let mut added = BTreeSet::new();
@@ -114,6 +116,32 @@ impl Mesh {
         Ok(change)
     }
 
+    /// Replace `face` (old `corners`, now `ring` with the midpoints in it)
+    /// with pieces around a new centre ([`transition_pieces`]).
+    fn close_with_transition(
+        &mut self,
+        face: u64,
+        corners: &[u64],
+        ring: &[u64],
+        change: &mut Change,
+    ) -> Result<(), String> {
+        let points: Vec<V3> = ring.iter().map(|c| self.position(*c)).collect::<Result<_, _>>()?;
+        let centre = self.new_point_between(corners, centroid(&points));
+        change.added_vertices.push(centre);
+        let pieces = transition_pieces(ring, corners, centre);
+        let mut first = true;
+        for piece in pieces {
+            if first {
+                self.model.faces.insert(face, piece);
+                first = false;
+            } else {
+                let id = self.push_face(piece);
+                change.added_faces.push(id);
+            }
+        }
+        Ok(())
+    }
+
     /// A new vertex at `at` among `sources`: it skins like the first, and
     /// belongs to the parts and objects that hold every source.
     fn new_point_between(&mut self, sources: &[u64], at: V3) -> u64 {
@@ -137,4 +165,35 @@ impl Mesh {
         }
         id
     }
+}
+
+/// The faces that close a ring of old corners and new midpoints around
+/// `centre`. Quads `ring[k], ring[k+1], ring[k+2], centre` for even `k`,
+/// with the ring turned to start at a midpoint, so no quad has a midpoint
+/// as its middle corner (three corners in a line, which shades as a crease);
+/// an odd ring ends in one triangle. When no turn avoids a midpoint in the
+/// middle (midpoints on opposite sides), a fan of triangles.
+fn transition_pieces(ring: &[u64], corners: &[u64], centre: u64) -> Vec<Vec<u64>> {
+    let m = ring.len();
+    let is_mid = |v: u64| !corners.contains(&v);
+    for start in (0..m).filter(|&s| is_mid(ring[s])) {
+        let turned: Vec<u64> = (0..m).map(|i| ring[(start + i) % m]).collect();
+        let mut pieces = Vec::new();
+        let mut k = 0;
+        let mut clean = true;
+        while k + 2 <= m {
+            if is_mid(turned[k + 1]) {
+                clean = false;
+            }
+            pieces.push(vec![turned[k], turned[k + 1], turned[(k + 2) % m], centre]);
+            k += 2;
+        }
+        if m % 2 == 1 {
+            pieces.push(vec![turned[m - 1], turned[0], centre]);
+        }
+        if clean {
+            return pieces;
+        }
+    }
+    (0..m).map(|i| vec![ring[i], ring[(i + 1) % m], centre]).collect()
 }
