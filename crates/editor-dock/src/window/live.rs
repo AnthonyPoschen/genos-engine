@@ -625,6 +625,12 @@ impl Editor {
         let released = !input.buttons[0] && self.live.prev[0];
         let in_view = viewport.is_some_and(|leaf| inside(leaf.content, x, y));
         self.live.now_ms = input.now_ms;
+        // The mesh viewer floats over the viewport and takes the pointer over it.
+        if let Some(leaf) = viewport {
+            if self.viewer_input(leaf.content, input, dx, dy, pressed)? {
+                return Ok(());
+            }
+        }
         if in_view && input.wheel != 0.0 {
             let camera = &mut self.live.camera;
             camera.distance = (camera.distance * 0.88_f32.powf(input.wheel)).clamp(0.5, 500.0);
@@ -804,6 +810,10 @@ impl Editor {
                     Ok(())
                 }
             };
+        }
+        if self.bill().get(row).is_some_and(|line| line.button) {
+            self.live.click = None;
+            return self.open_row(row);
         }
         let now = self.live.now_ms;
         let double = self
@@ -1061,8 +1071,14 @@ impl Editor {
             .collect();
         strokes.extend(self.pulse_strokes(viewport));
         strokes.extend(self.indicator_strokes(viewport));
+        if let Some(panel) = self.viewer_panel(viewport) {
+            strokes.retain(|s| !inside(panel, s.a[0], s.a[1]) && !inside(panel, s.b[0], s.b[1]));
+        }
+        let (floating, floating_strokes) = self.paint_viewer(viewport);
+        strokes.extend(floating_strokes);
         let mut rects = reorder(rects);
         rects.extend(reorder(over));
+        rects.extend(reorder(floating));
         EditorPaint {
             rects,
             strokes,
@@ -1111,6 +1127,13 @@ impl Editor {
         let shown = self.bill_capacity(content);
         let mut y = content.y + PANEL_TOP;
         for line in bill.iter().skip(first).take(shown) {
+            if line.button {
+                let rect = Rect { x: content.x + 6.0, y: y + 1.0, w: content.w - 12.0, h: ROW_H - 2.0 };
+                fill(out, rect, BUTTON);
+                text(out, &format!("{}  {}", line.label, line.value), rect.x + 8.0, y + 2.0, LINK, rect.w - 16.0);
+                y += ROW_H;
+                continue;
+            }
             text(out, &line.label, content.x + 6.0, y + 2.0, DIM, clip);
             let color = if line.opens.is_some() { LINK } else { TEXT };
             text(

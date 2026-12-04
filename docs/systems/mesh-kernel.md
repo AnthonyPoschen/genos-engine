@@ -53,6 +53,7 @@ After each operation a closed mesh is still closed and consistently wound. The t
 ## Not yet
 
 - Rounded bevels (more than one segment), a bevel that ends mid-surface, a bevel by vertex or by width per edge, bridge, merge by selection, and the rest of the modelling list.
+- The editor's mesh viewer draws strokes only (wire, shaded front-face edges, seams, bones, weights). Next: draw the document through the real renderer, filled and shaded, so PBR materials show as they will in game, in a floating viewport with the same orbit camera and overlays on top.
 - Saving a native document to a workspace or to the source format (ADR 0044).
 - An inverse per `Change`, so one named earlier edit can be undone.
 - Booleans and subdivision (stage 11). In the UV stage: choosing seams automatically (an agent marks them), island rotation and hole filling in the pack, a conformal map that also keeps area (it is conformal, so a sphere's density ratio is 9.6; see `tests/unwrap.rs`), and island margins in texels.

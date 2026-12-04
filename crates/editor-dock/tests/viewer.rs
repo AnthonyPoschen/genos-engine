@@ -1,0 +1,194 @@
+//! The mesh viewer: the Open mesh button, the panel's overlays and check
+//! list, a live edit landing in the picture, and that it only reads.
+
+#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use genos_editor_dock::{Editor, EditorInput, MeshSource};
+use genos_scene::{Floor, MeshSnapshot, Model, Scene, SnapshotBone, SnapshotCheck, Vec3, DOCUMENT_SOURCE};
+
+const VIEW: [f32; 2] = [1280.0, 720.0];
+/// The fake document is shared, so the tests that move it take turns.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn turn() -> std::sync::MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+/// The revision of the fake document `box`. Revision 2 has one more face.
+static REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn names() -> Vec<String> {
+    vec!["box".to_owned(), "other".to_owned()]
+}
+
+fn revision(name: &str) -> Option<u64> {
+    (name == "box").then(|| REVISION.load(Ordering::SeqCst)).or_else(|| (name == "other").then_some(1))
+}
+
+fn snapshot(name: &str) -> Result<MeshSnapshot, String> {
+    let at = revision(name).ok_or_else(|| format!("{name} is not an open mesh document"))?;
+    let mut faces = vec![vec![0, 1, 2, 3]];
+    if at >= 2 {
+        faces.push(vec![4, 5, 6, 7]);
+        faces.push(vec![0, 1, 5, 4]);
+    }
+    let positions = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [0.0, 1.0, 1.0],
+    ];
+    Ok(MeshSnapshot {
+        name: name.to_owned(),
+        kind: "native".into(),
+        revision: at,
+        weights: vec![Some((0, 0.9)); positions.len()],
+        positions,
+        faces,
+        seams: vec![[0, 1]],
+        bones: vec![SnapshotBone { name: "root".into(), head: [0.5, 0.0, 0.5], tail: Some([0.5, 1.0, 0.5]), parent: None }],
+        checks: vec![
+            SnapshotCheck { name: "topology".into(), ok: at >= 2, detail: "boundary loops".into() },
+            SnapshotCheck { name: "skin".into(), ok: true, detail: "ok".into() },
+        ],
+    })
+}
+
+const SOURCE: MeshSource = MeshSource { names, revision, snapshot };
+
+fn model(name: &str, source: &str) -> Model {
+    Model {
+        name: name.to_owned(),
+        asset: String::new(),
+        source: source.to_owned(),
+        translation: [1.0, 0.0, 1.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+        vertices: 8,
+        submeshes: 1,
+        triangles: 12,
+        materials: Vec::new(),
+        clips: Vec::new(),
+        joints: Vec::new(),
+        skeleton: String::new(),
+        center: [1.0, 0.5, 1.0],
+        half: [0.5; 3],
+    }
+}
+
+fn editor() -> Editor {
+    let floor = Floor { position: Vec3::ZERO, half_x: 6.0, half_z: 6.0, color: [0.6; 3] };
+    let mut scene = Scene::from_lists(floor, Vec::new(), Vec::new(), Vec::new());
+    scene.spawn_model(model("box", &format!("{DOCUMENT_SOURCE}box"))).expect("placed");
+    scene.spawn_model(model("crate", "gltf")).expect("cooked");
+    let mut editor = Editor::new();
+    editor.open_scene(scene);
+    editor.set_viewport(VIEW);
+    editor.set_mesh_source(SOURCE);
+    editor
+}
+
+fn viewer(editor: &Editor) -> genos_json::Value {
+    genos_json::parse(&editor.inspect()).expect("json").get("viewer").expect("viewer").clone()
+}
+
+fn frame(editor: &mut Editor, at: [f32; 2], left: bool, now_ms: u64) {
+    editor.input(&EditorInput { x: at[0], y: at[1], buttons: [left, false, false], now_ms, ..EditorInput::default() }).expect("input");
+}
+
+#[test]
+fn a_mesh_backed_object_has_an_open_mesh_button_and_a_cooked_one_does_not() {
+    let mut editor = editor();
+    editor.drive(r#"{"do":"select_name","name":"crate"}"#).expect("select");
+    assert!(editor.bill_pixel("Open mesh").is_none());
+    editor.drive(r#"{"do":"select_name","name":"box"}"#).expect("select");
+    let at = editor.bill_pixel("Open mesh").expect("a button");
+    assert_eq!(viewer(&editor).get("open").and_then(genos_json::Value::as_bool), Some(false));
+    frame(&mut editor, at, true, 0);
+    frame(&mut editor, at, false, 30);
+    assert_eq!(editor.viewer_document(), Some("box"));
+    let state = viewer(&editor);
+    assert_eq!(state.get("doc").and_then(genos_json::Value::as_str), Some("box"));
+    assert_eq!(state.get("vertices").and_then(genos_json::Value::as_i64), Some(8));
+}
+
+#[test]
+fn the_panel_draws_strokes_for_each_overlay_and_lists_the_checks() {
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    let count = |editor: &mut Editor| editor.paint().strokes.len();
+    editor.drive(r#"{"do":"viewer_view","bones":false,"seams":false,"weights":false,"wire":false}"#).expect("view");
+    let solid = count(&mut editor);
+    editor.drive(r#"{"do":"viewer_view","wire":true}"#).expect("wire");
+    let wire = count(&mut editor);
+    editor.drive(r#"{"do":"viewer_view","seams":true}"#).expect("seams");
+    let seams = count(&mut editor);
+    editor.drive(r#"{"do":"viewer_view","bones":true}"#).expect("bones");
+    let bones = count(&mut editor);
+    editor.drive(r#"{"do":"viewer_view","weights":true}"#).expect("weights");
+    let weights = count(&mut editor);
+    assert!(wire > 0 && seams > wire && bones > seams && weights > bones, "{solid} {wire} {seams} {bones} {weights}");
+    let state = viewer(&editor);
+    let checks = state.get("checks").and_then(genos_json::Value::as_array).expect("checks");
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0].get("ok").and_then(genos_json::Value::as_bool), Some(false));
+}
+
+#[test]
+fn an_edit_that_lands_while_the_viewer_is_open_shows_the_next_frame() {
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    let before = editor.paint();
+    assert_eq!(viewer(&editor).get("updates").and_then(genos_json::Value::as_i64), Some(0));
+    REVISION.store(2, Ordering::SeqCst);
+    let after = editor.paint();
+    let state = viewer(&editor);
+    assert_eq!(state.get("revision").and_then(genos_json::Value::as_i64), Some(2));
+    assert_eq!(state.get("faces").and_then(genos_json::Value::as_i64), Some(3));
+    assert_eq!(state.get("updates").and_then(genos_json::Value::as_i64), Some(1));
+    assert_ne!(before.strokes, after.strokes, "the picture changed");
+    REVISION.store(1, Ordering::SeqCst);
+}
+
+#[test]
+fn the_panel_orbits_with_a_drag_and_closes_and_leaves_the_scene_alone() {
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    let scene = editor.scene().clone();
+    let camera = editor.camera();
+    editor.open_viewer("box").expect("open");
+    let yaw = viewer(&editor).get("yaw").and_then(genos_json::Value::as_f64).expect("yaw");
+    // The panel's picture is in the viewport's top right corner.
+    let content = editor.paint().viewport;
+    let at = [content.x + content.w - 8.0 - 270.0, content.y + 200.0];
+    frame(&mut editor, at, true, 0);
+    frame(&mut editor, [at[0] + 40.0, at[1]], true, 20);
+    frame(&mut editor, [at[0] + 40.0, at[1]], false, 40);
+    let turned = viewer(&editor).get("yaw").and_then(genos_json::Value::as_f64).expect("yaw");
+    assert!((turned - yaw - 0.4).abs() < 1.0e-3, "{yaw} {turned}");
+    assert_eq!(editor.camera(), camera, "the scene camera did not move");
+    assert!(*editor.scene() == scene, "the viewer wrote nothing");
+    editor.close_viewer();
+    assert!(editor.viewer_document().is_none());
+}
+
+#[test]
+fn opening_a_document_that_is_not_open_is_an_error_and_the_next_button_steps_documents() {
+    let mut editor = editor();
+    assert!(editor.open_viewer("ghost").is_err());
+    editor.open_viewer("box").expect("open");
+    editor.drive(r#"{"do":"viewer_step"}"#).expect("next");
+    assert_eq!(editor.viewer_document(), Some("other"));
+    let mut bare = Editor::new();
+    assert!(bare.open_viewer("box").is_err());
+}

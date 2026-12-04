@@ -548,12 +548,11 @@ pub fn reply(handle: SceneHandle, doc: &str, soup_revision: u64, model: Option<&
     )
 }
 
-#[allow(clippy::cast_possible_truncation)]
-const fn narrow_one(value: f64) -> f32 {
-    value as f32
+pub(crate) fn narrow_one(value: f64) -> f32 {
+    genos_math::f32_from_f64(value)
 }
 
-fn narrow(point: [f64; 3]) -> [f32; 3] {
+pub(crate) fn narrow(point: [f64; 3]) -> [f32; 3] {
     [
         narrow_one(point[0]),
         narrow_one(point[1]),
