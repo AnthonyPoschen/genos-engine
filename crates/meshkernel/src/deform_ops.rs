@@ -86,8 +86,11 @@ impl Brush {
             "flatten" => Ok(Self::Flatten),
             "pinch" => Ok(Self::Pinch),
             "draw" => Ok(Self::Draw),
+            "grab" => Ok(Self::Grab),
+            "crease" => Ok(Self::Crease),
+            "smooth" => Ok(Self::Smooth),
             other => Err(format!(
-                "brush is inflate, flatten, pinch or draw, not {other}"
+                "brush is inflate, flatten, pinch, draw, grab, crease or smooth, not {other}"
             )),
         }
     }

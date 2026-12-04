@@ -180,3 +180,13 @@ fn smooth_brush_pulls_a_spike_down() {
         "only the spike is under the brush, at full weight"
     );
 }
+
+#[test]
+fn every_brush_kind_parses_by_name() {
+    for name in [
+        "inflate", "flatten", "pinch", "draw", "grab", "crease", "smooth",
+    ] {
+        assert!(Brush::parse(name).is_ok(), "{name}");
+    }
+    assert!(Brush::parse("scrape").is_err());
+}
