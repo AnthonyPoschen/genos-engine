@@ -27,6 +27,11 @@ impl Editable for Mesh {
         self.prune_selection();
         Ok(reply)
     }
+
+    /// Selecting (and saving a selection) is not an undo step of its own.
+    fn undoable_change(&self, before: &Self) -> bool {
+        !self.same_except_selection(before)
+    }
 }
 
 /// A mesh to open: `{}` is empty, `{"primitive": {...}}` is a primitive and

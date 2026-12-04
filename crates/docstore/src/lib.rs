@@ -30,6 +30,14 @@ pub trait Editable: Clone + PartialEq {
     /// # Errors
     /// The command is malformed or refused; the caller restores the document.
     fn run(&mut self, command: &Value) -> Result<(String, Value), String>;
+
+    /// Whether going from `before` to `self` is worth an undo step. A kind
+    /// whose state carries something cheap and transient (a selection) says
+    /// no for changes to only that: the change is journaled but rides with
+    /// the next real edit, so undo always takes back real work.
+    fn undoable_change(&self, before: &Self) -> bool {
+        self != before
+    }
 }
 
 /// One recorded edit.
@@ -154,10 +162,12 @@ impl<T: Editable> Store<T> {
             }
         }
         if doc.value != before {
-            doc.history.push(before);
-            doc.future.clear();
-            if doc.history.len() > HISTORY {
-                doc.history.remove(0);
+            if doc.value.undoable_change(&before) {
+                doc.history.push(before);
+                doc.future.clear();
+                if doc.history.len() > HISTORY {
+                    doc.history.remove(0);
+                }
             }
             doc.journal.push(Entry { author: author.to_owned(), commands: names, before: doc.revision, after: doc.revision + 1 });
             doc.revision += 1;

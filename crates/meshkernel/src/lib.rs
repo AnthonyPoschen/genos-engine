@@ -104,6 +104,22 @@ impl Default for Mesh {
 }
 
 impl Mesh {
+    /// Equal in everything but the selection and saved selections.
+    #[must_use]
+    pub fn same_except_selection(&self, other: &Self) -> bool {
+        self.model == other.model
+            && self.seams == other.seams
+            && self.parts == other.parts
+            && self.slots == other.slots
+            && self.references == other.references
+            && self.multires == other.multires
+            && self.mask == other.mask
+            && self.checkpoints == other.checkpoints
+            && self.current_checkpoint == other.current_checkpoint
+            && self.next_vertex == other.next_vertex
+            && self.next_face == other.next_face
+    }
+
     /// An empty mesh. The first vertex and face are id 1.
     #[must_use]
     pub fn new() -> Self {
