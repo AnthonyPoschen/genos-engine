@@ -246,4 +246,29 @@ mod tests {
         assert!(snap_to_edges(&picture(0), &[[1.0, 1.0]], 5.0, false).is_err());
         assert!(snap_to_edges(&picture(0), &rough(0.0), 0.5, true).is_err());
     }
+
+    /// A soft, low-contrast photo: the edge ramps over 12 pixels between
+    /// 100 and 130, with noise of 12 levels on top.
+    fn soft_photo() -> Image {
+        let (width, height) = (160_u32, 100_u32);
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let base = 100 + x.saturating_sub(74).min(12) * 30 / 12;
+                let value = u8::try_from(base + (x * 7 + y * 13) % 12).unwrap_or(255);
+                pixels.extend_from_slice(&[value, value, value, 255]);
+            }
+        }
+        Image { width, height, pixels }
+    }
+
+    #[test]
+    fn a_soft_low_contrast_edge_is_found_near_its_middle_or_left_alone() {
+        let line: Vec<[f64; 2]> = (10..90).step_by(10).map(|y| [68.0, f64::from(y)]).collect();
+        let snapped = snap_to_edges(&soft_photo(), &line, 14.0, false).unwrap_or_default();
+        for found in snapped.iter().filter(|s| s.strength > 0.0) {
+            assert!((found.point[0] - 80.0).abs() < 4.5, "{found:?}");
+        }
+        assert!(snapped.iter().filter(|s| s.strength > 0.0).count() >= 6, "a soft edge was missed: {snapped:?}");
+    }
 }
