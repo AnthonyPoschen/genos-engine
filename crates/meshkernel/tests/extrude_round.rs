@@ -8,18 +8,20 @@ use genos_meshkernel::primitives;
 
 /// The spread of the raised rim's distance from the axis, as a share of its
 /// mean: 0 is a perfect circle.
-fn rim_spread(round: Option<u32>) -> f64 {
+fn rim_spread(patch: f64, round: Option<u32>) -> f64 {
     let mut docs = Documents::new();
     docs.open("g", primitives::grid(2.0, 2.0, 16, 16).unwrap_or_default())
         .ok();
     let mut go = |text: &str| docs.execute("g", "agent", &parse(text).unwrap_or(Value::Null), None);
-    let pick = r#"{"command":"select","by":"sphere","center":[0,0,0],"radius":[0.3,1,0.3]}"#;
+    let pick = format!(
+        r#"{{"command":"select","by":"sphere","center":[0,0,0],"radius":[{patch},1,{patch}]}}"#
+    );
     assert!(go(r#"{"command":"select_mode","mode":"face"}"#).is_ok());
     assert!(
         go(r#"{"command":"select","by":"sphere","center":[0,0,0],"radius":[0.8,1,0.8]}"#).is_ok()
     );
     assert!(go(r#"{"command":"select_subdivide"}"#).is_ok());
-    assert!(go(pick).is_ok());
+    assert!(go(&pick).is_ok());
     let extrude = match round {
         Some(n) => {
             format!(r#"{{"command":"select_extrude","direction":[0,0.2,0],"round_outline":{n}}}"#)
@@ -39,7 +41,9 @@ fn rim_spread(round: Option<u32>) -> f64 {
         let p: Vec<f64> = list.iter().filter_map(Value::as_f64).collect();
         if p[1] > 0.1 {
             let turn = (p[2].atan2(p[0]) / std::f64::consts::TAU + 0.5) * 32.0;
-            let bin = (0..32_usize).find(|b| f64::from(u32::try_from(*b + 1).unwrap_or(32)) > turn).unwrap_or(31);
+            let bin = (0..32_usize)
+                .find(|b| f64::from(u32::try_from(*b + 1).unwrap_or(32)) > turn)
+                .unwrap_or(31);
             outer[bin] = outer[bin].max(p[0].hypot(p[2]));
         }
     }
@@ -51,12 +55,17 @@ fn rim_spread(round: Option<u32>) -> f64 {
 
 #[test]
 fn round_outline_makes_the_raised_rim_round() {
-    let stepped = rim_spread(None);
-    let round = rim_spread(Some(20));
-    assert!(round < 0.6 * stepped, "stepped {stepped}, round {round}");
+    for patch in [0.3, 0.55] {
+        let stepped = rim_spread(patch, None);
+        let round = rim_spread(patch, Some(20));
+        assert!(
+            round < 0.6 * stepped,
+            "patch {patch}: stepped {stepped}, round {round}"
+        );
+    }
 }
 
 #[test]
 fn round_outline_zero_is_off() {
-    assert!((rim_spread(Some(0)) - rim_spread(None)).abs() < 1e-12);
+    assert!((rim_spread(0.3, Some(0)) - rim_spread(0.3, None)).abs() < 1e-12);
 }
