@@ -87,15 +87,9 @@ pub struct LoopProfile {
 }
 
 impl Mesh {
-    /// The rim: selected edges, else the outline of selected faces, ordered
-    /// from the vertex nearest `start`. Returns the order and whether it closes.
-    fn rim(
-        &self,
-        start: [f64; 3],
-        toward: Option<[f64; 3]>,
-        reverse: bool,
-    ) -> Result<(Vec<u64>, bool), String> {
-        let edges: BTreeSet<[u64; 2]> = if self.selection.faces.is_empty() {
+    /// The selected edges, or the outline of the selected faces.
+    fn rim_edges(&self) -> BTreeSet<[u64; 2]> {
+        if self.selection.faces.is_empty() {
             self.selection.edges.clone()
         } else {
             let mut uses: BTreeMap<[u64; 2], usize> = BTreeMap::new();
@@ -111,7 +105,18 @@ impl Mesh {
                 .filter(|(_, n)| *n == 1)
                 .map(|(e, _)| e)
                 .collect()
-        };
+        }
+    }
+
+    /// The rim: selected edges, else the outline of selected faces, ordered
+    /// from the vertex nearest `start`. Returns the order and whether it closes.
+    fn rim(
+        &self,
+        start: [f64; 3],
+        toward: Option<[f64; 3]>,
+        reverse: bool,
+    ) -> Result<(Vec<u64>, bool), String> {
+        let edges = self.rim_edges();
         let mut next: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for [a, b] in &edges {
             next.entry(*a).or_default().push(*b);
@@ -120,6 +125,28 @@ impl Mesh {
         if next.is_empty() {
             return Err("loop_profile needs a selected edge chain or face patch".into());
         }
+        // Several loops (an annulus has two): keep the one nearest `start`.
+        let near = |v: &u64| {
+            self.model
+                .vertices
+                .get(v)
+                .map_or(f64::MAX, |p| length(sub(*p, start)))
+        };
+        let seed = next
+            .keys()
+            .copied()
+            .min_by(|a, b| near(a).total_cmp(&near(b)))
+            .ok_or("empty rim")?;
+        let mut piece = BTreeSet::from([seed]);
+        let mut queue = vec![seed];
+        while let Some(v) = queue.pop() {
+            for n in next.get(&v).into_iter().flatten() {
+                if piece.insert(*n) {
+                    queue.push(*n);
+                }
+            }
+        }
+        next.retain(|v, _| piece.contains(v));
         if next.values().any(|n| n.len() > 2) {
             return Err(
                 "the rim branches: select one edge chain (no vertex with three rim edges)".into(),
@@ -134,12 +161,6 @@ impl Mesh {
         if !closed && ends.len() != 2 {
             return Err("select one edge chain: it has more than two ends".into());
         }
-        let near = |v: &u64| {
-            self.model
-                .vertices
-                .get(v)
-                .map_or(f64::MAX, |p| length(sub(*p, start)))
-        };
         let first = if closed {
             next.keys()
                 .copied()

@@ -132,3 +132,23 @@ fn toward_sets_which_way_round_t_runs() {
     let (plus, minus) = rise_at("[0,0,-0.5]");
     assert!(minus > 0.15 && plus < 0.05, "toward -z: {plus} {minus}");
 }
+
+#[test]
+fn of_two_loops_the_one_nearest_start_is_shaped() {
+    let mut docs = grid();
+    assert!(go(&mut docs, r#"{"command":"select_mode","mode":"face"}"#).is_ok());
+    assert!(go(
+        &mut docs,
+        r#"{"command":"select","by":"sphere","center":[0,0,0],"radius":[0.6,1,0.6]}"#
+    )
+    .is_ok());
+    assert!(go(&mut docs, r#"{"command":"select","by":"sphere","op":"subtract","center":[0,0,0],"radius":[0.3,1,0.3]}"#).is_ok());
+    assert!(go(
+        &mut docs,
+        r#"{"command":"select_loop_profile","start":[0.25,0,0],"height":[[0,0.1]]}"#
+    )
+    .is_ok());
+    let p = points(&mut docs);
+    assert!(highest_near(&p, 0.25, 0.0) > 0.09);
+    assert!(highest_near(&p, 0.6, 0.0) < 0.01);
+}
