@@ -21,6 +21,7 @@ mod pack;
 mod solve;
 pub mod primitives;
 pub mod skin;
+mod subdivide;
 pub mod surface;
 mod unwrap;
 mod vec3;
