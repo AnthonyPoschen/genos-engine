@@ -1646,7 +1646,7 @@ fn outline_patch_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Stri
             outline: flip(&patch.outline),
             inner: match &patch.inner {
                 crate::Inner::Parting { line, depth } => crate::Inner::Parting { line: flip_line(line), depth: *depth },
-                other => other.clone(),
+                other @ (crate::Inner::Centre | crate::Inner::Open(_)) => other.clone(),
             },
             ..patch.clone()
         };
@@ -3062,11 +3062,23 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             }
             object([("feature_edges", size(mesh.live_feature_edges().len())), ("zone_vertices", size(mesh.feature_zone().len()))])
         }
+        "nostril_cut" => {
+            only(command, &["command", "center", "facing", "width_mm", "length_mm", "depth_mm"])?;
+            let facing = if command.get("facing").is_some() { Some(vec3(command, "facing", [0.0, -1.0, 0.0])?) } else { None };
+            let change = mesh.nostril_cut(crate::nostril::Nostril {
+                centre: vec3(command, "center", [0.0; 3])?,
+                facing,
+                across: number(command, "width_mm", 0.0)? * 0.0005,
+                along: number(command, "length_mm", 0.0)? * 0.0005,
+                depth: number(command, "depth_mm", 0.0)? * 0.001,
+            })?;
+            with_selection(mesh, &change)
+        }
         "layer_along" => {
             only(command, &["command", "points", "height", "width", "soft", "height_mm", "width_mm", "shoulder_mm"])?;
-            let millimetres = ["height_mm", "width_mm", "shoulder_mm"].iter().any(|k| command.get(*k).is_some());
+            let millimetres = ["height_mm", "width_mm", "shoulder_mm"].iter().any(|k| command.get(k).is_some());
             let layer = if millimetres {
-                if ["height", "width", "soft"].iter().any(|k| command.get(*k).is_some()) {
+                if ["height", "width", "soft"].iter().any(|k| command.get(k).is_some()) {
                     return Err("give height_mm, width_mm and shoulder_mm, or the older height, width and soft, not both".into());
                 }
                 // Millimetres, the whole width: a 4 mm wide strip is flat

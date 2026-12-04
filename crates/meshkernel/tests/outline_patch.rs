@@ -174,7 +174,7 @@ fn opposite_lays_the_mirror_image_across_the_symmetry_plane() {
     let (left, right) = (side(-1.0), side(1.0));
     assert!(!left.is_empty(), "the -x side is patched too");
     let mean = |pts: &[[f64; 3]]| -> [f64; 3] {
-        let n = pts.len().max(1) as f64;
+        let n = f64::from(u32::try_from(pts.len().max(1)).unwrap_or(1));
         [0, 1, 2].map(|k| pts.iter().map(|p| p[k]).sum::<f64>() / n)
     };
     let span = |pts: &[[f64; 3]], k: usize| pts.iter().map(|p| p[k]).fold(f64::MIN, f64::max) - pts.iter().map(|p| p[k]).fold(f64::MAX, f64::min);

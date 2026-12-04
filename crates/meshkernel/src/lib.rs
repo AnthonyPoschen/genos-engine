@@ -34,6 +34,7 @@ mod outline_loop;
 mod surface_path;
 mod knife;
 mod layer_slide;
+pub mod nostril;
 mod outline_patch;
 pub mod trace;
 pub mod edge_snap;
