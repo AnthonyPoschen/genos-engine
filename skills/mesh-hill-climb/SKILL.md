@@ -35,4 +35,4 @@ description: Use when improving a mesh in rounds against reference silhouettes. 
 
 ## Limits
 
-A silhouette can't see eyes or a mouth in a front view, or anything else inside the outline. Use `mesh-critique` for those until a depth or normal reference metric exists. Silhouette IoU changes very little while you carve them.
+A silhouette can't see eyes or a mouth in a front view, or anything else inside the outline. Silhouette IoU barely moves while you carve them; score them with `reference_detail` in a zoomed window (gradient_ncc up, detail_ratio toward 1) and check with `mesh-critique`.

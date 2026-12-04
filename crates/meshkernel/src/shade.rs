@@ -102,23 +102,26 @@ impl Mesh {
         camera
     }
 
-    /// Render the mesh at `size` by `size` pixels.
+    /// Render the mesh at `size` by `size` pixels, under the studio lights, or
+    /// with `headlight` under one light at the camera.
     #[must_use]
-    pub fn shade(&self, camera: &Camera, size: usize) -> Shaded {
+    pub fn shade(&self, camera: &Camera, size: usize, headlight: bool) -> Shaded {
+        let axes = camera.axes();
+        let (right, up, toward) = axes;
+        let half = count(size) / 2.0;
         self.shade_with(
             size,
             size,
             |p| {
-                let (right, up, toward) = camera.axes();
                 let d = sub(p, camera.center);
-                let half = count(size) / 2.0;
                 [
                     half + dot(d, right) / camera.extent * half,
                     half - dot(d, up) / camera.extent * half,
                     dot(d, toward),
                 ]
             },
-            camera.axes(),
+            axes,
+            headlight,
         )
     }
 
@@ -129,6 +132,7 @@ impl Mesh {
         height: usize,
         project: impl Fn(V3) -> [f64; 3],
         axes: (V3, V3, V3),
+        headlight: bool,
     ) -> Shaded {
         let (right, up, toward) = axes;
         let n = width * height;
@@ -184,7 +188,11 @@ impl Mesh {
             let lambert = dot(nrm, key).max(0.0);
             let fill_light = dot(nrm, fill).max(0.0);
             let spec = dot(nrm, half_vector).max(0.0).powi(24);
-            out.shade[i] = (0.16 + 0.68 * lambert + 0.22 * fill_light + 0.12 * spec).min(1.0);
+            out.shade[i] = if headlight {
+                0.15 + 0.85 * dot(nrm, toward).max(0.0)
+            } else {
+                (0.16 + 0.68 * lambert + 0.22 * fill_light + 0.12 * spec).min(1.0)
+            };
         }
         out
     }

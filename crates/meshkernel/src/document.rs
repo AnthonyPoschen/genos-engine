@@ -1448,26 +1448,52 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                 ("references", array(references)),
             ])
         }
+        "reference_detail" => {
+            only(
+                command,
+                &["command", "name", "part", "window", "rows", "bands", "png"],
+            )?;
+            let window = window_of(command)?;
+            let score = mesh.reference_detail(
+                text(command, "name")?,
+                command.get("part").and_then(Value::as_str),
+                &window,
+            )?;
+            let bands = score
+                .bands
+                .iter()
+                .map(|b| {
+                    object([
+                        ("top", float(b.top)),
+                        ("bottom", float(b.bottom)),
+                        ("pixels", size(b.pixels)),
+                        ("gradient_ncc", float(b.gradient_ncc)),
+                        ("detail_ratio", float(b.detail_ratio)),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            let mut reply = object([
+                ("pixels", size(score.pixels)),
+                ("luma_ncc", float(score.luma_ncc)),
+                ("gradient_ncc", float(score.gradient_ncc)),
+                ("detail_ratio", float(score.detail_ratio)),
+                ("bands", array(bands)),
+            ]);
+            if let Some(path) = command.get("png").and_then(Value::as_str) {
+                std::fs::write(path, score.png())
+                    .map_err(|e| format!("could not write {path}: {e}"))?;
+                if let Value::Object(pairs) = &mut reply {
+                    pairs.push(("png".to_owned(), string(path)));
+                }
+            }
+            reply
+        }
         "reference_score" => {
             only(
                 command,
                 &["command", "name", "part", "window", "rows", "bands", "png"],
             )?;
-            let mut window = crate::reference::Window::default();
-            if let Some(items) = command.get("window").and_then(Value::as_array) {
-                let n: Vec<f64> = items.iter().filter_map(Value::as_f64).collect();
-                let [u0, v0, u1, v1] = n[..] else {
-                    return Err("window is [u0, v0, u1, v1] in figure heights".to_owned());
-                };
-                if u1 <= u0 || v1 <= v0 {
-                    return Err("window needs u1 > u0 and v1 > v0".to_owned());
-                }
-                window.rect = [u0, v0, u1, v1];
-            }
-            window.rows = usize::try_from(count(command, "rows", 256)?)
-                .unwrap_or(256)
-                .clamp(8, 2048);
-            window.bands = usize::try_from(count(command, "bands", 16)?).unwrap_or(16);
+            let window = window_of(command)?;
             let score = mesh.reference_score(
                 text(command, "name")?,
                 command.get("part").and_then(Value::as_str),
@@ -1629,7 +1655,16 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             let pixels = usize::try_from(count(command, "size", 768)?)
                 .unwrap_or(768)
                 .clamp(64, 2048);
-            let shaded = mesh.shade(&camera, pixels);
+            let headlight = match command
+                .get("light")
+                .and_then(Value::as_str)
+                .unwrap_or("studio")
+            {
+                "studio" => false,
+                "headlight" => true,
+                other => return Err(format!("light is studio or headlight, not {other}")),
+            };
+            let shaded = mesh.shade(&camera, pixels, headlight);
             let path = text(command, "png")?;
             let normals = command.get("normals").and_then(Value::as_bool) == Some(true);
             std::fs::write(path, shaded.png(normals))
@@ -1763,4 +1798,24 @@ fn slots_json(mesh: &Mesh) -> Value {
             })
             .collect(),
     )
+}
+
+/// The scoring window from `window`, `rows` and `bands`.
+fn window_of(command: &Value) -> Result<crate::reference::Window, String> {
+    let mut window = crate::reference::Window::default();
+    if let Some(items) = command.get("window").and_then(Value::as_array) {
+        let n: Vec<f64> = items.iter().filter_map(Value::as_f64).collect();
+        let [u0, v0, u1, v1] = n[..] else {
+            return Err("window is [u0, v0, u1, v1] in figure heights".to_owned());
+        };
+        if u1 <= u0 || v1 <= v0 {
+            return Err("window needs u1 > u0 and v1 > v0".to_owned());
+        }
+        window.rect = [u0, v0, u1, v1];
+    }
+    window.rows = usize::try_from(count(command, "rows", 256)?)
+        .unwrap_or(256)
+        .clamp(8, 2048);
+    window.bands = usize::try_from(count(command, "bands", 16)?).unwrap_or(16);
+    Ok(window)
 }

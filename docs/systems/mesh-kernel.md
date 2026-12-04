@@ -82,3 +82,7 @@ in a front view); those need a side profile or a depth reference.
 
 `render_view` draws the mesh on the CPU with an orthographic camera: `yaw` 0 looks at the front from +Z and 90 from +X; `pitch` tilts it. It frames the whole mesh, or the selection, or a `center` and `extent` (half the image height in world units) for a close-up of a face, a hand or a boot. Shading is grey clay with smooth vertex normals, a key light from the camera's upper left, a fill from the right and ambient light, so sockets, creases and bulges read. With `normals`, the PNG shows world-space normals as colour. The reply gives the framing it used, the covered pixels, and the pixels that hit a face turned away from the camera (a sign of flipped faces). It is 768 px by default, for critique.
 
+## Interior detail against a reference
+
+A silhouette can't see eye sockets, a nose bridge or lips. `reference_detail` renders the mesh under a headlight in the same height-normalised frame as `reference_score`, and compares it with the reference image's brightness inside both silhouettes, eroded two pixels so the outline doesn't count. It reports `luma_ncc` (do the surfaces face the same way), `gradient_ncc` (are the creases and edges in the same places, by Sobel magnitude), and `detail_ratio` (the mesh's mean gradient over the reference's; below 1 the mesh is smoother), overall and per band. The PNG shows the reference, the mesh, and where the gradients differ: green is an edge the mesh lacks, red is an edge the reference doesn't have.
+

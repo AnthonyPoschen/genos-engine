@@ -17,6 +17,7 @@ mod cleanup_ops;
 mod clothing_ops;
 mod cut;
 pub mod deform_ops;
+pub mod detail_metric;
 mod detail_ops;
 pub mod document;
 mod edit;

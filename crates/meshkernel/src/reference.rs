@@ -38,7 +38,7 @@ impl View {
         }
     }
 
-    fn screen(self, p: [f64; 3]) -> [f64; 2] {
+    pub(crate) fn screen(self, p: [f64; 3]) -> [f64; 2] {
         match self {
             Self::Front => [p[0], p[1]],
             Self::Side => [-p[2], p[1]],
@@ -59,6 +59,8 @@ pub struct Reference {
     pub height: usize,
     /// Row-major, 1 where the figure is.
     pub cells: Vec<u8>,
+    /// Brightness over the same crop, 0 to 255.
+    pub luma: Vec<u8>,
 }
 
 /// How to cut a silhouette out of an image.
@@ -159,6 +161,18 @@ pub(crate) fn cell(value: f64, cap: usize) -> Option<usize> {
 /// The image doesn't decode, the crop is outside it, or nothing differs from
 /// the background.
 pub fn extract(bytes: &[u8], options: Extract) -> Result<(usize, usize, Vec<u8>), String> {
+    extract_with_luma(bytes, options).map(|(w, h, cells, _)| (w, h, cells))
+}
+
+/// As [`extract`], with the image's brightness (0 to 255) over the same crop.
+///
+/// # Errors
+/// As [`extract`].
+#[allow(clippy::type_complexity)]
+pub fn extract_with_luma(
+    bytes: &[u8],
+    options: Extract,
+) -> Result<(usize, usize, Vec<u8>, Vec<u8>), String> {
     let image = genos_load::decode_image(bytes).map_err(|e| format!("image: {e:?}"))?;
     let (iw, ih) = (
         usize::try_from(image.width).unwrap_or(0),
@@ -180,12 +194,15 @@ pub fn extract(bytes: &[u8], options: Extract) -> Result<(usize, usize, Vec<u8>)
     };
     let back = rgb(0, 0);
     let mut mask = vec![0u8; cw * ch];
+    let mut bright = vec![0u8; cw * ch];
     for y in 0..ch {
         for x in 0..cw {
             let p = rgb(x, y);
             let far = (0..3).any(|k| p[k].abs_diff(back[k]) > options.tolerance);
             let sx = if options.mirror { cw - 1 - x } else { x };
             mask[y * cw + sx] = u8::from(far);
+            let sum = u32::from(p[0]) * 3 + u32::from(p[1]) * 6 + u32::from(p[2]);
+            bright[y * cw + sx] = u8::try_from(sum / 10).unwrap_or(u8::MAX);
         }
     }
     for _ in 0..options.open {
@@ -211,14 +228,16 @@ pub fn extract(bytes: &[u8], options: Extract) -> Result<(usize, usize, Vec<u8>)
     }
     let (w, h) = (x1 - x0, y1 - y0);
     let mut cells = Vec::with_capacity(w * h);
+    let mut luma = Vec::with_capacity(w * h);
     for y in y0..y1 {
         cells.extend_from_slice(&mask[y * cw + x0..y * cw + x1]);
+        luma.extend_from_slice(&bright[y * cw + x0..y * cw + x1]);
     }
-    Ok((w, h, cells))
+    Ok((w, h, cells, luma))
 }
 
 /// One pass of 3×3 dilation (`grow`) or erosion; outside the image is empty.
-fn morph(mask: &[u8], w: usize, h: usize, grow: bool) -> Vec<u8> {
+pub(crate) fn morph(mask: &[u8], w: usize, h: usize, grow: bool) -> Vec<u8> {
     let mut out = vec![0u8; w * h];
     for y in 0..h {
         for x in 0..w {
@@ -321,7 +340,7 @@ fn fill_holes(mask: &[u8], width: usize, height: usize) -> Vec<u8> {
 }
 
 /// Grid columns and rows for a window, at least one each.
-fn grid(window: &Window) -> (usize, usize) {
+pub(crate) fn grid(window: &Window) -> (usize, usize) {
     let [u0, v0, u1, v1] = window.rect;
     let rows = window.rows.max(1);
     let aspect = ((u1 - u0) / (v1 - v0).max(1e-9)).max(1e-3);
@@ -370,7 +389,7 @@ impl Mesh {
         options: Extract,
     ) -> Result<&Reference, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("could not read {path}: {e}"))?;
-        let (width, height, cells) = extract(&bytes, options)?;
+        let (width, height, cells, luma) = extract_with_luma(&bytes, options)?;
         let reference = Reference {
             view,
             path: path.to_owned(),
@@ -379,6 +398,7 @@ impl Mesh {
             width,
             height,
             cells,
+            luma,
         };
         self.references.insert(name.to_owned(), reference);
         Ok(&self.references[name])
