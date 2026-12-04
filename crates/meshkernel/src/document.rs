@@ -196,12 +196,14 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             only(command, &["command", "faces", "texture_size", "within"])?;
             let faces = if command.get("faces").is_some() { ids(command, "faces")? } else { Vec::new() };
             let texture = number(command, "texture_size", 1024.0)?;
-            let Some(within) = command.get("within").filter(|w| w.as_bool() != Some(false)) else {
+            // Within the limits unless the command says `within: false`: an agent gets UVs that pass without asking.
+            let within = command.get("within");
+            if within.and_then(Value::as_bool) == Some(false) {
                 let islands = mesh.unwrap_uvs(&faces)?;
                 return Ok(Some(object([("islands", size(islands)), ("uv", uv_measure(mesh, texture))])));
-            };
+            }
             let mut limits = Limits::default();
-            if within.as_bool() != Some(true) {
+            if let Some(within) = within.filter(|w| w.as_bool() != Some(true)) {
                 only(within, &["stretch", "density_ratio"])?;
                 limits = Limits { stretch: number(within, "stretch", limits.stretch)?, density_ratio: number(within, "density_ratio", limits.density_ratio)? };
             }
