@@ -577,7 +577,7 @@ tool missed, (d) tool not doing what it claims.
     lip rings. Rebuilding them needs the lip loops cut and re-bridged
     round the corner; no tool does that yet. (b)
 
-- **Lid margins l1 (8:55 AM AEDT, close; corner folds not done):** from
+- **Lid margins l1 (8:52 AM AEDT, close; corner folds not done):** from
   k1, each eye's rim (40 and 51 edges) was extruded 1.5 mm back (−z) to
   give the lid margin thickness. Only the new rim within 9 mm of the
   ball's front was shrinkwrapped onto the ball (offset 0.3 mm, 22 and 24
