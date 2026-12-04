@@ -20,8 +20,9 @@ impl Mesh {
     /// Cut the ring of quads that edge `edge` crosses, with a new vertex on
     /// each crossed edge at `t` of the way from the same side (0 to 1,
     /// exclusive; 0.5 is the middle, and the side is the one `edge[0]` is on).
-    /// Each quad becomes two. The ring ends where the surface does, and it is
-    /// an error if it meets a face that is not a quad.
+    /// Each quad becomes two. A cut vertex skins as a blend of the edge's ends
+    /// at `t`. The ring ends where the surface does, and it is an error if it
+    /// meets a face that is not a quad.
     ///
     /// # Errors
     /// The edge is not in the mesh, `t` is outside 0 to 1, an edge in the
@@ -46,8 +47,10 @@ impl Mesh {
         for (&(lo, hi), &near) in &from {
             let far = if near == lo { hi } else { lo };
             let at = lerp(self.position(near)?, self.position(far)?, t);
-            let nearer = if t < 0.5 { near } else { far };
-            let new = self.clone_vertex(nearer, at);
+            let new = self.add_vertex(at);
+            if let Some(weights) = self.mix_weights(&[(near, 1.0 - t), (far, t)]) {
+                self.model.weights.insert(new, weights);
+            }
             cuts.insert((lo, hi), new);
             change.added_vertices.push(new);
         }
