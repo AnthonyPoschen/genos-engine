@@ -1,11 +1,6 @@
 # Grading corpus sources
 
-The corpus documents and scans are not in the repo (sizes, and licences that ask for attribution). Put them in one folder and point `GENOS_EVAL_CORPUS` at it (default `/workspace/ge-eval`); scans go in its `scans/` subfolder.
-
-## Known-good controls (imported from glTF)
-
-- `scans/LeePerrySmith.glb`: "Infinite, 3D Head Scan" by Lee Perry-Smith (Infinite Realities, based on a work at triplegangers.com). Licence CC BY 3.0 Unported (https://creativecommons.org/licenses/by/3.0/). File from the three.js examples: https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/LeePerrySmith/LeePerrySmith.glb, licence text alongside it (`LeePerrySmith_License.txt`). 405 KB, 8,844 vertices after welding. Used only as a measuring control; attribute if redistributed.
-- `scans/grab3d-human-head-light.glb`: "Human Head" by Grab3D, light GLB, https://grab3d.com/models/anatomy/human-head/ (download https://grab3d.com/dl/human-head/human-head-light.glb). Licence CC0 1.0 (`LICENSE.txt` in the download). The licence discloses it is AI-assisted: an image-to-3D base mesh and textures, cleaned up in Blender. It is a well-made head, not a scan of a person; treat it as a second, independent control. 15 MB, 239,053 vertices after welding.
+The corpus documents are not in the repo (sizes). Put them in one folder and point `GENOS_EVAL_CORPUS` at it (default `/workspace/ge-eval`). No third-party meshes or scans are used: controls are our own approved meshes and synthetic shapes.
 
 ## Known-bad and in-progress sessions (kernel documents)
 
