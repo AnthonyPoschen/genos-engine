@@ -1624,10 +1624,15 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             with_selection(mesh, &none)
         }
         "select_to_cylinder" => {
-            only(command, &["command", "factor", "axis"])?;
+            only(command, &["command", "factor", "axis", "radius"])?;
+            let radius = match command.get("radius") {
+                Some(_) => Some(number(command, "radius", 0.0)?),
+                None => None,
+            };
             mesh.to_cylinder(
                 number(command, "factor", 1.0)?,
                 vec3(command, "axis", [0.0, 1.0, 0.0])?,
+                radius,
             )?;
             with_selection(mesh, &none)
         }

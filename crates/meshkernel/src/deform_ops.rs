@@ -180,12 +180,12 @@ impl Mesh {
 
     /// Round the selection toward a cylinder: about the line through its
     /// centre along `axis`, each vertex moves `factor` of the way to the
-    /// mean distance from that line. Vertices nearer the line than half the
+    /// mean distance from that line (or to `radius`). Vertices nearer the line than half the
     /// mean (a cap's middle) stay, so a capped tube keeps its cap.
     ///
     /// # Errors
     /// Nothing selected, a factor outside 0 to 1, or an axis of zero length.
-    pub fn to_cylinder(&mut self, factor: f64, axis: V3) -> Result<(), String> {
+    pub fn to_cylinder(&mut self, factor: f64, axis: V3, radius: Option<f64>) -> Result<(), String> {
         if !(0.0..=1.0).contains(&factor) {
             return Err("the factor is 0 to 1".into());
         }
@@ -200,13 +200,18 @@ impl Mesh {
             let d = sub(p, mid);
             sub(d, scale(axis, dot(d, axis)))
         };
-        let radius = points.iter().map(|p| length(off(*p))).sum::<f64>()
+        let mean = points.iter().map(|p| length(off(*p))).sum::<f64>()
             / f64::from(u32::try_from(points.len()).unwrap_or(u32::MAX));
+        let radius = match radius {
+            Some(r) if r > 0.0 && r.is_finite() => r,
+            Some(_) => return Err("the radius is above 0".into()),
+            None => mean,
+        };
         for v in chosen {
             let p = self.position(v)?;
             let r = off(p);
             let now = length(r);
-            if now < 0.5 * radius {
+            if now < 0.5 * mean {
                 continue;
             }
             let goal = scale(r, radius / now);

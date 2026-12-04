@@ -20,8 +20,8 @@ fn a_box_becomes_round_about_its_axis_and_keeps_its_height() {
         hi - lo
     };
     let before = spread(&mesh);
-    assert!(mesh.to_cylinder(1.0, [0.0, 1.0, 0.0]).is_ok());
+    assert!(mesh.to_cylinder(1.0, [0.0, 1.0, 0.0], None).is_ok());
     assert!(spread(&mesh) < 0.01 * before.max(1e-9) + 1e-9, "round now");
-    assert!(mesh.to_cylinder(2.0, [0.0, 1.0, 0.0]).is_err());
-    assert!(mesh.to_cylinder(1.0, [0.0, 0.0, 0.0]).is_err());
+    assert!(mesh.to_cylinder(2.0, [0.0, 1.0, 0.0], None).is_err());
+    assert!(mesh.to_cylinder(1.0, [0.0, 0.0, 0.0], None).is_err());
 }
