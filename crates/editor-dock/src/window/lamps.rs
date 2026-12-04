@@ -281,7 +281,7 @@ impl Editor {
     /// sun. Every write comes through here, so an agent's `set_field` and a
     /// person's drag act the same way.
     pub(super) fn expand_sun_clock(&self, list: Vec<(SceneHandle, String, String)>) -> Vec<(SceneHandle, String, String)> {
-        let mut out = list.clone();
+        let mut extra = Vec::new();
         let mut done: Vec<SceneHandle> = Vec::new();
         for (handle, ..) in &list {
             if done.contains(handle) || self.sun_world(*handle).is_none() {
@@ -320,13 +320,15 @@ impl Editor {
                     number("day_of_year", clock.day_of_year),
                     number("time_of_day", self.scene.lighting.time_of_day),
                 );
-                out.push((*handle, "azimuth".into(), format!("{azimuth}")));
-                out.push((*handle, "elevation".into(), format!("{elevation}")));
+                extra.push((*handle, "azimuth".into(), format!("{azimuth}")));
+                extra.push((*handle, "elevation".into(), format!("{elevation}")));
             }
             if !has("follow_clock") && follow != clock.follow {
-                out.push((*handle, "follow_clock".into(), if follow { "1" } else { "0" }.into()));
+                extra.push((*handle, "follow_clock".into(), if follow { "1" } else { "0" }.into()));
             }
         }
+        let mut out = list;
+        out.extend(extra);
         out
     }
 }
