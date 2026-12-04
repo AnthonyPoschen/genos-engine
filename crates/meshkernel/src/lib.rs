@@ -13,6 +13,7 @@
 mod arap;
 mod autoseam;
 mod bevel;
+mod cleanup_ops;
 mod clothing_ops;
 mod cut;
 pub mod document;

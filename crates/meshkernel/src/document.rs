@@ -926,6 +926,18 @@ fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
             let least = number(command, "min_weight", 0.5)?;
             from_vertices(all_vertices(&|v| mesh.model.weights.get(&v).is_some_and(|w| w.iter().any(|i| i.bone == bone && i.weight >= least))))
         }
+        "non_manifold" => {
+            let edges = mesh.non_manifold_edges();
+            let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
+            (verts, edges, BTreeSet::new())
+        }
+        "path" => {
+            let from = command.get("from").and_then(Value::as_u64).ok_or("path needs from, a vertex id")?;
+            let to = command.get("to").and_then(Value::as_u64).ok_or("path needs to, a vertex id")?;
+            let path = mesh.shortest_path(from, to)?;
+            let edges = path.windows(2).map(|w| if w[0] < w[1] { [w[0], w[1]] } else { [w[1], w[0]] }).collect();
+            (path.into_iter().collect(), edges, BTreeSet::new())
+        }
         "mirror" => from_vertices(mesh.mirrored_vertices(axis_of(command)?, number(command, "tolerance", 1e-4)?)),
         other => return Err(format!("select by all, none, ids, part, object, box, sphere, normal, loop, ring, uv_island, bone or mirror, not {other}")),
     })
@@ -1168,6 +1180,36 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                 count(command, "repeat", 1)?,
             )?;
             with_selection(mesh, &none)
+        }
+        "select_merge" => {
+            only(command, &["command"])?;
+            let change = mesh.merge_at_centre()?;
+            with_selection(mesh, &change)
+        }
+        "select_dissolve_faces" => {
+            only(command, &["command"])?;
+            let change = mesh.dissolve_faces()?;
+            with_selection(mesh, &change)
+        }
+        "select_dissolve_edges" => {
+            only(command, &["command"])?;
+            let change = mesh.dissolve_edges()?;
+            with_selection(mesh, &change)
+        }
+        "recalculate_normals" => {
+            only(command, &["command"])?;
+            let flipped = mesh.recalculate_normals();
+            object([("flipped", array(flipped.into_iter().map(id).collect()))])
+        }
+        "select_triangulate" => {
+            only(command, &["command"])?;
+            let change = mesh.triangulate_selection()?;
+            with_selection(mesh, &change)
+        }
+        "select_tris_to_quads" => {
+            only(command, &["command", "angle"])?;
+            let change = mesh.tris_to_quads(number(command, "angle", 40.0)?)?;
+            with_selection(mesh, &change)
         }
         "set_slot" => {
             only(
