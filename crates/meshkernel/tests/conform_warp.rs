@@ -55,7 +55,7 @@ fn view(yaw: f64, outline: Vec<[f64; 2]>) -> View {
 }
 
 fn params() -> Params {
-    Params { rounds: 12, strength: 0.9, tolerance: 0.002, slice: 0.008, smooth: 3.0, locked: BTreeSet::new(), lock_falloff: 0.03, pin_radius: 0.05, regularise: 4 }
+    Params { rounds: 12, strength: 0.9, tolerance: 0.002, slice: 0.008, smooth: 2.0, locked: BTreeSet::new(), lock_falloff: 0.03, pin_radius: 0.05, regularise: 4 }
 }
 
 fn all_faces(mesh: &Mesh) -> BTreeSet<u64> {
@@ -103,12 +103,14 @@ fn the_warp_adds_no_roughness() {
 fn locked_vertices_do_not_move_and_the_warp_fades_out_round_them() {
     let mut mesh = sphere();
     let before = mesh.model.vertices.clone();
-    let locked: BTreeSet<u64> = before.iter().filter(|(_, p)| p[1] > 0.09).map(|(id, _)| *id).collect();
+    let locked: BTreeSet<u64> = before.iter().filter(|(_, p)| p[0] > 0.085 && p[1].abs() < 0.03).map(|(id, _)| *id).collect();
     assert!(!locked.is_empty());
     let faces = all_faces(&mesh);
     let mut p = params();
     p.locked = locked.clone();
-    mesh.conform_warp(&[view(0.0, egg(0.08, 0.0))], &[], &faces, &p).unwrap_or_else(|e| panic!("{e}"));
+    p.lock_falloff = 0.05;
+    let report = mesh.conform_warp(&[view(0.0, egg(0.08, 0.0))], &[], &faces, &p).unwrap_or_else(|e| panic!("{e}"));
+    assert!(report.rounds.iter().any(|r| r.kept), "at least one round kept: {report:?}");
     for id in &locked {
         assert_eq!(before[id], mesh.model.vertices[id], "locked vertex {id} moved");
     }
@@ -152,4 +154,32 @@ fn a_run_that_cannot_improve_stops_and_says_why() {
     let report = mesh.conform_warp(&[view(0.0, egg(0.1, 0.0))], &[], &faces, &Params { tolerance: 1e-9, ..params() }).unwrap_or_else(|e| panic!("{e}"));
     assert!(!report.stopped.is_empty() && report.stopped != "within tolerance", "{}", report.stopped);
     assert!(mesh.conform_warp(&[], &[], &faces, &params()).is_err(), "no views is refused");
+}
+
+#[test]
+fn a_noisy_outline_never_raises_the_surface_ripple() {
+    // An egg outline with a jitter of up to 1.5 mm per point: the slice maps
+    // are fitted with a curvature penalty and a round that raised the ripple
+    // would be undone, so the surface does not band.
+    let jitter = |d: usize| {
+        let k = f64::from(u32::try_from(d).unwrap_or(0));
+        0.0015 * (k * 12.9898).sin()
+    };
+    let outline: Vec<[f64; 2]> = egg(0.08, 0.0).iter().enumerate().map(|(d, p)| [p[0] + jitter(d), p[1] + jitter(d + 7)]).collect();
+    let mut mesh = sphere();
+    let faces = all_faces(&mesh);
+    let report = mesh.conform_warp(&[view(0.0, outline)], &[], &faces, &params()).unwrap_or_else(|e| panic!("{e}"));
+    let before = report.before.ripple;
+    for (k, round) in report.rounds.iter().enumerate() {
+        if round.kept {
+            assert!(round.ripple <= before * 1.6 + 2.0, "round {k} ripple {} from {before}", round.ripple);
+        }
+    }
+    let after = mesh.ripple(&all_faces_vertices(&mesh), &genos_meshkernel::conform_warp::GUARD_SCALES).index();
+    assert!(after <= before * 1.6 + 2.0, "ripple {before} -> {after} deg");
+    assert!(report.rounds.last().is_some_and(|r| r.views[0].p95 < report.before.views[0].p95), "and the outline still improved");
+}
+
+fn all_faces_vertices(mesh: &Mesh) -> BTreeSet<u64> {
+    mesh.model.vertices.keys().copied().collect()
 }

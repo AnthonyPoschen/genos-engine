@@ -21,6 +21,10 @@ use crate::Mesh;
 
 type V3 = [f64; 3];
 
+/// Scales (world units) of the ripple guard: fine enough to see bands, coarse
+/// enough not to read a change of shape as ripple.
+pub const GUARD_SCALES: [f64; 2] = [0.008, 0.016];
+
 /// One view to conform to: its camera and the reference outline in `[right, up]`.
 #[derive(Clone, Debug)]
 pub struct View {
@@ -79,6 +83,8 @@ pub struct Round {
     pub roughness: [f64; 2],
     /// Largest vertex move this round.
     pub moved_max: f64,
+    /// Ripple index (worst p95 normal swing over several scales, degrees) over the scope.
+    pub ripple: f64,
     pub kept: bool,
 }
 
@@ -150,23 +156,13 @@ fn slice_map(dev: &Deviation, across: usize, slice: f64, smooth: f64) -> Option<
     if raw.iter().all(|r| r.2 == 0.0) {
         return None;
     }
-    let reach = (3.0 * smooth).ceil().max(1.0);
-    let mut a = vec![1.0; bins];
-    let mut b = vec![0.0; bins];
-    for i in 0..bins {
-        let (mut wa, mut wb, mut w) = (0.05, 0.0, 0.05);
-        for (j, r) in raw.iter().enumerate() {
-            let gap = f(i.abs_diff(j));
-            if r.2 > 0.0 && gap <= reach {
-                let k = (-(gap * gap) / (2.0 * smooth * smooth)).exp();
-                wa += k * r.0;
-                wb += k * r.1;
-                w += k;
-            }
-        }
-        a[i] = wa / w;
-        b[i] = wb / w;
-    }
+    // Whittaker smoother: fit a(u) and b(u) to the raw per-slice values with a
+    // second-difference (curvature) penalty, so noisy slice edges cannot leave
+    // row-to-row steps that show as bands. Slices with no data lean on identity.
+    let lambda = smooth.powi(4).max(1e-6);
+    let weights: Vec<f64> = raw.iter().map(|r| if r.2 > 0.0 { 1.0 } else { 0.02 }).collect();
+    let a = whittaker(&raw.iter().map(|r| if r.2 > 0.0 { r.0 } else { 1.0 }).collect::<Vec<_>>(), &weights, lambda);
+    let b = whittaker(&raw.iter().map(|r| if r.2 > 0.0 { r.1 } else { 0.0 }).collect::<Vec<_>>(), &weights, lambda);
     Some(SliceMap { start: lo, step: slice, a, b })
 }
 
@@ -182,6 +178,45 @@ fn lock_fade(locked: &[V3], at: V3, falloff: f64) -> f64 {
 /// The largest index below `limit` that is not above `x`.
 fn floor_index(x: f64, limit: usize) -> usize {
     (0..limit).rev().find(|i| f(*i) <= x).unwrap_or(0)
+}
+
+/// Minimise `sum w (z - y)^2 + lambda sum (second difference of z)^2`.
+fn whittaker(target: &[f64], weight: &[f64], lambda: f64) -> Vec<f64> {
+    let count = target.len();
+    let mut system = vec![vec![0.0; count + 1]; count];
+    for i in 0..count {
+        system[i][i] += weight[i];
+        system[i][count] += weight[i] * target[i];
+    }
+    for i in 0..count.saturating_sub(2) {
+        let stencil = [(i, 1.0), (i + 1, -2.0), (i + 2, 1.0)];
+        for (row, c_row) in stencil {
+            for (col, c_col) in stencil {
+                system[row][col] += lambda * c_row * c_col;
+            }
+        }
+    }
+    for col in 0..count {
+        let pivot = system[col][col];
+        if pivot.abs() < 1e-12 {
+            continue;
+        }
+        for row in col + 1..count {
+            let ratio = system[row][col] / pivot;
+            if ratio != 0.0 {
+                for k in col..=count {
+                    let above = system[col][k];
+                    system[row][k] -= ratio * above;
+                }
+            }
+        }
+    }
+    let mut out = vec![0.0; count];
+    for row in (0..count).rev() {
+        let tail: f64 = (row + 1..count).map(|k| system[row][k] * out[k]).sum();
+        out[row] = if system[row][row].abs() < 1e-12 { target[row] } else { (system[row][count] - tail) / system[row][row] };
+    }
+    out
 }
 
 fn smoothstep(t: f64) -> f64 {
@@ -278,7 +313,7 @@ impl Mesh {
         let rough = self.roughness();
         let values: Vec<f64> = scope.iter().filter_map(|v| rough.get(v).copied()).collect();
         let mean = values.iter().sum::<f64>() / f(values.len().max(1));
-        Ok(Round { views: scores, pins: self.pin_errors(views, pins), roughness: [mean, values.iter().copied().fold(0.0, f64::max)], moved_max, kept: true })
+        Ok(Round { views: scores, pins: self.pin_errors(views, pins), roughness: [mean, values.iter().copied().fold(0.0, f64::max)], moved_max, ripple: self.ripple(scope, &GUARD_SCALES).index(), kept: true })
     }
 
     /// Conform the in-scope vertices of `faces` to `views` and `pins`.
@@ -329,13 +364,14 @@ impl Mesh {
             }
             let moved_max = scope.iter().filter_map(|v| self.model.vertices.get(v).map(|p| { let d = sub(*p, saved[v]); dot(d, d).sqrt() })).fold(0.0, f64::max);
             let mut round = self.conform_round_stats(&scope, views, faces, pins, moved_max)?;
-            if worst(&round) > worst(&last) {
+            let ripple_rose = round.ripple > report.before.ripple * 1.6 + 2.0;
+            if worst(&round) > worst(&last) || ripple_rose {
                 for (v, p) in &saved {
                     self.model.vertices.insert(*v, *p);
                 }
                 round.kept = false;
                 report.rounds.push(round);
-                report.stopped = "a round made the worst view worse: undone, stopped".into();
+                report.stopped = if ripple_rose { "a round raised the surface ripple: undone, stopped".into() } else { "a round made the worst view worse: undone, stopped".into() };
                 return Ok(report);
             }
             let gain = worst(&last) - worst(&round);

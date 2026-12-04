@@ -1015,7 +1015,8 @@ fn round_json(r: &crate::conform_warp::Round, scale: f64) -> Value {
     object([
         ("views", array(r.views.iter().map(|v| object([("p95", float(v.p95 * scale)), ("max", float(v.max * scale)), ("mean_abs", float(v.mean_abs * scale))])).collect())),
         ("pins", r.pins.map_or(Value::Null, |p| object([("mean", float(p[0] * scale)), ("max", float(p[1] * scale))]))),
-        ("roughness", object([("mean_deg", float(r.roughness[0])), ("max_deg", float(r.roughness[1]))])),
+        ("ring_roughness", object([("mean_deg", float(r.roughness[0])), ("max_deg", float(r.roughness[1]))])),
+        ("ripple_deg", float(r.ripple)),
         ("moved_max", float(r.moved_max * scale)),
         ("kept", Value::Bool(r.kept)),
     ])
@@ -1084,7 +1085,7 @@ fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Strin
         strength: number(command, "strength", 0.8)?,
         tolerance: number(command, "tolerance", 0.004)?,
         slice: number(command, "slice", radius / 40.0)?,
-        smooth: number(command, "smooth", 3.0)?,
+        smooth: number(command, "smooth", 2.0)?,
         locked,
         lock_falloff: number(command, "lock_falloff", radius * 0.1)?,
         pin_radius: number(command, "pin_radius", radius * 0.3)?,
@@ -1097,6 +1098,80 @@ fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Strin
         ("stopped", string(&report.stopped)),
         ("note", string("every in-scope vertex moved through a smooth per-slice map; locked vertices stayed and the warp faded out round them; each round was scored with outline_deviation, pins, and ring roughness; a round that made the worst view worse was undone")),
     ]))
+}
+
+/// `ripple_report`: a multi-scale ripple and banding measure over a scope,
+/// worst vertices, and an optional heat png from a region's view.
+fn ripple_report_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "part", "all", "scales", "limit", "top", "region", "png", "size", "within"])?;
+    let scope: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) {
+        mesh.model.vertices.keys().copied().collect()
+    } else if let Some(name) = command.get("part").and_then(Value::as_str) {
+        mesh.parts.get(name).ok_or_else(|| format!("no part {name}"))?.vertices.clone()
+    } else if mesh.selection.vertices.is_empty() {
+        return Err("ripple_report needs a scope: select vertices, name a part, or all: true".into());
+    } else {
+        mesh.selection.vertices.clone()
+    };
+    let scales: Vec<f64> = if command.get("scales").is_some() { ids_f64(command, "scales")? } else { vec![0.004, 0.008, 0.016, 0.032] };
+    let limit = number(command, "limit", 4.0)?;
+    let ripple = mesh.ripple(&scope, &scales);
+    let top = usize::try_from(count(command, "top", 6)?).unwrap_or(6);
+    let mut worst: Vec<(f64, u64, usize)> = ripple.per_vertex.iter().flat_map(|(v, a)| a.iter().enumerate().map(move |(k, x)| (*x, *v, k))).collect();
+    worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut seen = std::collections::BTreeSet::new();
+    let worst: Vec<_> = worst.into_iter().filter(|w| seen.insert(w.1)).take(top).collect();
+    let mut written = Value::Null;
+    if let Some(path) = command.get("png").and_then(Value::as_str) {
+        let name = text(command, "region")?;
+        let region = mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?;
+        let camera = crate::shade::Camera { yaw: region.yaw, pitch: region.pitch, center: region.center, extent: region.radius };
+        let (right, up, toward) = camera.axes();
+        let side_px = usize::try_from(count(command, "size", 1024)?).unwrap_or(1024).clamp(64, 1024);
+        let normals = mesh.normals_at(&scope);
+        let half = region.radius / 120.0;
+        let mut marks: Vec<crate::regions::Mark> = Vec::new();
+        for (v, angles) in &ripple.per_vertex {
+            let (Some(p), Some(n)) = (mesh.model.vertices.get(v), normals.get(v)) else { continue };
+            if crate::vec3::dot(*n, toward) < 0.1 {
+                continue;
+            }
+            let d = crate::vec3::sub(*p, region.center);
+            let at = [crate::vec3::dot(d, right), crate::vec3::dot(d, up)];
+            let level = (angles.iter().copied().fold(0.0, f64::max) / (2.0 * limit)).clamp(0.0, 1.0);
+            let shade = |k: f64| (0..=255_u8).rev().find(|c| f64::from(*c) <= k * 255.0).unwrap_or(0);
+            let colour = [shade(level * 2.0), shade((1.0 - level) * 2.0), 0];
+            marks.push((vec![[at[0] - half, at[1]], [at[0] + half, at[1]]], false, colour));
+            marks.push((vec![[at[0], at[1] - half], [at[0], at[1] + half]], false, colour));
+        }
+        std::fs::write(path, mesh.focus_png_annotated(&region_focus(region, side_px), &marks, 1, &[])?).map_err(|e| format!("could not write {path}: {e}"))?;
+        written = string(path);
+    }
+    let flagged = |k: usize| ripple.per_vertex.values().filter(|a| a[k] > limit).count();
+    let finest = ripple.finest_flagged(limit);
+    let banded = ripple.index() > limit;
+    Ok(object([
+        ("scales", array(ripple.scales.iter().enumerate().map(|(k, s)| object([
+            ("scale_mm", float(s.scale * 1000.0)),
+            ("mean_deg", float(s.mean)),
+            ("p95_deg", float(s.p95)),
+            ("max_deg", float(s.max)),
+            ("flagged", size(flagged(k))),
+            ("worst_at", s.worst.map_or(Value::Null, |(_, p)| array(p.iter().map(|c| float(*c)).collect()))),
+        ])).collect())),
+        ("index_deg", float(ripple.index())),
+        ("finest_flagged_scale_mm", finest.map_or(Value::Null, |d| float(d * 1000.0))),
+        ("limit_deg", float(limit)),
+        ("banded", Value::Bool(banded)),
+        ("worst", array(worst.iter().map(|(deg, v, k)| object([("vertex", id(*v)), ("deg", float(*deg)), ("scale_mm", float(scales[*k] * 1000.0))])).collect())),
+        ("vertices", size(scope.len())),
+        ("png", written),
+        ("note", string("angle between each vertex normal and the mean normal of the scope's vertices within each scale, in degrees: large at the wavelength of a ripple or band; roughness (one ring) misses ripples spread over several rings")),
+    ]))
+}
+
+fn ids_f64(command: &Value, key: &str) -> Result<Vec<f64>, String> {
+    command.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).filter(|v: &Vec<f64>| !v.is_empty()).ok_or_else(|| format!("{key} is a list of numbers"))
 }
 
 /// `outline_extract`: the silhouette of the subject in a reference image
@@ -2904,6 +2979,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
         "outline_deviation" => outline_deviation_command(mesh, command)?,
         "outline_extract" => outline_extract_command(mesh, command)?,
         "conform_warp" => conform_warp_command(mesh, command)?,
+        "ripple_report" => ripple_report_command(mesh, command)?,
         "outline_snap" => outline_snap_command(mesh, command)?,
         "pole_report" => pole_report_command(mesh, command)?,
         "feature_mark" => {

@@ -43,6 +43,7 @@ pub mod bitmap_font;
 pub mod conform_warp;
 pub mod contour_deviation;
 pub mod outline_fit;
+pub mod ripple;
 pub mod silhouette;
 pub mod subject;
 pub mod knife_project;
