@@ -8,5 +8,6 @@ publish = false
 workspace = true
 
 [dependencies]
+genos-docstore = { path = "../docstore" }
 genos-json = { path = "../json" }
 genos-meshcheck = { path = "../meshcheck" }

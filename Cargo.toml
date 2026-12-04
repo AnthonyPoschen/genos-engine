@@ -22,6 +22,7 @@ members = [
     "crates/scene",
     "crates/mcp",
     "crates/debug",
+    "crates/docstore",
     "crates/gpuref",
     "crates/window",
     "crates/render",

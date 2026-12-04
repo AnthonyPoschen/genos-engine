@@ -281,6 +281,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-docstore"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+]
+
+[[package]]
 name = "genos-ecs"
 version = "0.1.0"
 dependencies = [
@@ -478,6 +485,7 @@ dependencies = [
 name = "genos-meshkernel"
 version = "0.1.0"
 dependencies = [
+ "genos-docstore",
  "genos-json",
  "genos-meshcheck",
 ]
