@@ -76,6 +76,34 @@ pub enum Brush {
     Crease,
     /// Toward the mean of each vertex's edge neighbours.
     Smooth,
+    /// Smooth along the surface only: the move toward the neighbours' mean
+    /// with its part along the vertex normal taken out, so it evens out the
+    /// spacing and stretched quads without shrinking the form.
+    Relax,
+    /// Volume-preserving smooth (Taubin's λ|μ): a smooth step, then a
+    /// slightly larger step back, which cancels the shrink of plain smooth
+    /// while still removing small bumps.
+    Taubin,
+}
+
+/// Taubin's back step for a forward step `lambda`, with pass-band 0.1.
+#[must_use]
+pub fn taubin_mu(lambda: f64) -> f64 {
+    lambda / (0.1 * lambda - 1.0)
+}
+
+/// The move toward the mean of `near`, scaled by `factor`, or nothing.
+pub(crate) fn toward_mean(p: V3, near: &[V3], factor: f64) -> V3 {
+    if near.is_empty() {
+        [0.0; 3]
+    } else {
+        scale(sub(centroid(near), p), factor)
+    }
+}
+
+/// `step` with its part along unit `normal` taken out.
+pub(crate) fn along_surface(step: V3, normal: V3) -> V3 {
+    sub(step, scale(normal, dot(step, normal)))
 }
 
 impl Brush {
@@ -90,8 +118,10 @@ impl Brush {
             "grab" => Ok(Self::Grab),
             "crease" => Ok(Self::Crease),
             "smooth" => Ok(Self::Smooth),
+            "relax" => Ok(Self::Relax),
+            "taubin" => Ok(Self::Taubin),
             other => Err(format!(
-                "brush is inflate, flatten, pinch, draw, grab, crease or smooth, not {other}"
+                "brush is inflate, flatten, pinch, draw, grab, crease, smooth, relax or taubin, not {other}"
             )),
         }
     }
@@ -312,7 +342,7 @@ impl Mesh {
         let mean_normal =
             unit(normals.values().fold([0.0; 3], |a, n| add(a, *n))).unwrap_or([0.0, 1.0, 0.0]);
         let mut around: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-        if kind == Brush::Smooth {
+        if matches!(kind, Brush::Smooth | Brush::Relax | Brush::Taubin) {
             for e in self.all_edges() {
                 around.entry(e[0]).or_default().insert(e[1]);
                 around.entry(e[1]).or_default().insert(e[0]);
@@ -342,21 +372,38 @@ impl Mesh {
                         scale(mean_normal, -strength * w),
                     )
                 }
-                Brush::Smooth => {
+                Brush::Smooth | Brush::Relax | Brush::Taubin => {
                     let near: Vec<V3> = around
                         .get(v)
                         .into_iter()
                         .flatten()
                         .filter_map(|n| before.get(n).copied())
                         .collect();
-                    if near.is_empty() {
-                        [0.0; 3]
+                    let step = toward_mean(p, &near, strength.clamp(0.0, 1.0) * w);
+                    if kind == Brush::Relax {
+                        along_surface(step, normals.get(v).copied().unwrap_or([0.0; 3]))
                     } else {
-                        scale(sub(centroid(&near), p), strength.clamp(0.0, 1.0) * w)
+                        step
                     }
                 }
             };
             self.model.vertices.insert(*v, add(p, step));
+        }
+        if kind == Brush::Taubin {
+            let forward = self.model.vertices.clone();
+            for (v, w) in &under {
+                let p = forward[v];
+                let near: Vec<V3> = around
+                    .get(v)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|n| forward.get(n).copied())
+                    .collect();
+                let back = taubin_mu(strength.clamp(0.0, 1.0) * w);
+                self.model
+                    .vertices
+                    .insert(*v, add(p, toward_mean(p, &near, back)));
+            }
         }
         Ok(under.len())
     }

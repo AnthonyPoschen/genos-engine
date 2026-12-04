@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::deform_ops::{closest_on_triangle, Brush};
+use crate::deform_ops::{along_surface, closest_on_triangle, taubin_mu, toward_mean, Brush};
 use crate::vec3::{add, centroid, dot, length, newell, scale, sub, unit, V3};
 use crate::Mesh;
 
@@ -281,6 +281,30 @@ impl SculptIndex {
     }
 }
 
+/// Taubin's back step over the vertices under a dab, through the index.
+fn taubin_back(mesh: &mut Mesh, ix: &mut SculptIndex, under: &BTreeMap<u64, f64>, strength: f64) {
+    let back: Vec<(u64, V3, V3)> = under
+        .iter()
+        .map(|(v, w)| {
+            let p = mesh.model.vertices[v];
+            let near: Vec<V3> = ix
+                .neighbours
+                .get(v)
+                .into_iter()
+                .flatten()
+                .filter_map(|n| mesh.model.vertices.get(n).copied())
+                .collect();
+            let mu = taubin_mu(strength.clamp(0.0, 1.0) * w);
+            (*v, p, toward_mean(p, &near, mu))
+        })
+        .collect();
+    for (v, p, step) in back {
+        let to = add(p, step);
+        ix.moved(v, p, to);
+        mesh.model.vertices.insert(v, to);
+    }
+}
+
 impl Mesh {
     fn index_for(&self, index: &mut Option<SculptIndex>, cell: f64) {
         if index.is_none() {
@@ -365,7 +389,7 @@ impl Mesh {
                         scale(flat_toward(p), 0.5 * (strength / radius).min(1.0) * w),
                         scale(mean_normal, -strength * w),
                     ),
-                    Brush::Smooth => {
+                    Brush::Smooth | Brush::Relax | Brush::Taubin => {
                         let near: Vec<V3> = ix
                             .neighbours
                             .get(v)
@@ -373,10 +397,11 @@ impl Mesh {
                             .flatten()
                             .filter_map(|n| self.model.vertices.get(n).copied())
                             .collect();
-                        if near.is_empty() {
-                            [0.0; 3]
+                        let step = toward_mean(p, &near, strength.clamp(0.0, 1.0) * w);
+                        if kind == Brush::Relax {
+                            along_surface(step, normals.get(v).copied().unwrap_or([0.0; 3]))
                         } else {
-                            scale(sub(centroid(&near), p), strength.clamp(0.0, 1.0) * w)
+                            step
                         }
                     }
                 };
@@ -387,6 +412,9 @@ impl Mesh {
             let to = add(p, step);
             ix.moved(v, p, to);
             self.model.vertices.insert(v, to);
+        }
+        if kind == Brush::Taubin {
+            taubin_back(self, ix, &under, strength);
         }
         let touched = ix.faces_of(under.keys());
         ix.refile(self, &touched);
@@ -482,6 +510,8 @@ mod tests {
             Brush::Grab,
             Brush::Crease,
             Brush::Smooth,
+            Brush::Relax,
+            Brush::Taubin,
         ];
         for round in 0..140 {
             let r = [
@@ -494,7 +524,11 @@ mod tests {
             let near_plain = plain.nearest_surface(off);
             assert_eq!(near_fast, near_plain, "nearest point, round {round}");
             let kind = kinds[round % kinds.len()];
-            let strength = if kind == Brush::Smooth { 0.5 } else { 0.03 };
+            let strength = if matches!(kind, Brush::Smooth | Brush::Relax | Brush::Taubin) {
+                0.5
+            } else {
+                0.03
+            };
             let dab = (kind, near_plain, 0.2, strength, [0.0, 0.02, 0.01]);
             let a = fast.brush_indexed(&mut index, dab, &crate::tip::Tip::default());
             let b = plain.brush(dab.0, dab.1, dab.2, dab.3, dab.4);

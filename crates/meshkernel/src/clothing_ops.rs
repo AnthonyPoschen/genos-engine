@@ -8,6 +8,27 @@ use crate::select::Mode;
 use crate::vec3::{add, newell, scale, sub, unit, V3};
 use crate::{Change, Mesh};
 
+/// How [`Mesh::smooth_selection_as`] smooths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmoothMode {
+    Laplacian,
+    Relax,
+    Taubin,
+}
+
+impl SmoothMode {
+    /// # Errors
+    /// An unknown name.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "laplacian" => Ok(Self::Laplacian),
+            "relax" => Ok(Self::Relax),
+            "taubin" => Ok(Self::Taubin),
+            other => Err(format!("mode is laplacian, relax or taubin, not {other}")),
+        }
+    }
+}
+
 impl Mesh {
     /// Copy the selected faces onto new vertices in the same places, as
     /// Blender's Duplicate (Shift D) without the move. The copies are selected.
@@ -140,6 +161,21 @@ impl Mesh {
     /// # Errors
     /// Nothing is selected, a factor outside 0 to 1, or more than 100 steps.
     pub fn smooth_selection(&mut self, factor: f64, repeat: u32) -> Result<(), String> {
+        self.smooth_selection_as(factor, repeat, SmoothMode::Laplacian)
+    }
+
+    /// [`Mesh::smooth_selection`] as plain Laplacian, relax (along the
+    /// surface only: each step's part along the vertex normal is taken out)
+    /// or Taubin (each step followed by a back step that keeps the volume).
+    ///
+    /// # Errors
+    /// As [`Mesh::smooth_selection`].
+    pub fn smooth_selection_as(
+        &mut self,
+        factor: f64,
+        repeat: u32,
+        mode: SmoothMode,
+    ) -> Result<(), String> {
         if !(0.0..=1.0).contains(&factor) {
             return Err("the smoothing factor is 0 to 1".into());
         }
@@ -173,7 +209,17 @@ impl Mesh {
             .copied()
             .filter(|v| !open.contains(v))
             .collect();
-        for _ in 0..repeat {
+        let passes: Vec<f64> = match mode {
+            SmoothMode::Taubin => vec![factor, crate::deform_ops::taubin_mu(factor)],
+            SmoothMode::Laplacian | SmoothMode::Relax => vec![factor],
+        };
+        let ids: BTreeSet<u64> = moving.iter().copied().collect();
+        for factor in std::iter::repeat_n(passes, usize::try_from(repeat).unwrap_or(1)).flatten() {
+            let normals = if mode == SmoothMode::Relax {
+                self.normals_at(&ids)
+            } else {
+                BTreeMap::new()
+            };
             let mut next = Vec::with_capacity(moving.len());
             for v in &moving {
                 let Some(around) = neighbours.get(v) else {
@@ -190,7 +236,11 @@ impl Mesh {
                     continue;
                 }
                 let mean = crate::vec3::centroid(&points);
-                next.push((*v, add(p, scale(sub(mean, p), factor))));
+                let mut step = scale(sub(mean, p), factor);
+                if let Some(n) = normals.get(v) {
+                    step = crate::deform_ops::along_surface(step, *n);
+                }
+                next.push((*v, add(p, step)));
             }
             for (v, p) in next {
                 self.model.vertices.insert(v, p);

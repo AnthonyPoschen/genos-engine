@@ -1229,10 +1229,13 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             with_selection(mesh, &none)
         }
         "select_smooth" => {
-            only(command, &["command", "factor", "repeat"])?;
-            mesh.smooth_selection(
+            only(command, &["command", "factor", "repeat", "mode"])?;
+            mesh.smooth_selection_as(
                 number(command, "factor", 0.5)?,
                 count(command, "repeat", 1)?,
+                crate::clothing_ops::SmoothMode::parse(
+                    command.get("mode").and_then(Value::as_str).unwrap_or("laplacian"),
+                )?,
             )?;
             with_selection(mesh, &none)
         }

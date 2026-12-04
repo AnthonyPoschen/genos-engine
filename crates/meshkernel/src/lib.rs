@@ -15,6 +15,7 @@ mod autoseam;
 mod bevel;
 mod cleanup_ops;
 mod clothing_ops;
+pub use clothing_ops::SmoothMode;
 mod cut;
 pub mod deform_ops;
 pub mod detail_metric;
