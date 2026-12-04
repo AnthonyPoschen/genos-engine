@@ -886,6 +886,141 @@ fn outline_fit_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
     ]))
 }
 
+/// A list of `[min right, min up, max right, max up]` boxes under `key`.
+fn view_boxes(command: &Value, key: &str) -> Result<Vec<[f64; 4]>, String> {
+    let Some(list) = command.get(key) else { return Ok(Vec::new()) };
+    list.as_array()
+        .ok_or_else(|| format!("{key} is a list of [min right, min up, max right, max up] boxes"))?
+        .iter()
+        .map(|b| match b.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).as_deref() {
+            Some(&[a, b, c, d]) => Ok([a, b, c, d]),
+            _ => Err(format!("each {key} box is [min right, min up, max right, max up]")),
+        })
+        .collect()
+}
+
+/// `outline_deviation`: the signed distance from the reference outline to
+/// the mesh silhouette along the whole contour, in named spans, so the reply
+/// says which part of the mesh is off and which way. Overlap is a second
+/// number only: it is not a form gate.
+#[expect(clippy::too_many_lines, reason = "one command: options in, report and overlay out")]
+fn outline_deviation_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(
+        command,
+        &[
+            "command", "region", "outline", "mirror", "part", "visible", "all", "radius", "grid", "step", "reach", "ignore", "spans", "tolerance", "top",
+            "vertices", "vertex_reach", "unit", "unit_scale", "png", "size", "yaw", "pitch", "center",
+        ],
+    )?;
+    let traced = traced_points(mesh, command)?;
+    let region = command.get("region").and_then(Value::as_str).and_then(|n| mesh.regions.get(n));
+    let radius = region.map_or(number(command, "radius", 0.1)?, |r| r.radius);
+    let mut faces = if command.get("all").and_then(Value::as_bool) == Some(true) { mesh.model.faces.keys().copied().collect() } else { fit_faces(mesh, command)? };
+    if command.get("visible").and_then(Value::as_bool) == Some(true) {
+        faces = mesh.visible_faces(&traced.camera, &faces);
+    }
+    let (right, up, _) = traced.camera.axes();
+    let mut spans = Vec::new();
+    for item in command.get("spans").and_then(Value::as_array).map_or(&[][..], |a| a) {
+        let name = item.get("name").and_then(Value::as_str).ok_or("each span needs a name")?;
+        let boxed = if let Some(b) = item.get("box") {
+            view_boxes(&object([("b", array(vec![b.clone()]))]), "b")?.first().copied().ok_or("a span box is [min right, min up, max right, max up]")?
+        } else if let Some(r) = item.get("region").and_then(Value::as_str) {
+            let r = mesh.regions.get(r).ok_or_else(|| format!("no region {r}"))?;
+            let d = crate::vec3::sub(r.center, traced.camera.center);
+            let c = [crate::vec3::dot(d, right), crate::vec3::dot(d, up)];
+            [c[0] - r.radius, c[1] - r.radius, c[0] + r.radius, c[1] + r.radius]
+        } else {
+            return Err(format!("span {name} needs a box or a region"));
+        };
+        spans.push((name.to_owned(), boxed));
+    }
+    let grid = usize::try_from(count(command, "grid", 768)?).unwrap_or(768);
+    let scale = number(command, "unit_scale", 1000.0)?;
+    let options = crate::contour_deviation::Options {
+        grid,
+        step: number(command, "step", radius / 150.0)?,
+        reach: number(command, "reach", radius * 0.4)?,
+        ignore: view_boxes(command, "ignore")?,
+        spans,
+        vertex_reach: number(command, "vertex_reach", radius / 40.0)?,
+        scale,
+        unit: command.get("unit").and_then(Value::as_str).unwrap_or("mm").to_owned(),
+    };
+    let report = mesh.contour_deviation(&traced.camera, radius, &traced.outline, &faces, &options)?;
+    let tolerance = number(command, "tolerance", 0.0)?;
+    let pass = if tolerance > 0.0 { Value::Bool(report.p95 <= tolerance && report.max <= tolerance * 2.0) } else { Value::Null };
+    let top = usize::try_from(count(command, "top", 8)?).unwrap_or(8);
+    let with_vertices = command.get("vertices").and_then(Value::as_bool) == Some(true);
+    let id = |v: u64| size(usize::try_from(v).unwrap_or(0));
+    let span_json = |s: &crate::contour_deviation::SpanReport, rank: usize| {
+        let mut fields = vec![
+            ("rank", size(rank + 1)),
+            ("span", string(&s.name)),
+            ("says", string(&s.says)),
+            ("worst", float(s.worst * scale)),
+            ("mean", float(s.mean * scale)),
+            ("samples", size(s.samples)),
+            ("arc", float(s.arc * scale)),
+            ("centre", array(vec![float(s.centre[0] * scale), float(s.centre[1] * scale)])),
+            ("worst_at", array(vec![float(s.worst_at[0] * scale), float(s.worst_at[1] * scale)])),
+            ("capped", size(s.capped)),
+            ("vertex_count", size(s.vertices.len())),
+        ];
+        if with_vertices {
+            fields.push(("vertices", array(s.vertices.iter().take(400).map(|v| id(*v)).collect())));
+        }
+        genos_json::Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    };
+    let mut written = Value::Null;
+    if let Some(path) = command.get("png").and_then(Value::as_str) {
+        let region = region.ok_or("png needs a region")?;
+        let spec = region_focus(region, usize::try_from(count(command, "size", 600)?).unwrap_or(600));
+        let reach = options.reach.max(1e-9);
+        let mut lines: Vec<crate::regions::Mark> = Vec::new();
+        for pair in report.samples.windows(2) {
+            let (Some(d), Some(_)) = (pair[0].deviation, pair[1].deviation) else { continue };
+            let heat = (d.abs() / (tolerance.max(reach / 12.0) * 3.0)).clamp(0.0, 1.0);
+            let level = |k: f64| (0..=255_u8).rev().find(|v| f64::from(*v) <= k * 255.0).unwrap_or(0);
+            let colour = if d >= 0.0 { [255, level(1.0 - heat * 0.85), level(1.0 - heat * 0.85)] } else { [level(1.0 - heat * 0.85), level(1.0 - heat * 0.85), 255] };
+            lines.push((vec![pair[0].point, pair[1].point], false, if heat < 0.1 { [60, 220, 60] } else { colour }));
+        }
+        for (k, s) in report.spans.iter().take(top.min(9)).enumerate() {
+            let n = (s.centre[0] - 0.0, s.centre[1] - 0.0);
+            let away = n.0.hypot(n.1).max(1e-9);
+            let at = [s.worst_at[0] + n.0 / away * radius * 0.06, s.worst_at[1] + n.1 / away * radius * 0.06];
+            lines.extend(crate::contour_deviation::digit_marks(k + 1, at, radius * 0.06, [255, 230, 0]));
+        }
+        let edge = |s: &crate::contour_deviation::Sample| s.deviation.filter(|_| !s.capped).map(|t| [s.point[0] + s.normal[0] * t, s.point[1] + s.normal[1] * t]);
+        for pair in report.samples.windows(2) {
+            if let (Some(a), Some(b)) = (edge(&pair[0]), edge(&pair[1])) {
+                lines.push((vec![a, b], false, [40, 220, 255]));
+            }
+        }
+        std::fs::write(path, mesh.focus_png_marked(&spec, &lines)?).map_err(|e| format!("could not write {path}: {e}"))?;
+        written = string(path);
+    }
+    let fit = mesh.outline_fit(&traced.camera, radius, &traced.outline, &faces, grid.min(1024))?;
+    Ok(object([
+        ("p95", float(report.p95 * scale)),
+        ("max", float(report.max * scale)),
+        ("mean_abs", float(report.mean_abs * scale)),
+        ("unit", string(&options.unit)),
+        ("tolerance", if tolerance > 0.0 { float(tolerance * scale) } else { Value::Null }),
+        ("pass", pass),
+        ("scored_samples", size(report.scored)),
+        ("ignored_samples", size(report.ignored)),
+        ("scored_arc", float((report.arc_total - report.arc_ignored) * scale)),
+        ("ignored_arc", float(report.arc_ignored * scale)),
+        ("ignore", array(options.ignore.iter().map(|b| array(b.iter().map(|v| float(*v)).collect())).collect())),
+        ("worst_spans", array(report.spans.iter().take(top).enumerate().map(|(k, s)| span_json(s, k)).collect())),
+        ("spans", size(report.spans.len())),
+        ("iou_secondary", float(fit.iou)),
+        ("note", string("iou_secondary is overlap only and is not a form gate: a smooth blob can overlap well while a nose, brow or chin is missing; read worst_spans")),
+        ("png", written),
+    ]))
+}
+
 /// `pole_report`: poles near the border of the selected faces (or a part),
 /// and whether the rings stepped out and in from the border keep its shape.
 fn pole_report_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
@@ -2430,6 +2565,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
         "outline_patch" => outline_patch_command(mesh, command)?,
         "outline_trace" => outline_trace_command(mesh, command)?,
         "outline_fit" => outline_fit_command(mesh, command)?,
+        "outline_deviation" => outline_deviation_command(mesh, command)?,
         "outline_snap" => outline_snap_command(mesh, command)?,
         "pole_report" => pole_report_command(mesh, command)?,
         "feature_mark" => {

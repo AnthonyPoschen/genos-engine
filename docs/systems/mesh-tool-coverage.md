@@ -138,6 +138,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Directional select by path on the surface (knife line) | done | `select by path (points, outward, corridor that widens, snap), select by loop (center, max_turn)` | H | M | H | H | L | M | M | H |  |
 | Trace an outline on a reference image (grease pencil over a background image) | done | `outline_trace (reference pixels, mirror, png overlay)` | H | H | H | H | H | H | H | H | carried through the region's registered view |
 | Compare a feature's silhouette with a traced reference outline (background image overlay, proportion check) | done | `outline_fit (iou, width/height/area ratios, offset, png overlay)` | H | H | H | H | H | H | H | H | silhouette of chosen faces in the region view; fault-injection tested |
+| Where a silhouette is off, and which way, along the whole contour (reference outline overlay, signed deviation by span) | done | `outline_deviation (signed mm per sample, named spans ranked by worst, p95/max, ignore boxes reported, png heat overlay, vertices per span)` | H | H | H | H | H | H | H | H | whole contour, no silent crop; fault-injection tested (missing nose, brow, chin, low jaw, wide crown, known bump); iou is secondary |
 | Inspect poles and edge rings round a feature (valence, distance to the border, do the rings circle it) | done | `pole_report` (rings, reach, png) | H | H | H | H | H | H | H | H | poles near the border and ring loop count; fault-injection tested |
 | Snap a rough outline to the edge a reference shows | done | `outline_snap` (region pixels, search, closed, png) | H | H | H | H | H | H | H | H | luminance gradient along the normal; strength 0 where no edge is in reach |
 | Re-block a region from a traced outline (retopology onto an outline) | done | `outline_patch (parting, centre or open; taper; region)` | H | H | H | H | H | H | H | H | rings follow the outline; lips and philtrum |
@@ -211,8 +212,8 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 
 | | Done | Partial | Missing | Total |
 |---|---|---|---|---|
-| All operators | 69 | 13 | 31 | 113 |
-| Marine priority H | 57 | 9 | 12 | 78 |
+| All operators | 70 | 13 | 31 | 114 |
+| Marine priority H | 58 | 9 | 12 | 79 |
 
 The biggest missing groups for the Marine and the spaceship are boolean, remesh, sharp-edge selection, Offset edge loop cut, Knife project, shading creases, weighted normals, and rivet rows along a path. For organic subjects they are clay and clay strips, scrape / fill, dyntopo and voxel remesh, snake hook, and a true Surface Smooth / topology-slide-along-surface.
 
