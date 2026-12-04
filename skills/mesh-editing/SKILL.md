@@ -34,6 +34,7 @@ The mesh tools are a deterministic modelling kit. You work the way an artist wor
 - `command` takes a list of up to 1024 commands, applied as one transaction. A failure rejects the whole batch and names the failing command, so check the reply before you score.
 - `mesh.doc_undo` undoes one journal entry: a whole batch. Batch one intent at a time (for example, "flare the neck base") so one undo takes back exactly that intent.
 - Pass `expect_revision` when the next edit depends on what you just read.
+- `save` the document to a file after each kept round. A server restart loses open documents; `mesh.doc_open` with `native: {}`, then `load`, brings it back with its references and multires levels.
 
 ## No scripts that build the model
 

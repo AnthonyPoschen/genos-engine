@@ -114,13 +114,15 @@ impl Mesh {
     }
 
     /// Add a sculpt level `levels` (1 to 4) of subdivision above this mesh and
-    /// start editing it.
+    /// start editing it. On a mesh that already has one, raise it instead:
+    /// the low mesh and the sculpted detail stay.
     ///
     /// # Errors
-    /// Already multires, or the subdivision is refused.
+    /// Over 4 levels in all, editing the low level, or the subdivision is
+    /// refused.
     pub fn multires_add(&mut self, levels: usize) -> Result<Info, String> {
         if self.multires.is_some() {
-            return Err("this mesh already has a multires level; apply it first".into());
+            return self.multires_raise(levels);
         }
         let low = self.without_multires();
         let high = Self::subdivided(&low, levels)?;
@@ -135,6 +137,57 @@ impl Mesh {
         Ok(self
             .multires_info()
             .unwrap_or_else(|| unreachable_info(levels)))
+    }
+
+    /// Add `levels` more subdivision on top of an existing sculpt level,
+    /// keeping the low mesh and the sculpted detail: the high mesh and its
+    /// rest positions are both subdivided again, so the offsets carry over
+    /// (smoothed onto the new vertices).
+    fn multires_raise(&mut self, levels: usize) -> Result<Info, String> {
+        let Some(old) = self.multires.take() else {
+            return Err("no multires level to raise".into());
+        };
+        let (had, total) = (old.levels, old.levels + levels);
+        let refuse = |me: &mut Self, old: Multires, why: String| {
+            me.multires = Some(old);
+            Err(why)
+        };
+        if old.active != Level::High {
+            return refuse(
+                self,
+                old,
+                "switch to multires_level high before raising it".into(),
+            );
+        }
+        if !(1..=4).contains(&levels) || total > 4 {
+            return refuse(
+                self,
+                old,
+                format!("a multires level is 4 subdivisions at most; this one has {had}"),
+            );
+        }
+        let high = self.without_multires();
+        let mut rest_mesh = high.clone();
+        rest_mesh.model.vertices.clone_from(&old.rest);
+        let (new_high, new_rest) = match (
+            Self::subdivided(&high, levels),
+            Self::subdivided(&rest_mesh, levels),
+        ) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) => return refuse(self, old, e),
+        };
+        let references = self.references.clone();
+        *self = new_high;
+        self.references = references;
+        self.multires = Some(Multires {
+            levels: total,
+            active: Level::High,
+            other: old.other,
+            rest: new_rest.model.vertices,
+        });
+        Ok(self
+            .multires_info()
+            .unwrap_or_else(|| unreachable_info(total)))
     }
 
     /// Switch which level is edited.

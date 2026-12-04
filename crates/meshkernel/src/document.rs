@@ -1664,6 +1664,26 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             let (dabs, touched) = mesh.brush_stroke(&stroke)?;
             object([("dabs", size(dabs)), ("touched", size(touched))])
         }
+        "save" => {
+            only(command, &["command", "path"])?;
+            let path = text(command, "path")?;
+            let saved = mesh.save_text();
+            std::fs::write(path, &saved).map_err(|e| format!("could not write {path}: {e}"))?;
+            object([("path", string(path)), ("bytes", size(saved.len()))])
+        }
+        "load" => {
+            only(command, &["command", "path"])?;
+            let path = text(command, "path")?;
+            let read = std::fs::read_to_string(path)
+                .map_err(|e| format!("could not read {path}: {e}"))?;
+            *mesh = Mesh::load_text(&read)?;
+            object([
+                ("path", string(path)),
+                ("vertices", size(mesh.model.vertices.len())),
+                ("faces", size(mesh.model.faces.len())),
+                ("multires", genos_json::bool(mesh.multires.is_some())),
+            ])
+        }
         "probe" => {
             only(command, &["command", "at", "yaw", "pitch", "center"])?;
             let at: Vec<f64> = command
