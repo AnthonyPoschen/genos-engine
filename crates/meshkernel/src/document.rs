@@ -1957,6 +1957,13 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             let change = mesh.tris_to_quads(number(command, "angle", 40.0)?)?;
             with_selection(mesh, &change)
         }
+        "select_knife" => {
+            only(command, &["command", "points", "depth", "width"])?;
+            let depth = number(command, "depth", 0.0)?;
+            let groove = (depth != 0.0).then(|| crate::Groove { depth, width: number(command, "width", 0.0).unwrap_or(0.0) });
+            let change = mesh.knife(&point_list(command, "points")?, groove)?;
+            with_selection(mesh, &change)
+        }
         "select_bisect" => {
             only(command, &["command", "point", "normal"])?;
             let change = mesh.bisect_selection(

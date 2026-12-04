@@ -186,7 +186,7 @@ impl Mesh {
         out
     }
 
-    fn face_normal(&self, id: u64) -> Option<V3> {
+    pub(crate) fn face_normal(&self, id: u64) -> Option<V3> {
         let corners = self.model.faces.get(&id)?;
         let points: Vec<V3> = corners
             .iter()

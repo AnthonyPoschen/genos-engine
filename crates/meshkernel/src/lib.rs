@@ -32,6 +32,8 @@ mod local_subdivide;
 pub mod loop_profile;
 mod outline_loop;
 mod surface_path;
+mod knife;
+pub use knife::Groove;
 pub mod regions;
 mod fade;
 pub mod mask;
