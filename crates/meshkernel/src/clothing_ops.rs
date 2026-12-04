@@ -224,8 +224,12 @@ impl Mesh {
         } else {
             smooth
         };
-        for (i, v) in grid.ids.iter().enumerate() {
-            self.model.vertices.insert(*v, result[i]);
+        // The mask scales the whole change, not each step: over thousands
+        // of steps a vertex left a tenth free would otherwise end up as
+        // smoothed as a free one.
+        for &(i, free) in &grid.moving {
+            let blended = add(start[i], crate::vec3::scale(sub(result[i], start[i]), free));
+            self.model.vertices.insert(grid.ids[i], blended);
         }
         Ok(steps)
     }
@@ -316,6 +320,30 @@ impl Mesh {
     }
 }
 
+impl Mesh {
+    /// `values` after `steps` Laplacian steps of 0.5 over the selection's
+    /// edges (as [`Mesh::smooth_selection_to_scale`] smooths positions).
+    pub(crate) fn smoothed_values(
+        &self,
+        values: &BTreeMap<u64, f64>,
+        steps: u32,
+    ) -> BTreeMap<u64, f64> {
+        let grid = Grid::of(self);
+        let field: Vec<V3> = grid
+            .ids
+            .iter()
+            .map(|v| [values.get(v).copied().unwrap_or(0.0), 0.0, 0.0])
+            .collect();
+        let out = grid.smoothed(&field, steps);
+        grid.ids
+            .iter()
+            .zip(out)
+            .filter(|(v, _)| values.contains_key(v))
+            .map(|(v, p)| (*v, p[0]))
+            .collect()
+    }
+}
+
 /// The selection's smoothing topology on index arrays, for the thousands
 /// of steps a scale needs.
 struct Grid {
@@ -368,11 +396,11 @@ impl Grid {
         let mut now = field.to_vec();
         let mut next = now.clone();
         for _ in 0..steps {
-            for &(i, free) in &self.moving {
+            for &(i, _) in &self.moving {
                 let near = &self.around[i];
                 let sum = near.iter().fold([0.0; 3], |a, j| add(a, now[*j]));
                 let mean = scale(sum, 1.0 / crate::reference::count(near.len()));
-                next[i] = add(now[i], scale(sub(mean, now[i]), 0.5 * free));
+                next[i] = add(now[i], scale(sub(mean, now[i]), 0.5));
             }
             for &(i, _) in &self.moving {
                 now[i] = next[i];

@@ -33,6 +33,8 @@ fn unreachable_profile() -> Profile {
         max_crescents: 0,
         max_bumps: 0,
         lines_allowed: false,
+        band_p95_degrees: 0.0,
+        max_bands: 0,
     }
 }
 
@@ -106,10 +108,44 @@ fn thresholds_are_parameters_and_nothing_runs_it_by_default() {
     let mut lenient = organic();
     lenient.rough_degrees = 90.0;
     lenient.p95_degrees = 90.0;
+    lenient.max_bands = usize::MAX;
     assert!(mesh.surface_quality(&lenient, &scope(0.0)).pass);
     assert!(Profile::named("shiny").is_err());
     let report =
         genos_meshcheck::evaluate(&mesh.model, &genos_meshcheck::Options::default()).to_json();
     let text = genos_json::encode(&report);
     assert!(!text.contains("surface_quality") && !text.contains("crescent"));
+}
+
+/// A ball with slow horizontal bands, 0.25 apart and 0.004 deep: a sweep of
+/// stroke rows. Too slow for the lump scale, plain for the band scale.
+fn banded() -> Mesh {
+    let mut mesh = smooth_ball();
+    for p in mesh.model.vertices.values_mut() {
+        let k = 1.0 + 0.004 * (p[1] * std::f64::consts::TAU / 0.25).sin();
+        *p = [p[0] * k, p[1] * k, p[2] * k];
+    }
+    mesh
+}
+
+#[test]
+fn slow_bands_fail_the_organic_profile_at_the_band_scale() {
+    let smooth = smooth_ball().surface_quality(&organic(), &scope(0.0));
+    let report = banded().surface_quality(&organic(), &scope(0.0));
+    assert!(
+        report.p95_degrees <= organic().p95_degrees,
+        "the lump scale misses them: {report:?}"
+    );
+    assert!(!report.pass, "bands: {report:?}");
+    assert!(
+        report.band_p95_degrees > 2.0 * smooth.band_p95_degrees.max(0.05),
+        "{} vs {}",
+        report.band_p95_degrees,
+        smooth.band_p95_degrees
+    );
+    assert!(report.faults.iter().any(|f| f.kind == "band"));
+    assert!(
+        smooth.band_p95_degrees <= organic().band_p95_degrees,
+        "{smooth:?}"
+    );
 }

@@ -652,6 +652,27 @@ fn fault_values(faults: &[crate::surface_quality::Fault]) -> Value {
     )
 }
 
+/// A surface-quality profile's thresholds; an unlimited count is null.
+fn thresholds(p: &crate::surface_quality::Profile) -> Value {
+    let limit = |n: usize| {
+        if n == usize::MAX {
+            Value::Null
+        } else {
+            size(n)
+        }
+    };
+    object([
+        ("rough_degrees", float(p.rough_degrees)),
+        ("p95_degrees", float(p.p95_degrees)),
+        ("max_ridges", limit(p.max_ridges)),
+        ("max_crescents", limit(p.max_crescents)),
+        ("max_bumps", limit(p.max_bumps)),
+        ("lines_allowed", genos_json::bool(p.lines_allowed)),
+        ("band_p95_degrees", float(p.band_p95_degrees)),
+        ("max_bands", limit(p.max_bands)),
+    ])
+}
+
 /// The heat-map PNG for `surface_quality`, when `png` is given.
 fn quality_heat(
     mesh: &Mesh,
@@ -667,8 +688,18 @@ fn quality_heat(
             camera.extent = number(command, "extent", camera.extent)?;
         }
         let size = usize::try_from(count(command, "size", 768)?).unwrap_or(768);
-        let values = mesh.roughness_at(scope.scale, scope.laplacian);
-        let png = mesh.heat_png(&camera, size.clamp(64, 2048), &values, profile.rough_degrees * 3.0);
+        let (values, top) = match command.get("heat").and_then(Value::as_str) {
+            None | Some("lumps") => (
+                mesh.roughness_at(scope.scale, scope.laplacian),
+                profile.rough_degrees * 3.0,
+            ),
+            Some("bands") => (
+                mesh.band_relief(scope.band_scale),
+                profile.band_p95_degrees.min(30.0) * 3.0,
+            ),
+            Some(other) => return Err(format!("heat is lumps or bands, not {other}")),
+        };
+        let png = mesh.heat_png(&camera, size.clamp(64, 2048), &values, top);
         std::fs::write(path, png).map_err(|e| format!("could not write {path}: {e}"))?;
     }
     Ok(())
@@ -689,6 +720,10 @@ fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String
             "max_crescents",
             "max_bumps",
             "lines_allowed",
+            "band_p95_degrees",
+            "max_bands",
+            "band_scale",
+            "heat",
             "part",
             "exclude",
             "skip_masked",
@@ -707,10 +742,12 @@ fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String
     )?;
     profile.rough_degrees = number(command, "rough_degrees", profile.rough_degrees)?;
     profile.p95_degrees = number(command, "p95_degrees", profile.p95_degrees)?;
+    profile.band_p95_degrees = number(command, "band_p95_degrees", profile.band_p95_degrees)?;
     for (key, slot) in [
         ("max_ridges", &mut profile.max_ridges),
         ("max_crescents", &mut profile.max_crescents),
         ("max_bumps", &mut profile.max_bumps),
+        ("max_bands", &mut profile.max_bands),
     ] {
         if let Some(n) = command.get(key).and_then(Value::as_u64) {
             *slot = usize::try_from(n).unwrap_or(usize::MAX);
@@ -726,6 +763,7 @@ fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String
         },
         skip_masked: command.get("skip_masked").and_then(Value::as_bool) == Some(true),
         scale: number(command, "scale", 0.0)?,
+        band_scale: number(command, "band_scale", 0.0)?,
         laplacian: match command.get("filter").and_then(Value::as_str) {
             None | Some("taubin") => false,
             Some("laplacian") => true,
@@ -741,13 +779,6 @@ fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String
     }
     let r = mesh.surface_quality(&profile, &scope);
     quality_heat(mesh, command, &profile, &scope)?;
-    let limit = |n: usize| {
-        if n == usize::MAX {
-            Value::Null
-        } else {
-            size(n)
-        }
-    };
     Ok(object([
         ("profile", string(r.profile.name.clone())),
         ("pass", genos_json::bool(r.pass)),
@@ -760,17 +791,11 @@ fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String
         ("ridges", size(r.ridges)),
         ("crescents", size(r.crescents)),
         ("bumps", size(r.bumps)),
-        (
-            "thresholds",
-            object([
-                ("rough_degrees", float(r.profile.rough_degrees)),
-                ("p95_degrees", float(r.profile.p95_degrees)),
-                ("max_ridges", limit(r.profile.max_ridges)),
-                ("max_crescents", limit(r.profile.max_crescents)),
-                ("max_bumps", limit(r.profile.max_bumps)),
-                ("lines_allowed", genos_json::bool(r.profile.lines_allowed)),
-            ]),
-        ),
+        ("band_scale", float(r.band_scale)),
+        ("band_p95_degrees", float(r.band_p95_degrees)),
+        ("band_max_degrees", float(r.band_max_degrees)),
+        ("bands", size(r.bands)),
+        ("thresholds", thresholds(&r.profile)),
         (
             "faults",
             fault_values(&r.faults),
