@@ -48,6 +48,10 @@ What the host did not list is reported under `not_checked`, never as clean.
 
 `mesh_doc_command` fills `known` for one case: `{"command":"check","known":"open"}` lists the open native documents as the meshes that exist, so a part whose `mesh` is not an open document gets `mesh_unknown`. Materials, textures and clips stay under `not_checked`, and so do mesh-workbench workspaces, which this program cannot name without linking mesh-workbench.
 
+## As text
+
+`MeshAsset::to_text` writes what `read` returns, and `from_text` loads it by replaying it as the commands that would have built it. A file gets the same field checks as an edit; a refusal names the section and place (`collision[0]: not a layer`). A round trip gives the same asset and the same text. This is the form the source format will carry; writing it into a `.gsrc` file is not built.
+
 ## Failure modes
 
 - A command that is refused leaves the asset as it was; a refused command in a list undoes the whole list.
@@ -56,7 +60,7 @@ What the host did not list is reported under `not_checked`, never as clean.
 
 ## Not yet
 
-- Saving and loading a mesh asset through the source format (ADR 0044).
+- Writing the text into the source format (ADR 0044), and a save and load command on the open documents.
 - The cook and the renderer reading levels, slots and collision.
 - Trigger events (they wait on the parked gameplay model; the asset only marks the shapes).
 - Resolving `known` materials, textures and clips from the asset browser's list. (Meshes: done, see above.)

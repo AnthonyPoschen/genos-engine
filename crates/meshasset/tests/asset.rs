@@ -220,3 +220,23 @@ fn read_gives_the_whole_asset_back_in_one_reply() {
     assert_eq!(tip.get("bone").and_then(Value::as_str), Some("tip"));
     assert_eq!(tip.get("layer").and_then(Value::as_str), Some("physics"));
 }
+
+#[test]
+fn an_asset_saved_as_text_loads_back_the_same_and_a_bad_file_is_refused_with_its_place() {
+    let mut docs = Documents::new();
+    docs.open("sword", MeshAsset::default()).ok();
+    assert!(run(&mut docs, "sword", SOUND).is_ok(), "build");
+    let built = docs.value("sword").cloned().unwrap_or_default();
+    let text = built.to_text();
+    let loaded = MeshAsset::from_text(&text).unwrap_or_default();
+    assert_eq!(loaded, built, "same asset");
+    assert_eq!(loaded.to_text(), text, "same text");
+    assert_eq!(MeshAsset::from_text("{}"), Ok(MeshAsset::default()));
+    let bad = text.replacen("\"layer\":\"physics\"", "\"layer\":\"ghost\"", 1);
+    let err = MeshAsset::from_text(&bad).err().unwrap_or_default();
+    assert!(err.starts_with("collision[0]:") && err.contains("not a layer"), "{err}");
+    let err = MeshAsset::from_text(r#"{"mesh":[]}"#).err().unwrap_or_default();
+    assert!(err.contains("no section mesh"), "{err}");
+    let err = MeshAsset::from_text(r#"{"parts":{}}"#).err().unwrap_or_default();
+    assert!(err.contains("parts is a list"), "{err}");
+}
