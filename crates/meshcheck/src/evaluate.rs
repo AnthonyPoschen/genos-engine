@@ -443,18 +443,13 @@ fn pixel(value: f64, cap: usize) -> usize {
         last
     } else {
         // value is in 0..cap; floor is a pixel index.
-        index_from_floor(value)
+        index_from_floor(value, cap)
     }
 }
 
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the value was already clamped to 0..cap"
-)]
-fn index_from_floor(value: f64) -> usize {
-    value.floor() as usize
+/// The largest index whose left edge is at or below `value`, in 0..cap.
+fn index_from_floor(value: f64, cap: usize) -> usize {
+    (1..cap).take_while(|&i| count(i) <= value).count()
 }
 
 fn mid_pixel(index: usize) -> f64 {
