@@ -21,6 +21,7 @@ pub mod feature;
 pub mod harness;
 pub mod inventory;
 pub mod mutate;
+pub mod profile;
 pub mod structure;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -268,18 +269,19 @@ impl Check {
     /// (measurements taken off the reference the mesh was built against):
     /// a check with `reference_key` takes `target` from the record's value
     /// under that key, and keeps its own fallback when the record lacks it.
+    /// Each item of an `expect` list is read the same way.
     #[must_use]
     pub fn against(&self, reference: &BTreeMap<String, f64>) -> Self {
         let mut out = self.clone();
-        let key = self.params.get("reference_key").and_then(Value::as_str);
-        if let (Some(value), Value::Object(pairs)) =
-            (key.and_then(|k| reference.get(k)), &mut out.params)
-        {
-            pairs.retain(|(k, _)| k != "target");
-            pairs.push((
-                "target".to_owned(),
-                Value::Number(genos_json::Number::Float(*value)),
-            ));
+        set_target(&mut out.params, reference);
+        if let Value::Object(pairs) = &mut out.params {
+            for (k, v) in pairs.iter_mut() {
+                if let (true, Value::Array(items)) = (k == "expect", v) {
+                    for item in items.iter_mut() {
+                        set_target(item, reference);
+                    }
+                }
+            }
         }
         out
     }
@@ -301,6 +303,21 @@ impl Check {
     }
 }
 
+/// Set `target` in `v` from `reference` under `v`'s `reference_key`.
+fn set_target(v: &mut Value, reference: &BTreeMap<String, f64>) {
+    let key = v.get("reference_key").and_then(Value::as_str);
+    let Some(value) = key.and_then(|k| reference.get(k)).copied() else {
+        return;
+    };
+    if let Value::Object(pairs) = v {
+        pairs.retain(|(k, _)| k != "target");
+        pairs.push((
+            "target".to_owned(),
+            Value::Number(genos_json::Number::Float(value)),
+        ));
+    }
+}
+
 /// Build an evaluator of `kind` from its params.
 ///
 /// # Errors
@@ -313,6 +330,9 @@ pub fn evaluator(kind: &str, params: &Value) -> Result<Box<dyn Evaluator>, Strin
         return Ok(e);
     }
     if let Some(e) = inventory::build(kind, params)? {
+        return Ok(e);
+    }
+    if let Some(e) = profile::build(kind, params)? {
         return Ok(e);
     }
     if let Some(e) = feature::build(kind, params)? {
@@ -331,6 +351,7 @@ pub fn known() -> Vec<&'static str> {
     all.extend_from_slice(structure::KINDS);
     all.extend_from_slice(feature::KINDS);
     all.extend_from_slice(inventory::KINDS);
+    all.extend_from_slice(profile::KINDS);
     all
 }
 
