@@ -729,3 +729,25 @@ tool missed, (d) tool not doing what it claims.
     slot's depth, which is real but covers a hair-wide area. The first
     head number below it is the jaw: right −8.7 (in, high), left +7.1 mm
     (out, low). (c: the outline measure read a slot wall as a gap)
+- **Caruncles blended, q3 (10:40 AM AEDT):** each caruncle lump lost its
+  back half, was shrunk 0.7 and moved 1.2 mm out and 0.8 mm forward into
+  the corner (it had sat behind and outside the rim's corner arc, so a
+  bridge would have folded back), then `loop_bridge` (2 rows) joined its
+  inner half-ring (9) to the rim's corner arc (13 left, 17 right), the join
+  was smoothed and the dome flattened to 0.55. Gate: 0 folds at both eyes
+  (a fold of 125° at the right half-ring end went with one local smooth),
+  3 open loops, ripple 5.3/47.5°. Renders `Q4-carL`, `Q5-carR`: a mound
+  running into the corner on the left; the right keeps a pinch at its
+  top. The rim loop now runs through the strip, so `loop_report` jag went
+  36/54 → 89/157° (left) and 69/103 → 91/169° (right) at the two turns
+  where the strip meets the rim. (b: no tool rounds the turn a bridge
+  leaves in an opening's loop)
+- **Chin spikes, q4/q5 (10:55 AM AEDT):** the 4 chin folds were the worst
+  of a row of notches along each side of the jaw's underside (`Q-chinR`,
+  `Q-chinL`). `region_remesh` (no projection, mouth loops protected, 20 mm
+  spheres) cleared both: chin 4 folds → 0, 0 degenerate (`Q4-chin-both`).
+  The first build left flat triangles: fan triangulation of faces with
+  corners in a straight run (left by earlier edge splits), carried on
+  because the guards allowed a new triangle as flat as the old one. Fixed
+  with a fixed shape floor, a best-corner fan, repair flips and refusal of
+  any flat result. (a: the guard was relative, so it let flatness spread)

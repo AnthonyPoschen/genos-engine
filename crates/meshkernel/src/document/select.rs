@@ -678,9 +678,35 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 pairs.push(("closed".into(), Value::Bool(done.closed)));
                 pairs.push(("resampled".into(), size(done.resampled)));
                 pairs.push(("inner_vertices".into(), size(done.inner)));
-                pairs.push(("added_faces".into(), size(done.faces)));
+                pairs.push(("bridge_faces".into(), size(done.faces)));
                 pairs.push(("mean_gap".into(), float(done.mean_gap)));
                 pairs.push(("max_gap".into(), float(done.max_gap)));
+            }
+            reply
+        }
+        "region_remesh" => {
+            only(command, &["command", "length", "iterations", "project", "protect"])?;
+            let mut protect = std::collections::BTreeSet::new();
+            if let Some(names) = command.get("protect").and_then(Value::as_array) {
+                for name in names {
+                    let name = name.as_str().ok_or("protect is a list of saved selection names")?;
+                    let saved = mesh.saved_selections.get(name).ok_or_else(|| format!("no saved selection {name}"))?;
+                    protect.extend(saved.vertices.iter().copied());
+                }
+            }
+            let ask = crate::region_remesh::RemeshAsk {
+                length: number(command, "length", 0.0)?,
+                iterations: usize::try_from(count(command, "iterations", 5)?).unwrap_or(5).min(50),
+                project: command.get("project").and_then(Value::as_bool) != Some(false),
+                protect,
+            };
+            let done = mesh.region_remesh(&ask)?;
+            let mut reply = with_selection(mesh, &none);
+            if let Value::Object(pairs) = &mut reply {
+                for (k, v) in [("faces_before", done.faces_before), ("faces_after", done.faces_after), ("protected_faces", done.protected_faces), ("held_vertices", done.held_vertices), ("splits", done.splits), ("collapses", done.collapses), ("flips", done.flips)] {
+                    pairs.push((k.into(), size(v)));
+                }
+                pairs.push(("length".into(), float(done.length)));
             }
             reply
         }

@@ -34,6 +34,7 @@ mod local_subdivide;
 pub mod loop_profile;
 pub mod loop_report;
 pub mod loop_bridge;
+pub mod region_remesh;
 mod outline_loop;
 mod surface_path;
 mod knife;
