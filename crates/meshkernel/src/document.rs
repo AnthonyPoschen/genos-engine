@@ -1909,7 +1909,23 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                 if command.get("repeat").is_some() || command.get("factor").is_some() {
                     return Err("give scale, or factor and repeat, not both".into());
                 }
-                mesh.smooth_selection_to_scale(number(command, "scale", 0.0)?, mode)?;
+                let asked = number(command, "scale", 0.0)?;
+                let floor = 2.0 * mesh.mean_edge();
+                mesh.smooth_selection_to_scale(asked, mode)?;
+                if asked < floor {
+                    if fade > 0.0 {
+                        mesh.fade_to_selection_edge(&before, fade);
+                    }
+                    let mut reply = with_selection(mesh, &none);
+                    if let Value::Object(pairs) = &mut reply {
+                        pairs.push(("scale_used".into(), float(floor)));
+                        pairs.push((
+                            "note".into(),
+                            string(format!("scale {asked} is under two edges here ({:.5} each), so it was clamped to {floor:.5}, the finest relief this mesh holds; select_subdivide first to smooth finer", floor / 2.0)),
+                        ));
+                    }
+                    return Ok(Some(reply));
+                }
             } else {
                 mesh.smooth_selection_as(
                     number(command, "factor", 0.5)?,

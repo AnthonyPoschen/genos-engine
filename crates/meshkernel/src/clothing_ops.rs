@@ -165,7 +165,8 @@ impl Mesh {
     }
 
     /// Smooth the selection until relief narrower than `scale` (world
-    /// units) is gone and broader forms stay. `scale` is a wavelength: the
+    /// units) is gone and broader forms stay. A scale under two edges is
+    /// raised to two edges, the finest relief the mesh can hold. `scale` is a wavelength: the
     /// distance from one band or bump to the next. Returns the steps taken.
     ///
     /// Laplacian takes as many steps of 0.5 as cut a wave `scale` long to
@@ -178,8 +179,7 @@ impl Mesh {
     /// the scale, which `S` cuts to a twentieth, come back at a tenth.
     ///
     /// # Errors
-    /// A scale that is not positive or not above two edges, nothing
-    /// selected, or relax (which moves along the surface only and removes
+    /// A scale that is not positive, nothing selected, or relax (which moves along the surface only and removes
     /// no relief).
     pub fn smooth_selection_to_scale(
         &mut self,
@@ -196,12 +196,9 @@ impl Mesh {
             return Err("nothing is selected".into());
         }
         let edge = self.mean_edge().max(1e-12);
-        let edges_per_wave = scale / edge;
-        if edges_per_wave < 2.0 {
-            return Err(format!(
-                "scale {scale} is under two edges ({edge:.5} each): nothing that fine to smooth"
-            ));
-        }
+        // A wave under two edges cannot exist on this mesh: smooth the finest
+        // one that can, two edges long. The caller reports the scale used.
+        let edges_per_wave = (scale / edge).max(2.0);
         // The per-step pull on a wave that many edges long, when half a
         // vertex's neighbours lie across it.
         let pull = (1.0 - (std::f64::consts::TAU / edges_per_wave).cos()) / 2.0;
