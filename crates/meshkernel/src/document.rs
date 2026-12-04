@@ -2721,12 +2721,21 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             if rounds > 0 {
                 mesh.round_outline(rounds)?;
             }
+            // With a `distance`, `direction` only says which way: the move is
+            // `distance` long. Without one, `direction` is the whole move.
+            let distance = number(command, "distance", 0.0)?;
             let direction = if command.get("direction").is_some() {
-                Some(vec3(command, "direction", [0.0; 3])?)
+                let wanted = vec3(command, "direction", [0.0; 3])?;
+                let len = (wanted[0] * wanted[0] + wanted[1] * wanted[1] + wanted[2] * wanted[2]).sqrt();
+                if command.get("distance").is_some() && len > 1e-12 {
+                    Some([wanted[0] / len * distance, wanted[1] / len * distance, wanted[2] / len * distance])
+                } else {
+                    Some(wanted)
+                }
             } else {
                 None
             };
-            let change = mesh.extrude_selection(number(command, "distance", 0.0)?, direction)?;
+            let change = mesh.extrude_selection(distance, direction)?;
             with_selection(mesh, &change)
         }
         "select_extrude_steps" => {
