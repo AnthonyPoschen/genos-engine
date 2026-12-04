@@ -29,6 +29,7 @@ pub mod features;
 pub mod landmarks;
 pub mod layers;
 mod local_subdivide;
+pub mod loop_profile;
 pub mod mask;
 pub mod multires;
 mod pack;

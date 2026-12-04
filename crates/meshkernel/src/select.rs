@@ -204,7 +204,7 @@ impl Mesh {
         (!points.is_empty()).then(|| centroid(&points))
     }
 
-    fn vertex_normal(&self, id: u64) -> V3 {
+    pub(crate) fn vertex_normal(&self, id: u64) -> V3 {
         let mut sum = [0.0; 3];
         for (&face, corners) in &self.model.faces {
             if corners.contains(&id) {

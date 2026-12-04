@@ -1491,6 +1491,31 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             mesh.apply_selection(op, verts, edges, std::collections::BTreeSet::new());
             selection_json(mesh, false)
         }
+        "select_loop_profile" => {
+            only(command, &["command", "height", "width", "start", "toward", "reverse", "falloff"])?;
+            let profile = |key: &str| -> Result<Option<crate::loop_profile::Profile>, String> {
+                let Some(list) = command.get(key) else { return Ok(None) };
+                let keys = list
+                    .as_array()
+                    .ok_or_else(|| format!("{key} is [[t, value], ...]"))?
+                    .iter()
+                    .map(|k| match k.as_array().map(|a| (a.first().and_then(Value::as_f64), a.get(1).and_then(Value::as_f64), a.len())) {
+                        Some((Some(t), Some(v), 2)) => Ok((t, v)),
+                        _ => Err(format!("each {key} key is [t, value]")),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                crate::loop_profile::Profile::new(keys).map(Some)
+            };
+            let moved = mesh.loop_profile(&crate::loop_profile::LoopProfile {
+                height: profile("height")?,
+                width: profile("width")?,
+                start: vec3(command, "start", [0.0; 3])?,
+                toward: if command.get("toward").is_some() { Some(vec3(command, "toward", [0.0; 3])?) } else { None },
+                reverse: command.get("reverse").and_then(Value::as_bool).unwrap_or(false),
+                falloff: number(command, "falloff", 0.0)?,
+            })?;
+            object([("moved", size(moved))])
+        }
         "select_smooth_curve" => {
             only(command, &["command", "factor", "repeat"])?;
             let repeat = count(command, "repeat", 10)?;
