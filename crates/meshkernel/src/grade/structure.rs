@@ -14,12 +14,7 @@ use crate::reference::count;
 use crate::vec3::{add, cross, dot, length, scale, sub, unit, V3};
 use crate::Mesh;
 
-pub const KINDS: &[&str] = &[
-    "attachment",
-    "coverage",
-    "edge_loops",
-    "proportion",
-];
+pub const KINDS: &[&str] = &["attachment", "coverage", "edge_loops", "proportion"];
 
 fn v3(params: &Value, key: &str, default: V3) -> Result<V3, String> {
     params.get(key).map_or(Ok(default), |v| {
@@ -47,12 +42,30 @@ pub(crate) fn build(kind: &str, params: &Value) -> Result<Option<Box<dyn Evaluat
             axis: v3(params, "axis", [0.0, 0.0, 1.0])?,
             min_loops: num(params, "min_loops", 2.0)?,
         }),
-        "proportion" => Box::new(Proportion {
-            of: Span::parse(params.get("of").ok_or("a proportion needs of")?)?,
-            over: Span::parse(params.get("over").ok_or("a proportion needs over")?)?,
-            min: num(params, "min", f64::NEG_INFINITY)?,
-            max: num(params, "max", f64::INFINITY)?,
-        }),
+        "proportion" => {
+            let of = Span::parse(params.get("of").ok_or("a proportion needs of")?)?;
+            let over = Span::parse(params.get("over").ok_or("a proportion needs over")?)?;
+            // A target measured off the reference drawing, with a loose
+            // tolerance, wins over a canon range.
+            let (min, max, target) = if params.get("target").is_some() {
+                let t = num(params, "target", 0.0)?;
+                let tol = num(params, "tolerance", 0.04)?;
+                (t - tol, t + tol, Some(t))
+            } else {
+                (
+                    num(params, "min", f64::NEG_INFINITY)?,
+                    num(params, "max", f64::INFINITY)?,
+                    None,
+                )
+            };
+            Box::new(Proportion {
+                of,
+                over,
+                min,
+                max,
+                target,
+            })
+        }
         _ => return Ok(None),
     }))
 }
@@ -74,14 +87,17 @@ fn split_faces(mesh: &Mesh, ids: &BTreeSet<u64>) -> (Vec<u64>, Vec<u64>) {
         .faces
         .iter()
         .map(|(f, c)| (*f, c.iter().any(|v| ids.contains(v))))
-        .fold((Vec::new(), Vec::new()), |(mut touching, mut rest), (f, inside)| {
-            if inside {
-                touching.push(f);
-            } else {
-                rest.push(f);
-            }
-            (touching, rest)
-        })
+        .fold(
+            (Vec::new(), Vec::new()),
+            |(mut touching, mut rest), (f, inside)| {
+                if inside {
+                    touching.push(f);
+                } else {
+                    rest.push(f);
+                }
+                (touching, rest)
+            },
+        )
 }
 
 /// A part must join the rest of the surface: share an edge or vertex with
@@ -449,6 +465,8 @@ pub struct Proportion {
     over: Span,
     pub min: f64,
     pub max: f64,
+    /// The reference's own ratio, when the range was set around one.
+    pub target: Option<f64>,
 }
 
 impl Evaluator for Proportion {
@@ -463,14 +481,25 @@ impl Evaluator for Proportion {
             return Err(Cannot::Failed("the span to divide by is zero".into()));
         }
         let ratio = self.of.measure(mesh, named)? / over;
-        Ok(Verdict {
-            flagged: !(self.min..=self.max).contains(&ratio),
-            readings: vec![("ratio".into(), ratio)],
-            note: format!(
+        let mut readings = vec![("ratio".into(), ratio)];
+        let note = if let Some(t) = self.target {
+            readings.push(("off_target".into(), ratio - t));
+            format!(
+                "ratio {ratio:.3}, reference {t:.3} ({:+.3}; allowed {:.3} to {:.3})",
+                ratio - t,
+                self.min,
+                self.max
+            )
+        } else {
+            format!(
                 "ratio {ratio:.3} (range {:.3} to {:.3})",
                 self.min, self.max
-            ),
+            )
+        };
+        Ok(Verdict {
+            flagged: !(self.min..=self.max).contains(&ratio),
+            readings,
+            note,
         })
     }
 }
-

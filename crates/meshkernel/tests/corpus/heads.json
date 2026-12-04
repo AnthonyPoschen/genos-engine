@@ -239,13 +239,13 @@
      "region": "whole",
      "faults": [
       "feature_shape",
-      "chin_recessed"
+      "chin_recessed",
+      "eye_line"
      ],
      "clean": [
-      "eye_line",
       "landmark_misplaced"
      ],
-     "note": "the block-out report measured eye and mouth lines on the Fairbanks guide; chin recedes into a muzzle; mouth_line left unlabelled: the report's 'mouth on the guide' was not a measurement, and the mesh measures 0.73 of eye-to-chin against Fairbanks' ~0.64"
+     "note": "the block-out report measured eye and mouth lines on the Fairbanks guide; chin recedes into a muzzle; mouth_line left unlabelled: the report's 'mouth on the guide' was not a measurement, and the mesh measures 0.73 of eye-to-chin against Fairbanks' ~0.64; eye_line is a fault: built against Fairbanks (eye line at the middle of crown to chin, 0.50), its eyes measure 0.566 of crown to chin down from the crown, 0.066 of the head off the midline (below it, as this ratio runs from the crown), a visible error in a front view (2026-12-05)"
     },
     {
      "region": "cranium",
@@ -310,7 +310,10 @@
       "ear_shape"
      ]
     }
-   ]
+   ],
+   "reference": {
+    "eye_line": 0.5
+   }
   },
   {
    "id": "hd-c3",
@@ -434,7 +437,10 @@
       "ear_shape"
      ]
     }
-   ]
+   ],
+   "reference": {
+    "eye_line": 0.5
+   }
   },
   {
    "id": "hd-d1e",

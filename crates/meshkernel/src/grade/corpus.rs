@@ -9,7 +9,8 @@
 //!   "note": "ball eyes, sausage lips, muzzle",
 //!   "regions": {"whole": {}, "eye_l": {"parts": ["eye_l"]},
 //!               "mouth": {"center": [0, -0.06, 0.1], "radius": 0.03}},
-//!   "labels": [{"region": "eye_l", "faults": ["lid_missing"], "clean": []}]
+//!   "labels": [{"region": "eye_l", "faults": ["lid_missing"], "clean": []}],
+//!   "reference": {"eye_line": 0.5}
 //! }]}
 //! ```
 //!
@@ -63,6 +64,9 @@ pub struct Entry {
     pub mesh: Mesh,
     pub regions: BTreeMap<String, Region>,
     pub labels: Vec<Label>,
+    /// Measurements off the reference this mesh was built against (an eye
+    /// line, a wheelbase ratio), by the `reference_key` checks read them by.
+    pub reference: BTreeMap<String, f64>,
 }
 
 impl Entry {
@@ -77,6 +81,7 @@ impl Entry {
             mesh,
             regions: BTreeMap::from([("whole".to_owned(), Region::whole())]),
             labels: Vec::new(),
+            reference: BTreeMap::new(),
         }
     }
 
@@ -96,6 +101,18 @@ impl Entry {
             note: String::new(),
         });
         self
+    }
+}
+
+/// A JSON object of numbers, as a map; anything else is empty.
+#[must_use]
+pub fn numbers(v: Option<&Value>) -> BTreeMap<String, f64> {
+    match v {
+        Some(Value::Object(pairs)) => pairs
+            .iter()
+            .filter_map(|(k, n)| n.as_f64().map(|n| (k.clone(), n)))
+            .collect(),
+        _ => BTreeMap::new(),
     }
 }
 
@@ -182,6 +199,7 @@ pub fn load_manifest(
             mesh,
             regions,
             labels,
+            reference: numbers(e.get("reference")),
         });
     }
     Ok((entries, skipped))

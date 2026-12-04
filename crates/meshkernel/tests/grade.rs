@@ -297,3 +297,17 @@ fn the_structural_checks_on_synthetic_controls_and_faults() {
         assert!(trusted(&tables, name), "{name}\n{}", markdown(&tables));
     }
 }
+
+#[test]
+fn a_proportion_takes_its_target_from_the_subjects_reference_record() {
+    let pack = pack("head").map_or_else(|_| Vec::new(), |p| p.checks);
+    let eye = pack.iter().find(|c| c.name == "eye_line");
+    assert!(eye.is_some(), "head pack lacks eye_line");
+    let Some(eye) = eye else { return };
+    let target = |c: &Check| c.params.get("target").and_then(genos_json::Value::as_f64);
+    assert_eq!(target(eye), Some(0.5), "the Fairbanks fallback");
+    let record = BTreeMap::from([("eye_line".to_owned(), 0.46)]);
+    assert_eq!(target(&eye.against(&record)), Some(0.46));
+    let other = BTreeMap::from([("wheelbase".to_owned(), 0.6)]);
+    assert_eq!(target(&eye.against(&other)), Some(0.5));
+}

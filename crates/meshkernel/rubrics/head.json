@@ -1,6 +1,6 @@
 {
  "name": "head",
- "about": "A rubric pack for human heads, built only from the generic structural evaluators. Regions it expects: eye_l and eye_r (eyeball parts for coverage, or balls), lip_upper (a part), eye_socket_l (a ball round the eye opening in the skin), nose_base, mouth and chin (balls or parts; chin's forward-most point is the chin). Ratios are from Avard Fairbanks' male head proportions (head 9 in: eye line at the middle, eye centres 2 2/3 in apart, nose base 1 5/8 in and mouth 2 1/2 in below the eye line, chin about level with the lips in profile), with ranges wide enough for real faces.",
+ "about": "A rubric pack for human heads, built only from the generic structural evaluators. Regions it expects: eye_l and eye_r (eyeball parts for coverage, or balls), lip_upper (a part), eye_socket_l (a ball round the eye opening in the skin), nose_base, mouth and chin (balls or parts; chin's forward-most point is the chin). Ratios are from Avard Fairbanks' male head proportions (head 9 in: eye line at the middle, eye centres 2 2/3 in apart, nose base 1 5/8 in and mouth 2 1/2 in below the eye line, chin about level with the lips in profile), with ranges wide enough for real faces. A check with reference_key takes its target from the subject's reference record (grade's reference, measured off the drawing the head was built against); the Fairbanks value is only the fallback.",
  "checks": [
   {
    "name": "lid_coverage",
@@ -80,8 +80,9 @@
       "axis": 1
      }
     },
-    "min": 0.4,
-    "max": 0.6
+    "target": 0.5,
+    "tolerance": 0.04,
+    "reference_key": "eye_line"
    },
    "detects": [
     "eye_line"
