@@ -459,12 +459,13 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &change)
         }
         "select_fill" => {
-            only(command, &["command"])?;
+            only(command, &["command", "part"])?;
             let change = mesh.fill_selection()?;
+            into_part(mesh, command, &change)?;
             with_selection(mesh, &change)
         }
         "select_grid_fill" => {
-            only(command, &["command", "span", "offset", "smooth"])?;
+            only(command, &["command", "span", "offset", "smooth", "part"])?;
             let opt = |key: &str| -> Result<Option<usize>, String> {
                 match command.get(key) {
                     None => Ok(None),
@@ -476,6 +477,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 offset: opt("offset")?,
                 smooth: count(command, "smooth", 0)?,
             })?;
+            into_part(mesh, command, &change)?;
             with_selection(mesh, &change)
         }
         "select_delete" => {
@@ -1354,4 +1356,16 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
         _ => return Ok(None),
     };
     Ok(Some(reply))
+}
+
+/// With `part` set, put every corner of the faces a fill made into that part.
+fn into_part(mesh: &mut Mesh, command: &Value, change: &Change) -> Result<(), String> {
+    let Some(part) = command.get("part").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let mut corners: Vec<u64> = change.added_vertices.clone();
+    for f in &change.added_faces {
+        corners.extend(mesh.model.faces.get(f).into_iter().flatten().copied());
+    }
+    mesh.part_add_vertices(part, &corners).map(|_| ())
 }

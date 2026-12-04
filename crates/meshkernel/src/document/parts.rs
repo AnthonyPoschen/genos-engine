@@ -34,6 +34,16 @@ pub(super) fn run_parts(mesh: &mut Mesh, name: &str, command: &Value) -> Result<
             mesh.add_part(part, parent, &vertices, &faces)?;
             object([("parts", size(mesh.parts.len()))])
         }
+        "part_add_verts" => {
+            only(command, &["command", "name", "vertices"])?;
+            let vertices = if command.get("vertices").is_some() {
+                ids(command, "vertices")?
+            } else {
+                mesh.selection.vertices.iter().copied().collect()
+            };
+            let added = mesh.part_add_vertices(text(command, "name")?, &vertices)?;
+            object([("added", size(added))])
+        }
         "seam_add" => {
             only(command, &["command", "name", "a", "b", "ring"])?;
             let ring = if command.get("ring").is_some() {
