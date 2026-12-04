@@ -35,7 +35,7 @@ After each operation a closed mesh is still closed and consistently wound. The t
 
 ## Choices
 
-- Skin weights follow a vertex to its copy (extrude, inset, loop cut, mirror). A mirror copies the weights as they are: it does not swap `_L` and `_R` bones, so a mirrored rig needs its other side's bones and weights set after. Objects are not extended: a new vertex is in no named set until something puts it in one.
+- Skin weights follow a vertex to its copy (extrude, inset, mirror). A loop cut blends the two ends of each crossed edge at the cut. A mirror copies the weights as they are: it does not swap `_L` and `_R` bones, so a mirrored rig needs its other side's bones and weights set after. Objects are not extended: a new vertex is in no named set until something puts it in one.
 - The walls of an extrude and the rings of an inset carry no UVs. A mesh that has UVs reports them incomplete until `project_uvs` (or the unwrap of the UV stage) maps them. That is the honest answer, not a bug. A projection gives a stretch of 1 on a box or a flat grid; it is not an unwrap, so it overlaps and cuts nothing on a curved mesh.
 - An inset is one face at a time. Two neighbours each get their own ring.
 - Ids come from counters held in the `Mesh`. Loading a model starts after its highest id.
