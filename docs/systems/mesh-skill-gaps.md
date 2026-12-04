@@ -576,3 +576,21 @@ tool missed, (d) tool not doing what it claims.
   - Gap: the corners are still a pinched tuck, not a rounded turn of the
     lip rings. Rebuilding them needs the lip loops cut and re-bridged
     round the corner; no tool does that yet. (b)
+
+- **Lid margins l1 (8:55 AM AEDT, close; corner folds not done):** from
+  k1, each eye's rim (40 and 51 edges) was extruded 1.5 mm back (−z) to
+  give the lid margin thickness. Only the new rim within 9 mm of the
+  ball's front was shrinkwrapped onto the ball (offset 0.3 mm, 22 and 24
+  vertices); the corners stay on the skin. The extrusion folded the right
+  eye's outer corner, where the skin faces sideways (4 folds, up to 118°);
+  a 3 mm Laplacian smooth there, with the eyeball left out, cleared them.
+  Saved as `hd2-l1-lids.json`.
+  - First try, rejected: shrinkwrapping the whole new rim pulled the
+    inner corner onto the ball as a stretched flap.
+  - Gate: `junk_report` 0 folds and 0 degenerate faces at both eyes, with
+    12 and 27 slivers. 3 open loops. 4 mm ripple p95 5.1 (was 4.8), max
+    47.5°. Render `L2-eye-l34`: the margin rolls in to the ball.
+  - Gaps: one extrude direction (−z) does not suit a rim that wraps round
+    the head; an extrude along each vertex's own inward normal (toward the
+    ball) is missing (b). The socket wall still shows past the ball at the
+    inner corner (caruncle area). No lid crease or canthal corner folds yet.
