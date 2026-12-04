@@ -500,7 +500,7 @@ tool missed, (d) tool not doing what it claims.
   membrane. (d: `outline_patch` assumed the surface faces the view)
 - **Lesson, provenance (8:29 AM AEDT):** the h1 outlines could not be
   recovered after a server restart: commands were not kept anywhere. (c)
-- **Saved history (8:45 AM AEDT, tool, #513):** `save` now writes
+- **Saved history (8:37 AM AEDT, tool, #513):** `save` now writes
   `<path>.history.json` beside the document (journal with arguments and
   replies, last 8 undo and redo states) and `load` reads it back. Fault
   tests: undo and redo across a fresh store, the bound, and a damaged or
