@@ -21,6 +21,7 @@ pub mod detail_metric;
 pub mod landmarks;
 pub mod probe;
 pub mod save;
+mod sculpt_index;
 mod detail_ops;
 pub mod document;
 mod edit;

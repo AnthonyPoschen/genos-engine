@@ -303,7 +303,7 @@ impl Mesh {
         })
     }
 
-    fn nearest_surface(&self, point: V3) -> V3 {
+    pub(crate) fn nearest_surface(&self, point: V3) -> V3 {
         let mut best = point;
         let mut best_d = f64::INFINITY;
         for corners in self.model.faces.values() {
@@ -365,6 +365,7 @@ impl Mesh {
         let share = scale(stroke.delta, 1.0 / crate::reference::count(count_dabs));
         let mut state = stroke.seed;
         let (mut touched, mut applied) = (0, 0);
+        let mut index = None;
         for (centre, t) in dabs {
             let jitter = [
                 splitmix(&mut state),
@@ -392,10 +393,13 @@ impl Mesh {
                         Some(hit) => hit.point,
                         None => continue,
                     },
-                    None if stroke.on_surface => self.nearest_surface(at),
+                    None if stroke.on_surface => {
+                        self.nearest_surface_indexed(&mut index, at, stroke.radius)
+                    }
                     None => at,
                 };
-                touched += self.brush(stroke.kind, c, stroke.radius, strength, delta)?;
+                touched += self
+                    .brush_indexed(&mut index, (stroke.kind, c, stroke.radius, strength, delta))?;
                 applied += 1;
             }
         }
