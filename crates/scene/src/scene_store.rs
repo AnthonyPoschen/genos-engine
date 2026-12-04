@@ -324,6 +324,12 @@ impl Scene {
         })
     }
 
+    /// Models that belong in a saved scene file. A row that stands for an
+    /// open mesh document (`Model::document`) is live only, and is not written.
+    pub fn saved_models(&self) -> impl Iterator<Item = (SceneHandle, &Model)> {
+        self.models().filter(|(_, model)| model.document().is_none())
+    }
+
     /// Insert a model row. The handle stays until [`Self::despawn_model`].
     ///
     /// # Errors
