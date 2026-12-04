@@ -12,6 +12,7 @@
 
 mod check;
 mod commands;
+mod load;
 mod model;
 
 pub use check::{check, Finding, Known, Report};
