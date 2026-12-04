@@ -1,0 +1,117 @@
+//! Lines on the surface that real meshes break: an edge loop that carries on
+//! through irregular vertices (poles, triangles) by going straightest, and a
+//! path through points, so a lip line, a lid line or a panel seam can be
+//! picked on any topology without vertex ids.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::vec3::{dot, length, sub, unit};
+use crate::Mesh;
+
+fn key(a: u64, b: u64) -> [u64; 2] {
+    if a < b {
+        [a, b]
+    } else {
+        [b, a]
+    }
+}
+
+impl Mesh {
+    /// The edge loop through `edge`. Across a four-edge vertex it takes the
+    /// opposite edge, as Blender does. At any other vertex it stops, unless
+    /// `max_turn` (degrees) is given: then it takes the straightest edge on
+    /// that shares no face with the incoming one, if it turns by at most
+    /// `max_turn`.
+    ///
+    /// # Errors
+    /// `edge` is not an edge.
+    pub fn edge_loop_turning(
+        &self,
+        edge: [u64; 2],
+        max_turn: Option<f64>,
+    ) -> Result<BTreeSet<[u64; 2]>, String> {
+        let start = key(edge[0], edge[1]);
+        let edge_faces = self.edge_faces();
+        if !edge_faces.contains_key(&start) {
+            return Err(format!("{}-{} is not an edge", edge[0], edge[1]));
+        }
+        let mut around: BTreeMap<u64, Vec<[u64; 2]>> = BTreeMap::new();
+        for e in edge_faces.keys() {
+            around.entry(e[0]).or_default().push(*e);
+            around.entry(e[1]).or_default().push(*e);
+        }
+        let at = |v: u64| self.model.vertices.get(&v).copied().unwrap_or([0.0; 3]);
+        let cos_limit = max_turn.map(|t| t.to_radians().cos());
+        let mut out = BTreeSet::from([start]);
+        for (from, to) in [(start[0], start[1]), (start[1], start[0])] {
+            let (mut prev, mut here) = (from, to);
+            loop {
+                let edges = around.get(&here).cloned().unwrap_or_default();
+                let incoming = key(prev, here);
+                let faces_in: BTreeSet<u64> =
+                    edge_faces.get(&incoming).cloned().unwrap_or_default().into_iter().collect();
+                let apart = |e: &[u64; 2]| {
+                    *e != incoming
+                        && edge_faces
+                            .get(e)
+                            .is_some_and(|fs| fs.iter().all(|f| !faces_in.contains(f)))
+                };
+                let other = |e: &[u64; 2]| if e[0] == here { e[1] } else { e[0] };
+                let next = if edges.len() == 4 {
+                    edges.iter().copied().find(|e| apart(e))
+                } else if let Some(limit) = cos_limit {
+                    let heading = unit(sub(at(here), at(prev))).unwrap_or([0.0; 3]);
+                    let turn =
+                        |e: &[u64; 2]| dot(heading, unit(sub(at(other(e)), at(here))).unwrap_or([0.0; 3]));
+                    edges
+                        .iter()
+                        .copied()
+                        .filter(|e| apart(e))
+                        .max_by(|a, b| turn(a).total_cmp(&turn(b)))
+                        .filter(|e| turn(e) >= limit)
+                } else {
+                    None
+                };
+                let Some(next) = next else { break };
+                if !out.insert(next) {
+                    break;
+                }
+                prev = here;
+                here = other(&next);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The vertex nearest `point`.
+    #[must_use]
+    pub fn vertex_nearest(&self, point: [f64; 3]) -> Option<u64> {
+        self.model
+            .vertices
+            .iter()
+            .min_by(|a, b| length(sub(*a.1, point)).total_cmp(&length(sub(*b.1, point))))
+            .map(|(v, _)| *v)
+    }
+
+    /// The vertices along shortest edge paths joining the vertices nearest
+    /// each of `points` in turn: a line drawn on the surface by waypoints.
+    ///
+    /// # Errors
+    /// Fewer than two points, or no path joins two of them.
+    pub fn path_through(&self, points: &[[f64; 3]]) -> Result<Vec<u64>, String> {
+        if points.len() < 2 {
+            return Err("a path needs at least two points".into());
+        }
+        let stops: Vec<u64> = points
+            .iter()
+            .map(|p| self.vertex_nearest(*p).ok_or("the mesh has no vertices"))
+            .collect::<Result<_, _>>()?;
+        let mut path = vec![stops[0]];
+        for pair in stops.windows(2) {
+            if pair[0] != pair[1] {
+                path.extend(self.shortest_path(pair[0], pair[1])?.into_iter().skip(1));
+            }
+        }
+        Ok(path)
+    }
+}

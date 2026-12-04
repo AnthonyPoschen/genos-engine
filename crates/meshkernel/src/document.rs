@@ -619,6 +619,20 @@ fn edge_pairs(value: &Value, key: &str) -> Result<Vec<[u64; 2]>, String> {
         .collect()
 }
 
+/// A list of `[x, y, z]` points under `key`.
+fn point_list(value: &Value, key: &str) -> Result<Vec<[f64; 3]>, String> {
+    let list = value
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{key} is a list of [x, y, z] points"))?;
+    list.iter()
+        .map(|p| match p.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).as_deref() {
+            Some(&[x, y, z]) => Ok([x, y, z]),
+            _ => Err(format!("each {key} point is [x, y, z]")),
+        })
+        .collect()
+}
+
 fn vec3(value: &Value, key: &str, default: [f64; 3]) -> Result<[f64; 3], String> {
     let Some(items) = value.get(key) else {
         return Ok(default);
@@ -1267,6 +1281,20 @@ fn loop_edge(mesh: &Mesh, command: &Value) -> Result<[u64; 2], String> {
     Ok([a, b])
 }
 
+/// `select by path`: shortest edge paths between two vertex ids, or through
+/// waypoints.
+fn select_path(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
+    let path = if command.get("points").is_some() {
+        mesh.path_through(&point_list(command, "points")?)?
+    } else {
+        let from = command.get("from").and_then(Value::as_u64).ok_or("path needs from and to (vertex ids) or points")?;
+        let to = command.get("to").and_then(Value::as_u64).ok_or("path needs to, a vertex id")?;
+        mesh.shortest_path(from, to)?
+    };
+    let edges = path.windows(2).map(|w| if w[0] < w[1] { [w[0], w[1]] } else { [w[1], w[0]] }).collect();
+    Ok((path.into_iter().collect(), edges, std::collections::BTreeSet::new()))
+}
+
 fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
     use std::collections::BTreeSet;
     let by = text(command, "by")?;
@@ -1324,7 +1352,8 @@ fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
         "loop" | "ring" => {
             let [a, b] = loop_edge(mesh, command)?;
             if by == "loop" {
-                let edges = mesh.edge_loop([a, b])?;
+                let max_turn = command.get("max_turn").and_then(Value::as_f64);
+                let edges = mesh.edge_loop_turning([a, b], max_turn)?;
                 let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
                 (verts, edges, BTreeSet::new())
             } else {
@@ -1356,13 +1385,7 @@ fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
             let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
             (verts, edges, BTreeSet::new())
         }
-        "path" => {
-            let from = command.get("from").and_then(Value::as_u64).ok_or("path needs from, a vertex id")?;
-            let to = command.get("to").and_then(Value::as_u64).ok_or("path needs to, a vertex id")?;
-            let path = mesh.shortest_path(from, to)?;
-            let edges = path.windows(2).map(|w| if w[0] < w[1] { [w[0], w[1]] } else { [w[1], w[0]] }).collect();
-            (path.into_iter().collect(), edges, BTreeSet::new())
-        }
+        "path" => select_path(mesh, command)?,
         "mirror" => from_vertices(mesh.mirrored_vertices(axis_of(command)?, number(command, "tolerance", 1e-4)?)),
         other => return Err(format!("select by all, none, ids, part, object, box, sphere, normal, loop, ring, uv_island, bone, boundary, non_manifold, path or mirror, not {other}")),
     })
@@ -1475,6 +1498,10 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     "min_weight",
                     "axis",
                     "tolerance",
+                    "from",
+                    "to",
+                    "points",
+                    "max_turn",
                 ],
             )?;
             if let Some(mode) = command.get("mode").and_then(Value::as_str) {
@@ -2338,21 +2365,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     "only",
                 ],
             )?;
-            let path: Vec<[f64; 3]> = command
-                .get("path")
-                .and_then(Value::as_array)
-                .ok_or("path is a list of [x, y, z] points")?
-                .iter()
-                .map(|p| {
-                    let n: Vec<f64> = p
-                        .as_array()
-                        .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
-                    match n[..] {
-                        [x, y, z] => Ok([x, y, z]),
-                        _ => Err("each path point is [x, y, z]".to_owned()),
-                    }
-                })
-                .collect::<Result<_, _>>()?;
+            let path = point_list(command, "path")?;
             let kind = crate::deform_ops::Brush::parse(text(command, "kind")?)?;
             let spacing = number(command, "spacing", 0.25)?;
             let strength = stroke_strength(command, kind, spacing)?;

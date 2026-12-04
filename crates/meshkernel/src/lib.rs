@@ -31,6 +31,7 @@ pub mod layers;
 mod local_subdivide;
 pub mod loop_profile;
 mod outline_loop;
+mod surface_path;
 pub mod regions;
 mod fade;
 pub mod mask;

@@ -174,7 +174,7 @@ impl Mesh {
         out
     }
 
-    fn edge_faces(&self) -> BTreeMap<[u64; 2], Vec<u64>> {
+    pub(crate) fn edge_faces(&self) -> BTreeMap<[u64; 2], Vec<u64>> {
         let mut out: BTreeMap<[u64; 2], Vec<u64>> = BTreeMap::new();
         for (&id, corners) in &self.model.faces {
             for (i, &a) in corners.iter().enumerate() {
@@ -451,45 +451,7 @@ impl Mesh {
     /// # Errors
     /// `edge` is not an edge.
     pub fn edge_loop(&self, edge: [u64; 2]) -> Result<BTreeSet<[u64; 2]>, String> {
-        let start = key(edge[0], edge[1]);
-        let edge_faces = self.edge_faces();
-        if !edge_faces.contains_key(&start) {
-            return Err(format!("{}-{} is not an edge", edge[0], edge[1]));
-        }
-        let mut out = BTreeSet::from([start]);
-        for (from, to) in [(start[0], start[1]), (start[1], start[0])] {
-            let (mut prev, mut at) = (from, to);
-            loop {
-                let around: Vec<[u64; 2]> = edge_faces
-                    .keys()
-                    .copied()
-                    .filter(|e| e.contains(&at))
-                    .collect();
-                if around.len() != 4 {
-                    break;
-                }
-                let incoming = key(prev, at);
-                let faces_in: BTreeSet<u64> = edge_faces
-                    .get(&incoming)
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect();
-                let next = around.into_iter().find(|e| {
-                    *e != incoming
-                        && edge_faces
-                            .get(e)
-                            .is_some_and(|fs| fs.iter().all(|f| !faces_in.contains(f)))
-                });
-                let Some(next) = next else { break };
-                if !out.insert(next) {
-                    break;
-                }
-                prev = at;
-                at = if next[0] == at { next[1] } else { next[0] };
-            }
-        }
-        Ok(out)
+        self.edge_loop_turning(edge, None)
     }
 
     /// The edge ring through `edge`: across each quad, the opposite edge.
