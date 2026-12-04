@@ -12,7 +12,8 @@ fn go(docs: &mut Documents, text: &str) -> Result<Value, String> {
 }
 
 fn saved(docs: &mut Documents) -> Mesh {
-    let path = std::env::temp_dir().join(format!("genos-nostril-{}.json", std::process::id()));
+    // One file per thread: the tests run in parallel.
+    let path = std::env::temp_dir().join(format!("genos-nostril-{}-{:?}.json", std::process::id(), std::thread::current().id()));
     let _ = go(docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display()));
     Mesh::load_text(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default()
 }
