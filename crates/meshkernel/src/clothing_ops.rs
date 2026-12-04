@@ -320,6 +320,30 @@ impl Mesh {
     }
 }
 
+impl Mesh {
+    /// `values` after `steps` Laplacian steps of 0.5 over the selection's
+    /// edges (as [`Mesh::smooth_selection_to_scale`] smooths positions).
+    pub(crate) fn smoothed_values(
+        &self,
+        values: &BTreeMap<u64, f64>,
+        steps: u32,
+    ) -> BTreeMap<u64, f64> {
+        let grid = Grid::of(self);
+        let field: Vec<V3> = grid
+            .ids
+            .iter()
+            .map(|v| [values.get(v).copied().unwrap_or(0.0), 0.0, 0.0])
+            .collect();
+        let out = grid.smoothed(&field, steps);
+        grid.ids
+            .iter()
+            .zip(out)
+            .filter(|(v, _)| values.contains_key(v))
+            .map(|(v, p)| (*v, p[0]))
+            .collect()
+    }
+}
+
 /// The selection's smoothing topology on index arrays, for the thousands
 /// of steps a scale needs.
 struct Grid {
