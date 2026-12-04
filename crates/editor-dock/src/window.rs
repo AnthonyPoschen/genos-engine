@@ -893,6 +893,7 @@ impl Editor {
 
     /// Write each `(handle, field, value)` and push one undo step.
     fn write_fields(&mut self, list: Vec<(SceneHandle, String, String)>) -> Result<(), String> {
+        let list = self.expand_sun_clock(list);
         let first = list.first().map_or_else(String::new, |item| item.1.clone());
         let mut writes = Vec::new();
         for (handle, field, value) in list {

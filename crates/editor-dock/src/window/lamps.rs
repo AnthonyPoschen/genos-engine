@@ -33,6 +33,10 @@ pub(crate) struct Indicator {
     pub pinned: bool,
 }
 
+/// The sun's tuned fields. `follow_clock` comes last so a discard, which writes
+/// the originals in this order, ends with the clock as it was.
+const SUN_FIELDS: [&str; 6] = ["azimuth", "elevation", "time_of_day", "latitude", "day_of_year", "follow_clock"];
+
 /// How far a pinned sun icon stands from the viewport's corner, in pixels.
 const CORNER: f32 = 40.0;
 
@@ -199,7 +203,7 @@ impl Editor {
         if self.tuning.iter().any(|open| open.name() == session) {
             return;
         }
-        let pairs: Vec<(String, String)> = ["azimuth", "elevation", "time_of_day"]
+        let pairs: Vec<(String, String)> = SUN_FIELDS
             .into_iter()
             .map(|field| (name.clone(), field.to_string()))
             .collect();
@@ -266,5 +270,63 @@ impl Editor {
         let placed = genos_ui::dock::layout(&self.root, super::view_rect(self.viewport));
         let content = placed.leaves.iter().find(|item| item.leaf == genos_ui::dock::Leaf::Viewport)?.content;
         self.indicators(content).into_iter().find(|icon| icon.handle == handle).map(|icon| icon.at)
+    }
+}
+
+impl Editor {
+    /// The sun follows its clock. A write that sets the time of day, or the
+    /// latitude or the day while the sun follows, also writes the sun's angles
+    /// from the model and sets `follow_clock`, in the same recorded change, so
+    /// undo and discard put everything back. A write of an angle detaches the
+    /// sun. Every write comes through here, so an agent's `set_field` and a
+    /// person's drag act the same way.
+    pub(super) fn expand_sun_clock(&self, list: Vec<(SceneHandle, String, String)>) -> Vec<(SceneHandle, String, String)> {
+        let mut out = list.clone();
+        let mut done: Vec<SceneHandle> = Vec::new();
+        for (handle, ..) in &list {
+            if done.contains(handle) || self.sun_world(*handle).is_none() {
+                continue;
+            }
+            done.push(*handle);
+            let batch: Vec<(&str, &str)> = list
+                .iter()
+                .filter(|item| item.0 == *handle)
+                .map(|item| (item.1.as_str(), item.2.as_str()))
+                .collect();
+            let has = |field: &str| batch.iter().any(|(name, _)| *name == field);
+            let number = |field: &str, now: f32| {
+                batch
+                    .iter()
+                    .rev()
+                    .find(|(name, _)| *name == field)
+                    .and_then(|(_, text)| text.parse::<f32>().ok())
+                    .unwrap_or(now)
+            };
+            let clock = self.scene.sun_clock;
+            let direct = has("azimuth") || has("elevation");
+            let follow = if has("follow_clock") {
+                number("follow_clock", 0.0) >= 0.5
+            } else if has("time_of_day") {
+                true
+            } else if direct {
+                false
+            } else {
+                clock.follow
+            };
+            let moved = has("time_of_day") || has("latitude") || has("day_of_year") || has("follow_clock");
+            if follow && moved && !direct {
+                let (azimuth, elevation) = genos_scene::solar_angles(
+                    number("latitude", clock.latitude),
+                    number("day_of_year", clock.day_of_year),
+                    number("time_of_day", self.scene.lighting.time_of_day),
+                );
+                out.push((*handle, "azimuth".into(), format!("{azimuth}")));
+                out.push((*handle, "elevation".into(), format!("{elevation}")));
+            }
+            if !has("follow_clock") && follow != clock.follow {
+                out.push((*handle, "follow_clock".into(), if follow { "1" } else { "0" }.into()));
+            }
+        }
+        out
     }
 }

@@ -33,6 +33,9 @@ fn row_label(field: &str) -> &str {
         "elevation" => "Altitude",
         "time_of_day" => "Time",
         "azimuth" => "Azimuth",
+        "latitude" => "Latitude",
+        "day_of_year" => "Day",
+        "follow_clock" => "Clock",
         other => other,
     }
 }
@@ -48,6 +51,7 @@ pub(crate) fn drag_step(field: &str) -> f64 {
     match field {
         "azimuth" | "elevation" => 0.5,
         "time_of_day" => 0.05,
+        "latitude" | "day_of_year" => 0.5,
         _ => DRAG_STEP,
     }
 }

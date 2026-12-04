@@ -363,6 +363,9 @@ fn light_num(scene: &Scene, light: &Light, field: &str) -> Result<f32, EditError
         "azimuth" => Ok(azimuth),
         "elevation" => Ok(elevation),
         "time_of_day" => Ok(scene.lighting.time_of_day),
+        "latitude" => Ok(scene.sun_clock.latitude),
+        "day_of_year" => Ok(scene.sun_clock.day_of_year),
+        "follow_clock" => Ok(f32::from(u8::from(scene.sun_clock.follow))),
         _ => Err(EditError::Unknown),
     }
 }
@@ -413,6 +416,18 @@ fn write_sun(scene: &mut Scene, index: usize, field: &str, value: f32) -> Result
         "elevation" => sun_direction(azimuth, value.clamp(-90.0, 90.0), length),
         "time_of_day" => {
             scene.lighting.time_of_day = value.rem_euclid(24.0);
+            return Ok(());
+        }
+        "latitude" => {
+            scene.sun_clock.latitude = value.clamp(-90.0, 90.0);
+            return Ok(());
+        }
+        "day_of_year" => {
+            scene.sun_clock.day_of_year = value.clamp(1.0, 366.0);
+            return Ok(());
+        }
+        "follow_clock" => {
+            scene.sun_clock.follow = value >= 0.5;
             return Ok(());
         }
         _ => return Err(EditError::Unknown),

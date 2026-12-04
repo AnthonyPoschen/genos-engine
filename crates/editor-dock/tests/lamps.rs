@@ -89,19 +89,56 @@ fn the_sun_tuning_writes_angles_and_the_time_of_day_and_locks_in_as_one_step() {
         value.get("undo_len").and_then(genos_json::Value::as_i64).expect("undo")
     };
     let before = undo(&editor);
-    for (field, value) in [("azimuth", "90"), ("elevation", "20"), ("time_of_day", "18.5"), ("elevation", "30")] {
+    let set = |editor: &mut Editor, field: &str, value: &str| {
         editor
             .drive(&format!(r#"{{"do":"tune_set","name":"{session}","object":"{name}","field":"{field}","value":"{value}"}}"#))
             .expect(field);
-    }
+    };
+    // Angles set by hand detach the sun from the clock.
+    set(&mut editor, "azimuth", "90");
+    set(&mut editor, "elevation", "30");
     let (azimuth, elevation) = sun_angles(editor.scene().light_at(1).expect("sun").direction);
     assert!((azimuth - 90.0).abs() < 1.0e-2 && (elevation - 30.0).abs() < 1.0e-2, "{azimuth} {elevation}");
+    assert!(!editor.scene().sun_clock.follow);
+    // The time of day attaches it and the model places the sun.
+    set(&mut editor, "time_of_day", "18.5");
     assert!((editor.scene().lighting.time_of_day - 18.5).abs() < 1.0e-6);
+    assert!(editor.scene().sun_clock.follow);
+    let clock = editor.scene().sun_clock;
+    let (want_az, want_el) = genos_scene::solar_angles(clock.latitude, clock.day_of_year, 18.5);
+    let (azimuth, elevation) = sun_angles(editor.scene().light_at(1).expect("sun").direction);
+    assert!((azimuth - want_az).abs() < 1.0e-2 && (elevation - want_el).abs() < 1.0e-2, "{azimuth} {elevation} vs {want_az} {want_el}");
+    // While it follows, the latitude moves it too.
+    set(&mut editor, "latitude", "50");
+    let (azimuth, _) = sun_angles(editor.scene().light_at(1).expect("sun").direction);
+    let (want_az, _) = genos_scene::solar_angles(50.0, clock.day_of_year, 18.5);
+    assert!((azimuth - want_az).abs() < 1.0e-2, "{azimuth} vs {want_az}");
     editor.drive(&format!(r#"{{"do":"tune_lock","name":"{session}"}}"#)).expect("lock");
     assert_eq!(undo(&editor), before + 1, "lock-in folds the session into one step");
     editor.run("undo_agent").expect("undo");
     let (azimuth, elevation) = sun_angles(editor.scene().light_at(1).expect("sun").direction);
     assert!(azimuth.abs() < 1.0e-2 && (elevation - 45.0).abs() < 1.0e-2, "{azimuth} {elevation}");
+    assert!((editor.scene().lighting.time_of_day - 12.0).abs() < 1.0e-6);
+    assert!(!editor.scene().sun_clock.follow);
+    assert!((editor.scene().sun_clock.latitude - -33.9).abs() < 1.0e-4);
+}
+
+#[test]
+fn a_discard_puts_the_sun_and_its_clock_back_exactly() {
+    let mut editor = editor();
+    editor.select_sun().expect("sun");
+    let before = editor.scene().light_at(1).expect("sun").direction;
+    let inspect = genos_json::parse(&editor.inspect()).expect("json");
+    let name = inspect.get("sun").and_then(|s| s.get("name")).and_then(genos_json::Value::as_str).expect("name").to_string();
+    let session = format!("sun {name}");
+    editor
+        .drive(&format!(r#"{{"do":"tune_set","name":"{session}","object":"{name}","field":"time_of_day","value":"7"}}"#))
+        .expect("time");
+    assert_ne!(editor.scene().light_at(1).expect("sun").direction, before);
+    editor.drive(&format!(r#"{{"do":"tune_discard","name":"{session}"}}"#)).expect("discard");
+    let after = editor.scene().light_at(1).expect("sun").direction;
+    assert!((after - before).length() < 1.0e-5, "{after:?} vs {before:?}");
+    assert!(!editor.scene().sun_clock.follow);
     assert!((editor.scene().lighting.time_of_day - 12.0).abs() < 1.0e-6);
 }
 
