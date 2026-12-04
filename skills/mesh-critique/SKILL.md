@@ -37,6 +37,11 @@ For example: `chin | wedge-shaped beak from stacked grabs | high | brush smooth 
 
 Feed the high faults into the next round. If the critique and the score disagree, say so in the round log, and trust the critique: the scores are validated only for the narrow faults listed in `docs/systems/mesh-grading.md`, and the old ones (`reference_score`, `reference_detail`, `surface_quality`) stayed high while heads got worse.
 
-## Close-up feature views
+## Close-up detail checklist
 
-For each feature, `render_view` with `frame: "feature"` (center, radius) and `light: "studio"` from three angles (yaw -30, 0 and 30 off the way the feature faces), plus one from below for the jaw and neck. Side light makes relief read: square nostrils, ring ears and a crumpled neck underside show up there and not in a frontal headlight render. The `feature_match` grade check renders the same way, but it isn't trusted yet; it does not replace looking.
+Work region by region against the reference drawing (ignore its guide lines and dimension marks). For each region, list the details the drawing shows and check each is present and reads right, not just "partly there":
+
+- Face: brow ridge and arch, lid crease and almond opening (a lid is a fold with a margin, not a shell with a hole), nostril wings, cupid's bow and philtrum, ear helix, antihelix and lobe.
+- Hard surface: panel seams, rivets and bolts, bevelled edges, greebles.
+
+Render each region with `render_view`, `frame: "feature"` (center, radius) and `light: "studio"` from three angles (yaw -30, 0 and 30 off the way it faces), plus one from below for the jaw, neck and undersides. Side light makes relief read: square nostrils, ring ears, lid shells and soft seams show up there and not in a frontal headlight render. Write one fault line per missing or wrong detail. The `details` grade check confirms presence only; whether a detail looks like the drawing is your call.

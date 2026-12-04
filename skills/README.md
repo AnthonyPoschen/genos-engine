@@ -9,10 +9,10 @@ The repository root is the plugin root, so the same folder installs in Claude Co
 | `mesh-editing` | Any session that edits a mesh through `mesh.doc_*`. Load it first. |
 | `mesh-references` | You need front or side reference images: from the user, a licence-safe source, or generated. |
 | `mesh-hill-climb` | You are improving a mesh in scored rounds against references. |
-| `mesh-critique` | You are judging your own renders without a reference. |
-
-Which grade checks are trusted for what, and why scores only decide keep-or-revert: `docs/systems/mesh-grading.md`.
+| `mesh-critique` | You are judging your own renders, region by region against a detail checklist. |
 | `session-retro` | At the end of every session that used these tools. |
+
+Which grade checks are trusted for what, how trust is earned (labelled controls, injected faults, dose-response) and why scores only decide keep-or-revert: `docs/systems/mesh-grading.md`.
 
 Future engine skills (scenes, lighting, rigging, animation) go in sibling folders.
 

@@ -1,25 +1,38 @@
 # Mesh grading
 
-How an agent's mesh gets graded, which checks are trusted, and the design for an independent vision-model judge. Code: `crates/meshkernel/src/grade/`. Packs: `crates/meshkernel/rubrics/`. Validation: `crates/meshkernel/tests/grade.rs`, snapshot in [mesh-grading-validation.md](mesh-grading-validation.md).
+How an agent's mesh gets graded, which checks are trusted, and how a check earns trust. Code: `crates/meshkernel/src/grade/`. Packs: `crates/meshkernel/rubrics/`. Validation: `crates/meshkernel/tests/{grade,mutate,details}.rs`, snapshot in [mesh-grading-validation.md](mesh-grading-validation.md).
 
 ## Why
 
-The kernel's own scores graded the agent's work and drifted from it: `reference_score` and `reference_detail` sat near 0.94 while a head got worse, `surface_quality` passed a banded head, and the landmark detector behind `reference_detail` put a head's eyes 30 mm too high. A score nobody validated is a guess. Every check here must earn trust on a labelled corpus before an agent may act on it.
+The kernel's own scores graded the agent's work and drifted from it: `reference_score` and `reference_detail` sat near 0.94 while a head got worse, `surface_quality` passed a banded head, and the old grading called lips, eyes and brows "partly met" when they bore no resemblance to the reference. A score nobody validated is a guess. Every check here must earn trust on labelled controls and faults before an agent may act on it.
+
+## The workflow it serves
+
+The reference is 2D concept art: front, side and three-quarter views or a turnaround. It is inspiration, not a template. So grading is:
+
+1. **Coarse proportions** from the drawing (where the eyes, nose base and mouth sit, chin projection) with loose tolerance. No tight pixel IoU.
+2. **A per-region detail checklist** derived from the drawing: each detail must be present and read right. For a face: brow ridge and arch, lid crease and almond, cupid's bow, philtrum, ear helix, antihelix and lobe, nostril wings. For hard surface: panel seams, rivets, bevels, greebles, checked on isolated close-ups.
+3. **Structure**: parts attached, lids covering eyeballs, edge loops around openings.
+
+Drawings carry guide lines, dimension marks and text (Fairbanks-style sheets); anything read from a drawing must ignore or mask them.
 
 ## Pieces
 
-All generic; nothing in the framework knows what a face is.
+All generic; nothing in the framework knows what a face is. A face is one rubric pack.
 
 | Piece | What it is |
 |---|---|
 | Region | Parts, a ball, minus excluded parts. Checks run on a region, never on "the mesh". |
 | Evaluator | `evaluate(mesh, region, named regions) -> Verdict | Cannot`. `Cannot::Unmet` means the mesh lacks what it measures (n/a, not evidence); `Cannot::Failed` means it could not answer and counts against trust. |
 | Check | An evaluator, its parameters, a region name and the fault kinds it claims to detect, plus a trust note. |
-| Pack (rubric) | A JSON list of checks for one subject: `legacy`, `surface`, `head`. A face is one pack; a car or a fan gets its own. |
-| Corpus | A manifest of entries: a saved kernel doc, a glTF import or a test-built primitive, with named regions and labels (faults present, kinds the region is clean of). |
+| Pack (rubric) | A JSON list of checks for one subject: `legacy`, `surface`, `head`. A car or a fan gets its own. |
+| Corpus | A manifest of entries: a saved kernel doc or a test-built shape, with named regions and labels (faults present, kinds the region is clean of). Only our own sessions and synthetic shapes; no third-party scans. |
 | Harness | Runs each check on every labelled region whose label speaks to its kinds and prints a confusion table per check and per subject. Trusted = no misses, no false alarms, no "can't say", at least one fault and one control caught. |
+| Mutation | A content-agnostic fault injected into a region by kernel calls, at a severity (share of the mesh's largest extent; 0 is the control). |
 
 Agents reach this through the document commands `grade_packs` and `grade` (`pack`, optional `checks`, `regions`, `only`). The reply carries each check's verdict, its readings and its trust note.
+
+A checklist that asks about one region needs its own claim kind (`panel_details_missing`, `face_details_missing`); a shared kind such as `feature_shape` makes the harness ask it about every region labelled with that kind.
 
 ## Evaluators
 
@@ -27,46 +40,69 @@ Agents reach this through the document commands `grade_packs` and `grade` (`pack
 |---|---|---|
 | `silhouette` | Outline IoU against a reference view, optionally in a window | reference, min_iou, window |
 | `detail` | Gradient NCC and detail ratio inside the outline | reference, min_gradient_ncc, ratio range |
-| `surface_quality` | Normal-angle relief against a profile (organic, hard surface) | profile, scale, filter, overrides |
+| `surface_quality` | Normal-angle relief against a profile; `scale_share` sets the smoothing scale and `ignore_below_share` pre-smooths relief finer than that (pores, grain) | profile, scale, scale_share, ignore_below_share, filter, overrides |
+| `details` | The detail checklist (below) | items, fine, coarse, depth, sharp_degrees |
 | `attachment` | A part shares faces with its host or sits within a gap | to, max_gap |
-| `coverage` | Rays from a part (an eyeball) reach a covering surface above and below, not across the centre | forward, up, reach, min_top, min_bottom, max_centre |
+| `coverage` | Rays from an eyeball toward the viewer and up/down reach a covering surface above and below, not across the centre | forward, up, reach, min_top, min_bottom, max_centre |
 | `edge_loops` | Closed edge rings around a region's centre | axis, min_loops |
 | `proportion` | A ratio of two spans between region points (centroid, max, min on an axis) | of, over, min, max, signed |
-| `landmarks` | Feature rows from `reference_detail`, against a tolerance | reference, tolerance, min_strength |
-| `feature_match` | A region rendered close up from three angles under raking light, compared by gradient-orientation descriptors against a photo crop and the same feature on a known-good scan | references, angles, yaw, zoom, min_score |
+
+Dropped: the image `landmarks` evaluator (it put eyes on hairlines and missed rows by over half a figure height) and `feature_match` (photo-crop descriptor matching; false alarms on good features). The 3D scan controls and the glTF importer that fed them are gone too: the reference is concept art, and the controls are our own meshes.
+
+## Detail checklist (`details`)
+
+Each item names a cue, a minimum count and, for lines, a minimum length (share of region size). Relief is band-passed: the mesh smoothed at `fine` minus the mesh smoothed at `coarse` (shares of size), along the normal, with a smoothing margin past the region so its boundary doesn't flatten the curvature. Connected runs deeper than `depth` count; a run within two rings of an opposite run at least twice as strong is a flank of that run and is dropped. `coarse` must be at least about three times the widest detail (default 0.15).
+
+| Cue | Reads as | Examples |
+|---|---|---|
+| `ridge` | A raised line | Brow ridge, helix rim, weld bead |
+| `groove` | A cut line | Lid crease, panel seam, philtrum edge |
+| `bump` | A raised spot | Rivet, bolt head, lobe |
+| `pit` | A sunk spot | Nostril, screw hole |
+| `bevelled` | Sharp edges (dihedral over `sharp_degrees`) carrying a bevel | Machined bracket edges |
+
+The checklist is flagged when any item falls short, and the note says which. Trusted on the built hard-surface panel (seams, rivets), bracket bevels and an organic ball with brow, crease and nostrils; it catches erased details and stays quiet under fine grain. It doesn't yet judge whether a detail *reads right* (arch shape, almond shape); that is the next step, from drawing contours.
+
+## Fault injection and dose-response
+
+`src/grade/mutate.rs` applies a fault to a region with kernel calls: shift or grow a feature region, stroke bands, noise, a dent, erase detail at a scale, flatten, detach (delete the joining faces, then move), delete. Each mutation names the check it should trip and the fault kind; harmless ones (fine grain) list kinds they must not read as. `dose_response` runs a check over severities from 0 and reports the lowest severity it catches, whether the control passes, and whether the harmless ones stay quiet. A check is useful only if it catches its fault at a severity a modeller would care about and passes the control.
+
+## Lid fix
+
+`lid_coverage` cast its rays straight up and down from the eyeball, so any shell above or below counted as a lid. It now casts toward the viewer and tilted up and down. The b11 and c3 eyes, once labelled `lid_missing`, do have lid parts (`lid_l`, `lid_r`) covering the ball top and bottom; they just don't read as lids (a ball-shaped shell with a jagged almond hole, no fold or crease). They are now clean of `lid_missing` and carry `lid_shape`, a detail fault for the checklist, and `lid_coverage` is trusted on the saved sessions.
 
 ## Vision-model judge (design, not built)
 
-Scores measure; they don't see. The judge is an independent vision model that looks at renders the agent did not choose and answers a rubric.
+Scores measure; they don't see. The judge is an independent vision model that looks at renders the agent did not choose and answers the checklist.
 
-**Inputs.** The harness renders each rubric region the same way `feature_match` does (fixed angles, raking light, grey clay, 384 px), plus the whole subject at yaw 0, 35, 90 and 180, plus the reference images. The agent never picks the views, so it cannot frame a flattering shot.
+**Inputs.** Each checklist region rendered close up at fixed angles (yaw -30, 0, 30 off the region's facing, plus below for jaws and undersides) under raking light, grey clay, 384 px; the whole subject at yaw 0, 35, 90 and 180; and the concept drawings with guide lines masked. The agent never picks the views.
 
-**Rubric.** One file per subject beside the pack (`rubrics/head.judge.json`). Each item names a region, a fault kind from the same vocabulary the corpus uses, and a yes/no question with an anchor description, for example `{"region": "ear_l", "kind": "ear_shape", "ask": "Does the ear show a helix rim, antihelix and a bowl, rather than a ring or a flat disc?"}`. Answers are yes, no or can't tell, with one sentence of evidence. No 1-10 scales: they don't calibrate.
+**Rubric.** The same per-region checklist as `details`, one file per subject beside the pack (`rubrics/head.judge.json`). Each item names a region, a fault kind from the corpus vocabulary and a yes/no question with an anchor, for example `{"region": "ear_l", "kind": "ear_shape", "ask": "Does the ear show a helix rim, antihelix and lobe, as in the drawing, rather than a ring or a flat disc?"}`. Answers are yes, no or can't tell, with one sentence of evidence. No 1-10 scales: they don't calibrate. The geometric checklist says a detail is present; the judge says whether it reads like the drawing.
 
-**Plug-in.** A `judge` evaluator in the same `Evaluator` trait. It renders, calls the model through a configured MCP tool (a `vision.ask` tool on any server: images in, structured answer out) and maps `no` to flagged, `can't tell` to `Cannot::Failed`. Because it is an evaluator, the `grade` command, packs and harness work unchanged, and the judge can be swapped for another model by changing one parameter. No credentials live in the engine; the MCP host provides the model.
+**Plug-in.** A `judge` evaluator in the same `Evaluator` trait. It renders, calls the model through a configured MCP tool (a `vision.ask` tool on any server: images in, structured answer out) and maps `no` to flagged, `can't tell` to `Cannot::Failed`. The `grade` command, packs and harness work unchanged; the model is one parameter. No credentials live in the engine.
 
-**Validation.** The judge is validated exactly like every other check: run its rubric over the same corpus and read the confusion table. A rubric item is trusted only when it passes on both the scan controls and the labelled faults. Items that fail get reworded and rerun; the corpus labels do not get changed to suit the judge. Run it twice with shuffled image order and count disagreement between runs as "can't say".
+**Validation.** Exactly like every other check: the corpus's controls and labelled faults, plus mutation dose-response (erase a detail by degrees; the judge should flip where the geometric checklist does). Items that fail get reworded and rerun; labels don't change to suit the judge. Run twice with shuffled image order and count disagreement as "can't say".
 
-**Use.** Even a trusted judge item decides keep-or-revert only, like the scores. It doesn't replace the agent's own critique (`skills/mesh-critique`).
+**Use.** Even a trusted item decides keep-or-revert only. It doesn't replace the agent's own critique (`skills/mesh-critique`).
 
 ## Planned validation set
 
-Trust today rests on heads and primitives. Before any pack is called general, the corpus grows to six subjects, each with references, good controls, labelled faults and its own rubric pack: a full human body, a face only, a sports car, a tree, a small animal (gecko) and a desk fan. A generic check (silhouette, surface relief, attachment, judge) is trusted for general use only when it passes on all six.
+Trust today rests on heads, primitives and a hard-surface panel. Before any pack is called general, the corpus grows to six subjects, each with concept references, good controls, labelled and injected faults and its own pack: a full human body, a face only, a sports car, a tree, a small animal (gecko) and a desk fan. A generic check is trusted for general use only when it passes on all six.
 
 ## Trust today
 
-From the snapshot run (2026-12-04). Re-run before acting on this table.
+From the snapshot run (2026-12-05). Re-run before acting on this table.
 
 | Use | Check | Trust |
 |---|---|---|
-| Outline matches a reference | `silhouette_front`, `silhouette_side` (outline claims only) | Trusted on synthetic controls; misses everything inside the outline |
-| Lids cover an eyeball | `lid_coverage` | Trusted on synthetic; misses the labelled b11 and c3 eyes, where the head shell counts as a lid |
-| A part is attached | `lips_attached` | Trusted on synthetic, incl. a hard-surface knob; misses c3's lips |
-| Edge loops around an opening | `eye_loops` | Trusted on synthetic only |
-| Chin projection | `chin_projection` | Trusted (1 fault, 4 controls) |
-| Eye, nose, mouth heights | `eye_line`, `eye_spacing`, `nose_base_line`, `mouth_line` | No labelled faults yet; `mouth_line` false-alarms on b11 |
-| Surface relief | `relief_organic`, `relief_organic_slow` | Not trusted: real scans' pores and scan noise flag as faults; the dented block passes |
-| Hard-surface relief | `relief_hard_surface*` | Not trusted: flags almost nothing |
-| Features look like features | `eye_match`, `nose_match`, `mouth_match` | Not trusted: false alarms on the Grab3D scan's eyes and nose |
-| Landmark rows | `landmarks` / `reference_detail` landmarks | **Untrusted**: errors up to 0.6 figure heights on the Lee Perry-Smith scan, and it found Grab3D's hairline as its eyes |
-| Whole-head quality | `*_as_quality` (old scores read as quality) | Never trusted: silhouette passed the h2 heads at IoU 0.93-0.94; detail has no working controls |
+| Outline matches a reference | `silhouette_front`, `silhouette_side` (outline claims only) | Trusted on synthetic controls; sees nothing inside the outline |
+| Details present | `details` checklists | Trusted on built panel, bevel and face-detail controls; catches erased details, quiet under grain |
+| Lids cover an eyeball | `lid_coverage` | Trusted (saved sessions and synthetic) |
+| A part is attached | `lips_attached` | Trusted on synthetic incl. a hard-surface knob, detach caught from 0.001; misses c3's lips (480 faces join) |
+| Edge loops around an opening | `eye_loops` | Trusted |
+| Chin projection | `chin_projection` | Trusted; chin pushed back caught from 0.06 |
+| Mouth height | `mouth_line` | No labelled faults; injected moves caught from 0.04 down, 0.06 up |
+| Eye height | `eye_line` | Not trusted: never catches eyes moved up on c3 (loose canon range) |
+| Strokes, lumps, bands | `relief_band`, `relief_band_slow`, `relief_organic*` | Not trusted on saved heads (one miss each, one false alarm for the slow pair); trusted on synthetic; bands caught from 0.002-0.004, dents from 0.002-0.004 on c3 but never on h2-r5-2 |
+| Hard-surface relief | `relief_hard_surface*` | Not trusted: catches nothing in dose-response |
+| Whole-head quality | `*_as_quality` (old scores read as quality) | Never trusted |

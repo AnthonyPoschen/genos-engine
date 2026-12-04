@@ -258,20 +258,26 @@
     {
      "region": "eye_l",
      "faults": [
-      "lid_missing",
       "feature_shape",
-      "eye_shape"
+      "eye_shape",
+      "lid_shape"
      ],
-     "note": "close renders (front, 45 degrees, from below) show a bare ball sat proud of the face with no lid folding over it"
+     "note": "lid_l/lid_r shells do cover the ball top and bottom (coverage 1.0, centre open), so the lid is not missing; it reads wrong: a ball-shaped shell with a jagged almond hole, no fold, crease or margin (close renders, 2026-12-05)",
+     "clean": [
+      "lid_missing"
+     ]
     },
     {
      "region": "eye_r",
      "faults": [
-      "lid_missing",
       "feature_shape",
-      "eye_shape"
+      "eye_shape",
+      "lid_shape"
      ],
-     "note": "close renders (front, 45 degrees, from below) show a bare ball sat proud of the face with no lid folding over it"
+     "note": "lid_l/lid_r shells do cover the ball top and bottom (coverage 1.0, centre open), so the lid is not missing; it reads wrong: a ball-shaped shell with a jagged almond hole, no fold, crease or margin (close renders, 2026-12-05)",
+     "clean": [
+      "lid_missing"
+     ]
     },
     {
      "region": "lip_upper",
@@ -384,20 +390,26 @@
     {
      "region": "eye_l",
      "faults": [
-      "lid_missing",
       "feature_shape",
-      "eye_shape"
+      "eye_shape",
+      "lid_shape"
      ],
-     "note": "close renders (front, 45 degrees, from below) show a bare ball sat proud of the face with no lid folding over it"
+     "note": "lid_l/lid_r shells do cover the ball top and bottom (coverage 1.0, centre open), so the lid is not missing; it reads wrong: a ball-shaped shell with a jagged almond hole, no fold, crease or margin (close renders, 2026-12-05)",
+     "clean": [
+      "lid_missing"
+     ]
     },
     {
      "region": "eye_r",
      "faults": [
-      "lid_missing",
       "feature_shape",
-      "eye_shape"
+      "eye_shape",
+      "lid_shape"
      ],
-     "note": "close renders (front, 45 degrees, from below) show a bare ball sat proud of the face with no lid folding over it"
+     "note": "lid_l/lid_r shells do cover the ball top and bottom (coverage 1.0, centre open), so the lid is not missing; it reads wrong: a ball-shaped shell with a jagged almond hole, no fold, crease or margin (close renders, 2026-12-05)",
+     "clean": [
+      "lid_missing"
+     ]
     },
     {
      "region": "lip_upper",
