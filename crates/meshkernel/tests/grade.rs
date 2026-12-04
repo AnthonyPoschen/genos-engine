@@ -24,13 +24,18 @@ fn trusted(tables: &[Table], name: &str) -> bool {
         .is_some_and(Table::trusted)
 }
 
-/// The saved sessions, when present, from `GENOS_EVAL_CORPUS`.
+/// The corpus folder, from `GENOS_EVAL_CORPUS`.
 #[expect(
     clippy::disallowed_methods,
     reason = "a test finds the corpus folder that lives outside the repo"
 )]
+fn saved_root() -> String {
+    std::env::var("GENOS_EVAL_CORPUS").unwrap_or_else(|_| "/workspace/ge-eval".into())
+}
+
+/// The saved sessions, when present.
 fn saved() -> Vec<Entry> {
-    let root = std::env::var("GENOS_EVAL_CORPUS").unwrap_or_else(|_| "/workspace/ge-eval".into());
+    let root = saved_root();
     match load_manifest(
         include_str!("corpus/heads.json"),
         std::path::Path::new(&root),
@@ -276,3 +281,4 @@ fn the_saved_sessions_and_the_synthetic_corpus_together() {
         assert!(!trusted(&tables, legacy), "{legacy}\n{}", markdown(&tables));
     }
 }
+
