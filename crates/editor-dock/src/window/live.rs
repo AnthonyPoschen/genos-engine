@@ -102,6 +102,10 @@ pub struct EditorInput {
     pub keys: Vec<EditorKey>,
     /// A clock in milliseconds. Only differences matter: a double click.
     pub now_ms: u64,
+    /// Relative pointer motion this frame, in pixels, while the window holds
+    /// the pointer locked. A drag then uses it and not the pointer position,
+    /// so it goes on past the screen edge and cannot jump when the lock ends.
+    pub motion: Option<[f32; 2]>,
 }
 
 /// The dock rectangles and the gizmo strokes for one frame.
@@ -127,6 +131,14 @@ enum Drag {
     Gizmo(Vec<GizmoStart>),
     Orbit,
     Pan,
+    /// A left press on empty space that has not moved far enough to orbit.
+    Empty {
+        from: [f32; 2],
+        /// A Shift or Ctrl press: a click on nothing leaves the selection.
+        keep: bool,
+    },
+    /// A left drag that began on empty space: orbit, or pan with Shift.
+    Look,
     Splitter {
         id: u32,
     },
@@ -155,6 +167,8 @@ pub(crate) struct Live {
     now_ms: u64,
     /// When and on which bill row the last press landed.
     click: Option<(u64, usize)>,
+    /// The glide and the viewport double click.
+    pub(crate) cam: super::camera::CameraState,
 }
 
 impl Live {
@@ -175,18 +189,20 @@ impl Live {
             scroll: 0,
             now_ms: 0,
             click: None,
+            cam: super::camera::CameraState::default(),
         }
     }
 }
 
 /// Buttons on the viewport's title bar, left to right.
-const TOOLS: [(&str, &str); 6] = [
+const TOOLS: [(&str, &str); 7] = [
     ("move", "Move"),
     ("rotate", "Rotate"),
     ("scale", "Scale"),
     ("undo", "Undo"),
     ("redo", "Redo"),
     ("hold", "Hold"),
+    ("sun", "Sun"),
 ];
 
 fn tool_rects(title: Rect) -> Vec<(&'static str, &'static str, Rect)> {
@@ -420,7 +436,7 @@ impl Editor {
         Ok(())
     }
 
-    fn picture(&self) -> Picture {
+    pub(super) fn picture(&self) -> Picture {
         self.live.camera.picture(self.viewport[0], self.viewport[1])
     }
 
@@ -504,7 +520,7 @@ impl Editor {
                 EditorKey::Redo => self.run("redo")?,
                 EditorKey::Delete => self.run("delete")?,
                 EditorKey::Duplicate => self.run("duplicate")?,
-                EditorKey::Frame => self.frame_camera()?,
+                EditorKey::Frame => self.focus_selection()?,
                 EditorKey::SelectParent => self.run("select_parent")?,
                 EditorKey::Clear => self.clear_selection(),
                 EditorKey::Move => self.live.gizmos.set_mode(Mode::Translate),
@@ -530,9 +546,7 @@ impl Editor {
             Drag::None => Ok(false),
             Drag::Orbit => {
                 if input.buttons[1] {
-                    let camera = &mut self.live.camera;
-                    camera.yaw += dx * 0.008;
-                    camera.pitch = (camera.pitch - dy * 0.008).clamp(-1.5, 1.5);
+                    self.orbit_by(dx, dy);
                 } else {
                     self.live.drag = Drag::None;
                 }
@@ -540,10 +554,28 @@ impl Editor {
             }
             Drag::Pan => {
                 if input.buttons[2] {
-                    let picture = self.picture();
-                    let step = picture.world_per_pixel(self.live.camera.distance);
-                    self.live.camera.target = self.live.camera.target - picture.right * (dx * step)
-                        + picture.up * (dy * step);
+                    self.pan_by(dx, dy);
+                } else {
+                    self.live.drag = Drag::None;
+                }
+                Ok(true)
+            }
+            Drag::Empty { from, keep } => {
+                if released || !input.buttons[0] {
+                    // A click on nothing: the selection goes, as a press used to do.
+                    self.live.drag = Drag::None;
+                    if !keep {
+                        self.clear_selection();
+                    }
+                } else if (x - from[0]).hypot(y - from[1]) >= super::camera::DRAG_START {
+                    self.live.drag = Drag::Look;
+                    self.look_by(input, dx, dy);
+                }
+                Ok(true)
+            }
+            Drag::Look => {
+                if input.buttons[0] {
+                    self.look_by(input, dx, dy);
                 } else {
                     self.live.drag = Drag::None;
                 }
@@ -564,7 +596,7 @@ impl Editor {
                 if released {
                     self.live.drag = Drag::None;
                 } else {
-                    let value = start + f64::from(x - from) * super::tuning::DRAG_STEP;
+                    let value = start + f64::from(x - from) * super::tuning::drag_step(&field);
                     self.tune_set(&session, &object, &field, &format!("{value:.3}"))?;
                 }
                 Ok(true)
@@ -587,8 +619,8 @@ impl Editor {
         let leaf_of = |leaf: Leaf| placed.leaves.iter().find(|item| item.leaf == leaf).copied();
         let viewport = leaf_of(Leaf::Viewport);
         let (x, y) = (input.x, input.y);
-        let dx = x - self.live.last[0];
-        let dy = y - self.live.last[1];
+        let (dx, dy) = input.motion.map_or((x - self.live.last[0], y - self.live.last[1]), |m| (m[0], m[1]));
+        self.step_glide();
         let pressed = input.buttons[0] && !self.live.prev[0];
         let released = !input.buttons[0] && self.live.prev[0];
         let in_view = viewport.is_some_and(|leaf| inside(leaf.content, x, y));
@@ -617,8 +649,10 @@ impl Editor {
             }
             if input.buttons[1] && !self.live.prev[1] && in_view {
                 self.live.drag = Drag::Orbit;
+                self.stop_glide();
             } else if input.buttons[2] && !self.live.prev[2] && in_view {
                 self.live.drag = Drag::Pan;
+                self.stop_glide();
             }
         }
         if self.continue_drag(&placed, input, dx, dy, released)? {
@@ -651,6 +685,14 @@ impl Editor {
                 return Ok(());
             }
             if inside(leaf.content, x, y) {
+                // A second press on a thing is a double click, even on a handle's pixels.
+                if !toggle && self.live.cam.is_double(self.live.now_ms, [x, y]) {
+                    if let Some(handle) = self.thing_at(leaf.content, x, y) {
+                        self.live.cam.double_click(self.live.now_ms, [x, y]);
+                        self.select(handle)?;
+                        return self.focus_selection();
+                    }
+                }
                 // A shift or control click picks, even on a handle's pixels.
                 if !toggle && self.live.gizmos.begin(Pixel::new(x, y)).is_ok() {
                     let before = self
@@ -665,9 +707,7 @@ impl Editor {
                     self.live.drag = Drag::Gizmo(before);
                     return Ok(());
                 }
-                let ray = self.picture().ray(Pixel::new(x, y));
-                let direction = ray.direction.normalize();
-                return self.apply_pick(ray.origin, direction, toggle);
+                return self.press_picture(leaf.content, x, y, toggle);
             }
         }
         if let Some(leaf) = leaf_of(Leaf::Inspector) {
@@ -676,6 +716,74 @@ impl Editor {
             }
         }
         Ok(())
+    }
+
+    /// A press in the picture: an icon, then a solid in the ray, then empty
+    /// space. A second press close to the first on a thing also centres the
+    /// camera on it.
+    fn press_picture(&mut self, content: Rect, x: f32, y: f32, toggle: bool) -> Result<(), String> {
+        let double = self.live.cam.double_click(self.live.now_ms, [x, y]);
+        let hit = if let Some(handle) = self.indicator_at(content, x, y) {
+            self.last_pick = super::Pick { handle: Some(handle), distance: Some(0.0), tested: 0 };
+            if toggle {
+                self.select_toggle(handle)?;
+            } else {
+                self.select(handle)?;
+            }
+            true
+        } else {
+            let ray = self.picture().ray(Pixel::new(x, y));
+            let direction = ray.direction.normalize();
+            let hit = super::pick::pick_ray(&self.scene, ray.origin, direction);
+            if hit.handle.is_some() {
+                self.apply_pick(ray.origin, direction, toggle)?;
+            } else {
+                self.last_pick = hit;
+                self.live.drag = Drag::Empty { from: [x, y], keep: toggle };
+            }
+            hit.handle.is_some()
+        };
+        if hit && double && !toggle {
+            self.focus_selection()?;
+        }
+        Ok(())
+    }
+
+    /// The thing a second press would pick: an icon, or what the ray meets.
+    fn thing_at(&self, content: Rect, x: f32, y: f32) -> Option<SceneHandle> {
+        if let Some(handle) = self.indicator_at(content, x, y) {
+            return Some(handle);
+        }
+        let ray = self.picture().ray(Pixel::new(x, y));
+        super::pick::pick_ray(&self.scene, ray.origin, ray.direction.normalize()).handle
+    }
+
+    fn orbit_by(&mut self, dx: f32, dy: f32) {
+        self.stop_glide();
+        let camera = &mut self.live.camera;
+        camera.yaw += dx * super::camera::ORBIT_PER_PX;
+        camera.pitch = (camera.pitch - dy * super::camera::ORBIT_PER_PX).clamp(-1.5, 1.5);
+    }
+
+    fn pan_by(&mut self, dx: f32, dy: f32) {
+        self.stop_glide();
+        let picture = self.picture();
+        let step = picture.world_per_pixel(self.live.camera.distance);
+        self.live.camera.target = self.live.camera.target - picture.right * (dx * step) + picture.up * (dy * step);
+    }
+
+    /// A left drag in empty space: orbit round the focus point, or pan with Shift.
+    fn look_by(&mut self, input: &EditorInput, dx: f32, dy: f32) {
+        if input.shift {
+            self.pan_by(dx, dy);
+        } else {
+            self.orbit_by(dx, dy);
+        }
+    }
+
+    /// True while an orbit, pan, or empty-space drag is under way.
+    pub(super) fn pointer_drag(&self) -> bool {
+        matches!(self.live.drag, Drag::Orbit | Drag::Pan | Drag::Look)
     }
 
     /// A press on the selection panel. Two presses on one row that names
@@ -759,6 +867,7 @@ impl Editor {
             "move" => self.live.gizmos.set_mode(Mode::Translate),
             "rotate" => self.live.gizmos.set_mode(Mode::Rotate),
             "scale" => self.live.gizmos.set_mode(Mode::Scale),
+            "sun" => self.select_sun()?,
             other => self.run(other)?,
         }
         Ok(())
@@ -834,13 +943,6 @@ impl Editor {
         }
         self.write_fields(list)?;
         self.sync_gizmos();
-        Ok(())
-    }
-
-    /// Aim the orbit at the selection.
-    fn frame_camera(&mut self) -> Result<(), String> {
-        self.frame_selection()?;
-        self.live.camera.target = Vec3::new(self.frame[0], self.frame[1], self.frame[2]);
         Ok(())
     }
 
@@ -958,6 +1060,7 @@ impl Editor {
             })
             .collect();
         strokes.extend(self.pulse_strokes(viewport));
+        strokes.extend(self.indicator_strokes(viewport));
         let mut rects = reorder(rects);
         rects.extend(reorder(over));
         EditorPaint {
