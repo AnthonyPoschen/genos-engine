@@ -36,10 +36,7 @@ fn side(piece: &Piece, k: usize) -> (usize, usize) {
 fn cotangents(piece: &Piece) -> [f64; 3] {
     let flat = piece.local;
     let at = |corner: usize| {
-        let (left, right) = (
-            sub(flat[(corner + 1) % 3], flat[corner]),
-            sub(flat[(corner + 2) % 3], flat[corner]),
-        );
+        let (left, right) = (sub(flat[(corner + 1) % 3], flat[corner]), sub(flat[(corner + 2) % 3], flat[corner]));
         let area = (left[0] * right[1] - left[1] * right[0]).abs().max(1e-300);
         (left[0] * right[0] + left[1] * right[1]) / area
     };
@@ -54,30 +51,19 @@ fn local_step(piece: &Piece, weights: [f64; 3], uv: &[[f64; 2]]) -> [f64; 3] {
     let mut cross = [[0.0; 2]; 2];
     for k in 0..3 {
         let (from, to) = side(piece, k);
-        let (moved, shape) = (
-            sub(uv[from], uv[to]),
-            sub(piece.local[k], piece.local[(k + 1) % 3]),
-        );
+        let (moved, shape) = (sub(uv[from], uv[to]), sub(piece.local[k], piece.local[(k + 1) % 3]));
         for row in 0..2 {
             for column in 0..2 {
                 cross[row][column] += weights[k] * moved[row] * shape[column];
             }
         }
     }
-    let (sin, cos) = (cross[1][0] - cross[0][1])
-        .atan2(cross[0][0] + cross[1][1])
-        .sin_cos();
+    let (sin, cos) = (cross[1][0] - cross[0][1]).atan2(cross[0][0] + cross[1][1]).sin_cos();
     let (mut along, mut length) = (0.0, 0.0);
     for k in 0..3 {
         let (from, to) = side(piece, k);
-        let (moved, shape) = (
-            sub(uv[from], uv[to]),
-            sub(piece.local[k], piece.local[(k + 1) % 3]),
-        );
-        let turned = [
-            cos * shape[0] - sin * shape[1],
-            sin * shape[0] + cos * shape[1],
-        ];
+        let (moved, shape) = (sub(uv[from], uv[to]), sub(piece.local[k], piece.local[(k + 1) % 3]));
+        let turned = [cos * shape[0] - sin * shape[1], sin * shape[0] + cos * shape[1]];
         along += weights[k] * (moved[0] * turned[0] + moved[1] * turned[1]);
         length += weights[k] * (shape[0] * shape[0] + shape[1] * shape[1]);
     }
@@ -108,10 +94,7 @@ pub(crate) fn refine(pieces: &[Piece], mut uv: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
     let apply = |field: &[f64]| -> Vec<f64> {
         let mut out = vec![0.0; count];
         for ([from, to], value) in &edges {
-            let (low, high) = (
-                if *from == 0 { 0.0 } else { field[*from] },
-                if *to == 0 { 0.0 } else { field[*to] },
-            );
+            let (low, high) = (if *from == 0 { 0.0 } else { field[*from] }, if *to == 0 { 0.0 } else { field[*to] });
             let pull = value * (low - high);
             out[*from] += pull;
             out[*to] -= pull;
@@ -128,16 +111,11 @@ pub(crate) fn refine(pieces: &[Piece], mut uv: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
         }
         // Global: what each vertex is pulled toward.
         let mut pull = vec![[0.0; 2]; count];
-        for ((piece, cotan), [sin, cos, size]) in
-            pieces.iter().zip(&cotans).zip(turns.iter().copied())
-        {
+        for ((piece, cotan), [sin, cos, size]) in pieces.iter().zip(&cotans).zip(turns.iter().copied()) {
             for k in 0..3 {
                 let (from, to) = side(piece, k);
                 let shape = sub(piece.local[k], piece.local[(k + 1) % 3]);
-                let turned = [
-                    size * (cos * shape[0] - sin * shape[1]),
-                    size * (sin * shape[0] + cos * shape[1]),
-                ];
+                let turned = [size * (cos * shape[0] - sin * shape[1]), size * (sin * shape[0] + cos * shape[1])];
                 for axis in 0..2 {
                     pull[from][axis] += cotan[k] * turned[axis];
                     pull[to][axis] -= cotan[k] * turned[axis];
@@ -149,27 +127,14 @@ pub(crate) fn refine(pieces: &[Piece], mut uv: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
             // The Laplacian of a constant is zero, so shifting everything by the pin leaves the equations as they were.
             let mut target: Vec<f64> = pull.iter().map(|each| each[axis]).collect();
             target[0] = 0.0;
-            let guess: Vec<f64> = uv
-                .iter()
-                .enumerate()
-                .map(|(at, each)| if at == 0 { 0.0 } else { each[axis] - pinned })
-                .collect();
-            let solved = direct.as_ref().map_or_else(
-                || conjugate(&apply, &diagonal, &target, guess, INNER, 1e-16),
-                |factored| factored.solve(&target),
-            );
+            let guess: Vec<f64> = uv.iter().enumerate().map(|(at, each)| if at == 0 { 0.0 } else { each[axis] - pinned }).collect();
+            let solved = direct.as_ref().map_or_else(|| conjugate(&apply, &diagonal, &target, guess, INNER, 1e-16), |factored| factored.solve(&target));
             for (at, (each, value)) in uv.iter_mut().zip(solved).enumerate() {
                 each[axis] = if at == 0 { pinned } else { value + pinned };
             }
         }
-        let moved = uv
-            .iter()
-            .zip(&before)
-            .map(|(now, then)| (now[0] - then[0]).abs().max((now[1] - then[1]).abs()))
-            .fold(0.0, f64::max);
-        let extent = uv.iter().fold(0.0_f64, |most, each| {
-            most.max(each[0].abs()).max(each[1].abs())
-        });
+        let moved = uv.iter().zip(&before).map(|(now, then)| (now[0] - then[0]).abs().max((now[1] - then[1]).abs())).fold(0.0, f64::max);
+        let extent = uv.iter().fold(0.0_f64, |most, each| most.max(each[0].abs()).max(each[1].abs()));
         if moved <= 1e-7 * extent {
             break;
         }

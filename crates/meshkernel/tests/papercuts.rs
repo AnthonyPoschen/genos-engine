@@ -98,3 +98,4 @@ fn shrinkwrap_with_falloff_carries_the_ring_around() {
     assert!(after < before - 1e-3, "the ring around followed");
     assert!(mesh.shrinkwrap_blend("ball", 0.0, 0.0).is_err());
 }
+

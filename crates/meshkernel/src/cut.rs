@@ -34,10 +34,7 @@ impl Mesh {
         let mut by_edge: BTreeMap<Key, Vec<u64>> = BTreeMap::new();
         for (&id, corners) in &self.model.faces {
             for (i, &a) in corners.iter().enumerate() {
-                by_edge
-                    .entry(key(a, corners[(i + 1) % corners.len()]))
-                    .or_default()
-                    .push(id);
+                by_edge.entry(key(a, corners[(i + 1) % corners.len()])).or_default().push(id);
             }
         }
         let start = key(edge[0], edge[1]);
@@ -59,9 +56,7 @@ impl Mesh {
         }
         for id in ring {
             let corners = self.face(id)?.clone();
-            let i = (0..4)
-                .find(|&i| cuts.contains_key(&key(corners[i], corners[(i + 1) % 4])))
-                .ok_or("a ring face lost its cut")?;
+            let i = (0..4).find(|&i| cuts.contains_key(&key(corners[i], corners[(i + 1) % 4]))).ok_or("a ring face lost its cut")?;
             let c = |k: usize| corners[(i + k) % 4];
             let (k1, k2) = (key(c(0), c(1)), key(c(2), c(3)));
             let (Some(&m1), Some(&m2)) = (cuts.get(&k1), cuts.get(&k2)) else {
@@ -74,19 +69,13 @@ impl Mesh {
                 let mid = |k: Key| {
                     let near = from.get(&k).copied()?;
                     let far = if near == k.0 { k.1 } else { k.0 };
-                    uvs.get(&near)
-                        .zip(uvs.get(&far))
-                        .map(|(p, q)| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t])
+                    uvs.get(&near).zip(uvs.get(&far)).map(|(p, q)| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t])
                 };
                 let at = |v: u64| uvs.get(&v).copied();
                 let (u1, u2) = (mid(k1), mid(k2));
                 let keep = [(c(0), at(c(0))), (m1, u1), (m2, u2), (c(3), at(c(3)))];
                 let rest = [(m1, u1), (c(1), at(c(1))), (c(2), at(c(2))), (m2, u2)];
-                let pick = |list: [(u64, Option<[f64; 2]>); 4]| {
-                    list.into_iter()
-                        .filter_map(|(v, uv)| uv.map(|uv| (v, uv)))
-                        .collect()
-                };
+                let pick = |list: [(u64, Option<[f64; 2]>); 4]| list.into_iter().filter_map(|(v, uv)| uv.map(|uv| (v, uv))).collect();
                 self.model.uvs.insert(id, pick(keep));
                 self.model.uvs.insert(other, pick(rest));
             }
@@ -97,12 +86,7 @@ impl Mesh {
 
     /// The faces of the ring through `start`, and for each crossed edge the
     /// end its cut is measured from.
-    fn ring(
-        &self,
-        by_edge: &BTreeMap<Key, Vec<u64>>,
-        start: Key,
-        from: u64,
-    ) -> Result<(Vec<u64>, BTreeMap<Key, u64>), String> {
+    fn ring(&self, by_edge: &BTreeMap<Key, Vec<u64>>, start: Key, from: u64) -> Result<(Vec<u64>, BTreeMap<Key, u64>), String> {
         let mut origin: BTreeMap<Key, u64> = BTreeMap::new();
         let mut seen: BTreeSet<u64> = BTreeSet::new();
         let mut order = Vec::new();
@@ -111,12 +95,7 @@ impl Mesh {
         while let Some((edge, near)) = queue.pop() {
             let faces = by_edge.get(&edge).ok_or("an edge of the ring is gone")?;
             if faces.len() > 2 {
-                return Err(format!(
-                    "edge {} to {} has {} faces; a loop cut needs two or fewer",
-                    edge.0,
-                    edge.1,
-                    faces.len()
-                ));
+                return Err(format!("edge {} to {} has {} faces; a loop cut needs two or fewer", edge.0, edge.1, faces.len()));
             }
             for &face in faces {
                 if !seen.insert(face) {
@@ -124,27 +103,16 @@ impl Mesh {
                 }
                 let corners = self.face(face)?;
                 if corners.len() != 4 {
-                    return Err(format!(
-                        "face {face} has {} corners; a loop cut crosses quads only",
-                        corners.len()
-                    ));
+                    return Err(format!("face {face} has {} corners; a loop cut crosses quads only", corners.len()));
                 }
                 let i = edge_at(corners, edge.0, edge.1).ok_or("a face lost its edge")?;
                 let (opposite, opposite_near) = if corners[i] == near {
-                    (
-                        key(corners[(i + 2) % 4], corners[(i + 3) % 4]),
-                        corners[(i + 3) % 4],
-                    )
+                    (key(corners[(i + 2) % 4], corners[(i + 3) % 4]), corners[(i + 3) % 4])
                 } else {
-                    (
-                        key(corners[(i + 2) % 4], corners[(i + 3) % 4]),
-                        corners[(i + 2) % 4],
-                    )
+                    (key(corners[(i + 2) % 4], corners[(i + 3) % 4]), corners[(i + 2) % 4])
                 };
                 match origin.get(&opposite) {
-                    Some(&known) if known != opposite_near => {
-                        return Err("the ring twists back on itself".into())
-                    }
+                    Some(&known) if known != opposite_near => return Err("the ring twists back on itself".into()),
                     Some(_) => {}
                     None => {
                         origin.insert(opposite, opposite_near);

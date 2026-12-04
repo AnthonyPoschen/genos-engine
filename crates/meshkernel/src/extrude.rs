@@ -27,8 +27,7 @@ impl Mesh {
         let mut edges: BTreeSet<(u64, u64)> = BTreeSet::new();
         for id in &chosen {
             let corners = self.face(*id)?.clone();
-            let normal = unit(newell(&self.corner_points(&corners)?))
-                .ok_or_else(|| format!("face {id} has no area"))?;
+            let normal = unit(newell(&self.corner_points(&corners)?)).ok_or_else(|| format!("face {id} has no area"))?;
             for (i, &a) in corners.iter().enumerate() {
                 let slot = push.entry(a).or_insert([0.0; 3]);
                 *slot = add(*slot, normal);
@@ -38,8 +37,7 @@ impl Mesh {
         let mut moved: BTreeMap<u64, u64> = BTreeMap::new();
         let mut directions: BTreeMap<u64, V3> = BTreeMap::new();
         for (&vertex, &sum) in &push {
-            let direction = unit(sum)
-                .ok_or_else(|| format!("the chosen faces' normals cancel at vertex {vertex}"))?;
+            let direction = unit(sum).ok_or_else(|| format!("the chosen faces' normals cancel at vertex {vertex}"))?;
             directions.insert(vertex, direction);
         }
         let mut change = Change::default();
@@ -53,10 +51,7 @@ impl Mesh {
             let old = self.face(*id)?.clone();
             let new: Vec<u64> = old.iter().filter_map(|c| moved.get(c).copied()).collect();
             if let Some(uvs) = self.model.uvs.get_mut(id) {
-                *uvs = std::mem::take(uvs)
-                    .into_iter()
-                    .filter_map(|(v, uv)| moved.get(&v).map(|n| (*n, uv)))
-                    .collect();
+                *uvs = std::mem::take(uvs).into_iter().filter_map(|(v, uv)| moved.get(&v).map(|n| (*n, uv))).collect();
             }
             self.model.faces.insert(*id, new);
         }
@@ -98,34 +93,19 @@ impl Mesh {
                 change.added_vertices.push(new);
             }
             if let Some(uvs) = self.model.uvs.get(&id).cloned() {
-                let flat: Vec<[f64; 2]> =
-                    outline.iter().filter_map(|c| uvs.get(c).copied()).collect();
+                let flat: Vec<[f64; 2]> = outline.iter().filter_map(|c| uvs.get(c).copied()).collect();
                 let count = f64::from(u32::try_from(flat.len().max(1)).unwrap_or(u32::MAX));
-                let mid = flat.iter().fold([0.0, 0.0], |acc, uv| {
-                    [acc[0] + uv[0] / count, acc[1] + uv[1] / count]
-                });
+                let mid = flat.iter().fold([0.0, 0.0], |acc, uv| [acc[0] + uv[0] / count, acc[1] + uv[1] / count]);
                 let shrunk = outline
                     .iter()
                     .zip(&inner)
-                    .filter_map(|(old, new)| {
-                        uvs.get(old).map(|uv| {
-                            (
-                                *new,
-                                [
-                                    uv[0] + (mid[0] - uv[0]) * amount,
-                                    uv[1] + (mid[1] - uv[1]) * amount,
-                                ],
-                            )
-                        })
-                    })
+                    .filter_map(|(old, new)| uvs.get(old).map(|uv| (*new, [uv[0] + (mid[0] - uv[0]) * amount, uv[1] + (mid[1] - uv[1]) * amount])))
                     .collect();
                 self.model.uvs.insert(id, shrunk);
             }
             for i in 0..outline.len() {
                 let j = (i + 1) % outline.len();
-                change
-                    .added_faces
-                    .push(self.push_face(vec![outline[i], outline[j], inner[j], inner[i]]));
+                change.added_faces.push(self.push_face(vec![outline[i], outline[j], inner[j], inner[i]]));
             }
             self.model.faces.insert(id, inner);
         }
