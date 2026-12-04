@@ -1750,7 +1750,16 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             with_selection(mesh, &none)
         }
         "select_smooth" => {
-            only(command, &["command", "factor", "repeat", "mode", "scale"])?;
+            only(command, &["command", "factor", "repeat", "mode", "scale", "fade"])?;
+            let fade = number(command, "fade", 0.0)?;
+            if !(fade >= 0.0 && fade.is_finite()) {
+                return Err("fade is 0 or more, in world units".into());
+            }
+            let before: std::collections::BTreeMap<u64, [f64; 3]> = if fade > 0.0 {
+                mesh.selection.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).map(|p| (*v, *p))).collect()
+            } else {
+                std::collections::BTreeMap::new()
+            };
             let mode = crate::clothing_ops::SmoothMode::parse(
                 command
                     .get("mode")
@@ -1768,6 +1777,9 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     count(command, "repeat", 1)?,
                     mode,
                 )?;
+            }
+            if fade > 0.0 {
+                mesh.fade_to_selection_edge(&before, fade);
             }
             with_selection(mesh, &none)
         }
