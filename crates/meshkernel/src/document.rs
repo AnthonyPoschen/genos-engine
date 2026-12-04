@@ -845,16 +845,7 @@ fn outline_fit_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
     let mut written = Value::Null;
     if let Some(path) = command.get("png").and_then(Value::as_str) {
         let region = region.ok_or("png needs a region")?;
-        let spec = crate::regions::Focus {
-            center: region.center,
-            radius: region.radius,
-            yaw: region.yaw,
-            pitch: region.pitch,
-            size: usize::try_from(count(command, "size", 400)?).unwrap_or(400).clamp(64, 1024),
-            isolate: true,
-            reference: region.reference.clone(),
-            crop: region.crop,
-        };
+        let spec = region_focus(region, usize::try_from(count(command, "size", 400)?).unwrap_or(400));
         let mut lines = vec![(traced.outline.clone(), true, [255, 40, 40])];
         lines.extend(mesh.faces_outline(&traced.camera, &faces).into_iter().map(|s| (s.to_vec(), false, [40, 220, 255])));
         std::fs::write(path, mesh.focus_png_marked(&spec, &lines)?).map_err(|e| format!("could not write {path}: {e}"))?;
@@ -874,6 +865,55 @@ fn outline_fit_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
     ]))
 }
 
+/// A focus of `region` itself, isolated, beside its reference, `size` wide.
+fn region_focus(region: &crate::regions::Region, size: usize) -> crate::regions::Focus {
+    crate::regions::Focus {
+        center: region.center,
+        radius: region.radius,
+        yaw: region.yaw,
+        pitch: region.pitch,
+        size: size.clamp(64, 1024),
+        isolate: true,
+        reference: region.reference.clone(),
+        crop: region.crop,
+    }
+}
+
+/// Snap a rough outline picked on a region's reference to the strongest
+/// edges in the picture. Points in, points out, in the image's own pixels,
+/// so the result goes straight into `outline_trace`, `outline_patch`,
+/// `outline_fit` or `select by outline`.
+fn outline_snap_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "region", "points", "search", "closed", "png", "size"])?;
+    let name = text(command, "region")?;
+    let region = mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?;
+    let path = region.reference.as_deref().ok_or_else(|| format!("region {name} has no reference image"))?;
+    let image = genos_load::decode_image(&std::fs::read(path).map_err(|e| format!("could not read {path}: {e}"))?).map_err(|e| format!("{path}: {e:?}"))?;
+    let rough = view_points(command, "points")?;
+    let closed = command.get("closed").and_then(Value::as_bool) == Some(true);
+    let snapped = crate::edge_snap::snap_to_edges(&image, &rough, number(command, "search", 12.0)?, closed)?;
+    let mut written = Value::Null;
+    if let Some(file) = command.get("png").and_then(Value::as_str) {
+        let size = [f64::from(image.width), f64::from(image.height)];
+        let view = |pts: Vec<[f64; 2]>| pts.into_iter().map(|p| crate::trace::pixel_to_view(region, size, p)).collect::<Vec<_>>();
+        let lines = vec![
+            (view(rough.clone()), closed, [255, 220, 40]),
+            (view(snapped.iter().map(|s| s.point).collect()), closed, [255, 40, 40]),
+        ];
+        let spec = region_focus(region, usize::try_from(count(command, "size", 600)?).unwrap_or(600));
+        std::fs::write(file, mesh.focus_png_marked(&spec, &lines)?).map_err(|e| format!("could not write {file}: {e}"))?;
+        written = string(file);
+    }
+    let pair = |p: [f64; 2]| array(vec![float(p[0]), float(p[1])]);
+    Ok(object([
+        ("points", array(snapped.iter().map(|s| pair(s.point)).collect())),
+        ("shifts", array(snapped.iter().map(|s| float(s.shift)).collect())),
+        ("strengths", array(snapped.iter().map(|s| float(s.strength)).collect())),
+        ("snapped", size(snapped.iter().filter(|s| s.strength > 0.0).count())),
+        ("png", written),
+    ]))
+}
+
 fn outline_trace_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
     only(command, &["command", "region", "outline", "parting", "mirror", "png", "size", "yaw", "pitch", "center"])?;
     let traced = traced_points(mesh, command)?;
@@ -882,16 +922,7 @@ fn outline_trace_command(mesh: &Mesh, command: &Value) -> Result<Value, String> 
     if let Some(path) = command.get("png").and_then(Value::as_str) {
         let name = text(command, "region")?;
         let region = mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?;
-        let spec = crate::regions::Focus {
-            center: region.center,
-            radius: region.radius,
-            yaw: region.yaw,
-            pitch: region.pitch,
-            size: usize::try_from(count(command, "size", 400)?).unwrap_or(400).clamp(64, 1024),
-            isolate: true,
-            reference: region.reference.clone(),
-            crop: region.crop,
-        };
+        let spec = region_focus(region, usize::try_from(count(command, "size", 400)?).unwrap_or(400));
         let mut lines = vec![(traced.outline.clone(), true, [255, 40, 40])];
         if let Some(p) = &traced.parting {
             lines.push((p.clone(), false, [255, 40, 40]));
@@ -2259,6 +2290,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
         "outline_patch" => outline_patch_command(mesh, command)?,
         "outline_trace" => outline_trace_command(mesh, command)?,
         "outline_fit" => outline_fit_command(mesh, command)?,
+        "outline_snap" => outline_snap_command(mesh, command)?,
         "feature_mark" => {
             only(command, &["command", "edges", "clear"])?;
             if command.get("clear").and_then(Value::as_bool) == Some(true) {

@@ -36,6 +36,7 @@ mod knife;
 mod layer_slide;
 mod outline_patch;
 pub mod trace;
+pub mod edge_snap;
 pub mod feature_lines;
 pub mod outline_fit;
 pub use outline_patch::{Inner, OutlinePatch};
