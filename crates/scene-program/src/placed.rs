@@ -14,6 +14,7 @@
 //! `Scene::saved_models` leaves these rows out, so they are not written into
 //! a scene file or a `.gsrc` source.
 
+use genos_math::f32_from_f64;
 use genos_mcp::json::{self, Value};
 use genos_render::{Bounds, DrawKind, Object, World};
 use genos_scene::SceneHandle;
@@ -466,7 +467,7 @@ pub fn parse(args: &Value, open: &str) -> Result<(String, Transform), String> {
     }
     let translation = numbers::<3>(args, "translation")?.unwrap_or([0.0; 3]);
     let scale = match args.get("scale") {
-        Some(value) if value.as_f64().is_some() => [narrow_one(value.as_f64().unwrap_or(1.0)); 3],
+        Some(value) if value.as_f64().is_some() => [f32_from_f64(value.as_f64().unwrap_or(1.0)); 3],
         _ => numbers::<3>(args, "scale")?.unwrap_or([1.0; 3]),
     };
     if scale.iter().any(|s| !(s.is_finite() && *s > 0.0)) {
@@ -511,7 +512,7 @@ fn numbers<const N: usize>(args: &Value, key: &str) -> Result<Option<[f32; N]>, 
             .as_f64()
             .filter(|n| n.is_finite())
             .ok_or_else(|| format!("{key} is a list of {N} numbers"))?;
-        *slot = narrow_one(number);
+        *slot = f32_from_f64(number);
     }
     Ok(Some(out))
 }
@@ -548,16 +549,11 @@ pub fn reply(handle: SceneHandle, doc: &str, soup_revision: u64, model: Option<&
     )
 }
 
-#[allow(clippy::cast_possible_truncation)]
-const fn narrow_one(value: f64) -> f32 {
-    value as f32
-}
-
 fn narrow(point: [f64; 3]) -> [f32; 3] {
     [
-        narrow_one(point[0]),
-        narrow_one(point[1]),
-        narrow_one(point[2]),
+        f32_from_f64(point[0]),
+        f32_from_f64(point[1]),
+        f32_from_f64(point[2]),
     ]
 }
 
@@ -647,7 +643,9 @@ mod tests {
         assert_eq!(soup.positions.len(), 6);
         assert_eq!(soup.positions[0], [0.0, 0.0, 0.0]);
         assert!(
-            soup.normals.iter().all(|n| n.map(f32::to_bits) == [0.0, 1.0, 0.0].map(f32::to_bits)),
+            soup.normals
+                .iter()
+                .all(|n| n.map(f32::to_bits) == [0.0, 1.0, 0.0].map(f32::to_bits)),
             "{:?}",
             soup.normals
         );
