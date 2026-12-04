@@ -109,6 +109,11 @@ fn check_reports_a_mismatched_an_open_and_a_broken_seam() {
         panic!("{e}");
     }
     assert!(kinds(&open).contains(&"open"), "{:?}", open.seam_faults());
+    let mut waiting = Documents::new();
+    waiting.open("s", open).ok();
+    let check = go(&mut waiting, r#"{"command":"check"}"#);
+    let seams_ok = go(&mut waiting, r#"{"command":"seam_check"}"#);
+    assert_eq!(seams_ok.get("ok").and_then(Value::as_bool), Some(true), "an open seam waits for its other side: {check:?}");
 
     let mut broken = base.clone();
     let around: Vec<u64> = broken.model.faces.iter().filter(|(_, c)| c.contains(&ring[3])).map(|(f, _)| *f).collect();

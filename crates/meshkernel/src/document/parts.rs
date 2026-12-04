@@ -540,7 +540,8 @@ pub(super) fn seam_json(seam: &crate::part_seams::PartSeam) -> Value {
     ])
 }
 
-/// Every seam with its faults; `ok` is false when any seam has one.
+/// Every seam with its faults; `ok` is false when a seam is broken or
+/// mismatched. An `open` seam (one side not built yet) is listed but passes.
 pub(super) fn seam_report(mesh: &Mesh) -> Value {
     let faults = mesh.seam_faults();
     let seams = mesh
@@ -559,5 +560,6 @@ pub(super) fn seam_report(mesh: &Mesh) -> Value {
             v
         })
         .collect();
-    object([("ok", Value::Bool(faults.is_empty())), ("seams", array(seams))])
+    let ok = faults.iter().all(|f| f.kind == "open");
+    object([("ok", Value::Bool(ok)), ("seams", array(seams))])
 }
