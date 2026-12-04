@@ -1543,6 +1543,12 @@ fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
     Ok(match by {
         "all" => mesh.by_vertex(|_, _| true, false),
         "none" => (BTreeSet::new(), BTreeSet::new(), BTreeSet::new()),
+        "outline" => {
+            let traced = traced_points(mesh, command)?;
+            let faces = mesh.lasso_faces(&traced.camera, &traced.outline);
+            let vertices = faces.iter().filter_map(|f| mesh.model.faces.get(f)).flatten().copied().collect();
+            (vertices, BTreeSet::new(), faces)
+        }
         "ids" => {
             let list = |k: &str| -> Result<BTreeSet<u64>, String> { if command.get(k).is_some() { Ok(ids(command, k)?.into_iter().collect()) } else { Ok(BTreeSet::new()) } };
             let edges = if command.get("edges").is_some() { edge_pairs(command, "edges")?.into_iter().map(|[a, b]| if a < b { [a, b] } else { [b, a] }).collect() } else { BTreeSet::new() };
@@ -1738,6 +1744,11 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     "corridor",
                     "snap",
                     "max_turn",
+                    "region",
+                    "outline",
+                    "mirror",
+                    "yaw",
+                    "pitch",
                 ],
             )?;
             if let Some(mode) = command.get("mode").and_then(Value::as_str) {

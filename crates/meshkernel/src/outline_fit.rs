@@ -160,4 +160,32 @@ impl Mesh {
         };
         uses.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| [flat(e[0]), flat(e[1])]).collect()
     }
+
+    /// Lasso select: the faces whose centre, seen from `camera`, lies inside
+    /// `outline` (in the view's `[right, up]`) and which the viewer sees
+    /// first along the view, so walls behind an opening stay out.
+    #[must_use]
+    pub fn lasso_faces(&self, camera: &Camera, outline: &[[f64; 2]]) -> BTreeSet<u64> {
+        let (right, up, toward) = camera.axes();
+        let mut picked = BTreeSet::new();
+        if outline.len() < 3 {
+            return picked;
+        }
+        for (face, corners) in &self.model.faces {
+            let pts: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+            if pts.len() < 3 || dot(cross(sub(pts[1], pts[0]), sub(pts[2], pts[0])), toward) <= 0.0 {
+                continue;
+            }
+            let n = f64::from(u32::try_from(pts.len()).unwrap_or(1));
+            let centre = pts.iter().fold([0.0; 3], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]);
+            let d = sub(centre, camera.center);
+            if !inside([dot(d, right), dot(d, up)], outline) {
+                continue;
+            }
+            if self.cast_toward(centre, toward).is_some_and(|hit| hit.face == *face || dot(sub(hit.point, centre), toward) < 1e-6) {
+                picked.insert(*face);
+            }
+        }
+        picked
+    }
 }
