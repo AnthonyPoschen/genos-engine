@@ -240,12 +240,13 @@
      "faults": [
       "feature_shape",
       "chin_recessed",
-      "eye_line"
+      "eye_line",
+      "mouth_line"
      ],
      "clean": [
       "landmark_misplaced"
      ],
-     "note": "the block-out report measured eye and mouth lines on the Fairbanks guide; chin recedes into a muzzle; mouth_line left unlabelled: the report's 'mouth on the guide' was not a measurement, and the mesh measures 0.73 of eye-to-chin against Fairbanks' ~0.64; eye_line is a fault: built against Fairbanks (eye line at the middle of crown to chin, 0.50), its eyes measure 0.566 of crown to chin down from the crown, 0.066 of the head off the midline (below it, as this ratio runs from the crown), a visible error in a front view (2026-12-05)"
+     "note": "the block-out report measured eye and mouth lines on the Fairbanks guide; chin recedes into a muzzle; eye_line is a fault: built against Fairbanks (eye line at the middle of crown to chin, 0.50), its eyes measure 0.566 of crown to chin down from the crown, 0.066 of the head off the midline (below it, as this ratio runs from the crown), a visible error in a front view (2026-12-05). mouth_line is a fault: built against Fairbanks (mouth about 0.64 of eye line to chin), it measures 0.732, 0.09 of that span past the line, already outside the previous 0.52\u20130.72 range and well outside a 0.04 tolerance (2026-12-05)."
     },
     {
      "region": "cranium",
@@ -312,7 +313,8 @@
     }
    ],
    "reference": {
-    "eye_line": 0.5
+    "eye_line": 0.5,
+    "mouth_line": 0.64
    }
   },
   {
@@ -439,7 +441,8 @@
     }
    ],
    "reference": {
-    "eye_line": 0.5
+    "eye_line": 0.5,
+    "mouth_line": 0.64
    }
   },
   {
@@ -568,6 +571,11 @@
      "parts": [
       "eye_l"
      ]
+    },
+    "lip_upper": {
+     "parts": [
+      "lip_upper"
+     ]
     }
    },
    "labels": [
@@ -626,8 +634,18 @@
       "feature_shape",
       "eye_shape"
      ]
+    },
+    {
+     "region": "lip_upper",
+     "clean": [
+      "detached"
+     ],
+     "note": "the slot mouth is carved in the head, not a floating part; naming the mouth-ball vertices lip_upper, 121 faces join them to the host (2026-12-05)"
     }
-   ]
+   ],
+   "parts_from": {
+    "lip_upper": "mouth"
+   }
   }
  ]
 }

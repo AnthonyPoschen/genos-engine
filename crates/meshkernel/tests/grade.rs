@@ -350,6 +350,12 @@ fn the_saved_sessions_and_the_synthetic_corpus_together() {
     ] {
         assert!(!trusted(&tables, legacy), "{legacy}\n{}", markdown(&tables));
     }
+    // b11 is a labelled mouth_line fault (0.732 vs Fairbanks 0.64); c3 is
+    // the control. g5's carved mouth, named lip_upper, is a head control
+    // for lips_attached (b11 and c3 remain faults).
+    for name in ["mouth_line", "lips_attached"] {
+        assert!(trusted(&tables, name), "{name}\n{}", markdown(&tables));
+    }
 }
 
 #[test]
