@@ -135,6 +135,31 @@ tool missed, (d) tool not doing what it claims.
 - **Known gaps:** no tool shapes an ear beyond a block; the
   feature-modelling skill notes are thin. (b)
 
+
+- **hd2-d4-nose (5:30 AM AEDT):** the blockout had only a broad ridge
+  there (nose tip 6 mm short, no sides).
+  - Four box-scoped proportional `select_move`s: cheeks beside the nose
+    back 4 mm (radius 12 mm), tip forward 6 mm (radius 18 mm), subnasale
+    back 8 mm in two passes (radius 6-7 mm).
+  - Then relax plus Taubin 8-15 mm on the nose-cheek strips.
+  - Side p95 went from 2.9 to 2.1 mm; the nose tip and subnasale left the
+    worst-span list.
+  - The hard box edges left vertical creases beside the nose. Smoothing
+    reduced them but some remain. A box select with a full move inside it
+    makes a crease at the box wall: the proportional falloff only starts
+    outside the box. Better: select a point and let the radius do the
+    falloff. (c)
+  - No nostrils or alar wings yet. `add_feature nostril` is a floating
+    part, and the skill says openings should be cut instead. (b: no
+    nostril-opening op on an underside this small)
+- **hd2-d5-lips:** `layer_along` along the upper and lower lip centrelines
+  (world points from `probe`).
+  - A first try (height 2 mm, width 7 mm) overshot the lower lip by 7 mm
+    and folded faces, so it was reloaded. `height` and `width` hit harder
+    than their names suggest. (d: undocumented scale)
+  - 1 mm / 0.8 mm, width 4 mm: upper lip within 2 mm, lower lip 1.7 mm.
+  - `surface_quality exclude_intended` shows no faults on the face.
+
 ## Sculpting
 
 - **Level:** brushes exist (smooth, inflate, crease, move) but are not yet
