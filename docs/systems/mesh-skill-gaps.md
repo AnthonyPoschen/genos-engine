@@ -671,3 +671,39 @@ tool missed, (d) tool not doing what it claims.
     the corner) with the rim closed onto it, not a strip extruded from the
     boundary. (b: no tool seats a small rounded part and closes a rim
     segment onto it)
+- **Caruncle p1 (9:47 AM AEDT, close, ~25 min):** from n1. The extruded
+  caruncle strips (65 faces) were deleted, back to the l1 corner rims. Each
+  corner got its own part, `caruncle-l` and `caruncle-r`: a 12 × 8 UV
+  sphere scaled to a 1.6 × 3.6 × 3.0 mm ellipsoid (`select_scale`), its long
+  axis turned 43.8° about y (`select_rotate`) to run from the corner rim to
+  the eyeball, set 0.5 mm toward the ball. Each corner rim (boundary ∩ a
+  4.5 mm sphere, 12 and 20 vertices) was curve-smoothed (0.5 × 3) and pushed
+  onto its caruncle (`select_push_toward` part, offset 0, 2 mm falloff; max
+  move 0.8 and 1.9 mm). No seam: the lump's vertices don't share a ring with
+  the rim, and a part seam needs one. Saved as `hd2-p1-caruncle.json`.
+  - `loop_report` left/right: jag p95/max 64/139 → 36/54° and 72/170 →
+    69/103°; turn mean 18/19 → 14/18°. The left eye's worst jag is now at
+    its outer corner (46.6 mm out), not the caruncle. Rings unchanged
+    (30/41, 23/24 and 27/43, 28/29). Neither passes the 20°/25° limits.
+  - Gate: 0 folds and 0 degenerate faces at both eyes (slivers 10 and 22);
+    3 open loops; 4 mm ripple 5.1/47.5° (caruncles left out like the
+    eyeballs). Renders `P3-eyeL-35`, `P3-eyeR-35`, `P3-eyeL`: the wedge and
+    the socket wall behind it are gone; the corner holds a rounded mound.
+  - Gap: the caruncle reads as a separate pebble, because there is a shading
+    break where the rim meets it, and a hairline gap shows above the left
+    one. Blending it needs the rim's last ring stitched to a ring on the
+    lump (a bridge between two parts' loops) or a seam made from the rim
+    itself. (b: no tool bridges a part's loop to a boundary loop)
+- **Outline setup search (9:47 AM AEDT):** the front 4.4/16.5 and side
+  2.1/4.4 mm numbers come from the hd2 e-series (e3 to e7), whose documents
+  carry no outline and have no history file (history started at i1). The
+  `head-f`/`head-s` regions in `hd2-2a-lm.json`, `hd2-b1-lm.json` and
+  `hd2-e7-jaw.json` hold only crop, landmarks and checklist. Nothing on the
+  box or in the repo (tests, docs, skills, `/workspace/ge-live`,
+  `/workspace/hd2-eyes`) holds the `outline_extract` `erase`/`crop` boxes
+  or the outline points those runs used. The H3 overlay
+  (`hd/v1/H3-dev-f.png`) shows the outline then stopped at the chin
+  corners and skipped the neck. A fresh `outline_extract` on the full
+  photos includes the neck and shoulders (front p95 64 mm), so those
+  numbers can't be compared. (c: the outline points weren't saved with the
+  document; save them in the region next time)
