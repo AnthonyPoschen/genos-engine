@@ -1163,9 +1163,9 @@ fn outline_deviation_command(mesh: &Mesh, command: &Value) -> Result<Value, Stri
     let mut written = Value::Null;
     if let Some(path) = command.get("png").and_then(Value::as_str) {
         let region = region.ok_or("png needs a region")?;
-        let side_px = usize::try_from(count(command, "size", 600)?).unwrap_or(600).clamp(64, 1024);
+        let side_px = usize::try_from(count(command, "size", 1024)?).unwrap_or(1024).clamp(64, 1024);
         let spec = region_focus(region, side_px);
-        let scale_px = 2;
+        let scale_px = if side_px >= 900 { 3 } else { 2 };
         let full = tolerance.max(options.reach / 12.0) * 3.0;
         let mut lines: Vec<crate::regions::Mark> = Vec::new();
         for pair in report.samples.windows(2) {
@@ -1226,13 +1226,16 @@ fn outline_deviation_command(mesh: &Mesh, command: &Value) -> Result<Value, Stri
             // height until it is clear of those placed before it, and join it to
             // its anchor with a thin line so it still points at its own arc.
             let (w, h) = (width_view(&text), view_per_px * 7.0 * f64::from(u32::try_from(scale_px).unwrap_or(2)));
-            let gap = h * 0.4;
+            let gap = h * 0.9;
             let mut tries: u32 = 0;
             while tries < 40 && placed.iter().any(|p: &[f64; 4]| at[0] < p[2] && at[0] + w > p[0] && at[1] - h < p[3] && at[1] > p[1]) {
                 tries += 1;
                 let sign = if tries.is_multiple_of(2) { 1.0 } else { -1.0 };
                 at[1] += sign * (h + gap) * f64::from(tries.div_ceil(2));
             }
+            // Keep the label on the panel.
+            at[1] = at[1].clamp(-radius + h * 1.2, radius - h * 0.2);
+            at[0] = at[0].clamp(-radius + view_per_px * 4.0, (radius - w - view_per_px * 4.0).max(-radius));
             placed.push([at[0], at[1] - h, at[0] + w, at[1]]);
             arrows.push((vec![tip, [at[0] + if s.anchor_normal[0] < 0.0 { w } else { 0.0 }, at[1] - h * 0.5]], false, [255, 230, 0]));
             labels.push(crate::regions::Label { text, at, colour: [255, 230, 0], scale: scale_px });
