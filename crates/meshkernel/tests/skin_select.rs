@@ -3,6 +3,8 @@
 //! inner layers and the skin filter drops them, while the skin round the
 //! pocket stays.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::{primitives, Mesh};
@@ -19,7 +21,7 @@ fn selected(extra: &str, tag: &str) -> Vec<f64> {
     assert!(go(&mut docs, pocket).is_ok());
     let around = format!(r#"[{{"command":"select_mode","mode":"vertex"}},{{"command":"select","by":"box","min":[-0.2,-0.12,0.2],"max":[0.2,0.12,1]}}{extra},{{"command":"selection_save","name":"s"}}]"#);
     assert!(go(&mut docs, &around).is_ok(), "{extra}");
-    let saved = std::env::temp_dir().join(format!("genos-skin-{}-{tag}.json", std::process::id()));
+    let saved = common::unique_temp_dir().join(format!("genos-skin-{}-{tag}.json", std::process::id()));
     assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, saved.display())).is_ok());
     let text = std::fs::read_to_string(&saved).unwrap_or_default();
     let mesh = Mesh::load_text(&text).unwrap_or_default();

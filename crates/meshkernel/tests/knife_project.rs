@@ -4,6 +4,8 @@
 //! projection; an outline off the mesh, or a lone point, is refused and
 //! leaves the mesh alone.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::{primitives, Mesh};
@@ -19,7 +21,7 @@ fn open() -> Documents {
 }
 
 fn saved(docs: &mut Documents, tag: &str) -> (Mesh, Vec<u64>) {
-    let path = std::env::temp_dir().join(format!("genos-kp-{}-{tag}.json", std::process::id()));
+    let path = common::unique_temp_dir().join(format!("genos-kp-{}-{tag}.json", std::process::id()));
     assert!(go(docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).is_ok());
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let ids = parse(&text).ok().and_then(|v| v.get("mesh").and_then(|m| m.get("selection")).and_then(|s| s.get("vertices")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect())).unwrap_or_default();

@@ -2,6 +2,8 @@
 //! A part seam is one ring that two sides share: edits through either side
 //! move it, it saves with the document, and check reports it once broken.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::part_seams::ROOT;
@@ -15,7 +17,7 @@ fn go(docs: &mut Documents, text: &str) -> Value {
 }
 
 fn mesh_of(docs: &mut Documents) -> Mesh {
-    let path = std::env::temp_dir().join(format!("genos-seam-{}-{:?}.json", std::process::id(), std::thread::current().id()));
+    let path = common::unique_temp_dir().join(format!("genos-seam-{}-{:?}.json", std::process::id(), std::thread::current().id()));
     go(docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display()));
     Mesh::load_text(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default()
 }

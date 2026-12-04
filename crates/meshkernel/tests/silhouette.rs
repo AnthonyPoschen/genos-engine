@@ -3,6 +3,8 @@
 //! pixels: the subject, not specks or other pieces, on a light or a dark
 //! ground, with every deliberate exclusion reported back.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::primitives;
@@ -44,7 +46,7 @@ fn picture(tag: &str, invert: bool) -> String {
     for (x, y) in [(200, 20), (30, 140), (190, 140)] {
         paint(x, y);
     }
-    let path = std::env::temp_dir().join(format!("genos-sil-{}-{tag}.png", std::process::id()));
+    let path = common::unique_temp_dir().join(format!("genos-sil-{}-{tag}.png", std::process::id()));
     std::fs::write(&path, genos_meshkernel::raster::png(&rgb, W, H)).ok();
     path.to_string_lossy().into_owned()
 }
@@ -98,7 +100,7 @@ fn crop_erase_and_add_are_applied_and_reported() {
 #[test]
 fn an_empty_picture_and_a_bad_box_are_errors_that_say_why() {
     let rgb = vec![200_u8; 40 * 40 * 3];
-    let path = std::env::temp_dir().join(format!("genos-sil-{}-flat.png", std::process::id()));
+    let path = common::unique_temp_dir().join(format!("genos-sil-{}-flat.png", std::process::id()));
     std::fs::write(&path, genos_meshkernel::raster::png(&rgb, 40, 40)).ok();
     let flat = go(&mut docs(), &format!(r#"{{"command":"outline_extract","path":"{}"}}"#, path.to_string_lossy()));
     assert!(flat.is_err_and(|e| e.contains("threshold")));

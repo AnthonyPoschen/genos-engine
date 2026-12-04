@@ -2,6 +2,8 @@
 //! subject's primary reference is flagged, age and wear details are marked
 //! for the late layer, and the record survives a save.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::{primitives, Mesh};
@@ -63,7 +65,7 @@ fn age_and_wear_details_are_marked_for_the_late_layer() {
 fn the_subject_survives_a_save() {
     let mut docs = open();
     assert!(go(&mut docs, SUBJECT).is_ok());
-    let path = std::env::temp_dir().join(format!("genos-subject-{}.json", std::process::id()));
+    let path = common::unique_temp_dir().join(format!("genos-subject-{}.json", std::process::id()));
     assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).is_ok());
     let mesh = Mesh::load_text(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
     let subject = mesh.subject.unwrap_or_default();

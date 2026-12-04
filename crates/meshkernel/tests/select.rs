@@ -1,6 +1,8 @@
 //! Selection fixtures, each checked against what Blender does with the same
 //! selection and operator.
 
+mod common;
+
 use std::collections::BTreeSet;
 
 use genos_json::{parse, Value};
@@ -304,7 +306,7 @@ fn the_document_journals_selection_and_writes_a_png() {
     )
     .is_ok());
     assert!(run(&mut docs, r#"{"command":"select_extrude","distance":1}"#).is_ok());
-    let path = std::env::temp_dir().join("genos-select-test.png");
+    let path = common::unique_temp_dir().join("genos-select-test.png");
     let command = format!(
         r#"{{"command":"selection_inspect","png":"{}"}}"#,
         path.display()

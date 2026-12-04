@@ -2,6 +2,8 @@
 //! reference lands on the edge the picture shows, in the image's own
 //! pixels, and refuses what it can't use.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::{primitives, raster};
@@ -21,7 +23,7 @@ fn picture() -> String {
             rgb.extend_from_slice(&[v, v, v]);
         }
     }
-    let path = std::env::temp_dir().join(format!("genos-snap-{}.png", std::process::id()));
+    let path = common::unique_temp_dir().join(format!("genos-snap-{}.png", std::process::id()));
     std::fs::write(&path, raster::png(&rgb, width, height)).ok();
     path.display().to_string()
 }

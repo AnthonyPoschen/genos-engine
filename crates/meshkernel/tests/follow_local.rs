@@ -3,6 +3,8 @@
 //! sideways snaps back to the sphere, never onto the pocket's walls, floor,
 //! or the far side. Excluded vertices neither move nor serve as targets.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::{primitives, Mesh};
@@ -29,7 +31,7 @@ fn spread(follow: &str, tag: &str) -> (Mesh, Vec<u64>) {
         {"command":"select","by":"normal","direction":[0,0,1],"angle":60,"op":"intersect"},
         {"command":"selection_save","name":"band"}]"#;
     assert!(go(&mut docs, band).is_ok());
-    let dir = std::env::temp_dir();
+    let dir = common::unique_temp_dir();
     let (old, new) = (dir.join(format!("genos-fl-{}-{tag}-old.json", std::process::id())), dir.join(format!("genos-fl-{}-{tag}-new.json", std::process::id())));
     assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, old.display())).is_ok());
     let moved = format!(r#"[{{"command":"select_move","delta":[0.03,0,0]{follow}}},{{"command":"save","path":"{}"}}]"#, new.display());

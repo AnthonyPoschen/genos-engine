@@ -1,6 +1,8 @@
 //! A loop picked by a point near it, with no vertex ids, and `focus`
 //! reporting the edge length a region can hold detail at.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::primitives;
@@ -37,7 +39,7 @@ fn focus_reports_the_region_edge_length() {
     let mut docs = grid();
     let set = r#"{"command":"region_set","name":"middle","center":[0,0,0],"radius":0.35,"details":["seam"]}"#;
     assert!(go(&mut docs, set).is_ok());
-    let out = std::env::temp_dir().join(format!("genos-loop-near-{}.png", std::process::id()));
+    let out = common::unique_temp_dir().join(format!("genos-loop-near-{}.png", std::process::id()));
     let focus = format!(
         r#"{{"command":"focus","region":"middle","size":32,"png":"{}"}}"#,
         out.display()

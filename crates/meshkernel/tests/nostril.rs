@@ -1,6 +1,8 @@
 //! A nostril cut into an underside stays closed, rings its hole and goes in
 //! as deep as asked; on a surface facing the wrong way it is refused.
 
+mod common;
+
 use std::collections::BTreeMap;
 
 use genos_json::{parse, Value};
@@ -13,7 +15,7 @@ fn go(docs: &mut Documents, text: &str) -> Result<Value, String> {
 
 fn saved(docs: &mut Documents) -> Mesh {
     // One file per thread: the tests run in parallel.
-    let path = std::env::temp_dir().join(format!("genos-nostril-{}-{:?}.json", std::process::id(), std::thread::current().id()));
+    let path = common::unique_temp_dir().join(format!("genos-nostril-{}-{:?}.json", std::process::id(), std::thread::current().id()));
     let _ = go(docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display()));
     Mesh::load_text(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default()
 }

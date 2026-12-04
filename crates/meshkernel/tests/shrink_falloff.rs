@@ -3,6 +3,8 @@
 //! slope with one. Vertices beyond the radius, and ones with no edge route
 //! to the selection when `connected` is on, stay put.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::{primitives, Mesh};
@@ -19,7 +21,7 @@ fn radii(extra: &str, tag: &str) -> Vec<(f64, f64)> {
         {{"command":"select_shrink_fatten","distance":-0.04{extra}}}]"#
     );
     assert!(go(&mut docs, &cmd).is_ok(), "{extra}");
-    let path = std::env::temp_dir().join(format!("genos-sf-{}-{tag}.json", std::process::id()));
+    let path = common::unique_temp_dir().join(format!("genos-sf-{}-{tag}.json", std::process::id()));
     assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).is_ok());
     let mesh = Mesh::load_text(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
     // (polar angle, radius) of every vertex
