@@ -645,3 +645,29 @@ tool missed, (d) tool not doing what it claims.
   the inner-corner strip shows a flat gap and a socket edge at 35°.
   Neither gate measures how evenly a loop turns or how smooth the band
   beside it is. (c: missed)
+- **loop_report (9:50 AM AEDT, tool, #513 `cabf5958`):** opt-in gate for
+  a loop's turn jag and the face bend of the rings beside it. Tests: an
+  even sphere-hole rim passes (jag ≈ 0), a zigzag rim fails on jag, a
+  lumpy ring beside an even rim fails on its ring bend (vertex-normal
+  variation missed that sawtooth, because the averaged normals cancel; the
+  face bend catches it), a selection that is not a loop is refused.
+- **Eye rims n1 (9:58 AM AEDT, close, ~40 min):** from m1. Each rim
+  curve-smoothed (`select_smooth_curve` 0.5 × 3); the rim plus 3 rings
+  Taubin-smoothed at 4 mm (fade 1.5 mm), then plus 7 rings at 6 mm (fade
+  3 mm), eyeballs out. Caruncle strips subdivided and pushed 0.8 mm away
+  from the ball (`select_push_toward`, negative distance) and relaxed.
+  Saved as `hd2-n1-rims.json`.
+  - `loop_report` left/right: turn mean 31/27° → 18/19°; ring-1 bend p95
+    52/53° → 30/27°, ring-2 33/39° → 23/27°; jag p95 192/177° → 64/72°,
+    all of it at the caruncle strips' ends (a hairpin in the boundary by
+    construction). Neither eye passes the 20°/25° limits.
+  - Gate: 0 folds, 0 degenerate faces, slivers 11 and 29; 3 open loops;
+    4 mm ripple 5.4/47.5°. Renders `N3-eyeR`, `N3-eyeL`, `N3-eyeR35`,
+    `N3-eyeL-35`, `N3-face`: the margin reads as one roll and the spikes
+    beyond it are gone.
+  - Left: the caruncle still reads as a flat wedge with a step at 35°, and
+    the boundary's hairpin is jagged. The pushed bulge was too small to
+    show. A proper caruncle is its own small part (a rounded lump seated in
+    the corner) with the rim closed onto it, not a strip extruded from the
+    boundary. (b: no tool seats a small rounded part and closes a rim
+    segment onto it)
