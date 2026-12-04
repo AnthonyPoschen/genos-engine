@@ -53,6 +53,7 @@ impl Mesh {
         snapshot.checkpoints = BTreeMap::new();
         snapshot.current_checkpoint = None;
         snapshot.references = BTreeMap::new();
+        snapshot.regions = BTreeMap::new();
         let order = self
             .checkpoints
             .values()
@@ -91,6 +92,7 @@ impl Mesh {
         let mut back = (**snapshot).clone();
         back.checkpoints = std::mem::take(&mut self.checkpoints);
         back.references = std::mem::take(&mut self.references);
+        back.regions = std::mem::take(&mut self.regions);
         back.current_checkpoint = Some(name.to_owned());
         *self = back;
         Ok(())

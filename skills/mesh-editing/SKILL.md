@@ -42,6 +42,20 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 - **Verify automatic landmarks before acting on them.** A detector's landmark delta is a hint. Compare it with the photos and the subject's standard proportions before moving a feature by it.
 - **Subdivide where detail goes.** Before cutting a feature, `select_subdivide` the patch around it, so the rim has enough vertices to take the shape (an eye opening needs about 16 rim vertices).
 
+## Detail passes: one region at a time against its reference
+
+2D references are inspiration, not blueprints. Ignore their guide lines and dimensions. Capture every key detail they show, then judge each one by eye.
+
+1. **Isolate.** Make a region with `region_set`: name, center, radius, view (`yaw`, `pitch`), and the `reference` image with the `crop` that shows the same part (fractions `[left, top, right, bottom]`).
+2. **Inventory.** Look at the crop and list every detail it shows there as `details`. Name things you can see, not measurements.
+3. **Focus.** `focus` with `region` draws the region alone (faces outside it are dropped, so nothing in front hides it) beside the crop, in one image, and replies with the checklist.
+4. **Iterate per detail.** Pick one `todo` or `wrong` detail, make the smallest edit for it, `focus` again, then `region_tick` it `reads` or `wrong` with a note saying what's off. Only tick `reads` when the side-by-side image shows it. The inventory is saved with the document and survives checkpoint reverts.
+5. **Retro after the pass.** See `session-retro`. Sort every struggle as: tool too rigid (add parameters), tool missing (add a generic tool), right tool missed (fix this skill's detail-to-tool map), or tool not doing what it claims (add a regression test of the expected effect, then fix it).
+
+Face example, the lips: the region is centred on the mouth, yaw 0 and a second view at yaw 35. The details are full upper lip, cupid's bow peaks, philtrum columns and groove, lip corners tucked in, lower lip fuller than the upper, and the mentolabial fold.
+
+Hard-surface example, a spaceship hatch: the region is the hatch, yaw facing it. The details are panel seam around the hatch, bevelled edge, rivet row along the seam, hinge greeble, recessed handle and warning-stripe panel line.
+
 ## Parameter scale rules
 
 - **Give heights, not strengths.** `brush_stroke` `strength` is per dab, and dabs stack: at the default spacing 0.25 the centre line rises about 3.5 × strength, and halving the spacing doubles it. For draw and inflate, pass `height` (the world rise) instead.

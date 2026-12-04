@@ -1,0 +1,296 @@
+//! Working one region at a time against a reference. A region names a part
+//! of the subject (the lips, an engine nacelle, a hatch), where it is, how to
+//! look at it, which crop of which reference image shows it, and an
+//! inventory of the details that reference shows there: each one `todo`,
+//! `wrong` or `reads`, with a note. The inventory is saved with the document,
+//! so a pass can tick details off and the next pass sees what is left.
+//! `focus` renders the region alone (faces outside it are left out so
+//! nothing in front hides it) beside its reference crop, in one image.
+
+use genos_json::{array, float, object, string, Value};
+
+use crate::shade::Camera;
+use crate::vec3::{length, sub};
+use crate::Mesh;
+
+/// How a detail reads against the reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Todo,
+    Wrong,
+    Reads,
+}
+
+impl Status {
+    /// # Errors
+    /// Not todo, wrong or reads.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        match text {
+            "todo" => Ok(Self::Todo),
+            "wrong" => Ok(Self::Wrong),
+            "reads" => Ok(Self::Reads),
+            other => Err(format!("status is todo, wrong or reads, not {other}")),
+        }
+    }
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Wrong => "wrong",
+            Self::Reads => "reads",
+        }
+    }
+}
+
+/// One detail the reference shows in a region.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detail {
+    pub name: String,
+    pub status: Status,
+    pub note: String,
+}
+
+/// A region of the subject and what its reference shows there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Region {
+    pub center: [f64; 3],
+    pub radius: f64,
+    pub yaw: f64,
+    pub pitch: f64,
+    /// An image file, and the crop of it showing this region as fractions
+    /// `[left, top, right, bottom]` of its width and height.
+    pub reference: Option<String>,
+    pub crop: [f64; 4],
+    pub details: Vec<Detail>,
+}
+
+impl Region {
+    /// The checklist as JSON: name, status and note per detail, and counts.
+    #[must_use]
+    pub fn checklist(&self) -> Value {
+        let count = |s: Status| {
+            genos_json::int(
+                i64::try_from(self.details.iter().filter(|d| d.status == s).count()).unwrap_or(0),
+            )
+        };
+        object([
+            (
+                "details",
+                array(
+                    self.details
+                        .iter()
+                        .map(|d| {
+                            object([
+                                ("name", string(&d.name)),
+                                ("status", string(d.status.name())),
+                                ("note", string(&d.note)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("todo", count(Status::Todo)),
+            ("wrong", count(Status::Wrong)),
+            ("reads", count(Status::Reads)),
+        ])
+    }
+
+    fn value(&self, name: &str) -> Value {
+        let v3 = |p: [f64; 3]| array(p.iter().map(|c| float(*c)).collect());
+        object([
+            ("name", string(name)),
+            ("center", v3(self.center)),
+            ("radius", float(self.radius)),
+            ("yaw", float(self.yaw)),
+            ("pitch", float(self.pitch)),
+            (
+                "reference",
+                self.reference.as_deref().map_or(Value::Null, string),
+            ),
+            ("crop", array(self.crop.iter().map(|c| float(*c)).collect())),
+            ("checklist", self.checklist()),
+        ])
+    }
+}
+
+/// Every region as saved.
+#[must_use]
+pub fn regions_value(mesh: &Mesh) -> Value {
+    array(mesh.regions.iter().map(|(n, r)| r.value(n)).collect())
+}
+
+/// Regions from a save; files saved before regions have none.
+///
+/// # Errors
+/// A region entry is malformed.
+pub fn regions_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
+    let Some(list) = value.get("regions").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for r in list {
+        let name = r
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or("a region needs a name")?
+            .to_owned();
+        let nums = |key: &str| -> Vec<f64> {
+            r.get(key)
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect())
+        };
+        let (c, crop) = (nums("center"), nums("crop"));
+        let details = r
+            .get("checklist")
+            .and_then(|c| c.get("details"))
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |list| {
+                list.iter()
+                    .filter_map(|d| {
+                        Some(Detail {
+                            name: d.get("name")?.as_str()?.to_owned(),
+                            status: Status::parse(d.get("status")?.as_str()?).ok()?,
+                            note: d
+                                .get("note")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                        })
+                    })
+                    .collect()
+            });
+        mesh.regions.insert(
+            name,
+            Region {
+                center: [
+                    c.first().copied().unwrap_or(0.0),
+                    c.get(1).copied().unwrap_or(0.0),
+                    c.get(2).copied().unwrap_or(0.0),
+                ],
+                radius: r.get("radius").and_then(Value::as_f64).unwrap_or(0.0),
+                yaw: r.get("yaw").and_then(Value::as_f64).unwrap_or(0.0),
+                pitch: r.get("pitch").and_then(Value::as_f64).unwrap_or(0.0),
+                reference: r
+                    .get("reference")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                crop: if crop.len() == 4 {
+                    [crop[0], crop[1], crop[2], crop[3]]
+                } else {
+                    [0.0, 0.0, 1.0, 1.0]
+                },
+                details,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// What `focus` looks at.
+pub struct Focus {
+    pub center: [f64; 3],
+    pub radius: f64,
+    pub yaw: f64,
+    pub pitch: f64,
+    pub size: usize,
+    pub isolate: bool,
+    pub reference: Option<String>,
+    pub crop: [f64; 4],
+}
+
+impl Mesh {
+    /// Render the region (alone when `isolate`) and, beside it, the
+    /// reference crop scaled into a square of the same size. Returns PNG bytes.
+    ///
+    /// # Errors
+    /// A radius not above 0, a bad crop, or a reference that won't read.
+    pub fn focus_png(&self, spec: &Focus) -> Result<Vec<u8>, String> {
+        if !(spec.radius > 0.0 && spec.radius.is_finite()) {
+            return Err("focus needs a radius above 0".into());
+        }
+        let [left, top, right, bottom] = spec.crop;
+        if !(0.0 <= left
+            && left < right
+            && right <= 1.0
+            && 0.0 <= top
+            && top < bottom
+            && bottom <= 1.0)
+        {
+            return Err(
+                "crop is [left, top, right, bottom] as fractions, left < right, top < bottom"
+                    .into(),
+            );
+        }
+        let camera = Camera {
+            yaw: spec.yaw,
+            pitch: spec.pitch,
+            center: spec.center,
+            extent: spec.radius,
+        };
+        let shaded = if spec.isolate {
+            let mut alone = self.clone();
+            let reach = spec.radius * 1.5;
+            let near = |v: &u64| {
+                self.model
+                    .vertices
+                    .get(v)
+                    .is_some_and(|p| length(sub(*p, spec.center)) <= reach)
+            };
+            alone
+                .model
+                .faces
+                .retain(|_, corners| corners.iter().any(near));
+            alone.shade(&camera, spec.size, false)
+        } else {
+            self.shade(&camera, spec.size, false)
+        };
+        let side = spec.size;
+        let mut rgb = vec![30_u8; side * 2 * side * 3];
+        let drawn = shaded.rgb(false);
+        for row in 0..side {
+            for col in 0..side {
+                let from = (row * side + col) * 3;
+                let to = (row * 2 * side + col) * 3;
+                rgb[to..to + 3].copy_from_slice(&drawn[from..from + 3]);
+            }
+        }
+        if let Some(path) = &spec.reference {
+            let bytes = std::fs::read(path).map_err(|e| format!("could not read {path}: {e}"))?;
+            let image = genos_load::decode_image(&bytes).map_err(|e| format!("{path}: {e:?}"))?;
+            let (wide, high) = (f64::from(image.width), f64::from(image.height));
+            let (cw, ch) = ((right - left) * wide, (bottom - top) * high);
+            let fit = (cw.max(ch)) / f64::from(u32::try_from(side).unwrap_or(1));
+            let n_f = f64::from(u32::try_from(side).unwrap_or(1));
+            let (ox, oy) = ((n_f - cw / fit) / 2.0, (n_f - ch / fit) / 2.0);
+            for row in 0..side {
+                for col in 0..side {
+                    let (xf, yf) = (
+                        f64::from(u32::try_from(col).unwrap_or(0)),
+                        f64::from(u32::try_from(row).unwrap_or(0)),
+                    );
+                    let (sx, sy) = (left * wide + (xf - ox) * fit, top * high + (yf - oy) * fit);
+                    if sx < left * wide
+                        || sy < top * high
+                        || sx >= right * wide
+                        || sy >= bottom * high
+                    {
+                        continue;
+                    }
+                    let px = (0..image.width)
+                        .rev()
+                        .find(|p| f64::from(*p) <= sx)
+                        .unwrap_or(0);
+                    let py = (0..image.height)
+                        .rev()
+                        .find(|p| f64::from(*p) <= sy)
+                        .unwrap_or(0);
+                    if let Some([pr, pg, pb, _]) = image.pixel(px, py) {
+                        let to = (row * 2 * side + side + col) * 3;
+                        rgb[to..to + 3].copy_from_slice(&[pr, pg, pb]);
+                    }
+                }
+            }
+        }
+        Ok(crate::raster::png(&rgb, 2 * side, side))
+    }
+}

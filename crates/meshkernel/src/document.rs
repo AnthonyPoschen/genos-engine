@@ -1491,6 +1491,101 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             mesh.apply_selection(op, verts, edges, std::collections::BTreeSet::new());
             selection_json(mesh, false)
         }
+        "region_set" => {
+            only(command, &["command", "name", "center", "radius", "yaw", "pitch", "reference", "crop", "details"])?;
+            let name = text(command, "name")?.to_owned();
+            let old = mesh.regions.get(&name).cloned();
+            let crop: Vec<f64> = command
+                .get("crop")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+            let mut region = crate::regions::Region {
+                center: vec3(command, "center", old.as_ref().map_or([0.0; 3], |r| r.center))?,
+                radius: number(command, "radius", old.as_ref().map_or(0.0, |r| r.radius))?,
+                yaw: number(command, "yaw", old.as_ref().map_or(0.0, |r| r.yaw))?,
+                pitch: number(command, "pitch", old.as_ref().map_or(0.0, |r| r.pitch))?,
+                reference: command
+                    .get("reference")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| old.as_ref().and_then(|r| r.reference.clone())),
+                crop: match crop[..] {
+                    [a, b, c, d] => [a, b, c, d],
+                    [] => old.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |r| r.crop),
+                    _ => return Err("crop is [left, top, right, bottom] as fractions".into()),
+                },
+                details: old.map_or_else(Vec::new, |r| r.details),
+            };
+            if !(region.radius > 0.0 && region.radius.is_finite()) {
+                return Err("a region needs a radius above 0".into());
+            }
+            for d in command.get("details").and_then(Value::as_array).into_iter().flatten() {
+                let d = d.as_str().ok_or("details is a list of detail names")?;
+                if !region.details.iter().any(|x| x.name == d) {
+                    region.details.push(crate::regions::Detail { name: d.to_owned(), status: crate::regions::Status::Todo, note: String::new() });
+                }
+            }
+            let list = region.checklist();
+            mesh.regions.insert(name, region);
+            list
+        }
+        "region_tick" => {
+            only(command, &["command", "name", "detail", "status", "note"])?;
+            let name = text(command, "name")?;
+            let region = mesh.regions.get_mut(name).ok_or_else(|| format!("no region {name}"))?;
+            let detail = text(command, "detail")?;
+            let entry = region
+                .details
+                .iter_mut()
+                .find(|d| d.name == detail)
+                .ok_or_else(|| format!("region {name} has no detail {detail}; add it with region_set details"))?;
+            entry.status = crate::regions::Status::parse(text(command, "status")?)?;
+            if let Some(note) = command.get("note").and_then(Value::as_str) {
+                note.clone_into(&mut entry.note);
+            }
+            region.checklist()
+        }
+        "region_list" => {
+            only(command, &["command", "name"])?;
+            match command.get("name").and_then(Value::as_str) {
+                Some(name) => mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?.checklist(),
+                None => crate::regions::regions_value(mesh),
+            }
+        }
+        "focus" => {
+            only(command, &["command", "region", "center", "radius", "yaw", "pitch", "size", "isolate", "reference", "crop", "png"])?;
+            let saved = match command.get("region").and_then(Value::as_str) {
+                Some(name) => Some(mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?.clone()),
+                None => None,
+            };
+            let crop: Vec<f64> = command
+                .get("crop")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+            let spec = crate::regions::Focus {
+                center: vec3(command, "center", saved.as_ref().map_or([0.0; 3], |r| r.center))?,
+                radius: number(command, "radius", saved.as_ref().map_or(0.0, |r| r.radius))?,
+                yaw: number(command, "yaw", saved.as_ref().map_or(0.0, |r| r.yaw))?,
+                pitch: number(command, "pitch", saved.as_ref().map_or(0.0, |r| r.pitch))?,
+                size: usize::try_from(count(command, "size", 400)?).unwrap_or(400).clamp(64, 1024),
+                isolate: command.get("isolate").and_then(Value::as_bool) != Some(false),
+                reference: command
+                    .get("reference")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| saved.as_ref().and_then(|r| r.reference.clone())),
+                crop: match crop[..] {
+                    [a, b, c, d] => [a, b, c, d],
+                    _ => saved.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |r| r.crop),
+                },
+            };
+            let path = text(command, "png")?;
+            std::fs::write(path, mesh.focus_png(&spec)?).map_err(|e| format!("could not write {path}: {e}"))?;
+            object([
+                ("png", string(path)),
+                ("checklist", saved.map_or(Value::Null, |r| r.checklist())),
+            ])
+        }
         "select_outline_loop" => {
             only(command, &["command", "point"])?;
             mesh.select_outline_loop(vec3(command, "point", [0.0; 3])?)?;

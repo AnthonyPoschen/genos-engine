@@ -147,6 +147,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
             ("mask".to_owned(), mask_value(mesh)),
             ("checkpoints".to_owned(), checkpoints_value(mesh)),
             ("current_checkpoint".to_owned(), current_value(mesh)),
+            ("regions".to_owned(), crate::regions::regions_value(mesh)),
             ("next_vertex".to_owned(), id(mesh.next_vertex)),
             ("next_face".to_owned(), id(mesh.next_face)),
         ]);
@@ -566,6 +567,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     };
     mask_from(value, mesh)?;
     checkpoints_from(value, mesh)?;
+    crate::regions::regions_from(value, mesh)?;
     mesh.next_vertex = value.get("next_vertex").map_or(Ok(1), whole)?;
     mesh.next_face = value.get("next_face").map_or(Ok(1), whole)?;
     Ok(())

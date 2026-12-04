@@ -259,6 +259,12 @@ impl Shaded {
     /// normals as colour.
     #[must_use]
     pub fn png(&self, normals: bool) -> Vec<u8> {
+        crate::raster::png(&self.rgb(normals), self.width, self.height)
+    }
+
+    /// The image's RGB8 pixels, row-major, as `png` draws them.
+    #[must_use]
+    pub fn rgb(&self, normals: bool) -> Vec<u8> {
         let mut rgb = Vec::with_capacity(self.width * self.height * 3);
         for i in 0..self.width * self.height {
             if !self.covered[i] {
@@ -273,7 +279,7 @@ impl Shaded {
             };
             rgb.extend_from_slice(&colour);
         }
-        crate::raster::png(&rgb, self.width, self.height)
+        rgb
     }
 }
 

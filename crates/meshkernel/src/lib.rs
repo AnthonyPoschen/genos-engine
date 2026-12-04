@@ -31,6 +31,7 @@ pub mod layers;
 mod local_subdivide;
 pub mod loop_profile;
 mod outline_loop;
+pub mod regions;
 mod fade;
 pub mod mask;
 pub mod multires;
@@ -96,6 +97,8 @@ pub struct Mesh {
     pub checkpoints: BTreeMap<String, checkpoint::Checkpoint>,
     /// The checkpoint the document last saved or went back to.
     pub current_checkpoint: Option<String>,
+    /// Named regions with their reference crop and detail inventory.
+    pub regions: BTreeMap<String, regions::Region>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -119,6 +122,7 @@ impl Mesh {
             && self.mask == other.mask
             && self.checkpoints == other.checkpoints
             && self.current_checkpoint == other.current_checkpoint
+            && self.regions == other.regions
             && self.next_vertex == other.next_vertex
             && self.next_face == other.next_face
     }
@@ -143,6 +147,7 @@ impl Mesh {
             saved_selections: BTreeMap::new(),
             checkpoints: BTreeMap::new(),
             current_checkpoint: None,
+            regions: BTreeMap::new(),
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
             multires: None,
