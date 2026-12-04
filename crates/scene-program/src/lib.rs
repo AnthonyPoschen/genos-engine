@@ -385,6 +385,8 @@ mod asset_panel;
 #[cfg(feature = "mesh")]
 mod asset_tools;
 mod mesh_documents;
+#[cfg(feature = "mesh")]
+mod placed;
 mod menu_layout;
 #[cfg(test)]
 mod editor_menu;
@@ -1483,6 +1485,9 @@ struct App {
     /// extra objects (wireframe, selection) come after them.
     #[cfg(feature = "mesh")]
     mesh_overlay: Option<usize>,
+    /// Open mesh documents drawn in the scene (`mesh_doc_place`).
+    #[cfg(feature = "mesh")]
+    placements: placed::Placements,
     /// The mesh shade is one mesh-workbench draws unlit, and the view was
     /// switched to the base colour for it.
     #[cfg(feature = "mesh")]
@@ -1687,6 +1692,8 @@ impl App {
             #[cfg(feature = "mesh")]
             mesh_overlay: None,
             #[cfg(feature = "mesh")]
+            placements: placed::Placements::default(),
+            #[cfg(feature = "mesh")]
             mesh_unlit: false,
             #[cfg(feature = "mesh")]
             mesh_sky: None,
@@ -1734,6 +1741,8 @@ impl App {
             Show::Still(world) => turn_still_suns(&mut world.scene, self.still_sun_speed * f64::from(dt)),
         }
         self.follow_mesh();
+        #[cfg(feature = "mesh")]
+        self.sync_placed();
     }
 
     /// A mesh scene follows its workspace: when `project.json` changes on
@@ -1818,6 +1827,7 @@ impl App {
                 let from = self.scene().clone();
                 adopt_show(&mut show, &self.entries[index]);
                 self.show = show;
+                self.placements.replaced = true;
                 let scene = self.scene();
                 scene.menu = from.menu;
                 scene.fps_counter = from.fps_counter;
@@ -2616,6 +2626,10 @@ impl Host for App {
         self.checkpoint = 0;
         self.load = None;
         self.show = show;
+        #[cfg(feature = "mesh")]
+        {
+            self.placements.replaced = true;
+        }
         self.scene().menu = menu;
         self.scene().fps_counter = fps;
         self.scene().debug = debug;
@@ -2650,6 +2664,9 @@ impl Host for App {
         camera: &mut Camera,
         aspect: f32,
     ) -> Option<Result<genos_mcp::json::Value, String>> {
+        if let Some(done) = self.place_command(name, args) {
+            return Some(done);
+        }
         if let Some(done) = mesh_documents::run(program().mesh_documents, name, args) {
             return Some(done);
         }

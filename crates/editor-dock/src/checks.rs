@@ -21,7 +21,7 @@ pub struct Command {
 }
 
 /// Commands the menu, the keys, and the palette share.
-pub const COMMANDS: [Command; 12] = [
+pub const COMMANDS: [Command; 14] = [
     Command {
         id: "open_demo",
         label: "Open demo",
@@ -32,6 +32,18 @@ pub const COMMANDS: [Command; 12] = [
         id: "frame_selection",
         label: "Frame selection",
         key: "Ctrl+Shift+A",
+        tooltip: "",
+    },
+    Command {
+        id: "focus_selection",
+        label: "Focus selection",
+        key: "F",
+        tooltip: "",
+    },
+    Command {
+        id: "select_sun",
+        label: "Select sun",
+        key: "",
         tooltip: "",
     },
     Command {
