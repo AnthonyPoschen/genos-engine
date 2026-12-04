@@ -41,6 +41,8 @@ struct Shot {
     frame: [f32; 3],
 }
 
+mod camera;
+mod lamps;
 mod live;
 mod record;
 mod scenes;
@@ -263,6 +265,8 @@ impl Editor {
                 genos_json::int(self.held.as_ref().map_or(0, |held| i64::from(held.2)).saturating_add(i64::from(self.held_elsewhere))),
             ),
             ("tuning", self.tuning_json()),
+            ("camera", self.camera_json()),
+            ("sun", self.sun_json()),
             (
                 "undo_len",
                 genos_json::int(i64::try_from(self.undo.len()).unwrap_or(0)),
@@ -351,6 +355,9 @@ impl Editor {
             }
             "tune_open" | "tune_set" | "tune_lock" | "tune_discard" => self.drive_tune(action, value)?,
             "ratio" => self.drive_ratio(value)?,
+            "focus" => self.focus_selection()?,
+            "select_sun" => self.select_sun()?,
+            "camera" => self.drive_camera(value)?,
             "open" => {
                 let label = value
                     .get("label")
@@ -446,6 +453,8 @@ impl Editor {
         match id {
             "open_demo" => self.open_demo(),
             "frame_selection" => self.frame_selection()?,
+            "focus_selection" => self.focus_selection()?,
+            "select_sun" => self.select_sun()?,
             "select_parent" => self.select_parent()?,
             "palette" => self.palette = !self.palette,
             "debug_next" => {
@@ -526,6 +535,7 @@ impl Editor {
         if let Some(point) = self.world_of(handle) {
             self.frame = point;
         }
+        self.open_sun_tuning(handle);
         Ok(())
     }
 
@@ -883,6 +893,7 @@ impl Editor {
 
     /// Write each `(handle, field, value)` and push one undo step.
     fn write_fields(&mut self, list: Vec<(SceneHandle, String, String)>) -> Result<(), String> {
+        let list = self.expand_sun_clock(list);
         let first = list.first().map_or_else(String::new, |item| item.1.clone());
         let mut writes = Vec::new();
         for (handle, field, value) in list {
@@ -1197,6 +1208,13 @@ impl Editor {
             }
             return Ok(());
         }
+        if light_index(&self.scene, handle).is_some() {
+            return self
+                .scene
+                .set_field(handle, field, &format!("{value}"))
+                .map(|_| ())
+                .map_err(|_| format!("field {field} was not written"));
+        }
         Err(format!("field {field} was not written"))
     }
 
@@ -1490,6 +1508,11 @@ fn number_value(scene: &Scene, handle: SceneHandle, field: &str) -> Result<Field
             "absorption" => solid.absorption,
             _ => return Err(FieldMiss::Unknown),
         }
+    } else if let Some(index) = light_index(scene, handle) {
+        // A sun's azimuth, elevation, and time of day.
+        scene.light_at(index).ok_or(FieldMiss::Stale)?;
+        let text = scene.get_field(handle, field).map_err(|_| FieldMiss::Unknown)?;
+        text.parse::<f32>().map_err(|_| FieldMiss::Unknown)?
     } else {
         return Err(FieldMiss::Unknown);
     };

@@ -188,26 +188,36 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
                 segments,
                 number(command, "profile", 0.5)?,
             )?;
-            let found = genos_meshcheck::topology::check(&mesh.model);
-            let mut reply = changed(&change);
-            if let Value::Object(pairs) = &mut reply {
-                let failures = found
-                    .failures()
-                    .iter()
-                    .map(|f| Value::String(f.clone()))
-                    .collect();
-                pairs.push((
-                    "check".to_owned(),
-                    object([
-                        ("failures", array(failures)),
-                        ("boundary_edges", size(found.boundary_edges)),
-                        ("non_manifold_edges", size(found.non_manifold_edges.len())),
-                        ("degenerate_faces", size(found.degenerate_faces.len())),
-                        ("faces", size(found.faces)),
-                    ]),
-                ));
+            checked(&change, mesh)
+        }
+        "subdivide" => {
+            only(command, &["command", "levels", "creases"])?;
+            let levels = usize::try_from(count(command, "levels", 1)?).unwrap_or(usize::MAX);
+            let mut creases = Vec::new();
+            for item in command
+                .get("creases")
+                .map_or(&[][..], |c| c.as_array().unwrap_or(&[]))
+            {
+                let parts = item
+                    .as_array()
+                    .ok_or("each crease is [vertex, vertex, sharpness]")?;
+                let [first, second, sharpness] = parts else {
+                    return Err("each crease is [vertex, vertex, sharpness]".into());
+                };
+                let (Some(first), Some(second), Some(sharpness)) =
+                    (first.as_u64(), second.as_u64(), sharpness.as_f64())
+                else {
+                    return Err("each crease is [vertex, vertex, sharpness]".into());
+                };
+                creases.push(([first, second], sharpness));
             }
-            reply
+            if command
+                .get("creases")
+                .is_some_and(|c| c.as_array().is_none())
+            {
+                return Err("creases is a list of [vertex, vertex, sharpness]".into());
+            }
+            checked(&mesh.subdivide(levels, &creases)?, mesh)
         }
         other => return Err(format!("{other} is not a native command")),
     };
@@ -481,6 +491,30 @@ fn read(mesh: &Mesh) -> Value {
         ("vertices".into(), Value::Object(vertices)),
         ("faces".into(), Value::Object(faces)),
     ])
+}
+
+/// What an operation changed, with the topology check of the mesh it left.
+fn checked(change: &Change, mesh: &Mesh) -> Value {
+    let found = genos_meshcheck::topology::check(&mesh.model);
+    let mut reply = changed(change);
+    if let Value::Object(pairs) = &mut reply {
+        let failures = found
+            .failures()
+            .iter()
+            .map(|f| Value::String(f.clone()))
+            .collect();
+        pairs.push((
+            "check".to_owned(),
+            object([
+                ("failures", array(failures)),
+                ("boundary_edges", size(found.boundary_edges)),
+                ("non_manifold_edges", size(found.non_manifold_edges.len())),
+                ("degenerate_faces", size(found.degenerate_faces.len())),
+                ("faces", size(found.faces)),
+            ]),
+        ));
+    }
+    reply
 }
 
 fn changed(change: &Change) -> Value {
