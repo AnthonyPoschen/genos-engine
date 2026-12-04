@@ -65,3 +65,30 @@ fn a_path_by_vertex_ids_is_accepted() {
     let reply = go(&mut docs, r#"{"command":"select","by":"path","from":1,"to":6}"#);
     assert!(edges(&reply) >= 1, "select by path took from and to: {reply:?}");
 }
+
+/// A path across a slot pushed into a sphere goes round the slot with
+/// `outward`, instead of down its inner walls.
+#[test]
+fn an_outward_path_stays_on_the_surface_facing_like_its_ends() {
+    let mut docs = Documents::new();
+    docs.open("g", primitives::uv_sphere(0.5, 24, 16).unwrap_or_default()).ok();
+    // Push a slot into the front so the straight line between the two
+    // points crosses an opening's inner walls.
+    for c in [
+        r#"{"command":"select","by":"box","mode":"vertex","min":[-0.06,-0.05,0.3],"max":[0.06,0.05,0.6]}"#,
+        r#"{"command":"select_move","delta":[0,0,-0.25]}"#,
+    ] {
+        assert!(go(&mut docs, c).is_ok(), "{c}");
+    }
+    let path = r#"{"command":"select","by":"path","mode":"edge","points":[[-0.2,0,0.45],[0.2,0,0.45]],"outward":true}"#;
+    let reply = go(&mut docs, path);
+    let Ok(reply) = reply else { return assert!(reply.is_ok(), "{reply:?}") };
+    let low = reply
+        .get("bounds")
+        .and_then(|b| b.get("min"))
+        .and_then(Value::as_array)
+        .and_then(|m| m.get(2))
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    assert!(low > 0.3, "the path goes round the slot, not into it: {reply:?}");
+}

@@ -450,10 +450,27 @@ impl Mesh {
     /// # Errors
     /// Either vertex is missing, or no path joins them.
     pub fn shortest_path(&self, from: u64, to: u64) -> Result<Vec<u64>, String> {
+        self.shortest_path_where(from, to, |_| true)
+    }
+
+    /// [`Mesh::shortest_path`] through vertices `allowed` accepts only (the
+    /// ends always count).
+    ///
+    /// # Errors
+    /// Either vertex is missing, or no allowed path joins them.
+    pub fn shortest_path_where(
+        &self,
+        from: u64,
+        to: u64,
+        allowed: impl Fn(u64) -> bool,
+    ) -> Result<Vec<u64>, String> {
         self.position(from)?;
         self.position(to)?;
         let mut around: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
         for e in self.all_edges() {
+            if !(allowed(e[0]) || e[0] == from || e[0] == to) || !(allowed(e[1]) || e[1] == from || e[1] == to) {
+                continue;
+            }
             around.entry(e[0]).or_default().insert(e[1]);
             around.entry(e[1]).or_default().insert(e[0]);
         }

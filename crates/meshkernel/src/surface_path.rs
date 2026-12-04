@@ -99,6 +99,17 @@ impl Mesh {
     /// # Errors
     /// Fewer than two points, or no path joins two of them.
     pub fn path_through(&self, points: &[[f64; 3]]) -> Result<Vec<u64>, String> {
+        self.path_through_facing(points, false)
+    }
+
+    /// [`Mesh::path_through`]; with `outward`, only through vertices that
+    /// face the same way as the surface at the waypoints (normal within 80
+    /// degrees of theirs), so a lip line or a seam beside an opening stays on
+    /// the outside and never cuts through the inner walls.
+    ///
+    /// # Errors
+    /// Fewer than two points, or no such path joins two of them.
+    pub fn path_through_facing(&self, points: &[[f64; 3]], outward: bool) -> Result<Vec<u64>, String> {
         if points.len() < 2 {
             return Err("a path needs at least two points".into());
         }
@@ -108,9 +119,17 @@ impl Mesh {
             .collect::<Result<_, _>>()?;
         let mut path = vec![stops[0]];
         for pair in stops.windows(2) {
-            if pair[0] != pair[1] {
-                path.extend(self.shortest_path(pair[0], pair[1])?.into_iter().skip(1));
+            if pair[0] == pair[1] {
+                continue;
             }
+            let facing = unit(crate::vec3::add(self.vertex_normal(pair[0]), self.vertex_normal(pair[1])))
+                .unwrap_or([0.0; 3]);
+            let leg = if outward {
+                self.shortest_path_where(pair[0], pair[1], |v| dot(self.vertex_normal(v), facing) > 0.17)?
+            } else {
+                self.shortest_path(pair[0], pair[1])?
+            };
+            path.extend(leg.into_iter().skip(1));
         }
         Ok(path)
     }
