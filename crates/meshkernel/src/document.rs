@@ -1503,6 +1503,102 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             }
             reply
         }
+        "multires_add" | "multires_level" | "multires_info" | "multires_apply" => {
+            let info =
+                match name {
+                    "multires_add" => {
+                        only(command, &["command", "levels"])?;
+                        Some(mesh.multires_add(
+                            usize::try_from(count(command, "levels", 2)?).unwrap_or(usize::MAX),
+                        )?)
+                    }
+                    "multires_level" => {
+                        only(command, &["command", "level"])?;
+                        Some(mesh.multires_level(crate::multires::Level::parse(text(
+                            command, "level",
+                        )?)?)?)
+                    }
+                    "multires_apply" => {
+                        only(command, &["command"])?;
+                        mesh.multires_apply()?;
+                        None
+                    }
+                    _ => {
+                        only(command, &["command"])?;
+                        mesh.multires_info()
+                    }
+                };
+            info.map_or_else(
+                || object([("multires", Value::Null)]),
+                |i| {
+                    object([
+                        ("levels", size(i.levels)),
+                        ("active", string(i.active.name())),
+                        ("low_vertices", size(i.low_vertices)),
+                        ("low_faces", size(i.low_faces)),
+                        ("high_vertices", size(i.high_vertices)),
+                        ("high_faces", size(i.high_faces)),
+                        ("max_offset", float(i.max_offset)),
+                        ("mean_offset", float(i.mean_offset)),
+                    ])
+                },
+            )
+        }
+        "brush_stroke" => {
+            only(
+                command,
+                &[
+                    "command",
+                    "kind",
+                    "path",
+                    "radius",
+                    "strength",
+                    "spacing",
+                    "jitter",
+                    "seed",
+                    "on_surface",
+                    "delta",
+                ],
+            )?;
+            let path: Vec<[f64; 3]> = command
+                .get("path")
+                .and_then(Value::as_array)
+                .ok_or("path is a list of [x, y, z] points")?
+                .iter()
+                .map(|p| {
+                    let n: Vec<f64> = p
+                        .as_array()
+                        .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+                    match n[..] {
+                        [x, y, z] => Ok([x, y, z]),
+                        _ => Err("each path point is [x, y, z]".to_owned()),
+                    }
+                })
+                .collect::<Result<_, _>>()?;
+            let strength = if let Some(Value::Array(pair)) = command.get("strength") {
+                let n: Vec<f64> = pair.iter().filter_map(Value::as_f64).collect();
+                let [start, end] = n[..] else {
+                    return Err("strength is a number or [start, end]".into());
+                };
+                [start, end]
+            } else {
+                let one = number(command, "strength", 0.0)?;
+                [one, one]
+            };
+            let stroke = crate::multires::Stroke {
+                kind: crate::deform_ops::Brush::parse(text(command, "kind")?)?,
+                path,
+                radius: number(command, "radius", 0.0)?,
+                strength,
+                spacing: number(command, "spacing", 0.25)?,
+                jitter: number(command, "jitter", 0.0)?,
+                seed: command.get("seed").and_then(Value::as_u64).unwrap_or(0),
+                on_surface: command.get("on_surface").and_then(Value::as_bool) != Some(false),
+                delta: vec3(command, "delta", [0.0; 3])?,
+            };
+            let (dabs, touched) = mesh.brush_stroke(&stroke)?;
+            object([("dabs", size(dabs)), ("touched", size(touched))])
+        }
         "set_slot" => {
             only(
                 command,

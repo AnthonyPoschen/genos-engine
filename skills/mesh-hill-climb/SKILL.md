@@ -28,6 +28,11 @@ description: Use when improving a mesh in rounds against reference silhouettes. 
 - Then profile features with small `brush grab` strokes (radius 0.02 to 0.04 head units) in the side window: brow, nose, lips, chin, under the jaw.
 - Several grab strokes at one spot stack into a beak. Check the zoomed PNG after each stroke, and use `brush smooth` on the region.
 
+## Sculpting detail
+
+- Block out proportions on the low mesh first. Then `multires_add` with 2 or 3 levels, and carve on the high level with `brush_stroke` along short paths, with a seed. Go back to `multires_level low` for proportion fixes: the carved detail follows.
+- A topology edit on the low level (extrude, loop cut) blocks the way back up. Finish topology before you add the level.
+
 ## Limits
 
 A silhouette can't see eyes or a mouth in a front view, or anything else inside the outline. Use `mesh-critique` for those until a depth or normal reference metric exists. Silhouette IoU changes very little while you carve them.

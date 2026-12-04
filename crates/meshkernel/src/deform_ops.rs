@@ -9,7 +9,7 @@ use crate::vec3::{add, centroid, dot, length, newell, scale, sub, unit, V3};
 use crate::{Change, Mesh};
 
 /// The point of triangle `t` nearest to `p` (Ericson, Real-Time Collision Detection 5.1.5).
-fn closest_on_triangle(point: V3, tri: [V3; 3]) -> V3 {
+pub(crate) fn closest_on_triangle(point: V3, tri: [V3; 3]) -> V3 {
     let [a, b, c] = tri;
     let ab = sub(b, a);
     let ac = sub(c, a);
@@ -48,7 +48,7 @@ fn closest_on_triangle(point: V3, tri: [V3; 3]) -> V3 {
 }
 
 /// A small deterministic generator (`SplitMix64`), so randomize repeats.
-fn splitmix(state: &mut u64) -> f64 {
+pub(crate) fn splitmix(state: &mut u64) -> f64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *state;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

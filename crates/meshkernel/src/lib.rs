@@ -25,6 +25,7 @@ pub mod layers;
 mod pack;
 pub mod parts;
 pub mod primitives;
+pub mod multires;
 pub mod raster;
 pub mod reference;
 pub mod select;
@@ -67,6 +68,8 @@ pub struct Mesh {
     pub slots: BTreeMap<String, layers::Slot>,
     /// Reference silhouettes to align and score against, by name.
     pub references: BTreeMap<String, reference::Reference>,
+    /// A sculpt level over this mesh, or the low mesh under it.
+    pub multires: Option<multires::Multires>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -97,6 +100,7 @@ impl Mesh {
             selection: select::Selection::default(),
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
+            multires: None,
         }
     }
 

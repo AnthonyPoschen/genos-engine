@@ -72,3 +72,9 @@ horizontal band the pixels the mesh is missing (grow there) and has in excess
 the IoU falls. Each reference records its `source` (`user`, a URL, or `generated: <brief>`) and `licence` in the document. `reference_check` lists views cut from one sheet whose figures differ in pixel height by more than `tolerance` (a fraction), and a neck landmark (the narrowest row near the top) that disagrees across views; it also reports each view's landmarks, so a front and side sheet are known to show the same subject before scoring against both. Silhouettes don't see features inside the outline (eyes, mouth
 in a front view); those need a side profile or a depth reference.
 
+## Multires and strokes
+
+`multires_add` keeps the current mesh as the low level and makes a high level by Catmull-Clark subdivision (`levels` 1 to 4), which becomes the edited mesh. Sculpt it with `brush` and `brush_stroke`. The detail is stored as each high vertex's object-space offset from plain subdivision of the low mesh. `multires_level` with `low` switches to the low mesh for proportions, rigging and animation. Switching back to `high` subdivides the edited low mesh again and adds the offsets, so the detail follows. It is refused, with nothing changed, when the low mesh's faces changed (the offsets would no longer line up). `multires_apply` keeps the high level as the mesh. The low mesh stays the one to rig and animate; the high level is for close-ups and bakes.
+
+`brush_stroke` places dabs every `spacing × radius` along a `path`. Strength eases from `strength[0]` to `strength[1]`, and each dab's centre jitters by up to `jitter × radius` from a SplitMix64 `seed`, so a stroke repeats exactly for one seed. With `on_surface` (the default), each dab snaps to the nearest surface point, so a path can be drawn a little off the skin.
+
