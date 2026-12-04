@@ -179,6 +179,43 @@ tool missed, (d) tool not doing what it claims.
     patching; or build the ear as its own part (an `ear` feature shell, then
     `thicken_part`) and bridge it in with `select_bridge`.
 
+
+- **Partial subdivide (5:45 AM AEDT, #509):** the ear spikes were a real
+  bug in the subdivide tool. A triangle beside the patch, split on one edge,
+  got two quads around a centre that sits on the midpoint-to-corner line.
+  That made 180° corners and two-face vertices, and they shaded as spikes:
+  79 straight corners and 87 folded quads in the ear area. (d, fixed)
+  - The per-case transitions were replaced by red-green refinement with a
+    closure pass.
+  - A property test covers 60 random partial splits on three meshes. The
+    old code fails it on trial 0; the new code passed in the first round.
+  - The same area now has 12 straight corners and 17 folds. After relax and
+    Taubin it has 4 and 8. The leftovers were already in d5 (6 straight, 16
+    folded on the coarse side), so they are not from the subdivide.
+- **hd2-e1-ears (5:55 AM AEDT, accepted close):** the ears are their own
+  parts, joined to the head at a shared ring.
+  - Stubs deleted and the holes filled. The side was subdivided twice, then
+    relax plus Taubin; saved as hd2-e0-sides.
+  - `outline_patch` `open` 0.55 from head-s with `opposite: true`. That
+    cuts a ringed ear-root opening on both sides in one call (40 and 46
+    rim vertices).
+  - Each ring was extruded outward and back in 3 steps (taper 1.12), filled,
+    scaled to an ear plate, the cap subdivided, then relax plus Taubin.
+  - **Shared-seam prototype:** parts `ear-l` and `ear-r` hold their ring
+    vertices plus the ear. The ring is also saved as a selection,
+    `seam-ear-l` / `seam-ear-r`. The head is not a part, so the "head" side
+    of the seam is the same vertex ids by construction. One ring, no weld,
+    closed mesh (3 boundary loops: neck and eyes).
+  - Gap: there is no first-class seam object that records both parts
+    pointing at one ring. (b)
+  - Front outline p95 6.2 / max 21.5 mm. ear-l is 21.5 mm inside after an
+    over-correction. ear-r is +6.9.
+  - The ears are oval plates with no helix, antihelix or concha. The cap
+    rim shows a zigzag from the subdivided n-gon fill. (a: `select_fill`
+    makes one n-gon; a grid fill would give quads)
+  - The asymmetric rim counts (40 vs 46) come from the head's asymmetric
+    side mesh, not from `opposite`.
+
 ## Sculpting
 
 - **Level:** brushes exist (smooth, inflate, crease, move) but are not yet
