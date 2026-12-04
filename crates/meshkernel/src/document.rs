@@ -727,6 +727,42 @@ fn quality_heat(
 /// The opt-in surface-quality evaluator: a profile (organic, stylised or
 /// `hard_surface`), any threshold overridden, scoped by part, excluded
 /// parts and the mask.
+/// Narrow a quality check to the selection (`selection: true`) and/or a
+/// ball (`ball: {center, radius}`), on top of any part, so a pass on one
+/// feature is judged on that feature and not watered down by the whole mesh.
+fn quality_region(
+    mesh: &Mesh,
+    command: &Value,
+    only: Option<std::collections::BTreeSet<u64>>,
+) -> Result<Option<std::collections::BTreeSet<u64>>, String> {
+    let mut only = only;
+    let mut narrow = |set: std::collections::BTreeSet<u64>| {
+        only = Some(match only.take() {
+            Some(old) => old.intersection(&set).copied().collect(),
+            None => set,
+        });
+    };
+    if command.get("selection").and_then(Value::as_bool) == Some(true) {
+        if mesh.selection.vertices.is_empty() {
+            return Err("selection: true, but nothing is selected".into());
+        }
+        narrow(mesh.selection.vertices.clone());
+    }
+    if let Some(ball) = command.get("ball") {
+        let center = vec3(ball, "center", [0.0; 3])?;
+        let radius = ball.get("radius").and_then(Value::as_f64).ok_or("ball is {center, radius}")?;
+        narrow(
+            mesh.model
+                .vertices
+                .iter()
+                .filter(|(_, p)| crate::vec3::length(crate::vec3::sub(**p, center)) <= radius)
+                .map(|(v, _)| *v)
+                .collect(),
+        );
+    }
+    Ok(only)
+}
+
 fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
     only(
         command,
@@ -744,6 +780,8 @@ fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String
             "band_scale",
             "heat",
             "part",
+            "selection",
+            "ball",
             "exclude",
             "skip_masked",
             "scale",
@@ -793,6 +831,7 @@ fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String
         },
         ..crate::surface_quality::Scope::default()
     };
+    scope.only = quality_region(mesh, command, scope.only)?;
     if let Some(list) = command.get("exclude") {
         for name in list.as_array().ok_or("exclude is a list of part names")? {
             let name = name.as_str().ok_or("exclude is a list of part names")?;
