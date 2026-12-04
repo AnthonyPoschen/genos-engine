@@ -199,7 +199,9 @@ fn seams_unwrap_and_pack_are_commands_that_measure_and_undo() {
     assert!(docs.undo("box", "agent").is_ok() && docs.undo("box", "agent").is_ok());
     let again = run(&mut docs, "box", r#"{"command":"pack_uvs"}"#);
     assert!(again.is_err_and(|e| e.contains("no face has UVs")), "two undos took the unwrap and the pack back");
+}
 
+#[test]
 fn a_rounded_bevel_command_reports_the_mesh_check() {
     let mut docs = Documents::new();
     open(&mut docs, "crate", CUBE);
