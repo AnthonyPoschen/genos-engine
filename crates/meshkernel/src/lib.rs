@@ -28,6 +28,7 @@ pub mod primitives;
 pub mod multires;
 pub mod raster;
 pub mod reference;
+pub mod shade;
 pub mod select;
 pub mod skin;
 mod solve;

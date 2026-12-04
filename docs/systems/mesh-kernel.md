@@ -78,3 +78,7 @@ in a front view); those need a side profile or a depth reference.
 
 `brush_stroke` places dabs every `spacing × radius` along a `path`. Strength eases from `strength[0]` to `strength[1]`, and each dab's centre jitters by up to `jitter × radius` from a SplitMix64 `seed`, so a stroke repeats exactly for one seed. With `on_surface` (the default), each dab snaps to the nearest surface point, so a path can be drawn a little off the skin.
 
+## Shaded renders
+
+`render_view` draws the mesh on the CPU with an orthographic camera: `yaw` 0 looks at the front from +Z and 90 from +X; `pitch` tilts it. It frames the whole mesh, or the selection, or a `center` and `extent` (half the image height in world units) for a close-up of a face, a hand or a boot. Shading is grey clay with smooth vertex normals, a key light from the camera's upper left, a fill from the right and ambient light, so sockets, creases and bulges read. With `normals`, the PNG shows world-space normals as colour. The reply gives the framing it used, the covered pixels, and the pixels that hit a face turned away from the camera (a sign of flipped faces). It is 768 px by default, for critique.
+

@@ -9,8 +9,9 @@ Metrics miss whether a face reads as a face. Look at the picture as a modeller w
 
 ## Render
 
-- Use `selection_inspect` with `png` for front, side and top views. Clear the selection first so nothing is tinted.
-- Render zoomed regions too: the face, hands and feet (or boots). A 256 px view of a whole head hides eye sockets behind the wireframe.
+- `render_view` gives a shaded grey-clay image at 768 px or more. Render the full figure at yaw 0, 90, 180 and 35 (three-quarter), then zoom with `center` and `extent` on the face, the hands and the feet. For a head 0.2 units tall, an extent of 0.08 fills the image with the face.
+- A non-zero `backfacing` in the reply means flipped faces in view.
+- `selection_inspect` with `png` is for checking a selection, not form: its wireframe hides the eye sockets.
 
 ## Look for
 

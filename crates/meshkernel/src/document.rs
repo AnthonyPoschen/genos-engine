@@ -1599,6 +1599,56 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             let (dabs, touched) = mesh.brush_stroke(&stroke)?;
             object([("dabs", size(dabs)), ("touched", size(touched))])
         }
+        "render_view" => {
+            only(
+                command,
+                &[
+                    "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
+                    "normals",
+                ],
+            )?;
+            let yaw = number(command, "yaw", 0.0)?;
+            let pitch = number(command, "pitch", 0.0)?;
+            let framed = match command
+                .get("frame")
+                .and_then(Value::as_str)
+                .unwrap_or("all")
+            {
+                "all" => mesh.frame(&std::collections::BTreeSet::new(), yaw, pitch),
+                "selection" => mesh.frame(&mesh.selection.vertices.clone(), yaw, pitch),
+                other => return Err(format!("frame is all or selection, not {other}")),
+            };
+            let camera = crate::shade::Camera {
+                center: vec3(command, "center", framed.center)?,
+                extent: number(command, "extent", framed.extent)?,
+                ..framed
+            };
+            if !(camera.extent.is_finite() && camera.extent > 0.0) {
+                return Err("extent is above zero".into());
+            }
+            let pixels = usize::try_from(count(command, "size", 768)?)
+                .unwrap_or(768)
+                .clamp(64, 2048);
+            let shaded = mesh.shade(&camera, pixels);
+            let path = text(command, "png")?;
+            let normals = command.get("normals").and_then(Value::as_bool) == Some(true);
+            std::fs::write(path, shaded.png(normals))
+                .map_err(|e| format!("could not write {path}: {e}"))?;
+            let covered = shaded.covered.iter().filter(|c| **c).count();
+            object([
+                ("png", string(path)),
+                ("size", size(pixels)),
+                ("yaw", float(camera.yaw)),
+                ("pitch", float(camera.pitch)),
+                (
+                    "center",
+                    array(camera.center.iter().map(|c| float(*c)).collect()),
+                ),
+                ("extent", float(camera.extent)),
+                ("covered", size(covered)),
+                ("backfacing", size(shaded.backfacing)),
+            ])
+        }
         "set_slot" => {
             only(
                 command,

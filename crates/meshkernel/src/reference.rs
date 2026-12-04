@@ -137,7 +137,7 @@ pub(crate) fn count(n: usize) -> f64 {
 }
 
 /// The pixel holding `value` in `0..cap`, or `None` outside.
-fn cell(value: f64, cap: usize) -> Option<usize> {
+pub(crate) fn cell(value: f64, cap: usize) -> Option<usize> {
     if !value.is_finite() || value < 0.0 || value >= count(cap) {
         return None;
     }
