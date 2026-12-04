@@ -36,6 +36,10 @@ Before the first carve and after any proportion change, run `reference_detail` o
 - Put each feature at the reference's height before carving it. When several deltas share a sign, the face is too short or too long: fix that on the low level (`multires_level low`, move the lower face with a proportional radius) and let the carving follow. In head rerun 2 that one low-level move added 0.07 to the profile IoU, more than any carving round.
 - A landmark with a strength under about 0.03 is a guess. On a mesh that has no carved mouth yet, carve a light crease at the reference's height first, then read the landmark again.
 
+## Know the surface before you stroke
+
+`brush_stroke` snaps each dab to the nearest surface point by default. Nearest is not "behind the point as seen from the front": in head round 3, eye strokes drawn at z 0.11 snapped onto the side of the nose, because the eye surface was really at z 0.08, and the crease pulled the nose into spikes. Before carving a feature, read the real depth there (for example a small `select by box` and `selection_inspect` bounds), and put the path points on it. Deep sockets are deeper than they look.
+
 ## Sculpting detail
 
 - Block out proportions on the low mesh first. Then `multires_add` with 2 or 3 levels, and carve on the high level with `brush_stroke` along short paths, with a seed. For paired features (eyes, brows, nostrils, ears, cheekbones), stroke one side with `mirror: "x"`. Don't mirror a stroke that already crosses the middle, such as the mouth line: near the middle it would carve twice. Go back to `multires_level low` for proportion fixes: the carved detail follows.

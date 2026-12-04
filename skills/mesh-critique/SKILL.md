@@ -17,6 +17,7 @@ Metrics miss whether a face reads as a face. Look at the picture as a modeller w
   ```
 
   Repeat at yaw 35 and 90 for the three-quarter view and the profile. There is no `box` field: zoom is `center` plus `extent`, half the image height in world units.
+- Write every render to a new file name (add the round, for example `r3-6-face0.png`). An image viewer or tool that read a path once may show the cached old image when you read the same path again; in head round 3 that made a changed mesh look unchanged.
 - A non-zero `backfacing` in the reply means flipped faces in view.
 - `selection_inspect` with `png` is for checking a selection, not form: its wireframe hides the eye sockets.
 
