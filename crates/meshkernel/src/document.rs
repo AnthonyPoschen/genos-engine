@@ -985,6 +985,81 @@ fn landmark_command(mesh: &mut Mesh, which: &str, command: &Value) -> Result<Val
     }
 }
 
+/// A whole pixel index from a JSON number (negative reads as 0).
+fn pixel_index(value: f64) -> usize {
+    format!("{:.0}", value.max(0.0).round()).parse().unwrap_or(0)
+}
+
+fn pixel_numbers(value: &Value, what: &str, want: usize) -> Result<Vec<usize>, String> {
+    let list: Vec<usize> = value.as_array().map_or_else(Vec::new, |items| items.iter().filter_map(Value::as_f64).map(pixel_index).collect());
+    if list.len() == want {
+        Ok(list)
+    } else {
+        Err(format!("{what} is {want} numbers in image pixels"))
+    }
+}
+
+fn pixel_boxes(command: &Value, key: &str) -> Result<Vec<[usize; 4]>, String> {
+    let Some(list) = command.get(key) else { return Ok(Vec::new()) };
+    let items = list.as_array().ok_or_else(|| format!("{key} is a list of [x0, y0, x1, y1] pixel boxes"))?;
+    items
+        .iter()
+        .map(|item| {
+            let n = pixel_numbers(item, &format!("each {key} box [x0, y0, x1, y1]"), 4)?;
+            Ok([n[0], n[1], n[2], n[3]])
+        })
+        .collect()
+}
+
+/// `outline_extract`: the silhouette of the subject in a reference image
+/// (`path`, or a `region`'s reference) as an outline in the image's own
+/// pixels, for `outline_fit`, `outline_deviation` and `select` by outline.
+/// What is left out on purpose (`crop`, `erase`) is echoed back; `add` forces
+/// boxes in, `seed` picks the piece under a pixel.
+fn outline_extract_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "path", "region", "threshold", "blur", "open", "simplify", "seed", "crop", "erase", "add"])?;
+    let path = match (command.get("path").and_then(Value::as_str), command.get("region").and_then(Value::as_str)) {
+        (Some(p), _) => p.to_owned(),
+        (None, Some(r)) => mesh.regions.get(r).ok_or_else(|| format!("no region {r}"))?.reference.clone().ok_or_else(|| format!("region {r} has no reference image"))?,
+        _ => return Err("outline_extract needs a path or a region with a reference".into()),
+    };
+    let image = genos_load::decode_image(&std::fs::read(&path).map_err(|e| format!("could not read {path}: {e}"))?).map_err(|e| format!("{path}: {e:?}"))?;
+    let (cols, rows) = (usize::try_from(image.width).unwrap_or(0), usize::try_from(image.height).unwrap_or(0));
+    let mut lum = Vec::with_capacity(cols * rows);
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let [r, g, b, _] = image.pixel(x, y).unwrap_or([0; 4]);
+            lum.push(0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b));
+        }
+    }
+    let seed = command.get("seed").map(|v| pixel_numbers(v, "seed [x, y]", 2)).transpose()?.map(|n| [n[0], n[1]]);
+    let crop = command.get("crop").map(|v| pixel_numbers(v, "crop [x0, y0, x1, y1]", 4)).transpose()?.map(|n| [n[0], n[1], n[2], n[3]]);
+    let params = crate::silhouette::Params {
+        threshold: number(command, "threshold", 25.0)?,
+        blur: usize::try_from(count(command, "blur", 2)?).unwrap_or(2),
+        open: usize::try_from(count(command, "open", 3)?).unwrap_or(3),
+        simplify: number(command, "simplify", 3.0)?,
+        seed,
+        crop,
+        erase: pixel_boxes(command, "erase")?,
+        add: pixel_boxes(command, "add")?,
+    };
+    let found = crate::silhouette::extract(&lum, cols, rows, &params)?;
+    let boxes = |list: &[[usize; 4]]| array(list.iter().map(|b| array(b.iter().map(|v| size(*v)).collect())).collect());
+    Ok(object([
+        ("points", array(found.points.iter().map(|p| array(vec![float(p[0]), float(p[1])])).collect())),
+        ("count", size(found.points.len())),
+        ("area_px", size(found.area)),
+        ("bbox", array(found.bbox.iter().map(|v| size(*v)).collect())),
+        ("background", float(found.background)),
+        ("image", array(vec![size(cols), size(rows)])),
+        ("crop", params.crop.map_or(Value::Null, |c| array(c.iter().map(|v| size(*v)).collect()))),
+        ("erase", boxes(&params.erase)),
+        ("add", boxes(&params.add)),
+        ("note", string("points are in the image's own pixels, ready for outline_fit, outline_deviation and select by outline; crop, erase and add are the only parts left out or forced in")),
+    ]))
+}
+
 /// A list of `[min right, min up, max right, max up]` boxes under `key`.
 fn view_boxes(command: &Value, key: &str) -> Result<Vec<[f64; 4]>, String> {
     let Some(list) = command.get(key) else { return Ok(Vec::new()) };
@@ -2736,6 +2811,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
         "outline_trace" => outline_trace_command(mesh, command)?,
         "outline_fit" => outline_fit_command(mesh, command)?,
         "outline_deviation" => outline_deviation_command(mesh, command)?,
+        "outline_extract" => outline_extract_command(mesh, command)?,
         "outline_snap" => outline_snap_command(mesh, command)?,
         "pole_report" => pole_report_command(mesh, command)?,
         "feature_mark" => {
