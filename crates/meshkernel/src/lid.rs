@@ -7,7 +7,11 @@
 //! centre through the rim's centre, or `facing`) round a lens shape of
 //! semi-axes `width / 2` and `height / 2` as seen along the gaze. Each rim
 //! vertex keeps its angle round the rim, so the loop keeps its order. Each
-//! point is then lifted onto the ball at `offset` from its surface. Skin
+//! point is then lifted onto the ball at `offset` from its surface. A
+//! fissure is wider than the ball's visible cap: rim points past the cap (the
+//! corners) are not refused but held in front of the ball's middle, on the
+//! skin and never inside the ball. Width may be up to twice the ball's
+//! diameter; height must be under it. Skin
 //! within `falloff` of the rim follows by a smooth weight of its distance to
 //! the nearest rim vertex, then is pushed out of the ball if it went in.
 
@@ -45,9 +49,17 @@ pub struct LidReport {
     pub skin_moved: usize,
     pub width: f64,
     pub height: f64,
-    /// The largest distance of a rim vertex from `radius + offset`.
+    /// The largest distance of an on-ball rim vertex from `radius + offset`.
     pub off_ball: f64,
+    /// Rim vertices past the ball's front cap (the corners), held on the skin.
+    pub corners_off_ball: usize,
+    /// How far the deepest rim vertex is inside `radius + offset` (0: none).
+    pub deepest_inside: f64,
 }
+
+/// Rim past the ball's silhouette stays this share of the radius in front of
+/// the ball's middle, as the canthi lie on the skin beside the ball.
+const CORNER_DEPTH: f64 = 0.3;
 
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -133,8 +145,8 @@ impl Mesh {
         let centre = mean(&ball);
         let radius = mean(&ball.iter().map(|p| [dot(sub(*p, centre), sub(*p, centre)).sqrt(), 0.0, 0.0]).collect::<Vec<_>>())[0];
         let reach = radius + ask.offset;
-        if ask.width.max(ask.height) >= 2.0 * reach {
-            return Err(format!("an opening {:.1} by {:.1} mm cannot sit on a ball {:.1} mm across", ask.width * 1e3, ask.height * 1e3, 2e3 * reach));
+        if ask.width.max(ask.height) >= 4.0 * reach || ask.height >= 2.0 * reach {
+            return Err(format!("an opening {:.1} by {:.1} mm cannot sit round a ball {:.1} mm across (width up to twice the ball, height under it)", ask.width * 1e3, ask.height * 1e3, 2e3 * reach));
         }
         let rim = self.selected_rim()?;
         let rim_points: Vec<V3> = rim.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
@@ -148,7 +160,7 @@ impl Mesh {
             (dot(d, across), dot(d, up))
         };
         let (cx, cy) = flat(rim_centre);
-        let targets = Self::lid_targets(&rim, &rim_points, ask, (cx, cy), flat, reach, (centre, gaze, across, up))?;
+        let targets = Self::lid_targets(&rim, &rim_points, ask, (cx, cy), flat, reach, (centre, gaze, across, up));
         let deltas: Vec<(V3, V3)> = rim_points.iter().zip(&targets).map(|(p, q)| (*p, sub(*q, *p))).collect();
         let skin_moved = self.follow_rim(&rim, &ball_ids, &deltas, ask.falloff, centre, reach);
         for (v, q) in rim.iter().zip(&targets) {
@@ -160,13 +172,16 @@ impl Mesh {
             let hi = after.iter().map(pick).fold(f64::NEG_INFINITY, f64::max);
             hi - lo
         };
-        let off_ball = targets.iter().map(|q| (dot(sub(*q, centre), sub(*q, centre)).sqrt() - reach).abs()).fold(0.0, f64::max);
-        Ok(LidReport { rim: rim.len(), skin_moved, width: span(|p| p.0), height: span(|p| p.1), off_ball })
+        let gaps: Vec<f64> = targets.iter().map(|q| dot(sub(*q, centre), sub(*q, centre)).sqrt() - reach).collect();
+        let on_ball: Vec<f64> = targets.iter().zip(&gaps).filter(|(q, _)| dot(sub(**q, centre), gaze) > CORNER_DEPTH * reach + 1e-12).map(|(_, g)| g.abs()).collect();
+        let off_ball = on_ball.iter().copied().fold(0.0, f64::max);
+        let inside = gaps.iter().copied().fold(0.0, f64::min);
+        Ok(LidReport { rim: rim.len(), skin_moved, width: span(|p| p.0), height: span(|p| p.1), off_ball, corners_off_ball: rim.len() - on_ball.len(), deepest_inside: -inside })
     }
 
     /// Where each rim vertex goes: its angle round the rim's centre kept, on
     /// the lens, lifted onto the ball.
-    fn lid_targets(rim: &[u64], rim_points: &[V3], ask: &LidOpen, middle: (f64, f64), flat: impl Fn(V3) -> (f64, f64), reach: f64, frame: (V3, V3, V3, V3)) -> Result<Vec<V3>, String> {
+    fn lid_targets(rim: &[u64], rim_points: &[V3], ask: &LidOpen, middle: (f64, f64), flat: impl Fn(V3) -> (f64, f64), reach: f64, frame: (V3, V3, V3, V3)) -> Vec<V3> {
         let (centre, gaze, across, up) = frame;
         let (half_w, half_h) = (ask.width / 2.0, ask.height / 2.0);
         let mut out = Vec::with_capacity(rim.len());
@@ -176,13 +191,14 @@ impl Mesh {
             let (sin, cos) = angle.sin_cos();
             let lens = half_h * sin * (1.0 - ask.corner * cos * cos);
             let (x, y) = (middle.0 + half_w * cos, middle.1 + lens);
-            let depth2 = reach * reach - x * x - y * y;
-            if depth2 <= 0.0 {
-                return Err("the opening runs past the ball's edge seen along the gaze; make it smaller or centre it".into());
-            }
-            out.push(add(centre, add(scale(gaze, depth2.sqrt()), add(scale(across, x), scale(up, y)))));
+            // On the ball where its front cap reaches; past that (the
+            // corners, which lie on the skin beyond the ball's silhouette)
+            // the rim stays a corner depth in front of the ball's middle.
+            let on_ball = (reach * reach - x * x - y * y).max(0.0).sqrt();
+            let depth = on_ball.max(CORNER_DEPTH * reach);
+            out.push(add(centre, add(scale(gaze, depth), add(scale(across, x), scale(up, y)))));
         }
-        Ok(out)
+        out
     }
 
     /// Move the skin within `falloff` of the rim by the nearest rim deltas,

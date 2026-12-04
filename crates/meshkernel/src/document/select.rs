@@ -624,6 +624,8 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 pairs.push(("width".into(), float(done.width)));
                 pairs.push(("height".into(), float(done.height)));
                 pairs.push(("off_ball".into(), float(done.off_ball)));
+                pairs.push(("corners_off_ball".into(), size(done.corners_off_ball)));
+                pairs.push(("deepest_inside".into(), float(done.deepest_inside)));
             }
             reply
         }
