@@ -707,3 +707,25 @@ tool missed, (d) tool not doing what it claims.
   photos includes the neck and shoulders (front p95 64 mm), so those
   numbers can't be compared. (c: the outline points weren't saved with the
   document; save them in the region next time)
+- **Stored outline baseline B0 (10:30 AM AEDT):** `outline_extract
+  store: true` now keeps the outline points, extract settings and ignore
+  boxes in the region, so `outline_deviation` reruns against the same
+  outline (`/workspace/ge-live/base.sh`: front crop 0,0,1589,1040 with
+  three added boxes and the neck cut below −0.0715; side crop
+  0,0,1549,1340, cut below −0.0945, both chin-cropped). Applied to
+  `hd2-e7-jaw`, `hd2-f1-band` and the caruncle document and saved with it
+  as `hd2-q1-base.json`, so later stages compare against one baseline.
+  - Front p95/max: e7 4.7/16.7, f1 4.8/16.7, q1 4.8/16.7 mm. Side: e7
+    2.1/3.3, f1 2.1/4.4, q1 2.1/2.9 mm (the lower lip went 4.4 → 2.9).
+    The old 4.4/16.5 front number is close to B0 but was never stored, so
+    it is retired.
+  - The front max is not the head. Both worst spans (left +16.7, right
+    +11.5 mm, render `Q-ears-zoom.png`) sit where the photo's outline dips
+    into the slot between the top of the ear and the skull; the mesh has no
+    slot there. The measure walked the outline's normal along the slot wall
+    and through the head, so it read up to the reach. With the grazing fix
+    (straight distance to the mesh edge when the normal runs beside it or
+    runs out of reach, `grazing_samples` 10 of 510) the number is now the
+    slot's depth, which is real but covers a hair-wide area. The first
+    head number below it is the jaw: right −8.7 (in, high), left +7.1 mm
+    (out, low). (c: the outline measure read a slot wall as a gap)
