@@ -90,10 +90,6 @@ fn saved_heads_render_as_line_drawings() {
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test writes its renders where the caller asks"
-)]
 fn write(dir: &str, name: &str, bytes: &[u8]) {
     let _ = std::fs::write(std::path::Path::new(dir).join(name), bytes);
 }
