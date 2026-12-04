@@ -18,6 +18,7 @@ mod clothing_ops;
 pub use clothing_ops::SmoothMode;
 mod cut;
 pub mod checkpoint;
+mod curve_smooth;
 pub mod deform_ops;
 pub mod detail_metric;
 mod detail_ops;

@@ -1451,6 +1451,12 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             mesh.apply_selection(op, verts, edges, std::collections::BTreeSet::new());
             selection_json(mesh, false)
         }
+        "select_smooth_curve" => {
+            only(command, &["command", "factor", "repeat"])?;
+            let repeat = count(command, "repeat", 10)?;
+            let on = mesh.smooth_curve(number(command, "factor", 0.5)?, repeat)?;
+            object([("on_chain", size(on))])
+        }
         "checkpoint" => {
             only(command, &["command", "name", "note", "score"])?;
             let what = command.get("note").and_then(Value::as_str).unwrap_or("");
