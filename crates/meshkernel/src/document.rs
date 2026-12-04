@@ -1472,12 +1472,29 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     ])
                 })
                 .collect::<Vec<_>>();
+            let maybe = |value: Option<f64>| value.map_or(Value::Null, float);
+            let landmarks = score
+                .landmarks
+                .iter()
+                .map(|l| {
+                    object([
+                        ("name", string(l.name)),
+                        ("reference", maybe(l.reference)),
+                        ("mesh", maybe(l.mesh)),
+                        ("delta", maybe(l.delta)),
+                        ("delta_world", maybe(l.delta_world)),
+                        ("reference_strength", float(l.reference_strength)),
+                        ("mesh_strength", float(l.mesh_strength)),
+                    ])
+                })
+                .collect::<Vec<_>>();
             let mut reply = object([
                 ("pixels", size(score.pixels)),
                 ("luma_ncc", float(score.luma_ncc)),
                 ("gradient_ncc", float(score.gradient_ncc)),
                 ("detail_ratio", float(score.detail_ratio)),
                 ("bands", array(bands)),
+                ("landmarks", array(landmarks)),
             ]);
             if let Some(path) = command.get("png").and_then(Value::as_str) {
                 std::fs::write(path, score.png())

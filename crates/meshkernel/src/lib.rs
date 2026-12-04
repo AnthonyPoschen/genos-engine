@@ -18,6 +18,7 @@ mod clothing_ops;
 mod cut;
 pub mod deform_ops;
 pub mod detail_metric;
+pub mod landmarks;
 mod detail_ops;
 pub mod document;
 mod edit;

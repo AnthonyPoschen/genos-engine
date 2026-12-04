@@ -13,6 +13,7 @@
 //! - the detail ratio: the mesh's mean gradient over the reference's. Below 1,
 //!   the mesh is smoother than the reference.
 
+use crate::landmarks::face_rows;
 use crate::reference::{count, grid, morph, View, Window};
 use crate::Mesh;
 
@@ -37,9 +38,26 @@ pub struct DetailScore {
     pub gradient_ncc: f64,
     pub detail_ratio: f64,
     pub bands: Vec<DetailBand>,
+    /// Front views only: the eyes, nose base, mouth and chin in both images.
+    pub landmarks: Vec<Landmark>,
     pub reference: Vec<f64>,
     pub mesh: Vec<f64>,
     pub mask: Vec<bool>,
+}
+
+/// One face landmark's height in both images, in figure heights (`v`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Landmark {
+    pub name: &'static str,
+    pub reference: Option<f64>,
+    pub mesh: Option<f64>,
+    /// The contrast each was found with; under about 0.03 it's a guess.
+    pub reference_strength: f64,
+    pub mesh_strength: f64,
+    /// `mesh - reference`: above 0, the mesh's feature sits too high.
+    pub delta: Option<f64>,
+    /// The same delta in world units, to move the mesh by.
+    pub delta_world: Option<f64>,
 }
 
 fn ncc(a: &[f64], b: &[f64]) -> f64 {
@@ -142,6 +160,32 @@ impl Mesh {
             })
             .collect();
         let (hg, rg) = (pick(&gh, 0, all), pick(&gw, 0, all));
+        let landmarks = if reference.view == View::Front {
+            let ref_inside: Vec<bool> = inside_ref.iter().map(|r| *r > 0).collect();
+            let ours = face_rows(&want, &ref_inside, cols, rows, None);
+            let theirs = face_rows(&have, &shaded.covered, cols, rows, Some(&ours));
+            let unit = self.frame_bounds(reference.view, part)?.2;
+            let v_of = |row: usize| v1 - (count(row) + 0.5) / count(rows) * (v1 - v0);
+            ours.named()
+                .into_iter()
+                .zip(theirs.named())
+                .map(|((name, r), (_, m))| {
+                    let (rv, mv) = (r.map(|f| v_of(f.row)), m.map(|f| v_of(f.row)));
+                    let delta = rv.zip(mv).map(|(a, b)| b - a);
+                    Landmark {
+                        name,
+                        reference: rv,
+                        mesh: mv,
+                        reference_strength: r.map_or(0.0, |f| f.strength),
+                        mesh_strength: m.map_or(0.0, |f| f.strength),
+                        delta,
+                        delta_world: delta.map(|d| d * unit),
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(DetailScore {
             width: cols,
             height: rows,
@@ -150,6 +194,7 @@ impl Mesh {
             gradient_ncc: ncc(&hg, &rg),
             detail_ratio: ratio(&hg, &rg),
             bands,
+            landmarks,
             reference: want,
             mesh: have,
             mask,
@@ -253,6 +298,29 @@ impl Mesh {
     ) -> Result<crate::shade::Shaded, String> {
         let (cols, rows) = grid(window);
         let [u0, v0, u1, v1] = window.rect;
+        let (lo, mid, unit) = self.frame_bounds(view, part)?;
+        let (right, up, toward) = axes(view);
+        Ok(self.shade_with(
+            cols,
+            rows,
+            |p| {
+                let s = view.screen(p);
+                let u = (s[0] - mid) / unit;
+                let v = (s[1] - lo[1]) / unit;
+                [
+                    (u - u0) / (u1 - u0) * count(cols),
+                    (v1 - v) / (v1 - v0) * count(rows),
+                    p[0] * toward[0] + p[1] * toward[1] + p[2] * toward[2],
+                ]
+            },
+            (right, up, toward),
+            true,
+        ))
+    }
+
+    /// The figure's frame in a view: the lowest screen point, the horizontal
+    /// middle and the height (one figure height in world units).
+    fn frame_bounds(&self, view: View, part: Option<&str>) -> Result<([f64; 2], f64, f64), String> {
         // The mesh, framed as the silhouette score frames it.
         let faces: Vec<u64> = match part {
             Some(p) => self.part_faces(p)?,
@@ -273,24 +341,6 @@ impl Mesh {
         if lo[0] > hi[0] {
             return Err("nothing to draw".into());
         }
-        let unit = (hi[1] - lo[1]).max(1e-9);
-        let mid = f64::midpoint(lo[0], hi[0]);
-        let (right, up, toward) = axes(view);
-        Ok(self.shade_with(
-            cols,
-            rows,
-            |p| {
-                let s = view.screen(p);
-                let u = (s[0] - mid) / unit;
-                let v = (s[1] - lo[1]) / unit;
-                [
-                    (u - u0) / (u1 - u0) * count(cols),
-                    (v1 - v) / (v1 - v0) * count(rows),
-                    p[0] * toward[0] + p[1] * toward[1] + p[2] * toward[2],
-                ]
-            },
-            (right, up, toward),
-            true,
-        ))
+        Ok((lo, f64::midpoint(lo[0], hi[0]), (hi[1] - lo[1]).max(1e-9)))
     }
 }
