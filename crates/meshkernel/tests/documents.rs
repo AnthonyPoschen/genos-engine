@@ -166,3 +166,37 @@ fn a_bevel_is_a_command_that_journals_and_undoes() {
     docs.undo("crate", "agent").ok();
     assert_eq!(faces(&mut docs, "crate"), 6);
 }
+
+#[test]
+fn seams_unwrap_and_pack_are_commands_that_measure_and_undo() {
+    let mut docs = Documents::new();
+    open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[2,2,2]}}"#);
+    let edges = run(&mut docs, "box", r#"{"command":"read"}"#).ok().and_then(|v| v.get("faces").cloned()).unwrap_or(Value::Null);
+    let faces = if let Value::Object(faces) = edges { faces } else { Vec::new() };
+    assert_eq!(faces.len(), 6, "read gives the six faces");
+    let mut pairs = std::collections::BTreeSet::new();
+    for (_, corners) in &faces {
+        let ids: Vec<u64> = corners.as_array().unwrap_or(&[]).iter().filter_map(Value::as_u64).collect();
+        for (i, &a) in ids.iter().enumerate() {
+            let b = ids[(i + 1) % ids.len()];
+            pairs.insert((a.min(b), a.max(b)));
+        }
+    }
+    let list: Vec<String> = pairs.iter().map(|(a, b)| format!("[{a},{b}]")).collect();
+    let marked = run(&mut docs, "box", &format!(r#"{{"command":"mark_seams","edges":[{}]}}"#, list.join(","))).unwrap_or(Value::Null);
+    assert_eq!(marked.get("seams").and_then(Value::as_array).map(<[Value]>::len), Some(12));
+    let islands = run(&mut docs, "box", r#"{"command":"islands"}"#).unwrap_or(Value::Null);
+    assert_eq!(islands.get("islands").and_then(Value::as_array).map(<[Value]>::len), Some(6));
+    let unwrapped = run(&mut docs, "box", r#"{"command":"unwrap_uvs"}"#).unwrap_or(Value::Null);
+    let uv = unwrapped.get("uv").cloned().unwrap_or(Value::Null);
+    assert_eq!(unwrapped.get("islands").and_then(Value::as_u64), Some(6));
+    assert!(uv.get("stretch_max").and_then(Value::as_f64).is_some_and(|s| (s - 1.0).abs() < 1e-6), "{uv:?}");
+    assert!(uv.get("texel_ratio").and_then(Value::as_f64).is_some_and(|s| (s - 1.0).abs() < 1e-6), "{uv:?}");
+    let packed = run(&mut docs, "box", r#"{"command":"pack_uvs","gap":0.01}"#).unwrap_or(Value::Null);
+    assert_eq!(packed.get("uv").and_then(|u| u.get("out_of_range_faces")).and_then(Value::as_u64), Some(0));
+    assert!(packed.get("used").and_then(Value::as_f64).is_some_and(|u| u > 0.3 && u < 1.0));
+    assert!(run(&mut docs, "box", r#"{"command":"mark_seams","edges":[[1,99]]}"#).is_err_and(|e| e.contains("not an edge") && e.contains("nothing changed")));
+    assert!(docs.undo("box", "agent").is_ok() && docs.undo("box", "agent").is_ok());
+    let again = run(&mut docs, "box", r#"{"command":"pack_uvs"}"#);
+    assert!(again.is_err_and(|e| e.contains("no face has UVs")), "two undos took the unwrap and the pack back");
+}

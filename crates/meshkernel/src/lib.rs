@@ -15,14 +15,18 @@ mod cut;
 pub mod document;
 mod edit;
 mod extrude;
+mod pack;
 pub mod primitives;
 pub mod skin;
 pub mod surface;
+mod unwrap;
 mod vec3;
 
 use std::collections::BTreeSet;
 
 pub use genos_meshcheck::Model;
+pub use pack::Pack;
+pub use unwrap::Edge;
 
 /// What one operation added and removed, in ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -37,6 +41,8 @@ pub struct Change {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mesh {
     pub model: Model,
+    /// Edges the surface is cut along for unwrapping.
+    seams: BTreeSet<[u64; 2]>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -62,6 +68,7 @@ impl Mesh {
             next_vertex: after(model.vertices.keys().next_back()),
             next_face: after(model.faces.keys().next_back()),
             model,
+            seams: BTreeSet::new(),
         }
     }
 

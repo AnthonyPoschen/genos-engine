@@ -173,6 +173,36 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             mesh.project_uvs(&faces, projection, number(command, "size", 1.0)?)?;
             object([("faces", size(if faces.is_empty() { mesh.model.faces.len() } else { faces.len() }))])
         }
+        "mark_seams" => {
+            only(command, &["command", "edges", "seam"])?;
+            let on = match command.get("seam") {
+                None => true,
+                Some(v) => v.as_bool().ok_or("seam is true to mark the edges or false to clear them")?,
+            };
+            mesh.mark_seams(&edge_pairs(command, "edges")?, on)?;
+            seam_list(mesh)
+        }
+        "seams" => {
+            only(command, &["command"])?;
+            seam_list(mesh)
+        }
+        "islands" => {
+            only(command, &["command", "faces"])?;
+            let faces = if command.get("faces").is_some() { ids(command, "faces")? } else { Vec::new() };
+            let islands = mesh.islands(&faces)?;
+            object([("islands", array(islands.iter().map(|i| array(i.iter().map(|f| id(*f)).collect())).collect()))])
+        }
+        "unwrap_uvs" => {
+            only(command, &["command", "faces", "texture_size"])?;
+            let faces = if command.get("faces").is_some() { ids(command, "faces")? } else { Vec::new() };
+            let islands = mesh.unwrap_uvs(&faces)?;
+            object([("islands", size(islands)), ("uv", uv_measure(mesh, number(command, "texture_size", 1024.0)?))])
+        }
+        "pack_uvs" => {
+            only(command, &["command", "gap", "texture_size"])?;
+            let packed = mesh.pack_uvs(number(command, "gap", 0.004)?)?;
+            object([("islands", size(packed.islands)), ("scale", float(packed.scale)), ("used", float(packed.used)), ("uv", uv_measure(mesh, number(command, "texture_size", 1024.0)?))])
+        }
         "add_bone" => {
             only(command, &["command", "name", "parent", "position", "tail"])?;
             let name = command.get("name").and_then(Value::as_str).ok_or("add_bone needs name")?;
@@ -199,6 +229,28 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
         }
         _ => return Ok(None),
     }))
+}
+
+fn seam_list(mesh: &Mesh) -> Value {
+    object([("seams", array(mesh.seams().iter().map(|[a, b]| array(vec![id(*a), id(*b)])).collect()))])
+}
+
+/// What the UV check says of the mapped faces: stretch (1 keeps shape) and
+/// the texel density ratio between the faces, at `texture_size` pixels.
+fn uv_measure(mesh: &Mesh, texture_size: f64) -> Value {
+    let uv = genos_meshcheck::uv::check(&mesh.model, Some(texture_size));
+    let worst = uv.worst.first().map_or(0.0, |f| f.stretch);
+    let (ratio, median) = uv.density.as_ref().map_or((0.0, 0.0), |d| (d.ratio, d.median));
+    object([
+        ("mapped_faces", size(uv.mapped_faces)),
+        ("stretch_mean", float(uv.stretch_mean)),
+        ("stretch_p95", float(uv.stretch_p95)),
+        ("stretch_max", float(worst)),
+        ("texel_ratio", float(ratio)),
+        ("texel_median", float(median)),
+        ("mirrored_faces", size(uv.mirrored_faces)),
+        ("out_of_range_faces", size(uv.out_of_range_faces)),
+    ])
 }
 
 fn describe(mesh: &Mesh) -> Value {
