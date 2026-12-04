@@ -215,3 +215,28 @@ fn a_viewer_asked_for_with_wait_opens_when_the_document_appears() {
     assert!(editor.drive(r#"{"do":"open_viewer","doc":"never"}"#).is_err(), "without wait it is an error");
     LATER.store(false, Ordering::SeqCst);
 }
+
+#[test]
+fn a_fit_leaves_a_margin_around_the_mesh_in_a_short_panel() {
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.set_viewport([640.0, 360.0]);
+    editor.open_viewer("box").expect("open");
+    editor.drive(r#"{"do":"viewer_view","bones":true,"seams":true,"weights":false,"wire":true}"#).expect("view");
+    let paint = editor.paint();
+    let [x, y, w, h] = editor.viewer_picture_box().expect("picture");
+    let inset = 4.0;
+    let inside = |px: f32, py: f32| px >= x && px <= x + w && py >= y && py <= y + h;
+    let near_edge = |px: f32, py: f32| {
+        (px - x).abs() < inset || (px - (x + w)).abs() < inset || (py - y).abs() < inset || (py - (y + h)).abs() < inset
+    };
+    let strokes: Vec<_> = paint
+        .strokes
+        .iter()
+        .filter(|s| inside(s.a[0], s.a[1]) || inside(s.b[0], s.b[1]))
+        .collect();
+    assert!(!strokes.is_empty(), "the mesh is drawn in the picture at {x} {y} {w} {h}");
+    let tight = strokes.iter().filter(|s| near_edge(s.a[0], s.a[1]) || near_edge(s.b[0], s.b[1])).count();
+    assert_eq!(tight, 0, "the fit left a margin; {} strokes, {tight} on the edge", strokes.len());
+}

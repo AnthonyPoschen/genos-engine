@@ -31,6 +31,14 @@ pub struct MeshSource {
 pub(super) const FRESH_FRAMES: u32 = 90;
 /// Radians of orbit per pixel dragged.
 const ORBIT_PER_PX: f32 = 0.01;
+/// How much bigger than the bounding sphere the picture is. A short panel and a
+/// slight pitch still leave a margin around the mesh.
+const FIT_MARGIN: f32 = 1.6;
+
+fn fit_distance(radius: f32) -> f32 {
+    radius * FIT_MARGIN / genos_gizmo::DEFAULT_VIEW_TAN.max(0.1)
+}
+
 
 /// The four overlays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,7 +93,7 @@ impl Viewer {
         let (centre, radius) = self.snapshot.bounds();
         self.radius = radius;
         self.camera.target = super::Vec3::new(centre[0], centre[1], centre[2]);
-        self.camera.distance = radius * 1.2 / genos_gizmo::DEFAULT_VIEW_TAN.min(1.0) * 0.8;
+        self.camera.distance = fit_distance(radius);
     }
 
     pub(super) fn zoom(&mut self, wheel: f32) {
@@ -99,8 +107,12 @@ impl Viewer {
 
     /// Take a newer snapshot of the same document. The view stays where it is.
     fn replace(&mut self, snapshot: MeshSnapshot) {
+        let (_, radius) = snapshot.bounds();
         self.edges = snapshot.edges();
         self.snapshot = snapshot;
+        self.radius = radius;
+        // Pull back if the new mesh no longer fits; leave the orbit where it is.
+        self.camera.distance = self.camera.distance.max(fit_distance(radius));
         self.fresh = FRESH_FRAMES;
         self.updates += 1;
         self.error = None;
@@ -212,6 +224,15 @@ impl Editor {
     /// The panel's box over `content`, when the viewer is open.
     pub(super) fn viewer_panel(&self, content: Rect) -> Option<Rect> {
         self.viewer_layout(content).map(|layout| layout.panel)
+    }
+
+    /// The viewer's picture box `[x, y, w, h]` in window pixels, when it is open.
+    #[must_use]
+    pub fn viewer_picture_box(&self) -> Option<[f32; 4]> {
+        let placed = super::dock::layout(&self.root, super::view_rect(self.viewport));
+        let content = placed.leaves.iter().find(|leaf| leaf.leaf == super::Leaf::Viewport)?.content;
+        let layout = self.viewer_layout(content)?;
+        Some([layout.area.x, layout.area.y, layout.area.w, layout.area.h])
     }
 
     /// The viewport's content box, when the layout has one.

@@ -247,6 +247,19 @@ pub fn publish_mesh(mesh: &MeshInspection) {
 pub fn command_specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
+            name: "select".into(),
+            description: "Select one object in the editor, so the Selection panel shows its bill. kind is floor, wall, solid, light or model. Give id (index:generation from list_entities) or name. The editor runs this as a drive.".into(),
+            schema: object_schema(
+                &["kind"],
+                &[
+                    ("kind", "floor, wall, solid, light or model."),
+                    ("id", "The entity id from list_entities (index:generation)."),
+                    ("name", "The object's name in the editor."),
+                    ("scene", "An open scene by name. The scene in view when left out."),
+                ],
+            ),
+        },
+        CommandSpec {
             name: "list_entities".into(),
             description: "Every placed object and each mesh of the open model: id, name, transform, components. A scene id is index:generation and stays until that object is removed.".into(),
             schema: object_schema(&[], &[("scene", "An open scene by name. The scene in view when left out."),]),
