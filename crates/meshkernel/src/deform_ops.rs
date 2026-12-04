@@ -178,6 +178,58 @@ impl Mesh {
         Ok(moved)
     }
 
+    /// Shrinkwrap the selection onto `target`, then carry the move out to
+    /// the vertices around it: one within `radius` of a moved vertex takes
+    /// that vertex's move, faded by a smooth falloff and held by the mask.
+    /// The target's own vertices stay.
+    ///
+    /// # Errors
+    /// As `shrinkwrap`, or a radius that is not above 0.
+    pub fn shrinkwrap_blend(
+        &mut self,
+        target: &str,
+        offset: f64,
+        radius: f64,
+    ) -> Result<usize, String> {
+        if !(radius > 0.0 && radius.is_finite()) {
+            return Err("the falloff radius is above 0".into());
+        }
+        let before = self.model.vertices.clone();
+        let chosen = self.selected_or_error()?;
+        let moved = self.shrinkwrap(target, offset)?;
+        let members = self.part_vertices(target, true)?;
+        let shifts: Vec<(V3, V3)> = chosen
+            .iter()
+            .filter_map(|v| {
+                Some((
+                    before.get(v).copied()?,
+                    sub(
+                        self.model.vertices.get(v).copied()?,
+                        before.get(v).copied()?,
+                    ),
+                ))
+            })
+            .collect();
+        let around: Vec<u64> = before
+            .keys()
+            .copied()
+            .filter(|v| !chosen.contains(v) && !members.contains(v))
+            .collect();
+        for v in around {
+            let p = before[&v];
+            let nearest = shifts
+                .iter()
+                .map(|(q, d)| (length(sub(p, *q)), *d))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((dist, d)) = nearest.filter(|(dist, _)| *dist < radius) {
+                let t = 1.0 - dist / radius;
+                let w = t * t * (3.0 - 2.0 * t) * self.freedom(v);
+                self.model.vertices.insert(v, add(p, scale(d, w)));
+            }
+        }
+        Ok(moved)
+    }
+
     /// Round the selection toward a cylinder: about the line through its
     /// centre along `axis`, each vertex moves `factor` of the way to the
     /// mean distance from that line (or to `radius`). Vertices nearer the line than half the
@@ -185,7 +237,12 @@ impl Mesh {
     ///
     /// # Errors
     /// Nothing selected, a factor outside 0 to 1, or an axis of zero length.
-    pub fn to_cylinder(&mut self, factor: f64, axis: V3, radius: Option<f64>) -> Result<(), String> {
+    pub fn to_cylinder(
+        &mut self,
+        factor: f64,
+        axis: V3,
+        radius: Option<f64>,
+    ) -> Result<(), String> {
         if !(0.0..=1.0).contains(&factor) {
             return Err("the factor is 0 to 1".into());
         }

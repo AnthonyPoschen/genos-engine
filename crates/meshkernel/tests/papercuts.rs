@@ -1,0 +1,101 @@
+//! Boundary selection, saved selections, shrinkwrap falloff, inset names
+//! and the feature close-up.
+
+use genos_json::{parse, Value};
+use genos_meshkernel::document::Documents;
+use genos_meshkernel::primitives;
+
+fn open() -> Documents {
+    let mut docs = Documents::new();
+    let mesh = primitives::cuboid([1.0, 1.0, 1.0]).unwrap_or_default();
+    docs.open("c", mesh).ok();
+    docs
+}
+
+fn run(docs: &mut Documents, command: &str) -> Result<Value, String> {
+    let value = parse(command).unwrap_or(Value::Null);
+    docs.execute("c", "agent", &value, None)
+        .map_err(|e| format!("{e:?}"))
+}
+
+fn count(reply: &Value) -> f64 {
+    let inner = reply.get("reply").unwrap_or(reply);
+    inner
+        .get("vertices")
+        .and_then(Value::as_f64)
+        .unwrap_or(-1.0)
+}
+
+#[test]
+fn a_hole_rim_is_the_boundary_and_a_saved_selection_comes_back() {
+    let mut docs = open();
+    let cut = r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"box","min":[-1,-1,0.2],"max":[1,1,1]},{"command":"select_delete"},{"command":"select_mode","mode":"vertex"}]"#;
+    assert!(run(&mut docs, cut).is_ok());
+    let rim = count(&run(&mut docs, r#"{"command":"select_boundary"}"#).unwrap_or(Value::Null));
+    assert!(rim > 0.0, "the rim is selected");
+    let by =
+        count(&run(&mut docs, r#"{"command":"select","by":"boundary"}"#).unwrap_or(Value::Null));
+    assert!((by - rim).abs() < 0.5);
+    assert!(run(&mut docs, r#"{"command":"selection_save","name":"rim"}"#).is_ok());
+    assert!(run(&mut docs, r#"{"command":"select","by":"none"}"#).is_ok());
+    let back = count(
+        &run(&mut docs, r#"{"command":"selection_load","name":"rim"}"#).unwrap_or(Value::Null),
+    );
+    assert!((back - rim).abs() < 0.5);
+    assert!(run(&mut docs, r#"{"command":"selection_load","name":"nope"}"#).is_err());
+}
+
+#[test]
+fn inset_takes_thickness_or_amount_and_render_frames_a_feature() {
+    let mut docs = open();
+    let pick = r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"box","min":[-1,-1,0.2],"max":[1,1,1]}]"#;
+    assert!(run(&mut docs, pick).is_ok());
+    assert!(run(&mut docs, r#"{"command":"select_inset","thickness":0.05}"#).is_ok());
+    assert!(run(
+        &mut docs,
+        r#"{"command":"select_inset_region","amount":0.02}"#
+    )
+    .is_ok());
+    let png = std::env::temp_dir().join("feature-closeup.png");
+    let shot = format!(
+        r#"{{"command":"render_view","frame":"feature","center":[0,0,0.5],"radius":0.2,"size":64,"png":"{}"}}"#,
+        png.display()
+    );
+    assert!(run(&mut docs, &shot).is_ok());
+    assert!(run(
+        &mut docs,
+        r#"{"command":"render_view","frame":"feature","size":64}"#
+    )
+    .is_err());
+}
+
+#[test]
+fn shrinkwrap_with_falloff_carries_the_ring_around() {
+    let mut mesh = primitives::uv_sphere(0.8, 24, 12).unwrap_or_default();
+    let ball: Vec<u64> = mesh.model.vertices.keys().copied().collect();
+    assert!(mesh.add_part("ball", None, &ball, &[]).is_ok());
+    let mut skin = primitives::grid(2.0, 2.0, 20, 20).unwrap_or_default();
+    for p in skin.model.vertices.values_mut() {
+        *p = [p[0], p[2], 1.2];
+    }
+    let skin_ids = mesh.append(&skin).added_vertices;
+    let at =
+        |m: &genos_meshkernel::Mesh, v: &u64| m.model.vertices.get(v).copied().unwrap_or([0.0; 3]);
+    mesh.selection.vertices = skin_ids
+        .iter()
+        .copied()
+        .filter(|v| at(&mesh, v)[0].hypot(at(&mesh, v)[1]) < 0.2)
+        .collect();
+    let near: Vec<u64> = skin_ids
+        .iter()
+        .copied()
+        .filter(|v| (0.25..0.35).contains(&at(&mesh, v)[0].hypot(at(&mesh, v)[1])))
+        .collect();
+    assert_ne!(near.len(), 0);
+    let before: f64 = near.iter().map(|v| at(&mesh, v)[2]).sum();
+    assert!(mesh.shrinkwrap_blend("ball", 0.0, 0.5).is_ok());
+    let after: f64 = near.iter().map(|v| at(&mesh, v)[2]).sum();
+    assert!(after < before - 1e-3, "the ring around followed");
+    assert!(mesh.shrinkwrap_blend("ball", 0.0, 0.0).is_err());
+}
+
