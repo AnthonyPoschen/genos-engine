@@ -1511,6 +1511,28 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             only(command, &["command"])?;
             checkpoint_json(mesh)
         }
+        "select_outline" => {
+            only(command, &["command"])?;
+            let chosen = mesh.selection.faces.clone();
+            if chosen.is_empty() {
+                return Err("select_outline needs selected faces".into());
+            }
+            let mut uses: std::collections::BTreeMap<[u64; 2], usize> = std::collections::BTreeMap::new();
+            for f in &chosen {
+                if let Some(c) = mesh.model.faces.get(f) {
+                    for i in 0..c.len() {
+                        let (a, b) = (c[i], c[(i + 1) % c.len()]);
+                        *uses.entry(if a < b { [a, b] } else { [b, a] }).or_insert(0) += 1;
+                    }
+                }
+            }
+            let edges: std::collections::BTreeSet<[u64; 2]> =
+                uses.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect();
+            let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
+            mesh.set_select_mode(crate::select::Mode::Vertex);
+            mesh.apply_selection(crate::select::SetOp::Set, verts, edges, std::collections::BTreeSet::new());
+            selection_json(mesh, false)
+        }
         "selection_save" => {
             only(command, &["command", "name"])?;
             let name = text(command, "name")?.to_owned();

@@ -146,3 +146,24 @@ fn a_sphere_selection_takes_three_radii_as_an_ellipsoid() {
         .execute("g", "agent", &parse(bad).unwrap_or(Value::Null), None)
         .is_err());
 }
+
+#[test]
+fn the_outline_of_a_face_patch_is_its_border_loop() {
+    let mut docs = Documents::new();
+    docs.open("g", primitives::grid(2.0, 2.0, 10, 10).unwrap_or_default())
+        .ok();
+    let mut go = |text: &str| docs.execute("g", "agent", &parse(text).unwrap_or(Value::Null), None);
+    assert!(go(r#"{"command":"select_mode","mode":"face"}"#).is_ok());
+    assert!(
+        go(r#"{"command":"select","by":"box","min":[-0.41,-1,-0.41],"max":[0.41,1,0.41]}"#).is_ok()
+    );
+    let rim = count(&go(r#"{"command":"select_outline"}"#).unwrap_or(Value::Null));
+    assert!(
+        (rim - 16.0).abs() < 0.5,
+        "a 4 by 4 patch has a 16-vertex rim: {rim}"
+    );
+    let none = r#"[{"command":"select","by":"none"},{"command":"select_outline"}]"#;
+    assert!(docs
+        .execute("g", "agent", &parse(none).unwrap_or(Value::Null), None)
+        .is_err());
+}
