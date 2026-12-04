@@ -2,7 +2,15 @@
 
 #![expect(clippy::expect_used, reason = "tests fail by panicking")]
 
-use genos_meshcheck::{parse, run, Options, Report};
+use genos_meshcheck::{parse, run, Model, Options, Report};
+
+fn nth(i: usize) -> u64 {
+    u64::try_from(i).unwrap_or(0)
+}
+
+fn frac(i: usize) -> f64 {
+    f64::from(u32::try_from(i).unwrap_or(0))
+}
 
 const FACES: [(u32, [u32; 4]); 6] = [
     (1, [1, 4, 3, 2]),
@@ -73,6 +81,8 @@ fn good_weight() -> String {
 fn report(text: &str) -> Report {
     let options = Options {
         pose_stretch_limit: 10.0,
+        pose_volume_limit: 0.0,
+        pose_twist_limit: f64::INFINITY,
         ..Options::default()
     };
     run(&parse(text).expect("the fixture parses"), &options)
@@ -191,5 +201,198 @@ fn the_report_is_json_and_text() {
             .contains("FAIL skin: 1 vertices with no weights"),
         "{}",
         r.summary()
+    );
+}
+
+fn tube_rings(mid_blend: bool) -> Model {
+    // 8-sided tube along Y, three rings at y = -1, 0, 1, radius 1.
+    let mut model = Model::default();
+    let mut id = 1u64;
+    let mut rings = [[0u64; 8]; 3];
+    for (r, y) in [-1.0, 0.0, 1.0].into_iter().enumerate() {
+        for (i, slot) in rings[r].iter_mut().enumerate() {
+            let a = std::f64::consts::TAU * frac(i) / 8.0;
+            model.vertices.insert(id, [a.cos(), y, a.sin()]);
+            *slot = id;
+            id += 1;
+        }
+    }
+    let mut face = 1u64;
+    for r in 0..2 {
+        for i in 0..8 {
+            let j = (i + 1) % 8;
+            model.faces.insert(
+                face,
+                vec![rings[r][i], rings[r + 1][i], rings[r + 1][j], rings[r][j]],
+            );
+            face += 1;
+        }
+    }
+    // caps
+    model
+        .faces
+        .insert(face, rings[2].into_iter().rev().collect());
+    face += 1;
+    model.faces.insert(face, rings[0].into_iter().collect());
+    model.bones = vec![
+        genos_meshcheck::model::Bone {
+            name: "root".into(),
+            parent: None,
+            position: [0.0, -1.0, 0.0],
+            tail: Some([0.0, 0.0, 0.0]),
+        },
+        genos_meshcheck::model::Bone {
+            name: "upper".into(),
+            parent: Some("root".into()),
+            position: [0.0, 0.0, 0.0],
+            tail: Some([0.0, 1.0, 0.0]),
+        },
+    ];
+    let w = |bone: &str, weight: f64| genos_meshcheck::model::Influence {
+        bone: bone.into(),
+        weight,
+    };
+    for &v in &rings[0] {
+        model.weights.insert(v, vec![w("root", 1.0)]);
+    }
+    for &v in &rings[2] {
+        model.weights.insert(v, vec![w("upper", 1.0)]);
+    }
+    for &v in &rings[1] {
+        if mid_blend {
+            model
+                .weights
+                .insert(v, vec![w("root", 0.5), w("upper", 0.5)]);
+        } else {
+            model.weights.insert(v, vec![w("root", 1.0)]);
+        }
+    }
+    model
+}
+
+fn box_model(bone_from: [f64; 3], bone_to: [f64; 3]) -> Model {
+    let mut model = Model::default();
+    let points = [
+        [-1.0, -1.0, -1.0],
+        [1.0, -1.0, -1.0],
+        [1.0, 1.0, -1.0],
+        [-1.0, 1.0, -1.0],
+        [-1.0, -1.0, 1.0],
+        [1.0, -1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [-1.0, 1.0, 1.0],
+    ];
+    for (i, p) in points.iter().enumerate() {
+        model.vertices.insert(nth(i + 1), *p);
+    }
+    let faces = [
+        [1, 4, 3, 2],
+        [5, 6, 7, 8],
+        [1, 5, 8, 4],
+        [2, 3, 7, 6],
+        [1, 2, 6, 5],
+        [4, 8, 7, 3],
+    ];
+    for (i, c) in faces.iter().enumerate() {
+        model.faces.insert(nth(i + 1), c.to_vec());
+    }
+    model.bones = vec![genos_meshcheck::model::Bone {
+        name: "root".into(),
+        parent: None,
+        position: bone_from,
+        tail: Some(bone_to),
+    }];
+    for id in 1..=8 {
+        model.weights.insert(
+            id,
+            vec![genos_meshcheck::model::Influence {
+                bone: "root".into(),
+                weight: 1.0,
+            }],
+        );
+    }
+    model
+}
+
+#[test]
+fn a_blended_joint_fails_the_candy_wrapper_and_a_hard_joint_passes() {
+    let bad = run(
+        &tube_rings(true),
+        &Options {
+            pose_stretch_limit: 10.0,
+            pose_volume_limit: 0.0,
+            pose_twist_limit: 2.0,
+            ..Options::default()
+        },
+    );
+    assert!(
+        bad.pose.worst_twist.as_ref().is_some_and(|t| t.ratio > 2.0),
+        "blended mid-ring should collapse, got {:?}",
+        bad.pose.worst_twist
+    );
+    assert!(
+        bad.failures.iter().any(|f| f.contains("candy-wrapper")),
+        "{:?}",
+        bad.failures
+    );
+    let good = run(
+        &tube_rings(false),
+        &Options {
+            pose_stretch_limit: 10.0,
+            pose_volume_limit: 0.0,
+            pose_twist_limit: 2.0,
+            ..Options::default()
+        },
+    );
+    assert!(
+        good.pose
+            .worst_twist
+            .as_ref()
+            .is_none_or(|t| t.ratio <= 2.0),
+        "hard weights should keep the radius, got {:?}",
+        good.pose.worst_twist
+    );
+    assert!(
+        !good.failures.iter().any(|f| f.contains("candy-wrapper")),
+        "{:?}",
+        good.failures
+    );
+}
+
+#[test]
+fn an_aligned_bone_passes_fit_and_an_offset_bone_fails() {
+    let aligned = run(
+        &box_model([0.0, -1.0, 0.0], [0.0, 1.0, 0.0]),
+        &Options::default(),
+    );
+    let bone = aligned.fit.bones.first().expect("a bone");
+    assert!(aligned.fit.closed);
+    assert!(
+        bone.outside_fraction < 0.05,
+        "outside {}",
+        bone.outside_fraction
+    );
+    assert!(
+        !aligned.failures.iter().any(|f| f.starts_with("fit:")),
+        "{:?}",
+        aligned.failures
+    );
+    let offset = run(
+        &box_model([3.0, -1.0, 0.0], [3.0, 1.0, 0.0]),
+        &Options::default(),
+    );
+    let bone = offset.fit.bones.first().expect("a bone");
+    assert!(
+        bone.outside_fraction > 0.9,
+        "outside {}",
+        bone.outside_fraction
+    );
+    assert!(
+        offset
+            .failures
+            .iter()
+            .any(|f| f.starts_with("fit:") && f.contains("outside")),
+        "{:?}",
+        offset.failures
     );
 }

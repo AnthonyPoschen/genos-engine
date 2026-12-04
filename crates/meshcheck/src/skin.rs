@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::{length, sub, Bone, Model};
+use crate::model::{count, length, sub, Bone, Model};
 
 /// Weights summing within this of 1 are normalised.
 const SUM_TOLERANCE: f64 = 1e-3;
@@ -66,14 +66,55 @@ pub struct EdgeStretch {
     pub ratio: f64,
 }
 
+/// Volume of the mesh after a stress pose, as a fraction of rest volume.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VolumeLoss {
+    pub bone: String,
+    pub pose: String,
+    /// Posed signed volume over rest volume. Below 1 is a loss.
+    pub ratio: f64,
+}
+
+/// A twist about a bone that pulled joint vertices inward (the candy-wrapper).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TwistLoss {
+    pub bone: String,
+    /// Rest joint radius over posed joint radius. Above 1 is a collapse.
+    pub ratio: f64,
+    pub vertices: usize,
+}
+
 /// The pose stress test.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pose {
     pub poses: usize,
     pub edges_over_limit: usize,
     /// The worst edge per bone, worst first, for bones that stretch at all.
     pub worst_per_bone: Vec<EdgeStretch>,
     pub limit: f64,
+    pub volume_limit: f64,
+    pub volume_rest: f64,
+    /// The stress pose that lost the most volume, when rest volume is positive.
+    pub worst_volume: Option<VolumeLoss>,
+    pub twist_limit: f64,
+    /// The bone whose 180-degree twist collapsed the joint radius most.
+    pub worst_twist: Option<TwistLoss>,
+}
+
+impl Default for Pose {
+    fn default() -> Self {
+        Self {
+            poses: 0,
+            edges_over_limit: 0,
+            worst_per_bone: Vec::new(),
+            limit: 1.5,
+            volume_limit: 0.5,
+            volume_rest: 0.0,
+            worst_volume: None,
+            twist_limit: 2.0,
+            worst_twist: None,
+        }
+    }
 }
 
 type Matrix = [[f64; 4]; 3];
@@ -129,8 +170,49 @@ fn about(degrees: [f64; 3], pivot: [f64; 3]) -> Matrix {
     m
 }
 
-/// The skinning matrix of every bone for `rotations` (bone name to euler degrees).
-fn skinning(bones: &[Bone], rotations: &BTreeMap<&str, [f64; 3]>) -> BTreeMap<String, Matrix> {
+/// Rotation by `degrees` about `axis` through `pivot`.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the rotation axis and matrix use short geometric names"
+)]
+fn about_axis(degrees: f64, axis: [f64; 3], pivot: [f64; 3]) -> Matrix {
+    let len = length(axis);
+    let k = if len < 1e-12 {
+        [0.0, 1.0, 0.0]
+    } else {
+        [axis[0] / len, axis[1] / len, axis[2] / len]
+    };
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let t = 1.0 - cos;
+    let (x, y, z) = (k[0], k[1], k[2]);
+    let mut m = [
+        [
+            t * x * x + cos,
+            t * x * y - sin * z,
+            t * x * z + sin * y,
+            0.0,
+        ],
+        [
+            t * y * x + sin * z,
+            t * y * y + cos,
+            t * y * z - sin * x,
+            0.0,
+        ],
+        [
+            t * z * x - sin * y,
+            t * z * y + sin * x,
+            t * z * z + cos,
+            0.0,
+        ],
+    ];
+    let turned = apply(&m, pivot);
+    for r in 0..3 {
+        m[r][3] = pivot[r] - turned[r];
+    }
+    m
+}
+
+fn skinning_local(bones: &[Bone], locals: &BTreeMap<&str, Matrix>) -> BTreeMap<String, Matrix> {
     let mut out: BTreeMap<String, Matrix> = BTreeMap::new();
     for _ in 0..=bones.len() {
         if out.len() == bones.len() {
@@ -148,13 +230,26 @@ fn skinning(bones: &[Bone], rotations: &BTreeMap<&str, [f64; 3]>) -> BTreeMap<St
                     None => IDENTITY,
                 },
             };
-            let local = rotations
-                .get(bone.name.as_str())
-                .map_or(IDENTITY, |r| about(*r, bone.position));
+            let local = locals.get(bone.name.as_str()).copied().unwrap_or(IDENTITY);
             out.insert(bone.name.clone(), multiply(&parent, &local));
         }
     }
     out
+}
+
+/// The skinning matrix of every bone for `rotations` (bone name to euler degrees).
+fn skinning(bones: &[Bone], rotations: &BTreeMap<&str, [f64; 3]>) -> BTreeMap<String, Matrix> {
+    let locals: BTreeMap<&str, Matrix> = rotations
+        .iter()
+        .map(|(&name, &degrees)| {
+            let pivot = bones
+                .iter()
+                .find(|b| b.name == name)
+                .map_or([0.0; 3], |b| b.position);
+            (name, about(degrees, pivot))
+        })
+        .collect();
+    skinning_local(bones, &locals)
 }
 
 fn distance_to_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -397,10 +492,20 @@ impl Skin {
 }
 
 /// Run the stress poses and report where edges change length by more than `limit`.
+/// Volume and candy-wrapper use the crate defaults (half the rest volume, a 2× joint collapse).
 #[must_use]
 pub fn stress(model: &Model, limit: f64) -> Pose {
+    let defaults = Pose::default();
+    stress_limits(model, limit, defaults.volume_limit, defaults.twist_limit)
+}
+
+/// As [`stress`], with limits for volume loss and a 180-degree twist about each bone.
+#[must_use]
+pub fn stress_limits(model: &Model, limit: f64, volume_limit: f64, twist_limit: f64) -> Pose {
     let mut out = Pose {
         limit,
+        volume_limit,
+        twist_limit,
         ..Pose::default()
     };
     if model.bones.is_empty() || model.weights.is_empty() {
@@ -431,6 +536,7 @@ pub fn stress(model: &Model, limit: f64) -> Pose {
                 let matrices = skinning(&model.bones, &rotations);
                 let posed = posed_vertices(model, &matrices);
                 out.poses += 1;
+                record_volume(&mut out, model, &posed, &bone.name, &pose_name);
                 for &(a, b) in &edges {
                     let (rest, now) = (
                         length(sub(model.vertices[&a], model.vertices[&b])),
@@ -471,7 +577,161 @@ pub fn stress(model: &Model, limit: f64) -> Pose {
     let mut list: Vec<EdgeStretch> = worst.into_values().collect();
     list.sort_by(|a, b| b.ratio.total_cmp(&a.ratio).then(a.bone.cmp(&b.bone)));
     out.worst_per_bone = list;
+    record_twists(model, &mut out);
     out
+}
+
+fn signed_volume(
+    faces: &std::collections::BTreeMap<u64, Vec<u64>>,
+    vertices: &BTreeMap<u64, [f64; 3]>,
+) -> f64 {
+    let mut total = 0.0;
+    for corners in faces.values() {
+        let p: Vec<[f64; 3]> = corners
+            .iter()
+            .filter_map(|c| vertices.get(c).copied())
+            .collect();
+        for k in 1..p.len().saturating_sub(1) {
+            let (a, b, c) = (p[0], p[k], p[k + 1]);
+            let cross = [
+                b[1] * c[2] - b[2] * c[1],
+                b[2] * c[0] - b[0] * c[2],
+                b[0] * c[1] - b[1] * c[0],
+            ];
+            total += (a[0] * cross[0] + a[1] * cross[1] + a[2] * cross[2]) / 6.0;
+        }
+    }
+    total
+}
+
+fn record_volume(
+    out: &mut Pose,
+    model: &Model,
+    posed: &BTreeMap<u64, [f64; 3]>,
+    bone: &str,
+    pose: &str,
+) {
+    if out.volume_rest == 0.0 && out.worst_volume.is_none() {
+        out.volume_rest = signed_volume(&model.faces, &model.vertices);
+    }
+    if out.volume_rest <= 1e-12 {
+        return;
+    }
+    let ratio = signed_volume(&model.faces, posed) / out.volume_rest;
+    if out.worst_volume.as_ref().is_none_or(|w| {
+        ratio < w.ratio - 1e-12 || ((ratio - w.ratio).abs() <= 1e-12 && bone < w.bone.as_str())
+    }) {
+        out.worst_volume = Some(VolumeLoss {
+            bone: bone.to_owned(),
+            pose: pose.to_owned(),
+            ratio,
+        });
+    }
+}
+
+fn bone_axis(bone: &Bone, bones: &[Bone]) -> [f64; 3] {
+    if let Some(tail) = bone.tail {
+        let d = sub(tail, bone.position);
+        if length(d) > 1e-12 {
+            return d;
+        }
+    }
+    if let Some(parent) = bone.parent.as_deref() {
+        if let Some(p) = bones.iter().find(|b| b.name == parent) {
+            let d = sub(bone.position, p.position);
+            if length(d) > 1e-12 {
+                return d;
+            }
+        }
+    }
+    if let Some(child) = bones
+        .iter()
+        .find(|b| b.parent.as_deref() == Some(bone.name.as_str()))
+    {
+        let d = sub(child.position, bone.position);
+        if length(d) > 1e-12 {
+            return d;
+        }
+    }
+    [0.0, 1.0, 0.0]
+}
+
+fn distance_to_line(p: [f64; 3], origin: [f64; 3], axis: [f64; 3]) -> f64 {
+    let d = sub(p, origin);
+    let len = length(axis);
+    if len < 1e-12 {
+        return length(d);
+    }
+    let k = [axis[0] / len, axis[1] / len, axis[2] / len];
+    let along = d[0] * k[0] + d[1] * k[1] + d[2] * k[2];
+    length(sub(d, [k[0] * along, k[1] * along, k[2] * along]))
+}
+
+fn joint_vertices(model: &Model, bone: &str) -> Vec<u64> {
+    model
+        .weights
+        .iter()
+        .filter_map(|(&id, list)| {
+            let on_bone = list
+                .iter()
+                .find(|i| i.bone == bone)
+                .is_some_and(|i| i.weight > 0.05);
+            let on_other = list.iter().any(|i| i.bone != bone && i.weight > 0.05);
+            (on_bone && on_other).then_some(id)
+        })
+        .collect()
+}
+
+fn mean_radius(
+    ids: &[u64],
+    vertices: &BTreeMap<u64, [f64; 3]>,
+    origin: [f64; 3],
+    axis: [f64; 3],
+) -> Option<f64> {
+    let mut sum = 0.0;
+    let mut n = 0usize;
+    for id in ids {
+        let Some(&p) = vertices.get(id) else {
+            continue;
+        };
+        sum += distance_to_line(p, origin, axis);
+        n += 1;
+    }
+    (n >= 3).then_some(sum / count(n))
+}
+
+fn record_twists(model: &Model, out: &mut Pose) {
+    for bone in model.bones.iter().filter(|b| b.parent.is_some()) {
+        let ring = joint_vertices(model, &bone.name);
+        let axis = bone_axis(bone, &model.bones);
+        let Some(rest) = mean_radius(&ring, &model.vertices, bone.position, axis) else {
+            continue;
+        };
+        if rest <= 1e-12 {
+            continue;
+        }
+        let locals = BTreeMap::from([(bone.name.as_str(), about_axis(180.0, axis, bone.position))]);
+        let posed = posed_vertices(model, &skinning_local(&model.bones, &locals));
+        let Some(now) = mean_radius(&ring, &posed, bone.position, axis) else {
+            continue;
+        };
+        let ratio = if now > 1e-12 {
+            rest / now
+        } else {
+            f64::INFINITY
+        };
+        if ratio > 1.0 + 1e-9
+            && out.worst_twist.as_ref().is_none_or(|w| {
+                ratio > w.ratio + 1e-12 || ((ratio - w.ratio).abs() <= 1e-12 && bone.name < w.bone)
+            })
+        {
+            out.worst_twist = Some(TwistLoss {
+                bone: bone.name.clone(),
+                ratio,
+                vertices: ring.len(),
+            });
+        }
+    }
 }
 
 fn posed_vertices(model: &Model, matrices: &BTreeMap<String, Matrix>) -> BTreeMap<u64, [f64; 3]> {
@@ -506,7 +766,8 @@ impl Pose {
     /// Compact failures: the bones whose worst edge is over the limit.
     #[must_use]
     pub fn failures(&self) -> Vec<String> {
-        self.worst_per_bone
+        let mut out: Vec<String> = self
+            .worst_per_bone
             .iter()
             .filter(|w| w.ratio > self.limit)
             .take(WORST)
@@ -516,7 +777,27 @@ impl Pose {
                     w.bone, w.pose, w.edge[0], w.edge[1], w.ratio
                 )
             })
-            .collect()
+            .collect();
+        if let Some(v) = &self.worst_volume {
+            if self.volume_limit.is_finite()
+                && self.volume_limit > 0.0
+                && v.ratio < self.volume_limit
+            {
+                out.push(format!(
+                    "{} {}: volume {:.2}x, below {:.2}x",
+                    v.bone, v.pose, v.ratio, self.volume_limit
+                ));
+            }
+        }
+        if let Some(t) = &self.worst_twist {
+            if self.twist_limit.is_finite() && t.ratio > self.twist_limit {
+                out.push(format!(
+                    "{}: candy-wrapper {:.2}x at the joint, over {:.2}x",
+                    t.bone, t.ratio, self.twist_limit
+                ));
+            }
+        }
+        out
     }
 
     /// The most any edge changed, for a headline.
