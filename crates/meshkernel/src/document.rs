@@ -253,6 +253,11 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
             }
             checked(&mesh.subdivide(levels, &creases)?, mesh)
         }
+        "undo" | "redo" => {
+            return Err(format!(
+                "{name} is not a document command; use the mesh.doc_undo tool ({{\"name\", \"steps\"?, \"redo\"?}})"
+            ))
+        }
         other => return Err(format!("{other} is not a native command")),
     };
     Ok((name.to_owned(), reply))
