@@ -190,7 +190,7 @@ pub fn extract(bytes: &[u8], options: Extract) -> Result<(usize, usize, Vec<u8>)
     for _ in 0..options.open {
         mask = morph(&mask, cw, ch, true);
     }
-    let mask = largest_component(&mask, cw, ch);
+    let mask = fill_holes(&largest_component(&mask, cw, ch), cw, ch);
     let (mut x0, mut y0, mut x1, mut y1) = (cw, ch, 0, 0);
     for y in 0..ch {
         for x in 0..cw {
@@ -276,6 +276,44 @@ fn largest_component(mask: &[u8], width: usize, height: usize) -> Vec<u8> {
         .iter()
         .map(|l| u8::from(best > 0 && *l == best))
         .collect()
+}
+
+/// Fill background enclosed by the figure: a silhouette has no holes that
+/// don't reach the image border.
+fn fill_holes(mask: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let mut outside = vec![false; width * height];
+    let mut stack: Vec<usize> = (0..width * height)
+        .filter(|&i| {
+            let (x, y) = (i % width, i / width);
+            mask[i] == 0 && (x == 0 || y == 0 || x + 1 == width || y + 1 == height)
+        })
+        .collect();
+    for i in &stack {
+        outside[*i] = true;
+    }
+    while let Some(i) = stack.pop() {
+        let (x, y) = (i % width, i / width);
+        let mut near = Vec::with_capacity(4);
+        if x > 0 {
+            near.push(i - 1);
+        }
+        if x + 1 < width {
+            near.push(i + 1);
+        }
+        if y > 0 {
+            near.push(i - width);
+        }
+        if y + 1 < height {
+            near.push(i + width);
+        }
+        for n in near {
+            if mask[n] == 0 && !outside[n] {
+                outside[n] = true;
+                stack.push(n);
+            }
+        }
+    }
+    outside.iter().map(|o| u8::from(!o)).collect()
 }
 
 /// Grid columns and rows for a window, at least one each.

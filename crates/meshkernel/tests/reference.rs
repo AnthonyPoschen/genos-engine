@@ -111,3 +111,19 @@ fn side_view_reads_depth() {
         .map_or(0.0, |s| s.iou);
     assert!(iou > 0.95, "iou {iou}");
 }
+
+#[test]
+fn enclosed_background_is_filled() {
+    let mut rgb = vec![40u8; 32 * 32 * 3];
+    for y in 4..28 {
+        for x in 4..28 {
+            if !(10..20).contains(&x) || !(10..20).contains(&y) {
+                let i = (y * 32 + x) * 3;
+                rgb[i..i + 3].copy_from_slice(&[200, 200, 205]);
+            }
+        }
+    }
+    let (w, h, cells) = extract(&raster::png(&rgb, 32, 32), Extract::default()).unwrap_or_default();
+    assert_eq!((w, h), (24, 24));
+    assert_eq!(cells.iter().filter(|c| **c > 0).count(), 576);
+}
