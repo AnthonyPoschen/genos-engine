@@ -268,6 +268,10 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
             let [a, b] = edge[..] else { return Err("edge is two vertex ids".into()) };
             changed(&mesh.loop_cut([a, b], number(command, "position", 0.5)?)?)
         }
+        "bevel_edges" => {
+            only(command, &["command", "edges", "width"])?;
+            changed(&mesh.bevel_edges(&edge_pairs(command, "edges")?, number(command, "width", 0.0)?)?)
+        }
         other => return Err(format!("{other} is not a native command")),
     };
     Ok((name.to_owned(), reply))
@@ -394,6 +398,16 @@ fn count(value: &Value, key: &str, default: u32) -> Result<u32, String> {
 fn ids(value: &Value, key: &str) -> Result<Vec<u64>, String> {
     let items = value.get(key).and_then(Value::as_array).ok_or_else(|| format!("{key} is a list of ids"))?;
     items.iter().map(|v| v.as_u64().ok_or_else(|| format!("{key} is a list of ids"))).collect()
+}
+
+fn edge_pairs(value: &Value, key: &str) -> Result<Vec<[u64; 2]>, String> {
+    let list = value.get(key).and_then(Value::as_array).ok_or_else(|| format!("{key} is a list of [vertex, vertex] pairs"))?;
+    list.iter()
+        .map(|pair| match pair.as_array().map(|p| p.iter().map(Value::as_i64).collect::<Vec<_>>()).as_deref() {
+            Some([Some(a), Some(b)]) => Ok([u64::try_from(*a).map_err(|_| "vertex ids are not negative")?, u64::try_from(*b).map_err(|_| "vertex ids are not negative")?]),
+            _ => Err(format!("{key} is a list of [vertex, vertex] pairs")),
+        })
+        .collect()
 }
 
 fn vec3(value: &Value, key: &str, default: [f64; 3]) -> Result<[f64; 3], String> {
