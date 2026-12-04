@@ -35,6 +35,7 @@ mod surface_path;
 mod knife;
 mod layer_slide;
 mod outline_patch;
+pub mod trace;
 pub use outline_patch::{Inner, OutlinePatch};
 pub use layer_slide::Layer;
 pub use knife::Groove;

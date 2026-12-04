@@ -777,14 +777,88 @@ fn view_points(command: &Value, key: &str) -> Result<Vec<[f64; 2]>, String> {
         .collect()
 }
 
+/// Points traced for an outline: `[right, up]` in the view given by yaw,
+/// pitch and center, or, with `region`, pixels on that region's reference
+/// image carried into its view; with `mirror`, one half of each (the
+/// outline from the centre line round one side back to it, the parting from
+/// one end to the centre line), the other half mirrored.
+struct Traced {
+    camera: crate::shade::Camera,
+    outline: Vec<[f64; 2]>,
+    parting: Option<Vec<[f64; 2]>>,
+}
+
+fn traced_points(mesh: &Mesh, command: &Value) -> Result<Traced, String> {
+    let mirror = command.get("mirror").and_then(Value::as_bool) == Some(true);
+    let mut outline = view_points(command, "outline")?;
+    let mut parting = if command.get("parting").is_some() { Some(view_points(command, "parting")?) } else { None };
+    let camera = if let Some(name) = command.get("region").and_then(Value::as_str) {
+        let region = mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?;
+        let path = region.reference.as_deref().ok_or_else(|| format!("region {name} has no reference image"))?;
+        let size = crate::trace::image_size(path)?;
+        let carry = |pts: &[[f64; 2]]| pts.iter().map(|p| crate::trace::pixel_to_view(region, size, *p)).collect::<Vec<_>>();
+        outline = carry(&outline);
+        parting = parting.map(|p| carry(&p));
+        crate::shade::Camera { yaw: region.yaw, pitch: region.pitch, center: region.center, extent: region.radius }
+    } else {
+        crate::shade::Camera {
+            yaw: number(command, "yaw", 0.0)?,
+            pitch: number(command, "pitch", 0.0)?,
+            center: vec3(command, "center", [0.0; 3])?,
+            extent: 1.0,
+        }
+    };
+    if mirror {
+        outline = crate::trace::mirror_outline(&outline);
+        parting = parting.map(|p| crate::trace::mirror_line(&p));
+    }
+    Ok(Traced { camera, outline, parting })
+}
+
+fn outline_trace_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "region", "outline", "parting", "mirror", "png", "size", "yaw", "pitch", "center"])?;
+    let traced = traced_points(mesh, command)?;
+    let pairs = |pts: &[[f64; 2]]| array(pts.iter().map(|p| array(vec![float(p[0]), float(p[1])])).collect());
+    let mut written = Value::Null;
+    if let Some(path) = command.get("png").and_then(Value::as_str) {
+        let name = text(command, "region")?;
+        let region = mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?;
+        let spec = crate::regions::Focus {
+            center: region.center,
+            radius: region.radius,
+            yaw: region.yaw,
+            pitch: region.pitch,
+            size: usize::try_from(count(command, "size", 400)?).unwrap_or(400).clamp(64, 1024),
+            isolate: true,
+            reference: region.reference.clone(),
+            crop: region.crop,
+        };
+        let mut lines = vec![(traced.outline.clone(), true)];
+        if let Some(p) = &traced.parting {
+            lines.push((p.clone(), false));
+        }
+        std::fs::write(path, mesh.focus_png_marked(&spec, &lines)?).map_err(|e| format!("could not write {path}: {e}"))?;
+        written = string(path);
+    }
+    Ok(object([
+        ("outline", pairs(&traced.outline)),
+        ("parting", traced.parting.as_deref().map_or(Value::Null, pairs)),
+        ("yaw", float(traced.camera.yaw)),
+        ("pitch", float(traced.camera.pitch)),
+        ("center", array(traced.camera.center.iter().map(|c| float(*c)).collect())),
+        ("png", written),
+    ]))
+}
+
 fn outline_patch_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     only(
         command,
-        &["command", "outline", "parting", "parting_depth", "open", "yaw", "pitch", "center", "rings", "bulge", "depth"],
+        &["command", "outline", "parting", "parting_depth", "open", "yaw", "pitch", "center", "rings", "bulge", "depth", "region", "mirror", "taper"],
     )?;
-    let outline = view_points(command, "outline")?;
-    let inner = if command.get("parting").is_some() {
-        crate::Inner::Parting { line: view_points(command, "parting")?, depth: number(command, "parting_depth", 0.0)? }
+    let traced = traced_points(mesh, command)?;
+    let outline = traced.outline;
+    let inner = if let Some(line) = traced.parting {
+        crate::Inner::Parting { line, depth: number(command, "parting_depth", 0.0)? }
     } else if let Some(f) = command.get("open").and_then(Value::as_f64) {
         crate::Inner::Open(f)
     } else {
@@ -804,17 +878,13 @@ fn outline_patch_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Stri
     let xs: Vec<f64> = outline.iter().map(|p| p[0]).collect();
     let width = xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min);
     let patch = crate::OutlinePatch {
-        camera: crate::shade::Camera {
-            yaw: number(command, "yaw", 0.0)?,
-            pitch: number(command, "pitch", 0.0)?,
-            center: vec3(command, "center", [0.0; 3])?,
-            extent: 1.0,
-        },
+        camera: traced.camera,
         outline,
         inner,
         rings: usize::try_from(count(command, "rings", 4)?).unwrap_or(4),
         bulge,
         depth: number(command, "depth", width * 0.5)?,
+        taper: command.get("taper").and_then(Value::as_bool) != Some(false),
     };
     let change = mesh.outline_patch(&patch)?;
     Ok(object([
@@ -2078,6 +2148,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             with_selection(mesh, &change)
         }
         "outline_patch" => outline_patch_command(mesh, command)?,
+        "outline_trace" => outline_trace_command(mesh, command)?,
         "layer_along" => {
             only(command, &["command", "points", "height", "width", "soft"])?;
             let layer = crate::Layer {

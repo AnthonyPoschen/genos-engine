@@ -40,6 +40,10 @@ pub struct OutlinePatch {
     pub bulge: [f64; 2],
     /// How far behind the outline faces are cleared (world units).
     pub depth: f64,
+    /// Fade the bulge to nothing at the parting line's ends (lip and lid
+    /// corners); off for a groove whose sides stay full to its ends (a
+    /// philtrum, a panel seam).
+    pub taper: bool,
 }
 
 fn inside(point: [f64; 2], poly: &[[f64; 2]]) -> bool {
@@ -55,6 +59,18 @@ fn inside(point: [f64; 2], poly: &[[f64; 2]]) -> bool {
         j = i;
     }
     yes
+}
+
+/// Depth at `at` blended from points `(place, depth)`, nearest weighing most
+/// (inverse square distance): a smooth membrane over an outline.
+fn blend(points: &[([f64; 2], f64)], at: [f64; 2]) -> f64 {
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for (q, d) in points {
+        let w = 1.0 / ((q[0] - at[0]).powi(2) + (q[1] - at[1]).powi(2)).max(1e-14);
+        sum += w * d;
+        weight += w;
+    }
+    sum / weight.max(1e-300)
 }
 
 /// The point `fraction` (0 to 1) of the way along a polyline, by length.
@@ -122,15 +138,7 @@ impl Mesh {
                 let rim_flat: Vec<([f64; 2], f64)> = rim.iter().map(|p| (flat(*p), dot(sub(*p, cam.center), toward))).collect();
                 let pts: Vec<V3> = line
                     .iter()
-                    .map(|at| {
-                        let (mut sum, mut weight) = (0.0, 0.0);
-                        for (q, d) in &rim_flat {
-                            let w = 1.0 / ((q[0] - at[0]).powi(2) + (q[1] - at[1]).powi(2)).max(1e-12);
-                            sum += w * d;
-                            weight += w;
-                        }
-                        add(cam.center, add(add(scale(right, at[0]), scale(up, at[1])), scale(toward, sum / weight)))
-                    })
+                    .map(|at| add(cam.center, add(add(scale(right, at[0]), scale(up, at[1])), scale(toward, blend(&rim_flat, *at)))))
                     .collect();
                 Some((pts, *depth))
             }
@@ -250,6 +258,19 @@ impl Mesh {
                 Inner::Open(_) => (std::f64::consts::PI * t).sin() * 0.5,
             }
         };
+        // The rings lie on a smooth membrane spanning the border (its depth
+        // blended from the border's, nearest weighing most), not on straight
+        // runs from the border to the line, which fold along the corners of
+        // a short wide outline into a tent.
+        let (right, up, _) = patch.camera.axes();
+        let rim: Vec<([f64; 2], f64)> = border.iter().map(|p| (flat(*p), dot(sub(*p, patch.camera.center), toward))).collect();
+        let sink = parting.as_ref().map_or(0.0, |(_, d)| *d);
+        let membrane = |from: V3, to: V3, t: f64| {
+            let (a, b) = (flat(from), flat(to));
+            let at = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            let depth = blend(&rim, at) - sink * t * t;
+            add(patch.camera.center, add(add(scale(right, at[0]), scale(up, at[1])), scale(toward, depth)))
+        };
         let mut change = Change::default();
         let mut rings: Vec<Vec<u64>> = Vec::new();
         for k in 1..=last {
@@ -258,7 +279,7 @@ impl Mesh {
                 .stations
                 .iter()
                 .map(|st| {
-                    let p = add(lerp(st.from, st.to, t), scale(toward, st.bulge * height * lift(t)));
+                    let p = add(membrane(st.from, st.to, t), scale(toward, st.bulge * height * lift(t)));
                     let id = self.add_vertex(p);
                     change.added_vertices.push(id);
                     id
@@ -407,7 +428,7 @@ fn stations(border: &[V3], patch: &OutlinePatch, parting: Option<&(Vec<V3>, f64)
     // corners tuck in as lips and lids do.
     let inset = 0.6 / f64::from(u32::try_from(span.max(1)).unwrap_or(1)).max(1.0);
     let on_line = |f: f64| along(line, inset + (1.0 - 2.0 * inset) * f);
-    let taper = |f: f64| (std::f64::consts::PI * f).sin().max(0.0).sqrt();
+    let taper = |f: f64| if patch.taper { (std::f64::consts::PI * f).sin().max(0.0).sqrt() } else { 1.0 };
     let mut stations: Vec<Station> = fs
         .iter()
         .map(|f| Station { from: along(&pa, *f), to: on_line(*f), bulge: bulge_a * taper(*f) })

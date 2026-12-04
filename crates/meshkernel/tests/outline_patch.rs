@@ -67,9 +67,47 @@ fn an_open_outline_leaves_an_opening_ringed_by_loops() {
         rings: 3,
         bulge: [0.1, 0.1],
         depth: 0.1,
+        taper: true,
     };
     assert!(mesh.outline_patch(&patch).is_ok());
     let open = edge_uses(&mesh).values().filter(|n| **n == 1).count();
     assert!(open >= 6, "an opening is left: {open} border edges");
     assert!(consistent(&mesh));
+}
+
+/// Highest point (toward the viewer) of the surface near `[right, up]`.
+fn front_at(mesh: &genos_meshkernel::Mesh, at: [f64; 2]) -> f64 {
+    mesh.model
+        .vertices
+        .values()
+        .filter(|p| (p[0] - at[0]).abs() < 0.02 && (p[1] - at[1]).abs() < 0.02)
+        .map(|p| p[2])
+        .fold(f64::MIN, f64::max)
+}
+
+#[test]
+fn a_groove_without_taper_keeps_its_sides_full_to_its_ends() {
+    let groove = |taper: bool| {
+        let mut mesh = primitives::uv_sphere(0.5, 48, 32).unwrap_or_default();
+        let patch = genos_meshkernel::OutlinePatch {
+            camera: genos_meshkernel::shade::Camera { yaw: 0.0, pitch: 0.0, center: [0.0; 3], extent: 1.0 },
+            outline: vec![[0.0, 0.12], [0.06, 0.12], [0.06, -0.12], [0.0, -0.12], [-0.06, -0.12], [-0.06, 0.12]],
+            inner: genos_meshkernel::Inner::Parting { line: vec![[0.0, 0.12], [0.0, 0.0], [0.0, -0.12]], depth: 0.005 },
+            rings: 3,
+            bulge: [0.1, 0.1],
+            depth: 0.1,
+            taper,
+        };
+        let laid = mesh.outline_patch(&patch);
+        assert!(laid.is_ok(), "{laid:?}");
+        mesh
+    };
+    let (full, tapered) = (groove(false), groove(true));
+    // Near the groove's top end, the sides of the untapered groove stand
+    // as proud as at its middle; the tapered one's have faded.
+    let (end, middle) = (front_at(&full, [0.03, 0.09]), front_at(&full, [0.03, 0.0]));
+    let sphere_end = (0.25_f64 - 0.03 * 0.03 - 0.09 * 0.09).sqrt();
+    let sphere_middle = (0.25_f64 - 0.03 * 0.03).sqrt();
+    assert!(end - sphere_end > 0.6 * (middle - sphere_middle), "full to the end: {end} {middle}");
+    assert!(front_at(&tapered, [0.03, 0.09]) < end, "the tapered one fades at the end");
 }
