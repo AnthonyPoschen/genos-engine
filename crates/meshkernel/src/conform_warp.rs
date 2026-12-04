@@ -1,0 +1,329 @@
+//! `conform_warp`: bring a whole form to reference outlines by warping every
+//! in-scope vertex, never by snapping the silhouette vertices alone.
+//!
+//! Each round scores every view with `contour_deviation`, turns the outline
+//! gaps into a smooth map per slice of the view (the mesh's two edges in a
+//! row go to the reference's two edges: a scale about the row's centre and a
+//! shift, blended smoothly between rows, and the same for columns), and moves
+//! all vertices through that map, so a point inside the form keeps its
+//! proportional place and a curved surface stays curved. The depth along a
+//! view's axis is untouched by that view, so front and side warps compose.
+//! Locked vertices stay put and the warp fades out round them; landmark pins
+//! (a mesh vertex to a place on the reference) add a smooth pull. A round that
+//! makes the worst view worse is undone and the run stops.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::contour_deviation::{Deviation, Options};
+use crate::shade::Camera;
+use crate::vec3::{dot, sub};
+use crate::Mesh;
+
+type V3 = [f64; 3];
+
+/// One view to conform to: its camera and the reference outline in `[right, up]`.
+#[derive(Clone, Debug)]
+pub struct View {
+    pub camera: Camera,
+    pub radius: f64,
+    pub outline: Vec<[f64; 2]>,
+    pub options: Options,
+    /// Also correct the form's height and depth in the view plane (columns).
+    pub vertical: bool,
+}
+
+/// A mesh vertex that must land on `target` (`[right, up]`) in view `view`.
+#[derive(Clone, Copy, Debug)]
+pub struct Pin {
+    pub vertex: u64,
+    pub view: usize,
+    pub target: [f64; 2],
+}
+
+/// How to run.
+#[derive(Clone, Debug)]
+pub struct Params {
+    pub rounds: usize,
+    /// Share of each round's gap closed, 0 to 1.
+    pub strength: f64,
+    /// Stop when every view's p95 (and half its max) is within this, world units.
+    pub tolerance: f64,
+    /// Slice height in view units.
+    pub slice: f64,
+    /// Blend width in slices.
+    pub smooth: f64,
+    pub locked: BTreeSet<u64>,
+    /// Distance over which the warp fades in from a locked vertex.
+    pub lock_falloff: f64,
+    /// Distance over which a pin's pull fades out.
+    pub pin_radius: f64,
+}
+
+/// A view's score.
+#[derive(Clone, Copy, Debug)]
+pub struct ViewScore {
+    pub p95: f64,
+    pub max: f64,
+    pub mean_abs: f64,
+}
+
+/// The numbers after a round.
+#[derive(Clone, Debug)]
+pub struct Round {
+    pub views: Vec<ViewScore>,
+    /// Mean and max distance of pins from their targets.
+    pub pins: Option<[f64; 2]>,
+    /// Mean and max ring roughness (degrees) over the scope.
+    pub roughness: [f64; 2],
+    /// Largest vertex move this round.
+    pub moved_max: f64,
+    pub kept: bool,
+}
+
+/// The run.
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub before: Round,
+    pub rounds: Vec<Round>,
+    pub stopped: String,
+}
+
+fn f(n: usize) -> f64 {
+    f64::from(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// A smooth per-slice map `x -> a x + b` along one axis, over the other.
+struct SliceMap {
+    start: f64,
+    step: f64,
+    a: Vec<f64>,
+    b: Vec<f64>,
+}
+
+impl SliceMap {
+    fn at(&self, along: f64) -> (f64, f64) {
+        let x = ((along - self.start) / self.step - 0.5).clamp(0.0, f(self.a.len().saturating_sub(1)));
+        let lo = (0..self.a.len()).rev().find(|i| f(*i) <= x).unwrap_or(0);
+        let hi = (lo + 1).min(self.a.len() - 1);
+        let t = x - f(lo);
+        (self.a[lo] * (1.0 - t) + self.a[hi] * t, self.b[lo] * (1.0 - t) + self.b[hi] * t)
+    }
+}
+
+/// The map that sends the mesh's two edges in each slice to the reference's.
+/// `across` is 0 to map right by up-slices, 1 to map up by right-slices.
+fn slice_map(dev: &Deviation, across: usize, slice: f64, smooth: f64) -> Option<SliceMap> {
+    let along = 1 - across;
+    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+    for s in &dev.samples {
+        lo = lo.min(s.point[along]);
+        hi = hi.max(s.point[along]);
+    }
+    let bins = (floor_index((hi - lo) / slice, 4096) + 1).max(2);
+    // (reference high, mesh high, count) and the same for the low edge.
+    let mut high = vec![(0.0, 0.0, 0.0); bins];
+    let mut low = vec![(0.0, 0.0, 0.0); bins];
+    for s in &dev.samples {
+        let (Some(d), false) = (s.deviation, s.capped) else { continue };
+        let n = s.normal[across];
+        if n.abs() < 0.7 {
+            continue;
+        }
+        let bin = floor_index((s.point[along] - lo) / slice, bins);
+        let mesh = s.point[across] + d / n;
+        let side = if n > 0.0 { &mut high[bin] } else { &mut low[bin] };
+        *side = (side.0 + s.point[across], side.1 + mesh, side.2 + 1.0);
+    }
+    let mut raw = vec![(1.0, 0.0, 0.0); bins];
+    for i in 0..bins {
+        let ((rh, mh, nh), (rl, ml, nl)) = (high[i], low[i]);
+        if nh > 0.0 && nl > 0.0 {
+            let (rh, mh, rl, ml) = (rh / nh, mh / nh, rl / nl, ml / nl);
+            if (mh - ml).abs() > 1e-6 {
+                let a = ((rh - rl) / (mh - ml)).clamp(0.5, 2.0);
+                raw[i] = (a, rh - a * mh, 1.0);
+            }
+        }
+    }
+    if raw.iter().all(|r| r.2 == 0.0) {
+        return None;
+    }
+    let reach = (3.0 * smooth).ceil().max(1.0);
+    let mut a = vec![1.0; bins];
+    let mut b = vec![0.0; bins];
+    for i in 0..bins {
+        let (mut wa, mut wb, mut w) = (0.05, 0.0, 0.05);
+        for (j, r) in raw.iter().enumerate() {
+            let gap = f(i.abs_diff(j));
+            if r.2 > 0.0 && gap <= reach {
+                let k = (-(gap * gap) / (2.0 * smooth * smooth)).exp();
+                wa += k * r.0;
+                wb += k * r.1;
+                w += k;
+            }
+        }
+        a[i] = wa / w;
+        b[i] = wb / w;
+    }
+    Some(SliceMap { start: lo, step: slice, a, b })
+}
+
+/// 0 at a locked vertex, rising smoothly to 1 at `falloff` away.
+fn lock_fade(locked: &[V3], at: V3, falloff: f64) -> f64 {
+    if locked.is_empty() {
+        return 1.0;
+    }
+    let near = locked.iter().map(|l| sub(at, *l)).map(|e| dot(e, e).sqrt()).fold(f64::MAX, f64::min);
+    smoothstep(near / falloff.max(1e-9))
+}
+
+/// The largest index below `limit` that is not above `x`.
+fn floor_index(x: f64, limit: usize) -> usize {
+    (0..limit).rev().find(|i| f(*i) <= x).unwrap_or(0)
+}
+
+fn smoothstep(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl Mesh {
+    /// Move `scope` through one view's slice maps, as the mesh now stands.
+    fn warp_view(&mut self, view: &View, faces: &BTreeSet<u64>, scope: &BTreeSet<u64>, params: &Params, locked: &[V3], strength: f64) -> Result<(), String> {
+        let dev = self.contour_deviation(&view.camera, view.radius, &view.outline, faces, &view.options)?;
+        let (right, up, _) = view.camera.axes();
+        let rows = slice_map(&dev, 0, params.slice, params.smooth);
+        let cols = if view.vertical { slice_map(&dev, 1, params.slice, params.smooth) } else { None };
+        let now: BTreeMap<u64, V3> = scope.iter().filter_map(|id| self.model.vertices.get(id).map(|p| (*id, *p))).collect();
+        for (id, at) in &now {
+            let offset = sub(*at, view.camera.center);
+            let (across, height) = (dot(offset, right), dot(offset, up));
+            let along_right = rows.as_ref().map_or(0.0, |map| {
+                let (scale, shift) = map.at(height);
+                (scale - 1.0) * across + shift
+            });
+            let along_up = cols.as_ref().map_or(0.0, |map| {
+                let (scale, shift) = map.at(across);
+                (scale - 1.0) * height + shift
+            });
+            let fade = lock_fade(locked, *at, params.lock_falloff);
+            if let Some(p) = self.model.vertices.get_mut(id) {
+                for k in 0..3 {
+                    p[k] = at[k] + fade * strength * (right[k] * along_right + up[k] * along_up);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn conform_scores(&self, views: &[View], faces: &BTreeSet<u64>) -> Result<(Vec<ViewScore>, Vec<Deviation>), String> {
+        let mut scores = Vec::new();
+        let mut all = Vec::new();
+        for v in views {
+            let d = self.contour_deviation(&v.camera, v.radius, &v.outline, faces, &v.options)?;
+            scores.push(ViewScore { p95: d.p95, max: d.max, mean_abs: d.mean_abs });
+            all.push(d);
+        }
+        Ok((scores, all))
+    }
+
+    fn pin_errors(&self, views: &[View], pins: &[Pin]) -> Option<[f64; 2]> {
+        if pins.is_empty() {
+            return None;
+        }
+        let errs: Vec<f64> = pins.iter().filter_map(|p| self.pin_residual(views, p).map(|r| r.0.hypot(r.1))).collect();
+        let mean = errs.iter().sum::<f64>() / f(errs.len().max(1));
+        Some([mean, errs.iter().copied().fold(0.0, f64::max)])
+    }
+
+    /// Where the pin's vertex is against its target, in the view's `[right, up]`.
+    fn pin_residual(&self, views: &[View], pin: &Pin) -> Option<(f64, f64)> {
+        let view = views.get(pin.view)?;
+        let (right, up, _) = view.camera.axes();
+        let d = sub(*self.model.vertices.get(&pin.vertex)?, view.camera.center);
+        Some((pin.target[0] - dot(d, right), pin.target[1] - dot(d, up)))
+    }
+
+    fn conform_round_stats(&self, scope: &BTreeSet<u64>, views: &[View], faces: &BTreeSet<u64>, pins: &[Pin], moved_max: f64) -> Result<Round, String> {
+        let (scores, _) = self.conform_scores(views, faces)?;
+        let rough = self.roughness();
+        let values: Vec<f64> = scope.iter().filter_map(|v| rough.get(v).copied()).collect();
+        let mean = values.iter().sum::<f64>() / f(values.len().max(1));
+        Ok(Round { views: scores, pins: self.pin_errors(views, pins), roughness: [mean, values.iter().copied().fold(0.0, f64::max)], moved_max, kept: true })
+    }
+
+    /// Conform the in-scope vertices of `faces` to `views` and `pins`.
+    ///
+    /// # Errors
+    /// No views, a view has no outline, or a pin names a missing vertex.
+    pub fn conform_warp(&mut self, views: &[View], pins: &[Pin], faces: &BTreeSet<u64>, params: &Params) -> Result<Report, String> {
+        if views.is_empty() {
+            return Err("conform_warp needs at least one view with a reference outline".into());
+        }
+        let scope: BTreeSet<u64> = faces.iter().filter_map(|id| self.model.faces.get(id)).flatten().copied().collect();
+        for p in pins {
+            if !self.model.vertices.contains_key(&p.vertex) {
+                return Err(format!("pin vertex {} does not exist", p.vertex));
+            }
+        }
+        let strength = params.strength.clamp(0.0, 1.0);
+        let before = self.conform_round_stats(&scope, views, faces, pins, 0.0)?;
+        let worst = |r: &Round| r.views.iter().map(|v| v.p95).sum::<f64>() + r.pins.map_or(0.0, |p| p[0]);
+        let within = |r: &Round| r.views.iter().all(|v| v.p95 <= params.tolerance && v.max <= params.tolerance * 2.0) && r.pins.is_none_or(|p| p[1] <= params.tolerance);
+        let mut report = Report { before: before.clone(), rounds: Vec::new(), stopped: String::new() };
+        let mut last = before;
+        if within(&last) {
+            report.stopped = "already within tolerance".into();
+            return Ok(report);
+        }
+        let locked: Vec<V3> = params.locked.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+        for _ in 0..params.rounds.max(1) {
+            let saved: BTreeMap<u64, V3> = scope.iter().filter_map(|v| self.model.vertices.get(v).map(|p| (*v, *p))).collect();
+            for view in views {
+                self.warp_view(view, faces, &scope, params, &locked, strength)?;
+            }
+            for pin in pins {
+                let Some((rr, ru)) = self.pin_residual(views, pin) else { continue };
+                let (right, up, _) = views[pin.view].camera.axes();
+                let at = self.model.vertices.get(&pin.vertex).copied().unwrap_or([0.0; 3]);
+                let now: BTreeMap<u64, V3> = scope.iter().filter_map(|v| self.model.vertices.get(v).map(|p| (*v, *p))).collect();
+                for v in &scope {
+                    let e = sub(now[v], at);
+                    let w = (1.0 - dot(e, e).sqrt() / params.pin_radius.max(1e-9)).max(0.0).powi(2) * lock_fade(&locked, now[v], params.lock_falloff);
+                    if w > 0.0 {
+                        if let Some(p) = self.model.vertices.get_mut(v) {
+                            let step: V3 = std::array::from_fn(|k| strength * w * (right[k] * rr + up[k] * ru));
+                            *p = [now[v][0] + step[0], now[v][1] + step[1], now[v][2] + step[2]];
+                        }
+                    }
+                }
+            }
+            let moved_max = scope.iter().filter_map(|v| self.model.vertices.get(v).map(|p| { let d = sub(*p, saved[v]); dot(d, d).sqrt() })).fold(0.0, f64::max);
+            let mut round = self.conform_round_stats(&scope, views, faces, pins, moved_max)?;
+            if worst(&round) > worst(&last) {
+                for (v, p) in &saved {
+                    self.model.vertices.insert(*v, *p);
+                }
+                round.kept = false;
+                report.rounds.push(round);
+                report.stopped = "a round made the worst view worse: undone, stopped".into();
+                return Ok(report);
+            }
+            let gain = worst(&last) - worst(&round);
+            report.rounds.push(round.clone());
+            let done = within(&round);
+            let small = gain < 0.01 * worst(&last);
+            last = round;
+            if done {
+                report.stopped = "within tolerance".into();
+                return Ok(report);
+            }
+            if small {
+                report.stopped = "no longer improving".into();
+                return Ok(report);
+            }
+        }
+        report.stopped = "rounds used up".into();
+        Ok(report)
+    }
+}

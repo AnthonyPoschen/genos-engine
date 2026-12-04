@@ -140,6 +140,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Compare a feature's silhouette with a traced reference outline (background image overlay, proportion check) | done | `outline_fit (iou, width/height/area ratios, offset, png overlay)` | H | H | H | H | H | H | H | H | silhouette of chosen faces in the region view; fault-injection tested |
 | Where a silhouette is off, and which way, along the whole contour (reference outline overlay, signed deviation by span) | done | `outline_deviation (signed mm per sample, named spans ranked by worst, p95/max, ignore boxes reported, png heat overlay, vertices per span)` | H | H | H | H | H | H | H | H | whole contour, no silent crop; fault-injection tested (missing nose, brow, chin, low jaw, wide crown, known bump); iou is secondary |
 | A reference photo's silhouette as an outline polygon in image pixels (threshold on the border background, opening, one piece, trace, simplify, with crop/erase/add fixes reported) | done | `outline_extract (path or region; threshold, blur, open, simplify, seed, crop, erase, add)` | H | H | H | H | H | H | H | H | feeds outline_fit / outline_deviation; tested on light and dark grounds, seed, fixes reported, errors name why |
+| Conform a whole form to front and side outlines (and landmark pins) without snapping silhouette vertices | done | `conform_warp (views, pins, locked, strength, rounds, tolerance; per-round report)` | H | H | H | H | H | H | H | H | smooth per-slice map of all in-scope vertices; fault-tested: proportional interior, no roughness, locks, front and side compose; ARAP/Laplacian is the recorded follow-up for relief |
 | Inspect poles and edge rings round a feature (valence, distance to the border, do the rings circle it) | done | `pole_report` (rings, reach, png) | H | H | H | H | H | H | H | H | poles near the border and ring loop count; fault-injection tested |
 | Snap a rough outline to the edge a reference shows | done | `outline_snap` (region pixels, search, closed, png) | H | H | H | H | H | H | H | H | luminance gradient along the normal; strength 0 where no edge is in reach |
 | Re-block a region from a traced outline (retopology onto an outline) | done | `outline_patch (parting, centre or open; taper; region)` | H | H | H | H | H | H | H | H | rings follow the outline; lips and philtrum |
@@ -213,8 +214,8 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 
 | | Done | Partial | Missing | Total |
 |---|---|---|---|---|
-| All operators | 71 | 13 | 31 | 115 |
-| Marine priority H | 59 | 9 | 12 | 80 |
+| All operators | 72 | 13 | 31 | 116 |
+| Marine priority H | 60 | 9 | 12 | 81 |
 
 The biggest missing groups for the Marine and the spaceship are boolean, remesh, sharp-edge selection, Offset edge loop cut, Knife project, shading creases, weighted normals, and rivet rows along a path. For organic subjects they are clay and clay strips, scrape / fill, dyntopo and voxel remesh, snake hook, and a true Surface Smooth / topology-slide-along-surface.
 

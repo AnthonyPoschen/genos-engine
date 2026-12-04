@@ -1011,6 +1011,93 @@ fn pixel_boxes(command: &Value, key: &str) -> Result<Vec<[usize; 4]>, String> {
         .collect()
 }
 
+fn round_json(r: &crate::conform_warp::Round, scale: f64) -> Value {
+    object([
+        ("views", array(r.views.iter().map(|v| object([("p95", float(v.p95 * scale)), ("max", float(v.max * scale)), ("mean_abs", float(v.mean_abs * scale))])).collect())),
+        ("pins", r.pins.map_or(Value::Null, |p| object([("mean", float(p[0] * scale)), ("max", float(p[1] * scale))]))),
+        ("roughness", object([("mean_deg", float(r.roughness[0])), ("max_deg", float(r.roughness[1]))])),
+        ("moved_max", float(r.moved_max * scale)),
+        ("kept", Value::Bool(r.kept)),
+    ])
+}
+
+/// `conform_warp`: warp every in-scope vertex toward the reference outlines of
+/// one or more views (and landmark pins), so the whole volume follows and
+/// curved surfaces stay curved. Reports each round's numbers, in mm.
+fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "views", "pins", "rounds", "strength", "tolerance", "slice", "smooth", "locked", "locked_part", "lock_falloff", "pin_radius", "part", "all", "unit_scale"])?;
+    let items = command.get("views").and_then(Value::as_array).ok_or("conform_warp needs views: a list of {region, outline} (outline in the reference's pixels)")?;
+    let scale = number(command, "unit_scale", 1000.0)?;
+    let faces: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) { mesh.model.faces.keys().copied().collect() } else { fit_faces(mesh, command)? };
+    let mut views = Vec::new();
+    let mut regions: Vec<Option<String>> = Vec::new();
+    for item in items {
+        only(item, &["region", "outline", "mirror", "ignore", "vertical", "yaw", "pitch", "center", "radius", "reach", "step"])?;
+        let traced = traced_points(mesh, item)?;
+        let region = item.get("region").and_then(Value::as_str).and_then(|n| mesh.regions.get(n));
+        let radius = region.map_or(number(item, "radius", 0.1)?, |r| r.radius);
+        regions.push(item.get("region").and_then(Value::as_str).map(str::to_owned));
+        views.push(crate::conform_warp::View {
+            camera: traced.camera,
+            radius,
+            outline: traced.outline,
+            options: crate::contour_deviation::Options {
+                grid: 768,
+                step: number(item, "step", radius / 150.0)?,
+                reach: number(item, "reach", radius * 0.4)?,
+                ignore: view_boxes(item, "ignore")?,
+                spans: Vec::new(),
+                landmarks: Vec::new(),
+                landmark_reach: radius * 0.12,
+                vertex_reach: radius / 40.0,
+                scale,
+                unit: "mm".into(),
+            },
+            vertical: item.get("vertical").and_then(Value::as_bool) != Some(false),
+        });
+    }
+    let mut pins = Vec::new();
+    for p in command.get("pins").and_then(Value::as_array).map_or(&[][..], |a| a) {
+        only(p, &["vertex", "view", "pixel", "landmark"])?;
+        let vertex = u64::from(count(p, "vertex", 0)?);
+        let view = usize::try_from(count(p, "view", 0)?).unwrap_or(0);
+        let name = regions.get(view).and_then(Option::as_ref).ok_or_else(|| format!("pin view {view} has no region: pins need a view with a region"))?;
+        let region = mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?;
+        let reference = region.reference.as_deref().ok_or_else(|| format!("region {name} has no reference image"))?;
+        let dims = crate::trace::image_size(reference)?;
+        let pixel = if let Some(l) = p.get("landmark").and_then(Value::as_str) {
+            *region.landmarks.get(l).ok_or_else(|| format!("region {name} has no landmark {l}"))?
+        } else {
+            let n: Vec<f64> = p.get("pixel").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+            let [x, y] = n[..] else { return Err("a pin needs a landmark name or a pixel [x, y]".into()) };
+            [x, y]
+        };
+        pins.push(crate::conform_warp::Pin { vertex, view, target: crate::trace::pixel_to_view(region, dims, pixel) });
+    }
+    let mut locked: std::collections::BTreeSet<u64> = if command.get("locked").is_some() { ids(command, "locked")?.into_iter().collect() } else { std::collections::BTreeSet::new() };
+    if let Some(name) = command.get("locked_part").and_then(Value::as_str) {
+        locked.extend(mesh.parts.get(name).ok_or_else(|| format!("no part {name}"))?.vertices.iter().copied());
+    }
+    let radius = views.iter().map(|v| v.radius).fold(0.0, f64::max);
+    let params = crate::conform_warp::Params {
+        rounds: usize::try_from(count(command, "rounds", 6)?).unwrap_or(6).min(40),
+        strength: number(command, "strength", 0.8)?,
+        tolerance: number(command, "tolerance", 0.004)?,
+        slice: number(command, "slice", radius / 40.0)?,
+        smooth: number(command, "smooth", 3.0)?,
+        locked,
+        lock_falloff: number(command, "lock_falloff", radius * 0.1)?,
+        pin_radius: number(command, "pin_radius", radius * 0.3)?,
+    };
+    let report = mesh.conform_warp(&views, &pins, &faces, &params)?;
+    Ok(object([
+        ("before", round_json(&report.before, scale)),
+        ("rounds", array(report.rounds.iter().map(|r| round_json(r, scale)).collect())),
+        ("stopped", string(&report.stopped)),
+        ("note", string("every in-scope vertex moved through a smooth per-slice map; locked vertices stayed and the warp faded out round them; each round was scored with outline_deviation, pins, and ring roughness; a round that made the worst view worse was undone")),
+    ]))
+}
+
 /// `outline_extract`: the silhouette of the subject in a reference image
 /// (`path`, or a `region`'s reference) as an outline in the image's own
 /// pixels, for `outline_fit`, `outline_deviation` and `select` by outline.
@@ -2815,6 +2902,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
         "outline_fit" => outline_fit_command(mesh, command)?,
         "outline_deviation" => outline_deviation_command(mesh, command)?,
         "outline_extract" => outline_extract_command(mesh, command)?,
+        "conform_warp" => conform_warp_command(mesh, command)?,
         "outline_snap" => outline_snap_command(mesh, command)?,
         "pole_report" => pole_report_command(mesh, command)?,
         "feature_mark" => {
