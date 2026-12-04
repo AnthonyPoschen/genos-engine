@@ -1579,8 +1579,9 @@ fn outline_trace_command(mesh: &Mesh, command: &Value) -> Result<Value, String> 
 fn outline_patch_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     only(
         command,
-        &["command", "outline", "parting", "parting_depth", "open", "yaw", "pitch", "center", "rings", "bulge", "depth", "region", "mirror", "taper"],
+        &["command", "outline", "parting", "parting_depth", "open", "yaw", "pitch", "center", "rings", "bulge", "depth", "region", "mirror", "taper", "opposite"],
     )?;
+    let opposite = command.get("opposite").and_then(Value::as_bool) == Some(true);
     let traced = traced_points(mesh, command)?;
     let outline = traced.outline;
     let inner = if let Some(line) = traced.parting {
@@ -1612,7 +1613,33 @@ fn outline_patch_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Stri
         depth: number(command, "depth", width * 0.5)?,
         taper: command.get("taper").and_then(Value::as_bool) != Some(false),
     };
-    let change = mesh.outline_patch(&patch)?;
+    let mut change = mesh.outline_patch(&patch)?;
+    if opposite {
+        // The same patch across the x = 0 symmetry plane: the mirror image
+        // of a view is the view from the mirrored yaw, with right flipped,
+        // traced the other way round so the faces still point out.
+        let flip = |pts: &[[f64; 2]]| pts.iter().take(1).chain(pts.iter().skip(1).rev()).map(|p| [-p[0], p[1]]).collect::<Vec<_>>();
+        let flip_line = |pts: &[[f64; 2]]| pts.iter().map(|p| [-p[0], p[1]]).collect::<Vec<_>>();
+        let mirrored = crate::OutlinePatch {
+            camera: crate::shade::Camera {
+                yaw: -patch.camera.yaw,
+                pitch: patch.camera.pitch,
+                center: [-patch.camera.center[0], patch.camera.center[1], patch.camera.center[2]],
+                extent: patch.camera.extent,
+            },
+            outline: flip(&patch.outline),
+            inner: match &patch.inner {
+                crate::Inner::Parting { line, depth } => crate::Inner::Parting { line: flip_line(line), depth: *depth },
+                other => other.clone(),
+            },
+            ..patch.clone()
+        };
+        let other = mesh.outline_patch(&mirrored)?;
+        change.added_faces.extend(other.added_faces);
+        change.removed_faces.extend(other.removed_faces);
+        change.added_vertices.extend(other.added_vertices);
+        change.removed_vertices.extend(other.removed_vertices);
+    }
     Ok(object([
         ("added_faces", size(change.added_faces.len())),
         ("removed_faces", size(change.removed_faces.len())),

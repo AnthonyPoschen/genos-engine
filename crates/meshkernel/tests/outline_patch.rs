@@ -141,3 +141,51 @@ fn an_intended_parting_line_can_be_left_out_of_the_roughness_and_survives_a_save
     let Ok(mesh) = mesh else { return assert!(mesh.is_ok(), "{mesh:?}") };
     assert!(!mesh.live_feature_edges().is_empty(), "feature lines come back on load");
 }
+
+const EAR: &str = r#"{"command":"outline_patch","center":[0,0,0],"yaw":90,
+  "outline":[[0.0,0.2],[0.08,0.16],[0.11,0.05],[0.08,-0.08],[0.0,-0.12],[-0.06,-0.06],[-0.07,0.08],[-0.05,0.17]],
+  "rings":4,"bulge":0.3"#;
+
+fn added_sides(docs: &mut Documents, extra: &str) -> (Vec<[f64; 3]>, bool) {
+    let start = primitives::uv_sphere(0.5, 48, 32).unwrap_or_default();
+    let before: std::collections::BTreeSet<u64> = start.model.vertices.keys().copied().collect();
+    docs.open("g", start).ok();
+    let reply = go(docs, &format!("{EAR}{extra}}}"));
+    assert!(reply.is_ok(), "{reply:?}");
+    let saved = std::env::temp_dir().join(format!("genos-opposite-{}.json", std::process::id()));
+    assert!(go(docs, &format!(r#"{{"command":"save","path":"{}"}}"#, saved.display())).is_ok());
+    let mesh = genos_meshkernel::Mesh::load_text(&std::fs::read_to_string(&saved).unwrap_or_default()).unwrap_or_default();
+    let added = mesh.model.vertices.iter().filter(|(v, _)| !before.contains(v)).map(|(_, p)| *p).collect();
+    (added, edge_uses(&mesh).values().all(|n| *n == 2) && consistent(&mesh))
+}
+
+/// `opposite` lays the same feature on the other side of the x = 0
+/// symmetry plane (an ear on each side of a head); `mirror` alone only
+/// completes a half outline within the one view and patches one side.
+#[test]
+fn opposite_lays_the_mirror_image_across_the_symmetry_plane() {
+    let mut docs = Documents::new();
+    let (one, closed) = added_sides(&mut docs, "");
+    assert!(closed, "one side: closed and outward");
+    assert!(one.iter().all(|p| p[0] > 0.0), "without opposite only the +x side is patched");
+    let (both, closed) = added_sides(&mut docs, r#","opposite":true"#);
+    assert!(closed, "both sides: closed, faces outward");
+    let side = |sign: f64| -> Vec<[f64; 3]> { both.iter().filter(|p| p[0] * sign > 0.0).map(|p| [p[0] * sign, p[1], p[2]]).collect() };
+    let (left, right) = (side(-1.0), side(1.0));
+    assert!(!left.is_empty(), "the -x side is patched too");
+    let mean = |pts: &[[f64; 3]]| -> [f64; 3] {
+        let n = pts.len().max(1) as f64;
+        [0, 1, 2].map(|k| pts.iter().map(|p| p[k]).sum::<f64>() / n)
+    };
+    let span = |pts: &[[f64; 3]], k: usize| pts.iter().map(|p| p[k]).fold(f64::MIN, f64::max) - pts.iter().map(|p| p[k]).fold(f64::MAX, f64::min);
+    let (l, r) = (mean(&left), mean(&right));
+    let gap = ((l[0] - r[0]).powi(2) + (l[1] - r[1]).powi(2) + (l[2] - r[2]).powi(2)).sqrt();
+    assert!(gap < 0.005, "the -x patch is the mirror image of the +x one: centres {l:?} vs {r:?}");
+    // The extent differs a little: the sphere's quads are cut along their
+    // diagonals the same way on both sides, so the mirror image removes a
+    // slightly different set of old faces at the patch edge.
+    for k in [1, 2] {
+        let (a, b) = (span(&left, k), span(&right, k));
+        assert!((a - b).abs() < 0.15 * b, "about the same extent on axis {k}: {a} vs {b}");
+    }
+}
