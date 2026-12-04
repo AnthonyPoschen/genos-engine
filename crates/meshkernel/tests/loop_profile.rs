@@ -152,3 +152,22 @@ fn of_two_loops_the_one_nearest_start_is_shaped() {
     assert!(highest_near(&p, 0.25, 0.0) > 0.09);
     assert!(highest_near(&p, 0.6, 0.0) < 0.01);
 }
+
+#[test]
+fn relative_values_are_fractions_of_the_rim_span() {
+    let mut docs = grid();
+    pick_disk(&mut docs);
+    let reply = go(
+        &mut docs,
+        r#"{"command":"select_loop_profile","height":[[0,0.1]],"relative":true}"#,
+    )
+    .unwrap_or(Value::Null);
+    let span = reply.get("span").and_then(Value::as_f64).unwrap_or(0.0);
+    assert!(span > 0.8 && span < 1.1, "span {span}");
+    let p = points(&mut docs);
+    let rise = highest_near(&p, 0.45, 0.0);
+    assert!(
+        (rise - 0.1 * span).abs() < 0.02,
+        "rise {rise} for span {span}"
+    );
+}

@@ -84,6 +84,9 @@ pub struct LoopProfile {
     pub toward: Option<[f64; 3]>,
     pub reverse: bool,
     pub falloff: f64,
+    /// Heights, widths and falloff are fractions of the rim's span (its mean
+    /// diameter), not world units, so they fit the feature at any size.
+    pub relative: bool,
 }
 
 impl Mesh {
@@ -213,11 +216,11 @@ impl Mesh {
     }
 
     /// Move the rim by the profiles; the surface within `falloff` follows.
-    /// Returns how many vertices moved.
+    /// Returns how many vertices moved and the rim's span (mean diameter).
     ///
     /// # Errors
     /// No rim, a branching or broken rim, or neither profile given.
-    pub fn loop_profile(&mut self, spec: &LoopProfile) -> Result<usize, String> {
+    pub fn loop_profile(&mut self, spec: &LoopProfile) -> Result<(usize, f64), String> {
         if spec.height.is_none() && spec.width.is_none() {
             return Err("give height or width (or both) as [[t, value], ...]".into());
         }
@@ -231,6 +234,10 @@ impl Mesh {
             .collect();
         let centre = centroid(&points);
         let plane = unit(newell(&points)).unwrap_or([0.0, 0.0, 1.0]);
+        let span = 2.0 * points.iter().map(|p| length(sub(*p, centre))).sum::<f64>()
+            / f64::from(u32::try_from(points.len().max(1)).unwrap_or(u32::MAX));
+        let unit_size = if spec.relative { span } else { 1.0 };
+        let falloff = spec.falloff * unit_size;
         let mut along = vec![0.0];
         for i in 1..points.len() {
             along.push(along[i - 1] + length(sub(points[i], points[i - 1])));
@@ -246,21 +253,24 @@ impl Mesh {
             let t = if total > 0.0 { along[i] / total } else { 0.0 };
             let mut d = [0.0; 3];
             if let Some(h) = &spec.height {
-                d = add(d, scale(self.vertex_normal(*v), h.at(t, closed)));
+                d = add(
+                    d,
+                    scale(self.vertex_normal(*v), h.at(t, closed) * unit_size),
+                );
             }
             if let Some(w) = &spec.width {
                 let radial = sub(points[i], centre);
                 let flat = sub(radial, scale(plane, dot(radial, plane)));
                 let out = unit(flat)
                     .unwrap_or_else(|| unit(cross(plane, [1.0, 0.0, 0.0])).unwrap_or([0.0; 3]));
-                d = add(d, scale(out, w.at(t, closed)));
+                d = add(d, scale(out, w.at(t, closed) * unit_size));
             }
             moves.insert(*v, d);
         }
         // Dijkstra along edges from the rim: each vertex within falloff takes
         // its nearest rim vertex's move, faded smoothly with distance.
         let mut weight: BTreeMap<u64, (f64, u64)> = order.iter().map(|v| (*v, (0.0, *v))).collect();
-        if spec.falloff > 0.0 {
+        if falloff > 0.0 {
             let mut links: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
             for c in self.model.faces.values() {
                 for i in 0..c.len() {
@@ -285,7 +295,7 @@ impl Mesh {
                         continue;
                     };
                     let nd = dist + length(sub(*q, p));
-                    if nd <= spec.falloff && weight.get(n).is_none_or(|(old, _)| nd < *old) {
+                    if nd <= falloff && weight.get(n).is_none_or(|(old, _)| nd < *old) {
                         weight.insert(*n, (nd, from));
                         heap.push((key(nd), *n));
                     }
@@ -294,8 +304,8 @@ impl Mesh {
         }
         let mut shifted = 0;
         for (v, (dist, from)) in weight {
-            let fade = if spec.falloff > 0.0 {
-                let u = (1.0 - dist / spec.falloff).clamp(0.0, 1.0);
+            let fade = if falloff > 0.0 {
+                let u = (1.0 - dist / falloff).clamp(0.0, 1.0);
                 u * u * (3.0 - 2.0 * u)
             } else {
                 1.0
@@ -308,6 +318,6 @@ impl Mesh {
                 }
             }
         }
-        Ok(shifted)
+        Ok((shifted, span))
     }
 }
