@@ -668,6 +668,44 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             }
             reply
         }
+        "loop_report" => {
+            only(command, &["command", "rings", "exclude_parts", "jag_limit", "band_limit", "top"])?;
+            let mut exclude = std::collections::BTreeSet::new();
+            if let Some(names) = command.get("exclude_parts").and_then(Value::as_array) {
+                for name in names {
+                    exclude.extend(mesh.part_vertices(name.as_str().ok_or("exclude_parts is a list of part names")?, true)?);
+                }
+            }
+            let ask = crate::loop_report::LoopAsk {
+                rings: usize::try_from(count(command, "rings", 2)?).unwrap_or(2).min(8),
+                exclude,
+                jag_limit: number(command, "jag_limit", 20.0)?,
+                band_limit: number(command, "band_limit", 25.0)?,
+                top: usize::try_from(count(command, "top", 5)?).unwrap_or(5),
+            };
+            let found = mesh.loop_report(&ask)?;
+            let rings: Vec<Value> = found
+                .rings
+                .iter()
+                .map(|(n, p, m)| object([("vertices", size(*n)), ("p95_deg", float(*p)), ("max_deg", float(*m))]))
+                .collect();
+            let worst: Vec<Value> = found
+                .worst
+                .iter()
+                .map(|(v, at, d)| object([("vertex", size(usize::try_from(*v).unwrap_or(0))), ("at", Value::Array(at.iter().map(|c| float(*c)).collect())), ("jag_deg", float(*d))]))
+                .collect();
+            object([
+                ("smooth", Value::Bool(found.smooth)),
+                ("vertices", size(found.vertices)),
+                ("closed", Value::Bool(found.closed)),
+                ("turn_mean_deg", float(found.turn_mean)),
+                ("turn_max_deg", float(found.turn_max)),
+                ("jag_p95_deg", float(found.jag_p95)),
+                ("jag_max_deg", float(found.jag_max)),
+                ("rings", Value::Array(rings)),
+                ("worst", Value::Array(worst)),
+            ])
+        }
         "junk_report" => {
             only(command, &["command", "all", "part", "sliver_deg", "fold_deg", "top", "skip_intended"])?;
             let scope: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) {
