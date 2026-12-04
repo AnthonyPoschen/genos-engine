@@ -174,6 +174,13 @@ pub(crate) fn pose(p: &skin::Pose) -> Value {
                     .collect(),
             ),
         ),
+        ("over_limit_vertices", ids(&p.over_limit_vertices)),
+        (
+            "hint",
+            p.hint
+                .as_ref()
+                .map_or(Value::Null, |hint| string(hint.clone())),
+        ),
     ])
 }
 

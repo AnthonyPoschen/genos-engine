@@ -5,7 +5,7 @@
 //! the parent). Skinning is linear blend: each vertex follows its bones by
 //! weight. The stress set bends every bone with a parent by 60 degrees each
 //! way about each axis, one bone at a time, and reports where edges stretch
-//! or shrink. Those edges are where a joint needs more geometry.
+//! or shrink. Those edges are where a joint needs more geometry. A failure names the vertices and suggests `auto_weights` or `add_bone` when they sit far from the current rig.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -74,6 +74,10 @@ pub struct Pose {
     /// The worst edge per bone, worst first, for bones that stretch at all.
     pub worst_per_bone: Vec<EdgeStretch>,
     pub limit: f64,
+    /// Vertices that sit on an edge over the stretch limit, worst first.
+    pub over_limit_vertices: Vec<u64>,
+    /// What to try when the pose check fails: the vertices, then `auto_weights` or `add_bone`.
+    pub hint: Option<String>,
 }
 
 type Matrix = [[f64; 4]; 3];
@@ -396,6 +400,73 @@ impl Skin {
     }
 }
 
+fn list_ids(ids: &[u64]) -> String {
+    let shown: Vec<String> = ids.iter().take(20).map(u64::to_string).collect();
+    let text = shown.join(", ");
+    if ids.len() > 20 {
+        format!("{text} and {} more", ids.len() - 20)
+    } else {
+        text
+    }
+}
+
+fn median(mut values: Vec<f64>) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+fn nearest_bone_distance(position: [f64; 3], segs: &BTreeMap<&str, Vec<Segment>>) -> f64 {
+    segs.values()
+        .flatten()
+        .map(|(a, b)| distance_to_segment(position, *a, *b))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Name the vertices that stretched over the limit and suggest `auto_weights`
+/// or `add_bone`. Vertices farther than one and a half times the median
+/// distance to a bone are treated as outside the current rig.
+fn envelope_hint(model: &Model, vertices: &[u64], limit: f64) -> Option<String> {
+    if vertices.is_empty() {
+        return None;
+    }
+    let segs = segments(&model.bones);
+    if segs.is_empty() {
+        return None;
+    }
+    let used: BTreeSet<u64> = model.faces.values().flatten().copied().collect();
+    let all: Vec<f64> = used
+        .iter()
+        .filter_map(|id| model.vertices.get(id).copied())
+        .map(|position| nearest_bone_distance(position, &segs))
+        .filter(|distance| distance.is_finite())
+        .collect();
+    let typical = median(all);
+    let far: Vec<u64> = vertices
+        .iter()
+        .copied()
+        .filter(|id| {
+            model
+                .vertices
+                .get(id)
+                .is_some_and(|position| nearest_bone_distance(*position, &segs) > typical * 1.5)
+        })
+        .collect();
+    let ids = list_ids(vertices);
+    if far.is_empty() {
+        Some(format!(
+            "vertices {ids} stretch over {limit:.2}x; run auto_weights, or add a bone if they sit far from the current rig"
+        ))
+    } else {
+        Some(format!(
+            "vertices {} sit far from the bones; add a bone near them, or run auto_weights",
+            list_ids(&far)
+        ))
+    }
+}
+
 /// Run the stress poses and report where edges change length by more than `limit`.
 #[must_use]
 pub fn stress(model: &Model, limit: f64) -> Pose {
@@ -417,6 +488,7 @@ pub fn stress(model: &Model, limit: f64) -> Pose {
         .filter(|(a, b)| a != b && model.vertices.contains_key(a) && model.vertices.contains_key(b))
         .collect();
     let mut worst: BTreeMap<&str, EdgeStretch> = BTreeMap::new();
+    let mut vert_worst: BTreeMap<u64, f64> = BTreeMap::new();
     for bone in model.bones.iter().filter(|b| b.parent.is_some()) {
         for axis in 0..3 {
             for sign in [1.0, -1.0] {
@@ -448,6 +520,12 @@ pub fn stress(model: &Model, limit: f64) -> Pose {
                     };
                     if ratio > limit {
                         out.edges_over_limit += 1;
+                        for vertex in [a, b] {
+                            let entry = vert_worst.entry(vertex).or_insert(0.0);
+                            if ratio > *entry {
+                                *entry = ratio;
+                            }
+                        }
                     }
                     if ratio > 1.0 + 1e-9
                         && worst
@@ -471,6 +549,10 @@ pub fn stress(model: &Model, limit: f64) -> Pose {
     let mut list: Vec<EdgeStretch> = worst.into_values().collect();
     list.sort_by(|a, b| b.ratio.total_cmp(&a.ratio).then(a.bone.cmp(&b.bone)));
     out.worst_per_bone = list;
+    let mut verts: Vec<(u64, f64)> = vert_worst.into_iter().collect();
+    verts.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    out.over_limit_vertices = verts.into_iter().map(|(vertex, _)| vertex).collect();
+    out.hint = envelope_hint(model, &out.over_limit_vertices, limit);
     out
 }
 
@@ -503,10 +585,12 @@ fn posed_vertices(model: &Model, matrices: &BTreeMap<String, Matrix>) -> BTreeMa
 }
 
 impl Pose {
-    /// Compact failures: the bones whose worst edge is over the limit.
+    /// Compact failures: the bones whose worst edge is over the limit,
+    /// then a hint naming the vertices and a next step (`auto_weights` or `add_bone`).
     #[must_use]
     pub fn failures(&self) -> Vec<String> {
-        self.worst_per_bone
+        let mut out: Vec<String> = self
+            .worst_per_bone
             .iter()
             .filter(|w| w.ratio > self.limit)
             .take(WORST)
@@ -516,7 +600,13 @@ impl Pose {
                     w.bone, w.pose, w.edge[0], w.edge[1], w.ratio
                 )
             })
-            .collect()
+            .collect();
+        if let Some(hint) = &self.hint {
+            if !out.is_empty() {
+                out.push(hint.clone());
+            }
+        }
+        out
     }
 
     /// The most any edge changed, for a headline.
