@@ -1,0 +1,222 @@
+{
+ "name": "head",
+ "about": "A rubric pack for human heads, built only from the generic structural evaluators. Regions it expects: eye_l and eye_r (eyeball parts for coverage, or balls), lip_upper (a part), eye_socket_l (a ball round the eye opening in the skin), nose_base, mouth and chin (balls or parts; chin's forward-most point is the chin). Ratios are from Avard Fairbanks' male head proportions (head 9 in: eye line at the middle, eye centres 2 2/3 in apart, nose base 1 5/8 in and mouth 2 1/2 in below the eye line, chin about level with the lips in profile), with ranges wide enough for real faces.",
+ "checks": [
+  {
+   "name": "lid_coverage",
+   "evaluator": "coverage",
+   "region": "eye_l",
+   "params": {
+    "forward": [
+     0,
+     0,
+     1
+    ],
+    "up": [
+     0,
+     1,
+     0
+    ],
+    "reach": 0.8,
+    "min_top": 0.5,
+    "min_bottom": 0.3,
+    "max_centre": 0.5
+   },
+   "detects": [
+    "lid_missing"
+   ]
+  },
+  {
+   "name": "lips_attached",
+   "evaluator": "attachment",
+   "region": "lip_upper",
+   "params": {
+    "max_gap": 0
+   },
+   "detects": [
+    "detached"
+   ]
+  },
+  {
+   "name": "eye_loops",
+   "evaluator": "edge_loops",
+   "region": "eye_socket_l",
+   "params": {
+    "axis": [
+     0,
+     0,
+     1
+    ],
+    "min_loops": 2
+   },
+   "detects": [
+    "no_edge_loops"
+   ]
+  },
+  {
+   "name": "eye_line",
+   "evaluator": "proportion",
+   "region": "whole",
+   "params": {
+    "of": {
+     "from": {
+      "region": "eye_l"
+     },
+     "to": {
+      "region": "whole",
+      "at": "max",
+      "axis": 1
+     }
+    },
+    "over": {
+     "from": {
+      "region": "chin",
+      "at": "max",
+      "axis": 2
+     },
+     "to": {
+      "region": "whole",
+      "at": "max",
+      "axis": 1
+     }
+    },
+    "min": 0.4,
+    "max": 0.6
+   },
+   "detects": [
+    "eye_line"
+   ]
+  },
+  {
+   "name": "eye_spacing",
+   "evaluator": "proportion",
+   "region": "whole",
+   "params": {
+    "of": {
+     "from": {
+      "region": "eye_r"
+     },
+     "to": {
+      "region": "eye_l"
+     },
+     "axis": 0
+    },
+    "over": {
+     "from": {
+      "region": "chin",
+      "at": "max",
+      "axis": 2
+     },
+     "to": {
+      "region": "whole",
+      "at": "max",
+      "axis": 1
+     }
+    },
+    "min": 0.24,
+    "max": 0.36
+   },
+   "detects": [
+    "eye_spacing"
+   ]
+  },
+  {
+   "name": "nose_base_line",
+   "evaluator": "proportion",
+   "region": "whole",
+   "params": {
+    "of": {
+     "from": {
+      "region": "eye_l"
+     },
+     "to": {
+      "region": "nose_base"
+     }
+    },
+    "over": {
+     "from": {
+      "region": "eye_l"
+     },
+     "to": {
+      "region": "chin",
+      "at": "max",
+      "axis": 2
+     }
+    },
+    "min": 0.3,
+    "max": 0.5
+   },
+   "detects": [
+    "nose_base"
+   ]
+  },
+  {
+   "name": "mouth_line",
+   "evaluator": "proportion",
+   "region": "whole",
+   "params": {
+    "of": {
+     "from": {
+      "region": "eye_l"
+     },
+     "to": {
+      "region": "mouth"
+     }
+    },
+    "over": {
+     "from": {
+      "region": "eye_l"
+     },
+     "to": {
+      "region": "chin",
+      "at": "max",
+      "axis": 2
+     }
+    },
+    "min": 0.52,
+    "max": 0.72
+   },
+   "detects": [
+    "mouth_line"
+   ]
+  },
+  {
+   "name": "chin_projection",
+   "evaluator": "proportion",
+   "region": "whole",
+   "params": {
+    "of": {
+     "from": {
+      "region": "chin",
+      "at": "max",
+      "axis": 2
+     },
+     "to": {
+      "region": "mouth",
+      "at": "max",
+      "axis": 2
+     },
+     "axis": 2,
+     "signed": true
+    },
+    "over": {
+     "from": {
+      "region": "chin",
+      "at": "max",
+      "axis": 2
+     },
+     "to": {
+      "region": "whole",
+      "at": "max",
+      "axis": 1
+     }
+    },
+    "min": -0.03,
+    "max": 0.08
+   },
+   "detects": [
+    "chin_recessed"
+   ]
+  }
+ ]
+}

@@ -58,12 +58,16 @@ fn saved() -> Vec<Entry> {
     clippy::disallowed_methods,
     reason = "a test writes its report where the caller asks"
 )]
-fn report(name: &str, tables: &[Table]) {
-    let md = markdown(tables);
-    eprintln!("{name}\n{md}");
+fn write_report(name: &str, md: &str) {
     if let Ok(dir) = std::env::var("GENOS_EVAL_OUT") {
         let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{name}.md")), md);
     }
+}
+
+fn report(name: &str, tables: &[Table]) {
+    let md = markdown(tables);
+    eprintln!("{name}\n{md}");
+    write_report(name, &md);
 }
 
 #[test]
@@ -269,7 +273,8 @@ fn the_saved_sessions_and_the_synthetic_corpus_together() {
     }
     let mut all = common::generic();
     all.extend(saved);
-    let tables = validate(&all, &checks(&["legacy", "surface"]));
+    all.extend(common::structural());
+    let tables = validate(&all, &checks(&["legacy", "surface", "head"]));
     report("corpus-legacy-surface", &tables);
     // The scores the agent leaned on were read as quality; on the faces they
     // pass heads labelled bad, which is why they are not trusted.
@@ -282,3 +287,11 @@ fn the_saved_sessions_and_the_synthetic_corpus_together() {
     }
 }
 
+#[test]
+fn the_structural_checks_on_synthetic_controls_and_faults() {
+    let tables = validate(&common::structural(), &checks(&["head"]));
+    report("synthetic-structure", &tables);
+    for name in ["lid_coverage", "lips_attached", "eye_loops"] {
+        assert!(trusted(&tables, name), "{name}\n{}", markdown(&tables));
+    }
+}

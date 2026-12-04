@@ -1,6 +1,8 @@
 //! The evaluators that wrap the kernel's existing measurements: surface
 //! relief, the reference silhouette, and the reference shading.
 
+use std::collections::BTreeMap;
+
 use genos_json::Value;
 
 use super::{Cannot, Evaluator, Region, Verdict};
@@ -117,7 +119,12 @@ impl SurfaceQuality {
 }
 
 impl Evaluator for SurfaceQuality {
-    fn evaluate(&self, mesh: &Mesh, region: &Region) -> Result<Verdict, Cannot> {
+    fn evaluate(
+        &self,
+        mesh: &Mesh,
+        region: &Region,
+        _named: &BTreeMap<String, Region>,
+    ) -> Result<Verdict, Cannot> {
         let only = region.vertices(mesh)?;
         let scope = Scope {
             only: Some(only),
@@ -152,7 +159,12 @@ pub struct Silhouette {
 }
 
 impl Evaluator for Silhouette {
-    fn evaluate(&self, mesh: &Mesh, region: &Region) -> Result<Verdict, Cannot> {
+    fn evaluate(
+        &self,
+        mesh: &Mesh,
+        region: &Region,
+        _named: &BTreeMap<String, Region>,
+    ) -> Result<Verdict, Cannot> {
         let part = region.whole_or_part()?;
         has_reference(mesh, &self.reference)?;
         let s = mesh
@@ -181,7 +193,12 @@ pub struct Detail {
 }
 
 impl Evaluator for Detail {
-    fn evaluate(&self, mesh: &Mesh, region: &Region) -> Result<Verdict, Cannot> {
+    fn evaluate(
+        &self,
+        mesh: &Mesh,
+        region: &Region,
+        _named: &BTreeMap<String, Region>,
+    ) -> Result<Verdict, Cannot> {
         let part = region.whole_or_part()?;
         has_reference(mesh, &self.reference)?;
         let s = mesh

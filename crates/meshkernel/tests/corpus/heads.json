@@ -212,6 +212,26 @@
      "parts": [
       "ear_l"
      ]
+    },
+    "mouth": {
+     "parts": [
+      "lip_upper",
+      "lip_lower"
+     ]
+    },
+    "nose_base": {
+     "parts": [
+      "nostril_l",
+      "nostril_r"
+     ]
+    },
+    "chin": {
+     "center": [
+      0,
+      -0.1,
+      0.07
+     ],
+     "radius": 0.03
     }
    },
    "labels": [
@@ -220,7 +240,13 @@
      "faults": [
       "feature_shape",
       "chin_recessed"
-     ]
+     ],
+     "clean": [
+      "eye_line",
+      "mouth_line",
+      "landmark_misplaced"
+     ],
+     "note": "the block-out report measured eye and mouth lines on the Fairbanks guide; chin recedes into a muzzle"
     },
     {
      "region": "cranium",
@@ -311,6 +337,20 @@
      "parts": [
       "ear_l"
      ]
+    },
+    "mouth": {
+     "parts": [
+      "lip_upper",
+      "lip_lower"
+     ]
+    },
+    "chin": {
+     "center": [
+      0,
+      -0.1,
+      0.07
+     ],
+     "radius": 0.03
     }
    },
    "labels": [
@@ -320,7 +360,10 @@
       "feature_shape"
      ],
      "clean": [
-      "chin_recessed"
+      "chin_recessed",
+      "eye_line",
+      "mouth_line",
+      "landmark_misplaced"
      ]
     },
     {
