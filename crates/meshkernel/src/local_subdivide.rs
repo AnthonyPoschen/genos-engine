@@ -125,6 +125,12 @@ impl Mesh {
         ring: &[u64],
         change: &mut Change,
     ) -> Result<(), String> {
+        if let Some([left, right]) = split_across(ring, corners) {
+            self.model.faces.insert(face, left);
+            let id = self.push_face(right);
+            change.added_faces.push(id);
+            return Ok(());
+        }
         let points: Vec<V3> = ring.iter().map(|c| self.position(*c)).collect::<Result<_, _>>()?;
         let centre = self.new_point_between(corners, centroid(&points));
         change.added_vertices.push(centre);
@@ -196,4 +202,20 @@ fn transition_pieces(ring: &[u64], corners: &[u64], centre: u64) -> Vec<Vec<u64>
         }
     }
     (0..m).map(|i| vec![ring[i], ring[(i + 1) % m], centre]).collect()
+}
+
+/// A quad split on two opposite edges (a face between two subdivided ones)
+/// becomes two quads across it, through both midpoints, with no centre
+/// point: a fan of triangles there shades as a star.
+fn split_across(ring: &[u64], corners: &[u64]) -> Option<[Vec<u64>; 2]> {
+    if corners.len() != 4 || ring.len() != 6 {
+        return None;
+    }
+    let mids: Vec<usize> = (0..6).filter(|&i| !corners.contains(&ring[i])).collect();
+    let &[a, b] = mids.as_slice() else { return None };
+    if b - a != 3 {
+        return None;
+    }
+    let at = |k: usize| ring[(a + k) % 6];
+    Some([vec![at(0), at(1), at(2), at(3)], vec![at(3), at(4), at(5), at(0)]])
 }

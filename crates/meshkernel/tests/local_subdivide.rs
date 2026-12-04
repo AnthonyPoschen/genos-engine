@@ -224,3 +224,29 @@ fn max_warp(mesh: &genos_meshkernel::Mesh) -> f64 {
     };
     mesh.model.faces.values().map(warp).fold(0.0, f64::max)
 }
+
+/// A face between two subdivided faces is split on two opposite edges. It
+/// becomes two quads through both midpoints, not a fan of triangles around a
+/// new centre (which shades as a star of spikes at the patch border).
+#[test]
+fn a_face_split_on_opposite_edges_becomes_two_quads_not_a_fan() {
+    let mut mesh = primitives::grid(3.0, 1.0, 3, 1).unwrap_or_default();
+    let mut faces: Vec<(u64, f64)> = mesh
+        .model
+        .faces
+        .iter()
+        .map(|(f, c)| (*f, c.iter().filter_map(|v| mesh.model.vertices.get(v)).map(|p| p[0]).sum::<f64>()))
+        .collect();
+    faces.sort_by(|a, b| a.1.total_cmp(&b.1));
+    assert_eq!(faces.len(), 3, "a row of three quads");
+    let vertices_before = mesh.model.vertices.len();
+    mesh.selection.faces.insert(faces[0].0);
+    mesh.selection.faces.insert(faces[2].0);
+    assert!(mesh.subdivide_selection().is_ok());
+    assert!(edge_uses(&mesh).values().all(|n| *n <= 2), "no cracks");
+    assert!(mesh.model.faces.values().all(|c| c.len() == 4), "all quads: no fan triangles in the middle face");
+    // Each selected quad adds 4 midpoints and a centre; the middle face
+    // reuses two of those midpoints and gets no centre of its own.
+    assert_eq!(mesh.model.vertices.len(), vertices_before + 2 * (4 + 1));
+    assert_eq!(mesh.model.faces.len(), 4 + 4 + 2);
+}
