@@ -549,11 +549,11 @@ tool missed, (d) tool not doing what it claims.
   `junk_report` cannot tell a pocket's end from a fold, and does not
   honour intended feature lines. (a: too rigid)
 
-- **junk_report skip_intended (8:50 AM AEDT, tool, #513 `4b57f6b1`):**
+- **junk_report skip_intended (8:48 AM AEDT, tool, #513 `4b57f6b1`):**
   with `skip_intended: true` (off by default), fold edges marked by
   `feature_mark` are counted in `intended_skipped`, not `folds`. Test: a
   sheet creased 130° with half the crease marked.
-- **Correction, "lip corners" (8:58 AM AEDT):** the 20 folds I logged at
+- **Correction, "lip corners" (8:49 AM AEDT):** the 20 folds I logged at
   (±0.011, −0.047, 0.115) are the **nostrils**, not the lip corners. Each
   is the 14-gon floor of a `nostril_cut` blind hole meeting its walls at
   111–123°. There is no n-gon at the mouth. I put the 30 mm `junk_report`
@@ -561,7 +561,7 @@ tool missed, (d) tool not doing what it claims.
   check. The mouth is at y −0.079 (mouth-corner landmarks at px 1028).
   (c: missed. Check a finding's location with a close render before
   naming it.)
-- **Lip corners k1 (9:00 AM AEDT, accepted close):** at the real corners
+- **Lip corners k1 (8:50 AM AEDT, accepted close):** at the real corners
   `junk_report` found 13 and 15 folds of up to 173°. 20 of them are the
   closed lip parting, where the upper lip's underside meets the lower
   lip's top back to back. That is a true crease, so I marked those 20
