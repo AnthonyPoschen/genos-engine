@@ -10,6 +10,7 @@
 //! consistently wound; `genos-meshcheck`'s topology check is the gate.
 //! The record is `docs/systems/mesh-kernel.md`.
 
+mod bevel;
 mod cut;
 pub mod document;
 mod edit;

@@ -138,3 +138,31 @@ fn undo_is_exact_and_bounded() {
     }
     assert_eq!(undone, genos_meshkernel::document::HISTORY);
 }
+
+#[test]
+fn a_bevel_is_a_command_that_journals_and_undoes() {
+    let mut docs = Documents::new();
+    open(&mut docs, "crate", CUBE);
+    // The same primitive opens with the same ids, so its top face names the rim.
+    let twin = starting_mesh(&json(CUBE)).unwrap_or_default();
+    let top = twin
+        .model
+        .faces
+        .values()
+        .find(|c| c.iter().all(|v| twin.model.vertices.get(v).is_some_and(|p| p[1] > 0.0)))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(top.len(), 4);
+    let rim: Vec<String> = (0..4).map(|i| format!("[{},{}]", top[i], top[(i + 1) % 4])).collect();
+    let command = format!(r#"{{"command":"bevel_edges","edges":[{}],"width":0.25}}"#, rim.join(","));
+    let said = run(&mut docs, "crate", &command).unwrap_or(Value::Null);
+    assert_eq!(said.get("added_faces").and_then(Value::as_array).map(<[Value]>::len), Some(4));
+    assert_eq!(faces(&mut docs, "crate"), 10);
+    assert_eq!(docs.revision("crate"), Ok(2));
+    assert_eq!(docs.journal("crate").map(|j| j[0].commands.clone()), Ok(vec!["bevel_edges".to_string()]));
+    let refused = run(&mut docs, "crate", r#"{"command":"bevel_edges","edges":[[1,2]],"width":0.25}"#);
+    assert!(refused.is_err(), "a lone edge has nowhere to end");
+    assert_eq!(docs.revision("crate"), Ok(2));
+    docs.undo("crate", "agent").ok();
+    assert_eq!(faces(&mut docs, "crate"), 6);
+}

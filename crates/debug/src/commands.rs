@@ -471,7 +471,7 @@ fn mesh_document_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "mesh_doc_command",
-            "Run command (one mesh-workbench command object, or a list of up to 1024 that stops at the first refusal) on the document name and reply with the new revision and mesh-workbench's reply. For a native document the command is one of describe, check (every mesh check, as genos-meshcheck reports them), read, add_primitive, delete_faces, flip_faces, translate_vertices, weld, mirror, extrude_faces, inset_faces, loop_cut, project_uvs, add_bone, set_weights and auto_weights (ids are vertex and face ids; read lists them); a list is one edit that a refusal undoes whole. It never reaches another document. author names the change in the journal. expect_revision runs it only if the document is still at that revision, so an edit based on a stale read is refused with the current revision.",
+            "Run command (one mesh-workbench command object, or a list of up to 1024 that stops at the first refusal) on the document name and reply with the new revision and mesh-workbench's reply. For a native document the command is one of describe, check (every mesh check, as genos-meshcheck reports them), read, add_primitive, delete_faces, flip_faces, translate_vertices, weld, mirror, extrude_faces, inset_faces, loop_cut, bevel_edges, project_uvs, add_bone, set_weights and auto_weights (ids are vertex and face ids; read lists them); a list is one edit that a refusal undoes whole. It never reaches another document. author names the change in the journal. expect_revision runs it only if the document is still at that revision, so an edit based on a stale read is refused with the current revision.",
         ),
         spec(
             "mesh_doc_undo",
