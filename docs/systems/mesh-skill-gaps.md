@@ -548,3 +548,31 @@ tool missed, (d) tool not doing what it claims.
   `select_grid_fill` grid gave folds of up to 131°, so I undid it.
   `junk_report` cannot tell a pocket's end from a fold, and does not
   honour intended feature lines. (a: too rigid)
+
+- **junk_report skip_intended (8:50 AM AEDT, tool, #513 `4b57f6b1`):**
+  with `skip_intended: true` (off by default), fold edges marked by
+  `feature_mark` are counted in `intended_skipped`, not `folds`. Test: a
+  sheet creased 130° with half the crease marked.
+- **Correction, "lip corners" (8:58 AM AEDT):** the 20 folds I logged at
+  (±0.011, −0.047, 0.115) are the **nostrils**, not the lip corners. Each
+  is the 14-gon floor of a `nostril_cut` blind hole meeting its walls at
+  111–123°. There is no n-gon at the mouth. I put the 30 mm `junk_report`
+  sphere at y −0.05 and read it as the mouth, and didn't render it to
+  check. The mouth is at y −0.079 (mouth-corner landmarks at px 1028).
+  (c: missed. Check a finding's location with a close render before
+  naming it.)
+- **Lip corners k1 (9:00 AM AEDT, accepted close):** at the real corners
+  `junk_report` found 13 and 15 folds of up to 173°. 20 of them are the
+  closed lip parting, where the upper lip's underside meets the lower
+  lip's top back to back. That is a true crease, so I marked those 20
+  edges (`feature_mark`, faces facing up against down). The 2 and 5 left
+  at the corner tips were crumpled skin; a Laplacian smooth in 2–2.5 mm
+  spheres there cleared all but one (108°, right corner tip). A wider
+  relax did not help.
+  - Gate (skip_intended): left corner 0 folds, right 1 (108°), no
+    degenerate faces, 3 and 4 slivers. Ripple unchanged (4 mm 4.8/47.5°).
+    Render `K1-mouth`: the parting reads as one line. Saved as
+    `hd2-k1-lips.json`.
+  - Gap: the corners are still a pinched tuck, not a rounded turn of the
+    lip rings. Rebuilding them needs the lip loops cut and re-bridged
+    round the corner; no tool does that yet. (b)
