@@ -216,6 +216,52 @@ tool missed, (d) tool not doing what it claims.
   - The asymmetric rim counts (40 vs 46) come from the head's asymmetric
     side mesh, not from `opposite`.
 
+
+- **Grid fill and part seams (7:20 AM AEDT, #510):** two new tools, each
+  with fault tests.
+  - `select_grid_fill` fills a hole with a quad grid. Choosing the corners
+    where the rim turns sharpest folded quads on an uneven hole, which the
+    test caught. It now tries every starting corner and keeps the one with
+    no folds and the squarest worst corner. (d, caught before release)
+  - Part seams are one named ring that both sides hold. `check` fails on a
+    broken or mismatched seam; an open one (its other side not built yet)
+    is listed but passes.
+- **hd2-e2-seams / hd2-e3-ears (7:25 AM AEDT, accepted close):**
+  - New part `head` (9358 vertices): every vertex on a face outside the
+    ear and eye parts.
+  - Seams `ear-l` (80) and `ear-r` (92) join each ear to `head`. Seam
+    `neck` (62) joins `head` to `root` and stays `open` until the torso
+    exists.
+  - The rings are twice the original rim counts (40 and 46) because the
+    side subdivision split the ring edges.
+  - The ear caps were refilled: the subdivided n-gon (a star centre of
+    valence 40 or 46, plus two rings) was deleted and grid-filled with
+    `smooth` 4, giving 19 × 19 and 22 × 22 grids. The star point and the
+    zigzag rim are gone.
+  - Left ear moved out 7 mm and up 2 mm. Front outline p95 6.9 → 5.2 mm,
+    max 16.5 (ear-l now 16.5 outside, ear-r +6.9).
+  - Gaps:
+    - New vertices do not join the part they fill, and there is no
+      command to add vertices to an existing part. I had to remove and
+      re-add the ear parts; the seams, which refer by name, survived. (b)
+    - `seam_check` lists an open seam edge by edge (62 lines); it should
+      give one summary line. (a)
+    - The outline-deviation ear span jumps between anchors (-98 / -86)
+      as the ear moves, so the per-span number swings from inside to
+      outside on a 7 mm move. (a)
+- **Stacked CI (6:00 AM AEDT):** stacked PRs do get CI (`pull_request`, no
+  branch filter).
+  - `lint-from-master` failed on `document.rs` over 100 KiB from #453
+    upward. The split landed at #453 and was merged forward through 43
+    branches with merge commits, with clippy, tests and the size check at
+    each level.
+  - #504's extrude-direction commit had never been merged up. It came
+    forward at #505 through the 3-way merge of the unsplit file.
+  - `tests/outline_snap.rs` is flaky: a per-process temp PNG shared by
+    two parallel tests. It failed once at two levels and passed on rerun.
+  - The other red checks are the house runners out of disk; they were
+    not rerun.
+
 ## Sculpting
 
 - **Level:** brushes exist (smooth, inflate, crease, move) but are not yet
