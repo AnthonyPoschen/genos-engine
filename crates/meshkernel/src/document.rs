@@ -1008,7 +1008,7 @@ fn outline_deviation_command(mesh: &Mesh, command: &Value) -> Result<Value, Stri
         command,
         &[
             "command", "region", "outline", "mirror", "part", "visible", "all", "radius", "grid", "step", "reach", "ignore", "spans", "tolerance", "top",
-            "vertices", "vertex_reach", "unit", "unit_scale", "png", "size", "yaw", "pitch", "center",
+            "vertices", "vertex_reach", "landmarks", "landmark_reach", "unit", "unit_scale", "png", "size", "yaw", "pitch", "center",
         ],
     )?;
     let traced = traced_points(mesh, command)?;
@@ -1034,6 +1034,16 @@ fn outline_deviation_command(mesh: &Mesh, command: &Value) -> Result<Value, Stri
         };
         spans.push((name.to_owned(), boxed));
     }
+    // Landmarks named on the region's reference name the spans, unless told not to.
+    let mut landmarks: Vec<(String, [f64; 2])> = Vec::new();
+    if command.get("landmarks").and_then(Value::as_bool) != Some(false) {
+        if let Some((r, path)) = region.and_then(|r| r.reference.as_deref().map(|p| (r, p))) {
+            if !r.landmarks.is_empty() {
+                let dims = crate::trace::image_size(path)?;
+                landmarks = r.landmarks.iter().map(|(n, p)| (n.clone(), crate::trace::pixel_to_view(r, dims, *p))).collect();
+            }
+        }
+    }
     let grid = usize::try_from(count(command, "grid", 768)?).unwrap_or(768);
     let scale = number(command, "unit_scale", 1000.0)?;
     let options = crate::contour_deviation::Options {
@@ -1042,6 +1052,8 @@ fn outline_deviation_command(mesh: &Mesh, command: &Value) -> Result<Value, Stri
         reach: number(command, "reach", radius * 0.4)?,
         ignore: view_boxes(command, "ignore")?,
         spans,
+        landmarks,
+        landmark_reach: number(command, "landmark_reach", radius * 0.12)?,
         vertex_reach: number(command, "vertex_reach", radius / 40.0)?,
         scale,
         unit: command.get("unit").and_then(Value::as_str).unwrap_or("mm").to_owned(),
@@ -1063,6 +1075,8 @@ fn outline_deviation_command(mesh: &Mesh, command: &Value) -> Result<Value, Stri
             ("arc", float(s.arc * scale)),
             ("centre", array(vec![float(s.centre[0] * scale), float(s.centre[1] * scale)])),
             ("worst_at", array(vec![float(s.worst_at[0] * scale), float(s.worst_at[1] * scale)])),
+            ("anchor", array(vec![float(s.anchor[0] * scale), float(s.anchor[1] * scale)])),
+            ("extent", array(s.extent.iter().map(|v| float(*v * scale)).collect())),
             ("capped", size(s.capped)),
             ("vertex_count", size(s.vertices.len())),
         ];
@@ -1074,29 +1088,84 @@ fn outline_deviation_command(mesh: &Mesh, command: &Value) -> Result<Value, Stri
     let mut written = Value::Null;
     if let Some(path) = command.get("png").and_then(Value::as_str) {
         let region = region.ok_or("png needs a region")?;
-        let spec = region_focus(region, usize::try_from(count(command, "size", 600)?).unwrap_or(600));
-        let reach = options.reach.max(1e-9);
+        let side_px = usize::try_from(count(command, "size", 600)?).unwrap_or(600).clamp(64, 1024);
+        let spec = region_focus(region, side_px);
+        let scale_px = 2;
+        let full = tolerance.max(options.reach / 12.0) * 3.0;
         let mut lines: Vec<crate::regions::Mark> = Vec::new();
         for pair in report.samples.windows(2) {
             let (Some(d), Some(_)) = (pair[0].deviation, pair[1].deviation) else { continue };
-            let heat = (d.abs() / (tolerance.max(reach / 12.0) * 3.0)).clamp(0.0, 1.0);
-            let level = |k: f64| (0..=255_u8).rev().find(|v| f64::from(*v) <= k * 255.0).unwrap_or(0);
-            let colour = if d >= 0.0 { [255, level(1.0 - heat * 0.85), level(1.0 - heat * 0.85)] } else { [level(1.0 - heat * 0.85), level(1.0 - heat * 0.85), 255] };
-            lines.push((vec![pair[0].point, pair[1].point], false, if heat < 0.1 { [60, 220, 60] } else { colour }));
-        }
-        for (k, s) in report.spans.iter().take(top.min(9)).enumerate() {
-            let n = (s.centre[0] - 0.0, s.centre[1] - 0.0);
-            let away = n.0.hypot(n.1).max(1e-9);
-            let at = [s.worst_at[0] + n.0 / away * radius * 0.06, s.worst_at[1] + n.1 / away * radius * 0.06];
-            lines.extend(crate::contour_deviation::digit_marks(k + 1, at, radius * 0.06, [255, 230, 0]));
+            let heat = (d.abs() / full).clamp(0.0, 1.0);
+            let fade = |k: f64| (0..=255_u8).rev().find(|v| f64::from(*v) <= k * 255.0).unwrap_or(0);
+            let colour = if d.abs() <= tolerance.max(options.reach / 60.0) {
+                [0, 200, 60]
+            } else if d >= 0.0 {
+                [255, fade(0.85 * (1.0 - heat)), 0]
+            } else {
+                [fade(0.6 * (1.0 - heat)), fade(0.85 * (1.0 - heat)), 255]
+            };
+            lines.push((vec![pair[0].point, pair[1].point], false, colour));
         }
         let edge = |s: &crate::contour_deviation::Sample| s.deviation.filter(|_| !s.capped).map(|t| [s.point[0] + s.normal[0] * t, s.point[1] + s.normal[1] * t]);
+        let mut edge_lines: Vec<crate::regions::Mark> = Vec::new();
         for pair in report.samples.windows(2) {
             if let (Some(a), Some(b)) = (edge(&pair[0]), edge(&pair[1])) {
-                lines.push((vec![a, b], false, [40, 220, 255]));
+                edge_lines.push((vec![a, b], false, [255, 255, 255]));
             }
         }
-        std::fs::write(path, mesh.focus_png_marked(&spec, &lines)?).map_err(|e| format!("could not write {path}: {e}"))?;
+        // An arrow from where the mesh edge is to where the reference is: the
+        // way the mesh must move. With no mesh edge in reach it points in from
+        // the outline.
+        let mut arrows: Vec<crate::regions::Mark> = Vec::new();
+        let mut labels: Vec<crate::regions::Label> = Vec::new();
+        let view_per_px = 2.0 * radius / f64::from(u32::try_from(side_px).unwrap_or(1));
+        let mut placed: Vec<[f64; 4]> = Vec::new();
+        let width_view = |text: &str| {
+            let [w, _] = crate::bitmap_font::text_size(text, scale_px);
+            f64::from(u32::try_from(w).unwrap_or(0)) / f64::from(u32::try_from(side_px).unwrap_or(1)) * 2.0 * radius
+        };
+        for (k, s) in report.spans.iter().take(top.min(9)).enumerate() {
+            let capped = s.capped > 0 && s.worst.abs() >= options.reach * 0.999;
+            let tip = s.anchor;
+            let tail = if capped {
+                let away = if s.worst < 0.0 { -1.0 } else { 1.0 };
+                [tip[0] + s.anchor_normal[0] * away * radius * 0.2, tip[1] + s.anchor_normal[1] * away * radius * 0.2]
+            } else {
+                s.worst_at
+            };
+            let shaft = [tip[0] - tail[0], tip[1] - tail[1]];
+            let len = shaft[0].hypot(shaft[1]).max(1e-9);
+            let (ux, uy) = (shaft[0] / len, shaft[1] / len);
+            let head = (len * 0.35).clamp(radius * 0.02, radius * 0.05);
+            let rot = |a: f64| [tip[0] - head * (ux * a.cos() - uy * a.sin()), tip[1] - head * (ux * a.sin() + uy * a.cos())];
+            arrows.push((vec![tail, tip], false, [255, 230, 0]));
+            arrows.push((vec![rot(0.5), tip, rot(-0.5)], false, [255, 230, 0]));
+            let value = if capped { format!(">{:.0}", options.reach * scale) } else { format!("{:+.0}", s.worst * scale) };
+            let text = format!("{} {} {value}", k + 1, s.name);
+            let out = [s.anchor_normal[0] * radius * 0.06, s.anchor_normal[1] * radius * 0.06];
+            let mut at = [tip[0] + out[0], tip[1] + out[1]];
+            if s.anchor_normal[0] < 0.0 {
+                at[0] -= width_view(&text);
+            }
+            // Keep labels from sitting on one another: move a label along the
+            // height until it is clear of those placed before it, and join it to
+            // its anchor with a thin line so it still points at its own arc.
+            let (w, h) = (width_view(&text), view_per_px * 7.0 * f64::from(u32::try_from(scale_px).unwrap_or(2)));
+            let gap = h * 0.4;
+            let mut tries: u32 = 0;
+            while tries < 40 && placed.iter().any(|p: &[f64; 4]| at[0] < p[2] && at[0] + w > p[0] && at[1] - h < p[3] && at[1] > p[1]) {
+                tries += 1;
+                let sign = if tries.is_multiple_of(2) { 1.0 } else { -1.0 };
+                at[1] += sign * (h + gap) * f64::from(tries.div_ceil(2));
+            }
+            placed.push([at[0], at[1] - h, at[0] + w, at[1]]);
+            arrows.push((vec![tip, [at[0] + if s.anchor_normal[0] < 0.0 { w } else { 0.0 }, at[1] - h * 0.5]], false, [255, 230, 0]));
+            labels.push(crate::regions::Label { text, at, colour: [255, 230, 0], scale: scale_px });
+        }
+        let mut all = lines;
+        all.extend(edge_lines);
+        all.extend(arrows);
+        std::fs::write(path, mesh.focus_png_annotated(&spec, &all, 1, &labels)?).map_err(|e| format!("could not write {path}: {e}"))?;
         written = string(path);
     }
     let fit = mesh.outline_fit(&traced.camera, radius, &traced.outline, &faces, grid.min(1024))?;

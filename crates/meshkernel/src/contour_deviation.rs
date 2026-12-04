@@ -38,6 +38,11 @@ pub struct Options {
     pub ignore: Vec<[f64; 4]>,
     /// Named boxes in the same view; the first that holds a sample names it.
     pub spans: Vec<(String, [f64; 4])>,
+    /// Landmarks as `[right, up]` points in the same view (from pixels named
+    /// on the reference): a sample not in a box is named for the nearest
+    /// landmark within `landmark_reach`, so each span sits on its feature.
+    pub landmarks: Vec<(String, [f64; 2])>,
+    pub landmark_reach: f64,
     /// Mesh vertices within this of the silhouette edge go with a span.
     pub vertex_reach: f64,
     /// World units per reported unit (1000 for millimetres from metres).
@@ -69,6 +74,13 @@ pub struct SpanReport {
     /// The deviation of largest size, signed, and where the mesh edge is.
     pub worst: f64,
     pub worst_at: [f64; 2],
+    /// The reference outline point of the worst sample and its outward
+    /// normal: where this span's label belongs, on the span's own arc.
+    pub anchor: [f64; 2],
+    pub anchor_normal: [f64; 2],
+    /// `[min right, min up, max right, max up]` of the span's reference
+    /// points: how much of the contour the span covers.
+    pub extent: [f64; 4],
     pub capped: usize,
     pub says: String,
     pub vertices: Vec<u64>,
@@ -157,12 +169,19 @@ impl Mesh {
         let mut samples = Vec::new();
         let mut mesh_edge = Vec::new();
         for (point, normal) in walk(outline, options.step.max(cell)) {
-            let name = options.spans.iter().find(|(_, b)| in_box(point, *b)).map_or_else(|| {
+            let nearest = options
+                .landmarks
+                .iter()
+                .map(|(n, p)| (n, (p[0] - point[0]).hypot(p[1] - point[1])))
+                .filter(|(_, gap)| *gap <= options.landmark_reach)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(n, _)| n.clone());
+            let name = options.spans.iter().find(|(_, b)| in_box(point, *b)).map(|(n, _)| n.clone()).or(nearest).unwrap_or_else(|| {
                 let angle = (point[1] - centroid[1]).atan2(point[0] - centroid[0]);
                 let turn = angle.rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU * 16.0;
                 let k = (0..16).rev().find(|k| f(*k) <= (turn + 0.5).floor()).unwrap_or(0) % 16;
                 SECTORS[k].to_owned()
-            }, |(n, _)| n.clone());
+            });
             if options.ignore.iter().any(|b| in_box(point, *b)) {
                 samples.push(Sample { point, normal, deviation: None, capped: false, span: name });
                 continue;
@@ -254,6 +273,12 @@ impl Mesh {
                 mean,
                 worst,
                 worst_at: edge_of.get(&worst_i).copied().unwrap_or(samples[worst_i].point),
+                extent: scored.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, i| {
+                    let p = samples[*i].point;
+                    [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]
+                }),
+                anchor: samples[worst_i].point,
+                anchor_normal: samples[worst_i].normal,
                 capped: scored.iter().filter(|i| samples[**i].capped).count(),
                 says,
                 vertices: near.into_iter().collect(),

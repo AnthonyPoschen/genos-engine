@@ -61,6 +61,8 @@ fn options(spans: bool) -> Options {
         } else {
             Vec::new()
         },
+        landmarks: Vec::new(),
+        landmark_reach: 0.02,
         vertex_reach: 0.004,
         scale: 1000.0,
         unit: "mm".into(),
@@ -142,4 +144,50 @@ fn an_ignored_box_is_left_out_and_reported() {
     assert!(d.ignored > 0 && d.arc_ignored > 0.0, "ignored {} arc {}", d.ignored, d.arc_ignored);
     assert_eq!(d.scored + d.ignored, d.samples.len());
     assert!(d.max < 0.003, "the chin bump sits inside the ignored box: {}", d.max);
+}
+
+fn near(a: [f64; 2], b: [f64; 2]) -> bool {
+    (a[0] - b[0]).abs() < 1e-12 && (a[1] - b[1]).abs() < 1e-12
+}
+
+#[test]
+fn every_span_label_anchor_lies_on_its_own_arc() {
+    let d = run(&sphere(), &reference(&[(-12.0, 0.014, 5.0), (40.0, 0.006, 6.0), (-80.0, 0.014, 6.0)]), &options(true));
+    assert!(d.spans.len() >= 5);
+    for s in &d.spans {
+        assert!(
+            d.samples.iter().any(|x| x.span == s.name && x.deviation.is_some() && near(x.point, s.anchor) && near(x.normal, s.anchor_normal)),
+            "{}: its label anchor {:?} is not one of its own samples",
+            s.name,
+            s.anchor
+        );
+    }
+}
+
+#[test]
+fn landmarks_name_spans_so_the_nose_is_not_blamed_for_the_bridge() {
+    let outline = reference(&[(-12.0, 0.014, 5.0)]);
+    let mut o = options(false);
+    // The tip of the bump (the outline point at -12 degrees), and a point on
+    // the upper bridge where the mesh and the reference agree.
+    o.landmarks = vec![("nose-tip".into(), outline[348]), ("bridge".into(), outline[20])];
+    o.landmark_reach = 0.03;
+    let d = run(&sphere(), &outline, &o);
+    assert_eq!(d.spans[0].name, "nose-tip", "{}", d.spans[0].says);
+    assert!((d.spans[0].worst.abs() - 0.014).abs() < 0.0025, "{}", d.spans[0].says);
+    let bridge = span(&d, "bridge");
+    assert!(bridge.worst.abs() < 0.003, "the bridge is right and must not carry the nose error: {}", bridge.says);
+}
+
+#[test]
+fn a_label_is_written_on_both_halves_in_its_colour() {
+    let mesh = sphere();
+    let spec = genos_meshkernel::regions::Focus { center: [0.0; 3], radius: 0.2, yaw: 0.0, pitch: 0.0, size: 128, isolate: false, reference: None, crop: [0.0, 0.0, 1.0, 1.0] };
+    let label = genos_meshkernel::regions::Label { text: "A".into(), at: [-0.1, 0.1], colour: [255, 230, 0], scale: 2 };
+    let png = mesh.focus_png_annotated(&spec, &[], 1, &[label]).unwrap_or_default();
+    let image = genos_load::decode_image(&png).unwrap_or_else(|e| panic!("{e:?}"));
+    // View (-0.1, 0.1) is pixel (32, 32); the top bar of an A is lit from its second column.
+    for half in [0_u32, 128] {
+        assert_eq!(image.pixel(32 + half + 4, 32).map(|p| [p[0], p[1], p[2]]), Some([255, 230, 0]), "half {half}");
+    }
 }

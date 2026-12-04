@@ -39,6 +39,7 @@ pub mod trace;
 pub mod edge_snap;
 pub mod feature_lines;
 pub mod outer_skin;
+pub mod bitmap_font;
 pub mod contour_deviation;
 pub mod outline_fit;
 pub mod subject;
