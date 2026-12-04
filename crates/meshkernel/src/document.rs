@@ -1331,7 +1331,10 @@ fn checkpoint_json(mesh: &Mesh) -> Value {
             ])
         })
         .collect();
-    object([("current", name(&mesh.current_checkpoint)), ("checkpoints", array(log))])
+    object([
+        ("current", name(&mesh.current_checkpoint)),
+        ("checkpoints", array(log)),
+    ])
 }
 
 fn selection_json(mesh: &Mesh, with_ids: bool) -> Value {
@@ -1798,6 +1801,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             object([("touched", size(touched))])
         }
         "surface_quality" => surface_quality_command(mesh, command)?,
+        "grade" | "grade_packs" => crate::grade::command::run(mesh, name, command)?,
         "mask_paint" | "mask_selection" | "mask_invert" | "mask_blur" | "mask_clear"
         | "mask_info" => mask_command(mesh, name, command)?,
         "reference_set" => {
