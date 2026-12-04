@@ -10,6 +10,17 @@
 //!
 //! The native mesh documents and the bundled mesh asset documents share this,
 //! so revision, journal and undo behave the same for both.
+//!
+//! A kind that can write itself as text (see [`Editable::to_text`]) keeps its
+//! history across restarts: saving the document also writes a history file
+//! beside it (the journal with each command's arguments and reply, and the
+//! last [`SAVED_UNDO`] undo and redo states), and loading the document reads
+//! it back. It is a record of how the document got here and what undo can
+//! take back, not a recipe: nothing replays it.
+
+mod saved;
+
+pub use saved::{history_path, SAVED_UNDO};
 
 use std::collections::BTreeMap;
 
@@ -38,6 +49,27 @@ pub trait Editable: Clone + PartialEq {
     fn undoable_change(&self, before: &Self) -> bool {
         self != before
     }
+
+    /// The document as text, for the saved undo states; `None` (the default)
+    /// keeps no history across restarts.
+    fn to_text(&self) -> Option<String> {
+        None
+    }
+
+    /// Read a saved undo state back.
+    ///
+    /// # Errors
+    /// The kind keeps no history, or the text does not read.
+    fn from_text(_text: &str) -> Result<Self, String> {
+        Err(format!("a {} keeps no saved history", Self::KIND))
+    }
+
+    /// Where `command` saves the document to or loads it from, and whether it
+    /// loads: its history file lies beside that path.
+    #[must_use]
+    fn saves_to(_command: &Value) -> Option<(String, bool)> {
+        None
+    }
 }
 
 /// One recorded edit.
@@ -47,9 +79,13 @@ pub struct Entry {
     pub commands: Vec<String>,
     pub before: u64,
     pub after: u64,
+    /// Each command as sent, with its arguments (JSON text).
+    pub requests: Vec<String>,
+    /// Each command's reply (JSON text, cut to [`saved::REPLY_CHARS`]).
+    pub replies: Vec<String>,
 }
 
-struct Document<T> {
+pub(crate) struct Document<T> {
     value: T,
     revision: u64,
     journal: Vec<Entry>,
@@ -161,6 +197,8 @@ impl<T: Editable> Store<T> {
                 }
             }
         }
+        let record = |values: &[Value]| values.iter().map(saved::clip).collect::<Vec<_>>();
+        let (requests, reply_texts) = (record(list), record(&replies));
         if doc.value != before {
             if doc.value.undoable_change(&before) {
                 doc.history.push(before);
@@ -169,8 +207,14 @@ impl<T: Editable> Store<T> {
                     doc.history.remove(0);
                 }
             }
-            doc.journal.push(Entry { author: author.to_owned(), commands: names, before: doc.revision, after: doc.revision + 1 });
+            doc.journal.push(Entry { author: author.to_owned(), commands: names, before: doc.revision, after: doc.revision + 1, requests, replies: reply_texts });
             doc.revision += 1;
+        }
+        if let Some((path, load)) = list.iter().rev().find_map(T::saves_to) {
+            let note = if load { saved::read(doc, &path) } else { saved::write(doc, &path) };
+            if let Some(last) = replies.last_mut() {
+                saved::attach(last, note);
+            }
         }
         Ok(if many { object([("replies", array(replies))]) } else { replies.into_iter().next().unwrap_or(Value::Null) })
     }
@@ -204,9 +248,10 @@ impl<T: Editable> Store<T> {
             return Err(if redo { "nothing to redo" } else { "nothing to undo" }.into());
         }
         let label = if redo { "redo" } else { "undo" };
-        doc.journal.push(Entry { author: author.to_owned(), commands: vec![label.into()], before: doc.revision, after: doc.revision + 1 });
-        doc.revision += 1;
         let count = |n: usize| genos_json::int(i64::try_from(n).unwrap_or(i64::MAX));
+        let request = genos_json::encode(&object([("command", genos_json::string(label)), ("steps", count(taken))]));
+        doc.journal.push(Entry { author: author.to_owned(), commands: vec![label.into()], before: doc.revision, after: doc.revision + 1, requests: vec![request], replies: Vec::new() });
+        doc.revision += 1;
         Ok(object([
             (if redo { "redone" } else { "undone" }, json_bool(true)),
             ("steps", count(taken)),

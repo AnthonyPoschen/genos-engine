@@ -14,7 +14,7 @@ use genos_meshcheck::topology;
 use crate::surface::Projection;
 use crate::{primitives, Change, Limits, Mesh};
 
-pub use genos_docstore::{Entry, BATCH, HISTORY};
+pub use genos_docstore::{history_path, Entry, BATCH, HISTORY, SAVED_UNDO};
 
 mod inspect;
 mod parts;
@@ -40,6 +40,24 @@ impl Editable for Mesh {
     /// Selecting (and saving a selection) is not an undo step of its own.
     fn undoable_change(&self, before: &Self) -> bool {
         !self.same_except_selection(before)
+    }
+
+    fn to_text(&self) -> Option<String> {
+        Some(self.save_text())
+    }
+
+    fn from_text(text: &str) -> Result<Self, String> {
+        Self::load_text(text)
+    }
+
+    /// `save` and `load` keep the history file beside their path.
+    fn saves_to(command: &Value) -> Option<(String, bool)> {
+        let load = match command.get("command").and_then(Value::as_str)? {
+            "save" => false,
+            "load" => true,
+            _ => return None,
+        };
+        Some((command.get("path").and_then(Value::as_str)?.to_owned(), load))
     }
 }
 

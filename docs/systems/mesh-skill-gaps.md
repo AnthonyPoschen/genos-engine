@@ -486,3 +486,24 @@ tool missed, (d) tool not doing what it claims.
   used on hd2.
 - **Gate:** form detail at 4 to 8 mm without raising the ripple index outside
   the sculpted region.
+
+- **outline_patch on a slope (8:29 AM AEDT, tool fix, #513 `f2c62801`):**
+  the h1 outer-corner folds were `outline_patch` itself. Fault test: an
+  opening on a sphere 0/45/60/70° off the view, gated by `junk_report`
+  0 folds and 0 degenerate faces; it failed at 45°. Three view-frame causes,
+  each now in the surface's own frame: clearing depth measured from the
+  front-most rim point (the far side of a sloped opening was not cleared);
+  opening rings laid in the view plane (now stepped in 3D and projected onto
+  the surface as it was); and cut leftovers, an outline corner 0.1 mm from
+  an old vertex (now joined) and near-flat cut quads that fold when fanned
+  (now split on the other diagonal). Domes and parting lines keep the
+  membrane. (d: `outline_patch` assumed the surface faces the view)
+- **Lesson, provenance (8:29 AM AEDT):** the h1 outlines could not be
+  recovered after a server restart: commands were not kept anywhere. (c)
+- **Saved history (8:45 AM AEDT, tool, #513):** `save` now writes
+  `<path>.history.json` beside the document (journal with arguments and
+  replies, last 8 undo and redo states) and `load` reads it back. Fault
+  tests: undo and redo across a fresh store, the bound, and a damaged or
+  missing file (the document still loads, no stale undo). An audit record
+  and undo, not a build recipe.
+
