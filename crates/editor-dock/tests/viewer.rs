@@ -161,7 +161,7 @@ fn an_edit_that_lands_while_the_viewer_is_open_shows_the_next_frame() {
     assert_eq!(state.get("revision").and_then(genos_json::Value::as_i64), Some(2));
     assert_eq!(state.get("faces").and_then(genos_json::Value::as_i64), Some(3));
     assert_eq!(state.get("updates").and_then(genos_json::Value::as_i64), Some(1));
-    assert_ne!(before.strokes, after.strokes, "the picture changed");
+    assert!(before.strokes != after.strokes || sketch(&before.rects) != sketch(&after.rects), "the picture changed");
     REVISION.store(1, Ordering::SeqCst);
 }
 
@@ -204,7 +204,7 @@ fn a_viewer_asked_for_with_wait_opens_when_the_document_appears() {
     let _turn = turn();
     LATER.store(false, Ordering::SeqCst);
     let mut editor = editor();
-    editor.drive(r#"{"do":"open_viewer","doc":"later","wait":true}"#).expect("waits");
+    editor.drive(r#"{"do":"open_viewer","doc":"later","wait":true,"metallic":1.0,"solid":false}"#).expect("waits");
     assert!(editor.viewer_document().is_none());
     assert_eq!(viewer(&editor).get("waiting_for").and_then(genos_json::Value::as_str), Some("later"));
     let _ = editor.paint();
@@ -212,6 +212,9 @@ fn a_viewer_asked_for_with_wait_opens_when_the_document_appears() {
     LATER.store(true, Ordering::SeqCst);
     let _ = editor.paint();
     assert_eq!(editor.viewer_document(), Some("later"));
+    let state = viewer(&editor);
+    assert_eq!(state.get("metallic").and_then(genos_json::Value::as_f64), Some(1.0), "the view settings came with it");
+    assert_eq!(state.get("solid").and_then(genos_json::Value::as_bool), Some(false));
     assert!(editor.drive(r#"{"do":"open_viewer","doc":"never"}"#).is_err(), "without wait it is an error");
     LATER.store(false, Ordering::SeqCst);
 }
@@ -239,4 +242,59 @@ fn a_fit_leaves_a_margin_around_the_mesh_in_a_short_panel() {
     assert!(!strokes.is_empty(), "the mesh is drawn in the picture at {x} {y} {w} {h}");
     let tight = strokes.iter().filter(|s| near_edge(s.a[0], s.a[1]) || near_edge(s.b[0], s.b[1])).count();
     assert_eq!(tight, 0, "the fit left a margin; {} strokes, {tight} on the edge", strokes.len());
+}
+
+/// Rectangles as numbers, to compare two pictures.
+fn sketch(rects: &[genos_ui::Paint]) -> Vec<[f32; 7]> {
+    rects.iter().map(|r| [r.x, r.y, r.w, r.h, r.color[0], r.color[1], r.color[2]]).collect()
+}
+
+/// Rectangles the panel's fill drew: the ones inside the picture's area that are not panel chrome.
+fn fill_count(editor: &mut Editor) -> usize {
+    let paint = editor.paint();
+    paint.rects.iter().filter(|rect| rect.w <= 150.0 && rect.h > 2.9 && rect.h < 3.1).count()
+}
+
+fn number(editor: &Editor, field: &str) -> i64 {
+    viewer(editor).get(field).and_then(genos_json::Value::as_i64).expect("number")
+}
+
+#[test]
+fn the_fill_is_drawn_again_only_when_what_it_shows_changes() {
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    assert!(fill_count(&mut editor) > 0, "the box is filled in");
+    assert_eq!(number(&editor, "renders"), 1);
+    let _ = editor.paint();
+    assert_eq!(number(&editor, "renders"), 1, "a still view costs nothing");
+    editor.drive(r#"{"do":"viewer_view","yaw":1.3}"#).expect("orbit");
+    let _ = editor.paint();
+    assert_eq!(number(&editor, "renders"), 2, "a new angle draws again");
+    REVISION.store(2, Ordering::SeqCst);
+    let _ = editor.paint();
+    assert_eq!(number(&editor, "renders"), 3, "a new revision draws again");
+    editor.drive(r#"{"do":"viewer_view","metallic":1.0,"roughness":0.2,"base_color":[0.9,0.6,0.2]}"#).expect("material");
+    let _ = editor.paint();
+    assert_eq!(number(&editor, "renders"), 4, "a new material draws again");
+    REVISION.store(1, Ordering::SeqCst);
+}
+
+#[test]
+fn the_solid_switch_trades_the_fill_for_the_strokes_and_the_material_changes_the_colours() {
+    let _turn = turn();
+    REVISION.store(2, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    let plastic = editor.paint();
+    editor.drive(r#"{"do":"viewer_view","metallic":1.0,"roughness":0.25}"#).expect("metal");
+    let metal = editor.paint();
+    assert_ne!(sketch(&plastic.rects), sketch(&metal.rects), "metal reads differently from plastic");
+    editor.drive(r#"{"do":"viewer_view","solid":false}"#).expect("strokes");
+    let strokes = editor.paint();
+    assert_eq!(fill_count(&mut editor), 0, "no fill with Solid off");
+    assert!(strokes.strokes.len() > metal.strokes.len(), "the faces are strokes again");
+    assert!(editor.drive(r#"{"do":"viewer_view","base_color":[1,2]}"#).is_err());
+    REVISION.store(1, Ordering::SeqCst);
 }

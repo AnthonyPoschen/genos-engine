@@ -133,13 +133,13 @@ The document tools are `mesh_docs` (what is open, with revisions), `mesh_doc_ope
 
 ## The editor's mesh viewer
 
-`genos-editor` shows an open mesh document in a floating panel over its viewport. Select an object whose scene row is a placed document (source `mesh_doc:<name>`) and the Selection panel shows an **Open mesh** button; it calls `Editor::open_viewer(name)`. The drive actions are `open_viewer {doc, wait}` (with `wait`, a document that is not open yet is opened on when it appears), `close_viewer`, `viewer_view {wire, bones, weights, seams, yaw, pitch, distance, fit}` and `viewer_step`; `inspect` has a `viewer` object (document, revision, counts, the overlay switches, the checks, and how many live updates landed).
+`genos-editor` shows an open mesh document in a floating panel over its viewport. Select an object whose scene row is a placed document (source `mesh_doc:<name>`) and the Selection panel shows an **Open mesh** button; it calls `Editor::open_viewer(name)`. The drive actions are `open_viewer {doc, wait}` (with `wait`, a document that is not open yet is opened on when it appears), `close_viewer`, `viewer_view {solid, wire, bones, weights, seams, yaw, pitch, distance, fit, metallic, roughness, base_color}` (`open_viewer` takes the same settings and applies them when it opens) and `viewer_step`; `inspect` has a `viewer` object (document, revision, counts, the overlay switches, the checks, and how many live updates landed).
 
 The panel has its own orbit camera (drag to orbit, wheel to zoom, Fit) and four overlays: Wire (every edge, through the surface), Bones (head to tail, parent links), Weights (a cross per vertex, coloured by the bone that pulls it hardest, sized by the weight) and Seams. Below the picture is a list of the five mesh checks (topology, uv, skin, pose, budget). It only reads. The window polls the document's revision each frame, so an agent's `mesh_doc_command` shows in the panel the next frame, and the panel's edge turns amber for a moment.
 
 It reads a native mesh, a mesh asset (its parts together) or a mesh-workbench workspace (through `project.json`; `genos-editor` registers the same document opener as `genos-mesh`, `editor/src/docs.rs`). The editor crate does not link the mesh stack: the program gives it a `MeshSource` of three functions over `genos_scene::MeshSnapshot`, built by `genos_scene_program::mesh_view_snapshot`.
 
-The first viewer draws strokes, not filled shaded surfaces. Drawing the document through the real renderer, so PBR shows as it will in game, is the next step ([the kernel's not-yet list](mesh-kernel.md)).
+The panel fills the faces with the viewer's own forward pass: a fixed studio light and a metallic-roughness preview material, with the strokes over it ([design note](editor/mesh-viewer-shading.md)). The **Solid** button turns the fill off. It is not the game's renderer. Drawing the document through the real renderer, so PBR shows as it will in game, needs a render-to-image entry and a textured overlay quad in `crates/render`, recorded in the note ([the kernel's not-yet list](mesh-kernel.md)).
 
 ## Networking
 

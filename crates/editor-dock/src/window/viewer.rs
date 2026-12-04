@@ -14,6 +14,7 @@ use genos_scene::MeshSnapshot;
 use genos_ui::Rect;
 
 use super::live::OrbitCamera;
+use super::viewer_shade::{self, PreviewMaterial};
 use super::{inside, Editor};
 
 /// Where the editor reads open mesh documents.
@@ -68,6 +69,23 @@ pub(super) struct Viewer {
     pub error: Option<String>,
     /// A left drag on the picture is orbiting.
     pub orbiting: bool,
+    /// Fill the faces, lit, under the strokes.
+    pub solid: bool,
+    /// What the fill draws every face with.
+    pub material: PreviewMaterial,
+    /// The last fill: what it was made for, its rectangles, and the pixels it covers.
+    shaded: Option<(ShadeKey, Vec<genos_ui::Paint>, usize)>,
+    /// How many times the fill was made since the viewer opened.
+    pub renders: u32,
+}
+
+/// What a fill was made for. Any change to these draws it again.
+#[derive(Clone, Copy, PartialEq)]
+struct ShadeKey {
+    revision: u64,
+    view: [f32; 6],
+    size: [f32; 2],
+    material: PreviewMaterial,
 }
 
 impl Viewer {
@@ -83,6 +101,10 @@ impl Viewer {
             updates: 0,
             error: None,
             orbiting: false,
+            solid: true,
+            material: PreviewMaterial::default(),
+            shaded: None,
+            renders: 0,
         };
         viewer.fit();
         viewer
@@ -94,6 +116,27 @@ impl Viewer {
         self.radius = radius;
         self.camera.target = super::Vec3::new(centre[0], centre[1], centre[2]);
         self.camera.distance = fit_distance(radius);
+    }
+
+    /// The fill's rectangles for `area`, drawn again only when something it
+    /// shows changed.
+    pub(super) fn solid_paints(&mut self, area: Rect) -> &[genos_ui::Paint] {
+        let camera = self.camera;
+        let key = ShadeKey {
+            revision: self.snapshot.revision,
+            view: [camera.target.x, camera.target.y, camera.target.z, camera.yaw, camera.pitch, camera.distance],
+            size: [area.w, area.h],
+            material: self.material,
+        };
+        if self.shaded.as_ref().is_none_or(|(made, _, _)| *made != key) {
+            let size = [viewer_shade::cells(area.w), viewer_shade::cells(area.h)];
+            let picture = camera.picture(viewer_shade::float(size[0]), viewer_shade::float(size[1]));
+            let image = viewer_shade::render(&self.snapshot, &picture, size, &self.material);
+            let paints = viewer_shade::paints(&image, area);
+            self.shaded = Some((key, paints, image.covered));
+            self.renders += 1;
+        }
+        self.shaded.as_ref().map_or(&[], |(_, paints, _)| paints.as_slice())
     }
 
     pub(super) fn zoom(&mut self, wheel: f32) {
@@ -147,7 +190,7 @@ impl Layout {
         let mut buttons = Vec::new();
         let mut x = panel.x + 6.0;
         let y = panel.y + ROW + 4.0;
-        let mut ids = vec![("wire", "Wire"), ("bones", "Bones"), ("weights", "Weights"), ("seams", "Seams"), ("fit", "Fit")];
+        let mut ids = vec![("solid", "Solid"), ("wire", "Wire"), ("bones", "Bones"), ("weights", "Weights"), ("seams", "Seams"), ("fit", "Fit")];
         if documents > 1 {
             ids.extend([("prev", "<"), ("next", ">")]);
         }
@@ -205,7 +248,11 @@ impl Editor {
         let Some(source) = self.mesh_source else { return };
         if let Some(doc) = self.viewer_waits.clone().filter(|doc| (source.revision)(doc).is_some()) {
             self.viewer_waits = None;
-            let _ = self.open_viewer(&doc);
+            if self.open_viewer(&doc).is_ok() {
+                if let Some(view) = self.viewer_wait_view.take() {
+                    let _ = self.viewer_view(&view);
+                }
+            }
         }
         let Some(viewer) = self.viewer.as_mut() else { return };
         viewer.fresh = viewer.fresh.saturating_sub(1);
@@ -284,6 +331,7 @@ impl Editor {
     pub(super) fn viewer_button(&mut self, id: &str) -> Result<(), String> {
         let Some(viewer) = self.viewer.as_mut() else { return Err("the viewer is not open".into()) };
         match id {
+            "solid" => viewer.solid = !viewer.solid,
             "wire" => viewer.overlays.wire = !viewer.overlays.wire,
             "bones" => viewer.overlays.bones = !viewer.overlays.bones,
             "weights" => viewer.overlays.weights = !viewer.overlays.weights,
@@ -330,6 +378,10 @@ impl Editor {
             ("faces", count(snapshot.faces.len())),
             ("bones", count(snapshot.bones.len())),
             ("seams", count(snapshot.seams.len())),
+            ("solid", flag(viewer.solid)),
+            ("renders", int(i64::from(viewer.renders))),
+            ("metallic", number(f64::from(viewer.material.metallic))),
+            ("roughness", number(f64::from(viewer.material.roughness))),
             ("wire", flag(viewer.overlays.wire)),
             ("show_bones", flag(viewer.overlays.bones)),
             ("show_weights", flag(viewer.overlays.weights)),
@@ -345,15 +397,17 @@ impl Editor {
     /// A drive action for the viewer. `None` when the action is not one of its.
     pub(super) fn drive_viewer(&mut self, action: &str, value: &genos_json::Value) -> Option<Result<(), String>> {
         let flag = |name: &str| value.get(name).and_then(genos_json::Value::as_bool);
-        let number = |name: &str| value.get(name).and_then(genos_json::Value::as_f64);
         Some(match action {
             "open_viewer" => match value.get("doc").and_then(genos_json::Value::as_str) {
                 // With `wait`, a document that is not open yet is opened on when it appears.
+                // The view settings in the same action apply when it opens.
                 Some(doc) => match self.open_viewer(doc) {
                     Err(_) if flag("wait") == Some(true) && self.mesh_source.is_some() => {
                         self.viewer_waits = Some(doc.to_owned());
+                        self.viewer_wait_view = Some(value.clone());
                         Ok(())
                     }
+                    Ok(()) => self.viewer_view(value),
                     other => other,
                 },
                 None => Err("open_viewer needs doc".into()),
@@ -362,31 +416,50 @@ impl Editor {
                 self.close_viewer();
                 Ok(())
             }
-            "viewer_view" => self.viewer_view(flag("wire"), flag("bones"), flag("weights"), flag("seams"), [number("yaw"), number("pitch"), number("distance")], flag("fit")),
+            "viewer_view" => self.viewer_view(value),
             "viewer_step" => self.viewer_step(flag("back") != Some(true)),
             _ => return None,
         })
     }
 
-    fn viewer_view(&mut self, wire: Option<bool>, bones: Option<bool>, weights: Option<bool>, seams: Option<bool>, camera: [Option<f64>; 3], fit: Option<bool>) -> Result<(), String> {
+    fn viewer_view(&mut self, value: &genos_json::Value) -> Result<(), String> {
+        let flag = |name: &str| value.get(name).and_then(genos_json::Value::as_bool);
+        let number = |name: &str| value.get(name).and_then(genos_json::Value::as_f64);
         let viewer = self.viewer.as_mut().ok_or("the viewer is not open")?;
-        if fit == Some(true) {
+        if flag("fit") == Some(true) {
             viewer.fit();
         }
-        for (field, value) in [(&mut viewer.overlays.wire, wire), (&mut viewer.overlays.bones, bones), (&mut viewer.overlays.weights, weights), (&mut viewer.overlays.seams, seams)] {
-            if let Some(value) = value {
-                *field = value;
+        let switches = [
+            (&mut viewer.overlays.wire, "wire"),
+            (&mut viewer.overlays.bones, "bones"),
+            (&mut viewer.overlays.weights, "weights"),
+            (&mut viewer.overlays.seams, "seams"),
+            (&mut viewer.solid, "solid"),
+        ];
+        for (field, name) in switches {
+            if let Some(on) = flag(name) {
+                *field = on;
             }
         }
-        let [yaw, pitch, distance] = camera;
-        if let Some(yaw) = yaw {
+        if let Some(yaw) = number("yaw") {
             viewer.camera.yaw = super::px(yaw)?;
         }
-        if let Some(pitch) = pitch {
+        if let Some(pitch) = number("pitch") {
             viewer.camera.pitch = super::px(pitch)?.clamp(-1.5, 1.5);
         }
-        if let Some(distance) = distance {
+        if let Some(distance) = number("distance") {
             viewer.camera.distance = super::px(distance)?.clamp(viewer.radius * 0.3, viewer.radius * 40.0);
+        }
+        if let Some(metallic) = number("metallic") {
+            viewer.material.metallic = super::px(metallic)?.clamp(0.0, 1.0);
+        }
+        if let Some(roughness) = number("roughness") {
+            viewer.material.roughness = super::px(roughness)?.clamp(0.0, 1.0);
+        }
+        if let Some(colour) = value.get("base_color").and_then(genos_json::Value::as_array) {
+            let channels: Vec<f32> = colour.iter().filter_map(genos_json::Value::as_f64).filter_map(|c| super::px(c).ok()).collect();
+            let [red, green, blue] = channels[..] else { return Err("base_color is [red, green, blue]".into()) };
+            viewer.material.base = [red.clamp(0.0, 1.0), green.clamp(0.0, 1.0), blue.clamp(0.0, 1.0)];
         }
         Ok(())
     }

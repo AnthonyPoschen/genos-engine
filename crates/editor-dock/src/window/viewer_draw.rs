@@ -24,16 +24,18 @@ impl Editor {
     pub(super) fn paint_viewer(&mut self, content: Rect) -> (Vec<Paint>, Vec<Stroke>) {
         self.refresh_viewer();
         let documents = self.mesh_source.map_or(0, |source| (source.names)().len());
-        let Some(viewer) = self.viewer.as_ref() else { return (Vec::new(), Vec::new()) };
+        let Some(viewer) = self.viewer.as_mut() else { return (Vec::new(), Vec::new()) };
         let layout = Layout::new(content, documents);
+        let shaded = if viewer.solid && !viewer.snapshot.faces.is_empty() { viewer.solid_paints(layout.area).to_vec() } else { Vec::new() };
+        let viewer = &*viewer;
         let mut rects = Vec::new();
-        paint_frame(&mut rects, viewer, &layout);
+        paint_frame(&mut rects, viewer, &layout, &shaded);
         let strokes = if viewer.error.is_none() || !viewer.snapshot.positions.is_empty() { mesh_strokes(viewer, layout.area) } else { Vec::new() };
         (rects, strokes)
     }
 }
 
-fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout) {
+fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout, shaded: &[Paint]) {
     let edge = if viewer.fresh > 0 { AMBER } else { EDGE };
     fill(rects, Rect { x: layout.panel.x - 2.0, y: layout.panel.y - 2.0, w: layout.panel.w + 4.0, h: layout.panel.h + 4.0 }, edge);
     fill(rects, layout.panel, PANEL);
@@ -46,6 +48,7 @@ fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout) {
     text(rects, "X", layout.close.x + 8.0, layout.close.y + 3.0, TEXT, 20.0);
     for (id, label, rect) in &layout.buttons {
         let on = match *id {
+            "solid" => viewer.solid,
             "wire" => viewer.overlays.wire,
             "bones" => viewer.overlays.bones,
             "weights" => viewer.overlays.weights,
@@ -56,6 +59,7 @@ fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout) {
         text(rects, label, rect.x + 6.0, rect.y + 2.0, TEXT, rect.w);
     }
     fill(rects, layout.area, FIELD);
+    rects.extend_from_slice(shaded);
     if let Some(error) = &viewer.error {
         text(rects, error, layout.area.x + 8.0, layout.area.y + 8.0, BAD, layout.area.w - 16.0);
     }
@@ -149,7 +153,7 @@ fn mesh_strokes(viewer: &Viewer, area: Rect) -> Vec<Stroke> {
                 push(&mut strokes, project(wa, &picture), project(wb, &picture), 1.0, WIRE);
             }
         }
-    } else {
+    } else if !viewer.solid {
         // Solid: the faces turned toward the eye, each edge shaded by its face.
         for face in snapshot.faces.iter().take(BUDGET / 3) {
             let points: Vec<Vec3> = face.iter().filter_map(|corner| world(at(*corner))).collect();
