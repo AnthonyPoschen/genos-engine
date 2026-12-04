@@ -886,6 +886,105 @@ fn outline_fit_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
     ]))
 }
 
+/// A view point `[right, up]` in `camera` as a world point on the plane
+/// through the region's centre facing the view.
+fn view_to_world(camera: &crate::shade::Camera, at: [f64; 2]) -> [f64; 3] {
+    let (right, up, _) = camera.axes();
+    [0, 1, 2].map(|k| camera.center[k] + right[k] * at[0] + up[k] * at[1])
+}
+
+fn world_to_view(camera: &crate::shade::Camera, p: [f64; 3]) -> [f64; 2] {
+    let (right, up, _) = camera.axes();
+    let d = crate::vec3::sub(p, camera.center);
+    [crate::vec3::dot(d, right), crate::vec3::dot(d, up)]
+}
+
+/// Landmarks named on a region's reference, in the image's own pixels, and
+/// the conversion between those pixels and the region's view and world.
+/// `landmark_set` (one `name` and `pixel`, or `landmarks` as a map of name to
+/// pixel), `landmark_get`, `landmark_clear` (a `name`, or all),
+/// `pixel_to_world` (`points` as pixels) and `world_to_pixel` (`points` as
+/// world positions). World positions are on the plane through the region's
+/// centre that faces the view: a pixel has no depth.
+fn landmark_command(mesh: &mut Mesh, which: &str, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "region", "name", "pixel", "landmarks", "points"])?;
+    let region_name = text(command, "region")?.to_owned();
+    let region = mesh.regions.get(&region_name).cloned().ok_or_else(|| format!("no region {region_name}"))?;
+    let path = region.reference.as_deref().ok_or_else(|| format!("region {region_name} has no reference image"))?;
+    let dims = crate::trace::image_size(path)?;
+    let camera = crate::shade::Camera { yaw: region.yaw, pitch: region.pitch, center: region.center, extent: region.radius };
+    let pair = |v: &Value, what: &str| -> Result<[f64; 2], String> {
+        match v.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).as_deref() {
+            Some(&[x, y]) => Ok([x, y]),
+            _ => Err(format!("{what} is [x, y] in the reference's pixels")),
+        }
+    };
+    let describe = |name: &str, pixel: [f64; 2]| {
+        let view = crate::trace::pixel_to_view(&region, dims, pixel);
+        object([
+            ("name", string(name)),
+            ("pixel", array(vec![float(pixel[0]), float(pixel[1])])),
+            ("view", array(vec![float(view[0]), float(view[1])])),
+            ("world", array(view_to_world(&camera, view).iter().map(|c| float(*c)).collect())),
+        ])
+    };
+    match which {
+        "landmark_set" => {
+            let mut given: Vec<(String, [f64; 2])> = Vec::new();
+            if let Some(pairs) = command.get("landmarks") {
+                let Value::Object(pairs) = pairs else { return Err("landmarks is a map of name to [x, y] pixels".into()) };
+                for (n, p) in pairs {
+                    given.push((n.clone(), pair(p, n)?));
+                }
+            }
+            if let Some(n) = command.get("name").and_then(Value::as_str) {
+                given.push((n.to_owned(), pair(command.get("pixel").ok_or("landmark_set with a name needs pixel")?, n)?));
+            }
+            if given.is_empty() {
+                return Err("landmark_set needs name and pixel, or landmarks".into());
+            }
+            let entry = mesh.regions.get_mut(&region_name).ok_or("region vanished")?;
+            for (n, p) in &given {
+                entry.landmarks.insert(n.clone(), *p);
+            }
+            Ok(object([("landmarks", array(given.iter().map(|(n, p)| describe(n, *p)).collect())), ("count", size(entry.landmarks.len()))]))
+        }
+        "landmark_get" => Ok(object([("landmarks", array(region.landmarks.iter().map(|(n, p)| describe(n, *p)).collect()))])),
+        "landmark_clear" => {
+            let entry = mesh.regions.get_mut(&region_name).ok_or("region vanished")?;
+            match command.get("name").and_then(Value::as_str) {
+                Some(n) => {
+                    entry.landmarks.remove(n).ok_or_else(|| format!("no landmark {n}"))?;
+                }
+                None => entry.landmarks.clear(),
+            }
+            Ok(object([("count", size(entry.landmarks.len()))]))
+        }
+        "pixel_to_world" => {
+            let points = command.get("points").and_then(Value::as_array).ok_or("pixel_to_world needs points as [x, y] pixels")?;
+            let mut out = Vec::new();
+            for p in points {
+                let pixel = pair(p, "a point")?;
+                let view = crate::trace::pixel_to_view(&region, dims, pixel);
+                out.push(object([("view", array(vec![float(view[0]), float(view[1])])), ("world", array(view_to_world(&camera, view).iter().map(|c| float(*c)).collect()))]));
+            }
+            Ok(object([("points", array(out))]))
+        }
+        _ => {
+            let points = command.get("points").and_then(Value::as_array).ok_or("world_to_pixel needs points as [x, y, z] world positions")?;
+            let mut out = Vec::new();
+            for p in points {
+                let w: Vec<f64> = p.as_array().map_or_default(|a| a.iter().filter_map(Value::as_f64).collect());
+                let [x, y, z] = w[..] else { return Err("a world point is [x, y, z]".into()) };
+                let view = world_to_view(&camera, [x, y, z]);
+                let pixel = crate::trace::view_to_pixel(&region, dims, view);
+                out.push(object([("view", array(vec![float(view[0]), float(view[1])])), ("pixel", array(vec![float(pixel[0]), float(pixel[1])]))]));
+            }
+            Ok(object([("points", array(out))]))
+        }
+    }
+}
+
 /// A list of `[min right, min up, max right, max up]` boxes under `key`.
 fn view_boxes(command: &Value, key: &str) -> Result<Vec<[f64; 4]>, String> {
     let Some(list) = command.get(key) else { return Ok(Vec::new()) };
@@ -2099,7 +2198,8 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     [] => old.as_ref().map_or([0.0, 0.0, 1.0, 1.0], |r| r.crop),
                     _ => return Err("crop is [left, top, right, bottom] as fractions".into()),
                 },
-                details: old.map_or_else(Vec::new, |r| r.details),
+                details: old.as_ref().map_or_else(Vec::new, |r| r.details.clone()),
+                landmarks: old.map_or_else(std::collections::BTreeMap::new, |r| r.landmarks),
             };
             if !(region.radius > 0.0 && region.radius.is_finite()) {
                 return Err("a region needs a radius above 0".into());
@@ -2129,6 +2229,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             mesh.regions.insert(name, region);
             list
         }
+        "landmark_set" | "landmark_get" | "landmark_clear" | "pixel_to_world" | "world_to_pixel" => landmark_command(mesh, name, command)?,
         "subject_set" => {
             only(command, &["command", "age", "build", "primary_ref", "source", "licence", "notes"])?;
             let old = mesh.subject.clone().unwrap_or_default();

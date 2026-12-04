@@ -224,6 +224,7 @@ One line per operator, mapped to our commands. Stage is block-out, topology, scu
 - `surface_quality` (`exclude_intended`) — roughness and bumps, with intended creases left out.
 - `outline_trace` — draw the feature's outline on the registered reference (experts' grease-pencil over a background image).
 - `outline_deviation` — the gross-form gate: signed distance from the reference outline to the mesh silhouette along the whole contour, in named spans, with the worst spans ranked and the mesh vertices on each. It says which part to change and which way.
+- `landmark_set` / `landmark_get` / `landmark_clear` — name points on a region's reference in the image's own pixels (nose tip, chin, ear top), stored once with the region and saved with the document. `pixel_to_world` and `world_to_pixel` convert between the reference's pixels, the region's view and world positions (on the plane through the region centre facing the view; a pixel has no depth), so no crop arithmetic is done by hand.
 - `outline_fit` — overlap and ratios of the mesh silhouette against that outline. Overlap is a secondary number, not a form gate (see below).
 - `outline_patch` — re-block a region from the traced outline (parting, opening, or dome), so the rings follow the form.
 - `select_knife` with `depth` and `width` — a panel groove along a path.

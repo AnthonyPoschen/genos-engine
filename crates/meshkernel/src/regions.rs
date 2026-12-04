@@ -67,6 +67,10 @@ pub struct Region {
     pub reference: Option<String>,
     pub crop: [f64; 4],
     pub details: Vec<Detail>,
+    /// Named points on the reference, in the image's own pixels: the nose
+    /// tip, the chin, a corner. Stored once with the region and read by
+    /// any check that names a part of the outline.
+    pub landmarks: std::collections::BTreeMap<String, [f64; 2]>,
 }
 
 impl Region {
@@ -113,6 +117,7 @@ impl Region {
                 self.reference.as_deref().map_or(Value::Null, string),
             ),
             ("crop", array(self.crop.iter().map(|c| float(*c)).collect())),
+            ("landmarks", Value::Object(self.landmarks.iter().map(|(n, p)| (n.clone(), array(vec![float(p[0]), float(p[1])]))).collect())),
             ("checklist", self.checklist()),
         ])
     }
@@ -184,6 +189,18 @@ pub fn regions_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
                     [0.0, 0.0, 1.0, 1.0]
                 },
                 details,
+                landmarks: r
+                    .get("landmarks")
+                    .and_then(|v| if let Value::Object(p) = v { Some(p) } else { None })
+                    .map_or_else(std::collections::BTreeMap::new, |pairs| {
+                        pairs
+                            .iter()
+                            .filter_map(|(n, p)| {
+                                let xy: Vec<f64> = p.as_array()?.iter().filter_map(Value::as_f64).collect();
+                                Some((n.clone(), [*xy.first()?, *xy.get(1)?]))
+                            })
+                            .collect()
+                    }),
             },
         );
     }
