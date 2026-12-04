@@ -268,6 +268,68 @@ fn the_grade_command_runs_a_pack_on_named_regions_and_says_how_far_to_trust_it()
 }
 
 #[test]
+fn the_grade_command_fills_the_reference_record_from_a_drawing() {
+    use genos_json::{parse, Value};
+    use genos_meshkernel::grade::lines::Style;
+    use genos_meshkernel::primitives;
+    use genos_meshkernel::reference::{Reference, View};
+
+    let mut docs = genos_meshkernel::document::Documents::new();
+    let mut mesh = primitives::uv_sphere(0.5, 48, 36).unwrap_or_default();
+    let camera = mesh.frame(&std::collections::BTreeSet::new(), 90.0, 0.0);
+    let img = mesh.line_render(&camera, 256, Style::default());
+    mesh.references.insert(
+        "side".into(),
+        Reference {
+            view: View::Side,
+            path: String::new(),
+            source: "generated: line render".into(),
+            licence: "test".into(),
+            width: img.width,
+            height: img.height,
+            cells: img.ink.iter().map(|on| u8::from(*on)).collect(),
+            luma: img.luma(),
+        },
+    );
+    docs.open("g", mesh).ok();
+    let mut run = |text: &str| {
+        docs.execute("g", "agent", &parse(text).unwrap_or(Value::Null), None)
+            .map_err(|e| format!("{e:?}"))
+            .map(|v| v.get("reply").cloned().unwrap_or(v))
+    };
+    let reply = run(r#"{"command":"grade","drawing":{"reference":"side"}}"#).unwrap_or(Value::Null);
+    assert!(
+        reply
+            .get("reference")
+            .and_then(|r| r.get("profile.peak.0"))
+            .is_some(),
+        "{reply:?}"
+    );
+    assert_eq!(
+        reply
+            .get("results")
+            .and_then(Value::as_array)
+            .map(<[Value]>::len),
+        Some(0),
+        "{reply:?}"
+    );
+
+    // A path on disk, when the Fairbanks sheet is here, must fill the same
+    // record the kernel reader already produced (chin near 1.45).
+    let path = format!("{}/refs/proportions-male.jpg", saved_root());
+    if std::path::Path::new(&path).is_file() {
+        let cmd =
+            format!(r#"{{"command":"grade","drawing":{{"png":{path:?},"crop":[0,0,1050,880]}}}}"#);
+        let fair = run(&cmd).unwrap_or(Value::Null);
+        let chin = fair
+            .get("reference")
+            .and_then(|r| r.get("profile.peak.1"))
+            .and_then(Value::as_f64);
+        assert!(chin.is_some_and(|c| (1.38..1.49).contains(&c)), "{fair:?}");
+    }
+}
+
+#[test]
 fn the_saved_sessions_and_the_synthetic_corpus_together() {
     let saved = saved();
     if saved.is_empty() {

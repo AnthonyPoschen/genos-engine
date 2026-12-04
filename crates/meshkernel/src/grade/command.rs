@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use genos_json::{array, bool as boolean, float, object, string, Value};
 
+use super::drawing::{landmarks, record, Drawing, Read};
 use super::{grade, pack, packs, Cannot, Check, Pack, Region, Verdict};
 use crate::Mesh;
 
@@ -111,20 +112,35 @@ fn row(check: &Check, result: Result<Verdict, Cannot>) -> Value {
 /// (`pack`) or inline `checks` (or both) on the regions named in
 /// `regions` (`whole` is always defined), optionally `only` some checks,
 /// with `reference` the measurements off the subject's own reference.
+/// Pass `drawing` (a path, or `{png, crop, facing_right}` / `{reference}`
+/// naming a reference image already on the mesh) to have the drawing
+/// reader fill the reference record; an explicit `reference` overrides
+/// keys the drawing also produced. `drawing` alone is enough: the reply
+/// then carries the record, with no checks run.
 ///
 /// # Errors
-/// A malformed pack, check or region.
+/// A malformed pack, check, region or drawing, or neither checks nor a drawing.
 pub(crate) fn run(mesh: &Mesh, name: &str, command: &Value) -> Result<Value, String> {
     if name == "grade_packs" {
         return packs_reply();
     }
-    // Measurements off this subject's reference drawing: checks with a
-    // reference_key take their target from here.
-    let reference = super::corpus::numbers(command.get("reference"));
-    let checks: Vec<Check> = checks_of(command)?
-        .iter()
-        .map(|c| c.against(&reference))
-        .collect();
+    let drawn = read_drawing(mesh, command)?;
+    // An explicit record wins over keys the drawing also produced.
+    let mut reference = drawn.clone().unwrap_or_default();
+    reference.extend(super::corpus::numbers(command.get("reference")));
+    let checks: Vec<Check> = if command.get("pack").is_some() || command.get("checks").is_some() {
+        checks_of(command)?
+            .iter()
+            .map(|c| c.against(&reference))
+            .collect()
+    } else if drawn.is_some() {
+        Vec::new()
+    } else {
+        return Err(
+            "grade takes pack (see grade_packs) or checks, or drawing to fill the reference record"
+                .into(),
+        );
+    };
     let mut regions = BTreeMap::from([("whole".to_owned(), Region::whole())]);
     if let Some(Value::Object(pairs)) = command.get("regions") {
         for (n, r) in pairs {
@@ -143,16 +159,101 @@ pub(crate) fn run(mesh: &Mesh, name: &str, command: &Value) -> Result<Value, Str
         .into_iter()
         .map(|(c, r)| row(c, r))
         .collect();
+    let reference_value = Value::Object(
+        reference
+            .iter()
+            .map(|(k, v)| (k.clone(), float(*v)))
+            .collect(),
+    );
     Ok(object([
         ("results", array(rows)),
         ("skipped", array(skipped)),
+        ("reference", reference_value),
         (
             "use",
             string(
                 "A flag or a pass decides keep-or-revert between versions; it does not say \
                  the work is good. Check trust before leaning on a result, and still look at \
-                 the renders.",
+                 the renders. The reference object is the record filled from drawing (if \
+                 given) and any reference you passed; checks with a reference_key read their \
+                 targets from it.",
             ),
         ),
     ]))
+}
+
+/// Load a side-view drawing from `command`'s `drawing` and return the
+/// landmark record, or `Ok(None)` when the key is absent.
+fn read_drawing(mesh: &Mesh, command: &Value) -> Result<Option<BTreeMap<String, f64>>, String> {
+    let Some(spec) = command.get("drawing") else {
+        return Ok(None);
+    };
+    let from = if let Value::Object(_) = spec {
+        spec
+    } else {
+        command
+    };
+    let path = if let Some(text) = spec.as_str() {
+        Some(text)
+    } else {
+        from.get("png")
+            .or_else(|| from.get("path"))
+            .and_then(Value::as_str)
+    };
+    let crop = match from.get("crop") {
+        None => None,
+        Some(value) => {
+            let nums: Vec<u64> = value
+                .as_array()
+                .ok_or("crop is [x, y, width, height]")?
+                .iter()
+                .map(|n| n.as_u64().ok_or("crop is [x, y, width, height]"))
+                .collect::<Result<_, _>>()?;
+            let [left, top, wide, tall] = nums
+                .try_into()
+                .map_err(|_| "crop is [x, y, width, height]")?;
+            let to = |k: u64| usize::try_from(k).unwrap_or(0);
+            Some([to(left), to(top), to(wide), to(tall)])
+        }
+    };
+    let drawing = if let Some(path) = path {
+        let bytes = std::fs::read(path).map_err(|e| format!("could not read {path}: {e}"))?;
+        Drawing::decode(&bytes, crop)?
+    } else if let Some(name) = from.get("reference").and_then(Value::as_str) {
+        let r = mesh
+            .references
+            .get(name)
+            .ok_or_else(|| format!("no reference called {name}"))?;
+        let [cx, cy, cw, ch] = crop.unwrap_or([0, 0, r.width, r.height]);
+        if cw == 0 || ch == 0 || cx + cw > r.width || cy + ch > r.height {
+            return Err(format!(
+                "crop {cx},{cy} {cw}x{ch} is outside the {}x{} reference",
+                r.width, r.height
+            ));
+        }
+        let mut luma = Vec::with_capacity(cw * ch);
+        for row in cy..cy + ch {
+            for col in cx..cx + cw {
+                luma.push(r.luma.get(row * r.width + col).copied().unwrap_or(255));
+            }
+        }
+        Drawing {
+            width: cw,
+            height: ch,
+            luma,
+        }
+    } else {
+        return Err(
+            "drawing is a path, or {png, crop, facing_right}, or {reference} naming an image on the mesh"
+                .into(),
+        );
+    };
+    let mut read = Read::default();
+    if let Some(v) = from.get("facing_right").and_then(Value::as_bool) {
+        read.facing_right = v;
+    }
+    if let Some(v) = from.get("ink_below").and_then(Value::as_u64) {
+        read.ink_below = u8::try_from(v).unwrap_or(read.ink_below);
+    }
+    Ok(Some(record(&landmarks(&drawing, &read))))
 }
