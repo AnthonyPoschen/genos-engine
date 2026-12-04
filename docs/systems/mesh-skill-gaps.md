@@ -160,6 +160,25 @@ tool missed, (d) tool not doing what it claims.
   - 1 mm / 0.8 mm, width 4 mm: upper lip within 2 mm, lower lip 1.7 mm.
   - `surface_quality exclude_intended` shows no faults on the face.
 
+
+- **Ears (5:40 AM AEDT, not accepted; hd2-d5-lips stays the head):** two
+  time-boxed attempts, both rejected.
+  - Attempt 1: `outline_snap` a 14-point ear outline on head-s, then
+    `outline_patch` dome (`bulge` 0.35, `mirror` true). Only one side was
+    patched: `mirror` mirrors the outline in the view plane, not to the
+    other side of the head. It also left an open loop and pushed the ear
+    17 mm out. (a/c)
+  - Attempt 1b: `bulge` 0.15 kept the mesh closed, but the patch over the
+    coarse side mesh (about 15 mm edges) and the old box stub came out as
+    spikes. (a: `outline_patch` needs a dense, clean base; the stub has to
+    be deleted first)
+  - Attempt 2: subdivide the stub area, relax plus Taubin, scale. Cracks
+    and spikes at the subdivision border; the block stays boxy. (d:
+    `select_subdivide` on a partial selection leaves T-junction spikes)
+  - Try next: delete the stub; densify the side (loop cuts) before
+    patching; or build the ear as its own part (an `ear` feature shell, then
+    `thicken_part`) and bridge it in with `select_bridge`.
+
 ## Sculpting
 
 - **Level:** brushes exist (smooth, inflate, crease, move) but are not yet
