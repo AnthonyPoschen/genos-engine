@@ -570,6 +570,36 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             }
             with_selection(mesh, &none)
         }
+        "select_band_smooth" => {
+            only(command, &["command", "low", "high", "repeat", "strength", "keep", "fade"])?;
+            let fade = number(command, "fade", 0.0)?;
+            if !(fade >= 0.0 && fade.is_finite()) {
+                return Err("fade is 0 or more, in world units".into());
+            }
+            let before: std::collections::BTreeMap<u64, [f64; 3]> =
+                mesh.selection.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).map(|p| (*v, *p))).collect();
+            let (Some(low), Some(high)) = (command.get("low").and_then(Value::as_f64), command.get("high").and_then(Value::as_f64)) else {
+                return Err("select_band_smooth needs low and high: the shortest and longest wavelength to remove, in world units".into());
+            };
+            let band = crate::band_smooth::Band {
+                low,
+                high,
+                repeat: count(command, "repeat", 4)?,
+                strength: number(command, "strength", 1.0)?,
+                keep: number(command, "keep", 0.5)?,
+            };
+            let done = mesh.band_smooth_selection(&band)?;
+            if fade > 0.0 {
+                mesh.fade_to_selection_edge(&before, fade);
+            }
+            let mut reply = with_selection(mesh, &none);
+            if let Value::Object(pairs) = &mut reply {
+                pairs.push(("moved".into(), size(done.moved)));
+                pairs.push(("held".into(), size(done.held)));
+                pairs.push(("max_shift".into(), float(done.max_shift)));
+            }
+            reply
+        }
         "select_subdivide" => {
             only(command, &["command"])?;
             let change = mesh.subdivide_selection()?;
