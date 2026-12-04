@@ -7,8 +7,10 @@
 //! `point`, a sphere (`center` and `radius`) or a `part`'s surface. The move
 //! is `distance`, but never past the target's surface plus `offset`, so a
 //! rim can be closed onto a ball without sinking into it. With
-//! `proportional`, vertices around the selection move the same way by the
-//! falloff weight, so the push fades into the skin around it. A negative
+//! `proportional`, each vertex around the selection moves along its own
+//! line by the falloff share of what its nearest selected vertex moved (and
+//! no further than its own goal), so the push fades into the skin around it
+//! and a wall already close to the target is not flattened onto it. A negative
 //! distance pushes away from the target and has no stop.
 
 use std::collections::BTreeMap;
@@ -31,7 +33,7 @@ pub enum PushTarget {
 pub struct PushDone {
     /// Vertices that moved at all.
     pub moved: usize,
-    /// Vertices stopped at the target's surface plus the offset.
+    /// Selected vertices stopped at the target's surface plus the offset.
     pub reached: usize,
     pub max_move: f64,
     pub mean_move: f64,
@@ -106,24 +108,41 @@ impl Mesh {
         let mut done = PushDone::default();
         let mut total = 0.0;
         let mut moves: Vec<(u64, V3)> = Vec::new();
-        for (&id, &w) in &weights {
-            let Some(p) = self.model.vertices.get(&id).copied() else { continue };
-            let Some(g) = goal(p) else { continue };
-            let to = sub(g, p);
-            let gap = length(to);
-            let Some(dir) = unit(to) else { continue };
-            let want = distance * w;
-            let step = if want >= 0.0 { want.min(gap) } else { want };
-            if step.abs() <= 1e-15 {
-                continue;
+        // The selection first: each takes `distance`, stopped at its goal.
+        // Then each neighbour takes its falloff share of what its nearest
+        // selected vertex moved, along its own line, stopped at its own goal,
+        // so a vertex close to the target is never flattened onto it by a
+        // long push meant for the rim.
+        let mut steps: BTreeMap<u64, f64> = BTreeMap::new();
+        for pass in [true, false] {
+            for (&id, &(w, near)) in &weights {
+                if near.is_none() != pass {
+                    continue;
+                }
+                let Some(p) = self.model.vertices.get(&id).copied() else { continue };
+                let Some(g) = goal(p) else { continue };
+                let to = sub(g, p);
+                let gap = length(to);
+                let Some(dir) = unit(to) else { continue };
+                let want = match near {
+                    None => distance * w,
+                    Some(n) => steps.get(&n).copied().unwrap_or(0.0) * w,
+                };
+                let step = if want >= 0.0 { want.min(gap) } else { want };
+                if near.is_none() {
+                    steps.insert(id, step);
+                    if want >= gap {
+                        done.reached += 1;
+                    }
+                }
+                if step.abs() <= 1e-15 {
+                    continue;
+                }
+                moves.push((id, add(p, scale(dir, step))));
+                done.moved += 1;
+                done.max_move = done.max_move.max(step.abs());
+                total += step.abs();
             }
-            if want >= gap {
-                done.reached += 1;
-            }
-            moves.push((id, add(p, scale(dir, step))));
-            done.moved += 1;
-            done.max_move = done.max_move.max(step.abs());
-            total += step.abs();
         }
         for (id, p) in moves {
             self.model.vertices.insert(id, p);
@@ -134,27 +153,27 @@ impl Mesh {
         Ok(done)
     }
 
-    /// Each moving vertex and its weight: the selection at full weight (by
-    /// its paint freedom), and with `proportional`, the vertices around it
-    /// by the falloff. The target part's own vertices never move.
+    /// Each moving vertex, its weight, and for a neighbour its nearest
+    /// selected vertex: the selection at full weight (by its paint freedom),
+    /// and with `proportional`, the vertices around it by the falloff. The target part's own vertices never move.
     fn push_weights(
         &self,
         members: &std::collections::BTreeSet<u64>,
         proportional: Option<Proportional>,
-    ) -> Result<BTreeMap<u64, f64>, String> {
-        let mut weights: BTreeMap<u64, f64> = self
+    ) -> Result<BTreeMap<u64, (f64, Option<u64>)>, String> {
+        let mut weights: BTreeMap<u64, (f64, Option<u64>)> = self
             .selection
             .vertices
             .iter()
             .filter(|v| !members.contains(v))
-            .map(|v| (*v, self.freedom(*v)))
+            .map(|v| (*v, (self.freedom(*v), None)))
             .collect();
         if let Some(prop) = proportional {
             if !(prop.radius > 0.0 && prop.radius.is_finite()) {
                 return Err("the proportional radius is above zero".into());
             }
             let reach = prop.connected.then(|| self.linked_to_selection());
-            let selected: Vec<V3> = self.selection.vertices.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+            let selected: Vec<(u64, V3)> = self.selection.vertices.iter().filter_map(|v| self.model.vertices.get(v).map(|p| (*v, *p))).collect();
             for (&id, &p) in &self.model.vertices {
                 if weights.contains_key(&id)
                     || self.selection.vertices.contains(&id)
@@ -163,9 +182,12 @@ impl Mesh {
                 {
                     continue;
                 }
-                let d = selected.iter().map(|q| length(sub(p, *q))).fold(f64::INFINITY, f64::min);
-                if d < prop.radius {
-                    weights.insert(id, prop.falloff.weight(d / prop.radius) * self.freedom(id));
+                let nearest = selected
+                    .iter()
+                    .map(|(v, q)| (*v, length(sub(p, *q))))
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((v, d)) = nearest.filter(|(_, d)| *d < prop.radius) {
+                    weights.insert(id, (prop.falloff.weight(d / prop.radius) * self.freedom(id), Some(v)));
                 }
             }
         }

@@ -140,3 +140,25 @@ fn a_part_target_closes_a_sheet_onto_a_ball_through_the_command() {
     let none = go(&mut docs, r#"[{"command":"select","by":"none"},{"command":"select_push_toward","target":{"point":[0,0,0]},"distance":0.01}]"#).err().unwrap_or_default();
     assert!(none.contains("nothing is selected"), "{none}");
 }
+
+#[test]
+fn a_long_push_does_not_flatten_the_neighbours_onto_the_target() {
+    let mut m = capped();
+    let before = m.model.vertices.clone();
+    let prop = Proportional { radius: 0.2, falloff: Falloff::Smooth, connected: true };
+    let done = m
+        .push_toward(&PushTarget::Sphere { center: [0.0; 3], radius: 0.45 }, 10.0, 0.0, Some(prop))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(done.reached, m.selection.vertices.len(), "the selection lands on the sphere");
+    let mut partial = 0;
+    for (v, p) in &m.model.vertices {
+        if m.selection.vertices.contains(v) {
+            assert!((len(*p) - 0.45).abs() < 1e-9);
+        } else {
+            let shift = len(before[v]) - len(*p);
+            assert!((-1e-12..=0.05 + 1e-9).contains(&shift), "a neighbour moves at most the rim's 50 mm: {shift}");
+            partial += usize::from(shift > 1e-6 && len(*p) > 0.45 + 1e-6);
+        }
+    }
+    assert!(partial > 0, "neighbours inside the radius are only part way down, not flattened");
+}
