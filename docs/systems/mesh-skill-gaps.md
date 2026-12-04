@@ -302,15 +302,18 @@ tool missed, (d) tool not doing what it claims.
     its bounds, shrinkwrapped onto its eyeball part (0.8 mm offset), and
     the 17 mm ring around it was relaxed 6 times with the rim and eyeball
     held.
-  - The opening went from about 7 × 2.7 mm to about 9.4 × 3.9 mm, and the
+  - Visible opening (front view): about 14 × 5.4 mm before, about
+    18.7 × 7.8 mm after (corrected 7:40 AM; first logged at half size, see
+    below). The rim loop spans 21 × 12 mm because it wraps the ball. The
     lid rim now sits on the eyeball, so the eye reads as an open almond.
   - First try (proportional scale with a 12 mm falloff, then wrap) pushed
     the surrounding skin out in x and y only, making a raised jagged ring.
     Reverted. (a): proportional scale has no option to keep the moved
     skin on the surface it started on.
   - The opening shrank back from the asked 2.2 × 2.6 to about 1.35 ×,
-    because wrapping onto the sphere pulls the rim inward. A real eye is
-    about 28 × 10 mm here, so the eyes are still small. Missing tool: a
+    because wrapping onto the sphere pulls the rim inward. The landmarks
+    give 28.2 mm (left) and 29.2 mm (right) corner to corner, so the eyes
+    are still about two thirds of their width. Missing tool: a
     lid-opening command that slides the rim over the eyeball to a target
     width and height. (b)
   - Lid thickness and corner folds were not done in the time box.
@@ -328,6 +331,20 @@ tool missed, (d) tool not doing what it claims.
     takes an `outline_deviation` span and closes its gap. (b)
   - Masked ripple 4/8/16/32 mm: 4.8/7.8/15.0/19.3. The 32 mm band rose
     from 16.4 because of the jaw bump.
+- **Eye size check (7:40 AM AEDT):** the "7 mm" eye opening was a
+  misreading, not a bad trace or scale. (c)
+  - `render_view` `extent` is half the image height (the skill doc says
+    so). I read it as the full height, so every close-up size from d3 on
+    was halved.
+  - Opening rim loops per stage (x × y span): d1 17.3 × 5.5 and
+    15.8 × 5.6 mm; d3 14.7 × 5.2 and 14.6 × 5.7 mm; e7 21.3 × 12.0 and
+    21.0 × 12.9 mm.
+  - Landmarks on `head-f` at 4250 px/m: eye-outer-l 600 to eye-inner-l
+    720 is 120 px, 28.2 mm; eye-inner-r 872 to eye-outer-r 996 is 124 px,
+    29.2 mm. The eye centres sit at about ±32 mm against the mesh's ±34 mm.
+  - The real gap: the d1 sockets were cut about 60% of landmark width, and
+    the eyes are still about two thirds. Next eye work sizes the opening
+    from the landmarks.
 - **Stacked CI (6:00 AM AEDT):** stacked PRs do get CI (`pull_request`, no
   branch filter).
   - `lint-from-master` failed on `document.rs` over 100 KiB from #453
