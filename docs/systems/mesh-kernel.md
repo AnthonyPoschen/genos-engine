@@ -114,3 +114,7 @@ Documents live in the server's memory, so a restart loses them. `save` with a `p
 - **Heat map.** `png` (with `yaw`, `pitch`, optional `center` and `extent`, `size`) paints relief over the clay render, clay through yellow to red at three times `rough_degrees`.
 
 On the head proof, with the face masked out, the stroked head (r5-2) fails the organic profile and the cleaned head passes (p95 0.12°, no faults).
+
+## Editing the base level under a sculpt
+
+The low level is the structure: block out and fix proportions there with mesh ops, and the sculpt follows. A topology edit on the low level (a new part such as an eyeball or a lid shell, an extrude, a loop cut) no longer blocks the way back up. `multires_level high` rebuilds the sculpt level by subdividing the new low mesh and reprojects the detail: plain subdivision puts every vertex of an unchanged region exactly where it was, so each new vertex whose rest position matches an old one, bit for bit, takes its sculpted offset. New faces, and the ring of faces next to an edit, start unsculpted. The high level's mask is not carried over.

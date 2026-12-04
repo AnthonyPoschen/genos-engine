@@ -62,15 +62,55 @@ fn sculpted_detail_follows_a_low_level_edit() {
     assert!((kept - sculpted).abs() < 1e-9, "{kept} vs {sculpted}");
 }
 
+/// The sculpted high level's vertex positions, as sortable bit patterns.
+fn positions(mesh: &genos_meshkernel::Mesh) -> std::collections::BTreeSet<[u64; 3]> {
+    mesh.model
+        .vertices
+        .values()
+        .map(|p| [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()])
+        .collect()
+}
+
+/// A new part added on the low level comes up subdivided, and the sculpt on
+/// the rest is carried over bit for bit; an extrude keeps the detail away
+/// from the edit.
 #[test]
-fn a_low_topology_edit_is_refused_on_the_way_back_up() {
-    let mut mesh = primitives::cuboid([1.0, 1.0, 1.0]).unwrap_or_default();
+fn a_low_topology_edit_reprojects_the_detail_on_the_way_back_up() {
+    let mut mesh = primitives::uv_sphere(1.0, 16, 12).unwrap_or_default();
     assert!(mesh.multires_add(1).is_ok());
+    let _ = mesh.brush(Brush::Inflate, [0.0, 1.0, 0.0], 0.5, 0.05, [0.0; 3]);
+    let sculpted = positions(&mesh);
+    let offset = mesh.multires_info().map_or(0.0, |i| i.max_offset);
     assert!(mesh.multires_level(Level::Low).is_ok());
-    let first = mesh.model.faces.keys().next().copied().unwrap_or_default();
-    assert!(mesh.extrude_faces(&[first], 0.2).is_ok());
-    assert!(mesh.multires_level(Level::High).is_err());
-    assert_eq!(mesh.multires_info().map(|i| i.active), Some(Level::Low));
+    let mut eye = primitives::uv_sphere(0.2, 12, 8).unwrap_or_default();
+    let ids: Vec<u64> = eye.model.vertices.keys().copied().collect();
+    let _ = eye.translate_vertices(&ids, [3.0, 0.0, 0.0]);
+    let _ = mesh.append(&eye);
+    let up = mesh.multires_level(Level::High);
+    assert!(up.is_ok(), "{up:?}");
+    let now = positions(&mesh);
+    assert!(
+        sculpted.is_subset(&now),
+        "every sculpted vertex is where it was"
+    );
+    assert!(
+        now.len() > sculpted.len(),
+        "the new part came up subdivided"
+    );
+    let kept = mesh.multires_info().map_or(0.0, |i| i.max_offset);
+    assert!((kept - offset).abs() < 1e-12);
+    // An extrude on the far side: the top's detail survives.
+    assert!(mesh.multires_level(Level::Low).is_ok());
+    let bottom = mesh
+        .model
+        .faces
+        .iter()
+        .find(|(_, c)| c.iter().all(|v| mesh.model.vertices[v][1] < -0.8))
+        .map_or(0, |(f, _)| *f);
+    assert!(mesh.extrude_faces(&[bottom], 0.2).is_ok());
+    assert!(mesh.multires_level(Level::High).is_ok());
+    let kept = mesh.multires_info().map_or(0.0, |i| i.max_offset);
+    assert!((kept - offset).abs() < 1e-12, "{kept} vs {offset}");
 }
 
 #[test]
