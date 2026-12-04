@@ -1315,6 +1315,25 @@ fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
     })
 }
 
+fn checkpoint_json(mesh: &Mesh) -> Value {
+    let opt = |x: Option<f64>| x.map_or(Value::Null, float);
+    let name = |x: &Option<String>| x.as_ref().map_or(Value::Null, |n| string(n.as_str()));
+    let log = mesh
+        .checkpoint_log()
+        .into_iter()
+        .map(|e| {
+            object([
+                ("name", string(&e.name)),
+                ("parent", name(&e.parent)),
+                ("note", string(&e.note)),
+                ("score", opt(e.score)),
+                ("delta", opt(e.delta)),
+            ])
+        })
+        .collect();
+    object([("current", name(&mesh.current_checkpoint)), ("checkpoints", array(log))])
+}
+
 fn selection_json(mesh: &Mesh, with_ids: bool) -> Value {
     let i = mesh.inspect_selection();
     let v3 = |p: [f64; 3]| array(p.iter().map(|x| float((x * 1e6).round() / 1e6)).collect());
@@ -1431,6 +1450,25 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
             mesh.apply_selection(op, verts, edges, std::collections::BTreeSet::new());
             selection_json(mesh, false)
+        }
+        "checkpoint" => {
+            only(command, &["command", "name", "note", "score"])?;
+            let what = command.get("note").and_then(Value::as_str).unwrap_or("");
+            let score = match command.get("score") {
+                Some(_) => Some(number(command, "score", 0.0)?),
+                None => None,
+            };
+            mesh.checkpoint(text(command, "name")?, what, score)?;
+            checkpoint_json(mesh)
+        }
+        "checkpoint_revert" => {
+            only(command, &["command", "name"])?;
+            mesh.revert_to(text(command, "name")?)?;
+            checkpoint_json(mesh)
+        }
+        "checkpoint_list" => {
+            only(command, &["command"])?;
+            checkpoint_json(mesh)
         }
         "selection_save" => {
             only(command, &["command", "name"])?;

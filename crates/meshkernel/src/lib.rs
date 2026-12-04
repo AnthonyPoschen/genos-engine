@@ -17,6 +17,7 @@ mod cleanup_ops;
 mod clothing_ops;
 pub use clothing_ops::SmoothMode;
 mod cut;
+pub mod checkpoint;
 pub mod deform_ops;
 pub mod detail_metric;
 mod detail_ops;
@@ -86,6 +87,10 @@ pub struct Mesh {
     pub mask: BTreeMap<u64, f64>,
     /// Selections saved by name (`selection_save`), for this session.
     pub saved_selections: BTreeMap<String, select::Selection>,
+    /// Named snapshots to try an edit and go back (`checkpoint`).
+    pub checkpoints: BTreeMap<String, checkpoint::Checkpoint>,
+    /// The checkpoint the document last saved or went back to.
+    pub current_checkpoint: Option<String>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -115,6 +120,8 @@ impl Mesh {
             parts: BTreeMap::new(),
             selection: select::Selection::default(),
             saved_selections: BTreeMap::new(),
+            checkpoints: BTreeMap::new(),
+            current_checkpoint: None,
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
             multires: None,
