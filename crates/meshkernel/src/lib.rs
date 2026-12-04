@@ -18,6 +18,7 @@ mod cut;
 pub mod document;
 mod edit;
 mod extrude;
+pub mod layers;
 mod pack;
 pub mod parts;
 pub mod primitives;
@@ -57,6 +58,8 @@ pub struct Mesh {
     pub parts: BTreeMap<String, parts::Part>,
     /// What the agent has selected; journaled with every other edit.
     pub selection: select::Selection,
+    /// Clothing slots, inside to outside.
+    pub slots: BTreeMap<String, layers::Slot>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -85,6 +88,7 @@ impl Mesh {
             seams: BTreeSet::new(),
             parts: BTreeMap::new(),
             selection: select::Selection::default(),
+            slots: BTreeMap::new(),
         }
     }
 

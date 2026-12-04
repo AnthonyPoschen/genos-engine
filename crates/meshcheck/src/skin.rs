@@ -499,6 +499,30 @@ pub fn stress(model: &Model, limit: f64) -> Pose {
     stress_limits(model, limit, defaults.volume_limit, defaults.twist_limit)
 }
 
+/// Deterministic sampled poses for checks that must hold mid-animation:
+/// each parented bone turned half the stress angle each way about each
+/// axis. Names are `bone+x` and so on; the positions are skinned.
+#[must_use]
+pub fn sampled_poses(model: &Model) -> Vec<(String, BTreeMap<u64, [f64; 3]>)> {
+    let mut out = Vec::new();
+    if model.bones.is_empty() || model.weights.is_empty() {
+        return out;
+    }
+    for bone in model.bones.iter().filter(|b| b.parent.is_some()) {
+        for axis in 0..3 {
+            for sign in [1.0, -1.0] {
+                let mut degrees = [0.0; 3];
+                degrees[axis] = sign * STRESS_DEGREES / 2.0;
+                let rotations = BTreeMap::from([(bone.name.as_str(), degrees)]);
+                let matrices = skinning(&model.bones, &rotations);
+                let name = format!("{}{}{}", bone.name, if sign > 0.0 { "+" } else { "-" }, ["x", "y", "z"][axis]);
+                out.push((name, posed_vertices(model, &matrices)));
+            }
+        }
+    }
+    out
+}
+
 /// As [`stress`], with limits for volume loss and a 180-degree twist about each bone.
 #[must_use]
 pub fn stress_limits(model: &Model, limit: f64, volume_limit: f64, twist_limit: f64) -> Pose {

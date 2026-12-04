@@ -1169,7 +1169,118 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             )?;
             with_selection(mesh, &none)
         }
+        "set_slot" => {
+            only(
+                command,
+                &["command", "name", "order", "alternatives", "active"],
+            )?;
+            let alternatives = command
+                .get("alternatives")
+                .and_then(Value::as_array)
+                .ok_or("alternatives is a list of part names")?
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .ok_or("alternatives is a list of part names")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            mesh.set_slot(crate::layers::Slot {
+                name: text(command, "name")?.to_owned(),
+                order: count(command, "order", 0)?,
+                alternatives,
+                active: command
+                    .get("active")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            })?;
+            slots_json(mesh)
+        }
+        "set_active" => {
+            only(command, &["command", "slot", "part"])?;
+            mesh.set_active(text(command, "slot")?, text(command, "part")?)?;
+            slots_json(mesh)
+        }
+        "slots" => {
+            only(command, &["command"])?;
+            slots_json(mesh)
+        }
+        "layer_check" => {
+            only(command, &["command", "reach"])?;
+            let reports = mesh.layer_check_posed(number(command, "reach", 0.05)?)?;
+            let failing = reports
+                .iter()
+                .filter(|r| !r.rest.vertices.is_empty() || r.worst_pose.is_some())
+                .count();
+            object([
+                ("ok", Value::Bool(failing == 0)),
+                ("pairs", array(reports.iter().map(pair_json).collect())),
+            ])
+        }
+        "push_inside" => {
+            only(command, &["command", "inner", "outer", "reach", "gap"])?;
+            let moved = mesh.push_inside(
+                text(command, "inner")?,
+                text(command, "outer")?,
+                number(command, "reach", 0.05)?,
+                number(command, "gap", 0.002)?,
+            )?;
+            object([("moved", size(moved))])
+        }
         _ => return Ok(None),
     };
     Ok(Some(reply))
+}
+
+fn penetration_json(p: &crate::layers::Penetration) -> Value {
+    object([
+        ("vertices", size(p.vertices.len())),
+        ("max_depth", float((p.max_depth * 1e6).round() / 1e6)),
+        (
+            "sample",
+            array(p.vertices.iter().take(16).map(|v| id(*v)).collect()),
+        ),
+        ("occluded_faces", size(p.occluded_faces.len())),
+    ])
+}
+
+fn pair_json(r: &crate::layers::PairReport) -> Value {
+    let mut pairs = vec![
+        ("inner".to_owned(), string(&r.rest.inner)),
+        ("outer".to_owned(), string(&r.rest.outer)),
+        ("rest".to_owned(), penetration_json(&r.rest)),
+        ("poses".to_owned(), size(r.poses)),
+    ];
+    if let Some((name, worst)) = &r.worst_pose {
+        pairs.push(("worst_pose".to_owned(), string(name)));
+        pairs.push(("worst".to_owned(), penetration_json(worst)));
+    }
+    Value::Object(pairs)
+}
+
+fn slots_json(mesh: &Mesh) -> Value {
+    let mut slots: Vec<&crate::layers::Slot> = mesh.slots.values().collect();
+    slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
+    array(
+        slots
+            .into_iter()
+            .map(|s| {
+                object([
+                    ("name", string(&s.name)),
+                    ("order", int(i64::from(s.order))),
+                    (
+                        "alternatives",
+                        array(
+                            s.alternatives
+                                .iter()
+                                .map(String::as_str)
+                                .map(string)
+                                .collect(),
+                        ),
+                    ),
+                    ("active", s.active.as_deref().map_or(Value::Null, string)),
+                ])
+            })
+            .collect(),
+    )
 }

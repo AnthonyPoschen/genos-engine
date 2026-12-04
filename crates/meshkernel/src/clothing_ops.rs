@@ -81,7 +81,7 @@ impl Mesh {
     }
 
     /// The area-weighted normal at each vertex in `vertices`.
-    fn normals_at(&self, vertices: &BTreeSet<u64>) -> BTreeMap<u64, V3> {
+    pub(crate) fn normals_at(&self, vertices: &BTreeSet<u64>) -> BTreeMap<u64, V3> {
         let mut sum: BTreeMap<u64, V3> = vertices.iter().map(|v| (*v, [0.0; 3])).collect();
         for corners in self.model.faces.values() {
             if !corners.iter().any(|c| vertices.contains(c)) {
