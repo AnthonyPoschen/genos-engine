@@ -27,6 +27,31 @@ pub(crate) enum RowAct {
 /// A value moves this much per pixel of drag.
 pub(crate) const DRAG_STEP: f64 = 0.02;
 
+/// The row label for a tuned field: short enough for the panel's label column.
+fn row_label(field: &str) -> &str {
+    match field {
+        "elevation" => "Altitude",
+        "time_of_day" => "Time",
+        "azimuth" => "Azimuth",
+        other => other,
+    }
+}
+
+/// A number with at most two decimals, and text that is not one unchanged.
+fn short(text: &str) -> String {
+    text.parse::<f64>().map_or_else(|_| text.to_string(), |n| format!("{n:.2}").trim_end_matches('0').trim_end_matches('.').to_string())
+}
+
+/// What one pixel of drag moves `field`: degrees for a sun's angles, hours
+/// for the time of day, and the default step for anything else.
+pub(crate) fn drag_step(field: &str) -> f64 {
+    match field {
+        "azimuth" | "elevation" => 0.5,
+        "time_of_day" => 0.05,
+        _ => DRAG_STEP,
+    }
+}
+
 /// One value a session exposes.
 #[derive(Clone, Debug)]
 pub(crate) struct Tuned {
@@ -43,6 +68,12 @@ pub(crate) struct Tuned {
 pub(crate) struct Session {
     name: String,
     values: Vec<Tuned>,
+}
+
+impl Session {
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 impl Editor {
@@ -149,9 +180,12 @@ impl Editor {
             let mut head = Line::new("Tune", session.name.clone());
             head.act = None;
             lines.push(head);
+            let one_object = session.values.iter().all(|tuned| tuned.object == session.values[0].object);
             for tuned in &session.values {
                 let current = self.scene.get_field(tuned.handle, &tuned.field).unwrap_or_default();
-                let mut line = Line::new(&tuned.field, format!("{}: {current} was {}", tuned.object, tuned.original_text));
+                let change = format!("{} was {}", short(&current), short(&tuned.original_text));
+                let shown = if one_object { change } else { format!("{}: {change}", tuned.object) };
+                let mut line = Line::new(row_label(&tuned.field), shown);
                 if current.parse::<f64>().is_ok() {
                     line.act = Some(RowAct::Drag {
                         session: session.name.clone(),

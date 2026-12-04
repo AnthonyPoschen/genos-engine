@@ -320,7 +320,7 @@ fn read_num(scene: &Scene, place: Place, field: &str) -> Result<Option<f32>, Edi
         Place::Floor => floor_num(&scene.floor, field)?,
         Place::Wall(index) => wall_num(scene.wall_at(index).ok_or(EditError::Stale)?, field)?,
         Place::Solid(index) => solid_num(scene.solid_at(index).ok_or(EditError::Stale)?, field)?,
-        Place::Light(index) => light_num(scene.light_at(index).ok_or(EditError::Stale)?, field)?,
+        Place::Light(index) => light_num(scene, scene.light_at(index).ok_or(EditError::Stale)?, field)?,
     }))
 }
 
@@ -352,8 +352,73 @@ fn solid_num(solid: &Solid, field: &str) -> Result<f32, EditError> {
     })
 }
 
-fn light_num(_light: &Light, _field: &str) -> Result<f32, EditError> {
-    Err(EditError::Unknown)
+/// A light with a direction is a sun: its azimuth and elevation (degrees) and
+/// the scene's time of day (hours) are fields. A point lamp has none.
+fn light_num(scene: &Scene, light: &Light, field: &str) -> Result<f32, EditError> {
+    if !is_sun(light) {
+        return Err(EditError::Unknown);
+    }
+    let (azimuth, elevation) = sun_angles(light.direction);
+    match field {
+        "azimuth" => Ok(azimuth),
+        "elevation" => Ok(elevation),
+        "time_of_day" => Ok(scene.lighting.time_of_day),
+        _ => Err(EditError::Unknown),
+    }
+}
+
+/// A sun is a light whose rays travel along a direction.
+#[must_use]
+pub fn is_sun(light: &Light) -> bool {
+    light.direction.length_squared() > 1.0e-8
+}
+
+/// Where a sun stands in the sky, in degrees. Azimuth 0 is toward -Z (the way
+/// a yaw of 0 looks) and grows toward +X; elevation 90 is straight overhead.
+/// The sun sits opposite the way its rays travel.
+#[must_use]
+pub fn sun_angles(direction: Vec3) -> (f32, f32) {
+    let length = direction.length();
+    if length <= f32::MIN_POSITIVE {
+        return (0.0, 0.0);
+    }
+    let toward = direction * (-1.0 / length);
+    let mut azimuth = toward.x.atan2(-toward.z).to_degrees().rem_euclid(360.0);
+    if azimuth > 359.9999 {
+        azimuth = 0.0;
+    }
+    (azimuth, toward.y.clamp(-1.0, 1.0).asin().to_degrees())
+}
+
+/// The ray direction for a sun at `azimuth` and `elevation` degrees, `length` long.
+#[must_use]
+pub fn sun_direction(azimuth: f32, elevation: f32, length: f32) -> Vec3 {
+    let (az, el) = (azimuth.to_radians(), elevation.to_radians());
+    Vec3::new(
+        -el.cos() * az.sin() * length,
+        -el.sin() * length,
+        el.cos() * az.cos() * length,
+    )
+}
+
+fn write_sun(scene: &mut Scene, index: usize, field: &str, value: f32) -> Result<(), EditError> {
+    let light = scene.light_at(index).ok_or(EditError::Stale)?;
+    if !is_sun(light) {
+        return Err(EditError::Unknown);
+    }
+    let length = light.direction.length();
+    let (azimuth, elevation) = sun_angles(light.direction);
+    let direction = match field {
+        "azimuth" => sun_direction(value, elevation, length),
+        "elevation" => sun_direction(azimuth, value.clamp(-90.0, 90.0), length),
+        "time_of_day" => {
+            scene.lighting.time_of_day = value.rem_euclid(24.0);
+            return Ok(());
+        }
+        _ => return Err(EditError::Unknown),
+    };
+    scene.light_at_mut(index).ok_or(EditError::Stale)?.direction = direction;
+    Ok(())
 }
 
 fn write_num(scene: &mut Scene, place: Place, field: &str, value: f32) -> Result<(), EditError> {
@@ -371,7 +436,7 @@ fn write_num(scene: &mut Scene, place: Place, field: &str, value: f32) -> Result
             let solid = scene.solid_at_mut(index).ok_or(EditError::Stale)?;
             *solid_num_mut(solid, field)? = value;
         }
-        Place::Light(_) => return Err(EditError::Unknown),
+        Place::Light(index) => write_sun(scene, index, field, value)?,
     }
     Ok(())
 }
