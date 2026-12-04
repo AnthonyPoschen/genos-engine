@@ -144,7 +144,7 @@ mod tools {
         match kind {
             Kind::Native => return Some(dispatch_store(native, "native", tool, args, starting_mesh)),
             Kind::Asset if tool == "mesh_doc_command" => {
-                let args = with_open_meshes(args, &native.names());
+                let args = with_known(args, &native.names());
                 return Some(dispatch_store(assets, "asset", tool, &args, |_| Ok(MeshAsset::default())));
             }
             Kind::Asset => return Some(dispatch_store(assets, "asset", tool, args, |_| Ok(MeshAsset::default()))),
@@ -160,21 +160,24 @@ mod tools {
         Some(workbench.unwrap_or_else(|| Err(format!("{tool}: this program does not link mesh-workbench; use genos-mesh"))))
     }
 
-    /// A `check` command with `known: "open"` is answered with the native
-    /// documents that are open as the meshes that exist. Materials, textures
-    /// and clips are not documents here, so they stay unlisted and the check
-    /// reports them as not checked. Workbench workspaces are not listed
-    /// either: this program cannot name them without linking mesh-workbench.
-    fn with_open_meshes(args: &Value, meshes: &[String]) -> Value {
-        let known = || Value::Object(vec![("meshes".to_owned(), Value::Array(meshes.iter().cloned().map(Value::String).collect()))]);
+    /// A `check` command with `known` set to a word is answered with lists.
+    /// `"open"` lists the open native documents as the meshes that exist and
+    /// nothing else. `"project"` adds the project's mesh workspaces, materials
+    /// and textures by path, from the asset list. Whatever is not listed (all
+    /// clips, and every kind under `"open"`) stays unlisted, so the check
+    /// reports it as not checked.
+    fn with_known(args: &Value, native: &[String]) -> Value {
+        let lists = |word: &str| match word {
+            "open" => Some(Value::Object(vec![("meshes".to_owned(), Value::Array(native.iter().cloned().map(Value::String).collect()))])),
+            "project" => Some(crate::asset_tools::known_lists(&genos_assets::Library::scan(&genos_scene_lib::repo_root()), native)),
+            _ => None,
+        };
         let fill = |command: &Value| -> Value {
             let Value::Object(pairs) = command else { return command.clone() };
             let is_check = pairs.iter().any(|(k, v)| k == "command" && v.as_str() == Some("check"));
-            let wants = pairs.iter().any(|(k, v)| k == "known" && v.as_str() == Some("open"));
-            if !(is_check && wants) {
-                return command.clone();
-            }
-            Value::Object(pairs.iter().map(|(k, v)| if k == "known" { (k.clone(), known()) } else { (k.clone(), v.clone()) }).collect())
+            let word = pairs.iter().find(|(k, _)| k == "known").and_then(|(_, v)| v.as_str());
+            let Some(known) = word.filter(|_| is_check).and_then(lists) else { return command.clone() };
+            Value::Object(pairs.iter().map(|(k, v)| if k == "known" { (k.clone(), known.clone()) } else { (k.clone(), v.clone()) }).collect())
         };
         let Value::Object(pairs) = args else { return args.clone() };
         Value::Object(
@@ -496,6 +499,32 @@ mod tools {
             assert!(!codes.iter().any(|c| c == "mesh_unknown") && unchecked.iter().any(|u| u.contains("mesh")), "{codes:?} {unchecked:?}");
             ask(None, "mesh_doc_close", r#"{"name":"kn_asset"}"#).expect("close");
             ask(None, "mesh_doc_close", r#"{"name":"kn_blade"}"#).expect("close");
+        }
+
+        #[test]
+        fn a_check_with_known_project_resolves_materials_and_textures_from_the_asset_list() {
+            let library = genos_assets::Library::scan(&genos_scene_lib::repo_root());
+            let first = |kind| library.assets().iter().find(|a| a.kind == kind).map(|a| a.path.clone());
+            let Some(texture) = first(genos_assets::Kind::Texture) else { panic!("the repo has no texture to resolve against") };
+            // The repo may hold no material file; then the good slot's material is as unknown as the bad one's.
+            let material = first(genos_assets::Kind::Material);
+            let material_unknown = if material.is_some() { 1 } else { 2 };
+            let material = material.unwrap_or_else(|| "assets/none.mat".to_owned());
+            ask(None, "mesh_doc_open", r#"{"name":"kp_asset","asset":{}}"#).expect("open");
+            let edit = format!(
+                r#"{{"name":"kp_asset","command":[{{"command":"set_slot","name":"good","material":"{material}","maps":{{"albedo":"{texture}"}}}},{{"command":"set_slot","name":"bad","material":"assets/none.mat","maps":{{"albedo":"assets/none.png"}}}},{{"command":"set_part","name":"a","mesh":"x","slot":"good"}},{{"command":"set_part","name":"b","mesh":"x","slot":"bad"}}]}}"#
+            );
+            ask(None, "mesh_doc_command", &edit).expect("edit");
+            let reply = ask(None, "mesh_doc_command", r#"{"name":"kp_asset","command":{"command":"check","known":"project"}}"#).expect("check");
+            let reply = reply.get("reply").cloned().expect("reply");
+            let findings = reply.get("findings").and_then(Value::as_array).unwrap_or(&[]);
+            let named = |code: &str| -> Vec<String> { findings.iter().filter(|f| f.get("code").and_then(Value::as_str) == Some(code)).filter_map(|f| f.get("path").and_then(Value::as_str).map(str::to_owned)).collect() };
+            assert_eq!(named("material_unknown").len(), material_unknown, "{:?}", named("material_unknown"));
+            assert_eq!(named("texture_unknown").len(), 1, "only the invented texture: {:?}", named("texture_unknown"));
+            assert!(named("material_unknown").iter().any(|p| p.contains("bad")) && named("texture_unknown")[0].contains("bad"));
+            let unchecked: Vec<&str> = reply.get("not_checked").and_then(Value::as_array).unwrap_or(&[]).iter().filter_map(Value::as_str).collect();
+            assert!(!unchecked.iter().any(|u| u.contains("material") || u.contains("texture")), "{unchecked:?}");
+            ask(None, "mesh_doc_close", r#"{"name":"kp_asset"}"#).expect("close");
         }
 
         #[test]

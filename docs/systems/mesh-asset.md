@@ -46,7 +46,7 @@ A finding has a `code`, a `path` to the thing and a sentence.
 
 What the host did not list is reported under `not_checked`, never as clean.
 
-`mesh_doc_command` fills `known` for one case: `{"command":"check","known":"open"}` lists the open native documents as the meshes that exist, so a part whose `mesh` is not an open document gets `mesh_unknown`. Materials, textures and clips stay under `not_checked`, and so do mesh-workbench workspaces, which this program cannot name without linking mesh-workbench.
+`mesh_doc_command` fills `known` from a word in a `check`: `"known":"open"` lists the open native documents as the meshes that exist; `"known":"project"` also lists the project's mesh workspaces, materials (`.material` files) and textures by path, from the asset list (`editor_asset_list`), so a slot's `material` or map must be such a path to resolve. Animation clips live inside source assets and models and are not listed, so they stay under `not_checked` in both. Under `"open"`, materials and textures stay unlisted too. A project with no `.material` file lists no materials, so every slot material is then `material_unknown`. mesh-workbench workspaces that are open but not in the project folders are not listed.
 
 ## As text
 
@@ -63,4 +63,4 @@ What the host did not list is reported under `not_checked`, never as clean.
 - Writing the text into the source format (ADR 0044), and a save and load command on the open documents.
 - The cook and the renderer reading levels, slots and collision.
 - Trigger events (they wait on the parked gameplay model; the asset only marks the shapes).
-- Resolving `known` materials, textures and clips from the asset browser's list. (Meshes: done, see above.)
+- Resolving `known` clips (they need a list of the clips inside source assets and models).

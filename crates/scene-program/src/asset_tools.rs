@@ -84,6 +84,20 @@ fn list(library: &Library, args: &Value, current: &str) -> Result<Value, String>
     ]))
 }
 
+/// What a mesh asset's references can be checked against: the project's
+/// mesh workspaces, materials and textures by path, with the open native
+/// documents added as meshes. Animation clips live inside source assets and
+/// models and are not listed, so a check leaves them as not checked.
+pub fn known_lists(library: &Library, open_meshes: &[String]) -> Value {
+    let paths = |kind: Kind| library.assets().iter().filter(move |asset| asset.kind == kind).map(|asset| json::string(asset.path.clone()));
+    let meshes: Vec<Value> = open_meshes.iter().cloned().map(json::string).chain(paths(Kind::Mesh)).collect();
+    Value::Object(vec![
+        ("meshes".to_owned(), json::array(meshes)),
+        ("materials".to_owned(), json::array(paths(Kind::Material).collect())),
+        ("textures".to_owned(), json::array(paths(Kind::Texture).collect())),
+    ])
+}
+
 fn panel(args: &Value) -> Result<Value, String> {
     only("editor_asset_panel", args, &PANEL_ARGS)?;
     let flag = |key: &str| match args.get(key) {
