@@ -192,6 +192,11 @@ fn seams_unwrap_and_pack_are_commands_that_measure_and_undo() {
     assert_eq!(unwrapped.get("islands").and_then(Value::as_u64), Some(6));
     assert!(uv.get("stretch_max").and_then(Value::as_f64).is_some_and(|s| (s - 1.0).abs() < 1e-6), "{uv:?}");
     assert!(uv.get("texel_ratio").and_then(Value::as_f64).is_some_and(|s| (s - 1.0).abs() < 1e-6), "{uv:?}");
+    let bounded = run(&mut docs, "box", r#"{"command":"unwrap_uvs","within":{"stretch":2,"density_ratio":3}}"#).unwrap_or(Value::Null);
+    assert_eq!(bounded.get("unmet").and_then(Value::as_u64), Some(0));
+    assert_eq!(bounded.get("cuts").and_then(Value::as_array).map(<[Value]>::len), Some(0), "a cube cut on every edge needs no more cuts");
+    assert!(run(&mut docs, "box", r#"{"command":"unwrap_uvs","within":{"stretchh":2}}"#).is_err_and(|e| e.contains("no field stretchh")));
+    assert!(run(&mut docs, "box", r#"{"command":"unwrap_uvs","within":false}"#).is_ok(), "false is a plain unwrap");
     let packed = run(&mut docs, "box", r#"{"command":"pack_uvs","gap":0.01}"#).unwrap_or(Value::Null);
     assert_eq!(packed.get("uv").and_then(|u| u.get("out_of_range_faces")).and_then(Value::as_u64), Some(0));
     assert!(packed.get("used").and_then(Value::as_f64).is_some_and(|u| u > 0.3 && u < 1.0));

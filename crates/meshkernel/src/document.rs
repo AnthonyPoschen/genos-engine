@@ -12,7 +12,7 @@ use genos_json::{array, float, int, object, string, Value};
 use genos_meshcheck::topology;
 
 use crate::surface::Projection;
-use crate::{primitives, Change, Mesh};
+use crate::{primitives, Change, Limits, Mesh};
 
 pub use genos_docstore::{Entry, BATCH, HISTORY};
 
@@ -193,10 +193,21 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             object([("islands", array(islands.iter().map(|i| array(i.iter().map(|f| id(*f)).collect())).collect()))])
         }
         "unwrap_uvs" => {
-            only(command, &["command", "faces", "texture_size"])?;
+            only(command, &["command", "faces", "texture_size", "within"])?;
             let faces = if command.get("faces").is_some() { ids(command, "faces")? } else { Vec::new() };
-            let islands = mesh.unwrap_uvs(&faces)?;
-            object([("islands", size(islands)), ("uv", uv_measure(mesh, number(command, "texture_size", 1024.0)?))])
+            let texture = number(command, "texture_size", 1024.0)?;
+            let Some(within) = command.get("within").filter(|w| w.as_bool() != Some(false)) else {
+                let islands = mesh.unwrap_uvs(&faces)?;
+                return Ok(Some(object([("islands", size(islands)), ("uv", uv_measure(mesh, texture))])));
+            };
+            let mut limits = Limits::default();
+            if within.as_bool() != Some(true) {
+                only(within, &["stretch", "density_ratio"])?;
+                limits = Limits { stretch: number(within, "stretch", limits.stretch)?, density_ratio: number(within, "density_ratio", limits.density_ratio)? };
+            }
+            let done = mesh.unwrap_uvs_within(&faces, limits)?;
+            let cuts = array(done.cuts.iter().map(|[a, b]| array(vec![id(*a), id(*b)])).collect());
+            object([("islands", size(done.islands)), ("cuts", cuts), ("unmet", size(done.unmet)), ("uv", uv_measure(mesh, texture))])
         }
         "pack_uvs" => {
             only(command, &["command", "gap", "texture_size"])?;

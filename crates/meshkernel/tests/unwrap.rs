@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use genos_meshcheck::uv::{check, Uv};
-use genos_meshkernel::{primitives, Edge, Mesh, Pack};
+use genos_meshkernel::{primitives, Edge, Limits, Mesh, Pack};
 
 fn close(a: f64, b: f64, by: f64) -> bool {
     (a - b).abs() < by
@@ -152,22 +152,49 @@ fn a_cylinder_cut_along_one_side_and_both_rims_unrolls_with_no_stretch() {
     assert_eq!(uv.mirrored_faces, 0);
 }
 
-#[test]
-fn a_sphere_cannot_be_flattened_without_stretch_and_the_check_says_how_much() {
-    let mut sphere = primitives::uv_sphere(1.0, 16, 8).unwrap_or_default();
-    let edges = all_edges(&sphere);
-    // The meridian from pole to pole through +x: edges whose ends both lie in the plane z = 0 on the x >= 0 side.
+/// A sphere with one seam from pole to pole.
+fn one_meridian(segments: u32, rings: u32) -> Mesh {
+    let mut sphere = primitives::uv_sphere(1.0, segments, rings).unwrap_or_default();
+    // Edges whose ends both lie in the plane z = 0 on the x >= 0 side.
     let on = |v: &u64| sphere.model.vertices[v][2].abs() < 1e-9 && sphere.model.vertices[v][0] > -1e-9;
-    let tree: Vec<Edge> = edges.iter().copied().filter(|[a, b]| on(a) && on(b)).collect();
-    assert_eq!(tree.len(), 8, "8 rings of edges from pole to pole");
+    let tree: Vec<Edge> = all_edges(&sphere).into_iter().filter(|[a, b]| on(a) && on(b)).collect();
+    assert_eq!(tree.len(), usize::try_from(rings).unwrap_or(0), "one edge per ring from pole to pole");
     assert!(sphere.mark_seams(&tree, true).is_ok());
+    sphere
+}
+
+#[test]
+fn a_sphere_with_one_seam_meets_the_density_limit_and_the_check_says_what_stretch_it_costs() {
+    let mut sphere = one_meridian(16, 8);
     assert_eq!(sphere.unwrap_uvs(&[]), Ok(1));
     let uv = measure(&sphere);
     assert_eq!(uv.mirrored_faces, 0, "{} mirrored", uv.mirrored_faces);
-    // Measured: mean 1.54, p95 1.90, max 7.43 (at the poles), texel density ratio 9.6.
-    assert!(close(uv.stretch_mean, 1.54, 0.05) && close(uv.stretch_p95, 1.90, 0.05), "mean {} p95 {}", uv.stretch_mean, uv.stretch_p95);
-    assert!(worst(&uv) > 5.0 && worst(&uv) < 10.0, "the poles pull hardest: {}", worst(&uv));
-    assert!(ratio(&uv) > 3.0, "a conformal map does not keep area, so the density ratio is over the plan's 3: {}", ratio(&uv));
+    // Measured after the area pass: mean 1.58, p95 2.31, max 2.37, texel density ratio 2.82. Before it: 1.54, 1.90, 7.43 and 9.6.
+    assert!(ratio(&uv) <= 3.0, "the plan's density ratio limit of 3: {}", ratio(&uv));
+    assert!(close(ratio(&uv), 2.82, 0.05) && close(uv.stretch_p95, 2.31, 0.05) && close(worst(&uv), 2.37, 0.05), "pinned: {} {} {}", ratio(&uv), uv.stretch_p95, worst(&uv));
+    assert!(ratio(&uv) > 2.0 && uv.stretch_p95 > 2.0, "one seam cannot meet both limits, so the stretch p95 is over 2: {} {}", ratio(&uv), uv.stretch_p95);
+    assert!(worst(&uv) < 3.0, "the poles no longer pull: {}", worst(&uv));
+}
+
+#[test]
+fn unwrapping_within_the_limits_cuts_a_sphere_until_both_are_met_and_leaves_flat_shapes_alone() {
+    let limits = Limits::default();
+    let mut sphere = one_meridian(16, 8);
+    let done = sphere.unwrap_uvs_within(&[], limits).unwrap_or(genos_meshkernel::Unwrap { islands: 0, cuts: Vec::new(), unmet: 99 });
+    let uv = measure(&sphere);
+    // Measured: 2 islands (hemispheres), 16 cuts, stretch mean 1.15, p95 1.25, max 1.26, texel ratio 1.25.
+    assert_eq!(done.unmet, 0);
+    assert!(done.islands >= 2 && !done.cuts.is_empty(), "it cut: {done:?}");
+    assert!(uv.stretch_p95 <= limits.stretch, "stretch p95 {}", uv.stretch_p95);
+    assert!(ratio(&uv) <= limits.density_ratio, "texel ratio {}", ratio(&uv));
+    assert_eq!(uv.mirrored_faces, 0);
+    assert_eq!(sphere.seams().len(), 8 + done.cuts.len(), "the cuts are seams now, and undone with the mesh");
+    for mut flat in [primitives::cuboid([1.0, 2.0, 3.0]).unwrap_or_default(), primitives::cylinder(1.0, 2.0, 16).unwrap_or_default()] {
+        assert!(flat.mark_seams(&vertex_tree(&flat), true).is_ok());
+        let done = flat.unwrap_uvs_within(&[], limits).unwrap_or(genos_meshkernel::Unwrap { islands: 0, cuts: Vec::new(), unmet: 99 });
+        assert!(done.cuts.is_empty() && done.unmet == 0 && done.islands == 1, "a shape that lays flat is not cut: {done:?}");
+        assert!(close(worst(&measure(&flat)), 1.0, 1e-4));
+    }
 }
 
 #[test]
