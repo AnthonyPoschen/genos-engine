@@ -58,7 +58,7 @@ fn rim_junk_is_flagged_by_kind_inside_the_scope_only() {
     assert!(n(&left, "folds") >= 1.0, "{left:?}");
     assert!(n(&left, "slivers") >= 1.0, "{left:?}");
     assert!(n(&left, "degenerate") >= 1.0, "{left:?}");
-    let worst: Vec<Value> = left.get("worst").and_then(Value::as_array).map(<[Value]>::to_vec).unwrap_or_default();
+    let worst: Vec<Value> = left.get("worst").and_then(Value::as_array).map_or_else(Vec::new, <[Value]>::to_vec);
     assert_eq!(worst.first().and_then(|w| w.get("kind")).and_then(Value::as_str), Some("degenerate"), "worst first: {worst:?}");
     // The junk is all left of x = 0; a scope right of it is clean except the
     // collapsed face, whose corner sits at x = 0.
