@@ -297,6 +297,25 @@ tool missed, (d) tool not doing what it claims.
     enough to remove them would wear away the features.
   - Missing tool: region remesh to even quads, or a smoothing pass that
     removes only ripple of a chosen size while keeping the form. (b)
+- **Eyes e6 (7:29 AM AEDT, accepted close):** opened the lids on hd2.
+  - Each eye opening (27-vertex rim) was scaled 2.2 × 2.6 in x and y about
+    its bounds, shrinkwrapped onto its eyeball part (0.8 mm offset), and
+    the 17 mm ring around it was relaxed 6 times with the rim and eyeball
+    held.
+  - The opening went from about 7 × 2.7 mm to about 9.4 × 3.9 mm, and the
+    lid rim now sits on the eyeball, so the eye reads as an open almond.
+  - First try (proportional scale with a 12 mm falloff, then wrap) pushed
+    the surrounding skin out in x and y only, making a raised jagged ring.
+    Reverted. (a): proportional scale has no option to keep the moved
+    skin on the surface it started on.
+  - The opening shrank back from the asked 2.2 × 2.6 to about 1.35 ×,
+    because wrapping onto the sphere pulls the rim inward. A real eye is
+    about 28 × 10 mm here, so the eyes are still small. Missing tool: a
+    lid-opening command that slides the rim over the eyeball to a target
+    width and height. (b)
+  - Lid thickness and corner folds were not done in the time box.
+  - Front 5.2/16.5, side 2.1/4.4 mm (unchanged). Masked ripple 4/8/16/32 mm:
+    4.8/7.8/14.9/16.4 (e5 was 5.7/8.6/16.1/18.4). `seam_check` passes.
 - **Stacked CI (6:00 AM AEDT):** stacked PRs do get CI (`pull_request`, no
   branch filter).
   - `lint-from-master` failed on `document.rs` over 100 KiB from #453
