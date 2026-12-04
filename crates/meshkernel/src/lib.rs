@@ -20,6 +20,8 @@ mod extrude;
 mod pack;
 pub mod parts;
 pub mod primitives;
+pub mod raster;
+pub mod select;
 pub mod skin;
 mod solve;
 mod sparse;
@@ -52,6 +54,8 @@ pub struct Mesh {
     seams: BTreeSet<[u64; 2]>,
     /// Agent-named parts, keyed by name, nested by each part's parent.
     pub parts: BTreeMap<String, parts::Part>,
+    /// What the agent has selected; journaled with every other edit.
+    pub selection: select::Selection,
     next_vertex: u64,
     next_face: u64,
 }
@@ -79,6 +83,7 @@ impl Mesh {
             model,
             seams: BTreeSet::new(),
             parts: BTreeMap::new(),
+            selection: select::Selection::default(),
         }
     }
 

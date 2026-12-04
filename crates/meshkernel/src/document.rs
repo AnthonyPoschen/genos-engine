@@ -23,7 +23,9 @@ impl Editable for Mesh {
     const KIND: &'static str = "native document";
 
     fn run(&mut self, command: &Value) -> Result<(String, Value), String> {
-        run(self, command)
+        let reply = run(self, command)?;
+        self.prune_selection();
+        Ok(reply)
     }
 }
 
@@ -100,6 +102,9 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         return Ok((name.to_owned(), reply));
     }
     if let Some(reply) = run_parts(mesh, name, command)? {
+        return Ok((name.to_owned(), reply));
+    }
+    if let Some(reply) = run_select(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
     }
     let reply = match name {
@@ -805,4 +810,342 @@ fn part_json(summary: crate::PartSummary) -> Value {
         ("neighbours", neighbours),
         ("uv_islands", size(summary.uv_islands)),
     ])
+}
+
+type Picked = (
+    std::collections::BTreeSet<u64>,
+    std::collections::BTreeSet<[u64; 2]>,
+    std::collections::BTreeSet<u64>,
+);
+
+fn text<'a>(command: &'a Value, key: &str) -> Result<&'a str, String> {
+    command
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{key} is text"))
+}
+
+fn axis_of(command: &Value) -> Result<usize, String> {
+    match command.get("axis").and_then(Value::as_str).unwrap_or("x") {
+        "x" => Ok(0),
+        "y" => Ok(1),
+        "z" => Ok(2),
+        other => Err(format!("axis is x, y or z, not {other}")),
+    }
+}
+
+fn pivot_of(command: &Value) -> Result<crate::select::Pivot, String> {
+    match command.get("pivot") {
+        None => Ok(crate::select::Pivot::Median),
+        Some(Value::String(s)) if s == "median" => Ok(crate::select::Pivot::Median),
+        Some(Value::String(s)) if s == "bounds" => Ok(crate::select::Pivot::Bounds),
+        Some(Value::Array(_)) => Ok(crate::select::Pivot::Point(vec3(
+            command, "pivot", [0.0; 3],
+        )?)),
+        Some(_) => Err("pivot is median, bounds or a point".into()),
+    }
+}
+
+fn proportional_of(command: &Value) -> Result<Option<crate::select::Proportional>, String> {
+    let Some(p) = command.get("proportional") else {
+        return Ok(None);
+    };
+    Ok(Some(crate::select::Proportional {
+        radius: number(p, "radius", 0.0)?,
+        falloff: crate::select::Falloff::parse(
+            p.get("falloff").and_then(Value::as_str).unwrap_or("smooth"),
+        )?,
+    }))
+}
+
+fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
+    use std::collections::BTreeSet;
+    let by = text(command, "by")?;
+    let all_vertices = |keep: &dyn Fn(u64) -> bool| -> BTreeSet<u64> {
+        mesh.model
+            .vertices
+            .keys()
+            .copied()
+            .filter(|v| keep(*v))
+            .collect()
+    };
+    let from_vertices = |v: BTreeSet<u64>| mesh.by_vertex(|id, _| v.contains(&id), false);
+    Ok(match by {
+        "all" => mesh.by_vertex(|_, _| true, false),
+        "none" => (BTreeSet::new(), BTreeSet::new(), BTreeSet::new()),
+        "ids" => {
+            let list = |k: &str| -> Result<BTreeSet<u64>, String> { if command.get(k).is_some() { Ok(ids(command, k)?.into_iter().collect()) } else { Ok(BTreeSet::new()) } };
+            let edges = if command.get("edges").is_some() { edge_pairs(command, "edges")?.into_iter().map(|[a, b]| if a < b { [a, b] } else { [b, a] }).collect() } else { BTreeSet::new() };
+            (list("vertices")?, edges, list("faces")?)
+        }
+        "part" => {
+            let descendants = command.get("descendants").and_then(Value::as_bool).unwrap_or(true);
+            from_vertices(mesh.part_vertices(text(command, "name")?, descendants)?)
+        }
+        "object" | "material" => {
+            let name = text(command, "name")?;
+            let wanted: BTreeSet<u64> = mesh.model.objects.values().filter(|o| o.name == name).flat_map(|o| o.vertices.iter().copied()).collect();
+            if wanted.is_empty() {
+                return Err(format!("no object named {name}"));
+            }
+            from_vertices(wanted)
+        }
+        "box" => {
+            let (lo, hi) = (vec3(command, "min", [0.0; 3])?, vec3(command, "max", [0.0; 3])?);
+            mesh.by_vertex(|_, p| (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k]), true)
+        }
+        "sphere" => {
+            let c = vec3(command, "center", [0.0; 3])?;
+            let r = number(command, "radius", 0.0)?;
+            mesh.by_vertex(|_, p| crate::vec3::length(crate::vec3::sub(p, c)) <= r, true)
+        }
+        "normal" => mesh.by_normal(vec3(command, "direction", [0.0, 1.0, 0.0])?, number(command, "angle", 30.0)?),
+        "loop" | "ring" => {
+            let edge = ids(command, "edge")?;
+            let [a, b] = edge[..] else { return Err("edge is two vertex ids".into()) };
+            if by == "loop" {
+                let edges = mesh.edge_loop([a, b])?;
+                let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
+                (verts, edges, BTreeSet::new())
+            } else {
+                let (edges, faces) = mesh.edge_ring([a, b])?;
+                let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
+                (verts, edges, faces)
+            }
+        }
+        "uv_island" => {
+            let face = command.get("face").and_then(Value::as_u64).ok_or("uv_island needs face")?;
+            let faces = mesh.uv_island_of(face)?;
+            let verts: BTreeSet<u64> = faces.iter().filter_map(|f| mesh.model.faces.get(f)).flatten().copied().collect();
+            let mut picked = from_vertices(verts);
+            picked.2 = faces;
+            picked
+        }
+        "bone" => {
+            let bone = text(command, "bone")?;
+            let least = number(command, "min_weight", 0.5)?;
+            from_vertices(all_vertices(&|v| mesh.model.weights.get(&v).is_some_and(|w| w.iter().any(|i| i.bone == bone && i.weight >= least))))
+        }
+        "mirror" => from_vertices(mesh.mirrored_vertices(axis_of(command)?, number(command, "tolerance", 1e-4)?)),
+        other => return Err(format!("select by all, none, ids, part, object, box, sphere, normal, loop, ring, uv_island, bone or mirror, not {other}")),
+    })
+}
+
+fn selection_json(mesh: &Mesh, with_ids: bool) -> Value {
+    let i = mesh.inspect_selection();
+    let v3 = |p: [f64; 3]| array(p.iter().map(|x| float((x * 1e6).round() / 1e6)).collect());
+    let mut pairs = vec![
+        ("mode".to_owned(), string(i.mode.name())),
+        ("vertices".to_owned(), size(i.vertices)),
+        ("edges".to_owned(), size(i.edges)),
+        ("faces".to_owned(), size(i.faces)),
+        ("centroid".to_owned(), v3(i.centroid)),
+        ("normal".to_owned(), v3(i.normal)),
+        ("components".to_owned(), size(i.components)),
+        ("boundary_edges".to_owned(), size(i.boundary_edges)),
+    ];
+    if let Some((lo, hi)) = i.bounds {
+        pairs.push((
+            "bounds".to_owned(),
+            object([("min", v3(lo)), ("max", v3(hi))]),
+        ));
+    }
+    if with_ids {
+        pairs.push((
+            "vertex_ids".to_owned(),
+            array(mesh.selection.vertices.iter().map(|v| id(*v)).collect()),
+        ));
+        pairs.push((
+            "face_ids".to_owned(),
+            array(mesh.selection.faces.iter().map(|v| id(*v)).collect()),
+        ));
+        pairs.push((
+            "edge_ids".to_owned(),
+            array(
+                mesh.selection
+                    .edges
+                    .iter()
+                    .map(|e| array(vec![id(e[0]), id(e[1])]))
+                    .collect(),
+            ),
+        ));
+    }
+    Value::Object(pairs)
+}
+
+fn with_selection(mesh: &Mesh, change: &Change) -> Value {
+    let mut reply = changed(change);
+    if let Value::Object(pairs) = &mut reply {
+        pairs.push(("selection".to_owned(), selection_json(mesh, false)));
+    }
+    reply
+}
+
+/// The selection commands. `None` when `name` is not one of them.
+#[expect(
+    clippy::too_many_lines,
+    reason = "each arm is one command in a dispatch table"
+)]
+fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
+    let none = Change::default();
+    let reply = match name {
+        "select_mode" => {
+            only(command, &["command", "mode"])?;
+            mesh.set_select_mode(crate::select::Mode::parse(text(command, "mode")?)?);
+            selection_json(mesh, false)
+        }
+        "select" => {
+            only(
+                command,
+                &[
+                    "command",
+                    "by",
+                    "op",
+                    "mode",
+                    "vertices",
+                    "edges",
+                    "faces",
+                    "name",
+                    "descendants",
+                    "min",
+                    "max",
+                    "center",
+                    "radius",
+                    "direction",
+                    "angle",
+                    "edge",
+                    "face",
+                    "bone",
+                    "min_weight",
+                    "axis",
+                    "tolerance",
+                ],
+            )?;
+            if let Some(mode) = command.get("mode").and_then(Value::as_str) {
+                mesh.set_select_mode(crate::select::Mode::parse(mode)?);
+            }
+            let op = crate::select::SetOp::parse(
+                command.get("op").and_then(Value::as_str).unwrap_or("set"),
+            )?;
+            match text(command, "by")? {
+                "grow" => mesh.grow_selection(),
+                "shrink" => mesh.shrink_selection(),
+                "linked" => mesh.select_linked(),
+                _ => {
+                    let (v, e, f) = select_set(mesh, command)?;
+                    mesh.apply_selection(op, v, e, f);
+                }
+            }
+            selection_json(mesh, false)
+        }
+        "selection_inspect" => {
+            only(command, &["command", "ids", "png"])?;
+            let mut reply = selection_json(
+                mesh,
+                command.get("ids").and_then(Value::as_bool) == Some(true),
+            );
+            if let Some(path) = command.get("png").and_then(Value::as_str) {
+                let bytes = crate::raster::selection_png(mesh);
+                std::fs::write(path, &bytes).map_err(|e| format!("could not write {path}: {e}"))?;
+                if let Value::Object(pairs) = &mut reply {
+                    pairs.push(("png".to_owned(), string(path)));
+                    pairs.push(("png_bytes".to_owned(), size(bytes.len())));
+                }
+            }
+            reply
+        }
+        "select_move" => {
+            only(command, &["command", "delta", "proportional"])?;
+            mesh.move_selection(vec3(command, "delta", [0.0; 3])?, proportional_of(command)?)?;
+            with_selection(mesh, &none)
+        }
+        "select_scale" => {
+            only(command, &["command", "factor", "pivot", "proportional"])?;
+            let factor = match command.get("factor") {
+                Some(Value::Array(_)) => vec3(command, "factor", [1.0; 3])?,
+                _ => [number(command, "factor", 1.0)?; 3],
+            };
+            mesh.scale_selection(factor, pivot_of(command)?, proportional_of(command)?)?;
+            with_selection(mesh, &none)
+        }
+        "select_rotate" => {
+            only(
+                command,
+                &["command", "axis", "degrees", "pivot", "proportional"],
+            )?;
+            mesh.rotate_selection(
+                vec3(command, "axis", [0.0, 1.0, 0.0])?,
+                number(command, "degrees", 0.0)?,
+                pivot_of(command)?,
+                proportional_of(command)?,
+            )?;
+            with_selection(mesh, &none)
+        }
+        "select_extrude" => {
+            only(command, &["command", "distance", "direction"])?;
+            let direction = if command.get("direction").is_some() {
+                Some(vec3(command, "direction", [0.0; 3])?)
+            } else {
+                None
+            };
+            let change = mesh.extrude_selection(number(command, "distance", 0.0)?, direction)?;
+            with_selection(mesh, &change)
+        }
+        "select_extrude_steps" => {
+            only(command, &["command", "direction", "segments", "taper"])?;
+            let change = mesh.extrude_steps(
+                vec3(command, "direction", [0.0; 3])?,
+                count(command, "segments", 1)?,
+                number(command, "taper", 1.0)?,
+            )?;
+            with_selection(mesh, &change)
+        }
+        "select_inset" => {
+            only(command, &["command", "amount"])?;
+            let change = mesh.inset_selection(number(command, "amount", 0.0)?)?;
+            with_selection(mesh, &change)
+        }
+        "select_bevel" => {
+            only(command, &["command", "width", "segments", "profile"])?;
+            let segments = usize::try_from(count(command, "segments", 1)?).unwrap_or(usize::MAX);
+            let change = mesh.bevel_selection(
+                number(command, "width", 0.0)?,
+                segments,
+                number(command, "profile", 0.5)?,
+            )?;
+            with_selection(mesh, &change)
+        }
+        "select_loop_cut" => {
+            only(command, &["command", "position"])?;
+            let change = mesh.loop_cut_selection(number(command, "position", 0.5)?)?;
+            with_selection(mesh, &change)
+        }
+        "select_bridge" => {
+            only(command, &["command"])?;
+            let change = mesh.bridge_selection()?;
+            with_selection(mesh, &change)
+        }
+        "select_fill" => {
+            only(command, &["command"])?;
+            let change = mesh.fill_selection()?;
+            with_selection(mesh, &change)
+        }
+        "select_delete" => {
+            only(command, &["command"])?;
+            let change = mesh.delete_selection()?;
+            with_selection(mesh, &change)
+        }
+        "symmetrize" => {
+            only(command, &["command", "axis", "keep", "weld"])?;
+            let keep_positive = command.get("keep").and_then(Value::as_str).unwrap_or("+") != "-";
+            let change = mesh.symmetrize(
+                axis_of(command)?,
+                keep_positive,
+                number(command, "weld", 1e-4)?,
+            )?;
+            with_selection(mesh, &change)
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(reply))
 }
