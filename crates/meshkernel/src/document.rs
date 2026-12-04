@@ -2403,6 +2403,17 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             let change = mesh.knife(&point_list(command, "points")?, groove)?;
             with_selection(mesh, &change)
         }
+        "select_knife_project" => {
+            only(command, &["command", "region", "outline", "mirror", "yaw", "pitch", "center", "closed", "spacing", "depth", "width"])?;
+            let traced = traced_points(mesh, command)?;
+            let closed = command.get("closed").and_then(Value::as_bool) == Some(true);
+            let spacing = number(command, "spacing", 4.0 * mesh.mean_edge())?;
+            let points = mesh.project_outline(&traced.camera, &traced.outline, closed, spacing)?;
+            let depth = number(command, "depth", 0.0)?;
+            let groove = (depth != 0.0).then(|| crate::Groove { depth, width: number(command, "width", 0.0).unwrap_or(0.0) });
+            let change = mesh.knife(&points, groove)?;
+            with_selection(mesh, &change)
+        }
         "select_bisect" => {
             only(command, &["command", "point", "normal"])?;
             let change = mesh.bisect_selection(

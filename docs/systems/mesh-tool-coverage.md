@@ -45,7 +45,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Loop cut (one / several) | done | `select_loop_cut, select_loop_cuts` | H | H | H | H | M | H | H | H |  |
 | Offset edge loop cut (support loops both sides) | done | `select_offset_loop_cut` (offset fraction or distance) | H | L | L | H | L | L | H | H | pair of support loops around a sharp edge |
 | Knife / cut a line across faces | done | `select_knife (points, depth, width)` | H | M | H | H | L | M | M | H | path knife on any topology, snaps near crossings |
-| Knife project (2D outline from a view) | missing |  | H | L | M | H | L | L | M | H | panel, decal or opening from a drawn outline |
+| Knife project (2D outline from a view) | done | `select_knife_project` (region or view outline, spacing, closed, depth, width) | H | L | M | H | L | L | M | H | panel, decal or opening from a drawn outline |
 | Bridge edge loops | done | `select_bridge` | H | H | H | M | M | H | M | H |  |
 | Fill / grid fill | partial | `select_fill (n-gon only)` | M | M | M | M | L | M | M | M | grid fill missing |
 | Delete / dissolve faces, edges | done | `select_delete, select_dissolve_faces, select_dissolve_edges` | H | H | H | H | M | H | H | H |  |
@@ -157,7 +157,6 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 
 ### Edit Mode: mesh operators
 
-- **Knife project** (missing): project a 2D curve or outline onto the mesh from the view (a panel seam, a decal, an opening). Workaround: `outline_trace` plus `select_knife` or `outline_patch`.
 - **Slide Relax / topology slide along the surface** (partial): experts drag topology toward where detail is needed, or relax spacing, without changing the shape. We can slide along existing edges (`select_slide`) and relax in place (`select_smooth` `relax`), but we can't slide topology *across* the surface.
 - **Surface Smooth** (partial): volume-preserving surface polish, the expert finish after clay or a lumpy pass. `select_smooth` `taubin` is the stand-in; it is not the sculpt Surface deform / Mesh Filter.
 - **Bevel vertices** (missing): round off a single corner (a box corner, a plate tip) without bevelling its edges.
@@ -212,8 +211,8 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 
 | | Done | Partial | Missing | Total |
 |---|---|---|---|---|
-| All operators | 68 | 13 | 32 | 113 |
-| Marine priority H | 56 | 9 | 13 | 78 |
+| All operators | 69 | 13 | 31 | 113 |
+| Marine priority H | 57 | 9 | 12 | 78 |
 
 The biggest missing groups for the Marine and the spaceship are boolean, remesh, sharp-edge selection, Offset edge loop cut, Knife project, shading creases, weighted normals, and rivet rows along a path. For organic subjects they are clay and clay strips, scrape / fill, dyntopo and voxel remesh, snake hook, and a true Surface Smooth / topology-slide-along-surface.
 
@@ -223,7 +222,6 @@ From the same sources as `skills/mesh-editing/SKILL.md` (Blender manual, Polycou
 
 High leverage on the current work (organic features on a curved surface, and hard-surface follow-ups):
 
-- **Knife project** — a 2D panel, decal or opening cut from the view.
 - **Slide Relax / topology slide along the surface** — move topology toward detail without changing the shape (partial).
 - **Surface Smooth** — polish lumps while keeping volume (partial: `taubin`).
 - **Scrape / fill** — plane a lumpy area toward a plane.
