@@ -22,3 +22,20 @@ fn a_revert_brings_the_mesh_back_and_the_next_try_branches_from_it() {
     assert!(mesh.revert_to("missing").is_err());
     assert!(mesh.checkpoint("", "", None).is_err());
 }
+
+#[test]
+fn checkpoints_and_their_log_survive_a_save_and_load() {
+    let mut mesh = primitives::cuboid([1.0, 1.0, 1.0]).unwrap_or_default();
+    let start = mesh.model.clone();
+    assert!(mesh.checkpoint("base", "the block", Some(0.5)).is_ok());
+    mesh.selection.vertices = mesh.model.vertices.keys().copied().collect();
+    assert!(mesh.to_sphere(1.0).is_ok());
+    assert!(mesh.checkpoint("round", "to_sphere 1.0", Some(0.4)).is_ok());
+    let back = genos_meshkernel::Mesh::load_text(&mesh.save_text());
+    assert!(back.is_ok(), "{back:?}");
+    let mut back = back.unwrap_or_default();
+    assert_eq!(back.checkpoint_log(), mesh.checkpoint_log());
+    assert_eq!(back.current_checkpoint.as_deref(), Some("round"));
+    assert!(back.revert_to("base").is_ok());
+    assert_eq!(back.model, start);
+}
