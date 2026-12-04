@@ -626,3 +626,22 @@ tool missed, (d) tool not doing what it claims.
     push (b: no "fill a corner gap with a rounded patch" tool). The crease
     is faint at this skin density (about 2 mm edges above the lid). No
     canthal corner folds yet (time-boxed).
+- **rim_rings at pointed corners (9:20 AM AEDT, guard, #513):** new test:
+  a 28 × 10 mm almond hole on a domed sheet, its rim laid on the curve.
+  Three 4 mm rings folded 20 faces at the two tips (about 70° corners).
+  Four fixes were tried and none cleared the tips: smoothing the outward
+  directions (46 folds), a miter at the tips (20, then 118 with skin
+  pressed along each vertex's own line), pressing the skin by distance to
+  the rim as a curve (skin clean, but the ring quads at the tips still
+  flip: 20–22), and that press with a miter (48). One vertex per ring at a
+  tip cannot hold a band round it. `rim_rings` now refuses a rim that
+  turns more than 100° at a vertex, naming the vertex and pointing to
+  `outline_patch` or `select_smooth_curve`; the test checks the refusal
+  and that nothing changed. Gap: rings that hold round a pointed corner
+  need extra vertices inserted at the tip (a round join), not only an
+  offset. (b)
+- **Eye rims m1 review (9:22 AM AEDT):** m1 passed `junk_report` and the
+  ripple gate, but the rims render jagged and spiky with lumpy rolls, and
+  the inner-corner strip shows a flat gap and a socket edge at 35°.
+  Neither gate measures how evenly a loop turns or how smooth the band
+  beside it is. (c: missed)

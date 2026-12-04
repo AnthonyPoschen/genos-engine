@@ -119,3 +119,77 @@ fn bad_rings_are_refused_and_change_nothing() {
     assert!(none.contains("open boundary"), "{none}");
     assert_eq!(docs.revision("h"), Ok(1));
 }
+
+/// A 60 mm gently domed sheet with a pointed almond hole, 28 by 10 mm:
+/// the eye shape whose corners folded the rings.
+fn almond() -> Mesh {
+    let mut sheet = primitives::grid(0.06, 0.06, 48, 48).unwrap_or_else(|e| panic!("{e}"));
+    for p in sheet.model.vertices.values_mut() {
+        *p = [p[0], p[2], 0.02 - (p[0] * p[0] + p[2] * p[2]) * 3.0];
+    }
+    let hole: Vec<u64> = sheet
+        .model
+        .faces
+        .iter()
+        .filter(|(_, c)| {
+            let k = f64::from(u32::try_from(c.len()).unwrap_or(1));
+            let (x, y) = c.iter().fold((0.0, 0.0), |(x, y), v| (x + sheet.model.vertices[v][0] / k, y + sheet.model.vertices[v][1] / k));
+            let t = x / 0.014;
+            t.abs() < 1.0 && y.abs() < 0.005 * (1.0 - t * t)
+        })
+        .map(|(f, _)| *f)
+        .collect();
+    if let Err(e) = sheet.delete_faces(&hole) {
+        panic!("{e}");
+    }
+    // Lay the stair-stepped rim on the almond curve itself, as an outline
+    // patch leaves it: each rim vertex slides along its line from the
+    // centre onto the outline, so the hole has two sharp points.
+    let mut uses: BTreeMap<[u64; 2], u32> = BTreeMap::new();
+    for c in sheet.model.faces.values() {
+        for i in 0..c.len() {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            *uses.entry(if a < b { [a, b] } else { [b, a] }).or_insert(0) += 1;
+        }
+    }
+    let rim: std::collections::BTreeSet<u64> = uses.iter().filter(|(_, n)| **n == 1).flat_map(|(e, _)| *e).collect();
+    for v in rim {
+        let p = sheet.model.vertices[&v];
+        if p[0].abs() > 0.025 || p[1].abs() > 0.025 {
+            continue;
+        }
+        // Bisect for the scale k where (k x, k y) is on the outline.
+        let inside = |k: f64| {
+            let t = k * p[0] / 0.014;
+            t.abs() < 1.0 && (k * p[1]).abs() < 0.005 * (1.0 - t * t)
+        };
+        let (mut lo, mut hi) = (0.0, 4.0);
+        for _ in 0..50 {
+            let mid = f64::midpoint(lo, hi);
+            if inside(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let (x, y) = (lo * p[0], lo * p[1]);
+        sheet.model.vertices.insert(v, [x, y, 0.02 - (x * x + y * y) * 3.0]);
+    }
+    sheet
+}
+
+#[test]
+fn a_pointed_hole_is_refused_rather_than_folded() {
+    // Before the guard, 3 rings 4 mm wide round this almond folded 20
+    // faces at its two tips (about 70° corners).
+    let mut docs = Documents::new();
+    docs.open("h", almond()).ok();
+    let err = go(
+        &mut docs,
+        r#"[{"command":"select_mode","mode":"vertex"},{"command":"select","by":"boundary"},{"command":"select","by":"sphere","center":[0,0,0.02],"radius":0.02,"op":"intersect"},{"command":"rim_rings","rings":3,"width":0.004}]"#,
+    )
+    .err()
+    .unwrap_or_default();
+    assert!(err.contains("refuses a pointed rim") && err.contains("outline_patch"), "{err}");
+    assert_eq!(docs.revision("h"), Ok(1), "nothing changed");
+}

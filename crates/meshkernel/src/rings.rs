@@ -156,8 +156,8 @@ impl Mesh {
     /// the skin within `margin` beyond outward; see the module notes.
     ///
     /// # Errors
-    /// No single rim loop selected, `rings` outside 1 to 8, or a width or
-    /// margin that is not positive.
+    /// No single rim loop selected, `rings` outside 1 to 8, a width or
+    /// margin that is not positive, or a pointed rim (a corner under 80°).
     pub fn rim_rings(&mut self, rings: u32, width: f64, margin: f64) -> Result<RingsReport, String> {
         if rings == 0 || rings > 8 {
             return Err("rings is 1 to 8".into());
@@ -168,6 +168,12 @@ impl Mesh {
         let rim = self.selected_rim()?;
         let count = rim.len();
         let points: Vec<V3> = rim.iter().map(|v| self.model.vertices[v]).collect();
+        if let Some((v, turn)) = sharpest_corner(&rim, &points).filter(|(_, t)| *t > MAX_TURN_DEG) {
+            return Err(format!(
+                "rim_rings refuses a pointed rim: it turns {turn:.0}° at vertex {v} (more than {MAX_TURN_DEG:.0}°, a corner under {:.0}°), and the rings fold at such a corner; lay the rings with outline_patch, or round the corner first (select_smooth_curve)",
+                180.0 - MAX_TURN_DEG
+            ));
+        }
         let centre = scale(points.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / f64::from(u32::try_from(count).unwrap_or(1)));
         let normals = self.ring_normals();
         let mut outs = Vec::with_capacity(count);
@@ -247,4 +253,40 @@ impl Mesh {
         }
         moved
     }
+}
+
+/// The sharpest turn a rim may take: a corner under 80° (an almond eye's
+/// tip is about 70°) folds the rings, because the outward directions of
+/// the vertices either side of it swing by about the turn.
+const MAX_TURN_DEG: f64 = 100.0;
+
+/// The rim vertex where the loop turns most, and that turn in degrees,
+/// measured over the edges either side that are at least a fifth of the
+/// mean edge long (so a doubled vertex does not read as a corner).
+fn sharpest_corner(rim: &[u64], points: &[V3]) -> Option<(u64, f64)> {
+    let count = points.len();
+    if count < 3 {
+        return None;
+    }
+    let mean = (0..count).map(|i| dot(sub(points[(i + 1) % count], points[i]), sub(points[(i + 1) % count], points[i])).sqrt()).sum::<f64>()
+        / f64::from(u32::try_from(count).unwrap_or(1));
+    let step = |i: usize, forward: bool| -> Option<V3> {
+        let mut j = i;
+        for _ in 0..count {
+            j = if forward { (j + 1) % count } else { (j + count - 1) % count };
+            let d = sub(points[j], points[i]);
+            if dot(d, d).sqrt() >= 0.2 * mean {
+                return unit(d);
+            }
+        }
+        None
+    };
+    (0..count)
+        .filter_map(|i| {
+            let (back, ahead) = (step(i, false)?, step(i, true)?);
+            // Straight on is back and ahead opposite: turn 0.
+            let turn = 180.0 - dot(back, ahead).clamp(-1.0, 1.0).acos().to_degrees();
+            Some((rim[i], turn))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
 }
