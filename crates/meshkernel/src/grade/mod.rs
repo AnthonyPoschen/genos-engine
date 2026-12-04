@@ -18,6 +18,7 @@ pub(crate) mod command;
 pub mod core;
 pub mod corpus;
 pub mod harness;
+pub mod structure;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -196,7 +197,14 @@ pub trait Evaluator {
     /// # Errors
     /// [`Cannot::Unmet`] when the region or the mesh lacks what the
     /// evaluator needs; [`Cannot::Failed`] otherwise. Neither is a pass.
-    fn evaluate(&self, mesh: &Mesh, region: &Region) -> Result<Verdict, Cannot>;
+    /// `named` holds every region the caller defined, for evaluators that
+    /// measure between regions (proportions, coverage by another part).
+    fn evaluate(
+        &self,
+        mesh: &Mesh,
+        region: &Region,
+        named: &BTreeMap<String, Region>,
+    ) -> Result<Verdict, Cannot>;
 }
 
 /// An evaluator bound to a region name, with the fault kinds it claims.
@@ -258,10 +266,15 @@ impl Check {
     /// # Errors
     /// An unknown evaluator or bad params ([`Cannot::Failed`]), or the
     /// evaluator can't say.
-    pub fn run(&self, mesh: &Mesh, region: &Region) -> Result<Verdict, Cannot> {
+    pub fn run(
+        &self,
+        mesh: &Mesh,
+        region: &Region,
+        named: &BTreeMap<String, Region>,
+    ) -> Result<Verdict, Cannot> {
         evaluator(&self.evaluator, &self.params)
             .map_err(Cannot::Failed)?
-            .evaluate(mesh, region)
+            .evaluate(mesh, region, named)
     }
 }
 
@@ -273,6 +286,9 @@ pub fn evaluator(kind: &str, params: &Value) -> Result<Box<dyn Evaluator>, Strin
     if let Some(e) = core::build(kind, params)? {
         return Ok(e);
     }
+    if let Some(e) = structure::build(kind, params)? {
+        return Ok(e);
+    }
     Err(format!(
         "no evaluator called {kind}; known: {}",
         known().join(", ")
@@ -282,7 +298,9 @@ pub fn evaluator(kind: &str, params: &Value) -> Result<Box<dyn Evaluator>, Strin
 /// Every evaluator kind.
 #[must_use]
 pub fn known() -> Vec<&'static str> {
-    core::KINDS.to_vec()
+    let mut all = core::KINDS.to_vec();
+    all.extend_from_slice(structure::KINDS);
+    all
 }
 
 /// A rubric pack: a named list of checks.
@@ -326,6 +344,7 @@ pub fn packs() -> Vec<(&'static str, &'static str)> {
     vec![
         ("legacy", include_str!("../../rubrics/legacy.json")),
         ("surface", include_str!("../../rubrics/surface.json")),
+        ("head", include_str!("../../rubrics/head.json")),
     ]
 }
 
@@ -358,6 +377,6 @@ pub fn grade<'a>(
 ) -> Vec<(&'a Check, Result<Verdict, Cannot>)> {
     checks
         .iter()
-        .filter_map(|c| regions.get(&c.region).map(|r| (c, c.run(mesh, r))))
+        .filter_map(|c| regions.get(&c.region).map(|r| (c, c.run(mesh, r, regions))))
         .collect()
 }

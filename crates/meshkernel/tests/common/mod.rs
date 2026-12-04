@@ -190,3 +190,166 @@ pub fn generic() -> Vec<Entry> {
         .label("whole", &["silhouette"], &[]),
     ]
 }
+
+fn select_faces_near(mesh: &mut Mesh, centre: [f64; 3], radius: f64) -> Vec<u64> {
+    let near: Vec<u64> = mesh
+        .model
+        .faces
+        .iter()
+        .filter(|(_, c)| {
+            let n = f64::from(u32::try_from(c.len()).unwrap_or(1));
+            let m = c
+                .iter()
+                .filter_map(|v| mesh.model.vertices.get(v))
+                .fold([0.0; 3], |a, p| {
+                    [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]
+                });
+            ((m[0] - centre[0]).powi(2) + (m[1] - centre[1]).powi(2) + (m[2] - centre[2]).powi(2))
+                .sqrt()
+                < radius
+        })
+        .map(|(f, _)| *f)
+        .collect();
+    mesh.selection.mode = genos_meshkernel::select::Mode::Face;
+    mesh.apply_selection(
+        genos_meshkernel::select::SetOp::Set,
+        std::collections::BTreeSet::default(),
+        std::collections::BTreeSet::default(),
+        near.iter().copied().collect(),
+    );
+    near
+}
+
+/// A quad sphere seen from the front: with `rings`, turned so a pole faces
+/// the viewer and its latitude loops ring the front as a modelled eye's
+/// loops ring the opening; without, the front is a plain grid.
+pub fn socket_ball(rings: bool) -> Mesh {
+    let mut mesh = primitives::uv_sphere(1.0, 32, 24).unwrap_or_default();
+    if rings {
+        // (x, y, z) -> (x, -z, y): the +y pole onto +z.
+        displace(&mut mesh, |p| [0.0, -p[2] - p[1], p[1] - p[2]]);
+    }
+    mesh
+}
+
+/// An eyeball starter, with the lid-shell starter over it or bare.
+pub fn eye(lidded: bool) -> Mesh {
+    use genos_meshkernel::features::Feature;
+    let mut mesh = Mesh::new();
+    let _ = mesh.add_feature(Feature::Eyeball, "eye_l", [0.0; 3], 0.2, 0.0);
+    if lidded {
+        let _ = mesh.add_feature(Feature::LidShell, "lid_l", [0.0; 3], 0.2, 0.0);
+    }
+    mesh.selection = genos_meshkernel::select::Selection::default();
+    mesh
+}
+
+/// A ball with a lip: extruded out of its surface, or a separate cylinder
+/// laid on it.
+pub fn lipped(attached: bool) -> Mesh {
+    let mut mesh = primitives::uv_sphere(1.0, 32, 24).unwrap_or_default();
+    if attached {
+        let faces = select_faces_near(&mut mesh, [0.0, -0.4, 0.92], 0.15);
+        if let Ok(change) = mesh.extrude_faces(&faces, 0.06) {
+            let _ = mesh.add_part("lip_upper", None, &change.added_vertices, &[]);
+        }
+    } else {
+        let mut lip = primitives::cylinder(0.05, 0.3, 12).unwrap_or_default();
+        displace(&mut lip, |p| [-p[0] + p[1], -p[1] + p[0] * 0.0, 0.0]);
+        displace(&mut lip, |p| [0.0, -0.4, 0.95 + p[2] * 0.0]);
+        let change = mesh.append(&lip);
+        let _ = mesh.add_part("lip_upper", None, &change.added_vertices, &[]);
+    }
+    mesh.selection = genos_meshkernel::select::Selection::default();
+    mesh
+}
+
+/// The rounded block with a knob: extruded from its top, or a loose cylinder
+/// floating just above it.
+pub fn knobbed(attached: bool) -> Mesh {
+    let mut mesh = rounded_block();
+    let top = mesh
+        .model
+        .vertices
+        .values()
+        .fold(f64::MIN, |m, p| m.max(p[1]));
+    if attached {
+        let faces = select_faces_near(&mut mesh, [0.0, top, 0.0], 0.08);
+        if let Ok(change) = mesh.extrude_faces(&faces, 0.1) {
+            let _ = mesh.add_part("knob", None, &change.added_vertices, &[]);
+        }
+    } else {
+        let mut knob = primitives::cylinder(0.06, 0.1, 16).unwrap_or_default();
+        displace(&mut knob, |_| [0.0, top + 0.07, 0.0]);
+        let change = mesh.append(&knob);
+        let _ = mesh.add_part("knob", None, &change.added_vertices, &[]);
+    }
+    mesh.selection = genos_meshkernel::select::Selection::default();
+    mesh
+}
+
+/// Structure controls and faults: rings, lids, lips, and a hard-surface knob.
+pub fn structural() -> Vec<Entry> {
+    let socket = Region::ball([0.0, 0.0, 1.0], 0.32);
+    vec![
+        Entry::synthetic(
+            "socket-ringed",
+            "primitive",
+            "UV sphere with a pole facing front: rings round it",
+            socket_ball(true),
+        )
+        .region("eye_socket_l", socket.clone())
+        .label("eye_socket_l", &[], &["no_edge_loops"]),
+        Entry::synthetic(
+            "socket-plain",
+            "primitive",
+            "UV sphere front, no rings",
+            socket_ball(false),
+        )
+        .region("eye_socket_l", socket)
+        .label("eye_socket_l", &["no_edge_loops"], &[]),
+        Entry::synthetic(
+            "eye-lidded",
+            "primitive",
+            "eyeball starter under the lid-shell starter",
+            eye(true),
+        )
+        .region("eye_l", Region::part("eye_l"))
+        .label("eye_l", &[], &["lid_missing"]),
+        Entry::synthetic("eye-bare", "primitive", "eyeball starter alone", eye(false))
+            .region("eye_l", Region::part("eye_l"))
+            .label("eye_l", &["lid_missing"], &[]),
+        Entry::synthetic(
+            "lip-extruded",
+            "primitive",
+            "lip extruded from the ball",
+            lipped(true),
+        )
+        .region("lip_upper", Region::part("lip_upper"))
+        .label("lip_upper", &[], &["detached"]),
+        Entry::synthetic(
+            "lip-laid-on",
+            "primitive",
+            "separate cylinder on the ball",
+            lipped(false),
+        )
+        .region("lip_upper", Region::part("lip_upper"))
+        .label("lip_upper", &["detached"], &[]),
+        Entry::synthetic(
+            "knob-extruded",
+            "hard_surface",
+            "knob extruded from the block",
+            knobbed(true),
+        )
+        .region("lip_upper", Region::part("knob"))
+        .label("lip_upper", &[], &["detached"]),
+        Entry::synthetic(
+            "knob-floating",
+            "hard_surface",
+            "knob floating above the block",
+            knobbed(false),
+        )
+        .region("lip_upper", Region::part("knob"))
+        .label("lip_upper", &["detached"], &[]),
+    ]
+}

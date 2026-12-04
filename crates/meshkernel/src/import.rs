@@ -10,7 +10,10 @@ use crate::Mesh;
 /// A position rounded to `grid` units, as a weld key.
 fn key(p: [f64; 3], grid: f64) -> [i64; 3] {
     #[expect(clippy::as_conversions, reason = "a rounded coordinate on a weld grid")]
-    #[expect(clippy::cast_possible_truncation, reason = "coordinates are far inside i64")]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "coordinates are far inside i64"
+    )]
     p.map(|c| (c / grid).round() as i64)
 }
 
@@ -29,7 +32,8 @@ fn transform(matrix: &[f32; 16], point: [f32; 3]) -> [f64; 3] {
 /// # Errors
 /// The file doesn't load, or holds no triangles.
 pub fn gltf(path: &std::path::Path, weld: f64) -> Result<Mesh, String> {
-    let scene = genos_load::load_gltf_file(path).map_err(|e| format!("{}: {e:?}", path.display()))?;
+    let scene =
+        genos_load::load_gltf_file(path).map_err(|e| format!("{}: {e:?}", path.display()))?;
     let grid = if weld > 0.0 { weld } else { 1e-9 };
     let mut mesh = Mesh::new();
     let mut ids: BTreeMap<[i64; 3], u64> = BTreeMap::new();
@@ -44,7 +48,8 @@ pub fn gltf(path: &std::path::Path, weld: f64) -> Result<Mesh, String> {
                 .iter()
                 .map(|p| {
                     let w = transform(&instance.transform, *p);
-                    *ids.entry(key(w, grid)).or_insert_with(|| mesh.add_vertex(w))
+                    *ids.entry(key(w, grid))
+                        .or_insert_with(|| mesh.add_vertex(w))
                 })
                 .collect();
             for tri in prim.indices.as_chunks::<3>().0 {

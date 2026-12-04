@@ -136,7 +136,7 @@ pub fn validate(entries: &[Entry], checks: &[Check]) -> Vec<Table> {
                     } else {
                         continue;
                     };
-                    let (flagged, note) = match check.run(&entry.mesh, region) {
+                    let (flagged, note) = match check.run(&entry.mesh, region, &entry.regions) {
                         Ok(v) => (Ok(v.flagged), v.note),
                         Err(e) => (Err(e.clone()), e.to_string()),
                     };
