@@ -819,7 +819,7 @@ fn write_scene(scene: &Scene) -> Result<(), String> {
         }
     }
     let mut lines = vec!["genos-scene 1".to_string()];
-    for (handle, model) in scene.models() {
+    for (handle, model) in scene.saved_models() {
         lines.push(format!(
             "model {}:{} {} {} {} {} {} {} {} {} {} {} {} {}",
             handle.index(),

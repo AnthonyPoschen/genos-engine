@@ -49,7 +49,7 @@ pub type OpenMeshDocuments = fn() -> Box<dyn MeshDocuments>;
 
 /// The tools themselves, in the programs that have a mesh viewer.
 #[cfg(feature = "mesh")]
-pub use tools::run;
+pub use tools::{revision, run, soup};
 
 #[cfg(feature = "mesh")]
 mod tools {
@@ -111,6 +111,45 @@ mod tools {
         Workbench,
         Native,
         Asset,
+    }
+
+    /// The revision of the open native mesh or asset `name`, or `None` when
+    /// neither holds it (a workbench workspace has no native mesh to draw).
+    pub fn revision(name: &str) -> Option<u64> {
+        let native = NATIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(store) = (*native).as_ref().filter(|store| store.holds(name)) {
+            return store.revision(name).ok();
+        }
+        let assets = ASSETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (*assets).as_ref().filter(|store| store.holds(name)).and_then(|store| store.revision(name).ok())
+    }
+
+    /// The triangles of the open document `name`: a native mesh's own, or an
+    /// asset's parts, each part the native document it names. The normals are
+    /// flat, one per triangle.
+    pub fn soup(name: &str) -> Result<crate::placed::Soup, String> {
+        let mut native = NATIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let native = native.get_or_insert_with(Documents::new);
+        let mut assets = ASSETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let assets = assets.get_or_insert_with(Assets::new);
+        if native.holds(name) {
+            let mut soup = crate::placed::Soup::new(native.revision(name)?);
+            soup.add(&native.value(name)?.model);
+            return Ok(soup);
+        }
+        if assets.holds(name) {
+            let mut soup = crate::placed::Soup::new(assets.revision(name)?);
+            for part in &assets.value(name)?.parts {
+                let mesh = native.holds(&part.mesh).then(|| native.value(&part.mesh)).transpose()?;
+                let mesh = mesh.ok_or_else(|| format!("{name}'s part {} draws {}, which is not an open native mesh", part.name, part.mesh))?;
+                soup.add(&mesh.model);
+            }
+            if soup.positions.is_empty() {
+                return Err(format!("{name} has no part with a face to draw"));
+            }
+            return Ok(soup);
+        }
+        Err(format!("{name} is not an open native mesh or mesh asset; mesh-workbench workspaces cannot be placed"))
     }
 
     /// Run a document tool, or `None` when `tool` is not one.

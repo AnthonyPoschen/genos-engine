@@ -20,6 +20,9 @@ More detail: [`crates/render/shaders/lighting_direct.comp`](../../crates/render/
 **Direct specular**: pixel direct light shaded with Appendix B `fresnel_mix` (diffuse `base × (1 − metallic) / π` scaled by `1 − F`, plus GGX `D · V · F`). `direct_specular` defaults off (Lambert on irradiance) until the 4070 cost check. Indirect light stays Lambert. The old path's key: cone mode has no direct pass, and draws a metal's lobe with the specular cone.
 Role: OUT · Literature: glTF 2.0 Appendix B; Filament `V_SmithGGXCorrelated` · More detail: [ADR 0025](../adr/0025-pbr-brdf-cpu-reference.md), [`pbr_brdf.glsl`](../../crates/render/shaders/pbr_brdf.glsl)
 
+**Sun clock**: the scene-layer model that places the sun from the time of day, a latitude (degrees north) and a day of the year. It sets the sun light's azimuth and elevation in the editor and never touches the lighting passes. Ambient and sky read `lighting.time_of_day` only. A hand-set azimuth or elevation detaches the sun until the time is set again.
+Role: TOOL · Literature: — · More detail: [`crates/scene/src/sun.rs`](../../crates/scene/src/sun.rs), [../systems/editor/README.md](../systems/editor/README.md)
+
 **GI (indirect light)**: light that arrives after one or more bounces. `gi.enabled=false` skips every GI pass.
 Role: OUT · Literature: all of them · More detail: [../systems/gi-design.md](../systems/gi-design.md)
 

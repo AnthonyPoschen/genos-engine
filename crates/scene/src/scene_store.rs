@@ -51,6 +51,7 @@ impl Scene {
             ceiling: None,
             sky: None,
             lighting: LightingSettings::default(),
+            sun_clock: crate::SunClock::default(),
             debug: DebugSettings::default(),
             fps_counter: FpsCounterSettings::default(),
             menu: MenuSettings::default(),
@@ -323,6 +324,12 @@ impl Scene {
         })
     }
 
+    /// Models that belong in a saved scene file. A row that stands for an
+    /// open mesh document (`Model::document`) is live only, and is not written.
+    pub fn saved_models(&self) -> impl Iterator<Item = (SceneHandle, &Model)> {
+        self.models().filter(|(_, model)| model.document().is_none())
+    }
+
     /// Insert a model row. The handle stays until [`Self::despawn_model`].
     ///
     /// # Errors
@@ -485,6 +492,7 @@ impl PartialEq for Scene {
             && self.ceiling == other.ceiling
             && self.sky == other.sky
             && self.lighting == other.lighting
+            && self.sun_clock == other.sun_clock
             && self.debug == other.debug
             && self.fps_counter == other.fps_counter
             && self.menu == other.menu

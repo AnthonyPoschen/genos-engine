@@ -242,3 +242,22 @@ fn unwrap_uvs_on_a_closed_sphere_with_no_seams_cuts_it_and_passes() {
     let seams = run(&mut docs, "ball", r#"{"command":"seams"}"#).unwrap_or(Value::Null);
     assert_eq!(seams.get("seams").and_then(Value::as_array).map(<[Value]>::len), Some(0), "undo takes the cuts back");
 }
+
+#[test]
+fn subdivide_is_a_command_that_reports_the_check_journals_and_undoes() {
+    let mut docs = Documents::new();
+    open(&mut docs, "crate", CUBE);
+    let said = run(&mut docs, "crate", r#"{"command":"subdivide","levels":2}"#).unwrap_or(Value::Null);
+    assert_eq!(said.get("added_faces").and_then(Value::as_array).map(<[Value]>::len), Some(96));
+    let check = said.get("check").cloned().unwrap_or(Value::Null);
+    assert_eq!(check.get("failures").and_then(Value::as_array).map(<[Value]>::len), Some(0), "{check:?}");
+    assert_eq!(check.get("faces").and_then(Value::as_u64), Some(96));
+    assert_eq!(docs.journal("crate").map(|j| j[0].commands.clone()), Ok(vec!["subdivide".to_string()]));
+    let creased = run(&mut docs, "crate", r#"{"command":"subdivide","creases":[[1,2,3]]}"#);
+    assert!(creased.is_err_and(|e| e.contains("not in the mesh")), "ids are new after a subdivision, so 1 to 2 is no longer an edge");
+    for bad in [r#"{"command":"subdivide","levels":9}"#, r#"{"command":"subdivide","creases":[[1,2]]}"#, r#"{"command":"subdivide","creases":5}"#] {
+        assert!(run(&mut docs, "crate", bad).is_err(), "{bad}");
+    }
+    docs.undo("crate", "agent").ok();
+    assert_eq!(faces(&mut docs, "crate"), 6);
+}
