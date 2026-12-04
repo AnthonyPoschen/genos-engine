@@ -125,15 +125,55 @@ fn names(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout) {
         return;
     }
     let picture = viewer.camera.picture(layout.area.w, layout.area.h);
+    let mut items = Vec::new();
     for (index, bone) in viewer.snapshot.bones.iter().enumerate() {
         let index = u32::try_from(index).unwrap_or(u32::MAX);
-        let show = viewer.names || viewer.hovered == Some(index) || viewer.selected == Some(index);
-        if !show {
+        let rank = if viewer.selected == Some(index) {
+            0
+        } else if viewer.hovered == Some(index) {
+            1
+        } else if viewer.names {
+            2
+        } else {
             continue;
-        }
-        let Some([x, y]) = super::viewer_bones::label_at(bone, &picture, layout.area) else { continue };
-        text(rects, &bone.name, x, y, TEXT, 160.0);
+        };
+        items.push((rank, index, bone));
     }
+    items.sort_by_key(|(rank, index, _)| (*rank, *index));
+    let mut placed = Vec::new();
+    for (rank, _, bone) in items {
+        let Some(base) = super::viewer_bones::label_at(bone, &picture, layout.area) else { continue };
+        let width = crate::widgets::text_width(&bone.name) + 4.0;
+        let height = crate::widgets::GLYPH_H + 2.0;
+        let offsets = [
+            [18.0, -10.0],
+            [18.0, 8.0],
+            [-width - 18.0, -10.0],
+            [-width - 18.0, 8.0],
+            [18.0, -26.0],
+            [18.0, 24.0],
+            [-width - 18.0, -26.0],
+            [0.0, 36.0],
+        ];
+        let mut chosen = None;
+        for offset in offsets {
+            let rect = Rect { x: base[0] + offset[0], y: base[1] + offset[1], w: width, h: height };
+            if !placed.iter().any(|other| overlaps(*other, rect)) {
+                chosen = Some(rect);
+                break;
+            }
+        }
+        if chosen.is_none() && rank <= 1 {
+            chosen = Some(Rect { x: base[0] + 18.0, y: base[1] - 10.0, w: width, h: height });
+        }
+        let Some(rect) = chosen else { continue };
+        placed.push(rect);
+        text(rects, &bone.name, rect.x, rect.y, TEXT, rect.w);
+    }
+}
+
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
 /// Cut the segment to `area`. `None` when none of it is inside.
@@ -203,34 +243,10 @@ fn mesh_strokes(viewer: &Viewer, area: Rect) -> Vec<Stroke> {
             }
         }
     };
-    let eye = picture.eye;
-    let light = (picture.right * -0.4 + picture.up * 0.7 - picture.forward * 0.6).normalize();
     if viewer.overlays.wire {
         for [a, b] in viewer.edges.iter().take(BUDGET) {
             if let (Some(wa), Some(wb)) = (world(at(*a)), world(at(*b))) {
                 push(&mut strokes, project(wa, &picture), project(wb, &picture), 1.0, WIRE);
-            }
-        }
-    } else if !viewer.solid {
-        // Solid: the faces turned toward the eye, each edge shaded by its face.
-        for face in snapshot.faces.iter().take(BUDGET / 3) {
-            let points: Vec<Vec3> = face.iter().filter_map(|corner| world(at(*corner))).collect();
-            if points.len() < 3 {
-                continue;
-            }
-            let normal = (points[1] - points[0]).cross(points[2] - points[0]);
-            if normal.length_squared() <= 0.0 {
-                continue;
-            }
-            let normal = normal.normalize();
-            if normal.dot(eye - points[0]) <= 0.0 {
-                continue;
-            }
-            let shade = 0.28 + 0.62 * normal.dot(light).max(0.0);
-            let colour = [shade * 0.82, shade * 0.88, shade];
-            for at in 0..points.len() {
-                let next = (at + 1) % points.len();
-                push(&mut strokes, project(points[at], &picture), project(points[next], &picture), 1.5, colour);
             }
         }
     }

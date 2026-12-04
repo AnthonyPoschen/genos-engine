@@ -89,6 +89,8 @@ pub(super) struct Viewer {
     /// The check list drawer is open.
     pub checks_open: bool,
     pub selected: Option<u32>,
+    /// A `selected_bone` name kept until that bone exists in the snapshot.
+    pending_selected: Option<String>,
     pub hovered: Option<u32>,
     pub pointer: [f32; 2],
     /// Where a press on the picture began, until it becomes an orbit or a click.
@@ -140,6 +142,7 @@ impl Viewer {
             more: false,
             checks_open: false,
             selected: None,
+            pending_selected: None,
             hovered: None,
             pointer: [0.0, 0.0],
             press: None,
@@ -198,14 +201,27 @@ impl Viewer {
     /// Take a newer snapshot of the same document. The view stays where it is.
     fn replace(&mut self, snapshot: MeshSnapshot) {
         let (_, radius) = snapshot.bounds();
+        let grew = radius > self.radius * 1.2 + 0.05;
         self.edges = snapshot.edges();
         self.snapshot = snapshot;
         self.radius = radius;
-        // Pull back if the new mesh no longer fits; leave the orbit where it is.
-        self.camera.distance = self.camera.distance.max(fit_distance(radius));
+        if grew {
+            // The document was empty or small when the view opened; the agent has
+            // since built the mesh. Fit the new bounds and keep the orbit.
+            self.fit();
+        } else {
+            // Pull back if the new mesh no longer fits; leave the orbit where it is.
+            self.camera.distance = self.camera.distance.max(fit_distance(radius));
+        }
+        self.resolve_selected();
         self.fresh = FRESH_FRAMES;
         self.updates += 1;
         self.error = None;
+    }
+
+    fn resolve_selected(&mut self) {
+        let Some(name) = self.pending_selected.as_deref() else { return };
+        self.selected = self.snapshot.bones.iter().position(|bone| bone.name == name).and_then(|i| u32::try_from(i).ok());
     }
 }
 
@@ -589,16 +605,22 @@ impl Editor {
         if let Some(roughness) = number("roughness") {
             viewer.material.roughness = super::px(roughness)?.clamp(0.0, 1.0);
         }
-        if let Some(name) = value.get("selected_bone").and_then(genos_json::Value::as_str) {
-            viewer.selected = viewer.snapshot.bones.iter().position(|bone| bone.name == name).and_then(|i| u32::try_from(i).ok());
-            if viewer.selected.is_none() && !name.is_empty() {
-                return Err(format!("no bone named {name}"));
-            }
-        }
         if let Some(colour) = value.get("base_color").and_then(genos_json::Value::as_array) {
             let channels: Vec<f32> = colour.iter().filter_map(genos_json::Value::as_f64).filter_map(|c| super::px(c).ok()).collect();
             let [red, green, blue] = channels[..] else { return Err("base_color is [red, green, blue]".into()) };
             viewer.material.base = [red.clamp(0.0, 1.0), green.clamp(0.0, 1.0), blue.clamp(0.0, 1.0)];
+        }
+        if let Some(name) = value.get("selected_bone").and_then(genos_json::Value::as_str) {
+            if name.is_empty() {
+                viewer.pending_selected = None;
+                viewer.selected = None;
+            } else {
+                viewer.pending_selected = Some(name.to_owned());
+                viewer.resolve_selected();
+                if viewer.selected.is_none() && !viewer.snapshot.bones.is_empty() {
+                    return Err(format!("no bone named {name}"));
+                }
+            }
         }
         Ok(())
     }

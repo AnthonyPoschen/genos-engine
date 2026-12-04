@@ -207,7 +207,7 @@ fn a_viewer_asked_for_with_wait_opens_when_the_document_appears() {
     let _turn = turn();
     LATER.store(false, Ordering::SeqCst);
     let mut editor = editor();
-    editor.drive(r#"{"do":"open_viewer","doc":"later","wait":true,"metallic":1.0,"solid":false}"#).expect("waits");
+    editor.drive(r#"{"do":"open_viewer","doc":"later","wait":true,"metallic":1.0,"solid":false,"selected_bone":"root"}"#).expect("waits");
     assert!(editor.viewer_document().is_none());
     assert_eq!(viewer(&editor).get("waiting_for").and_then(genos_json::Value::as_str), Some("later"));
     let _ = editor.paint();
@@ -218,6 +218,7 @@ fn a_viewer_asked_for_with_wait_opens_when_the_document_appears() {
     let state = viewer(&editor);
     assert_eq!(state.get("metallic").and_then(genos_json::Value::as_f64), Some(1.0), "the view settings came with it");
     assert_eq!(state.get("solid").and_then(genos_json::Value::as_bool), Some(false));
+    assert_eq!(state.get("selected_bone").and_then(genos_json::Value::as_str), Some("root"));
     assert!(editor.drive(r#"{"do":"open_viewer","doc":"never"}"#).is_err(), "without wait it is an error");
     LATER.store(false, Ordering::SeqCst);
 }
@@ -294,10 +295,13 @@ fn the_solid_switch_trades_the_fill_for_the_strokes_and_the_material_changes_the
     editor.drive(r#"{"do":"viewer_view","metallic":1.0,"roughness":0.25}"#).expect("metal");
     let metal = editor.paint();
     assert_ne!(sketch(&plastic.rects), sketch(&metal.rects), "metal reads differently from plastic");
-    editor.drive(r#"{"do":"viewer_view","solid":false,"bones":false}"#).expect("strokes");
+    editor.drive(r#"{"do":"viewer_view","solid":false,"bones":false,"wire":false}"#).expect("strokes");
     let strokes = editor.paint();
     assert_eq!(fill_count(&mut editor), 0, "no fill with Solid off");
-    assert!(strokes.strokes.len() > metal.strokes.len(), "the faces are strokes again");
+    assert!(strokes.strokes.is_empty(), "Solid off leaves no face-edge strokes");
+    editor.drive(r#"{"do":"viewer_view","wire":true}"#).expect("wire");
+    let wire = editor.paint();
+    assert!(!wire.strokes.is_empty(), "Wire still draws the edges");
     assert!(editor.drive(r#"{"do":"viewer_view","base_color":[1,2]}"#).is_err());
     REVISION.store(1, Ordering::SeqCst);
 }

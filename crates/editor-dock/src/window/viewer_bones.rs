@@ -9,23 +9,32 @@ use genos_gizmo::{Picture, Pixel};
 use genos_scene::MeshSnapshot;
 use genos_ui::{Paint, Rect};
 
-use super::viewer_shade::{self, float};
+use super::viewer_shade::float;
 use super::Vec3;
 
-/// Mid grey of an unselected bone, before the face's light.
-const GREY: [f32; 3] = [0.62, 0.63, 0.66];
+/// Light grey of an unselected bone, before the face's light. Matches Blender's solid bone.
+const GREY: [f32; 3] = [0.76, 0.77, 0.80];
 /// Selected bone, the teal of a Blender pose-mode bone.
-const SELECT: [f32; 3] = [0.30, 0.82, 0.58];
+const SELECT: [f32; 3] = [0.28, 0.86, 0.58];
 /// Hovered, not selected.
-const HOVER: [f32; 3] = [0.78, 0.84, 0.86];
+const HOVER: [f32; 3] = [0.92, 0.94, 0.96];
 const DASH: [f32; 3] = [0.12, 0.12, 0.13];
+const OUTLINE: [f32; 3] = [0.30, 0.31, 0.34];
 /// Screen pixels a pick may miss the bone by.
-const PICK: f32 = 12.0;
-/// How far along the bone the wide waist sits.
-const WAIST: f32 = 0.12;
-/// Waist half-width as a fraction of the bone's length.
-const WIDTH: f32 = 0.11;
-const BEHIND: f32 = 0.34;
+const PICK: f32 = 16.0;
+/// How far along the bone the wide waist sits, from the head.
+const WAIST: f32 = 0.10;
+/// Waist half-width as a fraction of the bone's length. Full width is 14%.
+const HALF_WIDTH: f32 = 0.075;
+/// Smallest waist half-width, in picture pixels, so a short bone still reads as a diamond.
+const MIN_HALF_PX: f32 = 11.0;
+/// Smallest joint sphere radius, in picture pixels.
+const MIN_SPHERE_PX: f32 = 5.0;
+/// Joint sphere radius as a fraction of the waist half-width.
+const SPHERE: f32 = 0.7;
+/// Picture pixels per bone-image pixel. Finer than the mesh fill, so the diamond is smooth.
+const TEXEL: f32 = 1.0;
+const BEHIND: f32 = 0.38;
 
 struct Raster<'a> {
     colour: &'a mut [[f32; 3]],
@@ -61,7 +70,7 @@ fn light(picture: &Picture) -> Vec3 {
 }
 
 /// Six corners of an octahedral bone: head, four waist points, tail.
-fn octahedron(head: Vec3, tail: Vec3) -> Option<[Vec3; 6]> {
+fn octahedron(head: Vec3, tail: Vec3, half: f32) -> Option<[Vec3; 6]> {
     let along = tail - head;
     let length = along.length();
     if length < 1.0e-5 {
@@ -75,9 +84,15 @@ fn octahedron(head: Vec3, tail: Vec3) -> Option<[Vec3; 6]> {
     }
     let side = side.normalize();
     let up = axis.cross(side);
-    let width = length * WIDTH;
+    let width = half.max(length * HALF_WIDTH);
     let waist = head + axis * (length * WAIST);
     Some([head, waist + side * width, waist + up * width, waist - side * width, waist - up * width, tail])
+}
+
+/// World metres for `pixels` at `point`, from `picture`.
+fn world_for_pixels(picture: &Picture, point: Vec3, pixels: f32) -> f32 {
+    let depth = picture.forward.dot(point - picture.eye).abs().max(0.05);
+    picture.world_per_pixel(depth) * pixels
 }
 
 const FACES: [[usize; 3]; 8] = [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1], [5, 2, 1], [5, 3, 2], [5, 4, 3], [5, 1, 4]];
@@ -130,13 +145,14 @@ pub(super) fn draw(
     focus: BoneFocus,
     mesh_depth: Option<(&[f32], [usize; 2])>,
 ) -> (Vec<Paint>, Vec<StrokeKind>) {
-    let size = [viewer_shade::cells(area.w), viewer_shade::cells(area.h)];
+    let size = [bone_cells(area.w), bone_cells(area.h)];
     let grid = Picture::looking(picture.eye, picture.forward, float(size[0]), float(size[1]), picture.view_tan, picture.parallel_half);
     let (width, height) = (size[0], size[1]);
     let mut colour = vec![[0.0; 3]; width * height];
     let mut alpha = vec![0.0_f32; width * height];
     let mut depth = vec![f32::INFINITY; width * height];
     let light = light(picture);
+    let mut outlines = Vec::new();
     {
     let mut raster = Raster { colour: &mut colour, alpha: &mut alpha, depth: &mut depth, size };
     for (index, bone) in snapshot.bones.iter().enumerate() {
@@ -144,16 +160,21 @@ pub(super) fn draw(
         let (head, tail) = point(bone);
         let base = bone_colour(index, focus);
         if let Some(tail) = tail {
-            if let Some(corners) = octahedron(head, tail) {
+            let waist = head + (tail - head) * WAIST;
+            let min_half = world_for_pixels(picture, waist, MIN_HALF_PX);
+            if let Some(corners) = octahedron(head, tail, min_half) {
                 fill_octahedron(&mut raster, &grid, corners, base, light, mesh_depth);
+                outlines.extend(bone_outlines(corners, picture, area));
             }
-            fill_sphere(&mut raster, &grid, tail, (tail - head).length() * 0.06, base, light, mesh_depth);
+            let half = ((tail - head).length() * HALF_WIDTH).max(min_half);
+            fill_sphere(&mut raster, &grid, tail, (half * SPHERE).max(world_for_pixels(picture, tail, MIN_SPHERE_PX)), base, light, mesh_depth);
         }
-        fill_sphere(&mut raster, &grid, head, bone_radius(bone, snapshot), base, light, mesh_depth);
+        let radius = bone_radius(bone, snapshot, picture);
+        fill_sphere(&mut raster, &grid, head, radius, base, light, mesh_depth);
     }
     }
     let paints = runs(&colour, &alpha, width, height, area);
-    let mut dashes = Vec::new();
+    let mut dashes = outlines;
     for bone in &snapshot.bones {
         let Some(parent) = bone.parent.and_then(|p| snapshot.bones.get(at(p))) else { continue };
         let from = parent.tail.map_or(Vec3::new(parent.head[0], parent.head[1], parent.head[2]), |t| Vec3::new(t[0], t[1], t[2]));
@@ -168,19 +189,37 @@ pub(super) fn draw(
     (paints, dashes)
 }
 
-fn bone_radius(bone: &genos_scene::SnapshotBone, snapshot: &MeshSnapshot) -> f32 {
-    if let Some(tail) = bone.tail {
-        let head = Vec3::new(bone.head[0], bone.head[1], bone.head[2]);
-        let tail = Vec3::new(tail[0], tail[1], tail[2]);
-        return (tail - head).length() * 0.06;
+fn bone_radius(bone: &genos_scene::SnapshotBone, snapshot: &MeshSnapshot, picture: &Picture) -> f32 {
+    let (head, tail) = point(bone);
+    let half = if let Some(tail) = tail {
+        (tail - head).length() * HALF_WIDTH
+    } else {
+        bone.parent
+            .and_then(|p| snapshot.bones.get(at(p)))
+            .and_then(|parent| parent.tail.map(|t| {
+                let a = Vec3::new(parent.head[0], parent.head[1], parent.head[2]);
+                (Vec3::new(t[0], t[1], t[2]) - a).length() * HALF_WIDTH
+            }))
+            .unwrap_or(0.03)
+    };
+    (half * SPHERE).max(world_for_pixels(picture, head, MIN_SPHERE_PX))
+}
+
+fn bone_cells(panel: f32) -> usize {
+    cell(panel / TEXEL, 1600).max(1)
+}
+
+fn bone_outlines(corners: [Vec3; 6], picture: &Picture, area: Rect) -> Vec<StrokeKind> {
+    let project = |point: Vec3| picture.project(point).map(|Pixel { x, y }| [area.x + x, area.y + y]);
+    let edges = [[0, 1], [0, 2], [0, 3], [0, 4], [1, 2], [2, 3], [3, 4], [4, 1], [5, 1], [5, 2], [5, 3], [5, 4]];
+    let mut out = Vec::new();
+    for [a, b] in edges {
+        let (Some(a), Some(b)) = (project(corners[a]), project(corners[b])) else { continue };
+        if let Some((a, b)) = clip(a, b, area) {
+            out.push(StrokeKind { a, b, width: 1.15, color: OUTLINE });
+        }
     }
-    bone.parent
-        .and_then(|p| snapshot.bones.get(at(p)))
-        .and_then(|parent| parent.tail.map(|t| {
-            let a = Vec3::new(parent.head[0], parent.head[1], parent.head[2]);
-            (Vec3::new(t[0], t[1], t[2]) - a).length() * 0.06
-        }))
-        .unwrap_or(0.03)
+    out
 }
 
 fn fill_octahedron(
@@ -199,7 +238,8 @@ fn fill_octahedron(
         }
         let normal = normal.normalize();
         let facing = if normal.dot(picture.forward * -1.0) < 0.0 { normal * -1.0 } else { normal };
-        let shade = 0.22 + 0.78 * facing.dot(light).max(0.0);
+        let wrap = 0.5 + 0.5 * facing.dot(light);
+        let shade = 0.84 + 0.20 * wrap;
         fill_triangle(raster, picture, tri, mul(base, shade), mesh_depth);
     }
 }
@@ -289,7 +329,8 @@ fn fill_sphere(
             }
             let z = (1.0 - r2).sqrt();
             let normal = (picture.right * dx + picture.up * -dy + picture.forward * -z).normalize();
-            let shade = 0.22 + 0.78 * normal.dot(light).max(0.0);
+            let wrap = 0.5 + 0.5 * normal.dot(light);
+            let shade = 0.84 + 0.20 * wrap + 0.08 * normal.dot(light).max(0.0).powi(8);
             let slot = row * width + column;
             let reach = depth_m - z * radius;
             if reach >= raster.depth[slot] {
@@ -304,7 +345,12 @@ fn fill_sphere(
 
 fn coverage(reach: f32, column: usize, row: usize, size: [usize; 2], mesh_depth: Option<(&[f32], [usize; 2])>) -> f32 {
     let Some((mesh, [width, height])) = mesh_depth else { return 1.0 };
-    if width != size[0] || height != size[1] || row >= height || column >= width {
+    if width == 0 || height == 0 || size[0] == 0 || size[1] == 0 {
+        return 1.0;
+    }
+    let column = cell((float(column) + 0.5) / float(size[0]) * float(width), width);
+    let row = cell((float(row) + 0.5) / float(size[1]) * float(height), height);
+    if row >= height || column >= width {
         return 1.0;
     }
     let mesh = mesh[row * width + column];
@@ -336,7 +382,7 @@ fn runs(colour: &[[f32; 3]], alpha: &[f32], width: usize, height: usize, area: R
                 end += 1;
             }
             if cover > 0.0 {
-                let rect = Rect { x: area.x + float(column) * viewer_shade::TEXEL, y: area.y + float(row) * viewer_shade::TEXEL, w: float(end - column) * viewer_shade::TEXEL, h: viewer_shade::TEXEL };
+                let rect = Rect { x: area.x + float(column) * TEXEL, y: area.y + float(row) * TEXEL, w: float(end - column) * TEXEL, h: TEXEL };
                 let w = rect.w.min(area.x + area.w - rect.x);
                 let h = rect.h.min(area.y + area.h - rect.y);
                 if w > 0.0 && h > 0.0 {
@@ -451,13 +497,25 @@ mod tests {
     fn an_octahedron_is_wide_near_the_head_and_points_at_the_tail() {
         let head = Vec3::new(0.0, 0.0, 0.0);
         let tail = Vec3::new(0.0, 2.0, 0.0);
-        let corners = octahedron(head, tail).unwrap();
+        let corners = octahedron(head, tail, 0.0).unwrap();
         assert_eq!(corners[0], head);
         assert_eq!(corners[5], tail);
         let waist = (corners[1] + corners[3]) * 0.5;
         assert!((waist.y - 2.0 * WAIST).abs() < 1.0e-5, "{}", waist.y);
         let width = (corners[1] - corners[3]).length() * 0.5;
-        assert!((width - 2.0 * WIDTH).abs() < 1.0e-5, "{width}");
+        assert!((width - 2.0 * HALF_WIDTH).abs() < 1.0e-5, "{width}");
+    }
+
+    #[test]
+    fn a_short_bone_is_widened_to_a_minimum_on_screen_width() {
+        let head = Vec3::new(0.0, 0.0, 0.0);
+        let tail = Vec3::new(0.0, 0.05, 0.0);
+        let natural = octahedron(head, tail, 0.0).unwrap();
+        let natural_w = (natural[1] - natural[3]).length() * 0.5;
+        let min_half = 0.2;
+        let wide = octahedron(head, tail, min_half).unwrap();
+        let wide_w = (wide[1] - wide[3]).length() * 0.5;
+        assert!(wide_w > natural_w && (wide_w - min_half).abs() < 1.0e-5, "{wide_w} {natural_w}");
     }
 
     #[test]
