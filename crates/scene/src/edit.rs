@@ -1,11 +1,6 @@
-//! One-field edits and the undo ring.
-//!
-//! A patch stores the handle, the field, and the `f32` bits (or the shape)
-//! from before and after the write. Undo writes the before bits when the
-//! generation is still live. A dead generation writes nothing. The ring does
-//! not clone the scene, so [`Scene::full_compares`] stays 0.
-
-use std::collections::VecDeque;
+//! One-field edits. A write compares the `f32` bits (or the shape) before and
+//! after and does not clone the scene, so [`Scene::full_compares`] stays 0.
+//! The editor's change record owns undo.
 
 use genos_ecs::SceneHandle;
 use genos_math::{Quat, Vec3};
@@ -13,9 +8,6 @@ use genos_math::{Quat, Vec3};
 use crate::hierarchy::HierarchyError;
 use crate::transform::LocalTransform;
 use crate::types::{Floor, Light, Scene, Shape, Solid, Wall};
-
-/// Patches kept. The oldest drops off the front.
-const RING: usize = 32;
 
 /// Why a field edit did not write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,23 +48,6 @@ enum Saved {
     Num(u32),
     Color([u32; 3]),
     Shape(Shape),
-    /// Translation, quaternion, and scale, in that order.
-    Pose([u32; 10]),
-}
-
-#[derive(Clone, Debug)]
-struct Patch {
-    handle: SceneHandle,
-    field: String,
-    before: Saved,
-    after: Saved,
-}
-
-/// Undo and redo patches. Not part of scene equality.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct UndoRing {
-    undo: VecDeque<Patch>,
-    redo: Vec<Patch>,
 }
 
 impl Scene {
@@ -94,8 +69,7 @@ impl Scene {
         Err(EditError::Unknown)
     }
 
-    /// Write one field from decimal text. An equal bit pattern pushes no patch.
-    /// Returns whether a patch was stored.
+    /// Write one field from decimal text. Returns whether the bits changed.
     ///
     /// # Errors
     ///
@@ -118,62 +92,7 @@ impl Scene {
             return Ok(false);
         }
         write_saved(self, place, next, field)?;
-        self.push_patch(Patch {
-            handle,
-            field: field.to_string(),
-            before,
-            after: next,
-        });
         Ok(true)
-    }
-
-    /// Apply the newest patch's before bits. A dead generation writes nothing
-    /// and leaves the patch on the ring.
-    ///
-    /// # Errors
-    ///
-    /// [`EditError::Empty`] when the ring has no patch.
-    /// [`EditError::Stale`] when the recorded generation is not live.
-    pub fn undo(&mut self) -> Result<(), EditError> {
-        let Some(patch) = self.edits.undo.pop_back() else {
-            return Err(EditError::Empty);
-        };
-        if self.place(patch.handle).is_err() {
-            self.edits.undo.push_back(patch);
-            return Err(EditError::Stale);
-        }
-        write_saved_at(self, patch.handle, &patch.field, patch.before)?;
-        self.edits.redo.push(patch);
-        Ok(())
-    }
-
-    /// Apply the newest undone patch's after bits.
-    ///
-    /// # Errors
-    ///
-    /// [`EditError::Empty`] when nothing has been undone.
-    /// [`EditError::Stale`] when the recorded generation is not live.
-    pub fn redo(&mut self) -> Result<(), EditError> {
-        let Some(patch) = self.edits.redo.pop() else {
-            return Err(EditError::Empty);
-        };
-        if self.place(patch.handle).is_err() {
-            self.edits.redo.push(patch);
-            return Err(EditError::Stale);
-        }
-        write_saved_at(self, patch.handle, &patch.field, patch.after)?;
-        self.edits.undo.push_back(patch);
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn undo_len(&self) -> usize {
-        self.edits.undo.len()
-    }
-
-    #[must_use]
-    pub fn redo_len(&self) -> usize {
-        self.edits.redo.len()
     }
 
     fn place(&self, handle: SceneHandle) -> Result<Place, EditError> {
@@ -193,14 +112,6 @@ impl Scene {
             return Ok(Place::Light(index));
         }
         Err(EditError::Stale)
-    }
-
-    fn push_patch(&mut self, patch: Patch) {
-        if self.edits.undo.len() == RING {
-            let _ = self.edits.undo.pop_front();
-        }
-        self.edits.undo.push_back(patch);
-        self.edits.redo.clear();
     }
 
     fn set_pose_field(
@@ -234,30 +145,8 @@ impl Scene {
             _ => return Err(EditError::Unknown),
         }
         let after = pose_bits(self.local_transform(handle));
-        if before == after {
-            return Ok(false);
-        }
-        self.push_patch(Patch {
-            handle,
-            field: field.to_string(),
-            before: Saved::Pose(before),
-            after: Saved::Pose(after),
-        });
-        Ok(true)
+        Ok(before != after)
     }
-}
-
-fn write_saved_at(
-    scene: &mut Scene,
-    handle: SceneHandle,
-    field: &str,
-    saved: Saved,
-) -> Result<(), EditError> {
-    if let Saved::Pose(bits) = saved {
-        return scene.set_local(handle, pose_from_bits(bits)).map_err(edit_error);
-    }
-    let place = scene.place(handle)?;
-    write_saved(scene, place, saved, field)
 }
 
 fn read_saved(scene: &Scene, place: Place, field: &str) -> Result<Option<Saved>, EditError> {
@@ -291,7 +180,6 @@ fn write_saved(scene: &mut Scene, place: Place, saved: Saved, field: &str) -> Re
             write_color(scene, place, color)
         }
         Saved::Shape(shape) => write_shape(scene, place, shape),
-        Saved::Pose(_) => Err(EditError::Unknown),
     }
 }
 
@@ -316,7 +204,6 @@ fn text_of(saved: Saved) -> String {
         ),
         Saved::Shape(Shape::Square) => "square".to_string(),
         Saved::Shape(Shape::Circle) => "circle".to_string(),
-        Saved::Pose(bits) => pose_text_of(pose_from_bits(bits), "rotation"),
     }
 }
 
@@ -357,27 +244,6 @@ fn pose_bits(pose: LocalTransform) -> [u32; 10] {
         pose.scale.y.to_bits(),
         pose.scale.z.to_bits(),
     ]
-}
-
-fn pose_from_bits(bits: [u32; 10]) -> LocalTransform {
-    LocalTransform {
-        translation: Vec3::new(
-            f32::from_bits(bits[0]),
-            f32::from_bits(bits[1]),
-            f32::from_bits(bits[2]),
-        ),
-        rotation: Quat::new(
-            f32::from_bits(bits[3]),
-            f32::from_bits(bits[4]),
-            f32::from_bits(bits[5]),
-            f32::from_bits(bits[6]),
-        ),
-        scale: Vec3::new(
-            f32::from_bits(bits[7]),
-            f32::from_bits(bits[8]),
-            f32::from_bits(bits[9]),
-        ),
-    }
 }
 
 fn parse_quat(value: &str) -> Result<Quat, EditError> {

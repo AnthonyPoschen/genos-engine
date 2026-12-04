@@ -7,8 +7,15 @@ use std::collections::BTreeMap;
 
 use genos_json::Value;
 use genos_scene::{Scene, SceneHandle};
+use genos_ui::{Action, PanelBlock, PanelRow, SliderStep};
 
 use super::{tuning, Editor, Entry};
+use crate::DebugEvent;
+
+/// The id of the scene dropdown in the program's panel.
+const SCENE_DROPDOWN: u32 = 2000;
+/// Open scenes are picked with a value from here up, past any catalog index.
+const OPEN_BASE: f64 = 10_000.0;
 
 /// A scene that is open and not in view.
 pub(crate) struct Doc {
@@ -80,12 +87,74 @@ impl Editor {
         }
         let index = self.doc_index(name)?;
         let selection = self.selection;
+        let pulse = std::mem::take(&mut self.pulse);
         self.swap_doc(index);
         let result = edit(self);
         self.swap_doc(index);
         self.selection = selection;
+        // The rings mark objects of the scene in view.
+        self.pulse = pulse;
         self.docs[index].changed = true;
         self.rebuild();
+        result
+    }
+
+    /// The name of the scene in view. Empty before a second scene is open and
+    /// the host has named the first.
+    #[must_use]
+    pub fn scene_name(&self) -> &str {
+        &self.scene_name
+    }
+
+    /// The open scenes that are not in view, by name.
+    #[must_use]
+    pub fn other_scenes(&self) -> Vec<(String, Scene)> {
+        self.docs.iter().map(|doc| (doc.name.clone(), doc.scene.clone())).collect()
+    }
+
+    /// How many agent batches each open scene can undo, the viewed one first.
+    #[must_use]
+    pub fn agent_undo_steps(&self) -> Vec<(String, usize)> {
+        let mut list = vec![(self.scene_name.clone(), Self::agent_batches(&self.undo))];
+        list.extend(self.docs.iter().map(|doc| (doc.name.clone(), Self::agent_batches(&doc.undo))));
+        list
+    }
+
+    /// Undo an agent's last batch in scene `name`.
+    ///
+    /// # Errors
+    ///
+    /// No such open scene, or the record refuses the undo.
+    pub fn undo_agent_in(&mut self, name: &str) -> Result<(), String> {
+        self.edit_in(name, |editor| editor.run("undo_agent"))
+    }
+
+    /// Take a scene an agent edited by its name. The viewed scene goes through
+    /// [`Editor::adopt_scene`]. An unviewed one is marked changed and each
+    /// difference is recorded as the agent's.
+    ///
+    /// # Errors
+    ///
+    /// No such open scene.
+    pub fn adopt_scene_of(&mut self, name: &str, scene: Scene) -> Result<(), String> {
+        if name == self.scene_name {
+            self.adopt_scene(scene);
+            return Ok(());
+        }
+        let mut note = String::new();
+        let result = self.edit_in(name, |editor| {
+            let old = std::mem::replace(&mut editor.scene, scene);
+            editor.rebuild();
+            let before = editor.note.clone();
+            editor.record_outside_edit(old);
+            if editor.note != before {
+                note = std::mem::replace(&mut editor.note, before);
+            }
+            Ok(())
+        });
+        if !note.is_empty() {
+            self.note = format!("{note} in {name}");
+        }
         result
     }
 
@@ -123,5 +192,127 @@ impl Editor {
             ])
         }));
         genos_json::array(list)
+    }
+}
+
+fn relist(blocks: &mut [PanelBlock], open: &[(f64, String, bool)]) {
+    fn rows(rows: &mut [PanelRow], open: &[(f64, String, bool)]) {
+        for row in rows {
+            let Some(dropdown) = row.dropdown.as_mut().filter(|dropdown| dropdown.id == SCENE_DROPDOWN) else {
+                continue;
+            };
+            let mut choices: Vec<SliderStep> = open
+                .iter()
+                .map(|(value, name, changed)| SliderStep {
+                    name: if *changed { format!("{name} *") } else { name.clone() },
+                    value: *value,
+                })
+                .collect();
+            choices.extend(
+                dropdown
+                    .choices
+                    .drain(..)
+                    .filter(|choice| !open.iter().any(|(_, name, _)| *name == choice.name)),
+            );
+            dropdown.choices = choices;
+            dropdown.value = open.first().map_or(dropdown.value, |first| first.0);
+        }
+    }
+    for block in blocks {
+        match block {
+            PanelBlock::Rows(list) => rows(list, open),
+            PanelBlock::Section(section) => {
+                rows(&mut section.rows, open);
+                relist(&mut section.blocks, open);
+            }
+            PanelBlock::Tabs(strip) => {
+                for tab in &mut strip.tabs {
+                    relist(&mut tab.blocks, open);
+                }
+            }
+        }
+    }
+}
+
+impl Editor {
+    /// The scene dropdown lists the open scenes first, the viewed one selected
+    /// and a `*` on any an agent changed. The rest of the catalog follows.
+    pub(super) fn list_open_scenes(&mut self, blocks: &mut [PanelBlock]) {
+        self.picker.clear();
+        if self.docs.is_empty() {
+            return;
+        }
+        let mut open = vec![(OPEN_BASE, self.scene_name.clone(), false)];
+        for (at, doc) in self.docs.iter().enumerate() {
+            let value = OPEN_BASE + f64::from(u16::try_from(at.saturating_add(1)).unwrap_or(u16::MAX));
+            open.push((value, doc.name.clone(), doc.changed));
+        }
+        self.picker = open.iter().map(|(value, name, _)| (*value, name.clone())).collect();
+        relist(blocks, &open);
+    }
+
+    /// A pick of an open scene puts it in view and goes no further. Any
+    /// other event passes through to the program.
+    pub(super) fn pick_open_scene(&mut self, events: Vec<DebugEvent>) -> Vec<DebugEvent> {
+        let mut rest = Vec::new();
+        for event in events {
+            if let DebugEvent::Act(Action::Select { id: SCENE_DROPDOWN, value }) = &event {
+                if let Some(name) = self.picker.iter().find(|(open, _)| (open - value).abs() < 0.5).map(|(_, name)| name.clone()) {
+                    let _ = self.view_scene(&name);
+                    continue;
+                }
+            }
+            rest.push(event);
+        }
+        rest
+    }
+}
+
+#[cfg(test)]
+mod picker {
+    use super::*;
+    use genos_ui::PanelDropdown;
+
+    fn blocks() -> Vec<PanelBlock> {
+        let catalog = vec![
+            SliderStep { name: "b".into(), value: 0.0 },
+            SliderStep { name: "room".into(), value: 1.0 },
+        ];
+        let row = PanelRow {
+            label: "Scene".into(),
+            buttons: Vec::new(),
+            slider: None,
+            dropdown: Some(PanelDropdown::new(SCENE_DROPDOWN, 1.0, catalog)),
+            checks: Vec::new(),
+        };
+        vec![PanelBlock::Rows(vec![row])]
+    }
+
+    fn names(blocks: &[PanelBlock]) -> Vec<(String, f64)> {
+        let PanelBlock::Rows(rows) = &blocks[0] else { return Vec::new() };
+        let choices = rows.iter().filter_map(|row| row.dropdown.as_ref()).flat_map(|d| d.choices.iter());
+        choices.map(|c| (c.name.clone(), c.value)).collect()
+    }
+
+    #[test]
+    fn open_scenes_lead_the_scene_dropdown_and_a_pick_views_one() {
+        let mut editor = Editor::new();
+        editor.set_scene_name("a");
+        let mut list = blocks();
+        editor.list_open_scenes(&mut list);
+        assert_eq!(names(&list).len(), 2, "no open scenes beyond the viewed one: the catalog stays");
+        let copy = editor.scene().clone();
+        assert_eq!(editor.add_scene("b", copy), Ok(()));
+        let mut list = blocks();
+        editor.list_open_scenes(&mut list);
+        let shown = names(&list);
+        assert_eq!(shown[0].0, "a");
+        assert_eq!(shown[1].0, "b");
+        assert_eq!(shown.len(), 3, "b is listed once, the catalog's room follows");
+        let pick = DebugEvent::Act(Action::Select { id: SCENE_DROPDOWN, value: shown[1].1 });
+        let other = DebugEvent::Act(Action::Select { id: SCENE_DROPDOWN, value: 1.0 });
+        let rest = editor.pick_open_scene(vec![pick, other]);
+        assert_eq!(rest.len(), 1, "the open pick is taken, the catalog pick passes on");
+        assert_eq!(editor.scene_name, "b");
     }
 }

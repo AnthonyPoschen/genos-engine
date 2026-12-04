@@ -29,7 +29,6 @@ struct Store {
     camera: Option<Camera>,
     aspect: f32,
     file: Option<std::path::PathBuf>,
-    undo: Vec<Scene>,
     host: Option<crate::live::Host>,
     pending_mesh: Option<MeshInspection>,
 }
@@ -110,7 +109,6 @@ static STORE: Mutex<Store> = Mutex::new(Store {
     camera: None,
     aspect: 16.0 / 9.0,
     file: None,
-    undo: Vec::new(),
     host: None,
     pending_mesh: None,
 });
@@ -251,14 +249,14 @@ pub fn command_specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: "list_entities".into(),
             description: "Every placed object and each mesh of the open model: id, name, transform, components. A scene id is index:generation and stays until that object is removed.".into(),
-            schema: object_schema(&[], &[("none", "unused")]),
+            schema: object_schema(&[], &[("scene", "An open scene by name. The scene in view when left out."),]),
         },
         CommandSpec {
             name: "get_entity".into(),
             description: "One entity by id. Meshes give vertex and submesh counts. Materials give PBR factors and texture slots with paths. Clips and the skeleton are included when the entity has them.".into(),
             schema: object_schema(
                 &["id"],
-                &[("id", "The entity id from list_entities.")],
+                &[("id", "The entity id from list_entities."), ("scene", "An open scene by name. The scene in view when left out."),],
             ),
         },
         CommandSpec {
@@ -278,6 +276,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
                 &["id"],
                 &[
                     ("id", "The entity id."),
+                    ("scene", "An open scene by name. The scene in view when left out."),
                     ("translation", "Three numbers, metres."),
                     ("rotation", "A quaternion, xyzw."),
                     ("scale", "Three numbers."),
@@ -291,6 +290,7 @@ pub fn command_specs() -> Vec<CommandSpec> {
                 &["id"],
                 &[
                     ("id", "The entity id."),
+                    ("scene", "An open scene by name. The scene in view when left out."),
                     ("slot", "base_color, metallic_roughness, normal, occlusion, or emissive."),
                     ("path", "Texture file path for that slot."),
                     ("metallic", "0 to 1."),
@@ -302,17 +302,17 @@ pub fn command_specs() -> Vec<CommandSpec> {
         CommandSpec {
             name: "spawn".into(),
             description: "Load a glTF file and add its instances as scene-store rows. The reply is the first new id.".into(),
-            schema: object_schema(&["asset"], &[("asset", "File path of the glTF.")]),
+            schema: object_schema(&["asset"], &[("asset", "File path of the glTF."), ("scene", "An open scene by name. The scene in view when left out."),]),
         },
         CommandSpec {
             name: "delete".into(),
             description: "Remove one entity. The floor stays.".into(),
-            schema: object_schema(&["id"], &[("id", "The entity id.")]),
+            schema: object_schema(&["id"], &[("id", "The entity id."), ("scene", "An open scene by name. The scene in view when left out."),]),
         },
         CommandSpec {
             name: "undo".into(),
             description: "Put the scene back to where it was before the last edit. One call undoes one edit.".into(),
-            schema: object_schema(&[], &[("none", "unused")]),
+            schema: object_schema(&[], &[("scene", "An open scene by name. The scene in view when left out."),]),
         },
     ]
 }
@@ -388,13 +388,15 @@ fn view_schema() -> Value {
 pub fn dispatch(name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "list_entities" => {
-            only(args, &[])?;
-            Ok(json::array(live_rows().iter().map(summary).collect()))
+            only(args, &["scene"])?;
+            let target = crate::open_scenes::target(args)?;
+            Ok(json::array(live_rows(&target).iter().map(summary).collect()))
         }
         "get_entity" => {
-            only(args, &["id"])?;
+            only(args, &["id", "scene"])?;
             let id = required_str(args, "id")?;
-            let record = live_rows()
+            let target = crate::open_scenes::target(args)?;
+            let record = live_rows(&target)
                 .into_iter()
                 .find(|record| record.id == id)
                 .ok_or_else(|| format!("unknown entity {id}"))?;
@@ -449,21 +451,22 @@ fn bound() -> Result<crate::live::Host, String> {
 }
 
 fn set_transform(args: &Value) -> Result<Value, String> {
-    only(args, &["id", "translation", "rotation", "scale"])?;
+    only(args, &["id", "translation", "rotation", "scale", "scene"])?;
     let id = required_str(args, "id")?;
     let translation = optional_vec3(args, "translation")?;
     let rotation = optional_vec4(args, "rotation")?;
     let scale = optional_vec3(args, "scale")?;
+    let target = crate::open_scenes::target(args)?;
     let host = bound()?;
-    let before = host.scene_clone();
+    let before = scene_of(&target, &host)?;
     let mut next = before.clone();
     apply_transform(&mut next, &id, translation, rotation, scale)?;
-    commit(&host, &before, &next)?;
-    Ok(edited(&id))
+    commit(&target, &host, &before, &next)?;
+    Ok(edited(&target, &id))
 }
 
 fn set_material(args: &Value) -> Result<Value, String> {
-    only(args, &["id", "slot", "path", "metallic", "roughness", "base_color"])?;
+    only(args, &["id", "slot", "path", "metallic", "roughness", "base_color", "scene"])?;
     let id = required_str(args, "id")?;
     let slot = args.get("slot").and_then(Value::as_str).map(str::to_string);
     let path = match args.get("path") {
@@ -474,20 +477,22 @@ fn set_material(args: &Value) -> Result<Value, String> {
     let metallic = optional_f32(args, "metallic")?;
     let roughness = optional_f32(args, "roughness")?;
     let base_color = optional_color(args)?;
+    let target = crate::open_scenes::target(args)?;
     let host = bound()?;
-    let before = host.scene_clone();
+    let before = scene_of(&target, &host)?;
     let mut next = before.clone();
     apply_material(&mut next, &id, slot.as_deref(), path, metallic, roughness, base_color)?;
-    commit(&host, &before, &next)?;
-    Ok(edited(&id))
+    commit(&target, &host, &before, &next)?;
+    Ok(edited(&target, &id))
 }
 
 fn spawn(args: &Value) -> Result<Value, String> {
-    only(args, &["asset"])?;
+    only(args, &["asset", "scene"])?;
     let asset = required_str(args, "asset")?;
     let loaded = load_gltf_file(Path::new(&asset)).map_err(|err| err.to_string())?;
+    let target = crate::open_scenes::target(args)?;
     let host = bound()?;
-    let before = host.scene_clone();
+    let before = scene_of(&target, &host)?;
     let mut next = before.clone();
     let prior: Vec<SceneHandle> = next.models().map(|(handle, _)| handle).collect();
     attach_gltf(&mut next, Path::new(&asset), &loaded);
@@ -497,46 +502,75 @@ fn spawn(args: &Value) -> Result<Value, String> {
         .find(|handle| !prior.contains(handle))
         .ok_or_else(|| "the asset has no instances".to_string())?;
     let id = format!("{}:{}", handle.index(), handle.generation());
-    commit(&host, &before, &next)?;
-    Ok(edited(&id))
+    commit(&target, &host, &before, &next)?;
+    Ok(edited(&target, &id))
 }
 
 fn delete_entity(args: &Value) -> Result<Value, String> {
-    only(args, &["id"])?;
+    only(args, &["id", "scene"])?;
     let id = required_str(args, "id")?;
+    let target = crate::open_scenes::target(args)?;
     let host = bound()?;
-    let before = host.scene_clone();
+    let before = scene_of(&target, &host)?;
     let mut next = before.clone();
     apply_delete(&mut next, &id)?;
-    commit(&host, &before, &next)?;
-    Ok(edited(&id))
+    commit(&target, &host, &before, &next)?;
+    Ok(edited(&target, &id))
 }
 
 fn undo(args: &Value) -> Result<Value, String> {
-    only(args, &[])?;
-    let previous = lock().undo.pop().ok_or_else(|| "nothing to undo".to_string())?;
-    let host = bound()?;
-    host.with_scene(|scene| scene.clone_from(&previous));
-    host.mark_dirty();
-    write_scene(&previous)?;
-    Ok(json::object([("undo_steps", json::int(i64::try_from(lock().undo.len()).unwrap_or(i64::MAX)))]))
+    only(args, &["scene"])?;
+    let target = crate::open_scenes::target(args)?;
+    target.request_undo()?;
+    Ok(json::object([("undo_steps", steps(&target))]))
 }
 
-fn commit(host: &crate::live::Host, before: &Scene, next: &Scene) -> Result<(), String> {
+/// Write the scene file for a scene the editor changed (an undo).
+///
+/// # Errors
+///
+/// The file cannot be written.
+pub fn save_scene(scene: &Scene) -> Result<(), String> {
+    write_scene(scene)
+}
+
+/// The scene a tool call reads: the host's, or a copy the editor published.
+fn scene_of(target: &crate::open_scenes::Target, host: &crate::live::Host) -> Result<Scene, String> {
+    match target {
+        crate::open_scenes::Target::Viewed => Ok(host.scene_clone()),
+        crate::open_scenes::Target::Other(name) => {
+            target.other_scene().ok_or_else(|| format!("no open scene {name}"))
+        }
+    }
+}
+
+fn commit(
+    target: &crate::open_scenes::Target,
+    host: &crate::live::Host,
+    before: &Scene,
+    next: &Scene,
+) -> Result<(), String> {
     if next == before {
         return Ok(());
     }
-    host.with_scene(|scene| scene.clone_from(next));
-    lock().undo.push(before.clone());
-    host.mark_dirty();
-    write_scene(next)
+    if *target == crate::open_scenes::Target::Viewed {
+        host.with_scene(|scene| scene.clone_from(next));
+        host.mark_dirty();
+        target.note_edit();
+        write_scene(next)
+    } else {
+        target.commit_other(next);
+        target.note_edit();
+        Ok(())
+    }
 }
 
-fn edited(id: &str) -> Value {
-    json::object([
-        ("id", json::string(id)),
-        ("undo_steps", json::int(i64::try_from(lock().undo.len()).unwrap_or(i64::MAX))),
-    ])
+fn steps(target: &crate::open_scenes::Target) -> Value {
+    json::int(i64::try_from(target.undo_steps()).unwrap_or(i64::MAX))
+}
+
+fn edited(target: &crate::open_scenes::Target, id: &str) -> Value {
+    json::object([("id", json::string(id)), ("undo_steps", steps(target))])
 }
 
 fn apply_transform(
@@ -916,11 +950,13 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
-fn live_rows() -> Vec<Record> {
+fn live_rows(target: &crate::open_scenes::Target) -> Vec<Record> {
     let Some(host) = lock().host.clone() else {
         return Vec::new();
     };
-    let scene = host.scene_clone();
+    let Ok(scene) = scene_of(target, &host) else {
+        return Vec::new();
+    };
     let mut records = scene_records(&scene);
     for (handle, model) in scene.models() {
         records.push(model_record(handle, model));
@@ -957,7 +993,7 @@ fn entities_in_view(args: &Value) -> Result<Value, String> {
     };
     let matrix = view_proj(&camera, aspect);
     let eye = [camera.position.x, camera.position.y, camera.position.z];
-    let mut hits: Vec<Hit> = live_rows()
+    let mut hits: Vec<Hit> = live_rows(&crate::open_scenes::Target::Viewed)
         .into_iter()
         .filter(|record| in_view(&matrix, record.center, record.half))
         .map(|record| Hit {

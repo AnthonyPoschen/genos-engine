@@ -185,20 +185,69 @@ struct Rig {
     /// The scene both sides last agreed on. A side that differs from it changed.
     mirror: Scene,
     epoch: u64,
+    /// The unviewed scenes the agent tools were last told about.
+    shared: Vec<(String, Scene)>,
 }
 
 impl Rig {
     /// The newer of the editor's scene and the dock's goes to the other. The
     /// editor wins a tie.
     fn reconcile(&mut self) {
+        self.sync_scenes();
+        self.share_open_scenes();
+    }
+
+    fn sync_scenes(&mut self) {
         if *self.editor.scene() != self.mirror {
             self.live.replace_scene(self.editor.scene().clone());
         } else if *self.live.scene() != self.mirror {
+            let held = self.editor.holding();
             self.editor.adopt_scene(self.live.scene().clone());
+            if held {
+                // Held: the picture stays as it was until the switch goes off.
+                self.live.replace_scene(self.editor.scene().clone());
+            }
         } else {
             return;
         }
         self.mirror = self.editor.scene().clone();
+    }
+
+    /// The agent tools see the scenes the editor holds but does not show, and
+    /// the editor takes what an agent changed in them.
+    fn share_open_scenes(&mut self) {
+        if self.editor.holding() {
+            // The tools keep an unviewed scene's edits until the switch goes off.
+            self.editor.set_held_elsewhere(u32::try_from(genos_mcp::open_scenes::pending()).unwrap_or(u32::MAX));
+        } else {
+            self.editor.set_held_elsewhere(0);
+            for (name, scene) in genos_mcp::open_scenes::take_edits() {
+                if let Err(err) = self.editor.adopt_scene_of(&name, scene) {
+                    eprintln!("genos-editor: {err}");
+                }
+            }
+        }
+        for target in genos_mcp::open_scenes::take_undo_requests() {
+            let viewed = target.is_none();
+            let name = target.unwrap_or_else(|| self.editor.scene_name().to_string());
+            match self.editor.undo_agent_in(&name) {
+                Ok(()) if viewed => {
+                    if let Err(err) = genos_mcp::inspect::save_scene(self.editor.scene()) {
+                        eprintln!("genos-editor: {err}");
+                    }
+                }
+                Ok(()) => {}
+                Err(err) => eprintln!("genos-editor: undo in {name}: {err}"),
+            }
+        }
+        let mut steps = self.editor.agent_undo_steps().into_iter();
+        let viewed = steps.next().map_or(0, |first| first.1);
+        genos_mcp::open_scenes::publish_steps(viewed, steps.collect());
+        let others = self.editor.other_scenes();
+        if others != self.shared {
+            genos_mcp::open_scenes::publish(self.editor.scene_name(), others.clone());
+            self.shared = others;
+        }
     }
 
     /// A scene finished loading: the editor opens it as a new document.
@@ -267,7 +316,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     tools.set_out_dir(opts.out.join("shots"));
     let mirror = editor.scene().clone();
     let size = (renderer.width(), renderer.height());
-    let mut rig = Rig { editor, live, tools, camera, mirror, epoch: 0 };
+    let mut rig = Rig { editor, live, tools, camera, mirror, epoch: 0, shared: Vec::new() };
     rig.reconcile();
     Ok(Some(Session {
         owner,

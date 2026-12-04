@@ -74,6 +74,18 @@ pub struct Editor {
     /// The change record: every change with its author, oldest first.
     undo: Vec<Entry>,
     redo: Vec<Entry>,
+    /// While set, an agent's edits wait: the viewed scene's in `held`, the others' in the agent tools.
+    hold: bool,
+    /// The newest scene an agent handed over during a hold, its name, and how many arrived.
+    held: Option<(String, Scene, u32)>,
+    /// Unviewed scenes with an agent edit the tools are keeping back.
+    held_elsewhere: u32,
+    /// One line about the agent's last edit, shown under the viewport.
+    note: String,
+    /// Objects an agent just changed, with the frames left to mark them.
+    pulse: Vec<(SceneHandle, u8)>,
+    /// The open scenes the scene dropdown lists, by the value each one is picked with.
+    picker: Vec<(f64, String)>,
     /// Scenes open but not viewed, each with its own undo and tuning.
     docs: Vec<scenes::Doc>,
     /// Tuning sessions an agent or a person has open.
@@ -119,6 +131,12 @@ impl Editor {
             extra: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            hold: false,
+            held: None,
+            held_elsewhere: 0,
+            note: String::new(),
+            pulse: Vec::new(),
+            picker: Vec::new(),
             docs: Vec::new(),
             tuning: Vec::new(),
             tuning_tag: None,
@@ -237,6 +255,13 @@ impl Editor {
             ("stale_rejects", genos_json::int(i64::from(self.stale_rejects))),
             ("changes", self.changes_json()),
             ("scenes", self.scenes_json()),
+            ("hold", genos_json::bool(self.hold)),
+            ("note", genos_json::string(self.note.clone())),
+            ("pulse", genos_json::int(i64::try_from(self.pulse.len()).unwrap_or(i64::MAX))),
+            (
+                "held",
+                genos_json::int(self.held.as_ref().map_or(0, |held| i64::from(held.2)).saturating_add(i64::from(self.held_elsewhere))),
+            ),
             ("tuning", self.tuning_json()),
             (
                 "undo_len",
@@ -434,6 +459,7 @@ impl Editor {
             "restore" => self.restore(),
             "undo" => self.undo_by(self.author)?,
             "undo_agent" => self.undo_by(Author::Agent)?,
+            "hold" => self.set_hold(!self.hold),
             "redo" => self.redo_by(self.author)?,
             "duplicate" => self.duplicate()?,
             "delete" => self.delete()?,
@@ -864,31 +890,30 @@ impl Editor {
                 Ok(bits) => bits,
                 Err(FieldMiss::Unknown) => continue,
                 Err(FieldMiss::Stale) => {
-                    self.undo_scene_patches(writes.len());
+                    self.roll_back(&writes);
                     return Err("scene handle is stale".into());
                 }
             };
             match self.scene.set_field(handle, &field, &value) {
                 Ok(true) => {
-                    let Ok(after) = field_value(&self.scene, handle, &field) else {
-                        self.undo_scene_patches(writes.len().saturating_add(1));
+                    let name = self.row_name(handle).unwrap_or_default();
+                    let mut write = FieldWrite { name, handle, field, before, after: before };
+                    let Ok(after) = field_value(&self.scene, handle, &write.field) else {
+                        writes.push(write);
+                        self.roll_back(&writes);
                         return Err("field was not read".into());
                     };
-                    let Ok(name) = self.row_name(handle) else {
-                        self.undo_scene_patches(writes.len().saturating_add(1));
+                    if write.name.is_empty() {
+                        writes.push(write);
+                        self.roll_back(&writes);
                         return Err("scene handle is stale".into());
-                    };
-                    writes.push(FieldWrite {
-                        name,
-                        handle,
-                        field,
-                        before,
-                        after,
-                    });
+                    }
+                    write.after = after;
+                    writes.push(write);
                 }
                 Ok(false) | Err(EditError::Unknown) => {}
                 Err(err) => {
-                    self.undo_scene_patches(writes.len());
+                    self.roll_back(&writes);
                     return Err(err.to_string());
                 }
             }
@@ -1129,11 +1154,10 @@ impl Editor {
             .ok_or_else(|| "scene handle is stale".to_string())
     }
 
-    fn undo_scene_patches(&mut self, count: usize) {
-        for _ in 0..count {
-            if self.scene.undo().is_err() {
-                break;
-            }
+    /// Put back what a batch had written before it failed, newest first.
+    fn roll_back(&mut self, writes: &[FieldWrite]) {
+        for write in writes.iter().rev() {
+            let _ = self.apply_field(write, write.before);
         }
     }
 

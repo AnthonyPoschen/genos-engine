@@ -42,14 +42,17 @@ pub struct Line {
     pub label: String,
     pub value: String,
     pub opens: Option<Open>,
+    /// What a press on the row does, for a tuning row.
+    pub(crate) act: Option<super::tuning::RowAct>,
 }
 
 impl Line {
-    fn new(label: &str, value: impl Into<String>) -> Self {
+    pub(super) fn new(label: &str, value: impl Into<String>) -> Self {
         Self {
             label: label.to_string(),
             value: value.into(),
             opens: None,
+            act: None,
         }
     }
 
@@ -84,6 +87,12 @@ impl Editor {
     /// nothing is selected.
     #[must_use]
     pub(crate) fn bill(&self) -> Vec<Line> {
+        let mut lines = self.tuning_lines();
+        lines.extend(self.selection_lines());
+        lines
+    }
+
+    fn selection_lines(&self) -> Vec<Line> {
         let Some(handle) = self.selection else {
             return Vec::new();
         };

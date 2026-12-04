@@ -130,6 +130,14 @@ enum Drag {
     Splitter {
         id: u32,
     },
+    /// A tuning row's value, dragged from `from` (pixels) off `start`.
+    Tune {
+        session: String,
+        object: String,
+        field: String,
+        from: f32,
+        start: f64,
+    },
 }
 
 /// Window state the headless check does not need.
@@ -172,12 +180,13 @@ impl Live {
 }
 
 /// Buttons on the viewport's title bar, left to right.
-const TOOLS: [(&str, &str); 5] = [
+const TOOLS: [(&str, &str); 6] = [
     ("move", "Move"),
     ("rotate", "Rotate"),
     ("scale", "Scale"),
     ("undo", "Undo"),
     ("redo", "Redo"),
+    ("hold", "Hold"),
 ];
 
 fn tool_rects(title: Rect) -> Vec<(&'static str, &'static str, Rect)> {
@@ -209,9 +218,17 @@ impl Editor {
 
     /// Take a scene an agent edited. The selection drops a handle that died.
     pub fn adopt_scene(&mut self, scene: genos_scene::Scene) {
+        if self.hold {
+            if self.held.as_ref().is_some_and(|held| held.0 != self.scene_name) {
+                self.flush_held();
+            }
+            let count = self.held.as_ref().map_or(0, |held| held.2);
+            self.held = Some((self.scene_name.clone(), scene, count.saturating_add(1)));
+            return;
+        }
         let old = std::mem::replace(&mut self.scene, scene);
         self.rebuild();
-        self.record_outside_edit(&old);
+        self.record_outside_edit(old);
         let alive =
             |editor: &Self, handle: SceneHandle| editor.rows.iter().any(|row| row.handle == handle);
         if self.selection.is_some_and(|handle| !alive(self, handle)) {
@@ -225,6 +242,39 @@ impl Editor {
             .collect();
         self.extra = extra;
         self.live.drag = Drag::None;
+    }
+
+    /// Turn the hold switch on or off. While it is on, an agent's edits wait
+    /// instead of landing, in every scene. Turning it off applies them. The
+    /// viewed scene keeps its newest queued scene, which already holds the
+    /// edits before it. The agent tools keep the unviewed scenes' edits: the
+    /// host does not take them while [`Editor::holding`].
+    pub fn set_hold(&mut self, on: bool) {
+        self.hold = on;
+        if !on {
+            self.flush_held();
+        }
+    }
+
+    fn flush_held(&mut self) {
+        if let Some((name, scene, _)) = self.held.take() {
+            let hold = std::mem::replace(&mut self.hold, false);
+            // The scene may have been closed since: an edit to nothing is dropped.
+            let _ = self.adopt_scene_of(&name, scene);
+            self.hold = hold;
+        }
+    }
+
+    /// Tell the editor how many unviewed scenes have an edit the tools are
+    /// keeping back during a hold, for `inspect`.
+    pub fn set_held_elsewhere(&mut self, count: u32) {
+        self.held_elsewhere = count;
+    }
+
+    /// Whether the hold switch is on.
+    #[must_use]
+    pub fn holding(&self) -> bool {
+        self.hold
     }
 
     /// Open `scene` as a new document: no selection, no undo history.
@@ -262,16 +312,18 @@ impl Editor {
     /// live values. `tab` and `folds` are set when the program changed them.
     pub fn show_debug(
         &mut self,
-        blocks: Vec<genos_ui::PanelBlock>,
+        mut blocks: Vec<genos_ui::PanelBlock>,
         tab: Option<u32>,
         folds: Option<Vec<(u32, bool)>>,
     ) {
+        self.list_open_scenes(&mut blocks);
         self.panel.set_model(blocks, tab, folds);
     }
 
     /// What the Debug leaf's controls reported since the last call.
     pub fn take_debug_events(&mut self) -> Vec<DebugEvent> {
         let events = self.panel.take_events();
+        let events = self.pick_open_scene(events);
         for event in &events {
             if let DebugEvent::Tab(id) = event {
                 self.set_debug_tab(*id);
@@ -508,6 +560,15 @@ impl Editor {
                 }
                 Ok(true)
             }
+            Drag::Tune { session, object, field, from, start } => {
+                if released {
+                    self.live.drag = Drag::None;
+                } else {
+                    let value = start + f64::from(x - from) * super::tuning::DRAG_STEP;
+                    self.tune_set(&session, &object, &field, &format!("{value:.3}"))?;
+                }
+                Ok(true)
+            }
             Drag::Splitter { id } => {
                 if released {
                     self.live.drag = Drag::None;
@@ -611,7 +672,7 @@ impl Editor {
         }
         if let Some(leaf) = leaf_of(Leaf::Inspector) {
             if inside(leaf.content, x, y) {
-                return self.press_bill(leaf.content, y);
+                return self.press_bill(leaf.content, x, y);
             }
         }
         Ok(())
@@ -619,11 +680,23 @@ impl Editor {
 
     /// A press on the selection panel. Two presses on one row that names
     /// something open it.
-    fn press_bill(&mut self, content: Rect, y: f32) -> Result<(), String> {
+    fn press_bill(&mut self, content: Rect, x: f32, y: f32) -> Result<(), String> {
         let Some(row) = self.bill_row_at(content, y) else {
             self.live.click = None;
             return Ok(());
         };
+        if let Some(act) = self.bill().get(row).and_then(|line| line.act.clone()) {
+            self.live.click = None;
+            return match act {
+                super::tuning::RowAct::Lock(name) => self.tune_lock(&name),
+                super::tuning::RowAct::Discard(name) => self.tune_discard(&name),
+                super::tuning::RowAct::Drag { session, object, field } => {
+                    let start = self.tuned_number(&object, &field).ok_or("that value is not a number")?;
+                    self.live.drag = Drag::Tune { session, object, field, from: x, start };
+                    Ok(())
+                }
+            };
+        }
         let now = self.live.now_ms;
         let double = self
             .live
@@ -856,12 +929,18 @@ impl Editor {
                     viewport = leaf.content;
                     let mode = self.gizmo_mode();
                     for (id, label, rect) in tool_rects(leaf.title) {
-                        let on = matches!(
-                            (id, mode),
-                            ("move", "translate") | ("rotate", "rotate") | ("scale", "scale")
-                        );
+                        let on = id == "hold" && self.hold
+                            || matches!(
+                                (id, mode),
+                                ("move", "translate") | ("rotate", "rotate") | ("scale", "scale")
+                            );
                         fill(&mut rects, rect, if on { SELECT } else { BUTTON });
                         text(&mut rects, label, rect.x + 6.0, rect.y + 1.0, TEXT, rect.w);
+                    }
+                    if !self.note.is_empty() {
+                        let strip = Rect { x: leaf.content.x, y: leaf.content.y + leaf.content.h - 18.0, w: leaf.content.w, h: 18.0 };
+                        fill(&mut rects, strip, TITLE);
+                        text(&mut rects, &self.note, strip.x + 6.0, strip.y + 2.0, TEXT, strip.w - 12.0);
                     }
                 }
             }
@@ -870,7 +949,7 @@ impl Editor {
             fill(&mut rects, splitter.rect, SPLIT);
         }
         let overlay = self.live.gizmos.overlay();
-        let strokes = overlay
+        let mut strokes: Vec<Stroke> = overlay
             .strokes
             .into_iter()
             .filter(|stroke| {
@@ -878,6 +957,7 @@ impl Editor {
                     && inside(viewport, stroke.b[0], stroke.b[1])
             })
             .collect();
+        strokes.extend(self.pulse_strokes(viewport));
         let mut rects = reorder(rects);
         rects.extend(reorder(over));
         EditorPaint {
@@ -885,6 +965,39 @@ impl Editor {
             strokes,
             viewport,
         }
+    }
+
+    /// A ring round each object an agent just changed, growing as it fades out.
+    fn pulse_strokes(&mut self, viewport: Rect) -> Vec<Stroke> {
+        let mut strokes = Vec::new();
+        let mut kept = Vec::new();
+        for (handle, left) in std::mem::take(&mut self.pulse) {
+            if left == 0 || !self.rows.iter().any(|row| row.handle == handle) {
+                continue;
+            }
+            kept.push((handle, left.saturating_sub(1)));
+            let local = self.scene.local_transform(handle).translation;
+            let at = self.scene.world_point(handle, local);
+            let Some(center) = self.project(at) else {
+                continue;
+            };
+            let grown = f32::from(super::record::PULSE_FRAMES.saturating_sub(left));
+            let half = 14.0 + grown * 0.4;
+            let corners = [
+                [center[0] - half, center[1] - half],
+                [center[0] + half, center[1] - half],
+                [center[0] + half, center[1] + half],
+                [center[0] - half, center[1] + half],
+            ];
+            for (index, from) in corners.iter().enumerate() {
+                let to = corners[(index + 1) % 4];
+                if inside(viewport, from[0], from[1]) && inside(viewport, to[0], to[1]) {
+                    strokes.push(Stroke { a: *from, b: to, width: 2.0, color: [1.0, 0.78, 0.2] });
+                }
+            }
+        }
+        self.pulse = kept;
+        strokes
     }
 
     fn paint_inspector(&self, out: &mut Vec<Paint>, content: Rect) {

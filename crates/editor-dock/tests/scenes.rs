@@ -140,3 +140,67 @@ fn an_unknown_scene_or_a_repeat_name_is_refused() {
     assert!(editor.add_scene("a", demo().scene().clone()).is_err());
     assert!(editor.drive(r#"{"do":"set_field","scene":"c","field":"x","value":"1"}"#).is_err());
 }
+
+#[test]
+fn an_agents_edit_to_an_unviewed_scene_is_recorded_there_and_marked() {
+    let mut editor = two();
+    let mut changed = editor.other_scenes().remove(0).1;
+    let handle = changed.solid_handle(0).expect("solid");
+    changed.set_field(handle, "x", "7").expect("set");
+    editor.adopt_scene_of("b", changed).expect("adopt");
+    assert_eq!(x_of(&editor, 0), "-1", "the viewed scene is as it was");
+    assert_eq!(scenes(&editor), [("a".into(), true, false), ("b".into(), false, true)]);
+    editor.view_scene("b").expect("view b");
+    assert_eq!(x_of(&editor, 0), "7");
+    editor.run("undo_agent").expect("undo agent");
+    assert_eq!(x_of(&editor, 0), "-1", "undo by author reverses the agent's edit in b");
+    assert!(editor.adopt_scene_of("nowhere", editor.scene().clone()).is_err());
+}
+
+#[test]
+fn the_agents_undo_in_a_scene_reverses_its_last_change_there() {
+    let mut editor = two();
+    assert_eq!(editor.agent_undo_steps(), [("a".to_string(), 0), ("b".to_string(), 0)]);
+    let mut changed = editor.other_scenes().remove(0).1;
+    let handle = changed.solid_handle(0).expect("solid");
+    changed.set_field(handle, "x", "7").expect("set");
+    editor.adopt_scene_of("b", changed).expect("adopt");
+    assert_eq!(editor.agent_undo_steps(), [("a".to_string(), 0), ("b".to_string(), 1)]);
+    editor.undo_agent_in("b").expect("undo in b");
+    assert_eq!(editor.agent_undo_steps(), [("a".to_string(), 0), ("b".to_string(), 0)]);
+    assert!(editor.undo_agent_in("b").is_err(), "nothing more to undo");
+    editor.view_scene("b").expect("view b");
+    assert_eq!(x_of(&editor, 0), "-1");
+}
+
+#[test]
+fn a_held_edit_lands_in_its_own_scene_after_the_view_moves() {
+    let mut editor = two();
+    editor.run("hold").expect("hold on");
+    let mut edited = editor.scene().clone();
+    let handle = edited.solid_handle(0).expect("solid");
+    edited.set_field(handle, "x", "6").expect("set");
+    editor.adopt_scene(edited);
+    editor.view_scene("b").expect("view b");
+    let report = genos_json::parse(&editor.inspect()).expect("json");
+    assert_eq!(report.get("held").and_then(Value::as_i64), Some(1));
+    editor.set_held_elsewhere(2);
+    let report = genos_json::parse(&editor.inspect()).expect("json");
+    assert_eq!(report.get("held").and_then(Value::as_i64), Some(3), "held in other scenes counts too");
+    editor.run("hold").expect("hold off");
+    assert_eq!(x_of(&editor, 0), "-1", "b, in view, did not take a's edit");
+    editor.view_scene("a").expect("view a");
+    assert_eq!(x_of(&editor, 0), "6", "a took it on release");
+}
+
+#[test]
+fn an_edit_to_an_unviewed_scene_is_noted_with_its_name_and_rings_nothing() {
+    let mut editor = two();
+    let mut changed = editor.other_scenes().remove(0).1;
+    let handle = changed.solid_handle(0).expect("solid");
+    changed.set_field(handle, "x", "7").expect("set");
+    editor.adopt_scene_of("b", changed).expect("adopt");
+    let report = genos_json::parse(&editor.inspect()).expect("json");
+    assert_eq!(report.get("note").and_then(Value::as_str), Some("an agent moved Solid 1 in b"));
+    assert_eq!(report.get("pulse").and_then(Value::as_i64), Some(0));
+}

@@ -10,7 +10,22 @@ use genos_json::Value;
 use genos_scene::SceneHandle;
 
 use super::record::{Author, Entry};
+use super::selection::Line;
 use super::{Editor, FieldValue, FieldWrite, Step};
+
+/// What a press on a tuning row does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RowAct {
+    /// Fold the session into one change.
+    Lock(String),
+    /// Put the originals back.
+    Discard(String),
+    /// Drag the value: left and right change it.
+    Drag { session: String, object: String, field: String },
+}
+
+/// A value moves this much per pixel of drag.
+pub(crate) const DRAG_STEP: f64 = 0.02;
 
 /// One value a session exposes.
 #[derive(Clone, Debug)]
@@ -125,6 +140,41 @@ impl Editor {
         self.tuning.retain(|open| open.name != name);
         self.rebuild();
         Ok(())
+    }
+
+    /// The tuning panel: rows at the top of the selection panel for each open session.
+    pub(super) fn tuning_lines(&self) -> Vec<Line> {
+        let mut lines = Vec::new();
+        for session in &self.tuning {
+            let mut head = Line::new("Tune", session.name.clone());
+            head.act = None;
+            lines.push(head);
+            for tuned in &session.values {
+                let current = self.scene.get_field(tuned.handle, &tuned.field).unwrap_or_default();
+                let mut line = Line::new(&tuned.field, format!("{}: {current} was {}", tuned.object, tuned.original_text));
+                if current.parse::<f64>().is_ok() {
+                    line.act = Some(RowAct::Drag {
+                        session: session.name.clone(),
+                        object: tuned.object.clone(),
+                        field: tuned.field.clone(),
+                    });
+                }
+                lines.push(line);
+            }
+            let mut lock = Line::new("Lock in", session.name.clone());
+            lock.act = Some(RowAct::Lock(session.name.clone()));
+            let mut discard = Line::new("Discard", session.name.clone());
+            discard.act = Some(RowAct::Discard(session.name.clone()));
+            lines.push(lock);
+            lines.push(discard);
+        }
+        lines
+    }
+
+    /// The number a drag row starts from.
+    pub(super) fn tuned_number(&self, object: &str, field: &str) -> Option<f64> {
+        let handle = self.row_named(object).ok()?;
+        self.scene.get_field(handle, field).ok()?.parse().ok()
     }
 
     fn session(&self, name: &str) -> Result<&Session, String> {
