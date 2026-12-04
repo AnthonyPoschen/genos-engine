@@ -143,6 +143,10 @@ mod tools {
         }
         match kind {
             Kind::Native => return Some(dispatch_store(native, "native", tool, args, starting_mesh)),
+            Kind::Asset if tool == "mesh_doc_command" => {
+                let args = with_open_meshes(args, &native.names());
+                return Some(dispatch_store(assets, "asset", tool, &args, |_| Ok(MeshAsset::default())));
+            }
             Kind::Asset => return Some(dispatch_store(assets, "asset", tool, args, |_| Ok(MeshAsset::default()))),
             Kind::Workbench => {}
         }
@@ -154,6 +158,35 @@ mod tools {
             return Some(list_all(workbench, native, assets));
         }
         Some(workbench.unwrap_or_else(|| Err(format!("{tool}: this program does not link mesh-workbench; use genos-mesh"))))
+    }
+
+    /// A `check` command with `known: "open"` is answered with the native
+    /// documents that are open as the meshes that exist. Materials, textures
+    /// and clips are not documents here, so they stay unlisted and the check
+    /// reports them as not checked. Workbench workspaces are not listed
+    /// either: this program cannot name them without linking mesh-workbench.
+    fn with_open_meshes(args: &Value, meshes: &[String]) -> Value {
+        let known = || Value::Object(vec![("meshes".to_owned(), Value::Array(meshes.iter().cloned().map(Value::String).collect()))]);
+        let fill = |command: &Value| -> Value {
+            let Value::Object(pairs) = command else { return command.clone() };
+            let is_check = pairs.iter().any(|(k, v)| k == "command" && v.as_str() == Some("check"));
+            let wants = pairs.iter().any(|(k, v)| k == "known" && v.as_str() == Some("open"));
+            if !(is_check && wants) {
+                return command.clone();
+            }
+            Value::Object(pairs.iter().map(|(k, v)| if k == "known" { (k.clone(), known()) } else { (k.clone(), v.clone()) }).collect())
+        };
+        let Value::Object(pairs) = args else { return args.clone() };
+        Value::Object(
+            pairs
+                .iter()
+                .map(|(k, v)| match (k.as_str(), v) {
+                    ("command", Value::Array(list)) => (k.clone(), Value::Array(list.iter().map(fill).collect())),
+                    ("command", one) => (k.clone(), fill(one)),
+                    _ => (k.clone(), v.clone()),
+                })
+                .collect(),
+        )
     }
 
     /// Every open document: mesh-workbench workspaces, native meshes and mesh assets.
@@ -438,6 +471,31 @@ mod tools {
             assert!(typo.contains("no field nmae"), "{typo}");
             ask(None, "mesh_doc_close", r#"{"name":"a1"}"#).expect("close");
             ask(None, "mesh_doc_close", r#"{"name":"n3"}"#).expect("close");
+        }
+
+        #[test]
+        fn a_check_with_known_open_resolves_meshes_from_the_open_native_documents() {
+            ask(None, "mesh_doc_open", r#"{"name":"kn_asset","asset":{}}"#).expect("open");
+            ask(None, "mesh_doc_open", r#"{"name":"kn_blade","native":{"primitive":{"kind":"cuboid"}}}"#).expect("native");
+            let edit = r#"{"name":"kn_asset","command":[{"command":"set_slot","name":"s","material":"m","maps":{"albedo":"t"}},{"command":"set_part","name":"blade","mesh":"kn_blade","slot":"s"},{"command":"set_part","name":"grip","mesh":"kn_grip","slot":"s"}]}"#;
+            ask(None, "mesh_doc_command", edit).expect("edit");
+            let check = |known: &str| {
+                let reply = ask(None, "mesh_doc_command", &format!(r#"{{"name":"kn_asset","command":{{"command":"check","known":{known}}}}}"#)).expect("check");
+                let reply = reply.get("reply").cloned().expect("reply");
+                let words = |key: &str, field: &str| -> Vec<String> {
+                    reply.get(key).and_then(Value::as_array).unwrap_or(&[]).iter().filter_map(|f| f.get(field).and_then(Value::as_str).or_else(|| f.as_str()).map(str::to_owned)).collect()
+                };
+                (words("findings", "code"), words("findings", "path"), words("not_checked", "x"))
+            };
+            let (codes, paths, unchecked) = check(r#""open""#);
+            assert!(codes.iter().any(|c| c == "mesh_unknown"), "{codes:?}");
+            let unknown: Vec<&String> = codes.iter().zip(&paths).filter(|(c, _)| *c == "mesh_unknown").map(|(_, p)| p).collect();
+            assert!(unknown.len() == 1 && unknown[0].contains("grip"), "only the grip is unknown: {unknown:?}");
+            assert!(unchecked.iter().any(|u| u.contains("material")) && unchecked.iter().any(|u| u.contains("texture")) && !unchecked.iter().any(|u| u.contains("mesh")), "{unchecked:?}");
+            let (codes, _, unchecked) = check("null");
+            assert!(!codes.iter().any(|c| c == "mesh_unknown") && unchecked.iter().any(|u| u.contains("mesh")), "{codes:?} {unchecked:?}");
+            ask(None, "mesh_doc_close", r#"{"name":"kn_asset"}"#).expect("close");
+            ask(None, "mesh_doc_close", r#"{"name":"kn_blade"}"#).expect("close");
         }
 
         #[test]
