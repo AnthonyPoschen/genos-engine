@@ -20,6 +20,7 @@ pub mod corpus;
 pub mod feature;
 pub mod harness;
 pub mod inventory;
+pub mod lines;
 pub mod mutate;
 pub mod profile;
 pub mod structure;
