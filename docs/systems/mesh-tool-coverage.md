@@ -132,6 +132,73 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Directional select by path on the surface (knife line) | missing |  | H | M | H | H | L | M | M | H | mouth line, panel lines |
 | Relative-to-feature values | partial | `select_loop_profile relative` | H | H | H | H | H | H | H | H | other shaping tools still in world units |
 
+## What the missing and partial tools solve
+
+For each tool we lack or only half have: the modelling problem a human solves with it, and which of our own past struggles it would have made easier.
+
+### Selection
+
+- **Select sharp edges (by angle)** (missing): pick every hard edge of a hard-surface part at once, to bevel or crease it. *Our struggle:* Marine armour plates: hand-picking edges by box before bevels.
+- **Select similar (normal, area, length)** (missing): grab all faces like the one you picked (every vent face, every tread) without boxing each.
+- **Select random / checker deselect** (missing): break up a regular pattern: scatter greebles, thin out bark or scale bumps.
+- **Invert selection** (partial): edit everything except a protected part in one step. *Our struggle:* two-call subtract-from-all around eye and ear edits.
+
+### Edit Mode: mesh operators
+
+- **Bevel vertices** (missing): round off a single corner (a box corner, a plate tip) without bevelling its edges.
+- **Knife / cut a line across faces** (partial): cut a panel line, a mouth line or a clean seam across existing faces along any path, not just a plane. *Our struggle:* mouth line: the lips' slot was carved as a box, so the lip line came out rectangular with square corners.
+- **Fill / grid fill** (partial): close a hole with clean quads that continue the surrounding flow. *Our struggle:* closing openings left n-gons that faceted when subdivided (nose underside).
+- **Limited dissolve** (missing): strip needless edges from a flat or gently curved area before detailing.
+- **Merge (at centre) / weld by distance** (partial): join a seam of near-coincident vertices in one region after a bridge or mirror. *Our struggle:* ear join seam needed a whole-mesh weld.
+- **Rip / split edges (edge split)** (missing): open a gap along an edge: a panel gap, a lip parting, a clothing hem. *Our struggle:* lip line: closing the mouth needed a parting edge, not a hole.
+- **Edge slide / vertex slide** (missing): move a loop along the surface without changing the shape, to place a crease or a lip border exactly. *Our struggle:* placing the vermilion border and lid crease moved the surface too.
+- **Poke faces** (missing): add a centre vertex to raise a stud, rivet head or spike from one face.
+- **Spin / screw (lathe)** (missing): make anything round from one profile: a fan hub, wheel, barrel, bolt thread.
+- **Mark sharp / crease edges** (missing): keep chosen edges hard while the rest of the surface stays smooth under subdivision. *Our struggle:* faceting under the nose: smoothing could not keep the nostril rim sharp and the cheek soft.
+
+### Modifiers as operators
+
+- **Array along a curve / radial** (missing): repeat a part along a curve or around an axis: rivets on a curved seam, fan blades, teeth.
+- **Boolean (union, difference, intersect)** (missing): cut a vent, socket or window into a part, or fuse two parts into one surface. *Our struggle:* neck: the neck stayed a separate flared collar instead of fusing under the jaw.
+- **Solidify (thickness)** (partial): give a sheet a thickness with a rim: an ear, a fender, a leaf, a cloth panel. *Our struggle:* ears: thickening needed a whole part; the ear rim had to be built by hand.
+- **Subdivision surface (with creases)** (partial): smooth a low-poly cage while keeping chosen edges crisp. *Our struggle:* faceting under the nose from the subdivided patches.
+- **Remesh (voxel / quad)** (missing): rebuild even topology after booleans or heavy sculpting so detail can go anywhere. *Our struggle:* jagged inner ear folds and the faceted nose underside both came from uneven, stretched faces.
+- **Decimate** (missing): cut a mesh's face count while keeping its shape (game LOD, foliage).
+- **Lattice / cage deform** (missing): change a whole part's proportions smoothly with a few handles. *Our struggle:* head proportions: many overlapping proportional moves.
+- **Displace (by texture / noise)** (missing): add fine surface detail from a pattern: pores, bark, hull plating noise.
+- **Weighted normals (hard-surface shading)** (missing): make bevelled hard-surface parts shade flat on their faces and round on their bevels.
+- **Skin (from a skeleton)** (missing): grow a tube body from a stick skeleton: branches, limbs, tails.
+- **Curve to mesh / tube along a path** (missing): lay a cable, pipe, branch or hose along a curve.
+- **Bend / twist / taper (simple deform)** (missing): bend, twist or taper a whole part in one move: fan blades, branches, horns.
+
+### Sculpt brushes and tools
+
+- **Clay** (missing): build up form in soft flat layers, like adding clay. *Our struggle:* lip and brow mass needed stacked proportional moves.
+- **Clay strips** (missing): lay down muscle, lip and brow form in directional strips. *Our struggle:* full upper lip and brow ridge: point moves gave blobs, not strips with a direction.
+- **Layer (fixed height)** (partial): raise an area to an exact height without stacking: a raised panel, a lip border. *Our struggle:* draw strokes stacked into ridges and bands.
+- **Scrape / fill** (missing): level off peaks or fill hollows toward a plane, to clean a lumpy area. *Our struggle:* lumpy cheeks after many draw strokes.
+- **Snake hook** (missing): pull out a long shape from the surface: horns, toes, branches, ear lobes. *Our struggle:* ear lobe had to be pulled with proportional moves.
+- **Nudge / thumb / rotate** (missing): push the surface sideways along itself to adjust a lid or lip corner. *Our struggle:* lip corners: tucking needed a move into the head, not along it.
+- **Elastic deform** (missing): grab and move a feature while the surroundings follow naturally, without tearing.
+- **Pose (rotate a limb by a pivot)** (partial): bend a limb or finger at a joint with a smooth falloff.
+- **Boundary brush** (missing): reshape an open border (a sleeve hem, a mouth rim) as a curve.
+- **Draw sharp** (missing): cut a sharp thin line into the surface: wrinkles, lid creases, panel lines. *Our struggle:* lid creases and philtrum groove read soft or not at all.
+- **Trim (box / lasso / line project)** (missing): slice a sculpt flat along a line or shape to get hard planes.
+- **Face sets** (partial): group faces by part to hide, mask or select them quickly.
+- **Dynamic topology (dyntopo)** (missing): add triangles only where the brush needs detail. *Our struggle:* tiny details (philtrum, cupid's bow) needed local subdivision first.
+- **Voxel remesh in sculpt** (missing): reset topology mid-sculpt when faces get stretched. *Our struggle:* stretched faces under the nose and in the ear folds.
+- **Stroke spacing, falloff curve, strength by height** (partial): shape the brush profile: sharp-edged, soft or flat-topped.
+
+### Retro needs and detail tools
+
+- **Panel line / seam groove along a path** (missing): cut an even-width groove along a path: hull panels, armour seams, a lip parting line. *Our struggle:* mouth line and any armour seam; no tool for a constant-width groove.
+- **Rivets / bolts stamped along a path** (missing): place evenly spaced studs along a seam that follow the surface.
+- **Greeble scatter on a region** (missing): cover a hard surface with small mechanical bits for scale.
+- **Stamp / alpha detail (pores, scales, bark)** (missing): press a repeating pattern into the surface.
+- **Cut-and-bridge opening (eye, mouth, nostril)** (partial): open an eye, mouth or nostril with a rim in one step. *Our struggle:* mouth came out a boxy slot; nostrils and eye openings took many calls each.
+- **Directional select by path on the surface (knife line)** (missing): select the faces or edges under a drawn line: a lip line, a panel line. *Our struggle:* lip line: select by loop stops after one edge where the mouth's topology is irregular.
+- **Relative-to-feature values** (partial): size every move from the feature rather than guessing millimetres. *Our struggle:* ear profile widths of 1 to 4 mm barely showed; philtrum moves too small.
+
 ## Totals
 
 | | Done | Partial | Missing | Total |

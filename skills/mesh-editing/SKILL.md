@@ -44,15 +44,23 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 
 ## Detail type to tool
 
-`docs/systems/mesh-tool-coverage.md` is the map from detail type to tool. Find the operator for the detail, use its command, and check its status first. A missing or partial operator is a retro item, not a reason to fake the detail with brushes. The common cases:
+`docs/systems/mesh-tool-coverage.md` lists the operators humans use to solve modelling problems, with what we have. Its section "What the missing and partial tools solve" says what each missing tool is for and which of our struggles it would have eased. Find the detail or problem below, use the tools we have, and when the right tool is one we lack, log it in the retro rather than faking the detail with many small moves.
 
-| Detail | Tools |
-|---|---|
-| Opening (eye, mouth, nostril, vent) | `select` by normal ∩ region, `select_inset_region`, `select_extrude` (`round_outline`), `select_outline_loop` + `select_loop_profile` for its rim |
-| Rim that varies (helix, lip line, arch lip, leaf edge) | `select_loop_profile` (`relative`, `toward`) |
-| Ridge, fold or crease (brow ridge, lid crease, philtrum) | `select_loop_profile` height on a loop, or the crease brush; `select_smooth` with `fade` after |
-| Mass and proportion | `select_move` / `select_scale` / `select_rotate` with `proportional`, `select_shrinkwrap` |
-| Panel seam, rivet row, greeble | Missing: see the coverage doc's retro section. Use `select_bisect` + `select_inset` + `select_array` as stopgaps, and log it in the retro |
+| Detail or problem | Use now | Would help (missing or partial) |
+|---|---|---|
+| Opening (eye, mouth, nostril, vent) | `select` by normal ∩ region, `select_inset_region`, `select_extrude` (`round_outline`), `select_outline_loop` + `select_loop_profile` for its rim | cut-and-bridge opening in one call; knife |
+| Parting line (closed lips, lid line, panel gap) | carve with `select_inset_region` + `select_extrude`, then shape the rim | knife along a path, rip / edge split, panel line groove |
+| Rim that varies (helix, lip border, arch lip, leaf edge) | `select` `by: loop` (or `select_outline_loop`), then `select_loop_profile` (`relative`, `toward`) | edge slide to place the border, directional select by path |
+| Ridge, fold or crease (brow ridge, lid crease, philtrum) | `select_loop_profile` height on a loop, `brush_stroke` crease; `select_smooth` with `fade` after | draw sharp, clay strips, mark crease |
+| Full soft mass (upper lip, cheek, muscle) | `select_move` with `proportional`, `brush_stroke` draw or inflate with `height` | clay, clay strips, layer with a height cap |
+| Long protrusion (lobe, horn, toe, branch) | `select_extrude_steps`, `select_move` with `proportional` | snake hook, skin, curve to mesh |
+| Mass and proportion | `select_move` / `select_scale` / `select_rotate` with `proportional`, `select_shrinkwrap` | lattice / cage deform |
+| Detail smaller than the faces (philtrum, rivet, pore) | check `focus`'s `mean_edge`, then `select_subdivide` the region | dyntopo, stamp / alpha |
+| Faceting or stretched faces | `select_smooth` (`scale`, `fade`), `select_subdivide` | remesh, mark sharp / crease with subdivision surface, grid fill |
+| Joining two parts (neck to jaw, ear to head) | `select_bridge`, `weld` | boolean union, merge by distance on a selection |
+| Panel seam, rivet row, greeble | stopgap: `select_bisect` + `select_inset` + `select_array`, and log it | knife, panel line groove, rivets along a path, array along a curve, greeble scatter |
+| Hard-surface edges | `select_bevel` | select sharp edges, weighted normals, bevel vertices |
+| Round part from a profile (hub, wheel, barrel) | primitives + `select_loop_cuts` | spin / screw |
 
 ## Detail passes: one region at a time against its reference
 
