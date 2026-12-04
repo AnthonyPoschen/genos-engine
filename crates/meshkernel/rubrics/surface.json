@@ -1,6 +1,6 @@
 {
  "name": "surface",
- "about": "Content-agnostic checks with narrow claims: surface relief by profile, and the outline against a reference. Use on any subject; pick the profile for the material. The relief_band checks smooth away relief finer than 1.5% of the mesh's size first (grain, texture, scan or sculpt noise) and judge only the band above it. hard_surface_clean is the detail checklist with nothing allowed: for a plain hard-surface region (name that region panel in regions; it does not run without one), any raised or sunk line or spot past 0.08% of the size is a flaw; a region with listed details uses its own checklist with max counts instead.",
+ "about": "Content-agnostic checks with narrow claims: surface relief by profile, and the outline against a reference. Use on any subject; pick the profile for the material. The relief_band checks smooth away relief finer than 1.5% of the mesh's size first (grain, texture, scan or sculpt noise) and judge only the band above it. hard_surface_clean is the detail checklist with nothing allowed: for a plain hard-surface region (name that region panel in regions; it does not run without one), any raised or sunk line or spot past 0.08% of the size is a flaw; a region with listed details uses its own checklist with max counts instead. panel_form is opt-in gross-form fidelity (overlap and width/height/thickness ratios against a region's reference outline); it is not applicable until that outline is supplied. A details checklist on the same region only counts its ticks when this criterion passes.",
  "checks": [
   {
    "name": "silhouette_front",
@@ -115,6 +115,20 @@
    "detects": [
     "hard_surface_flaws"
    ]
+  },
+  {
+   "name": "panel_form",
+   "evaluator": "outline_fit",
+   "region": "panel",
+   "params": {
+    "min_iou": 0.8,
+    "max_ratio_off": 0.1,
+    "faces": "region"
+   },
+   "detects": [
+    "form_off"
+   ],
+   "trust": "opt-in: needs the region's reference outline in the view. Validated on a front-facing hard-surface plate: widen, narrow, thin and thicken each drop overlap below 0.8 and move the matching ratio; the untouched plate scores IoU above 0.9 with ratios within 5%."
   }
  ]
 }

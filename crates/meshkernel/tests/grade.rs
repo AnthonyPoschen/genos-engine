@@ -111,6 +111,7 @@ fn a_region_is_parts_then_a_ball_then_less_excluded_parts() {
         parts: vec!["front".into()],
         ball: Some(([0.0, 0.0, 1.0], 0.3)),
         exclude: vec![],
+        ..Region::default()
     };
     let in_ball = ball.vertices(&mesh).unwrap_or_default();
     assert!(!in_ball.is_empty() && in_ball.len() < part.len());

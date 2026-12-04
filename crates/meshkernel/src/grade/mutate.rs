@@ -32,6 +32,10 @@ pub enum Op {
     Shift { dir: V3 },
     /// Scale the region about its centre by 1 + severity.
     Grow,
+    /// Scale the region about its centre along `axis` by `1 + sign ×
+    /// severity` (perpendicular axes stay put). `sign` is +1 to widen or
+    /// thicken, −1 to narrow or thin.
+    Scale { axis: V3, sign: f64 },
     /// Ripples across `axis`, `wavelength` × size apart, severity × size deep.
     Bands { axis: V3, wavelength: f64 },
     /// Fine bumpy noise `wavelength` × size across, severity × size deep:
@@ -237,6 +241,18 @@ pub fn apply_op(mesh: &mut Mesh, region: &Region, op: &Op, severity: f64) -> Res
             let c = centre(mesh, &w);
             w.iter()
                 .map(|(v, k)| (*v, scale(sub(at(mesh, v), c), severity * k)))
+                .collect()
+        }
+        Op::Scale { axis, sign } => {
+            let c = centre(mesh, &w);
+            let along = unit(*axis);
+            let factor = 1.0 + *sign * severity;
+            w.iter()
+                .map(|(v, k)| {
+                    let d = sub(at(mesh, v), c);
+                    let projected = scale(along, dot(d, along));
+                    (*v, scale(projected, (factor - 1.0) * k))
+                })
                 .collect()
         }
         Op::Bands { axis, wavelength } => {

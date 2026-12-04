@@ -275,6 +275,7 @@ fn saved_plan() -> Plan {
 fn must_catch(op: &Op) -> f64 {
     match op {
         Op::Shift { .. } | Op::Grow => 0.04,
+        Op::Scale { .. } => 0.2,
         Op::Detach => 0.005,
         Op::Delete | Op::Erase { .. } | Op::Flatten => 1.0,
         Op::Bands { .. } | Op::Noise { .. } | Op::Dent => 0.004,
