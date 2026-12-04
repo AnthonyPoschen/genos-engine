@@ -30,6 +30,7 @@ pub mod landmarks;
 pub mod layers;
 mod local_subdivide;
 pub mod loop_profile;
+mod outline_loop;
 pub mod mask;
 pub mod multires;
 mod pack;

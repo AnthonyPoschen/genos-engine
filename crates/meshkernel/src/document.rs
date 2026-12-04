@@ -1491,6 +1491,11 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             mesh.apply_selection(op, verts, edges, std::collections::BTreeSet::new());
             selection_json(mesh, false)
         }
+        "select_outline_loop" => {
+            only(command, &["command", "point"])?;
+            mesh.select_outline_loop(vec3(command, "point", [0.0; 3])?)?;
+            selection_json(mesh, false)
+        }
         "select_loop_profile" => {
             only(command, &["command", "height", "width", "start", "toward", "reverse", "falloff"])?;
             let profile = |key: &str| -> Result<Option<crate::loop_profile::Profile>, String> {
