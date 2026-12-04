@@ -13,7 +13,9 @@
 //! skin and never inside the ball. Width may be up to twice the ball's
 //! diameter; height must be under it. Skin
 //! within `falloff` of the rim follows by a smooth weight of its distance to
-//! the nearest rim vertex, then is pushed out of the ball if it went in.
+//! the nearest rim vertex, sliding along the surface as it was (projected
+//! back onto it, never pushed straight out of the ball); a move that would
+//! end inside the ball is shortened until it clears.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,6 +49,11 @@ pub struct LidOpen {
 pub struct LidReport {
     pub rim: usize,
     pub skin_moved: usize,
+    /// Skin moves shortened so the vertex stays clear of the ball.
+    pub skin_shortened: usize,
+    /// The falloff used: the asked one, widened to twice the largest rim
+    /// move so the skin cannot fold.
+    pub falloff_used: f64,
     pub width: f64,
     pub height: f64,
     /// The largest distance of an on-ball rim vertex from `radius + offset`.
@@ -162,7 +169,14 @@ impl Mesh {
         let (cx, cy) = flat(rim_centre);
         let targets = Self::lid_targets(&rim, &rim_points, ask, (cx, cy), flat, reach, (centre, gaze, across, up));
         let deltas: Vec<(V3, V3)> = rim_points.iter().zip(&targets).map(|(p, q)| (*p, sub(*q, *p))).collect();
-        let skin_moved = self.follow_rim(&rim, &ball_ids, &deltas, ask.falloff, centre, reach);
+        let skin_points: Vec<V3> = rim_points.clone();
+        let surface = crate::rings::Surface::around(self, &skin_points, 2.0 * ask.falloff + 2.0 * ask.width);
+        // The fade (1 − t²)² falls at most 1.54 / falloff per unit of
+        // distance, so a falloff under 1.54 times the largest rim move lets
+        // near skin overtake far skin: a fold. Widen it to twice the move.
+        let largest = deltas.iter().map(|(_, d)| dot(*d, *d).sqrt()).fold(0.0, f64::max);
+        let falloff = if ask.falloff > 0.0 { ask.falloff.max(2.0 * largest) } else { 0.0 };
+        let (skin_moved, skin_shortened) = self.follow_rim(&rim, &ball_ids, &deltas, falloff, centre, reach, &surface);
         for (v, q) in rim.iter().zip(&targets) {
             self.model.vertices.insert(*v, *q);
         }
@@ -176,7 +190,7 @@ impl Mesh {
         let on_ball: Vec<f64> = targets.iter().zip(&gaps).filter(|(q, _)| dot(sub(**q, centre), gaze) > CORNER_DEPTH * reach + 1e-12).map(|(_, g)| g.abs()).collect();
         let off_ball = on_ball.iter().copied().fold(0.0, f64::max);
         let inside = gaps.iter().copied().fold(0.0, f64::min);
-        Ok(LidReport { rim: rim.len(), skin_moved, width: span(|p| p.0), height: span(|p| p.1), off_ball, corners_off_ball: rim.len() - on_ball.len(), deepest_inside: -inside })
+        Ok(LidReport { rim: rim.len(), skin_moved, skin_shortened, falloff_used: falloff, width: span(|p| p.0), height: span(|p| p.1), off_ball, corners_off_ball: rim.len() - on_ball.len(), deepest_inside: -inside })
     }
 
     /// Where each rim vertex goes: its angle round the rim's centre kept, on
@@ -201,38 +215,59 @@ impl Mesh {
         out
     }
 
-    /// Move the skin within `falloff` of the rim by the nearest rim deltas,
-    /// weighted smoothly by distance, and keep it outside the ball.
-    fn follow_rim(&mut self, rim: &[u64], ball: &BTreeSet<u64>, deltas: &[(V3, V3)], falloff: f64, centre: V3, reach: f64) -> usize {
+    /// Slide the skin within `falloff` of the rim by the nearest rim deltas,
+    /// weighted smoothly by distance, along the surface as it was (each move
+    /// is projected back onto it). A move that would take a vertex inside the
+    /// ball is shortened until it clears. Returns (moved, shortened).
+    #[expect(clippy::too_many_arguments, reason = "the rim, the ball and the frozen surface")]
+    fn follow_rim(&mut self, rim: &[u64], ball: &BTreeSet<u64>, deltas: &[(V3, V3)], falloff: f64, centre: V3, reach: f64, surface: &crate::rings::Surface) -> (usize, usize) {
         if falloff <= 0.0 {
-            return 0;
+            return (0, 0);
         }
         let on_rim: BTreeSet<u64> = rim.iter().copied().collect();
+        let normals = self.lid_normals();
         let mut planned: Vec<(u64, V3)> = Vec::new();
+        let mut shortened = 0;
         for (v, p) in &self.model.vertices {
             if on_rim.contains(v) || ball.contains(v) {
                 continue;
             }
-            let mut total = [0.0; 3];
-            let mut weights = 0.0;
+            // The nearest point on the rim polyline, and the rim move there
+            // (interpolated along that rim edge, not blended across the
+            // opening, so skin by a corner follows the corner).
             let mut nearest = f64::INFINITY;
-            for (start, delta) in deltas {
-                let gap = dot(sub(*p, *start), sub(*p, *start)).sqrt();
-                nearest = nearest.min(gap);
-                let w = 1.0 / (gap * gap + 1e-12);
-                total = add(total, scale(*delta, w));
-                weights += w;
+            let mut there = [0.0; 3];
+            for k in 0..deltas.len() {
+                let (a, da) = deltas[k];
+                let (b, db) = deltas[(k + 1) % deltas.len()];
+                let edge = sub(b, a);
+                let along = (dot(sub(*p, a), edge) / dot(edge, edge).max(1e-24)).clamp(0.0, 1.0);
+                let foot = add(a, scale(edge, along));
+                let gap = dot(sub(*p, foot), sub(*p, foot)).sqrt();
+                if gap < nearest {
+                    nearest = gap;
+                    there = add(scale(da, 1.0 - along), scale(db, along));
+                }
             }
-            if nearest >= falloff || weights <= 0.0 {
+            if nearest >= falloff {
                 continue;
             }
             let t = nearest / falloff;
             let fade = (1.0 - t * t).powi(2);
-            let mut moved = add(*p, scale(total, fade / weights));
-            let from_centre = sub(moved, centre);
-            let distance = dot(from_centre, from_centre).sqrt();
-            if distance < reach && distance > 1e-12 {
-                moved = add(centre, scale(from_centre, reach / distance));
+            let facing = normals.get(v).copied().unwrap_or([0.0, 0.0, 1.0]);
+            let step = scale(there, fade);
+            let clears = |q: V3| dot(sub(q, centre), sub(q, centre)).sqrt() >= reach;
+            let mut share = 1.0;
+            let mut moved = surface.project(add(*p, step), facing);
+            while !clears(moved) && share > 1.0 / 64.0 {
+                share /= 2.0;
+                moved = surface.project(add(*p, scale(step, share)), facing);
+            }
+            if !clears(moved) {
+                continue;
+            }
+            if share < 1.0 {
+                shortened += 1;
             }
             planned.push((*v, moved));
         }
@@ -240,6 +275,25 @@ impl Mesh {
         for (v, p) in planned {
             self.model.vertices.insert(v, p);
         }
-        count
+        (count, shortened)
+    }
+
+    fn lid_normals(&self) -> BTreeMap<u64, V3> {
+        let mut sums: BTreeMap<u64, V3> = BTreeMap::new();
+        for corners in self.model.faces.values() {
+            let points: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+            if points.len() != corners.len() || points.len() < 3 {
+                continue;
+            }
+            let mut normal = [0.0; 3];
+            for k in 1..points.len() - 1 {
+                normal = add(normal, cross(sub(points[k], points[0]), sub(points[k + 1], points[0])));
+            }
+            for v in corners {
+                let sum = sums.entry(*v).or_insert([0.0; 3]);
+                *sum = add(*sum, normal);
+            }
+        }
+        sums.into_iter().filter_map(|(v, n)| unit(n).map(|n| (v, n))).collect()
     }
 }

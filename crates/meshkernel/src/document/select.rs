@@ -621,6 +621,8 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             if let Value::Object(pairs) = &mut reply {
                 pairs.push(("rim".into(), size(done.rim)));
                 pairs.push(("skin_moved".into(), size(done.skin_moved)));
+                pairs.push(("skin_shortened".into(), size(done.skin_shortened)));
+                pairs.push(("falloff_used".into(), float(done.falloff_used)));
                 pairs.push(("width".into(), float(done.width)));
                 pairs.push(("height".into(), float(done.height)));
                 pairs.push(("off_ball".into(), float(done.off_ball)));

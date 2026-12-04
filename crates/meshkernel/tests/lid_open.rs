@@ -8,12 +8,14 @@ use genos_meshkernel::{primitives, Mesh};
 
 const BALL: f64 = 0.012;
 
-/// A 60 mm skin sheet in front of a 12 mm-radius ball, with a small round
-/// hole over the ball's front.
+/// A 60 mm skin sheet over a 12 mm-radius ball (wrapping it 1.5 mm off, as
+/// lids do, then flat), with a small round hole over the ball's front.
 fn eye() -> Mesh {
     let mut skin = primitives::grid(0.06, 0.06, 30, 30).unwrap_or_else(|e| panic!("{e}"));
     for p in skin.model.vertices.values_mut() {
-        *p = [p[0], p[2], BALL + 0.001 - (p[0] * p[0] + p[2] * p[2]) * 5.0];
+        // Lid skin wraps the ball 1.5 mm off it, then runs flat beyond.
+        let r = p[0].hypot(p[2]).min(0.0125);
+        *p = [p[0], p[2], ((BALL + 0.0015) * (BALL + 0.0015) - r * r).sqrt()];
     }
     let hole: Vec<u64> = skin
         .model
@@ -98,4 +100,45 @@ fn a_fissure_wider_than_the_ball_puts_its_corners_on_the_skin_beyond_it() {
     assert!(num(&last, "corners_off_ball") >= 2.0, "the corners lie past the ball: {last:?}");
     assert!(num(&last, "deepest_inside") < 1e-9, "no rim vertex inside the ball: {last:?}");
     assert!(num(&last, "off_ball") < 1e-9, "the rest of the rim sits on the ball: {last:?}");
+}
+
+/// The 4 mm ripple maximum over the skin after ringing the hole and opening
+/// it, with the opening and the ball left out.
+fn ringed_ripple(width: f64, height: f64) -> f64 {
+    let mut docs = Documents::new();
+    docs.open("e", eye()).ok();
+    let text = format!(
+        r#"[{{"command":"select_mode","mode":"vertex"}},{RIM_ONLY},{{"command":"rim_rings","rings":3,"width":0.003}},{{"command":"lid_open","ball":"ball","width":{width},"height":{height},"falloff":0.008}},{{"command":"select","by":"sphere","center":[0,0,0.013],"radius":0.02}},{{"command":"select","by":"part","name":"ball","op":"subtract"}},{{"command":"ripple_report","scales":[0.004],"exclude_openings":true,"exclude_parts":["ball"]}}]"#
+    );
+    let reply = go(&mut docs, &text).unwrap_or_else(|e| panic!("{e}"));
+    let last = reply.get("replies").and_then(Value::as_array).and_then(|r| r.last()).cloned().unwrap_or(Value::Null);
+    if std::env::var("LID_DEBUG").is_ok() {
+        let lid = reply.get("replies").and_then(Value::as_array).and_then(|r| r.get(3)).cloned().unwrap_or(Value::Null);
+        println!("lid {}", genos_json::encode(&lid).chars().filter(|_| true).collect::<String>().split("\"rim\"").nth(1).unwrap_or(""));
+        println!("ripple {}", genos_json::encode(&last));
+        let mesh = docs.value("e").unwrap_or_else(|e| panic!("{e}"));
+        if let Some(w) = last.get("worst").and_then(Value::as_array) {
+            for item in w.iter().take(5) {
+                let v = item.get("vertex").and_then(Value::as_u64).unwrap_or(0);
+                println!("worst {v} at {:?}", mesh.model.vertices.get(&v));
+            }
+        }
+    }
+    last.get("scales").and_then(Value::as_array).and_then(|s| s.first()).and_then(|s| s.get("max_deg")).and_then(Value::as_f64).unwrap_or(f64::NAN)
+}
+
+const RIM_ONLY: &str = r#"{"command":"select","by":"boundary"},{"command":"select","by":"sphere","center":[0,0,0.013],"radius":0.008,"op":"intersect"}"#;
+
+#[test]
+fn a_ringed_eye_opens_without_a_ripple_spike() {
+    let before = {
+        let mut docs = Documents::new();
+        docs.open("e", eye()).ok();
+        let reply = go(&mut docs, r#"[{"command":"select","by":"sphere","center":[0,0,0.013],"radius":0.02},{"command":"select","by":"part","name":"ball","op":"subtract"},{"command":"ripple_report","scales":[0.004],"exclude_openings":true,"exclude_parts":["ball"]}]"#).unwrap_or_else(|e| panic!("{e}"));
+        let last = reply.get("replies").and_then(Value::as_array).and_then(|r| r.last()).cloned().unwrap_or(Value::Null);
+        last.get("scales").and_then(Value::as_array).and_then(|s| s.first()).and_then(|s| s.get("max_deg")).and_then(Value::as_f64).unwrap_or(f64::NAN)
+    };
+    let after = ringed_ripple(0.022, 0.009);
+    println!("4 mm ripple max: before {before:.1}, after {after:.1}");
+    assert!(after < before + 25.0 && after < 60.0, "a ripple spike: {before:.1} -> {after:.1}");
 }
