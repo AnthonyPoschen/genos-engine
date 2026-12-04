@@ -61,7 +61,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Variable rim profile around a loop | done | `select_loop_profile (relative)` | H | M | H | H | M | H | H | H | helix, arch lip, leaf edge |
 | Recalculate normals / flip | done | `recalculate_normals, flip_faces` | M | M | M | M | M | M | M | M |  |
 | Mark seams / unwrap / pack | done | `mark_seams, unwrap_uvs, pack_uvs, project_uvs` | M | M | M | M | M | M | M | M |  |
-| Mark sharp / crease edges | missing |  | H | L | L | H | L | L | H | H | needed once subdivision surface exists |
+| Mark sharp / crease edges | partial | `feature_mark (feature lines; outline_patch partings and knife grooves mark themselves)` | H | L | L | H | L | L | H | H | kept out of surface_quality with exclude_intended; no shading or subdivision crease yet |
 
 ## Modifiers as operators
 
@@ -128,8 +128,11 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Rivets / bolts stamped along a path | missing |  | H | L | L | M | L | L | M | H | retro: rivet rows; array along a curve |
 | Greeble scatter on a region | missing |  | M | L | L | L | L | L | L | H |  |
 | Stamp / alpha detail (pores, scales, bark) | missing |  | M | M | M | L | H | H | L | M | gecko scales, bark, skin pores |
-| Cut-and-bridge opening (eye, mouth, nostril) | partial | `select_inset_region, select_extrude, select_bridge` | H | H | H | M | L | H | L | M | a single call that cuts and rims an opening is missing |
-| Directional select by path on the surface (knife line) | done | `select by path (points), select by loop (center, max_turn)` | H | M | H | H | L | M | M | H |  |
+| Cut-and-bridge opening (eye, mouth, nostril) | done | `outline_patch open (or select_inset_region, select_extrude, select_bridge)` | H | H | H | M | L | H | L | M | one call cuts a traced outline and rings the opening |
+| Directional select by path on the surface (knife line) | done | `select by path (points, outward, corridor that widens, snap), select by loop (center, max_turn)` | H | M | H | H | L | M | M | H |  |
+| Trace an outline on a reference image (grease pencil over a background image) | done | `outline_trace (reference pixels, mirror, png overlay)` | H | H | H | H | H | H | H | H | carried through the region's registered view |
+| Re-block a region from a traced outline (retopology onto an outline) | done | `outline_patch (parting, centre or open; taper; region)` | H | H | H | H | H | H | H | H | rings follow the outline; lips and philtrum |
+| Leave intended detail out of the quality check | done | `surface_quality exclude_intended, feature_mark` | H | H | H | H | H | H | H | H | a parting line or groove is detail, not roughness |
 | Relative-to-feature values | partial | `select_loop_profile relative` | H | H | H | H | H | H | H | H | other shaping tools still in world units |
 
 ## What the missing and partial tools solve
@@ -152,7 +155,7 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 - **Rip / split edges (edge split)** (missing): open a gap along an edge: a panel gap, a lip parting, a clothing hem. *Our struggle:* lip line: closing the mouth needed a parting edge, not a hole.
 - **Poke faces** (missing): add a centre vertex to raise a stud, rivet head or spike from one face.
 - **Spin / screw (lathe)** (missing): make anything round from one profile: a fan hub, wheel, barrel, bolt thread.
-- **Mark sharp / crease edges** (missing): keep chosen edges hard while the rest of the surface stays smooth under subdivision. *Our struggle:* faceting under the nose: smoothing could not keep the nostril rim sharp and the cheek soft.
+- **Mark sharp / crease edges** (partial): keep chosen edges hard while the rest of the surface stays smooth under subdivision. *Our struggle:* faceting under the nose: smoothing could not keep the nostril rim sharp and the cheek soft.
 
 ### Modifiers as operators
 
@@ -191,14 +194,13 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 - **Rivets / bolts stamped along a path** (missing): place evenly spaced studs along a seam that follow the surface.
 - **Greeble scatter on a region** (missing): cover a hard surface with small mechanical bits for scale.
 - **Stamp / alpha detail (pores, scales, bark)** (missing): press a repeating pattern into the surface.
-- **Cut-and-bridge opening (eye, mouth, nostril)** (partial): open an eye, mouth or nostril with a rim in one step. *Our struggle:* mouth came out a boxy slot; nostrils and eye openings took many calls each.
 - **Relative-to-feature values** (partial): size every move from the feature rather than guessing millimetres. *Our struggle:* ear profile widths of 1 to 4 mm barely showed; philtrum moves too small.
 
 ## Totals
 
 | | Done | Partial | Missing | Total |
 |---|---|---|---|---|
-| All operators | 58 | 11 | 32 | 101 |
-| Marine priority H | 46 | 7 | 13 | 66 |
+| All operators | 62 | 11 | 31 | 104 |
+| Marine priority H | 50 | 7 | 12 | 69 |
 
-The biggest missing groups for the Marine and the spaceship are boolean, remesh, sharp-edge selection and marking, a path knife, panel lines and rivet rows along a path. For organic subjects they are clay and clay strips, dyntopo and voxel remesh, and snake hook.
+The biggest missing groups for the Marine and the spaceship are boolean, remesh, sharp-edge selection, shading creases, and rivet rows along a path. For organic subjects they are clay and clay strips, dyntopo and voxel remesh, and snake hook.
