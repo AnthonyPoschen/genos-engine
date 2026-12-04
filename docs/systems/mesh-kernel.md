@@ -66,6 +66,6 @@ centred at `u = 0`. It reports IoU over a window (default the whole figure;
 pass a smaller `window` to zoom on the head, hands or boots), and per
 horizontal band the pixels the mesh is missing (grow there) and has in excess
 (shrink there). That is the hill-climb metric: make an edit, rescore, undo when
-the IoU falls. Each reference records its `source` (`user`, a URL, or `generated: <brief>`) and `licence` in the document. `reference_check` finds landmark heights per view (the narrowest row near the top, the widest rows above and below the middle) and lists any that disagree across views by more than `tolerance`, so a front and side sheet are known to show the same subject before scoring against both. Silhouettes don't see features inside the outline (eyes, mouth
+the IoU falls. Each reference records its `source` (`user`, a URL, or `generated: <brief>`) and `licence` in the document. `reference_check` lists views cut from one sheet whose figures differ in pixel height by more than `tolerance` (a fraction), and a neck landmark (the narrowest row near the top) that disagrees across views; it also reports each view's landmarks, so a front and side sheet are known to show the same subject before scoring against both. Silhouettes don't see features inside the outline (eyes, mouth
 in a front view); those need a side profile or a depth reference.
 

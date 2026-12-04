@@ -1364,17 +1364,29 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                 .map(|(name, r)| (name.clone(), r.landmarks()))
                 .collect();
             let mut problems = Vec::new();
-            for (i, (a, la)) in marks.iter().enumerate() {
-                for (b, lb) in &marks[i + 1..] {
-                    for (what, x, y) in [
-                        ("neck", la.neck, lb.neck),
-                        ("widest upper", la.widest_upper, lb.widest_upper),
-                    ] {
-                        if (x - y).abs() > tolerance {
+            let all: Vec<(&String, &crate::reference::Reference)> =
+                mesh.references.iter().collect();
+            for (i, (a, ra)) in all.iter().enumerate() {
+                for (b, rb) in &all[i + 1..] {
+                    // Views cut from one sheet share a scale: the figure is as tall in each.
+                    if ra.path == rb.path {
+                        let (ha, hb) = (
+                            crate::reference::count(ra.height),
+                            crate::reference::count(rb.height),
+                        );
+                        if (ha - hb).abs() > tolerance * ha.max(hb) {
                             problems.push(string(format!(
-                                "{what} is at {x:.3} in {a} but {y:.3} in {b}"
+                                "{a} is {} px tall but {b} is {} px on the same sheet",
+                                ra.height, rb.height
                             )));
                         }
+                    }
+                    let (la, lb) = (ra.landmarks(), rb.landmarks());
+                    if (la.neck - lb.neck).abs() > tolerance {
+                        problems.push(string(format!(
+                            "the neck is at {:.3} in {a} but {:.3} in {b}",
+                            la.neck, lb.neck
+                        )));
                     }
                 }
             }
@@ -1388,6 +1400,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                         ("view", string(r.view.name())),
                         ("source", string(&r.source)),
                         ("licence", string(&r.licence)),
+                        ("height_px", size(r.height)),
                         ("aspect", float(l.aspect)),
                         ("neck", float(l.neck)),
                         ("widest_upper", float(l.widest_upper)),
