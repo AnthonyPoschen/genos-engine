@@ -389,10 +389,12 @@ impl Mesh {
             }
             for (at, delta, view) in each {
                 let c = match view {
-                    Some(toward) => match self.cast_toward(at, toward) {
-                        Some(hit) => hit.point,
-                        None => continue,
-                    },
+                    Some(toward) => {
+                        match self.cast_toward_indexed(&mut index, at, toward, stroke.radius) {
+                            Some(hit) => hit.point,
+                            None => continue,
+                        }
+                    }
                     None if stroke.on_surface => {
                         self.nearest_surface_indexed(&mut index, at, stroke.radius)
                     }

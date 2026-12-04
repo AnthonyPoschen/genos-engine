@@ -46,9 +46,23 @@ impl Mesh {
     /// The first face a ray from `origin` along `dir` meets.
     #[must_use]
     pub fn raycast(&self, origin: V3, dir: V3) -> Option<Hit> {
+        self.raycast_faces(origin, dir, self.model.faces.keys().copied())
+    }
+
+    /// [`Mesh::raycast`] against only `faces`, in ascending order. The same
+    /// hit as the full cast when every face the ray could meet is listed.
+    pub(crate) fn raycast_faces(
+        &self,
+        origin: V3,
+        dir: V3,
+        faces: impl IntoIterator<Item = u64>,
+    ) -> Option<Hit> {
         let dir = unit(dir)?;
         let mut best: Option<(f64, u64)> = None;
-        for (&id, corners) in &self.model.faces {
+        for id in faces {
+            let Some(corners) = self.model.faces.get(&id) else {
+                continue;
+            };
             let pts: Vec<V3> = corners
                 .iter()
                 .filter_map(|v| self.model.vertices.get(v).copied())
@@ -95,6 +109,12 @@ impl Mesh {
 
     /// The first surface met looking at `point` from far along `toward`.
     pub(crate) fn cast_toward(&self, point: V3, toward: V3) -> Option<Hit> {
+        let (origin, dir) = self.ray_toward(point, toward)?;
+        self.raycast(origin, dir)
+    }
+
+    /// A ray from beyond every vertex along `toward`, back through `point`.
+    pub(crate) fn ray_toward(&self, point: V3, toward: V3) -> Option<(V3, V3)> {
         let far = self
             .model
             .vertices
@@ -103,7 +123,7 @@ impl Mesh {
             .fold(0.0, f64::max)
             + 1.0;
         let toward = unit(toward)?;
-        self.raycast(add(point, scale(toward, far)), scale(toward, -1.0))
+        Some((add(point, scale(toward, far)), scale(toward, -1.0)))
     }
 
     fn part_of_face(&self, face: u64) -> Option<String> {

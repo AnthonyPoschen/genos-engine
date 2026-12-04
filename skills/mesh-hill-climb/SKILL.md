@@ -26,7 +26,10 @@ description: Use when improving a mesh in rounds against reference silhouettes. 
 
 - Proportions first: scale the main mass per axis about a pivot, and extrude the big secondary masses (the neck from a skull). On a sphere-to-head start, this took front IoU from 0.51 to 0.91 and side from 0.59 to 0.84 in two rounds.
 - Then profile features with small `brush grab` strokes (radius 0.02 to 0.04 head units) in the side window: brow, nose, lips, chin, under the jaw.
+- **Read the zoomed overlap before a width fix.** "The face looks wide" in a render is not where it is too wide. In head round 4, narrowing the whole lower face lost 0.017 front IoU; the head-zoom overlap showed red only at the temples and jaw corners and green at the ears, and narrowing just those bands (and adding ears) took front IoU from 0.933 to 0.943.
+- **Ears and other side masses:** grab from the side with `project: {"yaw": 90}` and `mirror: "x"`, with the path drawn outside the head (x 0.2): each dab lands on the side of the head. `probe` with `yaw: 90` finds the spot first.
 - Several grab strokes at one spot stack into a beak. Check the zoomed PNG after each stroke.
+- **Jagged detail carved on a coarser level can't be smoothed away.** After a sculpt level is raised, lids carved on the old level show a ripple, and a light smooth blurs the lids before it removes the ripple (round 4: gradient_ncc 0.290 to 0.273). Recarve the feature on the current level instead, then smooth lightly.
 - **Smooth after each group of grab or draw strokes.** A broad grab leaves a crescent ring at its edge, and a draw followed by a low-level move can leave a thin flange (a lip that sticks out like a shelf). End every group with a `brush_stroke` of kind `smooth`, strength 0.5 to 0.8, along the same path. In head rerun 2 that one stroke fixed both faults and raised the profile IoU.
 
 ## Check landmarks before carving

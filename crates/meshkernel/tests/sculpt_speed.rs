@@ -50,6 +50,14 @@ fn batch() -> Vec<Stroke> {
             ..base.clone()
         },
         Stroke {
+            kind: Brush::Smooth,
+            radius: 0.003,
+            strength: [0.15, 0.15],
+            seed: 5,
+            project: Some([0.0, 0.0, 1.0]),
+            ..base.clone()
+        },
+        Stroke {
             kind: Brush::Grab,
             radius: 0.02,
             delta: [0.0, 0.0, -0.002],

@@ -20,6 +20,9 @@ pub(crate) struct SculptIndex {
     grid: HashMap<[u64; 3], Vec<u64>>,
     vertex_faces: BTreeMap<u64, Vec<u64>>,
     neighbours: BTreeMap<u64, BTreeSet<u64>>,
+    /// A box holding every vertex (grown as vertices move).
+    lo: V3,
+    hi: V3,
     /// At least the widest face (largest distance between two of its
     /// corners): measured when built, and raised by each dab's faces.
     widest: f64,
@@ -69,7 +72,12 @@ impl SculptIndex {
     pub(crate) fn new(mesh: &Mesh, cell: f64) -> Self {
         let cell = cell.max(1e-6);
         let mut grid: HashMap<[u64; 3], Vec<u64>> = HashMap::new();
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for (id, p) in &mesh.model.vertices {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
             grid.entry(cell_of(*p, cell)).or_default().push(*id);
         }
         let mut vertex_faces: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
@@ -93,6 +101,8 @@ impl SculptIndex {
             grid,
             vertex_faces,
             neighbours,
+            lo,
+            hi,
             widest,
         }
     }
@@ -122,8 +132,50 @@ impl SculptIndex {
         out
     }
 
+    /// Faces a ray from `origin` along unit `dir` could meet: those with a
+    /// corner within the widest face of the line. The line is sampled every
+    /// half cell across the mesh's bounds, and each sample gathers vertices
+    /// within the widest face plus a quarter cell, which covers every point
+    /// of the line in between.
+    fn faces_near_ray(&self, mesh: &Mesh, origin: V3, dir: V3) -> BTreeSet<u64> {
+        let (lo, hi) = (self.lo, self.hi);
+        // Where the line crosses the bounding box (slab test).
+        let (mut enter, mut leave) = (0.0f64, f64::INFINITY);
+        for k in 0..3 {
+            if dir[k].abs() < 1e-15 {
+                if origin[k] < lo[k] || origin[k] > hi[k] {
+                    return BTreeSet::new();
+                }
+                continue;
+            }
+            let (a, b) = ((lo[k] - origin[k]) / dir[k], (hi[k] - origin[k]) / dir[k]);
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+        }
+        if enter > leave {
+            return BTreeSet::new();
+        }
+        let step = self.cell * 0.5;
+        let reach = self.widest + step * 0.5;
+        let mut found = BTreeSet::new();
+        let mut t = enter;
+        loop {
+            let at = add(origin, scale(dir, t.min(leave)));
+            found.extend(self.within(mesh, at, reach));
+            if t >= leave {
+                break;
+            }
+            t += step;
+        }
+        self.faces_of(found.iter())
+    }
+
     /// Keep a moved vertex in the right cell.
     fn moved(&mut self, id: u64, from: V3, to: V3) {
+        for k in 0..3 {
+            self.lo[k] = self.lo[k].min(to[k]);
+            self.hi[k] = self.hi[k].max(to[k]);
+        }
         let (a, b) = (cell_of(from, self.cell), cell_of(to, self.cell));
         if a == b {
             return;
@@ -260,6 +312,20 @@ impl Mesh {
         Ok(under.len())
     }
 
+    /// [`Mesh::cast_toward`] through the index: the same hit.
+    pub(crate) fn cast_toward_indexed(
+        &self,
+        index: &mut Option<SculptIndex>,
+        point: V3,
+        toward: V3,
+        cell: f64,
+    ) -> Option<crate::probe::Hit> {
+        self.index_for(index, cell);
+        let ix = index.as_ref()?;
+        let (origin, dir) = self.ray_toward(point, toward)?;
+        self.raycast_faces(origin, dir, ix.faces_near_ray(self, origin, dir))
+    }
+
     /// The nearest surface point, through the index; the same point the plain
     /// scan over every face finds.
     pub(crate) fn nearest_surface_indexed(
@@ -369,6 +435,22 @@ mod tests {
             assert!(
                 fast.model.vertices == plain.model.vertices,
                 "vertices, round {round}"
+            );
+        }
+        // Rays from many directions, some missing: the same hit as the full
+        // cast against every face.
+        for round in 0..60 {
+            let r = [
+                splitmix(&mut seed),
+                splitmix(&mut seed),
+                splitmix(&mut seed),
+            ];
+            let point = [r[0] * 1.2, r[1] * 1.2, r[2] * 1.2];
+            let toward = [r[2] + 0.3, r[0], r[1] - 0.2];
+            assert_eq!(
+                fast.cast_toward_indexed(&mut index, point, toward, 0.2),
+                plain.cast_toward(point, toward),
+                "ray, round {round}"
             );
         }
         // A selection limits both the same way.
