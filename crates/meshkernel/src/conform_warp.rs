@@ -34,10 +34,24 @@ pub struct View {
     pub options: Options,
     /// Also correct the form's height and depth in the view plane (columns).
     pub vertical: bool,
-    /// Apply the fine part of the map (a profile's nose, lips, chin) only within
-    /// this distance of the view's centre along its axis, fading smoothly, so a
-    /// profile feature is not smeared across the whole width. `None`: everywhere.
-    pub detail_width: Option<f64>,
+    /// `None`: the fine part of the map applies everywhere. `Some`: it applies
+    /// only inside these spans, within each span's lateral window, so a profile
+    /// feature is not smeared across the width; a span with no width is not
+    /// applied and the report says so.
+    pub features: Option<Vec<Feature>>,
+}
+
+/// A named run of rows of a view whose fine correction (a brow, nose, lip or
+/// chin bump) applies only within `half_width` of the view's axis.
+#[derive(Clone, Debug)]
+pub struct Feature {
+    pub name: String,
+    /// `[low, high]` along the slice axis, in the view's up units.
+    pub rows: [f64; 2],
+    /// Half the lateral width, from front landmarks or given; `None`: not applied.
+    pub half_width: Option<f64>,
+    /// Distance over which the span fades in along the rows.
+    pub feather: f64,
 }
 
 /// A mesh vertex that must land on `target` (`[right, up]`) in view `view`.
@@ -67,6 +81,10 @@ pub struct Params {
     pub pin_radius: f64,
     /// Passes that smooth each view's displacement field over the mesh.
     pub regularise: usize,
+    /// Vertices the ripple guard watches (the face); `None`: the whole scope.
+    pub ripple_scope: Option<BTreeSet<u64>>,
+    /// A round is undone if it raises the ripple at 8 and 16 mm by more than this, degrees.
+    pub ripple_tolerance: f64,
 }
 
 /// A view's score.
@@ -98,6 +116,9 @@ pub struct Report {
     pub before: Round,
     pub rounds: Vec<Round>,
     pub stopped: String,
+    /// Spans left unapplied and the largest fine correction not applied, world units.
+    pub notes: Vec<String>,
+    pub unapplied: f64,
 }
 
 fn f(n: usize) -> f64 {
@@ -172,12 +193,25 @@ fn slice_map(dev: &Deviation, across: usize, slice: f64, smooth: f64) -> Option<
     let weights: Vec<f64> = raw.iter().map(|r| if r.2 > 0.0 { 1.0 } else { 0.02 }).collect();
     let scale_raw: Vec<f64> = raw.iter().map(|r| if r.2 > 0.0 { r.0 } else { 1.0 }).collect();
     let shift_raw: Vec<f64> = raw.iter().map(|r| if r.2 > 0.0 { r.1 } else { 0.0 }).collect();
-    let stiff = (3.0 * smooth).powi(4);
+    let stiff = (6.0 * smooth).powi(4);
     let (a, b) = (whittaker(&scale_raw, &weights, stiff), whittaker(&shift_raw, &weights, stiff));
     let (fine_a, fine_b) = (whittaker(&scale_raw, &weights, lambda), whittaker(&shift_raw, &weights, lambda));
     let a_detail = fine_a.iter().zip(&a).map(|(x, y)| x - y).collect();
     let b_detail = fine_b.iter().zip(&b).map(|(x, y)| x - y).collect();
     Some(SliceMap { start: lo, step: slice, a, b, a_detail, b_detail })
+}
+
+/// The weight of the fine correction at a row `height` and lateral offset `depth`.
+fn feature_window(list: &[Feature], height: f64, depth: f64) -> f64 {
+    list.iter()
+        .filter_map(|f| {
+            let half = f.half_width?;
+            let feather = f.feather.max(1e-9);
+            let rows = smoothstep((height - f.rows[0] + feather) / feather) * smoothstep((f.rows[1] + feather - height) / feather);
+            let across = smoothstep(((depth.abs() - 0.6 * half) / (0.8 * half).max(1e-9)).clamp(0.0, 1.0));
+            Some(rows * (1.0 - across))
+        })
+        .fold(0.0, f64::max)
 }
 
 /// 0 at a locked vertex, rising smoothly to 1 at `falloff` away.
@@ -240,7 +274,8 @@ fn smoothstep(t: f64) -> f64 {
 
 impl Mesh {
     /// Move `scope` through one view's slice maps, as the mesh now stands.
-    fn warp_view(&mut self, view: &View, faces: &BTreeSet<u64>, scope: &BTreeSet<u64>, params: &Params, locked: &[V3], strength: f64) -> Result<(), String> {
+    fn warp_view(&mut self, view: &View, faces: &BTreeSet<u64>, scope: &BTreeSet<u64>, params: &Params, locked: &[V3], strength: f64) -> Result<f64, String> {
+        let mut unapplied = 0.0_f64;
         let dev = self.contour_deviation(&view.camera, view.radius, &view.outline, faces, &view.options)?;
         let (right, up, toward) = view.camera.axes();
         let rows = slice_map(&dev, 0, params.slice, params.smooth);
@@ -252,14 +287,21 @@ impl Mesh {
             let offset = sub(*at, view.camera.center);
             let (across, height) = (dot(offset, right), dot(offset, up));
             let depth = dot(offset, toward);
-            let window = view.detail_width.map_or(1.0, |w| (-(depth / w.max(1e-9)).powi(2)).exp());
+            let window = view.features.as_ref().map_or(1.0, |list| feature_window(list, height, depth));
+            if window < 1e-6 {
+                if let Some(map) = rows.as_ref() {
+                    let (_, (scale_d, shift_d)) = map.at(height);
+                    unapplied = unapplied.max(((scale_d * across) + shift_d).abs());
+                }
+            }
             let along_right = rows.as_ref().map_or(0.0, |map| {
                 let ((scale, shift), (scale_d, shift_d)) = map.at(height);
                 (scale + window * scale_d - 1.0) * across + shift + window * shift_d
             });
             let along_up = cols.as_ref().map_or(0.0, |map| {
                 let ((scale, shift), (scale_d, shift_d)) = map.at(across);
-                (scale + window * scale_d - 1.0) * height + shift + window * shift_d
+                let cols_window = if view.features.is_some() { 0.0 } else { 1.0 };
+                (scale + cols_window * scale_d - 1.0) * height + shift + cols_window * shift_d
             });
             step.insert(*id, std::array::from_fn(|k| strength * (right[k] * along_right + up[k] * along_up)));
             lock_weights.insert(*id, lock_fade(locked, *at, params.lock_falloff));
@@ -293,7 +335,7 @@ impl Mesh {
                 *p = [at[0] + d[0] * fade, at[1] + d[1] * fade, at[2] + d[2] * fade];
             }
         }
-        Ok(())
+        Ok(unapplied)
     }
 
     fn conform_scores(&self, views: &[View], faces: &BTreeSet<u64>) -> Result<(Vec<ViewScore>, Vec<Deviation>), String> {
@@ -324,12 +366,12 @@ impl Mesh {
         Some((pin.target[0] - dot(d, right), pin.target[1] - dot(d, up)))
     }
 
-    fn conform_round_stats(&self, scope: &BTreeSet<u64>, views: &[View], faces: &BTreeSet<u64>, pins: &[Pin], moved_max: f64) -> Result<Round, String> {
+    fn conform_round_stats(&self, scope: &BTreeSet<u64>, watch: &BTreeSet<u64>, views: &[View], faces: &BTreeSet<u64>, pins: &[Pin], moved_max: f64) -> Result<Round, String> {
         let (scores, _) = self.conform_scores(views, faces)?;
         let rough = self.roughness();
         let values: Vec<f64> = scope.iter().filter_map(|v| rough.get(v).copied()).collect();
         let mean = values.iter().sum::<f64>() / f(values.len().max(1));
-        Ok(Round { views: scores, pins: self.pin_errors(views, pins), roughness: [mean, values.iter().copied().fold(0.0, f64::max)], moved_max, ripple: self.ripple(scope, &GUARD_SCALES).index(), kept: true })
+        Ok(Round { views: scores, pins: self.pin_errors(views, pins), roughness: [mean, values.iter().copied().fold(0.0, f64::max)], moved_max, ripple: self.ripple(watch, &GUARD_SCALES).index(), kept: true })
     }
 
     /// Conform the in-scope vertices of `faces` to `views` and `pins`.
@@ -346,11 +388,18 @@ impl Mesh {
                 return Err(format!("pin vertex {} does not exist", p.vertex));
             }
         }
+        let watch: BTreeSet<u64> = params.ripple_scope.as_ref().map_or_else(|| scope.clone(), |w| w.intersection(&scope).copied().collect());
         let strength = params.strength.clamp(0.0, 1.0);
-        let before = self.conform_round_stats(&scope, views, faces, pins, 0.0)?;
+        let before = self.conform_round_stats(&scope, &watch, views, faces, pins, 0.0)?;
         let worst = |r: &Round| r.views.iter().map(|v| v.p95).sum::<f64>() + r.pins.map_or(0.0, |p| p[0]);
         let within = |r: &Round| r.views.iter().all(|v| v.p95 <= params.tolerance && v.max <= params.tolerance * 2.0) && r.pins.is_none_or(|p| p[1] <= params.tolerance);
-        let mut report = Report { before: before.clone(), rounds: Vec::new(), stopped: String::new() };
+        let mut report = Report { before: before.clone(), rounds: Vec::new(), stopped: String::new(), notes: Vec::new(), unapplied: 0.0 };
+        for view in views {
+            for f in view.features.iter().flatten().filter(|f| f.half_width.is_none()) {
+                report.notes.push(format!("feature {} has no width (no landmark pair or half_width): its fine correction is not applied", f.name));
+            }
+        }
+        let mut unapplied = 0.0_f64;
         let mut last = before;
         if within(&last) {
             report.stopped = "already within tolerance".into();
@@ -360,7 +409,7 @@ impl Mesh {
         for _ in 0..params.rounds.max(1) {
             let saved: BTreeMap<u64, V3> = scope.iter().filter_map(|v| self.model.vertices.get(v).map(|p| (*v, *p))).collect();
             for view in views {
-                self.warp_view(view, faces, &scope, params, &locked, strength)?;
+                unapplied = unapplied.max(self.warp_view(view, faces, &scope, params, &locked, strength)?);
             }
             for pin in pins {
                 let Some((rr, ru)) = self.pin_residual(views, pin) else { continue };
@@ -379,18 +428,20 @@ impl Mesh {
                 }
             }
             let moved_max = scope.iter().filter_map(|v| self.model.vertices.get(v).map(|p| { let d = sub(*p, saved[v]); dot(d, d).sqrt() })).fold(0.0, f64::max);
-            let mut round = self.conform_round_stats(&scope, views, faces, pins, moved_max)?;
-            let ripple_rose = round.ripple > report.before.ripple * 1.6 + 2.0;
+            let mut round = self.conform_round_stats(&scope, &watch, views, faces, pins, moved_max)?;
+            let ripple_rose = round.ripple > last.ripple + params.ripple_tolerance;
             if worst(&round) > worst(&last) || ripple_rose {
                 for (v, p) in &saved {
                     self.model.vertices.insert(*v, *p);
                 }
                 round.kept = false;
                 report.rounds.push(round);
+                report.unapplied = unapplied;
                 report.stopped = if ripple_rose { "a round raised the surface ripple: undone, stopped".into() } else { "a round made the worst view worse: undone, stopped".into() };
                 return Ok(report);
             }
             let gain = worst(&last) - worst(&round);
+            report.unapplied = unapplied;
             report.rounds.push(round.clone());
             let done = within(&round);
             let small = gain < 0.01 * worst(&last);
