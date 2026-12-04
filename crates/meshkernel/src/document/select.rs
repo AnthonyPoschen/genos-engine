@@ -1329,15 +1329,18 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 command,
                 &[
                     "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
-                    "normals", "radius",
+                    "normals", "radius", "light",
                 ],
             )?;
             let yaw = number(command, "yaw", 0.0)?;
             let pitch = number(command, "pitch", 0.0)?;
+            // A radius alone frames a close-up around center: it used to be
+            // read only with frame feature and silently ignored otherwise.
+            let default_frame = if command.get("radius").is_some() { "feature" } else { "all" };
             let framed = match command
                 .get("frame")
                 .and_then(Value::as_str)
-                .unwrap_or("all")
+                .unwrap_or(default_frame)
             {
                 "all" => mesh.frame(&std::collections::BTreeSet::new(), yaw, pitch),
                 "selection" => mesh.frame(&mesh.selection.vertices.clone(), yaw, pitch),
@@ -1361,6 +1364,9 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 }
                 other => return Err(format!("frame is all, selection or feature, not {other}")),
             };
+            if command.get("radius").is_some() && command.get("frame").and_then(Value::as_str).is_some_and(|f| f != "feature") {
+                return Err("radius frames a close-up (frame feature); with frame all or selection give extent instead".into());
+            }
             let camera = crate::shade::Camera {
                 center: vec3(command, "center", framed.center)?,
                 extent: number(command, "extent", framed.extent)?,
