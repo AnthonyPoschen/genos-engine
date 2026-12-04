@@ -1,0 +1,465 @@
+//! Document commands: inspect.
+
+#[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
+use super::*;
+
+/// The evaluator's faults as JSON.
+pub(super) fn fault_values(faults: &[crate::surface_quality::Fault]) -> Value {
+    array(
+        faults
+            .iter()
+            .map(|f| {
+                object([
+                    ("kind", string(f.kind)),
+                    ("at", array(f.at.iter().map(|x| float(*x)).collect())),
+                    ("part", f.part.clone().map_or(Value::Null, string)),
+                    ("vertices", size(f.vertices)),
+                    ("length", float(f.length)),
+                    ("peak_degrees", float(f.peak_degrees)),
+                    ("severity", string(f.severity)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// A surface-quality profile's thresholds; an unlimited count is null.
+pub(super) fn thresholds(p: &crate::surface_quality::Profile) -> Value {
+    let limit = |n: usize| {
+        if n == usize::MAX {
+            Value::Null
+        } else {
+            size(n)
+        }
+    };
+    object([
+        ("rough_degrees", float(p.rough_degrees)),
+        ("p95_degrees", float(p.p95_degrees)),
+        ("max_ridges", limit(p.max_ridges)),
+        ("max_crescents", limit(p.max_crescents)),
+        ("max_bumps", limit(p.max_bumps)),
+        ("lines_allowed", genos_json::bool(p.lines_allowed)),
+        ("band_p95_degrees", float(p.band_p95_degrees)),
+        ("max_bands", limit(p.max_bands)),
+    ])
+}
+
+/// The heat-map PNG for `surface_quality`, when `png` is given.
+pub(super) fn quality_heat(
+    mesh: &Mesh,
+    command: &Value,
+    profile: &crate::surface_quality::Profile,
+    scope: &crate::surface_quality::Scope,
+) -> Result<(), String> {
+    if let Some(path) = command.get("png").and_then(Value::as_str) {
+        let (yaw, pitch) = (number(command, "yaw", 0.0)?, number(command, "pitch", 0.0)?);
+        let mut camera = mesh.frame(&std::collections::BTreeSet::new(), yaw, pitch);
+        if command.get("center").is_some() {
+            camera.center = vec3(command, "center", [0.0; 3])?;
+            camera.extent = number(command, "extent", camera.extent)?;
+        }
+        let size = usize::try_from(count(command, "size", 768)?).unwrap_or(768);
+        let (values, top) = match command.get("heat").and_then(Value::as_str) {
+            None | Some("lumps") => (
+                mesh.roughness_at(scope.scale, scope.laplacian),
+                profile.rough_degrees * 3.0,
+            ),
+            Some("bands") => (
+                mesh.band_relief(scope.band_scale),
+                profile.band_p95_degrees.min(30.0) * 3.0,
+            ),
+            Some(other) => return Err(format!("heat is lumps or bands, not {other}")),
+        };
+        let png = mesh.heat_png(&camera, size.clamp(64, 2048), &values, top);
+        std::fs::write(path, png).map_err(|e| format!("could not write {path}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The opt-in surface-quality evaluator: a profile (organic, stylised or
+/// `hard_surface`), any threshold overridden, scoped by part, excluded
+/// parts and the mask.
+/// Narrow a quality check to the selection (`selection: true`) and/or a
+/// ball (`ball: {center, radius}`), on top of any part, so a pass on one
+/// feature is judged on that feature and not watered down by the whole mesh.
+pub(super) fn quality_region(
+    mesh: &Mesh,
+    command: &Value,
+    only: Option<std::collections::BTreeSet<u64>>,
+) -> Result<Option<std::collections::BTreeSet<u64>>, String> {
+    let mut only = only;
+    let mut narrow = |set: std::collections::BTreeSet<u64>| {
+        only = Some(match only.take() {
+            Some(old) => old.intersection(&set).copied().collect(),
+            None => set,
+        });
+    };
+    if command.get("selection").and_then(Value::as_bool) == Some(true) {
+        if mesh.selection.vertices.is_empty() {
+            return Err("selection: true, but nothing is selected".into());
+        }
+        narrow(mesh.selection.vertices.clone());
+    }
+    if let Some(ball) = command.get("ball") {
+        let center = vec3(ball, "center", [0.0; 3])?;
+        let radius = ball.get("radius").and_then(Value::as_f64).ok_or("ball is {center, radius}")?;
+        narrow(
+            mesh.model
+                .vertices
+                .iter()
+                .filter(|(_, p)| crate::vec3::length(crate::vec3::sub(**p, center)) <= radius)
+                .map(|(v, _)| *v)
+                .collect(),
+        );
+    }
+    Ok(only)
+}
+
+/// A list of `[right, up]` view offsets under `key`.
+pub(super) fn view_points(command: &Value, key: &str) -> Result<Vec<[f64; 2]>, String> {
+    command
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{key} is a list of [right, up] points"))?
+        .iter()
+        .map(|p| match p.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).as_deref() {
+            Some(&[x, y]) => Ok([x, y]),
+            _ => Err(format!("each {key} point is [right, up]")),
+        })
+        .collect()
+}
+
+pub(super) fn outline_patch_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(
+        command,
+        &["command", "outline", "parting", "parting_depth", "open", "yaw", "pitch", "center", "rings", "bulge", "depth"],
+    )?;
+    let outline = view_points(command, "outline")?;
+    let inner = if command.get("parting").is_some() {
+        crate::Inner::Parting { line: view_points(command, "parting")?, depth: number(command, "parting_depth", 0.0)? }
+    } else if let Some(f) = command.get("open").and_then(Value::as_f64) {
+        crate::Inner::Open(f)
+    } else {
+        crate::Inner::Centre
+    };
+    let bulge = match command.get("bulge") {
+        None => [0.1, 0.1],
+        Some(v) => {
+            if let Some(&[u, l]) = v.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).as_deref() {
+                [u, l]
+            } else {
+                let b = v.as_f64().ok_or("bulge is a number or [upper, lower]")?;
+                [b, b]
+            }
+        }
+    };
+    let xs: Vec<f64> = outline.iter().map(|p| p[0]).collect();
+    let width = xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min);
+    let patch = crate::OutlinePatch {
+        camera: crate::shade::Camera {
+            yaw: number(command, "yaw", 0.0)?,
+            pitch: number(command, "pitch", 0.0)?,
+            center: vec3(command, "center", [0.0; 3])?,
+            extent: 1.0,
+        },
+        outline,
+        inner,
+        rings: usize::try_from(count(command, "rings", 4)?).unwrap_or(4),
+        bulge,
+        depth: number(command, "depth", width * 0.5)?,
+    };
+    let change = mesh.outline_patch(&patch)?;
+    Ok(object([
+        ("added_faces", size(change.added_faces.len())),
+        ("removed_faces", size(change.removed_faces.len())),
+        ("added_vertices", size(change.added_vertices.len())),
+    ]))
+}
+
+pub(super) fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(
+        command,
+        &[
+            "command",
+            "profile",
+            "rough_degrees",
+            "p95_degrees",
+            "max_ridges",
+            "max_crescents",
+            "max_bumps",
+            "lines_allowed",
+            "band_p95_degrees",
+            "max_bands",
+            "band_scale",
+            "heat",
+            "part",
+            "selection",
+            "ball",
+            "exclude",
+            "skip_masked",
+            "scale",
+            "filter",
+            "png",
+            "yaw",
+            "pitch",
+            "center",
+            "extent",
+            "size",
+        ],
+    )?;
+    let mut profile = crate::surface_quality::Profile::named(
+        command
+            .get("profile")
+            .and_then(Value::as_str)
+            .unwrap_or("organic"),
+    )?;
+    profile.rough_degrees = number(command, "rough_degrees", profile.rough_degrees)?;
+    profile.p95_degrees = number(command, "p95_degrees", profile.p95_degrees)?;
+    profile.band_p95_degrees = number(command, "band_p95_degrees", profile.band_p95_degrees)?;
+    for (key, slot) in [
+        ("max_ridges", &mut profile.max_ridges),
+        ("max_crescents", &mut profile.max_crescents),
+        ("max_bumps", &mut profile.max_bumps),
+        ("max_bands", &mut profile.max_bands),
+    ] {
+        if let Some(n) = command.get(key).and_then(Value::as_u64) {
+            *slot = usize::try_from(n).unwrap_or(usize::MAX);
+        }
+    }
+    if let Some(b) = command.get("lines_allowed").and_then(Value::as_bool) {
+        profile.lines_allowed = b;
+    }
+    let mut scope = crate::surface_quality::Scope {
+        only: match command.get("part").and_then(Value::as_str) {
+            Some(name) => Some(mesh.part_vertices(name, true)?),
+            None => None,
+        },
+        skip_masked: command.get("skip_masked").and_then(Value::as_bool) == Some(true),
+        scale: number(command, "scale", 0.0)?,
+        band_scale: number(command, "band_scale", 0.0)?,
+        laplacian: match command.get("filter").and_then(Value::as_str) {
+            None | Some("taubin") => false,
+            Some("laplacian") => true,
+            Some(other) => return Err(format!("filter is taubin or laplacian, not {other}")),
+        },
+        ..crate::surface_quality::Scope::default()
+    };
+    scope.only = quality_region(mesh, command, scope.only)?;
+    if let Some(list) = command.get("exclude") {
+        for name in list.as_array().ok_or("exclude is a list of part names")? {
+            let name = name.as_str().ok_or("exclude is a list of part names")?;
+            scope.without.extend(mesh.part_vertices(name, true)?);
+        }
+    }
+    let r = mesh.surface_quality(&profile, &scope);
+    quality_heat(mesh, command, &profile, &scope)?;
+    Ok(object([
+        ("profile", string(r.profile.name.clone())),
+        ("pass", genos_json::bool(r.pass)),
+        ("scale", float(scope.scale)),
+        ("measured", size(r.measured)),
+        ("mean_degrees", float(r.mean_degrees)),
+        ("p95_degrees", float(r.p95_degrees)),
+        ("max_degrees", float(r.max_degrees)),
+        ("rough", size(r.rough)),
+        ("ridges", size(r.ridges)),
+        ("crescents", size(r.crescents)),
+        ("bumps", size(r.bumps)),
+        ("band_scale", float(r.band_scale)),
+        ("band_p95_degrees", float(r.band_p95_degrees)),
+        ("band_max_degrees", float(r.band_max_degrees)),
+        ("bands", size(r.bands)),
+        ("thresholds", thresholds(&r.profile)),
+        (
+            "faults",
+            fault_values(&r.faults),
+        ),
+    ]))
+}
+
+/// A pair from a number or `[start, end]` under `key`, if given.
+pub(super) fn pair_of(command: &Value, key: &str) -> Result<Option<[f64; 2]>, String> {
+    match command.get(key) {
+        None => Ok(None),
+        Some(Value::Array(pair)) => {
+            let n: Vec<f64> = pair.iter().filter_map(Value::as_f64).collect();
+            let [start, end] = n[..] else {
+                return Err(format!("{key} is a number or [start, end]"));
+            };
+            Ok(Some([start, end]))
+        }
+        Some(_) => {
+            let one = number(command, key, 0.0)?;
+            Ok(Some([one, one]))
+        }
+    }
+}
+
+/// A stroke's per-dab strength: `strength` as given, or `height` (the
+/// world distance a draw or inflate stroke raises its centre line, at any
+/// spacing) divided by how much the dabs build up.
+pub(super) fn stroke_strength(
+    command: &Value,
+    kind: crate::deform_ops::Brush,
+    spacing: f64,
+) -> Result<[f64; 2], String> {
+    let strength = pair_of(command, "strength")?;
+    let Some(height) = pair_of(command, "height")? else {
+        return Ok(strength.unwrap_or([0.0, 0.0]));
+    };
+    if strength.is_some() {
+        return Err("give strength or height, not both".into());
+    }
+    if !matches!(
+        kind,
+        crate::deform_ops::Brush::Draw | crate::deform_ops::Brush::Inflate
+    ) {
+        return Err("height is for draw and inflate strokes; others take strength".into());
+    }
+    let per = crate::multires::build_up(spacing, &tip_of(command)?);
+    Ok([height[0] / per, height[1] / per])
+}
+
+/// The paint mask commands; each replies with the mask's count and mean.
+pub(super) fn mask_command(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Value, String> {
+    let mut touched = 0;
+    match name {
+        "mask_paint" => {
+            only(
+                command,
+                &[
+                    "command", "center", "radius", "value", "strength", "falloff", "curve",
+                    "feather",
+                ],
+            )?;
+            touched = mesh.mask_paint(
+                vec3(command, "center", [0.0; 3])?,
+                number(command, "radius", 0.0)?,
+                number(command, "value", 1.0)?,
+                number(command, "strength", 1.0)?,
+                &tip_of(command)?,
+            )?;
+        }
+        "mask_selection" => {
+            only(command, &["command", "value"])?;
+            touched = mesh.mask_selection(number(command, "value", 1.0)?)?;
+        }
+        "mask_invert" => {
+            only(command, &["command"])?;
+            mesh.mask_invert();
+        }
+        "mask_blur" => {
+            only(command, &["command", "repeat"])?;
+            mesh.mask_blur(count(command, "repeat", 1)?)?;
+        }
+        "mask_clear" => {
+            only(command, &["command"])?;
+            mesh.mask.clear();
+        }
+        _ => only(command, &["command"])?,
+    }
+    let (masked, mean) = mesh.mask_info();
+    Ok(object([
+        ("touched", size(touched)),
+        ("masked", size(masked)),
+        ("mean", float(mean)),
+    ]))
+}
+
+/// Parts a brush must leave alone: `lock` (a list of part names) and
+/// `only` (one part: everything else is held). Held vertices are masked
+/// for the one command, then the mask is put back as it was.
+pub(super) struct Lock {
+    pub(super) held: std::collections::BTreeSet<u64>,
+    pub(super) keep: Option<std::collections::BTreeSet<u64>>,
+}
+
+impl Lock {
+    pub(super) fn of(mesh: &Mesh, command: &Value) -> Result<Self, String> {
+        let mut held = std::collections::BTreeSet::new();
+        if let Some(list) = command.get("lock") {
+            for name in list.as_array().ok_or("lock is a list of part names")? {
+                let name = name.as_str().ok_or("lock is a list of part names")?;
+                held.extend(mesh.part_vertices(name, true)?);
+            }
+        }
+        let keep = match command.get("only").and_then(Value::as_str) {
+            Some(name) => Some(mesh.part_vertices(name, true)?),
+            None => None,
+        };
+        Ok(Self { held, keep })
+    }
+
+    pub(super) fn during<T>(
+        &self,
+        mesh: &mut Mesh,
+        edit: impl FnOnce(&mut Mesh) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if self.held.is_empty() && self.keep.is_none() {
+            return edit(mesh);
+        }
+        let saved = mesh.mask.clone();
+        let ids: Vec<u64> = mesh.model.vertices.keys().copied().collect();
+        for v in ids {
+            let out = self.keep.as_ref().is_some_and(|k| !k.contains(&v));
+            if out || self.held.contains(&v) {
+                mesh.mask.insert(v, 1.0);
+            }
+        }
+        let result = edit(mesh);
+        mesh.mask = saved;
+        result
+    }
+}
+
+/// A brush tip from `falloff` (with `curve` for custom) and `feather`.
+pub(super) fn tip_of(command: &Value) -> Result<crate::tip::Tip, String> {
+    let curve: Option<Vec<f64>> = match command.get("curve") {
+        None => None,
+        Some(Value::Array(items)) => Some(
+            items
+                .iter()
+                .map(Value::as_f64)
+                .collect::<Option<Vec<f64>>>()
+                .ok_or("curve is a list of weights")?,
+        ),
+        Some(_) => return Err("curve is a list of weights".into()),
+    };
+    let falloff = match command.get("falloff").and_then(Value::as_str) {
+        Some(name) => crate::tip::Falloff::parse(name, curve.as_deref())?,
+        None if curve.is_some() => crate::tip::Falloff::parse("custom", curve.as_deref())?,
+        None => crate::tip::Falloff::Smooth,
+    };
+    crate::tip::Tip::new(falloff, number(command, "feather", 1.0)?)
+}
+
+pub(super) fn evaluate_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    let mut options = genos_meshcheck::Options::default();
+    if command.get("triangle_budget").is_some() {
+        options.triangle_budget =
+            Some(usize::try_from(count(command, "triangle_budget", 0)?).unwrap_or(usize::MAX));
+    }
+    if command.get("texture_size").is_some() {
+        options.texture_size = Some(number(command, "texture_size", 0.0)?);
+    }
+    if let (Some(inner), Some(outer)) = (
+        command.get("inner").and_then(Value::as_str),
+        command.get("outer").and_then(Value::as_str),
+    ) {
+        options.clothing = Some(genos_meshcheck::ClothingPair {
+            inner: mesh.part_vertices(inner, true)?.into_iter().collect(),
+            outer: mesh.part_vertices(outer, true)?.into_iter().collect(),
+            inner_name: inner.to_owned(),
+            outer_name: outer.to_owned(),
+        });
+    }
+    let face = command.get("face").and_then(Value::as_str).or_else(|| {
+        ["face", "head"]
+            .into_iter()
+            .find(|n| mesh.parts.contains_key(*n))
+    });
+    if let Some(name) = face {
+        options.face_vertices = Some(mesh.part_vertices(name, true)?.into_iter().collect());
+    }
+    Ok(genos_meshcheck::evaluate(&mesh.model, &options).to_json())
+}
