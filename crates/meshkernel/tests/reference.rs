@@ -42,7 +42,13 @@ fn a_matching_box_scores_near_one_at_any_scale() {
     let mut mesh = primitives::cuboid([1.0, 4.0, 1.0]).unwrap_or_default();
     let path = write("match", &picture(80, 100, [30, 10, 15, 60]));
     assert!(mesh
-        .set_reference("front", View::Front, &path, Extract::default())
+        .set_reference(
+            "front",
+            View::Front,
+            &path,
+            ("user", "user-supplied"),
+            Extract::default()
+        )
         .is_ok());
     let score = mesh.reference_score("front", None, &Window::default());
     let iou = score.map_or(0.0, |s| s.iou);
@@ -54,7 +60,13 @@ fn a_thin_box_reports_missing_pixels_in_every_band() {
     let mut mesh = primitives::cuboid([0.5, 4.0, 0.5]).unwrap_or_default();
     let path = write("thin", &picture(80, 100, [30, 10, 15, 60]));
     assert!(mesh
-        .set_reference("front", View::Front, &path, Extract::default())
+        .set_reference(
+            "front",
+            View::Front,
+            &path,
+            ("user", "user-supplied"),
+            Extract::default()
+        )
         .is_ok());
     let Ok(score) = mesh.reference_score("front", None, &Window::default()) else {
         assert_eq!("score", "failed");
@@ -81,7 +93,13 @@ fn a_zoomed_window_scores_only_its_region() {
     }
     let path = write("head", &raster::png(&rgb, 100, 100));
     assert!(mesh
-        .set_reference("front", View::Front, &path, Extract::default())
+        .set_reference(
+            "front",
+            View::Front,
+            &path,
+            ("user", "user-supplied"),
+            Extract::default()
+        )
         .is_ok());
     let low = Window {
         rect: [-0.3, 0.0, 0.3, 0.7],
@@ -104,7 +122,13 @@ fn side_view_reads_depth() {
     let mut mesh = primitives::cuboid([0.5, 4.0, 1.0]).unwrap_or_default();
     let path = write("side", &picture(80, 100, [30, 10, 15, 60]));
     assert!(mesh
-        .set_reference("side", View::Side, &path, Extract::default())
+        .set_reference(
+            "side",
+            View::Side,
+            &path,
+            ("user", "user-supplied"),
+            Extract::default()
+        )
         .is_ok());
     let iou = mesh
         .reference_score("side", None, &Window::default())
@@ -126,4 +150,40 @@ fn enclosed_background_is_filled() {
     let (w, h, cells) = extract(&raster::png(&rgb, 32, 32), Extract::default()).unwrap_or_default();
     assert_eq!((w, h), (24, 24));
     assert_eq!(cells.iter().filter(|c| **c > 0).count(), 576);
+}
+
+#[test]
+fn landmarks_find_the_neck_of_a_head_on_a_body() {
+    let mut rgb = vec![40u8; 100 * 100 * 3];
+    for y in 0..100 {
+        let half = match y {
+            0..=14 => 8,
+            15..=19 => 3,
+            _ => 15,
+        };
+        for x in 50 - half..50 + half {
+            let i = (y * 100 + x) * 3;
+            rgb[i..i + 3].copy_from_slice(&[200, 200, 205]);
+        }
+    }
+    let mut mesh = primitives::cuboid([1.0, 1.0, 1.0]).unwrap_or_default();
+    let path = write("neck", &raster::png(&rgb, 100, 100));
+    let marks = mesh
+        .set_reference(
+            "front",
+            View::Front,
+            &path,
+            ("generated: test", "own"),
+            Extract {
+                open: 0,
+                ..Extract::default()
+            },
+        )
+        .map(|r| (r.landmarks(), r.licence.clone()));
+    let Ok((marks, licence)) = marks else {
+        assert_eq!("reference", "failed");
+        return;
+    };
+    assert_eq!(licence, "own");
+    assert!((marks.neck - 0.825).abs() < 0.03, "neck {}", marks.neck);
 }

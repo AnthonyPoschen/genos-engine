@@ -1296,6 +1296,8 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     "tolerance",
                     "open",
                     "mirror",
+                    "source",
+                    "licence",
                 ],
             )?;
             let defaults = crate::reference::Extract::default();
@@ -1331,14 +1333,72 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                         .unwrap_or("front"),
                 )?,
                 text(command, "path")?,
+                (
+                    command
+                        .get("source")
+                        .and_then(Value::as_str)
+                        .unwrap_or("user"),
+                    command
+                        .get("licence")
+                        .and_then(Value::as_str)
+                        .unwrap_or("user-supplied"),
+                ),
                 options,
             )?;
             let filled = reference.cells.iter().filter(|c| **c > 0).count();
             object([
                 ("view", string(reference.view.name())),
+                ("source", string(&reference.source)),
+                ("licence", string(&reference.licence)),
                 ("width", size(reference.width)),
                 ("height", size(reference.height)),
                 ("filled", size(filled)),
+            ])
+        }
+        "reference_check" => {
+            only(command, &["command", "tolerance"])?;
+            let tolerance = number(command, "tolerance", 0.03)?;
+            let marks: Vec<(String, crate::reference::Landmarks)> = mesh
+                .references
+                .iter()
+                .map(|(name, r)| (name.clone(), r.landmarks()))
+                .collect();
+            let mut problems = Vec::new();
+            for (i, (a, la)) in marks.iter().enumerate() {
+                for (b, lb) in &marks[i + 1..] {
+                    for (what, x, y) in [
+                        ("neck", la.neck, lb.neck),
+                        ("widest upper", la.widest_upper, lb.widest_upper),
+                    ] {
+                        if (x - y).abs() > tolerance {
+                            problems.push(string(format!(
+                                "{what} is at {x:.3} in {a} but {y:.3} in {b}"
+                            )));
+                        }
+                    }
+                }
+            }
+            let references = mesh
+                .references
+                .iter()
+                .zip(&marks)
+                .map(|((name, r), (_, l))| {
+                    object([
+                        ("name", string(name)),
+                        ("view", string(r.view.name())),
+                        ("source", string(&r.source)),
+                        ("licence", string(&r.licence)),
+                        ("aspect", float(l.aspect)),
+                        ("neck", float(l.neck)),
+                        ("widest_upper", float(l.widest_upper)),
+                        ("widest_lower", float(l.widest_lower)),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            object([
+                ("consistent", genos_json::bool(problems.is_empty())),
+                ("problems", array(problems)),
+                ("references", array(references)),
             ])
         }
         "reference_score" => {

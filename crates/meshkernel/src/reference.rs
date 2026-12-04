@@ -51,6 +51,10 @@ impl View {
 pub struct Reference {
     pub view: View,
     pub path: String,
+    /// Where the image came from: `user`, a URL, or `generated: <brief>`.
+    pub source: String,
+    /// The licence it is used under, for example `user-supplied` or `CC0`.
+    pub licence: String,
     pub width: usize,
     pub height: usize,
     /// Row-major, 1 where the figure is.
@@ -362,6 +366,7 @@ impl Mesh {
         name: &str,
         view: View,
         path: &str,
+        provenance: (&str, &str),
         options: Extract,
     ) -> Result<&Reference, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("could not read {path}: {e}"))?;
@@ -369,6 +374,8 @@ impl Mesh {
         let reference = Reference {
             view,
             path: path.to_owned(),
+            source: provenance.0.to_owned(),
+            licence: provenance.1.to_owned(),
             width,
             height,
             cells,
@@ -491,6 +498,55 @@ impl Mesh {
             bands,
             cells,
         })
+    }
+}
+
+/// Where a reference's landmarks sit, in figure heights from the feet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Landmarks {
+    /// Width over height of the cropped figure.
+    pub aspect: f64,
+    /// The narrowest row between 0.75 and 0.97: the neck on a full figure,
+    /// under the chin or nose on a head.
+    pub neck: f64,
+    /// The widest row above 0.5.
+    pub widest_upper: f64,
+    /// The widest row below 0.5.
+    pub widest_lower: f64,
+}
+
+impl Reference {
+    /// Landmark heights, to check that views of one subject agree.
+    #[must_use]
+    pub fn landmarks(&self) -> Landmarks {
+        let rows = self.height.max(1);
+        let widths: Vec<usize> = (0..rows)
+            .map(|r| {
+                self.cells[r * self.width..(r + 1) * self.width]
+                    .iter()
+                    .fold(0, |n, c| n + usize::from(*c > 0))
+            })
+            .collect();
+        let v = |r: usize| 1.0 - (count(r) + 0.5) / count(rows);
+        let pick = |lo: f64, hi: f64, narrow: bool| {
+            let mut best: Option<(usize, usize)> = None;
+            for (r, w) in widths.iter().enumerate() {
+                if v(r) < lo || v(r) > hi {
+                    continue;
+                }
+                let better = best.is_none_or(|(_, b)| if narrow { *w < b } else { *w > b });
+                if better {
+                    best = Some((r, *w));
+                }
+            }
+            best.map_or(f64::midpoint(lo, hi), |(r, _)| v(r))
+        };
+        Landmarks {
+            aspect: count(self.width) / count(rows),
+            neck: pick(0.75, 0.97, true),
+            widest_upper: pick(0.5, 1.0, false),
+            widest_lower: pick(0.0, 0.5, false),
+        }
     }
 }
 
