@@ -1234,6 +1234,56 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             let change = mesh.loop_cuts(count(command, "cuts", 1)?)?;
             with_selection(mesh, &change)
         }
+        "select_shrinkwrap" => {
+            only(command, &["command", "target", "offset"])?;
+            let moved =
+                mesh.shrinkwrap(text(command, "target")?, number(command, "offset", 0.0)?)?;
+            object([("moved", size(moved))])
+        }
+        "select_to_sphere" => {
+            only(command, &["command", "factor"])?;
+            mesh.to_sphere(number(command, "factor", 1.0)?)?;
+            with_selection(mesh, &none)
+        }
+        "select_shear" => {
+            only(command, &["command", "factor", "axis", "along"])?;
+            mesh.shear(
+                number(command, "factor", 0.0)?,
+                vec3(command, "axis", [0.0, 1.0, 0.0])?,
+                vec3(command, "along", [1.0, 0.0, 0.0])?,
+            )?;
+            with_selection(mesh, &none)
+        }
+        "select_randomize" => {
+            only(command, &["command", "amount", "seed"])?;
+            mesh.randomize(
+                number(command, "amount", 0.0)?,
+                command.get("seed").and_then(Value::as_u64).unwrap_or(0),
+            )?;
+            with_selection(mesh, &none)
+        }
+        "select_array" => {
+            only(command, &["command", "count", "offset"])?;
+            let change = mesh.array_selection(
+                count(command, "count", 1)?,
+                vec3(command, "offset", [0.0; 3])?,
+            )?;
+            with_selection(mesh, &change)
+        }
+        "brush" => {
+            only(
+                command,
+                &["command", "kind", "center", "radius", "strength", "delta"],
+            )?;
+            let touched = mesh.brush(
+                crate::deform_ops::Brush::parse(text(command, "kind")?)?,
+                vec3(command, "center", [0.0; 3])?,
+                number(command, "radius", 0.0)?,
+                number(command, "strength", 0.0)?,
+                vec3(command, "delta", [0.0; 3])?,
+            )?;
+            object([("touched", size(touched))])
+        }
         "set_slot" => {
             only(
                 command,
