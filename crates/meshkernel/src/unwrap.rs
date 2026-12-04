@@ -226,7 +226,7 @@ impl Mesh {
         if gap < 1e-12 {
             return Err("it is a single point".into());
         }
-        let solved = conformal(&pieces, points.len(), [a, b], gap);
+        let solved = conformal(&pieces, &points, [a, b], gap);
         let area_uv: f64 = pieces.iter().map(|p| signed_area(&solved, p.corners)).sum();
         let mirror = if area_uv < 0.0 { -1.0 } else { 1.0 };
         let scale = (area3 / area_uv.abs().max(1e-300)).sqrt();
@@ -278,7 +278,8 @@ fn signed_area(uv: &[[f64; 2]], c: [usize; 3]) -> f64 {
 
 /// Solve for the UVs that minimise what the pieces miss being conformal,
 /// with vertex `pin[0]` at the origin and `pin[1]` at `(gap, 0)`.
-fn conformal(pieces: &[Piece], count: usize, pin: [usize; 2], gap: f64) -> Vec<[f64; 2]> {
+fn conformal(pieces: &[Piece], points: &[V3], pin: [usize; 2], gap: f64) -> Vec<[f64; 2]> {
+    let count = points.len();
     // Unknowns: u of each vertex, then v of each vertex. Pinned ones are fixed.
     let mut fixed: BTreeMap<usize, f64> = BTreeMap::new();
     fixed.insert(pin[0], 0.0);
@@ -327,14 +328,46 @@ fn conformal(pieces: &[Piece], count: usize, pin: [usize; 2], gap: f64) -> Vec<[
         }
         out
     };
-    // Conjugate gradients on the normal equations, from the pinned line.
-    let mut guess = vec![0.0; free];
-    for (column, &slot) in free_of.iter().enumerate() {
-        if slot != usize::MAX && column < count {
-            guess[slot] = gap * 0.5;
+    // A direct solve in nested dissection order; conjugate gradients on the normal equations if the factor fails.
+    let x = direct(pieces, points, &rows, &free_of, free, &rhs).unwrap_or_else(|| {
+        let mut guess = vec![0.0; free];
+        for (column, &slot) in free_of.iter().enumerate() {
+            if slot != usize::MAX && column < count {
+                guess[slot] = gap * 0.5;
+            }
         }
-    }
-    let x = conjugate(&apply, &diagonal, &rhs, guess, 20 * free + 200, 1e-20);
+        conjugate(&apply, &diagonal, &rhs, guess, 20 * free + 200, 1e-20)
+    });
     let value = |column: usize| fixed.get(&column).copied().unwrap_or_else(|| x[free_of[column]]);
     (0..count).map(|v| [value(v), value(count + v)]).collect()
+}
+
+/// The normal equations of `rows` over the free unknowns, factored in nested dissection order and solved.
+fn direct(pieces: &[Piece], points: &[V3], rows: &[Vec<(usize, f64)>], free_of: &[usize], free: usize, rhs: &[f64]) -> Option<Vec<f64>> {
+    let count = points.len();
+    let mut adjacent: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for piece in pieces {
+        for k in 0..3 {
+            let (from, to) = (piece.corners[k], piece.corners[(k + 1) % 3]);
+            adjacent[from].push(to);
+            adjacent[to].push(from);
+        }
+    }
+    let mut rank = vec![0; count];
+    for (at, vertex) in crate::sparse::dissect(points, &adjacent).into_iter().enumerate() {
+        rank[vertex] = at;
+    }
+    let mut columns: Vec<usize> = (0..free_of.len()).filter(|c| free_of[*c] != usize::MAX).collect();
+    columns.sort_by_key(|&c| (rank[c % count], c >= count));
+    let order: Vec<usize> = columns.iter().map(|&c| free_of[c]).collect();
+    let mut entries: Vec<(usize, usize, f64)> = Vec::with_capacity(rows.len() * 21);
+    for row in rows {
+        let live: Vec<(usize, f64)> = row.iter().filter(|(c, _)| free_of[*c] != usize::MAX).map(|&(c, w)| (free_of[c], w)).collect();
+        for (at, &(first, weight)) in live.iter().enumerate() {
+            for &(second, other) in &live[at..] {
+                entries.push((first, second, weight * other));
+            }
+        }
+    }
+    Some(crate::sparse::Factor::new(free, &entries, order)?.solve(rhs))
 }
