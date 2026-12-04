@@ -32,14 +32,13 @@ description: Use when improving a mesh in rounds against reference silhouettes. 
 - **Jagged detail carved on a coarser level can't be smoothed away.** After a sculpt level is raised, lids carved on the old level show a ripple, and a light smooth blurs the lids before it removes the ripple (round 4: gradient_ncc 0.290 to 0.273). Recarve the feature on the current level instead, then smooth lightly.
 - **Smooth after each group of grab or draw strokes.** A broad grab leaves a crescent ring at its edge, and a draw followed by a low-level move can leave a thin flange (a lip that sticks out like a shelf). End every group with a `brush_stroke` of kind `smooth`, strength 0.5 to 0.8, along the same path. In head rerun 2 that one stroke fixed both faults and raised the profile IoU.
 
-## Check landmarks before carving
+## Place features from the drawing, then check details
 
-**The landmark detector is untrusted** (see `docs/systems/mesh-grading.md`): on a real head scan it misplaced the nose and mouth by over half the figure height and on another it read the hairline as the eyes. Treat each landmark as a hint and confirm it on a zoomed render before moving anything; never move a feature by `delta_world` alone.
+The reference is concept art: inspiration, not a template. Don't chase pixel IoU past the proportions.
 
-Before the first carve and after any proportion change, run `reference_detail` on the front view in a face window (for a head-and-neck sheet, `[-0.3, 0.4, 0.3, 1.0]`) and read `landmarks`: the eyes, nose base, mouth and chin heights in the reference and the mesh. `delta` above 0 means the mesh's feature sits too high, and `delta_world` is how far to move it.
-
-- Put each feature at the reference's height before carving it. When several deltas share a sign, the face is too short or too long: fix that on the low level (`multires_level low`, move the lower face with a proportional radius) and let the carving follow. In head rerun 2 that one low-level move added 0.07 to the profile IoU, more than any carving round.
-- A landmark with a strength under about 0.03 is a guess. On a mesh that has no carved mouth yet, carve a light crease at the reference's height first, then read the landmark again.
+- Read feature heights off the drawing yourself (eye line, nose base, mouth, chin), ignoring guide lines and dimension marks, and put each feature at its height on the low level before carving it. When several features are off the same way, the face is too short or too long: fix that on the low level (`multires_level low`, move the lower face with a proportional radius) and let the carving follow. In head rerun 2 that one move added 0.07 to the profile IoU, more than any carving round.
+- The image landmark detector (`reference_detail` landmarks) is dropped from grading: it put eyes on a hairline and missed rows by over half a figure height. Don't move a feature by its `delta_world`.
+- Then work down the region's detail checklist from the drawing: for a face, brow ridge and arch, lid crease and almond, nostril wings, cupid's bow and philtrum, ear helix, antihelix and lobe; for hard surface, seams, rivets, bevels and greebles. A `details` grade check says whether each is present; a close-up render (`mesh-critique`) says whether it reads like the drawing.
 
 ## Know the surface before you stroke
 
@@ -52,7 +51,7 @@ Before the first carve and after any proportion change, run `reference_detail` o
 
 ## Which grade checks to trust
 
-`grade` with a pack (`grade_packs` lists them) runs validated checks on named regions and says how far each is trusted. Act only on checks marked trusted in the reply, and only for what they claim: `silhouette_*` for the outline, `lid_coverage`, `lips_attached` and `eye_loops` for structure, `chin_projection` for the chin. Surface relief, feature matches, proportion rows and landmarks are not trusted yet: read their numbers as hints and decide with a render. A passing grade never replaces the critique.
+`grade` with a pack (`grade_packs` lists them) runs validated checks on named regions and says how far each is trusted. Act only on checks marked trusted in the reply, and only for what they claim: `silhouette_*` for the outline, `details` checklists for whether listed details are present, `lid_coverage`, `lips_attached` and `eye_loops` for structure, `chin_projection` for the chin. Surface relief and the eye line are not trusted yet: read their numbers as hints and decide with a render. A passing grade never replaces the critique. Trust comes from labelled controls and injected faults (`docs/systems/mesh-grading.md`).
 
 ## Limits
 
