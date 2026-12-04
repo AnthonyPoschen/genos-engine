@@ -99,17 +99,26 @@ impl Mesh {
     /// # Errors
     /// Fewer than two points, or no path joins two of them.
     pub fn path_through(&self, points: &[[f64; 3]]) -> Result<Vec<u64>, String> {
-        self.path_through_facing(points, false)
+        self.path_through_facing(points, false, None)
     }
 
     /// [`Mesh::path_through`]; with `outward`, only through vertices that
     /// face the same way as the surface at the waypoints (normal within 80
     /// degrees of theirs), so a lip line or a seam beside an opening stays on
-    /// the outside and never cuts through the inner walls.
+    /// the outside and never cuts through the inner walls. With `corridor`,
+    /// only through vertices within that distance of the straight line
+    /// between the two waypoints of each leg, so the path cannot detour
+    /// through a layer behind the surface (the back of a mouth, the far wall
+    /// of a slot) that faces the same way.
     ///
     /// # Errors
     /// Fewer than two points, or no such path joins two of them.
-    pub fn path_through_facing(&self, points: &[[f64; 3]], outward: bool) -> Result<Vec<u64>, String> {
+    pub fn path_through_facing(
+        &self,
+        points: &[[f64; 3]],
+        outward: bool,
+        corridor: Option<f64>,
+    ) -> Result<Vec<u64>, String> {
         if points.len() < 2 {
             return Err("a path needs at least two points".into());
         }
@@ -124,11 +133,17 @@ impl Mesh {
             }
             let facing = unit(crate::vec3::add(self.vertex_normal(pair[0]), self.vertex_normal(pair[1])))
                 .unwrap_or([0.0; 3]);
-            let leg = if outward {
-                self.shortest_path_where(pair[0], pair[1], |v| dot(self.vertex_normal(v), facing) > 0.17)?
-            } else {
-                self.shortest_path(pair[0], pair[1])?
+            let at = |v: u64| self.model.vertices.get(&v).copied().unwrap_or([0.0; 3]);
+            let (a, b) = (at(pair[0]), at(pair[1]));
+            let near_line = |v: u64| {
+                corridor.is_none_or(|width| {
+                    let along = sub(b, a);
+                    let t = (dot(sub(at(v), a), along) / dot(along, along).max(1e-24)).clamp(0.0, 1.0);
+                    length(sub(at(v), crate::vec3::lerp(a, b, t))) <= width
+                })
             };
+            let faces_out = |v: u64| !outward || dot(self.vertex_normal(v), facing) > 0.17;
+            let leg = self.shortest_path_where(pair[0], pair[1], |v| near_line(v) && faces_out(v))?;
             path.extend(leg.into_iter().skip(1));
         }
         Ok(path)

@@ -1325,7 +1325,8 @@ fn loop_edge(mesh: &Mesh, command: &Value) -> Result<[u64; 2], String> {
 fn select_path(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
     let path = if command.get("points").is_some() {
         let outward = command.get("outward").and_then(Value::as_bool) == Some(true);
-        mesh.path_through_facing(&point_list(command, "points")?, outward)?
+        let corridor = command.get("corridor").and_then(Value::as_f64);
+        mesh.path_through_facing(&point_list(command, "points")?, outward, corridor)?
     } else {
         let from = command.get("from").and_then(Value::as_u64).ok_or("path needs from and to (vertex ids) or points")?;
         let to = command.get("to").and_then(Value::as_u64).ok_or("path needs to, a vertex id")?;
@@ -1542,6 +1543,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     "to",
                     "points",
                     "outward",
+                    "corridor",
                     "max_turn",
                 ],
             )?;

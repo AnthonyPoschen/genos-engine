@@ -66,8 +66,8 @@ fn a_path_by_vertex_ids_is_accepted() {
     assert!(edges(&reply) >= 1, "select by path took from and to: {reply:?}");
 }
 
-/// A path across a slot pushed into a sphere goes round the slot with
-/// `outward`, instead of down its inner walls.
+/// A path across a slot pushed into a sphere keeps to the outer surface with
+/// `outward` and `corridor`, instead of going down the slot's walls.
 #[test]
 fn an_outward_path_stays_on_the_surface_facing_like_its_ends() {
     let mut docs = Documents::new();
@@ -80,7 +80,7 @@ fn an_outward_path_stays_on_the_surface_facing_like_its_ends() {
     ] {
         assert!(go(&mut docs, c).is_ok(), "{c}");
     }
-    let path = r#"{"command":"select","by":"path","mode":"edge","points":[[-0.2,0,0.45],[0.2,0,0.45]],"outward":true}"#;
+    let path = r#"{"command":"select","by":"path","mode":"edge","points":[[-0.2,0,0.45],[0.2,0,0.45]],"outward":true,"corridor":0.15}"#;
     let reply = go(&mut docs, path);
     let Ok(reply) = reply else { return assert!(reply.is_ok(), "{reply:?}") };
     let low = reply
