@@ -90,6 +90,11 @@ impl Surface {
         Self { triangles }
     }
 
+    /// Whether it holds no triangles.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.triangles.is_empty()
+    }
+
     /// The nearest point on the frozen surface whose triangle faces within
     /// 90° of `facing`.
     pub(crate) fn project(&self, p: V3, facing: V3) -> V3 {
