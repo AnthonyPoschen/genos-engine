@@ -1,164 +1,30 @@
-//! Open native documents: a [`Mesh`] with a revision, an author journal and
-//! undo, edited by command objects.
+//! Open native documents: a [`Mesh`] held in a [`genos_docstore::Store`], so it
+//! has a revision, an author journal and undo, edited by command objects.
 //!
 //! A command is `{"command": "extrude_faces", "faces": [6], "distance": 1}`.
-//! A list of up to 1024 runs as one edit: the first refusal puts the mesh
-//! back as it was, and the revision moves once, by one. A list of reads
-//! (`describe`, `read`) changes nothing and records nothing. Undo gives back
-//! the mesh as it was before the last edit (a copy, so it is exact), up to
-//! [`HISTORY`] edits deep. The record is `docs/systems/mesh-kernel.md`.
+//! The store runs a list of them as one edit and undoes exactly; this module
+//! says what each command does to a mesh. The record is `docs/systems/mesh-kernel.md`.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
-use genos_json::{array, bool as json_bool, float, int, object, string, Value};
+use genos_docstore::{Editable, Store};
+use genos_json::{array, float, int, object, string, Value};
 use genos_meshcheck::topology;
 
 use crate::surface::Projection;
 use crate::{primitives, Change, Mesh};
 
-/// How many edits can be undone.
-pub const HISTORY: usize = 64;
-/// The most commands in one list.
-pub const BATCH: usize = 1024;
-
-/// One recorded edit.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
-    pub author: String,
-    pub commands: Vec<String>,
-    pub before: u64,
-    pub after: u64,
-}
-
-struct Document {
-    mesh: Mesh,
-    revision: u64,
-    journal: Vec<Entry>,
-    history: Vec<Mesh>,
-}
+pub use genos_docstore::{Entry, BATCH, HISTORY};
 
 /// The native documents held open, by name.
-#[derive(Default)]
-pub struct Documents {
-    open: BTreeMap<String, Document>,
-}
+pub type Documents = Store<Mesh>;
 
-impl Documents {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+impl Editable for Mesh {
+    const KIND: &'static str = "native document";
+
+    fn run(&mut self, command: &Value) -> Result<(String, Value), String> {
+        run(self, command)
     }
-
-    /// Open `mesh` as `name`, at revision 1.
-    ///
-    /// # Errors
-    /// The name is empty or already open.
-    pub fn open(&mut self, name: &str, mesh: Mesh) -> Result<u64, String> {
-        if name.is_empty() {
-            return Err("a document needs a name".into());
-        }
-        if self.open.contains_key(name) {
-            return Err(format!("{name} is already open"));
-        }
-        self.open.insert(name.to_owned(), Document { mesh, revision: 1, journal: Vec::new(), history: Vec::new() });
-        Ok(1)
-    }
-
-    /// # Errors
-    /// The document is not open.
-    pub fn close(&mut self, name: &str) -> Result<(), String> {
-        self.open.remove(name).map(|_| ()).ok_or_else(|| not_open(name))
-    }
-
-    #[must_use]
-    pub fn holds(&self, name: &str) -> bool {
-        self.open.contains_key(name)
-    }
-
-    #[must_use]
-    pub fn names(&self) -> Vec<String> {
-        self.open.keys().cloned().collect()
-    }
-
-    /// # Errors
-    /// The document is not open.
-    pub fn revision(&self, name: &str) -> Result<u64, String> {
-        self.get(name).map(|d| d.revision)
-    }
-
-    /// # Errors
-    /// The document is not open.
-    pub fn journal(&self, name: &str) -> Result<Vec<Entry>, String> {
-        self.get(name).map(|d| d.journal.clone())
-    }
-
-    /// Run a command or a list as one edit.
-    ///
-    /// # Errors
-    /// The document is not open, `expect` is not its revision, a command is
-    /// refused (the mesh is then as it was), or the list is empty or over [`BATCH`].
-    pub fn execute(&mut self, name: &str, author: &str, request: &Value, expect: Option<u64>) -> Result<Value, String> {
-        let doc = self.open.get_mut(name).ok_or_else(|| not_open(name))?;
-        if let Some(want) = expect {
-            if want != doc.revision {
-                return Err(format!("{name} is at revision {}, not {want}; read it again", doc.revision));
-            }
-        }
-        let (list, many) = match request.as_array() {
-            Some(items) => (items, true),
-            None => (std::slice::from_ref(request), false),
-        };
-        if list.is_empty() || list.len() > BATCH {
-            return Err(format!("send 1 to {BATCH} commands"));
-        }
-        let before = doc.mesh.clone();
-        let mut replies = Vec::new();
-        let mut names = Vec::new();
-        for (at, command) in list.iter().enumerate() {
-            match run(&mut doc.mesh, command) {
-                Ok((label, reply)) => {
-                    names.push(label);
-                    replies.push(reply);
-                }
-                Err(err) => {
-                    doc.mesh = before;
-                    let label = command.get("command").and_then(Value::as_str).unwrap_or("?");
-                    return Err(format!("command {} ({label}): {err}; nothing changed", at + 1));
-                }
-            }
-        }
-        if doc.mesh != before {
-            doc.history.push(before);
-            if doc.history.len() > HISTORY {
-                doc.history.remove(0);
-            }
-            doc.journal.push(Entry { author: author.to_owned(), commands: names, before: doc.revision, after: doc.revision + 1 });
-            doc.revision += 1;
-        }
-        Ok(if many { object([("replies", array(replies))]) } else { replies.into_iter().next().unwrap_or(Value::Null) })
-    }
-
-    /// Give back the mesh as it was before the last edit.
-    ///
-    /// # Errors
-    /// The document is not open or has no edit to undo.
-    pub fn undo(&mut self, name: &str, author: &str) -> Result<Value, String> {
-        let doc = self.open.get_mut(name).ok_or_else(|| not_open(name))?;
-        let previous = doc.history.pop().ok_or("nothing to undo")?;
-        doc.mesh = previous;
-        doc.journal.push(Entry { author: author.to_owned(), commands: vec!["undo".into()], before: doc.revision, after: doc.revision + 1 });
-        doc.revision += 1;
-        Ok(object([("undone", json_bool(true))]))
-    }
-
-    fn get(&self, name: &str) -> Result<&Document, String> {
-        self.open.get(name).ok_or_else(|| not_open(name))
-    }
-}
-
-fn not_open(name: &str) -> String {
-    format!("{name} is not an open native document")
 }
 
 /// A mesh to open: `{}` is empty, `{"primitive": {...}}` is a primitive and
