@@ -50,7 +50,7 @@ pub fn initialize_result(params: &Value) -> Value {
         (
             "instructions",
             json::string(
-                "Read and edit the live scene at genos://scene. A handle stays the same until that object is removed.",
+                "Read and edit the live scene at genos://scene. A handle stays the same until that object is removed. Before editing meshes, load the agent skills in the genos-engine repository: skills/mesh-editing/SKILL.md first, skills/session-retro/SKILL.md at the end (index: skills/README.md).",
             ),
         ),
     ])

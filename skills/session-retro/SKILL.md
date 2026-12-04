@@ -1,0 +1,27 @@
+---
+name: session-retro
+description: Use at the end of every session that drove genos-engine tools, live or in a cloud agent. Write a compact retro, then turn it into skill text changes and tool or parameter changes, each scored on calls needed and on evaluated quality before and after.
+---
+
+# Session retro
+
+## Write it (five lines or fewer per heading)
+
+- **Where a skill misled:** the skill, the line, what happened instead.
+- **Wasted calls:** the step, how many calls it took, how many it should have taken.
+- **Missing or awkward tools:** a command or parameter you wanted, and the workaround you used.
+- **Scores:** the first and last values of each metric in the session.
+
+## Feed two loops
+
+1. **Skill text.** Edit the SKILL.md that misled you, or add the pitfall to the skill that owns that step. Keep the advice general enough to reuse, and include the concrete case.
+2. **Tools.** Add or fix the command or parameter in the engine, with a test, in a small PR. Update the tool description in `crates/debug/src/commands.rs` and the system doc.
+
+## Score each change
+
+For each change, record:
+
+- the calls needed for the same task, before and after;
+- the evaluation (IoU per view and region, or the critique's high-severity count), before and after.
+
+Keep a change only if it cuts calls without lowering quality, or raises quality. Put the before and after in the PR body.

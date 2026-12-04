@@ -1,0 +1,11 @@
+{
+  "name": "genos-engine",
+  "owner": { "name": "Anthony Poschen", "email": "zanven42@gmail.com" },
+  "plugins": [
+    {
+      "name": "genos-engine",
+      "source": ".",
+      "description": "Genos Engine agent skills: mesh editing, references, hill-climbing, critique and retros."
+    }
+  ]
+}

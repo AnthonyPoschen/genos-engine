@@ -1,0 +1,9 @@
+{
+  "name": "genos-engine",
+  "displayName": "Genos Engine",
+  "version": "0.1.0",
+  "description": "Skills for agents that drive the Genos Engine MCP tools: mesh editing, references, scored hill-climbing, self-critique and session retros.",
+  "author": { "name": "Anthony Poschen", "email": "zanven42@gmail.com" },
+  "repository": "https://github.com/AnthonyPoschen/genos-engine",
+  "keywords": ["genos", "mesh", "modelling", "mcp", "game-engine"]
+}
