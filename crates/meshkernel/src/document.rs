@@ -3047,14 +3047,38 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             object([("feature_edges", size(mesh.live_feature_edges().len())), ("zone_vertices", size(mesh.feature_zone().len()))])
         }
         "layer_along" => {
-            only(command, &["command", "points", "height", "width", "soft"])?;
-            let layer = crate::Layer {
-                height: number(command, "height", 0.0)?,
-                width: number(command, "width", 0.0)?,
-                soft: number(command, "soft", 1.0)?,
+            only(command, &["command", "points", "height", "width", "soft", "height_mm", "width_mm", "shoulder_mm"])?;
+            let millimetres = ["height_mm", "width_mm", "shoulder_mm"].iter().any(|k| command.get(*k).is_some());
+            let layer = if millimetres {
+                if ["height", "width", "soft"].iter().any(|k| command.get(*k).is_some()) {
+                    return Err("give height_mm, width_mm and shoulder_mm, or the older height, width and soft, not both".into());
+                }
+                // Millimetres, the whole width: a 4 mm wide strip is flat
+                // 2 mm each side of the path, then eases to nothing over
+                // the shoulder.
+                let width = number(command, "width_mm", 0.0)? * 0.0005;
+                let shoulder = number(command, "shoulder_mm", width * 2000.0)? * 0.001;
+                crate::Layer { height: number(command, "height_mm", 0.0)? * 0.001, width, soft: shoulder / width.max(1e-12) }
+            } else {
+                crate::Layer {
+                    height: number(command, "height", 0.0)?,
+                    width: number(command, "width", 0.0)?,
+                    soft: number(command, "soft", 1.0)?,
+                }
             };
+            let before = mesh.model.vertices.clone();
             let moved = mesh.layer_along(&point_list(command, "points")?, layer)?;
-            object([("moved", size(moved))])
+            let peak = mesh
+                .model
+                .vertices
+                .iter()
+                .filter_map(|(v, p)| before.get(v).map(|q| crate::vec3::length(crate::vec3::sub(*p, *q))))
+                .fold(0.0, f64::max);
+            object([
+                ("moved", size(moved)),
+                ("peak_mm", float(peak * 1000.0)),
+                ("reach_mm", float(layer.width * (1.0 + layer.soft.max(0.0)) * 1000.0)),
+            ])
         }
         "select_slide" => {
             only(command, &["command", "direction", "amount"])?;
