@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::tip::Tip;
 use crate::select::{Mode, SetOp};
+use crate::tip::Tip;
 use crate::vec3::{add, centroid, dot, length, newell, scale, sub, unit, V3};
 use crate::{Change, Mesh};
 
