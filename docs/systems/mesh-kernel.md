@@ -54,3 +54,18 @@ After each operation a closed mesh is still closed and consistently wound. The t
 - Saving a native document to a workspace or to the source format (ADR 0044).
 - An inverse per `Change`, so one named earlier edit can be undone.
 - Booleans and subdivision (stage 11). In the UV stage: a smarter cut than the plane across the longest direction (it fits spheres and other round shapes; a long thin mesh with a bend is cut crudely), island rotation and hole filling in the pack, a faster solver (the conjugate gradient steps of the first conformal map grow with the island's width), and island margins in texels.
+
+## Reference silhouettes
+
+`reference_set` loads a front or side image and cuts out the figure: the
+pixels that differ from the crop's top-left colour by more than `tolerance`,
+opened by `open` pixels to drop guide lines, keeping the largest connected
+region, cropped tight. `reference_score` aligns by figure height: the mesh's
+bounds and the reference's foreground are each one unit tall, feet at `v = 0`,
+centred at `u = 0`. It reports IoU over a window (default the whole figure;
+pass a smaller `window` to zoom on the head, hands or boots), and per
+horizontal band the pixels the mesh is missing (grow there) and has in excess
+(shrink there). That is the hill-climb metric: make an edit, rescore, undo when
+the IoU falls. Silhouettes don't see features inside the outline (eyes, mouth
+in a front view); those need a side profile or a depth reference.
+

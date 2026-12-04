@@ -139,7 +139,7 @@ impl Mesh {
         out
     }
 
-    fn part_faces(&self, part: &str) -> Result<Vec<u64>, String> {
+    pub(crate) fn part_faces(&self, part: &str) -> Result<Vec<u64>, String> {
         let vertices = self.part_vertices(part, true)?;
         Ok(self
             .model

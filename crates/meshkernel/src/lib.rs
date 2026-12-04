@@ -26,6 +26,7 @@ mod pack;
 pub mod parts;
 pub mod primitives;
 pub mod raster;
+pub mod reference;
 pub mod select;
 pub mod skin;
 mod solve;
@@ -63,6 +64,8 @@ pub struct Mesh {
     pub selection: select::Selection,
     /// Clothing slots, inside to outside.
     pub slots: BTreeMap<String, layers::Slot>,
+    /// Reference silhouettes to align and score against, by name.
+    pub references: BTreeMap<String, reference::Reference>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -92,6 +95,7 @@ impl Mesh {
             parts: BTreeMap::new(),
             selection: select::Selection::default(),
             slots: BTreeMap::new(),
+            references: BTreeMap::new(),
         }
     }
 

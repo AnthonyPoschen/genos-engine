@@ -1284,6 +1284,118 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             )?;
             object([("touched", size(touched))])
         }
+        "reference_set" => {
+            only(
+                command,
+                &[
+                    "command",
+                    "name",
+                    "view",
+                    "path",
+                    "crop",
+                    "tolerance",
+                    "open",
+                    "mirror",
+                ],
+            )?;
+            let defaults = crate::reference::Extract::default();
+            let crop = if command.get("crop").is_some() {
+                let numbers: Vec<usize> = ids(command, "crop")?
+                    .into_iter()
+                    .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+                    .collect();
+                let [left, top, across, down] = numbers[..] else {
+                    return Err("crop is [x, y, width, height]".to_owned());
+                };
+                Some([left, top, across, down])
+            } else {
+                None
+            };
+            let options = crate::reference::Extract {
+                crop,
+                tolerance: u8::try_from(count(
+                    command,
+                    "tolerance",
+                    u32::from(defaults.tolerance),
+                )?)
+                .map_err(|_| "tolerance is 0 to 255".to_owned())?,
+                open: usize::try_from(count(command, "open", 1)?).unwrap_or(1),
+                mirror: command.get("mirror").and_then(Value::as_bool) == Some(true),
+            };
+            let reference = mesh.set_reference(
+                text(command, "name")?,
+                crate::reference::View::parse(
+                    command
+                        .get("view")
+                        .and_then(Value::as_str)
+                        .unwrap_or("front"),
+                )?,
+                text(command, "path")?,
+                options,
+            )?;
+            let filled = reference.cells.iter().filter(|c| **c > 0).count();
+            object([
+                ("view", string(reference.view.name())),
+                ("width", size(reference.width)),
+                ("height", size(reference.height)),
+                ("filled", size(filled)),
+            ])
+        }
+        "reference_score" => {
+            only(
+                command,
+                &["command", "name", "part", "window", "rows", "bands", "png"],
+            )?;
+            let mut window = crate::reference::Window::default();
+            if let Some(items) = command.get("window").and_then(Value::as_array) {
+                let n: Vec<f64> = items.iter().filter_map(Value::as_f64).collect();
+                let [u0, v0, u1, v1] = n[..] else {
+                    return Err("window is [u0, v0, u1, v1] in figure heights".to_owned());
+                };
+                if u1 <= u0 || v1 <= v0 {
+                    return Err("window needs u1 > u0 and v1 > v0".to_owned());
+                }
+                window.rect = [u0, v0, u1, v1];
+            }
+            window.rows = usize::try_from(count(command, "rows", 256)?)
+                .unwrap_or(256)
+                .clamp(8, 2048);
+            window.bands = usize::try_from(count(command, "bands", 16)?).unwrap_or(16);
+            let score = mesh.reference_score(
+                text(command, "name")?,
+                command.get("part").and_then(Value::as_str),
+                &window,
+            )?;
+            let bands = score
+                .bands
+                .iter()
+                .map(|b| {
+                    object([
+                        ("top", float(b.top)),
+                        ("bottom", float(b.bottom)),
+                        ("iou", float(b.iou)),
+                        ("reference", size(b.reference)),
+                        ("mesh", size(b.mesh)),
+                        ("missing", size(b.missing)),
+                        ("excess", size(b.excess)),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            let mut reply = object([
+                ("iou", float(score.iou)),
+                ("width", size(score.width)),
+                ("height", size(score.height)),
+                ("bands", array(bands)),
+            ]);
+            if let Some(path) = command.get("png").and_then(Value::as_str) {
+                std::fs::write(path, score.png())
+                    .map_err(|e| format!("could not write {path}: {e}"))?;
+                if let Value::Object(pairs) = &mut reply {
+                    pairs.push(("png".to_owned(), string(path)));
+                }
+            }
+            reply
+        }
         "set_slot" => {
             only(
                 command,
