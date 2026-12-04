@@ -102,3 +102,15 @@ In a front view the reply also lists face landmarks: the heights of the eyes, th
 ## Saving a document
 
 Documents live in the server's memory, so a restart loses them. `save` with a `path` writes the whole document as JSON (`format: genos-mesh-document`, `version: 1`): the model with its UVs, objects, bones and weights, seams, parts, the selection, clothing slots, reference silhouettes with their source and licence, and a multires level with the other level and its rest positions. `load` with a `path` replaces the open document with a saved one, as one undoable edit. The journal isn't saved, so after a load, undo stops at the load. Open an empty native document first (`native: {}`), then `load`.
+
+## Surface quality (opt-in)
+
+`surface_quality` measures how clean a surface is, for the caller to judge; it is a tool, not a rule, and nothing runs it by default (it is not part of `evaluate`). A crease is a fault on skin and the point of a panel line, so the caller picks what to measure and what counts.
+
+- **Relief.** The surface is compared with a copy of itself low-passed at `scale` (world units, default 4% of the mesh's bounding-box diagonal): Taubin smoothing for about `(scale / edge)²` passes keeps forms broader than the scale and removes lumps up to it. Each vertex's residual height along the copy's normal, less the residual's own slow trend, becomes a slope in degrees, `atan(|r| / (scale / 2))`. `filter: laplacian` uses plain smoothing instead, which also removes slow ripples that Taubin's pass band keeps, at the cost of flagging strongly curved forms; scope it to broad skin.
+- **Faults.** Vertices rougher than `rough_degrees` join into runs: long and thin is a `ridge` (a stroke's edge), long and bowed a `crescent` (the rim of a broad dab), short a `bump`. Each fault has its centre, part, size, peak and a severity.
+- **Profiles.** `organic` (rough 3°, p95 1.5°, no ridges or crescents, 2 bumps), `stylised` (6°, 3°, 4 ridges, 1 crescent, 6 bumps) and `hard_surface` (10°, long runs allowed: creases and panel lines are meant). Any threshold can be given instead.
+- **Scope.** `part` measures one part, `exclude` leaves parts out, `skip_masked` leaves out masked vertices, so deliberate creases, wrinkles and features being rebuilt are not counted.
+- **Heat map.** `png` (with `yaw`, `pitch`, optional `center` and `extent`, `size`) paints relief over the clay render, clay through yellow to red at three times `rough_degrees`.
+
+On the head proof, with the face masked out, the stroked head (r5-2) fails the organic profile and the cleaned head passes (p95 0.12°, no faults).

@@ -612,6 +612,152 @@ fn vec3(value: &Value, key: &str, default: [f64; 3]) -> Result<[f64; 3], String>
     }
 }
 
+/// The evaluator's faults as JSON.
+fn fault_values(faults: &[crate::surface_quality::Fault]) -> Value {
+    array(
+                faults
+                    .iter()
+                    .map(|f| {
+                        object([
+                            ("kind", string(f.kind)),
+                            ("at", array(f.at.iter().map(|x| float(*x)).collect())),
+                            ("part", f.part.clone().map_or(Value::Null, string)),
+                            ("vertices", size(f.vertices)),
+                            ("length", float(f.length)),
+                            ("peak_degrees", float(f.peak_degrees)),
+                            ("severity", string(f.severity)),
+                        ])
+                    })
+                    .collect(),
+    )
+}
+
+/// The heat-map PNG for `surface_quality`, when `png` is given.
+fn quality_heat(
+    mesh: &Mesh,
+    command: &Value,
+    profile: &crate::surface_quality::Profile,
+    scope: &crate::surface_quality::Scope,
+) -> Result<(), String> {
+    if let Some(path) = command.get("png").and_then(Value::as_str) {
+        let (yaw, pitch) = (number(command, "yaw", 0.0)?, number(command, "pitch", 0.0)?);
+        let mut camera = mesh.frame(&std::collections::BTreeSet::new(), yaw, pitch);
+        if command.get("center").is_some() {
+            camera.center = vec3(command, "center", [0.0; 3])?;
+            camera.extent = number(command, "extent", camera.extent)?;
+        }
+        let size = usize::try_from(count(command, "size", 768)?).unwrap_or(768);
+        let values = mesh.roughness_at(scope.scale, scope.laplacian);
+        let png = mesh.heat_png(&camera, size.clamp(64, 2048), &values, profile.rough_degrees * 3.0);
+        std::fs::write(path, png).map_err(|e| format!("could not write {path}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The opt-in surface-quality evaluator: a profile (organic, stylised or
+/// `hard_surface`), any threshold overridden, scoped by part, excluded
+/// parts and the mask.
+fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(
+        command,
+        &[
+            "command",
+            "profile",
+            "rough_degrees",
+            "p95_degrees",
+            "max_ridges",
+            "max_crescents",
+            "max_bumps",
+            "lines_allowed",
+            "part",
+            "exclude",
+            "skip_masked",
+            "scale",
+            "filter",
+            "png",
+            "yaw",
+            "pitch",
+            "center",
+            "extent",
+            "size",
+        ],
+    )?;
+    let mut profile = crate::surface_quality::Profile::named(
+        command.get("profile").and_then(Value::as_str).unwrap_or("organic"),
+    )?;
+    profile.rough_degrees = number(command, "rough_degrees", profile.rough_degrees)?;
+    profile.p95_degrees = number(command, "p95_degrees", profile.p95_degrees)?;
+    for (key, slot) in [
+        ("max_ridges", &mut profile.max_ridges),
+        ("max_crescents", &mut profile.max_crescents),
+        ("max_bumps", &mut profile.max_bumps),
+    ] {
+        if let Some(n) = command.get(key).and_then(Value::as_u64) {
+            *slot = usize::try_from(n).unwrap_or(usize::MAX);
+        }
+    }
+    if let Some(b) = command.get("lines_allowed").and_then(Value::as_bool) {
+        profile.lines_allowed = b;
+    }
+    let mut scope = crate::surface_quality::Scope {
+        only: match command.get("part").and_then(Value::as_str) {
+            Some(name) => Some(mesh.part_vertices(name, true)?),
+            None => None,
+        },
+        skip_masked: command.get("skip_masked").and_then(Value::as_bool) == Some(true),
+        scale: number(command, "scale", 0.0)?,
+        laplacian: match command.get("filter").and_then(Value::as_str) {
+            None | Some("taubin") => false,
+            Some("laplacian") => true,
+            Some(other) => return Err(format!("filter is taubin or laplacian, not {other}")),
+        },
+        ..crate::surface_quality::Scope::default()
+    };
+    if let Some(list) = command.get("exclude") {
+        for name in list.as_array().ok_or("exclude is a list of part names")? {
+            let name = name.as_str().ok_or("exclude is a list of part names")?;
+            scope.without.extend(mesh.part_vertices(name, true)?);
+        }
+    }
+    let r = mesh.surface_quality(&profile, &scope);
+    quality_heat(mesh, command, &profile, &scope)?;
+    let limit = |n: usize| {
+        if n == usize::MAX {
+            Value::Null
+        } else {
+            size(n)
+        }
+    };
+    Ok(object([
+        ("profile", string(r.profile.name.clone())),
+        ("pass", genos_json::bool(r.pass)),
+        ("scale", float(scope.scale)),
+        ("measured", size(r.measured)),
+        ("mean_degrees", float(r.mean_degrees)),
+        ("p95_degrees", float(r.p95_degrees)),
+        ("max_degrees", float(r.max_degrees)),
+        ("rough", size(r.rough)),
+        ("ridges", size(r.ridges)),
+        ("crescents", size(r.crescents)),
+        ("bumps", size(r.bumps)),
+        (
+            "thresholds",
+            object([
+                ("rough_degrees", float(r.profile.rough_degrees)),
+                ("p95_degrees", float(r.profile.p95_degrees)),
+                ("max_ridges", limit(r.profile.max_ridges)),
+                ("max_crescents", limit(r.profile.max_crescents)),
+                ("max_bumps", limit(r.profile.max_bumps)),
+                ("lines_allowed", genos_json::bool(r.profile.lines_allowed)),
+            ]),
+        ),
+        (
+            "faults",
+            fault_values(&r.faults),
+        ),
+    ]))
+}
+
 /// The paint mask commands; each replies with the mask's count and mean.
 fn mask_command(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Value, String> {
     let mut touched = 0;
@@ -1444,6 +1590,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             ))?;
             object([("touched", size(touched))])
         }
+        "surface_quality" => surface_quality_command(mesh, command)?,
         "mask_paint" | "mask_selection" | "mask_invert" | "mask_blur" | "mask_clear"
         | "mask_info" => mask_command(mesh, name, command)?,
         "reference_set" => {

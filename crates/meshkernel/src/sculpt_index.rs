@@ -141,7 +141,7 @@ impl SculptIndex {
     }
 
     /// Vertex ids within `r` of `p` at their current positions, ascending.
-    fn within(&self, mesh: &Mesh, p: V3, r: f64) -> Vec<u64> {
+    pub(crate) fn within(&self, mesh: &Mesh, p: V3, r: f64) -> Vec<u64> {
         let (lo, hi) = (
             floors(sub(p, [r; 3]), self.cell),
             floors(add(p, [r; 3]), self.cell),

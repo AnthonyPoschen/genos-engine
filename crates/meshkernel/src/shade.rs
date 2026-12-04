@@ -198,7 +198,7 @@ impl Mesh {
     }
 }
 
-fn raster(out: &mut Shaded, facing: &mut [bool], tri: [([f64; 3], V3); 3]) {
+pub(crate) fn raster(out: &mut Shaded, facing: &mut [bool], tri: [([f64; 3], V3); 3]) {
     let p = tri.map(|t| t.0);
     let area =
         (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
