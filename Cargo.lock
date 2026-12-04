@@ -475,6 +475,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-meshkernel"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+ "genos-meshcheck",
+]
+
+[[package]]
 name = "genos-nav"
 version = "0.1.0"
 
@@ -571,6 +579,7 @@ dependencies = [
  "genos-load",
  "genos-math",
  "genos-mcp",
+ "genos-meshkernel",
  "genos-render",
  "genos-scene",
  "genos-scene-lib",

@@ -3,6 +3,7 @@
 //! `mesh_doc_undo`.
 //!
 //! A document is a mesh-workbench workspace an agent holds open under a name,
+//! or a native mesh (`native` in `mesh_doc_open`, edited by `genos-meshkernel`),
 //! with its own revision, journal and undo. A command goes to one named
 //! document and never reaches another, whatever the viewer shows. The binary
 //! supplies the documents (it links mesh-workbench, ADR 0042); this module is
@@ -57,12 +58,15 @@ mod tools {
 
     use genos_mcp::json::{self, Value};
 
-    use super::{MeshDocuments, OpenMeshDocuments};
+    use genos_meshkernel::document::{starting_mesh, Documents};
+
+    use super::{JournalEntry, MeshDocuments, OpenMeshDocuments};
 
     static OPEN: Mutex<Option<Box<dyn MeshDocuments>>> = Mutex::new(None);
+    static NATIVE: Mutex<Option<Documents>> = Mutex::new(None);
 
     const AUTHOR: &str = "agent";
-    const OPEN_ARGS: [&str; 2] = ["name", "workspace"];
+    const OPEN_ARGS: [&str; 3] = ["name", "workspace", "native"];
     const NAME_ARGS: [&str; 1] = ["name"];
     const COMMAND_ARGS: [&str; 4] = ["name", "command", "author", "expect_revision"];
     const UNDO_ARGS: [&str; 2] = ["name", "author"];
@@ -103,12 +107,112 @@ mod tools {
         if !TOOLS.contains(&tool) {
             return None;
         }
+        let mut native = NATIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let native = native.get_or_insert_with(Documents::new);
+        let name = args.get("name").and_then(Value::as_str);
+        let is_native = match tool {
+            "mesh_doc_open" => args.get("native").is_some(),
+            "mesh_docs" => false,
+            _ => name.is_some_and(|name| native.holds(name)),
+        };
+        if is_native {
+            return Some(dispatch_native(native, tool, args));
+        }
         let Some(opener) = opener else {
+            if tool == "mesh_docs" {
+                return Some(dispatch_native(native, tool, args));
+            }
             return Some(Err(format!("{tool}: this program does not link mesh-workbench; use genos-mesh")));
         };
         let mut held = OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let documents = held.get_or_insert_with(opener);
-        Some(dispatch(documents.as_mut(), tool, args))
+        if tool == "mesh_doc_open" && name.is_some_and(|name| native.holds(name)) {
+            return Some(Err(format!("{} is open as a native document", name.unwrap_or_default())));
+        }
+        let mut reply = dispatch(documents.as_mut(), tool, args);
+        if let (Ok(Value::Object(fields)), "mesh_docs") = (&mut reply, tool) {
+            if let (Some((_, Value::Array(listed))), Ok(Value::Object(more))) = (fields.first_mut(), dispatch_native(native, tool, args)) {
+                if let Some((_, Value::Array(extra))) = more.into_iter().next() {
+                    listed.extend(extra);
+                }
+            }
+        }
+        Some(reply)
+    }
+
+    fn journal_value(name: String, revision: u64, entries: Vec<JournalEntry>) -> Value {
+        let entries = entries
+            .into_iter()
+            .map(|entry| {
+                object([
+                    ("author", json::string(entry.author)),
+                    ("commands", json::array(entry.commands.into_iter().map(json::string).collect())),
+                    ("before", number(entry.before)),
+                    ("after", number(entry.after)),
+                ])
+            })
+            .collect();
+        object([("name", json::string(name)), ("revision", number(revision)), ("entries", json::array(entries))])
+    }
+
+    /// The tools on the native documents.
+    fn dispatch_native(native: &mut Documents, tool: &str, args: &Value) -> Result<Value, String> {
+        match tool {
+            "mesh_docs" => {
+                only(tool, args, &[])?;
+                let listed = native
+                    .names()
+                    .into_iter()
+                    .map(|name| native.revision(&name).map(|revision| object([("name", json::string(name)), ("revision", number(revision)), ("kind", json::string("native"))])))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(object([("documents", json::array(listed))]))
+            }
+            "mesh_doc_open" => {
+                only(tool, args, &OPEN_ARGS)?;
+                if args.get("workspace").is_some() {
+                    return Err("mesh_doc_open takes workspace or native, not both".into());
+                }
+                let name = required(tool, args, "name")?;
+                let mesh = starting_mesh(args.get("native").unwrap_or(&Value::Null))?;
+                let revision = native.open(&name, mesh)?;
+                Ok(object([("name", json::string(name)), ("revision", number(revision)), ("kind", json::string("native"))]))
+            }
+            "mesh_doc_close" => {
+                only(tool, args, &NAME_ARGS)?;
+                let name = required(tool, args, "name")?;
+                native.close(&name)?;
+                Ok(object([("closed", json::string(name))]))
+            }
+            "mesh_doc_journal" => {
+                only(tool, args, &NAME_ARGS)?;
+                let name = required(tool, args, "name")?;
+                let entries = native
+                    .journal(&name)?
+                    .into_iter()
+                    .map(|e| JournalEntry { author: e.author, commands: e.commands, before: e.before, after: e.after })
+                    .collect();
+                Ok(journal_value(name.clone(), native.revision(&name)?, entries))
+            }
+            "mesh_doc_command" => {
+                only(tool, args, &COMMAND_ARGS)?;
+                let name = required(tool, args, "name")?;
+                let command = args.get("command").ok_or("mesh_doc_command needs command: one command object, or a list of them")?;
+                let author = text(args, "author")?.unwrap_or_else(|| AUTHOR.to_owned());
+                let expect = match args.get("expect_revision") {
+                    None => None,
+                    Some(value) => Some(value.as_u64().ok_or("expect_revision is a revision number")?),
+                };
+                let reply = native.execute(&name, &author, command, expect)?;
+                Ok(object([("document", json::string(name.clone())), ("revision", number(native.revision(&name)?)), ("reply", reply)]))
+            }
+            _ => {
+                only(tool, args, &UNDO_ARGS)?;
+                let name = required(tool, args, "name")?;
+                let author = text(args, "author")?.unwrap_or_else(|| AUTHOR.to_owned());
+                let reply = native.undo(&name, &author)?;
+                Ok(object([("document", json::string(name.clone())), ("revision", number(native.revision(&name)?)), ("reply", reply)]))
+            }
+        }
     }
 
     fn dispatch(documents: &mut dyn MeshDocuments, tool: &str, args: &Value) -> Result<Value, String> {
@@ -139,18 +243,7 @@ mod tools {
                 let name = required(tool, args, "name")?;
                 let entries = documents.journal(&name)?;
                 let revision = documents.revision(&name)?;
-                let entries = entries
-                    .into_iter()
-                    .map(|entry| {
-                        object([
-                            ("author", json::string(entry.author)),
-                            ("commands", json::array(entry.commands.into_iter().map(json::string).collect())),
-                            ("before", number(entry.before)),
-                            ("after", number(entry.after)),
-                        ])
-                    })
-                    .collect();
-                Ok(object([("name", json::string(name)), ("revision", number(revision)), ("entries", json::array(entries))]))
+                Ok(journal_value(name, revision, entries))
             }
             "mesh_doc_command" => {
                 only(tool, args, &COMMAND_ARGS)?;
@@ -261,8 +354,50 @@ mod tools {
         #[test]
         fn another_tool_is_not_ours_and_a_program_without_mesh_workbench_says_so() {
             assert!(run(None, "mesh_view", &json::object([])).is_none());
-            let refused = run(None, "mesh_docs", &json::object([])).expect("ours").expect_err("no opener");
+            let refused = run(None, "mesh_doc_open", &json::parse(r#"{"name":"w","workspace":"/tmp/w"}"#).expect("json")).expect("ours").expect_err("no opener");
             assert!(refused.contains("genos-mesh"), "{refused}");
+        }
+
+        fn ask(opener: Option<OpenMeshDocuments>, tool: &str, args: &str) -> Result<Value, String> {
+            run(opener, tool, &json::parse(args).expect("json")).expect("ours")
+        }
+
+        #[test]
+        fn a_native_document_opens_edits_journals_and_undoes_without_mesh_workbench() {
+            let opened = ask(None, "mesh_doc_open", r#"{"name":"n1","native":{"primitive":{"kind":"cuboid","size":[2,2,2]}}}"#).expect("open");
+            assert_eq!(opened.get("kind").and_then(Value::as_str), Some("native"));
+            let edit = ask(None, "mesh_doc_command", r#"{"name":"n1","author":"claude","command":{"command":"extrude_faces","faces":[6],"distance":1}}"#).expect("edit");
+            assert_eq!(edit.get("revision").and_then(Value::as_u64), Some(2));
+            let described = ask(None, "mesh_doc_command", r#"{"name":"n1","command":{"command":"describe"}}"#).expect("describe");
+            let reply = described.get("reply").expect("reply");
+            assert_eq!(reply.get("faces").and_then(Value::as_u64), Some(10));
+            let journal = ask(None, "mesh_doc_journal", r#"{"name":"n1"}"#).expect("journal");
+            assert_eq!(journal.get("entries").and_then(Value::as_array).map(<[Value]>::len), Some(1));
+            let undone = ask(None, "mesh_doc_undo", r#"{"name":"n1"}"#).expect("undo");
+            assert_eq!(undone.get("revision").and_then(Value::as_u64), Some(3));
+            let listed = ask(None, "mesh_docs", "{}").expect("list");
+            assert!(listed.get("documents").and_then(Value::as_array).is_some_and(|d| d.iter().any(|e| e.get("name").and_then(Value::as_str) == Some("n1"))));
+            let both = ask(None, "mesh_doc_open", r#"{"name":"n2","workspace":"/tmp/x","native":{}}"#).expect_err("both");
+            assert!(both.contains("not both"), "{both}");
+            let typo = ask(None, "mesh_doc_command", r#"{"name":"n1","command":{"command":"extrude_faces","face":[6]}}"#).expect_err("typo");
+            assert!(typo.contains("no field face"), "{typo}");
+            ask(None, "mesh_doc_close", r#"{"name":"n1"}"#).expect("close");
+        }
+
+        #[test]
+        fn native_and_mesh_workbench_documents_share_a_list_and_never_a_name() {
+            let opener: OpenMeshDocuments = || Box::new(Fake::default());
+            ask(Some(opener), "mesh_doc_open", r#"{"name":"wb","workspace":"/tmp/wb"}"#).expect("workbench");
+            ask(Some(opener), "mesh_doc_open", r#"{"name":"nat","native":{}}"#).expect("native");
+            let listed = ask(Some(opener), "mesh_docs", "{}").expect("list");
+            let names: Vec<&str> = listed.get("documents").and_then(Value::as_array).unwrap_or(&[]).iter().filter_map(|d| d.get("name").and_then(Value::as_str)).collect();
+            assert!(names.contains(&"wb") && names.contains(&"nat"), "{names:?}");
+            let clash = ask(Some(opener), "mesh_doc_open", r#"{"name":"nat","workspace":"/tmp/other"}"#).expect_err("clash");
+            assert!(clash.contains("native"), "{clash}");
+            let edit = ask(Some(opener), "mesh_doc_command", r#"{"name":"wb","command":{"command":"cube"}}"#).expect("wb edit");
+            assert_eq!(edit.get("revision").and_then(Value::as_u64), Some(2));
+            let native_rev = ask(Some(opener), "mesh_doc_command", r#"{"name":"nat","command":{"command":"describe"}}"#).expect("native read");
+            assert_eq!(native_rev.get("revision").and_then(Value::as_u64), Some(1));
         }
     }
 }

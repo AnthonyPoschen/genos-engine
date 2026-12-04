@@ -9,6 +9,7 @@ members = [
     "crates/assets",
     "crates/meshbench",
     "crates/meshcheck",
+    "crates/meshkernel",
     "crates/scene-program",
     "crates/mesh",
     "crates/bake",
