@@ -127,6 +127,25 @@ impl Brush {
     }
 }
 
+/// How [`Mesh::follow_surface`] snaps a moved vertex back.
+#[derive(Clone, Debug)]
+pub struct Follow {
+    /// 0 leaves the move alone, 1 lands on the old surface.
+    pub strength: f64,
+    /// Least dot of a target's normal with the vertex's normal.
+    pub min_dot: f64,
+    /// How many edges from the vertex a target triangle may start.
+    pub rings: usize,
+    /// Vertices that neither snap nor serve as a target.
+    pub exclude: BTreeSet<u64>,
+}
+
+impl Default for Follow {
+    fn default() -> Self {
+        Self { strength: 1.0, min_dot: 0.6, rings: 8, exclude: BTreeSet::new() }
+    }
+}
+
 impl Mesh {
     fn selected_or_error(&self) -> Result<Vec<u64>, String> {
         if self.selection.vertices.is_empty() {
@@ -139,43 +158,89 @@ impl Mesh {
     /// surface, then `offset` out along that face's normal, as Blender's
     /// Carry the vertices a transform just moved back onto the surface as it
     /// was before the move (`before`, every vertex's old position): each
-    /// moved vertex goes `strength` (0 to 1) of the way to the nearest point
-    /// of the old surface. A feature widened or slid across a curved
-    /// surface then wraps round the curve instead of standing off it as a
-    /// shelf. Relief the move carried is pulled to the old surface too, so
-    /// use it for slides and spreads, not for pushing a mass out. Returns
-    /// how many vertices it moved.
+    /// moved vertex goes `follow.strength` (0 to 1) of the way to the nearest
+    /// point of the old surface that it may snap to. A feature widened or
+    /// slid across a curved surface then wraps round the curve instead of
+    /// standing off it as a shelf.
+    ///
+    /// A target triangle counts only when (1) its old normal agrees with the
+    /// vertex's old normal (`dot` at least `follow.min_dot`), so an inner
+    /// wall or the far side of an opening is never taken, (2) it lies within
+    /// `follow.rings` edges of the vertex, so a surface that merely passes
+    /// nearby is never taken, and (3) it touches no `follow.exclude` vertex.
+    /// Excluded vertices are not snapped either. Relief the move carried is
+    /// pulled to the old surface too, so use it for slides and spreads, not
+    /// for pushing a mass out. Returns how many vertices it moved.
     ///
     /// # Errors
-    /// A strength outside 0 to 1.
-    pub fn follow_surface(&mut self, before: &std::collections::BTreeMap<u64, V3>, strength: f64) -> Result<usize, String> {
-        if !(0.0..=1.0).contains(&strength) {
+    /// A strength outside 0 to 1, or a `min_dot` outside -1 to 1.
+    pub fn follow_surface(&mut self, before: &BTreeMap<u64, V3>, follow: &Follow) -> Result<usize, String> {
+        if !(0.0..=1.0).contains(&follow.strength) {
             return Err("follow is a strength from 0 to 1".into());
         }
-        let mut tris: Vec<[V3; 3]> = Vec::new();
+        if !(-1.0..=1.0).contains(&follow.min_dot) {
+            return Err("follow min_dot is from -1 to 1".into());
+        }
+        let mut tris: Vec<([V3; 3], V3, [u64; 3])> = Vec::new();
+        let mut around: BTreeMap<u64, V3> = BTreeMap::new();
+        let mut near: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
         for c in self.model.faces.values() {
             let pts: Vec<V3> = c.iter().filter_map(|v| before.get(v).copied()).collect();
+            if pts.len() != c.len() {
+                continue;
+            }
+            let n = newell(&pts);
+            for (i, v) in c.iter().enumerate() {
+                let slot = around.entry(*v).or_insert([0.0; 3]);
+                *slot = add(*slot, n);
+                near.entry(*v).or_default().insert(c[(i + 1) % c.len()]);
+                near.entry(c[(i + 1) % c.len()]).or_default().insert(*v);
+            }
+            let flat = unit(n).unwrap_or([0.0; 3]);
             for k in 1..pts.len().saturating_sub(1) {
-                tris.push([pts[0], pts[k], pts[k + 1]]);
+                tris.push(([pts[0], pts[k], pts[k + 1]], flat, [c[0], c[k], c[k + 1]]));
             }
         }
         let moved: Vec<(u64, V3)> = self
             .model
             .vertices
             .iter()
-            .filter(|(id, p)| before.get(id).is_some_and(|q| length(sub(**p, *q)) > 1e-12))
+            .filter(|(id, p)| !follow.exclude.contains(id) && before.get(id).is_some_and(|q| length(sub(**p, *q)) > 1e-12))
             .map(|(id, p)| (*id, *p))
             .collect();
+        let mut snapped = Vec::new();
         for (id, p) in &moved {
+            let Some(normal) = around.get(id).and_then(|n| unit(*n)) else { continue };
+            let mut reach: BTreeSet<u64> = BTreeSet::from([*id]);
+            let mut edge = vec![*id];
+            for _ in 0..follow.rings {
+                let mut next = Vec::new();
+                for v in &edge {
+                    for w in near.get(v).into_iter().flatten() {
+                        if reach.insert(*w) {
+                            next.push(*w);
+                        }
+                    }
+                }
+                edge = next;
+            }
             let nearest = tris
                 .iter()
-                .map(|t| closest_on_triangle(*p, *t))
+                .filter(|(_, n, ids)| {
+                    dot(*n, normal) >= follow.min_dot
+                        && ids.iter().any(|v| reach.contains(v))
+                        && !ids.iter().any(|v| follow.exclude.contains(v))
+                })
+                .map(|(t, _, _)| closest_on_triangle(*p, *t))
                 .min_by(|a, b| length(sub(*a, *p)).total_cmp(&length(sub(*b, *p))));
             if let Some(q) = nearest {
-                self.model.vertices.insert(*id, add(*p, scale(sub(q, *p), strength)));
+                snapped.push((*id, add(*p, scale(sub(q, *p), follow.strength))));
             }
         }
-        Ok(moved.len())
+        for (id, p) in &snapped {
+            self.model.vertices.insert(*id, *p);
+        }
+        Ok(snapped.len())
     }
 
     /// Shrinkwrap (nearest surface point). Returns how many moved.
