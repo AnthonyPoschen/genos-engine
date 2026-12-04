@@ -197,6 +197,7 @@ fn proportional_move_falls_off_with_distance() {
     let prop = Proportional {
         radius: 2.0,
         falloff: Falloff::Linear,
+        connected: true,
     };
     assert!(mesh.move_selection([0.0, 1.0, 0.0], Some(prop)).is_ok());
     let height = |x: f64, z: f64| {
@@ -335,6 +336,7 @@ fn the_same_calls_give_the_same_mesh() {
             Some(Proportional {
                 radius: 1.0,
                 falloff: Falloff::Smooth,
+                connected: true,
             }),
         )
         .ok();

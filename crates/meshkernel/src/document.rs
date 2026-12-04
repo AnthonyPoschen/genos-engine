@@ -1211,6 +1211,7 @@ fn proportional_of(command: &Value) -> Result<Option<crate::select::Proportional
         falloff: crate::select::Falloff::parse(
             p.get("falloff").and_then(Value::as_str).unwrap_or("smooth"),
         )?,
+        connected: p.get("connected").and_then(Value::as_bool) != Some(false),
     }))
 }
 
