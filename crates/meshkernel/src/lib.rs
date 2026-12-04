@@ -31,6 +31,7 @@ pub mod layers;
 mod local_subdivide;
 pub mod mask;
 pub mod multires;
+pub mod outline_fit;
 mod pack;
 pub mod parts;
 pub mod primitives;

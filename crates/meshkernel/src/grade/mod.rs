@@ -19,6 +19,7 @@ pub mod core;
 pub mod corpus;
 pub mod drawing;
 pub mod feature;
+pub mod form;
 pub mod harness;
 pub mod inventory;
 pub mod lines;
@@ -42,6 +43,18 @@ pub struct Region {
     pub ball: Option<(V3, f64)>,
     /// Then drop these parts' vertices.
     pub exclude: Vec<String>,
+    /// View the region's outline is measured in (degrees). Ignored by
+    /// evaluators that don't need a view.
+    pub yaw: f64,
+    pub pitch: f64,
+    /// The traced reference outline in this view, `[right, up]` in world
+    /// units about the view centre. Empty when the region has no outline
+    /// (an `outline_fit` check is then not applicable).
+    pub outline: Vec<[f64; 2]>,
+    /// Half the view square, when set; otherwise the region's ball radius
+    /// or a frame of the region's vertices.
+    pub view_center: Option<V3>,
+    pub view_radius: Option<f64>,
 }
 
 impl Region {
@@ -143,10 +156,29 @@ impl Region {
             )),
             _ => return Err("a ball region gives both center and radius".into()),
         };
+        let num = |key: &str, default: f64| -> Result<f64, String> {
+            match v.get(key) {
+                None => Ok(default),
+                Some(n) => n.as_f64().ok_or(format!("{key} is a number")),
+            }
+        };
+        let view_center = match v.get("view_center") {
+            None => None,
+            Some(c) => Some(vec3_of(c).ok_or("view_center is three numbers")?),
+        };
+        let view_radius = match v.get("view_radius") {
+            None => None,
+            Some(r) => Some(r.as_f64().ok_or("view_radius is a number")?),
+        };
         Ok(Self {
             parts: names("parts")?,
             ball,
             exclude: names("exclude")?,
+            yaw: num("yaw", 0.0)?,
+            pitch: num("pitch", 0.0)?,
+            outline: form::points(v.get("outline"))?,
+            view_center,
+            view_radius,
         })
     }
 }
@@ -340,6 +372,9 @@ pub fn evaluator(kind: &str, params: &Value) -> Result<Box<dyn Evaluator>, Strin
     if let Some(e) = feature::build(kind, params)? {
         return Ok(e);
     }
+    if let Some(e) = form::build(kind, params)? {
+        return Ok(e);
+    }
     Err(format!(
         "no evaluator called {kind}; known: {}",
         known().join(", ")
@@ -354,6 +389,7 @@ pub fn known() -> Vec<&'static str> {
     all.extend_from_slice(feature::KINDS);
     all.extend_from_slice(inventory::KINDS);
     all.extend_from_slice(profile::KINDS);
+    all.extend_from_slice(form::KINDS);
     all
 }
 
@@ -422,15 +458,43 @@ pub fn pack(name: &str) -> Result<Pack, String> {
 }
 
 /// Run every check whose region is in `regions`. Each result is the check
-/// and its verdict, or why it couldn't say.
+/// and its verdict, or why it couldn't say. A `details` check on a region
+/// whose `outline_fit` did not pass is flagged: detail ticks count only
+/// when the region's gross-form criterion passes.
 #[must_use]
 pub fn grade<'a>(
     mesh: &Mesh,
     checks: &'a [Check],
     regions: &BTreeMap<String, Region>,
 ) -> Vec<(&'a Check, Result<Verdict, Cannot>)> {
-    checks
+    let mut results: Vec<(&'a Check, Result<Verdict, Cannot>)> = checks
         .iter()
         .filter_map(|c| regions.get(&c.region).map(|r| (c, c.run(mesh, r, regions))))
-        .collect()
+        .collect();
+    // Detail checklist ticks count only when the region's gross-form
+    // criterion passes. A details check on a region whose outline_fit
+    // flagged or failed is itself flagged, even if every item was present.
+    let form_failed: BTreeSet<String> = results
+        .iter()
+        .filter(|(c, r)| {
+            c.evaluator == "outline_fit"
+                && match r {
+                    Ok(v) => v.flagged,
+                    Err(Cannot::Failed(_)) => true,
+                    Err(Cannot::Unmet(_)) => false,
+                }
+        })
+        .map(|(c, _)| c.region.clone())
+        .collect();
+    for (check, result) in &mut results {
+        if check.evaluator != "details" || !form_failed.contains(&check.region) {
+            continue;
+        }
+        if let Ok(v) = result {
+            v.flagged = true;
+            v.readings.push(("form_blocked".into(), 1.0));
+            v.note = format!("gross form failed; detail ticks do not count ({})", v.note);
+        }
+    }
+    results
 }
