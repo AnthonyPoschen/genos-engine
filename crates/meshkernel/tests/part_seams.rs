@@ -88,7 +88,7 @@ fn check_reports_a_mismatched_an_open_and_a_broken_seam() {
     if let Err(e) = base.add_part_seam("neck", "cap", ROOT, &ring) {
         panic!("{e}");
     }
-    assert!(base.seam_faults().is_empty());
+    assert_eq!(base.seam_faults(), Vec::new());
     let kinds = |m: &Mesh| m.seam_faults().iter().map(|f| f.kind).collect::<Vec<_>>();
 
     let mut lost = base.clone();
