@@ -42,6 +42,18 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 - **Verify automatic landmarks before acting on them.** A detector's landmark delta is a hint. Compare it with the photos and the subject's standard proportions before moving a feature by it.
 - **Subdivide where detail goes.** Before cutting a feature, `select_subdivide` the patch around it, so the rim has enough vertices to take the shape (an eye opening needs about 16 rim vertices).
 
+## Detail type to tool
+
+`docs/systems/mesh-tool-coverage.md` is the map from detail type to tool. Find the operator for the detail, use its command, and check its status first. A missing or partial operator is a retro item, not a reason to fake the detail with brushes. The common cases:
+
+| Detail | Tools |
+|---|---|
+| Opening (eye, mouth, nostril, vent) | `select` by normal ∩ region, `select_inset_region`, `select_extrude` (`round_outline`), `select_outline_loop` + `select_loop_profile` for its rim |
+| Rim that varies (helix, lip line, arch lip, leaf edge) | `select_loop_profile` (`relative`, `toward`) |
+| Ridge, fold or crease (brow ridge, lid crease, philtrum) | `select_loop_profile` height on a loop, or the crease brush; `select_smooth` with `fade` after |
+| Mass and proportion | `select_move` / `select_scale` / `select_rotate` with `proportional`, `select_shrinkwrap` |
+| Panel seam, rivet row, greeble | Missing: see the coverage doc's retro section. Use `select_bisect` + `select_inset` + `select_array` as stopgaps, and log it in the retro |
+
 ## Detail passes: one region at a time against its reference
 
 2D references are inspiration, not blueprints. Ignore their guide lines and dimensions. Capture every key detail they show, then judge each one by eye.
