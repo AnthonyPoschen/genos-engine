@@ -260,41 +260,47 @@
      "region": "eye_l",
      "faults": [
       "lid_missing",
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     },
     {
      "region": "eye_r",
      "faults": [
       "lid_missing",
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     },
     {
      "region": "lip_upper",
      "faults": [
       "detached",
-      "feature_shape"
+      "feature_shape",
+      "mouth_shape"
      ]
     },
     {
      "region": "lip_lower",
      "faults": [
       "detached",
-      "feature_shape"
+      "feature_shape",
+      "mouth_shape"
      ]
     },
     {
      "region": "nostril_l",
      "faults": [
       "detached",
-      "feature_shape"
+      "feature_shape",
+      "nose_shape"
      ]
     },
     {
      "region": "ear_l",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "ear_shape"
      ]
     }
    ]
@@ -378,34 +384,39 @@
      "region": "eye_l",
      "faults": [
       "lid_missing",
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     },
     {
      "region": "eye_r",
      "faults": [
       "lid_missing",
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     },
     {
      "region": "lip_upper",
      "faults": [
       "detached",
-      "feature_shape"
+      "feature_shape",
+      "mouth_shape"
      ]
     },
     {
      "region": "lip_lower",
      "faults": [
       "detached",
-      "feature_shape"
+      "feature_shape",
+      "mouth_shape"
      ]
     },
     {
      "region": "ear_l",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "ear_shape"
      ]
     }
    ]
@@ -468,7 +479,8 @@
     {
      "region": "eye_l",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     }
    ]
@@ -556,25 +568,29 @@
     {
      "region": "nose",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "nose_shape"
      ]
     },
     {
      "region": "mouth",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "mouth_shape"
      ]
     },
     {
      "region": "ear_l",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "ear_shape"
      ]
     },
     {
      "region": "ear_r",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "ear_shape"
      ]
     },
     {
@@ -586,7 +602,8 @@
     {
      "region": "eye_l",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     }
    ]
