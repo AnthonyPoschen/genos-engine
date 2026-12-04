@@ -1507,6 +1507,16 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             mesh.revert_to(text(command, "name")?)?;
             checkpoint_json(mesh)
         }
+        "checkpoint_prune" => {
+            only(command, &["command", "keep"])?;
+            let keep = usize::try_from(count(command, "keep", 5)?).unwrap_or(usize::MAX);
+            let dropped = mesh.prune_checkpoints(keep);
+            let mut reply = checkpoint_json(mesh);
+            if let Value::Object(pairs) = &mut reply {
+                pairs.push(("dropped".to_owned(), size(dropped)));
+            }
+            reply
+        }
         "checkpoint_list" => {
             only(command, &["command"])?;
             checkpoint_json(mesh)

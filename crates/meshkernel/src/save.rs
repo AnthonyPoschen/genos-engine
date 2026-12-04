@@ -170,7 +170,7 @@ fn checkpoints_value(mesh: &Mesh) -> Value {
                     ("note", string(&c.note)),
                     ("score", c.score.map_or(Value::Null, float)),
                     ("order", id(c.order)),
-                    ("mesh", mesh_value(&c.mesh)),
+                    ("mesh", c.mesh.as_ref().map_or(Value::Null, |m| mesh_value(m))),
                 ])
             })
             .collect(),
@@ -185,7 +185,10 @@ fn checkpoints_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
             mesh.checkpoints.insert(
                 text(c, "name")?,
                 crate::checkpoint::Checkpoint {
-                    mesh: Box::new(mesh_from(c.get("mesh").ok_or("a checkpoint has no mesh")?)?),
+                    mesh: match c.get("mesh") {
+                        None | Some(Value::Null) => None,
+                        Some(m) => Some(Box::new(mesh_from(m)?)),
+                    },
                     parent: optional("parent"),
                     note: optional("note").unwrap_or_default(),
                     score: c.get("score").and_then(Value::as_f64),
