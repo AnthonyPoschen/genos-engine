@@ -42,7 +42,9 @@ pub(super) struct Image {
     pub width: usize,
     pub height: usize,
     pub rgb: Vec<[f32; 3]>,
-    /// Pixels a face covers.
+    pub depth: Vec<f32>,
+    /// Pixels a face covers. The tests read this; the view uses the image itself.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tests check how many pixels a face covers"))]
     pub covered: usize,
 }
 
@@ -185,7 +187,7 @@ pub(super) fn render(snapshot: &MeshSnapshot, picture: &Picture, size: [usize; 2
         for pair in 1..points.len().saturating_sub(1) {
             triangles += 1;
             if triangles > TRIANGLE_BUDGET {
-                return Image { width, height, rgb, covered };
+                return Image { width, height, rgb, depth, covered };
             }
             let tri = [points[0], points[pair], points[pair + 1]];
             let normal = (tri[1].0 - tri[0].0).cross(tri[2].0 - tri[0].0);
@@ -234,7 +236,7 @@ pub(super) fn render(snapshot: &MeshSnapshot, picture: &Picture, size: [usize; 2
             }
         }
     }
-    Image { width, height, rgb, covered }
+    Image { width, height, rgb, depth, covered }
 }
 
 /// The image as rectangles from `area`'s corner: one per run of equal colour in

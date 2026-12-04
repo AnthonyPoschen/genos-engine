@@ -1,11 +1,13 @@
-//! The mesh viewer: a floating panel over the viewport that shows one open
-//! mesh document, read only.
+//! The mesh viewer: a full-screen mode that shows one open mesh document, read only.
 //!
-//! The panel draws the document with its own orbit camera. Wire, bone, weight
-//! and seam overlays are switches, and a list gives each check's result. The
-//! window polls the document's revision every frame, so an agent's edit lands
-//! in the panel the frame after it is made. Nothing here edits the document: a
-//! person looks, an agent edits through `mesh_doc_command`.
+//! Opening it takes over the whole editor window. The document has its own
+//! orbit camera, a filled shaded picture, and overlays for wire, bones,
+//! weights and seams. The check list and extra overlays stay hidden until a
+//! toggle opens them. Escape or the close button returns to the main editor
+//! and puts the scene camera and the selection back. The window polls the
+//! document's revision every frame, so an agent's edit lands the frame after
+//! it is made. Nothing here edits the document: a person looks, an agent
+//! edits through `mesh_doc_command`.
 //!
 //! The editor does not link the mesh stack. The program hands it a
 //! [`MeshSource`], three functions over plain data.
@@ -14,8 +16,10 @@ use genos_scene::MeshSnapshot;
 use genos_ui::Rect;
 
 use super::live::OrbitCamera;
+use super::viewer_bones::BoneFocus;
 use super::viewer_shade::{self, PreviewMaterial};
 use super::{inside, Editor};
+use genos_ecs::SceneHandle;
 
 /// Where the editor reads open mesh documents.
 #[derive(Clone, Copy)]
@@ -52,6 +56,7 @@ pub(super) struct Overlays {
 }
 
 /// One open viewer.
+#[expect(clippy::struct_excessive_bools, reason = "view switches and pointer state stay independent")]
 pub(super) struct Viewer {
     pub doc: String,
     pub snapshot: MeshSnapshot,
@@ -73,10 +78,29 @@ pub(super) struct Viewer {
     pub solid: bool,
     /// What the fill draws every face with.
     pub material: PreviewMaterial,
-    /// The last fill: what it was made for, its rectangles, and the pixels it covers.
-    shaded: Option<(ShadeKey, Vec<genos_ui::Paint>, usize)>,
+    /// The last fill: what it was made for, its rectangles, the pixels it covers, and its depth.
+    shaded: Option<Shaded>,
     /// How many times the fill was made since the viewer opened.
     pub renders: u32,
+    /// Show every bone's name, not only the hovered one.
+    pub names: bool,
+    /// The extra overlays popover is open.
+    pub more: bool,
+    /// The check list drawer is open.
+    pub checks_open: bool,
+    pub selected: Option<u32>,
+    pub hovered: Option<u32>,
+    pub pointer: [f32; 2],
+    /// Where a press on the picture began, until it becomes an orbit or a click.
+    pub press: Option<[f32; 2]>,
+}
+
+/// The scene camera and selection as they were when the view opened.
+#[derive(Clone, Debug)]
+pub(super) struct ViewerRestore {
+    pub camera: super::live::OrbitCamera,
+    pub selection: Option<SceneHandle>,
+    pub extra: Vec<SceneHandle>,
 }
 
 /// What a fill was made for. Any change to these draws it again.
@@ -88,6 +112,13 @@ struct ShadeKey {
     material: PreviewMaterial,
 }
 
+struct Shaded {
+    key: ShadeKey,
+    paints: Vec<genos_ui::Paint>,
+    depth: Vec<f32>,
+    size: [usize; 2],
+}
+
 impl Viewer {
     fn new(snapshot: MeshSnapshot) -> Self {
         let mut viewer = Self {
@@ -96,7 +127,7 @@ impl Viewer {
             snapshot,
             camera: OrbitCamera { target: super::Vec3::new(0.0, 0.0, 0.0), yaw: 0.7, pitch: -0.45, distance: 3.0 },
             radius: 1.0,
-            overlays: Overlays { wire: false, bones: true, weights: true, seams: true },
+            overlays: Overlays { wire: false, bones: true, weights: false, seams: false },
             fresh: 0,
             updates: 0,
             error: None,
@@ -105,6 +136,13 @@ impl Viewer {
             material: PreviewMaterial::default(),
             shaded: None,
             renders: 0,
+            names: false,
+            more: false,
+            checks_open: false,
+            selected: None,
+            hovered: None,
+            pointer: [0.0, 0.0],
+            press: None,
         };
         viewer.fit();
         viewer
@@ -128,15 +166,24 @@ impl Viewer {
             size: [area.w, area.h],
             material: self.material,
         };
-        if self.shaded.as_ref().is_none_or(|(made, _, _)| *made != key) {
+        if self.shaded.as_ref().is_none_or(|made| made.key != key) {
             let size = [viewer_shade::cells(area.w), viewer_shade::cells(area.h)];
             let picture = camera.picture(viewer_shade::float(size[0]), viewer_shade::float(size[1]));
             let image = viewer_shade::render(&self.snapshot, &picture, size, &self.material);
             let paints = viewer_shade::paints(&image, area);
-            self.shaded = Some((key, paints, image.covered));
+            self.shaded = Some(Shaded { key, paints, depth: image.depth, size });
             self.renders += 1;
         }
-        self.shaded.as_ref().map_or(&[], |(_, paints, _)| paints.as_slice())
+        self.shaded.as_ref().map_or(&[], |made| made.paints.as_slice())
+    }
+
+    /// The fill's depth buffer, once [`Self::solid_paints`] has run for this size.
+    pub(super) fn shade_depth(&self) -> Option<(&[f32], [usize; 2])> {
+        self.shaded.as_ref().map(|made| (made.depth.as_slice(), made.size))
+    }
+
+    pub(super) fn focus(&self) -> BoneFocus {
+        BoneFocus { hovered: self.hovered, selected: self.selected }
     }
 
     pub(super) fn zoom(&mut self, wheel: f32) {
@@ -162,48 +209,86 @@ impl Viewer {
     }
 }
 
-/// The buttons on the panel's tool row, and the rows it keeps.
+/// The floating chrome over the full-screen picture.
 pub(super) struct Layout {
-    pub panel: Rect,
+    /// The whole window, which is also the picture.
+    pub area: Rect,
     pub title: Rect,
     pub close: Rect,
+    /// Always-visible view switches, plus View, Checks and Close.
     pub buttons: Vec<(&'static str, &'static str, Rect)>,
-    pub area: Rect,
+    /// Extra overlays, only when the View popover is open.
+    pub more: Vec<(&'static str, &'static str, Rect)>,
+    pub more_box: Rect,
     pub checks: Rect,
 }
 
-const PANEL_W: f32 = 540.0;
-const PANEL_H: f32 = 620.0;
-const MARGIN: f32 = 8.0;
+const MARGIN: f32 = 10.0;
 const ROW: f32 = crate::widgets::ROW_H;
-/// Rows kept for the check list.
-const CHECK_ROWS: f32 = 6.0;
+const CHECK_ROWS: f32 = 8.0;
+
+fn button_row(ids: &[(&'static str, &'static str)], mut x: f32, y: f32, rightward: bool) -> (Vec<(&'static str, &'static str, Rect)>, f32) {
+    let mut buttons = Vec::new();
+    for &(id, label) in ids {
+        let width = crate::widgets::text_width(label) + 14.0;
+        if !rightward {
+            x -= width;
+        }
+        buttons.push((id, label, Rect { x, y, w: width, h: ROW }));
+        if rightward {
+            x += width + 4.0;
+        } else {
+            x -= 4.0;
+        }
+    }
+    (buttons, x)
+}
 
 impl Layout {
-    /// The panel in the viewport's top right corner, with `documents` open.
-    pub(super) fn new(content: Rect, documents: usize) -> Self {
-        let w = PANEL_W.min(content.w - MARGIN * 2.0).max(120.0);
-        let h = PANEL_H.min(content.h - MARGIN * 2.0).max(160.0);
-        let panel = Rect { x: content.x + content.w - w - MARGIN, y: content.y + MARGIN, w, h };
-        let title = Rect { x: panel.x, y: panel.y, w, h: ROW };
-        let close = Rect { x: panel.x + w - 28.0, y: panel.y, w: 28.0, h: ROW };
-        let mut buttons = Vec::new();
-        let mut x = panel.x + 6.0;
-        let y = panel.y + ROW + 4.0;
-        let mut ids = vec![("solid", "Solid"), ("wire", "Wire"), ("bones", "Bones"), ("weights", "Weights"), ("seams", "Seams"), ("fit", "Fit")];
-        if documents > 1 {
-            ids.extend([("prev", "<"), ("next", ">")]);
+    /// Chrome over the full window `content`.
+    pub(super) fn new(content: Rect, documents: usize, more_open: bool, checks_open: bool) -> Self {
+        let area = content;
+        let title = Rect { x: content.x + MARGIN, y: content.y + MARGIN, w: (content.w * 0.45).max(80.0), h: ROW };
+        let y = content.y + MARGIN;
+        let (mut buttons, x) = button_row(&[("close", "Close")], content.x + content.w - MARGIN, y, false);
+        let (extra, x) = button_row(&[("checks", "Checks"), ("view", "View"), ("bones", "Bones"), ("wire", "Wire"), ("solid", "Solid")], x, y, false);
+        buttons.extend(extra);
+        let mut more = Vec::new();
+        let more_box;
+        if more_open {
+            let mut ids = vec![("weights", "Weights"), ("seams", "Seams"), ("names", "Names"), ("fit", "Fit")];
+            if documents > 1 {
+                ids.extend([("prev", "<"), ("next", ">")]);
+            }
+            let width = ids.iter().map(|(_, label)| crate::widgets::text_width(label) + 16.0).fold(0.0_f32, f32::max).max(80.0);
+            let height = f32::from(u16::try_from(ids.len()).unwrap_or(u16::MAX)) * (ROW + 2.0) + 8.0;
+            let view = buttons.iter().find(|(id, ..)| *id == "view").map_or(title, |(_, _, r)| *r);
+            more_box = Rect { x: (view.x + view.w - width).max(content.x + 4.0), y: view.y + view.h + 6.0, w: width, h: height };
+            let mut row = more_box.y + 4.0;
+            for (id, label) in ids {
+                more.push((id, label, Rect { x: more_box.x + 4.0, y: row, w: more_box.w - 8.0, h: ROW }));
+                row += ROW + 2.0;
+            }
+        } else {
+            more_box = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
         }
-        for (id, label) in ids {
-            let width = crate::widgets::text_width(label) + 12.0;
-            buttons.push((id, label, Rect { x, y, w: width, h: ROW }));
-            x += width + 4.0;
-        }
-        let top = y + ROW + 6.0;
-        let checks_h = CHECK_ROWS * ROW + 6.0;
-        let area = Rect { x: panel.x + 4.0, y: top, w: w - 8.0, h: (panel.y + h - checks_h - top - 4.0).max(40.0) };
-        let checks = Rect { x: panel.x + 4.0, y: area.y + area.h + 4.0, w: w - 8.0, h: checks_h };
-        Self { panel, title, close, buttons, area, checks }
+        let checks_w = 320.0_f32.min(content.w * 0.4).max(160.0);
+        let checks = if checks_open {
+            Rect { x: content.x + content.w - checks_w - MARGIN, y: y + ROW + 8.0, w: checks_w, h: (CHECK_ROWS * ROW + 10.0).min(content.h - ROW - 24.0) }
+        } else {
+            Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        };
+        let _ = x;
+        Self { area, title, close: buttons.iter().find(|(id, ..)| *id == "close").map_or(title, |(_, _, r)| *r), buttons, more, more_box, checks }
+    }
+
+    /// True when the pointer is over chrome that should not start an orbit.
+    pub(super) fn over_chrome(&self, x: f32, y: f32) -> bool {
+        inside(self.close, x, y)
+            || self.buttons.iter().any(|(_, _, rect)| inside(*rect, x, y))
+            || self.more.iter().any(|(_, _, rect)| inside(*rect, x, y))
+            || (self.more_box.w > 0.0 && inside(self.more_box, x, y))
+            || (self.checks.w > 0.0 && inside(self.checks, x, y))
     }
 }
 
@@ -222,19 +307,35 @@ impl Editor {
     pub fn open_viewer(&mut self, doc: &str) -> Result<(), String> {
         let source = self.mesh_source.ok_or("this program has no mesh documents to open")?;
         let snapshot = (source.snapshot)(doc)?;
-        let overlays = self.viewer.as_ref().map(|viewer| viewer.overlays);
+        if self.viewer.is_none() {
+            self.viewer_restore = Some(ViewerRestore {
+                camera: self.live.camera,
+                selection: self.selection,
+                extra: self.extra.clone(),
+            });
+        }
+        let overlays = self.viewer.as_ref().map(|viewer| (viewer.overlays, viewer.solid, viewer.material, viewer.names));
         let mut viewer = Viewer::new(snapshot);
-        if let Some(overlays) = overlays {
+        if let Some((overlays, solid, material, names)) = overlays {
             viewer.overlays = overlays;
+            viewer.solid = solid;
+            viewer.material = material;
+            viewer.names = names;
         }
         self.viewer = Some(viewer);
         Ok(())
     }
 
-    /// Close the viewer.
+    /// Close the viewer and put the scene camera and the selection back.
     pub fn close_viewer(&mut self) {
         self.viewer_waits = None;
+        self.viewer_wait_view = None;
         self.viewer = None;
+        if let Some(restore) = self.viewer_restore.take() {
+            self.live.camera = restore.camera;
+            self.selection = restore.selection;
+            self.extra = restore.extra;
+        }
     }
 
     /// The document the viewer shows, when it is open.
@@ -268,66 +369,84 @@ impl Editor {
         }
     }
 
-    /// The panel's box over `content`, when the viewer is open.
-    pub(super) fn viewer_panel(&self, content: Rect) -> Option<Rect> {
-        self.viewer_layout(content).map(|layout| layout.panel)
-    }
-
     /// The viewer's picture box `[x, y, w, h]` in window pixels, when it is open.
     #[must_use]
     pub fn viewer_picture_box(&self) -> Option<[f32; 4]> {
-        let placed = super::dock::layout(&self.root, super::view_rect(self.viewport));
-        let content = placed.leaves.iter().find(|leaf| leaf.leaf == super::Leaf::Viewport)?.content;
-        let layout = self.viewer_layout(content)?;
-        Some([layout.area.x, layout.area.y, layout.area.w, layout.area.h])
-    }
-
-    /// The viewport's content box, when the layout has one.
-    fn viewer_layout(&self, content: Rect) -> Option<Layout> {
         self.viewer.as_ref()?;
-        let documents = self.mesh_source.map_or(0, |source| (source.names)().len());
-        Some(Layout::new(content, documents))
+        let area = super::view_rect(self.viewport);
+        Some([area.x, area.y, area.w, area.h])
     }
 
-    /// A pointer frame over the viewer panel. True when the panel took it.
+    fn viewer_layout(&self, content: Rect) -> Option<Layout> {
+        let viewer = self.viewer.as_ref()?;
+        let documents = self.mesh_source.map_or(0, |source| (source.names)().len());
+        Some(Layout::new(content, documents, viewer.more, viewer.checks_open))
+    }
+
+    /// A pointer frame while the full-screen view is open. It always takes the event.
     pub(super) fn viewer_input(&mut self, content: Rect, input: &super::live::EditorInput, dx: f32, dy: f32, pressed: bool) -> Result<bool, String> {
         let Some(layout) = self.viewer_layout(content) else { return Ok(false) };
+        let (x, y) = (input.x, input.y);
+        if let Some(viewer) = self.viewer.as_mut() {
+            viewer.pointer = [x, y];
+            let picture = viewer.camera.picture(layout.area.w, layout.area.h);
+            viewer.hovered = super::viewer_bones::pick(&viewer.snapshot, &picture, layout.area, [x, y]);
+        }
         if let Some(viewer) = self.viewer.as_mut().filter(|viewer| viewer.orbiting) {
             if input.buttons[0] {
                 viewer.orbit(dx, dy);
             } else {
                 viewer.orbiting = false;
+                viewer.press = None;
             }
             return Ok(true);
         }
-        let (x, y) = (input.x, input.y);
-        if !inside(layout.panel, x, y) {
-            return Ok(false);
-        }
-        if input.wheel != 0.0 && inside(layout.area, x, y) {
+        if input.wheel != 0.0 && !layout.over_chrome(x, y) {
             if let Some(viewer) = self.viewer.as_mut() {
                 viewer.zoom(input.wheel);
             }
         }
+        if !input.buttons[0] {
+            if let Some(viewer) = self.viewer.as_mut() {
+                if let Some(from) = viewer.press.take() {
+                    if !viewer.orbiting && (x - from[0]).hypot(y - from[1]) < super::camera::DRAG_START {
+                        viewer.selected = viewer.hovered;
+                    }
+                }
+                viewer.orbiting = false;
+            }
+        }
+        if let Some(viewer) = self.viewer.as_mut().filter(|viewer| viewer.press.is_some() && input.buttons[0] && !viewer.orbiting) {
+            if let Some(from) = viewer.press {
+                if (x - from[0]).hypot(y - from[1]) >= super::camera::DRAG_START {
+                    viewer.orbiting = true;
+                    viewer.orbit(dx, dy);
+                }
+            }
+            return Ok(true);
+        }
         if !pressed {
             return Ok(true);
         }
-        if inside(layout.close, x, y) {
+        if inside(layout.close, x, y) || layout.buttons.iter().any(|(id, _, rect)| *id == "close" && inside(*rect, x, y)) {
             self.close_viewer();
             return Ok(true);
         }
-        if let Some((id, ..)) = layout.buttons.iter().find(|(_, _, rect)| inside(*rect, x, y)) {
+        let hit = layout.buttons.iter().chain(layout.more.iter()).find(|(_, _, rect)| inside(*rect, x, y)).map(|(id, ..)| *id);
+        if let Some(id) = hit {
             return self.viewer_button(id).map(|()| true);
         }
-        if inside(layout.area, x, y) {
-            if let Some(viewer) = self.viewer.as_mut() {
-                viewer.orbiting = true;
-            }
+        if layout.over_chrome(x, y) {
+            return Ok(true);
+        }
+        if let Some(viewer) = self.viewer.as_mut() {
+            viewer.press = Some([x, y]);
+            viewer.more = false;
         }
         Ok(true)
     }
 
-    /// A press on one of the panel's buttons: a view control, never an edit.
+    /// A press on one of the view's buttons: a view control, never an edit.
     pub(super) fn viewer_button(&mut self, id: &str) -> Result<(), String> {
         let Some(viewer) = self.viewer.as_mut() else { return Err("the viewer is not open".into()) };
         match id {
@@ -336,7 +455,14 @@ impl Editor {
             "bones" => viewer.overlays.bones = !viewer.overlays.bones,
             "weights" => viewer.overlays.weights = !viewer.overlays.weights,
             "seams" => viewer.overlays.seams = !viewer.overlays.seams,
+            "names" => viewer.names = !viewer.names,
+            "view" => viewer.more = !viewer.more,
+            "checks" => viewer.checks_open = !viewer.checks_open,
             "fit" => viewer.fit(),
+            "close" => {
+                self.close_viewer();
+                return Ok(());
+            }
             "prev" | "next" => return self.viewer_step(id == "next"),
             other => return Err(format!("the viewer has no button {other}")),
         }
@@ -378,6 +504,7 @@ impl Editor {
             ("faces", count(snapshot.faces.len())),
             ("bones", count(snapshot.bones.len())),
             ("seams", count(snapshot.seams.len())),
+            ("fullscreen", flag(true)),
             ("solid", flag(viewer.solid)),
             ("renders", int(i64::from(viewer.renders))),
             ("metallic", number(f64::from(viewer.material.metallic))),
@@ -386,6 +513,10 @@ impl Editor {
             ("show_bones", flag(viewer.overlays.bones)),
             ("show_weights", flag(viewer.overlays.weights)),
             ("show_seams", flag(viewer.overlays.seams)),
+            ("names", flag(viewer.names)),
+            ("checks_open", flag(viewer.checks_open)),
+            ("selected_bone", viewer.selected.and_then(|i| viewer.snapshot.bones.get(usize::try_from(i).ok()?)).map_or(Value::Null, |b| string(b.name.clone()))),
+            ("hovered_bone", viewer.hovered.and_then(|i| viewer.snapshot.bones.get(usize::try_from(i).ok()?)).map_or(Value::Null, |b| string(b.name.clone()))),
             ("yaw", number(f64::from(viewer.camera.yaw))),
             ("pitch", number(f64::from(viewer.camera.pitch))),
             ("distance", number(f64::from(viewer.camera.distance))),
@@ -435,6 +566,8 @@ impl Editor {
             (&mut viewer.overlays.weights, "weights"),
             (&mut viewer.overlays.seams, "seams"),
             (&mut viewer.solid, "solid"),
+            (&mut viewer.names, "names"),
+            (&mut viewer.checks_open, "checks"),
         ];
         for (field, name) in switches {
             if let Some(on) = flag(name) {
@@ -455,6 +588,12 @@ impl Editor {
         }
         if let Some(roughness) = number("roughness") {
             viewer.material.roughness = super::px(roughness)?.clamp(0.0, 1.0);
+        }
+        if let Some(name) = value.get("selected_bone").and_then(genos_json::Value::as_str) {
+            viewer.selected = viewer.snapshot.bones.iter().position(|bone| bone.name == name).and_then(|i| u32::try_from(i).ok());
+            if viewer.selected.is_none() && !name.is_empty() {
+                return Err(format!("no bone named {name}"));
+            }
         }
         if let Some(colour) = value.get("base_color").and_then(genos_json::Value::as_array) {
             let channels: Vec<f32> = colour.iter().filter_map(genos_json::Value::as_f64).filter_map(|c| super::px(c).ok()).collect();

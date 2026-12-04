@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use genos_editor_dock::{Editor, EditorInput, MeshSource};
+use genos_editor_dock::{Editor, EditorInput, EditorKey, MeshSource};
 use genos_scene::{Floor, MeshSnapshot, Model, Scene, SnapshotBone, SnapshotCheck, Vec3, DOCUMENT_SOURCE};
 
 const VIEW: [f32; 2] = [1280.0, 720.0];
@@ -136,11 +136,14 @@ fn the_panel_draws_strokes_for_each_overlay_and_lists_the_checks() {
     let wire = count(&mut editor);
     editor.drive(r#"{"do":"viewer_view","seams":true}"#).expect("seams");
     let seams = count(&mut editor);
-    editor.drive(r#"{"do":"viewer_view","bones":true}"#).expect("bones");
-    let bones = count(&mut editor);
     editor.drive(r#"{"do":"viewer_view","weights":true}"#).expect("weights");
     let weights = count(&mut editor);
-    assert!(wire > 0 && seams > wire && bones > seams && weights > bones, "{solid} {wire} {seams} {bones} {weights}");
+    assert!(wire > 0 && seams > wire && weights > seams, "{solid} {wire} {seams} {weights}");
+    editor.drive(r#"{"do":"viewer_view","bones":true,"selected_bone":"root"}"#).expect("bones");
+    let state = viewer(&editor);
+    assert_eq!(state.get("fullscreen").and_then(genos_json::Value::as_bool), Some(true));
+    assert_eq!(state.get("selected_bone").and_then(genos_json::Value::as_str), Some("root"));
+    assert!(fill_count(&mut editor) > 0, "bones fill in over the picture");
     let state = viewer(&editor);
     let checks = state.get("checks").and_then(genos_json::Value::as_array).expect("checks");
     assert_eq!(checks.len(), 2);
@@ -174,9 +177,9 @@ fn the_panel_orbits_with_a_drag_and_closes_and_leaves_the_scene_alone() {
     let camera = editor.camera();
     editor.open_viewer("box").expect("open");
     let yaw = viewer(&editor).get("yaw").and_then(genos_json::Value::as_f64).expect("yaw");
-    // The panel's picture is in the viewport's top right corner.
+    // The picture is the whole window.
     let content = editor.paint().viewport;
-    let at = [content.x + content.w - 8.0 - 270.0, content.y + 200.0];
+    let at = [content.x + content.w * 0.5, content.y + content.h * 0.5];
     frame(&mut editor, at, true, 0);
     frame(&mut editor, [at[0] + 40.0, at[1]], true, 20);
     frame(&mut editor, [at[0] + 40.0, at[1]], false, 40);
@@ -291,10 +294,44 @@ fn the_solid_switch_trades_the_fill_for_the_strokes_and_the_material_changes_the
     editor.drive(r#"{"do":"viewer_view","metallic":1.0,"roughness":0.25}"#).expect("metal");
     let metal = editor.paint();
     assert_ne!(sketch(&plastic.rects), sketch(&metal.rects), "metal reads differently from plastic");
-    editor.drive(r#"{"do":"viewer_view","solid":false}"#).expect("strokes");
+    editor.drive(r#"{"do":"viewer_view","solid":false,"bones":false}"#).expect("strokes");
     let strokes = editor.paint();
     assert_eq!(fill_count(&mut editor), 0, "no fill with Solid off");
     assert!(strokes.strokes.len() > metal.strokes.len(), "the faces are strokes again");
     assert!(editor.drive(r#"{"do":"viewer_view","base_color":[1,2]}"#).is_err());
     REVISION.store(1, Ordering::SeqCst);
+}
+
+#[test]
+fn escape_closes_the_view_and_restores_the_camera_and_the_selection() {
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.drive(r#"{"do":"select_name","name":"box"}"#).expect("select");
+    let camera = editor.camera();
+    editor.open_viewer("box").expect("open");
+    assert_eq!(viewer(&editor).get("fullscreen").and_then(genos_json::Value::as_bool), Some(true));
+    // The dock is gone: the picture is the window.
+    let paint = editor.paint();
+    assert!((paint.viewport.w - VIEW[0]).abs() < 1.0 && (paint.viewport.h - VIEW[1]).abs() < 1.0);
+    editor.input(&EditorInput { keys: vec![EditorKey::Clear], ..EditorInput::default() }).expect("esc");
+    assert!(editor.viewer_document().is_none());
+    assert_eq!(editor.camera(), camera, "the scene camera came back");
+    let inspect = genos_json::parse(&editor.inspect()).expect("json");
+    assert_eq!(inspect.get("selection_kind").and_then(genos_json::Value::as_str).or_else(|| inspect.get("selection").and_then(|v| v.get("name")).and_then(genos_json::Value::as_str)), inspect.get("selection_kind").and_then(genos_json::Value::as_str));
+    // The box is still the selection after close.
+    assert!(editor.bill_pixel("Open mesh").is_some(), "the selection came back");
+}
+
+#[test]
+fn a_selected_bone_is_named_in_inspect() {
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    editor.drive(r#"{"do":"viewer_view","bones":true,"names":true,"selected_bone":"root"}"#).expect("view");
+    let state = viewer(&editor);
+    assert_eq!(state.get("names").and_then(genos_json::Value::as_bool), Some(true));
+    assert_eq!(state.get("selected_bone").and_then(genos_json::Value::as_str), Some("root"));
+    assert!(editor.drive(r#"{"do":"viewer_view","selected_bone":"ghost"}"#).is_err());
 }

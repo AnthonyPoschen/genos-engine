@@ -1,15 +1,15 @@
-//! The mesh viewer's picture: the panel's rectangles and the strokes of the
-//! mesh, its overlays and its bones, projected through the viewer's own camera.
+//! The mesh viewer's picture: a full-window view, floating chrome, and the
+//! strokes and bone fills of the document, projected through its own camera.
 //!
-//! The renderer draws strokes over rectangles, so a stroke is cut to the
-//! picture's box and the panel keeps its text outside it.
+//! The renderer draws strokes over rectangles. Chrome sits on top of the
+//! picture so a still view is one image plus a few controls.
 
 use genos_gizmo::{Picture, Pixel, Stroke};
 use genos_ui::{Paint, Rect};
 
 use super::viewer::{Layout, Viewer, FRESH_FRAMES};
 use super::{Editor, Vec3};
-use crate::widgets::{fill, text, BUTTON, DIM, EDGE, FIELD, HOT, PANEL, ROW_H, SELECT, TEXT, TITLE};
+use crate::widgets::{fill, text, BUTTON, DIM, FIELD, HOT, PANEL, ROW_H, SELECT, TEXT, TITLE};
 
 const OK: [f32; 3] = [0.45, 0.85, 0.5];
 const BAD: [f32; 3] = [1.0, 0.45, 0.4];
@@ -20,62 +20,120 @@ const SEAM: [f32; 3] = [1.0, 0.25, 0.2];
 const BUDGET: usize = 9000;
 
 impl Editor {
-    /// The panel's rectangles and strokes, or nothing when no viewer is open.
+    /// The full-screen view's rectangles and strokes, or nothing when it is closed.
     pub(super) fn paint_viewer(&mut self, content: Rect) -> (Vec<Paint>, Vec<Stroke>) {
         self.refresh_viewer();
         let documents = self.mesh_source.map_or(0, |source| (source.names)().len());
         let Some(viewer) = self.viewer.as_mut() else { return (Vec::new(), Vec::new()) };
-        let layout = Layout::new(content, documents);
+        let layout = Layout::new(content, documents, viewer.more, viewer.checks_open);
         let shaded = if viewer.solid && !viewer.snapshot.faces.is_empty() { viewer.solid_paints(layout.area).to_vec() } else { Vec::new() };
+        let depth = viewer.shade_depth();
+        let mut bone_paints = Vec::new();
+        let mut bone_strokes = Vec::new();
+        let picture = viewer.camera.picture(layout.area.w, layout.area.h);
+        if viewer.overlays.bones {
+            let (paints, dashes) = super::viewer_bones::draw(&viewer.snapshot, &picture, layout.area, viewer.focus(), depth);
+            bone_paints = paints;
+            bone_strokes = dashes
+                .into_iter()
+                .map(|dash| Stroke { a: dash.a, b: dash.b, width: dash.width, color: dash.color })
+                .collect();
+        }
         let viewer = &*viewer;
         let mut rects = Vec::new();
-        paint_frame(&mut rects, viewer, &layout, &shaded);
-        let strokes = if viewer.error.is_none() || !viewer.snapshot.positions.is_empty() { mesh_strokes(viewer, layout.area) } else { Vec::new() };
+        paint_frame(&mut rects, viewer, &layout, &shaded, &bone_paints);
+        let mut strokes = if viewer.error.is_none() || !viewer.snapshot.positions.is_empty() { mesh_strokes(viewer, layout.area) } else { Vec::new() };
+        strokes.extend(bone_strokes);
         (rects, strokes)
     }
 }
 
-fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout, shaded: &[Paint]) {
-    let edge = if viewer.fresh > 0 { AMBER } else { EDGE };
-    fill(rects, Rect { x: layout.panel.x - 2.0, y: layout.panel.y - 2.0, w: layout.panel.w + 4.0, h: layout.panel.h + 4.0 }, edge);
-    fill(rects, layout.panel, PANEL);
-    fill(rects, layout.title, TITLE);
+fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout, shaded: &[Paint], bones: &[Paint]) {
+    // The picture is the window. A dark fill sits behind the mesh.
+    fill(rects, layout.area, [0.09, 0.10, 0.12]);
+    rects.extend_from_slice(shaded);
+    rects.extend_from_slice(bones);
+    if let Some(error) = &viewer.error {
+        text(rects, error, layout.area.x + 14.0, layout.area.y + 40.0, BAD, layout.area.w - 28.0);
+    }
     let snapshot = &viewer.snapshot;
+    let title_color = if viewer.fresh > 0 { AMBER } else { TEXT };
     let live = if viewer.fresh > 0 { format!("  updated x{}", viewer.updates) } else { String::new() };
-    let title = format!("Mesh {}  rev {}  {}{live}", viewer.doc, snapshot.revision, snapshot.kind);
-    text(rects, &title, layout.title.x + 6.0, layout.title.y + 3.0, if viewer.fresh > 0 { AMBER } else { TEXT }, layout.title.w - 40.0);
-    fill(rects, layout.close, BUTTON);
-    text(rects, "X", layout.close.x + 8.0, layout.close.y + 3.0, TEXT, 20.0);
-    for (id, label, rect) in &layout.buttons {
+    let title = format!("{}  rev {}{live}", viewer.doc, snapshot.revision);
+    text(rects, &title, layout.title.x, layout.title.y + 3.0, title_color, layout.title.w);
+    for (id, label, rect) in layout.buttons.iter().chain(layout.more.iter()) {
         let on = match *id {
             "solid" => viewer.solid,
             "wire" => viewer.overlays.wire,
             "bones" => viewer.overlays.bones,
             "weights" => viewer.overlays.weights,
             "seams" => viewer.overlays.seams,
+            "names" => viewer.names,
+            "view" => viewer.more,
+            "checks" => viewer.checks_open,
             _ => false,
         };
+        if *id != "close" && layout.more.iter().any(|(more, _, _)| more == id) {
+            fill(rects, layout.more_box, PANEL);
+        }
         fill(rects, *rect, if on { SELECT } else { BUTTON });
-        text(rects, label, rect.x + 6.0, rect.y + 2.0, TEXT, rect.w);
+        text(rects, label, rect.x + 6.0, rect.y + 2.0, TEXT, rect.w - 4.0);
     }
-    fill(rects, layout.area, FIELD);
-    rects.extend_from_slice(shaded);
-    if let Some(error) = &viewer.error {
-        text(rects, error, layout.area.x + 8.0, layout.area.y + 8.0, BAD, layout.area.w - 16.0);
+    tooltip(rects, viewer, layout);
+    let counts = format!("{} v  {} f  {} bones", snapshot.positions.len(), snapshot.faces.len(), snapshot.bones.len());
+    text(rects, &counts, layout.area.x + 12.0, layout.area.y + layout.area.h - 22.0, DIM, layout.area.w * 0.5);
+    if layout.checks.w > 0.0 {
+        fill(rects, layout.checks, PANEL);
+        let mut y = layout.checks.y + 4.0;
+        if snapshot.checks.is_empty() {
+            text(rects, "no checks ran", layout.checks.x + 8.0, y + 2.0, DIM, layout.checks.w - 16.0);
+        }
+        for check in &snapshot.checks {
+            let (mark, color) = if check.ok { ("ok ", OK) } else { ("BAD", BAD) };
+            let row = format!("{mark} {:<9}{}", check.name, check.detail);
+            text(rects, &row, layout.checks.x + 8.0, y + 2.0, color, layout.checks.w - 16.0);
+            y += ROW_H;
+        }
     }
-    let counts = format!("{} v  {} f  {} bones  {} seams", snapshot.positions.len(), snapshot.faces.len(), snapshot.bones.len(), snapshot.seams.len());
-    text(rects, &counts, layout.area.x + 6.0, layout.area.y + layout.area.h - 18.0, DIM, layout.area.w - 12.0);
-    let mut y = layout.checks.y + 2.0;
-    for check in &snapshot.checks {
-        let (mark, color) = if check.ok { ("ok ", OK) } else { ("BAD", BAD) };
-        let row = format!("{mark} {:<9}{}", check.name, check.detail);
-        text(rects, &row, layout.checks.x + 4.0, y + 2.0, color, layout.checks.w - 8.0);
-        y += ROW_H;
+    names(rects, viewer, layout);
+    let _ = (HOT, FRESH_FRAMES, FIELD, TITLE);
+}
+
+fn tooltip(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout) {
+    let [x, y] = viewer.pointer;
+    let hit = layout.buttons.iter().chain(layout.more.iter()).find(|(_, _, rect)| super::inside(*rect, x, y));
+    let Some((id, label, rect)) = hit else { return };
+    let tip = match *id {
+        "close" => "Close",
+        "view" => "Overlays",
+        "checks" => "Checks",
+        "fit" => "Fit",
+        "names" => "Bone names",
+        _ => return,
+    };
+    if tip == *label {
+        return;
     }
-    if snapshot.checks.is_empty() {
-        text(rects, "no checks ran", layout.checks.x + 4.0, y + 2.0, DIM, layout.checks.w - 8.0);
+    let width = crate::widgets::text_width(tip) + 10.0;
+    let at = Rect { x: rect.x, y: rect.y + rect.h + 4.0, w: width, h: ROW_H };
+    fill(rects, at, PANEL);
+    text(rects, tip, at.x + 5.0, at.y + 2.0, TEXT, at.w);
+}
+
+fn names(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout) {
+    if !viewer.overlays.bones {
+        return;
     }
-    let _ = (HOT, FRESH_FRAMES);
+    let picture = viewer.camera.picture(layout.area.w, layout.area.h);
+    for (index, bone) in viewer.snapshot.bones.iter().enumerate() {
+        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        let show = viewer.names || viewer.hovered == Some(index) || viewer.selected == Some(index);
+        if !show {
+            continue;
+        }
+        let Some([x, y]) = super::viewer_bones::label_at(bone, &picture, layout.area) else { continue };
+        text(rects, &bone.name, x, y, TEXT, 160.0);
+    }
 }
 
 /// Cut the segment to `area`. `None` when none of it is inside.
@@ -196,28 +254,6 @@ fn mesh_strokes(viewer: &Viewer, area: Rect) -> Vec<Stroke> {
             };
             push(&mut strokes, Some([point[0] - size, point[1]]), Some([point[0] + size, point[1]]), 2.0, colour);
             push(&mut strokes, Some([point[0], point[1] - size]), Some([point[0], point[1] + size]), 2.0, colour);
-        }
-    }
-    if viewer.overlays.bones {
-        for (index, bone) in snapshot.bones.iter().enumerate() {
-            let head = Vec3::new(bone.head[0], bone.head[1], bone.head[2]);
-            let colour = hue(u32::try_from(index).unwrap_or(0));
-            let head_px = project(head, &picture);
-            let tail = bone.tail.map(|t| Vec3::new(t[0], t[1], t[2]));
-            let parent = bone.parent.and_then(|p| snapshot.bones.get(at(p)));
-            if let Some(parent) = parent {
-                let from = parent.tail.unwrap_or(parent.head);
-                push(&mut strokes, project(Vec3::new(from[0], from[1], from[2]), &picture), head_px, 1.0, [0.6, 0.6, 0.6]);
-            }
-            match tail {
-                Some(tail) => push(&mut strokes, head_px, project(tail, &picture), 4.0, colour),
-                None => {
-                    if let Some(at) = head_px {
-                        push(&mut strokes, Some([at[0] - 5.0, at[1]]), Some([at[0] + 5.0, at[1]]), 3.0, colour);
-                        push(&mut strokes, Some([at[0], at[1] - 5.0]), Some([at[0], at[1] + 5.0]), 3.0, colour);
-                    }
-                }
-            }
         }
     }
     strokes
