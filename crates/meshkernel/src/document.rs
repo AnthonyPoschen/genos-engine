@@ -978,15 +978,20 @@ fn run_parts(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Valu
                 .and_then(Value::as_str)
                 .ok_or("add_part needs name")?;
             let parent = command.get("parent").and_then(Value::as_str);
+            let given = command.get("vertices").is_some() || command.get("faces").is_some();
             let vertices = if command.get("vertices").is_some() {
                 ids(command, "vertices")?
-            } else {
+            } else if given {
                 Vec::new()
+            } else {
+                mesh.selection.vertices.iter().copied().collect()
             };
             let faces = if command.get("faces").is_some() {
                 ids(command, "faces")?
-            } else {
+            } else if given {
                 Vec::new()
+            } else {
+                mesh.selection.faces.iter().copied().collect()
             };
             mesh.add_part(part, parent, &vertices, &faces)?;
             object([("parts", size(mesh.parts.len()))])
