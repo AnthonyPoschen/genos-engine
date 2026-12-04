@@ -53,9 +53,11 @@ pub(super) fn float(count: usize) -> f32 {
     f32::from(u16::try_from(count).unwrap_or(u16::MAX))
 }
 
-/// Image pixels that span `panel` panel pixels, at least one and at most 400.
+/// Image pixels that span `panel` panel pixels, at least one and at most 800.
+/// The cap used to be 400, which is short of a 1280-wide window at [`TEXEL`] 3
+/// and left the fill sitting to the left of the bones.
 pub(super) fn cells(panel: f32) -> usize {
-    cell(panel / TEXEL, 400).max(1) + 1
+    cell(panel / TEXEL, 800).max(1)
 }
 
 /// The pixel a coordinate falls in, kept inside `0..size`.
@@ -239,10 +241,15 @@ pub(super) fn render(snapshot: &MeshSnapshot, picture: &Picture, size: [usize; 2
     Image { width, height, rgb, depth, covered }
 }
 
-/// The image as rectangles from `area`'s corner: one per run of equal colour in
-/// a row, [`TEXEL`] panel pixels to the image pixel, cut to `area`.
+/// The image as rectangles spanning `area`: each image pixel is mapped across
+/// the panel so the fill lines up with strokes and bones drawn in panel pixels.
 pub(super) fn paints(image: &Image, area: Rect) -> Vec<Paint> {
     let mut out = Vec::new();
+    if image.width == 0 || image.height == 0 {
+        return out;
+    }
+    let sx = area.w / float(image.width);
+    let sy = area.h / float(image.height);
     for row in 0..image.height {
         let mut column = 0;
         while column < image.width {
@@ -252,7 +259,7 @@ pub(super) fn paints(image: &Image, area: Rect) -> Vec<Paint> {
                 end += 1;
             }
             if !same(colour, BACKGROUND) {
-                let rect = Rect { x: area.x + float(column) * TEXEL, y: area.y + float(row) * TEXEL, w: float(end - column) * TEXEL, h: TEXEL };
+                let rect = Rect { x: area.x + float(column) * sx, y: area.y + float(row) * sy, w: float(end - column) * sx, h: sy };
                 let w = rect.w.min(area.x + area.w - rect.x);
                 let h = rect.h.min(area.y + area.h - rect.y);
                 if w > 0.0 && h > 0.0 {
@@ -350,5 +357,23 @@ mod tests {
         assert!(!paints.is_empty());
         assert!(paints.len() < image.covered, "{} runs for {} pixels", paints.len(), image.covered);
         assert!(paints.iter().all(|p| p.x >= area.x && p.x + p.w <= area.x + area.w + 0.01 && p.y >= area.y && p.y + p.h <= area.y + area.h + 0.01));
+    }
+
+    #[test]
+    fn a_centre_pixel_is_drawn_at_the_centre_of_the_panel() {
+        let area = Rect { x: 0.0, y: 0.0, w: 1280.0, h: 720.0 };
+        let width = cells(area.w);
+        let height = cells(area.h);
+        let mut rgb = vec![BACKGROUND; width * height];
+        let column = width / 2;
+        let row = height / 2;
+        rgb[row * width + column] = [1.0, 0.0, 0.0];
+        let image = Image { width, height, rgb, depth: vec![0.0; width * height], covered: 1 };
+        let made = paints(&image, area);
+        assert_eq!(made.len(), 1, "one centre pixel");
+        let mid_x = made[0].x + made[0].w * 0.5;
+        let mid_y = made[0].y + made[0].h * 0.5;
+        assert!((mid_x - 640.0).abs() < made[0].w, "x {mid_x} w {}", made[0].w);
+        assert!((mid_y - 360.0).abs() < made[0].h, "y {mid_y} h {}", made[0].h);
     }
 }
