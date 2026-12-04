@@ -88,12 +88,43 @@ tool missed, (d) tool not doing what it claims.
 - **Try next:** cut the loops with the knife or loop tools at the landmark
   pixels, then `conform_warp` with pins on the ring vertices.
 
+- **hd2-d1-eyesockets / hd2-d2-mouth (5:15 AM AEDT):**
+  - Eyes: `outline_snap` 8 points per eye on head-f (shifts up to 8 px),
+    then `outline_patch` `open` 0.4, 4 rings. The rings circle each opening
+    (27 rim vertices), and the corners land on the eye-corner landmarks by
+    construction (front projection).
+  - Socket: a 4 mm proportional push back (radius 16 mm).
+  - Mouth: `outline_patch` with `parting` corner to corner (depth 3 mm,
+    4 rings), then relax plus Taubin 8 mm. The corners sit on the
+    mouth-corner landmarks.
+  - Outline unchanged (front 4.6/13.3, side 2.9/6.7).
+    `surface_quality exclude_intended` shows no faults at the eyes or mouth.
+  - `ripple_report` can't gate a face with openings or partings: it scores
+    the intended lip crease and the hole rims (4 mm p95 19°, max 90°), and
+    has no `exclude_intended`. (a)
+  - The blockout has no nose, cheek or brow relief, so the sockets sit on a
+    flat mask. The face reads flat until the nose stage. (gap in the earlier
+    blockout)
+
+
 ## Eyelids and eyeball
 
 - **Level:** not started. The plan is a seated sphere as the eyeball, with
   lids built over it from the socket ring.
 - **Gate:** the lid margin sits on the eyeball with no gap or intersection
   from the front and side views.
+
+
+- **hd2-d3-eyelids (5:20 AM AEDT):** `add_feature` `eyeball` parts eye-l
+  and eye-r, radius 12 mm, centred about 15 mm behind the brow surface.
+  Each eye's 27-vertex rim (`select_boundary` ∩ box) was
+  `select_shrinkwrap`ed onto its eyeball (offset 0.8 mm, falloff 7 mm). The
+  lid margin sits on the ball with no gap in the close-up
+  (`v1/D3-eye-close.png`). The outer corners are thin, sharp slivers: no
+  canthus fold, no lid thickness. (a: no lid-thickness op; `thicken_part`
+  is whole-part only)
+- `render_view` ignores `radius`. A close-up needs `extent` (world span),
+  which isn't in the skill doc. (c)
 
 ## Nose, lips and ears (feature modelling)
 
