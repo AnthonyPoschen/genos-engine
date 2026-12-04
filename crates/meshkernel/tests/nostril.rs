@@ -60,3 +60,47 @@ fn a_nostril_on_a_surface_facing_another_way_is_refused_and_nothing_changes() {
     assert!(reply.is_err(), "a side wall is not an underside: {reply:?}");
     assert_eq!(saved(&mut docs).model.vertices, before.model.vertices);
 }
+
+/// New vertices on the opening's edge (oval radius 0.9..1.1, at the surface),
+/// as (oval radius, angle).
+fn edge_of_hole(before: &Mesh, after: &Mesh) -> Vec<(f64, f64)> {
+    after
+        .model
+        .vertices
+        .iter()
+        .filter(|(v, p)| !before.model.vertices.contains_key(v) && p[1] < -0.097)
+        .map(|(_, p)| {
+            let (u, w) = (p[0] / 0.010, p[2] / 0.014);
+            ((u * u + w * w).sqrt(), w.atan2(u))
+        })
+        .filter(|(r, _)| (0.9..1.1).contains(r))
+        .collect()
+}
+
+#[test]
+fn the_hole_edge_follows_the_oval_however_coarse_or_fine_the_mesh_is() {
+    for (segments, rings) in [(16, 12), (48, 36), (128, 96)] {
+        let mut docs = Documents::new();
+        docs.open("n", primitives::uv_sphere(0.1, segments, rings).unwrap_or_default()).ok();
+        let before = saved(&mut docs);
+        let reply = go(&mut docs, r#"{"command":"nostril_cut","center":[0,-0.1,0],"facing":[0,-1,0],"width_mm":20,"length_mm":28,"depth_mm":6}"#);
+        assert!(reply.is_ok(), "{segments}x{rings}: {reply:?}");
+        let after = saved(&mut docs);
+        assert!(closed_and_outward(&after), "{segments}x{rings}: closed, one winding");
+        let edge = edge_of_hole(&before, &after);
+        assert!(edge.len() >= 12, "{segments}x{rings}: {} edge points", edge.len());
+        let worst = edge.iter().map(|(r, _)| (r - 1.0).abs()).fold(0.0, f64::max);
+        assert!(worst < 0.02, "{segments}x{rings}: the edge strays {worst:.3} of the oval");
+        let mut angles: Vec<f64> = edge.iter().map(|(_, a)| *a).collect();
+        angles.sort_by(f64::total_cmp);
+        let gap = angles.windows(2).map(|w| w[1] - w[0]).fold(std::f64::consts::TAU - (angles[angles.len() - 1] - angles[0]), f64::max);
+        assert!(gap < 0.6, "{segments}x{rings}: the edge leaves a gap of {gap:.2} rad");
+        let inside_old = after
+            .model
+            .vertices
+            .iter()
+            .filter(|(v, p)| before.model.vertices.contains_key(v) && p[1] < -0.097 && (p[0] / 0.010).hypot(p[2] / 0.014) < 0.97)
+            .count();
+        assert_eq!(inside_old, 0, "{segments}x{rings}: no old vertex is left inside the oval");
+    }
+}
