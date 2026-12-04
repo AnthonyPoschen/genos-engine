@@ -1942,7 +1942,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             selection_json(mesh, false)
         }
         "region_set" => {
-            only(command, &["command", "name", "center", "radius", "yaw", "pitch", "reference", "crop", "details"])?;
+            only(command, &["command", "name", "center", "radius", "yaw", "pitch", "reference", "crop", "details", "structure_only"])?;
             let name = text(command, "name")?.to_owned();
             let old = mesh.regions.get(&name).cloned();
             let crop: Vec<f64> = command
@@ -1975,9 +1975,47 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     region.details.push(crate::regions::Detail { name: d.to_owned(), status: crate::regions::Status::Todo, note: String::new() });
                 }
             }
-            let list = region.checklist();
+            let mut list = region.checklist();
+            let primary = region.reference.as_deref().and_then(|r| mesh.is_primary_reference(r));
+            let late = crate::subject::late_details(region.details.iter().map(|d| d.name.as_str()));
+            let structure_only = command.get("structure_only").and_then(Value::as_bool) == Some(true);
+            if let Value::Object(pairs) = &mut list {
+                if let Some(is_primary) = primary {
+                    pairs.push(("reference_is_primary".into(), Value::Bool(is_primary)));
+                    if !is_primary && !structure_only {
+                        pairs.push(("warning".into(), string("this reference is not the subject's primary reference: use it for age-independent structure only (proportion, landmarks), never for surface creases or wear; pass structure_only: true to acknowledge")));
+                    }
+                }
+                if !late.is_empty() {
+                    pairs.push(("late_layer".into(), array(late.iter().map(string).collect())));
+                    pairs.push(("late_layer_note".into(), string("these details depend on age or wear: leave them for the final deliberate detail layer, and take them from the primary reference only")));
+                }
+            }
             mesh.regions.insert(name, region);
             list
+        }
+        "subject_set" => {
+            only(command, &["command", "age", "build", "primary_ref", "source", "licence", "notes"])?;
+            let old = mesh.subject.clone().unwrap_or_default();
+            let pick = |key: &str, was: &str| command.get(key).and_then(Value::as_str).map_or_else(|| was.to_owned(), str::to_owned);
+            let subject = crate::subject::Subject {
+                age: pick("age", &old.age),
+                build: pick("build", &old.build),
+                primary_ref: pick("primary_ref", &old.primary_ref),
+                source: pick("source", &old.source),
+                licence: pick("licence", &old.licence),
+                notes: pick("notes", &old.notes),
+            };
+            if subject.age.is_empty() || subject.primary_ref.is_empty() {
+                return Err("a subject needs an age and a primary_ref (the matched front and side reference every target comes from)".into());
+            }
+            let reply = subject.to_value();
+            mesh.subject = Some(subject);
+            reply
+        }
+        "subject_get" => {
+            only(command, &["command"])?;
+            mesh.subject.as_ref().map_or(Value::Null, crate::subject::Subject::to_value)
         }
         "region_tick" => {
             only(command, &["command", "name", "detail", "status", "note"])?;

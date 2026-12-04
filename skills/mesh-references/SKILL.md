@@ -19,6 +19,17 @@ Alignment and scoring take their input from this step. A bad reference makes eve
 - Ask for both views at the same scale, with the top and bottom of the subject on the same lines, the cut (a neck, the feet) at the same height in both, orthographic, with no text or guide lines.
 - Check the saved file's real pixel size before choosing crops. A sheet shown at 1024 px wide may be saved at 1280, and a crop measured on the preview cuts off the neck.
 
+## One subject, one matched set (reference selection)
+
+Surface detail belongs to one subject at one age. A person's wrinkles, bags and folds, or an object's dents, scratches and wear, come with that subject; mixing references from different subjects blends their ages and leaves creases nobody owns (a lip-corner crease or a deep brow furrow that no single face has).
+
+1. **Pick one primary set.** Prefer a *matched* front and side pair of one subject, shot in one session: same camera, scale and lighting, neutral pose or expression, bare head, nothing across the feature (no hat over the brows, no hand, no moustache over the lips), the age and build you want the model to be. Official identification photographs (booking or inmate photographs held by a government archive) are often public domain and give exactly this; check the record's licence page rather than trusting a caption, and record `source` and `licence` on the reference. Reject pairs where the front and side differ in expression (one smiling), pose or scale.
+2. **Record the subject.** `subject_set` with `age`, `build`, `primary_ref` (the front and side files, comma separated), `source` and `licence`. `region_set` then reports `reference_is_primary` for each region's reference and warns when a region is registered on anything else.
+3. **Every feature target comes from the primary set.** Outlines for `outline_trace`, `outline_patch` and `outline_fit`, the gross proportions, and the checklist details all read from it.
+4. **Secondary references are structure only.** Another subject may inform age-independent structure (bone landmarks, how a lid or a hatch is built, proportions between landmarks) when the primary set is silent, and the region says so with `structure_only: true`. Never copy surface creases, folds, bags, sag, scars or wear from it.
+5. **Age- and wear-dependent detail is a separate late layer.** Wrinkles, folds, bags, sag, crow's feet, pores, and on hard surfaces dents, scratches, scuffs, chips and rust are added at the end as a deliberate detail pass from the primary set, after gross form, features and the gate are done. `region_set` lists such detail names in `late_layer`; do not tick or sculpt them early, and do not let them arrive by accident through a smoothed, widened or projected feature.
+6. **When a crease appears, find its source.** Compare it with the primary set before fixing it: if the primary subject has no such crease, the cause is an edit or an old secondary reference, not the target.
+
 ## Load and check
 
 - `reference_set` with `name`, `view` (`front` or `side`), `path`, `crop: [x, y, w, h]`, `tolerance` (try 60 on chroma green, 14 to 24 on a plain backdrop), `open` (pixels of guide line to drop), `source` and `licence`. The reply gives the cut figure's width, height and filled pixels.

@@ -237,7 +237,7 @@ One line per operator, mapped to our commands. Stage is block-out, topology, scu
 
 ## Detail passes: one region at a time against its reference
 
-2D references are inspiration, not blueprints. Ignore their guide lines and dimensions. Capture every key detail they show, then judge each one by eye.
+2D references are inspiration, not blueprints, but the primary set is one subject: see `mesh-references` ("One subject, one matched set"); every feature target comes from it, and age- or wear-dependent detail is a late layer. Ignore their guide lines and dimensions. Capture every key detail they show, then judge each one by eye.
 
 1. **Isolate.** Make a region with `region_set`: name, center, radius, view (`yaw`, `pitch`), and the `reference` image with the `crop` that shows the same part (fractions `[left, top, right, bottom]`).
 2. **Inventory.** Look at the crop and list every detail it shows there as `details`. Name things you can see, not measurements.
