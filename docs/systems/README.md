@@ -42,6 +42,7 @@ Each record uses these headings:
 - [Mesh checks](mesh-checks.md) are the numbers an agent asks of a mesh it edited: topology, UV stretch, skin weights, pose stress and the triangle budget, as a library and `genos-meshcheck`.
 - [Asset browser](asset-browser.md) is the project's assets as one list: by type, with a used-in-scene filter and thumbnails, agent-queryable as `editor_asset_list`.
 - [Mesh kernel](mesh-kernel.md) is the native modelling kernel, primitives, extrude, inset, loop cut, mirror, weld and delete over stable ids, UV projections and skin weights, each reporting what it changed, as the library `genos-meshkernel`.
+- [Mesh asset](mesh-asset.md) is the bundled mesh asset: parts, levels of detail, material slots, rig, clips and collision shapes in one document an agent edits, with checks, as the library `genos-meshasset`.
 - [Audio](audio.md) owns playback, Doppler, stereo image, and direct-path transmission. The plan for one mix and device-output-only writes is [audio-design.md](audio-design.md) ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
 - [Scripting](scripting.md) owns Rhai for games and mods.
 - [Debugging](debugging.md) owns the shared debug scaffolding, the per-system binaries under `debug/<system>/`, the probes, the commands, the scripts, the captures, and the ground-truth reference.
