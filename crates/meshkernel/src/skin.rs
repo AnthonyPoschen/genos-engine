@@ -1,6 +1,6 @@
 //! Bones and skin weights.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use genos_meshcheck::model::{Bone, Influence};
 
@@ -119,5 +119,37 @@ impl Mesh {
             done += 1;
         }
         Ok(done)
+    }
+
+    /// Influences of a vertex that sits among `parts`, each `(vertex, share)`.
+    /// Only vertices that already have weights contribute, in proportion to
+    /// their share; the result is the strongest [`MAX_INFLUENCES`], rescaled
+    /// to the same total. `None` when no part is weighted.
+    pub(crate) fn mix_weights(&self, parts: &[(u64, f64)]) -> Option<Vec<Influence>> {
+        let skinned: Vec<(&Vec<Influence>, f64)> = parts
+            .iter()
+            .filter_map(|(id, share)| self.model.weights.get(id).map(|list| (list, *share)))
+            .filter(|(_, share)| *share > 0.0)
+            .collect();
+        if skinned.is_empty() {
+            return None;
+        }
+        let denom: f64 = skinned.iter().map(|(_, share)| *share).sum();
+        if denom <= 0.0 {
+            return None;
+        }
+        let mut sum: BTreeMap<&str, f64> = BTreeMap::new();
+        for (influences, share) in &skinned {
+            for influence in *influences {
+                *sum.entry(influence.bone.as_str()).or_default() += influence.weight * (share / denom);
+            }
+        }
+        let target: f64 = sum.values().sum();
+        let mut ranked: Vec<(&str, f64)> = sum.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+        ranked.truncate(MAX_INFLUENCES);
+        let kept: f64 = ranked.iter().map(|(_, weight)| *weight).sum();
+        let fix = if kept > 0.0 { target / kept } else { 1.0 };
+        Some(ranked.into_iter().map(|(bone, weight)| Influence { bone: bone.to_owned(), weight: weight * fix }).collect())
     }
 }
