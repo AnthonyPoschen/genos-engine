@@ -49,9 +49,8 @@ fn short(text: &str) -> String {
 /// for the time of day, and the default step for anything else.
 pub(crate) fn drag_step(field: &str) -> f64 {
     match field {
-        "azimuth" | "elevation" => 0.5,
+        "azimuth" | "elevation" | "latitude" | "day_of_year" => 0.5,
         "time_of_day" => 0.05,
-        "latitude" | "day_of_year" => 0.5,
         _ => DRAG_STEP,
     }
 }
