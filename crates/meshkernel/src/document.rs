@@ -815,6 +815,65 @@ fn traced_points(mesh: &Mesh, command: &Value) -> Result<Traced, String> {
     Ok(Traced { camera, outline, parting })
 }
 
+/// The faces whose silhouette `outline_fit` measures: a part's, else the
+/// selected faces, else the faces wholly inside the selected vertices.
+fn fit_faces(mesh: &Mesh, command: &Value) -> Result<std::collections::BTreeSet<u64>, String> {
+    let within = |set: &std::collections::BTreeSet<u64>| -> std::collections::BTreeSet<u64> {
+        mesh.model.faces.iter().filter(|(_, c)| c.iter().all(|v| set.contains(v))).map(|(f, _)| *f).collect()
+    };
+    let faces = if let Some(name) = command.get("part").and_then(Value::as_str) {
+        within(&mesh.parts.get(name).ok_or_else(|| format!("no part {name}"))?.vertices)
+    } else if mesh.selection.faces.is_empty() {
+        within(&mesh.selection.vertices)
+    } else {
+        mesh.selection.faces.clone()
+    };
+    if faces.is_empty() {
+        return Err("outline_fit needs faces: select the feature's faces or name a part".into());
+    }
+    Ok(faces)
+}
+
+fn outline_fit_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "region", "outline", "mirror", "part", "radius", "grid", "png", "size", "yaw", "pitch", "center"])?;
+    let traced = traced_points(mesh, command)?;
+    let region = command.get("region").and_then(Value::as_str).and_then(|n| mesh.regions.get(n));
+    let radius = region.map_or(number(command, "radius", 0.1)?, |r| r.radius);
+    let faces = fit_faces(mesh, command)?;
+    let grid = usize::try_from(count(command, "grid", 256)?).unwrap_or(256);
+    let fit = mesh.outline_fit(&traced.camera, radius, &traced.outline, &faces, grid)?;
+    let mut written = Value::Null;
+    if let Some(path) = command.get("png").and_then(Value::as_str) {
+        let region = region.ok_or("png needs a region")?;
+        let spec = crate::regions::Focus {
+            center: region.center,
+            radius: region.radius,
+            yaw: region.yaw,
+            pitch: region.pitch,
+            size: usize::try_from(count(command, "size", 400)?).unwrap_or(400).clamp(64, 1024),
+            isolate: true,
+            reference: region.reference.clone(),
+            crop: region.crop,
+        };
+        let mut lines = vec![(traced.outline.clone(), true, [255, 40, 40])];
+        lines.extend(mesh.faces_outline(&traced.camera, &faces).into_iter().map(|s| (s.to_vec(), false, [40, 220, 255])));
+        std::fs::write(path, mesh.focus_png_marked(&spec, &lines)?).map_err(|e| format!("could not write {path}: {e}"))?;
+        written = string(path);
+    }
+    let four = |b: [f64; 4]| array(b.iter().map(|v| float(*v)).collect());
+    Ok(object([
+        ("iou", float(fit.iou)),
+        ("width_ratio", float(fit.width_ratio)),
+        ("height_ratio", float(fit.height_ratio)),
+        ("area_ratio", float(fit.area_ratio)),
+        ("offset", array(vec![float(fit.offset[0]), float(fit.offset[1])])),
+        ("mesh_box", four(fit.mesh_box)),
+        ("reference_box", four(fit.reference_box)),
+        ("faces", size(faces.len())),
+        ("png", written),
+    ]))
+}
+
 fn outline_trace_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
     only(command, &["command", "region", "outline", "parting", "mirror", "png", "size", "yaw", "pitch", "center"])?;
     let traced = traced_points(mesh, command)?;
@@ -833,9 +892,9 @@ fn outline_trace_command(mesh: &Mesh, command: &Value) -> Result<Value, String> 
             reference: region.reference.clone(),
             crop: region.crop,
         };
-        let mut lines = vec![(traced.outline.clone(), true)];
+        let mut lines = vec![(traced.outline.clone(), true, [255, 40, 40])];
         if let Some(p) = &traced.parting {
-            lines.push((p.clone(), false));
+            lines.push((p.clone(), false, [255, 40, 40]));
         }
         std::fs::write(path, mesh.focus_png_marked(&spec, &lines)?).map_err(|e| format!("could not write {path}: {e}"))?;
         written = string(path);
@@ -2152,6 +2211,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
         }
         "outline_patch" => outline_patch_command(mesh, command)?,
         "outline_trace" => outline_trace_command(mesh, command)?,
+        "outline_fit" => outline_fit_command(mesh, command)?,
         "feature_mark" => {
             only(command, &["command", "edges", "clear"])?;
             if command.get("clear").and_then(Value::as_bool) == Some(true) {

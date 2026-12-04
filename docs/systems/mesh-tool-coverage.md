@@ -131,6 +131,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Cut-and-bridge opening (eye, mouth, nostril) | done | `outline_patch open (or select_inset_region, select_extrude, select_bridge)` | H | H | H | M | L | H | L | M | one call cuts a traced outline and rings the opening |
 | Directional select by path on the surface (knife line) | done | `select by path (points, outward, corridor that widens, snap), select by loop (center, max_turn)` | H | M | H | H | L | M | M | H |  |
 | Trace an outline on a reference image (grease pencil over a background image) | done | `outline_trace (reference pixels, mirror, png overlay)` | H | H | H | H | H | H | H | H | carried through the region's registered view |
+| Compare a feature's silhouette with a traced reference outline (background image overlay, proportion check) | done | `outline_fit (iou, width/height/area ratios, offset, png overlay)` | H | H | H | H | H | H | H | H | silhouette of chosen faces in the region view; fault-injection tested |
 | Re-block a region from a traced outline (retopology onto an outline) | done | `outline_patch (parting, centre or open; taper; region)` | H | H | H | H | H | H | H | H | rings follow the outline; lips and philtrum |
 | Leave intended detail out of the quality check | done | `surface_quality exclude_intended, feature_mark` | H | H | H | H | H | H | H | H | a parting line or groove is detail, not roughness |
 | Relative-to-feature values | partial | `select_loop_profile relative` | H | H | H | H | H | H | H | H | other shaping tools still in world units |
@@ -200,7 +201,7 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 
 | | Done | Partial | Missing | Total |
 |---|---|---|---|---|
-| All operators | 62 | 11 | 31 | 104 |
-| Marine priority H | 50 | 7 | 12 | 69 |
+| All operators | 63 | 11 | 31 | 105 |
+| Marine priority H | 51 | 7 | 12 | 70 |
 
 The biggest missing groups for the Marine and the spaceship are boolean, remesh, sharp-edge selection, shading creases, and rivet rows along a path. For organic subjects they are clay and clay strips, dyntopo and voxel remesh, and snake hook.

@@ -51,6 +51,10 @@ pub struct Detail {
     pub note: String,
 }
 
+/// A line to draw over a focus image, in the region's `[right, up]`:
+/// points, whether it closes back to its start, and its colour.
+pub type Mark = (Vec<[f64; 2]>, bool, [u8; 3]);
+
 /// A region of the subject and what its reference shows there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Region {
@@ -208,13 +212,12 @@ impl Mesh {
         self.focus_png_marked(spec, &[])
     }
 
-    /// As [`Mesh::focus_png`], with `lines` (in the region's `[right, up]`,
-    /// closed ones joined back to their start) drawn over both halves: a
+    /// As [`Mesh::focus_png`], with `lines` drawn over both halves: a
     /// traced outline over the render and over the reference it came from.
     ///
     /// # Errors
     /// As [`Mesh::focus_png`].
-    pub fn focus_png_marked(&self, spec: &Focus, lines: &[(Vec<[f64; 2]>, bool)]) -> Result<Vec<u8>, String> {
+    pub fn focus_png_marked(&self, spec: &Focus, lines: &[Mark]) -> Result<Vec<u8>, String> {
         if !(spec.radius > 0.0 && spec.radius.is_finite()) {
             return Err("focus needs a radius above 0".into());
         }
@@ -360,8 +363,8 @@ impl Mesh {
 
 /// Draw `lines` (in a view of half-size `radius`) in red over both halves
 /// of a side-by-side image of two `side`-pixel squares.
-fn draw_lines(rgb: &mut [u8], side: usize, radius: f64, lines: &[(Vec<[f64; 2]>, bool)]) {
-    for (line, closed) in lines {
+fn draw_lines(rgb: &mut [u8], side: usize, radius: f64, lines: &[Mark]) {
+    for (line, closed, colour) in lines {
         let mut pts = line.clone();
         if *closed && !line.is_empty() {
             pts.push(line[0]);
@@ -382,7 +385,7 @@ fn draw_lines(rgb: &mut [u8], side: usize, radius: f64, lines: &[(Vec<[f64; 2]>,
                 let (col, row) = (cell(at[0]), cell(at[1]));
                 for half in [0, side] {
                     let index = (row * 2 * side + half + col) * 3;
-                    rgb[index..index + 3].copy_from_slice(&[255, 40, 40]);
+                    rgb[index..index + 3].copy_from_slice(colour);
                 }
             }
         }
