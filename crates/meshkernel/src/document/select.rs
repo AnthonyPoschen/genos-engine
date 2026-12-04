@@ -115,7 +115,8 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                     _ => return Err("crop is [left, top, right, bottom] as fractions".into()),
                 },
                 details: old.as_ref().map_or_else(Vec::new, |r| r.details.clone()),
-                landmarks: old.map_or_else(std::collections::BTreeMap::new, |r| r.landmarks),
+                landmarks: old.as_ref().map_or_else(std::collections::BTreeMap::new, |r| r.landmarks.clone()),
+                outline: old.and_then(|r| r.outline),
             };
             if !(region.radius > 0.0 && region.radius.is_finite()) {
                 return Err("a region needs a radius above 0".into());

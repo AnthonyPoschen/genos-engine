@@ -81,6 +81,41 @@ pub struct Region {
     /// tip, the chin, a corner. Stored once with the region and read by
     /// any check that names a part of the outline.
     pub landmarks: std::collections::BTreeMap<String, [f64; 2]>,
+    /// The reference outline kept with the region (`outline_extract` with
+    /// `store`), so every later `outline_deviation`, `outline_fit` or
+    /// `conform_warp` on this region measures against the same points.
+    pub outline: Option<StoredOutline>,
+}
+
+/// An outline kept with a region, and how it was made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredOutline {
+    /// Outline points in the reference image's own pixels.
+    pub points: Vec<[f64; 2]>,
+    /// The `outline_extract` settings that made it (threshold, blur, open,
+    /// simplify, seed, crop, erase, add), echoed so the setup can be rerun.
+    pub extract: Value,
+    /// `[min right, min up, max right, max up]` view boxes that
+    /// `outline_deviation` leaves out unless the call gives its own `ignore`.
+    pub ignore: Vec<[f64; 4]>,
+}
+
+impl StoredOutline {
+    fn value(&self) -> Value {
+        let pair = |p: &[f64; 2]| array(vec![float(p[0]), float(p[1])]);
+        object([
+            ("points", array(self.points.iter().map(pair).collect())),
+            ("extract", self.extract.clone()),
+            ("ignore", array(self.ignore.iter().map(|b| array(b.iter().map(|c| float(*c)).collect())).collect())),
+        ])
+    }
+
+    fn from_value(v: &Value) -> Option<Self> {
+        let nums = |item: &Value| -> Vec<f64> { item.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect()) };
+        let points = v.get("points")?.as_array()?.iter().filter_map(|p| match nums(p)[..] { [x, y] => Some([x, y]), _ => None }).collect();
+        let ignore = v.get("ignore").and_then(Value::as_array).map_or_else(Vec::new, |l| l.iter().filter_map(|item| match nums(item)[..] { [x0, y0, x1, y1] => Some([x0, y0, x1, y1]), _ => None }).collect());
+        Some(Self { points, extract: v.get("extract").cloned().unwrap_or(Value::Null), ignore })
+    }
 }
 
 impl Region {
@@ -129,6 +164,7 @@ impl Region {
             ("crop", array(self.crop.iter().map(|c| float(*c)).collect())),
             ("landmarks", Value::Object(self.landmarks.iter().map(|(n, p)| (n.clone(), array(vec![float(p[0]), float(p[1])]))).collect())),
             ("checklist", self.checklist()),
+            ("outline", self.outline.as_ref().map_or(Value::Null, StoredOutline::value)),
         ])
     }
 }
@@ -211,6 +247,7 @@ pub fn regions_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
                             })
                             .collect()
                     }),
+                outline: r.get("outline").and_then(StoredOutline::from_value),
             },
         );
     }

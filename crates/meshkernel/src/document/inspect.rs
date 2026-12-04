@@ -142,7 +142,11 @@ pub(super) struct Traced {
 
 pub(super) fn traced_points(mesh: &Mesh, command: &Value) -> Result<Traced, String> {
     let mirror = command.get("mirror").and_then(Value::as_bool) == Some(true);
-    let mut outline = view_points(command, "outline")?;
+    let stored = command.get("region").and_then(Value::as_str).and_then(|n| mesh.regions.get(n)).and_then(|r| r.outline.as_ref());
+    let mut outline = match (command.get("outline"), stored) {
+        (None, Some(s)) => s.points.clone(),
+        _ => view_points(command, "outline")?,
+    };
     let mut parting = if command.get("parting").is_some() { Some(view_points(command, "parting")?) } else { None };
     let camera = if let Some(name) = command.get("region").and_then(Value::as_str) {
         let region = mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?;
@@ -555,8 +559,17 @@ pub(super) fn ids_f64(command: &Value, key: &str) -> Result<Vec<f64>, String> {
 /// pixels, for `outline_fit`, `outline_deviation` and `select` by outline.
 /// What is left out on purpose (`crop`, `erase`) is echoed back; `add` forces
 /// boxes in, `seed` picks the piece under a pixel.
-pub(super) fn outline_extract_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "path", "region", "threshold", "blur", "open", "simplify", "seed", "crop", "erase", "add"])?;
+///
+/// With `store: true` (needs `region`) the points, these settings and any
+/// `ignore` view boxes are kept with the region; later `outline_deviation`,
+/// `outline_fit` and `conform_warp` calls on that region that give no
+/// `outline` (and no `ignore`) reuse them, so their numbers compare.
+pub(super) fn outline_extract_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "path", "region", "threshold", "blur", "open", "simplify", "seed", "crop", "erase", "add", "store", "ignore"])?;
+    let store = command.get("store").and_then(Value::as_bool) == Some(true);
+    if command.get("ignore").is_some() && !store {
+        return Err("ignore is kept only with store: true".into());
+    }
     let path = match (command.get("path").and_then(Value::as_str), command.get("region").and_then(Value::as_str)) {
         (Some(p), _) => p.to_owned(),
         (None, Some(r)) => mesh.regions.get(r).ok_or_else(|| format!("no region {r}"))?.reference.clone().ok_or_else(|| format!("region {r} has no reference image"))?,
@@ -585,7 +598,28 @@ pub(super) fn outline_extract_command(mesh: &Mesh, command: &Value) -> Result<Va
     };
     let found = crate::silhouette::extract(&lum, cols, rows, &params)?;
     let boxes = |list: &[[usize; 4]]| array(list.iter().map(|b| array(b.iter().map(|v| size(*v)).collect())).collect());
+    let mut stored_in = Value::Null;
+    if store {
+        let name = command.get("region").and_then(Value::as_str).ok_or("store needs region")?;
+        let ignore = view_boxes(command, "ignore")?;
+        let mut extract = vec![
+            ("threshold", float(params.threshold)),
+            ("blur", size(params.blur)),
+            ("open", size(params.open)),
+            ("simplify", float(params.simplify)),
+            ("crop", params.crop.map_or(Value::Null, |c| array(c.iter().map(|v| size(*v)).collect()))),
+            ("erase", boxes(&params.erase)),
+            ("add", boxes(&params.add)),
+        ];
+        if let Some(s) = params.seed {
+            extract.push(("seed", array(vec![size(s[0]), size(s[1])])));
+        }
+        let region = mesh.regions.get_mut(name).ok_or_else(|| format!("no region {name}"))?;
+        region.outline = Some(crate::regions::StoredOutline { points: found.points.clone(), extract: Value::Object(extract.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()), ignore });
+        stored_in = string(name);
+    }
     Ok(object([
+        ("stored", stored_in),
         ("points", array(found.points.iter().map(|p| array(vec![float(p[0]), float(p[1])])).collect())),
         ("count", size(found.points.len())),
         ("area_px", size(found.area)),
@@ -664,7 +698,10 @@ pub(super) fn outline_deviation_command(mesh: &Mesh, command: &Value) -> Result<
         grid,
         step: number(command, "step", radius / 150.0)?,
         reach: number(command, "reach", radius * 0.4)?,
-        ignore: view_boxes(command, "ignore")?,
+        ignore: match (command.get("ignore"), region.and_then(|r| r.outline.as_ref())) {
+            (None, Some(s)) => s.ignore.clone(),
+            _ => view_boxes(command, "ignore")?,
+        },
         spans,
         landmarks,
         landmark_reach: number(command, "landmark_reach", radius * 0.12)?,
