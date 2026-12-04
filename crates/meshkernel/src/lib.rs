@@ -24,6 +24,7 @@ mod detail_ops;
 pub mod document;
 mod edit;
 mod extrude;
+pub mod import;
 pub mod features;
 pub mod grade;
 pub mod landmarks;

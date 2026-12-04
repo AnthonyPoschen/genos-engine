@@ -24,13 +24,18 @@ fn trusted(tables: &[Table], name: &str) -> bool {
         .is_some_and(Table::trusted)
 }
 
-/// The saved sessions, when present, from `GENOS_EVAL_CORPUS`.
+/// The corpus folder, from `GENOS_EVAL_CORPUS`.
 #[expect(
     clippy::disallowed_methods,
     reason = "a test finds the corpus folder that lives outside the repo"
 )]
+fn saved_root() -> String {
+    std::env::var("GENOS_EVAL_CORPUS").unwrap_or_else(|_| "/workspace/ge-eval".into())
+}
+
+/// The saved sessions and imported controls, when present.
 fn saved() -> Vec<Entry> {
-    let root = std::env::var("GENOS_EVAL_CORPUS").unwrap_or_else(|_| "/workspace/ge-eval".into());
+    let root = saved_root();
     match load_manifest(
         include_str!("corpus/heads.json"),
         std::path::Path::new(&root),
@@ -275,4 +280,22 @@ fn the_saved_sessions_and_the_synthetic_corpus_together() {
     ] {
         assert!(!trusted(&tables, legacy), "{legacy}\n{}", markdown(&tables));
     }
+}
+
+#[test]
+fn a_gltf_import_welds_the_seams_back_into_one_surface() {
+    let root = saved_root();
+    let path = std::path::Path::new(&root).join("scans/LeePerrySmith.glb");
+    if !path.exists() {
+        eprintln!("no scan here; skipped");
+        return;
+    }
+    let mesh = genos_meshkernel::import::gltf(&path, 0.0);
+    assert!(mesh.is_ok(), "{mesh:?}");
+    let mesh = mesh.unwrap_or_default();
+    let found = genos_meshcheck::topology::check(&mesh.model);
+    // Welded: the only open edges are the cut at the shoulders, and the
+    // surface is one part.
+    assert_eq!(mesh.parts.len(), 1);
+    assert!(found.boundary_edges < mesh.model.faces.len() / 20, "{}", found.boundary_edges);
 }

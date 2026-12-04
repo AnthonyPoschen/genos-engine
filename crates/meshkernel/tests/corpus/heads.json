@@ -1,71 +1,797 @@
 {
-  "about": "Saved head sessions from the 2026-12-04 runs, labelled from their renders (/workspace/ge-live/h2 and hd, r*/sheet PNGs). The documents are 4-13 MB, so they live outside the repo: GENOS_EVAL_CORPUS points at a folder holding them (default /workspace/ge-eval). Off that box the entries are skipped and only the synthetic corpus runs.",
-  "entries": [
-    {"id": "h2-r3-6", "subject": "head", "doc": "h2-r3-6.json",
-     "note": "sphere sculpted with brushes: hard-edged stroke ridges round the eyes and mouth, slit eyes",
-     "regions": {"face": {"center": [0, -0.02, 0.1], "radius": 0.06}},
-     "labels": [
-       {"region": "whole", "faults": ["stroke_marks", "feature_shape"]},
-       {"region": "face", "faults": ["stroke_marks", "feature_shape"]}]},
-    {"id": "h2-r5-2", "subject": "head", "doc": "h2-r5-2.json",
-     "note": "banded and stroked: broad horizontal bands over the forehead and side, stroke ridges at the features",
-     "regions": {"face": {"center": [0, -0.02, 0.1], "radius": 0.06},
-                 "cranium": {"center": [0, 0.1, -0.02], "radius": 0.055},
-                 "temple": {"center": [0.075, 0, 0.02], "radius": 0.045}},
-     "labels": [
-       {"region": "whole", "faults": ["banding", "stroke_marks", "feature_shape"]},
-       {"region": "face", "faults": ["stroke_marks", "feature_shape"]},
-       {"region": "cranium", "clean": ["banding", "stroke_marks", "lumps"], "note": "first labelled banded; a close render showed the crown is clean and the bands sit lower, on the temple and cheek"},
-       {"region": "temple", "faults": ["banding"]}]},
-    {"id": "h2-r7-5", "subject": "head", "doc": "h2-r7-5.json",
-     "note": "after the smoothing pass: stroke ridges gone, features mushy, bands still across the head",
-     "regions": {"face": {"center": [0, -0.02, 0.1], "radius": 0.06},
-                 "cranium": {"center": [0, 0.1, -0.02], "radius": 0.055},
-                 "temple": {"center": [0.075, 0, 0.02], "radius": 0.045}},
-     "labels": [
-       {"region": "whole", "faults": ["banding", "feature_shape", "mushy"], "clean": ["stroke_marks"]},
-       {"region": "face", "faults": ["feature_shape", "mushy"], "clean": ["stroke_marks"]},
-       {"region": "cranium", "clean": ["banding", "stroke_marks", "lumps"]},
-       {"region": "temple", "faults": ["banding"], "clean": ["stroke_marks"]}]},
-    {"id": "hd-b11", "subject": "head", "doc": "hd-b11.json",
-     "note": "first block-out: ball eyes, sausage lips floating on the skin, nostril blobs, muzzle profile with a receding chin, boxy neck",
-     "regions": {"cranium": {"center": [0, 0.1, -0.02], "radius": 0.055},
-                 "eye_l": {"parts": ["eye_l"]}, "eye_r": {"parts": ["eye_r"]},
-                 "lip_upper": {"parts": ["lip_upper"]}, "lip_lower": {"parts": ["lip_lower"]},
-                 "nostril_l": {"parts": ["nostril_l"]},
-                 "ear_l": {"parts": ["ear_l"]}},
-     "labels": [
-       {"region": "whole", "faults": ["feature_shape", "chin_recessed"]},
-       {"region": "cranium", "clean": ["stroke_marks", "banding", "lumps"]},
-       {"region": "eye_l", "faults": ["lid_missing", "feature_shape"]},
-       {"region": "eye_r", "faults": ["lid_missing", "feature_shape"]},
-       {"region": "lip_upper", "faults": ["detached", "feature_shape"]},
-       {"region": "lip_lower", "faults": ["detached", "feature_shape"]},
-       {"region": "nostril_l", "faults": ["detached", "feature_shape"]},
-       {"region": "ear_l", "faults": ["feature_shape"]}]},
-    {"id": "hd-c3", "subject": "head", "doc": "hd-c3.json",
-     "note": "second block-out: jaw with an angle, chin level with the lips, nose built in; eyes still balls, lips still floating, ears flat discs",
-     "regions": {"cranium": {"center": [0, 0.1, -0.02], "radius": 0.055},
-                 "eye_l": {"parts": ["eye_l"]}, "eye_r": {"parts": ["eye_r"]},
-                 "lip_upper": {"parts": ["lip_upper"]}, "lip_lower": {"parts": ["lip_lower"]},
-                 "ear_l": {"parts": ["ear_l"]}},
-     "labels": [
-       {"region": "whole", "faults": ["feature_shape"], "clean": ["chin_recessed"]},
-       {"region": "cranium", "clean": ["stroke_marks", "banding", "lumps"]},
-       {"region": "eye_l", "faults": ["lid_missing", "feature_shape"]},
-       {"region": "eye_r", "faults": ["lid_missing", "feature_shape"]},
-       {"region": "lip_upper", "faults": ["detached", "feature_shape"]},
-       {"region": "lip_lower", "faults": ["detached", "feature_shape"]},
-       {"region": "ear_l", "faults": ["feature_shape"]}]},
-    {"id": "hd-d1e", "subject": "head", "doc": "hd-d1e.json",
-     "note": "eye sockets carved round sunk eyeballs; no mouth or ears; the neck is crumpled",
-     "regions": {"cranium": {"center": [0, 0.1, -0.02], "radius": 0.055},
-                 "neck": {"center": [0, -0.13, 0], "radius": 0.05, "exclude": ["eye_l", "eye_r"]},
-                 "eye_l": {"parts": ["eye_l"]}},
-     "labels": [
-       {"region": "whole", "faults": ["feature_shape", "feature_missing", "lumps"]},
-       {"region": "cranium", "clean": ["stroke_marks", "banding", "lumps"]},
-       {"region": "neck", "faults": ["lumps"]},
-       {"region": "eye_l", "faults": ["feature_shape"]}]}
-  ]
+ "about": "Saved head sessions from the 2026-12-04 runs, labelled from their renders (/workspace/ge-live/h2 and hd, r*/sheet PNGs). The documents are 4-13 MB, so they live outside the repo: GENOS_EVAL_CORPUS points at a folder holding them (default /workspace/ge-eval). Off that box the entries are skipped and only the synthetic corpus runs. Known-good controls are scanned or well-made heads imported from glTF through the engine's loader (entries with import); their files and licences are in tests/corpus/SOURCES.md and they live in the same folder under scans/.",
+ "entries": [
+  {
+   "id": "h2-r3-6",
+   "subject": "head",
+   "doc": "h2-r3-6.json",
+   "note": "sphere sculpted with brushes: hard-edged stroke ridges round the eyes and mouth, slit eyes",
+   "regions": {
+    "face": {
+     "center": [
+      0,
+      -0.02,
+      0.1
+     ],
+     "radius": 0.06
+    }
+   },
+   "labels": [
+    {
+     "region": "whole",
+     "faults": [
+      "stroke_marks",
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "face",
+     "faults": [
+      "stroke_marks",
+      "feature_shape"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "h2-r5-2",
+   "subject": "head",
+   "doc": "h2-r5-2.json",
+   "note": "banded and stroked: broad horizontal bands over the forehead and side, stroke ridges at the features",
+   "regions": {
+    "face": {
+     "center": [
+      0,
+      -0.02,
+      0.1
+     ],
+     "radius": 0.06
+    },
+    "cranium": {
+     "center": [
+      0,
+      0.1,
+      -0.02
+     ],
+     "radius": 0.055
+    },
+    "temple": {
+     "center": [
+      0.075,
+      0,
+      0.02
+     ],
+     "radius": 0.045
+    }
+   },
+   "labels": [
+    {
+     "region": "whole",
+     "faults": [
+      "banding",
+      "stroke_marks",
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "face",
+     "faults": [
+      "stroke_marks",
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "cranium",
+     "clean": [
+      "banding",
+      "stroke_marks",
+      "lumps"
+     ],
+     "note": "first labelled banded; a close render showed the crown is clean and the bands sit lower, on the temple and cheek"
+    },
+    {
+     "region": "temple",
+     "faults": [
+      "banding"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "h2-r7-5",
+   "subject": "head",
+   "doc": "h2-r7-5.json",
+   "note": "after the smoothing pass: stroke ridges gone, features mushy, bands still across the head",
+   "regions": {
+    "face": {
+     "center": [
+      0,
+      -0.02,
+      0.1
+     ],
+     "radius": 0.06
+    },
+    "cranium": {
+     "center": [
+      0,
+      0.1,
+      -0.02
+     ],
+     "radius": 0.055
+    },
+    "temple": {
+     "center": [
+      0.075,
+      0,
+      0.02
+     ],
+     "radius": 0.045
+    }
+   },
+   "labels": [
+    {
+     "region": "whole",
+     "faults": [
+      "banding",
+      "feature_shape",
+      "mushy"
+     ],
+     "clean": [
+      "stroke_marks"
+     ]
+    },
+    {
+     "region": "face",
+     "faults": [
+      "feature_shape",
+      "mushy"
+     ],
+     "clean": [
+      "stroke_marks"
+     ]
+    },
+    {
+     "region": "cranium",
+     "clean": [
+      "banding",
+      "stroke_marks",
+      "lumps"
+     ]
+    },
+    {
+     "region": "temple",
+     "faults": [
+      "banding"
+     ],
+     "clean": [
+      "stroke_marks"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "hd-b11",
+   "subject": "head",
+   "doc": "hd-b11.json",
+   "note": "first block-out: ball eyes, sausage lips floating on the skin, nostril blobs, muzzle profile with a receding chin, boxy neck",
+   "regions": {
+    "cranium": {
+     "center": [
+      0,
+      0.1,
+      -0.02
+     ],
+     "radius": 0.055
+    },
+    "eye_l": {
+     "parts": [
+      "eye_l"
+     ]
+    },
+    "eye_r": {
+     "parts": [
+      "eye_r"
+     ]
+    },
+    "lip_upper": {
+     "parts": [
+      "lip_upper"
+     ]
+    },
+    "lip_lower": {
+     "parts": [
+      "lip_lower"
+     ]
+    },
+    "nostril_l": {
+     "parts": [
+      "nostril_l"
+     ]
+    },
+    "ear_l": {
+     "parts": [
+      "ear_l"
+     ]
+    }
+   },
+   "labels": [
+    {
+     "region": "whole",
+     "faults": [
+      "feature_shape",
+      "chin_recessed"
+     ]
+    },
+    {
+     "region": "cranium",
+     "clean": [
+      "stroke_marks",
+      "banding",
+      "lumps"
+     ]
+    },
+    {
+     "region": "eye_l",
+     "faults": [
+      "lid_missing",
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "eye_r",
+     "faults": [
+      "lid_missing",
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "lip_upper",
+     "faults": [
+      "detached",
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "lip_lower",
+     "faults": [
+      "detached",
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "nostril_l",
+     "faults": [
+      "detached",
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "ear_l",
+     "faults": [
+      "feature_shape"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "hd-c3",
+   "subject": "head",
+   "doc": "hd-c3.json",
+   "note": "second block-out: jaw with an angle, chin level with the lips, nose built in; eyes still balls, lips still floating, ears flat discs",
+   "regions": {
+    "cranium": {
+     "center": [
+      0,
+      0.1,
+      -0.02
+     ],
+     "radius": 0.055
+    },
+    "eye_l": {
+     "parts": [
+      "eye_l"
+     ]
+    },
+    "eye_r": {
+     "parts": [
+      "eye_r"
+     ]
+    },
+    "lip_upper": {
+     "parts": [
+      "lip_upper"
+     ]
+    },
+    "lip_lower": {
+     "parts": [
+      "lip_lower"
+     ]
+    },
+    "ear_l": {
+     "parts": [
+      "ear_l"
+     ]
+    }
+   },
+   "labels": [
+    {
+     "region": "whole",
+     "faults": [
+      "feature_shape"
+     ],
+     "clean": [
+      "chin_recessed"
+     ]
+    },
+    {
+     "region": "cranium",
+     "clean": [
+      "stroke_marks",
+      "banding",
+      "lumps"
+     ]
+    },
+    {
+     "region": "eye_l",
+     "faults": [
+      "lid_missing",
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "eye_r",
+     "faults": [
+      "lid_missing",
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "lip_upper",
+     "faults": [
+      "detached",
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "lip_lower",
+     "faults": [
+      "detached",
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "ear_l",
+     "faults": [
+      "feature_shape"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "hd-d1e",
+   "subject": "head",
+   "doc": "hd-d1e.json",
+   "note": "eye sockets carved round sunk eyeballs; no mouth or ears; the neck is crumpled",
+   "regions": {
+    "cranium": {
+     "center": [
+      0,
+      0.1,
+      -0.02
+     ],
+     "radius": 0.055
+    },
+    "neck": {
+     "center": [
+      0,
+      -0.13,
+      0
+     ],
+     "radius": 0.05,
+     "exclude": [
+      "eye_l",
+      "eye_r"
+     ]
+    },
+    "eye_l": {
+     "parts": [
+      "eye_l"
+     ]
+    }
+   },
+   "labels": [
+    {
+     "region": "whole",
+     "faults": [
+      "feature_shape",
+      "feature_missing",
+      "lumps"
+     ]
+    },
+    {
+     "region": "cranium",
+     "clean": [
+      "stroke_marks",
+      "banding",
+      "lumps"
+     ]
+    },
+    {
+     "region": "neck",
+     "faults": [
+      "lumps"
+     ]
+    },
+    {
+     "region": "eye_l",
+     "faults": [
+      "feature_shape"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "hd-g5-pruned",
+   "subject": "head",
+   "doc": "hd-g5-pruned.json",
+   "note": "latest block-out: square nostril holes sitting on the upper lip, hollow ring ears, slot mouth, crumpled neck underside",
+   "regions": {
+    "cranium": {
+     "center": [
+      0,
+      0.1,
+      -0.02
+     ],
+     "radius": 0.055
+    },
+    "nose": {
+     "center": [
+      0,
+      -0.04,
+      0.11
+     ],
+     "radius": 0.02
+    },
+    "mouth": {
+     "center": [
+      0,
+      -0.06,
+      0.1
+     ],
+     "radius": 0.02
+    },
+    "ear_l": {
+     "center": [
+      0.085,
+      0,
+      -0.01
+     ],
+     "radius": 0.025
+    },
+    "ear_r": {
+     "center": [
+      -0.085,
+      0,
+      -0.01
+     ],
+     "radius": 0.025
+    },
+    "neck_under": {
+     "center": [
+      0,
+      -0.12,
+      0.02
+     ],
+     "radius": 0.04,
+     "exclude": [
+      "eye_l",
+      "eye_r"
+     ]
+    },
+    "eye_l": {
+     "parts": [
+      "eye_l"
+     ]
+    }
+   },
+   "labels": [
+    {
+     "region": "whole",
+     "faults": [
+      "feature_shape",
+      "lumps"
+     ]
+    },
+    {
+     "region": "cranium",
+     "clean": [
+      "stroke_marks",
+      "banding",
+      "lumps"
+     ]
+    },
+    {
+     "region": "nose",
+     "faults": [
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "mouth",
+     "faults": [
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "ear_l",
+     "faults": [
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "ear_r",
+     "faults": [
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "neck_under",
+     "faults": [
+      "lumps"
+     ]
+    },
+    {
+     "region": "eye_l",
+     "faults": [
+      "feature_shape"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "scan-lee-perry-smith",
+   "subject": "head",
+   "import": "scans/LeePerrySmith.glb",
+   "note": "Infinite Realities 3D head scan of Lee Perry-Smith (CC BY 3.0), retopologised; eyes closed, bust to the shoulders. Known good.",
+   "regions": {
+    "face": {
+     "center": [
+      -0.05,
+      1.0,
+      2.0
+     ],
+     "radius": 1.3
+    },
+    "cranium": {
+     "center": [
+      0,
+      3.5,
+      0
+     ],
+     "radius": 0.9
+    },
+    "forehead": {
+     "center": [
+      -0.11,
+      2.63,
+      2.09
+     ],
+     "radius": 0.4
+    },
+    "eye_l": {
+     "center": [
+      0.52,
+      1.73,
+      1.95
+     ],
+     "radius": 0.35
+    },
+    "eye_r": {
+     "center": [
+      -0.61,
+      1.73,
+      1.94
+     ],
+     "radius": 0.35
+    },
+    "nose_base": {
+     "center": [
+      -0.11,
+      0.88,
+      2.32
+     ],
+     "radius": 0.3
+    },
+    "mouth": {
+     "center": [
+      -0.11,
+      0.41,
+      2.25
+     ],
+     "radius": 0.4
+    },
+    "chin": {
+     "center": [
+      -0.11,
+      -0.29,
+      2.26
+     ],
+     "radius": 0.35
+    }
+   },
+   "labels": [
+    {
+     "region": "face",
+     "clean": [
+      "stroke_marks",
+      "banding",
+      "lumps",
+      "feature_shape",
+      "chin_recessed",
+      "proportion"
+     ]
+    },
+    {
+     "region": "cranium",
+     "clean": [
+      "stroke_marks",
+      "banding",
+      "lumps"
+     ]
+    },
+    {
+     "region": "forehead",
+     "clean": [
+      "stroke_marks",
+      "banding",
+      "lumps"
+     ]
+    },
+    {
+     "region": "whole",
+     "clean": [
+      "chin_recessed",
+      "proportion"
+     ]
+    },
+    {
+     "region": "eye_l",
+     "clean": [
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "eye_r",
+     "clean": [
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "nose_base",
+     "clean": [
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "mouth",
+     "clean": [
+      "feature_shape",
+      "detached"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "scan-grab3d-head",
+   "subject": "head",
+   "import": "scans/grab3d-human-head-light.glb",
+   "note": "Grab3D 'Human Head' light GLB (CC0; AI-assisted image-to-3D, cleaned in Blender): open blank eyes, sculpted hair. Known good face; the hair is not smooth skin.",
+   "regions": {
+    "cheek": {
+     "center": [
+      0.03,
+      0.107,
+      0.0825
+     ],
+     "radius": 0.015
+    },
+    "forehead": {
+     "center": [
+      0,
+      0.19,
+      0.08
+     ],
+     "radius": 0.012
+    },
+    "eye_l": {
+     "center": [
+      0.027,
+      0.15,
+      0.072
+     ],
+     "radius": 0.012
+    },
+    "eye_r": {
+     "center": [
+      -0.034,
+      0.15,
+      0.072
+     ],
+     "radius": 0.012
+    },
+    "nose_base": {
+     "center": [
+      0,
+      0.107,
+      0.101
+     ],
+     "radius": 0.01
+    },
+    "mouth": {
+     "center": [
+      0,
+      0.082,
+      0.097
+     ],
+     "radius": 0.012
+    },
+    "chin": {
+     "center": [
+      0,
+      0.049,
+      0.093
+     ],
+     "radius": 0.012
+    }
+   },
+   "labels": [
+    {
+     "region": "cheek",
+     "clean": [
+      "stroke_marks",
+      "banding"
+     ]
+    },
+    {
+     "region": "forehead",
+     "clean": [
+      "stroke_marks",
+      "banding"
+     ]
+    },
+    {
+     "region": "whole",
+     "clean": [
+      "chin_recessed",
+      "proportion"
+     ]
+    },
+    {
+     "region": "eye_l",
+     "clean": [
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "eye_r",
+     "clean": [
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "nose_base",
+     "clean": [
+      "feature_shape"
+     ]
+    },
+    {
+     "region": "mouth",
+     "clean": [
+      "feature_shape",
+      "detached"
+     ]
+    }
+   ]
+  }
+ ]
 }
