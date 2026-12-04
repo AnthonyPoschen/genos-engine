@@ -216,8 +216,12 @@ fn the_synthetic_corpus_validates_the_generic_checks() {
         "{}",
         markdown(&tables)
     );
+    // Opt-in checks (outline_fit) have no labelled cases until a region
+    // supplies an outline and a form_off label; that is not evidence.
     assert!(
-        tables.iter().all(|t| !t.cases.is_empty()),
+        tables
+            .iter()
+            .all(|t| !t.cases.is_empty() || t.total.verdict().starts_with("no positives")),
         "{}",
         markdown(&tables)
     );

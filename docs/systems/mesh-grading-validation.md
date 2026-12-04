@@ -1,10 +1,10 @@
 # Mesh grading: validation snapshot
 
-Generated on 2026-12-05 with `GENOS_EVAL_OUT=<dir> cargo test -p genos-meshkernel --release --test grade --test mutate --test details --test profile --test drawing --test lines`, with the saved head sessions and hd-g5-pruned under `GENOS_EVAL_CORPUS` (default `/workspace/ge-eval`). Controls are our own meshes, line renders of them and synthetic shapes only. A check is trusted only with no misses, no false alarms, nothing it failed to answer, and at least one fault and one control. n/a = the mesh lacked what the check measures (not evidence). What the tables mean for agents: [mesh-grading.md](mesh-grading.md).
+Generated on 2026-12-05 with `GENOS_EVAL_OUT=<dir> cargo test -p genos-meshkernel --release --test grade --test mutate --test details --test profile --test drawing --test lines --test form`, with the saved head sessions and hd-g5-pruned under `GENOS_EVAL_CORPUS` (default `/workspace/ge-eval`). Controls are our own meshes, line renders of them and synthetic shapes only. A check is trusted only with no misses, no false alarms, nothing it failed to answer, and at least one fault and one control. n/a = the mesh lacked what the check measures (not evidence). What the tables mean for agents: [mesh-grading.md](mesh-grading.md).
 
 ## Saved sessions and synthetic shapes
 
-The b11 and c3 eyes are labelled clean of `lid_missing` (their lid shells cover the ball). b11 is labelled an `eye_line` fault (eyes at 0.566 against its Fairbanks reference 0.5). `lips_attached` now asks whether the part is face-connected to the host surface; c3's and b11's lips are one floating piece joined only to each other.
+The b11 and c3 eyes are labelled clean of `lid_missing` (their lid shells cover the ball). b11 is labelled an `eye_line` fault (eyes at 0.566 against its Fairbanks reference 0.5) and a `mouth_line` fault (mouth at 0.732 against its reference 0.64). `lips_attached` asks whether the part is face-connected to the host surface; c3's and b11's lips are one floating piece joined only to each other. g5's mouth, named `lip_upper` from the mouth region, is the head control. `mouth_form` and `panel_form` are opt-in `outline_fit` checks; they have no labelled cases on this generic corpus (not evidence) and are validated on built outlines in the gross-form sections below.
 
 | check | evaluator | claims | subject | TP | FN | FP | TN | can't say | n/a | verdict |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -43,18 +43,20 @@ The b11 and c3 eyes are labelled clean of `lid_missing` (their lid shells cover 
 | relief_band_slow | surface_quality | banding | head | 3 | 1 | 0 | 6 | 0 | 0 | misses 1 |
 | relief_band_slow | surface_quality | banding | primitive | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
 | hard_surface_clean | details | hard_surface_flaws | **all** | 2 | 0 | 0 | 1 | 0 | 0 | trusted |
+| panel_form | outline_fit | form_off | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | lid_coverage | coverage | lid_missing | **all** | 1 | 0 | 0 | 5 | 0 | 0 | trusted |
 | lid_coverage | coverage | lid_missing | head | 0 | 0 | 0 | 4 | 0 | 0 | no positives |
 | lid_coverage | coverage | lid_missing | primitive | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
-| lips_attached | attachment | detached | **all** | 7 | 0 | 0 | 2 | 0 | 0 | trusted |
+| lips_attached | attachment | detached | **all** | 7 | 0 | 0 | 3 | 0 | 0 | trusted |
 | lips_attached | attachment | detached | hard_surface | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
-| lips_attached | attachment | detached | head | 5 | 0 | 0 | 0 | 0 | 0 | no controls |
+| lips_attached | attachment | detached | head | 5 | 0 | 0 | 1 | 0 | 0 | trusted |
 | lips_attached | attachment | detached | primitive | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
+| mouth_form | outline_fit | form_off | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | eye_loops | edge_loops | no_edge_loops | **all** | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
 | eye_line | proportion | eye_line | **all** | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
 | eye_spacing | proportion | eye_spacing | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | nose_base_line | proportion | nose_base | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
-| mouth_line | proportion | mouth_line | **all** | 0 | 0 | 0 | 1 | 0 | 0 | no positives |
+| mouth_line | proportion | mouth_line | **all** | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
 | chin_projection | proportion | chin_recessed | **all** | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
 
 Wrong or unanswered:
@@ -98,6 +100,7 @@ Wrong or unanswered:
 | relief_band_slow | surface_quality | banding | hard_surface | 2 | 0 | 1 | 1 | 0 | 0 | 1 false alarms |
 | relief_band_slow | surface_quality | banding | primitive | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
 | hard_surface_clean | details | hard_surface_flaws | **all** | 2 | 0 | 0 | 1 | 0 | 0 | trusted |
+| panel_form | outline_fit | form_off | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 
 Wrong or unanswered:
 
@@ -114,6 +117,7 @@ Wrong or unanswered:
 | lips_attached | attachment | detached | **all** | 2 | 0 | 0 | 2 | 0 | 0 | trusted |
 | lips_attached | attachment | detached | hard_surface | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
 | lips_attached | attachment | detached | primitive | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
+| mouth_form | outline_fit | form_off | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | eye_loops | edge_loops | no_edge_loops | **all** | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
 | eye_line | proportion | eye_line | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | eye_spacing | proportion | eye_spacing | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
@@ -164,10 +168,12 @@ Wrong or unanswered:
 | relief_band_slow | surface_quality | banding | hard_surface | 2 | 0 | 0 | 5 | 0 | 0 | trusted |
 | relief_band_slow | surface_quality | banding | primitive | 2 | 0 | 0 | 5 | 0 | 0 | trusted |
 | hard_surface_clean | details | hard_surface_flaws | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
+| panel_form | outline_fit | form_off | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | lid_coverage | coverage | lid_missing | **all** | 1 | 0 | 0 | 1 | 0 | 0 | trusted |
 | lips_attached | attachment | detached | **all** | 6 | 0 | 0 | 2 | 0 | 0 | trusted |
 | lips_attached | attachment | detached | hard_surface | 3 | 0 | 0 | 1 | 0 | 0 | trusted |
 | lips_attached | attachment | detached | primitive | 3 | 0 | 0 | 1 | 0 | 0 | trusted |
+| mouth_form | outline_fit | form_off | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | eye_loops | edge_loops | no_edge_loops | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | eye_line | proportion | eye_line | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | eye_spacing | proportion | eye_spacing | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
@@ -199,8 +205,8 @@ The dent spot is 1.5% of the mesh across (it was 5%): relief checks claim fine r
 | relief_band_slow | grain | hd-c3 | 0:. 0.0002:. 0.0005:. 0.001:. | yes | harmless: quiet to 0.001 |
 | eye_line | eyes_up | hd-c3 | 0:. 0.01:. 0.02:. 0.04:. 0.06:X 0.1:X | yes | 0.06 |
 | eye_line | eyes_down | hd-c3 | 0:. 0.01:. 0.02:X 0.04:X 0.06:X 0.1:X | yes | 0.02 |
-| mouth_line | mouth_down | hd-c3 | 0:. 0.01:. 0.02:. 0.04:X 0.06:X 0.1:X | yes | 0.04 |
-| mouth_line | mouth_up | hd-c3 | 0:. 0.01:. 0.02:. 0.04:. 0.06:X 0.1:X | yes | 0.06 |
+| mouth_line | mouth_down | hd-c3 | 0:. 0.01:X 0.02:X 0.04:X 0.06:X 0.1:X | yes | 0.01 |
+| mouth_line | mouth_up | hd-c3 | 0:. 0.01:. 0.02:. 0.04:X 0.06:X 0.1:X | yes | 0.04 |
 | chin_projection | chin_back | hd-c3 | 0:. 0.01:. 0.02:. 0.04:. 0.06:X 0.1:X | yes | 0.06 |
 
 ### Confusion over the variants at or above the severity a check must catch
@@ -214,19 +220,20 @@ The dent spot is 1.5% of the mesh across (it was 5%): relief checks claim fine r
 | relief_band | surface_quality | stroke_marks, lumps | **all** | 4 | 0 | 0 | 8 | 0 | 0 | trusted |
 | relief_band_slow | surface_quality | banding | **all** | 4 | 0 | 0 | 10 | 0 | 0 | trusted |
 | hard_surface_clean | details | hard_surface_flaws | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
+| panel_form | outline_fit | form_off | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | lid_coverage | coverage | lid_missing | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | lips_attached | attachment | detached | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
+| mouth_form | outline_fit | form_off | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | eye_loops | edge_loops | no_edge_loops | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | eye_line | proportion | eye_line | **all** | 5 | 1 | 0 | 5 | 0 | 0 | misses 1 |
 | eye_spacing | proportion | eye_spacing | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
 | nose_base_line | proportion | nose_base | **all** | 0 | 0 | 0 | 0 | 0 | 0 | no positives, no controls |
-| mouth_line | proportion | mouth_line | **all** | 5 | 1 | 0 | 5 | 0 | 0 | misses 1 |
+| mouth_line | proportion | mouth_line | **all** | 6 | 0 | 0 | 5 | 0 | 0 | trusted |
 | chin_projection | proportion | chin_recessed | **all** | 2 | 1 | 0 | 5 | 0 | 0 | misses 1 |
 
 Wrong or unanswered:
 
 - eye_line on hd-c3+eyes_up@0.04/whole (a fault): passed: ratio 0.477, reference 0.500 (-0.023; allowed 0.460 to 0.540)
-- mouth_line on hd-c3+mouth_up@0.04/whole (a fault): passed: ratio 0.553 (range 0.520 to 0.720)
 - chin_projection on hd-c3+chin_back@0.04/whole (a fault): passed: ratio 0.073 (range -0.030 to 0.080)
 
 ## Detail checklists on built controls
@@ -331,3 +338,27 @@ control: Ok(Verdict { flagged: false, readings: [("landmarks", 5.0), ("profile.p
 |---|---|---|---|---|---|
 | side_profile | nose_up | hd-c3 | 0:. 0.01:X 0.02:X 0.04:X 0.08:X | yes | 0.01 |
 | side_profile | nose_down | hd-c3 | 0:. 0.01:. 0.02:X 0.04:X 0.08:X | yes | 0.02 |
+
+## Gross form: synthetic outlines
+
+| check | evaluator | claims | subject | TP | FN | FP | TN | can't say | n/a | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|
+| mouth_form | outline_fit | form_off | **all** | 24 | 0 | 0 | 2 | 0 | 0 | trusted |
+| mouth_form | outline_fit | form_off | hard_surface | 12 | 0 | 0 | 1 | 0 | 0 | trusted |
+| mouth_form | outline_fit | form_off | head | 12 | 0 | 0 | 1 | 0 | 0 | trusted |
+| panel_form | outline_fit | form_off | **all** | 24 | 0 | 0 | 2 | 0 | 0 | trusted |
+| panel_form | outline_fit | form_off | hard_surface | 12 | 0 | 0 | 1 | 0 | 0 | trusted |
+| panel_form | outline_fit | form_off | head | 12 | 0 | 0 | 1 | 0 | 0 | trusted |
+
+## Gross form: dose-response
+
+| check | mutation | base | answers by severity (0 is the control) | control passes | caught from |
+|---|---|---|---|---|---|
+| mouth_form | widen | mouth-patch | 0:. 0.1:X 0.2:X 0.35:X 0.4:X | yes | 0.1 |
+| mouth_form | narrow | mouth-patch | 0:. 0.1:. 0.2:X 0.35:X 0.4:X | yes | 0.2 |
+| mouth_form | thicken | mouth-patch | 0:. 0.1:X 0.2:X 0.35:X 0.4:X | yes | 0.1 |
+| mouth_form | thin | mouth-patch | 0:. 0.1:. 0.2:X 0.35:X 0.4:X | yes | 0.2 |
+| panel_form | widen | plate | 0:. 0.1:X 0.2:X 0.35:X 0.4:X | yes | 0.1 |
+| panel_form | narrow | plate | 0:. 0.1:. 0.2:X 0.35:X 0.4:X | yes | 0.2 |
+| panel_form | thicken | plate | 0:. 0.1:X 0.2:X 0.35:X 0.4:X | yes | 0.1 |
+| panel_form | thin | plate | 0:. 0.1:. 0.2:X 0.35:X 0.4:X | yes | 0.2 |

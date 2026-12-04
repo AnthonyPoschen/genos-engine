@@ -1,6 +1,6 @@
 # Mesh grading
 
-How an agent's mesh gets graded, which checks are trusted, and how a check earns trust. Code: `crates/meshkernel/src/grade/`. Packs: `crates/meshkernel/rubrics/`. Validation: `crates/meshkernel/tests/{grade,mutate,details}.rs`, snapshot in [mesh-grading-validation.md](mesh-grading-validation.md).
+How an agent's mesh gets graded, which checks are trusted, and how a check earns trust. Code: `crates/meshkernel/src/grade/`. Packs: `crates/meshkernel/rubrics/`. Validation: `crates/meshkernel/tests/{grade,mutate,details,profile,drawing,lines,form}.rs`, snapshot in [mesh-grading-validation.md](mesh-grading-validation.md).
 
 ## Why
 
@@ -10,8 +10,8 @@ The kernel's own scores graded the agent's work and drifted from it: `reference_
 
 The reference is 2D concept art: front, side and three-quarter views or a turnaround. It is inspiration, not a template. So grading is:
 
-1. **Coarse proportions** from the drawing (where the eyes, nose base and mouth sit, chin projection) with loose tolerance. No tight pixel IoU.
-2. **A per-region detail checklist** derived from the drawing: each detail must be present and read right. For a face: brow ridge and arch, lid crease and almond, cupid's bow, philtrum, ear helix, antihelix and lobe, nostril wings. For hard surface: panel seams, rivets, bevels, greebles, checked on isolated close-ups.
+1. **Coarse proportions and gross form** from the drawing (where the eyes, nose base and mouth sit, chin projection, and each region's outline: overlap plus width, height and thickness ratios) with loose tolerance. No tight pixel IoU.
+2. **A per-region detail checklist** derived from the drawing: each detail must be present and read right. For a face: brow ridge and arch, lid crease and almond, cupid's bow, philtrum, ear helix, antihelix and lobe, nostril wings. For hard surface: panel seams, rivets, bevels, greebles, checked on isolated close-ups. Detail ticks count only when that region's gross-form criterion (`outline_fit`) passes.
 3. **Structure**: parts attached, lids covering eyeballs, edge loops around openings.
 
 Drawings carry guide lines, dimension marks and text (Fairbanks-style sheets); anything read from a drawing must ignore or mask them.
@@ -22,15 +22,15 @@ All generic; nothing in the framework knows what a face is. A face is one rubric
 
 | Piece | What it is |
 |---|---|
-| Region | Parts, a ball, minus excluded parts. Checks run on a region, never on "the mesh". |
+| Region | Parts, a ball, minus excluded parts; optionally a view and a traced reference outline for form checks. Checks run on a region, never on "the mesh". |
 | Evaluator | `evaluate(mesh, region, named regions) -> Verdict | Cannot`. `Cannot::Unmet` means the mesh lacks what it measures (n/a, not evidence); `Cannot::Failed` means it could not answer and counts against trust. |
 | Check | An evaluator, its parameters, a region name and the fault kinds it claims to detect, plus a trust note. |
 | Pack (rubric) | A JSON list of checks for one subject: `legacy`, `surface`, `head`. A car or a fan gets its own. |
 | Corpus | A manifest of entries: a saved kernel doc or a test-built shape, with named regions and labels (faults present, kinds the region is clean of). Only our own sessions and synthetic shapes; no third-party scans. |
 | Harness | Runs each check on every labelled region whose label speaks to its kinds and prints a confusion table per check and per subject. Trusted = no misses, no false alarms, no "can't say", at least one fault and one control caught. |
-| Mutation | A content-agnostic fault injected into a region by kernel calls, at a severity (share of the mesh's largest extent; 0 is the control). |
+| Mutation | A content-agnostic fault injected into a region by kernel calls, at a severity (share of the mesh's largest extent; 0 is the control). `Scale` stretches a region along one axis (widen, narrow, thin, thicken). |
 
-Agents reach this through the document commands `grade_packs` and `grade` (`pack`, optional `checks`, `regions`, `only`). The reply carries each check's verdict, its readings and its trust note.
+Agents reach this through the document commands `grade_packs` and `grade` (`pack`, optional `checks`, `regions`, `only`, `reference`, and `drawing` to fill the reference record from a reference image). The reply carries each check's verdict, its readings, its trust note, and the `reference` record.
 
 A checklist that asks about one region needs its own claim kind (`panel_details_missing`, `face_details_missing`); a shared kind such as `feature_shape` makes the harness ask it about every region labelled with that kind.
 
@@ -47,14 +47,15 @@ A checklist that asks about one region needs its own claim kind (`panel_details_
 | `edge_loops` | Closed edge rings around a region's centre | axis, min_loops |
 | `proportion` | A ratio of two spans between region points (centroid, max, min on an axis), against a range or a target from the reference | of, over, min, max, signed, target, tolerance, reference_key |
 | `profile` | Landmarks along the midline profile (peaks forward, valleys back), as shares of crown to main peak, against expected ones | up, forward, rows, smooth, reach, min_prominence, expect [{name, kind, target, tolerance, reference_key}] |
+| `outline_fit` | Overlap (IoU) of a region's silhouette against a traced reference outline in one view, plus width, height and thickness ratios (mesh over reference). Opt-in: not applicable without an outline. Faces from the region, or a lasso of the outline. | outline, yaw, pitch, center, radius, grid, min_iou, max_ratio_off, faces |
 
 Dropped: the image `landmarks` evaluator of `reference_detail` (it put eyes on hairlines and missed rows by over half a figure height; `profile` and `grade::drawing` replace it) and `feature_match` (photo-crop descriptor matching; false alarms on good features). The 3D scan controls and the glTF importer that fed them are gone too: the reference is concept art, and the controls are our own meshes.
 
 ## The reference record
 
-Grading is fidelity to the reference the mesh was built against, so a measured check takes its target from that reference, not from a canon. Each subject carries a reference record: numbers measured off its drawings, by key. A check with `reference_key` reads its `target` from the record (`proportion` directly, `profile` per expected landmark); the value written in the pack is only the fallback (Fairbanks for the head pack). Corpus entries carry the record as `reference`; the `grade` command takes it as `reference`.
+Grading is fidelity to the reference the mesh was built against, so a measured check takes its target from that reference, not from a canon. Each subject carries a reference record: numbers measured off its drawings, by key. A check with `reference_key` reads its `target` from the record (`proportion` directly, `profile` per expected landmark); the value written in the pack is only the fallback (Fairbanks for the head pack). Corpus entries carry the record as `reference`. The `grade` command takes it as `reference`, or fills it from `drawing` (a path, `{png, crop, facing_right}`, or `{reference}` naming an image already on the mesh); an explicit `reference` overrides keys the drawing also produced. `drawing` alone is enough: the reply then carries the record, with no checks run.
 
-The record is filled from the drawing (`grade::drawing`):
+The record is filled from the drawing (`grade::drawing`, also via `grade`'s `drawing`):
 
 1. Ink on long straight horizontal or vertical runs (15% of the height) goes: guide and dimension lines.
 2. Each remaining stroke goes if it is small (under 6% of the height across: lettering, arrowheads), dead straight (a dimension line broken by its numbers), or mostly short straight runs (a dimension mark with its ticks).
@@ -79,11 +80,11 @@ Each item names a cue, a minimum count and, for lines, a minimum length (share o
 | `pit` | A sunk spot | Nostril, screw hole |
 | `bevelled` | Sharp edges (dihedral over `sharp_degrees`) carrying a bevel | Machined bracket edges |
 
-An item may also give `max`: the most of that cue the region may show. A plain hard-surface region lists nothing and allows nothing (`hard_surface_clean` in the `surface` pack, run on a region named `panel`), so a dent, lump or band reads as an extra detail; a panel with six rivets says `max: 6`. The checklist is flagged when any item falls short or a cue goes over, and the note says which. Point it at a flat or gently curved region: on a whole small closed block, the coarse smoothing reads the corners as spots. Trusted on the built hard-surface panel (seams, rivets), bracket bevels and an organic ball with brow, crease and nostrils; it catches erased details and stays quiet under fine grain. It doesn't yet judge whether a detail *reads right* (arch shape, almond shape); that is the next step, from drawing contours.
+An item may also give `max`: the most of that cue the region may show. A plain hard-surface region lists nothing and allows nothing (`hard_surface_clean` in the `surface` pack, run on a region named `panel`), so a dent, lump or band reads as an extra detail; a panel with six rivets says `max: 6`. The checklist is flagged when any item falls short or a cue goes over, and the note says which. Point it at a flat or gently curved region: on a whole small closed block, the coarse smoothing reads the corners as spots. Trusted on the built hard-surface panel (seams, rivets), bracket bevels and an organic ball with brow, crease and nostrils; it catches erased details and stays quiet under fine grain. It doesn't yet judge whether a detail *reads right* (arch shape, almond shape); that is the next step, from drawing contours. When the same region has an `outline_fit` check, a passing checklist is flagged if that form check did not pass: detail ticks do not count while gross form is off.
 
 ## Fault injection and dose-response
 
-`src/grade/mutate.rs` applies a fault to a region with kernel calls: shift or grow a feature region, stroke bands, noise, a dent, erase detail at a scale, flatten, detach (delete the joining faces, then move), delete. Each mutation names the check it should trip and the fault kind; harmless ones (fine grain) list kinds they must not read as. `dose_response` runs a check over severities from 0 and reports the lowest severity it catches, whether the control passes, and whether the harmless ones stay quiet. A check is useful only if it catches its fault at a severity a modeller would care about and passes the control.
+`src/grade/mutate.rs` applies a fault to a region with kernel calls: shift or grow a feature region, scale it along one axis (widen, narrow, thin, thicken), stroke bands, noise, a dent, erase detail at a scale, flatten, detach (delete the joining faces, then move), delete. Each mutation names the check it should trip and the fault kind; harmless ones (fine grain) list kinds they must not read as. `dose_response` runs a check over severities from 0 and reports the lowest severity it catches, whether the control passes, and whether the harmless ones stay quiet. A check is useful only if it catches its fault at a severity a modeller would care about and passes the control.
 
 ## Investigations
 
@@ -121,13 +122,14 @@ From the snapshot run (2026-12-05). Re-run before acting on this table.
 | Outline matches a reference | `silhouette_front`, `silhouette_side` (outline claims only) | Trusted on synthetic controls; sees nothing inside the outline |
 | Details present | `details` checklists | Trusted on built panel, bevel and face-detail controls; catches erased details, quiet under grain |
 | Lids cover an eyeball | `lid_coverage` | Trusted (saved sessions and synthetic) |
-| A part is attached | `lips_attached` | Trusted overall: 5 of 5 labelled head detachments caught (no head controls yet; c3 and b11 lips float as one piece joined only to each other), synthetic lip and hard-surface knob detach caught from 0.001 |
+| A part is attached | `lips_attached` | Trusted: saved heads 5/5 caught and one head control (g5's slot mouth, named `lip_upper` from the mouth region, 121 faces join the host); c3 and b11 lips still float as one piece joined only to each other. Synthetic lip and hard-surface knob detach caught from 0.001 |
 | Edge loops around an opening | `eye_loops` | Trusted |
 | Chin projection | `chin_projection` | Trusted; chin pushed back caught from 0.06 |
-| Mouth height | `mouth_line` | No labelled faults; injected moves caught from 0.04 down, 0.06 up |
+| Mouth height | `mouth_line` | Trusted (target from the reference record, Fairbanks fallback 0.64, tolerance 0.04). b11 is a labelled fault (0.732, 0.09 off the line); c3 is the control (0.657). On c3, mouth down caught from 0.01, up from 0.04 |
 | Eye height | `eye_line` | Trusted on saved sessions (target from the reference record, Fairbanks fallback 0.5, tolerance 0.04); eyes down caught from 0.02, up from 0.06 on c3 |
 | Fine relief: strokes, lumps, bands | `relief_band`, `relief_band_slow`, `relief_organic*` | Fine relief only (up to about 3% across). Fast pair trusted on saved heads; slow pair misses h2-r7-5's temple bands. Not for hard surfaces (misses block-dented's broad dent, slow pair false-alarms on its control): use `hard_surface_clean`. Dose: bands from 0.002 (synthetic) and 0.004 (saved), small dents from 0.002-0.004 on c3 and h2-r5-2, quiet under grain |
 | Side-profile landmarks | `profile` (midline peaks and valleys) | Trusted on a bumped plate: main bump up caught from 0.02, down from 0.04; on c3 against its drawing record, nose up caught from 0.01, down from 0.02 |
-| Reference record from a drawing | `grade::drawing` (kernel API) | Fairbanks chin 1.433 (canon about 1.45); c3 line render with and without guides identical (gap 0.000); c3 mesh to its drawing worst gap 0.040 |
+| Gross form against a traced outline | `outline_fit` (`mouth_form`, `panel_form`) | Trusted on a mouth-like patch and a hard-surface plate (opt-in: not applicable until the region supplies an outline). Widen and thicken caught from 0.1, narrow and thin from 0.2. Detail ticks on the same region do not count if this check fails |
+| Reference record from a drawing | `grade` `drawing`, or `grade::drawing` | Fairbanks chin 1.433 (canon about 1.45); c3 line render with and without guides identical (gap 0.000); c3 mesh to its drawing worst gap 0.040. An agent passes `drawing` to `grade` and gets the record back in the reply |
 | Hard-surface flaws | `hard_surface_clean` (a `panel` region), or a checklist with `max` counts | Trusted on built blocks and plates: dents caught from 0.002, lumps from 0.001, bands from 0.0005-0.001, quiet under grain. Replaces `relief_hard_surface*`, which caught nothing |
 | Whole-head quality | `*_as_quality` (old scores read as quality) | Never trusted |
