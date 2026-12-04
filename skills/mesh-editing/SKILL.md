@@ -49,7 +49,7 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 | Detail or problem | Use now | Would help (missing or partial) |
 |---|---|---|
 | Opening (eye, mouth, nostril, vent) | `select` by normal ∩ region, `select_inset_region`, `select_extrude` (`round_outline`), `select_outline_loop` + `select_loop_profile` for its rim | cut-and-bridge opening in one call; knife |
-| Parting line (closed lips, lid line, panel gap) | carve with `select_inset_region` + `select_extrude`, then shape the rim | knife along a path, rip / edge split, panel line groove |
+| Parting line (closed lips, lid line, panel gap) | `select_knife` with `points` along the line, and `depth` and `width` for the groove | rip / edge split |
 | Rim that varies (helix, lip border, arch lip, leaf edge) | `select` `by: loop` (or `select_outline_loop`), then `select_loop_profile` (`relative`, `toward`) | edge slide to place the border, directional select by path |
 | Ridge, fold or crease (brow ridge, lid crease, philtrum) | `select_loop_profile` height on a loop, `brush_stroke` crease; `select_smooth` with `fade` after | draw sharp, clay strips, mark crease |
 | Full soft mass (upper lip, cheek, muscle) | `select_move` with `proportional`, `brush_stroke` draw or inflate with `height` | clay, clay strips, layer with a height cap |
@@ -58,7 +58,7 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 | Detail smaller than the faces (philtrum, rivet, pore) | check `focus`'s `mean_edge`, then `select_subdivide` the region | dyntopo, stamp / alpha |
 | Faceting or stretched faces | `select_smooth` (`scale`, `fade`), `select_subdivide` | remesh, mark sharp / crease with subdivision surface, grid fill |
 | Joining two parts (neck to jaw, ear to head) | `select_bridge`, `weld` | boolean union, merge by distance on a selection |
-| Panel seam, rivet row, greeble | stopgap: `select_bisect` + `select_inset` + `select_array`, and log it | knife, panel line groove, rivets along a path, array along a curve, greeble scatter |
+| Panel seam, rivet row, greeble | `select_knife` (`depth`, `width`) for the seam; stopgap `select_array` for rivets | rivets along a path, array along a curve, greeble scatter |
 | Hard-surface edges | `select_bevel` | select sharp edges, weighted normals, bevel vertices |
 | Round part from a profile (hub, wheel, barrel) | primitives + `select_loop_cuts` | spin / screw |
 
@@ -70,7 +70,8 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 2. **Inventory.** Look at the crop and list every detail it shows there as `details`. Name things you can see, not measurements.
 3. **Focus.** `focus` with `region` draws the region alone (faces outside it are dropped, so nothing in front hides it) beside the crop, in one image, and replies with the checklist. It also replies with `mean_edge`: a detail narrower than about two edges can't show, however carefully you move vertices. If the philtrum or a rivet is smaller than that, subdivide the region locally first (`select_subdivide` on the region's faces).
 4. **Iterate per detail.** Pick one `todo` or `wrong` detail, make the smallest edit for it, `focus` again, then `region_tick` it `reads` or `wrong` with a note saying what's off. Only tick `reads` when the side-by-side image shows it. The inventory is saved with the document and survives checkpoint reverts.
-5. **Retro after the pass.** See `session-retro`. Sort every struggle as: tool too rigid (add parameters), tool missing (add a generic tool), right tool missed (fix this skill's detail-to-tool map), or tool not doing what it claims (add a regression test of the expected effect, then fix it).
+5. **No-regression gate, after every pass.** Render the whole region with `focus` at the same framing as the last kept pass, and put the two side by side with the reference. Run `surface_quality` on the region too, and look for faceting, slivers, seams and boxy planes. If the overall look or the surface got worse, revert to the checkpoint, even when one detail improved. Never tick a detail `reads` while the surface around it got worse. A pass that fixes the lip line but stair-steps the upper lip and cheeks is a failed pass.
+6. **Retro after the pass.** See `session-retro`. Sort every struggle as: tool too rigid (add parameters), tool missing (add a generic tool), right tool missed (fix this skill's detail-to-tool map), or tool not doing what it claims (add a regression test of the expected effect, then fix it).
 
 Face example, the lips: the region is centred on the mouth, yaw 0 and a second view at yaw 35. The details are full upper lip, cupid's bow peaks, philtrum columns and groove, lip corners tucked in, lower lip fuller than the upper, and the mentolabial fold.
 
@@ -86,6 +87,13 @@ Hard-surface example, a spaceship hatch: the region is the hatch, yaw facing it.
 - **Radii in object units.** Size brush and proportional radii from the current bounds: an eye-region edit on a 0.09-radius head is 0.01 to 0.02, not 0.05. Read the bounds before choosing a number.
 - **Proportional moves stay on the connected surface** (`connected` defaults to true), so a socket edit leaves the eyeball part alone. Masked vertices hold.
 - **Inset patches with `select_inset_region`.** `select_inset` insets every face on its own; deleting after it leaves a grid of holes.
+
+## Edits that damaged the surface before
+
+- **Don't smooth a region that holds a second layer.** A sphere or box selection around a mouth, eye or vent also takes the inner walls behind the opening. Smoothing pulls the two layers toward each other and tears the rim. Smooth only the outer surface: intersect the region with `select by normal` facing out, and give `fade`.
+- **Front-only smoothing leaves a step.** Smoothing one side of a feature but not its neighbours makes flat, boxy planes that end in a crease. Use `fade` wide enough to cover a few edges, and check the result at the same framing before you go on.
+- **Subdivide whole areas, not strips.** A narrow subdivided strip has more edge than inside. Subdivide the whole region, then smooth across its edge with `fade`.
+- **Keep `load` in a batch of its own.** `mesh.doc_undo` undoes a whole batch, so undoing a batch that started with `load` empties the document.
 
 ## Batching and undo
 
