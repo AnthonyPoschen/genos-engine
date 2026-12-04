@@ -123,7 +123,7 @@ impl Falloff {
     }
 
     /// Weight at `t` = distance / radius, in 0..1.
-    fn weight(self, t: f64) -> f64 {
+    pub(crate) fn weight(self, t: f64) -> f64 {
         let t = t.clamp(0.0, 1.0);
         match self {
             Self::Smooth => {
@@ -732,7 +732,7 @@ impl Mesh {
     }
 
     /// Every vertex joined to the selection through edges.
-    fn linked_to_selection(&self) -> BTreeSet<u64> {
+    pub(crate) fn linked_to_selection(&self) -> BTreeSet<u64> {
         let mut around: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for corners in self.model.faces.values() {
             for (i, &a) in corners.iter().enumerate() {

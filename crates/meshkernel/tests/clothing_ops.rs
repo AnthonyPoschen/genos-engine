@@ -64,14 +64,14 @@ fn shrink_fatten_moves_corners_along_their_normals() {
     let mut mesh = cube();
     let (v, e, f) = mesh.by_vertex(|_, _| true, false);
     mesh.apply_selection(SetOp::Set, v, e, f);
-    assert!(mesh.shrink_fatten(0.1).is_ok());
+    assert!(mesh.shrink_fatten(0.1, None).is_ok());
     let expected = 1.0 + 0.1 / 3.0_f64.sqrt();
     assert!(mesh
         .model
         .vertices
         .values()
         .all(|p| p.iter().all(|c| near(c.abs(), expected))));
-    assert!(mesh.shrink_fatten(-0.1).is_ok());
+    assert!(mesh.shrink_fatten(-0.1, None).is_ok());
     assert!(mesh
         .model
         .vertices

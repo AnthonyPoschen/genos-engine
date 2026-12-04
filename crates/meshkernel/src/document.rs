@@ -2207,8 +2207,8 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             with_selection(mesh, &change)
         }
         "select_shrink_fatten" => {
-            only(command, &["command", "distance"])?;
-            mesh.shrink_fatten(number(command, "distance", 0.0)?)?;
+            only(command, &["command", "distance", "proportional"])?;
+            mesh.shrink_fatten(number(command, "distance", 0.0)?, proportional_of(command)?)?;
             with_selection(mesh, &none)
         }
         "select_smooth" => {

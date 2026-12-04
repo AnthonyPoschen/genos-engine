@@ -60,7 +60,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Poke faces | missing |  | L | L | L | L | L | L | L | M |  |
 | Spin / screw (lathe) | missing |  | M | L | L | M | M | L | H | M | fan hub, wheels, barrels |
 | Symmetrize | done | `symmetrize` | H | H | H | H | L | H | M | H |  |
-| Shrink / fatten | done | `select_shrink_fatten` | M | M | M | M | M | M | M | M | along normals, for thickness; not a substitute for scale-in-plane |
+| Shrink / fatten | done | `select_shrink_fatten` (distance, proportional radius and falloff) | M | M | M | M | M | M | M | M | along normals, for thickness; falloff blends the edge; not a substitute for scale-in-plane |
 | Smooth vertices (laplacian, taubin, relax, to a scale, with fade) | done | `select_smooth` | H | H | H | H | H | H | H | H | relax evens spacing and keeps volume; Laplacian shrinks |
 | Surface Smooth (volume-preserving polish) | partial | `select_smooth` `taubin` | H | H | H | M | M | H | M | M | stand-in for Blender's Surface deform / Mesh Filter Surface Smooth |
 | Curve smooth an edge chain / round an outline | done | `select_smooth_curve, round_outline` | H | M | H | H | M | H | H | H |  |
