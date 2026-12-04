@@ -1627,8 +1627,9 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
         }
         "select_extrude" => {
             only(command, &["command", "distance", "direction", "round_outline"])?;
-            if command.get("round_outline").is_some() {
-                mesh.round_outline(count(command, "round_outline", 10)?)?;
+            let rounds = count(command, "round_outline", 0)?;
+            if rounds > 0 {
+                mesh.round_outline(rounds)?;
             }
             let direction = if command.get("direction").is_some() {
                 Some(vec3(command, "direction", [0.0; 3])?)
@@ -1780,8 +1781,9 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
         }
         "select_inset_region" => {
             only(command, &["command", "thickness", "amount", "round_outline"])?;
-            if command.get("round_outline").is_some() {
-                mesh.round_outline(count(command, "round_outline", 10)?)?;
+            let rounds = count(command, "round_outline", 0)?;
+            if rounds > 0 {
+                mesh.round_outline(rounds)?;
             }
             let thickness = if command.get("thickness").is_some() {
                 "thickness"

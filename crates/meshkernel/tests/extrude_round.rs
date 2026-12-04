@@ -55,3 +55,8 @@ fn round_outline_makes_the_raised_rim_round() {
     let round = rim_spread(Some(20));
     assert!(round < 0.6 * stepped, "stepped {stepped}, round {round}");
 }
+
+#[test]
+fn round_outline_zero_is_off() {
+    assert!((rim_spread(Some(0)) - rim_spread(None)).abs() < 1e-12);
+}
