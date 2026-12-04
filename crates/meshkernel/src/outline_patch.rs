@@ -114,10 +114,24 @@ impl Mesh {
             .iter()
             .map(|at| self.view_point(cam, *at))
             .collect::<Result<_, _>>()?;
-        // The parting line, sampled densely before the surface under it goes.
+        // The parting line lies across the opening the outline spans, not on
+        // whatever the view ray meets through it (the back of a mouth or a
+        // slot): its depth is blended from the outline's, nearest weighing most.
         let parting: Option<(Vec<V3>, f64)> = match &patch.inner {
             Inner::Parting { line, depth } => {
-                let pts: Vec<V3> = line.iter().map(|at| self.view_point(cam, *at)).collect::<Result<_, _>>()?;
+                let rim_flat: Vec<([f64; 2], f64)> = rim.iter().map(|p| (flat(*p), dot(sub(*p, cam.center), toward))).collect();
+                let pts: Vec<V3> = line
+                    .iter()
+                    .map(|at| {
+                        let (mut sum, mut weight) = (0.0, 0.0);
+                        for (q, d) in &rim_flat {
+                            let w = 1.0 / ((q[0] - at[0]).powi(2) + (q[1] - at[1]).powi(2)).max(1e-12);
+                            sum += w * d;
+                            weight += w;
+                        }
+                        add(cam.center, add(add(scale(right, at[0]), scale(up, at[1])), scale(toward, sum / weight)))
+                    })
+                    .collect();
                 Some((pts, *depth))
             }
             Inner::Centre | Inner::Open(_) => None,
@@ -208,8 +222,13 @@ impl Mesh {
         best.map(|(_, r)| r).ok_or_else(|| "no hole outline found after clearing".into())
     }
 
-    /// Fill the hole `border_ids` (boundary vertices in the winding of the faces
-    /// beside it) with rings toward the patch's inner shape.
+    /// Fill the hole `border_ids` (boundary vertices in the winding of the
+    /// faces beside it) with rings toward the patch's inner shape. The cut
+    /// leaves the border unevenly spaced, so the first ring is laid at even
+    /// steps along it and joined to the border by a strip of triangles; from
+    /// there every ring has the same count, and with a parting line both
+    /// sides have one vertex across from each line vertex, so the rings close
+    /// onto it as quads.
     fn fill_rings(
         &mut self,
         border_ids: &[u64],
@@ -218,30 +237,28 @@ impl Mesh {
         flat: &impl Fn(V3) -> [f64; 2],
     ) -> Result<Change, String> {
         let (_, _, toward) = patch.camera.axes();
-        let count = border_ids.len();
         let border: Vec<V3> = border_ids.iter().map(|v| self.model.vertices.get(v).copied().unwrap_or([0.0; 3])).collect();
         let ups: Vec<f64> = patch.outline.iter().map(|p| p[1]).collect();
         let height = ups.iter().copied().fold(f64::MIN, f64::max) - ups.iter().copied().fold(f64::MAX, f64::min);
-        let Heads { target, side, chains } = heads(&border, patch, parting.as_ref(), flat)?;
+        let plan = stations(&border, patch, parting.as_ref(), flat)?;
         let n = patch.rings;
-        let open = matches!(patch.inner, Inner::Open(_));
-        let last = if open { n } else { n - 1 };
-        let lift = |k: usize| -> f64 {
-            let f = f64::from(u32::try_from(k).unwrap_or(0));
-            let all = f64::from(u32::try_from(last.max(1)).unwrap_or(1));
+        let last = if matches!(patch.inner, Inner::Open(_)) { n } else { n - 1 };
+        let lift = |t: f64| -> f64 {
             match patch.inner {
-                Inner::Parting { .. } => (std::f64::consts::PI * 0.8 * f / all).sin().max(0.0).powf(0.7),
-                Inner::Centre => (std::f64::consts::FRAC_PI_2 * f / f64::from(u32::try_from(n).unwrap_or(1))).sin(),
-                Inner::Open(_) => (std::f64::consts::PI * f / all).sin() * 0.5,
+                Inner::Parting { .. } => (std::f64::consts::PI * t).sin(),
+                Inner::Centre => (std::f64::consts::FRAC_PI_2 * t).sin(),
+                Inner::Open(_) => (std::f64::consts::PI * t).sin() * 0.5,
             }
         };
         let mut change = Change::default();
-        let mut rings: Vec<Vec<u64>> = vec![border_ids.to_vec()];
+        let mut rings: Vec<Vec<u64>> = Vec::new();
         for k in 1..=last {
             let t = f64::from(u32::try_from(k).unwrap_or(0)) / f64::from(u32::try_from(n).unwrap_or(1));
-            let ring: Vec<u64> = (0..count)
-                .map(|i| {
-                    let p = add(lerp(border[i], target[i], t), scale(toward, side[i] * height * lift(k)));
+            let ring: Vec<u64> = plan
+                .stations
+                .iter()
+                .map(|st| {
+                    let p = add(lerp(st.from, st.to, t), scale(toward, st.bulge * height * lift(t)));
                     let id = self.add_vertex(p);
                     change.added_vertices.push(id);
                     id
@@ -249,163 +266,184 @@ impl Mesh {
                 .collect();
             rings.push(ring);
         }
-        for k in 0..last {
-            for i in 0..count {
-                let j = (i + 1) % count;
-                let quad = vec![rings[k][j], rings[k][i], rings[k + 1][i], rings[k + 1][j]];
-                change.added_faces.push(self.push_face(quad));
+        // The border to the first ring, one chain at a time.
+        for (chain, steps) in &plan.joins {
+            let ids: Vec<u64> = chain.iter().map(|i| border_ids[*i]).collect();
+            let fc = fractions(&chain.iter().map(|i| border[*i]).collect::<Vec<_>>());
+            let to: Vec<u64> = steps.iter().map(|s| rings[0][*s]).collect();
+            let fs = even(to.len());
+            for face in zip([&ids, &to], [&fc, &fs], true) {
+                change.added_faces.push(self.push_face(face));
             }
         }
-        let inner_ring = rings[last].clone();
-        let centre = add(target[0], scale(toward, patch.bulge[0] * height));
-        self.close_inner(&inner_ring, &patch.inner, parting.zip(chains), [centre, toward], &mut change);
-        Ok(change)
-    }
-
-    /// Close the innermost ring: zip it to a sunk parting line, fan it to a
-    /// centre, or leave it open.
-    fn close_inner(
-        &mut self,
-        inner_ring: &[u64],
-        inner: &Inner,
-        split: Option<Split>,
-        [centre, toward]: [V3; 2],
-        change: &mut Change,
-    ) {
-        match (inner, split) {
-            (Inner::Parting { .. }, Some(((line, depth), (a, b)))) => {
-                let span = a.len().max(b.len()) - 1;
-                // The line's ends are the corners where the rings meet.
-                let (first, end) = (inner_ring[a[0]], inner_ring[a[a.len() - 1]]);
+        let count = plan.stations.len();
+        for pair in rings.windows(2) {
+            for i in 0..count {
+                let j = (i + 1) % count;
+                change.added_faces.push(self.push_face(vec![pair[0][j], pair[0][i], pair[1][i], pair[1][j]]));
+            }
+        }
+        let inner_ring = rings[rings.len() - 1].clone();
+        match (&patch.inner, parting) {
+            (Inner::Parting { .. }, Some((line, depth))) => {
+                let span = plan.span;
                 let line_ids: Vec<u64> = (0..=span)
-                    .map(|j| {
-                        if j == 0 {
-                            return first;
+                    .map(|j| match j {
+                        0 => inner_ring[0],
+                        _ if j == span => inner_ring[span],
+                        _ => {
+                            let f = f64::from(u32::try_from(j).unwrap_or(0)) / f64::from(u32::try_from(span).unwrap_or(1));
+                            let id = self.add_vertex(sub(along(&line, f), scale(toward, depth)));
+                            change.added_vertices.push(id);
+                            id
                         }
-                        if j == span {
-                            return end;
-                        }
-                        let f = f64::from(u32::try_from(j).unwrap_or(0)) / f64::from(u32::try_from(span).unwrap_or(1));
-                        let p = sub(along(&line, f), scale(toward, depth));
-                        let id = self.add_vertex(p);
-                        change.added_vertices.push(id);
-                        id
                     })
                     .collect();
-                let upper: Vec<u64> = a.iter().map(|i| inner_ring[*i]).collect();
-                let lower: Vec<u64> = b.iter().rev().map(|i| inner_ring[*i]).collect();
-                for face in self.zip(&upper, &line_ids, true).into_iter().chain(self.zip(&lower, &line_ids, false)) {
-                    change.added_faces.push(self.push_face(face));
+                // Ring index and line index side by side, in ring order.
+                let ring_at = |m: usize| if m <= span { (m, m) } else { (m, 2 * span - m) };
+                for m in 0..count {
+                    let (_, li) = ring_at(m);
+                    let (_, lj) = ring_at((m + 1) % count);
+                    let mut quad = vec![inner_ring[(m + 1) % count], inner_ring[m], line_ids[li], line_ids[lj]];
+                    quad.dedup();
+                    if quad.first() == quad.last() {
+                        quad.pop();
+                    }
+                    if quad.len() >= 3 {
+                        change.added_faces.push(self.push_face(quad));
+                    }
                 }
             }
             (Inner::Centre, _) => {
-                let centre = self.add_vertex(centre);
+                let mean = plan.stations.iter().fold([0.0; 3], |s, st| add(s, scale(st.to, 1.0 / f64::from(u32::try_from(count).unwrap_or(1)))));
+                let centre = self.add_vertex(add(mean, scale(toward, patch.bulge[0] * height)));
                 change.added_vertices.push(centre);
-                for i in 0..inner_ring.len() {
-                    let j = (i + 1) % inner_ring.len();
+                for i in 0..count {
+                    let j = (i + 1) % count;
                     change.added_faces.push(self.push_face(vec![inner_ring[j], inner_ring[i], centre]));
                 }
             }
             (Inner::Parting { .. } | Inner::Open(_), _) => {}
         }
-    }
-
-    /// Triangles joining a chain (whose own edges already run from one
-    /// vertex to the next in `chain`'s order when `along_chain`, else
-    /// against it) to a line of shared vertices, both from one end to the
-    /// other, advancing whichever is further behind.
-    fn zip(&self, chain: &[u64], line: &[u64], along_chain: bool) -> Vec<Vec<u64>> {
-        let at = |v: u64| self.model.vertices.get(&v).copied().unwrap_or([0.0; 3]);
-        let fc = fractions(&chain.iter().map(|v| at(*v)).collect::<Vec<_>>());
-        let fl = fractions(&line.iter().map(|v| at(*v)).collect::<Vec<_>>());
-        let (mut i, mut j) = (0, 0);
-        let mut out = Vec::new();
-        while i + 1 < chain.len() || j + 1 < line.len() {
-            let step_chain = j + 1 >= line.len() || (i + 1 < chain.len() && fc[i + 1] <= fl[j + 1]);
-            if step_chain {
-                out.push(if along_chain {
-                    vec![chain[i + 1], chain[i], line[j]]
-                } else {
-                    vec![chain[i], chain[i + 1], line[j]]
-                });
-                i += 1;
-            } else {
-                out.push(if along_chain {
-                    vec![line[j], line[j + 1], chain[i]]
-                } else {
-                    vec![line[j + 1], line[j], chain[i]]
-                });
-                j += 1;
-            }
-        }
-        // Where the chain and the line share an end, the step there makes a
-        // triangle with a repeated corner: drop it.
-        out.retain(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]);
-        out
+        Ok(change)
     }
 }
 
-/// The parting line (points, depth) and the border split into its two chains.
-type Split = ((Vec<V3>, f64), (Vec<usize>, Vec<usize>));
-
-/// Where each border vertex's rings head and how much that side bulges;
-/// with a parting line, the border split into its two chains.
-struct Heads {
-    target: Vec<V3>,
-    side: Vec<f64>,
-    chains: Option<(Vec<usize>, Vec<usize>)>,
+/// One place round the rings: on the border, where it heads, how much it
+/// bulges.
+struct Station {
+    from: V3,
+    to: V3,
+    bulge: f64,
 }
 
-fn heads(border: &[V3], patch: &OutlinePatch, parting: Option<&(Vec<V3>, f64)>, flat: &impl Fn(V3) -> [f64; 2]) -> Result<Heads, String> {
-let count = border.len();
+/// The rings' stations in ring order; which border vertices (by index, in
+/// ring order) join which stations; and, with a parting line, the steps
+/// along each side (the corners are stations 0 and `span`).
+struct Plan {
+    stations: Vec<Station>,
+    joins: Vec<(Vec<usize>, Vec<usize>)>,
+    span: usize,
+}
+
+/// `n` even fractions from 0 to 1, for `n` points.
+fn even(n: usize) -> Vec<f64> {
+    let last = f64::from(u32::try_from(n.saturating_sub(1).max(1)).unwrap_or(1));
+    (0..n).map(|j| f64::from(u32::try_from(j).unwrap_or(0)) / last).collect()
+}
+
+fn stations(border: &[V3], patch: &OutlinePatch, parting: Option<&(Vec<V3>, f64)>, flat: &impl Fn(V3) -> [f64; 2]) -> Result<Plan, String> {
+    let count = border.len();
     let mean = scale(border.iter().fold([0.0; 3], |a, p| add(a, *p)), 1.0 / f64::from(u32::try_from(count).unwrap_or(1)));
-    // Per border vertex: where its rings head, and which side it is on.
-    let mut target = vec![mean; count];
-    let mut side = vec![0.0_f64; count];
-    let mut chains: Option<(Vec<usize>, Vec<usize>)> = None;
-    if let Some((line, _)) = parting {
-        let nearest = |p: [f64; 2]| {
-            (0..count)
-                .min_by(|a, b| {
-                    let (pa, pb) = (flat(border[*a]), flat(border[*b]));
-                    (pa[0] - p[0]).hypot(pa[1] - p[1]).total_cmp(&(pb[0] - p[0]).hypot(pb[1] - p[1]))
-                })
-                .unwrap_or(0)
-        };
-        let (start, end) = (nearest(flat(line[0])), nearest(flat(line[line.len() - 1])));
-        if start == end {
-            return Err("the parting line's ends meet the outline at one point".into());
+    let Some((line, _)) = parting else {
+        let mut closed = border.to_vec();
+        closed.push(border[0]);
+        let fs = even(count + 1);
+        let stations = fs[..count]
+            .iter()
+            .map(|f| {
+                let from = along(&closed, *f);
+                let to = match patch.inner {
+                    Inner::Open(open) => lerp(from, mean, open),
+                    Inner::Centre | Inner::Parting { .. } => mean,
+                };
+                Station { from, to, bulge: patch.bulge[0] }
+            })
+            .collect();
+        let chain: Vec<usize> = (0..count).chain([0]).collect();
+        let steps: Vec<usize> = (0..count).chain([0]).collect();
+        return Ok(Plan { stations, joins: vec![(chain, steps)], span: 0 });
+    };
+    let nearest = |p: [f64; 2]| {
+        (0..count)
+            .min_by(|a, b| {
+                let (pa, pb) = (flat(border[*a]), flat(border[*b]));
+                (pa[0] - p[0]).hypot(pa[1] - p[1]).total_cmp(&(pb[0] - p[0]).hypot(pb[1] - p[1]))
+            })
+            .unwrap_or(0)
+    };
+    let (start, end) = (nearest(flat(line[0])), nearest(flat(line[line.len() - 1])));
+    if start == end {
+        return Err("the parting line's ends meet the outline at one point".into());
+    }
+    let walk = |from: usize, to: usize| {
+        let mut out = vec![from];
+        let mut i = from;
+        while i != to {
+            i = (i + 1) % count;
+            out.push(i);
         }
-        let walk = |from: usize, to: usize| {
-            let mut out = vec![from];
-            let mut i = from;
-            while i != to {
-                i = (i + 1) % count;
-                out.push(i);
-            }
-            out
-        };
-        let (a, b) = (walk(start, end), walk(end, start));
-        let mean_up = |c: &[usize]| c.iter().map(|i| flat(border[*i])[1]).sum::<f64>() / f64::from(u32::try_from(c.len()).unwrap_or(1));
-        let a_upper = mean_up(&a) >= mean_up(&b);
-        for (chain, forward, upper) in [(&a, true, a_upper), (&b, false, !a_upper)] {
-            let pts: Vec<V3> = chain.iter().map(|i| border[*i]).collect();
-            for (i, f) in chain.iter().zip(fractions(&pts)) {
-                target[*i] = along(line, if forward { f } else { 1.0 - f });
-                side[*i] = if upper { patch.bulge[0] } else { patch.bulge[1] };
-            }
-        }
-        for i in [start, end] {
-            side[i] = f64::midpoint(patch.bulge[0], patch.bulge[1]);
-        }
-        chains = Some((a, b));
-    } else {
-        for i in 0..count {
-            side[i] = patch.bulge[0];
-            if let Inner::Open(f) = patch.inner {
-                target[i] = lerp(border[i], mean, f);
-            }
+        out
+    };
+    let (a, b) = (walk(start, end), walk(end, start));
+    let mean_up = |c: &[usize]| c.iter().map(|i| flat(border[*i])[1]).sum::<f64>() / f64::from(u32::try_from(c.len()).unwrap_or(1));
+    let (bulge_a, bulge_b) = if mean_up(&a) >= mean_up(&b) { (patch.bulge[0], patch.bulge[1]) } else { (patch.bulge[1], patch.bulge[0]) };
+    let span = a.len().max(b.len()) - 1;
+    let fs = even(span + 1);
+    let (pa, pb): (Vec<V3>, Vec<V3>) = (a.iter().map(|i| border[*i]).collect(), b.iter().map(|i| border[*i]).collect());
+    // Where the two sides meet the rings would pile onto one point; they
+    // head for the line a little in from its ends instead, so the loops
+    // wrap round the corner, and the bulge fades to nothing there, so the
+    // corners tuck in as lips and lids do.
+    let inset = 0.6 / f64::from(u32::try_from(span.max(1)).unwrap_or(1)).max(1.0);
+    let on_line = |f: f64| along(line, inset + (1.0 - 2.0 * inset) * f);
+    let taper = |f: f64| (std::f64::consts::PI * f).sin().max(0.0).sqrt();
+    let mut stations: Vec<Station> = fs
+        .iter()
+        .map(|f| Station { from: along(&pa, *f), to: on_line(*f), bulge: bulge_a * taper(*f) })
+        .collect();
+    stations.extend(fs[1..span].iter().map(|f| Station { from: along(&pb, *f), to: on_line(1.0 - f), bulge: bulge_b * taper(*f) }));
+    let steps_a: Vec<usize> = (0..=span).collect();
+    let steps_b: Vec<usize> = (span..2 * span).chain([0]).collect();
+    Ok(Plan { stations, joins: vec![(a, steps_a), (b, steps_b)], span })
+}
+/// Triangles joining a chain (whose own edges already run from one vertex to
+/// the next in the chain's order when `along_chain`, else against it) to a
+/// line of shared vertices, both from one end to the other at the given arc
+/// fractions, advancing whichever is further behind.
+fn zip([chain, line]: [&[u64]; 2], [fc, fl]: [&[f64]; 2], along_chain: bool) -> Vec<Vec<u64>> {
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i + 1 < chain.len() || j + 1 < line.len() {
+        let step_chain = j + 1 >= line.len() || (i + 1 < chain.len() && fc[i + 1] <= fl[j + 1]);
+        if step_chain {
+            out.push(if along_chain {
+                vec![chain[i + 1], chain[i], line[j]]
+            } else {
+                vec![chain[i], chain[i + 1], line[j]]
+            });
+            i += 1;
+        } else {
+            out.push(if along_chain {
+                vec![line[j], line[j + 1], chain[i]]
+            } else {
+                vec![line[j + 1], line[j], chain[i]]
+            });
+            j += 1;
         }
     }
-    Ok(Heads { target, side, chains })
+    // Where the chain and the line share an end, the step there makes a
+    // triangle with a repeated corner: drop it.
+    out.retain(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]);
+    out
 }
