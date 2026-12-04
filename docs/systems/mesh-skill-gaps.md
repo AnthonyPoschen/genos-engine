@@ -249,6 +249,24 @@ tool missed, (d) tool not doing what it claims.
     - The outline-deviation ear span jumps between anchors (-98 / -86)
       as the ear moves, so the per-span number swings from inside to
       outside on a 7 mm move. (a)
+- **hd2-e4-sides (7:40 AM AEDT, accepted close):**
+  - The two side-hole star poles left from e0 (valence 22 and 19,
+    triangle fans) were deleted and grid-filled, with seam rings left
+    alone. Disk depth was chosen per side so the rim came out even: 68
+    gives 17 × 17, 36 gives 9 × 9.
+  - The `head` part had to be removed and re-added to take the 320 new
+    vertices (same gap as the ears).
+  - Seams intact, outline unchanged (front p95 5.2, side 2.1). A Coons
+    patch on a convex side reads slightly flat or lumpy next to the ear.
+- **Nostrils (7:50 AM AEDT, not accepted, reverted to e4):**
+  - On the coarse nose underside, `nostril_cut` 6 × 8 × 4 mm made
+    rectangular slots, one with a notch: the opening is the outline of
+    whole faces.
+  - After subdividing the underside twice it made staircase holes. It
+    picks faces whose centre lies inside the ellipse instead of cutting
+    the ellipse. (d: the reply implies an elliptical opening)
+  - Fix: knife the ellipse outline into the surface (or snap the rim
+    vertices onto it), then inset and extrude. Two attempts, time-boxed.
 - **Stacked CI (6:00 AM AEDT):** stacked PRs do get CI (`pull_request`, no
   branch filter).
   - `lint-from-master` failed on `document.rs` over 100 KiB from #453
