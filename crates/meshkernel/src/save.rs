@@ -124,11 +124,9 @@ fn mesh_value(mesh: &Mesh) -> Value {
     let mut out = model_value(m);
     if let Value::Object(pairs) = &mut out {
         pairs.extend([
-            (
-                "seams".to_owned(),
-                array(mesh.seams.iter().map(|e| ids(e.iter().copied())).collect()),
-            ),
+            ("seams".to_owned(), array(mesh.seams.iter().map(|e| ids(e.iter().copied())).collect())),
             ("parts".to_owned(), array(parts)),
+            ("part_seams".to_owned(), part_seams_value(mesh)),
             (
                 "selection".to_owned(),
                 object([
@@ -472,10 +470,7 @@ fn model_from(value: &Value, m: &mut genos_meshcheck::Model) -> Result<(), Strin
 }
 
 fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
-    mesh.seams = list(value, "seams")?
-        .iter()
-        .map(edge)
-        .collect::<Result<_, _>>()?;
+    mesh.seams = list(value, "seams")?.iter().map(edge).collect::<Result<_, _>>()?;
     for p in list(value, "parts")? {
         let r = p.get("relation").ok_or("a part has a relation")?;
         let relation = match text(r, "kind")?.as_str() {
@@ -501,6 +496,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
             },
         );
     }
+    part_seams_from(value, mesh)?;
     let s = value.get("selection").ok_or("no selection")?;
     mesh.selection = Selection {
         mode: match text(s, "mode")?.as_str() {
@@ -603,4 +599,45 @@ impl Mesh {
         }
         mesh_from(root.get("mesh").ok_or("no mesh in the file")?)
     }
+}
+
+fn part_seams_value(mesh: &Mesh) -> Value {
+    array(
+        mesh.part_seams
+            .values()
+            .map(|seam| {
+                object([
+                    ("name", string(seam.name.clone())),
+                    ("sides", array(seam.sides.iter().map(|x| string(x.clone())).collect())),
+                    ("ring", ids(seam.ring.iter().copied())),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// Part seams, when the file has them (older files do not).
+fn part_seams_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
+    if let Some(Value::Array(seams)) = value.get("part_seams") {
+        for seam in seams {
+            let sides = list(seam, "sides")?;
+            let side = |k: usize| {
+                sides
+                    .get(k)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or("a part seam has two sides")
+            };
+            let name = text(seam, "name")?;
+            mesh.part_seams.insert(
+                name.clone(),
+                crate::part_seams::PartSeam {
+                    name,
+                    sides: [side(0)?, side(1)?],
+                    ring: id_list(seam.get("ring").ok_or("a part seam has a ring")?)?,
+                },
+            );
+        }
+    }
+    Ok(())
 }

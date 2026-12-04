@@ -59,6 +59,7 @@ pub mod grid_fill;
 pub mod mask;
 pub mod multires;
 mod pack;
+pub mod part_seams;
 pub mod parts;
 pub mod primitives;
 pub mod probe;
@@ -103,6 +104,8 @@ pub struct Mesh {
     seams: BTreeSet<[u64; 2]>,
     /// Agent-named parts, keyed by name, nested by each part's parent.
     pub parts: BTreeMap<String, parts::Part>,
+    /// Named rings that two parts (or a part and the root) share.
+    pub part_seams: BTreeMap<String, part_seams::PartSeam>,
     /// What the agent has selected; journaled with every other edit.
     pub selection: select::Selection,
     /// Clothing slots, inside to outside.
@@ -143,6 +146,7 @@ impl Mesh {
         self.model == other.model
             && self.seams == other.seams
             && self.parts == other.parts
+            && self.part_seams == other.part_seams
             && self.slots == other.slots
             && self.references == other.references
             && self.multires == other.multires
@@ -171,6 +175,7 @@ impl Mesh {
             model,
             seams: BTreeSet::new(),
             parts: BTreeMap::new(),
+            part_seams: BTreeMap::new(),
             selection: select::Selection::default(),
             saved_selections: BTreeMap::new(),
             checkpoints: BTreeMap::new(),

@@ -34,6 +34,39 @@ pub(super) fn run_parts(mesh: &mut Mesh, name: &str, command: &Value) -> Result<
             mesh.add_part(part, parent, &vertices, &faces)?;
             object([("parts", size(mesh.parts.len()))])
         }
+        "seam_add" => {
+            only(command, &["command", "name", "a", "b", "ring"])?;
+            let ring = if command.get("ring").is_some() {
+                ids(command, "ring")?
+            } else {
+                mesh.selection.vertices.iter().copied().collect()
+            };
+            let seam = mesh.add_part_seam(
+                text(command, "name")?,
+                text(command, "a")?,
+                command.get("b").and_then(Value::as_str).unwrap_or(crate::part_seams::ROOT),
+                &ring,
+            )?;
+            seam_json(seam)
+        }
+        "seam_remove" => {
+            only(command, &["command", "name"])?;
+            seam_json(&mesh.remove_part_seam(text(command, "name")?)?)
+        }
+        "seam_check" => {
+            only(command, &["command"])?;
+            seam_report(mesh)
+        }
+        "seam_select" => {
+            only(command, &["command", "name"])?;
+            let name = text(command, "name")?;
+            let ring = mesh.part_seams.get(name).ok_or_else(|| format!("{name} is not a seam"))?.ring.clone();
+            mesh.set_select_mode(crate::select::Mode::Vertex);
+            mesh.selection.vertices = ring.into_iter().collect();
+            mesh.selection.edges.clear();
+            mesh.selection.faces.clear();
+            selection_json(mesh, false)
+        }
         "rename_part" => {
             only(command, &["command", "name", "to"])?;
             let part = command
@@ -497,4 +530,34 @@ pub(super) fn with_selection(mesh: &Mesh, change: &Change) -> Value {
         pairs.push(("selection".to_owned(), selection_json(mesh, false)));
     }
     reply
+}
+
+pub(super) fn seam_json(seam: &crate::part_seams::PartSeam) -> Value {
+    object([
+        ("name", string(seam.name.clone())),
+        ("sides", array(seam.sides.iter().map(|s| string(s.clone())).collect())),
+        ("ring", size(seam.ring.len())),
+    ])
+}
+
+/// Every seam with its faults; `ok` is false when any seam has one.
+pub(super) fn seam_report(mesh: &Mesh) -> Value {
+    let faults = mesh.seam_faults();
+    let seams = mesh
+        .part_seams
+        .values()
+        .map(|seam| {
+            let mine: Vec<Value> = faults
+                .iter()
+                .filter(|f| f.seam == seam.name)
+                .map(|f| object([("kind", string(f.kind)), ("detail", string(f.detail.clone()))]))
+                .collect();
+            let mut v = seam_json(seam);
+            if let Value::Object(pairs) = &mut v {
+                pairs.push(("faults".to_owned(), array(mine)));
+            }
+            v
+        })
+        .collect();
+    object([("ok", Value::Bool(faults.is_empty())), ("seams", array(seams))])
 }

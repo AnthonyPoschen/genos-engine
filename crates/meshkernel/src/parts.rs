@@ -129,6 +129,13 @@ impl Mesh {
                 Relation::Unique | Relation::Mirrored { .. } | Relation::Instance { .. } => {}
             }
         }
+        for seam in self.part_seams.values_mut() {
+            for side in &mut seam.sides {
+                if side == name {
+                    to.clone_into(side);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -479,6 +486,7 @@ impl Mesh {
     }
 
     pub(crate) fn remap_vertex(&mut self, from: u64, to: u64) {
+        self.remap_seam_vertex(from, to);
         for part in self.parts.values_mut() {
             if part.vertices.remove(&from) {
                 part.vertices.insert(to);

@@ -278,7 +278,20 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             if command.get("texture_size").is_some() {
                 options.texture_size = Some(number(command, "texture_size", 0.0)?);
             }
-            genos_meshcheck::run(&mesh.model, &options).to_json()
+            let mut report = genos_meshcheck::run(&mesh.model, &options).to_json();
+            if !mesh.part_seams.is_empty() {
+                let seams = seam_report(mesh);
+                let seams_ok = seams.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                if let Value::Object(pairs) = &mut report {
+                    for (k, v) in pairs.iter_mut() {
+                        if k == "ok" && !seams_ok {
+                            *v = Value::Bool(false);
+                        }
+                    }
+                    pairs.push(("part_seams".to_owned(), seams.get("seams").cloned().unwrap_or(Value::Null)));
+                }
+            }
+            report
         }
         "evaluate" => {
             only(
