@@ -107,6 +107,21 @@ impl Mesh {
         if cut.is_empty() {
             return Err("the knife path crosses no faces".into());
         }
+        // A face beside the cut that took a new vertex on its edge without
+        // being split is now five-sided or more; rebuild it as quads round
+        // a centre, so it shades as cleanly as the rest.
+        let added: BTreeSet<u64> = total.added_vertices.iter().copied().collect();
+        let swollen: Vec<(u64, Vec<u64>)> = self
+            .model
+            .faces
+            .iter()
+            .filter(|(_, c)| c.len() > 4 && c.iter().any(|v| added.contains(v)))
+            .map(|(f, c)| (*f, c.clone()))
+            .collect();
+        for (face, ring) in swollen {
+            let corners: Vec<u64> = ring.iter().copied().filter(|v| !added.contains(v)).collect();
+            self.close_with_transition(face, &corners, &ring, &mut total)?;
+        }
         if let Some(g) = groove {
             self.press_groove(&cut, g);
         }

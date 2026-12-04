@@ -109,3 +109,11 @@ fn a_cut_close_to_existing_vertices_leaves_no_slivers() {
         .fold(f64::MAX, f64::min);
     assert!(shortest > 0.03, "no needle edges along a cut that hugs a grid line: {shortest}");
 }
+
+#[test]
+fn faces_beside_a_cut_stay_quads_and_triangles() {
+    let mut mesh = primitives::uv_sphere(0.5, 24, 16).unwrap_or_default();
+    let cut = mesh.knife(&[[-0.2, 0.05, 0.46], [0.0, 0.07, 0.5], [0.2, 0.05, 0.46]], None);
+    assert!(cut.is_ok(), "{cut:?}");
+    assert!(mesh.model.faces.values().all(|c| c.len() <= 4), "no n-gons left beside the cut");
+}

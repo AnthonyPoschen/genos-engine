@@ -763,6 +763,67 @@ fn quality_region(
     Ok(only)
 }
 
+/// A list of `[right, up]` view offsets under `key`.
+fn view_points(command: &Value, key: &str) -> Result<Vec<[f64; 2]>, String> {
+    command
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{key} is a list of [right, up] points"))?
+        .iter()
+        .map(|p| match p.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).as_deref() {
+            Some(&[x, y]) => Ok([x, y]),
+            _ => Err(format!("each {key} point is [right, up]")),
+        })
+        .collect()
+}
+
+fn outline_patch_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(
+        command,
+        &["command", "outline", "parting", "parting_depth", "open", "yaw", "pitch", "center", "rings", "bulge", "depth"],
+    )?;
+    let outline = view_points(command, "outline")?;
+    let inner = if command.get("parting").is_some() {
+        crate::Inner::Parting { line: view_points(command, "parting")?, depth: number(command, "parting_depth", 0.0)? }
+    } else if let Some(f) = command.get("open").and_then(Value::as_f64) {
+        crate::Inner::Open(f)
+    } else {
+        crate::Inner::Centre
+    };
+    let bulge = match command.get("bulge") {
+        None => [0.1, 0.1],
+        Some(v) => {
+            if let Some(&[u, l]) = v.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).as_deref() {
+                [u, l]
+            } else {
+                let b = v.as_f64().ok_or("bulge is a number or [upper, lower]")?;
+                [b, b]
+            }
+        }
+    };
+    let xs: Vec<f64> = outline.iter().map(|p| p[0]).collect();
+    let width = xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min);
+    let patch = crate::OutlinePatch {
+        camera: crate::shade::Camera {
+            yaw: number(command, "yaw", 0.0)?,
+            pitch: number(command, "pitch", 0.0)?,
+            center: vec3(command, "center", [0.0; 3])?,
+            extent: 1.0,
+        },
+        outline,
+        inner,
+        rings: usize::try_from(count(command, "rings", 4)?).unwrap_or(4),
+        bulge,
+        depth: number(command, "depth", width * 0.5)?,
+    };
+    let change = mesh.outline_patch(&patch)?;
+    Ok(object([
+        ("added_faces", size(change.added_faces.len())),
+        ("removed_faces", size(change.removed_faces.len())),
+        ("added_vertices", size(change.added_vertices.len())),
+    ]))
+}
+
 fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
     only(
         command,
@@ -2016,6 +2077,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             let change = mesh.tris_to_quads(number(command, "angle", 40.0)?)?;
             with_selection(mesh, &change)
         }
+        "outline_patch" => outline_patch_command(mesh, command)?,
         "layer_along" => {
             only(command, &["command", "points", "height", "width", "soft"])?;
             let layer = crate::Layer {

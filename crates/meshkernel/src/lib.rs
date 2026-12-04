@@ -34,6 +34,8 @@ mod outline_loop;
 mod surface_path;
 mod knife;
 mod layer_slide;
+mod outline_patch;
+pub use outline_patch::{Inner, OutlinePatch};
 pub use layer_slide::Layer;
 pub use knife::Groove;
 pub mod regions;

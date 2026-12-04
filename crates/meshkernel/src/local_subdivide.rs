@@ -118,7 +118,7 @@ impl Mesh {
 
     /// Replace `face` (old `corners`, now `ring` with the midpoints in it)
     /// with pieces around a new centre ([`transition_pieces`]).
-    fn close_with_transition(
+    pub(crate) fn close_with_transition(
         &mut self,
         face: u64,
         corners: &[u64],
