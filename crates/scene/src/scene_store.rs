@@ -51,6 +51,7 @@ impl Scene {
             ceiling: None,
             sky: None,
             lighting: LightingSettings::default(),
+            sun_clock: crate::SunClock::default(),
             debug: DebugSettings::default(),
             fps_counter: FpsCounterSettings::default(),
             menu: MenuSettings::default(),
@@ -485,6 +486,7 @@ impl PartialEq for Scene {
             && self.ceiling == other.ceiling
             && self.sky == other.sky
             && self.lighting == other.lighting
+            && self.sun_clock == other.sun_clock
             && self.debug == other.debug
             && self.fps_counter == other.fps_counter
             && self.menu == other.menu

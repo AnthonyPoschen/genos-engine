@@ -24,6 +24,7 @@ mod reflections;
 mod scene_store;
 mod script;
 mod settings;
+mod sun;
 mod transform;
 mod types;
 
@@ -84,7 +85,8 @@ pub use reflections::{
     check_reflection_arg, reflection_flag_needs_value, Caustics, ReflectionCli, ReflectionEnv,
     ReflectionSettings, ReflectionTracer,
 };
-pub use edit::EditError;
+pub use edit::{is_sun, sun_angles, sun_direction, EditError};
+pub use sun::{solar_angles, SunClock};
 pub use live_script::eval;
 pub use script::{load_path, load_str};
 pub use settings::EngineSettings;
