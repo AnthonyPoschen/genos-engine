@@ -68,7 +68,7 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 
 1. **Isolate.** Make a region with `region_set`: name, center, radius, view (`yaw`, `pitch`), and the `reference` image with the `crop` that shows the same part (fractions `[left, top, right, bottom]`).
 2. **Inventory.** Look at the crop and list every detail it shows there as `details`. Name things you can see, not measurements.
-3. **Focus.** `focus` with `region` draws the region alone (faces outside it are dropped, so nothing in front hides it) beside the crop, in one image, and replies with the checklist.
+3. **Focus.** `focus` with `region` draws the region alone (faces outside it are dropped, so nothing in front hides it) beside the crop, in one image, and replies with the checklist. It also replies with `mean_edge`: a detail narrower than about two edges can't show, however carefully you move vertices. If the philtrum or a rivet is smaller than that, subdivide the region locally first (`select_subdivide` on the region's faces).
 4. **Iterate per detail.** Pick one `todo` or `wrong` detail, make the smallest edit for it, `focus` again, then `region_tick` it `reads` or `wrong` with a note saying what's off. Only tick `reads` when the side-by-side image shows it. The inventory is saved with the document and survives checkpoint reverts.
 5. **Retro after the pass.** See `session-retro`. Sort every struggle as: tool too rigid (add parameters), tool missing (add a generic tool), right tool missed (fix this skill's detail-to-tool map), or tool not doing what it claims (add a regression test of the expected effect, then fix it).
 

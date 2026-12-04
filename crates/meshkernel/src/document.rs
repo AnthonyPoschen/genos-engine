@@ -1253,6 +1253,20 @@ fn proportional_of(command: &Value) -> Result<Option<crate::select::Proportional
     }))
 }
 
+/// The edge a loop or ring starts from: `edge` as two vertex ids, or the
+/// edge nearest `center`.
+fn loop_edge(mesh: &Mesh, command: &Value) -> Result<[u64; 2], String> {
+    if command.get("center").is_some() && command.get("edge").is_none() {
+        let center = vec3(command, "center", [0.0; 3])?;
+        return mesh.edge_nearest(center).ok_or_else(|| "the mesh has no edges".into());
+    }
+    let edge = ids(command, "edge")?;
+    let [a, b] = edge[..] else {
+        return Err("edge is two vertex ids, or give center for the edge nearest it".into());
+    };
+    Ok([a, b])
+}
+
 fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
     use std::collections::BTreeSet;
     let by = text(command, "by")?;
@@ -1308,8 +1322,7 @@ fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
         }
         "normal" => mesh.by_normal(vec3(command, "direction", [0.0, 1.0, 0.0])?, number(command, "angle", 30.0)?),
         "loop" | "ring" => {
-            let edge = ids(command, "edge")?;
-            let [a, b] = edge[..] else { return Err("edge is two vertex ids".into()) };
+            let [a, b] = loop_edge(mesh, command)?;
             if by == "loop" {
                 let edges = mesh.edge_loop([a, b])?;
                 let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
@@ -1581,8 +1594,11 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             };
             let path = text(command, "png")?;
             std::fs::write(path, mesh.focus_png(&spec)?).map_err(|e| format!("could not write {path}: {e}"))?;
+            let (inside, mean_edge) = mesh.edge_stats_near(spec.center, spec.radius);
             object([
                 ("png", string(path)),
+                ("vertices", size(inside)),
+                ("mean_edge", float(mean_edge)),
                 ("checklist", saved.map_or(Value::Null, |r| r.checklist())),
             ])
         }

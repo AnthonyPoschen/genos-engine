@@ -293,4 +293,56 @@ impl Mesh {
         }
         Ok(crate::raster::png(&rgb, 2 * side, side))
     }
+
+    /// The edge whose midpoint is nearest `point`, as its two vertex ids.
+    #[must_use]
+    pub fn edge_nearest(&self, point: [f64; 3]) -> Option<[u64; 2]> {
+        let at = |v: &u64| self.model.vertices.get(v).copied().unwrap_or([f64::MAX; 3]);
+        let mut best: Option<(f64, [u64; 2])> = None;
+        for c in self.model.faces.values() {
+            for i in 0..c.len() {
+                let (a, b) = (c[i], c[(i + 1) % c.len()]);
+                let gap = length(sub(crate::vec3::lerp(at(&a), at(&b), 0.5), point));
+                if best.is_none_or(|(g, _)| gap < g) {
+                    best = Some((gap, [a, b]));
+                }
+            }
+        }
+        best.map(|(_, e)| e)
+    }
+
+    /// How many vertices lie within `radius` of `center`, and the mean length
+    /// of the edges between them: the detail scale the region can hold.
+    #[must_use]
+    pub fn edge_stats_near(&self, center: [f64; 3], radius: f64) -> (usize, f64) {
+        let inside = |v: &u64| {
+            self.model
+                .vertices
+                .get(v)
+                .is_some_and(|p| length(sub(*p, center)) <= radius)
+        };
+        let count = self.model.vertices.keys().filter(|v| inside(v)).count();
+        let (mut total, mut edges) = (0.0, 0_u32);
+        for c in self.model.faces.values() {
+            for i in 0..c.len() {
+                let (a, b) = (c[i], c[(i + 1) % c.len()]);
+                if a < b && inside(&a) && inside(&b) {
+                    if let (Some(p), Some(q)) =
+                        (self.model.vertices.get(&a), self.model.vertices.get(&b))
+                    {
+                        total += length(sub(*p, *q));
+                        edges += 1;
+                    }
+                }
+            }
+        }
+        (
+            count,
+            if edges == 0 {
+                0.0
+            } else {
+                total / f64::from(edges)
+            },
+        )
+    }
 }
