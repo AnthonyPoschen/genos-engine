@@ -353,3 +353,83 @@ pub fn structural() -> Vec<Entry> {
         .label("lip_upper", &["detached"], &[]),
     ]
 }
+
+/// Brush dabs every `step` along the straight path from `a` to `b`.
+pub fn dab_line(mesh: &mut Mesh, a: [f64; 3], b: [f64; 3], radius: f64, strength: f64, step: f64) {
+    let length = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+    let mut t = 0.0;
+    while t <= length {
+        let k = if length > 0.0 { t / length } else { 0.0 };
+        let at = [
+            a[0] + (b[0] - a[0]) * k,
+            a[1] + (b[1] - a[1]) * k,
+            a[2] + (b[2] - a[2]) * k,
+        ];
+        let _ = mesh.brush(Brush::Draw, at, radius, strength, [0.0; 3]);
+        t += step;
+    }
+}
+
+/// A hard-surface panel 1 unit square: two seams cut across it, a row of
+/// six rivets, and a bracket bolted on its edge, chamfered in three rows
+/// or left with sharp edges.
+pub fn panel(seams: bool, rivets: bool, bevelled: bool) -> Mesh {
+    let mut mesh = primitives::grid(1.0, 1.0, 120, 120).unwrap_or_default();
+    if seams {
+        for z in [-0.3, -0.1] {
+            dab_line(
+                &mut mesh,
+                [-0.4, 0.0, z],
+                [0.4, 0.0, z],
+                0.012,
+                -0.0015,
+                0.004,
+            );
+        }
+    }
+    if rivets {
+        for k in 0..6 {
+            let x = -0.3 + 0.12 * f64::from(k);
+            let _ = mesh.brush(Brush::Draw, [x, 0.0, 0.3], 0.015, 0.004, [0.0; 3]);
+        }
+    }
+    let mut bracket = primitives::cuboid([0.2, 0.1, 0.2]).unwrap_or_default();
+    if bevelled {
+        let edges: Vec<[u64; 2]> = bracket.all_edges().into_iter().collect();
+        let _ = bracket.bevel_rounded(&edges, 0.02, 3, 0.5);
+    }
+    displace(&mut bracket, |_| [0.7, 0.05, 0.0]);
+    let change = mesh.append(&bracket);
+    let _ = mesh.add_part("bracket", None, &change.added_vertices, &[]);
+    mesh.selection = genos_meshkernel::select::Selection::default();
+    mesh
+}
+
+/// A dense ball with a face's worth of organic detail on its front: a brow
+/// ridge, a lid crease under it, and two nostril pits.
+pub fn detailed_ball(brow: bool, crease: bool, pits: bool) -> Mesh {
+    let mut mesh = primitives::uv_sphere(1.0, 96, 72).unwrap_or_default();
+    let _ = mesh.subdivide(1, &[]);
+    let on = |x: f64, y: f64| [x, y, (1.0 - x * x - y * y).max(0.0).sqrt()];
+    let arc = |mesh: &mut Mesh, y: f64, radius: f64, strength: f64| {
+        let mut x: f64 = -0.3;
+        while x <= 0.3 {
+            let lift = 0.15 * (1.0 - (x / 0.3).powi(2));
+            let _ = mesh.brush(Brush::Draw, on(x, y + lift), radius, strength, [0.0; 3]);
+            x += 0.01;
+        }
+    };
+    if brow {
+        arc(&mut mesh, 0.3, 0.05, 0.004);
+    }
+    if crease {
+        arc(&mut mesh, 0.12, 0.025, -0.003);
+    }
+    if pits {
+        for x in [-0.08, 0.08] {
+            let _ = mesh.brush(Brush::Draw, on(x, -0.35), 0.05, -0.012, [0.0; 3]);
+        }
+    }
+    mesh.selection = genos_meshkernel::select::Selection::default();
+    mesh
+}

@@ -19,6 +19,7 @@ pub mod core;
 pub mod corpus;
 pub mod feature;
 pub mod harness;
+pub mod inventory;
 pub mod mutate;
 pub mod structure;
 
@@ -291,6 +292,9 @@ pub fn evaluator(kind: &str, params: &Value) -> Result<Box<dyn Evaluator>, Strin
     if let Some(e) = structure::build(kind, params)? {
         return Ok(e);
     }
+    if let Some(e) = inventory::build(kind, params)? {
+        return Ok(e);
+    }
     if let Some(e) = feature::build(kind, params)? {
         return Ok(e);
     }
@@ -306,6 +310,7 @@ pub fn known() -> Vec<&'static str> {
     let mut all = core::KINDS.to_vec();
     all.extend_from_slice(structure::KINDS);
     all.extend_from_slice(feature::KINDS);
+    all.extend_from_slice(inventory::KINDS);
     all
 }
 
