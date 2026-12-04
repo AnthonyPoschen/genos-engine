@@ -345,6 +345,24 @@ tool missed, (d) tool not doing what it claims.
   - The real gap: the d1 sockets were cut about 60% of landmark width, and
     the eyes are still about two thirds. Next eye work sizes the opening
     from the landmarks.
+- **Band smoothing f1 (7:58 AM AEDT):** new `select_band_smooth` used on
+  the face streaks and the chin. Saved as `hd2-f1-band.json`.
+  - Pass 1: the face box (x ±70 mm, y −100 to 90 mm, z > 0), without the
+    eye, nostril and ear parts, at 6–20 mm with a 10 mm fade.
+  - Pass 2: the same box, but also without spheres of 22 mm round the
+    eyes and the nose-and-mouth box, at 8–30 mm with a 12 mm fade.
+  - Masked ripple 4/8/16/32 mm: e7 4.8/7.8/15.0/19.3, f1 3.7/6.6/13.1/18.4.
+    The outlines did not change (front 4.4/16.5, side 2.1/4.4).
+  - Forehead streaks are gone in the render; faint ones remain under the
+    eyes. An 8–30 mm pass over the whole face (no holds) took out more
+    (5.0 at 8 mm), but it crumpled the upper lip and the lid rims, so it
+    was not kept. The crease gate needs a fine fit, and this mesh's 3 to
+    4 mm edges are too coarse for one near the lips. (a)
+  - Chin: the front of the chin cleared at 4–16 mm. The sawtooth along the
+    chin's underside edge did not move under band or Taubin smoothing. It
+    is long, thin triangles alternating across the turn, a triangulation
+    fault rather than position noise. Missing tool: region remesh or edge
+    flips to even triangles. (b)
 - **Stacked CI (6:00 AM AEDT):** stacked PRs do get CI (`pull_request`, no
   branch filter).
   - `lint-from-master` failed on `document.rs` over 100 KiB from #453
