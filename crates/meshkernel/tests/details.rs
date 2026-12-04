@@ -40,9 +40,11 @@ fn panel_checks() -> Vec<Check> {
         check(
             r#"{"name": "panel_face_details", "evaluator": "details", "region": "face",
                 "params": {"items": [
-                    {"name": "seams", "cue": "groove", "min": 2, "min_length": 0.4},
-                    {"name": "rivets", "cue": "bump", "min": 6}]},
-                "detects": ["panel_details_missing"]}"#,
+                    {"name": "seams", "cue": "groove", "min": 2, "max": 2, "min_length": 0.4},
+                    {"name": "rivets", "cue": "bump", "min": 6, "max": 6},
+                    {"name": "trim", "cue": "ridge", "min": 0, "max": 0},
+                    {"name": "holes", "cue": "pit", "min": 0, "max": 0}]},
+                "detects": ["panel_details_missing", "panel_flaws"]}"#,
         ),
         check(
             r#"{"name": "bracket_bevels", "evaluator": "details", "region": "bracket",
@@ -99,6 +101,8 @@ fn ball_entry(id: &str, brow: bool, crease: bool, pits: bool) -> Entry {
 fn label(e: Entry, region: &str, kind: &str, bad: bool) -> Entry {
     if bad {
         e.label(region, &[kind], &[])
+    } else if kind == PANEL {
+        e.label(region, &[], &[kind, PANEL_FLAWS])
     } else {
         e.label(region, &[], &[kind])
     }
@@ -187,7 +191,12 @@ fn erasing_details_on_a_good_mesh_is_caught_from_some_dose() {
     let erase = |region: &str| Op::Erase {
         scale: if region == "lower" { 0.1 } else { 0.05 },
     };
-    let panel = panel_entry("panel-good", true, true, true);
+    let panel = label(
+        panel_entry("panel-good", true, true, true),
+        "face",
+        PANEL,
+        false,
+    );
     let ball = ball_entry("ball-detailed", true, true, true);
     let mut curves = Vec::new();
     let mut variants = Vec::new();
@@ -227,5 +236,92 @@ fn erasing_details_on_a_good_mesh_is_caught_from_some_dose() {
     write_report("details-dose", &md);
     for c in &curves {
         assert!(c.right(), "{}\n{md}", c.mutation);
+    }
+}
+
+/// The shipped `hard_surface_clean` check, pointed at a region.
+fn clean_check(region: &str) -> Vec<Check> {
+    let pack = genos_meshkernel::grade::pack("surface");
+    let mut out: Vec<Check> = pack
+        .map_or_else(|_| Vec::new(), |p| p.checks)
+        .into_iter()
+        .filter(|c| c.name == "hard_surface_clean")
+        .collect();
+    assert_eq!(out.len(), 1, "surface pack lacks hard_surface_clean");
+    for c in &mut out {
+        region.clone_into(&mut c.region);
+    }
+    out
+}
+
+const FLAWS: &str = "hard_surface_flaws";
+const PANEL_FLAWS: &str = "panel_flaws";
+
+/// Hard-surface relief faults (a dent, stroke bands, a lump) on a plain
+/// plate and on the detailed panel, by dose, with fine grain as the
+/// harmless control. The plain plate is judged by `hard_surface_clean`
+/// (nothing allowed), the panel by its own checklist's max counts.
+#[test]
+fn hard_surface_flaws_are_caught_from_some_dose() {
+    let doses = [0.0005, 0.001, 0.002, 0.004, 0.008];
+    let plate = panel_entry("plate", false, false, true)
+        .region("spot", Region::ball([0.1, 0.0, 0.1], 0.06))
+        .region("lump", Region::ball([-0.2, 0.0, 0.0], 0.04));
+    let panel = label(
+        panel_entry("panel-good", true, true, true),
+        "face",
+        PANEL,
+        false,
+    )
+    .region("spot", Region::ball([0.1, 0.0, 0.1], 0.06))
+    .region("lump", Region::ball([-0.2, 0.0, 0.1], 0.04));
+    let bands = Op::Bands {
+        axis: [1.0, 0.0, 0.0],
+        wavelength: 0.05,
+    };
+    let mut curves = Vec::new();
+    let mut variants = Vec::new();
+    for (base, checks, kind) in [
+        (&plate, clean_check("face"), FLAWS),
+        (&panel, panel_checks(), PANEL_FLAWS),
+    ] {
+        let lump = Mutation::new(
+            "lump",
+            Op::Shift {
+                dir: [0.0, 1.0, 0.0],
+            },
+            "lump",
+            "face",
+            kind,
+        );
+        for m in [
+            Mutation::new("dent", Op::Dent, "spot", "face", kind),
+            Mutation::new("bands", bands.clone(), "face", "face", kind),
+        ] {
+            curves.extend(dose_response(base, &m, &doses, &checks));
+            for d in [0.0, 0.008] {
+                if let Ok(v) = mutant(base, &m, d) {
+                    variants.push(v);
+                }
+            }
+        }
+        curves.extend(dose_response(base, &lump, &doses, &checks));
+        let grain = Mutation::harmless(
+            "grain",
+            Op::Noise { wavelength: 0.01 },
+            "face",
+            "face",
+            &[kind],
+        );
+        curves.extend(dose_response(base, &grain, &[0.0002, 0.0005], &checks));
+    }
+    let mut checks = clean_check("face");
+    checks.extend(panel_checks());
+    let mut md = curves_markdown(&curves);
+    md.push_str("\n### Confusion over the controls and the 0.008 variants\n\n");
+    md.push_str(&markdown(&validate(&variants, &checks)));
+    write_report("details-hard-surface", &md);
+    for c in &curves {
+        assert!(c.right(), "{} {}\n{md}", c.check, c.mutation);
     }
 }

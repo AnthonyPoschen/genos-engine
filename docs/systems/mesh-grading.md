@@ -61,7 +61,7 @@ Each item names a cue, a minimum count and, for lines, a minimum length (share o
 | `pit` | A sunk spot | Nostril, screw hole |
 | `bevelled` | Sharp edges (dihedral over `sharp_degrees`) carrying a bevel | Machined bracket edges |
 
-The checklist is flagged when any item falls short, and the note says which. Trusted on the built hard-surface panel (seams, rivets), bracket bevels and an organic ball with brow, crease and nostrils; it catches erased details and stays quiet under fine grain. It doesn't yet judge whether a detail *reads right* (arch shape, almond shape); that is the next step, from drawing contours.
+An item may also give `max`: the most of that cue the region may show. A plain hard-surface region lists nothing and allows nothing (`hard_surface_clean` in the `surface` pack, run on a region named `panel`), so a dent, lump or band reads as an extra detail; a panel with six rivets says `max: 6`. The checklist is flagged when any item falls short or a cue goes over, and the note says which. Point it at a flat or gently curved region: on a whole small closed block, the coarse smoothing reads the corners as spots. Trusted on the built hard-surface panel (seams, rivets), bracket bevels and an organic ball with brow, crease and nostrils; it catches erased details and stays quiet under fine grain. It doesn't yet judge whether a detail *reads right* (arch shape, almond shape); that is the next step, from drawing contours.
 
 ## Fault injection and dose-response
 
@@ -104,5 +104,5 @@ From the snapshot run (2026-12-05). Re-run before acting on this table.
 | Mouth height | `mouth_line` | No labelled faults; injected moves caught from 0.04 down, 0.06 up |
 | Eye height | `eye_line` | Not trusted: never catches eyes moved up on c3 (loose canon range) |
 | Strokes, lumps, bands | `relief_band`, `relief_band_slow`, `relief_organic*` | Not trusted on saved heads (one miss each, one false alarm for the slow pair); trusted on synthetic; bands caught from 0.002-0.004, dents from 0.002-0.004 on c3 but never on h2-r5-2 |
-| Hard-surface relief | `relief_hard_surface*` | Not trusted: catches nothing in dose-response |
+| Hard-surface flaws | `hard_surface_clean` (a `panel` region), or a checklist with `max` counts | Trusted on built blocks and plates: dents caught from 0.002, lumps from 0.001, bands from 0.0005-0.001, quiet under grain. Replaces `relief_hard_surface*`, which caught nothing |
 | Whole-head quality | `*_as_quality` (old scores read as quality) | Never trusted |

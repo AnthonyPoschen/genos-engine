@@ -157,14 +157,18 @@ pub fn generic() -> Vec<Entry> {
             "bevelled, subdivided box",
             rounded_block(),
         )
-        .label("whole", &[], SURFACE),
+        .label("whole", &[], SURFACE)
+        .region("panel", Region::ball([0.0, 0.3, 0.0], 0.34))
+        .label("panel", &[], &["hard_surface_flaws"]),
         Entry::synthetic(
             "block-dented",
             "hard_surface",
             "rounded box with dents in the top",
             dented_block(),
         )
-        .label("whole", &["lumps"], &["banding"]),
+        .label("whole", &["lumps"], &["banding"])
+        .region("panel", Region::ball([0.0, 0.3, 0.0], 0.34))
+        .label("panel", &["hard_surface_flaws"], &[]),
         Entry::synthetic(
             "block-banded",
             "hard_surface",
@@ -173,6 +177,8 @@ pub fn generic() -> Vec<Entry> {
         )
         .region("front", Region::ball([0.0, 0.0, 0.4], 0.35))
         .label("whole", &["banding"], &[])
+        .region("panel", Region::ball([0.0, 0.0, 0.4], 0.22))
+        .label("panel", &["hard_surface_flaws"], &[])
         .label("front", &["banding"], &[]),
         Entry::synthetic(
             "egg-matched",
