@@ -33,6 +33,8 @@ pub mod loop_profile;
 mod outline_loop;
 mod surface_path;
 mod knife;
+mod layer_slide;
+pub use layer_slide::Layer;
 pub use knife::Groove;
 pub mod regions;
 mod fade;

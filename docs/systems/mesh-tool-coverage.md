@@ -49,7 +49,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Merge (at centre) / weld by distance | partial | `select_merge, weld` | M | M | M | M | M | M | M | M | merge by distance on a selection missing |
 | Duplicate / separate into part | done | `select_duplicate, select_separate` | H | M | M | H | M | M | H | H |  |
 | Rip / split edges (edge split) | missing |  | M | L | M | M | L | L | M | M | hard edges, panel gaps |
-| Edge slide / vertex slide | missing |  | M | L | M | M | L | L | L | M |  |
+| Edge slide / vertex slide | done | `select_slide (direction, amount)` | M | L | M | M | L | L | L | M |  |
 | Triangulate / tris to quads | done | `select_triangulate, select_tris_to_quads` | M | M | M | M | M | M | M | M |  |
 | Subdivide selection (local) | done | `select_subdivide` | H | H | H | H | M | H | H | H |  |
 | Poke faces | missing |  | L | L | L | L | L | L | L | M |  |
@@ -96,8 +96,8 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Crease | done | `brush_stroke kind crease` | H | M | H | M | M | H | L | M | lid creases, folds |
 | Smooth | done | `brush_stroke kind smooth` | H | H | H | M | M | H | M | M |  |
 | Clay | missing |  | H | H | H | L | M | H | L | L |  |
-| Clay strips | missing |  | H | H | H | L | M | H | L | L | muscle and lip form |
-| Layer (fixed height) | partial | `brush_stroke draw with height` | H | M | M | L | L | M | L | L | no per-stroke height cap |
+| Clay strips | partial | `layer_along (flat-topped strip along a path)` | H | H | H | L | M | H | L | L | no square-tipped dab texture |
+| Layer (fixed height) | done | `layer_along (height, width, soft)` | H | M | M | L | L | M | L | L |  |
 | Scrape / fill | missing |  | H | M | M | M | L | M | L | M |  |
 | Snake hook | missing |  | L | M | L | L | H | H | L | L | horns, branches, toes |
 | Nudge / thumb / rotate | missing |  | L | M | M | L | L | M | L | L |  |
@@ -150,7 +150,6 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 - **Limited dissolve** (missing): strip needless edges from a flat or gently curved area before detailing.
 - **Merge (at centre) / weld by distance** (partial): join a seam of near-coincident vertices in one region after a bridge or mirror. *Our struggle:* ear join seam needed a whole-mesh weld.
 - **Rip / split edges (edge split)** (missing): open a gap along an edge: a panel gap, a lip parting, a clothing hem. *Our struggle:* lip line: closing the mouth needed a parting edge, not a hole.
-- **Edge slide / vertex slide** (missing): move a loop along the surface without changing the shape, to place a crease or a lip border exactly. *Our struggle:* placing the vermilion border and lid crease moved the surface too.
 - **Poke faces** (missing): add a centre vertex to raise a stud, rivet head or spike from one face.
 - **Spin / screw (lathe)** (missing): make anything round from one profile: a fan hub, wheel, barrel, bolt thread.
 - **Mark sharp / crease edges** (missing): keep chosen edges hard while the rest of the surface stays smooth under subdivision. *Our struggle:* faceting under the nose: smoothing could not keep the nostril rim sharp and the cheek soft.
@@ -173,8 +172,7 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 ### Sculpt brushes and tools
 
 - **Clay** (missing): build up form in soft flat layers, like adding clay. *Our struggle:* lip and brow mass needed stacked proportional moves.
-- **Clay strips** (missing): lay down muscle, lip and brow form in directional strips. *Our struggle:* full upper lip and brow ridge: point moves gave blobs, not strips with a direction.
-- **Layer (fixed height)** (partial): raise an area to an exact height without stacking: a raised panel, a lip border. *Our struggle:* draw strokes stacked into ridges and bands.
+- **Clay strips** (partial): lay down muscle, lip and brow form in directional strips. *Our struggle:* full upper lip and brow ridge: point moves gave blobs, not strips with a direction.
 - **Scrape / fill** (missing): level off peaks or fill hollows toward a plane, to clean a lumpy area. *Our struggle:* lumpy cheeks after many draw strokes.
 - **Snake hook** (missing): pull out a long shape from the surface: horns, toes, branches, ear lobes. *Our struggle:* ear lobe had to be pulled with proportional moves.
 - **Nudge / thumb / rotate** (missing): push the surface sideways along itself to adjust a lid or lip corner. *Our struggle:* lip corners: tucking needed a move into the head, not along it.
@@ -200,7 +198,7 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 
 | | Done | Partial | Missing | Total |
 |---|---|---|---|---|
-| All operators | 56 | 11 | 34 | 101 |
-| Marine priority H | 45 | 7 | 14 | 66 |
+| All operators | 58 | 11 | 32 | 101 |
+| Marine priority H | 46 | 7 | 13 | 66 |
 
 The biggest missing groups for the Marine and the spaceship are boolean, remesh, sharp-edge selection and marking, a path knife, panel lines and rivet rows along a path. For organic subjects they are clay and clay strips, dyntopo and voxel remesh, and snake hook.

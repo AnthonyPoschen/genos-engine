@@ -2016,6 +2016,21 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             let change = mesh.tris_to_quads(number(command, "angle", 40.0)?)?;
             with_selection(mesh, &change)
         }
+        "layer_along" => {
+            only(command, &["command", "points", "height", "width", "soft"])?;
+            let layer = crate::Layer {
+                height: number(command, "height", 0.0)?,
+                width: number(command, "width", 0.0)?,
+                soft: number(command, "soft", 1.0)?,
+            };
+            let moved = mesh.layer_along(&point_list(command, "points")?, layer)?;
+            object([("moved", size(moved))])
+        }
+        "select_slide" => {
+            only(command, &["command", "direction", "amount"])?;
+            let moved = mesh.slide_selection(vec3(command, "direction", [0.0, 1.0, 0.0])?, number(command, "amount", 0.5)?)?;
+            object([("moved", size(moved))])
+        }
         "select_knife" => {
             only(command, &["command", "points", "depth", "width"])?;
             let depth = number(command, "depth", 0.0)?;

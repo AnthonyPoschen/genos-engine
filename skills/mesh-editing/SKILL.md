@@ -50,9 +50,9 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 |---|---|---|
 | Opening (eye, mouth, nostril, vent) | `select` by normal ∩ region, `select_inset_region`, `select_extrude` (`round_outline`), `select_outline_loop` + `select_loop_profile` for its rim | cut-and-bridge opening in one call; knife |
 | Parting line (closed lips, lid line, panel gap) | `select_knife` with `points` along the line, and `depth` and `width` for the groove | rip / edge split |
-| Rim that varies (helix, lip border, arch lip, leaf edge) | `select` `by: loop` (or `select_outline_loop`), then `select_loop_profile` (`relative`, `toward`) | edge slide to place the border, directional select by path |
+| Rim that varies (helix, lip border, arch lip, leaf edge) | `select` `by: loop` (or `select_outline_loop`), then `select_loop_profile` (`relative`, `toward`); `select_slide` to place a border or crease along the surface | directional select by path |
 | Ridge, fold or crease (brow ridge, lid crease, philtrum) | `select_loop_profile` height on a loop, `brush_stroke` crease; `select_smooth` with `fade` after | draw sharp, clay strips, mark crease |
-| Full soft mass (upper lip, cheek, muscle) | `select_move` with `proportional`, `brush_stroke` draw or inflate with `height` | clay, clay strips, layer with a height cap |
+| Full soft mass or a rolled border (upper lip, vermilion roll, brow ridge, muscle) | `layer_along` (points, height, width, soft) for a strip along a line; `select_move` with `proportional` for a blob | clay |
 | Long protrusion (lobe, horn, toe, branch) | `select_extrude_steps`, `select_move` with `proportional` | snake hook, skin, curve to mesh |
 | Mass and proportion | `select_move` / `select_scale` / `select_rotate` with `proportional`, `select_shrinkwrap` | lattice / cage deform |
 | Detail smaller than the faces (philtrum, rivet, pore) | check `focus`'s `mean_edge`, then `select_subdivide` the region | dyntopo, stamp / alpha |
