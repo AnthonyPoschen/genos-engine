@@ -363,6 +363,30 @@ tool missed, (d) tool not doing what it claims.
     is long, thin triangles alternating across the turn, a triangulation
     fault rather than position noise. Missing tool: region remesh or edge
     flips to even triangles. (b)
+- **Eyeball check and lid_open g1 (8:10 AM AEDT, not accepted):**
+  - The eyeball parts measure 23.8 mm across (radius 11.9 mm), which is
+    anatomical. Their centres were at x −34.0 and +32.5 mm, y −3.9 mm.
+  - Landmarks, with the inner-canthi midline at 796 px and the nostrils
+    tying the image to the mesh, put the eye centres at ±32.4 mm and
+    y −5 mm. I moved eye-l by +1.5 mm in x.
+  - The cornea apex is at z 102.8 mm: 4.5 mm behind the brow and 5 mm
+    behind the cheek. That placement is plausible.
+  - `lid_open` refused a fissure wider than the ball. I fixed it with a
+    test (562674bb). Rim points past the ball's front cap are now the
+    corners: they are held on the skin in front of the ball's middle,
+    never inside it.
+  - The run gave openings of 27.9 × 9.5 mm (left) and 28.9 × 9.5 mm
+    (right). 5 and 8 rim vertices are corners; off_ball and deepest_inside
+    are 0.
+  - In the render the eyes read close to the right size. But the skin round
+    the rim is crumpled, with spikes near the corners, and the 4 mm ripple
+    max went from 47° to 142°: a fold.
+  - Relax and Taubin smoothing round the eye did not remove it, and a
+    wider falloff (18 mm) did not either. Two suspects: the skin that
+    `lid_open` pushes out of the ball radially, and too few rings round a
+    27-vertex rim. The fix needs a region remesh round the eye, and lid
+    thickness and corner folds come after that.
+  - Saved as `hd2-g1-lids-wip.json`. f1 is still the accepted state.
 - **Stacked CI (6:00 AM AEDT):** stacked PRs do get CI (`pull_request`, no
   branch filter).
   - `lint-from-master` failed on `document.rs` over 100 KiB from #453
