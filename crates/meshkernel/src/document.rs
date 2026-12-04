@@ -1145,6 +1145,30 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             )?;
             with_selection(mesh, &change)
         }
+        "select_duplicate" => {
+            only(command, &["command"])?;
+            let change = mesh.duplicate_selection()?;
+            with_selection(mesh, &change)
+        }
+        "select_separate" => {
+            only(command, &["command", "name", "parent"])?;
+            let parent = command.get("parent").and_then(Value::as_str);
+            let change = mesh.separate_selection(text(command, "name")?, parent)?;
+            with_selection(mesh, &change)
+        }
+        "select_shrink_fatten" => {
+            only(command, &["command", "distance"])?;
+            mesh.shrink_fatten(number(command, "distance", 0.0)?)?;
+            with_selection(mesh, &none)
+        }
+        "select_smooth" => {
+            only(command, &["command", "factor", "repeat"])?;
+            mesh.smooth_selection(
+                number(command, "factor", 0.5)?,
+                count(command, "repeat", 1)?,
+            )?;
+            with_selection(mesh, &none)
+        }
         _ => return Ok(None),
     };
     Ok(Some(reply))

@@ -312,6 +312,12 @@ impl Mesh {
         self.selection.faces = faces;
     }
 
+    /// Select exactly `faces` in face mode.
+    pub(crate) fn set_selected_faces(&mut self, faces: BTreeSet<u64>) {
+        self.selection.mode = Mode::Face;
+        self.flush_faces(faces);
+    }
+
     /// Drop selected ids the mesh no longer has, then flush.
     pub fn prune_selection(&mut self) {
         match self.selection.mode {
