@@ -1838,6 +1838,15 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             }
             selection_json(mesh, false)
         }
+        "select_skin" => {
+            only(command, &["command", "direction", "angle", "max_turn", "min_share"])?;
+            let toward = if command.get("direction").is_some() { vec3(command, "direction", [0.0, 0.0, 1.0])? } else { [0.0, 0.0, 1.0] };
+            let candidates = if mesh.selection.faces.is_empty() { mesh.model.faces.keys().copied().collect() } else { mesh.selection.faces.clone() };
+            let faces = mesh.outer_skin_faces(&candidates, toward, number(command, "angle", 85.0)?, number(command, "max_turn", 50.0)?, number(command, "min_share", 0.5)?)?;
+            let vertices = faces.iter().filter_map(|f| mesh.model.faces.get(f)).flatten().copied().collect();
+            mesh.apply_selection(crate::select::SetOp::Set, vertices, std::collections::BTreeSet::new(), faces);
+            selection_json(mesh, false)
+        }
         "select_boundary" => {
             only(command, &["command", "op"])?;
             let op = crate::select::SetOp::parse(
