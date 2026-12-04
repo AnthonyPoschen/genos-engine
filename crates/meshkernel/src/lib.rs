@@ -10,12 +10,15 @@
 //! consistently wound; `genos-meshcheck`'s topology check is the gate.
 //! The record is `docs/systems/mesh-kernel.md`.
 
+mod arap;
+mod autoseam;
 mod bevel;
 mod cut;
 pub mod document;
 mod edit;
 mod extrude;
 mod pack;
+mod solve;
 pub mod primitives;
 pub mod skin;
 pub mod surface;
@@ -25,6 +28,7 @@ mod vec3;
 use std::collections::BTreeSet;
 
 pub use genos_meshcheck::Model;
+pub use autoseam::{Limits, Unwrap};
 pub use pack::Pack;
 pub use unwrap::Edge;
 
