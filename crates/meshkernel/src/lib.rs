@@ -1,3 +1,4 @@
+// CI probe: a mesh-only change (not for merge).
 //! The native modelling kernel, first set: primitives and the editing
 //! operations that need no solver (delete, flip, move, weld, mirror, extrude,
 //! inset).
