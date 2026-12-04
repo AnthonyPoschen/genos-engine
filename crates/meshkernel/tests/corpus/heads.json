@@ -260,41 +260,47 @@
      "region": "eye_l",
      "faults": [
       "lid_missing",
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     },
     {
      "region": "eye_r",
      "faults": [
       "lid_missing",
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     },
     {
      "region": "lip_upper",
      "faults": [
       "detached",
-      "feature_shape"
+      "feature_shape",
+      "mouth_shape"
      ]
     },
     {
      "region": "lip_lower",
      "faults": [
       "detached",
-      "feature_shape"
+      "feature_shape",
+      "mouth_shape"
      ]
     },
     {
      "region": "nostril_l",
      "faults": [
       "detached",
-      "feature_shape"
+      "feature_shape",
+      "nose_shape"
      ]
     },
     {
      "region": "ear_l",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "ear_shape"
      ]
     }
    ]
@@ -378,34 +384,39 @@
      "region": "eye_l",
      "faults": [
       "lid_missing",
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     },
     {
      "region": "eye_r",
      "faults": [
       "lid_missing",
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     },
     {
      "region": "lip_upper",
      "faults": [
       "detached",
-      "feature_shape"
+      "feature_shape",
+      "mouth_shape"
      ]
     },
     {
      "region": "lip_lower",
      "faults": [
       "detached",
-      "feature_shape"
+      "feature_shape",
+      "mouth_shape"
      ]
     },
     {
      "region": "ear_l",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "ear_shape"
      ]
     }
    ]
@@ -468,7 +479,8 @@
     {
      "region": "eye_l",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     }
    ]
@@ -556,25 +568,29 @@
     {
      "region": "nose",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "nose_shape"
      ]
     },
     {
      "region": "mouth",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "mouth_shape"
      ]
     },
     {
      "region": "ear_l",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "ear_shape"
      ]
     },
     {
      "region": "ear_r",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "ear_shape"
      ]
     },
     {
@@ -586,7 +602,8 @@
     {
      "region": "eye_l",
      "faults": [
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     }
    ]
@@ -754,7 +771,7 @@
       0.15,
       0.072
      ],
-     "radius": 0.012
+     "radius": 0.02
     },
     "eye_r": {
      "center": [
@@ -762,7 +779,7 @@
       0.15,
       0.072
      ],
-     "radius": 0.012
+     "radius": 0.02
     },
     "nose_base": {
      "center": [
@@ -778,7 +795,7 @@
       0.082,
       0.097
      ],
-     "radius": 0.012
+     "radius": 0.018
     },
     "chin": {
      "center": [
@@ -787,6 +804,14 @@
       0.093
      ],
      "radius": 0.012
+    },
+    "nose": {
+     "center": [
+      0,
+      0.115,
+      0.105
+     ],
+     "radius": 0.02
     }
    },
    "labels": [
@@ -817,26 +842,37 @@
     {
      "region": "eye_l",
      "clean": [
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     },
     {
      "region": "eye_r",
      "clean": [
-      "feature_shape"
+      "feature_shape",
+      "eye_shape"
      ]
     },
     {
      "region": "nose_base",
      "clean": [
-      "feature_shape"
+      "feature_shape",
+      "nose_shape"
      ]
     },
     {
      "region": "mouth",
      "clean": [
       "feature_shape",
-      "detached"
+      "detached",
+      "mouth_shape"
+     ]
+    },
+    {
+     "region": "nose",
+     "clean": [
+      "feature_shape",
+      "nose_shape"
      ]
     }
    ]

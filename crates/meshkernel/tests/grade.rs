@@ -282,7 +282,7 @@ fn the_saved_sessions_and_the_synthetic_corpus_together() {
         .collect();
     all.extend(landmark_entries(&scans));
     let tables = validate(&all, &checks(&["legacy", "surface", "head"]));
-    report("corpus-legacy-surface", &tables);
+    report("corpus-all", &tables);
     // The scores the agent leaned on were read as quality; on the faces they
     // pass heads labelled bad, which is why they are not trusted.
     for legacy in [
