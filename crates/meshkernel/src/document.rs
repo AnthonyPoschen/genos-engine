@@ -127,6 +127,26 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
             mesh.translate_vertices(&change.added_vertices, at)?;
             changed(&change)
         }
+        "add_feature" => {
+            only(
+                command,
+                &["command", "kind", "name", "center", "size", "facing"],
+            )?;
+            let kind = text(command, "kind")?;
+            let name = command
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(kind)
+                .to_owned();
+            let change = mesh.add_feature(
+                crate::features::Feature::parse(kind)?,
+                &name,
+                vec3(command, "center", [0.0; 3])?,
+                number(command, "size", 0.0)?,
+                number(command, "facing", 0.0)?,
+            )?;
+            changed(&change)
+        }
         "delete_faces" => {
             only(command, &["command", "faces"])?;
             changed(&mesh.delete_faces(&ids(command, "faces")?)?)

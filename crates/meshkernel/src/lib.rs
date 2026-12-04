@@ -19,6 +19,7 @@ pub use clothing_ops::SmoothMode;
 mod cut;
 pub mod deform_ops;
 pub mod detail_metric;
+pub mod features;
 pub mod landmarks;
 mod local_subdivide;
 pub mod surface_quality;
