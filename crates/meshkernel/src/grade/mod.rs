@@ -17,6 +17,7 @@
 pub(crate) mod command;
 pub mod core;
 pub mod corpus;
+pub mod drawing;
 pub mod feature;
 pub mod harness;
 pub mod inventory;
