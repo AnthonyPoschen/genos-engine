@@ -1211,6 +1211,29 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             let change = mesh.tris_to_quads(number(command, "angle", 40.0)?)?;
             with_selection(mesh, &change)
         }
+        "select_bisect" => {
+            only(command, &["command", "point", "normal"])?;
+            let change = mesh.bisect_selection(
+                vec3(command, "point", [0.0; 3])?,
+                vec3(command, "normal", [0.0, 1.0, 0.0])?,
+            )?;
+            with_selection(mesh, &change)
+        }
+        "select_inset_region" => {
+            only(command, &["command", "thickness"])?;
+            let change = mesh.inset_region(number(command, "thickness", 0.0)?)?;
+            with_selection(mesh, &change)
+        }
+        "select_extrude_individual" => {
+            only(command, &["command", "distance"])?;
+            let change = mesh.extrude_individual(number(command, "distance", 0.0)?)?;
+            with_selection(mesh, &change)
+        }
+        "select_loop_cuts" => {
+            only(command, &["command", "cuts"])?;
+            let change = mesh.loop_cuts(count(command, "cuts", 1)?)?;
+            with_selection(mesh, &change)
+        }
         "set_slot" => {
             only(
                 command,

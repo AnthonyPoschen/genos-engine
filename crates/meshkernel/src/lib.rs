@@ -16,6 +16,7 @@ mod bevel;
 mod cleanup_ops;
 mod clothing_ops;
 mod cut;
+mod detail_ops;
 pub mod document;
 mod edit;
 mod extrude;
