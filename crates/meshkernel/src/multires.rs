@@ -102,6 +102,26 @@ pub struct Stroke {
     pub tip: crate::tip::Tip,
 }
 
+/// How much a stroke's centre line builds up per unit of dab strength:
+/// every dab within the radius adds its weight at that distance, so dabs
+/// `spacing × radius` apart stack to the sum of the tip's weights at
+/// 0, ±step, ±2·step and so on. A draw or inflate stroke raises its centre
+/// line by about strength × this; dividing a wanted height by it gives a
+/// stroke whose height does not depend on the spacing.
+#[must_use]
+pub fn build_up(spacing: f64, tip: &crate::tip::Tip) -> f64 {
+    if !(spacing.is_finite() && spacing > 0.0) {
+        return 1.0;
+    }
+    let mut sum = tip.weight(0.0, 1.0).unwrap_or(0.0);
+    let mut k = 1.0;
+    while k * spacing < 1.0 {
+        sum += 2.0 * tip.weight(k * spacing, 1.0).unwrap_or(0.0);
+        k += 1.0;
+    }
+    sum.max(1e-12)
+}
+
 impl Mesh {
     fn without_multires(&self) -> Mesh {
         let mut copy = self.clone();

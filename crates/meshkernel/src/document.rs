@@ -778,6 +778,49 @@ fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String
     ]))
 }
 
+/// A pair from a number or `[start, end]` under `key`, if given.
+fn pair_of(command: &Value, key: &str) -> Result<Option<[f64; 2]>, String> {
+    match command.get(key) {
+        None => Ok(None),
+        Some(Value::Array(pair)) => {
+            let n: Vec<f64> = pair.iter().filter_map(Value::as_f64).collect();
+            let [start, end] = n[..] else {
+                return Err(format!("{key} is a number or [start, end]"));
+            };
+            Ok(Some([start, end]))
+        }
+        Some(_) => {
+            let one = number(command, key, 0.0)?;
+            Ok(Some([one, one]))
+        }
+    }
+}
+
+/// A stroke's per-dab strength: `strength` as given, or `height` (the
+/// world distance a draw or inflate stroke raises its centre line, at any
+/// spacing) divided by how much the dabs build up.
+fn stroke_strength(
+    command: &Value,
+    kind: crate::deform_ops::Brush,
+    spacing: f64,
+) -> Result<[f64; 2], String> {
+    let strength = pair_of(command, "strength")?;
+    let Some(height) = pair_of(command, "height")? else {
+        return Ok(strength.unwrap_or([0.0, 0.0]));
+    };
+    if strength.is_some() {
+        return Err("give strength or height, not both".into());
+    }
+    if !matches!(
+        kind,
+        crate::deform_ops::Brush::Draw | crate::deform_ops::Brush::Inflate
+    ) {
+        return Err("height is for draw and inflate strokes; others take strength".into());
+    }
+    let per = crate::multires::build_up(spacing, &tip_of(command)?);
+    Ok([height[0] / per, height[1] / per])
+}
+
 /// The paint mask commands; each replies with the mask's count and mean.
 fn mask_command(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Value, String> {
     let mut touched = 0;
@@ -1891,6 +1934,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     "path",
                     "radius",
                     "strength",
+                    "height",
                     "spacing",
                     "jitter",
                     "seed",
@@ -1920,22 +1964,15 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     }
                 })
                 .collect::<Result<_, _>>()?;
-            let strength = if let Some(Value::Array(pair)) = command.get("strength") {
-                let n: Vec<f64> = pair.iter().filter_map(Value::as_f64).collect();
-                let [start, end] = n[..] else {
-                    return Err("strength is a number or [start, end]".into());
-                };
-                [start, end]
-            } else {
-                let one = number(command, "strength", 0.0)?;
-                [one, one]
-            };
+            let kind = crate::deform_ops::Brush::parse(text(command, "kind")?)?;
+            let spacing = number(command, "spacing", 0.25)?;
+            let strength = stroke_strength(command, kind, spacing)?;
             let stroke = crate::multires::Stroke {
-                kind: crate::deform_ops::Brush::parse(text(command, "kind")?)?,
+                kind,
                 path,
                 radius: number(command, "radius", 0.0)?,
                 strength,
-                spacing: number(command, "spacing", 0.25)?,
+                spacing,
                 jitter: number(command, "jitter", 0.0)?,
                 seed: command.get("seed").and_then(Value::as_u64).unwrap_or(0),
                 on_surface: command.get("on_surface").and_then(Value::as_bool) != Some(false),

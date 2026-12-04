@@ -122,3 +122,7 @@ The low level is the structure: block out and fix proportions there with mesh op
 ## Feature starters
 
 `add_feature` adds a low-poly starter for a facial feature as its own named part: `eyeball` (poles on the view axis, so the loops ring the cornea), `lid_shell` (the front half of a slightly larger sphere with an almond opening; its loops run round the lid margins), `nostril` and `ear` (flattened blocks with rim loops). They are starting points for the block-out: shape them with mesh ops on the base level, check silhouette and proportions, and only then add multires and sculpt, with the parts locked or masked as needed.
+
+## Stroke height
+
+A stroke's `strength` is per dab, and dabs overlap: at the default spacing (a quarter of the radius) a smooth tip stacks about 3.5 dabs' worth on the centre line, and halving the spacing doubles it. `height` (draw and inflate) asks for the result instead: the centre line rises by that world distance at any spacing, the per-dab strength being height divided by the tip's build-up (`multires::build_up`: the sum of the tip's weights at 0, ±step, ±2·step...). Parallel strokes further apart than about 0.7 of the radius leave a valley between them; on the h2 head, rows 1.5 radii apart left ±0.0007 ripples on a 0.015 period, the horizontal banding seen in its renders.
