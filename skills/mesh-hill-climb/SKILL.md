@@ -15,7 +15,7 @@ Metrics are tools, not gates. Pick the ones that can see the fault you are fixin
 
 - **Silhouette (`reference_score`) for proportions only.** It stayed at about 0.94 while every facial feature got worse; it can't see anything inside the outline.
 - **`reference_detail` for features:** landmarks for heights, gradient_ncc and detail_ratio in a zoomed window for carving.
-- **`surface_quality` for smoothness, opted in per asset or region.** Organic profile on skin; hard_surface (or an exclusion mask) where creases are meant. Its band check looks for stroke bands at a larger scale than its ripple check; per-step Taubin low-passing alone was blind to the h2 head's banding.
+- **`surface_quality` for smoothness, opted in per asset or region.** Organic profile on skin; hard_surface (or an exclusion mask) where creases are meant. Its band check looks for stroke bands at a larger scale than its ripple check; per-step Taubin low-passing alone was blind to the h2 head's banding. Run the band check at the surface stage, not on a block-out: at its default scale a face's stack of brow, socket, cheekbone and mouth is itself alternating relief, and the e2 block-out head reported 3 bands, still 1 with the face masked (`skip_masked`) and 4 at band_scale 0.02. Scope it to broad surfaces (cranium, cheeks, a car's panels, a trunk) with `part`, `exclude` or the mask.
 - **Your own eyes, always.** Never accept a round on scores alone: look at 35° and 90° raking renders and close-ups (`render_view frame feature`) next to photo crops of the same feature.
 
 ## Score
