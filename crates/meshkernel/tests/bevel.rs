@@ -166,3 +166,70 @@ fn skin_weights_and_uvs_follow_the_split_corners() {
     // The strips are new and carry none.
     assert!(change.added_faces.iter().all(|f| !mesh.model.uvs.contains_key(f)));
 }
+
+fn box_volume(segments: usize, profile: f64) -> f64 {
+    let mut mesh = primitives::cuboid([2.0, 3.0, 4.0]).unwrap_or_default();
+    mesh.bevel_rounded(&top_rim(&mesh), 0.5, segments, profile).unwrap_or_default();
+    clean(&mesh);
+    volume(&mesh)
+}
+
+#[test]
+fn a_rounded_rim_lies_on_the_fillet_circle_and_stays_closed() {
+    let mut mesh = primitives::cuboid([2.0, 3.0, 4.0]).unwrap_or_default();
+    let w = 0.5;
+    let change = mesh.bevel_rounded(&top_rim(&mesh), w, 8, 0.5).unwrap_or_default();
+    clean(&mesh);
+    // 4 corners: 2 sector vertices each, and the 7 inner vertices of the one curve the corner's two strips share.
+    assert_eq!(change.added_vertices.len(), 4 * (2 + 7));
+    assert_eq!(change.added_faces.len(), 4 * 8);
+    // Every new vertex is on the quarter circle of radius w about the fillet's axis: along a rim edge
+    // running in x (circle in y and z) or in z (circle in x and y).
+    let circle = |first: f64, second: f64| ((first * first + second * second).sqrt() - w).abs() < 1e-9;
+    for id in &change.added_vertices {
+        let p = mesh.model.vertices.get(id).copied().unwrap_or_default();
+        let (up, across, along) = (p[1] - (1.5 - w), p[0].abs() - (1.0 - w), p[2].abs() - (2.0 - w));
+        assert!(circle(up, along) || circle(up, across), "vertex {id} at {p:?} is on neither fillet circle");
+    }
+}
+
+#[test]
+fn the_rounded_volume_is_between_the_chamfer_and_the_sharp_box_and_grows_with_segments_and_profile() {
+    let sharp = 24.0;
+    let chamfer = box_volume(1, 0.5);
+    let volumes: Vec<f64> = [1, 2, 4, 8, 16].iter().map(|&n| box_volume(n, 0.5)).collect();
+    assert!(volumes.windows(2).all(|pair| pair[0] < pair[1]), "{volumes:?}");
+    assert!(close(volumes[0], chamfer) && volumes[4] < sharp, "{volumes:?}");
+    // 0 is the flat chamfer whatever the segments; a higher profile bulges out to the corner.
+    assert!(close(box_volume(8, 0.0), chamfer));
+    assert!(box_volume(8, 0.2) < box_volume(8, 0.5) && box_volume(8, 0.5) < box_volume(8, 0.8));
+}
+
+#[test]
+fn every_edge_of_a_cube_rounded_gives_twelve_sided_caps() {
+    let mut mesh = primitives::cuboid([2.0, 2.0, 2.0]).unwrap_or_default();
+    mesh.bevel_rounded(&all_edges(&mesh), 0.5, 4, 0.5).unwrap_or_default();
+    clean(&mesh);
+    // 8 corners: 3 sector vertices and 3 strip ends of 3 inner vertices each. 12 strips of 4 rows, 6 faces, 8 caps.
+    assert_eq!(mesh.model.vertices.len(), 8 * (3 + 3 * 3));
+    assert_eq!(mesh.model.faces.len(), 6 + 12 * 4 + 8);
+    assert_eq!(mesh.model.faces.values().filter(|c| c.len() == 12).count(), 8);
+}
+
+#[test]
+fn one_segment_is_the_chamfer_whatever_the_profile_and_bad_rounding_is_refused() {
+    let mut flat = primitives::cuboid([2.0, 3.0, 4.0]).unwrap_or_default();
+    let mut one = flat.clone();
+    flat.bevel_edges(&top_rim(&flat), 0.5).unwrap_or_default();
+    one.bevel_rounded(&top_rim(&one), 0.5, 1, 0.9).unwrap_or_default();
+    assert_eq!(flat, one);
+    let cube = primitives::cuboid([2.0, 2.0, 2.0]);
+    let mut cube = cube.unwrap_or_default();
+    let rim = top_rim(&cube);
+    for (segments, profile, why) in [(0, 0.5, "segments"), (65, 0.5, "segments"), (4, 1.0, "profile"), (4, -0.1, "profile"), (4, f64::NAN, "profile")] {
+        let before = cube.clone();
+        let err = cube.bevel_rounded(&rim, 0.1, segments, profile).err().unwrap_or_default();
+        assert!(err.contains(why), "{err}");
+        assert_eq!(cube, before);
+    }
+}

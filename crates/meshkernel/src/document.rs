@@ -12,7 +12,7 @@ use genos_json::{array, float, int, object, string, Value};
 use genos_meshcheck::topology;
 
 use crate::surface::Projection;
-use crate::{primitives, Change, Mesh};
+use crate::{primitives, Change, Limits, Mesh};
 
 pub use genos_docstore::{Entry, BATCH, HISTORY};
 
@@ -135,8 +135,16 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
             changed(&mesh.loop_cut([a, b], number(command, "position", 0.5)?)?)
         }
         "bevel_edges" => {
-            only(command, &["command", "edges", "width"])?;
-            changed(&mesh.bevel_edges(&edge_pairs(command, "edges")?, number(command, "width", 0.0)?)?)
+            only(command, &["command", "edges", "width", "segments", "profile"])?;
+            let segments = usize::try_from(count(command, "segments", 1)?).unwrap_or(usize::MAX);
+            let change = mesh.bevel_rounded(&edge_pairs(command, "edges")?, number(command, "width", 0.0)?, segments, number(command, "profile", 0.5)?)?;
+            let found = genos_meshcheck::topology::check(&mesh.model);
+            let mut reply = changed(&change);
+            if let Value::Object(pairs) = &mut reply {
+                let failures = found.failures().iter().map(|f| Value::String(f.clone())).collect();
+                pairs.push(("check".to_owned(), object([("failures", array(failures)), ("boundary_edges", size(found.boundary_edges)), ("non_manifold_edges", size(found.non_manifold_edges.len())), ("degenerate_faces", size(found.degenerate_faces.len())), ("faces", size(found.faces))])));
+            }
+            reply
         }
         other => return Err(format!("{other} is not a native command")),
     };
@@ -193,10 +201,23 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             object([("islands", array(islands.iter().map(|i| array(i.iter().map(|f| id(*f)).collect())).collect()))])
         }
         "unwrap_uvs" => {
-            only(command, &["command", "faces", "texture_size"])?;
+            only(command, &["command", "faces", "texture_size", "within"])?;
             let faces = if command.get("faces").is_some() { ids(command, "faces")? } else { Vec::new() };
-            let islands = mesh.unwrap_uvs(&faces)?;
-            object([("islands", size(islands)), ("uv", uv_measure(mesh, number(command, "texture_size", 1024.0)?))])
+            let texture = number(command, "texture_size", 1024.0)?;
+            // Within the limits unless the command says `within: false`: an agent gets UVs that pass without asking.
+            let within = command.get("within");
+            if within.and_then(Value::as_bool) == Some(false) {
+                let islands = mesh.unwrap_uvs(&faces)?;
+                return Ok(Some(object([("islands", size(islands)), ("uv", uv_measure(mesh, texture))])));
+            }
+            let mut limits = Limits::default();
+            if let Some(within) = within.filter(|w| w.as_bool() != Some(true)) {
+                only(within, &["stretch", "density_ratio"])?;
+                limits = Limits { stretch: number(within, "stretch", limits.stretch)?, density_ratio: number(within, "density_ratio", limits.density_ratio)? };
+            }
+            let done = mesh.unwrap_uvs_within(&faces, limits)?;
+            let cuts = array(done.cuts.iter().map(|[a, b]| array(vec![id(*a), id(*b)])).collect());
+            object([("islands", size(done.islands)), ("cuts", cuts), ("unmet", size(done.unmet)), ("uv", uv_measure(mesh, texture))])
         }
         "pack_uvs" => {
             only(command, &["command", "gap", "texture_size"])?;

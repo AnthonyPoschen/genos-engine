@@ -190,8 +190,15 @@ fn seams_unwrap_and_pack_are_commands_that_measure_and_undo() {
     let unwrapped = run(&mut docs, "box", r#"{"command":"unwrap_uvs"}"#).unwrap_or(Value::Null);
     let uv = unwrapped.get("uv").cloned().unwrap_or(Value::Null);
     assert_eq!(unwrapped.get("islands").and_then(Value::as_u64), Some(6));
+    assert_eq!(unwrapped.get("unmet").and_then(Value::as_u64), Some(0), "within the limits is the default");
+    assert_eq!(unwrapped.get("cuts").and_then(Value::as_array).map(<[Value]>::len), Some(0));
     assert!(uv.get("stretch_max").and_then(Value::as_f64).is_some_and(|s| (s - 1.0).abs() < 1e-6), "{uv:?}");
     assert!(uv.get("texel_ratio").and_then(Value::as_f64).is_some_and(|s| (s - 1.0).abs() < 1e-6), "{uv:?}");
+    let bounded = run(&mut docs, "box", r#"{"command":"unwrap_uvs","within":{"stretch":2,"density_ratio":3}}"#).unwrap_or(Value::Null);
+    assert_eq!(bounded.get("unmet").and_then(Value::as_u64), Some(0));
+    assert_eq!(bounded.get("cuts").and_then(Value::as_array).map(<[Value]>::len), Some(0), "a cube cut on every edge needs no more cuts");
+    assert!(run(&mut docs, "box", r#"{"command":"unwrap_uvs","within":{"stretchh":2}}"#).is_err_and(|e| e.contains("no field stretchh")));
+    assert!(run(&mut docs, "box", r#"{"command":"unwrap_uvs","within":false}"#).is_ok_and(|r| r.get("cuts").is_none()), "false is a plain unwrap: no cuts in the reply");
     let packed = run(&mut docs, "box", r#"{"command":"pack_uvs","gap":0.01}"#).unwrap_or(Value::Null);
     assert_eq!(packed.get("uv").and_then(|u| u.get("out_of_range_faces")).and_then(Value::as_u64), Some(0));
     assert!(packed.get("used").and_then(Value::as_f64).is_some_and(|u| u > 0.3 && u < 1.0));
@@ -199,4 +206,39 @@ fn seams_unwrap_and_pack_are_commands_that_measure_and_undo() {
     assert!(docs.undo("box", "agent").is_ok() && docs.undo("box", "agent").is_ok());
     let again = run(&mut docs, "box", r#"{"command":"pack_uvs"}"#);
     assert!(again.is_err_and(|e| e.contains("no face has UVs")), "two undos took the unwrap and the pack back");
+}
+
+#[test]
+fn a_rounded_bevel_command_reports_the_mesh_check() {
+    let mut docs = Documents::new();
+    open(&mut docs, "crate", CUBE);
+    let twin = starting_mesh(&json(CUBE)).unwrap_or_default();
+    let top = twin.model.faces.values().find(|c| c.iter().all(|v| twin.model.vertices.get(v).is_some_and(|p| p[1] > 0.0))).cloned().unwrap_or_default();
+    let rim: Vec<String> = (0..4).map(|i| format!("[{},{}]", top[i], top[(i + 1) % 4])).collect();
+    let rim = rim.join(",");
+    let said = run(&mut docs, "crate", &format!(r#"{{"command":"bevel_edges","edges":[{rim}],"width":0.25,"segments":6,"profile":0.5}}"#)).unwrap_or(Value::Null);
+    assert_eq!(said.get("added_faces").and_then(Value::as_array).map(<[Value]>::len), Some(24));
+    let check = said.get("check").cloned().unwrap_or(Value::Null);
+    assert_eq!(check.get("failures").and_then(Value::as_array).map(<[Value]>::len), Some(0), "{check:?}");
+    assert_eq!(check.get("boundary_edges").and_then(Value::as_u64), Some(0));
+    assert_eq!(check.get("faces").and_then(Value::as_u64), Some(30));
+    assert!(run(&mut docs, "crate", &format!(r#"{{"command":"bevel_edges","edges":[{rim}],"width":0.1,"segments":0}}"#)).is_err_and(|e| e.contains("segments")));
+    assert!(run(&mut docs, "crate", &format!(r#"{{"command":"bevel_edges","edges":[{rim}],"width":0.1,"profile":2}}"#)).is_err_and(|e| e.contains("profile")));
+}
+
+#[test]
+fn unwrap_uvs_on_a_closed_sphere_with_no_seams_cuts_it_and_passes() {
+    let mut docs = Documents::new();
+    open(&mut docs, "ball", r#"{"primitive":{"kind":"uv_sphere","radius":1,"segments":16,"rings":8}}"#);
+    let done = run(&mut docs, "ball", r#"{"command":"unwrap_uvs"}"#).unwrap_or(Value::Null);
+    let uv = done.get("uv").cloned().unwrap_or(Value::Null);
+    assert_eq!(done.get("unmet").and_then(Value::as_u64), Some(0), "{done:?}");
+    assert!(done.get("cuts").and_then(Value::as_array).is_some_and(|c| !c.is_empty()), "a closed mesh needs cuts");
+    assert!(uv.get("stretch_p95").and_then(Value::as_f64).is_some_and(|s| s <= 2.0), "{uv:?}");
+    assert!(uv.get("texel_ratio").and_then(Value::as_f64).is_some_and(|s| s <= 3.0), "{uv:?}");
+    assert_eq!(docs.revision("ball"), Ok(2));
+    assert_eq!(docs.journal("ball").map(|j| j.len()), Ok(1), "the cuts and the UVs are one edit");
+    docs.undo("ball", "agent").ok();
+    let seams = run(&mut docs, "ball", r#"{"command":"seams"}"#).unwrap_or(Value::Null);
+    assert_eq!(seams.get("seams").and_then(Value::as_array).map(<[Value]>::len), Some(0), "undo takes the cuts back");
 }
