@@ -71,7 +71,7 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 | Mass and proportion | `select_move` / `select_scale` / `select_rotate` with `proportional`, `select_shrinkwrap` | lattice / cage deform |
 | Detail smaller than the faces (philtrum, rivet, pore) | check `focus`'s `mean_edge`, then `select_subdivide` the region | dyntopo, stamp / alpha |
 | Faceting or stretched faces | `select_smooth` `relax` (evens spacing, keeps volume), then `select_subdivide` if faces are still too large; `taubin` with `scale` and `fade` for faceting | remesh, mark sharp / crease with subdivision surface, grid fill |
-| Joining two parts (neck to jaw, ear to head) | `select_bridge`, `weld` | boolean union, merge by distance on a selection |
+| Joining two parts (neck to jaw, ear to head, a lump into a rim corner) | `select_bridge` (two closed loops, same count), `loop_bridge` (two boundary chains, open or closed, any counts: the shorter is split so pairs sit at the same place along both; `segments` rows; refuses chains that would twist; selection becomes the strip for `select_smooth`), `weld` | boolean union, merge by distance on a selection |
 | Panel seam, rivet row, greeble | `select_knife` (`depth`, `width`) for the seam; stopgap `select_array` for rivets | rivets along a path, array along a curve, greeble scatter |
 | Hard-surface edges | `select_bevel`; or two `select_loop_cut`s + `select_slide` as support loops (closer = sharper) | select sharp edges, Offset edge loop cut, weighted normals, bevel vertices |
 | Round part from a profile (hub, wheel, barrel) | primitives + `select_loop_cuts` | spin / screw |

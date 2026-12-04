@@ -259,7 +259,7 @@ impl Mesh {
         }
     }
 
-    fn flush_vertices(&mut self, vertices: BTreeSet<u64>) {
+    pub(crate) fn flush_vertices(&mut self, vertices: BTreeSet<u64>) {
         let vertices: BTreeSet<u64> = vertices
             .into_iter()
             .filter(|v| self.model.vertices.contains_key(v))

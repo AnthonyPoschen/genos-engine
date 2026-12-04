@@ -707,7 +707,7 @@ tool missed, (d) tool not doing what it claims.
   photos includes the neck and shoulders (front p95 64 mm), so those
   numbers can't be compared. (c: the outline points weren't saved with the
   document; save them in the region next time)
-- **Stored outline baseline B0 (10:30 AM AEDT):** `outline_extract
+- **Stored outline baseline B0 (10:26 AM AEDT):** `outline_extract
   store: true` now keeps the outline points, extract settings and ignore
   boxes in the region, so `outline_deviation` reruns against the same
   outline (`/workspace/ge-live/base.sh`: front crop 0,0,1589,1040 with

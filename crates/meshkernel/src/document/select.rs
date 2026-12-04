@@ -669,6 +669,21 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             }
             reply
         }
+        "loop_bridge" => {
+            only(command, &["command", "segments"])?;
+            let done = mesh.loop_bridge(usize::try_from(count(command, "segments", 1)?).unwrap_or(1))?;
+            let mut reply = with_selection(mesh, &none);
+            if let Value::Object(pairs) = &mut reply {
+                pairs.push(("chains".into(), Value::Array(done.counts.iter().map(|c| size(*c)).collect())));
+                pairs.push(("closed".into(), Value::Bool(done.closed)));
+                pairs.push(("resampled".into(), size(done.resampled)));
+                pairs.push(("inner_vertices".into(), size(done.inner)));
+                pairs.push(("added_faces".into(), size(done.faces)));
+                pairs.push(("mean_gap".into(), float(done.mean_gap)));
+                pairs.push(("max_gap".into(), float(done.max_gap)));
+            }
+            reply
+        }
         "loop_report" => {
             only(command, &["command", "rings", "exclude_parts", "jag_limit", "band_limit", "top"])?;
             let mut exclude = std::collections::BTreeSet::new();
