@@ -98,3 +98,10 @@ ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch
 | Root gained a parent | That link is not on the undo ring | `reparent` of a root; `inspect` field `undo_len` stays 0 and `undo` returns an empty ring |
 | Duplicate took the children | The copy became the parent of the live children | `duplicate` on a parent; the original's child stays at depth 1 under the original |
 | Boundary | A crate under `crates/` that is not an editor crate names one | `a_runtime_crate_does_not_depend_on_an_editor_crate` reads `cargo metadata` |
+
+## Lamps, the sun and the camera
+
+- Each point lamp is a bulb icon in the viewport and each sun an icon with a ray arrow (in the top right corner when its place is off screen). A click within 16 px picks it; the Sun button on the viewport bar, the `select_sun` drive and `select_name` pick the sun with no click.
+- A selected sun opens a tuning session with Azimuth, Altitude, Time, Latitude, Day and Clock rows. Drag a row, or set it with `tune_set` / `set_field`.
+- **Sun clock.** `Scene.sun_clock` (latitude, day of year, follow) and `lighting.time_of_day` place the sun with a simple solar model (`genos_scene::solar_angles`; azimuth 0 is -Z, growing toward +X). Setting the time of day, or the latitude or day while the sun follows, writes the sun's azimuth and elevation in the same recorded change, so undo and discard are exact. Writing an angle by hand detaches the sun (`follow_clock` 0) until the time of day is set again. Ambient and sky keep reading `lighting.time_of_day` only. `sun_clock` is not in the scene file yet.
+- A double click on a thing centres the camera on it with a short glide and orbits round that point. A left drag in empty space orbits round the focus point; Shift and a left drag pans. During an orbit or pan the window locks the pointer, so the drag goes on past the screen edge; with no lock available it uses the pointer position.

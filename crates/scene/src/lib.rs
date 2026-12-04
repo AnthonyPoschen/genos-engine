@@ -24,6 +24,7 @@ mod reflections;
 mod scene_store;
 mod script;
 mod settings;
+mod sun;
 mod transform;
 mod types;
 
@@ -68,7 +69,7 @@ pub use lighting::{
     RESTIR_SPATIAL_RADIUS, RESTIR_SPLIT_PASSES,
 };
 pub use menu::{parse_focus_policy, parse_menu_visible, FocusPolicy, MenuCli, MenuSettings};
-pub use model::{Model, ModelClip, ModelJoint, ModelMaterial, ModelSlot};
+pub use model::{Model, DOCUMENT_SOURCE, ModelClip, ModelJoint, ModelMaterial, ModelSlot};
 pub use transform::{world_matrices, yaw_about_y, LocalTransform};
 pub use particles::{
     apply_particle_arg, particle_flag_needs_value, ParticleCli, ParticleEnv, ParticleLight,
@@ -84,7 +85,8 @@ pub use reflections::{
     check_reflection_arg, reflection_flag_needs_value, Caustics, ReflectionCli, ReflectionEnv,
     ReflectionSettings, ReflectionTracer,
 };
-pub use edit::EditError;
+pub use edit::{is_sun, sun_angles, sun_direction, EditError};
+pub use sun::{solar_angles, SunClock};
 pub use live_script::eval;
 pub use script::{load_path, load_str};
 pub use settings::EngineSettings;
