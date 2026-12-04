@@ -914,7 +914,7 @@ fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String
             "selection",
             "ball",
             "exclude",
-            "skip_masked",
+            "skip_masked", "exclude_intended",
             "scale",
             "filter",
             "png",
@@ -963,6 +963,7 @@ fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String
         ..crate::surface_quality::Scope::default()
     };
     scope.only = quality_region(mesh, command, scope.only)?;
+    scope.without.extend(if command.get("exclude_intended").and_then(Value::as_bool) == Some(true) { mesh.feature_zone() } else { std::collections::BTreeSet::new() });
     if let Some(list) = command.get("exclude") {
         for name in list.as_array().ok_or("exclude is a list of part names")? {
             let name = name.as_str().ok_or("exclude is a list of part names")?;
@@ -2151,6 +2152,35 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
         }
         "outline_patch" => outline_patch_command(mesh, command)?,
         "outline_trace" => outline_trace_command(mesh, command)?,
+        "feature_mark" => {
+            only(command, &["command", "edges", "clear"])?;
+            if command.get("clear").and_then(Value::as_bool) == Some(true) {
+                mesh.feature_lines.clear();
+            }
+            match command.get("edges") {
+                Some(list) => {
+                    let edges: Vec<[u64; 2]> = list
+                        .as_array()
+                        .ok_or("edges is a list of [vertex, vertex]")?
+                        .iter()
+                        .map(|e| {
+                            let ids: Vec<u64> = e.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_u64).collect());
+                            match ids[..] {
+                                [a, b] => Ok([a, b]),
+                                _ => Err("edges is a list of [vertex, vertex]".to_owned()),
+                            }
+                        })
+                        .collect::<Result<_, _>>()?;
+                    mesh.mark_feature_edges(edges);
+                }
+                None if command.get("clear").is_none() => {
+                    let edges: Vec<[u64; 2]> = mesh.selection.edges.iter().copied().collect();
+                    mesh.mark_feature_edges(edges);
+                }
+                None => {}
+            }
+            object([("feature_edges", size(mesh.live_feature_edges().len())), ("zone_vertices", size(mesh.feature_zone().len()))])
+        }
         "layer_along" => {
             only(command, &["command", "points", "height", "width", "soft"])?;
             let layer = crate::Layer {

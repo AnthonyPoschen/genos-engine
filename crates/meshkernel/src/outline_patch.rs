@@ -320,6 +320,7 @@ impl Mesh {
                         }
                     })
                     .collect();
+                self.mark_feature_path(&line_ids);
                 // Ring index and line index side by side, in ring order.
                 let ring_at = |m: usize| if m <= span { (m, m) } else { (m, 2 * span - m) };
                 for m in 0..count {

@@ -124,6 +124,7 @@ impl Mesh {
         }
         if let Some(g) = groove {
             self.press_groove(&cut, g);
+            self.mark_feature_edges(cut.iter().copied().collect::<Vec<_>>());
         }
         self.selection.mode = Mode::Edge;
         self.apply_selection(SetOp::Set, BTreeSet::new(), cut, BTreeSet::new());

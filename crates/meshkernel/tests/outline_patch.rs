@@ -111,3 +111,33 @@ fn a_groove_without_taper_keeps_its_sides_full_to_its_ends() {
     assert!(end - sphere_end > 0.6 * (middle - sphere_middle), "full to the end: {end} {middle}");
     assert!(front_at(&tapered, [0.03, 0.09]) < end, "the tapered one fades at the end");
 }
+
+fn reading(docs: &mut Documents, extra: &str) -> (u64, u64) {
+    let text = format!(r#"{{"command":"surface_quality","ball":{{"center":[0,0,0.5],"radius":0.25}}{extra}}}"#);
+    let reply = go(docs, &text).unwrap_or(Value::Null);
+    let reply = reply.get("reply").cloned().unwrap_or(reply);
+    let get = |k: &str| reply.get(k).and_then(Value::as_u64).unwrap_or(u64::MAX);
+    (get("rough"), get("measured"))
+}
+
+#[test]
+fn an_intended_parting_line_can_be_left_out_of_the_roughness_and_survives_a_save() {
+    let mut docs = Documents::new();
+    docs.open("g", primitives::uv_sphere(0.5, 48, 32).unwrap_or_default()).ok();
+    assert!(go(&mut docs, LIPS).is_ok());
+    let (rough_all, measured_all) = reading(&mut docs, "");
+    let (rough_kept, measured_kept) = reading(&mut docs, r#","exclude_intended":true"#);
+    assert!(measured_kept < measured_all, "the line and its neighbours are left out: {measured_kept} < {measured_all}");
+    assert!(rough_kept < rough_all, "the crease no longer counts as rough: {rough_kept} < {rough_all}");
+    // Nothing else is excused: a sphere with no feature lines reads the same.
+    let mut plain = Documents::new();
+    plain.open("g", primitives::uv_sphere(0.5, 48, 32).unwrap_or_default()).ok();
+    assert_eq!(reading(&mut plain, ""), reading(&mut plain, r#","exclude_intended":true"#));
+    // The lines are saved with the document.
+    let saved = std::env::temp_dir().join(format!("genos-features-{}.json", std::process::id()));
+    assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, saved.display())).is_ok());
+    let mesh = Mesh::load_text(&std::fs::read_to_string(&saved).unwrap_or_default());
+    std::fs::remove_file(&saved).ok();
+    let Ok(mesh) = mesh else { return assert!(mesh.is_ok(), "{mesh:?}") };
+    assert!(!mesh.live_feature_edges().is_empty(), "feature lines come back on load");
+}
