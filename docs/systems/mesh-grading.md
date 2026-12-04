@@ -42,12 +42,30 @@ A checklist that asks about one region needs its own claim kind (`panel_details_
 | `detail` | Gradient NCC and detail ratio inside the outline | reference, min_gradient_ncc, ratio range |
 | `surface_quality` | Normal-angle relief against a profile; `scale_share` sets the smoothing scale and `ignore_below_share` pre-smooths relief finer than that (pores, grain) | profile, scale, scale_share, ignore_below_share, filter, overrides |
 | `details` | The detail checklist (below) | items, fine, coarse, depth, sharp_degrees |
-| `attachment` | A part shares faces with its host or sits within a gap | to, max_gap |
+| `attachment` | A part is face-connected to its host (the `to` region, or the largest piece of the mesh it isn't in), or sits within a gap; joining another loose part doesn't count | to, max_gap |
 | `coverage` | Rays from an eyeball toward the viewer and up/down reach a covering surface above and below, not across the centre | forward, up, reach, min_top, min_bottom, max_centre |
 | `edge_loops` | Closed edge rings around a region's centre | axis, min_loops |
-| `proportion` | A ratio of two spans between region points (centroid, max, min on an axis) | of, over, min, max, signed |
+| `proportion` | A ratio of two spans between region points (centroid, max, min on an axis), against a range or a target from the reference | of, over, min, max, signed, target, tolerance, reference_key |
+| `profile` | Landmarks along the midline profile (peaks forward, valleys back), as shares of crown to main peak, against expected ones | up, forward, rows, smooth, reach, min_prominence, expect [{name, kind, target, tolerance, reference_key}] |
 
-Dropped: the image `landmarks` evaluator (it put eyes on hairlines and missed rows by over half a figure height) and `feature_match` (photo-crop descriptor matching; false alarms on good features). The 3D scan controls and the glTF importer that fed them are gone too: the reference is concept art, and the controls are our own meshes.
+Dropped: the image `landmarks` evaluator of `reference_detail` (it put eyes on hairlines and missed rows by over half a figure height; `profile` and `grade::drawing` replace it) and `feature_match` (photo-crop descriptor matching; false alarms on good features). The 3D scan controls and the glTF importer that fed them are gone too: the reference is concept art, and the controls are our own meshes.
+
+## The reference record
+
+Grading is fidelity to the reference the mesh was built against, so a measured check takes its target from that reference, not from a canon. Each subject carries a reference record: numbers measured off its drawings, by key. A check with `reference_key` reads its `target` from the record (`proportion` directly, `profile` per expected landmark); the value written in the pack is only the fallback (Fairbanks for the head pack). Corpus entries carry the record as `reference`; the `grade` command takes it as `reference`.
+
+The record is filled from the drawing (`grade::drawing`):
+
+1. Ink on long straight horizontal or vertical runs (15% of the height) goes: guide and dimension lines.
+2. Each remaining stroke goes if it is small (under 6% of the height across: lettering, arrowheads), dead straight (a dimension line broken by its numbers), or mostly short straight runs (a dimension mark with its ticks).
+3. The front profile is traced row by row from its most forward point, each row taking the ink nearest the row before; the crown is the highest ink within half the width behind the face.
+4. Landmarks along it come from the same extrema code as the mesh's midline profile, as shares of crown to the main peak, and `record()` keys them by place: `profile.peak.0` is the main peak, `profile.peak.1` the first peak below it, `profile.valley.-1` the first valley above it.
+
+On the Fairbanks sheet the nose tip is found at the right row and the chin at 1.433 of crown-to-nose (Fairbanks' measurements give about 1.45). Guide lines, dimension lines, arrowheads and lettering drawn over a line render of c3 leave its landmarks exactly where they were, and those agree with the mesh's own midline within 0.04.
+
+## Line renders as controls
+
+`Mesh::line_render` draws a mesh as concept art: outline, occluding edges and creases (a bend in the depth slope; the raster's normals are smoothed, so a box's edges come from depth) as black on white. A saved head's line render is a drawing with known faults: read it like a reference, then hold the mesh (or a mutated copy) to the record. Held to its own side drawing, c3 passes, and its nose moved up is caught from 0.01, down from 0.02.
 
 ## Detail checklist (`details`)
 
@@ -66,6 +84,11 @@ An item may also give `max`: the most of that cue the region may show. A plain h
 ## Fault injection and dose-response
 
 `src/grade/mutate.rs` applies a fault to a region with kernel calls: shift or grow a feature region, stroke bands, noise, a dent, erase detail at a scale, flatten, detach (delete the joining faces, then move), delete. Each mutation names the check it should trip and the fault kind; harmless ones (fine grain) list kinds they must not read as. `dose_response` runs a check over severities from 0 and reports the lowest severity it catches, whether the control passes, and whether the harmless ones stay quiet. A check is useful only if it catches its fault at a severity a modeller would care about and passes the control.
+
+## Investigations
+
+- **`lips_attached` missed c3.** The evaluator counted faces shared with *any* other vertex, and c3's upper lip shares 480 faces with its lower lip; the two lips form one floating piece, joined to each other and not to the head. Now a part is attached only when it is face-connected to its host: the `to` region, or by default the largest piece of the mesh it isn't in.
+- **Relief checks never caught the injected dent on h2-r5-2.** The dent was 10% of the mesh across. On h2's dense mesh (edges 0.3% of its size) that is a change of form with shallow slopes, and no relief check sees it at any depth or smoothing scale (0.04 to 0.12); a 3%-wide dent is caught from 0.002 (`relief_organic`) and 0.004 (`relief_band`). c3 only caught the wide dent because its crown is coarse (edges 1.7%), where the dent is a few-vertex pit. The relief checks now claim lumps and dents up to about 3% across (their trust note says so), the dose plan injects that size, and broad form is left to silhouettes, profiles and the reference.
 
 ## Lid fix
 
@@ -98,11 +121,13 @@ From the snapshot run (2026-12-05). Re-run before acting on this table.
 | Outline matches a reference | `silhouette_front`, `silhouette_side` (outline claims only) | Trusted on synthetic controls; sees nothing inside the outline |
 | Details present | `details` checklists | Trusted on built panel, bevel and face-detail controls; catches erased details, quiet under grain |
 | Lids cover an eyeball | `lid_coverage` | Trusted (saved sessions and synthetic) |
-| A part is attached | `lips_attached` | Trusted on synthetic incl. a hard-surface knob, detach caught from 0.001; misses c3's lips (480 faces join) |
+| A part is attached | `lips_attached` | Trusted overall: 5 of 5 labelled head detachments caught (no head controls yet; c3 and b11 lips float as one piece joined only to each other), synthetic lip and hard-surface knob detach caught from 0.001 |
 | Edge loops around an opening | `eye_loops` | Trusted |
 | Chin projection | `chin_projection` | Trusted; chin pushed back caught from 0.06 |
 | Mouth height | `mouth_line` | No labelled faults; injected moves caught from 0.04 down, 0.06 up |
-| Eye height | `eye_line` | Not trusted: never catches eyes moved up on c3 (loose canon range) |
-| Strokes, lumps, bands | `relief_band`, `relief_band_slow`, `relief_organic*` | Not trusted on saved heads (one miss each, one false alarm for the slow pair); trusted on synthetic; bands caught from 0.002-0.004, dents from 0.002-0.004 on c3 but never on h2-r5-2 |
+| Eye height | `eye_line` | Trusted on saved sessions (target from the reference record, Fairbanks fallback 0.5, tolerance 0.04); eyes down caught from 0.02, up from 0.06 on c3 |
+| Fine relief: strokes, lumps, bands | `relief_band`, `relief_band_slow`, `relief_organic*` | Fine relief only (up to about 3% across). Fast pair trusted on saved heads; slow pair misses h2-r7-5's temple bands. Not for hard surfaces (misses block-dented's broad dent, slow pair false-alarms on its control): use `hard_surface_clean`. Dose: bands from 0.002 (synthetic) and 0.004 (saved), small dents from 0.002-0.004 on c3 and h2-r5-2, quiet under grain |
+| Side-profile landmarks | `profile` (midline peaks and valleys) | Trusted on a bumped plate: main bump up caught from 0.02, down from 0.04; on c3 against its drawing record, nose up caught from 0.01, down from 0.02 |
+| Reference record from a drawing | `grade::drawing` (kernel API) | Fairbanks chin 1.433 (canon about 1.45); c3 line render with and without guides identical (gap 0.000); c3 mesh to its drawing worst gap 0.040 |
 | Hard-surface flaws | `hard_surface_clean` (a `panel` region), or a checklist with `max` counts | Trusted on built blocks and plates: dents caught from 0.002, lumps from 0.001, bands from 0.0005-0.001, quiet under grain. Replaces `relief_hard_surface*`, which caught nothing |
 | Whole-head quality | `*_as_quality` (old scores read as quality) | Never trusted |

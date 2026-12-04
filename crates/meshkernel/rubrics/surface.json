@@ -36,7 +36,8 @@
    "detects": [
     "stroke_marks",
     "lumps"
-   ]
+   ],
+   "trust": "Claims fine relief only: strokes, bands and lumps or dents up to about 3% of the mesh's size across. A dent or bulge 10% across is form: it passes on dense meshes at any depth (h2-r5-2) and only shows on coarse ones as a few-vertex pit. Judge broad form with silhouettes, profiles and the reference."
   },
   {
    "name": "relief_organic_slow",
@@ -48,7 +49,8 @@
    },
    "detects": [
     "banding"
-   ]
+   ],
+   "trust": "Claims fine relief only: strokes, bands and lumps or dents up to about 3% of the mesh's size across. A dent or bulge 10% across is form: it passes on dense meshes at any depth (h2-r5-2) and only shows on coarse ones as a few-vertex pit. Judge broad form with silhouettes, profiles and the reference."
   },
   {
    "name": "relief_band",
@@ -61,7 +63,8 @@
    "detects": [
     "stroke_marks",
     "lumps"
-   ]
+   ],
+   "trust": "Claims fine relief only: strokes, bands and lumps or dents up to about 3% of the mesh's size across. A dent or bulge 10% across is form: it passes on dense meshes at any depth (h2-r5-2) and only shows on coarse ones as a few-vertex pit. Judge broad form with silhouettes, profiles and the reference."
   },
   {
    "name": "relief_band_slow",
@@ -74,7 +77,8 @@
    },
    "detects": [
     "banding"
-   ]
+   ],
+   "trust": "Claims fine relief only: strokes, bands and lumps or dents up to about 3% of the mesh's size across. A dent or bulge 10% across is form: it passes on dense meshes at any depth (h2-r5-2) and only shows on coarse ones as a few-vertex pit. Judge broad form with silhouettes, profiles and the reference."
   },
   {
    "name": "hard_surface_clean",
