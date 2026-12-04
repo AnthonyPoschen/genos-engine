@@ -63,3 +63,33 @@ fn per_step_taubin_keeps_slow_bands() {
     let (_, ripple) = radii(&taubin);
     assert!(ripple > 0.8 * before, "kept {ripple} of {before}");
 }
+
+/// The mask scales the whole change: a vertex left a tenth free moves a
+/// tenth as far as a free one, however many steps the scale takes.
+#[test]
+fn the_mask_scales_the_whole_change() {
+    let start = banded();
+    let mut free = banded();
+    assert!(free
+        .smooth_selection_to_scale(0.15, SmoothMode::Taubin)
+        .is_ok());
+    let mut held = banded();
+    for v in held.model.vertices.keys().copied().collect::<Vec<_>>() {
+        held.mask.insert(v, 0.9);
+    }
+    assert!(held
+        .smooth_selection_to_scale(0.15, SmoothMode::Taubin)
+        .is_ok());
+    let moved = |m: &Mesh| {
+        m.model
+            .vertices
+            .iter()
+            .map(|(v, p)| {
+                let q = start.model.vertices[v];
+                ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+            })
+            .fold(0.0, f64::max)
+    };
+    let ratio = moved(&held) / moved(&free);
+    assert!((ratio - 0.1).abs() < 0.01, "moved {ratio} as far");
+}
