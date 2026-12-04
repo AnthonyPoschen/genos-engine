@@ -441,6 +441,32 @@ tool missed, (d) tool not doing what it claims.
   - Gaps: small kinks at the outer corners; a pocket at the inner corner,
     where the rim stands in front of the ball's edge; no lid thickness or
     corner folds yet.
+- **Rim junk gate (8:40 AM AEDT):** new `junk_report` (PR #513, 8a91f5e4
+  and c9e5de68). It flags degenerate faces, slivers and folds by region,
+  including bow-tie polygons. Fault test: a flipped vertex, a sliver and a
+  collapsed face on a sheet are each flagged, worst first, and only inside
+  the scope.
+  - It catches what the 4 mm ripple missed. h1 reads 47.5° on ripple, but
+    `junk_report` within 22 mm of each eye gives 29 and 34 folds (up to
+    178°) and 45 and 51 slivers, mostly 6 mm in from the outer corners
+    (x ±40 mm, z ≈ 101 mm), where the patch meets the ball's edge. f1
+    already had 22 folds per eye, so the old sockets were never clean
+    either. The mouth box shows 12 folds at the lip corners (not yet
+    looked at).
+  - Clean-up tried on h1, none of which cleared it (folds stayed at
+    23–31 per eye):
+    - Laplacian × 15 at the corner clusters.
+    - `select_smooth_curve` on the rims plus relax on the ring skin.
+    - Seating with no falloff.
+  - Re-cutting from f1 with the outline corner at 0 or 0.3 and 3 or 4
+    rings leaves 26 to 42 folds per eye straight after `outline_patch`.
+  - So the folds come from `outline_patch` itself where the outline's
+    corner lies on surface turning away from the view (the outer canthus
+    on the side of the face). The likely culprit is its border triangle
+    strip or the membrane depth blend. (d: `outline_patch` claims rings
+    that follow the outline; on oblique surface they fold.) Next: a fault
+    test for `outline_patch` on an oblique patch, then the fix there,
+    before more eye clean-up. h1 stays the accepted size.
 - **Stacked CI (6:00 AM AEDT):** stacked PRs do get CI (`pull_request`, no
   branch filter).
   - `lint-from-master` failed on `document.rs` over 100 KiB from #453
