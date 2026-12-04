@@ -109,7 +109,8 @@ fn row(check: &Check, result: Result<Verdict, Cannot>) -> Value {
 
 /// `grade_packs`: every shipped pack and its checks. `grade`: run a pack
 /// (`pack`) or inline `checks` (or both) on the regions named in
-/// `regions` (`whole` is always defined), optionally `only` some checks.
+/// `regions` (`whole` is always defined), optionally `only` some checks,
+/// with `reference` the measurements off the subject's own reference.
 ///
 /// # Errors
 /// A malformed pack, check or region.
@@ -117,7 +118,13 @@ pub(crate) fn run(mesh: &Mesh, name: &str, command: &Value) -> Result<Value, Str
     if name == "grade_packs" {
         return packs_reply();
     }
-    let checks = checks_of(command)?;
+    // Measurements off this subject's reference drawing: checks with a
+    // reference_key take their target from here.
+    let reference = super::corpus::numbers(command.get("reference"));
+    let checks: Vec<Check> = checks_of(command)?
+        .iter()
+        .map(|c| c.against(&reference))
+        .collect();
     let mut regions = BTreeMap::from([("whole".to_owned(), Region::whole())]);
     if let Some(Value::Object(pairs)) = command.get("regions") {
         for (n, r) in pairs {

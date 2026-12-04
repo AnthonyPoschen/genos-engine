@@ -480,6 +480,7 @@ pub fn dose_response(
                     let said = e.as_ref().and_then(|e| {
                         let region = e.regions.get(&mutation.judged)?;
                         check
+                            .against(&e.reference)
                             .run(&e.mesh, region, &e.regions)
                             .ok()
                             .map(|v| v.flagged)

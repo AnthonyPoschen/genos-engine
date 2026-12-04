@@ -264,6 +264,26 @@ impl Check {
         })
     }
 
+    /// This check with its target read from the subject's reference record
+    /// (measurements taken off the reference the mesh was built against):
+    /// a check with `reference_key` takes `target` from the record's value
+    /// under that key, and keeps its own fallback when the record lacks it.
+    #[must_use]
+    pub fn against(&self, reference: &BTreeMap<String, f64>) -> Self {
+        let mut out = self.clone();
+        let key = self.params.get("reference_key").and_then(Value::as_str);
+        if let (Some(value), Value::Object(pairs)) =
+            (key.and_then(|k| reference.get(k)), &mut out.params)
+        {
+            pairs.retain(|(k, _)| k != "target");
+            pairs.push((
+                "target".to_owned(),
+                Value::Number(genos_json::Number::Float(*value)),
+            ));
+        }
+        out
+    }
+
     /// Run on `region`.
     ///
     /// # Errors
