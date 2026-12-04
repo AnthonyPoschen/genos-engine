@@ -267,6 +267,20 @@ tool missed, (d) tool not doing what it claims.
     the ellipse. (d: the reply implies an elliptical opening)
   - Fix: knife the ellipse outline into the surface (or snap the rim
     vertices onto it), then inset and extrude. Two attempts, time-boxed.
+- **Tooling round #511 (8:00 AM AEDT):**
+  - Every test file now gets its own temp directory; a guard test stops
+    hand-built temp paths.
+  - `part_add_verts`, and a `part` option on both fills, close the e3/e4
+    remove-and-re-add workaround. (b, fixed)
+  - `nostril_cut` cuts the oval into the surface. (d, fixed)
+  - An open seam is one summary line in `seam_check`. (a, fixed)
+  - The 3 open loops in `check` are confirmed: the neck (62, the `neck`
+    seam ring) and the two eye openings (27 each, about 12 mm in front of
+    the eyeball centres). No non-manifold edges and nothing else open.
+- **hd2-e5-nostrils (8:05 AM AEDT, accepted):** `nostril_cut` 6 × 8 × 4 mm
+  at (±9.5, −51.5, 113.5) mm, facing (0, −1, 0.15). Clean oval openings
+  with a lip on the unchanged coarse nose underside. Topology and seams
+  unchanged.
 - **Stacked CI (6:00 AM AEDT):** stacked PRs do get CI (`pull_request`, no
   branch filter).
   - `lint-from-master` failed on `document.rs` over 100 KiB from #453
