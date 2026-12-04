@@ -67,6 +67,7 @@ pub mod part_seams;
 pub mod parts;
 pub mod primitives;
 pub mod probe;
+pub mod push_toward;
 pub mod raster;
 pub mod reference;
 pub mod save;

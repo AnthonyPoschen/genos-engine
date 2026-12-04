@@ -629,6 +629,32 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             }
             reply
         }
+        "select_push_toward" => {
+            only(command, &["command", "target", "distance", "offset", "proportional"])?;
+            let goal = command.get("target").ok_or("select_push_toward needs target: {point}, {center, radius} or {part}")?;
+            let target = if let Some(name) = goal.get("part").and_then(Value::as_str) {
+                crate::push_toward::PushTarget::Part(name.to_owned())
+            } else if goal.get("center").is_some() {
+                crate::push_toward::PushTarget::Sphere {
+                    center: vec3(goal, "center", [0.0; 3])?,
+                    radius: number(goal, "radius", 0.0)?,
+                }
+            } else if goal.get("point").is_some() {
+                crate::push_toward::PushTarget::Point(vec3(goal, "point", [0.0; 3])?)
+            } else {
+                return Err("target is {point: [x, y, z]}, {center: [x, y, z], radius} or {part: name}".into());
+            };
+            let distance = command.get("distance").and_then(Value::as_f64).ok_or("select_push_toward needs distance: the most each vertex moves, in world units")?;
+            let done = mesh.push_toward(&target, distance, number(command, "offset", 0.0)?, proportional_of(command)?)?;
+            let mut reply = with_selection(mesh, &none);
+            if let Value::Object(pairs) = &mut reply {
+                pairs.push(("moved".into(), size(done.moved)));
+                pairs.push(("reached".into(), size(done.reached)));
+                pairs.push(("max_move".into(), float(done.max_move)));
+                pairs.push(("mean_move".into(), float(done.mean_move)));
+            }
+            reply
+        }
         "rim_rings" => {
             only(command, &["command", "rings", "width", "margin"])?;
             let width = command.get("width").and_then(Value::as_f64).ok_or("rim_rings needs width: how far the rings spread from the rim, in world units")?;
