@@ -829,7 +829,7 @@ fn fit_faces(mesh: &Mesh, command: &Value) -> Result<std::collections::BTreeSet<
         mesh.selection.faces.clone()
     };
     if faces.is_empty() {
-        return Err("outline_fit needs faces: select the feature's faces or name a part".into());
+        return Err("the feature needs faces: select them or name a part".into());
     }
     Ok(faces)
 }
@@ -861,6 +861,55 @@ fn outline_fit_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
         ("mesh_box", four(fit.mesh_box)),
         ("reference_box", four(fit.reference_box)),
         ("faces", size(faces.len())),
+        ("png", written),
+    ]))
+}
+
+/// `pole_report`: poles near the border of the selected faces (or a part),
+/// and whether the rings stepped out and in from the border keep its shape.
+fn pole_report_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "region", "part", "rings", "reach", "png", "size"])?;
+    let faces = fit_faces(mesh, command)?;
+    let rings = usize::try_from(count(command, "rings", 4)?).unwrap_or(4).min(20);
+    let report = mesh.pole_report(&faces, rings, number(command, "reach", 6.0)?)?;
+    let mut written = Value::Null;
+    if let Some(path) = command.get("png").and_then(Value::as_str) {
+        let name = text(command, "region")?;
+        let region = mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?;
+        let camera = crate::shade::Camera { yaw: region.yaw, pitch: region.pitch, center: region.center, extent: region.radius };
+        let spec = region_focus(region, usize::try_from(count(command, "size", 600)?).unwrap_or(600));
+        std::fs::write(path, mesh.focus_png_marked(&spec, &mesh.pole_marks(&camera, &report))?).map_err(|e| format!("could not write {path}: {e}"))?;
+        written = string(path);
+    }
+    let id = |v: u64| size(usize::try_from(v).unwrap_or(0));
+    let poles = report.poles.iter().map(|p| {
+        object([
+            ("vertex", id(p.vertex)),
+            ("position", array(p.position.iter().map(|c| float(*c)).collect())),
+            ("valence", size(p.valence)),
+            ("border_distance", float(p.border_distance)),
+            ("on_border", Value::Bool(p.on_border)),
+            ("inside", Value::Bool(p.inside)),
+        ])
+    });
+    let rings_out = report.rings.iter().map(|r| {
+        object([
+            ("step", float(f64::from(i32::try_from(r.step).unwrap_or(0)))),
+            ("loops", size(r.loops)),
+            ("edges", size(r.edges.len())),
+            ("pinched", size(r.pinched)),
+            ("poles_on", array(r.poles_on.iter().map(|v| id(*v)).collect())),
+        ])
+    });
+    Ok(object([
+        ("border_edges", size(report.border.len())),
+        ("border_loops", size(report.border_loops)),
+        ("mean_edge", float(report.mean_edge)),
+        ("poles_on_border", size(report.poles.iter().filter(|p| p.on_border).count())),
+        ("poles", array(poles.collect())),
+        ("rings", array(rings_out.collect())),
+        ("non_quads", size(report.non_quads)),
+        ("circles", Value::Bool(report.circles)),
         ("png", written),
     ]))
 }
@@ -2300,6 +2349,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
         "outline_trace" => outline_trace_command(mesh, command)?,
         "outline_fit" => outline_fit_command(mesh, command)?,
         "outline_snap" => outline_snap_command(mesh, command)?,
+        "pole_report" => pole_report_command(mesh, command)?,
         "feature_mark" => {
             only(command, &["command", "edges", "clear"])?;
             if command.get("clear").and_then(Value::as_bool) == Some(true) {

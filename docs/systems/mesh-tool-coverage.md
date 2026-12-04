@@ -138,6 +138,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Directional select by path on the surface (knife line) | done | `select by path (points, outward, corridor that widens, snap), select by loop (center, max_turn)` | H | M | H | H | L | M | M | H |  |
 | Trace an outline on a reference image (grease pencil over a background image) | done | `outline_trace (reference pixels, mirror, png overlay)` | H | H | H | H | H | H | H | H | carried through the region's registered view |
 | Compare a feature's silhouette with a traced reference outline (background image overlay, proportion check) | done | `outline_fit (iou, width/height/area ratios, offset, png overlay)` | H | H | H | H | H | H | H | H | silhouette of chosen faces in the region view; fault-injection tested |
+| Inspect poles and edge rings round a feature (valence, distance to the border, do the rings circle it) | done | `pole_report` (rings, reach, png) | H | H | H | H | H | H | H | H | poles near the border and ring loop count; fault-injection tested |
 | Snap a rough outline to the edge a reference shows | done | `outline_snap` (region pixels, search, closed, png) | H | H | H | H | H | H | H | H | luminance gradient along the normal; strength 0 where no edge is in reach |
 | Re-block a region from a traced outline (retopology onto an outline) | done | `outline_patch (parting, centre or open; taper; region)` | H | H | H | H | H | H | H | H | rings follow the outline; lips and philtrum |
 | Leave intended detail out of the quality check | done | `surface_quality exclude_intended, feature_mark` | H | H | H | H | H | H | H | H | a parting line or groove is detail, not roughness |
@@ -212,8 +213,8 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 
 | | Done | Partial | Missing | Total |
 |---|---|---|---|---|
-| All operators | 66 | 13 | 33 | 112 |
-| Marine priority H | 54 | 9 | 14 | 77 |
+| All operators | 67 | 13 | 33 | 113 |
+| Marine priority H | 55 | 9 | 14 | 78 |
 
 The biggest missing groups for the Marine and the spaceship are boolean, remesh, sharp-edge selection, Offset edge loop cut, Knife project, shading creases, weighted normals, and rivet rows along a path. For organic subjects they are clay and clay strips, scrape / fill, dyntopo and voxel remesh, snake hook, and a true Surface Smooth / topology-slide-along-surface.
 

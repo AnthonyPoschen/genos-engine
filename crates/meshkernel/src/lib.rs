@@ -40,6 +40,7 @@ pub mod edge_snap;
 pub mod feature_lines;
 pub mod outer_skin;
 pub mod outline_fit;
+pub mod poles;
 pub use outline_patch::{Inner, OutlinePatch};
 pub use layer_slide::Layer;
 pub use knife::Groove;
