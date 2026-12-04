@@ -90,3 +90,22 @@ fn a_groove_leaves_a_separate_layer_behind_the_surface_alone() {
     .map_or(f64::NAN, |r| centroid_y(&r));
     assert!((back + 0.01).abs() < 1e-9, "the layer behind did not move: {back}");
 }
+
+#[test]
+fn a_cut_close_to_existing_vertices_leaves_no_slivers() {
+    let mut mesh = primitives::grid(2.0, 2.0, 10, 10).unwrap_or_default();
+    let groove = genos_meshkernel::Groove { depth: 0.01, width: 0.1 };
+    let cut = mesh.knife(&[[-0.7, 0.0, -0.19], [0.7, 0.0, -0.21]], Some(groove));
+    assert!(cut.is_ok(), "{cut:?}");
+    let shortest = mesh
+        .model
+        .faces
+        .values()
+        .flat_map(|c| (0..c.len()).map(move |i| (c[i], c[(i + 1) % c.len()])))
+        .filter_map(|(a, b)| {
+            let (p, q) = (mesh.model.vertices.get(&a)?, mesh.model.vertices.get(&b)?);
+            Some(((p[0] - q[0]).powi(2) + (p[2] - q[2]).powi(2)).sqrt())
+        })
+        .fold(f64::MAX, f64::min);
+    assert!(shortest > 0.03, "no needle edges along a cut that hugs a grid line: {shortest}");
+}

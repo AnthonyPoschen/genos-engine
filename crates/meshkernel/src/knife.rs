@@ -5,7 +5,9 @@
 //! Each segment between two waypoints cuts with the plane that holds the
 //! segment and the surface normal there, limited to the faces whose centre
 //! lies along that segment and within a face's size of it, so the plane
-//! never reaches the far side of the model. The cut edges are selected.
+//! never reaches the far side of the model. A crossing near an edge's end
+//! moves that vertex onto the cut instead of making a sliver. The cut edges
+//! are selected.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -87,6 +89,7 @@ impl Mesh {
             if faces.is_empty() {
                 continue;
             }
+            self.snap_near_crossings(&faces, a, plane);
             self.selection.mode = Mode::Face;
             self.apply_selection(SetOp::Set, BTreeSet::new(), BTreeSet::new(), faces);
             let change = self.bisect_selection(a, plane)?;
@@ -143,6 +146,34 @@ impl Mesh {
             }
         }
         kept
+    }
+
+    /// Where the cut would cross an edge within a fifth of its length of
+    /// one end, move that end onto the cutting plane instead, so the cut runs
+    /// through the existing vertex: no sliver faces or needle edges, which
+    /// shade as torn silver lines and tear when a groove presses them.
+    fn snap_near_crossings(&mut self, faces: &BTreeSet<u64>, point: V3, plane: V3) {
+        let side = |p: V3| dot(sub(p, point), plane);
+        let mut moves: BTreeMap<u64, V3> = BTreeMap::new();
+        for f in faces {
+            let Some(ring) = self.model.faces.get(f) else { continue };
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                let (Some(&pa), Some(&pb)) = (self.model.vertices.get(&a), self.model.vertices.get(&b)) else {
+                    continue;
+                };
+                let (da, db) = (side(pa), side(pb));
+                if da * db >= 0.0 {
+                    continue;
+                }
+                let t = da / (da - db);
+                let (near, at, off) = if t < 0.2 { (a, pa, da) } else if t > 0.8 { (b, pb, db) } else { continue };
+                moves.entry(near).or_insert_with(|| sub(at, scale(plane, off)));
+            }
+        }
+        for (v, at) in moves {
+            self.model.vertices.insert(v, at);
+        }
     }
 
     /// The mean vertex normal of the vertices nearest `point`.
