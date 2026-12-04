@@ -371,10 +371,16 @@ pub fn mutant(base: &Entry, mutation: &Mutation, severity: f64) -> Result<Entry,
         mutation.harmless.iter().cloned().collect()
     };
     let bad = severity > 0.0 && mutation.harmless.is_empty();
+    // A control keeps whatever the base was already known clean of there,
+    // so a check claiming several kinds still has its controls.
+    let mut clean = fault.clone();
+    for l in base.labels.iter().filter(|l| l.region == mutation.judged) {
+        clean.extend(l.clean.iter().cloned());
+    }
     out.labels = vec![Label {
         region: mutation.judged.clone(),
-        faults: if bad { fault.clone() } else { BTreeSet::new() },
-        clean: if bad { BTreeSet::new() } else { fault },
+        faults: if bad { fault } else { BTreeSet::new() },
+        clean: if bad { BTreeSet::new() } else { clean },
         note: format!("{} at {severity}", mutation.name),
     }];
     Ok(out)

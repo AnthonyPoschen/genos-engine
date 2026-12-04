@@ -1,6 +1,6 @@
 {
  "name": "surface",
- "about": "Content-agnostic checks with narrow claims: surface relief by profile, and the outline against a reference. Use on any subject; pick the profile for the material. The relief_band checks smooth away relief finer than 1.5% of the mesh's size first (grain, texture, scan or sculpt noise) and judge only the band above it.",
+ "about": "Content-agnostic checks with narrow claims: surface relief by profile, and the outline against a reference. Use on any subject; pick the profile for the material. The relief_band checks smooth away relief finer than 1.5% of the mesh's size first (grain, texture, scan or sculpt noise) and judge only the band above it. hard_surface_clean is the detail checklist with nothing allowed: for a plain hard-surface region (name that region panel in regions; it does not run without one), any raised or sunk line or spot past 0.08% of the size is a flaw; a region with listed details uses its own checklist with max counts instead.",
  "checks": [
   {
    "name": "silhouette_front",
@@ -51,29 +51,6 @@
    ]
   },
   {
-   "name": "relief_hard_surface",
-   "evaluator": "surface_quality",
-   "region": "whole",
-   "params": {
-    "profile": "hard_surface"
-   },
-   "detects": [
-    "lumps"
-   ]
-  },
-  {
-   "name": "relief_hard_surface_bands",
-   "evaluator": "surface_quality",
-   "region": "whole",
-   "params": {
-    "profile": "hard_surface",
-    "filter": "laplacian"
-   },
-   "detects": [
-    "banding"
-   ]
-  },
-  {
    "name": "relief_band",
    "evaluator": "surface_quality",
    "region": "whole",
@@ -97,6 +74,42 @@
    },
    "detects": [
     "banding"
+   ]
+  },
+  {
+   "name": "hard_surface_clean",
+   "evaluator": "details",
+   "region": "panel",
+   "params": {
+    "items": [
+     {
+      "name": "stray ridges",
+      "cue": "ridge",
+      "min": 0,
+      "max": 0
+     },
+     {
+      "name": "stray grooves",
+      "cue": "groove",
+      "min": 0,
+      "max": 0
+     },
+     {
+      "name": "lumps",
+      "cue": "bump",
+      "min": 0,
+      "max": 0
+     },
+     {
+      "name": "dents",
+      "cue": "pit",
+      "min": 0,
+      "max": 0
+     }
+    ]
+   },
+   "detects": [
+    "hard_surface_flaws"
    ]
   }
  ]

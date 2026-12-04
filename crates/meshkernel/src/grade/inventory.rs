@@ -83,6 +83,11 @@ pub struct Item {
     pub min: usize,
     /// For lines: the shortest that counts, as a share of the region's span.
     pub min_length: f64,
+    /// The most of this cue the region may show, for a region whose
+    /// listed details are all it should have: a flat panel with six rivets
+    /// says `max: 6` on the rivets and `max: 0` on pits, so a dent or a
+    /// stray lump reads as an extra detail.
+    pub max: Option<usize>,
 }
 
 /// The checklist for one region.
@@ -107,7 +112,7 @@ pub(crate) fn build(kind: &str, params: &Value) -> Result<Option<Box<dyn Evaluat
     let items = params
         .get("items")
         .and_then(Value::as_array)
-        .ok_or("details needs items: [{name, cue, min, min_length}]")?
+        .ok_or("details needs items: [{name, cue, min, min_length, max}]")?
         .iter()
         .map(|it| {
             let word = |k: &str| it.get(k).and_then(Value::as_str).unwrap_or("");
@@ -119,6 +124,10 @@ pub(crate) fn build(kind: &str, params: &Value) -> Result<Option<Box<dyn Evaluat
                     .and_then(Value::as_u64)
                     .map_or(1, |n| usize::try_from(n).unwrap_or(usize::MAX)),
                 min_length: num(it, "min_length", 0.25)?,
+                max: it
+                    .get("max")
+                    .and_then(Value::as_u64)
+                    .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -424,6 +433,7 @@ impl Evaluator for Details {
         let mut readings = Vec::new();
         let mut lines = Vec::new();
         let mut missing = Vec::new();
+        let mut extra = Vec::new();
         for cue in [Cue::Ridge, Cue::Groove, Cue::Bump, Cue::Pit, Cue::Bevelled] {
             let mut wanted: Vec<&Item> = self.items.iter().filter(|i| i.cue == cue).collect();
             if wanted.is_empty() {
@@ -449,6 +459,17 @@ impl Evaluator for Details {
                 .collect();
             have.sort_by(|a, b| b.total_cmp(a));
             readings.push((format!("{}s", cue.word()), count(have.len())));
+            if wanted.iter().any(|i| i.max.is_some()) {
+                let allowed: usize = wanted.iter().map(|i| i.max.unwrap_or(i.min)).sum();
+                if have.len() > allowed {
+                    extra.push(format!("{}s", cue.word()));
+                    lines.push(format!(
+                        "{} {}s where at most {allowed} belong",
+                        have.len(),
+                        cue.word()
+                    ));
+                }
+            }
             wanted.sort_by(|a, b| b.min_length.total_cmp(&a.min_length));
             let mut next = have.iter().copied();
             for item in wanted {
@@ -470,13 +491,21 @@ impl Evaluator for Details {
             }
         }
         readings.push(("missing".into(), count(missing.len())));
-        let note = if missing.is_empty() {
+        readings.push(("extra".into(), count(extra.len())));
+        let mut wrong = Vec::new();
+        if !missing.is_empty() {
+            wrong.push(format!("missing {}", missing.join(", ")));
+        }
+        if !extra.is_empty() {
+            wrong.push(format!("extra {}", extra.join(", ")));
+        }
+        let note = if wrong.is_empty() {
             format!("every detail reads ({})", lines.join("; "))
         } else {
-            format!("missing {} ({})", missing.join(", "), lines.join("; "))
+            format!("{} ({})", wrong.join("; "), lines.join("; "))
         };
         Ok(Verdict {
-            flagged: !missing.is_empty(),
+            flagged: !wrong.is_empty(),
             readings,
             note,
         })

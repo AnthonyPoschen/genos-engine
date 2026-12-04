@@ -194,7 +194,9 @@ fn grade_runs_only_the_checks_whose_region_the_caller_named() {
     let checks = checks(&["surface"]);
     let regions = BTreeMap::from([("whole".to_owned(), Region::whole())]);
     let results = grade(&mesh, &checks, &regions);
-    assert_eq!(results.len(), checks.len());
+    let on_whole = checks.iter().filter(|c| c.region == "whole").count();
+    assert!(on_whole < checks.len(), "hard_surface_clean needs a panel");
+    assert_eq!(results.len(), on_whole);
     let organic = results
         .iter()
         .find(|(c, _)| c.name == "relief_organic")
