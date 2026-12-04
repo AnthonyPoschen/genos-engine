@@ -1286,8 +1286,20 @@ fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
         }
         "sphere" => {
             let c = vec3(command, "center", [0.0; 3])?;
-            let r = number(command, "radius", 0.0)?;
-            mesh.by_vertex(|_, p| crate::vec3::length(crate::vec3::sub(p, c)) <= r, true)
+            if command.get("radius").is_some_and(|r| r.as_array().is_some()) {
+                // An ellipsoid: radius [rx, ry, rz], each above 0.
+                let radii = vec3(command, "radius", [0.0; 3])?;
+                if radii.iter().any(|r| !(*r > 0.0 && r.is_finite())) {
+                    return Err("each radius is above 0".into());
+                }
+                mesh.by_vertex(
+                    |_, p| (0..3).map(|i| ((p[i] - c[i]) / radii[i]).powi(2)).sum::<f64>() <= 1.0,
+                    true,
+                )
+            } else {
+                let r = number(command, "radius", 0.0)?;
+                mesh.by_vertex(|_, p| crate::vec3::length(crate::vec3::sub(p, c)) <= r, true)
+            }
         }
         "normal" => mesh.by_normal(vec3(command, "direction", [0.0, 1.0, 0.0])?, number(command, "angle", 30.0)?),
         "loop" | "ring" => {

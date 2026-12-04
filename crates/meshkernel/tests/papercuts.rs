@@ -125,3 +125,24 @@ fn shrinkwrap_along_a_direction_keeps_the_sideways_place() {
         .shrinkwrap_along("ball", 0.0, Some([0.0, 0.0, 0.0]))
         .is_err());
 }
+
+#[test]
+fn a_sphere_selection_takes_three_radii_as_an_ellipsoid() {
+    let mut docs = Documents::new();
+    docs.open("g", primitives::grid(2.0, 2.0, 20, 20).unwrap_or_default())
+        .ok();
+    let wide = r#"{"command":"select","by":"sphere","center":[0,0,0],"radius":[0.5,0.1,0.5]}"#;
+    let reply = docs
+        .execute("g", "agent", &parse(wide).unwrap_or(Value::Null), None)
+        .unwrap_or(Value::Null);
+    let wide_count = count(&reply);
+    let round = r#"{"command":"select","by":"sphere","center":[0,0,0],"radius":0.1}"#;
+    let reply = docs
+        .execute("g", "agent", &parse(round).unwrap_or(Value::Null), None)
+        .unwrap_or(Value::Null);
+    assert!(wide_count > 3.0 * count(&reply), "{wide_count}");
+    let bad = r#"{"command":"select","by":"sphere","center":[0,0,0],"radius":[0.5,0,0.1]}"#;
+    assert!(docs
+        .execute("g", "agent", &parse(bad).unwrap_or(Value::Null), None)
+        .is_err());
+}
