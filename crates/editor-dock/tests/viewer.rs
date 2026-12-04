@@ -22,7 +22,13 @@ fn names() -> Vec<String> {
     vec!["box".to_owned(), "other".to_owned()]
 }
 
+/// Whether the fake document `later` exists yet.
+static LATER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn revision(name: &str) -> Option<u64> {
+    if name == "later" {
+        return LATER.load(Ordering::SeqCst).then_some(1);
+    }
     (name == "box").then(|| REVISION.load(Ordering::SeqCst)).or_else(|| (name == "other").then_some(1))
 }
 
@@ -191,4 +197,21 @@ fn opening_a_document_that_is_not_open_is_an_error_and_the_next_button_steps_doc
     assert_eq!(editor.viewer_document(), Some("other"));
     let mut bare = Editor::new();
     assert!(bare.open_viewer("box").is_err());
+}
+
+#[test]
+fn a_viewer_asked_for_with_wait_opens_when_the_document_appears() {
+    let _turn = turn();
+    LATER.store(false, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.drive(r#"{"do":"open_viewer","doc":"later","wait":true}"#).expect("waits");
+    assert!(editor.viewer_document().is_none());
+    assert_eq!(viewer(&editor).get("waiting_for").and_then(genos_json::Value::as_str), Some("later"));
+    let _ = editor.paint();
+    assert!(editor.viewer_document().is_none(), "still not there");
+    LATER.store(true, Ordering::SeqCst);
+    let _ = editor.paint();
+    assert_eq!(editor.viewer_document(), Some("later"));
+    assert!(editor.drive(r#"{"do":"open_viewer","doc":"never"}"#).is_err(), "without wait it is an error");
+    LATER.store(false, Ordering::SeqCst);
 }

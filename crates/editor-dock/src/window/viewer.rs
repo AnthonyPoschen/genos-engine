@@ -70,7 +70,7 @@ impl Viewer {
             snapshot,
             camera: OrbitCamera { target: super::Vec3::new(0.0, 0.0, 0.0), yaw: 0.7, pitch: -0.45, distance: 3.0 },
             radius: 1.0,
-            overlays: Overlays { wire: false, bones: true, weights: false, seams: true },
+            overlays: Overlays { wire: false, bones: true, weights: true, seams: true },
             fresh: 0,
             updates: 0,
             error: None,
@@ -178,6 +178,7 @@ impl Editor {
 
     /// Close the viewer.
     pub fn close_viewer(&mut self) {
+        self.viewer_waits = None;
         self.viewer = None;
     }
 
@@ -190,6 +191,10 @@ impl Editor {
     /// Follow the document: a newer revision is drawn the frame it appears.
     pub(super) fn refresh_viewer(&mut self) {
         let Some(source) = self.mesh_source else { return };
+        if let Some(doc) = self.viewer_waits.clone().filter(|doc| (source.revision)(doc).is_some()) {
+            self.viewer_waits = None;
+            let _ = self.open_viewer(&doc);
+        }
         let Some(viewer) = self.viewer.as_mut() else { return };
         viewer.fresh = viewer.fresh.saturating_sub(1);
         match (source.revision)(&viewer.doc) {
@@ -285,7 +290,7 @@ impl Editor {
     pub(super) fn viewer_json(&self) -> genos_json::Value {
         use genos_json::{array, bool as flag, float as number, int, object, string, Value};
         let Some(viewer) = &self.viewer else {
-            return object([("open", flag(false))]);
+            return object([("open", flag(false)), ("waiting_for", self.viewer_waits.clone().map_or(Value::Null, string))]);
         };
         let snapshot = &viewer.snapshot;
         let count = |n: usize| int(i64::try_from(n).unwrap_or(i64::MAX));
@@ -322,7 +327,14 @@ impl Editor {
         let number = |name: &str| value.get(name).and_then(genos_json::Value::as_f64);
         Some(match action {
             "open_viewer" => match value.get("doc").and_then(genos_json::Value::as_str) {
-                Some(doc) => self.open_viewer(doc),
+                // With `wait`, a document that is not open yet is opened on when it appears.
+                Some(doc) => match self.open_viewer(doc) {
+                    Err(_) if flag("wait") == Some(true) && self.mesh_source.is_some() => {
+                        self.viewer_waits = Some(doc.to_owned());
+                        Ok(())
+                    }
+                    other => other,
+                },
                 None => Err("open_viewer needs doc".into()),
             },
             "close_viewer" => {

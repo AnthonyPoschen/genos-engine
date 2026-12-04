@@ -116,6 +116,8 @@ pub struct Editor {
     mesh_source: Option<viewer::MeshSource>,
     /// The mesh viewer, when open.
     viewer: Option<viewer::Viewer>,
+    /// A document the viewer opens on as soon as it exists.
+    viewer_waits: Option<String>,
 }
 
 impl Editor {
@@ -163,6 +165,7 @@ impl Editor {
             opens: Vec::new(),
             mesh_source: None,
             viewer: None,
+            viewer_waits: None,
         };
         editor.rebuild();
         editor
