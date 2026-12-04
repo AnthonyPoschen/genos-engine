@@ -20,6 +20,7 @@ mod cut;
 pub mod deform_ops;
 pub mod detail_metric;
 pub mod landmarks;
+mod local_subdivide;
 pub mod mask;
 pub mod probe;
 pub mod tip;

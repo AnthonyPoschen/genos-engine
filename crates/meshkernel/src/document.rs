@@ -658,6 +658,52 @@ fn mask_command(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Value, S
     ]))
 }
 
+/// Parts a brush must leave alone: `lock` (a list of part names) and
+/// `only` (one part: everything else is held). Held vertices are masked
+/// for the one command, then the mask is put back as it was.
+struct Lock {
+    held: std::collections::BTreeSet<u64>,
+    keep: Option<std::collections::BTreeSet<u64>>,
+}
+
+impl Lock {
+    fn of(mesh: &Mesh, command: &Value) -> Result<Self, String> {
+        let mut held = std::collections::BTreeSet::new();
+        if let Some(list) = command.get("lock") {
+            for name in list.as_array().ok_or("lock is a list of part names")? {
+                let name = name.as_str().ok_or("lock is a list of part names")?;
+                held.extend(mesh.part_vertices(name, true)?);
+            }
+        }
+        let keep = match command.get("only").and_then(Value::as_str) {
+            Some(name) => Some(mesh.part_vertices(name, true)?),
+            None => None,
+        };
+        Ok(Self { held, keep })
+    }
+
+    fn during<T>(
+        &self,
+        mesh: &mut Mesh,
+        edit: impl FnOnce(&mut Mesh) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if self.held.is_empty() && self.keep.is_none() {
+            return edit(mesh);
+        }
+        let saved = mesh.mask.clone();
+        let ids: Vec<u64> = mesh.model.vertices.keys().copied().collect();
+        for v in ids {
+            let out = self.keep.as_ref().is_some_and(|k| !k.contains(&v));
+            if out || self.held.contains(&v) {
+                mesh.mask.insert(v, 1.0);
+            }
+        }
+        let result = edit(mesh);
+        mesh.mask = saved;
+        result
+    }
+}
+
 /// A brush tip from `falloff` (with `curve` for custom) and `feather`.
 fn tip_of(command: &Value) -> Result<crate::tip::Tip, String> {
     let curve: Option<Vec<f64>> = match command.get("curve") {
@@ -1285,6 +1331,11 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             )?;
             with_selection(mesh, &none)
         }
+        "select_subdivide" => {
+            only(command, &["command"])?;
+            let change = mesh.subdivide_selection()?;
+            with_selection(mesh, &change)
+        }
         "select_merge" => {
             only(command, &["command"])?;
             let change = mesh.merge_at_centre()?;
@@ -1379,17 +1430,18 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                 command,
                 &[
                     "command", "kind", "center", "radius", "strength", "delta", "falloff", "curve",
-                    "feather",
+                    "feather", "lock", "only",
                 ],
             )?;
-            let touched = mesh.brush_tip(
+            let lock = Lock::of(mesh, command)?;
+            let touched = lock.during(mesh, |mesh| mesh.brush_tip(
                 crate::deform_ops::Brush::parse(text(command, "kind")?)?,
                 vec3(command, "center", [0.0; 3])?,
                 number(command, "radius", 0.0)?,
                 number(command, "strength", 0.0)?,
                 vec3(command, "delta", [0.0; 3])?,
                 &tip_of(command)?,
-            )?;
+            ))?;
             object([("touched", size(touched))])
         }
         "mask_paint" | "mask_selection" | "mask_invert" | "mask_blur" | "mask_clear"
@@ -1682,6 +1734,8 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     "falloff",
                     "curve",
                     "feather",
+                    "lock",
+                    "only",
                 ],
             )?;
             let path: Vec<[f64; 3]> = command
@@ -1741,7 +1795,8 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                 },
                 tip: tip_of(command)?,
             };
-            let (dabs, touched) = mesh.brush_stroke(&stroke)?;
+            let lock = Lock::of(mesh, command)?;
+            let (dabs, touched) = lock.during(mesh, |mesh| mesh.brush_stroke(&stroke))?;
             object([("dabs", size(dabs)), ("touched", size(touched))])
         }
         "save" => {
