@@ -63,8 +63,20 @@ tool missed, (d) tool not doing what it claims.
   - ~~Taubin on an open tube shrinks it. (d)~~ Misdiagnosis: a cylinder test (`tests/smooth_open_tube.rs`) shows Taubin keeps an open tube's radius within 1%; the shrink came from the junction-box smoothing plus `select_relax`. (c)
   - Growing the neck needed fill → extrude → delete cap. Fixed: `select_extrude` / `select_extrude_steps` now extrude a selected open boundary loop directly, given a direction. (b, fixed)
   - The warp's ripple guard counted the intended fit as ripple, so tight fits stopped early. Fixed: the guard now scores only ripple not explained by a smoothed copy of the displacement (`ripple_excess_deg`). (d, fixed)
-  - Small dents remain under the jaw corners where the bisect loop met the
-    jaw.
+  - The first bullet above is superseded by the fixed (b) entry.
+  - Jaw-corner dents (hd2-c6-jaw, accepted): region-scoped edits fixed them.
+    The edits were Taubin 12 mm on both dense/coarse seam strips; relax plus
+    Taubin 20 mm on the jaw corners and the chin underside; relax plus Taubin
+    25-30 mm on the neck front. Then a warp refit with the head locked
+    (pull 0.01), and the ring re-flattened. Outline was unchanged (front
+    4.6/13.3, side 2.9/6.7). Face-box 4 mm ripple max went from 29.9 to 11.9,
+    16 mm max from 37 to 24.
+  - Neck-front vertical folds and a sawtooth shading line under the chin,
+    where the dense face patch meets the coarse mesh, are left. Relax and
+    Taubin do not remove them, and smoothing the whole neck pushed side p95
+    to 9.4 mm. Likely a density/topology problem: retopology later. (a)
+  - The warp tilts the open bottom ring about 4 mm on each refit, so it has
+    to be re-flattened every time. (d)
 - **Try next:** loop cuts on the tube for more rings before sculpting; even
   out the loop spacing at the cut.
 
