@@ -26,6 +26,7 @@ pub mod document;
 mod edit;
 mod extrude;
 pub mod features;
+pub mod junk;
 pub mod landmarks;
 pub mod lid;
 pub mod layers;

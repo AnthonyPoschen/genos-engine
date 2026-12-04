@@ -642,6 +642,40 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             }
             reply
         }
+        "junk_report" => {
+            only(command, &["command", "all", "part", "sliver_deg", "fold_deg", "top"])?;
+            let scope: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) {
+                std::collections::BTreeSet::new()
+            } else if let Some(name) = command.get("part").and_then(Value::as_str) {
+                mesh.part_vertices(name, true)?
+            } else if mesh.selection.vertices.is_empty() {
+                return Err("junk_report needs a scope: select vertices, name a part, or all: true".into());
+            } else {
+                mesh.selection.vertices.clone()
+            };
+            let top = usize::try_from(count(command, "top", 12)?).unwrap_or(12);
+            let found = mesh.junk_report(&scope, number(command, "sliver_deg", 10.0)?, number(command, "fold_deg", 100.0)?, top)?;
+            let worst: Vec<Value> = found
+                .worst
+                .iter()
+                .map(|j| {
+                    object([
+                        ("kind", string(j.kind)),
+                        ("face", size(usize::try_from(j.face).unwrap_or(usize::MAX))),
+                        ("at", array(j.at.iter().map(|x| float(*x)).collect())),
+                        ("deg", float(j.deg)),
+                    ])
+                })
+                .collect();
+            object([
+                ("clean", Value::Bool(found.clean())),
+                ("faces", size(found.faces)),
+                ("degenerate", size(found.degenerate)),
+                ("slivers", size(found.slivers)),
+                ("folds", size(found.folds)),
+                ("worst", array(worst)),
+            ])
+        }
         "select_subdivide" => {
             only(command, &["command"])?;
             let change = mesh.subdivide_selection()?;
