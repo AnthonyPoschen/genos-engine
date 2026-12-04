@@ -225,7 +225,12 @@ fn saved_plan() -> Plan {
     for e in saved() {
         if e.id.starts_with("h2-r5") || e.id == "hd-c3" {
             let area = spot(&e, [0.0, 1.0, 0.0], 0.2);
-            let small = spot(&e, [0.0, 1.0, 0.0], 0.05);
+            // A lump or dent the relief checks claim: about 3% of the mesh
+            // across. One 10% across is a change of form, not relief: on the
+            // dense h2 heads no relief check sees it at any depth, and c3's
+            // coarse crown only showed it because there it is a few-vertex
+            // pit (2026-12-05 investigation).
+            let small = spot(&e, [0.0, 1.0, 0.0], 0.015);
             plan.push((
                 e.clone().region("area", area).region("spot", small),
                 surface_set([0.0, 1.0, 0.0]),

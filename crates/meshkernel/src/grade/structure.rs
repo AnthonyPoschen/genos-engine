@@ -100,12 +100,56 @@ fn split_faces(mesh: &Mesh, ids: &BTreeSet<u64>) -> (Vec<u64>, Vec<u64>) {
         )
 }
 
-/// A part must join the rest of the surface: share an edge or vertex with
-/// it, or come within `max_gap`. A lip, a mirror arm or a handle that only
-/// rests on the surface is detached.
+/// A part must join the host surface: be connected to it through faces,
+/// or come within `max_gap`. A lip, a mirror arm or a handle that only
+/// rests on the surface is detached. The host is the `to` region, or by
+/// default the largest face-connected piece of the mesh that the part is
+/// not in. Joining another loose part (an upper lip to a lower lip, both
+/// floating) is not joining the host.
 pub struct Attachment {
     pub to: Option<String>,
     pub max_gap: f64,
+}
+
+/// The representative of `vertex`'s piece, compressing the path to it.
+fn piece_root(parent: &mut BTreeMap<u64, u64>, vertex: u64) -> u64 {
+    let mut top = vertex;
+    while let Some(&up) = parent.get(&top) {
+        if up == top {
+            break;
+        }
+        top = up;
+    }
+    let mut cur = vertex;
+    while cur != top {
+        let next = parent.get(&cur).copied().unwrap_or(top);
+        parent.insert(cur, top);
+        cur = next;
+    }
+    top
+}
+
+/// Each vertex's face-connected piece, as the smallest vertex id in it.
+fn pieces(mesh: &Mesh) -> BTreeMap<u64, u64> {
+    let mut parent: BTreeMap<u64, u64> = mesh.model.vertices.keys().map(|v| (*v, *v)).collect();
+    for corners in mesh.model.faces.values() {
+        let Some(first) = corners.first() else {
+            continue;
+        };
+        let mut here = piece_root(&mut parent, *first);
+        for corner in corners.iter().skip(1) {
+            let there = piece_root(&mut parent, *corner);
+            if here != there {
+                let (lo, hi) = (here.min(there), here.max(there));
+                parent.insert(hi, lo);
+                here = lo;
+            }
+        }
+    }
+    let ids: Vec<u64> = parent.keys().copied().collect();
+    ids.into_iter()
+        .map(|vertex| (vertex, piece_root(&mut parent, vertex)))
+        .collect()
 }
 
 impl Evaluator for Attachment {
@@ -121,27 +165,41 @@ impl Evaluator for Attachment {
             ));
         }
         let part = region.vertices(mesh)?;
-        let host: BTreeSet<u64> = match &self.to {
-            Some(n) => named
+        let piece = pieces(mesh);
+        let part_pieces: BTreeSet<u64> =
+            part.iter().filter_map(|v| piece.get(v).copied()).collect();
+        let host: BTreeSet<u64> = if let Some(n) = &self.to {
+            named
                 .get(n)
                 .ok_or_else(|| Cannot::Unmet(format!("no region {n}")))?
-                .vertices(mesh)?,
-            None => mesh
-                .model
-                .vertices
-                .keys()
+                .vertices(mesh)?
+                .into_iter()
                 .filter(|v| !part.contains(v))
-                .copied()
-                .collect(),
+                .collect()
+        } else {
+            // The largest piece other than the part's own; if the part is
+            // joined to it, that is the piece the part is in.
+            let mut sizes: BTreeMap<u64, usize> = BTreeMap::new();
+            for (v, p) in &piece {
+                if !part.contains(v) {
+                    *sizes.entry(*p).or_default() += 1;
+                }
+            }
+            let biggest = sizes.iter().max_by_key(|(_, n)| **n).map(|(p, _)| *p);
+            piece
+                .iter()
+                .filter(|(v, p)| Some(**p) == biggest && !part.contains(v))
+                .map(|(v, _)| *v)
+                .collect()
         };
+        let connected = host
+            .iter()
+            .any(|v| piece.get(v).is_some_and(|p| part_pieces.contains(p)));
         let joined = mesh
             .model
             .faces
             .values()
-            .filter(|c| {
-                c.iter().any(|v| part.contains(v))
-                    && c.iter().any(|v| host.contains(v) && !part.contains(v))
-            })
+            .filter(|c| c.iter().any(|v| part.contains(v)) && c.iter().any(|v| host.contains(v)))
             .count();
         let host_points = points(mesh, &host);
         let gap = points(mesh, &part)
@@ -153,11 +211,22 @@ impl Evaluator for Attachment {
                     .fold(f64::INFINITY, f64::min)
             })
             .fold(f64::INFINITY, f64::min);
-        let flagged = joined == 0 && gap > self.max_gap;
+        let flagged = !connected && gap > self.max_gap;
         Ok(Verdict {
             flagged,
-            readings: vec![("joining_faces".into(), count(joined)), ("gap".into(), gap)],
-            note: format!("{joined} faces join it to the rest; nearest gap {gap:.4}"),
+            readings: vec![
+                ("connected".into(), if connected { 1.0 } else { 0.0 }),
+                ("joining_faces".into(), count(joined)),
+                ("gap".into(), gap),
+            ],
+            note: format!(
+                "{} the host surface; {joined} faces join it directly; nearest gap {gap:.4}",
+                if connected {
+                    "connected to"
+                } else {
+                    "not connected to"
+                }
+            ),
         })
     }
 }
