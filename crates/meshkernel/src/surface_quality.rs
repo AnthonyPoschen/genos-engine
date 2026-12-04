@@ -466,7 +466,7 @@ impl Mesh {
         now
     }
 
-    fn mean_edge(&self) -> f64 {
+    pub(crate) fn mean_edge(&self) -> f64 {
         let edges = self.all_edges();
         let total: f64 = edges
             .iter()

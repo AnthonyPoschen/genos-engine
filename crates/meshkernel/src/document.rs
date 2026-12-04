@@ -1530,14 +1530,22 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             with_selection(mesh, &none)
         }
         "select_smooth" => {
-            only(command, &["command", "factor", "repeat", "mode"])?;
-            mesh.smooth_selection_as(
-                number(command, "factor", 0.5)?,
-                count(command, "repeat", 1)?,
-                crate::clothing_ops::SmoothMode::parse(
-                    command.get("mode").and_then(Value::as_str).unwrap_or("laplacian"),
-                )?,
+            only(command, &["command", "factor", "repeat", "mode", "scale"])?;
+            let mode = crate::clothing_ops::SmoothMode::parse(
+                command.get("mode").and_then(Value::as_str).unwrap_or("laplacian"),
             )?;
+            if command.get("scale").is_some() {
+                if command.get("repeat").is_some() || command.get("factor").is_some() {
+                    return Err("give scale, or factor and repeat, not both".into());
+                }
+                mesh.smooth_selection_to_scale(number(command, "scale", 0.0)?, mode)?;
+            } else {
+                mesh.smooth_selection_as(
+                    number(command, "factor", 0.5)?,
+                    count(command, "repeat", 1)?,
+                    mode,
+                )?;
+            }
             with_selection(mesh, &none)
         }
         "select_subdivide" => {
