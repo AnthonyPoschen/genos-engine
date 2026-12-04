@@ -45,7 +45,7 @@ impl MeshDocuments for Documents {
             .0
             .journal(name)?
             .iter()
-            .map(|e| JournalEntry { author: e.author.clone(), commands: e.commands.clone(), before: e.before, after: e.after })
+            .map(|e| JournalEntry { author: e.author.clone(), commands: e.commands.clone(), before: e.before, after: e.after, requests: e.requests.clone(), replies: e.replies.clone() })
             .collect())
     }
     fn execute(&mut self, name: &str, author: &str, request: &Value, expect_revision: Option<u64>) -> Result<Value, String> {

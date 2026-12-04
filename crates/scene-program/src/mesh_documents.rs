@@ -19,6 +19,11 @@ pub struct JournalEntry {
     pub commands: Vec<String>,
     pub before: u64,
     pub after: u64,
+    /// Each command as sent, with its arguments (JSON text); empty for a
+    /// kind that does not keep them.
+    pub requests: Vec<String>,
+    /// Each command's reply (JSON text, possibly cut).
+    pub replies: Vec<String>,
 }
 
 /// The open documents the binary keeps.
@@ -273,6 +278,11 @@ mod tools {
             .collect()
     }
 
+    /// Recorded JSON texts as values; a reply cut short stays as its text.
+    fn recorded(texts: Vec<String>) -> Value {
+        json::array(texts.into_iter().map(|t| json::parse(&t).unwrap_or_else(|_| json::string(t))).collect())
+    }
+
     fn journal_value(name: String, revision: u64, entries: Vec<JournalEntry>) -> Value {
         let entries = entries
             .into_iter()
@@ -282,6 +292,8 @@ mod tools {
                     ("commands", json::array(entry.commands.into_iter().map(json::string).collect())),
                     ("before", number(entry.before)),
                     ("after", number(entry.after)),
+                    ("requests", recorded(entry.requests)),
+                    ("replies", recorded(entry.replies)),
                 ])
             })
             .collect();
@@ -314,7 +326,7 @@ mod tools {
                 let entries = store
                     .journal(&name)?
                     .into_iter()
-                    .map(|e| JournalEntry { author: e.author, commands: e.commands, before: e.before, after: e.after })
+                    .map(|e| JournalEntry { author: e.author, commands: e.commands, before: e.before, after: e.after, requests: e.requests, replies: e.replies })
                     .collect();
                 Ok(journal_value(name.clone(), store.revision(&name)?, entries))
             }
@@ -426,7 +438,7 @@ mod tools {
             }
             fn journal(&self, name: &str) -> Result<Vec<JournalEntry>, String> {
                 let doc = self.open.iter().find(|d| d.0 == name).ok_or("not open")?;
-                Ok(doc.2.iter().map(|e| JournalEntry { author: e.author.clone(), commands: e.commands.clone(), before: e.before, after: e.after }).collect())
+                Ok(doc.2.iter().map(|e| JournalEntry { author: e.author.clone(), commands: e.commands.clone(), before: e.before, after: e.after, requests: Vec::new(), replies: Vec::new() }).collect())
             }
             fn execute(&mut self, name: &str, author: &str, request: &Value, expect: Option<u64>) -> Result<Value, String> {
                 let doc = self.open.iter_mut().find(|d| d.0 == name).ok_or("not open")?;
@@ -434,7 +446,7 @@ mod tools {
                     return Err("stale".into());
                 }
                 let command = request.get("command").and_then(Value::as_str).unwrap_or("").to_owned();
-                doc.2.push(JournalEntry { author: author.into(), commands: vec![command], before: doc.1, after: doc.1 + 1 });
+                doc.2.push(JournalEntry { author: author.into(), commands: vec![command], before: doc.1, after: doc.1 + 1, requests: Vec::new(), replies: Vec::new() });
                 doc.1 += 1;
                 Ok(json::object([("ok", json::bool(true))]))
             }
@@ -500,6 +512,10 @@ mod tools {
             assert_eq!(reply.get("faces").and_then(Value::as_u64), Some(10));
             let journal = ask(None, "mesh_doc_journal", r#"{"name":"n1"}"#).expect("journal");
             assert_eq!(journal.get("entries").and_then(Value::as_array).map(<[Value]>::len), Some(1));
+            let first = journal.get("entries").and_then(Value::as_array).and_then(|e| e.first().cloned()).expect("entry");
+            let sent = first.get("requests").and_then(Value::as_array).and_then(|r| r.first().cloned()).expect("request");
+            assert_eq!(sent.get("distance").and_then(Value::as_f64), Some(1.0), "the journal keeps the arguments: {first:?}");
+            assert!(first.get("replies").and_then(Value::as_array).is_some_and(|r| r.len() == 1), "and the reply: {first:?}");
             let undone = ask(None, "mesh_doc_undo", r#"{"name":"n1"}"#).expect("undo");
             assert_eq!(undone.get("revision").and_then(Value::as_u64), Some(3));
             let listed = ask(None, "mesh_docs", "{}").expect("list");
