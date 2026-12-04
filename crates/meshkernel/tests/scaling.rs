@@ -8,7 +8,12 @@ use std::time::Instant;
 
 /// One meridian seam, pole to pole, as the plain unwrap needs.
 fn one_meridian(mesh: &Mesh) -> Vec<Edge> {
-    let on = |v: &u64| mesh.model.vertices.get(v).is_some_and(|p| p[2].abs() < 1e-9 && p[0] > -1e-9);
+    let on = |v: &u64| {
+        mesh.model
+            .vertices
+            .get(v)
+            .is_some_and(|p| p[2].abs() < 1e-9 && p[0] > -1e-9)
+    };
     let mut edges = BTreeSet::new();
     for corners in mesh.model.faces.values() {
         for (at, &a) in corners.iter().enumerate() {
@@ -35,7 +40,12 @@ fn unwrap_time_by_island_size() -> Result<(), String> {
         let plain_time = start.elapsed();
         let start = Instant::now();
         let done = cutting.unwrap_uvs_within(&[], Limits::default())?;
-        eprintln!("{faces} faces: plain {plain_time:?}, cutting {:?}, {} islands, {} unmet", start.elapsed(), done.islands, done.unmet);
+        eprintln!(
+            "{faces} faces: plain {plain_time:?}, cutting {:?}, {} islands, {} unmet",
+            start.elapsed(),
+            done.islands,
+            done.unmet
+        );
     }
     Ok(())
 }

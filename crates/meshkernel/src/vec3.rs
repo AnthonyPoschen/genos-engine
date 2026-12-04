@@ -43,7 +43,10 @@ pub(crate) fn newell(points: &[V3]) -> V3 {
 
 pub(crate) fn centroid(points: &[V3]) -> V3 {
     let sum = points.iter().fold([0.0; 3], |acc, p| add(acc, *p));
-    scale(sum, 1.0 / f64::from(u32::try_from(points.len().max(1)).unwrap_or(u32::MAX)))
+    scale(
+        sum,
+        1.0 / f64::from(u32::try_from(points.len().max(1)).unwrap_or(u32::MAX)),
+    )
 }
 
 pub(crate) fn dot(a: V3, b: V3) -> f64 {
@@ -51,5 +54,9 @@ pub(crate) fn dot(a: V3, b: V3) -> f64 {
 }
 
 pub(crate) fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }

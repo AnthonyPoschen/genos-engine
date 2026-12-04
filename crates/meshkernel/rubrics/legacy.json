@@ -1,0 +1,22 @@
+{
+  "name": "legacy",
+  "about": "The scores the agent leaned on before validation, with the claims it made for them: a high silhouette or detail score, or a pass from the organic surface check, was read as a good head. Kept to show what they are worth; see docs/systems/mesh-grading.md.",
+  "checks": [
+    {"name": "silhouette_front_as_quality", "evaluator": "silhouette", "region": "whole",
+     "params": {"reference": "front", "min_iou": 0.9},
+     "detects": ["feature_shape", "banding", "stroke_marks", "silhouette"],
+     "trust": "not trusted: IoU stayed near 0.94 while the face got worse"},
+    {"name": "silhouette_side_as_quality", "evaluator": "silhouette", "region": "whole",
+     "params": {"reference": "side", "min_iou": 0.9},
+     "detects": ["feature_shape", "banding", "stroke_marks", "chin_recessed", "silhouette"],
+     "trust": "not trusted"},
+    {"name": "detail_front_as_quality", "evaluator": "detail", "region": "whole",
+     "params": {"reference": "front", "min_gradient_ncc": 0.5},
+     "detects": ["feature_shape", "banding", "stroke_marks"],
+     "trust": "not trusted"},
+    {"name": "surface_organic_as_quality", "evaluator": "surface_quality", "region": "whole",
+     "params": {"profile": "organic"},
+     "detects": ["stroke_marks", "banding", "lumps"],
+     "trust": "not trusted: passes banding"}
+  ]
+}

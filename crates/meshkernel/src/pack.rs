@@ -64,7 +64,13 @@ impl Mesh {
         if !(0.0..0.25).contains(&gap) {
             return Err("the gap is from 0 up to a quarter of the square".into());
         }
-        let mapped: Vec<u64> = self.model.faces.keys().copied().filter(|id| self.model.uvs.get(id).is_some_and(|uv| !uv.is_empty())).collect();
+        let mapped: Vec<u64> = self
+            .model
+            .faces
+            .keys()
+            .copied()
+            .filter(|id| self.model.uvs.get(id).is_some_and(|uv| !uv.is_empty()))
+            .collect();
         if mapped.is_empty() {
             return Err("no face has UVs; unwrap or project first".into());
         }
@@ -73,16 +79,28 @@ impl Mesh {
             .iter()
             .map(|island| {
                 let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-                for uv in island.iter().filter_map(|f| self.model.uvs.get(f)).flat_map(BTreeMap::values) {
+                for uv in island
+                    .iter()
+                    .filter_map(|f| self.model.uvs.get(f))
+                    .flat_map(BTreeMap::values)
+                {
                     for k in 0..2 {
                         low[k] = low[k].min(uv[k]);
                         high[k] = high[k].max(uv[k]);
                     }
                 }
-                Box2 { low, size: [high[0] - low[0], high[1] - low[1]] }
+                Box2 {
+                    low,
+                    size: [high[0] - low[0], high[1] - low[1]],
+                }
             })
             .collect();
-        let sizes_at = |scale: f64| -> Vec<[f64; 2]> { boxes.iter().map(|b| [b.size[0] * scale, b.size[1] * scale]).collect() };
+        let sizes_at = |scale: f64| -> Vec<[f64; 2]> {
+            boxes
+                .iter()
+                .map(|b| [b.size[0] * scale, b.size[1] * scale])
+                .collect()
+        };
         let widest = boxes.iter().flat_map(|b| b.size).fold(0.0_f64, f64::max);
         if widest <= 0.0 {
             return Err("every island has no size".into());
@@ -92,7 +110,10 @@ impl Mesh {
             fits = over;
         } else {
             if shelves(&sizes_at(0.0), gap).is_none() {
-                return Err(format!("{} islands do not fit with a gap of {gap}", boxes.len()));
+                return Err(format!(
+                    "{} islands do not fit with a gap of {gap}",
+                    boxes.len()
+                ));
             }
             for _ in 0..60 {
                 let middle = f64::midpoint(fits, over);
@@ -109,12 +130,19 @@ impl Mesh {
             for face in island {
                 if let Some(corners) = self.model.uvs.get_mut(face) {
                     for uv in corners.values_mut() {
-                        *uv = [(uv[0] - b.low[0]) * scale + place[0], (uv[1] - b.low[1]) * scale + place[1]];
+                        *uv = [
+                            (uv[0] - b.low[0]) * scale + place[0],
+                            (uv[1] - b.low[1]) * scale + place[1],
+                        ];
                     }
                 }
             }
         }
         let used = boxes.iter().map(|b| b.size[0] * b.size[1]).sum::<f64>() * scale * scale;
-        Ok(Pack { islands: boxes.len(), scale, used })
+        Ok(Pack {
+            islands: boxes.len(),
+            scale,
+            used,
+        })
     }
 }

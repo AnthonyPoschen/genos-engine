@@ -42,7 +42,14 @@ pub fn cuboid(size: [f64; 3]) -> Result<Mesh, String> {
         [x, y, z],
         [-x, y, z],
     ];
-    let faces: [&[usize]; 6] = [&[0, 3, 2, 1], &[4, 5, 6, 7], &[0, 4, 7, 3], &[1, 2, 6, 5], &[0, 1, 5, 4], &[3, 7, 6, 2]];
+    let faces: [&[usize]; 6] = [
+        &[0, 3, 2, 1],
+        &[4, 5, 6, 7],
+        &[0, 4, 7, 3],
+        &[1, 2, 6, 5],
+        &[0, 1, 5, 4],
+        &[3, 7, 6, 2],
+    ];
     Ok(build(&points, &faces))
 }
 
@@ -64,10 +71,16 @@ pub fn grid(width: f64, depth: f64, cells_x: u32, cells_z: u32) -> Result<Mesh, 
             ids.push(mesh.add_vertex([x, 0.0, z]));
         }
     }
-    let at = |i: u32, j: u32| ids.get(usize::try_from(i * (cells_z + 1) + j).unwrap_or(usize::MAX)).copied();
+    let at = |i: u32, j: u32| {
+        ids.get(usize::try_from(i * (cells_z + 1) + j).unwrap_or(usize::MAX))
+            .copied()
+    };
     for i in 0..cells_x {
         for j in 0..cells_z {
-            let corners: Vec<u64> = [at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)].into_iter().flatten().collect();
+            let corners: Vec<u64> = [at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)]
+                .into_iter()
+                .flatten()
+                .collect();
             mesh.push_face(corners);
         }
     }
@@ -81,7 +94,9 @@ pub fn grid(width: f64, depth: f64, cells_x: u32, cells_z: u32) -> Result<Mesh, 
 /// The radius or height is not above zero, or there are fewer than 3 segments.
 pub fn cylinder(radius: f64, height: f64, segments: u32) -> Result<Mesh, String> {
     if !(positive(radius) && positive(height)) || segments < 3 {
-        return Err("a cylinder needs a radius and height above zero and 3 or more segments".into());
+        return Err(
+            "a cylinder needs a radius and height above zero and 3 or more segments".into(),
+        );
     }
     let mut mesh = Mesh::new();
     let (mut bottom, mut top) = (Vec::new(), Vec::new());
@@ -107,7 +122,9 @@ pub fn cylinder(radius: f64, height: f64, segments: u32) -> Result<Mesh, String>
 /// The radius is not above zero, or there are fewer than 3 segments or 2 rings.
 pub fn uv_sphere(radius: f64, segments: u32, rings: u32) -> Result<Mesh, String> {
     if !positive(radius) || segments < 3 || rings < 2 {
-        return Err("a sphere needs a radius above zero, 3 or more segments and 2 or more rings".into());
+        return Err(
+            "a sphere needs a radius above zero, 3 or more segments and 2 or more rings".into(),
+        );
     }
     let mut mesh = Mesh::new();
     let north = mesh.add_vertex([0.0, radius, 0.0]);
