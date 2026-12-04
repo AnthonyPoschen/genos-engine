@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 
 use crate::solve::conjugate;
+use crate::sparse::{dissect, Factor};
 use crate::unwrap::Piece;
 
 /// Steps of the local/global loop. Each step cannot raise the energy.
@@ -101,6 +102,7 @@ pub(crate) fn refine(pieces: &[Piece], mut uv: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
         out[0] = 0.0;
         out
     };
+    let direct = factor(pieces, &edges, &uv);
     let mut turns = vec![[0.0, 1.0, 1.0]; pieces.len()];
     for _ in 0..STEPS {
         let before = uv.clone();
@@ -126,7 +128,7 @@ pub(crate) fn refine(pieces: &[Piece], mut uv: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
             let mut target: Vec<f64> = pull.iter().map(|each| each[axis]).collect();
             target[0] = 0.0;
             let guess: Vec<f64> = uv.iter().enumerate().map(|(at, each)| if at == 0 { 0.0 } else { each[axis] - pinned }).collect();
-            let solved = conjugate(&apply, &diagonal, &target, guess, INNER, 1e-16);
+            let solved = direct.as_ref().map_or_else(|| conjugate(&apply, &diagonal, &target, guess, INNER, 1e-16), |factored| factored.solve(&target));
             for (at, (each, value)) in uv.iter_mut().zip(solved).enumerate() {
                 each[axis] = if at == 0 { pinned } else { value + pinned };
             }
@@ -142,4 +144,33 @@ pub(crate) fn refine(pieces: &[Piece], mut uv: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 
 fn sub(left: [f64; 2], right: [f64; 2]) -> [f64; 2] {
     [left[0] - right[0], left[1] - right[1]]
+}
+
+/// The loop's matrix (the cotangent Laplacian with vertex 0 held) factored once, for exact solves
+/// in every step. `None` if it is not positive definite, when conjugate gradients take over.
+/// Its rows are the vertices, so the factor answers for all of them with vertex 0's row a bare 1.
+fn factor(pieces: &[Piece], edges: &[([usize; 2], f64)], uv: &[[f64; 2]]) -> Option<Factor> {
+    let count = uv.len();
+    let mut adjacent: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for piece in pieces {
+        for k in 0..3 {
+            let (from, to) = side(piece, k);
+            adjacent[from].push(to);
+            adjacent[to].push(from);
+        }
+    }
+    let flat: Vec<[f64; 3]> = uv.iter().map(|each| [each[0], each[1], 0.0]).collect();
+    let mut entries: Vec<(usize, usize, f64)> = vec![(0, 0, 1.0)];
+    for &([from, to], value) in edges {
+        if from != 0 {
+            entries.push((from, from, value));
+        }
+        if to != 0 {
+            entries.push((to, to, value));
+        }
+        if from != 0 && to != 0 {
+            entries.push((from, to, -value));
+        }
+    }
+    Factor::new(count, &entries, dissect(&flat, &adjacent))
 }

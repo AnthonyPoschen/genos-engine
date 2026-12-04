@@ -19,6 +19,7 @@ mod edit;
 mod extrude;
 mod pack;
 mod solve;
+mod sparse;
 pub mod primitives;
 pub mod skin;
 mod subdivide;
