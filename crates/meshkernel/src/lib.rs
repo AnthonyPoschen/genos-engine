@@ -81,7 +81,8 @@ pub struct Mesh {
     /// Clothing slots, inside to outside.
     pub slots: BTreeMap<String, layers::Slot>,
     /// Reference silhouettes to align and score against, by name.
-    pub references: BTreeMap<String, reference::Reference>,
+    /// Shared, so undo-history copies of the document do not copy them.
+    pub references: BTreeMap<String, std::sync::Arc<reference::Reference>>,
     /// A sculpt level over this mesh, or the low mesh under it.
     pub multires: Option<multires::Multires>,
     /// The paint mask: 0 (free, the default) to 1 (protected) per vertex.

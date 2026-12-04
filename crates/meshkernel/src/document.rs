@@ -1965,7 +1965,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                 .collect();
             let mut problems = Vec::new();
             let all: Vec<(&String, &crate::reference::Reference)> =
-                mesh.references.iter().collect();
+                mesh.references.iter().map(|(n, r)| (n, &**r)).collect();
             for (i, (a, ra)) in all.iter().enumerate() {
                 for (b, rb) in &all[i + 1..] {
                     // Views cut from one sheet share a scale: the figure is as tall in each.

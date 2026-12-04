@@ -187,7 +187,7 @@ fn checkpoints_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
                 crate::checkpoint::Checkpoint {
                     mesh: match c.get("mesh") {
                         None | Some(Value::Null) => None,
-                        Some(m) => Some(Box::new(mesh_from(m)?)),
+                        Some(m) => Some(std::sync::Arc::new(mesh_from(m)?)),
                     },
                     parent: optional("parent"),
                     note: optional("note").unwrap_or_default(),
@@ -537,7 +537,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     for r in list(value, "references")? {
         mesh.references.insert(
             text(r, "name")?,
-            Reference {
+            std::sync::Arc::new(Reference {
                 view: if text(r, "view")? == "side" {
                     View::Side
                 } else {
@@ -550,7 +550,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
                 height: size_of(r, "height")?,
                 cells: bytes(r, "cells")?,
                 luma: bytes(r, "luma")?,
-            },
+            }),
         );
     }
     mesh.multires = match value.get("multires") {

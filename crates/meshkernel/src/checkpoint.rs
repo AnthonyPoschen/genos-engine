@@ -12,8 +12,9 @@ use crate::Mesh;
 pub struct Checkpoint {
     /// The mesh as it was, without its own checkpoints or reference
     /// images (those stay with the document); `None` once pruned, when only
-    /// the log entry is kept.
-    pub mesh: Option<Box<Mesh>>,
+    /// the log entry is kept. Shared, so undo-history copies of the document
+    /// do not copy it.
+    pub mesh: Option<std::sync::Arc<Mesh>>,
     /// The checkpoint this one grew from: the last one made or gone back to.
     pub parent: Option<String>,
     /// What was tried since the parent: tool, parameters, intent.
@@ -62,7 +63,7 @@ impl Mesh {
         self.checkpoints.insert(
             name.to_owned(),
             Checkpoint {
-                mesh: Some(Box::new(snapshot)),
+                mesh: Some(std::sync::Arc::new(snapshot)),
                 parent,
                 note: note.to_owned(),
                 score,
