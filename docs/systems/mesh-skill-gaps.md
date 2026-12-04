@@ -507,3 +507,21 @@ tool missed, (d) tool not doing what it claims.
   missing file (the document still loads, no stale undo). An audit record
   and undo, not a build recipe.
 
+
+- **Eyes i1 (8:55 AM AEDT, close; rim seating not done):** re-cut both
+  openings from f1 with the fixed `outline_patch`, saved as
+  `hd2-i1-eyes.json` (with its `.history.json`). Almond outlines from the
+  eye-outer/eye-inner landmarks at 4250 px/m, sized for `open` 0.364
+  (4 rings, 8 mm depth, `head-f`), with the eyeballs 40 mm back during the
+  cut. Openings 27.3 × 10.5 and 28.6 × 10.9 mm against 28.2 and 29.2 × 10.
+  - Gate: `junk_report` within 30 mm of each eye found 0 folds and
+    0 degenerate faces (h1 had folds of up to 178°), with 11 and 22 slivers
+    of 3–8°. 3 open loops (neck and two eyes), no non-manifold edges.
+    Masked ripple p95/max 4 mm 4.9/47.5°, 8 mm 6.7/52.1°, 16 mm 12.7/53.2°,
+    32 mm 16.3/67.3°. The 4 mm max is the same as f1.
+  - Render: the openings read at the right size. Left: the rim stands
+    proud as a puffy ring, small spikes on the upper rim, and a gap between
+    the ball and the inner corner. Lid thickness, seating and corner folds
+    come next.
+  - Mouth: `junk_report` within 30 mm finds 20 folds (122–123°) at the lip
+    corners, around (±0.011, −0.047, 0.115).
