@@ -868,7 +868,7 @@ fn outline_fit_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
 /// `pole_report`: poles near the border of the selected faces (or a part),
 /// and whether the rings stepped out and in from the border keep its shape.
 fn pole_report_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "region", "part", "rings", "reach", "png", "size"])?;
+    only(command, &["command", "region", "part", "rings", "reach", "limit", "png", "size"])?;
     let faces = fit_faces(mesh, command)?;
     let rings = usize::try_from(count(command, "rings", 4)?).unwrap_or(4).min(20);
     let report = mesh.pole_report(&faces, rings, number(command, "reach", 6.0)?)?;
@@ -882,7 +882,8 @@ fn pole_report_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
         written = string(path);
     }
     let id = |v: u64| size(usize::try_from(v).unwrap_or(0));
-    let poles = report.poles.iter().map(|p| {
+    let limit = usize::try_from(count(command, "limit", 40)?).unwrap_or(40);
+    let poles = report.poles.iter().take(limit).map(|p| {
         object([
             ("vertex", id(p.vertex)),
             ("position", array(p.position.iter().map(|c| float(*c)).collect())),
@@ -906,6 +907,7 @@ fn pole_report_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
         ("border_loops", size(report.border_loops)),
         ("mean_edge", float(report.mean_edge)),
         ("poles_on_border", size(report.poles.iter().filter(|p| p.on_border).count())),
+        ("poles_in_reach", size(report.poles.len())),
         ("poles", array(poles.collect())),
         ("rings", array(rings_out.collect())),
         ("non_quads", size(report.non_quads)),
