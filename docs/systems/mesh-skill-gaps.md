@@ -406,6 +406,41 @@ tool missed, (d) tool not doing what it claims.
     follow that difference without folding. (a)
   - Not started: rings and lids on hd2, lid thickness and corner folds,
     the chin region remesh, the span-targeted move, undo persistence.
+- **Premise lesson, eyes (8:20 AM AEDT):** two `lid_open` fixes failed on
+  the same premise: that a too-small opening can be widened afterwards by
+  deforming it. The rim moved about 7 mm at the corners and about 1 mm at
+  the lids, and no falloff or tangent slide let the skin follow that
+  without folding. The real defect came earlier: d1 cut the sockets at
+  about 60% of landmark width. When a feature is the wrong size, cut it
+  again at the right size. Don't stretch it. `mesh-lid-slide-wip` is
+  parked.
+- **Eyes h1 (8:20 AM AEDT, accepted close):** re-cut both openings from f1.
+  Saved as `hd2-h1-eyes.json`.
+  - The eyeballs were moved 40 mm back so the cut could not touch them.
+    Then `outline_patch` `open` 0.364, 4 rings, depth 8 mm, on `head-f`.
+    The outline is an almond in image pixels, sized so that the opening
+    (outline × (1 − 0.364)) is corner to corner at the landmarks: 28.2 and
+    29.2 mm wide, 10 mm high, tilted to the corners. The eyeballs then
+    went back, with eye-l moved 1.5 mm in x.
+  - The 4 patch rings are the orbicularis loops.
+  - Clean-up: deleted 2 orphan pieces of the old rim (5 and 7 faces) and
+    welded one coincident vertex pair. A 7 mm sphere at each outer corner,
+    where the side of the face turns away and the rings folded, was
+    smoothed (Laplacian × 10).
+  - Seated only the central rim (within 9 mm of the ball's front) on the
+    ball, with a 0.8 mm offset and a 5 mm falloff. The corners stay on the
+    skin.
+  - `rim_rings` on these rims was not kept. Pressing outward at the sharp
+    almond corners crossed the patch's own rings, giving 4 degenerate faces
+    and a 4 mm ripple max of 176°. Its outward direction is unstable at a
+    sharp corner, and it is not needed after `outline_patch`, which lays
+    the rings itself. (d: `rim_rings` holds on a round hole, not on a
+    pointed one)
+  - Gate: 3 open loops (neck and two eyes), seams OK. The 4 mm ripple max
+    is 47.5°, the same as f1. Masked ripple 4/8/16/32 mm: 4.7/7.6/14.6/15.6.
+  - Gaps: small kinks at the outer corners; a pocket at the inner corner,
+    where the rim stands in front of the ball's edge; no lid thickness or
+    corner folds yet.
 - **Stacked CI (6:00 AM AEDT):** stacked PRs do get CI (`pull_request`, no
   branch filter).
   - `lint-from-master` failed on `document.rs` over 100 KiB from #453
