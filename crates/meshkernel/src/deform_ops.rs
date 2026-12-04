@@ -329,7 +329,9 @@ impl Mesh {
             .iter()
             .filter_map(|v| {
                 let d = length(sub(self.model.vertices[v], centre));
-                tip.weight(d, radius).map(|w| (*v, w))
+                tip.weight(d, radius)
+                    .map(|w| (*v, w * self.freedom(*v)))
+                    .filter(|(_, w)| *w > 0.0)
             })
             .collect();
         if under.is_empty() {

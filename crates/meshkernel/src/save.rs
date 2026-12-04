@@ -144,11 +144,32 @@ fn mesh_value(mesh: &Mesh) -> Value {
             ("slots".to_owned(), slots_value(mesh)),
             ("references".to_owned(), array(references)),
             ("multires".to_owned(), multires),
+            ("mask".to_owned(), mask_value(mesh)),
             ("next_vertex".to_owned(), id(mesh.next_vertex)),
             ("next_face".to_owned(), id(mesh.next_face)),
         ]);
     }
     out
+}
+
+fn mask_value(mesh: &Mesh) -> Value {
+    array(
+        mesh.mask
+            .iter()
+            .map(|(v, m)| array(vec![id(*v), float(*m)]))
+            .collect(),
+    )
+}
+
+/// The mask, absent from files saved before it existed.
+fn mask_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
+    if value.get("mask").is_some() {
+        for pair in list(value, "mask")? {
+            let r = row(pair, 2)?;
+            mesh.mask.insert(whole(&r[0])?, number(&r[1])?);
+        }
+    }
+    Ok(())
 }
 
 fn slots_value(mesh: &Mesh) -> Value {
@@ -491,6 +512,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
             rest: points(mr, "rest")?,
         }),
     };
+    mask_from(value, mesh)?;
     mesh.next_vertex = value.get("next_vertex").map_or(Ok(1), whole)?;
     mesh.next_face = value.get("next_face").map_or(Ok(1), whole)?;
     Ok(())

@@ -612,6 +612,52 @@ fn vec3(value: &Value, key: &str, default: [f64; 3]) -> Result<[f64; 3], String>
     }
 }
 
+/// The paint mask commands; each replies with the mask's count and mean.
+fn mask_command(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Value, String> {
+    let mut touched = 0;
+    match name {
+        "mask_paint" => {
+            only(
+                command,
+                &[
+                    "command", "center", "radius", "value", "strength", "falloff", "curve",
+                    "feather",
+                ],
+            )?;
+            touched = mesh.mask_paint(
+                vec3(command, "center", [0.0; 3])?,
+                number(command, "radius", 0.0)?,
+                number(command, "value", 1.0)?,
+                number(command, "strength", 1.0)?,
+                &tip_of(command)?,
+            )?;
+        }
+        "mask_selection" => {
+            only(command, &["command", "value"])?;
+            touched = mesh.mask_selection(number(command, "value", 1.0)?)?;
+        }
+        "mask_invert" => {
+            only(command, &["command"])?;
+            mesh.mask_invert();
+        }
+        "mask_blur" => {
+            only(command, &["command", "repeat"])?;
+            mesh.mask_blur(count(command, "repeat", 1)?)?;
+        }
+        "mask_clear" => {
+            only(command, &["command"])?;
+            mesh.mask.clear();
+        }
+        _ => only(command, &["command"])?,
+    }
+    let (masked, mean) = mesh.mask_info();
+    Ok(object([
+        ("touched", size(touched)),
+        ("masked", size(masked)),
+        ("mean", float(mean)),
+    ]))
+}
+
 /// A brush tip from `falloff` (with `curve` for custom) and `feather`.
 fn tip_of(command: &Value) -> Result<crate::tip::Tip, String> {
     let curve: Option<Vec<f64>> = match command.get("curve") {
@@ -1346,6 +1392,8 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             )?;
             object([("touched", size(touched))])
         }
+        "mask_paint" | "mask_selection" | "mask_invert" | "mask_blur" | "mask_clear"
+        | "mask_info" => mask_command(mesh, name, command)?,
         "reference_set" => {
             only(
                 command,

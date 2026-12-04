@@ -236,7 +236,7 @@ impl Mesh {
                     continue;
                 }
                 let mean = crate::vec3::centroid(&points);
-                let mut step = scale(sub(mean, p), factor);
+                let mut step = scale(sub(mean, p), factor * self.freedom(*v));
                 if let Some(n) = normals.get(v) {
                     step = crate::deform_ops::along_surface(step, *n);
                 }
