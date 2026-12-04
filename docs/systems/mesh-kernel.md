@@ -48,6 +48,8 @@ After each operation a closed mesh is still closed and consistently wound. The t
 
 `expect_revision`, the journal (author, command names, revision before and after) and `mesh_doc_undo` work as for the other kind. Undo gives back an exact copy of the mesh as it was before the last edit, up to 64 edits deep, and it is itself journaled. It is a linear undo for the document, not the per-change inverse the plan reaches for later.
 
+`mesh_doc_place` draws an open native mesh, or a mesh asset whose parts name open native meshes, in the scene. The reply is the scene handle, the source `mesh_doc:<name>` (the inspector's Open mesh button reads the document from `Model::document`), the triangle count and the box. The renderer draws it through the normal mesh path and uploads again when the document's revision moves. The editor can pick and select the row, and a move there moves the drawing. The placement is live only: `Scene::saved_models` leaves these rows out, so they are not written into the saved scene or a `.gsrc` source. Loading a different scene drops it; rebuilding the same scene's world puts it back while the document stays open. A mesh-workbench workspace cannot be placed.
+
 ## Not yet
 
 - A curved corner cap (a rounded bevel's cap is flat), a bevel that ends mid-surface, a bevel by vertex or by width per edge, bridge, merge by selection, and the rest of the modelling list.

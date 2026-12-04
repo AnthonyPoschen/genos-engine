@@ -69,7 +69,7 @@ pub use lighting::{
     RESTIR_SPATIAL_RADIUS, RESTIR_SPLIT_PASSES,
 };
 pub use menu::{parse_focus_policy, parse_menu_visible, FocusPolicy, MenuCli, MenuSettings};
-pub use model::{Model, ModelClip, ModelJoint, ModelMaterial, ModelSlot};
+pub use model::{Model, DOCUMENT_SOURCE, ModelClip, ModelJoint, ModelMaterial, ModelSlot};
 pub use transform::{world_matrices, yaw_about_y, LocalTransform};
 pub use particles::{
     apply_particle_arg, particle_flag_needs_value, ParticleCli, ParticleEnv, ParticleLight,
