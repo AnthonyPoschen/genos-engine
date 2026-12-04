@@ -23,9 +23,21 @@ pub(crate) struct SculptIndex {
     /// A box holding every vertex (grown as vertices move).
     lo: V3,
     hi: V3,
-    /// At least the widest face (largest distance between two of its
-    /// corners): measured when built, and raised by each dab's faces.
-    widest: f64,
+    /// Each face filed under every cell its bounding box touches, so a
+    /// point on a face always finds it in the point's own cell.
+    face_grid: HashMap<[u64; 3], Vec<u64>>,
+    /// The cell range each face is filed under.
+    face_cells: BTreeMap<u64, ([f64; 3], [f64; 3])>,
+    /// Faces spanning more than [`MOST_CELLS`] cells: kept out of the grid
+    /// and offered to every query instead.
+    big: BTreeSet<u64>,
+}
+
+/// The most cells one face is filed under before it counts as big.
+const MOST_CELLS: f64 = 64.0;
+
+fn count(range: ([f64; 3], [f64; 3])) -> f64 {
+    (0..3).map(|k| range.1[k] - range.0[k] + 1.0).product()
 }
 
 /// A grid cell: each coordinate's floor in cell units, as whole-valued
@@ -53,19 +65,28 @@ fn steps(lo: f64, hi: f64) -> impl Iterator<Item = f64> {
         .filter(move |x| *x <= hi)
 }
 
-/// The largest distance between two corners of a face.
-fn diameter(mesh: &Mesh, corners: &[u64]) -> f64 {
-    let points: Vec<V3> = corners
-        .iter()
-        .filter_map(|c| mesh.model.vertices.get(c).copied())
-        .collect();
-    let mut out: f64 = 0.0;
-    for (i, p) in points.iter().enumerate() {
-        for q in &points[i + 1..] {
-            out = out.max(length(sub(*p, *q)));
+/// The range of cells a face's bounding box touches, padded a hair so a
+/// point on a cell wall lands on both sides.
+fn face_box(mesh: &Mesh, corners: &[u64], cell: f64) -> ([f64; 3], [f64; 3]) {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in corners.iter().filter_map(|c| mesh.model.vertices.get(c)) {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
         }
     }
-    out
+    let pad = cell * 1e-6;
+    (
+        floors(sub(lo, [pad; 3]), cell),
+        floors(add(hi, [pad; 3]), cell),
+    )
+}
+
+/// Every cell key from `lo` to `hi`.
+fn cells(lo: [f64; 3], hi: [f64; 3]) -> impl Iterator<Item = [u64; 3]> {
+    steps(lo[0], hi[0]).flat_map(move |x| {
+        steps(lo[1], hi[1]).flat_map(move |y| steps(lo[2], hi[2]).map(move |z| key([x, y, z])))
+    })
 }
 
 impl SculptIndex {
@@ -82,9 +103,19 @@ impl SculptIndex {
         }
         let mut vertex_faces: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         let mut neighbours: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-        let mut widest: f64 = 0.0;
+        let mut face_grid: HashMap<[u64; 3], Vec<u64>> = HashMap::new();
+        let mut face_cells = BTreeMap::new();
+        let mut big = BTreeSet::new();
         for (&face, corners) in &mesh.model.faces {
-            widest = widest.max(diameter(mesh, corners));
+            let range = face_box(mesh, corners, cell);
+            if count(range) > MOST_CELLS {
+                big.insert(face);
+            } else {
+                for c in cells(range.0, range.1) {
+                    face_grid.entry(c).or_default().push(face);
+                }
+            }
+            face_cells.insert(face, range);
             for (i, &a) in corners.iter().enumerate() {
                 vertex_faces.entry(a).or_default().push(face);
                 let b = corners[(i + 1) % corners.len()];
@@ -103,7 +134,9 @@ impl SculptIndex {
             neighbours,
             lo,
             hi,
-            widest,
+            face_grid,
+            face_cells,
+            big,
         }
     }
 
@@ -132,12 +165,27 @@ impl SculptIndex {
         out
     }
 
-    /// Faces a ray from `origin` along unit `dir` could meet: those with a
-    /// corner within the widest face of the line. The line is sampled every
-    /// half cell across the mesh's bounds, and each sample gathers vertices
-    /// within the widest face plus a quarter cell, which covers every point
-    /// of the line in between.
-    fn faces_near_ray(&self, mesh: &Mesh, origin: V3, dir: V3) -> BTreeSet<u64> {
+    /// Faces filed in any cell within `r` of `p` (a cube), ascending.
+    fn faces_around(&self, p: V3, r: f64) -> BTreeSet<u64> {
+        let (lo, hi) = (
+            floors(sub(p, [r; 3]), self.cell),
+            floors(add(p, [r; 3]), self.cell),
+        );
+        let mut out: BTreeSet<u64> = cells(lo, hi)
+            .filter_map(|c| self.face_grid.get(&c))
+            .flatten()
+            .copied()
+            .collect();
+        out.extend(self.big.iter().copied());
+        out
+    }
+
+    /// Faces a ray from `origin` along unit `dir` could meet. A hit lies on
+    /// the line inside the mesh's bounds, and its face is filed in the hit's
+    /// cell. The line is sampled every half cell, so each point of it is
+    /// within a quarter cell of a sample, inside the sample's cell or a
+    /// neighbour; each sample gathers its cell and the 26 around it.
+    fn faces_near_ray(&self, origin: V3, dir: V3) -> BTreeSet<u64> {
         let (lo, hi) = (self.lo, self.hi);
         // Where the line crosses the bounding box (slab test).
         let (mut enter, mut leave) = (0.0f64, f64::INFINITY);
@@ -156,18 +204,54 @@ impl SculptIndex {
             return BTreeSet::new();
         }
         let step = self.cell * 0.5;
-        let reach = self.widest + step * 0.5;
-        let mut found = BTreeSet::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut found = self.big.clone();
         let mut t = enter;
         loop {
-            let at = add(origin, scale(dir, t.min(leave)));
-            found.extend(self.within(mesh, at, reach));
+            let at = floors(add(origin, scale(dir, t.min(leave))), self.cell);
+            for c in cells(sub(at, [1.0; 3]), add(at, [1.0; 3])) {
+                if seen.insert(c) {
+                    if let Some(faces) = self.face_grid.get(&c) {
+                        found.extend(faces.iter().copied());
+                    }
+                }
+            }
             if t >= leave {
                 break;
             }
             t += step;
         }
-        self.faces_of(found.iter())
+        found
+    }
+
+    /// Refile faces whose corners moved.
+    fn refile(&mut self, mesh: &Mesh, faces: &BTreeSet<u64>) {
+        for &face in faces {
+            let Some(corners) = mesh.model.faces.get(&face) else {
+                continue;
+            };
+            let now = face_box(mesh, corners, self.cell);
+            let Some(was) = self.face_cells.insert(face, now) else {
+                continue;
+            };
+            if was == now {
+                continue;
+            }
+            if !self.big.remove(&face) {
+                for c in cells(was.0, was.1) {
+                    if let Some(ids) = self.face_grid.get_mut(&c) {
+                        ids.retain(|f| *f != face);
+                    }
+                }
+            }
+            if count(now) > MOST_CELLS {
+                self.big.insert(face);
+            } else {
+                for c in cells(now.0, now.1) {
+                    self.face_grid.entry(c).or_default().push(face);
+                }
+            }
+        }
     }
 
     /// Keep a moved vertex in the right cell.
@@ -306,9 +390,8 @@ impl Mesh {
             ix.moved(v, p, to);
             self.model.vertices.insert(v, to);
         }
-        for face in ix.faces_of(under.keys()) {
-            ix.widest = ix.widest.max(diameter(self, &self.model.faces[&face]));
-        }
+        let touched = ix.faces_of(under.keys());
+        ix.refile(self, &touched);
         Ok(under.len())
     }
 
@@ -323,7 +406,7 @@ impl Mesh {
         self.index_for(index, cell);
         let ix = index.as_ref()?;
         let (origin, dir) = self.ray_toward(point, toward)?;
-        self.raycast_faces(origin, dir, ix.faces_near_ray(self, origin, dir))
+        self.raycast_faces(origin, dir, ix.faces_near_ray(origin, dir))
     }
 
     /// The nearest surface point, through the index; the same point the plain
@@ -338,52 +421,38 @@ impl Mesh {
         let Some(ix) = index.as_ref() else {
             return point;
         };
-        // The nearest vertex bounds the nearest surface point.
+        // Any face with a point within r of `point` has its box in the cube
+        // of half-size r, so once the best found is within r it is the best.
+        let span = length(sub(ix.hi, ix.lo)) + length(sub(point, ix.lo));
         let mut reach = ix.cell;
-        let span = self
-            .model
-            .vertices
-            .values()
-            .next()
-            .map_or(0.0, |p| length(sub(*p, point)));
-        let nearest_vertex = loop {
-            let found = ix.within(self, point, reach);
-            if let Some(d) = found
-                .iter()
-                .filter_map(|v| self.model.vertices.get(v))
-                .map(|q| length(sub(*q, point)))
-                .min_by(f64::total_cmp)
-            {
-                break Some(d);
-            }
-            if reach > span {
-                break None;
-            }
-            reach *= 2.0;
-        };
-        let Some(d) = nearest_vertex else {
-            return self.nearest_surface(point);
-        };
-        // A triangle with a point within d has a corner within d plus the
-        // widest face.
-        let candidates = ix.within(self, point, d + ix.widest);
-        let mut best = point;
-        let mut best_d = f64::INFINITY;
-        for face in ix.faces_of(candidates.iter()) {
-            let pts: Vec<V3> = self.model.faces[&face]
-                .iter()
-                .filter_map(|v| self.model.vertices.get(v).copied())
-                .collect();
-            for k in 1..pts.len().saturating_sub(1) {
-                let q = closest_on_triangle(point, [pts[0], pts[k], pts[k + 1]]);
-                let dq = length(sub(q, point));
-                if dq < best_d {
-                    best_d = dq;
-                    best = q;
+        loop {
+            let (mut best, mut best_d) = (point, f64::INFINITY);
+            for face in ix.faces_around(point, reach) {
+                let pts: Vec<V3> = self.model.faces[&face]
+                    .iter()
+                    .filter_map(|v| self.model.vertices.get(v).copied())
+                    .collect();
+                for k in 1..pts.len().saturating_sub(1) {
+                    let q = closest_on_triangle(point, [pts[0], pts[k], pts[k + 1]]);
+                    let dq = length(sub(q, point));
+                    if dq < best_d {
+                        best_d = dq;
+                        best = q;
+                    }
                 }
             }
+            if best_d <= reach {
+                return best;
+            }
+            if reach > span {
+                return self.nearest_surface(point);
+            }
+            reach = if best_d.is_finite() {
+                best_d
+            } else {
+                reach * 2.0
+            };
         }
-        best
     }
 }
 
@@ -463,6 +532,44 @@ mod tests {
         );
         let b = plain.brush(Brush::Draw, [0.0, 0.0, 1.0], 0.5, 0.05, [0.0; 3]);
         assert_eq!(a, b);
+        assert_eq!(fast.model.vertices, plain.model.vertices);
+    }
+
+    /// Faces far wider than a cell (a coarse sphere, cells a twentieth of a
+    /// face), moved about by grabs: rays and nearest points still match the
+    /// plain scans.
+    #[test]
+    fn faces_wider_than_a_cell_are_still_found() {
+        let mut fast = primitives::uv_sphere(1.0, 16, 12).unwrap_or_default();
+        let mut plain = fast.clone();
+        let mut index: Option<SculptIndex> = None;
+        let mut seed = 5;
+        for round in 0..80 {
+            let r = [
+                splitmix(&mut seed),
+                splitmix(&mut seed),
+                splitmix(&mut seed),
+            ];
+            let point = [r[0] * 1.5, r[1] * 1.5, r[2] * 1.5];
+            let toward = [r[1] - 0.1, r[2], r[0] + 0.4];
+            assert_eq!(
+                fast.cast_toward_indexed(&mut index, point, toward, 0.02),
+                plain.cast_toward(point, toward),
+                "ray, round {round}"
+            );
+            let near = plain.nearest_surface(point);
+            assert_eq!(
+                fast.nearest_surface_indexed(&mut index, point, 0.02),
+                near,
+                "nearest, round {round}"
+            );
+            if round % 4 == 0 {
+                let dab = (Brush::Grab, near, 0.5, 1.0, [r[2] * 0.2, 0.1, r[0] * 0.2]);
+                let a = fast.brush_indexed(&mut index, dab);
+                let b = plain.brush(dab.0, dab.1, dab.2, dab.3, dab.4);
+                assert_eq!(a, b, "touched, round {round}");
+            }
+        }
         assert_eq!(fast.model.vertices, plain.model.vertices);
     }
 }
