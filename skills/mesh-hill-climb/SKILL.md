@@ -19,7 +19,7 @@ description: Use when improving a mesh in rounds against reference silhouettes. 
 2. Choose one intent, for example "move the neck back", "narrow the cranium" or "pull the chin in".
 3. Send it as one batch, so one undo takes it back.
 4. Rescore the whole figure and the zoomed regions.
-5. Keep the change if the score rose, or if it fell slightly but the critique improved. Otherwise undo it.
+5. Keep the change if the score rose, or if it fell slightly but the critique improved. Otherwise undo it. A score only decides keep-or-revert for this one change; it never says the mesh is good. Render and critique (`mesh-critique`) every round anyway.
 6. Log the round: number, intent, calls, IoU per view and region, and the screenshot path.
 
 ## What moves the score
@@ -34,6 +34,8 @@ description: Use when improving a mesh in rounds against reference silhouettes. 
 
 ## Check landmarks before carving
 
+**The landmark detector is untrusted** (see `docs/systems/mesh-grading.md`): on a real head scan it misplaced the nose and mouth by over half the figure height and on another it read the hairline as the eyes. Treat each landmark as a hint and confirm it on a zoomed render before moving anything; never move a feature by `delta_world` alone.
+
 Before the first carve and after any proportion change, run `reference_detail` on the front view in a face window (for a head-and-neck sheet, `[-0.3, 0.4, 0.3, 1.0]`) and read `landmarks`: the eyes, nose base, mouth and chin heights in the reference and the mesh. `delta` above 0 means the mesh's feature sits too high, and `delta_world` is how far to move it.
 
 - Put each feature at the reference's height before carving it. When several deltas share a sign, the face is too short or too long: fix that on the low level (`multires_level low`, move the lower face with a proportional radius) and let the carving follow. In head rerun 2 that one low-level move added 0.07 to the profile IoU, more than any carving round.
@@ -47,6 +49,10 @@ Before the first carve and after any proportion change, run `reference_detail` o
 
 - Block out proportions on the low mesh first. Then `multires_add` with 2 or 3 levels, and carve on the high level with `brush_stroke` along short paths, with a seed. For paired features (eyes, brows, nostrils, ears, cheekbones), stroke one side with `mirror: "x"`. Don't mirror a stroke that already crosses the middle, such as the mouth line: near the middle it would carve twice. Go back to `multires_level low` for proportion fixes: the carved detail follows.
 - A topology edit on the low level (extrude, loop cut) blocks the way back up. Finish topology before you add the level.
+
+## Which grade checks to trust
+
+`grade` with a pack (`grade_packs` lists them) runs validated checks on named regions and says how far each is trusted. Act only on checks marked trusted in the reply, and only for what they claim: `silhouette_*` for the outline, `lid_coverage`, `lips_attached` and `eye_loops` for structure, `chin_projection` for the chin. Surface relief, feature matches, proportion rows and landmarks are not trusted yet: read their numbers as hints and decide with a render. A passing grade never replaces the critique.
 
 ## Limits
 
