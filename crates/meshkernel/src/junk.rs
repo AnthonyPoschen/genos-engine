@@ -8,7 +8,9 @@
 //! - **Sliver:** a triangle (each fan triangle of a polygon) whose smallest
 //!   corner angle is under `sliver_deg`.
 //! - **Fold:** an edge whose two faces' normals differ by more than
-//!   `fold_deg`: a spike, a flipped face or a crumpled rim.
+//!   `fold_deg`: a spike, a flipped face or a crumpled rim. With
+//!   `skip_intended` (opt-in) a fold edge marked as an intended crease
+//!   (`feature_mark`) is counted in `intended` instead.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,6 +51,9 @@ pub struct JunkReport {
     pub degenerate: usize,
     pub slivers: usize,
     pub folds: usize,
+    /// Fold edges passed over because they are marked intended creases
+    /// (only with `skip_intended`).
+    pub intended: usize,
     /// The worst first: degenerate, then folds by turn, then slivers by angle.
     pub worst: Vec<Junk>,
 }
@@ -81,7 +86,7 @@ impl Mesh {
     ///
     /// # Errors
     /// A `sliver_deg` outside 0 to 60 or a `fold_deg` outside 0 to 180.
-    pub fn junk_report(&self, scope: &BTreeSet<u64>, sliver_deg: f64, fold_deg: f64, top: usize) -> Result<JunkReport, String> {
+    pub fn junk_report(&self, scope: &BTreeSet<u64>, sliver_deg: f64, fold_deg: f64, top: usize, skip_intended: bool) -> Result<JunkReport, String> {
         if !(0.0..=60.0).contains(&sliver_deg) {
             return Err("sliver_deg is 0 to 60".into());
         }
@@ -135,7 +140,9 @@ impl Mesh {
             let [first, second] = faces.as_slice() else { continue };
             let (Some(n1), Some(n2)) = (normals.get(first), normals.get(second)) else { continue };
             let turn = dot(*n1, *n2).clamp(-1.0, 1.0).acos().to_degrees();
-            if turn > fold_deg {
+            if turn > fold_deg && skip_intended && self.feature_lines.contains(edge) {
+                report.intended += 1;
+            } else if turn > fold_deg {
                 let (Some(a), Some(b)) = (self.model.vertices.get(&edge[0]), self.model.vertices.get(&edge[1])) else { continue };
                 report.folds += 1;
                 report.worst.push(Junk { kind: "fold", face: *first, other: Some(*second), at: [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1]), f64::midpoint(a[2], b[2])], deg: turn });

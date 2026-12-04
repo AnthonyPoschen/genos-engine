@@ -80,3 +80,37 @@ fn bad_thresholds_and_no_scope_are_refused() {
         assert!(err.contains(says), "{text}: {err}");
     }
 }
+
+/// A sheet folded 130° along x = 0 with half the crease marked intended.
+fn creased() -> (Mesh, String) {
+    let mut mesh = sheet();
+    let turn = 130_f64.to_radians();
+    for p in mesh.model.vertices.values_mut() {
+        if p[0] > 1e-9 {
+            *p = [p[0] * turn.cos(), p[0] * turn.sin(), p[2]];
+        }
+    }
+    let mut line: Vec<(f64, u64)> = mesh.model.vertices.iter().filter(|(_, p)| p[0].abs() < 1e-9 && p[1].abs() < 1e-9).map(|(v, p)| (p[2], *v)).collect();
+    line.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let marked: Vec<String> = line.windows(2).take(5).map(|w| format!("[{},{}]", w[0].1, w[1].1)).collect();
+    (mesh, format!(r#"{{"command":"feature_mark","edges":[{}]}}"#, marked.join(",")))
+}
+
+fn creased_report(skip: bool) -> Value {
+    let (mesh, mark) = creased();
+    let mut docs = Documents::new();
+    docs.open("j", mesh).ok();
+    let text = format!(r#"[{mark},{{"command":"select_mode","mode":"vertex"}},{{"command":"select","by":"all"}},{{"command":"junk_report","skip_intended":{skip}}}]"#);
+    let reply = docs.execute("j", "agent", &parse(&text).unwrap_or(Value::Null), None).unwrap_or_else(|e| panic!("{e}"));
+    reply.get("replies").and_then(Value::as_array).and_then(|r| r.last()).cloned().unwrap_or(Value::Null)
+}
+
+#[test]
+fn marked_crease_edges_are_skipped_only_when_asked() {
+    let all = creased_report(false);
+    assert_eq!(n(&all, "folds"), 10.0, "every crease edge is a fold by default: {all:?}");
+    assert_eq!(n(&all, "intended_skipped"), 0.0);
+    let skipped = creased_report(true);
+    assert_eq!(n(&skipped, "folds"), 5.0, "the unmarked half is still flagged: {skipped:?}");
+    assert_eq!(n(&skipped, "intended_skipped"), 5.0, "{skipped:?}");
+}

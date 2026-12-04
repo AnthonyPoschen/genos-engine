@@ -643,7 +643,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             reply
         }
         "junk_report" => {
-            only(command, &["command", "all", "part", "sliver_deg", "fold_deg", "top"])?;
+            only(command, &["command", "all", "part", "sliver_deg", "fold_deg", "top", "skip_intended"])?;
             let scope: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) {
                 std::collections::BTreeSet::new()
             } else if let Some(name) = command.get("part").and_then(Value::as_str) {
@@ -654,7 +654,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 mesh.selection.vertices.clone()
             };
             let top = usize::try_from(count(command, "top", 12)?).unwrap_or(12);
-            let found = mesh.junk_report(&scope, number(command, "sliver_deg", 10.0)?, number(command, "fold_deg", 100.0)?, top)?;
+            let found = mesh.junk_report(&scope, number(command, "sliver_deg", 10.0)?, number(command, "fold_deg", 100.0)?, top, command.get("skip_intended").and_then(Value::as_bool) == Some(true))?;
             let worst: Vec<Value> = found
                 .worst
                 .iter()
@@ -673,6 +673,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("degenerate", size(found.degenerate)),
                 ("slivers", size(found.slivers)),
                 ("folds", size(found.folds)),
+                ("intended_skipped", size(found.intended)),
                 ("worst", array(worst)),
             ])
         }
