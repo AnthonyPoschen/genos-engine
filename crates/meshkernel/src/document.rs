@@ -135,8 +135,16 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
             changed(&mesh.loop_cut([a, b], number(command, "position", 0.5)?)?)
         }
         "bevel_edges" => {
-            only(command, &["command", "edges", "width"])?;
-            changed(&mesh.bevel_edges(&edge_pairs(command, "edges")?, number(command, "width", 0.0)?)?)
+            only(command, &["command", "edges", "width", "segments", "profile"])?;
+            let segments = usize::try_from(count(command, "segments", 1)?).unwrap_or(usize::MAX);
+            let change = mesh.bevel_rounded(&edge_pairs(command, "edges")?, number(command, "width", 0.0)?, segments, number(command, "profile", 0.5)?)?;
+            let found = genos_meshcheck::topology::check(&mesh.model);
+            let mut reply = changed(&change);
+            if let Value::Object(pairs) = &mut reply {
+                let failures = found.failures().iter().map(|f| Value::String(f.clone())).collect();
+                pairs.push(("check".to_owned(), object([("failures", array(failures)), ("boundary_edges", size(found.boundary_edges)), ("non_manifold_edges", size(found.non_manifold_edges.len())), ("degenerate_faces", size(found.degenerate_faces.len())), ("faces", size(found.faces))])));
+            }
+            reply
         }
         other => return Err(format!("{other} is not a native command")),
     };
