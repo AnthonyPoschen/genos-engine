@@ -26,11 +26,19 @@ description: Use when improving a mesh in rounds against reference silhouettes. 
 
 - Proportions first: scale the main mass per axis about a pivot, and extrude the big secondary masses (the neck from a skull). On a sphere-to-head start, this took front IoU from 0.51 to 0.91 and side from 0.59 to 0.84 in two rounds.
 - Then profile features with small `brush grab` strokes (radius 0.02 to 0.04 head units) in the side window: brow, nose, lips, chin, under the jaw.
-- Several grab strokes at one spot stack into a beak. Check the zoomed PNG after each stroke, and use `brush smooth` on the region.
+- Several grab strokes at one spot stack into a beak. Check the zoomed PNG after each stroke.
+- **Smooth after each group of grab or draw strokes.** A broad grab leaves a crescent ring at its edge, and a draw followed by a low-level move can leave a thin flange (a lip that sticks out like a shelf). End every group with a `brush_stroke` of kind `smooth`, strength 0.5 to 0.8, along the same path. In head rerun 2 that one stroke fixed both faults and raised the profile IoU.
+
+## Check landmarks before carving
+
+Before the first carve and after any proportion change, run `reference_detail` on the front view in a face window (for a head-and-neck sheet, `[-0.3, 0.4, 0.3, 1.0]`) and read `landmarks`: the eyes, nose base, mouth and chin heights in the reference and the mesh. `delta` above 0 means the mesh's feature sits too high, and `delta_world` is how far to move it.
+
+- Put each feature at the reference's height before carving it. When several deltas share a sign, the face is too short or too long: fix that on the low level (`multires_level low`, move the lower face with a proportional radius) and let the carving follow. In head rerun 2 that one low-level move added 0.07 to the profile IoU, more than any carving round.
+- A landmark with a strength under about 0.03 is a guess. On a mesh that has no carved mouth yet, carve a light crease at the reference's height first, then read the landmark again.
 
 ## Sculpting detail
 
-- Block out proportions on the low mesh first. Then `multires_add` with 2 or 3 levels, and carve on the high level with `brush_stroke` along short paths, with a seed. Go back to `multires_level low` for proportion fixes: the carved detail follows.
+- Block out proportions on the low mesh first. Then `multires_add` with 2 or 3 levels, and carve on the high level with `brush_stroke` along short paths, with a seed. For paired features (eyes, brows, nostrils, ears, cheekbones), stroke one side with `mirror: "x"`. Don't mirror a stroke that already crosses the middle, such as the mouth line: near the middle it would carve twice. Go back to `multires_level low` for proportion fixes: the carved detail follows.
 - A topology edit on the low level (extrude, loop cut) blocks the way back up. Finish topology before you add the level.
 
 ## Limits
