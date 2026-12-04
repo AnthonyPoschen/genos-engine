@@ -600,6 +600,33 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             }
             reply
         }
+        "lid_open" => {
+            only(command, &["command", "ball", "width", "height", "offset", "falloff", "corner", "center", "facing"])?;
+            let ball = command.get("ball").and_then(Value::as_str).ok_or("lid_open needs ball, the eyeball part")?;
+            let (Some(width), Some(height)) = (command.get("width").and_then(Value::as_f64), command.get("height").and_then(Value::as_f64)) else {
+                return Err("lid_open needs width and height: the opening seen along the gaze, in world units".into());
+            };
+            let ask = crate::lid::LidOpen {
+                ball: ball.to_owned(),
+                width,
+                height,
+                offset: number(command, "offset", 0.0008)?,
+                falloff: number(command, "falloff", 0.008)?,
+                corner: number(command, "corner", 0.3)?,
+                center: if command.get("center").is_some() { Some(vec3(command, "center", [0.0; 3])?) } else { None },
+                facing: if command.get("facing").is_some() { Some(vec3(command, "facing", [0.0; 3])?) } else { None },
+            };
+            let done = mesh.open_lid(&ask)?;
+            let mut reply = with_selection(mesh, &none);
+            if let Value::Object(pairs) = &mut reply {
+                pairs.push(("rim".into(), size(done.rim)));
+                pairs.push(("skin_moved".into(), size(done.skin_moved)));
+                pairs.push(("width".into(), float(done.width)));
+                pairs.push(("height".into(), float(done.height)));
+                pairs.push(("off_ball".into(), float(done.off_ball)));
+            }
+            reply
+        }
         "select_subdivide" => {
             only(command, &["command"])?;
             let change = mesh.subdivide_selection()?;

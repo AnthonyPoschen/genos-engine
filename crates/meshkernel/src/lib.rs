@@ -27,6 +27,7 @@ mod edit;
 mod extrude;
 pub mod features;
 pub mod landmarks;
+pub mod lid;
 pub mod layers;
 mod local_subdivide;
 pub mod loop_profile;
