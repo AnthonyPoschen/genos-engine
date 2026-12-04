@@ -142,6 +142,23 @@ impl Mesh {
     /// # Errors
     /// Nothing selected, an unknown part, or a part with no faces.
     pub fn shrinkwrap(&mut self, target: &str, offset: f64) -> Result<usize, String> {
+        self.shrinkwrap_along(target, offset, None)
+    }
+
+    /// Shrinkwrap along `direction`: each selected vertex moves along that
+    /// line (either way) to the nearest point where it meets the target, so
+    /// a move made before the wrap (a lid raised, a panel slid) is kept
+    /// across the line. A vertex whose line misses the target stays. With
+    /// no direction, the nearest surface point, as `shrinkwrap`.
+    ///
+    /// # Errors
+    /// Nothing selected, an unknown part, a part with no faces, or a
+    /// direction of zero length.
+    pub fn shrinkwrap_along(&mut self, target: &str, offset: f64, direction: Option<V3>) -> Result<usize, String> {
+        let direction = match direction {
+            Some(d) => Some(unit(d).ok_or("the direction has a length")?),
+            None => None,
+        };
         let chosen = self.selected_or_error()?;
         let members = self.part_vertices(target, true)?;
         let mut tris: Vec<([V3; 3], V3)> = Vec::new();
@@ -166,10 +183,17 @@ impl Mesh {
         let mut moved = 0;
         for v in chosen.into_iter().filter(|v| !members.contains(v)) {
             let p = self.position(v)?;
-            let best = tris
-                .iter()
-                .map(|(t, n)| (closest_on_triangle(p, *t), *n))
-                .min_by(|a, b| length(sub(a.0, p)).total_cmp(&length(sub(b.0, p))));
+            let best = match direction {
+                None => tris
+                    .iter()
+                    .map(|(t, n)| (closest_on_triangle(p, *t), *n))
+                    .min_by(|a, b| length(sub(a.0, p)).total_cmp(&length(sub(b.0, p)))),
+                Some(d) => tris
+                    .iter()
+                    .filter_map(|(t, n)| line_hit(p, d, *t).map(|s| (add(p, scale(d, s)), *n, s.abs())))
+                    .min_by(|a, b| a.2.total_cmp(&b.2))
+                    .map(|(q, n, _)| (q, n)),
+            };
             if let Some((q, n)) = best {
                 self.model.vertices.insert(v, add(q, scale(n, offset)));
                 moved += 1;
@@ -190,13 +214,14 @@ impl Mesh {
         target: &str,
         offset: f64,
         radius: f64,
+        direction: Option<V3>,
     ) -> Result<usize, String> {
         if !(radius > 0.0 && radius.is_finite()) {
             return Err("the falloff radius is above 0".into());
         }
         let before = self.model.vertices.clone();
         let chosen = self.selected_or_error()?;
-        let moved = self.shrinkwrap(target, offset)?;
+        let moved = self.shrinkwrap_along(target, offset, direction)?;
         let members = self.part_vertices(target, true)?;
         let shifts: Vec<(V3, V3)> = chosen
             .iter()
@@ -509,4 +534,27 @@ impl Mesh {
         }
         Ok(under.len())
     }
+}
+
+/// Where the line `from + s·along` meets triangle `tri`, as `s` (either sign).
+fn line_hit(from: V3, along: V3, tri: [V3; 3]) -> Option<f64> {
+    let (e1, e2) = (sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+    let cross = |x: V3, y: V3| [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+    let ph = cross(along, e2);
+    let det = dot(e1, ph);
+    if det.abs() < 1e-14 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let rel = sub(from, tri[0]);
+    let bu = inv * dot(rel, ph);
+    if !(-1e-9..=1.0 + 1e-9).contains(&bu) {
+        return None;
+    }
+    let qv = cross(rel, e1);
+    let bw = inv * dot(along, qv);
+    if bw < -1e-9 || bu + bw > 1.0 + 1e-9 {
+        return None;
+    }
+    Some(inv * dot(e2, qv))
 }

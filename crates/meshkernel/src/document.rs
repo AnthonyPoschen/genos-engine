@@ -1752,13 +1752,18 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             with_selection(mesh, &change)
         }
         "select_shrinkwrap" => {
-            only(command, &["command", "target", "offset", "falloff"])?;
+            only(command, &["command", "target", "offset", "falloff", "direction"])?;
             let (target, offset) = (text(command, "target")?, number(command, "offset", 0.0)?);
+            let direction = match command.get("direction") {
+                Some(_) => Some(vec3(command, "direction", [0.0; 3])?),
+                None => None,
+            };
             let moved = match command.get("falloff") {
                 Some(_) => {
-                    mesh.shrinkwrap_blend(target, offset, number(command, "falloff", 0.0)?)?
+                    let falloff = number(command, "falloff", 0.0)?;
+                    mesh.shrinkwrap_blend(target, offset, falloff, direction)?
                 }
-                None => mesh.shrinkwrap(target, offset)?,
+                None => mesh.shrinkwrap_along(target, offset, direction)?,
             };
             object([("moved", size(moved))])
         }

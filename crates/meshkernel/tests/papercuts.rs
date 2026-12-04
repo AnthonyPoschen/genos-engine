@@ -93,9 +93,35 @@ fn shrinkwrap_with_falloff_carries_the_ring_around() {
         .collect();
     assert_ne!(near.len(), 0);
     let before: f64 = near.iter().map(|v| at(&mesh, v)[2]).sum();
-    assert!(mesh.shrinkwrap_blend("ball", 0.0, 0.5).is_ok());
+    assert!(mesh.shrinkwrap_blend("ball", 0.0, 0.5, None).is_ok());
     let after: f64 = near.iter().map(|v| at(&mesh, v)[2]).sum();
     assert!(after < before - 1e-3, "the ring around followed");
-    assert!(mesh.shrinkwrap_blend("ball", 0.0, 0.0).is_err());
+    assert!(mesh.shrinkwrap_blend("ball", 0.0, 0.0, None).is_err());
 }
 
+#[test]
+fn shrinkwrap_along_a_direction_keeps_the_sideways_place() {
+    let mut mesh = primitives::uv_sphere(1.0, 32, 16).unwrap_or_default();
+    let ball: Vec<u64> = mesh.model.vertices.keys().copied().collect();
+    assert!(mesh.add_part("ball", None, &ball, &[]).is_ok());
+    let mut patch = primitives::grid(0.1, 0.1, 1, 1).unwrap_or_default();
+    for p in patch.model.vertices.values_mut() {
+        *p = [p[0], 0.5 + p[2], 2.0];
+    }
+    let ids = mesh.append(&patch).added_vertices;
+    mesh.selection.vertices = ids.iter().copied().collect();
+    assert!(mesh
+        .shrinkwrap_along("ball", 0.0, Some([0.0, 0.0, -1.0]))
+        .is_ok());
+    for v in &ids {
+        let p = mesh.model.vertices.get(v).copied().unwrap_or([0.0; 3]);
+        assert!((p[1] - 0.5).abs() < 0.06, "kept its height: {p:?}");
+        assert!(
+            (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() > 0.95,
+            "on the ball"
+        );
+    }
+    assert!(mesh
+        .shrinkwrap_along("ball", 0.0, Some([0.0, 0.0, 0.0]))
+        .is_err());
+}
