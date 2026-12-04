@@ -316,6 +316,18 @@ tool missed, (d) tool not doing what it claims.
   - Lid thickness and corner folds were not done in the time box.
   - Front 5.2/16.5, side 2.1/4.4 mm (unchanged). Masked ripple 4/8/16/32 mm:
     4.8/7.8/14.9/16.4 (e5 was 5.7/8.6/16.1/18.4). `seam_check` passes.
+- **Jaw e7 (7:31 AM AEDT, accepted):** fixed the front outline JAW-R span.
+  - One vertex move of 3 mm in +x on a 5 mm sphere at (0.0745, -0.056,
+    0.049), with a 12 mm smooth falloff and the right ear left out.
+  - JAW-R went from 11.2 mm inside to 4.0 mm (no longer in the top 3).
+    Front p95 went from 5.2 to 4.4 mm; max is still 16.5 (left ear).
+  - Discarded tries: 8 mm on a 12 mm sphere overshot to 17.1 mm outside;
+    4 mm gave 7.5 and 5.6 mm outside. Each try needed a reload, because
+    native documents have no undo. (a)
+  - Aiming at the span by hand took four tries. Missing tool: a move that
+    takes an `outline_deviation` span and closes its gap. (b)
+  - Masked ripple 4/8/16/32 mm: 4.8/7.8/15.0/19.3. The 32 mm band rose
+    from 16.4 because of the jaw bump.
 - **Stacked CI (6:00 AM AEDT):** stacked PRs do get CI (`pull_request`, no
   branch filter).
   - `lint-from-master` failed on `document.rs` over 100 KiB from #453
