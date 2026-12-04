@@ -10,7 +10,7 @@ use genos_json::Value;
 
 use super::core::num;
 use super::{vec3_of, Cannot, Evaluator, Region, Verdict};
-use crate::reference::{count, Window};
+use crate::reference::count;
 use crate::vec3::{add, cross, dot, length, scale, sub, unit, V3};
 use crate::Mesh;
 
@@ -19,7 +19,6 @@ pub const KINDS: &[&str] = &[
     "coverage",
     "edge_loops",
     "proportion",
-    "landmarks",
 ];
 
 fn v3(params: &Value, key: &str, default: V3) -> Result<V3, String> {
@@ -53,11 +52,6 @@ pub(crate) fn build(kind: &str, params: &Value) -> Result<Option<Box<dyn Evaluat
             over: Span::parse(params.get("over").ok_or("a proportion needs over")?)?,
             min: num(params, "min", f64::NEG_INFINITY)?,
             max: num(params, "max", f64::INFINITY)?,
-        }),
-        "landmarks" => Box::new(Landmarks {
-            reference: super::core::text(params, "reference", "front")?.to_owned(),
-            tolerance: num(params, "tolerance", 0.025)?,
-            min_strength: num(params, "min_strength", 0.03)?,
         }),
         _ => return Ok(None),
     }))
@@ -476,57 +470,3 @@ impl Evaluator for Proportion {
     }
 }
 
-/// The reference landmark rows (eyes, nose base, mouth, chin) the detail
-/// metric finds in the mesh and its front reference: flagged when a
-/// confidently found landmark is more than `tolerance` figure heights off.
-pub struct Landmarks {
-    pub reference: String,
-    pub tolerance: f64,
-    pub min_strength: f64,
-}
-
-impl Evaluator for Landmarks {
-    fn evaluate(
-        &self,
-        mesh: &Mesh,
-        region: &Region,
-        _named: &BTreeMap<String, Region>,
-    ) -> Result<Verdict, Cannot> {
-        let part = region.whole_or_part()?;
-        if !mesh.references.contains_key(&self.reference) {
-            return Err(Cannot::Unmet(format!(
-                "no reference called {}",
-                self.reference
-            )));
-        }
-        let s = mesh
-            .reference_detail(&self.reference, part, &Window::default())
-            .map_err(Cannot::Failed)?;
-        let found: Vec<(&str, f64)> = s
-            .landmarks
-            .iter()
-            .filter(|l| {
-                l.reference_strength >= self.min_strength && l.mesh_strength >= self.min_strength
-            })
-            .filter_map(|l| l.delta.map(|d| (l.name, d)))
-            .collect();
-        if found.is_empty() {
-            return Err(Cannot::Failed(
-                "no landmark found with confidence in both images".into(),
-            ));
-        }
-        let worst = found.iter().map(|(_, d)| d.abs()).fold(0.0, f64::max);
-        Ok(Verdict {
-            flagged: worst > self.tolerance,
-            readings: found.iter().map(|(n, d)| ((*n).to_owned(), *d)).collect(),
-            note: format!(
-                "{} (figure heights, mesh minus reference)",
-                found
-                    .iter()
-                    .map(|(n, d)| format!("{n} {d:+.3}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        })
-    }
-}

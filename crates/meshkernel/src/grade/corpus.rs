@@ -13,10 +13,6 @@
 //! }]}
 //! ```
 //!
-//! An entry may give `"import": "file.glb"` (and `"weld"`) instead of
-//! `doc`: an outside mesh, such as a scanned control, read through the
-//! engine's glTF loader.
-//!
 //! A fault kind is a free word (`banding`, `detached`, `lid_missing`); a
 //! check claims kinds and is tested only on regions labelled with them, as
 //! having one (a positive) or listed clean of all it claims (a negative).
@@ -138,17 +134,11 @@ pub fn load_manifest(
         let field = |key: &str| e.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
         let id = field("id");
         let doc = field("doc");
-        let import = field("import");
-        let path = root.join(if import.is_empty() { &doc } else { &import });
-        let loaded = if import.is_empty() {
-            std::fs::read_to_string(&path)
-                .map_err(|err| format!("{}: {err}", path.display()))
-                .and_then(|t| Mesh::load_text(&t))
-        } else {
-            let weld = e.get("weld").and_then(Value::as_f64).unwrap_or(0.0);
-            crate::import::gltf(&path, weld)
-        };
-        let mesh = match loaded {
+        let path = root.join(&doc);
+        let mesh = match std::fs::read_to_string(&path)
+            .map_err(|err| format!("{}: {err}", path.display()))
+            .and_then(|t| Mesh::load_text(&t))
+        {
             Ok(m) => m,
             Err(why) => {
                 skipped.push(Skipped { id, why });

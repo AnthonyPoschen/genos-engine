@@ -147,13 +147,9 @@ fn good_mesh(path: &Path) -> Result<Mesh, Cannot> {
     if !path.exists() {
         return Err(Cannot::Unmet(format!("no good mesh at {}", path.display())));
     }
-    let mesh = if path.extension().is_some_and(|e| e == "json") {
-        std::fs::read_to_string(path)
-            .map_err(|e| Cannot::Failed(e.to_string()))
-            .and_then(|t| Mesh::load_text(&t).map_err(Cannot::Failed))?
-    } else {
-        crate::import::gltf(path, 0.0).map_err(Cannot::Failed)?
-    };
+    let mesh = std::fs::read_to_string(path)
+        .map_err(|e| Cannot::Failed(e.to_string()))
+        .and_then(|t| Mesh::load_text(&t).map_err(Cannot::Failed))?;
     held.insert(path.to_path_buf(), mesh.clone());
     Ok(mesh)
 }

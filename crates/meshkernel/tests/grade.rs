@@ -5,7 +5,6 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use genos_meshkernel::grade::corpus::{load_manifest, Entry};
 use genos_meshkernel::grade::harness::{markdown, validate, Table};
@@ -34,7 +33,7 @@ fn saved_root() -> String {
     std::env::var("GENOS_EVAL_CORPUS").unwrap_or_else(|_| "/workspace/ge-eval".into())
 }
 
-/// The saved sessions and imported controls, when present.
+/// The saved sessions, when present.
 fn saved() -> Vec<Entry> {
     let root = saved_root();
     match load_manifest(
@@ -275,12 +274,6 @@ fn the_saved_sessions_and_the_synthetic_corpus_together() {
     let mut all = common::generic();
     all.extend(saved);
     all.extend(common::structural());
-    let scans: Vec<Entry> = all
-        .iter()
-        .filter(|e| e.id.starts_with("scan-"))
-        .cloned()
-        .collect();
-    all.extend(landmark_entries(&scans));
     let tables = validate(&all, &checks(&["legacy", "surface", "head"]));
     report("corpus-all", &tables);
     // The scores the agent leaned on were read as quality; on the faces they
@@ -295,169 +288,10 @@ fn the_saved_sessions_and_the_synthetic_corpus_together() {
 }
 
 #[test]
-fn a_gltf_import_welds_the_seams_back_into_one_surface() {
-    let root = saved_root();
-    let path = std::path::Path::new(&root).join("scans/LeePerrySmith.glb");
-    if !path.exists() {
-        eprintln!("no scan here; skipped");
-        return;
-    }
-    let mesh = genos_meshkernel::import::gltf(&path, 0.0);
-    assert!(mesh.is_ok(), "{mesh:?}");
-    let mesh = mesh.unwrap_or_default();
-    let found = genos_meshcheck::topology::check(&mesh.model);
-    // Welded: the only open edges are the cut at the shoulders, and the
-    // surface is one part.
-    assert_eq!(mesh.parts.len(), 1);
-    assert!(
-        found.boundary_edges < mesh.model.faces.len() / 20,
-        "{}",
-        found.boundary_edges
-    );
-}
-
-#[test]
 fn the_structural_checks_on_synthetic_controls_and_faults() {
     let tables = validate(&common::structural(), &checks(&["head"]));
     report("synthetic-structure", &tables);
     for name in ["lid_coverage", "lips_attached", "eye_loops"] {
         assert!(trusted(&tables, name), "{name}\n{}", markdown(&tables));
     }
-}
-
-/// Landmark truth on a scan: each named region's height, as a share of the
-/// front figure's height from its lowest point.
-fn truth_rows(entry: &Entry) -> Vec<(&'static str, f64)> {
-    let ys: Vec<f64> = entry.mesh.model.vertices.values().map(|p| p[1]).collect();
-    let (lo, hi) = ys
-        .iter()
-        .fold((f64::MAX, f64::MIN), |(a, b), y| (a.min(*y), b.max(*y)));
-    let y_of = |name: &str, forward: bool| {
-        let ids = entry.regions.get(name)?.vertices(&entry.mesh).ok()?;
-        let pts: Vec<[f64; 3]> = ids
-            .iter()
-            .filter_map(|v| entry.mesh.model.vertices.get(v).copied())
-            .collect();
-        if forward {
-            pts.iter()
-                .copied()
-                .reduce(|a, b| if b[2] > a[2] { b } else { a })
-                .map(|p| p[1])
-        } else {
-            Some(
-                pts.iter().map(|p| p[1]).sum::<f64>()
-                    / f64::from(u32::try_from(pts.len().max(1)).unwrap_or(1)),
-            )
-        }
-    };
-    let v = |y: f64| (y - lo) / (hi - lo);
-    let mut out = Vec::new();
-    if let (Some(l), Some(r)) = (y_of("eye_l", false), y_of("eye_r", false)) {
-        out.push(("eyes", v(f64::midpoint(l, r))));
-    }
-    for (name, region, fwd) in [
-        ("nose", "nose_base", false),
-        ("mouth", "mouth", false),
-        ("chin", "chin", true),
-    ] {
-        if let Some(y) = y_of(region, fwd) {
-            out.push((name, v(y)));
-        }
-    }
-    out
-}
-
-/// Scans scored against their own front render (landmarks must agree) and
-/// with the eye region raised 6% of the figure (they must not).
-fn landmark_entries(scans: &[Entry]) -> Vec<Entry> {
-    use genos_meshkernel::reference::View;
-    let mut out = Vec::new();
-    for scan in scans {
-        let mut own = scan.clone();
-        let reference = common::self_reference(&own.mesh, View::Front);
-        own.mesh
-            .references
-            .insert("front".into(), reference.clone());
-        own.id = format!("{}-own-front", scan.id);
-        own.labels = vec![genos_meshkernel::grade::corpus::Label {
-            region: "whole".into(),
-            clean: ["landmark_misplaced".to_owned()].into(),
-            ..Default::default()
-        }];
-        let mut raised = own.clone();
-        raised.id = format!("{}-eyes-raised", scan.id);
-        raised.labels[0].clean.clear();
-        raised.labels[0].faults.insert("landmark_misplaced".into());
-        let ys: Vec<f64> = raised.mesh.model.vertices.values().map(|p| p[1]).collect();
-        let height =
-            ys.iter().fold(f64::MIN, |a, b| a.max(*b)) - ys.iter().fold(f64::MAX, |a, b| a.min(*b));
-        for eye in ["eye_l", "eye_r"] {
-            let Some((c, r)) = raised.regions.get(eye).and_then(|g| g.ball) else {
-                continue;
-            };
-            let reach = r * 2.5;
-            let moves: Vec<(u64, f64)> = raised
-                .mesh
-                .model
-                .vertices
-                .iter()
-                .filter_map(|(id, p)| {
-                    let d = ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2))
-                        .sqrt();
-                    (d < reach).then(|| (*id, (1.0 - d / reach).powi(2)))
-                })
-                .collect();
-            for (id, w) in moves {
-                let _ = raised
-                    .mesh
-                    .translate_vertices(&[id], [0.0, 0.06 * height * w, 0.0]);
-            }
-        }
-        out.push(own);
-        out.push(raised);
-    }
-    out
-}
-
-#[test]
-fn the_landmark_detector_against_known_rows_on_the_scans() {
-    let scans: Vec<Entry> = saved()
-        .into_iter()
-        .filter(|e| e.id.starts_with("scan-"))
-        .collect();
-    if scans.is_empty() {
-        eprintln!("no scans here; skipped");
-        return;
-    }
-    let mut md = String::from("| scan | landmark | truth (v) | found (v) | error (figure heights) | strength |\n|---|---|---|---|---|---|\n");
-    let entries = landmark_entries(&scans);
-    for own in entries.iter().filter(|e| e.id.ends_with("-own-front")) {
-        let found = own.mesh.reference_detail(
-            "front",
-            None,
-            &genos_meshkernel::reference::Window::default(),
-        );
-        let Ok(found) = found else { continue };
-        for (name, truth) in truth_rows(own) {
-            let hit = found.landmarks.iter().find(|l| l.name == name);
-            let (v, s) = hit.map_or((None, 0.0), |l| (l.reference, l.reference_strength));
-            let _ = writeln!(
-                md,
-                "| {} | {name} | {truth:.3} | {} | {} | {s:.3} |",
-                own.id.trim_end_matches("-own-front"),
-                v.map_or("not found".into(), |v| format!("{v:.3}")),
-                v.map_or("-".into(), |v| format!("{:+.3}", v - truth)),
-            );
-        }
-    }
-    let tables = validate(&entries, &checks(&["head"]));
-    let table = tables
-        .iter()
-        .filter(|t| t.check == "landmark_rows")
-        .cloned()
-        .collect::<Vec<_>>();
-    md.push('\n');
-    md.push_str(&markdown(&table));
-    eprintln!("{md}");
-    write_report("landmark-detector", &md);
 }

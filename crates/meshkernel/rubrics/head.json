@@ -1,6 +1,6 @@
 {
  "name": "head",
- "about": "A rubric pack for human heads, built only from the generic structural evaluators. Regions it expects: eye_l and eye_r (eyeball parts for coverage, or balls), lip_upper (a part), eye_socket_l (a ball round the eye opening in the skin), nose_base, mouth and chin (balls or parts; chin's forward-most point is the chin). Ratios are from Avard Fairbanks' male head proportions (head 9 in: eye line at the middle, eye centres 2 2/3 in apart, nose base 1 5/8 in and mouth 2 1/2 in below the eye line, chin about level with the lips in profile), with ranges wide enough for real faces. Feature matches compare raking-light close renders against a photo crop (refs/, see refs/SOURCES.md) and the same feature on the Lee Perry-Smith scan; paths resolve against params.root.",
+ "about": "A rubric pack for human heads, built only from the generic structural evaluators. Regions it expects: eye_l and eye_r (eyeball parts for coverage, or balls), lip_upper (a part), eye_socket_l (a ball round the eye opening in the skin), nose_base, mouth and chin (balls or parts; chin's forward-most point is the chin). Ratios are from Avard Fairbanks' male head proportions (head 9 in: eye line at the middle, eye centres 2 2/3 in apart, nose base 1 5/8 in and mouth 2 1/2 in below the eye line, chin about level with the lips in profile), with ranges wide enough for real faces.",
  "checks": [
   {
    "name": "lid_coverage",
@@ -216,116 +216,6 @@
    },
    "detects": [
     "chin_recessed"
-   ]
-  },
-  {
-   "name": "landmark_rows",
-   "evaluator": "landmarks",
-   "region": "whole",
-   "params": {
-    "reference": "front",
-    "tolerance": 0.025,
-    "min_strength": 0.03
-   },
-   "detects": [
-    "landmark_misplaced"
-   ],
-   "trust": "untrusted until validated: the detector once put a head's eyes 30 mm too high"
-  },
-  {
-   "name": "eye_match",
-   "evaluator": "feature_match",
-   "region": "eye_l",
-   "params": {
-    "root": "/workspace/ge-eval",
-    "references": [
-     {
-      "photo": "refs/eye-anterior.jpg"
-     },
-     {
-      "good": "scans/LeePerrySmith.glb",
-      "center": [
-       0.52,
-       1.73,
-       1.95
-      ],
-      "radius": 0.45
-     }
-    ],
-    "angles": [
-     -30,
-     0,
-     30
-    ],
-    "min_score": 0.6,
-    "zoom": 1.2
-   },
-   "detects": [
-    "eye_shape"
-   ]
-  },
-  {
-   "name": "nose_match",
-   "evaluator": "feature_match",
-   "region": "nose",
-   "params": {
-    "root": "/workspace/ge-eval",
-    "references": [
-     {
-      "photo": "refs/nose-male.jpg"
-     },
-     {
-      "good": "scans/LeePerrySmith.glb",
-      "center": [
-       -0.11,
-       1.0,
-       2.4
-      ],
-      "radius": 0.5
-     }
-    ],
-    "angles": [
-     -30,
-     0,
-     30
-    ],
-    "min_score": 0.6,
-    "zoom": 1.2
-   },
-   "detects": [
-    "nose_shape"
-   ]
-  },
-  {
-   "name": "mouth_match",
-   "evaluator": "feature_match",
-   "region": "mouth",
-   "params": {
-    "root": "/workspace/ge-eval",
-    "references": [
-     {
-      "photo": "refs/lips-man.jpg"
-     },
-     {
-      "good": "scans/LeePerrySmith.glb",
-      "center": [
-       -0.11,
-       0.41,
-       2.25
-      ],
-      "radius": 0.45
-     }
-    ],
-    "angles": [
-     -30,
-     0,
-     30
-    ],
-    "min_score": 0.6,
-    "zoom": 1.2
-   },
-   "detects": [
-    "mouth_shape"
    ]
   }
  ]
