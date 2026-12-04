@@ -1601,6 +1601,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     "seed",
                     "on_surface",
                     "delta",
+                    "mirror",
                 ],
             )?;
             let path: Vec<[f64; 3]> = command
@@ -1638,6 +1639,13 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                 seed: command.get("seed").and_then(Value::as_u64).unwrap_or(0),
                 on_surface: command.get("on_surface").and_then(Value::as_bool) != Some(false),
                 delta: vec3(command, "delta", [0.0; 3])?,
+                mirror: match command.get("mirror").and_then(Value::as_str) {
+                    None => None,
+                    Some("x") => Some(0),
+                    Some("y") => Some(1),
+                    Some("z") => Some(2),
+                    Some(other) => return Err(format!("mirror is x, y or z, not {other}")),
+                },
             };
             let (dabs, touched) = mesh.brush_stroke(&stroke)?;
             object([("dabs", size(dabs)), ("touched", size(touched))])

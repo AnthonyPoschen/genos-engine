@@ -88,6 +88,11 @@ pub struct Stroke {
     pub on_surface: bool,
     /// The grab offset for the whole stroke, shared over its dabs.
     pub delta: V3,
+    /// Symmetry: after each dab, the same dab mirrored across this axis
+    /// (0 is x, 1 is y, 2 is z) through the origin. A dab on the plane itself
+    /// isn't repeated; a path that already crosses the plane is stroked twice
+    /// near it.
+    pub mirror: Option<usize>,
 }
 
 impl Mesh {
@@ -266,6 +271,9 @@ impl Mesh {
     /// # Errors
     /// An empty path, a radius or spacing that is not positive.
     pub fn brush_stroke(&mut self, stroke: &Stroke) -> Result<(usize, usize), String> {
+        if stroke.mirror.is_some_and(|axis| axis > 2) {
+            return Err("mirror is x, y or z".into());
+        }
         if stroke.path.is_empty() {
             return Err("a stroke needs at least one path point".into());
         }
@@ -298,22 +306,36 @@ impl Mesh {
         let count_dabs = dabs.len();
         let share = scale(stroke.delta, 1.0 / crate::reference::count(count_dabs));
         let mut state = stroke.seed;
-        let mut touched = 0;
+        let (mut touched, mut applied) = (0, 0);
         for (centre, t) in dabs {
             let jitter = [
                 splitmix(&mut state),
                 splitmix(&mut state),
                 splitmix(&mut state),
             ];
-            let mut c = add(centre, scale(jitter, stroke.jitter * stroke.radius));
-            if stroke.on_surface {
-                c = self.nearest_surface(c);
-            }
+            let free = add(centre, scale(jitter, stroke.jitter * stroke.radius));
             let eased = t * t * (3.0 - 2.0 * t);
             let strength = stroke.strength[0] + (stroke.strength[1] - stroke.strength[0]) * eased;
-            touched += self.brush(stroke.kind, c, stroke.radius, strength, share)?;
+            let mut each = vec![(free, share)];
+            if let Some(axis) = stroke.mirror {
+                if free[axis].abs() > 1e-9 {
+                    let (mut across, mut moved) = (free, share);
+                    across[axis] = -across[axis];
+                    moved[axis] = -moved[axis];
+                    each.push((across, moved));
+                }
+            }
+            for (at, delta) in each {
+                let c = if stroke.on_surface {
+                    self.nearest_surface(at)
+                } else {
+                    at
+                };
+                touched += self.brush(stroke.kind, c, stroke.radius, strength, delta)?;
+                applied += 1;
+            }
         }
-        Ok((count_dabs, touched))
+        Ok((applied, touched))
     }
 }
 

@@ -15,6 +15,7 @@ fn stroke(seed: u64) -> Stroke {
         seed,
         on_surface: true,
         delta: [0.0; 3],
+        mirror: None,
     }
 }
 
@@ -95,4 +96,64 @@ fn strokes_repeat_for_a_seed_and_differ_between_seeds() {
     );
     assert_eq!(a, b);
     assert_ne!(a, c);
+}
+
+#[test]
+fn a_mirrored_stroke_matches_the_same_stroke_drawn_on_both_sides() {
+    let base = || primitives::uv_sphere(1.0, 48, 32).unwrap_or_default();
+    let one_side = Stroke {
+        path: vec![[0.3, 0.4, 0.8], [0.5, 0.2, 0.8]],
+        kind: Brush::Grab,
+        delta: [0.05, 0.0, 0.05],
+        jitter: 0.0,
+        mirror: None,
+        ..stroke(3)
+    };
+    let mut by_hand = base();
+    let _ = by_hand.brush_stroke(&one_side);
+    let _ = by_hand.brush_stroke(&Stroke {
+        path: vec![[-0.3, 0.4, 0.8], [-0.5, 0.2, 0.8]],
+        delta: [-0.05, 0.0, 0.05],
+        ..one_side.clone()
+    });
+    let mut mirrored = base();
+    let applied = mirrored.brush_stroke(&Stroke {
+        mirror: Some(0),
+        ..one_side.clone()
+    });
+    let worst = by_hand
+        .model
+        .vertices
+        .iter()
+        .filter_map(|(id, p)| {
+            let q = mirrored.model.vertices.get(id)?;
+            Some((0..3).map(|k| (p[k] - q[k]).abs()).fold(0.0, f64::max))
+        })
+        .fold(0.0, f64::max);
+    assert!(worst < 1e-9, "mirror matches two strokes: {worst}");
+    // Jittered too, the result stays symmetric about x: each vertex has a
+    // partner at -x. (Off the surface: snapping to the nearest triangle
+    // follows each quad's diagonal, which isn't mirrored.)
+    let mut mirrored = base();
+    let _ = mirrored.brush_stroke(&Stroke {
+        mirror: Some(0),
+        jitter: 0.3,
+        on_surface: false,
+        ..one_side.clone()
+    });
+    let moved: Vec<[f64; 3]> = mirrored.model.vertices.values().copied().collect();
+    for p in &moved {
+        assert!(
+            moved.iter().any(|q| (q[0] + p[0]).abs() < 1e-9
+                && (q[1] - p[1]).abs() < 1e-9
+                && (q[2] - p[2]).abs() < 1e-9),
+            "no mirror partner for {p:?}"
+        );
+    }
+    assert!(matches!(applied, Ok((dabs, _)) if dabs > 2));
+    let refused = base().brush_stroke(&Stroke {
+        mirror: Some(3),
+        ..one_side
+    });
+    assert!(refused.is_err());
 }
