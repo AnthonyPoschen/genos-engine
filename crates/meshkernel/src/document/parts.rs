@@ -1,0 +1,443 @@
+//! Document commands: parts.
+
+#[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
+use super::*;
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "each arm is one command in a dispatch table"
+)]
+pub(super) fn run_parts(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
+    Ok(Some(match name {
+        "add_part" => {
+            only(command, &["command", "name", "parent", "vertices", "faces"])?;
+            let part = command
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or("add_part needs name")?;
+            let parent = command.get("parent").and_then(Value::as_str);
+            let given = command.get("vertices").is_some() || command.get("faces").is_some();
+            let vertices = if command.get("vertices").is_some() {
+                ids(command, "vertices")?
+            } else if given {
+                Vec::new()
+            } else {
+                mesh.selection.vertices.iter().copied().collect()
+            };
+            let faces = if command.get("faces").is_some() {
+                ids(command, "faces")?
+            } else if given {
+                Vec::new()
+            } else {
+                mesh.selection.faces.iter().copied().collect()
+            };
+            mesh.add_part(part, parent, &vertices, &faces)?;
+            object([("parts", size(mesh.parts.len()))])
+        }
+        "rename_part" => {
+            only(command, &["command", "name", "to"])?;
+            let part = command
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or("rename_part needs name")?;
+            let to = command
+                .get("to")
+                .and_then(Value::as_str)
+                .ok_or("rename_part needs to")?;
+            mesh.rename_part(part, to)?;
+            object([])
+        }
+        "set_part_parent" => {
+            only(command, &["command", "name", "parent"])?;
+            let part = command
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or("set_part_parent needs name")?;
+            mesh.set_part_parent(part, command.get("parent").and_then(Value::as_str))?;
+            object([])
+        }
+        "set_part_relation" => {
+            only(command, &["command", "name", "relation", "of", "axis", "w"])?;
+            let part = command
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or("set_part_relation needs name")?;
+            mesh.set_part_relation(part, relation_of(command)?)?;
+            object([])
+        }
+        "remove_part" => {
+            only(command, &["command", "name"])?;
+            let part = command
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or("remove_part needs name")?;
+            mesh.remove_part(part)?;
+            object([("parts", size(mesh.parts.len()))])
+        }
+        "parts" => {
+            only(command, &["command"])?;
+            let list: Vec<Value> = mesh
+                .parts
+                .keys()
+                .filter_map(|n| mesh.part_summary(n, false).ok().map(part_json))
+                .collect();
+            object([("parts", array(list))])
+        }
+        "part" => {
+            only(command, &["command", "name", "descendants", "vertices"])?;
+            let part = command
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or("part needs name")?;
+            let descendants = command
+                .get("descendants")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut reply = part_json(mesh.part_summary(part, descendants)?);
+            if command.get("vertices").and_then(Value::as_bool) == Some(true) {
+                if let Value::Object(pairs) = &mut reply {
+                    let ids: Vec<Value> = mesh
+                        .part_vertices(part, descendants)?
+                        .into_iter()
+                        .map(id)
+                        .collect();
+                    pairs.push(("vertex_ids".into(), array(ids)));
+                }
+            }
+            reply
+        }
+        "thicken_part" => {
+            only(command, &["command", "name", "amount"])?;
+            let part = command
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or("thicken_part needs name")?;
+            changed(&mesh.thicken_part(part, number(command, "amount", 0.1)?)?)
+        }
+        _ => return Ok(None),
+    }))
+}
+
+pub(super) fn relation_of(command: &Value) -> Result<crate::Relation, String> {
+    match command.get("relation").and_then(Value::as_str) {
+        Some("unique") | None => Ok(crate::Relation::Unique),
+        Some("mirrored") => {
+            let of = command
+                .get("of")
+                .and_then(Value::as_str)
+                .ok_or("mirrored needs of")?;
+            let axis = match command.get("axis").and_then(Value::as_str) {
+                Some("x") => 0,
+                Some("y") => 1,
+                Some("z") => 2,
+                None => match command.get("axis").and_then(Value::as_u64) {
+                    Some(0) => 0,
+                    Some(1) => 1,
+                    Some(2) => 2,
+                    _ => return Err("axis is x, y or z".into()),
+                },
+                _ => return Err("axis is x, y or z".into()),
+            };
+            Ok(crate::Relation::Mirrored {
+                of: of.to_owned(),
+                axis,
+                w: number(command, "w", 0.0)?,
+            })
+        }
+        Some("instance") => {
+            let of = command
+                .get("of")
+                .and_then(Value::as_str)
+                .ok_or("instance needs of")?;
+            Ok(crate::Relation::Instance { of: of.to_owned() })
+        }
+        Some(other) => Err(format!(
+            "relation is unique, mirrored or instance, not {other}"
+        )),
+    }
+}
+
+pub(super) fn part_json(summary: crate::PartSummary) -> Value {
+    let relation = match &summary.relation {
+        crate::Relation::Unique => object([("kind", string("unique"))]),
+        crate::Relation::Mirrored { of, axis, w } => object([
+            ("kind", string("mirrored")),
+            ("of", string(of.clone())),
+            ("axis", string(["x", "y", "z"][*axis])),
+            ("w", float(*w)),
+        ]),
+        crate::Relation::Instance { of } => {
+            object([("kind", string("instance")), ("of", string(of.clone()))])
+        }
+    };
+    let bounds = summary.bounds.map_or(Value::Null, |(min, max)| {
+        object([
+            ("min", array(min.iter().map(|c| float(*c)).collect())),
+            ("max", array(max.iter().map(|c| float(*c)).collect())),
+        ])
+    });
+    let bones = Value::Object(
+        summary
+            .bones
+            .into_iter()
+            .map(|(name, share)| (name, float(share)))
+            .collect(),
+    );
+    let neighbours = Value::Object(
+        summary
+            .neighbours
+            .into_iter()
+            .map(|(name, edges)| (name, size(edges)))
+            .collect(),
+    );
+    object([
+        ("name", string(summary.name)),
+        ("parent", summary.parent.map_or(Value::Null, string)),
+        ("relation", relation),
+        ("vertices", size(summary.vertices)),
+        ("faces", size(summary.faces)),
+        (
+            "missing",
+            array(summary.missing.iter().map(|v| id(*v)).collect()),
+        ),
+        ("bounds", bounds),
+        (
+            "centroid",
+            array(summary.centroid.iter().map(|c| float(*c)).collect()),
+        ),
+        ("bones", bones),
+        ("neighbours", neighbours),
+        ("uv_islands", size(summary.uv_islands)),
+    ])
+}
+
+pub(super) type Picked = (
+    std::collections::BTreeSet<u64>,
+    std::collections::BTreeSet<[u64; 2]>,
+    std::collections::BTreeSet<u64>,
+);
+
+pub(super) fn text<'a>(command: &'a Value, key: &str) -> Result<&'a str, String> {
+    command
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{key} is text"))
+}
+
+pub(super) fn axis_of(command: &Value) -> Result<usize, String> {
+    match command.get("axis").and_then(Value::as_str).unwrap_or("x") {
+        "x" => Ok(0),
+        "y" => Ok(1),
+        "z" => Ok(2),
+        other => Err(format!("axis is x, y or z, not {other}")),
+    }
+}
+
+pub(super) fn pivot_of(command: &Value) -> Result<crate::select::Pivot, String> {
+    match command.get("pivot") {
+        None => Ok(crate::select::Pivot::Median),
+        Some(Value::String(s)) if s == "median" => Ok(crate::select::Pivot::Median),
+        Some(Value::String(s)) if s == "bounds" => Ok(crate::select::Pivot::Bounds),
+        Some(Value::Array(_)) => Ok(crate::select::Pivot::Point(vec3(
+            command, "pivot", [0.0; 3],
+        )?)),
+        Some(_) => Err("pivot is median, bounds or a point".into()),
+    }
+}
+
+pub(super) fn proportional_of(command: &Value) -> Result<Option<crate::select::Proportional>, String> {
+    let Some(p) = command.get("proportional") else {
+        return Ok(None);
+    };
+    Ok(Some(crate::select::Proportional {
+        radius: number(p, "radius", 0.0)?,
+        falloff: crate::select::Falloff::parse(
+            p.get("falloff").and_then(Value::as_str).unwrap_or("smooth"),
+        )?,
+        connected: p.get("connected").and_then(Value::as_bool) != Some(false),
+    }))
+}
+
+/// The edge a loop or ring starts from: `edge` as two vertex ids, or the
+/// edge nearest `center`.
+pub(super) fn loop_edge(mesh: &Mesh, command: &Value) -> Result<[u64; 2], String> {
+    if command.get("center").is_some() && command.get("edge").is_none() {
+        let center = vec3(command, "center", [0.0; 3])?;
+        return mesh.edge_nearest(center).ok_or_else(|| "the mesh has no edges".into());
+    }
+    let edge = ids(command, "edge")?;
+    let [a, b] = edge[..] else {
+        return Err("edge is two vertex ids, or give center for the edge nearest it".into());
+    };
+    Ok([a, b])
+}
+
+pub(super) fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
+    use std::collections::BTreeSet;
+    let by = text(command, "by")?;
+    let all_vertices = |keep: &dyn Fn(u64) -> bool| -> BTreeSet<u64> {
+        mesh.model
+            .vertices
+            .keys()
+            .copied()
+            .filter(|v| keep(*v))
+            .collect()
+    };
+    let from_vertices = |v: BTreeSet<u64>| mesh.by_vertex(|id, _| v.contains(&id), false);
+    Ok(match by {
+        "all" => mesh.by_vertex(|_, _| true, false),
+        "none" => (BTreeSet::new(), BTreeSet::new(), BTreeSet::new()),
+        "ids" => {
+            let list = |k: &str| -> Result<BTreeSet<u64>, String> { if command.get(k).is_some() { Ok(ids(command, k)?.into_iter().collect()) } else { Ok(BTreeSet::new()) } };
+            let edges = if command.get("edges").is_some() { edge_pairs(command, "edges")?.into_iter().map(|[a, b]| if a < b { [a, b] } else { [b, a] }).collect() } else { BTreeSet::new() };
+            (list("vertices")?, edges, list("faces")?)
+        }
+        "part" => {
+            let descendants = command.get("descendants").and_then(Value::as_bool).unwrap_or(true);
+            from_vertices(mesh.part_vertices(text(command, "name")?, descendants)?)
+        }
+        "object" | "material" => {
+            let name = text(command, "name")?;
+            let wanted: BTreeSet<u64> = mesh.model.objects.values().filter(|o| o.name == name).flat_map(|o| o.vertices.iter().copied()).collect();
+            if wanted.is_empty() {
+                return Err(format!("no object named {name}"));
+            }
+            from_vertices(wanted)
+        }
+        "box" => {
+            let (lo, hi) = (vec3(command, "min", [0.0; 3])?, vec3(command, "max", [0.0; 3])?);
+            mesh.by_vertex(|_, p| (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k]), true)
+        }
+        "sphere" => {
+            let c = vec3(command, "center", [0.0; 3])?;
+            if command.get("radius").is_some_and(|r| r.as_array().is_some()) {
+                // An ellipsoid: radius [rx, ry, rz], each above 0.
+                let radii = vec3(command, "radius", [0.0; 3])?;
+                if radii.iter().any(|r| !(*r > 0.0 && r.is_finite())) {
+                    return Err("each radius is above 0".into());
+                }
+                mesh.by_vertex(
+                    |_, p| (0..3).map(|i| ((p[i] - c[i]) / radii[i]).powi(2)).sum::<f64>() <= 1.0,
+                    true,
+                )
+            } else {
+                let r = number(command, "radius", 0.0)?;
+                mesh.by_vertex(|_, p| crate::vec3::length(crate::vec3::sub(p, c)) <= r, true)
+            }
+        }
+        "normal" => mesh.by_normal(vec3(command, "direction", [0.0, 1.0, 0.0])?, number(command, "angle", 30.0)?),
+        "loop" | "ring" => {
+            let [a, b] = loop_edge(mesh, command)?;
+            if by == "loop" {
+                let edges = mesh.edge_loop([a, b])?;
+                let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
+                (verts, edges, BTreeSet::new())
+            } else {
+                let (edges, faces) = mesh.edge_ring([a, b])?;
+                let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
+                (verts, edges, faces)
+            }
+        }
+        "uv_island" => {
+            let face = command.get("face").and_then(Value::as_u64).ok_or("uv_island needs face")?;
+            let faces = mesh.uv_island_of(face)?;
+            let verts: BTreeSet<u64> = faces.iter().filter_map(|f| mesh.model.faces.get(f)).flatten().copied().collect();
+            let mut picked = from_vertices(verts);
+            picked.2 = faces;
+            picked
+        }
+        "bone" => {
+            let bone = text(command, "bone")?;
+            let least = number(command, "min_weight", 0.5)?;
+            from_vertices(all_vertices(&|v| mesh.model.weights.get(&v).is_some_and(|w| w.iter().any(|i| i.bone == bone && i.weight >= least))))
+        }
+        "boundary" => {
+            let edges = mesh.boundary_edges();
+            let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
+            (verts, edges, BTreeSet::new())
+        }
+        "non_manifold" => {
+            let edges = mesh.non_manifold_edges();
+            let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
+            (verts, edges, BTreeSet::new())
+        }
+        "path" => {
+            let from = command.get("from").and_then(Value::as_u64).ok_or("path needs from, a vertex id")?;
+            let to = command.get("to").and_then(Value::as_u64).ok_or("path needs to, a vertex id")?;
+            let path = mesh.shortest_path(from, to)?;
+            let edges = path.windows(2).map(|w| if w[0] < w[1] { [w[0], w[1]] } else { [w[1], w[0]] }).collect();
+            (path.into_iter().collect(), edges, BTreeSet::new())
+        }
+        "mirror" => from_vertices(mesh.mirrored_vertices(axis_of(command)?, number(command, "tolerance", 1e-4)?)),
+        other => return Err(format!("select by all, none, ids, part, object, box, sphere, normal, loop, ring, uv_island, bone, boundary, non_manifold, path or mirror, not {other}")),
+    })
+}
+
+pub(super) fn checkpoint_json(mesh: &Mesh) -> Value {
+    let opt = |x: Option<f64>| x.map_or(Value::Null, float);
+    let name = |x: &Option<String>| x.as_ref().map_or(Value::Null, |n| string(n.as_str()));
+    let log = mesh
+        .checkpoint_log()
+        .into_iter()
+        .map(|e| {
+            object([
+                ("name", string(&e.name)),
+                ("parent", name(&e.parent)),
+                ("note", string(&e.note)),
+                ("score", opt(e.score)),
+                ("delta", opt(e.delta)),
+            ])
+        })
+        .collect();
+    object([("current", name(&mesh.current_checkpoint)), ("checkpoints", array(log))])
+}
+
+pub(super) fn selection_json(mesh: &Mesh, with_ids: bool) -> Value {
+    let i = mesh.inspect_selection();
+    let v3 = |p: [f64; 3]| array(p.iter().map(|x| float((x * 1e6).round() / 1e6)).collect());
+    let mut pairs = vec![
+        ("mode".to_owned(), string(i.mode.name())),
+        ("vertices".to_owned(), size(i.vertices)),
+        ("edges".to_owned(), size(i.edges)),
+        ("faces".to_owned(), size(i.faces)),
+        ("centroid".to_owned(), v3(i.centroid)),
+        ("normal".to_owned(), v3(i.normal)),
+        ("components".to_owned(), size(i.components)),
+        ("boundary_edges".to_owned(), size(i.boundary_edges)),
+    ];
+    if let Some((lo, hi)) = i.bounds {
+        pairs.push((
+            "bounds".to_owned(),
+            object([("min", v3(lo)), ("max", v3(hi))]),
+        ));
+    }
+    if with_ids {
+        pairs.push((
+            "vertex_ids".to_owned(),
+            array(mesh.selection.vertices.iter().map(|v| id(*v)).collect()),
+        ));
+        pairs.push((
+            "face_ids".to_owned(),
+            array(mesh.selection.faces.iter().map(|v| id(*v)).collect()),
+        ));
+        pairs.push((
+            "edge_ids".to_owned(),
+            array(
+                mesh.selection
+                    .edges
+                    .iter()
+                    .map(|e| array(vec![id(e[0]), id(e[1])]))
+                    .collect(),
+            ),
+        ));
+    }
+    Value::Object(pairs)
+}
+
+pub(super) fn with_selection(mesh: &Mesh, change: &Change) -> Value {
+    let mut reply = changed(change);
+    if let Value::Object(pairs) = &mut reply {
+        pairs.push(("selection".to_owned(), selection_json(mesh, false)));
+    }
+    reply
+}
