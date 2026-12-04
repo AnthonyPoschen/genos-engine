@@ -832,6 +832,7 @@ pub(super) fn outline_deviation_command(mesh: &Mesh, command: &Value) -> Result<
         ("pass", pass),
         ("scored_samples", size(report.scored)),
         ("ignored_samples", size(report.ignored)),
+        ("grazing_samples", size(report.grazing)),
         ("scored_arc", float((report.arc_total - report.arc_ignored) * scale)),
         ("ignored_arc", float(report.arc_ignored * scale)),
         ("ignore", array(options.ignore.iter().map(|b| array(b.iter().map(|v| float(*v)).collect())).collect())),

@@ -60,6 +60,10 @@ pub struct Sample {
     pub deviation: Option<f64>,
     /// No mesh edge within `reach`: the deviation is the reach.
     pub capped: bool,
+    /// The line along the normal ran beside the mesh edge (a notch or a
+    /// corner of the outline): the deviation is the straight distance to
+    /// the nearest mesh edge instead, which was under a third of it.
+    pub grazing: bool,
     pub span: String,
 }
 
@@ -101,6 +105,8 @@ pub struct Deviation {
     pub arc_ignored: f64,
     /// Mesh silhouette edge point for each scored sample, same order.
     pub mesh_edge: Vec<[f64; 2]>,
+    /// Scored samples measured by straight distance (see `Sample::grazing`).
+    pub grazing: usize,
 }
 
 fn f(n: usize) -> f64 {
@@ -183,7 +189,7 @@ impl Mesh {
                 SECTORS[k].to_owned()
             });
             if options.ignore.iter().any(|b| in_box(point, *b)) {
-                samples.push(Sample { point, normal, deviation: None, capped: false, span: name });
+                samples.push(Sample { point, normal, deviation: None, capped: false, grazing: false, span: name });
                 continue;
             }
             let along = |t: f64| [point[0] + normal[0] * t, point[1] + normal[1] * t];
@@ -206,8 +212,38 @@ impl Mesh {
                     }
                 }
             }
-            mesh_edge.push(along(t));
-            samples.push(Sample { point, normal, deviation: Some(t), capped, span: name });
+            // Where the normal runs beside the mesh edge (a notch in the
+            // outline, an ear meeting the head), the line finds the edge
+            // far off or not at all. Take the straight distance to the
+            // nearest cell on the other side instead when it is under a
+            // third of the line's, or at all when the line ran out of reach
+            // (its length is then only a floor), keeping the line's sign.
+            let inside = mesh_at(point);
+            let limit = t.abs().min(reach);
+            let span_cells = (limit / cell).ceil();
+            let mut best: Option<(f64, [f64; 2])> = None;
+            let rings = (0..=grid).find(|k| f(*k) >= span_cells).unwrap_or(grid);
+            for dy in 0..=2 * rings {
+                for dx in 0..=2 * rings {
+                    let q = [point[0] + (f(dx) - f(rings)) * cell, point[1] + (f(dy) - f(rings)) * cell];
+                    let d = (q[0] - point[0]).hypot(q[1] - point[1]);
+                    if d <= limit && mesh_at(q) != inside && best.is_none_or(|(b, _)| d < b) {
+                        best = Some((d, q));
+                    }
+                }
+            }
+            let mut grazing = false;
+            let mut edge = along(t);
+            if let Some((d, q)) = best {
+                if d * 3.0 < t.abs() || (capped && d < t.abs()) {
+                    t = d.copysign(t);
+                    capped = false;
+                    grazing = true;
+                    edge = q;
+                }
+            }
+            mesh_edge.push(edge);
+            samples.push(Sample { point, normal, deviation: Some(t), capped, grazing, span: name });
         }
         let mut by_span: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (i, s) in samples.iter().enumerate() {
@@ -290,6 +326,7 @@ impl Mesh {
         let scored = abs.len();
         let p95 = (0..scored).rev().find(|k| f(*k) <= f(scored) * 0.95).and_then(|k| abs.get(k)).copied().unwrap_or(0.0);
         let ignored = samples.len() - scored;
+        let grazing = samples.iter().filter(|s| s.grazing).count();
         Ok(Deviation {
             p95,
             max: abs.last().copied().unwrap_or(0.0),
@@ -300,6 +337,7 @@ impl Mesh {
             arc_ignored: f(ignored) * options.step,
             samples,
             spans,
+            grazing,
             mesh_edge,
         })
     }

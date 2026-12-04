@@ -191,3 +191,18 @@ fn a_label_is_written_on_both_halves_in_its_colour() {
         assert_eq!(image.pixel(32 + half + 4, 32).map(|p| [p[0], p[1], p[2]]), Some([255, 230, 0]), "half {half}");
     }
 }
+
+#[test]
+fn a_slot_in_the_outline_is_measured_by_straight_distance_not_along_its_walls() {
+    // A square seen side on, against the same square with a slot 30 mm deep
+    // and 20 mm wide cut down into its top. Along the slot's walls the
+    // normal runs across the slot and on through the mesh; the true gap is
+    // never more than the slot's depth.
+    let mesh = primitives::cuboid([0.2, 0.2, 0.2]).unwrap_or_else(|e| panic!("{e}"));
+    let (h, w, depth) = (0.1, 0.01, 0.03);
+    let outline = vec![[-h, -h], [h, -h], [h, h], [w, h], [w, h - depth], [-w, h - depth], [-w, h], [-h, h]];
+    let d = run(&mesh, &outline, &options(false));
+    assert!(d.grazing > 0, "the slot walls should be measured by straight distance");
+    assert!(d.max <= depth + 0.001, "max {} over the slot depth {depth}", d.max);
+    assert!(d.max >= depth - 0.002, "the slot floor is {depth} off: max {}", d.max);
+}
