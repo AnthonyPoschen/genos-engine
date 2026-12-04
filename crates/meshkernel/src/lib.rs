@@ -55,6 +55,7 @@ pub use layer_slide::Layer;
 pub use knife::Groove;
 pub mod regions;
 mod fade;
+pub mod grid_fill;
 pub mod mask;
 pub mod multires;
 mod pack;

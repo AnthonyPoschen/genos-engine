@@ -459,7 +459,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             let opt = |key: &str| -> Result<Option<usize>, String> {
                 match command.get(key) {
                     None => Ok(None),
-                    Some(_) => Ok(Some(count(command, key, 0)? as usize)),
+                    Some(_) => Ok(Some(usize::try_from(count(command, key, 0)?).map_err(|e| e.to_string())?)),
                 }
             };
             let change = mesh.grid_fill_selection(crate::grid_fill::GridFill {

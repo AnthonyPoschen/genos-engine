@@ -296,7 +296,7 @@ impl Mesh {
         self.selection.edges = edges;
     }
 
-    fn flush_faces(&mut self, faces: BTreeSet<u64>) {
+    pub(crate) fn flush_faces(&mut self, faces: BTreeSet<u64>) {
         let faces: BTreeSet<u64> = faces
             .into_iter()
             .filter(|f| self.model.faces.contains_key(f))
@@ -1036,7 +1036,7 @@ impl Mesh {
 
     /// The selected edges that lie on the mesh boundary, chained into loops,
     /// each ordered the way its one face walks it.
-    fn boundary_loops_in_selection(&self) -> Vec<Vec<u64>> {
+    pub(crate) fn boundary_loops_in_selection(&self) -> Vec<Vec<u64>> {
         let edge_faces = self.edge_faces();
         let mut next: BTreeMap<u64, u64> = BTreeMap::new();
         for (&id, c) in &self.model.faces {
