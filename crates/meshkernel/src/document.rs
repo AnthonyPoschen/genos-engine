@@ -2430,6 +2430,13 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             let change = mesh.extrude_individual(number(command, "distance", 0.0)?)?;
             with_selection(mesh, &change)
         }
+        "select_offset_loop_cut" => {
+            only(command, &["command", "offset", "distance"])?;
+            let world = command.get("distance").is_some();
+            let amount = if world { number(command, "distance", 0.0)? } else { number(command, "offset", 0.2)? };
+            let change = mesh.offset_loop_cut(amount, world)?;
+            with_selection(mesh, &change)
+        }
         "select_loop_cuts" => {
             only(command, &["command", "cuts"])?;
             let change = mesh.loop_cuts(count(command, "cuts", 1)?)?;

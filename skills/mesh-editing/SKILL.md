@@ -84,7 +84,7 @@ The catalogue lists operators. This section is how expert modelers describe *whe
 Experts don't use every tool at every stage. The usual order, for a face, a hatch, a branch or a rivet row alike:
 
 1. **Block-out.** Primitives, extrude, inset, loop cut, proportional move / scale / rotate (with `follow` on a curve), shrinkwrap, symmetrize, to-sphere / to-cylinder. Brushes are not for structure.
-2. **Topology.** Loop cut, offset edge loops, knife, knife project, bridge, grid fill, dissolve, rip, slide, merge, inset, bevel. Loops follow the form; poles sit on flatter areas.
+2. **Topology.** Loop cut, offset edge loops (`select_offset_loop_cut` on one edge: a support loop each side, `offset` a fraction or `distance` in world units; quad rings only), knife, knife project, bridge, grid fill, dissolve, rip, slide, merge, inset, bevel. Loops follow the form; poles sit on flatter areas.
 3. **Sculpt.** Clay or clay strips to build mass, grab / snake hook for large pulls, crease or draw sharp for lines, pinch to tighten, scrape / fill or flatten to plane off lumps.
 4. **Smooth and polish, last.** Relax or Surface Smooth to even spacing or the surface *without flattening the form*. Laplacian smooth is only for small noise, and it shrinks volume. Never start a crease, shelf, pinch or lump fix with a wide smooth.
 
