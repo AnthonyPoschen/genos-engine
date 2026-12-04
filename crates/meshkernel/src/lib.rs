@@ -20,6 +20,7 @@ pub mod deform_ops;
 pub mod detail_metric;
 pub mod landmarks;
 pub mod probe;
+pub mod tip;
 pub mod save;
 mod sculpt_index;
 mod detail_ops;

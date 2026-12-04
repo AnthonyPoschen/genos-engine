@@ -295,6 +295,7 @@ impl Mesh {
         &mut self,
         index: &mut Option<SculptIndex>,
         dab: (Brush, V3, f64, f64, V3),
+        tip: &crate::tip::Tip,
     ) -> Result<usize, String> {
         let (kind, centre, radius, strength, delta) = dab;
         if !(radius.is_finite() && radius > 0.0) {
@@ -311,10 +312,7 @@ impl Mesh {
             .filter(|v| selected.is_empty() || selected.contains(v))
             .filter_map(|v| {
                 let d = length(sub(self.model.vertices[&v], centre));
-                (d < radius).then(|| {
-                    let u = 1.0 - d / radius;
-                    (v, u * u * (3.0 - 2.0 * u))
-                })
+                tip.weight(d, radius).map(|w| (v, w))
             })
             .collect();
         if under.is_empty() {
@@ -498,7 +496,7 @@ mod tests {
             let kind = kinds[round % kinds.len()];
             let strength = if kind == Brush::Smooth { 0.5 } else { 0.03 };
             let dab = (kind, near_plain, 0.2, strength, [0.0, 0.02, 0.01]);
-            let a = fast.brush_indexed(&mut index, dab);
+            let a = fast.brush_indexed(&mut index, dab, &crate::tip::Tip::default());
             let b = plain.brush(dab.0, dab.1, dab.2, dab.3, dab.4);
             assert_eq!(a, b, "touched, round {round}");
             assert!(
@@ -529,6 +527,7 @@ mod tests {
         let a = fast.brush_indexed(
             &mut index,
             (Brush::Draw, [0.0, 0.0, 1.0], 0.5, 0.05, [0.0; 3]),
+            &crate::tip::Tip::default(),
         );
         let b = plain.brush(Brush::Draw, [0.0, 0.0, 1.0], 0.5, 0.05, [0.0; 3]);
         assert_eq!(a, b);
@@ -565,7 +564,7 @@ mod tests {
             );
             if round % 4 == 0 {
                 let dab = (Brush::Grab, near, 0.5, 1.0, [r[2] * 0.2, 0.1, r[0] * 0.2]);
-                let a = fast.brush_indexed(&mut index, dab);
+                let a = fast.brush_indexed(&mut index, dab, &crate::tip::Tip::default());
                 let b = plain.brush(dab.0, dab.1, dab.2, dab.3, dab.4);
                 assert_eq!(a, b, "touched, round {round}");
             }

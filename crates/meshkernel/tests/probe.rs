@@ -72,6 +72,7 @@ fn a_projected_stroke_lands_behind_the_point_not_nearest_it() {
             delta: [0.0, 0.0, 0.05],
             mirror: None,
             project,
+            tip: genos_meshkernel::tip::Tip::default(),
         });
         mesh.model
             .vertices

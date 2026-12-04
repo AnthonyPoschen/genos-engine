@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::tip::Tip;
 use crate::select::{Mode, SetOp};
 use crate::vec3::{add, centroid, dot, length, newell, scale, sub, unit, V3};
 use crate::{Change, Mesh};
@@ -270,6 +271,22 @@ impl Mesh {
         strength: f64,
         delta: V3,
     ) -> Result<usize, String> {
+        self.brush_tip(kind, centre, radius, strength, delta, &Tip::default())
+    }
+
+    /// [`Mesh::brush`] with a tip's falloff and feathering.
+    ///
+    /// # Errors
+    /// A radius that is not positive.
+    pub fn brush_tip(
+        &mut self,
+        kind: Brush,
+        centre: V3,
+        radius: f64,
+        strength: f64,
+        delta: V3,
+        tip: &Tip,
+    ) -> Result<usize, String> {
         if !(radius.is_finite() && radius > 0.0) {
             return Err("the brush radius is above zero".into());
         }
@@ -282,10 +299,7 @@ impl Mesh {
             .iter()
             .filter_map(|v| {
                 let d = length(sub(self.model.vertices[v], centre));
-                (d < radius).then(|| {
-                    let u = 1.0 - d / radius;
-                    (*v, u * u * (3.0 - 2.0 * u))
-                })
+                tip.weight(d, radius).map(|w| (*v, w))
             })
             .collect();
         if under.is_empty() {

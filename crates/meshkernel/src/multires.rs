@@ -98,6 +98,8 @@ pub struct Stroke {
     /// pitch give it). The dab lands on the first surface seen from there; a
     /// dab that hits nothing is skipped. Overrides `on_surface`.
     pub project: Option<V3>,
+    /// Each dab's falloff and feathering.
+    pub tip: crate::tip::Tip,
 }
 
 impl Mesh {
@@ -401,7 +403,11 @@ impl Mesh {
                     None => at,
                 };
                 touched += self
-                    .brush_indexed(&mut index, (stroke.kind, c, stroke.radius, strength, delta))?;
+                    .brush_indexed(
+                    &mut index,
+                    (stroke.kind, c, stroke.radius, strength, delta),
+                    &stroke.tip,
+                )?;
                 applied += 1;
             }
         }

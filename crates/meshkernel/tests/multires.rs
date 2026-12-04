@@ -17,6 +17,7 @@ fn stroke(seed: u64) -> Stroke {
         delta: [0.0; 3],
         mirror: None,
         project: None,
+        tip: genos_meshkernel::tip::Tip::default(),
     }
 }
 

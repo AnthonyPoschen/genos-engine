@@ -612,6 +612,27 @@ fn vec3(value: &Value, key: &str, default: [f64; 3]) -> Result<[f64; 3], String>
     }
 }
 
+/// A brush tip from `falloff` (with `curve` for custom) and `feather`.
+fn tip_of(command: &Value) -> Result<crate::tip::Tip, String> {
+    let curve: Option<Vec<f64>> = match command.get("curve") {
+        None => None,
+        Some(Value::Array(items)) => Some(
+            items
+                .iter()
+                .map(Value::as_f64)
+                .collect::<Option<Vec<f64>>>()
+                .ok_or("curve is a list of weights")?,
+        ),
+        Some(_) => return Err("curve is a list of weights".into()),
+    };
+    let falloff = match command.get("falloff").and_then(Value::as_str) {
+        Some(name) => crate::tip::Falloff::parse(name, curve.as_deref())?,
+        None if curve.is_some() => crate::tip::Falloff::parse("custom", curve.as_deref())?,
+        None => crate::tip::Falloff::Smooth,
+    };
+    crate::tip::Tip::new(falloff, number(command, "feather", 1.0)?)
+}
+
 fn evaluate_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
     let mut options = genos_meshcheck::Options::default();
     if command.get("triangle_budget").is_some() {
@@ -1307,14 +1328,18 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
         "brush" => {
             only(
                 command,
-                &["command", "kind", "center", "radius", "strength", "delta"],
+                &[
+                    "command", "kind", "center", "radius", "strength", "delta", "falloff", "curve",
+                    "feather",
+                ],
             )?;
-            let touched = mesh.brush(
+            let touched = mesh.brush_tip(
                 crate::deform_ops::Brush::parse(text(command, "kind")?)?,
                 vec3(command, "center", [0.0; 3])?,
                 number(command, "radius", 0.0)?,
                 number(command, "strength", 0.0)?,
                 vec3(command, "delta", [0.0; 3])?,
+                &tip_of(command)?,
             )?;
             object([("touched", size(touched))])
         }
@@ -1603,6 +1628,9 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     "delta",
                     "mirror",
                     "project",
+                    "falloff",
+                    "curve",
+                    "feather",
                 ],
             )?;
             let path: Vec<[f64; 3]> = command
@@ -1660,6 +1688,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     }
                     Some(_) => return Err("project is {yaw, pitch}".into()),
                 },
+                tip: tip_of(command)?,
             };
             let (dabs, touched) = mesh.brush_stroke(&stroke)?;
             object([("dabs", size(dabs)), ("touched", size(touched))])
