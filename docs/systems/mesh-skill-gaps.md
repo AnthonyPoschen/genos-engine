@@ -525,3 +525,26 @@ tool missed, (d) tool not doing what it claims.
     come next.
   - Mouth: `junk_report` within 30 mm finds 20 folds (122–123°) at the lip
     corners, around (±0.011, −0.047, 0.115).
+
+- **render_view framing (8:48 AM AEDT, tool fix, #513 `66aeb063`):**
+  `extent` always worked. `radius` was read only with `frame: feature` and
+  was silently ignored otherwise, which gave the whole-head "close-ups".
+  Now `radius` alone frames the close-up, `extent` wins when both are
+  given, and `radius` with `frame` all or selection is refused. (a)
+- **Rim seat j1 (8:52 AM AEDT, accepted):** from i1, the rim within 9 mm of
+  each ball's front was shrinkwrapped onto its eyeball (offset 0.8 mm,
+  falloff 5 mm): 21 and 23 vertices. This made one fold (105°) at the
+  right eye's lower inner corner, which a 3 mm relax removed; the
+  eyeballs are untouched. Saved as `hd2-j1-seat.json` (+ history).
+  - Gate: `junk_report` within 30 mm of each eye shows 0 folds and
+    0 degenerate faces, with 12 and 26 slivers. Ripple is unchanged
+    (4 mm 4.8/47.5°). Render `J1-eye-l34`: the rim sits on the ball. The
+    inner corner still shows the socket wall past the ball, and the rim
+    is still a raised ring.
+- **Lip corners (8:55 AM AEDT, not changed, needs a decision):** the 20
+  `junk_report` "folds" at the lip corners are where the walls of each
+  mouth-corner pocket meet a 14-gon end cap at 111–123°. That is a sharp
+  concave corner, not crumpled skin. Replacing each cap with a
+  `select_grid_fill` grid gave folds of up to 131°, so I undid it.
+  `junk_report` cannot tell a pocket's end from a fold, and does not
+  honour intended feature lines. (a: too rigid)
