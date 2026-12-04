@@ -55,7 +55,7 @@ tool missed, (d) tool not doing what it claims.
   - Delete the cap, then `relax`.
   - `conform_warp` with the head locked. Side outline p95 is 2.9 mm and max
     6.7 mm, with nape +3 and neck-back -2.
-  - The bottom is one clean open ring of 62 vertices at y = -0.215: the
+  - The bottom is one clean open ring of 62 vertices at y = -0.21 (re-flattened after the warp, which tilts it): the
     future head/torso seam.
 - **Known gaps:**
   - `select_extrude` and `select_extrude_steps` need faces; a boundary loop
