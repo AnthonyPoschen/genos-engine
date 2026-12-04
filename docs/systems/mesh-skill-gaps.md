@@ -594,3 +594,35 @@ tool missed, (d) tool not doing what it claims.
     the head; an extrude along each vertex's own inward normal (toward the
     ball) is missing (b). The socket wall still shows past the ball at the
     inner corner (caruncle area). No lid crease or canthal corner folds yet.
+
+- **select_push_toward (9:00 AM AEDT, tool, #513 `d4d36f98` and the follow-up):**
+  push vertices along their own line to a point, sphere or part, with
+  `distance`, `offset` and `proportional`. Fills the l1 gap "extrude along
+  each vertex's own inward line" (b). Five tests: sphere target keeps each
+  vertex's direction and stops at the offset, a point is never passed,
+  falloff fades out, a long push doesn't flatten the neighbours, a part
+  target lands a sheet on a ball through the command.
+  - First use, rejected: pushing each whole eye rim onto its ball with a
+    5 mm falloff flattened the socket wall onto the ball (39 and 62 folds,
+    6 and 7 degenerate faces); undone. The falloff then scaled the full
+    `distance`, so neighbours near the ball reached it. Now neighbours take
+    their share of the nearest rim vertex's actual move. (a: too rigid)
+  - The whole-rim push was also wrong anatomy: canthi sit on skin past the
+    globe. (c: missed)
+- **Lids m1 (9:05 AM AEDT, close):** from l1. Inner corners: the corner
+  rim (6 and 8 boundary vertices, 6.4–8.4 mm off the ball) was extruded
+  3 mm toward the ball centre, and the new edge pushed onto the ball
+  (`select_push_toward` part, offset 0.6 mm): a recessed caruncle strip
+  now hides the socket wall. The central rim was already on the ball from
+  l1. A notch in the right eye's lower lid edge went with a 3 mm Laplacian
+  smooth (eyeball left out). Lid crease: `layer_along` −0.7 mm, 1 mm wide,
+  2 mm shoulder, about 7 mm above each upper lid margin. Saved as
+  `hd2-m1-lids.json`.
+  - Gate (skip_intended): both eyes 0 folds, 0 degenerate faces (14 and 30
+    slivers, were 12 and 27); 3 open loops; 4 mm ripple 5.6/47.5° (was
+    5.1/47.5). Renders `M2-eyeL-in`, `M4-eyeR`, `M4-eyeR35`, `M4-face`.
+  - Gaps: the caruncle is one flat strip of faces that reads as a plank
+    from 30°; a rounded caruncle needs a loop cut across it and a small
+    push (b: no "fill a corner gap with a rounded patch" tool). The crease
+    is faint at this skin density (about 2 mm edges above the lid). No
+    canthal corner folds yet (time-boxed).
