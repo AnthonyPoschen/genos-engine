@@ -4,7 +4,7 @@ How many of the mesh operators we may need are implemented in the kernel (`crate
 
 Status: **done** (a command does it), **partial** (part of it, or by a workaround), **missing**. Priority per subject: H high, M medium, L low. Subjects: the Marine, then the generic test subjects (body, face, car, tree, gecko, fan, spaceship).
 
-The `mesh-editing` skill uses this catalogue as its map from detail type to tool: find the detail's operator here and use its command.
+The `mesh-editing` skill uses this catalogue as its map from detail type to tool: find the detail's operator here and use its command. That skill also has how experts describe the use case for each operator, and recipes for common defects. This document marks the expert-recommended tools we still lack at the end.
 
 ## Selection
 
@@ -18,6 +18,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Boundary (open border) / non-manifold | done | `select_boundary, select by boundary, non_manifold` | M | M | H | M | L | M | M | M |  |
 | Outline of a face patch / nearest outline loop | done | `select_outline, select_outline_loop` | H | M | H | H | M | M | H | H |  |
 | Shortest path | done | `select by path` | M | M | M | M | L | L | M | M |  |
+| Lasso / outline in a view | done | `select by outline` (region pixels or view coords; facing and first hit) | H | H | H | H | M | H | H | H | irregular features a box can't isolate |
 | Mirror selection | done | `select by mirror` | H | H | H | H | L | H | M | H |  |
 | Part / object / material / bone / UV island | done | `select by part, object, material, bone, uv_island` | H | H | M | H | M | H | M | H |  |
 | Saved selections | done | `selection_save, selection_load` | H | H | H | H | M | H | H | H |  |
@@ -30,7 +31,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 
 | Operator | Status | Command | Marine | Body | Face | Car | Tree | Gecko | Fan | Ship | Note |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| Move / scale / rotate with proportional falloff | done | `select_move, select_scale, select_rotate` | H | H | H | H | H | H | H | H |  |
+| Move / scale / rotate with proportional falloff | done | `select_move, select_scale, select_rotate` (`follow` on a curve) | H | H | H | H | H | H | H | H | `follow` wraps a spread or slide around the pre-move surface; not for pushing mass out |
 | Shear | done | `select_shear` | L | L | L | M | L | L | L | M |  |
 | Randomize | done | `select_randomize` | L | L | L | L | M | L | L | L |  |
 | To sphere / to cylinder | done | `select_to_sphere, select_to_cylinder` | M | M | M | M | M | M | H | M |  |
@@ -41,7 +42,9 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Bevel edges | done | `select_bevel` | H | L | L | H | L | L | H | H |  |
 | Bevel vertices | missing |  | M | L | L | M | L | L | M | M |  |
 | Loop cut (one / several) | done | `select_loop_cut, select_loop_cuts` | H | H | H | H | M | H | H | H |  |
+| Offset edge loop cut (support loops both sides) | missing |  | H | L | L | H | L | L | H | H | pair of support loops around a sharp edge |
 | Knife / cut a line across faces | done | `select_knife (points, depth, width)` | H | M | H | H | L | M | M | H | path knife on any topology, snaps near crossings |
+| Knife project (2D outline from a view) | missing |  | H | L | M | H | L | L | M | H | panel, decal or opening from a drawn outline |
 | Bridge edge loops | done | `select_bridge` | H | H | H | M | M | H | M | H |  |
 | Fill / grid fill | partial | `select_fill (n-gon only)` | M | M | M | M | L | M | M | M | grid fill missing |
 | Delete / dissolve faces, edges | done | `select_delete, select_dissolve_faces, select_dissolve_edges` | H | H | H | H | M | H | H | H |  |
@@ -49,14 +52,16 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Merge (at centre) / weld by distance | partial | `select_merge, weld` | M | M | M | M | M | M | M | M | merge by distance on a selection missing |
 | Duplicate / separate into part | done | `select_duplicate, select_separate` | H | M | M | H | M | M | H | H |  |
 | Rip / split edges (edge split) | missing |  | M | L | M | M | L | L | M | M | hard edges, panel gaps |
-| Edge slide / vertex slide | done | `select_slide (direction, amount)` | M | L | M | M | L | L | L | M |  |
+| Edge slide / vertex slide | done | `select_slide (direction, amount)` | M | L | M | M | L | L | L | M | along existing edges |
+| Slide Relax / topology slide along the surface | partial | `select_slide`; `select_smooth` `relax` | H | H | H | M | M | H | L | M | no stroke that redistributes topology along the surface while keeping the shape |
 | Triangulate / tris to quads | done | `select_triangulate, select_tris_to_quads` | M | M | M | M | M | M | M | M |  |
 | Subdivide selection (local) | done | `select_subdivide` | H | H | H | H | M | H | H | H |  |
 | Poke faces | missing |  | L | L | L | L | L | L | L | M |  |
 | Spin / screw (lathe) | missing |  | M | L | L | M | M | L | H | M | fan hub, wheels, barrels |
 | Symmetrize | done | `symmetrize` | H | H | H | H | L | H | M | H |  |
-| Shrink / fatten | done | `select_shrink_fatten` | M | M | M | M | M | M | M | M |  |
-| Smooth vertices (laplacian, taubin, relax, to a scale, with fade) | done | `select_smooth` | H | H | H | H | H | H | H | H |  |
+| Shrink / fatten | done | `select_shrink_fatten` | M | M | M | M | M | M | M | M | along normals, for thickness; not a substitute for scale-in-plane |
+| Smooth vertices (laplacian, taubin, relax, to a scale, with fade) | done | `select_smooth` | H | H | H | H | H | H | H | H | relax evens spacing and keeps volume; Laplacian shrinks |
+| Surface Smooth (volume-preserving polish) | partial | `select_smooth` `taubin` | H | H | H | M | M | H | M | M | stand-in for Blender's Surface deform / Mesh Filter Surface Smooth |
 | Curve smooth an edge chain / round an outline | done | `select_smooth_curve, round_outline` | H | M | H | H | M | H | H | H |  |
 | Variable rim profile around a loop | done | `select_loop_profile (relative)` | H | M | H | H | M | H | H | H | helix, arch lip, leaf edge |
 | Recalculate normals / flip | done | `recalculate_normals, flip_faces` | M | M | M | M | M | M | M | M |  |
@@ -142,13 +147,17 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 
 ### Selection
 
-- **Select sharp edges (by angle)** (missing): pick every hard edge of a hard-surface part at once, to bevel or crease it. *Our struggle:* Marine armour plates: hand-picking edges by box before bevels.
+- **Select sharp edges (by angle)** (missing): pick every hard edge of a hard-surface part at once, to bevel or crease it. Experts reach for this before a bevel or a crease pass. *Our struggle:* Marine armour plates: hand-picking edges by box before bevels.
 - **Select similar (normal, area, length)** (missing): grab all faces like the one you picked (every vent face, every tread) without boxing each.
 - **Select random / checker deselect** (missing): break up a regular pattern: scatter greebles, thin out bark or scale bumps.
 - **Invert selection** (partial): edit everything except a protected part in one step. *Our struggle:* two-call subtract-from-all around eye and ear edits.
 
 ### Edit Mode: mesh operators
 
+- **Offset edge loop cut** (missing): add a pair of support loops, one on each side of a sharp edge, in one step — the usual way experts hold a bevel under subdivision (closer = sharper). Workaround: two `select_loop_cut`s and `select_slide`. Isolate those loops with `select_knife` so they don't run out across a curve.
+- **Knife project** (missing): project a 2D curve or outline onto the mesh from the view (a panel seam, a decal, an opening). Workaround: `outline_trace` plus `select_knife` or `outline_patch`.
+- **Slide Relax / topology slide along the surface** (partial): experts drag topology toward where detail is needed, or relax spacing, without changing the shape. We can slide along existing edges (`select_slide`) and relax in place (`select_smooth` `relax`), but we can't slide topology *across* the surface.
+- **Surface Smooth** (partial): volume-preserving surface polish, the expert finish after clay or a lumpy pass. `select_smooth` `taubin` is the stand-in; it is not the sculpt Surface deform / Mesh Filter.
 - **Bevel vertices** (missing): round off a single corner (a box corner, a plate tip) without bevelling its edges.
 - **Fill / grid fill** (partial): close a hole with clean quads that continue the surrounding flow. *Our struggle:* closing openings left n-gons that faceted when subdivided (nose underside).
 - **Limited dissolve** (missing): strip needless edges from a flat or gently curved area before detailing.
@@ -201,7 +210,31 @@ For each tool we lack or only half have: the modelling problem a human solves wi
 
 | | Done | Partial | Missing | Total |
 |---|---|---|---|---|
-| All operators | 63 | 11 | 31 | 105 |
-| Marine priority H | 51 | 7 | 12 | 70 |
+| All operators | 64 | 13 | 33 | 110 |
+| Marine priority H | 52 | 9 | 14 | 75 |
 
-The biggest missing groups for the Marine and the spaceship are boolean, remesh, sharp-edge selection, shading creases, and rivet rows along a path. For organic subjects they are clay and clay strips, dyntopo and voxel remesh, and snake hook.
+The biggest missing groups for the Marine and the spaceship are boolean, remesh, sharp-edge selection, Offset edge loop cut, Knife project, shading creases, weighted normals, and rivet rows along a path. For organic subjects they are clay and clay strips, scrape / fill, dyntopo and voxel remesh, snake hook, and a true Surface Smooth / topology-slide-along-surface.
+
+## Expert-recommended tools we still lack
+
+From the same sources as `skills/mesh-editing/SKILL.md` (Blender manual, Polycount, Topology Guides, artist threads). These are the gaps experts actually reach for, not just a Blender menu list. The skill's recipes name the workaround for each.
+
+High leverage on the current work (organic features on a curved surface, and hard-surface follow-ups):
+
+- **Offset edge loop cut** — pair of support loops around a sharp edge, in one step.
+- **Knife project** — a 2D panel, decal or opening cut from the view.
+- **Slide Relax / topology slide along the surface** — move topology toward detail without changing the shape (partial).
+- **Surface Smooth** — polish lumps while keeping volume (partial: `taubin`).
+- **Scrape / fill** — plane a lumpy area toward a plane.
+- **Clay** (and a square-tipped clay-strips stroke) — build mass in layers; `layer_along` is only a path strip.
+- **Lattice / cage deform** — whole-part proportion changes with a few handles.
+- **Rip / edge split** — a real gap along a parting or a panel seam.
+- **Grid fill** — close a rectangular hole with quads that continue the flow.
+- **Select sharp edges (by angle)** — bevel or crease a whole hard-surface part at once.
+- **Boolean + remesh** — cut or fuse parts, then rebuild even topology.
+- **Draw sharp** — a thin hard crease or panel line.
+- **Weighted normals** — hard-surface shading after messy bevels or booleans.
+- **Array along a curve** — rivet rows on a curved seam.
+- **Limited dissolve** and **merge by distance on a selection** — cleanup after cuts and bridges.
+- **Spin / screw** — anything round from a profile.
+- **Snake hook, dyntopo, voxel remesh** — long pulls and mid-sculpt topology.

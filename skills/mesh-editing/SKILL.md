@@ -16,7 +16,7 @@ The mesh tools are a deterministic modelling kit. You work the way an artist wor
 
 ## The loop: select, inspect, act, evaluate
 
-1. **Select.** `select` with `by` (box, sphere, normal, part, loop, ring, bone, mirror, grow, shrink, linked) and `op` (set, add, subtract, intersect). Set `select_mode` first: vertex, edge or face. Faces flush their vertices and edges the way Blender's do.
+1. **Select.** `select` with `by` (box, sphere, normal, part, loop, ring, bone, mirror, grow, shrink, linked, outline) and `op` (set, add, subtract, intersect). Set `select_mode` first: vertex, edge or face. Faces flush their vertices and edges the way Blender's do.
 2. **Inspect.** Read the reply's counts, bounds, centroid, normal and components before you act. `selection_inspect` with `png` draws front, side and top views with the selection tinted. Look at the image when the counts surprise you.
 3. **Act.** Use an op on the selection: move, scale, rotate (pivot, proportional radius and falloff), extrude, inset, bevel, loop cut, bridge, fill, symmetrize, shrink or fatten, smooth, or the deforms and `brush`.
 4. **Evaluate.** Rescore (see `mesh-hill-climb`), render, critique (see `mesh-critique`), then keep the change or undo it.
@@ -52,7 +52,7 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 
 ## Detail type to tool
 
-`docs/systems/mesh-tool-coverage.md` lists the operators humans use to solve modelling problems, with what we have. Its section "What the missing and partial tools solve" says what each missing tool is for and which of our struggles it would have eased. Find the detail or problem below, use the tools we have, and when the right tool is one we lack, log it in the retro rather than faking the detail with many small moves.
+`docs/systems/mesh-tool-coverage.md` lists the operators humans use to solve modelling problems, with what we have. Its section "What the missing and partial tools solve" says what each missing tool is for and which of our struggles it would have eased. Find the detail or problem below, use the tools we have, and when the right tool is one we lack, log it in the retro rather than faking the detail with many small moves. After the table, "How experts use these tools" has one reach-for line per operator and recipes for creases, pinching, poles, stretch, lumps, bevels and panel seams.
 
 | Detail or problem | Use now | Would help (missing or partial) |
 |---|---|---|
@@ -63,14 +63,177 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 | Ridge, fold or crease (brow ridge, lid crease, philtrum) | `outline_patch` `parting` with `taper: false` for a groove between two ridges; `select_loop_profile` height on a loop, `brush_stroke` crease; `feature_mark` an intended crease; `select_smooth` with `fade` after | draw sharp; crease in shading and subdivision |
 | Full soft mass or a rolled border (upper lip, vermilion roll, brow ridge, muscle) | `layer_along` (points, height, width, soft) for a strip along a line; `select_move` with `proportional` for a blob | clay |
 | Long protrusion (lobe, horn, toe, branch) | `select_extrude_steps`, `select_move` with `proportional` | snake hook, skin, curve to mesh |
-| Gross form of a feature against its reference (too narrow, thin, wide) | `outline_fit` (overlap and ratios against the traced outline, `png` overlay), then `select_scale` / `select_move` with `proportional` | |
+| Gross form of a feature against its reference (too narrow, thin, wide) | `outline_fit` (overlap and ratios against the traced outline, `png` overlay), then `select_scale` / `select_move` with `proportional` and `follow: true` on a curved surface | lattice / cage deform |
+| Irregular region (a lip, a wrinkle, a panel) | `select` `by: outline` (lasso in the view: facing the camera and first hit, so walls behind an opening stay out) | |
+| Crease or shelf after a scale on a curve | `follow` on the transform; or `select_shrinkwrap` / a depth move with falloff, then `select_smooth` `relax`; smooth last. See the recipes below. | Offset edge loop cut; Surface Smooth |
+| Pinching at a corner or pole | move the pole onto a flatter area with `select_slide`, or recut the patch so loops circle the feature; then `select_smooth` `relax` | |
 | Mass and proportion | `select_move` / `select_scale` / `select_rotate` with `proportional`, `select_shrinkwrap` | lattice / cage deform |
 | Detail smaller than the faces (philtrum, rivet, pore) | check `focus`'s `mean_edge`, then `select_subdivide` the region | dyntopo, stamp / alpha |
-| Faceting or stretched faces | `select_smooth` (`scale`, `fade`), `select_subdivide` | remesh, mark sharp / crease with subdivision surface, grid fill |
+| Faceting or stretched faces | `select_smooth` `relax` (evens spacing, keeps volume), then `select_subdivide` if faces are still too large; `taubin` with `scale` and `fade` for faceting | remesh, mark sharp / crease with subdivision surface, grid fill |
 | Joining two parts (neck to jaw, ear to head) | `select_bridge`, `weld` | boolean union, merge by distance on a selection |
 | Panel seam, rivet row, greeble | `select_knife` (`depth`, `width`) for the seam; stopgap `select_array` for rivets | rivets along a path, array along a curve, greeble scatter |
-| Hard-surface edges | `select_bevel` | select sharp edges, weighted normals, bevel vertices |
+| Hard-surface edges | `select_bevel`; or two `select_loop_cut`s + `select_slide` as support loops (closer = sharper) | select sharp edges, Offset edge loop cut, weighted normals, bevel vertices |
 | Round part from a profile (hub, wheel, barrel) | primitives + `select_loop_cuts` | spin / screw |
+
+## How experts use these tools
+
+The catalogue lists operators. This section is how expert modelers describe *when they reach for each one*, from the Blender manual, the Polycount topology wiki and threads, Topology Guides, and artist write-ups on BlenderArtists and Blender Stack Exchange. Sources are at the end. Commands below are our MCP names.
+
+### Stages
+
+Experts don't use every tool at every stage. The usual order, for a face, a hatch, a branch or a rivet row alike:
+
+1. **Block-out.** Primitives, extrude, inset, loop cut, proportional move / scale / rotate (with `follow` on a curve), shrinkwrap, symmetrize, to-sphere / to-cylinder. Brushes are not for structure.
+2. **Topology.** Loop cut, offset edge loops, knife, knife project, bridge, grid fill, dissolve, rip, slide, merge, inset, bevel. Loops follow the form; poles sit on flatter areas.
+3. **Sculpt.** Clay or clay strips to build mass, grab / snake hook for large pulls, crease or draw sharp for lines, pinch to tighten, scrape / fill or flatten to plane off lumps.
+4. **Smooth and polish, last.** Relax or Surface Smooth to even spacing or the surface *without flattening the form*. Laplacian smooth is only for small noise, and it shrinks volume. Never start a crease, shelf, pinch or lump fix with a wide smooth.
+
+### Recipes for common defects
+
+**Crease or shelf after scaling on a curved surface.** The crease is usually a shape step, not a wiring problem. World-space `select_scale` (without `follow`) moves the feature off the underlying curve, so the neighbours fold back sharply to meet it — lips that stay as proud as before after being widened, a panel that stands off a hull. A wide `select_smooth` only rounds that fold.
+
+1. Checkpoint.
+2. Put the form back on the curve. Prefer `select_scale` / `select_move` with `follow: true` (and a wide `proportional`) so the spread wraps around the surface; `follow` is for spreads and slides, not for pushing a mass out. If the shelf is already there, `select_shrinkwrap` the moved verts onto a pre-edit copy of the surface with falloff and a small offset, or move the proud verts back in depth / `select_shrink_fatten` them inward, along the surface's normals, not a world axis (a world-axis move flattens a compound curve).
+3. Check edge flow. Rings should *circle* the feature (a mouth, a hatch). A square grid at the corners pinches and reads as a crease. If the scale stretched or broke that flow, delete just that patch and refill with `outline_patch` or `select_bridge` so the loops follow the outline. A 5-pole at a corner is fine if it sits slightly off the high-curvature border, not on it.
+4. Even the spacing with `select_smooth` `relax` (keeps volume). Do not use plain Laplacian here.
+5. Last, a light `select_smooth` `taubin` with `fade`, compared with the checkpoint and `surface_quality`; revert if it's worse.
+
+**Pinching.** Usually a pole or a tight support loop on a curved area, or uneven segment spacing. Move the pole to a flatter neighbour with `select_slide`, or cut and refill so the support loops don't run out across the curve (`select_knife` rather than a full `select_loop_cut`). Then `select_smooth` `relax`, not a strong smooth.
+
+**Poles (a vertex with 3 or 5 edges).** Needed to turn edge flow. They pinch under subdivision if they sit on high curvature, a highlight, or a deformation line (lid, lip border, knee). Place them on flatter areas (a cheek, a panel centre). Avoid 6+ poles. Plan the intersections in the block-out; moving a pole later means adding a loop on one side and removing one on the other.
+
+**Stretched faces.** After a big scale or grab, faces become long and skinny and won't hold detail. `select_smooth` `relax` evens the spacing and keeps the form. If they're still too large, `select_subdivide` the region, then relax again. If the flow itself is wrong, delete the patch and refill (`select_fill` is n-gon only; log grid fill if the hole is rectangular). Don't fix stretch with Laplacian smooth.
+
+**Lumpy surfaces.** From stacked draw strokes or many small proportional moves. Plane the lumps off with `brush_stroke` `flatten` (experts use scrape / fill, which we lack), then `select_smooth` `taubin` with `scale` set to the lump wavelength and `fade`. If the lumps are leftover strip ridges, stroke across them, not along them. Compare with the checkpoint; revert if the form flattens.
+
+**Hard-surface bevels and support loops.** Nothing real is infinitely sharp. `select_bevel` the hard edges, or add support loops close to an edge so subdivision keeps it crisp (closer = sharper). Experts add a pair of loops on both sides of the edge in one step (Offset Edge Slide, which we lack): the workaround is two `select_loop_cut`s and `select_slide`. Keep those loops from running out across a curved body — isolate them with `select_knife`. Don't put a pole on the bevelled corner. Select-sharp-by-angle and weighted normals (both missing) are how experts bevel a whole hard-surface part and keep the faces shading flat.
+
+**Panel seams.** Inset the panel (`select_inset_region`) then cut a groove with `select_knife` (`depth`, `width`), or `outline_patch` `parting`. The inset ring is the support loop that stops subdivision softening the edge. For a 2D panel outline, experts Knife Project a curve from the view (we lack it): trace with `outline_trace` and cut with `select_knife` or `outline_patch`. Rip / edge split (missing) opens a real gap; a groove is the stand-in. Rivet rows want array-along-curve (missing).
+
+### Experts use it for
+
+One line per operator, mapped to our commands. Stage is block-out, topology, sculpt or smooth. "Missing" or "partial" means use the workaround and log the gap in the retro.
+
+**Selection**
+
+- `select` `by: all, none, ids` — start from everything, nothing, or a known id; topology / any stage.
+- `select` `by: box, sphere` — isolate a region in world space; pitfall: also takes back faces and inner walls, so intersect with `by: normal`.
+- `select` `by: normal` — pick faces that point a given way (an underside, a panel front); always intersect with a region box or sphere.
+- `select` `by: loop, ring` — grab a continuous loop or the rings that cross it, for support loops, rims and deformation.
+- `select` `by: grow, shrink, linked` — expand or trim a selection, or take a whole connected piece.
+- `select_boundary` / `by: boundary, non_manifold` — pick an open rim (a hole, a sleeve hem) or a non-manifold join.
+- `select_outline`, `select_outline_loop` — the outer loop of a face patch, or the rim nearest a point (one opening inside a patch).
+- `select` `by: path` — walk a line across the surface between waypoints (`snap`, `corridor`); a knife line or a seam without a ready loop.
+- `select` `by: outline` — lasso: faces inside a drawn outline in the view, facing the camera and first along the ray, so walls behind an opening stay out. Experts use this for irregular features a box can't isolate (a lip, a wrinkle, a panel).
+- `select` `by: mirror` — add the other side of a symmetric selection.
+- `select` `by: part, object, material, bone, uv_island` — take a named piece, a bone's verts, or a UV island.
+- `selection_save`, `selection_load` — stash a rim or a region and come back to it after other edits.
+- Select sharp edges by angle (missing) — pick every hard edge of a part at once, to bevel or crease it.
+- Select similar (missing) — grab every face like the one you picked (every vent, every tread).
+- Select random / checker deselect (missing) — break a regular pattern: scatter, thin out bark or bolts.
+- Invert selection (partial: subtract from all) — edit everything except a protected part.
+
+**Edit Mode**
+
+- `select_move`, `select_scale`, `select_rotate` — block-out and proportion. Use `proportional` so neighbours blend. On a curve, pass `follow` (true or 0..1) so a spread or slide wraps around the surface instead of standing off it as a shelf; don't use `follow` when the intent is to push a mass out. Pitfall: world-space scale without `follow` is the usual cause of a crease after widening a feature.
+- `select_shear` — skew a block or a panel in one axis; occasional block-out and hard-surface tweak.
+- `select_randomize` — break perfect regularity (bark, a slightly uneven surface); easy to overdo.
+- `select_to_sphere`, `select_to_cylinder` — push a messy patch toward a sphere or a tube (a joint, a barrel, a limb).
+- `select_extrude` (`round_outline`) — the main way to add volume: limbs, rims, walls from a face or an edge loop. Pitfall: a zero-length extrude leaves hidden doubles; merge or undo.
+- `select_extrude_steps` — a limb, a finger, a branch in even segments.
+- `select_extrude_individual` — raise each face on its own (greebles, studs).
+- `select_inset_region`, `select_inset` — a border ring inside a patch, for a panel, a window, or a rim to extrude. Region insets the patch as a whole; individual insets every face (a grid of holes if you then delete). Depth on an inset recess the panel in one step (we inset, then extrude or knife).
+- `select_bevel` — chamfer a sharp edge so it looks real and holds under subdivision. Pitfall: overlapping bevels on tight corners; too many segments.
+- Bevel vertices (missing) — round one corner without bevelling its edges.
+- `select_loop_cut`, `select_loop_cuts` — add a loop around a quad ring, for resolution, deformation, or a support loop. Stops at tris, n-gons and boundaries. Add smoothness so the new loop follows the curve rather than cutting a chord.
+- Offset edge loop cut (missing) — add a *pair* of support loops, one on each side of an edge, in one step. Workaround: two loop cuts and `select_slide`.
+- `select_knife` (`points`, `depth`, `width`) — a freeform cut or a groove that doesn't need existing loops (a seam, a parting, damage). Pitfall: tris and n-gons; clean up after.
+- Knife project (missing) — project a 2D curve or outline onto the mesh from the view (a panel, a decal, an opening). Workaround: `outline_trace` + `select_knife` or `outline_patch`.
+- `select_bridge` — join two open loops (a neck to a jaw, an eye opening's inner and outer rims).
+- `select_fill` (partial: n-gon only) — close a hole. Grid fill (missing) is what experts use for a rectangular hole: a clean quad grid that continues the surrounding flow.
+- `select_delete`, `select_dissolve_faces`, `select_dissolve_edges` — delete leaves a hole; dissolve keeps the surface closed. Use dissolve to strip a needless edge without opening the mesh.
+- Limited dissolve (missing) — strip needless edges from a flat or gently curved area in one step, before detailing.
+- `select_merge`, `weld` (partial) — join coincident or selected verts. Merge-by-distance on a selection only is missing; `weld` is whole-mesh.
+- `select_duplicate`, `select_separate` — copy a patch (a label, a plate) or split it into its own part.
+- Rip / split edges (missing) — open a gap along an edge (a panel gap, a lip parting, a hem) without deleting faces.
+- `select_slide` — move a vertex or an edge along its adjacent edges, to place a support loop or tighten a crease without leaving the surface's existing edges.
+- Slide Relax / topology slide along the surface (partial) — experts drag topology across the surface to where detail is needed, or Shift-relax to even spacing, without changing the shape. We have edge `select_slide` and `select_smooth` `relax`, but not a stroke that redistributes topology along the surface.
+- `select_triangulate`, `select_tris_to_quads` — prepare for a game mesh, or recover quads after a knife cut.
+- `select_subdivide` — add resolution only where the next detail needs it, then fade-smooth the edge.
+- Poke faces (missing) — a centre vertex in a face, to raise a stud or a spike.
+- Spin / screw (missing) — lathe a profile into a hub, a wheel, a barrel, a thread.
+- `symmetrize` — copy one side across the mid-plane; block-out and cleanup.
+- `select_shrink_fatten` — move along the normals, the same distance, to thicken or thin (Alt+S, not scale). Use this for thickness and projection; use scale (with `follow` on a curve) for width and height in the surface's plane. Enable even offset in spirit: uneven normals at a corner flare.
+- `select_smooth` — polish or even a surface. `relax` evens spacing and keeps volume (use this after a scale, for stretch and after a retopo). `taubin` with `scale` removes waves of a given length and keeps the form. Plain Laplacian rounds and shrinks volume — last resort for tiny noise, never the first move on a shelf, a pinch or a lump. Always give `fade` so the selection edge doesn't leave a seam.
+- Surface Smooth (partial: `taubin`) — Blender's volume-preserving surface polish, the expert finish after clay. Our `taubin` is the stand-in; a dedicated Surface Smooth filter is still a gap.
+- `select_smooth_curve`, `round_outline` — relax an edge chain or a rim into a smooth curve.
+- `select_loop_profile` (`relative`) — vary height and width around a rim (a helix, an arch lip, a leaf edge) as fractions of the rim's span.
+- `recalculate_normals`, `flip_faces` — fix shading and any tool that follows normals (shrinkwrap, fatten, inset).
+- `mark_seams`, `unwrap_uvs`, `pack_uvs`, `project_uvs` — UV layout, after the mesh is stable.
+- `feature_mark` (partial: no shading or subdivision crease) — mark an intended crease so `surface_quality` can leave it out; not yet a crease that holds under subdivision.
+
+**Modifiers as operators**
+
+- `symmetrize`, `mirror` — keep or copy symmetry.
+- `select_array` — repeat a part in a straight line (a row of vents or treads). Array along a curve or radially (missing) is what experts use for rivets on a curved seam and for fan blades.
+- Boolean (missing) — cut a vent, a socket or a window, or fuse two parts; retopo or remesh afterwards, because the cut is messy.
+- `thicken_part` (partial: whole part only) — give a sheet thickness and a rim (an ear, a fender, a panel).
+- `multires_add` (partial: no creases) — subdivision / sculpt levels. Creases that hold a sharp edge under subdivision are missing.
+- `multires_level`, `multires_apply`, `multires_info` — move between sculpt levels and bake them down.
+- Remesh, voxel remesh, dyntopo (missing) — rebuild even topology after booleans or heavy sculpt, or add triangles only where the brush needs them.
+- Decimate (missing) — drop face count for LOD or foliage, keeping the shape.
+- Lattice / cage deform (missing) — change a whole part's proportions with a few handles, without a stack of proportional moves.
+- `select_shrinkwrap` — project verts onto another surface (retopo, a feature onto a head, clothes, a spread back onto a curve). Use a small offset and falloff at the edges; nearest-point can sink in tight concavities, project along normals when that happens.
+- Displace (missing) — fine pattern from a texture: pores, bark, plating noise.
+- Weighted normals (missing) — hard-surface faces shade flat, bevels shade round, even when the topology is messy.
+- Skin, curve-to-mesh (missing) — grow a tube from a stick skeleton, or lay a cable / pipe / branch along a path.
+- Bend / twist / taper (missing) — simple deform of a whole part (a blade, a horn, a branch).
+
+**Sculpt**
+
+- `brush_stroke` `draw` (`height`) — add or carve a soft bump; for detail, not structure. Prefer a height in world units.
+- `brush_stroke` `inflate` — move along normals, to fatten a form already in the right place.
+- `brush_stroke` `flatten` — push toward a plane; the stand-in for scrape / fill when levelling lumps.
+- `brush_stroke` `pinch` — pull toward the stroke, to tighten a crease or a lid line.
+- `brush_stroke` `grab` — pull a mass around; for mid-sculpt form, not for the first block-out.
+- `brush_stroke` `crease` — sharpen a fold (a lid crease, a cloth fold). Draw sharp (missing) is the thinner, harder version.
+- `brush_stroke` `smooth` — local polish under the brush; same caution as `select_smooth`.
+- Clay (missing) — build form in soft flat layers, like adding clay; the expert block-out brush.
+- `layer_along` (partial clay strips) — a flat-topped strip along a path (a muscle, a lip roll, a brow). Experts use a square-tipped clay-strips stroke; we lay one strip by its path.
+- Scrape / fill (missing) — plane off peaks or fill hollows toward a plane; the expert fix for a lumpy area. Flatten is the stand-in.
+- Snake hook (missing) — pull out a long shape (a horn, a toe, a branch, a lobe) in one stroke.
+- Nudge / thumb / rotate (missing) — push the surface sideways along itself (tuck a lip corner, slide a lid).
+- Elastic deform (missing) — grab a feature and have the surroundings follow without tearing.
+- Pose (partial: rotate with proportional) — bend a limb at a joint with a smooth falloff.
+- Boundary brush (missing) — reshape an open border as a curve (a hem, a mouth rim).
+- Draw sharp (missing) — a thin hard line: a wrinkle, a panel line, a sharp lid crease.
+- Trim (missing) — slice a sculpt flat along a line or a box, for hard planes.
+- `mask_paint`, `mask_invert`, `mask_blur`, `mask_clear`, `mask_selection` — protect a region while sculpting the rest.
+- Face sets (partial: parts and saved selections) — hide, mask or select a region quickly.
+- Stroke spacing / falloff curve (partial) — shape the brush profile; no custom curve yet.
+
+**Session and evaluation**
+
+- `focus` — judge a region beside its reference crop, at the same scale, and read `mean_edge`.
+- `region_set`, `region_tick`, `region_list` — inventory and tick details one region at a time.
+- `checkpoint`, `checkpoint_revert`, `checkpoint_prune`, `checkpoint_list` — a named save point before a risky pass.
+- `mesh_doc_undo` / redo — step back one intent (one batch).
+- `probe` — read a point on the surface; don't use a front probe to pick an opening's faces (use `by: normal`).
+- `render_view` `frame feature` — a close-up of one feature.
+- `reference_set`, `reference_score`, `reference_check`, `reference_detail` — overlays and scores against a reference.
+- `surface_quality` (`exclude_intended`) — roughness and bumps, with intended creases left out.
+- `outline_trace` — draw the feature's outline on the registered reference (experts' grease-pencil over a background image).
+- `outline_fit` — overlap and ratios of the mesh silhouette against that outline; the gross-form gate.
+- `outline_patch` — re-block a region from the traced outline (parting, opening, or dome), so the rings follow the form.
+- `select_knife` with `depth` and `width` — a panel groove along a path.
+- Rivets along a path, greeble scatter, stamp / alpha (missing) — repeating hard-surface or surface-detail patterns.
+
+### Sources
+
+- Blender 5.3 manual: [Edit Mode toolbar](https://docs.blender.org/manual/en/latest/modeling/meshes/tools/toolbar.html), [Extrude](https://docs.blender.org/manual/en/latest/modeling/meshes/tools/extrude_region.html), [Inset](https://docs.blender.org/manual/en/latest/modeling/meshes/editing/face/inset_faces.html), [Bevel](https://docs.blender.org/manual/en/latest/modeling/meshes/editing/edge/bevel.html), [Loop Cut](https://docs.blender.org/manual/en/latest/modeling/meshes/editing/edge/loopcut_slide.html), [Offset Edge Slide](https://docs.blender.org/manual/en/latest/modeling/meshes/editing/edge/offset_edge_slide.html), [Knife Project](https://docs.blender.org/manual/en/latest/modeling/meshes/editing/mesh/knife_project.html), [Grid Fill](https://docs.blender.org/manual/en/latest/modeling/meshes/editing/face/grid_fill.html), [Delete and Limited Dissolve](https://docs.blender.org/manual/en/latest/modeling/meshes/editing/mesh/delete.html), [Shrink/Fatten](https://docs.blender.org/manual/en/latest/modeling/meshes/editing/mesh/transform/shrink-fatten.html), [Slide Vertices](https://docs.blender.org/manual/en/latest/modeling/meshes/editing/vertex/slide_vertices.html), [Proportional Editing](https://docs.blender.org/manual/en/latest/editors/3dview/controls/proportional_editing.html), [Shrinkwrap](https://docs.blender.org/manual/en/latest/modeling/modifiers/deform/shrinkwrap.html), [Sculpt brush types](https://docs.blender.org/manual/en/latest/sculpt_paint/sculpting/brushes/brush_types.html), [Clay Strips](https://docs.blender.org/manual/en/latest/sculpt_paint/sculpting/brushes/clay_strips.html), [Smooth (Surface vs Laplacian)](https://docs.blender.org/manual/en/latest/sculpt_paint/sculpting/brushes/smooth.html), [Relax Slide](https://docs.blender.org/manual/en/latest/sculpt_paint/sculpting/brushes/slide_relax.html), [Mesh Filter (Relax, Surface Smooth, Sharpen)](https://docs.blender.org/manual/en/latest/sculpt_paint/sculpting/tools/mesh_filter.html).
+- [Polycount wiki: Topology](http://wiki.polycount.com/wiki/Topology) (poles on flatter areas, away from deformation). [Support loops and segment spacing](https://polycount.com/discussion/230580/topology-for-subdivide) (FrankPolygon: constrain moves to the surface's edge normals so you don't break a compound curve). [Mouth loops circle the mouth, not a square grid at the corners](https://polycount.com/discussion/87487/edge-loop-and-general-advice).
+- [Topology Guides: poles](https://topologyguides.com/manipulating-edge-poles) (E-poles and N-poles, avoid 6+, place by curvature). [VSQUAD face topology](https://vsquad.art/blog/articles/modeling-guide-to-achieving-good-face-topology/) (2–3 concentric mouth loops; a 5-pole at the corner, slightly off the border).
+- [Support-loop pinching](https://blender.stackexchange.com/questions/162393/subdivision-surface-dealing-with-edge-support-loops-pinching) (isolate support edges; knife rather than a full loop cut across a curve). [Scale vs shrink/fatten](https://blender.stackexchange.com/questions/26635/whats-the-difference-between-pressing-s-and-alts).
 
 ## Detail passes: one region at a time against its reference
 
@@ -83,7 +246,7 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
    - Trace the feature's outline with `outline_trace` and check the red trace over the render.
    - Run `outline_fit` with the same `region` and `outline`, on the feature's faces (the selection or a `part`). It replies with `iou` (overlap of the mesh's silhouette and the trace in that view), `width_ratio`, `height_ratio` and `area_ratio` (mesh over reference), and `offset`. `png` draws the trace in red and the mesh outline in cyan.
    - For thickness and projection, run it again in a side region with a side trace.
-   - If a ratio is off by more than about 10%, or `iou` is under about 0.8, fix the gross form first with large mesh ops (`select_scale`, `select_move` with `proportional` wide enough that the edges blend into the neighbours). Then measure again.
+   - If a ratio is off by more than about 10%, or `iou` is under about 0.8, fix the gross form first with large mesh ops (`select_scale`, `select_move` with `proportional` wide enough that the edges blend into the neighbours, and `follow: true` when the feature sits on a curved surface so the move wraps around the curve instead of standing off it as a shelf). Then measure again.
    - **Never tick a detail `reads` while its region's gross form is off.** Lips with perfect cupid's-bow peaks that are half the reference's width don't read as the subject's lips.
 4. **Focus.** `focus` with `region` draws the region alone (faces outside it are dropped, so nothing in front hides it) beside the crop, in one image, and replies with the checklist. It also replies with `mean_edge`: a detail narrower than about two edges can't show, however carefully you move vertices. If the philtrum or a rivet is smaller than that, subdivide the region locally first (`select_subdivide` on the region's faces).
 5. **Iterate per detail.** Pick one `todo` or `wrong` detail, make the smallest edit for it, `focus` again, then `region_tick` it `reads` or `wrong` with a note saying what's off. Only tick `reads` when the side-by-side image shows it, judged on the whole region beside the reference at the same scale, not only the one detail. The inventory is saved with the document and survives checkpoint reverts.
@@ -107,6 +270,7 @@ Hard-surface example, a spaceship hatch: the region is the hatch, yaw facing it.
 
 ## Edits that damaged the surface before
 
+- **Don't smooth a shelf or crease first.** When a scale or move leaves a feature standing off a curved surface (lips widened in the front view, a badge on a sleeve, a hatch on a hull), the crease is the step back onto the curve. Laplacian `select_smooth`, or a wide smooth, only rounds that fold and often makes it worse. Put the form back on the curve first: `follow` on the transform, or `select_shrinkwrap` onto the pre-edit surface with falloff, or a depth move / `select_shrink_fatten` with a wide proportional radius, constrained along the surface's normals. Even the spacing with `select_smooth` `relax` (keeps volume). Only then a light `taubin` with `fade`, compared with the checkpoint; revert if it's worse.
 - **Don't smooth a region that holds a second layer.** A sphere or box selection around a mouth, eye or vent also takes the inner walls behind the opening. Smoothing pulls the two layers toward each other and tears the rim. Smooth only the outer surface: intersect the region with `select by normal` facing out, and give `fade`.
 - **Front-only smoothing leaves a step.** Smoothing one side of a feature but not its neighbours makes flat, boxy planes that end in a crease. Use `fade` wide enough to cover a few edges, and check the result at the same framing before you go on.
 - **An outline corner over an old pocket goes deep.** An outline corner traced over the corner of an old slot takes that slot's depth, and the corner comes out as a sharp flap. Probe the corners after `outline_patch`. Pull a deep corner forward with `select_move` and `proportional`, then smooth with `relax` and `taubin`. Plain Laplacian there flattened the corner into facets.
