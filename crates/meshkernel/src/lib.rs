@@ -56,6 +56,7 @@ pub use outline_patch::{Inner, OutlinePatch};
 pub use layer_slide::Layer;
 pub use knife::Groove;
 pub mod regions;
+pub mod rings;
 mod fade;
 pub mod grid_fill;
 pub mod mask;

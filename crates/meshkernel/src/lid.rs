@@ -88,7 +88,7 @@ fn mean(points: &[V3]) -> V3 {
 
 impl Mesh {
     /// The selected vertices that lie on an open boundary, as one loop in order.
-    fn selected_rim(&self) -> Result<Vec<u64>, String> {
+    pub(crate) fn selected_rim(&self) -> Result<Vec<u64>, String> {
         let mut uses: BTreeMap<[u64; 2], u32> = BTreeMap::new();
         for corners in self.model.faces.values() {
             for (i, &a) in corners.iter().enumerate() {

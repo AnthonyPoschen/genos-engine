@@ -629,6 +629,19 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             }
             reply
         }
+        "rim_rings" => {
+            only(command, &["command", "rings", "width", "margin"])?;
+            let width = command.get("width").and_then(Value::as_f64).ok_or("rim_rings needs width: how far the rings spread from the rim, in world units")?;
+            let done = mesh.rim_rings(count(command, "rings", 3)?, width, number(command, "margin", 2.0 * width)?)?;
+            let mut reply = with_selection(mesh, &none);
+            if let Value::Object(pairs) = &mut reply {
+                pairs.push(("rim".into(), size(done.rim)));
+                pairs.push(("added_vertices".into(), size(done.added_vertices)));
+                pairs.push(("added_faces".into(), size(done.added_faces)));
+                pairs.push(("skin_moved".into(), size(done.skin_moved)));
+            }
+            reply
+        }
         "select_subdivide" => {
             only(command, &["command"])?;
             let change = mesh.subdivide_selection()?;
