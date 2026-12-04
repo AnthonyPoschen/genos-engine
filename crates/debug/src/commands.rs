@@ -110,6 +110,7 @@ pub fn specs() -> Vec<CommandSpec> {
 pub fn mesh_schema(name: &str) -> Option<json::Value> {
     let text = match name {
         "editor_asset_list" => r#"{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["model","mesh","source","texture","material","sound","scene","script"],"description":"Only this kind."},"query":{"type":"string","description":"Only paths containing this text, any case."},"scene":{"type":"string","description":"Only what this scene uses: a scene name, or current for the open scene."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":1000,"description":"Default 100."}}}"#,
+        "editor_asset_panel" => r#"{"type":"object","additionalProperties":false,"properties":{"open":{"type":"boolean","description":"Show or hide the asset window."},"kind":{"type":"string","enum":["all","model","mesh","source","texture","material","sound","scene","script"]},"search":{"type":"string","description":"The search text; empty clears it."},"used_in_scene":{"type":"boolean","description":"Only what the open scene uses."},"choose":{"type":"string","description":"An asset path to select and preview; empty clears it."}}}"#,
         "editor_asset_thumbnail" => r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"A png or jpg texture path from editor_asset_list."},"edge":{"type":"integer","minimum":1,"maximum":256,"description":"The longer side in pixels. Default 64."}},"required":["path"]}"#,
         "mesh_docs" => r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
         "mesh_doc_open" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","minLength":1,"description":"The name the document is held under."},"workspace":{"type":"string","description":"The mesh-workbench workspace directory to open."}},"required":["name","workspace"]}"#,
@@ -437,6 +438,10 @@ fn asset_specs() -> Vec<CommandSpec> {
         spec(
             "editor_asset_list",
             "The project's assets as one list: path, kind and size. Kinds are model, mesh (a mesh-workbench workspace), source (an agent-editable source asset), texture, material, sound, scene and script. kind and query narrow it; scene (a name, or current) keeps only what that scene uses, found from the paths its file names and the textures and buffers those models name. total counts every match; offset and limit page it; counts gives each kind's size. Read from disk on each call. Works in genos-mesh.",
+        ),
+        spec(
+            "editor_asset_panel",
+            "The asset window, a panel opened on demand (Control, Shift and A in the window). Sets what is given and replies with the panel's state: open, kind (all or one kind), search, used_in_scene, chosen. choose selects an asset by path and previews it if it is a png or jpg texture. The window lists the same assets as editor_asset_list.",
         ),
         spec(
             "editor_asset_thumbnail",
