@@ -1029,67 +1029,18 @@ fn ripple_box_of(mesh: &Mesh, command: &Value) -> Result<Option<std::collections
     Ok(Some(mesh.model.vertices.iter().filter(|(_, p)| (0..3).all(|k| p[k] >= lo[k] && p[k] <= hi[k])).map(|(v, _)| *v).collect()))
 }
 
-/// A view's feature spans: rows from landmarks on its own region (or `rows`),
-/// lateral half-width from a landmark pair on another region (the front
-/// photo), scaled by `width_scale`, or given as `half_width`.
-fn features_of(mesh: &Mesh, item: &Value) -> Result<Option<Vec<crate::conform_warp::Feature>>, String> {
-    let Some(list) = item.get("features") else { return Ok(None) };
-    let items = list.as_array().ok_or("features is a list of {name, landmarks or rows, half_width or width_from}")?;
-    let own = item.get("region").and_then(Value::as_str).and_then(|n| mesh.regions.get(n));
-    let mut out = Vec::new();
-    for f in items {
-        only(f, &["name", "landmarks", "rows", "half_width", "width_from", "width_scale", "feather"])?;
-        let name = text(f, "name")?.to_owned();
-        let rows = if let Some(r) = f.get("rows") {
-            let n: Vec<f64> = r.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
-            let [lo, hi] = n[..] else { return Err(format!("feature {name}: rows is [low, high] in view up units")) };
-            [lo, hi]
-        } else {
-            let region = own.ok_or_else(|| format!("feature {name}: landmarks need the view's region"))?;
-            let reference = region.reference.as_deref().ok_or("the region has no reference")?;
-            let dims = crate::trace::image_size(reference)?;
-            let names: Vec<&str> = f.get("landmarks").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect());
-            let ups: Vec<f64> = names.iter().map(|l| region.landmarks.get(*l).map(|p| crate::trace::pixel_to_view(region, dims, *p)[1]).ok_or_else(|| format!("feature {name}: region has no landmark {l}"))).collect::<Result<_, _>>()?;
-            if ups.is_empty() {
-                return Err(format!("feature {name} needs landmarks or rows"));
-            }
-            [ups.iter().copied().fold(f64::MAX, f64::min), ups.iter().copied().fold(f64::MIN, f64::max)]
-        };
-        let half_width = if f.get("half_width").is_some() {
-            Some(number(f, "half_width", 0.0)?)
-        } else if let Some(w) = f.get("width_from") {
-            let region_name = text(w, "region")?;
-            let region = mesh.regions.get(region_name).ok_or_else(|| format!("no region {region_name}"))?;
-            let reference = region.reference.as_deref().ok_or("the width region has no reference")?;
-            let dims = crate::trace::image_size(reference)?;
-            let names: Vec<&str> = w.get("landmarks").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).collect());
-            let rights: Vec<Option<f64>> = names.iter().map(|l| region.landmarks.get(*l).map(|p| crate::trace::pixel_to_view(region, dims, *p)[0])).collect();
-            if rights.len() >= 2 && rights.iter().all(Option::is_some) {
-                let v: Vec<f64> = rights.into_iter().flatten().collect();
-                Some((v.iter().copied().fold(f64::MIN, f64::max) - v.iter().copied().fold(f64::MAX, f64::min)) / 2.0 * number(f, "width_scale", 1.3)?)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        out.push(crate::conform_warp::Feature { name, rows, half_width, feather: number(f, "feather", 0.006)? });
-    }
-    Ok(Some(out))
-}
-
 /// `conform_warp`: warp every in-scope vertex toward the reference outlines of
 /// one or more views (and landmark pins), so the whole volume follows and
 /// curved surfaces stay curved. Reports each round's numbers, in mm.
 fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "views", "pins", "rounds", "strength", "tolerance", "slice", "smooth", "locked", "locked_part", "lock_falloff", "pin_radius", "regularise", "ripple_box", "ripple_tolerance", "mode", "base_window", "detail_reach", "pull", "part", "all", "unit_scale"])?;
+    only(command, &["command", "views", "pins", "rounds", "strength", "tolerance", "locked", "locked_part", "ripple_box", "ripple_tolerance", "base_window", "detail_reach", "pull", "detail_pull", "part", "all", "unit_scale"])?;
     let items = command.get("views").and_then(Value::as_array).ok_or("conform_warp needs views: a list of {region, outline} (outline in the reference's pixels)")?;
     let scale = number(command, "unit_scale", 1000.0)?;
     let faces: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) { mesh.model.faces.keys().copied().collect() } else { fit_faces(mesh, command)? };
     let mut views = Vec::new();
     let mut regions: Vec<Option<String>> = Vec::new();
     for item in items {
-        only(item, &["region", "outline", "mirror", "ignore", "vertical", "features", "yaw", "pitch", "center", "radius", "reach", "step"])?;
+        only(item, &["region", "outline", "mirror", "ignore", "yaw", "pitch", "center", "radius", "reach", "step"])?;
         let traced = traced_points(mesh, item)?;
         let region = item.get("region").and_then(Value::as_str).and_then(|n| mesh.regions.get(n));
         let radius = region.map_or(number(item, "radius", 0.1)?, |r| r.radius);
@@ -1110,8 +1061,6 @@ fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Strin
                 scale,
                 unit: "mm".into(),
             },
-            vertical: item.get("vertical").and_then(Value::as_bool) != Some(false),
-            features: features_of(mesh, item)?,
         });
     }
     let mut pins = Vec::new();
@@ -1141,31 +1090,20 @@ fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Strin
         rounds: usize::try_from(count(command, "rounds", 6)?).unwrap_or(6).min(40),
         strength: number(command, "strength", 0.8)?,
         tolerance: number(command, "tolerance", 0.004)?,
-        slice: number(command, "slice", radius / 40.0)?,
-        smooth: number(command, "smooth", 2.0)?,
         locked,
-        lock_falloff: number(command, "lock_falloff", radius * 0.1)?,
-        pin_radius: number(command, "pin_radius", radius * 0.3)?,
-        regularise: usize::try_from(count(command, "regularise", 10)?).unwrap_or(10).min(200),
         ripple_scope: ripple_box_of(mesh, command)?,
         ripple_tolerance: number(command, "ripple_tolerance", 0.75)?,
-        mode: match command.get("mode").and_then(Value::as_str).unwrap_or("biharmonic") {
-            "biharmonic" => crate::conform_warp::Mode::Biharmonic,
-            "slice" => crate::conform_warp::Mode::Slice,
-            other => return Err(format!("conform_warp mode is biharmonic or slice, not {other}")),
-        },
         base_window: number(command, "base_window", radius * 0.25)?,
         detail_reach: number(command, "detail_reach", radius * 0.1)?,
-        pull: number(command, "pull", 0.2)?,
+        pull: number(command, "pull", 0.05)?,
+        detail_pull: number(command, "detail_pull", 1.0)?,
     };
     let report = mesh.conform_warp(&views, &pins, &faces, &params)?;
     Ok(object([
         ("before", round_json(&report.before, scale)),
         ("rounds", array(report.rounds.iter().map(|r| round_json(r, scale)).collect())),
         ("stopped", string(&report.stopped)),
-        ("notes", array(report.notes.iter().map(String::as_str).map(string).collect())),
-        ("fine_correction_not_applied_max", float(report.unapplied * scale)),
-        ("note", string("every in-scope vertex moved through a smooth per-slice map; locked vertices stayed and the warp faded out round them; each round was scored with outline_deviation, pins, and ring roughness; a round that made the worst view worse was undone")),
+        ("note", string("every in-scope vertex moved by the displacement of least bending energy that pulls the silhouette vertices to the outlines in each view plane and the pins to their targets; locked vertices stayed; each round was scored with outline_deviation, pins, and ring roughness; a round that made the worst view worse was undone")),
     ]))
 }
 

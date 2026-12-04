@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use genos_meshkernel::conform_warp::{Mode, Params, Pin, View};
+use genos_meshkernel::conform_warp::{Params, Pin, View};
 use genos_meshkernel::contour_deviation::Options;
 use genos_meshkernel::shade::Camera;
 use genos_meshkernel::{primitives, Mesh};
@@ -51,14 +51,14 @@ fn egg(w: f64, shift: f64) -> Vec<[f64; 2]> {
 }
 
 fn view(yaw: f64, outline: Vec<[f64; 2]>) -> View {
-    View { camera: Camera { yaw, pitch: 0.0, center: [0.0; 3], extent: 1.0 }, radius: 0.2, outline, options: options(), vertical: true, features: None }
+    View { camera: Camera { yaw, pitch: 0.0, center: [0.0; 3], extent: 1.0 }, radius: 0.2, outline, options: options() }
 }
 
 const PULL: f64 = 0.05;
 const BASE: f64 = 0.03;
 
 fn params() -> Params {
-    Params { rounds: 12, strength: 0.9, tolerance: 0.002, slice: 0.008, smooth: 2.0, locked: BTreeSet::new(), lock_falloff: 0.03, pin_radius: 0.05, regularise: 4, ripple_scope: None, ripple_tolerance: 2.0, mode: Mode::Biharmonic, base_window: BASE, detail_reach: 0.02, pull: PULL }
+    Params { rounds: 12, strength: 0.9, tolerance: 0.002, locked: BTreeSet::new(), ripple_scope: None, ripple_tolerance: 2.0, base_window: BASE, detail_reach: 0.02, pull: PULL, detail_pull: 1.0 }
 }
 
 fn all_faces(mesh: &Mesh) -> BTreeSet<u64> {
@@ -123,7 +123,6 @@ fn locked_vertices_do_not_move_and_the_warp_fades_out_round_them() {
     let faces = all_faces(&mesh);
     let mut p = params();
     p.locked = locked.clone();
-    p.lock_falloff = 0.05;
     let report = mesh.conform_warp(&[view(0.0, egg(0.08, 0.0))], &[], &faces, &p).unwrap_or_else(|e| panic!("{e}"));
     assert!(report.rounds.iter().any(|r| r.kept), "at least one round kept: {report:?}");
     for id in &locked {

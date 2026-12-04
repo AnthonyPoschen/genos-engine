@@ -2,14 +2,12 @@
 //! bi-Laplacian energy `|L d|^2` of a per-vertex displacement `d` plus soft
 //! constraints `w (a . d - g)^2` and a light anchor `eps |d|^2`, with some
 //! vertices held at zero. Solved matrix-free by Jacobi-preconditioned
-//! conjugate gradients on the uniform Laplacian, so there is no row, slice or
+//! conjugate gradients on a Laplacian whose neighbour weights are given
+//! (inverse edge length makes it follow the geometry where the mesh density
+//! changes, which the uniform one does not), so there is no row, slice or
 //! axis structure for a correction to band along.
 
 type V3 = [f64; 3];
-
-fn f(n: usize) -> f64 {
-    f64::from(u32::try_from(n).unwrap_or(u32::MAX))
-}
 
 /// A soft constraint on one vertex: `a . d = g` with weight `w`, `a` a unit vector.
 #[derive(Clone, Copy, Debug)]
@@ -24,7 +22,8 @@ pub struct Constraint {
 /// anchor weight that sets how far a lone constraint's influence spreads
 /// (about `edge / eps^(1/4)`).
 pub struct Field<'a> {
-    pub neighbours: &'a [Vec<usize>],
+    /// Each vertex's neighbours with weights summing to one.
+    pub neighbours: &'a [Vec<(usize, f64)>],
     pub free: &'a [bool],
     pub eps: f64,
 }
@@ -45,11 +44,10 @@ impl Field<'_> {
                 if nb.is_empty() {
                     return [0.0; 3];
                 }
-                let k = f(nb.len());
                 let mut m = [0.0; 3];
-                for j in nb {
+                for (j, w) in nb {
                     for c in 0..3 {
-                        m[c] += x[*j][c] / k;
+                        m[c] += x[*j][c] * w;
                     }
                 }
                 [x[i][0] - m[0], x[i][1] - m[1], x[i][2] - m[2]]
@@ -63,10 +61,9 @@ impl Field<'_> {
             if nb.is_empty() {
                 continue;
             }
-            let k = f(nb.len());
-            for j in nb {
+            for (j, w) in nb {
                 for c in 0..3 {
-                    z[*j][c] -= y[i][c] / k;
+                    z[*j][c] -= y[i][c] * w;
                 }
             }
         }
@@ -91,67 +88,67 @@ impl Field<'_> {
     /// The displacement field. Fixed vertices get zero.
     #[must_use]
     pub fn solve(&self, constraints: &[Constraint], iterations: usize, tolerance: f64) -> Vec<V3> {
-        let n = self.neighbours.len();
-        let mut blocks = vec![[[0.0; 3]; 3]; n];
-        let mut rhs = vec![[0.0; 3]; n];
+        let count = self.neighbours.len();
+        let mut blocks = vec![[[0.0; 3]; 3]; count];
+        let mut rhs = vec![[0.0; 3]; count];
         for c in constraints {
-            if c.vertex >= n || !self.free[c.vertex] {
+            if c.vertex >= count || !self.free[c.vertex] {
                 continue;
             }
-            for r in 0..3 {
-                rhs[c.vertex][r] += c.w * c.a[r] * c.g;
+            for res in 0..3 {
+                rhs[c.vertex][res] += c.w * c.a[res] * c.g;
                 for s in 0..3 {
-                    blocks[c.vertex][r][s] += c.w * c.a[r] * c.a[s];
+                    blocks[c.vertex][res][s] += c.w * c.a[res] * c.a[s];
                 }
             }
         }
         // Jacobi: diag(L^T L)_ii = 1 + sum over neighbours k of i (1/deg k)^2
         // (+ cross terms ignored), plus the anchor and the constraint block.
-        let mut diag = vec![[1.0; 3]; n];
+        let mut diag = vec![[1.0; 3]; count];
         for (i, nb) in self.neighbours.iter().enumerate() {
             let mut d = if nb.is_empty() { 0.0 } else { 1.0 };
-            for k in nb {
-                let deg = f(self.neighbours[*k].len().max(1));
-                d += 1.0 / (deg * deg);
+            for (k, _) in nb {
+                let w = self.neighbours[*k].iter().find(|(j, _)| *j == i).map_or(0.0, |(_, w)| *w);
+                d += w * w;
             }
             for c in 0..3 {
                 diag[i][c] = (d + self.eps + blocks[i][c][c]).max(1e-12);
             }
         }
-        let dot = |a: &[V3], b: &[V3]| a.iter().zip(b).map(|(p, q)| p[0] * q[0] + p[1] * q[1] + p[2] * q[2]).sum::<f64>();
-        let mut x = vec![[0.0; 3]; n];
-        let mut r = rhs.clone();
-        let precondition = |r: &[V3]| r.iter().zip(&diag).map(|(v, d)| [v[0] / d[0], v[1] / d[1], v[2] / d[2]]).collect::<Vec<V3>>();
-        let mut z = precondition(&r);
-        let mut p = z.clone();
-        let mut rz = dot(&r, &z);
+        let dot = |a: &[V3], b: &[V3]| a.iter().zip(b).map(|(dir, q)| dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2]).sum::<f64>();
+        let mut sol = vec![[0.0; 3]; count];
+        let mut res = rhs.clone();
+        let precondition = |res: &[V3]| res.iter().zip(&diag).map(|(v, d)| [v[0] / d[0], v[1] / d[1], v[2] / d[2]]).collect::<Vec<V3>>();
+        let mut pre = precondition(&res);
+        let mut dir = pre.clone();
+        let mut rz = dot(&res, &pre);
         let stop = dot(&rhs, &rhs).sqrt() * tolerance;
         for _ in 0..iterations {
-            if dot(&r, &r).sqrt() <= stop {
+            if dot(&res, &res).sqrt() <= stop {
                 break;
             }
-            let ap = self.apply(&p, &blocks);
-            let pap = dot(&p, &ap);
+            let ap = self.apply(&dir, &blocks);
+            let pap = dot(&dir, &ap);
             if pap.abs() < 1e-300 {
                 break;
             }
             let alpha = rz / pap;
-            for i in 0..n {
+            for i in 0..count {
                 for c in 0..3 {
-                    x[i][c] += alpha * p[i][c];
-                    r[i][c] -= alpha * ap[i][c];
+                    sol[i][c] += alpha * dir[i][c];
+                    res[i][c] -= alpha * ap[i][c];
                 }
             }
-            z = precondition(&r);
-            let next = dot(&r, &z);
+            pre = precondition(&res);
+            let next = dot(&res, &pre);
             let beta = next / rz;
             rz = next;
-            for i in 0..n {
+            for i in 0..count {
                 for c in 0..3 {
-                    p[i][c] = z[i][c] + beta * p[i][c];
+                    dir[i][c] = pre[i][c] + beta * dir[i][c];
                 }
             }
         }
-        x
+        sol
     }
 }
