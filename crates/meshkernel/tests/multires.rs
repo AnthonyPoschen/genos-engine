@@ -16,6 +16,7 @@ fn stroke(seed: u64) -> Stroke {
         on_surface: true,
         delta: [0.0; 3],
         mirror: None,
+        project: None,
     }
 }
 

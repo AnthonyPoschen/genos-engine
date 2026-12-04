@@ -38,7 +38,7 @@ Before the first carve and after any proportion change, run `reference_detail` o
 
 ## Know the surface before you stroke
 
-`brush_stroke` snaps each dab to the nearest surface point by default. Nearest is not "behind the point as seen from the front": in head round 3, eye strokes drawn at z 0.11 snapped onto the side of the nose, because the eye surface was really at z 0.08, and the crease pulled the nose into spikes. Before carving a feature, read the real depth there (for example a small `select by box` and `selection_inspect` bounds), and put the path points on it. Deep sockets are deeper than they look.
+`brush_stroke` snaps each dab to the nearest surface point by default. Nearest is not "behind the point as seen from the front": in head round 3, eye strokes drawn at z 0.11 snapped onto the side of the nose, because the eye surface was really at z 0.08, and the crease pulled the nose into spikes. Before carving a feature, `probe` it: `{"command": "probe", "at": [0.027, -0.004]}` returns the front surface point there. Or draw the stroke with `project: {"yaw": 0}` so each dab lands on the surface seen from the front, not the nearest one. Deep sockets are deeper than they look.
 
 ## Sculpting detail
 

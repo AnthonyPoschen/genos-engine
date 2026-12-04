@@ -19,6 +19,7 @@ mod cut;
 pub mod deform_ops;
 pub mod detail_metric;
 pub mod landmarks;
+pub mod probe;
 mod detail_ops;
 pub mod document;
 mod edit;

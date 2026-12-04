@@ -1602,6 +1602,7 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     "on_surface",
                     "delta",
                     "mirror",
+                    "project",
                 ],
             )?;
             let path: Vec<[f64; 3]> = command
@@ -1646,9 +1647,50 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     Some("z") => Some(2),
                     Some(other) => return Err(format!("mirror is x, y or z, not {other}")),
                 },
+                project: match command.get("project") {
+                    None | Some(Value::Null) => None,
+                    Some(view @ Value::Object(_)) => {
+                        let camera = crate::shade::Camera {
+                            yaw: number(view, "yaw", 0.0)?,
+                            pitch: number(view, "pitch", 0.0)?,
+                            center: [0.0; 3],
+                            extent: 1.0,
+                        };
+                        Some(camera.axes().2)
+                    }
+                    Some(_) => return Err("project is {yaw, pitch}".into()),
+                },
             };
             let (dabs, touched) = mesh.brush_stroke(&stroke)?;
             object([("dabs", size(dabs)), ("touched", size(touched))])
+        }
+        "probe" => {
+            only(command, &["command", "at", "yaw", "pitch", "center"])?;
+            let at: Vec<f64> = command
+                .get("at")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+            let [right, up] = at[..] else {
+                return Err("at is [right, up] in world units from center".into());
+            };
+            let hit = mesh.probe(
+                [right, up],
+                number(command, "yaw", 0.0)?,
+                number(command, "pitch", 0.0)?,
+                vec3(command, "center", [0.0; 3])?,
+            );
+            match hit {
+                None => object([("hit", genos_json::bool(false))]),
+                Some(h) => object([
+                    ("hit", genos_json::bool(true)),
+                    ("point", array(h.point.iter().map(|x| float(*x)).collect())),
+                    ("normal", array(h.normal.iter().map(|x| float(*x)).collect())),
+                    ("face", size(usize::try_from(h.face).unwrap_or(usize::MAX))),
+                    ("part", h.part.map_or(Value::Null, string)),
+                    ("distance", float(h.distance)),
+                    ("front", genos_json::bool(h.front)),
+                ]),
+            }
         }
         "render_view" => {
             only(

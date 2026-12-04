@@ -93,6 +93,11 @@ pub struct Stroke {
     /// isn't repeated; a path that already crosses the plane is stroked twice
     /// near it.
     pub mirror: Option<usize>,
+    /// Project each dab along a view instead of snapping it to the nearest
+    /// surface: the direction toward the camera (as `render_view`'s yaw and
+    /// pitch give it). The dab lands on the first surface seen from there; a
+    /// dab that hits nothing is skipped. Overrides `on_surface`.
+    pub project: Option<V3>,
 }
 
 impl Mesh {
@@ -316,20 +321,26 @@ impl Mesh {
             let free = add(centre, scale(jitter, stroke.jitter * stroke.radius));
             let eased = t * t * (3.0 - 2.0 * t);
             let strength = stroke.strength[0] + (stroke.strength[1] - stroke.strength[0]) * eased;
-            let mut each = vec![(free, share)];
+            let mut each = vec![(free, share, stroke.project)];
             if let Some(axis) = stroke.mirror {
                 if free[axis].abs() > 1e-9 {
-                    let (mut across, mut moved) = (free, share);
+                    let (mut across, mut moved, mut view) = (free, share, stroke.project);
                     across[axis] = -across[axis];
                     moved[axis] = -moved[axis];
-                    each.push((across, moved));
+                    if let Some(v) = view.as_mut() {
+                        v[axis] = -v[axis];
+                    }
+                    each.push((across, moved, view));
                 }
             }
-            for (at, delta) in each {
-                let c = if stroke.on_surface {
-                    self.nearest_surface(at)
-                } else {
-                    at
+            for (at, delta, view) in each {
+                let c = match view {
+                    Some(toward) => match self.cast_toward(at, toward) {
+                        Some(hit) => hit.point,
+                        None => continue,
+                    },
+                    None if stroke.on_surface => self.nearest_surface(at),
+                    None => at,
                 };
                 touched += self.brush(stroke.kind, c, stroke.radius, strength, delta)?;
                 applied += 1;
