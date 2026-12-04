@@ -1082,7 +1082,7 @@ fn features_of(mesh: &Mesh, item: &Value) -> Result<Option<Vec<crate::conform_wa
 /// one or more views (and landmark pins), so the whole volume follows and
 /// curved surfaces stay curved. Reports each round's numbers, in mm.
 fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "views", "pins", "rounds", "strength", "tolerance", "slice", "smooth", "locked", "locked_part", "lock_falloff", "pin_radius", "regularise", "ripple_box", "ripple_tolerance", "part", "all", "unit_scale"])?;
+    only(command, &["command", "views", "pins", "rounds", "strength", "tolerance", "slice", "smooth", "locked", "locked_part", "lock_falloff", "pin_radius", "regularise", "ripple_box", "ripple_tolerance", "mode", "base_window", "detail_reach", "pull", "part", "all", "unit_scale"])?;
     let items = command.get("views").and_then(Value::as_array).ok_or("conform_warp needs views: a list of {region, outline} (outline in the reference's pixels)")?;
     let scale = number(command, "unit_scale", 1000.0)?;
     let faces: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) { mesh.model.faces.keys().copied().collect() } else { fit_faces(mesh, command)? };
@@ -1149,6 +1149,14 @@ fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Strin
         regularise: usize::try_from(count(command, "regularise", 10)?).unwrap_or(10).min(200),
         ripple_scope: ripple_box_of(mesh, command)?,
         ripple_tolerance: number(command, "ripple_tolerance", 0.75)?,
+        mode: match command.get("mode").and_then(Value::as_str).unwrap_or("biharmonic") {
+            "biharmonic" => crate::conform_warp::Mode::Biharmonic,
+            "slice" => crate::conform_warp::Mode::Slice,
+            other => return Err(format!("conform_warp mode is biharmonic or slice, not {other}")),
+        },
+        base_window: number(command, "base_window", radius * 0.25)?,
+        detail_reach: number(command, "detail_reach", radius * 0.1)?,
+        pull: number(command, "pull", 0.2)?,
     };
     let report = mesh.conform_warp(&views, &pins, &faces, &params)?;
     Ok(object([

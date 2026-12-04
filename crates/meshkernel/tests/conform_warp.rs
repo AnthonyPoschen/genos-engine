@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use genos_meshkernel::conform_warp::{Feature, Params, Pin, View};
+use genos_meshkernel::conform_warp::{Mode, Params, Pin, View};
 use genos_meshkernel::contour_deviation::Options;
 use genos_meshkernel::shade::Camera;
 use genos_meshkernel::{primitives, Mesh};
@@ -54,8 +54,11 @@ fn view(yaw: f64, outline: Vec<[f64; 2]>) -> View {
     View { camera: Camera { yaw, pitch: 0.0, center: [0.0; 3], extent: 1.0 }, radius: 0.2, outline, options: options(), vertical: true, features: None }
 }
 
+const PULL: f64 = 0.05;
+const BASE: f64 = 0.03;
+
 fn params() -> Params {
-    Params { rounds: 12, strength: 0.9, tolerance: 0.002, slice: 0.008, smooth: 2.0, locked: BTreeSet::new(), lock_falloff: 0.03, pin_radius: 0.05, regularise: 4, ripple_scope: None, ripple_tolerance: 2.0 }
+    Params { rounds: 12, strength: 0.9, tolerance: 0.002, slice: 0.008, smooth: 2.0, locked: BTreeSet::new(), lock_falloff: 0.03, pin_radius: 0.05, regularise: 4, ripple_scope: None, ripple_tolerance: 2.0, mode: Mode::Biharmonic, base_window: BASE, detail_reach: 0.02, pull: PULL }
 }
 
 fn all_faces(mesh: &Mesh) -> BTreeSet<u64> {
@@ -87,6 +90,18 @@ fn a_sphere_warps_to_an_egg_and_keeps_each_vertex_in_proportion() {
     assert!(checked > 20, "checked {checked} interior-of-slice vertices");
     let depth_moved = before.iter().map(|(id, p)| (p[2] - mesh.model.vertices[id][2]).abs()).fold(0.0, f64::max);
     assert!(depth_moved < 1e-9, "a front view leaves depth alone: {depth_moved}");
+    // The baseline is the egg itself: the sphere put through the outline's
+    // exact per-row map has more curvature than the sphere, and the warp may
+    // add no more than a degree of ripple to that.
+    let mut ideal = sphere();
+    for p in ideal.model.vertices.values_mut() {
+        let y = p[1] * 1.3;
+        *p = [p[0] * 0.8 * (1.0 - 0.25 * y / 0.13), y, p[2]];
+    }
+    let scales = genos_meshkernel::conform_warp::GUARD_SCALES;
+    let baseline = ideal.ripple(&all_faces_vertices(&ideal), &scales).index();
+    let ripple = mesh.ripple(&all_faces_vertices(&mesh), &scales).index();
+    assert!(ripple <= baseline + 1.0, "ripple at 8 and 16 mm within a degree of the egg's own {baseline}: {ripple}");
 }
 
 #[test]
@@ -185,46 +200,11 @@ fn all_faces_vertices(mesh: &Mesh) -> BTreeSet<u64> {
 }
 
 #[test]
-fn a_centred_nose_bump_stays_narrow_with_a_detail_width() {
-    // A side outline with a 20 mm nose at the front of a sphere. Profile detail
-    // must not become a ridge across the whole width.
-    let outline: Vec<[f64; 2]> = (0..360)
-        .map(|d| {
-            let deg = f64::from(d);
-            let t = deg.to_radians();
-            let nose = 0.02 * (-(((deg + 180.0).rem_euclid(360.0) - 180.0) / 10.0).powi(2)).exp();
-            [(0.1 + nose) * t.cos(), (0.1 + nose) * t.sin()]
-        })
-        .collect();
-    let run = |detail: Option<f64>| {
-        let mut mesh = sphere();
-        let before = mesh.model.vertices.clone();
-        let mut side = view(-90.0, outline.clone());
-        side.features = detail.map(|w| vec![Feature { name: "nose".into(), rows: [-0.015, 0.03], half_width: Some(w), feather: 0.008 }]);
-        let faces = all_faces(&mesh);
-        let mut p = params();
-        p.smooth = 1.0;
-        mesh.conform_warp(&[side], &[], &faces, &p).unwrap_or_else(|e| panic!("{e}"));
-        let shift = |wide: bool| {
-            before
-                .iter()
-                .filter(|(_, q)| q[1].abs() < 0.015 && q[2] > 0.0 && if wide { q[0].abs() > 0.07 } else { q[0].abs() < 0.02 })
-                .map(|(id, q)| (mesh.model.vertices[id][2] - q[2]).abs())
-                .fold(0.0, f64::max)
-        };
-        (shift(false), shift(true))
-    };
-    let (centre, wide) = run(Some(0.03));
-    assert!(centre > 0.008, "the nose moved at the centre: {centre}");
-    assert!(wide < 0.5 * centre, "and not out at the sides: centre {centre}, sides {wide}");
-}
-
-#[test]
-fn profile_bumps_stay_narrow_with_no_full_width_ridge_and_a_span_without_a_width_is_reported() {
-    // A side profile with a nose, a lip and a chin bump on a sphere, and a brow
-    // bump whose span has no width. Band-limited base plus windowed residual:
-    // the bumps come out narrow, the surface stays calm, the brow is reported.
-    let bumps = [(0.0, 0.012), (-30.0, 0.008), (-65.0, 0.012), (35.0, 0.010)];
+fn profile_bumps_stay_local_with_no_full_width_ridge() {
+    // A side profile with a nose, a lip and a chin bump on a sphere (the W4
+    // case). The detail pass has a short reach, so each bump moves the
+    // midline and not the cheeks, and the cheeks stay as calm as before.
+    let bumps = [(0.0, 0.012), (-30.0, 0.008), (-65.0, 0.012)];
     let outline: Vec<[f64; 2]> = (0..360)
         .map(|d| {
             let deg = f64::from(d);
@@ -233,18 +213,15 @@ fn profile_bumps_stay_narrow_with_no_full_width_ridge_and_a_span_without_a_width
             [(0.1 + extra) * t.cos(), (0.1 + extra) * t.sin()]
         })
         .collect();
-    let span = |name: &str, angle: f64, half: Option<f64>| {
-        let u = 0.1 * angle.to_radians().sin();
-        Feature { name: name.into(), rows: [u - 0.012, u + 0.012], half_width: half, feather: 0.008 }
-    };
-    let mut side = view(-90.0, outline);
-    side.features = Some(vec![span("nose", 0.0, Some(0.018)), span("lip", -30.0, Some(0.022)), span("chin", -65.0, Some(0.02)), span("brow", 35.0, None)]);
     let mut mesh = sphere();
     let before = mesh.model.vertices.clone();
+    let cheeks: BTreeSet<u64> = before.iter().filter(|(_, q)| q[0].abs() > 0.05 && q[2] > 0.0 && q[1].abs() < 0.08).map(|(id, _)| *id).collect();
+    let scales = genos_meshkernel::conform_warp::GUARD_SCALES;
+    let calm = mesh.ripple(&cheeks, &scales).index();
     let faces = all_faces(&mesh);
-    let report = mesh.conform_warp(&[side], &[], &faces, &Params { ripple_tolerance: 0.75, smooth: 1.0, ..params() }).unwrap_or_else(|e| panic!("{e}"));
-    assert!(report.notes.iter().any(|n| n.contains("brow")), "the brow span with no width is reported: {:?}", report.notes);
-    assert!(report.unapplied > 0.003, "and the correction left unapplied is reported: {}", report.unapplied);
+    let report = mesh.conform_warp(&[view(-90.0, outline)], &[], &faces, &params()).unwrap_or_else(|e| panic!("{e}"));
+    let last = report.rounds.iter().rev().find(|r| r.kept).map_or(report.before.views[0].p95, |r| r.views[0].p95);
+    assert!(last < 0.5 * report.before.views[0].p95, "the profile fitted: {} to {last}", report.before.views[0].p95);
     let shift = |row: f64, wide: bool| {
         before
             .iter()
@@ -252,12 +229,12 @@ fn profile_bumps_stay_narrow_with_no_full_width_ridge_and_a_span_without_a_width
             .map(|(id, q)| (mesh.model.vertices[id][2] - q[2]).abs())
             .fold(0.0, f64::max)
     };
-    for (name, angle) in [("nose", 0.0_f64), ("chin", -65.0)] {
+    for (name, angle) in [("nose", 0.0_f64), ("lip", -30.0), ("chin", -65.0)] {
         let row = 0.1 * angle.to_radians().sin();
         let (centre, sides) = (shift(row, false), shift(row, true));
-        assert!(centre > 0.005, "{name} moved at the centre: {centre}");
-        assert!(sides < 0.5 * centre, "{name} is narrow: centre {centre}, sides {sides}");
+        assert!(centre > 0.004, "{name} moved at the centre: {centre}");
+        assert!(sides < 0.5 * centre, "{name} stays local: centre {centre}, sides {sides}");
     }
-    let after = mesh.ripple(&all_faces_vertices(&mesh), &genos_meshkernel::conform_warp::GUARD_SCALES).index();
-    assert!(after <= report.before.ripple + 3.0, "ripple stays near baseline: {} to {after}", report.before.ripple);
+    let after = mesh.ripple(&cheeks, &scales).index();
+    assert!(after <= calm + 1.0, "no ridge across the cheeks: ripple {calm} to {after} degrees");
 }

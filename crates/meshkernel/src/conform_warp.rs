@@ -85,6 +85,24 @@ pub struct Params {
     pub ripple_scope: Option<BTreeSet<u64>>,
     /// A round is undone if it raises the ripple at 8 and 16 mm by more than this, degrees.
     pub ripple_tolerance: f64,
+    pub mode: Mode,
+    /// Biharmonic: the outline gaps are averaged over this arc for the broad
+    /// pass; the rest is the detail pass.
+    pub base_window: f64,
+    /// Biharmonic: how far a detail correction (a nose, a lip) spreads.
+    pub detail_reach: f64,
+    /// Biharmonic: weight of the outline pull against the bending energy.
+    pub pull: f64,
+}
+
+/// How a round turns outline gaps into vertex moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Bi-Laplacian energy over the surface with the silhouette vertices
+    /// pulled in each view plane, pins pulled, locked vertices held.
+    Biharmonic,
+    /// Per-slice scale and shift maps (superseded; bands along the rows).
+    Slice,
 }
 
 /// A view's score.
@@ -338,6 +356,97 @@ impl Mesh {
         Ok(unapplied)
     }
 
+    /// One biharmonic round: every view's silhouette vertices are pulled in
+    /// that view's plane toward the reference outline (depth free), pins
+    /// toward their targets, locked and out-of-scope vertices held, and the
+    /// displacement that minimises the bi-Laplacian energy is applied. A broad
+    /// pass takes the running median of the outline gaps over `base_window` (a narrow bump drops out of it); a detail pass
+    /// takes the rest with a short reach, so a profile bump stays local.
+    fn biharmonic_round(&mut self, views: &[View], pins: &[Pin], faces: &BTreeSet<u64>, scope: &BTreeSet<u64>, params: &Params, strength: f64) -> Result<(), String> {
+        use crate::biharmonic::{anchor_for, Constraint, Field};
+        let ids: Vec<u64> = self.model.vertices.keys().copied().collect();
+        let index: BTreeMap<u64, usize> = ids.iter().enumerate().map(|(i, v)| (*v, i)).collect();
+        let mut sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); ids.len()];
+        for face in self.model.faces.values() {
+            for (k, a) in face.iter().enumerate() {
+                let b = face[(k + 1) % face.len()];
+                if let (Some(&i), Some(&j)) = (index.get(a), index.get(&b)) {
+                    if i != j {
+                        sets[i].insert(j);
+                        sets[j].insert(i);
+                    }
+                }
+            }
+        }
+        let neighbours: Vec<Vec<usize>> = sets.into_iter().map(|s| s.into_iter().collect()).collect();
+        let free: Vec<bool> = ids.iter().map(|v| scope.contains(v) && !params.locked.contains(v)).collect();
+        let pos: Vec<V3> = ids.iter().map(|v| self.model.vertices.get(v).copied().unwrap_or([0.0; 3])).collect();
+        let (mut total, mut count) = (0.0, 0_usize);
+        for (i, nb) in neighbours.iter().enumerate().filter(|(i, _)| free[*i]) {
+            for j in nb {
+                let d = sub(pos[i], pos[*j]);
+                total += dot(d, d).sqrt();
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let edge = total / f(count);
+        let (mut broad, mut detail) = (Vec::new(), Vec::new());
+        for view in views {
+            let dev = self.contour_deviation(&view.camera, view.radius, &view.outline, faces, &view.options)?;
+            let (right, up, _) = view.camera.axes();
+            let flat: Vec<[f64; 2]> = pos.iter().map(|p| { let d = sub(*p, view.camera.center); [dot(d, right), dot(d, up)] }).collect();
+            let mut scored: Vec<([f64; 2], [f64; 2], [f64; 2], f64)> = Vec::new();
+            let mut k = 0;
+            for s in &dev.samples {
+                if let Some(t) = s.deviation {
+                    let e = dev.mesh_edge.get(k).copied().unwrap_or(s.point);
+                    k += 1;
+                    if !s.capped {
+                        scored.push((s.point, e, s.normal, t));
+                    }
+                }
+            }
+            let n = scored.len();
+            let step = view.options.step.max(1e-9);
+            let half = (0..n).take_while(|j| f(*j) * step < params.base_window * 0.5).count();
+            let reach = 1.5 * edge;
+            for (i, (point, e, normal, t)) in scored.iter().enumerate() {
+                let mut window: Vec<f64> = (0..=(2 * half)).map(|j| scored[(i + n * 2 + j - half) % n].3).collect();
+                window.sort_by(f64::total_cmp);
+                let tb = window[half];
+                let out = |q: &[f64; 2]| (q[0] - point[0]) * normal[0] + (q[1] - point[1]) * normal[1];
+                let near: Vec<usize> = flat.iter().enumerate().filter(|(j, q)| free[*j] && (q[0] - e[0]).hypot(q[1] - e[1]) < reach).map(|(j, _)| j).collect();
+                let Some(top) = near.iter().map(|j| out(&flat[*j])).max_by(f64::total_cmp) else { continue };
+                let rim: Vec<usize> = near.into_iter().filter(|j| out(&flat[*j]) > top - 0.5 * edge).collect();
+                let a: V3 = std::array::from_fn(|c| normal[0] * right[c] + normal[1] * up[c]);
+                let w = params.pull / f(rim.len().max(1));
+                for vertex in rim {
+                    broad.push(Constraint { vertex, a, g: -tb * strength, w });
+                    detail.push(Constraint { vertex, a, g: -(t - tb) * strength, w });
+                }
+            }
+        }
+        for pin in pins {
+            let (Some((rr, ru)), Some(&vertex)) = (self.pin_residual(views, pin), index.get(&pin.vertex)) else { continue };
+            let (right, up, _) = views[pin.view].camera.axes();
+            broad.push(Constraint { vertex, a: right, g: rr * strength, w: 4.0 });
+            broad.push(Constraint { vertex, a: up, g: ru * strength, w: 4.0 });
+        }
+        let radius = views.iter().map(|v| v.radius).fold(0.0, f64::max);
+        let iterations = 20 * ids.len().max(200);
+        let wide = Field { neighbours: &neighbours, free: &free, eps: anchor_for(edge, radius) }.solve(&broad, iterations.min(6000), 1e-7);
+        let near = Field { neighbours: &neighbours, free: &free, eps: anchor_for(edge, params.detail_reach) }.solve(&detail, iterations.min(3000), 1e-7);
+        for (i, id) in ids.iter().enumerate().filter(|(i, _)| free[*i]) {
+            if let Some(p) = self.model.vertices.get_mut(id) {
+                *p = std::array::from_fn(|c| pos[i][c] + wide[i][c] + near[i][c]);
+            }
+        }
+        Ok(())
+    }
+
     fn conform_scores(&self, views: &[View], faces: &BTreeSet<u64>) -> Result<(Vec<ViewScore>, Vec<Deviation>), String> {
         let mut scores = Vec::new();
         let mut all = Vec::new();
@@ -408,10 +517,14 @@ impl Mesh {
         let locked: Vec<V3> = params.locked.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
         for _ in 0..params.rounds.max(1) {
             let saved: BTreeMap<u64, V3> = scope.iter().filter_map(|v| self.model.vertices.get(v).map(|p| (*v, *p))).collect();
-            for view in views {
-                unapplied = unapplied.max(self.warp_view(view, faces, &scope, params, &locked, strength)?);
+            if params.mode == Mode::Biharmonic {
+                self.biharmonic_round(views, pins, faces, &scope, params, strength)?;
+            } else {
+                for view in views {
+                    unapplied = unapplied.max(self.warp_view(view, faces, &scope, params, &locked, strength)?);
+                }
             }
-            for pin in pins {
+            for pin in pins.iter().filter(|_| params.mode == Mode::Slice) {
                 let Some((rr, ru)) = self.pin_residual(views, pin) else { continue };
                 let (right, up, _) = views[pin.view].camera.axes();
                 let at = self.model.vertices.get(&pin.vertex).copied().unwrap_or([0.0; 3]);
