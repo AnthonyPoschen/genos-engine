@@ -34,6 +34,10 @@ pub struct View {
     pub options: Options,
     /// Also correct the form's height and depth in the view plane (columns).
     pub vertical: bool,
+    /// Apply the fine part of the map (a profile's nose, lips, chin) only within
+    /// this distance of the view's centre along its axis, fading smoothly, so a
+    /// profile feature is not smeared across the whole width. `None`: everywhere.
+    pub detail_width: Option<f64>,
 }
 
 /// A mesh vertex that must land on `target` (`[right, up]`) in view `view`.
@@ -104,17 +108,22 @@ fn f(n: usize) -> f64 {
 struct SliceMap {
     start: f64,
     step: f64,
+    /// The smooth base map and the finer detail on top of it.
     a: Vec<f64>,
     b: Vec<f64>,
+    a_detail: Vec<f64>,
+    b_detail: Vec<f64>,
 }
 
 impl SliceMap {
-    fn at(&self, along: f64) -> (f64, f64) {
+    /// `(scale, shift)` of the base and of the detail at `along`.
+    fn at(&self, along: f64) -> ((f64, f64), (f64, f64)) {
         let x = ((along - self.start) / self.step - 0.5).clamp(0.0, f(self.a.len().saturating_sub(1)));
         let lo = (0..self.a.len()).rev().find(|i| f(*i) <= x).unwrap_or(0);
         let hi = (lo + 1).min(self.a.len() - 1);
         let t = x - f(lo);
-        (self.a[lo] * (1.0 - t) + self.a[hi] * t, self.b[lo] * (1.0 - t) + self.b[hi] * t)
+        let lerp = |v: &[f64]| v[lo] * (1.0 - t) + v[hi] * t;
+        ((lerp(&self.a), lerp(&self.b)), (lerp(&self.a_detail), lerp(&self.b_detail)))
     }
 }
 
@@ -161,9 +170,14 @@ fn slice_map(dev: &Deviation, across: usize, slice: f64, smooth: f64) -> Option<
     // row-to-row steps that show as bands. Slices with no data lean on identity.
     let lambda = smooth.powi(4).max(1e-6);
     let weights: Vec<f64> = raw.iter().map(|r| if r.2 > 0.0 { 1.0 } else { 0.02 }).collect();
-    let a = whittaker(&raw.iter().map(|r| if r.2 > 0.0 { r.0 } else { 1.0 }).collect::<Vec<_>>(), &weights, lambda);
-    let b = whittaker(&raw.iter().map(|r| if r.2 > 0.0 { r.1 } else { 0.0 }).collect::<Vec<_>>(), &weights, lambda);
-    Some(SliceMap { start: lo, step: slice, a, b })
+    let scale_raw: Vec<f64> = raw.iter().map(|r| if r.2 > 0.0 { r.0 } else { 1.0 }).collect();
+    let shift_raw: Vec<f64> = raw.iter().map(|r| if r.2 > 0.0 { r.1 } else { 0.0 }).collect();
+    let stiff = (3.0 * smooth).powi(4);
+    let (a, b) = (whittaker(&scale_raw, &weights, stiff), whittaker(&shift_raw, &weights, stiff));
+    let (fine_a, fine_b) = (whittaker(&scale_raw, &weights, lambda), whittaker(&shift_raw, &weights, lambda));
+    let a_detail = fine_a.iter().zip(&a).map(|(x, y)| x - y).collect();
+    let b_detail = fine_b.iter().zip(&b).map(|(x, y)| x - y).collect();
+    Some(SliceMap { start: lo, step: slice, a, b, a_detail, b_detail })
 }
 
 /// 0 at a locked vertex, rising smoothly to 1 at `falloff` away.
@@ -228,7 +242,7 @@ impl Mesh {
     /// Move `scope` through one view's slice maps, as the mesh now stands.
     fn warp_view(&mut self, view: &View, faces: &BTreeSet<u64>, scope: &BTreeSet<u64>, params: &Params, locked: &[V3], strength: f64) -> Result<(), String> {
         let dev = self.contour_deviation(&view.camera, view.radius, &view.outline, faces, &view.options)?;
-        let (right, up, _) = view.camera.axes();
+        let (right, up, toward) = view.camera.axes();
         let rows = slice_map(&dev, 0, params.slice, params.smooth);
         let cols = if view.vertical { slice_map(&dev, 1, params.slice, params.smooth) } else { None };
         let now: BTreeMap<u64, V3> = scope.iter().filter_map(|id| self.model.vertices.get(id).map(|p| (*id, *p))).collect();
@@ -237,13 +251,15 @@ impl Mesh {
         for (id, at) in &now {
             let offset = sub(*at, view.camera.center);
             let (across, height) = (dot(offset, right), dot(offset, up));
+            let depth = dot(offset, toward);
+            let window = view.detail_width.map_or(1.0, |w| (-(depth / w.max(1e-9)).powi(2)).exp());
             let along_right = rows.as_ref().map_or(0.0, |map| {
-                let (scale, shift) = map.at(height);
-                (scale - 1.0) * across + shift
+                let ((scale, shift), (scale_d, shift_d)) = map.at(height);
+                (scale + window * scale_d - 1.0) * across + shift + window * shift_d
             });
             let along_up = cols.as_ref().map_or(0.0, |map| {
-                let (scale, shift) = map.at(across);
-                (scale - 1.0) * height + shift
+                let ((scale, shift), (scale_d, shift_d)) = map.at(across);
+                (scale + window * scale_d - 1.0) * height + shift + window * shift_d
             });
             step.insert(*id, std::array::from_fn(|k| strength * (right[k] * along_right + up[k] * along_up)));
             lock_weights.insert(*id, lock_fade(locked, *at, params.lock_falloff));

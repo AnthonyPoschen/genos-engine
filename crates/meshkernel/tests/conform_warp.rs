@@ -51,7 +51,7 @@ fn egg(w: f64, shift: f64) -> Vec<[f64; 2]> {
 }
 
 fn view(yaw: f64, outline: Vec<[f64; 2]>) -> View {
-    View { camera: Camera { yaw, pitch: 0.0, center: [0.0; 3], extent: 1.0 }, radius: 0.2, outline, options: options(), vertical: true }
+    View { camera: Camera { yaw, pitch: 0.0, center: [0.0; 3], extent: 1.0 }, radius: 0.2, outline, options: options(), vertical: true, detail_width: None }
 }
 
 fn params() -> Params {
@@ -182,4 +182,39 @@ fn a_noisy_outline_never_raises_the_surface_ripple() {
 
 fn all_faces_vertices(mesh: &Mesh) -> BTreeSet<u64> {
     mesh.model.vertices.keys().copied().collect()
+}
+
+#[test]
+fn a_centred_nose_bump_stays_narrow_with_a_detail_width() {
+    // A side outline with a 20 mm nose at the front of a sphere. Profile detail
+    // must not become a ridge across the whole width.
+    let outline: Vec<[f64; 2]> = (0..360)
+        .map(|d| {
+            let deg = f64::from(d);
+            let t = deg.to_radians();
+            let nose = 0.02 * (-(((deg + 180.0).rem_euclid(360.0) - 180.0) / 10.0).powi(2)).exp();
+            [(0.1 + nose) * t.cos(), (0.1 + nose) * t.sin()]
+        })
+        .collect();
+    let run = |detail: Option<f64>| {
+        let mut mesh = sphere();
+        let before = mesh.model.vertices.clone();
+        let mut side = view(-90.0, outline.clone());
+        side.detail_width = detail;
+        let faces = all_faces(&mesh);
+        let mut p = params();
+        p.smooth = 1.0;
+        mesh.conform_warp(&[side], &[], &faces, &p).unwrap_or_else(|e| panic!("{e}"));
+        let shift = |wide: bool| {
+            before
+                .iter()
+                .filter(|(_, q)| q[1].abs() < 0.015 && q[2] > 0.0 && if wide { q[0].abs() > 0.07 } else { q[0].abs() < 0.02 })
+                .map(|(id, q)| (mesh.model.vertices[id][2] - q[2]).abs())
+                .fold(0.0, f64::max)
+        };
+        (shift(false), shift(true))
+    };
+    let (centre, wide) = run(Some(0.03));
+    assert!(centre > 0.008, "the nose moved at the centre: {centre}");
+    assert!(wide < 0.5 * centre, "and not out at the sides: centre {centre}, sides {wide}");
 }

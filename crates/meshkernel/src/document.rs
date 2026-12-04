@@ -1033,7 +1033,7 @@ fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Strin
     let mut views = Vec::new();
     let mut regions: Vec<Option<String>> = Vec::new();
     for item in items {
-        only(item, &["region", "outline", "mirror", "ignore", "vertical", "yaw", "pitch", "center", "radius", "reach", "step"])?;
+        only(item, &["region", "outline", "mirror", "ignore", "vertical", "detail_width", "yaw", "pitch", "center", "radius", "reach", "step"])?;
         let traced = traced_points(mesh, item)?;
         let region = item.get("region").and_then(Value::as_str).and_then(|n| mesh.regions.get(n));
         let radius = region.map_or(number(item, "radius", 0.1)?, |r| r.radius);
@@ -1055,6 +1055,7 @@ fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Strin
                 unit: "mm".into(),
             },
             vertical: item.get("vertical").and_then(Value::as_bool) != Some(false),
+            detail_width: if item.get("detail_width").is_some() { Some(number(item, "detail_width", 0.04)?) } else { None },
         });
     }
     let mut pins = Vec::new();
