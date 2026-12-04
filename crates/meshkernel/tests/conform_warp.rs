@@ -237,3 +237,40 @@ fn profile_bumps_stay_local_with_no_full_width_ridge() {
     let after = mesh.ripple(&cheeks, &scales).index();
     assert!(after <= calm + 1.0, "no ridge across the cheeks: ripple {calm} to {after} degrees");
 }
+
+#[test]
+fn the_ripple_guard_ignores_intended_form_and_catches_bands() {
+    // Reshaping a sphere into an egg with a nose raises the raw ripple (the
+    // egg is more curved), but all of it is explained by the smooth
+    // displacement, so the guard's excess stays small. Horizontal bands 16 mm
+    // apart are not explained by it, and score.
+    let fine = || {
+        let mut mesh = primitives::uv_sphere(1.0, 128, 96).unwrap_or_default();
+        for p in mesh.model.vertices.values_mut() {
+            *p = [p[0] * 0.1, p[1] * 0.1, p[2] * 0.1];
+        }
+        mesh
+    };
+    let start = fine();
+    let before = start.model.vertices.clone();
+    let all = all_faces_vertices(&start);
+    let scales = genos_meshkernel::conform_warp::GUARD_SCALES;
+    let raw0 = start.ripple(&all, &scales).index();
+    let mut form = fine();
+    for p in form.model.vertices.values_mut() {
+        let y = p[1] * 1.3;
+        let nose = 0.012 * (-((p[0] / 0.015).powi(2) + (p[1] / 0.02).powi(2))).exp() * f64::from(u8::from(p[2] > 0.0));
+        *p = [p[0] * 0.8 * (1.0 - 0.25 * y / 0.13), y, p[2] + nose];
+    }
+    let raw_form = form.ripple(&all, &scales).index();
+    let form_excess = form.unintended_ripple(&before, &all, genos_meshkernel::conform_warp::GUARD_SMOOTH);
+    assert!(raw_form > raw0 + 0.75, "the reshape does raise the raw ripple: {raw0} to {raw_form}");
+    assert!(form_excess < 0.75, "but it is intended form: excess {form_excess}");
+    let mut banded = fine();
+    for p in banded.model.vertices.values_mut() {
+        let k = 1.0 + 0.02 * (p[1] * std::f64::consts::TAU / 0.016).sin();
+        *p = [p[0] * k, p[1], p[2] * k];
+    }
+    let band_excess = banded.unintended_ripple(&before, &all, genos_meshkernel::conform_warp::GUARD_SMOOTH);
+    assert!(band_excess > 2.0, "bands are not intended: excess {band_excess}");
+}

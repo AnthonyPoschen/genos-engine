@@ -1017,6 +1017,7 @@ fn round_json(r: &crate::conform_warp::Round, scale: f64) -> Value {
         ("pins", r.pins.map_or(Value::Null, |p| object([("mean", float(p[0] * scale)), ("max", float(p[1] * scale))]))),
         ("ring_roughness", object([("mean_deg", float(r.roughness[0])), ("max_deg", float(r.roughness[1]))])),
         ("ripple_deg", float(r.ripple)),
+        ("ripple_excess_deg", float(r.ripple_excess)),
         ("moved_max", float(r.moved_max * scale)),
         ("kept", Value::Bool(r.kept)),
     ])

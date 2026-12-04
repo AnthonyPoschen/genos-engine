@@ -10,7 +10,7 @@
 //! axis structure, so it cannot band along mesh rows; a broad pass takes the
 //! running median of the gaps and a short-reach detail pass the rest, so a
 //! profile bump stays local. A round that makes the worst view worse, or
-//! raises the face ripple by more than the tolerance, is undone and the run
+//! adds more unintended face ripple (band, not form) than the tolerance, is undone and the run
 //! stops.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +25,10 @@ type V3 = [f64; 3];
 /// Scales (world units) of the ripple guard: fine enough to see bands, coarse
 /// enough not to read a change of shape as ripple.
 pub const GUARD_SCALES: [f64; 2] = [0.008, 0.016];
+
+/// Radius over which a round's displacement is smoothed to call it intended:
+/// a fitted form or a feature is broader than this, a band is not.
+pub const GUARD_SMOOTH: f64 = 0.008;
 
 /// One view to conform to: its camera and the reference outline in `[right, up]`.
 #[derive(Clone, Debug)]
@@ -55,7 +59,9 @@ pub struct Params {
     pub locked: BTreeSet<u64>,
     /// Vertices the ripple guard watches (the face); `None`: the whole scope.
     pub ripple_scope: Option<BTreeSet<u64>>,
-    /// A round is undone if it raises the ripple at 8 and 16 mm by more than this, degrees.
+    /// A round is undone if its unintended ripple at 8 and 16 mm (the
+    /// surface's ripple over that of the start moved by the round's own
+    /// displacement smoothed over `GUARD_SMOOTH`) exceeds this, degrees.
     pub ripple_tolerance: f64,
     /// the outline gaps are averaged over this arc for the broad
     /// pass; the rest is the detail pass.
@@ -88,6 +94,8 @@ pub struct Round {
     pub moved_max: f64,
     /// Ripple index (worst p95 normal swing over several scales, degrees) over the scope.
     pub ripple: f64,
+    /// Ripple this round added beyond what its smoothed (intended) displacement explains.
+    pub ripple_excess: f64,
     pub kept: bool,
 }
 
@@ -206,6 +214,57 @@ impl Mesh {
         Ok(())
     }
 
+    /// Ripple (index at [`GUARD_SCALES`] over `watch`) the surface has beyond
+    /// that of `before` moved by the same displacement smoothed over
+    /// `radius`: the part of a change that is band, not form. A smooth fit or
+    /// a feature broader than `radius` scores about zero however much it
+    /// reshapes; bands narrower than it score their full ripple.
+    #[must_use]
+    pub fn unintended_ripple(&self, before: &BTreeMap<u64, V3>, watch: &BTreeSet<u64>, radius: f64) -> f64 {
+        let ids: Vec<u64> = self.model.vertices.keys().copied().collect();
+        let index: BTreeMap<u64, usize> = ids.iter().enumerate().map(|(i, v)| (*v, i)).collect();
+        let mut around: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); ids.len()];
+        for face in self.model.faces.values() {
+            for (k, a) in face.iter().enumerate() {
+                if let (Some(&i), Some(&j)) = (index.get(a), index.get(&face[(k + 1) % face.len()])) {
+                    around[i].insert(j);
+                    around[j].insert(i);
+                }
+            }
+        }
+        let mut disp: Vec<V3> = ids.iter().map(|v| before.get(v).map_or([0.0; 3], |b| sub(self.model.vertices[v], *b))).collect();
+        let (mut total, mut count) = (0.0, 0_usize);
+        for (i, nb) in around.iter().enumerate() {
+            for j in nb {
+                let d = sub(self.model.vertices[&ids[i]], self.model.vertices[&ids[*j]]);
+                total += dot(d, d).sqrt();
+                count += 1;
+            }
+        }
+        let edge = if count > 0 { total / f(count) } else { radius };
+        let steps = (0..400).take_while(|k| f(*k) * edge * edge < radius * radius).count().max(1);
+        for _ in 0..steps {
+            disp = around
+                .iter()
+                .enumerate()
+                .map(|(i, nb)| {
+                    if nb.is_empty() {
+                        return disp[i];
+                    }
+                    let n = f(nb.len() + 1);
+                    std::array::from_fn(|c| (disp[i][c] + nb.iter().map(|j| disp[*j][c]).sum::<f64>()) / n)
+                })
+                .collect();
+        }
+        let mut reference = self.clone();
+        for (i, id) in ids.iter().enumerate() {
+            if let Some(b) = before.get(id) {
+                reference.model.vertices.insert(*id, [b[0] + disp[i][0], b[1] + disp[i][1], b[2] + disp[i][2]]);
+            }
+        }
+        (self.ripple(watch, &GUARD_SCALES).index() - reference.ripple(watch, &GUARD_SCALES).index()).max(0.0)
+    }
+
     fn conform_scores(&self, views: &[View], faces: &BTreeSet<u64>) -> Result<(Vec<ViewScore>, Vec<Deviation>), String> {
         let mut scores = Vec::new();
         let mut all = Vec::new();
@@ -239,7 +298,7 @@ impl Mesh {
         let rough = self.roughness();
         let values: Vec<f64> = scope.iter().filter_map(|v| rough.get(v).copied()).collect();
         let mean = values.iter().sum::<f64>() / f(values.len().max(1));
-        Ok(Round { views: scores, pins: self.pin_errors(views, pins), roughness: [mean, values.iter().copied().fold(0.0, f64::max)], moved_max, ripple: self.ripple(watch, &GUARD_SCALES).index(), kept: true })
+        Ok(Round { views: scores, pins: self.pin_errors(views, pins), roughness: [mean, values.iter().copied().fold(0.0, f64::max)], moved_max, ripple: self.ripple(watch, &GUARD_SCALES).index(), ripple_excess: 0.0, kept: true })
     }
 
     /// Conform the in-scope vertices of `faces` to `views` and `pins`.
@@ -272,7 +331,8 @@ impl Mesh {
             self.biharmonic_round(views, pins, faces, &scope, params, strength)?;
             let moved_max = scope.iter().filter_map(|v| self.model.vertices.get(v).map(|p| { let d = sub(*p, saved[v]); dot(d, d).sqrt() })).fold(0.0, f64::max);
             let mut round = self.conform_round_stats(&scope, &watch, views, faces, pins, moved_max)?;
-            let ripple_rose = round.ripple > last.ripple + params.ripple_tolerance;
+            round.ripple_excess = self.unintended_ripple(&saved, &watch, GUARD_SMOOTH);
+            let ripple_rose = round.ripple_excess > params.ripple_tolerance;
             if worst(&round) > worst(&last) || ripple_rose {
                 for (v, p) in &saved {
                     self.model.vertices.insert(*v, *p);

@@ -888,6 +888,10 @@ impl Mesh {
         distance: f64,
         direction: Option<V3>,
     ) -> Result<Change, String> {
+        if self.selection.faces.is_empty() && !self.selection.edges.is_empty() {
+            let offset = direction.ok_or("an edge extrude needs a direction")?;
+            return self.extrude_open_edges(offset);
+        }
         let faces = self.selected_faces()?;
         let change =
             self.extrude_faces(&faces, if direction.is_some() { 0.0 } else { distance })?;
@@ -897,6 +901,58 @@ impl Mesh {
             let moved: Vec<u64> = self.selection.vertices.iter().copied().collect();
             self.translate_vertices(&moved, d)?;
         }
+        Ok(change)
+    }
+
+    /// Extrude the selected open-boundary edges (a hole's rim, a neck's
+    /// open ring) by `offset`: each edge gets a quad wound like the face it
+    /// borders, and the selection moves to the new rim. Every selected edge
+    /// must be on the boundary, so a closed surface is never torn.
+    ///
+    /// # Errors
+    /// No edges selected, or a selected edge is not an open boundary edge.
+    pub fn extrude_open_edges(&mut self, offset: V3) -> Result<Change, String> {
+        let mut owner: BTreeMap<[u64; 2], Vec<[u64; 2]>> = BTreeMap::new();
+        for corners in self.model.faces.values() {
+            for (i, &a) in corners.iter().enumerate() {
+                let b = corners[(i + 1) % corners.len()];
+                owner.entry(if a < b { [a, b] } else { [b, a] }).or_default().push([a, b]);
+            }
+        }
+        let edges: Vec<[u64; 2]> = self.selection.edges.iter().copied().collect();
+        if edges.is_empty() {
+            return Err("no edges are selected".into());
+        }
+        let mut wound = Vec::new();
+        for e in &edges {
+            match owner.get(e).map(Vec::as_slice) {
+                Some([one]) => wound.push(*one),
+                _ => return Err(format!("edge {}-{} is not an open boundary edge: select the rim of a hole or an open ring", e[0], e[1])),
+            }
+        }
+        let mut copy: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut change = Change::default();
+        for [a, b] in &wound {
+            for v in [*a, *b] {
+                if let std::collections::btree_map::Entry::Vacant(slot) = copy.entry(v) {
+                    let p = self.model.vertices.get(&v).copied().ok_or("an edge names a missing vertex")?;
+                    let n = self.next_vertex;
+                    self.next_vertex += 1;
+                    self.model.vertices.insert(n, add(p, offset));
+                    change.added_vertices.push(n);
+                    slot.insert(n);
+                }
+            }
+        }
+        let mut rim = BTreeSet::new();
+        for [a, b] in &wound {
+            let (na, nb) = (copy[a], copy[b]);
+            change.added_faces.push(self.push_face(vec![*b, *a, na, nb]));
+            rim.insert(if na < nb { [na, nb] } else { [nb, na] });
+        }
+        self.selection.mode = Mode::Edge;
+        self.selection.faces.clear();
+        self.flush_edges(rim);
         Ok(change)
     }
 

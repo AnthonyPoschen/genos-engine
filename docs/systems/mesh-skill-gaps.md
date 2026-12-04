@@ -60,7 +60,9 @@ tool missed, (d) tool not doing what it claims.
 - **Known gaps:**
   - `select_extrude` and `select_extrude_steps` need faces; a boundary loop
     has to be filled first and the cap deleted after. (a)
-  - Taubin on an open tube shrinks it. Refit with the warp after smoothing. (d)
+  - ~~Taubin on an open tube shrinks it. (d)~~ Misdiagnosis: a cylinder test (`tests/smooth_open_tube.rs`) shows Taubin keeps an open tube's radius within 1%; the shrink came from the junction-box smoothing plus `select_relax`. (c)
+  - Growing the neck needed fill → extrude → delete cap. Fixed: `select_extrude` / `select_extrude_steps` now extrude a selected open boundary loop directly, given a direction. (b, fixed)
+  - The warp's ripple guard counted the intended fit as ripple, so tight fits stopped early. Fixed: the guard now scores only ripple not explained by a smoothed copy of the displacement (`ripple_excess_deg`). (d, fixed)
   - Small dents remain under the jaw corners where the bisect loop met the
     jaw.
 - **Try next:** loop cuts on the tube for more rings before sculpting; even
