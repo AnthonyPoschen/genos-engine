@@ -281,6 +281,22 @@ tool missed, (d) tool not doing what it claims.
   at (±9.5, −51.5, 113.5) mm, facing (0, −1, 0.15). Clean oval openings
   with a lip on the unchanged coarse nose underside. Topology and seams
   unchanged.
+- **Face-front retopology (8:20 AM AEDT, not accepted, stays at e5):**
+  - Baseline: e5 masked ripple, with eyes and the new `nostril-l` /
+    `nostril-r` parts left out, is 4 mm 5.7/47.3, 8 mm 8.6/52.1,
+    16 mm 16.1/56.3, 32 mm 18.4/67.3.
+  - R1: relaxed 12 times, then reprojected onto a duplicate of the
+    original face (part `face-ref`, deleted afterwards). Eyes, nostrils
+    and boundaries excluded. Ripple 5.2 / 8.6 / 15.6 / 17.7; no visible
+    change.
+  - R2: Taubin 10 over the face and forehead, leaving out eyes, nostrils,
+    mouth and ears, with fade 1 cm. Ripple 5.7 / 8.4 / 15.7 / 18.3;
+    no visible change.
+  - The streaks are a ripple 8–16 mm across in the surface itself, not
+    uneven spacing. Reprojecting brings them back, and smoothing strong
+    enough to remove them would wear away the features.
+  - Missing tool: region remesh to even quads, or a smoothing pass that
+    removes only ripple of a chosen size while keeping the form. (b)
 - **Stacked CI (6:00 AM AEDT):** stacked PRs do get CI (`pull_request`, no
   branch filter).
   - `lint-from-master` failed on `document.rs` over 100 KiB from #453
