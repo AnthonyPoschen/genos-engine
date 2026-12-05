@@ -1386,3 +1386,82 @@ pub(super) fn evaluate_command(mesh: &Mesh, command: &Value) -> Result<Value, St
     }
     Ok(genos_meshcheck::evaluate(&mesh.model, &options).to_json())
 }
+
+/// `loop_to_outline`: lay the one selected closed boundary loop onto an
+/// outline drawn on a region's reference (`points` in the image's pixels).
+/// The loop's vertices spread evenly by arc length along the outline, in the
+/// rotation and direction that move them least; each keeps its depth along
+/// the view, so a flat sheet takes the outline's shape without folding.
+pub(super) fn loop_to_outline_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "region", "points"])?;
+    let name = text(command, "region")?;
+    let region = mesh.regions.get(name).cloned().ok_or_else(|| format!("no region {name}"))?;
+    let path = region.reference.as_deref().ok_or_else(|| format!("region {name} has no reference image"))?;
+    let dims = crate::trace::image_size(path)?;
+    let camera = crate::shade::Camera { yaw: region.yaw, pitch: region.pitch, center: region.center, extent: region.radius };
+    let pixels = view_points(command, "points")?;
+    if pixels.len() < 3 {
+        return Err("loop_to_outline needs at least 3 outline points".into());
+    }
+    let outline: Vec<[f64; 2]> = pixels.iter().map(|p| crate::trace::pixel_to_view(&region, dims, *p)).collect();
+    let loops = mesh.boundary_loops_in_selection();
+    let [ring] = &loops[..] else {
+        return Err(format!("select one closed boundary loop (edges); found {}", loops.len()));
+    };
+    let targets = resample_closed(&outline, ring.len());
+    let views: Vec<[f64; 2]> = ring.iter().map(|v| world_to_view(&camera, mesh.model.vertices.get(v).copied().unwrap_or_default())).collect();
+    let n = ring.len();
+    let mut best = (f64::INFINITY, 0, false);
+    for reverse in [false, true] {
+        for shift in 0..n {
+            let cost: f64 = (0..n)
+                .map(|i| {
+                    let j = if reverse { (shift + n - i) % n } else { (shift + i) % n };
+                    let (a, b) = (views[i], targets[j]);
+                    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+                })
+                .sum();
+            if cost < best.0 {
+                best = (cost, shift, reverse);
+            }
+        }
+    }
+    let (right, up, _) = camera.axes();
+    let mut most: f64 = 0.0;
+    for (i, v) in ring.iter().enumerate() {
+        let j = if best.2 { (best.1 + n - i) % n } else { (best.1 + i) % n };
+        let (a, b) = (views[i], targets[j]);
+        let step = crate::vec3::add(crate::vec3::scale(right, b[0] - a[0]), crate::vec3::scale(up, b[1] - a[1]));
+        most = most.max(crate::vec3::length(step));
+        if let Some(p) = mesh.model.vertices.get_mut(v) {
+            *p = crate::vec3::add(*p, step);
+        }
+    }
+    Ok(object([("vertices", size(n)), ("max_move", float(most))]))
+}
+
+/// `count` points evenly spaced by arc length round the closed polygon
+/// `points`, starting at its first point.
+fn resample_closed(points: &[[f64; 2]], count: usize) -> Vec<[f64; 2]> {
+    let sides = points.len();
+    let seg = |at: usize| {
+        let (a, b) = (points[at], points[(at + 1) % sides]);
+        (b[0] - a[0]).hypot(b[1] - a[1])
+    };
+    let total: f64 = (0..sides).map(seg).sum();
+    let mut out = Vec::with_capacity(count);
+    let (mut edge, mut walked) = (0, 0.0);
+    for i in 0..count {
+        let want = total * f64::from(u32::try_from(i).unwrap_or(0)) / f64::from(u32::try_from(count).unwrap_or(1));
+        while edge < sides && walked + seg(edge) < want {
+            walked += seg(edge);
+            edge += 1;
+        }
+        let on = edge.min(sides - 1);
+        let len = seg(on).max(1e-12);
+        let along = ((want - walked) / len).clamp(0.0, 1.0);
+        let (a, b) = (points[on], points[(on + 1) % sides]);
+        out.push([a[0] + (b[0] - a[0]) * along, a[1] + (b[1] - a[1]) * along]);
+    }
+    out
+}

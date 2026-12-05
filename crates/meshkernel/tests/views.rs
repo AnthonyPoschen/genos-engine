@@ -328,3 +328,46 @@ fn a_key_light_and_a_wireframe_draw_over_a_render() {
     let (a, b) = (dark(&wired), dark(&wired_back));
     assert!(a.abs_diff(b) * 4 < a, "front {a} and back {b} wireframes match");
 }
+
+/// A flat 8 × 8 grid facing the view, its boundary loop laid onto a circle
+/// drawn on the reference: every rim vertex lands on the circle, evenly
+/// spread, and the inside stays where it was.
+#[test]
+fn a_boundary_loop_lays_onto_a_drawn_outline() {
+    let photo = disc_photo("disc-loop");
+    let mut mesh = primitives::grid(1.0, 1.0, 8, 8).unwrap_or_default();
+    // Stand the grid up to face the front view (normal +z).
+    for p in mesh.model.vertices.values_mut() {
+        *p = [p[0], -p[2], p[1]];
+    }
+    mesh.regions.insert("f".into(), region(&photo));
+    let before = mesh.model.vertices.clone();
+    let mut docs = Documents::new();
+    docs.open("s", mesh).ok();
+    let circle: Vec<String> = (0..24)
+        .map(|k| {
+            let t = f64::from(k) / 24.0 * std::f64::consts::TAU;
+            format!("[{},{}]", 100.0 + 40.0 * t.cos(), 100.0 + 40.0 * t.sin())
+        })
+        .collect();
+    assert!(run(&mut docs, r#"[{"command":"select_mode","mode":"edge"},{"command":"select","by":"boundary"}]"#).is_ok());
+    let reply = run(&mut docs, &format!(r#"{{"command":"loop_to_outline","region":"f","points":[{}]}}"#, circle.join(",")));
+    assert!(reply.is_ok(), "{reply:?}");
+    let Ok(mesh) = docs.value("s") else { return };
+    let mut rim = Vec::new();
+    for (v, p) in &mesh.model.vertices {
+        let b = before[v];
+        if b[0].abs() > 0.49 || b[1].abs() > 0.49 {
+            rim.push(p[0].atan2(p[1]));
+            let r = p[0].hypot(p[1]);
+            assert!((r - 0.4).abs() < 0.01, "a rim vertex sits on the circle: {r}");
+            assert!((p[2] - b[2]).abs() < 1e-12, "depth kept");
+        } else {
+            assert_eq!(*p, b, "the inside stays put");
+        }
+    }
+    assert_eq!(rim.len(), 32);
+    rim.sort_by(f64::total_cmp);
+    let widest = rim.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+    assert!(widest < 0.3, "evenly spread round the circle: widest gap {widest}");
+}

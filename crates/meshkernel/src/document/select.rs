@@ -826,6 +826,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &change)
         }
         "outline_patch" => outline_patch_command(mesh, command)?,
+        "loop_to_outline" => loop_to_outline_command(mesh, command)?,
         "outline_trace" => outline_trace_command(mesh, command)?,
         "outline_fit" => outline_fit_command(mesh, command)?,
         "outline_deviation" => outline_deviation_command(mesh, command)?,
