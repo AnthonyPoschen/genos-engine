@@ -1,0 +1,98 @@
+# Mesh skill-gap ledger
+
+One entry per modelling technique: how well the agent and its tools do it
+today, what is known to be missing, which numbers judge it, and what to try
+next. Treat each technique as a separate skill with known gaps. A stage is
+time-boxed: when its gate passes, move to the next stage even if the result
+diverges slightly from the reference. The reference is a guide, not a 100%
+target, unless a task says so.
+
+Gap classes used in retros: (a) tool too rigid, (b) tool missing, (c) right
+tool missed, (d) tool not doing what it claims.
+
+## Blockout and outline fitting
+
+- **Level:** working. `conform_warp` (biharmonic) takes a head blockout to
+  outline p95 of about 3.5 mm front and 4.6 mm side, with no row banding.
+- **Gate:** `outline_deviation` p95 under about 6 to 8 mm in each view, no
+  glaring wrong mass, and face ripple (`ripple_report`, face box) with no
+  banding pattern. Read its heat map: red on the midline features (brow, nose,
+  lips) is form, not ripple; full-width horizontal stripes are banding.
+- **Metrics:** outline p95 and max per view, ranked spans, face ripple at 4,
+  8, 16 and 32 mm, ring roughness.
+- **Known gaps:**
+  - The per-round ripple guard counts the features the fit adds as ripple. On
+    a featureless blockout, use a loose `ripple_tolerance` and judge with the
+    heat map. (a)
+  - The lower-face ledge (jaw-taper kink) seen after the warp: region-scoped
+    Taubin smoothing (`select_smooth` mode taubin, scale 30 then 50 mm, fade
+    10 to 15 mm, box over the lower face, ears excluded) removed it. Face
+    ripple at 16 mm went from 8.4 to 5.6 degrees (b1 was 5.0) and at 32 mm
+    from 17.2 to 11.9. Outline p95 went from 3.5 to 4.6 mm front and from
+    4.6 to 5.8 mm side, which is within the gate. Re-running the warp
+    afterwards brought the ledge back (16 mm ripple 7.3), because the warp
+    concentrates the jaw-corner taper there. So smooth last, or lock the
+    cheeks. The cube-sphere refit was not tried; smoothing won inside the
+    time box. (a)
+  - Silhouette gaps with no mesh edge within reach (a neck that is too short)
+    are skipped, not grown. Extrude first. (b)
+  - Superseded: the per-slice row map with landmark feature windows. Row maps
+    band along UV-sphere rows by construction, and it was deleted.
+- **Try next:** cotangent weights instead of inverse edge length; a ripple
+  guard that compares against a smoothed copy of the round's own target
+  rather than the round's start (not done yet: use `ripple_box` plus a loose
+  `ripple_tolerance` and the heat map meanwhile).
+
+## Neck and nape
+
+- **Level:** working. The rebuild ran entirely through live MCP commands:
+  - `select_bisect` on a plane tilted from the nape to under the chin, then
+    delete the faces below it. This leaves one 62-vertex loop.
+  - `select_boundary`, then `select_fill`, then `select_extrude_steps` (4
+    segments).
+  - Flatten the cap with a `select_scale` of y to 0, and blend the middle
+    rings between the tilted top and the flat bottom.
+  - Delete the cap, then `relax`.
+  - `conform_warp` with the head locked. Side outline p95 is 2.9 mm and max
+    6.7 mm, with nape +3 and neck-back -2.
+  - The bottom is one clean open ring of 62 vertices at y = -0.21 (re-flattened after the warp, which tilts it): the
+    future head/torso seam.
+- **Known gaps:**
+  - `select_extrude` and `select_extrude_steps` need faces; a boundary loop
+    has to be filled first and the cap deleted after. (a)
+  - Taubin on an open tube shrinks it. Refit with the warp after smoothing. (d)
+  - Small dents remain under the jaw corners where the bisect loop met the
+    jaw.
+- **Try next:** loop cuts on the tube for more rings before sculpting; even
+  out the loop spacing at the cut.
+
+## Face loops: eye and mouth sockets
+
+- **Level:** not started on hd2.
+- **Gate:** a ring of loops round each eye and the mouth, landing on the
+  front-photo landmarks (eye corners, mouth corners) within about 3 mm.
+- **Try next:** cut the loops with the knife or loop tools at the landmark
+  pixels, then `conform_warp` with pins on the ring vertices.
+
+## Eyelids and eyeball
+
+- **Level:** not started. The plan is a seated sphere as the eyeball, with
+  lids built over it from the socket ring.
+- **Gate:** the lid margin sits on the eyeball with no gap or intersection
+  from the front and side views.
+
+## Nose, lips and ears (feature modelling)
+
+- **Level:** blocks only. The ears are boxes, and the nose and lips are the
+  warp's bumps.
+- **Gate:** each feature's outline spans under 4 mm, plus a three-quarter
+  render that reads as the feature.
+- **Known gaps:** no tool shapes an ear beyond a block; the
+  feature-modelling skill notes are thin. (b)
+
+## Sculpting
+
+- **Level:** brushes exist (smooth, inflate, crease, move) but are not yet
+  used on hd2.
+- **Gate:** form detail at 4 to 8 mm without raising the ripple index outside
+  the sculpted region.
