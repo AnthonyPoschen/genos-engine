@@ -419,12 +419,21 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
                 };
             }
             let done = mesh.unwrap_uvs_within(&faces, limits)?;
-            let cuts = array(
-                done.cuts
-                    .iter()
-                    .map(|[a, b]| array(vec![id(*a), id(*b)]))
-                    .collect(),
-            );
+            // A count and the first few: a whole character cuts a thousand
+            // edges, and `seams` lists them all when they are wanted.
+            let cuts = object([
+                ("count", size(done.cuts.len())),
+                (
+                    "sample",
+                    array(
+                        done.cuts
+                            .iter()
+                            .take(16)
+                            .map(|[a, b]| array(vec![id(*a), id(*b)]))
+                            .collect(),
+                    ),
+                ),
+            ]);
             object([
                 ("islands", size(done.islands)),
                 ("cuts", cuts),
@@ -690,13 +699,41 @@ fn checked(change: &Change, mesh: &Mesh) -> Value {
     reply
 }
 
+/// The most ids a change reply lists one by one. A longer list (a whole-mesh
+/// subdivide, a duplicated sleeve) comes as runs, so a reply stays small.
+pub const LISTED_IDS: usize = 64;
+
 fn changed(change: &Change) -> Value {
-    let list = |ids: &[u64]| array(ids.iter().map(|v| id(*v)).collect());
     object([
-        ("added_vertices", list(&change.added_vertices)),
-        ("removed_vertices", list(&change.removed_vertices)),
-        ("added_faces", list(&change.added_faces)),
-        ("removed_faces", list(&change.removed_faces)),
+        ("added_vertices", id_list(&change.added_vertices)),
+        ("removed_vertices", id_list(&change.removed_vertices)),
+        ("added_faces", id_list(&change.added_faces)),
+        ("removed_faces", id_list(&change.removed_faces)),
+    ])
+}
+
+/// Up to [`LISTED_IDS`] ids as a list; more as `{count, ranges}`, where
+/// `ranges` holds each run of consecutive ids as `[first, last]`.
+fn id_list(ids: &[u64]) -> Value {
+    if ids.len() <= LISTED_IDS {
+        return array(ids.iter().map(|v| id(*v)).collect());
+    }
+    let mut sorted = ids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for value in sorted {
+        match runs.last_mut() {
+            Some((_, last)) if *last + 1 == value => *last = value,
+            _ => runs.push((value, value)),
+        }
+    }
+    object([
+        ("count", size(ids.len())),
+        (
+            "ranges",
+            array(runs.into_iter().map(|(first, last)| array(vec![id(first), id(last)])).collect()),
+        ),
     ])
 }
 

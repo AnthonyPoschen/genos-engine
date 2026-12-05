@@ -193,12 +193,12 @@ fn seams_unwrap_and_pack_are_commands_that_measure_and_undo() {
     let uv = unwrapped.get("uv").cloned().unwrap_or(Value::Null);
     assert_eq!(unwrapped.get("islands").and_then(Value::as_u64), Some(6));
     assert_eq!(unwrapped.get("unmet").and_then(Value::as_u64), Some(0), "within the limits is the default");
-    assert_eq!(unwrapped.get("cuts").and_then(Value::as_array).map(<[Value]>::len), Some(0));
+    assert_eq!(unwrapped.get("cuts").and_then(|c| c.get("count")).and_then(Value::as_u64), Some(0));
     assert!(uv.get("stretch_max").and_then(Value::as_f64).is_some_and(|s| (s - 1.0).abs() < 1e-6), "{uv:?}");
     assert!(uv.get("texel_ratio").and_then(Value::as_f64).is_some_and(|s| (s - 1.0).abs() < 1e-6), "{uv:?}");
     let bounded = run(&mut docs, "box", r#"{"command":"unwrap_uvs","within":{"stretch":2,"density_ratio":3}}"#).unwrap_or(Value::Null);
     assert_eq!(bounded.get("unmet").and_then(Value::as_u64), Some(0));
-    assert_eq!(bounded.get("cuts").and_then(Value::as_array).map(<[Value]>::len), Some(0), "a cube cut on every edge needs no more cuts");
+    assert_eq!(bounded.get("cuts").and_then(|c| c.get("count")).and_then(Value::as_u64), Some(0), "a cube cut on every edge needs no more cuts");
     assert!(run(&mut docs, "box", r#"{"command":"unwrap_uvs","within":{"stretchh":2}}"#).is_err_and(|e| e.contains("no field stretchh")));
     assert!(run(&mut docs, "box", r#"{"command":"unwrap_uvs","within":false}"#).is_ok_and(|r| r.get("cuts").is_none()), "false is a plain unwrap: no cuts in the reply");
     let packed = run(&mut docs, "box", r#"{"command":"pack_uvs","gap":0.01}"#).unwrap_or(Value::Null);
@@ -235,7 +235,8 @@ fn unwrap_uvs_on_a_closed_sphere_with_no_seams_cuts_it_and_passes() {
     let done = run(&mut docs, "ball", r#"{"command":"unwrap_uvs"}"#).unwrap_or(Value::Null);
     let uv = done.get("uv").cloned().unwrap_or(Value::Null);
     assert_eq!(done.get("unmet").and_then(Value::as_u64), Some(0), "{done:?}");
-    assert!(done.get("cuts").and_then(Value::as_array).is_some_and(|c| !c.is_empty()), "a closed mesh needs cuts");
+    assert!(done.get("cuts").and_then(|c| c.get("count")).and_then(Value::as_u64).is_some_and(|n| n > 0), "a closed mesh needs cuts");
+    assert!(done.get("cuts").and_then(|c| c.get("sample")).and_then(Value::as_array).is_some_and(|s| !s.is_empty() && s.len() <= 16));
     assert!(uv.get("stretch_p95").and_then(Value::as_f64).is_some_and(|s| s <= 2.0), "{uv:?}");
     assert!(uv.get("texel_ratio").and_then(Value::as_f64).is_some_and(|s| s <= 3.0), "{uv:?}");
     assert_eq!(docs.revision("ball"), Ok(2));
@@ -250,7 +251,14 @@ fn subdivide_is_a_command_that_reports_the_check_journals_and_undoes() {
     let mut docs = Documents::new();
     open(&mut docs, "crate", CUBE);
     let said = run(&mut docs, "crate", r#"{"command":"subdivide","levels":2}"#).unwrap_or(Value::Null);
-    assert_eq!(said.get("added_faces").and_then(Value::as_array).map(<[Value]>::len), Some(96));
+    // Over 64 ids a list comes as runs: 96 new faces, numbered without a gap.
+    let added = said.get("added_faces").cloned().unwrap_or(Value::Null);
+    assert_eq!(added.get("count").and_then(Value::as_u64), Some(96), "{added:?}");
+    let ranges = added.get("ranges").and_then(Value::as_array).map_or_else(Vec::new, <[Value]>::to_vec);
+    assert_eq!(ranges.len(), 1, "{ranges:?}");
+    let span: Vec<u64> = ranges[0].as_array().map_or_else(Vec::new, |pair| pair.iter().filter_map(Value::as_u64).collect());
+    assert_eq!(span.len(), 2);
+    assert_eq!(span[1] - span[0] + 1, 96);
     let check = said.get("check").cloned().unwrap_or(Value::Null);
     assert_eq!(check.get("failures").and_then(Value::as_array).map(<[Value]>::len), Some(0), "{check:?}");
     assert_eq!(check.get("faces").and_then(Value::as_u64), Some(96));

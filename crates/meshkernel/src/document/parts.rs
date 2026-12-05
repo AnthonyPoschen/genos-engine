@@ -496,6 +496,25 @@ pub(super) fn checkpoint_json(mesh: &Mesh) -> Value {
     object([("current", name(&mesh.current_checkpoint)), ("checkpoints", array(log))])
 }
 
+/// The reply to `checkpoint`: the one just made and how many there are.
+/// `checkpoint_list` gives them all; a long session has dozens, and every
+/// checkpoint replying with all of them filled an agent's context.
+pub(super) fn checkpoint_made_json(mesh: &Mesh) -> Value {
+    let full = checkpoint_json(mesh);
+    let all = full.get("checkpoints").and_then(Value::as_array).map_or(&[][..], |a| a);
+    let current = mesh.current_checkpoint.as_deref();
+    let made = all
+        .iter()
+        .find(|e| e.get("name").and_then(Value::as_str) == current)
+        .cloned()
+        .unwrap_or(Value::Null);
+    object([
+        ("current", full.get("current").cloned().unwrap_or(Value::Null)),
+        ("checkpoint", made),
+        ("count", size(all.len())),
+    ])
+}
+
 pub(super) fn selection_json(mesh: &Mesh, with_ids: bool) -> Value {
     let i = mesh.inspect_selection();
     let v3 = |p: [f64; 3]| array(p.iter().map(|x| float((x * 1e6).round() / 1e6)).collect());

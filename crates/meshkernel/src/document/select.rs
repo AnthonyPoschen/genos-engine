@@ -276,7 +276,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 None => None,
             };
             mesh.checkpoint(text(command, "name")?, what, score)?;
-            checkpoint_json(mesh)
+            checkpoint_made_json(mesh)
         }
         "checkpoint_revert" => {
             only(command, &["command", "name"])?;
