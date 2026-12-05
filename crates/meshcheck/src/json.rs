@@ -2,7 +2,7 @@
 
 use genos_json::{array, float, int, object, string, Value};
 
-use crate::{budget, skin, topology, uv};
+use crate::{budget, fit, skin, topology, uv};
 
 pub(crate) fn num(n: usize) -> Value {
     int(i64::try_from(n).unwrap_or(i64::MAX))
@@ -174,6 +174,29 @@ pub(crate) fn pose(p: &skin::Pose) -> Value {
                     .collect(),
             ),
         ),
+        ("volume_rest", float(p.volume_rest)),
+        ("volume_limit", float(p.volume_limit)),
+        (
+            "worst_volume",
+            p.worst_volume.as_ref().map_or(Value::Null, |v| {
+                object([
+                    ("bone", string(v.bone.clone())),
+                    ("pose", string(v.pose.clone())),
+                    ("ratio", float(v.ratio)),
+                ])
+            }),
+        ),
+        ("twist_limit", float(p.twist_limit)),
+        (
+            "worst_twist",
+            p.worst_twist.as_ref().map_or(Value::Null, |t| {
+                object([
+                    ("bone", string(t.bone.clone())),
+                    ("ratio", float(t.ratio)),
+                    ("vertices", num(t.vertices)),
+                ])
+            }),
+        ),
         ("over_limit_vertices", ids(&p.over_limit_vertices)),
         (
             "hint",
@@ -203,4 +226,40 @@ pub(crate) fn budget(b: &budget::Budget) -> Value {
             ),
         ),
     ])
+}
+
+pub(crate) fn fit(f: &fit::Fit) -> Value {
+    object([
+        ("closed", crate_bool(f.closed)),
+        ("outside_fraction_limit", float(f.outside_fraction_limit)),
+        ("outside_distance_limit", float(f.outside_distance_limit)),
+        ("centroid_ratio_limit", float(f.centroid_ratio_limit)),
+        (
+            "bones",
+            array(
+                f.bones
+                    .iter()
+                    .map(|b| {
+                        object([
+                            ("name", string(b.name.clone())),
+                            ("outside_fraction", float(b.outside_fraction)),
+                            ("max_outside", float(b.max_outside)),
+                            (
+                                "centroid_offset",
+                                b.centroid_offset.map_or(Value::Null, float),
+                            ),
+                            (
+                                "section_radius",
+                                b.section_radius.map_or(Value::Null, float),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+fn crate_bool(value: bool) -> Value {
+    genos_json::bool(value)
 }

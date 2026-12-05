@@ -19,10 +19,11 @@ pub mod document;
 mod edit;
 mod extrude;
 mod pack;
-mod solve;
-mod sparse;
+pub mod parts;
 pub mod primitives;
 pub mod skin;
+mod solve;
+mod sparse;
 mod subdivide;
 pub mod surface;
 mod unwrap;
@@ -30,10 +31,11 @@ mod vec3;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use genos_meshcheck::Model;
 pub use autoseam::{Limits, Unwrap};
+pub use genos_meshcheck::Model;
 pub use pack::Pack;
 pub use clip::{Clip, Key, Track};
+pub use parts::{Part, PartSummary, Relation};
 pub use unwrap::Edge;
 
 /// What one operation added and removed, in ids.
@@ -53,6 +55,8 @@ pub struct Mesh {
     seams: BTreeSet<[u64; 2]>,
     /// Named animation clips; sampled, not written into the rest mesh.
     clips: BTreeMap<String, Clip>,
+    /// Agent-named parts, keyed by name, nested by each part's parent.
+    pub parts: BTreeMap<String, parts::Part>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -80,6 +84,7 @@ impl Mesh {
             model,
             seams: BTreeSet::new(),
             clips: BTreeMap::new(),
+            parts: BTreeMap::new(),
         }
     }
 
@@ -100,7 +105,10 @@ impl Mesh {
         if corners.len() < 3 || distinct.len() != corners.len() {
             return Err("a face needs three or more different corners".into());
         }
-        if let Some(missing) = corners.iter().find(|id| !self.model.vertices.contains_key(id)) {
+        if let Some(missing) = corners
+            .iter()
+            .find(|id| !self.model.vertices.contains_key(id))
+        {
             return Err(format!("vertex {missing} does not exist"));
         }
         Ok(self.push_face(corners))
@@ -116,10 +124,16 @@ impl Mesh {
             change.added_vertices.push(new);
         }
         for (&id, corners) in &other.model.faces {
-            let mapped: Vec<u64> = corners.iter().filter_map(|c| vertex_ids.get(c).copied()).collect();
+            let mapped: Vec<u64> = corners
+                .iter()
+                .filter_map(|c| vertex_ids.get(c).copied())
+                .collect();
             let new = self.push_face(mapped);
             if let Some(uvs) = other.model.uvs.get(&id) {
-                let moved = uvs.iter().filter_map(|(v, uv)| vertex_ids.get(v).map(|n| (*n, *uv))).collect();
+                let moved = uvs
+                    .iter()
+                    .filter_map(|(v, uv)| vertex_ids.get(v).map(|n| (*n, *uv)))
+                    .collect();
                 self.model.uvs.insert(new, moved);
             }
             change.added_faces.push(new);
@@ -140,15 +154,23 @@ impl Mesh {
         if let Some(weights) = self.model.weights.get(&source).cloned() {
             self.model.weights.insert(id, weights);
         }
+        self.inherit_vertex(source, id);
         id
     }
 
     pub(crate) fn position(&self, id: u64) -> Result<[f64; 3], String> {
-        self.model.vertices.get(&id).copied().ok_or_else(|| format!("vertex {id} does not exist"))
+        self.model
+            .vertices
+            .get(&id)
+            .copied()
+            .ok_or_else(|| format!("vertex {id} does not exist"))
     }
 
     pub(crate) fn face(&self, id: u64) -> Result<&Vec<u64>, String> {
-        self.model.faces.get(&id).ok_or_else(|| format!("face {id} does not exist"))
+        self.model
+            .faces
+            .get(&id)
+            .ok_or_else(|| format!("face {id} does not exist"))
     }
 
     pub(crate) fn corner_points(&self, corners: &[u64]) -> Result<Vec<[f64; 3]>, String> {
@@ -176,5 +198,6 @@ impl Mesh {
         for object in self.model.objects.values_mut() {
             object.vertices.retain(|v| *v != id);
         }
+        self.forget_part_vertex(id);
     }
 }

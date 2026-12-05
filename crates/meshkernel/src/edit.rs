@@ -106,6 +106,7 @@ impl Mesh {
                     }
                     object.vertices.retain(|v| *v != from);
                 }
+                self.remap_vertex(from, to);
                 change.removed_vertices.push(from);
             }
         }

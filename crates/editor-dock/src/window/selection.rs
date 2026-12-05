@@ -7,7 +7,7 @@
 
 use genos_ecs::SceneHandle;
 use genos_json::Value;
-use genos_scene::{Model, Quat, Scene};
+use genos_scene::{Model, Quat, Scene, DOCUMENT_SOURCE};
 
 use super::{light_index, wall_index, Editor};
 
@@ -42,6 +42,8 @@ pub struct Line {
     pub label: String,
     pub value: String,
     pub opens: Option<Open>,
+    /// A button: one press opens what `opens` names.
+    pub button: bool,
     /// What a press on the row does, for a tuning row.
     pub(crate) act: Option<super::tuning::RowAct>,
 }
@@ -52,7 +54,16 @@ impl Line {
             label: label.to_string(),
             value: value.into(),
             opens: None,
+            button: false,
             act: None,
+        }
+    }
+
+    /// A button row: one press opens `opens`.
+    fn pressing(label: &str, value: impl Into<String>, opens: Open) -> Self {
+        Self {
+            button: true,
+            ..Self::opening(label, value, opens)
         }
     }
 
@@ -128,6 +139,7 @@ impl Editor {
                 genos_json::object([
                     ("label", genos_json::string(line.label.trim())),
                     ("value", genos_json::string(line.value.clone())),
+                    ("button", genos_json::bool(line.button)),
                     (
                         "opens",
                         line.opens
@@ -169,6 +181,9 @@ impl Editor {
     }
 
     fn open_thing(&mut self, open: Open) -> Result<(), String> {
+        if let Some(doc) = open.asset.strip_prefix(DOCUMENT_SOURCE).filter(|_| open.kind == AssetKind::Mesh) {
+            return self.open_viewer(doc);
+        }
         let message = format!(
             "no {} view in the editor yet: {}",
             open.kind.name(),
@@ -251,6 +266,16 @@ fn primitive_lines(scene: &Scene, subject: &Subject, lines: &mut Vec<Line>) {
 }
 
 fn model_lines(model: &Model, lines: &mut Vec<Line>) {
+    if let Some(doc) = model.document() {
+        lines.push(Line::pressing(
+            "Open mesh",
+            doc,
+            Open {
+                kind: AssetKind::Mesh,
+                asset: model.source.clone(),
+            },
+        ));
+    }
     let asset = if model.asset.is_empty() {
         &model.name
     } else {
@@ -261,7 +286,7 @@ fn model_lines(model: &Model, lines: &mut Vec<Line>) {
         file_name(asset),
         Open {
             kind: AssetKind::Mesh,
-            asset: asset.clone(),
+            asset: if model.document().is_some() { model.source.clone() } else { asset.clone() },
         },
     ));
     lines.push(Line::nested("parts", model.submeshes.to_string()));
