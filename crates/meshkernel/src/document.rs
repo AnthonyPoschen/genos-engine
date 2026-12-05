@@ -924,6 +924,18 @@ fn pair_json(r: &crate::layers::PairReport) -> Value {
     Value::Object(pairs)
 }
 
+/// One failing pair in a line: the pair, its rest count and its worst frame.
+fn pair_summary_json(r: &crate::layers::PairReport) -> Value {
+    let worst = r.worst_clip_frame.as_ref().or(r.worst_pose.as_ref());
+    object([
+        ("inner", string(&r.rest.inner)),
+        ("outer", string(&r.rest.outer)),
+        ("rest", size(r.rest.vertices.len())),
+        ("worst_frame", worst.map_or(Value::Null, |(name, _)| string(name))),
+        ("worst", worst.map_or(Value::Null, |(_, p)| object([("vertices", size(p.vertices.len())), ("max_depth", float((p.max_depth * 1e6).round() / 1e6))]))),
+    ])
+}
+
 fn slots_json(mesh: &Mesh) -> Value {
     let mut slots: Vec<&crate::layers::Slot> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));

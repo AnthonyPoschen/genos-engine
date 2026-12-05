@@ -1470,9 +1470,11 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 command,
                 &[
                     "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
-                    "normals", "radius", "light",
+                    "normals", "radius", "light", "clip", "time",
                 ],
             )?;
+            let posed = posed_copy(mesh, command)?;
+            let mesh: &Mesh = posed.as_ref().unwrap_or(mesh);
             let yaw = number(command, "yaw", 0.0)?;
             let pitch = number(command, "pitch", 0.0)?;
             // A radius alone frames a close-up around center: it used to be
@@ -1590,15 +1592,28 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             slots_json(mesh)
         }
         "layer_check" => {
-            only(command, &["command", "reach"])?;
-            let reports = mesh.layer_check_posed(number(command, "reach", 0.05)?)?;
-            let failing = reports
-                .iter()
-                .filter(|r| !r.rest.vertices.is_empty() || r.worst_pose.is_some())
-                .count();
+            only(command, &["command", "reach", "poses", "summary"])?;
+            let poses = match command.get("poses").and_then(Value::as_str).unwrap_or("all") {
+                "all" => crate::layers::Poses::All,
+                "clips" => crate::layers::Poses::Clips,
+                "rest" => crate::layers::Poses::Rest,
+                other => return Err(format!("poses is all (stress poses and clip keys), clips or rest, not {other}")),
+            };
+            let reports = mesh.layer_check_posed(number(command, "reach", 0.05)?, poses)?;
+            let fails = |r: &&crate::layers::PairReport| !r.rest.vertices.is_empty() || r.worst_pose.is_some();
+            let failing = reports.iter().filter(fails).count();
+            // A summary names only the failing pairs, each by its worst frame:
+            // on a dressed character the full reply was ~3.5 KB a call.
+            let listed: Vec<Value> = if command.get("summary").and_then(Value::as_bool) == Some(true) {
+                reports.iter().filter(fails).map(pair_summary_json).collect()
+            } else {
+                reports.iter().map(pair_json).collect()
+            };
             object([
                 ("ok", Value::Bool(failing == 0)),
-                ("pairs", array(reports.iter().map(pair_json).collect())),
+                ("checked", size(reports.len())),
+                ("failing", size(failing)),
+                ("pairs", array(listed)),
             ])
         }
         "push_inside" => {
@@ -1614,6 +1629,26 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
         _ => return Ok(None),
     };
     Ok(Some(reply))
+}
+
+/// With `clip` (and `time` in seconds, looping), a copy of the mesh posed
+/// by that clip, so a view shows the frame a player would see.
+fn posed_copy(mesh: &Mesh, command: &Value) -> Result<Option<Mesh>, String> {
+    let Some(clip) = command.get("clip") else {
+        if command.get("time").is_some() {
+            return Err("time needs a clip".into());
+        }
+        return Ok(None);
+    };
+    let clip = clip.as_str().ok_or("clip is a clip name")?;
+    let pose = mesh.sample_clip(clip, number(command, "time", 0.0)?, true)?;
+    let mut posed = mesh.clone();
+    for (id, at) in pose.vertices {
+        if let Some(p) = posed.model.vertices.get_mut(&id) {
+            *p = at;
+        }
+    }
+    Ok(Some(posed))
 }
 
 /// `axes`: one to three directions, each three numbers.

@@ -37,6 +37,17 @@ pub struct PairReport {
     pub worst_clip_frame: Option<(String, Penetration)>,
 }
 
+/// Which poses a posed layer check judges besides rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Poses {
+    /// The one-bone stress poses and every clip key.
+    All,
+    /// Every clip key: the frames a player sees.
+    Clips,
+    /// None: rest only.
+    Rest,
+}
+
 /// What the layer check found for one inner, outer pair.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Penetration {
@@ -269,9 +280,9 @@ impl Mesh {
         Ok(out)
     }
 
-    /// Every active pair at rest, in each one-bone stress pose
-    /// (`genos_meshcheck::skin::sampled_poses`) and at every key of every
-    /// clip (named `clip@time`).
+    /// Every active pair at rest and in the poses `poses` names: each
+    /// one-bone stress pose (`genos_meshcheck::skin::sampled_poses`) and
+    /// every key of every clip (named `clip@time`).
     ///
     /// In a pose only the inner vertices the outer layer covers at rest are
     /// judged. A sleeve outside the vest at rest, where the arm hangs past
@@ -280,10 +291,13 @@ impl Mesh {
     ///
     /// # Errors
     /// An active part that no longer exists.
-    pub fn layer_check_posed(&self, reach: f64) -> Result<Vec<PairReport>, String> {
-        let mut poses = genos_meshcheck::skin::sampled_poses(&self.model);
+    pub fn layer_check_posed(&self, reach: f64, poses: Poses) -> Result<Vec<PairReport>, String> {
+        let wanted = poses;
+        let mut poses = if wanted == Poses::All { genos_meshcheck::skin::sampled_poses(&self.model) } else { Vec::new() };
         let stress = poses.len();
-        poses.extend(self.clip_frames());
+        if wanted != Poses::Rest {
+            poses.extend(self.clip_frames());
+        }
         let rest_positions = self.model.vertices.clone();
         let mut out = Vec::new();
         for rest in self.layer_check(reach)? {
