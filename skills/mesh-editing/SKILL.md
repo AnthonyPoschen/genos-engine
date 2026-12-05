@@ -28,8 +28,9 @@ Recipe proven on the ear1 benchmark (`/workspace/ge-live/ear/RESULT.md`):
 2. Join only at the root: delete a patch on the flap's back and a matching hole in the head, then `loop_bridge`.
 3. Resolution first: `select_subdivide` to about 2 mm before a rolled rim and about 1 mm before fine folds, then `layer_along` (probe the path points first), then taubin to remove ledges.
 4. Scale the whole part about a root pivot to hit the reference size.
-5. Clean the join: taubin on the band, then `select_smooth_curve` (0.5, 25-30) on each bridge loop, last. Isolate bridge loops with `select by ids` (edges); `select by loop` stops at poles.
-6. Measure, don't eyeball: `pole_report`, `loop_report`, `feature_compare`, a wire close-up, and a numeric rim-to-head gap per sector.
+5. Make the seam regular: delete the band, `select_extrude` each hole loop a hair and `select_scale` it inward to get a clean ring of equal count on each side (the irregular staircase poles stay one ring out), `select_tris_to_quads` on any tri fan next to the seam, then `loop_bridge` the two rings (equal counts, no resample). `pole_report`'s list stops at 40: read `poles_on_border`.
+6. Clean the join: taubin on the band, then `select_smooth_curve` (0.5, 25-30) on each bridge loop, last. Isolate bridge loops with `select by ids` (edges); `select by loop` stops at poles.
+7. Measure, don't eyeball: `pole_report`, `loop_report`, `feature_compare`, a wire close-up, and a numeric rim-to-head gap per sector.
 
 ## Selection pitfalls seen in live sessions
 

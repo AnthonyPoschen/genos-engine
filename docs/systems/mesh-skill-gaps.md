@@ -1116,3 +1116,15 @@ tool missed, (d) tool not doing what it claims.
     side), so the fix is a cleaner hole in the skin, not a different bridge.
     No tool changed: `select_smooth_curve` on one loop at a time is two calls
     and was not worth a change.
+  - **Ear pole fix (round 4):** artist route: Grid Fill / LoopTools Bridge between
+    two regular rings, with the irregular skin staircase one ring away from
+    the seam. Done with existing tools only (`select_extrude` of the hole
+    loop + `select_scale` for a regular inner ring on each side, `select_tris_to_quads`
+    on the ear-side tri fan, `loop_bridge` equal counts), no tool added.
+    Findings: (1) `pole_report` lists at most 40 poles but reports the true
+    totals in `poles_on_border` / `poles_in_reach`: earlier "40 poles" in this
+    log was the list cap, the true border counts were 68-83. A `truncated`
+    flag on the list would stop that misreading. (2) The ear-side seam loop had
+    valence 6 everywhere because of leftover triangles from the first bridge.
+    (3) `select_extrude` on an edge loop needs a direction even for a
+    zero-length in-place extrude (a 0.2 mm nudge works).
