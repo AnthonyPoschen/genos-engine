@@ -959,3 +959,24 @@ tool missed, (d) tool not doing what it claims.
   - Fixed: the headless server drew the lit scene every frame with no
     client, holding about 3.5 cores. It now rests between MCP requests
     (5 s after each) and idles under 1%.
+
+## Sculpt pass 2 on hd2: primitive blockout (b0 to b3)
+
+- **Fixed:**
+  - `landmark_marks` missed every outline landmark, because the rays
+    graze the silhouette. They now snap to the nearest vertex in the view
+    plane, within 12 mm.
+  - The brush index was rebuilt for every stroke. It is now kept while the
+    mesh is unchanged.
+  - Taubin brush steps at λ = 1 grew lumps under dense dabs. They are now
+    capped at 0.5.
+  - Smooth strength above 1 now means that many passes per dab.
+- **Open:**
+  - conform_warp's ripple gate rejects warps right after a smooth unless
+    `ripple_tolerance` is given.
+  - Clay and crease leave hard lines in the curvature view (nasolabial,
+    nose sides) that several smooth strokes only soften.
+  - A neck shelf at the back survives smooth strokes.
+  - Outline drifts as features are sculpted: side p95 went 1.46 at b0 to
+    3.12 mm at b3. Re-warp gently, or pin features, before retopology.
+  - Stage files: `/workspace/ge-live/sculpt/b0..b3.json`.

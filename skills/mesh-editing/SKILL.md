@@ -309,6 +309,38 @@ vertex. Design note: `docs/systems/mesh-sculpt-retopo.md`.
 6. Save each stage (`save`) as its own file (`sculpt/s0.json`, `s1`, ...).
 7. Retopology is a separate step (`retopo`, being built).
 
+### Starting from a primitive blockout
+
+Remeshing an old head carries its flaws into the clay. Start a head from
+primitives instead, then blend them before you add any features:
+
+1. Primitives through `add_primitive` (staged away from the model, then
+   `select_scale` / `select_move`): cranium ellipsoid, jaw block, mouth
+   barrel, nose wedge, cheekbones, neck, and a **maxilla ellipsoid** to fill
+   the midface. Without the maxilla, the face between cheeks and jaw stays
+   a hollow 15 mm deep. Place them by the Loomis thirds and the landmarks.
+2. `voxel_remesh` with `union: true` at about 3 mm. Each solid is tested
+   for inside on its own, so overlaps stay solid.
+3. Blend the primitives first: a whole-skin `select_smooth` `laplacian`
+   (scale about 20 mm) takes the steps out. Then `conform_warp` to both
+   outlines puts the silhouette back. Give it `ripple_tolerance` (3);
+   otherwise the ripple gate undoes every round after a smooth.
+   Don't use laplacian on a sphere selection: it presses a flat disc
+   with a rim.
+4. Smooth strokes for local steps (crest, groove, shelf): give `strength`
+   above 1 (that many passes per dab, e.g. 4 to 8). One pass per dab barely
+   moves a form wider than a few edges.
+5. `landmark_marks` on each region after the warp. Outline landmarks snap
+   to the silhouette (`snapped`). `reference_compare` then reports landmark
+   gaps as drift from placement.
+6. Eyes: keep the eyeballs as their own parts and pass `only: "skin"` on
+   every stroke. Cut the fissure with `clay` at negative strength along
+   inner corner to outer corner until probes across the opening hit the eye
+   part. Then lids as `clay_strips` just outside the opening, smoothed, and
+   a `crease` about 7 mm above. Nostrils: `clay` cut projected from
+   below-front (`project` `{yaw: 0, pitch: -45}`). From straight below,
+   the upper lip blocks the ray.
+
 ## Parameter scale rules
 
 - **Give heights, not strengths.** `brush_stroke` `strength` is per dab, and dabs stack: at the default spacing 0.25 the centre line rises about 3.5 × strength, and halving the spacing doubles it. For draw and inflate, pass `height` (the world rise) instead.
