@@ -6,7 +6,7 @@
 //! document back as it was, and the revision moves once, by one. A list of
 //! reads changes nothing and records nothing. Undo gives back the document as
 //! it was before the last edit (a copy, so it is exact), up to [`HISTORY`]
-//! edits deep. What a command means is the kind's: it implements [`Editable`].
+//! edits deep, and redo steps forward again until the next new edit. What a command means is the kind's: it implements [`Editable`].
 //!
 //! The native mesh documents and the bundled mesh asset documents share this,
 //! so revision, journal and undo behave the same for both.
@@ -30,6 +30,14 @@ pub trait Editable: Clone + PartialEq {
     /// # Errors
     /// The command is malformed or refused; the caller restores the document.
     fn run(&mut self, command: &Value) -> Result<(String, Value), String>;
+
+    /// Whether going from `before` to `self` is worth an undo step. A kind
+    /// whose state carries something cheap and transient (a selection) says
+    /// no for changes to only that: the change is journaled but rides with
+    /// the next real edit, so undo always takes back real work.
+    fn undoable_change(&self, before: &Self) -> bool {
+        self != before
+    }
 }
 
 /// One recorded edit.
@@ -46,6 +54,8 @@ struct Document<T> {
     revision: u64,
     journal: Vec<Entry>,
     history: Vec<T>,
+    /// Undone states, newest last; a new edit clears them.
+    future: Vec<T>,
 }
 
 /// The documents of one kind held open, by name.
@@ -76,7 +86,7 @@ impl<T: Editable> Store<T> {
         if self.open.contains_key(name) {
             return Err(format!("{name} is already open"));
         }
-        self.open.insert(name.to_owned(), Document { value, revision: 1, journal: Vec::new(), history: Vec::new() });
+        self.open.insert(name.to_owned(), Document { value, revision: 1, journal: Vec::new(), history: Vec::new(), future: Vec::new() });
         Ok(1)
     }
 
@@ -152,9 +162,12 @@ impl<T: Editable> Store<T> {
             }
         }
         if doc.value != before {
-            doc.history.push(before);
-            if doc.history.len() > HISTORY {
-                doc.history.remove(0);
+            if doc.value.undoable_change(&before) {
+                doc.history.push(before);
+                doc.future.clear();
+                if doc.history.len() > HISTORY {
+                    doc.history.remove(0);
+                }
             }
             doc.journal.push(Entry { author: author.to_owned(), commands: names, before: doc.revision, after: doc.revision + 1 });
             doc.revision += 1;
@@ -167,12 +180,39 @@ impl<T: Editable> Store<T> {
     /// # Errors
     /// The document is not open or has no edit to undo.
     pub fn undo(&mut self, name: &str, author: &str) -> Result<Value, String> {
+        self.step(name, author, 1, false)
+    }
+
+    /// Step `steps` edits back (or forward with `redo`), as one journal entry.
+    /// The reply says how many steps were taken and how many are left each way.
+    ///
+    /// # Errors
+    /// The document is not open, `steps` is 0, or there is nothing to step to.
+    pub fn step(&mut self, name: &str, author: &str, steps: usize, redo: bool) -> Result<Value, String> {
         let doc = self.open.get_mut(name).ok_or_else(|| not_open::<T>(name))?;
-        let previous = doc.history.pop().ok_or("nothing to undo")?;
-        doc.value = previous;
-        doc.journal.push(Entry { author: author.to_owned(), commands: vec!["undo".into()], before: doc.revision, after: doc.revision + 1 });
+        if steps == 0 {
+            return Err("steps is at least 1".into());
+        }
+        let mut taken = 0_usize;
+        while taken < steps {
+            let (from, to) = if redo { (&mut doc.future, &mut doc.history) } else { (&mut doc.history, &mut doc.future) };
+            let Some(state) = from.pop() else { break };
+            to.push(std::mem::replace(&mut doc.value, state));
+            taken += 1;
+        }
+        if taken == 0 {
+            return Err(if redo { "nothing to redo" } else { "nothing to undo" }.into());
+        }
+        let label = if redo { "redo" } else { "undo" };
+        doc.journal.push(Entry { author: author.to_owned(), commands: vec![label.into()], before: doc.revision, after: doc.revision + 1 });
         doc.revision += 1;
-        Ok(object([("undone", json_bool(true))]))
+        let count = |n: usize| genos_json::int(i64::try_from(n).unwrap_or(i64::MAX));
+        Ok(object([
+            (if redo { "redone" } else { "undone" }, json_bool(true)),
+            ("steps", count(taken)),
+            ("undo_left", count(doc.history.len())),
+            ("redo_left", count(doc.future.len())),
+        ]))
     }
 
     fn get(&self, name: &str) -> Result<&Document<T>, String> {

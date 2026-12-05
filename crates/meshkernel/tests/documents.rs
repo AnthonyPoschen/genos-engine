@@ -261,3 +261,19 @@ fn subdivide_is_a_command_that_reports_the_check_journals_and_undoes() {
     docs.undo("crate", "agent").ok();
     assert_eq!(faces(&mut docs, "crate"), 6);
 }
+
+#[test]
+fn selecting_is_not_an_undo_step() {
+    let mut docs = Documents::new();
+    open(&mut docs, "a", CUBE);
+    let before = run(&mut docs, "a", r#"{"command":"read"}"#).unwrap_or(Value::Null);
+    run(&mut docs, "a", r#"{"command":"translate_vertices","vertices":[1,2],"delta":[0.5,0,0]}"#).ok();
+    // A render-and-deselect batch after the edit must not use up the undo.
+    run(&mut docs, "a", r#"[{"command":"select","by":"all"},{"command":"select","by":"none"}]"#).ok();
+    run(&mut docs, "a", r#"{"command":"select","by":"all"}"#).ok();
+    assert_eq!(docs.revision("a"), Ok(3), "a selection change is still journaled");
+    docs.undo("a", "agent").ok();
+    let after = run(&mut docs, "a", r#"{"command":"read"}"#).unwrap_or(Value::Null);
+    assert_eq!(after.get("vertices"), before.get("vertices"));
+    assert_eq!(docs.undo("a", "agent"), Err("nothing to undo".to_string()));
+}

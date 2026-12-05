@@ -30,6 +30,11 @@ pub mod features;
 pub mod landmarks;
 pub mod layers;
 mod local_subdivide;
+pub mod loop_profile;
+mod outline_loop;
+mod surface_path;
+pub mod regions;
+mod fade;
 pub mod mask;
 pub mod multires;
 mod pack;
@@ -85,7 +90,8 @@ pub struct Mesh {
     /// Clothing slots, inside to outside.
     pub slots: BTreeMap<String, layers::Slot>,
     /// Reference silhouettes to align and score against, by name.
-    pub references: BTreeMap<String, reference::Reference>,
+    /// Shared, so undo-history copies of the document do not copy them.
+    pub references: BTreeMap<String, std::sync::Arc<reference::Reference>>,
     /// A sculpt level over this mesh, or the low mesh under it.
     pub multires: Option<multires::Multires>,
     /// The paint mask: 0 (free, the default) to 1 (protected) per vertex.
@@ -96,6 +102,8 @@ pub struct Mesh {
     pub checkpoints: BTreeMap<String, checkpoint::Checkpoint>,
     /// The checkpoint the document last saved or went back to.
     pub current_checkpoint: Option<String>,
+    /// Named regions with their reference crop and detail inventory.
+    pub regions: BTreeMap<String, regions::Region>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -107,6 +115,23 @@ impl Default for Mesh {
 }
 
 impl Mesh {
+    /// Equal in everything but the selection and saved selections.
+    #[must_use]
+    pub fn same_except_selection(&self, other: &Self) -> bool {
+        self.model == other.model
+            && self.seams == other.seams
+            && self.parts == other.parts
+            && self.slots == other.slots
+            && self.references == other.references
+            && self.multires == other.multires
+            && self.mask == other.mask
+            && self.checkpoints == other.checkpoints
+            && self.current_checkpoint == other.current_checkpoint
+            && self.regions == other.regions
+            && self.next_vertex == other.next_vertex
+            && self.next_face == other.next_face
+    }
+
     /// An empty mesh. The first vertex and face are id 1.
     #[must_use]
     pub fn new() -> Self {
@@ -128,6 +153,7 @@ impl Mesh {
             saved_selections: BTreeMap::new(),
             checkpoints: BTreeMap::new(),
             current_checkpoint: None,
+            regions: BTreeMap::new(),
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
             multires: None,

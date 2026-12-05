@@ -39,3 +39,33 @@ fn checkpoints_and_their_log_survive_a_save_and_load() {
     assert!(back.revert_to("base").is_ok());
     assert_eq!(back.model, start);
 }
+
+#[test]
+fn pruning_drops_old_snapshots_but_keeps_the_log_and_the_current_line() {
+    let mut mesh = primitives::cuboid([1.0, 1.0, 1.0]).unwrap_or_default();
+    for (i, name) in ["a", "b", "c", "d"].iter().enumerate() {
+        mesh.selection.vertices = mesh.model.vertices.keys().copied().collect();
+        assert!(mesh.to_sphere(0.1).is_ok());
+        assert!(mesh
+            .checkpoint(
+                name,
+                "a step",
+                Some(f64::from(u32::try_from(i).unwrap_or(0)))
+            )
+            .is_ok());
+    }
+    assert!(mesh.revert_to("b").is_ok());
+    assert!(mesh.checkpoint("e", "a branch", Some(9.0)).is_ok());
+    let before = mesh.save_text().len();
+    let dropped = mesh.prune_checkpoints(1);
+    assert_eq!(
+        dropped, 2,
+        "c and d go; e (newest), b and a (its line) stay"
+    );
+    assert_eq!(mesh.checkpoint_log().len(), 5, "every log entry stays");
+    assert!(mesh.save_text().len() < before);
+    assert!(mesh.revert_to("c").is_err());
+    assert!(mesh.revert_to("a").is_ok());
+    let back = genos_meshkernel::Mesh::load_text(&mesh.save_text()).unwrap_or_default();
+    assert_eq!(back.checkpoint_log().len(), 5);
+}

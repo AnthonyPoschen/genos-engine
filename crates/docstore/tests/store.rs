@@ -103,3 +103,20 @@ fn an_empty_list_and_an_over_long_one_are_refused() {
     assert!(store.execute("t", "agent", &long, None).is_err());
     assert_eq!(store.revision("t"), Ok(1));
 }
+
+#[test]
+fn steps_go_back_and_redo_comes_forward_until_a_new_edit() {
+    let mut store = opened();
+    for _ in 0..4 {
+        store.execute("t", "agent", &add(1), None).ok();
+    }
+    let back = store.step("t", "agent", 3, false).unwrap_or(Value::Null);
+    assert_eq!(back.get("steps").and_then(Value::as_u64), Some(3));
+    assert_eq!(back.get("redo_left").and_then(Value::as_u64), Some(3));
+    assert_eq!(store.value("t").map(|t| t.0), Ok(1));
+    assert!(store.step("t", "agent", 2, true).is_ok());
+    assert_eq!(store.value("t").map(|t| t.0), Ok(3));
+    store.execute("t", "agent", &add(10), None).ok();
+    assert_eq!(store.step("t", "agent", 1, true), Err("nothing to redo".to_string()));
+    assert!(store.step("t", "agent", 0, false).is_err());
+}

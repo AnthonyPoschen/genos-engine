@@ -42,6 +42,16 @@ pub trait MeshDocuments: Send {
     /// # Errors
     /// The document is not open.
     fn undo(&mut self, name: &str, author: &str) -> Result<Value, String>;
+    /// Step `steps` edits back, or forward with `redo`.
+    ///
+    /// # Errors
+    /// The document is not open, or this kind only undoes one edit at a time.
+    fn step(&mut self, name: &str, author: &str, steps: usize, redo: bool) -> Result<Value, String> {
+        if steps == 1 && !redo {
+            return self.undo(name, author);
+        }
+        Err("these documents only undo one edit at a time".into())
+    }
     /// The workspace directory of an open document, so a viewer can read its
     /// `project.json`. A program that cannot say gives `None`.
     fn directory(&self, _name: &str) -> Option<std::path::PathBuf> {
@@ -77,10 +87,23 @@ pub(crate) mod tools {
     const OPEN_ARGS: [&str; 4] = ["name", "workspace", "native", "asset"];
     const NAME_ARGS: [&str; 1] = ["name"];
     const COMMAND_ARGS: [&str; 4] = ["name", "command", "author", "expect_revision"];
-    const UNDO_ARGS: [&str; 2] = ["name", "author"];
+    const UNDO_ARGS: [&str; 4] = ["name", "author", "steps", "redo"];
 
     /// The tools this module answers.
     pub const TOOLS: [&str; 6] = ["mesh_docs", "mesh_doc_open", "mesh_doc_close", "mesh_doc_journal", "mesh_doc_command", "mesh_doc_undo"];
+
+    /// `steps` (default 1) and `redo` (default false) from `mesh_doc_undo`.
+    fn undo_steps(args: &Value) -> Result<(usize, bool), String> {
+        let steps = match args.get("steps") {
+            None => 1,
+            Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("steps is a count of edits")?,
+        };
+        let redo = match args.get("redo") {
+            None => false,
+            Some(v) => v.as_bool().ok_or("redo is true or false")?,
+        };
+        Ok((steps, redo))
+    }
 
     fn number(value: u64) -> Value {
         json::int(i64::try_from(value).unwrap_or(i64::MAX))
@@ -316,7 +339,8 @@ pub(crate) mod tools {
                 only(tool, args, &UNDO_ARGS)?;
                 let name = required(tool, args, "name")?;
                 let author = text(args, "author")?.unwrap_or_else(|| AUTHOR.to_owned());
-                let reply = store.undo(&name, &author)?;
+                let (steps, redo) = undo_steps(args)?;
+                let reply = store.step(&name, &author, steps, redo)?;
                 Ok(object([("document", json::string(name.clone())), ("revision", number(store.revision(&name)?)), ("reply", reply)]))
             }
         }
@@ -368,7 +392,8 @@ pub(crate) mod tools {
                 only(tool, args, &UNDO_ARGS)?;
                 let name = required(tool, args, "name")?;
                 let author = text(args, "author")?.unwrap_or_else(|| AUTHOR.to_owned());
-                let reply = documents.undo(&name, &author)?;
+                let (steps, redo) = undo_steps(args)?;
+                let reply = documents.step(&name, &author, steps, redo)?;
                 Ok(object([("document", json::string(name.clone())), ("revision", number(documents.revision(&name)?)), ("reply", reply)]))
             }
         }

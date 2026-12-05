@@ -36,13 +36,53 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 - **Block out with mesh ops, not brushes.** Masses, proportions, sockets, the jaw angle, the neck and feature placement are `select_move`, `select_scale`, `select_rotate` with `proportional`, `select_extrude`, `select_inset_region`, `select_to_cylinder`, `select_shrinkwrap` and loop cuts on a low mesh with edge loops where the features go. Brushes are for surface detail only. If a brush moves anything by more than about 5% of the object's size, it is doing structure: stop and use a mesh op.
 - **Features are parts or cut-and-bridged openings, not bumps.** An eye is an eyeball part plus a skin opening whose rim (`select_boundary`, saved with `selection_save`) is shaped and shrinkwrapped onto it with `falloff`. A mouth is a line cut into the skin with the lips pulled from the skin around it. Don't add floating spheres or blocks for features the skin should form.
 - **Check the block-out before any multires.** Front, side and 3/4 renders against photo references (`mesh-references`), plus `reference_score` overlays. A silhouette that doesn't read as the subject won't be rescued by sculpting.
+- **Structure before openings.** An opening (a nostril, a vent, an exhaust, a knot hole, a socket) sits on a surface that already faces the way the opening points. Build that surface first as structure: a downward-facing underside, a flat end cap, a rear panel. If the profile only has a long slope there, an opening cut into it faces the wrong way, whatever the tool.
+- **Pick an opening's faces by normal, not by a probe.** A front `probe` returns the surface facing the camera, which is often the wrong side of a corner. Select with `by: normal`, `direction` set to the opening direction and `angle` about 35, then `op: intersect` with a sphere or box around the region. Read the reply's `normal` before you inset: if it doesn't point the opening's way, the structure is missing. Fix that first.
+- **Check an opening from its own side.** Take a feature close-up looking into the opening, plus one from the main view. An opening meant to face down shouldn't read as a hole from the front.
+- **Verify automatic landmarks before acting on them.** A detector's landmark delta is a hint. Compare it with the photos and the subject's standard proportions before moving a feature by it.
 - **Subdivide where detail goes.** Before cutting a feature, `select_subdivide` the patch around it, so the rim has enough vertices to take the shape (an eye opening needs about 16 rim vertices).
+
+## Detail type to tool
+
+`docs/systems/mesh-tool-coverage.md` lists the operators humans use to solve modelling problems, with what we have. Its section "What the missing and partial tools solve" says what each missing tool is for and which of our struggles it would have eased. Find the detail or problem below, use the tools we have, and when the right tool is one we lack, log it in the retro rather than faking the detail with many small moves.
+
+| Detail or problem | Use now | Would help (missing or partial) |
+|---|---|---|
+| Opening (eye, mouth, nostril, vent) | `select` by normal ∩ region, `select_inset_region`, `select_extrude` (`round_outline`), `select_outline_loop` + `select_loop_profile` for its rim | cut-and-bridge opening in one call; knife |
+| Parting line (closed lips, lid line, panel gap) | carve with `select_inset_region` + `select_extrude`, then shape the rim | knife along a path, rip / edge split, panel line groove |
+| Rim that varies (helix, lip border, arch lip, leaf edge) | `select` `by: loop` (or `select_outline_loop`), then `select_loop_profile` (`relative`, `toward`) | edge slide to place the border, directional select by path |
+| Ridge, fold or crease (brow ridge, lid crease, philtrum) | `select_loop_profile` height on a loop, `brush_stroke` crease; `select_smooth` with `fade` after | draw sharp, clay strips, mark crease |
+| Full soft mass (upper lip, cheek, muscle) | `select_move` with `proportional`, `brush_stroke` draw or inflate with `height` | clay, clay strips, layer with a height cap |
+| Long protrusion (lobe, horn, toe, branch) | `select_extrude_steps`, `select_move` with `proportional` | snake hook, skin, curve to mesh |
+| Mass and proportion | `select_move` / `select_scale` / `select_rotate` with `proportional`, `select_shrinkwrap` | lattice / cage deform |
+| Detail smaller than the faces (philtrum, rivet, pore) | check `focus`'s `mean_edge`, then `select_subdivide` the region | dyntopo, stamp / alpha |
+| Faceting or stretched faces | `select_smooth` (`scale`, `fade`), `select_subdivide` | remesh, mark sharp / crease with subdivision surface, grid fill |
+| Joining two parts (neck to jaw, ear to head) | `select_bridge`, `weld` | boolean union, merge by distance on a selection |
+| Panel seam, rivet row, greeble | stopgap: `select_bisect` + `select_inset` + `select_array`, and log it | knife, panel line groove, rivets along a path, array along a curve, greeble scatter |
+| Hard-surface edges | `select_bevel` | select sharp edges, weighted normals, bevel vertices |
+| Round part from a profile (hub, wheel, barrel) | primitives + `select_loop_cuts` | spin / screw |
+
+## Detail passes: one region at a time against its reference
+
+2D references are inspiration, not blueprints. Ignore their guide lines and dimensions. Capture every key detail they show, then judge each one by eye.
+
+1. **Isolate.** Make a region with `region_set`: name, center, radius, view (`yaw`, `pitch`), and the `reference` image with the `crop` that shows the same part (fractions `[left, top, right, bottom]`).
+2. **Inventory.** Look at the crop and list every detail it shows there as `details`. Name things you can see, not measurements.
+3. **Focus.** `focus` with `region` draws the region alone (faces outside it are dropped, so nothing in front hides it) beside the crop, in one image, and replies with the checklist. It also replies with `mean_edge`: a detail narrower than about two edges can't show, however carefully you move vertices. If the philtrum or a rivet is smaller than that, subdivide the region locally first (`select_subdivide` on the region's faces).
+4. **Iterate per detail.** Pick one `todo` or `wrong` detail, make the smallest edit for it, `focus` again, then `region_tick` it `reads` or `wrong` with a note saying what's off. Only tick `reads` when the side-by-side image shows it. The inventory is saved with the document and survives checkpoint reverts.
+5. **Retro after the pass.** See `session-retro`. Sort every struggle as: tool too rigid (add parameters), tool missing (add a generic tool), right tool missed (fix this skill's detail-to-tool map), or tool not doing what it claims (add a regression test of the expected effect, then fix it).
+
+Face example, the lips: the region is centred on the mouth, yaw 0 and a second view at yaw 35. The details are full upper lip, cupid's bow peaks, philtrum columns and groove, lip corners tucked in, lower lip fuller than the upper, and the mentolabial fold.
+
+Hard-surface example, a spaceship hatch: the region is the hatch, yaw facing it. The details are panel seam around the hatch, bevelled edge, rivet row along the seam, hinge greeble, recessed handle and warning-stripe panel line.
 
 ## Parameter scale rules
 
 - **Give heights, not strengths.** `brush_stroke` `strength` is per dab, and dabs stack: at the default spacing 0.25 the centre line rises about 3.5 × strength, and halving the spacing doubles it. For draw and inflate, pass `height` (the world rise) instead.
 - **Stroke rows at most 0.7 × radius apart.** Wider rows leave valleys between them: bands that later read as ripples. Better still, cover an area with a mesh op or one broad stroke, not rows.
 - **Smooth to a scale, not a repeat count.** `select_smooth` with `scale` (the world wavelength to remove) and `mode: taubin` takes bands out and keeps the form. Taubin by `repeat` keeps any wave longer than about nine edges, relax removes no relief, and plain Laplacian shrinks the volume.
+- **Give shape values relative to the feature.** A millimetre guessed for one feature is wrong for the next: ear profile widths of 1 to 4 mm on a 47 mm ear barely showed. Where a tool takes `relative: true` (`select_loop_profile`), give heights, widths and falloff as fractions of the rim's span (the reply reports it). For example, a lobe is about 0.15 of the ear's span and a helix rim about 0.05. Elsewhere, read the feature's bounds first and work out world values from fractions, not from habit.
+- **Shape a rim, not a blob.** To vary an edge around a feature (a helix, an arch lip, a leaf edge), use `select_loop_profile`. To shape one opening inside a patch, `select_outline_loop` with a point inside it first, so only that rim moves. When you smooth a patch, give `fade` so its edge doesn't leave a seam.
 - **Radii in object units.** Size brush and proportional radii from the current bounds: an eye-region edit on a 0.09-radius head is 0.01 to 0.02, not 0.05. Read the bounds before choosing a number.
 - **Proportional moves stay on the connected surface** (`connected` defaults to true), so a socket edit leaves the eyeball part alone. Masked vertices hold.
 - **Inset patches with `select_inset_region`.** `select_inset` insets every face on its own; deleting after it leaves a grid of holes.
@@ -50,7 +90,7 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 ## Batching and undo
 
 - `command` takes a list of up to 1024 commands, applied as one transaction. A failure rejects the whole batch and names the failing command, so check the reply before you score.
-- `mesh.doc_undo` undoes one journal entry: a whole batch. Batch one intent at a time (for example, "flare the neck base") so one undo takes back exactly that intent.
+- `mesh.doc_undo` undoes one edit: a whole batch. Batch one intent at a time (for example, "flare the neck base") so one undo takes back exactly that intent. A batch that only changes the selection is journaled but is not an undo step, so selecting or deselecting around a render never uses up an undo. `steps` undoes several edits; `redo: true` steps forward again until the next edit.
 - Pass `expect_revision` when the next edit depends on what you just read.
 - `save` the document to a file after each kept round. A server restart loses open documents; `mesh.doc_open` with `native: {}`, then `load`, brings it back with its references and multires levels.
 

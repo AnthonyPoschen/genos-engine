@@ -147,6 +147,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
             ("mask".to_owned(), mask_value(mesh)),
             ("checkpoints".to_owned(), checkpoints_value(mesh)),
             ("current_checkpoint".to_owned(), current_value(mesh)),
+            ("regions".to_owned(), crate::regions::regions_value(mesh)),
             ("next_vertex".to_owned(), id(mesh.next_vertex)),
             ("next_face".to_owned(), id(mesh.next_face)),
         ]);
@@ -170,7 +171,7 @@ fn checkpoints_value(mesh: &Mesh) -> Value {
                     ("note", string(&c.note)),
                     ("score", c.score.map_or(Value::Null, float)),
                     ("order", id(c.order)),
-                    ("mesh", mesh_value(&c.mesh)),
+                    ("mesh", c.mesh.as_ref().map_or(Value::Null, |m| mesh_value(m))),
                 ])
             })
             .collect(),
@@ -185,7 +186,10 @@ fn checkpoints_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
             mesh.checkpoints.insert(
                 text(c, "name")?,
                 crate::checkpoint::Checkpoint {
-                    mesh: Box::new(mesh_from(c.get("mesh").ok_or("a checkpoint has no mesh")?)?),
+                    mesh: match c.get("mesh") {
+                        None | Some(Value::Null) => None,
+                        Some(m) => Some(std::sync::Arc::new(mesh_from(m)?)),
+                    },
                     parent: optional("parent"),
                     note: optional("note").unwrap_or_default(),
                     score: c.get("score").and_then(Value::as_f64),
@@ -534,7 +538,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     for r in list(value, "references")? {
         mesh.references.insert(
             text(r, "name")?,
-            Reference {
+            std::sync::Arc::new(Reference {
                 view: if text(r, "view")? == "side" {
                     View::Side
                 } else {
@@ -547,7 +551,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
                 height: size_of(r, "height")?,
                 cells: bytes(r, "cells")?,
                 luma: bytes(r, "luma")?,
-            },
+            }),
         );
     }
     mesh.multires = match value.get("multires") {
@@ -563,6 +567,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     };
     mask_from(value, mesh)?;
     checkpoints_from(value, mesh)?;
+    crate::regions::regions_from(value, mesh)?;
     mesh.next_vertex = value.get("next_vertex").map_or(Ok(1), whole)?;
     mesh.next_face = value.get("next_face").map_or(Ok(1), whole)?;
     Ok(())
