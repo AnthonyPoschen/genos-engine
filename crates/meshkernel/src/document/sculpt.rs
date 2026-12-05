@@ -35,6 +35,27 @@ fn pixels_of(command: &Value, default: u32) -> Result<usize, String> {
     Ok(usize::try_from(count(command, "size", default)?).unwrap_or(768).clamp(64, 2048))
 }
 
+/// `import_parts` {path, parts}: copy named parts from a saved document.
+fn import_parts_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "path", "parts"])?;
+    let path = text(command, "path")?;
+    let names: Vec<String> = command
+        .get("parts")
+        .and_then(Value::as_array)
+        .ok_or("parts is a list of part names")?
+        .iter()
+        .filter_map(|n| n.as_str().map(str::to_owned))
+        .collect();
+    let read = std::fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
+    let from = Mesh::load_text(&read)?;
+    let done = mesh.import_parts(&from, &names)?;
+    Ok(array(
+        done.into_iter()
+            .map(|(n, v, f)| object([("part", string(&n)), ("vertices", size(v)), ("faces", size(f))]))
+            .collect(),
+    ))
+}
+
 /// The sculpt and retopology commands. `None` when `name` is not one of them.
 pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
     Ok(Some(match name {
@@ -83,6 +104,7 @@ pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("unmatched", array(c.unmatched.iter().map(|n| string(n.as_str())).collect())),
             ])
         }
+        "import_parts" => import_parts_command(mesh, command)?,
         "landmark_marks" => {
             only(command, &["command", "region", "names", "clear"])?;
             let name = text(command, "region")?.to_owned();

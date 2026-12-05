@@ -85,6 +85,7 @@ mod subdivide;
 pub mod surface;
 pub mod surface_quality;
 pub mod tip;
+pub mod import_parts;
 pub mod views;
 pub mod voxel_remesh;
 mod unwrap;
