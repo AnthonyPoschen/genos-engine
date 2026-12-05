@@ -804,3 +804,32 @@ tool missed, (d) tool not doing what it claims.
     the helix. The `layer_along` points need the surface x, so each point
     came from a `probe` call. (b: a `layer_along` with a view direction
     instead of world points would avoid the probe step)
+- **Neck column, q7 (12:05 PM AEDT, accepted close):** the neck was 4 coarse
+  loops (20-45 mm quads) with spikes and a ledge at the nape, so smoothing
+  alone could not round it. `select_subdivide` on the neck faces fully
+  inside two boxes (the seam-ring faces stay unsplit, so the 62-vertex ring
+  is untouched; `seam_check` still lists only the open-ring note), then
+  `select_smooth` relax (4 repeats, fade 10 mm), taubin (30 mm, fade 12 mm)
+  and a front-throat `select_band_smooth` (6 to 30 mm). The side view reads
+  as a rounded column and the ledge is gone (`n4-sheet`, `n6-sheet`).
+  Gates unchanged: ripple 4 mm 5.6/23.5°, outline front 4.6/15.2, side
+  2.1/2.7. Left: soft vertical creases in the front throat, 346 slivers from
+  the subdivide in the neck region, folds under the jaw, no
+  sternocleidomastoid. (a: no tool re-meshes a coarse tube evenly between a
+  protected ring and a free end)
+- **Nostril dome, q7 (rejected, reverted to hd2-q7-neck):** each nostril is a
+  pocket whose floor is one 14-gon. Two `select_inset_region` steps with the
+  inner ring moved 0.8 then 2 mm along the floor normal made a dome, and the
+  new vertices joined the nostril part with `part_add_verts`. The dome sits
+  inside a 9 mm hole, so the renders show nothing, and folds in a 9 mm sphere
+  went 10 → 21/18 (17/17 after a local relax). Dropped as hidden detail with
+  a net fold loss. A dome would need the pocket walls remeshed first.
+- **Gaps from the ear, neck and nostril stages:**
+  - Ear-wall folds (ear-l 49, ear-r 50) sit in the coarse wall between the
+    seam ring and the plate. (a: no tool rebuilds that wall as even quads
+    between a ring and a plate; next try `region_remesh` with the ring
+    protected)
+  - `layer_along` takes world points, so each point needed a `probe` call.
+    (b: a view-direction form, points in view offsets, would skip that)
+  - `select_smooth` takes `scale` or `factor` with `repeat`, never both, and
+    the error only says so after the batch is rejected. (c)
