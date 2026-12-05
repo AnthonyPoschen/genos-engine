@@ -1069,3 +1069,32 @@ tool missed, (d) tool not doing what it claims.
     `select_inset_region` refuses a second inset on a fitted grid ("normals
     cancel"); uniform Laplacian bunches rings at a pole; `select_smooth`
     `repeat` is capped at 100; `select_rotate` has no "origin" pivot.
+  - **Tool justifications (artist route, why it fails us, kind):**
+    - `render_view` `light_dir` + `wire`: an artist rotates the studio light
+      and turns on the wireframe overlay in the viewport; we had neither, so
+      topology and photo-matched lighting could not be judged. Blender-
+      equivalent (viewport overlay, studio light rotation).
+    - `loop_to_outline` (+ `relax`): an artist snaps a loop to a grease-pencil
+      stroke (LoopTools GStretch) or drags vertices one by one over a
+      reference image; for us that was ~50 calls and folds at concave
+      spots. Agent-native: one measured edit against the reference, with the
+      LoopTools Relax step built in.
+    - `add_primitive`: Shift+A in Edit Mode adds a primitive into the current
+      mesh; we needed a doc, a save and `import_parts`. Blender-equivalent.
+    - `select_solidify`: the Solidify modifier, applied. `thicken_part`
+      looked like it but only inflates a closed part along its normals by
+      amount × radius (a no-op on the ear sheet). Blender-equivalent.
+      Overlap: `thicken_part` should be renamed (inflate) or folded into
+      `select_shrink_fatten`.
+  - **Resolution versus tool (ear1):** helix roll at ~4 mm edges read as a
+    soft broad ridge and the crus end folded; after one `select_subdivide`
+    (~2 mm) the same stroke gave a crisp rolled rim: resolution was the cause.
+    Antihelix Y at 2 mm read but lumpy; at 1 mm it was crisper but
+    `layer_along`'s flat top and hard shoulder left ledges and a washboard in
+    the scapha, fixed by a 3 mm Taubin pass: past 2 mm the stroke profile,
+    not resolution, limits it (an artist uses clay strips then smooth: we
+    did the same). A local subdivide leaves a small step at its border.
+  - Still weak: the front root seam where the ear's front rim meets the
+    cheek reads as a hard vertical step (needs a blended crease along the
+    join); `layer_along` path points need the front-surface x, so each
+    stroke needs a probe batch first.

@@ -428,6 +428,12 @@ world mm), `OD` (outline p95/max), `LK` (one render).
   that pass `only: "skin"`, or they touch nothing.
 - An `ignore` list on a `conform_warp` view replaces the region's stored
   ignore box. Repeat it (head-f: `[-1,-1,1,-0.0715]`) next to the ear boxes.
+- Build a free-standing flap (an ear) as its own sheet: `add_primitive`
+  (half uv_sphere for concentric rings), `loop_to_outline` with `relax` onto
+  the reference outline, `select_shear` for flare, `select_solidify` for
+  thickness, then delete a root patch on its back and a matching patch on
+  the head and `loop_bridge` them. Never cap a plate onto a full ring cut on
+  the head: that fuses the whole rim (the old blob ears).
 - Save a numbered stage every few edits, so a server restart loses
   little: `mesh.doc_command` with `{"command":"save","path":"/workspace/ge-live/sculpt/b6e.json"}`
   (see `crates/meshkernel/tests/save.rs`). It writes the history next to it.
