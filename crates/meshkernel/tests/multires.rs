@@ -269,3 +269,34 @@ fn smooth_strength_above_one_takes_more_passes() {
     let (a, b) = (relief(&once), relief(&six));
     assert!(b < a * 0.8, "six passes {b} against one {a}");
 }
+
+/// A clay strip run along the rim of a thin disc, seen face on, moves the
+/// near face only: the far face stays put instead of being pulled into a
+/// fin, and dabs that only graze the silhouette are skipped.
+#[test]
+fn a_stroke_along_a_thin_rim_leaves_the_far_face() {
+    let mut disc = primitives::uv_sphere(0.5, 96, 64).unwrap_or_default();
+    for p in disc.model.vertices.values_mut() {
+        p[2] *= 0.04;
+    }
+    let before = disc.model.vertices.clone();
+    let rim = Stroke {
+        kind: Brush::ClayStrips,
+        path: vec![[-0.3, 0.44, 0.0], [0.0, 0.47, 0.0], [0.3, 0.44, 0.0]],
+        radius: 0.06,
+        strength: [0.004, 0.004],
+        jitter: 0.0,
+        project: Some([0.0, 0.0, 1.0]),
+        ..stroke(0)
+    };
+    assert!(disc.brush_stroke(&rim).is_ok_and(|(d, _)| d > 0));
+    let far = before
+        .iter()
+        .filter(|(_, p)| p[2] < -0.005)
+        .map(|(v, p)| {
+            let q = disc.model.vertices[v];
+            ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2)).sqrt()
+        })
+        .fold(0.0, f64::max);
+    assert!(far < 1e-9, "far face moved {far}");
+}

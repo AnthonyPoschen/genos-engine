@@ -425,8 +425,10 @@ impl Mesh {
                 let c = match view {
                     Some(toward) => {
                         match self.cast_toward_indexed(&mut index, at, toward, stroke.radius) {
-                            Some(hit) => hit.point,
-                            None => continue,
+                            // A grazing hit sits on the silhouette, where the
+                            // view says nothing about which face to brush.
+                            Some(hit) if crate::vec3::dot(hit.normal, crate::vec3::unit(toward).unwrap_or(toward)).abs() >= GRAZE => hit.point,
+                            _ => continue,
                         }
                     }
                     None if stroke.on_surface => {
@@ -446,6 +448,10 @@ impl Mesh {
         Ok((applied, touched))
     }
 }
+
+/// The least |cos| between a projected dab's view and the surface it hits
+/// (about 75° off the view): dabs past it graze the silhouette and are skipped.
+pub const GRAZE: f64 = 0.26;
 
 /// The sculpted detail carried onto a sculpt level rebuilt after the low
 /// mesh's topology changed. Plain subdivision puts an unchanged region's

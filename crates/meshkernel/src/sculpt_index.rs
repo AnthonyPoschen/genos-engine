@@ -398,6 +398,7 @@ fn clay_or_mask_indexed(
             .filter(|v| selected.is_empty() || selected.contains(v))
             .collect();
         let normals = indexed_normals(mesh, ix, &ids);
+        let ids = near_side(mesh, &normals, centre);
         let cands: Vec<crate::sculpt_brushes::Candidate> = ids
             .iter()
             .map(|v| crate::sculpt_brushes::Candidate {
@@ -419,6 +420,26 @@ fn clay_or_mask_indexed(
         return Some(steps.len());
     }
     None
+}
+
+/// How far a vertex's normal may turn from the surface at the dab centre
+/// and still be brushed: past a right angle (a box edge) but not the far
+/// side of a thin part (an ear's back, a lid's inside), which faces away.
+const SIDE: f64 = -0.25;
+
+/// The vertices of `normals` on the dab's own side of the surface: those
+/// whose normal is within [`SIDE`] of the normal of the vertex nearest the
+/// centre. A brush on a thin rim otherwise pulls both faces toward one
+/// plane and tears the rim into fins.
+fn near_side(mesh: &Mesh, normals: &BTreeMap<u64, V3>, centre: V3) -> BTreeSet<u64> {
+    let nearest = normals
+        .keys()
+        .filter_map(|v| mesh.model.vertices.get(v).map(|p| (*v, length(sub(*p, centre)))))
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    let Some(n0) = nearest.and_then(|(v, _)| normals.get(&v).copied()) else {
+        return normals.keys().copied().collect();
+    };
+    normals.iter().filter(|(_, n)| dot(**n, n0) > SIDE).map(|(v, _)| *v).collect()
 }
 
 /// Vertex normals of `ids`, summed over faces in ascending order as
@@ -487,17 +508,8 @@ impl Mesh {
         if !(radius.is_finite() && radius > 0.0) {
             return Err("the brush radius is above zero".into());
         }
-        // Smoothing strength above 1 is that many full passes per dab (one
-        // neighbour-average step barely moves a form wider than a few edges).
         if matches!(kind, Brush::Smooth | Brush::Relax | Brush::Taubin) && strength > 1.0 && strength.is_finite() {
-            let passes = strength.ceil().min(64.0);
-            let mut most = 0;
-            let mut done = 0.0;
-            while done < passes {
-                most = most.max(self.brush_indexed(index, (kind, centre, radius, strength / passes, delta), tip)?);
-                done += 1.0;
-            }
-            return Ok(most);
+            return self.smooth_passes(index, dab, tip);
         }
         self.index_for(index, radius);
         let Some(ix) = index.as_mut() else {
@@ -522,6 +534,11 @@ impl Mesh {
             return Ok(0);
         }
         let normals = indexed_normals(self, ix, &under.keys().copied().collect());
+        let side = near_side(self, &normals, centre);
+        let under: BTreeMap<u64, f64> = under.into_iter().filter(|(v, _)| side.contains(v)).collect();
+        if under.is_empty() {
+            return Ok(0);
+        }
         let points: Vec<V3> = under.keys().map(|v| self.model.vertices[v]).collect();
         let mid = centroid(&points);
         let mean_normal =
@@ -581,6 +598,20 @@ impl Mesh {
         let touched = ix.faces_of(under.keys());
         ix.refile(self, &touched);
         Ok(under.len())
+    }
+
+    /// Smoothing strength above 1 is that many full passes per dab (one
+    /// neighbour-average step barely moves a form wider than a few edges).
+    fn smooth_passes(&mut self, index: &mut Option<SculptIndex>, dab: (Brush, V3, f64, f64, V3), tip: &crate::tip::Tip) -> Result<usize, String> {
+        let (kind, centre, radius, strength, delta) = dab;
+        let passes = strength.ceil().min(64.0);
+        let mut most = 0;
+        let mut done = 0.0;
+        while done < passes {
+            most = most.max(self.brush_indexed(index, (kind, centre, radius, strength / passes, delta), tip)?);
+            done += 1.0;
+        }
+        Ok(most)
     }
 
     /// [`Mesh::cast_toward`] through the index: the same hit.
