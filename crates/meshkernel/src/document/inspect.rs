@@ -944,6 +944,8 @@ pub(super) fn pole_report_command(mesh: &Mesh, command: &Value) -> Result<Value,
         ("mean_edge", float(report.mean_edge)),
         ("poles_on_border", size(report.poles.iter().filter(|p| p.on_border).count())),
         ("poles_in_reach", size(report.poles.len())),
+        ("poles_listed", size(report.poles.len().min(limit))),
+        ("truncated", Value::Bool(report.poles.len() > limit)),
         ("poles", array(poles.collect())),
         ("rings", array(rings_out.collect())),
         ("non_quads", size(report.non_quads)),
@@ -1247,22 +1249,6 @@ pub(super) fn stroke_strength(
 pub(super) fn mask_command(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Value, String> {
     let mut touched = 0;
     match name {
-        "mask_paint" => {
-            only(
-                command,
-                &[
-                    "command", "center", "radius", "value", "strength", "falloff", "curve",
-                    "feather",
-                ],
-            )?;
-            touched = mesh.mask_paint(
-                vec3(command, "center", [0.0; 3])?,
-                number(command, "radius", 0.0)?,
-                number(command, "value", 1.0)?,
-                number(command, "strength", 1.0)?,
-                &tip_of(command)?,
-            )?;
-        }
         "mask_selection" => {
             only(command, &["command", "value"])?;
             touched = mesh.mask_selection(number(command, "value", 1.0)?)?;
@@ -1441,13 +1427,14 @@ pub(super) fn loop_to_outline_command(mesh: &mut Mesh, command: &Value) -> Resul
     // `relax`: even out the inside (every connected vertex the loop bounds,
     // the loop held) by that many rounds of moving each vertex to its
     // neighbours' mean, so a concave outline does not leave folded faces.
-    let inside = if relax > 0 { relax_inside(mesh, ring, relax) } else { 0 };
+    let inside = if relax > 0 { relax_inside(mesh, ring, relax)? } else { 0 };
     Ok(object([("vertices", size(n)), ("max_move", float(most)), ("relaxed", size(inside))]))
 }
 
-/// Move every vertex connected to `ring` (the ring held) to its neighbours'
-/// mean, `rounds` times. Returns how many vertices moved.
-fn relax_inside(mesh: &mut Mesh, ring: &[u64], rounds: u32) -> usize {
+/// Smooth every vertex connected to `ring` (the ring held) `rounds` times,
+/// with the same Laplacian pass as `select_smooth` (so the mask and open
+/// borders are honoured too). Returns how many vertices were in reach.
+fn relax_inside(mesh: &mut Mesh, ring: &[u64], rounds: u32) -> Result<usize, String> {
     let held: std::collections::BTreeSet<u64> = ring.iter().copied().collect();
     let mut near: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>> = std::collections::BTreeMap::new();
     for corners in mesh.model.faces.values() {
@@ -1465,20 +1452,21 @@ fn relax_inside(mesh: &mut Mesh, ring: &[u64], rounds: u32) -> usize {
         }
         todo.extend(near.get(&v).into_iter().flatten().copied());
     }
-    for _ in 0..rounds {
-        let next: Vec<(u64, [f64; 3])> = free
-            .iter()
-            .filter_map(|v| {
-                let around: Vec<[f64; 3]> = near.get(v)?.iter().filter_map(|u| mesh.model.vertices.get(u).copied()).collect();
-                let w = 1.0 / f64::from(u32::try_from(around.len()).ok()?);
-                Some((*v, around.iter().fold([0.0; 3], |s, p| crate::vec3::add(s, crate::vec3::scale(*p, w)))))
-            })
-            .collect();
-        for (v, p) in next {
-            mesh.model.vertices.insert(v, p);
-        }
+    let reach = free.len();
+    if reach == 0 {
+        return Ok(0);
     }
-    free.len()
+    let kept = std::mem::replace(&mut mesh.selection.vertices, free);
+    let mut left = rounds;
+    let mut done = Ok(());
+    while left > 0 && done.is_ok() {
+        let now = left.min(100);
+        done = mesh.smooth_selection_as(1.0, now, crate::clothing_ops::SmoothMode::Laplacian);
+        left -= now;
+    }
+    mesh.selection.vertices = kept;
+    done?;
+    Ok(reach)
 }
 
 /// `count` points evenly spaced by arc length round the closed polygon

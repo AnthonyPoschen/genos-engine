@@ -40,7 +40,7 @@ fn every_mutating_command_leaves_locked_vertices_bit_identical_or_refuses() {
         r#"{"command":"select_smooth","factor":0.5,"repeat":5}"#,
         r#"{"command":"select_smooth","mode":"taubin","repeat":5}"#,
         r#"{"command":"select_smooth","tangential":true,"repeat":5}"#,
-        r#"{"command":"select_band_smooth","low":0.05,"high":0.3}"#,
+        r#"{"command":"select_smooth","mode":"band","low":0.05,"high":0.3}"#,
         r#"{"command":"select_shrink_fatten","distance":0.02}"#,
         r#"{"command":"select_move","delta":[0,0.05,0]}"#,
         r#"{"command":"select_scale","factor":1.2}"#,
@@ -56,10 +56,8 @@ fn every_mutating_command_leaves_locked_vertices_bit_identical_or_refuses() {
         r#"{"command":"select_inset","thickness":0.01}"#,
         r#"{"command":"region_remesh","length":0.15,"iterations":2}"#,
         r#"{"command":"symmetrize","axis":"x"}"#,
-        r#"{"command":"weld","distance":0.2}"#,
         r#"{"command":"select_weld","distance":0.2}"#,
         r#"{"command":"subdivide"}"#,
-        r#"{"command":"mirror","axis":"z"}"#,
     ];
     let (mut applied, mut refused) = (0, 0);
     for command in commands {
@@ -240,7 +238,8 @@ fn symmetric_editing_refuses_the_whole_edit_and_lists_what_blocks_it() {
     let mut docs = sphere();
     sym_group(&mut docs);
     let stray = mesh(&docs).model.vertices.iter().find(|(_, p)| p[0] > 0.3).map(|(v, _)| *v).unwrap_or(0);
-    run(&mut docs, &format!(r#"{{"command":"translate_vertices","vertices":[{stray}],"delta":[0.01,0,0]}}"#)).ok();
+    run(&mut docs, &format!(r#"{{"command":"select","by":"ids","mode":"vertex","vertices":[{stray}]}}"#)).ok();
+    run(&mut docs, r#"{"command":"select_move","delta":[0.01,0,0]}"#).ok();
     run(&mut docs, r#"[{"command":"group","op":"lock","names":["side"]},{"command":"select_mode","mode":"vertex"},{"command":"select","by":"box","min":[0.1,-1,-1],"max":[1,1,1]}]"#).ok();
     let before = mesh(&docs);
     let Err(e) = run(&mut docs, r#"{"command":"select_move","delta":[0,0.05,0]}"#) else { panic!("an unmatched mirror was applied") };

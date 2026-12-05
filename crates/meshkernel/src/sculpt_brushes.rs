@@ -107,8 +107,8 @@ pub(crate) fn clay_steps(
 /// One mask dab over `ids` (positions read from `mesh`): each mask value
 /// moves `|strength| × weight` of the way to 1 (strength above 0) or to 0
 /// (below). The mask itself is not obeyed. Returns how many changed.
-pub(crate) fn mask_dab(mesh: &mut Mesh, ids: &[u64], centre: V3, radius: f64, strength: f64, tip: &Tip) -> usize {
-    let target = if strength > 0.0 { 1.0 } else { 0.0 };
+pub(crate) fn mask_dab(mesh: &mut Mesh, ids: &[u64], centre: V3, radius: f64, strength: f64, tip: &Tip, value: Option<f64>) -> usize {
+    let target = value.unwrap_or(if strength > 0.0 { 1.0 } else { 0.0 });
     let rate = strength.abs().min(1.0);
     let mut changed = 0;
     for v in ids {
@@ -146,7 +146,7 @@ impl Mesh {
         match kind {
             Brush::Mask => {
                 let ids: Vec<u64> = if scope.is_empty() { self.model.vertices.keys().copied().collect() } else { scope.into_iter().collect() };
-                Some(mask_dab(self, &ids, centre, radius, strength, tip))
+                Some(mask_dab(self, &ids, centre, radius, strength, tip, None))
             }
             Brush::Clay | Brush::ClayStrips => {
                 let strips = kind == Brush::ClayStrips;

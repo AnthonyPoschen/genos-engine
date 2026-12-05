@@ -35,22 +35,22 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Move / scale / rotate with proportional falloff | done | `select_move, select_scale, select_rotate` (`follow` on a curve) | H | H | H | H | H | H | H | H | `follow` wraps a spread or slide around the pre-move surface; not for pushing mass out |
 | Shear | done | `select_shear` | L | L | L | M | L | L | L | M |  |
 | Randomize | done | `select_randomize` | L | L | L | L | M | L | L | L |  |
-| To sphere / to cylinder | done | `select_to_sphere, select_to_cylinder` | M | M | M | M | M | M | H | M |  |
+| To sphere / to cylinder | done | `select_cast` (shape sphere or cylinder) | M | M | M | M | M | M | H | M |  |
 | Extrude region | done | `select_extrude (round_outline)` | H | H | H | H | H | H | H | H |  |
-| Extrude along steps (limb) | done | `select_extrude_steps` | H | H | L | L | H | H | L | M |  |
-| Extrude individual faces | done | `select_extrude_individual` | M | L | L | M | L | L | L | H | greebles |
-| Inset (region / individual) | done | `select_inset_region, select_inset` | H | H | H | H | M | H | H | H |  |
+| Extrude along steps (limb) | done | `select_extrude` (`segments`, `taper`) | H | H | L | L | H | H | L | M |  |
+| Extrude individual faces | done | `select_extrude` (`individual: true`) | M | L | L | M | L | L | L | H | greebles |
+| Inset (region / individual) | done | `select_inset` (region: true for a patch) | H | H | H | H | M | H | H | H |  |
 | Bevel edges | done | `select_bevel` | H | L | L | H | L | L | H | H |  |
 | Bevel vertices | missing |  | M | L | L | M | L | L | M | M |  |
-| Loop cut (one / several) | done | `select_loop_cut, select_loop_cuts` | H | H | H | H | M | H | H | H |  |
-| Offset edge loop cut (support loops both sides) | done | `select_offset_loop_cut` (offset fraction or distance) | H | L | L | H | L | L | H | H | pair of support loops around a sharp edge |
+| Loop cut (one / several) | done | `select_loop_cut` (`cuts` for several) | H | H | H | H | M | H | H | H |  |
+| Offset edge loop cut (support loops both sides) | done | `select_loop_cut` (`offset` or `distance`) | H | L | L | H | L | L | H | H | pair of support loops around a sharp edge |
 | Knife / cut a line across faces | done | `select_knife (points, depth, width)` | H | M | H | H | L | M | M | H | path knife on any topology, snaps near crossings |
 | Knife project (2D outline from a view) | done | `select_knife_project` (region or view outline, spacing, closed, depth, width) | H | L | M | H | L | L | M | H | panel, decal or opening from a drawn outline |
-| Bridge edge loops | done | `select_bridge` | H | H | H | M | M | H | M | H |  |
-| Fill / grid fill | partial | `select_fill (n-gon only)` | M | M | M | M | L | M | M | M | grid fill missing |
-| Delete / dissolve faces, edges | done | `select_delete, select_dissolve_faces, select_dissolve_edges` | H | H | H | H | M | H | H | H |  |
+| Bridge edge loops | done | `loop_bridge` | H | H | H | M | M | H | M | H |  |
+| Fill / grid fill | done | `select_fill` (and `grid: true`) | M | M | M | M | L | M | M | M |  |
+| Delete / dissolve faces, edges | done | `select_delete`, `select_dissolve` | H | H | H | H | M | H | H | H |  |
 | Limited dissolve | missing |  | M | L | L | M | L | L | M | M |  |
-| Merge (at centre) / weld by distance | partial | `select_merge, weld` | M | M | M | M | M | M | M | M | merge by distance on a selection missing |
+| Merge (at centre) / weld by distance | done | `select_weld` (`at: center`, or `distance`) | M | M | M | M | M | M | M | M |  |
 | Duplicate / separate into part | done | `select_duplicate, select_separate` | H | M | M | H | M | M | H | H |  |
 | Rip / split edges (edge split) | missing |  | M | L | M | M | L | L | M | M | hard edges, panel gaps |
 | Edge slide / vertex slide | done | `select_slide (direction, amount)` | M | L | M | M | L | L | L | M | along existing edges |
@@ -77,7 +77,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Array (linear) | done | `select_array` | H | L | L | M | M | L | H | H | rivets, vents, treads |
 | Array along a curve / radial | missing |  | H | L | L | M | M | L | H | H | rivet rows on curved seams, fan blades |
 | Boolean (union, difference, intersect) | missing |  | H | L | L | H | L | L | H | H | hard-surface cuts, vents, sockets |
-| Solidify (thickness) | partial | `thicken_part` | H | L | L | H | M | L | H | H | whole part only; no selection or rim |
+| Solidify (thickness) | done | `select_solidify` | H | L | L | H | M | L | H | H | selected faces; back copy plus rim |
 | Subdivision surface (with creases) | partial | `multires_add (no creases)` | H | H | H | H | M | H | H | H |  |
 | Multires sculpt levels | done | `multires_add, multires_level, multires_apply, multires_info` | H | H | H | M | M | H | M | M |  |
 | Remesh (voxel / quad) | missing |  | H | H | H | M | M | H | M | M | after booleans and heavy sculpt |
@@ -112,7 +112,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Boundary brush | missing |  | M | L | L | L | L | L | L | L |  |
 | Draw sharp | missing |  | H | M | H | L | M | M | L | M | wrinkles, panel lines |
 | Trim (box / lasso / line project) | missing |  | H | M | L | M | L | L | M | H | hard-surface planes on sculpts |
-| Mask paint / invert / blur / clear | done | `mask_paint, mask_invert, mask_blur, mask_clear, mask_selection` | H | H | H | M | M | H | M | M |  |
+| Mask paint / invert / blur / clear | done | `brush_stroke` kind `mask`, `mask_invert`, `mask_blur`, `mask_clear`, `mask_selection` | H | H | H | M | M | H | M | M |  |
 | Face sets | partial | `parts, saved selections` | M | M | M | L | L | M | L | L |  |
 | Dynamic topology (dyntopo) | missing |  | H | H | H | L | M | H | L | L |  |
 | Voxel remesh in sculpt | missing |  | H | H | H | L | M | H | L | L |  |
@@ -134,7 +134,7 @@ The `mesh-editing` skill uses this catalogue as its map from detail type to tool
 | Rivets / bolts stamped along a path | missing |  | H | L | L | M | L | L | M | H | retro: rivet rows; array along a curve |
 | Greeble scatter on a region | missing |  | M | L | L | L | L | L | L | H |  |
 | Stamp / alpha detail (pores, scales, bark) | missing |  | M | M | M | L | H | H | L | M | gecko scales, bark, skin pores |
-| Cut-and-bridge opening (eye, mouth, nostril) | done | `outline_patch open (or select_inset_region, select_extrude, select_bridge)` | H | H | H | M | L | H | L | M | one call cuts a traced outline and rings the opening |
+| Cut-and-bridge opening (eye, mouth, nostril) | done | `outline_patch open (or select_inset region, select_extrude, loop_bridge)` | H | H | H | M | L | H | L | M | one call cuts a traced outline and rings the opening |
 | Directional select by path on the surface (knife line) | done | `select by path (points, outward, corridor that widens, snap), select by loop (center, max_turn)` | H | M | H | H | L | M | M | H |  |
 | Trace an outline on a reference image (grease pencil over a background image) | done | `outline_trace (reference pixels, mirror, png overlay)` | H | H | H | H | H | H | H | H | carried through the region's registered view |
 | Compare a feature's silhouette with a traced reference outline (background image overlay, proportion check) | done | `outline_fit (iou, width/height/area ratios, offset, png overlay)` | H | H | H | H | H | H | H | H | silhouette of chosen faces in the region view; fault-injection tested |

@@ -82,7 +82,7 @@ impl Mesh {
         Ok(change)
     }
 
-    fn face_normal_of(&self, corners: &[u64]) -> [f64; 3] {
+    pub(crate) fn face_normal_of(&self, corners: &[u64]) -> [f64; 3] {
         let p: Vec<[f64; 3]> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
         let mut n = [0.0; 3];
         for (k, a) in p.iter().enumerate() {

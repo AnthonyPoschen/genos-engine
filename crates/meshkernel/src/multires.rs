@@ -100,6 +100,9 @@ pub struct Stroke {
     pub project: Option<V3>,
     /// Each dab's falloff and feathering.
     pub tip: crate::tip::Tip,
+    /// For a mask stroke, the target mask (0 to 1). `None` paints toward 1
+    /// when strength is positive and toward 0 when it is negative.
+    pub value: Option<f64>,
 }
 
 /// How much a stroke's centre line builds up per unit of dab strength:
@@ -440,6 +443,7 @@ impl Mesh {
                     &mut index,
                     (stroke.kind, c, stroke.radius, strength, delta),
                     &stroke.tip,
+                    stroke.value,
                 )?;
                 applied += 1;
             }

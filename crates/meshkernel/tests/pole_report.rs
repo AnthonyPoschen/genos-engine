@@ -95,3 +95,17 @@ fn distance_can_be_measured_from_a_drawn_border_instead_of_the_selection_edge() 
     assert!(zero < 0.01, "{zero}");
     assert_eq!(on, Some(true), "a line through the pole puts it on the border");
 }
+
+#[test]
+fn a_capped_pole_list_says_it_is_capped_and_the_total() {
+    let half = r#"{"command":"select","by":"box","min":[0,0.3,-1],"max":[1,1,1]}"#;
+    let capped = report(primitives::uv_sphere(0.5, 24, 12).unwrap_or_default(), half, r#","limit":1,"reach":50"#);
+    let listed = capped.get("poles").and_then(Value::as_array).map_or(0, <[Value]>::len);
+    let total = num(&capped, "poles_in_reach");
+    assert!(total >= 2.0, "the sphere has two poles in reach: {capped:?}");
+    assert_eq!(listed, 1);
+    assert_eq!(flag(&capped, "truncated"), Some(true), "{capped:?}");
+    assert_eq!(num(&capped, "poles_listed"), 1.0);
+    let all = report(primitives::uv_sphere(0.5, 24, 12).unwrap_or_default(), half, r#","reach":50"#);
+    assert_eq!(flag(&all, "truncated"), Some(false));
+}

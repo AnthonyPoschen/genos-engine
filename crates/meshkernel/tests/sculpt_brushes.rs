@@ -36,6 +36,7 @@ fn one_dab(kind: Brush, at: [f64; 3], radius: f64, strength: f64, along: [f64; 3
         mirror: None,
         project: None,
         tip: Tip::default(),
+        value: None,
     }
 }
 
@@ -200,6 +201,7 @@ fn strokes_are_the_same_every_run() {
             mirror: Some(0),
             project: None,
             tip: Tip::default(),
+            value: None,
         };
         let done = mesh.brush_stroke_refined(&stroke, 0.004);
         (done, mesh.model.vertices, mesh.model.faces)

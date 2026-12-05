@@ -505,7 +505,7 @@ mod tools {
         fn a_native_document_opens_edits_journals_and_undoes_without_mesh_workbench() {
             let opened = ask(None, "mesh_doc_open", r#"{"name":"n1","native":{"primitive":{"kind":"cuboid","size":[2,2,2]}}}"#).expect("open");
             assert_eq!(opened.get("kind").and_then(Value::as_str), Some("native"));
-            let edit = ask(None, "mesh_doc_command", r#"{"name":"n1","author":"claude","command":{"command":"extrude_faces","faces":[6],"distance":1}}"#).expect("edit");
+            let edit = ask(None, "mesh_doc_command", r#"{"name":"n1","author":"claude","command":[{"command":"select","by":"ids","mode":"face","faces":[6]},{"command":"select_extrude","distance":1}]}"#).expect("edit");
             assert_eq!(edit.get("revision").and_then(Value::as_u64), Some(2));
             let described = ask(None, "mesh_doc_command", r#"{"name":"n1","command":{"command":"describe"}}"#).expect("describe");
             let reply = described.get("reply").expect("reply");
@@ -513,16 +513,16 @@ mod tools {
             let journal = ask(None, "mesh_doc_journal", r#"{"name":"n1"}"#).expect("journal");
             assert_eq!(journal.get("entries").and_then(Value::as_array).map(<[Value]>::len), Some(1));
             let first = journal.get("entries").and_then(Value::as_array).and_then(|e| e.first().cloned()).expect("entry");
-            let sent = first.get("requests").and_then(Value::as_array).and_then(|r| r.first().cloned()).expect("request");
+            let sent = first.get("requests").and_then(Value::as_array).and_then(|r| r.get(1).cloned()).expect("request");
             assert_eq!(sent.get("distance").and_then(Value::as_f64), Some(1.0), "the journal keeps the arguments: {first:?}");
-            assert!(first.get("replies").and_then(Value::as_array).is_some_and(|r| r.len() == 1), "and the reply: {first:?}");
+            assert!(first.get("replies").and_then(Value::as_array).is_some_and(|r| r.len() == 2), "and the replies: {first:?}");
             let undone = ask(None, "mesh_doc_undo", r#"{"name":"n1"}"#).expect("undo");
             assert_eq!(undone.get("revision").and_then(Value::as_u64), Some(3));
             let listed = ask(None, "mesh_docs", "{}").expect("list");
             assert!(listed.get("documents").and_then(Value::as_array).is_some_and(|d| d.iter().any(|e| e.get("name").and_then(Value::as_str) == Some("n1"))));
             let both = ask(None, "mesh_doc_open", r#"{"name":"n2","workspace":"/tmp/x","native":{}}"#).expect_err("both");
             assert!(both.contains("not more than one"), "{both}");
-            let typo = ask(None, "mesh_doc_command", r#"{"name":"n1","command":{"command":"extrude_faces","face":[6]}}"#).expect_err("typo");
+            let typo = ask(None, "mesh_doc_command", r#"{"name":"n1","command":{"command":"select_extrude","face":[6]}}"#).expect_err("typo");
             assert!(typo.contains("no field face"), "{typo}");
             ask(None, "mesh_doc_close", r#"{"name":"n1"}"#).expect("close");
         }
