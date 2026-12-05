@@ -33,5 +33,5 @@ pub use debug_panel::{DebugEvent, DebugWidget};
 pub use pages::{parse_menu, setting_keys, DebugPage, DebugRow};
 pub use pick::{pick_ray, Pick, LIGHT_RADIUS};
 pub use window::{
-    prove, AssetKind, Editor, EditorInput, EditorKey, EditorPaint, Open, OrbitCamera,
+    prove, AssetKind, Editor, EditorInput, EditorKey, EditorPaint, MeshSource, Open, OrbitCamera,
 };

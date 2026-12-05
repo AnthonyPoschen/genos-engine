@@ -1,7 +1,7 @@
 //! Open documents of one kind: each with a revision, an author journal and
 //! undo, edited by command objects.
 //!
-//! A command is a JSON object such as `{"command": "extrude_faces", ...}`.
+//! A command is a JSON object such as `{"command": "select_extrude", ...}`.
 //! A list of up to [`BATCH`] runs as one edit: the first refusal puts the
 //! document back as it was, and the revision moves once, by one. A list of
 //! reads changes nothing and records nothing. Undo gives back the document as

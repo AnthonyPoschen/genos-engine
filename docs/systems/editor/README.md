@@ -23,7 +23,8 @@ A person, or an agent, opens a scene in the dock, selects an object, and sees wh
 
 `make editor` runs `genos-editor` (`editor/src/main.rs`). It opens the dock over the live picture: the Viewport, the Selection panel on the right, and the Debug pages below. The renderer draws the whole window and the panels are painted over it, so the viewport's picture is the window's picture seen through the Viewport leaf.
 
-- The camera orbits a target: right drag orbits, middle drag pans, the wheel zooms, `F` frames the selection.
+- The camera orbits a target: right drag orbits, middle drag pans, the wheel zooms, `F` frames the selection. The arrow keys walk the target over the ground plane (Up ahead, Right to the side), and Shift with Up or Down lifts or lowers it, so a trackpad with no middle button can move the view. The walk keeps the yaw, pitch and distance; its speed is 0.6 orbit distances a second, at least 1 m/s, and a frame counts at most 100 ms.
+- The frame-rate plate (Debug panel, Perf, frame rate; MCP `set_fps_counter`) is drawn in the bottom-right corner of the Viewport leaf, so the panels do not cover it.
 - A left click in the viewport picks through the same camera the renderer draws with (`OrbitCamera::picture`, a full-window gizmo `Picture`). Shift or Control toggles the hit in or out of the selection. A click that hits nothing clears it, and so does Escape.
 - The selection gets the pose gizmo, centred on the drawn box. `W`, `E`, `R` and the Move, Rotate and Scale buttons on the viewport bar set the mode. A move writes `x`, `y`, `z`; a turn writes `rotation` (yaw about +Y); a scale writes `size`, `height`, `half_x` or `half_z`. Each drag is one editor undo step through `Scene::set_field`. Undo and Redo are on the bar and on Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y. Ctrl+D duplicates and Delete deletes.
 - The Selection panel scrolls with the wheel. A double click on the Mesh row asks for the mesh view.
@@ -40,6 +41,7 @@ The crate is `crates/editor-dock`, package `genos-editor-dock`.
 - `Editor::open_demo` builds a floor, a wall, a child solid, and a light, for the headless check. `genos-editor` opens a catalog scene (`room` when none is named) through `Editor::open_scene`.
 - `pick_ray` tests a wall as a box, a square solid as a box, a circle solid as a cylinder, and a light as a 0.25 m sphere.
 - `Editor::inspect` and `Editor::drive` are the agent API. Both speak JSON. `inspect` includes `bill`. `drive` accepts `set_field`, `rename`, `reparent`, `pick`, `aim`, `gizmo`, and `open` (a bill row's label).
+- `{"do":"select","kind":"...","name":"..."}` or `{"do":"select","kind":"...","id":"index:generation"}` selects an object (`kind` is floor, wall, solid, light or model). The existing `select` by handle index and generation, and `select_name`, still work. The MCP tool `select` runs the same drive live, so an agent can select a just-placed mesh and see the Open mesh button.
 - `Editor::remember` and `Editor::restore` snapshot the selection, the debug page, and the frame.
 - `debug/editor` (`genos-editor-debug`) runs the check with no window and writes `./genos-debug/editor/metrics.json`. `--out` overrides that directory. `GENOS_EDITOR_OUT` applies only when `--out` was omitted.
 

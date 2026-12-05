@@ -102,6 +102,10 @@ pub struct EditorInput {
     pub keys: Vec<EditorKey>,
     /// A clock in milliseconds. Only differences matter: a double click.
     pub now_ms: u64,
+    /// Keyboard walk held this frame: `[right, forward, up]`, each -1, 0, or 1.
+    /// The arrow keys, and Shift with Up or Down for `up`. The orbit target
+    /// moves, so the camera keeps its angle and distance.
+    pub walk: [f32; 3],
     /// Relative pointer motion this frame, in pixels, while the window holds
     /// the pointer locked. A drag then uses it and not the pointer position,
     /// so it goes on past the screen edge and cannot jump when the lock ends.
@@ -614,17 +618,28 @@ impl Editor {
     }
 
     fn input_inner(&mut self, input: &EditorInput) -> Result<(), String> {
-        self.keys(&input.keys)?;
         let placed = dock::layout(&self.root, view_rect(self.viewport));
         let leaf_of = |leaf: Leaf| placed.leaves.iter().find(|item| item.leaf == leaf).copied();
         let viewport = leaf_of(Leaf::Viewport);
         let (x, y) = (input.x, input.y);
         let (dx, dy) = input.motion.map_or((x - self.live.last[0], y - self.live.last[1]), |m| (m[0], m[1]));
         self.step_glide();
+        let since_ms = input.now_ms.saturating_sub(self.live.now_ms);
         let pressed = input.buttons[0] && !self.live.prev[0];
         let released = !input.buttons[0] && self.live.prev[0];
         let in_view = viewport.is_some_and(|leaf| inside(leaf.content, x, y));
         self.live.now_ms = input.now_ms;
+        // The mesh view takes the whole window. Escape closes it and restores the scene.
+        if self.viewer.is_some() {
+            if input.keys.iter().any(|key| matches!(key, EditorKey::Clear)) {
+                self.close_viewer();
+                return Ok(());
+            }
+            let window = view_rect(self.viewport);
+            return self.viewer_input(window, input, dx, dy, pressed).map(|_| ());
+        }
+        self.keys(&input.keys)?;
+        self.walk(input.walk, since_ms);
         if in_view && input.wheel != 0.0 {
             let camera = &mut self.live.camera;
             camera.distance = (camera.distance * 0.88_f32.powf(input.wheel)).clamp(0.5, 500.0);
@@ -804,6 +819,10 @@ impl Editor {
                     Ok(())
                 }
             };
+        }
+        if self.bill().get(row).is_some_and(|line| line.button) {
+            self.live.click = None;
+            return self.open_row(row);
         }
         let now = self.live.now_ms;
         let double = self
@@ -995,10 +1014,16 @@ impl Editor {
         Some([pixel.x, pixel.y])
     }
 
-    /// Paint the dock and the gizmo strokes.
+    /// Paint the dock and the gizmo strokes, or the full-screen mesh view.
     #[must_use]
     pub fn paint(&mut self) -> EditorPaint {
         self.sync_gizmos();
+        self.refresh_viewer();
+        if self.viewer.is_some() {
+            let window = view_rect(self.viewport);
+            let (rects, strokes) = self.paint_viewer(window);
+            return EditorPaint { rects: reorder(rects), strokes, viewport: window };
+        }
         let placed = dock::layout(&self.root, view_rect(self.viewport));
         let mut rects = Vec::new();
         let mut over = Vec::new();
@@ -1111,6 +1136,13 @@ impl Editor {
         let shown = self.bill_capacity(content);
         let mut y = content.y + PANEL_TOP;
         for line in bill.iter().skip(first).take(shown) {
+            if line.button {
+                let rect = Rect { x: content.x + 6.0, y: y + 1.0, w: content.w - 12.0, h: ROW_H - 2.0 };
+                fill(out, rect, BUTTON);
+                text(out, &format!("{}  {}", line.label, line.value), rect.x + 8.0, y + 2.0, LINK, rect.w - 16.0);
+                y += ROW_H;
+                continue;
+            }
             text(out, &line.label, content.x + 6.0, y + 2.0, DIM, clip);
             let color = if line.opens.is_some() { LINK } else { TEXT };
             text(

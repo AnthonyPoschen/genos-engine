@@ -598,6 +598,7 @@ dependencies = [
  "genos-math",
  "genos-mcp",
  "genos-meshasset",
+ "genos-meshcheck",
  "genos-meshkernel",
  "genos-render",
  "genos-scene",

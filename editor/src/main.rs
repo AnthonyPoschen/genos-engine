@@ -11,11 +11,14 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use genos_debug::png;
+use genos_json::Value;
 use genos_editor_dock::{DebugEvent, Editor, EditorInput, EditorKey};
 use genos_input::{InputCode, InputSystem};
 use genos_render::{Renderer, ScreenLine, ScreenRect};
 use genos_scene::{Camera, Scene};
-use genos_scene_program::LiveScene;
+use genos_scene_program::{LiveScene, Program};
+
+mod docs;
 use genos_window::{extent_changed, FocusGate, Window};
 
 /// The scene the editor opens when none is named: three solids and a lamp.
@@ -152,6 +155,19 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     out
 }
 
+/// The arrow keys held: `[right, forward, up]`, for a trackpad with no middle
+/// button. With Shift, Up and Down move up and down instead of ahead and back.
+fn walk(input: &InputSystem) -> [f32; 3] {
+    let axis = |minus, plus| f32::from(i8::from(input.keyboard.down(plus)) - i8::from(input.keyboard.down(minus)));
+    let right = axis(InputCode::key_left, InputCode::key_right);
+    let ahead = axis(InputCode::key_down, InputCode::key_up);
+    if held(input, InputCode::key_shift_left, InputCode::key_shift_right) {
+        [right, 0.0, ahead]
+    } else {
+        [right, ahead, 0.0]
+    }
+}
+
 fn held(input: &InputSystem, left: InputCode, right: InputCode) -> bool {
     input.keyboard.down(left) || input.keyboard.down(right)
 }
@@ -263,7 +279,16 @@ impl Rig {
     }
 }
 
+/// The mesh documents the viewer reads: a workspace an agent opened by name, a
+/// native mesh, or an asset. The program registers before the scene loads.
+const MESH_SOURCE: genos_editor_dock::MeshSource = genos_editor_dock::MeshSource {
+    names: genos_scene_program::mesh_view_names,
+    revision: genos_scene_program::mesh_view_revision,
+    snapshot: genos_scene_program::mesh_view_snapshot,
+};
+
 fn run() -> Result<i32, String> {
+    genos_scene_program::use_program(Program { name: "genos-editor", mesh_documents: Some(docs::open_documents), ..Program::MESH });
     let Some(opts) = options()? else {
         return Ok(0);
     };
@@ -299,6 +324,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     let mut camera = Camera::opening();
     live.opening_view(&mut camera)?;
     let mut editor = Editor::new();
+    editor.set_mesh_source(MESH_SOURCE);
     editor.open_scene(live.scene().clone());
     editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
     follow(&mut editor, &camera);
@@ -331,6 +357,8 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
         clock: Instant::now(),
         born: Instant::now(),
         lock: PointerLock::default(),
+        fps: genos_ui::FpsOverlay::new(),
+        fps_clock: Instant::now(),
     }))
 }
 
@@ -347,6 +375,10 @@ struct Session {
     born: Instant,
     /// The pointer lock for a camera drag.
     lock: PointerLock,
+    /// The frame-rate plate (Debug panel, Perf, fps), drawn in the viewport.
+    fps: genos_ui::FpsOverlay,
+    /// The end of the last frame the plate counted.
+    fps_clock: Instant,
 }
 
 /// Infinite mouse for an orbit or pan drag. While a drag holds the pointer
@@ -417,6 +449,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.size = (renderer.width(), renderer.height());
     }
     session.rig.editor.set_viewport([f32_of(session.size.0), f32_of(session.size.1)]);
+    apply_selects(&mut session.rig.editor);
     let gated = session.focus.gate(&frame);
     session.input.begin_frame();
     window.write_devices(&mut session.input, &gated);
@@ -436,7 +469,15 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.lock.follow(window, session.rig.editor.wants_pointer_lock(), at);
     }
     let read = sync_scene(&mut session.rig, renderer);
-    let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, renderer);
+    let now = Instant::now();
+    let frame_seconds = now.saturating_duration_since(session.fps_clock).as_secs_f32();
+    session.fps_clock = now;
+    let plate = FpsPlate {
+        overlay: &mut session.fps,
+        settings: session.rig.live.scene().fps_counter.effective(),
+        frame_seconds,
+    };
+    let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, renderer, plate);
     session.drawn = session.drawn.saturating_add(1);
     let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
     let shot = genos_mcp::take_shot_request();
@@ -517,7 +558,7 @@ fn step(
         eprintln!("genos-editor: {err}");
     }
     for open in rig.editor.take_opens() {
-        eprintln!("genos-editor: no {} view opens from the editor yet ({})", open.kind.name(), open.asset);
+        eprintln!("genos-editor: no {} view opens from the editor ({})", open.kind.name(), open.asset);
     }
     place(&mut rig.camera, &rig.editor);
     apply_debug(rig, renderer)?;
@@ -531,6 +572,23 @@ fn step(
 
 /// What the Debug leaf's controls reported goes to the same settings code the
 /// lighting program's menu uses.
+/// Live MCP `select` calls: the editor runs them as drive so the Selection panel
+/// follows, and the tool replies with what was selected.
+fn apply_selects(editor: &mut Editor) {
+    for pending in genos_mcp::command::take_named(&["select"]) {
+        let mut value = pending.args;
+        if let Value::Object(pairs) = &mut value {
+            if !pairs.iter().any(|(key, _)| key == "do") {
+                pairs.insert(0, ("do".into(), Value::String("select".into())));
+            }
+        }
+        let result = editor
+            .drive(&genos_json::encode(&value))
+            .map(|()| editor.select_json());
+        genos_mcp::command::reply(pending.id, result);
+    }
+}
+
 fn apply_debug(rig: &mut Rig, renderer: &mut Renderer) -> Result<(), String> {
     let mut actions = Vec::new();
     for event in rig.editor.take_debug_events() {
@@ -562,17 +620,26 @@ fn editor_input(
         shift: held(input, InputCode::key_shift_left, InputCode::key_shift_right),
         ctrl: held(input, InputCode::key_control_left, InputCode::key_control_right),
         keys: keys(input),
+        walk: walk(input),
         now_ms,
         motion: None,
     }
 }
 
-/// The dock rectangles, the Debug leaf's controls, and the gizmo strokes
-/// handed to the renderer.
+/// One frame for the frame-rate plate.
+struct FpsPlate<'a> {
+    overlay: &'a mut genos_ui::FpsOverlay,
+    settings: genos_scene::FpsCounterSettings,
+    frame_seconds: f32,
+}
+
+/// The dock rectangles, the Debug leaf's controls, the frame-rate plate, and
+/// the gizmo strokes handed to the renderer.
 fn paint_frame(
     editor: &mut Editor,
     tools: &genos_debug::Tools,
     renderer: &mut Renderer,
+    plate: FpsPlate<'_>,
 ) -> Vec<ScreenRect> {
     let paint = editor.paint();
     let mut overlay: Vec<ScreenRect> = paint
@@ -581,6 +648,19 @@ fn paint_frame(
         .map(|p| ScreenRect { x: p.x, y: p.y, w: p.w, h: p.h, color: p.color })
         .collect();
     overlay.extend_from_slice(tools.overlay());
+    // The plate sits in the viewport's corner, where the panels do not cover it.
+    let view = paint.viewport;
+    let FpsPlate { overlay: fps, settings, frame_seconds } = plate;
+    fps.note(settings.enabled, settings.rate_hz, frame_seconds, [view.w, view.h]);
+    if settings.enabled {
+        overlay.extend(fps.paints().iter().map(|p| ScreenRect {
+            x: view.x + p.x,
+            y: view.y + p.y,
+            w: p.w,
+            h: p.h,
+            color: p.color,
+        }));
+    }
     let lines: Vec<ScreenLine> = paint
         .strokes
         .iter()

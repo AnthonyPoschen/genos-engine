@@ -22,7 +22,36 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
+  # Decide what this change needs (scripts/ci-affected.py). Pull requests run
+  # only the crates and jobs the diff against the merge base reaches. Pushes,
+  # workflow or CI-script changes, Cargo.lock, assets and unknown paths run
+  # everything. An empty or missing output also means "run it": every `if`
+  # below tests `!= 'false'`, so a failed classifier cannot skip a gate.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      full: ${{ steps.affected.outputs.full }}
+      affected_crates: ${{ steps.affected.outputs.affected_crates }}
+      clippy_packages: ${{ steps.affected.outputs.clippy_packages }}
+      unit_tests: ${{ steps.affected.outputs.unit_tests }}
+      gpu_integrity: ${{ steps.affected.outputs.gpu_integrity }}
+      noise_gate: ${{ steps.affected.outputs.noise_gate }}
+      gate_knockout: ${{ steps.affected.outputs.gate_knockout }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: affected
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci-affected.py --event "$EVENT" --base "$BASE" --head "$HEAD" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
   lint:
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ${{ vars.GE_RUNNER == 'house' && fromJSON('["self-hosted","house","genos-engine"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +75,12 @@ jobs:
       # File size and the compose SPIR-V ceiling run inside lint.sh
       # (scripts/max-file-size.sh). Raising a recorded ceiling is the
       # baseline-growth job, and that commit may only touch baseline files.
+      # Clippy runs for the affected crates only. "all" or an empty value (a
+      # failed classifier) is the whole workspace. Every other lint step in
+      # lint.sh still runs on every pull request.
       - name: lint
+        env:
+          GE_CLIPPY_PACKAGES: ${{ needs.changes.outputs.clippy_packages }}
         run: ./scripts/lint.sh
 
   # Decide whether quit-gap needs to run. The 100 ms budget is unchanged.
@@ -63,6 +97,11 @@ jobs:
         name: window or lifecycle paths changed?
         run: |
           set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            echo "push: the full suite runs"
+            exit 0
+          fi
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             base="${{ github.event.pull_request.base.sha }}"
             head="${{ github.event.pull_request.head.sha }}"
@@ -96,15 +135,27 @@ jobs:
       - name: quit gap under headless Weston
         run: cargo test -p genos-window --test lifecycle_quit -- --test-threads=1 --nocapture
 
+  # noise-gate is a required check, so the job always runs and reports. When
+  # the change cannot reach genos-stress the steps are skipped and the job
+  # takes a GitHub-hosted runner instead of a house runner.
   noise-gate:
-    runs-on: ${{ vars.GE_RUNNER == 'house' && fromJSON('["self-hosted","house","genos-engine"]') || 'ubuntu-latest' }}
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ${{ (vars.GE_RUNNER == 'house' && needs.changes.outputs.noise_gate != 'false') && fromJSON('["self-hosted","house","genos-engine"]') || 'ubuntu-latest' }}
     steps:
+      - name: not affected
+        if: ${{ needs.changes.outputs.noise_gate == 'false' }}
+        run: echo "no changed path reaches genos-stress; noise_gate does not apply to this change"
       - uses: actions/checkout@v4
+        if: ${{ needs.changes.outputs.noise_gate != 'false' }}
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ needs.changes.outputs.noise_gate != 'false' }}
       - name: lavapipe and a headless Weston
+        if: ${{ needs.changes.outputs.noise_gate != 'false' }}
         run: |
           bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config glslc glslang-tools spirv-tools libasound2-dev build-essential python3-pip
       - name: s7 at 96x54
+        if: ${{ needs.changes.outputs.noise_gate != 'false' }}
         run: |
           runtime="${RUNNER_TEMP}/genos-runtime"
           mkdir -p "$runtime"
@@ -123,16 +174,35 @@ jobs:
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
           cargo test --locked -p genos-stress --test noise_gate -- --test-threads=1
 
+  # One job per shard. Every selected test runs in exactly one shard (nextest
+  # hash partition), so a new test needs no list. To change the shard count,
+  # edit the list; the total comes from strategy.job-total.
   unit-tests:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.unit_tests != 'false' }}
     runs-on: ${{ vars.GE_RUNNER == 'house' && fromJSON('["self-hosted","house","genos-engine"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    name: unit-tests (${{ matrix.shard }}/${{ strategy.job-total }})
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: lavapipe and a headless Weston
         run: |
           bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config glslc glslang-tools spirv-tools libasound2-dev build-essential python3-pip
-      - name: cargo test (workspace, lavapipe)
+      - name: cargo-nextest 0.9.152
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cargo-nextest.tgz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-musl.tar.gz
+          echo "521c5f790ed07ee69d0a88403d9d86a8c8ab27977f12fc73f22aa4e7e14a0f71  $RUNNER_TEMP/cargo-nextest.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-nextest.tgz" -C "$RUNNER_TEMP"
+          sudo install -m 755 "$RUNNER_TEMP/cargo-nextest" /usr/local/bin/cargo-nextest
+      - name: cargo nextest (affected crates, lavapipe)
+        env:
+          GE_AFFECTED_CRATES: ${{ needs.changes.outputs.affected_crates }}
+          GE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
           runtime="${RUNNER_TEMP}/genos-runtime"
           mkdir -p "$runtime"
@@ -149,28 +219,13 @@ jobs:
           export WAYLAND_DISPLAY=genos-test
           export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
-          # GPU picture/reference integration tests in render, stress and debug
-          # take far too long on lavapipe; run only their unit tests here.
-          # restir-ref's live estimator is the same loops in release below:
-          # debug does not finish them before this job's timeout, and the
-          # frame counts and the 2% tolerance stay as written.
-          gpu="--exclude genos-render --exclude genos-stress --exclude genos-debug --exclude genos-restir-ref"
-          # lifecycle_quit needs the built windowed binaries; the quit-gap job runs it.
-          cargo test --locked --workspace $gpu --no-fail-fast -- --test-threads=1 --skip every_binary_answers_pings_while_it_quits
-          cargo test --locked --release -p genos-restir-ref --no-fail-fast -- --test-threads=1
-          cargo test --locked -p genos-render -p genos-stress -p genos-debug --lib --bins --no-fail-fast -- --test-threads=1
-          # Whitelist. Most of these never open a device: CPU references,
-          # shader-source lints, and CPU-side packing checks. noise_gate does.
-          cargo test --locked --no-fail-fast \
-            -p genos-debug --test fog_froxel --test fog_integrate --test fog_reference --test fire_reference --test lighting_mcp \
-            -p genos-render --test gpu_budget --test shader_loops --test particle_resident --test instance_stride \
-            -p genos-stress --test lighting_ref_check --test lighting_ref_generate --test noise_gate \
-            -- --test-threads=1
-          # Cone-cascade stability and specular gates for the default lighting path.
-          LP_NUM_THREADS=1 cargo test --locked -p genos-render \
-            --test cone_stability --test cone_specular -- --test-threads=1
+          # The commands live in scripts/ci-unit-tests.sh. "all" (or an
+          # empty value from a failed classifier) is the full suite.
+          GE_AFFECTED_CRATES="${GE_AFFECTED_CRATES:-all}" bash scripts/ci-unit-tests.sh
 
   gpu-integrity:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.gpu_integrity != 'false' }}
     runs-on: ${{ vars.GE_RUNNER == 'house' && fromJSON('["self-hosted","house","genos-engine"]') || 'ubuntu-latest' }}
     # Job budget; the integrity step has its own tighter timeout below.
     timeout-minutes: 50
@@ -202,3 +257,49 @@ jobs:
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
           chmod +x scripts/ci-gpu-integrity.sh
           bash scripts/ci-gpu-integrity.sh
+
+  # Always runs. Names no new required check by itself, but fails when a job
+  # failed, was cancelled, or was skipped while the path logic said it was
+  # needed. A skip counts as success only when its output is exactly 'false'.
+  ci-summary:
+    if: ${{ always() }}
+    needs: [changes, lint, quit-gap-filter, quit-gap, noise-gate, unit-tests, gpu-integrity]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every needed job ran and passed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          LINT: ${{ needs.lint.result }}
+          FILTER: ${{ needs.quit-gap-filter.result }}
+          QUIT_GAP: ${{ needs.quit-gap.result }}
+          QUIT_GAP_NEEDED: ${{ needs.quit-gap-filter.outputs.needed }}
+          NOISE_GATE: ${{ needs.noise-gate.result }}
+          UNIT_TESTS: ${{ needs.unit-tests.result }}
+          UNIT_TESTS_NEEDED: ${{ needs.changes.outputs.unit_tests }}
+          GPU_INTEGRITY: ${{ needs.gpu-integrity.result }}
+          GPU_INTEGRITY_NEEDED: ${{ needs.changes.outputs.gpu_integrity }}
+          FULL: ${{ needs.changes.outputs.full }}
+        run: |
+          bad=0
+          check() { # name result unaffected-output
+            case "$2" in
+              success) echo "ok      $1" ;;
+              skipped)
+                if [ "$3" = "false" ]; then
+                  echo "ok      $1 skipped: the path logic says it is unaffected"
+                else
+                  echo "FAILED  $1 was skipped but the path logic did not say unaffected"; bad=1
+                fi ;;
+              *) echo "FAILED  $1: $2"; bad=1 ;;
+            esac
+          }
+          check changes "$CHANGES" needed
+          check lint "$LINT" needed
+          check quit-gap-filter "$FILTER" needed
+          check quit-gap "$QUIT_GAP" "$([ "$QUIT_GAP_NEEDED" = false ] && echo false || echo needed)"
+          check noise-gate "$NOISE_GATE" needed
+          check unit-tests "$UNIT_TESTS" "$UNIT_TESTS_NEEDED"
+          check gpu-integrity "$GPU_INTEGRITY" "$GPU_INTEGRITY_NEEDED"
+          echo "full suite: ${FULL:-unknown (classifier output missing, everything ran)}"
+          exit "$bad"

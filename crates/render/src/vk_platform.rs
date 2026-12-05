@@ -36,11 +36,11 @@ const PORTABILITY_BIT: u32 = 0x0000_0001;
 fn surface_extension_name() -> &'static [u8] {
     #[cfg(target_os = "windows")]
     {
-        return b"VK_KHR_win32_surface\0";
+        b"VK_KHR_win32_surface\0"
     }
     #[cfg(target_os = "macos")]
     {
-        return b"VK_EXT_metal_surface\0";
+        b"VK_EXT_metal_surface\0"
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
@@ -112,11 +112,17 @@ fn load_instance_proc() -> Result<GetProc, String> {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        // dyld does not search the Homebrew prefixes for a bare name, so a
+        // `brew install molten-vk` (or vulkan-loader) is named by full path.
         let names: &[&[u8]] = if cfg!(target_os = "macos") {
             &[
                 b"libvulkan.dylib\0",
                 b"libvulkan.1.dylib\0",
                 b"libMoltenVK.dylib\0",
+                b"/opt/homebrew/lib/libvulkan.1.dylib\0",
+                b"/opt/homebrew/lib/libMoltenVK.dylib\0",
+                b"/usr/local/lib/libvulkan.1.dylib\0",
+                b"/usr/local/lib/libMoltenVK.dylib\0",
             ]
         } else {
             &[b"libvulkan.so.1\0"]

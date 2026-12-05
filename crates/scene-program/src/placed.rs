@@ -549,7 +549,11 @@ pub fn reply(handle: SceneHandle, doc: &str, soup_revision: u64, model: Option<&
     )
 }
 
-fn narrow(point: [f64; 3]) -> [f32; 3] {
+pub(crate) fn narrow_one(value: f64) -> f32 {
+    f32_from_f64(value)
+}
+
+pub(crate) fn narrow(point: [f64; 3]) -> [f32; 3] {
     [
         f32_from_f64(point[0]),
         f32_from_f64(point[1]),
@@ -759,7 +763,7 @@ mod tests {
         assert_eq!(vertices.len(), 36);
         assert_eq!(pose[13], 0.0);
 
-        ask("mesh_doc_command", &format!(r#"{{"name":"{NAME}","command":{{"command":"extrude_faces","faces":[6],"distance":1}}}}"#)).expect("edit");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{NAME}","command":[{{"command":"select","by":"ids","mode":"face","faces":[6]}},{{"command":"select_extrude","distance":1}}]}}"#)).expect("edit");
         assert_eq!(Open.revision(NAME), Some(opened + 1));
         sync(&mut world, &mut placed, &Open);
         let model = world

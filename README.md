@@ -12,6 +12,16 @@ The hosting product stays in the `genos` repository.
 
 Checks use `genos-camera --proof`. That window stays floating and does not take focus. `--size WxH` sets the window size (1280x720 by default).
 
+## macOS
+
+The build compiles shaders with `glslc` and `glslangValidator`. The renderer needs the Khronos Vulkan loader in front of MoltenVK: MoltenVK alone does not offer `VK_KHR_portability_enumeration`, and instance creation then fails with `-7`.
+
+```sh
+brew install shaderc glslang molten-vk vulkan-loader
+```
+
+`vulkaninfo --summary` (from `brew install vulkan-tools`) shows the GPU with the driver `MoltenVK` when the setup is right.
+
 ## Plan
 
 - `CONTEXT.md` holds the vocabulary.

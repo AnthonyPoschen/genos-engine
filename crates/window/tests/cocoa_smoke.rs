@@ -11,6 +11,18 @@
     )
 )]
 fn main() -> Result<(), String> {
+    // The libtest list protocol (cargo-nextest asks for it): this binary is one
+    // test, `cocoa_smoke`, and it is not ignored.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--list") {
+        if !args.iter().any(|arg| arg == "--ignored") {
+            println!("cocoa_smoke: test");
+        }
+        return Ok(());
+    }
+    if args.iter().any(|arg| arg == "--ignored") {
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     open_cocoa()?;
     #[cfg(not(target_os = "macos"))]

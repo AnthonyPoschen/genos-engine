@@ -88,6 +88,7 @@ mod tests {
             details: Vec::new(),
             landmarks: std::collections::BTreeMap::new(),
             outline: None,
+            marks: std::collections::BTreeMap::new(),
         }
     }
 

@@ -18,7 +18,7 @@ pub mod open_scenes;
 mod rpc;
 
 pub use control::{
-    finish_shot, post_settings, publish_settings, requeue_shot, settings_text, shot_bytes, shot_path,
+    activity, note_activity, finish_shot, post_settings, publish_settings, requeue_shot, settings_text, shot_bytes, shot_path,
     take_settings, take_shot_request, wait_shot, LightingSettings,
 };
 pub use discover::{discovery_dir, endpoint_at, live_endpoints, Endpoint};

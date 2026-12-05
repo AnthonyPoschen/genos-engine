@@ -12,7 +12,7 @@
 
 use genos_ecs::SceneHandle;
 use genos_json::Value;
-use genos_scene::Vec3;
+use genos_scene::{look_direction, Vec3};
 
 use super::live::OrbitCamera;
 use super::Editor;
@@ -27,6 +27,13 @@ pub(super) const DRAG_START: f32 = 4.0;
 const GLIDE_FRAMES: u8 = 14;
 /// Radians of orbit per pixel dragged.
 pub(super) const ORBIT_PER_PX: f32 = 0.008;
+/// Keyboard walk speed, in orbit distances per second: a far view crosses
+/// the scene as fast as a near one crosses a table.
+const WALK_PER_DISTANCE: f32 = 0.6;
+/// The slowest keyboard walk, in metres per second, so a close orbit still moves.
+const WALK_MIN: f32 = 1.0;
+/// The longest frame a walk step counts, in milliseconds. A stall does not jump.
+const WALK_MAX_MS: u64 = 100;
 
 /// A move of the orbit from one pose to another.
 #[derive(Clone, Copy, Debug)]
@@ -92,6 +99,24 @@ impl Editor {
         camera.yaw = from.yaw + turn_between(from.yaw, to.yaw) * ease;
         camera.pitch = from.pitch + (to.pitch - from.pitch) * ease;
         self.live.cam.glide = (glide.frame < GLIDE_FRAMES).then_some(glide);
+    }
+
+    /// Move the orbit target: `walk` is `[right, forward, up]`. Right and
+    /// forward are on the ground plane as seen by the camera; up is world +Y.
+    /// It runs over `since_ms` of held keys. Yaw, pitch, and distance stay,
+    /// so the view slides without turning.
+    pub(super) fn walk(&mut self, walk: [f32; 3], since_ms: u64) {
+        if walk == [0.0, 0.0, 0.0] {
+            return;
+        }
+        self.stop_glide();
+        let camera = &mut self.live.camera;
+        let ahead = look_direction(camera.yaw, 0.0);
+        let right = Vec3::new(-ahead.z, 0.0, ahead.x);
+        let seconds = std::time::Duration::from_millis(since_ms.min(WALK_MAX_MS)).as_secs_f32();
+        let step = (camera.distance * WALK_PER_DISTANCE).max(WALK_MIN) * seconds;
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        camera.target += (right * walk[0] + ahead * walk[1] + up * walk[2]) * step;
     }
 
     /// Stop a glide where it is.

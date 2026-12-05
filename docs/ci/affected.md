@@ -1,0 +1,83 @@
+# Change-aware CI
+
+`scripts/ci-affected.py` decides what a pull request needs. The `changes` job
+in `lint.yml` and `gate-knockout.yml` runs it, and every other job reads its
+outputs.
+
+## How it decides
+
+1. The changed files are `git diff <merge-base> <head>`, so a stacked base that
+   moved on does not add files to this PR.
+2. Each file maps to a workspace crate by directory. A target source file a
+   crate builds from another crate's directory (a `[[test]] path`) maps to the
+   crate that builds it too. A file a crate names in
+   source (`include_str!`, a `CARGO_MANIFEST_DIR` join, a path literal) maps to
+   that crate too, wherever the file lives.
+3. The crates widen to their reverse dependency closure from `cargo metadata`,
+   so a change to `genos-json` runs everything that depends on it.
+4. Jobs run when a root crate is in that set: `gpu-integrity` and
+   `gate-knockout` (genos-render, genos-stress), `noise-gate` (genos-stress).
+   Clippy and `cargo test` run for the affected crates only.
+
+## Unit-test shards
+
+`unit-tests` is a matrix of shards (`shard: [1, 2, 3]` in `lint.yml`). Each
+shard runs `scripts/ci-unit-tests.sh` with `GE_SHARD=<index>/<total>`. The
+script runs `cargo nextest run --partition hash:<index>/<total>` over one
+filter, so every selected test runs in exactly one shard. A new test needs no
+list: the hash puts it in a shard. To change the shard count, edit the matrix
+list. Doctests run in shard 1 (nextest does not run doctests).
+
+The filter is the only place that excludes a test: the lavapipe picture tests
+in `genos-render`, `genos-stress`, `genos-debug` (except a whitelist), and
+`lifecycle_quit`, which the `quit-gap` job runs. `noise_gate` runs in its own
+`noise-gate` job. `restir-ref` runs in release. The cone gates run with
+`LP_NUM_THREADS=1`. Each shard runs one test process at a time (the `ci`
+profile in `.config/nextest.toml`), because a house pod has 16 GiB.
+
+A `harness = false` test target must answer the libtest list protocol, as
+`crates/bake/tests/materials_gate.rs` does: `--list` prints `<name>: test`,
+`--list --ignored` prints nothing, and a name filter that does not match exits
+0 without running. A target that ignores `--list` fails the shard at
+"creating test list". A target that also prints its name under `--ignored` is
+counted as ignored and does not run.
+
+To run one shard locally:
+`GE_SHARD=2/3 bash scripts/ci-unit-tests.sh` (add `GE_DRY_RUN=1` to print the
+commands only). It needs `cargo-nextest`.
+
+## What always runs everything
+
+Any push (master, lighting-v3), a change to `.github/`, `.config/`, `scripts/ci-*`,
+`scripts/vk-validation-gate.py`, `Cargo.lock`, the root `Cargo.toml`,
+`clippy.toml`, `deny.toml`, `Makefile`, the toolchain files, `assets/`, any path
+the script cannot place, an empty diff, and any error inside the script. A
+missing or empty output from the `changes` job also means "run it": every
+condition tests `!= 'false'`.
+
+`lint/` (the lossy-cast baseline and lint fixtures) widens clippy to the whole
+workspace. The non-clippy lint steps, `lint.sh`'s self-tests and `cargo deny`
+run on every pull request.
+
+## Required checks
+
+`lint` and `noise-gate` always run, so the required names always report. When
+`noise-gate` does not apply it runs one echo step on a GitHub-hosted runner
+instead of a house runner. `gate-knockout` does the same. `unit-tests`,
+`gpu-integrity` and `quit-gap` skip at job level.
+
+`ci-summary` always runs. It fails when a job failed or was cancelled, or was
+skipped without the path logic saying "unaffected". Adding it as a required
+check is a branch protection change for the owner to make.
+
+## Concurrency
+
+Both workflows cancel a superseded run for the same pull request. Pushes to
+master and lighting-v3 are never cancelled.
+
+## Tests
+
+`scripts/tests/test_ci_affected.py` runs in `lint.sh`. It covers a mesh-only
+change, a shader change, a CI-file change, a shared-crate change, doc and
+lint-config changes, unknown paths, pushes, classifier errors, the
+merge-base diff, and the shard plan of `scripts/ci-unit-tests.sh`.
