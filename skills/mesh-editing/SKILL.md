@@ -405,6 +405,30 @@ chin.
    - Rim strokes now stay on their own side of the part and skip grazing
      dabs. Still keep them inside the edge.
 
+### Building live: one call per edit
+
+Assets are built through live MCP calls only. Place and adjust every
+primitive, and make every stroke, as its own `mesh.doc_command` call. Look
+at a render and decide before the next call. Don't generate a batch of
+primitives or strokes from a script or a text list (the old `prim.py` and
+`l1.txt` route is retired). Shell may wrap one call. Measurement scripts
+are fine: `fc.py` / `FC` (feature_compare boxes), `lmw.py` (landmarks in
+world mm), `OD` (outline p95/max), `LK` (one render).
+
+- The image reader caches by path: render to a new file name each look.
+- A command can outrun its wait: pass `timeout_s` on `mesh.doc_command`.
+  A command still running then replies `{job, status: running}`. Collect
+  the reply with `job_status {job, wait_s}`.
+- `feature_compare` ranks features by `shape_mm` (recess masks). It
+  responds to an eye opening's height, a nose moved up or down, and mouth
+  width. It is weak for a small sideways nose shift and a mouth moved
+  down: confirm those with the crop sheet and the landmark gaps. On
+  silhouette regions (jaw, temples, profile) use the outline numbers.
+- A `voxel_remesh` drops part membership: re-add `skin` before strokes
+  that pass `only: "skin"`, or they touch nothing.
+- An `ignore` list on a `conform_warp` view replaces the region's stored
+  ignore box. Repeat it (head-f: `[-1,-1,1,-0.0715]`) next to the ear boxes.
+
 ## Parameter scale rules
 
 - **Give heights, not strengths.** `brush_stroke` `strength` is per dab, and dabs stack: at the default spacing 0.25 the centre line rises about 3.5 × strength, and halving the spacing doubles it. For draw and inflate, pass `height` (the world rise) instead.

@@ -1011,3 +1011,28 @@ tool missed, (d) tool not doing what it claims.
       toggle or compare, so stages are kept only as saved files.
     - **A cupid's bow and lip-line tool.** Lips need a profile curve
       (`select_loop_profile` along the vermilion border).
+- **Pass 5 (b6, layered rebuild):**
+  - New tools:
+    - `add_landmarks`: 63 landmarks (36 front, 27 side).
+    - `conform_warp` `scope` (sphere or box, smoothstep falloff).
+    - `feature_compare` with an edge gap and a recess-mask shape term.
+    - Long commands run as jobs (`timeout_s`, `job_status`).
+  - Weak spots in `feature_compare` (dose-response on b5a):
+    - A 3 mm sideways nose shift lowered the score both ways (37.9 to
+      36.1 and 28.5); the masks catch nasolabial and eye-corner shading
+      too.
+    - A mouth moved 4 mm down raised it only 1.4%; lips 1.4 times taller
+      raised it 10%.
+    - Next: per-feature masks limited to the feature (fissure, lip line,
+      nostrils) or semantic mesh landmarks found by geometry.
+  - Missing or rough:
+    - `voxel_remesh` drops part membership.
+    - The image reader caches by path, so a re-render to the same file
+      looks unchanged.
+    - A view's `ignore` list replaces the region's stored ignore box
+      instead of adding to it.
+    - The smooth brush skips grazing dabs at the crown, so a crest along
+      the top needs a box laplacian. The box edge leaves a step unless the
+      box is wide.
+    - A voxel-union fold (a skull overhanging the neck cylinder) doesn't
+      smooth out: it needs a remesh to weld, then clay and laplacian.
