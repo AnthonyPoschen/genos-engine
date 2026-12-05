@@ -870,6 +870,41 @@ fn posed_vertices(model: &Model, matrices: &BTreeMap<String, Matrix>) -> BTreeMa
         .collect()
 }
 
+/// A bone after a pose: its rest head and tail, transformed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PosedBone {
+    pub position: [f64; 3],
+    pub tail: Option<[f64; 3]>,
+}
+
+/// Vertices and bones after applying per-bone euler rotations.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SkinPose {
+    pub vertices: BTreeMap<u64, [f64; 3]>,
+    pub bones: BTreeMap<String, PosedBone>,
+}
+
+/// Skin `model` by `rotations` (bone name to euler degrees, X then Y then Z
+/// about the rest pivot), as the pose check and mesh-workbench.
+#[must_use]
+pub fn skin_pose(model: &Model, rotations: &BTreeMap<&str, [f64; 3]>) -> SkinPose {
+    let matrices = skinning(&model.bones, rotations);
+    let bones = model
+        .bones
+        .iter()
+        .map(|bone| {
+            let matrix = matrices.get(&bone.name);
+            let position = matrix.map_or(bone.position, |m| apply(m, bone.position));
+            let tail = bone.tail.map(|tip| matrix.map_or(tip, |m| apply(m, tip)));
+            (bone.name.clone(), PosedBone { position, tail })
+        })
+        .collect();
+    SkinPose {
+        vertices: posed_vertices(model, &matrices),
+        bones,
+    }
+}
+
 impl Pose {
     /// Compact failures: the bones whose worst edge is over the limit,
     /// then a hint naming the vertices and a next step (`auto_weights` or `add_bone`).

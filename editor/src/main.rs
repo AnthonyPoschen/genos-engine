@@ -11,11 +11,14 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use genos_debug::png;
+use genos_json::Value;
 use genos_editor_dock::{DebugEvent, Editor, EditorInput, EditorKey};
 use genos_input::{InputCode, InputSystem};
 use genos_render::{Renderer, ScreenLine, ScreenRect};
 use genos_scene::{Camera, Scene};
-use genos_scene_program::LiveScene;
+use genos_scene_program::{LiveScene, Program};
+
+mod docs;
 use genos_window::{extent_changed, FocusGate, Window};
 
 /// The scene the editor opens when none is named: three solids and a lamp.
@@ -263,7 +266,16 @@ impl Rig {
     }
 }
 
+/// The mesh documents the viewer reads: a workspace an agent opened by name, a
+/// native mesh, or an asset. The program registers before the scene loads.
+const MESH_SOURCE: genos_editor_dock::MeshSource = genos_editor_dock::MeshSource {
+    names: genos_scene_program::mesh_view_names,
+    revision: genos_scene_program::mesh_view_revision,
+    snapshot: genos_scene_program::mesh_view_snapshot,
+};
+
 fn run() -> Result<i32, String> {
+    genos_scene_program::use_program(Program { name: "genos-editor", mesh_documents: Some(docs::open_documents), ..Program::MESH });
     let Some(opts) = options()? else {
         return Ok(0);
     };
@@ -299,6 +311,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     let mut camera = Camera::opening();
     live.opening_view(&mut camera)?;
     let mut editor = Editor::new();
+    editor.set_mesh_source(MESH_SOURCE);
     editor.open_scene(live.scene().clone());
     editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
     follow(&mut editor, &camera);
@@ -417,6 +430,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.size = (renderer.width(), renderer.height());
     }
     session.rig.editor.set_viewport([f32_of(session.size.0), f32_of(session.size.1)]);
+    apply_selects(&mut session.rig.editor);
     let gated = session.focus.gate(&frame);
     session.input.begin_frame();
     window.write_devices(&mut session.input, &gated);
@@ -517,7 +531,7 @@ fn step(
         eprintln!("genos-editor: {err}");
     }
     for open in rig.editor.take_opens() {
-        eprintln!("genos-editor: no {} view opens from the editor yet ({})", open.kind.name(), open.asset);
+        eprintln!("genos-editor: no {} view opens from the editor ({})", open.kind.name(), open.asset);
     }
     place(&mut rig.camera, &rig.editor);
     apply_debug(rig, renderer)?;
@@ -531,6 +545,23 @@ fn step(
 
 /// What the Debug leaf's controls reported goes to the same settings code the
 /// lighting program's menu uses.
+/// Live MCP `select` calls: the editor runs them as drive so the Selection panel
+/// follows, and the tool replies with what was selected.
+fn apply_selects(editor: &mut Editor) {
+    for pending in genos_mcp::command::take_named(&["select"]) {
+        let mut value = pending.args;
+        if let Value::Object(pairs) = &mut value {
+            if !pairs.iter().any(|(key, _)| key == "do") {
+                pairs.insert(0, ("do".into(), Value::String("select".into())));
+            }
+        }
+        let result = editor
+            .drive(&genos_json::encode(&value))
+            .map(|()| editor.select_json());
+        genos_mcp::command::reply(pending.id, result);
+    }
+}
+
 fn apply_debug(rig: &mut Rig, renderer: &mut Renderer) -> Result<(), String> {
     let mut actions = Vec::new();
     for event in rig.editor.take_debug_events() {

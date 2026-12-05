@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use genos_docstore::{Editable, Store};
-use genos_json::{array, float, int, object, string, Value};
+use genos_json::{array, bool as json_bool, float, int, object, string, Value};
 use genos_meshcheck::topology;
 
 use crate::surface::Projection;
@@ -287,6 +287,9 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
     reason = "each arm is one command in a dispatch table"
 )]
 fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
+    if let Some(reply) = run_clips(mesh, name, command)? {
+        return Ok(Some(reply));
+    }
     Ok(Some(match name {
         "check" => {
             only(command, &["command", "triangle_budget", "texture_size"])?;
@@ -495,6 +498,106 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
         }
         _ => return Ok(None),
     }))
+}
+
+fn run_clips(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
+    Ok(Some(match name {
+        "set_clip" => {
+            only(command, &["command", "name", "duration", "tracks"])?;
+            let name = command.get("name").and_then(Value::as_str).ok_or("set_clip needs name")?;
+            mesh.set_clip(name, number(command, "duration", 0.0)?, parse_tracks(command)?)?;
+            clip_list(mesh)
+        }
+        "remove_clip" => {
+            only(command, &["command", "name"])?;
+            let name = command.get("name").and_then(Value::as_str).ok_or("remove_clip needs name")?;
+            mesh.remove_clip(name)?;
+            clip_list(mesh)
+        }
+        "clips" => {
+            only(command, &["command"])?;
+            clip_list(mesh)
+        }
+        "sample_clip" => {
+            only(command, &["command", "name", "time", "loop"])?;
+            let name = command.get("name").and_then(Value::as_str).ok_or("sample_clip needs name")?;
+            let time = number(command, "time", 0.0)?;
+            let wrap = command.get("loop").and_then(Value::as_bool).unwrap_or(false);
+            sampled_reply(mesh, name, time, wrap, &mesh.sample_clip(name, time, wrap)?)
+        }
+        _ => return Ok(None),
+    }))
+}
+
+fn parse_tracks(command: &Value) -> Result<Vec<crate::Track>, String> {
+    let list = command.get("tracks").and_then(Value::as_array).ok_or("set_clip needs tracks")?;
+    list.iter()
+        .map(|track| {
+            let bone = track.get("bone").and_then(Value::as_str).ok_or("each track is {bone, keys}")?;
+            let keys = track.get("keys").and_then(Value::as_array).ok_or("each track is {bone, keys}")?;
+            let keys = keys
+                .iter()
+                .map(|key| {
+                    let time = key.get("time").and_then(Value::as_f64).ok_or("each key is {time, rotation}")?;
+                    Ok(crate::Key { time, rotation: vec3(key, "rotation", [0.0; 3])? })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(crate::Track { bone: bone.to_owned(), keys })
+        })
+        .collect()
+}
+
+fn clip_list(mesh: &Mesh) -> Value {
+    object([(
+        "clips",
+        array(
+            mesh.clips()
+                .into_iter()
+                .map(|clip| {
+                    object([
+                        ("name", string(clip.name.clone())),
+                        ("duration", float(clip.duration)),
+                        ("bones", array(clip.tracks.iter().map(|t| string(t.bone.clone())).collect())),
+                    ])
+                })
+                .collect(),
+        ),
+    )])
+}
+
+fn sampled_reply(mesh: &Mesh, name: &str, time: f64, wrap: bool, posed: &genos_meshcheck::skin::SkinPose) -> Value {
+    let duration = mesh.clips().into_iter().find(|clip| clip.name == name).map_or(0.0, |clip| clip.duration);
+    let point = |p: [f64; 3]| array(p.iter().copied().map(float).collect());
+    let bones = array(
+        mesh.model
+            .bones
+            .iter()
+            .map(|bone| {
+                let posed_bone = posed.bones.get(&bone.name);
+                let tail = posed_bone.and_then(|b| b.tail).or(bone.tail);
+                object([
+                    ("name", string(bone.name.clone())),
+                    ("position", point(posed_bone.map_or(bone.position, |b| b.position))),
+                    ("tail", tail.map_or(Value::Null, point)),
+                ])
+            })
+            .collect(),
+    );
+    let vertices = array(
+        posed
+            .vertices
+            .iter()
+            .map(|(vertex, p)| object([("id", id(*vertex)), ("position", point(*p))]))
+            .collect(),
+    );
+    object([
+        ("clip", string(name.to_owned())),
+        ("time", float(time)),
+        ("loop", json_bool(wrap)),
+        ("duration", float(duration)),
+        ("bones", bones),
+        ("vertices", vertices),
+    ])
 }
 
 fn seam_list(mesh: &Mesh) -> Value {

@@ -57,6 +57,11 @@ pub trait MeshDocuments: Send {
         }
         Err("these documents only undo one edit at a time".into())
     }
+    /// The workspace directory of an open document, so a viewer can read its
+    /// `project.json`. A program that cannot say gives `None`.
+    fn directory(&self, _name: &str) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// Makes the program's [`MeshDocuments`], once, on the first document tool.
@@ -67,7 +72,7 @@ pub type OpenMeshDocuments = fn() -> Box<dyn MeshDocuments>;
 pub use tools::{revision, run, soup};
 
 #[cfg(feature = "mesh")]
-mod tools {
+pub(crate) mod tools {
     use std::path::Path;
     use std::sync::Mutex;
 
@@ -79,9 +84,9 @@ mod tools {
 
     use super::{JournalEntry, MeshDocuments, OpenMeshDocuments};
 
-    static OPEN: Mutex<Option<Box<dyn MeshDocuments>>> = Mutex::new(None);
-    static NATIVE: Mutex<Option<Documents>> = Mutex::new(None);
-    static ASSETS: Mutex<Option<Assets>> = Mutex::new(None);
+    pub(crate) static OPEN: Mutex<Option<Box<dyn MeshDocuments>>> = Mutex::new(None);
+    pub(crate) static NATIVE: Mutex<Option<Documents>> = Mutex::new(None);
+    pub(crate) static ASSETS: Mutex<Option<Assets>> = Mutex::new(None);
 
     const AUTHOR: &str = "agent";
     const OPEN_ARGS: [&str; 4] = ["name", "workspace", "native", "asset"];

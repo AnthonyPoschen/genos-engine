@@ -109,6 +109,12 @@ impl Documents {
             .ok_or_else(|| not_open(name))
     }
 
+    /// The workspace directory of document `name`.
+    #[must_use]
+    pub fn directory(&self, name: &str) -> Option<std::path::PathBuf> {
+        self.open.get(name).map(|doc| doc.bridge.dir().to_path_buf())
+    }
+
     /// The journal of document `name`, oldest first.
     ///
     /// # Errors

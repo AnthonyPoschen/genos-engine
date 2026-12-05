@@ -11,6 +11,7 @@ error fails the run.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from collections import defaultdict
@@ -73,17 +74,54 @@ def sites_from_messages(stream: str) -> tuple[dict[str, int], list[str]]:
     return {name: len(lines) for name, lines in per_file.items()}, problems
 
 
+def scope_from_env() -> list[str] | None:
+    """Package names to lint, or None for the whole workspace.
+
+    GE_CLIPPY_PACKAGES comes from scripts/ci-affected.py. Unset, empty and
+    "all" mean the whole workspace, so a missing or failed classifier widens.
+    """
+    raw = os.environ.get("GE_CLIPPY_PACKAGES", "").split()
+    if not raw or raw == ["all"]:
+        return None
+    return [] if raw == ["none"] else raw
+
+
+def package_dirs(workspace: Path, names: list[str]) -> list[str]:
+    meta = json.loads(subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+        cwd=workspace, text=True, capture_output=True, check=True,
+    ).stdout)
+    found = {
+        pkg["name"]: os.path.relpath(os.path.dirname(pkg["manifest_path"]), meta["workspace_root"])
+        for pkg in meta["packages"]
+    }
+    missing = [name for name in names if name not in found]
+    if missing:
+        raise SystemExit(f"GE_CLIPPY_PACKAGES names unknown packages: {missing}")
+    return [found[name] for name in names]
+
+
+def in_scope(file_name: str, dirs: list[str] | None) -> bool:
+    return dirs is None or any(file_name.startswith(d + "/") for d in dirs)
+
+
 def main() -> int:
     workspace = root()
+    scope = scope_from_env()
+    if scope == []:
+        print("lossy casts: no crate affected by this change; clippy skipped")
+        return 0
+    dirs = None if scope is None else package_dirs(workspace, scope)
     baseline_path = workspace / "lint" / "lossy-cast-baseline.txt"
     if not baseline_path.is_file():
         print(f"missing {baseline_path}", file=sys.stderr)
         return 1
-    baseline = load_baseline(baseline_path)
+    baseline = {k: v for k, v in load_baseline(baseline_path).items() if in_scope(k, dirs)}
     command = [
         "cargo",
         "clippy",
-        "--workspace",
+        *(["--workspace"] if scope is None else [arg for name in scope for arg in ("-p", name)]),
+        *([] if scope is None else ["--no-deps"]),
         "--all-targets",
         "--message-format=json",
         "--offline",
@@ -100,6 +138,7 @@ def main() -> int:
     run = subprocess.run(command, cwd=workspace, text=True, capture_output=True)
     sys.stderr.write(run.stderr)
     found, problems = sites_from_messages(run.stdout)
+    found = {k: v for k, v in found.items() if in_scope(k, dirs)}
     if run.returncode != 0 and not problems:
         problems.append(f"cargo clippy exited {run.returncode}")
     over: list[str] = []
