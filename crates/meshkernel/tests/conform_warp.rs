@@ -16,6 +16,18 @@ use genos_meshkernel::{primitives, Mesh};
 
 /// A unit-ish sphere of radius 0.1.
 fn sphere() -> Mesh {
+    // 32×20 is enough for the proportion, lock and compose assertions; 48×32 took ~17 min in debug on the house runners and blew the 45-minute unit-tests job.
+    let mut mesh = primitives::uv_sphere(1.0, 32, 20).unwrap_or_default();
+    for p in mesh.model.vertices.values_mut() {
+        *p = [p[0] * 0.1, p[1] * 0.1, p[2] * 0.1];
+    }
+    mesh
+}
+
+/// Denser than `sphere`: enough to keep a 12 mm profile bump local to the
+/// midline. Only the two cheap locality tests use this; the 17-minute suite
+/// cost was the 48×32 warp rounds on the other tests.
+fn dense_sphere() -> Mesh {
     let mut mesh = primitives::uv_sphere(1.0, 48, 32).unwrap_or_default();
     for p in mesh.model.vertices.values_mut() {
         *p = [p[0] * 0.1, p[1] * 0.1, p[2] * 0.1];
@@ -212,7 +224,7 @@ fn profile_bumps_stay_local_with_no_full_width_ridge() {
             [(0.1 + extra) * t.cos(), (0.1 + extra) * t.sin()]
         })
         .collect();
-    let mut mesh = sphere();
+    let mut mesh = dense_sphere();
     let before = mesh.model.vertices.clone();
     let cheeks: BTreeSet<u64> = before.iter().filter(|(_, q)| q[0].abs() > 0.05 && q[2] > 0.0 && q[1].abs() < 0.08).map(|(id, _)| *id).collect();
     let scales = genos_meshkernel::conform_warp::GUARD_SCALES;
@@ -297,7 +309,7 @@ fn a_span_target_closes_that_span_and_holds_the_rest() {
     let mut v = view(-90.0, outline.clone());
     v.options.landmarks = vec![("nose".into(), outline[0]), ("chin".into(), outline[295])];
     v.options.landmark_reach = 0.03;
-    let mut mesh = sphere();
+    let mut mesh = dense_sphere();
     let before = mesh.model.vertices.clone();
     let faces = all_faces(&mesh);
     let mut p = params();
