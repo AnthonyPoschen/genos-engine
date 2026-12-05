@@ -1,6 +1,6 @@
 //! Save a document to a file and load it back, so a server restart doesn't
 //! lose work. Everything the mesh holds is kept: the model with its UVs,
-//! objects and rig, animation clips, seams, parts, the selection, clothing slots, reference
+//! objects and rig, animation clips, seams, parts, the selection and the named selections, clothing slots, reference
 //! silhouettes, and a multires level with the other level and its rest
 //! positions. The journal (undo history) is not kept.
 
@@ -114,17 +114,60 @@ fn parts_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     Ok(())
 }
 
-fn mesh_value(mesh: &Mesh) -> Value {
-    let m = &mesh.model;
-    let parts = parts_value(mesh);
-    let s = &mesh.selection;
+fn selection_value(s: &Selection) -> Value {
     let mode = match s.mode {
         Mode::Vertex => "vertex",
         Mode::Edge => "edge",
         Mode::Face => "face",
     };
-    let references = mesh
-        .references
+    object([
+        ("mode", string(mode)),
+        ("vertices", ids(s.vertices.iter().copied())),
+        ("edges", array(s.edges.iter().map(|e| ids(e.iter().copied())).collect())),
+        ("faces", ids(s.faces.iter().copied())),
+    ])
+}
+
+fn selection_from(s: &Value) -> Result<Selection, String> {
+    Ok(Selection {
+        mode: match text(s, "mode")?.as_str() {
+            "vertex" => Mode::Vertex,
+            "edge" => Mode::Edge,
+            _ => Mode::Face,
+        },
+        vertices: id_list(s.get("vertices").ok_or("no selected vertices")?)?.into_iter().collect(),
+        edges: list(s, "edges")?.iter().map(edge).collect::<Result<BTreeSet<_>, _>>()?,
+        faces: id_list(s.get("faces").ok_or("no selected faces")?)?.into_iter().collect(),
+    })
+}
+
+fn mesh_value(mesh: &Mesh) -> Value {
+    // Every field is named, so a new one does not compile until it is saved
+    // here or named as not saved. Clips went unsaved for months while their
+    // doc comment said they were kept.
+    let Mesh {
+        model: m,
+        seams,
+        clips: _,
+        parts: _,
+        part_seams: _,
+        selection,
+        slots: _,
+        references,
+        multires,
+        mask: _,
+        saved_selections,
+        checkpoints: _,
+        current_checkpoint: _,
+        regions: _,
+        feature_lines: _,
+        subject,
+        texture,
+        next_vertex,
+        next_face,
+    } = mesh;
+    let parts = parts_value(mesh);
+    let references = references
         .iter()
         .map(|(name, r)| {
             object([
@@ -146,7 +189,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
             ])
         })
         .collect();
-    let multires = mesh.multires.as_ref().map_or(Value::Null, |mr| {
+    let multires = multires.as_ref().map_or(Value::Null, |mr| {
         object([
             ("levels", id(u64::try_from(mr.levels).unwrap_or(0))),
             (
@@ -163,20 +206,13 @@ fn mesh_value(mesh: &Mesh) -> Value {
     let mut out = model_value(m);
     if let Value::Object(pairs) = &mut out {
         pairs.extend([
-            ("seams".to_owned(), array(mesh.seams.iter().map(|e| ids(e.iter().copied())).collect())),
+            ("seams".to_owned(), array(seams.iter().map(|e| ids(e.iter().copied())).collect())),
             ("parts".to_owned(), array(parts)),
             ("part_seams".to_owned(), part_seams_value(mesh)),
+            ("selection".to_owned(), selection_value(selection)),
             (
-                "selection".to_owned(),
-                object([
-                    ("mode", string(mode)),
-                    ("vertices", ids(s.vertices.iter().copied())),
-                    (
-                        "edges",
-                        array(s.edges.iter().map(|e| ids(e.iter().copied())).collect()),
-                    ),
-                    ("faces", ids(s.faces.iter().copied())),
-                ]),
+                "saved_selections".to_owned(),
+                array(saved_selections.iter().map(|(name, s)| object([("name", string(name.clone())), ("selection", selection_value(s))])).collect()),
             ),
             ("slots".to_owned(), slots_value(mesh)),
             ("references".to_owned(), array(references)),
@@ -184,11 +220,11 @@ fn mesh_value(mesh: &Mesh) -> Value {
             ("mask".to_owned(), mask_value(mesh)),
             ("checkpoints".to_owned(), checkpoints_value(mesh)),
             ("current_checkpoint".to_owned(), current_value(mesh)),
-            ("regions".to_owned(), crate::regions::regions_value(mesh)), ("feature_lines".to_owned(), crate::feature_lines::features_value(mesh)), ("subject".to_owned(), mesh.subject.as_ref().map_or(Value::Null, crate::subject::Subject::to_value)),
-            ("texture".to_owned(), mesh.texture.clone().map_or(Value::Null, string)),
+            ("regions".to_owned(), crate::regions::regions_value(mesh)), ("feature_lines".to_owned(), crate::feature_lines::features_value(mesh)), ("subject".to_owned(), subject.as_ref().map_or(Value::Null, crate::subject::Subject::to_value)),
+            ("texture".to_owned(), texture.clone().map_or(Value::Null, string)),
             ("clips".to_owned(), crate::clip::clips_value(mesh)),
-            ("next_vertex".to_owned(), id(mesh.next_vertex)),
-            ("next_face".to_owned(), id(mesh.next_face)),
+            ("next_vertex".to_owned(), id(*next_vertex)),
+            ("next_face".to_owned(), id(*next_face)),
         ]);
     }
     out
@@ -524,24 +560,12 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     mesh.seams = list(value, "seams")?.iter().map(edge).collect::<Result<_, _>>()?;
     parts_from(value, mesh)?;
     part_seams_from(value, mesh)?;
-    let s = value.get("selection").ok_or("no selection")?;
-    mesh.selection = Selection {
-        mode: match text(s, "mode")?.as_str() {
-            "vertex" => Mode::Vertex,
-            "edge" => Mode::Edge,
-            _ => Mode::Face,
-        },
-        vertices: id_list(s.get("vertices").ok_or("no selected vertices")?)?
-            .into_iter()
-            .collect(),
-        edges: list(s, "edges")?
-            .iter()
-            .map(edge)
-            .collect::<Result<BTreeSet<_>, _>>()?,
-        faces: id_list(s.get("faces").ok_or("no selected faces")?)?
-            .into_iter()
-            .collect(),
-    };
+    mesh.selection = selection_from(value.get("selection").ok_or("no selection")?)?;
+    // A document saved before named selections were kept has none.
+    for saved in value.get("saved_selections").and_then(Value::as_array).map_or(&[][..], |l| l) {
+        let selection = selection_from(saved.get("selection").ok_or("a saved selection has a selection")?)?;
+        mesh.saved_selections.insert(text(saved, "name")?, selection);
+    }
     for s in list(value, "slots")? {
         let name = text(s, "name")?;
         mesh.slots.insert(

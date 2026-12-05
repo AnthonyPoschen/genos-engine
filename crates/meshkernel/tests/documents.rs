@@ -348,3 +348,21 @@ fn a_quiet_command_in_a_list_runs_and_replies_empty() {
     assert_eq!(genos_json::encode(&replies[0]), "{}", "the subdivide ran quietly");
     assert_eq!(replies[1].get("faces").and_then(Value::as_u64), Some(24), "and it ran: {replies:?}");
 }
+
+#[test]
+fn named_selections_survive_save_and_load() {
+    let mut docs = Documents::new();
+    open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
+    run(&mut docs, "box", r#"{"command":"select","by":"ids","faces":[1,2]}"#).ok();
+    run(&mut docs, "box", r#"{"command":"selection_save","name":"lid"}"#).ok();
+    let path = std::env::temp_dir().join(format!("genos-saved-selection-{}.json", std::process::id()));
+    run(&mut docs, "box", &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).ok();
+    open(&mut docs, "again", "{}");
+    run(&mut docs, "again", &format!(r#"{{"command":"load","path":"{}"}}"#, path.display())).ok();
+    let loaded = run(&mut docs, "again", r#"{"command":"selection_load","name":"lid"}"#);
+    assert!(loaded.is_ok(), "{loaded:?}");
+    let faces = docs.value("again").map_or(0, |m| m.selection.faces.len());
+    assert_eq!(faces, 2);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("json.history.json"));
+}
