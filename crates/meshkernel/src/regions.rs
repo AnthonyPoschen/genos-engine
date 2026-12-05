@@ -51,6 +51,10 @@ pub struct Detail {
     pub note: String,
 }
 
+/// A line to draw over a focus image, in the region's `[right, up]`:
+/// points, whether it closes back to its start, and its colour.
+pub type Mark = (Vec<[f64; 2]>, bool, [u8; 3]);
+
 /// A region of the subject and what its reference shows there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Region {
@@ -205,6 +209,15 @@ impl Mesh {
     /// # Errors
     /// A radius not above 0, a bad crop, or a reference that won't read.
     pub fn focus_png(&self, spec: &Focus) -> Result<Vec<u8>, String> {
+        self.focus_png_marked(spec, &[])
+    }
+
+    /// As [`Mesh::focus_png`], with `lines` drawn over both halves: a
+    /// traced outline over the render and over the reference it came from.
+    ///
+    /// # Errors
+    /// As [`Mesh::focus_png`].
+    pub fn focus_png_marked(&self, spec: &Focus, lines: &[Mark]) -> Result<Vec<u8>, String> {
         if !(spec.radius > 0.0 && spec.radius.is_finite()) {
             return Err("focus needs a radius above 0".into());
         }
@@ -291,6 +304,7 @@ impl Mesh {
                 }
             }
         }
+        draw_lines(&mut rgb, side, spec.radius, lines);
         Ok(crate::raster::png(&rgb, 2 * side, side))
     }
 
@@ -344,5 +358,36 @@ impl Mesh {
                 total / f64::from(edges)
             },
         )
+    }
+}
+
+/// Draw `lines` (in a view of half-size `radius`) in red over both halves
+/// of a side-by-side image of two `side`-pixel squares.
+fn draw_lines(rgb: &mut [u8], side: usize, radius: f64, lines: &[Mark]) {
+    for (line, closed, colour) in lines {
+        let mut pts = line.clone();
+        if *closed && !line.is_empty() {
+            pts.push(line[0]);
+        }
+        let n_f = f64::from(u32::try_from(side).unwrap_or(1));
+        let pix = |p: [f64; 2]| [f64::midpoint(p[0] / radius, 1.0) * n_f, f64::midpoint(1.0, -p[1] / radius) * n_f];
+        let cell = |v: f64| (0..side).rev().find(|c| f64::from(u32::try_from(*c).unwrap_or(0)) <= v).unwrap_or(0);
+        for w in pts.windows(2) {
+            let (from, to) = (pix(w[0]), pix(w[1]));
+            let steps = (to[0] - from[0]).abs().max((to[1] - from[1]).abs()).ceil().max(1.0);
+            let mut step = 0.0;
+            while step <= steps {
+                let at = [from[0] + (to[0] - from[0]) * step / steps, from[1] + (to[1] - from[1]) * step / steps];
+                step += 1.0;
+                if at[0] < 0.0 || at[1] < 0.0 || at[0] >= n_f || at[1] >= n_f {
+                    continue;
+                }
+                let (col, row) = (cell(at[0]), cell(at[1]));
+                for half in [0, side] {
+                    let index = (row * 2 * side + half + col) * 3;
+                    rgb[index..index + 3].copy_from_slice(colour);
+                }
+            }
+        }
     }
 }

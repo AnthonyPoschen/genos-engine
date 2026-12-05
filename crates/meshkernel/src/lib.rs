@@ -33,6 +33,15 @@ mod local_subdivide;
 pub mod loop_profile;
 mod outline_loop;
 mod surface_path;
+mod knife;
+mod layer_slide;
+mod outline_patch;
+pub mod trace;
+pub mod feature_lines;
+pub mod outline_fit;
+pub use outline_patch::{Inner, OutlinePatch};
+pub use layer_slide::Layer;
+pub use knife::Groove;
 pub mod regions;
 mod fade;
 pub mod mask;
@@ -104,6 +113,8 @@ pub struct Mesh {
     pub current_checkpoint: Option<String>,
     /// Named regions with their reference crop and detail inventory.
     pub regions: BTreeMap<String, regions::Region>,
+    /// Edges that carry a crease on purpose (`features`).
+    pub feature_lines: BTreeSet<[u64; 2]>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -128,6 +139,7 @@ impl Mesh {
             && self.checkpoints == other.checkpoints
             && self.current_checkpoint == other.current_checkpoint
             && self.regions == other.regions
+            && self.feature_lines == other.feature_lines
             && self.next_vertex == other.next_vertex
             && self.next_face == other.next_face
     }
@@ -154,6 +166,7 @@ impl Mesh {
             checkpoints: BTreeMap::new(),
             current_checkpoint: None,
             regions: BTreeMap::new(),
+            feature_lines: BTreeSet::new(),
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
             multires: None,

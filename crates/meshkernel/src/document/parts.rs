@@ -276,7 +276,10 @@ pub(super) fn loop_edge(mesh: &Mesh, command: &Value) -> Result<[u64; 2], String
 /// waypoints.
 pub(super) fn select_path(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
     let path = if command.get("points").is_some() {
-        mesh.path_through(&point_list(command, "points")?)?
+        let outward = command.get("outward").and_then(Value::as_bool) == Some(true);
+        let corridor = command.get("corridor").and_then(Value::as_f64);
+        let snap = if command.get("snap").is_some() { Some(vec3(command, "snap", [0.0; 3])?) } else { None };
+        mesh.path_through_snapped(&point_list(command, "points")?, outward, corridor, snap)?
     } else {
         let from = command.get("from").and_then(Value::as_u64).ok_or("path needs from and to (vertex ids) or points")?;
         let to = command.get("to").and_then(Value::as_u64).ok_or("path needs to, a vertex id")?;
@@ -301,6 +304,12 @@ pub(super) fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String>
     Ok(match by {
         "all" => mesh.by_vertex(|_, _| true, false),
         "none" => (BTreeSet::new(), BTreeSet::new(), BTreeSet::new()),
+        "outline" => {
+            let traced = traced_points(mesh, command)?;
+            let faces = mesh.lasso_faces(&traced.camera, &traced.outline);
+            let vertices = faces.iter().filter_map(|f| mesh.model.faces.get(f)).flatten().copied().collect();
+            (vertices, BTreeSet::new(), faces)
+        }
         "ids" => {
             let list = |k: &str| -> Result<BTreeSet<u64>, String> { if command.get(k).is_some() { Ok(ids(command, k)?.into_iter().collect()) } else { Ok(BTreeSet::new()) } };
             let edges = if command.get("edges").is_some() { edge_pairs(command, "edges")?.into_iter().map(|[a, b]| if a < b { [a, b] } else { [b, a] }).collect() } else { BTreeSet::new() };

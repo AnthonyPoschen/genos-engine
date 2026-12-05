@@ -44,7 +44,15 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                     "from",
                     "to",
                     "points",
+                    "outward",
+                    "corridor",
+                    "snap",
                     "max_turn",
+                    "region",
+                    "outline",
+                    "mirror",
+                    "yaw",
+                    "pitch",
                 ],
             )?;
             if let Some(mode) = command.get("mode").and_then(Value::as_str) {
@@ -452,7 +460,23 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 if command.get("repeat").is_some() || command.get("factor").is_some() {
                     return Err("give scale, or factor and repeat, not both".into());
                 }
-                mesh.smooth_selection_to_scale(number(command, "scale", 0.0)?, mode)?;
+                let asked = number(command, "scale", 0.0)?;
+                let floor = 2.0 * mesh.mean_edge();
+                mesh.smooth_selection_to_scale(asked, mode)?;
+                if asked < floor {
+                    if fade > 0.0 {
+                        mesh.fade_to_selection_edge(&before, fade);
+                    }
+                    let mut reply = with_selection(mesh, &none);
+                    if let Value::Object(pairs) = &mut reply {
+                        pairs.push(("scale_used".into(), float(floor)));
+                        pairs.push((
+                            "note".into(),
+                            string(format!("scale {asked} is under two edges here ({:.5} each), so it was clamped to {floor:.5}, the finest relief this mesh holds; select_subdivide first to smooth finer", floor / 2.0)),
+                        ));
+                    }
+                    return Ok(Some(reply));
+                }
             } else {
                 mesh.smooth_selection_as(
                     number(command, "factor", 0.5)?,
@@ -498,6 +522,60 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
         "select_tris_to_quads" => {
             only(command, &["command", "angle"])?;
             let change = mesh.tris_to_quads(number(command, "angle", 40.0)?)?;
+            with_selection(mesh, &change)
+        }
+        "outline_patch" => outline_patch_command(mesh, command)?,
+        "outline_trace" => outline_trace_command(mesh, command)?,
+        "outline_fit" => outline_fit_command(mesh, command)?,
+        "feature_mark" => {
+            only(command, &["command", "edges", "clear"])?;
+            if command.get("clear").and_then(Value::as_bool) == Some(true) {
+                mesh.feature_lines.clear();
+            }
+            match command.get("edges") {
+                Some(list) => {
+                    let edges: Vec<[u64; 2]> = list
+                        .as_array()
+                        .ok_or("edges is a list of [vertex, vertex]")?
+                        .iter()
+                        .map(|e| {
+                            let ids: Vec<u64> = e.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_u64).collect());
+                            match ids[..] {
+                                [a, b] => Ok([a, b]),
+                                _ => Err("edges is a list of [vertex, vertex]".to_owned()),
+                            }
+                        })
+                        .collect::<Result<_, _>>()?;
+                    mesh.mark_feature_edges(edges);
+                }
+                None if command.get("clear").is_none() => {
+                    let edges: Vec<[u64; 2]> = mesh.selection.edges.iter().copied().collect();
+                    mesh.mark_feature_edges(edges);
+                }
+                None => {}
+            }
+            object([("feature_edges", size(mesh.live_feature_edges().len())), ("zone_vertices", size(mesh.feature_zone().len()))])
+        }
+        "layer_along" => {
+            only(command, &["command", "points", "height", "width", "soft"])?;
+            let layer = crate::Layer {
+                height: number(command, "height", 0.0)?,
+                width: number(command, "width", 0.0)?,
+                soft: number(command, "soft", 1.0)?,
+            };
+            let moved = mesh.layer_along(&point_list(command, "points")?, layer)?;
+            object([("moved", size(moved))])
+        }
+        "select_slide" => {
+            only(command, &["command", "direction", "amount"])?;
+            let moved = mesh.slide_selection(vec3(command, "direction", [0.0, 1.0, 0.0])?, number(command, "amount", 0.5)?)?;
+            object([("moved", size(moved))])
+        }
+        "select_knife" => {
+            only(command, &["command", "points", "depth", "width"])?;
+            let depth = number(command, "depth", 0.0)?;
+            let groove = (depth != 0.0).then(|| crate::Groove { depth, width: number(command, "width", 0.0).unwrap_or(0.0) });
+            let change = mesh.knife(&point_list(command, "points")?, groove)?;
             with_selection(mesh, &change)
         }
         "select_bisect" => {

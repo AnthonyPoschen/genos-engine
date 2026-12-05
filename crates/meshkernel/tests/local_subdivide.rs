@@ -51,11 +51,15 @@ fn one_face_of_a_cube_splits_into_four_and_the_cube_stays_closed() {
     mesh.selection.faces.insert(first);
     let change = mesh.subdivide_selection();
     assert!(change.is_ok(), "{change:?}");
-    assert_eq!(mesh.model.faces.len(), 9);
+    // Each neighbour gains a midpoint and is rebuilt as two quads and a
+    // triangle around its centre: 4 + 1 + 4 x 3.
+    assert_eq!(mesh.model.faces.len(), 17);
     assert_eq!(mesh.selection.faces.len(), 4);
     assert!(edge_uses(&mesh).values().all(|n| *n == 2), "no cracks");
-    let five = mesh.model.faces.values().filter(|c| c.len() == 5).count();
-    assert_eq!(five, 4, "each neighbour takes the midpoint");
+    assert!(
+        mesh.model.faces.values().all(|c| c.len() <= 4),
+        "no five-sided faces at the edge of the subdivided area"
+    );
     // A second split inside the first stays closed too.
     let again = mesh.selection.faces.iter().next().copied().unwrap_or(0);
     mesh.selection.faces.clear();
@@ -167,4 +171,56 @@ fn a_locked_part_is_left_alone_by_brushes() {
         r#"{"command":"brush","kind":"grab","center":[0,0,0.55],"radius":0.3,"lock":["nose"]}"#
     )
     .is_err());
+}
+
+/// The edge of a partly subdivided patch stays quads and triangles, so its
+/// shading has no fan-triangulated n-gons: smoothed, a partly subdivided
+/// sphere's faces are as flat as a wholly subdivided one's.
+#[test]
+fn the_edge_of_a_subdivided_patch_has_no_ngons_and_stays_flat() {
+    let mut mesh = primitives::uv_sphere(0.5, 24, 16).unwrap_or_default();
+    let front: Vec<u64> = mesh
+        .model
+        .faces
+        .iter()
+        .filter(|(_, c)| c.iter().all(|v| mesh.model.vertices.get(v).is_some_and(|p| p[2] > 0.3)))
+        .map(|(f, _)| *f)
+        .collect();
+    mesh.selection.faces.extend(front);
+    assert!(mesh.subdivide_selection().is_ok());
+    assert!(mesh.model.faces.values().all(|c| c.len() <= 4), "only quads and triangles");
+    assert!(edge_uses(&mesh).values().all(|n| *n == 2), "no cracks");
+    mesh.selection.vertices = mesh.model.vertices.keys().copied().collect();
+    assert!(mesh.smooth_selection(0.5, 3).is_ok());
+    let worst = max_warp(&mesh);
+    let mut plain = primitives::uv_sphere(0.5, 24, 16).unwrap_or_default();
+    plain.selection.faces = plain.model.faces.keys().copied().collect();
+    assert!(plain.subdivide_selection().is_ok());
+    plain.selection.vertices = plain.model.vertices.keys().copied().collect();
+    assert!(plain.smooth_selection(0.5, 3).is_ok());
+    let base = max_warp(&plain);
+    assert!(worst <= base * 1.5 + 1e-3, "a partly subdivided sphere warps no worse than a wholly subdivided one: {worst} vs {base}");
+}
+
+/// The worst quad warp: the fourth corner's distance from the plane of the
+/// first three, over the face's size.
+fn max_warp(mesh: &genos_meshkernel::Mesh) -> f64 {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let warp = |corners: &Vec<u64>| -> f64 {
+        let pts: Vec<[f64; 3]> =
+            corners.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect();
+        if pts.len() < 4 {
+            return 0.0;
+        }
+        let (side, diag) = (sub(pts[1], pts[0]), sub(pts[2], pts[0]));
+        let normal = [
+            side[1] * diag[2] - side[2] * diag[1],
+            side[2] * diag[0] - side[0] * diag[2],
+            side[0] * diag[1] - side[1] * diag[0],
+        ];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let off = dot(sub(pts[3], pts[0]), normal).abs() / dot(normal, normal).sqrt().max(1e-12);
+        off / dot(diag, diag).sqrt().max(1e-12)
+    };
+    mesh.model.faces.values().map(warp).fold(0.0, f64::max)
 }
