@@ -21,6 +21,16 @@ The mesh tools are a deterministic modelling kit. You work the way an artist wor
 3. **Act.** Use an op on the selection: move, scale, rotate (pivot, proportional radius and falloff), extrude, inset, bevel, loop cut, bridge, fill, symmetrize, shrink or fatten, smooth, or the deforms and `brush`.
 4. **Evaluate.** Rescore (see `mesh-hill-climb`), render, critique (see `mesh-critique`), then keep the change or undo it.
 
+## Thin attached features: ears, flaps
+
+Recipe proven on the ear1 benchmark (`/workspace/ge-live/ear/RESULT.md`):
+1. Build the flap as its own sheet: `add_primitive` (half uv_sphere), `loop_to_outline` with `relax` onto the reference outline, `select_shear` for flare, proportional `select_move` for cupping, `select_solidify` for thickness. Never cap a plate onto a full ring cut in the head (every rim fuses: a blob).
+2. Join only at the root: delete a patch on the flap's back and a matching hole in the head, then `loop_bridge`.
+3. Resolution first: `select_subdivide` to about 2 mm before a rolled rim and about 1 mm before fine folds, then `layer_along` (probe the path points first), then taubin to remove ledges.
+4. Scale the whole part about a root pivot to hit the reference size.
+5. Clean the join: taubin on the band, then `select_smooth_curve` (0.5, 25-30) on each bridge loop, last. Isolate bridge loops with `select by ids` (edges); `select by loop` stops at poles.
+6. Measure, don't eyeball: `pole_report`, `loop_report`, `feature_compare`, a wire close-up, and a numeric rim-to-head gap per sector.
+
 ## Selection pitfalls seen in live sessions
 
 - **Selecting by normal catches more than you meant.** "Faces facing up" on a body also takes the tops of the arms and shoulders. Intersect the normal selection with a box around the region you meant: `op: intersect`.
