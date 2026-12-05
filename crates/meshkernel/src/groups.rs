@@ -579,8 +579,6 @@ impl Mesh {
         }
     }
 
-    /// Tint `rgb`
-
     /// Tint `rgb` (a rendered view) with up to any number of groups, three per
     /// raster pass, each in its own colour scaled by vertex weight. Returns
     /// the legend, name to hex colour.
