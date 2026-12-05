@@ -261,16 +261,23 @@ impl Mesh {
     /// edge that is not a quad, or a cut refused.
     pub fn offset_loop_cut(&mut self, offset: f64, world: bool) -> Result<Change, String> {
         if !(offset > 0.0 && (world || offset < 0.5)) {
-            return Err("the offset is above 0, and below 0.5 as a fraction of the neighbouring edge".into());
+            return Err(
+                "the offset is above 0, and below 0.5 as a fraction of the neighbouring edge"
+                    .into(),
+            );
         }
         if self.selection.edges.len() != 1 {
-            return Err(format!("offset loop cut needs one selected edge, not {}", self.selection.edges.len()));
+            return Err(format!(
+                "offset loop cut needs one selected edge, not {}",
+                self.selection.edges.len()
+            ));
         }
         let [a, b] = *self.selection.edges.iter().next().ok_or("no edge")?;
         let mut sides: Vec<u64> = Vec::new();
         for corners in self.model.faces.values() {
             let n = corners.len();
-            let Some(i) = (0..n).find(|i| key(corners[*i], corners[(*i + 1) % n]) == key(a, b)) else {
+            let Some(i) = (0..n).find(|i| key(corners[*i], corners[(*i + 1) % n]) == key(a, b))
+            else {
                 continue;
             };
             if n != 4 {
@@ -279,7 +286,11 @@ impl Mesh {
             // The corner after the edge's far end is joined to `a` by the
             // neighbouring edge when the edge runs a to b, or is `a`'s
             // other neighbour when it runs b to a.
-            let across = if corners[i] == a { corners[(i + 3) % n] } else { corners[(i + 2) % n] };
+            let across = if corners[i] == a {
+                corners[(i + 3) % n]
+            } else {
+                corners[(i + 2) % n]
+            };
             sides.push(across);
         }
         if sides.is_empty() {
@@ -289,11 +300,16 @@ impl Mesh {
         let mut fresh = BTreeSet::new();
         for across in sides {
             if !self.all_edges().contains(&key(a, across)) {
-                return Err("the first cut changed the neighbouring edge; cut the sides one at a time".into());
+                return Err(
+                    "the first cut changed the neighbouring edge; cut the sides one at a time"
+                        .into(),
+                );
             }
             let t = if world {
                 let at = |v: u64| self.model.vertices.get(&v).copied().unwrap_or([0.0; 3]);
-                offset / crate::vec3::length(crate::vec3::sub(at(a), at(across))).max(f64::MIN_POSITIVE)
+                offset
+                    / crate::vec3::length(crate::vec3::sub(at(a), at(across)))
+                        .max(f64::MIN_POSITIVE)
             } else {
                 offset
             };

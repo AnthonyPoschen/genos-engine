@@ -64,7 +64,9 @@ fn normal(at: &BTreeMap<u64, V3>, tri: [u64; 3]) -> V3 {
 /// Shape of a triangle: twice its area over its longest edge squared
 /// (0.87 equilateral, 0 for three points on a line).
 fn shape(at: &BTreeMap<u64, V3>, tri: [u64; 3]) -> f64 {
-    let longest = (0..3).map(|k| length(sub(at[&tri[k]], at[&tri[(k + 1) % 3]]))).fold(0.0, f64::max);
+    let longest = (0..3)
+        .map(|k| length(sub(at[&tri[k]], at[&tri[(k + 1) % 3]])))
+        .fold(0.0, f64::max);
     if longest <= 0.0 {
         return 0.0;
     }
@@ -98,21 +100,43 @@ impl Mesh {
     /// # Errors
     /// No faces selected, nothing left after protection, a bad length or
     /// zero iterations.
-    #[expect(clippy::too_many_lines, reason = "one remesh loop: split, collapse, flip, relax, then write back")]
-    #[expect(clippy::many_single_char_names, reason = "a, b, c, d name the corners round a flipped edge, as in the papers")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one remesh loop: split, collapse, flip, relax, then write back"
+    )]
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "a, b, c, d name the corners round a flipped edge, as in the papers"
+    )]
     pub fn region_remesh(&mut self, ask: &RemeshAsk) -> Result<RemeshDone, String> {
         if !(ask.length >= 0.0 && ask.length.is_finite()) || ask.iterations == 0 {
-            return Err("length is 0 (the region's mean) or more, and iterations at least 1".into());
+            return Err(
+                "length is 0 (the region's mean) or more, and iterations at least 1".into(),
+            );
         }
         let picked: BTreeSet<u64> = if self.selection.faces.is_empty() {
-            self.model.faces.iter().filter(|(_, c)| c.iter().all(|v| self.selection.vertices.contains(v))).map(|(id, _)| *id).collect()
+            self.model
+                .faces
+                .iter()
+                .filter(|(_, c)| c.iter().all(|v| self.selection.vertices.contains(v)))
+                .map(|(id, _)| *id)
+                .collect()
         } else {
             self.selection.faces.clone()
         };
         if picked.is_empty() {
             return Err("select the faces to remesh".into());
         }
-        let region: BTreeSet<u64> = picked.iter().copied().filter(|id| self.model.faces.get(id).is_some_and(|c| !c.iter().any(|v| ask.protect.contains(v)))).collect();
+        let region: BTreeSet<u64> = picked
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.model
+                    .faces
+                    .get(id)
+                    .is_some_and(|c| !c.iter().any(|v| ask.protect.contains(v)))
+            })
+            .collect();
         let protected_faces = picked.len() - region.len();
         if region.is_empty() {
             return Err("every selected face touches a protected vertex".into());
@@ -150,19 +174,39 @@ impl Mesh {
             // with corners in a straight run (left by an edge split) fans
             // from a corner off the run and gives no flat triangle.
             let n = c.len();
-            let fan = |start: usize| -> Vec<[u64; 3]> { (1..n - 1).map(|k| [c[start], c[(start + k) % n], c[(start + k + 1) % n]]).collect() };
+            let fan = |start: usize| -> Vec<[u64; 3]> {
+                (1..n - 1)
+                    .map(|k| [c[start], c[(start + k) % n], c[(start + k + 1) % n]])
+                    .collect()
+            };
             let best = (0..n)
                 .max_by(|x, y| {
-                    let worst = |i: usize| fan(i).iter().map(|t| shape(&pos, *t)).fold(f64::INFINITY, f64::min);
+                    let worst = |i: usize| {
+                        fan(i)
+                            .iter()
+                            .map(|t| shape(&pos, *t))
+                            .fold(f64::INFINITY, f64::min)
+                    };
                     worst(*x).total_cmp(&worst(*y))
                 })
                 .unwrap_or(0);
             tris.extend(fan(best));
         }
         let held_vertices = pos.keys().filter(|v| held.contains(v)).count();
-        let reference: Vec<[V3; 3]> = tris.iter().map(|t| [pos[&t[0]], pos[&t[1]], pos[&t[2]]]).collect();
+        let reference: Vec<[V3; 3]> = tris
+            .iter()
+            .map(|t| [pos[&t[0]], pos[&t[1]], pos[&t[2]]])
+            .collect();
         let edges0 = edge_map(&tris);
-        let target = if ask.length > 0.0 { ask.length } else { edges0.keys().map(|e| length(sub(pos[&e[0]], pos[&e[1]]))).sum::<f64>() / f(edges0.len().max(1)) };
+        let target = if ask.length > 0.0 {
+            ask.length
+        } else {
+            edges0
+                .keys()
+                .map(|e| length(sub(pos[&e[0]], pos[&e[1]])))
+                .sum::<f64>()
+                / f(edges0.len().max(1))
+        };
         let (high, low) = (target * 4.0 / 3.0, target * 0.8);
         let mut source: BTreeMap<u64, u64> = BTreeMap::new();
         let (mut splits, mut collapses, mut flips) = (0, 0, 0);
@@ -173,7 +217,12 @@ impl Mesh {
             // in a pass waits for the next.
             for _ in 0..32 {
                 let em = edge_map(&tris);
-                let mut long: Vec<([u64; 2], f64)> = em.iter().filter(|(_, ts)| ts.len() == 2).map(|(e, _)| (*e, length(sub(pos[&e[0]], pos[&e[1]])))).filter(|(_, d)| *d > high).collect();
+                let mut long: Vec<([u64; 2], f64)> = em
+                    .iter()
+                    .filter(|(_, ts)| ts.len() == 2)
+                    .map(|(e, _)| (*e, length(sub(pos[&e[0]], pos[&e[1]]))))
+                    .filter(|(_, d)| *d > high)
+                    .collect();
                 if long.is_empty() {
                     break;
                 }
@@ -182,7 +231,10 @@ impl Mesh {
                 for (e, _) in long {
                     let ts = &em[&e];
                     // Splitting beside a thin triangle only makes two more.
-                    if ts.iter().any(|t| dirty.contains(t) || shape(&pos, tris[*t]) < SHAPE) {
+                    if ts
+                        .iter()
+                        .any(|t| dirty.contains(t) || shape(&pos, tris[*t]) < SHAPE)
+                    {
                         continue;
                     }
                     let (a, b) = (e[0], e[1]);
@@ -192,7 +244,9 @@ impl Mesh {
                     source.insert(m, if held.contains(&a) { b } else { a });
                     for &ti in ts {
                         let t = tris[ti];
-                        let k = (0..3).find(|k| ek(t[*k], t[(*k + 1) % 3]) == e).unwrap_or(0);
+                        let k = (0..3)
+                            .find(|k| ek(t[*k], t[(*k + 1) % 3]) == e)
+                            .unwrap_or(0);
                         let (p, q, r) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
                         tris[ti] = [p, m, r];
                         dirty.insert(ti);
@@ -212,7 +266,12 @@ impl Mesh {
                         around.entry(*v).or_default().push(i);
                     }
                 }
-                let mut short: Vec<([u64; 2], f64)> = em.iter().filter(|(_, ts)| ts.len() == 2).map(|(e, _)| (*e, length(sub(pos[&e[0]], pos[&e[1]])))).filter(|(e, d)| *d < low && !(held.contains(&e[0]) && held.contains(&e[1]))).collect();
+                let mut short: Vec<([u64; 2], f64)> = em
+                    .iter()
+                    .filter(|(_, ts)| ts.len() == 2)
+                    .map(|(e, _)| (*e, length(sub(pos[&e[0]], pos[&e[1]]))))
+                    .filter(|(e, d)| *d < low && !(held.contains(&e[0]) && held.contains(&e[1])))
+                    .collect();
                 short.sort_by(|x, y| x.1.total_cmp(&y.1));
                 let mut dirty: BTreeSet<u64> = BTreeSet::new();
                 let mut dead: BTreeSet<usize> = BTreeSet::new();
@@ -222,9 +281,26 @@ impl Mesh {
                         continue;
                     }
                     // Keep the held end; else the lower id, at the midpoint.
-                    let (keep, gone) = if held.contains(&e[1]) { (e[1], e[0]) } else { (e[0], e[1]) };
-                    let at = if held.contains(&keep) { pos[&keep] } else { lerp(pos[&keep], pos[&gone], 0.5) };
-                    let ring = |v: u64| -> BTreeSet<u64> { around.get(&v).into_iter().flatten().filter(|i| !dead.contains(i)).flat_map(|i| tris[*i]).filter(|x| *x != v).collect() };
+                    let (keep, gone) = if held.contains(&e[1]) {
+                        (e[1], e[0])
+                    } else {
+                        (e[0], e[1])
+                    };
+                    let at = if held.contains(&keep) {
+                        pos[&keep]
+                    } else {
+                        lerp(pos[&keep], pos[&gone], 0.5)
+                    };
+                    let ring = |v: u64| -> BTreeSet<u64> {
+                        around
+                            .get(&v)
+                            .into_iter()
+                            .flatten()
+                            .filter(|i| !dead.contains(i))
+                            .flat_map(|i| tris[*i])
+                            .filter(|x| *x != v)
+                            .collect()
+                    };
                     let (rk, rg) = (ring(keep), ring(gone));
                     if rk.intersection(&rg).count() != 2 {
                         continue;
@@ -232,14 +308,21 @@ impl Mesh {
                     let mut trial = pos.clone();
                     trial.insert(keep, at);
                     let mut ok = true;
-                    for i in around.get(&keep).into_iter().flatten().chain(around.get(&gone).into_iter().flatten()) {
+                    for i in around
+                        .get(&keep)
+                        .into_iter()
+                        .flatten()
+                        .chain(around.get(&gone).into_iter().flatten())
+                    {
                         let t = tris[*i];
                         if dead.contains(i) || (t.contains(&gone) && t.contains(&keep)) {
                             continue;
                         }
                         let new: [u64; 3] = t.map(|v| if v == gone { keep } else { v });
                         let (n0, n1) = (normal(&pos, t), normal(&trial, new));
-                        let long = new.iter().any(|v| *v != keep && length(sub(trial[v], at)) > high);
+                        let long = new
+                            .iter()
+                            .any(|v| *v != keep && length(sub(trial[v], at)) > high);
                         let thin = shape(&trial, new) < SHAPE;
                         if dot(n0, n1) <= 0.3 * length(n0) * length(n1) || long || thin {
                             ok = false;
@@ -288,7 +371,13 @@ impl Mesh {
                 *valence.entry(e[0]).or_default() += 1;
                 *valence.entry(e[1]).or_default() += 1;
             }
-            let dev = |v: u64, val: &BTreeMap<u64, i64>, d: i64| if held.contains(&v) { 0 } else { (val.get(&v).copied().unwrap_or(0) + d - 6).abs() };
+            let dev = |v: u64, val: &BTreeMap<u64, i64>, d: i64| {
+                if held.contains(&v) {
+                    0
+                } else {
+                    (val.get(&v).copied().unwrap_or(0) + d - 6).abs()
+                }
+            };
             let em = edge_map(&tris);
             let mut touched: BTreeSet<usize> = BTreeSet::new();
             for (e, ts) in &em {
@@ -301,21 +390,33 @@ impl Mesh {
                 if em.contains_key(&ek(c, d)) || c == d {
                     continue;
                 }
-                let before = dev(a, &valence, 0) + dev(b, &valence, 0) + dev(c, &valence, 0) + dev(d, &valence, 0);
-                let after = dev(a, &valence, -1) + dev(b, &valence, -1) + dev(c, &valence, 1) + dev(d, &valence, 1);
+                let before = dev(a, &valence, 0)
+                    + dev(b, &valence, 0)
+                    + dev(c, &valence, 0)
+                    + dev(d, &valence, 0);
+                let after = dev(a, &valence, -1)
+                    + dev(b, &valence, -1)
+                    + dev(c, &valence, 1)
+                    + dev(d, &valence, 1);
                 let thin_now = shape(&pos, t1).min(shape(&pos, t2)) < SHAPE;
                 if after >= before && !thin_now {
                     continue;
                 }
                 // Orient: t1 runs p→q with c opposite.
-                let k = (0..3).find(|k| ek(t1[*k], t1[(*k + 1) % 3]) == *e).unwrap_or(0);
+                let k = (0..3)
+                    .find(|k| ek(t1[*k], t1[(*k + 1) % 3]) == *e)
+                    .unwrap_or(0);
                 let (p, q) = (t1[k], t1[(k + 1) % 3]);
                 let (n1, n2) = ([p, d, c], [d, q, c]);
                 let old = add(normal(&pos, t1), normal(&pos, t2));
                 let (m1, m2) = (normal(&pos, n1), normal(&pos, n2));
                 let worst_old = shape(&pos, t1).min(shape(&pos, t2));
                 let worst_new = shape(&pos, n1).min(shape(&pos, n2));
-                if dot(m1, old) <= 0.0 || dot(m2, old) <= 0.0 || dot(m1, m2) <= 0.3 * length(m1) * length(m2) || (worst_new < SHAPE && worst_new <= worst_old) {
+                if dot(m1, old) <= 0.0
+                    || dot(m2, old) <= 0.0
+                    || dot(m1, m2) <= 0.3 * length(m1) * length(m2)
+                    || (worst_new < SHAPE && worst_new <= worst_old)
+                {
                     continue;
                 }
                 tris[ts[0]] = n1;
@@ -333,7 +434,9 @@ impl Mesh {
             for t in &tris {
                 let n = normal(&pos, *t);
                 for k in 0..3 {
-                    ring.entry(t[k]).or_default().extend([t[(k + 1) % 3], t[(k + 2) % 3]]);
+                    ring.entry(t[k])
+                        .or_default()
+                        .extend([t[(k + 1) % 3], t[(k + 2) % 3]]);
                     let e = vnormal.entry(t[k]).or_insert([0.0; 3]);
                     *e = add(*e, n);
                 }
@@ -343,7 +446,10 @@ impl Mesh {
                 if held.contains(v) || nb.is_empty() {
                     continue;
                 }
-                let c = scale(nb.iter().fold([0.0; 3], |s, u| add(s, pos[u])), 1.0 / f(nb.len()));
+                let c = scale(
+                    nb.iter().fold([0.0; 3], |s, u| add(s, pos[u])),
+                    1.0 / f(nb.len()),
+                );
                 let delta = sub(c, pos[v]);
                 let step = if ask.project {
                     let n = unit(vnormal[v]).unwrap_or([0.0; 3]);
@@ -353,7 +459,11 @@ impl Mesh {
                 };
                 let mut q = add(pos[v], scale(step, 0.5));
                 if ask.project {
-                    q = reference.iter().map(|tri| closest_on_triangle(q, *tri)).min_by(|x, y| length(sub(*x, q)).total_cmp(&length(sub(*y, q)))).unwrap_or(q);
+                    q = reference
+                        .iter()
+                        .map(|tri| closest_on_triangle(q, *tri))
+                        .min_by(|x, y| length(sub(*x, q)).total_cmp(&length(sub(*y, q))))
+                        .unwrap_or(q);
                 }
                 // Keep the move only if no triangle round it turns over or
                 // goes thin.
@@ -389,7 +499,11 @@ impl Mesh {
         }
         // New vertices take their source's parts and weights, in order of
         // creation so a source made by a split is already mapped.
-        let fresh: Vec<u64> = in_use.iter().copied().filter(|v| !ids.contains_key(v)).collect();
+        let fresh: Vec<u64> = in_use
+            .iter()
+            .copied()
+            .filter(|v| !ids.contains_key(v))
+            .collect();
         for v in &fresh {
             let mut src = source.get(v).copied().unwrap_or(0);
             while let Some(s) = source.get(&src) {
@@ -399,17 +513,34 @@ impl Mesh {
                 src = *s;
             }
             let from = ids.get(&src).copied().unwrap_or(src);
-            let new = if self.model.vertices.contains_key(&from) { self.clone_vertex(from, pos[v]) } else { self.add_vertex(pos[v]) };
+            let new = if self.model.vertices.contains_key(&from) {
+                self.clone_vertex(from, pos[v])
+            } else {
+                self.add_vertex(pos[v])
+            };
             ids.insert(*v, new);
         }
         let mut added = BTreeSet::new();
         for t in &tris {
             added.insert(self.add_face(t.iter().map(|v| ids[v]).collect())?);
         }
-        let candidates: Vec<u64> = pos.keys().copied().filter(|v| self.model.vertices.contains_key(v)).collect();
+        let candidates: Vec<u64> = pos
+            .keys()
+            .copied()
+            .filter(|v| self.model.vertices.contains_key(v))
+            .collect();
         self.drop_loose(candidates);
         self.prune_selection();
         self.flush_faces(added);
-        Ok(RemeshDone { faces_before, faces_after: tris.len(), protected_faces, held_vertices, length: target, splits, collapses, flips })
+        Ok(RemeshDone {
+            faces_before,
+            faces_after: tris.len(),
+            protected_faces,
+            held_vertices,
+            length: target,
+            splits,
+            collapses,
+            flips,
+        })
     }
 }

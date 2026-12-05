@@ -52,7 +52,11 @@ impl Ripple {
 }
 
 fn cell_of(p: [f64; 3], size: f64) -> [i64; 3] {
-    let at = |v: f64| format!("{:.0}", (v / size).floor()).parse::<i64>().unwrap_or(0);
+    let at = |v: f64| {
+        format!("{:.0}", (v / size).floor())
+            .parse::<i64>()
+            .unwrap_or(0)
+    };
     [at(p[0]), at(p[1]), at(p[2])]
 }
 
@@ -62,12 +66,23 @@ impl Mesh {
     fn vertex_areas(&self) -> BTreeMap<u64, f64> {
         let mut areas: BTreeMap<u64, f64> = BTreeMap::new();
         for corners in self.model.faces.values() {
-            let Some(first) = corners.first().and_then(|v| self.model.vertices.get(v)) else { continue };
+            let Some(first) = corners.first().and_then(|v| self.model.vertices.get(v)) else {
+                continue;
+            };
             let mut total = 0.0;
             for k in 1..corners.len().saturating_sub(1) {
-                let (Some(b), Some(c)) = (self.model.vertices.get(&corners[k]), self.model.vertices.get(&corners[k + 1])) else { continue };
+                let (Some(b), Some(c)) = (
+                    self.model.vertices.get(&corners[k]),
+                    self.model.vertices.get(&corners[k + 1]),
+                ) else {
+                    continue;
+                };
                 let (e1, e2) = (sub(*b, *first), sub(*c, *first));
-                let cross = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+                let cross = [
+                    e1[1] * e2[2] - e1[2] * e2[1],
+                    e1[2] * e2[0] - e1[0] * e2[2],
+                    e1[0] * e2[1] - e1[1] * e2[0],
+                ];
                 total += 0.5 * dot(cross, cross).sqrt();
             }
             let share = total / f64::from(u32::try_from(corners.len().max(1)).unwrap_or(1));
@@ -92,7 +107,12 @@ impl Mesh {
     /// neighbourhood holds the crease. Left-out angles read 0 in
     /// `per_vertex` and are not in the summaries.
     #[must_use]
-    pub fn ripple_excluding(&self, scope: &BTreeSet<u64>, scales: &[f64], seeds: &BTreeSet<u64>) -> Ripple {
+    pub fn ripple_excluding(
+        &self,
+        scope: &BTreeSet<u64>,
+        scales: &[f64],
+        seeds: &BTreeSet<u64>,
+    ) -> Ripple {
         let every: BTreeSet<u64> = self.model.vertices.keys().copied().collect();
         let normals = self.normals_at(&every);
         let areas = self.vertex_areas();
@@ -105,14 +125,20 @@ impl Mesh {
         }
         let mut per_vertex: BTreeMap<u64, Vec<f64>> = BTreeMap::new();
         for v in scope {
-            let (Some(at), Some(normal)) = (self.model.vertices.get(v), normals.get(v)) else { continue };
+            let (Some(at), Some(normal)) = (self.model.vertices.get(v), normals.get(v)) else {
+                continue;
+            };
             let home = cell_of(*at, reach);
             let mut near: Vec<(f64, [f64; 3])> = Vec::new(); // distance, area-weighted normal
             for dx in -1..=1 {
                 for dy in -1..=1 {
                     for dz in -1..=1 {
-                        for u in grid.get(&[home[0] + dx, home[1] + dy, home[2] + dz]).map_or(&[][..], |l| &l[..]) {
-                            if let (Some(q), Some(m)) = (self.model.vertices.get(u), normals.get(u)) {
+                        for u in grid
+                            .get(&[home[0] + dx, home[1] + dy, home[2] + dz])
+                            .map_or(&[][..], |l| &l[..])
+                        {
+                            if let (Some(q), Some(m)) = (self.model.vertices.get(u), normals.get(u))
+                            {
                                 let gap = sub(*q, *at);
                                 let w = areas.get(u).copied().unwrap_or(0.0);
                                 near.push((dot(gap, gap).sqrt(), [m[0] * w, m[1] * w, m[2] * w]));
@@ -124,12 +150,20 @@ impl Mesh {
             let angles = scales
                 .iter()
                 .map(|r| {
-                    let sum = near.iter().filter(|(d, _)| d <= r).fold([0.0; 3], |a, (_, m)| [a[0] + m[0], a[1] + m[1], a[2] + m[2]]);
+                    let sum = near
+                        .iter()
+                        .filter(|(d, _)| d <= r)
+                        .fold([0.0; 3], |a, (_, m)| {
+                            [a[0] + m[0], a[1] + m[1], a[2] + m[2]]
+                        });
                     let len = dot(sum, sum).sqrt();
                     if len < 1e-12 {
                         0.0
                     } else {
-                        (dot(*normal, sum) / len).clamp(-1.0, 1.0).acos().to_degrees()
+                        (dot(*normal, sum) / len)
+                            .clamp(-1.0, 1.0)
+                            .acos()
+                            .to_degrees()
                     }
                 })
                 .collect();
@@ -144,13 +178,18 @@ impl Mesh {
         let mut masked: BTreeMap<u64, Vec<bool>> = BTreeMap::new();
         if !seed_grid.is_empty() {
             for (v, angles) in &mut per_vertex {
-                let Some(at) = self.model.vertices.get(v) else { continue };
+                let Some(at) = self.model.vertices.get(v) else {
+                    continue;
+                };
                 let home = cell_of(*at, reach);
                 let mut nearest = f64::MAX;
                 for dx in -1..=1 {
                     for dy in -1..=1 {
                         for dz in -1..=1 {
-                            for q in seed_grid.get(&[home[0] + dx, home[1] + dy, home[2] + dz]).map_or(&[][..], |l| &l[..]) {
+                            for q in seed_grid
+                                .get(&[home[0] + dx, home[1] + dy, home[2] + dz])
+                                .map_or(&[][..], |l| &l[..])
+                            {
                                 let gap = sub(*q, *at);
                                 nearest = nearest.min(dot(gap, gap).sqrt());
                             }
@@ -177,12 +216,27 @@ impl Mesh {
                     .collect();
                 values.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let count = values.len();
-                let mean = values.iter().map(|x| x.0).sum::<f64>() / f64::from(u32::try_from(count.max(1)).unwrap_or(u32::MAX));
-                let p95 = values.get(count.saturating_sub(1) * 95 / 100).map_or(0.0, |x| x.0);
-                let worst = values.last().and_then(|(_, v)| self.model.vertices.get(v).map(|p| (*v, *p)));
-                ScaleSummary { scale: *scale, mean, p95, max: values.last().map_or(0.0, |x| x.0), worst, scored: count }
+                let mean = values.iter().map(|x| x.0).sum::<f64>()
+                    / f64::from(u32::try_from(count.max(1)).unwrap_or(u32::MAX));
+                let p95 = values
+                    .get(count.saturating_sub(1) * 95 / 100)
+                    .map_or(0.0, |x| x.0);
+                let worst = values
+                    .last()
+                    .and_then(|(_, v)| self.model.vertices.get(v).map(|p| (*v, *p)));
+                ScaleSummary {
+                    scale: *scale,
+                    mean,
+                    p95,
+                    max: values.last().map_or(0.0, |x| x.0),
+                    worst,
+                    scored: count,
+                }
             })
             .collect();
-        Ripple { scales: summary, per_vertex }
+        Ripple {
+            scales: summary,
+            per_vertex,
+        }
     }
 }

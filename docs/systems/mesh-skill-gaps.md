@@ -760,3 +760,26 @@ tool missed, (d) tool not doing what it claims.
   caruncle 1.1 mm in, a wider rim arc and a centred caruncle all kept a
   153–158° jag, the last with 7 folds; all undone. (b: no tool resamples
   a chain or splits a ring where it faces its partner's ends)
+- **Lid-margin jag gate (11:10 AM AEDT):** the eye gate now measures the
+  lid-margin arcs only, leaving out the caruncle bridge strip (boxes
+  x < -27.5 mm left, x > 26.5 mm right): left n29 jag p95/max 51/54°
+  (worst at the outer corner, -46.6 mm), right n36 29/30°. Same on q1 and
+  q5/q6, so the caruncle work did not touch the lid margins; the full-rim
+  number (77–91/167–169°) is the logged bridge hairpin.
+- **Jaw spans and cheek/jaw lump, q6 (11:40 AM AEDT):** `conform_warp`
+  took no span target, so a warp for two jaw spans moved the whole
+  outline. (b: added `spans`, which holds every sample outside the named
+  spans.) Whole-volume warp on head-f with `spans: [jaw-l, jaw-r]`: jaw-r
+  -8.7 → 2.1 mm, jaw-l 7.1 → 5.4 mm, chin-l 3.5 → 2.5, front p95 4.8 → 4.4,
+  side unchanged (2.1/2.7). It deepened an existing crease under each
+  cheek mass to 9 folds (4 mm ripple 123°). A width table per height and
+  depth (measure script) showed the lump as a cheek mass with a valley
+  10 mm deep between it and the ear root, ending in an undercut at the
+  jaw. Band smooth (30 mm, laplacian, fade) over the valley on each side,
+  a 4 mm proportional push of the left cheek mass, and 20 mm smooths of
+  the creases: folds 0 there, whole-mesh folds 294 → 245, ripple
+  4 mm 47.5 → 23.5°, 8 mm 52.1 → 32.6°, front right-lower 11.5 → 5.8.
+  Renders `A9-sideL`, `A9-sideR`: the crease is a soft dimple now; the
+  cheek still reads fuller than the jaw below it. (a: smoothing only
+  softens a lump; nothing reshapes a mass to a target profile across a
+  band)

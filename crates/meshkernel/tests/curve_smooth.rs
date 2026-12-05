@@ -74,9 +74,22 @@ fn a_jagged_hole_rim_becomes_round_and_keeps_its_size() {
 /// spike's face (as where a bridge meets a rim), plus a skin vertex q.
 fn spiked() -> (genos_meshkernel::Mesh, [u64; 6]) {
     let mut m = genos_meshkernel::Mesh::new();
-    let ids = [[-2.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, -1.0]].map(|p| m.add_vertex(p));
+    let ids = [
+        [-2.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0],
+    ]
+    .map(|p| m.add_vertex(p));
     let [p0, p1, p2, p3, p4, q] = ids;
-    for f in [vec![p1, p2, p3], vec![p1, p3, q], vec![p0, p1, q], vec![p3, p4, q]] {
+    for f in [
+        vec![p1, p2, p3],
+        vec![p1, p3, q],
+        vec![p0, p1, q],
+        vec![p3, p4, q],
+    ] {
         m.add_face(f).unwrap_or_default();
     }
     m.selection.vertices = [p0, p1, p2, p3, p4].into_iter().collect();
@@ -88,11 +101,20 @@ fn along_the_boundary_a_rim_vertex_with_an_edge_across_still_moves() {
     let (mut held, ids) = spiked();
     let p1 = held.model.vertices[&ids[1]];
     assert!(held.smooth_curve(0.5, 2).is_ok());
-    assert_eq!(held.model.vertices[&ids[1]], p1, "without boundary, p1 has three chain neighbours and is held");
+    assert_eq!(
+        held.model.vertices[&ids[1]], p1,
+        "without boundary, p1 has three chain neighbours and is held"
+    );
     let (mut free, _) = spiked();
     assert!(free.smooth_curve_along(0.5, 2, true, 0.0).is_ok());
-    assert_ne!(free.model.vertices[&ids[1]], p1, "along the boundary p1 has two and moves");
-    assert!(free.model.vertices[&ids[2]][2] < 1.0, "the spike comes down");
+    assert_ne!(
+        free.model.vertices[&ids[1]], p1,
+        "along the boundary p1 has two and moves"
+    );
+    assert!(
+        free.model.vertices[&ids[2]][2] < 1.0,
+        "the spike comes down"
+    );
 }
 
 #[test]
@@ -104,7 +126,10 @@ fn carry_moves_the_skin_beside_the_rim_by_a_share_of_its_move() {
     // q's nearest moved rim vertex is p1 (or p3), which went up toward the
     // spike; q follows it by less than p1 moved.
     let rise = moved[2] - q[2];
-    assert!(rise > 0.0 && rise < m.model.vertices[&ids[1]][2], "q follows p1 by a share: {moved:?}");
+    assert!(
+        rise > 0.0 && rise < m.model.vertices[&ids[1]][2],
+        "q follows p1 by a share: {moved:?}"
+    );
     let (mut none, _) = spiked();
     assert!(none.smooth_curve_along(0.5, 2, true, 0.0).is_ok());
     assert_eq!(none.model.vertices[&ids[5]], q, "no carry, no skin move");

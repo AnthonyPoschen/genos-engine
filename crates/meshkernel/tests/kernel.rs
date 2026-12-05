@@ -14,10 +14,17 @@ fn clean(mesh: &Mesh) -> Topology {
 fn volume(mesh: &Mesh) -> f64 {
     let mut total = 0.0;
     for corners in mesh.model.faces.values() {
-        let p: Vec<[f64; 3]> = corners.iter().filter_map(|c| mesh.model.vertices.get(c).copied()).collect();
+        let p: Vec<[f64; 3]> = corners
+            .iter()
+            .filter_map(|c| mesh.model.vertices.get(c).copied())
+            .collect();
         for k in 1..p.len() - 1 {
             let (a, b, c) = (p[0], p[k], p[k + 1]);
-            let cross = [b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2], b[0] * c[1] - b[1] * c[0]];
+            let cross = [
+                b[1] * c[2] - b[2] * c[1],
+                b[2] * c[0] - b[0] * c[2],
+                b[0] * c[1] - b[1] * c[0],
+            ];
             total += (a[0] * cross[0] + a[1] * cross[1] + a[2] * cross[2]) / 6.0;
         }
     }
@@ -52,8 +59,14 @@ fn a_grid_is_one_open_loop_facing_up() {
     assert_eq!(found.boundary_loops, 1);
     assert_eq!(found.inconsistent_winding.len(), 0);
     let up = plane.model.faces.values().all(|c| {
-        let p: Vec<[f64; 3]> = c.iter().filter_map(|id| plane.model.vertices.get(id).copied()).collect();
-        let (u, v) = ([p[1][0] - p[0][0], p[1][2] - p[0][2]], [p[2][0] - p[1][0], p[2][2] - p[1][2]]);
+        let p: Vec<[f64; 3]> = c
+            .iter()
+            .filter_map(|id| plane.model.vertices.get(id).copied())
+            .collect();
+        let (u, v) = (
+            [p[1][0] - p[0][0], p[1][2] - p[0][2]],
+            [p[2][0] - p[1][0], p[2][2] - p[1][2]],
+        );
         u[1] * v[0] - u[0] * v[1] > 0.0
     });
     assert!(up);
@@ -92,7 +105,11 @@ fn extruding_a_region_walls_only_its_boundary() {
     assert_eq!(change.added_vertices.len(), 6);
     let found = check(&plane.model);
     assert_eq!(found.boundary_loops, 1);
-    assert!(found.failures().iter().all(|f| f.contains("boundary")), "{:?}", found.failures());
+    assert!(
+        found.failures().iter().all(|f| f.contains("boundary")),
+        "{:?}",
+        found.failures()
+    );
 }
 
 #[test]
@@ -131,7 +148,13 @@ fn deleting_a_face_opens_one_loop_and_a_lone_vertex_goes_too() {
     assert_eq!(change.removed_vertices.len(), 0);
     assert_eq!(check(&cube.model).boundary_loops, 1);
     let mut ball = primitives::uv_sphere(1.0, 8, 4).unwrap_or_default();
-    let pole: Vec<u64> = ball.model.faces.iter().filter(|(_, c)| c.len() == 3 && c[0] == 1).map(|(id, _)| *id).collect();
+    let pole: Vec<u64> = ball
+        .model
+        .faces
+        .iter()
+        .filter(|(_, c)| c.len() == 3 && c[0] == 1)
+        .map(|(id, _)| *id)
+        .collect();
     assert_eq!(pole.len(), 8);
     let change = ball.delete_faces(&pole).unwrap_or_default();
     assert_eq!(change.removed_vertices, vec![1]);
@@ -153,7 +176,9 @@ fn welding_joins_two_grids_into_one_surface() {
     let mut left = primitives::grid(1.0, 1.0, 1, 1).unwrap_or_default();
     let mut right = primitives::grid(1.0, 1.0, 1, 1).unwrap_or_default();
     let ids: Vec<u64> = right.model.vertices.keys().copied().collect();
-    right.translate_vertices(&ids, [1.0, 0.0, 0.0]).unwrap_or_default();
+    right
+        .translate_vertices(&ids, [1.0, 0.0, 0.0])
+        .unwrap_or_default();
     left.append(&right);
     assert_eq!(check(&left.model).boundary_loops, 2);
     let change = left.weld(1e-6).unwrap_or_default();
@@ -181,12 +206,16 @@ fn welding_collapses_a_face_that_shrinks_to_a_line() {
 fn mirroring_half_a_grid_makes_a_whole_one_facing_the_same_way() {
     let mut half = primitives::grid(2.0, 2.0, 2, 2).unwrap_or_default();
     let ids: Vec<u64> = half.model.vertices.keys().copied().collect();
-    half.translate_vertices(&ids, [1.0, 0.0, 0.0]).unwrap_or_default();
+    half.translate_vertices(&ids, [1.0, 0.0, 0.0])
+        .unwrap_or_default();
     let change = half.mirror(0, 1e-6).unwrap_or_default();
     assert_eq!(change.added_faces.len(), 4);
     assert_eq!(change.added_vertices.len(), 6);
     let found = check(&half.model);
-    assert_eq!((found.boundary_loops, found.faces, found.vertices), (1, 8, 15));
+    assert_eq!(
+        (found.boundary_loops, found.faces, found.vertices),
+        (1, 8, 15)
+    );
     assert_eq!(found.inconsistent_winding.len(), 0);
     assert_eq!(found.duplicate_faces.len(), 0);
 }
@@ -238,7 +267,13 @@ fn skin_weights_follow_a_vertex_to_its_extruded_copy() {
     let mut cube = primitives::cuboid([1.0, 1.0, 1.0]).unwrap_or_default();
     let corners = cube.model.faces.get(&6).cloned().unwrap_or_default();
     for corner in &corners {
-        cube.model.weights.insert(*corner, vec![Influence { bone: "spine".into(), weight: 1.0 }]);
+        cube.model.weights.insert(
+            *corner,
+            vec![Influence {
+                bone: "spine".into(),
+                weight: 1.0,
+            }],
+        );
     }
     let change = cube.extrude_faces(&[6], 1.0).unwrap_or_default();
     for new in &change.added_vertices {
@@ -276,13 +311,24 @@ fn a_loop_cut_stops_where_the_surface_does() {
 #[test]
 fn a_loop_cut_carries_uvs_to_both_halves() {
     let mut quad = primitives::grid(1.0, 1.0, 1, 1).unwrap_or_default();
-    let uv = [(1, [0.0, 0.0]), (2, [0.0, 1.0]), (3, [1.0, 0.0]), (4, [1.0, 1.0])];
+    let uv = [
+        (1, [0.0, 0.0]),
+        (2, [0.0, 1.0]),
+        (3, [1.0, 0.0]),
+        (4, [1.0, 1.0]),
+    ];
     quad.model.uvs.insert(1, uv.iter().copied().collect());
     // Vertices 1 and 2 are the edge along z at x = -0.5.
     let change = quad.loop_cut([1, 3], 0.25).unwrap_or_default();
     assert_eq!(change.added_faces.len(), 1);
     for face in quad.model.faces.keys() {
-        assert_eq!(quad.model.uvs.get(face).map(std::collections::BTreeMap::len), Some(4));
+        assert_eq!(
+            quad.model
+                .uvs
+                .get(face)
+                .map(std::collections::BTreeMap::len),
+            Some(4)
+        );
     }
     let cut = change.added_vertices[0];
     let kept = quad.model.uvs.get(&1).and_then(|m| m.get(&cut)).copied();
@@ -294,7 +340,10 @@ fn a_loop_cut_refuses_triangles_a_missing_edge_and_a_bad_position() {
     let mut ball = primitives::uv_sphere(1.0, 8, 4).unwrap_or_default();
     let before = ball.clone();
     let ring_vertex = ball.model.faces.get(&1).map_or(0, |c| c[1]);
-    let err = ball.loop_cut([1, ring_vertex], 0.5).err().unwrap_or_default();
+    let err = ball
+        .loop_cut([1, ring_vertex], 0.5)
+        .err()
+        .unwrap_or_default();
     assert!(err.contains("quads only"), "{err}");
     assert!(ball.loop_cut([1, 9999], 0.5).is_err());
     assert!(ball.loop_cut([2, 3], 0.0).is_err());
@@ -328,20 +377,44 @@ fn weight_on(mesh: &Mesh, vertex: u64, bone: &str) -> f64 {
 #[test]
 fn a_loop_cut_blends_skin_weights_along_the_edge() {
     let mut cube = primitives::cuboid([1.0, 1.0, 1.0]).unwrap_or_default();
-    cube.add_bone("hip", None, [0.0, -0.5, 0.0], Some([0.0, 0.0, 0.0])).unwrap_or_default();
-    cube.add_bone("spine", Some("hip"), [0.0, 0.0, 0.0], Some([0.0, 0.5, 0.0])).unwrap_or_default();
+    cube.add_bone("hip", None, [0.0, -0.5, 0.0], Some([0.0, 0.0, 0.0]))
+        .unwrap_or_default();
+    cube.add_bone("spine", Some("hip"), [0.0, 0.0, 0.0], Some([0.0, 0.5, 0.0]))
+        .unwrap_or_default();
     // Bottom ring (y = -0.5): hip. Top ring (y = 0.5): spine.
-    let bottom: Vec<u64> = cube.model.vertices.iter().filter(|(_, p)| p[1] < 0.0).map(|(id, _)| *id).collect();
-    let top: Vec<u64> = cube.model.vertices.iter().filter(|(_, p)| p[1] > 0.0).map(|(id, _)| *id).collect();
-    cube.set_weights(&bottom, &[("hip".into(), 1.0)]).unwrap_or_default();
-    cube.set_weights(&top, &[("spine".into(), 1.0)]).unwrap_or_default();
+    let bottom: Vec<u64> = cube
+        .model
+        .vertices
+        .iter()
+        .filter(|(_, p)| p[1] < 0.0)
+        .map(|(id, _)| *id)
+        .collect();
+    let top: Vec<u64> = cube
+        .model
+        .vertices
+        .iter()
+        .filter(|(_, p)| p[1] > 0.0)
+        .map(|(id, _)| *id)
+        .collect();
+    cube.set_weights(&bottom, &[("hip".into(), 1.0)])
+        .unwrap_or_default();
+    cube.set_weights(&top, &[("spine".into(), 1.0)])
+        .unwrap_or_default();
     let t = 0.25;
     // Vertices 1 (bottom) and 4 (top) share a vertical edge of the cuboid.
     let change = cube.loop_cut([1, 4], t).unwrap_or_default();
     assert_ne!(change.added_vertices, Vec::<u64>::new());
     for new in &change.added_vertices {
-        assert!((weight_on(&cube, *new, "hip") - (1.0 - t)).abs() < 1e-9, "vertex {new} hip {}", weight_on(&cube, *new, "hip"));
-        assert!((weight_on(&cube, *new, "spine") - t).abs() < 1e-9, "vertex {new} spine {}", weight_on(&cube, *new, "spine"));
+        assert!(
+            (weight_on(&cube, *new, "hip") - (1.0 - t)).abs() < 1e-9,
+            "vertex {new} hip {}",
+            weight_on(&cube, *new, "hip")
+        );
+        assert!(
+            (weight_on(&cube, *new, "spine") - t).abs() < 1e-9,
+            "vertex {new} spine {}",
+            weight_on(&cube, *new, "spine")
+        );
     }
 }
 
@@ -354,8 +427,10 @@ fn a_loop_cut_blends_skin_weights_along_the_edge() {
 fn edits_on_a_rigged_cylinder_keep_every_used_vertex_weighted() {
     let rig = || {
         let mut mesh = primitives::cylinder(0.5, 2.0, 10).unwrap_or_default();
-        mesh.add_bone("hip", None, [0.0, -1.0, 0.0], Some([0.0, 0.0, 0.0])).unwrap_or_default();
-        mesh.add_bone("spine", Some("hip"), [0.0, 0.0, 0.0], Some([0.0, 1.0, 0.0])).unwrap_or_default();
+        mesh.add_bone("hip", None, [0.0, -1.0, 0.0], Some([0.0, 0.0, 0.0]))
+            .unwrap_or_default();
+        mesh.add_bone("spine", Some("hip"), [0.0, 0.0, 0.0], Some([0.0, 1.0, 0.0]))
+            .unwrap_or_default();
         mesh.auto_weights(&[], 2).unwrap_or_default();
         mesh
     };
@@ -395,7 +470,13 @@ fn edits_on_a_rigged_cylinder_keep_every_used_vertex_weighted() {
     assert_eq!(used_unweighted(&mesh), Vec::<u64>::new());
 
     let mut mesh = rig();
-    let corners = mesh.model.faces.get(&side(&mesh)).cloned().unwrap_or_default();
-    mesh.loop_cut([corners[0], corners[1]], 0.5).unwrap_or_default();
+    let corners = mesh
+        .model
+        .faces
+        .get(&side(&mesh))
+        .cloned()
+        .unwrap_or_default();
+    mesh.loop_cut([corners[0], corners[1]], 0.5)
+        .unwrap_or_default();
     assert_eq!(used_unweighted(&mesh), Vec::<u64>::new());
 }

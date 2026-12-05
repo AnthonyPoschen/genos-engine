@@ -11,7 +11,14 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 #[must_use]
 pub fn unique_temp_dir() -> PathBuf {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("genos-test-{}-{n}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+    let dir = std::env::temp_dir().join(
+        format!(
+            "genos-test-{}-{n}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )
+        .replace(['(', ')'], ""),
+    );
     let _ = std::fs::create_dir_all(&dir);
     dir
 }

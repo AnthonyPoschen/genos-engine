@@ -24,7 +24,11 @@ impl Factor {
     /// Factor the matrix of `size` rows whose entries are `entries`: `(row, column, value)` of
     /// one triangle of it, diagonal included, repeats added. `order[new]` is the old index.
     /// `None` when it is not positive definite.
-    pub(crate) fn new(size: usize, entries: &[(usize, usize, f64)], order: Vec<usize>) -> Option<Self> {
+    pub(crate) fn new(
+        size: usize,
+        entries: &[(usize, usize, f64)],
+        order: Vec<usize>,
+    ) -> Option<Self> {
         let mut place = vec![0; size];
         for (new, &old) in order.iter().enumerate() {
             place[old] = new;
@@ -102,7 +106,11 @@ impl Factor {
             }
             columns[k].insert(0, (k, diagonal.sqrt()));
         }
-        Some(Self { columns, order, place })
+        Some(Self {
+            columns,
+            order,
+            place,
+        })
     }
 
     /// Solve for `target` (in the old numbering).
@@ -131,11 +139,23 @@ impl Factor {
 pub(crate) fn dissect(position: &[[f64; 3]], adjacent: &[Vec<usize>]) -> Vec<usize> {
     let mut out = Vec::with_capacity(position.len());
     let mut side = vec![0_u8; position.len()];
-    split((0..position.len()).collect(), position, adjacent, &mut side, &mut out);
+    split(
+        (0..position.len()).collect(),
+        position,
+        adjacent,
+        &mut side,
+        &mut out,
+    );
     out
 }
 
-fn split(mut group: Vec<usize>, position: &[[f64; 3]], adjacent: &[Vec<usize>], side: &mut [u8], out: &mut Vec<usize>) {
+fn split(
+    mut group: Vec<usize>,
+    position: &[[f64; 3]],
+    adjacent: &[Vec<usize>],
+    side: &mut [u8],
+    out: &mut Vec<usize>,
+) {
     if group.len() <= 48 {
         out.extend(group);
         return;
@@ -147,8 +167,14 @@ fn split(mut group: Vec<usize>, position: &[[f64; 3]], adjacent: &[Vec<usize>], 
             high[axis] = high[axis].max(position[v][axis]);
         }
     }
-    let axis = (0..3).max_by(|&a, &b| (high[a] - low[a]).total_cmp(&(high[b] - low[b]))).unwrap_or(0);
-    group.sort_by(|&a, &b| position[a][axis].total_cmp(&position[b][axis]).then(a.cmp(&b)));
+    let axis = (0..3)
+        .max_by(|&a, &b| (high[a] - low[a]).total_cmp(&(high[b] - low[b])))
+        .unwrap_or(0);
+    group.sort_by(|&a, &b| {
+        position[a][axis]
+            .total_cmp(&position[b][axis])
+            .then(a.cmp(&b))
+    });
     let upper = group.split_off(group.len() / 2);
     for &v in &group {
         side[v] = 1;
@@ -156,7 +182,9 @@ fn split(mut group: Vec<usize>, position: &[[f64; 3]], adjacent: &[Vec<usize>], 
     for &v in &upper {
         side[v] = 2;
     }
-    let (cut, lower): (Vec<usize>, Vec<usize>) = group.iter().partition(|&&v| adjacent[v].iter().any(|&n| side[n] == 2));
+    let (cut, lower): (Vec<usize>, Vec<usize>) = group
+        .iter()
+        .partition(|&&v| adjacent[v].iter().any(|&n| side[n] == 2));
     for &v in group.iter().chain(&upper) {
         side[v] = 0;
     }
@@ -173,11 +201,16 @@ mod tests {
     type Grid = (Vec<(usize, usize, f64)>, Vec<[f64; 3]>, Vec<Vec<usize>>);
 
     fn grid(width: usize) -> Grid {
-        let (mut entries, mut position, mut adjacent) = (Vec::new(), Vec::new(), vec![Vec::new(); width * width]);
+        let (mut entries, mut position, mut adjacent) =
+            (Vec::new(), Vec::new(), vec![Vec::new(); width * width]);
         for y in 0..width {
             for x in 0..width {
                 let at = y * width + x;
-                position.push([f64::from(u32::try_from(x).unwrap_or(0)), f64::from(u32::try_from(y).unwrap_or(0)), 0.0]);
+                position.push([
+                    f64::from(u32::try_from(x).unwrap_or(0)),
+                    f64::from(u32::try_from(y).unwrap_or(0)),
+                    0.0,
+                ]);
                 entries.push((at, at, 5.0));
                 if x + 1 < width {
                     entries.push((at, at + 1, -1.0));
@@ -207,7 +240,9 @@ mod tests {
         let size = 31;
         let (entries, position, adjacent) = grid(size);
         let count = size * size;
-        let known: Vec<f64> = (0..count).map(|at| f64::from(u32::try_from(at % 17).unwrap_or(0)) - 8.0).collect();
+        let known: Vec<f64> = (0..count)
+            .map(|at| f64::from(u32::try_from(at % 17).unwrap_or(0)) - 8.0)
+            .collect();
         let mut target = vec![0.0; count];
         for &(row, column, value) in &entries {
             target[row] += value * known[column];
@@ -217,7 +252,11 @@ mod tests {
         }
         let factor = Factor::new(count, &entries, dissect(&position, &adjacent));
         let solved = factor.map_or_default(|f| f.solve(&target));
-        let worst = solved.iter().zip(&known).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        let worst = solved
+            .iter()
+            .zip(&known)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
         assert_eq!(solved.len(), count);
         assert!(worst < 1e-9, "worst error {worst:e}");
     }

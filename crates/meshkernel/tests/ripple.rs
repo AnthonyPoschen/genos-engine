@@ -3,7 +3,10 @@
 //! the stepped banding of per-row scale noise (what a noisy per-slice warp
 //! leaves) is flagged while the one-ring roughness misses it.
 
-#![allow(clippy::panic, reason = "a test helper that cannot build its fixture has nothing to assert")]
+#![allow(
+    clippy::panic,
+    reason = "a test helper that cannot build its fixture has nothing to assert"
+)]
 
 use std::collections::BTreeSet;
 
@@ -38,13 +41,24 @@ fn displace(mesh: &mut Mesh, f: impl Fn(f64) -> f64) {
 fn a_smooth_ellipsoid_passes() {
     let mesh = ellipsoid();
     let ripple = mesh.ripple(&all(&mesh), &SCALES);
-    assert!(ripple.index() < 3.0, "smooth ellipsoid index {} deg: {:?}", ripple.index(), ripple.scales);
+    assert!(
+        ripple.index() < 3.0,
+        "smooth ellipsoid index {} deg: {:?}",
+        ripple.index(),
+        ripple.scales
+    );
 }
 
 fn rippled(wavelength: f64, amplitude: f64) -> Mesh {
     let mut mesh = ellipsoid();
     // On the lower half only.
-    displace(&mut mesh, |y| if y < 0.0 { amplitude * (y * std::f64::consts::TAU / wavelength).sin() } else { 0.0 });
+    displace(&mut mesh, |y| {
+        if y < 0.0 {
+            amplitude * (y * std::f64::consts::TAU / wavelength).sin()
+        } else {
+            0.0
+        }
+    });
     mesh
 }
 
@@ -54,22 +68,48 @@ fn a_ripple_is_found_where_it_is_and_longer_ones_show_at_coarser_scales() {
     let long = rippled(0.040, 0.0016);
     for (name, mesh) in [("16 mm", &short), ("40 mm", &long)] {
         let ripple = mesh.ripple(&all(mesh), &SCALES);
-        assert!(ripple.index() > 4.0, "{name} ripple flagged: {}", ripple.index());
-        let at_finest = ripple.scales.iter().find(|s| s.p95 > 4.0).and_then(|s| s.worst).map(|(_, p)| p[1]);
+        assert!(
+            ripple.index() > 4.0,
+            "{name} ripple flagged: {}",
+            ripple.index()
+        );
+        let at_finest = ripple
+            .scales
+            .iter()
+            .find(|s| s.p95 > 4.0)
+            .and_then(|s| s.worst)
+            .map(|(_, p)| p[1]);
         assert!(at_finest.is_some_and(|y| y < 0.01), "{name}: the worst vertex at the finest flagged scale is on the rippled half: {at_finest:?}");
     }
-    let upper = all(&long).into_iter().filter(|v| long.model.vertices[v][1] > 0.05).collect();
-    assert!(long.ripple(&upper, &SCALES).index() < 3.0, "the smooth upper part stays clean");
-    let finest_short = short.ripple(&all(&short), &SCALES).finest_flagged(4.0).unwrap_or(1.0);
-    let finest_long = long.ripple(&all(&long), &SCALES).finest_flagged(4.0).unwrap_or(0.0);
-    assert!(finest_short <= 0.016 && finest_long >= 0.016, "16 mm shows from {finest_short}, 40 mm from {finest_long}");
+    let upper = all(&long)
+        .into_iter()
+        .filter(|v| long.model.vertices[v][1] > 0.05)
+        .collect();
+    assert!(
+        long.ripple(&upper, &SCALES).index() < 3.0,
+        "the smooth upper part stays clean"
+    );
+    let finest_short = short
+        .ripple(&all(&short), &SCALES)
+        .finest_flagged(4.0)
+        .unwrap_or(1.0);
+    let finest_long = long
+        .ripple(&all(&long), &SCALES)
+        .finest_flagged(4.0)
+        .unwrap_or(0.0);
+    assert!(
+        finest_short <= 0.016 && finest_long >= 0.016,
+        "16 mm shows from {finest_short}, 40 mm from {finest_long}"
+    );
 }
 
 #[test]
 fn smooth_banding_is_flagged_and_the_ring_roughness_misses_it() {
     let mut mesh = ellipsoid();
     let before_ring = mesh.roughness().values().copied().fold(0.0, f64::max);
-    displace(&mut mesh, |y| 0.0006 * (y * std::f64::consts::TAU / 0.024).sin());
+    displace(&mut mesh, |y| {
+        0.0006 * (y * std::f64::consts::TAU / 0.024).sin()
+    });
     let ripple = mesh.ripple(&all(&mesh), &SCALES);
     assert!(ripple.index() > 4.0, "banding flagged: {}", ripple.index());
     let ring = mesh.roughness().values().copied().fold(0.0, f64::max);
@@ -80,8 +120,17 @@ fn smooth_banding_is_flagged_and_the_ring_roughness_misses_it() {
 fn the_command_reports_banded_and_a_png() {
     let mut docs = Documents::new();
     docs.open("g", ellipsoid()).ok();
-    let run = |docs: &mut Documents, text: &str| docs.execute("g", "agent", &parse(text).unwrap_or(Value::Null), None);
+    let run = |docs: &mut Documents, text: &str| {
+        docs.execute("g", "agent", &parse(text).unwrap_or(Value::Null), None)
+    };
     let reply = run(&mut docs, r#"{"command":"ripple_report","all":true}"#).unwrap_or(Value::Null);
-    assert_eq!(reply.get("banded").and_then(Value::as_bool), Some(false), "{reply:?}");
-    assert!(run(&mut docs, r#"{"command":"ripple_report"}"#).is_err(), "no scope is refused");
+    assert_eq!(
+        reply.get("banded").and_then(Value::as_bool),
+        Some(false),
+        "{reply:?}"
+    );
+    assert!(
+        run(&mut docs, r#"{"command":"ripple_report"}"#).is_err(),
+        "no scope is refused"
+    );
 }

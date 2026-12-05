@@ -13,7 +13,8 @@ use crate::Mesh;
 
 /// Detail that depends on age or wear, to add last and on purpose.
 const LATE_DETAIL: [&str; 17] = [
-    "wrinkle", "fold", "bag", "sag", "crease", "crow", "furrow", "line", "jowl", "scar", "pore", "dent", "scratch", "wear", "chip", "rust", "scuff",
+    "wrinkle", "fold", "bag", "sag", "crease", "crow", "furrow", "line", "jowl", "scar", "pore",
+    "dent", "scratch", "wear", "chip", "rust", "scuff",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -45,8 +46,21 @@ impl Subject {
     /// Read a saved record.
     #[must_use]
     pub fn from_value(value: &Value) -> Self {
-        let text = |k: &str| value.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
-        Self { age: text("age"), build: text("build"), primary_ref: text("primary_ref"), source: text("source"), licence: text("licence"), notes: text("notes") }
+        let text = |k: &str| {
+            value
+                .get(k)
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        };
+        Self {
+            age: text("age"),
+            build: text("build"),
+            primary_ref: text("primary_ref"),
+            source: text("source"),
+            licence: text("licence"),
+            notes: text("notes"),
+        }
     }
 }
 
@@ -70,7 +84,9 @@ impl Mesh {
     pub fn is_primary_reference(&self, reference: &str) -> Option<bool> {
         self.subject.as_ref().map(|s| {
             let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_owned();
-            s.primary_ref.split(',').any(|p| base(p.trim()) == base(reference))
+            s.primary_ref
+                .split(',')
+                .any(|p| base(p.trim()) == base(reference))
         })
     }
 }

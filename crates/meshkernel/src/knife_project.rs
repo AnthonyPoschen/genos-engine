@@ -17,7 +17,13 @@ impl Mesh {
     /// # Errors
     /// Fewer than two outline points, a spacing that is not above zero, or
     /// fewer than two of the points reach the surface.
-    pub fn project_outline(&self, camera: &Camera, outline: &[[f64; 2]], closed: bool, spacing: f64) -> Result<Vec<V3>, String> {
+    pub fn project_outline(
+        &self,
+        camera: &Camera,
+        outline: &[[f64; 2]],
+        closed: bool,
+        spacing: f64,
+    ) -> Result<Vec<V3>, String> {
         if outline.len() < 2 {
             return Err("the outline needs at least two points".into());
         }
@@ -32,7 +38,9 @@ impl Mesh {
         let mut dense: Vec<[f64; 2]> = Vec::new();
         for pair in path.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            let steps = (length([b[0] - a[0], b[1] - a[1], 0.0]) / spacing).ceil().clamp(1.0, 2000.0);
+            let steps = (length([b[0] - a[0], b[1] - a[1], 0.0]) / spacing)
+                .ceil()
+                .clamp(1.0, 2000.0);
             let mut k = 0.0;
             while k < steps {
                 let t = k / steps;

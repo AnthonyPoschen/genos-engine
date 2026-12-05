@@ -468,7 +468,9 @@ impl Mesh {
         self.position(to)?;
         let mut around: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
         for e in self.all_edges() {
-            if !(allowed(e[0]) || e[0] == from || e[0] == to) || !(allowed(e[1]) || e[1] == from || e[1] == to) {
+            if !(allowed(e[0]) || e[0] == from || e[0] == to)
+                || !(allowed(e[1]) || e[1] == from || e[1] == to)
+            {
                 continue;
             }
             around.entry(e[0]).or_default().insert(e[1]);

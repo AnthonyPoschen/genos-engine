@@ -114,34 +114,63 @@ fn three_loop_cuts_space_evenly() {
 }
 
 fn select_edge(mesh: &mut Mesh, find: impl Fn([f64; 3], [f64; 3]) -> bool) {
-    let edge = mesh.all_edges().into_iter().find(|e| find(mesh.model.vertices[&e[0]], mesh.model.vertices[&e[1]]));
+    let edge = mesh
+        .all_edges()
+        .into_iter()
+        .find(|e| find(mesh.model.vertices[&e[0]], mesh.model.vertices[&e[1]]));
     mesh.set_select_mode(Mode::Edge);
-    mesh.apply_selection(SetOp::Set, BTreeSet::new(), edge.into_iter().collect(), BTreeSet::new());
+    mesh.apply_selection(
+        SetOp::Set,
+        BTreeSet::new(),
+        edge.into_iter().collect(),
+        BTreeSet::new(),
+    );
 }
 
 #[test]
 fn an_offset_loop_cut_holds_an_edge_between_two_support_loops() {
     let mut mesh = primitives::grid(1.0, 1.0, 10, 10).unwrap_or_default();
     // an interior edge along x, on the line z = 0.1
-    select_edge(&mut mesh, |a, b| near(a[2], 0.1) && near(b[2], 0.1) && (a[0] - b[0]).abs() > 0.05 && a[0].abs() < 0.2);
+    select_edge(&mut mesh, |a, b| {
+        near(a[2], 0.1) && near(b[2], 0.1) && (a[0] - b[0]).abs() > 0.05 && a[0].abs() < 0.2
+    });
     assert!(mesh.offset_loop_cut(0.2, false).is_ok());
     assert_eq!(mesh.model.vertices.len(), 121 + 22, "two loops of eleven");
-    let mut heights: Vec<f64> = mesh.selection.vertices.iter().map(|v| mesh.model.vertices[v][2] - 0.1).collect();
+    let mut heights: Vec<f64> = mesh
+        .selection
+        .vertices
+        .iter()
+        .map(|v| mesh.model.vertices[v][2] - 0.1)
+        .collect();
     heights.sort_by(f64::total_cmp);
     heights.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     assert_eq!(heights.len(), 2, "two lines: {heights:?}");
     let below = heights;
-    assert!(below.iter().all(|d| (d.abs() - 0.02).abs() < 1e-6), "0.02 each side: {below:?}");
+    assert!(
+        below.iter().all(|d| (d.abs() - 0.02).abs() < 1e-6),
+        "0.02 each side: {below:?}"
+    );
     assert!(below[0] * below[1] < 0.0, "one each side");
 }
 
 #[test]
 fn an_offset_in_world_units_and_a_border_edge_give_what_room_there_is() {
     let mut mesh = primitives::grid(1.0, 1.0, 10, 10).unwrap_or_default();
-    select_edge(&mut mesh, |a, b| near(a[2], 0.5) && near(b[2], 0.5) && (a[0] - b[0]).abs() > 0.05);
+    select_edge(&mut mesh, |a, b| {
+        near(a[2], 0.5) && near(b[2], 0.5) && (a[0] - b[0]).abs() > 0.05
+    });
     assert!(mesh.offset_loop_cut(0.03, true).is_ok());
-    assert_eq!(mesh.model.vertices.len(), 121 + 11, "one loop on the border side only");
-    let z: Vec<f64> = mesh.selection.vertices.iter().map(|v| mesh.model.vertices[v][2]).collect();
+    assert_eq!(
+        mesh.model.vertices.len(),
+        121 + 11,
+        "one loop on the border side only"
+    );
+    let z: Vec<f64> = mesh
+        .selection
+        .vertices
+        .iter()
+        .map(|v| mesh.model.vertices[v][2])
+        .collect();
     assert!(z.iter().all(|z| (z - 0.47).abs() < 1e-6), "{z:?}");
 }
 
@@ -152,7 +181,15 @@ fn a_bad_offset_or_selection_is_refused_and_leaves_the_mesh() {
     let before = mesh.model.vertices.len();
     assert!(mesh.offset_loop_cut(0.0, false).is_err());
     assert!(mesh.offset_loop_cut(0.7, false).is_err());
-    mesh.apply_selection(SetOp::Set, BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    assert!(mesh.offset_loop_cut(0.2, false).is_err(), "no edge selected");
+    mesh.apply_selection(
+        SetOp::Set,
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+    );
+    assert!(
+        mesh.offset_loop_cut(0.2, false).is_err(),
+        "no edge selected"
+    );
     assert_eq!(mesh.model.vertices.len(), before);
 }

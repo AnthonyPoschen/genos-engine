@@ -183,12 +183,18 @@ fn the_edge_of_a_subdivided_patch_has_no_ngons_and_stays_flat() {
         .model
         .faces
         .iter()
-        .filter(|(_, c)| c.iter().all(|v| mesh.model.vertices.get(v).is_some_and(|p| p[2] > 0.3)))
+        .filter(|(_, c)| {
+            c.iter()
+                .all(|v| mesh.model.vertices.get(v).is_some_and(|p| p[2] > 0.3))
+        })
         .map(|(f, _)| *f)
         .collect();
     mesh.selection.faces.extend(front);
     assert!(mesh.subdivide_selection().is_ok());
-    assert!(mesh.model.faces.values().all(|c| c.len() <= 4), "only quads and triangles");
+    assert!(
+        mesh.model.faces.values().all(|c| c.len() <= 4),
+        "only quads and triangles"
+    );
     assert!(edge_uses(&mesh).values().all(|n| *n == 2), "no cracks");
     mesh.selection.vertices = mesh.model.vertices.keys().copied().collect();
     assert!(mesh.smooth_selection(0.5, 3).is_ok());
@@ -216,8 +222,10 @@ fn the_edge_of_a_subdivided_patch_has_no_ngons_and_stays_flat() {
 fn max_warp(mesh: &genos_meshkernel::Mesh) -> f64 {
     let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let warp = |corners: &Vec<u64>| -> f64 {
-        let pts: Vec<[f64; 3]> =
-            corners.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect();
+        let pts: Vec<[f64; 3]> = corners
+            .iter()
+            .filter_map(|v| mesh.model.vertices.get(v).copied())
+            .collect();
         if pts.len() < 4 {
             return 0.0;
         }
@@ -244,7 +252,15 @@ fn a_face_split_on_opposite_edges_becomes_two_quads_not_a_fan() {
         .model
         .faces
         .iter()
-        .map(|(f, c)| (*f, c.iter().filter_map(|v| mesh.model.vertices.get(v)).map(|p| p[0]).sum::<f64>()))
+        .map(|(f, c)| {
+            (
+                *f,
+                c.iter()
+                    .filter_map(|v| mesh.model.vertices.get(v))
+                    .map(|p| p[0])
+                    .sum::<f64>(),
+            )
+        })
         .collect();
     faces.sort_by(|a, b| a.1.total_cmp(&b.1));
     assert_eq!(faces.len(), 3, "a row of three quads");
@@ -253,7 +269,10 @@ fn a_face_split_on_opposite_edges_becomes_two_quads_not_a_fan() {
     mesh.selection.faces.insert(faces[2].0);
     assert!(mesh.subdivide_selection().is_ok());
     assert!(edge_uses(&mesh).values().all(|n| *n <= 2), "no cracks");
-    assert!(mesh.model.faces.values().all(|c| c.len() == 4), "all quads: no fan triangles in the middle face");
+    assert!(
+        mesh.model.faces.values().all(|c| c.len() == 4),
+        "all quads: no fan triangles in the middle face"
+    );
     // Each selected quad adds 4 midpoints and a centre; the middle face
     // reuses two of those midpoints and gets no centre of its own.
     assert_eq!(mesh.model.vertices.len(), vertices_before + 2 * (4 + 1));
@@ -264,7 +283,10 @@ fn a_face_split_on_opposite_edges_becomes_two_quads_not_a_fan() {
 struct Lcg(u64);
 impl Lcg {
     fn next(&mut self) -> f64 {
-        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         f64::from(u32::try_from(self.0 >> 40).unwrap_or(0)) / f64::from(1_u32 << 24)
     }
 }
@@ -286,12 +308,25 @@ fn faults(mesh: &genos_meshkernel::Mesh) -> Vec<String> {
             }
             *held.entry(c[i]).or_insert(0) += 1;
         }
-        let pts: Vec<[f64; 3]> = c.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect();
+        let pts: Vec<[f64; 3]> = c
+            .iter()
+            .filter_map(|v| mesh.model.vertices.get(v).copied())
+            .collect();
         for i in 0..pts.len() {
-            let (before, here, after) = (pts[(i + pts.len() - 1) % pts.len()], pts[i], pts[(i + 1) % pts.len()]);
-            let back = [before[0] - here[0], before[1] - here[1], before[2] - here[2]];
+            let (before, here, after) = (
+                pts[(i + pts.len() - 1) % pts.len()],
+                pts[i],
+                pts[(i + 1) % pts.len()],
+            );
+            let back = [
+                before[0] - here[0],
+                before[1] - here[1],
+                before[2] - here[2],
+            ];
             let on = [after[0] - here[0], after[1] - here[1], after[2] - here[2]];
-            let len = ((back[0] * back[0] + back[1] * back[1] + back[2] * back[2]) * (on[0] * on[0] + on[1] * on[1] + on[2] * on[2])).sqrt();
+            let len = ((back[0] * back[0] + back[1] * back[1] + back[2] * back[2])
+                * (on[0] * on[0] + on[1] * on[1] + on[2] * on[2]))
+                .sqrt();
             if (back[0] * on[0] + back[1] * on[1] + back[2] * on[2]) / len.max(1e-18) < -0.985 {
                 out.push("a corner of 170 degrees or more".into());
             }
@@ -320,7 +355,13 @@ fn cube_sphere() -> genos_meshkernel::Mesh {
 
 fn mixed(rng: &mut Lcg) -> genos_meshkernel::Mesh {
     let mut mesh = primitives::uv_sphere(0.5, 20, 12).unwrap_or_default();
-    mesh.selection.faces = mesh.model.faces.keys().copied().filter(|_| rng.next() < 0.4).collect();
+    mesh.selection.faces = mesh
+        .model
+        .faces
+        .keys()
+        .copied()
+        .filter(|_| rng.next() < 0.4)
+        .collect();
     let _ = mesh.triangulate_selection();
     mesh
 }
@@ -338,7 +379,10 @@ fn random_partial_splits_keep_the_surface_clean() {
             1 => cube_sphere(),
             _ => mixed(&mut rng),
         };
-        assert!(faults(&mesh).is_empty(), "trial {trial}: the start mesh is clean");
+        assert!(
+            faults(&mesh).is_empty(),
+            "trial {trial}: the start mesh is clean"
+        );
         for round in 0..=(trial % 2) {
             let centre = [rng.next() - 0.5, rng.next() - 0.5, rng.next() - 0.5];
             let reach = 0.15 + 0.4 * rng.next();
@@ -348,10 +392,12 @@ fn random_partial_splits_keep_the_surface_clean() {
                 .faces
                 .iter()
                 .filter(|(_, c)| {
-                    c.iter().filter_map(|v| mesh.model.vertices.get(v)).any(|p| {
-                        let d = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
-                        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() < reach
-                    })
+                    c.iter()
+                        .filter_map(|v| mesh.model.vertices.get(v))
+                        .any(|p| {
+                            let d = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+                            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() < reach
+                        })
                 })
                 .map(|(f, _)| *f)
                 .filter(|_| rng.next() < density)

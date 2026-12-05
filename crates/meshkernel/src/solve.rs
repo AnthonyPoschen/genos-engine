@@ -4,11 +4,35 @@
 /// Solve `apply(x) = target` from `guess`, with a Jacobi preconditioner.
 /// Stops after `iterations`, or when the residual's square falls under
 /// `tolerance` times the target's.
-pub(crate) fn conjugate(apply: &impl Fn(&[f64]) -> Vec<f64>, diagonal: &[f64], target: &[f64], mut guess: Vec<f64>, iterations: usize, tolerance: f64) -> Vec<f64> {
-    let precondition = |residual: &[f64]| -> Vec<f64> { residual.iter().zip(diagonal).map(|(value, scale)| if scale.abs() > 1e-12 { value / scale } else { *value }).collect() };
-    let dot = |left: &[f64], right: &[f64]| -> f64 { left.iter().zip(right).map(|(a, b)| a * b).sum() };
+pub(crate) fn conjugate(
+    apply: &impl Fn(&[f64]) -> Vec<f64>,
+    diagonal: &[f64],
+    target: &[f64],
+    mut guess: Vec<f64>,
+    iterations: usize,
+    tolerance: f64,
+) -> Vec<f64> {
+    let precondition = |residual: &[f64]| -> Vec<f64> {
+        residual
+            .iter()
+            .zip(diagonal)
+            .map(|(value, scale)| {
+                if scale.abs() > 1e-12 {
+                    value / scale
+                } else {
+                    *value
+                }
+            })
+            .collect()
+    };
+    let dot =
+        |left: &[f64], right: &[f64]| -> f64 { left.iter().zip(right).map(|(a, b)| a * b).sum() };
     let start = apply(&guess);
-    let mut residual: Vec<f64> = target.iter().zip(&start).map(|(want, have)| want - have).collect();
+    let mut residual: Vec<f64> = target
+        .iter()
+        .zip(&start)
+        .map(|(want, have)| want - have)
+        .collect();
     let mut scaled = precondition(&residual);
     let mut direction = scaled.clone();
     let mut inner = dot(&residual, &scaled);

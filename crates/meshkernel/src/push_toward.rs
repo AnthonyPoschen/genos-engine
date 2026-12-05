@@ -68,8 +68,16 @@ impl Mesh {
             }
             PushTarget::Part(name) => {
                 members = self.part_vertices(name, true)?;
-                for c in self.model.faces.values().filter(|c| !c.is_empty() && c.iter().all(|v| members.contains(v))) {
-                    let pts: Vec<V3> = c.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+                for c in self
+                    .model
+                    .faces
+                    .values()
+                    .filter(|c| !c.is_empty() && c.iter().all(|v| members.contains(v)))
+                {
+                    let pts: Vec<V3> = c
+                        .iter()
+                        .filter_map(|v| self.model.vertices.get(v).copied())
+                        .collect();
                     let n = unit(newell(&pts)).unwrap_or([0.0; 3]);
                     for k in 1..pts.len().saturating_sub(1) {
                         tris.push(([pts[0], pts[k], pts[k + 1]], n));
@@ -119,7 +127,9 @@ impl Mesh {
                 if near.is_none() != pass {
                     continue;
                 }
-                let Some(p) = self.model.vertices.get(&id).copied() else { continue };
+                let Some(p) = self.model.vertices.get(&id).copied() else {
+                    continue;
+                };
                 let Some(g) = goal(p) else { continue };
                 let to = sub(g, p);
                 let gap = length(to);
@@ -173,7 +183,12 @@ impl Mesh {
                 return Err("the proportional radius is above zero".into());
             }
             let reach = prop.connected.then(|| self.linked_to_selection());
-            let selected: Vec<(u64, V3)> = self.selection.vertices.iter().filter_map(|v| self.model.vertices.get(v).map(|p| (*v, *p))).collect();
+            let selected: Vec<(u64, V3)> = self
+                .selection
+                .vertices
+                .iter()
+                .filter_map(|v| self.model.vertices.get(v).map(|p| (*v, *p)))
+                .collect();
             for (&id, &p) in &self.model.vertices {
                 if weights.contains_key(&id)
                     || self.selection.vertices.contains(&id)
@@ -187,7 +202,13 @@ impl Mesh {
                     .map(|(v, q)| (*v, length(sub(p, *q))))
                     .min_by(|a, b| a.1.total_cmp(&b.1));
                 if let Some((v, d)) = nearest.filter(|(_, d)| *d < prop.radius) {
-                    weights.insert(id, (prop.falloff.weight(d / prop.radius) * self.freedom(id), Some(v)));
+                    weights.insert(
+                        id,
+                        (
+                            prop.falloff.weight(d / prop.radius) * self.freedom(id),
+                            Some(v),
+                        ),
+                    );
                 }
             }
         }

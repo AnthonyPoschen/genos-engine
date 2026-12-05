@@ -19,9 +19,15 @@ pub use genos_docstore::{history_path, Entry, BATCH, HISTORY, SAVED_UNDO};
 mod inspect;
 mod parts;
 mod select;
-#[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
+#[allow(
+    clippy::wildcard_imports,
+    reason = "handlers are split by responsibility only"
+)]
 use inspect::*;
-#[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
+#[allow(
+    clippy::wildcard_imports,
+    reason = "handlers are split by responsibility only"
+)]
 use parts::*;
 use select::run_select;
 
@@ -57,7 +63,10 @@ impl Editable for Mesh {
             "load" => true,
             _ => return None,
         };
-        Some((command.get("path").and_then(Value::as_str)?.to_owned(), load))
+        Some((
+            command.get("path").and_then(Value::as_str)?.to_owned(),
+            load,
+        ))
     }
 }
 
@@ -309,7 +318,10 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
                             *v = Value::Bool(false);
                         }
                     }
-                    pairs.push(("part_seams".to_owned(), seams.get("seams").cloned().unwrap_or(Value::Null)));
+                    pairs.push((
+                        "part_seams".to_owned(),
+                        seams.get("seams").cloned().unwrap_or(Value::Null),
+                    ));
                 }
             }
             report
@@ -671,9 +683,15 @@ fn point_list(value: &Value, key: &str) -> Result<Vec<[f64; 3]>, String> {
         .and_then(Value::as_array)
         .ok_or_else(|| format!("{key} is a list of [x, y, z] points"))?;
     list.iter()
-        .map(|p| match p.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).as_deref() {
-            Some(&[x, y, z]) => Ok([x, y, z]),
-            _ => Err(format!("each {key} point is [x, y, z]")),
+        .map(|p| {
+            match p
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>())
+                .as_deref()
+            {
+                Some(&[x, y, z]) => Ok([x, y, z]),
+                _ => Err(format!("each {key} point is [x, y, z]")),
+            }
         })
         .collect()
 }

@@ -1,13 +1,20 @@
 //! Document commands: parts.
 
-#[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
+#[allow(
+    clippy::wildcard_imports,
+    reason = "handlers share the parent's helpers"
+)]
 use super::*;
 
 #[expect(
     clippy::too_many_lines,
     reason = "each arm is one command in a dispatch table"
 )]
-pub(super) fn run_parts(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
+pub(super) fn run_parts(
+    mesh: &mut Mesh,
+    name: &str,
+    command: &Value,
+) -> Result<Option<Value>, String> {
     Ok(Some(match name {
         "add_part" => {
             only(command, &["command", "name", "parent", "vertices", "faces"])?;
@@ -54,7 +61,10 @@ pub(super) fn run_parts(mesh: &mut Mesh, name: &str, command: &Value) -> Result<
             let seam = mesh.add_part_seam(
                 text(command, "name")?,
                 text(command, "a")?,
-                command.get("b").and_then(Value::as_str).unwrap_or(crate::part_seams::ROOT),
+                command
+                    .get("b")
+                    .and_then(Value::as_str)
+                    .unwrap_or(crate::part_seams::ROOT),
                 &ring,
             )?;
             seam_json(seam)
@@ -70,7 +80,12 @@ pub(super) fn run_parts(mesh: &mut Mesh, name: &str, command: &Value) -> Result<
         "seam_select" => {
             only(command, &["command", "name"])?;
             let name = text(command, "name")?;
-            let ring = mesh.part_seams.get(name).ok_or_else(|| format!("{name} is not a seam"))?.ring.clone();
+            let ring = mesh
+                .part_seams
+                .get(name)
+                .ok_or_else(|| format!("{name} is not a seam"))?
+                .ring
+                .clone();
             mesh.set_select_mode(crate::select::Mode::Vertex);
             mesh.selection.vertices = ring.into_iter().collect();
             mesh.selection.edges.clear();
@@ -291,7 +306,10 @@ pub(super) fn pivot_of(command: &Value) -> Result<crate::select::Pivot, String> 
 /// Read `follow`: a strength (0 to 1, or `true` for 1), or an object with
 /// `strength`, `min_dot`, `rings` and `exclude` (a saved selection or part
 /// name whose vertices neither snap nor serve as targets).
-pub(super) fn follow_of(mesh: &Mesh, command: &Value) -> Result<Option<crate::deform_ops::Follow>, String> {
+pub(super) fn follow_of(
+    mesh: &Mesh,
+    command: &Value,
+) -> Result<Option<crate::deform_ops::Follow>, String> {
     let mut follow = crate::deform_ops::Follow::default();
     match command.get("follow") {
         None | Some(Value::Bool(false)) => return Ok(None),
@@ -306,7 +324,9 @@ pub(super) fn follow_of(mesh: &Mesh, command: &Value) -> Result<Option<crate::de
                 follow.exclude = if let Some(saved) = mesh.saved_selections.get(name) {
                     saved.vertices.clone()
                 } else {
-                    mesh.part_vertices(name, true).map_err(|_| format!("follow exclude {name} is neither a saved selection nor a part"))?
+                    mesh.part_vertices(name, true).map_err(|_| {
+                        format!("follow exclude {name} is neither a saved selection nor a part")
+                    })?
                 };
             }
         }
@@ -317,7 +337,11 @@ pub(super) fn follow_of(mesh: &Mesh, command: &Value) -> Result<Option<crate::de
 
 /// Run a selection transform; with `follow`, carry what it moved back onto
 /// the surface as it was before, locally and facing the same way.
-pub(super) fn followed(mesh: &mut Mesh, command: &Value, op: impl FnOnce(&mut Mesh) -> Result<(), String>) -> Result<(), String> {
+pub(super) fn followed(
+    mesh: &mut Mesh,
+    command: &Value,
+    op: impl FnOnce(&mut Mesh) -> Result<(), String>,
+) -> Result<(), String> {
     let follow = follow_of(mesh, command)?;
     let before = follow.as_ref().map(|_| mesh.model.vertices.clone());
     op(mesh)?;
@@ -327,7 +351,9 @@ pub(super) fn followed(mesh: &mut Mesh, command: &Value, op: impl FnOnce(&mut Me
     Ok(())
 }
 
-pub(super) fn proportional_of(command: &Value) -> Result<Option<crate::select::Proportional>, String> {
+pub(super) fn proportional_of(
+    command: &Value,
+) -> Result<Option<crate::select::Proportional>, String> {
     let Some(p) = command.get("proportional") else {
         return Ok(None);
     };
@@ -345,7 +371,9 @@ pub(super) fn proportional_of(command: &Value) -> Result<Option<crate::select::P
 pub(super) fn loop_edge(mesh: &Mesh, command: &Value) -> Result<[u64; 2], String> {
     if command.get("center").is_some() && command.get("edge").is_none() {
         let center = vec3(command, "center", [0.0; 3])?;
-        return mesh.edge_nearest(center).ok_or_else(|| "the mesh has no edges".into());
+        return mesh
+            .edge_nearest(center)
+            .ok_or_else(|| "the mesh has no edges".into());
     }
     let edge = ids(command, "edge")?;
     let [a, b] = edge[..] else {
@@ -360,15 +388,38 @@ pub(super) fn select_path(mesh: &Mesh, command: &Value) -> Result<Picked, String
     let path = if command.get("points").is_some() {
         let outward = command.get("outward").and_then(Value::as_bool) == Some(true);
         let corridor = command.get("corridor").and_then(Value::as_f64);
-        let snap = if command.get("snap").is_some() { Some(vec3(command, "snap", [0.0; 3])?) } else { None };
+        let snap = if command.get("snap").is_some() {
+            Some(vec3(command, "snap", [0.0; 3])?)
+        } else {
+            None
+        };
         mesh.path_through_snapped(&point_list(command, "points")?, outward, corridor, snap)?
     } else {
-        let from = command.get("from").and_then(Value::as_u64).ok_or("path needs from and to (vertex ids) or points")?;
-        let to = command.get("to").and_then(Value::as_u64).ok_or("path needs to, a vertex id")?;
+        let from = command
+            .get("from")
+            .and_then(Value::as_u64)
+            .ok_or("path needs from and to (vertex ids) or points")?;
+        let to = command
+            .get("to")
+            .and_then(Value::as_u64)
+            .ok_or("path needs to, a vertex id")?;
         mesh.shortest_path(from, to)?
     };
-    let edges = path.windows(2).map(|w| if w[0] < w[1] { [w[0], w[1]] } else { [w[1], w[0]] }).collect();
-    Ok((path.into_iter().collect(), edges, std::collections::BTreeSet::new()))
+    let edges = path
+        .windows(2)
+        .map(|w| {
+            if w[0] < w[1] {
+                [w[0], w[1]]
+            } else {
+                [w[1], w[0]]
+            }
+        })
+        .collect();
+    Ok((
+        path.into_iter().collect(),
+        edges,
+        std::collections::BTreeSet::new(),
+    ))
 }
 
 pub(super) fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
@@ -489,7 +540,10 @@ pub(super) fn checkpoint_json(mesh: &Mesh) -> Value {
             ])
         })
         .collect();
-    object([("current", name(&mesh.current_checkpoint)), ("checkpoints", array(log))])
+    object([
+        ("current", name(&mesh.current_checkpoint)),
+        ("checkpoints", array(log)),
+    ])
 }
 
 pub(super) fn selection_json(mesh: &Mesh, with_ids: bool) -> Value {
@@ -545,7 +599,10 @@ pub(super) fn with_selection(mesh: &Mesh, change: &Change) -> Value {
 pub(super) fn seam_json(seam: &crate::part_seams::PartSeam) -> Value {
     object([
         ("name", string(seam.name.clone())),
-        ("sides", array(seam.sides.iter().map(|s| string(s.clone())).collect())),
+        (
+            "sides",
+            array(seam.sides.iter().map(|s| string(s.clone())).collect()),
+        ),
         ("ring", size(seam.ring.len())),
     ])
 }
@@ -561,7 +618,12 @@ pub(super) fn seam_report(mesh: &Mesh) -> Value {
             let mine: Vec<Value> = faults
                 .iter()
                 .filter(|f| f.seam == seam.name)
-                .map(|f| object([("kind", string(f.kind)), ("detail", string(f.detail.clone()))]))
+                .map(|f| {
+                    object([
+                        ("kind", string(f.kind)),
+                        ("detail", string(f.detail.clone())),
+                    ])
+                })
                 .collect();
             let mut v = seam_json(seam);
             if let Value::Object(pairs) = &mut v {

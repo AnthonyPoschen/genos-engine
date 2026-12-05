@@ -48,8 +48,12 @@ impl Mesh {
             loop {
                 let edges = around.get(&here).cloned().unwrap_or_default();
                 let incoming = key(prev, here);
-                let faces_in: BTreeSet<u64> =
-                    edge_faces.get(&incoming).cloned().unwrap_or_default().into_iter().collect();
+                let faces_in: BTreeSet<u64> = edge_faces
+                    .get(&incoming)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
                 let apart = |e: &[u64; 2]| {
                     *e != incoming
                         && edge_faces
@@ -61,8 +65,12 @@ impl Mesh {
                     edges.iter().copied().find(|e| apart(e))
                 } else if let Some(limit) = cos_limit {
                     let heading = unit(sub(at(here), at(prev))).unwrap_or([0.0; 3]);
-                    let turn =
-                        |e: &[u64; 2]| dot(heading, unit(sub(at(other(e)), at(here))).unwrap_or([0.0; 3]));
+                    let turn = |e: &[u64; 2]| {
+                        dot(
+                            heading,
+                            unit(sub(at(other(e)), at(here))).unwrap_or([0.0; 3]),
+                        )
+                    };
                     edges
                         .iter()
                         .copied()
@@ -146,7 +154,11 @@ impl Mesh {
         let placed: Vec<[f64; 3]> = match snap.and_then(unit) {
             Some(toward) => points
                 .iter()
-                .map(|p| self.cast_toward(*p, toward).map(|h| h.point).ok_or_else(|| format!("the waypoint {p:?} misses the surface along snap")))
+                .map(|p| {
+                    self.cast_toward(*p, toward)
+                        .map(|h| h.point)
+                        .ok_or_else(|| format!("the waypoint {p:?} misses the surface along snap"))
+                })
                 .collect::<Result<_, _>>()?,
             None => points.to_vec(),
         };
@@ -159,8 +171,11 @@ impl Mesh {
             if pair[0] == pair[1] {
                 continue;
             }
-            let facing = unit(crate::vec3::add(self.vertex_normal(pair[0]), self.vertex_normal(pair[1])))
-                .unwrap_or([0.0; 3]);
+            let facing = unit(crate::vec3::add(
+                self.vertex_normal(pair[0]),
+                self.vertex_normal(pair[1]),
+            ))
+            .unwrap_or([0.0; 3]);
             let at = |v: u64| self.model.vertices.get(&v).copied().unwrap_or([0.0; 3]);
             let (a, b) = (at(pair[0]), at(pair[1]));
             let faces_out = |v: u64| !outward || dot(self.vertex_normal(v), facing) > 0.17;
@@ -168,7 +183,8 @@ impl Mesh {
                 let near_line = |v: u64| {
                     width.is_none_or(|width| {
                         let along = sub(b, a);
-                        let t = (dot(sub(at(v), a), along) / dot(along, along).max(1e-24)).clamp(0.0, 1.0);
+                        let t = (dot(sub(at(v), a), along) / dot(along, along).max(1e-24))
+                            .clamp(0.0, 1.0);
                         length(sub(at(v), crate::vec3::lerp(a, b, t))) <= width
                     })
                 };
@@ -178,7 +194,9 @@ impl Mesh {
             let found = loop {
                 match (leg(width), width) {
                     (Ok(found), _) => break found,
-                    (Err(_), Some(w)) if corridor.is_some_and(|c| w < c * 16.0) => width = Some(w * 2.0),
+                    (Err(_), Some(w)) if corridor.is_some_and(|c| w < c * 16.0) => {
+                        width = Some(w * 2.0)
+                    }
                     (Err(e), Some(w)) => return Err(format!("{e} (corridor widened up to {w})")),
                     (Err(e), None) => return Err(e),
                 }

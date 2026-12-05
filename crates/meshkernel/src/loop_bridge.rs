@@ -43,7 +43,11 @@ struct Chain {
 
 impl Chain {
     fn edges(&self) -> usize {
-        if self.closed { self.vertices.len() } else { self.vertices.len().saturating_sub(1) }
+        if self.closed {
+            self.vertices.len()
+        } else {
+            self.vertices.len().saturating_sub(1)
+        }
     }
 }
 
@@ -68,14 +72,22 @@ impl Mesh {
         for c in self.model.faces.values() {
             for (i, &a) in c.iter().enumerate() {
                 let b = c[(i + 1) % c.len()];
-                if selected.contains(&a) && selected.contains(&b) && edge_uses.get(&[a.min(b), a.max(b)]) == Some(&1) && (next.insert(a, b).is_some() || !has_prev.insert(b)) {
+                if selected.contains(&a)
+                    && selected.contains(&b)
+                    && edge_uses.get(&[a.min(b), a.max(b)]) == Some(&1)
+                    && (next.insert(a, b).is_some() || !has_prev.insert(b))
+                {
                     return Err(format!("vertex {a} or {b} has two boundary edges running the same way; the boundary pinches there"));
                 }
             }
         }
         let mut chains = Vec::new();
         let mut walked = BTreeSet::new();
-        let starts: Vec<u64> = next.keys().copied().filter(|v| !has_prev.contains(v)).collect();
+        let starts: Vec<u64> = next
+            .keys()
+            .copied()
+            .filter(|v| !has_prev.contains(v))
+            .collect();
         for start in starts {
             let mut vertices = vec![start];
             walked.insert(start);
@@ -85,7 +97,10 @@ impl Mesh {
                 walked.insert(n);
                 at = n;
             }
-            chains.push(Chain { vertices, closed: false });
+            chains.push(Chain {
+                vertices,
+                closed: false,
+            });
         }
         for &start in next.keys() {
             if walked.contains(&start) {
@@ -102,7 +117,10 @@ impl Mesh {
                 walked.insert(n);
                 at = n;
             }
-            chains.push(Chain { vertices, closed: true });
+            chains.push(Chain {
+                vertices,
+                closed: true,
+            });
         }
         Ok(chains)
     }
@@ -114,11 +132,20 @@ impl Mesh {
             .model
             .faces
             .iter()
-            .find(|(_, c)| c.iter().enumerate().any(|(i, v)| *v == a && c[(i + 1) % c.len()] == b))
+            .find(|(_, c)| {
+                c.iter()
+                    .enumerate()
+                    .any(|(i, v)| *v == a && c[(i + 1) % c.len()] == b)
+            })
             .map(|(id, _)| *id)
             .ok_or_else(|| format!("{a}→{b} is not a boundary edge"))?;
         let (pa, pb) = (self.position(a)?, self.position(b)?);
-        let parts: Vec<String> = self.parts.iter().filter(|(_, p)| p.vertices.contains(&a) && p.vertices.contains(&b)).map(|(n, _)| n.clone()).collect();
+        let parts: Vec<String> = self
+            .parts
+            .iter()
+            .filter(|(_, p)| p.vertices.contains(&a) && p.vertices.contains(&b))
+            .map(|(n, _)| n.clone())
+            .collect();
         let mut added = Vec::new();
         for t in at {
             let v = self.add_vertex(lerp(pa, pb, *t));
@@ -133,7 +160,10 @@ impl Mesh {
         if let Some(uvs) = self.model.uvs.get_mut(&face) {
             if let (Some(ua), Some(ub)) = (uvs.get(&a).copied(), uvs.get(&b).copied()) {
                 for (v, t) in added.iter().zip(at) {
-                    uvs.insert(*v, [ua[0] + (ub[0] - ua[0]) * t, ua[1] + (ub[1] - ua[1]) * t]);
+                    uvs.insert(
+                        *v,
+                        [ua[0] + (ub[0] - ua[0]) * t, ua[1] + (ub[1] - ua[1]) * t],
+                    );
                 }
             }
         }
@@ -153,7 +183,10 @@ impl Mesh {
         let n = chain.vertices.len();
         let mut at = vec![0.0];
         for i in 0..chain.edges() {
-            let step = length(sub(self.position(chain.vertices[(i + 1) % n])?, self.position(chain.vertices[i])?));
+            let step = length(sub(
+                self.position(chain.vertices[(i + 1) % n])?,
+                self.position(chain.vertices[i])?,
+            ));
             at.push(at[i] + step);
         }
         let total = at.last().copied().unwrap_or(0.0).max(1e-15);
@@ -177,7 +210,12 @@ impl Mesh {
         if chain.closed {
             let mut pieces = vec![1_usize; have];
             for _ in have..edges {
-                let k = (0..have).max_by(|x, y| ((u[*x + 1] - u[*x]) / f(pieces[*x])).total_cmp(&((u[*y + 1] - u[*y]) / f(pieces[*y])))).unwrap_or(0);
+                let k = (0..have)
+                    .max_by(|x, y| {
+                        ((u[*x + 1] - u[*x]) / f(pieces[*x]))
+                            .total_cmp(&((u[*y + 1] - u[*y]) / f(pieces[*y])))
+                    })
+                    .unwrap_or(0);
                 pieces[k] += 1;
             }
             for (k, p) in pieces.iter().enumerate() {
@@ -186,13 +224,20 @@ impl Mesh {
         } else {
             // `other` runs the opposite way along the strip, so its
             // fractions are read from its far end.
-            let s: Vec<f64> = self.chain_fractions(other)?.iter().rev().map(|x| 1.0 - x).collect();
+            let s: Vec<f64> = self
+                .chain_fractions(other)?
+                .iter()
+                .rev()
+                .map(|x| 1.0 - x)
+                .collect();
             // The long chain's index for each of our vertices: nearest by
             // fraction, strictly rising, leaving room for those after.
             let mut idx = vec![0_usize; n];
             idx[n - 1] = edges;
             for k in 1..n - 1 {
-                let near = (0..=edges).min_by(|a, b| (s[*a] - u[k]).abs().total_cmp(&(s[*b] - u[k]).abs())).unwrap_or(k);
+                let near = (0..=edges)
+                    .min_by(|a, b| (s[*a] - u[k]).abs().total_cmp(&(s[*b] - u[k]).abs()))
+                    .unwrap_or(k);
                 idx[k] = near.max(idx[k - 1] + 1).min(edges - (n - 1 - k));
             }
             for k in 0..have {
@@ -206,7 +251,9 @@ impl Mesh {
                 }
             }
         }
-        let pairs: Vec<(u64, u64)> = (0..have).map(|i| (chain.vertices[i], chain.vertices[(i + 1) % n])).collect();
+        let pairs: Vec<(u64, u64)> = (0..have)
+            .map(|i| (chain.vertices[i], chain.vertices[(i + 1) % n]))
+            .collect();
         let mut vertices = Vec::with_capacity(edges + 1);
         let mut added = 0;
         for (k, (a, b)) in pairs.iter().enumerate() {
@@ -230,7 +277,10 @@ impl Mesh {
     /// and the other closed, they share a vertex, a chain is a single
     /// vertex, `segments` is 0, or open chains run the same way so the strip
     /// would cross itself.
-    #[expect(clippy::many_single_char_names, reason = "a and b are the two chains, n their count, i, j and k indices")]
+    #[expect(
+        clippy::many_single_char_names,
+        reason = "a and b are the two chains, n their count, i, j and k indices"
+    )]
     pub fn loop_bridge(&mut self, segments: usize) -> Result<BridgeDone, String> {
         if segments == 0 {
             return Err("segments is 1 or more".into());
@@ -239,7 +289,16 @@ impl Mesh {
         if chains.len() != 2 {
             return Err(format!("loop_bridge needs two selected boundary chains, not {}: select boundary vertices on both sides", chains.len()));
         }
-        let (mut b, mut a) = (chains.pop().unwrap_or(Chain { vertices: Vec::new(), closed: false }), chains.pop().unwrap_or(Chain { vertices: Vec::new(), closed: false }));
+        let (mut b, mut a) = (
+            chains.pop().unwrap_or(Chain {
+                vertices: Vec::new(),
+                closed: false,
+            }),
+            chains.pop().unwrap_or(Chain {
+                vertices: Vec::new(),
+                closed: false,
+            }),
+        );
         if a.closed != b.closed {
             return Err("one chain is a closed loop and the other is open; select an open run on both or two whole loops".into());
         }
@@ -247,14 +306,22 @@ impl Mesh {
             return Err("each chain needs at least one boundary edge".into());
         }
         if a.vertices.iter().any(|v| b.vertices.contains(v)) {
-            return Err("the chains share a vertex; leave the shared corner out of the selection".into());
+            return Err(
+                "the chains share a vertex; leave the shared corner out of the selection".into(),
+            );
         }
         let counts = [a.vertices.len(), b.vertices.len()];
         let closed = a.closed;
         let pos = |m: &Mesh, v: u64| m.position(v);
         if !closed {
-            let (a0, an) = (pos(self, a.vertices[0])?, pos(self, a.vertices[a.vertices.len() - 1])?);
-            let (b0, bn) = (pos(self, b.vertices[0])?, pos(self, b.vertices[b.vertices.len() - 1])?);
+            let (a0, an) = (
+                pos(self, a.vertices[0])?,
+                pos(self, a.vertices[a.vertices.len() - 1])?,
+            );
+            let (b0, bn) = (
+                pos(self, b.vertices[0])?,
+                pos(self, b.vertices[b.vertices.len() - 1])?,
+            );
             let along = length(sub(a0, bn)) + length(sub(an, b0));
             let crossed = length(sub(a0, b0)) + length(sub(an, bn));
             if crossed < along * 0.8 {
@@ -277,7 +344,10 @@ impl Mesh {
             for off in 0..n {
                 let mut sum = 0.0;
                 for i in 0..n {
-                    sum += length(sub(pos(self, a.vertices[i])?, pos(self, b.vertices[(off + n - i) % n])?));
+                    sum += length(sub(
+                        pos(self, a.vertices[i])?,
+                        pos(self, b.vertices[(off + n - i) % n])?,
+                    ));
                 }
                 if sum < best.1 {
                     best = (off, sum);
@@ -290,7 +360,9 @@ impl Mesh {
         let mut gaps = Vec::with_capacity(n);
         let mut rows: Vec<Vec<u64>> = vec![a.vertices.clone()];
         let mut inner = 0;
-        let ends: Vec<(V3, V3)> = (0..n).map(|i| Ok((pos(self, a.vertices[i])?, pos(self, pair[i])?))).collect::<Result<_, String>>()?;
+        let ends: Vec<(V3, V3)> = (0..n)
+            .map(|i| Ok((pos(self, a.vertices[i])?, pos(self, pair[i])?)))
+            .collect::<Result<_, String>>()?;
         for (p, q) in &ends {
             gaps.push(length(sub(*q, *p)));
         }
@@ -321,6 +393,14 @@ impl Mesh {
         self.flush_vertices(rows.iter().flatten().copied().collect());
         let mean_gap = gaps.iter().sum::<f64>() / f(gaps.len().max(1));
         let max_gap = gaps.iter().copied().fold(0.0, f64::max);
-        Ok(BridgeDone { counts, closed, resampled, inner, faces: faces.len(), mean_gap, max_gap })
+        Ok(BridgeDone {
+            counts,
+            closed,
+            resampled,
+            inner,
+            faces: faces.len(),
+            mean_gap,
+            max_gap,
+        })
     }
 }

@@ -36,7 +36,8 @@ fn lerp(p: P, q: P, t: f64) -> P {
 }
 
 fn frac(i: usize, n: usize) -> f64 {
-    f64::from(u32::try_from(i).unwrap_or(u32::MAX)) / f64::from(u32::try_from(n).unwrap_or(u32::MAX))
+    f64::from(u32::try_from(i).unwrap_or(u32::MAX))
+        / f64::from(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 /// Rim index of grid point (i, j) when it lies on the rim. The rim runs
@@ -87,7 +88,8 @@ fn layout(rim: &[P], span: usize, first: usize) -> Vec<Vec<P>> {
 /// The quads of a laid-out grid, as corner positions in fill winding.
 fn quads(grid: &[Vec<P>]) -> impl Iterator<Item = [P; 4]> + '_ {
     grid.windows(2).flat_map(|pair| {
-        (0..pair[0].len() - 1).map(move |j| [pair[0][j], pair[1][j], pair[1][j + 1], pair[0][j + 1]])
+        (0..pair[0].len() - 1)
+            .map(move |j| [pair[0][j], pair[1][j], pair[1][j + 1], pair[0][j + 1]])
     })
 }
 
@@ -95,7 +97,14 @@ fn newell(points: &[P]) -> P {
     let mut normal = [0.0; 3];
     for (k, p) in points.iter().enumerate() {
         let q = points[(k + 1) % points.len()];
-        normal = add(normal, [(p[1] - q[1]) * (p[2] + q[2]), (p[2] - q[2]) * (p[0] + q[0]), (p[0] - q[0]) * (p[1] + q[1])]);
+        normal = add(
+            normal,
+            [
+                (p[1] - q[1]) * (p[2] + q[2]),
+                (p[2] - q[2]) * (p[0] + q[0]),
+                (p[0] - q[0]) * (p[1] + q[1]),
+            ],
+        );
     }
     normal
 }
@@ -125,9 +134,24 @@ fn score(grid: &[Vec<P>], up: P) -> (usize, f64) {
 fn relax(grid: &mut [Vec<P>], passes: u32) {
     for _ in 0..passes {
         let before = grid.to_vec();
-        for (i, row) in grid.iter_mut().enumerate().skip(1).take(before.len().saturating_sub(2)) {
-            for (j, point) in row.iter_mut().enumerate().skip(1).take(before[i].len().saturating_sub(2)) {
-                let near = [before[i - 1][j], before[i + 1][j], before[i][j - 1], before[i][j + 1]];
+        for (i, row) in grid
+            .iter_mut()
+            .enumerate()
+            .skip(1)
+            .take(before.len().saturating_sub(2))
+        {
+            for (j, point) in row
+                .iter_mut()
+                .enumerate()
+                .skip(1)
+                .take(before[i].len().saturating_sub(2))
+            {
+                let near = [
+                    before[i - 1][j],
+                    before[i + 1][j],
+                    before[i][j - 1],
+                    before[i][j + 1],
+                ];
                 *point = scale(near.iter().fold([0.0; 3], |s, p| add(s, *p)), 0.25);
             }
         }
@@ -143,7 +167,10 @@ impl Mesh {
     pub fn grid_fill_selection(&mut self, how: GridFill) -> Result<Change, String> {
         let loops = self.boundary_loops_in_selection();
         let [lp] = loops.as_slice() else {
-            return Err(format!("grid fill needs one selected boundary loop, not {}", loops.len()));
+            return Err(format!(
+                "grid fill needs one selected boundary loop, not {}",
+                loops.len()
+            ));
         };
         // Boundary loops run with the surrounding faces; the fill runs against them.
         let rim: Vec<u64> = lp.iter().rev().copied().collect();
@@ -160,11 +187,19 @@ impl Mesh {
         let half = count / 2;
         let span = how.span.unwrap_or(count / 4).max(1);
         if span >= half {
-            return Err(format!("span {span} must be between 1 and {} for a rim of {count}", half - 1));
+            return Err(format!(
+                "span {span} must be between 1 and {} for a rim of {count}",
+                half - 1
+            ));
         }
-        let pos: Vec<P> = rim.iter().map(|&v| self.position(v)).collect::<Result<_, _>>()?;
+        let pos: Vec<P> = rim
+            .iter()
+            .map(|&v| self.position(v))
+            .collect::<Result<_, _>>()?;
         let first = match how.offset {
-            Some(o) if o >= count => return Err(format!("offset {o} must be below the rim count {count}")),
+            Some(o) if o >= count => {
+                return Err(format!("offset {o} must be below the rim count {count}"))
+            }
             Some(o) => o,
             None => {
                 let up = newell(&pos);
@@ -202,7 +237,8 @@ impl Mesh {
             .collect();
         for pair in ids.windows(2) {
             for j in 0..other {
-                let id = self.push_face(vec![pair[0][j], pair[1][j], pair[1][j + 1], pair[0][j + 1]]);
+                let id =
+                    self.push_face(vec![pair[0][j], pair[1][j], pair[1][j + 1], pair[0][j + 1]]);
                 change.added_faces.push(id);
             }
         }

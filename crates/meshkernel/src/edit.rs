@@ -97,7 +97,9 @@ impl Mesh {
             if let Some(uvs) = self.model.uvs.get_mut(&id) {
                 let mut moved = BTreeMap::new();
                 for (vertex, uv) in std::mem::take(uvs) {
-                    moved.entry(root.get(&vertex).copied().unwrap_or(vertex)).or_insert(uv);
+                    moved
+                        .entry(root.get(&vertex).copied().unwrap_or(vertex))
+                        .or_insert(uv);
                 }
                 *uvs = moved;
             }
@@ -123,7 +125,12 @@ impl Mesh {
 
     /// Each vertex's lowest-id neighbour within `distance`, transitively.
     fn weld_roots(&self, distance: f64) -> BTreeMap<u64, u64> {
-        let mut order: Vec<(u64, V3)> = self.model.vertices.iter().map(|(id, p)| (*id, *p)).collect();
+        let mut order: Vec<(u64, V3)> = self
+            .model
+            .vertices
+            .iter()
+            .map(|(id, p)| (*id, *p))
+            .collect();
         order.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
         let mut root: BTreeMap<u64, u64> = order.iter().map(|(id, _)| (*id, *id)).collect();
         let find = |root: &BTreeMap<u64, u64>, mut id: u64| {
@@ -171,7 +178,12 @@ impl Mesh {
         }
         let mut change = Change::default();
         let mut image: BTreeMap<u64, u64> = BTreeMap::new();
-        let sources: Vec<(u64, V3)> = self.model.vertices.iter().map(|(id, p)| (*id, *p)).collect();
+        let sources: Vec<(u64, V3)> = self
+            .model
+            .vertices
+            .iter()
+            .map(|(id, p)| (*id, *p))
+            .collect();
         for (id, position) in sources {
             if position[axis].abs() * 2.0 <= weld_distance {
                 if let Some(p) = self.model.vertices.get_mut(&id) {
@@ -186,15 +198,27 @@ impl Mesh {
                 change.added_vertices.push(new);
             }
         }
-        let faces: Vec<(u64, Vec<u64>)> = self.model.faces.iter().map(|(id, c)| (*id, c.clone())).collect();
+        let faces: Vec<(u64, Vec<u64>)> = self
+            .model
+            .faces
+            .iter()
+            .map(|(id, c)| (*id, c.clone()))
+            .collect();
         for (id, corners) in faces {
-            let copy: Vec<u64> = corners.iter().rev().filter_map(|c| image.get(c).copied()).collect();
+            let copy: Vec<u64> = corners
+                .iter()
+                .rev()
+                .filter_map(|c| image.get(c).copied())
+                .collect();
             if corners.iter().all(|c| image.get(c) == Some(c)) {
                 continue;
             }
             let new = self.push_face(copy);
             if let Some(uvs) = self.model.uvs.get(&id).cloned() {
-                let moved = uvs.iter().filter_map(|(v, uv)| image.get(v).map(|n| (*n, *uv))).collect();
+                let moved = uvs
+                    .iter()
+                    .filter_map(|(v, uv)| image.get(v).map(|n| (*n, *uv)))
+                    .collect();
                 self.model.uvs.insert(new, moved);
             }
             change.added_faces.push(new);

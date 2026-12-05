@@ -48,7 +48,10 @@ impl Mesh {
         }
         let normals: Vec<V3> = points
             .iter()
-            .map(|p| self.vertex_nearest(*p).map_or([0.0, 0.0, 1.0], |v| self.vertex_normal(v)))
+            .map(|p| {
+                self.vertex_nearest(*p)
+                    .map_or([0.0, 0.0, 1.0], |v| self.vertex_normal(v))
+            })
             .collect();
         let reach = layer.width * (1.0 + layer.soft.max(0.0));
         let moves: Vec<(u64, V3)> = self

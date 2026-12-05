@@ -477,10 +477,16 @@ impl Mesh {
     /// # Errors
     /// The part is unknown or a vertex does not exist.
     pub fn part_add_vertices(&mut self, name: &str, vertices: &[u64]) -> Result<usize, String> {
-        if let Some(missing) = vertices.iter().find(|v| !self.model.vertices.contains_key(v)) {
+        if let Some(missing) = vertices
+            .iter()
+            .find(|v| !self.model.vertices.contains_key(v))
+        {
             return Err(format!("vertex {missing} does not exist"));
         }
-        let part = self.parts.get_mut(name).ok_or_else(|| format!("{name} is not a part"))?;
+        let part = self
+            .parts
+            .get_mut(name)
+            .ok_or_else(|| format!("{name} is not a part"))?;
         let before = part.vertices.len();
         part.vertices.extend(vertices.iter().copied());
         Ok(part.vertices.len() - before)

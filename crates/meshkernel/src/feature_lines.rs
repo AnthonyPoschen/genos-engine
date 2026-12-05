@@ -12,13 +12,22 @@ use genos_json::{array, int, Value};
 use crate::Mesh;
 
 fn pair(a: u64, b: u64) -> [u64; 2] {
-    if a < b { [a, b] } else { [b, a] }
+    if a < b {
+        [a, b]
+    } else {
+        [b, a]
+    }
 }
 
 impl Mesh {
     /// Mark `edges` (vertex id pairs, either order) as intended feature lines.
     pub fn mark_feature_edges(&mut self, edges: impl IntoIterator<Item = [u64; 2]>) {
-        self.feature_lines.extend(edges.into_iter().filter(|e| e[0] != e[1]).map(|e| pair(e[0], e[1])));
+        self.feature_lines.extend(
+            edges
+                .into_iter()
+                .filter(|e| e[0] != e[1])
+                .map(|e| pair(e[0], e[1])),
+        );
     }
 
     /// Mark the chain `path` (consecutive vertices) as a feature line.
@@ -54,7 +63,12 @@ impl Mesh {
 #[must_use]
 pub fn features_value(mesh: &Mesh) -> Value {
     let id = |v: u64| int(i64::try_from(v).unwrap_or(i64::MAX));
-    array(mesh.feature_lines.iter().map(|e| array(vec![id(e[0]), id(e[1])])).collect())
+    array(
+        mesh.feature_lines
+            .iter()
+            .map(|e| array(vec![id(e[0]), id(e[1])]))
+            .collect(),
+    )
 }
 
 /// Read saved feature lines, if any.
@@ -66,7 +80,9 @@ pub fn features_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
         return Ok(());
     };
     for entry in list {
-        let ids: Vec<u64> = entry.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_u64).collect());
+        let ids: Vec<u64> = entry
+            .as_array()
+            .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_u64).collect());
         let [a, b] = ids[..] else {
             return Err("a feature line is [vertex, vertex]".into());
         };

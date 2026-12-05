@@ -65,7 +65,13 @@ impl Mesh {
     ///
     /// # Errors
     /// Those of `bevel_edges`, plus a segment count outside 1 to 64 and a profile outside 0 to 1.
-    pub fn bevel_rounded(&mut self, edges: &[[u64; 2]], width: f64, segments: usize, profile: f64) -> Result<Change, String> {
+    pub fn bevel_rounded(
+        &mut self,
+        edges: &[[u64; 2]],
+        width: f64,
+        segments: usize,
+        profile: f64,
+    ) -> Result<Change, String> {
         if !(1..=64).contains(&segments) {
             return Err("segments is a whole number from 1 to 64".into());
         }
@@ -88,7 +94,9 @@ impl Mesh {
         let clean_now = result.is_ok() && topology::check(&self.model).failures().is_empty();
         if result.is_err() || (was_clean && !clean_now) {
             *self = before;
-            return result.and(Err("the bevel would leave an open or tangled surface; nothing changed".into()));
+            return result.and(Err(
+                "the bevel would leave an open or tangled surface; nothing changed".into(),
+            ));
         }
         result
     }
@@ -99,15 +107,25 @@ impl Mesh {
         let mut runs: BTreeMap<Key, Vec<u64>> = BTreeMap::new();
         for (&id, corners) in &self.model.faces {
             for (i, &a) in corners.iter().enumerate() {
-                runs.entry((a, corners[(i + 1) % corners.len()])).or_default().push(id);
+                runs.entry((a, corners[(i + 1) % corners.len()]))
+                    .or_default()
+                    .push(id);
             }
         }
         let mut sides = BTreeMap::new();
         for &(a, b) in beveled {
             let forward = runs.get(&(a, b)).map_or(&[][..], Vec::as_slice);
             let back = runs.get(&(b, a)).map_or(&[][..], Vec::as_slice);
-            let [f] = forward else { return Err(format!("edge {a} to {b} does not have exactly one face on each side")) };
-            let [g] = back else { return Err(format!("edge {a} to {b} does not have exactly one face on each side")) };
+            let [f] = forward else {
+                return Err(format!(
+                    "edge {a} to {b} does not have exactly one face on each side"
+                ));
+            };
+            let [g] = back else {
+                return Err(format!(
+                    "edge {a} to {b} does not have exactly one face on each side"
+                ));
+            };
             sides.insert((a, b), (*f, *g));
         }
         Ok(sides)
@@ -115,7 +133,12 @@ impl Mesh {
 
     fn check_width(&self, touched: &BTreeSet<u64>, width: f64) -> Result<(), String> {
         let mut shortest = f64::INFINITY;
-        for corners in self.model.faces.values().filter(|c| c.iter().any(|v| touched.contains(v))) {
+        for corners in self
+            .model
+            .faces
+            .values()
+            .filter(|c| c.iter().any(|v| touched.contains(v)))
+        {
             for (i, &a) in corners.iter().enumerate() {
                 let b = corners[(i + 1) % corners.len()];
                 if touched.contains(&a) || touched.contains(&b) {
@@ -124,18 +147,33 @@ impl Mesh {
             }
         }
         if 2.0 * width >= shortest {
-            return Err(format!("the width {width} is half the shortest edge it touches ({shortest}) or more"));
+            return Err(format!(
+                "the width {width} is half the shortest edge it touches ({shortest}) or more"
+            ));
         }
         Ok(())
     }
 
-    fn bevel_checked(&mut self, beveled: &BTreeSet<Key>, touched: &BTreeSet<u64>, sides: &BTreeMap<Key, (u64, u64)>, width: f64, round: (usize, f64)) -> Result<Change, String> {
+    fn bevel_checked(
+        &mut self,
+        beveled: &BTreeSet<Key>,
+        touched: &BTreeSet<u64>,
+        sides: &BTreeMap<Key, (u64, u64)>,
+        width: f64,
+        round: (usize, f64),
+    ) -> Result<Change, String> {
         let mut at_vertex: BTreeMap<u64, Vec<Corner>> = BTreeMap::new();
         for (&face, corners) in &self.model.faces {
             for (i, &v) in corners.iter().enumerate() {
                 if touched.contains(&v) {
-                    let (prev, next) = (corners[(i + corners.len() - 1) % corners.len()], corners[(i + 1) % corners.len()]);
-                    at_vertex.entry(v).or_default().push(Corner { face, prev, next });
+                    let (prev, next) = (
+                        corners[(i + corners.len() - 1) % corners.len()],
+                        corners[(i + 1) % corners.len()],
+                    );
+                    at_vertex
+                        .entry(v)
+                        .or_default()
+                        .push(Corner { face, prev, next });
                 }
             }
         }
@@ -158,20 +196,35 @@ impl Mesh {
         // The curve between two sectors of a vertex, kept so the two strips that meet there share it.
         let mut rows: BTreeMap<(u64, u64, u64), Vec<u64>> = BTreeMap::new();
         for (&(a, b), &(fwd, back)) in sides {
-            let at = |v: u64, face: u64| sector_of.get(&(v, face)).copied().ok_or("a beveled vertex lost its sector");
-            let (a_fwd, a_back, b_fwd, b_back) = (at(a, fwd)?, at(a, back)?, at(b, fwd)?, at(b, back)?);
+            let at = |v: u64, face: u64| {
+                sector_of
+                    .get(&(v, face))
+                    .copied()
+                    .ok_or("a beveled vertex lost its sector")
+            };
+            let (a_fwd, a_back, b_fwd, b_back) =
+                (at(a, fwd)?, at(a, back)?, at(b, fwd)?, at(b, back)?);
             let a_row = self.shared_row(a, [a_fwd, a_back], round, &mut change, &mut rows)?;
             let b_row = self.shared_row(b, [b_fwd, b_back], round, &mut change, &mut rows)?;
             for k in 0..a_row.len() - 1 {
-                change.added_faces.push(self.push_face(vec![b_row[k], a_row[k], a_row[k + 1], b_row[k + 1]]));
+                change.added_faces.push(self.push_face(vec![
+                    b_row[k],
+                    a_row[k],
+                    a_row[k + 1],
+                    b_row[k + 1],
+                ]));
             }
             // The cap runs the other way round each strip's end.
-            ends.entry(a).or_default().push(a_row.iter().rev().copied().collect());
+            ends.entry(a)
+                .or_default()
+                .push(a_row.iter().rev().copied().collect());
             ends.entry(b).or_default().push(b_row);
         }
         for (v, links) in &ends {
             if links.len() >= 3 {
-                let cap = chain(links).ok_or_else(|| format!("the beveled edges at vertex {v} do not close into a cap"))?;
+                let cap = chain(links).ok_or_else(|| {
+                    format!("the beveled edges at vertex {v} do not close into a cap")
+                })?;
                 change.added_faces.push(self.push_face(cap));
             }
         }
@@ -180,7 +233,14 @@ impl Mesh {
     }
 
     /// `profile_row` once for each pair of sectors of a vertex; the second strip to ask gets the first's row.
-    fn shared_row(&mut self, vertex: u64, [fwd, back]: [u64; 2], round: (usize, f64), change: &mut Change, rows: &mut BTreeMap<(u64, u64, u64), Vec<u64>>) -> Result<Vec<u64>, String> {
+    fn shared_row(
+        &mut self,
+        vertex: u64,
+        [fwd, back]: [u64; 2],
+        round: (usize, f64),
+        change: &mut Change,
+        rows: &mut BTreeMap<(u64, u64, u64), Vec<u64>>,
+    ) -> Result<Vec<u64>, String> {
         let key = (vertex, fwd.min(back), fwd.max(back));
         let row = if let Some(row) = rows.get(&key) {
             row.clone()
@@ -189,23 +249,50 @@ impl Mesh {
             rows.insert(key, row.clone());
             row
         };
-        Ok(if row.first() == Some(&fwd) { row } else { row.into_iter().rev().collect() })
+        Ok(if row.first() == Some(&fwd) {
+            row
+        } else {
+            row.into_iter().rev().collect()
+        })
     }
 
     /// The vertices of one strip end, from the `fwd` sector vertex to the `back` one: the two
     /// themselves, with `segments - 1` new vertices between them along the profile curve.
-    fn profile_row(&mut self, vertex: u64, fwd: u64, back: u64, (segments, profile): (usize, f64), change: &mut Change) -> Result<Vec<u64>, String> {
+    fn profile_row(
+        &mut self,
+        vertex: u64,
+        fwd: u64,
+        back: u64,
+        (segments, profile): (usize, f64),
+        change: &mut Change,
+    ) -> Result<Vec<u64>, String> {
         let mut row = vec![fwd];
         if segments > 1 {
-            let (at, p0, p2) = (self.position(vertex)?, self.position(fwd)?, self.position(back)?);
+            let (at, p0, p2) = (
+                self.position(vertex)?,
+                self.position(fwd)?,
+                self.position(back)?,
+            );
             let (first, second) = (unit(sub(p0, at)), unit(sub(p2, at)));
-            let (Some(d0), Some(d2)) = (first, second) else { return Err(format!("the bevel at vertex {vertex} has no width to round")) };
+            let (Some(d0), Some(d2)) = (first, second) else {
+                return Err(format!(
+                    "the bevel at vertex {vertex} has no width to round"
+                ));
+            };
             let half = (dot(d0, d2).clamp(-1.0, 1.0).acos()) * 0.5;
             let weight = half.sin() * profile / (1.0 - profile);
             for k in 1..segments {
-                let along = f64::from(u32::try_from(k).map_err(|_| "too many segments")?) / f64::from(u32::try_from(segments).map_err(|_| "too many segments")?);
-                let (near, pull, far) = ((1.0 - along) * (1.0 - along), 2.0 * weight * along * (1.0 - along), along * along);
-                let point = scale(add(add(scale(p0, near), scale(at, pull)), scale(p2, far)), 1.0 / (near + pull + far));
+                let along = f64::from(u32::try_from(k).map_err(|_| "too many segments")?)
+                    / f64::from(u32::try_from(segments).map_err(|_| "too many segments")?);
+                let (near, pull, far) = (
+                    (1.0 - along) * (1.0 - along),
+                    2.0 * weight * along * (1.0 - along),
+                    along * along,
+                );
+                let point = scale(
+                    add(add(scale(p0, near), scale(at, pull)), scale(p2, far)),
+                    1.0 / (near + pull + far),
+                );
                 let new = self.clone_vertex(vertex, point);
                 change.added_vertices.push(new);
                 row.push(new);
@@ -218,17 +305,22 @@ impl Mesh {
     /// Where a sector's vertex goes: `width` across each bounding face from
     /// the beveled edge that bounds it.
     fn sector_position(&self, v: u64, sector: &[Corner], width: f64) -> Result<V3, String> {
-        let (Some(first), Some(last)) = (sector.first(), sector.last()) else { return Err("an empty sector".into()) };
+        let (Some(first), Some(last)) = (sector.first(), sector.last()) else {
+            return Err("an empty sector".into());
+        };
         let at = self.position(v)?;
         let into = |face: u64, along: V3| -> Result<V3, String> {
-            let normal = unit(newell(&self.corner_points(self.face(face)?)?)).ok_or_else(|| format!("face {face} has no area"))?;
+            let normal = unit(newell(&self.corner_points(self.face(face)?)?))
+                .ok_or_else(|| format!("face {face} has no area"))?;
             unit(cross(normal, along)).ok_or_else(|| format!("an edge at vertex {v} has no length"))
         };
         let m_a = into(first.face, sub(at, self.position(first.prev)?))?;
         let m_b = into(last.face, sub(self.position(last.next)?, at))?;
         let c = dot(m_a, m_b);
         if 1.0 + c < 1e-6 {
-            return Err(format!("the faces at vertex {v} fold back on themselves; the bevel has no corner there"));
+            return Err(format!(
+                "the faces at vertex {v} fold back on themselves; the bevel has no corner there"
+            ));
         }
         Ok(add(at, scale(add(m_a, m_b), width / (1.0 + c))))
     }
@@ -244,7 +336,10 @@ impl Mesh {
                 }
             }
             if let Some(uvs) = self.model.uvs.get_mut(&id) {
-                *uvs = std::mem::take(uvs).into_iter().map(|(v, uv)| (swap(v), uv)).collect();
+                *uvs = std::mem::take(uvs)
+                    .into_iter()
+                    .map(|(v, uv)| (swap(v), uv))
+                    .collect();
             }
         }
     }
@@ -253,18 +348,26 @@ impl Mesh {
 /// The faces around `v` in order, cut into sectors at the beveled edges.
 /// Each sector is a run of faces; the edge before its first face and the
 /// edge after its last are beveled.
-fn fan_around(v: u64, corners: &[Corner], beveled: &BTreeSet<Key>) -> Result<Vec<Vec<Corner>>, String> {
+fn fan_around(
+    v: u64,
+    corners: &[Corner],
+    beveled: &BTreeSet<Key>,
+) -> Result<Vec<Vec<Corner>>, String> {
     let mut by_prev: BTreeMap<u64, Corner> = BTreeMap::new();
     for corner in corners {
         if by_prev.insert(corner.prev, *corner).is_some() {
             return Err(format!("vertex {v} is where the surface touches itself"));
         }
     }
-    let Some(&start) = corners.first() else { return Err(format!("vertex {v} has no faces")) };
+    let Some(&start) = corners.first() else {
+        return Err(format!("vertex {v} has no faces"));
+    };
     let mut ring = vec![start];
     loop {
         let Some(&next) = by_prev.get(&ring[ring.len() - 1].next) else {
-            return Err(format!("vertex {v} is on the edge of the surface; a bevel needs faces all the way round"));
+            return Err(format!(
+                "vertex {v} is on the edge of the surface; a bevel needs faces all the way round"
+            ));
         };
         if next.face == start.face {
             break;
@@ -278,7 +381,9 @@ fn fan_around(v: u64, corners: &[Corner], beveled: &BTreeSet<Key>) -> Result<Vec
         return Err(format!("vertex {v} is where the surface touches itself"));
     }
     let cut_before = |corner: &Corner| beveled.contains(&key(v, corner.prev));
-    let Some(first) = ring.iter().position(cut_before) else { return Err(format!("vertex {v} has no beveled edge")) };
+    let Some(first) = ring.iter().position(cut_before) else {
+        return Err(format!("vertex {v} has no beveled edge"));
+    };
     ring.rotate_left(first);
     let mut sectors: Vec<Vec<Corner>> = Vec::new();
     for corner in ring {
@@ -297,7 +402,10 @@ fn fan_around(v: u64, corners: &[Corner], beveled: &BTreeSet<Key>) -> Result<Vec
 /// path's last vertex is the next path's first, so it is listed once), or `None` when they do
 /// not form one.
 fn chain(paths: &[Vec<u64>]) -> Option<Vec<u64>> {
-    let by_start: BTreeMap<u64, &Vec<u64>> = paths.iter().filter_map(|path| Some((*path.first()?, path))).collect();
+    let by_start: BTreeMap<u64, &Vec<u64>> = paths
+        .iter()
+        .filter_map(|path| Some((*path.first()?, path)))
+        .collect();
     if by_start.len() != paths.len() {
         return None;
     }

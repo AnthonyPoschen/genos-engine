@@ -1,4 +1,7 @@
-#![allow(clippy::panic, reason = "a fixture that cannot be built has nothing to assert")]
+#![allow(
+    clippy::panic,
+    reason = "a fixture that cannot be built has nothing to assert"
+)]
 //! Band-limited smoothing takes 12 mm streaks off a sphere and leaves a
 //! 40 mm bump, a 3 mm crease and the sphere's own curve.
 
@@ -36,7 +39,10 @@ fn relief(p: [f64; 3]) -> f64 {
     }
     // A bump 40 mm across at the back.
     let back = [0.0, 0.0, -1.0];
-    let along = ((p[0] * back[0] + p[1] * back[1] + p[2] * back[2]) / radius(p)).clamp(-1.0, 1.0).acos() * RADIUS;
+    let along = ((p[0] * back[0] + p[1] * back[1] + p[2] * back[2]) / radius(p))
+        .clamp(-1.0, 1.0)
+        .acos()
+        * RADIUS;
     let sigma = 0.040 / 2.355;
     out += BUMP_HEIGHT * (-along * along / (2.0 * sigma * sigma)).exp();
     // A crease 3 mm across round latitude -50°.
@@ -99,16 +105,31 @@ fn offset_toward(mesh: &Mesh, dir: [f64; 3]) -> f64 {
 
 fn crease_bottom(mesh: &Mesh) -> f64 {
     let lat = -50f64.to_radians();
-    offset_toward(mesh, [lat.cos() * (-2.0f64).cos(), lat.sin(), lat.cos() * (-2.0f64).sin()])
+    offset_toward(
+        mesh,
+        [
+            lat.cos() * (-2.0f64).cos(),
+            lat.sin(),
+            lat.cos() * (-2.0f64).sin(),
+        ],
+    )
 }
 
 /// The mean radial offset over a cap with no features.
 fn plain_offset(mesh: &Mesh) -> f64 {
-    let picked: Vec<f64> = mesh.model.vertices.values().filter(|p| {
-        let (lat, _) = angles(**p);
-        lat > 1.2 && lat < 1.4
-    }).map(|p| radius(*p) - RADIUS).collect();
-    let (sum, count) = picked.iter().fold((0.0, 0.0), |(sum, count), h| (sum + h, count + 1.0));
+    let picked: Vec<f64> = mesh
+        .model
+        .vertices
+        .values()
+        .filter(|p| {
+            let (lat, _) = angles(**p);
+            lat > 1.2 && lat < 1.4
+        })
+        .map(|p| radius(*p) - RADIUS)
+        .collect();
+    let (sum, count) = picked
+        .iter()
+        .fold((0.0, 0.0), |(sum, count), h| (sum + h, count + 1.0));
     sum / f64::max(count, 1.0)
 }
 
@@ -118,9 +139,18 @@ fn twelve_mm_streaks_go_while_a_40_mm_bump_and_a_3_mm_crease_stay() {
     let streaks = streak_amplitude(&mesh);
     let bump = offset_toward(&mesh, [0.0, 0.0, -1.0]);
     let crease = crease_bottom(&mesh);
-    assert!(streaks > 0.8 * STREAK_DEPTH, "the fixture has its streaks: {streaks}");
+    assert!(
+        streaks > 0.8 * STREAK_DEPTH,
+        "the fixture has its streaks: {streaks}"
+    );
     let done = mesh
-        .band_smooth_selection(&Band { low: 0.006, high: 0.020, repeat: 4, strength: 1.0, keep: 0.5 })
+        .band_smooth_selection(&Band {
+            low: 0.006,
+            high: 0.020,
+            repeat: 4,
+            strength: 1.0,
+            keep: 0.5,
+        })
         .unwrap_or_else(|e| panic!("{e}"));
     assert!(done.moved > 0, "{done:?}");
     let streaks_after = streak_amplitude(&mesh);
@@ -128,10 +158,22 @@ fn twelve_mm_streaks_go_while_a_40_mm_bump_and_a_3_mm_crease_stay() {
     let crease_after = crease_bottom(&mesh);
     let plain_after = plain_offset(&mesh);
     println!("streaks {streaks:.6} -> {streaks_after:.6}, bump {bump:.6} -> {bump_after:.6}, crease {crease:.6} -> {crease_after:.6}, plain {plain_after:.7}");
-    assert!(streaks_after < 0.2 * streaks, "streaks left: {streaks_after} of {streaks}");
-    assert!(bump_after > 0.85 * bump, "bump kept: {bump_after} of {bump}");
-    assert!(crease_after < 0.7 * crease, "crease kept: {crease_after} of {crease}");
-    assert!(plain_after.abs() < 0.00002, "the plain sphere moved {plain_after}");
+    assert!(
+        streaks_after < 0.2 * streaks,
+        "streaks left: {streaks_after} of {streaks}"
+    );
+    assert!(
+        bump_after > 0.85 * bump,
+        "bump kept: {bump_after} of {bump}"
+    );
+    assert!(
+        crease_after < 0.7 * crease,
+        "crease kept: {crease_after} of {crease}"
+    );
+    assert!(
+        plain_after.abs() < 0.00002,
+        "the plain sphere moved {plain_after}"
+    );
 }
 
 #[test]
@@ -139,33 +181,60 @@ fn laplacian_smoothing_to_the_same_scale_does_not_keep_the_crease() {
     // The control: what select_smooth by scale does to the same fixture.
     let mut mesh = featured();
     let crease = crease_bottom(&mesh);
-    mesh.smooth_selection_to_scale(0.020, genos_meshkernel::SmoothMode::Taubin).unwrap_or_else(|e| panic!("{e}"));
+    mesh.smooth_selection_to_scale(0.020, genos_meshkernel::SmoothMode::Taubin)
+        .unwrap_or_else(|e| panic!("{e}"));
     let crease_after = crease_bottom(&mesh);
     assert!(crease_after > 0.7 * crease, "taubin by scale kept the crease ({crease_after} of {crease}); the band test proves nothing");
 }
 
 fn go(docs: &mut Documents, text: &str) -> Result<Value, String> {
-    docs.execute("s", "agent", &parse(text).unwrap_or(Value::Null), None).map(|v| v.get("reply").cloned().unwrap_or(v))
+    docs.execute("s", "agent", &parse(text).unwrap_or(Value::Null), None)
+        .map(|v| v.get("reply").cloned().unwrap_or(v))
 }
 
 #[test]
 fn bad_bands_are_refused_and_change_nothing() {
     let mut docs = Documents::new();
-    docs.open("s", primitives::uv_sphere(0.05, 32, 16).unwrap_or_default()).ok();
-    let none = go(&mut docs, r#"{"command":"select_band_smooth","low":0.006,"high":0.02}"#).err().unwrap_or_default();
+    docs.open("s", primitives::uv_sphere(0.05, 32, 16).unwrap_or_default())
+        .ok();
+    let none = go(
+        &mut docs,
+        r#"{"command":"select_band_smooth","low":0.006,"high":0.02}"#,
+    )
+    .err()
+    .unwrap_or_default();
     assert!(none.contains("nothing is selected"), "{none}");
     for (text, says) in [
-        (r#"{"command":"select_band_smooth","high":0.02}"#, "needs low and high"),
-        (r#"{"command":"select_band_smooth","low":0.02,"high":0.006}"#, "0 < low < high"),
-        (r#"{"command":"select_band_smooth","low":0.006,"high":0.02,"repeat":0}"#, "repeat is 1 to 20"),
-        (r#"{"command":"select_band_smooth","low":0.006,"high":0.02,"strength":2}"#, "strength is 0 to 1"),
-        (r#"{"command":"select_band_smooth","low":0.006,"high":0.02,"keep":-1}"#, "keep is 0"),
+        (
+            r#"{"command":"select_band_smooth","high":0.02}"#,
+            "needs low and high",
+        ),
+        (
+            r#"{"command":"select_band_smooth","low":0.02,"high":0.006}"#,
+            "0 < low < high",
+        ),
+        (
+            r#"{"command":"select_band_smooth","low":0.006,"high":0.02,"repeat":0}"#,
+            "repeat is 1 to 20",
+        ),
+        (
+            r#"{"command":"select_band_smooth","low":0.006,"high":0.02,"strength":2}"#,
+            "strength is 0 to 1",
+        ),
+        (
+            r#"{"command":"select_band_smooth","low":0.006,"high":0.02,"keep":-1}"#,
+            "keep is 0",
+        ),
     ] {
-        let all = format!(r#"[{{"command":"select","by":"sphere","center":[0,0,0],"radius":1}},{text}]"#);
+        let all =
+            format!(r#"[{{"command":"select","by":"sphere","center":[0,0,0],"radius":1}},{text}]"#);
         let err = go(&mut docs, &all).err().unwrap_or_default();
         assert!(err.contains(says), "{text}: {err}");
     }
     assert_eq!(docs.revision("s"), Ok(1), "a refused band changes nothing");
-    let ok = go(&mut docs, r#"[{"command":"select","by":"sphere","center":[0,0,0],"radius":1},{"command":"select_band_smooth","low":0.006,"high":0.02,"repeat":1}]"#);
+    let ok = go(
+        &mut docs,
+        r#"[{"command":"select","by":"sphere","center":[0,0,0],"radius":1},{"command":"select_band_smooth","low":0.006,"high":0.02,"repeat":1}]"#,
+    );
     assert!(ok.is_ok(), "{ok:?}");
 }

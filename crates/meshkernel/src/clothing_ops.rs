@@ -155,7 +155,8 @@ impl Mesh {
         if self.selection.vertices.is_empty() {
             return Err("nothing is selected".into());
         }
-        let mut moving: BTreeMap<u64, f64> = self.selection.vertices.iter().map(|v| (*v, 1.0)).collect();
+        let mut moving: BTreeMap<u64, f64> =
+            self.selection.vertices.iter().map(|v| (*v, 1.0)).collect();
         if let Some(prop) = proportional {
             if prop.radius.is_nan() || prop.radius <= 0.0 {
                 return Err("the proportional radius is above zero".into());
@@ -168,10 +169,15 @@ impl Mesh {
                 .filter_map(|v| self.model.vertices.get(v).copied())
                 .collect();
             for (&id, &p) in &self.model.vertices {
-                if self.selection.vertices.contains(&id) || reach.as_ref().is_some_and(|r| !r.contains(&id)) {
+                if self.selection.vertices.contains(&id)
+                    || reach.as_ref().is_some_and(|r| !r.contains(&id))
+                {
                     continue;
                 }
-                let d = selected.iter().map(|q| length(sub(p, *q))).fold(f64::INFINITY, f64::min);
+                let d = selected
+                    .iter()
+                    .map(|q| length(sub(p, *q)))
+                    .fold(f64::INFINITY, f64::min);
                 if d < prop.radius {
                     moving.insert(id, prop.falloff.weight(d / prop.radius) * self.freedom(id));
                 }

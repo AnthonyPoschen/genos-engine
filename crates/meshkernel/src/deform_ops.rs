@@ -142,7 +142,12 @@ pub struct Follow {
 
 impl Default for Follow {
     fn default() -> Self {
-        Self { strength: 1.0, min_dot: 0.6, rings: 8, exclude: BTreeSet::new() }
+        Self {
+            strength: 1.0,
+            min_dot: 0.6,
+            rings: 8,
+            exclude: BTreeSet::new(),
+        }
     }
 }
 
@@ -174,7 +179,11 @@ impl Mesh {
     ///
     /// # Errors
     /// A strength outside 0 to 1, or a `min_dot` outside -1 to 1.
-    pub fn follow_surface(&mut self, before: &BTreeMap<u64, V3>, follow: &Follow) -> Result<usize, String> {
+    pub fn follow_surface(
+        &mut self,
+        before: &BTreeMap<u64, V3>,
+        follow: &Follow,
+    ) -> Result<usize, String> {
         if !(0.0..=1.0).contains(&follow.strength) {
             return Err("follow is a strength from 0 to 1".into());
         }
@@ -205,12 +214,17 @@ impl Mesh {
             .model
             .vertices
             .iter()
-            .filter(|(id, p)| !follow.exclude.contains(id) && before.get(id).is_some_and(|q| length(sub(**p, *q)) > 1e-12))
+            .filter(|(id, p)| {
+                !follow.exclude.contains(id)
+                    && before.get(id).is_some_and(|q| length(sub(**p, *q)) > 1e-12)
+            })
             .map(|(id, p)| (*id, *p))
             .collect();
         let mut snapped = Vec::new();
         for (id, p) in &moved {
-            let Some(normal) = around.get(id).and_then(|n| unit(*n)) else { continue };
+            let Some(normal) = around.get(id).and_then(|n| unit(*n)) else {
+                continue;
+            };
             let mut reach: BTreeSet<u64> = BTreeSet::from([*id]);
             let mut edge = vec![*id];
             for _ in 0..follow.rings {
@@ -260,7 +274,12 @@ impl Mesh {
     /// # Errors
     /// Nothing selected, an unknown part, a part with no faces, or a
     /// direction of zero length.
-    pub fn shrinkwrap_along(&mut self, target: &str, offset: f64, direction: Option<V3>) -> Result<usize, String> {
+    pub fn shrinkwrap_along(
+        &mut self,
+        target: &str,
+        offset: f64,
+        direction: Option<V3>,
+    ) -> Result<usize, String> {
         let direction = match direction {
             Some(d) => Some(unit(d).ok_or("the direction has a length")?),
             None => None,
@@ -296,7 +315,9 @@ impl Mesh {
                     .min_by(|a, b| length(sub(a.0, p)).total_cmp(&length(sub(b.0, p)))),
                 Some(d) => tris
                     .iter()
-                    .filter_map(|(t, n)| line_hit(p, d, *t).map(|s| (add(p, scale(d, s)), *n, s.abs())))
+                    .filter_map(|(t, n)| {
+                        line_hit(p, d, *t).map(|s| (add(p, scale(d, s)), *n, s.abs()))
+                    })
                     .min_by(|a, b| a.2.total_cmp(&b.2))
                     .map(|(q, n, _)| (q, n)),
             };
@@ -645,7 +666,13 @@ impl Mesh {
 /// Where the line `from + s·along` meets triangle `tri`, as `s` (either sign).
 fn line_hit(from: V3, along: V3, tri: [V3; 3]) -> Option<f64> {
     let (e1, e2) = (sub(tri[1], tri[0]), sub(tri[2], tri[0]));
-    let cross = |x: V3, y: V3| [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+    let cross = |x: V3, y: V3| {
+        [
+            x[1] * y[2] - x[2] * y[1],
+            x[2] * y[0] - x[0] * y[2],
+            x[0] * y[1] - x[1] * y[0],
+        ]
+    };
     let ph = cross(along, e2);
     let det = dot(e1, ph);
     if det.abs() < 1e-14 {

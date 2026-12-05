@@ -26,7 +26,10 @@ pub fn pixel_to_view(region: &Region, size: [f64; 2], pixel: [f64; 2]) -> [f64; 
     let span = cw.max(ch).max(1e-9);
     let across = (pixel[0] - left * size[0]) / span + (1.0 - cw / span) / 2.0;
     let down = (pixel[1] - top * size[1]) / span + (1.0 - ch / span) / 2.0;
-    [(2.0 * across - 1.0) * region.radius, (1.0 - 2.0 * down) * region.radius]
+    [
+        (2.0 * across - 1.0) * region.radius,
+        (1.0 - 2.0 * down) * region.radius,
+    ]
 }
 
 /// `[right, up]` in `region`'s view back to a pixel on the reference.
@@ -37,7 +40,10 @@ pub fn view_to_pixel(region: &Region, size: [f64; 2], at: [f64; 2]) -> [f64; 2] 
     let span = cw.max(ch);
     let across = f64::midpoint(at[0] / region.radius, 1.0);
     let down = (1.0 - at[1] / region.radius) / 2.0;
-    [left * size[0] + (across - (1.0 - cw / span) / 2.0) * span, top * size[1] + (down - (1.0 - ch / span) / 2.0) * span]
+    [
+        left * size[0] + (across - (1.0 - cw / span) / 2.0) * span,
+        top * size[1] + (down - (1.0 - ch / span) / 2.0) * span,
+    ]
 }
 
 /// A closed outline from one half of it: from a point on the centre line
@@ -102,13 +108,26 @@ mod tests {
         assert!((r[0] - 0.5).abs() < 1e-9, "{r:?}");
         let up = pixel_to_view(&region(), size, [500.0, 0.0]);
         assert!((up[1] - 0.25).abs() < 1e-9, "image up is view up: {up:?}");
-        let back = view_to_pixel(&region(), size, pixel_to_view(&region(), size, [321.0, 123.0]));
-        assert!((back[0] - 321.0).abs() < 1e-9 && (back[1] - 123.0).abs() < 1e-9, "{back:?}");
+        let back = view_to_pixel(
+            &region(),
+            size,
+            pixel_to_view(&region(), size, [321.0, 123.0]),
+        );
+        assert!(
+            (back[0] - 321.0).abs() < 1e-9 && (back[1] - 123.0).abs() < 1e-9,
+            "{back:?}"
+        );
     }
 
     #[test]
     fn mirroring_closes_the_outline_and_extends_the_line_symmetrically() {
-        let half = [[0.01, 1.0], [0.6, 0.8], [1.0, 0.0], [0.5, -0.9], [-0.02, -1.0]];
+        let half = [
+            [0.01, 1.0],
+            [0.6, 0.8],
+            [1.0, 0.0],
+            [0.5, -0.9],
+            [-0.02, -1.0],
+        ];
         let full = mirror_outline(&half);
         assert_eq!(full.len(), 8);
         assert_eq!(full[0], [0.0, 1.0]);
@@ -116,6 +135,9 @@ mod tests {
         assert_eq!(full[5], [-0.5, -0.9]);
         assert_eq!(full[7], [-0.6, 0.8]);
         let line = mirror_line(&[[1.0, 0.0], [0.5, 0.1], [0.03, 0.2]]);
-        assert_eq!(line, vec![[1.0, 0.0], [0.5, 0.1], [0.0, 0.2], [-0.5, 0.1], [-1.0, 0.0]]);
+        assert_eq!(
+            line,
+            vec![[1.0, 0.0], [0.5, 0.1], [0.0, 0.2], [-0.5, 0.1], [-1.0, 0.0]]
+        );
     }
 }

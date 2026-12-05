@@ -28,7 +28,11 @@ fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn cross(a: V3, b: V3) -> V3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 fn unit(a: V3) -> Option<V3> {
     let len = dot(a, a).sqrt();
@@ -79,8 +83,16 @@ impl Surface {
     pub(crate) fn around(mesh: &Mesh, near: &[V3], reach: f64) -> Self {
         let mut triangles = Vec::new();
         for corners in mesh.model.faces.values() {
-            let points: Vec<V3> = corners.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect();
-            if points.len() < 3 || !points.iter().any(|p| near.iter().any(|q| dot(sub(*p, *q), sub(*p, *q)) <= reach * reach)) {
+            let points: Vec<V3> = corners
+                .iter()
+                .filter_map(|v| mesh.model.vertices.get(v).copied())
+                .collect();
+            if points.len() < 3
+                || !points.iter().any(|p| {
+                    near.iter()
+                        .any(|q| dot(sub(*p, *q), sub(*p, *q)) <= reach * reach)
+                })
+            {
                 continue;
             }
             for k in 1..points.len() - 1 {
@@ -130,26 +142,37 @@ impl Mesh {
     fn ring_normals(&self) -> BTreeMap<u64, V3> {
         let mut sums: BTreeMap<u64, V3> = BTreeMap::new();
         for corners in self.model.faces.values() {
-            let points: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+            let points: Vec<V3> = corners
+                .iter()
+                .filter_map(|v| self.model.vertices.get(v).copied())
+                .collect();
             if points.len() != corners.len() || points.len() < 3 {
                 continue;
             }
             let mut normal = [0.0; 3];
             for k in 1..points.len() - 1 {
-                normal = add(normal, cross(sub(points[k], points[0]), sub(points[k + 1], points[0])));
+                normal = add(
+                    normal,
+                    cross(sub(points[k], points[0]), sub(points[k + 1], points[0])),
+                );
             }
             for v in corners {
                 let sum = sums.entry(*v).or_insert([0.0; 3]);
                 *sum = add(*sum, normal);
             }
         }
-        sums.into_iter().filter_map(|(v, n)| unit(n).map(|n| (v, n))).collect()
+        sums.into_iter()
+            .filter_map(|(v, n)| unit(n).map(|n| (v, n)))
+            .collect()
     }
 
     /// Whether the face holding rim edge `a`→`b` runs that way (so the new
     /// quad beside it must run `b`→`a`).
     fn rim_runs_forward(&self, a: u64, b: u64) -> bool {
-        self.model.faces.values().any(|c| (0..c.len()).any(|i| c[i] == a && c[(i + 1) % c.len()] == b))
+        self.model
+            .faces
+            .values()
+            .any(|c| (0..c.len()).any(|i| c[i] == a && c[(i + 1) % c.len()] == b))
     }
 
     /// Add `rings` even loops round the selected rim over `width`, pressing
@@ -158,7 +181,12 @@ impl Mesh {
     /// # Errors
     /// No single rim loop selected, `rings` outside 1 to 8, a width or
     /// margin that is not positive, or a pointed rim (a corner under 80°).
-    pub fn rim_rings(&mut self, rings: u32, width: f64, margin: f64) -> Result<RingsReport, String> {
+    pub fn rim_rings(
+        &mut self,
+        rings: u32,
+        width: f64,
+        margin: f64,
+    ) -> Result<RingsReport, String> {
         if rings == 0 || rings > 8 {
             return Err("rings is 1 to 8".into());
         }
@@ -174,13 +202,17 @@ impl Mesh {
                 180.0 - MAX_TURN_DEG
             ));
         }
-        let centre = scale(points.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / f64::from(u32::try_from(count).unwrap_or(1)));
+        let centre = scale(
+            points.iter().fold([0.0; 3], |s, p| add(s, *p)),
+            1.0 / f64::from(u32::try_from(count).unwrap_or(1)),
+        );
         let normals = self.ring_normals();
         let mut outs = Vec::with_capacity(count);
         for i in 0..count {
             let along = sub(points[(i + 1) % count], points[(i + count - 1) % count]);
             let normal = normals.get(&rim[i]).copied().unwrap_or([0.0, 0.0, 1.0]);
-            let mut out = unit(cross(normal, along)).ok_or("a rim vertex has no direction across the rim")?;
+            let mut out =
+                unit(cross(normal, along)).ok_or("a rim vertex has no direction across the rim")?;
             if dot(out, sub(points[i], centre)) < 0.0 {
                 out = scale(out, -1.0);
             }
@@ -197,7 +229,11 @@ impl Mesh {
             let ring: Vec<u64> = (0..count)
                 .map(|i| {
                     let target = add(points[i], scale(outs[i].0, width * share));
-                    let placed = if m == rings { points[i] } else { surface.project(target, outs[i].1) };
+                    let placed = if m == rings {
+                        points[i]
+                    } else {
+                        surface.project(target, outs[i].1)
+                    };
                     self.add_vertex(placed)
                 })
                 .collect();
@@ -212,24 +248,46 @@ impl Mesh {
             for i in 0..count {
                 let j = (i + 1) % count;
                 let (outer, inner) = (&loops[m], &loops[m + 1]);
-                let quad = if forward { vec![outer[j], outer[i], inner[i], inner[j]] } else { vec![outer[i], outer[j], inner[j], inner[i]] };
+                let quad = if forward {
+                    vec![outer[j], outer[i], inner[i], inner[j]]
+                } else {
+                    vec![outer[i], outer[j], inner[j], inner[i]]
+                };
                 self.add_face(quad)?;
                 added_faces += 1;
             }
         }
         let added: Vec<u64> = loops[1..].iter().flatten().copied().collect();
-        let parts: Vec<String> = self.parts.iter().filter(|(_, p)| rim.iter().any(|v| p.vertices.contains(v))).map(|(n, _)| n.clone()).collect();
+        let parts: Vec<String> = self
+            .parts
+            .iter()
+            .filter(|(_, p)| rim.iter().any(|v| p.vertices.contains(v)))
+            .map(|(n, _)| n.clone())
+            .collect();
         for name in parts {
             self.part_add_vertices(&name, &added)?;
         }
         self.selection.vertices = loops[loops.len() - 1].iter().copied().collect();
-        Ok(RingsReport { rim: count, added_vertices: added.len(), added_faces, skin_moved })
+        Ok(RingsReport {
+            rim: count,
+            added_vertices: added.len(),
+            added_faces,
+            skin_moved,
+        })
     }
 
     /// Press skin within `width + margin` of the rim out into
     /// `[width, width + margin]`, along the nearest rim vertex's outward
     /// direction, back onto the surface. Returns how many moved.
-    fn press_skin(&mut self, rim: &[u64], points: &[V3], outs: &[(V3, V3)], width: f64, margin: f64, surface: &Surface) -> usize {
+    fn press_skin(
+        &mut self,
+        rim: &[u64],
+        points: &[V3],
+        outs: &[(V3, V3)],
+        width: f64,
+        margin: f64,
+        surface: &Surface,
+    ) -> usize {
         let reach = width + margin;
         let on_rim: std::collections::BTreeSet<u64> = rim.iter().copied().collect();
         let mut planned = Vec::new();
@@ -237,15 +295,26 @@ impl Mesh {
             if on_rim.contains(v) {
                 continue;
             }
-            let Some((i, d)) = points.iter().enumerate().map(|(i, q)| (i, dot(sub(*p, *q), sub(*p, *q)).sqrt())).min_by(|a, b| a.1.total_cmp(&b.1)) else {
+            let Some((i, d)) = points
+                .iter()
+                .enumerate()
+                .map(|(i, q)| (i, dot(sub(*p, *q), sub(*p, *q)).sqrt()))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            else {
                 continue;
             };
             let (out, normal) = outs[i];
-            if d >= reach || dot(sub(*p, points[i]), out) <= 0.0 || dot(sub(*p, points[i]), normal).abs() > d {
+            if d >= reach
+                || dot(sub(*p, points[i]), out) <= 0.0
+                || dot(sub(*p, points[i]), normal).abs() > d
+            {
                 continue;
             }
             let pressed = width + d * margin / reach;
-            planned.push((*v, surface.project(add(*p, scale(out, pressed - d)), normal)));
+            planned.push((
+                *v,
+                surface.project(add(*p, scale(out, pressed - d)), normal),
+            ));
         }
         let moved = planned.len();
         for (v, p) in planned {
@@ -268,12 +337,24 @@ fn sharpest_corner(rim: &[u64], points: &[V3]) -> Option<(u64, f64)> {
     if count < 3 {
         return None;
     }
-    let mean = (0..count).map(|i| dot(sub(points[(i + 1) % count], points[i]), sub(points[(i + 1) % count], points[i])).sqrt()).sum::<f64>()
+    let mean = (0..count)
+        .map(|i| {
+            dot(
+                sub(points[(i + 1) % count], points[i]),
+                sub(points[(i + 1) % count], points[i]),
+            )
+            .sqrt()
+        })
+        .sum::<f64>()
         / f64::from(u32::try_from(count).unwrap_or(1));
     let step = |i: usize, forward: bool| -> Option<V3> {
         let mut j = i;
         for _ in 0..count {
-            j = if forward { (j + 1) % count } else { (j + count - 1) % count };
+            j = if forward {
+                (j + 1) % count
+            } else {
+                (j + count - 1) % count
+            };
             let d = sub(points[j], points[i]);
             if dot(d, d).sqrt() >= 0.2 * mean {
                 return unit(d);

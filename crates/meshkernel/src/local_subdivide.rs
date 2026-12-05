@@ -37,7 +37,9 @@ fn edge_key(a: u64, b: u64) -> [u64; 2] {
 /// Which of a face's edges (edge `i` runs from corner `i` to `i + 1`) are
 /// marked.
 fn marks(corners: &[u64], marked: &BTreeSet<[u64; 2]>) -> Vec<bool> {
-    (0..corners.len()).map(|i| marked.contains(&edge_key(corners[i], corners[(i + 1) % corners.len()]))).collect()
+    (0..corners.len())
+        .map(|i| marked.contains(&edge_key(corners[i], corners[(i + 1) % corners.len()])))
+        .collect()
 }
 
 /// The marks a face needs added to reach an allowed state.
@@ -89,7 +91,10 @@ impl Mesh {
         for face in touched {
             let corners = self.face(face)?.clone();
             let n = corners.len();
-            let mid = |i: usize| mids.get(&edge_key(corners[i], corners[(i + 1) % n])).copied();
+            let mid = |i: usize| {
+                mids.get(&edge_key(corners[i], corners[(i + 1) % n]))
+                    .copied()
+            };
             let on: Vec<bool> = (0..n).map(|i| mid(i).is_some()).collect();
             let count = on.iter().filter(|m| **m).count();
             let pieces: Vec<Vec<u64>> = if count == n && n == 3 {
@@ -101,7 +106,10 @@ impl Mesh {
                     vec![m[0], m[1], m[2]],
                 ]
             } else if count == n {
-                let points: Vec<V3> = corners.iter().map(|c| self.position(*c)).collect::<Result<_, _>>()?;
+                let points: Vec<V3> = corners
+                    .iter()
+                    .map(|c| self.position(*c))
+                    .collect::<Result<_, _>>()?;
                 let centre = self.new_point_between(&corners, centroid(&points));
                 change.added_vertices.push(centre);
                 (0..n)
@@ -116,13 +124,18 @@ impl Mesh {
                 after.windows(2).map(|w| vec![m, w[0], w[1]]).collect()
             } else if n == 4 && count == 2 && on[0] == on[2] {
                 let i = on.iter().position(|m| *m).unwrap_or(0);
-                let (a, b) = (mid(i).ok_or("no midpoint")?, mid(i + 2).ok_or("no midpoint")?);
+                let (a, b) = (
+                    mid(i).ok_or("no midpoint")?,
+                    mid(i + 2).ok_or("no midpoint")?,
+                );
                 vec![
                     vec![a, corners[(i + 1) % 4], corners[(i + 2) % 4], b],
                     vec![b, corners[(i + 3) % 4], corners[i], a],
                 ]
             } else {
-                return Err(format!("face {face} has {count} of {n} edges marked after closure"));
+                return Err(format!(
+                    "face {face} has {count} of {n} edges marked after closure"
+                ));
             };
             self.model.faces.remove(&face);
             self.model.uvs.remove(&face);
@@ -143,7 +156,10 @@ impl Mesh {
     /// The edges to split: every edge of the chosen faces, spread until
     /// every face has a template, and each edge's faces.
     #[allow(clippy::type_complexity, reason = "a pair of local maps")]
-    fn closed_marks(&self, chosen: &BTreeSet<u64>) -> Result<(BTreeSet<[u64; 2]>, BTreeMap<[u64; 2], Vec<u64>>), String> {
+    fn closed_marks(
+        &self,
+        chosen: &BTreeSet<u64>,
+    ) -> Result<(BTreeSet<[u64; 2]>, BTreeMap<[u64; 2], Vec<u64>>), String> {
         let mut marked: BTreeSet<[u64; 2]> = BTreeSet::new();
         for face in chosen {
             let corners = self.face(*face)?.clone();
@@ -155,10 +171,16 @@ impl Mesh {
         let mut by_edge: BTreeMap<[u64; 2], Vec<u64>> = BTreeMap::new();
         for (f, corners) in &self.model.faces {
             for i in 0..corners.len() {
-                by_edge.entry(edge_key(corners[i], corners[(i + 1) % corners.len()])).or_default().push(*f);
+                by_edge
+                    .entry(edge_key(corners[i], corners[(i + 1) % corners.len()]))
+                    .or_default()
+                    .push(*f);
             }
         }
-        let mut pending: Vec<u64> = marked.iter().flat_map(|e| by_edge.get(e).cloned().unwrap_or_default()).collect();
+        let mut pending: Vec<u64> = marked
+            .iter()
+            .flat_map(|e| by_edge.get(e).cloned().unwrap_or_default())
+            .collect();
         while let Some(face) = pending.pop() {
             let corners = self.face(face)?.clone();
             let on = marks(&corners, &marked);
@@ -187,7 +209,10 @@ impl Mesh {
             change.added_faces.push(id);
             return Ok(());
         }
-        let points: Vec<V3> = ring.iter().map(|c| self.position(*c)).collect::<Result<_, _>>()?;
+        let points: Vec<V3> = ring
+            .iter()
+            .map(|c| self.position(*c))
+            .collect::<Result<_, _>>()?;
         let centre = self.new_point_between(corners, centroid(&points));
         change.added_vertices.push(centre);
         let pieces = transition_pieces(ring, corners, centre);
@@ -257,7 +282,9 @@ fn transition_pieces(ring: &[u64], corners: &[u64], centre: u64) -> Vec<Vec<u64>
             return pieces;
         }
     }
-    (0..m).map(|i| vec![ring[i], ring[(i + 1) % m], centre]).collect()
+    (0..m)
+        .map(|i| vec![ring[i], ring[(i + 1) % m], centre])
+        .collect()
 }
 
 /// A quad split on two opposite edges (a face between two subdivided ones)
@@ -268,10 +295,15 @@ fn split_across(ring: &[u64], corners: &[u64]) -> Option<[Vec<u64>; 2]> {
         return None;
     }
     let mids: Vec<usize> = (0..6).filter(|&i| !corners.contains(&ring[i])).collect();
-    let &[a, b] = mids.as_slice() else { return None };
+    let &[a, b] = mids.as_slice() else {
+        return None;
+    };
     if b - a != 3 {
         return None;
     }
     let at = |k: usize| ring[(a + k) % 6];
-    Some([vec![at(0), at(1), at(2), at(3)], vec![at(3), at(4), at(5), at(0)]])
+    Some([
+        vec![at(0), at(1), at(2), at(3)],
+        vec![at(3), at(4), at(5), at(0)],
+    ])
 }

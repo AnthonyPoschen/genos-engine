@@ -22,11 +22,27 @@ impl Mesh {
     ///
     /// # Errors
     /// A direction with no length.
-    pub fn outer_skin_faces(&self, candidates: &BTreeSet<u64>, toward: V3, angle: f64, max_turn: f64, min_share: f64) -> Result<BTreeSet<u64>, String> {
+    pub fn outer_skin_faces(
+        &self,
+        candidates: &BTreeSet<u64>,
+        toward: V3,
+        angle: f64,
+        max_turn: f64,
+        min_share: f64,
+    ) -> Result<BTreeSet<u64>, String> {
         let toward = unit(toward).ok_or("the direction has no length")?;
         let (facing, turn) = (angle.to_radians().cos(), max_turn.to_radians().cos());
-        let corners = |face: u64| -> Vec<V3> { self.model.faces.get(&face).map_or_else(Vec::new, |c| c.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect()) };
-        let normals: BTreeMap<u64, V3> = candidates.iter().filter_map(|f| unit(newell(&corners(*f))).map(|n| (*f, n))).collect();
+        let corners = |face: u64| -> Vec<V3> {
+            self.model.faces.get(&face).map_or_else(Vec::new, |c| {
+                c.iter()
+                    .filter_map(|v| self.model.vertices.get(v).copied())
+                    .collect()
+            })
+        };
+        let normals: BTreeMap<u64, V3> = candidates
+            .iter()
+            .filter_map(|f| unit(newell(&corners(*f))).map(|n| (*f, n)))
+            .collect();
         let mut seeds: Vec<u64> = Vec::new();
         for (face, normal) in &normals {
             if dot(*normal, toward) < facing {
@@ -34,8 +50,13 @@ impl Mesh {
             }
             let pts = corners(*face);
             let n = f64::from(u32::try_from(pts.len()).unwrap_or(1));
-            let centre = pts.iter().fold([0.0; 3], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]);
-            if self.cast_toward(centre, toward).is_some_and(|hit| hit.face == *face || dot(sub(hit.point, centre), toward) < 1e-6) {
+            let centre = pts.iter().fold([0.0; 3], |a, p| {
+                [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]
+            });
+            if self
+                .cast_toward(centre, toward)
+                .is_some_and(|hit| hit.face == *face || dot(sub(hit.point, centre), toward) < 1e-6)
+            {
                 seeds.push(*face);
             }
         }
@@ -44,7 +65,10 @@ impl Mesh {
             if let Some(c) = self.model.faces.get(face) {
                 for i in 0..c.len() {
                     let (a, b) = (c[i], c[(i + 1) % c.len()]);
-                    across.entry(if a < b { [a, b] } else { [b, a] }).or_default().push(*face);
+                    across
+                        .entry(if a < b { [a, b] } else { [b, a] })
+                        .or_default()
+                        .push(*face);
                 }
             }
         }
@@ -69,7 +93,10 @@ impl Mesh {
             while let Some(face) = open.pop() {
                 sizes[id] += 1;
                 for other in next_to.get(&face).into_iter().flatten() {
-                    if !label.contains_key(other) && dot(normals[&face], normals[other]) >= turn && dot(normals[other], toward) > 0.0 {
+                    if !label.contains_key(other)
+                        && dot(normals[&face], normals[other]) >= turn
+                        && dot(normals[other], toward) > 0.0
+                    {
                         label.insert(*other, id);
                         open.push(*other);
                     }
@@ -77,8 +104,15 @@ impl Mesh {
             }
         }
         let biggest = sizes.iter().copied().max().unwrap_or(0);
-        let keep = |id: usize| f64::from(u32::try_from(sizes[id]).unwrap_or(u32::MAX)) >= min_share * f64::from(u32::try_from(biggest).unwrap_or(u32::MAX));
-        let skin: BTreeSet<u64> = label.iter().filter(|(_, id)| keep(**id)).map(|(f, _)| *f).collect();
+        let keep = |id: usize| {
+            f64::from(u32::try_from(sizes[id]).unwrap_or(u32::MAX))
+                >= min_share * f64::from(u32::try_from(biggest).unwrap_or(u32::MAX))
+        };
+        let skin: BTreeSet<u64> = label
+            .iter()
+            .filter(|(_, id)| keep(**id))
+            .map(|(f, _)| *f)
+            .collect();
         Ok(skin)
     }
 }
