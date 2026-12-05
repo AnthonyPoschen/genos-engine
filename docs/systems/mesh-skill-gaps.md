@@ -783,7 +783,7 @@ tool missed, (d) tool not doing what it claims.
   cheek still reads fuller than the jaw below it. (a: smoothing only
   softens a lump; nothing reshapes a mass to a target profile across a
   band)
-- **Ear anatomy, q7 (11:50 AM AEDT, accepted close):** one reference
+- **Ear anatomy, q7 (11:20 AM AEDT, accepted close):** one reference
   subject (subject-a side photo, a right ear, public domain). Both ears are
   the grid-filled plates on their seam rings, so anatomy went on with
   existing tools only: `layer_along` ridges on points read with `probe`
@@ -804,7 +804,7 @@ tool missed, (d) tool not doing what it claims.
     the helix. The `layer_along` points need the surface x, so each point
     came from a `probe` call. (b: a `layer_along` with a view direction
     instead of world points would avoid the probe step)
-- **Neck column, q7 (12:05 PM AEDT, accepted close):** the neck was 4 coarse
+- **Neck column, q7 (11:30 AM AEDT, accepted close):** the neck was 4 coarse
   loops (20-45 mm quads) with spikes and a ledge at the nape, so smoothing
   alone could not round it. `select_subdivide` on the neck faces fully
   inside two boxes (the seam-ring faces stay unsplit, so the 62-vertex ring
@@ -833,3 +833,29 @@ tool missed, (d) tool not doing what it claims.
     (b: a view-direction form, points in view offsets, would skip that)
   - `select_smooth` takes `scale` or `factor` with `repeat`, never both, and
     the error only says so after the batch is rejected. (c)
+- **Lip volume and ear walls, q8 (11:50 AM AEDT, accepted close):**
+  - Lips (hd2-q8-lips): two `layer_along` strips (upper 2 mm, 8 mm wide;
+    lower 2.5 mm, 10 mm wide, shoulder 4 mm, points from `probe`), then
+    taubin 6 mm over a box on the mouth (fade 4 mm). The strips alone gave
+    4 and 5 folds at the corners; the taubin took them back to 0 left /
+    1 right. Front view now shows an upper and a lower lip with a roll. The
+    lower strip put the lower lip 5.6 mm forward of the side outline (it was
+    2.5); two proportional moves back (2.8 mm, then 1.5 mm) left 3.8 mm, and
+    a harder push moved the silhouette 6.9 mm low instead. Side p95 2.1, max
+    3.8 (was 2.7): over the gate on one span, left there. (a: no tool sets a
+    lip's forward position against the profile; the lower lip is lumpy in the
+    34° render)
+  - Right mouth corner fold (108°) not fixed. Its quad is one of a fan of
+    sub-millimetre faces at the slit tip (0.4 mm apart). Moving the tip
+    vertex 0.4 mm in any axis keeps 1 fold; `region_remesh` on a 3.5 mm
+    sphere gave 2 folds (160°), undone. No loop re-route tool was built.
+    (b: re-route the loops round the corner; a slit tip needs its own
+    fan-free topology)
+  - Ear walls (hd2-q8-earwall): `region_remesh` on each ear part (the seam
+    ring is its border, held): ear-l 800 → 1196 faces, slivers 59 → 17,
+    ear-r 24; folds unchanged (48 / 52). They lie in the underside
+    (x -72 to -80 at z -21), under the plate, and not on the visible surface.
+    The new vertices join the part with `part_add_verts` over a box. Seams
+    intact. Front max went 15.2 → 10.4 mm (the slot above the left ear),
+    p95 4.8.
+  - Lid-margin jag unchanged: left 51/54°, right 29/30°.
