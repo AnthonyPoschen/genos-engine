@@ -142,9 +142,9 @@ fn selection_from(s: &Value) -> Result<Selection, String> {
 }
 
 fn mesh_value(mesh: &Mesh) -> Value {
-    // Every field is named, so a new one does not compile until it is saved
-    // here or named as not saved. Clips went unsaved for months while their
-    // doc comment said they were kept.
+    // Every field is named, so a new one does not compile until it is
+    // handled. A field bound to `_` is written below by a helper that reads
+    // `mesh`. Clips went unsaved while their doc comment said they were kept.
     let Mesh {
         model: m,
         seams,
