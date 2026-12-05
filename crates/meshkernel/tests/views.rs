@@ -193,3 +193,29 @@ fn an_outline_landmark_snaps_to_the_silhouette() {
     let cast = far.landmark_marks("f", None, true);
     assert!(cast.as_ref().is_ok_and(|c| c.placed.is_empty() && c.missed.len() == 1), "{cast:?}");
 }
+
+fn run(docs: &mut Documents, cmd: &str) -> Result<Value, String> {
+    docs.execute("s", "agent", &parse(cmd).unwrap_or(Value::Null), None).map(|r| r.get("reply").cloned().unwrap_or(r))
+}
+
+/// Landmarks placed by name on the photo are stored on the region and each
+/// reports where its ray meets the mesh.
+#[test]
+fn added_landmarks_are_stored_and_report_their_targets() {
+    let photo = disc_photo("disc-add");
+    let mut mesh = sphere(0.5);
+    mesh.regions.insert("f".into(), region(&photo));
+    let mut docs = Documents::new();
+    docs.open("s", mesh).ok();
+    let reply = run(&mut docs, r#"{"command":"add_landmarks","region":"f","landmarks":{"centre":[100,100],"right":[140,100],"off":[5,5]}}"#);
+    assert!(reply.is_ok(), "{reply:?}");
+    let Ok(reply) = reply else { return };
+    assert_eq!(reply.get("count").and_then(Value::as_f64), Some(4.0), "{reply:?}");
+    let added = reply.get("added").unwrap_or(&Value::Null);
+    let at = |n: &str, k: usize| added.get(n).and_then(|a| a.get("target")).and_then(Value::as_array).and_then(|a| a.get(k)).and_then(Value::as_f64);
+    assert!(at("centre", 2).is_some_and(|z| (z - 0.5).abs() < 0.01), "{added:?}");
+    assert!(at("right", 0).is_some_and(|x| (x - 0.4).abs() < 0.02), "{added:?}");
+    assert_eq!(added.get("off").and_then(|a| a.get("target")), Some(&Value::Null));
+    let reply = run(&mut docs, r#"{"command":"add_landmarks","region":"f","landmarks":{"a":[100,100]},"replace":true}"#);
+    assert!(reply.is_ok_and(|r| r.get("count").and_then(Value::as_f64) == Some(1.0)));
+}

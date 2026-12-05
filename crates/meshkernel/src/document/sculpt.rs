@@ -56,6 +56,40 @@ fn import_parts_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Strin
     ))
 }
 
+/// `add_landmarks` {region, landmarks: {name: [x, y]} in reference pixels,
+/// replace?}: store named photo landmarks on the region and report each
+/// one's 3D target (where its ray meets the mesh, or null) and view point.
+fn add_landmarks_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "region", "landmarks", "replace"])?;
+    let name = text(command, "region")?.to_owned();
+    let Some(Value::Object(given)) = command.get("landmarks") else { return Err("landmarks is a map of name to [x, y] in reference pixels".into()) };
+    let mut pairs = Vec::new();
+    for (n, v) in given {
+        let p: Vec<f64> = v.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+        let [x, y] = p[..] else { return Err(format!("landmark {n} is [x, y] in reference pixels")) };
+        pairs.push((n.clone(), [x, y]));
+    }
+    let replace = command.get("replace").and_then(Value::as_bool) == Some(true);
+    let region = mesh.regions.get_mut(&name).ok_or_else(|| format!("no region {name}"))?;
+    if replace {
+        region.landmarks.clear();
+    }
+    region.landmarks.extend(pairs.iter().cloned());
+    let region = mesh.regions.get(&name).ok_or("no region")?;
+    let dims = crate::trace::image_size(region.reference.as_deref().ok_or("the region has no reference image")?)?;
+    let round = |x: f64| float((x * 1e5).round() / 1e5);
+    let targets: Vec<(String, Value)> = pairs
+        .iter()
+        .map(|(n, px)| {
+            let at = crate::trace::pixel_to_view(region, dims, *px);
+            let hit = mesh.probe(at, region.yaw, region.pitch, region.center);
+            let target = hit.map_or(Value::Null, |h| array(h.point.iter().map(|c| round(*c)).collect()));
+            (n.clone(), object([("view", array(at.iter().map(|c| round(*c)).collect())), ("target", target)]))
+        })
+        .collect();
+    Ok(object([("count", size(region.landmarks.len())), ("added", Value::Object(targets.into_iter().collect()))]))
+}
+
 /// The sculpt and retopology commands. `None` when `name` is not one of them.
 pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
     Ok(Some(match name {
@@ -105,6 +139,7 @@ pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             ])
         }
         "import_parts" => import_parts_command(mesh, command)?,
+        "add_landmarks" => add_landmarks_command(mesh, command)?,
         "landmark_marks" => {
             only(command, &["command", "region", "names", "clear"])?;
             let name = text(command, "region")?.to_owned();
