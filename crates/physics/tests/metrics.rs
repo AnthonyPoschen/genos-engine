@@ -406,6 +406,7 @@ fn parse_args() -> Result<Args, String> {
     let mut fixture_arg = None;
     let mut help = false;
     let mut list = false;
+    let mut ignored = false;
     let mut exact = false;
     let mut filters = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -414,7 +415,8 @@ fn parse_args() -> Result<Args, String> {
             "-h" | "--help" => help = true,
             "--list" => list = true,
             "--exact" => exact = true,
-            "--quiet" | "--nocapture" | "--show-output" | "--ignored" | "--include-ignored" => {}
+            "--ignored" => ignored = true,
+            "--quiet" | "--nocapture" | "--show-output" | "--include-ignored" => {}
             "--test-threads" | "--skip" | "--color" | "--format" => {
                 let _ = args.next();
             }
@@ -429,7 +431,7 @@ fn parse_args() -> Result<Args, String> {
             other => filters.push(other.to_string()),
         }
     }
-    let skip = cargo_filter_skips(&filters, exact);
+    let skip = ignored || cargo_filter_skips(&filters, exact);
     let out = if let Some(dir) = out_arg {
         dir
     } else if let Some(dir) = env_text("GENOS_PHYSICS_METRICS_OUT") {
@@ -451,7 +453,10 @@ fn parse_args() -> Result<Args, String> {
         out: PathBuf::from(out),
         fixture,
         help,
-        list,
+        // libtest list protocol: `--list --ignored` names the ignored tests,
+        // and this one is not ignored, so that listing is empty (`skip`).
+        // Naming it there makes cargo-nextest treat it as ignored and skip it.
+        list: list && !ignored,
         skip,
     })
 }

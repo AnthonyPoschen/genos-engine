@@ -202,7 +202,19 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode, String> {
-    let args = parse()?;
+    let args = match parse()? {
+        Parsed::Run(args) => Some(args),
+        Parsed::Help => None,
+        // The libtest list protocol (cargo-nextest asks for it). This binary is
+        // one test, named after it, and is never ignored.
+        Parsed::List { ignored } => {
+            if !ignored {
+                println!("materials_gate: test");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Parsed::Filtered => return Ok(ExitCode::SUCCESS),
+    };
     let Some(args) = args else {
         println!(
             "materials_gate --case good|bad [--out DIR]\n\
@@ -238,10 +250,22 @@ struct Args {
     out: PathBuf,
 }
 
-fn parse() -> Result<Option<Args>, String> {
+enum Parsed {
+    Run(Args),
+    Help,
+    List { ignored: bool },
+    /// A test-name filter that does not name `materials_gate`.
+    Filtered,
+}
+
+fn parse() -> Result<Parsed, String> {
     let mut case = None;
     let mut out = None;
     let mut help = false;
+    let mut list = false;
+    let mut ignored = false;
+    let mut exact = false;
+    let mut filters = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -255,15 +279,15 @@ fn parse() -> Result<Option<Args>, String> {
             }
             // libtest flags. `cargo test -- --nocapture` forwards them here.
             // This binary is not a libtest harness, so they are ignored.
+            "--list" => list = true,
+            "--ignored" => ignored = true,
+            "--exact" => exact = true,
             "--nocapture"
             | "--quiet"
-            | "--exact"
-            | "--ignored"
             | "--include-ignored"
             | "--exclude-should-panic"
             | "--force-run"
-            | "--show-output"
-            | "--list" => {}
+            | "--show-output" => {}
             "--test-threads" | "--skip" | "--format" => {
                 let _ = args.next();
             }
@@ -272,11 +296,26 @@ fn parse() -> Result<Option<Args>, String> {
                     || other.starts_with("--skip=")
                     || other.starts_with("--format=") => {}
             "-h" | "--help" => help = true,
-            other => return Err(format!("unknown option {other}")),
+            other if other.starts_with("--") => return Err(format!("unknown option {other}")),
+            // `cargo test <filter>` and nextest's `--exact <name>` pass a test name.
+            other => filters.push(other.to_string()),
         }
     }
     if help {
-        return Ok(None);
+        return Ok(Parsed::Help);
+    }
+    if list {
+        return Ok(Parsed::List { ignored });
+    }
+    let named = filters.iter().any(|filter| {
+        if exact {
+            filter == "materials_gate"
+        } else {
+            "materials_gate".contains(filter.as_str())
+        }
+    });
+    if ignored || !(filters.is_empty() || named) {
+        return Ok(Parsed::Filtered);
     }
     let case = match case {
         Some(case) => case,
@@ -292,7 +331,7 @@ fn parse() -> Result<Option<Args>, String> {
             None => PathBuf::from("genos-debug/materials"),
         },
     };
-    Ok(Some(Args { case, out }))
+    Ok(Parsed::Run(Args { case, out }))
 }
 
 fn parse_case(text: &str) -> Result<Case, String> {

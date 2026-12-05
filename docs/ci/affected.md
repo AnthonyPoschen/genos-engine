@@ -35,6 +35,13 @@ in `genos-render`, `genos-stress`, `genos-debug` (except a whitelist), and
 `LP_NUM_THREADS=1`. Each shard runs one test process at a time (the `ci`
 profile in `.config/nextest.toml`), because a house pod has 16 GiB.
 
+A `harness = false` test target must answer the libtest list protocol, as
+`crates/bake/tests/materials_gate.rs` does: `--list` prints `<name>: test`,
+`--list --ignored` prints nothing, and a name filter that does not match exits
+0 without running. A target that ignores `--list` fails the shard at
+"creating test list". A target that also prints its name under `--ignored` is
+counted as ignored and does not run.
+
 To run one shard locally:
 `GE_SHARD=2/3 bash scripts/ci-unit-tests.sh` (add `GE_DRY_RUN=1` to print the
 commands only). It needs `cargo-nextest`.

@@ -204,6 +204,18 @@ struct Metric {
 }
 
 fn main() -> std::process::ExitCode {
+    // The libtest list protocol (cargo-nextest asks for it): this binary is one
+    // test, `hdr_output_gate`, and it is not ignored.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--list") {
+        if !args.iter().any(|arg| arg == "--ignored") {
+            println!("hdr_output_gate: test");
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+    if args.iter().any(|arg| arg == "--ignored") {
+        return std::process::ExitCode::SUCCESS;
+    }
     if let Err(err) = run() {
         eprintln!("{err}");
         return std::process::ExitCode::from(1);
