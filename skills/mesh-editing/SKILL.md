@@ -275,6 +275,40 @@ Face example, the lips: the region is centred on the mouth, yaw 0 and a second v
 
 Hard-surface example, a spaceship hatch: the region is the hatch, yaw facing it. The details are panel seam around the hatch, bevelled edge, rivet row along the seam, hinge greeble, recessed handle and warning-stripe panel line.
 
+## Sculpt then retopology (organic forms)
+
+For heads, bodies and anything organic, sculpt the form on a dense even
+mesh first and rebuild clean topology over it after; don't grow it vertex by
+vertex. Design note: `docs/systems/mesh-sculpt-retopo.md`.
+
+1. Remesh to clay: `voxel_remesh` with `edge` (about 1.5 mm for a head),
+   `parts` (the skin parts joined at seams: head, ears, nostrils), `part`
+   (the new part's name). Eyes and other separate parts are left alone.
+   Open loops are capped. Check `non_manifold_edges` in the reply.
+2. Look before every round, from the reference's own views:
+   - `render_view` with `shading` `matcap` (form) and `curvature` (bumps,
+     ridges and dents in red and blue; banding shows up here first).
+   - `reference_overlay` on the region (`head-f`, `head-s`), `mode`
+     `edges`, to see the photo's features over the form.
+   - `reference_compare` on the region: `iou`, `mesh_only` and
+     `photo_only` (mm²) for the outline; give `marks` (landmark name to
+     vertex id or point) to get landmark gaps in mm.
+3. Even the base first: `select_smooth` `taubin` with a `scale` a bit
+   above the banding's wavelength (12 mm for the cranium bands on hd2),
+   with `fade`.
+4. Big planes with `brush_stroke` (`mirror` `x`, path points on the
+   surface; read them with `probe`): `clay` builds up to a plane and fills
+   hollows (negative strength cuts, e.g. the temple); `clay_strips` lays a
+   square band along the path; `mask` paints protection (strength 1) or
+   frees it (−1); `refine` (longest edge) splits coarse faces under the
+   path first. Strength for clay is metres per dab: 0.0003 to 0.0007 for a
+   head.
+5. Follow each group of clay strokes with a `taubin` stroke or a region
+   `select_smooth` taubin; clay leaves facet edges where its plane meets a
+   curved surface, and strips leave a step along their sides.
+6. Save each stage (`save`) as its own file (`sculpt/s0.json`, `s1`, ...).
+7. Retopology is a separate step (`retopo`, being built).
+
 ## Parameter scale rules
 
 - **Give heights, not strengths.** `brush_stroke` `strength` is per dab, and dabs stack: at the default spacing 0.25 the centre line rises about 3.5 × strength, and halving the spacing doubles it. For draw and inflate, pass `height` (the world rise) instead.

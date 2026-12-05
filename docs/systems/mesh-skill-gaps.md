@@ -930,3 +930,32 @@ tool missed, (d) tool not doing what it claims.
     and gives a neck-shaped oval cross-section everywhere. A cage with a
     few handles, or a profile sweep through target sections, is what an
     expert would reach for. (b)
+- **Sculpt pass 1 on hd2 (sculpt/s0 to s2, 5 Dec):**
+  - `voxel_remesh` of head, ears and nostrils at 1.5 mm: 119,981 vertices,
+    3 loops capped, 44 non-manifold edges, 2.8 s through MCP.
+  - Gap: surface nets doesn't fix thin walls, and ears or flaps narrower
+    than a cell come out holed or fused. 44 non-manifold edges are left
+    where the ear walls are thinner than 1.5 mm. (a)
+  - Gap: `voxel_remesh` reports `mean_gap` and `max_gap` of about 1e-16,
+    which can't be right after a 1.5 mm remesh; the gap is measured
+    against the wrong surface. (a)
+  - Gap: the remesh keeps the old mesh's wide banding (cranium bands
+    about 8 mm apart, vertical streaks under the eyes). Taubin at 12 mm
+    took out the cranium bands; the face streaks survive a 5 mm pass. (b)
+  - Gap: `clay_strips` leaves a hard step along both sides of a stroke
+    (the square tip's edge), and `clay` leaves a facet edge where its
+    plane meets a convex surface. Both need a smoothing stroke after.
+    A softer cross-falloff for strips and autosmooth on clay would fix it. (b)
+  - Gap: `reference_compare` landmarks need `marks` (mesh points per
+    landmark). There is no way to find them on a fresh remesh but probing
+    by hand, so before/after compares are outline-only. (a)
+  - Gap: the capped eye holes sculpt as flat lids over the eyeballs. The
+    socket and lids must be sculpted or the eyes masked before strokes. (b)
+  - Gap: `refine` rebuilds a whole-mesh edge map each round: about 1 s
+    for a stroke on 192k vertices. It also only reaches faces within
+    reach of the path, so a projected stroke drawn off the surface misses. (b)
+  - Gap: the sculpt index is rebuilt for every stroke (about 0.2 s at
+    192k vertices); keeping it across strokes needs a mesh change counter. (b)
+  - Fixed: the headless server drew the lit scene every frame with no
+    client, holding about 3.5 cores. It now rests between MCP requests
+    (5 s after each) and idles under 1%.
