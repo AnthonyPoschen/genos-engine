@@ -1,6 +1,6 @@
 //! Save a document to a file and load it back, so a server restart doesn't
 //! lose work. Everything the mesh holds is kept: the model with its UVs,
-//! objects and rig, seams, parts, the selection, clothing slots, reference
+//! objects and rig, animation clips, seams, parts, the selection, clothing slots, reference
 //! silhouettes, and a multires level with the other level and its rest
 //! positions. The journal (undo history) is not kept.
 
@@ -146,6 +146,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
             ("checkpoints".to_owned(), checkpoints_value(mesh)),
             ("current_checkpoint".to_owned(), current_value(mesh)),
             ("regions".to_owned(), crate::regions::regions_value(mesh)), ("feature_lines".to_owned(), crate::feature_lines::features_value(mesh)), ("subject".to_owned(), mesh.subject.as_ref().map_or(Value::Null, crate::subject::Subject::to_value)),
+            ("clips".to_owned(), crate::clip::clips_value(mesh)),
             ("next_vertex".to_owned(), id(mesh.next_vertex)),
             ("next_face".to_owned(), id(mesh.next_face)),
         ]);
@@ -565,6 +566,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     checkpoints_from(value, mesh)?;
     crate::regions::regions_from(value, mesh)?;
     crate::feature_lines::features_from(value, mesh)?; mesh.subject = value.get("subject").filter(|v| v.get("primary_ref").is_some()).map(crate::subject::Subject::from_value);
+    crate::clip::clips_from(value, mesh)?;
     mesh.next_vertex = value.get("next_vertex").map_or(Ok(1), whole)?;
     mesh.next_face = value.get("next_face").map_or(Ok(1), whole)?;
     Ok(())

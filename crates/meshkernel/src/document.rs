@@ -859,6 +859,10 @@ fn pair_json(r: &crate::layers::PairReport) -> Value {
         pairs.push(("worst_pose".to_owned(), string(name)));
         pairs.push(("worst".to_owned(), penetration_json(worst)));
     }
+    if let Some((name, worst)) = &r.worst_clip_frame {
+        pairs.push(("worst_clip_frame".to_owned(), string(name)));
+        pairs.push(("worst_clip".to_owned(), penetration_json(worst)));
+    }
     Value::Object(pairs)
 }
 

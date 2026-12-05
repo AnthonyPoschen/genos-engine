@@ -32,6 +32,9 @@ pub struct PairReport {
     pub poses: usize,
     /// The sampled pose with the most penetrating vertices, and its result.
     pub worst_pose: Option<(String, Penetration)>,
+    /// Of those, the worst clip frame (`clip@time`): what a player sees,
+    /// where a stress pose is only a bone turned past where a clip takes it.
+    pub worst_clip_frame: Option<(String, Penetration)>,
 }
 
 /// What the layer check found for one inner, outer pair.
@@ -177,7 +180,24 @@ impl Mesh {
         reach: f64,
         positions: &BTreeMap<u64, V3>,
     ) -> Result<Penetration, String> {
-        let inner_vertices = self.part_vertices(inner, true)?;
+        self.scan(inner, outer, reach, positions, None).map(|(found, _)| found)
+    }
+
+    /// As [`Mesh::penetration`], judging only the inner vertices in `only`
+    /// when it is given, and also returning the inner vertices the outer
+    /// layer covers there.
+    fn scan(
+        &self,
+        inner: &str,
+        outer: &str,
+        reach: f64,
+        positions: &BTreeMap<u64, V3>,
+        only: Option<&BTreeSet<u64>>,
+    ) -> Result<(Penetration, BTreeSet<u64>), String> {
+        let mut inner_vertices = self.part_vertices(inner, true)?;
+        if let Some(only) = only {
+            inner_vertices.retain(|v| only.contains(v));
+        }
         let outer_faces = self.part_faces(outer)?;
         let tris = self.triangles_of(&outer_faces, positions);
         let normals = self.normals_posed(&inner_vertices, positions);
@@ -212,13 +232,14 @@ impl Mesh {
                 })
             })
             .collect();
-        Ok(Penetration {
+        let found = Penetration {
             inner: inner.to_owned(),
             outer: outer.to_owned(),
             vertices,
             max_depth,
             occluded_faces,
-        })
+        };
+        Ok((found, covered))
     }
 
     /// Every active inner, outer pair at rest.
@@ -237,29 +258,42 @@ impl Mesh {
         Ok(out)
     }
 
-    /// Every active pair at rest and in each sampled mid-animation pose
-    /// (`genos_meshcheck::skin::sampled_poses`).
+    /// Every active pair at rest, in each one-bone stress pose
+    /// (`genos_meshcheck::skin::sampled_poses`) and at every key of every
+    /// clip (named `clip@time`).
+    ///
+    /// In a pose only the inner vertices the outer layer covers at rest are
+    /// judged. A sleeve outside the vest at rest, where the arm hangs past
+    /// the armhole, lies against the vest's side when the arm comes down;
+    /// that is the outfit worn, not the sleeve through the vest.
     ///
     /// # Errors
     /// An active part that no longer exists.
     pub fn layer_check_posed(&self, reach: f64) -> Result<Vec<PairReport>, String> {
-        let poses = genos_meshcheck::skin::sampled_poses(&self.model);
+        let mut poses = genos_meshcheck::skin::sampled_poses(&self.model);
+        let stress = poses.len();
+        poses.extend(self.clip_frames());
+        let rest_positions = self.model.vertices.clone();
         let mut out = Vec::new();
         for rest in self.layer_check(reach)? {
+            let (_, covered) = self.scan(&rest.inner, &rest.outer, reach, &rest_positions, None)?;
             let mut worst: Option<(String, Penetration)> = None;
-            for (name, positions) in &poses {
-                let found = self.penetration(&rest.inner, &rest.outer, reach, positions)?;
-                let better = worst.as_ref().is_none_or(|(_, w)| {
-                    (found.vertices.len(), found.max_depth) > (w.vertices.len(), w.max_depth)
-                });
-                if better && !found.vertices.is_empty() {
-                    worst = Some((name.clone(), found));
+            let mut worst_clip: Option<(String, Penetration)> = None;
+            for (k, (name, positions)) in poses.iter().enumerate() {
+                let (found, _) = self.scan(&rest.inner, &rest.outer, reach, positions, Some(&covered))?;
+                if found.vertices.is_empty() {
+                    continue;
                 }
+                if k >= stress {
+                    keep_worst(&mut worst_clip, name, &found);
+                }
+                keep_worst(&mut worst, name, &found);
             }
             out.push(PairReport {
                 rest,
                 poses: poses.len(),
                 worst_pose: worst,
+                worst_clip_frame: worst_clip,
             });
         }
         Ok(out)
@@ -301,5 +335,16 @@ impl Mesh {
             }
         }
         Ok(moved)
+    }
+}
+
+/// Keep `found` in `worst` when it has more penetrating vertices, or as many
+/// and deeper.
+fn keep_worst(worst: &mut Option<(String, Penetration)>, name: &str, found: &Penetration) {
+    let better = worst.as_ref().is_none_or(|(_, w)| {
+        (found.vertices.len(), found.max_depth) > (w.vertices.len(), w.max_depth)
+    });
+    if better {
+        *worst = Some((name.to_owned(), found.clone()));
     }
 }

@@ -203,3 +203,17 @@ fn a_document_clip_is_undone_and_a_sample_does_not_move_the_revision() {
         )
         .is_err());
 }
+
+#[test]
+fn clips_survive_a_save_and_load() {
+    let mut mesh = rigged_box();
+    let keys = vec![
+        Key { time: 0.0, rotation: [0.0, 0.0, 0.0] },
+        Key { time: 0.4, rotation: [10.0, -20.0, 30.5] },
+    ];
+    assert!(mesh.set_clip("wave", 0.8, vec![Track { bone: "spine".into(), keys }]).is_ok());
+    let loaded = Mesh::load_text(&mesh.save_text()).unwrap_or_default();
+    assert_eq!(loaded.clips(), mesh.clips());
+    let posed = |m: &Mesh| m.sample_clip("wave", 0.3, false).unwrap_or_default().vertices;
+    assert_eq!(posed(&loaded), posed(&mesh));
+}

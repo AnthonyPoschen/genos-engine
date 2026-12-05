@@ -131,3 +131,71 @@ fn a_shirt_clear_at_rest_pokes_through_mid_animation() {
         "deterministic"
     );
 }
+
+/// A shirt inside a vest, and a sleeve cube on a swinging arm bone that is
+/// clear of the vest at rest (x 1.25 to 1.45, the vest's side at 1.1). The
+/// arm is a root bone, so only clip frames pose it.
+fn dressed_with_a_sleeve() -> Mesh {
+    let mut mesh = dressed([2.2, 2.2, 2.2]);
+    let mut sleeve = primitives::cuboid([0.2, 0.2, 0.2]).unwrap_or_default();
+    for p in sleeve.model.vertices.values_mut() {
+        p[0] += 1.35;
+    }
+    let added = mesh.append(&sleeve);
+    let shirt = mesh.part_vertices("shirt", false).unwrap_or_default();
+    let mut with_sleeve: Vec<u64> = shirt.into_iter().collect();
+    with_sleeve.extend(added.added_vertices.iter().copied());
+    assert!(mesh.remove_part("shirt").is_ok());
+    assert!(mesh.add_part("shirt", None, &with_sleeve, &[]).is_ok());
+    assert!(mesh.add_bone("root", None, [0.0, -1.5, 0.0], Some([0.0, 0.0, 0.0])).is_ok());
+    assert!(mesh.add_bone("arm", None, [0.0, 2.0, 0.0], Some([1.35, 0.0, 0.0])).is_ok());
+    let all: Vec<u64> = mesh.model.vertices.keys().copied().filter(|v| !added.added_vertices.contains(v)).collect();
+    assert!(mesh.set_weights(&all, &[("root".into(), 1.0)]).is_ok());
+    assert!(mesh.set_weights(&added.added_vertices, &[("arm".into(), 1.0)]).is_ok());
+    mesh
+}
+
+#[test]
+fn a_sleeve_clear_of_the_vest_at_rest_may_lie_against_it_in_a_clip() {
+    use genos_meshkernel::{Key, Track};
+    let mut mesh = dressed_with_a_sleeve();
+    // The arm comes down 3.6 degrees: the sleeve's far side ends up 0.22 from
+    // the vest's side, outside it, within the 0.5 reach.
+    let keys = vec![
+        Key { time: 0.0, rotation: [0.0, 0.0, 0.0] },
+        Key { time: 1.0, rotation: [0.0, 0.0, -3.6] },
+    ];
+    assert!(mesh.set_clip("arms_down", 1.0, vec![Track { bone: "arm".into(), keys }]).is_ok());
+    let down = mesh.sample_clip("arms_down", 1.0, false).unwrap_or_default();
+    let unrestricted = mesh.penetration("shirt", "vest", 0.5, &down.vertices).unwrap_or_default();
+    assert_ne!(unrestricted.vertices, Vec::<u64>::new(), "the reach rule alone calls the sleeve's far side through the vest");
+    let reports = mesh.layer_check_posed(0.5).unwrap_or_default();
+    assert_eq!(reports[0].rest.vertices.len(), 0);
+    assert_eq!(reports[0].poses, 2, "the clip's two keys (a root bone gets no stress poses)");
+    assert_eq!(reports[0].worst_pose, None, "the vest never covered the sleeve, so no pose counts it");
+    assert_eq!(reports[0].worst_clip_frame, None);
+}
+
+#[test]
+fn a_clip_frame_that_pushes_the_shirt_through_is_named_by_clip_and_time() {
+    use genos_meshkernel::{Key, Track};
+    let mut mesh = dressed([2.2, 2.2, 2.2]);
+    assert!(mesh.add_bone("root", None, [0.0, -1.5, 0.0], Some([0.0, 0.0, 0.0])).is_ok());
+    assert!(mesh.add_bone("chest", Some("root"), [0.0, 0.0, 0.0], Some([0.0, 1.0, 0.0])).is_ok());
+    let shirt = mesh.part_vertices("shirt", false).unwrap_or_default();
+    let vest: Vec<u64> = mesh.part_vertices("vest", false).unwrap_or_default().into_iter().collect();
+    let (top, bottom): (Vec<u64>, Vec<u64>) = shirt.iter().partition(|v| mesh.model.vertices[*v][1] > 0.0);
+    assert!(mesh.set_weights(&top, &[("chest".into(), 1.0)]).is_ok());
+    assert!(mesh.set_weights(&bottom, &[("root".into(), 1.0)]).is_ok());
+    assert!(mesh.set_weights(&vest, &[("root".into(), 1.0)]).is_ok());
+    // A 40 degree twist: more than any stress pose turns the chest.
+    let keys = vec![
+        Key { time: 0.0, rotation: [0.0, 0.0, 0.0] },
+        Key { time: 0.5, rotation: [0.0, 40.0, 0.0] },
+    ];
+    assert!(mesh.set_clip("twist", 0.5, vec![Track { bone: "chest".into(), keys }]).is_ok());
+    let reports = mesh.layer_check_posed(0.5).unwrap_or_default();
+    let (name, worst) = reports[0].worst_clip_frame.clone().unwrap_or_default();
+    assert_eq!(name, "twist@0.5");
+    assert_ne!(worst.vertices, Vec::<u64>::new());
+}
