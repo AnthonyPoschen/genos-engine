@@ -428,6 +428,16 @@ world mm), `OD` (outline p95/max), `LK` (one render).
   that pass `only: "skin"`, or they touch nothing.
 - An `ignore` list on a `conform_warp` view replaces the region's stored
   ignore box. Repeat it (head-f: `[-1,-1,1,-0.0715]`) next to the ear boxes.
+- Save a numbered stage every few edits, so a server restart loses
+  little: `mesh.doc_command` with `{"command":"save","path":"/workspace/ge-live/sculpt/b6e.json"}`
+  (see `crates/meshkernel/tests/save.rs`). It writes the history next to it.
+- A whole-head `conform_warp` can regrow a crown spike or crest you
+  already smoothed. Look at the crown after every warp, and smooth it again
+  with a wide box `select_smooth` (laplacian, `fade`) if it's back.
+- Front-projected brushes on a 2 mm mesh can't make a crease narrower than
+  about 3 mm cleanly: a `crease` for a lip line or a pitched clay cut for a
+  nostril leaves a ragged or pitted strip. Lids moved with `select_move`
+  plus `proportional` read cleaner than clay strips over the eyeball.
 
 ## Parameter scale rules
 

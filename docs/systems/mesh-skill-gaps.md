@@ -1036,3 +1036,18 @@ tool missed, (d) tool not doing what it claims.
       box is wide.
     - A voxel-union fold (a skull overhanging the neck cylinder) doesn't
       smooth out: it needs a remesh to weld, then clay and laplacian.
+    - Save a numbered stage every few edits with the doc command
+      `{"command":"save","path":"/workspace/ge-live/sculpt/b6e.json"}`
+      (stages b6e to b6i). A restart then loses little.
+    - The crown regrows after a whole-head `conform_warp`. The side
+      photo's crown (hair) outline pulls a spike back up. Smoothing it off
+      again raised the side outline from 0.83/1.25 to 3.96/4.58 mm. Next:
+      an ignore box over the side photo's hair, or a crown ignore on the
+      warp, so outline and form agree.
+    - Front-projected crease or pitched clay under about 3 mm on a 2 mm
+      mesh leaves ragged or pitted strips (lip line, nostrils). Nostrils
+      aren't cut yet. Next: local subdivision before small creases.
+    - `landmark_marks` casts marks from the photo, so the landmark gaps
+      start near 0. They only measure drift from later edits.
+    - Temples can't score: the photo's dark mask there is hair and
+      shading, and a filled temple has no recess (IoU 0 by design).
