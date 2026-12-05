@@ -340,6 +340,21 @@ primitives instead, then blend them before you add any features:
    a `crease` about 7 mm above. Nostrils: `clay` cut projected from
    below-front (`project` `{yaw: 0, pitch: -45}`). From straight below,
    the upper lip blocks the ray.
+7. Add soft tissue before you call a face done; bone landmarks alone read
+   as a skull. Use broad clay from 3/4 (`project` `{yaw: 45}`) for the
+   malar and buccal fat and the masseter, so the cheek runs straight to
+   the jaw. Add fuller lips and a chin pad, then smooth at 4 to 6 passes
+   per dab.
+8. A big `flatten` leaves a plateau with hard edges. Follow it with a
+   heavy smooth over and past its border.
+9. `conform_warp` `tolerance` is in metres (default 0.004). Give 0.0015 to
+   pull a 3 mm outline in. A warp in one view only can raise a crest
+   along the other view's silhouette (crown, forehead). Smooth it after.
+10. Ears go on as separate dense parts (`voxel_remesh` on the part at
+    0.8 mm), not unioned into the head. Strokes at an ear's silhouette
+    tear into fins, and a concha cut deeper than the blockout goes through
+    it. Block the ear thick and cupped, and keep rim strokes inside the
+    edge.
 
 ## Parameter scale rules
 

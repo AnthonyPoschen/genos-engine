@@ -980,3 +980,12 @@ tool missed, (d) tool not doing what it claims.
   - Outline drifts as features are sculpted: side p95 went 1.46 at b0 to
     3.12 mm at b3. Re-warp gently, or pin features, before retopology.
   - Stage files: `/workspace/ge-live/sculpt/b0..b3.json`.
+- **Pass 3 (b4, soft tissue):**
+  - Side outline is now 1.67 / 2.08 mm, under the 2.1 / 3.8 baseline.
+  - Front outline is 8.12 / 10.62 mm until ears are attached.
+  - Open:
+    - Sculpting ears with brushes on a disc: rim strokes tear and the
+      concha cuts through.
+    - No command imports parts from another document, so the q8 ears
+      can't be reused directly.
+    - Clay at the jaw silhouette makes a lump instead of widening it.
