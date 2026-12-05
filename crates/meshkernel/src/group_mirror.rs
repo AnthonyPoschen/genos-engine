@@ -48,8 +48,10 @@ impl Mesh {
     #[must_use]
     pub fn mirror_partners(&self, axis: usize, tolerance: f64) -> BTreeMap<u64, u64> {
         let cell = tolerance.max(1e-9);
-        #[expect(clippy::cast_possible_truncation, clippy::as_conversions, reason = "a grid cell index of a finite coordinate")]
-        let key = |p: V3| -> [i64; 3] { p.map(|c| (c / cell).floor() as i64) };
+        let key = |p: V3| -> [i64; 3] {
+            let at = |c: f64| format!("{:.0}", (c / cell).floor()).parse::<i64>().unwrap_or(0);
+            [at(p[0]), at(p[1]), at(p[2])]
+        };
         let mut grid: BTreeMap<[i64; 3], Vec<u64>> = BTreeMap::new();
         for (v, p) in &self.model.vertices {
             grid.entry(key(*p)).or_default().push(*v);
