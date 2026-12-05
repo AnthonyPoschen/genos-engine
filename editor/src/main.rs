@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use genos_debug::png;
+use genos_json::Value;
 use genos_editor_dock::{DebugEvent, Editor, EditorInput, EditorKey};
 use genos_input::{InputCode, InputSystem};
 use genos_render::{Renderer, ScreenLine, ScreenRect};
@@ -429,6 +430,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.size = (renderer.width(), renderer.height());
     }
     session.rig.editor.set_viewport([f32_of(session.size.0), f32_of(session.size.1)]);
+    apply_selects(&mut session.rig.editor);
     let gated = session.focus.gate(&frame);
     session.input.begin_frame();
     window.write_devices(&mut session.input, &gated);
@@ -543,6 +545,23 @@ fn step(
 
 /// What the Debug leaf's controls reported goes to the same settings code the
 /// lighting program's menu uses.
+/// Live MCP `select` calls: the editor runs them as drive so the Selection panel
+/// follows, and the tool replies with what was selected.
+fn apply_selects(editor: &mut Editor) {
+    for pending in genos_mcp::command::take_named(&["select"]) {
+        let mut value = pending.args;
+        if let Value::Object(pairs) = &mut value {
+            if !pairs.iter().any(|(key, _)| key == "do") {
+                pairs.insert(0, ("do".into(), Value::String("select".into())));
+            }
+        }
+        let result = editor
+            .drive(&genos_json::encode(&value))
+            .map(|()| editor.select_json());
+        genos_mcp::command::reply(pending.id, result);
+    }
+}
+
 fn apply_debug(rig: &mut Rig, renderer: &mut Renderer) -> Result<(), String> {
     let mut actions = Vec::new();
     for event in rig.editor.take_debug_events() {

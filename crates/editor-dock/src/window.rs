@@ -399,14 +399,17 @@ impl Editor {
     }
 
     fn drive_select(&mut self, value: &Value) -> Result<(), String> {
+        if value.get("kind").is_some() || value.get("id").is_some() || value.get("name").is_some() {
+            return self.select_described(value);
+        }
         let index = value
             .get("index")
             .and_then(Value::as_i64)
-            .ok_or("select needs index")?;
+            .ok_or("select needs index, or kind and id or name")?;
         let generation = value
             .get("generation")
             .and_then(Value::as_i64)
-            .ok_or("select needs generation")?;
+            .ok_or("select needs generation, or kind and id or name")?;
         let index = u32::try_from(index).map_err(|_| "select index is not a handle")?;
         let generation =
             u32::try_from(generation).map_err(|_| "select generation is not a handle")?;
@@ -415,6 +418,54 @@ impl Editor {
             return Err("scene handle is stale".into());
         };
         self.select(handle)
+    }
+
+    /// Select by `kind` and `id` (`index:generation`) or `name`.
+    fn select_described(&mut self, value: &Value) -> Result<(), String> {
+        let kind = value
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or("select needs kind, and id or name")?;
+        let handle = if let Some(id) = value.get("id").and_then(Value::as_str) {
+            handle_from_id(id)?
+        } else if let Some(name) = value.get("name").and_then(Value::as_str) {
+            self.row_named(name)?
+        } else {
+            return Err("select needs id or name".into());
+        };
+        if !self.rows.iter().any(|row| row.handle == handle) {
+            self.stale_rejects = self.stale_rejects.saturating_add(1);
+            return Err("scene handle is stale".into());
+        }
+        let got = self.kind_of(Some(handle)).unwrap_or("");
+        if got != kind {
+            let who = value
+                .get("name")
+                .and_then(Value::as_str)
+                .or_else(|| value.get("id").and_then(Value::as_str))
+                .unwrap_or("that object");
+            return Err(format!("{who} is a {got}, not a {kind}"));
+        }
+        self.select(handle)
+    }
+
+    /// What a live MCP `select` replies: the object and whether it has an Open mesh button.
+    #[must_use]
+    pub fn select_json(&self) -> Value {
+        let handle = self.selection;
+        let row = handle.and_then(|handle| self.rows.iter().find(|row| row.handle == handle));
+        let id = handle.map_or(Value::Null, |handle| {
+            genos_json::string(format!("{}:{}", handle.index(), handle.generation()))
+        });
+        genos_json::object([
+            ("id", id),
+            ("name", genos_json::string(row.map_or("", |row| row.name.as_str()))),
+            ("kind", genos_json::string(row.map_or("", |row| row.kind))),
+            (
+                "open_mesh",
+                genos_json::bool(self.bill().iter().any(|line| line.button && line.label.trim() == "Open mesh")),
+            ),
+        ])
     }
 
     fn drive_select_name(&mut self, value: &Value) -> Result<(), String> {
@@ -1595,6 +1646,19 @@ pub(crate) fn local_position(scene: &Scene, handle: SceneHandle) -> Option<Vec3>
         }
     }
     None
+}
+
+fn handle_from_id(id: &str) -> Result<SceneHandle, String> {
+    let (index, generation) = id
+        .split_once(':')
+        .ok_or_else(|| format!("select id is index:generation, not {id}"))?;
+    let index = index
+        .parse()
+        .map_err(|_| format!("select id is index:generation, not {id}"))?;
+    let generation = generation
+        .parse()
+        .map_err(|_| format!("select id is index:generation, not {id}"))?;
+    SceneHandle::new(index, generation).ok_or_else(|| format!("select id is not a handle: {id}"))
 }
 
 fn px(value: f64) -> Result<f32, String> {
