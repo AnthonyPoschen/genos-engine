@@ -859,3 +859,47 @@ tool missed, (d) tool not doing what it claims.
     intact. Front max went 15.2 → 10.4 mm (the slot above the left ear),
     p95 4.8.
   - Lid-margin jag unchanged: left 51/54°, right 29/30°.
+- **Lower-lip profile, mouth corner, round join (12:15 PM AEDT, not landed):**
+  - `conform_warp` on head-s with `spans: [lower-lip]`, three tries
+    (pull 0.02, tolerance 0.5 mm; pull 0.05 with detail_pull 2 and a 8 mm
+    detail reach; default tolerance said "already within tolerance" because
+    `tolerance` is in world units, so 0.0005 is 0.5 mm). Every kept round
+    made the span worse (3.8 → 4.8 → 6.0 mm) while the round score said
+    "no longer improving"; all undone, side stays 2.1 / 3.8. The span's worst
+    sample sits at the slit, where the silhouette is the lip contact line,
+    so a whole-volume pull on it moves the neighbouring vertices instead.
+    (d: a kept round raised the span's own max; the round is accepted on the
+    sum of p95s, which did not move)
+  - `select_weld` (new: merge by distance among the selected vertices only,
+    3 tests, skill entry) merged the 9 sub-millimetre vertices at the right
+    mouth corner into 2 and the fold went 108° → 128°, so it was undone. The
+    fold is the slit tip itself: the upper and lower lip faces meet in a
+    wedge with nothing round between them. A fix needs a rounded commissure
+    built as new topology (a loop re-routed round the corner), and the
+    re-route tool was not built. (b)
+  - Round join for `rim_rings`: tried averaging the outward directions along
+    the rim (four passes, two neighbours either side) behind a `round` flag,
+    with a pointed-hole test on the almond sheet. 12 reversed edges stayed at
+    each tip with and without the averaging: the almond's tip is three
+    collinear rim vertices 1.25 mm apart, and the old rim, ring 1 and ring 2
+    land within 0.4 mm of each other there, so the quads between them invert.
+    Reverted, not committed. Next try: fan extra vertices into the tip
+    (split the rim edges there) before offsetting, or offset the rim as a
+    polygon with a mitre limit. (a)
+- **Face status, end of this pass (hd2-q8-earwall.json):**
+  - Done: eyes cut to size, lids with thickness, inner corners blended,
+    lid-margin and rim gates; ears with helix, antihelix, concha and tragus
+    and a flare of about 20°, ear walls remeshed (seams intact); neck as a
+    rounded column on the open 62-vertex seam ring; lips with volume;
+    outline against the subject photos front p95 4.8 / max 10.4 mm, side
+    2.1 / 3.8 mm.
+  - Gates: eye folds 0 / 0, mouth-corner folds 0 / 1, chin 0, open loops 3,
+    ripple 4 mm 6.4 / 23.5°, 8 mm 8.7 / 32.1°, lid-margin jag left 51 / 54°,
+    right 29 / 30°.
+  - Known gaps: right mouth corner fold (slit tip wedge); lower lip 3.8 mm
+    over the side outline and lumpy at 34°; lid-margin jag at the left outer
+    corner; folds on the hidden underside of both ear plates (48 / 52); neck
+    front throat creases, slivers and jaw-underside folds; nostrils are
+    holes with no dome (rejected); no sternocleidomastoid, no ear lobe
+    shape; no loop re-route tool; `rim_rings` still refuses pointed rims.
+    Renders: `hd/v1/face-final-sheet.png` (face, front, side, 3/4).
