@@ -86,6 +86,7 @@ mod tests {
             reference: None,
             crop: [0.1, 0.0, 0.9, 0.5],
             details: Vec::new(),
+            landmarks: std::collections::BTreeMap::new(),
         }
     }
 

@@ -1,134 +1,88 @@
-//! Face landmarks: found in a drawn face, and the mesh's offset from the
-//! reference's reported in figure heights and world units.
+//! Landmarks named on a region's reference are stored once with the region,
+//! survive a save, and convert between the reference's pixels and the view
+//! and world positions.
 
-use std::collections::BTreeSet;
-
-use genos_meshkernel::deform_ops::Brush;
-use genos_meshkernel::landmarks::face_rows;
+use genos_json::{parse, Value};
+use genos_meshkernel::document::Documents;
 use genos_meshkernel::primitives;
-use genos_meshkernel::reference::{Extract, View, Window};
-use genos_meshkernel::Mesh;
 
-/// A bright oval with dark eyes at row 40, and dark middle rows at 70
-/// (nose), 85 (mouth) and 100 (chin).
-fn drawn_face() -> (Vec<f64>, Vec<bool>) {
-    let (cols, rows) = (100usize, 120usize);
-    let mut values = vec![0.0; cols * rows];
-    let mut inside = vec![false; cols * rows];
-    for r in 0..rows {
-        for c in 0..cols {
-            let (x, y) = (
-                (f64::from(u32::try_from(c).unwrap_or(0)) - 50.0) / 40.0,
-                (f64::from(u32::try_from(r).unwrap_or(0)) - 60.0) / 55.0,
-            );
-            if x * x + y * y > 1.0 {
-                continue;
-            }
-            inside[r * cols + c] = true;
-            let mut v = 0.9;
-            let eye = (38..=42).contains(&r) && (12..=22).contains(&c.abs_diff(50));
-            let line = |at: usize| r.abs_diff(at) <= 1 && c.abs_diff(50) <= 8;
-            if eye {
-                v = 0.3;
-            }
-            if line(70) {
-                v = 0.5;
-            }
-            if line(85) {
-                v = 0.4;
-            }
-            if line(100) {
-                v = 0.6;
-            }
-            values[r * cols + c] = v;
-        }
+fn go(docs: &mut Documents, text: &str) -> Result<Value, String> {
+    docs.execute("g", "agent", &parse(text).unwrap_or(Value::Null), None)
+}
+
+fn num(v: &Value, path: &[&str]) -> f64 {
+    let mut at = v;
+    for key in path {
+        at = match key.parse::<usize>() {
+            Ok(i) => at.as_array().and_then(|a| a.get(i)).unwrap_or(&Value::Null),
+            Err(_) => at.get(key).unwrap_or(&Value::Null),
+        };
     }
-    (values, inside)
+    at.as_f64().unwrap_or(f64::NAN)
+}
+
+/// A 200 x 100 white image to register a region on.
+fn image(dir: &std::path::Path) -> String {
+    let rgb = vec![255_u8; 200 * 100 * 3];
+    let path = dir.join("ref.png");
+    std::fs::write(&path, genos_meshkernel::raster::png(&rgb, 200, 100)).ok();
+    path.to_string_lossy().into_owned()
+}
+
+fn setup(tag: &str) -> (Documents, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("genos-landmarks-{}-{tag}", std::process::id()));
+    std::fs::create_dir_all(&dir).ok();
+    let mut docs = Documents::new();
+    docs.open("g", primitives::uv_sphere(0.5, 16, 8).unwrap_or_default()).ok();
+    let reference = image(&dir);
+    let region = format!(r#"{{"command":"region_set","name":"side","center":[0,0,0.1],"radius":0.1,"yaw":-90,"reference":"{reference}","crop":[0,0,1,1]}}"#);
+    assert!(go(&mut docs, &region).is_ok());
+    (docs, dir)
 }
 
 #[test]
-fn a_drawn_face_has_its_four_rows() {
-    let (values, inside) = drawn_face();
-    let rows = face_rows(&values, &inside, 100, 120, None);
-    for ((name, found), want) in rows.named().into_iter().zip([40, 70, 85, 100]) {
-        assert!(
-            found.is_some_and(|f| f.row.abs_diff(want) <= 1),
-            "{name} near row {want}: {found:?}"
-        );
-    }
-    // Searched near a guide, the same image finds the same rows.
-    assert_eq!(face_rows(&values, &inside, 100, 120, Some(&rows)), rows);
-}
-
-/// A sphere with eye sockets, a nose, a mouth line and a jaw crease, raised by
-/// `lift` world units.
-fn face(lift: f64) -> Mesh {
-    let mut mesh = primitives::uv_sphere(1.0, 96, 64).unwrap_or_default();
-    for (centre, radius, kind, strength) in [
-        ([0.35, 0.25 + lift, 0.88], 0.16, Brush::Draw, -0.08),
-        ([-0.35, 0.25 + lift, 0.88], 0.16, Brush::Draw, -0.08),
-        ([0.0, -0.1 + lift, 0.99], 0.12, Brush::Crease, 0.06),
-        ([0.0, -0.35 + lift, 0.93], 0.12, Brush::Crease, 0.06),
-        ([0.0, -0.6 + lift, 0.8], 0.14, Brush::Crease, 0.06),
-    ] {
-        let _ = mesh.brush(kind, centre, radius, strength, [0.0; 3]);
-    }
-    mesh
-}
-
-fn landmarks_of(mut mesh: Mesh, path: &str) -> Vec<(Option<f64>, f64)> {
-    let _ = mesh.set_reference(
-        "front",
-        View::Front,
-        path,
-        ("test", "own"),
-        Extract {
-            tolerance: 6,
-            open: 0,
-            ..Extract::default()
-        },
-    );
-    let window = Window {
-        rows: 192,
-        ..Window::default()
-    };
-    let Ok(score) = mesh.reference_detail("front", None, &window) else {
-        return Vec::new();
-    };
-    score
-        .landmarks
-        .iter()
-        .map(|l| (l.delta_world, l.reference_strength))
-        .collect()
+fn a_landmark_is_stored_with_the_region_and_converted_to_view_and_world() {
+    let (mut docs, _dir) = setup("convert");
+    // The crop is 200 x 100 pixels, so the span is 200 and the region's
+    // radius 0.1 covers 200 pixels: 1000 pixels per world unit. Pixel
+    // (100, 50) is the image centre, the region centre.
+    let reply = go(&mut docs, r#"{"command":"landmark_set","region":"side","name":"nose-tip","pixel":[150,50]}"#).unwrap_or(Value::Null);
+    let view_right = num(&reply, &["landmarks", "0", "view", "0"]);
+    assert!((view_right - 0.05).abs() < 1e-9, "50 pixels right of centre is 0.05: {view_right}");
+    let got = go(&mut docs, r#"{"command":"landmark_get","region":"side"}"#).unwrap_or(Value::Null);
+    assert!((num(&got, &["landmarks", "0", "pixel", "0"]) - 150.0).abs() < 1e-9);
+    // Yaw -90 looks along x: view right is world +z, so the world point is z 0.15.
+    let z = num(&got, &["landmarks", "0", "world", "2"]);
+    assert!((z - 0.15).abs() < 1e-6, "world z {z}");
 }
 
 #[test]
-fn a_lifted_face_reports_how_far_up_it_sits() {
-    let reference = face(0.0);
-    let png = reference
-        .shade(&reference.frame(&BTreeSet::new(), 0.0, 0.0), 256, true)
-        .png(false);
-    let path = std::env::temp_dir().join(format!("genos-landmarks-{}.png", std::process::id()));
-    let _ = std::fs::write(&path, png);
-    let path = path.to_string_lossy().into_owned();
+fn pixels_and_world_round_trip() {
+    let (mut docs, _dir) = setup("round");
+    let there = go(&mut docs, r#"{"command":"pixel_to_world","region":"side","points":[[37,81]]}"#).unwrap_or(Value::Null);
+    let w: Vec<f64> = (0..3).map(|k| num(&there, &["points", "0", "world", &k.to_string()])).collect();
+    let back = go(&mut docs, &format!(r#"{{"command":"world_to_pixel","region":"side","points":[[{},{},{}]]}}"#, w[0], w[1], w[2])).unwrap_or(Value::Null);
+    assert!((num(&back, &["points", "0", "pixel", "0"]) - 37.0).abs() < 1e-6, "{back:?}");
+    assert!((num(&back, &["points", "0", "pixel", "1"]) - 81.0).abs() < 1e-6, "{back:?}");
+}
 
-    let same = landmarks_of(face(0.0), &path);
-    assert_eq!(same.len(), 4);
-    for (delta, strength) in &same {
-        assert!(*strength > 0.01, "found in the reference: {same:?}");
-        assert!(
-            delta.is_some_and(|d| d.abs() < 0.03),
-            "the same face sits level: {same:?}"
-        );
-    }
-    let lifted = landmarks_of(face(0.12), &path);
-    assert_eq!(lifted.len(), 4);
-    // The eyes and the nose move with the sculpt; lower down the sphere's own
-    // shading (it has no real jaw) holds the mouth and chin rows back.
-    for (delta, _) in &lifted[..2] {
-        assert!(
-            delta.is_some_and(|d| (d - 0.12).abs() < 0.04),
-            "the eyes and nose sit 0.12 high: {lifted:?}"
-        );
-    }
+#[test]
+fn landmarks_survive_a_save_and_a_region_reset() {
+    let (mut docs, dir) = setup("save");
+    go(&mut docs, r#"{"command":"landmark_set","region":"side","landmarks":{"chin":[120,90],"crown":[100,5]}}"#).ok();
+    // Setting the region again keeps its landmarks.
+    assert!(go(&mut docs, r#"{"command":"region_set","name":"side","radius":0.1}"#).is_ok());
+    let got = go(&mut docs, r#"{"command":"landmark_get","region":"side"}"#).unwrap_or(Value::Null);
+    assert_eq!(got.get("landmarks").and_then(Value::as_array).map(<[Value]>::len), Some(2), "{got:?}");
+    let path = dir.join("saved.json");
+    assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).is_ok());
+    let mut fresh = Documents::new();
+    fresh.open("g", primitives::uv_sphere(0.5, 16, 8).unwrap_or_default()).ok();
+    let loaded_ok = go(&mut fresh, &format!(r#"{{"command":"load","path":"{}"}}"#, path.display()));
+    assert!(loaded_ok.is_ok(), "{loaded_ok:?}");
+    let loaded = go(&mut fresh, r#"{"command":"landmark_get","region":"side"}"#).unwrap_or(Value::Null);
+    assert_eq!(loaded.get("landmarks").and_then(Value::as_array).map(<[Value]>::len), Some(2), "{loaded:?}");
+    go(&mut fresh, r#"{"command":"landmark_clear","region":"side","name":"chin"}"#).ok();
+    let after = go(&mut fresh, r#"{"command":"landmark_get","region":"side"}"#).unwrap_or(Value::Null);
+    assert_eq!(after.get("landmarks").and_then(Value::as_array).map(<[Value]>::len), Some(1));
 }
