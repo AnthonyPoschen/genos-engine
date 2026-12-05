@@ -84,6 +84,7 @@ mod subdivide;
 pub mod surface;
 pub mod surface_quality;
 pub mod tip;
+pub mod views;
 mod unwrap;
 mod vec3;
 

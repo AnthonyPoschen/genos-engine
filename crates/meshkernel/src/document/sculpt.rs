@@ -1,0 +1,88 @@
+//! Document commands: the sculpt-then-retopology tools (inspection against
+//! a region's photo, uniform remesh, retopology).
+
+#[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
+use super::*;
+
+/// `marks`: a map of landmark name to a vertex id or a world point.
+fn marks_of(mesh: &Mesh, command: &Value) -> Result<Vec<(String, [f64; 3])>, String> {
+    let Some(given) = command.get("marks") else { return Ok(Vec::new()) };
+    let Value::Object(pairs) = given else { return Err("marks is a map of name to a vertex id or [x, y, z]".into()) };
+    let mut out = Vec::new();
+    for (name, v) in pairs {
+        let at = if let Some(id) = v.as_u64() {
+            *mesh.model.vertices.get(&id).ok_or_else(|| format!("mark {name}: no vertex {id}"))?
+        } else {
+            let p: Vec<f64> = v.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+            let [x, y, z] = p[..] else { return Err(format!("mark {name} is a vertex id or [x, y, z]")) };
+            [x, y, z]
+        };
+        out.push((name.clone(), at));
+    }
+    Ok(out)
+}
+
+fn region_of<'a>(mesh: &'a Mesh, command: &Value) -> Result<&'a crate::regions::Region, String> {
+    let name = text(command, "region")?;
+    mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))
+}
+
+fn shading_of(command: &Value) -> Result<crate::views::Shading, String> {
+    crate::views::Shading::parse(command.get("shading").and_then(Value::as_str).unwrap_or("studio"), command.get("curvature_range").and_then(Value::as_f64))
+}
+
+fn pixels_of(command: &Value, default: u32) -> Result<usize, String> {
+    Ok(usize::try_from(count(command, "size", default)?).unwrap_or(768).clamp(64, 2048))
+}
+
+/// The sculpt and retopology commands. `None` when `name` is not one of them.
+pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
+    Ok(Some(match name {
+        "reference_overlay" => {
+            only(command, &["command", "region", "png", "size", "mode", "opacity", "keep", "shading", "curvature_range", "marks"])?;
+            let region = region_of(mesh, command)?;
+            let pixels = pixels_of(command, 768)?;
+            let overlay = match command.get("mode").and_then(Value::as_str).unwrap_or("blend") {
+                "blend" => crate::views::Overlay::Blend(number(command, "opacity", 0.5)?),
+                "edges" => crate::views::Overlay::Edges { keep: number(command, "keep", 0.9)? },
+                other => return Err(format!("mode is blend or edges, not {other}")),
+            };
+            let marks = marks_of(mesh, command)?;
+            let rgb = mesh.overlay_rgb(region, pixels, shading_of(command)?, overlay, &marks)?;
+            let path = text(command, "png")?;
+            std::fs::write(path, crate::raster::png(&rgb, pixels, pixels)).map_err(|e| format!("could not write {path}: {e}"))?;
+            object([("png", string(path)), ("size", size(pixels))])
+        }
+        "reference_compare" => {
+            only(command, &["command", "region", "size", "marks", "png", "unit_scale"])?;
+            let region = region_of(mesh, command)?;
+            let pixels = pixels_of(command, 512)?;
+            let marks = marks_of(mesh, command)?;
+            let unit = number(command, "unit_scale", 1000.0)?;
+            let c = mesh.reference_compare(region, pixels, &marks)?;
+            if let Some(path) = command.get("png").and_then(Value::as_str) {
+                std::fs::write(path, crate::raster::png(&c.rgb(), pixels, pixels)).map_err(|e| format!("could not write {path}: {e}"))?;
+            }
+            let round = |x: f64| float((x * 10.0).round() / 10.0);
+            let gaps: Vec<f64> = c.landmarks.iter().map(|g| { let o = g.offset(); o[0].hypot(o[1]) * unit }).collect();
+            let mean = if gaps.is_empty() { 0.0 } else { gaps.iter().sum::<f64>() / crate::reference::count(gaps.len()) };
+            object([
+                ("iou", float((c.iou * 1000.0).round() / 1000.0)),
+                ("mesh_only", round(c.mesh_only * unit * unit)),
+                ("photo_only", round(c.photo_only * unit * unit)),
+                ("pixel", float(c.pixel * unit)),
+                (
+                    "landmarks",
+                    Value::Object(c.landmarks.iter().map(|g| {
+                        let o = g.offset();
+                        (g.name.clone(), array(vec![round(o[0] * unit), round(o[1] * unit)]))
+                    }).collect()),
+                ),
+                ("landmark_mean", round(mean)),
+                ("landmark_max", round(gaps.iter().copied().fold(0.0, f64::max))),
+                ("unmatched", array(c.unmatched.iter().map(|n| string(n.as_str())).collect())),
+            ])
+        }
+        _ => return Ok(None),
+    }))
+}

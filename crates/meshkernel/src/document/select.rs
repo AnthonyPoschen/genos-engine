@@ -1442,7 +1442,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 command,
                 &[
                     "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
-                    "normals", "radius", "light",
+                    "normals", "radius", "light", "shading", "curvature_range",
                 ],
             )?;
             let yaw = number(command, "yaw", 0.0)?;
@@ -1500,10 +1500,17 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 "headlight" => true,
                 other => return Err(format!("light is studio or headlight, not {other}")),
             };
-            let shaded = mesh.shade(&camera, pixels, headlight);
-            let path = text(command, "png")?;
             let normals = command.get("normals").and_then(Value::as_bool) == Some(true);
-            std::fs::write(path, shaded.png(normals))
+            let shading = match command.get("shading").and_then(Value::as_str) {
+                Some(given) => crate::views::Shading::parse(given, command.get("curvature_range").and_then(Value::as_f64))?,
+                None if normals => crate::views::Shading::Normals,
+                None if headlight => crate::views::Shading::Headlight,
+                None => crate::views::Shading::Studio,
+            };
+            let rendered = mesh.render_shaded(&camera, pixels, shading);
+            let shaded = &rendered.shaded;
+            let path = text(command, "png")?;
+            std::fs::write(path, crate::raster::png(&rendered.rgb, pixels, pixels))
                 .map_err(|e| format!("could not write {path}: {e}"))?;
             let covered = shaded.covered.iter().filter(|c| **c).count();
             object([
@@ -1518,6 +1525,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("extent", float(camera.extent)),
                 ("covered", size(covered)),
                 ("backfacing", size(shaded.backfacing)),
+                ("curvature_range", rendered.range.map_or(Value::Null, float)),
             ])
         }
         "set_slot" => {

@@ -1,0 +1,154 @@
+//! Inspection views: curvature and matcap shading, the reference overlay
+//! and the compare evaluator against a region's photo.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use genos_json::{parse, Value};
+use genos_meshkernel::document::Documents;
+use genos_meshkernel::regions::{Region, StoredOutline};
+use genos_meshkernel::views::Shading;
+use genos_meshkernel::{primitives, raster, Mesh};
+
+fn sphere(r: f64) -> Mesh {
+    primitives::uv_sphere(r, 64, 48).unwrap_or_default()
+}
+
+/// A 200 px photo of a white disc of radius 50 px at its centre.
+fn disc_photo(name: &str) -> String {
+    let mut rgb = vec![0_u8; 200 * 200 * 3];
+    for row in 0..200_u32 {
+        for col in 0..200_u32 {
+            let (x, y) = (f64::from(col) + 0.5 - 100.0, f64::from(row) + 0.5 - 100.0);
+            if x.hypot(y) <= 50.0 {
+                let i = usize::try_from((row * 200 + col) * 3).unwrap_or(0);
+                rgb[i..i + 3].copy_from_slice(&[255, 255, 255]);
+            }
+        }
+    }
+    let path = common::unique_temp_dir().join(format!("{name}.png"));
+    std::fs::write(&path, raster::png(&rgb, 200, 200)).ok();
+    path.display().to_string()
+}
+
+/// A front region over the disc photo: 200 px span 2 view units, so the
+/// disc is a radius 0.5 circle; its outline stored, a landmark at its top.
+fn region(photo: &str) -> Region {
+    let outline: Vec<[f64; 2]> = (0..64)
+        .map(|k| {
+            let t = f64::from(k) / 64.0 * std::f64::consts::TAU;
+            [100.0 + 50.0 * t.cos(), 100.0 + 50.0 * t.sin()]
+        })
+        .collect();
+    Region {
+        center: [0.0; 3],
+        radius: 1.0,
+        yaw: 0.0,
+        pitch: 0.0,
+        reference: Some(photo.to_owned()),
+        crop: [0.0, 0.0, 1.0, 1.0],
+        details: Vec::new(),
+        landmarks: BTreeMap::from([("top".to_owned(), [100.0, 50.0])]),
+        outline: Some(StoredOutline { points: outline, extract: Value::Null, ignore: Vec::new() }),
+    }
+}
+
+#[test]
+fn a_sphere_has_mean_curvature_one_over_its_radius() {
+    let mesh = sphere(0.5);
+    let mut h: Vec<f64> = mesh.mean_curvature().values().copied().collect();
+    h.sort_by(f64::total_cmp);
+    let median = h[h.len() / 2];
+    assert!((median - 2.0).abs() < 0.1, "median {median}");
+    assert!(h.iter().all(|x| *x > 0.0), "convex everywhere");
+}
+
+#[test]
+fn curvature_shading_is_warm_on_convex_and_blue_in_a_dent() {
+    let mut mesh = sphere(0.5);
+    // Push a dent into the front.
+    let ids: Vec<u64> = mesh.model.vertices.iter().filter(|(_, p)| p[2] > 0.45).map(|(v, _)| *v).collect();
+    for v in ids {
+        if let Some(p) = mesh.model.vertices.get_mut(&v) {
+            p[2] = 0.9 - p[2];
+        }
+    }
+    let camera = genos_meshkernel::shade::Camera { yaw: 0.0, pitch: 0.0, center: [0.0; 3], extent: 0.6 };
+    let out = mesh.render_shaded(&camera, 128, Shading::Curvature { range: Some(3.0) });
+    let px = |col: usize, row: usize| {
+        let i = (row * 128 + col) * 3;
+        [out.rgb[i], out.rgb[i + 1], out.rgb[i + 2]]
+    };
+    let centre = px(64, 64);
+    assert!(centre[2] > centre[0], "the dent is blue: {centre:?}");
+    let side = px(64, 20);
+    assert!(side[0] > side[2], "the convex side is warm: {side:?}");
+    assert_eq!(out.range, Some(3.0));
+    let matcap = mesh.render_shaded(&camera, 128, Shading::Matcap);
+    let i = (40 * 128 + 50) * 3;
+    assert!(matcap.rgb[i] > matcap.rgb[i + 2], "matcap clay is warm");
+}
+
+#[test]
+fn render_view_takes_a_shading() {
+    let mut docs = Documents::new();
+    docs.open("s", sphere(0.5)).ok();
+    let png = common::unique_temp_dir().join("c.png");
+    let cmd = format!(r#"{{"command":"render_view","shading":"curvature","size":96,"png":"{}"}}"#, png.display());
+    let reply = docs.execute("s", "agent", &parse(&cmd).unwrap_or(Value::Null), None).unwrap_or(Value::Null);
+    let range = reply.get("reply").unwrap_or(&reply).get("curvature_range").and_then(Value::as_f64).unwrap_or(0.0);
+    assert!((range - 2.0).abs() < 0.2, "auto range near 1/r: {range} {reply:?}");
+    let bad = r#"{"command":"render_view","shading":"wax","png":"/tmp/x.png"}"#;
+    assert!(docs.execute("s", "agent", &parse(bad).unwrap_or(Value::Null), None).is_err());
+}
+
+#[test]
+fn compare_scores_overlap_and_landmarks() {
+    let photo = disc_photo("disc");
+    let r = region(&photo);
+    let mesh = sphere(0.5);
+    let marks = vec![("top".to_owned(), [0.0, 0.5, 0.0]), ("chin".to_owned(), [0.0, -0.5, 0.0])];
+    let c = mesh.reference_compare(&r, 256, &marks);
+    assert!(c.is_ok(), "{c:?}");
+    let Ok(c) = c else { return };
+    assert!(c.iou > 0.95, "iou {}", c.iou);
+    assert_eq!(c.landmarks.len(), 1);
+    let o = c.landmarks[0].offset();
+    assert!(o[0].abs() < 0.02 && o[1].abs() < 0.02, "{o:?}");
+    assert_eq!(c.unmatched, vec!["chin".to_owned()]);
+    let mut moved = mesh.clone();
+    for p in moved.model.vertices.values_mut() {
+        p[0] += 0.2;
+    }
+    let Ok(shifted) = moved.reference_compare(&r, 256, &[]) else { return };
+    assert!(shifted.iou < 0.8, "a shifted sphere overlaps less: {}", shifted.iou);
+    assert!((shifted.mesh_only - shifted.photo_only).abs() < 0.03, "same size, so the misses match");
+    let mut no_outline = r.clone();
+    no_outline.outline = None;
+    assert!(mesh.reference_compare(&no_outline, 128, &[]).is_err());
+}
+
+#[test]
+fn overlay_blends_the_photo_over_the_render() {
+    let photo = disc_photo("disc-overlay");
+    let r = region(&photo);
+    let mesh = sphere(0.3);
+    let half = mesh
+        .overlay_rgb(&r, 128, Shading::Studio, genos_meshkernel::views::Overlay::Blend(0.5), &[])
+        .unwrap_or_default();
+    let none = mesh
+        .overlay_rgb(&r, 128, Shading::Studio, genos_meshkernel::views::Overlay::Blend(0.0), &[])
+        .unwrap_or_default();
+    // A pixel on the disc but off the smaller sphere: background brightened by the photo.
+    let i = (64 * 128 + 64 + 26) * 3;
+    assert!(half[i] > none[i] + 80, "{} vs {}", half[i], none[i]);
+    let mut bare = r.clone();
+    bare.outline = None;
+    let edges = mesh
+        .overlay_rgb(&bare, 128, Shading::Studio, genos_meshkernel::views::Overlay::Edges { keep: 0.9 }, &[])
+        .unwrap_or_default();
+    let orange = edges.chunks(3).filter(|c| c == &[255, 140, 0]).count();
+    let cyan = edges.chunks(3).filter(|c| c == &[0, 230, 255]).count();
+    assert!(orange > 50 && cyan > 50, "photo edges {orange}, mesh silhouette {cyan}");
+}

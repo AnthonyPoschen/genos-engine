@@ -18,11 +18,13 @@ pub use genos_docstore::{history_path, Entry, BATCH, HISTORY, SAVED_UNDO};
 
 mod inspect;
 mod parts;
+mod sculpt;
 mod select;
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
 use inspect::*;
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
 use parts::*;
+use sculpt::run_sculpt;
 use select::run_select;
 
 /// The native documents held open, by name.
@@ -134,6 +136,9 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         return Ok((name.to_owned(), reply));
     }
     if let Some(reply) = run_parts(mesh, name, command)? {
+        return Ok((name.to_owned(), reply));
+    }
+    if let Some(reply) = run_sculpt(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
     }
     if let Some(reply) = run_select(mesh, name, command)? {
