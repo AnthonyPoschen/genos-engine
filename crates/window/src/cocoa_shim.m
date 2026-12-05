@@ -429,6 +429,14 @@ static void drain(struct GenosCocoa *win) {
                                           inMode:NSDefaultRunLoopMode
                                          dequeue:YES])) {
         handle_event(win, event);
+        /* The engine reads its keys above. A plain key sent on reaches no
+           responder that takes it, and AppKit beeps. Command keys still go
+           on, so the menu shortcuts (Cmd+Q) work. */
+        if ((event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp)
+            && event.window == win->window
+            && !(event.modifierFlags & NSEventModifierFlagCommand)) {
+            continue;
+        }
         [NSApp sendEvent:event];
     }
     [NSApp updateWindows];
