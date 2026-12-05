@@ -1,0 +1,349 @@
+//! Blender batch 5, deform and sculpt on the selection: shrinkwrap onto a
+//! part, to sphere, shear, randomize, array, and the inflate, flatten,
+//! pinch and draw brushes as falloff deforms.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::select::{Mode, SetOp};
+use crate::vec3::{add, centroid, dot, length, newell, scale, sub, unit, V3};
+use crate::{Change, Mesh};
+
+/// The point of triangle `t` nearest to `p` (Ericson, Real-Time Collision Detection 5.1.5).
+pub(crate) fn closest_on_triangle(point: V3, tri: [V3; 3]) -> V3 {
+    let [a, b, c] = tri;
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(point, a);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub(point, b);
+    let d3 = dot(ab, bp);
+    let d4 = dot(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return add(a, scale(ab, d1 / (d1 - d3)));
+    }
+    let cp = sub(point, c);
+    let d5 = dot(ab, cp);
+    let d6 = dot(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return add(a, scale(ac, d2 / (d2 - d6)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        return add(b, scale(sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    add(a, add(scale(ab, vb * denom), scale(ac, vc * denom)))
+}
+
+/// A small deterministic generator (`SplitMix64`), so randomize repeats.
+pub(crate) fn splitmix(state: &mut u64) -> f64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    let top = u32::try_from(z >> 32).unwrap_or(u32::MAX);
+    f64::from(top) / f64::from(u32::MAX) * 2.0 - 1.0
+}
+
+/// A sculpt brush.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Brush {
+    /// Along each vertex normal.
+    Inflate,
+    /// Toward the mean plane of the vertices under the brush.
+    Flatten,
+    /// Toward the brush centre.
+    Pinch,
+    /// Along the mean normal under the brush.
+    Draw,
+    /// By `delta`, as a grab stroke.
+    Grab,
+    /// Pinch toward the centre and press in along the mean normal: a groove.
+    Crease,
+    /// Toward the mean of each vertex's edge neighbours.
+    Smooth,
+}
+
+impl Brush {
+    /// # Errors
+    /// Unknown name.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "inflate" => Ok(Self::Inflate),
+            "flatten" => Ok(Self::Flatten),
+            "pinch" => Ok(Self::Pinch),
+            "draw" => Ok(Self::Draw),
+            "grab" => Ok(Self::Grab),
+            "crease" => Ok(Self::Crease),
+            "smooth" => Ok(Self::Smooth),
+            other => Err(format!(
+                "brush is inflate, flatten, pinch, draw, grab, crease or smooth, not {other}"
+            )),
+        }
+    }
+}
+
+impl Mesh {
+    fn selected_or_error(&self) -> Result<Vec<u64>, String> {
+        if self.selection.vertices.is_empty() {
+            return Err("nothing is selected".into());
+        }
+        Ok(self.selection.vertices.iter().copied().collect())
+    }
+
+    /// Move each selected vertex onto the nearest point of part `target`'s
+    /// surface, then `offset` out along that face's normal, as Blender's
+    /// Shrinkwrap (nearest surface point). Returns how many moved.
+    ///
+    /// # Errors
+    /// Nothing selected, an unknown part, or a part with no faces.
+    pub fn shrinkwrap(&mut self, target: &str, offset: f64) -> Result<usize, String> {
+        let chosen = self.selected_or_error()?;
+        let members = self.part_vertices(target, true)?;
+        let mut tris: Vec<([V3; 3], V3)> = Vec::new();
+        for c in self
+            .model
+            .faces
+            .values()
+            .filter(|c| !c.is_empty() && c.iter().all(|v| members.contains(v)))
+        {
+            let pts: Vec<V3> = c
+                .iter()
+                .filter_map(|v| self.model.vertices.get(v).copied())
+                .collect();
+            let n = unit(newell(&pts)).unwrap_or([0.0; 3]);
+            for k in 1..pts.len().saturating_sub(1) {
+                tris.push(([pts[0], pts[k], pts[k + 1]], n));
+            }
+        }
+        if tris.is_empty() {
+            return Err(format!("part {target} has no faces"));
+        }
+        let mut moved = 0;
+        for v in chosen.into_iter().filter(|v| !members.contains(v)) {
+            let p = self.position(v)?;
+            let best = tris
+                .iter()
+                .map(|(t, n)| (closest_on_triangle(p, *t), *n))
+                .min_by(|a, b| length(sub(a.0, p)).total_cmp(&length(sub(b.0, p))));
+            if let Some((q, n)) = best {
+                self.model.vertices.insert(v, add(q, scale(n, offset)));
+                moved += 1;
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Blend the selection toward a sphere about its centre, as Blender's
+    /// To Sphere: `factor` 1 puts every vertex at the mean radius.
+    ///
+    /// # Errors
+    /// Nothing selected, or a factor outside 0 to 1.
+    pub fn to_sphere(&mut self, factor: f64) -> Result<(), String> {
+        if !(0.0..=1.0).contains(&factor) {
+            return Err("the factor is 0 to 1".into());
+        }
+        let chosen = self.selected_or_error()?;
+        let points: Vec<V3> = chosen
+            .iter()
+            .filter_map(|v| self.model.vertices.get(v).copied())
+            .collect();
+        let mid = centroid(&points);
+        let radius = points.iter().map(|p| length(sub(*p, mid))).sum::<f64>()
+            / f64::from(u32::try_from(points.len()).unwrap_or(u32::MAX));
+        for v in chosen {
+            let p = self.position(v)?;
+            let Some(dir) = unit(sub(p, mid)) else {
+                continue;
+            };
+            let target = add(mid, scale(dir, radius));
+            self.model
+                .vertices
+                .insert(v, add(p, scale(sub(target, p), factor)));
+        }
+        Ok(())
+    }
+
+    /// Shear the selection: each vertex moves `factor` times its offset
+    /// from the pivot along `axis`, in direction `along`, as Blender's Shear.
+    ///
+    /// # Errors
+    /// Nothing selected, or an axis or direction of zero length.
+    pub fn shear(&mut self, factor: f64, axis: V3, along: V3) -> Result<(), String> {
+        let k = unit(axis).ok_or("the shear axis has no length")?;
+        let d = unit(along).ok_or("the shear direction has no length")?;
+        let chosen = self.selected_or_error()?;
+        let mid = self.selection_centre();
+        for v in chosen {
+            let p = self.position(v)?;
+            let height = dot(sub(p, mid), k);
+            self.model
+                .vertices
+                .insert(v, add(p, scale(d, factor * height)));
+        }
+        Ok(())
+    }
+
+    /// Move each selected vertex by up to `amount` on each axis, from a
+    /// generator seeded with `seed` and walked in vertex-id order, as
+    /// Blender's Randomize with a seed.
+    ///
+    /// # Errors
+    /// Nothing selected, or an amount that is negative.
+    pub fn randomize(&mut self, amount: f64, seed: u64) -> Result<(), String> {
+        if !(amount.is_finite() && amount >= 0.0) {
+            return Err("the amount is zero or more".into());
+        }
+        let chosen = self.selected_or_error()?;
+        let mut state = seed;
+        for v in chosen {
+            let p = self.position(v)?;
+            let jitter = [
+                splitmix(&mut state),
+                splitmix(&mut state),
+                splitmix(&mut state),
+            ];
+            self.model.vertices.insert(v, add(p, scale(jitter, amount)));
+        }
+        Ok(())
+    }
+
+    /// `count` more copies of the selected faces, each `offset` further on,
+    /// as Blender's Array modifier applied with a constant offset. The copies
+    /// are selected.
+    ///
+    /// # Errors
+    /// No faces, or a count outside 1 to 256.
+    pub fn array_selection(&mut self, count: u32, offset: V3) -> Result<Change, String> {
+        if count == 0 || count > 256 {
+            return Err("count is 1 to 256".into());
+        }
+        if self.selection.faces.is_empty() {
+            return Err("no faces are selected".into());
+        }
+        let original = self.selection.faces.clone();
+        let mut total = Change::default();
+        let mut all = BTreeSet::new();
+        for k in 1..=count {
+            self.selection.mode = Mode::Face;
+            self.apply_selection(
+                SetOp::Set,
+                BTreeSet::new(),
+                BTreeSet::new(),
+                original.clone(),
+            );
+            let c = self.duplicate_selection()?;
+            let moved: Vec<u64> = c.added_vertices.clone();
+            self.translate_vertices(&moved, scale(offset, f64::from(k)))?;
+            all.extend(c.added_faces.iter().copied());
+            total.added_vertices.extend(c.added_vertices);
+            total.added_faces.extend(c.added_faces);
+        }
+        self.apply_selection(SetOp::Set, BTreeSet::new(), BTreeSet::new(), all);
+        Ok(total)
+    }
+
+    /// One dab of a sculpt brush at `centre` with `radius` and `strength`
+    /// (metres at the centre), smooth falloff, on the selected vertices
+    /// (every vertex when none are selected).
+    ///
+    /// # Errors
+    /// A radius that is not positive.
+    pub fn brush(
+        &mut self,
+        kind: Brush,
+        centre: V3,
+        radius: f64,
+        strength: f64,
+        delta: V3,
+    ) -> Result<usize, String> {
+        if !(radius.is_finite() && radius > 0.0) {
+            return Err("the brush radius is above zero".into());
+        }
+        let scope: BTreeSet<u64> = if self.selection.vertices.is_empty() {
+            self.model.vertices.keys().copied().collect()
+        } else {
+            self.selection.vertices.clone()
+        };
+        let under: BTreeMap<u64, f64> = scope
+            .iter()
+            .filter_map(|v| {
+                let d = length(sub(self.model.vertices[v], centre));
+                (d < radius).then(|| {
+                    let u = 1.0 - d / radius;
+                    (*v, u * u * (3.0 - 2.0 * u))
+                })
+            })
+            .collect();
+        if under.is_empty() {
+            return Ok(0);
+        }
+        let ids: BTreeSet<u64> = under.keys().copied().collect();
+        let normals = self.normals_at(&ids);
+        let points: Vec<V3> = ids.iter().map(|v| self.model.vertices[v]).collect();
+        let mid = centroid(&points);
+        let mean_normal =
+            unit(normals.values().fold([0.0; 3], |a, n| add(a, *n))).unwrap_or([0.0, 1.0, 0.0]);
+        let mut around: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+        if kind == Brush::Smooth {
+            for e in self.all_edges() {
+                around.entry(e[0]).or_default().insert(e[1]);
+                around.entry(e[1]).or_default().insert(e[0]);
+            }
+        }
+        let before = self.model.vertices.clone();
+        for (v, w) in &under {
+            let p = before[v];
+            let step = match kind {
+                Brush::Inflate => scale(normals.get(v).copied().unwrap_or([0.0; 3]), strength * w),
+                Brush::Draw => scale(mean_normal, strength * w),
+                Brush::Flatten => scale(
+                    mean_normal,
+                    -dot(sub(p, mid), mean_normal) * (strength / radius).min(1.0) * w,
+                ),
+                Brush::Pinch => {
+                    let to = sub(centre, p);
+                    let flat = sub(to, scale(mean_normal, dot(to, mean_normal)));
+                    scale(flat, (strength / radius).min(1.0) * w)
+                }
+                Brush::Grab => scale(delta, *w),
+                Brush::Crease => {
+                    let to = sub(centre, p);
+                    let flat = sub(to, scale(mean_normal, dot(to, mean_normal)));
+                    add(
+                        scale(flat, 0.5 * (strength / radius).min(1.0) * w),
+                        scale(mean_normal, -strength * w),
+                    )
+                }
+                Brush::Smooth => {
+                    let near: Vec<V3> = around
+                        .get(v)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|n| before.get(n).copied())
+                        .collect();
+                    if near.is_empty() {
+                        [0.0; 3]
+                    } else {
+                        scale(sub(centroid(&near), p), strength.clamp(0.0, 1.0) * w)
+                    }
+                }
+            };
+            self.model.vertices.insert(*v, add(p, step));
+        }
+        Ok(under.len())
+    }
+}

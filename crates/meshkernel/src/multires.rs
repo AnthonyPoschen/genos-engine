@@ -1,0 +1,353 @@
+//! Multires: a subdivided sculpt level over the low mesh, and seeded brush
+//! strokes along a path.
+//!
+//! `multires_add` keeps the current mesh as the low level and makes the high
+//! level by Catmull-Clark subdivision. Sculpting happens on the high level.
+//! The detail is stored as each high vertex's offset from where plain
+//! subdivision of the low mesh puts it. Switch to the low level to change
+//! proportions or the rig. When you switch back, the low mesh is subdivided
+//! again and the offsets are added, so the sculpted detail follows the low
+//! edits. The low mesh is the one to rig and animate; the high mesh is for
+//! baking and close-ups.
+//!
+//! Offsets are in object space, not tangent space: a detail follows a moved
+//! low vertex but does not turn with a rotated region.
+
+use std::collections::BTreeMap;
+
+use crate::deform_ops::{closest_on_triangle, splitmix, Brush};
+use crate::vec3::{add, length, lerp, scale, sub, V3};
+use crate::Mesh;
+
+/// Which level the document is editing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Low,
+    High,
+}
+
+impl Level {
+    /// # Errors
+    /// A name other than `low` or `high`.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        match name {
+            "low" => Ok(Self::Low),
+            "high" => Ok(Self::High),
+            other => Err(format!("level is low or high, not {other}")),
+        }
+    }
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::High => "high",
+        }
+    }
+}
+
+/// The level that is not being edited, and what subdivision alone gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Multires {
+    pub levels: usize,
+    pub active: Level,
+    /// The level not being edited.
+    pub other: Box<Mesh>,
+    /// High-level positions from subdividing the low mesh alone.
+    pub rest: BTreeMap<u64, V3>,
+}
+
+/// What `multires_info` reports.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Info {
+    pub levels: usize,
+    pub active: Level,
+    pub low_vertices: usize,
+    pub low_faces: usize,
+    pub high_vertices: usize,
+    pub high_faces: usize,
+    /// The largest and mean sculpted offset on the high level.
+    pub max_offset: f64,
+    pub mean_offset: f64,
+}
+
+/// One stroke: dabs spaced along a path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    pub kind: Brush,
+    pub path: Vec<V3>,
+    pub radius: f64,
+    /// Strength at the start and the end of the path, eased between.
+    pub strength: [f64; 2],
+    /// Distance between dabs as a fraction of the radius.
+    pub spacing: f64,
+    /// Each dab's centre moves up to this fraction of the radius, seeded.
+    pub jitter: f64,
+    pub seed: u64,
+    /// Move each dab's centre to the nearest point on the surface first.
+    pub on_surface: bool,
+    /// The grab offset for the whole stroke, shared over its dabs.
+    pub delta: V3,
+    /// Symmetry: after each dab, the same dab mirrored across this axis
+    /// (0 is x, 1 is y, 2 is z) through the origin. A dab on the plane itself
+    /// isn't repeated; a path that already crosses the plane is stroked twice
+    /// near it.
+    pub mirror: Option<usize>,
+}
+
+impl Mesh {
+    fn without_multires(&self) -> Mesh {
+        let mut copy = self.clone();
+        copy.multires = None;
+        copy
+    }
+
+    fn subdivided(low: &Mesh, levels: usize) -> Result<Mesh, String> {
+        let mut high = low.without_multires();
+        high.subdivide(levels, &[])?;
+        Ok(high)
+    }
+
+    /// Add a sculpt level `levels` (1 to 4) of subdivision above this mesh and
+    /// start editing it.
+    ///
+    /// # Errors
+    /// Already multires, or the subdivision is refused.
+    pub fn multires_add(&mut self, levels: usize) -> Result<Info, String> {
+        if self.multires.is_some() {
+            return Err("this mesh already has a multires level; apply it first".into());
+        }
+        let low = self.without_multires();
+        let high = Self::subdivided(&low, levels)?;
+        let rest = high.model.vertices.clone();
+        *self = high;
+        self.multires = Some(Multires {
+            levels,
+            active: Level::High,
+            other: Box::new(low),
+            rest,
+        });
+        Ok(self
+            .multires_info()
+            .unwrap_or_else(|| unreachable_info(levels)))
+    }
+
+    /// Switch which level is edited.
+    ///
+    /// # Errors
+    /// No multires, or the low mesh's faces changed since the high level was
+    /// made, so the offsets no longer line up.
+    pub fn multires_level(&mut self, level: Level) -> Result<Info, String> {
+        let Some(multires) = self.multires.take() else {
+            return Err("this mesh has no multires level; multires_add first".into());
+        };
+        if multires.active == level {
+            self.multires = Some(multires);
+            return self.multires_info().ok_or_else(|| "no multires".into());
+        }
+        let references = self.references.clone();
+        let current = self.without_multires();
+        let Multires {
+            levels,
+            other,
+            rest,
+            ..
+        } = multires;
+        let (next, rest) = match level {
+            Level::Low => (*other, rest),
+            Level::High => {
+                let fresh = match Self::subdivided(&current, levels) {
+                    Ok(fresh) => fresh,
+                    Err(e) => {
+                        *self = current;
+                        self.multires = Some(Multires {
+                            levels,
+                            active: Level::Low,
+                            other,
+                            rest,
+                        });
+                        return Err(e);
+                    }
+                };
+                if fresh.model.faces != other.model.faces {
+                    *self = current;
+                    self.multires = Some(Multires {
+                        levels,
+                        active: Level::Low,
+                        other,
+                        rest,
+                    });
+                    return Err("the low mesh's faces changed since the sculpt level was made, so its detail no longer lines up; undo the topology edit, or multires_apply and add a new level".into());
+                }
+                let mut high = (*other).clone();
+                for (id, p) in &mut high.model.vertices {
+                    let base = fresh.model.vertices.get(id).copied().unwrap_or(*p);
+                    let offset = rest.get(id).map_or([0.0; 3], |r| sub(*p, *r));
+                    *p = add(base, offset);
+                }
+                high.model.weights.clone_from(&fresh.model.weights);
+                high.model.bones.clone_from(&fresh.model.bones);
+                (high, fresh.model.vertices)
+            }
+        };
+        *self = next;
+        self.references = references;
+        self.multires = Some(Multires {
+            levels,
+            active: level,
+            other: Box::new(current),
+            rest,
+        });
+        self.multires_info().ok_or_else(|| "no multires".into())
+    }
+
+    /// Keep the high level as the mesh and drop the low level.
+    ///
+    /// # Errors
+    /// No multires.
+    pub fn multires_apply(&mut self) -> Result<(), String> {
+        if self.multires.is_none() {
+            return Err("this mesh has no multires level".into());
+        }
+        self.multires_level(Level::High)?;
+        self.multires = None;
+        Ok(())
+    }
+
+    /// Levels, counts and how far the sculpt moved the high level.
+    #[must_use]
+    pub fn multires_info(&self) -> Option<Info> {
+        let m = self.multires.as_ref()?;
+        let (low, high) = match m.active {
+            Level::Low => (&self.model, &m.other.model),
+            Level::High => (&m.other.model, &self.model),
+        };
+        let offsets: Vec<f64> = high
+            .vertices
+            .iter()
+            .filter_map(|(id, p)| m.rest.get(id).map(|r| length(sub(*p, *r))))
+            .collect();
+        let max_offset = offsets.iter().copied().fold(0.0, f64::max);
+        let mean_offset = if offsets.is_empty() {
+            0.0
+        } else {
+            offsets.iter().sum::<f64>() / crate::reference::count(offsets.len())
+        };
+        Some(Info {
+            levels: m.levels,
+            active: m.active,
+            low_vertices: low.vertices.len(),
+            low_faces: low.faces.len(),
+            high_vertices: high.vertices.len(),
+            high_faces: high.faces.len(),
+            max_offset,
+            mean_offset,
+        })
+    }
+
+    fn nearest_surface(&self, point: V3) -> V3 {
+        let mut best = point;
+        let mut best_d = f64::INFINITY;
+        for corners in self.model.faces.values() {
+            let pts: Vec<V3> = corners
+                .iter()
+                .filter_map(|v| self.model.vertices.get(v).copied())
+                .collect();
+            for k in 1..pts.len().saturating_sub(1) {
+                let q = closest_on_triangle(point, [pts[0], pts[k], pts[k + 1]]);
+                let d = length(sub(q, point));
+                if d < best_d {
+                    best_d = d;
+                    best = q;
+                }
+            }
+        }
+        best
+    }
+
+    /// Apply a stroke: dabs every `spacing × radius` along the path, with
+    /// strength eased from start to end and a seeded jitter.
+    ///
+    /// # Errors
+    /// An empty path, a radius or spacing that is not positive.
+    pub fn brush_stroke(&mut self, stroke: &Stroke) -> Result<(usize, usize), String> {
+        if stroke.mirror.is_some_and(|axis| axis > 2) {
+            return Err("mirror is x, y or z".into());
+        }
+        if stroke.path.is_empty() {
+            return Err("a stroke needs at least one path point".into());
+        }
+        if !(stroke.radius.is_finite() && stroke.radius > 0.0) {
+            return Err("the brush radius is above zero".into());
+        }
+        if !(stroke.spacing.is_finite() && stroke.spacing > 0.0) {
+            return Err("spacing is above zero".into());
+        }
+        let step = stroke.spacing * stroke.radius;
+        let mut dabs: Vec<(V3, f64)> = vec![(stroke.path[0], 0.0)];
+        let total: f64 = stroke
+            .path
+            .windows(2)
+            .map(|w| length(sub(w[1], w[0])))
+            .sum();
+        let mut walked = 0.0;
+        let mut carry = 0.0;
+        for w in stroke.path.windows(2) {
+            let seg = length(sub(w[1], w[0]));
+            let mut at = step - carry;
+            while at <= seg + 1e-12 && seg > 0.0 {
+                let t = (walked + at) / total.max(1e-12);
+                dabs.push((lerp(w[0], w[1], at / seg), t.min(1.0)));
+                at += step;
+            }
+            carry = seg - (at - step);
+            walked += seg;
+        }
+        let count_dabs = dabs.len();
+        let share = scale(stroke.delta, 1.0 / crate::reference::count(count_dabs));
+        let mut state = stroke.seed;
+        let (mut touched, mut applied) = (0, 0);
+        for (centre, t) in dabs {
+            let jitter = [
+                splitmix(&mut state),
+                splitmix(&mut state),
+                splitmix(&mut state),
+            ];
+            let free = add(centre, scale(jitter, stroke.jitter * stroke.radius));
+            let eased = t * t * (3.0 - 2.0 * t);
+            let strength = stroke.strength[0] + (stroke.strength[1] - stroke.strength[0]) * eased;
+            let mut each = vec![(free, share)];
+            if let Some(axis) = stroke.mirror {
+                if free[axis].abs() > 1e-9 {
+                    let (mut across, mut moved) = (free, share);
+                    across[axis] = -across[axis];
+                    moved[axis] = -moved[axis];
+                    each.push((across, moved));
+                }
+            }
+            for (at, delta) in each {
+                let c = if stroke.on_surface {
+                    self.nearest_surface(at)
+                } else {
+                    at
+                };
+                touched += self.brush(stroke.kind, c, stroke.radius, strength, delta)?;
+                applied += 1;
+            }
+        }
+        Ok((applied, touched))
+    }
+}
+
+fn unreachable_info(levels: usize) -> Info {
+    Info {
+        levels,
+        active: Level::High,
+        low_vertices: 0,
+        low_faces: 0,
+        high_vertices: 0,
+        high_faces: 0,
+        max_offset: 0.0,
+        mean_offset: 0.0,
+    }
+}
