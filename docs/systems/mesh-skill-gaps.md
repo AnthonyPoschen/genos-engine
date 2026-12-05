@@ -1107,3 +1107,12 @@ tool missed, (d) tool not doing what it claims.
     `select_smooth_curve` ×25; taubin afterwards re-roughens them, so curve
     smoothing goes last. No tool added this round: all edits were existing
     tools combined as an artist would.
+  - **Ear round 3:** `selection_load` is not a bug: it restores only the
+    component of the current `select_mode` (a loop saved in edge mode loads
+    empty in face mode, silently). Worth a warning in the reply, not a fix.
+    Re-bridging with matched loop counts (68/68, `resampled` 0) left the 40
+    border poles unchanged: they belong to the hole boundaries' own sides
+    (25 valence-6 on the skin hole from the irregular skin grid, 15 on the ear
+    side), so the fix is a cleaner hole in the skin, not a different bridge.
+    No tool changed: `select_smooth_curve` on one loop at a time is two calls
+    and was not worth a change.
