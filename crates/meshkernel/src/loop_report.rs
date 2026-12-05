@@ -54,10 +54,7 @@ fn p95(values: &[f64]) -> f64 {
     let mut v = values.to_vec();
     v.sort_by(f64::total_cmp);
     // The value 95% of the way up the sorted list (nearest rank).
-    let at = (v.len() * 95)
-        .div_ceil(100)
-        .saturating_sub(1)
-        .min(v.len() - 1);
+    let at = (v.len() * 95).div_ceil(100).saturating_sub(1).min(v.len() - 1);
     v[at]
 }
 
@@ -90,27 +87,16 @@ impl Mesh {
         if links.len() < 3 || links.len() != chosen.len() || links.values().any(|l| l.len() > 2) {
             return Err("select one edge loop or one opening's rim: each selected vertex joined to one or two others".into());
         }
-        let ends: Vec<u64> = links
-            .iter()
-            .filter(|(_, l)| l.len() == 1)
-            .map(|(v, _)| *v)
-            .collect();
+        let ends: Vec<u64> = links.iter().filter(|(_, l)| l.len() == 1).map(|(v, _)| *v).collect();
         let closed = ends.is_empty();
         if !closed && ends.len() != 2 {
             return Err("the selection is not one chain".into());
         }
-        let first = if closed {
-            *links.keys().next().unwrap_or(&0)
-        } else {
-            ends[0]
-        };
+        let first = if closed { *links.keys().next().unwrap_or(&0) } else { ends[0] };
         let mut order = vec![first];
         let mut seen = BTreeSet::from([first]);
         let mut at = first;
-        while let Some(&next) = links
-            .get(&at)
-            .and_then(|l| l.iter().find(|v| !seen.contains(v)))
-        {
+        while let Some(&next) = links.get(&at).and_then(|l| l.iter().find(|v| !seen.contains(v))) {
             order.push(next);
             seen.insert(next);
             at = next;
@@ -138,31 +124,19 @@ impl Mesh {
             if !closed && (i == 0 || i + 1 == n) {
                 continue;
             }
-            let (a, b, c) = (
-                pos(chain[(i + n - 1) % n]),
-                pos(chain[i]),
-                pos(chain[(i + 1) % n]),
-            );
+            let (a, b, c) = (pos(chain[(i + n - 1) % n]), pos(chain[i]), pos(chain[(i + 1) % n]));
             let (e1, e2) = (sub(b, a), sub(c, b));
             if length(e1) < 1e-15 || length(e2) < 1e-15 {
                 continue;
             }
             let normal = normals.get(&chain[i]).copied().unwrap_or([0.0, 0.0, 1.0]);
-            let sign = if dot(cross(e1, e2), normal) >= 0.0 {
-                1.0
-            } else {
-                -1.0
-            };
+            let sign = if dot(cross(e1, e2), normal) >= 0.0 { 1.0 } else { -1.0 };
             *turn = Some(sign * angle(e1, e2));
         }
         let abs: Vec<f64> = turns.iter().flatten().map(|t| t.abs()).collect();
         let mut jags: Vec<(u64, V3, f64)> = Vec::new();
         for i in 0..n {
-            let (Some(t), Some(l), Some(r)) =
-                (turns[i], turns[(i + n - 1) % n], turns[(i + 1) % n])
-            else {
-                continue;
-            };
+            let (Some(t), Some(l), Some(r)) = (turns[i], turns[(i + n - 1) % n], turns[(i + 1) % n]) else { continue };
             if !closed && (i <= 1 || i + 2 >= n) {
                 continue;
             }
@@ -195,22 +169,14 @@ impl Mesh {
         let mut face_normal: BTreeMap<u64, V3> = BTreeMap::new();
         let mut edge_faces: BTreeMap<[u64; 2], Vec<u64>> = BTreeMap::new();
         for (f, corners) in &self.model.faces {
-            if !corners.iter().any(|c| seen.contains(c))
-                || corners.iter().any(|c| ask.exclude.contains(c))
-            {
+            if !corners.iter().any(|c| seen.contains(c)) || corners.iter().any(|c| ask.exclude.contains(c)) {
                 continue;
             }
-            let points: Vec<V3> = corners
-                .iter()
-                .filter_map(|c| self.model.vertices.get(c).copied())
-                .collect();
+            let points: Vec<V3> = corners.iter().filter_map(|c| self.model.vertices.get(c).copied()).collect();
             face_normal.insert(*f, newell(&points));
             for (i, &x) in corners.iter().enumerate() {
                 let y = corners[(i + 1) % corners.len()];
-                edge_faces
-                    .entry(if x < y { [x, y] } else { [y, x] })
-                    .or_default()
-                    .push(*f);
+                edge_faces.entry(if x < y { [x, y] } else { [y, x] }).or_default().push(*f);
             }
         }
         let mut rings = Vec::new();
@@ -230,17 +196,10 @@ impl Mesh {
                             Some(angle(*face_normal.get(&f)?, *face_normal.get(&g)?))
                         })
                         .collect();
-                    (!bends.is_empty()).then(|| {
-                        bends.iter().sum::<f64>()
-                            / f64::from(u32::try_from(bends.len()).unwrap_or(1))
-                    })
+                    (!bends.is_empty()).then(|| bends.iter().sum::<f64>() / f64::from(u32::try_from(bends.len()).unwrap_or(1)))
                 })
                 .collect();
-            rings.push((
-                values.len(),
-                p95(&values),
-                values.iter().copied().fold(0.0, f64::max),
-            ));
+            rings.push((values.len(), p95(&values), values.iter().copied().fold(0.0, f64::max)));
         }
         jags.sort_by(|a, b| b.2.total_cmp(&a.2));
         let jag_p95 = p95(&jag_values);

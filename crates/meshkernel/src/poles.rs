@@ -49,10 +49,7 @@ pub enum Border {
     Edges(Vec<[u64; 2]>),
     /// A traced outline in a view, `[right, up]` offsets, measured in that
     /// view (the border of a feature as drawn on a reference).
-    Outline {
-        camera: Camera,
-        points: Vec<[f64; 2]>,
-    },
+    Outline { camera: Camera, points: Vec<[f64; 2]> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,15 +109,8 @@ fn components(edges: &[Edge]) -> (usize, usize) {
 fn segment_distance(p: V3, a: V3, b: V3) -> f64 {
     let ab = sub(b, a);
     let len2 = dot(ab, ab);
-    let t = if len2 > 0.0 {
-        (dot(sub(p, a), ab) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    length(sub(
-        p,
-        [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t],
-    ))
+    let t = if len2 > 0.0 { (dot(sub(p, a), ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    length(sub(p, [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t]))
 }
 
 impl Mesh {
@@ -134,10 +124,7 @@ impl Mesh {
                 }
             }
         }
-        uses.into_iter()
-            .filter(|(_, n)| *n == 1)
-            .map(|(e, _)| e)
-            .collect()
+        uses.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect()
     }
 
     /// Inspect the poles and rings round `feature` (face ids). `rings` steps
@@ -146,13 +133,7 @@ impl Mesh {
     ///
     /// # Errors
     /// An empty feature, or one with no border (the whole closed mesh).
-    pub fn pole_report(
-        &self,
-        feature: &BTreeSet<u64>,
-        rings: usize,
-        reach: f64,
-        reference: &Border,
-    ) -> Result<PoleReport, String> {
+    pub fn pole_report(&self, feature: &BTreeSet<u64>, rings: usize, reach: f64, reference: &Border) -> Result<PoleReport, String> {
         let border = self.border_of(feature);
         if feature.is_empty() || border.is_empty() {
             return Err("the feature needs faces with a border: select part of the surface".into());
@@ -168,29 +149,12 @@ impl Mesh {
                 *uses.entry(edge(a, b)).or_insert(0) += 1;
             }
         }
-        let open: BTreeSet<u64> = uses
-            .iter()
-            .filter(|(_, n)| **n == 1)
-            .flat_map(|(e, _)| e.iter().copied())
-            .collect();
-        let poles: BTreeSet<u64> = neighbours
-            .iter()
-            .filter(|(v, n)| n.len() != 4 && !open.contains(v))
-            .map(|(v, _)| *v)
-            .collect();
-        let lengths: Vec<f64> = border
-            .iter()
-            .map(|[a, b]| length(sub(point(*a), point(*b))))
-            .collect();
-        let mean_edge = lengths.iter().sum::<f64>()
-            / f64::from(u32::try_from(lengths.len()).unwrap_or(1)).max(1.0);
+        let open: BTreeSet<u64> = uses.iter().filter(|(_, n)| **n == 1).flat_map(|(e, _)| e.iter().copied()).collect();
+        let poles: BTreeSet<u64> = neighbours.iter().filter(|(v, n)| n.len() != 4 && !open.contains(v)).map(|(v, _)| *v).collect();
+        let lengths: Vec<f64> = border.iter().map(|[a, b]| length(sub(point(*a), point(*b)))).collect();
+        let mean_edge = lengths.iter().sum::<f64>() / f64::from(u32::try_from(lengths.len()).unwrap_or(1)).max(1.0);
         let on_border: BTreeSet<u64> = border.iter().flat_map(|e| e.iter().copied()).collect();
-        let inside: BTreeSet<u64> = feature
-            .iter()
-            .filter_map(|f| self.model.faces.get(f))
-            .flatten()
-            .copied()
-            .collect();
+        let inside: BTreeSet<u64> = feature.iter().filter_map(|f| self.model.faces.get(f)).flatten().copied().collect();
         if let Border::Edges(marked) = reference {
             if marked.is_empty() {
                 return Err("no border edges are marked: use feature_mark first".into());
@@ -204,24 +168,13 @@ impl Mesh {
         let distance_to = |v: u64| -> f64 {
             let p = point(v);
             match reference {
-                Border::Selection => border
-                    .iter()
-                    .map(|[a, b]| segment_distance(p, point(*a), point(*b)))
-                    .fold(f64::INFINITY, f64::min),
-                Border::Edges(marked) => marked
-                    .iter()
-                    .map(|[a, b]| segment_distance(p, point(*a), point(*b)))
-                    .fold(f64::INFINITY, f64::min),
+                Border::Selection => border.iter().map(|[a, b]| segment_distance(p, point(*a), point(*b))).fold(f64::INFINITY, f64::min),
+                Border::Edges(marked) => marked.iter().map(|[a, b]| segment_distance(p, point(*a), point(*b))).fold(f64::INFINITY, f64::min),
                 Border::Outline { camera, points } => {
                     let (right, up, _) = camera.axes();
                     let d = sub(p, camera.center);
                     let at = [dot(d, right), dot(d, up), 0.0];
-                    points
-                        .windows(2)
-                        .map(|w| {
-                            segment_distance(at, [w[0][0], w[0][1], 0.0], [w[1][0], w[1][1], 0.0])
-                        })
-                        .fold(f64::INFINITY, f64::min)
+                    points.windows(2).map(|w| segment_distance(at, [w[0][0], w[0][1], 0.0], [w[1][0], w[1][1], 0.0])).fold(f64::INFINITY, f64::min)
                 }
             }
         };
@@ -235,11 +188,7 @@ impl Mesh {
                     position: p,
                     valence: neighbours.get(v).map_or(0, BTreeSet::len),
                     border_distance: distance,
-                    on_border: if matches!(reference, Border::Selection) {
-                        on_border.contains(v)
-                    } else {
-                        distance < 0.5 * mean_edge
-                    },
+                    on_border: if matches!(reference, Border::Selection) { on_border.contains(v) } else { distance < 0.5 * mean_edge },
                     inside: inside.contains(v),
                 })
             })
@@ -247,12 +196,7 @@ impl Mesh {
         listed.sort_by(|a, b| a.border_distance.total_cmp(&b.border_distance));
         let (border_loops, _) = components(&border);
         let touching = |set: &BTreeSet<u64>, verts: &BTreeSet<u64>| -> BTreeSet<u64> {
-            self.model
-                .faces
-                .iter()
-                .filter(|(f, c)| set.contains(f) || c.iter().any(|v| verts.contains(v)))
-                .map(|(f, _)| *f)
-                .collect()
+            self.model.faces.iter().filter(|(f, c)| set.contains(f) || c.iter().any(|v| verts.contains(v))).map(|(f, _)| *f).collect()
         };
         let mut found: Vec<Ring> = Vec::new();
         let mut grown = feature.clone();
@@ -264,53 +208,23 @@ impl Mesh {
         let mut shrunk = feature.clone();
         for step in 1..=rings {
             let verts: BTreeSet<u64> = self.border_of(&shrunk).iter().flatten().copied().collect();
-            shrunk = shrunk
-                .iter()
-                .filter(|f| {
-                    self.model
-                        .faces
-                        .get(f)
-                        .is_some_and(|c| !c.iter().any(|v| verts.contains(v)))
-                })
-                .copied()
-                .collect();
+            shrunk = shrunk.iter().filter(|f| self.model.faces.get(f).is_some_and(|c| !c.iter().any(|v| verts.contains(v)))).copied().collect();
             if shrunk.is_empty() {
                 break;
             }
             found.push(self.ring_of(&shrunk, -i64::try_from(step).unwrap_or(0), &poles));
         }
         found.sort_by_key(|r| r.step);
-        let circles = found
-            .iter()
-            .all(|r| r.loops == border_loops && r.pinched == 0)
-            && components(&border).1 == 0;
-        let non_quads = feature
-            .iter()
-            .filter(|f| self.model.faces.get(f).is_some_and(|c| c.len() != 4))
-            .count();
-        Ok(PoleReport {
-            border,
-            reference: (!matches!(reference, Border::Selection)).then(|| reference.clone()),
-            border_loops,
-            mean_edge,
-            poles: listed,
-            rings: found,
-            non_quads,
-            circles,
-        })
+        let circles = found.iter().all(|r| r.loops == border_loops && r.pinched == 0) && components(&border).1 == 0;
+        let non_quads = feature.iter().filter(|f| self.model.faces.get(f).is_some_and(|c| c.len() != 4)).count();
+        Ok(PoleReport { border, reference: (!matches!(reference, Border::Selection)).then(|| reference.clone()), border_loops, mean_edge, poles: listed, rings: found, non_quads, circles })
     }
 
     fn ring_of(&self, faces: &BTreeSet<u64>, step: i64, poles: &BTreeSet<u64>) -> Ring {
         let edges = self.border_of(faces);
         let (loops, pinched) = components(&edges);
         let on: BTreeSet<u64> = edges.iter().flatten().copied().collect();
-        Ring {
-            step,
-            loops,
-            edges,
-            pinched,
-            poles_on: on.intersection(poles).copied().collect(),
-        }
+        Ring { step, loops, edges, pinched, poles_on: on.intersection(poles).copied().collect() }
     }
 
     /// Marks to draw over a region focus: the border in red, rings in blue
@@ -326,37 +240,14 @@ impl Mesh {
         let at = |v: u64| flat(self.model.vertices.get(&v).copied().unwrap_or([0.0; 3]));
         let mut marks: Vec<Mark> = Vec::new();
         for ring in &report.rings {
-            let colour = if ring.step > 0 {
-                [70, 120, 255]
-            } else {
-                [40, 190, 170]
-            };
-            marks.extend(
-                ring.edges
-                    .iter()
-                    .map(|[a, b]| (vec![at(*a), at(*b)], false, colour)),
-            );
+            let colour = if ring.step > 0 { [70, 120, 255] } else { [40, 190, 170] };
+            marks.extend(ring.edges.iter().map(|[a, b]| (vec![at(*a), at(*b)], false, colour)));
         }
-        let own = if report.reference.is_some() {
-            [255, 150, 30]
-        } else {
-            [255, 40, 40]
-        };
-        marks.extend(
-            report
-                .border
-                .iter()
-                .map(|[a, b]| (vec![at(*a), at(*b)], false, own)),
-        );
+        let own = if report.reference.is_some() { [255, 150, 30] } else { [255, 40, 40] };
+        marks.extend(report.border.iter().map(|[a, b]| (vec![at(*a), at(*b)], false, own)));
         match &report.reference {
-            Some(Border::Edges(marked)) => marks.extend(
-                marked
-                    .iter()
-                    .map(|[a, b]| (vec![at(*a), at(*b)], false, [255, 40, 40])),
-            ),
-            Some(Border::Outline { points, .. }) => {
-                marks.push((points.clone(), false, [255, 40, 40]))
-            }
+            Some(Border::Edges(marked)) => marks.extend(marked.iter().map(|[a, b]| (vec![at(*a), at(*b)], false, [255, 40, 40]))),
+            Some(Border::Outline { points, .. }) => marks.push((points.clone(), false, [255, 40, 40])),
             _ => {}
         }
         for pole in &report.poles {
@@ -367,16 +258,7 @@ impl Mesh {
                 5 => [255, 220, 40],
                 _ => [255, 60, 255],
             };
-            marks.push((
-                vec![
-                    [c[0] - r, c[1]],
-                    [c[0], c[1] + r],
-                    [c[0] + r, c[1]],
-                    [c[0], c[1] - r],
-                ],
-                true,
-                colour,
-            ));
+            marks.push((vec![[c[0] - r, c[1]], [c[0], c[1] + r], [c[0] + r, c[1]], [c[0], c[1] - r]], true, colour));
         }
         marks
     }

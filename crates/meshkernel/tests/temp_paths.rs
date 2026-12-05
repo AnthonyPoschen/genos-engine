@@ -24,15 +24,10 @@ fn no_test_file_builds_a_temp_path_by_hand() {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "rs")
             && path.file_name().is_some_and(|n| n != "temp_paths.rs")
-            && std::fs::read_to_string(&path)
-                .unwrap_or_default()
-                .contains(&needle)
+            && std::fs::read_to_string(&path).unwrap_or_default().contains(&needle)
         {
             offenders.push(path.display().to_string());
         }
     }
-    assert!(
-        offenders.is_empty(),
-        "use common::unique_temp_dir: {offenders:?}"
-    );
+    assert!(offenders.is_empty(), "use common::unique_temp_dir: {offenders:?}");
 }

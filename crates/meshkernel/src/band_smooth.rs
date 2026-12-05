@@ -65,11 +65,7 @@ fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn cross(a: V3, b: V3) -> V3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 fn unit(a: V3) -> Option<V3> {
     let len = dot(a, a).sqrt();
@@ -79,10 +75,7 @@ fn unit(a: V3) -> Option<V3> {
 /// Solve the small symmetric system `m x = r` by elimination with partial
 /// pivoting. `None` when it is singular.
 fn solve<const N: usize>(mut m: [[f64; N]; N], mut r: [f64; N]) -> Option<[f64; N]> {
-    let scale = (0..N)
-        .map(|i| m[i][i].abs())
-        .fold(0.0, f64::max)
-        .max(1e-300);
+    let scale = (0..N).map(|i| m[i][i].abs()).fold(0.0, f64::max).max(1e-300);
     for col in 0..N {
         let pivot = (col..N).max_by(|a, b| m[*a][col].abs().total_cmp(&m[*b][col].abs()))?;
         if m[pivot][col].abs() < 1e-10 * scale {
@@ -117,11 +110,7 @@ struct Sample {
 
 /// A weighted least-squares fit of the samples' heights on `basis`; the
 /// constant term (the height at the vertex). `None` when singular.
-fn least_squares<const N: usize>(
-    near: &[&Sample],
-    width: f64,
-    basis: impl Fn(f64, f64) -> [f64; N],
-) -> Option<f64> {
+fn least_squares<const N: usize>(near: &[&Sample], width: f64, basis: impl Fn(f64, f64) -> [f64; N]) -> Option<f64> {
     let mut normal = [[0.0; N]; N];
     let mut rhs = [0.0; N];
     for sample in near {
@@ -143,16 +132,7 @@ fn fitted_height(samples: &[Sample], width: f64) -> Option<f64> {
     let reach2 = 9.0 * width * width;
     let near: Vec<&Sample> = samples.iter().filter(|s| s.d2 <= reach2).collect();
     if near.len() >= 10 {
-        let quadric = least_squares(&near, width, |across, along| {
-            [
-                1.0,
-                across,
-                along,
-                across * across,
-                across * along,
-                along * along,
-            ]
-        });
+        let quadric = least_squares(&near, width, |across, along| [1.0, across, along, across * across, across * along, along * along]);
         if quadric.is_some() {
             return quadric;
         }
@@ -168,10 +148,7 @@ fn normals_and_open(mesh: &Mesh) -> (BTreeMap<u64, V3>, BTreeSet<u64>) {
     let mut sums: BTreeMap<u64, V3> = BTreeMap::new();
     let mut uses: BTreeMap<[u64; 2], u32> = BTreeMap::new();
     for corners in mesh.model.faces.values() {
-        let points: Vec<V3> = corners
-            .iter()
-            .filter_map(|v| mesh.model.vertices.get(v).copied())
-            .collect();
+        let points: Vec<V3> = corners.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect();
         if points.len() != corners.len() || points.len() < 3 {
             continue;
         }
@@ -187,15 +164,8 @@ fn normals_and_open(mesh: &Mesh) -> (BTreeMap<u64, V3>, BTreeSet<u64>) {
             *uses.entry(if a < b { [a, b] } else { [b, a] }).or_insert(0) += 1;
         }
     }
-    let normals = sums
-        .into_iter()
-        .filter_map(|(v, n)| unit(n).map(|n| (v, n)))
-        .collect();
-    let open = uses
-        .into_iter()
-        .filter(|(_, n)| *n == 1)
-        .flat_map(|(e, _)| e)
-        .collect();
+    let normals = sums.into_iter().filter_map(|(v, n)| unit(n).map(|n| (v, n))).collect();
+    let open = uses.into_iter().filter(|(_, n)| *n == 1).flat_map(|(e, _)| e).collect();
     (normals, open)
 }
 
@@ -215,11 +185,7 @@ impl Cells {
     }
 
     fn key(p: V3, size: f64) -> [i64; 3] {
-        let at = |x: f64| {
-            format!("{:.0}", (x / size).floor())
-                .parse::<i64>()
-                .unwrap_or(0)
-        };
+        let at = |x: f64| format!("{:.0}", (x / size).floor()).parse::<i64>().unwrap_or(0);
         [at(p[0]), at(p[1]), at(p[2])]
     }
 
@@ -227,13 +193,7 @@ impl Cells {
         let [x, y, z] = Self::key(p, self.size);
         (-1..=1).flat_map(move |dx| {
             (-1..=1).flat_map(move |dy| {
-                (-1..=1).flat_map(move |dz| {
-                    self.cells
-                        .get(&[x + dx, y + dy, z + dz])
-                        .into_iter()
-                        .flatten()
-                        .copied()
-                })
+                (-1..=1).flat_map(move |dz| self.cells.get(&[x + dx, y + dy, z + dz]).into_iter().flatten().copied())
             })
         })
     }
@@ -250,11 +210,7 @@ impl Mesh {
     /// Nothing selected, `low` not above zero or not under `high`, `repeat`
     /// outside 1 to 20, or `strength` outside 0 to 1.
     pub fn band_smooth_selection(&mut self, band: &Band) -> Result<BandReport, String> {
-        if !(band.low.is_finite()
-            && band.low > 0.0
-            && band.high.is_finite()
-            && band.high > band.low)
-        {
+        if !(band.low.is_finite() && band.low > 0.0 && band.high.is_finite() && band.high > band.low) {
             return Err("give low and high wavelengths, 0 < low < high, in world units".into());
         }
         if band.repeat == 0 || band.repeat > 20 {
@@ -271,12 +227,7 @@ impl Mesh {
         }
         let fine = band.low / FINE_WIDTH_PER_WAVE;
         let coarse = band.high / WIDTH_PER_WAVE;
-        let start: BTreeMap<u64, V3> = self
-            .selection
-            .vertices
-            .iter()
-            .filter_map(|v| self.model.vertices.get(v).map(|p| (*v, *p)))
-            .collect();
+        let start: BTreeMap<u64, V3> = self.selection.vertices.iter().filter_map(|v| self.model.vertices.get(v).map(|p| (*v, *p))).collect();
         let mut report = BandReport::default();
         for _ in 0..band.repeat {
             let (normals, open) = normals_and_open(self);
@@ -299,11 +250,7 @@ impl Mesh {
             }
             for (v, shift) in shifts {
                 if let Some(p) = self.model.vertices.get_mut(&v) {
-                    *p = [
-                        p[0] + band.strength * shift[0],
-                        p[1] + band.strength * shift[1],
-                        p[2] + band.strength * shift[2],
-                    ];
+                    *p = [p[0] + band.strength * shift[0], p[1] + band.strength * shift[1], p[2] + band.strength * shift[2]];
                 }
             }
             report.held = held;
@@ -323,23 +270,12 @@ impl Mesh {
     /// The shift that takes the band out at one vertex: along the frame
     /// normal, the coarse fit's height minus the fine fit's.
     #[expect(clippy::too_many_arguments, reason = "one vertex's fit inputs")]
-    fn band_shift(
-        &self,
-        at: V3,
-        facing: V3,
-        normals: &BTreeMap<u64, V3>,
-        cells: &Cells,
-        fine: f64,
-        coarse: f64,
-        ratio: f64,
-    ) -> Option<V3> {
+    fn band_shift(&self, at: V3, facing: V3, normals: &BTreeMap<u64, V3>, cells: &Cells, fine: f64, coarse: f64, ratio: f64) -> Option<V3> {
         let reach2 = 9.0 * coarse * coarse;
         let mut frame_sum = [0.0; 3];
         let mut near: Vec<(V3, f64)> = Vec::new();
         for other in cells.around(at) {
-            let (Some(&point), Some(&its_normal)) =
-                (self.model.vertices.get(&other), normals.get(&other))
-            else {
+            let (Some(&point), Some(&its_normal)) = (self.model.vertices.get(&other), normals.get(&other)) else {
                 continue;
             };
             let offset = sub(point, at);
@@ -348,41 +284,21 @@ impl Mesh {
                 continue;
             }
             let weight = (-d2 / (2.0 * coarse * coarse)).exp();
-            frame_sum = [
-                frame_sum[0] + weight * its_normal[0],
-                frame_sum[1] + weight * its_normal[1],
-                frame_sum[2] + weight * its_normal[2],
-            ];
+            frame_sum = [frame_sum[0] + weight * its_normal[0], frame_sum[1] + weight * its_normal[1], frame_sum[2] + weight * its_normal[2]];
             near.push((offset, d2));
         }
         let axis = unit(frame_sum)?;
-        let helper = if axis[0].abs() < 0.9 {
-            [1.0, 0.0, 0.0]
-        } else {
-            [0.0, 1.0, 0.0]
-        };
+        let helper = if axis[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
         let across = unit(cross(axis, helper))?;
         let along = cross(axis, across);
-        let samples: Vec<Sample> = near
-            .iter()
-            .map(|(d, d2)| Sample {
-                u: dot(*d, across),
-                v: dot(*d, along),
-                h: dot(*d, axis),
-                d2: *d2,
-            })
-            .collect();
+        let samples: Vec<Sample> = near.iter().map(|(d, d2)| Sample { u: dot(*d, across), v: dot(*d, along), h: dot(*d, axis), d2: *d2 }).collect();
         let high = fitted_height(&samples, coarse)?;
         let low = fitted_height(&samples, fine).unwrap_or(0.0);
         let lift = high - low;
         // A crease or rim narrower than the fine fit leaves the fine fit far
         // from the vertex. Streaks inside the band leave it close. Hold the
         // vertex in proportion to how far the fine fit misses.
-        let gate = if ratio > 0.0 {
-            (1.0 - low.abs() / (ratio * lift.abs() + 1e-15)).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
+        let gate = if ratio > 0.0 { (1.0 - low.abs() / (ratio * lift.abs() + 1e-15)).clamp(0.0, 1.0) } else { 1.0 };
         let lift = lift * gate;
         Some([axis[0] * lift, axis[1] * lift, axis[2] * lift])
     }

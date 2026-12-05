@@ -74,11 +74,7 @@ fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn cross(a: V3, b: V3) -> V3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 fn unit(a: V3) -> Option<V3> {
     let len = dot(a, a).sqrt();
@@ -109,23 +105,15 @@ impl Mesh {
             }
         }
         let Some(&first) = links.keys().next() else {
-            return Err(
-                "select the opening's rim: no selected vertices lie on an open boundary".into(),
-            );
+            return Err("select the opening's rim: no selected vertices lie on an open boundary".into());
         };
         if links.values().any(|l| l.len() != 2) {
-            return Err(
-                "the selected rim is not one closed loop (select the whole rim of one opening)"
-                    .into(),
-            );
+            return Err("the selected rim is not one closed loop (select the whole rim of one opening)".into());
         }
         let mut order = vec![first];
         let mut seen: BTreeSet<u64> = BTreeSet::from([first]);
         let mut at = first;
-        while let Some(&next) = links
-            .get(&at)
-            .and_then(|l| l.iter().find(|v| !seen.contains(v)))
-        {
+        while let Some(&next) = links.get(&at).and_then(|l| l.iter().find(|v| !seen.contains(v))) {
             order.push(next);
             seen.insert(next);
             at = next;
@@ -143,49 +131,28 @@ impl Mesh {
     /// No such part, a rim that is not one loop, a size that is not positive
     /// or wider than the ball, or a bad offset, falloff or corner.
     pub fn open_lid(&mut self, ask: &LidOpen) -> Result<LidReport, String> {
-        if !(ask.width.is_finite() && ask.width > 0.0 && ask.height.is_finite() && ask.height > 0.0)
-        {
+        if !(ask.width.is_finite() && ask.width > 0.0 && ask.height.is_finite() && ask.height > 0.0) {
             return Err("width and height are world sizes above zero".into());
         }
-        if !(ask.offset.is_finite()
-            && ask.offset >= 0.0
-            && ask.falloff.is_finite()
-            && ask.falloff >= 0.0)
-        {
+        if !(ask.offset.is_finite() && ask.offset >= 0.0 && ask.falloff.is_finite() && ask.falloff >= 0.0) {
             return Err("offset and falloff are 0 or more".into());
         }
         if !(0.0..=0.9).contains(&ask.corner) {
             return Err("corner is 0 (ellipse) to 0.9 (pointed)".into());
         }
         let ball_ids = self.part_vertices(&ask.ball, false)?;
-        let ball: Vec<V3> = ball_ids
-            .iter()
-            .filter_map(|v| self.model.vertices.get(v).copied())
-            .collect();
+        let ball: Vec<V3> = ball_ids.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
         let centre = mean(&ball);
-        let radius = mean(
-            &ball
-                .iter()
-                .map(|p| [dot(sub(*p, centre), sub(*p, centre)).sqrt(), 0.0, 0.0])
-                .collect::<Vec<_>>(),
-        )[0];
+        let radius = mean(&ball.iter().map(|p| [dot(sub(*p, centre), sub(*p, centre)).sqrt(), 0.0, 0.0]).collect::<Vec<_>>())[0];
         let reach = radius + ask.offset;
         if ask.width.max(ask.height) >= 4.0 * reach || ask.height >= 2.0 * reach {
             return Err(format!("an opening {:.1} by {:.1} mm cannot sit round a ball {:.1} mm across (width up to twice the ball, height under it)", ask.width * 1e3, ask.height * 1e3, 2e3 * reach));
         }
         let rim = self.selected_rim()?;
-        let rim_points: Vec<V3> = rim
-            .iter()
-            .filter_map(|v| self.model.vertices.get(v).copied())
-            .collect();
+        let rim_points: Vec<V3> = rim.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
         let rim_centre = ask.center.unwrap_or_else(|| mean(&rim_points));
-        let gaze = unit(ask.facing.unwrap_or_else(|| sub(mean(&rim_points), centre)))
-            .ok_or("the rim's centre is at the ball's centre; give facing")?;
-        let helper = if gaze[1].abs() < 0.9 {
-            [0.0, 1.0, 0.0]
-        } else {
-            [1.0, 0.0, 0.0]
-        };
+        let gaze = unit(ask.facing.unwrap_or_else(|| sub(mean(&rim_points), centre))).ok_or("the rim's centre is at the ball's centre; give facing")?;
+        let helper = if gaze[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
         let across = unit(cross(helper, gaze)).ok_or("facing is degenerate")?;
         let up = cross(gaze, across);
         let flat = |p: V3| {
@@ -193,20 +160,8 @@ impl Mesh {
             (dot(d, across), dot(d, up))
         };
         let (cx, cy) = flat(rim_centre);
-        let targets = Self::lid_targets(
-            &rim,
-            &rim_points,
-            ask,
-            (cx, cy),
-            flat,
-            reach,
-            (centre, gaze, across, up),
-        );
-        let deltas: Vec<(V3, V3)> = rim_points
-            .iter()
-            .zip(&targets)
-            .map(|(p, q)| (*p, sub(*q, *p)))
-            .collect();
+        let targets = Self::lid_targets(&rim, &rim_points, ask, (cx, cy), flat, reach, (centre, gaze, across, up));
+        let deltas: Vec<(V3, V3)> = rim_points.iter().zip(&targets).map(|(p, q)| (*p, sub(*q, *p))).collect();
         let skin_moved = self.follow_rim(&rim, &ball_ids, &deltas, ask.falloff, centre, reach);
         for (v, q) in rim.iter().zip(&targets) {
             self.model.vertices.insert(*v, *q);
@@ -217,40 +172,16 @@ impl Mesh {
             let hi = after.iter().map(pick).fold(f64::NEG_INFINITY, f64::max);
             hi - lo
         };
-        let gaps: Vec<f64> = targets
-            .iter()
-            .map(|q| dot(sub(*q, centre), sub(*q, centre)).sqrt() - reach)
-            .collect();
-        let on_ball: Vec<f64> = targets
-            .iter()
-            .zip(&gaps)
-            .filter(|(q, _)| dot(sub(**q, centre), gaze) > CORNER_DEPTH * reach + 1e-12)
-            .map(|(_, g)| g.abs())
-            .collect();
+        let gaps: Vec<f64> = targets.iter().map(|q| dot(sub(*q, centre), sub(*q, centre)).sqrt() - reach).collect();
+        let on_ball: Vec<f64> = targets.iter().zip(&gaps).filter(|(q, _)| dot(sub(**q, centre), gaze) > CORNER_DEPTH * reach + 1e-12).map(|(_, g)| g.abs()).collect();
         let off_ball = on_ball.iter().copied().fold(0.0, f64::max);
         let inside = gaps.iter().copied().fold(0.0, f64::min);
-        Ok(LidReport {
-            rim: rim.len(),
-            skin_moved,
-            width: span(|p| p.0),
-            height: span(|p| p.1),
-            off_ball,
-            corners_off_ball: rim.len() - on_ball.len(),
-            deepest_inside: -inside,
-        })
+        Ok(LidReport { rim: rim.len(), skin_moved, width: span(|p| p.0), height: span(|p| p.1), off_ball, corners_off_ball: rim.len() - on_ball.len(), deepest_inside: -inside })
     }
 
     /// Where each rim vertex goes: its angle round the rim's centre kept, on
     /// the lens, lifted onto the ball.
-    fn lid_targets(
-        rim: &[u64],
-        rim_points: &[V3],
-        ask: &LidOpen,
-        middle: (f64, f64),
-        flat: impl Fn(V3) -> (f64, f64),
-        reach: f64,
-        frame: (V3, V3, V3, V3),
-    ) -> Vec<V3> {
+    fn lid_targets(rim: &[u64], rim_points: &[V3], ask: &LidOpen, middle: (f64, f64), flat: impl Fn(V3) -> (f64, f64), reach: f64, frame: (V3, V3, V3, V3)) -> Vec<V3> {
         let (centre, gaze, across, up) = frame;
         let (half_w, half_h) = (ask.width / 2.0, ask.height / 2.0);
         let mut out = Vec::with_capacity(rim.len());
@@ -265,25 +196,14 @@ impl Mesh {
             // the rim stays a corner depth in front of the ball's middle.
             let on_ball = (reach * reach - x * x - y * y).max(0.0).sqrt();
             let depth = on_ball.max(CORNER_DEPTH * reach);
-            out.push(add(
-                centre,
-                add(scale(gaze, depth), add(scale(across, x), scale(up, y))),
-            ));
+            out.push(add(centre, add(scale(gaze, depth), add(scale(across, x), scale(up, y)))));
         }
         out
     }
 
     /// Move the skin within `falloff` of the rim by the nearest rim deltas,
     /// weighted smoothly by distance, and keep it outside the ball.
-    fn follow_rim(
-        &mut self,
-        rim: &[u64],
-        ball: &BTreeSet<u64>,
-        deltas: &[(V3, V3)],
-        falloff: f64,
-        centre: V3,
-        reach: f64,
-    ) -> usize {
+    fn follow_rim(&mut self, rim: &[u64], ball: &BTreeSet<u64>, deltas: &[(V3, V3)], falloff: f64, centre: V3, reach: f64) -> usize {
         if falloff <= 0.0 {
             return 0;
         }

@@ -79,8 +79,7 @@ impl Field<'_> {
             }
             let b = &blocks[i];
             for r in 0..3 {
-                o[r] +=
-                    self.eps * x[i][r] + b[r][0] * x[i][0] + b[r][1] * x[i][1] + b[r][2] * x[i][2];
+                o[r] += self.eps * x[i][r] + b[r][0] * x[i][0] + b[r][1] * x[i][1] + b[r][2] * x[i][2];
             }
         }
         out
@@ -109,30 +108,17 @@ impl Field<'_> {
         for (i, nb) in self.neighbours.iter().enumerate() {
             let mut d = if nb.is_empty() { 0.0 } else { 1.0 };
             for (k, _) in nb {
-                let w = self.neighbours[*k]
-                    .iter()
-                    .find(|(j, _)| *j == i)
-                    .map_or(0.0, |(_, w)| *w);
+                let w = self.neighbours[*k].iter().find(|(j, _)| *j == i).map_or(0.0, |(_, w)| *w);
                 d += w * w;
             }
             for c in 0..3 {
                 diag[i][c] = (d + self.eps + blocks[i][c][c]).max(1e-12);
             }
         }
-        let dot = |a: &[V3], b: &[V3]| {
-            a.iter()
-                .zip(b)
-                .map(|(dir, q)| dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2])
-                .sum::<f64>()
-        };
+        let dot = |a: &[V3], b: &[V3]| a.iter().zip(b).map(|(dir, q)| dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2]).sum::<f64>();
         let mut sol = vec![[0.0; 3]; count];
         let mut res = rhs.clone();
-        let precondition = |res: &[V3]| {
-            res.iter()
-                .zip(&diag)
-                .map(|(v, d)| [v[0] / d[0], v[1] / d[1], v[2] / d[2]])
-                .collect::<Vec<V3>>()
-        };
+        let precondition = |res: &[V3]| res.iter().zip(&diag).map(|(v, d)| [v[0] / d[0], v[1] / d[1], v[2] / d[2]]).collect::<Vec<V3>>();
         let mut pre = precondition(&res);
         let mut dir = pre.clone();
         let mut rz = dot(&res, &pre);

@@ -43,9 +43,7 @@ impl Mesh {
         let mut out: BTreeMap<[u64; 2], Vec<u64>> = BTreeMap::new();
         for (&id, c) in &self.model.faces {
             for (i, &a) in c.iter().enumerate() {
-                out.entry(key(a, c[(i + 1) % c.len()]))
-                    .or_default()
-                    .push(id);
+                out.entry(key(a, c[(i + 1) % c.len()])).or_default().push(id);
             }
         }
         out
@@ -55,10 +53,7 @@ impl Mesh {
     fn order_ring(&self, ring: &[u64]) -> Result<Vec<u64>, String> {
         let set: BTreeSet<u64> = ring.iter().copied().collect();
         if set.len() < 3 || set.len() != ring.len() {
-            return Err(format!(
-                "a seam ring needs 3 or more different vertices, not {}",
-                ring.len()
-            ));
+            return Err(format!("a seam ring needs 3 or more different vertices, not {}", ring.len()));
         }
         if let Some(missing) = set.iter().find(|v| !self.model.vertices.contains_key(v)) {
             return Err(format!("vertex {missing} does not exist"));
@@ -70,10 +65,7 @@ impl Mesh {
                 near.entry(b).or_default().insert(a);
             }
         }
-        if let Some(v) = set
-            .iter()
-            .find(|v| near.get(v).map_or(0, BTreeSet::len) != 2)
-        {
+        if let Some(v) = set.iter().find(|v| near.get(v).map_or(0, BTreeSet::len) != 2) {
             return Err(format!(
                 "the ring is not one closed edge loop: vertex {v} has {} ring neighbours, not 2",
                 near.get(v).map_or(0, BTreeSet::len)
@@ -85,25 +77,14 @@ impl Mesh {
         let mut at = near[&start].iter().next().copied().unwrap_or(start);
         while at != start {
             out.push(at);
-            let next = near[&at]
-                .iter()
-                .copied()
-                .find(|v| *v != prev)
-                .unwrap_or(start);
+            let next = near[&at].iter().copied().find(|v| *v != prev).unwrap_or(start);
             (prev, at) = (at, next);
             if out.len() > set.len() {
                 break;
             }
         }
         if out.len() != set.len() {
-            return Err(format!(
-                "the ring is {} loops, not one",
-                if out.len() < set.len() {
-                    "several"
-                } else {
-                    "tangled"
-                }
-            ));
+            return Err(format!("the ring is {} loops, not one", if out.len() < set.len() { "several" } else { "tangled" }));
         }
         Ok(out)
     }
@@ -114,13 +95,7 @@ impl Mesh {
     /// # Errors
     /// The name is empty or taken, a side is unknown or both sides are the
     /// same, or the ring is not one closed edge loop.
-    pub fn add_part_seam(
-        &mut self,
-        name: &str,
-        a: &str,
-        b: &str,
-        ring: &[u64],
-    ) -> Result<&PartSeam, String> {
+    pub fn add_part_seam(&mut self, name: &str, a: &str, b: &str, ring: &[u64]) -> Result<&PartSeam, String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("a seam needs a name".into());
@@ -129,9 +104,7 @@ impl Mesh {
             return Err(format!("{name} is already a seam"));
         }
         if a == b {
-            return Err(format!(
-                "a seam joins two different sides, not {a} to itself"
-            ));
+            return Err(format!("a seam joins two different sides, not {a} to itself"));
         }
         for side in [a, b] {
             if side != ROOT && !self.parts.contains_key(side) {
@@ -144,11 +117,7 @@ impl Mesh {
                 part.vertices.extend(ring.iter().copied());
             }
         }
-        let seam = PartSeam {
-            name: name.to_owned(),
-            sides: [a.to_owned(), b.to_owned()],
-            ring,
-        };
+        let seam = PartSeam { name: name.to_owned(), sides: [a.to_owned(), b.to_owned()], ring };
         Ok(self.part_seams.entry(name.to_owned()).or_insert(seam))
     }
 
@@ -157,19 +126,13 @@ impl Mesh {
     /// # Errors
     /// There is no such seam.
     pub fn remove_part_seam(&mut self, name: &str) -> Result<PartSeam, String> {
-        self.part_seams
-            .remove(name)
-            .ok_or_else(|| format!("{name} is not a seam"))
+        self.part_seams.remove(name).ok_or_else(|| format!("{name} is not a seam"))
     }
 
     /// Whether face `corners` belongs to `side`: all corners held by the
     /// part, or, for the root, not all held by the seam's other part.
     fn on_side(&self, corners: &[u64], side: &str, other: &str) -> bool {
-        let held = |part: &str| {
-            self.parts
-                .get(part)
-                .is_some_and(|p| corners.iter().all(|v| p.vertices.contains(v)))
-        };
+        let held = |part: &str| self.parts.get(part).is_some_and(|p| corners.iter().all(|v| p.vertices.contains(v)));
         if side == ROOT {
             !held(other)
         } else {
@@ -184,43 +147,22 @@ impl Mesh {
         let mut out = Vec::new();
         for seam in self.part_seams.values() {
             let mut fault = |kind: &'static str, detail: String| {
-                out.push(SeamFault {
-                    seam: seam.name.clone(),
-                    kind,
-                    detail,
-                });
+                out.push(SeamFault { seam: seam.name.clone(), kind, detail });
             };
-            let gone: Vec<&String> = seam
-                .sides
-                .iter()
-                .filter(|s| *s != ROOT && !self.parts.contains_key(*s))
-                .collect();
+            let gone: Vec<&String> = seam.sides.iter().filter(|s| *s != ROOT && !self.parts.contains_key(*s)).collect();
             for side in &gone {
                 fault("broken", format!("part {side} is gone"));
             }
-            let missing: Vec<u64> = seam
-                .ring
-                .iter()
-                .copied()
-                .filter(|v| !self.model.vertices.contains_key(v))
-                .collect();
+            let missing: Vec<u64> = seam.ring.iter().copied().filter(|v| !self.model.vertices.contains_key(v)).collect();
             if !missing.is_empty() {
                 fault("broken", format!("ring vertices {missing:?} are gone"));
                 continue;
             }
             for side in seam.sides.iter().filter(|s| *s != ROOT) {
                 if let Some(part) = self.parts.get(side) {
-                    let lacks: Vec<u64> = seam
-                        .ring
-                        .iter()
-                        .copied()
-                        .filter(|v| !part.vertices.contains(v))
-                        .collect();
+                    let lacks: Vec<u64> = seam.ring.iter().copied().filter(|v| !part.vertices.contains(v)).collect();
                     if !lacks.is_empty() {
-                        fault(
-                            "mismatched",
-                            format!("part {side} no longer holds ring vertices {lacks:?}"),
-                        );
+                        fault("mismatched", format!("part {side} no longer holds ring vertices {lacks:?}"));
                     }
                 }
             }
@@ -236,23 +178,14 @@ impl Mesh {
                     continue;
                 };
                 let corners = |f: &u64| self.model.faces.get(f).map_or(&[][..], Vec::as_slice);
-                let on_a = faces
-                    .iter()
-                    .filter(|f| self.on_side(corners(f), a, b))
-                    .count();
-                let on_b = faces
-                    .iter()
-                    .filter(|f| self.on_side(corners(f), b, a))
-                    .count();
+                let on_a = faces.iter().filter(|f| self.on_side(corners(f), a, b)).count();
+                let on_b = faces.iter().filter(|f| self.on_side(corners(f), b, a)).count();
                 if faces.len() == 1 {
                     open += 1;
                 } else if faces.len() != 2 || on_a == 0 || on_b == 0 {
                     fault(
                         "mismatched",
-                        format!(
-                            "ring edge {v}-{w} has {} faces: {on_a} on {a}, {on_b} on {b}",
-                            faces.len()
-                        ),
+                        format!("ring edge {v}-{w} has {} faces: {on_a} on {a}, {on_b} on {b}", faces.len()),
                     );
                 }
             }

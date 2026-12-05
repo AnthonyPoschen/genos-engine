@@ -25,8 +25,8 @@ fn picture(width: usize, height: usize, rect: [usize; 4]) -> Vec<u8> {
 }
 
 fn write(name: &str, bytes: &[u8]) -> String {
-    let path = common::unique_temp_dir()
-        .join(format!("genos-reference-{}-{name}.png", std::process::id()));
+    let path =
+        common::unique_temp_dir().join(format!("genos-reference-{}-{name}.png", std::process::id()));
     let _ = std::fs::write(&path, bytes);
     path.to_string_lossy().into_owned()
 }

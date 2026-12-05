@@ -30,13 +30,7 @@ impl Mesh {
     ///
     /// # Errors
     /// As [`Mesh::smooth_curve`], or a carry under zero.
-    pub fn smooth_curve_along(
-        &mut self,
-        factor: f64,
-        repeat: u32,
-        boundary: bool,
-        carry: f64,
-    ) -> Result<usize, String> {
+    pub fn smooth_curve_along(&mut self, factor: f64, repeat: u32, boundary: bool, carry: f64) -> Result<usize, String> {
         if !(factor > 0.0 && factor <= 1.0) {
             return Err("the factor is above 0, up to 1".into());
         }
@@ -56,15 +50,10 @@ impl Mesh {
         }
         let edges: BTreeSet<[u64; 2]> = uses
             .iter()
-            .filter(|(k, n)| {
-                chosen.contains(&k[0]) && chosen.contains(&k[1]) && (!boundary || **n == 1)
-            })
+            .filter(|(k, n)| chosen.contains(&k[0]) && chosen.contains(&k[1]) && (!boundary || **n == 1))
             .map(|(k, _)| *k)
             .collect();
-        let before: BTreeMap<u64, [f64; 3]> = chosen
-            .iter()
-            .filter_map(|v| self.model.vertices.get(v).map(|p| (*v, *p)))
-            .collect();
+        let before: BTreeMap<u64, [f64; 3]> = chosen.iter().filter_map(|v| self.model.vertices.get(v).map(|p| (*v, *p))).collect();
         let on = self.smooth_chain(&edges, factor, repeat, true)?;
         if carry > 0.0 {
             let moves: Vec<([f64; 3], [f64; 3])> = before
@@ -92,13 +81,8 @@ impl Mesh {
             }
             let mut planned = Vec::new();
             for v in piece.iter().filter(|v| !chosen.contains(v)) {
-                let Some(p) = self.model.vertices.get(v).copied() else {
-                    continue;
-                };
-                let near = moves
-                    .iter()
-                    .map(|(at, d)| (crate::vec3::length(sub(p, *at)), *d))
-                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                let Some(p) = self.model.vertices.get(v).copied() else { continue };
+                let near = moves.iter().map(|(at, d)| (crate::vec3::length(sub(p, *at)), *d)).min_by(|a, b| a.0.total_cmp(&b.0));
                 if let Some((gap, d)) = near {
                     if gap < carry {
                         let t = 1.0 - gap / carry;

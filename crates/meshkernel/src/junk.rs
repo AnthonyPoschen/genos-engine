@@ -25,11 +25,7 @@ fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 fn cross(a: V3, b: V3) -> V3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 fn length(a: V3) -> f64 {
     dot(a, a).sqrt()
@@ -90,14 +86,7 @@ impl Mesh {
     ///
     /// # Errors
     /// A `sliver_deg` outside 0 to 60 or a `fold_deg` outside 0 to 180.
-    pub fn junk_report(
-        &self,
-        scope: &BTreeSet<u64>,
-        sliver_deg: f64,
-        fold_deg: f64,
-        top: usize,
-        skip_intended: bool,
-    ) -> Result<JunkReport, String> {
+    pub fn junk_report(&self, scope: &BTreeSet<u64>, sliver_deg: f64, fold_deg: f64, top: usize, skip_intended: bool) -> Result<JunkReport, String> {
         if !(0.0..=60.0).contains(&sliver_deg) {
             return Err("sliver_deg is 0 to 60".into());
         }
@@ -112,13 +101,8 @@ impl Mesh {
                 continue;
             }
             report.faces += 1;
-            let points: Vec<V3> = corners
-                .iter()
-                .filter_map(|v| self.model.vertices.get(v).copied())
-                .collect();
-            let centre = points
-                .iter()
-                .fold([0.0; 3], |s, p| [s[0] + p[0], s[1] + p[1], s[2] + p[2]]);
+            let points: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+            let centre = points.iter().fold([0.0; 3], |s, p| [s[0] + p[0], s[1] + p[1], s[2] + p[2]]);
             let share = 1.0 / f64::from(u32::try_from(points.len().max(1)).unwrap_or(1));
             let at = [centre[0] * share, centre[1] * share, centre[2] * share];
             let distinct: BTreeSet<[u64; 3]> = points.iter().map(|p| p.map(f64::to_bits)).collect();
@@ -129,94 +113,39 @@ impl Mesh {
             }
             if points.len() < 3 || distinct.len() < points.len() || length(normal) < 2e-12 {
                 report.degenerate += 1;
-                report.worst.push(Junk {
-                    kind: "degenerate",
-                    face: *f,
-                    other: None,
-                    at,
-                    deg: 0.0,
-                });
+                report.worst.push(Junk { kind: "degenerate", face: *f, other: None, at, deg: 0.0 });
                 continue;
             }
-            let least = (1..points.len() - 1)
-                .map(|k| smallest_angle([points[0], points[k], points[k + 1]]))
-                .fold(180.0, f64::min);
+            let least = (1..points.len() - 1).map(|k| smallest_angle([points[0], points[k], points[k + 1]])).fold(180.0, f64::min);
             if least < sliver_deg {
                 report.slivers += 1;
-                report.worst.push(Junk {
-                    kind: "sliver",
-                    face: *f,
-                    other: None,
-                    at,
-                    deg: least,
-                });
+                report.worst.push(Junk { kind: "sliver", face: *f, other: None, at, deg: least });
             }
             // A polygon folded on itself (a bow-tie quad): its fan
             // triangles face apart.
-            let fan: Vec<V3> = (1..points.len() - 1)
-                .map(|k| cross(sub(points[k], points[0]), sub(points[k + 1], points[0])))
-                .filter(|c| length(*c) > 1e-18)
-                .collect();
-            let inner = fan
-                .iter()
-                .flat_map(|a| {
-                    fan.iter().map(move |b| {
-                        (dot(*a, *b) / (length(*a) * length(*b)))
-                            .clamp(-1.0, 1.0)
-                            .acos()
-                            .to_degrees()
-                    })
-                })
-                .fold(0.0, f64::max);
+            let fan: Vec<V3> = (1..points.len() - 1).map(|k| cross(sub(points[k], points[0]), sub(points[k + 1], points[0]))).filter(|c| length(*c) > 1e-18).collect();
+            let inner = fan.iter().flat_map(|a| fan.iter().map(move |b| (dot(*a, *b) / (length(*a) * length(*b))).clamp(-1.0, 1.0).acos().to_degrees())).fold(0.0, f64::max);
             if inner > fold_deg {
                 report.folds += 1;
-                report.worst.push(Junk {
-                    kind: "fold",
-                    face: *f,
-                    other: None,
-                    at,
-                    deg: inner,
-                });
+                report.worst.push(Junk { kind: "fold", face: *f, other: None, at, deg: inner });
             }
             let len = length(normal);
             normals.insert(*f, [normal[0] / len, normal[1] / len, normal[2] / len]);
             for (i, &a) in corners.iter().enumerate() {
                 let b = corners[(i + 1) % corners.len()];
-                edges
-                    .entry(if a < b { [a, b] } else { [b, a] })
-                    .or_default()
-                    .push(*f);
+                edges.entry(if a < b { [a, b] } else { [b, a] }).or_default().push(*f);
             }
         }
         for (edge, faces) in &edges {
-            let [first, second] = faces.as_slice() else {
-                continue;
-            };
-            let (Some(n1), Some(n2)) = (normals.get(first), normals.get(second)) else {
-                continue;
-            };
+            let [first, second] = faces.as_slice() else { continue };
+            let (Some(n1), Some(n2)) = (normals.get(first), normals.get(second)) else { continue };
             let turn = dot(*n1, *n2).clamp(-1.0, 1.0).acos().to_degrees();
             if turn > fold_deg && skip_intended && self.feature_lines.contains(edge) {
                 report.intended += 1;
             } else if turn > fold_deg {
-                let (Some(a), Some(b)) = (
-                    self.model.vertices.get(&edge[0]),
-                    self.model.vertices.get(&edge[1]),
-                ) else {
-                    continue;
-                };
+                let (Some(a), Some(b)) = (self.model.vertices.get(&edge[0]), self.model.vertices.get(&edge[1])) else { continue };
                 report.folds += 1;
-                report.worst.push(Junk {
-                    kind: "fold",
-                    face: *first,
-                    other: Some(*second),
-                    at: [
-                        f64::midpoint(a[0], b[0]),
-                        f64::midpoint(a[1], b[1]),
-                        f64::midpoint(a[2], b[2]),
-                    ],
-                    deg: turn,
-                });
+                report.worst.push(Junk { kind: "fold", face: *first, other: Some(*second), at: [f64::midpoint(a[0], b[0]), f64::midpoint(a[1], b[1]), f64::midpoint(a[2], b[2])], deg: turn });
             }
         }
         let rank = |j: &Junk| match j.kind {

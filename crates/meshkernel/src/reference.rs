@@ -400,8 +400,7 @@ impl Mesh {
             cells,
             luma,
         };
-        self.references
-            .insert(name.to_owned(), std::sync::Arc::new(reference));
+        self.references.insert(name.to_owned(), std::sync::Arc::new(reference));
         Ok(&self.references[name])
     }
 

@@ -16,30 +16,15 @@ fn go(docs: &mut Documents, text: &str) -> Result<Value, String> {
 
 fn open() -> Documents {
     let mut docs = Documents::new();
-    docs.open("g", primitives::uv_sphere(0.5, 96, 64).unwrap_or_default())
-        .ok();
+    docs.open("g", primitives::uv_sphere(0.5, 96, 64).unwrap_or_default()).ok();
     docs
 }
 
 fn saved(docs: &mut Documents, tag: &str) -> (Mesh, Vec<u64>) {
-    let path =
-        common::unique_temp_dir().join(format!("genos-kp-{}-{tag}.json", std::process::id()));
-    assert!(go(
-        docs,
-        &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())
-    )
-    .is_ok());
+    let path = common::unique_temp_dir().join(format!("genos-kp-{}-{tag}.json", std::process::id()));
+    assert!(go(docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).is_ok());
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let ids = parse(&text)
-        .ok()
-        .and_then(|v| {
-            v.get("mesh")
-                .and_then(|m| m.get("selection"))
-                .and_then(|s| s.get("vertices"))
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_u64).collect())
-        })
-        .unwrap_or_default();
+    let ids = parse(&text).ok().and_then(|v| v.get("mesh").and_then(|m| m.get("selection")).and_then(|s| s.get("vertices")).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect())).unwrap_or_default();
     (Mesh::load_text(&text).unwrap_or_default(), ids)
 }
 
@@ -55,10 +40,7 @@ fn a_square_outline_is_cut_onto_the_front_of_a_sphere() {
         let p = mesh.model.vertices[&id];
         assert!(p[2] > 0.4, "on the front: {p:?}");
         let off_square = (p[0].abs().max(p[1].abs()) - 0.1).abs();
-        assert!(
-            off_square < 0.01,
-            "{p:?} is {off_square} off the projected square"
-        );
+        assert!(off_square < 0.01, "{p:?} is {off_square} off the projected square");
     }
 }
 

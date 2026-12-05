@@ -50,23 +50,14 @@ impl Mesh {
     ///
     /// # Errors
     /// A face does not exist, `size` is not above zero, or the axis is not 0 to 2.
-    pub fn project_uvs(
-        &mut self,
-        faces: &[u64],
-        projection: Projection,
-        size: f64,
-    ) -> Result<(), String> {
+    pub fn project_uvs(&mut self, faces: &[u64], projection: Projection, size: f64) -> Result<(), String> {
         if size.is_nan() || size <= 0.0 {
             return Err("the UV size is above zero".into());
         }
         if matches!(projection, Projection::Planar(axis) if axis > 2) {
             return Err("the axis is 0 (x), 1 (y) or 2 (z)".into());
         }
-        let ids: Vec<u64> = if faces.is_empty() {
-            self.model.faces.keys().copied().collect()
-        } else {
-            faces.to_vec()
-        };
+        let ids: Vec<u64> = if faces.is_empty() { self.model.faces.keys().copied().collect() } else { faces.to_vec() };
         let mut made: BTreeMap<u64, BTreeMap<u64, [f64; 2]>> = BTreeMap::new();
         for id in ids {
             let corners = self.face(id)?.clone();

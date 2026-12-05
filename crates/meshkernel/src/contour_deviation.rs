@@ -21,22 +21,8 @@ use crate::Mesh;
 /// Compass names for the sixteen position sectors, counter-clockwise from
 /// the view's right.
 const SECTORS: [&str; 16] = [
-    "right",
-    "right-upper",
-    "upper-right",
-    "top-right",
-    "top",
-    "top-left",
-    "upper-left",
-    "left-upper",
-    "left",
-    "left-lower",
-    "lower-left",
-    "bottom-left",
-    "bottom",
-    "bottom-right",
-    "lower-right",
-    "right-lower",
+    "right", "right-upper", "upper-right", "top-right", "top", "top-left", "upper-left", "left-upper", "left", "left-lower", "lower-left",
+    "bottom-left", "bottom", "bottom-right", "lower-right", "right-lower",
 ];
 
 /// What to measure and how to group it.
@@ -134,9 +120,7 @@ fn in_box(p: [f64; 2], b: [f64; 4]) -> bool {
 /// The outline walked at `step`, each point with its outward normal.
 fn walk(outline: &[[f64; 2]], step: f64) -> Vec<([f64; 2], [f64; 2])> {
     let n = outline.len();
-    let area: f64 = (0..n)
-        .map(|i| outline[i][0] * outline[(i + 1) % n][1] - outline[(i + 1) % n][0] * outline[i][1])
-        .sum();
+    let area: f64 = (0..n).map(|i| outline[i][0] * outline[(i + 1) % n][1] - outline[(i + 1) % n][0] * outline[i][1]).sum();
     let flip = if area < 0.0 { -1.0 } else { 1.0 };
     let mut out = Vec::new();
     let mut carry = 0.0;
@@ -165,18 +149,8 @@ impl Mesh {
     ///
     /// # Errors
     /// Fewer than three outline points, or no faces facing the view.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one pass: sample the contour, group it into spans, map the spans to vertices"
-    )]
-    pub fn contour_deviation(
-        &self,
-        camera: &Camera,
-        radius: f64,
-        outline: &[[f64; 2]],
-        faces: &BTreeSet<u64>,
-        options: &Options,
-    ) -> Result<Deviation, String> {
+    #[expect(clippy::too_many_lines, reason = "one pass: sample the contour, group it into spans, map the spans to vertices")]
+    pub fn contour_deviation(&self, camera: &Camera, radius: f64, outline: &[[f64; 2]], faces: &BTreeSet<u64>, options: &Options) -> Result<Deviation, String> {
         if outline.len() < 3 {
             return Err("the outline needs at least three points".into());
         }
@@ -185,10 +159,7 @@ impl Mesh {
         let cell = 2.0 * radius / f(grid);
         let step = (cell * 0.5).max(1e-9);
         let mesh_at = |p: [f64; 2]| {
-            let (cx, cy) = (
-                ((p[0] + radius) / cell).floor(),
-                ((p[1] + radius) / cell).floor(),
-            );
+            let (cx, cy) = (((p[0] + radius) / cell).floor(), ((p[1] + radius) / cell).floor());
             if cx < 0.0 || cy < 0.0 || cx >= f(grid) || cy >= f(grid) {
                 return false;
             }
@@ -198,10 +169,7 @@ impl Mesh {
         };
         let centroid = {
             let n = f(outline.len());
-            [
-                outline.iter().map(|p| p[0]).sum::<f64>() / n,
-                outline.iter().map(|p| p[1]).sum::<f64>() / n,
-            ]
+            [outline.iter().map(|p| p[0]).sum::<f64>() / n, outline.iter().map(|p| p[1]).sum::<f64>() / n]
         };
         let reach = options.reach.max(step);
         let mut samples = Vec::new();
@@ -214,32 +182,14 @@ impl Mesh {
                 .filter(|(_, gap)| *gap <= options.landmark_reach)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(n, _)| n.clone());
-            let name = options
-                .spans
-                .iter()
-                .find(|(_, b)| in_box(point, *b))
-                .map(|(n, _)| n.clone())
-                .or(nearest)
-                .unwrap_or_else(|| {
-                    let angle = (point[1] - centroid[1]).atan2(point[0] - centroid[0]);
-                    let turn =
-                        angle.rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU * 16.0;
-                    let k = (0..16)
-                        .rev()
-                        .find(|k| f(*k) <= (turn + 0.5).floor())
-                        .unwrap_or(0)
-                        % 16;
-                    SECTORS[k].to_owned()
-                });
+            let name = options.spans.iter().find(|(_, b)| in_box(point, *b)).map(|(n, _)| n.clone()).or(nearest).unwrap_or_else(|| {
+                let angle = (point[1] - centroid[1]).atan2(point[0] - centroid[0]);
+                let turn = angle.rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU * 16.0;
+                let k = (0..16).rev().find(|k| f(*k) <= (turn + 0.5).floor()).unwrap_or(0) % 16;
+                SECTORS[k].to_owned()
+            });
             if options.ignore.iter().any(|b| in_box(point, *b)) {
-                samples.push(Sample {
-                    point,
-                    normal,
-                    deviation: None,
-                    capped: false,
-                    grazing: false,
-                    span: name,
-                });
+                samples.push(Sample { point, normal, deviation: None, capped: false, grazing: false, span: name });
                 continue;
             }
             let along = |t: f64| [point[0] + normal[0] * t, point[1] + normal[1] * t];
@@ -275,10 +225,7 @@ impl Mesh {
             let rings = (0..=grid).find(|k| f(*k) >= span_cells).unwrap_or(grid);
             for dy in 0..=2 * rings {
                 for dx in 0..=2 * rings {
-                    let q = [
-                        point[0] + (f(dx) - f(rings)) * cell,
-                        point[1] + (f(dy) - f(rings)) * cell,
-                    ];
+                    let q = [point[0] + (f(dx) - f(rings)) * cell, point[1] + (f(dy) - f(rings)) * cell];
                     let d = (q[0] - point[0]).hypot(q[1] - point[1]);
                     if d <= limit && mesh_at(q) != inside && best.is_none_or(|(b, _)| d < b) {
                         best = Some((d, q));
@@ -296,14 +243,7 @@ impl Mesh {
                 }
             }
             mesh_edge.push(edge);
-            samples.push(Sample {
-                point,
-                normal,
-                deviation: Some(t),
-                capped,
-                grazing,
-                span: name,
-            });
+            samples.push(Sample { point, normal, deviation: Some(t), capped, grazing, span: name });
         }
         let mut by_span: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (i, s) in samples.iter().enumerate() {
@@ -316,56 +256,24 @@ impl Mesh {
                 [dot(d, right), dot(d, up)]
             })
         };
-        let face_vertices: BTreeSet<u64> = faces
-            .iter()
-            .filter_map(|fc| self.model.faces.get(fc))
-            .flatten()
-            .copied()
-            .collect();
-        let projected: Vec<(u64, [f64; 2])> = face_vertices
-            .iter()
-            .filter_map(|v| flat(*v).map(|p| (*v, p)))
-            .collect();
-        let edge_of: BTreeMap<usize, [f64; 2]> = samples
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.deviation.is_some())
-            .map(|(i, _)| i)
-            .zip(mesh_edge.iter().copied())
-            .collect();
+        let face_vertices: BTreeSet<u64> = faces.iter().filter_map(|fc| self.model.faces.get(fc)).flatten().copied().collect();
+        let projected: Vec<(u64, [f64; 2])> = face_vertices.iter().filter_map(|v| flat(*v).map(|p| (*v, p))).collect();
+        let edge_of: BTreeMap<usize, [f64; 2]> = samples.iter().enumerate().filter(|(_, s)| s.deviation.is_some()).map(|(i, _)| i).zip(mesh_edge.iter().copied()).collect();
         let mut spans = Vec::new();
         for (name, idx) in &by_span {
-            let scored: Vec<usize> = idx
-                .iter()
-                .copied()
-                .filter(|i| samples[*i].deviation.is_some())
-                .collect();
+            let scored: Vec<usize> = idx.iter().copied().filter(|i| samples[*i].deviation.is_some()).collect();
             if scored.is_empty() {
                 continue;
             }
             let dev = |i: usize| samples[i].deviation.unwrap_or(0.0);
             let n = f(scored.len());
             let mean = scored.iter().map(|i| dev(*i)).sum::<f64>() / n;
-            let worst_i = scored
-                .iter()
-                .copied()
-                .max_by(|a, b| dev(*a).abs().total_cmp(&dev(*b).abs()))
-                .unwrap_or(scored[0]);
+            let worst_i = scored.iter().copied().max_by(|a, b| dev(*a).abs().total_cmp(&dev(*b).abs())).unwrap_or(scored[0]);
             let worst = dev(worst_i);
-            let centre = [
-                scored.iter().map(|i| samples[*i].point[0]).sum::<f64>() / n,
-                scored.iter().map(|i| samples[*i].point[1]).sum::<f64>() / n,
-            ];
-            let shift = [
-                worst * samples[worst_i].normal[0],
-                worst * samples[worst_i].normal[1],
-            ];
+            let centre = [scored.iter().map(|i| samples[*i].point[0]).sum::<f64>() / n, scored.iter().map(|i| samples[*i].point[1]).sum::<f64>() / n];
+            let shift = [worst * samples[worst_i].normal[0], worst * samples[worst_i].normal[1]];
             let word = if shift[1].abs() >= shift[0].abs() {
-                if shift[1] > 0.0 {
-                    "high"
-                } else {
-                    "low"
-                }
+                if shift[1] > 0.0 { "high" } else { "low" }
             } else if shift[0] > 0.0 {
                 "right"
             } else {
@@ -382,12 +290,7 @@ impl Mesh {
                     mean * options.scale
                 )
             } else {
-                format!(
-                    "{name}: mesh {:.1} {} {word}, {side} (mean {:+.1})",
-                    worst.abs() * options.scale,
-                    options.unit,
-                    mean * options.scale
-                )
+                format!("{name}: mesh {:.1} {} {word}, {side} (mean {:+.1})", worst.abs() * options.scale, options.unit, mean * options.scale)
             };
             let mut near: BTreeSet<u64> = BTreeSet::new();
             for i in &scored {
@@ -405,21 +308,11 @@ impl Mesh {
                 centre,
                 mean,
                 worst,
-                worst_at: edge_of
-                    .get(&worst_i)
-                    .copied()
-                    .unwrap_or(samples[worst_i].point),
-                extent: scored
-                    .iter()
-                    .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, i| {
-                        let p = samples[*i].point;
-                        [
-                            b[0].min(p[0]),
-                            b[1].min(p[1]),
-                            b[2].max(p[0]),
-                            b[3].max(p[1]),
-                        ]
-                    }),
+                worst_at: edge_of.get(&worst_i).copied().unwrap_or(samples[worst_i].point),
+                extent: scored.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, i| {
+                    let p = samples[*i].point;
+                    [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]
+                }),
                 anchor: samples[worst_i].point,
                 anchor_normal: samples[worst_i].normal,
                 capped: scored.iter().filter(|i| samples[**i].capped).count(),
@@ -428,19 +321,10 @@ impl Mesh {
             });
         }
         spans.sort_by(|a, b| b.worst.abs().total_cmp(&a.worst.abs()));
-        let mut abs: Vec<f64> = samples
-            .iter()
-            .filter_map(|s| s.deviation)
-            .map(f64::abs)
-            .collect();
+        let mut abs: Vec<f64> = samples.iter().filter_map(|s| s.deviation).map(f64::abs).collect();
         abs.sort_by(f64::total_cmp);
         let scored = abs.len();
-        let p95 = (0..scored)
-            .rev()
-            .find(|k| f(*k) <= f(scored) * 0.95)
-            .and_then(|k| abs.get(k))
-            .copied()
-            .unwrap_or(0.0);
+        let p95 = (0..scored).rev().find(|k| f(*k) <= f(scored) * 0.95).and_then(|k| abs.get(k)).copied().unwrap_or(0.0);
         let ignored = samples.len() - scored;
         let grazing = samples.iter().filter(|s| s.grazing).count();
         Ok(Deviation {
@@ -462,12 +346,7 @@ impl Mesh {
 /// Seven-segment strokes for a digit, as line marks starting at `at`, `h`
 /// tall: the rank labels on the overlay.
 #[must_use]
-pub fn digit_marks(
-    digit: usize,
-    at: [f64; 2],
-    h: f64,
-    colour: [u8; 3],
-) -> Vec<crate::regions::Mark> {
+pub fn digit_marks(digit: usize, at: [f64; 2], h: f64, colour: [u8; 3]) -> Vec<crate::regions::Mark> {
     let w = h * 0.5;
     let (x0, x1, y0, y1, y2) = (at[0], at[0] + w, at[1], at[1] + h * 0.5, at[1] + h);
     let seg = |a: [f64; 2], b: [f64; 2]| (vec![a, b], false, colour);
@@ -493,10 +372,5 @@ pub fn digit_marks(
         ([x0, y1], [x0, y2]),
         ([x0, y1], [x1, y1]),
     ];
-    lines
-        .iter()
-        .zip(on)
-        .filter(|(_, o)| *o)
-        .map(|((a, b), _)| seg(*a, *b))
-        .collect()
+    lines.iter().zip(on).filter(|(_, o)| *o).map(|((a, b), _)| seg(*a, *b)).collect()
 }

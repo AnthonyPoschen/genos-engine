@@ -135,21 +135,10 @@ impl Mesh {
         // slot): its depth is blended from the outline's, nearest weighing most.
         let parting: Option<(Vec<V3>, f64)> = match &patch.inner {
             Inner::Parting { line, depth } => {
-                let rim_flat: Vec<([f64; 2], f64)> = rim
-                    .iter()
-                    .map(|p| (flat(*p), dot(sub(*p, cam.center), toward)))
-                    .collect();
+                let rim_flat: Vec<([f64; 2], f64)> = rim.iter().map(|p| (flat(*p), dot(sub(*p, cam.center), toward))).collect();
                 let pts: Vec<V3> = line
                     .iter()
-                    .map(|at| {
-                        add(
-                            cam.center,
-                            add(
-                                add(scale(right, at[0]), scale(up, at[1])),
-                                scale(toward, blend(&rim_flat, *at)),
-                            ),
-                        )
-                    })
+                    .map(|at| add(cam.center, add(add(scale(right, at[0]), scale(up, at[1])), scale(toward, blend(&rim_flat, *at)))))
                     .collect();
                 Some((pts, *depth))
             }
@@ -166,39 +155,27 @@ impl Mesh {
         // the rim, nearest weighing most), not from its front-most point:
         // where the surface turns away from the view the far side of the
         // outline lies deeper than `depth` behind the near side.
-        let rim_depth: Vec<([f64; 2], f64)> = rim
-            .iter()
-            .map(|p| (flat(*p), dot(sub(*p, cam.center), toward)))
-            .collect();
+        let rim_depth: Vec<([f64; 2], f64)> = rim.iter().map(|p| (flat(*p), dot(sub(*p, cam.center), toward))).collect();
         let doomed: Vec<u64> = self
             .model
             .faces
             .iter()
             .filter(|(_, c)| {
-                let pts: Vec<V3> = c
-                    .iter()
-                    .filter_map(|v| self.model.vertices.get(v).copied())
-                    .collect();
+                let pts: Vec<V3> = c.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
                 if pts.is_empty() {
                     return false;
                 }
                 let n = 1.0 / f64::from(u32::try_from(pts.len()).unwrap_or(1));
                 let centre = pts.iter().fold([0.0; 3], |s, p| add(s, scale(*p, n)));
                 inside(flat(centre), &patch.outline)
-                    && dot(sub(centre, cam.center), toward)
-                        >= blend(&rim_depth, flat(centre)) - patch.depth
+                    && dot(sub(centre, cam.center), toward) >= blend(&rim_depth, flat(centre)) - patch.depth
             })
             .map(|(f, _)| *f)
             .collect();
         // The surface as it was, to lay an opening's rings on:
         // in its own frame, not along the view, which crowds and crosses
         // them where the surface turns away.
-        let under: Vec<V3> = doomed
-            .iter()
-            .filter_map(|f| self.model.faces.get(f))
-            .flatten()
-            .filter_map(|v| self.model.vertices.get(v).copied())
-            .collect();
+        let under: Vec<V3> = doomed.iter().filter_map(|f| self.model.faces.get(f)).flatten().filter_map(|v| self.model.vertices.get(v).copied()).collect();
         let frozen = crate::rings::Surface::around(self, &under, 1e-9);
         let removed = self.delete_faces(&doomed)?;
         change.removed_faces.extend(removed.removed_faces);
@@ -232,10 +209,7 @@ impl Mesh {
             .iter()
             .filter(|(_, c)| c.len() == 4 && c.iter().any(|v| cut_in.contains(v)))
             .filter(|(_, c)| {
-                let p: Vec<V3> = c
-                    .iter()
-                    .map(|v| self.model.vertices.get(v).copied().unwrap_or([0.0; 3]))
-                    .collect();
+                let p: Vec<V3> = c.iter().map(|v| self.model.vertices.get(v).copied().unwrap_or([0.0; 3])).collect();
                 let one = cross(sub(p[1], p[0]), sub(p[2], p[0]));
                 let two = cross(sub(p[2], p[0]), sub(p[3], p[0]));
                 dot(one, two) < 0.0
@@ -245,12 +219,8 @@ impl Mesh {
         for (face, c) in folded {
             self.model.faces.remove(&face);
             change.removed_faces.push(face);
-            change
-                .added_faces
-                .push(self.push_face(vec![c[1], c[2], c[3]]));
-            change
-                .added_faces
-                .push(self.push_face(vec![c[1], c[3], c[0]]));
+            change.added_faces.push(self.push_face(vec![c[1], c[2], c[3]]));
+            change.added_faces.push(self.push_face(vec![c[1], c[3], c[0]]));
         }
     }
 
@@ -267,18 +237,12 @@ impl Mesh {
     ) -> Result<Vec<u64>, String> {
         let at = |v: &u64| self.model.vertices.get(v).copied().unwrap_or([0.0; 3]);
         let count = hole.len();
-        let gaps: Vec<f64> = (0..count)
-            .map(|i| length(sub(at(&hole[i]), at(&hole[(i + 1) % count]))))
-            .collect();
+        let gaps: Vec<f64> = (0..count).map(|i| length(sub(at(&hole[i]), at(&hole[(i + 1) % count])))).collect();
         let mean = gaps.iter().sum::<f64>() / f64::from(u32::try_from(count.max(1)).unwrap_or(1));
         let mut root: BTreeMap<u64, u64> = BTreeMap::new();
         for i in 0..count {
             let (a, b) = (hole[i], hole[(i + 1) % count]);
-            if gaps[i] < 0.2 * mean
-                && !root.contains_key(&a)
-                && !root.contains_key(&b)
-                && count - root.len() > 3
-            {
+            if gaps[i] < 0.2 * mean && !root.contains_key(&a) && !root.contains_key(&b) && count - root.len() > 3 {
                 let (keep, gone) = if a < b { (a, b) } else { (b, a) };
                 root.insert(gone, keep);
             }
@@ -292,11 +256,7 @@ impl Mesh {
         self.hole_loop_near(rim, flat)
     }
 
-    fn hole_loop_near(
-        &self,
-        rim: &[V3],
-        flat: &impl Fn(V3) -> [f64; 2],
-    ) -> Result<Vec<u64>, String> {
+    fn hole_loop_near(&self, rim: &[V3], flat: &impl Fn(V3) -> [f64; 2]) -> Result<Vec<u64>, String> {
         let mut directed: BTreeSet<(u64, u64)> = BTreeSet::new();
         for c in self.model.faces.values() {
             for i in 0..c.len() {
@@ -311,10 +271,7 @@ impl Mesh {
         let target: Vec<[f64; 2]> = rim.iter().map(|p| flat(*p)).collect();
         let near = |v: u64| {
             let p = flat(self.model.vertices.get(&v).copied().unwrap_or([0.0; 3]));
-            target
-                .iter()
-                .map(|q| (p[0] - q[0]).hypot(p[1] - q[1]))
-                .fold(f64::MAX, f64::min)
+            target.iter().map(|q| (p[0] - q[0]).hypot(p[1] - q[1])).fold(f64::MAX, f64::min)
         };
         let mut seen = BTreeSet::new();
         let mut best: Option<(f64, Vec<u64>)> = None;
@@ -335,14 +292,12 @@ impl Mesh {
             if ring.len() < 3 {
                 continue;
             }
-            let score = ring.iter().map(|v| near(*v)).sum::<f64>()
-                / f64::from(u32::try_from(ring.len()).unwrap_or(1));
+            let score = ring.iter().map(|v| near(*v)).sum::<f64>() / f64::from(u32::try_from(ring.len()).unwrap_or(1));
             if best.as_ref().is_none_or(|(s, _)| score < *s) {
                 best = Some((score, ring));
             }
         }
-        best.map(|(_, r)| r)
-            .ok_or_else(|| "no hole outline found after clearing".into())
+        best.map(|(_, r)| r).ok_or_else(|| "no hole outline found after clearing".into())
     }
 
     /// Fill the hole `border_ids` (boundary vertices in the winding of the
@@ -361,20 +316,12 @@ impl Mesh {
         frozen: &crate::rings::Surface,
     ) -> Result<Change, String> {
         let (_, _, toward) = patch.camera.axes();
-        let border: Vec<V3> = border_ids
-            .iter()
-            .map(|v| self.model.vertices.get(v).copied().unwrap_or([0.0; 3]))
-            .collect();
+        let border: Vec<V3> = border_ids.iter().map(|v| self.model.vertices.get(v).copied().unwrap_or([0.0; 3])).collect();
         let ups: Vec<f64> = patch.outline.iter().map(|p| p[1]).collect();
-        let height = ups.iter().copied().fold(f64::MIN, f64::max)
-            - ups.iter().copied().fold(f64::MAX, f64::min);
+        let height = ups.iter().copied().fold(f64::MIN, f64::max) - ups.iter().copied().fold(f64::MAX, f64::min);
         let plan = stations(&border, patch, parting.as_ref(), flat)?;
         let n = patch.rings;
-        let last = if matches!(patch.inner, Inner::Open(_)) {
-            n
-        } else {
-            n - 1
-        };
+        let last = if matches!(patch.inner, Inner::Open(_)) { n } else { n - 1 };
         let lift = |t: f64| -> f64 {
             match patch.inner {
                 Inner::Parting { .. } => (std::f64::consts::PI * t).sin(),
@@ -387,36 +334,23 @@ impl Mesh {
         // runs from the border to the line, which fold along the corners of
         // a short wide outline into a tent.
         let (right, up, _) = patch.camera.axes();
-        let rim: Vec<([f64; 2], f64)> = border
-            .iter()
-            .map(|p| (flat(*p), dot(sub(*p, patch.camera.center), toward)))
-            .collect();
+        let rim: Vec<([f64; 2], f64)> = border.iter().map(|p| (flat(*p), dot(sub(*p, patch.camera.center), toward))).collect();
         let sink = parting.as_ref().map_or(0.0, |(_, d)| *d);
         let membrane = |from: V3, to: V3, t: f64| {
             let (a, b) = (flat(from), flat(to));
             let at = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
             let depth = blend(&rim, at) - sink * t * t;
-            add(
-                patch.camera.center,
-                add(
-                    add(scale(right, at[0]), scale(up, at[1])),
-                    scale(toward, depth),
-                ),
-            )
+            add(patch.camera.center, add(add(scale(right, at[0]), scale(up, at[1])), scale(toward, depth)))
         };
         let mut change = Change::default();
         let mut rings: Vec<Vec<u64>> = Vec::new();
         for k in 1..=last {
-            let t =
-                f64::from(u32::try_from(k).unwrap_or(0)) / f64::from(u32::try_from(n).unwrap_or(1));
+            let t = f64::from(u32::try_from(k).unwrap_or(0)) / f64::from(u32::try_from(n).unwrap_or(1));
             let ring: Vec<u64> = plan
                 .stations
                 .iter()
                 .map(|st| {
-                    let p = add(
-                        ring_base(st, t, (patch, frozen, toward), &membrane),
-                        scale(toward, st.bulge * height * lift(t)),
-                    );
+                    let p = add(ring_base(st, t, (patch, frozen, toward), &membrane), scale(toward, st.bulge * height * lift(t)));
                     let id = self.add_vertex(p);
                     change.added_vertices.push(id);
                     id
@@ -438,9 +372,7 @@ impl Mesh {
         for pair in rings.windows(2) {
             for i in 0..count {
                 let j = (i + 1) % count;
-                change
-                    .added_faces
-                    .push(self.push_face(vec![pair[0][j], pair[0][i], pair[1][i], pair[1][j]]));
+                change.added_faces.push(self.push_face(vec![pair[0][j], pair[0][i], pair[1][i], pair[1][j]]));
             }
         }
         let inner_ring = rings[rings.len() - 1].clone();
@@ -452,8 +384,7 @@ impl Mesh {
                         0 => inner_ring[0],
                         _ if j == span => inner_ring[span],
                         _ => {
-                            let f = f64::from(u32::try_from(j).unwrap_or(0))
-                                / f64::from(u32::try_from(span).unwrap_or(1));
+                            let f = f64::from(u32::try_from(j).unwrap_or(0)) / f64::from(u32::try_from(span).unwrap_or(1));
                             let id = self.add_vertex(sub(along(&line, f), scale(toward, depth)));
                             change.added_vertices.push(id);
                             id
@@ -466,12 +397,7 @@ impl Mesh {
                 for m in 0..count {
                     let (_, li) = ring_at(m);
                     let (_, lj) = ring_at((m + 1) % count);
-                    let mut quad = vec![
-                        inner_ring[(m + 1) % count],
-                        inner_ring[m],
-                        line_ids[li],
-                        line_ids[lj],
-                    ];
+                    let mut quad = vec![inner_ring[(m + 1) % count], inner_ring[m], line_ids[li], line_ids[lj]];
                     quad.dedup();
                     if quad.first() == quad.last() {
                         quad.pop();
@@ -482,21 +408,12 @@ impl Mesh {
                 }
             }
             (Inner::Centre, _) => {
-                let mean = plan.stations.iter().fold([0.0; 3], |s, st| {
-                    add(
-                        s,
-                        scale(st.to, 1.0 / f64::from(u32::try_from(count).unwrap_or(1))),
-                    )
-                });
+                let mean = plan.stations.iter().fold([0.0; 3], |s, st| add(s, scale(st.to, 1.0 / f64::from(u32::try_from(count).unwrap_or(1)))));
                 let centre = self.add_vertex(add(mean, scale(toward, patch.bulge[0] * height)));
                 change.added_vertices.push(centre);
                 for i in 0..count {
                     let j = (i + 1) % count;
-                    change.added_faces.push(self.push_face(vec![
-                        inner_ring[j],
-                        inner_ring[i],
-                        centre,
-                    ]));
+                    change.added_faces.push(self.push_face(vec![inner_ring[j], inner_ring[i], centre]));
                 }
             }
             (Inner::Parting { .. } | Inner::Open(_), _) => {}
@@ -510,12 +427,7 @@ impl Mesh {
 /// Where a station's ring point lies before any bulge: an opening's on the
 /// surface as it was, stepped in its own frame and projected back onto it;
 /// otherwise on the membrane across the border.
-fn ring_base(
-    st: &Station,
-    t: f64,
-    (patch, frozen, toward): (&OutlinePatch, &crate::rings::Surface, V3),
-    membrane: &impl Fn(V3, V3, f64) -> V3,
-) -> V3 {
+fn ring_base(st: &Station, t: f64, (patch, frozen, toward): (&OutlinePatch, &crate::rings::Surface, V3), membrane: &impl Fn(V3, V3, f64) -> V3) -> V3 {
     if matches!(patch.inner, Inner::Open(_)) && !frozen.is_empty() {
         frozen.project(add(st.from, scale(sub(st.to, st.from), t)), toward)
     } else {
@@ -541,22 +453,12 @@ struct Plan {
 /// `n` even fractions from 0 to 1, for `n` points.
 fn even(n: usize) -> Vec<f64> {
     let last = f64::from(u32::try_from(n.saturating_sub(1).max(1)).unwrap_or(1));
-    (0..n)
-        .map(|j| f64::from(u32::try_from(j).unwrap_or(0)) / last)
-        .collect()
+    (0..n).map(|j| f64::from(u32::try_from(j).unwrap_or(0)) / last).collect()
 }
 
-fn stations(
-    border: &[V3],
-    patch: &OutlinePatch,
-    parting: Option<&(Vec<V3>, f64)>,
-    flat: &impl Fn(V3) -> [f64; 2],
-) -> Result<Plan, String> {
+fn stations(border: &[V3], patch: &OutlinePatch, parting: Option<&(Vec<V3>, f64)>, flat: &impl Fn(V3) -> [f64; 2]) -> Result<Plan, String> {
     let count = border.len();
-    let mean = scale(
-        border.iter().fold([0.0; 3], |a, p| add(a, *p)),
-        1.0 / f64::from(u32::try_from(count).unwrap_or(1)),
-    );
+    let mean = scale(border.iter().fold([0.0; 3], |a, p| add(a, *p)), 1.0 / f64::from(u32::try_from(count).unwrap_or(1)));
     let Some((line, _)) = parting else {
         let mut closed = border.to_vec();
         closed.push(border[0]);
@@ -569,28 +471,18 @@ fn stations(
                     Inner::Open(open) => lerp(from, mean, open),
                     Inner::Centre | Inner::Parting { .. } => mean,
                 };
-                Station {
-                    from,
-                    to,
-                    bulge: patch.bulge[0],
-                }
+                Station { from, to, bulge: patch.bulge[0] }
             })
             .collect();
         let chain: Vec<usize> = (0..count).chain([0]).collect();
         let steps: Vec<usize> = (0..count).chain([0]).collect();
-        return Ok(Plan {
-            stations,
-            joins: vec![(chain, steps)],
-            span: 0,
-        });
+        return Ok(Plan { stations, joins: vec![(chain, steps)], span: 0 });
     };
     let nearest = |p: [f64; 2]| {
         (0..count)
             .min_by(|a, b| {
                 let (pa, pb) = (flat(border[*a]), flat(border[*b]));
-                (pa[0] - p[0])
-                    .hypot(pa[1] - p[1])
-                    .total_cmp(&(pb[0] - p[0]).hypot(pb[1] - p[1]))
+                (pa[0] - p[0]).hypot(pa[1] - p[1]).total_cmp(&(pb[0] - p[0]).hypot(pb[1] - p[1]))
             })
             .unwrap_or(0)
     };
@@ -608,54 +500,26 @@ fn stations(
         out
     };
     let (a, b) = (walk(start, end), walk(end, start));
-    let mean_up = |c: &[usize]| {
-        c.iter().map(|i| flat(border[*i])[1]).sum::<f64>()
-            / f64::from(u32::try_from(c.len()).unwrap_or(1))
-    };
-    let (bulge_a, bulge_b) = if mean_up(&a) >= mean_up(&b) {
-        (patch.bulge[0], patch.bulge[1])
-    } else {
-        (patch.bulge[1], patch.bulge[0])
-    };
+    let mean_up = |c: &[usize]| c.iter().map(|i| flat(border[*i])[1]).sum::<f64>() / f64::from(u32::try_from(c.len()).unwrap_or(1));
+    let (bulge_a, bulge_b) = if mean_up(&a) >= mean_up(&b) { (patch.bulge[0], patch.bulge[1]) } else { (patch.bulge[1], patch.bulge[0]) };
     let span = a.len().max(b.len()) - 1;
     let fs = even(span + 1);
-    let (pa, pb): (Vec<V3>, Vec<V3>) = (
-        a.iter().map(|i| border[*i]).collect(),
-        b.iter().map(|i| border[*i]).collect(),
-    );
+    let (pa, pb): (Vec<V3>, Vec<V3>) = (a.iter().map(|i| border[*i]).collect(), b.iter().map(|i| border[*i]).collect());
     // Where the two sides meet the rings would pile onto one point; they
     // head for the line a little in from its ends instead, so the loops
     // wrap round the corner, and the bulge fades to nothing there, so the
     // corners tuck in as lips and lids do.
     let inset = 0.6 / f64::from(u32::try_from(span.max(1)).unwrap_or(1)).max(1.0);
     let on_line = |f: f64| along(line, inset + (1.0 - 2.0 * inset) * f);
-    let taper = |f: f64| {
-        if patch.taper {
-            (std::f64::consts::PI * f).sin().max(0.0).sqrt()
-        } else {
-            1.0
-        }
-    };
+    let taper = |f: f64| if patch.taper { (std::f64::consts::PI * f).sin().max(0.0).sqrt() } else { 1.0 };
     let mut stations: Vec<Station> = fs
         .iter()
-        .map(|f| Station {
-            from: along(&pa, *f),
-            to: on_line(*f),
-            bulge: bulge_a * taper(*f),
-        })
+        .map(|f| Station { from: along(&pa, *f), to: on_line(*f), bulge: bulge_a * taper(*f) })
         .collect();
-    stations.extend(fs[1..span].iter().map(|f| Station {
-        from: along(&pb, *f),
-        to: on_line(1.0 - f),
-        bulge: bulge_b * taper(*f),
-    }));
+    stations.extend(fs[1..span].iter().map(|f| Station { from: along(&pb, *f), to: on_line(1.0 - f), bulge: bulge_b * taper(*f) }));
     let steps_a: Vec<usize> = (0..=span).collect();
     let steps_b: Vec<usize> = (span..2 * span).chain([0]).collect();
-    Ok(Plan {
-        stations,
-        joins: vec![(a, steps_a), (b, steps_b)],
-        span,
-    })
+    Ok(Plan { stations, joins: vec![(a, steps_a), (b, steps_b)], span })
 }
 /// Triangles joining a chain (whose own edges already run from one vertex to
 /// the next in the chain's order when `along_chain`, else against it) to a

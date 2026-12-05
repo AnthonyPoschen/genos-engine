@@ -124,10 +124,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
     let mut out = model_value(m);
     if let Value::Object(pairs) = &mut out {
         pairs.extend([
-            (
-                "seams".to_owned(),
-                array(mesh.seams.iter().map(|e| ids(e.iter().copied())).collect()),
-            ),
+            ("seams".to_owned(), array(mesh.seams.iter().map(|e| ids(e.iter().copied())).collect())),
             ("parts".to_owned(), array(parts)),
             ("part_seams".to_owned(), part_seams_value(mesh)),
             (
@@ -148,17 +145,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
             ("mask".to_owned(), mask_value(mesh)),
             ("checkpoints".to_owned(), checkpoints_value(mesh)),
             ("current_checkpoint".to_owned(), current_value(mesh)),
-            ("regions".to_owned(), crate::regions::regions_value(mesh)),
-            (
-                "feature_lines".to_owned(),
-                crate::feature_lines::features_value(mesh),
-            ),
-            (
-                "subject".to_owned(),
-                mesh.subject
-                    .as_ref()
-                    .map_or(Value::Null, crate::subject::Subject::to_value),
-            ),
+            ("regions".to_owned(), crate::regions::regions_value(mesh)), ("feature_lines".to_owned(), crate::feature_lines::features_value(mesh)), ("subject".to_owned(), mesh.subject.as_ref().map_or(Value::Null, crate::subject::Subject::to_value)),
             ("next_vertex".to_owned(), id(mesh.next_vertex)),
             ("next_face".to_owned(), id(mesh.next_face)),
         ]);
@@ -167,9 +154,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
 }
 
 fn current_value(mesh: &Mesh) -> Value {
-    mesh.current_checkpoint
-        .as_deref()
-        .map_or(Value::Null, string)
+    mesh.current_checkpoint.as_deref().map_or(Value::Null, string)
 }
 
 /// The checkpoints: each one's log entry and its snapshot.
@@ -184,10 +169,7 @@ fn checkpoints_value(mesh: &Mesh) -> Value {
                     ("note", string(&c.note)),
                     ("score", c.score.map_or(Value::Null, float)),
                     ("order", id(c.order)),
-                    (
-                        "mesh",
-                        c.mesh.as_ref().map_or(Value::Null, |m| mesh_value(m)),
-                    ),
+                    ("mesh", c.mesh.as_ref().map_or(Value::Null, |m| mesh_value(m))),
                 ])
             })
             .collect(),
@@ -488,10 +470,7 @@ fn model_from(value: &Value, m: &mut genos_meshcheck::Model) -> Result<(), Strin
 }
 
 fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
-    mesh.seams = list(value, "seams")?
-        .iter()
-        .map(edge)
-        .collect::<Result<_, _>>()?;
+    mesh.seams = list(value, "seams")?.iter().map(edge).collect::<Result<_, _>>()?;
     for p in list(value, "parts")? {
         let r = p.get("relation").ok_or("a part has a relation")?;
         let relation = match text(r, "kind")?.as_str() {
@@ -585,11 +564,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     mask_from(value, mesh)?;
     checkpoints_from(value, mesh)?;
     crate::regions::regions_from(value, mesh)?;
-    crate::feature_lines::features_from(value, mesh)?;
-    mesh.subject = value
-        .get("subject")
-        .filter(|v| v.get("primary_ref").is_some())
-        .map(crate::subject::Subject::from_value);
+    crate::feature_lines::features_from(value, mesh)?; mesh.subject = value.get("subject").filter(|v| v.get("primary_ref").is_some()).map(crate::subject::Subject::from_value);
     mesh.next_vertex = value.get("next_vertex").map_or(Ok(1), whole)?;
     mesh.next_face = value.get("next_face").map_or(Ok(1), whole)?;
     Ok(())
@@ -633,10 +608,7 @@ fn part_seams_value(mesh: &Mesh) -> Value {
             .map(|seam| {
                 object([
                     ("name", string(seam.name.clone())),
-                    (
-                        "sides",
-                        array(seam.sides.iter().map(|x| string(x.clone())).collect()),
-                    ),
+                    ("sides", array(seam.sides.iter().map(|x| string(x.clone())).collect())),
                     ("ring", ids(seam.ring.iter().copied())),
                 ])
             })

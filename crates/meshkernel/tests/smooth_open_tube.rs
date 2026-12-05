@@ -8,18 +8,11 @@ use genos_meshkernel::{primitives, Mesh, SmoothMode};
 /// ripple of wavelength 12 mm along its height.
 fn tube() -> Mesh {
     let mut mesh = primitives::uv_sphere(1.0, 64, 48).unwrap_or_default();
-    let caps: Vec<u64> = mesh
-        .model
-        .faces
-        .iter()
-        .filter(|(_, f)| f.iter().any(|v| mesh.model.vertices[v][1].abs() > 0.75))
-        .map(|(id, _)| *id)
-        .collect();
+    let caps: Vec<u64> = mesh.model.faces.iter().filter(|(_, f)| f.iter().any(|v| mesh.model.vertices[v][1].abs() > 0.75)).map(|(id, _)| *id).collect();
     for id in caps {
         mesh.model.faces.remove(&id);
     }
-    let used: std::collections::BTreeSet<u64> =
-        mesh.model.faces.values().flatten().copied().collect();
+    let used: std::collections::BTreeSet<u64> = mesh.model.faces.values().flatten().copied().collect();
     mesh.model.vertices.retain(|v, _| used.contains(v));
     for p in mesh.model.vertices.values_mut() {
         let r = p[0].hypot(p[2]).max(1e-9);
@@ -32,31 +25,20 @@ fn tube() -> Mesh {
 }
 
 fn mean_radius(mesh: &Mesh) -> f64 {
-    let r: Vec<f64> = mesh
-        .model
-        .vertices
-        .values()
-        .map(|p| p[0].hypot(p[2]))
-        .collect();
+    let r: Vec<f64> = mesh.model.vertices.values().map(|p| p[0].hypot(p[2])).collect();
     r.iter().sum::<f64>() / f64::from(u32::try_from(r.len()).unwrap_or(1))
 }
 
 fn ripple(mesh: &Mesh) -> f64 {
     let m = mean_radius(mesh);
-    mesh.model
-        .vertices
-        .values()
-        .filter(|p| p[1].abs() < 0.03)
-        .map(|p| (p[0].hypot(p[2]) - m).abs())
-        .fold(0.0, f64::max)
+    mesh.model.vertices.values().filter(|p| p[1].abs() < 0.03).map(|p| (p[0].hypot(p[2]) - m).abs()).fold(0.0, f64::max)
 }
 
 #[test]
 fn taubin_to_a_scale_keeps_an_open_tube_s_radius() {
     let mut mesh = tube();
     let (r0, w0) = (mean_radius(&mesh), ripple(&mesh));
-    mesh.smooth_selection_to_scale(0.02, SmoothMode::Taubin)
-        .unwrap_or_default();
+    mesh.smooth_selection_to_scale(0.02, SmoothMode::Taubin).unwrap_or_default();
     let (r1, w1) = (mean_radius(&mesh), ripple(&mesh));
     assert!((r1 - r0).abs() < 0.01 * r0, "radius {r0} became {r1}");
     assert!(w1 < 0.5 * w0, "the ripple went: {w0} to {w1}");
@@ -66,8 +48,7 @@ fn taubin_to_a_scale_keeps_an_open_tube_s_radius() {
 fn taubin_by_steps_keeps_an_open_tube_s_radius() {
     let mut mesh = tube();
     let r0 = mean_radius(&mesh);
-    mesh.smooth_selection_as(0.5, 20, SmoothMode::Taubin)
-        .unwrap_or_default();
+    mesh.smooth_selection_as(0.5, 20, SmoothMode::Taubin).unwrap_or_default();
     let r1 = mean_radius(&mesh);
     assert!((r1 - r0).abs() < 0.01 * r0, "radius {r0} became {r1}");
 }
@@ -77,7 +58,6 @@ fn plain_laplacian_does_shrink_it() {
     // The known-bad case the Taubin tests guard against.
     let mut mesh = tube();
     let r0 = mean_radius(&mesh);
-    mesh.smooth_selection_as(0.5, 100, SmoothMode::Laplacian)
-        .unwrap_or_default();
+    mesh.smooth_selection_as(0.5, 100, SmoothMode::Laplacian).unwrap_or_default();
     assert!(mean_radius(&mesh) < r0 - 0.0005, "Laplacian shrinks a tube");
 }

@@ -1,9 +1,6 @@
 //! Document commands: select.
 
-#[allow(
-    clippy::wildcard_imports,
-    reason = "handlers share the parent's helpers"
-)]
+#[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
 use super::*;
 
 /// The selection commands. `None` when `name` is not one of them.
@@ -11,11 +8,7 @@ use super::*;
     clippy::too_many_lines,
     reason = "each arm is one command in a dispatch table"
 )]
-pub(super) fn run_select(
-    mesh: &mut Mesh,
-    name: &str,
-    command: &Value,
-) -> Result<Option<Value>, String> {
+pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
     let none = Change::default();
     let reply = match name {
         "select_mode" => {
@@ -80,39 +73,12 @@ pub(super) fn run_select(
             selection_json(mesh, false)
         }
         "select_skin" => {
-            only(
-                command,
-                &["command", "direction", "angle", "max_turn", "min_share"],
-            )?;
-            let toward = if command.get("direction").is_some() {
-                vec3(command, "direction", [0.0, 0.0, 1.0])?
-            } else {
-                [0.0, 0.0, 1.0]
-            };
-            let candidates = if mesh.selection.faces.is_empty() {
-                mesh.model.faces.keys().copied().collect()
-            } else {
-                mesh.selection.faces.clone()
-            };
-            let faces = mesh.outer_skin_faces(
-                &candidates,
-                toward,
-                number(command, "angle", 85.0)?,
-                number(command, "max_turn", 50.0)?,
-                number(command, "min_share", 0.5)?,
-            )?;
-            let vertices = faces
-                .iter()
-                .filter_map(|f| mesh.model.faces.get(f))
-                .flatten()
-                .copied()
-                .collect();
-            mesh.apply_selection(
-                crate::select::SetOp::Set,
-                vertices,
-                std::collections::BTreeSet::new(),
-                faces,
-            );
+            only(command, &["command", "direction", "angle", "max_turn", "min_share"])?;
+            let toward = if command.get("direction").is_some() { vec3(command, "direction", [0.0, 0.0, 1.0])? } else { [0.0, 0.0, 1.0] };
+            let candidates = if mesh.selection.faces.is_empty() { mesh.model.faces.keys().copied().collect() } else { mesh.selection.faces.clone() };
+            let faces = mesh.outer_skin_faces(&candidates, toward, number(command, "angle", 85.0)?, number(command, "max_turn", 50.0)?, number(command, "min_share", 0.5)?)?;
+            let vertices = faces.iter().filter_map(|f| mesh.model.faces.get(f)).flatten().copied().collect();
+            mesh.apply_selection(crate::select::SetOp::Set, vertices, std::collections::BTreeSet::new(), faces);
             selection_json(mesh, false)
         }
         "select_boundary" => {
@@ -126,21 +92,7 @@ pub(super) fn run_select(
             selection_json(mesh, false)
         }
         "region_set" => {
-            only(
-                command,
-                &[
-                    "command",
-                    "name",
-                    "center",
-                    "radius",
-                    "yaw",
-                    "pitch",
-                    "reference",
-                    "crop",
-                    "details",
-                    "structure_only",
-                ],
-            )?;
+            only(command, &["command", "name", "center", "radius", "yaw", "pitch", "reference", "crop", "details", "structure_only"])?;
             let name = text(command, "name")?.to_owned();
             let old = mesh.regions.get(&name).cloned();
             let crop: Vec<f64> = command
@@ -148,11 +100,7 @@ pub(super) fn run_select(
                 .and_then(Value::as_array)
                 .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
             let mut region = crate::regions::Region {
-                center: vec3(
-                    command,
-                    "center",
-                    old.as_ref().map_or([0.0; 3], |r| r.center),
-                )?,
+                center: vec3(command, "center", old.as_ref().map_or([0.0; 3], |r| r.center))?,
                 radius: number(command, "radius", old.as_ref().map_or(0.0, |r| r.radius))?,
                 yaw: number(command, "yaw", old.as_ref().map_or(0.0, |r| r.yaw))?,
                 pitch: number(command, "pitch", old.as_ref().map_or(0.0, |r| r.pitch))?,
@@ -167,37 +115,22 @@ pub(super) fn run_select(
                     _ => return Err("crop is [left, top, right, bottom] as fractions".into()),
                 },
                 details: old.as_ref().map_or_else(Vec::new, |r| r.details.clone()),
-                landmarks: old
-                    .as_ref()
-                    .map_or_else(std::collections::BTreeMap::new, |r| r.landmarks.clone()),
+                landmarks: old.as_ref().map_or_else(std::collections::BTreeMap::new, |r| r.landmarks.clone()),
                 outline: old.and_then(|r| r.outline),
             };
             if !(region.radius > 0.0 && region.radius.is_finite()) {
                 return Err("a region needs a radius above 0".into());
             }
-            for d in command
-                .get("details")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
+            for d in command.get("details").and_then(Value::as_array).into_iter().flatten() {
                 let d = d.as_str().ok_or("details is a list of detail names")?;
                 if !region.details.iter().any(|x| x.name == d) {
-                    region.details.push(crate::regions::Detail {
-                        name: d.to_owned(),
-                        status: crate::regions::Status::Todo,
-                        note: String::new(),
-                    });
+                    region.details.push(crate::regions::Detail { name: d.to_owned(), status: crate::regions::Status::Todo, note: String::new() });
                 }
             }
             let mut list = region.checklist();
-            let primary = region
-                .reference
-                .as_deref()
-                .and_then(|r| mesh.is_primary_reference(r));
+            let primary = region.reference.as_deref().and_then(|r| mesh.is_primary_reference(r));
             let late = crate::subject::late_details(region.details.iter().map(|d| d.name.as_str()));
-            let structure_only =
-                command.get("structure_only").and_then(Value::as_bool) == Some(true);
+            let structure_only = command.get("structure_only").and_then(Value::as_bool) == Some(true);
             if let Value::Object(pairs) = &mut list {
                 if let Some(is_primary) = primary {
                     pairs.push(("reference_is_primary".into(), Value::Bool(is_primary)));
@@ -206,38 +139,18 @@ pub(super) fn run_select(
                     }
                 }
                 if !late.is_empty() {
-                    pairs.push((
-                        "late_layer".into(),
-                        array(late.iter().map(string).collect()),
-                    ));
+                    pairs.push(("late_layer".into(), array(late.iter().map(string).collect())));
                     pairs.push(("late_layer_note".into(), string("these details depend on age or wear: leave them for the final deliberate detail layer, and take them from the primary reference only")));
                 }
             }
             mesh.regions.insert(name, region);
             list
         }
-        "landmark_set" | "landmark_get" | "landmark_clear" | "pixel_to_world"
-        | "world_to_pixel" => landmark_command(mesh, name, command)?,
+        "landmark_set" | "landmark_get" | "landmark_clear" | "pixel_to_world" | "world_to_pixel" => landmark_command(mesh, name, command)?,
         "subject_set" => {
-            only(
-                command,
-                &[
-                    "command",
-                    "age",
-                    "build",
-                    "primary_ref",
-                    "source",
-                    "licence",
-                    "notes",
-                ],
-            )?;
+            only(command, &["command", "age", "build", "primary_ref", "source", "licence", "notes"])?;
             let old = mesh.subject.clone().unwrap_or_default();
-            let pick = |key: &str, was: &str| {
-                command
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .map_or_else(|| was.to_owned(), str::to_owned)
-            };
+            let pick = |key: &str, was: &str| command.get(key).and_then(Value::as_str).map_or_else(|| was.to_owned(), str::to_owned);
             let subject = crate::subject::Subject {
                 age: pick("age", &old.age),
                 build: pick("build", &old.build),
@@ -255,25 +168,18 @@ pub(super) fn run_select(
         }
         "subject_get" => {
             only(command, &["command"])?;
-            mesh.subject
-                .as_ref()
-                .map_or(Value::Null, crate::subject::Subject::to_value)
+            mesh.subject.as_ref().map_or(Value::Null, crate::subject::Subject::to_value)
         }
         "region_tick" => {
             only(command, &["command", "name", "detail", "status", "note"])?;
             let name = text(command, "name")?;
-            let region = mesh
-                .regions
-                .get_mut(name)
-                .ok_or_else(|| format!("no region {name}"))?;
+            let region = mesh.regions.get_mut(name).ok_or_else(|| format!("no region {name}"))?;
             let detail = text(command, "detail")?;
             let entry = region
                 .details
                 .iter_mut()
                 .find(|d| d.name == detail)
-                .ok_or_else(|| {
-                    format!("region {name} has no detail {detail}; add it with region_set details")
-                })?;
+                .ok_or_else(|| format!("region {name} has no detail {detail}; add it with region_set details"))?;
             entry.status = crate::regions::Status::parse(text(command, "status")?)?;
             if let Some(note) = command.get("note").and_then(Value::as_str) {
                 note.clone_into(&mut entry.note);
@@ -283,38 +189,14 @@ pub(super) fn run_select(
         "region_list" => {
             only(command, &["command", "name"])?;
             match command.get("name").and_then(Value::as_str) {
-                Some(name) => mesh
-                    .regions
-                    .get(name)
-                    .ok_or_else(|| format!("no region {name}"))?
-                    .checklist(),
+                Some(name) => mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?.checklist(),
                 None => crate::regions::regions_value(mesh),
             }
         }
         "focus" => {
-            only(
-                command,
-                &[
-                    "command",
-                    "region",
-                    "center",
-                    "radius",
-                    "yaw",
-                    "pitch",
-                    "size",
-                    "isolate",
-                    "reference",
-                    "crop",
-                    "png",
-                ],
-            )?;
+            only(command, &["command", "region", "center", "radius", "yaw", "pitch", "size", "isolate", "reference", "crop", "png"])?;
             let saved = match command.get("region").and_then(Value::as_str) {
-                Some(name) => Some(
-                    mesh.regions
-                        .get(name)
-                        .ok_or_else(|| format!("no region {name}"))?
-                        .clone(),
-                ),
+                Some(name) => Some(mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?.clone()),
                 None => None,
             };
             let crop: Vec<f64> = command
@@ -322,17 +204,11 @@ pub(super) fn run_select(
                 .and_then(Value::as_array)
                 .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
             let spec = crate::regions::Focus {
-                center: vec3(
-                    command,
-                    "center",
-                    saved.as_ref().map_or([0.0; 3], |r| r.center),
-                )?,
+                center: vec3(command, "center", saved.as_ref().map_or([0.0; 3], |r| r.center))?,
                 radius: number(command, "radius", saved.as_ref().map_or(0.0, |r| r.radius))?,
                 yaw: number(command, "yaw", saved.as_ref().map_or(0.0, |r| r.yaw))?,
                 pitch: number(command, "pitch", saved.as_ref().map_or(0.0, |r| r.pitch))?,
-                size: usize::try_from(count(command, "size", 400)?)
-                    .unwrap_or(400)
-                    .clamp(64, 1024),
+                size: usize::try_from(count(command, "size", 400)?).unwrap_or(400).clamp(64, 1024),
                 isolate: command.get("isolate").and_then(Value::as_bool) != Some(false),
                 reference: command
                     .get("reference")
@@ -345,8 +221,7 @@ pub(super) fn run_select(
                 },
             };
             let path = text(command, "png")?;
-            std::fs::write(path, mesh.focus_png(&spec)?)
-                .map_err(|e| format!("could not write {path}: {e}"))?;
+            std::fs::write(path, mesh.focus_png(&spec)?).map_err(|e| format!("could not write {path}: {e}"))?;
             let (inside, mean_edge) = mesh.edge_stats_near(spec.center, spec.radius);
             object([
                 ("png", string(path)),
@@ -361,32 +236,16 @@ pub(super) fn run_select(
             selection_json(mesh, false)
         }
         "select_loop_profile" => {
-            only(
-                command,
-                &[
-                    "command", "height", "width", "start", "toward", "reverse", "falloff",
-                    "relative",
-                ],
-            )?;
+            only(command, &["command", "height", "width", "start", "toward", "reverse", "falloff", "relative"])?;
             let profile = |key: &str| -> Result<Option<crate::loop_profile::Profile>, String> {
-                let Some(list) = command.get(key) else {
-                    return Ok(None);
-                };
+                let Some(list) = command.get(key) else { return Ok(None) };
                 let keys = list
                     .as_array()
                     .ok_or_else(|| format!("{key} is [[t, value], ...]"))?
                     .iter()
-                    .map(|k| {
-                        match k.as_array().map(|a| {
-                            (
-                                a.first().and_then(Value::as_f64),
-                                a.get(1).and_then(Value::as_f64),
-                                a.len(),
-                            )
-                        }) {
-                            Some((Some(t), Some(v), 2)) => Ok((t, v)),
-                            _ => Err(format!("each {key} key is [t, value]")),
-                        }
+                    .map(|k| match k.as_array().map(|a| (a.first().and_then(Value::as_f64), a.get(1).and_then(Value::as_f64), a.len())) {
+                        Some((Some(t), Some(v), 2)) => Ok((t, v)),
+                        _ => Err(format!("each {key} key is [t, value]")),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 crate::loop_profile::Profile::new(keys).map(Some)
@@ -395,36 +254,18 @@ pub(super) fn run_select(
                 height: profile("height")?,
                 width: profile("width")?,
                 start: vec3(command, "start", [0.0; 3])?,
-                toward: if command.get("toward").is_some() {
-                    Some(vec3(command, "toward", [0.0; 3])?)
-                } else {
-                    None
-                },
-                reverse: command
-                    .get("reverse")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                toward: if command.get("toward").is_some() { Some(vec3(command, "toward", [0.0; 3])?) } else { None },
+                reverse: command.get("reverse").and_then(Value::as_bool).unwrap_or(false),
                 falloff: number(command, "falloff", 0.0)?,
-                relative: command
-                    .get("relative")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                relative: command.get("relative").and_then(Value::as_bool).unwrap_or(false),
             })?;
             object([("moved", size(moved)), ("span", float(span))])
         }
         "select_smooth_curve" => {
-            only(
-                command,
-                &["command", "factor", "repeat", "boundary", "carry"],
-            )?;
+            only(command, &["command", "factor", "repeat", "boundary", "carry"])?;
             let repeat = count(command, "repeat", 10)?;
             let boundary = command.get("boundary").and_then(Value::as_bool) == Some(true);
-            let on = mesh.smooth_curve_along(
-                number(command, "factor", 0.5)?,
-                repeat,
-                boundary,
-                number(command, "carry", 0.0)?,
-            )?;
+            let on = mesh.smooth_curve_along(number(command, "factor", 0.5)?, repeat, boundary, number(command, "carry", 0.0)?)?;
             object([("on_chain", size(on))])
         }
         "checkpoint" => {
@@ -462,8 +303,7 @@ pub(super) fn run_select(
             if chosen.is_empty() {
                 return Err("select_outline needs selected faces".into());
             }
-            let mut uses: std::collections::BTreeMap<[u64; 2], usize> =
-                std::collections::BTreeMap::new();
+            let mut uses: std::collections::BTreeMap<[u64; 2], usize> = std::collections::BTreeMap::new();
             for f in &chosen {
                 if let Some(c) = mesh.model.faces.get(f) {
                     for i in 0..c.len() {
@@ -472,19 +312,11 @@ pub(super) fn run_select(
                     }
                 }
             }
-            let edges: std::collections::BTreeSet<[u64; 2]> = uses
-                .into_iter()
-                .filter(|(_, n)| *n == 1)
-                .map(|(e, _)| e)
-                .collect();
+            let edges: std::collections::BTreeSet<[u64; 2]> =
+                uses.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect();
             let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
             mesh.set_select_mode(crate::select::Mode::Vertex);
-            mesh.apply_selection(
-                crate::select::SetOp::Set,
-                verts,
-                edges,
-                std::collections::BTreeSet::new(),
-            );
+            mesh.apply_selection(crate::select::SetOp::Set, verts, edges, std::collections::BTreeSet::new());
             selection_json(mesh, false)
         }
         "selection_save" => {
@@ -545,51 +377,29 @@ pub(super) fn run_select(
         "select_move" => {
             only(command, &["command", "delta", "proportional", "follow"])?;
             let delta = vec3(command, "delta", [0.0; 3])?;
-            followed(mesh, command, |m| {
-                m.move_selection(delta, proportional_of(command)?)
-            })?;
+            followed(mesh, command, |m| m.move_selection(delta, proportional_of(command)?))?;
             with_selection(mesh, &none)
         }
         "select_scale" => {
-            only(
-                command,
-                &["command", "factor", "pivot", "proportional", "follow"],
-            )?;
+            only(command, &["command", "factor", "pivot", "proportional", "follow"])?;
             let factor = match command.get("factor") {
                 Some(Value::Array(_)) => vec3(command, "factor", [1.0; 3])?,
                 _ => [number(command, "factor", 1.0)?; 3],
             };
-            followed(mesh, command, |m| {
-                m.scale_selection(factor, pivot_of(command)?, proportional_of(command)?)
-            })?;
+            followed(mesh, command, |m| m.scale_selection(factor, pivot_of(command)?, proportional_of(command)?))?;
             with_selection(mesh, &none)
         }
         "select_rotate" => {
             only(
                 command,
-                &[
-                    "command",
-                    "axis",
-                    "degrees",
-                    "pivot",
-                    "proportional",
-                    "follow",
-                ],
+                &["command", "axis", "degrees", "pivot", "proportional", "follow"],
             )?;
-            let (axis, degrees) = (
-                vec3(command, "axis", [0.0, 1.0, 0.0])?,
-                number(command, "degrees", 0.0)?,
-            );
-            followed(mesh, command, |m| {
-                m.rotate_selection(axis, degrees, pivot_of(command)?, proportional_of(command)?)
-            })?;
+            let (axis, degrees) = (vec3(command, "axis", [0.0, 1.0, 0.0])?, number(command, "degrees", 0.0)?);
+            followed(mesh, command, |m| m.rotate_selection(axis, degrees, pivot_of(command)?, proportional_of(command)?))?;
             with_selection(mesh, &none)
         }
         "select_extrude" => {
-            only(
-                command,
-                &["command", "distance", "direction", "round_outline"],
-            )?;
+            only(command, &["command", "distance", "direction", "round_outline"])?;
             let rounds = count(command, "round_outline", 0)?;
             if rounds > 0 {
                 mesh.round_outline(rounds)?;
@@ -599,14 +409,9 @@ pub(super) fn run_select(
             let distance = number(command, "distance", 0.0)?;
             let direction = if command.get("direction").is_some() {
                 let wanted = vec3(command, "direction", [0.0; 3])?;
-                let len =
-                    (wanted[0] * wanted[0] + wanted[1] * wanted[1] + wanted[2] * wanted[2]).sqrt();
+                let len = (wanted[0] * wanted[0] + wanted[1] * wanted[1] + wanted[2] * wanted[2]).sqrt();
                 if command.get("distance").is_some() && len > 1e-12 {
-                    Some([
-                        wanted[0] / len * distance,
-                        wanted[1] / len * distance,
-                        wanted[2] / len * distance,
-                    ])
+                    Some([wanted[0] / len * distance, wanted[1] / len * distance, wanted[2] / len * distance])
                 } else {
                     Some(wanted)
                 }
@@ -666,9 +471,7 @@ pub(super) fn run_select(
             let opt = |key: &str| -> Result<Option<usize>, String> {
                 match command.get(key) {
                     None => Ok(None),
-                    Some(_) => Ok(Some(
-                        usize::try_from(count(command, key, 0)?).map_err(|e| e.to_string())?,
-                    )),
+                    Some(_) => Ok(Some(usize::try_from(count(command, key, 0)?).map_err(|e| e.to_string())?)),
                 }
             };
             let change = mesh.grid_fill_selection(crate::grid_fill::GridFill {
@@ -711,22 +514,13 @@ pub(super) fn run_select(
             with_selection(mesh, &none)
         }
         "select_smooth" => {
-            only(
-                command,
-                &[
-                    "command", "factor", "repeat", "mode", "scale", "fade", "strict",
-                ],
-            )?;
+            only(command, &["command", "factor", "repeat", "mode", "scale", "fade", "strict"])?;
             let fade = number(command, "fade", 0.0)?;
             if !(fade >= 0.0 && fade.is_finite()) {
                 return Err("fade is 0 or more, in world units".into());
             }
             let before: std::collections::BTreeMap<u64, [f64; 3]> = if fade > 0.0 {
-                mesh.selection
-                    .vertices
-                    .iter()
-                    .filter_map(|v| mesh.model.vertices.get(v).map(|p| (*v, *p)))
-                    .collect()
+                mesh.selection.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).map(|p| (*v, *p))).collect()
             } else {
                 std::collections::BTreeMap::new()
             };
@@ -779,26 +573,14 @@ pub(super) fn run_select(
             with_selection(mesh, &none)
         }
         "select_band_smooth" => {
-            only(
-                command,
-                &[
-                    "command", "low", "high", "repeat", "strength", "keep", "fade",
-                ],
-            )?;
+            only(command, &["command", "low", "high", "repeat", "strength", "keep", "fade"])?;
             let fade = number(command, "fade", 0.0)?;
             if !(fade >= 0.0 && fade.is_finite()) {
                 return Err("fade is 0 or more, in world units".into());
             }
-            let before: std::collections::BTreeMap<u64, [f64; 3]> = mesh
-                .selection
-                .vertices
-                .iter()
-                .filter_map(|v| mesh.model.vertices.get(v).map(|p| (*v, *p)))
-                .collect();
-            let (Some(low), Some(high)) = (
-                command.get("low").and_then(Value::as_f64),
-                command.get("high").and_then(Value::as_f64),
-            ) else {
+            let before: std::collections::BTreeMap<u64, [f64; 3]> =
+                mesh.selection.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).map(|p| (*v, *p))).collect();
+            let (Some(low), Some(high)) = (command.get("low").and_then(Value::as_f64), command.get("high").and_then(Value::as_f64)) else {
                 return Err("select_band_smooth needs low and high: the shortest and longest wavelength to remove, in world units".into());
             };
             let band = crate::band_smooth::Band {
@@ -821,21 +603,9 @@ pub(super) fn run_select(
             reply
         }
         "lid_open" => {
-            only(
-                command,
-                &[
-                    "command", "ball", "width", "height", "offset", "falloff", "corner", "center",
-                    "facing",
-                ],
-            )?;
-            let ball = command
-                .get("ball")
-                .and_then(Value::as_str)
-                .ok_or("lid_open needs ball, the eyeball part")?;
-            let (Some(width), Some(height)) = (
-                command.get("width").and_then(Value::as_f64),
-                command.get("height").and_then(Value::as_f64),
-            ) else {
+            only(command, &["command", "ball", "width", "height", "offset", "falloff", "corner", "center", "facing"])?;
+            let ball = command.get("ball").and_then(Value::as_str).ok_or("lid_open needs ball, the eyeball part")?;
+            let (Some(width), Some(height)) = (command.get("width").and_then(Value::as_f64), command.get("height").and_then(Value::as_f64)) else {
                 return Err("lid_open needs width and height: the opening seen along the gaze, in world units".into());
             };
             let ask = crate::lid::LidOpen {
@@ -845,16 +615,8 @@ pub(super) fn run_select(
                 offset: number(command, "offset", 0.0008)?,
                 falloff: number(command, "falloff", 0.008)?,
                 corner: number(command, "corner", 0.3)?,
-                center: if command.get("center").is_some() {
-                    Some(vec3(command, "center", [0.0; 3])?)
-                } else {
-                    None
-                },
-                facing: if command.get("facing").is_some() {
-                    Some(vec3(command, "facing", [0.0; 3])?)
-                } else {
-                    None
-                },
+                center: if command.get("center").is_some() { Some(vec3(command, "center", [0.0; 3])?) } else { None },
+                facing: if command.get("facing").is_some() { Some(vec3(command, "facing", [0.0; 3])?) } else { None },
             };
             let done = mesh.open_lid(&ask)?;
             let mut reply = with_selection(mesh, &none);
@@ -870,13 +632,8 @@ pub(super) fn run_select(
             reply
         }
         "select_push_toward" => {
-            only(
-                command,
-                &["command", "target", "distance", "offset", "proportional"],
-            )?;
-            let goal = command
-                .get("target")
-                .ok_or("select_push_toward needs target: {point}, {center, radius} or {part}")?;
+            only(command, &["command", "target", "distance", "offset", "proportional"])?;
+            let goal = command.get("target").ok_or("select_push_toward needs target: {point}, {center, radius} or {part}")?;
             let target = if let Some(name) = goal.get("part").and_then(Value::as_str) {
                 crate::push_toward::PushTarget::Part(name.to_owned())
             } else if goal.get("center").is_some() {
@@ -887,20 +644,10 @@ pub(super) fn run_select(
             } else if goal.get("point").is_some() {
                 crate::push_toward::PushTarget::Point(vec3(goal, "point", [0.0; 3])?)
             } else {
-                return Err(
-                    "target is {point: [x, y, z]}, {center: [x, y, z], radius} or {part: name}"
-                        .into(),
-                );
+                return Err("target is {point: [x, y, z]}, {center: [x, y, z], radius} or {part: name}".into());
             };
-            let distance = command.get("distance").and_then(Value::as_f64).ok_or(
-                "select_push_toward needs distance: the most each vertex moves, in world units",
-            )?;
-            let done = mesh.push_toward(
-                &target,
-                distance,
-                number(command, "offset", 0.0)?,
-                proportional_of(command)?,
-            )?;
+            let distance = command.get("distance").and_then(Value::as_f64).ok_or("select_push_toward needs distance: the most each vertex moves, in world units")?;
+            let done = mesh.push_toward(&target, distance, number(command, "offset", 0.0)?, proportional_of(command)?)?;
             let mut reply = with_selection(mesh, &none);
             if let Value::Object(pairs) = &mut reply {
                 pairs.push(("moved".into(), size(done.moved)));
@@ -912,14 +659,8 @@ pub(super) fn run_select(
         }
         "rim_rings" => {
             only(command, &["command", "rings", "width", "margin"])?;
-            let width = command.get("width").and_then(Value::as_f64).ok_or(
-                "rim_rings needs width: how far the rings spread from the rim, in world units",
-            )?;
-            let done = mesh.rim_rings(
-                count(command, "rings", 3)?,
-                width,
-                number(command, "margin", 2.0 * width)?,
-            )?;
+            let width = command.get("width").and_then(Value::as_f64).ok_or("rim_rings needs width: how far the rings spread from the rim, in world units")?;
+            let done = mesh.rim_rings(count(command, "rings", 3)?, width, number(command, "margin", 2.0 * width)?)?;
             let mut reply = with_selection(mesh, &none);
             if let Value::Object(pairs) = &mut reply {
                 pairs.push(("rim".into(), size(done.rim)));
@@ -931,14 +672,10 @@ pub(super) fn run_select(
         }
         "loop_bridge" => {
             only(command, &["command", "segments"])?;
-            let done =
-                mesh.loop_bridge(usize::try_from(count(command, "segments", 1)?).unwrap_or(1))?;
+            let done = mesh.loop_bridge(usize::try_from(count(command, "segments", 1)?).unwrap_or(1))?;
             let mut reply = with_selection(mesh, &none);
             if let Value::Object(pairs) = &mut reply {
-                pairs.push((
-                    "chains".into(),
-                    Value::Array(done.counts.iter().map(|c| size(*c)).collect()),
-                ));
+                pairs.push(("chains".into(), Value::Array(done.counts.iter().map(|c| size(*c)).collect())));
                 pairs.push(("closed".into(), Value::Bool(done.closed)));
                 pairs.push(("resampled".into(), size(done.resampled)));
                 pairs.push(("inner_vertices".into(), size(done.inner)));
@@ -949,43 +686,25 @@ pub(super) fn run_select(
             reply
         }
         "region_remesh" => {
-            only(
-                command,
-                &["command", "length", "iterations", "project", "protect"],
-            )?;
+            only(command, &["command", "length", "iterations", "project", "protect"])?;
             let mut protect = std::collections::BTreeSet::new();
             if let Some(names) = command.get("protect").and_then(Value::as_array) {
                 for name in names {
-                    let name = name
-                        .as_str()
-                        .ok_or("protect is a list of saved selection names")?;
-                    let saved = mesh
-                        .saved_selections
-                        .get(name)
-                        .ok_or_else(|| format!("no saved selection {name}"))?;
+                    let name = name.as_str().ok_or("protect is a list of saved selection names")?;
+                    let saved = mesh.saved_selections.get(name).ok_or_else(|| format!("no saved selection {name}"))?;
                     protect.extend(saved.vertices.iter().copied());
                 }
             }
             let ask = crate::region_remesh::RemeshAsk {
                 length: number(command, "length", 0.0)?,
-                iterations: usize::try_from(count(command, "iterations", 5)?)
-                    .unwrap_or(5)
-                    .min(50),
+                iterations: usize::try_from(count(command, "iterations", 5)?).unwrap_or(5).min(50),
                 project: command.get("project").and_then(Value::as_bool) != Some(false),
                 protect,
             };
             let done = mesh.region_remesh(&ask)?;
             let mut reply = with_selection(mesh, &none);
             if let Value::Object(pairs) = &mut reply {
-                for (k, v) in [
-                    ("faces_before", done.faces_before),
-                    ("faces_after", done.faces_after),
-                    ("protected_faces", done.protected_faces),
-                    ("held_vertices", done.held_vertices),
-                    ("splits", done.splits),
-                    ("collapses", done.collapses),
-                    ("flips", done.flips),
-                ] {
+                for (k, v) in [("faces_before", done.faces_before), ("faces_after", done.faces_after), ("protected_faces", done.protected_faces), ("held_vertices", done.held_vertices), ("splits", done.splits), ("collapses", done.collapses), ("flips", done.flips)] {
                     pairs.push((k.into(), size(v)));
                 }
                 pairs.push(("length".into(), float(done.length)));
@@ -993,33 +712,15 @@ pub(super) fn run_select(
             reply
         }
         "loop_report" => {
-            only(
-                command,
-                &[
-                    "command",
-                    "rings",
-                    "exclude_parts",
-                    "jag_limit",
-                    "band_limit",
-                    "top",
-                ],
-            )?;
+            only(command, &["command", "rings", "exclude_parts", "jag_limit", "band_limit", "top"])?;
             let mut exclude = std::collections::BTreeSet::new();
             if let Some(names) = command.get("exclude_parts").and_then(Value::as_array) {
                 for name in names {
-                    exclude.extend(
-                        mesh.part_vertices(
-                            name.as_str()
-                                .ok_or("exclude_parts is a list of part names")?,
-                            true,
-                        )?,
-                    );
+                    exclude.extend(mesh.part_vertices(name.as_str().ok_or("exclude_parts is a list of part names")?, true)?);
                 }
             }
             let ask = crate::loop_report::LoopAsk {
-                rings: usize::try_from(count(command, "rings", 2)?)
-                    .unwrap_or(2)
-                    .min(8),
+                rings: usize::try_from(count(command, "rings", 2)?).unwrap_or(2).min(8),
                 exclude,
                 jag_limit: number(command, "jag_limit", 20.0)?,
                 band_limit: number(command, "band_limit", 25.0)?,
@@ -1029,24 +730,12 @@ pub(super) fn run_select(
             let rings: Vec<Value> = found
                 .rings
                 .iter()
-                .map(|(n, p, m)| {
-                    object([
-                        ("vertices", size(*n)),
-                        ("p95_deg", float(*p)),
-                        ("max_deg", float(*m)),
-                    ])
-                })
+                .map(|(n, p, m)| object([("vertices", size(*n)), ("p95_deg", float(*p)), ("max_deg", float(*m))]))
                 .collect();
             let worst: Vec<Value> = found
                 .worst
                 .iter()
-                .map(|(v, at, d)| {
-                    object([
-                        ("vertex", size(usize::try_from(*v).unwrap_or(0))),
-                        ("at", Value::Array(at.iter().map(|c| float(*c)).collect())),
-                        ("jag_deg", float(*d)),
-                    ])
-                })
+                .map(|(v, at, d)| object([("vertex", size(usize::try_from(*v).unwrap_or(0))), ("at", Value::Array(at.iter().map(|c| float(*c)).collect())), ("jag_deg", float(*d))]))
                 .collect();
             object([
                 ("smooth", Value::Bool(found.smooth)),
@@ -1061,39 +750,18 @@ pub(super) fn run_select(
             ])
         }
         "junk_report" => {
-            only(
-                command,
-                &[
-                    "command",
-                    "all",
-                    "part",
-                    "sliver_deg",
-                    "fold_deg",
-                    "top",
-                    "skip_intended",
-                ],
-            )?;
-            let scope: std::collections::BTreeSet<u64> =
-                if command.get("all").and_then(Value::as_bool) == Some(true) {
-                    std::collections::BTreeSet::new()
-                } else if let Some(name) = command.get("part").and_then(Value::as_str) {
-                    mesh.part_vertices(name, true)?
-                } else if mesh.selection.vertices.is_empty() {
-                    return Err(
-                        "junk_report needs a scope: select vertices, name a part, or all: true"
-                            .into(),
-                    );
-                } else {
-                    mesh.selection.vertices.clone()
-                };
+            only(command, &["command", "all", "part", "sliver_deg", "fold_deg", "top", "skip_intended"])?;
+            let scope: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) {
+                std::collections::BTreeSet::new()
+            } else if let Some(name) = command.get("part").and_then(Value::as_str) {
+                mesh.part_vertices(name, true)?
+            } else if mesh.selection.vertices.is_empty() {
+                return Err("junk_report needs a scope: select vertices, name a part, or all: true".into());
+            } else {
+                mesh.selection.vertices.clone()
+            };
             let top = usize::try_from(count(command, "top", 12)?).unwrap_or(12);
-            let found = mesh.junk_report(
-                &scope,
-                number(command, "sliver_deg", 10.0)?,
-                number(command, "fold_deg", 100.0)?,
-                top,
-                command.get("skip_intended").and_then(Value::as_bool) == Some(true),
-            )?;
+            let found = mesh.junk_report(&scope, number(command, "sliver_deg", 10.0)?, number(command, "fold_deg", 100.0)?, top, command.get("skip_intended").and_then(Value::as_bool) == Some(true))?;
             let worst: Vec<Value> = found
                 .worst
                 .iter()
@@ -1172,9 +840,7 @@ pub(super) fn run_select(
                         .ok_or("edges is a list of [vertex, vertex]")?
                         .iter()
                         .map(|e| {
-                            let ids: Vec<u64> = e.as_array().map_or_else(Vec::new, |a| {
-                                a.iter().filter_map(Value::as_u64).collect()
-                            });
+                            let ids: Vec<u64> = e.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_u64).collect());
                             match ids[..] {
                                 [a, b] => Ok([a, b]),
                                 _ => Err("edges is a list of [vertex, vertex]".to_owned()),
@@ -1189,28 +855,11 @@ pub(super) fn run_select(
                 }
                 None => {}
             }
-            object([
-                ("feature_edges", size(mesh.live_feature_edges().len())),
-                ("zone_vertices", size(mesh.feature_zone().len())),
-            ])
+            object([("feature_edges", size(mesh.live_feature_edges().len())), ("zone_vertices", size(mesh.feature_zone().len()))])
         }
         "nostril_cut" => {
-            only(
-                command,
-                &[
-                    "command",
-                    "center",
-                    "facing",
-                    "width_mm",
-                    "length_mm",
-                    "depth_mm",
-                ],
-            )?;
-            let facing = if command.get("facing").is_some() {
-                Some(vec3(command, "facing", [0.0, -1.0, 0.0])?)
-            } else {
-                None
-            };
+            only(command, &["command", "center", "facing", "width_mm", "length_mm", "depth_mm"])?;
+            let facing = if command.get("facing").is_some() { Some(vec3(command, "facing", [0.0, -1.0, 0.0])?) } else { None };
             let change = mesh.nostril_cut(crate::nostril::Nostril {
                 centre: vec3(command, "center", [0.0; 3])?,
                 facing,
@@ -1221,27 +870,10 @@ pub(super) fn run_select(
             with_selection(mesh, &change)
         }
         "layer_along" => {
-            only(
-                command,
-                &[
-                    "command",
-                    "points",
-                    "height",
-                    "width",
-                    "soft",
-                    "height_mm",
-                    "width_mm",
-                    "shoulder_mm",
-                ],
-            )?;
-            let millimetres = ["height_mm", "width_mm", "shoulder_mm"]
-                .iter()
-                .any(|k| command.get(k).is_some());
+            only(command, &["command", "points", "height", "width", "soft", "height_mm", "width_mm", "shoulder_mm"])?;
+            let millimetres = ["height_mm", "width_mm", "shoulder_mm"].iter().any(|k| command.get(k).is_some());
             let layer = if millimetres {
-                if ["height", "width", "soft"]
-                    .iter()
-                    .any(|k| command.get(k).is_some())
-                {
+                if ["height", "width", "soft"].iter().any(|k| command.get(k).is_some()) {
                     return Err("give height_mm, width_mm and shoulder_mm, or the older height, width and soft, not both".into());
                 }
                 // Millimetres, the whole width: a 4 mm wide strip is flat
@@ -1249,11 +881,7 @@ pub(super) fn run_select(
                 // the shoulder.
                 let width = number(command, "width_mm", 0.0)? * 0.0005;
                 let shoulder = number(command, "shoulder_mm", width * 2000.0)? * 0.001;
-                crate::Layer {
-                    height: number(command, "height_mm", 0.0)? * 0.001,
-                    width,
-                    soft: shoulder / width.max(1e-12),
-                }
+                crate::Layer { height: number(command, "height_mm", 0.0)? * 0.001, width, soft: shoulder / width.max(1e-12) }
             } else {
                 crate::Layer {
                     height: number(command, "height", 0.0)?,
@@ -1267,56 +895,34 @@ pub(super) fn run_select(
                 .model
                 .vertices
                 .iter()
-                .filter_map(|(v, p)| {
-                    before
-                        .get(v)
-                        .map(|q| crate::vec3::length(crate::vec3::sub(*p, *q)))
-                })
+                .filter_map(|(v, p)| before.get(v).map(|q| crate::vec3::length(crate::vec3::sub(*p, *q))))
                 .fold(0.0, f64::max);
             object([
                 ("moved", size(moved)),
                 ("peak_mm", float(peak * 1000.0)),
-                (
-                    "reach_mm",
-                    float(layer.width * (1.0 + layer.soft.max(0.0)) * 1000.0),
-                ),
+                ("reach_mm", float(layer.width * (1.0 + layer.soft.max(0.0)) * 1000.0)),
             ])
         }
         "select_slide" => {
             only(command, &["command", "direction", "amount"])?;
-            let moved = mesh.slide_selection(
-                vec3(command, "direction", [0.0, 1.0, 0.0])?,
-                number(command, "amount", 0.5)?,
-            )?;
+            let moved = mesh.slide_selection(vec3(command, "direction", [0.0, 1.0, 0.0])?, number(command, "amount", 0.5)?)?;
             object([("moved", size(moved))])
         }
         "select_knife" => {
             only(command, &["command", "points", "depth", "width"])?;
             let depth = number(command, "depth", 0.0)?;
-            let groove = (depth != 0.0).then(|| crate::Groove {
-                depth,
-                width: number(command, "width", 0.0).unwrap_or(0.0),
-            });
+            let groove = (depth != 0.0).then(|| crate::Groove { depth, width: number(command, "width", 0.0).unwrap_or(0.0) });
             let change = mesh.knife(&point_list(command, "points")?, groove)?;
             with_selection(mesh, &change)
         }
         "select_knife_project" => {
-            only(
-                command,
-                &[
-                    "command", "region", "outline", "mirror", "yaw", "pitch", "center", "closed",
-                    "spacing", "depth", "width",
-                ],
-            )?;
+            only(command, &["command", "region", "outline", "mirror", "yaw", "pitch", "center", "closed", "spacing", "depth", "width"])?;
             let traced = traced_points(mesh, command)?;
             let closed = command.get("closed").and_then(Value::as_bool) == Some(true);
             let spacing = number(command, "spacing", 4.0 * mesh.mean_edge())?;
             let points = mesh.project_outline(&traced.camera, &traced.outline, closed, spacing)?;
             let depth = number(command, "depth", 0.0)?;
-            let groove = (depth != 0.0).then(|| crate::Groove {
-                depth,
-                width: number(command, "width", 0.0).unwrap_or(0.0),
-            });
+            let groove = (depth != 0.0).then(|| crate::Groove { depth, width: number(command, "width", 0.0).unwrap_or(0.0) });
             let change = mesh.knife(&points, groove)?;
             with_selection(mesh, &change)
         }
@@ -1329,10 +935,7 @@ pub(super) fn run_select(
             with_selection(mesh, &change)
         }
         "select_inset_region" => {
-            only(
-                command,
-                &["command", "thickness", "amount", "round_outline"],
-            )?;
+            only(command, &["command", "thickness", "amount", "round_outline"])?;
             let rounds = count(command, "round_outline", 0)?;
             if rounds > 0 {
                 mesh.round_outline(rounds)?;
@@ -1353,11 +956,7 @@ pub(super) fn run_select(
         "select_offset_loop_cut" => {
             only(command, &["command", "offset", "distance"])?;
             let world = command.get("distance").is_some();
-            let amount = if world {
-                number(command, "distance", 0.0)?
-            } else {
-                number(command, "offset", 0.2)?
-            };
+            let amount = if world { number(command, "distance", 0.0)? } else { number(command, "offset", 0.2)? };
             let change = mesh.offset_loop_cut(amount, world)?;
             with_selection(mesh, &change)
         }
@@ -1367,10 +966,7 @@ pub(super) fn run_select(
             with_selection(mesh, &change)
         }
         "select_shrinkwrap" => {
-            only(
-                command,
-                &["command", "target", "offset", "falloff", "direction"],
-            )?;
+            only(command, &["command", "target", "offset", "falloff", "direction"])?;
             let (target, offset) = (text(command, "target")?, number(command, "offset", 0.0)?);
             let direction = match command.get("direction") {
                 Some(_) => Some(vec3(command, "direction", [0.0; 3])?),
@@ -1848,11 +1444,7 @@ pub(super) fn run_select(
             let pitch = number(command, "pitch", 0.0)?;
             // A radius alone frames a close-up around center: it used to be
             // read only with frame feature and silently ignored otherwise.
-            let default_frame = if command.get("radius").is_some() {
-                "feature"
-            } else {
-                "all"
-            };
+            let default_frame = if command.get("radius").is_some() { "feature" } else { "all" };
             let framed = match command
                 .get("frame")
                 .and_then(Value::as_str)
@@ -1880,12 +1472,7 @@ pub(super) fn run_select(
                 }
                 other => return Err(format!("frame is all, selection or feature, not {other}")),
             };
-            if command.get("radius").is_some()
-                && command
-                    .get("frame")
-                    .and_then(Value::as_str)
-                    .is_some_and(|f| f != "feature")
-            {
+            if command.get("radius").is_some() && command.get("frame").and_then(Value::as_str).is_some_and(|f| f != "feature") {
                 return Err("radius frames a close-up (frame feature); with frame all or selection give extent instead".into());
             }
             let camera = crate::shade::Camera {

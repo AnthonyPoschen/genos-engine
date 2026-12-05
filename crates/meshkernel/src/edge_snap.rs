@@ -39,10 +39,7 @@ fn cell(value: f64, limit: usize) -> Option<usize> {
     if value < 0.0 {
         return None;
     }
-    (0..limit)
-        .rev()
-        .find(|c| f64::from(u32::try_from(*c).unwrap_or(0)) <= value)
-        .filter(|c| value < f64::from(u32::try_from(*c + 1).unwrap_or(u32::MAX)))
+    (0..limit).rev().find(|c| f64::from(u32::try_from(*c).unwrap_or(0)) <= value).filter(|c| value < f64::from(u32::try_from(*c + 1).unwrap_or(u32::MAX)))
 }
 
 impl Gradient {
@@ -50,56 +47,29 @@ impl Gradient {
     fn of(image: &Image) -> Self {
         let columns = usize::try_from(image.width).unwrap_or(0);
         let rows = usize::try_from(image.height).unwrap_or(0);
-        let luminance: Vec<f64> = image
-            .pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|px| {
-                0.299 * f64::from(px[0]) + 0.587 * f64::from(px[1]) + 0.114 * f64::from(px[2])
-            })
-            .collect();
+        let luminance: Vec<f64> = image.pixels.as_chunks::<4>().0.iter().map(|px| 0.299 * f64::from(px[0]) + 0.587 * f64::from(px[1]) + 0.114 * f64::from(px[2])).collect();
         // Three cells along an axis: before, here, after, held at the border.
         let trio = |at: usize, limit: usize| [at.saturating_sub(1), at, (at + 1).min(limit - 1)];
         let blurred: Vec<f64> = (0..columns * rows)
             .map(|at| {
                 let (across_at, down_at) = (trio(at % columns, columns), trio(at / columns, rows));
-                down_at
-                    .iter()
-                    .flat_map(|row| across_at.iter().map(move |col| (*row, *col)))
-                    .map(|(row, col)| luminance[row * columns + col])
-                    .sum::<f64>()
-                    / 9.0
+                down_at.iter().flat_map(|row| across_at.iter().map(move |col| (*row, *col))).map(|(row, col)| luminance[row * columns + col]).sum::<f64>() / 9.0
             })
             .collect();
         let values = (0..columns * rows)
             .map(|at| {
                 let (across_at, down_at) = (trio(at % columns, columns), trio(at / columns, rows));
-                let near =
-                    |col: usize, row: usize| blurred[down_at[row] * columns + across_at[col]];
-                let across = near(2, 0) + 2.0 * near(2, 1) + near(2, 2)
-                    - near(0, 0)
-                    - 2.0 * near(0, 1)
-                    - near(0, 2);
-                let down = near(0, 2) + 2.0 * near(1, 2) + near(2, 2)
-                    - near(0, 0)
-                    - 2.0 * near(1, 0)
-                    - near(2, 0);
+                let near = |col: usize, row: usize| blurred[down_at[row] * columns + across_at[col]];
+                let across = near(2, 0) + 2.0 * near(2, 1) + near(2, 2) - near(0, 0) - 2.0 * near(0, 1) - near(0, 2);
+                let down = near(0, 2) + 2.0 * near(1, 2) + near(2, 2) - near(0, 0) - 2.0 * near(1, 0) - near(2, 0);
                 across.hypot(down)
             })
             .collect();
-        Self {
-            columns,
-            rows,
-            values,
-        }
+        Self { columns, rows, values }
     }
 
     fn at(&self, point: [f64; 2]) -> f64 {
-        match (
-            cell(point[0].round(), self.columns),
-            cell(point[1].round(), self.rows),
-        ) {
+        match (cell(point[0].round(), self.columns), cell(point[1].round(), self.rows)) {
             (Some(col), Some(row)) => self.values[row * self.columns + col],
             _ => 0.0,
         }
@@ -117,10 +87,7 @@ fn normals_of(points: &[[f64; 2]], closed: bool) -> Vec<[f64; 2]> {
     (0..points.len())
         .map(|index| {
             let (before, after) = neighbours(index, points.len(), closed);
-            let (dx, dy) = (
-                points[after][0] - points[before][0],
-                points[after][1] - points[before][1],
-            );
+            let (dx, dy) = (points[after][0] - points[before][0], points[after][1] - points[before][1]);
             let length = dx.hypot(dy).max(1e-9);
             [-dy / length, dx / length]
         })
@@ -132,12 +99,7 @@ fn normals_of(points: &[[f64; 2]], closed: bool) -> Vec<[f64; 2]> {
 ///
 /// # Errors
 /// Fewer than two points, or a search of less than one pixel.
-pub fn snap_to_edges(
-    image: &Image,
-    points: &[[f64; 2]],
-    search: f64,
-    closed: bool,
-) -> Result<Vec<Snapped>, String> {
+pub fn snap_to_edges(image: &Image, points: &[[f64; 2]], search: f64, closed: bool) -> Result<Vec<Snapped>, String> {
     if points.len() < 2 {
         return Err("snapping needs at least two points".into());
     }
@@ -148,12 +110,7 @@ pub fn snap_to_edges(
     let median = grad.median();
     let count = points.len();
     let normals = normals_of(points, closed);
-    let along = |index: usize, distance: f64| {
-        grad.at([
-            points[index][0] + normals[index][0] * distance,
-            points[index][1] + normals[index][1] * distance,
-        ])
-    };
+    let along = |index: usize, distance: f64| grad.at([points[index][0] + normals[index][0] * distance, points[index][1] + normals[index][1] * distance]);
     let reach = search.ceil();
     let mut offsets = vec![0.0; count];
     let mut strengths = vec![0.0; count];
@@ -191,8 +148,7 @@ pub fn snap_to_edges(
             let mut group = vec![offsets[index]];
             let (before, after) = neighbours(index, count, closed);
             for other in [before, after] {
-                let facing =
-                    normals[index][0] * normals[other][0] + normals[index][1] * normals[other][1];
+                let facing = normals[index][0] * normals[other][0] + normals[index][1] * normals[other][1];
                 if strengths[other] > 0.0 && facing > 0.85 {
                     group.push(offsets[other]);
                 }
@@ -203,10 +159,7 @@ pub fn snap_to_edges(
         .collect();
     Ok((0..count)
         .map(|index| Snapped {
-            point: [
-                points[index][0] + normals[index][0] * smooth[index],
-                points[index][1] + normals[index][1] * smooth[index],
-            ],
+            point: [points[index][0] + normals[index][0] * smooth[index], points[index][1] + normals[index][1] * smooth[index]],
             shift: smooth[index],
             strength: strengths[index],
         })
@@ -226,40 +179,18 @@ mod tests {
             for x in 0..w {
                 let inside = (40..120).contains(&x) && (30..70).contains(&y);
                 let wobble = noise * ((x * 7 + y * 13) % 11) / 10;
-                let v =
-                    u8::try_from((if inside { 200 } else { 40 } + wobble).min(255)).unwrap_or(255);
+                let v = u8::try_from((if inside { 200 } else { 40 } + wobble).min(255)).unwrap_or(255);
                 pixels.extend_from_slice(&[v, v, v, 255]);
             }
         }
-        Image {
-            width: w,
-            height: h,
-            pixels,
-        }
+        Image { width: w, height: h, pixels }
     }
 
     /// The rectangle's outline walked clockwise, with every point off the
     /// true edge by `off` pixels outward.
     fn rough(off: f64) -> Vec<[f64; 2]> {
         let (l, r, t, b) = (40.0 - off, 120.0 + off, 30.0 - off, 70.0 + off);
-        vec![
-            [l, 50.0],
-            [l, t],
-            [60.0, t],
-            [80.0, t],
-            [100.0, t],
-            [r, t],
-            [r, 40.0],
-            [r, 50.0],
-            [r, 60.0],
-            [r, b],
-            [100.0, b],
-            [80.0, b],
-            [60.0, b],
-            [l, b],
-            [l, 60.0],
-            [l, 40.0],
-        ]
+        vec![[l, 50.0], [l, t], [60.0, t], [80.0, t], [100.0, t], [r, t], [r, 40.0], [r, 50.0], [r, 60.0], [r, b], [100.0, b], [80.0, b], [60.0, b], [l, b], [l, 60.0], [l, 40.0]]
     }
 
     fn worst(snapped: &[Snapped]) -> f64 {
@@ -267,16 +198,8 @@ mod tests {
             .iter()
             .map(|s| {
                 let [x, y] = s.point;
-                let dx = if (x - 40.0).abs() < (x - 120.0).abs() {
-                    (x - 40.0).abs()
-                } else {
-                    (x - 120.0).abs()
-                };
-                let dy = if (y - 30.0).abs() < (y - 70.0).abs() {
-                    (y - 30.0).abs()
-                } else {
-                    (y - 70.0).abs()
-                };
+                let dx = if (x - 40.0).abs() < (x - 120.0).abs() { (x - 40.0).abs() } else { (x - 120.0).abs() };
+                let dy = if (y - 30.0).abs() < (y - 70.0).abs() { (y - 30.0).abs() } else { (y - 70.0).abs() };
                 dx.min(dy)
             })
             .fold(0.0, f64::max)
@@ -286,11 +209,7 @@ mod tests {
     fn points_off_the_edge_land_on_it_either_side() {
         for off in [-6.0, -3.0, 3.0, 6.0] {
             let snapped = snap_to_edges(&picture(0), &rough(off), 10.0, true).unwrap_or_default();
-            assert!(
-                worst(&snapped) < 1.6,
-                "off {off}: {} {snapped:?}",
-                worst(&snapped)
-            );
+            assert!(worst(&snapped) < 1.6, "off {off}: {} {snapped:?}", worst(&snapped));
         }
     }
 
@@ -302,17 +221,8 @@ mod tests {
 
     #[test]
     fn a_point_with_no_edge_in_reach_stays_put_and_says_so() {
-        let snapped = snap_to_edges(
-            &picture(0),
-            &[[5.0, 85.0], [20.0, 90.0], [40.0, 92.0]],
-            4.0,
-            false,
-        )
-        .unwrap_or_default();
-        assert!(
-            snapped.iter().all(|s| s.shift == 0.0 && s.strength == 0.0),
-            "{snapped:?}"
-        );
+        let snapped = snap_to_edges(&picture(0), &[[5.0, 85.0], [20.0, 90.0], [40.0, 92.0]], 4.0, false).unwrap_or_default();
+        assert!(snapped.iter().all(|s| s.shift == 0.0 && s.strength == 0.0), "{snapped:?}");
     }
 
     #[test]
@@ -321,27 +231,14 @@ mod tests {
         let mut pixels = Vec::new();
         for _y in 0..h {
             for x in 0..w {
-                let v = if x < 40 {
-                    100
-                } else if x < 45 {
-                    110
-                } else {
-                    230
-                };
+                let v = if x < 40 { 100 } else if x < 45 { 110 } else { 230 };
                 pixels.extend_from_slice(&[v, v, v, 255]);
             }
         }
-        let image = Image {
-            width: w,
-            height: h,
-            pixels,
-        };
+        let image = Image { width: w, height: h, pixels };
         let line: Vec<[f64; 2]> = (5..35).step_by(5).map(|y| [38.0, f64::from(y)]).collect();
         let snapped = snap_to_edges(&image, &line, 12.0, false).unwrap_or_default();
-        assert!(
-            snapped.iter().all(|s| (s.point[0] - 44.5).abs() < 2.5),
-            "{snapped:?}"
-        );
+        assert!(snapped.iter().all(|s| (s.point[0] - 44.5).abs() < 2.5), "{snapped:?}");
     }
 
     #[test]
@@ -362,11 +259,7 @@ mod tests {
                 pixels.extend_from_slice(&[value, value, value, 255]);
             }
         }
-        Image {
-            width,
-            height,
-            pixels,
-        }
+        Image { width, height, pixels }
     }
 
     #[test]
@@ -376,9 +269,6 @@ mod tests {
         for found in snapped.iter().filter(|s| s.strength > 0.0) {
             assert!((found.point[0] - 80.0).abs() < 4.5, "{found:?}");
         }
-        assert!(
-            snapped.iter().filter(|s| s.strength > 0.0).count() >= 6,
-            "a soft edge was missed: {snapped:?}"
-        );
+        assert!(snapped.iter().filter(|s| s.strength > 0.0).count() >= 6, "a soft edge was missed: {snapped:?}");
     }
 }

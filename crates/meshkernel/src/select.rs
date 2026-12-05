@@ -916,10 +916,7 @@ impl Mesh {
         for corners in self.model.faces.values() {
             for (i, &a) in corners.iter().enumerate() {
                 let b = corners[(i + 1) % corners.len()];
-                owner
-                    .entry(if a < b { [a, b] } else { [b, a] })
-                    .or_default()
-                    .push([a, b]);
+                owner.entry(if a < b { [a, b] } else { [b, a] }).or_default().push([a, b]);
             }
         }
         let edges: Vec<[u64; 2]> = self.selection.edges.iter().copied().collect();
@@ -938,12 +935,7 @@ impl Mesh {
         for [a, b] in &wound {
             for v in [*a, *b] {
                 if let std::collections::btree_map::Entry::Vacant(slot) = copy.entry(v) {
-                    let p = self
-                        .model
-                        .vertices
-                        .get(&v)
-                        .copied()
-                        .ok_or("an edge names a missing vertex")?;
+                    let p = self.model.vertices.get(&v).copied().ok_or("an edge names a missing vertex")?;
                     let n = self.next_vertex;
                     self.next_vertex += 1;
                     self.model.vertices.insert(n, add(p, offset));
@@ -955,9 +947,7 @@ impl Mesh {
         let mut rim = BTreeSet::new();
         for [a, b] in &wound {
             let (na, nb) = (copy[a], copy[b]);
-            change
-                .added_faces
-                .push(self.push_face(vec![*b, *a, na, nb]));
+            change.added_faces.push(self.push_face(vec![*b, *a, na, nb]));
             rim.insert(if na < nb { [na, nb] } else { [nb, na] });
         }
         self.selection.mode = Mode::Edge;

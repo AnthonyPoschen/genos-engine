@@ -203,10 +203,7 @@ fn shape(points: &[V3]) -> Shape {
         let next = [dot(cov[0], axis), dot(cov[1], axis), dot(cov[2], axis)];
         axis = unit(next).unwrap_or([1.0, 0.0, 0.0]);
     }
-    let big = dot(
-        axis,
-        [dot(cov[0], axis), dot(cov[1], axis), dot(cov[2], axis)],
-    );
+    let big = dot(axis, [dot(cov[0], axis), dot(cov[1], axis), dot(cov[2], axis)]);
     let rest: Vec<V3> = (0..3)
         .map(|i| {
             let row = cov[i];
@@ -215,19 +212,14 @@ fn shape(points: &[V3]) -> Shape {
         .collect();
     let mut second = unit(cross(axis, [0.3, 1.0, 0.5])).unwrap_or([0.0, 1.0, 0.0]);
     for _ in 0..40 {
-        let next = [
-            dot(rest[0], second),
-            dot(rest[1], second),
-            dot(rest[2], second),
-        ];
+        let next = [dot(rest[0], second), dot(rest[1], second), dot(rest[2], second)];
         let next = sub(next, scale(axis, dot(next, axis)));
         second = unit(next).unwrap_or(second);
     }
     let thin = unit(cross(axis, second)).unwrap_or([0.0, 0.0, 1.0]);
     let spread: Vec<f64> = points.iter().map(|p| length(sub(*p, centre))).collect();
     let mean_spread = spread.iter().sum::<f64>() / n;
-    let ring = points.len() >= 12
-        && spread.iter().copied().fold(f64::INFINITY, f64::min) > 0.5 * mean_spread;
+    let ring = points.len() >= 12 && spread.iter().copied().fold(f64::INFINITY, f64::min) > 0.5 * mean_spread;
     let along: Vec<f64> = points.iter().map(|p| dot(sub(*p, centre), axis)).collect();
     let (lo, hi) = along
         .iter()

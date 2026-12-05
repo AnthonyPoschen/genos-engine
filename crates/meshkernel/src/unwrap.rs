@@ -68,11 +68,7 @@ impl Mesh {
     #[must_use]
     pub fn seams(&self) -> Vec<Edge> {
         let present = self.edges();
-        self.seams
-            .iter()
-            .copied()
-            .filter(|e| present.contains(e))
-            .collect()
+        self.seams.iter().copied().filter(|e| present.contains(e)).collect()
     }
 
     fn edges(&self) -> BTreeSet<Edge> {
@@ -93,11 +89,7 @@ impl Mesh {
     /// # Errors
     /// A face does not exist.
     pub fn islands(&self, faces: &[u64]) -> Result<Vec<Vec<u64>>, String> {
-        let ids: Vec<u64> = if faces.is_empty() {
-            self.model.faces.keys().copied().collect()
-        } else {
-            faces.to_vec()
-        };
+        let ids: Vec<u64> = if faces.is_empty() { self.model.faces.keys().copied().collect() } else { faces.to_vec() };
         let mut parent: BTreeMap<u64, u64> = BTreeMap::new();
         for &id in &ids {
             self.face(id)?;
@@ -107,10 +99,7 @@ impl Mesh {
         for &id in &ids {
             let corners = self.face(id)?;
             for (i, &a) in corners.iter().enumerate() {
-                across
-                    .entry(edge(a, corners[(i + 1) % corners.len()]))
-                    .or_default()
-                    .push(id);
+                across.entry(edge(a, corners[(i + 1) % corners.len()])).or_default().push(id);
             }
         }
         for (e, sharing) in &across {
@@ -168,10 +157,7 @@ impl Mesh {
             let corners = self.face(id)?;
             for (i, &a) in corners.iter().enumerate() {
                 parent.insert((id, i), (id, i));
-                meeting
-                    .entry(edge(a, corners[(i + 1) % corners.len()]))
-                    .or_default()
-                    .push((id, i));
+                meeting.entry(edge(a, corners[(i + 1) % corners.len()])).or_default().push((id, i));
             }
         }
         for (e, sides) in &meeting {
@@ -181,11 +167,7 @@ impl Mesh {
             for vertex in *e {
                 let corner_of = |&(face, i): &(u64, usize)| {
                     let n = self.model.faces[&face].len();
-                    if self.model.faces[&face][i] == vertex {
-                        (face, i)
-                    } else {
-                        (face, (i + 1) % n)
-                    }
+                    if self.model.faces[&face][i] == vertex { (face, i) } else { (face, (i + 1) % n) }
                 };
                 let first = corner_of(&sides[0]);
                 for side in &sides[1..] {
@@ -218,50 +200,27 @@ impl Mesh {
             }
             for k in 1..corners.len() - 1 {
                 let at = [0, k, k + 1];
-                let (p0, p1, p2) = (
-                    self.position(corners[0])?,
-                    self.position(corners[k])?,
-                    self.position(corners[k + 1])?,
-                );
+                let (p0, p1, p2) = (self.position(corners[0])?, self.position(corners[k])?, self.position(corners[k + 1])?);
                 let normal = cross(sub(p1, p0), sub(p2, p0));
                 let twice = length(normal);
                 if twice < 1e-14 {
                     continue;
                 }
-                let Some(e1) = unit(sub(p1, p0)) else {
-                    continue;
-                };
-                let Some(e2) = unit(cross(normal, e1)) else {
-                    continue;
-                };
+                let Some(e1) = unit(sub(p1, p0)) else { continue };
+                let Some(e2) = unit(cross(normal, e1)) else { continue };
                 let local = |p: V3| [dot(sub(p, p0), e1), dot(sub(p, p0), e2)];
                 let (q0, q1, q2) = (local(p0), local(p1), local(p2));
                 let root = twice.sqrt();
-                let w = |from: [f64; 2], to: [f64; 2]| {
-                    ((to[0] - from[0]) / root, (to[1] - from[1]) / root)
-                };
-                pieces.push(Piece {
-                    corners: at.map(|c| class[&(id, c)]),
-                    weights: [w(q1, q2), w(q2, q0), w(q0, q1)],
-                    local: [q0, q1, q2],
-                });
+                let w = |from: [f64; 2], to: [f64; 2]| ((to[0] - from[0]) / root, (to[1] - from[1]) / root);
+                pieces.push(Piece { corners: at.map(|c| class[&(id, c)]), weights: [w(q1, q2), w(q2, q0), w(q0, q1)], local: [q0, q1, q2] });
                 area3 += twice * 0.5;
             }
         }
         if pieces.is_empty() {
             return Err("it has no area".into());
         }
-        let mean = points
-            .iter()
-            .fold([0.0; 3], |s, p| [s[0] + p[0], s[1] + p[1], s[2] + p[2]])
-            .map(|s| s / f64::from(u32::try_from(points.len()).unwrap_or(u32::MAX)));
-        let far = |from: V3| {
-            (0..points.len())
-                .max_by(|&i, &j| {
-                    length(sub(points[i], from)).total_cmp(&length(sub(points[j], from)))
-                })
-                .unwrap_or(0)
-        };
+        let mean = points.iter().fold([0.0; 3], |s, p| [s[0] + p[0], s[1] + p[1], s[2] + p[2]]).map(|s| s / f64::from(u32::try_from(points.len()).unwrap_or(u32::MAX)));
+        let far = |from: V3| (0..points.len()).max_by(|&i, &j| length(sub(points[i], from)).total_cmp(&length(sub(points[j], from)))).unwrap_or(0);
         let (a, b) = (far(mean), far(points[far(mean)]));
         let gap = length(sub(points[a], points[b]));
         if gap < 1e-12 {
@@ -271,22 +230,12 @@ impl Mesh {
         let area_uv: f64 = pieces.iter().map(|p| signed_area(&solved, p.corners)).sum();
         let mirror = if area_uv < 0.0 { -1.0 } else { 1.0 };
         let scale = (area3 / area_uv.abs().max(1e-300)).sqrt();
-        let flat: Vec<[f64; 2]> = solved
-            .iter()
-            .map(|q| [q[0] * mirror * scale, q[1] * scale])
-            .collect();
+        let flat: Vec<[f64; 2]> = solved.iter().map(|q| [q[0] * mirror * scale, q[1] * scale]).collect();
         let flat = crate::arap::refine(&pieces, flat);
         let uv = square_up(&flat, &pieces);
         let mut out = BTreeMap::new();
         for &id in island {
-            out.insert(
-                id,
-                self.face(id)?
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &v)| (v, uv[class[&(id, i)]]))
-                    .collect(),
-            );
+            out.insert(id, self.face(id)?.iter().enumerate().map(|(i, &v)| (v, uv[class[&(id, i)]])).collect());
         }
         Ok(out)
     }
@@ -305,24 +254,11 @@ fn square_up(flat: &[[f64; 2]], pieces: &[Piece]) -> Vec<[f64; 2]> {
     }
     let turned = |angle: f64| -> (Vec<[f64; 2]>, f64) {
         let (s, c) = angle.sin_cos();
-        let moved: Vec<[f64; 2]> = flat
-            .iter()
-            .map(|q| [q[0] * c - q[1] * s, q[0] * s + q[1] * c])
-            .collect();
-        let low = moved
-            .iter()
-            .fold([f64::INFINITY; 2], |m, q| [m[0].min(q[0]), m[1].min(q[1])]);
-        let high = moved.iter().fold([f64::NEG_INFINITY; 2], |m, q| {
-            [m[0].max(q[0]), m[1].max(q[1])]
-        });
+        let moved: Vec<[f64; 2]> = flat.iter().map(|q| [q[0] * c - q[1] * s, q[0] * s + q[1] * c]).collect();
+        let low = moved.iter().fold([f64::INFINITY; 2], |m, q| [m[0].min(q[0]), m[1].min(q[1])]);
+        let high = moved.iter().fold([f64::NEG_INFINITY; 2], |m, q| [m[0].max(q[0]), m[1].max(q[1])]);
         let area = (high[0] - low[0]) * (high[1] - low[1]);
-        (
-            moved
-                .iter()
-                .map(|q| [q[0] - low[0], q[1] - low[1]])
-                .collect(),
-            area,
-        )
+        (moved.iter().map(|q| [q[0] - low[0], q[1] - low[1]]).collect(), area)
     };
     let mut best = turned(0.0);
     for [a, b] in seen.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e) {
@@ -372,10 +308,7 @@ fn conformal(pieces: &[Piece], points: &[V3], pin: [usize; 2], gap: f64) -> Vec<
     let mut rhs = vec![0.0; free];
     let mut diagonal = vec![0.0; free];
     for row in &rows {
-        let pinned: f64 = row
-            .iter()
-            .filter_map(|(c, w)| fixed.get(c).map(|x| w * x))
-            .sum();
+        let pinned: f64 = row.iter().filter_map(|(c, w)| fixed.get(c).map(|x| w * x)).sum();
         for &(column, w) in row {
             if free_of[column] != usize::MAX {
                 rhs[free_of[column]] -= w * pinned;
@@ -386,11 +319,7 @@ fn conformal(pieces: &[Piece], points: &[V3], pin: [usize; 2], gap: f64) -> Vec<
     let apply = |y: &[f64]| -> Vec<f64> {
         let mut out = vec![0.0; free];
         for row in &rows {
-            let r: f64 = row
-                .iter()
-                .filter(|(c, _)| free_of[*c] != usize::MAX)
-                .map(|&(c, w)| w * y[free_of[c]])
-                .sum();
+            let r: f64 = row.iter().filter(|(c, _)| free_of[*c] != usize::MAX).map(|&(c, w)| w * y[free_of[c]]).sum();
             for &(c, w) in row {
                 if free_of[c] != usize::MAX {
                     out[free_of[c]] += w * r;
@@ -409,24 +338,12 @@ fn conformal(pieces: &[Piece], points: &[V3], pin: [usize; 2], gap: f64) -> Vec<
         }
         conjugate(&apply, &diagonal, &rhs, guess, 20 * free + 200, 1e-20)
     });
-    let value = |column: usize| {
-        fixed
-            .get(&column)
-            .copied()
-            .unwrap_or_else(|| x[free_of[column]])
-    };
+    let value = |column: usize| fixed.get(&column).copied().unwrap_or_else(|| x[free_of[column]]);
     (0..count).map(|v| [value(v), value(count + v)]).collect()
 }
 
 /// The normal equations of `rows` over the free unknowns, factored in nested dissection order and solved.
-fn direct(
-    pieces: &[Piece],
-    points: &[V3],
-    rows: &[Vec<(usize, f64)>],
-    free_of: &[usize],
-    free: usize,
-    rhs: &[f64],
-) -> Option<Vec<f64>> {
+fn direct(pieces: &[Piece], points: &[V3], rows: &[Vec<(usize, f64)>], free_of: &[usize], free: usize, rhs: &[f64]) -> Option<Vec<f64>> {
     let count = points.len();
     let mut adjacent: Vec<Vec<usize>> = vec![Vec::new(); count];
     for piece in pieces {
@@ -437,24 +354,15 @@ fn direct(
         }
     }
     let mut rank = vec![0; count];
-    for (at, vertex) in crate::sparse::dissect(points, &adjacent)
-        .into_iter()
-        .enumerate()
-    {
+    for (at, vertex) in crate::sparse::dissect(points, &adjacent).into_iter().enumerate() {
         rank[vertex] = at;
     }
-    let mut columns: Vec<usize> = (0..free_of.len())
-        .filter(|c| free_of[*c] != usize::MAX)
-        .collect();
+    let mut columns: Vec<usize> = (0..free_of.len()).filter(|c| free_of[*c] != usize::MAX).collect();
     columns.sort_by_key(|&c| (rank[c % count], c >= count));
     let order: Vec<usize> = columns.iter().map(|&c| free_of[c]).collect();
     let mut entries: Vec<(usize, usize, f64)> = Vec::with_capacity(rows.len() * 21);
     for row in rows {
-        let live: Vec<(usize, f64)> = row
-            .iter()
-            .filter(|(c, _)| free_of[*c] != usize::MAX)
-            .map(|&(c, w)| (free_of[c], w))
-            .collect();
+        let live: Vec<(usize, f64)> = row.iter().filter(|(c, _)| free_of[*c] != usize::MAX).map(|&(c, w)| (free_of[c], w)).collect();
         for (at, &(first, weight)) in live.iter().enumerate() {
             for &(second, other) in &live[at..] {
                 entries.push((first, second, weight * other));

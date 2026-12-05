@@ -26,19 +26,13 @@ pub struct Groove {
 impl Mesh {
     fn face_centre_size(&self, f: u64) -> Option<(V3, f64)> {
         let c = self.model.faces.get(&f)?;
-        let pts: Vec<V3> = c
-            .iter()
-            .filter_map(|v| self.model.vertices.get(v).copied())
-            .collect();
+        let pts: Vec<V3> = c.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
         if pts.is_empty() {
             return None;
         }
         let n = 1.0 / f64::from(u32::try_from(pts.len()).unwrap_or(u32::MAX));
         let centre = pts.iter().fold([0.0; 3], |s, p| add(s, scale(*p, n)));
-        let size = pts
-            .iter()
-            .map(|p| length(sub(*p, centre)))
-            .fold(0.0, f64::max);
+        let size = pts.iter().map(|p| length(sub(*p, centre))).fold(0.0, f64::max);
         Some((centre, size))
     }
 
@@ -71,9 +65,7 @@ impl Mesh {
                 continue;
             }
             let normal = self.surface_normal_near(lerp(a, b, 0.5));
-            let Some(plane) = unit(cross(along, normal)) else {
-                continue;
-            };
+            let Some(plane) = unit(cross(along, normal)) else { continue };
             let last = k + 2 == stops.len();
             let faces: BTreeSet<u64> = self
                 .model
@@ -127,11 +119,7 @@ impl Mesh {
             .map(|(f, c)| (*f, c.clone()))
             .collect();
         for (face, ring) in swollen {
-            let corners: Vec<u64> = ring
-                .iter()
-                .copied()
-                .filter(|v| !added.contains(v))
-                .collect();
+            let corners: Vec<u64> = ring.iter().copied().filter(|v| !added.contains(v)).collect();
             self.close_with_transition(face, &corners, &ring, &mut total)?;
         }
         if let Some(g) = groove {
@@ -147,15 +135,8 @@ impl Mesh {
     /// nearest `point` (the knife seeds this at several points along each
     /// segment, so a crumpled patch that splits the strip loses nothing): the surface being drawn on, not a layer behind it.
     fn connected_to_nearest(&self, faces: &BTreeSet<u64>, point: V3) -> BTreeSet<u64> {
-        let gap = |f: &u64| {
-            self.face_centre_size(*f)
-                .map_or(f64::MAX, |(c, _)| length(sub(c, point)))
-        };
-        let Some(seed) = faces
-            .iter()
-            .copied()
-            .min_by(|x, y| gap(x).total_cmp(&gap(y)))
-        else {
+        let gap = |f: &u64| self.face_centre_size(*f).map_or(f64::MAX, |(c, _)| length(sub(c, point)));
+        let Some(seed) = faces.iter().copied().min_by(|x, y| gap(x).total_cmp(&gap(y))) else {
             return BTreeSet::new();
         };
         let mut by_edge: BTreeMap<[u64; 2], Vec<u64>> = BTreeMap::new();
@@ -163,26 +144,17 @@ impl Mesh {
             if let Some(c) = self.model.faces.get(f) {
                 for i in 0..c.len() {
                     let (a, b) = (c[i], c[(i + 1) % c.len()]);
-                    by_edge
-                        .entry(if a < b { [a, b] } else { [b, a] })
-                        .or_default()
-                        .push(*f);
+                    by_edge.entry(if a < b { [a, b] } else { [b, a] }).or_default().push(*f);
                 }
             }
         }
         let mut kept = BTreeSet::from([seed]);
         let mut queue = vec![seed];
         while let Some(f) = queue.pop() {
-            let Some(c) = self.model.faces.get(&f) else {
-                continue;
-            };
+            let Some(c) = self.model.faces.get(&f) else { continue };
             for i in 0..c.len() {
                 let (a, b) = (c[i], c[(i + 1) % c.len()]);
-                for g in by_edge
-                    .get(&if a < b { [a, b] } else { [b, a] })
-                    .into_iter()
-                    .flatten()
-                {
+                for g in by_edge.get(&if a < b { [a, b] } else { [b, a] }).into_iter().flatten() {
                     if kept.insert(*g) {
                         queue.push(*g);
                     }
@@ -200,14 +172,10 @@ impl Mesh {
         let side = |p: V3| dot(sub(p, point), plane);
         let mut moves: BTreeMap<u64, V3> = BTreeMap::new();
         for f in faces {
-            let Some(ring) = self.model.faces.get(f) else {
-                continue;
-            };
+            let Some(ring) = self.model.faces.get(f) else { continue };
             for i in 0..ring.len() {
                 let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
-                let (Some(&pa), Some(&pb)) =
-                    (self.model.vertices.get(&a), self.model.vertices.get(&b))
-                else {
+                let (Some(&pa), Some(&pb)) = (self.model.vertices.get(&a), self.model.vertices.get(&b)) else {
                     continue;
                 };
                 let (da, db) = (side(pa), side(pb));
@@ -215,16 +183,8 @@ impl Mesh {
                     continue;
                 }
                 let t = da / (da - db);
-                let (near, at, off) = if t < 0.2 {
-                    (a, pa, da)
-                } else if t > 0.8 {
-                    (b, pb, db)
-                } else {
-                    continue;
-                };
-                moves
-                    .entry(near)
-                    .or_insert_with(|| sub(at, scale(plane, off)));
+                let (near, at, off) = if t < 0.2 { (a, pa, da) } else if t > 0.8 { (b, pb, db) } else { continue };
+                moves.entry(near).or_insert_with(|| sub(at, scale(plane, off)));
             }
         }
         for (v, at) in moves {
@@ -241,10 +201,7 @@ impl Mesh {
             .map(|(v, p)| (length(sub(*p, point)), *v))
             .collect();
         near.sort_by(|x, y| x.0.total_cmp(&y.0));
-        let sum = near
-            .iter()
-            .take(6)
-            .fold([0.0; 3], |s, (_, v)| add(s, self.vertex_normal(*v)));
+        let sum = near.iter().take(6).fold([0.0; 3], |s, (_, v)| add(s, self.vertex_normal(*v)));
         unit(sum).unwrap_or([0.0, 0.0, 1.0])
     }
 

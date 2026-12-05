@@ -45,20 +45,14 @@ impl Frame {
     /// (normalised oval radius, angle) of `p` in the oval's plane.
     fn polar(&self, p: V3) -> (f64, f64) {
         let d = sub(p, self.centre);
-        let (u, v) = (
-            dot(d, self.side) / self.across,
-            dot(d, self.ahead) / self.along,
-        );
+        let (u, v) = (dot(d, self.side) / self.across, dot(d, self.ahead) / self.along);
         ((u * u + v * v).sqrt(), v.atan2(u))
     }
 
     fn on_oval(&self, angle: f64) -> V3 {
         add(
             self.centre,
-            add(
-                scale(self.side, self.across * angle.cos()),
-                scale(self.ahead, self.along * angle.sin()),
-            ),
+            add(scale(self.side, self.across * angle.cos()), scale(self.ahead, self.along * angle.sin())),
         )
     }
 }
@@ -94,18 +88,10 @@ fn zip(rim: &[u64], phi: &[f64], ring: &[u64], step: f64) -> Vec<Vec<u64>> {
     let mut faces = Vec::with_capacity(outer + inner);
     while on_rim < outer || on_ring < inner {
         if on_ring >= inner || (on_rim < outer && at_rim(on_rim + 1) <= at_ring(on_ring + 1)) {
-            faces.push(vec![
-                rim[on_rim % outer],
-                rim[(on_rim + 1) % outer],
-                ring[on_ring % inner],
-            ]);
+            faces.push(vec![rim[on_rim % outer], rim[(on_rim + 1) % outer], ring[on_ring % inner]]);
             on_rim += 1;
         } else {
-            faces.push(vec![
-                rim[on_rim % outer],
-                ring[(on_ring + 1) % inner],
-                ring[on_ring % inner],
-            ]);
+            faces.push(vec![rim[on_rim % outer], ring[(on_ring + 1) % inner], ring[on_ring % inner]]);
             on_ring += 1;
         }
     }
@@ -117,12 +103,9 @@ impl Mesh {
     fn oval_region(&self, frame: &Frame) -> Result<BTreeSet<u64>, String> {
         let reach = frame.across.max(frame.along);
         let usable = |f: u64| {
-            self.face_normal(f)
-                .is_some_and(|n| dot(n, frame.facing) > 0.3)
+            self.face_normal(f).is_some_and(|n| dot(n, frame.facing) > 0.3)
                 && self.model.faces[&f].iter().all(|v| {
-                    self.model.vertices.get(v).is_some_and(|p| {
-                        dot(sub(*p, frame.centre), frame.facing).abs() <= 2.0 * reach
-                    })
+                    self.model.vertices.get(v).is_some_and(|p| dot(sub(*p, frame.centre), frame.facing).abs() <= 2.0 * reach)
                 })
         };
         let pos = |v: &u64| self.model.vertices.get(v).copied().unwrap_or_default();
@@ -134,13 +117,7 @@ impl Mesh {
             .map(|(f, _)| *f)
             .collect();
         if let Some(nearest) = self.vertex_nearest(frame.centre) {
-            region.extend(
-                self.model
-                    .faces
-                    .iter()
-                    .filter(|(f, c)| usable(**f) && c.contains(&nearest))
-                    .map(|(f, _)| *f),
-            );
+            region.extend(self.model.faces.iter().filter(|(f, c)| usable(**f) && c.contains(&nearest)).map(|(f, _)| *f));
         }
         let edge_faces = self.edge_faces();
         let mut by_vertex: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
@@ -163,26 +140,12 @@ impl Mesh {
                     continue;
                 }
                 let (p, q) = (pos(&e[0]), pos(&e[1]));
-                let close = [0.0, 0.25, 0.5, 0.75, 1.0]
-                    .iter()
-                    .any(|t| frame.polar(add(scale(p, 1.0 - t), scale(q, *t))).0 < 1.12);
+                let close = [0.0, 0.25, 0.5, 0.75, 1.0].iter().any(|t| frame.polar(add(scale(p, 1.0 - t), scale(q, *t))).0 < 1.12);
                 if close {
-                    grow.extend(
-                        edge_faces
-                            .get(&e)
-                            .into_iter()
-                            .flatten()
-                            .filter(|f| !region.contains(f)),
-                    );
+                    grow.extend(edge_faces.get(&e).into_iter().flatten().filter(|f| !region.contains(f)));
                     for v in e {
                         if frame.polar(pos(&v)).0 < 1.12 {
-                            grow.extend(
-                                by_vertex
-                                    .get(&v)
-                                    .into_iter()
-                                    .flatten()
-                                    .filter(|f| !region.contains(f)),
-                            );
+                            grow.extend(by_vertex.get(&v).into_iter().flatten().filter(|f| !region.contains(f)));
                         }
                     }
                 }
@@ -216,16 +179,11 @@ impl Mesh {
             for (i, &a) in c.iter().enumerate() {
                 let b = c[(i + 1) % c.len()];
                 if uses[&key(a, b)] == 1 && next.insert(a, b).is_some() {
-                    return Err(
-                        "the faces under the oval pinch at a vertex; subdivide there first".into(),
-                    );
+                    return Err("the faces under the oval pinch at a vertex; subdivide there first".into());
                 }
             }
         }
-        let start = *next
-            .keys()
-            .next()
-            .ok_or("the faces under the oval have no edge")?;
+        let start = *next.keys().next().ok_or("the faces under the oval have no edge")?;
         let mut rim = vec![start];
         while let Some(&n) = next.get(rim.last().unwrap_or(&start)) {
             if n == start {
@@ -237,10 +195,7 @@ impl Mesh {
             rim.push(n);
         }
         if rim.len() != next.len() {
-            return Err(
-                "the faces under the oval are not one patch (they have a hole or several edges)"
-                    .into(),
-            );
+            return Err("the faces under the oval are not one patch (they have a hole or several edges)".into());
         }
         Ok(rim)
     }
@@ -260,42 +215,23 @@ impl Mesh {
             let nearest = self.vertex_nearest(cut.centre).ok_or("the mesh is empty")?;
             unit(self.vertex_normal(nearest)).ok_or("no surface normal at the point")?
         };
-        let side = unit(cross(facing, [0.0, 0.0, 1.0]))
-            .or_else(|| unit(cross(facing, [1.0, 0.0, 0.0])))
-            .ok_or("facing has no length")?;
+        let side = unit(cross(facing, [0.0, 0.0, 1.0])).or_else(|| unit(cross(facing, [1.0, 0.0, 0.0]))).ok_or("facing has no length")?;
         let ahead = unit(cross(side, facing)).ok_or("facing has no length")?;
-        let frame = Frame {
-            centre: cut.centre,
-            facing,
-            side,
-            ahead,
-            across: cut.across,
-            along: cut.along,
-        };
+        let frame = Frame { centre: cut.centre, facing, side, ahead, across: cut.across, along: cut.along };
         let region = self.oval_region(&frame)?;
         if region.is_empty() {
-            return Err(
-                "no faces round the point face the opening's way: build the underside first".into(),
-            );
+            return Err("no faces round the point face the opening's way: build the underside first".into());
         }
         let rim = self.region_rim(&region)?;
         let surface: Vec<[V3; 3]> = region
             .iter()
             .flat_map(|f| {
-                let p: Vec<V3> = self.model.faces[f]
-                    .iter()
-                    .filter_map(|v| self.model.vertices.get(v).copied())
-                    .collect();
-                (1..p.len().saturating_sub(1))
-                    .map(move |k| [p[0], p[k], p[k + 1]])
-                    .collect::<Vec<_>>()
+                let p: Vec<V3> = self.model.faces[f].iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+                (1..p.len().saturating_sub(1)).map(move |k| [p[0], p[k], p[k + 1]]).collect::<Vec<_>>()
             })
             .collect();
         // Angles round the centre, unwrapped in the rim's own direction.
-        let raw: Vec<f64> = rim
-            .iter()
-            .map(|v| frame.polar(self.model.vertices[v]).1)
-            .collect();
+        let raw: Vec<f64> = rim.iter().map(|v| frame.polar(self.model.vertices[v]).1).collect();
         let mut turn = 0.0;
         for k in 0..raw.len() {
             let mut d = raw[(k + 1) % raw.len()] - raw[k];
@@ -324,16 +260,8 @@ impl Mesh {
             let angle = raw[0] + sense * step * f64::from(u32::try_from(j).unwrap_or(0));
             let flat = frame.on_oval(angle);
             let above = add(flat, scale(facing, 4.0 * frame.across.max(frame.along)));
-            let drop = surface
-                .iter()
-                .filter_map(|t| ray_hit(above, scale(facing, -1.0), *t))
-                .filter(|d| *d > 0.0)
-                .fold(f64::INFINITY, f64::min);
-            let at = if drop.is_finite() {
-                sub(above, scale(facing, drop))
-            } else {
-                flat
-            };
+            let drop = surface.iter().filter_map(|t| ray_hit(above, scale(facing, -1.0), *t)).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
+            let at = if drop.is_finite() { sub(above, scale(facing, drop)) } else { flat };
             let id = self.add_vertex(at);
             change.added_vertices.push(id);
             ring.push(id);
@@ -344,12 +272,7 @@ impl Mesh {
         let lid = self.push_face(ring.clone());
         change.added_faces.push(lid);
         self.selection.mode = Mode::Face;
-        self.apply_selection(
-            SetOp::Set,
-            BTreeSet::new(),
-            BTreeSet::new(),
-            BTreeSet::from([lid]),
-        );
+        self.apply_selection(SetOp::Set, BTreeSet::new(), BTreeSet::new(), BTreeSet::from([lid]));
         let lip = 0.3 * cut.across.min(cut.along);
         let inset = self.inset_region(lip)?;
         let pushed = self.extrude_selection(cut.depth, Some(scale(facing, -cut.depth)))?;

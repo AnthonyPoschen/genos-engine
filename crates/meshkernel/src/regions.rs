@@ -106,48 +106,15 @@ impl StoredOutline {
         object([
             ("points", array(self.points.iter().map(pair).collect())),
             ("extract", self.extract.clone()),
-            (
-                "ignore",
-                array(
-                    self.ignore
-                        .iter()
-                        .map(|b| array(b.iter().map(|c| float(*c)).collect()))
-                        .collect(),
-                ),
-            ),
+            ("ignore", array(self.ignore.iter().map(|b| array(b.iter().map(|c| float(*c)).collect())).collect())),
         ])
     }
 
     fn from_value(v: &Value) -> Option<Self> {
-        let nums = |item: &Value| -> Vec<f64> {
-            item.as_array()
-                .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect())
-        };
-        let points = v
-            .get("points")?
-            .as_array()?
-            .iter()
-            .filter_map(|p| match nums(p)[..] {
-                [x, y] => Some([x, y]),
-                _ => None,
-            })
-            .collect();
-        let ignore = v
-            .get("ignore")
-            .and_then(Value::as_array)
-            .map_or_else(Vec::new, |l| {
-                l.iter()
-                    .filter_map(|item| match nums(item)[..] {
-                        [x0, y0, x1, y1] => Some([x0, y0, x1, y1]),
-                        _ => None,
-                    })
-                    .collect()
-            });
-        Some(Self {
-            points,
-            extract: v.get("extract").cloned().unwrap_or(Value::Null),
-            ignore,
-        })
+        let nums = |item: &Value| -> Vec<f64> { item.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect()) };
+        let points = v.get("points")?.as_array()?.iter().filter_map(|p| match nums(p)[..] { [x, y] => Some([x, y]), _ => None }).collect();
+        let ignore = v.get("ignore").and_then(Value::as_array).map_or_else(Vec::new, |l| l.iter().filter_map(|item| match nums(item)[..] { [x0, y0, x1, y1] => Some([x0, y0, x1, y1]), _ => None }).collect());
+        Some(Self { points, extract: v.get("extract").cloned().unwrap_or(Value::Null), ignore })
     }
 }
 
@@ -195,22 +162,9 @@ impl Region {
                 self.reference.as_deref().map_or(Value::Null, string),
             ),
             ("crop", array(self.crop.iter().map(|c| float(*c)).collect())),
-            (
-                "landmarks",
-                Value::Object(
-                    self.landmarks
-                        .iter()
-                        .map(|(n, p)| (n.clone(), array(vec![float(p[0]), float(p[1])])))
-                        .collect(),
-                ),
-            ),
+            ("landmarks", Value::Object(self.landmarks.iter().map(|(n, p)| (n.clone(), array(vec![float(p[0]), float(p[1])]))).collect())),
             ("checklist", self.checklist()),
-            (
-                "outline",
-                self.outline
-                    .as_ref()
-                    .map_or(Value::Null, StoredOutline::value),
-            ),
+            ("outline", self.outline.as_ref().map_or(Value::Null, StoredOutline::value)),
         ])
     }
 }
@@ -283,19 +237,12 @@ pub fn regions_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
                 details,
                 landmarks: r
                     .get("landmarks")
-                    .and_then(|v| {
-                        if let Value::Object(p) = v {
-                            Some(p)
-                        } else {
-                            None
-                        }
-                    })
+                    .and_then(|v| if let Value::Object(p) = v { Some(p) } else { None })
                     .map_or_else(std::collections::BTreeMap::new, |pairs| {
                         pairs
                             .iter()
                             .filter_map(|(n, p)| {
-                                let xy: Vec<f64> =
-                                    p.as_array()?.iter().filter_map(Value::as_f64).collect();
+                                let xy: Vec<f64> = p.as_array()?.iter().filter_map(Value::as_f64).collect();
                                 Some((n.clone(), [*xy.first()?, *xy.get(1)?]))
                             })
                             .collect()
@@ -344,13 +291,7 @@ impl Mesh {
     ///
     /// # Errors
     /// As [`Mesh::focus_png`].
-    pub fn focus_png_annotated(
-        &self,
-        spec: &Focus,
-        lines: &[Mark],
-        half_width: usize,
-        labels: &[Label],
-    ) -> Result<Vec<u8>, String> {
+    pub fn focus_png_annotated(&self, spec: &Focus, lines: &[Mark], half_width: usize, labels: &[Label]) -> Result<Vec<u8>, String> {
         if !(spec.radius > 0.0 && spec.radius.is_finite()) {
             return Err("focus needs a radius above 0".into());
         }
@@ -503,43 +444,21 @@ fn draw_labels(rgb: &mut [u8], side: usize, radius: f64, labels: &[Label]) {
     let n_f = f64::from(u32::try_from(side).unwrap_or(1));
     for label in labels {
         let [w, h] = crate::bitmap_font::text_size(&label.text, label.scale);
-        let (px, py) = (
-            f64::midpoint(label.at[0] / radius, 1.0) * n_f,
-            f64::midpoint(1.0, -label.at[1] / radius) * n_f,
-        );
+        let (px, py) = (f64::midpoint(label.at[0] / radius, 1.0) * n_f, f64::midpoint(1.0, -label.at[1] / radius) * n_f);
         let wide = f64::from(u32::try_from(w).unwrap_or(0));
         let high = f64::from(u32::try_from(h).unwrap_or(0));
         let x = px.clamp(1.0, (n_f - wide - 1.0).max(1.0));
         let y = py.clamp(1.0, (n_f - high - 1.0).max(1.0));
         for half in [0_usize, side] {
-            let (Some(cx), Some(cy)) = (to_pixel(x), to_pixel(y)) else {
-                continue;
-            };
-            let style = crate::bitmap_font::Style {
-                scale: label.scale,
-                colour: label.colour,
-                backing: Some([0, 0, 0]),
-            };
-            crate::bitmap_font::draw_text(
-                rgb,
-                2 * side,
-                side,
-                [
-                    isize::try_from(cx + half).unwrap_or(0),
-                    isize::try_from(cy).unwrap_or(0),
-                ],
-                &label.text,
-                style,
-            );
+            let (Some(cx), Some(cy)) = (to_pixel(x), to_pixel(y)) else { continue };
+            let style = crate::bitmap_font::Style { scale: label.scale, colour: label.colour, backing: Some([0, 0, 0]) };
+            crate::bitmap_font::draw_text(rgb, 2 * side, side, [isize::try_from(cx + half).unwrap_or(0), isize::try_from(cy).unwrap_or(0)], &label.text, style);
         }
     }
 }
 
 fn to_pixel(v: f64) -> Option<usize> {
-    (0..=65_535_u32)
-        .rev()
-        .find(|k| f64::from(*k) <= v)
-        .and_then(|k| usize::try_from(k).ok())
+    (0..=65_535_u32).rev().find(|k| f64::from(*k) <= v).and_then(|k| usize::try_from(k).ok())
 }
 
 fn draw_lines(rgb: &mut [u8], side: usize, radius: f64, lines: &[Mark], half_width: usize) {
@@ -549,31 +468,14 @@ fn draw_lines(rgb: &mut [u8], side: usize, radius: f64, lines: &[Mark], half_wid
             pts.push(line[0]);
         }
         let n_f = f64::from(u32::try_from(side).unwrap_or(1));
-        let pix = |p: [f64; 2]| {
-            [
-                f64::midpoint(p[0] / radius, 1.0) * n_f,
-                f64::midpoint(1.0, -p[1] / radius) * n_f,
-            ]
-        };
-        let cell = |v: f64| {
-            (0..side)
-                .rev()
-                .find(|c| f64::from(u32::try_from(*c).unwrap_or(0)) <= v)
-                .unwrap_or(0)
-        };
+        let pix = |p: [f64; 2]| [f64::midpoint(p[0] / radius, 1.0) * n_f, f64::midpoint(1.0, -p[1] / radius) * n_f];
+        let cell = |v: f64| (0..side).rev().find(|c| f64::from(u32::try_from(*c).unwrap_or(0)) <= v).unwrap_or(0);
         for w in pts.windows(2) {
             let (from, to) = (pix(w[0]), pix(w[1]));
-            let steps = (to[0] - from[0])
-                .abs()
-                .max((to[1] - from[1]).abs())
-                .ceil()
-                .max(1.0);
+            let steps = (to[0] - from[0]).abs().max((to[1] - from[1]).abs()).ceil().max(1.0);
             let mut step = 0.0;
             while step <= steps {
-                let at = [
-                    from[0] + (to[0] - from[0]) * step / steps,
-                    from[1] + (to[1] - from[1]) * step / steps,
-                ];
+                let at = [from[0] + (to[0] - from[0]) * step / steps, from[1] + (to[1] - from[1]) * step / steps];
                 step += 1.0;
                 if at[0] < 0.0 || at[1] < 0.0 || at[0] >= n_f || at[1] >= n_f {
                     continue;
@@ -582,11 +484,7 @@ fn draw_lines(rgb: &mut [u8], side: usize, radius: f64, lines: &[Mark], half_wid
                 for dy in 0..=2 * half_width {
                     for dx in 0..=2 * half_width {
                         let (c, r) = (col + dx, row + dy);
-                        if c < half_width
-                            || r < half_width
-                            || c - half_width >= side
-                            || r - half_width >= side
-                        {
+                        if c < half_width || r < half_width || c - half_width >= side || r - half_width >= side {
                             continue;
                         }
                         let (c, r) = (c - half_width, r - half_width);

@@ -33,9 +33,7 @@ fn inside(point: [f64; 2], poly: &[[f64; 2]]) -> bool {
     let mut j = poly.len() - 1;
     for i in 0..poly.len() {
         let (a, b) = (poly[i], poly[j]);
-        if (a[1] > point[1]) != (b[1] > point[1])
-            && point[0] < (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0]
-        {
+        if (a[1] > point[1]) != (b[1] > point[1]) && point[0] < (b[0] - a[0]) * (point[1] - a[1]) / (b[1] - a[1]) + a[0] {
             yes = !yes;
         }
         j = i;
@@ -44,8 +42,7 @@ fn inside(point: [f64; 2], poly: &[[f64; 2]]) -> bool {
 }
 
 fn in_triangle(p: [f64; 2], t: [[f64; 2]; 3]) -> bool {
-    let side =
-        |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+    let side = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
     let (d0, d1, d2) = (side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0]));
     !((d0 < 0.0 || d1 < 0.0 || d2 < 0.0) && (d0 > 0.0 || d1 > 0.0 || d2 > 0.0))
 }
@@ -59,8 +56,7 @@ impl Mask {
     fn stats(&self, grid: usize, radius: f64) -> (usize, [f64; 4], [f64; 2]) {
         let step = 2.0 * radius / f64::from(u32::try_from(grid).unwrap_or(1));
         let at = |i: usize| -radius + (f64::from(u32::try_from(i).unwrap_or(0)) + 0.5) * step;
-        let (mut count, mut bx, mut sum) =
-            (0, [f64::MAX, f64::MAX, f64::MIN, f64::MIN], [0.0, 0.0]);
+        let (mut count, mut bx, mut sum) = (0, [f64::MAX, f64::MAX, f64::MIN, f64::MIN], [0.0, 0.0]);
         for (k, on) in self.cells.iter().enumerate() {
             if *on {
                 let (x, y) = (at(k % grid), at(k / grid));
@@ -82,35 +78,16 @@ impl Mesh {
     /// # Errors
     /// Fewer than three outline points, no faces facing the view, or an
     /// outline that covers no cell.
-    pub fn outline_fit(
-        &self,
-        camera: &Camera,
-        radius: f64,
-        outline: &[[f64; 2]],
-        faces: &BTreeSet<u64>,
-        grid: usize,
-    ) -> Result<Fit, String> {
+    pub fn outline_fit(&self, camera: &Camera, radius: f64, outline: &[[f64; 2]], faces: &BTreeSet<u64>, grid: usize) -> Result<Fit, String> {
         if outline.len() < 3 {
             return Err("the outline needs at least three points".into());
         }
         let grid = grid.clamp(32, 1024);
         let step = 2.0 * radius / f64::from(u32::try_from(grid).unwrap_or(1));
         let at = |i: usize| -radius + (f64::from(u32::try_from(i).unwrap_or(0)) + 0.5) * step;
-        let mesh = Mask {
-            cells: self.mesh_cells(camera, radius, faces, grid)?,
-        };
-        let reference = Mask {
-            cells: (0..grid * grid)
-                .map(|k| inside([at(k % grid), at(k / grid)], outline))
-                .collect(),
-        };
-        let (both, either) = mesh
-            .cells
-            .iter()
-            .zip(&reference.cells)
-            .fold((0_u32, 0_u32), |(b, e), (m, r)| {
-                (b + u32::from(*m && *r), e + u32::from(*m || *r))
-            });
+        let mesh = Mask { cells: self.mesh_cells(camera, radius, faces, grid)? };
+        let reference = Mask { cells: (0..grid * grid).map(|k| inside([at(k % grid), at(k / grid)], outline)).collect() };
+        let (both, either) = mesh.cells.iter().zip(&reference.cells).fold((0_u32, 0_u32), |(b, e), (m, r)| (b + u32::from(*m && *r), e + u32::from(*m || *r)));
         let (count_m, box_m, centre_m) = mesh.stats(grid, radius);
         let (count_r, box_r, centre_r) = reference.stats(grid, radius);
         if count_r == 0 {
@@ -135,13 +112,7 @@ impl Mesh {
     ///
     /// # Errors
     /// None of the faces face the view.
-    pub(crate) fn mesh_cells(
-        &self,
-        camera: &Camera,
-        radius: f64,
-        faces: &BTreeSet<u64>,
-        grid: usize,
-    ) -> Result<Vec<bool>, String> {
+    pub(crate) fn mesh_cells(&self, camera: &Camera, radius: f64, faces: &BTreeSet<u64>, grid: usize) -> Result<Vec<bool>, String> {
         let grid = grid.clamp(32, 2048);
         let (right, up, toward) = camera.axes();
         let flat = |p: V3| {
@@ -152,41 +123,22 @@ impl Mesh {
         let at = |i: usize| -radius + (f64::from(u32::try_from(i).unwrap_or(0)) + 0.5) * step;
         let index = |v: f64| {
             let k = ((v + radius) / step).floor();
-            if k < 0.0 {
-                0
-            } else {
-                (0..grid)
-                    .rev()
-                    .find(|i| f64::from(u32::try_from(*i).unwrap_or(0)) <= k)
-                    .unwrap_or(0)
-            }
+            if k < 0.0 { 0 } else { (0..grid).rev().find(|i| f64::from(u32::try_from(*i).unwrap_or(0)) <= k).unwrap_or(0) }
         };
         let mut cells = vec![false; grid * grid];
         let mut facing = 0;
         for face in faces {
-            let Some(corners) = self.model.faces.get(face) else {
-                continue;
-            };
-            let pts: Vec<V3> = corners
-                .iter()
-                .filter_map(|v| self.model.vertices.get(v).copied())
-                .collect();
-            if pts.len() < 3 || dot(cross(sub(pts[1], pts[0]), sub(pts[2], pts[0])), toward) <= 0.0
-            {
+            let Some(corners) = self.model.faces.get(face) else { continue };
+            let pts: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+            if pts.len() < 3 || dot(cross(sub(pts[1], pts[0]), sub(pts[2], pts[0])), toward) <= 0.0 {
                 continue;
             }
             facing += 1;
             let flat_pts: Vec<[f64; 2]> = pts.iter().map(|p| flat(*p)).collect();
             for k in 1..flat_pts.len() - 1 {
                 let tri = [flat_pts[0], flat_pts[k], flat_pts[k + 1]];
-                let lo = [
-                    tri.iter().map(|p| p[0]).fold(f64::MAX, f64::min),
-                    tri.iter().map(|p| p[1]).fold(f64::MAX, f64::min),
-                ];
-                let hi = [
-                    tri.iter().map(|p| p[0]).fold(f64::MIN, f64::max),
-                    tri.iter().map(|p| p[1]).fold(f64::MIN, f64::max),
-                ];
+                let lo = [tri.iter().map(|p| p[0]).fold(f64::MAX, f64::min), tri.iter().map(|p| p[1]).fold(f64::MAX, f64::min)];
+                let hi = [tri.iter().map(|p| p[0]).fold(f64::MIN, f64::max), tri.iter().map(|p| p[1]).fold(f64::MIN, f64::max)];
                 for row in index(lo[1])..=index(hi[1]) {
                     for col in index(lo[0])..=index(hi[0]) {
                         if in_triangle([at(col), at(row)], tri) {
@@ -207,8 +159,7 @@ impl Mesh {
     #[must_use]
     pub fn faces_outline(&self, camera: &Camera, faces: &BTreeSet<u64>) -> Vec<[[f64; 2]; 2]> {
         let (right, up, _) = camera.axes();
-        let mut uses: std::collections::BTreeMap<[u64; 2], usize> =
-            std::collections::BTreeMap::new();
+        let mut uses: std::collections::BTreeMap<[u64; 2], usize> = std::collections::BTreeMap::new();
         for face in faces {
             if let Some(c) = self.model.faces.get(face) {
                 for i in 0..c.len() {
@@ -218,16 +169,10 @@ impl Mesh {
             }
         }
         let flat = |v: u64| {
-            let d = sub(
-                self.model.vertices.get(&v).copied().unwrap_or([0.0; 3]),
-                camera.center,
-            );
+            let d = sub(self.model.vertices.get(&v).copied().unwrap_or([0.0; 3]), camera.center);
             [dot(d, right), dot(d, up)]
         };
-        uses.into_iter()
-            .filter(|(_, n)| *n == 1)
-            .map(|(e, _)| [flat(e[0]), flat(e[1])])
-            .collect()
+        uses.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| [flat(e[0]), flat(e[1])]).collect()
     }
 
     /// The faces of `faces` the viewer sees first along the view: the
@@ -239,23 +184,14 @@ impl Mesh {
         faces
             .iter()
             .filter(|face| {
-                let Some(corners) = self.model.faces.get(face) else {
-                    return false;
-                };
-                let pts: Vec<V3> = corners
-                    .iter()
-                    .filter_map(|v| self.model.vertices.get(v).copied())
-                    .collect();
+                let Some(corners) = self.model.faces.get(face) else { return false };
+                let pts: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
                 if pts.is_empty() {
                     return false;
                 }
                 let n = f64::from(u32::try_from(pts.len()).unwrap_or(1));
-                let centre = pts.iter().fold([0.0; 3], |a, p| {
-                    [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]
-                });
-                self.cast_toward(centre, toward).is_some_and(|hit| {
-                    hit.face == **face || dot(sub(hit.point, centre), toward) < 1e-6
-                })
+                let centre = pts.iter().fold([0.0; 3], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]);
+                self.cast_toward(centre, toward).is_some_and(|hit| hit.face == **face || dot(sub(hit.point, centre), toward) < 1e-6)
             })
             .copied()
             .collect()
@@ -272,26 +208,17 @@ impl Mesh {
             return picked;
         }
         for (face, corners) in &self.model.faces {
-            let pts: Vec<V3> = corners
-                .iter()
-                .filter_map(|v| self.model.vertices.get(v).copied())
-                .collect();
-            if pts.len() < 3 || dot(cross(sub(pts[1], pts[0]), sub(pts[2], pts[0])), toward) <= 0.0
-            {
+            let pts: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+            if pts.len() < 3 || dot(cross(sub(pts[1], pts[0]), sub(pts[2], pts[0])), toward) <= 0.0 {
                 continue;
             }
             let n = f64::from(u32::try_from(pts.len()).unwrap_or(1));
-            let centre = pts.iter().fold([0.0; 3], |a, p| {
-                [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]
-            });
+            let centre = pts.iter().fold([0.0; 3], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]);
             let d = sub(centre, camera.center);
             if !inside([dot(d, right), dot(d, up)], outline) {
                 continue;
             }
-            if self
-                .cast_toward(centre, toward)
-                .is_some_and(|hit| hit.face == *face || dot(sub(hit.point, centre), toward) < 1e-6)
-            {
+            if self.cast_toward(centre, toward).is_some_and(|hit| hit.face == *face || dot(sub(hit.point, centre), toward) < 1e-6) {
                 picked.insert(*face);
             }
         }
