@@ -194,6 +194,9 @@ impl Mesh {
         positions: &BTreeMap<u64, V3>,
         only: Option<&BTreeSet<u64>>,
     ) -> Result<(Penetration, BTreeSet<u64>), String> {
+        if reach.is_nan() || reach <= 0.0 {
+            return Err(format!("reach is how far behind an inner vertex the outer layer is looked for, above 0; got {reach}"));
+        }
         let mut inner_vertices = self.part_vertices(inner, true)?;
         if let Some(only) = only {
             inner_vertices.retain(|v| only.contains(v));
@@ -313,6 +316,11 @@ impl Mesh {
     ) -> Result<usize, String> {
         if gap.is_nan() || gap < 0.0 {
             return Err("the gap cannot be negative".into());
+        }
+        for (a, b) in [(inner, outer), (outer, inner)] {
+            if self.part_is_within(b, a) {
+                return Err(format!("{b} is {a} or inside it, so {a} would be pushed into itself; name the leaf parts"));
+            }
         }
         let found = self.penetration(inner, outer, reach, &self.model.vertices.clone())?;
         let inner_vertices: BTreeSet<u64> = found.vertices.iter().copied().collect();

@@ -199,3 +199,24 @@ fn a_clip_frame_that_pushes_the_shirt_through_is_named_by_clip_and_time() {
     assert_eq!(name, "twist@0.5");
     assert_ne!(worst.vertices, Vec::<u64>::new());
 }
+
+#[test]
+fn a_zero_reach_is_refused_not_answered_with_nothing_found() {
+    let mesh = dressed([1.9, 1.9, 1.9]);
+    let err = mesh.layer_check(0.0).err().unwrap_or_default();
+    assert!(err.contains("above 0"), "{err}");
+    assert!(mesh.layer_check_posed(-1.0).is_err());
+}
+
+#[test]
+fn pushing_a_part_into_its_own_child_is_refused() {
+    let mut mesh = dressed([1.9, 1.9, 1.9]);
+    let pocket: Vec<u64> = mesh.part_vertices("vest", false).unwrap_or_default().into_iter().take(4).collect();
+    assert!(mesh.add_part("pocket", Some("vest"), &pocket, &[]).is_ok());
+    let before = mesh.model.vertices.clone();
+    let err = mesh.push_inside("vest", "pocket", 0.2, 0.01).err().unwrap_or_default();
+    assert!(err.contains("leaf parts"), "{err}");
+    assert!(mesh.push_inside("pocket", "vest", 0.2, 0.01).is_err(), "either way round");
+    assert_eq!(mesh.model.vertices, before, "nothing moved");
+    assert!(mesh.push_inside("shirt", "vest", 0.2, 0.01).is_ok(), "siblings still push");
+}
