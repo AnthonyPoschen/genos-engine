@@ -357,7 +357,7 @@ fn named_selections_survive_save_and_load() {
     open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
     run(&mut docs, "box", r#"{"command":"select","by":"ids","faces":[1,2]}"#).ok();
     run(&mut docs, "box", r#"{"command":"selection_save","name":"lid"}"#).ok();
-    let path = common::unique_temp_dir().join("selection.json");
+    let path = common::unique_temp_dir().join("box.json");
     run(&mut docs, "box", &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).ok();
     open(&mut docs, "again", "{}");
     run(&mut docs, "again", &format!(r#"{{"command":"load","path":"{}"}}"#, path.display())).ok();

@@ -119,7 +119,7 @@ fn a_part_target_closes_a_sheet_onto_a_ball_through_the_command() {
     // Every pushed vertex now sits on the faceted ball plus the offset: no
     // deeper than the sphere through its facet middles, no further out than
     // the sphere through its corners plus the offset.
-    let path = common::unique_temp_dir().join(format!("genos-push-{}.json", std::process::id()));
+    let path = common::unique_temp_dir().join("p.json");
     assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).is_ok());
     let saved = Mesh::load_text(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
     let skin_moved: Vec<f64> = saved.model.vertices.iter().filter(|(v, p)| old.contains(v) && (p[2] - 0.02).abs() > 1e-9).map(|(_, p)| len(*p)).collect();

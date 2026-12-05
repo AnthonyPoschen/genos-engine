@@ -13,7 +13,7 @@ fn go(docs: &mut Documents, text: &str) -> Result<Value, String> {
     docs.execute("g", "agent", &parse(text).unwrap_or(Value::Null), None)
 }
 
-fn radii(extra: &str, tag: &str) -> Vec<(f64, f64)> {
+fn radii(extra: &str) -> Vec<(f64, f64)> {
     let mut docs = Documents::new();
     docs.open("g", primitives::uv_sphere(0.5, 48, 32).unwrap_or_default()).ok();
     let cmd = format!(
@@ -21,7 +21,7 @@ fn radii(extra: &str, tag: &str) -> Vec<(f64, f64)> {
         {{"command":"select_shrink_fatten","distance":-0.04{extra}}}]"#
     );
     assert!(go(&mut docs, &cmd).is_ok(), "{extra}");
-    let path = common::unique_temp_dir().join(format!("genos-sf-{}-{tag}.json", std::process::id()));
+    let path = common::unique_temp_dir().join("g.json");
     assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).is_ok());
     let mesh = Mesh::load_text(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
     // (polar angle, radius) of every vertex
@@ -41,13 +41,13 @@ fn steepest(points: &[(f64, f64)]) -> f64 {
 
 #[test]
 fn without_a_falloff_the_cap_edge_is_a_hard_step() {
-    let plain = radii("", "plain");
+    let plain = radii("");
     assert!(steepest(&plain) > 0.035, "the whole cap moved 0.04 and its neighbours did not");
 }
 
 #[test]
 fn a_falloff_turns_the_step_into_a_slope_and_stops_at_the_radius() {
-    let soft = radii(r#","proportional":{"radius":0.25,"falloff":"smooth"}"#, "soft");
+    let soft = radii(r#","proportional":{"radius":0.25,"falloff":"smooth"}"#);
     assert!(steepest(&soft) < 0.015, "the step is spread over the radius: {}", steepest(&soft));
     // Beyond the cap edge plus the radius nothing moved: the radius is on the sphere's equator side.
     let far: Vec<&(f64, f64)> = soft.iter().filter(|(a, _)| *a > 2.0).collect();

@@ -181,6 +181,9 @@ impl<T: Editable> Store<T> {
         if list.is_empty() || list.len() > BATCH {
             return Err(format!("send 1 to {BATCH} commands"));
         }
+        for (path, load) in list.iter().filter_map(T::saves_to) {
+            one_file_per_document(name, &path, load)?;
+        }
         let before = doc.value.clone();
         let mut replies = Vec::new();
         let mut names = Vec::new();
@@ -283,4 +286,18 @@ fn unquiet(command: &Value) -> (std::borrow::Cow<'_, Value>, bool) {
     let quiet = pairs.iter().any(|(k, v)| k == "quiet" && *v == Value::Bool(true));
     let rest = pairs.iter().filter(|(k, _)| k != "quiet").cloned().collect();
     (std::borrow::Cow::Owned(Value::Object(rest)), quiet)
+}
+
+/// A document saves to one file, named after it: `soldier` to
+/// `soldier.json`. Saving it under another name made a second copy of the
+/// asset (`soldier.pre-cull.json`) that a person cannot tell from the real
+/// one; a version is a checkpoint inside the file instead.
+fn one_file_per_document(name: &str, path: &str, load: bool) -> Result<(), String> {
+    let stem = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    if load || stem == name {
+        return Ok(());
+    }
+    Err(format!(
+        "{name} saves to a file named {name}.json, not {path}: one file per asset. Keep versions with checkpoint and checkpoint_revert; to start a separate asset, open a document under that name"
+    ))
 }

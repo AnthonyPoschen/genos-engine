@@ -51,6 +51,7 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
   5. Only then sculpt the details on the new loops (`layer_along`, `select_slide`, `select_loop_profile`).
   The parting line is saved as a feature line, so gate with `surface_quality` `exclude_intended: true`. Mark other deliberate creases with `feature_mark` so the check doesn't score them as damage. Lines you mark yourself count as intended, so mark only creases the reference shows.
 - **Save before restarting the server.** Documents live in memory. `save` first, then `load` the saved file after the restart. That resumes the same document; it isn't rebuilding it.
+- **One file per asset.** Document `soldier` saves only to `soldier.json` (in any folder); another file name is refused. Never save a copy such as `soldier.pre-cull.json` before a risky step: take a `checkpoint` instead, and `checkpoint_revert` to go back. The checkpoints are inside the file, so a person sees one soldier.
 - **Subdivide where detail goes.** Before cutting a feature, `select_subdivide` the patch around it, so the rim has enough vertices to take the shape (an eye opening needs about 16 rim vertices).
 
 ## Detail type to tool

@@ -23,7 +23,7 @@ fn widened(follow: &str) -> f64 {
         r#"[{{"command":"select","by":"box","min":[-0.15,-0.1,0.3],"max":[0.15,0.1,1]}},{{"command":"select_scale","factor":[1.8,1,1],"pivot":"bounds","proportional":{{"radius":0.1}}{follow}}}]"#
     );
     assert!(go(&mut docs, &spread).is_ok());
-    let saved = common::unique_temp_dir().join(format!("genos-follow-{}-{:?}-{}.json", std::process::id(), std::thread::current().id(), follow.len()).replace(['(', ')'], ""));
+    let saved = common::unique_temp_dir().join("g.json");
     assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, saved.display())).is_ok());
     Mesh::load_text(&std::fs::read_to_string(&saved).unwrap_or_default()).map_or(f64::NAN, |m| off_sphere(&m))
 }

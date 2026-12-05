@@ -104,7 +104,7 @@ In a front view the reply also lists face landmarks: the heights of the eyes, th
 
 ## Saving a document
 
-Documents live in the server's memory, so a restart loses them. `save` with a `path` writes the whole document as JSON (`format: genos-mesh-document`, `version: 1`): the model with its UVs, objects, bones and weights, seams, parts, the selection, clothing slots, reference silhouettes with their source and licence, and a multires level with the other level and its rest positions. `load` with a `path` replaces the open document with a saved one, as one undoable edit. The journal isn't saved, so after a load, undo stops at the load. Open an empty native document first (`native: {}`), then `load`.
+Documents live in the server's memory, so a restart loses them. `save` with a `path` writes the whole document as JSON (`format: genos-mesh-document`, `version: 1`): the model with its UVs, objects, bones and weights, seams, parts, the selection, clothing slots, reference silhouettes with their source and licence, and a multires level with the other level and its rest positions. `load` with a `path` replaces the open document with a saved one, as one undoable edit. The journal isn't saved, so after a load, undo stops at the load. Open an empty native document first (`native: {}`), then `load`. A document saves to one file named after it (`soldier` to `soldier.json`); another name is refused, because a second copy of an asset could not be told from the real one. A version is a checkpoint inside the file.
 
 ## Surface quality (opt-in)
 
