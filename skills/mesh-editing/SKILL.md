@@ -29,6 +29,24 @@ The mesh tools are a deterministic modelling kit. You work the way an artist wor
 - **Box limits are in world units.** Read the current bounds from the last reply. Don't reuse numbers from a mesh at another scale.
 - **The selection persists between calls.** A `brush` with a selection only touches the selection. Use `select by none` before free strokes.
 
+## Structure first, surface last
+
+Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) found that tool calls diverged from intent mostly because structure was sculpted rather than modelled. The rules:
+
+- **Block out with mesh ops, not brushes.** Masses, proportions, sockets, the jaw angle, the neck and feature placement are `select_move`, `select_scale`, `select_rotate` with `proportional`, `select_extrude`, `select_inset_region`, `select_to_cylinder`, `select_shrinkwrap` and loop cuts on a low mesh with edge loops where the features go. Brushes are for surface detail only. If a brush moves anything by more than about 5% of the object's size, it is doing structure: stop and use a mesh op.
+- **Features are parts or cut-and-bridged openings, not bumps.** An eye is an eyeball part plus a skin opening whose rim (`select_boundary`, saved with `selection_save`) is shaped and shrinkwrapped onto it with `falloff`. A mouth is a line cut into the skin with the lips pulled from the skin around it. Don't add floating spheres or blocks for features the skin should form.
+- **Check the block-out before any multires.** Front, side and 3/4 renders against photo references (`mesh-references`), plus `reference_score` overlays. A silhouette that doesn't read as the subject won't be rescued by sculpting.
+- **Subdivide where detail goes.** Before cutting a feature, `select_subdivide` the patch around it, so the rim has enough vertices to take the shape (an eye opening needs about 16 rim vertices).
+
+## Parameter scale rules
+
+- **Give heights, not strengths.** `brush_stroke` `strength` is per dab, and dabs stack: at the default spacing 0.25 the centre line rises about 3.5 × strength, and halving the spacing doubles it. For draw and inflate, pass `height` (the world rise) instead.
+- **Stroke rows at most 0.7 × radius apart.** Wider rows leave valleys between them: bands that later read as ripples. Better still, cover an area with a mesh op or one broad stroke, not rows.
+- **Smooth to a scale, not a repeat count.** `select_smooth` with `scale` (the world wavelength to remove) and `mode: taubin` takes bands out and keeps the form. Taubin by `repeat` keeps any wave longer than about nine edges, relax removes no relief, and plain Laplacian shrinks the volume.
+- **Radii in object units.** Size brush and proportional radii from the current bounds: an eye-region edit on a 0.09-radius head is 0.01 to 0.02, not 0.05. Read the bounds before choosing a number.
+- **Proportional moves stay on the connected surface** (`connected` defaults to true), so a socket edit leaves the eyeball part alone. Masked vertices hold.
+- **Inset patches with `select_inset_region`.** `select_inset` insets every face on its own; deleting after it leaves a grid of holes.
+
 ## Batching and undo
 
 - `command` takes a list of up to 1024 commands, applied as one transaction. A failure rejects the whole batch and names the failing command, so check the reply before you score.

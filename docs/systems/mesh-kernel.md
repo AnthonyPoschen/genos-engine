@@ -116,3 +116,19 @@ Documents live in the server's memory, so a restart loses them. `save` with a `p
 - **Heat map.** `png` (with `yaw`, `pitch`, optional `center` and `extent`, `size`) paints relief over the clay render, clay through yellow to red at three times `rough_degrees`.
 
 On the head proof, with the face masked out, the stroked head (r5-2) fails the organic profile and the cleaned head passes (p95 0.12°, no faults).
+
+## Editing the base level under a sculpt
+
+The low level is the structure: block out and fix proportions there with mesh ops, and the sculpt follows. A topology edit on the low level (a new part such as an eyeball or a lid shell, an extrude, a loop cut) no longer blocks the way back up. `multires_level high` rebuilds the sculpt level by subdividing the new low mesh and reprojects the detail: plain subdivision puts every vertex of an unchanged region exactly where it was, so each new vertex whose rest position matches an old one, bit for bit, takes its sculpted offset. New faces, and the ring of faces next to an edit, start unsculpted. The high level's mask is not carried over.
+
+## Feature starters
+
+`add_feature` adds a low-poly starter for a facial feature as its own named part: `eyeball` (poles on the view axis, so the loops ring the cornea), `lid_shell` (the front half of a slightly larger sphere with an almond opening; its loops run round the lid margins), `nostril` and `ear` (flattened blocks with rim loops). They are starting points for the block-out: shape them with mesh ops on the base level, check silhouette and proportions, and only then add multires and sculpt, with the parts locked or masked as needed.
+
+## Stroke height
+
+A stroke's `strength` is per dab, and dabs overlap: at the default spacing (a quarter of the radius) a smooth tip stacks about 3.5 dabs' worth on the centre line, and halving the spacing doubles it. `height` (draw and inflate) asks for the result instead: the centre line rises by that world distance at any spacing, the per-dab strength being height divided by the tip's build-up (`multires::build_up`: the sum of the tip's weights at 0, ±step, ±2·step...). Parallel strokes further apart than about 0.7 of the radius leave a valley between them; on the h2 head, rows 1.5 radii apart left ±0.0007 ripples on a 0.015 period, the horizontal banding seen in its renders.
+
+## Smoothing to a scale
+
+Per-step Taubin smoothing (λ 0.5, μ from it) has a fixed pass band of 0.1: any wave whose per-step pull is under it survives, and on a quad grid that is any wave longer than about nine edges. The h2 head's bands were ten to twenty edges long, so a hundred Taubin passes left them as they were (a unit-sphere test with bands 0.15 apart keeps over 80% of the ripple). `select_smooth` with `scale` takes a wavelength in world units instead of factor and repeat. It runs Laplacian steps until a wave that long is cut to a twentieth. With `mode: taubin` it then smooths what was taken away and gives it back (2S − S²): broad forms return almost whole and the bands come back at a tenth. On the test sphere the ripple drops by 82% and the radius stays within 0.0001; plain Laplacian at the same steps shrinks it by 0.0055.

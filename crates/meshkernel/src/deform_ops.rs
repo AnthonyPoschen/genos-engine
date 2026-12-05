@@ -142,6 +142,23 @@ impl Mesh {
     /// # Errors
     /// Nothing selected, an unknown part, or a part with no faces.
     pub fn shrinkwrap(&mut self, target: &str, offset: f64) -> Result<usize, String> {
+        self.shrinkwrap_along(target, offset, None)
+    }
+
+    /// Shrinkwrap along `direction`: each selected vertex moves along that
+    /// line (either way) to the nearest point where it meets the target, so
+    /// a move made before the wrap (a lid raised, a panel slid) is kept
+    /// across the line. A vertex whose line misses the target stays. With
+    /// no direction, the nearest surface point, as `shrinkwrap`.
+    ///
+    /// # Errors
+    /// Nothing selected, an unknown part, a part with no faces, or a
+    /// direction of zero length.
+    pub fn shrinkwrap_along(&mut self, target: &str, offset: f64, direction: Option<V3>) -> Result<usize, String> {
+        let direction = match direction {
+            Some(d) => Some(unit(d).ok_or("the direction has a length")?),
+            None => None,
+        };
         let chosen = self.selected_or_error()?;
         let members = self.part_vertices(target, true)?;
         let mut tris: Vec<([V3; 3], V3)> = Vec::new();
@@ -166,16 +183,124 @@ impl Mesh {
         let mut moved = 0;
         for v in chosen.into_iter().filter(|v| !members.contains(v)) {
             let p = self.position(v)?;
-            let best = tris
-                .iter()
-                .map(|(t, n)| (closest_on_triangle(p, *t), *n))
-                .min_by(|a, b| length(sub(a.0, p)).total_cmp(&length(sub(b.0, p))));
+            let best = match direction {
+                None => tris
+                    .iter()
+                    .map(|(t, n)| (closest_on_triangle(p, *t), *n))
+                    .min_by(|a, b| length(sub(a.0, p)).total_cmp(&length(sub(b.0, p)))),
+                Some(d) => tris
+                    .iter()
+                    .filter_map(|(t, n)| line_hit(p, d, *t).map(|s| (add(p, scale(d, s)), *n, s.abs())))
+                    .min_by(|a, b| a.2.total_cmp(&b.2))
+                    .map(|(q, n, _)| (q, n)),
+            };
             if let Some((q, n)) = best {
                 self.model.vertices.insert(v, add(q, scale(n, offset)));
                 moved += 1;
             }
         }
         Ok(moved)
+    }
+
+    /// Shrinkwrap the selection onto `target`, then carry the move out to
+    /// the vertices around it: one within `radius` of a moved vertex takes
+    /// that vertex's move, faded by a smooth falloff and held by the mask.
+    /// The target's own vertices stay.
+    ///
+    /// # Errors
+    /// As `shrinkwrap`, or a radius that is not above 0.
+    pub fn shrinkwrap_blend(
+        &mut self,
+        target: &str,
+        offset: f64,
+        radius: f64,
+        direction: Option<V3>,
+    ) -> Result<usize, String> {
+        if !(radius > 0.0 && radius.is_finite()) {
+            return Err("the falloff radius is above 0".into());
+        }
+        let before = self.model.vertices.clone();
+        let chosen = self.selected_or_error()?;
+        let moved = self.shrinkwrap_along(target, offset, direction)?;
+        let members = self.part_vertices(target, true)?;
+        let shifts: Vec<(V3, V3)> = chosen
+            .iter()
+            .filter_map(|v| {
+                Some((
+                    before.get(v).copied()?,
+                    sub(
+                        self.model.vertices.get(v).copied()?,
+                        before.get(v).copied()?,
+                    ),
+                ))
+            })
+            .collect();
+        let around: Vec<u64> = before
+            .keys()
+            .copied()
+            .filter(|v| !chosen.contains(v) && !members.contains(v))
+            .collect();
+        for v in around {
+            let p = before[&v];
+            let nearest = shifts
+                .iter()
+                .map(|(q, d)| (length(sub(p, *q)), *d))
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((dist, d)) = nearest.filter(|(dist, _)| *dist < radius) {
+                let t = 1.0 - dist / radius;
+                let w = t * t * (3.0 - 2.0 * t) * self.freedom(v);
+                self.model.vertices.insert(v, add(p, scale(d, w)));
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Round the selection toward a cylinder: about the line through its
+    /// centre along `axis`, each vertex moves `factor` of the way to the
+    /// mean distance from that line (or to `radius`). Vertices nearer the line than half the
+    /// mean (a cap's middle) stay, so a capped tube keeps its cap.
+    ///
+    /// # Errors
+    /// Nothing selected, a factor outside 0 to 1, or an axis of zero length.
+    pub fn to_cylinder(
+        &mut self,
+        factor: f64,
+        axis: V3,
+        radius: Option<f64>,
+    ) -> Result<(), String> {
+        if !(0.0..=1.0).contains(&factor) {
+            return Err("the factor is 0 to 1".into());
+        }
+        let axis = unit(axis).ok_or("the axis has a length")?;
+        let chosen = self.selected_or_error()?;
+        let points: Vec<V3> = chosen
+            .iter()
+            .filter_map(|v| self.model.vertices.get(v).copied())
+            .collect();
+        let mid = centroid(&points);
+        let off = |p: V3| {
+            let d = sub(p, mid);
+            sub(d, scale(axis, dot(d, axis)))
+        };
+        let mean = points.iter().map(|p| length(off(*p))).sum::<f64>()
+            / f64::from(u32::try_from(points.len()).unwrap_or(u32::MAX));
+        let radius = match radius {
+            Some(r) if r > 0.0 && r.is_finite() => r,
+            Some(_) => return Err("the radius is above 0".into()),
+            None => mean,
+        };
+        for v in chosen {
+            let p = self.position(v)?;
+            let r = off(p);
+            let now = length(r);
+            if now < 0.5 * mean {
+                continue;
+            }
+            let goal = scale(r, radius / now);
+            let moved = add(p, scale(sub(goal, r), factor * self.freedom(v)));
+            self.model.vertices.insert(v, moved);
+        }
+        Ok(())
     }
 
     /// Blend the selection toward a sphere about its centre, as Blender's
@@ -409,4 +534,27 @@ impl Mesh {
         }
         Ok(under.len())
     }
+}
+
+/// Where the line `from + s·along` meets triangle `tri`, as `s` (either sign).
+fn line_hit(from: V3, along: V3, tri: [V3; 3]) -> Option<f64> {
+    let (e1, e2) = (sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+    let cross = |x: V3, y: V3| [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+    let ph = cross(along, e2);
+    let det = dot(e1, ph);
+    if det.abs() < 1e-14 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let rel = sub(from, tri[0]);
+    let bu = inv * dot(rel, ph);
+    if !(-1e-9..=1.0 + 1e-9).contains(&bu) {
+        return None;
+    }
+    let qv = cross(rel, e1);
+    let bw = inv * dot(along, qv);
+    if bw < -1e-9 || bu + bw > 1.0 + 1e-9 {
+        return None;
+    }
+    Some(inv * dot(e2, qv))
 }

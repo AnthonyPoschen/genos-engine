@@ -18,34 +18,37 @@ mod cleanup_ops;
 mod clothing_ops;
 pub use clothing_ops::SmoothMode;
 mod cut;
+pub mod checkpoint;
+mod curve_smooth;
 pub mod deform_ops;
 pub mod detail_metric;
-pub mod landmarks;
-mod local_subdivide;
-pub mod surface_quality;
-pub mod mask;
-pub mod probe;
-pub mod tip;
-pub mod save;
-pub(crate) mod sculpt_index;
 mod detail_ops;
 pub mod document;
 mod edit;
 mod extrude;
+pub mod features;
+pub mod landmarks;
 pub mod layers;
+mod local_subdivide;
+pub mod mask;
+pub mod multires;
 mod pack;
 pub mod parts;
 pub mod primitives;
-pub mod multires;
+pub mod probe;
 pub mod raster;
 pub mod reference;
-pub mod shade;
+pub mod save;
+pub(crate) mod sculpt_index;
 pub mod select;
+pub mod shade;
 pub mod skin;
 mod solve;
 mod sparse;
 mod subdivide;
 pub mod surface;
+pub mod surface_quality;
+pub mod tip;
 mod unwrap;
 mod vec3;
 
@@ -87,6 +90,12 @@ pub struct Mesh {
     pub multires: Option<multires::Multires>,
     /// The paint mask: 0 (free, the default) to 1 (protected) per vertex.
     pub mask: BTreeMap<u64, f64>,
+    /// Selections saved by name (`selection_save`), for this session.
+    pub saved_selections: BTreeMap<String, select::Selection>,
+    /// Named snapshots to try an edit and go back (`checkpoint`).
+    pub checkpoints: BTreeMap<String, checkpoint::Checkpoint>,
+    /// The checkpoint the document last saved or went back to.
+    pub current_checkpoint: Option<String>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -116,6 +125,9 @@ impl Mesh {
             clips: BTreeMap::new(),
             parts: BTreeMap::new(),
             selection: select::Selection::default(),
+            saved_selections: BTreeMap::new(),
+            checkpoints: BTreeMap::new(),
+            current_checkpoint: None,
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
             multires: None,

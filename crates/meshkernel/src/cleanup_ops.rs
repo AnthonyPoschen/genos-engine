@@ -413,6 +413,21 @@ impl Mesh {
         Ok(change)
     }
 
+    /// Open-border edges: those used by exactly one face (a hole's rim).
+    #[must_use]
+    pub fn boundary_edges(&self) -> BTreeSet<[u64; 2]> {
+        let mut uses: BTreeMap<[u64; 2], usize> = BTreeMap::new();
+        for c in self.model.faces.values() {
+            for i in 0..c.len() {
+                *uses.entry(key(c[i], c[(i + 1) % c.len()])).or_insert(0) += 1;
+            }
+        }
+        uses.into_iter()
+            .filter(|(_, n)| *n == 1)
+            .map(|(e, _)| e)
+            .collect()
+    }
+
     /// Edges used by one face or by more than two, and their vertices, as
     /// Blender's Select Non-Manifold.
     #[must_use]
