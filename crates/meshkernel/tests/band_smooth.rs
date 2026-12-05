@@ -47,7 +47,9 @@ fn relief(p: [f64; 3]) -> f64 {
 }
 
 fn featured() -> Mesh {
-    let mut mesh = primitives::uv_sphere(RADIUS, 320, 160).unwrap_or_else(|e| panic!("{e}"));
+    // 240×120 still holds a 3 mm crease on this 50 mm sphere; 320×160 is the
+    // same claim but takes ~19 min in debug and blows the 45-minute unit-tests job.
+    let mut mesh = primitives::uv_sphere(RADIUS, 240, 120).unwrap_or_else(|e| panic!("{e}"));
     for p in mesh.model.vertices.values_mut() {
         let r = radius(*p);
         let k = (r + relief(*p)) / r;
