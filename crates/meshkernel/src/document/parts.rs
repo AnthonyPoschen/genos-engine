@@ -238,10 +238,14 @@ pub(super) fn pivot_of(command: &Value) -> Result<crate::select::Pivot, String> 
         None => Ok(crate::select::Pivot::Median),
         Some(Value::String(s)) if s == "median" => Ok(crate::select::Pivot::Median),
         Some(Value::String(s)) if s == "bounds" => Ok(crate::select::Pivot::Bounds),
+        Some(Value::String(s)) if s == "origin" || s == "world_origin" => Ok(crate::select::Pivot::Point([0.0; 3])),
         Some(Value::Array(_)) => Ok(crate::select::Pivot::Point(vec3(
             command, "pivot", [0.0; 3],
         )?)),
-        Some(_) => Err("pivot is median, bounds or a point".into()),
+        Some(other) => Err(format!(
+            "pivot is median, bounds, origin (the world origin) or a point [x, y, z], not {}",
+            genos_json::encode(other)
+        )),
     }
 }
 
