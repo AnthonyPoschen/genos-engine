@@ -1,8 +1,8 @@
 //! Check a mesh-workbench workspace and print what is wrong.
 //!
 //! `genos-meshcheck [--json] [--triangle-budget N] [--texture-size PIXELS]
-//! [--uv-stretch LIMIT] [--density-ratio LIMIT] [--pose-stretch LIMIT]
-//! DIR|project.json` reads the workspace, runs every check and prints one line
+//! [--uv-stretch LIMIT] [--density-ratio LIMIT] [--pose-stretch LIMIT] [--pose-volume LIMIT]
+//! [--pose-twist LIMIT] DIR|project.json` reads the workspace, runs every check and prints one line
 //! per check and one line per failure, or the whole report as JSON. Exit 0 when
 //! nothing failed, 1 when a check failed, 2 on a usage or read error.
 
@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use genos_meshcheck::{load, run, Options};
 
-const USAGE: &str = "usage: genos-meshcheck [--json] [--triangle-budget N] [--texture-size PIXELS] [--uv-stretch LIMIT] [--density-ratio LIMIT] [--pose-stretch LIMIT] DIR|project.json";
+const USAGE: &str = "usage: genos-meshcheck [--json] [--triangle-budget N] [--texture-size PIXELS] [--uv-stretch LIMIT] [--density-ratio LIMIT] [--pose-stretch LIMIT] [--pose-volume LIMIT] [--pose-twist LIMIT] DIR|project.json";
 
 fn main() -> ExitCode {
     match execute(std::env::args().skip(1).collect()) {
@@ -46,6 +46,8 @@ fn execute(args: Vec<String>) -> Result<bool, String> {
             "--uv-stretch" => options.uv_stretch_limit = number(&mut it, &arg)?,
             "--density-ratio" => options.density_ratio_limit = number(&mut it, &arg)?,
             "--pose-stretch" => options.pose_stretch_limit = number(&mut it, &arg)?,
+            "--pose-volume" => options.pose_volume_limit = number(&mut it, &arg)?,
+            "--pose-twist" => options.pose_twist_limit = number(&mut it, &arg)?,
             "--help" | "-h" => {
                 println!("{USAGE}");
                 return Ok(false);
