@@ -1098,3 +1098,12 @@ tool missed, (d) tool not doing what it claims.
     cheek reads as a hard vertical step (needs a blended crease along the
     join); `layer_along` path points need the front-surface x, so each
     stroke needs a probe batch first.
+  - **Ear join gaps (round 2):** `select by loop` stops at poles, or runs past a
+    bridge into the skin when `max_turn` is raised, so isolating a bridge loop
+    needed edge ids from a saved doc and `select by ids`. `selection_load` of a
+    saved edge loop returned an empty selection after the loop was bridged.
+    `select_smooth_curve` refuses two loops in one selection. Bridge loops
+    after unequal `loop_bridge` zigzag (jag up to 186°) until
+    `select_smooth_curve` ×25; taubin afterwards re-roughens them, so curve
+    smoothing goes last. No tool added this round: all edits were existing
+    tools combined as an artist would.
