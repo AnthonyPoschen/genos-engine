@@ -83,6 +83,63 @@ pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("unmatched", array(c.unmatched.iter().map(|n| string(n.as_str())).collect())),
             ])
         }
+        "voxel_remesh" => {
+            only(command, &["command", "edge", "parts", "exclude_parts", "selection", "cap", "relax", "part"])?;
+            let faces = scope_faces(mesh, command)?;
+            if faces.is_empty() {
+                return Err("no faces in scope".into());
+            }
+            let ask = crate::voxel_remesh::VoxelAsk {
+                edge: number(command, "edge", 0.0)?,
+                faces,
+                cap: command.get("cap").and_then(Value::as_bool) != Some(false),
+                relax: usize::try_from(count(command, "relax", 3)?).unwrap_or(3),
+                part: command.get("part").and_then(Value::as_str).map(str::to_owned),
+            };
+            let d = mesh.voxel_remesh(&ask)?;
+            object([
+                ("vertices", size(d.vertices)),
+                ("faces", size(d.faces)),
+                ("capped_loops", size(d.capped_loops)),
+                ("grid", array(d.grid.iter().map(|n| size(*n)).collect())),
+                ("non_manifold_edges", size(d.non_manifold_edges)),
+                ("mean_gap", float(d.mean_gap)),
+                ("max_gap", float(d.max_gap)),
+                ("mean_edge", float(d.mean_edge)),
+            ])
+        }
         _ => return Ok(None),
     }))
+}
+
+/// The faces a remesh or retopology works on: those with every corner in
+/// `parts`, every face but those touching `exclude_parts`, the selected
+/// faces with `selection`, or every face.
+pub(super) fn scope_faces(mesh: &Mesh, command: &Value) -> Result<std::collections::BTreeSet<u64>, String> {
+    let names = |key: &str| -> Result<Vec<String>, String> {
+        command.get(key).map_or(Ok(Vec::new()), |v| {
+            v.as_array().ok_or_else(|| format!("{key} is a list of part names"))?.iter().map(|n| n.as_str().map(str::to_owned).ok_or_else(|| format!("{key} is a list of part names"))).collect()
+        })
+    };
+    let union = |list: &[String]| -> Result<std::collections::BTreeSet<u64>, String> {
+        let mut all = std::collections::BTreeSet::new();
+        for n in list {
+            all.extend(mesh.part_vertices(n, true)?);
+        }
+        Ok(all)
+    };
+    let (keep, drop) = (names("parts")?, names("exclude_parts")?);
+    let (keep, drop) = (union(&keep)?, union(&drop)?);
+    let selected = command.get("selection").and_then(Value::as_bool) == Some(true);
+    Ok(mesh
+        .model
+        .faces
+        .iter()
+        .filter(|(id, f)| {
+            (keep.is_empty() || f.iter().all(|v| keep.contains(v)))
+                && !f.iter().any(|v| drop.contains(v))
+                && (!selected || mesh.selection.faces.contains(*id))
+        })
+        .map(|(id, _)| *id)
+        .collect())
 }
