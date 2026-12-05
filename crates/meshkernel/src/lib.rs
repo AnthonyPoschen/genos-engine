@@ -80,6 +80,7 @@ pub mod shade;
 pub mod skin;
 mod solve;
 mod sparse;
+mod sculpt_brushes;
 mod subdivide;
 pub mod surface;
 pub mod surface_quality;

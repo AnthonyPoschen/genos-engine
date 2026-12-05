@@ -366,7 +366,14 @@ impl Mesh {
             return Err("spacing is above zero".into());
         }
         let step = stroke.spacing * stroke.radius;
-        let mut dabs: Vec<(V3, f64)> = vec![(stroke.path[0], 0.0)];
+        // Each dab: centre, share of the path walked, and the direction of
+        // its segment (a clay strip lies along it).
+        let first = stroke
+            .path
+            .windows(2)
+            .find_map(|w| crate::vec3::unit(sub(w[1], w[0])))
+            .unwrap_or(stroke.delta);
+        let mut dabs: Vec<(V3, f64, V3)> = vec![(stroke.path[0], 0.0, first)];
         let total: f64 = stroke
             .path
             .windows(2)
@@ -379,7 +386,8 @@ impl Mesh {
             let mut at = step - carry;
             while at <= seg + 1e-12 && seg > 0.0 {
                 let t = (walked + at) / total.max(1e-12);
-                dabs.push((lerp(w[0], w[1], at / seg), t.min(1.0)));
+                let along = crate::vec3::unit(sub(w[1], w[0])).unwrap_or(first);
+                dabs.push((lerp(w[0], w[1], at / seg), t.min(1.0), along));
                 at += step;
             }
             carry = seg - (at - step);
@@ -390,7 +398,8 @@ impl Mesh {
         let mut state = stroke.seed;
         let (mut touched, mut applied) = (0, 0);
         let mut index = None;
-        for (centre, t) in dabs {
+        for (centre, t, along) in dabs {
+            let share = if stroke.kind == crate::deform_ops::Brush::ClayStrips { along } else { share };
             let jitter = [
                 splitmix(&mut state),
                 splitmix(&mut state),

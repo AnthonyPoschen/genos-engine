@@ -84,6 +84,15 @@ pub enum Brush {
     /// slightly larger step back, which cancels the shrink of plain smooth
     /// while still removing small bumps.
     Taubin,
+    /// Up (or, with a negative strength, down) to the plane under the brush
+    /// raised by the strength: fills hollows, builds flat layers.
+    Clay,
+    /// Clay with a square tip laid along the stroke (`delta` gives the
+    /// direction for a single dab).
+    ClayStrips,
+    /// Paints the paint mask: a positive strength protects, a negative one
+    /// frees; nothing moves.
+    Mask,
 }
 
 /// Taubin's back step for a forward step `lambda`, with pass-band 0.1.
@@ -120,8 +129,11 @@ impl Brush {
             "smooth" => Ok(Self::Smooth),
             "relax" => Ok(Self::Relax),
             "taubin" => Ok(Self::Taubin),
+            "clay" => Ok(Self::Clay),
+            "clay_strips" => Ok(Self::ClayStrips),
+            "mask" => Ok(Self::Mask),
             other => Err(format!(
-                "brush is inflate, flatten, pinch, draw, grab, crease, smooth, relax or taubin, not {other}"
+                "brush is inflate, flatten, pinch, draw, grab, crease, smooth, relax, taubin, clay, clay_strips or mask, not {other}"
             )),
         }
     }
@@ -551,6 +563,9 @@ impl Mesh {
         if !(radius.is_finite() && radius > 0.0) {
             return Err("the brush radius is above zero".into());
         }
+        if let Some(moved) = self.clay_or_mask(kind, centre, radius, strength, delta, tip) {
+            return Ok(moved);
+        }
         let scope: BTreeSet<u64> = if self.selection.vertices.is_empty() {
             self.model.vertices.keys().copied().collect()
         } else {
@@ -597,6 +612,7 @@ impl Mesh {
                     scale(flat, (strength / radius).min(1.0) * w)
                 }
                 Brush::Grab => scale(delta, *w),
+                Brush::Clay | Brush::ClayStrips | Brush::Mask => [0.0; 3],
                 Brush::Crease => {
                     let to = sub(centre, p);
                     let flat = sub(to, scale(mean_normal, dot(to, mean_normal)));

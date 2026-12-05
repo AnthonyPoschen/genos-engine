@@ -1344,6 +1344,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                     "feather",
                     "lock",
                     "only",
+                    "refine",
                 ],
             )?;
             let path = point_list(command, "path")?;
@@ -1383,8 +1384,15 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 tip: tip_of(command)?,
             };
             let lock = Lock::of(mesh, command)?;
-            let (dabs, touched) = lock.during(mesh, |mesh| mesh.brush_stroke(&stroke))?;
-            object([("dabs", size(dabs)), ("touched", size(touched))])
+            if kind == crate::deform_ops::Brush::Mask && (command.get("lock").is_some() || command.get("only").is_some()) {
+                return Err("a mask stroke paints the mask that lock and only use; leave them out".into());
+            }
+            let refine = command.get("refine").map(|_| number(command, "refine", 0.0)).transpose()?;
+            let (dabs, touched, added) = lock.during(mesh, |mesh| match refine {
+                Some(longest) => mesh.brush_stroke_refined(&stroke, longest),
+                None => mesh.brush_stroke(&stroke).map(|(d, t)| (d, t, 0)),
+            })?;
+            object([("dabs", size(dabs)), ("touched", size(touched)), ("added", size(added))])
         }
         "save" => {
             only(command, &["command", "path"])?;

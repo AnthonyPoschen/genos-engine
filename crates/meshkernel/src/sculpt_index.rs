@@ -9,17 +9,43 @@
 //! positions, and faces are walked in ascending id order as the scans walk
 //! them.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::deform_ops::{along_surface, closest_on_triangle, taubin_mu, toward_mean, Brush};
 use crate::vec3::{add, centroid, dot, length, newell, scale, sub, unit, V3};
 use crate::Mesh;
 
+/// A multiply-rotate hasher for whole-number keys (vertex and face ids,
+/// cell coordinates). Only lookup speed matters here: no key comes from
+/// outside, and every walk that must be ordered sorts first.
+#[derive(Default)]
+pub(crate) struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(u64::from(*b));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<IdHasher>>;
+
 pub(crate) struct SculptIndex {
     cell: f64,
     grid: HashMap<[u64; 3], Vec<u64>>,
-    vertex_faces: BTreeMap<u64, Vec<u64>>,
-    neighbours: BTreeMap<u64, BTreeSet<u64>>,
+    vertex_faces: HashMap<u64, Vec<u64>>,
+    /// Each vertex's edge neighbours, ascending.
+    neighbours: HashMap<u64, Vec<u64>>,
     /// A box holding every vertex (grown as vertices move).
     lo: V3,
     hi: V3,
@@ -27,7 +53,7 @@ pub(crate) struct SculptIndex {
     /// point on a face always finds it in the point's own cell.
     face_grid: HashMap<[u64; 3], Vec<u64>>,
     /// The cell range each face is filed under.
-    face_cells: BTreeMap<u64, ([f64; 3], [f64; 3])>,
+    face_cells: HashMap<u64, ([f64; 3], [f64; 3])>,
     /// Faces spanning more than [`MOST_CELLS`] cells: kept out of the grid
     /// and offered to every query instead.
     big: BTreeSet<u64>,
@@ -92,7 +118,7 @@ fn cells(lo: [f64; 3], hi: [f64; 3]) -> impl Iterator<Item = [u64; 3]> {
 impl SculptIndex {
     pub(crate) fn new(mesh: &Mesh, cell: f64) -> Self {
         let cell = cell.max(1e-6);
-        let mut grid: HashMap<[u64; 3], Vec<u64>> = HashMap::new();
+        let mut grid: HashMap<[u64; 3], Vec<u64>> = HashMap::default();
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for (id, p) in &mesh.model.vertices {
             for k in 0..3 {
@@ -101,10 +127,10 @@ impl SculptIndex {
             }
             grid.entry(cell_of(*p, cell)).or_default().push(*id);
         }
-        let mut vertex_faces: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        let mut neighbours: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
-        let mut face_grid: HashMap<[u64; 3], Vec<u64>> = HashMap::new();
-        let mut face_cells = BTreeMap::new();
+        let mut vertex_faces: HashMap<u64, Vec<u64>> = HashMap::with_capacity_and_hasher(mesh.model.vertices.len(), BuildHasherDefault::default());
+        let mut neighbours: HashMap<u64, Vec<u64>> = HashMap::with_capacity_and_hasher(mesh.model.vertices.len(), BuildHasherDefault::default());
+        let mut face_grid: HashMap<[u64; 3], Vec<u64>> = HashMap::default();
+        let mut face_cells = HashMap::with_capacity_and_hasher(mesh.model.faces.len(), BuildHasherDefault::default());
         let mut big = BTreeSet::new();
         for (&face, corners) in &mesh.model.faces {
             let range = face_box(mesh, corners, cell);
@@ -119,13 +145,13 @@ impl SculptIndex {
             for (i, &a) in corners.iter().enumerate() {
                 vertex_faces.entry(a).or_default().push(face);
                 let b = corners[(i + 1) % corners.len()];
-                neighbours.entry(a).or_default().insert(b);
-                neighbours.entry(b).or_default().insert(a);
+                neighbours.entry(a).or_default().push(b);
+                neighbours.entry(b).or_default().push(a);
             }
         }
-        for faces in vertex_faces.values_mut() {
-            faces.sort_unstable();
-            faces.dedup();
+        for list in vertex_faces.values_mut().chain(neighbours.values_mut()) {
+            list.sort_unstable();
+            list.dedup();
         }
         Self {
             cell,
@@ -281,6 +307,77 @@ impl SculptIndex {
     }
 }
 
+/// A clay, clay strips or mask dab through the index. `None` for other
+/// brushes.
+fn clay_or_mask_indexed(
+    mesh: &mut Mesh,
+    ix: &mut SculptIndex,
+    dab: (Brush, V3, f64, f64, V3),
+    tip: &crate::tip::Tip,
+) -> Option<usize> {
+    let (kind, centre, radius, strength, delta) = dab;
+    let selected = mesh.selection.vertices.clone();
+    if kind == Brush::Mask {
+        let ids: Vec<u64> = ix
+            .within(mesh, centre, radius)
+            .into_iter()
+            .filter(|v| selected.is_empty() || selected.contains(v))
+            .collect();
+        return Some(crate::sculpt_brushes::mask_dab(mesh, &ids, centre, radius, strength, tip));
+    }
+    if matches!(kind, Brush::Clay | Brush::ClayStrips) {
+        let strips = kind == Brush::ClayStrips;
+        let ids: BTreeSet<u64> = ix
+            .within(mesh, centre, radius * crate::sculpt_brushes::reach(strips))
+            .into_iter()
+            .filter(|v| selected.is_empty() || selected.contains(v))
+            .collect();
+        let normals = indexed_normals(mesh, ix, &ids);
+        let cands: Vec<crate::sculpt_brushes::Candidate> = ids
+            .iter()
+            .map(|v| crate::sculpt_brushes::Candidate {
+                id: *v,
+                at: mesh.model.vertices[v],
+                normal: normals.get(v).copied().unwrap_or([0.0; 3]),
+                free: mesh.freedom(*v),
+            })
+            .collect();
+        let steps = crate::sculpt_brushes::clay_steps(&cands, centre, radius, strength, delta, strips, tip);
+        for (v, step) in &steps {
+            let p = mesh.model.vertices[v];
+            let to = add(p, *step);
+            ix.moved(*v, p, to);
+            mesh.model.vertices.insert(*v, to);
+        }
+        let touched = ix.faces_of(steps.iter().map(|(v, _)| v));
+        ix.refile(mesh, &touched);
+        return Some(steps.len());
+    }
+    None
+}
+
+/// Vertex normals of `ids`, summed over faces in ascending order as
+/// `normals_at` does.
+fn indexed_normals(mesh: &Mesh, ix: &SculptIndex, ids: &BTreeSet<u64>) -> BTreeMap<u64, V3> {
+    let mut sums: BTreeMap<u64, V3> = ids.iter().map(|v| (*v, [0.0; 3])).collect();
+    for face in ix.faces_of(ids) {
+        let corners = &mesh.model.faces[&face];
+        let points: Vec<V3> = corners
+            .iter()
+            .filter_map(|c| mesh.model.vertices.get(c).copied())
+            .collect();
+        let n = newell(&points);
+        for c in corners {
+            if let Some(s) = sums.get_mut(c) {
+                *s = add(*s, n);
+            }
+        }
+    }
+    sums.into_iter()
+        .filter_map(|(v, n)| unit(n).map(|u| (v, u)))
+        .collect()
+}
+
 /// Taubin's back step over the vertices under a dab, through the index.
 fn taubin_back(mesh: &mut Mesh, ix: &mut SculptIndex, under: &BTreeMap<u64, f64>, strength: f64) {
     let back: Vec<(u64, V3, V3)> = under
@@ -329,6 +426,9 @@ impl Mesh {
         let Some(ix) = index.as_mut() else {
             return Ok(0);
         };
+        if let Some(moved) = clay_or_mask_indexed(self, ix, (kind, centre, radius, strength, delta), tip) {
+            return Ok(moved);
+        }
         let selected = &self.selection.vertices;
         let under: BTreeMap<u64, f64> = ix
             .within(self, centre, radius)
@@ -344,26 +444,7 @@ impl Mesh {
         if under.is_empty() {
             return Ok(0);
         }
-        // Vertex normals, summed over faces in ascending order as
-        // `normals_at` does.
-        let mut sums: BTreeMap<u64, V3> = under.keys().map(|v| (*v, [0.0; 3])).collect();
-        for face in ix.faces_of(under.keys()) {
-            let corners = &self.model.faces[&face];
-            let points: Vec<V3> = corners
-                .iter()
-                .filter_map(|c| self.model.vertices.get(c).copied())
-                .collect();
-            let n = newell(&points);
-            for c in corners {
-                if let Some(s) = sums.get_mut(c) {
-                    *s = add(*s, n);
-                }
-            }
-        }
-        let normals: BTreeMap<u64, V3> = sums
-            .into_iter()
-            .filter_map(|(v, n)| unit(n).map(|u| (v, u)))
-            .collect();
+        let normals = indexed_normals(self, ix, &under.keys().copied().collect());
         let points: Vec<V3> = under.keys().map(|v| self.model.vertices[v]).collect();
         let mid = centroid(&points);
         let mean_normal =
@@ -387,6 +468,7 @@ impl Mesh {
                     ),
                     Brush::Pinch => scale(flat_toward(p), (strength / radius).min(1.0) * w),
                     Brush::Grab => scale(delta, *w),
+                    Brush::Clay | Brush::ClayStrips | Brush::Mask => [0.0; 3],
                     Brush::Crease => add(
                         scale(flat_toward(p), 0.5 * (strength / radius).min(1.0) * w),
                         scale(mean_normal, -strength * w),

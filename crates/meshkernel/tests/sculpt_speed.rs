@@ -86,3 +86,37 @@ fn a_lid_batch_on_52k_vertices_is_quick() {
         mesh.model.vertices.len()
     );
 }
+
+/// About 200k vertices: the head voxel-remeshed at about 1.5 mm.
+fn denser() -> Mesh {
+    let mut mesh = primitives::uv_sphere(0.1, 32, 24).unwrap_or_default();
+    let _ = mesh.subdivide(4, &[]);
+    mesh
+}
+
+#[test]
+#[ignore = "timing: run with --ignored --nocapture in release"]
+fn a_batch_on_200k_vertices_is_quick() {
+    let built = Instant::now();
+    let mut mesh = denser();
+    eprintln!("built {} vertices in {:.2} s", mesh.model.vertices.len(), built.elapsed().as_secs_f64());
+    let mut strokes = batch();
+    for kind in [Brush::Clay, Brush::ClayStrips, Brush::Mask] {
+        strokes.push(Stroke { kind, radius: 0.006, strength: [0.0008, 0.0008], ..strokes[0].clone() });
+    }
+    for stroke in strokes {
+        let one = Instant::now();
+        let dabs = mesh.brush_stroke(&stroke).map_or(0, |(d, _)| d);
+        eprintln!("{:?}: {dabs} dabs, {:.3} s", stroke.kind, one.elapsed().as_secs_f64());
+    }
+}
+
+#[test]
+#[ignore = "timing: run with --ignored --nocapture in release"]
+fn a_refined_stroke_on_200k_vertices_is_quick() {
+    let mut mesh = denser();
+    let stroke = Stroke { kind: Brush::ClayStrips, radius: 0.006, strength: [0.0008, 0.0008], ..batch()[0].clone() };
+    let one = Instant::now();
+    let done = mesh.brush_stroke_refined(&stroke, 0.0008);
+    eprintln!("refined clay strips: {done:?}, {:.3} s", one.elapsed().as_secs_f64());
+}
