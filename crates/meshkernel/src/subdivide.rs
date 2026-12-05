@@ -136,6 +136,14 @@ impl Mesh {
         for (vertex, point) in &moved {
             self.model.vertices.insert(*vertex, *point);
         }
+        // A part keeps the new points inside it: an edge point whose two ends
+        // are in it and a face point whose corners all are.
+        for part in self.parts.values_mut() {
+            let edge_ids = edge_vertex.iter().filter(|((a, b), _)| part.vertices.contains(a) && part.vertices.contains(b)).map(|(_, id)| *id);
+            let face_ids = faces.iter().zip(&face_vertex).filter(|((_, c), _)| c.iter().all(|v| part.vertices.contains(v))).map(|(_, id)| *id);
+            let added: Vec<u64> = edge_ids.chain(face_ids).collect();
+            part.vertices.extend(added);
+        }
         let old_uvs = std::mem::take(&mut self.model.uvs);
         for (at, (id, corners)) in faces.iter().enumerate() {
             self.model.faces.remove(id);

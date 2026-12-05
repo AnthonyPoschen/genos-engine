@@ -164,6 +164,76 @@ impl Mesh {
         self.smooth_selection_as(factor, repeat, SmoothMode::Laplacian)
     }
 
+    /// Smooth the selection until relief narrower than `scale` (world
+    /// units) is gone and broader forms stay. `scale` is a wavelength: the
+    /// distance from one band or bump to the next. Returns the steps taken.
+    ///
+    /// Laplacian takes as many steps of 0.5 as cut a wave `scale` long to
+    /// a twentieth (up to 5000), and shrinks broad forms as it goes. Taubin
+    /// here keeps the volume a different way from its per-step back pass,
+    /// which leaves any wave longer than about nine edges as it found it
+    /// (its pass band is fixed at 0.1): the same smoothing `S` is run, then
+    /// what it took away is smoothed by `S` and given back, `2S − S²`. Broad
+    /// forms, which `S` barely touches, come back almost whole; waves under
+    /// the scale, which `S` cuts to a twentieth, come back at a tenth.
+    ///
+    /// # Errors
+    /// A scale that is not positive or not above two edges, nothing
+    /// selected, or relax (which moves along the surface only and removes
+    /// no relief).
+    pub fn smooth_selection_to_scale(
+        &mut self,
+        scale: f64,
+        mode: SmoothMode,
+    ) -> Result<u32, String> {
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err("scale is a world distance above zero".into());
+        }
+        if mode == SmoothMode::Relax {
+            return Err("relax moves along the surface and removes no relief; use taubin or laplacian with scale".into());
+        }
+        if self.selection.vertices.is_empty() {
+            return Err("nothing is selected".into());
+        }
+        let edge = self.mean_edge().max(1e-12);
+        let edges_per_wave = scale / edge;
+        if edges_per_wave < 2.0 {
+            return Err(format!(
+                "scale {scale} is under two edges ({edge:.5} each): nothing that fine to smooth"
+            ));
+        }
+        // The per-step pull on a wave that many edges long, when half a
+        // vertex's neighbours lie across it.
+        let pull = (1.0 - (std::f64::consts::TAU / edges_per_wave).cos()) / 2.0;
+        let keep = 1.0 - 0.5 * pull;
+        let mut steps = 1u32;
+        while steps < 5000 && keep.powf(f64::from(steps)) > 0.05 {
+            steps += 1;
+        }
+        let grid = Grid::of(self);
+        let start: Vec<V3> = grid.ids.iter().map(|v| self.model.vertices[v]).collect();
+        let smooth = grid.smoothed(&start, steps);
+        let result = if mode == SmoothMode::Taubin {
+            let lost: Vec<V3> = start
+                .iter()
+                .zip(&smooth)
+                .map(|(a, b)| sub(*a, *b))
+                .collect();
+            let back = grid.smoothed(&lost, steps);
+            smooth.iter().zip(&back).map(|(a, b)| add(*a, *b)).collect()
+        } else {
+            smooth
+        };
+        // The mask scales the whole change, not each step: over thousands
+        // of steps a vertex left a tenth free would otherwise end up as
+        // smoothed as a free one.
+        for &(i, free) in &grid.moving {
+            let blended = add(start[i], crate::vec3::scale(sub(result[i], start[i]), free));
+            self.model.vertices.insert(grid.ids[i], blended);
+        }
+        Ok(steps)
+    }
+
     /// [`Mesh::smooth_selection`] as plain Laplacian, relax (along the
     /// surface only: each step's part along the vertex normal is taken out)
     /// or Taubin (each step followed by a back step that keeps the volume).
@@ -247,5 +317,95 @@ impl Mesh {
             }
         }
         Ok(())
+    }
+}
+
+impl Mesh {
+    /// `values` after `steps` Laplacian steps of 0.5 over the selection's
+    /// edges (as [`Mesh::smooth_selection_to_scale`] smooths positions).
+    pub(crate) fn smoothed_values(
+        &self,
+        values: &BTreeMap<u64, f64>,
+        steps: u32,
+    ) -> BTreeMap<u64, f64> {
+        let grid = Grid::of(self);
+        let field: Vec<V3> = grid
+            .ids
+            .iter()
+            .map(|v| [values.get(v).copied().unwrap_or(0.0), 0.0, 0.0])
+            .collect();
+        let out = grid.smoothed(&field, steps);
+        grid.ids
+            .iter()
+            .zip(out)
+            .filter(|(v, _)| values.contains_key(v))
+            .map(|(v, p)| (*v, p[0]))
+            .collect()
+    }
+}
+
+/// The selection's smoothing topology on index arrays, for the thousands
+/// of steps a scale needs.
+struct Grid {
+    ids: Vec<u64>,
+    around: Vec<Vec<usize>>,
+    /// Selected, not on an open edge, and how free the mask leaves it.
+    moving: Vec<(usize, f64)>,
+}
+
+impl Grid {
+    fn of(mesh: &Mesh) -> Self {
+        let ids: Vec<u64> = mesh.model.vertices.keys().copied().collect();
+        let at: BTreeMap<u64, usize> = ids.iter().enumerate().map(|(i, v)| (*v, i)).collect();
+        let mut uses: BTreeMap<[u64; 2], usize> = BTreeMap::new();
+        for corners in mesh.model.faces.values() {
+            for (i, &a) in corners.iter().enumerate() {
+                let b = corners[(i + 1) % corners.len()];
+                *uses.entry(if a < b { [a, b] } else { [b, a] }).or_insert(0) += 1;
+            }
+        }
+        let mut around: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
+        let mut open = vec![false; ids.len()];
+        for (e, n) in &uses {
+            let (Some(&a), Some(&b)) = (at.get(&e[0]), at.get(&e[1])) else {
+                continue;
+            };
+            around[a].push(b);
+            around[b].push(a);
+            if *n == 1 {
+                open[a] = true;
+                open[b] = true;
+            }
+        }
+        let moving = mesh
+            .selection
+            .vertices
+            .iter()
+            .filter_map(|v| at.get(v).map(|i| (*i, mesh.freedom(*v))))
+            .filter(|(i, free)| !open[*i] && !around[*i].is_empty() && *free > 0.0)
+            .collect();
+        Self {
+            ids,
+            around,
+            moving,
+        }
+    }
+
+    /// `field` after `steps` Laplacian steps of 0.5 on the moving vertices.
+    fn smoothed(&self, field: &[V3], steps: u32) -> Vec<V3> {
+        let mut now = field.to_vec();
+        let mut next = now.clone();
+        for _ in 0..steps {
+            for &(i, _) in &self.moving {
+                let near = &self.around[i];
+                let sum = near.iter().fold([0.0; 3], |a, j| add(a, now[*j]));
+                let mean = scale(sum, 1.0 / crate::reference::count(near.len()));
+                next[i] = add(now[i], scale(sub(mean, now[i]), 0.5));
+            }
+            for &(i, _) in &self.moving {
+                now[i] = next[i];
+            }
+        }
+        now
     }
 }

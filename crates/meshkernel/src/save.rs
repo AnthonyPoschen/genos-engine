@@ -145,11 +145,60 @@ fn mesh_value(mesh: &Mesh) -> Value {
             ("references".to_owned(), array(references)),
             ("multires".to_owned(), multires),
             ("mask".to_owned(), mask_value(mesh)),
+            ("checkpoints".to_owned(), checkpoints_value(mesh)),
+            ("current_checkpoint".to_owned(), current_value(mesh)),
             ("next_vertex".to_owned(), id(mesh.next_vertex)),
             ("next_face".to_owned(), id(mesh.next_face)),
         ]);
     }
     out
+}
+
+fn current_value(mesh: &Mesh) -> Value {
+    mesh.current_checkpoint.as_deref().map_or(Value::Null, string)
+}
+
+/// The checkpoints: each one's log entry and its snapshot.
+fn checkpoints_value(mesh: &Mesh) -> Value {
+    array(
+        mesh.checkpoints
+            .iter()
+            .map(|(name, c)| {
+                object([
+                    ("name", string(name)),
+                    ("parent", c.parent.as_deref().map_or(Value::Null, string)),
+                    ("note", string(&c.note)),
+                    ("score", c.score.map_or(Value::Null, float)),
+                    ("order", id(c.order)),
+                    ("mesh", mesh_value(&c.mesh)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// The checkpoints, absent from files saved before they were kept.
+fn checkpoints_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
+    if value.get("checkpoints").is_some() {
+        for c in list(value, "checkpoints")? {
+            let optional = |key: &str| c.get(key).and_then(Value::as_str).map(str::to_owned);
+            mesh.checkpoints.insert(
+                text(c, "name")?,
+                crate::checkpoint::Checkpoint {
+                    mesh: Box::new(mesh_from(c.get("mesh").ok_or("a checkpoint has no mesh")?)?),
+                    parent: optional("parent"),
+                    note: optional("note").unwrap_or_default(),
+                    score: c.get("score").and_then(Value::as_f64),
+                    order: c.get("order").map_or(Ok(0), whole)?,
+                },
+            );
+        }
+    }
+    mesh.current_checkpoint = value
+        .get("current_checkpoint")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Ok(())
 }
 
 fn mask_value(mesh: &Mesh) -> Value {
@@ -513,6 +562,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
         }),
     };
     mask_from(value, mesh)?;
+    checkpoints_from(value, mesh)?;
     mesh.next_vertex = value.get("next_vertex").map_or(Ok(1), whole)?;
     mesh.next_face = value.get("next_face").map_or(Ok(1), whole)?;
     Ok(())

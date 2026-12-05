@@ -93,6 +93,10 @@ pub enum Pivot {
 pub struct Proportional {
     pub radius: f64,
     pub falloff: Falloff,
+    /// Reach only vertices joined to the selection by edges (the default),
+    /// so a separate part close by (an eyeball under a socket being moved)
+    /// stays put; false reaches every vertex within the radius.
+    pub connected: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -765,6 +769,28 @@ impl Mesh {
         }
     }
 
+    /// Every vertex joined to the selection through edges.
+    fn linked_to_selection(&self) -> BTreeSet<u64> {
+        let mut around: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for corners in self.model.faces.values() {
+            for (i, &a) in corners.iter().enumerate() {
+                let b = corners[(i + 1) % corners.len()];
+                around.entry(a).or_default().push(b);
+                around.entry(b).or_default().push(a);
+            }
+        }
+        let mut seen: BTreeSet<u64> = self.selection.vertices.clone();
+        let mut queue: Vec<u64> = seen.iter().copied().collect();
+        while let Some(v) = queue.pop() {
+            for &u in around.get(&v).map_or(&[][..], Vec::as_slice) {
+                if seen.insert(u) {
+                    queue.push(u);
+                }
+            }
+        }
+        seen
+    }
+
     /// Move each selected vertex to `f(p)`; with proportional editing,
     /// unselected vertices within the radius move part of the way, by falloff.
     ///
@@ -789,8 +815,11 @@ impl Mesh {
             if prop.radius.is_nan() || prop.radius <= 0.0 {
                 return Err("the proportional radius is above zero".into());
             }
+            let reach = prop.connected.then(|| self.linked_to_selection());
             for (&id, &p) in &self.model.vertices {
-                if self.selection.vertices.contains(&id) {
+                if self.selection.vertices.contains(&id)
+                    || reach.as_ref().is_some_and(|r| !r.contains(&id))
+                {
                     continue;
                 }
                 let d = selected
@@ -798,7 +827,8 @@ impl Mesh {
                     .map(|(_, q)| length(sub(p, *q)))
                     .fold(f64::INFINITY, f64::min);
                 if d < prop.radius {
-                    let w = prop.falloff.weight(d / prop.radius);
+                    // The paint mask holds vertices the falloff reaches.
+                    let w = prop.falloff.weight(d / prop.radius) * self.freedom(id);
                     let target = f(p);
                     moves.push((id, add(p, scale(sub(target, p), w))));
                 }

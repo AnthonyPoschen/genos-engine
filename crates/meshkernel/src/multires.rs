@@ -102,6 +102,26 @@ pub struct Stroke {
     pub tip: crate::tip::Tip,
 }
 
+/// How much a stroke's centre line builds up per unit of dab strength:
+/// every dab within the radius adds its weight at that distance, so dabs
+/// `spacing × radius` apart stack to the sum of the tip's weights at
+/// 0, ±step, ±2·step and so on. A draw or inflate stroke raises its centre
+/// line by about strength × this; dividing a wanted height by it gives a
+/// stroke whose height does not depend on the spacing.
+#[must_use]
+pub fn build_up(spacing: f64, tip: &crate::tip::Tip) -> f64 {
+    if !(spacing.is_finite() && spacing > 0.0) {
+        return 1.0;
+    }
+    let mut sum = tip.weight(0.0, 1.0).unwrap_or(0.0);
+    let mut k = 1.0;
+    while k * spacing < 1.0 {
+        sum += 2.0 * tip.weight(k * spacing, 1.0).unwrap_or(0.0);
+        k += 1.0;
+    }
+    sum.max(1e-12)
+}
+
 impl Mesh {
     fn without_multires(&self) -> Mesh {
         let mut copy = self.clone();
@@ -230,14 +250,16 @@ impl Mesh {
                     }
                 };
                 if fresh.model.faces != other.model.faces {
-                    *self = current;
+                    let (high, fresh_rest) = reproject(&other, &rest, fresh);
+                    *self = high;
+                    self.references = references;
                     self.multires = Some(Multires {
                         levels,
-                        active: Level::Low,
-                        other,
-                        rest,
+                        active: level,
+                        other: Box::new(current),
+                        rest: fresh_rest,
                     });
-                    return Err("the low mesh's faces changed since the sculpt level was made, so its detail no longer lines up; undo the topology edit, or multires_apply and add a new level".into());
+                    return self.multires_info().ok_or_else(|| "no multires".into());
                 }
                 let mut high = (*other).clone();
                 for (id, p) in &mut high.model.vertices {
@@ -402,8 +424,7 @@ impl Mesh {
                     }
                     None => at,
                 };
-                touched += self
-                    .brush_indexed(
+                touched += self.brush_indexed(
                     &mut index,
                     (stroke.kind, c, stroke.radius, strength, delta),
                     &stroke.tip,
@@ -413,6 +434,27 @@ impl Mesh {
         }
         Ok((applied, touched))
     }
+}
+
+/// The sculpted detail carried onto a sculpt level rebuilt after the low
+/// mesh's topology changed. Plain subdivision puts an unchanged region's
+/// vertices exactly where it did before, so each new vertex whose rest
+/// position matches an old one, bit for bit, takes that vertex's offset;
+/// the rest (a new part, or the ring around an edit) start unsculpted.
+fn reproject(old: &Mesh, old_rest: &BTreeMap<u64, V3>, fresh: Mesh) -> (Mesh, BTreeMap<u64, V3>) {
+    let bits = |p: &V3| [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()];
+    let offsets: BTreeMap<[u64; 3], V3> = old_rest
+        .iter()
+        .filter_map(|(id, r)| old.model.vertices.get(id).map(|p| (bits(r), sub(*p, *r))))
+        .collect();
+    let rest = fresh.model.vertices.clone();
+    let mut high = fresh;
+    for p in high.model.vertices.values_mut() {
+        if let Some(offset) = offsets.get(&bits(p)) {
+            *p = add(*p, *offset);
+        }
+    }
+    (high, rest)
 }
 
 fn unreachable_info(levels: usize) -> Info {

@@ -21,6 +21,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::vec3::{add, dot, length, scale, sub, unit, V3};
 use crate::Mesh;
 
+/// The organic profile's limit on band relief, degrees.
+const BAND_ORGANIC: f64 = 0.6;
+
 /// Thresholds for one kind of asset.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Profile {
@@ -35,13 +38,20 @@ pub struct Profile {
     pub max_bumps: usize,
     /// Long runs (ridges) are allowed: creases and panel lines are meant.
     pub lines_allowed: bool,
+    /// Band relief (degrees) over this makes a stripe; reported with the
+    /// relief's 95th percentile, which a single broad form also raises.
+    pub band_p95_degrees: f64,
+    /// At most this many banded regions: three or more long stripes side
+    /// by side, parallel, proud and sunk in turn, as rows of strokes leave
+    /// them. One fold (a jaw line, a brow) is two stripes and never counts.
+    pub max_bands: usize,
 }
 
 impl Profile {
     /// # Errors
     /// An unknown profile name.
     pub fn named(name: &str) -> Result<Self, String> {
-        let make = |rough, p95, ridges, crescents, bumps, lines| Self {
+        let make = |rough, p95, ridges, crescents, bumps, lines, bands, banded| Self {
             name: name.to_owned(),
             rough_degrees: rough,
             p95_degrees: p95,
@@ -49,11 +59,22 @@ impl Profile {
             max_crescents: crescents,
             max_bumps: bumps,
             lines_allowed: lines,
+            band_p95_degrees: bands,
+            max_bands: banded,
         };
         match name {
-            "organic" => Ok(make(3.0, 1.5, 0, 0, 2, false)),
-            "stylised" => Ok(make(6.0, 3.0, 4, 1, 6, false)),
-            "hard_surface" => Ok(make(10.0, 45.0, usize::MAX, usize::MAX, 4, true)),
+            "organic" => Ok(make(3.0, 1.5, 0, 0, 2, false, BAND_ORGANIC, 0)),
+            "stylised" => Ok(make(6.0, 3.0, 4, 1, 6, false, 2.0 * BAND_ORGANIC, 1)),
+            "hard_surface" => Ok(make(
+                10.0,
+                45.0,
+                usize::MAX,
+                usize::MAX,
+                4,
+                true,
+                90.0,
+                usize::MAX,
+            )),
             other => Err(format!(
                 "profile is organic, stylised or hard_surface, not {other}"
             )),
@@ -80,6 +101,10 @@ pub struct Scope {
     /// score as relief. Use it on broad skin (a cranium, cheeks), scoped
     /// away from the features.
     pub laplacian: bool,
+    /// The wavelength of slow bands to look for (world units; 0: 14% of the
+    /// mesh's size). Bands are relief against a copy smoothed at this
+    /// scale, which keeps the form ([`Mesh::smooth_selection_to_scale`]).
+    pub band_scale: f64,
 }
 
 /// One fault: what, where, and how bad.
@@ -107,12 +132,30 @@ pub struct Report {
     pub ridges: usize,
     pub crescents: usize,
     pub bumps: usize,
+    pub band_scale: f64,
+    pub band_p95_degrees: f64,
+    pub band_max_degrees: f64,
+    /// Banded regions found (each three or more parallel stripes).
+    pub bands: usize,
     pub pass: bool,
     /// Worst first, at most 12.
     pub faults: Vec<Fault>,
 }
 
+struct Bands {
+    scale: f64,
+    p95: f64,
+    max: f64,
+    of: BTreeMap<u64, f64>,
+}
+
 struct Shape {
+    axis: V3,
+    /// The normal of the best-fit plane: for a ring, its axis.
+    thin: V3,
+    /// A closed loop round a hole (a band right round a limb or a head):
+    /// no point near its centre.
+    ring: bool,
     length: f64,
     width: f64,
     sagitta: f64,
@@ -135,6 +178,14 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 
 /// Principal direction, length along it, width across it, and how far the
 /// middle third bows off the line through the end thirds.
+fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
 fn shape(points: &[V3]) -> Shape {
     let n = crate::reference::count(points.len().max(1));
     let centre = scale(points.iter().fold([0.0; 3], |a, p| add(a, *p)), 1.0 / n);
@@ -152,6 +203,23 @@ fn shape(points: &[V3]) -> Shape {
         let next = [dot(cov[0], axis), dot(cov[1], axis), dot(cov[2], axis)];
         axis = unit(next).unwrap_or([1.0, 0.0, 0.0]);
     }
+    let big = dot(axis, [dot(cov[0], axis), dot(cov[1], axis), dot(cov[2], axis)]);
+    let rest: Vec<V3> = (0..3)
+        .map(|i| {
+            let row = cov[i];
+            sub(row, scale(axis, big * axis[i]))
+        })
+        .collect();
+    let mut second = unit(cross(axis, [0.3, 1.0, 0.5])).unwrap_or([0.0, 1.0, 0.0]);
+    for _ in 0..40 {
+        let next = [dot(rest[0], second), dot(rest[1], second), dot(rest[2], second)];
+        let next = sub(next, scale(axis, dot(next, axis)));
+        second = unit(next).unwrap_or(second);
+    }
+    let thin = unit(cross(axis, second)).unwrap_or([0.0, 0.0, 1.0]);
+    let spread: Vec<f64> = points.iter().map(|p| length(sub(*p, centre))).collect();
+    let mean_spread = spread.iter().sum::<f64>() / n;
+    let ring = points.len() >= 12 && spread.iter().copied().fold(f64::INFINITY, f64::min) > 0.5 * mean_spread;
     let along: Vec<f64> = points.iter().map(|p| dot(sub(*p, centre), axis)).collect();
     let (lo, hi) = along
         .iter()
@@ -194,6 +262,9 @@ fn shape(points: &[V3]) -> Shape {
         length(sub(off, scale(dir, dot(off, dir))))
     };
     Shape {
+        axis,
+        thin,
+        ring,
         length: hi - lo,
         width,
         sagitta,
@@ -273,6 +344,66 @@ impl Mesh {
             .map(|(v, r)| {
                 let relief = r - trend.get(v).copied().unwrap_or(0.0);
                 (*v, (relief.abs() / half).atan().to_degrees())
+            })
+            .collect()
+    }
+
+    /// The default band scale: 14% of the bounding-box diagonal.
+    #[must_use]
+    pub fn default_band_scale(&self) -> f64 {
+        self.default_quality_scale() / 0.04 * 0.14
+    }
+
+    /// Band relief per vertex, as a slope in degrees: the surface against a
+    /// copy smoothed below the wavelength `scale` (0: the default) in a way
+    /// that keeps broad forms ([`Mesh::smooth_selection_to_scale`] with
+    /// Taubin), so what is left is the slow waves a stroke row or a sweep
+    /// leaves; `atan(|r| / (scale / 2))`.
+    #[must_use]
+    pub fn band_relief(&self, scale_of: f64) -> BTreeMap<u64, f64> {
+        self.band_relief_signed(scale_of)
+            .into_iter()
+            .map(|(v, d)| (v, d.abs()))
+            .collect()
+    }
+
+    /// [`Mesh::band_relief`] with its sign: above 0 stands proud of the
+    /// smoothed copy, below 0 sinks into it.
+    #[must_use]
+    pub fn band_relief_signed(&self, scale_of: f64) -> BTreeMap<u64, f64> {
+        let scale_of = if scale_of > 0.0 {
+            scale_of
+        } else {
+            self.default_band_scale()
+        };
+        let mut low = self.clone();
+        low.mask.clear();
+        low.selection.vertices = low.model.vertices.keys().copied().collect();
+        let Ok(steps) = low.smooth_selection_to_scale(scale_of, crate::SmoothMode::Taubin) else {
+            return BTreeMap::new();
+        };
+        let all: BTreeSet<u64> = self.model.vertices.keys().copied().collect();
+        let there = low.normals_at(&all);
+        let half = (scale_of * 0.5).max(1e-12);
+        let signed: BTreeMap<u64, f64> = all
+            .iter()
+            .filter_map(|v| {
+                let n = there.get(v)?;
+                Some((
+                    *v,
+                    dot(sub(self.model.vertices[v], low.model.vertices[v]), *n),
+                ))
+            })
+            .collect();
+        // What the copy lost evenly over a broad curve (a sphere's slight
+        // shrink) is slow; it is smoothed out of the residual the same way,
+        // leaving the waves.
+        let trend = low.smoothed_values(&signed, steps);
+        signed
+            .iter()
+            .map(|(v, r)| {
+                let relief = r - trend.get(v).copied().unwrap_or(0.0);
+                (*v, (relief / half).atan().to_degrees())
             })
             .collect()
     }
@@ -388,11 +519,20 @@ impl Mesh {
             w(b).total_cmp(&w(a))
         });
         faults.truncate(12);
+        let bands = self.bands_in(scope, &inside);
+        let banding = self.band_faults(&bands.of, profile.band_p95_degrees, bands.scale);
+        let band_count = banding.len();
+        if !profile.lines_allowed {
+            faults.extend(banding);
+            faults.truncate(12);
+        }
+        let (band_scale, band_p95_degrees, band_max) = (bands.scale, bands.p95, bands.max);
         let p95_degrees = quantile(&sorted, 0.95);
         let pass = p95_degrees <= profile.p95_degrees
             && (profile.lines_allowed
                 || (ridges <= profile.max_ridges && crescents <= profile.max_crescents))
-            && bumps <= profile.max_bumps;
+            && bumps <= profile.max_bumps
+            && (profile.lines_allowed || band_count <= profile.max_bands);
         Report {
             profile: profile.clone(),
             measured,
@@ -403,9 +543,131 @@ impl Mesh {
             ridges,
             crescents,
             bumps,
+            band_scale,
+            band_p95_degrees,
+            band_max_degrees: band_max,
+            bands: band_count,
             pass,
             faults,
         }
+    }
+
+    /// Band relief at the scope's band scale, inside the scope.
+    fn bands_in(&self, scope: &Scope, inside: &dyn Fn(&u64) -> bool) -> Bands {
+        let scale = if scope.band_scale > 0.0 {
+            scope.band_scale
+        } else {
+            self.default_band_scale()
+        };
+        let of: BTreeMap<u64, f64> = self
+            .band_relief_signed(scale)
+            .into_iter()
+            .filter(|(v, _)| inside(v))
+            .collect();
+        let mut sorted: Vec<f64> = of.values().map(|d| d.abs()).collect();
+        sorted.sort_by(f64::total_cmp);
+        Bands {
+            scale,
+            p95: quantile(&sorted, 0.95),
+            max: sorted.last().copied().unwrap_or(0.0),
+            of,
+        }
+    }
+
+    /// Banded regions: stripes are runs of 20 or more vertices whose
+    /// relief is over `over` degrees proud, or under −`over` sunk, and at
+    /// least 2.5 times as long as wide, or closed rings (a band right round
+    /// a limb or a head). Stripes of opposite sign, parallel
+    /// (axes within about 35°) and within 1.5 × `scale` of each other are
+    /// neighbours; a chain of three or more is one banded region, the way
+    /// rows of strokes leave them. Biggest first, at most 6.
+    fn band_faults(&self, signed: &BTreeMap<u64, f64>, over: f64, scale_of: f64) -> Vec<Fault> {
+        let mut stripes: Vec<(bool, Shape, usize, f64)> = Vec::new();
+        for (proud, sign) in [(true, 1.0), (false, -1.0)] {
+            let hot: BTreeSet<u64> = signed
+                .iter()
+                .filter(|(_, d)| **d * sign > over)
+                .map(|(v, _)| *v)
+                .collect();
+            for g in self.groups(&hot) {
+                if g.len() < 20 {
+                    continue;
+                }
+                let points: Vec<V3> = g.iter().map(|v| self.model.vertices[v]).collect();
+                let s = shape(&points);
+                if s.length < 2.5 * s.width && !s.ring {
+                    continue;
+                }
+                let peak = g
+                    .iter()
+                    .filter_map(|v| signed.get(v))
+                    .map(|d| d.abs())
+                    .fold(0.0, f64::max);
+                stripes.push((proud, s, g.len(), peak));
+            }
+        }
+        let near = |a: usize, b: usize| {
+            let (sa, x, _, _) = &stripes[a];
+            let (sb, y, _, _) = &stripes[b];
+            let parallel = if x.ring && y.ring {
+                dot(x.thin, y.thin).abs() > 0.8
+            } else {
+                dot(x.axis, y.axis).abs() > 0.8
+            };
+            sa != sb && parallel && length(sub(x.centre, y.centre)) < 1.5 * scale_of
+        };
+        let mut seen = vec![false; stripes.len()];
+        let mut out = Vec::new();
+        for start in 0..stripes.len() {
+            if seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            let mut chain = vec![start];
+            let mut k = 0;
+            while k < chain.len() {
+                let from = chain[k];
+                for (other, done) in seen.iter_mut().enumerate() {
+                    if !*done && near(from, other) {
+                        *done = true;
+                        chain.push(other);
+                    }
+                }
+                k += 1;
+            }
+            if chain.len() < 3 {
+                continue;
+            }
+            let vertices: usize = chain.iter().map(|i| stripes[*i].2).sum();
+            let n = crate::reference::count(chain.len());
+            let at = scale(
+                chain
+                    .iter()
+                    .fold([0.0; 3], |a, i| add(a, stripes[*i].1.centre)),
+                1.0 / n,
+            );
+            out.push(Fault {
+                kind: "band",
+                at,
+                part: None,
+                vertices,
+                length: chain
+                    .iter()
+                    .map(|i| stripes[*i].1.length)
+                    .fold(0.0, f64::max),
+                peak_degrees: chain.iter().map(|i| stripes[*i].3).fold(0.0, f64::max),
+                severity: if chain.len() > 5 {
+                    "high"
+                } else if chain.len() > 3 {
+                    "med"
+                } else {
+                    "low"
+                },
+            });
+        }
+        out.sort_by_key(|f| std::cmp::Reverse(f.vertices));
+        out.truncate(6);
+        out
     }
 
     /// The connected runs of `rough` vertices, each in id order of discovery.
@@ -466,7 +728,7 @@ impl Mesh {
         now
     }
 
-    fn mean_edge(&self) -> f64 {
+    pub(crate) fn mean_edge(&self) -> f64 {
         let edges = self.all_edges();
         let total: f64 = edges
             .iter()
