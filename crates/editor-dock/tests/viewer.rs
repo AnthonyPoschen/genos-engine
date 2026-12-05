@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use genos_editor_dock::{Editor, EditorInput, EditorKey, MeshSource};
-use genos_scene::{Floor, MeshSnapshot, Model, Scene, SnapshotBone, SnapshotCheck, Vec3, DOCUMENT_SOURCE};
+use genos_scene::{Floor, MeshSnapshot, Model, Scene, SnapshotBone, SnapshotCheck, SnapshotClip, SnapshotPose, SnapshotSlot, Vec3, DOCUMENT_SOURCE};
 
 const VIEW: [f32; 2] = [1280.0, 720.0];
 /// The fake document is shared, so the tests that move it take turns.
@@ -62,10 +62,39 @@ fn snapshot(name: &str) -> Result<MeshSnapshot, String> {
             SnapshotCheck { name: "topology".into(), ok: at >= 2, detail: "boundary loops".into() },
             SnapshotCheck { name: "skin".into(), ok: true, detail: "ok".into() },
         ],
+        // One slot, "cover", worn as "lid" (face 0) or "cap" (face 1 when it exists).
+        slots: vec![SnapshotSlot { name: "cover".into(), order: 1, alternatives: vec!["lid".into(), "cap".into()], active: Some("lid".into()) }],
+        part_faces: [("lid".to_owned(), vec![0]), ("cap".to_owned(), if at >= 2 { vec![1] } else { Vec::new() })].into_iter().collect(),
+        clips: vec![SnapshotClip { name: "rise".into(), duration: 2.0 }],
+        ..MeshSnapshot::default()
     })
 }
 
-const SOURCE: MeshSource = MeshSource { names, revision, snapshot };
+/// The clip "rise" lifts every vertex and bone by its time in metres.
+fn pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, String> {
+    let rest = snapshot(name)?;
+    if clip != "rise" {
+        return Err(format!("{name} has no clip {clip}"));
+    }
+    let lift = |p: [f32; 3]| [p[0], p[1] + time, p[2]];
+    let bones = rest.bones.into_iter().map(|bone| SnapshotBone { head: lift(bone.head), tail: bone.tail.map(lift), ..bone }).collect();
+    Ok(SnapshotPose { positions: rest.positions.iter().copied().map(lift).collect(), bones })
+}
+
+fn files() -> Vec<String> {
+    vec!["saved/later.json".to_owned()]
+}
+
+/// Opening the saved file brings the document "later" into being.
+fn open_file(path: &str) -> Result<String, String> {
+    if path != "saved/later.json" {
+        return Err(format!("{path} is not a saved document"));
+    }
+    LATER.store(true, Ordering::SeqCst);
+    Ok("later".into())
+}
+
+const SOURCE: MeshSource = MeshSource { names, revision, snapshot, pose, files, open_file };
 
 fn model(name: &str, source: &str) -> Model {
     Model {
@@ -338,4 +367,87 @@ fn a_selected_bone_is_named_in_inspect() {
     assert_eq!(state.get("names").and_then(genos_json::Value::as_bool), Some(true));
     assert_eq!(state.get("selected_bone").and_then(genos_json::Value::as_str), Some("root"));
     assert!(editor.drive(r#"{"do":"viewer_view","selected_bone":"ghost"}"#).is_err());
+}
+
+fn text_of(state: &genos_json::Value, key: &str) -> Option<String> {
+    state.get(key).and_then(genos_json::Value::as_str).map(str::to_owned)
+}
+
+fn number_of(state: &genos_json::Value, key: &str) -> Option<f64> {
+    state.get(key).and_then(genos_json::Value::as_f64)
+}
+
+/// Press and release at `at`.
+fn click(editor: &mut Editor, at: [f32; 2], now_ms: u64) {
+    frame(editor, at, true, now_ms);
+    frame(editor, at, false, now_ms + 30);
+}
+
+#[test]
+fn the_slots_drawer_hides_a_slot_and_shows_another_alternative_without_editing_the_document() {
+    let _turn = turn();
+    REVISION.store(2, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    let shown = |editor: &Editor| number_of(&viewer(editor), "shown_faces");
+    assert_eq!(shown(&editor), Some(2.0), "of three faces, the cap the slot does not wear is hidden");
+    editor.drive(r#"{"do":"viewer_view","drawer":"slots"}"#).expect("drawer");
+    let renders = number_of(&viewer(&editor), "renders");
+    let row = editor.viewer_row_pixel("cover: lid").expect("the slot's row");
+    click(&mut editor, row, 0);
+    assert_eq!(shown(&editor), Some(1.0), "hiding the slot hides the lid it wears");
+    let _ = editor.paint();
+    assert_ne!(number_of(&viewer(&editor), "renders"), renders, "the fill is drawn again");
+    let cap = editor.viewer_row_pixel("( ) cap").expect("the cap's row");
+    click(&mut editor, cap, 100);
+    let state = viewer(&editor);
+    let slot = state.get("slots").and_then(genos_json::Value::as_array).and_then(|s| s.first()).cloned().expect("a slot");
+    assert_eq!(text_of(&slot, "wearing").as_deref(), Some("cap"));
+    assert_eq!(text_of(&slot, "active").as_deref(), Some("lid"), "the document still wears the lid");
+    assert_eq!(slot.get("shown").and_then(genos_json::Value::as_bool), Some(true), "picking an alternative shows the slot");
+    assert_eq!(shown(&editor), Some(2.0));
+    assert!(editor.drive(r#"{"do":"viewer_view","wear":{"cover":"hat"}}"#).is_err(), "only an alternative of the slot");
+}
+
+#[test]
+fn the_clips_drawer_plays_a_clip_and_a_held_time_poses_the_picture() {
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    editor.drive(r#"{"do":"viewer_view","drawer":"clips"}"#).expect("drawer");
+    let row = editor.viewer_row_pixel("rise").expect("the clip's row");
+    click(&mut editor, row, 0);
+    let state = viewer(&editor);
+    assert_eq!(text_of(&state, "clip").as_deref(), Some("rise"));
+    assert_eq!(state.get("playing").and_then(genos_json::Value::as_bool), Some(true));
+    editor.drive(r#"{"do":"viewer_view","clip":"rise","time":1.5,"play":false}"#).expect("hold");
+    let state = viewer(&editor);
+    assert_eq!(state.get("playing").and_then(genos_json::Value::as_bool), Some(false));
+    assert_eq!(number_of(&state, "time"), Some(1.5));
+    let centre_y = |editor: &Editor| viewer(editor).get("shown_centre").and_then(genos_json::Value::as_array).and_then(|c| c.get(1)).and_then(genos_json::Value::as_f64).expect("centre");
+    let renders = number_of(&viewer(&editor), "renders");
+    let _ = editor.paint();
+    assert_ne!(number_of(&viewer(&editor), "renders"), renders, "a new pose draws the fill again");
+    let lifted = centre_y(&editor);
+    editor.drive(r#"{"do":"viewer_view","clip":null}"#).expect("rest");
+    assert_eq!(viewer(&editor).get("clip"), Some(&genos_json::Value::Null));
+    assert!((lifted - centre_y(&editor) - 1.5).abs() < 1e-4, "held at 1.5 s the box is 1.5 m up: {lifted} against {}", centre_y(&editor));
+    assert!(editor.drive(r#"{"do":"viewer_view","clip":"jump"}"#).is_err(), "a clip the document does not have");
+}
+
+#[test]
+fn the_meshes_drawer_lists_open_and_saved_documents_and_opens_a_saved_one() {
+    let _turn = turn();
+    LATER.store(false, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.drive(r#"{"do":"open_browser"}"#).expect("browse");
+    let state = viewer(&editor);
+    assert_eq!(text_of(&state, "drawer").as_deref(), Some("meshes"));
+    let rows: Vec<String> = state.get("rows").and_then(genos_json::Value::as_array).expect("rows").iter().filter_map(genos_json::Value::as_str).map(str::to_owned).collect();
+    assert!(rows.iter().any(|r| r.trim() == "box") && rows.iter().any(|r| r.contains("saved/later.json")), "{rows:?}");
+    let row = editor.viewer_row_pixel("saved/later.json").expect("the saved row");
+    click(&mut editor, row, 0);
+    assert_eq!(editor.viewer_document(), Some("later"));
+    assert_eq!(text_of(&viewer(&editor), "drawer").as_deref(), Some("meshes"), "the drawer stays open on the next mesh");
 }

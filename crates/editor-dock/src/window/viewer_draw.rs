@@ -24,15 +24,16 @@ impl Editor {
     pub(super) fn paint_viewer(&mut self, content: Rect) -> (Vec<Paint>, Vec<Stroke>) {
         self.refresh_viewer();
         let documents = self.mesh_source.map_or(0, |source| (source.names)().len());
+        let drawer_rows = self.drawer_rows();
         let Some(viewer) = self.viewer.as_mut() else { return (Vec::new(), Vec::new()) };
-        let layout = Layout::new(content, documents, viewer.more, viewer.checks_open);
-        let shaded = if viewer.solid && !viewer.snapshot.faces.is_empty() { viewer.solid_paints(layout.area).to_vec() } else { Vec::new() };
+        let layout = Layout::new(content, documents, viewer.more, viewer.checks_open, drawer_rows.len());
+        let shaded = if viewer.solid && !viewer.shown.faces.is_empty() { viewer.solid_paints(layout.area).to_vec() } else { Vec::new() };
         let depth = viewer.shade_depth();
         let mut bone_paints = Vec::new();
         let mut bone_strokes = Vec::new();
         let picture = viewer.camera.picture(layout.area.w, layout.area.h);
         if viewer.overlays.bones {
-            let (paints, dashes) = super::viewer_bones::draw(&viewer.snapshot, &picture, layout.area, viewer.focus(), depth);
+            let (paints, dashes) = super::viewer_bones::draw(&viewer.shown, &picture, layout.area, viewer.focus(), depth);
             bone_paints = paints;
             bone_strokes = dashes
                 .into_iter()
@@ -42,7 +43,8 @@ impl Editor {
         let viewer = &*viewer;
         let mut rects = Vec::new();
         paint_frame(&mut rects, viewer, &layout, &shaded, &bone_paints);
-        let mut strokes = if viewer.error.is_none() || !viewer.snapshot.positions.is_empty() { mesh_strokes(viewer, layout.area) } else { Vec::new() };
+        paint_drawer(&mut rects, &layout, &drawer_rows);
+        let mut strokes = if viewer.error.is_none() || !viewer.shown.positions.is_empty() { mesh_strokes(viewer, layout.area) } else { Vec::new() };
         strokes.extend(bone_strokes);
         (rects, strokes)
     }
@@ -59,7 +61,8 @@ fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout, shaded:
     let snapshot = &viewer.snapshot;
     let title_color = if viewer.fresh > 0 { AMBER } else { TEXT };
     let live = if viewer.fresh > 0 { format!("  updated x{}", viewer.updates) } else { String::new() };
-    let title = format!("{}  rev {}{live}", viewer.doc, snapshot.revision);
+    let playing = viewer.clip.as_ref().map_or(String::new(), |clip| format!("  {} {clip} {:.2} s", if viewer.playing { "playing" } else { "held" }, viewer.time));
+    let title = if viewer.doc.is_empty() { "Pick a mesh from the list".to_owned() } else { format!("{}  rev {}{live}{playing}", viewer.doc, snapshot.revision) };
     text(rects, &title, layout.title.x, layout.title.y + 3.0, title_color, layout.title.w);
     for (id, label, rect) in layout.buttons.iter().chain(layout.more.iter()) {
         let on = match *id {
@@ -71,6 +74,7 @@ fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout, shaded:
             "names" => viewer.names,
             "view" => viewer.more,
             "checks" => viewer.checks_open,
+            "meshes" | "slots" | "clips" => viewer.drawer.map(super::viewer_panels::Drawer::name) == Some(*id),
             _ => false,
         };
         if *id != "close" && layout.more.iter().any(|(more, _, _)| more == id) {
@@ -97,6 +101,21 @@ fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout, shaded:
     }
     names(rects, viewer, layout);
     let _ = (HOT, FRESH_FRAMES, FIELD, TITLE);
+}
+
+/// The open drawer: its panel and one row per line, the current choice lit.
+fn paint_drawer(rects: &mut Vec<Paint>, layout: &Layout, rows: &[super::viewer_panels::DrawerRow]) {
+    if layout.drawer.w <= 0.0 {
+        return;
+    }
+    fill(rects, layout.drawer, PANEL);
+    for (rect, line) in layout.rows.iter().zip(rows) {
+        if line.on {
+            fill(rects, *rect, SELECT);
+        }
+        let colour = if line.action.is_none() { DIM } else { TEXT };
+        text(rects, &line.label, rect.x + 6.0, rect.y + 2.0, colour, rect.w - 8.0);
+    }
 }
 
 fn tooltip(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout) {
@@ -126,7 +145,7 @@ fn names(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout) {
     }
     let picture = viewer.camera.picture(layout.area.w, layout.area.h);
     let mut items = Vec::new();
-    for (index, bone) in viewer.snapshot.bones.iter().enumerate() {
+    for (index, bone) in viewer.shown.bones.iter().enumerate() {
         let index = u32::try_from(index).unwrap_or(u32::MAX);
         let rank = if viewer.selected == Some(index) {
             0
@@ -232,7 +251,7 @@ fn at(index: u32) -> usize {
 
 fn mesh_strokes(viewer: &Viewer, area: Rect) -> Vec<Stroke> {
     let picture = viewer.camera.picture(area.w, area.h);
-    let snapshot = &viewer.snapshot;
+    let snapshot = &viewer.shown;
     let world = |at: usize| snapshot.positions.get(at).map(|p| Vec3::new(p[0], p[1], p[2]));
     let project = |point: Vec3, picture: &Picture| picture.project(point).map(|Pixel { x, y }| [area.x + x, area.y + y]);
     let mut strokes: Vec<Stroke> = Vec::new();
