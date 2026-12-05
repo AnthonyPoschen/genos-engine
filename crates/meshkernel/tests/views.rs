@@ -51,6 +51,7 @@ fn region(photo: &str) -> Region {
         details: Vec::new(),
         landmarks: BTreeMap::from([("top".to_owned(), [100.0, 50.0])]),
         outline: Some(StoredOutline { points: outline, extract: Value::Null, ignore: Vec::new() }),
+        marks: BTreeMap::new(),
     }
 }
 
@@ -151,4 +152,29 @@ fn overlay_blends_the_photo_over_the_render() {
     let orange = edges.chunks(3).filter(|c| c == &[255, 140, 0]).count();
     let cyan = edges.chunks(3).filter(|c| c == &[0, 230, 255]).count();
     assert!(orange > 50 && cyan > 50, "photo edges {orange}, mesh silhouette {cyan}");
+}
+
+/// Marks placed from the photo's landmarks sit on them, move with the
+/// surface (so compare reports the drift), and survive a voxel remesh.
+#[test]
+fn landmark_marks_follow_the_surface_and_a_remesh() {
+    let photo = disc_photo("disc-marks");
+    let mut mesh = sphere(0.5);
+    mesh.regions.insert("f".into(), region(&photo));
+    let placed = mesh.landmark_marks("f", None, true);
+    assert!(placed.as_ref().is_ok_and(|(p, m)| p.len() == 1 && m.is_empty()), "{placed:?}");
+    let Ok(c) = mesh.reference_compare(&mesh.regions["f"], 256, &[]) else { return };
+    let gap = c.landmarks[0].offset();
+    assert!(gap[0].hypot(gap[1]) < 0.05, "placed on the landmark: {gap:?}");
+    for p in mesh.model.vertices.values_mut() {
+        p[1] += 0.1;
+    }
+    let Ok(c) = mesh.reference_compare(&mesh.regions["f"], 256, &[]) else { return };
+    let gap = c.landmarks[0].offset();
+    assert!((gap[1] - 0.1).abs() < 0.01 && gap[0].abs() < 0.01, "the mark moved with the surface: {gap:?}");
+    let ask = genos_meshkernel::voxel_remesh::VoxelAsk { edge: 0.05, faces: std::collections::BTreeSet::new(), cap: true, relax: 3, part: None };
+    assert!(mesh.voxel_remesh(&ask).is_ok());
+    let v = mesh.regions["f"].marks["top"];
+    let p = mesh.model.vertices.get(&v).copied().unwrap_or([0.0; 3]);
+    assert!((p[1] - 0.6).abs() < 0.04, "the mark stays at the top: {p:?}");
 }

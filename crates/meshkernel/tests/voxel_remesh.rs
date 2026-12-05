@@ -42,6 +42,7 @@ fn a_sphere_remeshes_closed_even_and_on_its_surface() {
     assert!((volume - sphere).abs() / sphere < 0.05, "volume {volume} vs {sphere}");
     assert!((done.mean_edge - 0.05).abs() < 0.015, "edge {}", done.mean_edge);
     assert!(done.max_gap < 0.005, "on the old surface: {}", done.max_gap);
+    assert!(done.mean_gap > 1e-6, "the gap is measured from the old surface to the new: {}", done.mean_gap);
     let quads = mesh.model.faces.values().filter(|f| f.len() == 4).count();
     assert_eq!(quads, mesh.model.faces.len());
     for p in mesh.model.vertices.values() {

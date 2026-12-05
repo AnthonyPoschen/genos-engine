@@ -400,7 +400,24 @@ impl Mesh {
                 points[v] = index.nearest(moved).unwrap_or(moved);
             }
         }
-        let gaps: Vec<f64> = points.iter().map(|p| index.nearest(*p).map_or(0.0, |q| length(sub(q, *p)))).collect();
+        // How far the old surface is from the new: each old vertex to the
+        // nearest point on the new faces (the new points sit on the old
+        // surface by construction, so the other way round is always 0).
+        // A vertex more than four cells from any new face counts as four.
+        let fresh_tris: Vec<Tri> = quads.iter().flat_map(|q| [[points[q[0]], points[q[1]], points[q[2]]], [points[q[0]], points[q[2]], points[q[3]]]]).collect();
+        let fresh_index = TriGrid::new(fresh_tris, h);
+        let old_points: BTreeSet<u64> = faces.iter().flatten().copied().collect();
+        let gaps: Vec<f64> = old_points.iter().map(|v| {
+            let p = at(v);
+            fresh_index.nearest(p).map_or(4.0 * h, |q| length(sub(q, p)))
+        }).collect();
+        // Landmark marks on replaced vertices move to the nearest new one.
+        let moved_marks: Vec<(String, String, V3)> = self
+            .regions
+            .iter()
+            .flat_map(|(r, region)| region.marks.iter().filter(|(_, v)| old_points.contains(*v)).map(move |(n, v)| (r.clone(), n.clone(), *v)))
+            .filter_map(|(r, n, v)| self.model.vertices.get(&v).map(|p| (r, n, *p)))
+            .collect();
         let edges: Vec<f64> = edge_count.keys().map(|(a, b)| length(sub(points[*a], points[*b]))).collect();
         let mut fresh = Mesh::new();
         let used: BTreeSet<usize> = quads.iter().flatten().copied().collect();
@@ -416,6 +433,15 @@ impl Mesh {
         let removed = self.delete_faces(&chosen)?;
         let _ = removed;
         let change = self.append(&fresh);
+        for (r, n, p) in moved_marks {
+            let nearest = change.added_vertices.iter().copied().min_by(|a, b| {
+                let d = |v: &u64| self.model.vertices.get(v).map_or(f64::INFINITY, |q| length(sub(*q, p)));
+                d(a).total_cmp(&d(b))
+            });
+            if let (Some(region), Some(v)) = (self.regions.get_mut(&r), nearest) {
+                region.marks.insert(n, v);
+            }
+        }
         if let Some(name) = &ask.part {
             if self.parts.contains_key(name) {
                 self.part_add_vertices(name, &change.added_vertices)?;

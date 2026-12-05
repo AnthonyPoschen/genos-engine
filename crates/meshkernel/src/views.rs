@@ -441,6 +441,9 @@ impl Mesh {
     pub fn reference_compare(&self, region: &Region, size: usize, marks: &[(String, V3)]) -> Result<Compare, String> {
         let path = region.reference.as_deref().ok_or("the region has no reference image")?;
         let outline = region.outline.as_ref().ok_or("the region has no stored outline (outline_extract with store)")?;
+        // With no marks given, the region's own (`landmark_marks`).
+        let stored: Vec<(String, V3)> = region.marks.iter().filter_map(|(n, v)| Some((n.clone(), *self.model.vertices.get(v)?))).collect();
+        let marks = if marks.is_empty() { &stored[..] } else { marks };
         let dims = crate::trace::image_size(path)?;
         let camera = region_camera(region);
         let poly: Vec<[f64; 2]> = outline.points.iter().map(|p| crate::trace::pixel_to_view(region, dims, *p)).collect();
@@ -501,5 +504,49 @@ impl Compare {
                 _ => [30, 32, 38],
             })
             .collect()
+    }
+}
+
+/// Landmark marks placed: name and vertex.
+pub type Placed = Vec<(String, u64)>;
+
+impl Mesh {
+    /// Place `region`'s marks: each photo landmark (all, or those in
+    /// `names`) is cast through the region's camera onto the mesh, and the
+    /// hit face's corner nearest the hit becomes the landmark's vertex.
+    /// `clear` drops the old marks first. Returns the placed marks and the
+    /// landmarks whose ray missed the mesh.
+    ///
+    /// # Errors
+    /// No such region, or one with no reference image.
+    pub fn landmark_marks(&mut self, region: &str, names: Option<&[String]>, clear: bool) -> Result<(Placed, Vec<String>), String> {
+        let r = self.regions.get(region).ok_or_else(|| format!("no region {region}"))?;
+        let path = r.reference.as_deref().ok_or("the region has no reference image")?;
+        let dims = crate::trace::image_size(path)?;
+        let (mut placed, mut missed) = (Vec::new(), Vec::new());
+        for (name, px) in &r.landmarks {
+            if names.is_some_and(|list| !list.contains(name)) {
+                continue;
+            }
+            let at = crate::trace::pixel_to_view(r, dims, *px);
+            let hit = self.probe(at, r.yaw, r.pitch, r.center);
+            let vertex = hit.and_then(|h| {
+                let corners = self.model.faces.get(&h.face)?;
+                corners.iter().copied().min_by(|a, b| {
+                    let d = |v: &u64| self.model.vertices.get(v).map_or(f64::INFINITY, |p| length(sub(*p, h.point)));
+                    d(a).total_cmp(&d(b))
+                })
+            });
+            match vertex {
+                Some(v) => placed.push((name.clone(), v)),
+                None => missed.push(name.clone()),
+            }
+        }
+        let r = self.regions.get_mut(region).ok_or("no region")?;
+        if clear {
+            r.marks.clear();
+        }
+        r.marks.extend(placed.iter().cloned());
+        Ok((placed, missed))
     }
 }

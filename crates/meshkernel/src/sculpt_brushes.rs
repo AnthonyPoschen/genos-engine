@@ -76,15 +76,22 @@ pub(crate) fn clay_steps(
     let mut out = Vec::new();
     for c in cands {
         let local = sub(c.at, centre);
-        let distance = if strips {
+        // A strip's weight is the tip's falloff across the stroke times the
+        // square root of it along: a band whose sides fade with the tip
+        // instead of a square with a step at its edge, whose ends stay
+        // fuller so dabs along a path join up.
+        let weight = if strips {
             if dot(local, n).abs() > radius {
                 continue;
             }
-            dot(local, forward).abs().max(dot(local, side).abs())
+            match (tip.weight(dot(local, side).abs(), radius), tip.weight(dot(local, forward).abs(), radius)) {
+                (Some(across), Some(along)) => Some(across * along.sqrt()),
+                _ => None,
+            }
         } else {
-            length(local)
+            tip.weight(length(local), radius)
         };
-        let Some(w) = tip.weight(distance, radius) else {
+        let Some(w) = weight else {
             continue;
         };
         let w = w * c.free;

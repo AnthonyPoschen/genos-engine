@@ -83,6 +83,20 @@ pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("unmatched", array(c.unmatched.iter().map(|n| string(n.as_str())).collect())),
             ])
         }
+        "landmark_marks" => {
+            only(command, &["command", "region", "names", "clear"])?;
+            let name = text(command, "region")?.to_owned();
+            let names: Option<Vec<String>> = match command.get("names") {
+                None => None,
+                Some(v) => Some(v.as_array().ok_or("names is a list of landmark names")?.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect()),
+            };
+            let clear = command.get("clear").and_then(Value::as_bool) == Some(true);
+            let (placed, missed) = mesh.landmark_marks(&name, names.as_deref(), clear)?;
+            object([
+                ("placed", Value::Object(placed.into_iter().map(|(n, v)| (n, size(usize::try_from(v).unwrap_or(usize::MAX)))).collect())),
+                ("missed", array(missed.into_iter().map(string).collect())),
+            ])
+        }
         "voxel_remesh" => {
             only(command, &["command", "edge", "parts", "exclude_parts", "selection", "cap", "relax", "part"])?;
             let faces = scope_faces(mesh, command)?;

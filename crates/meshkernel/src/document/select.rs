@@ -116,6 +116,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 },
                 details: old.as_ref().map_or_else(Vec::new, |r| r.details.clone()),
                 landmarks: old.as_ref().map_or_else(std::collections::BTreeMap::new, |r| r.landmarks.clone()),
+                marks: old.as_ref().map_or_else(std::collections::BTreeMap::new, |r| r.marks.clone()),
                 outline: old.and_then(|r| r.outline),
             };
             if !(region.radius > 0.0 && region.radius.is_finite()) {
