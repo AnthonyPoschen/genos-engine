@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
-# The unit-tests job's cargo commands, scoped to the crates a change affects.
+# The unit-tests job's commands, scoped to the crates a change affects and
+# split into shards that run on separate runners.
 #
 # GE_AFFECTED_CRATES is "all" (or unset) for the full suite, or a
-# space-separated list of package names from scripts/ci-affected.py. "all"
-# runs exactly the commands the job ran before this script existed. A list
-# runs the same commands narrowed to those packages; a command whose packages
-# are all unaffected is not run. GE_DRY_RUN=1 prints the commands only.
+# space-separated list of package names from scripts/ci-affected.py.
+# GE_SHARD is "<index>/<total>" (default 1/1). Every test the suite selects
+# runs in exactly one shard: cargo-nextest's hash partition splits the
+# selected set, so a new test lands in a shard with no list to update. Only
+# the filter below excludes a test. Doctests (nextest does not run them) run
+# in shard 1. GE_DRY_RUN=1 prints the commands only.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
 affected=${GE_AFFECTED_CRATES:-all}
+shard=${GE_SHARD:-1/1}
+if ! [[ "$shard" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
+  echo "ci-unit-tests: GE_SHARD must be <index>/<total> with 1 <= index <= total, not '$shard'" >&2
+  exit 2
+fi
+index=${BASH_REMATCH[1]}
+
 if [[ "$affected" == none ]]; then
   echo "ci-unit-tests: no crate is affected; nothing to run"
   exit 0
@@ -28,62 +38,59 @@ has() {
   [[ "$affected" == all ]] || [[ " $affected " == *" $1 "* ]]
 }
 
+# --test-threads 1 keeps one lavapipe device alive at a time (16 GiB house
+# pods). A shard with no selected test passes.
+nextest=(cargo nextest run --locked --profile ci --partition "hash:$shard" --no-tests=pass)
+
 # GPU picture/reference integration tests in render, stress and debug take far
-# too long on lavapipe; run only their unit tests in the first command.
-# restir-ref's live estimator is the same loops in release below.
-gpu_excluded=(genos-render genos-stress genos-debug genos-restir-ref)
-
+# too long on lavapipe. Those crates run their unit tests and the whitelist
+# below. restir-ref runs in release (the live estimator is too slow in debug).
+# noise_gate has its own required job. The fog tests that live in
+# crates/debug/tests build and run as genos-fog-ref targets.
+gpu='package(=genos-render) | package(=genos-stress) | package(=genos-debug) | package(=genos-restir-ref)'
+# Whitelist. Most of these never open a device: CPU references, shader-source
+# lints, and CPU-side packing checks.
+allowed='((package(=genos-render) | package(=genos-stress) | package(=genos-debug)) & (kind(lib) | kind(bin)))'
+allowed+=' | (package(=genos-debug) & (binary(=fire_reference) | binary(=lighting_mcp)))'
+allowed+=' | (package(=genos-render) & (binary(=gpu_budget) | binary(=shader_loops) | binary(=particle_resident) | binary(=instance_stride)))'
+allowed+=' | (package(=genos-stress) & (binary(=lighting_ref_check) | binary(=lighting_ref_generate)))'
 # lifecycle_quit needs the built windowed binaries; the quit-gap job runs it.
-skip=(--skip every_binary_answers_pings_while_it_quits)
+# The cone gates run below with LP_NUM_THREADS=1.
+filter="((not ($gpu)) | $allowed) & (not test(every_binary_answers_pings_while_it_quits))"
 
+gpu_excluded=(genos-render genos-stress genos-debug genos-restir-ref)
+packages=()
+doc_packages=()
 if [[ "$affected" == all ]]; then
-  gpu=()
+  packages=(--workspace)
+  doc_packages=(--workspace)
   for name in "${gpu_excluded[@]}"; do
-    gpu+=(--exclude "$name")
+    doc_packages+=(--exclude "$name")
   done
-  run cargo test --locked --workspace "${gpu[@]}" --no-fail-fast -- --test-threads=1 "${skip[@]}"
 else
-  packages=()
+  # cargo test --doc fails on a package list that has no library at all.
+  libs=$(cargo metadata --locked --no-deps --format-version 1 --offline \
+    | python3 -c 'import json, sys; print(" ".join(p["name"] for p in json.load(sys.stdin)["packages"] if any("lib" in t["kind"] for t in p["targets"])))')
   for name in $affected; do
+    packages+=(-p "$name")
     case " ${gpu_excluded[*]} " in
       *" $name "*) ;;
-      *) packages+=(-p "$name") ;;
+      *) if [[ " $libs " == *" $name "* ]]; then doc_packages+=(-p "$name"); fi ;;
     esac
   done
-  if ((${#packages[@]})); then
-    run cargo test --locked "${packages[@]}" --no-fail-fast -- --test-threads=1 "${skip[@]}"
-  fi
 fi
+
+run "${nextest[@]}" "${packages[@]}" -E "$filter"
 
 if has genos-restir-ref; then
-  run cargo test --locked --release -p genos-restir-ref --no-fail-fast -- --test-threads=1
-fi
-
-libs=()
-for name in genos-render genos-stress genos-debug; do
-  if has "$name"; then libs+=(-p "$name"); fi
-done
-if ((${#libs[@]})); then
-  run cargo test --locked "${libs[@]}" --lib --bins --no-fail-fast -- --test-threads=1
-fi
-
-# Whitelist. Most of these never open a device: CPU references, shader-source
-# lints, and CPU-side packing checks. noise_gate does.
-whitelist=()
-if has genos-debug; then
-  whitelist+=(-p genos-debug --test fog_froxel --test fog_integrate --test fog_reference --test fire_reference --test lighting_mcp)
-fi
-if has genos-render; then
-  whitelist+=(-p genos-render --test gpu_budget --test shader_loops --test particle_resident --test instance_stride)
-fi
-if has genos-stress; then
-  whitelist+=(-p genos-stress --test lighting_ref_check --test lighting_ref_generate --test noise_gate)
-fi
-if ((${#whitelist[@]})); then
-  run cargo test --locked --no-fail-fast "${whitelist[@]}" -- --test-threads=1
+  run "${nextest[@]}" --cargo-profile release -p genos-restir-ref
 fi
 
 # Cone-cascade stability and specular gates for the default lighting path.
 if has genos-render; then
-  LP_NUM_THREADS=1 run cargo test --locked -p genos-render --test cone_stability --test cone_specular -- --test-threads=1
+  LP_NUM_THREADS=1 run "${nextest[@]}" -p genos-render -E 'binary(=cone_stability) | binary(=cone_specular)'
+fi
+
+if ((index == 1)) && ((${#doc_packages[@]})); then
+  run cargo test --locked --doc "${doc_packages[@]}" --no-fail-fast -- --test-threads=1
 fi

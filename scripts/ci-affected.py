@@ -46,7 +46,7 @@ FULL_EXACT = {
     "Cargo.toml", "Cargo.lock", "clippy.toml", "deny.toml", "Makefile",
     "rust-toolchain", "rust-toolchain.toml", "scripts/vk-validation-gate.py",
 }
-FULL_PREFIXES = (".github/", ".cargo/", "scripts/ci-", "assets/")
+FULL_PREFIXES = (".github/", ".cargo/", ".config/", "scripts/ci-", "assets/")
 
 # Prose and editor config. No crate or job reads these unless a crate names the
 # file in source (that is checked first, see `references`).
@@ -83,6 +83,16 @@ class Graph:
             directory = os.path.relpath(os.path.dirname(pkg["manifest_path"]), root)
             self.dirs[pkg["name"]] = "." if directory == "." else directory
         by_dir = {d: n for n, d in self.dirs.items()}
+        # A target whose source file lives outside its package's directory
+        # (a [[test]] path = "../debug/tests/x.rs"). Changing that file
+        # affects the package that builds it, not only the directory owner.
+        self.foreign: dict[str, set[str]] = {}
+        for pkg in packages:
+            directory = self.dirs[pkg["name"]]
+            for target in pkg.get("targets", []):
+                source = os.path.relpath(os.path.normpath(target["src_path"]), root)
+                if directory == "." or not source.startswith(directory + "/"):
+                    self.foreign.setdefault(source, set()).add(pkg["name"])
         for pkg in packages:
             targets = set()
             for dep in pkg.get("dependencies", []):
@@ -186,7 +196,7 @@ def classify(changed: list[str], graph: Graph, refs: dict[str, set[str]], event:
     for path in paths:
         if path in FULL_EXACT or path.startswith(FULL_PREFIXES):
             return full(f"{path}: workflow, CI script, lockfile, toolchain or asset change")
-        named = referenced_by(path, refs)
+        named = referenced_by(path, refs) | graph.foreign.get(path, set())
         owner = graph.owner(path)
         seeds |= named
         if path.startswith(CLIPPY_FULL_PREFIXES):
