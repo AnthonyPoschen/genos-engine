@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use genos_meshcheck::Model;
 use crate::placed::{narrow, narrow_one};
-use genos_scene::{MeshSnapshot, SnapshotBone, SnapshotCheck, SnapshotClip, SnapshotPose, SnapshotSlot, SnapshotTexture};
+use genos_scene::{MeshSnapshot, SnapshotBone, SnapshotCheck, SnapshotCheckpoint, SnapshotClip, SnapshotPose, SnapshotSlot, SnapshotTexture};
 
 use crate::mesh_documents::tools::{ASSETS, NATIVE, OPEN};
 
@@ -196,6 +196,17 @@ fn dress(snapshot: &mut MeshSnapshot, mesh: &genos_meshkernel::Mesh, faces: &BTr
         .into_iter()
         .map(|clip| SnapshotClip { name: clip.name.clone(), duration: narrow_one(clip.duration) })
         .collect();
+    let mut made: Vec<_> = mesh.checkpoints.iter().collect();
+    made.sort_by_key(|(_, point)| point.order);
+    snapshot.checkpoints = made
+        .into_iter()
+        .map(|(name, point)| SnapshotCheckpoint {
+            name: name.clone(),
+            note: point.note.clone(),
+            current: mesh.current_checkpoint.as_ref() == Some(name),
+            kept: point.mesh.is_some(),
+        })
+        .collect();
 }
 
 /// The longest side the viewer keeps of a texture: its picture is at most
@@ -342,6 +353,19 @@ pub fn view_open_file(path: &str) -> Result<String, String> {
         return Err(err);
     }
     Ok(name)
+}
+
+/// Take the open native document `name` back to its checkpoint `checkpoint`,
+/// as `checkpoint_revert` does: one undoable step in its journal.
+///
+/// # Errors
+/// `name` is not open, or it has no kept checkpoint `checkpoint`.
+pub fn view_checkpoint(name: &str, checkpoint: &str) -> Result<(), String> {
+    use genos_mcp::json::{object, string};
+    let command = object([("command", string("checkpoint_revert")), ("name", string(checkpoint))]);
+    crate::mesh_documents::run(None, "mesh_doc_command", &object([("name", string(name)), ("command", command)]))
+        .unwrap_or_else(|| Err("mesh_doc_command is not a document tool".into()))
+        .map(|_| ())
 }
 
 /// Every check on every model: one line each, failed when any model fails it.

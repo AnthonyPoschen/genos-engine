@@ -1,8 +1,10 @@
 //! The mesh viewer's drawers: Meshes (open a document, open or saved), Slots
-//! (show or hide a clothing slot, pick the alternative it shows) and Clips
-//! (pose the picture by a clip, playing or held).
+//! (show or hide a clothing slot, pick the alternative it shows), Clips
+//! (pose the picture by a clip, playing or held) and Versions (the open
+//! document's checkpoints; a press takes the document back to one).
 //!
-//! Slots and clips change only what the picture shows. The document keeps its
+//! Slots and clips change only what the picture shows; Versions changes the
+//! document, as one undoable `checkpoint_revert`. The document keeps its
 //! active parts and its rest pose; an agent changes those with
 //! `mesh_doc_command` (`set_active`, `set_clip`).
 
@@ -18,6 +20,7 @@ pub(super) enum Drawer {
     Meshes,
     Slots,
     Clips,
+    Versions,
 }
 
 impl Drawer {
@@ -26,6 +29,7 @@ impl Drawer {
             Self::Meshes => "meshes",
             Self::Slots => "slots",
             Self::Clips => "clips",
+            Self::Versions => "versions",
         }
     }
 
@@ -34,6 +38,7 @@ impl Drawer {
             "meshes" => Some(Self::Meshes),
             "slots" => Some(Self::Slots),
             "clips" => Some(Self::Clips),
+            "versions" => Some(Self::Versions),
             _ => None,
         }
     }
@@ -47,6 +52,7 @@ pub(super) enum RowAction {
     ToggleSlot(String),
     Wear { slot: String, part: String },
     Clip(Option<String>),
+    Checkpoint(String),
 }
 
 /// One drawer row: its text, whether it is the current choice, and its action
@@ -144,6 +150,19 @@ impl Editor {
                     rows.push(row("no clips".into(), false, None));
                 }
             }
+            Some(Drawer::Versions) => {
+                if viewer.snapshot.checkpoints.is_empty() {
+                    rows.push(row(format!("{}: no checkpoints", viewer.doc), false, None));
+                } else {
+                    rows.push(row(format!("{}: newest last", viewer.doc), false, None));
+                }
+                for point in &viewer.snapshot.checkpoints {
+                    let mark = if point.current { "(o)" } else { "( )" };
+                    let pruned = if point.kept { "" } else { "  (pruned)" };
+                    let action = point.kept.then(|| RowAction::Checkpoint(point.name.clone()));
+                    rows.push(row(format!("{mark} {}{pruned}", point.name), point.current, action));
+                }
+            }
         }
         rows.into_iter().skip(viewer.scroll).collect()
     }
@@ -194,6 +213,7 @@ impl Editor {
                 Ok(())
             }
             RowAction::Wear { slot, part } => self.wear(&slot, &part),
+            RowAction::Checkpoint(name) => self.go_to_checkpoint(&name),
             RowAction::Clip(None) => self.pose_by(None, 0.0, false),
             RowAction::Clip(Some(name)) => {
                 let viewer = self.viewer.as_ref().ok_or("the viewer is not open")?;
@@ -205,6 +225,14 @@ impl Editor {
                 }
             }
         }
+    }
+
+    /// Take the shown document back to its checkpoint `name`. The picture
+    /// follows the next frame, as after any edit.
+    fn go_to_checkpoint(&mut self, name: &str) -> Result<(), String> {
+        let source = self.mesh_source.ok_or("this program has no mesh documents")?;
+        let doc = self.viewer.as_ref().ok_or("the viewer is not open")?.doc.clone();
+        (source.checkpoint)(&doc, name)
     }
 
     /// Show `part` in slot `slot` in the picture.
@@ -327,8 +355,9 @@ impl Editor {
         )
     }
 
-    /// The drawer, slot and clip keys of `viewer_view`: `drawer` (meshes,
-    /// slots, clips, or "" to close), `hide_slots` and `show_slots` (names),
+    /// The drawer, slot, clip and checkpoint keys of `viewer_view`: `drawer`
+    /// (meshes, slots, clips, versions, or "" to close), `checkpoint` (a name
+    /// to take the document back to), `hide_slots` and `show_slots` (names),
     /// `wear` ({slot: part}), `clip` (a name, or null for the rest pose),
     /// `time` (seconds) and `play` (true or false).
     pub(super) fn view_panels(&mut self, value: &Value) -> Result<(), String> {
@@ -363,6 +392,9 @@ impl Editor {
             for (slot, part) in pairs {
                 self.wear(slot, part.as_str().ok_or("wear is {slot: part}")?)?;
             }
+        }
+        if let Some(point) = value.get("checkpoint") {
+            self.go_to_checkpoint(point.as_str().ok_or("checkpoint is a checkpoint name")?)?;
         }
         let play = value.get("play").and_then(Value::as_bool);
         let time = value.get("time").and_then(Value::as_f64).map(super::px).transpose()?;

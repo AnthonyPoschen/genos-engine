@@ -261,7 +261,7 @@ fn gizmo_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "editor_viewer",
-            "The person's mesh viewer in genos-editor. With do, run one viewer action first: open_viewer (doc, wait), close_viewer, viewer_view (fit, wire, bones, weights, seams, solid, names, checks, drawer, hide_slots, show_slots, wear, clip, time, play), open_browser, open_file (path), viewer_step (back). Replies with what the viewer shows: the document, its revision, the overlays, slots, clip and time, and the drawer rows.",
+            "The person's mesh viewer in genos-editor. With do, run one viewer action first: open_viewer (doc, wait), close_viewer, viewer_view (fit, wire, bones, weights, seams, solid, names, checks, drawer, hide_slots, show_slots, wear, clip, time, play, checkpoint), open_browser, open_file (path), viewer_step (back). Replies with what the viewer shows: the document, its revision, the overlays, slots, clip and time, and the drawer rows.",
         ),
         spec(
             "editor_gizmo_undo",

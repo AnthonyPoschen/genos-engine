@@ -109,6 +109,18 @@ pub struct SnapshotClip {
     pub duration: f32,
 }
 
+/// One checkpoint of the document, in the order they were made.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotCheckpoint {
+    pub name: String,
+    /// What was tried since its parent.
+    pub note: String,
+    /// The one last made or gone back to.
+    pub current: bool,
+    /// Its mesh is kept, so it can be gone back to; a pruned one is only a log entry.
+    pub kept: bool,
+}
+
 /// The document posed by a clip at one time: positions in the snapshot's
 /// vertex order and bones in its bone order.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -146,6 +158,7 @@ pub struct MeshSnapshot {
     /// The faces (indices into `faces`) of each part a slot can show.
     pub part_faces: std::collections::BTreeMap<String, Vec<u32>>,
     pub clips: Vec<SnapshotClip>,
+    pub checkpoints: Vec<SnapshotCheckpoint>,
 }
 
 impl MeshSnapshot {

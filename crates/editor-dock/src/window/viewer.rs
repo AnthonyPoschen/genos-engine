@@ -45,6 +45,8 @@ pub struct MeshSource {
     pub files: fn() -> Vec<String>,
     /// Open a saved document; replies with the name it is open under.
     pub open_file: fn(&str) -> Result<String, String>,
+    /// Take a document back to one of its checkpoints (undoable).
+    pub checkpoint: fn(&str, &str) -> Result<(), String>,
 }
 
 /// Frames the panel's edge shows amber after a change lands.
@@ -324,7 +326,7 @@ impl Layout {
         let y = content.y + MARGIN;
         let (mut buttons, x) = button_row(&[("close", "Close")], content.x + content.w - MARGIN, y, false);
         let (extra, x) = button_row(
-            &[("checks", "Checks"), ("view", "View"), ("bones", "Bones"), ("wire", "Wire"), ("solid", "Solid"), ("clips", "Clips"), ("slots", "Slots"), ("meshes", "Meshes")],
+            &[("checks", "Checks"), ("view", "View"), ("bones", "Bones"), ("wire", "Wire"), ("solid", "Solid"), ("clips", "Clips"), ("slots", "Slots"), ("versions", "Versions"), ("meshes", "Meshes")],
             x,
             y,
             false,
@@ -561,7 +563,7 @@ impl Editor {
             "view" => viewer.more = !viewer.more,
             "checks" => viewer.checks_open = !viewer.checks_open,
             "fit" => viewer.fit(),
-            "meshes" | "slots" | "clips" => return self.toggle_drawer(id),
+            "meshes" | "slots" | "clips" | "versions" => return self.toggle_drawer(id),
             "close" => {
                 self.close_viewer();
                 return Ok(());
@@ -632,6 +634,7 @@ impl Editor {
             ("drawer", viewer.drawer.map_or(Value::Null, |d| string(d.name()))),
             ("slots", self.slots_json()),
             ("clips", array(snapshot.clips.iter().map(|c| object([("name", string(c.name.clone())), ("duration", number(f64::from(c.duration)))])).collect())),
+            ("checkpoints", array(snapshot.checkpoints.iter().map(|c| object([("name", string(c.name.clone())), ("note", string(c.note.clone())), ("current", flag(c.current)), ("kept", flag(c.kept))])).collect())),
             ("clip", viewer.clip.clone().map_or(Value::Null, string)),
             ("time", number(f64::from(viewer.time))),
             ("playing", flag(viewer.playing)),

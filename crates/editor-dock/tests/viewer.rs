@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use genos_editor_dock::{Editor, EditorInput, EditorKey, MeshSource};
-use genos_scene::{Floor, MeshSnapshot, Model, Scene, SnapshotBone, SnapshotCheck, SnapshotClip, SnapshotPose, SnapshotSlot, Vec3, DOCUMENT_SOURCE};
+use genos_scene::{Floor, MeshSnapshot, Model, Scene, SnapshotBone, SnapshotCheck, SnapshotCheckpoint, SnapshotClip, SnapshotPose, SnapshotSlot, Vec3, DOCUMENT_SOURCE};
 
 const VIEW: [f32; 2] = [1280.0, 720.0];
 /// The fake document is shared, so the tests that move it take turns.
@@ -66,6 +66,11 @@ fn snapshot(name: &str) -> Result<MeshSnapshot, String> {
         slots: vec![SnapshotSlot { name: "cover".into(), order: 1, alternatives: vec!["lid".into(), "cap".into()], active: Some("lid".into()) }],
         part_faces: [("lid".to_owned(), vec![0]), ("cap".to_owned(), if at >= 2 { vec![1] } else { Vec::new() })].into_iter().collect(),
         clips: vec![SnapshotClip { name: "rise".into(), duration: 2.0 }],
+        // Checkpoint "one" is revision 1 and "two" revision 2; "old" was pruned.
+        checkpoints: [("old", false), ("one", true), ("two", true)]
+            .into_iter()
+            .map(|(point, kept)| SnapshotCheckpoint { name: point.into(), note: String::new(), current: (point == "two") == (at >= 2) && point != "old", kept })
+            .collect(),
         ..MeshSnapshot::default()
     })
 }
@@ -94,7 +99,18 @@ fn open_file(path: &str) -> Result<String, String> {
     Ok("later".into())
 }
 
-const SOURCE: MeshSource = MeshSource { names, revision, snapshot, pose, files, open_file };
+/// Going back to "one" or "two" makes that revision current.
+fn checkpoint(name: &str, point: &str) -> Result<(), String> {
+    let at = match (name, point) {
+        ("box", "one") => 1,
+        ("box", "two") => 2,
+        _ => return Err(format!("{name} has no kept checkpoint {point}")),
+    };
+    REVISION.store(at, Ordering::SeqCst);
+    Ok(())
+}
+
+const SOURCE: MeshSource = MeshSource { names, revision, snapshot, pose, files, open_file, checkpoint };
 
 fn model(name: &str, source: &str) -> Model {
     Model {
@@ -466,4 +482,28 @@ fn the_viewer_call_runs_one_action_and_replies_with_what_the_viewer_shows() {
     assert_eq!(text_of(&posed, "clip").as_deref(), Some("rise"));
     assert_eq!(posed, viewer(&editor), "the reply is what inspect reports");
     assert!(call(&mut editor, r#"{"do":"select"}"#).is_err(), "only viewer actions");
+}
+
+#[test]
+fn the_versions_drawer_lists_the_open_documents_checkpoints_and_goes_back_to_one() {
+    let _turn = turn();
+    REVISION.store(2, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    editor.drive(r#"{"do":"viewer_view","drawer":"versions"}"#).expect("drawer");
+    let rows: Vec<String> = viewer(&editor).get("rows").and_then(genos_json::Value::as_array).expect("rows").iter().filter_map(genos_json::Value::as_str).map(str::to_owned).collect();
+    assert_eq!(rows, ["box: newest last", "( ) old  (pruned)", "( ) one", "(o) two"]);
+    let pruned = editor.viewer_row_pixel("old").expect("the pruned row");
+    click(&mut editor, pruned, 0);
+    assert_eq!(REVISION.load(Ordering::SeqCst), 2, "a pruned checkpoint cannot be chosen");
+    let one = editor.viewer_row_pixel("( ) one").expect("the row of one");
+    click(&mut editor, one, 100);
+    let _ = editor.paint();
+    let state = viewer(&editor);
+    assert_eq!(number_of(&state, "revision"), Some(1.0), "the picture follows the document back");
+    let current: Vec<String> = state.get("checkpoints").and_then(genos_json::Value::as_array).expect("checkpoints").iter().filter(|c| c.get("current").and_then(genos_json::Value::as_bool) == Some(true)).filter_map(|c| text_of(c, "name")).collect();
+    assert_eq!(current, ["one"]);
+    assert!(editor.drive(r#"{"do":"viewer_view","checkpoint":"three"}"#).is_err(), "a checkpoint the document does not have");
+    editor.drive(r#"{"do":"viewer_view","checkpoint":"two"}"#).expect("forward again");
+    assert_eq!(REVISION.load(Ordering::SeqCst), 2);
 }
