@@ -336,13 +336,9 @@ fn object_schema(required: &[&str], fields: &[(&str, &str)]) -> Value {
         if *name == "none" {
             continue;
         }
-        properties.push((
-            (*name).to_string(),
-            json::object([
-                ("type", json::string("string")),
-                ("description", json::string(*description)),
-            ]),
-        ));
+        let mut field = field_type(name);
+        field.push(("description".to_string(), json::string(*description)));
+        properties.push(((*name).to_string(), Value::Object(field)));
     }
     json::object([
         ("type", json::string("object")),
@@ -353,6 +349,31 @@ fn object_schema(required: &[&str], fields: &[(&str, &str)]) -> Value {
         ),
         ("additionalProperties", json::bool(false)),
     ])
+}
+
+/// The JSON type of a field these tools share, by its name. Every field
+/// was declared a string, so a client sent `"[1, 2, 3]"` for a translation
+/// and the tool refused it as not three numbers.
+fn field_type(name: &str) -> Vec<(String, Value)> {
+    let numbers = |min: i64, max: i64| {
+        vec![
+            ("type".to_string(), json::string("array")),
+            ("items".to_string(), json::object([("type", json::string("number"))])),
+            ("minItems".to_string(), json::int(min)),
+            ("maxItems".to_string(), json::int(max)),
+        ]
+    };
+    match name {
+        "translation" | "scale" => numbers(3, 3),
+        "rotation" => numbers(4, 4),
+        "base_color" => numbers(3, 4),
+        "metallic" | "roughness" => vec![
+            ("type".to_string(), json::string("number")),
+            ("minimum".to_string(), json::int(0)),
+            ("maximum".to_string(), json::int(1)),
+        ],
+        _ => vec![("type".to_string(), json::string("string"))],
+    }
 }
 
 fn view_schema() -> Value {

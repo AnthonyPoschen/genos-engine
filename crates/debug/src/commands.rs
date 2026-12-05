@@ -95,23 +95,26 @@ pub fn specs() -> Vec<CommandSpec> {
     ));
     for spec in &mut specs {
         spec.description = format!("[{}] {}", section_of(&spec.name), spec.description);
-        if let Some(schema) = mesh_schema(&spec.name) {
+        if let Some(schema) = tool_schema(&spec.name) {
             spec.schema = schema;
         }
     }
     specs
 }
 
-/// The JSON schema of a mesh tool's arguments. The viewer's own tools name
+/// The JSON schema of a tool's arguments, for the tools that declare one
+/// (the mesh tools and `camera`). The viewer's own tools name
 /// every field and refuse another. A family tool takes one mesh-workbench
 /// command object: its `command` name is required and its other fields are
 /// mesh-workbench's, which publishes no schema for them (`mesh_help` reads
 /// them).
-pub fn mesh_schema(name: &str) -> Option<json::Value> {
+pub fn tool_schema(name: &str) -> Option<json::Value> {
     let text = match name {
         "editor_asset_list" => r#"{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["model","mesh","source","texture","material","sound","scene","script"],"description":"Only this kind."},"query":{"type":"string","description":"Only paths containing this text, any case."},"scene":{"type":"string","description":"Only what this scene uses: a scene name, or current for the open scene."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":1000,"description":"Default 100."}}}"#,
         "editor_asset_panel" => r#"{"type":"object","additionalProperties":false,"properties":{"open":{"type":"boolean","description":"Show or hide the asset window."},"kind":{"type":"string","enum":["all","model","mesh","source","texture","material","sound","scene","script"]},"search":{"type":"string","description":"The search text; empty clears it."},"used_in_scene":{"type":"boolean","description":"Only what the open scene uses."},"choose":{"type":"string","description":"An asset path to select and preview; empty clears it."}}}"#,
         "editor_asset_thumbnail" => r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"A png or jpg texture path from editor_asset_list."},"edge":{"type":"integer","minimum":1,"maximum":256,"description":"The longer side in pixels. Default 64."}},"required":["path"]}"#,
+        // No declared fields left a client to guess, and one sent the vectors as strings.
+        "camera" => r#"{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"Where the eye is, metres."},"yaw":{"type":"number","description":"Degrees."},"pitch":{"type":"number","description":"Degrees."},"look_at":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"A point to face; sets yaw and pitch."},"path":{"type":"array","items":{"type":"array","items":{"type":"number"},"minItems":5,"maxItems":5},"description":"[[x, y, z, yaw, pitch], ...] flown over frames."},"frames":{"type":"integer","minimum":1,"description":"Frames the path takes. Default 60."}}}"#,
         "mesh_docs" => r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
         "mesh_doc_open" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","minLength":1,"description":"The name the document is held under."},"workspace":{"type":"string","description":"The mesh-workbench workspace directory to open."},"native":{"type":"object","additionalProperties":false,"description":"Open a native mesh instead: {} is empty, primitive is {kind: cuboid|cylinder|uv_sphere|grid, and its sizes}, import is a project directory or project.json to read.","properties":{"primitive":{"type":"object","properties":{"kind":{"type":"string","enum":["cuboid","cylinder","uv_sphere","grid"]}},"required":["kind"],"additionalProperties":true},"import":{"type":"string"}}},"asset":{"type":"object","additionalProperties":false,"description":"Open a bundled mesh asset instead: {} is an empty one."}},"required":["name"]}"#,
         "mesh_doc_close" | "mesh_doc_journal" => r#"{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","description":"The open document."}},"required":["name"]}"#,
@@ -582,6 +585,15 @@ fn host_specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::{public_name, section_of, specs, SECTIONS};
+
+    #[test]
+    fn the_camera_declares_its_vectors_as_numbers() {
+        let camera = specs().into_iter().find(|s| s.name == "camera").map_or(genos_mcp::json::Value::Null, |s| s.schema);
+        let kind = |field: &str| camera.get("properties").and_then(|p| p.get(field)).and_then(|f| f.get("type")).and_then(genos_mcp::json::Value::as_str).map(str::to_owned);
+        assert_eq!(kind("position").as_deref(), Some("array"));
+        assert_eq!(kind("look_at").as_deref(), Some("array"));
+        assert_eq!(kind("yaw").as_deref(), Some("number"));
+    }
 
     #[test]
     fn every_command_is_in_one_known_section_and_says_so() {
