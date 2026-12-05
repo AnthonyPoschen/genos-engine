@@ -1393,7 +1393,8 @@ pub(super) fn evaluate_command(mesh: &Mesh, command: &Value) -> Result<Value, St
 /// rotation and direction that move them least; each keeps its depth along
 /// the view, so a flat sheet takes the outline's shape without folding.
 pub(super) fn loop_to_outline_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "region", "points"])?;
+    only(command, &["command", "region", "points", "relax"])?;
+    let relax = count(command, "relax", 0)?;
     let name = text(command, "region")?;
     let region = mesh.regions.get(name).cloned().ok_or_else(|| format!("no region {name}"))?;
     let path = region.reference.as_deref().ok_or_else(|| format!("region {name} has no reference image"))?;
@@ -1437,7 +1438,47 @@ pub(super) fn loop_to_outline_command(mesh: &mut Mesh, command: &Value) -> Resul
             *p = crate::vec3::add(*p, step);
         }
     }
-    Ok(object([("vertices", size(n)), ("max_move", float(most))]))
+    // `relax`: even out the inside (every connected vertex the loop bounds,
+    // the loop held) by that many rounds of moving each vertex to its
+    // neighbours' mean, so a concave outline does not leave folded faces.
+    let inside = if relax > 0 { relax_inside(mesh, ring, relax) } else { 0 };
+    Ok(object([("vertices", size(n)), ("max_move", float(most)), ("relaxed", size(inside))]))
+}
+
+/// Move every vertex connected to `ring` (the ring held) to its neighbours'
+/// mean, `rounds` times. Returns how many vertices moved.
+fn relax_inside(mesh: &mut Mesh, ring: &[u64], rounds: u32) -> usize {
+    let held: std::collections::BTreeSet<u64> = ring.iter().copied().collect();
+    let mut near: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>> = std::collections::BTreeMap::new();
+    for corners in mesh.model.faces.values() {
+        for (k, a) in corners.iter().enumerate() {
+            let b = corners[(k + 1) % corners.len()];
+            near.entry(*a).or_default().insert(b);
+            near.entry(b).or_default().insert(*a);
+        }
+    }
+    let mut free: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+    let mut todo: Vec<u64> = ring.iter().flat_map(|v| near.get(v).into_iter().flatten().copied()).filter(|v| !held.contains(v)).collect();
+    while let Some(v) = todo.pop() {
+        if held.contains(&v) || !free.insert(v) {
+            continue;
+        }
+        todo.extend(near.get(&v).into_iter().flatten().copied());
+    }
+    for _ in 0..rounds {
+        let next: Vec<(u64, [f64; 3])> = free
+            .iter()
+            .filter_map(|v| {
+                let around: Vec<[f64; 3]> = near.get(v)?.iter().filter_map(|u| mesh.model.vertices.get(u).copied()).collect();
+                let w = 1.0 / f64::from(u32::try_from(around.len()).ok()?);
+                Some((*v, around.iter().fold([0.0; 3], |s, p| crate::vec3::add(s, crate::vec3::scale(*p, w)))))
+            })
+            .collect();
+        for (v, p) in next {
+            mesh.model.vertices.insert(v, p);
+        }
+    }
+    free.len()
 }
 
 /// `count` points evenly spaced by arc length round the closed polygon

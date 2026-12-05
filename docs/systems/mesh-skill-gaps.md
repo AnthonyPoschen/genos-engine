@@ -1051,3 +1051,21 @@ tool missed, (d) tool not doing what it claims.
       start near 0. They only measure drift from later edits.
     - Temples can't score: the photo's dark mask there is hair and
       shading, and a filled temple has no recess (IoU 0 by design).
+
+- **Ear benchmark (ear1, from 3:02 PM AEDT):** one subject-a ear growing out
+  of a head patch, built as a thin flap joined only along its root.
+  - **Why the earlier ears were blobs:** each one capped an oval plate onto a
+    full ring cut round the ear root (`outline_patch` or a scaled cap on a
+    ringed opening). The whole ear perimeter was fused to the head, so there
+    could never be a free rim or daylight behind it. `outline_patch` is built
+    to put a dome onto an existing surface; on a free sheet it removed 173
+    faces and its new faces did not appear (undone). Fix in the method: build
+    the ear as its own sheet, then bridge only a root loop cut from its back
+    (concha back and front root) to a matching hole in the head patch.
+  - Added: `render_view` `light_dir` and `wire` (ad1e2980); `loop_to_outline`
+    (d60d040d); `add_primitive` straight into the open doc and
+    `loop_to_outline` `relax` (this commit).
+  - Gaps still open: no "fill an outline with rings" for a free sheet;
+    `select_inset_region` refuses a second inset on a fitted grid ("normals
+    cancel"); uniform Laplacian bunches rings at a pole; `select_smooth`
+    `repeat` is capped at 100; `select_rotate` has no "origin" pivot.

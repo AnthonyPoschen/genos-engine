@@ -81,6 +81,41 @@ pub fn starting_mesh(spec: &Value) -> Result<Mesh, String> {
     }
 }
 
+/// `add_primitive {primitive, part?, rotate?, at?}`: build a primitive (as
+/// `starting_mesh` does) straight into this mesh, turned by `rotate`
+/// (degrees about x, then y, then z) and moved to `at`. Its vertices and
+/// faces become the selection and, given `part`, a new part.
+fn add_primitive(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "primitive", "part", "rotate", "at"])?;
+    let built = primitive_mesh(command.get("primitive").ok_or("add_primitive needs primitive: {kind, ...}")?)?;
+    let turn = vec3(command, "rotate", [0.0; 3])?.map(f64::to_radians);
+    let at = vec3(command, "at", [0.0; 3])?;
+    let place = |p: [f64; 3]| {
+        let (s, c) = turn[0].sin_cos();
+        let p = [p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]];
+        let (s, c) = turn[1].sin_cos();
+        let p = [c * p[0] + s * p[2], p[1], -s * p[0] + c * p[2]];
+        let (s, c) = turn[2].sin_cos();
+        [c * p[0] - s * p[1] + at[0], s * p[0] + c * p[1] + at[1], p[2] + at[2]]
+    };
+    let mut map = std::collections::BTreeMap::new();
+    for (v, p) in &built.model.vertices {
+        map.insert(*v, mesh.add_vertex(place(*p)));
+    }
+    let mut faces = Vec::new();
+    for corners in built.model.faces.values() {
+        faces.push(mesh.add_face(corners.iter().map(|c| map[c]).collect())?);
+    }
+    let vertices: Vec<u64> = map.values().copied().collect();
+    if let Some(part) = command.get("part").and_then(Value::as_str) {
+        mesh.add_part(part, None, &vertices, &faces)?;
+    }
+    mesh.selection.vertices = vertices.iter().copied().collect();
+    mesh.selection.edges.clear();
+    mesh.selection.faces = faces.iter().copied().collect();
+    Ok(object([("vertices", size(vertices.len())), ("faces", size(faces.len()))]))
+}
+
 fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
     let kind = spec
         .get("kind")
@@ -132,6 +167,9 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         .get("command")
         .and_then(Value::as_str)
         .ok_or("a command needs command, its name")?;
+    if name == "add_primitive" {
+        return Ok((name.to_owned(), add_primitive(mesh, command)?));
+    }
     if let Some(reply) = run_surface(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
     }

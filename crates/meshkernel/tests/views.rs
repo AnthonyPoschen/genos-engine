@@ -371,3 +371,59 @@ fn a_boundary_loop_lays_onto_a_drawn_outline() {
     let widest = rim.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
     assert!(widest < 0.3, "evenly spread round the circle: widest gap {widest}");
 }
+
+/// `add_primitive` builds a primitive into the open mesh, turned and
+/// placed, as a new part that is also the selection.
+#[test]
+fn a_primitive_is_added_into_the_open_mesh() {
+    let mut docs = Documents::new();
+    docs.open("s", sphere(0.5)).ok();
+    let reply = run(&mut docs, r#"{"command":"add_primitive","primitive":{"kind":"grid","width":0.2,"depth":0.1,"cells_x":4,"cells_z":2},"part":"plate","rotate":[0,0,90],"at":[1,2,3]}"#);
+    assert!(reply.is_ok(), "{reply:?}");
+    let Ok(mesh) = docs.value("s") else { return };
+    let plate = mesh.part_vertices("plate", false).unwrap_or_default();
+    assert_eq!(plate.len(), 15);
+    assert_eq!(mesh.selection.faces.len(), 8);
+    for v in &plate {
+        let p = mesh.model.vertices[v];
+        // The grid lay in x-z; turned 90 degrees about z its width runs along y.
+        assert!((p[0] - 1.0).abs() < 1e-9 && (p[1] - 2.0).abs() <= 0.1 + 1e-9 && (p[2] - 3.0).abs() <= 0.05 + 1e-9, "{p:?}");
+    }
+}
+
+/// A concave outline (a disc with a deep notch) folds a fitted grid; with
+/// `relax` the inside evens out and no face turns over.
+#[test]
+fn a_relaxed_loop_fit_leaves_no_folded_face() {
+    let photo = disc_photo("disc-relax");
+    let mut mesh = primitives::grid(1.0, 1.0, 8, 8).unwrap_or_default();
+    for p in mesh.model.vertices.values_mut() {
+        *p = [p[0], -p[2], p[1]];
+    }
+    mesh.regions.insert("f".into(), region(&photo));
+    let mut docs = Documents::new();
+    docs.open("s", mesh).ok();
+    let notch: Vec<String> = (0..32)
+        .map(|k| {
+            let t = f64::from(k) / 32.0 * std::f64::consts::TAU;
+            let r = if (8..=10).contains(&k) { 24.0 } else { 40.0 };
+            format!("[{},{}]", 100.0 + r * t.cos(), 100.0 + r * t.sin())
+        })
+        .collect();
+    assert!(run(&mut docs, r#"[{"command":"select_mode","mode":"edge"},{"command":"select","by":"boundary"}]"#).is_ok());
+    let reply = run(&mut docs, &format!(r#"{{"command":"loop_to_outline","region":"f","points":[{}],"relax":200}}"#, notch.join(",")));
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(reply.unwrap_or(Value::Null).get("relaxed").and_then(Value::as_u64), Some(49));
+    let Ok(mesh) = docs.value("s") else { return };
+    let areas: Vec<f64> = mesh
+        .model
+        .faces
+        .values()
+        .map(|corners| {
+            let p: Vec<[f64; 3]> = corners.iter().map(|v| mesh.model.vertices[v]).collect();
+            (0..p.len()).map(|i| { let (a, b) = (p[i], p[(i + 1) % p.len()]); a[0] * b[1] - b[0] * a[1] }).sum()
+        })
+        .collect();
+    let flipped = areas.iter().filter(|a| **a > 0.0).count();
+    assert!(flipped == 0 || flipped == areas.len(), "{flipped} of {} faces folded over", areas.len());
+}
