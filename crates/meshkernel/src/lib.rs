@@ -141,6 +141,9 @@ pub struct Mesh {
     pub feature_lines: BTreeSet<[u64; 2]>,
     /// The one subject the model is built from, and its primary reference.
     pub subject: Option<subject::Subject>,
+    /// Base-colour image (PNG or JPEG path) a placed document draws through
+    /// its UVs (`set_texture`). `None` draws the part colours.
+    pub texture: Option<String>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -167,6 +170,7 @@ impl Mesh {
             && self.current_checkpoint == other.current_checkpoint
             && self.regions == other.regions
             && self.feature_lines == other.feature_lines
+            && self.texture == other.texture
             && self.next_vertex == other.next_vertex
             && self.next_face == other.next_face
     }
@@ -196,6 +200,7 @@ impl Mesh {
             regions: BTreeMap::new(),
             feature_lines: BTreeSet::new(),
             subject: None,
+            texture: None,
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
             multires: None,

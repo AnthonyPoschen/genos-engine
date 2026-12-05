@@ -108,6 +108,23 @@ pub(super) fn run_parts(mesh: &mut Mesh, name: &str, command: &Value) -> Result<
             mesh.set_part_relation(part, relation_of(command)?)?;
             object([])
         }
+        "set_part_color" => {
+            only(command, &["command", "name", "color"])?;
+            let part = text(command, "name")?;
+            let color = match command.get("color") {
+                None | Some(Value::Null) => None,
+                Some(value) => {
+                    let list = value.as_array().filter(|l| l.len() == 3).ok_or("color is [r, g, b], each 0 to 1, or null")?;
+                    let mut c = [0.0; 3];
+                    for (slot, v) in c.iter_mut().zip(list) {
+                        *slot = v.as_f64().ok_or("color is [r, g, b], each 0 to 1, or null")?;
+                    }
+                    Some(c)
+                }
+            };
+            mesh.set_part_color(part, color)?;
+            object([("name", string(part.to_owned())), ("color", color.map_or(Value::Null, |c| array(c.iter().map(|v| float(*v)).collect())))])
+        }
         "remove_part" => {
             only(command, &["command", "name"])?;
             let part = command
@@ -237,6 +254,7 @@ pub(super) fn part_json(summary: crate::PartSummary) -> Value {
         ("name", string(summary.name)),
         ("parent", summary.parent.map_or(Value::Null, string)),
         ("relation", relation),
+        ("color", summary.color.map_or(Value::Null, |c| array(c.iter().map(|v| float(*v)).collect()))),
         ("vertices", size(summary.vertices)),
         ("faces", size(summary.faces)),
         (

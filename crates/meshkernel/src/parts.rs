@@ -47,6 +47,9 @@ pub struct Part {
     pub parent: Option<String>,
     pub vertices: BTreeSet<u64>,
     pub relation: Relation,
+    /// Base colour (linear RGB, 0 to 1) the part draws in. `None` takes the
+    /// parent's; a part with no coloured ancestor draws in the viewer's grey.
+    pub color: Option<[f64; 3]>,
 }
 
 impl Mesh {
@@ -95,6 +98,7 @@ impl Mesh {
                 parent: parent.map(str::to_owned),
                 vertices: ids,
                 relation: Relation::Unique,
+                color: None,
             },
         );
         Ok(())
@@ -187,6 +191,64 @@ impl Mesh {
             part.relation = relation;
         }
         Ok(())
+    }
+
+    /// Set the colour part `name` draws in, or clear it with `None` so it
+    /// takes its parent's.
+    ///
+    /// # Errors
+    /// The part is unknown, or a channel is outside 0 to 1.
+    pub fn set_part_color(&mut self, name: &str, color: Option<[f64; 3]>) -> Result<(), String> {
+        if let Some(c) = color {
+            if c.iter().any(|v| !(0.0..=1.0).contains(v)) {
+                return Err(format!("color channels are 0 to 1, got {c:?}"));
+            }
+        }
+        let part = self.parts.get_mut(name).ok_or_else(|| format!("{name} is not a part"))?;
+        part.color = color;
+        Ok(())
+    }
+
+    /// The colour each face draws in: that of the deepest part holding all
+    /// its corners, or of that part's nearest coloured ancestor. A face of no
+    /// coloured part is left out.
+    #[must_use]
+    pub fn face_colors(&self) -> BTreeMap<u64, [f64; 3]> {
+        let parent = |name: &str| self.parts.get(name).and_then(|p| p.parent.clone());
+        let depth = |name: &str| {
+            let mut d = 0usize;
+            let mut at = parent(name);
+            while let Some(n) = at {
+                d += 1;
+                if d > self.parts.len() {
+                    break;
+                }
+                at = parent(&n);
+            }
+            d
+        };
+        let colour = |name: &str| {
+            let mut part = self.parts.get(name);
+            for _ in 0..=self.parts.len() {
+                let p = part?;
+                if p.color.is_some() {
+                    return p.color;
+                }
+                part = p.parent.as_deref().and_then(|n| self.parts.get(n));
+            }
+            None
+        };
+        let mut ranked: Vec<(&Part, usize, Option<[f64; 3]>)> =
+            self.parts.values().map(|p| (p, depth(&p.name), colour(&p.name))).collect();
+        ranked.sort_by_key(|r| std::cmp::Reverse(r.1));
+        let mut out = BTreeMap::new();
+        for (&face, corners) in &self.model.faces {
+            let owner = ranked.iter().find(|(p, _, _)| corners.iter().all(|v| p.vertices.contains(v)));
+            if let Some((_, _, Some(c))) = owner {
+                out.insert(face, *c);
+            }
+        }
+        out
     }
 
     /// Drop the part. Children become roots. Vertices stay on the mesh.
@@ -373,6 +435,7 @@ impl Mesh {
             name: name.to_owned(),
             parent: part.parent.clone(),
             relation: part.relation.clone(),
+            color: part.color,
             vertices: live,
             faces: faces.len(),
             missing: self.part_breaks(name),
@@ -521,6 +584,7 @@ pub struct PartSummary {
     pub name: String,
     pub parent: Option<String>,
     pub relation: Relation,
+    pub color: Option<[f64; 3]>,
     pub vertices: usize,
     pub faces: usize,
     pub missing: Vec<u64>,

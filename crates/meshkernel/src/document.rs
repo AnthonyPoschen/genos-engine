@@ -148,6 +148,10 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
             only(command, &["command"])?;
             read(mesh)
         }
+        "set_texture" => {
+            only(command, &["command", "path"])?;
+            set_texture(mesh, command.get("path"))?
+        }
         "add_primitive" => {
             only(command, &["command", "primitive", "position"])?;
             let primitive = command
@@ -642,6 +646,28 @@ fn uv_measure(mesh: &Mesh, texture_size: f64) -> Value {
     ])
 }
 
+/// Point the document at a base-colour image, or clear it with `null`. The
+/// file is decoded now, so a missing or unreadable image is refused here and
+/// not when the document is drawn.
+fn set_texture(mesh: &mut Mesh, path: Option<&Value>) -> Result<Value, String> {
+    let Some(path) = path.filter(|v| !matches!(v, Value::Null)) else {
+        mesh.texture = None;
+        return Ok(object([("texture", Value::Null)]));
+    };
+    let path = path.as_str().ok_or("path is a PNG or JPEG file, or null to clear it")?;
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let image = genos_load::decode_image(&bytes).map_err(|e| format!("{path} is not a PNG or JPEG: {e:?}"))?;
+    let unmapped = mesh.model.faces.keys().filter(|f| !mesh.model.uvs.contains_key(f)).count();
+    mesh.texture = Some(path.to_owned());
+    Ok(object([
+        ("texture", string(path.to_owned())),
+        ("width", size(usize::try_from(image.width).unwrap_or(usize::MAX))),
+        ("height", size(usize::try_from(image.height).unwrap_or(usize::MAX))),
+        // A placed document draws the texture only when every face has UVs.
+        ("unmapped_faces", size(unmapped)),
+    ]))
+}
+
 fn describe(mesh: &Mesh) -> Value {
     let found = topology::check(&mesh.model);
     let failures: Vec<Value> = found.failures().into_iter().map(string).collect();
@@ -652,6 +678,7 @@ fn describe(mesh: &Mesh) -> Value {
         ("boundary_loops", size(found.boundary_loops)),
         ("failures", array(failures)),
         ("parts", size(mesh.parts.len())),
+        ("texture", mesh.texture.clone().map_or(Value::Null, string)),
     ])
 }
 

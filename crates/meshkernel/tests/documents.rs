@@ -287,3 +287,23 @@ fn selecting_is_not_an_undo_step() {
     assert_eq!(after.get("vertices"), before.get("vertices"));
     assert_eq!(docs.undo("a", "agent"), Err("nothing to undo".to_string()));
 }
+
+#[test]
+fn a_texture_is_checked_when_set_survives_save_and_load_and_null_clears_it() {
+    let png = concat!(env!("CARGO_MANIFEST_DIR"), "/../bake/tests/fixtures/materials/base.png");
+    let mut docs = Documents::new();
+    open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
+    let set = run(&mut docs, "box", &format!(r#"{{"command":"set_texture","path":"{png}"}}"#)).unwrap_or(Value::Null);
+    assert_eq!(set.get("texture").and_then(Value::as_str), Some(png), "{set:?}");
+    assert!(set.get("width").and_then(Value::as_u64).is_some_and(|w| w > 0), "{set:?}");
+    assert_eq!(set.get("unmapped_faces").and_then(Value::as_u64), Some(6), "a fresh cube has no UVs: {set:?}");
+    assert!(run(&mut docs, "box", r#"{"command":"set_texture","path":"/no/such.png"}"#).is_err());
+
+    let text = docs.value("box").map_or_else(|_| String::new(), genos_meshkernel::Mesh::save_text);
+    let loaded = genos_meshkernel::Mesh::load_text(&text).unwrap_or_default();
+    assert_eq!(loaded.texture.as_deref(), Some(png));
+
+    assert!(run(&mut docs, "box", r#"{"command":"set_texture","path":null}"#).is_ok());
+    let described = run(&mut docs, "box", r#"{"command":"describe"}"#).unwrap_or(Value::Null);
+    assert_eq!(described.get("texture"), Some(&Value::Null), "{described:?}");
+}

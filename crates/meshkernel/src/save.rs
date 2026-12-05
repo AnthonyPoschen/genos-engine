@@ -52,9 +52,12 @@ fn point_list(map: &BTreeMap<u64, [f64; 3]>) -> Value {
     )
 }
 
-fn mesh_value(mesh: &Mesh) -> Value {
-    let m = &mesh.model;
-    let parts = mesh
+fn color_value(color: Option<[f64; 3]>) -> Value {
+    color.map_or(Value::Null, |c| array(c.iter().map(|v| float(*v)).collect()))
+}
+
+fn parts_value(mesh: &Mesh) -> Vec<Value> {
+    mesh
         .parts
         .values()
         .map(|p| {
@@ -75,9 +78,45 @@ fn mesh_value(mesh: &Mesh) -> Value {
                 ("parent", optional(p.parent.as_deref())),
                 ("vertices", ids(p.vertices.iter().copied())),
                 ("relation", relation),
+                ("color", color_value(p.color)),
             ])
         })
-        .collect();
+        .collect()
+}
+
+fn parts_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
+    for p in list(value, "parts")? {
+        let r = p.get("relation").ok_or("a part has a relation")?;
+        let relation = match text(r, "kind")?.as_str() {
+            "unique" => Relation::Unique,
+            "mirrored" => Relation::Mirrored {
+                of: text(r, "of")?,
+                axis: size_of(r, "axis")?,
+                w: r.get("w").map_or(Ok(0.0), number)?,
+            },
+            "instance" => Relation::Instance { of: text(r, "of")? },
+            other => return Err(format!("unknown part relation {other}")),
+        };
+        let name = text(p, "name")?;
+        mesh.parts.insert(
+            name.clone(),
+            Part {
+                name,
+                parent: maybe_text(p, "parent"),
+                vertices: id_list(p.get("vertices").ok_or("a part has vertices")?)?
+                    .into_iter()
+                    .collect(),
+                relation,
+                color: color_from(p.get("color"))?,
+            },
+        );
+    }
+    Ok(())
+}
+
+fn mesh_value(mesh: &Mesh) -> Value {
+    let m = &mesh.model;
+    let parts = parts_value(mesh);
     let s = &mesh.selection;
     let mode = match s.mode {
         Mode::Vertex => "vertex",
@@ -146,6 +185,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
             ("checkpoints".to_owned(), checkpoints_value(mesh)),
             ("current_checkpoint".to_owned(), current_value(mesh)),
             ("regions".to_owned(), crate::regions::regions_value(mesh)), ("feature_lines".to_owned(), crate::feature_lines::features_value(mesh)), ("subject".to_owned(), mesh.subject.as_ref().map_or(Value::Null, crate::subject::Subject::to_value)),
+            ("texture".to_owned(), mesh.texture.clone().map_or(Value::Null, string)),
             ("clips".to_owned(), crate::clip::clips_value(mesh)),
             ("next_vertex".to_owned(), id(mesh.next_vertex)),
             ("next_face".to_owned(), id(mesh.next_face)),
@@ -470,33 +510,19 @@ fn model_from(value: &Value, m: &mut genos_meshcheck::Model) -> Result<(), Strin
     Ok(())
 }
 
+fn color_from(value: Option<&Value>) -> Result<Option<[f64; 3]>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(c) => {
+            let c = row(c, 3)?;
+            Ok(Some([number(&c[0])?, number(&c[1])?, number(&c[2])?]))
+        }
+    }
+}
+
 fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     mesh.seams = list(value, "seams")?.iter().map(edge).collect::<Result<_, _>>()?;
-    for p in list(value, "parts")? {
-        let r = p.get("relation").ok_or("a part has a relation")?;
-        let relation = match text(r, "kind")?.as_str() {
-            "unique" => Relation::Unique,
-            "mirrored" => Relation::Mirrored {
-                of: text(r, "of")?,
-                axis: size_of(r, "axis")?,
-                w: r.get("w").map_or(Ok(0.0), number)?,
-            },
-            "instance" => Relation::Instance { of: text(r, "of")? },
-            other => return Err(format!("unknown part relation {other}")),
-        };
-        let name = text(p, "name")?;
-        mesh.parts.insert(
-            name.clone(),
-            Part {
-                name,
-                parent: maybe_text(p, "parent"),
-                vertices: id_list(p.get("vertices").ok_or("a part has vertices")?)?
-                    .into_iter()
-                    .collect(),
-                relation,
-            },
-        );
-    }
+    parts_from(value, mesh)?;
     part_seams_from(value, mesh)?;
     let s = value.get("selection").ok_or("no selection")?;
     mesh.selection = Selection {
@@ -566,6 +592,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     checkpoints_from(value, mesh)?;
     crate::regions::regions_from(value, mesh)?;
     crate::feature_lines::features_from(value, mesh)?; mesh.subject = value.get("subject").filter(|v| v.get("primary_ref").is_some()).map(crate::subject::Subject::from_value);
+    mesh.texture = maybe_text(value, "texture");
     crate::clip::clips_from(value, mesh)?;
     mesh.next_vertex = value.get("next_vertex").map_or(Ok(1), whole)?;
     mesh.next_face = value.get("next_face").map_or(Ok(1), whole)?;

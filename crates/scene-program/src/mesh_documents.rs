@@ -167,7 +167,7 @@ pub(crate) mod tools {
         let assets = assets.get_or_insert_with(Assets::new);
         if native.holds(name) {
             let mut soup = crate::placed::Soup::new(native.revision(name)?);
-            soup.add(&native.value(name)?.model);
+            soup.add_mesh(native.value(name)?);
             return Ok(soup);
         }
         if assets.holds(name) {
@@ -175,7 +175,7 @@ pub(crate) mod tools {
             for part in &assets.value(name)?.parts {
                 let mesh = native.holds(&part.mesh).then(|| native.value(&part.mesh)).transpose()?;
                 let mesh = mesh.ok_or_else(|| format!("{name}'s part {} draws {}, which is not an open native mesh", part.name, part.mesh))?;
-                soup.add(&mesh.model);
+                soup.add_mesh(mesh);
             }
             if soup.positions.is_empty() {
                 return Err(format!("{name} has no part with a face to draw"));
