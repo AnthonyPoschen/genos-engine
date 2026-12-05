@@ -381,13 +381,38 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &none)
         }
         "select_scale" => {
-            only(command, &["command", "factor", "pivot", "proportional", "follow"])?;
+            only(command, &["command", "factor", "pivot", "proportional", "follow", "axes"])?;
             let factor = match command.get("factor") {
                 Some(Value::Array(_)) => vec3(command, "factor", [1.0; 3])?,
                 _ => [number(command, "factor", 1.0)?; 3],
             };
-            followed(mesh, command, |m| m.scale_selection(factor, pivot_of(command)?, proportional_of(command)?))?;
+            match command.get("axes") {
+                Some(_) => {
+                    let frame = crate::frame_ops::frame_of(&axes_of(command)?)?;
+                    followed(mesh, command, |m| m.scale_selection_in(frame, factor, pivot_of(command)?, proportional_of(command)?))?;
+                }
+                None => followed(mesh, command, |m| m.scale_selection(factor, pivot_of(command)?, proportional_of(command)?))?,
+            }
             with_selection(mesh, &none)
+        }
+        "select_taper" => {
+            only(command, &["command", "axis", "from", "to", "pivot"])?;
+            let axis = vec3(command, "axis", [0.0; 3])?;
+            mesh.taper_selection(axis, number(command, "from", 1.0)?, number(command, "to", 1.0)?, pivot_of(command)?)?;
+            with_selection(mesh, &none)
+        }
+        "select_mirror" => {
+            only(command, &["command", "axis", "normal", "point", "copy"])?;
+            let normal = match (command.get("axis").and_then(Value::as_str), command.get("normal")) {
+                (Some("x"), None) => [1.0, 0.0, 0.0],
+                (Some("y"), None) => [0.0, 1.0, 0.0],
+                (Some("z"), None) => [0.0, 0.0, 1.0],
+                (None, Some(_)) => vec3(command, "normal", [0.0; 3])?,
+                _ => return Err("give axis (x, y or z) or normal [x, y, z] for the mirror plane, not both".into()),
+            };
+            let copy = command.get("copy").and_then(Value::as_bool) != Some(false);
+            let change = mesh.mirror_selection(vec3(command, "point", [0.0; 3])?, normal, copy)?;
+            with_selection(mesh, &change)
         }
         "select_rotate" => {
             only(
@@ -1589,6 +1614,20 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
         _ => return Ok(None),
     };
     Ok(Some(reply))
+}
+
+/// `axes`: one to three directions, each three numbers.
+fn axes_of(command: &Value) -> Result<Vec<[f64; 3]>, String> {
+    let list = command.get("axes").and_then(Value::as_array).ok_or("axes is a list of one to three [x, y, z] directions")?;
+    list.iter()
+        .map(|axis| {
+            let n: Vec<f64> = axis.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+            match n[..] {
+                [x, y, z] => Ok([x, y, z]),
+                _ => Err("each axis is [x, y, z]".to_owned()),
+            }
+        })
+        .collect()
 }
 
 /// With `part` set, put every corner of the faces a fill made into that part.

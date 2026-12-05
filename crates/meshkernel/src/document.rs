@@ -189,8 +189,16 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         }
         "flip_faces" => {
             only(command, &["command", "faces"])?;
-            mesh.flip_faces(&ids(command, "faces")?)?;
-            object([])
+            let faces = if command.get("faces").is_some() {
+                ids(command, "faces")?
+            } else {
+                mesh.selection.faces.iter().copied().collect()
+            };
+            if faces.is_empty() {
+                return Err("flip_faces needs faces, or a face selection".into());
+            }
+            mesh.flip_faces(&faces)?;
+            object([("flipped", size(faces.len()))])
         }
         "translate_vertices" => {
             only(command, &["command", "vertices", "delta"])?;
@@ -503,8 +511,21 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
                 })
                 .collect::<Option<_>>()
                 .ok_or("each weight is {bone, weight}")?;
-            mesh.set_weights(&ids(command, "vertices")?, &list)?;
-            object([])
+            let vertices = if command.get("vertices").is_some() {
+                ids(command, "vertices")?
+            } else {
+                mesh.selection.vertices.iter().copied().collect()
+            };
+            if vertices.is_empty() {
+                return Err("set_weights needs vertices, or a selection".into());
+            }
+            mesh.set_weights(&vertices, &list)?;
+            object([("vertices", size(vertices.len()))])
+        }
+        "transfer_weights" => {
+            only(command, &["command", "from", "to"])?;
+            let given = mesh.transfer_weights(text(command, "from")?, text(command, "to")?)?;
+            object([("weighted", size(given))])
         }
         "auto_weights" => {
             only(command, &["command", "vertices", "count"])?;
