@@ -54,6 +54,7 @@ After each operation a closed mesh is still closed and consistently wound. The t
 ## Not yet
 
 - A curved corner cap (a rounded bevel's cap is flat), a bevel that ends mid-surface, a bevel by vertex or by width per edge, bridge, merge by selection, and the rest of the modelling list.
+- The editor's mesh viewer is a full-screen mode: a forward pass and a fixed studio light, octahedral bones, and overlays behind toggles. Not yet: the real renderer, so PBR materials show as they will in game. That needs a render-to-image entry and a textured overlay quad in `crates/render` ([the note](editor/mesh-viewer-shading.md)). Materials a mesh asset names are not yet resolved to factors.
 - Saving a native document to a workspace or to the source format (ADR 0044).
 - An inverse per `Change`, so one named earlier edit can be undone.
 - Booleans and subdivision (stage 11). In the UV stage: a smarter cut than the plane across the longest direction (it fits spheres and other round shapes; a long thin mesh with a bend is cut crudely), island rotation and hole filling in the pack, a faster solver (the conjugate gradient steps of the first conformal map grow with the island's width), and island margins in texels.

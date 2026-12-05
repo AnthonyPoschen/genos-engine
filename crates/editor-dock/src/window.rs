@@ -44,6 +44,10 @@ struct Shot {
 mod camera;
 mod lamps;
 mod live;
+mod viewer;
+mod viewer_draw;
+mod viewer_shade;
+mod viewer_bones;
 mod record;
 mod scenes;
 mod tuning;
@@ -53,6 +57,7 @@ pub use live::{EditorInput, EditorKey, EditorPaint, OrbitCamera};
 use record::Entry;
 pub use record::Author;
 pub use selection::{AssetKind, Open};
+pub use viewer::MeshSource;
 
 /// The editor window.
 pub struct Editor {
@@ -109,6 +114,16 @@ pub struct Editor {
     scene_name: String,
     /// What double clicks asked to open and the editor could not.
     opens: Vec<Open>,
+    /// Where open mesh documents are read, once the program says.
+    mesh_source: Option<viewer::MeshSource>,
+    /// The mesh viewer, when open.
+    viewer: Option<viewer::Viewer>,
+    /// A document the viewer opens on as soon as it exists.
+    viewer_waits: Option<String>,
+    /// The view settings that came with a waiting `open_viewer`, applied when it opens.
+    viewer_wait_view: Option<genos_json::Value>,
+    /// The scene camera and selection as they were when the full-screen view opened.
+    viewer_restore: Option<viewer::ViewerRestore>,
 }
 
 impl Editor {
@@ -154,6 +169,11 @@ impl Editor {
             live: live::Live::new(),
             scene_name: String::new(),
             opens: Vec::new(),
+            mesh_source: None,
+            viewer: None,
+            viewer_waits: None,
+            viewer_wait_view: None,
+            viewer_restore: None,
         };
         editor.rebuild();
         editor
@@ -267,6 +287,7 @@ impl Editor {
             ("tuning", self.tuning_json()),
             ("camera", self.camera_json()),
             ("sun", self.sun_json()),
+            ("viewer", self.viewer_json()),
             (
                 "undo_len",
                 genos_json::int(i64::try_from(self.undo.len()).unwrap_or(0)),
@@ -376,20 +397,27 @@ impl Editor {
                     .ok_or("viewport needs h")?;
                 self.viewport = [px(w)?, px(h)?];
             }
-            other => return Err(format!("unknown drive {other}")),
+            other => {
+                return self
+                    .drive_viewer(other, value)
+                    .unwrap_or_else(|| Err(format!("unknown drive {other}")));
+            }
         }
         Ok(())
     }
 
     fn drive_select(&mut self, value: &Value) -> Result<(), String> {
+        if value.get("kind").is_some() || value.get("id").is_some() || value.get("name").is_some() {
+            return self.select_described(value);
+        }
         let index = value
             .get("index")
             .and_then(Value::as_i64)
-            .ok_or("select needs index")?;
+            .ok_or("select needs index, or kind and id or name")?;
         let generation = value
             .get("generation")
             .and_then(Value::as_i64)
-            .ok_or("select needs generation")?;
+            .ok_or("select needs generation, or kind and id or name")?;
         let index = u32::try_from(index).map_err(|_| "select index is not a handle")?;
         let generation =
             u32::try_from(generation).map_err(|_| "select generation is not a handle")?;
@@ -398,6 +426,54 @@ impl Editor {
             return Err("scene handle is stale".into());
         };
         self.select(handle)
+    }
+
+    /// Select by `kind` and `id` (`index:generation`) or `name`.
+    fn select_described(&mut self, value: &Value) -> Result<(), String> {
+        let kind = value
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or("select needs kind, and id or name")?;
+        let handle = if let Some(id) = value.get("id").and_then(Value::as_str) {
+            handle_from_id(id)?
+        } else if let Some(name) = value.get("name").and_then(Value::as_str) {
+            self.row_named(name)?
+        } else {
+            return Err("select needs id or name".into());
+        };
+        if !self.rows.iter().any(|row| row.handle == handle) {
+            self.stale_rejects = self.stale_rejects.saturating_add(1);
+            return Err("scene handle is stale".into());
+        }
+        let got = self.kind_of(Some(handle)).unwrap_or("");
+        if got != kind {
+            let who = value
+                .get("name")
+                .and_then(Value::as_str)
+                .or_else(|| value.get("id").and_then(Value::as_str))
+                .unwrap_or("that object");
+            return Err(format!("{who} is a {got}, not a {kind}"));
+        }
+        self.select(handle)
+    }
+
+    /// What a live MCP `select` replies: the object and whether it has an Open mesh button.
+    #[must_use]
+    pub fn select_json(&self) -> Value {
+        let handle = self.selection;
+        let row = handle.and_then(|handle| self.rows.iter().find(|row| row.handle == handle));
+        let id = handle.map_or(Value::Null, |handle| {
+            genos_json::string(format!("{}:{}", handle.index(), handle.generation()))
+        });
+        genos_json::object([
+            ("id", id),
+            ("name", genos_json::string(row.map_or("", |row| row.name.as_str()))),
+            ("kind", genos_json::string(row.map_or("", |row| row.kind))),
+            (
+                "open_mesh",
+                genos_json::bool(self.bill().iter().any(|line| line.button && line.label.trim() == "Open mesh")),
+            ),
+        ])
     }
 
     fn drive_select_name(&mut self, value: &Value) -> Result<(), String> {
@@ -1578,6 +1654,19 @@ pub(crate) fn local_position(scene: &Scene, handle: SceneHandle) -> Option<Vec3>
         }
     }
     None
+}
+
+fn handle_from_id(id: &str) -> Result<SceneHandle, String> {
+    let (index, generation) = id
+        .split_once(':')
+        .ok_or_else(|| format!("select id is index:generation, not {id}"))?;
+    let index = index
+        .parse()
+        .map_err(|_| format!("select id is index:generation, not {id}"))?;
+    let generation = generation
+        .parse()
+        .map_err(|_| format!("select id is index:generation, not {id}"))?;
+    SceneHandle::new(index, generation).ok_or_else(|| format!("select id is not a handle: {id}"))
 }
 
 fn px(value: f64) -> Result<f32, String> {
