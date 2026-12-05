@@ -347,6 +347,65 @@ impl Mesh {
         Rendered { rgb, shaded, range }
     }
 
+    /// Clay under one key light from world direction `light` (toward the
+    /// light) plus a little ambient, so a render can match a photo's lighting.
+    #[must_use]
+    pub fn key_lit(shaded: &Shaded, camera: &Camera, light: V3) -> Vec<u8> {
+        let (_, _, toward) = camera.axes();
+        let key = unit(light).unwrap_or(toward);
+        let mut rgb = Vec::with_capacity(shaded.covered.len() * 3);
+        for (i, covered) in shaded.covered.iter().enumerate() {
+            if !covered {
+                rgb.extend_from_slice(&[30, 32, 38]);
+                continue;
+            }
+            let mut n = shaded.normal[i];
+            if dot(n, toward) < 0.0 {
+                n = scale(n, -1.0);
+            }
+            let v = 0.14 + 0.86 * dot(n, key).max(0.0);
+            rgb.extend_from_slice(&[0.86, 0.80, 0.72].map(|c| byte(c * v * 255.0)));
+        }
+        rgb
+    }
+
+    /// Draw every edge the camera can see over `rgb` (a `size` square from
+    /// `camera`), hidden edges left out by the render's depth.
+    pub fn draw_wire(&self, camera: &Camera, size: usize, shaded: &Shaded, rgb: &mut [u8]) {
+        let (right, up, toward) = camera.axes();
+        let half = count(size) / 2.0;
+        let project = |p: V3| {
+            let d = sub(p, camera.center);
+            [half + dot(d, right) / camera.extent * half, half - dot(d, up) / camera.extent * half, dot(d, toward)]
+        };
+        // Depth slack: a few pixels' worth of world distance, so an edge on
+        // the visible surface is not hidden by its own faces.
+        let slack = 2.5 * camera.extent / half;
+        let mut edges: BTreeSet<(u64, u64)> = BTreeSet::new();
+        for corners in self.model.faces.values() {
+            for (k, a) in corners.iter().enumerate() {
+                let b = corners[(k + 1) % corners.len()];
+                edges.insert(if *a < b { (*a, b) } else { (b, *a) });
+            }
+        }
+        for (a, b) in edges {
+            let (Some(pa), Some(pb)) = (self.model.vertices.get(&a), self.model.vertices.get(&b)) else { continue };
+            let (sa, sb) = (project(*pa), project(*pb));
+            let steps = (sb[0] - sa[0]).abs().max((sb[1] - sa[1]).abs()).ceil().clamp(1.0, 4096.0);
+            let count_steps = cell(steps, 4097).unwrap_or(1);
+            for t in 0..=count_steps {
+                let f = count(t) / steps;
+                let at = [sa[0] + (sb[0] - sa[0]) * f, sa[1] + (sb[1] - sa[1]) * f, sa[2] + (sb[2] - sa[2]) * f];
+                let (Some(col), Some(row)) = (cell(at[0], size), cell(at[1], size)) else { continue };
+                let i = row * size + col;
+                if shaded.covered[i] && at[2] + slack < shaded.depth[i] {
+                    continue;
+                }
+                rgb[i * 3..i * 3 + 3].copy_from_slice(&[20, 20, 24]);
+            }
+        }
+    }
+
     /// Render from `region`'s camera with the region's reference photo over
     /// it, the photo's outline in yellow, its landmarks as green crosses and
     /// `marks` (mesh landmarks, world points) as magenta crosses joined to

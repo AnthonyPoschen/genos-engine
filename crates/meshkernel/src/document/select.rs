@@ -1451,7 +1451,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 command,
                 &[
                     "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
-                    "normals", "radius", "light", "shading", "curvature_range",
+                    "normals", "radius", "light", "shading", "curvature_range", "light_dir", "wire",
                 ],
             )?;
             let yaw = number(command, "yaw", 0.0)?;
@@ -1516,7 +1516,16 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 None if headlight => crate::views::Shading::Headlight,
                 None => crate::views::Shading::Studio,
             };
-            let rendered = mesh.render_shaded(&camera, pixels, shading);
+            let mut rendered = mesh.render_shaded(&camera, pixels, shading);
+            if command.get("light_dir").is_some() {
+                // One key light from a world direction (toward the light), to
+                // match a reference photo's lighting.
+                rendered.rgb = Mesh::key_lit(&rendered.shaded, &camera, vec3(command, "light_dir", [0.0, 0.0, 1.0])?);
+            }
+            if command.get("wire").and_then(Value::as_bool) == Some(true) {
+                let shaded = rendered.shaded.clone();
+                mesh.draw_wire(&camera, pixels, &shaded, &mut rendered.rgb);
+            }
             let shaded = &rendered.shaded;
             let path = text(command, "png")?;
             std::fs::write(path, crate::raster::png(&rendered.rgb, pixels, pixels))

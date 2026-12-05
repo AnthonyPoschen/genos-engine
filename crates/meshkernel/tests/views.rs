@@ -305,3 +305,26 @@ fn feature_compare_recess_follows_a_groove() {
     let (Ok(right), Ok(low), Ok(none)) = (right, low, none) else { return };
     assert!(right * 2.0 < low && right * 2.0 < none, "groove at the bar {right}, low {low}, none {none}");
 }
+
+#[test]
+fn a_key_light_and_a_wireframe_draw_over_a_render() {
+    let mesh = sphere(0.5);
+    let camera = genos_meshkernel::shade::Camera { yaw: 0.0, pitch: 0.0, center: [0.0; 3], extent: 0.6 };
+    let rendered = mesh.render_shaded(&camera, 96, Shading::Studio);
+    let mean = |rgb: &[u8]| rgb.iter().map(|b| f64::from(*b)).sum::<f64>() / f64::from(u32::try_from(rgb.len()).unwrap_or(1));
+    let lit = Mesh::key_lit(&rendered.shaded, &camera, [0.0, 0.0, 1.0]);
+    let behind = Mesh::key_lit(&rendered.shaded, &camera, [0.0, 0.0, -1.0]);
+    assert!(mean(&lit) > mean(&behind) + 40.0, "a light toward the camera lights the front: {} vs {}", mean(&lit), mean(&behind));
+    let mut wired = lit.clone();
+    mesh.draw_wire(&camera, 96, &rendered.shaded, &mut wired);
+    let dark = |rgb: &[u8]| rgb.chunks(3).filter(|p| p == &[20, 20, 24]).count();
+    assert_eq!(dark(&lit), 0);
+    assert!(dark(&wired) > 500, "edges drawn: {}", dark(&wired));
+    // The far half's edges stay hidden: a camera from behind draws the same amount.
+    let back = genos_meshkernel::shade::Camera { yaw: 180.0, ..camera };
+    let from_back = mesh.render_shaded(&back, 96, Shading::Studio);
+    let mut wired_back = Mesh::key_lit(&from_back.shaded, &back, [0.0, 0.0, -1.0]);
+    mesh.draw_wire(&back, 96, &from_back.shaded, &mut wired_back);
+    let (a, b) = (dark(&wired), dark(&wired_back));
+    assert!(a.abs_diff(b) * 4 < a, "front {a} and back {b} wireframes match");
+}
