@@ -562,6 +562,36 @@ impl Mesh {
         }
     }
 
+    /// Whether `part` is `ancestor` or nested under it.
+    #[must_use]
+    pub fn part_is_within(&self, part: &str, ancestor: &str) -> bool {
+        let mut at = Some(part.to_owned());
+        for _ in 0..=self.parts.len() {
+            let Some(name) = at else { return false };
+            if name == ancestor {
+                return true;
+            }
+            at = self.parts.get(&name).and_then(|p| p.parent.clone());
+        }
+        false
+    }
+
+    /// Put `new` in every part and object that holds all of `sources`: a
+    /// vertex made between them (an edge cut, a face split) belongs where
+    /// they do.
+    pub(crate) fn join_parts_of(&mut self, sources: &[u64], new: u64) {
+        for part in self.parts.values_mut() {
+            if sources.iter().all(|s| part.vertices.contains(s)) {
+                part.vertices.insert(new);
+            }
+        }
+        for object in self.model.objects.values_mut() {
+            if sources.iter().all(|s| object.vertices.contains(s)) && !object.vertices.contains(&new) {
+                object.vertices.push(new);
+            }
+        }
+    }
+
     pub(crate) fn remap_vertex(&mut self, from: u64, to: u64) {
         self.remap_seam_vertex(from, to);
         for part in self.parts.values_mut() {

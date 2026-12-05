@@ -113,6 +113,27 @@ fn three_loop_cuts_space_evenly() {
     assert!(closed(&mesh));
 }
 
+#[test]
+fn a_loop_cut_vertex_joins_the_parts_that_hold_both_ends_of_its_edge() {
+    let mut mesh = cube();
+    let all: Vec<u64> = mesh.model.vertices.keys().copied().collect();
+    let left: Vec<u64> = mesh.model.vertices.iter().filter(|(_, p)| p[0] < 0.0).map(|(id, _)| *id).collect();
+    assert!(mesh.add_part("whole", None, &all, &[]).is_ok());
+    assert!(mesh.add_part("left", None, &left, &[]).is_ok());
+    let edge = mesh.all_edges().into_iter().find(|e| {
+        let (a, b) = (mesh.model.vertices[&e[0]], mesh.model.vertices[&e[1]]);
+        !near(a[1], b[1])
+    });
+    mesh.set_select_mode(Mode::Edge);
+    mesh.apply_selection(SetOp::Set, BTreeSet::new(), edge.into_iter().collect(), BTreeSet::new());
+    assert!(mesh.loop_cuts(2).is_ok());
+    let whole = mesh.part_vertices("whole", false).unwrap_or_default();
+    assert_eq!(whole.len(), mesh.model.vertices.len(), "every cut vertex is on an edge of the whole cube");
+    let left_now = mesh.part_vertices("left", false).unwrap_or_default();
+    assert_eq!(left_now.len(), 4 + 2 * 2, "two cuts on each of the two left vertical edges");
+    assert!(left_now.iter().all(|v| mesh.model.vertices[v][0] < 0.0), "no vertex off the left side joins it");
+}
+
 fn select_edge(mesh: &mut Mesh, find: impl Fn([f64; 3], [f64; 3]) -> bool) {
     let edge = mesh.all_edges().into_iter().find(|e| find(mesh.model.vertices[&e[0]], mesh.model.vertices[&e[1]]));
     mesh.set_select_mode(Mode::Edge);

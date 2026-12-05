@@ -51,6 +51,7 @@ impl Mesh {
             if let Some(weights) = self.mix_weights(&[(near, 1.0 - t), (far, t)]) {
                 self.model.weights.insert(new, weights);
             }
+            self.join_parts_of(&[near, far], new);
             cuts.insert((lo, hi), new);
             change.added_vertices.push(new);
         }

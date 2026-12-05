@@ -215,16 +215,7 @@ impl Mesh {
         {
             self.model.weights.insert(id, w);
         }
-        for part in self.parts.values_mut() {
-            if sources.iter().all(|s| part.vertices.contains(s)) {
-                part.vertices.insert(id);
-            }
-        }
-        for object in self.model.objects.values_mut() {
-            if sources.iter().all(|s| object.vertices.contains(s)) {
-                object.vertices.push(id);
-            }
-        }
+        self.join_parts_of(sources, id);
         id
     }
 }
