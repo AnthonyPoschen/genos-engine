@@ -1208,3 +1208,16 @@ tool missed, (d) tool not doing what it claims.
     added to the active / `within` groups at weight 1 after the command.
     Pre-existing weight-0 verts stay bit-identical; a new face made only of
     already-locked verts is still refused.
+
+  - **Live finding (ear1-24 mastoid restore):** `select_shrinkwrap` nearest-point
+    onto an imported ear1-08 `skin` target, mastoid locked, moved all 792 verts
+    but tore a hole at the ear root: verts in the auriculocephalic concavity
+    snapped to the target's ear-hole rim. A later along-normal wrap of the
+    flush set (3-ring sulcus excluded) avoided far hits (max move 5.4 mm) but
+    still flipped 10 faces where unmoved strip verts met neighbours that moved
+    about 4 mm. The tool needs a max-distance and/or a normal-cone limit so a
+    hit on a far or back-facing facet is refused and the vertex stays.
+    `select_push_toward` with `target: {part}` and a `distance` cap is the
+    workaround today. Also: `select_delete` refuses isolated leftover verts
+    after an `import_parts` (no faces selected); three such verts remained
+    from the 08 skin import.
