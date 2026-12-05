@@ -201,3 +201,27 @@ fn a_mirrored_stroke_matches_the_same_stroke_drawn_on_both_sides() {
     });
     assert!(refused.is_err());
 }
+
+/// Strokes in a row give the same surface whether the brush index is kept
+/// from the last stroke or built afresh, including after an edit between
+/// strokes that the kept index did not see.
+#[test]
+fn a_kept_brush_index_matches_a_fresh_one() {
+    let mut base = primitives::uv_sphere(0.5, 48, 32).unwrap_or_default();
+    let _ = base.brush_stroke(&stroke(1));
+    let mut kept = genos_meshkernel::Mesh::from_model(base.model.clone());
+    let mut fresh = genos_meshkernel::Mesh::from_model(base.model.clone());
+    for seed in 2..5 {
+        if seed == 3 {
+            for m in [&mut kept, &mut fresh] {
+                if let Some(p) = m.model.vertices.values_mut().find(|p| p[1] > 0.45) {
+                    p[1] += 0.05;
+                }
+            }
+        }
+        let _ = kept.brush_stroke(&stroke(seed));
+        fresh = genos_meshkernel::Mesh::from_model(fresh.model.clone());
+        let _ = fresh.brush_stroke(&stroke(seed));
+    }
+    assert_eq!(kept.model.vertices, fresh.model.vertices);
+}

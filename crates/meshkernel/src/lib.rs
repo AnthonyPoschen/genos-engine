@@ -140,6 +140,8 @@ pub struct Mesh {
     pub feature_lines: BTreeSet<[u64; 2]>,
     /// The one subject the model is built from, and its primary reference.
     pub subject: Option<subject::Subject>,
+    /// The brush index kept between strokes.
+    pub(crate) sculpt_index: sculpt_index::IndexCache,
     next_vertex: u64,
     next_face: u64,
 }
@@ -194,6 +196,7 @@ impl Mesh {
             regions: BTreeMap::new(),
             feature_lines: BTreeSet::new(),
             subject: None,
+            sculpt_index: sculpt_index::IndexCache::default(),
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
             multires: None,

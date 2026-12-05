@@ -59,6 +59,65 @@ pub(crate) struct SculptIndex {
     big: BTreeSet<u64>,
 }
 
+/// The index kept from one stroke to the next. A stroke builds the index
+/// once (about 0.2 s at 192k vertices); the next stroke reuses it when the
+/// mesh is bit-for-bit what the last stroke left (same vertices, positions,
+/// faces) and the cell matches, and builds afresh otherwise. Shared between
+/// clones (undo copies), equal always, so it never shows in comparisons.
+#[derive(Clone, Default)]
+pub(crate) struct IndexCache(std::sync::Arc<std::sync::Mutex<Option<(u64, SculptIndex)>>>);
+
+impl std::fmt::Debug for IndexCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("IndexCache")
+    }
+}
+
+impl PartialEq for IndexCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// A fingerprint of the mesh's geometry and topology and the cell.
+fn stamp(mesh: &Mesh, cell: f64) -> u64 {
+    let mut h = IdHasher::default();
+    h.write_u64(cell.to_bits());
+    for (id, p) in &mesh.model.vertices {
+        h.write_u64(*id);
+        for c in p {
+            h.write_u64(c.to_bits());
+        }
+    }
+    for (id, corners) in &mesh.model.faces {
+        h.write_u64(!*id);
+        for c in corners {
+            h.write_u64(*c);
+        }
+    }
+    h.finish()
+}
+
+impl IndexCache {
+    /// The kept index if it was left on exactly this mesh with this cell.
+    pub(crate) fn take(&self, mesh: &Mesh, cell: f64) -> Option<SculptIndex> {
+        let mut kept = self.0.lock().ok()?;
+        let (at, _) = kept.as_ref()?;
+        if *at != stamp(mesh, cell.max(1e-6)) {
+            *kept = None;
+            return None;
+        }
+        kept.take().map(|(_, ix)| ix)
+    }
+
+    /// Keep `index`, as it stands on `mesh` after a stroke.
+    pub(crate) fn keep(&self, mesh: &Mesh, index: Option<SculptIndex>) {
+        if let (Ok(mut kept), Some(ix)) = (self.0.lock(), index) {
+            *kept = Some((stamp(mesh, ix.cell), ix));
+        }
+    }
+}
+
 /// The most cells one face is filed under before it counts as big.
 const MOST_CELLS: f64 = 64.0;
 
