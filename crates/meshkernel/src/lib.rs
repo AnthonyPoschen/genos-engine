@@ -15,6 +15,7 @@ mod autoseam;
 mod bevel;
 mod cleanup_ops;
 mod clothing_ops;
+mod solidify;
 pub use clothing_ops::SmoothMode;
 mod cut;
 pub mod checkpoint;

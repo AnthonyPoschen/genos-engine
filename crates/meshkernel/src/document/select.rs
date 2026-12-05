@@ -1006,6 +1006,10 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             )?;
             with_selection(mesh, &none)
         }
+        "select_solidify" => {
+            only(command, &["command", "thickness"])?;
+            changed(&mesh.solidify_selection(number(command, "thickness", 0.0)?)?)
+        }
         "select_shear" => {
             only(command, &["command", "factor", "axis", "along"])?;
             mesh.shear(

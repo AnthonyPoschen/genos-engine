@@ -427,3 +427,26 @@ fn a_relaxed_loop_fit_leaves_no_folded_face() {
     let flipped = areas.iter().filter(|a| **a > 0.0).count();
     assert!(flipped == 0 || flipped == areas.len(), "{flipped} of {} faces folded over", areas.len());
 }
+
+/// `select_solidify` turns an open sheet into a closed thin shell: a
+/// reversed back copy behind the normals and a rim of quads on every open
+/// edge, with the new vertices in the sheet's part.
+#[test]
+fn a_sheet_solidifies_into_a_closed_shell_behind_its_front() {
+    let mut docs = Documents::new();
+    docs.open("s", Mesh::new()).ok();
+    let made = run(&mut docs, r#"{"command":"add_primitive","primitive":{"kind":"grid","width":1,"depth":1,"cells_x":4,"cells_z":4},"part":"flap"}"#);
+    assert!(made.is_ok(), "{made:?}");
+    let reply = run(&mut docs, r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"part","name":"flap"},{"command":"select_solidify","thickness":0.05},{"command":"select","by":"all"},{"command":"select","by":"non_manifold"}]"#);
+    assert!(reply.is_ok(), "{reply:?}");
+    let Ok(mesh) = docs.value("s") else { return };
+    assert_eq!(mesh.model.faces.len(), 16 + 16 + 16, "front, back and a 16-edge rim");
+    assert_eq!(mesh.model.vertices.len(), 50);
+    assert_eq!(mesh.part_vertices("flap", false).unwrap_or_default().len(), 50);
+    assert!(mesh.selection.vertices.is_empty(), "no open or non-manifold edge left");
+    let ys: BTreeMap<String, usize> = mesh.model.vertices.values().fold(BTreeMap::new(), |mut m, p| {
+        *m.entry(format!("{:.3}", p[1] + 0.0)).or_default() += 1;
+        m
+    });
+    assert_eq!(ys, BTreeMap::from([("-0.050".to_owned(), 25), ("0.000".to_owned(), 25)]), "the back sits behind the up-facing front");
+}
