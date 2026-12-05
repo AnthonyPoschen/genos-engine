@@ -1,0 +1,550 @@
+//! Save a document to a file and load it back, so a server restart doesn't
+//! lose work. Everything the mesh holds is kept: the model with its UVs,
+//! objects and rig, seams, parts, the selection, clothing slots, reference
+//! silhouettes, and a multires level with the other level and its rest
+//! positions. The journal (undo history) is not kept.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use genos_json::{array, encode, float, object, parse, string, Value};
+use genos_meshcheck::model::{Bone, Influence, Object};
+
+use crate::layers::Slot;
+use crate::multires::{Level, Multires};
+use crate::parts::{Part, Relation};
+use crate::reference::{Reference, View};
+use crate::select::{Mode, Selection};
+use crate::Mesh;
+
+const FORMAT: &str = "genos-mesh-document";
+const VERSION: i64 = 1;
+
+fn id(value: u64) -> Value {
+    genos_json::int(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
+fn ids(values: impl IntoIterator<Item = u64>) -> Value {
+    array(values.into_iter().map(id).collect())
+}
+
+fn floats(values: &[f64]) -> Value {
+    array(values.iter().map(|x| float(*x)).collect())
+}
+
+fn hex(bytes: &[u8]) -> Value {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    string(out)
+}
+
+fn optional(value: Option<&str>) -> Value {
+    value.map_or(Value::Null, string)
+}
+
+fn point_list(map: &BTreeMap<u64, [f64; 3]>) -> Value {
+    array(
+        map.iter()
+            .map(|(i, p)| array(vec![id(*i), float(p[0]), float(p[1]), float(p[2])]))
+            .collect(),
+    )
+}
+
+fn mesh_value(mesh: &Mesh) -> Value {
+    let m = &mesh.model;
+    let parts = mesh
+        .parts
+        .values()
+        .map(|p| {
+            let relation = match &p.relation {
+                Relation::Unique => object([("kind", string("unique"))]),
+                Relation::Mirrored { of, axis, w } => object([
+                    ("kind", string("mirrored")),
+                    ("of", string(of.clone())),
+                    ("axis", id(u64::try_from(*axis).unwrap_or(0))),
+                    ("w", float(*w)),
+                ]),
+                Relation::Instance { of } => {
+                    object([("kind", string("instance")), ("of", string(of.clone()))])
+                }
+            };
+            object([
+                ("name", string(p.name.clone())),
+                ("parent", optional(p.parent.as_deref())),
+                ("vertices", ids(p.vertices.iter().copied())),
+                ("relation", relation),
+            ])
+        })
+        .collect();
+    let s = &mesh.selection;
+    let mode = match s.mode {
+        Mode::Vertex => "vertex",
+        Mode::Edge => "edge",
+        Mode::Face => "face",
+    };
+    let references = mesh
+        .references
+        .iter()
+        .map(|(name, r)| {
+            object([
+                ("name", string(name.clone())),
+                (
+                    "view",
+                    string(match r.view {
+                        View::Front => "front",
+                        View::Side => "side",
+                    }),
+                ),
+                ("path", string(r.path.clone())),
+                ("source", string(r.source.clone())),
+                ("licence", string(r.licence.clone())),
+                ("width", id(u64::try_from(r.width).unwrap_or(0))),
+                ("height", id(u64::try_from(r.height).unwrap_or(0))),
+                ("cells", hex(&r.cells)),
+                ("luma", hex(&r.luma)),
+            ])
+        })
+        .collect();
+    let multires = mesh.multires.as_ref().map_or(Value::Null, |mr| {
+        object([
+            ("levels", id(u64::try_from(mr.levels).unwrap_or(0))),
+            (
+                "active",
+                string(match mr.active {
+                    Level::Low => "low",
+                    Level::High => "high",
+                }),
+            ),
+            ("other", mesh_value(&mr.other)),
+            ("rest", point_list(&mr.rest)),
+        ])
+    });
+    let mut out = model_value(m);
+    if let Value::Object(pairs) = &mut out {
+        pairs.extend([
+            (
+                "seams".to_owned(),
+                array(mesh.seams.iter().map(|e| ids(e.iter().copied())).collect()),
+            ),
+            ("parts".to_owned(), array(parts)),
+            (
+                "selection".to_owned(),
+                object([
+                    ("mode", string(mode)),
+                    ("vertices", ids(s.vertices.iter().copied())),
+                    (
+                        "edges",
+                        array(s.edges.iter().map(|e| ids(e.iter().copied())).collect()),
+                    ),
+                    ("faces", ids(s.faces.iter().copied())),
+                ]),
+            ),
+            ("slots".to_owned(), slots_value(mesh)),
+            ("references".to_owned(), array(references)),
+            ("multires".to_owned(), multires),
+            ("mask".to_owned(), mask_value(mesh)),
+            ("next_vertex".to_owned(), id(mesh.next_vertex)),
+            ("next_face".to_owned(), id(mesh.next_face)),
+        ]);
+    }
+    out
+}
+
+fn mask_value(mesh: &Mesh) -> Value {
+    array(
+        mesh.mask
+            .iter()
+            .map(|(v, m)| array(vec![id(*v), float(*m)]))
+            .collect(),
+    )
+}
+
+/// The mask, absent from files saved before it existed.
+fn mask_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
+    if value.get("mask").is_some() {
+        for pair in list(value, "mask")? {
+            let r = row(pair, 2)?;
+            mesh.mask.insert(whole(&r[0])?, number(&r[1])?);
+        }
+    }
+    Ok(())
+}
+
+fn slots_value(mesh: &Mesh) -> Value {
+    array(
+        mesh.slots
+            .values()
+            .map(|s| {
+                object([
+                    ("name", string(s.name.clone())),
+                    ("order", id(u64::from(s.order))),
+                    (
+                        "alternatives",
+                        array(s.alternatives.iter().cloned().map(string).collect()),
+                    ),
+                    ("active", optional(s.active.as_deref())),
+                ])
+            })
+            .collect(),
+    )
+}
+
+fn model_value(m: &genos_meshcheck::Model) -> Value {
+    object([
+        ("vertices", point_list(&m.vertices)),
+        (
+            "faces",
+            array(
+                m.faces
+                    .iter()
+                    .map(|(i, c)| array(vec![id(*i), ids(c.iter().copied())]))
+                    .collect(),
+            ),
+        ),
+        (
+            "uvs",
+            array(
+                m.uvs
+                    .iter()
+                    .flat_map(|(f, corners)| {
+                        corners.iter().map(move |(v, uv)| {
+                            array(vec![id(*f), id(*v), float(uv[0]), float(uv[1])])
+                        })
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "objects",
+            array(
+                m.objects
+                    .iter()
+                    .map(|(i, o)| {
+                        array(vec![
+                            id(*i),
+                            string(o.name.clone()),
+                            ids(o.vertices.iter().copied()),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "bones",
+            array(
+                m.bones
+                    .iter()
+                    .map(|b| {
+                        object([
+                            ("name", string(b.name.clone())),
+                            ("parent", optional(b.parent.as_deref())),
+                            ("position", floats(&b.position)),
+                            ("tail", b.tail.map_or(Value::Null, |t| floats(&t))),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "weights",
+            array(
+                m.weights
+                    .iter()
+                    .map(|(v, list)| {
+                        array(vec![
+                            id(*v),
+                            array(
+                                list.iter()
+                                    .map(|i| array(vec![string(i.bone.clone()), float(i.weight)]))
+                                    .collect(),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ])
+}
+
+fn list<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], String> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{key} is missing or not a list"))
+}
+
+fn text(value: &Value, key: &str) -> Result<String, String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{key} is missing or not text"))
+}
+
+fn maybe_text(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn whole(value: &Value) -> Result<u64, String> {
+    value
+        .as_u64()
+        .ok_or_else(|| "an id is a whole number".to_owned())
+}
+
+fn number(value: &Value) -> Result<f64, String> {
+    value
+        .as_f64()
+        .ok_or_else(|| "a coordinate is a number".to_owned())
+}
+
+fn row(value: &Value, len: usize) -> Result<&[Value], String> {
+    value
+        .as_array()
+        .filter(|a| a.len() == len)
+        .ok_or_else(|| format!("expected a list of {len}"))
+}
+
+fn id_list(value: &Value) -> Result<Vec<u64>, String> {
+    value
+        .as_array()
+        .ok_or("ids are a list")?
+        .iter()
+        .map(whole)
+        .collect()
+}
+
+fn three(value: &Value) -> Result<[f64; 3], String> {
+    let r = row(value, 3)?;
+    Ok([number(&r[0])?, number(&r[1])?, number(&r[2])?])
+}
+
+fn points(value: &Value, key: &str) -> Result<BTreeMap<u64, [f64; 3]>, String> {
+    list(value, key)?
+        .iter()
+        .map(|p| {
+            let r = row(p, 4)?;
+            Ok((
+                whole(&r[0])?,
+                [number(&r[1])?, number(&r[2])?, number(&r[3])?],
+            ))
+        })
+        .collect()
+}
+
+fn bytes(value: &Value, key: &str) -> Result<Vec<u8>, String> {
+    let s = text(value, key)?;
+    (0..s.len() / 2)
+        .map(|i| {
+            s.get(i * 2..i * 2 + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or_else(|| format!("{key} is not hex"))
+        })
+        .collect()
+}
+
+fn size_of(value: &Value, key: &str) -> Result<usize, String> {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| format!("{key} is a whole number"))
+}
+
+fn edge(value: &Value) -> Result<[u64; 2], String> {
+    let r = row(value, 2)?;
+    Ok([whole(&r[0])?, whole(&r[1])?])
+}
+
+fn mesh_from(value: &Value) -> Result<Mesh, String> {
+    let mut mesh = Mesh::new();
+    model_from(value, &mut mesh.model)?;
+    extras_from(value, &mut mesh)?;
+    Ok(mesh)
+}
+
+fn model_from(value: &Value, m: &mut genos_meshcheck::Model) -> Result<(), String> {
+    m.vertices = points(value, "vertices")?;
+    for f in list(value, "faces")? {
+        let r = row(f, 2)?;
+        m.faces.insert(whole(&r[0])?, id_list(&r[1])?);
+    }
+    for uv in list(value, "uvs")? {
+        let r = row(uv, 4)?;
+        m.uvs
+            .entry(whole(&r[0])?)
+            .or_default()
+            .insert(whole(&r[1])?, [number(&r[2])?, number(&r[3])?]);
+    }
+    for o in list(value, "objects")? {
+        let r = row(o, 3)?;
+        let name = r[1].as_str().ok_or("an object name is text")?.to_owned();
+        m.objects.insert(
+            whole(&r[0])?,
+            Object {
+                name,
+                vertices: id_list(&r[2])?,
+            },
+        );
+    }
+    for b in list(value, "bones")? {
+        m.bones.push(Bone {
+            name: text(b, "name")?,
+            parent: maybe_text(b, "parent"),
+            position: three(b.get("position").ok_or("a bone has a position")?)?,
+            tail: match b.get("tail") {
+                None | Some(Value::Null) => None,
+                Some(t) => Some(three(t)?),
+            },
+        });
+    }
+    for w in list(value, "weights")? {
+        let r = row(w, 2)?;
+        let influences = r[1]
+            .as_array()
+            .ok_or("weights are a list")?
+            .iter()
+            .map(|i| {
+                let pair = row(i, 2)?;
+                Ok(Influence {
+                    bone: pair[0].as_str().ok_or("a weight names a bone")?.to_owned(),
+                    weight: number(&pair[1])?,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        m.weights.insert(whole(&r[0])?, influences);
+    }
+    Ok(())
+}
+
+fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
+    mesh.seams = list(value, "seams")?
+        .iter()
+        .map(edge)
+        .collect::<Result<_, _>>()?;
+    for p in list(value, "parts")? {
+        let r = p.get("relation").ok_or("a part has a relation")?;
+        let relation = match text(r, "kind")?.as_str() {
+            "unique" => Relation::Unique,
+            "mirrored" => Relation::Mirrored {
+                of: text(r, "of")?,
+                axis: size_of(r, "axis")?,
+                w: r.get("w").map_or(Ok(0.0), number)?,
+            },
+            "instance" => Relation::Instance { of: text(r, "of")? },
+            other => return Err(format!("unknown part relation {other}")),
+        };
+        let name = text(p, "name")?;
+        mesh.parts.insert(
+            name.clone(),
+            Part {
+                name,
+                parent: maybe_text(p, "parent"),
+                vertices: id_list(p.get("vertices").ok_or("a part has vertices")?)?
+                    .into_iter()
+                    .collect(),
+                relation,
+            },
+        );
+    }
+    let s = value.get("selection").ok_or("no selection")?;
+    mesh.selection = Selection {
+        mode: match text(s, "mode")?.as_str() {
+            "vertex" => Mode::Vertex,
+            "edge" => Mode::Edge,
+            _ => Mode::Face,
+        },
+        vertices: id_list(s.get("vertices").ok_or("no selected vertices")?)?
+            .into_iter()
+            .collect(),
+        edges: list(s, "edges")?
+            .iter()
+            .map(edge)
+            .collect::<Result<BTreeSet<_>, _>>()?,
+        faces: id_list(s.get("faces").ok_or("no selected faces")?)?
+            .into_iter()
+            .collect(),
+    };
+    for s in list(value, "slots")? {
+        let name = text(s, "name")?;
+        mesh.slots.insert(
+            name.clone(),
+            Slot {
+                name,
+                order: u32::try_from(size_of(s, "order")?).map_err(|e| e.to_string())?,
+                alternatives: list(s, "alternatives")?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+                active: maybe_text(s, "active"),
+            },
+        );
+    }
+    for r in list(value, "references")? {
+        mesh.references.insert(
+            text(r, "name")?,
+            Reference {
+                view: if text(r, "view")? == "side" {
+                    View::Side
+                } else {
+                    View::Front
+                },
+                path: text(r, "path")?,
+                source: text(r, "source")?,
+                licence: text(r, "licence")?,
+                width: size_of(r, "width")?,
+                height: size_of(r, "height")?,
+                cells: bytes(r, "cells")?,
+                luma: bytes(r, "luma")?,
+            },
+        );
+    }
+    mesh.multires = match value.get("multires") {
+        None | Some(Value::Null) => None,
+        Some(mr) => Some(Multires {
+            levels: size_of(mr, "levels")?,
+            active: Level::parse(&text(mr, "active")?)?,
+            other: Box::new(mesh_from(
+                mr.get("other").ok_or("multires has no other level")?,
+            )?),
+            rest: points(mr, "rest")?,
+        }),
+    };
+    mask_from(value, mesh)?;
+    mesh.next_vertex = value.get("next_vertex").map_or(Ok(1), whole)?;
+    mesh.next_face = value.get("next_face").map_or(Ok(1), whole)?;
+    Ok(())
+}
+
+impl Mesh {
+    /// The whole document as JSON text.
+    #[must_use]
+    pub fn save_text(&self) -> String {
+        encode(&object([
+            ("format", string(FORMAT)),
+            ("version", genos_json::int(VERSION)),
+            ("mesh", mesh_value(self)),
+        ]))
+    }
+
+    /// A document read back from [`Mesh::save_text`].
+    ///
+    /// # Errors
+    /// Not JSON, another format or a newer version, or a malformed field.
+    pub fn load_text(text_in: &str) -> Result<Mesh, String> {
+        let root = parse(text_in)?;
+        if root.get("format").and_then(Value::as_str) != Some(FORMAT) {
+            return Err(format!("not a {FORMAT} file"));
+        }
+        if root
+            .get("version")
+            .and_then(Value::as_i64)
+            .is_none_or(|v| v > VERSION)
+        {
+            return Err(format!("this reads {FORMAT} version {VERSION} and older"));
+        }
+        mesh_from(root.get("mesh").ok_or("no mesh in the file")?)
+    }
+}

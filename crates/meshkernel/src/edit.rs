@@ -64,6 +64,13 @@ impl Mesh {
             return Err("the weld distance cannot be negative".into());
         }
         let root = self.weld_roots(distance);
+        Ok(self.merge_into(&root))
+    }
+
+    /// Replace each vertex by `root[vertex]` in every face, drop faces that
+    /// collapse and vertices left loose, and carry weights, objects and
+    /// parts over to the kept vertex.
+    pub(crate) fn merge_into(&mut self, root: &BTreeMap<u64, u64>) -> Change {
         let mut change = Change::default();
         let mut orphaned = BTreeSet::new();
         let face_ids: Vec<u64> = self.model.faces.keys().copied().collect();
@@ -96,7 +103,7 @@ impl Mesh {
             }
             self.model.faces.insert(id, mapped);
         }
-        for (&from, &to) in &root {
+        for (&from, &to) in root {
             if from != to {
                 self.model.vertices.remove(&from);
                 self.model.weights.remove(&from);
@@ -111,7 +118,7 @@ impl Mesh {
             }
         }
         change.removed_vertices.extend(self.drop_loose(orphaned));
-        Ok(change)
+        change
     }
 
     /// Each vertex's lowest-id neighbour within `distance`, transitively.

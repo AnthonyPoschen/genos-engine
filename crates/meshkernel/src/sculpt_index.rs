@@ -1,0 +1,610 @@
+//! A spatial index for brush strokes on dense meshes. A stroke on a 50k
+//! vertex sculpt level used to scan every vertex and every face for every dab
+//! (to find the vertices under the brush, their normals, their neighbours and
+//! the nearest surface point). The index buckets vertices in a grid and keeps
+//! each vertex's faces and neighbours, so a dab touches only what is near it.
+//!
+//! It gives exactly the same result as the plain scans: a vertex moves to its
+//! new grid cell as the brush moves it, queries filter on the current
+//! positions, and faces are walked in ascending id order as the scans walk
+//! them.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crate::deform_ops::{along_surface, closest_on_triangle, taubin_mu, toward_mean, Brush};
+use crate::vec3::{add, centroid, dot, length, newell, scale, sub, unit, V3};
+use crate::Mesh;
+
+pub(crate) struct SculptIndex {
+    cell: f64,
+    grid: HashMap<[u64; 3], Vec<u64>>,
+    vertex_faces: BTreeMap<u64, Vec<u64>>,
+    neighbours: BTreeMap<u64, BTreeSet<u64>>,
+    /// A box holding every vertex (grown as vertices move).
+    lo: V3,
+    hi: V3,
+    /// Each face filed under every cell its bounding box touches, so a
+    /// point on a face always finds it in the point's own cell.
+    face_grid: HashMap<[u64; 3], Vec<u64>>,
+    /// The cell range each face is filed under.
+    face_cells: BTreeMap<u64, ([f64; 3], [f64; 3])>,
+    /// Faces spanning more than [`MOST_CELLS`] cells: kept out of the grid
+    /// and offered to every query instead.
+    big: BTreeSet<u64>,
+}
+
+/// The most cells one face is filed under before it counts as big.
+const MOST_CELLS: f64 = 64.0;
+
+fn count(range: ([f64; 3], [f64; 3])) -> f64 {
+    (0..3).map(|k| range.1[k] - range.0[k] + 1.0).product()
+}
+
+/// A grid cell: each coordinate's floor in cell units, as whole-valued
+/// floats (exact far beyond any mesh), keyed by their bits; `+ 0.0` folds
+/// −0 into 0.
+fn floors(p: V3, cell: f64) -> [f64; 3] {
+    [
+        (p[0] / cell).floor() + 0.0,
+        (p[1] / cell).floor() + 0.0,
+        (p[2] / cell).floor() + 0.0,
+    ]
+}
+
+fn key(f: [f64; 3]) -> [u64; 3] {
+    [f[0].to_bits(), f[1].to_bits(), f[2].to_bits()]
+}
+
+fn cell_of(p: V3, cell: f64) -> [u64; 3] {
+    key(floors(p, cell))
+}
+
+/// Whole numbers from `lo` to `hi`.
+fn steps(lo: f64, hi: f64) -> impl Iterator<Item = f64> {
+    std::iter::successors(Some(lo), move |x| (x + 1.0 <= hi).then_some(x + 1.0))
+        .filter(move |x| *x <= hi)
+}
+
+/// The range of cells a face's bounding box touches, padded a hair so a
+/// point on a cell wall lands on both sides.
+fn face_box(mesh: &Mesh, corners: &[u64], cell: f64) -> ([f64; 3], [f64; 3]) {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in corners.iter().filter_map(|c| mesh.model.vertices.get(c)) {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let pad = cell * 1e-6;
+    (
+        floors(sub(lo, [pad; 3]), cell),
+        floors(add(hi, [pad; 3]), cell),
+    )
+}
+
+/// Every cell key from `lo` to `hi`.
+fn cells(lo: [f64; 3], hi: [f64; 3]) -> impl Iterator<Item = [u64; 3]> {
+    steps(lo[0], hi[0]).flat_map(move |x| {
+        steps(lo[1], hi[1]).flat_map(move |y| steps(lo[2], hi[2]).map(move |z| key([x, y, z])))
+    })
+}
+
+impl SculptIndex {
+    pub(crate) fn new(mesh: &Mesh, cell: f64) -> Self {
+        let cell = cell.max(1e-6);
+        let mut grid: HashMap<[u64; 3], Vec<u64>> = HashMap::new();
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for (id, p) in &mesh.model.vertices {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+            grid.entry(cell_of(*p, cell)).or_default().push(*id);
+        }
+        let mut vertex_faces: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        let mut neighbours: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+        let mut face_grid: HashMap<[u64; 3], Vec<u64>> = HashMap::new();
+        let mut face_cells = BTreeMap::new();
+        let mut big = BTreeSet::new();
+        for (&face, corners) in &mesh.model.faces {
+            let range = face_box(mesh, corners, cell);
+            if count(range) > MOST_CELLS {
+                big.insert(face);
+            } else {
+                for c in cells(range.0, range.1) {
+                    face_grid.entry(c).or_default().push(face);
+                }
+            }
+            face_cells.insert(face, range);
+            for (i, &a) in corners.iter().enumerate() {
+                vertex_faces.entry(a).or_default().push(face);
+                let b = corners[(i + 1) % corners.len()];
+                neighbours.entry(a).or_default().insert(b);
+                neighbours.entry(b).or_default().insert(a);
+            }
+        }
+        for faces in vertex_faces.values_mut() {
+            faces.sort_unstable();
+            faces.dedup();
+        }
+        Self {
+            cell,
+            grid,
+            vertex_faces,
+            neighbours,
+            lo,
+            hi,
+            face_grid,
+            face_cells,
+            big,
+        }
+    }
+
+    /// Vertex ids within `r` of `p` at their current positions, ascending.
+    pub(crate) fn within(&self, mesh: &Mesh, p: V3, r: f64) -> Vec<u64> {
+        let (lo, hi) = (
+            floors(sub(p, [r; 3]), self.cell),
+            floors(add(p, [r; 3]), self.cell),
+        );
+        let mut out = Vec::new();
+        for x in steps(lo[0], hi[0]) {
+            for y in steps(lo[1], hi[1]) {
+                for z in steps(lo[2], hi[2]) {
+                    if let Some(ids) = self.grid.get(&key([x, y, z])) {
+                        out.extend(ids.iter().copied().filter(|id| {
+                            mesh.model
+                                .vertices
+                                .get(id)
+                                .is_some_and(|q| length(sub(*q, p)) <= r)
+                        }));
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// Faces filed in any cell within `r` of `p` (a cube), ascending.
+    fn faces_around(&self, p: V3, r: f64) -> BTreeSet<u64> {
+        let (lo, hi) = (
+            floors(sub(p, [r; 3]), self.cell),
+            floors(add(p, [r; 3]), self.cell),
+        );
+        let mut out: BTreeSet<u64> = cells(lo, hi)
+            .filter_map(|c| self.face_grid.get(&c))
+            .flatten()
+            .copied()
+            .collect();
+        out.extend(self.big.iter().copied());
+        out
+    }
+
+    /// Faces a ray from `origin` along unit `dir` could meet. A hit lies on
+    /// the line inside the mesh's bounds, and its face is filed in the hit's
+    /// cell. The line is sampled every half cell, so each point of it is
+    /// within a quarter cell of a sample, inside the sample's cell or a
+    /// neighbour; each sample gathers its cell and the 26 around it.
+    fn faces_near_ray(&self, origin: V3, dir: V3) -> BTreeSet<u64> {
+        let (lo, hi) = (self.lo, self.hi);
+        // Where the line crosses the bounding box (slab test).
+        let (mut enter, mut leave) = (0.0f64, f64::INFINITY);
+        for k in 0..3 {
+            if dir[k].abs() < 1e-15 {
+                if origin[k] < lo[k] || origin[k] > hi[k] {
+                    return BTreeSet::new();
+                }
+                continue;
+            }
+            let (a, b) = ((lo[k] - origin[k]) / dir[k], (hi[k] - origin[k]) / dir[k]);
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+        }
+        if enter > leave {
+            return BTreeSet::new();
+        }
+        let step = self.cell * 0.5;
+        let mut seen = std::collections::HashSet::new();
+        let mut found = self.big.clone();
+        let mut t = enter;
+        loop {
+            let at = floors(add(origin, scale(dir, t.min(leave))), self.cell);
+            for c in cells(sub(at, [1.0; 3]), add(at, [1.0; 3])) {
+                if seen.insert(c) {
+                    if let Some(faces) = self.face_grid.get(&c) {
+                        found.extend(faces.iter().copied());
+                    }
+                }
+            }
+            if t >= leave {
+                break;
+            }
+            t += step;
+        }
+        found
+    }
+
+    /// Refile faces whose corners moved.
+    fn refile(&mut self, mesh: &Mesh, faces: &BTreeSet<u64>) {
+        for &face in faces {
+            let Some(corners) = mesh.model.faces.get(&face) else {
+                continue;
+            };
+            let now = face_box(mesh, corners, self.cell);
+            let Some(was) = self.face_cells.insert(face, now) else {
+                continue;
+            };
+            if was == now {
+                continue;
+            }
+            if !self.big.remove(&face) {
+                for c in cells(was.0, was.1) {
+                    if let Some(ids) = self.face_grid.get_mut(&c) {
+                        ids.retain(|f| *f != face);
+                    }
+                }
+            }
+            if count(now) > MOST_CELLS {
+                self.big.insert(face);
+            } else {
+                for c in cells(now.0, now.1) {
+                    self.face_grid.entry(c).or_default().push(face);
+                }
+            }
+        }
+    }
+
+    /// Keep a moved vertex in the right cell.
+    fn moved(&mut self, id: u64, from: V3, to: V3) {
+        for k in 0..3 {
+            self.lo[k] = self.lo[k].min(to[k]);
+            self.hi[k] = self.hi[k].max(to[k]);
+        }
+        let (a, b) = (cell_of(from, self.cell), cell_of(to, self.cell));
+        if a == b {
+            return;
+        }
+        if let Some(ids) = self.grid.get_mut(&a) {
+            ids.retain(|v| *v != id);
+        }
+        self.grid.entry(b).or_default().push(id);
+    }
+
+    /// Faces touching any of `vertices`, ascending.
+    fn faces_of<'a>(&self, vertices: impl IntoIterator<Item = &'a u64>) -> BTreeSet<u64> {
+        vertices
+            .into_iter()
+            .filter_map(|v| self.vertex_faces.get(v))
+            .flatten()
+            .copied()
+            .collect()
+    }
+}
+
+/// Taubin's back step over the vertices under a dab, through the index.
+fn taubin_back(mesh: &mut Mesh, ix: &mut SculptIndex, under: &BTreeMap<u64, f64>, strength: f64) {
+    let back: Vec<(u64, V3, V3)> = under
+        .iter()
+        .map(|(v, w)| {
+            let p = mesh.model.vertices[v];
+            let near: Vec<V3> = ix
+                .neighbours
+                .get(v)
+                .into_iter()
+                .flatten()
+                .filter_map(|n| mesh.model.vertices.get(n).copied())
+                .collect();
+            let mu = taubin_mu(strength.clamp(0.0, 1.0) * w);
+            (*v, p, toward_mean(p, &near, mu))
+        })
+        .collect();
+    for (v, p, step) in back {
+        let to = add(p, step);
+        ix.moved(v, p, to);
+        mesh.model.vertices.insert(v, to);
+    }
+}
+
+impl Mesh {
+    fn index_for(&self, index: &mut Option<SculptIndex>, cell: f64) {
+        if index.is_none() {
+            *index = Some(SculptIndex::new(self, cell));
+        }
+    }
+
+    /// [`Mesh::brush`] through an index that lives for a whole stroke. The
+    /// index must have been built on this mesh, with no edits since but its
+    /// own dabs.
+    pub(crate) fn brush_indexed(
+        &mut self,
+        index: &mut Option<SculptIndex>,
+        dab: (Brush, V3, f64, f64, V3),
+        tip: &crate::tip::Tip,
+    ) -> Result<usize, String> {
+        let (kind, centre, radius, strength, delta) = dab;
+        if !(radius.is_finite() && radius > 0.0) {
+            return Err("the brush radius is above zero".into());
+        }
+        self.index_for(index, radius);
+        let Some(ix) = index.as_mut() else {
+            return Ok(0);
+        };
+        let selected = &self.selection.vertices;
+        let under: BTreeMap<u64, f64> = ix
+            .within(self, centre, radius)
+            .into_iter()
+            .filter(|v| selected.is_empty() || selected.contains(v))
+            .filter_map(|v| {
+                let d = length(sub(self.model.vertices[&v], centre));
+                tip.weight(d, radius)
+                    .map(|w| (v, w * self.freedom(v)))
+                    .filter(|(_, w)| *w > 0.0)
+            })
+            .collect();
+        if under.is_empty() {
+            return Ok(0);
+        }
+        // Vertex normals, summed over faces in ascending order as
+        // `normals_at` does.
+        let mut sums: BTreeMap<u64, V3> = under.keys().map(|v| (*v, [0.0; 3])).collect();
+        for face in ix.faces_of(under.keys()) {
+            let corners = &self.model.faces[&face];
+            let points: Vec<V3> = corners
+                .iter()
+                .filter_map(|c| self.model.vertices.get(c).copied())
+                .collect();
+            let n = newell(&points);
+            for c in corners {
+                if let Some(s) = sums.get_mut(c) {
+                    *s = add(*s, n);
+                }
+            }
+        }
+        let normals: BTreeMap<u64, V3> = sums
+            .into_iter()
+            .filter_map(|(v, n)| unit(n).map(|u| (v, u)))
+            .collect();
+        let points: Vec<V3> = under.keys().map(|v| self.model.vertices[v]).collect();
+        let mid = centroid(&points);
+        let mean_normal =
+            unit(normals.values().fold([0.0; 3], |a, n| add(a, *n))).unwrap_or([0.0, 1.0, 0.0]);
+        let flat_toward = |p: V3| {
+            let to = sub(centre, p);
+            sub(to, scale(mean_normal, dot(to, mean_normal)))
+        };
+        let steps: Vec<(u64, V3, V3)> = under
+            .iter()
+            .map(|(v, w)| {
+                let p = self.model.vertices[v];
+                let step = match kind {
+                    Brush::Inflate => {
+                        scale(normals.get(v).copied().unwrap_or([0.0; 3]), strength * w)
+                    }
+                    Brush::Draw => scale(mean_normal, strength * w),
+                    Brush::Flatten => scale(
+                        mean_normal,
+                        -dot(sub(p, mid), mean_normal) * (strength / radius).min(1.0) * w,
+                    ),
+                    Brush::Pinch => scale(flat_toward(p), (strength / radius).min(1.0) * w),
+                    Brush::Grab => scale(delta, *w),
+                    Brush::Crease => add(
+                        scale(flat_toward(p), 0.5 * (strength / radius).min(1.0) * w),
+                        scale(mean_normal, -strength * w),
+                    ),
+                    Brush::Smooth | Brush::Relax | Brush::Taubin => {
+                        let near: Vec<V3> = ix
+                            .neighbours
+                            .get(v)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|n| self.model.vertices.get(n).copied())
+                            .collect();
+                        let step = toward_mean(p, &near, strength.clamp(0.0, 1.0) * w);
+                        if kind == Brush::Relax {
+                            along_surface(step, normals.get(v).copied().unwrap_or([0.0; 3]))
+                        } else {
+                            step
+                        }
+                    }
+                };
+                (*v, p, step)
+            })
+            .collect();
+        for (v, p, step) in steps {
+            let to = add(p, step);
+            ix.moved(v, p, to);
+            self.model.vertices.insert(v, to);
+        }
+        if kind == Brush::Taubin {
+            taubin_back(self, ix, &under, strength);
+        }
+        let touched = ix.faces_of(under.keys());
+        ix.refile(self, &touched);
+        Ok(under.len())
+    }
+
+    /// [`Mesh::cast_toward`] through the index: the same hit.
+    pub(crate) fn cast_toward_indexed(
+        &self,
+        index: &mut Option<SculptIndex>,
+        point: V3,
+        toward: V3,
+        cell: f64,
+    ) -> Option<crate::probe::Hit> {
+        self.index_for(index, cell);
+        let ix = index.as_ref()?;
+        let (origin, dir) = self.ray_toward(point, toward)?;
+        self.raycast_faces(origin, dir, ix.faces_near_ray(origin, dir))
+    }
+
+    /// The nearest surface point, through the index; the same point the plain
+    /// scan over every face finds.
+    pub(crate) fn nearest_surface_indexed(
+        &self,
+        index: &mut Option<SculptIndex>,
+        point: V3,
+        cell: f64,
+    ) -> V3 {
+        self.index_for(index, cell);
+        let Some(ix) = index.as_ref() else {
+            return point;
+        };
+        // Any face with a point within r of `point` has its box in the cube
+        // of half-size r, so once the best found is within r it is the best.
+        let span = length(sub(ix.hi, ix.lo)) + length(sub(point, ix.lo));
+        let mut reach = ix.cell;
+        loop {
+            let (mut best, mut best_d) = (point, f64::INFINITY);
+            for face in ix.faces_around(point, reach) {
+                let pts: Vec<V3> = self.model.faces[&face]
+                    .iter()
+                    .filter_map(|v| self.model.vertices.get(v).copied())
+                    .collect();
+                for k in 1..pts.len().saturating_sub(1) {
+                    let q = closest_on_triangle(point, [pts[0], pts[k], pts[k + 1]]);
+                    let dq = length(sub(q, point));
+                    if dq < best_d {
+                        best_d = dq;
+                        best = q;
+                    }
+                }
+            }
+            if best_d <= reach {
+                return best;
+            }
+            if reach > span {
+                return self.nearest_surface(point);
+            }
+            reach = if best_d.is_finite() {
+                best_d
+            } else {
+                reach * 2.0
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SculptIndex;
+    use crate::deform_ops::{splitmix, Brush};
+    use crate::{primitives, Mesh};
+
+    fn dense() -> Mesh {
+        let mut mesh = primitives::uv_sphere(1.0, 16, 12).unwrap_or_default();
+        let _ = mesh.subdivide(2, &[]);
+        mesh
+    }
+
+    /// Every brush kind, at seeded spots, through the index and through the
+    /// plain scans: the same vertices, bit for bit, and the same nearest
+    /// surface points.
+    #[test]
+    fn the_index_matches_the_plain_scans() {
+        let (mut fast, mut plain) = (dense(), dense());
+        let mut index: Option<SculptIndex> = None;
+        let mut seed = 11;
+        let kinds = [
+            Brush::Inflate,
+            Brush::Draw,
+            Brush::Flatten,
+            Brush::Pinch,
+            Brush::Grab,
+            Brush::Crease,
+            Brush::Smooth,
+            Brush::Relax,
+            Brush::Taubin,
+        ];
+        for round in 0..140 {
+            let r = [
+                splitmix(&mut seed),
+                splitmix(&mut seed),
+                splitmix(&mut seed),
+            ];
+            let off = [r[0] * 1.6, r[1] * 1.6, r[2] * 1.6];
+            let near_fast = fast.nearest_surface_indexed(&mut index, off, 0.2);
+            let near_plain = plain.nearest_surface(off);
+            assert_eq!(near_fast, near_plain, "nearest point, round {round}");
+            let kind = kinds[round % kinds.len()];
+            let strength = if matches!(kind, Brush::Smooth | Brush::Relax | Brush::Taubin) {
+                0.5
+            } else {
+                0.03
+            };
+            let dab = (kind, near_plain, 0.2, strength, [0.0, 0.02, 0.01]);
+            let a = fast.brush_indexed(&mut index, dab, &crate::tip::Tip::default());
+            let b = plain.brush(dab.0, dab.1, dab.2, dab.3, dab.4);
+            assert_eq!(a, b, "touched, round {round}");
+            assert!(
+                fast.model.vertices == plain.model.vertices,
+                "vertices, round {round}"
+            );
+        }
+        // Rays from many directions, some missing: the same hit as the full
+        // cast against every face.
+        for round in 0..60 {
+            let r = [
+                splitmix(&mut seed),
+                splitmix(&mut seed),
+                splitmix(&mut seed),
+            ];
+            let point = [r[0] * 1.2, r[1] * 1.2, r[2] * 1.2];
+            let toward = [r[2] + 0.3, r[0], r[1] - 0.2];
+            assert_eq!(
+                fast.cast_toward_indexed(&mut index, point, toward, 0.2),
+                plain.cast_toward(point, toward),
+                "ray, round {round}"
+            );
+        }
+        // A selection limits both the same way.
+        let some: Vec<u64> = plain.model.vertices.keys().copied().step_by(3).collect();
+        fast.selection.vertices = some.iter().copied().collect();
+        plain.selection.vertices = some.into_iter().collect();
+        let a = fast.brush_indexed(
+            &mut index,
+            (Brush::Draw, [0.0, 0.0, 1.0], 0.5, 0.05, [0.0; 3]),
+            &crate::tip::Tip::default(),
+        );
+        let b = plain.brush(Brush::Draw, [0.0, 0.0, 1.0], 0.5, 0.05, [0.0; 3]);
+        assert_eq!(a, b);
+        assert_eq!(fast.model.vertices, plain.model.vertices);
+    }
+
+    /// Faces far wider than a cell (a coarse sphere, cells a twentieth of a
+    /// face), moved about by grabs: rays and nearest points still match the
+    /// plain scans.
+    #[test]
+    fn faces_wider_than_a_cell_are_still_found() {
+        let mut fast = primitives::uv_sphere(1.0, 16, 12).unwrap_or_default();
+        let mut plain = fast.clone();
+        let mut index: Option<SculptIndex> = None;
+        let mut seed = 5;
+        for round in 0..80 {
+            let r = [
+                splitmix(&mut seed),
+                splitmix(&mut seed),
+                splitmix(&mut seed),
+            ];
+            let point = [r[0] * 1.5, r[1] * 1.5, r[2] * 1.5];
+            let toward = [r[1] - 0.1, r[2], r[0] + 0.4];
+            assert_eq!(
+                fast.cast_toward_indexed(&mut index, point, toward, 0.02),
+                plain.cast_toward(point, toward),
+                "ray, round {round}"
+            );
+            let near = plain.nearest_surface(point);
+            assert_eq!(
+                fast.nearest_surface_indexed(&mut index, point, 0.02),
+                near,
+                "nearest, round {round}"
+            );
+            if round % 4 == 0 {
+                let dab = (Brush::Grab, near, 0.5, 1.0, [r[2] * 0.2, 0.1, r[0] * 0.2]);
+                let a = fast.brush_indexed(&mut index, dab, &crate::tip::Tip::default());
+                let b = plain.brush(dab.0, dab.1, dab.2, dab.3, dab.4);
+                assert_eq!(a, b, "touched, round {round}");
+            }
+        }
+        assert_eq!(fast.model.vertices, plain.model.vertices);
+    }
+}

@@ -14,13 +14,33 @@ mod arap;
 mod autoseam;
 mod bevel;
 mod clip;
+mod cleanup_ops;
+mod clothing_ops;
+pub use clothing_ops::SmoothMode;
 mod cut;
+pub mod deform_ops;
+pub mod detail_metric;
+pub mod landmarks;
+mod local_subdivide;
+pub mod surface_quality;
+pub mod mask;
+pub mod probe;
+pub mod tip;
+pub mod save;
+pub(crate) mod sculpt_index;
+mod detail_ops;
 pub mod document;
 mod edit;
 mod extrude;
+pub mod layers;
 mod pack;
 pub mod parts;
 pub mod primitives;
+pub mod multires;
+pub mod raster;
+pub mod reference;
+pub mod shade;
+pub mod select;
 pub mod skin;
 mod solve;
 mod sparse;
@@ -57,6 +77,16 @@ pub struct Mesh {
     clips: BTreeMap<String, Clip>,
     /// Agent-named parts, keyed by name, nested by each part's parent.
     pub parts: BTreeMap<String, parts::Part>,
+    /// What the agent has selected; journaled with every other edit.
+    pub selection: select::Selection,
+    /// Clothing slots, inside to outside.
+    pub slots: BTreeMap<String, layers::Slot>,
+    /// Reference silhouettes to align and score against, by name.
+    pub references: BTreeMap<String, reference::Reference>,
+    /// A sculpt level over this mesh, or the low mesh under it.
+    pub multires: Option<multires::Multires>,
+    /// The paint mask: 0 (free, the default) to 1 (protected) per vertex.
+    pub mask: BTreeMap<u64, f64>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -85,6 +115,11 @@ impl Mesh {
             seams: BTreeSet::new(),
             clips: BTreeMap::new(),
             parts: BTreeMap::new(),
+            selection: select::Selection::default(),
+            slots: BTreeMap::new(),
+            references: BTreeMap::new(),
+            multires: None,
+            mask: BTreeMap::new(),
         }
     }
 

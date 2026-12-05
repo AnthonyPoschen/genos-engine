@@ -10,6 +10,10 @@ Every coding agent and every planning agent follows `docs/agent-rubric.md`. A re
 
 Before you add a feature, an editor surface, an MCP command, an asset path, a scene format, or tooling an agent will use, read `.cursor/skills/design-principles/SKILL.md`. Those principles are how an agent observes a system, reasons about it, and makes a precise edit. Lighting's MCP and debug surface is the worked example.
 
+## Agent skills
+
+Every agent session that uses the engine's MCP tools (live, scripted test, or cloud agent) loads the skills in `skills/` first: `skills/mesh-editing/SKILL.md` before any mesh edit. It ends with `skills/session-retro/SKILL.md`. The folder also installs as a Claude Code or Cursor plugin (`skills/README.md`). When a session teaches something, update the skill in the same PR as the tool change, or in the next one.
+
 ## Domain
 
 This repository has one context. Before you add a term or a decision, read `docs/agents/domain.md`.
