@@ -1127,47 +1127,6 @@ impl Mesh {
         })
     }
 
-    /// Join two selected boundary loops of equal length with quads.
-    ///
-    /// # Errors
-    /// The selection is not two closed boundary loops with the same count.
-    pub fn bridge_selection(&mut self) -> Result<Change, String> {
-        let loops = self.boundary_loops_in_selection();
-        let [a, b] = loops.as_slice() else {
-            return Err(format!(
-                "bridge needs two selected boundary loops, not {}",
-                loops.len()
-            ));
-        };
-        if a.len() != b.len() {
-            return Err(format!(
-                "bridge needs loops of the same count, not {} and {}",
-                a.len(),
-                b.len()
-            ));
-        }
-        let n = a.len();
-        let pa = self.position(a[0])?;
-        let mut best = (0usize, f64::INFINITY);
-        for (j, v) in b.iter().enumerate() {
-            let d = length(sub(self.position(*v)?, pa));
-            if d < best.1 - 1e-12 {
-                best = (j, d);
-            }
-        }
-        let pair = |i: usize| b[(best.0 + n * 2 - i % n) % n];
-        let mut change = Change::default();
-        for i in 0..n {
-            let j = (i + 1) % n;
-            change
-                .added_faces
-                .push(self.push_face(vec![a[j], a[i], pair(i), pair(j)]));
-        }
-        self.selection.mode = Mode::Face;
-        self.flush_faces(change.added_faces.iter().copied().collect());
-        Ok(change)
-    }
-
     /// Delete the selected faces (and vertices left loose).
     ///
     /// # Errors

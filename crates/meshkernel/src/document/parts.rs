@@ -149,13 +149,13 @@ pub(super) fn run_parts(mesh: &mut Mesh, name: &str, command: &Value) -> Result<
             }
             reply
         }
-        "thicken_part" | "inflate_part" => {
+        "inflate_part" => {
             only(command, &["command", "name", "amount"])?;
             let part = command
                 .get("name")
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("{name} needs name"))?;
-            changed(&mesh.thicken_part(part, number(command, "amount", 0.1)?)?)
+            changed(&mesh.inflate_part(part, number(command, "amount", 0.1)?)?)
         }
         _ => return Ok(None),
     }))

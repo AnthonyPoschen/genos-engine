@@ -379,6 +379,7 @@ fn clay_or_mask_indexed(
     ix: &mut SculptIndex,
     dab: (Brush, V3, f64, f64, V3),
     tip: &crate::tip::Tip,
+    value: Option<f64>,
 ) -> Option<usize> {
     let (kind, centre, radius, strength, delta) = dab;
     let selected = mesh.selection.vertices.clone();
@@ -388,7 +389,7 @@ fn clay_or_mask_indexed(
             .into_iter()
             .filter(|v| selected.is_empty() || selected.contains(v))
             .collect();
-        return Some(crate::sculpt_brushes::mask_dab(mesh, &ids, centre, radius, strength, tip));
+        return Some(crate::sculpt_brushes::mask_dab(mesh, &ids, centre, radius, strength, tip, value));
     }
     if matches!(kind, Brush::Clay | Brush::ClayStrips) {
         let strips = kind == Brush::ClayStrips;
@@ -503,10 +504,19 @@ impl Mesh {
         index: &mut Option<SculptIndex>,
         dab: (Brush, V3, f64, f64, V3),
         tip: &crate::tip::Tip,
+        value: Option<f64>,
     ) -> Result<usize, String> {
         let (kind, centre, radius, strength, delta) = dab;
         if !(radius.is_finite() && radius > 0.0) {
             return Err("the brush radius is above zero".into());
+        }
+        if let Some(v) = value {
+            if kind != Brush::Mask {
+                return Err("value is a mask target; it applies only to kind mask".into());
+            }
+            if !(0.0..=1.0).contains(&v) {
+                return Err("value is 0 to 1".into());
+            }
         }
         if matches!(kind, Brush::Smooth | Brush::Relax | Brush::Taubin) && strength > 1.0 && strength.is_finite() {
             return self.smooth_passes(index, dab, tip);
@@ -515,7 +525,7 @@ impl Mesh {
         let Some(ix) = index.as_mut() else {
             return Ok(0);
         };
-        if let Some(moved) = clay_or_mask_indexed(self, ix, (kind, centre, radius, strength, delta), tip) {
+        if let Some(moved) = clay_or_mask_indexed(self, ix, (kind, centre, radius, strength, delta), tip, value) {
             return Ok(moved);
         }
         let selected = &self.selection.vertices;
@@ -608,7 +618,7 @@ impl Mesh {
         let mut most = 0;
         let mut done = 0.0;
         while done < passes {
-            most = most.max(self.brush_indexed(index, (kind, centre, radius, strength / passes, delta), tip)?);
+            most = most.max(self.brush_indexed(index, (kind, centre, radius, strength / passes, delta), tip, None)?);
             done += 1.0;
         }
         Ok(most)
@@ -723,7 +733,7 @@ mod tests {
                 0.03
             };
             let dab = (kind, near_plain, 0.2, strength, [0.0, 0.02, 0.01]);
-            let a = fast.brush_indexed(&mut index, dab, &crate::tip::Tip::default());
+            let a = fast.brush_indexed(&mut index, dab, &crate::tip::Tip::default(), None);
             let b = plain.brush(dab.0, dab.1, dab.2, dab.3, dab.4);
             assert_eq!(a, b, "touched, round {round}");
             assert!(
@@ -755,6 +765,7 @@ mod tests {
             &mut index,
             (Brush::Draw, [0.0, 0.0, 1.0], 0.5, 0.05, [0.0; 3]),
             &crate::tip::Tip::default(),
+            None,
         );
         let b = plain.brush(Brush::Draw, [0.0, 0.0, 1.0], 0.5, 0.05, [0.0; 3]);
         assert_eq!(a, b);
@@ -791,7 +802,7 @@ mod tests {
             );
             if round % 4 == 0 {
                 let dab = (Brush::Grab, near, 0.5, 1.0, [r[2] * 0.2, 0.1, r[0] * 0.2]);
-                let a = fast.brush_indexed(&mut index, dab, &crate::tip::Tip::default());
+                let a = fast.brush_indexed(&mut index, dab, &crate::tip::Tip::default(), None);
                 let b = plain.brush(dab.0, dab.1, dab.2, dab.3, dab.4);
                 assert_eq!(a, b, "touched, round {round}");
             }

@@ -152,20 +152,20 @@ fn go(docs: &mut Documents, text: &str) -> Result<Value, String> {
 fn bad_bands_are_refused_and_change_nothing() {
     let mut docs = Documents::new();
     docs.open("s", primitives::uv_sphere(0.05, 32, 16).unwrap_or_default()).ok();
-    let none = go(&mut docs, r#"{"command":"select_band_smooth","low":0.006,"high":0.02}"#).err().unwrap_or_default();
+    let none = go(&mut docs, r#"{"command":"select_smooth","mode":"band","low":0.006,"high":0.02}"#).err().unwrap_or_default();
     assert!(none.contains("nothing is selected"), "{none}");
     for (text, says) in [
-        (r#"{"command":"select_band_smooth","high":0.02}"#, "needs low and high"),
-        (r#"{"command":"select_band_smooth","low":0.02,"high":0.006}"#, "0 < low < high"),
-        (r#"{"command":"select_band_smooth","low":0.006,"high":0.02,"repeat":0}"#, "repeat is 1 to 20"),
-        (r#"{"command":"select_band_smooth","low":0.006,"high":0.02,"strength":2}"#, "strength is 0 to 1"),
-        (r#"{"command":"select_band_smooth","low":0.006,"high":0.02,"keep":-1}"#, "keep is 0"),
+        (r#"{"command":"select_smooth","mode":"band","high":0.02}"#, "needs low and high"),
+        (r#"{"command":"select_smooth","mode":"band","low":0.02,"high":0.006}"#, "0 < low < high"),
+        (r#"{"command":"select_smooth","mode":"band","low":0.006,"high":0.02,"repeat":0}"#, "repeat is 1 to 20"),
+        (r#"{"command":"select_smooth","mode":"band","low":0.006,"high":0.02,"strength":2}"#, "strength is 0 to 1"),
+        (r#"{"command":"select_smooth","mode":"band","low":0.006,"high":0.02,"keep":-1}"#, "keep is 0"),
     ] {
         let all = format!(r#"[{{"command":"select","by":"sphere","center":[0,0,0],"radius":1}},{text}]"#);
         let err = go(&mut docs, &all).err().unwrap_or_default();
         assert!(err.contains(says), "{text}: {err}");
     }
     assert_eq!(docs.revision("s"), Ok(1), "a refused band changes nothing");
-    let ok = go(&mut docs, r#"[{"command":"select","by":"sphere","center":[0,0,0],"radius":1},{"command":"select_band_smooth","low":0.006,"high":0.02,"repeat":1}]"#);
+    let ok = go(&mut docs, r#"[{"command":"select","by":"sphere","center":[0,0,0],"radius":1},{"command":"select_smooth","mode":"band","low":0.006,"high":0.02,"repeat":1}]"#);
     assert!(ok.is_ok(), "{ok:?}");
 }

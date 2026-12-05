@@ -40,9 +40,10 @@ fn two_documents_are_edited_alternately_and_undo_touches_one() {
     let mut docs = Documents::new();
     open(&mut docs, "a", CUBE);
     open(&mut docs, "b", CUBE);
-    run(&mut docs, "a", r#"{"command":"extrude_faces","faces":[6],"distance":1}"#).ok();
-    run(&mut docs, "b", r#"{"command":"inset_faces","faces":[6],"amount":0.5}"#).ok();
-    run(&mut docs, "a", r#"{"command":"loop_cut","edge":[1,2],"position":0.5}"#).ok();
+    let face6 = r#"{"command":"select","by":"ids","mode":"face","faces":[6]}"#;
+    run(&mut docs, "a", &format!(r#"[{face6},{{"command":"select_extrude","distance":1}}]"#)).ok();
+    run(&mut docs, "b", &format!(r#"[{face6},{{"command":"select_inset","amount":0.5}}]"#)).ok();
+    run(&mut docs, "a", r#"[{"command":"select","by":"ids","mode":"edge","edges":[[1,2]]},{"command":"select_loop_cut","position":0.5}]"#).ok();
     // The ring now also runs over the raised panel: 6 more faces, not 4.
     assert_eq!((faces(&mut docs, "a"), faces(&mut docs, "b")), (16, 10));
     assert_eq!((docs.revision("a"), docs.revision("b")), (Ok(3), Ok(2)));
@@ -51,22 +52,22 @@ fn two_documents_are_edited_alternately_and_undo_touches_one() {
     assert_eq!((docs.revision("a"), docs.revision("b")), (Ok(4), Ok(2)));
     let journal = docs.journal("a").unwrap_or_default();
     let names: Vec<&str> = journal.iter().flat_map(|e| e.commands.iter().map(String::as_str)).collect();
-    assert_eq!(names, ["extrude_faces", "loop_cut", "undo"]);
+    assert_eq!(names, ["select", "select_extrude", "select", "select_loop_cut", "undo"]);
 }
 
 #[test]
 fn a_list_is_one_edit_and_a_refusal_puts_everything_back() {
     let mut docs = Documents::new();
     open(&mut docs, "a", CUBE);
-    let ok = r#"[{"command":"extrude_faces","faces":[6],"distance":1},{"command":"inset_faces","faces":[6],"amount":0.5}]"#;
+    let ok = r#"[{"command":"select","by":"ids","mode":"face","faces":[6]},{"command":"select_extrude","distance":1},{"command":"select_inset","amount":0.5}]"#;
     let reply = run(&mut docs, "a", ok).unwrap_or(Value::Null);
-    assert_eq!(reply.get("replies").and_then(Value::as_array).map(<[Value]>::len), Some(2));
+    assert_eq!(reply.get("replies").and_then(Value::as_array).map(<[Value]>::len), Some(3));
     assert_eq!(docs.revision("a"), Ok(2));
     assert_eq!(docs.journal("a").map(|j| j.len()), Ok(1));
-    let bad = r#"[{"command":"extrude_faces","faces":[1],"distance":1},{"command":"delete_faces","faces":[999]}]"#;
+    let bad = r#"[{"command":"select","by":"ids","mode":"face","faces":[1]},{"command":"select_extrude","distance":1},{"command":"select","by":"none"},{"command":"select_delete"}]"#;
     let before = faces(&mut docs, "a");
     let err = run(&mut docs, "a", bad).err().unwrap_or_default();
-    assert!(err.contains("command 2") && err.contains("nothing changed"), "{err}");
+    assert!(err.contains("command 4") && err.contains("nothing changed"), "{err}");
     assert_eq!(faces(&mut docs, "a"), before);
     assert_eq!(docs.revision("a"), Ok(2));
 }
@@ -81,11 +82,11 @@ fn a_stale_revision_is_refused_with_the_current_one() {
 }
 
 #[test]
-fn primitives_compose_by_add_primitive_then_weld_and_mirror() {
+fn primitives_compose_by_add_primitive_then_symmetrize() {
     let mut docs = Documents::new();
     open(&mut docs, "m", "{}");
     assert!(run(&mut docs, "m", r#"{"command":"add_primitive","primitive":{"kind":"grid","width":2,"depth":2,"cells_x":2,"cells_z":2},"at":[1,0,0]}"#).is_ok());
-    run(&mut docs, "m", r#"{"command":"mirror","axis":"x"}"#).ok();
+    run(&mut docs, "m", r#"{"command":"symmetrize","axis":"x"}"#).ok();
     let said = run(&mut docs, "m", r#"{"command":"describe"}"#).unwrap_or(Value::Null);
     assert_eq!(said.get("faces").and_then(Value::as_u64), Some(8));
     assert_eq!(said.get("vertices").and_then(Value::as_u64), Some(15));
@@ -119,7 +120,7 @@ fn bad_requests_are_refused_by_name() {
     assert!(docs.open("a", genos_meshkernel::Mesh::new()).is_err());
     assert!(docs.open("", genos_meshkernel::Mesh::new()).is_err());
     assert!(run(&mut docs, "nope", r#"{"command":"describe"}"#).is_err());
-    let typo = run(&mut docs, "a", r#"{"command":"extrude_faces","face":[6],"distance":1}"#).err().unwrap_or_default();
+    let typo = run(&mut docs, "a", r#"{"command":"select_extrude","face":[6],"distance":1}"#).err().unwrap_or_default();
     assert!(typo.contains("no field face"), "{typo}");
     let unknown = run(&mut docs, "a", r#"{"command":"bevel"}"#).err().unwrap_or_default();
     assert!(unknown.contains("not a native command"), "{unknown}");
@@ -139,11 +140,11 @@ fn undo_is_exact_and_bounded() {
     let mut docs = Documents::new();
     open(&mut docs, "a", CUBE);
     let before = run(&mut docs, "a", r#"{"command":"read"}"#).unwrap_or(Value::Null);
-    run(&mut docs, "a", r#"{"command":"translate_vertices","vertices":[1,2],"delta":[0.5,0,0]}"#).ok();
+    run(&mut docs, "a", r#"[{"command":"select","by":"ids","mode":"vertex","vertices":[1,2]},{"command":"select_move","delta":[0.5,0,0]}]"#).ok();
     docs.undo("a", "agent").ok();
     assert_eq!(run(&mut docs, "a", r#"{"command":"read"}"#).unwrap_or(Value::Null), before);
     for _ in 0..70 {
-        run(&mut docs, "a", r#"{"command":"translate_vertices","vertices":[1],"delta":[0.01,0,0]}"#).ok();
+        run(&mut docs, "a", r#"[{"command":"select","by":"ids","mode":"vertex","vertices":[1]},{"command":"select_move","delta":[0.01,0,0]}]"#).ok();
     }
     let mut undone = 0;
     while docs.undo("a", "agent").is_ok() {
@@ -167,13 +168,14 @@ fn a_bevel_is_a_command_that_journals_and_undoes() {
         .unwrap_or_default();
     assert_eq!(top.len(), 4);
     let rim: Vec<String> = (0..4).map(|i| format!("[{},{}]", top[i], top[(i + 1) % 4])).collect();
-    let command = format!(r#"{{"command":"bevel_edges","edges":[{}],"width":0.25}}"#, rim.join(","));
-    let said = run(&mut docs, "crate", &command).unwrap_or(Value::Null);
+    let pick = format!(r#"{{"command":"select","by":"ids","mode":"edge","edges":[{}]}}"#, rim.join(","));
+    let command = format!(r#"[{pick},{{"command":"select_bevel","width":0.25}}]"#);
+    let said = run(&mut docs, "crate", &command).ok().and_then(|r| r.get("replies").and_then(Value::as_array).and_then(|r| r.get(1)).cloned()).unwrap_or(Value::Null);
     assert_eq!(said.get("added_faces").and_then(Value::as_array).map(<[Value]>::len), Some(4));
     assert_eq!(faces(&mut docs, "crate"), 10);
     assert_eq!(docs.revision("crate"), Ok(2));
-    assert_eq!(docs.journal("crate").map(|j| j[0].commands.clone()), Ok(vec!["bevel_edges".to_string()]));
-    let refused = run(&mut docs, "crate", r#"{"command":"bevel_edges","edges":[[1,2]],"width":0.25}"#);
+    assert_eq!(docs.journal("crate").map(|j| j[0].commands.clone()), Ok(vec!["select".to_string(), "select_bevel".to_string()]));
+    let refused = run(&mut docs, "crate", r#"[{"command":"select","by":"ids","mode":"edge","edges":[[1,2]]},{"command":"select_bevel","width":0.25}]"#);
     assert!(refused.is_err(), "a lone edge has nowhere to end");
     assert_eq!(docs.revision("crate"), Ok(2));
     docs.undo("crate", "agent").ok();
@@ -229,14 +231,17 @@ fn a_rounded_bevel_command_reports_the_mesh_check() {
     let top = twin.model.faces.values().find(|c| c.iter().all(|v| twin.model.vertices.get(v).is_some_and(|p| p[1] > 0.0))).cloned().unwrap_or_default();
     let rim: Vec<String> = (0..4).map(|i| format!("[{},{}]", top[i], top[(i + 1) % 4])).collect();
     let rim = rim.join(",");
-    let said = run(&mut docs, "crate", &format!(r#"{{"command":"bevel_edges","edges":[{rim}],"width":0.25,"segments":6,"profile":0.5}}"#)).unwrap_or(Value::Null);
-    assert_eq!(said.get("added_faces").and_then(Value::as_array).map(<[Value]>::len), Some(24));
-    let check = said.get("check").cloned().unwrap_or(Value::Null);
+    let pick = format!(r#"{{"command":"select","by":"ids","mode":"edge","edges":[{rim}]}}"#);
+    let said = run(&mut docs, "crate", &format!(r#"[{pick},{{"command":"select_bevel","width":0.25,"segments":6,"profile":0.5}},{{"command":"check"}}]"#)).unwrap_or(Value::Null);
+    let replies = said.get("replies").and_then(Value::as_array).map(<[Value]>::to_vec).unwrap_or_default();
+    assert_eq!(replies.get(1).and_then(|r| r.get("added_faces")).and_then(Value::as_array).map(<[Value]>::len), Some(24));
+    let check = replies.get(2).cloned().unwrap_or(Value::Null);
+    let topology = check.get("topology").cloned().unwrap_or(Value::Null);
     assert_eq!(check.get("failures").and_then(Value::as_array).map(<[Value]>::len), Some(0), "{check:?}");
-    assert_eq!(check.get("boundary_edges").and_then(Value::as_u64), Some(0));
-    assert_eq!(check.get("faces").and_then(Value::as_u64), Some(30));
-    assert!(run(&mut docs, "crate", &format!(r#"{{"command":"bevel_edges","edges":[{rim}],"width":0.1,"segments":0}}"#)).is_err_and(|e| e.contains("segments")));
-    assert!(run(&mut docs, "crate", &format!(r#"{{"command":"bevel_edges","edges":[{rim}],"width":0.1,"profile":2}}"#)).is_err_and(|e| e.contains("profile")));
+    assert_eq!(topology.get("boundary_edges").and_then(Value::as_u64), Some(0));
+    assert_eq!(topology.get("faces").and_then(Value::as_u64), Some(30));
+    assert!(run(&mut docs, "crate", &format!(r#"[{pick},{{"command":"select_bevel","width":0.1,"segments":0}}]"#)).is_err_and(|e| e.contains("segments")));
+    assert!(run(&mut docs, "crate", &format!(r#"[{pick},{{"command":"select_bevel","width":0.1,"profile":2}}]"#)).is_err_and(|e| e.contains("profile")));
 }
 
 #[test]
@@ -280,7 +285,7 @@ fn selecting_is_not_an_undo_step() {
     let mut docs = Documents::new();
     open(&mut docs, "a", CUBE);
     let before = run(&mut docs, "a", r#"{"command":"read"}"#).unwrap_or(Value::Null);
-    run(&mut docs, "a", r#"{"command":"translate_vertices","vertices":[1,2],"delta":[0.5,0,0]}"#).ok();
+    run(&mut docs, "a", r#"[{"command":"select","by":"ids","mode":"vertex","vertices":[1,2]},{"command":"select_move","delta":[0.5,0,0]},{"command":"select","by":"none"}]"#).ok();
     // A render-and-deselect batch after the edit must not use up the undo.
     run(&mut docs, "a", r#"[{"command":"select","by":"all"},{"command":"select","by":"none"}]"#).ok();
     run(&mut docs, "a", r#"{"command":"select","by":"all"}"#).ok();

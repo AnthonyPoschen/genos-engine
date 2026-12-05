@@ -240,12 +240,11 @@ impl Mesh {
     /// part's mean radius (distance to its centroid). Linked mirrors and
     /// instances get the same operation unless their relation is unique.
     /// This is an inflate, not a shell: it does not add a back side or a rim
-    /// (`select_solidify` does that). The document command is `inflate_part`
-    /// (`thicken_part` is the older name for the same command).
+    /// (`select_solidify` does that). The document command is `inflate_part`.
     ///
     /// # Errors
     /// The part is unknown.
-    pub fn thicken_part(&mut self, name: &str, amount: f64) -> Result<Change, String> {
+    pub fn inflate_part(&mut self, name: &str, amount: f64) -> Result<Change, String> {
         if !self.parts.contains_key(name) {
             return Err(format!("{name} is not a part"));
         }

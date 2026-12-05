@@ -33,6 +33,7 @@ fn batch() -> Vec<Stroke> {
         mirror: Some(0),
         project: None,
         tip: genos_meshkernel::tip::Tip::default(),
+        value: None,
     };
     vec![
         base.clone(),

@@ -130,13 +130,16 @@ fn a_locked_part_is_left_alone_by_brushes() {
             })
             .fold(0.0, f64::max)
     };
+    // add_primitive leaves the new lid selected, and a brush works inside a
+    // selection; clear it so that only the lock decides what moves.
+    assert!(run(&mut docs, "e", r#"{"command":"select","by":"none"}"#).is_ok());
     for scope in [r#""lock":["eyeball"]"#, r#""only":"lid""#] {
         let start = positions(&mut docs, "e");
         let reply = run(
             &mut docs,
             "e",
             &format!(
-                r#"{{"command":"brush","kind":"grab","center":[0,0,0.55],"radius":0.3,"delta":[0,0,0.05],{scope}}}"#
+                r#"{{"command":"brush_stroke","kind":"grab","path":[[0,0,0.55]],"on_surface":false,"radius":0.3,"delta":[0,0,0.05],{scope}}}"#
             ),
         );
         assert!(reply.is_ok(), "{reply:?}");
@@ -156,19 +159,36 @@ fn a_locked_part_is_left_alone_by_brushes() {
             "the lock leaves no mask"
         );
     }
-    // Without a lock, the same grab reaches both.
+    // A selected lid scopes the brush: the eye is out of reach, not locked.
+    assert!(run(
+        &mut docs,
+        "e",
+        &format!(r#"{{"command":"select","by":"ids","mode":"vertex","vertices":[{}]}}"#, list(&lid_list))
+    )
+    .is_ok());
     let start = positions(&mut docs, "e");
     assert!(run(
         &mut docs,
         "e",
-        r#"{"command":"brush","kind":"grab","center":[0,0,0.55],"radius":0.3,"delta":[0,0,0.05]}"#
+        r#"{"command":"brush_stroke","kind":"grab","path":[[0,0,0.55]],"on_surface":false,"radius":0.3,"delta":[0,0,0.05]}"#
+    )
+    .is_ok());
+    assert!(moved(&mut docs, &eye_ids, &start) < 1e-12, "a selected lid scopes the brush");
+    assert!(moved(&mut docs, &lid_list, &start) > 0.01);
+    // With nothing selected and no lock, the same grab reaches both.
+    assert!(run(&mut docs, "e", r#"{"command":"select","by":"none"}"#).is_ok());
+    let start = positions(&mut docs, "e");
+    assert!(run(
+        &mut docs,
+        "e",
+        r#"{"command":"brush_stroke","kind":"grab","path":[[0,0,0.55]],"on_surface":false,"radius":0.3,"delta":[0,0,0.05]}"#
     )
     .is_ok());
     assert!(moved(&mut docs, &eye_ids, &start) > 0.001);
     assert!(run(
         &mut docs,
         "e",
-        r#"{"command":"brush","kind":"grab","center":[0,0,0.55],"radius":0.3,"lock":["nose"]}"#
+        r#"{"command":"brush_stroke","kind":"grab","path":[[0,0,0.55]],"on_surface":false,"radius":0.3,"lock":["nose"]}"#
     )
     .is_err());
 }

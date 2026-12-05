@@ -1,7 +1,8 @@
 //! Open native documents: a [`Mesh`] held in a [`genos_docstore::Store`], so it
 //! has a revision, an author journal and undo, edited by command objects.
 //!
-//! A command is `{"command": "extrude_faces", "faces": [6], "distance": 1}`.
+//! A command is `{"command": "select_extrude", "distance": 1}`, run on the
+//! current selection (pick it first with `select`).
 //! The store runs a list of them as one edit and undoes exactly; this module
 //! says what each command does to a mesh. The record is `docs/systems/mesh-kernel.md`.
 
@@ -219,68 +220,10 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
             )?;
             changed(&change)
         }
-        "delete_faces" => {
-            only(command, &["command", "faces"])?;
-            changed(&mesh.delete_faces(&ids(command, "faces")?)?)
-        }
         "flip_faces" => {
             only(command, &["command", "faces"])?;
             mesh.flip_faces(&ids(command, "faces")?)?;
             object([])
-        }
-        "translate_vertices" => {
-            only(command, &["command", "vertices", "delta"])?;
-            mesh.translate_vertices(
-                &ids(command, "vertices")?,
-                vec3(command, "delta", [0.0; 3])?,
-            )?;
-            object([])
-        }
-        "weld" => {
-            only(command, &["command", "distance"])?;
-            changed(&mesh.weld(number(command, "distance", 1e-6)?)?)
-        }
-        "mirror" => {
-            only(command, &["command", "axis", "weld_distance"])?;
-            let axis = match command.get("axis").and_then(Value::as_str) {
-                Some("x") => 0,
-                Some("y") => 1,
-                Some("z") => 2,
-                _ => return Err("axis is x, y or z".into()),
-            };
-            changed(&mesh.mirror(axis, number(command, "weld_distance", 1e-6)?)?)
-        }
-        "extrude_faces" => {
-            only(command, &["command", "faces", "distance"])?;
-            changed(
-                &mesh.extrude_faces(&ids(command, "faces")?, number(command, "distance", 0.0)?)?,
-            )
-        }
-        "inset_faces" => {
-            only(command, &["command", "faces", "amount"])?;
-            changed(&mesh.inset_faces(&ids(command, "faces")?, number(command, "amount", 0.5)?)?)
-        }
-        "loop_cut" => {
-            only(command, &["command", "edge", "position"])?;
-            let edge = ids(command, "edge")?;
-            let [a, b] = edge[..] else {
-                return Err("edge is two vertex ids".into());
-            };
-            changed(&mesh.loop_cut([a, b], number(command, "position", 0.5)?)?)
-        }
-        "bevel_edges" => {
-            only(
-                command,
-                &["command", "edges", "width", "segments", "profile"],
-            )?;
-            let segments = usize::try_from(count(command, "segments", 1)?).unwrap_or(usize::MAX);
-            let change = mesh.bevel_rounded(
-                &edge_pairs(command, "edges")?,
-                number(command, "width", 0.0)?,
-                segments,
-                number(command, "profile", 0.5)?,
-            )?;
-            checked(&change, mesh)
         }
         "subdivide" => {
             only(command, &["command", "levels", "creases"])?;
