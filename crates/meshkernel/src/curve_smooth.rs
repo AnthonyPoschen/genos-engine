@@ -17,23 +17,84 @@ impl Mesh {
     /// A factor outside 0 to 1, a repeat outside 1 to 1000, or no selected
     /// vertex with two selected neighbours.
     pub fn smooth_curve(&mut self, factor: f64, repeat: u32) -> Result<usize, String> {
+        self.smooth_curve_along(factor, repeat, false, 0.0)
+    }
+
+    /// [`Mesh::smooth_curve`], with two choices. `boundary` keeps the chain
+    /// to open edges, so a rim vertex that also has edges to other selected
+    /// rim vertices across a face (where a strip or bridge meets the rim)
+    /// still counts as on the curve and moves. `carry` (world units, 0 for
+    /// none) moves the unselected surface within that reach of a moved
+    /// chain vertex by a smooth share of its move, on the same connected
+    /// piece only, so the faces beside the rim follow it rather than fold.
+    ///
+    /// # Errors
+    /// As [`Mesh::smooth_curve`], or a carry under zero.
+    pub fn smooth_curve_along(&mut self, factor: f64, repeat: u32, boundary: bool, carry: f64) -> Result<usize, String> {
         if !(factor > 0.0 && factor <= 1.0) {
             return Err("the factor is above 0, up to 1".into());
         }
         if repeat == 0 || repeat > 1000 {
             return Err("repeat is 1 to 1000".into());
         }
-        let chosen = &self.selection.vertices;
-        let mut edges: BTreeSet<[u64; 2]> = BTreeSet::new();
+        if !(carry >= 0.0 && carry.is_finite()) {
+            return Err("carry is 0 or more, in world units".into());
+        }
+        let chosen = self.selection.vertices.clone();
+        let mut uses: BTreeMap<[u64; 2], usize> = BTreeMap::new();
         for corners in self.model.faces.values() {
             for (i, &a) in corners.iter().enumerate() {
                 let b = corners[(i + 1) % corners.len()];
-                if chosen.contains(&a) && chosen.contains(&b) {
-                    edges.insert(if a < b { [a, b] } else { [b, a] });
-                }
+                *uses.entry(if a < b { [a, b] } else { [b, a] }).or_insert(0) += 1;
             }
         }
-        self.smooth_chain(&edges, factor, repeat, true)
+        let edges: BTreeSet<[u64; 2]> = uses
+            .iter()
+            .filter(|(k, n)| chosen.contains(&k[0]) && chosen.contains(&k[1]) && (!boundary || **n == 1))
+            .map(|(k, _)| *k)
+            .collect();
+        let before: BTreeMap<u64, [f64; 3]> = chosen.iter().filter_map(|v| self.model.vertices.get(v).map(|p| (*v, *p))).collect();
+        let on = self.smooth_chain(&edges, factor, repeat, true)?;
+        if carry > 0.0 {
+            let moves: Vec<([f64; 3], [f64; 3])> = before
+                .iter()
+                .filter_map(|(v, p)| self.model.vertices.get(v).map(|q| (*p, sub(*q, *p))))
+                .filter(|(_, d)| d.iter().any(|c| c.abs() > 0.0))
+                .collect();
+            // The connected piece the chain is on.
+            let mut nbrs: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+            for c in self.model.faces.values() {
+                for (i, &a) in c.iter().enumerate() {
+                    let b = c[(i + 1) % c.len()];
+                    nbrs.entry(a).or_default().push(b);
+                    nbrs.entry(b).or_default().push(a);
+                }
+            }
+            let mut piece: BTreeSet<u64> = before.keys().copied().collect();
+            let mut stack: Vec<u64> = piece.iter().copied().collect();
+            while let Some(v) = stack.pop() {
+                for n in nbrs.get(&v).into_iter().flatten() {
+                    if piece.insert(*n) {
+                        stack.push(*n);
+                    }
+                }
+            }
+            let mut planned = Vec::new();
+            for v in piece.iter().filter(|v| !chosen.contains(v)) {
+                let Some(p) = self.model.vertices.get(v).copied() else { continue };
+                let near = moves.iter().map(|(at, d)| (crate::vec3::length(sub(p, *at)), *d)).min_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((gap, d)) = near {
+                    if gap < carry {
+                        let t = 1.0 - gap / carry;
+                        planned.push((*v, add(p, scale(d, t * t * (3.0 - 2.0 * t)))));
+                    }
+                }
+            }
+            for (v, q) in planned {
+                self.model.vertices.insert(v, q);
+            }
+        }
+        Ok(on)
     }
 
     /// Smooth the outline of the selected faces (the edges used by exactly

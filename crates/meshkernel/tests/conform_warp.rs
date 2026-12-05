@@ -58,7 +58,7 @@ const PULL: f64 = 0.05;
 const BASE: f64 = 0.03;
 
 fn params() -> Params {
-    Params { rounds: 12, strength: 0.9, tolerance: 0.002, locked: BTreeSet::new(), ripple_scope: None, ripple_tolerance: 2.0, base_window: BASE, detail_reach: 0.02, pull: PULL, detail_pull: 1.0 }
+    Params { rounds: 12, strength: 0.9, tolerance: 0.002, locked: BTreeSet::new(), ripple_scope: None, ripple_tolerance: 2.0, base_window: BASE, detail_reach: 0.02, pull: PULL, detail_pull: 1.0, only_spans: None }
 }
 
 fn all_faces(mesh: &Mesh) -> BTreeSet<u64> {
@@ -236,4 +236,87 @@ fn profile_bumps_stay_local_with_no_full_width_ridge() {
     }
     let after = mesh.ripple(&cheeks, &scales).index();
     assert!(after <= calm + 1.0, "no ridge across the cheeks: ripple {calm} to {after} degrees");
+}
+
+#[test]
+fn the_ripple_guard_ignores_intended_form_and_catches_bands() {
+    // Reshaping a sphere into an egg with a nose raises the raw ripple (the
+    // egg is more curved), but all of it is explained by the smooth
+    // displacement, so the guard's excess stays small. Horizontal bands 16 mm
+    // apart are not explained by it, and score.
+    let fine = || {
+        let mut mesh = primitives::uv_sphere(1.0, 128, 96).unwrap_or_default();
+        for p in mesh.model.vertices.values_mut() {
+            *p = [p[0] * 0.1, p[1] * 0.1, p[2] * 0.1];
+        }
+        mesh
+    };
+    let start = fine();
+    let before = start.model.vertices.clone();
+    let all = all_faces_vertices(&start);
+    let scales = genos_meshkernel::conform_warp::GUARD_SCALES;
+    let raw0 = start.ripple(&all, &scales).index();
+    let mut form = fine();
+    for p in form.model.vertices.values_mut() {
+        let y = p[1] * 1.3;
+        let nose = 0.012 * (-((p[0] / 0.015).powi(2) + (p[1] / 0.02).powi(2))).exp() * f64::from(u8::from(p[2] > 0.0));
+        *p = [p[0] * 0.8 * (1.0 - 0.25 * y / 0.13), y, p[2] + nose];
+    }
+    let raw_form = form.ripple(&all, &scales).index();
+    let form_excess = form.unintended_ripple(&before, &all, genos_meshkernel::conform_warp::GUARD_SMOOTH);
+    assert!(raw_form > raw0 + 0.75, "the reshape does raise the raw ripple: {raw0} to {raw_form}");
+    assert!(form_excess < 0.75, "but it is intended form: excess {form_excess}");
+    let mut banded = fine();
+    for p in banded.model.vertices.values_mut() {
+        let k = 1.0 + 0.02 * (p[1] * std::f64::consts::TAU / 0.016).sin();
+        *p = [p[0] * k, p[1], p[2] * k];
+    }
+    let band_excess = banded.unintended_ripple(&before, &all, genos_meshkernel::conform_warp::GUARD_SMOOTH);
+    assert!(band_excess > 2.0, "bands are not intended: excess {band_excess}");
+}
+
+#[test]
+fn a_span_target_closes_that_span_and_holds_the_rest() {
+    // The same profile with a nose and a chin bump, landmarks naming both;
+    // only the chin is targeted, so the chin's midline moves and the nose's
+    // does not.
+    let bumps = [(0.0, 0.012), (-65.0, 0.012)];
+    let outline: Vec<[f64; 2]> = (0..360)
+        .map(|d| {
+            let deg = f64::from(d);
+            let extra: f64 = bumps
+                .iter()
+                .map(|(at, h)| {
+                    h * (-(((deg - at + 540.0).rem_euclid(360.0) - 180.0) / 8.0).powi(2)).exp()
+                })
+                .sum();
+            let t = deg.to_radians();
+            [(0.1 + extra) * t.cos(), (0.1 + extra) * t.sin()]
+        })
+        .collect();
+    let mut v = view(-90.0, outline.clone());
+    v.options.landmarks = vec![("nose".into(), outline[0]), ("chin".into(), outline[295])];
+    v.options.landmark_reach = 0.03;
+    let mut mesh = sphere();
+    let before = mesh.model.vertices.clone();
+    let faces = all_faces(&mesh);
+    let mut p = params();
+    p.only_spans = Some(BTreeSet::from(["chin".to_owned()]));
+    let report = mesh
+        .conform_warp(&[v], &[], &faces, &p)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(report.rounds.iter().any(|r| r.kept), "{report:?}");
+    let shift = |row: f64| {
+        before
+            .iter()
+            .filter(|(_, q)| (q[1] - row).abs() < 0.01 && q[2] > 0.0 && q[0].abs() < 0.015)
+            .map(|(id, q)| (mesh.model.vertices[id][2] - q[2]).abs())
+            .fold(0.0, f64::max)
+    };
+    let (chin, nose) = (shift(0.1 * (-65.0_f64).to_radians().sin()), shift(0.0));
+    assert!(chin > 0.004, "the chin span closed: {chin}");
+    assert!(
+        nose < 0.25 * chin,
+        "the nose span held: nose {nose}, chin {chin}"
+    );
 }

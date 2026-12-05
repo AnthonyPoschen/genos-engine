@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::shade::Camera;
-use crate::vec3::{add, dot, length, lerp, scale, sub, V3};
+use crate::vec3::{add, cross, dot, length, lerp, scale, sub, V3};
 use crate::{Change, Mesh};
 
 /// What fills the outline.
@@ -148,9 +148,14 @@ impl Mesh {
         let mut closed = rim.clone();
         closed.push(rim[0]);
         let cut = self.knife(&closed, None)?;
+        let cut_in: BTreeSet<u64> = cut.added_vertices.iter().copied().collect();
         change.added_vertices.extend(cut.added_vertices);
-        // Clear the faces inside the outline, back to `depth` behind it.
-        let front = rim.iter().map(|p| dot(sub(*p, cam.center), toward)).fold(f64::MIN, f64::max);
+        // Clear the faces inside the outline, back to `depth` behind it,
+        // measured from the outline's own depth near each face (blended from
+        // the rim, nearest weighing most), not from its front-most point:
+        // where the surface turns away from the view the far side of the
+        // outline lies deeper than `depth` behind the near side.
+        let rim_depth: Vec<([f64; 2], f64)> = rim.iter().map(|p| (flat(*p), dot(sub(*p, cam.center), toward))).collect();
         let doomed: Vec<u64> = self
             .model
             .faces
@@ -163,15 +168,22 @@ impl Mesh {
                 let n = 1.0 / f64::from(u32::try_from(pts.len()).unwrap_or(1));
                 let centre = pts.iter().fold([0.0; 3], |s, p| add(s, scale(*p, n)));
                 inside(flat(centre), &patch.outline)
-                    && dot(sub(centre, cam.center), toward) >= front - patch.depth
+                    && dot(sub(centre, cam.center), toward) >= blend(&rim_depth, flat(centre)) - patch.depth
             })
             .map(|(f, _)| *f)
             .collect();
+        // The surface as it was, to lay an opening's rings on:
+        // in its own frame, not along the view, which crowds and crosses
+        // them where the surface turns away.
+        let under: Vec<V3> = doomed.iter().filter_map(|f| self.model.faces.get(f)).flatten().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+        let frozen = crate::rings::Surface::around(self, &under, 1e-9);
         let removed = self.delete_faces(&doomed)?;
         change.removed_faces.extend(removed.removed_faces);
         change.removed_vertices.extend(removed.removed_vertices);
         let hole = self.hole_loop_near(&rim, &flat)?;
-        let added = self.fill_rings(&hole, patch, parting, &flat)?;
+        let hole = self.merge_crowded_border(&hole, &rim, &flat, &mut change)?;
+        let added = self.fill_rings(&hole, patch, parting, &flat, &frozen)?;
+        self.split_folded_cut_quads(&cut_in, &mut change);
         change.added_vertices.extend(added.added_vertices);
         change.added_faces.extend(added.added_faces.iter().copied());
         self.selection.mode = crate::select::Mode::Face;
@@ -186,6 +198,64 @@ impl Mesh {
 
     /// The open boundary loop (in the winding of the faces beside it) whose
     /// vertices lie nearest the projected outline.
+    /// A quad the cut left with one corner nearly on the line between its
+    /// neighbours, on a slope where that corner bends past it, folds when
+    /// fanned from its first corner; split each such quad on its other
+    /// diagonal instead.
+    fn split_folded_cut_quads(&mut self, cut_in: &BTreeSet<u64>, change: &mut Change) {
+        let folded: Vec<(u64, Vec<u64>)> = self
+            .model
+            .faces
+            .iter()
+            .filter(|(_, c)| c.len() == 4 && c.iter().any(|v| cut_in.contains(v)))
+            .filter(|(_, c)| {
+                let p: Vec<V3> = c.iter().map(|v| self.model.vertices.get(v).copied().unwrap_or([0.0; 3])).collect();
+                let one = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+                let two = cross(sub(p[2], p[0]), sub(p[3], p[0]));
+                dot(one, two) < 0.0
+            })
+            .map(|(f, c)| (*f, c.clone()))
+            .collect();
+        for (face, c) in folded {
+            self.model.faces.remove(&face);
+            change.removed_faces.push(face);
+            change.added_faces.push(self.push_face(vec![c[1], c[2], c[3]]));
+            change.added_faces.push(self.push_face(vec![c[1], c[3], c[0]]));
+        }
+    }
+
+    /// An outline corner the cut put within a fifth of the border's mean
+    /// edge of an old vertex leaves a needle edge the strip folds across
+    /// where the surface turns away from the view; join each such pair
+    /// into the older vertex and trace the hole again.
+    fn merge_crowded_border(
+        &mut self,
+        hole: &[u64],
+        rim: &[V3],
+        flat: &impl Fn(V3) -> [f64; 2],
+        change: &mut Change,
+    ) -> Result<Vec<u64>, String> {
+        let at = |v: &u64| self.model.vertices.get(v).copied().unwrap_or([0.0; 3]);
+        let count = hole.len();
+        let gaps: Vec<f64> = (0..count).map(|i| length(sub(at(&hole[i]), at(&hole[(i + 1) % count])))).collect();
+        let mean = gaps.iter().sum::<f64>() / f64::from(u32::try_from(count.max(1)).unwrap_or(1));
+        let mut root: BTreeMap<u64, u64> = BTreeMap::new();
+        for i in 0..count {
+            let (a, b) = (hole[i], hole[(i + 1) % count]);
+            if gaps[i] < 0.2 * mean && !root.contains_key(&a) && !root.contains_key(&b) && count - root.len() > 3 {
+                let (keep, gone) = if a < b { (a, b) } else { (b, a) };
+                root.insert(gone, keep);
+            }
+        }
+        if root.is_empty() {
+            return Ok(hole.to_vec());
+        }
+        let merged = self.merge_into(&root);
+        change.removed_faces.extend(merged.removed_faces);
+        change.removed_vertices.extend(merged.removed_vertices);
+        self.hole_loop_near(rim, flat)
+    }
+
     fn hole_loop_near(&self, rim: &[V3], flat: &impl Fn(V3) -> [f64; 2]) -> Result<Vec<u64>, String> {
         let mut directed: BTreeSet<(u64, u64)> = BTreeSet::new();
         for c in self.model.faces.values() {
@@ -243,6 +313,7 @@ impl Mesh {
         patch: &OutlinePatch,
         parting: Option<(Vec<V3>, f64)>,
         flat: &impl Fn(V3) -> [f64; 2],
+        frozen: &crate::rings::Surface,
     ) -> Result<Change, String> {
         let (_, _, toward) = patch.camera.axes();
         let border: Vec<V3> = border_ids.iter().map(|v| self.model.vertices.get(v).copied().unwrap_or([0.0; 3])).collect();
@@ -279,7 +350,7 @@ impl Mesh {
                 .stations
                 .iter()
                 .map(|st| {
-                    let p = add(membrane(st.from, st.to, t), scale(toward, st.bulge * height * lift(t)));
+                    let p = add(ring_base(st, t, (patch, frozen, toward), &membrane), scale(toward, st.bulge * height * lift(t)));
                     let id = self.add_vertex(p);
                     change.added_vertices.push(id);
                     id
@@ -353,6 +424,17 @@ impl Mesh {
 
 /// One place round the rings: on the border, where it heads, how much it
 /// bulges.
+/// Where a station's ring point lies before any bulge: an opening's on the
+/// surface as it was, stepped in its own frame and projected back onto it;
+/// otherwise on the membrane across the border.
+fn ring_base(st: &Station, t: f64, (patch, frozen, toward): (&OutlinePatch, &crate::rings::Surface, V3), membrane: &impl Fn(V3, V3, f64) -> V3) -> V3 {
+    if matches!(patch.inner, Inner::Open(_)) && !frozen.is_empty() {
+        frozen.project(add(st.from, scale(sub(st.to, st.from), t)), toward)
+    } else {
+        membrane(st.from, st.to, t)
+    }
+}
+
 struct Station {
     from: V3,
     to: V3,

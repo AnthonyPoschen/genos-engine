@@ -1,6 +1,8 @@
 //! Boundary selection, saved selections, shrinkwrap falloff, inset names
 //! and the feature close-up.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::primitives;
@@ -56,7 +58,7 @@ fn inset_takes_thickness_or_amount_and_render_frames_a_feature() {
         r#"{"command":"select_inset_region","amount":0.02}"#
     )
     .is_ok());
-    let png = std::env::temp_dir().join("feature-closeup.png");
+    let png = common::unique_temp_dir().join("feature-closeup.png");
     let shot = format!(
         r#"{{"command":"render_view","frame":"feature","center":[0,0,0.5],"radius":0.2,"size":64,"png":"{}"}}"#,
         png.display()

@@ -2,6 +2,8 @@
 //! survive a save, and convert between the reference's pixels and the view
 //! and world positions.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::primitives;
@@ -30,7 +32,7 @@ fn image(dir: &std::path::Path) -> String {
 }
 
 fn setup(tag: &str) -> (Documents, std::path::PathBuf) {
-    let dir = std::env::temp_dir().join(format!("genos-landmarks-{}-{tag}", std::process::id()));
+    let dir = common::unique_temp_dir().join(format!("genos-landmarks-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&dir).ok();
     let mut docs = Documents::new();
     docs.open("g", primitives::uv_sphere(0.5, 16, 8).unwrap_or_default()).ok();

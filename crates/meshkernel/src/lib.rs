@@ -27,20 +27,27 @@ pub mod document;
 mod edit;
 mod extrude;
 pub mod features;
+pub mod junk;
 pub mod landmarks;
+pub mod lid;
 pub mod layers;
 mod local_subdivide;
 pub mod loop_profile;
+pub mod loop_report;
+pub mod loop_bridge;
+pub mod region_remesh;
 mod outline_loop;
 mod surface_path;
 mod knife;
 mod layer_slide;
+pub mod nostril;
 mod outline_patch;
 pub mod trace;
 pub mod edge_snap;
 pub mod feature_lines;
 pub mod outer_skin;
 pub mod bitmap_font;
+pub mod band_smooth;
 pub mod biharmonic;
 pub mod conform_warp;
 pub mod contour_deviation;
@@ -54,13 +61,17 @@ pub use outline_patch::{Inner, OutlinePatch};
 pub use layer_slide::Layer;
 pub use knife::Groove;
 pub mod regions;
+pub mod rings;
 mod fade;
+pub mod grid_fill;
 pub mod mask;
 pub mod multires;
 mod pack;
+pub mod part_seams;
 pub mod parts;
 pub mod primitives;
 pub mod probe;
+pub mod push_toward;
 pub mod raster;
 pub mod reference;
 pub mod save;
@@ -105,6 +116,8 @@ pub struct Mesh {
     clips: BTreeMap<String, Clip>,
     /// Agent-named parts, keyed by name, nested by each part's parent.
     pub parts: BTreeMap<String, parts::Part>,
+    /// Named rings that two parts (or a part and the root) share.
+    pub part_seams: BTreeMap<String, part_seams::PartSeam>,
     /// What the agent has selected; journaled with every other edit.
     pub selection: select::Selection,
     /// Clothing slots, inside to outside.
@@ -145,6 +158,7 @@ impl Mesh {
         self.model == other.model
             && self.seams == other.seams
             && self.parts == other.parts
+            && self.part_seams == other.part_seams
             && self.slots == other.slots
             && self.references == other.references
             && self.multires == other.multires
@@ -174,6 +188,7 @@ impl Mesh {
             seams: BTreeSet::new(),
             clips: BTreeMap::new(),
             parts: BTreeMap::new(),
+            part_seams: BTreeMap::new(),
             selection: select::Selection::default(),
             saved_selections: BTreeMap::new(),
             checkpoints: BTreeMap::new(),

@@ -129,6 +129,13 @@ impl Mesh {
                 Relation::Unique | Relation::Mirrored { .. } | Relation::Instance { .. } => {}
             }
         }
+        for seam in self.part_seams.values_mut() {
+            for side in &mut seam.sides {
+                if side == name {
+                    to.clone_into(side);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -465,6 +472,20 @@ impl Mesh {
         sums
     }
 
+    /// Add `vertices` to the part `name`. Returns how many were new to it.
+    ///
+    /// # Errors
+    /// The part is unknown or a vertex does not exist.
+    pub fn part_add_vertices(&mut self, name: &str, vertices: &[u64]) -> Result<usize, String> {
+        if let Some(missing) = vertices.iter().find(|v| !self.model.vertices.contains_key(v)) {
+            return Err(format!("vertex {missing} does not exist"));
+        }
+        let part = self.parts.get_mut(name).ok_or_else(|| format!("{name} is not a part"))?;
+        let before = part.vertices.len();
+        part.vertices.extend(vertices.iter().copied());
+        Ok(part.vertices.len() - before)
+    }
+
     pub(crate) fn inherit_vertex(&mut self, source: u64, new: u64) {
         for object in self.model.objects.values_mut() {
             if object.vertices.contains(&source) && !object.vertices.contains(&new) {
@@ -479,6 +500,7 @@ impl Mesh {
     }
 
     pub(crate) fn remap_vertex(&mut self, from: u64, to: u64) {
+        self.remap_seam_vertex(from, to);
         for part in self.parts.values_mut() {
             if part.vertices.remove(&from) {
                 part.vertices.insert(to);

@@ -1,6 +1,8 @@
 //! Regions: an inventory of reference details ticked off and saved with the
 //! document, and `focus` rendering a region beside its reference crop.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::primitives;
@@ -17,7 +19,7 @@ fn sphere() -> Documents {
 }
 
 fn dir(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("genos-regions-{name}-{}", std::process::id()));
+    let d = common::unique_temp_dir().join(format!("genos-regions-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&d).ok();
     d
 }

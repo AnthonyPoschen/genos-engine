@@ -1,5 +1,7 @@
 //! Saving a document and loading it back, and raising a sculpt level.
 
+mod common;
+
 use std::collections::BTreeSet;
 
 use genos_meshkernel::deform_ops::Brush;
@@ -43,7 +45,7 @@ fn busy() -> Mesh {
     let png = mesh
         .shade(&mesh.frame(&BTreeSet::new(), 0.0, 0.0), 64, true)
         .png(false);
-    let path = std::env::temp_dir().join(format!("genos-save-{}.png", std::process::id()));
+    let path = common::unique_temp_dir().join(format!("genos-save-{}.png", std::process::id()));
     let _ = std::fs::write(&path, png);
     let _ = mesh.set_reference(
         "front",

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::vec3::{add, length, sub, V3};
+use crate::vec3::{add, length, scale, sub, V3};
 use crate::{Change, Mesh};
 
 impl Mesh {
@@ -63,8 +63,50 @@ impl Mesh {
         if distance < 0.0 || distance.is_nan() {
             return Err("the weld distance cannot be negative".into());
         }
-        let root = self.weld_roots(distance);
+        let root = self.weld_roots(distance, None);
         Ok(self.merge_into(&root))
+    }
+
+    /// `weld`, but only among the selected vertices: each cluster of selected
+    /// vertices within `distance` of each other (transitively) joins into one
+    /// vertex at the cluster's centre. Unselected vertices never move or
+    /// join. The selection becomes the surviving vertices.
+    ///
+    /// # Errors
+    /// Nothing is selected, or `distance` is negative.
+    pub fn weld_selection(&mut self, distance: f64) -> Result<Change, String> {
+        if distance < 0.0 || distance.is_nan() {
+            return Err("the weld distance cannot be negative".into());
+        }
+        let chosen = self.selection.vertices.clone();
+        if chosen.is_empty() {
+            return Err("nothing is selected".into());
+        }
+        let root = self.weld_roots(distance, Some(&chosen));
+        let mut clusters: BTreeMap<u64, Vec<V3>> = BTreeMap::new();
+        for (id, top) in &root {
+            if let Some(p) = self.model.vertices.get(id) {
+                clusters.entry(*top).or_default().push(*p);
+            }
+        }
+        for (top, points) in clusters {
+            if points.len() > 1 {
+                let mut sum = [0.0; 3];
+                for p in &points {
+                    sum = add(sum, *p);
+                }
+                let n = f64::from(u32::try_from(points.len()).unwrap_or(u32::MAX));
+                self.model.vertices.insert(top, scale(sum, 1.0 / n));
+            }
+        }
+        let change = self.merge_into(&root);
+        let kept: BTreeSet<u64> = chosen
+            .iter()
+            .filter(|v| self.model.vertices.contains_key(v))
+            .copied()
+            .collect();
+        self.apply_selection(crate::select::SetOp::Set, kept, BTreeSet::new(), BTreeSet::new());
+        Ok(change)
     }
 
     /// Replace each vertex by `root[vertex]` in every face, drop faces that
@@ -122,8 +164,14 @@ impl Mesh {
     }
 
     /// Each vertex's lowest-id neighbour within `distance`, transitively.
-    fn weld_roots(&self, distance: f64) -> BTreeMap<u64, u64> {
-        let mut order: Vec<(u64, V3)> = self.model.vertices.iter().map(|(id, p)| (*id, *p)).collect();
+    fn weld_roots(&self, distance: f64, only: Option<&BTreeSet<u64>>) -> BTreeMap<u64, u64> {
+        let mut order: Vec<(u64, V3)> = self
+            .model
+            .vertices
+            .iter()
+            .filter(|(id, _)| only.is_none_or(|set| set.contains(id)))
+            .map(|(id, p)| (*id, *p))
+            .collect();
         order.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
         let mut root: BTreeMap<u64, u64> = order.iter().map(|(id, _)| (*id, *id)).collect();
         let find = |root: &BTreeMap<u64, u64>, mut id: u64| {

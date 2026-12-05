@@ -1,5 +1,7 @@
 //! Interior detail against a reference: shading inside the silhouette.
 
+mod common;
+
 use std::collections::BTreeSet;
 
 use genos_meshkernel::deform_ops::Brush;
@@ -16,7 +18,7 @@ fn bumped() -> Mesh {
 fn reference_of(mesh: &Mesh, name: &str) -> String {
     let camera = mesh.frame(&BTreeSet::new(), 0.0, 0.0);
     let png = mesh.shade(&camera, 256, true).png(false);
-    let path = std::env::temp_dir().join(format!("genos-detail-{}-{name}.png", std::process::id()));
+    let path = common::unique_temp_dir().join(format!("genos-detail-{}-{name}.png", std::process::id()));
     let _ = std::fs::write(&path, png);
     path.to_string_lossy().into_owned()
 }

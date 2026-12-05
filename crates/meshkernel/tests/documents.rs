@@ -112,6 +112,8 @@ fn bad_requests_are_refused_by_name() {
     assert!(typo.contains("no field face"), "{typo}");
     let unknown = run(&mut docs, "a", r#"{"command":"bevel"}"#).err().unwrap_or_default();
     assert!(unknown.contains("not a native command"), "{unknown}");
+    let undo = run(&mut docs, "a", r#"{"command":"undo"}"#).err().unwrap_or_default();
+    assert!(undo.contains("mesh.doc_undo"), "{undo}");
     assert!(run(&mut docs, "a", "[]").is_err());
     assert!(docs.undo("a", "agent").is_err());
     assert!(starting_mesh(&json(r#"{"primitive":{"kind":"torus"}}"#)).is_err());

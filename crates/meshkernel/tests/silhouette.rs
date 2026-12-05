@@ -3,6 +3,8 @@
 //! pixels: the subject, not specks or other pieces, on a light or a dark
 //! ground, with every deliberate exclusion reported back.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::primitives;
@@ -44,7 +46,7 @@ fn picture(tag: &str, invert: bool) -> String {
     for (x, y) in [(200, 20), (30, 140), (190, 140)] {
         paint(x, y);
     }
-    let path = std::env::temp_dir().join(format!("genos-sil-{}-{tag}.png", std::process::id()));
+    let path = common::unique_temp_dir().join(format!("genos-sil-{}-{tag}.png", std::process::id()));
     std::fs::write(&path, genos_meshkernel::raster::png(&rgb, W, H)).ok();
     path.to_string_lossy().into_owned()
 }
@@ -98,10 +100,53 @@ fn crop_erase_and_add_are_applied_and_reported() {
 #[test]
 fn an_empty_picture_and_a_bad_box_are_errors_that_say_why() {
     let rgb = vec![200_u8; 40 * 40 * 3];
-    let path = std::env::temp_dir().join(format!("genos-sil-{}-flat.png", std::process::id()));
+    let path = common::unique_temp_dir().join(format!("genos-sil-{}-flat.png", std::process::id()));
     std::fs::write(&path, genos_meshkernel::raster::png(&rgb, 40, 40)).ok();
     let flat = go(&mut docs(), &format!(r#"{{"command":"outline_extract","path":"{}"}}"#, path.to_string_lossy()));
     assert!(flat.is_err_and(|e| e.contains("threshold")));
     let bad = go(&mut docs(), &format!(r#"{{"command":"outline_extract","path":"{}","erase":[[1,2,3]]}}"#, path.to_string_lossy()));
     assert!(bad.is_err_and(|e| e.contains("erase box")));
+}
+
+/// One numeric field of a reply.
+fn num(reply: &Value, key: &str) -> f64 {
+    reply.get(key).and_then(Value::as_f64).unwrap_or(f64::NAN)
+}
+
+/// The last reply of a command list.
+fn last(reply: &Value) -> Value {
+    reply.get("replies").and_then(Value::as_array).and_then(|r| r.last().cloned()).unwrap_or_else(|| reply.clone())
+}
+
+#[test]
+fn a_stored_outline_is_reused_by_outline_deviation_and_survives_a_save() {
+    let path = picture("stored", false);
+    let mut d = docs();
+    let region = format!(r#"{{"command":"region_set","name":"f","center":[0,0,0],"radius":0.8,"reference":"{path}"}}"#);
+    go(&mut d, &region).unwrap_or_else(|e| panic!("{e}"));
+    // ignore is kept only with store.
+    assert!(go(&mut d, r#"{"command":"outline_extract","region":"f","ignore":[[-1,-1,1,-0.5]]}"#).is_err());
+    let got = go(&mut d, r#"{"command":"outline_extract","region":"f","store":true,"crop":[0,0,219,159],"erase":[[0,0,40,40]],"ignore":[[-1,-1,1,-0.3]]}"#).unwrap_or(Value::Null);
+    assert_eq!(got.get("stored").and_then(Value::as_str), Some("f"), "{got:?}");
+    let points = got.get("points").cloned().unwrap_or(Value::Null);
+    // The same outline and ignore given by hand and taken from the region measure the same.
+    let given = format!(r#"[{{"command":"select","by":"all"}},{{"command":"outline_deviation","region":"f","outline":{},"ignore":[[-1,-1,1,-0.3]]}}]"#, genos_json::encode(&points));
+    let given = last(&go(&mut d, &given).unwrap_or_else(|e| panic!("{e}")));
+    let reused = last(&go(&mut d, r#"[{"command":"select","by":"all"},{"command":"outline_deviation","region":"f"}]"#).unwrap_or_else(|e| panic!("{e}")));
+    assert!(num(&given, "p95").is_finite(), "{given:?}");
+    assert!(near(num(&reused, "p95"), num(&given, "p95"), 1e-9) && near(num(&reused, "max"), num(&given, "max"), 1e-9), "{given:?} vs {reused:?}");
+    // The region keeps points, settings and ignore through a save and a load.
+    let file = common::unique_temp_dir().join(format!("genos-sil-{}-stored.json", std::process::id()));
+    let file = file.to_string_lossy().into_owned();
+    go(&mut d, &format!(r#"{{"command":"save","path":"{file}"}}"#)).unwrap_or_else(|e| panic!("{e}"));
+    let mut fresh = docs();
+    go(&mut fresh, &format!(r#"{{"command":"load","path":"{file}"}}"#)).unwrap_or_else(|e| panic!("{e}"));
+    let again = last(&go(&mut fresh, r#"[{"command":"select","by":"all"},{"command":"outline_deviation","region":"f"}]"#).unwrap_or_else(|e| panic!("{e}")));
+    assert!(near(num(&again, "p95"), num(&given, "p95"), 1e-9), "{again:?}");
+    let saved = parse(&std::fs::read_to_string(&file).unwrap_or_default()).unwrap_or(Value::Null);
+    let outline = saved.get("mesh").and_then(|m| m.get("regions")).and_then(Value::as_array).and_then(|r| r.first()).and_then(|r| r.get("outline")).cloned().unwrap_or(Value::Null);
+    let extract = outline.get("extract").cloned().unwrap_or(Value::Null);
+    assert_eq!(extract.get("crop").and_then(Value::as_array).map(<[Value]>::len), Some(4), "{outline:?}");
+    assert_eq!(extract.get("erase").and_then(Value::as_array).map(<[Value]>::len), Some(1));
+    assert_eq!(outline.get("ignore").and_then(Value::as_array).map(<[Value]>::len), Some(1));
 }

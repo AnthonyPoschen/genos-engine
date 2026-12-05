@@ -14,7 +14,7 @@ use genos_meshcheck::topology;
 use crate::surface::Projection;
 use crate::{primitives, Change, Limits, Mesh};
 
-pub use genos_docstore::{Entry, BATCH, HISTORY};
+pub use genos_docstore::{history_path, Entry, BATCH, HISTORY, SAVED_UNDO};
 
 mod inspect;
 mod parts;
@@ -40,6 +40,24 @@ impl Editable for Mesh {
     /// Selecting (and saving a selection) is not an undo step of its own.
     fn undoable_change(&self, before: &Self) -> bool {
         !self.same_except_selection(before)
+    }
+
+    fn to_text(&self) -> Option<String> {
+        Some(self.save_text())
+    }
+
+    fn from_text(text: &str) -> Result<Self, String> {
+        Self::load_text(text)
+    }
+
+    /// `save` and `load` keep the history file beside their path.
+    fn saves_to(command: &Value) -> Option<(String, bool)> {
+        let load = match command.get("command").and_then(Value::as_str)? {
+            "save" => false,
+            "load" => true,
+            _ => return None,
+        };
+        Some((command.get("path").and_then(Value::as_str)?.to_owned(), load))
     }
 }
 
@@ -253,6 +271,11 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
             }
             checked(&mesh.subdivide(levels, &creases)?, mesh)
         }
+        "undo" | "redo" => {
+            return Err(format!(
+                "{name} is not a document command; use the mesh.doc_undo tool ({{\"name\", \"steps\"?, \"redo\"?}})"
+            ))
+        }
         other => return Err(format!("{other} is not a native command")),
     };
     Ok((name.to_owned(), reply))
@@ -279,7 +302,20 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             if command.get("texture_size").is_some() {
                 options.texture_size = Some(number(command, "texture_size", 0.0)?);
             }
-            genos_meshcheck::run(&mesh.model, &options).to_json()
+            let mut report = genos_meshcheck::run(&mesh.model, &options).to_json();
+            if !mesh.part_seams.is_empty() {
+                let seams = seam_report(mesh);
+                let seams_ok = seams.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                if let Value::Object(pairs) = &mut report {
+                    for (k, v) in pairs.iter_mut() {
+                        if k == "ok" && !seams_ok {
+                            *v = Value::Bool(false);
+                        }
+                    }
+                    pairs.push(("part_seams".to_owned(), seams.get("seams").cloned().unwrap_or(Value::Null)));
+                }
+            }
+            report
         }
         "evaluate" => {
             only(
