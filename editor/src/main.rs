@@ -155,6 +155,19 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
     out
 }
 
+/// The arrow keys held: `[right, forward, up]`, for a trackpad with no middle
+/// button. With Shift, Up and Down move up and down instead of ahead and back.
+fn walk(input: &InputSystem) -> [f32; 3] {
+    let axis = |minus, plus| f32::from(i8::from(input.keyboard.down(plus)) - i8::from(input.keyboard.down(minus)));
+    let right = axis(InputCode::key_left, InputCode::key_right);
+    let ahead = axis(InputCode::key_down, InputCode::key_up);
+    if held(input, InputCode::key_shift_left, InputCode::key_shift_right) {
+        [right, 0.0, ahead]
+    } else {
+        [right, ahead, 0.0]
+    }
+}
+
 fn held(input: &InputSystem, left: InputCode, right: InputCode) -> bool {
     input.keyboard.down(left) || input.keyboard.down(right)
 }
@@ -593,6 +606,7 @@ fn editor_input(
         shift: held(input, InputCode::key_shift_left, InputCode::key_shift_right),
         ctrl: held(input, InputCode::key_control_left, InputCode::key_control_right),
         keys: keys(input),
+        walk: walk(input),
         now_ms,
         motion: None,
     }

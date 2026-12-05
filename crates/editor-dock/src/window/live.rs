@@ -102,6 +102,10 @@ pub struct EditorInput {
     pub keys: Vec<EditorKey>,
     /// A clock in milliseconds. Only differences matter: a double click.
     pub now_ms: u64,
+    /// Keyboard walk held this frame: `[right, forward, up]`, each -1, 0, or 1.
+    /// The arrow keys, and Shift with Up or Down for `up`. The orbit target
+    /// moves, so the camera keeps its angle and distance.
+    pub walk: [f32; 3],
     /// Relative pointer motion this frame, in pixels, while the window holds
     /// the pointer locked. A drag then uses it and not the pointer position,
     /// so it goes on past the screen edge and cannot jump when the lock ends.
@@ -620,6 +624,7 @@ impl Editor {
         let (x, y) = (input.x, input.y);
         let (dx, dy) = input.motion.map_or((x - self.live.last[0], y - self.live.last[1]), |m| (m[0], m[1]));
         self.step_glide();
+        let since_ms = input.now_ms.saturating_sub(self.live.now_ms);
         let pressed = input.buttons[0] && !self.live.prev[0];
         let released = !input.buttons[0] && self.live.prev[0];
         let in_view = viewport.is_some_and(|leaf| inside(leaf.content, x, y));
@@ -634,6 +639,7 @@ impl Editor {
             return self.viewer_input(window, input, dx, dy, pressed).map(|_| ());
         }
         self.keys(&input.keys)?;
+        self.walk(input.walk, since_ms);
         if in_view && input.wheel != 0.0 {
             let camera = &mut self.live.camera;
             camera.distance = (camera.distance * 0.88_f32.powf(input.wheel)).clamp(0.5, 500.0);
