@@ -46,6 +46,8 @@ mod lamps;
 mod live;
 mod viewer;
 mod viewer_draw;
+mod viewer_shade;
+mod viewer_bones;
 mod record;
 mod scenes;
 mod tuning;
@@ -118,6 +120,10 @@ pub struct Editor {
     viewer: Option<viewer::Viewer>,
     /// A document the viewer opens on as soon as it exists.
     viewer_waits: Option<String>,
+    /// The view settings that came with a waiting `open_viewer`, applied when it opens.
+    viewer_wait_view: Option<genos_json::Value>,
+    /// The scene camera and selection as they were when the full-screen view opened.
+    viewer_restore: Option<viewer::ViewerRestore>,
 }
 
 impl Editor {
@@ -166,6 +172,8 @@ impl Editor {
             mesh_source: None,
             viewer: None,
             viewer_waits: None,
+            viewer_wait_view: None,
+            viewer_restore: None,
         };
         editor.rebuild();
         editor
