@@ -1421,6 +1421,26 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             std::fs::write(path, &saved).map_err(|e| format!("could not write {path}: {e}"))?;
             object([("path", string(path)), ("bytes", size(saved.len()))])
         }
+        "import_document" => {
+            only(command, &["command", "path", "part", "parent", "bone"])?;
+            let path = text(command, "path")?;
+            let read = std::fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
+            let other = Mesh::load_text(&read)?;
+            let part = match command.get("part") {
+                Some(_) => text(command, "part")?.to_owned(),
+                None => std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).ok_or("name the import with part")?,
+            };
+            let parent = command.get("parent").map(|_| text(command, "parent")).transpose()?;
+            let bone = command.get("bone").map(|_| text(command, "bone")).transpose()?;
+            let done = mesh.import_document(&other, &part, parent, bone)?;
+            let mut reply = with_selection(mesh, &done.change);
+            if let Value::Object(pairs) = &mut reply {
+                pairs.push(("part".to_owned(), string(part)));
+                pairs.push(("parts".to_owned(), array(done.parts.into_iter().map(string).collect())));
+                pairs.push(("unweighted".to_owned(), size(done.unweighted)));
+            }
+            reply
+        }
         "load" => {
             only(command, &["command", "path"])?;
             let path = text(command, "path")?;

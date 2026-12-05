@@ -28,6 +28,7 @@ mod edit;
 mod extrude;
 pub mod features;
 pub mod frame_ops;
+pub mod import;
 pub mod junk;
 pub mod landmarks;
 pub mod lid;
