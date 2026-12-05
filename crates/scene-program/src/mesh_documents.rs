@@ -86,7 +86,7 @@ mod tools {
     const AUTHOR: &str = "agent";
     const OPEN_ARGS: [&str; 4] = ["name", "workspace", "native", "asset"];
     const NAME_ARGS: [&str; 1] = ["name"];
-    const COMMAND_ARGS: [&str; 4] = ["name", "command", "author", "expect_revision"];
+    const COMMAND_ARGS: [&str; 5] = ["name", "command", "author", "expect_revision", "timeout_s"];
     const UNDO_ARGS: [&str; 4] = ["name", "author", "steps", "redo"];
 
     /// The tools this module answers.
