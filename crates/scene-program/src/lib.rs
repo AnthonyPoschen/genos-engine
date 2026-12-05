@@ -387,6 +387,10 @@ mod asset_panel;
 mod asset_tools;
 mod mesh_documents;
 #[cfg(feature = "mesh")]
+mod mesh_snapshot;
+#[cfg(feature = "mesh")]
+pub use mesh_snapshot::{view_names as mesh_view_names, view_revision as mesh_view_revision, view_snapshot as mesh_view_snapshot};
+#[cfg(feature = "mesh")]
 mod placed;
 mod menu_layout;
 #[cfg(test)]

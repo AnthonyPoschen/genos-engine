@@ -13,6 +13,7 @@
 mod arap;
 mod autoseam;
 mod bevel;
+mod clip;
 mod cleanup_ops;
 mod clothing_ops;
 mod solidify;
@@ -101,6 +102,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use autoseam::{Limits, Unwrap};
 pub use genos_meshcheck::Model;
 pub use pack::Pack;
+pub use clip::{Clip, Key, Track};
 pub use parts::{Part, PartSummary, Relation};
 pub use unwrap::Edge;
 
@@ -119,6 +121,8 @@ pub struct Mesh {
     pub model: Model,
     /// Edges the surface is cut along for unwrapping.
     seams: BTreeSet<[u64; 2]>,
+    /// Named animation clips; sampled, not written into the rest mesh.
+    clips: BTreeMap<String, Clip>,
     /// Agent-named parts, keyed by name, nested by each part's parent.
     pub parts: BTreeMap<String, parts::Part>,
     /// Named rings that two parts (or a part and the root) share.
@@ -205,6 +209,7 @@ impl Mesh {
             next_face: after(model.faces.keys().next_back()),
             model,
             seams: BTreeSet::new(),
+            clips: BTreeMap::new(),
             parts: BTreeMap::new(),
             part_seams: BTreeMap::new(),
             selection: select::Selection::default(),

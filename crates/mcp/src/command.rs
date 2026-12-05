@@ -253,6 +253,22 @@ fn reject_job_thread() -> Result<(), &'static str> {
 /// # Errors
 ///
 /// `jobs.queue_violation` when the caller is a `genos-job-*` thread.
+/// Take waiting commands whose registered names are in `names`, leaving the rest.
+pub fn take_named(names: &[&str]) -> Vec<Pending> {
+    let mut queue = lock();
+    queue.served = true;
+    let mut taken = Vec::new();
+    queue.waiting.retain(|pending| {
+        if names.iter().any(|name| pending.name == *name) {
+            taken.push(pending.clone());
+            false
+        } else {
+            true
+        }
+    });
+    taken
+}
+
 pub fn take() -> Result<Vec<Pending>, &'static str> {
     reject_job_thread()?;
     let mut queue = lock();
