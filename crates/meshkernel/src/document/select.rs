@@ -1390,6 +1390,9 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             only(command, &["command", "path"])?;
             let path = text(command, "path")?;
             let saved = mesh.save_text();
+            if let Some(dir) = std::path::Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+            }
             std::fs::write(path, &saved).map_err(|e| format!("could not write {path}: {e}"))?;
             object([("path", string(path)), ("bytes", size(saved.len()))])
         }
@@ -1545,6 +1548,11 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                     .and_then(Value::as_str)
                     .map(str::to_owned),
             })?;
+            slots_json(mesh)
+        }
+        "remove_slot" => {
+            only(command, &["command", "name"])?;
+            mesh.remove_slot(text(command, "name")?)?;
             slots_json(mesh)
         }
         "set_active" => {

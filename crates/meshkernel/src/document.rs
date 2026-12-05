@@ -380,22 +380,22 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             seam_list(mesh)
         }
         "islands" => {
-            only(command, &["command", "faces"])?;
+            only(command, &["command", "faces", "summary"])?;
             let faces = if command.get("faces").is_some() {
                 ids(command, "faces")?
             } else {
                 Vec::new()
             };
             let islands = mesh.islands(&faces)?;
-            object([(
-                "islands",
-                array(
-                    islands
-                        .iter()
-                        .map(|i| array(i.iter().map(|f| id(*f)).collect()))
-                        .collect(),
-                ),
-            )])
+            let summary = command.get("summary").and_then(Value::as_bool) == Some(true);
+            let island = |faces: &Vec<u64>| {
+                if summary {
+                    object([("faces", size(faces.len())), ("first", faces.first().map_or(Value::Null, |f| id(*f)))])
+                } else {
+                    id_list(faces)
+                }
+            };
+            object([("count", size(islands.len())), ("islands", array(islands.iter().map(island).collect()))])
         }
         "unwrap_uvs" => {
             only(command, &["command", "faces", "texture_size", "within"])?;
@@ -476,6 +476,16 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
                 tail,
             )?;
             object([("bones", size(mesh.model.bones.len()))])
+        }
+        "set_bone_parent" => {
+            only(command, &["command", "name", "parent"])?;
+            let name = text(command, "name")?;
+            let parent = match command.get("parent") {
+                None | Some(Value::Null) => None,
+                Some(p) => Some(p.as_str().ok_or("parent is a bone name, or null for a root")?),
+            };
+            mesh.set_bone_parent(name, parent)?;
+            object([("name", string(name.to_owned())), ("parent", parent.map_or(Value::Null, |p| string(p.to_owned())))])
         }
         "set_weights" => {
             only(command, &["command", "vertices", "weights"])?;

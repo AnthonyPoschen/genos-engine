@@ -114,6 +114,14 @@ impl Mesh {
         Ok(())
     }
 
+    /// Drop the slot `name`. Its parts stay on the mesh.
+    ///
+    /// # Errors
+    /// No slot of that name.
+    pub fn remove_slot(&mut self, name: &str) -> Result<(), String> {
+        self.slots.remove(name).map(|_| ()).ok_or_else(|| format!("no slot named {name}"))
+    }
+
     /// Make `part` the active alternative of `slot`.
     ///
     /// # Errors

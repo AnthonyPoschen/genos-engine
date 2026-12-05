@@ -37,6 +37,34 @@ impl Mesh {
         Ok(())
     }
 
+    /// Give bone `name` the parent `parent`, or make it a root with `None`.
+    /// The rest positions stay; a clip turns it about its new parent from
+    /// then on.
+    ///
+    /// # Errors
+    /// Either bone is unknown, or the parent is the bone or one of its
+    /// descendants.
+    pub fn set_bone_parent(&mut self, name: &str, parent: Option<&str>) -> Result<(), String> {
+        let parent_of = |bone: &str| self.model.bones.iter().find(|b| b.name == bone).map(|b| b.parent.clone());
+        if parent_of(name).is_none() {
+            return Err(format!("bone {name} does not exist"));
+        }
+        if let Some(parent) = parent {
+            let mut at = Some(parent.to_owned());
+            for _ in 0..=self.model.bones.len() {
+                let Some(bone) = at else { break };
+                if bone == name {
+                    return Err(format!("{parent} is {name} or below it; a bone cannot be its own ancestor"));
+                }
+                at = parent_of(&bone).ok_or_else(|| format!("bone {bone} does not exist"))?;
+            }
+        }
+        if let Some(bone) = self.model.bones.iter_mut().find(|b| b.name == name) {
+            bone.parent = parent.map(str::to_owned);
+        }
+        Ok(())
+    }
+
     /// Set the weights of vertices to `influences` (bone, weight).
     ///
     /// # Errors

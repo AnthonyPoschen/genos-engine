@@ -307,3 +307,29 @@ fn a_texture_is_checked_when_set_survives_save_and_load_and_null_clears_it() {
     let described = run(&mut docs, "box", r#"{"command":"describe"}"#).unwrap_or(Value::Null);
     assert_eq!(described.get("texture"), Some(&Value::Null), "{described:?}");
 }
+
+#[test]
+fn save_makes_the_folder_it_needs() {
+    let mut docs = Documents::new();
+    open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
+    let dir = std::env::temp_dir().join(format!("genos-save-dirs-{}", std::process::id()));
+    let path = dir.join("deep/er/box.json");
+    let _ = std::fs::remove_dir_all(&dir);
+    let saved = run(&mut docs, "box", &format!(r#"{{"command":"save","path":"{}"}}"#, path.display()));
+    assert!(saved.is_ok(), "{saved:?}");
+    assert!(path.is_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn islands_count_and_summarise() {
+    let mut docs = Documents::new();
+    open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
+    run(&mut docs, "box", r#"{"command":"mark_seams","edges":[]}"#).ok();
+    let all = run(&mut docs, "box", r#"{"command":"islands"}"#).unwrap_or(Value::Null);
+    let summary = run(&mut docs, "box", r#"{"command":"islands","summary":true}"#).unwrap_or(Value::Null);
+    assert_eq!(all.get("count").and_then(Value::as_u64), summary.get("count").and_then(Value::as_u64));
+    let first = summary.get("islands").and_then(Value::as_array).and_then(|i| i.first().cloned()).unwrap_or(Value::Null);
+    assert!(first.get("faces").and_then(Value::as_u64).is_some_and(|n| n > 0), "{first:?}");
+    assert!(first.get("first").and_then(Value::as_u64).is_some(), "{first:?}");
+}

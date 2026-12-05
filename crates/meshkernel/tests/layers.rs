@@ -220,3 +220,13 @@ fn pushing_a_part_into_its_own_child_is_refused() {
     assert_eq!(mesh.model.vertices, before, "nothing moved");
     assert!(mesh.push_inside("shirt", "vest", 0.2, 0.01).is_ok(), "siblings still push");
 }
+
+#[test]
+fn a_slot_is_removed_and_its_parts_stay() {
+    let mut mesh = dressed([2.2, 2.2, 2.2]);
+    assert!(mesh.remove_slot("torso_outer").is_ok());
+    assert_eq!(mesh.slots.len(), 1);
+    assert!(mesh.parts.contains_key("vest"));
+    assert!(mesh.remove_slot("torso_outer").is_err(), "it is gone");
+    assert!(mesh.layer_check(0.2).unwrap_or_default().is_empty(), "one layer has no pair");
+}
