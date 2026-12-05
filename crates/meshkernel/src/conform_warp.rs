@@ -77,6 +77,9 @@ pub struct Params {
     /// the warp still moves the whole volume but changes one span's gap.
     /// `None`: every span.
     pub only_spans: Option<BTreeSet<String>>,
+    /// Move only inside this shape, fading out across its band; `None`:
+    /// the whole scope moves freely.
+    pub region: Option<crate::warp_scope::Scope>,
 }
 
 /// A view's score.
@@ -152,7 +155,8 @@ impl Mesh {
                 raw.into_iter().map(|(j, w)| (j, w / total.max(1e-300))).collect()
             })
             .collect();
-        let free: Vec<bool> = ids.iter().map(|v| scope.contains(v) && !params.locked.contains(v)).collect();
+        let weight: Vec<f64> = pos.iter().map(|p| params.region.as_ref().map_or(1.0, |r| r.weight(*p))).collect();
+        let free: Vec<bool> = ids.iter().enumerate().map(|(i, v)| scope.contains(v) && !params.locked.contains(v) && weight[i] > 0.0).collect();
         let (mut total, mut count) = (0.0, 0_usize);
         for (i, nb) in neighbours.iter().enumerate().filter(|(i, _)| free[*i]) {
             for (j, _) in nb {
@@ -196,6 +200,10 @@ impl Mesh {
                 let tb = window[half];
                 let out = |q: &[f64; 2]| (q[0] - point[0]) * normal[0] + (q[1] - point[1]) * normal[1];
                 let near: Vec<usize> = flat.iter().enumerate().filter(|(j, q)| free[*j] && (q[0] - e[0]).hypot(q[1] - e[1]) < reach).map(|(j, _)| j).collect();
+                // A silhouette in the region's fading band does not pull.
+                if near.iter().any(|j| weight[*j] < 1.0) {
+                    continue;
+                }
                 let Some(top) = near.iter().map(|j| out(&flat[*j])).max_by(f64::total_cmp) else { continue };
                 let rim: Vec<usize> = near.into_iter().filter(|j| out(&flat[*j]) > top - 0.5 * edge).collect();
                 let a: V3 = std::array::from_fn(|c| normal[0] * right[c] + normal[1] * up[c]);
@@ -218,7 +226,7 @@ impl Mesh {
         let near = Field { neighbours: &neighbours, free: &free, eps: anchor_for(edge, params.detail_reach) }.solve(&detail, iterations.min(3000), 1e-7);
         for (i, id) in ids.iter().enumerate().filter(|(i, _)| free[*i]) {
             if let Some(p) = self.model.vertices.get_mut(id) {
-                *p = std::array::from_fn(|c| pos[i][c] + wide[i][c] + near[i][c]);
+                *p = std::array::from_fn(|c| pos[i][c] + (wide[i][c] + near[i][c]) * weight[i]);
             }
         }
         Ok(())

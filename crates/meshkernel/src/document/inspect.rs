@@ -390,7 +390,8 @@ pub(super) fn ripple_box_of(mesh: &Mesh, command: &Value) -> Result<Option<std::
 /// one or more views (and landmark pins), so the whole volume follows and
 /// curved surfaces stay curved. Reports each round's numbers, in mm.
 pub(super) fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "views", "pins", "rounds", "strength", "tolerance", "locked", "locked_part", "ripple_box", "ripple_tolerance", "base_window", "detail_reach", "pull", "detail_pull", "part", "all", "unit_scale", "spans"])?;
+    only(command, &["command", "views", "pins", "rounds", "strength", "tolerance", "locked", "locked_part", "ripple_box", "ripple_tolerance", "base_window", "detail_reach", "pull", "detail_pull", "part", "all", "unit_scale", "spans", "scope"])?;
+    let scope = scope_of(command)?;
     let items = command.get("views").and_then(Value::as_array).ok_or("conform_warp needs views: a list of {region, outline} (outline in the reference's pixels)")?;
     let scale = number(command, "unit_scale", 1000.0)?;
     let faces: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) { mesh.model.faces.keys().copied().collect() } else { fit_faces(mesh, command)? };
@@ -479,6 +480,7 @@ pub(super) fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<V
             ),
             None => None,
         },
+        region: scope,
     };
     let report = mesh.conform_warp(&views, &pins, &faces, &params)?;
     Ok(object([
@@ -487,6 +489,24 @@ pub(super) fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<V
         ("stopped", string(&report.stopped)),
         ("note", string("every in-scope vertex moved by the displacement of least bending energy that pulls the silhouette vertices to the outlines in each view plane and the pins to their targets; locked vertices stayed; each round was scored with outline_deviation, pins, and ring roughness; a round that made the worst view worse was undone")),
     ]))
+}
+
+/// `scope`: {sphere: [x, y, z, r]} or {box: {min, max}}, with `falloff`
+/// (world units, default 0): the warp moves only inside it, fading out
+/// across the band.
+fn scope_of(command: &Value) -> Result<Option<crate::warp_scope::Scope>, String> {
+    let Some(given) = command.get("scope") else { return Ok(None) };
+    let falloff = number(given, "falloff", 0.0)?;
+    let shape = if let Some(sphere) = given.get("sphere") {
+        let list: Vec<f64> = sphere.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+        let [cx, cy, cz, radius] = list[..] else { return Err("scope sphere is [x, y, z, radius]".into()) };
+        crate::warp_scope::Shape::Sphere { center: [cx, cy, cz], radius }
+    } else if let Some(b) = given.get("box") {
+        crate::warp_scope::Shape::Box { min: vec3(b, "min", [0.0; 3])?, max: vec3(b, "max", [0.0; 3])? }
+    } else {
+        return Err("scope is {sphere: [x, y, z, r]} or {box: {min, max}}, with falloff".into());
+    };
+    Ok(Some(crate::warp_scope::Scope { shape, falloff }))
 }
 
 /// `ripple_report`: a multi-scale ripple and banding measure over a scope,

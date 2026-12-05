@@ -219,3 +219,27 @@ fn added_landmarks_are_stored_and_report_their_targets() {
     let reply = run(&mut docs, r#"{"command":"add_landmarks","region":"f","landmarks":{"a":[100,100]},"replace":true}"#);
     assert!(reply.is_ok_and(|r| r.get("count").and_then(Value::as_f64) == Some(1.0)));
 }
+
+/// A scoped warp moves the mesh only inside its shape: a sphere smaller
+/// than the photo's disc grows at the top and stays put at the bottom.
+#[test]
+fn a_scoped_conform_warp_leaves_the_mesh_outside_alone() {
+    let photo = disc_photo("disc-scope");
+    let mut mesh = sphere(0.4);
+    mesh.regions.insert("f".into(), region(&photo));
+    let before = mesh.model.vertices.clone();
+    let mut docs = Documents::new();
+    docs.open("s", mesh).ok();
+    let reply = run(&mut docs, r#"{"command":"conform_warp","all":true,"views":[{"region":"f"}],"tolerance":0.001,"ripple_tolerance":10,"scope":{"sphere":[0,0.4,0,0.15],"falloff":0.1}}"#);
+    assert!(reply.is_ok(), "{reply:?}");
+    let Ok(mesh) = docs.value("s") else { return };
+    let (mut top, mut bottom) = (0.0_f64, 0.0_f64);
+    for (v, p) in &mesh.model.vertices {
+        let b = before[v];
+        let moved = ((p[0] - b[0]).powi(2) + (p[1] - b[1]).powi(2) + (p[2] - b[2]).powi(2)).sqrt();
+        if b[1] > 0.38 { top = top.max(moved); }
+        if b[1] < 0.0 { bottom = bottom.max(moved); }
+    }
+    assert!(top > 0.03, "the top grows toward the disc: {top}");
+    assert!(bottom < 1e-12, "outside the scope nothing moves: {bottom}");
+}

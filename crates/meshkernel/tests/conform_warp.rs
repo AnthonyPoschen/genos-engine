@@ -58,7 +58,7 @@ const PULL: f64 = 0.05;
 const BASE: f64 = 0.03;
 
 fn params() -> Params {
-    Params { rounds: 12, strength: 0.9, tolerance: 0.002, locked: BTreeSet::new(), ripple_scope: None, ripple_tolerance: 2.0, base_window: BASE, detail_reach: 0.02, pull: PULL, detail_pull: 1.0, only_spans: None }
+    Params { rounds: 12, strength: 0.9, tolerance: 0.002, locked: BTreeSet::new(), ripple_scope: None, ripple_tolerance: 2.0, base_window: BASE, detail_reach: 0.02, pull: PULL, detail_pull: 1.0, only_spans: None, region: None }
 }
 
 fn all_faces(mesh: &Mesh) -> BTreeSet<u64> {
