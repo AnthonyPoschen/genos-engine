@@ -451,3 +451,19 @@ fn the_meshes_drawer_lists_open_and_saved_documents_and_opens_a_saved_one() {
     assert_eq!(editor.viewer_document(), Some("later"));
     assert_eq!(text_of(&viewer(&editor), "drawer").as_deref(), Some("meshes"), "the drawer stays open on the next mesh");
 }
+
+#[test]
+fn the_viewer_call_runs_one_action_and_replies_with_what_the_viewer_shows() {
+    let _turn = turn();
+    REVISION.store(2, Ordering::SeqCst);
+    let mut editor = editor();
+    let closed = editor.viewer_call(&genos_json::parse("{}").unwrap_or(genos_json::Value::Null)).unwrap_or(genos_json::Value::Null);
+    assert_eq!(closed.get("open").and_then(genos_json::Value::as_bool), Some(false), "{closed:?}");
+    let call = |editor: &mut Editor, text: &str| editor.viewer_call(&genos_json::parse(text).unwrap_or(genos_json::Value::Null));
+    let opened = call(&mut editor, r#"{"do":"open_viewer","doc":"box"}"#).unwrap_or(genos_json::Value::Null);
+    assert_eq!(text_of(&opened, "doc").as_deref(), Some("box"), "{opened:?}");
+    let posed = call(&mut editor, r#"{"do":"viewer_view","clip":"rise","time":1}"#).unwrap_or(genos_json::Value::Null);
+    assert_eq!(text_of(&posed, "clip").as_deref(), Some("rise"));
+    assert_eq!(posed, viewer(&editor), "the reply is what inspect reports");
+    assert!(call(&mut editor, r#"{"do":"select"}"#).is_err(), "only viewer actions");
+}

@@ -453,6 +453,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     }
     session.rig.editor.set_viewport([f32_of(session.size.0), f32_of(session.size.1)]);
     apply_selects(&mut session.rig.editor);
+    apply_viewer_calls(&mut session.rig.editor);
     let gated = session.focus.gate(&frame);
     session.input.begin_frame();
     window.write_devices(&mut session.input, &gated);
@@ -589,6 +590,13 @@ fn apply_selects(editor: &mut Editor) {
             .drive(&genos_json::encode(&value))
             .map(|()| editor.select_json());
         genos_mcp::command::reply(pending.id, result);
+    }
+}
+
+/// Live MCP `editor_viewer` calls: one viewer action, then the viewer's state.
+fn apply_viewer_calls(editor: &mut Editor) {
+    for pending in genos_mcp::command::take_named(&["editor_viewer"]) {
+        genos_mcp::command::reply(pending.id, editor.viewer_call(&pending.args));
     }
 }
 

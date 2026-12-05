@@ -2110,6 +2110,7 @@ impl Tools {
                 self.prepare_gizmo_picture(args.0, ctx)?;
                 reply(self.gizmos.command(name, args.0)?)
             }
+            "editor_viewer" => Err("editor_viewer drives genos-editor's mesh viewer; this program has none".into()),
             "list_entities"
             | "get_entity"
             | "entities_in_view"

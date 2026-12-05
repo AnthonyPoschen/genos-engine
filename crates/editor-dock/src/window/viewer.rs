@@ -639,6 +639,22 @@ impl Editor {
         ])
     }
 
+    /// The `editor_viewer` tool: run one viewer action when `do` names one
+    /// (`open_viewer`, `close_viewer`, `viewer_view`, `open_browser`,
+    /// `open_file`, `viewer_step`), then reply with what the viewer shows,
+    /// as `inspect` reports it. An agent reads what the person sees.
+    ///
+    /// # Errors
+    /// `do` is not a viewer action, or the action is refused.
+    pub fn viewer_call(&mut self, request: &genos_json::Value) -> Result<genos_json::Value, String> {
+        if let Some(action) = request.get("do") {
+            let action = action.as_str().ok_or("do is a viewer action name")?;
+            self.drive_viewer(action, request)
+                .ok_or_else(|| format!("{action} is not a viewer action: open_viewer, close_viewer, viewer_view, open_browser, open_file or viewer_step"))??;
+        }
+        Ok(self.viewer_json())
+    }
+
     /// A drive action for the viewer. `None` when the action is not one of its.
     pub(super) fn drive_viewer(&mut self, action: &str, value: &genos_json::Value) -> Option<Result<(), String>> {
         let flag = |name: &str| value.get(name).and_then(genos_json::Value::as_bool);

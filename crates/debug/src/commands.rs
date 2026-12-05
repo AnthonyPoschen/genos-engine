@@ -42,6 +42,7 @@ pub fn section_of(name: &str) -> &'static str {
         "capture"
     } else if name.starts_with("editor_gizmo")
         || name.starts_with("editor_asset")
+        || name == "editor_viewer"
         || has(&["debug_settings", "fps_counter", "event_loop", "menu_settings", "list_commands"])
         || name == "knobs"
     {
@@ -257,6 +258,10 @@ fn gizmo_specs() -> Vec<CommandSpec> {
         spec(
             "editor_gizmo_drive",
             "Drag one handle. index, handle, from [x, y], to [x, y], picture pixels, origin top left. The reply is the pose and the scalar the drag wrote. One drag is one undo step.",
+        ),
+        spec(
+            "editor_viewer",
+            "The person's mesh viewer in genos-editor. With do, run one viewer action first: open_viewer (doc, wait), close_viewer, viewer_view (fit, wire, bones, weights, seams, solid, names, checks, drawer, hide_slots, show_slots, wear, clip, time, play), open_browser, open_file (path), viewer_step (back). Replies with what the viewer shows: the document, its revision, the overlays, slots, clip and time, and the drawer rows.",
         ),
         spec(
             "editor_gizmo_undo",
