@@ -361,6 +361,41 @@ fn drawing(soup: Soup, pose: [f32; 16], bounds: Bounds, surface: Option<usize>) 
     }
 }
 
+/// Draw the placements again in a world rebuilt from the same scene (the
+/// editor wrote its copy of the scene back). The rows came across with the
+/// scene but their draw objects did not. A placement whose row is gone was
+/// deleted, and one whose document closed or has no face is dropped.
+pub fn reattach(world: &mut World, placed: &mut Vec<Placed>, documents: &dyn Documents) {
+    placed.retain_mut(|item| {
+        let Some(model) = world
+            .scene
+            .models()
+            .find(|(handle, _)| *handle == item.handle)
+            .map(|(_, model)| model.clone())
+        else {
+            return false;
+        };
+        let Ok(soup) = documents.soup(&item.doc) else {
+            return false;
+        };
+        if soup.positions.is_empty() {
+            return false;
+        }
+        let transform = Transform::of(&model);
+        let pose = transform.pose();
+        let (low, high) = extent(&soup.positions);
+        item.revision = soup.revision;
+        item.pose = pose;
+        item.transform = transform;
+        item.object = world.objects.len();
+        // The surfaces went with the old world.
+        item.texture = None;
+        let surface = texture_surface(world, &mut item.texture, soup.texture.as_deref());
+        world.objects.push(drawing(soup, pose, world_bounds(&pose, low, high), surface));
+        true
+    });
+}
+
 /// Bring every placement up to date: the document's new triangles when its
 /// revision moved, and the row's transform. A placement whose row was
 /// removed, or whose object is gone, is dropped from the list.
@@ -459,6 +494,9 @@ pub struct Placements {
     entry: Option<usize>,
     /// The world was built again since the last sync.
     pub replaced: bool,
+    /// The world was built again from the same scene (the editor wrote its
+    /// copy back): the rows are there, the draw objects are not.
+    pub rebuilt: bool,
 }
 
 impl crate::App {
@@ -504,7 +542,11 @@ impl crate::App {
     /// Once a frame: put the placements back after the world was built
     /// again, then bring them up to their documents.
     pub(crate) fn sync_placed(&mut self) {
-        if self.load.is_some() || self.placements.list.is_empty() {
+        if self.load.is_some() {
+            return;
+        }
+        let rebuilt = std::mem::take(&mut self.placements.rebuilt);
+        if self.placements.list.is_empty() {
             return;
         }
         let world = match &mut self.show {
@@ -523,6 +565,8 @@ impl crate::App {
                 // Another scene: the placements were of the one that was left.
                 self.placements.list.clear();
             }
+        } else if rebuilt {
+            reattach(world, &mut self.placements.list, &Open);
         }
         sync(world, &mut self.placements.list, &Open);
     }
@@ -735,20 +779,6 @@ mod tests {
     }
 
     #[test]
-    fn a_quad_becomes_two_triangles_with_a_flat_normal() {
-        let soup = quad();
-        assert_eq!(soup.positions.len(), 6);
-        assert_eq!(soup.positions[0], [0.0, 0.0, 0.0]);
-        assert!(
-            soup.normals
-                .iter()
-                .all(|n| n.map(f32::to_bits) == [0.0, 1.0, 0.0].map(f32::to_bits)),
-            "{:?}",
-            soup.normals
-        );
-    }
-
-    #[test]
     fn a_coloured_part_draws_its_triangles_in_its_colour() {
         let mut mesh = genos_meshkernel::Mesh::default();
         for (id, p) in [(1, [0.0, 0.0, 0.0]), (2, [2.0, 0.0, 0.0]), (3, [2.0, 0.0, 2.0]), (4, [0.0, 0.0, 2.0]), (5, [4.0, 0.0, 0.0]), (6, [4.0, 0.0, 2.0])] {
@@ -763,6 +793,20 @@ mod tests {
         assert_eq!(soup.colors.len(), soup.positions.len(), "one colour per drawn vertex");
         assert_eq!(soup.colors[..6], [[0.25, 0.5, 0.75]; 6], "face 1 is the part's");
         assert_eq!(soup.colors[6..], [COLOR; 6], "face 2 has no coloured part");
+    }
+
+    #[test]
+    fn a_quad_becomes_two_triangles_with_a_flat_normal() {
+        let soup = quad();
+        assert_eq!(soup.positions.len(), 6);
+        assert_eq!(soup.positions[0], [0.0, 0.0, 0.0]);
+        assert!(
+            soup.normals
+                .iter()
+                .all(|n| n.map(f32::to_bits) == [0.0, 1.0, 0.0].map(f32::to_bits)),
+            "{:?}",
+            soup.normals
+        );
     }
 
     #[test]
@@ -1015,6 +1059,40 @@ mod tests {
         assert_eq!(model.translation, [3.0, 0.0, 0.0]);
         close(NAME);
         assert!(Open.soup(NAME).is_err());
+    }
+
+    #[test]
+    fn a_world_rebuilt_from_its_scene_draws_the_placement_again_and_follows_edits() {
+        let mut docs = Map(std::collections::BTreeMap::from([("quad".to_owned(), quad())]));
+        let mut world = blank();
+        let mut placed = Vec::new();
+        let handle = place(&mut world, &mut placed, &mut None, "quad", Transform::IDENTITY, quad()).expect("place");
+        // The editor writes its copy of the scene back: the row comes, the drawing does not.
+        let mut world = World::from_scene(world.scene.clone());
+        let before = world.objects.len();
+        reattach(&mut world, &mut placed, &docs);
+        assert_eq!(placed.len(), 1);
+        assert_eq!(world.objects.len(), before + 1);
+        let DrawKind::Mesh { vertices, .. } = &world.objects[placed[0].object].kind else {
+            panic!("the placement draws a mesh");
+        };
+        assert_eq!(vertices.len(), 6);
+        // An edit after the rebuild still reaches the drawing.
+        let mut edited = quad();
+        edited.revision = 2;
+        edited.positions.truncate(3);
+        edited.normals.truncate(3);
+        docs.0.insert("quad".to_owned(), edited);
+        sync(&mut world, &mut placed, &docs);
+        let DrawKind::Mesh { vertices, .. } = &world.objects[placed[0].object].kind else {
+            panic!("the placement draws a mesh");
+        };
+        assert_eq!(vertices.len(), 3);
+        // A row the editor deleted takes its placement with it.
+        world.scene.despawn_model(handle).expect("remove");
+        let mut world = World::from_scene(world.scene.clone());
+        reattach(&mut world, &mut placed, &docs);
+        assert!(placed.is_empty());
     }
 
     #[test]
