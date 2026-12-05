@@ -903,3 +903,30 @@ tool missed, (d) tool not doing what it claims.
     holes with no dome (rejected); no sternocleidomastoid, no ear lobe
     shape; no loop re-route tool; `rim_rings` still refuses pointed rims.
     Renders: `hd/v1/face-final-sheet.png` (face, front, side, 3/4).
+- **Body pass start, torso rings (body/b1-torso-rings.json):**
+  - References are in `/workspace/ge-live/refs/marine/README.md`. They are
+    PFC Melendez (front and 3/4, 2005), the M16A4 with ACOG from two other
+    Marines, and Muybridge plate 557 (front and side at the same moment) for
+    proportions. No public-domain front and side pair of a fit man in his
+    twenties was found.
+  - Scale: the head is 247 mm chin to crown, so 1.78 m is 7.2 heads.
+  - Block-out so far: three rings extruded down from the open neck seam ring
+    and scaled to the trapezius and shoulder widths. The torso is not
+    finished and is on hold while the workflow is decided (ring block-out
+    or sculpt then retopology).
+  - Gap: vertices from an extrude don't join the source vertex's part. The
+    neck ring is in `head`, but faces extruded from it count as `root`, so
+    every new body faces needs a manual `add_part`. A `part` option on
+    `select_extrude` (as `select_grid_fill` and `select_fill` have) would
+    fix it. (a)
+  - Gap: `select_separate` duplicates the selected faces and deletes the
+    originals, so separating faces next to a seam ring makes new ring
+    vertices and breaks the shared seam. To make a part on a seam, use
+    `add_part` on the vertices (ring included), then `seam_remove` and
+    `seam_add` with the new side. A part-assign command that moves faces
+    into a part without splitting vertices is missing. (a)
+  - Gap: no lattice or cage deform. Shaping a torso is one
+    extrude-scale-move call per ring at hand-worked widths, which is slow
+    and gives a neck-shaped oval cross-section everywhere. A cage with a
+    few handles, or a profile sweep through target sections, is what an
+    expert would reach for. (b)
