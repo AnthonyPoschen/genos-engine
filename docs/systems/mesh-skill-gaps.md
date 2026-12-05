@@ -930,3 +930,60 @@ tool missed, (d) tool not doing what it claims.
     and gives a neck-shaped oval cross-section everywhere. A cage with a
     few handles, or a profile sweep through target sections, is what an
     expert would reach for. (b)
+
+## Character asset: clothing layers, rig, clips and paint
+
+From the soldier build (Iraq-era US infantry: ACU, IOTV, ACH, M4; six
+layers, 20 bones, five clips, a 1024² texture). The full session log is
+kept beside the asset under `genos-debug/soldier/`, not in the repository.
+
+- **Level:** working end to end. A layered, rigged, animated and painted
+  character can be built, checked and shown in the editor with the tools.
+- **Gate:** `layer_check {poses: clips, summary: true}` with no failing
+  pair, or only pairs with zero surface crossings (see below); each clip
+  key drawn with `render_view {clip, time}`; the asset opens in the mesh
+  viewer with its texture, slots and clips (`editor_viewer`).
+- **Metrics:** rest penetrating vertices per pair, worst clip frame count
+  and depth, support-hand error to the handguard, foot slip per stance,
+  UV stretch p95 and texel density ratio.
+- **Fixed (were gaps in that session):**
+  - Clips, part colours, texture and named selections are saved; `save`
+    names every `Mesh` field, so a new one cannot go unsaved. (d)
+  - `layer_check` judges every clip key, can judge only clips, and has a
+    one-line-per-failing-pair summary; reach 0 is refused. (a, d)
+  - `render_view {clip, time}` draws a pose; posing was an offline script
+    with its own skinning. (b)
+  - `import_document` brings a weapon in on a bone; it was file surgery. (b)
+  - `transfer_weights`, selection `set_weights`, `set_bone_parent`,
+    `remove_slot`. (b)
+  - `select_scale {axes}`, `select_taper`, `select_mirror` (winding
+    fixed), selection `flip_faces`: a diagonal limb taper took about 80
+    commands. (a)
+  - Loop-cut vertices join the parts of the edge they split; a magazine
+    bend moved only its end cap. (d)
+  - `push_inside` refuses a pair where one part nests in the other. (a)
+  - Reply size: id lists over 64 come as ranges, `checkpoint` replies with
+    one checkpoint, `islands {summary}`, `quiet: true` per batched command.
+    Replies were the biggest context cost of the session. (a)
+  - Placed documents draw part colours and the texture and survive the
+    editor rebuilding the world; the mesh viewer shows texture, slots and
+    clips and an agent drives it with `editor_viewer`. (b, d)
+  - Scene edit and camera tools declare vectors as numbers. (d)
+  - The kernel and checks build at opt-level 2 in dev: a debug kernel test
+    run took over ten minutes.
+- **Known gaps:**
+  - `layer_check`'s reach rule flags a hand above another limb's sleeve and
+    armpit sleeve vertices against the vest rim (walk@0.825, 5 vertices at
+    18–20 mm) with zero surface crossings. It needs a crossing count, or a
+    rule that exempts inner vertices outside the outer part's opening. (a)
+  - Thin layers 1–2 cm apart cross under linear blend skinning at the
+    shoulders whatever the weights; the session culled the covered skin.
+    Dual-quaternion skinning or corrective shapes are missing. (b)
+  - No root motion in clips: a root translation is faked with a far pivot
+    rotation cancelled in the pelvis. A translation channel per key. (b)
+  - No IK in the kernel: two-bone arm and leg IK ran in a script. (b)
+  - No way to see what the editor's scene `camera` and `screenshot` show
+    after the orbit camera moves; a screenshot on a Retina display was
+    over 16 MB. Not reproduced here. (d)
+  - Texture painting is offline (a Python bake through the UVs). A bake
+    or paint command on the document is missing. (b)
