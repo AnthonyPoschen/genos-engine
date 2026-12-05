@@ -239,6 +239,9 @@ impl Mesh {
     /// Offset the part's vertices along their normals by `amount` times the
     /// part's mean radius (distance to its centroid). Linked mirrors and
     /// instances get the same operation unless their relation is unique.
+    /// This is an inflate, not a shell: it does not add a back side or a rim
+    /// (`select_solidify` does that). The document command is `inflate_part`
+    /// (`thicken_part` is the older name for the same command).
     ///
     /// # Errors
     /// The part is unknown.

@@ -356,8 +356,42 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 .copied()
                 .filter(|e| verts.contains(&e[0]) && verts.contains(&e[1]))
                 .collect();
+            // Only the current mode's component is applied (see apply_selection).
+            let for_mode_empty = match mesh.selection.mode {
+                crate::select::Mode::Vertex => verts.is_empty(),
+                crate::select::Mode::Edge => edges.is_empty(),
+                crate::select::Mode::Face => faces.is_empty(),
+            };
+            let loaded_any = !verts.is_empty() || !edges.is_empty() || !faces.is_empty();
+            let saved_any = !saved.vertices.is_empty()
+                || !saved.edges.is_empty()
+                || !saved.faces.is_empty();
+            let saved_mode = saved.mode.name();
+            let saved_counts = (
+                saved.vertices.len(),
+                saved.edges.len(),
+                saved.faces.len(),
+            );
             mesh.apply_selection(op, verts, edges, faces);
-            selection_json(mesh, false)
+            let mut reply = selection_json(mesh, false);
+            if for_mode_empty {
+                if let Value::Object(pairs) = &mut reply {
+                    let current = mesh.selection.mode.name();
+                    let warning = if loaded_any {
+                        format!(
+                            "nothing selected in {current} mode; {name} was saved in {saved_mode} mode ({} vertices, {} edges, {} faces). selection_load only restores the current mode's component: switch to {saved_mode} and load again",
+                            saved_counts.0, saved_counts.1, saved_counts.2
+                        )
+                    } else if saved_any {
+                        format!("nothing selected: the ids in {name} are no longer on the mesh")
+                    } else {
+                        format!("{name} was empty when it was saved")
+                    };
+                    pairs.push(("warning".into(), string(warning)));
+                    pairs.push(("saved_mode".into(), string(saved_mode)));
+                }
+            }
+            reply
         }
         "selection_inspect" => {
             only(command, &["command", "ids", "png"])?;

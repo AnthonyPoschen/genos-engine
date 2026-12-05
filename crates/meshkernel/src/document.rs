@@ -84,12 +84,20 @@ pub fn starting_mesh(spec: &Value) -> Result<Mesh, String> {
 /// `add_primitive {primitive, part?, rotate?, at?}`: build a primitive (as
 /// `starting_mesh` does) straight into this mesh, turned by `rotate`
 /// (degrees about x, then y, then z) and moved to `at`. Its vertices and
-/// faces become the selection and, given `part`, a new part.
+/// faces become the selection and, given `part`, a new part. `position` is
+/// the older name for `at`; do not give both.
 fn add_primitive(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "primitive", "part", "rotate", "at"])?;
+    only(command, &["command", "primitive", "part", "rotate", "at", "position"])?;
+    if command.get("at").is_some() && command.get("position").is_some() {
+        return Err("give at or position, not both; at is the name to use".into());
+    }
     let built = primitive_mesh(command.get("primitive").ok_or("add_primitive needs primitive: {kind, ...}")?)?;
     let turn = vec3(command, "rotate", [0.0; 3])?.map(f64::to_radians);
-    let at = vec3(command, "at", [0.0; 3])?;
+    let at = if command.get("position").is_some() {
+        vec3(command, "position", [0.0; 3])?
+    } else {
+        vec3(command, "at", [0.0; 3])?
+    };
     let place = |p: [f64; 3]| {
         let (s, c) = turn[0].sin_cos();
         let p = [p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]];
@@ -190,17 +198,6 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         "read" => {
             only(command, &["command"])?;
             read(mesh)
-        }
-        "add_primitive" => {
-            only(command, &["command", "primitive", "position"])?;
-            let primitive = command
-                .get("primitive")
-                .ok_or("add_primitive needs primitive")?;
-            let added = primitive_mesh(primitive)?;
-            let change = mesh.append(&added);
-            let at = vec3(command, "position", [0.0; 3])?;
-            mesh.translate_vertices(&change.added_vertices, at)?;
-            changed(&change)
         }
         "add_feature" => {
             only(

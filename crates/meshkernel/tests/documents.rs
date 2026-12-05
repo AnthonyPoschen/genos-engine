@@ -84,12 +84,23 @@ fn a_stale_revision_is_refused_with_the_current_one() {
 fn primitives_compose_by_add_primitive_then_weld_and_mirror() {
     let mut docs = Documents::new();
     open(&mut docs, "m", "{}");
-    run(&mut docs, "m", r#"{"command":"add_primitive","primitive":{"kind":"grid","width":2,"depth":2,"cells_x":2,"cells_z":2},"position":[1,0,0]}"#).ok();
+    assert!(run(&mut docs, "m", r#"{"command":"add_primitive","primitive":{"kind":"grid","width":2,"depth":2,"cells_x":2,"cells_z":2},"at":[1,0,0]}"#).is_ok());
     run(&mut docs, "m", r#"{"command":"mirror","axis":"x"}"#).ok();
     let said = run(&mut docs, "m", r#"{"command":"describe"}"#).unwrap_or(Value::Null);
     assert_eq!(said.get("faces").and_then(Value::as_u64), Some(8));
     assert_eq!(said.get("vertices").and_then(Value::as_u64), Some(15));
     assert_eq!(said.get("boundary_loops").and_then(Value::as_u64), Some(1));
+}
+
+#[test]
+fn add_primitive_still_accepts_position_as_at() {
+    let mut docs = Documents::new();
+    open(&mut docs, "m", "{}");
+    assert!(run(&mut docs, "m", r#"{"command":"add_primitive","primitive":{"kind":"grid","width":2,"depth":2,"cells_x":2,"cells_z":2},"position":[1,0,0]}"#).is_ok());
+    let said = run(&mut docs, "m", r#"{"command":"describe"}"#).unwrap_or(Value::Null);
+    assert_eq!(said.get("faces").and_then(Value::as_u64), Some(4));
+    let err = run(&mut docs, "m", r#"{"command":"add_primitive","primitive":{"kind":"grid","width":1,"depth":1,"cells_x":1,"cells_z":1},"at":[0,0,0],"position":[1,0,0]}"#).err().unwrap_or_default();
+    assert!(err.contains("at or position"), "{err}");
 }
 
 #[test]

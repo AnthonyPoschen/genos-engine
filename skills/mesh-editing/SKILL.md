@@ -7,6 +7,8 @@ description: Load before any genos-engine mesh session (mesh.doc_open, mesh.doc_
 
 The mesh tools are a deterministic modelling kit. You work the way an artist works in Blender's edit mode: look, select, change, then check. Each command is journaled, so a session can be replayed and undone.
 
+When to use each command, when not to, and how overlapping tools differ, is in [TOOLS.md](TOOLS.md).
+
 ## Start a session
 
 - Load all the mesh skills before the first call: this one, `mesh-hill-climb`, `mesh-critique` and `mesh-references`. Skipping one costs calls: in head rerun 2, `mesh-critique` wasn't loaded and a `render_view` call guessed a field that doesn't exist.

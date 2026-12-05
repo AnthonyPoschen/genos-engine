@@ -166,6 +166,42 @@ fn thicken_propagates_to_a_mirror_until_the_link_is_broken() {
 }
 
 #[test]
+fn inflate_part_is_the_name_for_thicken_part() {
+    let mut docs = Documents::new();
+    open_cube(&mut docs, "body");
+    assert!(run(
+        &mut docs,
+        "body",
+        r#"{"command":"add_part","name":"torso","vertices":[1,2,3,4,5,6,7,8]}"#,
+    )
+    .is_ok());
+    let before = run(&mut docs, "body", r#"{"command":"part","name":"torso"}"#).unwrap_or(Value::Null);
+    let max_before = before
+        .get("bounds")
+        .and_then(|b| b.get("max"))
+        .and_then(Value::as_array)
+        .and_then(|a| a[0].as_f64())
+        .unwrap_or(0.0);
+    assert!(run(
+        &mut docs,
+        "body",
+        r#"{"command":"inflate_part","name":"torso","amount":0.1}"#,
+    )
+    .is_ok());
+    let after = run(&mut docs, "body", r#"{"command":"part","name":"torso"}"#).unwrap_or(Value::Null);
+    let max_after = after
+        .get("bounds")
+        .and_then(|b| b.get("max"))
+        .and_then(Value::as_array)
+        .and_then(|a| a[0].as_f64())
+        .unwrap_or(0.0);
+    assert!(
+        max_after > max_before + 1e-6,
+        "inflate_part should grow the part, {max_before} -> {max_after}"
+    );
+}
+
+#[test]
 fn extruding_a_part_keeps_the_new_vertices_in_the_part() {
     let mut docs = Documents::new();
     open_cube(&mut docs, "body");
