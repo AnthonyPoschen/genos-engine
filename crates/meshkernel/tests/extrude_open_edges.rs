@@ -78,8 +78,34 @@ fn an_inner_edge_is_refused_and_nothing_changes() {
 }
 
 #[test]
-fn an_edge_extrude_needs_a_direction() {
+fn an_edge_extrude_without_a_direction_goes_along_the_averaged_normal() {
+    // A flat grid's outer rim: every bordering face has the same normal.
+    let mut mesh = primitives::grid(1.0, 1.0, 4, 4).unwrap_or_default();
+    mesh.selection.edges = mesh.boundary_edges().into_iter().collect();
+    mesh.selection.vertices = mesh.selection.edges.iter().flat_map(|e| [e[0], e[1]]).collect();
+    let rim = mesh.selection.edges.len();
+    let change = mesh.extrude_selection(0.1, None).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(change.added_faces.len(), rim);
+    let lifted: Vec<f64> = mesh.selection.vertices.iter().map(|v| mesh.model.vertices[v][1].abs()).collect();
+    assert!(lifted.iter().all(|y| (y - 0.1).abs() < 1e-9), "the new rim is 0.1 along the normal: {lifted:?}");
+}
+
+#[test]
+fn a_zero_length_edge_extrude_needs_no_direction() {
     let mut mesh = tube();
     select_bottom_rim(&mut mesh);
-    assert!(mesh.extrude_selection(0.02, None).is_err());
+    let before: Vec<[f64; 3]> = mesh.model.vertices.values().copied().collect();
+    let change = mesh.extrude_selection(0.0, None).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(change.added_faces.len(), 16);
+    for v in &change.added_vertices {
+        assert!(before.contains(&mesh.model.vertices[v]), "a zero-length extrude copies the rim in place");
+    }
+}
+
+#[test]
+fn a_ring_round_a_tube_has_no_default_direction_for_a_real_distance() {
+    let mut mesh = tube();
+    select_bottom_rim(&mut mesh);
+    let got = mesh.extrude_selection(0.02, None);
+    assert!(got.as_ref().is_err_and(|e| e.contains("give a direction")), "{got:?}");
 }
