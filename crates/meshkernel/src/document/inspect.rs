@@ -100,6 +100,9 @@ pub(super) fn quality_region(
         }
         narrow(mesh.selection.vertices.clone());
     }
+    if let Some(name) = command.get("group").and_then(Value::as_str) {
+        narrow(mesh.group_members(name)?);
+    }
     if let Some(ball) = command.get("ball") {
         let center = vec3(ball, "center", [0.0; 3])?;
         let radius = ball.get("radius").and_then(Value::as_f64).ok_or("ball is {center, radius}")?;
@@ -1120,6 +1123,7 @@ pub(super) fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Va
             "selection",
             "ball",
             "exclude",
+            "group",
             "skip_masked", "exclude_intended",
             "scale",
             "filter",
@@ -1178,7 +1182,7 @@ pub(super) fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Va
     }
     let r = mesh.surface_quality(&profile, &scope);
     quality_heat(mesh, command, &profile, &scope)?;
-    Ok(object([
+    let report = object([
         ("profile", string(r.profile.name.clone())),
         ("pass", genos_json::bool(r.pass)),
         ("scale", float(scope.scale)),
@@ -1195,11 +1199,32 @@ pub(super) fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Va
         ("band_max_degrees", float(r.band_max_degrees)),
         ("bands", size(r.bands)),
         ("thresholds", thresholds(&r.profile)),
-        (
-            "faults",
-            fault_values(&r.faults),
-        ),
-    ]))
+        ("faults", fault_values(&r.faults)),
+    ]);
+    with_group_shape(report, mesh, command)
+}
+
+fn with_group_shape(mut report: Value, mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    let Some(name) = command.get("group").and_then(Value::as_str) else {
+        return Ok(report);
+    };
+    let summary = mesh.group_summary(name)?;
+    if let Value::Object(reply) = &mut report {
+        for key in [
+            "aspect_p50",
+            "aspect_p95",
+            "skew_p50_deg",
+            "skew_p95_deg",
+            "skew_max_deg",
+            "inside_offset_p95",
+            "inside_offset_max",
+        ] {
+            if let Some(value) = summary.get(key) {
+                reply.push((key.to_string(), value.clone()));
+            }
+        }
+    }
+    Ok(report)
 }
 
 /// A pair from a number or `[start, end]` under `key`, if given.

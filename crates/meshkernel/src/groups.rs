@@ -65,6 +65,193 @@ fn area_vector(p: &[V3]) -> V3 {
     n
 }
 
+
+struct ShapeStats {
+    aspect_p50: f64,
+    aspect_p95: f64,
+    skew_p50_deg: f64,
+    skew_p95_deg: f64,
+    skew_max_deg: f64,
+    inside_offset_p95: f64,
+    inside_offset_max: f64,
+}
+
+struct QuadricFit {
+    origin: V3,
+    axis_x: V3,
+    axis_y: V3,
+    axis_z: V3,
+    coeff: [f64; 6],
+}
+
+fn ranked(values: &[f64], percent: u32) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut ordered = values.to_vec();
+    ordered.sort_by(f64::total_cmp);
+    let rank = (ordered.len().saturating_sub(1) * usize::try_from(percent).unwrap_or(0) + 50) / 100;
+    ordered.get(rank).copied().unwrap_or(0.0)
+}
+
+/// Origin plus an orthonormal frame (the last axis is the surface normal).
+fn local_frame(points: &[V3]) -> Option<(V3, V3, V3, V3)> {
+    if points.len() < 3 {
+        return None;
+    }
+    let origin = mean_of(points);
+    let mut cov = [[0.0; 3]; 3];
+    for point in points {
+        let delta = sub(*point, origin);
+        for (row, cov_row) in cov.iter_mut().enumerate() {
+            for (col, slot) in cov_row.iter_mut().enumerate() {
+                *slot += delta[row] * delta[col];
+            }
+        }
+    }
+    let (axis_x, axis_y, axis_z) = principal_axes(cov)?;
+    Some((origin, axis_x, axis_y, axis_z))
+}
+
+fn principal_axes(mut cov: [[f64; 3]; 3]) -> Option<(V3, V3, V3)> {
+    // Jacobi rotations on a 3x3 symmetric covariance.
+    let mut axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..24 {
+        let mut peak = 0.0;
+        let mut peak_row = 0;
+        let mut peak_col = 1;
+        for (row, cov_row) in cov.iter().enumerate() {
+            for (col, value) in cov_row.iter().enumerate().skip(row + 1) {
+                if value.abs() > peak {
+                    peak = value.abs();
+                    peak_row = row;
+                    peak_col = col;
+                }
+            }
+        }
+        if peak < 1e-18 {
+            break;
+        }
+        let off = cov[peak_row][peak_col];
+        let split = cov[peak_col][peak_col] - cov[peak_row][peak_row];
+        let tan_phi = if split.abs() < 1e-18 {
+            off.signum()
+        } else {
+            let tau = split / (2.0 * off);
+            tau.signum() / (tau.abs() + (1.0 + tau * tau).sqrt())
+        };
+        let cos_phi = 1.0 / (1.0 + tan_phi * tan_phi).sqrt();
+        let sin_phi = tan_phi * cos_phi;
+        let diag_row = cov[peak_row][peak_row];
+        let diag_col = cov[peak_col][peak_col];
+        cov[peak_row][peak_row] =
+            cos_phi * cos_phi * diag_row - 2.0 * sin_phi * cos_phi * off + sin_phi * sin_phi * diag_col;
+        cov[peak_col][peak_col] =
+            sin_phi * sin_phi * diag_row + 2.0 * sin_phi * cos_phi * off + cos_phi * cos_phi * diag_col;
+        cov[peak_row][peak_col] = 0.0;
+        cov[peak_col][peak_row] = 0.0;
+        for other in 0..3 {
+            if other != peak_row && other != peak_col {
+                let row_off = cov[peak_row][other];
+                let col_off = cov[peak_col][other];
+                cov[peak_row][other] = cos_phi * row_off - sin_phi * col_off;
+                cov[other][peak_row] = cov[peak_row][other];
+                cov[peak_col][other] = sin_phi * row_off + cos_phi * col_off;
+                cov[other][peak_col] = cov[peak_col][other];
+            }
+            let axis_row = axes[other][peak_row];
+            let axis_col = axes[other][peak_col];
+            axes[other][peak_row] = cos_phi * axis_row - sin_phi * axis_col;
+            axes[other][peak_col] = sin_phi * axis_row + cos_phi * axis_col;
+        }
+    }
+    let mut ev: Vec<(f64, V3)> = (0..3)
+        .map(|index| (cov[index][index], [axes[0][index], axes[1][index], axes[2][index]]))
+        .collect();
+    ev.sort_by(|left, right| right.0.total_cmp(&left.0));
+    let mut axis_x = ev[0].1;
+    let mut axis_y = ev[1].1;
+    let mut axis_z = ev[2].1;
+    if length(axis_x) < 1e-18 || length(axis_y) < 1e-18 || length(axis_z) < 1e-18 {
+        return None;
+    }
+    axis_x = scale(axis_x, 1.0 / length(axis_x));
+    axis_y = scale(axis_y, 1.0 / length(axis_y));
+    let crossed = cross(axis_x, axis_y);
+    if dot(crossed, axis_z) < 0.0 {
+        axis_z = scale(crossed, -1.0 / length(crossed).max(1e-18));
+        axis_y = scale(axis_y, -1.0);
+    } else {
+        axis_z = scale(crossed, 1.0 / length(crossed).max(1e-18));
+    }
+    Some((axis_x, axis_y, axis_z))
+}
+
+fn fit_quadratic(points: &[V3]) -> Option<QuadricFit> {
+    let (origin, axis_x, axis_y, axis_z) = local_frame(points)?;
+    if points.len() < 6 {
+        return None;
+    }
+    let mut ata = [[0.0; 6]; 6];
+    let mut atb = [0.0; 6];
+    for point in points {
+        let delta = sub(*point, origin);
+        let local_x = dot(delta, axis_x);
+        let local_y = dot(delta, axis_y);
+        let local_z = dot(delta, axis_z);
+        let terms = [local_x * local_x, local_x * local_y, local_y * local_y, local_x, local_y, 1.0];
+        for ((ata_row, atb_slot), term) in ata.iter_mut().zip(atb.iter_mut()).zip(terms) {
+            *atb_slot += term * local_z;
+            for (slot, other) in ata_row.iter_mut().zip(terms) {
+                *slot += term * other;
+            }
+        }
+    }
+    let coeff = solve6(ata, atb)?;
+    Some(QuadricFit {
+        origin,
+        axis_x,
+        axis_y,
+        axis_z,
+        coeff,
+    })
+}
+
+fn solve6(mut matrix: [[f64; 6]; 6], mut rhs: [f64; 6]) -> Option<[f64; 6]> {
+    for pivot in 0..6 {
+        let mut best = pivot;
+        for row in (pivot + 1)..6 {
+            if matrix[row][pivot].abs() > matrix[best][pivot].abs() {
+                best = row;
+            }
+        }
+        if matrix[best][pivot].abs() < 1e-14 {
+            return None;
+        }
+        if best != pivot {
+            matrix.swap(best, pivot);
+            rhs.swap(best, pivot);
+        }
+        let diag = matrix[pivot][pivot];
+        for entry in matrix[pivot].iter_mut().skip(pivot) {
+            *entry /= diag;
+        }
+        rhs[pivot] /= diag;
+        let pivot_row = matrix[pivot];
+        for (row, matrix_row) in matrix.iter_mut().enumerate() {
+            if row == pivot {
+                continue;
+            }
+            let factor = matrix_row[pivot];
+            for (col, entry) in matrix_row.iter_mut().enumerate().skip(pivot) {
+                *entry -= factor * pivot_row[col];
+            }
+            rhs[row] -= factor * rhs[pivot];
+        }
+    }
+    Some(rhs)
+}
+
 impl Mesh {
     /// Vertex neighbours over every face edge.
     #[must_use]
@@ -363,6 +550,7 @@ impl Mesh {
             })
             .collect();
         let soft = self.groups.get(name).map_or(0, |g| g.values().filter(|w| **w > 0.0 && **w < 1.0).count());
+        let shape = self.group_shape_stats(&set, &adj);
         Ok(object([
             ("name", string(name)),
             ("vertices", int_of(set.len())),
@@ -374,6 +562,13 @@ impl Mesh {
             ("border_length", float(border_length)),
             ("border_jag_p95_deg", float(jag_p95)),
             ("border_jag_max_deg", float(jag_max)),
+            ("aspect_p50", float(shape.aspect_p50)),
+            ("aspect_p95", float(shape.aspect_p95)),
+            ("skew_p50_deg", float(shape.skew_p50_deg)),
+            ("skew_p95_deg", float(shape.skew_p95_deg)),
+            ("skew_max_deg", float(shape.skew_max_deg)),
+            ("inside_offset_p95", float(shape.inside_offset_p95)),
+            ("inside_offset_max", float(shape.inside_offset_max)),
             ("components", int_of(pieces.len())),
             ("main_vertices", int_of(main.len())),
             ("islands", array(if self.group_mirror.contains_key(name) { Vec::new() } else { islands })),
@@ -390,6 +585,125 @@ impl Mesh {
                 ])
             })),
         ]))
+    }
+
+
+    /// Face aspect (longest/shortest edge) and quad-corner deviation from
+    /// 90°, plus how far interior vertices sit inside a smooth quadratic
+    /// fit of the border and a 1-ring of neighbouring surface (outliers
+    /// off the border plane, such as a sticking-out part, are dropped).
+    fn group_shape_stats(&self, set: &BTreeSet<u64>, adj: &Adjacency) -> ShapeStats {
+        let mut aspects: Vec<f64> = Vec::new();
+        let mut skews: Vec<f64> = Vec::new();
+        for corners in self.model.faces.values().filter(|c| c.iter().all(|v| set.contains(v))) {
+            let pts: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+            if pts.len() < 3 {
+                continue;
+            }
+            let mut edges: Vec<f64> = (0..pts.len())
+                .map(|index| length(sub(pts[(index + 1) % pts.len()], pts[index])))
+                .collect();
+            edges.sort_by(f64::total_cmp);
+            if let (Some(&short), Some(&long)) = (edges.first(), edges.last()) {
+                if short > 1e-18 {
+                    aspects.push(long / short);
+                }
+            }
+            if pts.len() == 4 {
+                for corner in 0..4 {
+                    let incoming = sub(pts[corner], pts[(corner + 3) % 4]);
+                    let outgoing = sub(pts[(corner + 1) % 4], pts[corner]);
+                    let denom = length(incoming) * length(outgoing);
+                    if denom > 1e-18 {
+                        let deg = (dot(incoming, outgoing) / denom).clamp(-1.0, 1.0).acos().to_degrees();
+                        skews.push((deg - 90.0).abs());
+                    }
+                }
+            }
+        }
+        let (border, samples) = self.group_fit_samples(set, adj);
+        let (inside_p95, inside_max) = self.fit_inside_offset(set, &border, &samples);
+        ShapeStats {
+            aspect_p50: ranked(&aspects, 50),
+            aspect_p95: ranked(&aspects, 95),
+            skew_p50_deg: ranked(&skews, 50),
+            skew_p95_deg: ranked(&skews, 95),
+            skew_max_deg: skews.iter().copied().fold(0.0, f64::max),
+            inside_offset_p95: inside_p95,
+            inside_offset_max: inside_max,
+        }
+    }
+
+    /// Border vertices plus a 1-ring of outside neighbours that stay near
+    /// the border's tangent plane.
+    fn group_fit_samples(&self, set: &BTreeSet<u64>, adj: &Adjacency) -> (BTreeSet<u64>, Vec<V3>) {
+        let mut border: BTreeSet<u64> = BTreeSet::new();
+        let mut outside: BTreeSet<u64> = BTreeSet::new();
+        for v in set {
+            for n in adj.get(v).into_iter().flatten() {
+                if !set.contains(n) {
+                    border.insert(*v);
+                    outside.insert(*n);
+                }
+            }
+        }
+        let rim: Vec<V3> = border.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+        let Some((_, _, _, normal)) = local_frame(&rim) else {
+            return (border, rim);
+        };
+        let origin = mean_of(&rim);
+        let span = rim.iter().map(|point| length(sub(*point, origin))).fold(0.0, f64::max).max(1e-6);
+        let mut samples = rim;
+        for point in outside.iter().filter_map(|v| self.model.vertices.get(v).copied()) {
+            if dot(sub(point, origin), normal).abs() <= 0.35 * span {
+                samples.push(point);
+            }
+        }
+        (border, samples)
+    }
+
+    fn group_mean_normal(&self, set: &BTreeSet<u64>) -> V3 {
+        let mut accumulated = [0.0; 3];
+        for corners in self.model.faces.values().filter(|c| c.iter().all(|v| set.contains(v))) {
+            let pts: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+            accumulated = add(accumulated, area_vector(&pts));
+        }
+        accumulated
+    }
+
+    fn fit_inside_offset(&self, set: &BTreeSet<u64>, border: &BTreeSet<u64>, samples: &[V3]) -> (f64, f64) {
+        let Some(mut fit) = fit_quadratic(samples) else {
+            return (0.0, 0.0);
+        };
+        // +z is outward, so a vertex inward of the fit has z_fit - z > 0.
+        if dot(fit.axis_z, self.group_mean_normal(set)) < 0.0 {
+            fit.axis_z = scale(fit.axis_z, -1.0);
+            for term in &mut fit.coeff {
+                *term = -*term;
+            }
+        }
+        let mut inward: Vec<f64> = Vec::new();
+        for vert in set {
+            if border.contains(vert) {
+                continue;
+            }
+            let Some(point) = self.model.vertices.get(vert).copied() else { continue };
+            let delta = sub(point, fit.origin);
+            let local_x = dot(delta, fit.axis_x);
+            let local_y = dot(delta, fit.axis_y);
+            let local_z = dot(delta, fit.axis_z);
+            let z_fit = fit.coeff[0] * local_x * local_x
+                + fit.coeff[1] * local_x * local_y
+                + fit.coeff[2] * local_y * local_y
+                + fit.coeff[3] * local_x
+                + fit.coeff[4] * local_y
+                + fit.coeff[5];
+            let inside = z_fit - local_z;
+            if inside > 0.0 {
+                inward.push(inside);
+            }
+        }
+        (ranked(&inward, 95), inward.iter().copied().fold(0.0, f64::max))
     }
 
     /// How jagged a group's border is: at each border vertex with two border

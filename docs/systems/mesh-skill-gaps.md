@@ -1157,7 +1157,12 @@ tool missed, (d) tool not doing what it claims.
     covers every present and future mutating command, including remesh and
     subdivide, by construction. Groups are ad hoc, task-named, overlapping,
     saved with the doc, and rendered by `render_view groups`. `info` reports
-    size, bbox, border length and jaggedness, overlaps, and connected
+    size, bbox, border length and jaggedness, face aspect (p50/p95),
+    quad-corner skew from 90° (p50/p95/max), and interior inside-offset
+    from a smooth quadratic fit of the border plus a near 1-ring of
+    neighbouring surface (p95/max; outliers off the border plane are
+    dropped). `surface_quality` accepts `group` as a scope and, when a
+    group is named, echoes those same figures. Overlaps, and connected
     components with per-island vertex and face count, centroid and distance
     from the main piece; islands are flagged, not refused (`cleanup` drops
     small ones). The key is `within`, not `region`, because `region` already

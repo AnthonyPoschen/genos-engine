@@ -313,3 +313,34 @@ fn a_subdivide_inside_a_lock_admits_new_vertices_to_the_group() {
     let moved_new = mid.model.vertices.keys().filter(|v| !before.model.vertices.contains_key(v)).filter(|v| mid.model.vertices[v] != done.model.vertices[v]).count();
     assert!(moved_new > 0, "new vertices were in the group but a later edit could not move them");
 }
+
+#[test]
+fn group_info_reports_regular_grid_aspect_and_a_known_dent() {
+    let mut docs = Documents::new();
+    docs.open("g", primitives::grid(2.0, 2.0, 24, 24).unwrap_or_default()).ok();
+    run(
+        &mut docs,
+        r#"{"command":"group","op":"set","name":"patch","from":{"box":{"min":[-0.6,-1,-0.6],"max":[0.6,1,0.6]}}}"#,
+    )
+    .ok();
+    let flat = run(&mut docs, r#"{"command":"group","op":"info","name":"patch"}"#).unwrap_or(Value::Null);
+    assert!(number(&flat, "aspect_p50") < 1.05, "regular grid aspect_p50 {}", number(&flat, "aspect_p50"));
+    assert!(number(&flat, "aspect_p95") < 1.15, "regular grid aspect_p95 {}", number(&flat, "aspect_p95"));
+    assert!(number(&flat, "skew_p50_deg") < 2.0, "regular grid skew_p50 {}", number(&flat, "skew_p50_deg"));
+    assert!(number(&flat, "skew_p95_deg") < 5.0, "regular grid skew_p95 {}", number(&flat, "skew_p95_deg"));
+    assert!(number(&flat, "inside_offset_max") < 1e-6, "flat patch should have no dent {}", number(&flat, "inside_offset_max"));
+
+    run(
+        &mut docs,
+        r#"[{"command":"select_mode","mode":"vertex"},{"command":"select","by":"box","min":[-0.35,-1,-0.35],"max":[0.35,1,0.35]},{"command":"select_move","delta":[0,-0.05,0]}]"#,
+    )
+    .ok();
+    let dented = run(&mut docs, r#"{"command":"group","op":"info","name":"patch"}"#).unwrap_or(Value::Null);
+    let depth = number(&dented, "inside_offset_max");
+    assert!((depth - 0.05).abs() < 0.008, "inside_offset_max should be the 0.05 dent, got {depth}");
+    assert!(number(&dented, "inside_offset_p95") > 0.01, "p95 should see the dent {}", number(&dented, "inside_offset_p95"));
+
+    let quality = run(&mut docs, r#"{"command":"surface_quality","group":"patch"}"#).unwrap_or(Value::Null);
+    assert!((number(&quality, "inside_offset_max") - depth).abs() < 1e-12, "surface_quality group should echo the same dent {quality:?}");
+    assert!(quality.get("aspect_p50").is_some(), "surface_quality group should echo aspect {quality:?}");
+}
