@@ -91,10 +91,11 @@ pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 Some(v) => Some(v.as_array().ok_or("names is a list of landmark names")?.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect()),
             };
             let clear = command.get("clear").and_then(Value::as_bool) == Some(true);
-            let (placed, missed) = mesh.landmark_marks(&name, names.as_deref(), clear)?;
+            let cast = mesh.landmark_marks(&name, names.as_deref(), clear)?;
             object([
-                ("placed", Value::Object(placed.into_iter().map(|(n, v)| (n, size(usize::try_from(v).unwrap_or(usize::MAX)))).collect())),
-                ("missed", array(missed.into_iter().map(string).collect())),
+                ("placed", Value::Object(cast.placed.into_iter().map(|(n, v)| (n, size(usize::try_from(v).unwrap_or(usize::MAX)))).collect())),
+                ("snapped", array(cast.snapped.into_iter().map(string).collect())),
+                ("missed", array(cast.missed.into_iter().map(string).collect())),
             ])
         }
         "voxel_remesh" => {

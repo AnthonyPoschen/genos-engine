@@ -510,20 +510,38 @@ impl Compare {
 /// Landmark marks placed: name and vertex.
 pub type Placed = Vec<(String, u64)>;
 
+/// How far off the mesh, in the view plane, a landmark whose ray misses
+/// may still snap to the nearest vertex: outline landmarks (chin, crown,
+/// nose tip in profile) sit on the silhouette, where rays graze past.
+pub const SNAP: f64 = 0.012;
+
+/// What `landmark_marks` did with each landmark.
+#[derive(Debug, Default)]
+pub struct Cast {
+    /// Every mark set: hit or snapped.
+    pub placed: Placed,
+    /// Landmarks whose ray missed, set on the vertex nearest in the view plane.
+    pub snapped: Vec<String>,
+    /// Landmarks with no vertex within `SNAP` of their ray.
+    pub missed: Vec<String>,
+}
+
 impl Mesh {
     /// Place `region`'s marks: each photo landmark (all, or those in
     /// `names`) is cast through the region's camera onto the mesh, and the
-    /// hit face's corner nearest the hit becomes the landmark's vertex.
-    /// `clear` drops the old marks first. Returns the placed marks and the
-    /// landmarks whose ray missed the mesh.
+    /// hit face's corner nearest the hit becomes the landmark's vertex. A
+    /// ray that misses snaps to the vertex nearest it in the view plane,
+    /// within `SNAP`. `clear` drops the old marks first.
     ///
     /// # Errors
     /// No such region, or one with no reference image.
-    pub fn landmark_marks(&mut self, region: &str, names: Option<&[String]>, clear: bool) -> Result<(Placed, Vec<String>), String> {
+    pub fn landmark_marks(&mut self, region: &str, names: Option<&[String]>, clear: bool) -> Result<Cast, String> {
         let r = self.regions.get(region).ok_or_else(|| format!("no region {region}"))?;
         let path = r.reference.as_deref().ok_or("the region has no reference image")?;
         let dims = crate::trace::image_size(path)?;
-        let (mut placed, mut missed) = (Vec::new(), Vec::new());
+        let camera = Camera { yaw: r.yaw, pitch: r.pitch, center: r.center, extent: 1.0 };
+        let (right, up, _) = camera.axes();
+        let mut cast = Cast::default();
         for (name, px) in &r.landmarks {
             if names.is_some_and(|list| !list.contains(name)) {
                 continue;
@@ -537,16 +555,28 @@ impl Mesh {
                     d(a).total_cmp(&d(b))
                 })
             });
-            match vertex {
-                Some(v) => placed.push((name.clone(), v)),
-                None => missed.push(name.clone()),
+            if let Some(v) = vertex {
+                cast.placed.push((name.clone(), v));
+                continue;
+            }
+            let off = |p: &V3| {
+                let d = sub(*p, r.center);
+                (dot(d, right) - at[0]).hypot(dot(d, up) - at[1])
+            };
+            let near = self.model.vertices.iter().map(|(v, p)| (*v, off(p))).min_by(|a, b| a.1.total_cmp(&b.1));
+            match near {
+                Some((v, d)) if d <= SNAP => {
+                    cast.placed.push((name.clone(), v));
+                    cast.snapped.push(name.clone());
+                }
+                _ => cast.missed.push(name.clone()),
             }
         }
         let r = self.regions.get_mut(region).ok_or("no region")?;
         if clear {
             r.marks.clear();
         }
-        r.marks.extend(placed.iter().cloned());
-        Ok((placed, missed))
+        r.marks.extend(cast.placed.iter().cloned());
+        Ok(cast)
     }
 }

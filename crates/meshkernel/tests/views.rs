@@ -162,7 +162,7 @@ fn landmark_marks_follow_the_surface_and_a_remesh() {
     let mut mesh = sphere(0.5);
     mesh.regions.insert("f".into(), region(&photo));
     let placed = mesh.landmark_marks("f", None, true);
-    assert!(placed.as_ref().is_ok_and(|(p, m)| p.len() == 1 && m.is_empty()), "{placed:?}");
+    assert!(placed.as_ref().is_ok_and(|c| c.placed.len() == 1 && c.missed.is_empty() && c.snapped.is_empty()), "{placed:?}");
     let Ok(c) = mesh.reference_compare(&mesh.regions["f"], 256, &[]) else { return };
     let gap = c.landmarks[0].offset();
     assert!(gap[0].hypot(gap[1]) < 0.05, "placed on the landmark: {gap:?}");
@@ -177,4 +177,19 @@ fn landmark_marks_follow_the_surface_and_a_remesh() {
     let v = mesh.regions["f"].marks["top"];
     let p = mesh.model.vertices.get(&v).copied().unwrap_or([0.0; 3]);
     assert!((p[1] - 0.6).abs() < 0.04, "the mark stays at the top: {p:?}");
+}
+
+/// A landmark just past the silhouette (its ray grazes by) snaps to the
+/// outline vertex nearest it; one far off the mesh is reported missed.
+#[test]
+fn an_outline_landmark_snaps_to_the_silhouette() {
+    let photo = disc_photo("disc-snap");
+    let mut near = sphere(0.492);
+    near.regions.insert("f".into(), region(&photo));
+    let cast = near.landmark_marks("f", None, true);
+    assert!(cast.as_ref().is_ok_and(|c| c.placed.len() == 1 && c.snapped.len() == 1), "{cast:?}");
+    let mut far = sphere(0.3);
+    far.regions.insert("f".into(), region(&photo));
+    let cast = far.landmark_marks("f", None, true);
+    assert!(cast.as_ref().is_ok_and(|c| c.placed.is_empty() && c.missed.len() == 1), "{cast:?}");
 }
