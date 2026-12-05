@@ -261,3 +261,47 @@ fn feature_compare_scores_a_matching_form_closer() {
     assert!(good.0 < 0.02 && bad.0 > 2.0 * good.0, "matching {good:?} vs small {bad:?}");
     assert!(good.1 > 100 && good.2 == 1, "{good:?}");
 }
+
+/// A white disc photo with a dark bar across it at row `bar`.
+fn barred_photo(name: &str, bar: u32) -> String {
+    let mut rgb = vec![0_u8; 200 * 200 * 3];
+    for row in 0..200_u32 {
+        for col in 0..200_u32 {
+            let (x, y) = (f64::from(col) + 0.5 - 100.0, f64::from(row) + 0.5 - 100.0);
+            if x.hypot(y) <= 50.0 {
+                let v = if row.abs_diff(bar) <= 1 && x.abs() < 25.0 { 40 } else { 230 };
+                let i = usize::try_from((row * 200 + col) * 3).unwrap_or(0);
+                rgb[i..i + 3].copy_from_slice(&[v, v, v]);
+            }
+        }
+    }
+    let path = common::unique_temp_dir().join(format!("{name}.png"));
+    std::fs::write(&path, raster::png(&rgb, 200, 200)).ok();
+    path.display().to_string()
+}
+
+/// The recess term sees a groove: one where the photo's dark bar is scores
+/// better than one 0.15 lower, and both better than none.
+#[test]
+fn feature_compare_recess_follows_a_groove() {
+    let photo = barred_photo("disc-bar", 100);
+    let features = [genos_meshkernel::feature_compare::Feature { name: "bar".into(), region: "f".into(), bbox: [55.0, 70.0, 145.0, 135.0] }];
+    let score = |at: Option<f64>| {
+        let mut mesh = primitives::uv_sphere(0.5, 160, 120).unwrap_or_default();
+        if let Some(y0) = at {
+            for p in mesh.model.vertices.values_mut() {
+                if (p[1] - y0).abs() < 0.008 && p[0].abs() < 0.25 && p[2] > 0.0 {
+                    for c in p.iter_mut() {
+                        *c *= 0.95;
+                    }
+                }
+            }
+        }
+        mesh.regions.insert("f".into(), region(&photo));
+        mesh.feature_compare(&features, 512).map(|s| s[0].recess.score())
+    };
+    let (right, low, none) = (score(Some(0.0)), score(Some(-0.15)), score(None));
+    assert!(right.is_ok() && low.is_ok() && none.is_ok(), "{right:?} {low:?} {none:?}");
+    let (Ok(right), Ok(low), Ok(none)) = (right, low, none) else { return };
+    assert!(right * 2.0 < low && right * 2.0 < none, "groove at the bar {right}, low {low}, none {none}");
+}

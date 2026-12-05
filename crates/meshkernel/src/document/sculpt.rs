@@ -120,6 +120,12 @@ fn feature_compare_command(mesh: &Mesh, command: &Value) -> Result<Value, String
                 object([
                     ("name", string(&s.name)),
                     ("edge_mm", round(s.edge_gap)),
+                    ("shape_mm", round(s.recess.score())),
+                    ("recess_iou", float((s.recess.iou * 100.0).round() / 100.0)),
+                    ("recess_shift_mm", round(s.recess.shift)),
+                    ("recess_chamfer_mm", round(s.recess.chamfer)),
+                    ("recess_photo_mm", array(s.recess.photo_size.iter().map(|x| round(*x)).collect())),
+                    ("recess_mesh_mm", array(s.recess.mesh_size.iter().map(|x| round(*x)).collect())),
                     ("landmark_mean_mm", mean),
                     ("landmark_max_mm", most),
                     ("landmarks", Value::Object(s.landmarks.iter().map(|(n, g)| (n.clone(), round(*g))).collect())),
