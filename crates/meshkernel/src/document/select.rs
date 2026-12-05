@@ -53,6 +53,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                     "mirror",
                     "yaw",
                     "pitch",
+                    "reach",
                 ],
             )?;
             if let Some(mode) = command.get("mode").and_then(Value::as_str) {
@@ -515,7 +516,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &none)
         }
         "select_smooth" => {
-            only(command, &["command", "factor", "repeat", "mode", "scale", "fade", "strict"])?;
+            only(command, &["command", "factor", "repeat", "mode", "scale", "fade", "strict", "tangential"])?;
             let fade = number(command, "fade", 0.0)?;
             if !(fade >= 0.0 && fade.is_finite()) {
                 return Err("fade is 0 or more, in world units".into());
@@ -525,6 +526,14 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             } else {
                 std::collections::BTreeMap::new()
             };
+            if command.get("tangential").and_then(Value::as_bool) == Some(true) {
+                if command.get("mode").is_some() || command.get("scale").is_some() {
+                    return Err("tangential slides vertices along the surface by factor and repeat; it takes no mode or scale".into());
+                }
+                let set = mesh.selection.vertices.clone();
+                mesh.tangential_relax(&set, number(command, "factor", 0.5)?, count(command, "repeat", 1)?);
+                return Ok(Some(with_selection(mesh, &none)));
+            }
             let mode = crate::clothing_ops::SmoothMode::parse(
                 command
                     .get("mode")
@@ -1456,7 +1465,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 command,
                 &[
                     "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
-                    "normals", "radius", "light", "shading", "curvature_range", "light_dir", "wire",
+                    "normals", "radius", "light", "shading", "curvature_range", "light_dir", "wire", "groups",
                 ],
             )?;
             let yaw = number(command, "yaw", 0.0)?;
@@ -1531,12 +1540,25 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 let shaded = rendered.shaded.clone();
                 mesh.draw_wire(&camera, pixels, &shaded, &mut rendered.rgb);
             }
+            let mut legend: Vec<Value> = Vec::new();
+            if let Some(shown) = command.get("groups") {
+                let names: Vec<String> = match shown {
+                    Value::Bool(true) => mesh.groups.keys().cloned().collect(),
+                    Value::Array(a) => a.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+                    Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => {
+                        return Err("groups is true (all) or a list of group names".into())
+                    }
+                };
+                let clay = rendered.shaded.clone();
+                let colours = mesh.groups_overlay(&camera, pixels, &names, &clay, &mut rendered.rgb)?;
+                legend = colours.into_iter().map(|(name, colour)| object([("group", string(name)), ("colour", string(colour))])).collect();
+            }
             let shaded = &rendered.shaded;
             let path = text(command, "png")?;
             std::fs::write(path, crate::raster::png(&rendered.rgb, pixels, pixels))
                 .map_err(|e| format!("could not write {path}: {e}"))?;
             let covered = shaded.covered.iter().filter(|c| **c).count();
-            object([
+            let mut reply = object([
                 ("png", string(path)),
                 ("size", size(pixels)),
                 ("yaw", float(camera.yaw)),
@@ -1549,7 +1571,13 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("covered", size(covered)),
                 ("backfacing", size(shaded.backfacing)),
                 ("curvature_range", rendered.range.map_or(Value::Null, float)),
-            ])
+            ]);
+            if !legend.is_empty() {
+                if let Value::Object(pairs) = &mut reply {
+                    pairs.push(("legend".into(), array(legend)));
+                }
+            }
+            reply
         }
         "set_slot" => {
             only(

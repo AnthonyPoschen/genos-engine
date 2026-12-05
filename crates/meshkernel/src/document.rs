@@ -16,6 +16,7 @@ use crate::{primitives, Change, Limits, Mesh};
 
 pub use genos_docstore::{history_path, Entry, BATCH, HISTORY, SAVED_UNDO};
 
+mod groups;
 mod inspect;
 mod parts;
 mod sculpt;
@@ -34,9 +35,73 @@ impl Editable for Mesh {
     const KIND: &'static str = "native document";
 
     fn run(&mut self, command: &Value) -> Result<(String, Value), String> {
-        let reply = run(self, command)?;
-        self.prune_selection();
-        Ok(reply)
+        let stitching = command.get("op").and_then(Value::as_str) == Some("stitch");
+        let exempt = matches!(command.get("command").and_then(Value::as_str), Some("group" | "save" | "load")) && !stitching;
+        // `within` as a group name or list of names is the per-command lock.
+        // `unwrap_uvs` already uses `within` as an object of limits (or false);
+        // those values are left on the command and are not a group scope.
+        let within = groups::group_scope(command)?;
+        let mut weights = if self.active_groups.is_empty() { None } else { Some(self.group_union(&self.active_groups)?) };
+        if let Some(names) = &within {
+            let only_these = self.group_union(names)?;
+            weights = Some(match weights {
+                Some(doc) => only_these.into_iter().filter_map(|(v, w)| doc.get(&v).map(|d| (v, w.min(*d)))).collect(),
+                None => only_these,
+            });
+        }
+        let named: Vec<&String> = self.active_groups.iter().chain(within.iter().flatten()).collect();
+        let mirrors: Vec<crate::group_mirror::Mirror> = named.iter().filter_map(|n| self.group_mirror.get(*n).copied()).collect();
+        if mirrors.windows(2).any(|pair| pair[0] != pair[1]) {
+            return Err("the active groups are mirrored across different axes or tolerances; use one".into());
+        }
+        if let Some(live) = self.live_mirror.filter(|_| !exempt) {
+            let mut open = weights.take().unwrap_or_else(|| self.model.vertices.keys().map(|v| (*v, 1.0)).collect());
+            for v in self.derived_side(live) {
+                open.remove(&v);
+            }
+            weights = Some(open);
+        }
+        let Some(weights) = weights.filter(|_| !exempt) else {
+            let reply = run(self, command)?;
+            self.prune_selection();
+            self.prune_groups();
+            return Ok(reply);
+        };
+        let mut plain = command.clone();
+        if let Value::Object(pairs) = &mut plain {
+            pairs.retain(|(k, _)| k != "within");
+        }
+        let before = self.clone();
+        let outcome = run(self, &plain).and_then(|mut reply| {
+            if let Some(mirror) = mirrors.first() {
+                let copied = self.symmetric_edit(&before, *mirror, &weights)?;
+                if let Value::Object(pairs) = &mut reply.1 {
+                    pairs.push(("mirrored_vertices".into(), size(copied)));
+                }
+            }
+            let held = self.enforce_lock(&before, &weights)?;
+            if held.vertices > 0 {
+                if let Value::Object(pairs) = &mut reply.1 {
+                    pairs.push(("locked_held".into(), object([("vertices", size(held.vertices)), ("max_distance", float(held.max_distance))])));
+                }
+            }
+            let edited = self.model.vertices != before.model.vertices || self.model.faces != before.model.faces;
+            if let Some(live) = self.live_mirror.filter(|_| edited) {
+                self.symmetrize(live.axis, live.keep_positive, live.weld)?;
+            }
+            Ok(reply)
+        });
+        match outcome {
+            Ok(reply) => {
+                self.prune_selection();
+                self.prune_groups();
+                Ok(reply)
+            }
+            Err(e) => {
+                *self = before;
+                Err(e)
+            }
+        }
     }
 
     /// Selecting (and saving a selection) is not an undo step of its own.
@@ -86,10 +151,17 @@ pub fn starting_mesh(spec: &Value) -> Result<Mesh, String> {
 /// (degrees about x, then y, then z) and moved to `at`. Its vertices and
 /// faces become the selection and, given `part`, a new part.
 fn add_primitive(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "primitive", "part", "rotate", "at"])?;
+    only(command, &["command", "primitive", "part", "rotate", "at", "position"])?;
     let built = primitive_mesh(command.get("primitive").ok_or("add_primitive needs primitive: {kind, ...}")?)?;
     let turn = vec3(command, "rotate", [0.0; 3])?.map(f64::to_radians);
-    let at = vec3(command, "at", [0.0; 3])?;
+    if command.get("at").is_some() && command.get("position").is_some() {
+        return Err("add_primitive takes at or position (the same offset), not both".into());
+    }
+    let at = if command.get("position").is_some() {
+        vec3(command, "position", [0.0; 3])?
+    } else {
+        vec3(command, "at", [0.0; 3])?
+    };
     let place = |p: [f64; 3]| {
         let (s, c) = turn[0].sin_cos();
         let p = [p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]];
@@ -169,6 +241,9 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         .ok_or("a command needs command, its name")?;
     if name == "add_primitive" {
         return Ok((name.to_owned(), add_primitive(mesh, command)?));
+    }
+    if name == "group" {
+        return Ok((name.to_owned(), groups::run_group(mesh, command)?));
     }
     if let Some(reply) = run_surface(mesh, name, command)? {
         return Ok((name.to_owned(), reply));

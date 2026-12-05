@@ -156,7 +156,10 @@ fn a_locked_part_is_left_alone_by_brushes() {
             "the lock leaves no mask"
         );
     }
-    // Without a lock, the same grab reaches both.
+    // add_primitive leaves the lid selected; the brush only moves the
+    // selection, so clear it. The claim is that without a lock the grab
+    // reaches both parts, not only the current selection.
+    assert!(run(&mut docs, "e", r#"{"command":"select","by":"none"}"#).is_ok());
     let start = positions(&mut docs, "e");
     assert!(run(
         &mut docs,

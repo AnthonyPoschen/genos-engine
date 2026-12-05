@@ -1128,3 +1128,67 @@ tool missed, (d) tool not doing what it claims.
     valence 6 everywhere because of leftover triangles from the first bridge.
     (3) `select_extrude` on an edge loop needs a direction even for a
     zero-length in-place extrude (a 0.2 mm nudge works).
+  - **Collateral damage on the ear doc (round 5): edits leaked into the skin
+    behind the ear.** Measured against ear1-08: the skin moved up to 3.2 mm at
+    stages 09 and 11 and 4.0 mm at stage 22, with edge stretch 0.30 to 3.04.
+    Diagnosis per edit is in `ear/RESULT.md` (a: tool leak, b: too little local
+    geometry, c: wrong area picked). Root cause is structural: nothing in the
+    kernel said where an edit was allowed, so proportional falloff, taubin
+    and box selects reached skin that was never meant to change. A post-hoc
+    "did anything else move" evaluator would only report it; the kernel has to
+    prevent it.
+  - **Ledger: vertex groups + kernel lock (`group`, `within`).**
+    *Artist route:* Blender vertex groups (named, overlapping, weight 0..1),
+    Hide (H) and Mask (M) in sculpt mode, face sets; edit with the rest hidden
+    or masked. *Why it fails us:* our mask is one per-vertex scalar, parts are
+    nested and exclusive, selections are not saved with the doc, and nothing
+    stops a brush, smoother or remesh from touching what a prior step must not
+    change. *Equivalent:* Blender vertex groups + mask + hide, enforced.
+    *Design:* one `group` command (set, add, subtract, intersect, grow, shrink,
+    soften, cleanup, info, list, rename, delete, lock, unlock, of, stitch,
+    mirror, live_mirror, apply) instead of a `region` argument on every tool;
+    a kernel wrapper around every command snapshots the mesh and, when a
+    lock is active (`group op:lock`) or the command carries `within`, puts
+    every weight-0 vertex back bit-identical, scales moves by weight, and
+    refuses (rolling the whole command back) any command that deletes a locked
+    vertex or adds, removes or rewires a face of only locked vertices. This
+    covers every present and future mutating command, including remesh and
+    subdivide, by construction. Groups are ad hoc, task-named, overlapping,
+    saved with the doc, and rendered by `render_view groups`. `info` reports
+    size, bbox, border length and jaggedness, overlaps, and connected
+    components with per-island vertex and face count, centroid and distance
+    from the main piece; islands are flagged, not refused (`cleanup` drops
+    small ones). The key is `within`, not `region`, because `region` already
+    means a reference crop. Overlaps: `selection_save` (session only, no
+    weights) and `mask` (one scalar) are kept; groups are the persistent,
+    named, enforced form. No existing tool is renamed or merged.
+  - **Ledger: `select_smooth tangential:true`, `group stitch`.** *Artist route:*
+    Blender's Smooth with "relax" / Laplacian Smooth with volume preserved, or
+    the Relax brush, which evens spacing without shrinking the shape.
+    *Why:* laplacian and taubin move vertices along the normal as well, so a
+    relax on the skin strip behind the ear would flatten the mastoid crease.
+    *Equivalent:* Relax. `group stitch` is that relax run over only the group's
+    border strip (grown rings minus shrunk rings): the "edit inside, then
+    re-stitch the border" step for connected features. Open-border vertices
+    stay fixed.
+  - **Ledger: `select by hidden_by`.** *Artist route:* delete the skin the new
+    part sits inside (select by Select Through + lasso, or Boolean difference),
+    then bridge at a clean root. *Why:* our lasso takes only visible faces
+    and a Boolean is heavier than needed. *Equivalent:* Select faces inside a
+    mesh (ray parity) with an optional reach for faces covered along the
+    normal. For separate parts: place the part, `select by hidden_by`, delete,
+    join at the root.
+  - **Ledger: mirror modes.** *Existing:* `symmetrize` (mirror one half over
+    the other, one shot), `mirror` (copy and weld), `select by mirror`, and a
+    `mirror` axis on brush strokes. Together they cover only a one-shot
+    "apply"; nothing keeps two sides exact while editing and nothing refuses a
+    half-applied symmetric edit. *Live mirror* (Blender Mirror modifier): one
+    half is authored, the other is locked while a command runs and rebuilt by
+    `symmetrize` after any command that edited geometry, so it is read-only and
+    exact; `apply` makes both halves ordinary. *Symmetric editing* (Blender
+    X-mirror editing): a group flagged `mirror` stands for both sides; a
+    position edit on one side is copied exactly to the partner, and the whole
+    edit is refused, nothing applied, with the vertices listed, when a moved
+    vertex has no partner, a partner is locked, or both sides moved
+    differently; topology edits through a mirrored group are refused.
+    Summary reports mirror pairs with the pair-match max and p95.
