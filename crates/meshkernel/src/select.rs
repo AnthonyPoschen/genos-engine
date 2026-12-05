@@ -889,7 +889,17 @@ impl Mesh {
         direction: Option<V3>,
     ) -> Result<Change, String> {
         if self.selection.faces.is_empty() && !self.selection.edges.is_empty() {
-            let offset = direction.ok_or("an edge extrude needs a direction")?;
+            // No direction: `distance` along the averaged normal of the faces
+            // the edges border. A zero distance is a zero-length extrude (a
+            // new rim in place, to move or scale next).
+            let offset = match direction {
+                Some(d) => d,
+                None if distance == 0.0 => [0.0; 3],
+                None => scale(
+                    self.open_edge_normal().ok_or("the faces at these edges face every way (a ring round a tube): give a direction")?,
+                    distance,
+                ),
+            };
             return self.extrude_open_edges(offset);
         }
         let faces = self.selected_faces()?;
@@ -902,6 +912,23 @@ impl Mesh {
             self.translate_vertices(&moved, d)?;
         }
         Ok(change)
+    }
+
+    /// The unit mean normal of the faces that border the selected edges, or
+    /// `None` when they face every way and cancel (a ring round a tube).
+    fn open_edge_normal(&self) -> Option<V3> {
+        let (mut sum, mut n) = ([0.0; 3], 0.0);
+        for corners in self.model.faces.values() {
+            let borders = (0..corners.len()).any(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+                self.selection.edges.contains(&if a < b { [a, b] } else { [b, a] })
+            });
+            if borders {
+                sum = add(sum, unit(self.face_normal_of(corners)).unwrap_or([0.0; 3]));
+                n += 1.0;
+            }
+        }
+        (n > 0.0 && length(sum) / n > 0.3).then(|| unit(sum)).flatten()
     }
 
     /// Extrude the selected open-boundary edges (a hole's rim, a neck's
@@ -1098,47 +1125,6 @@ impl Mesh {
             added_faces: vec![id],
             ..Change::default()
         })
-    }
-
-    /// Join two selected boundary loops of equal length with quads.
-    ///
-    /// # Errors
-    /// The selection is not two closed boundary loops with the same count.
-    pub fn bridge_selection(&mut self) -> Result<Change, String> {
-        let loops = self.boundary_loops_in_selection();
-        let [a, b] = loops.as_slice() else {
-            return Err(format!(
-                "bridge needs two selected boundary loops, not {}",
-                loops.len()
-            ));
-        };
-        if a.len() != b.len() {
-            return Err(format!(
-                "bridge needs loops of the same count, not {} and {}",
-                a.len(),
-                b.len()
-            ));
-        }
-        let n = a.len();
-        let pa = self.position(a[0])?;
-        let mut best = (0usize, f64::INFINITY);
-        for (j, v) in b.iter().enumerate() {
-            let d = length(sub(self.position(*v)?, pa));
-            if d < best.1 - 1e-12 {
-                best = (j, d);
-            }
-        }
-        let pair = |i: usize| b[(best.0 + n * 2 - i % n) % n];
-        let mut change = Change::default();
-        for i in 0..n {
-            let j = (i + 1) % n;
-            change
-                .added_faces
-                .push(self.push_face(vec![a[j], a[i], pair(i), pair(j)]));
-        }
-        self.selection.mode = Mode::Face;
-        self.flush_faces(change.added_faces.iter().copied().collect());
-        Ok(change)
     }
 
     /// Delete the selected faces (and vertices left loose).

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use genos_json::{array, encode, float, object, parse, string, Value};
 use genos_meshcheck::model::{Bone, Influence, Object};
 
+use crate::group_mirror::{LiveMirror, Mirror};
 use crate::layers::Slot;
 use crate::multires::{Level, Multires};
 use crate::parts::{Part, Relation};
@@ -143,6 +144,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
             ("references".to_owned(), array(references)),
             ("multires".to_owned(), multires),
             ("mask".to_owned(), mask_value(mesh)),
+            ("groups".to_owned(), groups_value(mesh)),
             ("checkpoints".to_owned(), checkpoints_value(mesh)),
             ("current_checkpoint".to_owned(), current_value(mesh)),
             ("regions".to_owned(), crate::regions::regions_value(mesh)), ("feature_lines".to_owned(), crate::feature_lines::features_value(mesh)), ("subject".to_owned(), mesh.subject.as_ref().map_or(Value::Null, crate::subject::Subject::to_value)),
@@ -200,6 +202,61 @@ fn checkpoints_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
         .get("current_checkpoint")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    Ok(())
+}
+
+fn groups_value(mesh: &Mesh) -> Value {
+    let axis = |a: usize| id(u64::try_from(a).unwrap_or(0));
+    let list = array(
+        mesh.groups
+            .iter()
+            .map(|(name, g)| {
+                let flag = mesh.group_mirror.get(name).map_or(Value::Null, |m| array(vec![axis(m.axis), float(m.tolerance)]));
+                array(vec![
+                    string(name.clone()),
+                    array(g.iter().map(|(v, w)| array(vec![id(*v), float(*w)])).collect()),
+                    flag,
+                ])
+            })
+            .collect(),
+    );
+    let live = mesh.live_mirror.map_or(Value::Null, |l| array(vec![axis(l.axis), Value::Bool(l.keep_positive), float(l.weld)]));
+    object([
+        ("list", list),
+        ("active", array(mesh.active_groups.iter().map(|n| string(n.clone())).collect())),
+        ("live_mirror", live),
+    ])
+}
+
+/// Groups and the active set, absent from files saved before they existed.
+fn groups_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
+    let Some(state) = value.get("groups") else { return Ok(()) };
+    for entry in list(state, "list")? {
+        let r = entry.as_array().ok_or("a group is [name, [[vertex, weight]], mirror]")?;
+        let name = r.first().and_then(Value::as_str).ok_or("a group has a name")?;
+        let mut g = BTreeMap::new();
+        for pair in r.get(1).and_then(Value::as_array).ok_or("a group lists its vertices")? {
+            let [vertex, weight] = pair.as_array().ok_or("a group entry is [vertex, weight]")? else {
+                return Err("a group entry is [vertex, weight]".into());
+            };
+            g.insert(whole(vertex)?, number(weight)?);
+        }
+        mesh.groups.insert(name.to_owned(), g);
+        if let Some([axis, tolerance]) = r.get(2).and_then(Value::as_array) {
+            let axis = usize::try_from(whole(axis)?).map_err(|e| e.to_string())?;
+            mesh.group_mirror.insert(name.to_owned(), Mirror { axis, tolerance: number(tolerance)? });
+        }
+    }
+    if let Some([axis, keep, weld]) = state.get("live_mirror").and_then(Value::as_array) {
+        mesh.live_mirror = Some(LiveMirror {
+            axis: usize::try_from(whole(axis)?).map_err(|e| e.to_string())?,
+            keep_positive: keep.as_bool().unwrap_or(true),
+            weld: number(weld)?,
+        });
+    }
+    if let Some(names) = state.get("active").and_then(Value::as_array) {
+        mesh.active_groups = names.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+    }
     Ok(())
 }
 
@@ -562,6 +619,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
         }),
     };
     mask_from(value, mesh)?;
+    groups_from(value, mesh)?;
     checkpoints_from(value, mesh)?;
     crate::regions::regions_from(value, mesh)?;
     crate::feature_lines::features_from(value, mesh)?; mesh.subject = value.get("subject").filter(|v| v.get("primary_ref").is_some()).map(crate::subject::Subject::from_value);

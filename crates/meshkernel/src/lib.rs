@@ -16,6 +16,7 @@ mod bevel;
 mod clip;
 mod cleanup_ops;
 mod clothing_ops;
+mod solidify;
 pub use clothing_ops::SmoothMode;
 mod cut;
 pub mod checkpoint;
@@ -64,6 +65,8 @@ pub mod regions;
 pub mod rings;
 mod fade;
 pub mod grid_fill;
+pub mod group_mirror;
+pub mod groups;
 pub mod mask;
 pub mod multires;
 mod pack;
@@ -81,10 +84,16 @@ pub mod shade;
 pub mod skin;
 mod solve;
 mod sparse;
+mod sculpt_brushes;
 mod subdivide;
 pub mod surface;
 pub mod surface_quality;
 pub mod tip;
+pub mod feature_compare;
+pub mod import_parts;
+pub mod views;
+pub mod warp_scope;
+pub mod voxel_remesh;
 mod unwrap;
 mod vec3;
 
@@ -131,6 +140,14 @@ pub struct Mesh {
     pub mask: BTreeMap<u64, f64>,
     /// Selections saved by name (`selection_save`), for this session.
     pub saved_selections: BTreeMap<String, select::Selection>,
+    /// Vertex groups by name (`group`): overlapping sets with a weight 0..1.
+    pub groups: BTreeMap<String, BTreeMap<u64, f64>>,
+    /// The groups an edit may touch; everything else is locked. Empty: no lock.
+    pub active_groups: Vec<String>,
+    /// Groups flagged to stand for both sides across an axis.
+    pub group_mirror: BTreeMap<String, group_mirror::Mirror>,
+    /// The doc-level live mirror: one half authored, the other derived.
+    pub live_mirror: Option<group_mirror::LiveMirror>,
     /// Named snapshots to try an edit and go back (`checkpoint`).
     pub checkpoints: BTreeMap<String, checkpoint::Checkpoint>,
     /// The checkpoint the document last saved or went back to.
@@ -141,6 +158,8 @@ pub struct Mesh {
     pub feature_lines: BTreeSet<[u64; 2]>,
     /// The one subject the model is built from, and its primary reference.
     pub subject: Option<subject::Subject>,
+    /// The brush index kept between strokes.
+    pub(crate) sculpt_index: sculpt_index::IndexCache,
     next_vertex: u64,
     next_face: u64,
 }
@@ -163,6 +182,10 @@ impl Mesh {
             && self.references == other.references
             && self.multires == other.multires
             && self.mask == other.mask
+            && self.groups == other.groups
+            && self.active_groups == other.active_groups
+            && self.group_mirror == other.group_mirror
+            && self.live_mirror == other.live_mirror
             && self.checkpoints == other.checkpoints
             && self.current_checkpoint == other.current_checkpoint
             && self.regions == other.regions
@@ -191,11 +214,16 @@ impl Mesh {
             part_seams: BTreeMap::new(),
             selection: select::Selection::default(),
             saved_selections: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            active_groups: Vec::new(),
+            group_mirror: BTreeMap::new(),
+            live_mirror: None,
             checkpoints: BTreeMap::new(),
             current_checkpoint: None,
             regions: BTreeMap::new(),
             feature_lines: BTreeSet::new(),
             subject: None,
+            sculpt_index: sculpt_index::IndexCache::default(),
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
             multires: None,

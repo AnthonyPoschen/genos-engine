@@ -763,7 +763,7 @@ mod tests {
         assert_eq!(vertices.len(), 36);
         assert_eq!(pose[13], 0.0);
 
-        ask("mesh_doc_command", &format!(r#"{{"name":"{NAME}","command":{{"command":"extrude_faces","faces":[6],"distance":1}}}}"#)).expect("edit");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{NAME}","command":[{{"command":"select","by":"ids","mode":"face","faces":[6]}},{{"command":"select_extrude","distance":1}}]}}"#)).expect("edit");
         assert_eq!(Open.revision(NAME), Some(opened + 1));
         sync(&mut world, &mut placed, &Open);
         let model = world

@@ -379,6 +379,7 @@ const ID_HDR_SAVE: u32 = 5300;
 /// The "Reset cascades" button of the Cascades page.
 const ID_CONE_RESET: u32 = 5301;
 
+mod idle;
 mod live_scene;
 #[cfg(feature = "mesh")]
 mod asset_panel;
@@ -785,6 +786,7 @@ fn run() -> Result<i32, String> {
     let mut clock: Option<Instant> = None;
     let mut fps_overlay = FpsOverlay::new();
     let loop_at = Instant::now();
+    let mut idle = idle::Idle::new(genos_mcp::activity(), loop_at);
     eprintln!(
         "genos-startup pre-loop setup: {:.1} ms",
         renderer_at.elapsed().as_secs_f64() * 1000.0
@@ -853,6 +855,10 @@ fn run() -> Result<i32, String> {
         }
         if frame.minimized {
             std::thread::sleep(std::time::Duration::from_millis(16));
+            continue;
+        }
+        if opts.headless && !paced && !opts.check && !app.loading() && !idle.awake(genos_mcp::activity(), now) {
+            std::thread::sleep(idle::NAP);
             continue;
         }
         if extent_changed(size.0, size.1, frame.width, frame.height) || frame.resized {

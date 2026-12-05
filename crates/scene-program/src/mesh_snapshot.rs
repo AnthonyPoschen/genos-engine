@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(first.edges().len(), 12);
         assert_eq!(first.checks.len(), 5);
         assert_eq!(view_revision(name), Some(first.revision));
-        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"extrude_faces","faces":[6],"distance":1}}}}"#)).expect("edit");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":[{{"command":"select","by":"ids","mode":"face","faces":[6]}},{{"command":"select_extrude","distance":1}}]}}"#)).expect("edit");
         assert_ne!(view_revision(name), Some(first.revision));
         let next = view_snapshot(name).expect("snapshot");
         assert!(next.faces.len() > first.faces.len());

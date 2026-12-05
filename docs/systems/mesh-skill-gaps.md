@@ -48,8 +48,8 @@ tool missed, (d) tool not doing what it claims.
 - **Level:** working. The rebuild ran entirely through live MCP commands:
   - `select_bisect` on a plane tilted from the nape to under the chin, then
     delete the faces below it. This leaves one 62-vertex loop.
-  - `select_boundary`, then `select_fill`, then `select_extrude_steps` (4
-    segments).
+  - `select` `by: boundary`, then `select_fill`, then `select_extrude` with
+    `segments` 4.
   - Flatten the cap with a `select_scale` of y to 0, and blend the middle
     rings between the tilted top and the flat bottom.
   - Delete the cap, then `relax`.
@@ -58,10 +58,10 @@ tool missed, (d) tool not doing what it claims.
   - The bottom is one clean open ring of 62 vertices at y = -0.21 (re-flattened after the warp, which tilts it): the
     future head/torso seam.
 - **Known gaps:**
-  - `select_extrude` and `select_extrude_steps` need faces; a boundary loop
+  - `select_extrude` with `segments` needs faces; a boundary loop
     has to be filled first and the cap deleted after. (a)
   - ~~Taubin on an open tube shrinks it. (d)~~ Misdiagnosis: a cylinder test (`tests/smooth_open_tube.rs`) shows Taubin keeps an open tube's radius within 1%; the shrink came from the junction-box smoothing plus `select_relax`. (c)
-  - Growing the neck needed fill → extrude → delete cap. Fixed: `select_extrude` / `select_extrude_steps` now extrude a selected open boundary loop directly, given a direction. (b, fixed)
+  - Growing the neck needed fill → extrude → delete cap. Fixed: `select_extrude` (and `segments` for a stepped run) now extrudes a selected open boundary loop directly; the direction defaults to the averaged normal. (b, fixed)
   - The warp's ripple guard counted the intended fit as ripple, so tight fits stopped early. Fixed: the guard now scores only ripple not explained by a smoothed copy of the displacement (`ripple_excess_deg`). (d, fixed)
   - The first bullet above is superseded by the fixed (b) entry.
   - Jaw-corner dents (hd2-c6-jaw, accepted): region-scoped edits fixed them.
@@ -117,12 +117,13 @@ tool missed, (d) tool not doing what it claims.
 
 - **hd2-d3-eyelids (5:20 AM AEDT):** `add_feature` `eyeball` parts eye-l
   and eye-r, radius 12 mm, centred about 15 mm behind the brow surface.
-  Each eye's 27-vertex rim (`select_boundary` ∩ box) was
+  Each eye's 27-vertex rim (`select` `by: boundary` ∩ box) was
   `select_shrinkwrap`ed onto its eyeball (offset 0.8 mm, falloff 7 mm). The
   lid margin sits on the ball with no gap in the close-up
   (`v1/D3-eye-close.png`). The outer corners are thin, sharp slivers: no
-  canthus fold, no lid thickness. (a: no lid-thickness op; `thicken_part`
-  is whole-part only)
+  canthus fold, no lid thickness. (a: no lid-thickness op at the time;
+  `select_solidify` now gives a sheet a rim; `inflate_part` only puffs a
+  closed part)
 - `render_view` ignores `radius`. A close-up needs `extent` (world span),
   which isn't in the skill doc. (c)
 
@@ -177,7 +178,7 @@ tool missed, (d) tool not doing what it claims.
     `select_subdivide` on a partial selection leaves T-junction spikes)
   - Try next: delete the stub; densify the side (loop cuts) before
     patching; or build the ear as its own part (an `ear` feature shell, then
-    `thicken_part`) and bridge it in with `select_bridge`.
+    `select_solidify`) and bridge it in with `loop_bridge`.
 
 
 - **Partial subdivide (5:45 AM AEDT, #509):** the ear spikes were a real
@@ -219,7 +220,7 @@ tool missed, (d) tool not doing what it claims.
 
 - **Grid fill and part seams (7:20 AM AEDT, #510):** two new tools, each
   with fault tests.
-  - `select_grid_fill` fills a hole with a quad grid. Choosing the corners
+  - `select_fill` with `grid: true` fills a hole with a quad grid. Choosing the corners
     where the rim turns sharpest folded quads on an uneven hole, which the
     test caught. It now tries every starting corner and keeps the one with
     no folds and the squarest worst corner. (d, caught before release)
@@ -345,7 +346,8 @@ tool missed, (d) tool not doing what it claims.
   - The real gap: the d1 sockets were cut about 60% of landmark width, and
     the eyes are still about two thirds. Next eye work sizes the opening
     from the landmarks.
-- **Band smoothing f1 (7:58 AM AEDT):** new `select_band_smooth` used on
+- **Band smoothing f1 (7:58 AM AEDT):** new `select_smooth` with `mode: band`
+  used on
   the face streaks and the chin. Saved as `hd2-f1-band.json`.
   - Pass 1: the face box (x ±70 mm, y −100 to 90 mm, z > 0), without the
     eye, nostril and ear parts, at 6–20 mm with a 10 mm fade.
@@ -545,7 +547,7 @@ tool missed, (d) tool not doing what it claims.
   `junk_report` "folds" at the lip corners are where the walls of each
   mouth-corner pocket meet a 14-gon end cap at 111–123°. That is a sharp
   concave corner, not crumpled skin. Replacing each cap with a
-  `select_grid_fill` grid gave folds of up to 131°, so I undid it.
+  `select_fill` `grid: true` grid gave folds of up to 131°, so I undid it.
   `junk_report` cannot tell a pocket's end from a fold, and does not
   honour intended feature lines. (a: too rigid)
 
@@ -810,7 +812,7 @@ tool missed, (d) tool not doing what it claims.
   inside two boxes (the seam-ring faces stay unsplit, so the 62-vertex ring
   is untouched; `seam_check` still lists only the open-ring note), then
   `select_smooth` relax (4 repeats, fade 10 mm), taubin (30 mm, fade 12 mm)
-  and a front-throat `select_band_smooth` (6 to 30 mm). The side view reads
+  and a front-throat `select_smooth` `mode: band` (6 to 30 mm). The side view reads
   as a rounded column and the ledge is gone (`n4-sheet`, `n6-sheet`).
   Gates unchanged: ripple 4 mm 5.6/23.5°, outline front 4.6/15.2, side
   2.1/2.7. Left: soft vertical creases in the front throat, 346 slivers from
@@ -818,7 +820,7 @@ tool missed, (d) tool not doing what it claims.
   sternocleidomastoid. (a: no tool re-meshes a coarse tube evenly between a
   protected ring and a free end)
 - **Nostril dome, q7 (rejected, reverted to hd2-q7-neck):** each nostril is a
-  pocket whose floor is one 14-gon. Two `select_inset_region` steps with the
+  pocket whose floor is one 14-gon. Two `select_inset` (`region: true`) steps with the
   inner ring moved 0.8 then 2 mm along the floor normal made a dome, and the
   new vertices joined the nostril part with `part_add_verts`. The dome sits
   inside a 9 mm hole, so the renders show nothing, and folds in a 9 mm sphere
@@ -917,7 +919,7 @@ tool missed, (d) tool not doing what it claims.
   - Gap: vertices from an extrude don't join the source vertex's part. The
     neck ring is in `head`, but faces extruded from it count as `root`, so
     every new body faces needs a manual `add_part`. A `part` option on
-    `select_extrude` (as `select_grid_fill` and `select_fill` have) would
+    `select_extrude` (as `select_fill` has) would
     fix it. (a)
   - Gap: `select_separate` duplicates the selected faces and deletes the
     originals, so separating faces next to a seam ring makes new ring
@@ -930,3 +932,292 @@ tool missed, (d) tool not doing what it claims.
     and gives a neck-shaped oval cross-section everywhere. A cage with a
     few handles, or a profile sweep through target sections, is what an
     expert would reach for. (b)
+- **Sculpt pass 1 on hd2 (sculpt/s0 to s2, 5 Dec):**
+  - `voxel_remesh` of head, ears and nostrils at 1.5 mm: 119,981 vertices,
+    3 loops capped, 44 non-manifold edges, 2.8 s through MCP.
+  - Gap: surface nets doesn't fix thin walls, and ears or flaps narrower
+    than a cell come out holed or fused. 44 non-manifold edges are left
+    where the ear walls are thinner than 1.5 mm. (a)
+  - Gap: `voxel_remesh` reports `mean_gap` and `max_gap` of about 1e-16,
+    which can't be right after a 1.5 mm remesh; the gap is measured
+    against the wrong surface. (a)
+  - Gap: the remesh keeps the old mesh's wide banding (cranium bands
+    about 8 mm apart, vertical streaks under the eyes). Taubin at 12 mm
+    took out the cranium bands; the face streaks survive a 5 mm pass. (b)
+  - Gap: `clay_strips` leaves a hard step along both sides of a stroke
+    (the square tip's edge), and `clay` leaves a facet edge where its
+    plane meets a convex surface. Both need a smoothing stroke after.
+    A softer cross-falloff for strips and autosmooth on clay would fix it. (b)
+  - Gap: `reference_compare` landmarks need `marks` (mesh points per
+    landmark). There is no way to find them on a fresh remesh but probing
+    by hand, so before/after compares are outline-only. (a)
+  - Gap: the capped eye holes sculpt as flat lids over the eyeballs. The
+    socket and lids must be sculpted or the eyes masked before strokes. (b)
+  - Gap: `refine` rebuilds a whole-mesh edge map each round: about 1 s
+    for a stroke on 192k vertices. It also only reaches faces within
+    reach of the path, so a projected stroke drawn off the surface misses. (b)
+  - Gap: the sculpt index is rebuilt for every stroke (about 0.2 s at
+    192k vertices); keeping it across strokes needs a mesh change counter. (b)
+  - Fixed: the headless server drew the lit scene every frame with no
+    client, holding about 3.5 cores. It now rests between MCP requests
+    (5 s after each) and idles under 1%.
+
+## Sculpt pass 2 on hd2: primitive blockout (b0 to b3)
+
+- **Fixed:**
+  - `landmark_marks` missed every outline landmark, because the rays
+    graze the silhouette. They now snap to the nearest vertex in the view
+    plane, within 12 mm.
+  - The brush index was rebuilt for every stroke. It is now kept while the
+    mesh is unchanged.
+  - Taubin brush steps at λ = 1 grew lumps under dense dabs. They are now
+    capped at 0.5.
+  - Smooth strength above 1 now means that many passes per dab.
+- **Open:**
+  - conform_warp's ripple gate rejects warps right after a smooth unless
+    `ripple_tolerance` is given.
+  - Clay and crease leave hard lines in the curvature view (nasolabial,
+    nose sides) that several smooth strokes only soften.
+  - A neck shelf at the back survives smooth strokes.
+  - Outline drifts as features are sculpted: side p95 went 1.46 at b0 to
+    3.12 mm at b3. Re-warp gently, or pin features, before retopology.
+  - Stage files: `/workspace/ge-live/sculpt/b0..b3.json`.
+- **Pass 3 (b4, soft tissue):**
+  - Side outline is now 1.67 / 2.08 mm, under the 2.1 / 3.8 baseline.
+  - Front outline is 8.12 / 10.62 mm until ears are attached.
+  - Open:
+    - Sculpting ears with brushes on a disc: rim strokes tear and the
+      concha cuts through.
+    - No command imports parts from another document, so the q8 ears
+      can't be reused directly.
+    - Clay at the jaw silhouette makes a lump instead of widening it.
+- **Pass 4 (b5, layered realism):**
+  - New tools:
+    - `import_parts`.
+    - Brushes stay on their side of a thin part and skip grazing dabs. A
+      test stroke on a thin rim used to move the far face 36 mm; it now
+      leaves it untouched.
+    - Per-feature crop sheets: a box script, not yet a command.
+  - Missing:
+    - **A way to add photo landmarks.** They live only in the region
+      (21 front, 18 side) and are set outside the tools. The 40 to 60 point
+      set needs a `region_landmarks` command (name to pixel) or a detector.
+    - **A per-feature compare command.** It would crop named boxes from
+      the mesh render and the photo, and score each pair (edge IoU or mean
+      distance between edges).
+    - **A region-scoped proportional warp.** `conform_warp` scopes only by
+      part, so widening the lower face alone needs a `selection` scope or
+      a falloff box. The large-radius grab moved the jaw silhouette only
+      a little.
+    - **Layered sculpt.** There are no skull, muscle and fat layers to
+      toggle or compare, so stages are kept only as saved files.
+    - **A cupid's bow and lip-line tool.** Lips need a profile curve
+      (`select_loop_profile` along the vermilion border).
+- **Pass 5 (b6, layered rebuild):**
+  - New tools:
+    - `add_landmarks`: 63 landmarks (36 front, 27 side).
+    - `conform_warp` `scope` (sphere or box, smoothstep falloff).
+    - `feature_compare` with an edge gap and a recess-mask shape term.
+    - Long commands run as jobs (`timeout_s`, `job_status`).
+  - Weak spots in `feature_compare` (dose-response on b5a):
+    - A 3 mm sideways nose shift lowered the score both ways (37.9 to
+      36.1 and 28.5); the masks catch nasolabial and eye-corner shading
+      too.
+    - A mouth moved 4 mm down raised it only 1.4%; lips 1.4 times taller
+      raised it 10%.
+    - Next: per-feature masks limited to the feature (fissure, lip line,
+      nostrils) or semantic mesh landmarks found by geometry.
+  - Missing or rough:
+    - `voxel_remesh` drops part membership.
+    - The image reader caches by path, so a re-render to the same file
+      looks unchanged.
+    - A view's `ignore` list replaces the region's stored ignore box
+      instead of adding to it.
+    - The smooth brush skips grazing dabs at the crown, so a crest along
+      the top needs a box laplacian. The box edge leaves a step unless the
+      box is wide.
+    - A voxel-union fold (a skull overhanging the neck cylinder) doesn't
+      smooth out: it needs a remesh to weld, then clay and laplacian.
+    - Save a numbered stage every few edits with the doc command
+      `{"command":"save","path":"/workspace/ge-live/sculpt/b6e.json"}`
+      (stages b6e to b6i). A restart then loses little.
+    - The crown regrows after a whole-head `conform_warp`. The side
+      photo's crown (hair) outline pulls a spike back up. Smoothing it off
+      again raised the side outline from 0.83/1.25 to 3.96/4.58 mm. Next:
+      an ignore box over the side photo's hair, or a crown ignore on the
+      warp, so outline and form agree.
+    - Front-projected crease or pitched clay under about 3 mm on a 2 mm
+      mesh leaves ragged or pitted strips (lip line, nostrils). Nostrils
+      aren't cut yet. Next: local subdivision before small creases.
+    - `landmark_marks` casts marks from the photo, so the landmark gaps
+      start near 0. They only measure drift from later edits.
+    - Temples can't score: the photo's dark mask there is hair and
+      shading, and a filled temple has no recess (IoU 0 by design).
+
+- **Ear benchmark (ear1, from 3:02 PM AEDT):** one subject-a ear growing out
+  of a head patch, built as a thin flap joined only along its root.
+  - **Why the earlier ears were blobs:** each one capped an oval plate onto a
+    full ring cut round the ear root (`outline_patch` or a scaled cap on a
+    ringed opening). The whole ear perimeter was fused to the head, so there
+    could never be a free rim or daylight behind it. `outline_patch` is built
+    to put a dome onto an existing surface; on a free sheet it removed 173
+    faces and its new faces did not appear (undone). Fix in the method: build
+    the ear as its own sheet, then bridge only a root loop cut from its back
+    (concha back and front root) to a matching hole in the head patch.
+  - Added: `render_view` `light_dir` and `wire` (ad1e2980); `loop_to_outline`
+    (d60d040d); `add_primitive` straight into the open doc and
+    `loop_to_outline` `relax` (this commit).
+  - Gaps still open: no "fill an outline with rings" for a free sheet;
+    `select_inset` with `region: true` refuses a second inset on a fitted grid ("normals
+    cancel"); uniform Laplacian bunches rings at a pole; `select_smooth`
+    `repeat` is capped at 100; `select_rotate` has no "origin" pivot.
+  - **Tool justifications (artist route, why it fails us, kind):**
+    - `render_view` `light_dir` + `wire`: an artist rotates the studio light
+      and turns on the wireframe overlay in the viewport; we had neither, so
+      topology and photo-matched lighting could not be judged. Blender-
+      equivalent (viewport overlay, studio light rotation).
+    - `loop_to_outline` (+ `relax`): an artist snaps a loop to a grease-pencil
+      stroke (LoopTools GStretch) or drags vertices one by one over a
+      reference image; for us that was ~50 calls and folds at concave
+      spots. Agent-native: one measured edit against the reference, with the
+      LoopTools Relax step built in.
+    - `add_primitive`: Shift+A in Edit Mode adds a primitive into the current
+      mesh; we needed a doc, a save and `import_parts`. Blender-equivalent.
+    - `select_solidify`: the Solidify modifier, applied. `inflate_part`
+      (the old `thicken_part` name is gone) only inflates a closed part along
+      its normals by amount × radius (a no-op on the ear sheet). All three
+      stay: solidify for a sheet, shrink/fatten for a selection in world
+      units, inflate_part for a named part with a relative amount.
+  - **Resolution versus tool (ear1):** helix roll at ~4 mm edges read as a
+    soft broad ridge and the crus end folded; after one `select_subdivide`
+    (~2 mm) the same stroke gave a crisp rolled rim: resolution was the cause.
+    Antihelix Y at 2 mm read but lumpy; at 1 mm it was crisper but
+    `layer_along`'s flat top and hard shoulder left ledges and a washboard in
+    the scapha, fixed by a 3 mm Taubin pass: past 2 mm the stroke profile,
+    not resolution, limits it (an artist uses clay strips then smooth: we
+    did the same). A local subdivide leaves a small step at its border.
+  - Still weak: the front root seam where the ear's front rim meets the
+    cheek reads as a hard vertical step (needs a blended crease along the
+    join); `layer_along` path points need the front-surface x, so each
+    stroke needs a probe batch first.
+  - **Ear join gaps (round 2):** `select by loop` stops at poles, or runs past a
+    bridge into the skin when `max_turn` is raised, so isolating a bridge loop
+    needed edge ids from a saved doc and `select by ids`. `selection_load` of a
+    saved edge loop returned an empty selection after the loop was bridged.
+    `select_smooth_curve` refuses two loops in one selection. Bridge loops
+    after unequal `loop_bridge` zigzag (jag up to 186°) until
+    `select_smooth_curve` ×25; taubin afterwards re-roughens them, so curve
+    smoothing goes last. No tool added this round: all edits were existing
+    tools combined as an artist would.
+  - **Ear round 3:** `selection_load` is not a bug: it restores only the
+    component of the current `select_mode` (a loop saved in edge mode loads
+    empty in face mode, silently). Worth a warning in the reply, not a fix.
+    Re-bridging with matched loop counts (68/68, `resampled` 0) left the 40
+    border poles unchanged: they belong to the hole boundaries' own sides
+    (25 valence-6 on the skin hole from the irregular skin grid, 15 on the ear
+    side), so the fix is a cleaner hole in the skin, not a different bridge.
+    No tool changed: `select_smooth_curve` on one loop at a time is two calls
+    and was not worth a change.
+  - **Ear pole fix (round 4):** artist route: Grid Fill / LoopTools Bridge between
+    two regular rings, with the irregular skin staircase one ring away from
+    the seam. Done with existing tools only (`select_extrude` of the hole
+    loop + `select_scale` for a regular inner ring on each side, `select_tris_to_quads`
+    on the ear-side tri fan, `loop_bridge` equal counts), no tool added.
+    Findings: (1) `pole_report` lists at most 40 poles but reports the true
+    totals in `poles_on_border` / `poles_in_reach`: earlier "40 poles" in this
+    log was the list cap, the true border counts were 68-83. A `truncated`
+    flag on the list would stop that misreading. (2) The ear-side seam loop had
+    valence 6 everywhere because of leftover triangles from the first bridge.
+    (3) `select_extrude` on an edge loop needs a direction even for a
+    zero-length in-place extrude (a 0.2 mm nudge works).
+  - **Collateral damage on the ear doc (round 5): edits leaked into the skin
+    behind the ear.** Measured against ear1-08: the skin moved up to 3.2 mm at
+    stages 09 and 11 and 4.0 mm at stage 22, with edge stretch 0.30 to 3.04.
+    Diagnosis per edit is in `ear/RESULT.md` (a: tool leak, b: too little local
+    geometry, c: wrong area picked). Root cause is structural: nothing in the
+    kernel said where an edit was allowed, so proportional falloff, taubin
+    and box selects reached skin that was never meant to change. A post-hoc
+    "did anything else move" evaluator would only report it; the kernel has to
+    prevent it.
+  - **Ledger: vertex groups + kernel lock (`group`, `within`).**
+    *Artist route:* Blender vertex groups (named, overlapping, weight 0..1),
+    Hide (H) and Mask (M) in sculpt mode, face sets; edit with the rest hidden
+    or masked. *Why it fails us:* our mask is one per-vertex scalar, parts are
+    nested and exclusive, selections are not saved with the doc, and nothing
+    stops a brush, smoother or remesh from touching what a prior step must not
+    change. *Equivalent:* Blender vertex groups + mask + hide, enforced.
+    *Design:* one `group` command (set, add, subtract, intersect, grow, shrink,
+    soften, cleanup, info, list, rename, delete, lock, unlock, of, stitch,
+    mirror, live_mirror, apply) instead of a `region` argument on every tool;
+    a kernel wrapper around every command snapshots the mesh and, when a
+    lock is active (`group op:lock`) or the command carries `within`, puts
+    every weight-0 vertex back bit-identical, scales moves by weight, and
+    refuses (rolling the whole command back) any command that deletes a locked
+    vertex or adds, removes or rewires a face of only locked vertices. This
+    covers every present and future mutating command, including remesh and
+    subdivide, by construction. Groups are ad hoc, task-named, overlapping,
+    saved with the doc, and rendered by `render_view groups`. `info` reports
+    size, bbox, border length and jaggedness, face aspect (p50/p95),
+    quad-corner skew from 90° (p50/p95/max), and interior inside-offset
+    from a smooth quadratic fit of the border plus a near 1-ring of
+    neighbouring surface (p95/max; outliers off the border plane are
+    dropped). `surface_quality` accepts `group` as a scope and, when a
+    group is named, echoes those same figures. Overlaps, and connected
+    components with per-island vertex and face count, centroid and distance
+    from the main piece; islands are flagged, not refused (`cleanup` drops
+    small ones). The key is `within`, not `region`, because `region` already
+    means a reference crop. Overlaps: `selection_save` (session only, no
+    weights) and `mask` (one scalar) are kept; groups are the persistent,
+    named, enforced form. No existing tool is renamed or merged.
+  - **Ledger: `select_smooth tangential:true`, `group stitch`.** *Artist route:*
+    Blender's Smooth with "relax" / Laplacian Smooth with volume preserved, or
+    the Relax brush, which evens spacing without shrinking the shape.
+    *Why:* laplacian and taubin move vertices along the normal as well, so a
+    relax on the skin strip behind the ear would flatten the mastoid crease.
+    *Equivalent:* Relax. `group stitch` is that relax run over only the group's
+    border strip (grown rings minus shrunk rings): the "edit inside, then
+    re-stitch the border" step for connected features. Open-border vertices
+    stay fixed.
+  - **Ledger: `select by hidden_by`.** *Artist route:* delete the skin the new
+    part sits inside (select by Select Through + lasso, or Boolean difference),
+    then bridge at a clean root. *Why:* our lasso takes only visible faces
+    and a Boolean is heavier than needed. *Equivalent:* Select faces inside a
+    mesh (ray parity) with an optional reach for faces covered along the
+    normal. For separate parts: place the part, `select by hidden_by`, delete,
+    join at the root.
+  - **Ledger: mirror modes.** *Existing:* `symmetrize` (mirror one half over
+    the other, one shot), `mirror` (copy and weld), `select by mirror`, and a
+    `mirror` axis on brush strokes. Together they cover only a one-shot
+    "apply"; nothing keeps two sides exact while editing and nothing refuses a
+    half-applied symmetric edit. *Live mirror* (Blender Mirror modifier): one
+    half is authored, the other is locked while a command runs and rebuilt by
+    `symmetrize` after any command that edited geometry, so it is read-only and
+    exact; `apply` makes both halves ordinary. *Symmetric editing* (Blender
+    X-mirror editing): a group flagged `mirror` stands for both sides; a
+    position edit on one side is copied exactly to the partner, and the whole
+    edit is refused, nothing applied, with the vertices listed, when a moved
+    vertex has no partner, a partner is locked, or both sides moved
+    differently; topology edits through a mirrored group are refused.
+    Summary reports mirror pairs with the pair-match max and p95.
+
+  - **Live finding (ear1-23 density pass):** with a group lock, `region_remesh`
+    (and any command that adds faces from new vertices) was refused:
+    "would add a face of only locked vertices". New verts were missing from
+    the weight map, so they defaulted to 0 (locked). Fix: vertices created
+    by the command are part of the edit (weight 1 for enforcement) and are
+    added to the active / `within` groups at weight 1 after the command.
+    Pre-existing weight-0 verts stay bit-identical; a new face made only of
+    already-locked verts is still refused.
+
+  - **Live finding (ear1-24 mastoid restore):** `select_shrinkwrap` nearest-point
+    onto an imported ear1-08 `skin` target, mastoid locked, moved all 792 verts
+    but tore a hole at the ear root: verts in the auriculocephalic concavity
+    snapped to the target's ear-hole rim. A later along-normal wrap of the
+    flush set (3-ring sulcus excluded) avoided far hits (max move 5.4 mm) but
+    still flipped 10 faces where unmoved strip verts met neighbours that moved
+    about 4 mm. The tool needs a max-distance and/or a normal-cone limit so a
+    hit on a far or back-facing facet is refused and the vertex stays.
+    `select_push_toward` with `target: {part}` and a `distance` cap is the
+    workaround today. Also: `select_delete` refuses isolated leftover verts
+    after an `import_parts` (no faces selected); three such verts remained
+    from the 08 skin import.

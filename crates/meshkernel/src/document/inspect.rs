@@ -100,6 +100,9 @@ pub(super) fn quality_region(
         }
         narrow(mesh.selection.vertices.clone());
     }
+    if let Some(name) = command.get("group").and_then(Value::as_str) {
+        narrow(mesh.group_members(name)?);
+    }
     if let Some(ball) = command.get("ball") {
         let center = vec3(ball, "center", [0.0; 3])?;
         let radius = ball.get("radius").and_then(Value::as_f64).ok_or("ball is {center, radius}")?;
@@ -390,7 +393,8 @@ pub(super) fn ripple_box_of(mesh: &Mesh, command: &Value) -> Result<Option<std::
 /// one or more views (and landmark pins), so the whole volume follows and
 /// curved surfaces stay curved. Reports each round's numbers, in mm.
 pub(super) fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "views", "pins", "rounds", "strength", "tolerance", "locked", "locked_part", "ripple_box", "ripple_tolerance", "base_window", "detail_reach", "pull", "detail_pull", "part", "all", "unit_scale", "spans"])?;
+    only(command, &["command", "views", "pins", "rounds", "strength", "tolerance", "locked", "locked_part", "ripple_box", "ripple_tolerance", "base_window", "detail_reach", "pull", "detail_pull", "part", "all", "unit_scale", "spans", "scope"])?;
+    let scope = scope_of(command)?;
     let items = command.get("views").and_then(Value::as_array).ok_or("conform_warp needs views: a list of {region, outline} (outline in the reference's pixels)")?;
     let scale = number(command, "unit_scale", 1000.0)?;
     let faces: std::collections::BTreeSet<u64> = if command.get("all").and_then(Value::as_bool) == Some(true) { mesh.model.faces.keys().copied().collect() } else { fit_faces(mesh, command)? };
@@ -479,6 +483,7 @@ pub(super) fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<V
             ),
             None => None,
         },
+        region: scope,
     };
     let report = mesh.conform_warp(&views, &pins, &faces, &params)?;
     Ok(object([
@@ -487,6 +492,24 @@ pub(super) fn conform_warp_command(mesh: &mut Mesh, command: &Value) -> Result<V
         ("stopped", string(&report.stopped)),
         ("note", string("every in-scope vertex moved by the displacement of least bending energy that pulls the silhouette vertices to the outlines in each view plane and the pins to their targets; locked vertices stayed; each round was scored with outline_deviation, pins, and ring roughness; a round that made the worst view worse was undone")),
     ]))
+}
+
+/// `scope`: {sphere: [x, y, z, r]} or {box: {min, max}}, with `falloff`
+/// (world units, default 0): the warp moves only inside it, fading out
+/// across the band.
+fn scope_of(command: &Value) -> Result<Option<crate::warp_scope::Scope>, String> {
+    let Some(given) = command.get("scope") else { return Ok(None) };
+    let falloff = number(given, "falloff", 0.0)?;
+    let shape = if let Some(sphere) = given.get("sphere") {
+        let list: Vec<f64> = sphere.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+        let [cx, cy, cz, radius] = list[..] else { return Err("scope sphere is [x, y, z, radius]".into()) };
+        crate::warp_scope::Shape::Sphere { center: [cx, cy, cz], radius }
+    } else if let Some(b) = given.get("box") {
+        crate::warp_scope::Shape::Box { min: vec3(b, "min", [0.0; 3])?, max: vec3(b, "max", [0.0; 3])? }
+    } else {
+        return Err("scope is {sphere: [x, y, z, r]} or {box: {min, max}}, with falloff".into());
+    };
+    Ok(Some(crate::warp_scope::Scope { shape, falloff }))
 }
 
 /// `ripple_report`: a multi-scale ripple and banding measure over a scope,
@@ -924,6 +947,8 @@ pub(super) fn pole_report_command(mesh: &Mesh, command: &Value) -> Result<Value,
         ("mean_edge", float(report.mean_edge)),
         ("poles_on_border", size(report.poles.iter().filter(|p| p.on_border).count())),
         ("poles_in_reach", size(report.poles.len())),
+        ("poles_listed", size(report.poles.len().min(limit))),
+        ("truncated", Value::Bool(report.poles.len() > limit)),
         ("poles", array(poles.collect())),
         ("rings", array(rings_out.collect())),
         ("non_quads", size(report.non_quads)),
@@ -1098,6 +1123,7 @@ pub(super) fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Va
             "selection",
             "ball",
             "exclude",
+            "group",
             "skip_masked", "exclude_intended",
             "scale",
             "filter",
@@ -1156,7 +1182,7 @@ pub(super) fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Va
     }
     let r = mesh.surface_quality(&profile, &scope);
     quality_heat(mesh, command, &profile, &scope)?;
-    Ok(object([
+    let report = object([
         ("profile", string(r.profile.name.clone())),
         ("pass", genos_json::bool(r.pass)),
         ("scale", float(scope.scale)),
@@ -1173,11 +1199,32 @@ pub(super) fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Va
         ("band_max_degrees", float(r.band_max_degrees)),
         ("bands", size(r.bands)),
         ("thresholds", thresholds(&r.profile)),
-        (
-            "faults",
-            fault_values(&r.faults),
-        ),
-    ]))
+        ("faults", fault_values(&r.faults)),
+    ]);
+    with_group_shape(report, mesh, command)
+}
+
+fn with_group_shape(mut report: Value, mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    let Some(name) = command.get("group").and_then(Value::as_str) else {
+        return Ok(report);
+    };
+    let summary = mesh.group_summary(name)?;
+    if let Value::Object(reply) = &mut report {
+        for key in [
+            "aspect_p50",
+            "aspect_p95",
+            "skew_p50_deg",
+            "skew_p95_deg",
+            "skew_max_deg",
+            "inside_offset_p95",
+            "inside_offset_max",
+        ] {
+            if let Some(value) = summary.get(key) {
+                reply.push((key.to_string(), value.clone()));
+            }
+        }
+    }
+    Ok(report)
 }
 
 /// A pair from a number or `[start, end]` under `key`, if given.
@@ -1227,22 +1274,6 @@ pub(super) fn stroke_strength(
 pub(super) fn mask_command(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Value, String> {
     let mut touched = 0;
     match name {
-        "mask_paint" => {
-            only(
-                command,
-                &[
-                    "command", "center", "radius", "value", "strength", "falloff", "curve",
-                    "feather",
-                ],
-            )?;
-            touched = mesh.mask_paint(
-                vec3(command, "center", [0.0; 3])?,
-                number(command, "radius", 0.0)?,
-                number(command, "value", 1.0)?,
-                number(command, "strength", 1.0)?,
-                &tip_of(command)?,
-            )?;
-        }
         "mask_selection" => {
             only(command, &["command", "value"])?;
             touched = mesh.mask_selection(number(command, "value", 1.0)?)?;
@@ -1365,4 +1396,126 @@ pub(super) fn evaluate_command(mesh: &Mesh, command: &Value) -> Result<Value, St
         options.face_vertices = Some(mesh.part_vertices(name, true)?.into_iter().collect());
     }
     Ok(genos_meshcheck::evaluate(&mesh.model, &options).to_json())
+}
+
+/// `loop_to_outline`: lay the one selected closed boundary loop onto an
+/// outline drawn on a region's reference (`points` in the image's pixels).
+/// The loop's vertices spread evenly by arc length along the outline, in the
+/// rotation and direction that move them least; each keeps its depth along
+/// the view, so a flat sheet takes the outline's shape without folding.
+pub(super) fn loop_to_outline_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "region", "points", "relax"])?;
+    let relax = count(command, "relax", 0)?;
+    let name = text(command, "region")?;
+    let region = mesh.regions.get(name).cloned().ok_or_else(|| format!("no region {name}"))?;
+    let path = region.reference.as_deref().ok_or_else(|| format!("region {name} has no reference image"))?;
+    let dims = crate::trace::image_size(path)?;
+    let camera = crate::shade::Camera { yaw: region.yaw, pitch: region.pitch, center: region.center, extent: region.radius };
+    let pixels = view_points(command, "points")?;
+    if pixels.len() < 3 {
+        return Err("loop_to_outline needs at least 3 outline points".into());
+    }
+    let outline: Vec<[f64; 2]> = pixels.iter().map(|p| crate::trace::pixel_to_view(&region, dims, *p)).collect();
+    let loops = mesh.boundary_loops_in_selection();
+    let [ring] = &loops[..] else {
+        return Err(format!("select one closed boundary loop (edges); found {}", loops.len()));
+    };
+    let targets = resample_closed(&outline, ring.len());
+    let views: Vec<[f64; 2]> = ring.iter().map(|v| world_to_view(&camera, mesh.model.vertices.get(v).copied().unwrap_or_default())).collect();
+    let n = ring.len();
+    let mut best = (f64::INFINITY, 0, false);
+    for reverse in [false, true] {
+        for shift in 0..n {
+            let cost: f64 = (0..n)
+                .map(|i| {
+                    let j = if reverse { (shift + n - i) % n } else { (shift + i) % n };
+                    let (a, b) = (views[i], targets[j]);
+                    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+                })
+                .sum();
+            if cost < best.0 {
+                best = (cost, shift, reverse);
+            }
+        }
+    }
+    let (right, up, _) = camera.axes();
+    let mut most: f64 = 0.0;
+    for (i, v) in ring.iter().enumerate() {
+        let j = if best.2 { (best.1 + n - i) % n } else { (best.1 + i) % n };
+        let (a, b) = (views[i], targets[j]);
+        let step = crate::vec3::add(crate::vec3::scale(right, b[0] - a[0]), crate::vec3::scale(up, b[1] - a[1]));
+        most = most.max(crate::vec3::length(step));
+        if let Some(p) = mesh.model.vertices.get_mut(v) {
+            *p = crate::vec3::add(*p, step);
+        }
+    }
+    // `relax`: even out the inside (every connected vertex the loop bounds,
+    // the loop held) by that many rounds of moving each vertex to its
+    // neighbours' mean, so a concave outline does not leave folded faces.
+    let inside = if relax > 0 { relax_inside(mesh, ring, relax)? } else { 0 };
+    Ok(object([("vertices", size(n)), ("max_move", float(most)), ("relaxed", size(inside))]))
+}
+
+/// Smooth every vertex connected to `ring` (the ring held) `rounds` times,
+/// with the same Laplacian pass as `select_smooth` (so the mask and open
+/// borders are honoured too). Returns how many vertices were in reach.
+fn relax_inside(mesh: &mut Mesh, ring: &[u64], rounds: u32) -> Result<usize, String> {
+    let held: std::collections::BTreeSet<u64> = ring.iter().copied().collect();
+    let mut near: std::collections::BTreeMap<u64, std::collections::BTreeSet<u64>> = std::collections::BTreeMap::new();
+    for corners in mesh.model.faces.values() {
+        for (k, a) in corners.iter().enumerate() {
+            let b = corners[(k + 1) % corners.len()];
+            near.entry(*a).or_default().insert(b);
+            near.entry(b).or_default().insert(*a);
+        }
+    }
+    let mut free: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+    let mut todo: Vec<u64> = ring.iter().flat_map(|v| near.get(v).into_iter().flatten().copied()).filter(|v| !held.contains(v)).collect();
+    while let Some(v) = todo.pop() {
+        if held.contains(&v) || !free.insert(v) {
+            continue;
+        }
+        todo.extend(near.get(&v).into_iter().flatten().copied());
+    }
+    let reach = free.len();
+    if reach == 0 {
+        return Ok(0);
+    }
+    let kept = std::mem::replace(&mut mesh.selection.vertices, free);
+    let mut left = rounds;
+    let mut done = Ok(());
+    while left > 0 && done.is_ok() {
+        let now = left.min(100);
+        done = mesh.smooth_selection_as(1.0, now, crate::clothing_ops::SmoothMode::Laplacian);
+        left -= now;
+    }
+    mesh.selection.vertices = kept;
+    done?;
+    Ok(reach)
+}
+
+/// `count` points evenly spaced by arc length round the closed polygon
+/// `points`, starting at its first point.
+fn resample_closed(points: &[[f64; 2]], count: usize) -> Vec<[f64; 2]> {
+    let sides = points.len();
+    let seg = |at: usize| {
+        let (a, b) = (points[at], points[(at + 1) % sides]);
+        (b[0] - a[0]).hypot(b[1] - a[1])
+    };
+    let total: f64 = (0..sides).map(seg).sum();
+    let mut out = Vec::with_capacity(count);
+    let (mut edge, mut walked) = (0, 0.0);
+    for i in 0..count {
+        let want = total * f64::from(u32::try_from(i).unwrap_or(0)) / f64::from(u32::try_from(count).unwrap_or(1));
+        while edge < sides && walked + seg(edge) < want {
+            walked += seg(edge);
+            edge += 1;
+        }
+        let on = edge.min(sides - 1);
+        let len = seg(on).max(1e-12);
+        let along = ((want - walked) / len).clamp(0.0, 1.0);
+        let (a, b) = (points[on], points[(on + 1) % sides]);
+        out.push([a[0] + (b[0] - a[0]) * along, a[1] + (b[1] - a[1]) * along]);
+    }
+    out
 }

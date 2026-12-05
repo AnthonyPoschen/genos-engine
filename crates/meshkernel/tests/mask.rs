@@ -1,7 +1,10 @@
 //! The paint mask: painted, selected, inverted, blurred, saved, and obeyed
 //! by every brush and by `select_smooth`.
 
+use genos_json::{parse, Value};
 use genos_meshkernel::deform_ops::Brush;
+use genos_meshkernel::document::Documents;
+use genos_meshkernel::multires::Stroke;
 use genos_meshkernel::tip::Tip;
 use genos_meshkernel::{primitives, Mesh, SmoothMode};
 
@@ -108,4 +111,56 @@ fn the_mask_is_saved_and_each_sculpt_level_keeps_its_own() {
     let text = mesh.save_text();
     let back = Mesh::load_text(&text).unwrap_or_default();
     assert_eq!(back.mask, high_mask);
+}
+
+#[test]
+fn a_mask_stroke_can_paint_a_fractional_target() {
+    let mut painted = sphere();
+    let mut stroked = painted.clone();
+    assert!(painted
+        .mask_paint([0.0, 1.0, 0.0], 0.4, 0.7, 1.0, &Tip::default())
+        .is_ok());
+    let stroke = Stroke {
+        kind: Brush::Mask,
+        path: vec![[0.0, 1.0, 0.0]],
+        radius: 0.4,
+        strength: [1.0, 1.0],
+        spacing: 0.25,
+        jitter: 0.0,
+        seed: 0,
+        on_surface: false,
+        delta: [0.0; 3],
+        mirror: None,
+        project: None,
+        tip: Tip::default(),
+        value: Some(0.7),
+    };
+    assert!(stroked.brush_stroke(&stroke).is_ok());
+    assert_eq!(painted.mask, stroked.mask);
+    let peak = painted.mask.values().copied().fold(0.0, f64::max);
+    assert!((peak - 0.7).abs() < 1e-12, "peak {peak}");
+
+    let mut docs = Documents::new();
+    docs.open("s", sphere()).ok();
+    let cmd = r#"{"command":"brush_stroke","kind":"mask","path":[[0,1,0]],"radius":0.4,"strength":1,"value":0.7,"on_surface":false}"#;
+    assert!(docs
+        .execute("s", "agent", &parse(cmd).unwrap_or(Value::Null), None)
+        .is_ok());
+    let via_command = docs.value("s").ok();
+    assert!(
+        via_command.is_some_and(|m| m.mask == painted.mask),
+        "brush_stroke kind mask with value matches mask_paint"
+    );
+    let grab = r#"{"command":"brush_stroke","kind":"grab","path":[[0,1,0]],"radius":0.4,"value":0.7}"#;
+    let err = docs
+        .execute("s", "agent", &parse(grab).unwrap_or(Value::Null), None)
+        .err()
+        .unwrap_or_default();
+    assert!(err.contains("kind mask"), "{err}");
+    let bad = r#"{"command":"brush_stroke","kind":"mask","path":[[0,1,0]],"radius":0.4,"value":1.5}"#;
+    let err = docs
+        .execute("s", "agent", &parse(bad).unwrap_or(Value::Null), None)
+        .err()
+        .unwrap_or_default();
+    assert!(err.contains("0 to 1"), "{err}");
 }
