@@ -333,3 +333,18 @@ fn islands_count_and_summarise() {
     assert!(first.get("faces").and_then(Value::as_u64).is_some_and(|n| n > 0), "{first:?}");
     assert!(first.get("first").and_then(Value::as_u64).is_some(), "{first:?}");
 }
+
+#[test]
+fn a_quiet_command_in_a_list_runs_and_replies_empty() {
+    let mut docs = Documents::new();
+    open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
+    let reply = run(
+        &mut docs,
+        "box",
+        r#"[{"command":"subdivide","levels":1,"quiet":true},{"command":"describe","quiet":false}]"#,
+    )
+    .unwrap_or(Value::Null);
+    let replies = reply.get("replies").and_then(Value::as_array).map_or_else(Vec::new, <[Value]>::to_vec);
+    assert_eq!(genos_json::encode(&replies[0]), "{}", "the subdivide ran quietly");
+    assert_eq!(replies[1].get("faces").and_then(Value::as_u64), Some(24), "and it ran: {replies:?}");
+}

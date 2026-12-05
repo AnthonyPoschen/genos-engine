@@ -330,6 +330,7 @@ Hard-surface example, a spaceship hatch: the region is the hatch, yaw facing it.
 ## Batching and undo
 
 - `command` takes a list of up to 1024 commands, applied as one transaction. A failure rejects the whole batch and names the failing command, so check the reply before you score.
+- Mark the commands whose replies you will not read `quiet: true` (a `selection_load` before each ring op, a whole-mesh `subdivide`). They run as usual and reply `{}`.
 - `mesh.doc_undo` undoes one edit: a whole batch. Batch one intent at a time (for example, "flare the neck base") so one undo takes back exactly that intent. A batch that only changes the selection is journaled but is not an undo step, so selecting or deselecting around a render never uses up an undo. `steps` undoes several edits; `redo: true` steps forward again until the next edit.
 - Pass `expect_revision` when the next edit depends on what you just read.
 - `save` the document to a file after each kept round. A server restart loses open documents; `mesh.doc_open` with `native: {}`, then `load`, brings it back with its references and multires levels.

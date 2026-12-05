@@ -185,10 +185,11 @@ impl<T: Editable> Store<T> {
         let mut replies = Vec::new();
         let mut names = Vec::new();
         for (at, command) in list.iter().enumerate() {
-            match doc.value.run(command) {
+            let (command, quiet) = unquiet(command);
+            match doc.value.run(&command) {
                 Ok((label, reply)) => {
                     names.push(label);
-                    replies.push(reply);
+                    replies.push(if quiet { object([]) } else { reply });
                 }
                 Err(err) => {
                     doc.value = before;
@@ -267,4 +268,19 @@ impl<T: Editable> Store<T> {
 
 fn not_open<T: Editable>(name: &str) -> String {
     format!("{name} is not an open {}", T::KIND)
+}
+
+/// A command with `quiet: true` runs as usual and replies `{}`: in a long
+/// list the agent keeps only the replies it reads. The flag is taken off
+/// before the document sees the command.
+fn unquiet(command: &Value) -> (std::borrow::Cow<'_, Value>, bool) {
+    let Value::Object(pairs) = command else {
+        return (std::borrow::Cow::Borrowed(command), false);
+    };
+    if !pairs.iter().any(|(k, _)| k == "quiet") {
+        return (std::borrow::Cow::Borrowed(command), false);
+    }
+    let quiet = pairs.iter().any(|(k, v)| k == "quiet" && *v == Value::Bool(true));
+    let rest = pairs.iter().filter(|(k, _)| k != "quiet").cloned().collect();
+    (std::borrow::Cow::Owned(Value::Object(rest)), quiet)
 }
