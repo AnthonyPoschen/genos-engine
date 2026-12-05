@@ -243,3 +243,21 @@ fn a_scoped_conform_warp_leaves_the_mesh_outside_alone() {
     assert!(top > 0.03, "the top grows toward the disc: {top}");
     assert!(bottom < 1e-12, "outside the scope nothing moves: {bottom}");
 }
+
+/// A sphere matching the photo's disc scores closer edges than a small one.
+#[test]
+fn feature_compare_scores_a_matching_form_closer() {
+    let photo = disc_photo("disc-feature");
+    let features = [genos_meshkernel::feature_compare::Feature { name: "top".into(), region: "f".into(), bbox: [40.0, 30.0, 160.0, 110.0] }];
+    let score = |r: f64| {
+        let mut mesh = sphere(r);
+        mesh.regions.insert("f".into(), region(&photo));
+        mesh.landmark_marks("f", None, true).ok();
+        mesh.feature_compare(&features, 256).map(|s| (s[0].edge_gap, s[0].sheet.0, s[0].landmarks.len()))
+    };
+    let (good, bad) = (score(0.5), score(0.3));
+    assert!(good.is_ok() && bad.is_ok(), "{good:?} {bad:?}");
+    let (Ok(good), Ok(bad)) = (good, bad) else { return };
+    assert!(good.0 < 0.02 && bad.0 > 2.0 * good.0, "matching {good:?} vs small {bad:?}");
+    assert!(good.1 > 100 && good.2 == 1, "{good:?}");
+}

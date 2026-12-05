@@ -90,6 +90,45 @@ fn add_landmarks_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Stri
     Ok(object([("count", size(region.landmarks.len())), ("added", Value::Object(targets.into_iter().collect()))]))
 }
 
+/// `feature_compare` {features: [{name, region, box: [l, t, r, b]}], size?,
+/// png?}: per-feature edge gap and landmark gaps (mm), and a photo | mesh
+/// crop sheet.
+fn feature_compare_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "features", "size", "png", "unit_scale"])?;
+    let unit = number(command, "unit_scale", 1000.0)?;
+    let list = command.get("features").and_then(Value::as_array).ok_or("features is a list of {name, region, box}")?;
+    let mut features = Vec::new();
+    for f in list {
+        only(f, &["name", "region", "box"])?;
+        let b: Vec<f64> = f.get("box").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+        let [l, t, r, bt] = b[..] else { return Err("box is [left, top, right, bottom] in reference pixels".into()) };
+        features.push(crate::feature_compare::Feature { name: text(f, "name")?.to_owned(), region: text(f, "region")?.to_owned(), bbox: [l, t, r, bt] });
+    }
+    let scores = mesh.feature_compare(&features, pixels_of(command, 1024)?)?;
+    if let Some(path) = command.get("png").and_then(Value::as_str) {
+        let (w, h, rgb) = crate::feature_compare::stack(&scores.iter().map(|s| &s.sheet).collect::<Vec<_>>());
+        std::fs::write(path, crate::raster::png(&rgb, w, h)).map_err(|e| format!("could not write {path}: {e}"))?;
+    }
+    let round = |x: f64| float((x * unit * 10.0).round() / 10.0);
+    Ok(array(
+        scores
+            .iter()
+            .map(|s| {
+                let gaps: Vec<f64> = s.landmarks.values().copied().collect();
+                let mean = if gaps.is_empty() { Value::Null } else { round(gaps.iter().sum::<f64>() / f64::from(u32::try_from(gaps.len()).unwrap_or(1))) };
+                let most = gaps.iter().copied().reduce(f64::max).map_or(Value::Null, round);
+                object([
+                    ("name", string(&s.name)),
+                    ("edge_mm", round(s.edge_gap)),
+                    ("landmark_mean_mm", mean),
+                    ("landmark_max_mm", most),
+                    ("landmarks", Value::Object(s.landmarks.iter().map(|(n, g)| (n.clone(), round(*g))).collect())),
+                ])
+            })
+            .collect(),
+    ))
+}
+
 /// The sculpt and retopology commands. `None` when `name` is not one of them.
 pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
     Ok(Some(match name {
@@ -140,6 +179,7 @@ pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result
         }
         "import_parts" => import_parts_command(mesh, command)?,
         "add_landmarks" => add_landmarks_command(mesh, command)?,
+        "feature_compare" => feature_compare_command(mesh, command)?,
         "landmark_marks" => {
             only(command, &["command", "region", "names", "clear"])?;
             let name = text(command, "region")?.to_owned();
