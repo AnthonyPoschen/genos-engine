@@ -751,3 +751,12 @@ tool missed, (d) tool not doing what it claims.
   because the guards allowed a new triangle as flat as the old one. Fixed
   with a fixed shape floor, a best-corner fan, repair flips and refusal of
   any flat result. (a: the guard was relative, so it let flatness spread)
+- **Bridge hairpins (11:00 AM AEDT):** the eye-rim jag after the caruncle
+  bridge (89/157 left, 91/169 right) is a real hairpin: splitting the
+  caruncle ring at its centre leaves chain ends whose tangent runs
+  sideways, so the opening's loop reverses in one step at a rim end or a
+  caruncle end whatever arc is chosen. Boundary-only curve smoothing with
+  carry (new) moved the hairpin and folded (2 folds of 158°); moving the
+  caruncle 1.1 mm in, a wider rim arc and a centred caruncle all kept a
+  153–158° jag, the last with 7 folds; all undone. (b: no tool resamples
+  a chain or splits a ring where it faces its partner's ends)

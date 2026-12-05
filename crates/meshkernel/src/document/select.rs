@@ -262,9 +262,10 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             object([("moved", size(moved)), ("span", float(span))])
         }
         "select_smooth_curve" => {
-            only(command, &["command", "factor", "repeat"])?;
+            only(command, &["command", "factor", "repeat", "boundary", "carry"])?;
             let repeat = count(command, "repeat", 10)?;
-            let on = mesh.smooth_curve(number(command, "factor", 0.5)?, repeat)?;
+            let boundary = command.get("boundary").and_then(Value::as_bool) == Some(true);
+            let on = mesh.smooth_curve_along(number(command, "factor", 0.5)?, repeat, boundary, number(command, "carry", 0.0)?)?;
             object([("on_chain", size(on))])
         }
         "checkpoint" => {
