@@ -81,6 +81,8 @@ impl Editable for Mesh {
                 }
             }
             let held = self.enforce_lock(&before, &weights)?;
+            let into: Vec<String> = self.active_groups.iter().chain(within.iter().flatten()).cloned().collect();
+            self.admit_new_vertices(&before, &into);
             if held.vertices > 0 {
                 if let Value::Object(pairs) = &mut reply.1 {
                     pairs.push(("locked_held".into(), object([("vertices", size(held.vertices)), ("max_distance", float(held.max_distance))])));

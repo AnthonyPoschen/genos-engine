@@ -1194,3 +1194,12 @@ tool missed, (d) tool not doing what it claims.
     vertex has no partner, a partner is locked, or both sides moved
     differently; topology edits through a mirrored group are refused.
     Summary reports mirror pairs with the pair-match max and p95.
+
+  - **Live finding (ear1-23 density pass):** with a group lock, `region_remesh`
+    (and any command that adds faces from new vertices) was refused:
+    "would add a face of only locked vertices". New verts were missing from
+    the weight map, so they defaulted to 0 (locked). Fix: vertices created
+    by the command are part of the edit (weight 1 for enforcement) and are
+    added to the active / `within` groups at weight 1 after the command.
+    Pre-existing weight-0 verts stay bit-identical; a new face made only of
+    already-locked verts is still refused.

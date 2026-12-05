@@ -286,3 +286,30 @@ fn live_mirror_keeps_the_derived_half_exact_until_apply() {
     let m = mesh(&docs);
     assert!(m.pair_match(&everything(&m), 0, 0.4).max > 0.05, "after apply the halves should be free to differ");
 }
+
+#[test]
+fn a_subdivide_inside_a_lock_admits_new_vertices_to_the_group() {
+    let mut docs = sphere();
+    run(&mut docs, TOP).ok();
+    run(&mut docs, r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"group","name":"top"},{"command":"group","op":"lock","names":["top"]}]"#).ok();
+    let before = mesh(&docs);
+    let n_verts = before.model.vertices.len();
+    let n_group = before.groups["top"].len();
+    let reply = run(&mut docs, r#"{"command":"select_subdivide"}"#);
+    assert!(reply.is_ok(), "subdivide inside a lock was refused: {reply:?}");
+    let after = mesh(&docs);
+    assert!(after.model.vertices.len() > n_verts, "no vertices were added");
+    let admitted = after.groups["top"].len();
+    assert!(admitted > n_group, "new vertices were not added to the group ({n_group} -> {admitted})");
+    for (v, old) in bits(&before) {
+        if before.groups["top"].get(&v).copied().unwrap_or(0.0) <= 0.0 {
+            assert_eq!(bits(&after).get(&v), Some(&old), "locked vertex {v} moved or vanished");
+        }
+    }
+    // A follow-up edit within the group can move the new verts.
+    let mid = mesh(&docs);
+    run(&mut docs, r#"[{"command":"select_mode","mode":"vertex"},{"command":"select","by":"group","name":"top"},{"command":"select_move","delta":[0,0.05,0]}]"#).ok();
+    let done = mesh(&docs);
+    let moved_new = mid.model.vertices.keys().filter(|v| !before.model.vertices.contains_key(v)).filter(|v| mid.model.vertices[v] != done.model.vertices[v]).count();
+    assert!(moved_new > 0, "new vertices were in the group but a later edit could not move them");
+}

@@ -515,7 +515,15 @@ impl Mesh {
     /// # Errors
     /// An edit that touches locked topology; the caller restores `before`.
     pub fn enforce_lock(&mut self, before: &Mesh, weights: &BTreeMap<u64, f64>) -> Result<Held, String> {
-        let w = |v: &u64| weights.get(v).copied().unwrap_or(0.0);
+        // Vertices created by this command are part of the edit, not locked.
+        // (A missing weight on a *pre-existing* vertex is still 0 / locked.)
+        let w = |v: &u64| {
+            if before.model.vertices.contains_key(v) {
+                weights.get(v).copied().unwrap_or(0.0)
+            } else {
+                1.0
+            }
+        };
         let gone = before.model.vertices.keys().filter(|v| !self.model.vertices.contains_key(v) && w(v) <= 0.0).count();
         if gone > 0 {
             return Err(format!("refused: the command would delete {gone} locked vertices; edit inside the active groups or unlock first (group op unlock)"));
@@ -526,7 +534,9 @@ impl Mesh {
             }
         }
         for (f, corners) in &self.model.faces {
-            if !before.model.faces.contains_key(f) && corners.iter().all(|v| w(v) <= 0.0) {
+            if !before.model.faces.contains_key(f)
+                && corners.iter().all(|v| before.model.vertices.contains_key(v) && w(v) <= 0.0)
+            {
                 return Err("refused: the command would add a face of only locked vertices; edit inside the active groups or unlock first (group op unlock)".into());
             }
         }
@@ -547,6 +557,29 @@ impl Mesh {
         }
         Ok(held)
     }
+
+    /// Put vertices created since `before` into each named group at weight 1,
+    /// so a remesh or subdivide inside a lock does not freeze its own new verts.
+    pub fn admit_new_vertices(&mut self, before: &Mesh, names: &[String]) {
+        let fresh: Vec<u64> = self
+            .model
+            .vertices
+            .keys()
+            .copied()
+            .filter(|v| !before.model.vertices.contains_key(v))
+            .collect();
+        if fresh.is_empty() || names.is_empty() {
+            return;
+        }
+        for name in names {
+            let group = self.groups.entry(name.clone()).or_default();
+            for v in &fresh {
+                group.entry(*v).or_insert(1.0);
+            }
+        }
+    }
+
+    /// Tint `rgb`
 
     /// Tint `rgb` (a rendered view) with up to any number of groups, three per
     /// raster pass, each in its own colour scaled by vertex weight. Returns
