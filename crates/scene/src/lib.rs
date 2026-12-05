@@ -24,6 +24,7 @@ mod reflections;
 mod scene_store;
 mod script;
 mod settings;
+mod mesh_snapshot;
 mod sun;
 mod transform;
 mod types;
@@ -86,6 +87,7 @@ pub use reflections::{
     ReflectionSettings, ReflectionTracer,
 };
 pub use edit::{is_sun, sun_angles, sun_direction, EditError};
+pub use mesh_snapshot::{MeshSnapshot, SnapshotBone, SnapshotCheck};
 pub use sun::{solar_angles, SunClock};
 pub use live_script::eval;
 pub use script::{load_path, load_str};

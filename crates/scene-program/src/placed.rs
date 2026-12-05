@@ -549,7 +549,11 @@ pub fn reply(handle: SceneHandle, doc: &str, soup_revision: u64, model: Option<&
     )
 }
 
-fn narrow(point: [f64; 3]) -> [f32; 3] {
+pub(crate) fn narrow_one(value: f64) -> f32 {
+    f32_from_f64(value)
+}
+
+pub(crate) fn narrow(point: [f64; 3]) -> [f32; 3] {
     [
         f32_from_f64(point[0]),
         f32_from_f64(point[1]),

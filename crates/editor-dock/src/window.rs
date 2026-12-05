@@ -44,6 +44,8 @@ struct Shot {
 mod camera;
 mod lamps;
 mod live;
+mod viewer;
+mod viewer_draw;
 mod record;
 mod scenes;
 mod tuning;
@@ -53,6 +55,7 @@ pub use live::{EditorInput, EditorKey, EditorPaint, OrbitCamera};
 use record::Entry;
 pub use record::Author;
 pub use selection::{AssetKind, Open};
+pub use viewer::MeshSource;
 
 /// The editor window.
 pub struct Editor {
@@ -109,6 +112,12 @@ pub struct Editor {
     scene_name: String,
     /// What double clicks asked to open and the editor could not.
     opens: Vec<Open>,
+    /// Where open mesh documents are read, once the program says.
+    mesh_source: Option<viewer::MeshSource>,
+    /// The mesh viewer, when open.
+    viewer: Option<viewer::Viewer>,
+    /// A document the viewer opens on as soon as it exists.
+    viewer_waits: Option<String>,
 }
 
 impl Editor {
@@ -154,6 +163,9 @@ impl Editor {
             live: live::Live::new(),
             scene_name: String::new(),
             opens: Vec::new(),
+            mesh_source: None,
+            viewer: None,
+            viewer_waits: None,
         };
         editor.rebuild();
         editor
@@ -267,6 +279,7 @@ impl Editor {
             ("tuning", self.tuning_json()),
             ("camera", self.camera_json()),
             ("sun", self.sun_json()),
+            ("viewer", self.viewer_json()),
             (
                 "undo_len",
                 genos_json::int(i64::try_from(self.undo.len()).unwrap_or(0)),
@@ -376,7 +389,11 @@ impl Editor {
                     .ok_or("viewport needs h")?;
                 self.viewport = [px(w)?, px(h)?];
             }
-            other => return Err(format!("unknown drive {other}")),
+            other => {
+                return self
+                    .drive_viewer(other, value)
+                    .unwrap_or_else(|| Err(format!("unknown drive {other}")));
+            }
         }
         Ok(())
     }

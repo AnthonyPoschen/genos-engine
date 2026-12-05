@@ -15,7 +15,9 @@ use genos_editor_dock::{DebugEvent, Editor, EditorInput, EditorKey};
 use genos_input::{InputCode, InputSystem};
 use genos_render::{Renderer, ScreenLine, ScreenRect};
 use genos_scene::{Camera, Scene};
-use genos_scene_program::LiveScene;
+use genos_scene_program::{LiveScene, Program};
+
+mod docs;
 use genos_window::{extent_changed, FocusGate, Window};
 
 /// The scene the editor opens when none is named: three solids and a lamp.
@@ -263,7 +265,16 @@ impl Rig {
     }
 }
 
+/// The mesh documents the viewer reads: a workspace an agent opened by name, a
+/// native mesh, or an asset. The program registers before the scene loads.
+const MESH_SOURCE: genos_editor_dock::MeshSource = genos_editor_dock::MeshSource {
+    names: genos_scene_program::mesh_view_names,
+    revision: genos_scene_program::mesh_view_revision,
+    snapshot: genos_scene_program::mesh_view_snapshot,
+};
+
 fn run() -> Result<i32, String> {
+    genos_scene_program::use_program(Program { name: "genos-editor", mesh_documents: Some(docs::open_documents), ..Program::MESH });
     let Some(opts) = options()? else {
         return Ok(0);
     };
@@ -299,6 +310,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     let mut camera = Camera::opening();
     live.opening_view(&mut camera)?;
     let mut editor = Editor::new();
+    editor.set_mesh_source(MESH_SOURCE);
     editor.open_scene(live.scene().clone());
     editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
     follow(&mut editor, &camera);
@@ -517,7 +529,7 @@ fn step(
         eprintln!("genos-editor: {err}");
     }
     for open in rig.editor.take_opens() {
-        eprintln!("genos-editor: no {} view opens from the editor yet ({})", open.kind.name(), open.asset);
+        eprintln!("genos-editor: no {} view opens from the editor ({})", open.kind.name(), open.asset);
     }
     place(&mut rig.camera, &rig.editor);
     apply_debug(rig, renderer)?;

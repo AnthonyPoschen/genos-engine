@@ -131,6 +131,16 @@ None. This is authoring. A finished mesh leaves mesh-workbench as a GLB and ente
 
 The document tools are `mesh_docs` (what is open, with revisions), `mesh_doc_open` (a name and a workspace directory), `mesh_doc_close`, `mesh_doc_journal`, `mesh_doc_command` (a command or a list, `author`, and `expect_revision` to refuse a stale edit), `mesh_doc_undo` and `mesh_doc_place`. They work in any scene of `genos-mesh`: the first call starts the set, and a program that does not link mesh-workbench refuses them by name. The viewer still shows one workspace at a time (`mesh_view workspace`). A document's edits reach the picture only when the viewer shows that workspace, because the picture follows the project file. Commands run on the frame thread, so a very large batch holds a frame; the viewer's own `mesh_command` runs off it. `mesh_doc_place` is for an open native mesh or mesh asset, not a mesh-workbench workspace; the placement is live only and is not written into the saved scene or a `.gsrc` source.
 
+## The editor's mesh viewer
+
+`genos-editor` shows an open mesh document in a floating panel over its viewport. Select an object whose scene row is a placed document (source `mesh_doc:<name>`) and the Selection panel shows an **Open mesh** button; it calls `Editor::open_viewer(name)`. The drive actions are `open_viewer {doc, wait}` (with `wait`, a document that is not open yet is opened on when it appears), `close_viewer`, `viewer_view {wire, bones, weights, seams, yaw, pitch, distance, fit}` and `viewer_step`; `inspect` has a `viewer` object (document, revision, counts, the overlay switches, the checks, and how many live updates landed).
+
+The panel has its own orbit camera (drag to orbit, wheel to zoom, Fit) and four overlays: Wire (every edge, through the surface), Bones (head to tail, parent links), Weights (a cross per vertex, coloured by the bone that pulls it hardest, sized by the weight) and Seams. Below the picture is a list of the five mesh checks (topology, uv, skin, pose, budget). It only reads. The window polls the document's revision each frame, so an agent's `mesh_doc_command` shows in the panel the next frame, and the panel's edge turns amber for a moment.
+
+It reads a native mesh, a mesh asset (its parts together) or a mesh-workbench workspace (through `project.json`; `genos-editor` registers the same document opener as `genos-mesh`, `editor/src/docs.rs`). The editor crate does not link the mesh stack: the program gives it a `MeshSource` of three functions over `genos_scene::MeshSnapshot`, built by `genos_scene_program::mesh_view_snapshot`.
+
+The first viewer draws strokes, not filled shaded surfaces. Drawing the document through the real renderer, so PBR shows as it will in game, is the next step ([the kernel's not-yet list](mesh-kernel.md)).
+
 ## Networking
 
 - Replicated state: none. A workspace is local authoring data.
