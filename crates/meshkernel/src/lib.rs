@@ -35,6 +35,7 @@ pub mod loop_profile;
 pub mod loop_report;
 pub mod loop_bridge;
 pub mod region_remesh;
+pub mod retopo;
 mod outline_loop;
 mod surface_path;
 mod knife;

@@ -53,8 +53,38 @@ from *topology* (the retopo cage).
 - A stroke is `{kind, path: [points] | start/end with spacing, radius,
   strength | height, falloff, mirror: "x", refine?}`; dabs are spaced along
   the path and snap to the surface or project along a view.
-- Remesh is `{edge, parts?, cap}`; retopo is `{faces, guides: [[points]],
-  boundary, save}`.
+- Remesh is `{edge, parts?, cap}`.
+- `retopo` is `{faces | target_faces, edge?, guides?: [[points]],
+  guide_vertices?: [[id]], keep_rings?: [seam names], boundary?: true,
+  part?, save?, source?}`. The reply reports `faces`, `quad_fraction`,
+  `poles` (valence to count), `max_distance`, `mean_edge`, `singularities`,
+  `boundary_loops`, `manifold`, `consistent`, `kept_rings`, `guide_fit`.
+- `retopo_strip` is `{guide | vertices, segments, width, rows?, closed?,
+  part?, save?}`.
+
+## Networking
+
+Retopo is a local mesh edit. The new mesh is not a replicated component.
+
+- Replicated state: none. The result is a new part or a new document on the editing client.
+- Authority: the editing client.
+- Prediction / rollback: none.
+- Determinism: ordered vertex ids, no random numbers; the same mesh and the same arguments produce the same output.
+- Headless server: the command runs on the mesh alone. It does not use a GPU.
+
+## Field and extraction
+
+The orientation and position fields follow Jakob, Tarini, Panozzo and
+Sorkine-Hornung, "Instant Field-Aligned Meshes" (2015): a 4-RoSy direction
+smoothed coarse to fine, hard-locked to guides, boundaries and seam rings,
+and a 4-PoSy phase at the target edge length. Extraction departs from that
+paper's global mixed-integer lattice. When the source spacing is within
+about 2.5 of the target, the source polygons are kept and a closed guide is
+seated on one existing vertex ring so the ring becomes the guide loop. A
+finer sculpt is resampled by seeds spaced near the target edge, linked along
+the orientation, with faces traced from that graph. The result is projected
+back onto the source and relaxed tangentially. Pins and `keep_rings` stay
+put.
 
 ## Evaluation
 
