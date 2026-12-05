@@ -14,17 +14,51 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request replaces the older run. Pushes to
+# master and lighting-v3 are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  gate-knockout:
-    runs-on: ${{ vars.GE_RUNNER == 'house' && fromJSON('["self-hosted","house","genos-engine"]') || 'ubuntu-latest' }}
-    timeout-minutes: 45
+  # See the changes job in lint.yml. An empty output runs the job.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      gate_knockout: ${{ steps.affected.outputs.gate_knockout }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: affected
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci-affected.py --event "$EVENT" --base "$BASE" --head "$HEAD" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+  # The job always runs and reports. When the change cannot reach genos-render
+  # or genos-stress the steps are skipped on a GitHub-hosted runner.
+  gate-knockout:
+    needs: changes
+    if: ${{ !cancelled() }}
+    runs-on: ${{ (vars.GE_RUNNER == 'house' && needs.changes.outputs.gate_knockout != 'false') && fromJSON('["self-hosted","house","genos-engine"]') || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    steps:
+      - name: not affected
+        if: ${{ needs.changes.outputs.gate_knockout == 'false' }}
+        run: echo "no changed path reaches genos-render or genos-stress; the knockout gates do not apply"
+      - uses: actions/checkout@v4
+        if: ${{ needs.changes.outputs.gate_knockout != 'false' }}
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ needs.changes.outputs.gate_knockout != 'false' }}
       - name: lavapipe and a headless Weston
+        if: ${{ needs.changes.outputs.gate_knockout != 'false' }}
         run: |
           bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev pkg-config glslc glslang-tools build-essential python3-pip
       - name: presented-frame gates and knockout
+        if: ${{ needs.changes.outputs.gate_knockout != 'false' }}
         run: |
           runtime="${RUNNER_TEMP}/genos-runtime"
           mkdir -p "$runtime"
