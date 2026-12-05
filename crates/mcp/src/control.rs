@@ -99,6 +99,20 @@ pub fn settings_text() -> String {
     }
 }
 
+/// MCP requests seen, counted as each arrives and again as it is answered.
+static ACTIVITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Count a request: a frame loop that idles wakes when this moves.
+pub fn note_activity() {
+    ACTIVITY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many times [`note_activity`] has run.
+#[must_use]
+pub fn activity() -> u64 {
+    ACTIVITY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// True when a client is waiting for a picture. The frame draws one readback.
 pub fn take_shot_request() -> bool {
     let mut state = lock();

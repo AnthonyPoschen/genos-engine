@@ -144,9 +144,24 @@ fn serve_connection(
     shutdown: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     let request = read_request(&mut stream)?;
+    // Every request but the event stream (which waits on the frame loop
+    // rather than asking it for anything) wakes an idle frame loop, as it
+    // arrives and again once answered.
+    let streams = request.method == "GET" && request.path.starts_with("/mcp");
+    if !streams {
+        crate::note_activity();
+    }
+    let served = serve_request(&mut stream, &host, &request, &shutdown);
+    if !streams {
+        crate::note_activity();
+    }
+    served
+}
+
+fn serve_request(stream: &mut TcpStream, host: &Host, request: &Request, shutdown: &AtomicBool) -> std::io::Result<()> {
     if let Some(origin) = header(&request.headers, "origin") {
         if !origin_allowed(origin) {
-            return write_empty(&mut stream, 403, "Forbidden");
+            return write_empty(stream, 403, "Forbidden");
         }
     }
     let path = request
@@ -155,10 +170,10 @@ fn serve_connection(
         .next()
         .unwrap_or(request.path.as_str());
     if path == "/lighting" && request.method == "GET" {
-        return write_text(&mut stream, 200, "OK", &crate::lighting::current());
+        return write_text(stream, 200, "OK", &crate::lighting::current());
     }
     if path == "/settings" && request.method == "GET" {
-        return write_text(&mut stream, 200, "OK", &crate::control::settings_text());
+        return write_text(stream, 200, "OK", &crate::control::settings_text());
     }
     if path == "/settings" && request.method == "POST" {
         let text = if request.body.is_empty() {
@@ -167,39 +182,39 @@ fn serve_connection(
             request.body.clone()
         };
         return match crate::control::post_settings(&text) {
-            Ok(body) => write_text(&mut stream, 200, "OK", &body),
-            Err(body) => write_text(&mut stream, 400, "Bad Request", &body),
+            Ok(body) => write_text(stream, 200, "OK", &body),
+            Err(body) => write_text(stream, 400, "Bad Request", &body),
         };
     }
     if path == "/shot.png" && request.method == "GET" {
         return match crate::control::wait_shot(std::time::Duration::from_secs(2)) {
             Ok(_) => write_bytes(
-                &mut stream,
+                stream,
                 200,
                 "OK",
                 "image/png",
                 &crate::control::shot_bytes(),
             ),
-            Err(body) => write_text(&mut stream, 503, "Service Unavailable", &body),
+            Err(body) => write_text(stream, 503, "Service Unavailable", &body),
         };
     }
     if let Some(name) = path.strip_prefix("/cmd/") {
         if request.method != "POST" && request.method != "GET" {
-            return write_empty(&mut stream, 405, "Method Not Allowed");
+            return write_empty(stream, 405, "Method Not Allowed");
         }
         let args = if request.body.trim().is_empty() {
             crate::json::object([])
         } else {
             match crate::json::parse(&request.body) {
                 Ok(value) => value,
-                Err(err) => return write_text(&mut stream, 400, "Bad Request", &err),
+                Err(err) => return write_text(stream, 400, "Bad Request", &err),
             }
         };
         let timeout = crate::rpc::command_timeout(&args);
         let registered = crate::command::resolve(name).unwrap_or_else(|| name.to_string());
         return match crate::command::call(&registered, args, timeout) {
-            Ok(value) => write_text(&mut stream, 200, "OK", &crate::json::encode(&value)),
-            Err(body) => write_text(&mut stream, 400, "Bad Request", &body),
+            Ok(value) => write_text(stream, 200, "OK", &crate::json::encode(&value)),
+            Err(body) => write_text(stream, 400, "Bad Request", &body),
         };
     }
     if path == "/cmd" && request.method == "GET" {
@@ -207,16 +222,16 @@ fn serve_connection(
             .into_iter()
             .map(|spec| format!("{}: {}", spec.name, spec.description))
             .collect();
-        return write_text(&mut stream, 200, "OK", &(names.join("\n") + "\n"));
+        return write_text(stream, 200, "OK", &(names.join("\n") + "\n"));
     }
     if path != "/mcp" {
-        return write_empty(&mut stream, 404, "Not Found");
+        return write_empty(stream, 404, "Not Found");
     }
     match request.method.as_str() {
-        "POST" => serve_post(&mut stream, &host, &request),
-        "GET" => serve_get(&mut stream, &host, &request, &shutdown),
-        "DELETE" => serve_delete(&mut stream, &host, &request),
-        _ => write_empty(&mut stream, 405, "Method Not Allowed"),
+        "POST" => serve_post(stream, host, request),
+        "GET" => serve_get(stream, host, request, shutdown),
+        "DELETE" => serve_delete(stream, host, request),
+        _ => write_empty(stream, 405, "Method Not Allowed"),
     }
 }
 
