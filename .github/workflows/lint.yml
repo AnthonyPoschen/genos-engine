@@ -174,20 +174,35 @@ jobs:
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
           cargo test --locked -p genos-stress --test noise_gate -- --test-threads=1
 
+  # One job per shard. Every selected test runs in exactly one shard (nextest
+  # hash partition), so a new test needs no list. To change the shard count,
+  # edit the list; the total comes from strategy.job-total.
   unit-tests:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.unit_tests != 'false' }}
     runs-on: ${{ vars.GE_RUNNER == 'house' && fromJSON('["self-hosted","house","genos-engine"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    name: unit-tests (${{ matrix.shard }}/${{ strategy.job-total }})
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: lavapipe and a headless Weston
         run: |
           bash scripts/ci-apt.sh mesa-vulkan-drivers weston libwayland-dev wayland-protocols libxkbcommon-dev libvulkan-dev libx11-dev libxi-dev libxfixes-dev pkg-config glslc glslang-tools spirv-tools libasound2-dev build-essential python3-pip
-      - name: cargo test (affected crates, lavapipe)
+      - name: cargo-nextest 0.9.152
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cargo-nextest.tgz" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-musl.tar.gz
+          echo "521c5f790ed07ee69d0a88403d9d86a8c8ab27977f12fc73f22aa4e7e14a0f71  $RUNNER_TEMP/cargo-nextest.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-nextest.tgz" -C "$RUNNER_TEMP"
+          sudo install -m 755 "$RUNNER_TEMP/cargo-nextest" /usr/local/bin/cargo-nextest
+      - name: cargo nextest (affected crates, lavapipe)
         env:
           GE_AFFECTED_CRATES: ${{ needs.changes.outputs.affected_crates }}
+          GE_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
           runtime="${RUNNER_TEMP}/genos-runtime"
           mkdir -p "$runtime"
@@ -204,7 +219,7 @@ jobs:
           export WAYLAND_DISPLAY=genos-test
           export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
           export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json
-          # The cargo commands live in scripts/ci-unit-tests.sh. "all" (or an
+          # The commands live in scripts/ci-unit-tests.sh. "all" (or an
           # empty value from a failed classifier) is the full suite.
           GE_AFFECTED_CRATES="${GE_AFFECTED_CRATES:-all}" bash scripts/ci-unit-tests.sh
 

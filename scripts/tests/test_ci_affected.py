@@ -38,13 +38,22 @@ CRATES = {
 }
 
 
+# Targets built from a file outside the package's own directory.
+FOREIGN_TARGETS = {
+    "genos-math": ["crates/window/tests/shared_math.rs"],
+}
+
+
 def graph() -> "ci.Graph":
     packages = []
     for name, (directory, deps) in CRATES.items():
+        targets = [{"src_path": f"{WS}/{directory}/src/lib.rs"}]
+        targets += [{"src_path": f"{WS}/{directory}/../../{t}"} for t in FOREIGN_TARGETS.get(name, [])]
         packages.append({
             "name": name,
             "manifest_path": f"{WS}/{directory}/Cargo.toml",
             "dependencies": [{"name": d, "path": f"{WS}/{CRATES[d][0]}"} for d in deps],
+            "targets": targets,
         })
     return ci.Graph(WS, packages)
 
@@ -109,6 +118,12 @@ class Mapping(unittest.TestCase):
         self.assertIn("genos-lighting", out["affected_crates"].split())
         self.assertIn("genos-stress", out["affected_crates"].split())
 
+    def test_a_test_file_another_crate_builds_affects_that_crate(self):
+        out = run("crates/window/tests/shared_math.rs")
+        crates = out["affected_crates"].split()
+        self.assertIn("genos-math", crates)
+        self.assertIn("genos-window", crates)
+
     def test_lint_config_widens_clippy_only(self):
         out = run("lint/lossy-cast-baseline.txt")
         self.assertEqual(out["clippy_packages"], "all")
@@ -133,7 +148,7 @@ class FailSafe(unittest.TestCase):
         for path in (
             ".github/workflows/lint.yml", ".github/workflows/gate-knockout.yml",
             "scripts/ci-apt.sh", "scripts/ci-affected.py", "scripts/ci-gpu-integrity.sh",
-            "scripts/vk-validation-gate.py",
+            "scripts/vk-validation-gate.py", ".config/nextest.toml",
         ):
             with self.subTest(path=path):
                 self.assert_everything(run(path))
@@ -175,35 +190,68 @@ class FailSafe(unittest.TestCase):
 
 
 class UnitTestPlan(unittest.TestCase):
-    def plan(self, affected: str | None) -> list[str]:
+    def plan(self, affected: str | None, shard: str | None = None) -> list[str]:
         env = {**os.environ, "GE_DRY_RUN": "1"}
         env.pop("GE_AFFECTED_CRATES", None)
+        env.pop("GE_SHARD", None)
         if affected is not None:
             env["GE_AFFECTED_CRATES"] = affected
+        if shard is not None:
+            env["GE_SHARD"] = shard
         out = subprocess.run(
             ["bash", str(ROOT / "scripts" / "ci-unit-tests.sh")],
             env=env, text=True, capture_output=True, check=True,
         ).stdout
         return [line[2:] for line in out.splitlines() if line.startswith("+ ")]
 
-    def test_all_runs_the_original_five_commands(self):
+    def test_all_runs_the_workspace_restir_cone_and_doctests(self):
         for affected in (None, "all"):
             lines = self.plan(affected)
-            self.assertEqual(len(lines), 5, lines)
-            self.assertIn("--workspace --exclude genos-render --exclude genos-stress --exclude genos-debug --exclude genos-restir-ref", lines[0])
-            self.assertIn("-p genos-render --test cone_stability --test cone_specular", lines[4])
+            self.assertEqual(len(lines), 4, lines)
+            self.assertIn("--partition hash:1/1", lines[0])
+            self.assertIn("--workspace -E", lines[0])
+            self.assertIn("--cargo-profile release -p genos-restir-ref", lines[1])
+            self.assertIn("binary(=cone_stability)", lines[2])
+            self.assertIn("cargo test --locked --doc --workspace --exclude genos-render", lines[3])
+
+    def test_every_shard_runs_the_same_suite_with_its_own_partition(self):
+        for index in (1, 2, 3):
+            lines = self.plan("all", f"{index}/3")
+            nextest = [line for line in lines if line.startswith("cargo nextest")]
+            self.assertEqual(len(nextest), 3, lines)
+            for line in nextest:
+                self.assertIn(f"--partition hash:{index}/3", line)
+            doctests = [line for line in lines if "--doc" in line]
+            self.assertEqual(len(doctests), 1 if index == 1 else 0, lines)
+
+    def test_a_bad_shard_is_refused(self):
+        for shard in ("4/3", "0/3", "1", "a/b"):
+            with self.subTest(shard=shard):
+                env = {**os.environ, "GE_DRY_RUN": "1", "GE_SHARD": shard}
+                proc = subprocess.run(
+                    ["bash", str(ROOT / "scripts" / "ci-unit-tests.sh")],
+                    env=env, text=True, capture_output=True,
+                )
+                self.assertEqual(proc.returncode, 2, proc.stdout)
 
     def test_mesh_only_runs_no_gpu_test(self):
         lines = self.plan("genos-meshkernel genos-scene-program")
-        self.assertEqual(len(lines), 1, lines)
-        self.assertIn("-p genos-meshkernel -p genos-scene-program", lines[0])
-        self.assertNotIn("render", lines[0])
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("-p genos-meshkernel -p genos-scene-program -E", lines[0])
+        self.assertIn("cargo test --locked --doc -p genos-meshkernel -p genos-scene-program", lines[1])
+        self.assertNotIn("-p genos-render", "\n".join(lines))
 
     def test_render_runs_its_goldens_and_not_stress_tests(self):
         joined = "\n".join(self.plan("genos-render"))
-        self.assertIn("--test cone_stability", joined)
-        self.assertIn("--test instance_stride", joined)
+        self.assertIn("binary(=cone_stability)", joined)
+        self.assertIn("binary(=instance_stride)", joined)
+        self.assertNotIn("--doc", joined)
+
+    def test_noise_gate_and_the_debug_fog_copies_are_not_run_here(self):
+        # noise-gate is its own required job; genos-fog-ref builds the fog tests.
+        joined = "\n".join(self.plan("all"))
         self.assertNotIn("noise_gate", joined)
+        self.assertNotIn("fog_", joined)
 
     def test_nothing_affected_runs_nothing(self):
         self.assertEqual(self.plan("none"), [])

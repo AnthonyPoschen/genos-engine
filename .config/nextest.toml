@@ -1,0 +1,12 @@
+# cargo-nextest profiles. The unit-tests CI job (scripts/ci-unit-tests.sh)
+# runs the `ci` profile, one shard per runner.
+
+[profile.ci]
+# One test process at a time: many tests open a lavapipe device, and a house
+# pod has 16 GiB. Shards give the parallelism instead.
+test-threads = 1
+fail-fast = false
+# Name every test that runs for a minute or more, so the shard balance and the
+# slow tests stay visible in the job log.
+slow-timeout = { period = "60s" }
+final-status-level = "slow"
