@@ -37,8 +37,15 @@ mod knife;
 mod layer_slide;
 mod outline_patch;
 pub mod trace;
+pub mod edge_snap;
 pub mod feature_lines;
+pub mod outer_skin;
+pub mod bitmap_font;
+pub mod contour_deviation;
 pub mod outline_fit;
+pub mod subject;
+pub mod knife_project;
+pub mod poles;
 pub use outline_patch::{Inner, OutlinePatch};
 pub use layer_slide::Layer;
 pub use knife::Groove;
@@ -115,6 +122,8 @@ pub struct Mesh {
     pub regions: BTreeMap<String, regions::Region>,
     /// Edges that carry a crease on purpose (`features`).
     pub feature_lines: BTreeSet<[u64; 2]>,
+    /// The one subject the model is built from, and its primary reference.
+    pub subject: Option<subject::Subject>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -167,6 +176,7 @@ impl Mesh {
             current_checkpoint: None,
             regions: BTreeMap::new(),
             feature_lines: BTreeSet::new(),
+            subject: None,
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
             multires: None,

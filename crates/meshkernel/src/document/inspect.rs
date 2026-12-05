@@ -181,32 +181,35 @@ pub(super) fn fit_faces(mesh: &Mesh, command: &Value) -> Result<std::collections
         mesh.selection.faces.clone()
     };
     if faces.is_empty() {
-        return Err("outline_fit needs faces: select the feature's faces or name a part".into());
+        return Err("the feature needs faces: select them or name a part".into());
     }
     Ok(faces)
 }
 
 pub(super) fn outline_fit_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "region", "outline", "mirror", "part", "radius", "grid", "png", "size", "yaw", "pitch", "center"])?;
+    only(command, &["command", "region", "outline", "mirror", "part", "visible", "strict", "radius", "grid", "png", "size", "yaw", "pitch", "center"])?;
     let traced = traced_points(mesh, command)?;
     let region = command.get("region").and_then(Value::as_str).and_then(|n| mesh.regions.get(n));
     let radius = region.map_or(number(command, "radius", 0.1)?, |r| r.radius);
-    let faces = fit_faces(mesh, command)?;
+    let mut faces = fit_faces(mesh, command)?;
+    if command.get("visible").and_then(Value::as_bool) == Some(true) {
+        faces = mesh.visible_faces(&traced.camera, &faces);
+    }
+    // A selection that is the lasso of this very outline fits it by
+    // construction: the number says nothing about the mesh.
+    let lassoed = mesh.lasso_faces(&traced.camera, &traced.outline);
+    let shared = faces.intersection(&lassoed).count();
+    let union = faces.union(&lassoed).count().max(1);
+    let circular = command.get("part").is_none() && shared * 10 >= union * 9;
+    if circular && command.get("strict").and_then(Value::as_bool) == Some(true) {
+        return Err("the selected faces are the lasso of this same outline, so the fit is circular: fit a part (`part`, with `visible` for what shows) or faces picked another way".into());
+    }
     let grid = usize::try_from(count(command, "grid", 256)?).unwrap_or(256);
     let fit = mesh.outline_fit(&traced.camera, radius, &traced.outline, &faces, grid)?;
     let mut written = Value::Null;
     if let Some(path) = command.get("png").and_then(Value::as_str) {
         let region = region.ok_or("png needs a region")?;
-        let spec = crate::regions::Focus {
-            center: region.center,
-            radius: region.radius,
-            yaw: region.yaw,
-            pitch: region.pitch,
-            size: usize::try_from(count(command, "size", 400)?).unwrap_or(400).clamp(64, 1024),
-            isolate: true,
-            reference: region.reference.clone(),
-            crop: region.crop,
-        };
+        let spec = region_focus(region, usize::try_from(count(command, "size", 400)?).unwrap_or(400));
         let mut lines = vec![(traced.outline.clone(), true, [255, 40, 40])];
         lines.extend(mesh.faces_outline(&traced.camera, &faces).into_iter().map(|s| (s.to_vec(), false, [40, 220, 255])));
         std::fs::write(path, mesh.focus_png_marked(&spec, &lines)?).map_err(|e| format!("could not write {path}: {e}"))?;
@@ -222,6 +225,430 @@ pub(super) fn outline_fit_command(mesh: &Mesh, command: &Value) -> Result<Value,
         ("mesh_box", four(fit.mesh_box)),
         ("reference_box", four(fit.reference_box)),
         ("faces", size(faces.len())),
+        ("circular", Value::Bool(circular)),
+        (
+            "warning",
+            if circular {
+                string("CIRCULAR: the selected faces are the lasso of this same outline, so this fit says nothing about the mesh; fit a part (`part`, with `visible` for what shows) or faces picked another way")
+            } else {
+                Value::Null
+            },
+        ),
+        ("png", written),
+    ]))
+}
+
+/// A view point `[right, up]` in `camera` as a world point on the plane
+/// through the region's centre facing the view.
+pub(super) fn view_to_world(camera: &crate::shade::Camera, at: [f64; 2]) -> [f64; 3] {
+    let (right, up, _) = camera.axes();
+    [0, 1, 2].map(|k| camera.center[k] + right[k] * at[0] + up[k] * at[1])
+}
+
+pub(super) fn world_to_view(camera: &crate::shade::Camera, p: [f64; 3]) -> [f64; 2] {
+    let (right, up, _) = camera.axes();
+    let d = crate::vec3::sub(p, camera.center);
+    [crate::vec3::dot(d, right), crate::vec3::dot(d, up)]
+}
+
+/// Landmarks named on a region's reference, in the image's own pixels, and
+/// the conversion between those pixels and the region's view and world.
+/// `landmark_set` (one `name` and `pixel`, or `landmarks` as a map of name to
+/// pixel), `landmark_get`, `landmark_clear` (a `name`, or all),
+/// `pixel_to_world` (`points` as pixels) and `world_to_pixel` (`points` as
+/// world positions). World positions are on the plane through the region's
+/// centre that faces the view: a pixel has no depth.
+pub(super) fn landmark_command(mesh: &mut Mesh, which: &str, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "region", "name", "pixel", "landmarks", "points"])?;
+    let region_name = text(command, "region")?.to_owned();
+    let region = mesh.regions.get(&region_name).cloned().ok_or_else(|| format!("no region {region_name}"))?;
+    let path = region.reference.as_deref().ok_or_else(|| format!("region {region_name} has no reference image"))?;
+    let dims = crate::trace::image_size(path)?;
+    let camera = crate::shade::Camera { yaw: region.yaw, pitch: region.pitch, center: region.center, extent: region.radius };
+    let pair = |v: &Value, what: &str| -> Result<[f64; 2], String> {
+        match v.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).as_deref() {
+            Some(&[x, y]) => Ok([x, y]),
+            _ => Err(format!("{what} is [x, y] in the reference's pixels")),
+        }
+    };
+    let describe = |name: &str, pixel: [f64; 2]| {
+        let view = crate::trace::pixel_to_view(&region, dims, pixel);
+        object([
+            ("name", string(name)),
+            ("pixel", array(vec![float(pixel[0]), float(pixel[1])])),
+            ("view", array(vec![float(view[0]), float(view[1])])),
+            ("world", array(view_to_world(&camera, view).iter().map(|c| float(*c)).collect())),
+        ])
+    };
+    match which {
+        "landmark_set" => {
+            let mut given: Vec<(String, [f64; 2])> = Vec::new();
+            if let Some(pairs) = command.get("landmarks") {
+                let Value::Object(pairs) = pairs else { return Err("landmarks is a map of name to [x, y] pixels".into()) };
+                for (n, p) in pairs {
+                    given.push((n.clone(), pair(p, n)?));
+                }
+            }
+            if let Some(n) = command.get("name").and_then(Value::as_str) {
+                given.push((n.to_owned(), pair(command.get("pixel").ok_or("landmark_set with a name needs pixel")?, n)?));
+            }
+            if given.is_empty() {
+                return Err("landmark_set needs name and pixel, or landmarks".into());
+            }
+            let entry = mesh.regions.get_mut(&region_name).ok_or("region vanished")?;
+            for (n, p) in &given {
+                entry.landmarks.insert(n.clone(), *p);
+            }
+            Ok(object([("landmarks", array(given.iter().map(|(n, p)| describe(n, *p)).collect())), ("count", size(entry.landmarks.len()))]))
+        }
+        "landmark_get" => Ok(object([("landmarks", array(region.landmarks.iter().map(|(n, p)| describe(n, *p)).collect()))])),
+        "landmark_clear" => {
+            let entry = mesh.regions.get_mut(&region_name).ok_or("region vanished")?;
+            match command.get("name").and_then(Value::as_str) {
+                Some(n) => {
+                    entry.landmarks.remove(n).ok_or_else(|| format!("no landmark {n}"))?;
+                }
+                None => entry.landmarks.clear(),
+            }
+            Ok(object([("count", size(entry.landmarks.len()))]))
+        }
+        "pixel_to_world" => {
+            let points = command.get("points").and_then(Value::as_array).ok_or("pixel_to_world needs points as [x, y] pixels")?;
+            let mut out = Vec::new();
+            for p in points {
+                let pixel = pair(p, "a point")?;
+                let view = crate::trace::pixel_to_view(&region, dims, pixel);
+                out.push(object([("view", array(vec![float(view[0]), float(view[1])])), ("world", array(view_to_world(&camera, view).iter().map(|c| float(*c)).collect()))]));
+            }
+            Ok(object([("points", array(out))]))
+        }
+        _ => {
+            let points = command.get("points").and_then(Value::as_array).ok_or("world_to_pixel needs points as [x, y, z] world positions")?;
+            let mut out = Vec::new();
+            for p in points {
+                let w: Vec<f64> = p.as_array().map_or_default(|a| a.iter().filter_map(Value::as_f64).collect());
+                let [x, y, z] = w[..] else { return Err("a world point is [x, y, z]".into()) };
+                let view = world_to_view(&camera, [x, y, z]);
+                let pixel = crate::trace::view_to_pixel(&region, dims, view);
+                out.push(object([("view", array(vec![float(view[0]), float(view[1])])), ("pixel", array(vec![float(pixel[0]), float(pixel[1])]))]));
+            }
+            Ok(object([("points", array(out))]))
+        }
+    }
+}
+
+/// A list of `[min right, min up, max right, max up]` boxes under `key`.
+pub(super) fn view_boxes(command: &Value, key: &str) -> Result<Vec<[f64; 4]>, String> {
+    let Some(list) = command.get(key) else { return Ok(Vec::new()) };
+    list.as_array()
+        .ok_or_else(|| format!("{key} is a list of [min right, min up, max right, max up] boxes"))?
+        .iter()
+        .map(|b| match b.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect::<Vec<_>>()).as_deref() {
+            Some(&[a, b, c, d]) => Ok([a, b, c, d]),
+            _ => Err(format!("each {key} box is [min right, min up, max right, max up]")),
+        })
+        .collect()
+}
+
+/// `outline_deviation`: the signed distance from the reference outline to
+/// the mesh silhouette along the whole contour, in named spans, so the reply
+/// says which part of the mesh is off and which way. Overlap is a second
+/// number only: it is not a form gate.
+#[expect(clippy::too_many_lines, reason = "one command: options in, report and overlay out")]
+pub(super) fn outline_deviation_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(
+        command,
+        &[
+            "command", "region", "outline", "mirror", "part", "visible", "all", "radius", "grid", "step", "reach", "ignore", "spans", "tolerance", "top",
+            "vertices", "vertex_reach", "landmarks", "landmark_reach", "unit", "unit_scale", "png", "size", "yaw", "pitch", "center",
+        ],
+    )?;
+    let traced = traced_points(mesh, command)?;
+    let region = command.get("region").and_then(Value::as_str).and_then(|n| mesh.regions.get(n));
+    let radius = region.map_or(number(command, "radius", 0.1)?, |r| r.radius);
+    let mut faces = if command.get("all").and_then(Value::as_bool) == Some(true) { mesh.model.faces.keys().copied().collect() } else { fit_faces(mesh, command)? };
+    if command.get("visible").and_then(Value::as_bool) == Some(true) {
+        faces = mesh.visible_faces(&traced.camera, &faces);
+    }
+    let (right, up, _) = traced.camera.axes();
+    let mut spans = Vec::new();
+    for item in command.get("spans").and_then(Value::as_array).map_or(&[][..], |a| a) {
+        let name = item.get("name").and_then(Value::as_str).ok_or("each span needs a name")?;
+        let boxed = if let Some(b) = item.get("box") {
+            view_boxes(&object([("b", array(vec![b.clone()]))]), "b")?.first().copied().ok_or("a span box is [min right, min up, max right, max up]")?
+        } else if let Some(r) = item.get("region").and_then(Value::as_str) {
+            let r = mesh.regions.get(r).ok_or_else(|| format!("no region {r}"))?;
+            let d = crate::vec3::sub(r.center, traced.camera.center);
+            let c = [crate::vec3::dot(d, right), crate::vec3::dot(d, up)];
+            [c[0] - r.radius, c[1] - r.radius, c[0] + r.radius, c[1] + r.radius]
+        } else {
+            return Err(format!("span {name} needs a box or a region"));
+        };
+        spans.push((name.to_owned(), boxed));
+    }
+    // Landmarks named on the region's reference name the spans, unless told not to.
+    let mut landmarks: Vec<(String, [f64; 2])> = Vec::new();
+    if command.get("landmarks").and_then(Value::as_bool) != Some(false) {
+        if let Some((r, path)) = region.and_then(|r| r.reference.as_deref().map(|p| (r, p))) {
+            if !r.landmarks.is_empty() {
+                let dims = crate::trace::image_size(path)?;
+                landmarks = r.landmarks.iter().map(|(n, p)| (n.clone(), crate::trace::pixel_to_view(r, dims, *p))).collect();
+            }
+        }
+    }
+    let grid = usize::try_from(count(command, "grid", 768)?).unwrap_or(768);
+    let scale = number(command, "unit_scale", 1000.0)?;
+    let options = crate::contour_deviation::Options {
+        grid,
+        step: number(command, "step", radius / 150.0)?,
+        reach: number(command, "reach", radius * 0.4)?,
+        ignore: view_boxes(command, "ignore")?,
+        spans,
+        landmarks,
+        landmark_reach: number(command, "landmark_reach", radius * 0.12)?,
+        vertex_reach: number(command, "vertex_reach", radius / 40.0)?,
+        scale,
+        unit: command.get("unit").and_then(Value::as_str).unwrap_or("mm").to_owned(),
+    };
+    let report = mesh.contour_deviation(&traced.camera, radius, &traced.outline, &faces, &options)?;
+    let tolerance = number(command, "tolerance", 0.0)?;
+    let pass = if tolerance > 0.0 { Value::Bool(report.p95 <= tolerance && report.max <= tolerance * 2.0) } else { Value::Null };
+    let top = usize::try_from(count(command, "top", 8)?).unwrap_or(8);
+    let with_vertices = command.get("vertices").and_then(Value::as_bool) == Some(true);
+    let id = |v: u64| size(usize::try_from(v).unwrap_or(0));
+    let span_json = |s: &crate::contour_deviation::SpanReport, rank: usize| {
+        let mut fields = vec![
+            ("rank", size(rank + 1)),
+            ("span", string(&s.name)),
+            ("says", string(&s.says)),
+            ("worst", float(s.worst * scale)),
+            ("mean", float(s.mean * scale)),
+            ("samples", size(s.samples)),
+            ("arc", float(s.arc * scale)),
+            ("centre", array(vec![float(s.centre[0] * scale), float(s.centre[1] * scale)])),
+            ("worst_at", array(vec![float(s.worst_at[0] * scale), float(s.worst_at[1] * scale)])),
+            ("anchor", array(vec![float(s.anchor[0] * scale), float(s.anchor[1] * scale)])),
+            ("extent", array(s.extent.iter().map(|v| float(*v * scale)).collect())),
+            ("capped", size(s.capped)),
+            ("vertex_count", size(s.vertices.len())),
+        ];
+        if with_vertices {
+            fields.push(("vertices", array(s.vertices.iter().take(400).map(|v| id(*v)).collect())));
+        }
+        genos_json::Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    };
+    let mut written = Value::Null;
+    if let Some(path) = command.get("png").and_then(Value::as_str) {
+        let region = region.ok_or("png needs a region")?;
+        let side_px = usize::try_from(count(command, "size", 600)?).unwrap_or(600).clamp(64, 1024);
+        let spec = region_focus(region, side_px);
+        let scale_px = 2;
+        let full = tolerance.max(options.reach / 12.0) * 3.0;
+        let mut lines: Vec<crate::regions::Mark> = Vec::new();
+        for pair in report.samples.windows(2) {
+            let (Some(d), Some(_)) = (pair[0].deviation, pair[1].deviation) else { continue };
+            let heat = (d.abs() / full).clamp(0.0, 1.0);
+            let fade = |k: f64| (0..=255_u8).rev().find(|v| f64::from(*v) <= k * 255.0).unwrap_or(0);
+            let colour = if d.abs() <= tolerance.max(options.reach / 60.0) {
+                [0, 200, 60]
+            } else if d >= 0.0 {
+                [255, fade(0.85 * (1.0 - heat)), 0]
+            } else {
+                [fade(0.6 * (1.0 - heat)), fade(0.85 * (1.0 - heat)), 255]
+            };
+            lines.push((vec![pair[0].point, pair[1].point], false, colour));
+        }
+        let edge = |s: &crate::contour_deviation::Sample| s.deviation.filter(|_| !s.capped).map(|t| [s.point[0] + s.normal[0] * t, s.point[1] + s.normal[1] * t]);
+        let mut edge_lines: Vec<crate::regions::Mark> = Vec::new();
+        for pair in report.samples.windows(2) {
+            if let (Some(a), Some(b)) = (edge(&pair[0]), edge(&pair[1])) {
+                edge_lines.push((vec![a, b], false, [255, 255, 255]));
+            }
+        }
+        // An arrow from where the mesh edge is to where the reference is: the
+        // way the mesh must move. With no mesh edge in reach it points in from
+        // the outline.
+        let mut arrows: Vec<crate::regions::Mark> = Vec::new();
+        let mut labels: Vec<crate::regions::Label> = Vec::new();
+        let view_per_px = 2.0 * radius / f64::from(u32::try_from(side_px).unwrap_or(1));
+        let mut placed: Vec<[f64; 4]> = Vec::new();
+        let width_view = |text: &str| {
+            let [w, _] = crate::bitmap_font::text_size(text, scale_px);
+            f64::from(u32::try_from(w).unwrap_or(0)) / f64::from(u32::try_from(side_px).unwrap_or(1)) * 2.0 * radius
+        };
+        for (k, s) in report.spans.iter().take(top.min(9)).enumerate() {
+            let capped = s.capped > 0 && s.worst.abs() >= options.reach * 0.999;
+            let tip = s.anchor;
+            let tail = if capped {
+                let away = if s.worst < 0.0 { -1.0 } else { 1.0 };
+                [tip[0] + s.anchor_normal[0] * away * radius * 0.2, tip[1] + s.anchor_normal[1] * away * radius * 0.2]
+            } else {
+                s.worst_at
+            };
+            let shaft = [tip[0] - tail[0], tip[1] - tail[1]];
+            let len = shaft[0].hypot(shaft[1]).max(1e-9);
+            let (ux, uy) = (shaft[0] / len, shaft[1] / len);
+            let head = (len * 0.35).clamp(radius * 0.02, radius * 0.05);
+            let rot = |a: f64| [tip[0] - head * (ux * a.cos() - uy * a.sin()), tip[1] - head * (ux * a.sin() + uy * a.cos())];
+            arrows.push((vec![tail, tip], false, [255, 230, 0]));
+            arrows.push((vec![rot(0.5), tip, rot(-0.5)], false, [255, 230, 0]));
+            let value = if capped { format!(">{:.0}", options.reach * scale) } else { format!("{:+.0}", s.worst * scale) };
+            let text = format!("{} {} {value}", k + 1, s.name);
+            let out = [s.anchor_normal[0] * radius * 0.06, s.anchor_normal[1] * radius * 0.06];
+            let mut at = [tip[0] + out[0], tip[1] + out[1]];
+            if s.anchor_normal[0] < 0.0 {
+                at[0] -= width_view(&text);
+            }
+            // Keep labels from sitting on one another: move a label along the
+            // height until it is clear of those placed before it, and join it to
+            // its anchor with a thin line so it still points at its own arc.
+            let (w, h) = (width_view(&text), view_per_px * 7.0 * f64::from(u32::try_from(scale_px).unwrap_or(2)));
+            let gap = h * 0.4;
+            let mut tries: u32 = 0;
+            while tries < 40 && placed.iter().any(|p: &[f64; 4]| at[0] < p[2] && at[0] + w > p[0] && at[1] - h < p[3] && at[1] > p[1]) {
+                tries += 1;
+                let sign = if tries.is_multiple_of(2) { 1.0 } else { -1.0 };
+                at[1] += sign * (h + gap) * f64::from(tries.div_ceil(2));
+            }
+            placed.push([at[0], at[1] - h, at[0] + w, at[1]]);
+            arrows.push((vec![tip, [at[0] + if s.anchor_normal[0] < 0.0 { w } else { 0.0 }, at[1] - h * 0.5]], false, [255, 230, 0]));
+            labels.push(crate::regions::Label { text, at, colour: [255, 230, 0], scale: scale_px });
+        }
+        let mut all = lines;
+        all.extend(edge_lines);
+        all.extend(arrows);
+        std::fs::write(path, mesh.focus_png_annotated(&spec, &all, 1, &labels)?).map_err(|e| format!("could not write {path}: {e}"))?;
+        written = string(path);
+    }
+    let fit = mesh.outline_fit(&traced.camera, radius, &traced.outline, &faces, grid.min(1024))?;
+    Ok(object([
+        ("p95", float(report.p95 * scale)),
+        ("max", float(report.max * scale)),
+        ("mean_abs", float(report.mean_abs * scale)),
+        ("unit", string(&options.unit)),
+        ("tolerance", if tolerance > 0.0 { float(tolerance * scale) } else { Value::Null }),
+        ("pass", pass),
+        ("scored_samples", size(report.scored)),
+        ("ignored_samples", size(report.ignored)),
+        ("scored_arc", float((report.arc_total - report.arc_ignored) * scale)),
+        ("ignored_arc", float(report.arc_ignored * scale)),
+        ("ignore", array(options.ignore.iter().map(|b| array(b.iter().map(|v| float(*v)).collect())).collect())),
+        ("worst_spans", array(report.spans.iter().take(top).enumerate().map(|(k, s)| span_json(s, k)).collect())),
+        ("spans", size(report.spans.len())),
+        ("iou_secondary", float(fit.iou)),
+        ("note", string("iou_secondary is overlap only and is not a form gate: a smooth blob can overlap well while a nose, brow or chin is missing; read worst_spans")),
+        ("png", written),
+    ]))
+}
+
+/// `pole_report`: poles near the border of the selected faces (or a part),
+/// and whether the rings stepped out and in from the border keep its shape.
+pub(super) fn pole_report_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "region", "part", "rings", "reach", "limit", "border", "outline", "mirror", "yaw", "pitch", "center", "png", "size"])?;
+    let faces = fit_faces(mesh, command)?;
+    let rings = usize::try_from(count(command, "rings", 4)?).unwrap_or(4).min(20);
+    let reference = match command.get("border").and_then(Value::as_str).unwrap_or("selection") {
+        "selection" if command.get("outline").is_none() => crate::poles::Border::Selection,
+        "selection" | "outline" => {
+            if command.get("outline").is_none() {
+                return Err("border outline needs an outline: the feature's border in the region reference's pixels (with region), or view offsets (with yaw, pitch, center)".into());
+            }
+            let traced = traced_points(mesh, command)?;
+            crate::poles::Border::Outline { camera: traced.camera, points: traced.outline }
+        }
+        "features" => crate::poles::Border::Edges(mesh.feature_lines.iter().copied().collect()),
+        other => return Err(format!("border is selection, features or outline, not {other}")),
+    };
+    let report = mesh.pole_report(&faces, rings, number(command, "reach", 6.0)?, &reference)?;
+    let mut written = Value::Null;
+    if let Some(path) = command.get("png").and_then(Value::as_str) {
+        let name = text(command, "region")?;
+        let region = mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?;
+        let camera = crate::shade::Camera { yaw: region.yaw, pitch: region.pitch, center: region.center, extent: region.radius };
+        let spec = region_focus(region, usize::try_from(count(command, "size", 600)?).unwrap_or(600));
+        std::fs::write(path, mesh.focus_png_marked(&spec, &mesh.pole_marks(&camera, &report))?).map_err(|e| format!("could not write {path}: {e}"))?;
+        written = string(path);
+    }
+    let id = |v: u64| size(usize::try_from(v).unwrap_or(0));
+    let limit = usize::try_from(count(command, "limit", 40)?).unwrap_or(40);
+    let poles = report.poles.iter().take(limit).map(|p| {
+        object([
+            ("vertex", id(p.vertex)),
+            ("position", array(p.position.iter().map(|c| float(*c)).collect())),
+            ("valence", size(p.valence)),
+            ("border_distance", float(p.border_distance)),
+            ("on_border", Value::Bool(p.on_border)),
+            ("inside", Value::Bool(p.inside)),
+        ])
+    });
+    let rings_out = report.rings.iter().map(|r| {
+        object([
+            ("step", float(f64::from(i32::try_from(r.step).unwrap_or(0)))),
+            ("loops", size(r.loops)),
+            ("edges", size(r.edges.len())),
+            ("pinched", size(r.pinched)),
+            ("poles_on", array(r.poles_on.iter().map(|v| id(*v)).collect())),
+        ])
+    });
+    Ok(object([
+        ("border_edges", size(report.border.len())),
+        ("border_loops", size(report.border_loops)),
+        ("mean_edge", float(report.mean_edge)),
+        ("poles_on_border", size(report.poles.iter().filter(|p| p.on_border).count())),
+        ("poles_in_reach", size(report.poles.len())),
+        ("poles", array(poles.collect())),
+        ("rings", array(rings_out.collect())),
+        ("non_quads", size(report.non_quads)),
+        ("circles", Value::Bool(report.circles)),
+        ("png", written),
+    ]))
+}
+
+/// A focus of `region` itself, isolated, beside its reference, `size` wide.
+pub(super) fn region_focus(region: &crate::regions::Region, size: usize) -> crate::regions::Focus {
+    crate::regions::Focus {
+        center: region.center,
+        radius: region.radius,
+        yaw: region.yaw,
+        pitch: region.pitch,
+        size: size.clamp(64, 1024),
+        isolate: true,
+        reference: region.reference.clone(),
+        crop: region.crop,
+    }
+}
+
+/// Snap a rough outline picked on a region's reference to the strongest
+/// edges in the picture. Points in, points out, in the image's own pixels,
+/// so the result goes straight into `outline_trace`, `outline_patch`,
+/// `outline_fit` or `select by outline`.
+pub(super) fn outline_snap_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "region", "points", "search", "closed", "png", "size"])?;
+    let name = text(command, "region")?;
+    let region = mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?;
+    let path = region.reference.as_deref().ok_or_else(|| format!("region {name} has no reference image"))?;
+    let image = genos_load::decode_image(&std::fs::read(path).map_err(|e| format!("could not read {path}: {e}"))?).map_err(|e| format!("{path}: {e:?}"))?;
+    let rough = view_points(command, "points")?;
+    let closed = command.get("closed").and_then(Value::as_bool) == Some(true);
+    let snapped = crate::edge_snap::snap_to_edges(&image, &rough, number(command, "search", 12.0)?, closed)?;
+    let mut written = Value::Null;
+    if let Some(file) = command.get("png").and_then(Value::as_str) {
+        let size = [f64::from(image.width), f64::from(image.height)];
+        let view = |pts: Vec<[f64; 2]>| pts.into_iter().map(|p| crate::trace::pixel_to_view(region, size, p)).collect::<Vec<_>>();
+        let lines = vec![
+            (view(rough.clone()), closed, [255, 220, 40]),
+            (view(snapped.iter().map(|s| s.point).collect()), closed, [255, 40, 40]),
+        ];
+        let spec = region_focus(region, usize::try_from(count(command, "size", 600)?).unwrap_or(600));
+        std::fs::write(file, mesh.focus_png_marked(&spec, &lines)?).map_err(|e| format!("could not write {file}: {e}"))?;
+        written = string(file);
+    }
+    let pair = |p: [f64; 2]| array(vec![float(p[0]), float(p[1])]);
+    Ok(object([
+        ("points", array(snapped.iter().map(|s| pair(s.point)).collect())),
+        ("shifts", array(snapped.iter().map(|s| float(s.shift)).collect())),
+        ("strengths", array(snapped.iter().map(|s| float(s.strength)).collect())),
+        ("snapped", size(snapped.iter().filter(|s| s.strength > 0.0).count())),
         ("png", written),
     ]))
 }
@@ -234,16 +661,7 @@ pub(super) fn outline_trace_command(mesh: &Mesh, command: &Value) -> Result<Valu
     if let Some(path) = command.get("png").and_then(Value::as_str) {
         let name = text(command, "region")?;
         let region = mesh.regions.get(name).ok_or_else(|| format!("no region {name}"))?;
-        let spec = crate::regions::Focus {
-            center: region.center,
-            radius: region.radius,
-            yaw: region.yaw,
-            pitch: region.pitch,
-            size: usize::try_from(count(command, "size", 400)?).unwrap_or(400).clamp(64, 1024),
-            isolate: true,
-            reference: region.reference.clone(),
-            crop: region.crop,
-        };
+        let spec = region_focus(region, usize::try_from(count(command, "size", 400)?).unwrap_or(400));
         let mut lines = vec![(traced.outline.clone(), true, [255, 40, 40])];
         if let Some(p) = &traced.parting {
             lines.push((p.clone(), false, [255, 40, 40]));

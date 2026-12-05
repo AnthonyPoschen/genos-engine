@@ -245,6 +245,45 @@ pub(super) fn pivot_of(command: &Value) -> Result<crate::select::Pivot, String> 
     }
 }
 
+/// Read `follow`: a strength (0 to 1, or `true` for 1), or an object with
+/// `strength`, `min_dot`, `rings` and `exclude` (a saved selection or part
+/// name whose vertices neither snap nor serve as targets).
+pub(super) fn follow_of(mesh: &Mesh, command: &Value) -> Result<Option<crate::deform_ops::Follow>, String> {
+    let mut follow = crate::deform_ops::Follow::default();
+    match command.get("follow") {
+        None | Some(Value::Bool(false)) => return Ok(None),
+        Some(Value::Bool(true)) => {}
+        Some(Value::Number(_)) => follow.strength = number(command, "follow", 1.0)?,
+        Some(spec @ Value::Object(_)) => {
+            only(spec, &["strength", "min_dot", "rings", "exclude"])?;
+            follow.strength = number(spec, "strength", follow.strength)?;
+            follow.min_dot = number(spec, "min_dot", follow.min_dot)?;
+            follow.rings = usize::try_from(count(spec, "rings", 8)?).unwrap_or(8);
+            if let Some(name) = spec.get("exclude").and_then(Value::as_str) {
+                follow.exclude = if let Some(saved) = mesh.saved_selections.get(name) {
+                    saved.vertices.clone()
+                } else {
+                    mesh.part_vertices(name, true).map_err(|_| format!("follow exclude {name} is neither a saved selection nor a part"))?
+                };
+            }
+        }
+        Some(_) => return Err("follow is a strength, true, or an object".into()),
+    }
+    Ok(Some(follow))
+}
+
+/// Run a selection transform; with `follow`, carry what it moved back onto
+/// the surface as it was before, locally and facing the same way.
+pub(super) fn followed(mesh: &mut Mesh, command: &Value, op: impl FnOnce(&mut Mesh) -> Result<(), String>) -> Result<(), String> {
+    let follow = follow_of(mesh, command)?;
+    let before = follow.as_ref().map(|_| mesh.model.vertices.clone());
+    op(mesh)?;
+    if let (Some(follow), Some(before)) = (follow, before) {
+        mesh.follow_surface(&before.into_iter().collect(), &follow)?;
+    }
+    Ok(())
+}
+
 pub(super) fn proportional_of(command: &Value) -> Result<Option<crate::select::Proportional>, String> {
     let Some(p) = command.get("proportional") else {
         return Ok(None);

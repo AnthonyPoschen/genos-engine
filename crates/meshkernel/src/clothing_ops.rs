@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::select::Mode;
-use crate::vec3::{add, newell, scale, sub, unit, V3};
+use crate::vec3::{add, length, newell, scale, sub, unit, V3};
 use crate::{Change, Mesh};
 
 /// How [`Mesh::smooth_selection_as`] smooths.
@@ -136,19 +136,52 @@ impl Mesh {
     /// Move each selected vertex `distance` along its normal, as Blender's
     /// Shrink/Fatten (Alt S): positive grows the surface outward.
     ///
+    /// With `proportional`, vertices within its radius of the selection move
+    /// too, each along its own normal by `distance` times the falloff
+    /// weight (and its paint freedom), so the push fades into the
+    /// surroundings instead of leaving a hard step at the selection edge.
+    ///
     /// # Errors
-    /// Nothing is selected or the distance is not finite.
-    pub fn shrink_fatten(&mut self, distance: f64) -> Result<(), String> {
+    /// Nothing is selected, the distance is not finite, or the radius is
+    /// not above zero.
+    pub fn shrink_fatten(
+        &mut self,
+        distance: f64,
+        proportional: Option<crate::select::Proportional>,
+    ) -> Result<(), String> {
         if !distance.is_finite() {
             return Err("the distance is finite".into());
         }
         if self.selection.vertices.is_empty() {
             return Err("nothing is selected".into());
         }
-        let normals = self.normals_at(&self.selection.vertices.clone());
+        let mut moving: BTreeMap<u64, f64> = self.selection.vertices.iter().map(|v| (*v, 1.0)).collect();
+        if let Some(prop) = proportional {
+            if prop.radius.is_nan() || prop.radius <= 0.0 {
+                return Err("the proportional radius is above zero".into());
+            }
+            let reach = prop.connected.then(|| self.linked_to_selection());
+            let selected: Vec<V3> = self
+                .selection
+                .vertices
+                .iter()
+                .filter_map(|v| self.model.vertices.get(v).copied())
+                .collect();
+            for (&id, &p) in &self.model.vertices {
+                if self.selection.vertices.contains(&id) || reach.as_ref().is_some_and(|r| !r.contains(&id)) {
+                    continue;
+                }
+                let d = selected.iter().map(|q| length(sub(p, *q))).fold(f64::INFINITY, f64::min);
+                if d < prop.radius {
+                    moving.insert(id, prop.falloff.weight(d / prop.radius) * self.freedom(id));
+                }
+            }
+        }
+        let normals = self.normals_at(&moving.keys().copied().collect());
         for (v, n) in normals {
+            let weight = moving.get(&v).copied().unwrap_or(0.0);
             if let Some(p) = self.model.vertices.get_mut(&v) {
-                *p = add(*p, scale(n, distance));
+                *p = add(*p, scale(n, distance * weight));
             }
         }
         Ok(())

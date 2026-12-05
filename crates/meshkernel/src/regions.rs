@@ -55,6 +55,16 @@ pub struct Detail {
 /// points, whether it closes back to its start, and its colour.
 pub type Mark = (Vec<[f64; 2]>, bool, [u8; 3]);
 
+/// Text to write over a focus image at a `[right, up]` position (its
+/// top-left corner), `scale` pixels per font pixel.
+#[derive(Clone, Debug)]
+pub struct Label {
+    pub text: String,
+    pub at: [f64; 2],
+    pub colour: [u8; 3],
+    pub scale: usize,
+}
+
 /// A region of the subject and what its reference shows there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Region {
@@ -67,6 +77,10 @@ pub struct Region {
     pub reference: Option<String>,
     pub crop: [f64; 4],
     pub details: Vec<Detail>,
+    /// Named points on the reference, in the image's own pixels: the nose
+    /// tip, the chin, a corner. Stored once with the region and read by
+    /// any check that names a part of the outline.
+    pub landmarks: std::collections::BTreeMap<String, [f64; 2]>,
 }
 
 impl Region {
@@ -113,6 +127,7 @@ impl Region {
                 self.reference.as_deref().map_or(Value::Null, string),
             ),
             ("crop", array(self.crop.iter().map(|c| float(*c)).collect())),
+            ("landmarks", Value::Object(self.landmarks.iter().map(|(n, p)| (n.clone(), array(vec![float(p[0]), float(p[1])]))).collect())),
             ("checklist", self.checklist()),
         ])
     }
@@ -184,6 +199,18 @@ pub fn regions_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
                     [0.0, 0.0, 1.0, 1.0]
                 },
                 details,
+                landmarks: r
+                    .get("landmarks")
+                    .and_then(|v| if let Value::Object(p) = v { Some(p) } else { None })
+                    .map_or_else(std::collections::BTreeMap::new, |pairs| {
+                        pairs
+                            .iter()
+                            .filter_map(|(n, p)| {
+                                let xy: Vec<f64> = p.as_array()?.iter().filter_map(Value::as_f64).collect();
+                                Some((n.clone(), [*xy.first()?, *xy.get(1)?]))
+                            })
+                            .collect()
+                    }),
             },
         );
     }
@@ -218,6 +245,16 @@ impl Mesh {
     /// # Errors
     /// As [`Mesh::focus_png`].
     pub fn focus_png_marked(&self, spec: &Focus, lines: &[Mark]) -> Result<Vec<u8>, String> {
+        self.focus_png_annotated(spec, lines, 0, &[])
+    }
+
+    /// As [`Mesh::focus_png_marked`], with lines `half_width` pixels either
+    /// side of their centre (0 is one pixel) and `labels` written over both
+    /// halves in the built-in bitmap font.
+    ///
+    /// # Errors
+    /// As [`Mesh::focus_png`].
+    pub fn focus_png_annotated(&self, spec: &Focus, lines: &[Mark], half_width: usize, labels: &[Label]) -> Result<Vec<u8>, String> {
         if !(spec.radius > 0.0 && spec.radius.is_finite()) {
             return Err("focus needs a radius above 0".into());
         }
@@ -304,7 +341,8 @@ impl Mesh {
                 }
             }
         }
-        draw_lines(&mut rgb, side, spec.radius, lines);
+        draw_lines(&mut rgb, side, spec.radius, lines, half_width);
+        draw_labels(&mut rgb, side, spec.radius, labels);
         Ok(crate::raster::png(&rgb, 2 * side, side))
     }
 
@@ -363,7 +401,30 @@ impl Mesh {
 
 /// Draw `lines` (in a view of half-size `radius`) in red over both halves
 /// of a side-by-side image of two `side`-pixel squares.
-fn draw_lines(rgb: &mut [u8], side: usize, radius: f64, lines: &[Mark]) {
+/// Write each label over both halves of the two-panel image, kept inside
+/// its half so it is never cut off.
+fn draw_labels(rgb: &mut [u8], side: usize, radius: f64, labels: &[Label]) {
+    let n_f = f64::from(u32::try_from(side).unwrap_or(1));
+    for label in labels {
+        let [w, h] = crate::bitmap_font::text_size(&label.text, label.scale);
+        let (px, py) = (f64::midpoint(label.at[0] / radius, 1.0) * n_f, f64::midpoint(1.0, -label.at[1] / radius) * n_f);
+        let wide = f64::from(u32::try_from(w).unwrap_or(0));
+        let high = f64::from(u32::try_from(h).unwrap_or(0));
+        let x = px.clamp(1.0, (n_f - wide - 1.0).max(1.0));
+        let y = py.clamp(1.0, (n_f - high - 1.0).max(1.0));
+        for half in [0_usize, side] {
+            let (Some(cx), Some(cy)) = (to_pixel(x), to_pixel(y)) else { continue };
+            let style = crate::bitmap_font::Style { scale: label.scale, colour: label.colour, backing: Some([0, 0, 0]) };
+            crate::bitmap_font::draw_text(rgb, 2 * side, side, [isize::try_from(cx + half).unwrap_or(0), isize::try_from(cy).unwrap_or(0)], &label.text, style);
+        }
+    }
+}
+
+fn to_pixel(v: f64) -> Option<usize> {
+    (0..=65_535_u32).rev().find(|k| f64::from(*k) <= v).and_then(|k| usize::try_from(k).ok())
+}
+
+fn draw_lines(rgb: &mut [u8], side: usize, radius: f64, lines: &[Mark], half_width: usize) {
     for (line, closed, colour) in lines {
         let mut pts = line.clone();
         if *closed && !line.is_empty() {
@@ -383,9 +444,18 @@ fn draw_lines(rgb: &mut [u8], side: usize, radius: f64, lines: &[Mark]) {
                     continue;
                 }
                 let (col, row) = (cell(at[0]), cell(at[1]));
-                for half in [0, side] {
-                    let index = (row * 2 * side + half + col) * 3;
-                    rgb[index..index + 3].copy_from_slice(colour);
+                for dy in 0..=2 * half_width {
+                    for dx in 0..=2 * half_width {
+                        let (c, r) = (col + dx, row + dy);
+                        if c < half_width || r < half_width || c - half_width >= side || r - half_width >= side {
+                            continue;
+                        }
+                        let (c, r) = (c - half_width, r - half_width);
+                        for half in [0, side] {
+                            let index = (r * 2 * side + half + c) * 3;
+                            rgb[index..index + 3].copy_from_slice(colour);
+                        }
+                    }
                 }
             }
         }
