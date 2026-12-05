@@ -356,6 +356,55 @@ primitives instead, then blend them before you add any features:
     it. Block the ear thick and cupped, and keep rim strokes inside the
     edge.
 
+### Realistic heads: how character artists build them
+
+Game-quality faces need a tighter accuracy bar than props: right shape is
+not enough. Character artists build a head in layers and finish each level
+before the next, so a pore pass on a wrong primary form only looks busy.
+Asaro planes give the value breaks to aim for. The six key planes are
+forehead, temple, cheek (the top of the zygoma), jaw side, nose sides and
+chin.
+
+1. **Skull planes (primary forms).**
+   - Cranium, brow bar, zygoma plane, temple plane (the temporal line),
+     jaw side plane, chin plane, nose-bridge planes.
+   - Block them with primitives and a union remesh. Carve the planes with
+     clay, crease and flatten, then smooth only enough to level bumps.
+   - Use Loomis proportions and the photo landmarks.
+2. **Muscle masses.**
+   - Masseter (cheek-to-jaw straight, not caved), temporalis filling the
+     temple, orbicularis around the eye and mouth (the barrel),
+     sternocleidomastoid.
+   - Use broad, low clay from 3/4.
+3. **Fat and skin (secondary forms).**
+   - Malar and buccal fat, the under-eye, superior temporal fat, the chin
+     pad, the lips (a thin upper lip with a cupid's bow, a fuller lower
+     lip), lids covering the top of the eyeball, and a soft nasolabial
+     fold.
+   - Then smooth until every form reads rounded and fleshy. Leave sharp
+     lines only at the lid creases, the mouth line and the nostrils.
+4. **Tertiary.** Wrinkles and pores come last, usually from maps in
+   texturing.
+5. **Compare feature by feature at every stage, not by outline score.**
+   - Render the mesh and the photo through the same region camera with
+     `reference_overlay` (`mode: blend`, `opacity` 0 for the mesh and 1
+     for the photo, `size` 1536).
+   - Crop eyes, nose, mouth, jaw, profile and ear from both, and set each
+     pair side by side. The box script is
+     `/workspace/ge-live/sculpt/crops/crops.py` with `crops.sh`.
+   - Judge the opening shape, lid cover, nose width and tip, lip
+     thickness, jaw width and ear size in the pairs.
+6. **Use more landmarks: aim for 40 to 60 across both views.** Cover lid
+   margins, the alar crease, the columella, the cupid's bow, the
+   mentolabial sulcus, the jaw angle, the tragus and the helix top.
+   Place them with `landmark_marks`; `reference_compare` reports the gaps.
+7. **Ears.**
+   - Make them their own dense parts. Bring an earlier ear over with
+     `import_parts` {path, parts} from a saved document, or block one
+     thick and cupped.
+   - Rim strokes now stay on their own side of the part and skip grazing
+     dabs. Still keep them inside the edge.
+
 ## Parameter scale rules
 
 - **Give heights, not strengths.** `brush_stroke` `strength` is per dab, and dabs stack: at the default spacing 0.25 the centre line rises about 3.5 × strength, and halving the spacing doubles it. For draw and inflate, pass `height` (the world rise) instead.

@@ -989,3 +989,25 @@ tool missed, (d) tool not doing what it claims.
     - No command imports parts from another document, so the q8 ears
       can't be reused directly.
     - Clay at the jaw silhouette makes a lump instead of widening it.
+- **Pass 4 (b5, layered realism):**
+  - New tools:
+    - `import_parts`.
+    - Brushes stay on their side of a thin part and skip grazing dabs. A
+      test stroke on a thin rim used to move the far face 36 mm; it now
+      leaves it untouched.
+    - Per-feature crop sheets: a box script, not yet a command.
+  - Missing:
+    - **A way to add photo landmarks.** They live only in the region
+      (21 front, 18 side) and are set outside the tools. The 40 to 60 point
+      set needs a `region_landmarks` command (name to pixel) or a detector.
+    - **A per-feature compare command.** It would crop named boxes from
+      the mesh render and the photo, and score each pair (edge IoU or mean
+      distance between edges).
+    - **A region-scoped proportional warp.** `conform_warp` scopes only by
+      part, so widening the lower face alone needs a `selection` scope or
+      a falloff box. The large-radius grab moved the jaw silhouette only
+      a little.
+    - **Layered sculpt.** There are no skull, muscle and fat layers to
+      toggle or compare, so stages are kept only as saved files.
+    - **A cupid's bow and lip-line tool.** Lips need a profile curve
+      (`select_loop_profile` along the vermilion border).
