@@ -8,7 +8,7 @@ use genos_meshkernel::voxel_remesh::VoxelAsk;
 use genos_meshkernel::Mesh;
 
 fn ask(edge: f64) -> VoxelAsk {
-    VoxelAsk { edge, faces: std::collections::BTreeSet::new(), cap: false, relax: 3, part: None }
+    VoxelAsk { edge, faces: std::collections::BTreeSet::new(), cap: false, relax: 3, part: None, union: false }
 }
 
 /// Each edge's face count, and the signed volume (positive when wound outward).
@@ -100,4 +100,25 @@ fn the_command_remeshes_named_parts() {
     assert!(r.get("vertices").and_then(Value::as_u64).unwrap_or(0) > 300, "{reply:?}");
     let again = run(&mut docs, r#"{"command":"voxel_remesh","edge":0.05,"parts":["skin"]}"#);
     assert!(again.is_ok(), "{again:?}");
+}
+
+/// Two overlapping spheres: plain parity hollows the overlap, a union keeps
+/// it solid (one closed skin round both).
+#[test]
+fn a_union_of_overlapping_solids_is_one_closed_skin() {
+    let mut two = primitives::uv_sphere(0.3, 32, 16).unwrap_or_default();
+    let other = primitives::uv_sphere(0.3, 32, 16).unwrap_or_default();
+    let change = two.append(&other);
+    assert!(two.translate_vertices(&change.added_vertices, [0.3, 0.0, 0.0]).is_ok());
+    let mut plain = two.clone();
+    let done = two.voxel_remesh(&VoxelAsk { union: true, ..ask(0.03) });
+    assert!(done.is_ok(), "{done:?}");
+    let (edges, volume) = edges_and_volume(&two);
+    assert!(edges.values().all(|n| *n == 2), "closed and manifold");
+    let ball = 4.0 / 3.0 * std::f64::consts::PI * 0.027;
+    // Two balls overlapping by half a radius each way: about 1.69 balls.
+    assert!(volume > 1.55 * ball && volume < 1.8 * ball, "volume {volume} vs ball {ball}");
+    assert!(plain.voxel_remesh(&ask(0.03)).is_ok());
+    let (_, hollowed) = edges_and_volume(&plain);
+    assert!(hollowed < volume * 0.9, "without union the overlap is lost: {hollowed}");
 }

@@ -98,7 +98,7 @@ pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             ])
         }
         "voxel_remesh" => {
-            only(command, &["command", "edge", "parts", "exclude_parts", "selection", "cap", "relax", "part"])?;
+            only(command, &["command", "edge", "parts", "exclude_parts", "selection", "cap", "relax", "part", "union"])?;
             let faces = scope_faces(mesh, command)?;
             if faces.is_empty() {
                 return Err("no faces in scope".into());
@@ -109,6 +109,7 @@ pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 cap: command.get("cap").and_then(Value::as_bool) != Some(false),
                 relax: usize::try_from(count(command, "relax", 3)?).unwrap_or(3),
                 part: command.get("part").and_then(Value::as_str).map(str::to_owned),
+                union: command.get("union").and_then(Value::as_bool) == Some(true),
             };
             let d = mesh.voxel_remesh(&ask)?;
             object([

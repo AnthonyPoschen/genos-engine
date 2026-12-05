@@ -172,7 +172,7 @@ fn landmark_marks_follow_the_surface_and_a_remesh() {
     let Ok(c) = mesh.reference_compare(&mesh.regions["f"], 256, &[]) else { return };
     let gap = c.landmarks[0].offset();
     assert!((gap[1] - 0.1).abs() < 0.01 && gap[0].abs() < 0.01, "the mark moved with the surface: {gap:?}");
-    let ask = genos_meshkernel::voxel_remesh::VoxelAsk { edge: 0.05, faces: std::collections::BTreeSet::new(), cap: true, relax: 3, part: None };
+    let ask = genos_meshkernel::voxel_remesh::VoxelAsk { edge: 0.05, faces: std::collections::BTreeSet::new(), cap: true, relax: 3, part: None, union: false };
     assert!(mesh.voxel_remesh(&ask).is_ok());
     let v = mesh.regions["f"].marks["top"];
     let p = mesh.model.vertices.get(&v).copied().unwrap_or([0.0; 3]);

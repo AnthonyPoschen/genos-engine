@@ -37,6 +37,11 @@ pub struct VoxelAsk {
     pub relax: usize,
     /// A part to put the new vertices in (made if missing).
     pub part: Option<String>,
+    /// Treat each connected piece as its own solid and keep the space
+    /// inside any of them (a blockout of overlapping primitives). Without
+    /// it, inside is decided over all the faces at once, so where two
+    /// solids overlap the overlap counts as outside.
+    pub union: bool,
 }
 
 /// What a remesh did.
@@ -206,6 +211,59 @@ impl Grid {
     }
 }
 
+/// The faces' connected pieces (sharing a vertex), each as triangles with
+/// its open loops capped by a fan.
+fn solids(faces: &[Vec<u64>], at: &impl Fn(&u64) -> V3) -> Vec<Vec<Tri>> {
+    fn find(root: &mut BTreeMap<u64, u64>, v: u64) -> u64 {
+        let mut r = v;
+        while let Some(&up) = root.get(&r) {
+            if up == r {
+                break;
+            }
+            r = up;
+        }
+        root.insert(v, r);
+        r
+    }
+    let mut root: BTreeMap<u64, u64> = BTreeMap::new();
+    for f in faces {
+        for v in f {
+            root.entry(*v).or_insert(*v);
+        }
+        let first = find(&mut root, f[0]);
+        for v in &f[1..] {
+            let other = find(&mut root, *v);
+            if other != first {
+                root.insert(other, first);
+            }
+        }
+    }
+    let mut groups: BTreeMap<u64, Vec<Vec<u64>>> = BTreeMap::new();
+    for f in faces {
+        let r = find(&mut root, f[0]);
+        groups.entry(r).or_default().push(f.clone());
+    }
+    groups
+        .into_values()
+        .map(|group| {
+            let mut tris: Vec<Tri> = Vec::new();
+            for f in &group {
+                for k in 1..f.len().saturating_sub(1) {
+                    tris.push([at(&f[0]), at(&f[k]), at(&f[k + 1])]);
+                }
+            }
+            for l in boundary_loops(&group) {
+                let pts: Vec<V3> = l.iter().map(at).collect();
+                let c = centroid(&pts);
+                for i in 0..pts.len() {
+                    tris.push([pts[(i + 1) % pts.len()], pts[i], c]);
+                }
+            }
+            tris
+        })
+        .collect()
+}
+
 /// Inside or outside at every grid point, by ray parity along `axis`.
 fn parity(grid: &Grid, tris: &[Tri], axis: usize) -> Vec<bool> {
     let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -309,8 +367,14 @@ impl Mesh {
         if grid.len() > MOST_POINTS {
             return Err(format!("the grid would sample {} points (most {MOST_POINTS}): raise edge", grid.len()));
         }
-        let votes: Vec<Vec<bool>> = (0..3).map(|axis| parity(&grid, &closed, axis)).collect();
-        let inside: Vec<bool> = (0..grid.len()).map(|i| usize::from(votes[0][i]) + usize::from(votes[1][i]) + usize::from(votes[2][i]) >= 2).collect();
+        let pieces: Vec<Vec<Tri>> = if ask.union { solids(&faces, &at) } else { vec![closed] };
+        let mut inside = vec![false; grid.len()];
+        for piece in &pieces {
+            let votes: Vec<Vec<bool>> = (0..3).map(|axis| parity(&grid, piece, axis)).collect();
+            for (i, slot) in inside.iter_mut().enumerate() {
+                *slot |= usize::from(votes[0][i]) + usize::from(votes[1][i]) + usize::from(votes[2][i]) >= 2;
+            }
+        }
         let ins = |i: usize, j: usize, k: usize| inside[grid.index(i, j, k)];
         // One vertex per cell with mixed corners, at the mean of its sign
         // changes' edge midpoints.
