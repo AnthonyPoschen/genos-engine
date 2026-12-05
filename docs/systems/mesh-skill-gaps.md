@@ -783,3 +783,24 @@ tool missed, (d) tool not doing what it claims.
   cheek still reads fuller than the jaw below it. (a: smoothing only
   softens a lump; nothing reshapes a mass to a target profile across a
   band)
+- **Ear anatomy, q7 (11:50 AM AEDT, accepted close):** one reference
+  subject (subject-a side photo, a right ear, public domain). Both ears are
+  the grid-filled plates on their seam rings, so anatomy went on with
+  existing tools only: `layer_along` ridges on points read with `probe`
+  (helix 3 mm, antihelix 2.5 mm, tragus 3 mm; 2 mm wide, 2.5 mm shoulder),
+  a 4 mm proportional push for the concha, then `select_smooth` taubin
+  (scale 5 mm, fade 4 mm) on the ear part. Renders `e1-sheet`, `e2-sheet`
+  show helix, antihelix, concha and tragus on both sides.
+  - Flare: ear plates stuck out 8 mm past the outline at the top. A
+    `select_rotate` about the front-back axis on the top 35 mm (pivot at
+    the lobe, proportional 14 mm), -11° on ear-l and net 5° on ear-r:
+    ear-l 7.9 → 5.8 mm, ear-r 7.3 → -5.6 (worst moved to the lower edge),
+    front p95 4.6, max 15.2, side 2.1/2.7. Seam rings and open loops (3)
+    untouched, gate ripple 5.6/23.5°.
+  - Ear folds (`junk_report`, skip intended): ear-l 75 → 49, ear-r 84 → 50,
+    all in the coarse wall between the ring and the plate; not cleared. (a:
+    no tool rebuilds that wall as even quads between a ring and a plate)
+  - No lobe shape beyond the plate's taper, and no front-back thinning of
+    the helix. The `layer_along` points need the surface x, so each point
+    came from a `probe` call. (b: a `layer_along` with a view direction
+    instead of world points would avoid the probe step)
