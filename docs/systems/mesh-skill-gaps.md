@@ -48,8 +48,8 @@ tool missed, (d) tool not doing what it claims.
 - **Level:** working. The rebuild ran entirely through live MCP commands:
   - `select_bisect` on a plane tilted from the nape to under the chin, then
     delete the faces below it. This leaves one 62-vertex loop.
-  - `select_boundary`, then `select_fill`, then `select_extrude_steps` (4
-    segments).
+  - `select` `by: boundary`, then `select_fill`, then `select_extrude` with
+    `segments` 4.
   - Flatten the cap with a `select_scale` of y to 0, and blend the middle
     rings between the tilted top and the flat bottom.
   - Delete the cap, then `relax`.
@@ -58,10 +58,10 @@ tool missed, (d) tool not doing what it claims.
   - The bottom is one clean open ring of 62 vertices at y = -0.21 (re-flattened after the warp, which tilts it): the
     future head/torso seam.
 - **Known gaps:**
-  - `select_extrude` and `select_extrude_steps` need faces; a boundary loop
+  - `select_extrude` with `segments` needs faces; a boundary loop
     has to be filled first and the cap deleted after. (a)
   - ~~Taubin on an open tube shrinks it. (d)~~ Misdiagnosis: a cylinder test (`tests/smooth_open_tube.rs`) shows Taubin keeps an open tube's radius within 1%; the shrink came from the junction-box smoothing plus `select_relax`. (c)
-  - Growing the neck needed fill → extrude → delete cap. Fixed: `select_extrude` / `select_extrude_steps` now extrude a selected open boundary loop directly, given a direction. (b, fixed)
+  - Growing the neck needed fill → extrude → delete cap. Fixed: `select_extrude` (and `segments` for a stepped run) now extrudes a selected open boundary loop directly; the direction defaults to the averaged normal. (b, fixed)
   - The warp's ripple guard counted the intended fit as ripple, so tight fits stopped early. Fixed: the guard now scores only ripple not explained by a smoothed copy of the displacement (`ripple_excess_deg`). (d, fixed)
   - The first bullet above is superseded by the fixed (b) entry.
   - Jaw-corner dents (hd2-c6-jaw, accepted): region-scoped edits fixed them.
@@ -117,12 +117,13 @@ tool missed, (d) tool not doing what it claims.
 
 - **hd2-d3-eyelids (5:20 AM AEDT):** `add_feature` `eyeball` parts eye-l
   and eye-r, radius 12 mm, centred about 15 mm behind the brow surface.
-  Each eye's 27-vertex rim (`select_boundary` ∩ box) was
+  Each eye's 27-vertex rim (`select` `by: boundary` ∩ box) was
   `select_shrinkwrap`ed onto its eyeball (offset 0.8 mm, falloff 7 mm). The
   lid margin sits on the ball with no gap in the close-up
   (`v1/D3-eye-close.png`). The outer corners are thin, sharp slivers: no
-  canthus fold, no lid thickness. (a: no lid-thickness op; `thicken_part`
-  is whole-part only)
+  canthus fold, no lid thickness. (a: no lid-thickness op at the time;
+  `select_solidify` now gives a sheet a rim; `inflate_part` only puffs a
+  closed part)
 - `render_view` ignores `radius`. A close-up needs `extent` (world span),
   which isn't in the skill doc. (c)
 
@@ -177,7 +178,7 @@ tool missed, (d) tool not doing what it claims.
     `select_subdivide` on a partial selection leaves T-junction spikes)
   - Try next: delete the stub; densify the side (loop cuts) before
     patching; or build the ear as its own part (an `ear` feature shell, then
-    `thicken_part`) and bridge it in with `select_bridge`.
+    `select_solidify`) and bridge it in with `loop_bridge`.
 
 
 - **Partial subdivide (5:45 AM AEDT, #509):** the ear spikes were a real
@@ -219,7 +220,7 @@ tool missed, (d) tool not doing what it claims.
 
 - **Grid fill and part seams (7:20 AM AEDT, #510):** two new tools, each
   with fault tests.
-  - `select_grid_fill` fills a hole with a quad grid. Choosing the corners
+  - `select_fill` with `grid: true` fills a hole with a quad grid. Choosing the corners
     where the rim turns sharpest folded quads on an uneven hole, which the
     test caught. It now tries every starting corner and keeps the one with
     no folds and the squarest worst corner. (d, caught before release)
@@ -345,7 +346,8 @@ tool missed, (d) tool not doing what it claims.
   - The real gap: the d1 sockets were cut about 60% of landmark width, and
     the eyes are still about two thirds. Next eye work sizes the opening
     from the landmarks.
-- **Band smoothing f1 (7:58 AM AEDT):** new `select_band_smooth` used on
+- **Band smoothing f1 (7:58 AM AEDT):** new `select_smooth` with `mode: band`
+  used on
   the face streaks and the chin. Saved as `hd2-f1-band.json`.
   - Pass 1: the face box (x ±70 mm, y −100 to 90 mm, z > 0), without the
     eye, nostril and ear parts, at 6–20 mm with a 10 mm fade.
@@ -545,7 +547,7 @@ tool missed, (d) tool not doing what it claims.
   `junk_report` "folds" at the lip corners are where the walls of each
   mouth-corner pocket meet a 14-gon end cap at 111–123°. That is a sharp
   concave corner, not crumpled skin. Replacing each cap with a
-  `select_grid_fill` grid gave folds of up to 131°, so I undid it.
+  `select_fill` `grid: true` grid gave folds of up to 131°, so I undid it.
   `junk_report` cannot tell a pocket's end from a fold, and does not
   honour intended feature lines. (a: too rigid)
 
@@ -810,7 +812,7 @@ tool missed, (d) tool not doing what it claims.
   inside two boxes (the seam-ring faces stay unsplit, so the 62-vertex ring
   is untouched; `seam_check` still lists only the open-ring note), then
   `select_smooth` relax (4 repeats, fade 10 mm), taubin (30 mm, fade 12 mm)
-  and a front-throat `select_band_smooth` (6 to 30 mm). The side view reads
+  and a front-throat `select_smooth` `mode: band` (6 to 30 mm). The side view reads
   as a rounded column and the ledge is gone (`n4-sheet`, `n6-sheet`).
   Gates unchanged: ripple 4 mm 5.6/23.5°, outline front 4.6/15.2, side
   2.1/2.7. Left: soft vertical creases in the front throat, 346 slivers from
@@ -818,7 +820,7 @@ tool missed, (d) tool not doing what it claims.
   sternocleidomastoid. (a: no tool re-meshes a coarse tube evenly between a
   protected ring and a free end)
 - **Nostril dome, q7 (rejected, reverted to hd2-q7-neck):** each nostril is a
-  pocket whose floor is one 14-gon. Two `select_inset_region` steps with the
+  pocket whose floor is one 14-gon. Two `select_inset` (`region: true`) steps with the
   inner ring moved 0.8 then 2 mm along the floor normal made a dome, and the
   new vertices joined the nostril part with `part_add_verts`. The dome sits
   inside a 9 mm hole, so the renders show nothing, and folds in a 9 mm sphere
@@ -917,7 +919,7 @@ tool missed, (d) tool not doing what it claims.
   - Gap: vertices from an extrude don't join the source vertex's part. The
     neck ring is in `head`, but faces extruded from it count as `root`, so
     every new body faces needs a manual `add_part`. A `part` option on
-    `select_extrude` (as `select_grid_fill` and `select_fill` have) would
+    `select_extrude` (as `select_fill` has) would
     fix it. (a)
   - Gap: `select_separate` duplicates the selected faces and deletes the
     originals, so separating faces next to a seam ring makes new ring
@@ -1066,7 +1068,7 @@ tool missed, (d) tool not doing what it claims.
     (d60d040d); `add_primitive` straight into the open doc and
     `loop_to_outline` `relax` (this commit).
   - Gaps still open: no "fill an outline with rings" for a free sheet;
-    `select_inset_region` refuses a second inset on a fitted grid ("normals
+    `select_inset` with `region: true` refuses a second inset on a fitted grid ("normals
     cancel"); uniform Laplacian bunches rings at a pole; `select_smooth`
     `repeat` is capped at 100; `select_rotate` has no "origin" pivot.
   - **Tool justifications (artist route, why it fails us, kind):**
@@ -1081,11 +1083,11 @@ tool missed, (d) tool not doing what it claims.
       LoopTools Relax step built in.
     - `add_primitive`: Shift+A in Edit Mode adds a primitive into the current
       mesh; we needed a doc, a save and `import_parts`. Blender-equivalent.
-    - `select_solidify`: the Solidify modifier, applied. `thicken_part`
-      looked like it but only inflates a closed part along its normals by
-      amount × radius (a no-op on the ear sheet). Blender-equivalent.
-      Overlap: `thicken_part` should be renamed (inflate) or folded into
-      `select_shrink_fatten`.
+    - `select_solidify`: the Solidify modifier, applied. `inflate_part`
+      (the old `thicken_part` name is gone) only inflates a closed part along
+      its normals by amount × radius (a no-op on the ear sheet). All three
+      stay: solidify for a sheet, shrink/fatten for a selection in world
+      units, inflate_part for a named part with a relative amount.
   - **Resolution versus tool (ear1):** helix roll at ~4 mm edges read as a
     soft broad ridge and the crus end folded; after one `select_subdivide`
     (~2 mm) the same stroke gave a crisp rolled rim: resolution was the cause.
