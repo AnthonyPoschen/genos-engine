@@ -20,6 +20,7 @@ pub use genos_docstore::{history_path, Entry, BATCH, HISTORY, SAVED_UNDO};
 mod groups;
 mod inspect;
 mod parts;
+mod retopo;
 mod sculpt;
 mod select;
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
@@ -255,6 +256,9 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         return Ok((name.to_owned(), reply));
     }
     if let Some(reply) = run_select(mesh, name, command)? {
+        return Ok((name.to_owned(), reply));
+    }
+    if let Some(reply) = retopo::run(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
     }
     let reply = match name {

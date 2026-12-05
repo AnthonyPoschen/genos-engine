@@ -46,7 +46,7 @@ fn every_mutating_command_leaves_locked_vertices_bit_identical_or_refuses() {
         r#"{"command":"select_scale","factor":1.2}"#,
         r#"{"command":"select_rotate","axis":"y","degrees":20}"#,
         r#"{"command":"select_randomize","amount":0.01,"seed":1}"#,
-        r#"{"command":"select_to_sphere","factor":0.5}"#,
+        r#"{"command":"select_cast","shape":"sphere","factor":0.5}"#,
         r#"{"command":"select_shear","factor":0.3,"axis":"x","along":"y"}"#,
         r#"{"command":"brush_stroke","kind":"inflate","path":[[0,0,0.5]],"radius":0.4,"strength":0.01}"#,
         r#"{"command":"brush_stroke","kind":"smooth","path":[[0,0.1,0.5],[0.2,0.1,0.45]],"radius":0.3,"strength":1}"#,
