@@ -62,6 +62,11 @@ struct Queue {
     warned: Vec<String>,
     /// A frame thread has taken the queue at least once.
     served: bool,
+    /// Commands that outran their caller's wait while running: their
+    /// replies are kept for [`job_status`] instead of dropped.
+    jobs: Vec<u64>,
+    /// Replies of jobs, kept until collected.
+    finished: Vec<(u64, Result<Value, String>)>,
 }
 
 static QUEUE: Mutex<Queue> = Mutex::new(Queue {
@@ -72,6 +77,8 @@ static QUEUE: Mutex<Queue> = Mutex::new(Queue {
     public: Vec::new(),
     warned: Vec::new(),
     served: false,
+    jobs: Vec::new(),
+    finished: Vec::new(),
 });
 static WAKE: Condvar = Condvar::new();
 
@@ -141,13 +148,44 @@ pub fn known(name: &str) -> bool {
     queue.specs.iter().any(|spec| spec.name == name) || queue.public.iter().any(|(public, _)| public == name)
 }
 
+/// How a call ended: its reply, or still running as a job past the wait.
+#[derive(Debug)]
+pub enum Outcome {
+    Done(Result<Value, String>),
+    /// The frame thread took the command and is still running it; collect
+    /// the reply with [`job_status`] or [`job_wait`] under this id.
+    Running(u64),
+}
+
+/// A job's state.
+#[derive(Debug, PartialEq)]
+pub enum Job {
+    Running,
+    Finished(Result<Value, String>),
+    Unknown,
+}
+
 /// Queue a command and wait for its reply. A command that waits on frames needs a
-/// `timeout` that covers them.
+/// `timeout` that covers them. One that is still running when the wait ends
+/// is reported as an error naming its job id; [`call_or_job`] returns the id.
 pub fn call(name: &str, args: Value, timeout: Duration) -> Result<Value, String> {
+    match call_or_job(name, args, timeout) {
+        Outcome::Done(result) => result,
+        Outcome::Running(job) => Err(format!(
+            "{name} did not finish in {:.1} s; it is still running as job {job} (job_status collects its reply)",
+            timeout.as_secs_f32()
+        )),
+    }
+}
+
+/// Like [`call`], but a command the frame thread is still running when
+/// `timeout` passes keeps running as a job: its reply is kept for
+/// [`job_status`] rather than lost.
+pub fn call_or_job(name: &str, args: Value, timeout: Duration) -> Outcome {
     let id = {
         let mut queue = lock();
         if !queue.specs.iter().any(|spec| spec.name == name) {
-            return Err(format!("unknown command {name}"));
+            return Outcome::Done(Err(format!("unknown command {name}")));
         }
         let id = queue.next;
         queue.next += 1;
@@ -164,16 +202,21 @@ pub fn call(name: &str, args: Value, timeout: Duration) -> Result<Value, String>
     let mut queue = lock();
     loop {
         if let Some(at) = queue.done.iter().position(|(done, _)| *done == id) {
-            return queue.done.swap_remove(at).1;
+            return Outcome::Done(queue.done.swap_remove(at).1);
         }
         let now = Instant::now();
         if now >= deadline {
+            let queued = queue.waiting.iter().any(|pending| pending.id == id);
+            if !queued && queue.served {
+                queue.jobs.push(id);
+                return Outcome::Running(id);
+            }
             queue.waiting.retain(|pending| pending.id != id);
-            return Err(if queue.served {
-                format!("{name} did not finish in {:.1} s", timeout.as_secs_f32())
+            return Outcome::Done(Err(if queue.served {
+                format!("{name} did not start in {:.1} s", timeout.as_secs_f32())
             } else {
                 "no frame is running commands".to_string()
-            });
+            }));
         }
         let (guard, _) = WAKE
             .wait_timeout(queue, deadline.saturating_duration_since(now))
@@ -236,9 +279,46 @@ pub fn take_wait(timeout: Duration) -> Result<Vec<Pending>, &'static str> {
     }
 }
 
-/// Answer command `id`. A caller that gave up is ignored.
+/// A job's state; a finished job's reply is handed over once.
+pub fn job_status(id: u64) -> Job {
+    job_wait(id, Duration::ZERO)
+}
+
+/// Wait up to `timeout` for job `id` to finish.
+pub fn job_wait(id: u64, timeout: Duration) -> Job {
+    let deadline = Instant::now() + timeout;
+    let mut queue = lock();
+    loop {
+        if let Some(at) = queue.finished.iter().position(|(done, _)| *done == id) {
+            return Job::Finished(queue.finished.swap_remove(at).1);
+        }
+        if !queue.jobs.contains(&id) {
+            return Job::Unknown;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Job::Running;
+        }
+        let (guard, _) = WAKE
+            .wait_timeout(queue, deadline.saturating_duration_since(now))
+            .unwrap_or_else(|err| err.into_inner());
+        queue = guard;
+    }
+}
+
+/// Answer command `id`. A caller that gave up is ignored; a job's reply is
+/// kept for [`job_status`].
 pub fn reply(id: u64, result: Result<Value, String>) {
     let mut queue = lock();
+    if let Some(at) = queue.jobs.iter().position(|job| *job == id) {
+        queue.jobs.swap_remove(at);
+        queue.finished.push((id, result));
+        if queue.finished.len() > 64 {
+            drop(queue.finished.remove(0));
+        }
+        WAKE.notify_all();
+        return;
+    }
     queue.done.push((id, result));
     // Answers nobody collects (the caller timed out) must not pile up.
     if queue.done.len() > 256 {

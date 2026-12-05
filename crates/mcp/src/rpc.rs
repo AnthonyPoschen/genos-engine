@@ -102,13 +102,16 @@ fn call_tool(host: &Host, params: &Value) -> Reply {
             Err(text) => Reply::Result(tool_content(text, true)),
         };
     }
+    if name == "job_status" {
+        return Reply::Result(job_status(arguments));
+    }
     if let Some(registered) = crate::command::resolve(name) {
-        return Reply::Result(
-            match crate::command::call(&registered, arguments.clone(), command_timeout(arguments)) {
-                Ok(value) => tool_content(json::encode(&value), false),
-                Err(text) => tool_content(text, true),
-            },
-        );
+        let timeout = command_timeout(arguments);
+        return Reply::Result(match crate::command::call_or_job(&registered, arguments.clone(), timeout) {
+            crate::command::Outcome::Done(Ok(value)) => tool_content(json::encode(&value), false),
+            crate::command::Outcome::Done(Err(text)) => tool_content(text, true),
+            crate::command::Outcome::Running(job) => tool_content(json::encode(&running(job, &registered, timeout)), false),
+        });
     }
     match host.call_tool(name, arguments) {
         ToolResult::Unknown => Reply::Error {
@@ -117,6 +120,31 @@ fn call_tool(host: &Host, params: &Value) -> Reply {
         },
         ToolResult::Done(Ok(text)) => Reply::Result(tool_content(text, false)),
         ToolResult::Done(Err(text)) => Reply::Result(tool_content(text, true)),
+    }
+}
+
+/// The reply for a command still running past its wait.
+fn running(job: u64, name: &str, waited: std::time::Duration) -> Value {
+    json::object([
+        ("job", json::int(i64::try_from(job).unwrap_or(i64::MAX))),
+        ("status", json::string("running")),
+        ("command", json::string(name)),
+        ("waited_s", json::float(waited.as_secs_f64().round())),
+        ("note", json::string("still running; call job_status {job, wait_s} to collect the reply")),
+    ])
+}
+
+/// `job_status` `{job, wait_s?}`: a long command's reply once it finishes.
+fn job_status(arguments: &Value) -> Value {
+    let Some(job) = arguments.get("job").and_then(Value::as_f64).filter(|j| *j >= 1.0).and_then(|j| format!("{j:.0}").parse::<u64>().ok()) else {
+        return tool_content("job_status needs job: the id a running command returned".to_string(), true);
+    };
+    let wait = arguments.get("wait_s").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 110.0);
+    match crate::command::job_wait(job, std::time::Duration::from_secs_f64(wait)) {
+        crate::command::Job::Finished(Ok(value)) => tool_content(json::encode(&value), false),
+        crate::command::Job::Finished(Err(text)) => tool_content(text, true),
+        crate::command::Job::Running => tool_content(json::encode(&json::object([("job", json::int(i64::try_from(job).unwrap_or(i64::MAX))), ("status", json::string("running"))])), false),
+        crate::command::Job::Unknown => tool_content(format!("no job {job}: never started, or its reply was already collected"), true),
     }
 }
 
@@ -256,8 +284,23 @@ fn screenshot_tool() -> Value {
     )
 }
 
+fn job_status_tool() -> Value {
+tool(
+            "job_status",
+            "Collect the reply of a command that outran its wait (it replied {job, status: running}). wait_s (0 to 110) waits for it to finish first.",
+            schema(
+                &["job"],
+                vec![
+                    ("job", json::object([("type", json::string("integer")), ("description", json::string("The job id the running command returned."))])),
+                    ("wait_s", json::object([("type", json::string("number")), ("description", json::string("Seconds to wait for it to finish. Default 0."))])),
+                ],
+            ),
+        )
+}
+
 fn builtin_tools() -> Vec<Value> {
     vec![
+        job_status_tool(),
         tool(
             "read_scene",
             "Read the live floor, walls, solids, lights, and camera.",
