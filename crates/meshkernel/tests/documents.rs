@@ -1,6 +1,8 @@
 //! Native documents: edited by command objects, with a revision, a journal
 //! and undo that never reach another document.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::{starting_mesh, Documents};
 
@@ -312,7 +314,7 @@ fn a_texture_is_checked_when_set_survives_save_and_load_and_null_clears_it() {
 fn save_makes_the_folder_it_needs() {
     let mut docs = Documents::new();
     open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
-    let dir = std::env::temp_dir().join(format!("genos-save-dirs-{}", std::process::id()));
+    let dir = common::unique_temp_dir();
     let path = dir.join("deep/er/box.json");
     let _ = std::fs::remove_dir_all(&dir);
     let saved = run(&mut docs, "box", &format!(r#"{{"command":"save","path":"{}"}}"#, path.display()));
@@ -355,7 +357,7 @@ fn named_selections_survive_save_and_load() {
     open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
     run(&mut docs, "box", r#"{"command":"select","by":"ids","faces":[1,2]}"#).ok();
     run(&mut docs, "box", r#"{"command":"selection_save","name":"lid"}"#).ok();
-    let path = std::env::temp_dir().join(format!("genos-saved-selection-{}.json", std::process::id()));
+    let path = common::unique_temp_dir().join("selection.json");
     run(&mut docs, "box", &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).ok();
     open(&mut docs, "again", "{}");
     run(&mut docs, "again", &format!(r#"{{"command":"load","path":"{}"}}"#, path.display())).ok();

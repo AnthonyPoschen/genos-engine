@@ -1,5 +1,7 @@
 //! `import_document`: a saved document comes in as a nested part, rigid on a bone or with its own weights.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::{starting_mesh, Documents};
 
@@ -14,7 +16,7 @@ fn cube(docs: &mut Documents, name: &str) {
 
 #[test]
 fn a_saved_prop_comes_in_as_a_nested_part_on_a_bone_and_selected() {
-    let dir = std::env::temp_dir().join(format!("genos-import-{}", std::process::id()));
+    let dir = common::unique_temp_dir();
     let path = dir.join("rifle.json");
     let mut docs = Documents::new();
     cube(&mut docs, "rifle");
