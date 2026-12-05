@@ -314,3 +314,24 @@ fn the_editor_has_no_hierarchy_leaf_and_p_selects_the_parent() {
     let rows = bill(&editor);
     assert_eq!(value_of(&rows, "Object"), "Wall 1");
 }
+
+#[test]
+fn select_by_kind_and_name_or_id() {
+    let mut editor = Editor::new();
+    editor.open_demo();
+    editor.set_viewport(VIEW);
+    editor.drive(r#"{"do":"select","kind":"solid","name":"Solid 1"}"#).expect("name");
+    let selected = editor.selection();
+    assert_eq!(selected.len(), 1);
+    let handle = selected[0];
+    let id = format!("{}:{}", handle.index(), handle.generation());
+    editor.drive(&format!(r#"{{"do":"select","kind":"solid","id":"{id}"}}"#)).expect("id");
+    assert_eq!(editor.selection(), selected);
+    let err = editor.drive(r#"{"do":"select","kind":"light","name":"Solid 1"}"#).expect_err("wrong kind");
+    assert!(err.contains("solid") && err.contains("light"), "{err}");
+    assert!(editor.drive(r#"{"do":"select","kind":"ghost","name":"Solid 1"}"#).is_err());
+    let report = editor.select_json();
+    assert_eq!(report.get("name").and_then(Value::as_str), Some("Solid 1"));
+    assert_eq!(report.get("kind").and_then(Value::as_str), Some("solid"));
+    assert_eq!(value_of(&bill(&editor), "Object"), "Solid 1");
+}

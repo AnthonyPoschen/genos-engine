@@ -40,6 +40,7 @@ The crate is `crates/editor-dock`, package `genos-editor-dock`.
 - `Editor::open_demo` builds a floor, a wall, a child solid, and a light, for the headless check. `genos-editor` opens a catalog scene (`room` when none is named) through `Editor::open_scene`.
 - `pick_ray` tests a wall as a box, a square solid as a box, a circle solid as a cylinder, and a light as a 0.25 m sphere.
 - `Editor::inspect` and `Editor::drive` are the agent API. Both speak JSON. `inspect` includes `bill`. `drive` accepts `set_field`, `rename`, `reparent`, `pick`, `aim`, `gizmo`, and `open` (a bill row's label).
+- `{"do":"select","kind":"...","name":"..."}` or `{"do":"select","kind":"...","id":"index:generation"}` selects an object (`kind` is floor, wall, solid, light or model). The existing `select` by handle index and generation, and `select_name`, still work. The MCP tool `select` runs the same drive live, so an agent can select a just-placed mesh and see the Open mesh button.
 - `Editor::remember` and `Editor::restore` snapshot the selection, the debug page, and the frame.
 - `debug/editor` (`genos-editor-debug`) runs the check with no window and writes `./genos-debug/editor/metrics.json`. `--out` overrides that directory. `GENOS_EDITOR_OUT` applies only when `--out` was omitted.
 
