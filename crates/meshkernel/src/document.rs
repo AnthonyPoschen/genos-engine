@@ -167,10 +167,6 @@ fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
 }
 
 /// Run one command on the mesh. Returns its name and reply.
-#[expect(
-    clippy::too_many_lines,
-    reason = "each arm is one command in a dispatch table"
-)]
 fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
     let name = command
         .get("command")

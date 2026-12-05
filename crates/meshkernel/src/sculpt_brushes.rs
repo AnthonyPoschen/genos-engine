@@ -140,14 +140,13 @@ impl Mesh {
         strength: f64,
         along: V3,
         tip: &Tip,
-        value: Option<f64>,
     ) -> Option<usize> {
         use crate::deform_ops::Brush;
         let scope = self.selection.vertices.clone();
         match kind {
             Brush::Mask => {
                 let ids: Vec<u64> = if scope.is_empty() { self.model.vertices.keys().copied().collect() } else { scope.into_iter().collect() };
-                Some(mask_dab(self, &ids, centre, radius, strength, tip, value))
+                Some(mask_dab(self, &ids, centre, radius, strength, tip, None))
             }
             Brush::Clay | Brush::ClayStrips => {
                 let strips = kind == Brush::ClayStrips;

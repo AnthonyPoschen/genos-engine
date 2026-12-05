@@ -563,7 +563,7 @@ impl Mesh {
         if !(radius.is_finite() && radius > 0.0) {
             return Err("the brush radius is above zero".into());
         }
-        if let Some(moved) = self.clay_or_mask(kind, centre, radius, strength, delta, tip, None) {
+        if let Some(moved) = self.clay_or_mask(kind, centre, radius, strength, delta, tip) {
             return Ok(moved);
         }
         let scope: BTreeSet<u64> = if self.selection.vertices.is_empty() {

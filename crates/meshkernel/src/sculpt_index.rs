@@ -374,6 +374,19 @@ impl SculptIndex {
 
 /// A clay, clay strips or mask dab through the index. `None` for other
 /// brushes.
+fn check_mask_value(kind: Brush, value: Option<f64>) -> Result<(), String> {
+    let Some(v) = value else {
+        return Ok(());
+    };
+    if kind != Brush::Mask {
+        return Err("value is a mask target; it applies only to kind mask".into());
+    }
+    if !(0.0..=1.0).contains(&v) {
+        return Err("value is 0 to 1".into());
+    }
+    Ok(())
+}
+
 fn clay_or_mask_indexed(
     mesh: &mut Mesh,
     ix: &mut SculptIndex,
@@ -510,14 +523,7 @@ impl Mesh {
         if !(radius.is_finite() && radius > 0.0) {
             return Err("the brush radius is above zero".into());
         }
-        if let Some(v) = value {
-            if kind != Brush::Mask {
-                return Err("value is a mask target; it applies only to kind mask".into());
-            }
-            if !(0.0..=1.0).contains(&v) {
-                return Err("value is 0 to 1".into());
-            }
-        }
+        check_mask_value(kind, value)?;
         if matches!(kind, Brush::Smooth | Brush::Relax | Brush::Taubin) && strength > 1.0 && strength.is_finite() {
             return self.smooth_passes(index, dab, tip);
         }

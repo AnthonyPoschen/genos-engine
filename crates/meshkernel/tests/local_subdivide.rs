@@ -79,6 +79,21 @@ fn a_sculpt_level_refuses_a_local_split() {
     assert!(mesh.subdivide_selection().is_err());
 }
 
+const GRAB: &str = r#"{"command":"brush_stroke","kind":"grab","path":[[0,0,0.55]],"on_surface":false,"radius":0.3,"delta":[0,0,0.05]}"#;
+
+fn farthest_move(docs: &mut Documents, ids: &[String], before: &BTreeMap<String, Vec<f64>>) -> f64 {
+    let now = positions(docs, "e");
+    ids.iter()
+        .map(|k| {
+            now[k]
+                .iter()
+                .zip(&before[k])
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max)
+        })
+        .fold(0.0, f64::max)
+}
+
 /// An eyeball and a lid shell over it, as separate parts: a brush with the
 /// eyeball locked (or with only the lid) moves the lid and not the eye.
 #[test]
@@ -93,104 +108,40 @@ fn a_locked_part_is_left_alone_by_brushes() {
     assert!(run(
         &mut docs,
         "e",
-        r#"{"command":"add_primitive","primitive":{"kind":"uv_sphere","radius":0.55,"segments":24,"rings":16}}"#
+        r#"{"command":"add_primitive","primitive":{"kind":"uv_sphere","radius":0.55,"segments":24,"rings":16}}"#,
     )
     .is_ok());
     let before = positions(&mut docs, "e");
-    let lid_ids: Vec<&String> = before.keys().filter(|k| !eye_ids.contains(k)).collect();
+    let lid_list: Vec<String> = before.keys().filter(|k| !eye_ids.contains(k)).cloned().collect();
     let list = |ids: &[String]| ids.join(",");
-    let lid_list: Vec<String> = lid_ids.iter().map(|s| (*s).clone()).collect();
-    assert!(run(
-        &mut docs,
-        "e",
-        &format!(
-            r#"{{"command":"add_part","name":"eyeball","vertices":[{}]}}"#,
-            list(&eye_ids)
-        )
-    )
-    .is_ok());
-    assert!(run(
-        &mut docs,
-        "e",
-        &format!(
-            r#"{{"command":"add_part","name":"lid","vertices":[{}]}}"#,
-            list(&lid_list)
-        )
-    )
-    .is_ok());
-    let moved = |docs: &mut Documents, ids: &[String], before: &BTreeMap<String, Vec<f64>>| {
-        let now = positions(docs, "e");
-        ids.iter()
-            .map(|k| {
-                now[k]
-                    .iter()
-                    .zip(&before[k])
-                    .map(|(a, b)| (a - b).abs())
-                    .fold(0.0, f64::max)
-            })
-            .fold(0.0, f64::max)
-    };
+    assert!(run(&mut docs, "e", &format!(r#"{{"command":"add_part","name":"eyeball","vertices":[{}]}}"#, list(&eye_ids))).is_ok());
+    assert!(run(&mut docs, "e", &format!(r#"{{"command":"add_part","name":"lid","vertices":[{}]}}"#, list(&lid_list))).is_ok());
     // add_primitive leaves the new lid selected, and a brush works inside a
     // selection; clear it so that only the lock decides what moves.
     assert!(run(&mut docs, "e", r#"{"command":"select","by":"none"}"#).is_ok());
     for scope in [r#""lock":["eyeball"]"#, r#""only":"lid""#] {
         let start = positions(&mut docs, "e");
-        let reply = run(
-            &mut docs,
-            "e",
-            &format!(
-                r#"{{"command":"brush_stroke","kind":"grab","path":[[0,0,0.55]],"on_surface":false,"radius":0.3,"delta":[0,0,0.05],{scope}}}"#
-            ),
-        );
+        let cmd = format!(r#"{{"command":"brush_stroke","kind":"grab","path":[[0,0,0.55]],"on_surface":false,"radius":0.3,"delta":[0,0,0.05],{scope}}}"#);
+        let reply = run(&mut docs, "e", &cmd);
         assert!(reply.is_ok(), "{reply:?}");
-        assert!(
-            moved(&mut docs, &eye_ids, &start) < 1e-12,
-            "{scope}: the eye moved"
-        );
-        assert!(
-            moved(&mut docs, &lid_list, &start) > 0.01,
-            "{scope}: the lid held"
-        );
+        assert!(farthest_move(&mut docs, &eye_ids, &start) < 1e-12, "{scope}: the eye moved");
+        assert!(farthest_move(&mut docs, &lid_list, &start) > 0.01, "{scope}: the lid held");
         let mask = run(&mut docs, "e", r#"{"command":"mask_info"}"#).unwrap_or(Value::Null);
         let reply = mask.get("reply").unwrap_or(&mask);
-        assert_eq!(
-            reply.get("masked").and_then(Value::as_u64),
-            Some(0),
-            "the lock leaves no mask"
-        );
+        assert_eq!(reply.get("masked").and_then(Value::as_u64), Some(0), "the lock leaves no mask");
     }
     // A selected lid scopes the brush: the eye is out of reach, not locked.
-    assert!(run(
-        &mut docs,
-        "e",
-        &format!(r#"{{"command":"select","by":"ids","mode":"vertex","vertices":[{}]}}"#, list(&lid_list))
-    )
-    .is_ok());
+    assert!(run(&mut docs, "e", &format!(r#"{{"command":"select","by":"ids","mode":"vertex","vertices":[{}]}}"#, list(&lid_list))).is_ok());
     let start = positions(&mut docs, "e");
-    assert!(run(
-        &mut docs,
-        "e",
-        r#"{"command":"brush_stroke","kind":"grab","path":[[0,0,0.55]],"on_surface":false,"radius":0.3,"delta":[0,0,0.05]}"#
-    )
-    .is_ok());
-    assert!(moved(&mut docs, &eye_ids, &start) < 1e-12, "a selected lid scopes the brush");
-    assert!(moved(&mut docs, &lid_list, &start) > 0.01);
+    assert!(run(&mut docs, "e", GRAB).is_ok());
+    assert!(farthest_move(&mut docs, &eye_ids, &start) < 1e-12, "a selected lid scopes the brush");
+    assert!(farthest_move(&mut docs, &lid_list, &start) > 0.01);
     // With nothing selected and no lock, the same grab reaches both.
     assert!(run(&mut docs, "e", r#"{"command":"select","by":"none"}"#).is_ok());
     let start = positions(&mut docs, "e");
-    assert!(run(
-        &mut docs,
-        "e",
-        r#"{"command":"brush_stroke","kind":"grab","path":[[0,0,0.55]],"on_surface":false,"radius":0.3,"delta":[0,0,0.05]}"#
-    )
-    .is_ok());
-    assert!(moved(&mut docs, &eye_ids, &start) > 0.001);
-    assert!(run(
-        &mut docs,
-        "e",
-        r#"{"command":"brush_stroke","kind":"grab","path":[[0,0,0.55]],"on_surface":false,"radius":0.3,"lock":["nose"]}"#
-    )
-    .is_err());
+    assert!(run(&mut docs, "e", GRAB).is_ok());
+    assert!(farthest_move(&mut docs, &eye_ids, &start) > 0.001);
+    assert!(run(&mut docs, "e", r#"{"command":"brush_stroke","kind":"grab","path":[[0,0,0.55]],"on_surface":false,"radius":0.3,"lock":["nose"]}"#).is_err());
 }
 
 /// The edge of a partly subdivided patch stays quads and triangles, so its

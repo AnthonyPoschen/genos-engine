@@ -233,7 +233,7 @@ fn a_rounded_bevel_command_reports_the_mesh_check() {
     let rim = rim.join(",");
     let pick = format!(r#"{{"command":"select","by":"ids","mode":"edge","edges":[{rim}]}}"#);
     let said = run(&mut docs, "crate", &format!(r#"[{pick},{{"command":"select_bevel","width":0.25,"segments":6,"profile":0.5}},{{"command":"check"}}]"#)).unwrap_or(Value::Null);
-    let replies = said.get("replies").and_then(Value::as_array).map(<[Value]>::to_vec).unwrap_or_default();
+    let replies = said.get("replies").and_then(Value::as_array).map_or_default(<[Value]>::to_vec);
     assert_eq!(replies.get(1).and_then(|r| r.get("added_faces")).and_then(Value::as_array).map(<[Value]>::len), Some(24));
     let check = replies.get(2).cloned().unwrap_or(Value::Null);
     let topology = check.get("topology").cloned().unwrap_or(Value::Null);
