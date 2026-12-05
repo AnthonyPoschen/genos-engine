@@ -16,6 +16,8 @@ fn stroke(seed: u64) -> Stroke {
         on_surface: true,
         delta: [0.0; 3],
         mirror: None,
+        project: None,
+        tip: genos_meshkernel::tip::Tip::default(),
     }
 }
 
@@ -30,7 +32,9 @@ fn a_level_subdivides_and_reports_both_levels() {
     assert_eq!((info.low_faces, info.high_faces), (6, 96));
     assert_eq!(info.active, Level::High);
     assert_eq!(mesh.model.faces.len(), 96);
-    assert!(mesh.multires_add(1).is_err(), "one level at a time");
+    assert!(mesh.multires_add(4).is_err(), "4 levels at most");
+    assert!(mesh.multires_level(Level::Low).is_ok());
+    assert!(mesh.multires_add(1).is_err(), "raise from the high level");
 }
 
 #[test]

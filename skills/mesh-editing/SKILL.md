@@ -9,6 +9,7 @@ The mesh tools are a deterministic modelling kit. You work the way an artist wor
 
 ## Start a session
 
+- Load all the mesh skills before the first call: this one, `mesh-hill-climb`, `mesh-critique` and `mesh-references`. Skipping one costs calls: in head rerun 2, `mesh-critique` wasn't loaded and a `render_view` call guessed a field that doesn't exist.
 - Run the server headless: `genos-mesh --headless --mcp-port PORT --out DIR`. Call `initialize` and send its `Mcp-Session-Id` header on every later call. A restart gives a new session id and loses open documents, because documents live in memory.
 - `mesh.doc_open` with `native.primitive` (cuboid, cylinder, uv_sphere, grid) or `native.import`. Start with the resolution you will need. A 24 by 16 sphere has three or four vertices across a nose. Sculpting needs 64 by 48 or a subdivided level.
 - Ask `mesh_commands` for a command's fields rather than guessing. The `mesh.doc_command` tool description lists every command.
@@ -33,6 +34,7 @@ The mesh tools are a deterministic modelling kit. You work the way an artist wor
 - `command` takes a list of up to 1024 commands, applied as one transaction. A failure rejects the whole batch and names the failing command, so check the reply before you score.
 - `mesh.doc_undo` undoes one journal entry: a whole batch. Batch one intent at a time (for example, "flare the neck base") so one undo takes back exactly that intent.
 - Pass `expect_revision` when the next edit depends on what you just read.
+- `save` the document to a file after each kept round. A server restart loses open documents; `mesh.doc_open` with `native: {}`, then `load`, brings it back with its references and multires levels.
 
 ## No scripts that build the model
 

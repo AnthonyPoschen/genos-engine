@@ -10,6 +10,14 @@ Metrics miss whether a face reads as a face. Look at the picture as a modeller w
 ## Render
 
 - `render_view` gives a shaded grey-clay image at 768 px or more. Render the full figure at yaw 0, 90, 180 and 35 (three-quarter), then zoom with `center` and `extent` on the face, the hands and the feet. For a head 0.2 units tall, an extent of 0.08 fills the image with the face.
+- Zoom example, the face of a head whose front surface is near z 0.11:
+
+  ```json
+  {"command": "render_view", "yaw": 0, "center": [0, -0.04, 0.06], "extent": 0.09, "size": 384, "png": "face0.png"}
+  ```
+
+  Repeat at yaw 35 and 90 for the three-quarter view and the profile. There is no `box` field: zoom is `center` plus `extent`, half the image height in world units.
+- Write every render to a new file name (add the round, for example `r3-6-face0.png`). An image viewer or tool that read a path once may show the cached old image when you read the same path again; in head round 3 that made a changed mesh look unchanged.
 - A non-zero `backfacing` in the reply means flipped faces in view.
 - `selection_inspect` with `png` is for checking a selection, not form: its wireframe hides the eye sockets.
 

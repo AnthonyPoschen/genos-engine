@@ -612,6 +612,265 @@ fn vec3(value: &Value, key: &str, default: [f64; 3]) -> Result<[f64; 3], String>
     }
 }
 
+/// The evaluator's faults as JSON.
+fn fault_values(faults: &[crate::surface_quality::Fault]) -> Value {
+    array(
+                faults
+                    .iter()
+                    .map(|f| {
+                        object([
+                            ("kind", string(f.kind)),
+                            ("at", array(f.at.iter().map(|x| float(*x)).collect())),
+                            ("part", f.part.clone().map_or(Value::Null, string)),
+                            ("vertices", size(f.vertices)),
+                            ("length", float(f.length)),
+                            ("peak_degrees", float(f.peak_degrees)),
+                            ("severity", string(f.severity)),
+                        ])
+                    })
+                    .collect(),
+    )
+}
+
+/// The heat-map PNG for `surface_quality`, when `png` is given.
+fn quality_heat(
+    mesh: &Mesh,
+    command: &Value,
+    profile: &crate::surface_quality::Profile,
+    scope: &crate::surface_quality::Scope,
+) -> Result<(), String> {
+    if let Some(path) = command.get("png").and_then(Value::as_str) {
+        let (yaw, pitch) = (number(command, "yaw", 0.0)?, number(command, "pitch", 0.0)?);
+        let mut camera = mesh.frame(&std::collections::BTreeSet::new(), yaw, pitch);
+        if command.get("center").is_some() {
+            camera.center = vec3(command, "center", [0.0; 3])?;
+            camera.extent = number(command, "extent", camera.extent)?;
+        }
+        let size = usize::try_from(count(command, "size", 768)?).unwrap_or(768);
+        let values = mesh.roughness_at(scope.scale, scope.laplacian);
+        let png = mesh.heat_png(&camera, size.clamp(64, 2048), &values, profile.rough_degrees * 3.0);
+        std::fs::write(path, png).map_err(|e| format!("could not write {path}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The opt-in surface-quality evaluator: a profile (organic, stylised or
+/// `hard_surface`), any threshold overridden, scoped by part, excluded
+/// parts and the mask.
+fn surface_quality_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
+    only(
+        command,
+        &[
+            "command",
+            "profile",
+            "rough_degrees",
+            "p95_degrees",
+            "max_ridges",
+            "max_crescents",
+            "max_bumps",
+            "lines_allowed",
+            "part",
+            "exclude",
+            "skip_masked",
+            "scale",
+            "filter",
+            "png",
+            "yaw",
+            "pitch",
+            "center",
+            "extent",
+            "size",
+        ],
+    )?;
+    let mut profile = crate::surface_quality::Profile::named(
+        command.get("profile").and_then(Value::as_str).unwrap_or("organic"),
+    )?;
+    profile.rough_degrees = number(command, "rough_degrees", profile.rough_degrees)?;
+    profile.p95_degrees = number(command, "p95_degrees", profile.p95_degrees)?;
+    for (key, slot) in [
+        ("max_ridges", &mut profile.max_ridges),
+        ("max_crescents", &mut profile.max_crescents),
+        ("max_bumps", &mut profile.max_bumps),
+    ] {
+        if let Some(n) = command.get(key).and_then(Value::as_u64) {
+            *slot = usize::try_from(n).unwrap_or(usize::MAX);
+        }
+    }
+    if let Some(b) = command.get("lines_allowed").and_then(Value::as_bool) {
+        profile.lines_allowed = b;
+    }
+    let mut scope = crate::surface_quality::Scope {
+        only: match command.get("part").and_then(Value::as_str) {
+            Some(name) => Some(mesh.part_vertices(name, true)?),
+            None => None,
+        },
+        skip_masked: command.get("skip_masked").and_then(Value::as_bool) == Some(true),
+        scale: number(command, "scale", 0.0)?,
+        laplacian: match command.get("filter").and_then(Value::as_str) {
+            None | Some("taubin") => false,
+            Some("laplacian") => true,
+            Some(other) => return Err(format!("filter is taubin or laplacian, not {other}")),
+        },
+        ..crate::surface_quality::Scope::default()
+    };
+    if let Some(list) = command.get("exclude") {
+        for name in list.as_array().ok_or("exclude is a list of part names")? {
+            let name = name.as_str().ok_or("exclude is a list of part names")?;
+            scope.without.extend(mesh.part_vertices(name, true)?);
+        }
+    }
+    let r = mesh.surface_quality(&profile, &scope);
+    quality_heat(mesh, command, &profile, &scope)?;
+    let limit = |n: usize| {
+        if n == usize::MAX {
+            Value::Null
+        } else {
+            size(n)
+        }
+    };
+    Ok(object([
+        ("profile", string(r.profile.name.clone())),
+        ("pass", genos_json::bool(r.pass)),
+        ("scale", float(scope.scale)),
+        ("measured", size(r.measured)),
+        ("mean_degrees", float(r.mean_degrees)),
+        ("p95_degrees", float(r.p95_degrees)),
+        ("max_degrees", float(r.max_degrees)),
+        ("rough", size(r.rough)),
+        ("ridges", size(r.ridges)),
+        ("crescents", size(r.crescents)),
+        ("bumps", size(r.bumps)),
+        (
+            "thresholds",
+            object([
+                ("rough_degrees", float(r.profile.rough_degrees)),
+                ("p95_degrees", float(r.profile.p95_degrees)),
+                ("max_ridges", limit(r.profile.max_ridges)),
+                ("max_crescents", limit(r.profile.max_crescents)),
+                ("max_bumps", limit(r.profile.max_bumps)),
+                ("lines_allowed", genos_json::bool(r.profile.lines_allowed)),
+            ]),
+        ),
+        (
+            "faults",
+            fault_values(&r.faults),
+        ),
+    ]))
+}
+
+/// The paint mask commands; each replies with the mask's count and mean.
+fn mask_command(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Value, String> {
+    let mut touched = 0;
+    match name {
+        "mask_paint" => {
+            only(
+                command,
+                &[
+                    "command", "center", "radius", "value", "strength", "falloff", "curve",
+                    "feather",
+                ],
+            )?;
+            touched = mesh.mask_paint(
+                vec3(command, "center", [0.0; 3])?,
+                number(command, "radius", 0.0)?,
+                number(command, "value", 1.0)?,
+                number(command, "strength", 1.0)?,
+                &tip_of(command)?,
+            )?;
+        }
+        "mask_selection" => {
+            only(command, &["command", "value"])?;
+            touched = mesh.mask_selection(number(command, "value", 1.0)?)?;
+        }
+        "mask_invert" => {
+            only(command, &["command"])?;
+            mesh.mask_invert();
+        }
+        "mask_blur" => {
+            only(command, &["command", "repeat"])?;
+            mesh.mask_blur(count(command, "repeat", 1)?)?;
+        }
+        "mask_clear" => {
+            only(command, &["command"])?;
+            mesh.mask.clear();
+        }
+        _ => only(command, &["command"])?,
+    }
+    let (masked, mean) = mesh.mask_info();
+    Ok(object([
+        ("touched", size(touched)),
+        ("masked", size(masked)),
+        ("mean", float(mean)),
+    ]))
+}
+
+/// Parts a brush must leave alone: `lock` (a list of part names) and
+/// `only` (one part: everything else is held). Held vertices are masked
+/// for the one command, then the mask is put back as it was.
+struct Lock {
+    held: std::collections::BTreeSet<u64>,
+    keep: Option<std::collections::BTreeSet<u64>>,
+}
+
+impl Lock {
+    fn of(mesh: &Mesh, command: &Value) -> Result<Self, String> {
+        let mut held = std::collections::BTreeSet::new();
+        if let Some(list) = command.get("lock") {
+            for name in list.as_array().ok_or("lock is a list of part names")? {
+                let name = name.as_str().ok_or("lock is a list of part names")?;
+                held.extend(mesh.part_vertices(name, true)?);
+            }
+        }
+        let keep = match command.get("only").and_then(Value::as_str) {
+            Some(name) => Some(mesh.part_vertices(name, true)?),
+            None => None,
+        };
+        Ok(Self { held, keep })
+    }
+
+    fn during<T>(
+        &self,
+        mesh: &mut Mesh,
+        edit: impl FnOnce(&mut Mesh) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if self.held.is_empty() && self.keep.is_none() {
+            return edit(mesh);
+        }
+        let saved = mesh.mask.clone();
+        let ids: Vec<u64> = mesh.model.vertices.keys().copied().collect();
+        for v in ids {
+            let out = self.keep.as_ref().is_some_and(|k| !k.contains(&v));
+            if out || self.held.contains(&v) {
+                mesh.mask.insert(v, 1.0);
+            }
+        }
+        let result = edit(mesh);
+        mesh.mask = saved;
+        result
+    }
+}
+
+/// A brush tip from `falloff` (with `curve` for custom) and `feather`.
+fn tip_of(command: &Value) -> Result<crate::tip::Tip, String> {
+    let curve: Option<Vec<f64>> = match command.get("curve") {
+        None => None,
+        Some(Value::Array(items)) => Some(
+            items
+                .iter()
+                .map(Value::as_f64)
+                .collect::<Option<Vec<f64>>>()
+                .ok_or("curve is a list of weights")?,
+        ),
+        Some(_) => return Err("curve is a list of weights".into()),
+    };
+    let falloff = match command.get("falloff").and_then(Value::as_str) {
+        Some(name) => crate::tip::Falloff::parse(name, curve.as_deref())?,
+        None if curve.is_some() => crate::tip::Falloff::parse("custom", curve.as_deref())?,
+        None => crate::tip::Falloff::Smooth,
+    };
+    crate::tip::Tip::new(falloff, number(command, "feather", 1.0)?)
+}
+
 fn evaluate_command(mesh: &Mesh, command: &Value) -> Result<Value, String> {
     let mut options = genos_meshcheck::Options::default();
     if command.get("triangle_budget").is_some() {
@@ -1208,12 +1467,20 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
             with_selection(mesh, &none)
         }
         "select_smooth" => {
-            only(command, &["command", "factor", "repeat"])?;
-            mesh.smooth_selection(
+            only(command, &["command", "factor", "repeat", "mode"])?;
+            mesh.smooth_selection_as(
                 number(command, "factor", 0.5)?,
                 count(command, "repeat", 1)?,
+                crate::clothing_ops::SmoothMode::parse(
+                    command.get("mode").and_then(Value::as_str).unwrap_or("laplacian"),
+                )?,
             )?;
             with_selection(mesh, &none)
+        }
+        "select_subdivide" => {
+            only(command, &["command"])?;
+            let change = mesh.subdivide_selection()?;
+            with_selection(mesh, &change)
         }
         "select_merge" => {
             only(command, &["command"])?;
@@ -1307,17 +1574,25 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
         "brush" => {
             only(
                 command,
-                &["command", "kind", "center", "radius", "strength", "delta"],
+                &[
+                    "command", "kind", "center", "radius", "strength", "delta", "falloff", "curve",
+                    "feather", "lock", "only",
+                ],
             )?;
-            let touched = mesh.brush(
+            let lock = Lock::of(mesh, command)?;
+            let touched = lock.during(mesh, |mesh| mesh.brush_tip(
                 crate::deform_ops::Brush::parse(text(command, "kind")?)?,
                 vec3(command, "center", [0.0; 3])?,
                 number(command, "radius", 0.0)?,
                 number(command, "strength", 0.0)?,
                 vec3(command, "delta", [0.0; 3])?,
-            )?;
+                &tip_of(command)?,
+            ))?;
             object([("touched", size(touched))])
         }
+        "surface_quality" => surface_quality_command(mesh, command)?,
+        "mask_paint" | "mask_selection" | "mask_invert" | "mask_blur" | "mask_clear"
+        | "mask_info" => mask_command(mesh, name, command)?,
         "reference_set" => {
             only(
                 command,
@@ -1602,6 +1877,12 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     "on_surface",
                     "delta",
                     "mirror",
+                    "project",
+                    "falloff",
+                    "curve",
+                    "feather",
+                    "lock",
+                    "only",
                 ],
             )?;
             let path: Vec<[f64; 3]> = command
@@ -1646,9 +1927,72 @@ fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Val
                     Some("z") => Some(2),
                     Some(other) => return Err(format!("mirror is x, y or z, not {other}")),
                 },
+                project: match command.get("project") {
+                    None | Some(Value::Null) => None,
+                    Some(view @ Value::Object(_)) => {
+                        let camera = crate::shade::Camera {
+                            yaw: number(view, "yaw", 0.0)?,
+                            pitch: number(view, "pitch", 0.0)?,
+                            center: [0.0; 3],
+                            extent: 1.0,
+                        };
+                        Some(camera.axes().2)
+                    }
+                    Some(_) => return Err("project is {yaw, pitch}".into()),
+                },
+                tip: tip_of(command)?,
             };
-            let (dabs, touched) = mesh.brush_stroke(&stroke)?;
+            let lock = Lock::of(mesh, command)?;
+            let (dabs, touched) = lock.during(mesh, |mesh| mesh.brush_stroke(&stroke))?;
             object([("dabs", size(dabs)), ("touched", size(touched))])
+        }
+        "save" => {
+            only(command, &["command", "path"])?;
+            let path = text(command, "path")?;
+            let saved = mesh.save_text();
+            std::fs::write(path, &saved).map_err(|e| format!("could not write {path}: {e}"))?;
+            object([("path", string(path)), ("bytes", size(saved.len()))])
+        }
+        "load" => {
+            only(command, &["command", "path"])?;
+            let path = text(command, "path")?;
+            let read = std::fs::read_to_string(path)
+                .map_err(|e| format!("could not read {path}: {e}"))?;
+            *mesh = Mesh::load_text(&read)?;
+            object([
+                ("path", string(path)),
+                ("vertices", size(mesh.model.vertices.len())),
+                ("faces", size(mesh.model.faces.len())),
+                ("multires", genos_json::bool(mesh.multires.is_some())),
+            ])
+        }
+        "probe" => {
+            only(command, &["command", "at", "yaw", "pitch", "center"])?;
+            let at: Vec<f64> = command
+                .get("at")
+                .and_then(Value::as_array)
+                .map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+            let [right, up] = at[..] else {
+                return Err("at is [right, up] in world units from center".into());
+            };
+            let hit = mesh.probe(
+                [right, up],
+                number(command, "yaw", 0.0)?,
+                number(command, "pitch", 0.0)?,
+                vec3(command, "center", [0.0; 3])?,
+            );
+            match hit {
+                None => object([("hit", genos_json::bool(false))]),
+                Some(h) => object([
+                    ("hit", genos_json::bool(true)),
+                    ("point", array(h.point.iter().map(|x| float(*x)).collect())),
+                    ("normal", array(h.normal.iter().map(|x| float(*x)).collect())),
+                    ("face", size(usize::try_from(h.face).unwrap_or(usize::MAX))),
+                    ("part", h.part.map_or(Value::Null, string)),
+                    ("distance", float(h.distance)),
+                    ("front", genos_json::bool(h.front)),
+                ]),
+            }
         }
         "render_view" => {
             only(

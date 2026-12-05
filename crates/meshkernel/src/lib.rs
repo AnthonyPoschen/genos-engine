@@ -15,10 +15,18 @@ mod autoseam;
 mod bevel;
 mod cleanup_ops;
 mod clothing_ops;
+pub use clothing_ops::SmoothMode;
 mod cut;
 pub mod deform_ops;
 pub mod detail_metric;
 pub mod landmarks;
+mod local_subdivide;
+pub mod surface_quality;
+pub mod mask;
+pub mod probe;
+pub mod tip;
+pub mod save;
+pub(crate) mod sculpt_index;
 mod detail_ops;
 pub mod document;
 mod edit;
@@ -73,6 +81,8 @@ pub struct Mesh {
     pub references: BTreeMap<String, reference::Reference>,
     /// A sculpt level over this mesh, or the low mesh under it.
     pub multires: Option<multires::Multires>,
+    /// The paint mask: 0 (free, the default) to 1 (protected) per vertex.
+    pub mask: BTreeMap<u64, f64>,
     next_vertex: u64,
     next_face: u64,
 }
@@ -104,6 +114,7 @@ impl Mesh {
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
             multires: None,
+            mask: BTreeMap::new(),
         }
     }
 

@@ -93,6 +93,13 @@ pub struct Stroke {
     /// isn't repeated; a path that already crosses the plane is stroked twice
     /// near it.
     pub mirror: Option<usize>,
+    /// Project each dab along a view instead of snapping it to the nearest
+    /// surface: the direction toward the camera (as `render_view`'s yaw and
+    /// pitch give it). The dab lands on the first surface seen from there; a
+    /// dab that hits nothing is skipped. Overrides `on_surface`.
+    pub project: Option<V3>,
+    /// Each dab's falloff and feathering.
+    pub tip: crate::tip::Tip,
 }
 
 impl Mesh {
@@ -109,13 +116,15 @@ impl Mesh {
     }
 
     /// Add a sculpt level `levels` (1 to 4) of subdivision above this mesh and
-    /// start editing it.
+    /// start editing it. On a mesh that already has one, raise it instead:
+    /// the low mesh and the sculpted detail stay.
     ///
     /// # Errors
-    /// Already multires, or the subdivision is refused.
+    /// Over 4 levels in all, editing the low level, or the subdivision is
+    /// refused.
     pub fn multires_add(&mut self, levels: usize) -> Result<Info, String> {
         if self.multires.is_some() {
-            return Err("this mesh already has a multires level; apply it first".into());
+            return self.multires_raise(levels);
         }
         let low = self.without_multires();
         let high = Self::subdivided(&low, levels)?;
@@ -130,6 +139,57 @@ impl Mesh {
         Ok(self
             .multires_info()
             .unwrap_or_else(|| unreachable_info(levels)))
+    }
+
+    /// Add `levels` more subdivision on top of an existing sculpt level,
+    /// keeping the low mesh and the sculpted detail: the high mesh and its
+    /// rest positions are both subdivided again, so the offsets carry over
+    /// (smoothed onto the new vertices).
+    fn multires_raise(&mut self, levels: usize) -> Result<Info, String> {
+        let Some(old) = self.multires.take() else {
+            return Err("no multires level to raise".into());
+        };
+        let (had, total) = (old.levels, old.levels + levels);
+        let refuse = |me: &mut Self, old: Multires, why: String| {
+            me.multires = Some(old);
+            Err(why)
+        };
+        if old.active != Level::High {
+            return refuse(
+                self,
+                old,
+                "switch to multires_level high before raising it".into(),
+            );
+        }
+        if !(1..=4).contains(&levels) || total > 4 {
+            return refuse(
+                self,
+                old,
+                format!("a multires level is 4 subdivisions at most; this one has {had}"),
+            );
+        }
+        let high = self.without_multires();
+        let mut rest_mesh = high.clone();
+        rest_mesh.model.vertices.clone_from(&old.rest);
+        let (new_high, new_rest) = match (
+            Self::subdivided(&high, levels),
+            Self::subdivided(&rest_mesh, levels),
+        ) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) => return refuse(self, old, e),
+        };
+        let references = self.references.clone();
+        *self = new_high;
+        self.references = references;
+        self.multires = Some(Multires {
+            levels: total,
+            active: Level::High,
+            other: old.other,
+            rest: new_rest.model.vertices,
+        });
+        Ok(self
+            .multires_info()
+            .unwrap_or_else(|| unreachable_info(total)))
     }
 
     /// Switch which level is edited.
@@ -245,7 +305,7 @@ impl Mesh {
         })
     }
 
-    fn nearest_surface(&self, point: V3) -> V3 {
+    pub(crate) fn nearest_surface(&self, point: V3) -> V3 {
         let mut best = point;
         let mut best_d = f64::INFINITY;
         for corners in self.model.faces.values() {
@@ -307,6 +367,7 @@ impl Mesh {
         let share = scale(stroke.delta, 1.0 / crate::reference::count(count_dabs));
         let mut state = stroke.seed;
         let (mut touched, mut applied) = (0, 0);
+        let mut index = None;
         for (centre, t) in dabs {
             let jitter = [
                 splitmix(&mut state),
@@ -316,22 +377,37 @@ impl Mesh {
             let free = add(centre, scale(jitter, stroke.jitter * stroke.radius));
             let eased = t * t * (3.0 - 2.0 * t);
             let strength = stroke.strength[0] + (stroke.strength[1] - stroke.strength[0]) * eased;
-            let mut each = vec![(free, share)];
+            let mut each = vec![(free, share, stroke.project)];
             if let Some(axis) = stroke.mirror {
                 if free[axis].abs() > 1e-9 {
-                    let (mut across, mut moved) = (free, share);
+                    let (mut across, mut moved, mut view) = (free, share, stroke.project);
                     across[axis] = -across[axis];
                     moved[axis] = -moved[axis];
-                    each.push((across, moved));
+                    if let Some(v) = view.as_mut() {
+                        v[axis] = -v[axis];
+                    }
+                    each.push((across, moved, view));
                 }
             }
-            for (at, delta) in each {
-                let c = if stroke.on_surface {
-                    self.nearest_surface(at)
-                } else {
-                    at
+            for (at, delta, view) in each {
+                let c = match view {
+                    Some(toward) => {
+                        match self.cast_toward_indexed(&mut index, at, toward, stroke.radius) {
+                            Some(hit) => hit.point,
+                            None => continue,
+                        }
+                    }
+                    None if stroke.on_surface => {
+                        self.nearest_surface_indexed(&mut index, at, stroke.radius)
+                    }
+                    None => at,
                 };
-                touched += self.brush(stroke.kind, c, stroke.radius, strength, delta)?;
+                touched += self
+                    .brush_indexed(
+                    &mut index,
+                    (stroke.kind, c, stroke.radius, strength, delta),
+                    &stroke.tip,
+                )?;
                 applied += 1;
             }
         }
