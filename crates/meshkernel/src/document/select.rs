@@ -789,6 +789,11 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             let change = mesh.subdivide_selection()?;
             with_selection(mesh, &change)
         }
+        "select_weld" => {
+            only(command, &["command", "distance"])?;
+            let change = mesh.weld_selection(number(command, "distance", 1e-4)?)?;
+            with_selection(mesh, &change)
+        }
         "select_merge" => {
             only(command, &["command"])?;
             let change = mesh.merge_at_centre()?;
