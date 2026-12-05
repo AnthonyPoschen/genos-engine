@@ -218,13 +218,7 @@ impl Mesh {
         if cuts == 0 || cuts > 64 {
             return Err("cuts is 1 to 64".into());
         }
-        if self.selection.edges.len() != 1 {
-            return Err(format!(
-                "loop cut needs one selected edge, not {}",
-                self.selection.edges.len()
-            ));
-        }
-        let [mut a, b] = *self.selection.edges.iter().next().ok_or("no edge")?;
+        let [mut a, b] = self.loop_cut_edge()?;
         let mut total = Change::default();
         let mut fresh = BTreeSet::new();
         for k in 0..cuts {

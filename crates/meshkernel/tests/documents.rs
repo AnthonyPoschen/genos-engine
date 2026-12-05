@@ -295,3 +295,20 @@ fn selecting_is_not_an_undo_step() {
     assert_eq!(after.get("vertices"), before.get("vertices"));
     assert_eq!(docs.undo("a", "agent"), Err("nothing to undo".to_string()));
 }
+
+#[test]
+fn a_loop_cut_accepts_a_whole_edge_ring_but_not_a_loose_pair() {
+    let mut docs = Documents::new();
+    open(&mut docs, "ring", CUBE);
+    // `select by ring` names the cut: the four edges around the box along z.
+    let cut = run(&mut docs, "ring", r#"[{"command":"select_mode","mode":"edge"},{"command":"select","by":"ring","center":[1,1,0]},{"command":"select_loop_cut","cuts":2}]"#);
+    assert!(cut.is_ok(), "a ring selection should cut: {cut:?}");
+    // a cube with two loops cut across one axis has 3 x 6 side faces plus 2 caps
+    assert_eq!(faces(&mut docs, "ring"), 6 + 2 * 4);
+
+    open(&mut docs, "pair", CUBE);
+    let loose = run(&mut docs, "pair", r#"[{"command":"select_mode","mode":"edge"},{"command":"select","by":"ids","mode":"edge","edges":[[1,2],[3,4]]},{"command":"select_loop_cut","cuts":1}]"#);
+    let said = loose.err().unwrap_or_default();
+    assert!(said.contains("one selected edge or one whole edge ring"), "got: {said}");
+    assert_eq!(faces(&mut docs, "pair"), 6, "a refused cut changes nothing");
+}

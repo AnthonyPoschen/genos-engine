@@ -1025,18 +1025,32 @@ impl Mesh {
         Ok(change)
     }
 
+    /// The edge a loop cut goes across: the one selected edge, or any edge of
+    /// a selection that is exactly one edge ring (what `select by ring`
+    /// gives), since a ring already names the cut.
+    ///
+    /// # Errors
+    /// Neither one edge nor one whole ring is selected.
+    pub fn loop_cut_edge(&self) -> Result<[u64; 2], String> {
+        let first = *self.selection.edges.iter().next().ok_or("loop cut needs one selected edge, not 0")?;
+        if self.selection.edges.len() == 1 {
+            return Ok(first);
+        }
+        match self.edge_ring(first) {
+            Ok((ring, _)) if ring == self.selection.edges => Ok(first),
+            _ => Err(format!(
+                "loop cut needs one selected edge or one whole edge ring, not {} edges",
+                self.selection.edges.len()
+            )),
+        }
+    }
+
     /// Loop cut across the single selected edge; the new loop is selected.
     ///
     /// # Errors
     /// Not exactly one edge selected, or the cut is refused.
     pub fn loop_cut_selection(&mut self, position: f64) -> Result<Change, String> {
-        if self.selection.edges.len() != 1 {
-            return Err(format!(
-                "loop cut needs one selected edge, not {}",
-                self.selection.edges.len()
-            ));
-        }
-        let edge = *self.selection.edges.iter().next().ok_or("no edge")?;
+        let edge = self.loop_cut_edge()?;
         let change = self.loop_cut(edge, position)?;
         self.selection.mode = Mode::Edge;
         let new: BTreeSet<u64> = change.added_vertices.iter().copied().collect();
