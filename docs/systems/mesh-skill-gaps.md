@@ -1194,3 +1194,14 @@ tool missed, (d) tool not doing what it claims.
     vertex has no partner, a partner is locked, or both sides moved
     differently; topology edits through a mirrored group are refused.
     Summary reports mirror pairs with the pair-match max and p95.
+
+## Hard-surface benchmark: Lamborghini Aventador LP700-4 (branch mesh-car)
+
+Method: blueprint (4 views, mm-calibrated canvases in `/workspace/ge-live/car/refs/`), box-model a half lattice, live mirror, per-station moves, `conform_warp` to the stored silhouettes. Tool log: `/workspace/ge-live/car/tool-log.md`.
+
+- **Gap: `group live_mirror` over a half-body that still has its mid-plane wall.** Class: weak tool. The mirrored result has 44 non-manifold edges (two coincident walls at x = 0); the agent had to know to delete the x = 0 faces first. *Blender equivalent:* the Mirror modifier with "Clipping"/merge, where the cut plane face is simply not authored. *Justification:* every half-modelled hard-surface or character body starts from a primitive that has that wall; the tool should either drop the plane faces itself or refuse with a hint. Smallest change: on `live_mirror` enable, refuse with a message naming the count of faces lying on the plane and offering `delete_plane_faces: true`.
+- **Gap: `select_loop_cut` takes exactly one edge; `select by ring` returns the whole ring.** Class: weak tool. Cutting a box lengthwise needed a narrow box select in edge mode to pick one edge. *Blender equivalent:* Ctrl+R hover cuts the ring through any edge. *Justification:* a ring selection is already a valid description of the cut; accept a ring whose edges are all parallel and cut across it.
+- **Gap: `region_set` regions are per document.** Class: weak tool (small). Closing and reopening a doc loses regions and stored outlines; they need re-issuing.
+- **Gap: `outline_extract` needs a filled silhouette image, not line art.** Class: agent reasoning (blueprints are line art). A prep step fills the contour outside the image; a `fill: true` option on `outline_extract` would save the prep script.
+- **Gap: region reference mapping assumes a square canvas.** Class: agent reasoning. Blueprint views had to be padded onto square canvases with known mm/px, computed by a script (images only, not geometry). A `region_set` with `mm_per_px` and an anchor would remove that.
+- **Gap: single-edge pick by ring.** Class: missing tool, covered by the `select_loop_cut` ring change above.
