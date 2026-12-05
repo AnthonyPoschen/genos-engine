@@ -357,6 +357,8 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
         clock: Instant::now(),
         born: Instant::now(),
         lock: PointerLock::default(),
+        fps: genos_ui::FpsOverlay::new(),
+        fps_clock: Instant::now(),
     }))
 }
 
@@ -373,6 +375,10 @@ struct Session {
     born: Instant,
     /// The pointer lock for a camera drag.
     lock: PointerLock,
+    /// The frame-rate plate (Debug panel, Perf, fps), drawn in the viewport.
+    fps: genos_ui::FpsOverlay,
+    /// The end of the last frame the plate counted.
+    fps_clock: Instant,
 }
 
 /// Infinite mouse for an orbit or pan drag. While a drag holds the pointer
@@ -463,7 +469,15 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         session.lock.follow(window, session.rig.editor.wants_pointer_lock(), at);
     }
     let read = sync_scene(&mut session.rig, renderer);
-    let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, renderer);
+    let now = Instant::now();
+    let frame_seconds = now.saturating_duration_since(session.fps_clock).as_secs_f32();
+    session.fps_clock = now;
+    let plate = FpsPlate {
+        overlay: &mut session.fps,
+        settings: session.rig.live.scene().fps_counter.effective(),
+        frame_seconds,
+    };
+    let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, renderer, plate);
     session.drawn = session.drawn.saturating_add(1);
     let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
     let shot = genos_mcp::take_shot_request();
@@ -612,12 +626,20 @@ fn editor_input(
     }
 }
 
-/// The dock rectangles, the Debug leaf's controls, and the gizmo strokes
-/// handed to the renderer.
+/// One frame for the frame-rate plate.
+struct FpsPlate<'a> {
+    overlay: &'a mut genos_ui::FpsOverlay,
+    settings: genos_scene::FpsCounterSettings,
+    frame_seconds: f32,
+}
+
+/// The dock rectangles, the Debug leaf's controls, the frame-rate plate, and
+/// the gizmo strokes handed to the renderer.
 fn paint_frame(
     editor: &mut Editor,
     tools: &genos_debug::Tools,
     renderer: &mut Renderer,
+    plate: FpsPlate<'_>,
 ) -> Vec<ScreenRect> {
     let paint = editor.paint();
     let mut overlay: Vec<ScreenRect> = paint
@@ -626,6 +648,19 @@ fn paint_frame(
         .map(|p| ScreenRect { x: p.x, y: p.y, w: p.w, h: p.h, color: p.color })
         .collect();
     overlay.extend_from_slice(tools.overlay());
+    // The plate sits in the viewport's corner, where the panels do not cover it.
+    let view = paint.viewport;
+    let FpsPlate { overlay: fps, settings, frame_seconds } = plate;
+    fps.note(settings.enabled, settings.rate_hz, frame_seconds, [view.w, view.h]);
+    if settings.enabled {
+        overlay.extend(fps.paints().iter().map(|p| ScreenRect {
+            x: view.x + p.x,
+            y: view.y + p.y,
+            w: p.w,
+            h: p.h,
+            color: p.color,
+        }));
+    }
     let lines: Vec<ScreenLine> = paint
         .strokes
         .iter()
