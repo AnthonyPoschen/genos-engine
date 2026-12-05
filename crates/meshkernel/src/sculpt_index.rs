@@ -118,6 +118,12 @@ impl IndexCache {
     }
 }
 
+/// The largest Taubin shrink step a dab takes. Above it the pair of steps
+/// grows the shortest waves instead of damping them ((1 - 2λ)(1 - 2μ) > 1
+/// in size at λ = 1), and dense dabs build lumps along the stroke; at 0.5
+/// the shortest wave is removed outright.
+const TAUBIN_MOST: f64 = 0.5;
+
 /// The most cells one face is filed under before it counts as big.
 const MOST_CELLS: f64 = 64.0;
 
@@ -450,7 +456,7 @@ fn taubin_back(mesh: &mut Mesh, ix: &mut SculptIndex, under: &BTreeMap<u64, f64>
                 .flatten()
                 .filter_map(|n| mesh.model.vertices.get(n).copied())
                 .collect();
-            let mu = taubin_mu(strength.clamp(0.0, 1.0) * w);
+            let mu = taubin_mu(strength.clamp(0.0, TAUBIN_MOST) * w);
             (*v, p, toward_mean(p, &near, mu))
         })
         .collect();
@@ -480,6 +486,18 @@ impl Mesh {
         let (kind, centre, radius, strength, delta) = dab;
         if !(radius.is_finite() && radius > 0.0) {
             return Err("the brush radius is above zero".into());
+        }
+        // Smoothing strength above 1 is that many full passes per dab (one
+        // neighbour-average step barely moves a form wider than a few edges).
+        if matches!(kind, Brush::Smooth | Brush::Relax | Brush::Taubin) && strength > 1.0 && strength.is_finite() {
+            let passes = strength.ceil().min(64.0);
+            let mut most = 0;
+            let mut done = 0.0;
+            while done < passes {
+                most = most.max(self.brush_indexed(index, (kind, centre, radius, strength / passes, delta), tip)?);
+                done += 1.0;
+            }
+            return Ok(most);
         }
         self.index_for(index, radius);
         let Some(ix) = index.as_mut() else {
@@ -540,7 +558,8 @@ impl Mesh {
                             .flatten()
                             .filter_map(|n| self.model.vertices.get(n).copied())
                             .collect();
-                        let step = toward_mean(p, &near, strength.clamp(0.0, 1.0) * w);
+                        let most = if kind == Brush::Taubin { TAUBIN_MOST } else { 1.0 };
+                        let step = toward_mean(p, &near, strength.clamp(0.0, most) * w);
                         if kind == Brush::Relax {
                             along_surface(step, normals.get(v).copied().unwrap_or([0.0; 3]))
                         } else {

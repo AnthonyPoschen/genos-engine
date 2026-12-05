@@ -225,3 +225,47 @@ fn a_kept_brush_index_matches_a_fresh_one() {
     }
     assert_eq!(kept.model.vertices, fresh.model.vertices);
 }
+
+fn smoothing(kind: Brush, strength: f64, spacing: f64) -> Stroke {
+    Stroke { kind, path: vec![[-0.2, 0.5, 0.0], [0.2, 0.5, 0.0]], radius: 0.15, strength: [strength, strength], spacing, jitter: 0.0, ..stroke(0) }
+}
+
+fn most_off_radius(mesh: &genos_meshkernel::Mesh, r: f64) -> f64 {
+    mesh.model.vertices.values().map(|p| ((p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - r).abs()).fold(0.0, f64::max)
+}
+
+/// Dense full-strength Taubin dabs keep a smooth sphere smooth (they used
+/// to grow the shortest waves into lumps along the stroke).
+#[test]
+fn a_dense_taubin_stroke_stays_smooth() {
+    let mut mesh = primitives::uv_sphere(0.5, 64, 48).unwrap_or_default();
+    for _ in 0..3 {
+        assert!(mesh.brush_stroke(&smoothing(Brush::Taubin, 1.0, 0.04)).is_ok());
+    }
+    let off = most_off_radius(&mesh, 0.5);
+    assert!(off < 0.01, "{off}");
+}
+
+/// Smooth strength above 1 is that many passes per dab: a bump flattens
+/// further at strength 6 than at 1.
+#[test]
+fn smooth_strength_above_one_takes_more_passes() {
+    let bumped = || {
+        let mut mesh = primitives::uv_sphere(0.5, 64, 48).unwrap_or_default();
+        let bump = Stroke { kind: Brush::Draw, path: vec![[0.0, 0.5, 0.0]], radius: 0.08, strength: [0.02, 0.02], jitter: 0.0, ..stroke(0) };
+        assert!(mesh.brush_stroke(&bump).is_ok());
+        mesh
+    };
+    let mut once = bumped();
+    let mut six = bumped();
+    assert!(once.brush_stroke(&smoothing(Brush::Smooth, 1.0, 0.25)).is_ok());
+    assert!(six.brush_stroke(&smoothing(Brush::Smooth, 6.0, 0.25)).is_ok());
+    let relief = |m: &genos_meshkernel::Mesh| {
+        let r = |p: &[f64; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+        let peak = m.model.vertices.values().map(r).fold(0.0, f64::max);
+        let ring: Vec<f64> = m.model.vertices.values().filter(|p| (p[1] / r(p)).acos() > 0.22 && (p[1] / r(p)).acos() < 0.26).map(r).collect();
+        peak - ring.iter().sum::<f64>() / f64::from(u32::try_from(ring.len().max(1)).unwrap_or(1))
+    };
+    let (a, b) = (relief(&once), relief(&six));
+    assert!(b < a * 0.8, "six passes {b} against one {a}");
+}
