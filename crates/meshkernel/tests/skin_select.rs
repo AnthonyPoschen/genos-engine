@@ -17,7 +17,7 @@ fn selected(extra: &str) -> Vec<f64> {
     let mut docs = Documents::new();
     docs.open("g", primitives::uv_sphere(0.5, 64, 48).unwrap_or_default()).ok();
     let pocket = r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"box","min":[-0.08,-0.04,0.3],"max":[0.08,0.04,1]},
-        {"command":"select_inset_region","amount":0.02},{"command":"select_move","delta":[0,0,-0.05]}]"#;
+        {"command":"select_inset","region":true,"amount":0.02},{"command":"select_move","delta":[0,0,-0.05]}]"#;
     assert!(go(&mut docs, pocket).is_ok());
     let around = format!(r#"[{{"command":"select_mode","mode":"vertex"}},{{"command":"select","by":"box","min":[-0.2,-0.12,0.2],"max":[0.2,0.12,1]}}{extra},{{"command":"selection_save","name":"s"}}]"#);
     assert!(go(&mut docs, &around).is_ok(), "{extra}");

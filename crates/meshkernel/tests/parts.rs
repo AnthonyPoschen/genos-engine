@@ -115,7 +115,7 @@ fn thicken_propagates_to_a_mirror_until_the_link_is_broken() {
     assert!(run(
         &mut docs,
         "gear",
-        r#"{"command":"thicken_part","name":"left_forearm","amount":0.1}"#
+        r#"{"command":"inflate_part","name":"left_forearm","amount":0.1}"#
     )
     .is_ok());
     let after = run(
@@ -144,7 +144,7 @@ fn thicken_propagates_to_a_mirror_until_the_link_is_broken() {
     run(
         &mut docs,
         "gear",
-        r#"{"command":"thicken_part","name":"left_forearm","amount":0.1}"#,
+        r#"{"command":"inflate_part","name":"left_forearm","amount":0.1}"#,
     )
     .ok();
     let after_break = run(
@@ -163,6 +163,44 @@ fn thicken_propagates_to_a_mirror_until_the_link_is_broken() {
         (max_broken - mid).abs() < 1e-9,
         "a unique right no longer follows, {mid} -> {max_broken}"
     );
+}
+
+#[test]
+fn inflate_part_grows_a_part_and_the_old_name_is_gone() {
+    let mut docs = Documents::new();
+    open_cube(&mut docs, "body");
+    assert!(run(
+        &mut docs,
+        "body",
+        r#"{"command":"add_part","name":"torso","vertices":[1,2,3,4,5,6,7,8]}"#,
+    )
+    .is_ok());
+    let before = run(&mut docs, "body", r#"{"command":"part","name":"torso"}"#).unwrap_or(Value::Null);
+    let max_before = before
+        .get("bounds")
+        .and_then(|b| b.get("max"))
+        .and_then(Value::as_array)
+        .and_then(|a| a[0].as_f64())
+        .unwrap_or(0.0);
+    assert!(run(
+        &mut docs,
+        "body",
+        r#"{"command":"inflate_part","name":"torso","amount":0.1}"#,
+    )
+    .is_ok());
+    let after = run(&mut docs, "body", r#"{"command":"part","name":"torso"}"#).unwrap_or(Value::Null);
+    let max_after = after
+        .get("bounds")
+        .and_then(|b| b.get("max"))
+        .and_then(Value::as_array)
+        .and_then(|a| a[0].as_f64())
+        .unwrap_or(0.0);
+    assert!(
+        max_after > max_before + 1e-6,
+        "inflate_part should grow the part, {max_before} -> {max_after}"
+    );
+    let old_name = run(&mut docs, "body", r#"{"command":"thicken_part","name":"torso","amount":0.1}"#);
+    assert!(old_name.is_err(), "thicken_part was renamed outright, with no alias");
 }
 
 #[test]
@@ -185,7 +223,7 @@ fn extruding_a_part_keeps_the_new_vertices_in_the_part() {
     assert!(run(
         &mut docs,
         "body",
-        r#"{"command":"extrude_faces","faces":[6],"distance":0.5}"#
+        r#"[{"command":"select","by":"ids","mode":"face","faces":[6]},{"command":"select_extrude","distance":0.5}]"#
     )
     .is_ok());
     let after = run(

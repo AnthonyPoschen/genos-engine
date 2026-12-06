@@ -100,6 +100,9 @@ pub struct Stroke {
     pub project: Option<V3>,
     /// Each dab's falloff and feathering.
     pub tip: crate::tip::Tip,
+    /// For a mask stroke, the target mask (0 to 1). `None` paints toward 1
+    /// when strength is positive and toward 0 when it is negative.
+    pub value: Option<f64>,
 }
 
 /// How much a stroke's centre line builds up per unit of dab strength:
@@ -366,7 +369,14 @@ impl Mesh {
             return Err("spacing is above zero".into());
         }
         let step = stroke.spacing * stroke.radius;
-        let mut dabs: Vec<(V3, f64)> = vec![(stroke.path[0], 0.0)];
+        // Each dab: centre, share of the path walked, and the direction of
+        // its segment (a clay strip lies along it).
+        let first = stroke
+            .path
+            .windows(2)
+            .find_map(|w| crate::vec3::unit(sub(w[1], w[0])))
+            .unwrap_or(stroke.delta);
+        let mut dabs: Vec<(V3, f64, V3)> = vec![(stroke.path[0], 0.0, first)];
         let total: f64 = stroke
             .path
             .windows(2)
@@ -379,7 +389,8 @@ impl Mesh {
             let mut at = step - carry;
             while at <= seg + 1e-12 && seg > 0.0 {
                 let t = (walked + at) / total.max(1e-12);
-                dabs.push((lerp(w[0], w[1], at / seg), t.min(1.0)));
+                let along = crate::vec3::unit(sub(w[1], w[0])).unwrap_or(first);
+                dabs.push((lerp(w[0], w[1], at / seg), t.min(1.0), along));
                 at += step;
             }
             carry = seg - (at - step);
@@ -389,8 +400,10 @@ impl Mesh {
         let share = scale(stroke.delta, 1.0 / crate::reference::count(count_dabs));
         let mut state = stroke.seed;
         let (mut touched, mut applied) = (0, 0);
-        let mut index = None;
-        for (centre, t) in dabs {
+        let cache = self.sculpt_index.clone();
+        let mut index = cache.take(self, stroke.radius);
+        for (centre, t, along) in dabs {
+            let share = if stroke.kind == crate::deform_ops::Brush::ClayStrips { along } else { share };
             let jitter = [
                 splitmix(&mut state),
                 splitmix(&mut state),
@@ -415,8 +428,10 @@ impl Mesh {
                 let c = match view {
                     Some(toward) => {
                         match self.cast_toward_indexed(&mut index, at, toward, stroke.radius) {
-                            Some(hit) => hit.point,
-                            None => continue,
+                            // A grazing hit sits on the silhouette, where the
+                            // view says nothing about which face to brush.
+                            Some(hit) if crate::vec3::dot(hit.normal, crate::vec3::unit(toward).unwrap_or(toward)).abs() >= GRAZE => hit.point,
+                            _ => continue,
                         }
                     }
                     None if stroke.on_surface => {
@@ -428,13 +443,19 @@ impl Mesh {
                     &mut index,
                     (stroke.kind, c, stroke.radius, strength, delta),
                     &stroke.tip,
+                    stroke.value,
                 )?;
                 applied += 1;
             }
         }
+        cache.keep(self, index);
         Ok((applied, touched))
     }
 }
+
+/// The least |cos| between a projected dab's view and the surface it hits
+/// (about 75° off the view): dabs past it graze the silhouette and are skipped.
+pub const GRAZE: f64 = 0.26;
 
 /// The sculpted detail carried onto a sculpt level rebuilt after the low
 /// mesh's topology changed. Plain subdivision puts an unchanged region's

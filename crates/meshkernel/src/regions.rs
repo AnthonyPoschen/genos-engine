@@ -85,6 +85,12 @@ pub struct Region {
     /// `store`), so every later `outline_deviation`, `outline_fit` or
     /// `conform_warp` on this region measures against the same points.
     pub outline: Option<StoredOutline>,
+    /// Mesh vertices standing for the photo's landmarks (`landmark_marks`),
+    /// by landmark name. They move with the surface through sculpting and
+    /// warps, and a voxel remesh moves each to the nearest new vertex, so
+    /// `reference_compare` reports how far each feature has drifted from
+    /// its photo landmark.
+    pub marks: std::collections::BTreeMap<String, u64>,
 }
 
 /// An outline kept with a region, and how it was made.
@@ -165,6 +171,7 @@ impl Region {
             ("landmarks", Value::Object(self.landmarks.iter().map(|(n, p)| (n.clone(), array(vec![float(p[0]), float(p[1])]))).collect())),
             ("checklist", self.checklist()),
             ("outline", self.outline.as_ref().map_or(Value::Null, StoredOutline::value)),
+            ("marks", Value::Object(self.marks.iter().map(|(n, v)| (n.clone(), genos_json::int(i64::try_from(*v).unwrap_or(i64::MAX)))).collect())),
         ])
     }
 }
@@ -248,6 +255,10 @@ pub fn regions_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
                             .collect()
                     }),
                 outline: r.get("outline").and_then(StoredOutline::from_value),
+                marks: r
+                    .get("marks")
+                    .and_then(|v| if let Value::Object(p) = v { Some(p) } else { None })
+                    .map_or_else(std::collections::BTreeMap::new, |pairs| pairs.iter().filter_map(|(n, v)| Some((n.clone(), v.as_u64()?))).collect()),
             },
         );
     }

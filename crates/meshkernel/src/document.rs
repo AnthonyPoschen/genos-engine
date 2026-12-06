@@ -1,7 +1,8 @@
 //! Open native documents: a [`Mesh`] held in a [`genos_docstore::Store`], so it
 //! has a revision, an author journal and undo, edited by command objects.
 //!
-//! A command is `{"command": "extrude_faces", "faces": [6], "distance": 1}`.
+//! A command is `{"command": "select_extrude", "distance": 1}`, run on the
+//! current selection (pick it first with `select`).
 //! The store runs a list of them as one edit and undoes exactly; this module
 //! says what each command does to a mesh. The record is `docs/systems/mesh-kernel.md`.
 
@@ -16,13 +17,17 @@ use crate::{primitives, Change, Limits, Mesh};
 
 pub use genos_docstore::{history_path, Entry, BATCH, HISTORY, SAVED_UNDO};
 
+mod groups;
 mod inspect;
 mod parts;
+mod retopo;
+mod sculpt;
 mod select;
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
 use inspect::*;
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
 use parts::*;
+use sculpt::run_sculpt;
 use select::run_select;
 
 /// The native documents held open, by name.
@@ -32,9 +37,75 @@ impl Editable for Mesh {
     const KIND: &'static str = "native document";
 
     fn run(&mut self, command: &Value) -> Result<(String, Value), String> {
-        let reply = run(self, command)?;
-        self.prune_selection();
-        Ok(reply)
+        let stitching = command.get("op").and_then(Value::as_str) == Some("stitch");
+        let exempt = matches!(command.get("command").and_then(Value::as_str), Some("group" | "save" | "load")) && !stitching;
+        // `within` as a group name or list of names is the per-command lock.
+        // `unwrap_uvs` already uses `within` as an object of limits (or false);
+        // those values are left on the command and are not a group scope.
+        let within = groups::group_scope(command)?;
+        let mut weights = if self.active_groups.is_empty() { None } else { Some(self.group_union(&self.active_groups)?) };
+        if let Some(names) = &within {
+            let only_these = self.group_union(names)?;
+            weights = Some(match weights {
+                Some(doc) => only_these.into_iter().filter_map(|(v, w)| doc.get(&v).map(|d| (v, w.min(*d)))).collect(),
+                None => only_these,
+            });
+        }
+        let named: Vec<&String> = self.active_groups.iter().chain(within.iter().flatten()).collect();
+        let mirrors: Vec<crate::group_mirror::Mirror> = named.iter().filter_map(|n| self.group_mirror.get(*n).copied()).collect();
+        if mirrors.windows(2).any(|pair| pair[0] != pair[1]) {
+            return Err("the active groups are mirrored across different axes or tolerances; use one".into());
+        }
+        if let Some(live) = self.live_mirror.filter(|_| !exempt) {
+            let mut open = weights.take().unwrap_or_else(|| self.model.vertices.keys().map(|v| (*v, 1.0)).collect());
+            for v in self.derived_side(live) {
+                open.remove(&v);
+            }
+            weights = Some(open);
+        }
+        let Some(weights) = weights.filter(|_| !exempt) else {
+            let reply = run(self, command)?;
+            self.prune_selection();
+            self.prune_groups();
+            return Ok(reply);
+        };
+        let mut plain = command.clone();
+        if let Value::Object(pairs) = &mut plain {
+            pairs.retain(|(k, _)| k != "within");
+        }
+        let before = self.clone();
+        let outcome = run(self, &plain).and_then(|mut reply| {
+            if let Some(mirror) = mirrors.first() {
+                let copied = self.symmetric_edit(&before, *mirror, &weights)?;
+                if let Value::Object(pairs) = &mut reply.1 {
+                    pairs.push(("mirrored_vertices".into(), size(copied)));
+                }
+            }
+            let held = self.enforce_lock(&before, &weights)?;
+            let into: Vec<String> = self.active_groups.iter().chain(within.iter().flatten()).cloned().collect();
+            self.admit_new_vertices(&before, &into);
+            if held.vertices > 0 {
+                if let Value::Object(pairs) = &mut reply.1 {
+                    pairs.push(("locked_held".into(), object([("vertices", size(held.vertices)), ("max_distance", float(held.max_distance))])));
+                }
+            }
+            let edited = self.model.vertices != before.model.vertices || self.model.faces != before.model.faces;
+            if let Some(live) = self.live_mirror.filter(|_| edited) {
+                self.symmetrize(live.axis, live.keep_positive, live.weld)?;
+            }
+            Ok(reply)
+        });
+        match outcome {
+            Ok(reply) => {
+                self.prune_selection();
+                self.prune_groups();
+                Ok(reply)
+            }
+            Err(e) => {
+                *self = before;
+                Err(e)
+            }
+        }
     }
 
     /// Selecting (and saving a selection) is not an undo step of its own.
@@ -79,6 +150,49 @@ pub fn starting_mesh(spec: &Value) -> Result<Mesh, String> {
     }
 }
 
+/// `add_primitive {primitive, part?, rotate?, at?}`: build a primitive (as
+/// `starting_mesh` does) straight into this mesh, turned by `rotate`
+/// (degrees about x, then y, then z) and moved to `at`. Its vertices and
+/// faces become the selection and, given `part`, a new part. `position` is
+/// the older name for `at`; do not give both.
+fn add_primitive(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "primitive", "part", "rotate", "at", "position"])?;
+    if command.get("at").is_some() && command.get("position").is_some() {
+        return Err("give at or position, not both; at is the name to use".into());
+    }
+    let built = primitive_mesh(command.get("primitive").ok_or("add_primitive needs primitive: {kind, ...}")?)?;
+    let turn = vec3(command, "rotate", [0.0; 3])?.map(f64::to_radians);
+    let at = if command.get("position").is_some() {
+        vec3(command, "position", [0.0; 3])?
+    } else {
+        vec3(command, "at", [0.0; 3])?
+    };
+    let place = |p: [f64; 3]| {
+        let (s, c) = turn[0].sin_cos();
+        let p = [p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]];
+        let (s, c) = turn[1].sin_cos();
+        let p = [c * p[0] + s * p[2], p[1], -s * p[0] + c * p[2]];
+        let (s, c) = turn[2].sin_cos();
+        [c * p[0] - s * p[1] + at[0], s * p[0] + c * p[1] + at[1], p[2] + at[2]]
+    };
+    let mut map = std::collections::BTreeMap::new();
+    for (v, p) in &built.model.vertices {
+        map.insert(*v, mesh.add_vertex(place(*p)));
+    }
+    let mut faces = Vec::new();
+    for corners in built.model.faces.values() {
+        faces.push(mesh.add_face(corners.iter().map(|c| map[c]).collect())?);
+    }
+    let vertices: Vec<u64> = map.values().copied().collect();
+    if let Some(part) = command.get("part").and_then(Value::as_str) {
+        mesh.add_part(part, None, &vertices, &faces)?;
+    }
+    mesh.selection.vertices = vertices.iter().copied().collect();
+    mesh.selection.edges.clear();
+    mesh.selection.faces = faces.iter().copied().collect();
+    Ok(object([("vertices", size(vertices.len())), ("faces", size(faces.len()))]))
+}
+
 fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
     let kind = spec
         .get("kind")
@@ -121,22 +235,30 @@ fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
 }
 
 /// Run one command on the mesh. Returns its name and reply.
-#[expect(
-    clippy::too_many_lines,
-    reason = "each arm is one command in a dispatch table"
-)]
 fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
     let name = command
         .get("command")
         .and_then(Value::as_str)
         .ok_or("a command needs command, its name")?;
+    if name == "add_primitive" {
+        return Ok((name.to_owned(), add_primitive(mesh, command)?));
+    }
+    if name == "group" {
+        return Ok((name.to_owned(), groups::run_group(mesh, command)?));
+    }
     if let Some(reply) = run_surface(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
     }
     if let Some(reply) = run_parts(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
     }
+    if let Some(reply) = run_sculpt(mesh, name, command)? {
+        return Ok((name.to_owned(), reply));
+    }
     if let Some(reply) = run_select(mesh, name, command)? {
+        return Ok((name.to_owned(), reply));
+    }
+    if let Some(reply) = retopo::run(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
     }
     let reply = match name {
@@ -151,17 +273,6 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         "set_texture" => {
             only(command, &["command", "path"])?;
             set_texture(mesh, command.get("path"))?
-        }
-        "add_primitive" => {
-            only(command, &["command", "primitive", "position"])?;
-            let primitive = command
-                .get("primitive")
-                .ok_or("add_primitive needs primitive")?;
-            let added = primitive_mesh(primitive)?;
-            let change = mesh.append(&added);
-            let at = vec3(command, "position", [0.0; 3])?;
-            mesh.translate_vertices(&change.added_vertices, at)?;
-            changed(&change)
         }
         "add_feature" => {
             only(
@@ -183,106 +294,8 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
             )?;
             changed(&change)
         }
-        "delete_faces" => {
-            only(command, &["command", "faces"])?;
-            changed(&mesh.delete_faces(&ids(command, "faces")?)?)
-        }
-        "flip_faces" => {
-            only(command, &["command", "faces"])?;
-            let faces = if command.get("faces").is_some() {
-                ids(command, "faces")?
-            } else {
-                mesh.selection.faces.iter().copied().collect()
-            };
-            if faces.is_empty() {
-                return Err("flip_faces needs faces, or a face selection".into());
-            }
-            mesh.flip_faces(&faces)?;
-            object([("flipped", size(faces.len()))])
-        }
-        "translate_vertices" => {
-            only(command, &["command", "vertices", "delta"])?;
-            mesh.translate_vertices(
-                &ids(command, "vertices")?,
-                vec3(command, "delta", [0.0; 3])?,
-            )?;
-            object([])
-        }
-        "weld" => {
-            only(command, &["command", "distance"])?;
-            changed(&mesh.weld(number(command, "distance", 1e-6)?)?)
-        }
-        "mirror" => {
-            only(command, &["command", "axis", "weld_distance"])?;
-            let axis = match command.get("axis").and_then(Value::as_str) {
-                Some("x") => 0,
-                Some("y") => 1,
-                Some("z") => 2,
-                _ => return Err("axis is x, y or z".into()),
-            };
-            changed(&mesh.mirror(axis, number(command, "weld_distance", 1e-6)?)?)
-        }
-        "extrude_faces" => {
-            only(command, &["command", "faces", "distance"])?;
-            changed(
-                &mesh.extrude_faces(&ids(command, "faces")?, number(command, "distance", 0.0)?)?,
-            )
-        }
-        "inset_faces" => {
-            only(command, &["command", "faces", "amount"])?;
-            changed(&mesh.inset_faces(&ids(command, "faces")?, number(command, "amount", 0.5)?)?)
-        }
-        "loop_cut" => {
-            only(command, &["command", "edge", "position"])?;
-            let edge = ids(command, "edge")?;
-            let [a, b] = edge[..] else {
-                return Err("edge is two vertex ids".into());
-            };
-            changed(&mesh.loop_cut([a, b], number(command, "position", 0.5)?)?)
-        }
-        "bevel_edges" => {
-            only(
-                command,
-                &["command", "edges", "width", "segments", "profile"],
-            )?;
-            let segments = usize::try_from(count(command, "segments", 1)?).unwrap_or(usize::MAX);
-            let change = mesh.bevel_rounded(
-                &edge_pairs(command, "edges")?,
-                number(command, "width", 0.0)?,
-                segments,
-                number(command, "profile", 0.5)?,
-            )?;
-            checked(&change, mesh)
-        }
-        "subdivide" => {
-            only(command, &["command", "levels", "creases"])?;
-            let levels = usize::try_from(count(command, "levels", 1)?).unwrap_or(usize::MAX);
-            let mut creases = Vec::new();
-            for item in command
-                .get("creases")
-                .map_or(&[][..], |c| c.as_array().unwrap_or(&[]))
-            {
-                let parts = item
-                    .as_array()
-                    .ok_or("each crease is [vertex, vertex, sharpness]")?;
-                let [first, second, sharpness] = parts else {
-                    return Err("each crease is [vertex, vertex, sharpness]".into());
-                };
-                let (Some(first), Some(second), Some(sharpness)) =
-                    (first.as_u64(), second.as_u64(), sharpness.as_f64())
-                else {
-                    return Err("each crease is [vertex, vertex, sharpness]".into());
-                };
-                creases.push(([first, second], sharpness));
-            }
-            if command
-                .get("creases")
-                .is_some_and(|c| c.as_array().is_none())
-            {
-                return Err("creases is a list of [vertex, vertex, sharpness]".into());
-            }
-            checked(&mesh.subdivide(levels, &creases)?, mesh)
-        }
+        "flip_faces" => flip_faces_cmd(mesh, command)?,
+        "subdivide" => subdivide_cmd(mesh, command)?,
         "undo" | "redo" => {
             return Err(format!(
                 "{name} is not a document command; use the mesh.doc_undo tool ({{\"name\", \"steps\"?, \"redo\"?}})"
@@ -291,6 +304,50 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         other => return Err(format!("{other} is not a native command")),
     };
     Ok((name.to_owned(), reply))
+}
+
+fn flip_faces_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "faces"])?;
+    let faces = if command.get("faces").is_some() {
+        ids(command, "faces")?
+    } else {
+        mesh.selection.faces.iter().copied().collect()
+    };
+    if faces.is_empty() {
+        return Err("flip_faces needs faces, or a face selection".into());
+    }
+    mesh.flip_faces(&faces)?;
+    Ok(object([("flipped", size(faces.len()))]))
+}
+
+fn subdivide_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "levels", "creases"])?;
+    let levels = usize::try_from(count(command, "levels", 1)?).unwrap_or(usize::MAX);
+    let mut creases = Vec::new();
+    for item in command
+        .get("creases")
+        .map_or(&[][..], |c| c.as_array().unwrap_or(&[]))
+    {
+        let parts = item
+            .as_array()
+            .ok_or("each crease is [vertex, vertex, sharpness]")?;
+        let [first, second, sharpness] = parts else {
+            return Err("each crease is [vertex, vertex, sharpness]".into());
+        };
+        let (Some(first), Some(second), Some(sharpness)) =
+            (first.as_u64(), second.as_u64(), sharpness.as_f64())
+        else {
+            return Err("each crease is [vertex, vertex, sharpness]".into());
+        };
+        creases.push(([first, second], sharpness));
+    }
+    if command
+        .get("creases")
+        .is_some_and(|c| c.as_array().is_none())
+    {
+        return Err("creases is a list of [vertex, vertex, sharpness]".into());
+    }
+    Ok(checked(&mesh.subdivide(levels, &creases)?, mesh))
 }
 
 /// The commands on UVs, skin and the checks. `None` when `name` is not one of them.

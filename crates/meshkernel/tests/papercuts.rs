@@ -33,11 +33,10 @@ fn a_hole_rim_is_the_boundary_and_a_saved_selection_comes_back() {
     let mut docs = open();
     let cut = r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"box","min":[-1,-1,0.2],"max":[1,1,1]},{"command":"select_delete"},{"command":"select_mode","mode":"vertex"}]"#;
     assert!(run(&mut docs, cut).is_ok());
-    let rim = count(&run(&mut docs, r#"{"command":"select_boundary"}"#).unwrap_or(Value::Null));
-    assert!(rim > 0.0, "the rim is selected");
-    let by =
+    let rim =
         count(&run(&mut docs, r#"{"command":"select","by":"boundary"}"#).unwrap_or(Value::Null));
-    assert!((by - rim).abs() < 0.5);
+    assert!(rim > 0.0, "the rim is selected");
+    assert!(run(&mut docs, r#"{"command":"select_boundary"}"#).is_err(), "select_boundary is select by boundary now");
     assert!(run(&mut docs, r#"{"command":"selection_save","name":"rim"}"#).is_ok());
     assert!(run(&mut docs, r#"{"command":"select","by":"none"}"#).is_ok());
     let back = count(
@@ -48,6 +47,30 @@ fn a_hole_rim_is_the_boundary_and_a_saved_selection_comes_back() {
 }
 
 #[test]
+fn loading_an_edge_loop_in_face_mode_warns_and_stays_empty() {
+    let mut docs = open();
+    let cut = r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"box","min":[-1,-1,0.2],"max":[1,1,1]},{"command":"select_delete"},{"command":"select_mode","mode":"edge"},{"command":"select","by":"boundary"},{"command":"selection_save","name":"rim"}]"#;
+    assert!(run(&mut docs, cut).is_ok());
+    assert!(run(&mut docs, r#"{"command":"select","by":"none"}"#).is_ok());
+    assert!(run(&mut docs, r#"{"command":"select_mode","mode":"face"}"#).is_ok());
+    let loaded = run(&mut docs, r#"{"command":"selection_load","name":"rim"}"#).unwrap_or(Value::Null);
+    let inner = loaded.get("reply").unwrap_or(&loaded);
+    assert_eq!(inner.get("faces").and_then(Value::as_u64), Some(0));
+    assert_eq!(inner.get("edges").and_then(Value::as_u64), Some(0));
+    let warning = inner.get("warning").and_then(Value::as_str).unwrap_or("");
+    assert!(
+        warning.contains("face mode") && warning.contains("edge") && warning.contains("rim"),
+        "{warning}"
+    );
+    assert_eq!(inner.get("saved_mode").and_then(Value::as_str), Some("edge"));
+    assert!(run(&mut docs, r#"{"command":"select_mode","mode":"edge"}"#).is_ok());
+    let back = run(&mut docs, r#"{"command":"selection_load","name":"rim"}"#).unwrap_or(Value::Null);
+    let inner = back.get("reply").unwrap_or(&back);
+    assert!(inner.get("edges").and_then(Value::as_u64).unwrap_or(0) > 0);
+    assert!(inner.get("warning").is_none(), "{inner:?}");
+}
+
+#[test]
 fn inset_takes_thickness_or_amount_and_render_frames_a_feature() {
     let mut docs = open();
     let pick = r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"box","min":[-1,-1,0.2],"max":[1,1,1]}]"#;
@@ -55,7 +78,7 @@ fn inset_takes_thickness_or_amount_and_render_frames_a_feature() {
     assert!(run(&mut docs, r#"{"command":"select_inset","thickness":0.05}"#).is_ok());
     assert!(run(
         &mut docs,
-        r#"{"command":"select_inset_region","amount":0.02}"#
+        r#"{"command":"select_inset","region":true,"amount":0.02}"#
     )
     .is_ok());
     let png = common::unique_temp_dir().join("feature-closeup.png");

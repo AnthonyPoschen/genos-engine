@@ -53,6 +53,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                     "mirror",
                     "yaw",
                     "pitch",
+                    "reach",
                 ],
             )?;
             if let Some(mode) = command.get("mode").and_then(Value::as_str) {
@@ -81,16 +82,6 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             mesh.apply_selection(crate::select::SetOp::Set, vertices, std::collections::BTreeSet::new(), faces);
             selection_json(mesh, false)
         }
-        "select_boundary" => {
-            only(command, &["command", "op"])?;
-            let op = crate::select::SetOp::parse(
-                command.get("op").and_then(Value::as_str).unwrap_or("set"),
-            )?;
-            let edges = mesh.boundary_edges();
-            let verts = edges.iter().flat_map(|e| [e[0], e[1]]).collect();
-            mesh.apply_selection(op, verts, edges, std::collections::BTreeSet::new());
-            selection_json(mesh, false)
-        }
         "region_set" => {
             only(command, &["command", "name", "center", "radius", "yaw", "pitch", "reference", "crop", "details", "structure_only"])?;
             let name = text(command, "name")?.to_owned();
@@ -116,6 +107,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 },
                 details: old.as_ref().map_or_else(Vec::new, |r| r.details.clone()),
                 landmarks: old.as_ref().map_or_else(std::collections::BTreeMap::new, |r| r.landmarks.clone()),
+                marks: old.as_ref().map_or_else(std::collections::BTreeMap::new, |r| r.marks.clone()),
                 outline: old.and_then(|r| r.outline),
             };
             if !(region.radius > 0.0 && region.radius.is_finite()) {
@@ -355,8 +347,42 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 .copied()
                 .filter(|e| verts.contains(&e[0]) && verts.contains(&e[1]))
                 .collect();
+            // Only the current mode's component is applied (see apply_selection).
+            let for_mode_empty = match mesh.selection.mode {
+                crate::select::Mode::Vertex => verts.is_empty(),
+                crate::select::Mode::Edge => edges.is_empty(),
+                crate::select::Mode::Face => faces.is_empty(),
+            };
+            let loaded_any = !verts.is_empty() || !edges.is_empty() || !faces.is_empty();
+            let saved_any = !saved.vertices.is_empty()
+                || !saved.edges.is_empty()
+                || !saved.faces.is_empty();
+            let saved_mode = saved.mode.name();
+            let saved_counts = (
+                saved.vertices.len(),
+                saved.edges.len(),
+                saved.faces.len(),
+            );
             mesh.apply_selection(op, verts, edges, faces);
-            selection_json(mesh, false)
+            let mut reply = selection_json(mesh, false);
+            if for_mode_empty {
+                if let Value::Object(pairs) = &mut reply {
+                    let current = mesh.selection.mode.name();
+                    let warning = if loaded_any {
+                        format!(
+                            "nothing selected in {current} mode; {name} was saved in {saved_mode} mode ({} vertices, {} edges, {} faces). selection_load only restores the current mode's component: switch to {saved_mode} and load again",
+                            saved_counts.0, saved_counts.1, saved_counts.2
+                        )
+                    } else if saved_any {
+                        format!("nothing selected: the ids in {name} are no longer on the mesh")
+                    } else {
+                        format!("{name} was empty when it was saved")
+                    };
+                    pairs.push(("warning".into(), string(warning)));
+                    pairs.push(("saved_mode".into(), string(saved_mode)));
+                }
+            }
+            reply
         }
         "selection_inspect" => {
             only(command, &["command", "ids", "png"])?;
@@ -424,7 +450,20 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &none)
         }
         "select_extrude" => {
-            only(command, &["command", "distance", "direction", "round_outline"])?;
+            only(
+                command,
+                &["command", "distance", "direction", "round_outline", "segments", "taper", "individual"],
+            )?;
+            let flag = |key: &str| command.get(key).and_then(Value::as_bool) == Some(true);
+            if flag("individual") {
+                for other in ["direction", "round_outline", "segments", "taper"] {
+                    if command.get(other).is_some() {
+                        return Err(format!("individual extrudes each face along its own normal by distance; {other} does not apply"));
+                    }
+                }
+                let change = mesh.extrude_individual(number(command, "distance", 0.0)?)?;
+                return Ok(Some(with_selection(mesh, &change)));
+            }
             let rounds = count(command, "round_outline", 0)?;
             if rounds > 0 {
                 mesh.round_outline(rounds)?;
@@ -443,26 +482,31 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             } else {
                 None
             };
-            let change = mesh.extrude_selection(distance, direction)?;
-            with_selection(mesh, &change)
-        }
-        "select_extrude_steps" => {
-            only(command, &["command", "direction", "segments", "taper"])?;
-            let change = mesh.extrude_steps(
-                vec3(command, "direction", [0.0; 3])?,
-                count(command, "segments", 1)?,
-                number(command, "taper", 1.0)?,
-            )?;
+            let change = if command.get("segments").is_some() || command.get("taper").is_some() {
+                let direction = direction.ok_or("segments and taper extrude a run along a direction; give direction (the whole run, or its way with distance)")?;
+                mesh.extrude_steps(direction, count(command, "segments", 1)?, number(command, "taper", 1.0)?)?
+            } else {
+                mesh.extrude_selection(distance, direction)?
+            };
             with_selection(mesh, &change)
         }
         "select_inset" => {
-            only(command, &["command", "thickness", "amount"])?;
+            only(command, &["command", "thickness", "amount", "region", "round_outline"])?;
+            let region = command.get("region").and_then(Value::as_bool) == Some(true);
+            let rounds = count(command, "round_outline", 0)?;
+            if rounds > 0 && !region {
+                return Err("round_outline rounds a region's outline; give region: true".into());
+            }
+            if rounds > 0 {
+                mesh.round_outline(rounds)?;
+            }
             let thickness = if command.get("thickness").is_some() {
                 "thickness"
             } else {
                 "amount"
             };
-            let change = mesh.inset_selection(number(command, thickness, 0.0)?)?;
+            let depth = number(command, thickness, 0.0)?;
+            let change = if region { mesh.inset_region(depth)? } else { mesh.inset_selection(depth)? };
             with_selection(mesh, &change)
         }
         "select_bevel" => {
@@ -476,34 +520,48 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &change)
         }
         "select_loop_cut" => {
-            only(command, &["command", "position"])?;
-            let change = mesh.loop_cut_selection(number(command, "position", 0.5)?)?;
-            with_selection(mesh, &change)
-        }
-        "select_bridge" => {
-            only(command, &["command"])?;
-            let change = mesh.bridge_selection()?;
+            only(command, &["command", "position", "cuts", "offset", "distance"])?;
+            let given = |key: &str| command.get(key).is_some();
+            let change = if given("offset") || given("distance") {
+                if given("position") || given("cuts") {
+                    return Err("offset and distance put a support loop each side of the edge; position and cuts do not apply".into());
+                }
+                let world = given("distance");
+                let amount = if world { number(command, "distance", 0.0)? } else { number(command, "offset", 0.2)? };
+                mesh.offset_loop_cut(amount, world)?
+            } else if given("cuts") {
+                if given("position") {
+                    return Err("cuts spaces the new loops evenly; position places the one cut".into());
+                }
+                mesh.loop_cuts(count(command, "cuts", 1)?)?
+            } else {
+                mesh.loop_cut_selection(number(command, "position", 0.5)?)?
+            };
             with_selection(mesh, &change)
         }
         "select_fill" => {
-            only(command, &["command", "part"])?;
-            let change = mesh.fill_selection()?;
-            into_part(mesh, command, &change)?;
-            with_selection(mesh, &change)
-        }
-        "select_grid_fill" => {
-            only(command, &["command", "span", "offset", "smooth", "part"])?;
-            let opt = |key: &str| -> Result<Option<usize>, String> {
-                match command.get(key) {
-                    None => Ok(None),
-                    Some(_) => Ok(Some(usize::try_from(count(command, key, 0)?).map_err(|e| e.to_string())?)),
+            only(command, &["command", "part", "grid", "span", "offset", "smooth"])?;
+            let grid = command.get("grid").and_then(Value::as_bool) == Some(true);
+            let change = if grid {
+                let opt = |key: &str| -> Result<Option<usize>, String> {
+                    match command.get(key) {
+                        None => Ok(None),
+                        Some(_) => Ok(Some(usize::try_from(count(command, key, 0)?).map_err(|e| e.to_string())?)),
+                    }
+                };
+                mesh.grid_fill_selection(crate::grid_fill::GridFill {
+                    span: opt("span")?,
+                    offset: opt("offset")?,
+                    smooth: count(command, "smooth", 0)?,
+                })?
+            } else {
+                for other in ["span", "offset", "smooth"] {
+                    if command.get(other).is_some() {
+                        return Err(format!("{other} is a grid fill option; give grid: true"));
+                    }
                 }
+                mesh.fill_selection()?
             };
-            let change = mesh.grid_fill_selection(crate::grid_fill::GridFill {
-                span: opt("span")?,
-                offset: opt("offset")?,
-                smooth: count(command, "smooth", 0)?,
-            })?;
             into_part(mesh, command, &change)?;
             with_selection(mesh, &change)
         }
@@ -539,7 +597,10 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &none)
         }
         "select_smooth" => {
-            only(command, &["command", "factor", "repeat", "mode", "scale", "fade", "strict"])?;
+            only(
+                command,
+                &["command", "factor", "repeat", "mode", "scale", "fade", "strict", "low", "high", "strength", "keep", "tangential"],
+            )?;
             let fade = number(command, "fade", 0.0)?;
             if !(fade >= 0.0 && fade.is_finite()) {
                 return Err("fade is 0 or more, in world units".into());
@@ -549,6 +610,47 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             } else {
                 std::collections::BTreeMap::new()
             };
+            if command.get("tangential").and_then(Value::as_bool) == Some(true) {
+                if command.get("mode").is_some() || command.get("scale").is_some() || command.get("low").is_some() {
+                    return Err("tangential slides vertices along the surface by factor and repeat; it takes no mode, scale or band options".into());
+                }
+                let set = mesh.selection.vertices.clone();
+                mesh.tangential_relax(&set, number(command, "factor", 0.5)?, count(command, "repeat", 1)?);
+                return Ok(Some(with_selection(mesh, &none)));
+            }
+            let band = command.get("mode").and_then(Value::as_str) == Some("band");
+            for other in ["low", "high", "strength", "keep"] {
+                if !band && command.get(other).is_some() {
+                    return Err(format!("{other} is a band option; give mode: band"));
+                }
+            }
+            if band {
+                for other in ["factor", "scale", "strict"] {
+                    if command.get(other).is_some() {
+                        return Err(format!("mode band takes low, high, repeat, strength and keep; {other} does not apply"));
+                    }
+                }
+                let (Some(low), Some(high)) = (command.get("low").and_then(Value::as_f64), command.get("high").and_then(Value::as_f64)) else {
+                    return Err("mode band needs low and high: the shortest and longest wavelength to remove, in world units".into());
+                };
+                let done = mesh.band_smooth_selection(&crate::band_smooth::Band {
+                    low,
+                    high,
+                    repeat: count(command, "repeat", 4)?,
+                    strength: number(command, "strength", 1.0)?,
+                    keep: number(command, "keep", 0.5)?,
+                })?;
+                if fade > 0.0 {
+                    mesh.fade_to_selection_edge(&before, fade);
+                }
+                let mut reply = with_selection(mesh, &none);
+                if let Value::Object(pairs) = &mut reply {
+                    pairs.push(("moved".into(), size(done.moved)));
+                    pairs.push(("held".into(), size(done.held)));
+                    pairs.push(("max_shift".into(), float(done.max_shift)));
+                }
+                return Ok(Some(reply));
+            }
             let mode = crate::clothing_ops::SmoothMode::parse(
                 command
                     .get("mode")
@@ -596,36 +698,6 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 mesh.fade_to_selection_edge(&before, fade);
             }
             with_selection(mesh, &none)
-        }
-        "select_band_smooth" => {
-            only(command, &["command", "low", "high", "repeat", "strength", "keep", "fade"])?;
-            let fade = number(command, "fade", 0.0)?;
-            if !(fade >= 0.0 && fade.is_finite()) {
-                return Err("fade is 0 or more, in world units".into());
-            }
-            let before: std::collections::BTreeMap<u64, [f64; 3]> =
-                mesh.selection.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).map(|p| (*v, *p))).collect();
-            let (Some(low), Some(high)) = (command.get("low").and_then(Value::as_f64), command.get("high").and_then(Value::as_f64)) else {
-                return Err("select_band_smooth needs low and high: the shortest and longest wavelength to remove, in world units".into());
-            };
-            let band = crate::band_smooth::Band {
-                low,
-                high,
-                repeat: count(command, "repeat", 4)?,
-                strength: number(command, "strength", 1.0)?,
-                keep: number(command, "keep", 0.5)?,
-            };
-            let done = mesh.band_smooth_selection(&band)?;
-            if fade > 0.0 {
-                mesh.fade_to_selection_edge(&before, fade);
-            }
-            let mut reply = with_selection(mesh, &none);
-            if let Value::Object(pairs) = &mut reply {
-                pairs.push(("moved".into(), size(done.moved)));
-                pairs.push(("held".into(), size(done.held)));
-                pairs.push(("max_shift".into(), float(done.max_shift)));
-            }
-            reply
         }
         "lid_open" => {
             only(command, &["command", "ball", "width", "height", "offset", "falloff", "corner", "center", "facing"])?;
@@ -815,23 +887,36 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &change)
         }
         "select_weld" => {
-            only(command, &["command", "distance"])?;
-            let change = mesh.weld_selection(number(command, "distance", 1e-4)?)?;
+            only(command, &["command", "distance", "at"])?;
+            let change = match command.get("at").and_then(Value::as_str) {
+                None => mesh.weld_selection(number(command, "distance", 1e-4)?)?,
+                Some("center" | "centre") => {
+                    if command.get("distance").is_some() {
+                        return Err("at: center merges the selected vertices to one point; distance does not apply".into());
+                    }
+                    mesh.merge_at_centre()?
+                }
+                Some(other) => return Err(format!("at is center, not {other}; leave it out to weld by distance")),
+            };
             with_selection(mesh, &change)
         }
-        "select_merge" => {
-            only(command, &["command"])?;
-            let change = mesh.merge_at_centre()?;
-            with_selection(mesh, &change)
-        }
-        "select_dissolve_faces" => {
-            only(command, &["command"])?;
-            let change = mesh.dissolve_faces()?;
-            with_selection(mesh, &change)
-        }
-        "select_dissolve_edges" => {
-            only(command, &["command"])?;
-            let change = mesh.dissolve_edges()?;
+        "select_dissolve" => {
+            only(command, &["command", "what"])?;
+            let what = match command.get("what").and_then(Value::as_str) {
+                Some(what) => what,
+                None => match mesh.selection.mode {
+                    crate::select::Mode::Face => "faces",
+                    crate::select::Mode::Edge => "edges",
+                    crate::select::Mode::Vertex => {
+                        return Err("select_dissolve needs what (faces or edges) in vertex mode".into());
+                    }
+                },
+            };
+            let change = match what {
+                "faces" => mesh.dissolve_faces()?,
+                "edges" => mesh.dissolve_edges()?,
+                other => return Err(format!("what is faces or edges, not {other}")),
+            };
             with_selection(mesh, &change)
         }
         "recalculate_normals" => {
@@ -850,6 +935,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &change)
         }
         "outline_patch" => outline_patch_command(mesh, command)?,
+        "loop_to_outline" => loop_to_outline_command(mesh, command)?,
         "outline_trace" => outline_trace_command(mesh, command)?,
         "outline_fit" => outline_fit_command(mesh, command)?,
         "outline_deviation" => outline_deviation_command(mesh, command)?,
@@ -964,37 +1050,6 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             )?;
             with_selection(mesh, &change)
         }
-        "select_inset_region" => {
-            only(command, &["command", "thickness", "amount", "round_outline"])?;
-            let rounds = count(command, "round_outline", 0)?;
-            if rounds > 0 {
-                mesh.round_outline(rounds)?;
-            }
-            let thickness = if command.get("thickness").is_some() {
-                "thickness"
-            } else {
-                "amount"
-            };
-            let change = mesh.inset_region(number(command, thickness, 0.0)?)?;
-            with_selection(mesh, &change)
-        }
-        "select_extrude_individual" => {
-            only(command, &["command", "distance"])?;
-            let change = mesh.extrude_individual(number(command, "distance", 0.0)?)?;
-            with_selection(mesh, &change)
-        }
-        "select_offset_loop_cut" => {
-            only(command, &["command", "offset", "distance"])?;
-            let world = command.get("distance").is_some();
-            let amount = if world { number(command, "distance", 0.0)? } else { number(command, "offset", 0.2)? };
-            let change = mesh.offset_loop_cut(amount, world)?;
-            with_selection(mesh, &change)
-        }
-        "select_loop_cuts" => {
-            only(command, &["command", "cuts"])?;
-            let change = mesh.loop_cuts(count(command, "cuts", 1)?)?;
-            with_selection(mesh, &change)
-        }
         "select_shrinkwrap" => {
             only(command, &["command", "target", "offset", "falloff", "direction"])?;
             let (target, offset) = (text(command, "target")?, number(command, "offset", 0.0)?);
@@ -1011,23 +1066,32 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             };
             object([("moved", size(moved))])
         }
-        "select_to_sphere" => {
-            only(command, &["command", "factor"])?;
-            mesh.to_sphere(number(command, "factor", 1.0)?)?;
+        "select_cast" => {
+            only(command, &["command", "shape", "factor", "axis", "radius"])?;
+            let factor = number(command, "factor", 1.0)?;
+            match text(command, "shape")? {
+                "sphere" => {
+                    for other in ["axis", "radius"] {
+                        if command.get(other).is_some() {
+                            return Err(format!("{other} is for a cylinder; a sphere is centred on the selection"));
+                        }
+                    }
+                    mesh.to_sphere(factor)?;
+                }
+                "cylinder" => {
+                    let radius = match command.get("radius") {
+                        Some(_) => Some(number(command, "radius", 0.0)?),
+                        None => None,
+                    };
+                    mesh.to_cylinder(factor, vec3(command, "axis", [0.0, 1.0, 0.0])?, radius)?;
+                }
+                other => return Err(format!("shape is sphere or cylinder, not {other}")),
+            }
             with_selection(mesh, &none)
         }
-        "select_to_cylinder" => {
-            only(command, &["command", "factor", "axis", "radius"])?;
-            let radius = match command.get("radius") {
-                Some(_) => Some(number(command, "radius", 0.0)?),
-                None => None,
-            };
-            mesh.to_cylinder(
-                number(command, "factor", 1.0)?,
-                vec3(command, "axis", [0.0, 1.0, 0.0])?,
-                radius,
-            )?;
-            with_selection(mesh, &none)
+        "select_solidify" => {
+            only(command, &["command", "thickness"])?;
+            changed(&mesh.solidify_selection(number(command, "thickness", 0.0)?)?)
         }
         "select_shear" => {
             only(command, &["command", "factor", "axis", "along"])?;
@@ -1054,29 +1118,8 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             )?;
             with_selection(mesh, &change)
         }
-        "brush" => {
-            only(
-                command,
-                &[
-                    "command", "kind", "center", "radius", "strength", "delta", "falloff", "curve",
-                    "feather", "lock", "only",
-                ],
-            )?;
-            let lock = Lock::of(mesh, command)?;
-            let touched = lock.during(mesh, |mesh| {
-                mesh.brush_tip(
-                    crate::deform_ops::Brush::parse(text(command, "kind")?)?,
-                    vec3(command, "center", [0.0; 3])?,
-                    number(command, "radius", 0.0)?,
-                    number(command, "strength", 0.0)?,
-                    vec3(command, "delta", [0.0; 3])?,
-                    &tip_of(command)?,
-                )
-            })?;
-            object([("touched", size(touched))])
-        }
         "surface_quality" => surface_quality_command(mesh, command)?,
-        "mask_paint" | "mask_selection" | "mask_invert" | "mask_blur" | "mask_clear"
+        "mask_selection" | "mask_invert" | "mask_blur" | "mask_clear"
         | "mask_info" => mask_command(mesh, name, command)?,
         "reference_set" => {
             only(
@@ -1369,12 +1412,33 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                     "feather",
                     "lock",
                     "only",
+                    "refine",
+                    "value",
                 ],
             )?;
             let path = point_list(command, "path")?;
             let kind = crate::deform_ops::Brush::parse(text(command, "kind")?)?;
             let spacing = number(command, "spacing", 0.25)?;
-            let strength = stroke_strength(command, kind, spacing)?;
+            let value = if command.get("value").is_some() {
+                if kind != crate::deform_ops::Brush::Mask {
+                    return Err("value is a mask target; it applies only to kind mask".into());
+                }
+                let v = number(command, "value", 0.0)?;
+                if !(0.0..=1.0).contains(&v) {
+                    return Err("value is 0 to 1".into());
+                }
+                Some(v)
+            } else {
+                None
+            };
+            let strength = if kind == crate::deform_ops::Brush::Mask
+                && command.get("strength").is_none()
+                && command.get("height").is_none()
+            {
+                [1.0, 1.0]
+            } else {
+                stroke_strength(command, kind, spacing)?
+            };
             let stroke = crate::multires::Stroke {
                 kind,
                 path,
@@ -1406,10 +1470,18 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                     Some(_) => return Err("project is {yaw, pitch}".into()),
                 },
                 tip: tip_of(command)?,
+                value,
             };
             let lock = Lock::of(mesh, command)?;
-            let (dabs, touched) = lock.during(mesh, |mesh| mesh.brush_stroke(&stroke))?;
-            object([("dabs", size(dabs)), ("touched", size(touched))])
+            if kind == crate::deform_ops::Brush::Mask && (command.get("lock").is_some() || command.get("only").is_some()) {
+                return Err("a mask stroke paints the mask that lock and only use; leave them out".into());
+            }
+            let refine = command.get("refine").map(|_| number(command, "refine", 0.0)).transpose()?;
+            let (dabs, touched, added) = lock.during(mesh, |mesh| match refine {
+                Some(longest) => mesh.brush_stroke_refined(&stroke, longest),
+                None => mesh.brush_stroke(&stroke).map(|(d, t)| (d, t, 0)),
+            })?;
+            object([("dabs", size(dabs)), ("touched", size(touched)), ("added", size(added))])
         }
         "save" => {
             only(command, &["command", "path"])?;
@@ -1490,7 +1562,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 command,
                 &[
                     "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
-                    "normals", "radius", "light", "clip", "time",
+                    "normals", "radius", "light", "shading", "curvature_range", "light_dir", "wire", "groups", "clip", "time",
                 ],
             )?;
             let posed = posed_copy(mesh, command)?;
@@ -1550,13 +1622,42 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 "headlight" => true,
                 other => return Err(format!("light is studio or headlight, not {other}")),
             };
-            let shaded = mesh.shade(&camera, pixels, headlight);
-            let path = text(command, "png")?;
             let normals = command.get("normals").and_then(Value::as_bool) == Some(true);
-            std::fs::write(path, shaded.png(normals))
+            let shading = match command.get("shading").and_then(Value::as_str) {
+                Some(given) => crate::views::Shading::parse(given, command.get("curvature_range").and_then(Value::as_f64))?,
+                None if normals => crate::views::Shading::Normals,
+                None if headlight => crate::views::Shading::Headlight,
+                None => crate::views::Shading::Studio,
+            };
+            let mut rendered = mesh.render_shaded(&camera, pixels, shading);
+            if command.get("light_dir").is_some() {
+                // One key light from a world direction (toward the light), to
+                // match a reference photo's lighting.
+                rendered.rgb = Mesh::key_lit(&rendered.shaded, &camera, vec3(command, "light_dir", [0.0, 0.0, 1.0])?);
+            }
+            if command.get("wire").and_then(Value::as_bool) == Some(true) {
+                let shaded = rendered.shaded.clone();
+                mesh.draw_wire(&camera, pixels, &shaded, &mut rendered.rgb);
+            }
+            let mut legend: Vec<Value> = Vec::new();
+            if let Some(shown) = command.get("groups") {
+                let names: Vec<String> = match shown {
+                    Value::Bool(true) => mesh.groups.keys().cloned().collect(),
+                    Value::Array(a) => a.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+                    Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Object(_) => {
+                        return Err("groups is true (all) or a list of group names".into())
+                    }
+                };
+                let clay = rendered.shaded.clone();
+                let colours = mesh.groups_overlay(&camera, pixels, &names, &clay, &mut rendered.rgb)?;
+                legend = colours.into_iter().map(|(name, colour)| object([("group", string(name)), ("colour", string(colour))])).collect();
+            }
+            let shaded = &rendered.shaded;
+            let path = text(command, "png")?;
+            std::fs::write(path, crate::raster::png(&rendered.rgb, pixels, pixels))
                 .map_err(|e| format!("could not write {path}: {e}"))?;
             let covered = shaded.covered.iter().filter(|c| **c).count();
-            object([
+            let mut reply = object([
                 ("png", string(path)),
                 ("size", size(pixels)),
                 ("yaw", float(camera.yaw)),
@@ -1568,7 +1669,14 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("extent", float(camera.extent)),
                 ("covered", size(covered)),
                 ("backfacing", size(shaded.backfacing)),
-            ])
+                ("curvature_range", rendered.range.map_or(Value::Null, float)),
+            ]);
+            if !legend.is_empty() {
+                if let Value::Object(pairs) = &mut reply {
+                    pairs.push(("legend".into(), array(legend)));
+                }
+            }
+            reply
         }
         "set_slot" => {
             only(

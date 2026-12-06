@@ -7,6 +7,8 @@ description: Load before any genos-engine mesh session (mesh.doc_open, mesh.doc_
 
 The mesh tools are a deterministic modelling kit. You work the way an artist works in Blender's edit mode: look, select, change, then check. Each command is journaled, so a session can be replayed and undone.
 
+When to use each command, when not to, and how overlapping tools differ, is in [TOOLS.md](TOOLS.md).
+
 ## Start a session
 
 - Load all the mesh skills before the first call: this one, `mesh-hill-climb`, `mesh-critique` and `mesh-references`. Skipping one costs calls: in head rerun 2, `mesh-critique` wasn't loaded and a `render_view` call guessed a field that doesn't exist.
@@ -14,12 +16,31 @@ The mesh tools are a deterministic modelling kit. You work the way an artist wor
 - `mesh.doc_open` with `native.primitive` (cuboid, cylinder, uv_sphere, grid) or `native.import`. Start with the resolution you will need. A 24 by 16 sphere has three or four vertices across a nose. Sculpting needs 64 by 48 or a subdivided level.
 - Ask `mesh_commands` for a command's fields rather than guessing. The `mesh.doc_command` tool description lists every command.
 
-## The loop: select, inspect, act, evaluate
+## The loop: define groups, edit within them, check
 
-1. **Select.** `select` with `by` (box, sphere, normal, part, loop, ring, bone, mirror, grow, shrink, linked, outline) and `op` (set, add, subtract, intersect). Set `select_mode` first: vertex, edge or face. Faces flush their vertices and edges the way Blender's do.
-2. **Inspect.** Read the reply's counts, bounds, centroid, normal and components before you act. `selection_inspect` with `png` draws front, side and top views with the selection tinted. Look at the image when the counts surprise you.
-3. **Act.** Use an op on the selection: move, scale, rotate (pivot, proportional radius and falloff), extrude, inset, bevel, loop cut, bridge, fill, symmetrize, shrink or fatten, smooth, or the deforms and `brush`.
-4. **Evaluate.** Rescore (see `mesh-hill-climb`), render, critique (see `mesh-critique`), then keep the change or undo it.
+Groups are ad hoc and task-driven: define whatever groups the current edit needs, name them for that job, and drop them when you are done. They are not a fixed anatomy taxonomy. They may overlap and nest, each vertex carries a weight 0..1, and they are saved with the document.
+
+1. **Define groups.** `group op: set` (or add, subtract, intersect) from a selection, a part, another group, a geodesic ball, the inside of a loop, a sphere, a box, or ids. A reference outline is `select by: outline` then assign the selection. Soften a border (`soften`) when the edit should fade; `cleanup` drops stray islands.
+2. **Lock and edit within them.** `group op: lock` makes the named groups the active set: every other vertex is kernel-locked (bit-identical after the command, or the whole edit is refused). A single command can also take `within` (a group name or a list of names). Falloff and smoothing cannot leak past a weight of 0. Then select and act as usual: move, scale, rotate, extrude, inset, bevel, loop cut, bridge, fill, shrink or fatten, smooth, or a brush.
+3. **Check.** `group op: info` reports size, bbox, border length and jaggedness, overlaps, connected components and islands (or, on a mirrored group, pair-match max and p95). `render_view` `groups: true` (or a list of names) colours the groups with a legend. Then rescore (see `mesh-hill-climb`), render, critique (see `mesh-critique`), and keep the change or undo it.
+
+Connected features: edit inside the group, then `group op: stitch` (or `select_smooth tangential: true` on the border strip) to re-even spacing at the join without flattening the form. Separate parts: place the part, `select by: hidden_by` to find the skin it hides, delete those faces, and join at a clean root.
+
+**Mirrors.** Use live mirror (`group op: live_mirror`) for block-out and topology: one half is authored, the other is derived, read-only and always exact; `group op: apply` makes both halves ordinary geometry. Use symmetric editing (`group op: mirror` on a group) for detail on real geometry: an edit applies to both sides, and if a partner is locked or unmatched the whole edit is refused, nothing applied, with the vertices listed. Add asymmetry last, after `apply` or with the mirror flag off.
+
+A sculpt mask and `selection_save` still exist (session or one scalar). They do not enforce a lock on other commands; groups do.
+
+## Thin attached features: ears, flaps
+
+Recipe proven on the ear1 benchmark (`/workspace/ge-live/ear/RESULT.md`):
+1. Build the flap as its own sheet: `add_primitive` (half uv_sphere), `loop_to_outline` with `relax` onto the reference outline, `select_shear` for flare, proportional `select_move` for cupping, `select_solidify` for thickness. Never cap a plate onto a full ring cut in the head (every rim fuses: a blob).
+2. Join only at the root: delete a patch on the flap's back and a matching hole in the head, then `loop_bridge`.
+3. Resolution first: `select_subdivide` to about 2 mm before a rolled rim and about 1 mm before fine folds, then `layer_along` (probe the path points first), then taubin to remove ledges.
+4. Scale the whole part about a root pivot to hit the reference size.
+5. Make the seam regular: delete the band, `select_extrude` each hole loop a hair and `select_scale` it inward to get a clean ring of equal count on each side (the irregular staircase poles stay one ring out), `select_tris_to_quads` on any tri fan next to the seam, then `loop_bridge` the two rings (equal counts, no resample). `pole_report`'s list stops at 40: read `poles_on_border`.
+6. Clean the join: taubin on the band, then `select_smooth_curve` (0.5, 25-30) on each bridge loop, last. Isolate bridge loops with `select by ids` (edges); `select by loop` stops at poles.
+7. Before a local cleanup (mastoid crease, behind-ear skin), define a group for just that strip, lock it, and relax with `select_smooth tangential` so the ear and the rest of the head stay put. Check `group op: info` and a wire close-up.
+8. Measure, don't eyeball: `pole_report`, `loop_report`, `feature_compare`, a wire close-up, and a numeric rim-to-head gap per sector.
 
 ## Selection pitfalls seen in live sessions
 
@@ -36,8 +57,8 @@ The mesh tools are a deterministic modelling kit. You work the way an artist wor
 
 Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) found that tool calls diverged from intent mostly because structure was sculpted rather than modelled. The rules:
 
-- **Block out with mesh ops, not brushes.** Masses, proportions, sockets, the jaw angle, the neck and feature placement are `select_move`, `select_scale`, `select_rotate` with `proportional`, `select_extrude`, `select_inset_region`, `select_to_cylinder`, `select_shrinkwrap` and loop cuts on a low mesh with edge loops where the features go. Brushes are for surface detail only. If a brush moves anything by more than about 5% of the object's size, it is doing structure: stop and use a mesh op.
-- **Features are parts or cut-and-bridged openings, not bumps.** An eye is an eyeball part plus a skin opening whose rim (`select_boundary`, saved with `selection_save`) is shaped and shrinkwrapped onto it with `falloff`. A mouth is a line cut into the skin with the lips pulled from the skin around it. Don't add floating spheres or blocks for features the skin should form.
+- **Block out with mesh ops, not brushes.** Masses, proportions, sockets, the jaw angle, the neck and feature placement are `select_move`, `select_scale`, `select_rotate` with `proportional`, `select_extrude`, `select_inset` with `region: true`, `select_cast` shape `cylinder`, `select_shrinkwrap` and loop cuts on a low mesh with edge loops where the features go. Brushes are for surface detail only. If a brush moves anything by more than about 5% of the object's size, it is doing structure: stop and use a mesh op.
+- **Features are parts or cut-and-bridged openings, not bumps.** An eye is an eyeball part plus a skin opening whose rim (`select` `by: boundary`, saved with `selection_save`) is shaped and shrinkwrapped onto it with `falloff`. A mouth is a line cut into the skin with the lips pulled from the skin around it. Don't add floating spheres or blocks for features the skin should form.
 - **Check the block-out before any multires.** Front, side and 3/4 renders against photo references (`mesh-references`), plus `reference_score` overlays. A silhouette that doesn't read as the subject won't be rescued by sculpting.
 - **Structure before openings.** An opening (a nostril, a vent, an exhaust, a knot hole, a socket) sits on a surface that already faces the way the opening points. Build that surface first as structure: a downward-facing underside, a flat end cap, a rear panel. If the profile only has a long slope there, an opening cut into it faces the wrong way, whatever the tool.
 - **Pick an opening's faces by normal, not by a probe.** A front `probe` returns the surface facing the camera, which is often the wrong side of a corner. Select with `by: normal`, `direction` set to the opening direction and `angle` about 35, then `op: intersect` with a sphere or box around the region. Read the reply's `normal` before you inset: if it doesn't point the opening's way, the structure is missing. Fix that first.
@@ -61,14 +82,14 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 | Detail or problem | Use now | Would help (missing or partial) |
 |---|---|---|
 | Feature whose block-out is wrong (lips, eye, brow, vent, hatch) | `outline_trace` on the region's reference, then `outline_patch` (`parting`, `open` or centre) | |
-| Opening (eye, mouth, nostril, vent) | `nostril_cut` (`center` on an underside, optional `facing`, `width_mm`, `length_mm`, `depth_mm`) for a small blind opening: it cuts the oval itself into the surface (the hole edge follows the oval at any mesh density), insets a rim ring and pushes the floor in, and refuses an oval that runs onto a surface facing another way; `outline_patch` `open` from a traced outline; or `select` by normal ∩ region, `select_inset_region`, `select_extrude` (`round_outline`), `select_outline_loop` + `select_loop_profile` for its rim | |
+| Opening (eye, mouth, nostril, vent) | `nostril_cut` (`center` on an underside, optional `facing`, `width_mm`, `length_mm`, `depth_mm`) for a small blind opening: it cuts the oval itself into the surface (the hole edge follows the oval at any mesh density), insets a rim ring and pushes the floor in, and refuses an oval that runs onto a surface facing another way; `outline_patch` `open` from a traced outline; or `select` by normal ∩ region, `select_inset` with `region: true`, `select_extrude` (`round_outline`), `select_outline_loop` + `select_loop_profile` for its rim | |
 | Parting line (closed lips, lid line, panel gap) | `outline_patch` `parting` when re-blocking; `select_knife` with `points` along the line, and `depth` and `width` for a groove on existing faces; `select by path` with `snap` and `corridor` to pick a line | rip / edge split |
 | Round a turn in an opening's rim where a strip or bridge meets it | `select_smooth_curve` with `boundary: true` (follow open edges only, so a rim vertex with an edge across the strip still moves) and `carry` (the skin within that reach follows the rim); a true hairpin (the loop reversing in one step) folds instead: re-split the bridged chain so its ends meet the rim in line | |
 | Close a rim or edge onto a ball or part (lid margin, caruncle, cuff) | `select_push_toward` `{part}` with `offset`; extrude a rim segment first when the gap needs new faces | |
 | Rim that varies (helix, lip border, arch lip, leaf edge) | `select` `by: loop` (or `select_outline_loop`), then `select_loop_profile` (`relative`, `toward`); `select_slide` to place a border or crease along the surface | directional select by path |
 | Ridge, fold or crease (brow ridge, lid crease, philtrum) | `outline_patch` `parting` with `taper: false` for a groove between two ridges; `select_loop_profile` height on a loop, `brush_stroke` crease; `feature_mark` an intended crease; `select_smooth` with `fade` after | draw sharp; crease in shading and subdivision |
 | Full soft mass or a rolled border (upper lip, vermilion roll, brow ridge, muscle) | `layer_along` (points, height, width, soft) for a strip along a line; `select_move` with `proportional` for a blob | clay |
-| Long protrusion (lobe, horn, toe, branch) | `select_extrude_steps`, `select_move` with `proportional` | snake hook, skin, curve to mesh |
+| Long protrusion (lobe, horn, toe, branch) | `select_extrude` with `segments` and `taper`, `select_move` with `proportional` | snake hook, skin, curve to mesh |
 | Gross form of a feature against its reference (too narrow, thin, wide) | lasso the feature (`select` `by: outline`), `outline_fit` (overlap and ratios against the traced outline, `png` overlay), then `select_scale` / `select_move` with `proportional` (and `follow` on single-layer skin) | surface-aware spread that ignores inner layers | Don't fit faces you lassoed with the same outline: the number is true by construction, and the reply says `circular` with a `warning` (`strict: true` refuses). Fit a `part` instead, with `visible: true` to count only what shows, or faces picked another way.
 | Irregular region (a lip, a wrinkle, a panel) | `select` `by: outline` (lasso in the view: facing the camera and first hit, so walls behind an opening stay out) | |
 | Crease or shelf after a scale on a curve | `follow` on the transform; or `select_shrinkwrap` / a depth move with falloff, then `select_smooth` `relax`; smooth last. See the recipes below. | Offset edge loop cut; Surface Smooth |
@@ -77,7 +98,7 @@ Head round 9's retro (`docs/systems/mesh-kernel.md` and the r9 root-cause list) 
 | Detail smaller than the faces (philtrum, rivet, pore) | check `focus`'s `mean_edge`, then `select_subdivide` the region | dyntopo, stamp / alpha |
 | Faceting or stretched faces | `select_smooth` `relax` (evens spacing, keeps volume), then `select_subdivide` if faces are still too large; `taubin` with `scale` and `fade` for faceting | remesh, mark sharp / crease with subdivision surface, grid fill |
 | Folds, spikes or slivers from many local edits (a zipper of notches along a seam) | `region_remesh` on the selected faces: splits, collapses, flips toward valence six and relaxes toward one edge `length` (0 = the region's mean); the region's border never moves; `protect` names saved selections (eye and mouth loops) whose faces stay out; `project: false` also smooths spikes out, the default keeps the surface; refuses a result with flat triangles; triangles out, `select_tris_to_quads` after | |
-| Joining two parts (neck to jaw, ear to head, a lump into a rim corner) | `select_bridge` (two closed loops, same count), `loop_bridge` (two boundary chains, open or closed, any counts: the shorter is split so pairs sit at the same place along both; `segments` rows; refuses chains that would twist; selection becomes the strip for `select_smooth`), `weld` | boolean union, merge by distance on a selection |
+| Joining two parts (neck to jaw, ear to head, a lump into a rim corner) | `loop_bridge` (two boundary chains, open or closed, any counts: the shorter is split so pairs sit at the same place along both; `segments` rows; refuses chains that would twist; selection becomes the strip for `select_smooth`) | boolean union, merge by distance on a selection |
 | Panel seam, rivet row, greeble | `select_knife` (`depth`, `width`) for the seam; stopgap `select_array` for rivets | rivets along a path, array along a curve, greeble scatter |
 | Hard-surface edges | `select_bevel`; or two `select_loop_cut`s + `select_slide` as support loops (closer = sharper) | select sharp edges, Offset edge loop cut, weighted normals, bevel vertices |
 | Round part from a profile (hub, wheel, barrel) | primitives + `select_loop_cuts` | spin / screw |
@@ -101,7 +122,7 @@ Experts don't use every tool at every stage. The usual order, for a face, a hatc
 
 1. Checkpoint.
 2. Put the form back on the curve. `select_scale` / `select_move` with `follow` wraps a spread on plain, single-layer skin (a cheek patch, a hull panel). Don't use it across relief or around an opening: on the lips it snapped the whole proportional zone back onto the old surface and undid a quarter of the spread and 40% of the vertical growth (diagnosed in the retro, `follow` stays local and faces the same way now but still pulls relief back). There, widen with plain scale, then fix depth with `select_shrinkwrap` / `select_shrink_fatten`. If the shelf is already there, `select_shrinkwrap` the moved verts onto a pre-edit copy of the surface with falloff and a small offset, or move the proud verts back in depth / `select_shrink_fatten` them inward, along the surface's normals, not a world axis (a world-axis move flattens a compound curve).
-3. Check edge flow. Rings should *circle* the feature (a mouth, a hatch). A square grid at the corners pinches and reads as a crease. If the scale stretched or broke that flow, delete just that patch and refill with `outline_patch` or `select_bridge` so the loops follow the outline. A 5-pole at a corner is fine if it sits slightly off the high-curvature border, not on it. Don't judge it by eye: select the feature's faces and run `pole_report` (`rings`, `reach`, `region` + `png` for the picture; `border: "features"` measures from marked feature lines, and `border: "outline"` with `outline` from a drawn border, because a lasso's edge is not the feature's edge). It lists every pole near the border with its valence and distance from it (`on_border` is the one to fix), and steps rings out and in from the border to check each keeps the border's loop count with no pinched vertex (`circles`). Red is the border, blue rings go out, teal go in; diamonds are poles (3 green, 5 yellow, 6+ magenta).
+3. Check edge flow. Rings should *circle* the feature (a mouth, a hatch). A square grid at the corners pinches and reads as a crease. If the scale stretched or broke that flow, delete just that patch and refill with `outline_patch` or `loop_bridge` so the loops follow the outline. A 5-pole at a corner is fine if it sits slightly off the high-curvature border, not on it. Don't judge it by eye: select the feature's faces and run `pole_report` (`rings`, `reach`, `region` + `png` for the picture; `border: "features"` measures from marked feature lines, and `border: "outline"` with `outline` from a drawn border, because a lasso's edge is not the feature's edge). It lists every pole near the border with its valence and distance from it (`on_border` is the one to fix), and steps rings out and in from the border to check each keeps the border's loop count with no pinched vertex (`circles`). Red is the border, blue rings go out, teal go in; diamonds are poles (3 green, 5 yellow, 6+ magenta).
 4. Even the spacing with `select_smooth` `relax` (keeps volume). Do not use plain Laplacian here.
 5. Last, a light `select_smooth` `taubin` with `fade`, compared with the checkpoint and `surface_quality`; revert if it's worse.
 
@@ -109,13 +130,13 @@ Experts don't use every tool at every stage. The usual order, for a face, a hatc
 
 **Poles (a vertex with 3 or 5 edges).** Needed to turn edge flow. They pinch under subdivision if they sit on high curvature, a highlight, or a deformation line (lid, lip border, knee). Place them on flatter areas (a cheek, a panel centre). Avoid 6+ poles. Plan the intersections in the block-out; moving a pole later means adding a loop on one side and removing one on the other.
 
-**Stretched faces.** After a big scale or grab, faces become long and skinny and won't hold detail. `select_smooth` `relax` evens the spacing and keeps the form. If they're still too large, `select_subdivide` the region, then relax again. If the flow itself is wrong, delete the patch and refill with `select_grid_fill` (quads; `select_fill` makes one n-gon). Don't fix stretch with Laplacian smooth.
+**Stretched faces.** After a big scale or grab, faces become long and skinny and won't hold detail. `select_smooth` `relax` evens the spacing and keeps the form. If they're still too large, `select_subdivide` the region, then relax again. If the flow itself is wrong, delete the patch and refill with `select_fill` `grid: true` (quads; a plain `select_fill` makes one n-gon). Don't fix stretch with Laplacian smooth.
 
 **Lumpy surfaces.** From stacked draw strokes or many small proportional moves. Plane the lumps off with `brush_stroke` `flatten` (experts use scrape / fill, which we lack), then `select_smooth` `taubin` with `scale` set to the lump wavelength and `fade`. If the lumps are leftover strip ridges, stroke across them, not along them. Compare with the checkpoint; revert if the form flattens.
 
 **Hard-surface bevels and support loops.** Nothing real is infinitely sharp. `select_bevel` the hard edges, or add support loops close to an edge so subdivision keeps it crisp (closer = sharper). Experts add a pair of loops on both sides of the edge in one step (Offset Edge Slide, which we lack): the workaround is two `select_loop_cut`s and `select_slide`. Keep those loops from running out across a curved body — isolate them with `select_knife`. Don't put a pole on the bevelled corner. Select-sharp-by-angle and weighted normals (both missing) are how experts bevel a whole hard-surface part and keep the faces shading flat.
 
-**Panel seams.** Inset the panel (`select_inset_region`) then cut a groove with `select_knife` (`depth`, `width`), or `outline_patch` `parting`. The inset ring is the support loop that stops subdivision softening the edge. For a 2D panel outline, experts Knife Project a curve from the view (we lack it): trace with `outline_trace` and cut with `select_knife` or `outline_patch`. Rip / edge split (missing) opens a real gap; a groove is the stand-in. Rivet rows want array-along-curve (missing).
+**Panel seams.** Inset the panel (`select_inset` with `region: true`) then cut a groove with `select_knife` (`depth`, `width`), or `outline_patch` `parting`. The inset ring is the support loop that stops subdivision softening the edge. For a 2D panel outline, experts Knife Project a curve from the view (we lack it): trace with `outline_trace` and cut with `select_knife` or `outline_patch`. Rip / edge split (missing) opens a real gap; a groove is the stand-in. Rivet rows want array-along-curve (missing).
 
 ### Experts use it for
 
@@ -128,7 +149,7 @@ One line per operator, mapped to our commands. Stage is block-out, topology, scu
 - `select` `by: normal` — pick faces that point a given way (an underside, a panel front); always intersect with a region box or sphere.
 - `select` `by: loop, ring` — grab a continuous loop or the rings that cross it, for support loops, rims and deformation.
 - `select` `by: grow, shrink, linked` — expand or trim a selection, or take a whole connected piece.
-- `select_boundary` / `by: boundary, non_manifold` — pick an open rim (a hole, a sleeve hem) or a non-manifold join.
+- `select` `by: boundary` or `non_manifold` — pick an open rim (a hole, a sleeve hem) or a non-manifold join.
 - `select_outline`, `select_outline_loop` — the outer loop of a face patch, or the rim nearest a point (one opening inside a patch).
 - `select` `by: path` — walk a line across the surface between waypoints (`snap`, `corridor`); a knife line or a seam without a ready loop.
 - `select` `by: outline` — lasso: faces inside a drawn outline in the view, facing the camera and first along the ray, so walls behind an opening stay out. Experts use this for irregular features a box can't isolate (a lip, a wrinkle, a panel).
@@ -145,29 +166,34 @@ One line per operator, mapped to our commands. Stage is block-out, topology, scu
 - `select_move`, `select_scale`, `select_rotate` — block-out and proportion. Use `proportional` so neighbours blend. On a curve, pass `follow` (true or 0..1) so a spread or slide wraps around the surface instead of standing off it as a shelf; don't use `follow` when the intent is to push a mass out. Pitfall: world-space scale without `follow` is the usual cause of a crease after widening a feature.
 - `select_shear` — skew a block or a panel in one axis; occasional block-out and hard-surface tweak.
 - `select_randomize` — break perfect regularity (bark, a slightly uneven surface); easy to overdo.
-- `select_to_sphere`, `select_to_cylinder` — push a messy patch toward a sphere or a tube (a joint, a barrel, a limb).
-- `select_extrude` (`round_outline`) — the main way to add volume: limbs, rims, walls from a face or an edge loop. With only open boundary edges selected (`select_boundary`) and a `direction`, it extrudes the rim itself, with no cap: grow a neck from a skull-base rim. Pitfall: a zero-length extrude leaves hidden doubles; merge or undo.
-- `select_extrude_steps` — a limb, a finger, a branch in even segments.
+- `select_cast` — push a messy patch toward a `shape` (`sphere` or `cylinder`: a joint, a barrel, a limb).
+- `select_extrude` (`round_outline`) — the main way to add volume: limbs, rims, walls from a face or an edge loop. With only open boundary edges selected (`select` `by: boundary`) it extrudes the rim itself, with no cap: grow a neck from a skull-base rim. The direction defaults to the averaged normal; a zero-length extrude needs none. A tube ring with a real distance whose normals cancel still asks for a direction. Pitfall: a zero-length extrude can leave hidden doubles; merge or undo.
+- `select_extrude` with `segments` and `taper` — a limb, a finger, a branch in even segments.
 - `select_extrude_individual` — raise each face on its own (greebles, studs).
-- `select_inset_region`, `select_inset` — a border ring inside a patch, for a panel, a window, or a rim to extrude. Region insets the patch as a whole; individual insets every face (a grid of holes if you then delete). Depth on an inset recess the panel in one step (we inset, then extrude or knife).
+- `select_inset` — a border ring inside a patch, for a panel, a window, or a rim to extrude. `region: true` insets the patch as a whole; without it, every face is inset on its own (a grid of holes if you then delete). Depth on an inset recesses the panel in one step (we inset, then extrude or knife).
 - `select_bevel` — chamfer a sharp edge so it looks real and holds under subdivision. Pitfall: overlapping bevels on tight corners; too many segments.
 - Bevel vertices (missing) — round one corner without bevelling its edges.
 - `select_loop_cut`, `select_loop_cuts` — add a loop around a quad ring, for resolution, deformation, or a support loop. Stops at tris, n-gons and boundaries. Add smoothness so the new loop follows the curve rather than cutting a chord.
 - Offset edge loop cut (missing) — add a *pair* of support loops, one on each side of an edge, in one step. Workaround: two loop cuts and `select_slide`.
 - `select_knife` (`points`, `depth`, `width`) — a freeform cut or a groove that doesn't need existing loops (a seam, a parting, damage). Pitfall: tris and n-gons; clean up after.
 - Knife project (missing) — project a 2D curve or outline onto the mesh from the view (a panel, a decal, an opening). Workaround: `outline_trace` + `select_knife` or `outline_patch`.
-- `select_bridge` — join two open loops (a neck to a jaw, an eye opening's inner and outer rims).
-- `select_grid_fill` `{span?, offset?, smooth?}`: close one selected boundary loop with an `a × b` quad grid (Coons patch over the rim; `a + b` = half the rim). Without `offset` it tries every rotation and keeps the one with no folded quads and the squarest worst corner. An odd rim is refused: split one rim edge first. `part` (here and on `select_fill`) puts what the fill makes into that part. `part_add_verts {name, vertices?}` adds vertices (default: the selection) to an existing part. `select_fill` still makes one n-gon, which subdivides into a star point and a zigzag rim.
+- `loop_bridge` — join two open loops or chains (a neck to a jaw, an eye opening's inner and outer rims).
+- `select_fill` with `grid: true` `{span?, offset?, smooth?}`: close one selected boundary loop with an `a × b` quad grid (Coons patch over the rim; `a + b` = half the rim). Without `offset` it tries every rotation and keeps the one with no folded quads and the squarest worst corner. An odd rim is refused: split one rim edge first. `part` (here and on a plain `select_fill`) puts what the fill makes into that part. `part_add_verts {name, vertices?}` adds vertices (default: the selection) to an existing part. A plain `select_fill` still makes one n-gon, which subdivides into a star point and a zigzag rim.
 - Part seams: `seam_add {name, a, b?, ring?}` records one ring of vertex ids that part `a` and part `b` (default `root`, the mesh outside parts) both hold. The ring defaults to the selected vertices and must be one closed edge loop. An edit through either side moves the one ring. `seam_select {name}` selects the ring, `seam_check` lists every seam with its faults (an open seam is one summary line) (`broken`: a part or ring vertex gone, or no longer an edge loop; `mismatched`: a side dropped ring vertices, or a ring edge's faces are not one from each side; `open`: a ring edge with a face on one side only). `check` fails on a broken or mismatched seam; an `open` one (other side not built yet) is listed but passes. Seams save with the document and follow part renames and welds.
-- `select_delete`, `select_dissolve_faces`, `select_dissolve_edges` — delete leaves a hole; dissolve keeps the surface closed. Use dissolve to strip a needless edge without opening the mesh.
+
+**Retopology**
+
+- `retopo` — rebuild a quad mesh over the open sculpt and leave the sculpt where it is. Give `faces` (or `target_faces`) or `edge`. `guides` is a list of polylines (`[[[x,y,z], ...], ...]`), `guide_vertices` is the same as vertex-id chains (`[[id, ...], ...]`). A closed guide (the ends meet, or stop one step apart) is seated on one vertex ring so that ring's edges become the guide loop. `keep_rings` is a list of seam names (`seam_add`); each named ring comes back with the same vertex count. `boundary` (default true) keeps open boundary loops. `part` names the new part (default `retopo`); `save` writes a new document and, with no `part`, does not touch the open mesh. `source` stamps the subject as a retopo of that document. The reply is `faces`, `quad_fraction`, `poles` (valence → count, valence 4 omitted), `max_distance`, `mean_edge`, `singularities` (interior vertices whose valence is not 4), `boundary_loops`, `manifold`, `consistent`, `kept_rings` (`name`, `requested`, `vertices`), `guide_fit` (max distance from each guide's samples to an output edge) and `part`.
+- `retopo_strip` — lay a quad strip along one guide by hand (an eye loop, a mouth loop) when the automatic cage needs a loop placed exactly. `guide` is a polyline or `vertices` is a chain of ids. `segments`, `width`, `rows` (default 1), `closed`. The strip is projected onto the open mesh. `part` and `save` behave as on `retopo`. The reply is `faces` and `part`.
+- `select_delete`, `select_dissolve` (`what`: `faces` or `edges`, or from the select mode) — delete leaves a hole; dissolve keeps the surface closed. Use dissolve to strip a needless edge without opening the mesh.
 - Limited dissolve (missing) — strip needless edges from a flat or gently curved area in one step, before detailing.
-- `select_merge`, `weld`, `select_weld` — join coincident or selected verts. `select_weld` `{distance}` merges by distance among the selected vertices only: each cluster within `distance` (transitively) becomes one vertex at the cluster's centre, unselected vertices never move or join, and the selection becomes the survivors. Use it on a fan of sub-millimetre faces at a slit tip or corner (select a small sphere there first). `weld` is whole-mesh.
+- `select_weld` — join coincident or selected verts. `{distance}` merges by distance among the selected vertices only: each cluster within `distance` (transitively) becomes one vertex at the cluster's centre, unselected vertices never move or join, and the selection becomes the survivors. `at: center` merges the selection to one point at its centre. Use it on a fan of sub-millimetre faces at a slit tip or corner (select a small sphere there first).
 - `select_duplicate`, `select_separate` — copy a patch (a label, a plate) or split it into its own part.
 - Rip / split edges (missing) — open a gap along an edge (a panel gap, a lip parting, a hem) without deleting faces.
 - `select_slide` — move a vertex or an edge along its adjacent edges, to place a support loop or tighten a crease without leaving the surface's existing edges.
 - Slide Relax / topology slide along the surface (partial) — experts drag topology across the surface to where detail is needed, or Shift-relax to even spacing, without changing the shape. We have edge `select_slide` and `select_smooth` `relax`, but not a stroke that redistributes topology along the surface.
 - `select_triangulate`, `select_tris_to_quads` — prepare for a game mesh, or recover quads after a knife cut.
-- `select_band_smooth` — take out relief between two wavelengths and keep both the form and the fine detail: `low` and `high` in world units (e.g. 0.006 and 0.020 for 6–20 mm streaks), `repeat` (default 4), `strength` (0 to 1), `keep` (crease keeping, default 0.5; 0 turns it off), `fade`. Each vertex moves along its normal only, by the difference of a coarse and a fine quadric fit, so a sphere does not shrink. A crease narrower than about half of `low` is held. Open-boundary vertices stay put. Neighbourhoods use the whole mesh, but only surface facing the same way. The reply gives `moved`, `held` and `max_shift`. Use this, not `select_smooth`, for streaks or banding on a modelled form: Taubin or Laplacian by `scale` also takes away the creases.
+- `select_smooth` with `mode: band` — take out relief between two wavelengths and keep both the form and the fine detail: `low` and `high` in world units (e.g. 0.006 and 0.020 for 6–20 mm streaks), `repeat` (default 4), `strength` (0 to 1), `keep` (crease keeping, default 0.5; 0 turns it off), `fade`. Each vertex moves along its normal only, by the difference of a coarse and a fine quadric fit, so a sphere does not shrink. A crease narrower than about half of `low` is held. Open-boundary vertices stay put. Neighbourhoods use the whole mesh, but only surface facing the same way. The reply gives `moved`, `held` and `max_shift`. Use this, not everyday `select_smooth`, for streaks or banding on a modelled form: Taubin or Laplacian by `scale` also takes away the creases.
 - `lid_open` — open an eyelid to a size: select the opening's whole rim (one open loop), then give `ball` (the eyeball part), `width` and `height` (the opening seen along the gaze, world units), `offset` (gap kept to the ball, default 0.0008), `falloff` (how far the skin round the rim follows, default 0.008), `corner` (0 ellipse to 0.9 pointed, default 0.3), and optionally `center` and `facing`. Every rim vertex lands on the ball, keeping its order round the rim, and no skin is left inside the ball. The reply gives `width`, `height`, `off_ball` and `skin_moved`. Rim points past the ball's front cap (the corners: a 28–30 mm fissure round a 24 mm ball) are held on the skin in front of the ball's middle, never inside it; the reply counts them in `corners_off_ball` and gives `deepest_inside`. It refuses a width over twice the ball's diameter or a height over it, a selection that is not one loop, or a missing part. Take the size from the landmarks (eye-outer to eye-inner), not from a render: `render_view` `extent` is half the image height.
 - `select_push_toward` — push the selection along each vertex's own line to a target: `target` is `{point: [x, y, z]}`, `{center, radius}` (a sphere) or `{part: name}` (its nearest surface point), `distance` (the most a vertex moves; negative pushes away with no stop) and `offset` (the gap kept from the target's surface, or short of a point). A vertex never passes its goal. With `proportional` (`radius`, `falloff`, `connected`), each vertex around the selection moves along its own line by its falloff share of what its nearest selected vertex moved, never past its own goal, so a wall already near the target isn't flattened onto it. The reply gives `moved`, `reached` (selected vertices that stopped at the goal), `max_move` and `mean_move`. Use it to close a rim onto a ball, or to take a new edge to a part (extrude a rim segment, then push the new edge onto the eyeball). Don't push a whole eye rim onto the ball: the corners sit on skin past the globe by anatomy, so push only the central rim (within about 9 mm of the ball's front) with small moves.
 - `rim_rings` — concentric edge loops (orbicularis loops) round an opening, before `lid_open` or lip shaping: select the opening's whole rim (one open loop), then `rings` (1 to 8, default 3), `width` (how far the rings spread from the rim) and `margin` (default 2 × width: how far beyond the skin is pressed outward to make room). The rim stays put and becomes the innermost ring. The old rim moves out by `width`, with the new rings evenly between. Every moved or added vertex is projected back onto the surface as it was. New vertices join the rim's parts, and the selection becomes the new rim. Don't use a general remesh round eyes or mouth: it destroys these loops. It refuses a pointed rim (one that turns more than 100° at a vertex, a corner under 80°, such as an almond eye's tip), because the rings fold at such a corner: lay the rings with `outline_patch`, or round the corner first with `select_smooth_curve`.
@@ -191,7 +217,7 @@ One line per operator, mapped to our commands. Stage is block-out, topology, scu
 - `symmetrize`, `mirror` — keep or copy symmetry.
 - `select_array` — repeat a part in a straight line (a row of vents or treads). Array along a curve or radially (missing) is what experts use for rivets on a curved seam and for fan blades.
 - Boolean (missing) — cut a vent, a socket or a window, or fuse two parts; retopo or remesh afterwards, because the cut is messy.
-- `thicken_part` (partial: inflates only) — moves every vertex of the part out along its normal by `amount` × the part's mean radius. It adds no back face and no rim. For a sheet with real thickness (a vest, a helmet shell), select the part's faces and `select_extrude` by the thickness: the rim walls come with it.
+- `select_solidify` — give a sheet a thickness and a rim (an ear, a fender, a panel). `inflate_part` only puffs a closed part along its normals; it is not a shell.
 - `multires_add` (partial: no creases) — subdivision / sculpt levels. Creases that hold a sharp edge under subdivision are missing.
 - `multires_level`, `multires_apply`, `multires_info` — move between sculpt levels and bake them down.
 - Remesh, voxel remesh, dyntopo (missing) — rebuild even topology after booleans or heavy sculpt, or add triangles only where the brush needs them.
@@ -222,7 +248,7 @@ One line per operator, mapped to our commands. Stage is block-out, topology, scu
 - Boundary brush (missing) — reshape an open border as a curve (a hem, a mouth rim).
 - Draw sharp (missing) — a thin hard line: a wrinkle, a panel line, a sharp lid crease.
 - Trim (missing) — slice a sculpt flat along a line or a box, for hard planes.
-- `mask_paint`, `mask_invert`, `mask_blur`, `mask_clear`, `mask_selection` — protect a region while sculpting the rest.
+- `brush_stroke` kind `mask` (with `value` for a fractional target), `mask_invert`, `mask_blur`, `mask_clear`, `mask_selection` — protect a region while sculpting the rest.
 - Face sets (partial: parts and saved selections) — hide, mask or select a region quickly.
 - Stroke spacing / falloff curve (partial) — shape the brush profile; no custom curve yet.
 
@@ -279,6 +305,176 @@ Face example, the lips: the region is centred on the mouth, yaw 0 and a second v
 
 Hard-surface example, a spaceship hatch: the region is the hatch, yaw facing it. The details are panel seam around the hatch, bevelled edge, rivet row along the seam, hinge greeble, recessed handle and warning-stripe panel line.
 
+## Sculpt then retopology (organic forms)
+
+For heads, bodies and anything organic, sculpt the form on a dense even
+mesh first and rebuild clean topology over it after; don't grow it vertex by
+vertex. Design note: `docs/systems/mesh-sculpt-retopo.md`.
+
+1. Remesh to clay: `voxel_remesh` with `edge` (about 1.5 mm for a head),
+   `parts` (the skin parts joined at seams: head, ears, nostrils), `part`
+   (the new part's name). Eyes and other separate parts are left alone.
+   Open loops are capped. Check `non_manifold_edges` in the reply.
+2. Look before every round, from the reference's own views:
+   - `render_view` with `shading` `matcap` (form) and `curvature` (bumps,
+     ridges and dents in red and blue; banding shows up here first).
+   - `reference_overlay` on the region (`head-f`, `head-s`), `mode`
+     `edges`, to see the photo's features over the form.
+   - `reference_compare` on the region: `iou`, `mesh_only` and
+     `photo_only` (mm²) for the outline; give `marks` (landmark name to
+     vertex id or point) to get landmark gaps in mm.
+3. Even the base first: `select_smooth` `taubin` with a `scale` a bit
+   above the banding's wavelength (12 mm for the cranium bands on hd2),
+   with `fade`.
+4. Big planes with `brush_stroke` (`mirror` `x`, path points on the
+   surface; read them with `probe`): `clay` builds up to a plane and fills
+   hollows (negative strength cuts, e.g. the temple); `clay_strips` lays a
+   square band along the path; `mask` paints protection (strength 1) or
+   frees it (−1); `refine` (longest edge) splits coarse faces under the
+   path first. Strength for clay is metres per dab: 0.0003 to 0.0007 for a
+   head.
+5. Follow each group of clay strokes with a `taubin` stroke or a region
+   `select_smooth` taubin; clay leaves facet edges where its plane meets a
+   curved surface, and strips leave a step along their sides.
+6. Save each stage (`save`) as its own file (`sculpt/s0.json`, `s1`, ...).
+7. Retopology is a separate step (`retopo`, being built).
+
+### Starting from a primitive blockout
+
+Remeshing an old head carries its flaws into the clay. Start a head from
+primitives instead, then blend them before you add any features:
+
+1. Primitives through `add_primitive` (staged away from the model, then
+   `select_scale` / `select_move`): cranium ellipsoid, jaw block, mouth
+   barrel, nose wedge, cheekbones, neck, and a **maxilla ellipsoid** to fill
+   the midface. Without the maxilla, the face between cheeks and jaw stays
+   a hollow 15 mm deep. Place them by the Loomis thirds and the landmarks.
+2. `voxel_remesh` with `union: true` at about 3 mm. Each solid is tested
+   for inside on its own, so overlaps stay solid.
+3. Blend the primitives first: a whole-skin `select_smooth` `laplacian`
+   (scale about 20 mm) takes the steps out. Then `conform_warp` to both
+   outlines puts the silhouette back. Give it `ripple_tolerance` (3);
+   otherwise the ripple gate undoes every round after a smooth.
+   Don't use laplacian on a sphere selection: it presses a flat disc
+   with a rim.
+4. Smooth strokes for local steps (crest, groove, shelf): give `strength`
+   above 1 (that many passes per dab, e.g. 4 to 8). One pass per dab barely
+   moves a form wider than a few edges.
+5. `landmark_marks` on each region after the warp. Outline landmarks snap
+   to the silhouette (`snapped`). `reference_compare` then reports landmark
+   gaps as drift from placement.
+6. Eyes: keep the eyeballs as their own parts and pass `only: "skin"` on
+   every stroke. Cut the fissure with `clay` at negative strength along
+   inner corner to outer corner until probes across the opening hit the eye
+   part. Then lids as `clay_strips` just outside the opening, smoothed, and
+   a `crease` about 7 mm above. Nostrils: `clay` cut projected from
+   below-front (`project` `{yaw: 0, pitch: -45}`). From straight below,
+   the upper lip blocks the ray.
+7. Add soft tissue before you call a face done; bone landmarks alone read
+   as a skull. Use broad clay from 3/4 (`project` `{yaw: 45}`) for the
+   malar and buccal fat and the masseter, so the cheek runs straight to
+   the jaw. Add fuller lips and a chin pad, then smooth at 4 to 6 passes
+   per dab.
+8. A big `flatten` leaves a plateau with hard edges. Follow it with a
+   heavy smooth over and past its border.
+9. `conform_warp` `tolerance` is in metres (default 0.004). Give 0.0015 to
+   pull a 3 mm outline in. A warp in one view only can raise a crest
+   along the other view's silhouette (crown, forehead). Smooth it after.
+10. Ears go on as separate dense parts (`voxel_remesh` on the part at
+    0.8 mm), not unioned into the head. Strokes at an ear's silhouette
+    tear into fins, and a concha cut deeper than the blockout goes through
+    it. Block the ear thick and cupped, and keep rim strokes inside the
+    edge.
+
+### Realistic heads: how character artists build them
+
+Game-quality faces need a tighter accuracy bar than props: right shape is
+not enough. Character artists build a head in layers and finish each level
+before the next, so a pore pass on a wrong primary form only looks busy.
+Asaro planes give the value breaks to aim for. The six key planes are
+forehead, temple, cheek (the top of the zygoma), jaw side, nose sides and
+chin.
+
+1. **Skull planes (primary forms).**
+   - Cranium, brow bar, zygoma plane, temple plane (the temporal line),
+     jaw side plane, chin plane, nose-bridge planes.
+   - Block them with primitives and a union remesh. Carve the planes with
+     clay, crease and flatten, then smooth only enough to level bumps.
+   - Use Loomis proportions and the photo landmarks.
+2. **Muscle masses.**
+   - Masseter (cheek-to-jaw straight, not caved), temporalis filling the
+     temple, orbicularis around the eye and mouth (the barrel),
+     sternocleidomastoid.
+   - Use broad, low clay from 3/4.
+3. **Fat and skin (secondary forms).**
+   - Malar and buccal fat, the under-eye, superior temporal fat, the chin
+     pad, the lips (a thin upper lip with a cupid's bow, a fuller lower
+     lip), lids covering the top of the eyeball, and a soft nasolabial
+     fold.
+   - Then smooth until every form reads rounded and fleshy. Leave sharp
+     lines only at the lid creases, the mouth line and the nostrils.
+4. **Tertiary.** Wrinkles and pores come last, usually from maps in
+   texturing.
+5. **Compare feature by feature at every stage, not by outline score.**
+   - Render the mesh and the photo through the same region camera with
+     `reference_overlay` (`mode: blend`, `opacity` 0 for the mesh and 1
+     for the photo, `size` 1536).
+   - Crop eyes, nose, mouth, jaw, profile and ear from both, and set each
+     pair side by side. The box script is
+     `/workspace/ge-live/sculpt/crops/crops.py` with `crops.sh`.
+   - Judge the opening shape, lid cover, nose width and tip, lip
+     thickness, jaw width and ear size in the pairs.
+6. **Use more landmarks: aim for 40 to 60 across both views.** Cover lid
+   margins, the alar crease, the columella, the cupid's bow, the
+   mentolabial sulcus, the jaw angle, the tragus and the helix top.
+   Place them with `landmark_marks`; `reference_compare` reports the gaps.
+7. **Ears.**
+   - Make them their own dense parts. Bring an earlier ear over with
+     `import_parts` {path, parts} from a saved document, or block one
+     thick and cupped.
+   - Rim strokes now stay on their own side of the part and skip grazing
+     dabs. Still keep them inside the edge.
+
+### Building live: one call per edit
+
+Assets are built through live MCP calls only. Place and adjust every
+primitive, and make every stroke, as its own `mesh.doc_command` call. Look
+at a render and decide before the next call. Don't generate a batch of
+primitives or strokes from a script or a text list (the old `prim.py` and
+`l1.txt` route is retired). Shell may wrap one call. Measurement scripts
+are fine: `fc.py` / `FC` (feature_compare boxes), `lmw.py` (landmarks in
+world mm), `OD` (outline p95/max), `LK` (one render).
+
+- The image reader caches by path: render to a new file name each look.
+- A command can outrun its wait: pass `timeout_s` on `mesh.doc_command`.
+  A command still running then replies `{job, status: running}`. Collect
+  the reply with `job_status {job, wait_s}`.
+- `feature_compare` ranks features by `shape_mm` (recess masks). It
+  responds to an eye opening's height, a nose moved up or down, and mouth
+  width. It is weak for a small sideways nose shift and a mouth moved
+  down: confirm those with the crop sheet and the landmark gaps. On
+  silhouette regions (jaw, temples, profile) use the outline numbers.
+- A `voxel_remesh` drops part membership: re-add `skin` before strokes
+  that pass `only: "skin"`, or they touch nothing.
+- An `ignore` list on a `conform_warp` view replaces the region's stored
+  ignore box. Repeat it (head-f: `[-1,-1,1,-0.0715]`) next to the ear boxes.
+- Build a free-standing flap (an ear) as its own sheet: `add_primitive`
+  (half uv_sphere for concentric rings), `loop_to_outline` with `relax` onto
+  the reference outline, `select_shear` for flare, `select_solidify` for
+  thickness, then delete a root patch on its back and a matching patch on
+  the head and `loop_bridge` them. Never cap a plate onto a full ring cut on
+  the head: that fuses the whole rim (the old blob ears).
+- Save a numbered stage every few edits, so a server restart loses
+  little: `mesh.doc_command` with `{"command":"save","path":"/workspace/ge-live/sculpt/b6e.json"}`
+  (see `crates/meshkernel/tests/save.rs`). It writes the history next to it.
+- A whole-head `conform_warp` can regrow a crown spike or crest you
+  already smoothed. Look at the crown after every warp, and smooth it again
+  with a wide box `select_smooth` (laplacian, `fade`) if it's back.
+- Front-projected brushes on a 2 mm mesh can't make a crease narrower than
+  about 3 mm cleanly: a `crease` for a lip line or a pitched clay cut for a
+  nostril leaves a ragged or pitted strip. Lids moved with `select_move`
+  plus `proportional` read cleaner than clay strips over the eyeball.
+
 ## Parameter scale rules
 
 - **Give heights, not strengths.** `brush_stroke` `strength` is per dab, and dabs stack: at the default spacing 0.25 the centre line rises about 3.5 × strength, and halving the spacing doubles it. For draw and inflate, pass `height` (the world rise) instead.
@@ -288,7 +484,7 @@ Hard-surface example, a spaceship hatch: the region is the hatch, yaw facing it.
 - **Shape a rim, not a blob.** To vary an edge around a feature (a helix, an arch lip, a leaf edge), use `select_loop_profile`. To shape one opening inside a patch, `select_outline_loop` with a point inside it first, so only that rim moves. When you smooth a patch, give `fade` so its edge doesn't leave a seam.
 - **Radii in object units.** Size brush and proportional radii from the current bounds: an eye-region edit on a 0.09-radius head is 0.01 to 0.02, not 0.05. Read the bounds before choosing a number.
 - **Proportional moves stay on the connected surface** (`connected` defaults to true), so a socket edit leaves the eyeball part alone. Masked vertices hold.
-- **Inset patches with `select_inset_region`.** `select_inset` insets every face on its own; deleting after it leaves a grid of holes.
+- **Inset patches with `select_inset` `region: true`.** Without `region`, `select_inset` insets every face on its own; deleting after it leaves a grid of holes.
 
 ## Edits that damaged the surface before
 

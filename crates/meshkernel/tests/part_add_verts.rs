@@ -49,7 +49,7 @@ fn a_grid_fill_given_a_part_puts_its_new_vertices_in_that_part() {
     let _ = go(&mut docs, r#"{"command":"add_part","name":"cap","vertices":[]}"#);
     select_rim(&mut docs, &rim);
     let before = snapshot(&mut docs);
-    go(&mut docs, r#"{"command":"select_grid_fill","part":"cap"}"#).unwrap_or_else(|e| panic!("{e}"));
+    go(&mut docs, r#"{"command":"select_fill","grid":true,"part":"cap"}"#).unwrap_or_else(|e| panic!("{e}"));
     let after = snapshot(&mut docs);
     let new: BTreeSet<u64> = after.model.vertices.keys().filter(|v| !before.model.vertices.contains_key(v)).copied().collect();
     assert_eq!(new.len(), 9);
@@ -86,7 +86,7 @@ fn part_add_verts_counts_what_was_new_and_refuses_bad_input() {
     assert!(go(&mut docs, r#"{"command":"part_add_verts","name":"nope","vertices":[1]}"#).is_err());
     assert!(go(&mut docs, r#"{"command":"part_add_verts","name":"ring","vertices":[999999]}"#).is_err());
     let faces = snapshot(&mut docs).model.faces.len();
-    assert!(go(&mut docs, r#"{"command":"select_grid_fill","part":"nope"}"#).is_err());
+    assert!(go(&mut docs, r#"{"command":"select_fill","grid":true,"part":"nope"}"#).is_err());
     assert_eq!(snapshot(&mut docs).model.faces.len(), faces, "a refused fill leaves nothing behind");
     let parts: BTreeMap<String, usize> = snapshot(&mut docs).parts.iter().map(|(k, p)| (k.clone(), p.vertices.len())).collect();
     assert_eq!(parts["ring"], 16);

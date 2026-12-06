@@ -166,13 +166,13 @@ pub(super) fn run_parts(mesh: &mut Mesh, name: &str, command: &Value) -> Result<
             }
             reply
         }
-        "thicken_part" => {
+        "inflate_part" => {
             only(command, &["command", "name", "amount"])?;
             let part = command
                 .get("name")
                 .and_then(Value::as_str)
-                .ok_or("thicken_part needs name")?;
-            changed(&mesh.thicken_part(part, number(command, "amount", 0.1)?)?)
+                .ok_or_else(|| format!("{name} needs name"))?;
+            changed(&mesh.inflate_part(part, number(command, "amount", 0.1)?)?)
         }
         _ => return Ok(None),
     }))
@@ -393,6 +393,24 @@ pub(super) fn select_path(mesh: &Mesh, command: &Value) -> Result<Picked, String
     Ok((path.into_iter().collect(), edges, std::collections::BTreeSet::new()))
 }
 
+/// `select by group` (a group's vertices) and `by hidden_by` (skin faces a
+/// closed part covers or sits in front of within `reach`).
+fn pick_by_group(mesh: &Mesh, command: &Value, by: &str) -> Result<Option<Picked>, String> {
+    use std::collections::BTreeSet;
+    Ok(match by {
+        "group" => Some(mesh.by_vertex({
+            let members = mesh.group_members(text(command, "name")?)?;
+            move |id, _| members.contains(&id)
+        }, false)),
+        "hidden_by" => {
+            let faces = mesh.faces_hidden_by(text(command, "name")?, number(command, "reach", 0.0)?)?;
+            let vertices = faces.iter().filter_map(|f| mesh.model.faces.get(f)).flatten().copied().collect();
+            Some((vertices, BTreeSet::new(), faces))
+        }
+        _ => None,
+    })
+}
+
 pub(super) fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String> {
     use std::collections::BTreeSet;
     let by = text(command, "by")?;
@@ -405,6 +423,7 @@ pub(super) fn select_set(mesh: &Mesh, command: &Value) -> Result<Picked, String>
             .collect()
     };
     let from_vertices = |v: BTreeSet<u64>| mesh.by_vertex(|id, _| v.contains(&id), false);
+    if let Some(picked) = pick_by_group(mesh, command, by)? { return Ok(picked); }
     Ok(match by {
         "all" => mesh.by_vertex(|_, _| true, false),
         "none" => (BTreeSet::new(), BTreeSet::new(), BTreeSet::new()),

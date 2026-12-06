@@ -246,7 +246,7 @@ fn fill_closes_a_hole_facing_out() {
 }
 
 #[test]
-fn bridge_joins_two_open_boxes_into_one_shell() {
+fn loop_bridge_joins_two_open_boxes_into_one_shell() {
     let mut mesh = cube();
     let mut upper = cube();
     let moved: Vec<u64> = upper.model.vertices.keys().copied().collect();
@@ -265,7 +265,7 @@ fn bridge_joins_two_open_boxes_into_one_shell() {
     assert!(mesh.delete_selection().is_ok());
     mesh.set_select_mode(Mode::Vertex);
     pick_box(&mut mesh, [-9.0, 0.9, -9.0], [9.0, 3.1, 9.0]);
-    assert!(mesh.bridge_selection().is_ok());
+    assert!(mesh.loop_bridge(1).is_ok());
     assert_eq!(mesh.model.faces.len(), 14);
     assert!(closed(&mesh));
 }
