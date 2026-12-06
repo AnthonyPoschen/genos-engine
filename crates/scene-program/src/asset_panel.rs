@@ -18,7 +18,7 @@ use genos_ui::{
 };
 
 /// Rows of the list on one page.
-const PAGE: usize = 12;
+const PAGE: usize = 8;
 /// The longest search.
 const SEARCH_MAX: usize = 60;
 /// Longest edge of the thumbnail in texels, and the pixels each is drawn at.
@@ -32,9 +32,11 @@ const ID_USED: u32 = 8001;
 const ID_SEARCH: u32 = 8002;
 const ID_PREV: u32 = 8003;
 const ID_NEXT: u32 = 8004;
+const ID_OPEN: u32 = 8005;
 const ID_ROW: u32 = 8100;
 const SECTION_FILTER: u32 = 8050;
 const SECTION_LIST: u32 = 8051;
+const SECTION_DETAIL: u32 = 8052;
 
 /// The keys that type into the search: letters and digits, then marks.
 const LETTERS: [(InputCode, char); 36] = [
@@ -101,6 +103,8 @@ struct Panel {
     placed: bool,
     /// Why the list is empty or short, when it is not the filter.
     note: String,
+    /// Mesh path queued for the host to open in the mesh viewer.
+    pending_open: Option<String>,
 }
 
 static PANEL: Mutex<Option<Panel>> = Mutex::new(None);
@@ -129,6 +133,7 @@ impl Panel {
             ui: State::default(),
             placed: false,
             note: String::new(),
+            pending_open: None,
         }
     }
 
@@ -236,10 +241,47 @@ impl Panel {
                 checks: Vec::new(),
             })
             .collect();
-        vec![
+        let mut blocks = vec![
             PanelBlock::Section(PanelSection::new(SECTION_FILTER, "Filter", false, filter)),
             PanelBlock::Section(PanelSection::new(SECTION_LIST, "Assets", false, rows)),
-        ]
+        ];
+        if let Some(asset) = self.chosen_asset() {
+            let mut detail = vec![
+                PanelRow {
+                    label: format!("{}  {}", asset.kind.name(), format_bytes(asset.bytes)),
+                    buttons: Vec::new(),
+                    slider: None,
+                    dropdown: None,
+                    checks: Vec::new(),
+                },
+                PanelRow {
+                    label: shown(&asset.path),
+                    buttons: Vec::new(),
+                    slider: None,
+                    dropdown: None,
+                    checks: Vec::new(),
+                },
+            ];
+            if asset.kind == Kind::Mesh {
+                detail.push(PanelRow {
+                    label: String::new(),
+                    buttons: vec![PanelButton { id: ID_OPEN, text: "Open in viewer".into(), selected: false }],
+                    slider: None,
+                    dropdown: None,
+                    checks: Vec::new(),
+                });
+            }
+            blocks.push(PanelBlock::Section(PanelSection::new(SECTION_DETAIL, "Selected", false, detail)));
+        }
+        blocks
+    }
+
+    fn chosen_asset(&self) -> Option<&Asset> {
+        let path = self.chosen.as_deref()?;
+        self.rows
+            .iter()
+            .find(|asset| asset.path == path)
+            .or_else(|| self.library.as_ref().and_then(|lib| lib.assets().iter().find(|asset| asset.path == path)))
     }
 
     fn act(&mut self, action: &Action) {
@@ -267,11 +309,26 @@ impl Panel {
                     self.stale = true;
                 }
             }
+            Action::Press(ID_OPEN) => {
+                if let Some(asset) = self.chosen_asset().filter(|asset| asset.kind == Kind::Mesh) {
+                    self.pending_open = Some(asset.path.clone());
+                }
+            }
             Action::Press(id) if id == MENU_HIDE => self.open = false,
             Action::Press(id) if (ID_ROW..ID_ROW + 100).contains(&id) => {
                 let at = usize::try_from(id - ID_ROW).unwrap_or(0);
-                self.chosen = self.rows.get(at).map(|asset| asset.path.clone());
-                self.stale = true;
+                let picked = self.rows.get(at).cloned();
+                if let Some(asset) = picked {
+                    if self.chosen.as_deref() == Some(asset.path.as_str()) && asset.kind == Kind::Mesh {
+                        self.pending_open = Some(asset.path);
+                    } else {
+                        self.chosen = Some(asset.path);
+                        self.stale = true;
+                    }
+                } else {
+                    self.chosen = None;
+                    self.stale = true;
+                }
             }
             _ => {}
         }
@@ -319,6 +376,42 @@ fn shown(path: &str) -> String {
     format!("..{tail}")
 }
 
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        let tenths = bytes.saturating_mul(10) / (1024 * 1024);
+        format!("{}.{} MB", tenths / 10, tenths % 10)
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Whether the panel is open.
+pub fn is_open() -> bool {
+    with(|panel| panel.open)
+}
+
+/// Open or close the panel.
+pub fn set_open(open: bool) {
+    with(|panel| {
+        panel.open = open;
+        panel.stale = true;
+        if !open {
+            panel.typing = false;
+        }
+    });
+}
+
+/// Toggle the panel open or closed.
+pub fn toggle() {
+    with(|panel| {
+        panel.open = !panel.open;
+        panel.stale = true;
+        panel.typing = false;
+    });
+}
+
 /// Whether the panel is taking typed keys, so the mesh viewer's note does not.
 pub fn typing() -> bool {
     with(|panel| panel.open && panel.typing)
@@ -348,6 +441,8 @@ pub struct Drawn {
     pub paints: Vec<Paint>,
     pub look_capture: bool,
     pub blur: bool,
+    /// Mesh path the person asked to open in the mesh viewer.
+    pub open_mesh: Option<String>,
 }
 
 /// Draw the panel when it is open, for scene `scene`, and apply what was pressed.
@@ -365,7 +460,7 @@ pub fn draw(scene: &str, viewport: [f32; 2], camera: &genos_scene::Camera, point
         }
         if !panel.placed {
             panel.placed = true;
-            panel.ui.panel_offset = [310.0, crate::TOP_BAR_HEIGHT + 16.0];
+            panel.ui.panel_offset = [16.0, 36.0];
         }
         let blocks = panel.blocks();
         let frame = button_panel_blocks(&mut panel.ui, "Assets", &blocks, viewport, camera, pointer);
@@ -377,7 +472,12 @@ pub fn draw(scene: &str, viewport: [f32; 2], camera: &genos_scene::Camera, point
             let at = [16.0, viewport[1] - TEXEL * f32::from(u16::try_from(thumb.height).unwrap_or(0)) - 48.0];
             paints.extend(thumbnail_paints(thumb, at));
         }
-        Some(Drawn { paints, look_capture: frame.look_capture, blur: frame.consumed.blur })
+        Some(Drawn {
+            paints,
+            look_capture: frame.look_capture,
+            blur: frame.consumed.blur,
+            open_mesh: panel.pending_open.take(),
+        })
     })
 }
 
@@ -506,6 +606,19 @@ mod tests {
         assert_eq!(panel.chosen.as_deref(), Some("assets/b.png"));
         panel.act(&Action::Press(ID_ROW + 9));
         assert_eq!(panel.chosen, None);
+    }
+
+    #[test]
+    fn a_chosen_mesh_opens_from_the_button_or_a_second_click() {
+        let mut panel = Panel::new();
+        panel.rows = vec![Asset { path: "assets/soldier.json".into(), kind: Kind::Mesh, bytes: 4096 }];
+        panel.act(&Action::Press(ID_ROW));
+        assert_eq!(panel.chosen.as_deref(), Some("assets/soldier.json"));
+        assert_eq!(panel.pending_open, None);
+        panel.act(&Action::Press(ID_OPEN));
+        assert_eq!(panel.pending_open.take().as_deref(), Some("assets/soldier.json"));
+        panel.act(&Action::Press(ID_ROW));
+        assert_eq!(panel.pending_open.take().as_deref(), Some("assets/soldier.json"));
     }
 
     #[test]

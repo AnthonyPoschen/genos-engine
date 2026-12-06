@@ -388,6 +388,22 @@ fn drawer_rects(content: Rect, title: Rect, wanted: usize) -> (Rect, Vec<Rect>) 
 }
 
 impl Editor {
+    /// True while the full-screen mesh viewer is open.
+    #[must_use]
+    pub fn viewer_open(&self) -> bool {
+        self.viewer.is_some()
+    }
+
+    /// Record whether the host's Assets panel is open (lights the toolbar button).
+    pub fn set_assets_open(&mut self, open: bool) {
+        self.assets_open = open;
+    }
+
+    /// True once when the user pressed the Assets toolbar button.
+    pub fn take_assets_toggle(&mut self) -> bool {
+        std::mem::take(&mut self.assets_toggled)
+    }
+
     /// Tell the editor where open mesh documents are. The mesh viewer opens
     /// only once this is set.
     pub fn set_mesh_source(&mut self, source: MeshSource) {

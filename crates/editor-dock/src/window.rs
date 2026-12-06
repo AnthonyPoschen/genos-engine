@@ -125,6 +125,10 @@ pub struct Editor {
     viewer_wait_view: Option<genos_json::Value>,
     /// The scene camera and selection as they were when the full-screen view opened.
     viewer_restore: Option<viewer::ViewerRestore>,
+    /// Whether the Assets browser panel is open (for highlighting the toolbar button).
+    assets_open: bool,
+    /// Set when the user presses the Assets toolbar button; consumed by the host.
+    assets_toggled: bool,
 }
 
 impl Editor {
@@ -175,6 +179,8 @@ impl Editor {
             viewer_waits: None,
             viewer_wait_view: None,
             viewer_restore: None,
+            assets_open: false,
+            assets_toggled: false,
         };
         editor.rebuild();
         editor

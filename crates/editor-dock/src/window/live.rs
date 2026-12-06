@@ -199,7 +199,8 @@ impl Live {
 }
 
 /// Buttons on the viewport's title bar, left to right.
-const TOOLS: [(&str, &str); 8] = [
+const TOOLS: [(&str, &str); 9] = [
+    ("assets", "Assets"),
     ("meshes", "Meshes"),
     ("move", "Move"),
     ("rotate", "Rotate"),
@@ -888,6 +889,7 @@ impl Editor {
             "rotate" => self.live.gizmos.set_mode(Mode::Rotate),
             "scale" => self.live.gizmos.set_mode(Mode::Scale),
             "sun" => self.select_sun()?,
+            "assets" => self.assets_toggled = true,
             "meshes" => self.open_browser()?,
             other => self.run(other)?,
         }
@@ -1058,7 +1060,8 @@ impl Editor {
                     viewport = leaf.content;
                     let mode = self.gizmo_mode();
                     for (id, label, rect) in tool_rects(leaf.title) {
-                        let on = id == "hold" && self.hold
+                        let on = (id == "hold" && self.hold)
+                            || (id == "assets" && self.assets_open)
                             || matches!(
                                 (id, mode),
                                 ("move", "translate") | ("rotate", "rotate") | ("scale", "scale")

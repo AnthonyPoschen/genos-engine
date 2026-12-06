@@ -76,6 +76,44 @@ fn assets_are_listed_by_path_and_kind_and_folders_count_once() {
 }
 
 #[test]
+fn native_mesh_documents_in_assets_and_genos_debug_are_listed_as_meshes() {
+    let root = project("native-mesh");
+    let write = |path: &str, text: &str| {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+        std::fs::write(file, text).expect("write");
+    };
+    write("assets/meshes/soldier.json", r#"{"format":"genos-mesh-document","version":1}"#);
+    write("assets/meshes/soldier.history.json", r#"{"format":"genos-mesh-document"}"#);
+    write("assets/meshes/other.json", r#"{"plain":true}"#);
+    write("genos-debug/soldier/m4.json", r#"{"format":"genos-mesh-document","version":1}"#);
+    write("genos-debug/soldier/render.png", "not-listed-debug-png");
+    let lib = Library::scan(&root);
+    let meshes: Vec<String> = lib
+        .list(&Query {
+            kind: Some(Kind::Mesh),
+            ..Query::default()
+        })
+        .items
+        .into_iter()
+        .map(|a| a.path)
+        .collect();
+    assert_eq!(
+        meshes,
+        [
+            "assets/meshes/crate",
+            "assets/meshes/soldier.json",
+            "genos-debug/soldier/m4.json",
+        ]
+    );
+    assert!(
+        lib.assets().iter().all(|a| a.path != "genos-debug/soldier/render.png"),
+        "scratch debug renders stay out of the texture list"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn a_scene_reaches_what_its_file_names_and_what_those_models_name() {
     let root = project("used");
     let lib = Library::scan(&root);

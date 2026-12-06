@@ -1,6 +1,6 @@
 # Asset browser
 
-Status: the list and its MCP tools are built (`crates/assets`, `editor_asset_list`, `editor_asset_thumbnail` in `genos-mesh`). The window that shows it is not built. The quality badge waits for the per-asset quality summary ([Mesh checks](mesh-checks.md) is where its numbers come from).
+Status: the list, MCP tools (`crates/assets`, `editor_asset_list`, `editor_asset_thumbnail`, `editor_asset_panel`), and the floating Assets browser window are wired in both `genos-mesh` and `genos-editor` (with the viewport `Assets` button and `Ctrl+Shift+A`, plus `Open in viewer` for meshes). The quality badge waits for the per-asset quality summary ([Mesh checks](mesh-checks.md) is where its numbers come from).
 
 An agent or a person needs to see what the project holds without opening folders. The list is read from disk on each call, so an asset an agent has just written is in it.
 
@@ -9,7 +9,7 @@ An agent or a person needs to see what the project holds without opening folders
 | Kind | What it is | Found by |
 | --- | --- | --- |
 | `model` | A mesh to place | `.gltf`, `.glb`, `.obj`, `.gcook`, `.gskin` |
-| `mesh` | A mesh-workbench workspace | A folder with `project.json`; its files are not listed |
+| `mesh` | A mesh-workbench workspace or saved native mesh document | A folder with `project.json` (its files are not listed) or a `genos-mesh-document` `.json` file (not `.history.json`) |
 | `source` | An agent-editable source asset (ADR 0044) | A folder with `asset.gsrc`; its files are not listed |
 | `texture` | An image | `.png`, `.jpg`, `.jpeg`, `.gtex` |
 | `material` | A material text file | `.material` |
@@ -17,7 +17,7 @@ An agent or a person needs to see what the project holds without opening folders
 | `scene` | A scene file | `.scene` |
 | `script` | A Rhai script | `.rhai` |
 
-The walk covers `assets/` and `debug/scenes/`. Hidden folders, `target`, `node_modules` and `sessions` are skipped. A path is from the project root, with `/` between parts.
+The walk covers `assets/` and `debug/scenes/`, plus saved `genos-mesh-document` `.json` files under `genos-debug/` (without adding scratch render PNGs). Hidden folders, `target`, `node_modules` and `sessions` are skipped. A path is from the project root, with `/` between parts.
 
 ## Used in this scene
 
@@ -37,8 +37,8 @@ All three live in the `editor` section and run in `genos-mesh` (the program with
 A panel in `crates/scene-program/src/asset_panel.rs`, hidden until asked for: Control, Shift and A opens and closes it, or `editor_asset_panel` does. It is a leaf file with its own state; the frame loop holds two calls (the keys, and the draw after the Objects panel) and the dock pages, the record and the editor menu are not touched.
 
 - Filter: a Kind dropdown (`all` or one kind), a Search button (click, type, Enter ends, Escape clears), and a Used in scene switch that reads the open scene.
-- Assets: 12 rows a page with Prev and Next and the count found, from the same `Library` as `editor_asset_list`. A row shows the path, or the end of it after `..`. Pressing a row selects it.
-- A selected `.png` or `.jpg` shows a 32 texel preview at the bottom left of the view. Other kinds have no preview yet.
+- Assets: 8 rows a page with Prev and Next and the count found, from the same `Library` as `editor_asset_list`. A row shows the path, or the end of it after `..`. Pressing a row selects it.
+- Selected: shows the chosen asset's kind, size, and path. A `.png` or `.jpg` shows a 32 texel preview at the bottom left of the view. A `mesh` asset shows an `Open in viewer` button (or click its row a second time) that opens it in `genos-editor`'s mesh viewer.
 
 While the search is being typed the letters are the search's and not the mesh viewer's note.
 

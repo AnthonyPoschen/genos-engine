@@ -382,7 +382,7 @@ const ID_CONE_RESET: u32 = 5301;
 mod idle;
 mod live_scene;
 #[cfg(feature = "mesh")]
-mod asset_panel;
+pub mod asset_panel;
 #[cfg(feature = "mesh")]
 mod asset_tools;
 mod mesh_documents;
