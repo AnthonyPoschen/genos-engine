@@ -1,6 +1,6 @@
 # Asset browser
 
-Status: the list, MCP tools (`crates/assets`, `editor_asset_list`, `editor_asset_thumbnail`, `editor_asset_panel`), and the floating Assets browser window are wired in both `genos-mesh` and `genos-editor` (with the viewport `Assets` button and `Ctrl+Shift+A`, plus `Open in viewer` for meshes). The quality badge waits for the per-asset quality summary ([Mesh checks](mesh-checks.md) is where its numbers come from).
+Status: the list and MCP tools (`crates/assets`, `editor_asset_list`, `editor_asset_thumbnail`, `editor_asset_panel`) are wired in `genos-mesh`, and `genos-editor` ships a permanent docked `Assets` leaf (`Leaf::Assets`, beside `Viewport` and `Selection`) whose picked asset populates the `Selection` Inspector panel with metadata (format, size, path, mesh counts/slots/clips/versions, PNG dimensions) and an `Open in viewer` button (plus double-click to open). The quality badge waits for the per-asset quality summary ([Mesh checks](mesh-checks.md) is where its numbers come from).
 
 An agent or a person needs to see what the project holds without opening folders. The list is read from disk on each call, so an asset an agent has just written is in it.
 

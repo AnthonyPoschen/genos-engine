@@ -228,4 +228,4 @@ pub fn check_commands(pages: &[DebugPage]) -> Result<(), String> {
 }
 
 /// Leaf titles the stage-1 dock paints, in tree order.
-pub const LEAF_TITLES: [&str; 3] = ["Viewport", "Selection", "Debug"];
+pub const LEAF_TITLES: [&str; 4] = ["Assets", "Viewport", "Selection", "Debug"];

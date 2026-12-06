@@ -205,8 +205,6 @@ struct Rig {
     shared: Vec<(String, Scene)>,
     /// Relative pointer motion this frame while the pointer is locked.
     motion: Option<[f32; 2]>,
-    /// Floating Assets panel paints for this frame.
-    asset_paints: Vec<genos_ui::Paint>,
 }
 
 impl Rig {
@@ -350,7 +348,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     tools.set_out_dir(opts.out.join("shots"));
     let mirror = editor.scene().clone();
     let size = (renderer.width(), renderer.height());
-    let mut rig = Rig { editor, live, tools, camera, mirror, epoch: 0, shared: Vec::new(), motion: None, asset_paints: Vec::new() };
+    let mut rig = Rig { editor, live, tools, camera, mirror, epoch: 0, shared: Vec::new(), motion: None };
     rig.reconcile();
     Ok(Some(Session {
         owner,
@@ -484,7 +482,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
         settings: session.rig.live.scene().fps_counter.effective(),
         frame_seconds,
     };
-    let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, &session.rig.asset_paints, renderer, plate);
+    let overlay = paint_frame(&mut session.rig.editor, &session.rig.tools, renderer, plate);
     session.drawn = session.drawn.saturating_add(1);
     let last = opts.frames.is_some_and(|limit| session.drawn >= limit);
     let shot = genos_mcp::take_shot_request();
@@ -559,56 +557,11 @@ fn step(
     rig.follow_epoch();
     let (at, left) = scripted.unwrap_or(([frame.pointer_x, frame.pointer_y], gated.mouse_left));
     rig.editor.set_scene_name(rig.live.scene_name());
-    let shift = held(input, InputCode::key_shift_left, InputCode::key_shift_right);
-    let ctrl = held(input, InputCode::key_control_left, InputCode::key_control_right);
-    let asset_keys = if rig.editor.viewer_open() {
-        false
-    } else {
-        genos_scene_program::asset_panel::keys(&|code| input.keyboard.pressed(code), shift, ctrl)
-    };
-    let mut asset_takes_pointer = false;
-    rig.asset_paints.clear();
-    if !rig.editor.viewer_open() {
-        let ui_pointer = genos_ui::Pointer {
-            x: at[0],
-            y: at[1],
-            down: left,
-            wheel_y: gated.wheel_y,
-            key_dec: input.keyboard.pressed(InputCode::key_left) || input.keyboard.pressed(InputCode::key_down),
-            key_inc: input.keyboard.pressed(InputCode::key_right) || input.keyboard.pressed(InputCode::key_up),
-            key_activate: input.keyboard.pressed(InputCode::key_enter),
-            key_dismiss: input.keyboard.pressed(InputCode::key_escape),
-            ..genos_ui::Pointer::default()
-        };
-        let viewport = [f32_of(renderer.width()), f32_of(renderer.height())];
-        if let Some(drawn) = genos_scene_program::asset_panel::draw(rig.live.scene_name(), viewport, &rig.camera, ui_pointer) {
-            asset_takes_pointer = !drawn.look_capture || drawn.blur;
-            if let Some(path) = drawn.open_mesh {
-                genos_scene_program::asset_panel::set_open(false);
-                if let Err(err) = rig.editor.open_file(&path) {
-                    eprintln!("genos-editor: open {path}: {err}");
-                }
-            } else {
-                rig.asset_paints = drawn.paints;
-            }
-        }
-    }
-    let mut pointer = editor_input(at, left && !asset_takes_pointer, gated, input, now_ms);
-    if asset_takes_pointer {
-        pointer.wheel = 0.0;
-    }
-    if asset_keys || genos_scene_program::asset_panel::typing() {
-        pointer.keys.clear();
-        pointer.walk = [0.0; 3];
-    }
+    let mut pointer = editor_input(at, left, gated, input, now_ms);
     pointer.motion = rig.motion;
     if let Err(err) = rig.editor.input(&pointer) {
         eprintln!("genos-editor: {err}");
     }
-    if rig.editor.take_assets_toggle() {
-        genos_scene_program::asset_panel::toggle();
-    }
-    rig.editor.set_assets_open(genos_scene_program::asset_panel::is_open());
     for open in rig.editor.take_opens() {
         eprintln!("genos-editor: no {} view opens from the editor ({})", open.kind.name(), open.asset);
     }
@@ -697,7 +650,6 @@ struct FpsPlate<'a> {
 fn paint_frame(
     editor: &mut Editor,
     tools: &genos_debug::Tools,
-    asset_paints: &[genos_ui::Paint],
     renderer: &mut Renderer,
     plate: FpsPlate<'_>,
 ) -> Vec<ScreenRect> {
@@ -707,11 +659,6 @@ fn paint_frame(
         .iter()
         .map(|p| ScreenRect { x: p.x, y: p.y, w: p.w, h: p.h, color: p.color })
         .collect();
-    overlay.extend(
-        asset_paints
-            .iter()
-            .map(|p| ScreenRect { x: p.x, y: p.y, w: p.w, h: p.h, color: p.color }),
-    );
     overlay.extend_from_slice(tools.overlay());
     // The plate sits in the viewport's corner, where the panels do not cover it.
     let view = paint.viewport;

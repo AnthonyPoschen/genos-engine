@@ -18,7 +18,7 @@ use super::Vec3;
 /// Panel pixels per image pixel.
 pub(super) const TEXEL: f32 = 3.0;
 /// The most triangles one pass fills.
-const TRIANGLE_BUDGET: usize = 20_000;
+const TRIANGLE_BUDGET: usize = 120_000;
 /// Levels per channel the image keeps.
 const LEVELS: f32 = 47.0;
 const BACKGROUND: [f32; 3] = [0.10, 0.10, 0.11];

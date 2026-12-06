@@ -1278,3 +1278,43 @@ kept beside the asset under `genos-debug/soldier/`, not in the repository.
     over 16 MB. Not reproduced here. (d)
   - Texture painting is offline (a Python bake through the UVs). A bake
     or paint command on the document is missing. (b)
+
+## Soldier v2 + Assets Browser session retro
+
+From the Iraq-era US Army infantryman build (`assets/meshes/soldier.json` +
+`assets/meshes/m4_rifle.json` + `assets/meshes/soldier_albedo.png`; 22,034
+triangles, 10 removable slots, 21 bones, 11 game clips, 2048² UCP texture)
+plus the editor Assets panel (`Assets` toolbar button / `Ctrl+Shift+A`).
+
+- **Fixed in this session:**
+  - Raised Mesh Viewer CPU `TRIANGLE_BUDGET` from `20_000` to `120_000` in
+    `crates/editor-dock/src/window/viewer_shade.rs` so high-detail dressed
+    characters above 20k triangles are not silently truncated mid-render. (a)
+  - Added project-wide Assets browser panel (`crates/assets`,
+    `crates/scene-program/src/asset_panel.rs`, `crates/editor-dock`,
+    `editor/src/main.rs`) detecting native `genos-mesh-document` `.json`
+    assets and opening them directly into the Mesh Viewer (`Open in viewer`
+    or second click). (b)
+- **Known gaps discovered:**
+  - `unwrap_uvs` (LSCM) on closed shells without seams can produce `1e+144`
+    UV coordinates (`stretch_mean: null`), causing `pack_uvs` to divide all
+    islands down to `0` (`scale ~ 1e-145`). Workaround: run
+    `project_uvs {projection: "box", size: 1.0}` before `pack_uvs` on
+    multi-part characters without manual seams (produced 10,944/10,944 mapped
+    faces, `stretch_p95: 1.49`, `used: 0.70`, `0` mirrored). (d)
+  - `set_texture` with the same path after overwriting the PNG on disk does
+    not bump document `revision` (even after `set_texture {path: null}` in
+    the same batch, because `same_except_selection` compares before/after the
+    whole batch), so the Mesh Viewer keeps the stale cached texture.
+    Workaround: call `set_texture {path: null}` in one MCP call, then
+    `set_texture {path}` in the next. (d)
+  - `mesh_commands` refuses calls without a loaded workbench scene even when
+    editing native `mesh_doc_*` documents. (a)
+  - Parameter naming drift across transform commands: `select_taper` takes
+    `axis: [x, y, z]`, `select_mirror` takes `axis: "x"|"y"|"z"` (or
+    `normal`), `select_scale` takes `factor` (not `scale`), and
+    `select_rotate` takes `degrees` (not `angle`). (a)
+  - Mesh Viewer top-bar clip status (`HELD AIM_IDLE 0.00 S`) can touch the
+    `MESHES` button on narrower windows when a long clip name is held. (a)
+  - MCP `screenshot` captures only the 3D scene framebuffer and omits the
+    `genos-ui` dock, Assets panel, and Mesh Viewer overlay. (d)

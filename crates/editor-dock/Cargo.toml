@@ -8,6 +8,7 @@ publish = false
 workspace = true
 
 [dependencies]
+genos-assets = { path = "../assets" }
 genos-ecs = { path = "../ecs" }
 genos-gizmo = { path = "../gizmo" }
 genos-json = { path = "../json" }

@@ -303,7 +303,7 @@ fn the_editor_has_no_hierarchy_leaf_and_p_selects_the_parent() {
         .iter()
         .filter_map(|leaf| leaf.get("name").and_then(Value::as_str))
         .collect();
-    assert_eq!(names, ["viewport", "selection", "debug"]);
+    assert_eq!(names, ["assets", "viewport", "selection", "debug"]);
     editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#).expect("select");
     editor
         .input(&EditorInput {
