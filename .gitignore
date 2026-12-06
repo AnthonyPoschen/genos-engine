@@ -11,3 +11,5 @@ __pycache__/
 # Bake cache a debug binary writes beside its crate.
 /debug/*/target/
 /crates/*/target/
+# Mesh document undo history sidecars (large local checkpoint logs).
+*.history.json

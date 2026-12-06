@@ -1,6 +1,7 @@
 # Art under assets/ is Git LFS. Text credits and licence notes stay in git.
 # See docs/engine/assets.md.
 assets/**/*.bin filter=lfs diff=lfs merge=lfs -text
+assets/meshes/**/*.json filter=lfs diff=lfs merge=lfs -text
 assets/**/*.glb filter=lfs diff=lfs merge=lfs -text
 assets/**/*.gltf filter=lfs diff=lfs merge=lfs -text
 assets/**/*.obj filter=lfs diff=lfs merge=lfs -text
