@@ -268,7 +268,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 None => None,
             };
             mesh.checkpoint(text(command, "name")?, what, score)?;
-            checkpoint_json(mesh)
+            checkpoint_made_json(mesh)
         }
         "checkpoint_revert" => {
             only(command, &["command", "name"])?;
@@ -407,13 +407,38 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             with_selection(mesh, &none)
         }
         "select_scale" => {
-            only(command, &["command", "factor", "pivot", "proportional", "follow"])?;
+            only(command, &["command", "factor", "pivot", "proportional", "follow", "axes"])?;
             let factor = match command.get("factor") {
                 Some(Value::Array(_)) => vec3(command, "factor", [1.0; 3])?,
                 _ => [number(command, "factor", 1.0)?; 3],
             };
-            followed(mesh, command, |m| m.scale_selection(factor, pivot_of(command)?, proportional_of(command)?))?;
+            match command.get("axes") {
+                Some(_) => {
+                    let frame = crate::frame_ops::frame_of(&axes_of(command)?)?;
+                    followed(mesh, command, |m| m.scale_selection_in(frame, factor, pivot_of(command)?, proportional_of(command)?))?;
+                }
+                None => followed(mesh, command, |m| m.scale_selection(factor, pivot_of(command)?, proportional_of(command)?))?,
+            }
             with_selection(mesh, &none)
+        }
+        "select_taper" => {
+            only(command, &["command", "axis", "from", "to", "pivot"])?;
+            let axis = vec3(command, "axis", [0.0; 3])?;
+            mesh.taper_selection(axis, number(command, "from", 1.0)?, number(command, "to", 1.0)?, pivot_of(command)?)?;
+            with_selection(mesh, &none)
+        }
+        "select_mirror" => {
+            only(command, &["command", "axis", "normal", "point", "copy"])?;
+            let normal = match (command.get("axis").and_then(Value::as_str), command.get("normal")) {
+                (Some("x"), None) => [1.0, 0.0, 0.0],
+                (Some("y"), None) => [0.0, 1.0, 0.0],
+                (Some("z"), None) => [0.0, 0.0, 1.0],
+                (None, Some(_)) => vec3(command, "normal", [0.0; 3])?,
+                _ => return Err("give axis (x, y or z) or normal [x, y, z] for the mirror plane, not both".into()),
+            };
+            let copy = command.get("copy").and_then(Value::as_bool) != Some(false);
+            let change = mesh.mirror_selection(vec3(command, "point", [0.0; 3])?, normal, copy)?;
+            with_selection(mesh, &change)
         }
         "select_rotate" => {
             only(
@@ -1462,8 +1487,31 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             only(command, &["command", "path"])?;
             let path = text(command, "path")?;
             let saved = mesh.save_text();
+            if let Some(dir) = std::path::Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+            }
             std::fs::write(path, &saved).map_err(|e| format!("could not write {path}: {e}"))?;
             object([("path", string(path)), ("bytes", size(saved.len()))])
+        }
+        "import_document" => {
+            only(command, &["command", "path", "part", "parent", "bone"])?;
+            let path = text(command, "path")?;
+            let read = std::fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
+            let other = Mesh::load_text(&read)?;
+            let part = match command.get("part") {
+                Some(_) => text(command, "part")?.to_owned(),
+                None => std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).ok_or("name the import with part")?,
+            };
+            let parent = command.get("parent").map(|_| text(command, "parent")).transpose()?;
+            let bone = command.get("bone").map(|_| text(command, "bone")).transpose()?;
+            let done = mesh.import_document(&other, &part, parent, bone)?;
+            let mut reply = with_selection(mesh, &done.change);
+            if let Value::Object(pairs) = &mut reply {
+                pairs.push(("part".to_owned(), string(part)));
+                pairs.push(("parts".to_owned(), array(done.parts.into_iter().map(string).collect())));
+                pairs.push(("unweighted".to_owned(), size(done.unweighted)));
+            }
+            reply
         }
         "load" => {
             only(command, &["command", "path"])?;
@@ -1514,9 +1562,11 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 command,
                 &[
                     "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
-                    "normals", "radius", "light", "shading", "curvature_range", "light_dir", "wire", "groups",
+                    "normals", "radius", "light", "shading", "curvature_range", "light_dir", "wire", "groups", "clip", "time",
                 ],
             )?;
+            let posed = posed_copy(mesh, command)?;
+            let mesh: &Mesh = posed.as_ref().unwrap_or(mesh);
             let yaw = number(command, "yaw", 0.0)?;
             let pitch = number(command, "pitch", 0.0)?;
             // A radius alone frames a close-up around center: it used to be
@@ -1655,6 +1705,11 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             })?;
             slots_json(mesh)
         }
+        "remove_slot" => {
+            only(command, &["command", "name"])?;
+            mesh.remove_slot(text(command, "name")?)?;
+            slots_json(mesh)
+        }
         "set_active" => {
             only(command, &["command", "slot", "part"])?;
             mesh.set_active(text(command, "slot")?, text(command, "part")?)?;
@@ -1665,15 +1720,28 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             slots_json(mesh)
         }
         "layer_check" => {
-            only(command, &["command", "reach"])?;
-            let reports = mesh.layer_check_posed(number(command, "reach", 0.05)?)?;
-            let failing = reports
-                .iter()
-                .filter(|r| !r.rest.vertices.is_empty() || r.worst_pose.is_some())
-                .count();
+            only(command, &["command", "reach", "poses", "summary"])?;
+            let poses = match command.get("poses").and_then(Value::as_str).unwrap_or("all") {
+                "all" => crate::layers::Poses::All,
+                "clips" => crate::layers::Poses::Clips,
+                "rest" => crate::layers::Poses::Rest,
+                other => return Err(format!("poses is all (stress poses and clip keys), clips or rest, not {other}")),
+            };
+            let reports = mesh.layer_check_posed(number(command, "reach", 0.05)?, poses)?;
+            let fails = |r: &&crate::layers::PairReport| !r.rest.vertices.is_empty() || r.worst_pose.is_some();
+            let failing = reports.iter().filter(fails).count();
+            // A summary names only the failing pairs, each by its worst frame:
+            // on a dressed character the full reply was ~3.5 KB a call.
+            let listed: Vec<Value> = if command.get("summary").and_then(Value::as_bool) == Some(true) {
+                reports.iter().filter(fails).map(pair_summary_json).collect()
+            } else {
+                reports.iter().map(pair_json).collect()
+            };
             object([
                 ("ok", Value::Bool(failing == 0)),
-                ("pairs", array(reports.iter().map(pair_json).collect())),
+                ("checked", size(reports.len())),
+                ("failing", size(failing)),
+                ("pairs", array(listed)),
             ])
         }
         "push_inside" => {
@@ -1689,6 +1757,40 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
         _ => return Ok(None),
     };
     Ok(Some(reply))
+}
+
+/// With `clip` (and `time` in seconds, looping), a copy of the mesh posed
+/// by that clip, so a view shows the frame a player would see.
+fn posed_copy(mesh: &Mesh, command: &Value) -> Result<Option<Mesh>, String> {
+    let Some(clip) = command.get("clip") else {
+        if command.get("time").is_some() {
+            return Err("time needs a clip".into());
+        }
+        return Ok(None);
+    };
+    let clip = clip.as_str().ok_or("clip is a clip name")?;
+    let pose = mesh.sample_clip(clip, number(command, "time", 0.0)?, true)?;
+    let mut posed = mesh.clone();
+    for (id, at) in pose.vertices {
+        if let Some(p) = posed.model.vertices.get_mut(&id) {
+            *p = at;
+        }
+    }
+    Ok(Some(posed))
+}
+
+/// `axes`: one to three directions, each three numbers.
+fn axes_of(command: &Value) -> Result<Vec<[f64; 3]>, String> {
+    let list = command.get("axes").and_then(Value::as_array).ok_or("axes is a list of one to three [x, y, z] directions")?;
+    list.iter()
+        .map(|axis| {
+            let n: Vec<f64> = axis.as_array().map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_f64).collect());
+            match n[..] {
+                [x, y, z] => Ok([x, y, z]),
+                _ => Err("each axis is [x, y, z]".to_owned()),
+            }
+        })
+        .collect()
 }
 
 /// With `part` set, put every corner of the faces a fill made into that part.

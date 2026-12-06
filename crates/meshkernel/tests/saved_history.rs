@@ -16,8 +16,9 @@ fn vertices(docs: &Documents) -> usize {
     docs.value("h").map_or(0, |m| m.model.vertices.len())
 }
 
-fn file(tag: &str) -> String {
-    common::unique_temp_dir().join(format!("{tag}.json")).display().to_string()
+/// The document "h" saves to `h.json`; each test gets its own directory.
+fn file() -> String {
+    common::unique_temp_dir().join("h.json").display().to_string()
 }
 
 fn fresh_load(path: &str) -> (Documents, Value) {
@@ -31,7 +32,7 @@ const SUBDIVIDE: &str = r#"[{"command":"select_mode","mode":"face"},{"command":"
 
 #[test]
 fn undo_and_the_journal_survive_a_restart() {
-    let path = file("survive");
+    let path = file();
     let mut docs = Documents::new();
     docs.open("h", primitives::uv_sphere(1.0, 8, 6).unwrap_or_default()).ok();
     let cube = vertices(&docs);
@@ -59,7 +60,7 @@ fn undo_and_the_journal_survive_a_restart() {
 
 #[test]
 fn the_saved_undo_is_bounded() {
-    let path = file("bounded");
+    let path = file();
     let mut docs = Documents::new();
     docs.open("h", primitives::uv_sphere(1.0, 8, 6).unwrap_or_default()).ok();
     for k in 0..u32::try_from(SAVED_UNDO).unwrap_or(8) + 3 {
@@ -75,7 +76,7 @@ fn the_saved_undo_is_bounded() {
 
 #[test]
 fn a_damaged_or_missing_history_file_still_loads_the_document() {
-    let path = file("damaged");
+    let path = file();
     let mut docs = Documents::new();
     docs.open("h", primitives::uv_sphere(1.0, 8, 6).unwrap_or_default()).ok();
     assert!(go(&mut docs, SUBDIVIDE).is_ok());

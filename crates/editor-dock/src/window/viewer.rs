@@ -9,10 +9,19 @@
 //! it is made. Nothing here edits the document: a person looks, an agent
 //! edits through `mesh_doc_command`.
 //!
+//! Three drawers sit on the left (`viewer_panels`): Meshes opens an open or
+//! saved document, Slots shows or hides each clothing slot and picks which
+//! alternative it shows, and Clips plays an animation. Slots and clips change
+//! only the picture; the document keeps its own active parts and rest pose.
+//! The fill draws each face in its part's colour, or through its UVs when the
+//! document has a texture.
+//!
 //! The editor does not link the mesh stack. The program hands it a
-//! [`MeshSource`], three functions over plain data.
+//! [`MeshSource`], functions over plain data.
 
-use genos_scene::MeshSnapshot;
+use std::collections::{BTreeMap, BTreeSet};
+
+use genos_scene::{MeshSnapshot, SnapshotPose};
 use genos_ui::Rect;
 
 use super::live::OrbitCamera;
@@ -30,6 +39,14 @@ pub struct MeshSource {
     pub revision: fn(&str) -> Option<u64>,
     /// One as the viewer draws it.
     pub snapshot: fn(&str) -> Result<MeshSnapshot, String>,
+    /// One posed by a clip at a time in seconds (looping).
+    pub pose: fn(&str, &str, f32) -> Result<SnapshotPose, String>,
+    /// Saved documents that can be opened, as paths.
+    pub files: fn() -> Vec<String>,
+    /// Open a saved document; replies with the name it is open under.
+    pub open_file: fn(&str) -> Result<String, String>,
+    /// Take a document back to one of its checkpoints (undoable).
+    pub checkpoint: fn(&str, &str) -> Result<(), String>,
 }
 
 /// Frames the panel's edge shows amber after a change lands.
@@ -60,8 +77,28 @@ pub(super) struct Overlays {
 pub(super) struct Viewer {
     pub doc: String,
     pub snapshot: MeshSnapshot,
-    /// The unique edges of the snapshot's faces.
+    /// What is drawn: the snapshot less hidden slots, posed by the clip.
+    pub shown: MeshSnapshot,
+    /// The unique edges of the shown faces.
     pub edges: Vec<[u32; 2]>,
+    /// Slots hidden in the picture.
+    pub hidden_slots: BTreeSet<String>,
+    /// Per slot, the alternative the picture shows in place of the document's active one.
+    pub wearing: BTreeMap<String, String>,
+    /// The clip the picture is posed by, and where in it.
+    pub clip: Option<String>,
+    pub time: f32,
+    pub playing: bool,
+    pub(super) pose: Option<SnapshotPose>,
+    pub(super) last_tick: Option<std::time::Instant>,
+    /// The drawer open on the left, if any.
+    pub drawer: Option<super::viewer_panels::Drawer>,
+    /// The first drawer row shown.
+    pub scroll: usize,
+    /// The saved documents, read when the Meshes drawer opens.
+    pub files: Vec<String>,
+    /// Counts every change to what is shown, so the fill knows to draw again.
+    pub(super) look: u64,
     pub camera: OrbitCamera,
     /// Half the diagonal of the mesh's box: the zoom keeps to a multiple of it.
     pub radius: f32,
@@ -108,7 +145,7 @@ pub(super) struct ViewerRestore {
 /// What a fill was made for. Any change to these draws it again.
 #[derive(Clone, Copy, PartialEq)]
 struct ShadeKey {
-    revision: u64,
+    look: u64,
     view: [f32; 6],
     size: [f32; 2],
     material: PreviewMaterial,
@@ -122,11 +159,23 @@ struct Shaded {
 }
 
 impl Viewer {
-    fn new(snapshot: MeshSnapshot) -> Self {
+    pub(super) fn new(snapshot: MeshSnapshot) -> Self {
         let mut viewer = Self {
             doc: snapshot.name.clone(),
             edges: snapshot.edges(),
+            shown: snapshot.clone(),
             snapshot,
+            hidden_slots: BTreeSet::new(),
+            wearing: BTreeMap::new(),
+            clip: None,
+            time: 0.0,
+            playing: false,
+            pose: None,
+            last_tick: None,
+            drawer: None,
+            scroll: 0,
+            files: Vec::new(),
+            look: 0,
             camera: OrbitCamera { target: super::Vec3::new(0.0, 0.0, 0.0), yaw: 0.7, pitch: -0.45, distance: 3.0 },
             radius: 1.0,
             overlays: Overlays { wire: false, bones: true, weights: false, seams: false },
@@ -148,6 +197,7 @@ impl Viewer {
             press: None,
         };
         viewer.fit();
+        viewer.reshow();
         viewer
     }
 
@@ -164,7 +214,7 @@ impl Viewer {
     pub(super) fn solid_paints(&mut self, area: Rect) -> &[genos_ui::Paint] {
         let camera = self.camera;
         let key = ShadeKey {
-            revision: self.snapshot.revision,
+            look: self.look,
             view: [camera.target.x, camera.target.y, camera.target.z, camera.yaw, camera.pitch, camera.distance],
             size: [area.w, area.h],
             material: self.material,
@@ -172,7 +222,7 @@ impl Viewer {
         if self.shaded.as_ref().is_none_or(|made| made.key != key) {
             let size = [viewer_shade::cells(area.w), viewer_shade::cells(area.h)];
             let picture = camera.picture(viewer_shade::float(size[0]), viewer_shade::float(size[1]));
-            let image = viewer_shade::render(&self.snapshot, &picture, size, &self.material);
+            let image = viewer_shade::render(&self.shown, &picture, size, &self.material);
             let paints = viewer_shade::paints(&image, area);
             self.shaded = Some(Shaded { key, paints, depth: image.depth, size });
             self.renders += 1;
@@ -202,8 +252,13 @@ impl Viewer {
     fn replace(&mut self, snapshot: MeshSnapshot) {
         let (_, radius) = snapshot.bounds();
         let grew = radius > self.radius * 1.2 + 0.05;
-        self.edges = snapshot.edges();
         self.snapshot = snapshot;
+        if self.clip.as_ref().is_some_and(|clip| !self.snapshot.clips.iter().any(|c| &c.name == clip)) {
+            self.clip = None;
+            self.pose = None;
+            self.playing = false;
+        }
+        self.reshow();
         self.radius = radius;
         if grew {
             // The document was empty or small when the view opened; the agent has
@@ -237,6 +292,9 @@ pub(super) struct Layout {
     pub more: Vec<(&'static str, &'static str, Rect)>,
     pub more_box: Rect,
     pub checks: Rect,
+    /// The drawer on the left, and its rows top to bottom.
+    pub drawer: Rect,
+    pub rows: Vec<Rect>,
 }
 
 const MARGIN: f32 = 10.0;
@@ -262,12 +320,17 @@ fn button_row(ids: &[(&'static str, &'static str)], mut x: f32, y: f32, rightwar
 
 impl Layout {
     /// Chrome over the full window `content`.
-    pub(super) fn new(content: Rect, documents: usize, more_open: bool, checks_open: bool) -> Self {
+    pub(super) fn new(content: Rect, documents: usize, more_open: bool, checks_open: bool, drawer_rows: usize) -> Self {
         let area = content;
         let title = Rect { x: content.x + MARGIN, y: content.y + MARGIN, w: (content.w * 0.45).max(80.0), h: ROW };
         let y = content.y + MARGIN;
         let (mut buttons, x) = button_row(&[("close", "Close")], content.x + content.w - MARGIN, y, false);
-        let (extra, x) = button_row(&[("checks", "Checks"), ("view", "View"), ("bones", "Bones"), ("wire", "Wire"), ("solid", "Solid")], x, y, false);
+        let (extra, x) = button_row(
+            &[("checks", "Checks"), ("view", "View"), ("bones", "Bones"), ("wire", "Wire"), ("solid", "Solid"), ("clips", "Clips"), ("slots", "Slots"), ("versions", "Versions"), ("meshes", "Meshes")],
+            x,
+            y,
+            false,
+        );
         buttons.extend(extra);
         let mut more = Vec::new();
         let more_box;
@@ -295,7 +358,8 @@ impl Layout {
             Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
         };
         let _ = x;
-        Self { area, title, close: buttons.iter().find(|(id, ..)| *id == "close").map_or(title, |(_, _, r)| *r), buttons, more, more_box, checks }
+        let (drawer, rows) = drawer_rects(content, title, drawer_rows);
+        Self { area, title, close: buttons.iter().find(|(id, ..)| *id == "close").map_or(title, |(_, _, r)| *r), buttons, more, more_box, checks, drawer, rows }
     }
 
     /// True when the pointer is over chrome that should not start an orbit.
@@ -305,7 +369,22 @@ impl Layout {
             || self.more.iter().any(|(_, _, rect)| inside(*rect, x, y))
             || (self.more_box.w > 0.0 && inside(self.more_box, x, y))
             || (self.checks.w > 0.0 && inside(self.checks, x, y))
+            || (self.drawer.w > 0.0 && inside(self.drawer, x, y))
     }
+}
+
+/// The drawer under the title, as many rows as fit up to `wanted`.
+fn drawer_rects(content: Rect, title: Rect, wanted: usize) -> (Rect, Vec<Rect>) {
+    if wanted == 0 {
+        return (Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, Vec::new());
+    }
+    let top = title.y + title.h + 8.0;
+    let room = (content.y + content.h - top - 40.0).max(ROW);
+    let fit = (1..=wanted).take_while(|n| f32::from(u16::try_from(*n).unwrap_or(u16::MAX)) * ROW + 8.0 <= room).last().unwrap_or(1);
+    let width = 300.0_f32.min(content.w * 0.4).max(180.0);
+    let drawer = Rect { x: content.x + MARGIN, y: top, w: width, h: f32::from(u16::try_from(fit).unwrap_or(u16::MAX)) * ROW + 8.0 };
+    let rows = (0..fit).map(|n| Rect { x: drawer.x + 4.0, y: drawer.y + 4.0 + f32::from(u16::try_from(n).unwrap_or(u16::MAX)) * ROW, w: drawer.w - 8.0, h: ROW }).collect();
+    (drawer, rows)
 }
 
 impl Editor {
@@ -330,13 +409,15 @@ impl Editor {
                 extra: self.extra.clone(),
             });
         }
-        let overlays = self.viewer.as_ref().map(|viewer| (viewer.overlays, viewer.solid, viewer.material, viewer.names));
+        let overlays = self.viewer.as_ref().map(|viewer| (viewer.overlays, viewer.solid, viewer.material, viewer.names, viewer.drawer, viewer.files.clone()));
         let mut viewer = Viewer::new(snapshot);
-        if let Some((overlays, solid, material, names)) = overlays {
+        if let Some((overlays, solid, material, names, drawer, files)) = overlays {
             viewer.overlays = overlays;
             viewer.solid = solid;
             viewer.material = material;
             viewer.names = names;
+            viewer.drawer = drawer;
+            viewer.files = files;
         }
         self.viewer = Some(viewer);
         Ok(())
@@ -371,7 +452,8 @@ impl Editor {
                 }
             }
         }
-        let Some(viewer) = self.viewer.as_mut() else { return };
+        self.tick_clip();
+        let Some(viewer) = self.viewer.as_mut().filter(|viewer| !viewer.doc.is_empty()) else { return };
         viewer.fresh = viewer.fresh.saturating_sub(1);
         match (source.revision)(&viewer.doc) {
             None => viewer.error = Some(format!("{} is no longer open", viewer.doc)),
@@ -393,10 +475,11 @@ impl Editor {
         Some([area.x, area.y, area.w, area.h])
     }
 
-    fn viewer_layout(&self, content: Rect) -> Option<Layout> {
+    pub(super) fn viewer_layout(&self, content: Rect) -> Option<Layout> {
         let viewer = self.viewer.as_ref()?;
         let documents = self.mesh_source.map_or(0, |source| (source.names)().len());
-        Some(Layout::new(content, documents, viewer.more, viewer.checks_open))
+        let rows = self.drawer_rows().len();
+        Some(Layout::new(content, documents, viewer.more, viewer.checks_open, rows))
     }
 
     /// A pointer frame while the full-screen view is open. It always takes the event.
@@ -406,7 +489,7 @@ impl Editor {
         if let Some(viewer) = self.viewer.as_mut() {
             viewer.pointer = [x, y];
             let picture = viewer.camera.picture(layout.area.w, layout.area.h);
-            viewer.hovered = super::viewer_bones::pick(&viewer.snapshot, &picture, layout.area, [x, y]);
+            viewer.hovered = super::viewer_bones::pick(&viewer.shown, &picture, layout.area, [x, y]);
         }
         if let Some(viewer) = self.viewer.as_mut().filter(|viewer| viewer.orbiting) {
             if input.buttons[0] {
@@ -417,7 +500,9 @@ impl Editor {
             }
             return Ok(true);
         }
-        if input.wheel != 0.0 && !layout.over_chrome(x, y) {
+        if input.wheel != 0.0 && layout.drawer.w > 0.0 && inside(layout.drawer, x, y) {
+            self.scroll_drawer(input.wheel, layout.rows.len());
+        } else if input.wheel != 0.0 && !layout.over_chrome(x, y) {
             if let Some(viewer) = self.viewer.as_mut() {
                 viewer.zoom(input.wheel);
             }
@@ -452,6 +537,9 @@ impl Editor {
         if let Some(id) = hit {
             return self.viewer_button(id).map(|()| true);
         }
+        if let Some(row) = layout.rows.iter().position(|rect| inside(*rect, x, y)) {
+            return self.drawer_click(row).map(|()| true);
+        }
         if layout.over_chrome(x, y) {
             return Ok(true);
         }
@@ -475,6 +563,7 @@ impl Editor {
             "view" => viewer.more = !viewer.more,
             "checks" => viewer.checks_open = !viewer.checks_open,
             "fit" => viewer.fit(),
+            "meshes" | "slots" | "clips" | "versions" => return self.toggle_drawer(id),
             "close" => {
                 self.close_viewer();
                 return Ok(());
@@ -538,7 +627,35 @@ impl Editor {
             ("distance", number(f64::from(viewer.camera.distance))),
             ("error", viewer.error.as_ref().map_or(Value::Null, |text| string(text.clone()))),
             ("checks", array(checks)),
+            ("textured", flag(snapshot.texture.is_some())),
+            ("coloured_faces", count(snapshot.face_colors.iter().filter(|c| c.is_some()).count())),
+            ("shown_faces", count(viewer.shown.faces.len())),
+            ("shown_centre", array(viewer.shown.bounds().0.iter().map(|c| number(f64::from(*c))).collect())),
+            ("drawer", viewer.drawer.map_or(Value::Null, |d| string(d.name()))),
+            ("slots", self.slots_json()),
+            ("clips", array(snapshot.clips.iter().map(|c| object([("name", string(c.name.clone())), ("duration", number(f64::from(c.duration)))])).collect())),
+            ("checkpoints", array(snapshot.checkpoints.iter().map(|c| object([("name", string(c.name.clone())), ("note", string(c.note.clone())), ("current", flag(c.current)), ("kept", flag(c.kept))])).collect())),
+            ("clip", viewer.clip.clone().map_or(Value::Null, string)),
+            ("time", number(f64::from(viewer.time))),
+            ("playing", flag(viewer.playing)),
+            ("rows", array(self.drawer_rows().into_iter().map(|row| string(row.label)).collect())),
         ])
+    }
+
+    /// The `editor_viewer` tool: run one viewer action when `do` names one
+    /// (`open_viewer`, `close_viewer`, `viewer_view`, `open_browser`,
+    /// `open_file`, `viewer_step`), then reply with what the viewer shows,
+    /// as `inspect` reports it. An agent reads what the person sees.
+    ///
+    /// # Errors
+    /// `do` is not a viewer action, or the action is refused.
+    pub fn viewer_call(&mut self, request: &genos_json::Value) -> Result<genos_json::Value, String> {
+        if let Some(action) = request.get("do") {
+            let action = action.as_str().ok_or("do is a viewer action name")?;
+            self.drive_viewer(action, request)
+                .ok_or_else(|| format!("{action} is not a viewer action: open_viewer, close_viewer, viewer_view, open_browser, open_file or viewer_step"))??;
+        }
+        Ok(self.viewer_json())
     }
 
     /// A drive action for the viewer. `None` when the action is not one of its.
@@ -564,6 +681,11 @@ impl Editor {
                 Ok(())
             }
             "viewer_view" => self.viewer_view(value),
+            "open_browser" => self.open_browser(),
+            "open_file" => match value.get("path").and_then(genos_json::Value::as_str) {
+                Some(path) => self.open_file(path),
+                None => Err("open_file needs path".into()),
+            },
             "viewer_step" => self.viewer_step(flag("back") != Some(true)),
             _ => return None,
         })
@@ -610,6 +732,8 @@ impl Editor {
             let [red, green, blue] = channels[..] else { return Err("base_color is [red, green, blue]".into()) };
             viewer.material.base = [red.clamp(0.0, 1.0), green.clamp(0.0, 1.0), blue.clamp(0.0, 1.0)];
         }
+        self.view_panels(value)?;
+        let viewer = self.viewer.as_mut().ok_or("the viewer is not open")?;
         if let Some(name) = value.get("selected_bone").and_then(genos_json::Value::as_str) {
             if name.is_empty() {
                 viewer.pending_selected = None;

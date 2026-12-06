@@ -272,3 +272,53 @@ fn evaluate_scores_fit_on_an_open_document() {
     );
     assert_eq!(docs.revision("fig"), Ok(3), "evaluate is a read");
 }
+
+fn face_colours(docs: &Documents) -> std::collections::BTreeMap<u64, [f64; 3]> {
+    docs.value("box").map_or_else(|_| std::collections::BTreeMap::new(), genos_meshkernel::Mesh::face_colors)
+}
+
+fn bits(c: [f64; 3]) -> [u64; 3] {
+    c.map(f64::to_bits)
+}
+
+#[test]
+fn a_part_colour_paints_its_faces_and_an_uncoloured_child_takes_its_parents() {
+    let mut docs = Documents::new();
+    open_cube(&mut docs, "box");
+    for command in [
+        r#"{"command":"add_part","name":"body","vertices":[1,2,3,4,5,6,7,8]}"#,
+        r#"{"command":"add_part","name":"lid","parent":"body","faces":[1]}"#,
+        r#"{"command":"set_part_color","name":"body","color":[0.5,0.4,0.25]}"#,
+    ] {
+        assert!(run(&mut docs, "box", command).is_ok(), "{command}");
+    }
+    let colours = face_colours(&docs);
+    assert_eq!(colours.len(), 6, "every face of the body, the lid included: {colours:?}");
+    assert!(colours.values().all(|c| bits(*c) == bits([0.5, 0.4, 0.25])), "{colours:?}");
+
+    let reply = run(&mut docs, "box", r#"{"command":"set_part_color","name":"lid","color":[0.1,0.2,0.3]}"#);
+    assert_eq!(reply.ok().and_then(|r| r.get("name").and_then(Value::as_str).map(str::to_owned)).as_deref(), Some("lid"));
+    let colours = face_colours(&docs);
+    assert_eq!(colours.get(&1).copied().map(bits), Some(bits([0.1, 0.2, 0.3])), "the lid's face takes the lid's colour");
+    assert_eq!(colours.values().filter(|c| bits(**c) == bits([0.5, 0.4, 0.25])).count(), 5);
+
+    let part = run(&mut docs, "box", r#"{"command":"part","name":"lid"}"#).unwrap_or(Value::Null);
+    let listed: Vec<u64> = part.get("color").and_then(Value::as_array).map_or_else(Vec::new, |c| c.iter().filter_map(Value::as_f64).map(f64::to_bits).collect());
+    assert_eq!(listed, bits([0.1, 0.2, 0.3]).to_vec(), "{part:?}");
+}
+
+#[test]
+fn a_part_colour_survives_save_and_load_and_null_clears_it() {
+    let mut docs = Documents::new();
+    open_cube(&mut docs, "box");
+    assert!(run(&mut docs, "box", r#"{"command":"add_part","name":"body","vertices":[1,2,3,4,5,6,7,8]}"#).is_ok());
+    assert!(run(&mut docs, "box", r#"{"command":"set_part_color","name":"body","color":[0.2,0.3,0.4]}"#).is_ok());
+    assert!(run(&mut docs, "box", r#"{"command":"set_part_color","name":"body","color":[1.5,0,0]}"#).is_err(), "a channel above 1 is refused");
+    let text = docs.value("box").map_or_else(|_| String::new(), genos_meshkernel::Mesh::save_text);
+    let loaded = genos_meshkernel::Mesh::load_text(&text).unwrap_or_default();
+    assert_eq!(loaded.parts.get("body").and_then(|p| p.color).map(bits), Some(bits([0.2, 0.3, 0.4])));
+
+    assert!(run(&mut docs, "box", r#"{"command":"set_part_color","name":"body","color":null}"#).is_ok());
+    let colours = face_colours(&docs);
+    assert!(colours.is_empty(), "no coloured part, no face colour: {colours:?}");
+}

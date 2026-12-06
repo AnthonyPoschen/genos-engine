@@ -44,7 +44,7 @@ fn lips_from_an_outline_close_the_surface_with_rings_and_a_parting_line() {
     assert!(reply.get("added_faces").and_then(Value::as_u64).unwrap_or(0) > 40, "{reply:?}");
     let quality = go(&mut docs, r#"{"command":"surface_quality","ball":{"center":[0,0,0.5],"radius":0.25}}"#);
     assert!(quality.is_ok(), "{quality:?}");
-    let saved = common::unique_temp_dir().join(format!("genos-outline-{}.json", std::process::id()));
+    let saved = common::unique_temp_dir().join("g.json");
     let save = format!(r#"{{"command":"save","path":"{}"}}"#, saved.display());
     assert!(go(&mut docs, &save).is_ok());
     let mesh = genos_meshkernel::Mesh::load_text(&std::fs::read_to_string(&saved).unwrap_or_default());
@@ -136,7 +136,7 @@ fn an_intended_parting_line_can_be_left_out_of_the_roughness_and_survives_a_save
     plain.open("g", primitives::uv_sphere(0.5, 48, 32).unwrap_or_default()).ok();
     assert_eq!(reading(&mut plain, ""), reading(&mut plain, r#","exclude_intended":true"#));
     // The lines are saved with the document.
-    let saved = common::unique_temp_dir().join(format!("genos-features-{}.json", std::process::id()));
+    let saved = common::unique_temp_dir().join("g.json");
     assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, saved.display())).is_ok());
     let mesh = Mesh::load_text(&std::fs::read_to_string(&saved).unwrap_or_default());
     std::fs::remove_file(&saved).ok();
@@ -154,7 +154,7 @@ fn added_sides(docs: &mut Documents, extra: &str) -> (Vec<[f64; 3]>, bool) {
     docs.open("g", start).ok();
     let reply = go(docs, &format!("{EAR}{extra}}}"));
     assert!(reply.is_ok(), "{reply:?}");
-    let saved = common::unique_temp_dir().join(format!("genos-opposite-{}.json", std::process::id()));
+    let saved = common::unique_temp_dir().join("g.json");
     assert!(go(docs, &format!(r#"{{"command":"save","path":"{}"}}"#, saved.display())).is_ok());
     let mesh = genos_meshkernel::Mesh::load_text(&std::fs::read_to_string(&saved).unwrap_or_default()).unwrap_or_default();
     let added = mesh.model.vertices.iter().filter(|(v, _)| !before.contains(v)).map(|(_, p)| *p).collect();

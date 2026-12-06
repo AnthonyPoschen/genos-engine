@@ -203,3 +203,36 @@ fn a_document_clip_is_undone_and_a_sample_does_not_move_the_revision() {
         )
         .is_err());
 }
+
+#[test]
+fn clips_survive_a_save_and_load() {
+    let mut mesh = rigged_box();
+    let keys = vec![
+        Key { time: 0.0, rotation: [0.0, 0.0, 0.0] },
+        Key { time: 0.4, rotation: [10.0, -20.0, 30.5] },
+    ];
+    assert!(mesh.set_clip("wave", 0.8, vec![Track { bone: "spine".into(), keys }]).is_ok());
+    let loaded = Mesh::load_text(&mesh.save_text()).unwrap_or_default();
+    assert_eq!(loaded.clips(), mesh.clips());
+    let posed = |m: &Mesh| m.sample_clip("wave", 0.3, false).unwrap_or_default().vertices;
+    assert_eq!(posed(&loaded), posed(&mesh));
+}
+
+#[test]
+fn a_root_added_above_the_hip_carries_the_whole_rig_and_a_cycle_is_refused() {
+    let mut mesh = rigged_box();
+    assert!(mesh.add_bone("root", None, [0.0, -3.0, -3.0], Some([0.0, -3.0, -2.0])).is_ok());
+    assert!(mesh.set_bone_parent("hip", Some("root")).is_ok());
+    let err = mesh.set_bone_parent("root", Some("spine")).err().unwrap_or_default();
+    assert!(err.contains("ancestor"), "{err}");
+    assert!(mesh.set_bone_parent("ghost", None).is_err());
+    let turn = vec![Track {
+        bone: "root".into(),
+        keys: vec![Key { time: 0.0, rotation: [0.0, 0.0, 0.0] }, Key { time: 1.0, rotation: [90.0, 0.0, 0.0] }],
+    }];
+    assert!(mesh.set_clip("lean", 1.0, turn).is_ok());
+    let posed = mesh.sample_clip("lean", 1.0, false).map_or_else(|_| std::collections::BTreeMap::new(), |p| p.vertices);
+    let moved = mesh.model.vertices.iter().filter(|(id, rest)| posed.get(id).is_some_and(|p| (0..3).map(|k| (p[k] - rest[k]).powi(2)).sum::<f64>() > 1e-6)).count();
+    assert_eq!(moved, mesh.model.vertices.len(), "turning the root moves every vertex, spine's included");
+    assert!(mesh.set_bone_parent("hip", None).is_ok(), "back to a root");
+}

@@ -22,6 +22,113 @@ pub struct SnapshotCheck {
     pub detail: String,
 }
 
+/// The image a document is painted with, decoded for the viewer: RGBA8 in
+/// sRGB, rows top to bottom (a UV's v runs down the image, as in glTF).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotTexture {
+    /// The file it was read from.
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl SnapshotTexture {
+    /// The linear colour at `uv`, filtered between the four nearest texels.
+    /// UVs outside the unit square wrap. An image wider or taller than 65535
+    /// texels, or short of pixels, samples white.
+    #[must_use]
+    pub fn sample(&self, uv: [f32; 2]) -> [f32; 3] {
+        let (Ok(wide), Ok(tall)) = (u16::try_from(self.width), u16::try_from(self.height)) else {
+            return [1.0; 3];
+        };
+        let (width, height) = (usize::from(wide), usize::from(tall));
+        if width == 0 || height == 0 || self.rgba.len() < width * height * 4 {
+            return [1.0; 3];
+        }
+        // Texel centres sit at half steps; wrapping the floor and the one past it covers the seam.
+        let place = |coord: f32, size: u16| {
+            let along = coord.rem_euclid(1.0) * f32::from(size) - 0.5 + f32::from(size);
+            let low = floor_index(along, usize::from(size) * 2);
+            let blend = along - f32::from(u16::try_from(low).unwrap_or(u16::MAX));
+            (low % usize::from(size), (low + 1) % usize::from(size), blend.clamp(0.0, 1.0))
+        };
+        let (left, right, across) = place(uv[0], wide);
+        let (top, bottom, down) = place(uv[1], tall);
+        let texel = |column: usize, row: usize| {
+            let at = (row * width + column) * 4;
+            [0, 1, 2].map(|channel| linear(self.rgba[at + channel]))
+        };
+        let (upper_left, upper_right) = (texel(left, top), texel(right, top));
+        let (lower_left, lower_right) = (texel(left, bottom), texel(right, bottom));
+        [0, 1, 2].map(|i| {
+            let upper = upper_left[i] * (1.0 - across) + upper_right[i] * across;
+            let lower = lower_left[i] * (1.0 - across) + lower_right[i] * across;
+            upper * (1.0 - down) + lower * down
+        })
+    }
+}
+
+/// The largest whole number below `limit` that is at most `value`, found by
+/// halving (no float to integer cast). `limit` is at most 131070.
+fn floor_index(value: f32, limit: usize) -> usize {
+    let as_float = |at: usize| u32::try_from(at).map_or(f32::MAX, |at| f32::from(u16::try_from(at / 2).unwrap_or(u16::MAX)) * 2.0 + f32::from(u8::try_from(at % 2).unwrap_or(0)));
+    let (mut low, mut high) = (0_usize, limit);
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if as_float(mid) <= value {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// One sRGB byte as a linear value.
+fn linear(byte: u8) -> f32 {
+    let c = f32::from(byte) / 255.0;
+    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// One clothing slot: the parts that can fill it and the one the document wears.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotSlot {
+    pub name: String,
+    /// Inside to outside.
+    pub order: u32,
+    pub alternatives: Vec<String>,
+    pub active: Option<String>,
+}
+
+/// One animation clip by name and length.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SnapshotClip {
+    pub name: String,
+    /// Seconds.
+    pub duration: f32,
+}
+
+/// One checkpoint of the document, in the order they were made.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotCheckpoint {
+    pub name: String,
+    /// What was tried since its parent.
+    pub note: String,
+    /// The one last made or gone back to.
+    pub current: bool,
+    /// Its mesh is kept, so it can be gone back to; a pruned one is only a log entry.
+    pub kept: bool,
+}
+
+/// The document posed by a clip at one time: positions in the snapshot's
+/// vertex order and bones in its bone order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SnapshotPose {
+    pub positions: Vec<[f32; 3]>,
+    pub bones: Vec<SnapshotBone>,
+}
+
 /// What the viewer draws for one document at one revision.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MeshSnapshot {
@@ -38,6 +145,20 @@ pub struct MeshSnapshot {
     /// Per vertex, the bone that pulls it hardest and by how much.
     pub weights: Vec<Option<(u32, f32)>>,
     pub checks: Vec<SnapshotCheck>,
+    /// Per face, its part's colour (linear), or `None` for the plain material.
+    /// Empty, or one per face.
+    pub face_colors: Vec<Option<[f32; 3]>>,
+    /// Per face, a UV per corner. Empty, or one list per face, when the
+    /// document has a texture and every corner has a UV.
+    pub face_uvs: Vec<Vec<[f32; 2]>>,
+    /// The image `face_uvs` index, shared between snapshots of one document.
+    pub texture: Option<std::sync::Arc<SnapshotTexture>>,
+    /// Clothing slots, inside to outside.
+    pub slots: Vec<SnapshotSlot>,
+    /// The faces (indices into `faces`) of each part a slot can show.
+    pub part_faces: std::collections::BTreeMap<String, Vec<u32>>,
+    pub clips: Vec<SnapshotClip>,
+    pub checkpoints: Vec<SnapshotCheckpoint>,
 }
 
 impl MeshSnapshot {
@@ -65,6 +186,38 @@ impl MeshSnapshot {
         let span = [high[0] - low[0], high[1] - low[1], high[2] - low[2]];
         let half = (span[0] * span[0] + span[1] * span[1] + span[2] * span[2]).sqrt() * 0.5;
         (centre, half.max(1.0e-3))
+    }
+
+    /// The same document showing only the faces `keep` accepts, with their
+    /// colours and UVs, and posed by `pose` when it fits.
+    #[must_use]
+    pub fn shown(&self, keep: impl Fn(usize) -> bool, pose: Option<&SnapshotPose>) -> Self {
+        let mut out = Self {
+            faces: Vec::new(),
+            face_colors: Vec::new(),
+            face_uvs: Vec::new(),
+            part_faces: std::collections::BTreeMap::new(),
+            ..self.clone()
+        };
+        for (at, face) in self.faces.iter().enumerate() {
+            if !keep(at) {
+                continue;
+            }
+            out.faces.push(face.clone());
+            if let Some(colour) = self.face_colors.get(at) {
+                out.face_colors.push(*colour);
+            }
+            if let Some(uvs) = self.face_uvs.get(at) {
+                out.face_uvs.push(uvs.clone());
+            }
+        }
+        if let Some(pose) = pose.filter(|pose| pose.positions.len() == self.positions.len()) {
+            out.positions.clone_from(&pose.positions);
+            if pose.bones.len() == self.bones.len() {
+                out.bones.clone_from(&pose.bones);
+            }
+        }
+        out
     }
 
     /// The unique edges of the faces, as index pairs with the lower first.

@@ -76,7 +76,7 @@ fn landmarks_survive_a_save_and_a_region_reset() {
     assert!(go(&mut docs, r#"{"command":"region_set","name":"side","radius":0.1}"#).is_ok());
     let got = go(&mut docs, r#"{"command":"landmark_get","region":"side"}"#).unwrap_or(Value::Null);
     assert_eq!(got.get("landmarks").and_then(Value::as_array).map(<[Value]>::len), Some(2), "{got:?}");
-    let path = dir.join("saved.json");
+    let path = dir.join("g.json");
     assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).is_ok());
     let mut fresh = Documents::new();
     fresh.open("g", primitives::uv_sphere(0.5, 16, 8).unwrap_or_default()).ok();

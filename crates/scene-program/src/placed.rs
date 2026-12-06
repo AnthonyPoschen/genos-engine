@@ -31,6 +31,15 @@ pub struct Soup {
     pub revision: u64,
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    /// Albedo per position, from the document's part colours. Empty when no
+    /// part has a colour: every vertex draws in the viewer's grey then.
+    pub colors: Vec<[f32; 3]>,
+    /// Texture coordinates per position, from the document's UVs. Filled
+    /// only when the document has a texture and every face has UVs.
+    pub texcoords: Vec<[f32; 2]>,
+    /// The document's base-colour image (`set_texture`), when `texcoords`
+    /// can draw it.
+    pub texture: Option<String>,
 }
 
 impl Soup {
@@ -40,27 +49,71 @@ impl Soup {
             revision,
             positions: Vec::new(),
             normals: Vec::new(),
+            colors: Vec::new(),
+            texcoords: Vec::new(),
+            texture: None,
         }
     }
 
-    /// Add every face of `model`, clipped to triangles.
-    pub fn add(&mut self, model: &genos_meshkernel::Model) {
-        for corners in model.faces.values() {
-            let points: Vec<[f64; 3]> = corners
-                .iter()
-                .filter_map(|id| model.vertices.get(id).copied())
-                .collect();
-            if points.len() != corners.len() {
-                continue;
-            }
-            for [a, b, c] in triangulate(&points) {
-                let (a, b, c) = (points[a], points[b], points[c]);
-                let normal = unit(cross(sub(b, a), sub(c, a)));
-                for point in [a, b, c] {
-                    self.positions.push(narrow(point));
-                    self.normals.push(normal);
+    /// Add every face of `mesh`, each in its part's colour
+    /// ([`genos_meshkernel::Mesh::face_colors`]); a face of no coloured part
+    /// takes the viewer's grey.
+    /// With a texture and UVs on every corner of every face, the faces also
+    /// carry texture coordinates.
+    pub fn add_mesh(&mut self, mesh: &genos_meshkernel::Mesh) {
+        let model = &mesh.model;
+        let mapped = mesh.texture.is_some()
+            && self.positions.is_empty()
+            && model.faces.iter().all(|(id, corners)| {
+                model
+                    .uvs
+                    .get(id)
+                    .is_some_and(|uv| corners.iter().all(|v| uv.contains_key(v)))
+            });
+        if mapped {
+            self.texture.clone_from(&mesh.texture);
+        }
+        let colours = mesh.face_colors();
+        if !colours.is_empty() || !self.colors.is_empty() {
+            self.colors.resize(self.positions.len(), COLOR);
+        }
+        for (id, corners) in &model.faces {
+            let colour = (!colours.is_empty()).then(|| colours.get(id).map_or(COLOR, |c| narrow(*c)));
+            let uv = if mapped { model.uvs.get(id) } else { None };
+            self.face(model, corners, colour, uv);
+        }
+    }
+
+    fn face(
+        &mut self,
+        model: &genos_meshkernel::Model,
+        corners: &[u64],
+        colour: Option<[f32; 3]>,
+        uv: Option<&std::collections::BTreeMap<u64, [f64; 2]>>,
+    ) {
+        let points: Vec<[f64; 3]> = corners
+            .iter()
+            .filter_map(|id| model.vertices.get(id).copied())
+            .collect();
+        if points.len() != corners.len() {
+            return;
+        }
+        for [a, b, c] in triangulate(&points) {
+            if let Some(uv) = uv {
+                for k in [a, b, c] {
+                    let t = uv.get(&corners[k]).copied().unwrap_or([0.0; 2]);
+                    self.texcoords.push([f32_from_f64(t[0]), f32_from_f64(t[1])]);
                 }
             }
+            let (a, b, c) = (points[a], points[b], points[c]);
+            let normal = unit(cross(sub(b, a), sub(c, a)));
+            for point in [a, b, c] {
+                self.positions.push(narrow(point));
+                self.normals.push(normal);
+            }
+        }
+        if !self.colors.is_empty() || colour.is_some() {
+            self.colors.resize(self.positions.len(), colour.unwrap_or(COLOR));
         }
     }
 }
@@ -153,6 +206,25 @@ pub struct Placed {
     pose: [f32; 16],
     /// The row's transform when last seen, for putting it back in a new world.
     transform: Transform,
+    /// The texture drawn and its surface in the world, so an edit that keeps
+    /// the texture does not add it to the atlas again.
+    texture: Option<(String, usize)>,
+}
+
+/// The world surface for the document's texture `path`: the cached one when
+/// the path is unchanged, else the image read and added to the colour atlas.
+/// An image that no longer reads draws the part colours instead.
+fn texture_surface(world: &mut World, cache: &mut Option<(String, usize)>, path: Option<&str>) -> Option<usize> {
+    let path = path?;
+    if let Some((cached, surface)) = cache {
+        if cached == path {
+            return Some(*surface);
+        }
+    }
+    let image = std::fs::read(path).ok().and_then(|b| genos_load::decode_image(&b).ok())?;
+    let surface = world.add_color_surface(image.width, image.height, image.pixels)?;
+    *cache = Some((path.to_owned(), surface));
+    Some(surface)
 }
 
 /// The corners of the box around `positions`, low then high.
@@ -250,21 +322,9 @@ pub fn place(
         .spawn_model(row(doc, &transform, &soup, bounds))
         .map_err(|e| format!("the scene has no room for {doc}: {e:?}"))?;
     let revision = soup.revision;
-    let object = Object {
-        hidden: false,
-        affects_light: false,
-        bounds,
-        kind: DrawKind::Mesh {
-            vertices: soup.positions,
-            normals: soup.normals,
-            texcoords: Vec::new(),
-            color: COLOR,
-            colors: Vec::new(),
-            pose,
-            emission: [0.0; 3],
-            surface: None,
-        },
-    };
+    let mut texture = None;
+    let surface = texture_surface(world, &mut texture, soup.texture.as_deref());
+    let object = drawing(soup, pose, bounds, surface);
     let at = base.unwrap_or(world.objects.len());
     world.objects.insert(at, object);
     if let Some(base) = base {
@@ -277,8 +337,63 @@ pub fn place(
         object: at,
         pose,
         transform,
+        texture,
     });
     Ok(handle)
+}
+
+/// The draw object for a document's triangles at `pose`.
+fn drawing(soup: Soup, pose: [f32; 16], bounds: Bounds, surface: Option<usize>) -> Object {
+    Object {
+        hidden: false,
+        affects_light: false,
+        bounds,
+        kind: DrawKind::Mesh {
+            vertices: soup.positions,
+            normals: soup.normals,
+            texcoords: if surface.is_some() { soup.texcoords } else { Vec::new() },
+            color: if surface.is_some() { [1.0; 3] } else { COLOR },
+            colors: if surface.is_some() { Vec::new() } else { soup.colors },
+            pose,
+            emission: [0.0; 3],
+            surface,
+        },
+    }
+}
+
+/// Draw the placements again in a world rebuilt from the same scene (the
+/// editor wrote its copy of the scene back). The rows came across with the
+/// scene but their draw objects did not. A placement whose row is gone was
+/// deleted, and one whose document closed or has no face is dropped.
+pub fn reattach(world: &mut World, placed: &mut Vec<Placed>, documents: &dyn Documents) {
+    placed.retain_mut(|item| {
+        let Some(model) = world
+            .scene
+            .models()
+            .find(|(handle, _)| *handle == item.handle)
+            .map(|(_, model)| model.clone())
+        else {
+            return false;
+        };
+        let Ok(soup) = documents.soup(&item.doc) else {
+            return false;
+        };
+        if soup.positions.is_empty() {
+            return false;
+        }
+        let transform = Transform::of(&model);
+        let pose = transform.pose();
+        let (low, high) = extent(&soup.positions);
+        item.revision = soup.revision;
+        item.pose = pose;
+        item.transform = transform;
+        item.object = world.objects.len();
+        // The surfaces went with the old world.
+        item.texture = None;
+        let surface = texture_surface(world, &mut item.texture, soup.texture.as_deref());
+        world.objects.push(drawing(soup, pose, world_bounds(&pose, low, high), surface));
+        true
+    });
 }
 
 /// Bring every placement up to date: the document's new triangles when its
@@ -294,12 +409,25 @@ pub fn sync(world: &mut World, placed: &mut Vec<Placed>, documents: &dyn Documen
         else {
             return false;
         };
+        let revision = documents.revision(&item.doc).unwrap_or(item.revision);
+        // An edit can leave no face; the last drawing stays then.
+        let fresh = (revision != item.revision)
+            .then(|| documents.soup(&item.doc).ok())
+            .flatten()
+            .filter(|soup| !soup.positions.is_empty());
+        let fresh_surface = fresh
+            .as_ref()
+            .and_then(|soup| texture_surface(world, &mut item.texture, soup.texture.as_deref()));
         let Some(object) = world.objects.get_mut(item.object) else {
             return false;
         };
         let DrawKind::Mesh {
             vertices,
             normals,
+            colors,
+            texcoords,
+            color,
+            surface,
             pose,
             ..
         } = &mut object.kind
@@ -309,20 +437,20 @@ pub fn sync(world: &mut World, placed: &mut Vec<Placed>, documents: &dyn Documen
         let transform = Transform::of(&model);
         item.transform = transform;
         let wanted = transform.pose();
-        let revision = documents.revision(&item.doc).unwrap_or(item.revision);
         if revision == item.revision && wanted.map(f32::to_bits) == item.pose.map(f32::to_bits) {
             return true;
         }
         let mut next = model.clone();
         if revision != item.revision {
-            // An edit can leave no face; the last drawing stays then.
-            if let Ok(soup) = documents.soup(&item.doc) {
-                if !soup.positions.is_empty() {
-                    next.vertices = u64::try_from(soup.positions.len()).unwrap_or(u64::MAX);
-                    next.triangles = next.vertices / 3;
-                    *vertices = soup.positions;
-                    *normals = soup.normals;
-                }
+            if let Some(soup) = fresh {
+                next.vertices = u64::try_from(soup.positions.len()).unwrap_or(u64::MAX);
+                next.triangles = next.vertices / 3;
+                *vertices = soup.positions;
+                *normals = soup.normals;
+                *colors = if fresh_surface.is_some() { Vec::new() } else { soup.colors };
+                *texcoords = if fresh_surface.is_some() { soup.texcoords } else { Vec::new() };
+                *color = if fresh_surface.is_some() { [1.0; 3] } else { COLOR };
+                *surface = fresh_surface;
             }
             item.revision = revision;
         }
@@ -366,6 +494,9 @@ pub struct Placements {
     entry: Option<usize>,
     /// The world was built again since the last sync.
     pub replaced: bool,
+    /// The world was built again from the same scene (the editor wrote its
+    /// copy back): the rows are there, the draw objects are not.
+    pub rebuilt: bool,
 }
 
 impl crate::App {
@@ -411,7 +542,11 @@ impl crate::App {
     /// Once a frame: put the placements back after the world was built
     /// again, then bring them up to their documents.
     pub(crate) fn sync_placed(&mut self) {
-        if self.load.is_some() || self.placements.list.is_empty() {
+        if self.load.is_some() {
+            return;
+        }
+        let rebuilt = std::mem::take(&mut self.placements.rebuilt);
+        if self.placements.list.is_empty() {
             return;
         }
         let world = match &mut self.show {
@@ -430,6 +565,8 @@ impl crate::App {
                 // Another scene: the placements were of the one that was left.
                 self.placements.list.clear();
             }
+        } else if rebuilt {
+            reattach(world, &mut self.placements.list, &Open);
         }
         sync(world, &mut self.placements.list, &Open);
     }
@@ -637,8 +774,25 @@ mod tests {
         model.vertices.insert(4, [0.0, 0.0, 2.0]);
         // Counter-clockwise from +y, as the kernel winds a face.
         model.faces.insert(1, vec![1, 4, 3, 2]);
-        soup.add(&model);
+        soup.add_mesh(&genos_meshkernel::Mesh::from_model(model));
         soup
+    }
+
+    #[test]
+    fn a_coloured_part_draws_its_triangles_in_its_colour() {
+        let mut mesh = genos_meshkernel::Mesh::default();
+        for (id, p) in [(1, [0.0, 0.0, 0.0]), (2, [2.0, 0.0, 0.0]), (3, [2.0, 0.0, 2.0]), (4, [0.0, 0.0, 2.0]), (5, [4.0, 0.0, 0.0]), (6, [4.0, 0.0, 2.0])] {
+            mesh.model.vertices.insert(id, p);
+        }
+        mesh.model.faces.insert(1, vec![1, 4, 3, 2]);
+        mesh.model.faces.insert(2, vec![2, 3, 6, 5]);
+        assert!(mesh.add_part("left", None, &[1, 2, 3, 4], &[]).is_ok());
+        assert!(mesh.set_part_color("left", Some([0.25, 0.5, 0.75])).is_ok());
+        let mut soup = Soup::new(1);
+        soup.add_mesh(&mesh);
+        assert_eq!(soup.colors.len(), soup.positions.len(), "one colour per drawn vertex");
+        assert_eq!(soup.colors[..6], [[0.25, 0.5, 0.75]; 6], "face 1 is the part's");
+        assert_eq!(soup.colors[6..], [COLOR; 6], "face 2 has no coloured part");
     }
 
     #[test]
@@ -722,6 +876,69 @@ mod tests {
         )
         .expect_err("rot");
         assert!(rotation.contains("quaternion"), "{rotation}");
+    }
+
+    #[test]
+    fn a_textured_document_draws_its_image_through_its_uvs_and_an_edit_keeps_the_surface() {
+        const NAME: &str = "place_textured_box";
+        open_native(NAME, r#"{"kind":"cuboid","size":[2,2,2]}"#);
+        let dir = std::env::temp_dir().join(format!("genos-place-texture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("albedo.png");
+        // 2 x 2, BGRA: red, green / blue, white.
+        let bgra = [0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255];
+        std::fs::write(&path, genos_debug::png::encode_png(2, 2, &bgra)).expect("png");
+        let command = |c: &str| ask("mesh_doc_command", &format!(r#"{{"name":"{NAME}","command":{c}}}"#));
+        command(r#"{"command":"add_part","name":"box","vertices":[1,2,3,4,5,6,7,8]}"#).expect("part");
+        command(r#"{"command":"set_part_color","name":"box","color":[0.2,0.3,0.4]}"#).expect("part color");
+        command(r#"{"command":"project_uvs","projection":"box"}"#).expect("uvs");
+        let set = command(&format!(r#"{{"command":"set_texture","path":"{}"}}"#, path.display())).expect("texture");
+        assert!(format!("{set:?}").contains("unmapped_faces"), "{set:?}");
+        assert!(command(r#"{"command":"set_texture","path":"/no/such/albedo.png"}"#).is_err(), "a missing image is refused");
+
+        let mut world = blank();
+        let mut placed = Vec::new();
+        let mut base = None;
+        place(&mut world, &mut placed, &mut base, NAME, Transform::IDENTITY, Open.soup(NAME).expect("soup")).expect("place");
+        let object = placed[0].object;
+        let DrawKind::Mesh { vertices, texcoords, color, colors, surface, .. } = &world.objects[object].kind else {
+            panic!("the object is a mesh");
+        };
+        assert_eq!(texcoords.len(), vertices.len(), "one texture coordinate per drawn vertex");
+        assert_eq!(*color, [1.0; 3], "a textured mesh multiplies by white, not grey");
+        assert!(colors.is_empty(), "a textured mesh does not tint the texture with part colours");
+        let surface = surface.expect("a textured document draws through a surface");
+        let rect = world.surfaces[surface].color;
+        assert_eq!([rect[2], rect[3]], [2, 2], "the image's size in the atlas");
+        let atlas = &world.color_atlas;
+        let texel = |x: u32, y: u32| {
+            let at = (((rect[1] + y) * atlas.width + rect[0] + x) * 4) as usize;
+            atlas.rgba[at..at + 4].to_vec()
+        };
+        assert_eq!(texel(0, 0), vec![255, 0, 0, 255], "top-left texel is the image's red");
+        assert_eq!(texel(1, 1), vec![255, 255, 255, 255]);
+
+        let atlas_height = atlas.height;
+        command(r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"ids","faces":[6]},{"command":"select_extrude","distance":1}]"#).expect("edit");
+        sync(&mut world, &mut placed, &Open);
+        let DrawKind::Mesh { surface: after, colors: fallback_colors, .. } = &world.objects[object].kind else {
+            panic!("the object is a mesh");
+        };
+        assert_eq!(world.color_atlas.height, atlas_height, "the same texture is not added again");
+        // The extrusion's new faces have no UVs, so the document draws its part colours.
+        assert_eq!(*after, None);
+        assert!(!fallback_colors.is_empty(), "falling back from texture restores part colours");
+        command(r#"{"command":"project_uvs","projection":"box"}"#).expect("uvs again");
+        sync(&mut world, &mut placed, &Open);
+        let DrawKind::Mesh { surface: back, texcoords, vertices, colors: back_colors, .. } = &world.objects[object].kind else {
+            panic!("the object is a mesh");
+        };
+        assert_eq!(*back, Some(surface), "mapped again, it draws through the cached surface");
+        assert_eq!(texcoords.len(), vertices.len());
+        assert!(back_colors.is_empty(), "mapped again, part colours do not tint the texture");
+        assert_eq!(world.color_atlas.height, atlas_height);
+        close(NAME);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -848,6 +1065,40 @@ mod tests {
         assert_eq!(model.translation, [3.0, 0.0, 0.0]);
         close(NAME);
         assert!(Open.soup(NAME).is_err());
+    }
+
+    #[test]
+    fn a_world_rebuilt_from_its_scene_draws_the_placement_again_and_follows_edits() {
+        let mut docs = Map(std::collections::BTreeMap::from([("quad".to_owned(), quad())]));
+        let mut world = blank();
+        let mut placed = Vec::new();
+        let handle = place(&mut world, &mut placed, &mut None, "quad", Transform::IDENTITY, quad()).expect("place");
+        // The editor writes its copy of the scene back: the row comes, the drawing does not.
+        let mut world = World::from_scene(world.scene.clone());
+        let before = world.objects.len();
+        reattach(&mut world, &mut placed, &docs);
+        assert_eq!(placed.len(), 1);
+        assert_eq!(world.objects.len(), before + 1);
+        let DrawKind::Mesh { vertices, .. } = &world.objects[placed[0].object].kind else {
+            panic!("the placement draws a mesh");
+        };
+        assert_eq!(vertices.len(), 6);
+        // An edit after the rebuild still reaches the drawing.
+        let mut edited = quad();
+        edited.revision = 2;
+        edited.positions.truncate(3);
+        edited.normals.truncate(3);
+        docs.0.insert("quad".to_owned(), edited);
+        sync(&mut world, &mut placed, &docs);
+        let DrawKind::Mesh { vertices, .. } = &world.objects[placed[0].object].kind else {
+            panic!("the placement draws a mesh");
+        };
+        assert_eq!(vertices.len(), 3);
+        // A row the editor deleted takes its placement with it.
+        world.scene.despawn_model(handle).expect("remove");
+        let mut world = World::from_scene(world.scene.clone());
+        reattach(&mut world, &mut placed, &docs);
+        assert!(placed.is_empty());
     }
 
     #[test]

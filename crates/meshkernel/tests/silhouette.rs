@@ -136,7 +136,7 @@ fn a_stored_outline_is_reused_by_outline_deviation_and_survives_a_save() {
     assert!(num(&given, "p95").is_finite(), "{given:?}");
     assert!(near(num(&reused, "p95"), num(&given, "p95"), 1e-9) && near(num(&reused, "max"), num(&given, "max"), 1e-9), "{given:?} vs {reused:?}");
     // The region keeps points, settings and ignore through a save and a load.
-    let file = common::unique_temp_dir().join(format!("genos-sil-{}-stored.json", std::process::id()));
+    let file = common::unique_temp_dir().join("g.json");
     let file = file.to_string_lossy().into_owned();
     go(&mut d, &format!(r#"{{"command":"save","path":"{file}"}}"#)).unwrap_or_else(|e| panic!("{e}"));
     let mut fresh = docs();

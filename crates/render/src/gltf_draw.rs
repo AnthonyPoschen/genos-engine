@@ -90,6 +90,31 @@ use crate::world::{
 };
 
 impl World {
+    /// Put an RGBA8 image (`width * height * 4` bytes, top row first) in the
+    /// colour atlas and add a base-colour surface that samples it through a
+    /// mesh's texture coordinates. Returns the surface index for
+    /// [`DrawKind::Mesh`]'s `surface`, or `None` when the image is empty or
+    /// the atlas holds block-compressed pages, which the shelf cannot extend.
+    pub fn add_color_surface(&mut self, width: u32, height: u32, rgba: Vec<u8>) -> Option<usize> {
+        let bytes = usize::try_from(u64::from(width) * u64::from(height) * 4).ok()?;
+        if width == 0 || height == 0 || rgba.len() != bytes || self.color_atlas.block_format != 0 {
+            return None;
+        }
+        let mut atlas = Shelf::from_atlas(&self.color_atlas);
+        let rect = place_image(&mut atlas, Some((width, height, rgba)));
+        self.color_atlas = atlas.finish();
+        self.surfaces.push(Surface {
+            color: rect,
+            normal: [0; 4],
+            cutoff: 0.0,
+            two_sided: false,
+            roughness: 0.9,
+            metallic: 0.0,
+            material_flags: MAT_BASE,
+        });
+        Some(self.surfaces.len() - 1)
+    }
+
     /// Add every mesh instance of `scene`, placed by `place` (column-major, applied
     /// after the glTF node transforms). Returns the new objects' indices.
     pub fn add_gltf(

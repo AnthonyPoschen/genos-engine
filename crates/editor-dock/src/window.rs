@@ -48,6 +48,7 @@ mod viewer;
 mod viewer_draw;
 mod viewer_shade;
 mod viewer_bones;
+mod viewer_panels;
 mod record;
 mod scenes;
 mod tuning;

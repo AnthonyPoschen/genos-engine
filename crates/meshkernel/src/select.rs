@@ -708,7 +708,7 @@ impl Mesh {
         }
     }
 
-    fn pivot_point(&self, pivot: Pivot) -> V3 {
+    pub(crate) fn pivot_point(&self, pivot: Pivot) -> V3 {
         let points: Vec<V3> = self
             .selection
             .vertices

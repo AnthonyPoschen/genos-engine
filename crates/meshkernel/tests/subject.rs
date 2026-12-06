@@ -65,7 +65,7 @@ fn age_and_wear_details_are_marked_for_the_late_layer() {
 fn the_subject_survives_a_save() {
     let mut docs = open();
     assert!(go(&mut docs, SUBJECT).is_ok());
-    let path = common::unique_temp_dir().join(format!("genos-subject-{}.json", std::process::id()));
+    let path = common::unique_temp_dir().join("g.json");
     assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).is_ok());
     let mesh = Mesh::load_text(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
     let subject = mesh.subject.unwrap_or_default();

@@ -1,6 +1,6 @@
 //! Clothing slots, the layer-penetration check and the push-inside fix.
 
-use genos_meshkernel::layers::Slot;
+use genos_meshkernel::layers::{Poses, Slot};
 use genos_meshkernel::primitives;
 use genos_meshkernel::Mesh;
 
@@ -81,7 +81,7 @@ fn swapping_needs_a_known_alternative() {
 #[test]
 fn without_a_rig_only_rest_is_checked() {
     let mesh = dressed([1.9, 1.9, 1.9]);
-    let reports = mesh.layer_check_posed(0.2).unwrap_or_default();
+    let reports = mesh.layer_check_posed(0.2, Poses::All).unwrap_or_default();
     assert_eq!(reports[0].poses, 0);
     assert_eq!(reports[0].rest.vertices.len(), 8);
 }
@@ -112,7 +112,7 @@ fn a_shirt_clear_at_rest_pokes_through_mid_animation() {
             &[("root".into(), 1.0)]
         )
         .is_ok());
-    let reports = mesh.layer_check_posed(0.5).unwrap_or_default();
+    let reports = mesh.layer_check_posed(0.5, Poses::All).unwrap_or_default();
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].rest.vertices.len(), 0, "clear at rest");
     assert_eq!(
@@ -127,7 +127,136 @@ fn a_shirt_clear_at_rest_pokes_through_mid_animation() {
     assert!(worst.1.max_depth > 0.0);
     assert_eq!(
         reports,
-        mesh.layer_check_posed(0.5).unwrap_or_default(),
+        mesh.layer_check_posed(0.5, Poses::All).unwrap_or_default(),
         "deterministic"
     );
+}
+
+/// A shirt inside a vest, and a sleeve cube on a swinging arm bone that is
+/// clear of the vest at rest (x 1.25 to 1.45, the vest's side at 1.1). The
+/// arm is a root bone, so only clip frames pose it.
+fn dressed_with_a_sleeve() -> Mesh {
+    let mut mesh = dressed([2.2, 2.2, 2.2]);
+    let mut sleeve = primitives::cuboid([0.2, 0.2, 0.2]).unwrap_or_default();
+    for p in sleeve.model.vertices.values_mut() {
+        p[0] += 1.35;
+    }
+    let added = mesh.append(&sleeve);
+    let shirt = mesh.part_vertices("shirt", false).unwrap_or_default();
+    let mut with_sleeve: Vec<u64> = shirt.into_iter().collect();
+    with_sleeve.extend(added.added_vertices.iter().copied());
+    assert!(mesh.remove_part("shirt").is_ok());
+    assert!(mesh.add_part("shirt", None, &with_sleeve, &[]).is_ok());
+    assert!(mesh.add_bone("root", None, [0.0, -1.5, 0.0], Some([0.0, 0.0, 0.0])).is_ok());
+    assert!(mesh.add_bone("arm", None, [0.0, 2.0, 0.0], Some([1.35, 0.0, 0.0])).is_ok());
+    let all: Vec<u64> = mesh.model.vertices.keys().copied().filter(|v| !added.added_vertices.contains(v)).collect();
+    assert!(mesh.set_weights(&all, &[("root".into(), 1.0)]).is_ok());
+    assert!(mesh.set_weights(&added.added_vertices, &[("arm".into(), 1.0)]).is_ok());
+    mesh
+}
+
+#[test]
+fn a_sleeve_clear_of_the_vest_at_rest_may_lie_against_it_in_a_clip() {
+    use genos_meshkernel::{Key, Track};
+    let mut mesh = dressed_with_a_sleeve();
+    // The arm comes down 3.6 degrees: the sleeve's far side ends up 0.22 from
+    // the vest's side, outside it, within the 0.5 reach.
+    let keys = vec![
+        Key { time: 0.0, rotation: [0.0, 0.0, 0.0] },
+        Key { time: 1.0, rotation: [0.0, 0.0, -3.6] },
+    ];
+    assert!(mesh.set_clip("arms_down", 1.0, vec![Track { bone: "arm".into(), keys }]).is_ok());
+    let down = mesh.sample_clip("arms_down", 1.0, false).unwrap_or_default();
+    let unrestricted = mesh.penetration("shirt", "vest", 0.5, &down.vertices).unwrap_or_default();
+    assert_ne!(unrestricted.vertices, Vec::<u64>::new(), "the reach rule alone calls the sleeve's far side through the vest");
+    let reports = mesh.layer_check_posed(0.5, Poses::All).unwrap_or_default();
+    assert_eq!(reports[0].rest.vertices.len(), 0);
+    assert_eq!(reports[0].poses, 2, "the clip's two keys (a root bone gets no stress poses)");
+    assert_eq!(reports[0].worst_pose, None, "the vest never covered the sleeve, so no pose counts it");
+    assert_eq!(reports[0].worst_clip_frame, None);
+}
+
+/// A shirt whose top follows a chest bone, inside a vest on the root, and a
+/// clip "twist" that turns the chest 40 degrees: more than any stress pose.
+fn twisted() -> Mesh {
+    use genos_meshkernel::{Key, Track};
+    let mut mesh = dressed([2.2, 2.2, 2.2]);
+    assert!(mesh.add_bone("root", None, [0.0, -1.5, 0.0], Some([0.0, 0.0, 0.0])).is_ok());
+    assert!(mesh.add_bone("chest", Some("root"), [0.0, 0.0, 0.0], Some([0.0, 1.0, 0.0])).is_ok());
+    let shirt = mesh.part_vertices("shirt", false).unwrap_or_default();
+    let vest: Vec<u64> = mesh.part_vertices("vest", false).unwrap_or_default().into_iter().collect();
+    let (top, bottom): (Vec<u64>, Vec<u64>) = shirt.iter().partition(|v| mesh.model.vertices[*v][1] > 0.0);
+    assert!(mesh.set_weights(&top, &[("chest".into(), 1.0)]).is_ok());
+    assert!(mesh.set_weights(&bottom, &[("root".into(), 1.0)]).is_ok());
+    assert!(mesh.set_weights(&vest, &[("root".into(), 1.0)]).is_ok());
+    // A 40 degree twist: more than any stress pose turns the chest.
+    let keys = vec![
+        Key { time: 0.0, rotation: [0.0, 0.0, 0.0] },
+        Key { time: 0.5, rotation: [0.0, 40.0, 0.0] },
+    ];
+    assert!(mesh.set_clip("twist", 0.5, vec![Track { bone: "chest".into(), keys }]).is_ok());
+    mesh
+}
+
+#[test]
+fn a_clip_frame_that_pushes_the_shirt_through_is_named_by_clip_and_time() {
+    let mesh = twisted();
+    let reports = mesh.layer_check_posed(0.5, Poses::All).unwrap_or_default();
+    let (name, worst) = reports[0].worst_clip_frame.clone().unwrap_or_default();
+    assert_eq!(name, "twist@0.5");
+    assert_ne!(worst.vertices, Vec::<u64>::new());
+}
+
+#[test]
+fn a_zero_reach_is_refused_not_answered_with_nothing_found() {
+    let mesh = dressed([1.9, 1.9, 1.9]);
+    let err = mesh.layer_check(0.0).err().unwrap_or_default();
+    assert!(err.contains("above 0"), "{err}");
+    assert!(mesh.layer_check_posed(-1.0, Poses::All).is_err());
+}
+
+#[test]
+fn pushing_a_part_into_its_own_child_is_refused() {
+    let mut mesh = dressed([1.9, 1.9, 1.9]);
+    let pocket: Vec<u64> = mesh.part_vertices("vest", false).unwrap_or_default().into_iter().take(4).collect();
+    assert!(mesh.add_part("pocket", Some("vest"), &pocket, &[]).is_ok());
+    let before = mesh.model.vertices.clone();
+    let err = mesh.push_inside("vest", "pocket", 0.2, 0.01).err().unwrap_or_default();
+    assert!(err.contains("leaf parts"), "{err}");
+    assert!(mesh.push_inside("pocket", "vest", 0.2, 0.01).is_err(), "either way round");
+    assert_eq!(mesh.model.vertices, before, "nothing moved");
+    assert!(mesh.push_inside("shirt", "vest", 0.2, 0.01).is_ok(), "siblings still push");
+}
+
+#[test]
+fn a_slot_is_removed_and_its_parts_stay() {
+    let mut mesh = dressed([2.2, 2.2, 2.2]);
+    assert!(mesh.remove_slot("torso_outer").is_ok());
+    assert_eq!(mesh.slots.len(), 1);
+    assert!(mesh.parts.contains_key("vest"));
+    assert!(mesh.remove_slot("torso_outer").is_err(), "it is gone");
+    assert!(mesh.layer_check(0.2).unwrap_or_default().is_empty(), "one layer has no pair");
+}
+
+#[test]
+fn the_check_can_judge_only_the_clips_and_reply_with_the_failing_pairs() {
+    use genos_json::{parse, Value};
+    use genos_meshkernel::document::Documents;
+    let mesh = twisted();
+    let all = mesh.layer_check_posed(0.5, Poses::All).unwrap_or_default();
+    let clips = mesh.layer_check_posed(0.5, Poses::Clips).unwrap_or_default();
+    let rest = mesh.layer_check_posed(0.5, Poses::Rest).unwrap_or_default();
+    assert!(all[0].poses > 2, "stress poses and the clip's keys");
+    assert_eq!(clips[0].poses, 2, "the clip's two keys only");
+    assert_eq!(rest[0].poses, 0);
+    assert_eq!(clips[0].worst_clip_frame.as_ref().map(|(n, _)| n.as_str()), Some("twist@0.5"));
+    let mut docs = Documents::new();
+    docs.open("d", mesh).ok();
+    let go = |docs: &mut Documents, c: &str| docs.execute("d", "agent", &parse(c).unwrap_or(Value::Null), None);
+    let summary = go(&mut docs, r#"{"command":"layer_check","reach":0.5,"poses":"clips","summary":true}"#).unwrap_or(Value::Null);
+    assert_eq!(summary.get("failing").and_then(Value::as_u64), Some(1), "{summary:?}");
+    let pair = summary.get("pairs").and_then(Value::as_array).and_then(|p| p.first().cloned()).unwrap_or(Value::Null);
+    assert_eq!(pair.get("worst_frame").and_then(Value::as_str), Some("twist@0.5"), "{pair:?}");
+    assert!(pair.get("worst").and_then(|w| w.get("vertices")).and_then(Value::as_u64).is_some_and(|n| n > 0));
+    assert!(go(&mut docs, r#"{"command":"layer_check","poses":"walk"}"#).is_err());
 }

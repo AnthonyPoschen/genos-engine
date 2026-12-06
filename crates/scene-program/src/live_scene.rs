@@ -116,6 +116,11 @@ impl LiveScene {
     /// Put `scene` in the open world, keeping the catalog entry.
     pub fn replace_scene(&mut self, scene: Scene) {
         self.app.show = Show::Still(World::from_scene(scene));
+        // The placed meshes' rows came with the scene; their drawings did not.
+        #[cfg(feature = "mesh")]
+        {
+            self.app.placements.rebuilt = true;
+        }
     }
 
     /// What to draw: the open scene, or a dark room while one loads.

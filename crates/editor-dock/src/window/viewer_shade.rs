@@ -1,5 +1,7 @@
 //! The mesh viewer's filled picture: a forward pass over the document's faces,
-//! lit by a fixed studio rig and a metallic-roughness material.
+//! lit by a fixed studio rig and a metallic-roughness material. A face's base
+//! colour is the document's texture through its UVs when it has one, else its
+//! part's colour, else the material's.
 //!
 //! This is the viewer's own pass, on the CPU, into a small image the panel
 //! shows. It is not the game's renderer (see
@@ -184,14 +186,17 @@ pub(super) fn render(snapshot: &MeshSnapshot, picture: &Picture, size: [usize; 2
             })
             .collect()
     };
-    for face in &snapshot.faces {
+    for (index, face) in snapshot.faces.iter().enumerate() {
         let Some(points) = corners(face) else { continue };
+        let painted = snapshot.texture.as_deref().zip(snapshot.face_uvs.get(index).filter(|uvs| uvs.len() == face.len()));
+        let face_material = PreviewMaterial { base: snapshot.face_colors.get(index).copied().flatten().unwrap_or(material.base), ..*material };
         for pair in 1..points.len().saturating_sub(1) {
             triangles += 1;
             if triangles > TRIANGLE_BUDGET {
                 return Image { width, height, rgb, depth, covered };
             }
             let tri = [points[0], points[pair], points[pair + 1]];
+            let tri_uvs = painted.map(|(image, uvs)| (image, [uvs[0], uvs[pair], uvs[pair + 1]]));
             let normal = (tri[1].0 - tri[0].0).cross(tri[2].0 - tri[0].0);
             if normal.length_squared() <= 1.0e-18 {
                 continue;
@@ -233,12 +238,35 @@ pub(super) fn render(snapshot: &MeshSnapshot, picture: &Picture, size: [usize; 2
                     let direction = ray.direction.normalize();
                     let back = toward > 0.0;
                     let facing = if back { normal * -1.0 } else { normal };
-                    rgb[row * width + column] = shade(facing, direction * -1.0, &rig, picture.up, material, back);
+                    let surface = match tri_uvs {
+                        Some((image, uvs)) => {
+                            let hit = ray.origin + ray.direction * reach;
+                            let weights = barycentric(hit, [tri[0].0, tri[1].0, tri[2].0]);
+                            let uv = [0, 1].map(|axis| uvs[0][axis] * weights[0] + uvs[1][axis] * weights[1] + uvs[2][axis] * weights[2]);
+                            PreviewMaterial { base: image.sample(uv), ..*material }
+                        }
+                        None => face_material,
+                    };
+                    rgb[row * width + column] = shade(facing, direction * -1.0, &rig, picture.up, &surface, back);
                 }
             }
         }
     }
     Image { width, height, rgb, depth, covered }
+}
+
+/// The weights of `point` on the triangle's corners, summing to one.
+fn barycentric(point: Vec3, corners: [Vec3; 3]) -> [f32; 3] {
+    let (edge_b, edge_c, to) = (corners[1] - corners[0], corners[2] - corners[0], point - corners[0]);
+    let (bb, bc, cc) = (edge_b.dot(edge_b), edge_b.dot(edge_c), edge_c.dot(edge_c));
+    let (tb, tc) = (to.dot(edge_b), to.dot(edge_c));
+    let det = bb * cc - bc * bc;
+    if det.abs() <= f32::EPSILON {
+        return [1.0, 0.0, 0.0];
+    }
+    let v = (cc * tb - bc * tc) / det;
+    let w = (bb * tc - bc * tb) / det;
+    [1.0 - v - w, v, w]
 }
 
 /// The image as rectangles spanning `area`: each image pixel is mapped across
@@ -345,6 +373,26 @@ mod tests {
         assert!(!same(centre(&plastic), centre(&steel)));
         // A rough metal face away from the highlight is darker than rough plastic.
         assert!(luma(centre(&steel)) < luma(centre(&plastic)), "{:?} {:?}", centre(&steel), centre(&plastic));
+    }
+
+    #[test]
+    fn a_coloured_face_and_a_textured_face_draw_their_own_colours() {
+        let mut snapshot = MeshSnapshot::default();
+        square(&mut snapshot, 1.0, 0.0);
+        let material = PreviewMaterial::default();
+        let plain = centre(&render(&snapshot, &picture(40, 40), [40, 40], &material));
+        snapshot.face_colors = vec![Some([0.8, 0.05, 0.05])];
+        let red = centre(&render(&snapshot, &picture(40, 40), [40, 40], &material));
+        assert!(red[0] > red[1] * 2.0 && !same(red, plain), "a red part draws red: {red:?} (plain {plain:?})");
+        // A 2 x 1 image: the left half green, the right half blue. The square's
+        // UVs run left to right, so its left side is green and its right blue.
+        snapshot.texture = Some(std::sync::Arc::new(genos_scene::SnapshotTexture { path: "t.png".into(), width: 2, height: 1, rgba: vec![0, 220, 0, 255, 0, 0, 220, 255] }));
+        snapshot.face_uvs = vec![vec![[0.1, 0.5], [0.9, 0.5], [0.9, 0.5], [0.1, 0.5]]];
+        let image = render(&snapshot, &picture(40, 40), [40, 40], &material);
+        let row = image.height / 2 * image.width;
+        let (left, right) = (image.rgb[row + image.width / 2 - 2], image.rgb[row + image.width / 2 + 2]);
+        assert!(left[1] > left[2] && left[1] > left[0], "the left of the face is green: {left:?}");
+        assert!(right[2] > right[1] && right[2] > right[0], "the right of the face is blue: {right:?}");
     }
 
     #[test]

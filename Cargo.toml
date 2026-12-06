@@ -78,3 +78,12 @@ disallowed_types = "deny"
 cast_possible_truncation = "warn"
 cast_possible_wrap = "warn"
 cast_sign_loss = "warn"
+
+# The mesh kernel's solvers (smoothing, warps, unwraps) run its tests ten
+# times slower unoptimised: band_smooth took 181 s in debug and 18 s in
+# release. Optimise these crates in dev builds; the rest stay quick to build.
+[profile.dev.package.genos-meshkernel]
+opt-level = 2
+
+[profile.dev.package.genos-meshcheck]
+opt-level = 2

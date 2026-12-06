@@ -20,7 +20,7 @@ fn radius(p: &[f64; 3]) -> f64 {
 /// A sphere with a 0.06-deep pocket in front, a band of outer skin around
 /// it spread sideways with the given `follow`; the saved mesh, and the ids
 /// of the band's vertices.
-fn spread(follow: &str, tag: &str) -> (Mesh, Vec<u64>) {
+fn spread(follow: &str) -> (Mesh, Vec<u64>) {
     let mut docs = Documents::new();
     docs.open("g", primitives::uv_sphere(0.5, 64, 48).unwrap_or_default()).ok();
     let pocket = r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"box","min":[-0.08,-0.04,0.3],"max":[0.08,0.04,1]},
@@ -31,8 +31,7 @@ fn spread(follow: &str, tag: &str) -> (Mesh, Vec<u64>) {
         {"command":"select","by":"normal","direction":[0,0,1],"angle":60,"op":"intersect"},
         {"command":"selection_save","name":"band"}]"#;
     assert!(go(&mut docs, band).is_ok());
-    let dir = common::unique_temp_dir();
-    let (old, new) = (dir.join(format!("genos-fl-{}-{tag}-old.json", std::process::id())), dir.join(format!("genos-fl-{}-{tag}-new.json", std::process::id())));
+    let (old, new) = (common::unique_temp_dir().join("g.json"), common::unique_temp_dir().join("g.json"));
     assert!(go(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, old.display())).is_ok());
     let moved = format!(r#"[{{"command":"select_move","delta":[0.03,0,0]{follow}}},{{"command":"save","path":"{}"}}]"#, new.display());
     assert!(go(&mut docs, &moved).is_ok());
@@ -48,17 +47,17 @@ fn worst(mesh: &Mesh, ids: &[u64]) -> f64 {
 
 #[test]
 fn a_band_round_a_pocket_wraps_the_outer_skin_not_the_inner_walls() {
-    let (free, ids) = spread("", "free");
+    let (free, ids) = spread("");
     assert!(ids.len() > 10, "{}", ids.len());
     assert!(worst(&free, &ids) > 0.004, "the spread should leave the sphere without follow: {}", worst(&free, &ids));
-    let (kept, ids) = spread(r#","follow":{"min_dot":0.6,"rings":6}"#, "local");
+    let (kept, ids) = spread(r#","follow":{"min_dot":0.6,"rings":6}"#);
     assert!(worst(&kept, &ids) < 0.004, "band left the outer skin by {}", worst(&kept, &ids));
 }
 
 #[test]
 fn the_unlimited_snap_is_the_fault_the_limits_fix() {
-    let (loose, ids) = spread(r#","follow":{"min_dot":-1,"rings":100000}"#, "loose");
-    let (tight, _) = spread(r#","follow":{"min_dot":0.6,"rings":6}"#, "tight");
+    let (loose, ids) = spread(r#","follow":{"min_dot":-1,"rings":100000}"#);
+    let (tight, _) = spread(r#","follow":{"min_dot":0.6,"rings":6}"#);
     assert!(worst(&loose, &ids) >= worst(&tight, &ids), "{} vs {}", worst(&loose, &ids), worst(&tight, &ids));
 }
 
@@ -72,6 +71,6 @@ fn a_bad_min_dot_is_refused() {
 
 #[test]
 fn an_excluded_set_stays_where_the_move_put_it() {
-    let (mesh, ids) = spread(r#","follow":{"exclude":"band"}"#, "excl");
+    let (mesh, ids) = spread(r#","follow":{"exclude":"band"}"#);
     assert!(worst(&mesh, &ids) > 0.004, "excluded vertices were snapped: {}", worst(&mesh, &ids));
 }

@@ -17,7 +17,7 @@ fn go(docs: &mut Documents, text: &str) -> Value {
 }
 
 fn mesh_of(docs: &mut Documents) -> Mesh {
-    let path = common::unique_temp_dir().join(format!("genos-seam-{}-{:?}.json", std::process::id(), std::thread::current().id()));
+    let path = common::unique_temp_dir().join("s.json");
     go(docs, &format!(r#"{{"command":"save","path":"{}"}}"#, path.display()));
     Mesh::load_text(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default()
 }

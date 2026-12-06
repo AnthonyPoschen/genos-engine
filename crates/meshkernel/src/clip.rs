@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use genos_json::{array, float, object, string, Value};
 use genos_meshcheck::skin::{skin_pose, SkinPose};
 
 use crate::Mesh;
@@ -93,6 +94,94 @@ impl Mesh {
             .collect();
         Ok(skin_pose(&self.model, &rotations))
     }
+}
+
+impl Mesh {
+    /// Every clip posed at each of its key times, named `clip@time`: the
+    /// frames an animator set, which the layer check judges besides the
+    /// one-bone stress poses.
+    #[must_use]
+    pub fn clip_frames(&self) -> Vec<(String, BTreeMap<u64, [f64; 3]>)> {
+        let mut out = Vec::new();
+        for clip in self.clips.values() {
+            let mut times: Vec<f64> = clip
+                .tracks
+                .iter()
+                .flat_map(|t| t.keys.iter().map(|k| k.time))
+                .filter(|t| *t <= clip.duration)
+                .collect();
+            times.sort_by(f64::total_cmp);
+            times.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+            for time in times {
+                if let Ok(pose) = self.sample_clip(&clip.name, time, false) {
+                    out.push((format!("{}@{time}", clip.name), pose.vertices));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The clips as saved with the document.
+pub(crate) fn clips_value(mesh: &Mesh) -> Value {
+    array(
+        mesh.clips
+            .values()
+            .map(|clip| {
+                let tracks = clip
+                    .tracks
+                    .iter()
+                    .map(|track| {
+                        let keys = track
+                            .keys
+                            .iter()
+                            .map(|key| {
+                                object([
+                                    ("time", float(key.time)),
+                                    ("rotation", array(key.rotation.iter().copied().map(float).collect())),
+                                ])
+                            })
+                            .collect();
+                        object([("bone", string(track.bone.clone())), ("keys", array(keys))])
+                    })
+                    .collect();
+                object([
+                    ("name", string(clip.name.clone())),
+                    ("duration", float(clip.duration)),
+                    ("tracks", array(tracks)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// Read the saved clips back, checked as `set_clip` checks them. A document
+/// saved before clips were kept has none.
+///
+/// # Errors
+/// A clip that is malformed or names a bone the rig does not have.
+pub(crate) fn clips_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
+    let Some(list) = value.get("clips").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for clip in list {
+        let name = clip.get("name").and_then(Value::as_str).ok_or("a saved clip needs a name")?;
+        let duration = clip.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+        let mut tracks = Vec::new();
+        for track in clip.get("tracks").and_then(Value::as_array).map_or(&[][..], |t| t) {
+            let bone = track.get("bone").and_then(Value::as_str).ok_or("a saved track needs a bone")?;
+            let mut keys = Vec::new();
+            for key in track.get("keys").and_then(Value::as_array).map_or(&[][..], |k| k) {
+                let time = key.get("time").and_then(Value::as_f64).ok_or("a saved key needs a time")?;
+                let r = key.get("rotation").and_then(Value::as_array).map_or(&[][..], |r| r);
+                let axis = |i: usize| r.get(i).and_then(Value::as_f64).ok_or("a saved rotation is three numbers");
+                keys.push(Key { time, rotation: [axis(0)?, axis(1)?, axis(2)?] });
+            }
+            tracks.push(Track { bone: bone.to_owned(), keys });
+        }
+        mesh.set_clip(name, duration, tracks)?;
+    }
+    Ok(())
 }
 
 fn build_clip(

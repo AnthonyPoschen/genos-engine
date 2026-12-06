@@ -1,6 +1,8 @@
 //! Native documents: edited by command objects, with a revision, a journal
 //! and undo that never reach another document.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::{starting_mesh, Documents};
 
@@ -206,12 +208,12 @@ fn seams_unwrap_and_pack_are_commands_that_measure_and_undo() {
     let uv = unwrapped.get("uv").cloned().unwrap_or(Value::Null);
     assert_eq!(unwrapped.get("islands").and_then(Value::as_u64), Some(6));
     assert_eq!(unwrapped.get("unmet").and_then(Value::as_u64), Some(0), "within the limits is the default");
-    assert_eq!(unwrapped.get("cuts").and_then(Value::as_array).map(<[Value]>::len), Some(0));
+    assert_eq!(unwrapped.get("cuts").and_then(|c| c.get("count")).and_then(Value::as_u64), Some(0));
     assert!(uv.get("stretch_max").and_then(Value::as_f64).is_some_and(|s| (s - 1.0).abs() < 1e-6), "{uv:?}");
     assert!(uv.get("texel_ratio").and_then(Value::as_f64).is_some_and(|s| (s - 1.0).abs() < 1e-6), "{uv:?}");
     let bounded = run(&mut docs, "box", r#"{"command":"unwrap_uvs","within":{"stretch":2,"density_ratio":3}}"#).unwrap_or(Value::Null);
     assert_eq!(bounded.get("unmet").and_then(Value::as_u64), Some(0));
-    assert_eq!(bounded.get("cuts").and_then(Value::as_array).map(<[Value]>::len), Some(0), "a cube cut on every edge needs no more cuts");
+    assert_eq!(bounded.get("cuts").and_then(|c| c.get("count")).and_then(Value::as_u64), Some(0), "a cube cut on every edge needs no more cuts");
     assert!(run(&mut docs, "box", r#"{"command":"unwrap_uvs","within":{"stretchh":2}}"#).is_err_and(|e| e.contains("no field stretchh")));
     assert!(run(&mut docs, "box", r#"{"command":"unwrap_uvs","within":false}"#).is_ok_and(|r| r.get("cuts").is_none()), "false is a plain unwrap: no cuts in the reply");
     let packed = run(&mut docs, "box", r#"{"command":"pack_uvs","gap":0.01}"#).unwrap_or(Value::Null);
@@ -251,7 +253,8 @@ fn unwrap_uvs_on_a_closed_sphere_with_no_seams_cuts_it_and_passes() {
     let done = run(&mut docs, "ball", r#"{"command":"unwrap_uvs"}"#).unwrap_or(Value::Null);
     let uv = done.get("uv").cloned().unwrap_or(Value::Null);
     assert_eq!(done.get("unmet").and_then(Value::as_u64), Some(0), "{done:?}");
-    assert!(done.get("cuts").and_then(Value::as_array).is_some_and(|c| !c.is_empty()), "a closed mesh needs cuts");
+    assert!(done.get("cuts").and_then(|c| c.get("count")).and_then(Value::as_u64).is_some_and(|n| n > 0), "a closed mesh needs cuts");
+    assert!(done.get("cuts").and_then(|c| c.get("sample")).and_then(Value::as_array).is_some_and(|s| !s.is_empty() && s.len() <= 16));
     assert!(uv.get("stretch_p95").and_then(Value::as_f64).is_some_and(|s| s <= 2.0), "{uv:?}");
     assert!(uv.get("texel_ratio").and_then(Value::as_f64).is_some_and(|s| s <= 3.0), "{uv:?}");
     assert_eq!(docs.revision("ball"), Ok(2));
@@ -266,7 +269,14 @@ fn subdivide_is_a_command_that_reports_the_check_journals_and_undoes() {
     let mut docs = Documents::new();
     open(&mut docs, "crate", CUBE);
     let said = run(&mut docs, "crate", r#"{"command":"subdivide","levels":2}"#).unwrap_or(Value::Null);
-    assert_eq!(said.get("added_faces").and_then(Value::as_array).map(<[Value]>::len), Some(96));
+    // Over 64 ids a list comes as runs: 96 new faces, numbered without a gap.
+    let added = said.get("added_faces").cloned().unwrap_or(Value::Null);
+    assert_eq!(added.get("count").and_then(Value::as_u64), Some(96), "{added:?}");
+    let ranges = added.get("ranges").and_then(Value::as_array).map_or_else(Vec::new, <[Value]>::to_vec);
+    assert_eq!(ranges.len(), 1, "{ranges:?}");
+    let span: Vec<u64> = ranges[0].as_array().map_or_else(Vec::new, |pair| pair.iter().filter_map(Value::as_u64).collect());
+    assert_eq!(span.len(), 2);
+    assert_eq!(span[1] - span[0] + 1, 96);
     let check = said.get("check").cloned().unwrap_or(Value::Null);
     assert_eq!(check.get("failures").and_then(Value::as_array).map(<[Value]>::len), Some(0), "{check:?}");
     assert_eq!(check.get("faces").and_then(Value::as_u64), Some(96));
@@ -294,4 +304,83 @@ fn selecting_is_not_an_undo_step() {
     let after = run(&mut docs, "a", r#"{"command":"read"}"#).unwrap_or(Value::Null);
     assert_eq!(after.get("vertices"), before.get("vertices"));
     assert_eq!(docs.undo("a", "agent"), Err("nothing to undo".to_string()));
+}
+
+#[test]
+fn a_texture_is_checked_when_set_survives_save_and_load_and_null_clears_it() {
+    let png = concat!(env!("CARGO_MANIFEST_DIR"), "/../bake/tests/fixtures/materials/base.png");
+    let mut docs = Documents::new();
+    open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
+    let set = run(&mut docs, "box", &format!(r#"{{"command":"set_texture","path":"{png}"}}"#)).unwrap_or(Value::Null);
+    assert_eq!(set.get("texture").and_then(Value::as_str), Some(png), "{set:?}");
+    assert!(set.get("width").and_then(Value::as_u64).is_some_and(|w| w > 0), "{set:?}");
+    assert_eq!(set.get("unmapped_faces").and_then(Value::as_u64), Some(6), "a fresh cube has no UVs: {set:?}");
+    assert!(run(&mut docs, "box", r#"{"command":"set_texture","path":"/no/such.png"}"#).is_err());
+
+    let text = docs.value("box").map_or_else(|_| String::new(), genos_meshkernel::Mesh::save_text);
+    let loaded = genos_meshkernel::Mesh::load_text(&text).unwrap_or_default();
+    assert_eq!(loaded.texture.as_deref(), Some(png));
+
+    assert!(run(&mut docs, "box", r#"{"command":"set_texture","path":null}"#).is_ok());
+    let described = run(&mut docs, "box", r#"{"command":"describe"}"#).unwrap_or(Value::Null);
+    assert_eq!(described.get("texture"), Some(&Value::Null), "{described:?}");
+}
+
+#[test]
+fn save_makes_the_folder_it_needs() {
+    let mut docs = Documents::new();
+    open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
+    let dir = common::unique_temp_dir();
+    let path = dir.join("deep/er/box.json");
+    let _ = std::fs::remove_dir_all(&dir);
+    let saved = run(&mut docs, "box", &format!(r#"{{"command":"save","path":"{}"}}"#, path.display()));
+    assert!(saved.is_ok(), "{saved:?}");
+    assert!(path.is_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn islands_count_and_summarise() {
+    let mut docs = Documents::new();
+    open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
+    run(&mut docs, "box", r#"{"command":"mark_seams","edges":[]}"#).ok();
+    let all = run(&mut docs, "box", r#"{"command":"islands"}"#).unwrap_or(Value::Null);
+    let summary = run(&mut docs, "box", r#"{"command":"islands","summary":true}"#).unwrap_or(Value::Null);
+    assert_eq!(all.get("count").and_then(Value::as_u64), summary.get("count").and_then(Value::as_u64));
+    let first = summary.get("islands").and_then(Value::as_array).and_then(|i| i.first().cloned()).unwrap_or(Value::Null);
+    assert!(first.get("faces").and_then(Value::as_u64).is_some_and(|n| n > 0), "{first:?}");
+    assert!(first.get("first").and_then(Value::as_u64).is_some(), "{first:?}");
+}
+
+#[test]
+fn a_quiet_command_in_a_list_runs_and_replies_empty() {
+    let mut docs = Documents::new();
+    open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
+    let reply = run(
+        &mut docs,
+        "box",
+        r#"[{"command":"subdivide","levels":1,"quiet":true},{"command":"describe","quiet":false}]"#,
+    )
+    .unwrap_or(Value::Null);
+    let replies = reply.get("replies").and_then(Value::as_array).map_or_else(Vec::new, <[Value]>::to_vec);
+    assert_eq!(genos_json::encode(&replies[0]), "{}", "the subdivide ran quietly");
+    assert_eq!(replies[1].get("faces").and_then(Value::as_u64), Some(24), "and it ran: {replies:?}");
+}
+
+#[test]
+fn named_selections_survive_save_and_load() {
+    let mut docs = Documents::new();
+    open(&mut docs, "box", r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#);
+    run(&mut docs, "box", r#"{"command":"select","by":"ids","faces":[1,2]}"#).ok();
+    run(&mut docs, "box", r#"{"command":"selection_save","name":"lid"}"#).ok();
+    let path = common::unique_temp_dir().join("box.json");
+    run(&mut docs, "box", &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).ok();
+    open(&mut docs, "again", "{}");
+    run(&mut docs, "again", &format!(r#"{{"command":"load","path":"{}"}}"#, path.display())).ok();
+    let loaded = run(&mut docs, "again", r#"{"command":"selection_load","name":"lid"}"#);
+    assert!(loaded.is_ok(), "{loaded:?}");
+    let faces = docs.value("again").map_or(0, |m| m.selection.faces.len());
+    assert_eq!(faces, 2);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("json.history.json"));
 }

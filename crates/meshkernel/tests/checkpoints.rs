@@ -69,3 +69,25 @@ fn pruning_drops_old_snapshots_but_keeps_the_log_and_the_current_line() {
     let back = genos_meshkernel::Mesh::load_text(&mesh.save_text()).unwrap_or_default();
     assert_eq!(back.checkpoint_log().len(), 5);
 }
+
+#[test]
+fn a_checkpoint_replies_with_itself_and_the_count_not_the_whole_log() {
+    use genos_json::{parse, Value};
+    use genos_meshkernel::document::{starting_mesh, Documents};
+    let mut docs = Documents::new();
+    let mesh = starting_mesh(&parse(r#"{"primitive":{"kind":"cuboid","size":[1,1,1]}}"#).unwrap_or(Value::Null)).unwrap_or_default();
+    assert!(docs.open("box", mesh).is_ok());
+    let mut reply = Value::Null;
+    for (name, note) in [("a", "first"), ("b", "second"), ("c", "third")] {
+        let command = parse(&format!(r#"{{"command":"checkpoint","name":"{name}","note":"{note}"}}"#)).unwrap_or(Value::Null);
+        reply = docs.execute("box", "agent", &command, None).unwrap_or(Value::Null);
+    }
+    assert_eq!(reply.get("count").and_then(Value::as_u64), Some(3), "{reply:?}");
+    assert_eq!(reply.get("current").and_then(Value::as_str), Some("c"));
+    let made = reply.get("checkpoint").cloned().unwrap_or(Value::Null);
+    assert_eq!(made.get("note").and_then(Value::as_str), Some("third"));
+    assert_eq!(made.get("parent").and_then(Value::as_str), Some("b"));
+    assert!(reply.get("checkpoints").is_none(), "checkpoint_list has the log");
+    let list = docs.execute("box", "agent", &parse(r#"{"command":"checkpoint_list"}"#).unwrap_or(Value::Null), None).unwrap_or(Value::Null);
+    assert_eq!(list.get("checkpoints").and_then(Value::as_array).map(<[Value]>::len), Some(3));
+}

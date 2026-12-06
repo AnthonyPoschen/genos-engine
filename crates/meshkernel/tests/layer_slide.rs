@@ -82,7 +82,7 @@ fn layer_in_millimetres_is_that_wide_and_that_high() {
     assert!((peak - 2.0).abs() < 1e-6, "peak {peak} mm");
     let reach = reply.get("reach_mm").and_then(genos_json::Value::as_f64).unwrap_or(0.0);
     assert!((reach - 5.0).abs() < 1e-6, "flat 2 mm each side plus a 3 mm shoulder: {reach}");
-    let saved = common::unique_temp_dir().join(format!("genos-layer-mm-{}.json", std::process::id()));
+    let saved = common::unique_temp_dir().join("l.json");
     assert!(run(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, saved.display())).is_ok());
     let mesh = genos_meshkernel::Mesh::load_text(&std::fs::read_to_string(&saved).unwrap_or_default()).unwrap_or_default();
     assert!((y_at(&mesh, 0.0, 0.002) - 0.002).abs() < 1e-9, "full height 2 mm off the path");

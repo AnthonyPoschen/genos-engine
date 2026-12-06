@@ -379,7 +379,7 @@ fn the_command_writes_a_part_and_leaves_the_sculpt() {
     assert!(reply.get("faces").and_then(Value::as_f64).unwrap_or(0.0) > 0.0, "{reply:?}");
     assert_eq!(reply.get("part").and_then(Value::as_str), Some("shell"), "{reply:?}");
     assert_eq!(reply.get("manifold").and_then(Value::as_bool), Some(true), "{reply:?}");
-    let path = common::unique_temp_dir().join("retopo.json");
+    let path = common::unique_temp_dir().join("s.json");
     let saved = match docs.execute("s", "agent", &parse(&format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).unwrap_or(Value::Null), None) {
         Ok(_) => Mesh::load_text(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default(),
         Err(e) => panic!("{e}"),

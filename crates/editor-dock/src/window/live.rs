@@ -199,7 +199,8 @@ impl Live {
 }
 
 /// Buttons on the viewport's title bar, left to right.
-const TOOLS: [(&str, &str); 7] = [
+const TOOLS: [(&str, &str); 8] = [
+    ("meshes", "Meshes"),
     ("move", "Move"),
     ("rotate", "Rotate"),
     ("scale", "Scale"),
@@ -887,6 +888,7 @@ impl Editor {
             "rotate" => self.live.gizmos.set_mode(Mode::Rotate),
             "scale" => self.live.gizmos.set_mode(Mode::Scale),
             "sun" => self.select_sun()?,
+            "meshes" => self.open_browser()?,
             other => self.run(other)?,
         }
         Ok(())

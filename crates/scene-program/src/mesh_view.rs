@@ -239,7 +239,7 @@ pub struct MeshView {
 /// The mesh tools that each take one family of mesh-workbench commands, and
 /// what the family is for. `mesh_command` takes any of them.
 /// The fields each of the viewer's own tools takes. The schema a client sees
-/// (`genos_debug::commands::mesh_schema`) names the same ones; a test checks it.
+/// (`genos_debug::commands::tool_schema`) names the same ones; a test checks it.
 pub const VIEW_ARGS: [&str; 25] = [
     "panel",
     "labels",
@@ -4180,7 +4180,7 @@ mod tests {
             ("mesh_context", &super::CONTEXT_ARGS),
         ];
         for (tool, takes) in lists {
-            let schema = genos_debug::commands::mesh_schema(tool).expect(tool);
+            let schema = genos_debug::commands::tool_schema(tool).expect(tool);
             let mut named = keys(&schema);
             let mut takes: Vec<String> = takes.iter().map(|field| (*field).to_string()).collect();
             named.sort();
@@ -4188,7 +4188,7 @@ mod tests {
             assert_eq!(named, takes, "{tool}");
         }
         // The shades in the schema are the shades the viewer has.
-        let view = genos_debug::commands::mesh_schema("mesh_view").expect("mesh_view");
+        let view = genos_debug::commands::tool_schema("mesh_view").expect("mesh_view");
         let shades = view.get("properties").and_then(|p| p.get("shade")).and_then(|s| s.get("enum")).expect("shade enum");
         let shades: Vec<&str> = match shades {
             genos_mcp::json::Value::Array(items) => items.iter().filter_map(|item| item.as_str()).collect(),
@@ -4197,7 +4197,7 @@ mod tests {
         assert_eq!(shades, super::SHADES);
         // Every family tool, and mesh_command, has one; each needs `command`.
         for (tool, _) in super::FAMILIES.iter().chain(&[("mesh_command", "")]) {
-            let schema = genos_debug::commands::mesh_schema(tool).expect(tool);
+            let schema = genos_debug::commands::tool_schema(tool).expect(tool);
             assert_eq!(keys(&schema), ["command"], "{tool}");
             assert!(genos_mcp::json::encode(&schema).contains(r#""required":["command"]"#), "{tool}");
         }

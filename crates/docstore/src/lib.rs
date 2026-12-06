@@ -181,14 +181,18 @@ impl<T: Editable> Store<T> {
         if list.is_empty() || list.len() > BATCH {
             return Err(format!("send 1 to {BATCH} commands"));
         }
+        for (path, load) in list.iter().filter_map(T::saves_to) {
+            one_file_per_document(name, &path, load)?;
+        }
         let before = doc.value.clone();
         let mut replies = Vec::new();
         let mut names = Vec::new();
         for (at, command) in list.iter().enumerate() {
-            match doc.value.run(command) {
+            let (command, quiet) = unquiet(command);
+            match doc.value.run(&command) {
                 Ok((label, reply)) => {
                     names.push(label);
-                    replies.push(reply);
+                    replies.push(if quiet { object([]) } else { reply });
                 }
                 Err(err) => {
                     doc.value = before;
@@ -267,4 +271,33 @@ impl<T: Editable> Store<T> {
 
 fn not_open<T: Editable>(name: &str) -> String {
     format!("{name} is not an open {}", T::KIND)
+}
+
+/// A command with `quiet: true` runs as usual and replies `{}`: in a long
+/// list the agent keeps only the replies it reads. The flag is taken off
+/// before the document sees the command.
+fn unquiet(command: &Value) -> (std::borrow::Cow<'_, Value>, bool) {
+    let Value::Object(pairs) = command else {
+        return (std::borrow::Cow::Borrowed(command), false);
+    };
+    if !pairs.iter().any(|(k, _)| k == "quiet") {
+        return (std::borrow::Cow::Borrowed(command), false);
+    }
+    let quiet = pairs.iter().any(|(k, v)| k == "quiet" && *v == Value::Bool(true));
+    let rest = pairs.iter().filter(|(k, _)| k != "quiet").cloned().collect();
+    (std::borrow::Cow::Owned(Value::Object(rest)), quiet)
+}
+
+/// A document saves to one file, named after it: `soldier` to
+/// `soldier.json`. Saving it under another name made a second copy of the
+/// asset (`soldier.pre-cull.json`) that a person cannot tell from the real
+/// one; a version is a checkpoint inside the file instead.
+fn one_file_per_document(name: &str, path: &str, load: bool) -> Result<(), String> {
+    let stem = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    if load || stem == name {
+        return Ok(());
+    }
+    Err(format!(
+        "{name} saves to a file named {name}.json, not {path}: one file per asset. Keep versions with checkpoint and checkpoint_revert; to start a separate asset, open a document under that name"
+    ))
 }

@@ -28,6 +28,8 @@ pub mod document;
 mod edit;
 mod extrude;
 pub mod features;
+pub mod frame_ops;
+pub mod import;
 pub mod junk;
 pub mod landmarks;
 pub mod lid;
@@ -159,6 +161,9 @@ pub struct Mesh {
     pub feature_lines: BTreeSet<[u64; 2]>,
     /// The one subject the model is built from, and its primary reference.
     pub subject: Option<subject::Subject>,
+    /// Base-colour image (PNG or JPEG path) a placed document draws through
+    /// its UVs (`set_texture`). `None` draws the part colours.
+    pub texture: Option<String>,
     /// The brush index kept between strokes.
     pub(crate) sculpt_index: sculpt_index::IndexCache,
     next_vertex: u64,
@@ -177,6 +182,7 @@ impl Mesh {
     pub fn same_except_selection(&self, other: &Self) -> bool {
         self.model == other.model
             && self.seams == other.seams
+            && self.clips == other.clips
             && self.parts == other.parts
             && self.part_seams == other.part_seams
             && self.slots == other.slots
@@ -191,6 +197,7 @@ impl Mesh {
             && self.current_checkpoint == other.current_checkpoint
             && self.regions == other.regions
             && self.feature_lines == other.feature_lines
+            && self.texture == other.texture
             && self.next_vertex == other.next_vertex
             && self.next_face == other.next_face
     }
@@ -224,6 +231,7 @@ impl Mesh {
             regions: BTreeMap::new(),
             feature_lines: BTreeSet::new(),
             subject: None,
+            texture: None,
             sculpt_index: sculpt_index::IndexCache::default(),
             slots: BTreeMap::new(),
             references: BTreeMap::new(),

@@ -270,6 +270,10 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
             only(command, &["command"])?;
             read(mesh)
         }
+        "set_texture" => {
+            only(command, &["command", "path"])?;
+            set_texture(mesh, command.get("path"))?
+        }
         "add_feature" => {
             only(
                 command,
@@ -290,40 +294,8 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
             )?;
             changed(&change)
         }
-        "flip_faces" => {
-            only(command, &["command", "faces"])?;
-            mesh.flip_faces(&ids(command, "faces")?)?;
-            object([])
-        }
-        "subdivide" => {
-            only(command, &["command", "levels", "creases"])?;
-            let levels = usize::try_from(count(command, "levels", 1)?).unwrap_or(usize::MAX);
-            let mut creases = Vec::new();
-            for item in command
-                .get("creases")
-                .map_or(&[][..], |c| c.as_array().unwrap_or(&[]))
-            {
-                let parts = item
-                    .as_array()
-                    .ok_or("each crease is [vertex, vertex, sharpness]")?;
-                let [first, second, sharpness] = parts else {
-                    return Err("each crease is [vertex, vertex, sharpness]".into());
-                };
-                let (Some(first), Some(second), Some(sharpness)) =
-                    (first.as_u64(), second.as_u64(), sharpness.as_f64())
-                else {
-                    return Err("each crease is [vertex, vertex, sharpness]".into());
-                };
-                creases.push(([first, second], sharpness));
-            }
-            if command
-                .get("creases")
-                .is_some_and(|c| c.as_array().is_none())
-            {
-                return Err("creases is a list of [vertex, vertex, sharpness]".into());
-            }
-            checked(&mesh.subdivide(levels, &creases)?, mesh)
-        }
+        "flip_faces" => flip_faces_cmd(mesh, command)?,
+        "subdivide" => subdivide_cmd(mesh, command)?,
         "undo" | "redo" => {
             return Err(format!(
                 "{name} is not a document command; use the mesh.doc_undo tool ({{\"name\", \"steps\"?, \"redo\"?}})"
@@ -332,6 +304,50 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         other => return Err(format!("{other} is not a native command")),
     };
     Ok((name.to_owned(), reply))
+}
+
+fn flip_faces_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "faces"])?;
+    let faces = if command.get("faces").is_some() {
+        ids(command, "faces")?
+    } else {
+        mesh.selection.faces.iter().copied().collect()
+    };
+    if faces.is_empty() {
+        return Err("flip_faces needs faces, or a face selection".into());
+    }
+    mesh.flip_faces(&faces)?;
+    Ok(object([("flipped", size(faces.len()))]))
+}
+
+fn subdivide_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "levels", "creases"])?;
+    let levels = usize::try_from(count(command, "levels", 1)?).unwrap_or(usize::MAX);
+    let mut creases = Vec::new();
+    for item in command
+        .get("creases")
+        .map_or(&[][..], |c| c.as_array().unwrap_or(&[]))
+    {
+        let parts = item
+            .as_array()
+            .ok_or("each crease is [vertex, vertex, sharpness]")?;
+        let [first, second, sharpness] = parts else {
+            return Err("each crease is [vertex, vertex, sharpness]".into());
+        };
+        let (Some(first), Some(second), Some(sharpness)) =
+            (first.as_u64(), second.as_u64(), sharpness.as_f64())
+        else {
+            return Err("each crease is [vertex, vertex, sharpness]".into());
+        };
+        creases.push(([first, second], sharpness));
+    }
+    if command
+        .get("creases")
+        .is_some_and(|c| c.as_array().is_none())
+    {
+        return Err("creases is a list of [vertex, vertex, sharpness]".into());
+    }
+    Ok(checked(&mesh.subdivide(levels, &creases)?, mesh))
 }
 
 /// The commands on UVs, skin and the checks. `None` when `name` is not one of them.
@@ -429,22 +445,22 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             seam_list(mesh)
         }
         "islands" => {
-            only(command, &["command", "faces"])?;
+            only(command, &["command", "faces", "summary"])?;
             let faces = if command.get("faces").is_some() {
                 ids(command, "faces")?
             } else {
                 Vec::new()
             };
             let islands = mesh.islands(&faces)?;
-            object([(
-                "islands",
-                array(
-                    islands
-                        .iter()
-                        .map(|i| array(i.iter().map(|f| id(*f)).collect()))
-                        .collect(),
-                ),
-            )])
+            let summary = command.get("summary").and_then(Value::as_bool) == Some(true);
+            let island = |faces: &Vec<u64>| {
+                if summary {
+                    object([("faces", size(faces.len())), ("first", faces.first().map_or(Value::Null, |f| id(*f)))])
+                } else {
+                    id_list(faces)
+                }
+            };
+            object([("count", size(islands.len())), ("islands", array(islands.iter().map(island).collect()))])
         }
         "unwrap_uvs" => {
             only(command, &["command", "faces", "texture_size", "within"])?;
@@ -472,12 +488,21 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
                 };
             }
             let done = mesh.unwrap_uvs_within(&faces, limits)?;
-            let cuts = array(
-                done.cuts
-                    .iter()
-                    .map(|[a, b]| array(vec![id(*a), id(*b)]))
-                    .collect(),
-            );
+            // A count and the first few: a whole character cuts a thousand
+            // edges, and `seams` lists them all when they are wanted.
+            let cuts = object([
+                ("count", size(done.cuts.len())),
+                (
+                    "sample",
+                    array(
+                        done.cuts
+                            .iter()
+                            .take(16)
+                            .map(|[a, b]| array(vec![id(*a), id(*b)]))
+                            .collect(),
+                    ),
+                ),
+            ]);
             object([
                 ("islands", size(done.islands)),
                 ("cuts", cuts),
@@ -517,6 +542,16 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             )?;
             object([("bones", size(mesh.model.bones.len()))])
         }
+        "set_bone_parent" => {
+            only(command, &["command", "name", "parent"])?;
+            let name = text(command, "name")?;
+            let parent = match command.get("parent") {
+                None | Some(Value::Null) => None,
+                Some(p) => Some(p.as_str().ok_or("parent is a bone name, or null for a root")?),
+            };
+            mesh.set_bone_parent(name, parent)?;
+            object([("name", string(name.to_owned())), ("parent", parent.map_or(Value::Null, |p| string(p.to_owned())))])
+        }
         "set_weights" => {
             only(command, &["command", "vertices", "weights"])?;
             let pairs = command
@@ -533,8 +568,21 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
                 })
                 .collect::<Option<_>>()
                 .ok_or("each weight is {bone, weight}")?;
-            mesh.set_weights(&ids(command, "vertices")?, &list)?;
-            object([])
+            let vertices = if command.get("vertices").is_some() {
+                ids(command, "vertices")?
+            } else {
+                mesh.selection.vertices.iter().copied().collect()
+            };
+            if vertices.is_empty() {
+                return Err("set_weights needs vertices, or a selection".into());
+            }
+            mesh.set_weights(&vertices, &list)?;
+            object([("vertices", size(vertices.len()))])
+        }
+        "transfer_weights" => {
+            only(command, &["command", "from", "to"])?;
+            let given = mesh.transfer_weights(text(command, "from")?, text(command, "to")?)?;
+            object([("weighted", size(given))])
         }
         "auto_weights" => {
             only(command, &["command", "vertices", "count"])?;
@@ -686,6 +734,28 @@ fn uv_measure(mesh: &Mesh, texture_size: f64) -> Value {
     ])
 }
 
+/// Point the document at a base-colour image, or clear it with `null`. The
+/// file is decoded now, so a missing or unreadable image is refused here and
+/// not when the document is drawn.
+fn set_texture(mesh: &mut Mesh, path: Option<&Value>) -> Result<Value, String> {
+    let Some(path) = path.filter(|v| !matches!(v, Value::Null)) else {
+        mesh.texture = None;
+        return Ok(object([("texture", Value::Null)]));
+    };
+    let path = path.as_str().ok_or("path is a PNG or JPEG file, or null to clear it")?;
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let image = genos_load::decode_image(&bytes).map_err(|e| format!("{path} is not a PNG or JPEG: {e:?}"))?;
+    let unmapped = mesh.model.faces.keys().filter(|f| !mesh.model.uvs.contains_key(f)).count();
+    mesh.texture = Some(path.to_owned());
+    Ok(object([
+        ("texture", string(path.to_owned())),
+        ("width", size(usize::try_from(image.width).unwrap_or(usize::MAX))),
+        ("height", size(usize::try_from(image.height).unwrap_or(usize::MAX))),
+        // A placed document draws the texture only when every face has UVs.
+        ("unmapped_faces", size(unmapped)),
+    ]))
+}
+
 fn describe(mesh: &Mesh) -> Value {
     let found = topology::check(&mesh.model);
     let failures: Vec<Value> = found.failures().into_iter().map(string).collect();
@@ -696,6 +766,7 @@ fn describe(mesh: &Mesh) -> Value {
         ("boundary_loops", size(found.boundary_loops)),
         ("failures", array(failures)),
         ("parts", size(mesh.parts.len())),
+        ("texture", mesh.texture.clone().map_or(Value::Null, string)),
     ])
 }
 
@@ -743,13 +814,41 @@ fn checked(change: &Change, mesh: &Mesh) -> Value {
     reply
 }
 
+/// The most ids a change reply lists one by one. A longer list (a whole-mesh
+/// subdivide, a duplicated sleeve) comes as runs, so a reply stays small.
+pub const LISTED_IDS: usize = 64;
+
 fn changed(change: &Change) -> Value {
-    let list = |ids: &[u64]| array(ids.iter().map(|v| id(*v)).collect());
     object([
-        ("added_vertices", list(&change.added_vertices)),
-        ("removed_vertices", list(&change.removed_vertices)),
-        ("added_faces", list(&change.added_faces)),
-        ("removed_faces", list(&change.removed_faces)),
+        ("added_vertices", id_list(&change.added_vertices)),
+        ("removed_vertices", id_list(&change.removed_vertices)),
+        ("added_faces", id_list(&change.added_faces)),
+        ("removed_faces", id_list(&change.removed_faces)),
+    ])
+}
+
+/// Up to [`LISTED_IDS`] ids as a list; more as `{count, ranges}`, where
+/// `ranges` holds each run of consecutive ids as `[first, last]`.
+fn id_list(ids: &[u64]) -> Value {
+    if ids.len() <= LISTED_IDS {
+        return array(ids.iter().map(|v| id(*v)).collect());
+    }
+    let mut sorted = ids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for value in sorted {
+        match runs.last_mut() {
+            Some((_, last)) if *last + 1 == value => *last = value,
+            _ => runs.push((value, value)),
+        }
+    }
+    object([
+        ("count", size(ids.len())),
+        (
+            "ranges",
+            array(runs.into_iter().map(|(first, last)| array(vec![id(first), id(last)])).collect()),
+        ),
     ])
 }
 
@@ -875,7 +974,23 @@ fn pair_json(r: &crate::layers::PairReport) -> Value {
         pairs.push(("worst_pose".to_owned(), string(name)));
         pairs.push(("worst".to_owned(), penetration_json(worst)));
     }
+    if let Some((name, worst)) = &r.worst_clip_frame {
+        pairs.push(("worst_clip_frame".to_owned(), string(name)));
+        pairs.push(("worst_clip".to_owned(), penetration_json(worst)));
+    }
     Value::Object(pairs)
+}
+
+/// One failing pair in a line: the pair, its rest count and its worst frame.
+fn pair_summary_json(r: &crate::layers::PairReport) -> Value {
+    let worst = r.worst_clip_frame.as_ref().or(r.worst_pose.as_ref());
+    object([
+        ("inner", string(&r.rest.inner)),
+        ("outer", string(&r.rest.outer)),
+        ("rest", size(r.rest.vertices.len())),
+        ("worst_frame", worst.map_or(Value::Null, |(name, _)| string(name))),
+        ("worst", worst.map_or(Value::Null, |(_, p)| object([("vertices", size(p.vertices.len())), ("max_depth", float((p.max_depth * 1e6).round() / 1e6))]))),
+    ])
 }
 
 fn slots_json(mesh: &Mesh) -> Value {

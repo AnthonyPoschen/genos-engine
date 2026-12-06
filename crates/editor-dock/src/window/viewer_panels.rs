@@ -1,0 +1,416 @@
+//! The mesh viewer's drawers: Meshes (open a document, open or saved), Slots
+//! (show or hide a clothing slot, pick the alternative it shows), Clips
+//! (pose the picture by a clip, playing or held) and Versions (the open
+//! document's checkpoints; a press takes the document back to one).
+//!
+//! Slots and clips change only what the picture shows; Versions changes the
+//! document, as one undoable `checkpoint_revert`. The document keeps its
+//! active parts and its rest pose; an agent changes those with
+//! `mesh_doc_command` (`set_active`, `set_clip`).
+
+use genos_json::{array, bool as flag, object, string, Value};
+use genos_scene::MeshSnapshot;
+
+use super::viewer::{Viewer, ViewerRestore};
+use super::Editor;
+
+/// Which drawer is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Drawer {
+    Meshes,
+    Slots,
+    Clips,
+    Versions,
+}
+
+impl Drawer {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Meshes => "meshes",
+            Self::Slots => "slots",
+            Self::Clips => "clips",
+            Self::Versions => "versions",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "meshes" => Some(Self::Meshes),
+            "slots" => Some(Self::Slots),
+            "clips" => Some(Self::Clips),
+            "versions" => Some(Self::Versions),
+            _ => None,
+        }
+    }
+}
+
+/// What a press on a drawer row does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RowAction {
+    OpenDoc(String),
+    OpenFile(String),
+    ToggleSlot(String),
+    Wear { slot: String, part: String },
+    Clip(Option<String>),
+    Checkpoint(String),
+}
+
+/// One drawer row: its text, whether it is the current choice, and its action
+/// (`None` for a heading).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DrawerRow {
+    pub label: String,
+    pub on: bool,
+    pub action: Option<RowAction>,
+}
+
+fn row(label: String, on: bool, action: Option<RowAction>) -> DrawerRow {
+    DrawerRow { label, on, action }
+}
+
+/// The longest step one frame of playback takes, seconds: a stall does not jump the clip.
+const LONGEST_STEP: f32 = 0.1;
+
+impl Viewer {
+    /// Draw again from the snapshot: hide the faces of hidden slots and of
+    /// alternatives not shown, and pose by the clip.
+    pub(super) fn reshow(&mut self) {
+        let mut hidden = std::collections::BTreeSet::new();
+        for slot in &self.snapshot.slots {
+            let wearing = self.wearing.get(&slot.name).filter(|part| slot.alternatives.contains(part)).or(slot.active.as_ref());
+            let slot_off = self.hidden_slots.contains(&slot.name);
+            for part in &slot.alternatives {
+                if slot_off || Some(part) != wearing {
+                    hidden.extend(self.snapshot.part_faces.get(part).into_iter().flatten().copied());
+                }
+            }
+        }
+        let keep = |at: usize| u32::try_from(at).is_ok_and(|at| !hidden.contains(&at));
+        let pose = self.clip.as_ref().and(self.pose.as_ref());
+        self.shown = self.snapshot.shown(keep, pose);
+        self.edges = self.shown.edges();
+        self.look += 1;
+    }
+
+    /// The alternative slot `name` shows.
+    fn wearing_of(&self, name: &str) -> Option<String> {
+        let slot = self.snapshot.slots.iter().find(|slot| slot.name == name)?;
+        self.wearing.get(name).filter(|part| slot.alternatives.contains(part)).cloned().or_else(|| slot.active.clone())
+    }
+}
+
+impl Editor {
+    /// The open drawer's rows from the scroll position on.
+    pub(super) fn drawer_rows(&self) -> Vec<DrawerRow> {
+        let Some(viewer) = &self.viewer else { return Vec::new() };
+        let mut rows = Vec::new();
+        match viewer.drawer {
+            None => return rows,
+            Some(Drawer::Meshes) => {
+                let names = self.mesh_source.map_or_else(Vec::new, |source| (source.names)());
+                if !names.is_empty() {
+                    rows.push(row("Open".into(), false, None));
+                }
+                for name in names {
+                    rows.push(row(format!("  {name}"), name == viewer.doc, Some(RowAction::OpenDoc(name))));
+                }
+                rows.push(row(if viewer.files.is_empty() { "Saved: none found".into() } else { "Saved".into() }, false, None));
+                for path in &viewer.files {
+                    let stem = std::path::Path::new(path).file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+                    rows.push(row(format!("  {path}"), stem == viewer.doc, Some(RowAction::OpenFile(path.clone()))));
+                }
+            }
+            Some(Drawer::Slots) => {
+                if viewer.snapshot.slots.is_empty() {
+                    rows.push(row("no clothing slots".into(), false, None));
+                }
+                for slot in &viewer.snapshot.slots {
+                    let shown = !viewer.hidden_slots.contains(&slot.name);
+                    let wearing = viewer.wearing_of(&slot.name).unwrap_or_else(|| "-".into());
+                    let mark = if shown { "[x]" } else { "[ ]" };
+                    rows.push(row(format!("{mark} {}: {wearing}", slot.name), shown, Some(RowAction::ToggleSlot(slot.name.clone()))));
+                    if slot.alternatives.len() > 1 {
+                        for part in &slot.alternatives {
+                            let on = Some(part) == viewer.wearing_of(&slot.name).as_ref();
+                            let action = RowAction::Wear { slot: slot.name.clone(), part: part.clone() };
+                            rows.push(row(format!("      {} {part}", if on { "(o)" } else { "( )" }), on, Some(action)));
+                        }
+                    }
+                }
+            }
+            Some(Drawer::Clips) => {
+                rows.push(row("Rest pose".into(), viewer.clip.is_none(), Some(RowAction::Clip(None))));
+                for clip in &viewer.snapshot.clips {
+                    let this = viewer.clip.as_ref() == Some(&clip.name);
+                    let state = if this && viewer.playing { "||" } else { "> " };
+                    let label = format!("{state} {}  {:.2} s", clip.name, clip.duration);
+                    rows.push(row(label, this, Some(RowAction::Clip(Some(clip.name.clone())))));
+                }
+                if viewer.snapshot.clips.is_empty() {
+                    rows.push(row("no clips".into(), false, None));
+                }
+            }
+            Some(Drawer::Versions) => {
+                if viewer.snapshot.checkpoints.is_empty() {
+                    rows.push(row(format!("{}: no checkpoints", viewer.doc), false, None));
+                } else {
+                    rows.push(row(format!("{}: newest last", viewer.doc), false, None));
+                }
+                for point in &viewer.snapshot.checkpoints {
+                    let mark = if point.current { "(o)" } else { "( )" };
+                    let pruned = if point.kept { "" } else { "  (pruned)" };
+                    let action = point.kept.then(|| RowAction::Checkpoint(point.name.clone()));
+                    rows.push(row(format!("{mark} {}{pruned}", point.name), point.current, action));
+                }
+            }
+        }
+        rows.into_iter().skip(viewer.scroll).collect()
+    }
+
+    /// The window pixel at the middle of the first drawer row whose text
+    /// contains `label`, for a scripted press.
+    #[must_use]
+    pub fn viewer_row_pixel(&self, label: &str) -> Option<[f32; 2]> {
+        let layout = self.viewer_layout(super::view_rect(self.viewport))?;
+        let rows = self.drawer_rows();
+        let at = rows.iter().position(|row| row.label.contains(label))?;
+        layout.rows.get(at).map(|rect| [rect.x + rect.w * 0.5, rect.y + rect.h * 0.5])
+    }
+
+    /// Open or close a drawer; one is open at a time.
+    pub(super) fn toggle_drawer(&mut self, id: &str) -> Result<(), String> {
+        let drawer = Drawer::from_name(id).ok_or_else(|| format!("the viewer has no drawer {id}"))?;
+        let files = self.mesh_source.map(|source| source.files);
+        let viewer = self.viewer.as_mut().ok_or("the viewer is not open")?;
+        viewer.drawer = if viewer.drawer == Some(drawer) { None } else { Some(drawer) };
+        viewer.scroll = 0;
+        if viewer.drawer == Some(Drawer::Meshes) {
+            viewer.files = files.map_or_else(Vec::new, |files| files());
+        }
+        Ok(())
+    }
+
+    /// Move the drawer's first row by the wheel, keeping `visible` rows in it.
+    pub(super) fn scroll_drawer(&mut self, wheel: f32, visible: usize) {
+        let total = self.drawer_rows().len() + self.viewer.as_ref().map_or(0, |viewer| viewer.scroll);
+        let Some(viewer) = self.viewer.as_mut() else { return };
+        let most = total.saturating_sub(visible);
+        viewer.scroll = if wheel > 0.0 { viewer.scroll.saturating_sub(3) } else { (viewer.scroll + 3).min(most) };
+    }
+
+    /// A press on drawer row `index` (counted from the first shown).
+    pub(super) fn drawer_click(&mut self, index: usize) -> Result<(), String> {
+        let Some(action) = self.drawer_rows().into_iter().nth(index).and_then(|row| row.action) else { return Ok(()) };
+        match action {
+            RowAction::OpenDoc(name) => self.open_viewer(&name),
+            RowAction::OpenFile(path) => self.open_file(&path),
+            RowAction::ToggleSlot(name) => {
+                let viewer = self.viewer.as_mut().ok_or("the viewer is not open")?;
+                if !viewer.hidden_slots.remove(&name) {
+                    viewer.hidden_slots.insert(name);
+                }
+                viewer.reshow();
+                Ok(())
+            }
+            RowAction::Wear { slot, part } => self.wear(&slot, &part),
+            RowAction::Checkpoint(name) => self.go_to_checkpoint(&name),
+            RowAction::Clip(None) => self.pose_by(None, 0.0, false),
+            RowAction::Clip(Some(name)) => {
+                let viewer = self.viewer.as_ref().ok_or("the viewer is not open")?;
+                if viewer.clip.as_ref() == Some(&name) {
+                    let (time, playing) = (viewer.time, viewer.playing);
+                    self.pose_by(Some(&name), time, !playing)
+                } else {
+                    self.pose_by(Some(&name), 0.0, true)
+                }
+            }
+        }
+    }
+
+    /// Take the shown document back to its checkpoint `name`. The picture
+    /// follows the next frame, as after any edit.
+    fn go_to_checkpoint(&mut self, name: &str) -> Result<(), String> {
+        let source = self.mesh_source.ok_or("this program has no mesh documents")?;
+        let doc = self.viewer.as_ref().ok_or("the viewer is not open")?.doc.clone();
+        (source.checkpoint)(&doc, name)
+    }
+
+    /// Show `part` in slot `slot` in the picture.
+    fn wear(&mut self, slot: &str, part: &str) -> Result<(), String> {
+        let viewer = self.viewer.as_mut().ok_or("the viewer is not open")?;
+        let known = viewer.snapshot.slots.iter().find(|s| s.name == slot).ok_or_else(|| format!("no slot named {slot}"))?;
+        if !known.alternatives.iter().any(|a| a == part) {
+            return Err(format!("{part} is not one of slot {slot}'s alternatives {:?}", known.alternatives));
+        }
+        viewer.wearing.insert(slot.to_owned(), part.to_owned());
+        viewer.hidden_slots.remove(slot);
+        viewer.reshow();
+        Ok(())
+    }
+
+    /// Pose the picture by `clip` at `time`, playing on from there or held;
+    /// `None` is the rest pose.
+    fn pose_by(&mut self, clip: Option<&str>, time: f32, playing: bool) -> Result<(), String> {
+        let viewer = self.viewer.as_mut().ok_or("the viewer is not open")?;
+        match clip {
+            None => {
+                viewer.clip = None;
+                viewer.pose = None;
+                viewer.playing = false;
+            }
+            Some(name) => {
+                let found = viewer.snapshot.clips.iter().find(|c| c.name == name).ok_or_else(|| format!("{} has no clip {name}", viewer.doc))?;
+                viewer.time = if found.duration > 0.0 { time.rem_euclid(found.duration) } else { 0.0 };
+                viewer.clip = Some(name.to_owned());
+                viewer.playing = playing;
+                viewer.last_tick = None;
+            }
+        }
+        self.pose_now()
+    }
+
+    /// Ask the source for the pose at the viewer's clip and time, and show it.
+    fn pose_now(&mut self) -> Result<(), String> {
+        let source = self.mesh_source.ok_or("no mesh documents")?;
+        let viewer = self.viewer.as_mut().ok_or("the viewer is not open")?;
+        if let Some(clip) = viewer.clip.clone() {
+            match (source.pose)(&viewer.doc, &clip, viewer.time) {
+                Ok(pose) => viewer.pose = Some(pose),
+                Err(err) => {
+                    viewer.playing = false;
+                    viewer.reshow();
+                    return Err(err);
+                }
+            }
+        }
+        viewer.reshow();
+        Ok(())
+    }
+
+    /// Move a playing clip on by the time since the last frame.
+    pub(super) fn tick_clip(&mut self) {
+        let Some(viewer) = self.viewer.as_mut().filter(|viewer| viewer.playing) else { return };
+        let now = std::time::Instant::now();
+        let step = viewer.last_tick.map_or(0.0, |then| now.duration_since(then).as_secs_f32().min(LONGEST_STEP));
+        viewer.last_tick = Some(now);
+        let duration = viewer.clip.as_ref().and_then(|clip| viewer.snapshot.clips.iter().find(|c| &c.name == clip)).map_or(0.0, |c| c.duration);
+        viewer.time = if duration > 0.0 { (viewer.time + step).rem_euclid(duration) } else { 0.0 };
+        if let Err(err) = self.pose_now() {
+            if let Some(viewer) = self.viewer.as_mut() {
+                viewer.error = Some(err);
+            }
+        }
+    }
+
+    /// Open the viewer on the Meshes drawer: on the open document when there
+    /// is one, else empty until a mesh is picked.
+    ///
+    /// # Errors
+    /// The program has no mesh documents.
+    pub fn open_browser(&mut self) -> Result<(), String> {
+        let source = self.mesh_source.ok_or("this program has no mesh documents to open")?;
+        if self.viewer.is_none() {
+            if let Some(first) = (source.names)().first().cloned() {
+                self.open_viewer(&first)?;
+            } else {
+                self.viewer_restore = Some(ViewerRestore { camera: self.live.camera, selection: self.selection, extra: self.extra.clone() });
+                self.viewer = Some(Viewer::new(MeshSnapshot::default()));
+            }
+        }
+        let viewer = self.viewer.as_mut().ok_or("the viewer is not open")?;
+        viewer.drawer = Some(Drawer::Meshes);
+        viewer.scroll = 0;
+        viewer.files = (source.files)();
+        Ok(())
+    }
+
+    /// Open the saved document at `path` and show it.
+    ///
+    /// # Errors
+    /// The program has no mesh documents, or the file does not open.
+    pub fn open_file(&mut self, path: &str) -> Result<(), String> {
+        let source = self.mesh_source.ok_or("this program has no mesh documents to open")?;
+        let name = (source.open_file)(path)?;
+        self.open_viewer(&name)
+    }
+
+    /// The slots as the agent reads them, with what the picture shows.
+    pub(super) fn slots_json(&self) -> Value {
+        let Some(viewer) = &self.viewer else { return array(Vec::new()) };
+        array(
+            viewer
+                .snapshot
+                .slots
+                .iter()
+                .map(|slot| {
+                    object([
+                        ("name", string(slot.name.clone())),
+                        ("alternatives", array(slot.alternatives.iter().cloned().map(string).collect())),
+                        ("active", slot.active.clone().map_or(Value::Null, string)),
+                        ("wearing", viewer.wearing_of(&slot.name).map_or(Value::Null, string)),
+                        ("shown", flag(!viewer.hidden_slots.contains(&slot.name))),
+                    ])
+                })
+                .collect(),
+        )
+    }
+
+    /// The drawer, slot, clip and checkpoint keys of `viewer_view`: `drawer`
+    /// (meshes, slots, clips, versions, or "" to close), `checkpoint` (a name
+    /// to take the document back to), `hide_slots` and `show_slots` (names),
+    /// `wear` ({slot: part}), `clip` (a name, or null for the rest pose),
+    /// `time` (seconds) and `play` (true or false).
+    pub(super) fn view_panels(&mut self, value: &Value) -> Result<(), String> {
+        if let Some(name) = value.get("drawer").and_then(Value::as_str) {
+            let current = self.viewer.as_ref().and_then(|viewer| viewer.drawer).map(Drawer::name);
+            if name.is_empty() {
+                if let Some(open) = current {
+                    self.toggle_drawer(open)?;
+                }
+            } else if current != Some(name) {
+                self.toggle_drawer(name)?;
+            }
+        }
+        let names = |key: &str| value.get(key).and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>());
+        if let Some(viewer) = self.viewer.as_mut() {
+            let known = |name: &String| viewer.snapshot.slots.iter().any(|slot| &slot.name == name);
+            for (key, hide) in [("hide_slots", true), ("show_slots", false)] {
+                for name in names(key).unwrap_or_default() {
+                    if !known(&name) {
+                        return Err(format!("no slot named {name}"));
+                    }
+                    if hide {
+                        viewer.hidden_slots.insert(name);
+                    } else {
+                        viewer.hidden_slots.remove(&name);
+                    }
+                }
+            }
+            viewer.reshow();
+        }
+        if let Some(Value::Object(pairs)) = value.get("wear") {
+            for (slot, part) in pairs {
+                self.wear(slot, part.as_str().ok_or("wear is {slot: part}")?)?;
+            }
+        }
+        if let Some(point) = value.get("checkpoint") {
+            self.go_to_checkpoint(point.as_str().ok_or("checkpoint is a checkpoint name")?)?;
+        }
+        let play = value.get("play").and_then(Value::as_bool);
+        let time = value.get("time").and_then(Value::as_f64).map(super::px).transpose()?;
+        match value.get("clip") {
+            Some(Value::Null) => self.pose_by(None, 0.0, false)?,
+            Some(clip) => {
+                let name = clip.as_str().ok_or("clip is a clip name, or null for the rest pose")?;
+                self.pose_by(Some(name), time.unwrap_or(0.0), play.unwrap_or(time.is_none()))?;
+            }
+            None => {
+                let current = self.viewer.as_ref().and_then(|viewer| viewer.clip.clone().map(|clip| (clip, viewer.time, viewer.playing)));
+                if let Some((clip, at, playing)) = current.filter(|_| play.is_some() || time.is_some()) {
+                    self.pose_by(Some(&clip), time.unwrap_or(at), play.unwrap_or(playing))?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
