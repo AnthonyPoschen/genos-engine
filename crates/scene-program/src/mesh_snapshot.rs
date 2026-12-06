@@ -457,14 +457,15 @@ mod tests {
         assert!(view_pose(name, "jump", 0.0).is_err());
         let dir = std::env::temp_dir().join("genos-snapshot-open");
         std::fs::create_dir_all(&dir).expect("dir");
-        let path = dir.join("snapshot-dressed-saved.json");
+        let path = dir.join(format!("{name}.json"));
         run(&format!(r#"{{"command":"save","path":"{}"}}"#, path.display()));
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
         let opened = view_open_file(&path.to_string_lossy()).expect("opens");
-        assert_eq!(opened, "snapshot-dressed-saved");
+        assert_eq!(opened, name);
         assert_eq!(view_snapshot(&opened).expect("snapshot").clips.len(), 1, "the clip came back with the file");
         assert!(view_open_file(&dir.join("missing.json").to_string_lossy()).is_err());
         assert!(view_names().iter().all(|n| n != "missing"), "a file that does not load leaves nothing open");
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
-        let _ = ask("mesh_doc_close", r#"{"name":"snapshot-dressed-saved"}"#);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -40,6 +40,11 @@ impl Mesh {
         if let Some(clash) = other.parts.keys().find(|name| self.parts.contains_key(*name) || name.as_str() == part) {
             return Err(format!("the imported document has a part {clash}, which this one has too"));
         }
+        if let Some(parent) = parent {
+            if !self.parts.contains_key(parent) {
+                return Err(format!("parent part {parent} does not exist"));
+            }
+        }
         if let Some(bone) = bone {
             if !self.model.bones.iter().any(|b| b.name == bone) {
                 return Err(format!("bone {bone} does not exist"));

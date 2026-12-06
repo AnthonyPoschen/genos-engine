@@ -48,5 +48,11 @@ fn a_saved_prop_comes_in_as_a_nested_part_on_a_bone_and_selected() {
     assert!(again.is_err(), "the part names are taken");
     let missing = go(&mut docs, "soldier", &format!(r#"{{"command":"import_document","path":"{}","part":"m4","bone":"ghost"}}"#, path.display()));
     assert!(missing.is_err(), "an unknown bone is refused");
+    let mut direct = docs.value("soldier").cloned().unwrap_or_default();
+    let before_verts = direct.model.vertices.len();
+    let prop = docs.value("rifle").cloned().unwrap_or_default();
+    let bad_parent = direct.import_document(&prop, "m4", Some("no_such_parent"), None);
+    assert!(bad_parent.is_err(), "an unknown parent part is refused");
+    assert_eq!(direct.model.vertices.len(), before_verts, "a refused import leaves the mesh untouched");
     let _ = std::fs::remove_dir_all(dir);
 }

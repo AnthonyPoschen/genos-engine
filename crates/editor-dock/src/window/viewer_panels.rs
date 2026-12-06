@@ -77,7 +77,7 @@ impl Viewer {
     pub(super) fn reshow(&mut self) {
         let mut hidden = std::collections::BTreeSet::new();
         for slot in &self.snapshot.slots {
-            let wearing = self.wearing.get(&slot.name).or(slot.active.as_ref());
+            let wearing = self.wearing.get(&slot.name).filter(|part| slot.alternatives.contains(part)).or(slot.active.as_ref());
             let slot_off = self.hidden_slots.contains(&slot.name);
             for part in &slot.alternatives {
                 if slot_off || Some(part) != wearing {
@@ -95,7 +95,7 @@ impl Viewer {
     /// The alternative slot `name` shows.
     fn wearing_of(&self, name: &str) -> Option<String> {
         let slot = self.snapshot.slots.iter().find(|slot| slot.name == name)?;
-        self.wearing.get(name).cloned().or_else(|| slot.active.clone())
+        self.wearing.get(name).filter(|part| slot.alternatives.contains(part)).cloned().or_else(|| slot.active.clone())
     }
 }
 

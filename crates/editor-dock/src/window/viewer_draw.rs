@@ -74,7 +74,7 @@ fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout, shaded:
             "names" => viewer.names,
             "view" => viewer.more,
             "checks" => viewer.checks_open,
-            "meshes" | "slots" | "clips" => viewer.drawer.map(super::viewer_panels::Drawer::name) == Some(*id),
+            "meshes" | "slots" | "clips" | "versions" => viewer.drawer.map(super::viewer_panels::Drawer::name) == Some(*id),
             _ => false,
         };
         if *id != "close" && layout.more.iter().any(|(more, _, _)| more == id) {

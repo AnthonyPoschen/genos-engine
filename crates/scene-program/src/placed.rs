@@ -353,7 +353,7 @@ fn drawing(soup: Soup, pose: [f32; 16], bounds: Bounds, surface: Option<usize>) 
             normals: soup.normals,
             texcoords: if surface.is_some() { soup.texcoords } else { Vec::new() },
             color: if surface.is_some() { [1.0; 3] } else { COLOR },
-            colors: soup.colors,
+            colors: if surface.is_some() { Vec::new() } else { soup.colors },
             pose,
             emission: [0.0; 3],
             surface,
@@ -447,7 +447,7 @@ pub fn sync(world: &mut World, placed: &mut Vec<Placed>, documents: &dyn Documen
                 next.triangles = next.vertices / 3;
                 *vertices = soup.positions;
                 *normals = soup.normals;
-                *colors = soup.colors;
+                *colors = if fresh_surface.is_some() { Vec::new() } else { soup.colors };
                 *texcoords = if fresh_surface.is_some() { soup.texcoords } else { Vec::new() };
                 *color = if fresh_surface.is_some() { [1.0; 3] } else { COLOR };
                 *surface = fresh_surface;
@@ -889,6 +889,8 @@ mod tests {
         let bgra = [0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255];
         std::fs::write(&path, genos_debug::png::encode_png(2, 2, &bgra)).expect("png");
         let command = |c: &str| ask("mesh_doc_command", &format!(r#"{{"name":"{NAME}","command":{c}}}"#));
+        command(r#"{"command":"add_part","name":"box","vertices":[1,2,3,4,5,6,7,8]}"#).expect("part");
+        command(r#"{"command":"set_part_color","name":"box","color":[0.2,0.3,0.4]}"#).expect("part color");
         command(r#"{"command":"project_uvs","projection":"box"}"#).expect("uvs");
         let set = command(&format!(r#"{{"command":"set_texture","path":"{}"}}"#, path.display())).expect("texture");
         assert!(format!("{set:?}").contains("unmapped_faces"), "{set:?}");
@@ -899,10 +901,12 @@ mod tests {
         let mut base = None;
         place(&mut world, &mut placed, &mut base, NAME, Transform::IDENTITY, Open.soup(NAME).expect("soup")).expect("place");
         let object = placed[0].object;
-        let DrawKind::Mesh { vertices, texcoords, surface, .. } = &world.objects[object].kind else {
+        let DrawKind::Mesh { vertices, texcoords, color, colors, surface, .. } = &world.objects[object].kind else {
             panic!("the object is a mesh");
         };
         assert_eq!(texcoords.len(), vertices.len(), "one texture coordinate per drawn vertex");
+        assert_eq!(*color, [1.0; 3], "a textured mesh multiplies by white, not grey");
+        assert!(colors.is_empty(), "a textured mesh does not tint the texture with part colours");
         let surface = surface.expect("a textured document draws through a surface");
         let rect = world.surfaces[surface].color;
         assert_eq!([rect[2], rect[3]], [2, 2], "the image's size in the atlas");
@@ -915,21 +919,23 @@ mod tests {
         assert_eq!(texel(1, 1), vec![255, 255, 255, 255]);
 
         let atlas_height = atlas.height;
-        command(r#"{"command":"extrude_faces","faces":[6],"distance":1}"#).expect("edit");
+        command(r#"[{"command":"select_mode","mode":"face"},{"command":"select","by":"ids","faces":[6]},{"command":"select_extrude","distance":1}]"#).expect("edit");
         sync(&mut world, &mut placed, &Open);
-        let DrawKind::Mesh { surface: after, .. } = &world.objects[object].kind else {
+        let DrawKind::Mesh { surface: after, colors: fallback_colors, .. } = &world.objects[object].kind else {
             panic!("the object is a mesh");
         };
         assert_eq!(world.color_atlas.height, atlas_height, "the same texture is not added again");
         // The extrusion's new faces have no UVs, so the document draws its part colours.
         assert_eq!(*after, None);
+        assert!(!fallback_colors.is_empty(), "falling back from texture restores part colours");
         command(r#"{"command":"project_uvs","projection":"box"}"#).expect("uvs again");
         sync(&mut world, &mut placed, &Open);
-        let DrawKind::Mesh { surface: back, texcoords, vertices, .. } = &world.objects[object].kind else {
+        let DrawKind::Mesh { surface: back, texcoords, vertices, colors: back_colors, .. } = &world.objects[object].kind else {
             panic!("the object is a mesh");
         };
         assert_eq!(*back, Some(surface), "mapped again, it draws through the cached surface");
         assert_eq!(texcoords.len(), vertices.len());
+        assert!(back_colors.is_empty(), "mapped again, part colours do not tint the texture");
         assert_eq!(world.color_atlas.height, atlas_height);
         close(NAME);
         let _ = std::fs::remove_dir_all(dir);
