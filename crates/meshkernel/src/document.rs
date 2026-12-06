@@ -552,6 +552,18 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             mesh.set_bone_parent(name, parent)?;
             object([("name", string(name.to_owned())), ("parent", parent.map_or(Value::Null, |p| string(p.to_owned())))])
         }
+        "move_bone" => {
+            only(command, &["command", "name", "position", "tail"])?;
+            let name = text(command, "name")?;
+            let position = vec3(command, "position", [0.0; 3])?;
+            let tail = if command.get("tail").is_some() {
+                Some(vec3(command, "tail", [0.0; 3])?)
+            } else {
+                None
+            };
+            mesh.move_bone(name, position, tail)?;
+            object([("name", string(name.to_owned()))])
+        }
         "set_weights" => {
             only(command, &["command", "vertices", "weights"])?;
             let pairs = command

@@ -204,7 +204,7 @@ A feature against a reference is a pipeline, not one tool: register the region �
 ### UVs and skin (after the mesh is stable)
 
 - **`project_uvs`**, **`mark_seams`**, **`seams`**, **`islands`** (`summary: true` for `{faces, first}` per island), **`unwrap_uvs`**, **`pack_uvs`** — UV layout. Use only once the form and topology have settled. Don't unwrap mid-sculpt. For multi-part characters or closed shells without manual seams, prefer `project_uvs {projection: "box", size: 1.0}` followed by `pack_uvs` instead of `unwrap_uvs` (LSCM on closed seam-less shells can explode UV coordinates and cause `pack_uvs` to collapse islands to zero).
-- **`add_bone`**, **`set_bone_parent`**, **`set_weights`** (uses the selection when `vertices` is omitted), **`transfer_weights`** (copies nearest-surface weights from one part to another), **`auto_weights`**, **`set_clip`**, **`remove_clip`**, **`clips`**, **`sample_clip`** — rigging and animation clips (saved with the document). Use after the mesh is a character, not during an ear benchmark.
+- **`add_bone`**, **`set_bone_parent`**, **`move_bone`** (reposition an existing bone's rest `position` and optional `tail` without rebuilding weights; place a weapon bone pivot at the grip center so clip rotations never swing the grip out of the hand), **`set_weights`** (uses the selection when `vertices` is omitted), **`transfer_weights`** (copies nearest-surface weights from one part to another), **`auto_weights`**, **`set_clip`**, **`remove_clip`**, **`clips`**, **`sample_clip`** — rigging and animation clips (saved with the document). Use after the mesh is a character, not during an ear benchmark.
 
 ---
 
