@@ -62,6 +62,17 @@ fn fit_distance(radius: f32) -> f32 {
 }
 
 
+/// What the GPU mesh viewer needs for one frame.
+#[derive(Clone, Copy, Debug)]
+pub struct ViewerState<'a> {
+    pub doc: &'a str,
+    pub look: u64,
+    pub snapshot: &'a MeshSnapshot,
+    pub camera: OrbitCamera,
+    pub solid: bool,
+    pub material: PreviewMaterial,
+}
+
 /// The four overlays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "four independent view switches")]
@@ -117,6 +128,8 @@ pub(super) struct Viewer {
     pub material: PreviewMaterial,
     /// The last fill: what it was made for, its rectangles, the pixels it covers, and its depth.
     shaded: Option<Shaded>,
+    /// The last key drawn by the GPU path, for counting redraws.
+    gpu_key: Option<ShadeKey>,
     /// How many times the fill was made since the viewer opened.
     pub renders: u32,
     /// Show every bone's name, not only the hovered one.
@@ -186,6 +199,7 @@ impl Viewer {
             solid: true,
             material: PreviewMaterial::default(),
             shaded: None,
+            gpu_key: None,
             renders: 0,
             names: false,
             more: false,
@@ -209,16 +223,30 @@ impl Viewer {
         self.camera.distance = fit_distance(radius);
     }
 
-    /// The fill's rectangles for `area`, drawn again only when something it
-    /// shows changed.
-    pub(super) fn solid_paints(&mut self, area: Rect) -> &[genos_ui::Paint] {
+    fn shade_key(&self, area: Rect) -> ShadeKey {
         let camera = self.camera;
-        let key = ShadeKey {
+        ShadeKey {
             look: self.look,
             view: [camera.target.x, camera.target.y, camera.target.z, camera.yaw, camera.pitch, camera.distance],
             size: [area.w, area.h],
             material: self.material,
-        };
+        }
+    }
+
+    /// Record a GPU draw for `area`, counting a redraw only when inputs changed.
+    pub(super) fn note_gpu_render(&mut self, area: Rect) {
+        let key = self.shade_key(area);
+        if self.gpu_key != Some(key) {
+            self.gpu_key = Some(key);
+            self.renders += 1;
+        }
+    }
+
+    /// The fill's rectangles for `area`, drawn again only when something it
+    /// shows changed.
+    pub(super) fn solid_paints(&mut self, area: Rect) -> &[genos_ui::Paint] {
+        let camera = self.camera;
+        let key = self.shade_key(area);
         if self.shaded.as_ref().is_none_or(|made| made.key != key) {
             let size = [viewer_shade::cells(area.w), viewer_shade::cells(area.h)];
             let picture = camera.picture(viewer_shade::float(size[0]), viewer_shade::float(size[1]));
@@ -435,6 +463,26 @@ impl Editor {
         }
     }
 
+    /// Tell the editor whether the program renders the mesh viewer on the GPU.
+    /// When true, `paint` skips the CPU backdrop and software fill pass.
+    pub fn set_viewer_gpu(&mut self, enabled: bool) {
+        self.viewer_gpu = enabled;
+    }
+
+    /// The open mesh viewer's current geometry, camera, and preview material.
+    #[must_use]
+    pub fn viewer_state(&self) -> Option<ViewerState<'_>> {
+        let viewer = self.viewer.as_ref()?;
+        Some(ViewerState {
+            doc: &viewer.doc,
+            look: viewer.look,
+            snapshot: &viewer.shown,
+            camera: viewer.camera,
+            solid: viewer.solid,
+            material: viewer.material,
+        })
+    }
+
     /// The document the viewer shows, when it is open.
     #[must_use]
     pub fn viewer_document(&self) -> Option<&str> {
@@ -610,6 +658,7 @@ impl Editor {
             ("bones", count(snapshot.bones.len())),
             ("seams", count(snapshot.seams.len())),
             ("fullscreen", flag(true)),
+            ("renderer", string(if self.viewer_gpu { "gpu" } else { "cpu" })),
             ("solid", flag(viewer.solid)),
             ("renders", int(i64::from(viewer.renders))),
             ("metallic", number(f64::from(viewer.material.metallic))),

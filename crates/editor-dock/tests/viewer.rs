@@ -507,3 +507,33 @@ fn the_versions_drawer_lists_the_open_documents_checkpoints_and_goes_back_to_one
     editor.drive(r#"{"do":"viewer_view","checkpoint":"two"}"#).expect("forward again");
     assert_eq!(REVISION.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn gpu_mode_skips_cpu_fill_and_backdrop_while_keeping_chrome_and_overlays() {
+    let _turn = turn();
+    REVISION.store(2, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    assert_eq!(text_of(&viewer(&editor), "renderer").as_deref(), Some("cpu"));
+    editor.set_viewer_gpu(true);
+    assert_eq!(text_of(&viewer(&editor), "renderer").as_deref(), Some("gpu"));
+    editor.drive(r#"{"do":"viewer_view","wire":true,"bones":false}"#).expect("wire");
+    let paint = editor.paint();
+    let has_full_backdrop = paint
+        .rects
+        .iter()
+        .any(|rect| rect.w >= VIEW[0] - 1.0 && rect.h >= VIEW[1] - 1.0);
+    assert!(!has_full_backdrop, "gpu mode leaves the window clear for the GPU render");
+    assert_eq!(fill_count(&mut editor), 0, "gpu mode skips the 3x3 CPU fill pass");
+    assert!(!paint.strokes.is_empty(), "wireframe strokes still draw over the GPU mesh");
+    let state = editor.viewer_state().expect("viewer state");
+    assert_eq!(state.doc, "box");
+    assert!(state.solid);
+    let first = number(&editor, "renders");
+    let _ = editor.paint();
+    assert_eq!(number(&editor, "renders"), first, "still view does not recount");
+    editor.drive(r#"{"do":"viewer_view","yaw":1.5}"#).expect("orbit");
+    let _ = editor.paint();
+    assert_eq!(number(&editor, "renders"), first + 1, "camera move counts a new draw");
+    REVISION.store(1, Ordering::SeqCst);
+}

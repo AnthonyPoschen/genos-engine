@@ -25,10 +25,20 @@ impl Editor {
         self.refresh_viewer();
         let documents = self.mesh_source.map_or(0, |source| (source.names)().len());
         let drawer_rows = self.drawer_rows();
+        let gpu = self.viewer_gpu;
         let Some(viewer) = self.viewer.as_mut() else { return (Vec::new(), Vec::new()) };
         let layout = Layout::new(content, documents, viewer.more, viewer.checks_open, drawer_rows.len());
-        let shaded = if viewer.solid && !viewer.shown.faces.is_empty() { viewer.solid_paints(layout.area).to_vec() } else { Vec::new() };
-        let depth = viewer.shade_depth();
+        let shaded = if gpu {
+            if viewer.solid && !viewer.shown.faces.is_empty() {
+                viewer.note_gpu_render(layout.area);
+            }
+            Vec::new()
+        } else if viewer.solid && !viewer.shown.faces.is_empty() {
+            viewer.solid_paints(layout.area).to_vec()
+        } else {
+            Vec::new()
+        };
+        let depth = if gpu { None } else { viewer.shade_depth() };
         let mut bone_paints = Vec::new();
         let mut bone_strokes = Vec::new();
         let picture = viewer.camera.picture(layout.area.w, layout.area.h);
@@ -42,7 +52,7 @@ impl Editor {
         }
         let viewer = &*viewer;
         let mut rects = Vec::new();
-        paint_frame(&mut rects, viewer, &layout, &shaded, &bone_paints);
+        paint_frame(&mut rects, viewer, &layout, &shaded, &bone_paints, !gpu);
         paint_drawer(&mut rects, &layout, &drawer_rows);
         let mut strokes = if viewer.error.is_none() || !viewer.shown.positions.is_empty() { mesh_strokes(viewer, layout.area) } else { Vec::new() };
         strokes.extend(bone_strokes);
@@ -50,9 +60,11 @@ impl Editor {
     }
 }
 
-fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout, shaded: &[Paint], bones: &[Paint]) {
-    // The picture is the window. A dark fill sits behind the mesh.
-    fill(rects, layout.area, [0.09, 0.10, 0.12]);
+fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout, shaded: &[Paint], bones: &[Paint], backdrop: bool) {
+    if backdrop {
+        // CPU path: dark fill sits behind the software-rasterized mesh.
+        fill(rects, layout.area, [0.09, 0.10, 0.12]);
+    }
     rects.extend_from_slice(shaded);
     rects.extend_from_slice(bones);
     if let Some(error) = &viewer.error {
