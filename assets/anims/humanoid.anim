@@ -38,6 +38,10 @@
   {
    "name": "grip",
    "default": 1
+  },
+  {
+   "name": "hold",
+   "default": 1
   }
  ],
  "base": {
@@ -259,6 +263,18 @@
      }
     ]
    }
+  }
+ ],
+ "ik": [
+  {
+   "name": "off_hand",
+   "chain": [
+    "upper_arm_l",
+    "forearm_l",
+    "hand_l"
+   ],
+   "target": "foregrip_l",
+   "weight": "hold"
   }
  ]
 }

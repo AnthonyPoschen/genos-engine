@@ -82,7 +82,7 @@ A socket is a named point with an orientation, on a bone or a part.
 | Character | `weapon` | On `hand_r`, at the centre of the closed grip. |
 | Character | `holster`, `back` | Where a stowed weapon sits. |
 
-Put `grip_r` where the palm closes, not at the trigger. A weapon whose foregrip is out of reach of the default pose needs its own clip set (a pistol is not a short rifle); IK only fixes small differences.
+Put `grip_r` where the palm closes, not at the trigger. Make `foregrip_l` where the authored aim pose already puts the left wrist (map the posed wrist into the weapon bone's rest frame): IK then holds the grip you authored when layers move the arms, and changes nothing where the clip already holds it. A weapon whose foregrip is out of reach of the default pose needs its own clip set (a pistol is not a short rifle); IK only fixes small differences.
 
 ## Moving a rig to the shared skeleton (plan stage 0)
 

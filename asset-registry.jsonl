@@ -1,5 +1,5 @@
 {"format":"genos-asset-registry","version":1}
-{"key":"be93e59c42ca021c","path":"assets/anims/humanoid.anim","sha256":"df5e77f1b544e1c2343e0fb1af7a84cf884a9de13b3db8948fefa03c09c5cf2a","bytes":3281,"created":"2026-12-07T16:46:52Z","updated":"2026-12-07T17:05:26Z"}
+{"key":"be93e59c42ca021c","path":"assets/anims/humanoid.anim","sha256":"f8411cbcf064b474033ef2676fc5286e5853f04062d19949882bfdfd9176a5aa","bytes":3485,"created":"2026-12-07T16:46:52Z","updated":"2026-12-07T17:10:54Z"}
 {"key":"ee3aea607ab6dd06","path":"assets/anims/humanoid_aim.clips","sha256":"ac15dd56d444bbf25b4560cfed1de19ab2cdc71f77aabd6f7915c6a0e5e845c7","bytes":11844,"created":"2026-12-07T16:55:52Z","updated":"2026-12-07T16:57:38Z"}
 {"key":"7468eddf00f0c2bd","path":"assets/anims/humanoid_combat.clips","sha256":"192b35ea7da1a8c9850d3379de6b38a8ce01fa2db43f13e07150c91467fbcab9","bytes":16837,"created":"2026-12-07T16:40:55Z","updated":"2026-12-07T16:40:55Z"}
 {"key":"35be923ea3addebf","path":"assets/anims/humanoid_directional.clips","sha256":"51e5ddeb46bff95ee32125a3c2f9b9d9371fbcf24b963b4b53f5404960b811ec","bytes":68706,"created":"2026-12-07T17:00:51Z","updated":"2026-12-07T17:00:51Z"}
@@ -86,7 +86,7 @@
 {"key":"31f9fdb309a8d177","path":"assets/built/sponza/textures/vase_metalrough.png","sha256":"7b63fa572f61d5373ed1e467cf71916f9ae4d9904a57a020ff0420c987684c38","bytes":895862,"created":"2026-12-07T14:31:09Z","updated":"2026-12-07T14:31:09Z"}
 {"key":"bac1cb302a56d8c6","path":"assets/built/sponza/textures/vase_round_metalrough.png","sha256":"e361a8f5783e6d288d221de4e48cee3c681483e0e7935155c6f9a7d90c1d89c0","bytes":78666,"created":"2026-12-07T14:31:09Z","updated":"2026-12-07T14:31:09Z"}
 {"key":"14c129b980af9cd4","path":"assets/meshes/m4_rifle.json","sha256":"9aacad24a6978244b92680426942a8e5f079668117e5ea2e535eb343fbdb1cc8","bytes":143951,"created":"2026-12-07T14:31:09Z","updated":"2026-12-07T14:31:09Z"}
-{"key":"b65c6999a1397b6a","path":"assets/meshes/soldier.json","sha256":"2093a51fe969e2498217fd1cb2892c04889db9818ddadf3a4ac4639ae3eb590b","bytes":26408444,"created":"2026-12-07T14:31:09Z","updated":"2026-12-07T17:05:26Z"}
+{"key":"b65c6999a1397b6a","path":"assets/meshes/soldier.json","sha256":"816dac5272a9c7dfcaee3e9c34250e20ec780ccad4aae6c6e6cf77a427d18443","bytes":26390957,"created":"2026-12-07T14:31:09Z","updated":"2026-12-07T17:09:21Z"}
 {"key":"6a4d7e19ac6a501a","path":"assets/meshes/soldier_albedo.png","sha256":"c5c0566699f5149391ee51551afa73869868652fc9b35a21436e209e3ae1c14f","bytes":2350470,"created":"2026-12-07T14:31:09Z","updated":"2026-12-07T15:59:37Z"}
 {"key":"dedefb397edfc825","path":"assets/meshes/soldier_ao.png","sha256":"c6b9577e5980fd98786925e0cec429b13713eae6f5e98c95e722007e3df2ff81","bytes":759765,"created":"2026-12-07T15:59:37Z","updated":"2026-12-07T15:59:37Z"}
 {"key":"6596b159430eb87c","path":"assets/meshes/soldier_normal.png","sha256":"27d6d6a8857e2a2304670425d53e7c1b8607ad6753c958d04e5cf8316f7ce445","bytes":1794733,"created":"2026-12-07T15:59:37Z","updated":"2026-12-07T15:59:37Z"}

@@ -79,6 +79,16 @@ pub struct DirectionalDef {
     pub samples: Vec<(f32, f32, u16)>,
 }
 
+/// Two-bone IK after the layers (plan stage 5): the end of `chain` reaches
+/// the socket `target`, which the host places with [`Animator::set_socket`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct IkDef {
+    pub name: String,
+    pub chain: [String; 3],
+    pub target: String,
+    pub weight: Weight,
+}
+
 /// The `.anim` document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimatorDef {
@@ -88,6 +98,7 @@ pub struct AnimatorDef {
     /// Directional locomotion in place of the base graph.
     pub directional: Option<DirectionalDef>,
     pub layers: Vec<LayerDef>,
+    pub ik: Vec<IkDef>,
 }
 
 fn finite(value: Option<&Value>, default: f32, what: &str) -> Result<f32, String> {
@@ -158,7 +169,23 @@ impl AnimatorDef {
                 name,
             });
         }
-        Ok(AnimatorDef { params, defaults, base, directional, layers })
+        let mut ik = Vec::new();
+        for item in doc.get("ik").and_then(Value::as_array).map_or(&[][..], |l| l) {
+            let name = item.get("name").and_then(Value::as_str).ok_or("an ik needs a name")?.to_owned();
+            let chain = item.get("chain").and_then(Value::as_array).filter(|c| c.len() == 3).ok_or_else(|| format!("ik {name}: chain is three bones, root to end"))?;
+            let bone = |i: usize| chain[i].as_str().map(str::to_owned).ok_or_else(|| format!("ik {name}: chain is three bone names"));
+            let weight = match item.get("weight") {
+                None => Weight::Fixed(1.0),
+                Some(v) if v.as_str().is_some() => {
+                    let param = v.as_str().unwrap_or_default();
+                    Weight::Param(params.iter().position(|p| p == param).ok_or_else(|| format!("ik {name}: unknown parameter {param}"))?)
+                }
+                Some(v) => Weight::Fixed(finite(Some(v), 1.0, "ik weight")?.clamp(0.0, 1.0)),
+            };
+            let target = item.get("target").and_then(Value::as_str).ok_or_else(|| format!("ik {name}: target names a socket"))?.to_owned();
+            ik.push(IkDef { chain: [bone(0)?, bone(1)?, bone(2)?], target, weight, name });
+        }
+        Ok(AnimatorDef { params, defaults, base, directional, layers, ik })
     }
 }
 
@@ -186,6 +213,13 @@ pub struct Animator {
     phase: f32,
     active: [(u16, f32); 4],
     walk: Vec<Vec<[f32; 10]>>,
+    /// The skeleton IK needs, the IK chains by slot, the sockets the host set
+    /// (bone slot and offset from its rest head, in the rest frame), the last miss of each IK.
+    skeleton: Option<crate::pose::Skeleton>,
+    chains: Vec<Option<[usize; 3]>>,
+    sockets: BTreeMap<String, (usize, genos_math::Vec3)>,
+    world: Vec<(genos_math::Quat, genos_math::Vec3)>,
+    ik_miss: Vec<f32>,
 }
 
 fn unpack(packed: &[[f32; 10]], out: &mut [JointTransform]) {
@@ -227,6 +261,14 @@ impl Animator {
             phase: 0.0,
             active: [(0, 0.0); 4],
             walk: if def.directional.is_some() { vec![vec![[0.0; 10]; joints.len()]; 4] } else { Vec::new() },
+            skeleton: None,
+            chains: def.ik.iter().map(|ik| {
+                let slot = |n: &str| joints.iter().position(|j| j == n);
+                Some([slot(&ik.chain[0])?, slot(&ik.chain[1])?, slot(&ik.chain[2])?])
+            }).collect(),
+            sockets: BTreeMap::new(),
+            world: Vec::with_capacity(joints.len()),
+            ik_miss: vec![f32::NAN; def.ik.len()],
             def,
         })
     }
@@ -297,7 +339,39 @@ impl Animator {
             let layer = [LayerSample { mode: def.mode, weight: run.weight, mask: &run.mask, pose: &run.pose }];
             let _ = apply_layers(&mut self.pose, &layer);
         }
+        if let Some(skeleton) = &self.skeleton {
+            for (index, ik) in self.def.ik.iter().enumerate() {
+                let weight = match &ik.weight {
+                    Weight::Fixed(w) => *w,
+                    Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+                };
+                let (Some(Some(chain)), Some((bone, offset))) = (self.chains.get(index), self.sockets.get(&ik.target)) else { continue };
+                if weight <= 0.0 {
+                    continue;
+                }
+                crate::ik::world(skeleton, &self.pose, &mut self.world);
+                let Some((q, t)) = self.world.get(*bone).copied() else { continue };
+                let target = t + q.rotate(*offset);
+                self.ik_miss[index] = crate::ik::two_bone(skeleton, &mut self.pose, *chain, target, weight, &mut self.world);
+            }
+        }
         &self.pose
+    }
+
+    /// The skeleton IK works on (the one the pose's slots index).
+    pub fn set_skeleton(&mut self, skeleton: crate::pose::Skeleton) {
+        self.skeleton = Some(skeleton);
+    }
+
+    /// Place socket `name` on joint slot `bone`, `offset` from its rest head in the rest frame.
+    pub fn set_socket(&mut self, name: &str, bone: usize, offset: genos_math::Vec3) {
+        self.sockets.insert(name.to_owned(), (bone, offset));
+    }
+
+    /// Each IK's name and its last distance left from the end joint to the target (NaN before it ran).
+    #[must_use]
+    pub fn ik_misses(&self) -> Vec<(String, f32)> {
+        self.def.ik.iter().zip(&self.ik_miss).map(|(ik, m)| (ik.name.clone(), *m)).collect()
     }
 
     /// The directional blend's phase (0 to 1) and its clips with their weights.

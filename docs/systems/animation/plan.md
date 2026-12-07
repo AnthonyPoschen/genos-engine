@@ -79,9 +79,10 @@
 
 ### Stage 5: sockets, weapon attachment, and off-hand IK
 
-- [ ] Sockets on mesh documents; the weapon slot option attaches the rifle by `grip_r` to the character's `weapon` socket.
-- [ ] Two-bone IK (analytic, the elbow pole from the rest bend) that puts `hand_l` on the weapon's `foregrip_l` each frame. Test: the hand reaches the socket within 1 mm when it is in reach, and the elbow stays on its pole side.
-- [ ] A pistol option with its own clip set and hand poses. Test: switching the option changes the grip and the IK target in the same frame.
+- [x] Sockets on mesh documents (`set_socket {name, bone, position}`, saved in JSON and `.gmesh`). The soldier's rifle is already a part on its `weapon` bone; its `foregrip_l` socket is where `aim_idle` puts the left wrist, in the weapon bone's rest frame.
+- [ ] A slot option that shows another mesh is attached by its `grip_r` socket and drawn. Not built: the viewer draws part options only.
+- [x] Two-bone IK (`crates/scene/src/ik.rs`, analytic; the elbow stays in the plane the arm bends in now, the hand keeps its world rotation) run by the animator's `ik` list after the layers; `humanoid.anim` puts `hand_l` on `foregrip_l` at the `hold` weight (its own parameter: a reload lets go of the foregrip while the fingers keep their grip). Tests: `tests/ik.rs` (reach within 1 mm, the elbow's side, the hand's rotation, out of reach, weight 0), and on the soldier the left wrist is within 1 mm of the foregrip while aiming and firing, and walking without aiming the IK pulls the left hand back onto the rifle. `editor_anim_state` reports each IK's miss.
+- [ ] A pistol option with its own clip set and hand poses (the `grip_pistol_r` hand pose exists; there is no pistol mesh yet). Test: switching the option changes the grip and the IK target in the same frame.
 
 ### Stage 6: feet on the ground
 

@@ -503,6 +503,16 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             };
             let joints: Vec<String> = shared.rig.skeleton.joints().iter().map(|j| j.name.clone()).collect();
             let mut animator = Animator::bind(def, &joints, &groups, genos_scene::AnimationSettings::preset(genos_scene::AnimQuality::High))?;
+            animator.set_skeleton(shared.rig.skeleton.clone());
+            for socket in &mesh.links.sockets {
+                let (Some(&slot), Some(bone)) = (shared.rig.slot.get(&socket.bone), mesh.model.bones.iter().find(|b| b.name == socket.bone)) else { continue };
+                let offset = genos_scene::Vec3::new(
+                    genos_math::f32_from_f64(socket.position[0] - bone.position[0]),
+                    genos_math::f32_from_f64(socket.position[1] - bone.position[1]),
+                    genos_math::f32_from_f64(socket.position[2] - bone.position[2]),
+                );
+                animator.set_socket(&socket.name, slot, offset);
+            }
             for (k, v) in lock(&ANIM_PARAMS).get(&shared.name).into_iter().flatten() {
                 let _ = animator.set(k, *v);
             }
@@ -550,6 +560,7 @@ pub fn anim_params(name: &str, set: &BTreeMap<String, f32>) -> Result<genos_mcp:
     let params = animator.def.params.iter().map(|p| (p.clone(), float(f64::from(set.get(p).copied().unwrap_or_else(|| animator.params[animator.def.params.iter().position(|q| q == p).unwrap_or(0)]))))).collect();
     let layers = animator.layer_weights().into_iter().map(|(n, w, t)| object([("name", string(n)), ("weight", float(f64::from(w))), ("target", float(f64::from(t)))])).collect();
     let states = animator.states().into_iter().map(|(l, s)| object([("layer", string(l)), ("state", string(s))])).collect();
+    let ik = animator.ik_misses().into_iter().map(|(n, m)| object([("name", string(n)), ("miss_m", if m.is_finite() { float(f64::from(m)) } else { Value::Null })])).collect();
     Ok(object([
         ("document", string(name)),
         ("playing", Value::Bool(true)),
@@ -557,6 +568,7 @@ pub fn anim_params(name: &str, set: &BTreeMap<String, f32>) -> Result<genos_mcp:
         ("params", Value::Object(params)),
         ("layers", array(layers)),
         ("states", array(states)),
+        ("ik", array(ik)),
     ]))
 }
 
@@ -916,7 +928,7 @@ mod tests {
         ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
         ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
         let pose = |grip: f32| {
-            anim_params(name, &BTreeMap::from([("grip".to_owned(), grip), ("speed".to_owned(), 0.0)])).expect("params");
+            anim_params(name, &BTreeMap::from([("grip".to_owned(), grip), ("hold".to_owned(), 0.0), ("speed".to_owned(), 0.0)])).expect("params");
             let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
             view_pose(name, ANIMATOR_CLIP, 1.0).expect("pose")
         };
@@ -937,6 +949,38 @@ mod tests {
             let (before, after) = (gap(&open_hand, tip, palm), gap(&gripped, tip, palm));
             assert!(after < before - 0.01, "{tip}: the grip brings the fingertip in toward the wrist: {before} -> {after}");
         }
+    }
+
+    #[test]
+    fn the_left_hand_holds_the_foregrip_while_the_soldier_aims_and_fires() {
+        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-soldier-ik";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        let wrist = |grip: f32, pitch: f32, yaw: f32, firing: f32| {
+            // Not aiming leaves the arms to the walk, which swings them off the rifle.
+            let aiming = if firing > 0.0 || pitch != 0.0 { 1.0 } else { 0.0 };
+            let params = BTreeMap::from([("hold".to_owned(), grip), ("aim_pitch".to_owned(), pitch), ("aim_yaw".to_owned(), yaw), ("firing".to_owned(), firing), ("speed".to_owned(), 1.4), ("aiming".to_owned(), aiming)]);
+            anim_params(name, &params).expect("params");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            let pose = view_pose(name, ANIMATOR_CLIP, 1.1).expect("pose");
+            let state = anim_params(name, &BTreeMap::new()).expect("state");
+            let miss = state.get("ik").and_then(Value::as_array).and_then(|l| l.first()).and_then(|i| i.get("miss_m")).and_then(Value::as_f64);
+            (pose.bones.iter().find(|b| b.name == "hand_l").map(|b| b.head).expect("hand_l"), miss)
+        };
+        for (pitch, yaw, firing) in [(0.0, 0.0, 0.0), (30.0, 20.0, 0.0), (-20.0, -30.0, 1.0)] {
+            let (_, miss) = wrist(1.0, pitch, yaw, firing);
+            let miss = miss.expect("the IK ran");
+            assert!(miss < 1e-3, "aim {pitch} {yaw}, firing {firing}: the left wrist is {miss} m off the foregrip");
+        }
+        let (free, _) = wrist(0.0, 0.0, 0.0, 0.0);
+        let (held, miss) = wrist(1.0, 0.0, 0.0, 0.0);
+        let moved = ((free[0] - held[0]).powi(2) + (free[1] - held[1]).powi(2) + (free[2] - held[2]).powi(2)).sqrt();
+        assert!(moved > 0.01 && miss.is_some_and(|m| m < 1e-3), "walking without aiming swings the left hand off the rifle, and the IK puts it back: moved {moved} m, miss {miss:?}");
     }
 
     #[test]

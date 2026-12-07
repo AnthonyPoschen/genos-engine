@@ -1698,7 +1698,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             mesh.set_active(text(command, "slot")?, option)?;
             slots_json(mesh)
         }
-        "links" | "set_skeleton" | "set_anim" | "set_clip_sets" | "set_action" | "remove_action" => crate::links::command(mesh, command)?,
+        "links" | "set_skeleton" | "set_anim" | "set_clip_sets" | "set_action" | "remove_action" | "set_socket" | "remove_socket" => crate::links::command(mesh, command)?,
         "slots" => {
             only(command, &["command"])?;
             slots_json(mesh)
