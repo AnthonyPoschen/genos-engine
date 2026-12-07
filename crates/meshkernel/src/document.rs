@@ -193,6 +193,42 @@ fn add_primitive(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     Ok(object([("vertices", size(vertices.len())), ("faces", size(faces.len()))]))
 }
 
+/// `add_template {kind: "head" | "hand", side?, part?, at?, scale?, closed?}`:
+/// insert a clean 100%-quad anatomical head or hand template with UVs and
+/// named landmark parts/groups into this document.
+fn add_template_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(
+        command,
+        &["command", "kind", "side", "part", "at", "scale", "closed"],
+    )?;
+    let kind = crate::templates::Template::parse(text(command, "kind")?)?;
+    let side = match command.get("side") {
+        None | Some(Value::Null) => crate::templates::Side::Right,
+        Some(v) => crate::templates::Side::parse(v.as_str().ok_or("side is left or right")?)?,
+    };
+    let part = match command.get("part") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str().ok_or("part is text")?),
+    };
+    let closed = match command.get("closed") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or("closed is true or false")?,
+    };
+    let options = crate::templates::Options {
+        kind,
+        side,
+        closed,
+        scale: number(command, "scale", 1.0)?,
+        at: vec3(command, "at", [0.0; 3])?,
+    };
+    let change = mesh.add_template(&options, part)?;
+    Ok(object([
+        ("vertices", size(change.added_vertices.len())),
+        ("faces", size(change.added_faces.len())),
+        ("parts", size(mesh.parts.len())),
+    ]))
+}
+
 fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
     let kind = spec
         .get("kind")
@@ -242,6 +278,9 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         .ok_or("a command needs command, its name")?;
     if name == "add_primitive" {
         return Ok((name.to_owned(), add_primitive(mesh, command)?));
+    }
+    if name == "add_template" {
+        return Ok((name.to_owned(), add_template_cmd(mesh, command)?));
     }
     if name == "group" {
         return Ok((name.to_owned(), groups::run_group(mesh, command)?));

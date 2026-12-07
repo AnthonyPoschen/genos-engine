@@ -91,6 +91,7 @@ mod sculpt_brushes;
 mod subdivide;
 pub mod surface;
 pub mod surface_quality;
+pub mod templates;
 pub mod tip;
 pub mod feature_compare;
 pub mod import_parts;
