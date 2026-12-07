@@ -2,14 +2,17 @@
 //!
 //! A pose is a rotation per bone about that bone's rest pivot, as
 //! mesh-workbench poses a clip (euler degrees, X then Y then Z, relative to
-//! the parent). Skinning is linear blend: each vertex follows its bones by
-//! weight. The stress set bends every bone with a parent by 60 degrees each
-//! way about each axis, one bone at a time, and reports where edges stretch
-//! or shrink. Those edges are where a joint needs more geometry. A failure names the vertices and suggests `auto_weights` or `add_bone` when they sit far from the current rig.
+//! the parent). Skinning uses Dual Quaternion Skinning (Kavan et al., 2008) by
+//! default, with an optional per-bone `dqs_blend` factor (1.0 pure DQS, 0.0 LBS),
+//! plus pose-space corrective blendshapes. The stress set bends every bone with
+//! a parent by 60 degrees each way about each axis, one bone at a time, and
+//! reports edge stretch, volume retention, twist retention, and joint edge-loop
+//! density. A failure names the vertices and suggests `auto_weights` or
+//! `add_bone` when they sit far from the current rig.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::{count, length, sub, Bone, Model};
+use crate::model::{count, cross, dot, length, sub, Bone, CorrectiveShape, Model};
 
 /// Weights summing within this of 1 are normalised.
 const SUM_TOLERANCE: f64 = 1e-3;
@@ -84,6 +87,26 @@ pub struct TwistLoss {
     pub vertices: usize,
 }
 
+/// Per-joint volume and twist radius retention ratios.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JointVolume {
+    pub bone: String,
+    /// Worst posed-over-rest mesh volume ratio across this bone's stress poses (1.0 = full retention).
+    pub volume_retention: f64,
+    /// Posed-over-rest joint cross-section radius ratio under a 180-degree twist (1.0 = no collapse).
+    pub twist_retention: Option<f64>,
+}
+
+/// Edge-loop density around a bend joint (diagnostic, non-breaking).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JointLoop {
+    pub bone: String,
+    /// Circumferential edge loops found in the joint bend zone.
+    pub loops: usize,
+    /// True when the joint has at least 3 supporting edge loops.
+    pub adequate: bool,
+}
+
 /// The pose stress test.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pose {
@@ -99,6 +122,10 @@ pub struct Pose {
     pub twist_limit: f64,
     /// The bone whose 180-degree twist collapsed the joint radius most.
     pub worst_twist: Option<TwistLoss>,
+    /// Per-joint volume and twist radius retention ratios across parented bones.
+    pub joint_volume: Vec<JointVolume>,
+    /// Non-breaking diagnostic report of supporting edge loops around each bend joint.
+    pub joint_loops: Vec<JointLoop>,
     /// Vertices that sit on an edge over the stretch limit, worst first.
     pub over_limit_vertices: Vec<u64>,
     /// What to try when the pose check fails: the vertices, then `auto_weights` or `add_bone`.
@@ -117,6 +144,8 @@ impl Default for Pose {
             worst_volume: None,
             twist_limit: 2.0,
             worst_twist: None,
+            joint_volume: Vec::new(),
+            joint_loops: Vec::new(),
             over_limit_vertices: Vec::new(),
             hint: None,
         }
@@ -145,6 +174,139 @@ fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
 
 fn apply(m: &Matrix, p: [f64; 3]) -> [f64; 3] {
     [0, 1, 2].map(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3])
+}
+
+fn apply_linear(m: &Matrix, v: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|r| m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2])
+}
+
+type Quat = [f64; 4];
+type DualQuat = (Quat, Quat);
+
+fn quat_dot(a: Quat, b: Quat) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+}
+
+fn quat_mul(a: Quat, b: Quat) -> Quat {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ]
+}
+
+fn quat_conj(q: Quat) -> Quat {
+    [q[0], -q[1], -q[2], -q[3]]
+}
+
+fn quat_normalize(q: Quat) -> Quat {
+    let len = quat_dot(q, q).sqrt();
+    if len <= 1e-18 {
+        [1.0, 0.0, 0.0, 0.0]
+    } else {
+        [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
+    }
+}
+
+fn rotate_vec(q: Quat, p: [f64; 3]) -> [f64; 3] {
+    let qv = [q[1], q[2], q[3]];
+    let uv = cross(qv, p);
+    let inner = [
+        uv[0] + q[0] * p[0],
+        uv[1] + q[0] * p[1],
+        uv[2] + q[0] * p[2],
+    ];
+    let delta = cross(qv, inner);
+    [
+        p[0] + 2.0 * delta[0],
+        p[1] + 2.0 * delta[1],
+        p[2] + 2.0 * delta[2],
+    ]
+}
+
+fn matrix_to_quat(m: &Matrix) -> Quat {
+    let trace = m[0][0] + m[1][1] + m[2][2];
+    let raw = if trace > 0.0 {
+        let s = 2.0 * (trace + 1.0).max(0.0).sqrt();
+        [
+            0.25 * s,
+            (m[2][1] - m[1][2]) / s,
+            (m[0][2] - m[2][0]) / s,
+            (m[1][0] - m[0][1]) / s,
+        ]
+    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+        let s = 2.0 * (1.0 + m[0][0] - m[1][1] - m[2][2]).max(1e-18).sqrt();
+        [
+            (m[2][1] - m[1][2]) / s,
+            0.25 * s,
+            (m[0][1] + m[1][0]) / s,
+            (m[0][2] + m[2][0]) / s,
+        ]
+    } else if m[1][1] > m[2][2] {
+        let s = 2.0 * (1.0 + m[1][1] - m[0][0] - m[2][2]).max(1e-18).sqrt();
+        [
+            (m[0][2] - m[2][0]) / s,
+            (m[0][1] + m[1][0]) / s,
+            0.25 * s,
+            (m[1][2] + m[2][1]) / s,
+        ]
+    } else {
+        let s = 2.0 * (1.0 + m[2][2] - m[0][0] - m[1][1]).max(1e-18).sqrt();
+        [
+            (m[1][0] - m[0][1]) / s,
+            (m[0][2] + m[2][0]) / s,
+            (m[1][2] + m[2][1]) / s,
+            0.25 * s,
+        ]
+    };
+    quat_normalize(raw)
+}
+
+fn matrix_to_dual_quat(m: &Matrix) -> DualQuat {
+    let qr = matrix_to_quat(m);
+    let t = [m[0][3], m[1][3], m[2][3]];
+    let qt = [0.0, t[0], t[1], t[2]];
+    let prod = quat_mul(qt, qr);
+    let qd = [0.5 * prod[0], 0.5 * prod[1], 0.5 * prod[2], 0.5 * prod[3]];
+    (qr, qd)
+}
+
+fn apply_dual_quat(dq: DualQuat, p: [f64; 3]) -> [f64; 3] {
+    let (qr, qd) = dq;
+    let rot = rotate_vec(qr, p);
+    let t = quat_mul(qd, quat_conj(qr));
+    [rot[0] + 2.0 * t[1], rot[1] + 2.0 * t[2], rot[2] + 2.0 * t[3]]
+}
+
+fn corrective_weight(shape: &CorrectiveShape, local: &Matrix) -> f64 {
+    let len = length(shape.axis);
+    if len <= 1e-12 || !shape.trigger_deg.is_finite() || shape.trigger_deg.abs() <= 1e-12 {
+        return 0.0;
+    }
+    let axis = [
+        shape.axis[0] / len,
+        shape.axis[1] / len,
+        shape.axis[2] / len,
+    ];
+    let mut q = matrix_to_quat(local);
+    if q[0] < 0.0 {
+        q = [-q[0], -q[1], -q[2], -q[3]];
+    }
+    let proj = q[1] * axis[0] + q[2] * axis[1] + q[3] * axis[2];
+    let angle_deg = (2.0 * proj.atan2(q[0])).to_degrees();
+    let (signed, target) = if shape.trigger_deg < 0.0 {
+        (-angle_deg, -shape.trigger_deg)
+    } else {
+        (angle_deg, shape.trigger_deg)
+    };
+    let falloff = shape.falloff_deg.abs();
+    if falloff <= 1e-12 {
+        return if signed >= target - 1e-9 { 1.0 } else { 0.0 };
+    }
+    let start = target - falloff;
+    let u = ((signed - start) / falloff).clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
 }
 
 /// Rotation by euler degrees (X first), about `pivot`.
@@ -243,9 +405,11 @@ fn skinning_local(bones: &[Bone], locals: &BTreeMap<&str, Matrix>) -> BTreeMap<S
     out
 }
 
-/// The skinning matrix of every bone for `rotations` (bone name to euler degrees).
-fn skinning(bones: &[Bone], rotations: &BTreeMap<&str, [f64; 3]>) -> BTreeMap<String, Matrix> {
-    let locals: BTreeMap<&str, Matrix> = rotations
+fn local_matrices<'a>(
+    bones: &[Bone],
+    rotations: &BTreeMap<&'a str, [f64; 3]>,
+) -> BTreeMap<&'a str, Matrix> {
+    rotations
         .iter()
         .map(|(&name, &degrees)| {
             let pivot = bones
@@ -254,8 +418,7 @@ fn skinning(bones: &[Bone], rotations: &BTreeMap<&str, [f64; 3]>) -> BTreeMap<St
                 .map_or([0.0; 3], |b| b.position);
             (name, about(degrees, pivot))
         })
-        .collect();
-    skinning_local(bones, &locals)
+        .collect()
 }
 
 fn distance_to_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -587,9 +750,15 @@ pub fn sampled_poses(model: &Model) -> Vec<(String, BTreeMap<u64, [f64; 3]>)> {
                 let mut degrees = [0.0; 3];
                 degrees[axis] = sign * STRESS_DEGREES / 2.0;
                 let rotations = BTreeMap::from([(bone.name.as_str(), degrees)]);
-                let matrices = skinning(&model.bones, &rotations);
-                let name = format!("{}{}{}", bone.name, if sign > 0.0 { "+" } else { "-" }, ["x", "y", "z"][axis]);
-                out.push((name, posed_vertices(model, &matrices)));
+                let locals = local_matrices(&model.bones, &rotations);
+                let matrices = skinning_local(&model.bones, &locals);
+                let name = format!(
+                    "{}{}{}",
+                    bone.name,
+                    if sign > 0.0 { "+" } else { "-" },
+                    ["x", "y", "z"][axis]
+                );
+                out.push((name, posed_vertices(model, &matrices, &locals)));
             }
         }
     }
@@ -598,6 +767,10 @@ pub fn sampled_poses(model: &Model) -> Vec<(String, BTreeMap<u64, [f64; 3]>)> {
 
 /// As [`stress`], with limits for volume loss and a 180-degree twist about each bone.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "stress test loops over poses, edges, volume, twists, and joint loops together"
+)]
 pub fn stress_limits(model: &Model, limit: f64, volume_limit: f64, twist_limit: f64) -> Pose {
     let mut out = Pose {
         limit,
@@ -606,6 +779,7 @@ pub fn stress_limits(model: &Model, limit: f64, volume_limit: f64, twist_limit: 
         ..Pose::default()
     };
     if model.bones.is_empty() || model.weights.is_empty() {
+        out.joint_loops = check_joint_loops(model);
         return out;
     }
     let edges: BTreeSet<(u64, u64)> = model
@@ -620,7 +794,9 @@ pub fn stress_limits(model: &Model, limit: f64, volume_limit: f64, twist_limit: 
         .collect();
     let mut worst: BTreeMap<&str, EdgeStretch> = BTreeMap::new();
     let mut vert_worst: BTreeMap<u64, f64> = BTreeMap::new();
+    let mut bone_vol: BTreeMap<String, f64> = BTreeMap::new();
     for bone in model.bones.iter().filter(|b| b.parent.is_some()) {
+        bone_vol.insert(bone.name.clone(), 1.0);
         for axis in 0..3 {
             for sign in [1.0, -1.0] {
                 let mut degrees = [0.0; 3];
@@ -631,10 +807,17 @@ pub fn stress_limits(model: &Model, limit: f64, volume_limit: f64, twist_limit: 
                     ["x", "y", "z"][axis]
                 );
                 let rotations = BTreeMap::from([(bone.name.as_str(), degrees)]);
-                let matrices = skinning(&model.bones, &rotations);
-                let posed = posed_vertices(model, &matrices);
+                let locals = local_matrices(&model.bones, &rotations);
+                let matrices = skinning_local(&model.bones, &locals);
+                let posed = posed_vertices(model, &matrices, &locals);
                 out.poses += 1;
-                record_volume(&mut out, model, &posed, &bone.name, &pose_name);
+                if let Some(ratio) = record_volume(&mut out, model, &posed, &bone.name, &pose_name)
+                {
+                    let entry = bone_vol.entry(bone.name.clone()).or_insert(1.0);
+                    if ratio < *entry {
+                        *entry = ratio;
+                    }
+                }
                 for &(a, b) in &edges {
                     let (rest, now) = (
                         length(sub(model.vertices[&a], model.vertices[&b])),
@@ -681,7 +864,19 @@ pub fn stress_limits(model: &Model, limit: f64, volume_limit: f64, twist_limit: 
     let mut list: Vec<EdgeStretch> = worst.into_values().collect();
     list.sort_by(|a, b| b.ratio.total_cmp(&a.ratio).then(a.bone.cmp(&b.bone)));
     out.worst_per_bone = list;
-    record_twists(model, &mut out);
+    let twist_retentions = record_twists(model, &mut out);
+    out.joint_volume = bone_vol
+        .into_iter()
+        .map(|(bone, volume_retention)| {
+            let twist_retention = twist_retentions.get(&bone).copied();
+            JointVolume {
+                bone,
+                volume_retention,
+                twist_retention,
+            }
+        })
+        .collect();
+    out.joint_loops = check_joint_loops(model);
     let mut verts: Vec<(u64, f64)> = vert_worst.into_iter().collect();
     verts.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     out.over_limit_vertices = verts.into_iter().map(|(vertex, _)| vertex).collect();
@@ -718,12 +913,12 @@ fn record_volume(
     posed: &BTreeMap<u64, [f64; 3]>,
     bone: &str,
     pose: &str,
-) {
+) -> Option<f64> {
     if out.volume_rest == 0.0 && out.worst_volume.is_none() {
         out.volume_rest = signed_volume(&model.faces, &model.vertices);
     }
     if out.volume_rest <= 1e-12 {
-        return;
+        return None;
     }
     let ratio = signed_volume(&model.faces, posed) / out.volume_rest;
     if out.worst_volume.as_ref().is_none_or(|w| {
@@ -735,6 +930,7 @@ fn record_volume(
             ratio,
         });
     }
+    Some(ratio)
 }
 
 fn bone_axis(bone: &Bone, bones: &[Bone]) -> [f64; 3] {
@@ -808,7 +1004,8 @@ fn mean_radius(
     (n >= 3).then_some(sum / count(n))
 }
 
-fn record_twists(model: &Model, out: &mut Pose) {
+fn record_twists(model: &Model, out: &mut Pose) -> BTreeMap<String, f64> {
+    let mut retentions = BTreeMap::new();
     for bone in model.bones.iter().filter(|b| b.parent.is_some()) {
         let ring = joint_vertices(model, &bone.name);
         let axis = bone_axis(bone, &model.bones);
@@ -819,10 +1016,11 @@ fn record_twists(model: &Model, out: &mut Pose) {
             continue;
         }
         let locals = BTreeMap::from([(bone.name.as_str(), about_axis(180.0, axis, bone.position))]);
-        let posed = posed_vertices(model, &skinning_local(&model.bones, &locals));
+        let posed = posed_vertices(model, &skinning_local(&model.bones, &locals), &locals);
         let Some(now) = mean_radius(&ring, &posed, bone.position, axis) else {
             continue;
         };
+        retentions.insert(bone.name.clone(), now / rest);
         let ratio = if now > 1e-12 {
             rest / now
         } else {
@@ -840,34 +1038,317 @@ fn record_twists(model: &Model, out: &mut Pose) {
             });
         }
     }
+    retentions
 }
 
-fn posed_vertices(model: &Model, matrices: &BTreeMap<String, Matrix>) -> BTreeMap<u64, [f64; 3]> {
+/// Count circumferential supporting edge loops around each parented bend joint.
+#[must_use]
+pub fn check_joint_loops(model: &Model) -> Vec<JointLoop> {
+    if model.bones.is_empty() || model.faces.is_empty() {
+        return Vec::new();
+    }
+    let mut edges: BTreeSet<(u64, u64)> = BTreeSet::new();
+    for corners in model.faces.values() {
+        for i in 0..corners.len() {
+            let a = corners[i];
+            let b = corners[(i + 1) % corners.len()];
+            if a != b && model.vertices.contains_key(&a) && model.vertices.contains_key(&b) {
+                edges.insert((a.min(b), a.max(b)));
+            }
+        }
+    }
     model
+        .bones
+        .iter()
+        .filter(|b| b.parent.is_some())
+        .map(|bone| {
+            let loops = count_loops_for_bone(model, bone, &edges);
+            JointLoop {
+                bone: bone.name.clone(),
+                loops,
+                adequate: loops >= 3,
+            }
+        })
+        .collect()
+}
+
+fn count_loops_for_bone(model: &Model, bone: &Bone, edges: &BTreeSet<(u64, u64)>) -> usize {
+    let axis_raw = bone_axis(bone, &model.bones);
+    let axis_len = length(axis_raw);
+    let axis = if axis_len > 1e-12 {
+        [
+            axis_raw[0] / axis_len,
+            axis_raw[1] / axis_len,
+            axis_raw[2] / axis_len,
+        ]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let parent_len = bone
+        .parent
+        .as_deref()
+        .and_then(|p| model.bones.iter().find(|b| b.name == p))
+        .map_or(0.0, |p| length(sub(bone.position, p.position)));
+    let span = if axis_len > 1e-9 && parent_len > 1e-9 {
+        axis_len.min(parent_len)
+    } else {
+        axis_len.max(parent_len).max(1e-3)
+    };
+    let has_weights = !model.weights.is_empty();
+    let parent_name = bone.parent.as_deref().unwrap_or("");
+    let belongs = |vid: u64| -> bool {
+        !has_weights
+            || model.weights.get(&vid).is_some_and(|list| {
+                list.iter()
+                    .any(|i| (i.bone == bone.name || i.bone == parent_name) && i.weight > 0.01)
+            })
+    };
+    let radii: Vec<f64> = model
+        .vertices
+        .iter()
+        .filter(|(&vid, &pos)| {
+            belongs(vid) && dot(sub(pos, bone.position), axis).abs() <= 0.45 * span
+        })
+        .map(|(_, &pos)| distance_to_line(pos, bone.position, axis))
+        .collect();
+    let local_r = median(radii);
+    let half_band = if local_r > 1e-9 {
+        (local_r * 1.25).clamp(0.15 * span, 0.45 * span)
+    } else {
+        0.25 * span
+    };
+    let max_r = if local_r > 1e-9 {
+        local_r * 2.5 + 1e-6
+    } else {
+        f64::INFINITY
+    };
+    let zone: BTreeSet<u64> = model
+        .vertices
+        .iter()
+        .filter_map(|(&vid, &pos)| {
+            if !belongs(vid) {
+                return None;
+            }
+            let along = dot(sub(pos, bone.position), axis).abs();
+            let radial = distance_to_line(pos, bone.position, axis);
+            (along <= half_band && radial <= max_r).then_some(vid)
+        })
+        .collect();
+    let mut adj: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for &(a, b) in edges {
+        if !zone.contains(&a) || !zone.contains(&b) {
+            continue;
+        }
+        let dir = sub(model.vertices[&b], model.vertices[&a]);
+        let len = length(dir);
+        if len > 1e-12 && (dot(dir, axis) / len).abs() < 0.35 {
+            adj.entry(a).or_default().push(b);
+            adj.entry(b).or_default().push(a);
+        }
+    }
+    count_loop_components(&adj)
+}
+
+fn count_loop_components(adj: &BTreeMap<u64, Vec<u64>>) -> usize {
+    let mut visited: BTreeSet<u64> = BTreeSet::new();
+    let mut loops = 0usize;
+    for &start in adj.keys() {
+        if !visited.insert(start) {
+            continue;
+        }
+        let mut stack = vec![start];
+        let mut size = 0usize;
+        while let Some(u) = stack.pop() {
+            size += 1;
+            if let Some(nbs) = adj.get(&u) {
+                for &v in nbs {
+                    if visited.insert(v) {
+                        stack.push(v);
+                    }
+                }
+            }
+        }
+        if size >= 3 {
+            loops += 1;
+        }
+    }
+    loops
+}
+
+fn skin_vertex_lbs(
+    rest: [f64; 3],
+    list: &[crate::model::Influence],
+    total: f64,
+    matrices: &BTreeMap<String, Matrix>,
+) -> [f64; 3] {
+    let mut sum = [0.0; 3];
+    for influence in list {
+        if influence.weight <= 0.0 {
+            continue;
+        }
+        if let Some(m) = matrices.get(&influence.bone) {
+            let p = apply(m, rest);
+            let w = influence.weight / total;
+            for k in 0..3 {
+                sum[k] += p[k] * w;
+            }
+        }
+    }
+    sum
+}
+
+fn skin_vertex_dqs(
+    rest: [f64; 3],
+    list: &[crate::model::Influence],
+    total: f64,
+    pivot_qr: Quat,
+    dqs: &BTreeMap<&str, DualQuat>,
+    matrices: &BTreeMap<String, Matrix>,
+) -> [f64; 3] {
+    let mut sum_r = [0.0; 4];
+    let mut sum_d = [0.0; 4];
+    for influence in list {
+        if influence.weight <= 0.0 {
+            continue;
+        }
+        let Some(&(qr, qd)) = dqs.get(influence.bone.as_str()) else {
+            continue;
+        };
+        let sign = if quat_dot(qr, pivot_qr) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let w = sign * (influence.weight / total);
+        for k in 0..4 {
+            sum_r[k] += w * qr[k];
+            sum_d[k] += w * qd[k];
+        }
+    }
+    let norm = quat_dot(sum_r, sum_r).sqrt();
+    if norm <= 1e-18 {
+        return skin_vertex_lbs(rest, list, total, matrices);
+    }
+    let qr = [
+        sum_r[0] / norm,
+        sum_r[1] / norm,
+        sum_r[2] / norm,
+        sum_r[3] / norm,
+    ];
+    let qd_raw = [
+        sum_d[0] / norm,
+        sum_d[1] / norm,
+        sum_d[2] / norm,
+        sum_d[3] / norm,
+    ];
+    let proj = quat_dot(qr, qd_raw);
+    let qd = [
+        qd_raw[0] - proj * qr[0],
+        qd_raw[1] - proj * qr[1],
+        qd_raw[2] - proj * qr[2],
+        qd_raw[3] - proj * qr[3],
+    ];
+    apply_dual_quat((qr, qd), rest)
+}
+
+fn apply_correctives(
+    model: &Model,
+    matrices: &BTreeMap<String, Matrix>,
+    locals: &BTreeMap<&str, Matrix>,
+    posed: &mut BTreeMap<u64, [f64; 3]>,
+) {
+    for shape in &model.correctives {
+        let local = locals.get(shape.bone.as_str()).copied().unwrap_or(IDENTITY);
+        let weight = corrective_weight(shape, &local);
+        if weight <= 1e-12 {
+            continue;
+        }
+        let parent_m = model
+            .bones
+            .iter()
+            .find(|b| b.name == shape.bone)
+            .and_then(|b| b.parent.as_deref())
+            .and_then(|p| matrices.get(p))
+            .copied()
+            .unwrap_or(IDENTITY);
+        for (&vid, &delta) in &shape.deltas {
+            if let Some(pos) = posed.get_mut(&vid) {
+                let offset = apply_linear(&parent_m, delta);
+                for k in 0..3 {
+                    pos[k] += weight * offset[k];
+                }
+            }
+        }
+    }
+}
+
+fn posed_vertices(
+    model: &Model,
+    matrices: &BTreeMap<String, Matrix>,
+    locals: &BTreeMap<&str, Matrix>,
+) -> BTreeMap<u64, [f64; 3]> {
+    let blend_by_bone: BTreeMap<&str, f64> = model
+        .bones
+        .iter()
+        .map(|b| (b.name.as_str(), b.dqs_blend.clamp(0.0, 1.0)))
+        .collect();
+    let dqs: BTreeMap<&str, DualQuat> = matrices
+        .iter()
+        .map(|(name, m)| (name.as_str(), matrix_to_dual_quat(m)))
+        .collect();
+    let mut posed: BTreeMap<u64, [f64; 3]> = model
         .vertices
         .iter()
         .map(|(&id, &rest)| {
             let list = model.weights.get(&id).map_or(&[][..], Vec::as_slice);
-            let total: f64 = list
-                .iter()
-                .filter(|i| matrices.contains_key(&i.bone))
-                .map(|i| i.weight)
-                .sum();
+            let mut total = 0.0;
+            let mut alpha_num = 0.0;
+            let mut pivot: Option<(f64, Quat)> = None;
+            for influence in list {
+                if influence.weight <= 0.0 {
+                    continue;
+                }
+                let Some(&dq) = dqs.get(influence.bone.as_str()) else {
+                    continue;
+                };
+                total += influence.weight;
+                let blend = blend_by_bone
+                    .get(influence.bone.as_str())
+                    .copied()
+                    .unwrap_or(1.0);
+                alpha_num += influence.weight * blend;
+                if pivot.is_none_or(|(best, _)| influence.weight > best) {
+                    pivot = Some((influence.weight, dq.0));
+                }
+            }
             if total <= 0.0 {
                 return (id, rest);
             }
-            let mut sum = [0.0; 3];
-            for influence in list {
-                if let Some(m) = matrices.get(&influence.bone) {
-                    let p = apply(m, rest);
-                    for k in 0..3 {
-                        sum[k] += p[k] * influence.weight / total;
-                    }
-                }
+            let alpha = (alpha_num / total).clamp(0.0, 1.0);
+            if alpha <= 1e-12 {
+                return (id, skin_vertex_lbs(rest, list, total, matrices));
             }
-            (id, sum)
+            let pivot_qr = pivot.map_or([1.0, 0.0, 0.0, 0.0], |(_, q)| q);
+            let p_dqs = skin_vertex_dqs(rest, list, total, pivot_qr, &dqs, matrices);
+            if alpha >= 1.0 - 1e-12 {
+                (id, p_dqs)
+            } else {
+                let p_lbs = skin_vertex_lbs(rest, list, total, matrices);
+                (
+                    id,
+                    [
+                        p_lbs[0] * (1.0 - alpha) + p_dqs[0] * alpha,
+                        p_lbs[1] * (1.0 - alpha) + p_dqs[1] * alpha,
+                        p_lbs[2] * (1.0 - alpha) + p_dqs[2] * alpha,
+                    ],
+                )
+            }
         })
-        .collect()
+        .collect();
+    if !model.correctives.is_empty() {
+        apply_correctives(model, matrices, locals, &mut posed);
+    }
+    posed
 }
 
 /// A bone after a pose: its rest head and tail, transformed.
@@ -888,7 +1369,8 @@ pub struct SkinPose {
 /// about the rest pivot), as the pose check and mesh-workbench.
 #[must_use]
 pub fn skin_pose(model: &Model, rotations: &BTreeMap<&str, [f64; 3]>) -> SkinPose {
-    let matrices = skinning(&model.bones, rotations);
+    let locals = local_matrices(&model.bones, rotations);
+    let matrices = skinning_local(&model.bones, &locals);
     let bones = model
         .bones
         .iter()
@@ -900,7 +1382,7 @@ pub fn skin_pose(model: &Model, rotations: &BTreeMap<&str, [f64; 3]>) -> SkinPos
         })
         .collect();
     SkinPose {
-        vertices: posed_vertices(model, &matrices),
+        vertices: posed_vertices(model, &matrices, &locals),
         bones,
     }
 }

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use genos_json::{array, encode, float, object, parse, string, Value};
-use genos_meshcheck::model::{Bone, Influence, Object};
+use genos_meshcheck::model::{Bone, CorrectiveShape, Influence, Object};
 
 use crate::group_mirror::{LiveMirror, Mirror};
 use crate::layers::Slot;
@@ -432,6 +432,7 @@ fn model_value(m: &genos_meshcheck::Model) -> Value {
                             ("parent", optional(b.parent.as_deref())),
                             ("position", floats(&b.position)),
                             ("tail", b.tail.map_or(Value::Null, |t| floats(&t))),
+                            ("dqs_blend", float(b.dqs_blend)),
                         ])
                     })
                     .collect(),
@@ -450,6 +451,24 @@ fn model_value(m: &genos_meshcheck::Model) -> Value {
                                     .map(|i| array(vec![string(i.bone.clone()), float(i.weight)]))
                                     .collect(),
                             ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "correctives",
+            array(
+                m.correctives
+                    .iter()
+                    .map(|c| {
+                        object([
+                            ("name", string(c.name.clone())),
+                            ("bone", string(c.bone.clone())),
+                            ("axis", floats(&c.axis)),
+                            ("trigger_deg", float(c.trigger_deg)),
+                            ("falloff_deg", float(c.falloff_deg)),
+                            ("deltas", point_list(&c.deltas)),
                         ])
                     })
                     .collect(),
@@ -579,6 +598,10 @@ fn model_from(value: &Value, m: &mut genos_meshcheck::Model) -> Result<(), Strin
         );
     }
     for b in list(value, "bones")? {
+        let dqs_blend = match b.get("dqs_blend") {
+            None | Some(Value::Null) => 1.0,
+            Some(v) => number(v)?.clamp(0.0, 1.0),
+        };
         m.bones.push(Bone {
             name: text(b, "name")?,
             parent: maybe_text(b, "parent"),
@@ -587,6 +610,7 @@ fn model_from(value: &Value, m: &mut genos_meshcheck::Model) -> Result<(), Strin
                 None | Some(Value::Null) => None,
                 Some(t) => Some(three(t)?),
             },
+            dqs_blend,
         });
     }
     for w in list(value, "weights")? {
@@ -604,6 +628,20 @@ fn model_from(value: &Value, m: &mut genos_meshcheck::Model) -> Result<(), Strin
             })
             .collect::<Result<_, String>>()?;
         m.weights.insert(whole(&r[0])?, influences);
+    }
+    if value.get("correctives").is_some() {
+        for c in list(value, "correctives")? {
+            m.correctives.push(CorrectiveShape {
+                name: text(c, "name")?,
+                bone: text(c, "bone")?,
+                axis: three(c.get("axis").ok_or("a corrective shape has an axis")?)?,
+                trigger_deg: number(c.get("trigger_deg").ok_or("a corrective shape has trigger_deg")?)?,
+                falloff_deg: c
+                    .get("falloff_deg")
+                    .map_or(Ok(0.0), number)?,
+                deltas: points(c, "deltas")?,
+            });
+        }
     }
     Ok(())
 }

@@ -16,6 +16,31 @@ pub struct Bone {
     pub parent: Option<String>,
     pub position: [f64; 3],
     pub tail: Option<[f64; 3]>,
+    /// Blend between linear blend skinning (0.0) and dual quaternion skinning (1.0).
+    pub dqs_blend: f64,
+}
+
+impl Default for Bone {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            parent: None,
+            position: [0.0; 3],
+            tail: None,
+            dqs_blend: 1.0,
+        }
+    }
+}
+
+/// A pose-space corrective blendshape driven by one bone's local rotation about an axis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CorrectiveShape {
+    pub name: String,
+    pub bone: String,
+    pub axis: [f64; 3],
+    pub trigger_deg: f64,
+    pub falloff_deg: f64,
+    pub deltas: BTreeMap<u64, [f64; 3]>,
 }
 
 /// How much one bone pulls one vertex.
@@ -42,6 +67,7 @@ pub struct Model {
     pub objects: BTreeMap<u64, Object>,
     pub bones: Vec<Bone>,
     pub weights: BTreeMap<u64, Vec<Influence>>,
+    pub correctives: Vec<CorrectiveShape>,
 }
 
 /// Read `project.json` text.
@@ -85,6 +111,13 @@ pub fn parse(text: &str) -> Result<Model, String> {
     }
     if let Some(rig) = mesh.get("rig") {
         for bone in rig.get("bones").and_then(Value::as_array).unwrap_or(&[]) {
+            let dqs_blend = match bone.get("dqs_blend") {
+                None | Some(Value::Null) => 1.0,
+                Some(v) => v
+                    .as_f64()
+                    .ok_or("dqs_blend is a number")?
+                    .clamp(0.0, 1.0),
+            };
             model.bones.push(Bone {
                 name: bone
                     .get("name")
@@ -97,6 +130,7 @@ pub fn parse(text: &str) -> Result<Model, String> {
                     .map(str::to_owned),
                 position: point(bone.get("position").ok_or("a bone has a position")?)?,
                 tail: bone.get("tail").map(point).transpose()?,
+                dqs_blend,
             });
         }
         for (vertex, list) in object_pairs(rig.get("weights")) {
@@ -116,8 +150,100 @@ pub fn parse(text: &str) -> Result<Model, String> {
             }
             model.weights.insert(key(vertex)?, influences);
         }
+        parse_correctives(rig.get("correctives"), &mut model.correctives)?;
+    }
+    if model.correctives.is_empty() {
+        parse_correctives(mesh.get("correctives"), &mut model.correctives)?;
     }
     Ok(model)
+}
+
+fn parse_axis(value: &Value) -> Result<[f64; 3], String> {
+    if let Some(idx) = value.as_u64() {
+        return match idx {
+            0 => Ok([1.0, 0.0, 0.0]),
+            1 => Ok([0.0, 1.0, 0.0]),
+            2 => Ok([0.0, 0.0, 1.0]),
+            _ => Err("axis index is 0, 1 or 2".into()),
+        };
+    }
+    if let Some(name) = value.as_str() {
+        return match name {
+            "x" | "+x" | "X" | "+X" => Ok([1.0, 0.0, 0.0]),
+            "-x" | "-X" => Ok([-1.0, 0.0, 0.0]),
+            "y" | "+y" | "Y" | "+Y" => Ok([0.0, 1.0, 0.0]),
+            "-y" | "-Y" => Ok([0.0, -1.0, 0.0]),
+            "z" | "+z" | "Z" | "+Z" => Ok([0.0, 0.0, 1.0]),
+            "-z" | "-Z" => Ok([0.0, 0.0, -1.0]),
+            _ => Err(format!("unknown axis {name:?}")),
+        };
+    }
+    point(value)
+}
+
+fn parse_correctives(
+    value: Option<&Value>,
+    out: &mut Vec<CorrectiveShape>,
+) -> Result<(), String> {
+    let Some(list) = value.and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for item in list {
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or("a corrective shape has a name")?
+            .to_owned();
+        let bone = item
+            .get("bone")
+            .and_then(Value::as_str)
+            .ok_or("a corrective shape has a bone")?
+            .to_owned();
+        let axis_val = item
+            .get("axis")
+            .or_else(|| item.get("axis_index"))
+            .ok_or("a corrective shape has an axis")?;
+        let axis = parse_axis(axis_val)?;
+        let trigger_deg = item
+            .get("trigger_deg")
+            .and_then(Value::as_f64)
+            .ok_or("a corrective shape has trigger_deg")?;
+        let falloff_deg = item
+            .get("falloff_deg")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| trigger_deg.abs() * 0.5);
+        let mut deltas = BTreeMap::new();
+        if let Some(raw_deltas) = item.get("deltas") {
+            if let Some(arr) = raw_deltas.as_array() {
+                for row in arr {
+                    let cols = row
+                        .as_array()
+                        .filter(|c| c.len() == 4)
+                        .ok_or("a delta entry is [vertex, dx, dy, dz]")?;
+                    let id = cols[0].as_u64().ok_or("expected a vertex id")?;
+                    let d = [
+                        cols[1].as_f64().ok_or("expected a number")?,
+                        cols[2].as_f64().ok_or("expected a number")?,
+                        cols[3].as_f64().ok_or("expected a number")?,
+                    ];
+                    deltas.insert(id, d);
+                }
+            } else {
+                for (vid, delta) in object_pairs(Some(raw_deltas)) {
+                    deltas.insert(key(vid)?, point(delta)?);
+                }
+            }
+        }
+        out.push(CorrectiveShape {
+            name,
+            bone,
+            axis,
+            trigger_deg,
+            falloff_deg,
+            deltas,
+        });
+    }
+    Ok(())
 }
 
 /// Read a workspace directory (its `project.json`) or a `project.json` file.

@@ -187,6 +187,7 @@ impl Evaluation {
             ("uv", json::uv(&self.report.uv)),
             ("skin", json::skin(&self.report.skin)),
             ("pose", json::pose(&self.report.pose)),
+            ("joint_loops", json::joint_loops(&self.report.pose.joint_loops)),
             ("budget", json::budget(&self.report.budget)),
             ("fit", fit_json(&self.fit)),
             (

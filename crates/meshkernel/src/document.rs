@@ -21,6 +21,7 @@ mod groups;
 mod inspect;
 mod parts;
 mod retopo;
+mod rig;
 mod sculpt;
 mod select;
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
@@ -356,6 +357,9 @@ fn subdivide_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     reason = "each arm is one command in a dispatch table"
 )]
 fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
+    if let Some(reply) = rig::run(mesh, name, command)? {
+        return Ok(Some(reply));
+    }
     if let Some(reply) = run_clips(mesh, name, command)? {
         return Ok(Some(reply));
     }
@@ -524,92 +528,6 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
                     uv_measure(mesh, number(command, "texture_size", 1024.0)?),
                 ),
             ])
-        }
-        "add_bone" => {
-            only(command, &["command", "name", "parent", "position", "tail"])?;
-            let name = command
-                .get("name")
-                .and_then(Value::as_str)
-                .ok_or("add_bone needs name")?;
-            let tail = if command.get("tail").is_some() {
-                Some(vec3(command, "tail", [0.0; 3])?)
-            } else {
-                None
-            };
-            mesh.add_bone(
-                name,
-                command.get("parent").and_then(Value::as_str),
-                vec3(command, "position", [0.0; 3])?,
-                tail,
-            )?;
-            object([("bones", size(mesh.model.bones.len()))])
-        }
-        "set_bone_parent" => {
-            only(command, &["command", "name", "parent"])?;
-            let name = text(command, "name")?;
-            let parent = match command.get("parent") {
-                None | Some(Value::Null) => None,
-                Some(p) => Some(p.as_str().ok_or("parent is a bone name, or null for a root")?),
-            };
-            mesh.set_bone_parent(name, parent)?;
-            object([("name", string(name.to_owned())), ("parent", parent.map_or(Value::Null, |p| string(p.to_owned())))])
-        }
-        "move_bone" => {
-            only(command, &["command", "name", "position", "tail"])?;
-            let name = text(command, "name")?;
-            let position = vec3(command, "position", [0.0; 3])?;
-            let tail = if command.get("tail").is_some() {
-                Some(vec3(command, "tail", [0.0; 3])?)
-            } else {
-                None
-            };
-            mesh.move_bone(name, position, tail)?;
-            object([("name", string(name.to_owned()))])
-        }
-        "set_weights" => {
-            only(command, &["command", "vertices", "weights"])?;
-            let pairs = command
-                .get("weights")
-                .and_then(Value::as_array)
-                .ok_or("weights is a list of {bone, weight}")?;
-            let list: Vec<(String, f64)> = pairs
-                .iter()
-                .map(|p| {
-                    Some((
-                        p.get("bone")?.as_str()?.to_owned(),
-                        p.get("weight")?.as_f64()?,
-                    ))
-                })
-                .collect::<Option<_>>()
-                .ok_or("each weight is {bone, weight}")?;
-            let vertices = if command.get("vertices").is_some() {
-                ids(command, "vertices")?
-            } else {
-                mesh.selection.vertices.iter().copied().collect()
-            };
-            if vertices.is_empty() {
-                return Err("set_weights needs vertices, or a selection".into());
-            }
-            mesh.set_weights(&vertices, &list)?;
-            object([("vertices", size(vertices.len()))])
-        }
-        "transfer_weights" => {
-            only(command, &["command", "from", "to"])?;
-            let given = mesh.transfer_weights(text(command, "from")?, text(command, "to")?)?;
-            object([("weighted", size(given))])
-        }
-        "auto_weights" => {
-            only(command, &["command", "vertices", "count"])?;
-            let vertices = if command.get("vertices").is_some() {
-                ids(command, "vertices")?
-            } else {
-                Vec::new()
-            };
-            let done = mesh.auto_weights(
-                &vertices,
-                usize::try_from(count(command, "count", 2)?).unwrap_or(0),
-            )?;
-            object([("weighted", size(done))])
         }
         _ => return Ok(None),
     }))
