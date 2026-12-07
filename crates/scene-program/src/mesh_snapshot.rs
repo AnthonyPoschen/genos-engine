@@ -679,8 +679,14 @@ mod tests {
         assert!(snapshot.texture.is_none() && snapshot.face_uvs.is_empty(), "no texture set");
         let rest = view_pose(name, "turn", 0.0).expect("rest");
         let turned = view_pose(name, "turn", 0.5).expect("turned");
-        assert_eq!(turned.positions.len(), snapshot.positions.len());
-        assert_ne!(rest.positions, turned.positions, "half way through the clip the box has turned");
+        assert_eq!(turned.bone_dual_quats.len(), snapshot.bones.len());
+        assert_ne!(rest.bone_dual_quats, turned.bone_dual_quats, "half way through the clip the bone palette has turned");
+        let mut rest_pos = Vec::new();
+        let mut turned_pos = Vec::new();
+        MeshSnapshot::skin_positions_cpu(&snapshot.positions, &snapshot.skin_influences, &rest.bone_dual_quats, &mut rest_pos);
+        MeshSnapshot::skin_positions_cpu(&snapshot.positions, &snapshot.skin_influences, &turned.bone_dual_quats, &mut turned_pos);
+        assert_eq!(turned_pos.len(), snapshot.positions.len());
+        assert_ne!(rest_pos, turned_pos, "half way through the clip the box has turned");
         assert!(view_pose(name, "jump", 0.0).is_err());
         let dir = std::env::temp_dir().join("genos-snapshot-open");
         std::fs::create_dir_all(&dir).expect("dir");
