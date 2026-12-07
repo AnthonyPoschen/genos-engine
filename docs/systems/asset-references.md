@@ -9,6 +9,8 @@ An agent or a person can see, for each asset, the assets it uses and the assets 
 ## Intent
 
 - A reference is a path plus an asset key. The path is primary. The key finds the file after a move.
+- Every asset's key is on its line in `asset-registry.jsonl` at the project root, with its content hash, size, and created and updated times. No file beside an asset holds a key. A document this engine writes also holds its own key.
+- A file the registry cannot match is flagged with what the registry last knew, for an agent to trace in git history or a person to name. Nothing guesses.
 - `AssetId` (the content hash) stays the cook, cache, and network id. A reference never names it.
 - Each asset kind declares its references in one function (`crates/assets/src/extract.rs`). The index, the checks, the MCP commands, the CLI, and the Inspector read that one function.
 - Each reference has a `field`, so the reader sees why the reference exists.
@@ -18,13 +20,14 @@ An agent or a person can see, for each asset, the assets it uses and the assets 
 ## Code
 
 - `crates/assets` (`genos-assets`):
-  - `key.rs`: the asset key, the `"key"` field of a JSON document, and the `.gkey` sidecar.
+  - `key.rs`: the asset key and the `"key"` field of a JSON document.
+  - `registry.rs`: `asset-registry.jsonl`, `sync` (add, change, move by key or content, lost, prune), `content_hash` (a Git LFS pointer hashes as its object), `timestamp`.
   - `reference.rs`: `AssetRef` (path and key) and `Edge` (a reference with its field and the kinds it takes).
   - `extract.rs`: the reference function per kind: mesh document, skeleton, skin clip, clip set, scene, script (weak), text material, glTF.
-  - `index.rs`: `Index::build`, `resolve`, `uses`, `used_by`, `reach`, `check`, `actions`, `ensure_key`, `fix`.
+  - `index.rs`: `Index::build`, `resolve`, `uses`, `used_by`, `reach`, `check`, `actions`, `ensure_key`, `sync`, `forget`, `fix`.
   - `anim.rs`: `Skeleton`, `SkinClip`, `ClipSet`, `Action`, `Variant`, `resolve`, `own_layer`, `pick`.
   - `report.rs`: the JSON replies and text lines the MCP commands and the CLI share.
-  - `bin/genos-assets.rs`: `refs`, `check`, `actions`, `key`.
+  - `bin/genos-assets.rs`: `refs`, `check`, `actions`, `key`, `sync`, `forget`.
 - `crates/meshkernel`: `layers.rs` (`Slot`, `SlotOption`, `Target`), `links.rs` (`Links`: key, skeleton, clip sets, own actions, texture key; `repair_refs`; the link commands), `save.rs` (the saved form).
 - `crates/scene-program/src/asset_tools.rs`: `editor_asset_refs`, `editor_asset_check`, `editor_asset_actions`.
 - `crates/editor-dock/src/window/assets_pane.rs`: the Inspector's **Key**, **Uses** and **Used by** rows; `selection.rs`: `AssetKind::Asset` opens a row by selecting its asset.
@@ -38,9 +41,15 @@ An agent or a person can see, for each asset, the assets it uses and the assets 
 | `genos-skin-clip` | `key`, `skeleton`, `duration`, `tracks` [`bone`, `keys`] |
 | `genos-clip-set` | `key`, `skeleton`, `actions` [`name`, `mode`, `variants` [`name`, `clip`, `weight`, `tags`]] |
 | `genos-mesh-document` | top level: `key`, `skeleton`, `clip_sets`, `actions` (variants take `clip` or `own`); `mesh.texture`: a reference or a path; `mesh.slots` [`name`, `order`, `optional`, `default`, `options` [`name`, `parts` \| `mesh` \| `material`, `clip_sets`]] |
-| any other file | `<file>.gkey`, or `<folder>/asset.gkey`: `key <16 hex digits>` |
+| `asset-registry.jsonl` | line 1 `{"format":"genos-asset-registry","version":1}`; then one line per asset under `assets/` and `debug/scenes/`, sorted by path: `key`, `path`, `sha256`, `bytes`, `created`, `updated` |
 
 A reference in JSON is `{"path", "key"}`. A plain string is a path with no key.
+
+## Working with the registry
+
+- After adding, moving or editing assets, run `genos-assets sync` and commit `asset-registry.jsonl` with them. It exits 1 when a line is lost.
+- A move with `git mv` needs nothing more: the content hash finds the file, and `sync` moves the line. A document that moved and changed is found by the key it holds.
+- A texture that moved and was repainted in the same change is lost. Find it with the command `asset_lost` prints, then `sync` once it is in place, or `forget` it.
 
 ## Game use
 
@@ -55,8 +64,11 @@ A reference in JSON is `{"path", "key"}`. A plain string is a path with no key.
 | A reference's file is gone, and the key finds it, finds two, or finds none | `ref_moved`, `ref_key_ambiguous`, `ref_missing` in `editor_asset_check` and `genos-assets check` |
 | A file at the path holds another key | `ref_key_mismatch`, with where the key is now |
 | A reference names the wrong kind | `ref_wrong_kind` |
-| A copied file keeps its key | `key_duplicate`; `genos-assets check --fix` |
-| A sidecar left behind by a move | `key_sidecar_orphan` |
+| A copied document keeps its key | `key_duplicate`; `genos-assets check --fix` |
+| A file moved and the registry still has the old path | `registry_moved`; `genos-assets sync` records it |
+| A file moved and changed, or was deleted | `asset_lost`: key, last path, hash, size, last change, and the `git log --name-status -M` command; `genos-assets forget` for a deletion |
+| An asset with no registry line | `asset_unregistered` (note); `genos-assets sync` |
+| The registry file does not parse | `registry_unreadable` |
 | A mesh, its clip sets and their skin clips are on different skeletons | `skeleton_mismatch`, `bone_not_in_skeleton`, `clip_sets_no_skeleton` |
 | An own variant names a clip the mesh does not have | `own_clip_unknown` (the `set_action` command refuses it too) |
 | A slot default that is not an option | `slot_default_unknown`, `slot_no_default` |
@@ -67,7 +79,7 @@ Tunables: `depth` and `weak` on `editor_asset_refs`; `notes` on `editor_asset_ch
 
 ## Cost
 
-`genos-assets check` on this repository takes 1.1 s in a release build and about 5 s in a debug build (measured 8 Dec 2026, this machine). The soldier document (135 MB) is most of it: 0.65 s to parse in a release build. An editor process parses it once and keeps the result while its size and modified time stay the same. The first Inspector selection after a start pays that parse on the frame thread.
+`genos-assets check` on this repository takes 1.1 s in a release build and about 5 s in a debug build (measured 8 Dec 2026, this machine). The soldier document (135 MB) is most of it: 0.65 s to parse in a release build. `genos-assets sync` hashes every registered asset: 1.4 s in a release build for the 84 assets here; SHA-256 runs at about 420 MB/s in a release build and 38 MB/s in a debug build. `check` hashes only the unregistered files, and only when a line's file is gone. An editor process parses it once and keeps the result while its size and modified time stay the same. The first Inspector selection after a start pays that parse on the frame thread.
 
 ## Networking
 

@@ -297,8 +297,12 @@ Data a game holds after a load. An image, a mesh, PCM samples, and a font are as
 _Avoid_: Resource, content
 
 **Asset key**:
-A stable random id stored in an asset. An edit does not change it. A reference uses it to find the asset after a move. It is not `AssetId`, which is the content hash.
+A stable random id on an asset's line in the asset registry, and inside a document that holds its own. An edit does not change it. A reference uses it to find the asset after a move. It is not `AssetId`, which is the content hash.
 _Avoid_: GUID, UUID, asset id
+
+**Asset registry**:
+`asset-registry.jsonl` at the project root: one line per asset with its key, path, content hash, size, and created and updated times. A line whose file is gone and unmatched is lost.
+_Avoid_: Asset database, manifest, meta file
 
 **Asset reference**:
 A path plus an asset key, with the field that holds it. The path is primary. The key is the fallback when the path finds no file.
