@@ -304,6 +304,14 @@ _Avoid_: GUID, UUID, asset id
 A path plus an asset key, with the field that holds it. The path is primary. The key is the fallback when the path finds no file.
 _Avoid_: Link, dependency
 
+**Skeleton**:
+A `genos-skeleton` document: bones and a bind pose that meshes share. A mesh names one.
+_Avoid_: Rig file, armature asset
+
+**Skin clip**:
+Keys on the bones of one skeleton, in a `genos-skin-clip` document or inside a mesh document. It is not the PCM clip.
+_Avoid_: Animation clip, when the PCM clip could be meant
+
 **Clip set**:
 A list of actions for one skeleton. A mesh opts in to a clip set.
 _Avoid_: Animation library, anim pack

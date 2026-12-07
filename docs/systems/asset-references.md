@@ -1,6 +1,6 @@
 # Asset references
 
-Status: design ([ADR 0047](../adr/0047-asset-references-are-paths-with-a-key-fallback.md), proposed). No code yet.
+Status: built ([ADR 0047](../adr/0047-asset-references-are-paths-with-a-key-fallback.md), proposed). The index, the checks, the CLI, the MCP commands, the Inspector rows, the mesh document's references and slot options, and action resolution are in. The soldier still holds its own bones and clips (Limits).
 
 ## Goal
 
@@ -10,25 +10,64 @@ An agent or a person can see, for each asset, the assets it uses and the assets 
 
 - A reference is a path plus an asset key. The path is primary. The key finds the file after a move.
 - `AssetId` (the content hash) stays the cook, cache, and network id. A reference never names it.
-- Each asset kind declares its references in one function. The index, the checks, the MCP commands, the CLI, and the editor read that one function.
+- Each asset kind declares its references in one function (`crates/assets/src/extract.rs`). The index, the checks, the MCP commands, the CLI, and the Inspector read that one function.
 - Each reference has a `field`, so the reader sees why the reference exists.
 - A mesh opts in to clip sets. A skeleton does not give clips to a mesh.
 - The engine gives variants and a deterministic `pick`. The game decides when to use them.
 
 ## Code
 
-Planned:
+- `crates/assets` (`genos-assets`):
+  - `key.rs`: the asset key, the `"key"` field of a JSON document, and the `.gkey` sidecar.
+  - `reference.rs`: `AssetRef` (path and key) and `Edge` (a reference with its field and the kinds it takes).
+  - `extract.rs`: the reference function per kind: mesh document, skeleton, skin clip, clip set, scene, script (weak), text material, glTF.
+  - `index.rs`: `Index::build`, `resolve`, `uses`, `used_by`, `reach`, `check`, `actions`, `ensure_key`, `fix`.
+  - `anim.rs`: `Skeleton`, `SkinClip`, `ClipSet`, `Action`, `Variant`, `resolve`, `own_layer`, `pick`.
+  - `report.rs`: the JSON replies and text lines the MCP commands and the CLI share.
+  - `bin/genos-assets.rs`: `refs`, `check`, `actions`, `key`.
+- `crates/meshkernel`: `layers.rs` (`Slot`, `SlotOption`, `Target`), `links.rs` (`Links`: key, skeleton, clip sets, own actions, texture key; `repair_refs`; the link commands), `save.rs` (the saved form).
+- `crates/scene-program/src/asset_tools.rs`: `editor_asset_refs`, `editor_asset_check`, `editor_asset_actions`.
+- `crates/editor-dock/src/window/assets_pane.rs`: the Inspector's **Key**, **Uses** and **Used by** rows; `selection.rs`: `AssetKind::Asset` opens a row by selecting its asset.
+- `scripts/lint.sh`: `genos-assets check` fails the lint on an error.
 
-- `crates/assets`: the key, the reference type, the resolver, the project index, and the checks. `Library::used_in` moves to the index.
-- `crates/assets/src/bin/genos-assets.rs`: `refs` and `check`.
-- `crates/scene-program/src/asset_panel.rs`: **Uses** and **Used by** in the Inspector.
-- `crates/meshasset` and the mesh document: the skeleton reference, clip sets, actions, and slot options.
+## Formats
+
+| Document | Fields |
+|---|---|
+| `genos-skeleton` | `key`, `bones` [`name`, `parent`, `position`, `tail`] |
+| `genos-skin-clip` | `key`, `skeleton`, `duration`, `tracks` [`bone`, `keys`] |
+| `genos-clip-set` | `key`, `skeleton`, `actions` [`name`, `mode`, `variants` [`name`, `clip`, `weight`, `tags`]] |
+| `genos-mesh-document` | top level: `key`, `skeleton`, `clip_sets`, `actions` (variants take `clip` or `own`); `mesh.texture`: a reference or a path; `mesh.slots` [`name`, `order`, `optional`, `default`, `options` [`name`, `parts` \| `mesh` \| `material`, `clip_sets`]] |
+| any other file | `<file>.gkey`, or `<folder>/asset.gkey`: `key <16 hex digits>` |
+
+A reference in JSON is `{"path", "key"}`. A plain string is a path with no key.
 
 ## Game use
 
 - Play an exact variant: `death/death_b`.
 - Choose a variant: `pick(action, seed, tags)`. Seed it with the entity and the tick so that the server and the client agree.
-- Set the active option of a slot by name. Clear it when the slot is `optional`.
+- Set the active option of a slot by name (`set_active`). `none` clears an optional slot.
+
+## Failure modes and probes
+
+| Failure | Probe |
+|---|---|
+| A reference's file is gone, and the key finds it, finds two, or finds none | `ref_moved`, `ref_key_ambiguous`, `ref_missing` in `editor_asset_check` and `genos-assets check` |
+| A file at the path holds another key | `ref_key_mismatch`, with where the key is now |
+| A reference names the wrong kind | `ref_wrong_kind` |
+| A copied file keeps its key | `key_duplicate`; `genos-assets check --fix` |
+| A sidecar left behind by a move | `key_sidecar_orphan` |
+| A mesh, its clip sets and their skin clips are on different skeletons | `skeleton_mismatch`, `bone_not_in_skeleton`, `clip_sets_no_skeleton` |
+| An own variant names a clip the mesh does not have | `own_clip_unknown` (the `set_action` command refuses it too) |
+| A slot default that is not an option | `slot_default_unknown`, `slot_no_default` |
+| A document that does not parse, or a Git LFS pointer | `asset_unreadable`, `asset_not_pulled` (note) |
+| Which actions a mesh plays, and from where | `editor_asset_actions`, `genos-assets actions`: each variant's source and each action's `replaced` |
+
+Tunables: `depth` and `weak` on `editor_asset_refs`; `notes` on `editor_asset_check`; `slots` on `editor_asset_actions`.
+
+## Cost
+
+`genos-assets check` on this repository takes 1.1 s in a release build and about 5 s in a debug build (measured 8 Dec 2026, this machine). The soldier document (135 MB) is most of it: 0.65 s to parse in a release build. An editor process parses it once and keeps the result while its size and modified time stay the same. The first Inspector selection after a start pays that parse on the frame thread.
 
 ## Networking
 
@@ -40,15 +79,13 @@ Planned:
 
 ## Limits
 
-The order of work:
-
-1. The asset key, the reference resolver, the index, the reference functions for the kinds that exist, `editor_asset_refs`, `editor_asset_check`, `genos-assets`, and the lint step.
-2. **Uses** and **Used by** in the Inspector.
-3. The soldier's bones move to a shared `.grig`. Clip sets and action resolution.
-4. Slot options, with the soldier's `weapon` slot as the first case.
-5. Actions with several variants, and `pick`.
-
-Not planned: retargeting a skin clip to a different skeleton.
+- The soldier (`assets/meshes/soldier.json`) still holds its 21 bones and 11 clips. Moving them into a shared skeleton and a clip set rewrites a 135 MB Git LFS object, so it is its own change.
+- The runtime does not play a skin clip document or a clip set yet. `crates/scene` animation reads glTF skins; `editor_asset_actions` is the resolution a later runtime change plays.
+- The mesh viewer draws part options only. A mesh or material option is listed in the slot drawer and not drawn.
+- A scene, a text material, a glTF and a script name paths only, so a moved file they name is `ref_missing` until the path is edited.
+- The index runs the Inspector's parse on the frame thread. A background index is a later change.
+- There is no `debug/assets` binary yet. `genos-assets` and the MCP commands are the headless drive.
+- Retargeting a skin clip to a different skeleton is not planned.
 
 ## Decisions
 

@@ -11,6 +11,9 @@ An agent or a person needs to see what the project holds without opening folders
 | `model` | A mesh to place | `.gltf`, `.glb`, `.obj`, `.gcook`, `.gskin` |
 | `mesh` | A mesh-workbench workspace or saved native mesh document | A folder with `project.json` (its files are not listed) or a `genos-mesh-document` `.json` file (not `.history.json`) |
 | `source` | An agent-editable source asset (ADR 0044) | A folder with `asset.gsrc`; its files are not listed |
+| `skeleton` | A skeleton meshes share (ADR 0047) | A `genos-skeleton` `.json` file |
+| `clip_set` | A list of actions for one skeleton | A `genos-clip-set` `.json` file |
+| `skin_clip` | Keys on the bones of one skeleton | A `genos-skin-clip` `.json` file |
 | `texture` | An image | `.png`, `.jpg`, `.jpeg`, `.gtex` |
 | `material` | A material text file | `.material` |
 | `sound` | A sound | `.wav`, `.ogg` |
@@ -21,7 +24,7 @@ The walk covers `assets/` and `debug/scenes/`, plus saved `genos-mesh-document` 
 
 ## Used in this scene
 
-`scene` (a name, or `current`) keeps only what that scene uses. An asset is used when the scene file names its path, outside a `#` comment line, or when a used `.gltf` names it as an image or a buffer. The reach is one level of model and no deeper. A scene that builds its content in a script reaches the script and not what the script loads. Those are listed under what the scene names, and a later change can follow the script.
+`scene` (a name, or `current`) keeps only what that scene uses: every listed asset it reaches through the [reference graph](asset-references.md), at any depth. The scene file names a path outside a `#` comment line; a `.gltf` names its images and buffers; a mesh document names its texture, skeleton, clip sets and slot options. A path in a script's string is a weak reference and does not count here. `editor_asset_refs` walks the same graph either way, and the Inspector shows **Uses** and **Used by** for the picked asset.
 
 ## MCP
 
@@ -46,4 +49,4 @@ While the search is being typed the letters are the search's and not the mesh vi
 
 - Thumbnails for models, meshes and sources (they need a render from the engine's renderer on a GPU), and for `.gtex`.
 - The quality badge per asset.
-- A scene that loads its content from a script: the script's own references.
+- A scene that loads its content from a script: the script's references are weak (`editor_asset_refs` with `weak: true`) and do not count as used in the scene.
