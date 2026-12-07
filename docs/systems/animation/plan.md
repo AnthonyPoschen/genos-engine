@@ -1,0 +1,110 @@
+# Humanoid animation: layers, directional locomotion, hands, and IK
+
+> **For agentic workers:** Implement one stage per pull request, in order. Each step has a deterministic headless test. Check the box when that test passes. Load `skills/humanoid/` before you rig or animate a humanoid.
+
+**Goal:** A humanoid can walk in one direction and face another, fire or reload while it moves, aim where it looks, grip each weapon with its fingers, hold the weapon's foregrip with its other hand, and keep its feet on uneven ground. The same data drives the editor's mesh viewer now and a game character later.
+
+**Architecture:** The mesh document stays the authoring form: bones with rest heads and Euler keys. A bridge turns a mesh document's rig and clips into the engine's pose runtime (`crates/scene/src/pose.rs`): a joint hierarchy with quaternion local transforms. Everything after the bridge works on local quaternion poses: sampling, layers with per-bone masks, additive aim, directional blend spaces, warping, hand poses, and IK. The result is the dual-quaternion palette the viewer's GPU skinning already draws (`crates/render/src/gpu/skinning.rs`).
+
+**Decisions (8 Dec 2026, Anthony Poschen):** directional locomotion uses 8 directions per gait plus orientation warping; the standard humanoid hand has 15 finger bones (three per finger and thumb); this plan is written down and split into issues; humanoid knowledge lives in its own skill, loaded only for humanoids.
+
+## Global constraints
+
+- ADR 0007: no animation middleware. ozz-animation, Unreal AnimGraph and Unity Mecanim are the design sources; the code stays here.
+- ADR 0038 stays in force: the fixed 60 Hz sim tick for pose time, no allocation in the tick, conditions as compiled predicates, root motion off joint 0.
+- Time that is not the sim tick (IK smoothing, a layer's blend-in) steps by the real frame `dt`.
+- The bridge is checked against the mesh kernel's own sampler (`Mesh::sample_clip`): at every key time, every bone head matches within 1e-5 m.
+- New public words (bone group, mask, layer, aim offset, blend space, phase sync, warping, hand pose, socket, foot plant) go into `CONTEXT.md` in the pull request that first publishes them.
+- Every stage adds probes to `debug/animation` and to the MCP catalogue (`crates/debug/src/commands.rs`), and names each failure mode's probe in [animation.md](../animation.md).
+- A new crate is not planned. The runtime grows in `genos-scene` (`pose.rs`, `animation.rs`); the bridge lives where both the mesh kernel and the scene are reachable (`genos-scene-program`).
+
+## Current state
+
+- `crates/scene/src/pose.rs`: `Skeleton`, `JointTransform`, `blend_override`, `blend_additive`, `apply_layers` with a per-joint mask, and `write_palette`. It is correct and tested, and no character uses it.
+- `crates/scene/src/animation.rs`: `AnimGraph` (states, `Blend1D`, a four-corner `Blend2D`, crossfade transitions, cues) and `AnimCharacter`. Four fixed parameters (`speed`, `heading`, `vx`, `vz`). One layer. Used only by `debug/animation`.
+- The soldier (`assets/meshes/soldier.json`) is a mesh document: 25 bones (no fingers), 11 clips of Euler keys (`walk`, `run`, `sprint`, `crouch_walk`, `idle`, `aim_idle`, `crouch_idle`, `fire`, `reload`, `hit_react`, `death`), all forward or in place. The editor's mesh viewer plays one clip at a time through `Mesh::sample_clip_palette` and GPU dual-quaternion skinning.
+- ADR 0047 gives shared `.skeleton` documents, `.clips` clip sets with actions and variants, slots whose options bring clip sets, and the reference graph.
+
+## Evaluation order (each frame)
+
+1. Locomotion: a directional blend space, phase-synced.
+2. Orientation warping: the pelvis and legs turn toward the movement, and the spine turns back toward the aim.
+3. Upper-body layers (fire, reload, aim), each with a mask that fades up the spine.
+4. Aim offset: an additive grid of poses by aim pitch and yaw.
+5. Hand poses: the grip of the active weapon, on the finger bones only.
+6. Procedural additives: recoil.
+7. IK: the off hand to the weapon's foregrip socket, the feet to the ground with the pelvis offset, the head look-at.
+8. The palette, for skinning.
+
+## Data
+
+- **Bone groups and masks.** A `.skeleton` document gains `groups`: a name and a weight per bone, 0 to 1 (`upper_body`: spine 0.3, chest 0.7, neck, head, clavicles, arms and hands 1.0; `hands_l`, `hands_r`: the finger bones). A layer names a group as its mask.
+- **The graph (`.anim`).** JSON, the existing `AnimGraph` form, extended: named parameters with defaults (`speed`, `move_angle`, `aim_pitch`, `aim_yaw`, `firing`, and others the game declares); a list of layers, each with a mask, a mode (`override` or `additive`), a weight parameter or a state machine, and blend-in and blend-out times; and nodes: `clip`, `blend_1d`, `directional` (angle and speed, any number of samples, phase-synced), and `aim_offset` (a grid of additive poses).
+- **Clip markers and curves.** A clip in a `.clips` set or a mesh document gains optional `markers` (named times: `foot_l_down`, `foot_r_down`) and `curves` (named values over time: `foot_l_plant`, `foot_r_plant`, 0 to 1). Phase sync uses the markers; foot IK uses the curves.
+- **Hand poses.** A hand pose is a one-key clip on the finger bones (`grip_rifle_r`, `foregrip_l`, `relaxed_l`). The active slot option's clip set brings them (ADR 0047 decision 22).
+- **Sockets.** A mesh document gains `sockets`: a name, a bone or a part, and an offset transform (`grip_r`, `foregrip_l`, `sight`, `muzzle` on a weapon; `weapon`, `holster` on a character). A slot option that shows a mesh attaches it by socket.
+- **The standard humanoid skeleton.** The bone names, the hierarchy, the twist bones, the 30 finger bones, the `root` bone, and the rest-pose rules are in `skills/humanoid/RIG.md`. A humanoid `.skeleton` that keeps those names gets the shared masks, hand poses and IK chains with no extra data.
+
+## Stages
+
+### Stage 0: the bridge and the shared humanoid skeleton
+
+- [ ] `Skeleton` and clips from a mesh document: rest translation is the bone head minus its parent's head, rest rotation is identity, and each Euler key becomes a quaternion (Z·Y·X, degrees). Test: every bone head of every soldier clip at every key matches `Mesh::sample_clip` within 1e-5 m; between keys, within 1 mm.
+- [ ] Palette to dual quaternions in the viewer's order. Test: the viewer's palette from the bridge equals `sample_clip_palette` at key times.
+- [ ] `rename_bone` in the mesh kernel: renames the bone, its children's parent, its weights and every clip track on it. Test: a renamed bone's weights and keys are unchanged under the new name.
+- [ ] `assets/rigs/humanoid.skeleton` from the standard (finger bones included); the soldier's clips move to `assets/anims/soldier_*.clips`; the soldier references both. Test: `genos-assets check` has no error, and `editor_asset_actions` lists the 11 clips with their sources.
+
+### Stage 1: layers and masks as data
+
+- [ ] Bone groups on `.skeleton`, named parameters, and layers in `.anim` with blend-in and blend-out.
+- [ ] Fire and reload over walk. Test: with the upper-body layer at weight 1, every bone outside the mask keeps the locomotion pose bit for bit; at weight 0 the pose equals locomotion alone; no joint jumps more than the crossfade threshold between ticks while the layer blends.
+- [ ] Viewer: an animation panel with the parameters as sliders and the layers as switches. MCP `anim_params`, `anim_state`.
+
+### Stage 2: aim offset
+
+- [ ] An `aim_offset` node: a 3 by 3 grid (pitch down, level, up by yaw left, centre, right) of additive poses against `aim_idle`.
+- [ ] Soldier clips `aim_u`, `aim_d`, `aim_l`, `aim_r`, and the four corners. Test: the rifle's forward axis is within 5 degrees of the aim direction across the grid.
+
+### Stage 3: directional locomotion, warping, turn in place
+
+- [ ] A `directional` node: samples at angle and speed, blended by the two nearest angles and the two nearest speeds, with normalized-time phase sync from `foot_l_down`.
+- [ ] Soldier walk and run in 8 directions (`walk_f`, `walk_fl`, `walk_l`, `walk_bl`, `walk_b`, `walk_br`, `walk_r`, `walk_fr`, and the same for `run`). Test: across a full turn of `move_angle`, the left foot's down marker stays within 2 % of the cycle in every blended pair.
+- [ ] Orientation warping for angles between samples, limited to 45 degrees; turn-in-place clips when the aim leads the body by more than 70 degrees. Test: the chest faces the aim within 5 degrees while the legs follow the movement.
+
+### Stage 4: fingers and hand poses
+
+- [ ] The soldier gains the 30 finger bones of the standard rig; the hands are weighted to them (`auto_weights` limited to the hand vertices, then `smooth_weights`). Test: `layer_check` and the bare-body gate still pass; each finger bends at its three knuckles without the palm moving.
+- [ ] Hand poses `relaxed`, `fist`, `grip_rifle_r`, `foregrip_l`, `grip_pistol_r`, as a masked override layer per hand. Test: with a hand pose at weight 1, only finger bones change.
+
+### Stage 5: sockets, weapon attachment, and off-hand IK
+
+- [ ] Sockets on mesh documents; the weapon slot option attaches the rifle by `grip_r` to the character's `weapon` socket.
+- [ ] Two-bone IK (analytic, the elbow pole from the rest bend) that puts `hand_l` on the weapon's `foregrip_l` each frame. Test: the hand reaches the socket within 1 mm when it is in reach, and the elbow stays on its pole side.
+- [ ] A pistol option with its own clip set and hand poses. Test: switching the option changes the grip and the IK target in the same frame.
+
+### Stage 6: feet on the ground
+
+- [ ] Foot IK: a downward probe per foot (a trait the caller implements: physics in a game, a test ground in the viewer), two-bone IK from thigh to foot, the foot turned to the surface normal, and the pelvis offset lowered by the larger drop. The correction follows the clip's plant curve and eases by the real frame `dt`.
+- [ ] Viewer test ground: a slope, a step, and stairs. Test: on a 20-degree slope the planted foot is within 1 cm of the surface and the knee does not overextend.
+- [ ] Head look-at toward the aim, limited per bone.
+
+## Networking
+
+- Replicated state: the graph's parameters (movement angle and speed, aim pitch and yaw, layer switches), the active slot options, the state machine state and clip times. Poses, IK results and the palette are not replicated.
+- Authority: the server owns the parameters and the state; the owning client predicts them.
+- Prediction / rollback: the owning client predicts its parameters and state, then reconciles to the server's; the pose is rebuilt from the reconciled values.
+- Determinism: the same tick, parameters and data give the same pose before IK. IK is cosmetic and depends on local probes.
+- Headless server: evaluates locomotion and the layers for gameplay bones (root, hit boxes) on the sim tick; no hand poses, no IK, no palette.
+
+## Humanoid skills
+
+`skills/humanoid/` holds what is true of humanoids and not of every mesh: `SKILL.md` (when to load it and which file to read), `MESH.md` (proportions, anatomy, topology at the joints, the bare-body gate), `RIG.md` (the standard skeleton, finger bones, twist bones, sockets, weighting), and `ANIMATION.md` (cycles, phase markers, the 8 directions, upper-body layers, aim offsets, hand poses, foot curves). The generic mesh skill points at it only for humanoids.
+
+## References
+
+- [Animation record](../animation.md) and [ADR 0038](../../adr/0038-animation-adopts-design-and-fills-gaps.md).
+- [ADR 0047](../../adr/0047-asset-references-are-paths-with-a-key-fallback.md): skeletons, clip sets, actions, slots.
+- Kavan, Collins, Žára, O'Sullivan, "Geometric Skinning with Approximate Dual Quaternion Blending", ACM TOG 2008.
+- Aristidou and Lasenby, "FABRIK: A fast, iterative solver for the Inverse Kinematics problem", Graphical Models 2011.
+- Johansen, "Automated Semi-Procedural Animation for Character Locomotion", MSc thesis, Aarhus University, 2009 (phase sync and foot placement).
+- Unreal Engine documentation: Aim Offset, Blend Space, Layered Blend per Bone, Two Bone IK, Orientation Warping. <https://dev.epicgames.com/documentation/en-us/unreal-engine/animation-blueprints-in-unreal-engine>
