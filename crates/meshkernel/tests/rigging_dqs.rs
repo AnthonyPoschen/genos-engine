@@ -393,3 +393,114 @@ fn corrective_shape_mcp_command_clips_undo_and_save_roundtrip() {
         })
         .is_err());
 }
+
+#[test]
+fn bone_heat_weights_outer_clothing_layer_without_inner_body_occlusion() {
+    let mut mesh = Mesh::new();
+    let _inner = add_cylinder_shell(&mut mesh, 0.0, 0.0, 0.50, 0.10, 12, 8);
+    let outer_verts = add_cylinder_shell(&mut mesh, 0.0, 0.0, 0.50, 0.13, 12, 8);
+    let pad = primitives::cuboid([0.04, 0.06, 0.015]).unwrap_or_default();
+    let pad_added = mesh.append(&pad);
+    assert!(mesh.translate_vertices(&pad_added.added_vertices, [0.0, 0.25, 0.155]).is_ok());
+
+    assert!(mesh.add_bone("chest", None, [0.0, 0.05, 0.0], Some([0.0, 0.45, 0.0])).is_ok());
+    assert!(mesh.add_bone("distant_weapon", None, [0.60, 0.25, 0.30], Some([0.85, 0.25, 0.30])).is_ok());
+
+    assert!(mesh.auto_weights(&[], 4).is_ok());
+
+    let outer_n = frac(outer_verts.len());
+    let outer_chest: f64 = outer_verts
+        .iter()
+        .map(|v| weight_of(&mesh, *v, "chest"))
+        .sum::<f64>()
+        / outer_n;
+    let pad_n = frac(pad_added.added_vertices.len());
+    let pad_chest: f64 = pad_added
+        .added_vertices
+        .iter()
+        .map(|v| weight_of(&mesh, *v, "chest"))
+        .sum::<f64>()
+        / pad_n;
+    assert!(
+        outer_chest > 0.99,
+        "outer clothing layer must bind to chest inside it, not distant_weapon: {outer_chest:.4}"
+    );
+    assert!(
+        pad_chest > 0.90,
+        "thin exterior pad must bind to nearest chest bone, not distant_weapon: {pad_chest:.4}"
+    );
+}
+
+#[test]
+fn bone_heat_weights_solidified_double_walled_garment_over_body() {
+    let mut mesh = Mesh::new();
+    let _body = add_cylinder_shell(&mut mesh, 0.0, 0.0, 0.60, 0.10, 12, 8);
+    // Double-walled solidified sleeve/torso tube (inner r=0.125, outer r=0.130) sealed at top and bottom.
+    let segs = 12_usize;
+    let rings_n = 7_usize;
+    let mut outer = Vec::with_capacity(rings_n);
+    let mut inner = Vec::with_capacity(rings_n);
+    let mut garment = Vec::new();
+    for r in 0..rings_n {
+        let y = 0.05 + 0.50 * frac(r) / frac(rings_n - 1);
+        let mut o_ring = Vec::with_capacity(segs);
+        let mut i_ring = Vec::with_capacity(segs);
+        for i in 0..segs {
+            let a = std::f64::consts::TAU * frac(i) / frac(segs);
+            let ov = mesh.add_vertex([0.130 * a.cos(), y, 0.130 * a.sin()]);
+            let iv = mesh.add_vertex([0.125 * a.cos(), y, 0.125 * a.sin()]);
+            o_ring.push(ov);
+            i_ring.push(iv);
+            garment.push(ov);
+            garment.push(iv);
+        }
+        outer.push(o_ring);
+        inner.push(i_ring);
+    }
+    for r in 0..rings_n - 1 {
+        for i in 0..segs {
+            let j = (i + 1) % segs;
+            // Outer wall: outward normals (+r).
+            let _ = mesh.add_face(vec![outer[r][i], outer[r + 1][i], outer[r + 1][j], outer[r][j]]);
+            // Inner wall: inward normals (-r, facing the enclosed bone).
+            let _ = mesh.add_face(vec![inner[r][i], inner[r][j], inner[r + 1][j], inner[r + 1][i]]);
+        }
+    }
+    for i in 0..segs {
+        let j = (i + 1) % segs;
+        let _ = mesh.add_face(vec![outer[0][i], outer[0][j], inner[0][j], inner[0][i]]);
+        let t = rings_n - 1;
+        let _ = mesh.add_face(vec![outer[t][i], inner[t][i], inner[t][j], outer[t][j]]);
+    }
+
+    assert!(mesh.add_bone("spine", None, [0.0, 0.08, 0.0], Some([0.0, 0.30, 0.0])).is_ok());
+    assert!(mesh.add_bone("chest", Some("spine"), [0.0, 0.30, 0.0], Some([0.0, 0.52, 0.0])).is_ok());
+    assert!(mesh.add_bone("weapon", None, [0.45, 0.30, 0.20], Some([0.70, 0.30, 0.20])).is_ok());
+
+    assert!(mesh.auto_weights(&[], 4).is_ok());
+
+    let n = frac(garment.len());
+    let weapon_avg: f64 = garment.iter().map(|v| weight_of(&mesh, *v, "weapon")).sum::<f64>() / n;
+    let upper_chest: f64 = outer[rings_n - 1]
+        .iter()
+        .map(|v| weight_of(&mesh, *v, "chest"))
+        .sum::<f64>()
+        / frac(segs);
+    let lower_spine: f64 = outer[0]
+        .iter()
+        .map(|v| weight_of(&mesh, *v, "spine"))
+        .sum::<f64>()
+        / frac(segs);
+    assert!(weapon_avg < 1e-12, "solidified garment must have 0% weapon bleed, got {weapon_avg}");
+    assert!(upper_chest > 0.80, "upper outer garment must bind strongly to chest, got {upper_chest:.4}");
+    assert!(lower_spine > 0.80, "lower outer garment must bind strongly to spine, got {lower_spine:.4}");
+    let upper_spine: f64 = outer[rings_n - 1]
+        .iter()
+        .map(|v| weight_of(&mesh, *v, "spine"))
+        .sum::<f64>()
+        / frac(segs);
+    assert!(
+        upper_chest > upper_spine && (upper_chest + upper_spine - 1.0).abs() < 1e-6,
+        "upper outer garment weights must partition cleanly between chest ({upper_chest:.4}) and spine ({upper_spine:.4})"
+    );
+}

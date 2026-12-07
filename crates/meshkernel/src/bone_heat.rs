@@ -14,11 +14,18 @@ use crate::Mesh;
 
 const HEAT_CONDUCTANCE: f64 = 1.0;
 const LEAF_TRIS: usize = 8;
+// Three mutually orthogonal, non-axis-aligned unit directions to avoid grazing creases.
+const ENCLOSE_AXES: [V3; 3] = [
+    [0.819_152_044_288_992, 0.422_618_261_740_699, 0.387_514_828_234_644],
+    [-0.487_123_298_443_698, 0.869_104_124_595_639, 0.085_831_420_023_061],
+    [-0.300_501_726_383_275, -0.258_819_045_102_521, 0.918_003_901_358_356],
+];
 
 #[derive(Clone, Copy)]
 struct Tri {
     verts: [u64; 3],
     p: [V3; 3],
+    normal: V3,
     min: V3,
     max: V3,
     centroid: V3,
@@ -84,7 +91,10 @@ impl TriBvh {
         idx
     }
 
-    /// True when the open segment `(origin, target)` hits any mesh triangle not incident to `vid`.
+    /// True when the open segment `(origin, target)` enters a front-facing triangle
+    /// (not incident to `vid`), i.e. crosses from outside into a surface across an air gap.
+    /// Back-face hits (such as traversing the thin inner wall of a solidified garment
+    /// straight inward toward its enclosed bone) are not treated as occluders.
     fn is_occluded(&self, vid: u64, origin: V3, target: V3) -> bool {
         if self.nodes.is_empty() {
             return false;
@@ -104,6 +114,9 @@ impl TriBvh {
                         if tri.verts[0] == vid || tri.verts[1] == vid || tri.verts[2] == vid {
                             continue;
                         }
+                        if dot(dir, tri.normal) >= 0.0 {
+                            continue;
+                        }
                         if segment_hits_tri(origin, dir, tri.p) {
                             return true;
                         }
@@ -119,6 +132,72 @@ impl TriBvh {
             }
         }
         false
+    }
+
+    fn root_bounds(&self) -> Option<(V3, V3)> {
+        self.nodes.first().map(|node| match *node {
+            BvhNode::Leaf { min, max, .. } | BvhNode::Branch { min, max, .. } => (min, max),
+        })
+    }
+
+    fn ray_hit_count(&self, origin: V3, dir: V3) -> usize {
+        if self.nodes.is_empty() {
+            return 0;
+        }
+        let mut hits = 0usize;
+        let mut stack = vec![0usize];
+        while let Some(idx) = stack.pop() {
+            match self.nodes[idx] {
+                BvhNode::Leaf { min, max, start, end } => {
+                    if !ray_hits_aabb(origin, dir, min, max) {
+                        continue;
+                    }
+                    for tri in &self.tris[start..end] {
+                        if ray_hits_tri(origin, dir, tri.p) {
+                            hits += 1;
+                        }
+                    }
+                }
+                BvhNode::Branch { min, max, left, right } => {
+                    if !ray_hits_aabb(origin, dir, min, max) {
+                        continue;
+                    }
+                    stack.push(left);
+                    stack.push(right);
+                }
+            }
+        }
+        hits
+    }
+
+    /// True when `point` lies inside this component's closed volume or hollow cavity
+    /// (supports single-walled closed shells, open-ended tubes, and solidified double-walled shells).
+    fn encloses_point(&self, point: V3) -> bool {
+        let Some((min, max)) = self.root_bounds() else {
+            return false;
+        };
+        for k in 0..3 {
+            if point[k] < min[k] - 1e-6 || point[k] > max[k] + 1e-6 {
+                return false;
+            }
+        }
+        let mut odd_rays = 0usize;
+        let mut enclosed_axes = 0usize;
+        for axis in ENCLOSE_AXES {
+            let neg = [-axis[0], -axis[1], -axis[2]];
+            let pos_hits = self.ray_hit_count(point, axis);
+            let neg_hits = self.ray_hit_count(point, neg);
+            if pos_hits % 2 == 1 {
+                odd_rays += 1;
+            }
+            if neg_hits % 2 == 1 {
+                odd_rays += 1;
+            }
+            if pos_hits > 0 && neg_hits > 0 {
+                enclosed_axes += 1;
+            }
+        }
+        odd_rays >= 4 || enclosed_axes >= 2
     }
 }
 
@@ -179,6 +258,50 @@ fn segment_hits_tri(origin: V3, dir: V3, tri: [V3; 3]) -> bool {
     hit_t > 1e-5 && hit_t < 1.0 - 1e-5
 }
 
+fn ray_hits_aabb(origin: V3, dir: V3, min: V3, max: V3) -> bool {
+    let mut tmin = 1e-6_f64;
+    let mut tmax = f64::INFINITY;
+    for k in 0..3 {
+        if dir[k].abs() < 1e-18 {
+            if origin[k] < min[k] - 1e-9 || origin[k] > max[k] + 1e-9 {
+                return false;
+            }
+        } else {
+            let inv = 1.0 / dir[k];
+            let a = (min[k] - origin[k]) * inv;
+            let b = (max[k] - origin[k]) * inv;
+            tmin = tmin.max(a.min(b));
+            tmax = tmax.min(a.max(b));
+            if tmax < tmin {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn ray_hits_tri(origin: V3, dir: V3, tri: [V3; 3]) -> bool {
+    let e1 = sub(tri[1], tri[0]);
+    let e2 = sub(tri[2], tri[0]);
+    let pvec = cross(dir, e2);
+    let det = dot(e1, pvec);
+    if det.abs() < 1e-12 {
+        return false;
+    }
+    let inv_det = 1.0 / det;
+    let tvec = sub(origin, tri[0]);
+    let bary_u = inv_det * dot(tvec, pvec);
+    if !(-1e-7..=1.0 + 1e-7).contains(&bary_u) {
+        return false;
+    }
+    let qvec = cross(tvec, e1);
+    let bary_v = inv_det * dot(dir, qvec);
+    if bary_v < -1e-7 || bary_u + bary_v > 1.0 + 1e-7 {
+        return false;
+    }
+    inv_det * dot(e2, qvec) > 1e-6
+}
+
 fn closest_on_segment(point: V3, start: V3, end: V3) -> (f64, V3) {
     let ab = sub(end, start);
     let len2 = dot(ab, ab);
@@ -209,10 +332,10 @@ fn closest_on_bone(p: V3, segs: &[(V3, V3)]) -> (f64, V3) {
     (best_d, best_q)
 }
 
-fn collect_triangles(mesh: &Mesh) -> Vec<Tri> {
+fn collect_component_triangles(mesh: &Mesh, comp_set: &BTreeSet<u64>) -> Vec<Tri> {
     let mut tris = Vec::new();
     for corners in mesh.model.faces.values() {
-        if corners.len() < 3 {
+        if corners.len() < 3 || !corners.iter().all(|v| comp_set.contains(v)) {
             continue;
         }
         let Some(&p0) = mesh.model.vertices.get(&corners[0]) else {
@@ -240,9 +363,17 @@ fn collect_triangles(mesh: &Mesh) -> Vec<Tri> {
                 (p0[1] + p1[1] + p2[1]) / 3.0,
                 (p0[2] + p1[2] + p2[2]) / 3.0,
             ];
+            let raw_n = cross(sub(p1, p0), sub(p2, p0));
+            let n_len = length(raw_n);
+            let normal = if n_len > 1e-15 {
+                [raw_n[0] / n_len, raw_n[1] / n_len, raw_n[2] / n_len]
+            } else {
+                [0.0; 3]
+            };
             tris.push(Tri {
                 verts: [corners[0], corners[k], corners[k + 1]],
                 p: [p0, p1, p2],
+                normal,
                 min,
                 max,
                 centroid,
@@ -250,6 +381,23 @@ fn collect_triangles(mesh: &Mesh) -> Vec<Tri> {
         }
     }
     tris
+}
+
+fn bone_enclosed_by(segs: &[(V3, V3)], bvh: &TriBvh) -> bool {
+    const SAMPLES: [f64; 5] = [0.1, 0.3, 0.5, 0.7, 0.9];
+    for &(a, b) in segs {
+        for t in SAMPLES {
+            let p = [
+                a[0] + (b[0] - a[0]) * t,
+                a[1] + (b[1] - a[1]) * t,
+                a[2] + (b[2] - a[2]) * t,
+            ];
+            if bvh.encloses_point(p) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn connected_components(mesh: &Mesh, extra: &[u64]) -> Vec<Vec<u64>> {
@@ -417,15 +565,13 @@ pub(crate) fn solve_bone_heat(
     count: usize,
 ) -> usize {
     let target_set: BTreeSet<u64> = ids.iter().copied().collect();
-    let tris = collect_triangles(mesh);
-    let bvh = TriBvh::build(tris);
     let components = connected_components(mesh, ids);
     let mut solved_weights: BTreeMap<u64, Vec<Influence>> = BTreeMap::new();
     for comp in &components {
         if !comp.iter().any(|id| target_set.contains(id)) {
             continue;
         }
-        solve_component(mesh, comp, &target_set, segments, &bvh, count, &mut solved_weights);
+        solve_component(mesh, comp, &target_set, segments, count, &mut solved_weights);
     }
     let mut done = 0;
     for &id in ids {
@@ -450,13 +596,22 @@ fn compute_visibility(
 ) -> (Vec<Option<VertexVisibility>>, BTreeSet<usize>) {
     let n = comp.len();
     let mut visible: Vec<Option<VertexVisibility>> = (0..n).map(|_| None).collect();
+    let enclosed_bones: Vec<usize> = segments
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, segs))| bone_enclosed_by(segs, bvh))
+        .map(|(bi, _)| bi)
+        .collect();
+    if enclosed_bones.is_empty() {
+        return (visible, BTreeSet::new());
+    }
     let mut bone_best_vis: BTreeMap<usize, (f64, Vec<usize>)> = BTreeMap::new();
     let mut active_bones: BTreeSet<usize> = BTreeSet::new();
     for (i, (&vid, &pos)) in comp.iter().zip(positions).enumerate() {
         let mut best_d = f64::INFINITY;
         let mut cand: Vec<(f64, usize)> = Vec::new();
-        for (bi, (_, segs)) in segments.iter().enumerate() {
-            let (d, q) = closest_on_bone(pos, segs);
+        for &bi in &enclosed_bones {
+            let (d, q) = closest_on_bone(pos, &segments[bi].1);
             if !bvh.is_occluded(vid, pos, q) {
                 if d < best_d {
                     best_d = d;
@@ -519,18 +674,20 @@ fn solve_component(
     comp: &[u64],
     target_set: &BTreeSet<u64>,
     segments: &[(String, Vec<(V3, V3)>)],
-    bvh: &TriBvh,
     count: usize,
     out: &mut BTreeMap<u64, Vec<Influence>>,
 ) {
     let n = comp.len();
+    let comp_set: BTreeSet<u64> = comp.iter().copied().collect();
+    let comp_tris = collect_component_triangles(mesh, &comp_set);
+    let bvh = TriBvh::build(comp_tris);
     let ComponentLaplacian {
         positions,
         adjacent,
         area,
         edge_weights,
     } = build_component_laplacian(mesh, comp);
-    let (visible, active_bones) = compute_visibility(comp, &positions, segments, bvh);
+    let (visible, active_bones) = compute_visibility(comp, &positions, segments, &bvh);
     if active_bones.is_empty() {
         for (&vid, &pos) in comp.iter().zip(&positions) {
             if target_set.contains(&vid) {

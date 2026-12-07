@@ -797,8 +797,13 @@ impl<'a> Reader<'a> {
             model.weights.insert(vert_id, influences);
         }
 
+        model.correctives = self.read_correctives()?;
+        Ok(model)
+    }
+
+    fn read_correctives(&mut self) -> Result<Vec<CorrectiveShape>, String> {
         let corrective_count = self.read_len()?;
-        model.correctives.reserve(corrective_count.min(self.remaining()));
+        let mut out = Vec::with_capacity(corrective_count.min(self.remaining()));
         for _ in 0..corrective_count {
             let name = self.read_str()?;
             let bone = self.read_str()?;
@@ -816,7 +821,7 @@ impl<'a> Reader<'a> {
                 prev_v = vert_id;
                 deltas.insert(vert_id, self.read_vec3()?);
             }
-            model.correctives.push(CorrectiveShape {
+            out.push(CorrectiveShape {
                 name,
                 bone,
                 axis,
@@ -825,8 +830,7 @@ impl<'a> Reader<'a> {
                 deltas,
             });
         }
-
-        Ok(model)
+        Ok(out)
     }
 
     #[expect(
