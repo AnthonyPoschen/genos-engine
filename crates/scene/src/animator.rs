@@ -107,6 +107,8 @@ pub type Ground = std::sync::Arc<dyn Fn(f32, f32) -> Option<f32> + Send + Sync>;
 pub struct AnimatorDef {
     pub params: Vec<String>,
     pub defaults: Vec<f32>,
+    /// Each parameter's slider range: `min` and `max`, 0 to 1 by default.
+    pub ranges: Vec<(f32, f32)>,
     pub base: AnimGraph,
     /// Directional locomotion in place of the base graph.
     pub directional: Option<DirectionalDef>,
@@ -134,6 +136,7 @@ impl AnimatorDef {
         }
         let mut params = Vec::new();
         let mut defaults = Vec::new();
+        let mut ranges = Vec::new();
         for p in doc.get("params").and_then(Value::as_array).map_or(&[][..], |l| l) {
             let name = p.get("name").and_then(Value::as_str).ok_or("a parameter needs a name")?;
             if params.iter().any(|q: &String| q == name) {
@@ -141,6 +144,11 @@ impl AnimatorDef {
             }
             params.push(name.to_owned());
             defaults.push(finite(p.get("default"), 0.0, &format!("parameter {name} default"))?);
+            let (lo, hi) = (finite(p.get("min"), 0.0, "min")?, finite(p.get("max"), 1.0, "max")?);
+            if lo >= hi {
+                return Err(format!("parameter {name}: min {lo} is not below max {hi}"));
+            }
+            ranges.push((lo, hi));
         }
         let base_value = doc.get("base").ok_or("an animator needs base: a graph or directional")?;
         let directional = base_value.get("directional").map(|d| directional_from(d, &params, clips).map_err(|e| format!("base directional: {e}"))).transpose()?;
@@ -220,7 +228,7 @@ impl AnimatorDef {
                 Some(FeetDef { pelvis, legs, weight })
             }
         };
-        Ok(AnimatorDef { params, defaults, base, directional, layers, ik, feet })
+        Ok(AnimatorDef { params, defaults, ranges, base, directional, layers, ik, feet })
     }
 }
 

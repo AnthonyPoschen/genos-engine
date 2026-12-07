@@ -129,7 +129,13 @@ fn paint_drawer(rects: &mut Vec<Paint>, layout: &Layout, rows: &[super::viewer_p
             fill(rects, *rect, SELECT);
         }
         let colour = if line.action.is_none() { DIM } else { TEXT };
-        text(rects, &line.label, rect.x + 6.0, rect.y + 2.0, colour, rect.w - 8.0);
+        if let Some(share) = line.slider {
+            text(rects, &line.label, rect.x + 6.0, rect.y + 2.0, colour, rect.w * 0.5 - 8.0);
+            let share = f32::from(u16::try_from(share / 100).unwrap_or(10_000)) / 10_000.0;
+            crate::widgets::slider(rects, super::viewer_panels::slider_track(*rect), share, &[], false);
+        } else {
+            text(rects, &line.label, rect.x + 6.0, rect.y + 2.0, colour, rect.w - 8.0);
+        }
     }
 }
 

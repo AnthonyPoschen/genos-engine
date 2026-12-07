@@ -9,43 +9,63 @@
  "params": [
   {
    "name": "speed",
-   "default": 0
+   "default": 0,
+   "min": 0,
+   "max": 6
   },
   {
    "name": "move_angle",
-   "default": 0
+   "default": 0,
+   "min": -180,
+   "max": 180
   },
   {
    "name": "aiming",
-   "default": 1
+   "default": 1,
+   "min": 0,
+   "max": 1
   },
   {
    "name": "firing",
-   "default": 0
+   "default": 0,
+   "min": 0,
+   "max": 1
   },
   {
    "name": "reloading",
-   "default": 0
+   "default": 0,
+   "min": 0,
+   "max": 1
   },
   {
    "name": "aim_pitch",
-   "default": 0
+   "default": 0,
+   "min": -45,
+   "max": 45
   },
   {
    "name": "aim_yaw",
-   "default": 0
+   "default": 0,
+   "min": -45,
+   "max": 45
   },
   {
    "name": "grip",
-   "default": 1
+   "default": 1,
+   "min": 0,
+   "max": 1
   },
   {
    "name": "hold",
-   "default": 1
+   "default": 1,
+   "min": 0,
+   "max": 1
   },
   {
    "name": "feet",
-   "default": 1
+   "default": 1,
+   "min": 0,
+   "max": 1
   }
  ],
  "base": {

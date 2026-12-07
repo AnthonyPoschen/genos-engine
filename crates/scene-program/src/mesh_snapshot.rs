@@ -559,6 +559,28 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
 ///
 /// # Errors
 /// A value is not finite, or the animator names no such parameter.
+/// The viewer's animator sliders for document `name`: set parameter `set`
+/// first when given, then each parameter's name, value, min and max. Empty
+/// until the viewer has played the clip `animator`.
+#[must_use]
+pub fn view_anim(name: &str, set: Option<(&str, f32)>) -> Vec<(String, f32, f32, f32)> {
+    let cache = lock(&SHARED);
+    let Some(Some(Ok((animator, _)))) = cache.get(name).map(|c| c.animator.as_ref()) else { return Vec::new() };
+    let def = &animator.def;
+    if let Some((param, value)) = set {
+        if let Some(i) = def.params.iter().position(|p| p == param) {
+            let (lo, hi) = def.ranges[i];
+            lock(&ANIM_PARAMS).entry(name.to_owned()).or_default().insert(param.to_owned(), value.clamp(lo, hi));
+        }
+    }
+    let set_now = lock(&ANIM_PARAMS).get(name).cloned().unwrap_or_default();
+    def.params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.clone(), set_now.get(p).copied().unwrap_or(animator.params[i]), def.ranges[i].0, def.ranges[i].1))
+        .collect()
+}
+
 pub fn anim_ground(name: &str, kind: &str, a: f32, b: f32) -> Result<(), String> {
     if !["flat", "slope", "step", "stairs"].contains(&kind) {
         return Err(format!("ground kind is flat, slope, step or stairs, not {kind}"));
@@ -918,7 +940,7 @@ mod tests {
     }
 
     #[test]
-    fn walking_left_turns_the_hips_toward_the_movement_and_keeps_the_shoulders_forward() {
+    fn walking_and_running_left_side_step_with_the_hips_forward_and_the_feet_apart() {
         let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
         if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
             return;
@@ -927,21 +949,34 @@ mod tests {
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
         ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
         ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
-        let across = |angle: f32, left: &str, right: &str| {
-            anim_params(name, &BTreeMap::from([("speed".to_owned(), 1.4), ("move_angle".to_owned(), angle), ("aiming".to_owned(), 0.0)])).expect("params");
+        let cycle = |speed: f32, angle: f32| {
+            anim_params(name, &BTreeMap::from([("speed".to_owned(), speed), ("move_angle".to_owned(), angle), ("aiming".to_owned(), 0.0), ("feet".to_owned(), 0.0)])).expect("params");
             let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
-            let pose = view_pose(name, ANIMATOR_CLIP, 0.5).expect("pose");
-            let at = |bone: &str| pose.bones.iter().find(|b| b.name == bone).map(|b| b.head).expect(bone);
-            let (l, r) = (at(left), at(right));
-            (r[2] - l[2]).atan2(r[0] - l[0]).to_degrees()
+            (1..=24)
+                .map(|k| {
+                    let pose = view_pose(name, ANIMATOR_CLIP, f32::from(u8::try_from(k).unwrap_or(0)) / 24.0).expect("pose");
+                    let at = |b: &str| pose.bones.iter().find(|x| x.name == b).map(|x| x.head).expect(b);
+                    (at("foot_l"), at("foot_r"), at("thigh_l"), at("thigh_r"))
+                })
+                .collect::<Vec<_>>()
         };
-        let hips = across(90.0, "thigh_l", "thigh_r") - across(0.0, "thigh_l", "thigh_r");
-        let shoulders = across(90.0, "clavicle_l", "clavicle_r") - across(0.0, "clavicle_l", "clavicle_r");
-        let wrap = |d: f32| (d + 540.0).rem_euclid(360.0) - 180.0;
-        assert!((wrap(hips).abs() - 90.0).abs() < 15.0, "walking left turns the hips about 90 degrees: {hips}");
-        assert!(wrap(shoulders).abs() < 20.0, "the shoulders stay forward: {shoulders}");
-        let state = anim_params(name, &BTreeMap::new()).expect("state");
-        assert!(state.get("params").and_then(|p| p.get("move_angle")).is_some(), "{state:?}");
+        let facing = |l: [f32; 3], r: [f32; 3]| (r[2] - l[2]).atan2(r[0] - l[0]).to_degrees();
+        let forward = cycle(1.4, 0.0);
+        let hips_forward = facing(forward[0].2, forward[0].3);
+        for (speed, label) in [(1.4, "walk"), (3.8, "run")] {
+            let left = cycle(speed, 90.0);
+            let gaps: Vec<f32> = left.iter().map(|(l, r, _, _)| l[0] - r[0]).collect();
+            let narrowest = gaps.iter().copied().fold(f32::INFINITY, f32::min);
+            let widest = gaps.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            assert!(narrowest > 0.05, "{label} left: the feet never cross (narrowest {narrowest} m)");
+            assert!(widest > narrowest + 0.12, "{label} left: the left foot steps out and the right closes in ({narrowest} to {widest} m)");
+            for (_, _, tl, tr) in &left {
+                let turn = (facing(*tl, *tr) - hips_forward + 540.0).rem_euclid(360.0) - 180.0;
+                assert!(turn.abs() < 20.0, "{label} left: the hips stay forward ({turn} degrees)");
+            }
+            let lift_l = left.iter().map(|(l, _, _, _)| l[1]).fold(f32::NEG_INFINITY, f32::max) - left.iter().map(|(l, _, _, _)| l[1]).fold(f32::INFINITY, f32::min);
+            assert!(lift_l > 0.02, "{label} left: the left foot lifts to step ({lift_l} m)");
+        }
     }
 
     #[test]

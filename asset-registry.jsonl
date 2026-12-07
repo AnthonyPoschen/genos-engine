@@ -1,8 +1,8 @@
 {"format":"genos-asset-registry","version":1}
-{"key":"be93e59c42ca021c","path":"assets/anims/humanoid.anim","sha256":"5020c171d064a4938ce711128670ef28d8ce7ab8bef053e536fab890027e31af","bytes":3707,"created":"2026-12-07T16:46:52Z","updated":"2026-12-07T17:18:08Z"}
+{"key":"be93e59c42ca021c","path":"assets/anims/humanoid.anim","sha256":"4bad2cc931c5e02570bd4f84c90ace66ac90cb4f227e429defa2e84ad4fd70d1","bytes":3978,"created":"2026-12-07T16:46:52Z","updated":"2026-12-07T17:28:55Z"}
 {"key":"ee3aea607ab6dd06","path":"assets/anims/humanoid_aim.clips","sha256":"ac15dd56d444bbf25b4560cfed1de19ab2cdc71f77aabd6f7915c6a0e5e845c7","bytes":11844,"created":"2026-12-07T16:55:52Z","updated":"2026-12-07T16:57:38Z"}
 {"key":"7468eddf00f0c2bd","path":"assets/anims/humanoid_combat.clips","sha256":"192b35ea7da1a8c9850d3379de6b38a8ce01fa2db43f13e07150c91467fbcab9","bytes":16837,"created":"2026-12-07T16:40:55Z","updated":"2026-12-07T16:40:55Z"}
-{"key":"35be923ea3addebf","path":"assets/anims/humanoid_directional.clips","sha256":"51e5ddeb46bff95ee32125a3c2f9b9d9371fbcf24b963b4b53f5404960b811ec","bytes":68706,"created":"2026-12-07T17:00:51Z","updated":"2026-12-07T17:00:51Z"}
+{"key":"35be923ea3addebf","path":"assets/anims/humanoid_directional.clips","sha256":"b0253ba61994b6fe527c66d7ecdf3908915e9f73af631621b4ae8222b095a617","bytes":131631,"created":"2026-12-07T17:00:51Z","updated":"2026-12-07T17:25:52Z"}
 {"key":"64a4fb742b7c7422","path":"assets/anims/humanoid_hands.clips","sha256":"78d879f2ec667cd83e3c1caa6e9c83e38bcbf977eaa07bc18adbc37927bb92e2","bytes":8579,"created":"2026-12-07T17:05:26Z","updated":"2026-12-07T17:05:26Z"}
 {"key":"581ac8e4bd2a1575","path":"assets/anims/humanoid_locomotion.clips","sha256":"89967eacfb9405e0d6077847d72298f14cf387aa6b24e2cf4d0daca8f4c77308","bytes":29364,"created":"2026-12-07T16:40:55Z","updated":"2026-12-07T16:40:55Z"}
 {"key":"9ff1c8ccbc0f744f","path":"assets/built/soldier/soldier.gmesh","sha256":"c375994625257dc4fe2a1bf34a47471ffb3740701da10935d14eaf8bc59e1fa1","bytes":9044785,"created":"2026-12-07T15:59:37Z","updated":"2026-12-07T15:59:37Z"}

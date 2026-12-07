@@ -28,9 +28,11 @@ A clip that plays well alone can still blend badly. These rules make clips that 
 
 ## Directions
 
+- **Diagonals can be a 50/50 blend of their neighbours** when every cycle starts at the left foot's contact: the soldier's `walk_fl` is `walk_f` and `walk_l` slerped per key.
+- **The soldier side-steps at both gaits**: lead foot out about 12 degrees of thigh abduction (about +Z for the left leg), trail foot closes in, the planted foot's angle falls as the body moves over it, the swing knee lifts 30 degrees at a walk and 55 at a run, the feet stay flat. Check that the feet never cross over a cycle.
 - **Strafes cross the legs, or side-step; pick one per gait and keep it.** A side-step (lead foot out, trail foot follows) reads better at a walk; a crossover suits a run.
 - **The pelvis turns toward the movement; the chest stays forward.** About 20 to 30 degrees at the diagonals. This counter-rotation is what warping extends between samples.
-- **Backward is not forward played in reverse.** The heel-toe roll reverses, the body leans back slightly, and the steps are shorter.
+- **Backward is the forward cycle reversed and re-phased, not just reversed.** Reversed, the foot lands toe first, which is right for walking backward; shift it so phase 0 is again the left foot's contact (the forward cycle's 0.5), shorten the steps and lean the body back.
 - **Mirror only true mirrors.** `walk_fr` mirrored across X gives `walk_fl`; `walk_r` mirrored gives `walk_l`. Mirroring swaps `_l` and `_r` bones and negates the Y and Z Euler angles.
 
 ## Body mechanics a viewer reads
