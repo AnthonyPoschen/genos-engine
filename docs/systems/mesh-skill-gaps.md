@@ -1414,3 +1414,19 @@ exposed severe bare-body anatomy and topology defects hidden underneath the unif
      `retopo` or clean bridged loops), concrete anatomical landmarks, shaded + wireframe joint
      close-ups, keeping bare skin intact under removable slots, and re-checking the bare body
      after dressing and subdivision.
+
+## Soldier bare-body rebuild retro (following CHARACTER-BODY.md)
+
+- **Scores (before -> after on `assets/meshes/soldier.json`):**
+  - Bare-body `skin_islands`: `27` -> **`1`** (`41,719` faces, `eyeball_l/r`, `iris_l/r`, `hair` in `separate`).
+  - Bare-body `folds`: `536` (worst `178.1°`) -> **`0`**.
+  - Bare-body `sliver_fraction`: `0.066` (`1,282` slivers) -> **`0.00465`** (`194` slivers).
+  - Full-mesh topology: `0` non-manifold edges, `0` boundary loops, `0` degenerate faces, `0` inconsistent winding.
+  - UVs: `117,405 / 117,405` mapped (`0` incomplete, `stretch_mean 1.38`, `stretch_p95 1.54`, `2048x2048` albedo).
+  - References & regions: `0 / 0` -> **`2` matched refs / `4` regions**.
+- **Where skills or tools slowed the session:**
+  - **`brush_stroke` `mirror` silently ignores booleans (`crates/meshkernel/src/document/select.rs:1452`):** Passing `"mirror": true` instead of `"mirror": "x"` returned `None` with no error and sculpted only one side. Should reject non-string `mirror` values. (b)
+  - **`brush_stroke` `on_surface: true` + small `radius` (`<= 6mm`) stalls >120 s on >50k-face meshes:** Spatial-hash BFS over 5 mm cells when a dab sits off-surface timed out; passing `on_surface: false` and `spacing: 0.5-0.6` cut the same call from >120 s to <1 s. (c)
+  - **Whole-body `6.8mm` voxel remesh is too coarse for fingers:** Only ~2 voxels spanned a pinky finger, producing pinched tips and damaged fingers after fold cleanup. Building hands separately at `3.2mm` voxel remesh, mirroring across X, and joining at the wrists with `loop_bridge` yielded symmetric 5-finger hands inside `skin_islands == 1`. (a)
+  - **O(N × M) `layer_check` and `transfer_weights`, plus unbounded `.history.json` growth:** Both operations exceeded 120 s on dense meshes, and an 88 MB `.history.json` blocked the Wayland event loop long enough to trigger Hyprland ANR `SIGKILL` (exit 137). Running heavy edits on a private headless Weston worker and syncing saved checkpoints to the visible GPU viewer kept the desktop window responsive. (c)
+  - **Vulkan UV V-axis orientation (`v = 0` at top):** Baking with `1.0 - v` flipped the atlas vertically and mapped head/torso/vest onto black background; live GPU `capture` exposed it immediately. (a)
