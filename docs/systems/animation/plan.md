@@ -12,7 +12,7 @@
 
 - ADR 0007: no animation middleware. ozz-animation, Unreal AnimGraph and Unity Mecanim are the design sources; the code stays here.
 - ADR 0038 stays in force: the fixed 60 Hz sim tick for pose time, no allocation in the tick, conditions as compiled predicates, root motion off joint 0.
-- Time that is not the sim tick (IK smoothing, a layer's blend-in) steps by the real frame `dt`.
+- A layer's blend-in and blend-out step on the sim tick, like a crossfade, so the pose stays a function of the replicated parameters and the tick. Cosmetic time (IK smoothing) steps by the real frame `dt`.
 - The bridge is checked against the mesh kernel's own sampler (`Mesh::sample_clip`): at every key time, every bone head matches within 1e-5 m.
 - New public words (bone group, mask, layer, aim offset, blend space, phase sync, warping, hand pose, socket, foot plant) go into `CONTEXT.md` in the pull request that first publishes them.
 - Every stage adds probes to `debug/animation` and to the MCP catalogue (`crates/debug/src/commands.rs`), and names each failure mode's probe in [animation.md](../animation.md).
@@ -56,9 +56,10 @@
 
 ### Stage 1: layers and masks as data
 
-- [ ] Bone groups on `.skeleton`, named parameters, and layers in `.anim` with blend-in and blend-out.
-- [ ] Fire and reload over walk. Test: with the upper-body layer at weight 1, every bone outside the mask keeps the locomotion pose bit for bit; at weight 0 the pose equals locomotion alone; no joint jumps more than the crossfade threshold between ticks while the layer blends.
-- [ ] Viewer: an animation panel with the parameters as sliders and the layers as switches. MCP `anim_params`, `anim_state`.
+- [x] Bone groups on `.skeleton`, named parameters, and layers in `.anim` with blend-in and blend-out. `crates/scene/src/animator.rs` (`AnimatorDef`, `Animator`); graphs name their parameters and clips (`AnimGraph::parse_with`); a mesh document names its animator with `set_anim`; the soldier uses `assets/anims/humanoid.anim` (speed for idle to sprint, then aim, reload and fire layers through `upper_body`).
+- [x] Fire and reload over walk (`crates/scene/tests/animator.rs`; on the soldier, `mesh_snapshot::tests::the_soldier_fires_while_it_walks_and_its_legs_keep_the_walk`). Test: with the upper-body layer at weight 1, every bone outside the mask keeps the locomotion pose bit for bit; at weight 0 the pose equals locomotion alone; no joint jumps more than the crossfade threshold between ticks while the layer blends.
+- [x] MCP `editor_anim_params`, `editor_anim_state`; the viewer lists the clip `animator` and plays it.
+- [ ] Viewer: an animation panel with the parameters as sliders and the layers as switches.
 
 ### Stage 2: aim offset
 

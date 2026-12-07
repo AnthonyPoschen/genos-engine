@@ -14,6 +14,8 @@ pub struct Links {
     /// The document's own key. The save command gives it one when it has none.
     pub key: Option<Key>,
     pub skeleton: Option<AssetRef>,
+    /// The `.anim` document that plays the character.
+    pub anim: Option<AssetRef>,
     pub clip_sets: Vec<AssetRef>,
     /// The document's own actions: variants of its clips, or of skin clip documents.
     pub actions: Vec<Action>,
@@ -28,6 +30,7 @@ impl Links {
         vec![
             ("key".into(), self.key.as_ref().map_or(Value::Null, |k| string(k.as_str()))),
             ("skeleton".into(), self.skeleton.as_ref().map_or(Value::Null, AssetRef::to_json)),
+            ("anim".into(), self.anim.as_ref().map_or(Value::Null, AssetRef::to_json)),
             ("clip_sets".into(), array(self.clip_sets.iter().map(AssetRef::to_json).collect())),
             ("actions".into(), array(self.actions.iter().map(Action::to_json).collect())),
         ]
@@ -41,6 +44,7 @@ impl Links {
         Ok(Links {
             key: root.get("key").and_then(Value::as_str).map(Key::parse).transpose()?,
             skeleton: root.get("skeleton").filter(|v| !v.is_null()).map(AssetRef::from_json).transpose().map_err(|e| format!("skeleton: {e}"))?,
+            anim: root.get("anim").filter(|v| !v.is_null()).map(AssetRef::from_json).transpose().map_err(|e| format!("anim: {e}"))?,
             clip_sets: anim::refs_from(root.get("clip_sets"), "clip_sets")?,
             actions: anim::actions_from(root.get("actions"))?,
             texture_key: None,
@@ -86,6 +90,7 @@ impl Mesh {
     pub fn refs_mut(&mut self) -> Vec<&mut AssetRef> {
         let mut out: Vec<&mut AssetRef> = Vec::new();
         out.extend(self.links.skeleton.iter_mut());
+        out.extend(self.links.anim.iter_mut());
         out.extend(self.links.clip_sets.iter_mut());
         for action in &mut self.links.actions {
             for variant in &mut action.variants {
@@ -155,6 +160,10 @@ pub(crate) fn command(mesh: &mut Mesh, command: &Value) -> Result<Value, String>
         "set_skeleton" => {
             only(command, &["command", "skeleton"])?;
             mesh.links.skeleton = command.get("skeleton").filter(|v| !v.is_null()).map(AssetRef::from_json).transpose()?;
+        }
+        "set_anim" => {
+            only(command, &["command", "anim"])?;
+            mesh.links.anim = command.get("anim").filter(|v| !v.is_null()).map(AssetRef::from_json).transpose()?;
         }
         "set_clip_sets" => {
             only(command, &["command", "clip_sets"])?;

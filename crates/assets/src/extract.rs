@@ -86,6 +86,11 @@ pub fn extract(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracte
             out.edges = c.edges();
             out.facts = Facts::ClipSet(c);
         }),
+        Kind::Animator => json(&file).map(|v| {
+            if let Some(Ok(skeleton)) = v.get("skeleton").filter(|s| !s.is_null()).map(AssetRef::from_json) {
+                out.edges.push(Edge::new("skeleton", skeleton).expecting(&[Kind::Skeleton]));
+            }
+        }),
         Kind::Scene => text(&file).map(|t| out.edges = scene(&t, root, known)),
         Kind::Script => text(&file).map(|t| out.edges = script(&t, &asset.path, known)),
         Kind::Material => text(&file).map(|t| out.edges = material(&t, &asset.path)),
@@ -122,6 +127,12 @@ fn mesh(doc: &Value, out: &mut Extracted) -> Result<(), String> {
     };
     if let Some(skeleton) = &facts.skeleton {
         out.edges.push(Edge::new("skeleton", skeleton.clone()).expecting(&[Kind::Skeleton]));
+    }
+    if let Some(anim) = doc.get("anim").filter(|v| !v.is_null()) {
+        match AssetRef::from_json(anim) {
+            Ok(target) => out.edges.push(Edge::new("anim", target).expecting(&[Kind::Animator])),
+            Err(err) => out.errors.push(format!("anim: {err}")),
+        }
     }
     for (i, set) in facts.clip_sets.iter().enumerate() {
         out.edges.push(Edge::new(format!("clip_sets[{i}]"), set.clone()).expecting(&[Kind::ClipSet]));

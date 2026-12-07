@@ -40,6 +40,10 @@ A clip that plays well alone can still blend badly. These rules make clips that 
 - The heel strikes first and the foot rolls to the toe; the knee is never locked straight in contact.
 - Weight shifts over the planted foot. A turn starts in the eyes and head, then the chest, then the hips and feet.
 
+## The animator
+
+`assets/anims/humanoid.anim` plays a humanoid: `speed` blends `idle`, `walk`, `run` and `sprint`; the `aim`, `reload` and `fire` layers play over the `upper_body` bone group. Set its parameters with `editor_anim_params {document, params}` and watch the clip `animator` in the mesh viewer; `editor_anim_state` shows each layer's weight. A new upper-body action is a new layer with its own parameter, not a new full-body clip.
+
 ## Upper-body clips
 
 - **Key the upper body; leave the legs at rest.** `fire`, `reload` and `throw` play on the `upper_body` layer through its mask, so leg keys are ignored. A leg key in an upper-body clip is noise that confuses review.

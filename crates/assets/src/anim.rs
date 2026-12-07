@@ -242,11 +242,13 @@ pub struct Bone {
     pub tail: Option<[f64; 3]>,
 }
 
-/// A skeleton shared by meshes: the bones and the bind pose.
+/// A skeleton shared by meshes: the bones, the bind pose, and the bone
+/// groups that layer masks name (group to bone to weight, 0 to 1).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Skeleton {
     pub key: Option<Key>,
     pub bones: Vec<Bone>,
+    pub groups: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f32>>,
 }
 
 fn point(value: &Value) -> Result<[f64; 3], String> {
@@ -279,7 +281,22 @@ impl Skeleton {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Ok(Skeleton { key, bones })
+        let mut groups = std::collections::BTreeMap::new();
+        if let Some(Value::Object(list)) = value.get("groups") {
+            for (group, weights) in list {
+                let Value::Object(weights) = weights else { return Err(format!("group {group} is bone name to weight")) };
+                let mut bones_of = std::collections::BTreeMap::new();
+                for (bone, w) in weights {
+                    let w = w.as_f64().filter(|w| (0.0..=1.0).contains(w)).ok_or_else(|| format!("group {group}: bone {bone} needs a weight 0 to 1"))?;
+                    if !bones.iter().any(|b| &b.name == bone) {
+                        return Err(format!("group {group} names bone {bone}, which is not on the skeleton"));
+                    }
+                    bones_of.insert(bone.clone(), genos_math::f32_from_f64(w));
+                }
+                groups.insert(group.clone(), bones_of);
+            }
+        }
+        Ok(Skeleton { key, bones, groups })
     }
 
     #[must_use]
@@ -296,7 +313,8 @@ impl Skeleton {
                 ])
             })
             .collect();
-        object([("format", string(SKELETON_FORMAT)), ("version", genos_json::int(VERSION)), ("key", key_pair(self.key.as_ref())), ("bones", array(bones))])
+        let groups = Value::Object(self.groups.iter().map(|(g, w)| (g.clone(), Value::Object(w.iter().map(|(b, x)| (b.clone(), float(f64::from(*x)))).collect()))).collect());
+        object([("format", string(SKELETON_FORMAT)), ("version", genos_json::int(VERSION)), ("key", key_pair(self.key.as_ref())), ("bones", array(bones)), ("groups", groups)])
     }
 
     #[must_use]

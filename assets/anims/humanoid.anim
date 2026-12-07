@@ -1,0 +1,107 @@
+{
+ "format": "genos-anim",
+ "version": 1,
+ "key": "be93e59c42ca021c",
+ "skeleton": {
+  "path": "assets/rigs/humanoid.skeleton",
+  "key": "8a9873f5c2e5ff32"
+ },
+ "params": [
+  {
+   "name": "speed",
+   "default": 0
+  },
+  {
+   "name": "aiming",
+   "default": 1
+  },
+  {
+   "name": "firing",
+   "default": 0
+  },
+  {
+   "name": "reloading",
+   "default": 0
+  }
+ ],
+ "base": {
+  "states": [
+   {
+    "name": "move",
+    "blend1d": {
+     "param": "speed",
+     "keys": [
+      [
+       0,
+       "idle"
+      ],
+      [
+       1.4,
+       "walk"
+      ],
+      [
+       3.8,
+       "run"
+      ],
+      [
+       6,
+       "sprint"
+      ]
+     ]
+    }
+   }
+  ]
+ },
+ "layers": [
+  {
+   "name": "aim",
+   "mask": "upper_body",
+   "mode": "override",
+   "weight": "aiming",
+   "blend_in": 0.2,
+   "blend_out": 0.3,
+   "graph": {
+    "states": [
+     {
+      "name": "aim",
+      "clip": "aim_idle"
+     }
+    ]
+   }
+  },
+  {
+   "name": "reload",
+   "mask": "upper_body",
+   "mode": "override",
+   "weight": "reloading",
+   "blend_in": 0.15,
+   "blend_out": 0.25,
+   "restart": true,
+   "graph": {
+    "states": [
+     {
+      "name": "reload",
+      "clip": "reload"
+     }
+    ]
+   }
+  },
+  {
+   "name": "fire",
+   "mask": "upper_body",
+   "mode": "override",
+   "weight": "firing",
+   "blend_in": 0.08,
+   "blend_out": 0.2,
+   "restart": true,
+   "graph": {
+    "states": [
+     {
+      "name": "fire",
+      "clip": "fire"
+     }
+    ]
+   }
+  }
+ ]
+}

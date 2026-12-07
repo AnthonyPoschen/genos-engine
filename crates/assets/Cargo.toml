@@ -11,3 +11,4 @@ workspace = true
 [dependencies]
 genos-json = { path = "../json" }
 genos-load = { path = "../load" }
+genos-math = { path = "../math" }

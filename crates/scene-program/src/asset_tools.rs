@@ -59,6 +59,7 @@ pub fn run(tool: &str, args: &Value, current: &str) -> Option<Result<Value, Stri
         "editor_asset_refs" => Some(refs(&Index::build(&root), args)),
         "editor_asset_check" => Some(check(&Index::build(&root), args)),
         "editor_asset_actions" => Some(actions(&Index::build(&root), args)),
+        "editor_anim_params" | "editor_anim_state" => Some(anim(tool, args)),
         _ => None,
     }
 }
@@ -148,6 +149,24 @@ fn actions(index: &Index, args: &Value) -> Result<Value, String> {
         Some(_) => return Err("slots is an object: slot name to option name".into()),
     }
     Ok(report::actions(&path, &index.actions(&path, &slots)?))
+}
+
+fn anim(tool: &str, args: &Value) -> Result<Value, String> {
+    let known: &[&str] = if tool == "editor_anim_params" { &["document", "params"] } else { &["document"] };
+    only(tool, args, known)?;
+    let document = text(args, "document")?.ok_or_else(|| format!("{tool} needs document: an open mesh document"))?;
+    let mut set = std::collections::BTreeMap::new();
+    match args.get("params") {
+        None => {}
+        Some(Value::Object(pairs)) => {
+            for (k, v) in pairs {
+                let value = v.as_f64().map(genos_math::f32_from_f64).ok_or_else(|| format!("params.{k} is a number"))?;
+                set.insert(k.clone(), value);
+            }
+        }
+        Some(_) => return Err("params is an object: parameter name to number".into()),
+    }
+    crate::mesh_snapshot::anim_params(&document, &set)
 }
 
 fn panel(args: &Value) -> Result<Value, String> {
