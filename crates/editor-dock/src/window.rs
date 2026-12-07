@@ -59,7 +59,7 @@ pub use live::{EditorInput, EditorKey, EditorPaint, OrbitCamera};
 use record::Entry;
 pub use record::Author;
 pub use selection::{AssetKind, Open};
-pub use viewer::{MeshSource, ViewerState};
+pub use viewer::{MeshSource, ViewChannel, ViewerState};
 pub use viewer_shade::PreviewMaterial;
 
 /// The editor window.

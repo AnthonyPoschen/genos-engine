@@ -374,19 +374,22 @@ impl Editor {
         let names = |key: &str| value.get(key).and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>());
         if let Some(viewer) = self.viewer.as_mut() {
             let known = |name: &String| viewer.snapshot.slots.iter().any(|slot| &slot.name == name);
+            let mut slot_changed = false;
             for (key, hide) in [("hide_slots", true), ("show_slots", false)] {
                 for name in names(key).unwrap_or_default() {
                     if !known(&name) {
                         return Err(format!("no slot named {name}"));
                     }
                     if hide {
-                        viewer.hidden_slots.insert(name);
+                        slot_changed |= viewer.hidden_slots.insert(name);
                     } else {
-                        viewer.hidden_slots.remove(&name);
+                        slot_changed |= viewer.hidden_slots.remove(&name);
                     }
                 }
             }
-            viewer.reshow();
+            if slot_changed {
+                viewer.reshow();
+            }
         }
         if let Some(Value::Object(pairs)) = value.get("wear") {
             for (slot, part) in pairs {

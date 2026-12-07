@@ -448,14 +448,27 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             )])
         }
         "mark_seams" => {
-            only(command, &["command", "edges", "seam"])?;
+            only(command, &["command", "edges", "seam", "seam_preset", "part"])?;
             let on = match command.get("seam") {
                 None => true,
                 Some(v) => v
                     .as_bool()
                     .ok_or("seam is true to mark the edges or false to clear them")?,
             };
-            mesh.mark_seams(&edge_pairs(command, "edges")?, on)?;
+            let preset = match command.get("seam_preset") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_str().ok_or("seam_preset is a preset name")?),
+            };
+            let part = match command.get("part") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_str().ok_or("part is a part name")?),
+            };
+            if let Some(preset) = preset {
+                mesh.mark_seam_preset(preset, part, on)?;
+            }
+            if command.get("edges").is_some() || preset.is_none() {
+                mesh.mark_seams(&edge_pairs(command, "edges")?, on)?;
+            }
             seam_list(mesh)
         }
         "seams" => {
@@ -481,12 +494,20 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             object([("count", size(islands.len())), ("islands", array(islands.iter().map(island).collect()))])
         }
         "unwrap_uvs" => {
-            only(command, &["command", "faces", "texture_size", "within"])?;
+            only(command, &["command", "faces", "texture_size", "within", "seam_preset", "part"])?;
             let faces = if command.get("faces").is_some() {
                 ids(command, "faces")?
             } else {
                 Vec::new()
             };
+            if let Some(preset) = command.get("seam_preset").filter(|v| !v.is_null()) {
+                let preset = preset.as_str().ok_or("seam_preset is a preset name")?;
+                let part = match command.get("part") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(v.as_str().ok_or("part is a part name")?),
+                };
+                mesh.mark_seam_preset(preset, part, true)?;
+            }
             let texture = number(command, "texture_size", 1024.0)?;
             // Within the limits unless the command says `within: false`: an agent gets UVs that pass without asking.
             let within = command.get("within");
@@ -529,16 +550,24 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             ])
         }
         "pack_uvs" => {
-            only(command, &["command", "gap", "texture_size"])?;
-            let packed = mesh.pack_uvs(number(command, "gap", 0.004)?)?;
+            only(command, &["command", "gap", "texture_size", "weights"])?;
+            let gap = number(command, "gap", 0.004)?;
+            let texture_size = number(command, "texture_size", 1024.0)?;
+            let weights = parse_pack_weights(command.get("weights"))?;
+            let packed = mesh.pack_uvs_weighted(gap, &weights, texture_size)?;
+            let texel_density = Value::Object(
+                packed
+                    .texel_density
+                    .iter()
+                    .map(|(part, density)| (part.clone(), float(*density)))
+                    .collect(),
+            );
             object([
                 ("islands", size(packed.islands)),
                 ("scale", float(packed.scale)),
                 ("used", float(packed.used)),
-                (
-                    "uv",
-                    uv_measure(mesh, number(command, "texture_size", 1024.0)?),
-                ),
+                ("texel_density", texel_density),
+                ("uv", uv_measure(mesh, texture_size)),
             ])
         }
         _ => return Ok(None),
@@ -655,6 +684,24 @@ fn seam_list(mesh: &Mesh) -> Value {
                 .collect(),
         ),
     )])
+}
+
+fn parse_pack_weights(value: Option<&Value>) -> Result<std::collections::BTreeMap<String, f64>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(out);
+    };
+    let Value::Object(pairs) = value else {
+        return Err("weights is an object mapping part name to positive scale multiplier".into());
+    };
+    for (part, entry) in pairs {
+        let weight = entry
+            .as_f64()
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .ok_or_else(|| format!("weight for part {part} must be a positive number"))?;
+        out.insert(part.clone(), weight);
+    }
+    Ok(out)
 }
 
 /// What the UV check says of the mapped faces: stretch (1 keeps shape) and

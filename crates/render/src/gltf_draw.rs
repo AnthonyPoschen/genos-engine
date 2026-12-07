@@ -115,6 +115,49 @@ impl World {
         Some(self.surfaces.len() - 1)
     }
 
+    /// Put an RGBA8 colour image (`width * height * 4` bytes, top row first) in
+    /// `color_atlas` and an optional RGBA8 normal/roughness image in
+    /// `normal_atlas`, returning the new [`Surface`] index.
+    pub fn add_pbr_surface(
+        &mut self,
+        color: (u32, u32, Vec<u8>),
+        normal_rough: Option<(u32, u32, Vec<u8>)>,
+        roughness: f32,
+        metallic: f32,
+        material_flags: u32,
+    ) -> Option<usize> {
+        let (cw, ch, crgba) = color;
+        let cbytes = usize::try_from(u64::from(cw) * u64::from(ch) * 4).ok()?;
+        if cw == 0 || ch == 0 || crgba.len() != cbytes || self.color_atlas.block_format != 0 {
+            return None;
+        }
+        let mut color_shelf = Shelf::from_atlas(&self.color_atlas);
+        let color_rect = place_image(&mut color_shelf, Some((cw, ch, crgba)));
+        let normal_rect = if let Some((nw, nh, nrgba)) = normal_rough {
+            let nbytes = usize::try_from(u64::from(nw) * u64::from(nh) * 4).ok()?;
+            if nw == 0 || nh == 0 || nrgba.len() != nbytes || self.normal_atlas.block_format != 0 {
+                return None;
+            }
+            let mut normal_shelf = Shelf::from_atlas(&self.normal_atlas);
+            let rect = place_image(&mut normal_shelf, Some((nw, nh, nrgba)));
+            self.normal_atlas = normal_shelf.finish();
+            rect
+        } else {
+            [0; 4]
+        };
+        self.color_atlas = color_shelf.finish();
+        self.surfaces.push(Surface {
+            color: color_rect,
+            normal: normal_rect,
+            cutoff: 0.0,
+            two_sided: false,
+            roughness,
+            metallic,
+            material_flags,
+        });
+        Some(self.surfaces.len() - 1)
+    }
+
     /// Add every mesh instance of `scene`, placed by `place` (column-major, applied
     /// after the glTF node transforms). Returns the new objects' indices.
     pub fn add_gltf(
