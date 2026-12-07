@@ -340,6 +340,16 @@ pub fn view_open_file(path: &str) -> Result<String, String> {
         return Ok(name);
     }
     let run = |tool: &str, args: genos_mcp::json::Value| crate::mesh_documents::run(None, tool, &args).unwrap_or_else(|| Err(format!("{tool} is not a document tool")));
+    if full.is_dir() && full.join("project.json").is_file() {
+        run(
+            "mesh_doc_open",
+            object([
+                ("name", string(name.clone())),
+                ("native", object([("import", string(full.to_string_lossy().into_owned()))])),
+            ]),
+        )?;
+        return Ok(name);
+    }
     run("mesh_doc_open", object([("name", string(name.clone())), ("native", object([]))]))?;
     let loaded = run(
         "mesh_doc_command",

@@ -333,6 +333,7 @@ dependencies = [
 name = "genos-editor-dock"
 version = "0.1.0"
 dependencies = [
+ "genos-assets",
  "genos-ecs",
  "genos-gizmo",
  "genos-json",

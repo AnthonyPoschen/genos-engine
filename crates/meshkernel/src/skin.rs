@@ -65,6 +65,21 @@ impl Mesh {
         Ok(())
     }
 
+    /// Move bone `name` to a new rest `position` (and optional `tail`).
+    ///
+    /// # Errors
+    /// The bone does not exist.
+    pub fn move_bone(&mut self, name: &str, position: V3, tail: Option<V3>) -> Result<(), String> {
+        let Some(bone) = self.model.bones.iter_mut().find(|b| b.name == name) else {
+            return Err(format!("bone {name} does not exist"));
+        };
+        bone.position = position;
+        if let Some(tail) = tail {
+            bone.tail = Some(tail);
+        }
+        Ok(())
+    }
+
     /// Set the weights of vertices to `influences` (bone, weight).
     ///
     /// # Errors

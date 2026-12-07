@@ -236,3 +236,18 @@ fn a_root_added_above_the_hip_carries_the_whole_rig_and_a_cycle_is_refused() {
     assert_eq!(moved, mesh.model.vertices.len(), "turning the root moves every vertex, spine's included");
     assert!(mesh.set_bone_parent("hip", None).is_ok(), "back to a root");
 }
+
+#[test]
+fn move_bone_updates_the_rotation_pivot_for_sampled_poses() {
+    let mut mesh = rigged_box();
+    assert!(mesh.move_bone("ghost", [0.0, 0.0, 0.0], None).is_err());
+    let turn = vec![Track {
+        bone: "spine".into(),
+        keys: vec![Key { time: 0.0, rotation: [0.0, 0.0, 0.0] }, Key { time: 1.0, rotation: [90.0, 0.0, 0.0] }],
+    }];
+    assert!(mesh.set_clip("nod", 1.0, turn).is_ok());
+    let before = mesh.sample_clip("nod", 1.0, false).unwrap_or_default().vertices;
+    assert!(mesh.move_bone("spine", [0.0, 1.0, 0.0], Some([0.0, 2.0, 0.0])).is_ok());
+    let after = mesh.sample_clip("nod", 1.0, false).unwrap_or_default().vertices;
+    assert_ne!(before, after, "moving the bone pivot shifts how rotated vertices swing");
+}

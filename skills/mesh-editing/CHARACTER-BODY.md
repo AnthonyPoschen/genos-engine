@@ -1,0 +1,72 @@
+# Character Body Authoring and Bare-Body Gate
+
+Follow this guide when building any human or humanoid character body before adding clothing, armor, props, or a rig.
+
+## 0. Load References Before the First Body Edit
+
+1. Load matched front and side full-body anatomical references (`mesh-references`), record the primary subject with `subject_set`, and register `region_set` crops for:
+   - full body (front and side),
+   - head and neck (front and side),
+   - torso and shoulders (front and 3/4),
+   - hands and wrists,
+   - feet and ankles.
+2. Verify proportion ratios against the references before detailing:
+   - Total height: 7.2 to 7.5 head heights for an adult male.
+   - Shoulder width: roughly 2.0 to 2.3 head widths (never a narrow pinhead on a barrel torso).
+   - Crotch/pelvis bottom near 0.48 to 0.50 of total height; fingertips near mid-thigh; elbows near waist/navel; wrists near hip/greater trochanter.
+
+## 1. Build One Continuous Skin Volume
+
+A body is **one connected skin shell** from crown to toes. Do not leave separate floating cylinders or ovoids jammed together at the neck, shoulders, hips, wrists, or knuckles.
+
+- **Preferred route (sculpt then retopo):**
+  1. Enable `group op: live_mirror` (`axis: x`) so left and right stay symmetric during block-out.
+  2. Block primary anatomical volumes (cranium, jaw, neck, ribcage, abdomen, pelvis, clavicle/trapezius bridge, deltoid caps, upper arms, forearms, palms, thumbs, fingers, thighs, calves, heels, insteps, forefeet) so adjacent volumes overlap cleanly at every joint.
+  3. Fuse the skin volumes into one manifold clay shell with `voxel_remesh {union: true}` (keep only intentionally separate anatomy such as `eyeball_l/r`, `iris_l/r`, `hair`, and `teeth` out of the union).
+  4. Blend all primitive seams with `select_smooth` (`taubin` / `relax`) and broad `clay` strokes, then fit gross silhouettes to the front and side references with `conform_warp`.
+  5. Sculpt anatomical landmarks (Section 2), then run `retopo` (or clean quad topology) with joint edge loops circling the shoulders, elbows, wrists, hips, knees, ankles, eyes, and mouth.
+- **Direct quad-modeling route:**
+  - Extrude limbs continuously out of properly routed shoulder, hip, wrist, and ankle loops, or join clean equal-count boundary rings with `loop_bridge` and record seams with `seam_add`. Never stab an unbridged cylinder into the side of a torso or hand block.
+
+## 2. Required Anatomical Landmarks
+
+Every region must read as human anatomy in grey clay with no texture and no clothing:
+
+- **Head and neck:** Follow the head and ear recipes in [SKILL.md](SKILL.md). Neck flows continuously from jaw underside and mastoid into sternocleidomastoid and trapezius; never a thin pipe stabbing into a floating sphere.
+- **Shoulders and torso:** Continuous flow from trapezius to clavicle to deltoid cap to pectoral insertion and latissimus/armpit fold. Include sternum/pectoral planes, ribcage taper to waist, iliac crest, glute separation, scapulae, and spine furrow.
+- **Arms:** Distinct deltoid-to-biceps/triceps notch, medial/lateral elbow landmarks (olecranon), tapered brachioradialis forearm, and a slightly flattened oval wrist with ulnar/radial styloid transition.
+- **Hands and wrists:** Continuous bridge from forearm to wrist to sculpted palm (thenar eminence at thumb base, hypothenar pad on pinky side, slight palmar cup and metacarpal arch). Thumb exits from the lower anterior palm angled ~45° forward/down (never sticking straight out the flat side). Four distinct tapered fingers bridged continuously from the palm with knuckle/phalange breaks (never disconnected cylinder pegs).
+- **Legs:** Continuous hip/pelvis-to-thigh transition (no jagged cylinder intersection across the groin), distinct quadriceps/hamstring mass, patella/knee plane, gastrocnemius calf taper, and Achilles tendon above the heel.
+- **Feet and ankles:** Narrowed ankle with higher medial and lower lateral malleoli, rearward-projecting heel (calcaneus), sloping dorsal instep, medial plantar arch (never a flat extruded L-slab or creased underside), and a wider forefoot ball tapering to the toe contour.
+
+## 3. Mandatory Bare-Body Stage Gate (Before Clothing, Rig, or Subdivision)
+
+Do not add a single clothing slot, weapon, or bone until the bare body passes ALL three checks:
+
+1. **Automated skin gate:** Run:
+   ```json
+   {"command": "evaluate", "body": "body", "separate": ["eyeball_l", "eyeball_r", "iris_l", "iris_r", "hair"]}
+   ```
+   Require:
+   - `body.skin_islands == 1` (zero detached arms, deltoids, legs, hands, or fingers),
+   - `body.degenerate == 0`,
+   - `body.folds == 0` (zero folded faces over 100°),
+   - `body.sliver_fraction <= 0.02`,
+   - `body.references >= 1`.
+2. **Shaded AND wireframe visual inspection:** Render all 9 views with `render_view {part: "body"}` (both shaded clay AND `wire: true` at every joint) and open every PNG:
+   - Full bare body: front (`yaw: 0`), 3/4 (`yaw: 35`), side (`yaw: 90`), back (`yaw: 180`).
+   - Close-ups (`center` + `extent`): head/face, shoulders/armpits (solid + wire), hips/groin (solid + wire), left/right hands and wrists (watch `backfacing == 0`), and feet/ankles (3/4 + side).
+3. **Honest fault list (`mesh-critique`):** Write every remaining defect honestly (`region | fault | severity | proposed edit`). Fix every `high` fault before taking the `body_done` checkpoint.
+
+## 4. Guard the Bare Body Through Dressing, Subdivision, and Rigging
+
+- **Never use `subdivide` to fake detail or hide bad joints:** Catmull-Clark subdivision turns featureless tubes into denser featureless tubes and turns folds into twisted claws. Fix topology and `junk_report` before any subdivision.
+- **Never cull covered skin when slots are removable:** If the character exposes removable clothing slots in the viewer or game, keep the bare body complete underneath. Only cull covered skin on a permanently fused, non-removable outfit.
+- **Re-check the bare body after dressing and clearance passes:** `push_inside`, `select_shrink_fatten`, and `subdivide` can crumple hands, wrists, or limbs hidden under gloves/sleeves/boots. After dressing and before final sign-off, re-run `evaluate {body: "body", separate: [...]}` and inspect `render_view {part: "body"}` (plus `editor_viewer` with all gear slots hidden) so the bare body still passes every gate.
+
+## 5. Practical Pitfalls
+
+- **Hands need finer voxel resolution than the torso:** A whole-body `6–7 mm` `voxel_remesh` leaves only ~2 voxels across a pinky finger and produces pinched tips. Author one anatomical 5-finger hand separately, `voxel_remesh` it at `~3.2 mm`, mirror it across `X`, and join both wrists to the forearms with `loop_bridge` so all 5 fingers stay full and rounded inside `skin_islands == 1`.
+- **Hair needs full anatomical coverage and tiered volume:** Do not use a single thin sphere over the crown — it leaves the occiput, temples, and nape bald. Duplicate the scalp along an anatomical hairline (forehead, temples, tapered sideburns in front of ears, clean arch over ears, and back down to the nape), relax the rim with `select_smooth_curve {boundary: true}`, apply tiered `select_shrink_fatten` (e.g. `+5 mm` fade on sides/nape, `+12 mm` volume on top), blend the transition with `select_smooth`, and close the rim with `select_solidify`.
+- **Check `brush_stroke` parameters:** Pass `"mirror": "x"` (a string axis, never boolean `true`). For fine strokes (`radius <= 6 mm`) on dense meshes, pass `on_surface: false` and `spacing: 0.5–0.6` so spatial-index snapping does not stall.
+- **Verify texture V-orientation in the live GPU viewer:** Vulkan UVs place `v = 0` at the top of the image. Always inspect a live GPU `capture` of the textured character (both dressed and bare) before sign-off.

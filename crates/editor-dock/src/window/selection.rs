@@ -60,7 +60,7 @@ impl Line {
     }
 
     /// A button row: one press opens `opens`.
-    fn pressing(label: &str, value: impl Into<String>, opens: Open) -> Self {
+    pub(super) fn pressing(label: &str, value: impl Into<String>, opens: Open) -> Self {
         Self {
             button: true,
             ..Self::opening(label, value, opens)
@@ -75,7 +75,7 @@ impl Line {
     }
 
     /// A row one step in from the one above it.
-    fn nested(label: &str, value: impl Into<String>) -> Self {
+    pub(super) fn nested(label: &str, value: impl Into<String>) -> Self {
         Self::new(&format!(" {label}"), value)
     }
 }
@@ -94,12 +94,16 @@ pub(crate) struct Subject<'a> {
 }
 
 impl Editor {
-    /// The bill of materials for the primary selected object. Empty when
-    /// nothing is selected.
+    /// The bill of materials for the primary selected object or selected asset.
+    /// Empty when nothing is selected.
     #[must_use]
     pub(crate) fn bill(&self) -> Vec<Line> {
         let mut lines = self.tuning_lines();
-        lines.extend(self.selection_lines());
+        if self.selection.is_some() {
+            lines.extend(self.selection_lines());
+        } else if self.assets.selected_path().is_some() {
+            lines.extend(self.assets.inspector_lines());
+        }
         lines
     }
 
@@ -181,8 +185,13 @@ impl Editor {
     }
 
     fn open_thing(&mut self, open: Open) -> Result<(), String> {
-        if let Some(doc) = open.asset.strip_prefix(DOCUMENT_SOURCE).filter(|_| open.kind == AssetKind::Mesh) {
-            return self.open_viewer(doc);
+        if open.kind == AssetKind::Mesh {
+            if let Some(doc) = open.asset.strip_prefix(DOCUMENT_SOURCE) {
+                return self.open_viewer(doc);
+            }
+            if !open.asset.is_empty() && !open.asset.contains(':') && self.mesh_source.is_some() {
+                return self.open_file(&open.asset);
+            }
         }
         let message = format!(
             "no {} view in the editor yet: {}",

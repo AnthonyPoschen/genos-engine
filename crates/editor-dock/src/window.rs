@@ -41,6 +41,7 @@ struct Shot {
     frame: [f32; 3],
 }
 
+mod assets_pane;
 mod camera;
 mod lamps;
 mod live;
@@ -126,6 +127,8 @@ pub struct Editor {
     viewer_wait_view: Option<genos_json::Value>,
     /// The scene camera and selection as they were when the full-screen view opened.
     viewer_restore: Option<viewer::ViewerRestore>,
+    /// The docked Assets panel state.
+    assets: assets_pane::AssetsPane,
     /// True when a hardware GPU renders the mesh viewer instead of the CPU pass.
     viewer_gpu: bool,
 }
@@ -178,6 +181,7 @@ impl Editor {
             viewer_waits: None,
             viewer_wait_view: None,
             viewer_restore: None,
+            assets: assets_pane::AssetsPane::new(),
             viewer_gpu: false,
         };
         editor.rebuild();
@@ -307,6 +311,16 @@ impl Editor {
             ),
             ("fields", genos_json::array(self.field_json())),
             ("bill", genos_json::array(self.bill_json())),
+            (
+                "selected_asset",
+                self.assets
+                    .selected_path()
+                    .map_or(Value::Null, genos_json::string),
+            ),
+            (
+                "asset_count",
+                genos_json::int(i64::try_from(self.assets.asset_count()).unwrap_or(0)),
+            ),
             ("pick", pick_json(&self.last_pick)),
             (
                 "x_bits",
@@ -361,6 +375,14 @@ impl Editor {
             "open_demo" => self.open_demo(),
             "select" => self.drive_select(value)?,
             "select_name" => self.drive_select_name(value)?,
+            "select_asset" => {
+                let path = value
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or("select_asset needs path")?;
+                self.select_asset_path(path)?;
+            }
+            "refresh_assets" => self.assets.refresh(),
             "gizmo" => {
                 let mode = value
                     .get("mode")
@@ -611,6 +633,7 @@ impl Editor {
             return Err("scene handle is stale".into());
         }
         self.selection = Some(handle);
+        self.assets.clear_selection();
         self.extra.clear();
         self.live.reset_panel();
         if let Some(point) = self.world_of(handle) {
@@ -1761,6 +1784,7 @@ fn view_rect(viewport: [f32; 2]) -> Rect {
 fn leaf_name(leaf: Leaf) -> &'static str {
     match leaf {
         Leaf::Outliner => "outliner",
+        Leaf::Assets => "assets",
         Leaf::Viewport => "viewport",
         Leaf::Inspector => "selection",
         Leaf::Bottom => "debug",
@@ -1772,9 +1796,10 @@ fn leaf_name(leaf: Leaf) -> &'static str {
 fn leaf_title(leaf: Leaf) -> &'static str {
     match leaf {
         Leaf::Outliner => leaf.title(),
-        Leaf::Viewport => LEAF_TITLES[0],
-        Leaf::Inspector => LEAF_TITLES[1],
-        Leaf::Bottom => LEAF_TITLES[2],
+        Leaf::Assets => LEAF_TITLES[0],
+        Leaf::Viewport => LEAF_TITLES[1],
+        Leaf::Inspector => LEAF_TITLES[2],
+        Leaf::Bottom => LEAF_TITLES[3],
     }
 }
 
@@ -1916,14 +1941,14 @@ pub fn prove() -> Result<(), String> {
         .get("leaves")
         .and_then(Value::as_array)
         .ok_or("inspect has no leaves")?;
-    if leaves.len() != 3 {
+    if leaves.len() != 4 {
         return Err(format!("leaf count is {}", leaves.len()));
     }
     let names: Vec<&str> = leaves
         .iter()
         .filter_map(|leaf| leaf.get("name").and_then(Value::as_str))
         .collect();
-    if names != ["viewport", "selection", "debug"] {
+    if names != ["assets", "viewport", "selection", "debug"] {
         return Err(format!("leaves are {names:?}"));
     }
     let selection = report.get("selection").ok_or("inspect has no selection")?;

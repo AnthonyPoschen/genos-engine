@@ -416,6 +416,12 @@ fn drawer_rects(content: Rect, title: Rect, wanted: usize) -> (Rect, Vec<Rect>) 
 }
 
 impl Editor {
+    /// True while the full-screen mesh viewer is open.
+    #[must_use]
+    pub fn viewer_open(&self) -> bool {
+        self.viewer.is_some()
+    }
+
     /// Tell the editor where open mesh documents are. The mesh viewer opens
     /// only once this is set.
     pub fn set_mesh_source(&mut self, source: MeshSource) {

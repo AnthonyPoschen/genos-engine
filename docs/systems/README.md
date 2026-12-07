@@ -67,5 +67,6 @@ These are plans. They are not system records. A step edits the matching record w
 - [ReSTIR DI plan](lighting/restir-di-plan.md): CPU reference first, then small GPU stages. The 4070 check is one batched run at the end ([ADR 0022](../adr/0022-lighting-v3-compute-architecture.md) stage C).
 - [Audio design](audio-design.md): one mix in `genos-audio`, device outputs that only write that mix, disk-fed clips, reverb zones, a later mix of propagation paths, and a bit-identical offline hash ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
 - [Navigation](navigation.md): tiled navigation meshes, a sparse volume graph, and several planners behind one trait ([ADR 0043](../adr/0043-navigation-planners.md)). Proposed. Stages N1 and N2 bake tiles and search them with A* and a funnel in `genos-nav`.
+- [Character pipeline roadmap](../plans/character-pipeline-roadmap.md): high-poly master to low-poly LOD0 pipeline, binary mesh storage, high-to-low normal/AO/curvature baking, PBR mesh viewer, clean quad head and hand templates, Dual Quaternion Skinning, and Laplacian bone heat.
 
 The crate map and the frame loop are in [Architecture](../architecture.md). The words are in `CONTEXT.md`.

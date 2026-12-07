@@ -168,7 +168,7 @@ pub(crate) struct Live {
     /// First bill row shown, in rows. The wheel moves it.
     scroll: usize,
     /// The clock of the last input frame.
-    now_ms: u64,
+    pub(super) now_ms: u64,
     /// When and on which bill row the last press landed.
     click: Option<(u64, usize)>,
     /// The glide and the viewport double click.
@@ -646,6 +646,9 @@ impl Editor {
             camera.distance = (camera.distance * 0.88_f32.powf(input.wheel)).clamp(0.5, 500.0);
         }
         if input.wheel != 0.0 {
+            if let Some(leaf) = leaf_of(Leaf::Assets).filter(|leaf| inside(leaf.content, x, y)) {
+                self.assets.scroll(leaf.content, input.wheel);
+            }
             if let Some(leaf) = leaf_of(Leaf::Inspector).filter(|leaf| inside(leaf.content, x, y)) {
                 self.scroll_bill(leaf.content, input.wheel);
             }
@@ -724,6 +727,11 @@ impl Editor {
                     return Ok(());
                 }
                 return self.press_picture(leaf.content, x, y, toggle);
+            }
+        }
+        if let Some(leaf) = leaf_of(Leaf::Assets) {
+            if inside(leaf.content, x, y) {
+                return self.press_assets(leaf.content, x, y);
             }
         }
         if let Some(leaf) = leaf_of(Leaf::Inspector) {
@@ -1052,13 +1060,14 @@ impl Editor {
             );
             match leaf.leaf {
                 Leaf::Outliner => {}
+                Leaf::Assets => self.assets.paint(&mut rects, leaf.content),
                 Leaf::Inspector => self.paint_inspector(&mut rects, leaf.content),
                 Leaf::Bottom => self.panel.paint(leaf.content, self.viewport, &mut rects, &mut over),
                 Leaf::Viewport => {
                     viewport = leaf.content;
                     let mode = self.gizmo_mode();
                     for (id, label, rect) in tool_rects(leaf.title) {
-                        let on = id == "hold" && self.hold
+                        let on = (id == "hold" && self.hold)
                             || matches!(
                                 (id, mode),
                                 ("move", "translate") | ("rotate", "rotate") | ("scale", "scale")
@@ -1137,6 +1146,7 @@ impl Editor {
         let first = self.bill_first(content, bill.len());
         let shown = self.bill_capacity(content);
         let mut y = content.y + PANEL_TOP;
+        let label_clip = (value_x - (content.x + 6.0) - 4.0).max(0.0);
         for line in bill.iter().skip(first).take(shown) {
             if line.button {
                 let rect = Rect { x: content.x + 6.0, y: y + 1.0, w: content.w - 12.0, h: ROW_H - 2.0 };
@@ -1145,7 +1155,7 @@ impl Editor {
                 y += ROW_H;
                 continue;
             }
-            text(out, &line.label, content.x + 6.0, y + 2.0, DIM, clip);
+            text(out, &line.label, content.x + 6.0, y + 2.0, DIM, label_clip);
             let color = if line.opens.is_some() { LINK } else { TEXT };
             text(
                 out,

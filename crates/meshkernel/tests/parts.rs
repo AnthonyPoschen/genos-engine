@@ -1,6 +1,8 @@
 //! Part hierarchy: nest, summarise, target an edit, keep membership across
 //! topology edits, and propagate to a mirror.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::{starting_mesh, Documents};
 use genos_meshkernel::primitives;
@@ -321,4 +323,108 @@ fn a_part_colour_survives_save_and_load_and_null_clears_it() {
     assert!(run(&mut docs, "box", r#"{"command":"set_part_color","name":"body","color":null}"#).is_ok());
     let colours = face_colours(&docs);
     assert!(colours.is_empty(), "no coloured part, no face colour: {colours:?}");
+}
+
+#[test]
+fn evaluate_body_catches_disconnected_skin_islands_and_accepts_separate_children() {
+    let mut docs = Documents::new();
+    open_cube(&mut docs, "char");
+    assert!(run(&mut docs, "char", r#"{"command":"add_part","name":"body","vertices":[1,2,3,4,5,6,7,8]}"#).is_ok());
+    assert!(run(
+        &mut docs,
+        "char",
+        r#"{"command":"add_primitive","primitive":{"kind":"cuboid","size":[0.5,0.5,0.5]},"at":[2.0,0.0,0.0],"part":"arm_l"}"#,
+    ).is_ok());
+    assert!(run(&mut docs, "char", r#"{"command":"set_part_parent","name":"arm_l","parent":"body"}"#).is_ok());
+    assert!(run(
+        &mut docs,
+        "char",
+        r#"{"command":"add_primitive","primitive":{"kind":"cuboid","size":[0.2,0.2,0.2]},"at":[0.0,1.2,0.0],"part":"eyeball_l"}"#,
+    ).is_ok());
+    assert!(run(&mut docs, "char", r#"{"command":"set_part_parent","name":"eyeball_l","parent":"body"}"#).is_ok());
+
+    let bad = run(
+        &mut docs,
+        "char",
+        r#"{"command":"evaluate","body":"body","separate":["eyeball_l"]}"#,
+    )
+    .unwrap_or(Value::Null);
+    assert_eq!(bad.get("ok").and_then(Value::as_bool), Some(false), "kitbashed body must fail: {bad:?}");
+    let body = bad.get("body").unwrap_or(&Value::Null);
+    assert_eq!(body.get("skin_islands").and_then(Value::as_u64), Some(2), "{bad:?}");
+    let failures: Vec<&str> = bad
+        .get("failures")
+        .and_then(Value::as_array)
+        .map_or_default(|a| a.iter().filter_map(Value::as_str).collect());
+    assert!(
+        failures.iter().any(|f| f.contains("disconnected skin islands")),
+        "expected disconnected-island failure, got {failures:?}"
+    );
+
+    let ok = run(
+        &mut docs,
+        "char",
+        r#"{"command":"evaluate","body":"body","separate":["eyeball_l","arm_l"]}"#,
+    )
+    .unwrap_or(Value::Null);
+    let body_ok = ok.get("body").unwrap_or(&Value::Null);
+    assert_eq!(body_ok.get("skin_islands").and_then(Value::as_u64), Some(1), "{ok:?}");
+    assert_eq!(body_ok.get("folds").and_then(Value::as_u64), Some(0), "{ok:?}");
+    assert_eq!(body_ok.get("degenerate").and_then(Value::as_u64), Some(0), "{ok:?}");
+}
+
+#[test]
+fn render_view_filters_by_part_and_hide_slots_without_mutating_the_document() {
+    let mut docs = Documents::new();
+    open_cube(&mut docs, "char");
+    assert!(run(&mut docs, "char", r#"{"command":"add_part","name":"body","vertices":[1,2,3,4,5,6,7,8]}"#).is_ok());
+    assert!(run(
+        &mut docs,
+        "char",
+        r#"{"command":"add_primitive","primitive":{"kind":"cuboid","size":[3.0,3.0,3.0]},"at":[0.0,0.0,0.0],"part":"coat"}"#,
+    ).is_ok());
+    assert!(run(&mut docs, "char", r#"{"command":"set_slot","name":"body","order":0,"alternatives":["body"]}"#).is_ok());
+    assert!(run(&mut docs, "char", r#"{"command":"set_slot","name":"coat","order":1,"alternatives":["coat"]}"#).is_ok());
+    let rev_before = docs.revision("char");
+
+    let dir = common::unique_temp_dir();
+    let full_png = dir.join("full.png");
+    let part_png = dir.join("part.png");
+    let hide_png = dir.join("hide.png");
+
+    let full = run(
+        &mut docs,
+        "char",
+        &format!(r#"{{"command":"render_view","center":[0,0,0],"extent":3.0,"size":128,"png":"{}"}}"#, full_png.display()),
+    )
+    .unwrap_or(Value::Null);
+    let by_part = run(
+        &mut docs,
+        "char",
+        &format!(r#"{{"command":"render_view","part":"body","center":[0,0,0],"extent":3.0,"size":128,"png":"{}"}}"#, part_png.display()),
+    )
+    .unwrap_or(Value::Null);
+    let by_hide = run(
+        &mut docs,
+        "char",
+        &format!(r#"{{"command":"render_view","hide_slots":["coat"],"center":[0,0,0],"extent":3.0,"size":128,"png":"{}"}}"#, hide_png.display()),
+    )
+    .unwrap_or(Value::Null);
+
+    let full_cov = full.get("covered").and_then(Value::as_u64).unwrap_or(0);
+    let part_cov = by_part.get("covered").and_then(Value::as_u64).unwrap_or(0);
+    let hide_cov = by_hide.get("covered").and_then(Value::as_u64).unwrap_or(0);
+    assert!(part_cov > 0 && part_cov < full_cov, "part filter must drop outer coat: full={full_cov} part={part_cov}");
+    assert_eq!(part_cov, hide_cov, "part:body and hide_slots:[coat] must render the same bare body");
+    assert_eq!(docs.revision("char"), rev_before, "render_view must not mutate the document");
+    assert!(
+        run(
+            &mut docs,
+            "char",
+            &format!(r#"{{"command":"render_view","hide_slots":["missing"],"size":64,"png":"{}"}}"#, hide_png.display()),
+        )
+        .is_err(),
+        "unknown slot name must error"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

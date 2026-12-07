@@ -356,6 +356,7 @@ impl DockShell {
     fn paint_leaf(&self, ink: &mut Ink, content: Rect, leaf: Leaf) {
         match leaf {
             Leaf::Outliner => self.paint_outliner(ink, content),
+            Leaf::Assets => {}
             Leaf::Inspector => self.paint_inspector(ink, content),
             Leaf::Viewport => ink.rect(content, self.target.color),
             Leaf::Bottom => self.paint_bottom(ink, content),

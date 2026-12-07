@@ -93,6 +93,7 @@ impl Kind {
             "gltf" | "glb" | "obj" | "gcook" | "gskin" => Some(Kind::Model),
             "png" | "jpg" | "jpeg" | "gtex" => Some(Kind::Texture),
             "material" => Some(Kind::Material),
+            "json" if is_mesh_document(path) => Some(Kind::Mesh),
             "wav" | "ogg" => Some(Kind::Sound),
             SCENE => Some(Kind::Scene),
             "rhai" => Some(Kind::Script),
@@ -147,6 +148,7 @@ impl Library {
         for folder in FOLDERS {
             walk(root, &root.join(folder), &mut assets);
         }
+        walk_debug_meshes(root, &root.join("genos-debug"), 0, &mut assets);
         assets.sort_by(|a, b| a.path.cmp(&b.path));
         Library {
             root: root.to_path_buf(),
@@ -298,6 +300,54 @@ fn is_gltf(path: &str) -> bool {
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("gltf"))
+}
+
+/// Whether `path` is a saved native `genos-mesh-document` (not a `.history.json`).
+fn is_mesh_document(path: &Path) -> bool {
+    use std::io::Read;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if name.to_ascii_lowercase().ends_with(".history.json") {
+        return false;
+    }
+    let mut head = [0_u8; 256];
+    let read = std::fs::File::open(path)
+        .and_then(|mut file| file.read(&mut head))
+        .unwrap_or(0);
+    String::from_utf8_lossy(&head[..read]).contains("genos-mesh-document")
+}
+
+/// Include saved native mesh documents from `genos-debug/` without pulling
+/// scratch render PNGs into the asset list.
+fn walk_debug_meshes(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Asset>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut names: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    names.sort();
+    for path in names {
+        if path.is_dir() {
+            let skip = depth >= 4
+                || path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('.') || SKIPPED.contains(&n));
+            if !skip {
+                walk_debug_meshes(root, &path, depth + 1, out);
+            }
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            && is_mesh_document(&path)
+        {
+            let bytes = path.metadata().map_or(0, |m| m.len());
+            out.push(Asset {
+                path: relative(root, &path),
+                kind: Kind::Mesh,
+                bytes,
+            });
+        }
+    }
 }
 
 fn slash(path: &Path) -> String {

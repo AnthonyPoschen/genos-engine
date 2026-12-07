@@ -190,7 +190,8 @@ fn a_single_click_does_not_move_the_camera() {
 fn a_left_drag_in_empty_space_orbits_and_keeps_the_selection() {
     let mut editor = editor();
     editor.drive(r#"{"do":"select_name","name":"Solid 1"}"#).expect("select");
-    let start = [60.0, 300.0];
+    let vp = editor.paint().viewport;
+    let start = [vp.x + 20.0, vp.y + vp.h * 0.65];
     let yaw = editor.camera().yaw;
     frame(&mut editor, start, true, 0);
     assert_eq!(editor.selection().len(), 1, "a press alone does not clear");
@@ -207,7 +208,8 @@ fn a_left_drag_in_empty_space_orbits_and_keeps_the_selection() {
 fn shift_and_a_left_drag_in_empty_space_pans() {
     let mut editor = editor();
     let before = camera_target(&editor);
-    let start = [60.0, 300.0];
+    let vp = editor.paint().viewport;
+    let start = [vp.x + 20.0, vp.y + vp.h * 0.65];
     let step = |editor: &mut Editor, at: [f32; 2], left: bool| {
         editor
             .input(&EditorInput { x: at[0], y: at[1], buttons: [left, false, false], shift: true, ..EditorInput::default() })
@@ -224,7 +226,8 @@ fn shift_and_a_left_drag_in_empty_space_pans() {
 fn a_locked_pointer_drags_by_relative_motion_and_does_not_jump_at_the_edge() {
     let mut editor = editor();
     let yaw = editor.camera().yaw;
-    let edge = [1.0, 300.0];
+    let vp = editor.paint().viewport;
+    let edge = [vp.x + 1.0, vp.y + vp.h * 0.65];
     let mut press = EditorInput { x: edge[0], y: edge[1], buttons: [false, true, false], motion: Some([0.0, 0.0]), ..EditorInput::default() };
     editor.input(&press).expect("press");
     assert!(editor.wants_pointer_lock(), "a camera drag asks for the lock");
