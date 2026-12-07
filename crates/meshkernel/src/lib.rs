@@ -13,6 +13,7 @@
 mod arap;
 mod autoseam;
 mod bevel;
+pub(crate) mod bvh;
 mod clip;
 mod cleanup_ops;
 mod clothing_ops;
@@ -75,8 +76,10 @@ pub mod multires;
 mod pack;
 pub mod part_seams;
 pub mod parts;
+pub mod polish_features;
 pub mod primitives;
 pub mod probe;
+pub mod project_all;
 pub mod push_toward;
 pub mod raster;
 pub mod reference;

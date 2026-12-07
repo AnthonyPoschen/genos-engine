@@ -42,6 +42,19 @@ pub trait Editable: Clone + PartialEq {
     /// The command is malformed or refused; the caller restores the document.
     fn run(&mut self, command: &Value) -> Result<(String, Value), String>;
 
+    /// Run one command with read-only access to other open documents in the
+    /// same store. Defaults to [`Editable::run`].
+    ///
+    /// # Errors
+    /// Same as [`Editable::run`].
+    fn run_with_lookup<'a>(
+        &mut self,
+        command: &Value,
+        _lookup: &(dyn Fn(&str) -> Option<&'a Self> + 'a),
+    ) -> Result<(String, Value), String> {
+        self.run(command)
+    }
+
     /// Whether going from `before` to `self` is worth an undo step. A kind
     /// whose state carries something cheap and transient (a selection) says
     /// no for changes to only that: the change is journaled but rides with
@@ -168,10 +181,10 @@ impl<T: Editable> Store<T> {
     /// The document is not open, `expect` is not its revision, a command is
     /// refused (the document is then as it was), or the list is empty or over [`BATCH`].
     pub fn execute(&mut self, name: &str, author: &str, request: &Value, expect: Option<u64>) -> Result<Value, String> {
-        let doc = self.open.get_mut(name).ok_or_else(|| not_open::<T>(name))?;
+        let rev = self.open.get(name).ok_or_else(|| not_open::<T>(name))?.revision;
         if let Some(want) = expect {
-            if want != doc.revision {
-                return Err(format!("{name} is at revision {}, not {want}; read it again", doc.revision));
+            if want != rev {
+                return Err(format!("{name} is at revision {rev}, not {want}; read it again"));
             }
         }
         let (list, many) = match request.as_array() {
@@ -184,22 +197,39 @@ impl<T: Editable> Store<T> {
         for (path, load) in list.iter().filter_map(T::saves_to) {
             one_file_per_document(name, &path, load)?;
         }
+        let mut doc = self.open.remove(name).ok_or_else(|| not_open::<T>(name))?;
         let before = doc.value.clone();
         let mut replies = Vec::new();
         let mut names = Vec::new();
-        for (at, command) in list.iter().enumerate() {
-            let (command, quiet) = unquiet(command);
-            match doc.value.run(&command) {
-                Ok((label, reply)) => {
-                    names.push(label);
-                    replies.push(if quiet { object([]) } else { reply });
+        let mut failed: Option<String> = None;
+        {
+            let peers = &self.open;
+            let lookup = |other: &str| -> Option<&T> {
+                if other == name {
+                    Some(&before)
+                } else {
+                    peers.get(other).map(|d| &d.value)
                 }
-                Err(err) => {
-                    doc.value = before;
-                    let label = command.get("command").and_then(Value::as_str).unwrap_or("?");
-                    return Err(format!("command {} ({label}): {err}; nothing changed", at + 1));
+            };
+            for (at, command) in list.iter().enumerate() {
+                let (command, quiet) = unquiet(command);
+                match doc.value.run_with_lookup(&command, &lookup) {
+                    Ok((label, reply)) => {
+                        names.push(label);
+                        replies.push(if quiet { object([]) } else { reply });
+                    }
+                    Err(err) => {
+                        doc.value = before.clone();
+                        let label = command.get("command").and_then(Value::as_str).unwrap_or("?");
+                        failed = Some(format!("command {} ({label}): {err}; nothing changed", at + 1));
+                        break;
+                    }
                 }
             }
+        }
+        if let Some(err) = failed {
+            self.open.insert(name.to_owned(), doc);
+            return Err(err);
         }
         let record = |values: &[Value]| values.iter().map(saved::clip).collect::<Vec<_>>();
         let (requests, reply_texts) = (record(list), record(&replies));
@@ -215,11 +245,12 @@ impl<T: Editable> Store<T> {
             doc.revision += 1;
         }
         if let Some((path, load)) = list.iter().rev().find_map(T::saves_to) {
-            let note = if load { saved::read(doc, &path) } else { saved::write(doc, &path) };
+            let note = if load { saved::read(&mut doc, &path) } else { saved::write(&doc, &path) };
             if let Some(last) = replies.last_mut() {
                 saved::attach(last, note);
             }
         }
+        self.open.insert(name.to_owned(), doc);
         Ok(if many { object([("replies", array(replies))]) } else { replies.into_iter().next().unwrap_or(Value::Null) })
     }
 
