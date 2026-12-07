@@ -121,6 +121,47 @@ impl Mesh {
         Ok(())
     }
 
+    /// Rename bone `from` to `to`: the bone, its children's parent, every
+    /// weight on it, its corrective shapes and every clip track on it.
+    ///
+    /// # Errors
+    /// There is no bone `from`, `to` is empty, or a bone named `to` exists.
+    pub fn rename_bone(&mut self, from: &str, to: &str) -> Result<usize, String> {
+        if to.is_empty() {
+            return Err("a bone needs a name".into());
+        }
+        if !self.model.bones.iter().any(|b| b.name == from) {
+            return Err(format!("no bone named {from}"));
+        }
+        if from != to && self.model.bones.iter().any(|b| b.name == to) {
+            return Err(format!("a bone named {to} exists"));
+        }
+        let mut touched = 0;
+        for bone in &mut self.model.bones {
+            if bone.name == from {
+                to.clone_into(&mut bone.name);
+            }
+            if bone.parent.as_deref() == Some(from) {
+                bone.parent = Some(to.to_owned());
+            }
+        }
+        for influences in self.model.weights.values_mut() {
+            for influence in influences.iter_mut().filter(|i| i.bone == from) {
+                to.clone_into(&mut influence.bone);
+                touched += 1;
+            }
+        }
+        for shape in self.model.correctives.iter_mut().filter(|c| c.bone == from) {
+            to.clone_into(&mut shape.bone);
+        }
+        for clip in self.clips.values_mut() {
+            for track in clip.tracks.iter_mut().filter(|t| t.bone == from) {
+                to.clone_into(&mut track.bone);
+            }
+        }
+        Ok(touched)
+    }
+
     /// Give bone `name` the parent `parent`, or make it a root with `None`.
     /// The rest positions stay; a clip turns it about its new parent from
     /// then on.

@@ -141,3 +141,21 @@ fn a_reference_whose_file_moved_is_followed_by_its_key() {
     let text = mesh.save_text();
     assert!(text.contains(r#""texture":{"path":"assets/tex/new/hero.png","key":"aaaaaaaaaaaaaaa2"}"#), "the texture saves with its key");
 }
+
+#[test]
+fn rename_bone_keeps_the_weights_children_and_clip_tracks() {
+    let mut docs = hero();
+    assert!(run(&mut docs, r#"{"command":"add_bone","name":"hips","position":[0,0,0]}"#).is_ok());
+    assert!(run(&mut docs, r#"{"command":"add_bone","name":"chest","parent":"hips","position":[0,0.5,0]}"#).is_ok());
+    assert!(run(&mut docs, r#"{"command":"set_weights","vertices":[1,2],"weights":[{"bone":"hips","weight":1}]}"#).is_ok());
+    assert!(run(&mut docs, r#"{"command":"set_clip","name":"sway","duration":1,"tracks":[{"bone":"hips","keys":[{"time":0,"rotation":[0,10,0]}]}]}"#).is_ok());
+    let renamed = run(&mut docs, r#"{"command":"rename_bone","name":"hips","to":"pelvis"}"#);
+    assert!(renamed.as_ref().is_ok_and(|r| r.get("weights").and_then(Value::as_u64) == Some(2)), "{renamed:?}");
+    let mesh = docs.value("hero").cloned().unwrap_or_default();
+    assert!(mesh.model.bones.iter().any(|b| b.name == "pelvis") && !mesh.model.bones.iter().any(|b| b.name == "hips"));
+    assert!(mesh.model.bones.iter().any(|b| b.name == "chest" && b.parent.as_deref() == Some("pelvis")), "the child follows");
+    assert!(mesh.model.weights.values().flatten().all(|i| i.bone != "hips"), "the weights follow");
+    assert!(mesh.clips().iter().flat_map(|c| c.tracks.iter()).all(|t| t.bone == "pelvis"), "the clip track follows");
+    assert!(run(&mut docs, r#"{"command":"rename_bone","name":"pelvis","to":"chest"}"#).is_err_and(|e| e.contains("a bone named chest exists")));
+    assert!(run(&mut docs, r#"{"command":"rename_bone","name":"nope","to":"x"}"#).is_err_and(|e| e.contains("no bone named nope")));
+}
