@@ -106,7 +106,7 @@ fn a_predicate_compiles_once_and_reads_named_params() {
 
 fn drives(params: [f32; 4]) -> bool {
     let mut character = AnimCharacter::bind(1, AnimationSettings::preset(AnimQuality::Low));
-    character.params = params;
+    character.params = params.to_vec();
     let rest = rest(1);
     let clips = vec![
         clip(
