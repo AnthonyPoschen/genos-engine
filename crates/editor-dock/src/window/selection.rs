@@ -16,6 +16,9 @@ use super::{light_index, wall_index, Editor};
 #[non_exhaustive]
 pub enum AssetKind {
     Mesh,
+    /// Any asset: opening it selects it in the Assets leaf, so a person can
+    /// walk the reference graph from the Inspector.
+    Asset,
 }
 
 impl AssetKind {
@@ -24,6 +27,7 @@ impl AssetKind {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Mesh => "mesh",
+            Self::Asset => "asset",
         }
     }
 }
@@ -65,6 +69,11 @@ impl Line {
             button: true,
             ..Self::opening(label, value, opens)
         }
+    }
+
+    /// A nested row naming another asset; opening it selects that asset.
+    pub(super) fn asset(label: &str, value: impl Into<String>, path: &str) -> Self {
+        Self::opening(&format!(" {label}"), value, Open { kind: AssetKind::Asset, asset: path.to_owned() })
     }
 
     fn opening(label: &str, value: impl Into<String>, opens: Open) -> Self {
@@ -185,6 +194,9 @@ impl Editor {
     }
 
     fn open_thing(&mut self, open: Open) -> Result<(), String> {
+        if open.kind == AssetKind::Asset {
+            return self.select_asset_path(&open.asset);
+        }
         if open.kind == AssetKind::Mesh {
             if let Some(doc) = open.asset.strip_prefix(DOCUMENT_SOURCE) {
                 return self.open_viewer(doc);

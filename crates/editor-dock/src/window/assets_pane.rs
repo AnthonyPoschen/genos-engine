@@ -331,6 +331,9 @@ const fn kind_rank(kind: Kind) -> u8 {
         Kind::Sound => 5,
         Kind::Script => 6,
         Kind::Source => 7,
+        Kind::Skeleton => 8,
+        Kind::ClipSet => 9,
+        Kind::SkinClip => 10,
     }
 }
 
@@ -344,6 +347,9 @@ const fn kind_tag(kind: Kind) -> &'static str {
         Kind::Sound => "[A]",
         Kind::Script => "[R]",
         Kind::Source => "[F]",
+        Kind::Skeleton => "[K]",
+        Kind::ClipSet => "[C]",
+        Kind::SkinClip => "[N]",
     }
 }
 
@@ -401,13 +407,40 @@ fn build_inspector_lines(root: &Path, asset: &Asset) -> Vec<Line> {
                 lines.push(Line::new("Format", ext.to_ascii_uppercase()));
             }
         }
-        Kind::Scene | Kind::Material | Kind::Sound | Kind::Script | Kind::Source => {
+        Kind::Scene | Kind::Material | Kind::Sound | Kind::Script | Kind::Source | Kind::Skeleton | Kind::ClipSet | Kind::SkinClip => {
             if let Some(ext) = full.extension().and_then(|e| e.to_str()) {
                 lines.push(Line::new("Format", ext.to_ascii_uppercase()));
             }
         }
     }
+    append_references(root, asset, &mut lines);
     lines
+}
+
+/// Rows past this many in one reference list are counted, not listed.
+const MAX_REFERENCE_ROWS: usize = 24;
+
+/// The asset's key, what it uses and what uses it (ADR 0047). Each row names
+/// the field that holds the reference; opening a row selects that asset.
+fn append_references(root: &Path, asset: &Asset, lines: &mut Vec<Line>) {
+    let index = genos_assets::Index::build(root);
+    lines.push(Line::new("Key", index.key(&asset.path).map_or_else(|| "none".to_owned(), ToString::to_string)));
+    for (label, used_by) in [("Uses", false), ("Used by", true)] {
+        let found = if used_by { index.used_by(&asset.path, 1, false) } else { index.uses(&asset.path, 1, false) }.unwrap_or_default();
+        lines.push(Line::new(label, found.len().to_string()));
+        for link in found.iter().take(MAX_REFERENCE_ROWS) {
+            let (other, state) = if used_by { (Some(link.from.clone()), "") } else { (link.resolved.clone(), link.resolution.code()) };
+            let shown = other.clone().unwrap_or_else(|| link.target.path.clone());
+            let value = if state == "ok" || state.is_empty() || state == "ref_no_key" { short_name(&shown).to_owned() } else { format!("{} ({state})", short_name(&shown)) };
+            match other {
+                Some(path) => lines.push(Line::asset(&link.field, value, &path)),
+                None => lines.push(Line::nested(&link.field, value)),
+            }
+        }
+        if found.len() > MAX_REFERENCE_ROWS {
+            lines.push(Line::nested("more", (found.len() - MAX_REFERENCE_ROWS).to_string()));
+        }
+    }
 }
 
 fn append_native_mesh_info(path: &Path, lines: &mut Vec<Line>) {
@@ -442,7 +475,8 @@ fn append_native_mesh_info(path: &Path, lines: &mut Vec<Line>) {
             for slot in slots {
                 if let Some(name) = slot.get("name").and_then(Value::as_str) {
                     let active = slot
-                        .get("active")
+                        .get("default")
+                        .or_else(|| slot.get("active"))
                         .and_then(Value::as_str)
                         .unwrap_or("-");
                     lines.push(Line::nested(name, active));

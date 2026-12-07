@@ -1,0 +1,658 @@
+//! The project's reference graph: each asset's key, the references it holds,
+//! and the references that point at it (ADR 0047).
+//!
+//! [`Index::build`] reads every listed asset through its kind's reference
+//! function. [`Index::resolve`] follows one reference: the path first, then
+//! the key. [`Index::uses`] and [`Index::used_by`] walk the graph in either
+//! direction. [`Index::check`] lists what is wrong. A large document is parsed
+//! once per process while its size and modified time stay the same.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::SystemTime;
+
+use crate::anim::{self, ResolvedAction, Source};
+use crate::extract::{self, Extracted, Facts, MeshFacts};
+use crate::key::{self, Key};
+use crate::reference::AssetRef;
+use crate::{holds_own_key, Asset, Kind, Library};
+
+/// How bad a finding is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    /// The asset cannot be used as written. The lint fails on it.
+    Error,
+    /// The asset works, through a fallback a person should look at.
+    Warning,
+    /// Information only.
+    Note,
+}
+
+impl Severity {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+            Severity::Note => "note",
+        }
+    }
+}
+
+/// One thing a check found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    pub code: &'static str,
+    pub severity: Severity,
+    /// The asset the finding is about.
+    pub asset: String,
+    /// The field in that asset, when the finding is about one reference.
+    pub field: Option<String>,
+    pub message: String,
+}
+
+/// How a reference found its target (the rows of ADR 0047 decision 5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// The file at the path holds the reference's key.
+    Same,
+    /// A file is at the path, and the reference or the file has no key.
+    NoKey,
+    /// A file is at the path, and it holds a different key. `key_at` is where the key is now.
+    KeyMismatch { key_at: Option<String> },
+    /// No file at the path; the key found the asset at the resolved path.
+    Moved,
+    /// No file at the path; two or more assets hold the key.
+    Ambiguous(Vec<String>),
+    /// No file at the path, and the key finds nothing.
+    Missing,
+}
+
+impl Resolution {
+    /// The finding code of this row, or `ok`.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Resolution::Same => "ok",
+            Resolution::NoKey => "ref_no_key",
+            Resolution::KeyMismatch { .. } => "ref_key_mismatch",
+            Resolution::Moved => "ref_moved",
+            Resolution::Ambiguous(_) => "ref_key_ambiguous",
+            Resolution::Missing => "ref_missing",
+        }
+    }
+}
+
+/// One reference, followed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// The asset that holds the reference.
+    pub from: String,
+    pub field: String,
+    /// The reference as written.
+    pub target: AssetRef,
+    /// Where it leads, when it leads anywhere.
+    pub resolved: Option<String>,
+    pub resolution: Resolution,
+    pub weak: bool,
+    /// The kinds the field takes; empty takes any file.
+    pub expects: Vec<Kind>,
+    /// Steps from the asset a walk started at; 1 is a direct reference.
+    pub depth: usize,
+}
+
+/// One indexed asset.
+#[derive(Clone, Debug)]
+struct Node {
+    asset: Asset,
+    extracted: Extracted,
+}
+
+/// A cached extraction: the file's size and modified time, and its sidecar's.
+type Stamp = (u64, Option<SystemTime>, Option<SystemTime>);
+
+static CACHE: Mutex<Option<HashMap<PathBuf, (Stamp, Extracted)>>> = Mutex::new(None);
+
+fn stamp(file: &Path, sidecar: Option<&Path>) -> Option<Stamp> {
+    let meta = file.metadata().ok()?;
+    Some((meta.len(), meta.modified().ok(), sidecar.and_then(|s| s.metadata().ok()).and_then(|m| m.modified().ok())))
+}
+
+/// Whether the kind's references depend only on its own bytes (not on the
+/// list of known paths), so a cached read stays right.
+fn cacheable(kind: Kind) -> bool {
+    matches!(kind, Kind::Mesh | Kind::Model | Kind::Skeleton | Kind::ClipSet | Kind::SkinClip)
+}
+
+fn extract_cached(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracted {
+    let file = root.join(&asset.path);
+    if !cacheable(asset.kind) || !file.is_file() {
+        return extract::extract(root, asset, known);
+    }
+    let sidecar = match key::holder(&file, holds_own_key(asset.kind, &file)) {
+        key::Holder::Sidecar(path) => Some(path),
+        key::Holder::Json(_) => None,
+    };
+    let Some(now) = stamp(&file, sidecar.as_deref()) else {
+        return extract::extract(root, asset, known);
+    };
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let map = cache.get_or_insert_with(HashMap::new);
+    if let Some((then, found)) = map.get(&file) {
+        if *then == now {
+            return found.clone();
+        }
+    }
+    let found = extract::extract(root, asset, known);
+    map.insert(file, (now, found.clone()));
+    found
+}
+
+/// The project's reference graph.
+#[derive(Clone, Debug)]
+pub struct Index {
+    root: PathBuf,
+    nodes: BTreeMap<String, Node>,
+    by_key: BTreeMap<Key, Vec<String>>,
+    links: Vec<Link>,
+    incoming: BTreeMap<String, Vec<usize>>,
+    outgoing: BTreeMap<String, Vec<usize>>,
+    /// Sidecars whose file or folder is gone.
+    orphan_sidecars: Vec<String>,
+}
+
+impl Index {
+    /// Index the project at `root`.
+    #[must_use]
+    pub fn build(root: &Path) -> Index {
+        Index::from_library(&Library::scan(root))
+    }
+
+    /// Index the assets `library` listed.
+    #[must_use]
+    pub fn from_library(library: &Library) -> Index {
+        let root = library.root.clone();
+        let known: BTreeSet<String> = library.assets().iter().map(|a| a.path.clone()).collect();
+        let mut index = Index {
+            nodes: BTreeMap::new(),
+            by_key: BTreeMap::new(),
+            links: Vec::new(),
+            incoming: BTreeMap::new(),
+            outgoing: BTreeMap::new(),
+            orphan_sidecars: orphan_sidecars(&root, &known),
+            root,
+        };
+        for asset in library.assets() {
+            let extracted = extract_cached(&index.root, asset, &known);
+            if let Some(key) = &extracted.key {
+                index.by_key.entry(key.clone()).or_default().push(asset.path.clone());
+            }
+            index.nodes.insert(asset.path.clone(), Node { asset: asset.clone(), extracted });
+        }
+        let mut links = Vec::new();
+        for (path, node) in &index.nodes {
+            for edge in &node.extracted.edges {
+                let (resolved, resolution) = index.resolve(&edge.target);
+                links.push(Link { from: path.clone(), field: edge.field.clone(), target: edge.target.clone(), resolved, resolution, weak: edge.weak, expects: edge.expects.clone(), depth: 1 });
+            }
+        }
+        for (i, link) in links.iter().enumerate() {
+            index.outgoing.entry(link.from.clone()).or_default().push(i);
+            if let Some(to) = &link.resolved {
+                index.incoming.entry(to.clone()).or_default().push(i);
+            }
+        }
+        index.links = links;
+        index
+    }
+
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The kind of an indexed asset.
+    #[must_use]
+    pub fn kind(&self, path: &str) -> Option<Kind> {
+        self.nodes.get(path).map(|n| n.asset.kind)
+    }
+
+    /// The key an indexed asset holds.
+    #[must_use]
+    pub fn key(&self, path: &str) -> Option<&Key> {
+        self.nodes.get(path).and_then(|n| n.extracted.key.as_ref())
+    }
+
+    /// The indexed assets that hold `key`.
+    #[must_use]
+    pub fn paths_with_key(&self, key: &Key) -> &[String] {
+        self.by_key.get(key).map_or(&[], Vec::as_slice)
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        self.nodes.contains_key(path) || self.root.join(path).exists()
+    }
+
+    /// Follow one reference: the path is primary, and the key is the fallback
+    /// when the path finds no file.
+    #[must_use]
+    pub fn resolve(&self, reference: &AssetRef) -> (Option<String>, Resolution) {
+        if self.exists(&reference.path) {
+            let held = self.key(&reference.path);
+            let resolution = match (&reference.key, held) {
+                (Some(wanted), Some(held)) if wanted == held => Resolution::Same,
+                (Some(wanted), Some(_)) => Resolution::KeyMismatch { key_at: match self.paths_with_key(wanted) {
+                    [one] => Some(one.clone()),
+                    _ => None,
+                } },
+                (Some(_), None) | (None, Some(_) | None) => Resolution::NoKey,
+            };
+            return (Some(reference.path.clone()), resolution);
+        }
+        let Some(wanted) = &reference.key else {
+            return (None, Resolution::Missing);
+        };
+        match self.paths_with_key(wanted) {
+            [] => (None, Resolution::Missing),
+            [one] => (Some(one.clone()), Resolution::Moved),
+            many => (None, Resolution::Ambiguous(many.to_vec())),
+        }
+    }
+
+    fn known(&self, path: &str) -> Result<(), String> {
+        if self.exists(path) {
+            Ok(())
+        } else {
+            Err(format!("no asset {path}: give a path from the project root, as editor_asset_list lists it"))
+        }
+    }
+
+    /// What `path` refers to, out to `depth` steps (at least 1). Weak
+    /// references (paths in script strings) only when `weak`.
+    ///
+    /// # Errors
+    /// There is no asset at `path`.
+    pub fn uses(&self, path: &str, depth: usize, weak: bool) -> Result<Vec<Link>, String> {
+        self.known(path)?;
+        Ok(self.walk(path, depth, weak, |at| self.outgoing.get(at), |link| link.resolved.as_deref()))
+    }
+
+    /// What refers to `path`, out to `depth` steps (at least 1).
+    ///
+    /// # Errors
+    /// There is no asset at `path`.
+    pub fn used_by(&self, path: &str, depth: usize, weak: bool) -> Result<Vec<Link>, String> {
+        self.known(path)?;
+        Ok(self.walk(path, depth, weak, |at| self.incoming.get(at), |link| Some(link.from.as_str())))
+    }
+
+    fn walk<'a>(&'a self, start: &str, depth: usize, weak: bool, next: impl Fn(&str) -> Option<&'a Vec<usize>>, far: impl Fn(&'a Link) -> Option<&'a str>) -> Vec<Link> {
+        let mut out = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::from([start.to_owned()]);
+        let mut queue = VecDeque::from([(start.to_owned(), 1_usize)]);
+        while let Some((at, step)) = queue.pop_front() {
+            for &i in next(&at).map_or(&[][..], Vec::as_slice) {
+                let link = &self.links[i];
+                if link.weak && !weak {
+                    continue;
+                }
+                out.push(Link { depth: step, ..link.clone() });
+                if let Some(other) = far(link) {
+                    if step < depth.max(1) && seen.insert(other.to_owned()) {
+                        queue.push_back((other.to_owned(), step + 1));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Every asset `path` reaches, by any number of strong references.
+    ///
+    /// # Errors
+    /// There is no asset at `path`.
+    pub fn reach(&self, path: &str) -> Result<BTreeSet<String>, String> {
+        Ok(self.uses(path, usize::MAX, false)?.into_iter().filter_map(|l| l.resolved).collect())
+    }
+
+    /// The findings for one asset, or for the project when `path` is `None`.
+    ///
+    /// # Errors
+    /// There is no asset at `path`.
+    pub fn check(&self, path: Option<&str>) -> Result<Vec<Finding>, String> {
+        if let Some(p) = path {
+            self.known(p)?;
+        }
+        let wanted = |asset: &str| path.is_none_or(|p| p == asset);
+        let mut out = Vec::new();
+        for (asset, node) in self.nodes.iter().filter(|(p, _)| wanted(p)) {
+            for err in &node.extracted.errors {
+                out.push(finding("asset_unreadable", Severity::Error, asset, None, err.clone()));
+            }
+            if node.extracted.pointer {
+                out.push(finding("asset_not_pulled", Severity::Note, asset, None, "a Git LFS pointer: its references are not read until git lfs pull fetches the bytes".into()));
+            }
+        }
+        for link in self.links.iter().filter(|l| !l.weak && wanted(&l.from)) {
+            out.extend(self.link_findings(link));
+        }
+        for (key, paths) in &self.by_key {
+            if paths.len() > 1 && paths.iter().any(|p| wanted(p)) {
+                for p in paths.iter().filter(|p| wanted(p)) {
+                    out.push(finding("key_duplicate", Severity::Error, p, None, format!("key {key} is also held by {}; genos-assets check --fix gives a new key to each copy no reference names by path", paths.iter().filter(|q| q != &p).cloned().collect::<Vec<_>>().join(", "))));
+                }
+            }
+        }
+        for sidecar in self.orphan_sidecars.iter().filter(|s| path.is_none_or(|p| s.starts_with(p))) {
+            out.push(finding("key_sidecar_orphan", Severity::Warning, sidecar, None, "this key sidecar has no file beside it; move it with its file so a reference can find the file by key".into()));
+        }
+        out.extend(self.cycles().into_iter().filter(|f| wanted(&f.asset)));
+        for (asset, node) in self.nodes.iter().filter(|(p, _)| wanted(p)) {
+            self.facts_findings(asset, &node.extracted.facts, &mut out);
+            let used = self.incoming.get(asset).is_some_and(|links| links.iter().any(|&i| !self.links[i].weak));
+            if !used && !matches!(node.asset.kind, Kind::Scene | Kind::Script) {
+                out.push(finding("asset_unused", Severity::Note, asset, None, "no asset refers to this one".into()));
+            }
+        }
+        out.sort_by(|a, b| (a.severity, &a.asset, &a.field, a.code).cmp(&(b.severity, &b.asset, &b.field, b.code)));
+        Ok(out)
+    }
+
+    fn link_findings(&self, link: &Link) -> Vec<Finding> {
+        let field = Some(link.field.clone());
+        let mut out = Vec::new();
+        let target = &link.target.path;
+        match &link.resolution {
+            Resolution::Same => {}
+            Resolution::NoKey => out.push(finding("ref_no_key", Severity::Note, &link.from, field.clone(), format!("{target} is found by path only; with a key it is found after a move"))),
+            Resolution::KeyMismatch { key_at } => out.push(finding(
+                "ref_key_mismatch",
+                Severity::Warning,
+                &link.from,
+                field.clone(),
+                match key_at {
+                    Some(at) => format!("the file at {target} holds another key; the key named here is now held by {at}"),
+                    None => format!("the file at {target} holds another key; the path wins"),
+                },
+            )),
+            Resolution::Moved => out.push(finding("ref_moved", Severity::Warning, &link.from, field.clone(), format!("{target} is gone; the key found it at {}; the next save, or genos-assets check --fix, writes the new path", link.resolved.as_deref().unwrap_or("?")))),
+            Resolution::Ambiguous(at) => out.push(finding("ref_key_ambiguous", Severity::Error, &link.from, field.clone(), format!("{target} is gone and its key is held by {}", at.join(", ")))),
+            Resolution::Missing => out.push(finding("ref_missing", Severity::Error, &link.from, field.clone(), format!("{target} is gone and no asset holds its key"))),
+        }
+        if let Some(to) = &link.resolved {
+            if !link.expects.is_empty() {
+                let kind = self.kind(to);
+                if !kind.is_some_and(|k| link.expects.contains(&k)) {
+                    let wanted: Vec<&str> = link.expects.iter().map(|k| k.name()).collect();
+                    out.push(finding("ref_wrong_kind", Severity::Error, &link.from, field, format!("{to} is a {}; this field takes a {}", kind.map_or("file that is not a listed asset", Kind::name), wanted.join(" or "))));
+                }
+            }
+        }
+        out
+    }
+
+    /// A strong reference that leads back to where it started.
+    fn cycles(&self) -> Vec<Finding> {
+        let mut out = Vec::new();
+        let mut done: BTreeSet<&str> = BTreeSet::new();
+        for start in self.nodes.keys() {
+            let mut path: Vec<&str> = Vec::new();
+            self.cycle_from(start, &mut path, &mut done, &mut out);
+        }
+        out
+    }
+
+    fn cycle_from<'a>(&'a self, at: &'a str, path: &mut Vec<&'a str>, done: &mut BTreeSet<&'a str>, out: &mut Vec<Finding>) {
+        if done.contains(at) {
+            return;
+        }
+        if let Some(from) = path.iter().position(|p| *p == at) {
+            let mut ring: Vec<&str> = path[from..].to_vec();
+            ring.push(at);
+            out.push(finding("ref_cycle", Severity::Error, at, None, format!("references lead back here: {}", ring.join(" -> "))));
+            return;
+        }
+        path.push(at);
+        for &i in self.outgoing.get(at).map_or(&[][..], Vec::as_slice) {
+            let link = &self.links[i];
+            if let (false, Some(to)) = (link.weak, link.resolved.as_deref()) {
+                self.cycle_from(to, path, done, out);
+            }
+        }
+        path.pop();
+        done.insert(at);
+    }
+
+    fn resolved_path(&self, reference: &AssetRef) -> Option<String> {
+        self.resolve(reference).0
+    }
+
+    fn facts(&self, reference: &AssetRef) -> Option<&Facts> {
+        self.resolved_path(reference).and_then(|p| self.nodes.get(&p)).map(|n| &n.extracted.facts)
+    }
+
+    fn skeleton_of(&self, reference: &AssetRef) -> Option<&anim::Skeleton> {
+        if let Some(Facts::Skeleton(s)) = self.facts(reference) {
+            Some(s)
+        } else {
+            None
+        }
+    }
+
+    fn facts_findings(&self, asset: &str, facts: &Facts, out: &mut Vec<Finding>) {
+        match facts {
+            Facts::Mesh(mesh) => self.mesh_findings(asset, mesh, out),
+            Facts::ClipSet(set) => {
+                let skeleton = self.resolved_path(&set.skeleton);
+                for action in &set.actions {
+                    for variant in &action.variants {
+                        if let anim::ClipSource::File(clip) = &variant.clip {
+                            if let Some(Facts::SkinClip(c)) = self.facts(clip) {
+                                let theirs = self.resolved_path(&c.skeleton);
+                                if theirs != skeleton {
+                                    out.push(finding("skeleton_mismatch", Severity::Error, asset, Some(format!("actions[{}].variants[{}].clip", action.name, variant.name)), format!("{} is keyed for {}; this clip set is for {}", clip.path, theirs.as_deref().unwrap_or("?"), skeleton.as_deref().unwrap_or("?"))));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Facts::SkinClip(clip) => {
+                if let Some(skeleton) = self.skeleton_of(&clip.skeleton) {
+                    for bone in clip.bones.iter().filter(|b| !skeleton.has_bone(b)) {
+                        out.push(finding("bone_not_in_skeleton", Severity::Error, asset, Some("tracks".into()), format!("bone {bone} is not on {}", clip.skeleton.path)));
+                    }
+                }
+            }
+            Facts::Skeleton(_) | Facts::None => {}
+        }
+    }
+
+    fn mesh_findings(&self, asset: &str, mesh: &MeshFacts, out: &mut Vec<Finding>) {
+        let skeleton_path = mesh.skeleton.as_ref().and_then(|s| self.resolved_path(s));
+        let mut sets: Vec<(String, &AssetRef)> = mesh.clip_sets.iter().enumerate().map(|(i, s)| (format!("clip_sets[{i}]"), s)).collect();
+        for slot in &mesh.slots {
+            for option in &slot.options {
+                sets.extend(option.clip_sets.iter().enumerate().map(|(i, s)| (format!("slots[{}].options[{}].clip_sets[{i}]", slot.name, option.name), s)));
+            }
+            if let Some(default) = &slot.default {
+                if !slot.options.iter().any(|o| &o.name == default) {
+                    out.push(finding("slot_default_unknown", Severity::Error, asset, Some(format!("slots[{}].default", slot.name)), format!("{default} is not an option of slot {}", slot.name)));
+                }
+            } else if !slot.optional && !slot.options.is_empty() {
+                out.push(finding("slot_no_default", Severity::Error, asset, Some(format!("slots[{}].default", slot.name)), format!("slot {} is not optional and names no default option", slot.name)));
+            }
+        }
+        if mesh.skeleton.is_none() && !sets.is_empty() {
+            out.push(finding("clip_sets_no_skeleton", Severity::Error, asset, Some("skeleton".into()), "this mesh opts in to clip sets and names no skeleton".into()));
+        }
+        for (field, set) in sets {
+            if let Some(Facts::ClipSet(c)) = self.facts(set) {
+                let theirs = self.resolved_path(&c.skeleton);
+                if skeleton_path.is_some() && theirs != skeleton_path {
+                    out.push(finding("skeleton_mismatch", Severity::Error, asset, Some(field), format!("{} is for {}; this mesh uses {}", set.path, theirs.as_deref().unwrap_or("?"), skeleton_path.as_deref().unwrap_or("?"))));
+                }
+            }
+        }
+        if let Some(skeleton) = mesh.skeleton.as_ref().and_then(|s| self.skeleton_of(s)) {
+            for bone in mesh.bones.iter().filter(|b| !skeleton.has_bone(b)) {
+                out.push(finding("bone_not_in_skeleton", Severity::Error, asset, Some("bones".into()), format!("bone {bone} is not on the skeleton")));
+            }
+        }
+        for action in &mesh.actions {
+            for variant in &action.variants {
+                if let anim::ClipSource::Own(clip) = &variant.clip {
+                    if !mesh.clips.contains(clip) {
+                        out.push(finding("own_clip_unknown", Severity::Error, asset, Some(format!("actions[{}].variants[{}].own", action.name, variant.name)), format!("this mesh has no clip named {clip}")));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The actions mesh `path` can play with the slot options `choices`
+    /// (slot name to option name; a slot left out uses its default; `none`
+    /// clears an optional slot). Each variant names its source.
+    ///
+    /// # Errors
+    /// The asset is not a mesh document, or a choice names an unknown slot or option.
+    pub fn actions(&self, path: &str, choices: &BTreeMap<String, String>) -> Result<MeshActions, String> {
+        let node = self.nodes.get(path).ok_or_else(|| format!("no asset {path}"))?;
+        let Facts::Mesh(mesh) = &node.extracted.facts else {
+            return Err(format!("{path} is a {}; actions belong to a mesh document", node.asset.kind.name()));
+        };
+        if let Some(unknown) = choices.keys().find(|slot| !mesh.slots.iter().any(|s| &s.name == *slot)) {
+            return Err(format!("{path} has no slot {unknown}"));
+        }
+        let set_actions = |reference: &AssetRef| if let Some(Facts::ClipSet(c)) = self.facts(reference) { c.actions.clone() } else { Vec::new() };
+        let mut layers: Vec<(Source, Vec<anim::Action>)> = Vec::new();
+        for set in &mesh.clip_sets {
+            layers.push((Source::ClipSet(self.resolved_path(set).unwrap_or_else(|| set.path.clone())), set_actions(set)));
+        }
+        let mut slots: Vec<_> = mesh.slots.iter().collect();
+        slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
+        let mut active = Vec::new();
+        for slot in slots {
+            let chosen = match choices.get(&slot.name).map(String::as_str) {
+                Some("none") if slot.optional => None,
+                Some("none") => return Err(format!("slot {} is not optional; choose one of its options", slot.name)),
+                Some(option) => Some(option.to_owned()),
+                None => slot.default.clone(),
+            };
+            if let Some(name) = &chosen {
+                let option = slot.options.iter().find(|o| &o.name == name).ok_or_else(|| format!("{name} is not an option of slot {}; the options are {}", slot.name, slot.options.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(", ")))?;
+                for set in &option.clip_sets {
+                    let clip_set = self.resolved_path(set).unwrap_or_else(|| set.path.clone());
+                    layers.push((Source::SlotOption { slot: slot.name.clone(), option: name.clone(), clip_set }, set_actions(set)));
+                }
+            }
+            active.push((slot.name.clone(), chosen));
+        }
+        layers.push((Source::Own, anim::own_layer(&mesh.clips, &mesh.actions)));
+        Ok(MeshActions { actions: anim::resolve(&layers), active })
+    }
+
+    /// Give `path` a key when it has none, or a new one when `fresh`. Returns the key it holds after.
+    ///
+    /// # Errors
+    /// There is no asset at `path`, or the file cannot be written.
+    pub fn ensure_key(&self, path: &str, fresh: bool) -> Result<Key, String> {
+        let node = self.nodes.get(path).ok_or_else(|| format!("no asset {path}"))?;
+        if let (Some(key), false) = (&node.extracted.key, fresh) {
+            return Ok(key.clone());
+        }
+        write_key(&self.root, &node.asset, &Key::mint()?)
+    }
+
+    /// Repair what can be repaired without a person: write the new path into
+    /// each JSON referrer of a moved asset, and give a new key to each copy of
+    /// a duplicated key that no reference names by path. Returns one line per change.
+    ///
+    /// # Errors
+    /// A file cannot be read or written.
+    pub fn fix(&self) -> Result<Vec<String>, String> {
+        let mut changes = Vec::new();
+        let mut moves: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+        for link in self.links.iter().filter(|l| l.resolution == Resolution::Moved) {
+            if let Some(to) = &link.resolved {
+                moves.entry(link.from.as_str()).or_default().push((link.target.path.as_str(), to.as_str()));
+            }
+        }
+        for (from, pairs) in moves {
+            let file = self.root.join(from);
+            let mut text = std::fs::read_to_string(&file).map_err(|err| format!("{from}: {err}"))?;
+            for (old, new) in pairs {
+                text = text.replace(&format!("\"{old}\""), &format!("\"{new}\""));
+                changes.push(format!("{from}: {old} -> {new}"));
+            }
+            std::fs::write(&file, text).map_err(|err| format!("{from}: {err}"))?;
+        }
+        for (key, paths) in self.by_key.iter().filter(|(_, p)| p.len() > 1) {
+            let named = |p: &String| self.incoming.get(p).is_some_and(|links| links.iter().any(|&i| self.links[i].target.path == *p));
+            let keeper = paths.iter().find(|p| named(p)).unwrap_or(&paths[0]);
+            for p in paths.iter().filter(|p| *p != keeper && !named(p)) {
+                let fresh = self.ensure_key(p, true)?;
+                changes.push(format!("{p}: key {key} -> {fresh} (kept by {keeper})"));
+            }
+        }
+        Ok(changes)
+    }
+}
+
+/// The actions a mesh resolves to, and the option active in each slot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshActions {
+    pub actions: Vec<ResolvedAction>,
+    /// Slot name and active option, by slot order.
+    pub active: Vec<(String, Option<String>)>,
+}
+
+fn finding(code: &'static str, severity: Severity, asset: &str, field: Option<String>, message: String) -> Finding {
+    Finding { code, severity, asset: asset.to_owned(), field, message }
+}
+
+/// Write `key` into `asset`: its own `"key"` field, or its sidecar.
+fn write_key(root: &Path, asset: &Asset, new: &Key) -> Result<Key, String> {
+    let file = root.join(&asset.path);
+    let holder = key::holder(&file, holds_own_key(asset.kind, &file));
+    match &holder {
+        key::Holder::Json(path) => {
+            let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", asset.path))?;
+            std::fs::write(path, key::set_json_key(&text, new)?).map_err(|err| format!("{}: {err}", asset.path))?;
+        }
+        key::Holder::Sidecar(_) => key::write_sidecar(&holder, new)?,
+    }
+    Ok(new.clone())
+}
+
+/// Key sidecars under the asset folders whose file or folder is not listed.
+fn orphan_sidecars(root: &Path, known: &BTreeSet<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack: Vec<PathBuf> = crate::FOLDERS.iter().map(|f| root.join(f)).collect();
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for path in entries.filter_map(Result::ok).map(|e| e.path()) {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
+            if path.is_dir() {
+                if !name.starts_with('.') && !crate::SKIPPED.contains(&name.as_str()) {
+                    stack.push(path);
+                }
+                continue;
+            }
+            let rel = crate::relative(root, &path);
+            let owner = if name == key::FOLDER_SIDECAR {
+                Some(crate::relative(root, &dir))
+            } else {
+                rel.strip_suffix(&format!(".{}", key::SIDECAR)).map(str::to_owned)
+            };
+            if let Some(owner) = owner {
+                if !known.contains(&owner) {
+                    out.push(rel);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
