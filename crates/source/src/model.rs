@@ -8,7 +8,7 @@ use genos_load::{AlphaMode, ChannelPath, Interpolation, Sampler, Support};
 use crate::error::{bad, SourceError};
 use crate::text::{id_number, is_id};
 
-/// A primitive switches to a `.gbuf` blob above this many vertices.
+/// A primitive switches to a `.bin` blob above this many vertices.
 pub const TEXT_VERTEX_MAX: usize = 4096;
 
 /// Manifest version. A different version does not load.

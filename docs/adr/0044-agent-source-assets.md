@@ -41,13 +41,13 @@ Ids match `^[a-z][a-z0-9_-]{0,31}$`. The writer sorts meshes, materials, texture
 ```text
 gsrc 1
 name "asset"
-buffer buffers/m0_p0.gbuf <sha256>
-mesh m0 meshes/m0.gmesh <sha256>
+buffer buffers/m0_p0.bin <sha256>
+mesh m0 meshes/m0.mesh <sha256>
 weights m0 weights/m0.gwgt <sha256>
-material mat0 materials/mat0.gpbr <sha256>
+material mat0 materials/mat0.pbr <sha256>
 texture tex0 <width> <height> textures/tex0.rgba <sha256>
-rig r0 rigs/r0.grig <sha256>
-clip c0 clips/c0.gclip <sha256>
+rig r0 rigs/r0.rig <sha256>
+clip c0 clips/c0.clip <sha256>
 kept "<gltf path>" kept/k0.json <sha256>
 instance m0 rig r0 node "knee"
 transform <16 floats, column-major>
@@ -56,17 +56,19 @@ note loaded-unsupported "<path>" "<feature>"
 skin-note "<text>"
 ```
 
+A directory written before 8 Dec 2026 names `.gmesh`, `.gbuf`, `.gpbr`, `.grig` and `.gclip` files. The reader takes each path from the manifest and does not check the extension, so such a directory still reads, and `genos-source rewrite` writes the current names. The first line of each text file (`gmesh 1`, `gpbr 1`, and the others) is its format tag and does not change.
+
 A path is relative, uses `/`, and has no empty, `.`, or `..` component. The hash is lowercase SHA-256 of the file bytes (`genos_load::sha256`). The filename is the id, so a one-texel edit changes the file in place and the hash on its manifest line. Two identical textures are two files. The manifest lists a buffer before the mesh that names it, and a weights file after that mesh.
 
-`meshes/<id>.gmesh` is `gmesh 1`, an optional `name`, then one or more primitives. A primitive is `primitive <id>`, `material <id>` or `material none`, then either `buffer <path>` or `attrs` plus `v` and `tri` lines. `attrs` starts with `position` and may add `normal`, `uv0` through `uv7`, and `tangent`. An empty UV set is a gap and is omitted from `attrs`. The reader puts the gap back. A primitive with more than 4096 vertices (`TEXT_VERTEX_MAX`) is a `GBUF` blob at `buffers/<mesh>_<primitive>.gbuf` instead of `v` lines. The blob is little-endian: magic `GBUF`, version 1, flags (normal, tangent, skin), a UV bit mask, vertex count, index count, then the vertices and `u32` indices. Skin in that blob is four `u16` joints and four `f32` weights per vertex.
+`meshes/<id>.mesh` is `gmesh 1`, an optional `name`, then one or more primitives. A primitive is `primitive <id>`, `material <id>` or `material none`, then either `buffer <path>` or `attrs` plus `v` and `tri` lines. `attrs` starts with `position` and may add `normal`, `uv0` through `uv7`, and `tangent`. An empty UV set is a gap and is omitted from `attrs`. The reader puts the gap back. A primitive with more than 4096 vertices (`TEXT_VERTEX_MAX`) is a `GBUF` blob at `buffers/<mesh>_<primitive>.bin` instead of `v` lines. The blob is little-endian: magic `GBUF`, version 1, flags (normal, tangent, skin), a UV bit mask, vertex count, index count, then the vertices and `u32` indices. Skin in that blob is four `u16` joints and four `f32` weights per vertex.
 
 Skin weights for a text primitive go to `weights/<mesh>.gwgt` (`gwgt 1`, then `primitive` and `v <index> <j0 j1 j2 j3> <w0 w1 w2 w3>`). A blob primitive keeps its skin inside the blob and is absent from the weights file. Mixing a weights file onto a primitive that already has joints is refused.
 
-`materials/<id>.gpbr` is `gpbr 1`, optional `name`, then `albedo` (four floats), `metallic`, `roughness`, `emissive` (three), `emissive_strength`, `alpha opaque|blend|mask <cutoff>`, `double_sided true|false`, and slots. A slot is `slot <kind> <texture id> <set> <scale>`, or `slot <kind> factor` when that map is the explicit default and has no image. The writer adds a factor slot for any missing base colour, normal, ORM (or the split maps), and emissive. A following `sampler` line is written only when the sampler is not the glTF default (wrap 10497, filters 0). The texture id `factor` is reserved. The material id `none` is refused, because `material none` means no material.
+`materials/<id>.pbr` is `gpbr 1`, optional `name`, then `albedo` (four floats), `metallic`, `roughness`, `emissive` (three), `emissive_strength`, `alpha opaque|blend|mask <cutoff>`, `double_sided true|false`, and slots. A slot is `slot <kind> <texture id> <set> <scale>`, or `slot <kind> factor` when that map is the explicit default and has no image. The writer adds a factor slot for any missing base colour, normal, ORM (or the split maps), and emissive. A following `sampler` line is written only when the sampler is not the glTF default (wrap 10497, filters 0). The texture id `factor` is reserved. The material id `none` is refused, because `material none` means no material.
 
-`rigs/<id>.grig` is one joint per index: `joint <index> "<name>" <parent> <node>`, then `t`, `r` (quaternion x, y, z, w), `s`, `bind` (inverse bind, 16 floats), and `ancestor` (16 floats). `parent` is an index in the same rig, or −1. Notes follow the joints.
+`rigs/<id>.rig` is one joint per index: `joint <index> "<name>" <parent> <node>`, then `t`, `r` (quaternion x, y, z, w), `s`, `bind` (inverse bind, 16 floats), and `ancestor` (16 floats). `parent` is an index in the same rig, or −1. Notes follow the joints.
 
-`clips/<id>.gclip` names its rig, a duration, and the glTF animation index. A channel is `channel <joint> translation|rotation|scale linear|step` and `k <time> <values>`. Cubic-spline keys are not stored. The loader already notes them and drops them.
+`clips/<id>.clip` names its rig, a duration, and the glTF animation index. A channel is `channel <joint> translation|rotation|scale linear|step` and `k <time> <values>`. Cubic-spline keys are not stored. The loader already notes them and drops them.
 
 `textures/<id>.rgba` is raw RGBA8, row-major, top to bottom. Width and height are on the manifest, and the byte length is `width * height * 4`.
 
@@ -89,7 +91,7 @@ Skin weights for a text primitive go to `weights/<mesh>.gwgt` (`gwgt 1`, then `p
 
 `to_scene` restores glTF slots, including expanding `orm`. It leaves mips empty. The instance matrix is the world matrix the importer already baked. Parent nodes are not stored again. `to_import` is what `genos_cook::cook` takes. A texel change changes the manifest hash, so `asset_id` changes.
 
-The tests cover the cube glTF fixture, an OBJ with two materials, a skinned primitive with a linear translation clip and a step rotation clip, albedo, normal, ORM, and emissive plus a split occlusion of strength 0.8, a 4097-vertex primitive that becomes `buffers/m0_p0.gbuf`, a flipped blob byte that fails the hash check, `Edit::SetPosition` on one vertex, and `genos-source check` / `rewrite`. Re-encoding the bytes the reader accepted matches.
+The tests cover the cube glTF fixture, an OBJ with two materials, a skinned primitive with a linear translation clip and a step rotation clip, albedo, normal, ORM, and emissive plus a split occlusion of strength 0.8, a 4097-vertex primitive that becomes `buffers/m0_p0.bin`, a flipped blob byte that fails the hash check, `Edit::SetPosition` on one vertex, and `genos-source check` / `rewrite`. Re-encoding the bytes the reader accepted matches.
 
 ## Edits
 

@@ -130,7 +130,8 @@ pub fn bind_host(host: crate::live::Host) {
     lock().host = Some(host);
 }
 
-/// The scene file an edit writes. `None` writes `./genos-debug/scene/scene.gscene`.
+/// The scene file an edit writes its saved objects into. `None` writes
+/// `./genos-debug/scene/scene.scene`, which then holds only those lines.
 pub fn set_scene_file(path: impl Into<std::path::PathBuf>) {
     lock().file = Some(path.into());
 }
@@ -842,9 +843,13 @@ fn narrow_f32(value: f64) -> Result<f32, String> {
 }
 
 fn scene_path() -> std::path::PathBuf {
-    lock().file.clone().unwrap_or_else(|| std::path::PathBuf::from("genos-debug/scene/scene.gscene"))
+    lock().file.clone().unwrap_or_else(|| std::path::PathBuf::from("genos-debug/scene/scene.scene"))
 }
 
+/// Write the scene's saved objects into its scene file: the `model`,
+/// `material`, `slot` and `solid` lines are replaced and every other line
+/// stays. The new text goes to a temporary file that is renamed over the
+/// old one, so a reader never sees half a file.
 fn write_scene(scene: &Scene) -> Result<(), String> {
     let path = scene_path();
     if let Some(parent) = path.parent() {
@@ -852,47 +857,20 @@ fn write_scene(scene: &Scene) -> Result<(), String> {
             std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
     }
-    let mut lines = vec!["genos-scene 1".to_string()];
-    for (handle, model) in scene.saved_models() {
-        lines.push(format!(
-            "model {}:{} {} {} {} {} {} {} {} {} {} {} {} {}",
-            handle.index(),
-            handle.generation(),
-            model.translation[0],
-            model.translation[1],
-            model.translation[2],
-            model.rotation[0],
-            model.rotation[1],
-            model.rotation[2],
-            model.rotation[3],
-            model.scale[0],
-            model.scale[1],
-            model.scale[2],
-            model.asset,
-            model.name
-        ));
-        for material in &model.materials {
-            lines.push(format!("material {} {} {}", material.name, material.metallic, material.roughness));
-            for slot in &material.slots {
-                lines.push(format!("slot {} {}", slot.slot, slot.path.clone().unwrap_or_default()));
-            }
-        }
-    }
-    for (index, solid) in scene.solids().enumerate() {
-        let handle = scene.solid_handle(index);
-        lines.push(format!(
-            "solid {}:{} {} {} {} {} {} {}",
-            handle.map_or(0, SceneHandle::index),
-            handle.map_or(0, SceneHandle::generation),
-            solid.position.x,
-            solid.position.y,
-            solid.position.z,
-            scene.solid_yaw(index),
-            solid.size,
-            solid.height
-        ));
-    }
-    std::fs::write(&path, lines.join("\n")).map_err(|err| err.to_string())
+    let lines = genos_scene::saved::SavedObjects::from_scene(scene).lines();
+    let old = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(format!("{}: {err}", path.display())),
+    };
+    let text = genos_scene::saved::merge_into(&old, &lines);
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("scene");
+    let temporary = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    std::fs::write(&temporary, text).map_err(|err| format!("{}: {err}", temporary.display()))?;
+    std::fs::rename(&temporary, &path).map_err(|err| {
+        let _ = std::fs::remove_file(&temporary);
+        format!("{}: {err}", path.display())
+    })
 }
 
 /// `picking` and `timeout_s` for the screenshot tool.

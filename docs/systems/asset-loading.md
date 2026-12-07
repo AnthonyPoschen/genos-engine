@@ -82,7 +82,7 @@ From [ecs-scene §5–7](ecs-scene.md):
 
 - A model is a prefab. `asset.spawn("models/helmet.glb", pos)` (Rhai and MCP) creates one scene object per glTF node with a mesh, linked by `Parent` handles in node order, root first. The root gets `PrefabSource { asset: AssetId, path }`; children get it plus their glTF node index for overrides.
 - Components: `MeshRef(AssetId, mesh index)`, `MaterialRef(AssetId, material index)` (overridable per instance), local TRS from the node (non-uniform scale lands here, which ecs-scene §7 left room for), `Bounds` from the cook header so culling works before bytes arrive.
-- `.gscene` stores the `AssetId` and the path, never the bytes; a reload with the same cook hash gives the same handles. A changed hash keeps handles and bumps the asset generation.
+- `.scene` stores the `AssetId` and the path, never the bytes; a reload with the same cook hash gives the same handles. A changed hash keeps handles and bumps the asset generation.
 - Residency is not a component the server sees. The client keeps it in a side table keyed by handle.
 - Skins and animation channels are kept by import, bound later by the [animation design](animation.md).
 
@@ -132,7 +132,7 @@ Built before the feature, each step lands with its gate red first.
 | A5 picture | lavapipe screenshot vs reference with the CPU path tracer (`genos-gpuref`) on DamagedHelmet, MetalRoughSpheres, NormalTangentTest; channel views via `view material_channel` | normal map Y flipped; emissive not sRGB-decoded |
 | A6 async | `sponza_helmets` scripted path: no frame > 1.5× median during loads; no hole frame; `failed=0` | upload on frame thread; flip before fence |
 | A7 budget | forced 4 GB → all resident at Low; forced 2 GB → degrades with `refused` only on the lowest-importance items | geometry ignores `geometry_share` |
-| A8 ECS | spawn → save `.gscene` → reload → same handles, parents, transforms; CesiumMilkTruck wheel parents correct | renumber on reload |
+| A8 ECS | spawn → save `.scene` → reload → same handles, parents, transforms; CesiumMilkTruck wheel parents correct | renumber on reload |
 | A9 server | headless profile loads only the collision subset; no Vulkan; hash matches client's subset hash | server pulling textures |
 | A10 timing (4070, morning window) | Low preset: `load_ms_p99`, frame-time spike, VRAM; numbers recorded in the PR | — |
 

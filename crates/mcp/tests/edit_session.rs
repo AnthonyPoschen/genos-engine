@@ -142,8 +142,9 @@ fn an_agent_edits_the_bound_scene_one_step_at_a_time() {
         ("scene.delete".into(), "delete".into()),
         ("scene.undo".into(), "undo".into()),
     ]);
-    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/edit-scene.gscene");
-    let _ = std::fs::remove_file(&file);
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/edit-scene.scene");
+    let launch = "name edit\nkind rhai\nrhai examples/stress/scenes/room.rhai\ncheckpoint open 0 1.7 8 look 0 1 0\ncheck open mean 8\n";
+    std::fs::write(&file, launch).expect("scene file");
     inspect::set_scene_file(&file);
     let host = Host::new(room(), Camera::new(0.0, 4.0, 0.0));
     let server = Server::start(host).expect("server");
@@ -173,7 +174,8 @@ fn an_agent_edits_the_bound_scene_one_step_at_a_time() {
     let painted = object_of(&client.call(5, "scene.set_material", &format!(r#"{{"id":"{solid_id}","base_color":[0,0,1]}}"#)));
     assert_eq!(painted.get("undo_steps").and_then(Value::as_u64), Some(2));
     let written = std::fs::read_to_string(&file).expect("scene file");
-    assert!(written.contains("genos-scene 1"), "{written}");
+    assert!(written.starts_with(launch), "the edit keeps the scene's launch lines: {written}");
+    assert!(written.contains(genos_scene::saved::MARKER) && written.contains("\nsolid "), "{written}");
     assert!(written.contains('4'), "{written}");
 
     let undone = object_of(&client.call(6, "scene.undo", "{}"));

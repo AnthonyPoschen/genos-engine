@@ -21,6 +21,7 @@ mod objects;
 mod particles;
 mod pose;
 mod reflections;
+pub mod saved;
 mod scene_store;
 mod script;
 mod settings;
