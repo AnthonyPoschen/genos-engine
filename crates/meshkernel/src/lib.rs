@@ -17,7 +17,7 @@ pub mod binary;
 pub mod build_asset;
 mod bevel;
 pub(crate) mod bvh;
-mod clip;
+pub mod clip;
 mod cleanup_ops;
 mod clothing_ops;
 mod solidify;

@@ -279,7 +279,10 @@ fn sample_time(time: f64, duration: f64, wrap: bool) -> f64 {
     }
 }
 
-fn rotation_at(keys: &[Key], time: f64) -> [f64; 3] {
+/// The Euler rotation of a track's `keys` at `time` seconds: held before the
+/// first key and after the last, linear in each angle between keys.
+#[must_use]
+pub fn rotation_at(keys: &[Key], time: f64) -> [f64; 3] {
     let Some(first) = keys.first() else {
         return [0.0; 3];
     };
