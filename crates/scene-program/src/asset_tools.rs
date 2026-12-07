@@ -223,7 +223,9 @@ mod tests {
         assert!(from.contains(&"debug/scenes/sponza.scene"), "{from:?}");
         let model_refs = call("editor_asset_refs", r#"{"path":"assets/built/sponza/sponza.gltf"}"#).expect("uses");
         let links = model_refs.get("links").and_then(Value::as_array).expect("links");
-        assert!(links.iter().any(|l| l.get("field").and_then(Value::as_str) == Some("images[0].uri") && l.get("kind").and_then(Value::as_str) == Some("texture")), "a glTF names its images");
+        // A clone without the Git LFS bytes has a pointer where the glTF is, with no images to name.
+        let pulled = std::fs::read_to_string(genos_scene_lib::repo_root().join("assets/built/sponza/sponza.gltf")).is_ok_and(|t| !t.starts_with("version https://git-lfs"));
+        assert!(!pulled || links.iter().any(|l| l.get("field").and_then(Value::as_str) == Some("images[0].uri") && l.get("kind").and_then(Value::as_str) == Some("texture")), "a glTF names its images");
         assert!(call("editor_asset_refs", r#"{"path":"assets/nowhere.png"}"#).expect_err("unknown").contains("no asset assets/nowhere.png"));
         assert!(call("editor_asset_refs", r#"{"path":"assets/built/sponza/sponza.gltf","direction":"sideways"}"#).expect_err("direction").contains("uses or used_by"));
         let checked = call("editor_asset_check", "{}").expect("check");
