@@ -63,7 +63,7 @@ fn snapshot(name: &str) -> Result<MeshSnapshot, String> {
             SnapshotCheck { name: "skin".into(), ok: true, detail: "ok".into() },
         ],
         // One slot, "cover", worn as "lid" (face 0) or "cap" (face 1 when it exists).
-        slots: vec![SnapshotSlot { name: "cover".into(), order: 1, alternatives: vec!["lid".into(), "cap".into()], active: Some("lid".into()) }],
+        slots: vec![SnapshotSlot { name: "cover".into(), order: 1, options: vec!["lid".into(), "cap".into()], option_parts: vec![vec!["lid".into()], vec!["cap".into()]], optional: false, active: Some("lid".into()) }],
         part_faces: [("lid".to_owned(), vec![0]), ("cap".to_owned(), if at >= 2 { vec![1] } else { Vec::new() })].into_iter().collect(),
         clips: vec![SnapshotClip { name: "rise".into(), duration: 2.0 }],
         // Checkpoint "one" is revision 1 and "two" revision 2; "old" was pruned.

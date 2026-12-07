@@ -1,0 +1,191 @@
+//! What a mesh document refers to (ADR 0047): its asset key, its skeleton,
+//! the clip sets it opts in to, its own actions, and its texture's key.
+//! The slot options' references live on the slots.
+
+use genos_assets::anim::{self, Action};
+use genos_assets::{AssetRef, Index, Key, Resolution};
+use genos_json::{array, string, Value};
+
+use crate::Mesh;
+
+/// The document's references, saved beside the mesh.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Links {
+    /// The document's own key. The save command gives it one when it has none.
+    pub key: Option<Key>,
+    pub skeleton: Option<AssetRef>,
+    pub clip_sets: Vec<AssetRef>,
+    /// The document's own actions: variants of its clips, or of skin clip documents.
+    pub actions: Vec<Action>,
+    /// The key of the image `Mesh::texture` names.
+    pub texture_key: Option<Key>,
+}
+
+impl Links {
+    /// The top-level fields: `key`, `skeleton`, `clip_sets`, `actions`.
+    #[must_use]
+    pub fn fields(&self) -> Vec<(String, Value)> {
+        vec![
+            ("key".into(), self.key.as_ref().map_or(Value::Null, |k| string(k.as_str()))),
+            ("skeleton".into(), self.skeleton.as_ref().map_or(Value::Null, AssetRef::to_json)),
+            ("clip_sets".into(), array(self.clip_sets.iter().map(AssetRef::to_json).collect())),
+            ("actions".into(), array(self.actions.iter().map(Action::to_json).collect())),
+        ]
+    }
+
+    /// Read the top-level fields. A document saved before references has none.
+    ///
+    /// # Errors
+    /// A field is wrong.
+    pub fn from_document(root: &Value) -> Result<Links, String> {
+        Ok(Links {
+            key: root.get("key").and_then(Value::as_str).map(Key::parse).transpose()?,
+            skeleton: root.get("skeleton").filter(|v| !v.is_null()).map(AssetRef::from_json).transpose().map_err(|e| format!("skeleton: {e}"))?,
+            clip_sets: anim::refs_from(root.get("clip_sets"), "clip_sets")?,
+            actions: anim::actions_from(root.get("actions"), true)?,
+            texture_key: None,
+        })
+    }
+}
+
+impl Mesh {
+    /// The texture as saved: a reference with its key, or a plain path.
+    #[must_use]
+    pub fn texture_value(&self) -> Value {
+        match (&self.texture, &self.links.texture_key) {
+            (None, _) => Value::Null,
+            (Some(path), None) => string(path.clone()),
+            (Some(path), Some(key)) => AssetRef::new(path.clone(), Some(key.clone())).to_json(),
+        }
+    }
+
+    /// The document as saved to `file`, with a key: the document's own, or
+    /// the one the file there already holds, or a new one. The document does
+    /// not change, so a save is not an undo step; a save to a new file gets a
+    /// new key.
+    ///
+    /// # Errors
+    /// The random source cannot be read.
+    pub fn save_keyed(&self, file: &std::path::Path) -> Result<String, String> {
+        let text = self.save_text();
+        if self.links.key.is_some() {
+            return Ok(text);
+        }
+        let held = genos_assets::key::head_text(file).ok().and_then(|head| genos_assets::key::json_head_key(&head).ok().flatten());
+        let key = match held {
+            Some(key) => key,
+            None => Key::mint()?,
+        };
+        genos_assets::key::set_json_key(&text, &key)
+    }
+
+    /// Every reference the document holds, to read or rewrite in place.
+    pub fn refs_mut(&mut self) -> Vec<&mut AssetRef> {
+        let mut out: Vec<&mut AssetRef> = Vec::new();
+        out.extend(self.links.skeleton.iter_mut());
+        out.extend(self.links.clip_sets.iter_mut());
+        for action in &mut self.links.actions {
+            for variant in &mut action.variants {
+                if let anim::ClipSource::File(r) = &mut variant.clip {
+                    out.push(r);
+                }
+            }
+        }
+        for slot in self.slots.values_mut() {
+            out.extend(slot.refs_mut());
+        }
+        out
+    }
+
+    /// Follow each reference whose path finds no file through its key, in
+    /// the project at `root`, and write the path the key found. The texture
+    /// moves with its key too. Returns `old -> new` per change. Indexes the
+    /// project only when a path is missing.
+    pub fn repair_refs(&mut self, root: &std::path::Path) -> Vec<String> {
+        let texture = self.texture.clone().map(|path| AssetRef::new(path, self.links.texture_key.clone()));
+        let gone = |r: &AssetRef| r.key.is_some() && !root.join(&r.path).exists();
+        if !self.refs_mut().into_iter().any(|r| gone(r)) && !texture.as_ref().is_some_and(gone) {
+            return Vec::new();
+        }
+        let index = Index::build(root);
+        let mut changes = Vec::new();
+        let mut follow = |r: &mut AssetRef| {
+            if let (Some(to), Resolution::Moved) = index.resolve(r) {
+                changes.push(format!("{} -> {to}", r.path));
+                r.path = to;
+            }
+        };
+        for r in self.refs_mut() {
+            follow(r);
+        }
+        if let Some(mut t) = texture {
+            follow(&mut t);
+            self.texture = Some(t.path);
+        }
+        changes
+    }
+}
+
+fn only(command: &Value, known: &[&str]) -> Result<(), String> {
+    if let Value::Object(pairs) = command {
+        if let Some((key, _)) = pairs.iter().find(|(k, _)| !known.contains(&k.as_str())) {
+            return Err(format!("this command has no field {key}; it takes {}", known[1..].join(", ")));
+        }
+    }
+    Ok(())
+}
+
+/// The document's references as a reply.
+fn reply(mesh: &Mesh) -> Value {
+    let mut pairs = mesh.links.fields();
+    pairs.push(("texture".into(), mesh.texture_value()));
+    Value::Object(pairs)
+}
+
+/// `links`, `set_skeleton`, `set_clip_sets`, `set_action` and `remove_action`.
+///
+/// # Errors
+/// A field is wrong, an own variant names a clip the document does not have,
+/// or `remove_action` names no action.
+pub(crate) fn command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    match command.get("command").and_then(Value::as_str).unwrap_or_default() {
+        "set_skeleton" => {
+            only(command, &["command", "skeleton"])?;
+            mesh.links.skeleton = command.get("skeleton").filter(|v| !v.is_null()).map(AssetRef::from_json).transpose()?;
+        }
+        "set_clip_sets" => {
+            only(command, &["command", "clip_sets"])?;
+            mesh.links.clip_sets = anim::refs_from(Some(command.get("clip_sets").ok_or("set_clip_sets needs clip_sets: a list of references")?), "clip_sets")?;
+        }
+        "set_action" => {
+            only(command, &["command", "name", "mode", "variants"])?;
+            let mut fields = command.clone();
+            if let Value::Object(pairs) = &mut fields {
+                pairs.retain(|(k, _)| k != "command");
+            }
+            let action = Action::from_json(&fields, true)?;
+            for variant in &action.variants {
+                if let anim::ClipSource::Own(clip) = &variant.clip {
+                    if !mesh.clips().iter().any(|c| &c.name == clip) {
+                        return Err(format!("variant {}: this document has no clip named {clip}", variant.name));
+                    }
+                }
+            }
+            match mesh.links.actions.iter_mut().find(|a| a.name == action.name) {
+                Some(old) => *old = action,
+                None => mesh.links.actions.push(action),
+            }
+        }
+        "remove_action" => {
+            only(command, &["command", "name"])?;
+            let name = command.get("name").and_then(Value::as_str).ok_or("remove_action needs name")?;
+            let before = mesh.links.actions.len();
+            mesh.links.actions.retain(|a| a.name != name);
+            if mesh.links.actions.len() == before {
+                return Err(format!("no action named {name}"));
+            }
+        }
+        _ => only(command, &["command"])?,
+    }
+    Ok(reply(mesh))
+}

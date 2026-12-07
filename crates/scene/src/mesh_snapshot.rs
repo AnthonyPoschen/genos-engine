@@ -91,14 +91,27 @@ fn linear(byte: u8) -> f32 {
     if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-/// One clothing slot: the parts that can fill it and the one the document wears.
+/// One slot: its options, the parts each shows, and the one the document wears.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SnapshotSlot {
     pub name: String,
     /// Inside to outside.
     pub order: u32,
-    pub alternatives: Vec<String>,
+    /// Option names.
+    pub options: Vec<String>,
+    /// The parts of this document each option shows, beside `options`. A mesh
+    /// or material option shows none here.
+    pub option_parts: Vec<Vec<String>>,
+    pub optional: bool,
     pub active: Option<String>,
+}
+
+impl SnapshotSlot {
+    /// The parts option `name` shows.
+    #[must_use]
+    pub fn parts_of(&self, name: &str) -> &[String] {
+        self.options.iter().position(|o| o == name).and_then(|i| self.option_parts.get(i)).map_or(&[], Vec::as_slice)
+    }
 }
 
 /// One animation clip by name and length.

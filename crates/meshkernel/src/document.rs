@@ -1010,28 +1010,7 @@ fn pair_summary_json(r: &crate::layers::PairReport) -> Value {
 fn slots_json(mesh: &Mesh) -> Value {
     let mut slots: Vec<&crate::layers::Slot> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
-    array(
-        slots
-            .into_iter()
-            .map(|s| {
-                object([
-                    ("name", string(&s.name)),
-                    ("order", int(i64::from(s.order))),
-                    (
-                        "alternatives",
-                        array(
-                            s.alternatives
-                                .iter()
-                                .map(String::as_str)
-                                .map(string)
-                                .collect(),
-                        ),
-                    ),
-                    ("active", s.active.as_deref().map_or(Value::Null, string)),
-                ])
-            })
-            .collect(),
-    )
+    array(slots.into_iter().map(crate::layers::Slot::to_json).collect())
 }
 
 /// The scoring window from `window`, `rows` and `bands`.

@@ -17,7 +17,8 @@ fn dressed(vest: [f64; 3]) -> Mesh {
     let slot = |name: &str, order: u32, part: &str| Slot {
         name: name.into(),
         order,
-        alternatives: vec![part.into()],
+        optional: false,
+        options: vec![genos_meshkernel::layers::SlotOption::part(part)],
         active: Some(part.into()),
     };
     assert!(mesh.set_slot(slot("torso_inner", 1, "shirt")).is_ok());
