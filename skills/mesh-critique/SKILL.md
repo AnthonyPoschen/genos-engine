@@ -9,23 +9,25 @@ Metrics miss whether a face reads as a face. Look at the picture as a modeller w
 
 ## Render
 
-- `render_view` gives a shaded grey-clay image at 768 px or more. Render the full figure at yaw 0, 90, 180 and 35 (three-quarter), then zoom with `center` and `extent` on the face, the hands and the feet. For a head 0.2 units tall, an extent of 0.08 fills the image with the face.
+- `render_view` gives a shaded grey-clay image at 768 px or more. Render the full figure at yaw 0, 90, 180 and 35 (three-quarter), then zoom with `center` and `extent` on the face, shoulders/armpits, hips/groin, hands/wrists, and feet/ankles. For a head 0.2 units tall, an extent of 0.08 fills the image with the face.
+- **Always strip clothing slots for a character critique.** Use `render_view` with `part: "body"` (or `hide_slots: [...]`) so armor, gloves, sleeves, and boots cannot hide broken bare-body anatomy. Render both clay (`wire: false`) and wireframe (`wire: true`) on shoulder, hip, wrist, and neck joins so disconnected intersecting tubes cannot masquerade as smooth joints.
 - Zoom example, the face of a head whose front surface is near z 0.11:
 
   ```json
-  {"command": "render_view", "yaw": 0, "center": [0, -0.04, 0.06], "extent": 0.09, "size": 384, "png": "face0.png"}
+  {"command": "render_view", "part": "body", "yaw": 0, "center": [0, -0.04, 0.06], "extent": 0.09, "size": 384, "png": "face0.png"}
   ```
 
   Repeat at yaw 35 and 90 for the three-quarter view and the profile. There is no `box` field: zoom is `center` plus `extent`, half the image height in world units.
 - Write every render to a new file name (add the round, for example `r3-6-face0.png`). An image viewer or tool that read a path once may show the cached old image when you read the same path again; in head round 3 that made a changed mesh look unchanged.
-- A non-zero `backfacing` in the reply means flipped faces in view.
+- A non-zero `backfacing` in the reply means flipped faces in view — treat any non-zero count on a closed limb, hand, or foot as a `high` fault.
 - `selection_inspect` with `png` is for checking a selection, not form: its wireframe hides the eye sockets.
 
 ## Look for
 
-- **Anatomy:** proportions (head to body, limb lengths, the eye line halfway down the head, the ears between the brow and the nose base), joint placement, and whether the face reads as a face (brow, eye sockets, nose, mouth, jaw, ears).
-- **Artefacts:** pinching where strokes stacked, spikes, faceting from too little resolution, sharp shelves where parts join, stretched UVs, and clothing poking through.
-- **Realism:** whether it would pass as the subject at game-camera distance.
+- **Joint continuity (mandatory on characters):** Check in wireframe that torso-to-arm, torso-to-neck-to-head, pelvis-to-leg, forearm-to-wrist-to-palm-to-fingers, and ankle-to-foot are **one continuous skin mesh**, not separate cylinders or balls jammed into each other. Pair visual inspection with `evaluate {body: "body", separate: ["eyeball_l", "eyeball_r", "iris_l", "iris_r", "hair"]}` (`skin_islands == 1`, `folds == 0`, `degenerate == 0`).
+- **Anatomy:** Proportions (7.2–7.5 head heights, shoulder width ~2–2.3 head widths, eye line halfway down the head, ears between brow and nose base), real landmarks per region (clavicle/deltoid/pectoral/ribcage/pelvis/scapulae, wrist styloid/sculpted palm/angled thumb/tapered fingers, ankle malleoli/heel/instep/arch/forefoot), and whether the face reads as a face (brow, eye sockets, lids, nose, mouth, jaw, ears). A smooth featureless tube or extruded L-slab is a `high` fault, never "clean anatomy".
+- **Artefacts:** Pinching where strokes stacked, spikes, faceting from too little resolution, sharp shelves or z-fighting seams where parts intersect, crumpled wrists/fingers after `push_inside` or `subdivide`, stretched UVs, and clothing poking through.
+- **Realism:** Whether it would pass as the subject at game-camera distance — both dressed AND bare (when slots are removable).
 
 ## Write the fault list
 
@@ -33,6 +35,7 @@ One line per fault, worst first:
 
 `region | fault | severity (high, med or low) | proposed edit`
 
-For example: `chin | wedge-shaped beak from stacked grabs | high | brush smooth r 0.03, then grab back 0.01`.
+For example: `shoulders | arm cylinders intersect torso wall with floating deltoid blobs | high | fuse torso, deltoids and arms with voxel_remesh union, sculpt clavicle/deltoid/pec transition, then retopo`.
 
-Feed the high faults into the next round. If the critique and the score disagree, say so in the round log.
+- **Never write an optimistic checkpoint note that contradicts the renders.** Describe what the pixels actually show.
+- **Stage gate:** Do not advance from bare body to clothing, rigging, or subdivision while any `high` bare-body fault remains open or `evaluate {body: ...}` fails. Feed the high faults into the next round. If the critique and the score disagree, say so in the round log.

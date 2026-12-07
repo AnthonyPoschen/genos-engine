@@ -6,7 +6,7 @@ The repository root is the plugin root, so the same folder installs in Claude Co
 
 | Skill | Use it when |
 |---|---|
-| `mesh-editing` | Any session that edits a mesh through `mesh.doc_*`. Load it first. |
+| `mesh-editing` | Any session that edits a mesh through `mesh.doc_*`. Load it first (and `mesh-editing/CHARACTER-BODY.md` before building a humanoid body). |
 | `mesh-references` | You need front or side reference images: from the user, a licence-safe source, or generated. |
 | `mesh-hill-climb` | You are improving a mesh in scored rounds against references. |
 | `mesh-critique` | You are judging your own renders without a reference. |

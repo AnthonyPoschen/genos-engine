@@ -1318,3 +1318,99 @@ plus the editor Assets panel (`Assets` toolbar button / `Ctrl+Shift+A`).
     `MESHES` button on narrower windows when a long clip name is held. (a)
   - MCP `screenshot` captures only the 3D scene framebuffer and omits the
     `genos-ui` dock, Assets panel, and Mesh Viewer overlay. (d)
+
+## Soldier v3 (High-Poly USMC, Marksman ADS, Skinning, and Viewer Performance) Retro
+
+Follow-up review and overhaul of the Iraq-era US Marine (`assets/meshes/soldier.json`,
+44,244 vertices, 43,922 faces, 87,844 triangles, 10 removable slots, 21 bones, 11 clips)
+and the docked `Assets` + `Selection` Inspector workflow.
+
+- **Honest self-critique (what went wrong on the first pass):**
+  1. **Calling 11k vertices / 22k triangles "high detail"**: The initial pass built limbs,
+     pouches, helmet, and M4A1 parts from coarse primitives (~12-seg cylinders and 8-vert
+     cuboids) and stopped at 22,034 triangles after raising `TRIANGLE_BUDGET` to `120_000`.
+     Part count (`137` parts) was mistaken for silhouette and surface resolution, leaving
+     visible faceted quads and too few edge loops around shoulders, elbows, wrists, and knees.
+     Fix: applied creased Catmull-Clark `subdivide` (`levels: 1`, 1,770 hard-edge creases) to
+     reach 87,844 triangles (2× joint edge-loop density while keeping crisp gear bevels).
+  2. **Joint pinching, seam tearing, and clothing clipping during animation**:
+     - The first pass ran independent weights on body and clothing layers and never gated on
+       `layer_check {poses: clips}` or `check` skin/pose failures (`952` `far_dominated`
+       vertices, `16.40x` armpit edge stretch, `11.09x` inner-thigh cross-leg tearing, and
+       17 failing `layer_check` pairs including 158 body-through-blouse and 60
+       body-through-trousers vertices).
+     - Linear blend skinning (LBS) collapsed wrists and elbows when the IK solver placed ~95°
+       of axial twist at a single elbow/wrist joint.
+     - Fix: added rest-pose clearance (`select_shrink_fatten` + `push_inside`), computed
+       side-locked smooth anatomical weights with 8-pass mesh-edge Laplacian weight diffusion,
+       transferred body weights in lockstep onto all soft clothing layers (`blouse`, `trousers`,
+       `gloves`, `boots`, `kneepads`), and distributed arm axial roll across `upper_arm`,
+       `forearm`, and `hand`.
+  3. **Weapon hold and aiming biomechanics**:
+     - Initial clips guessed Euler angles by eye with `weapon.position` offset 5.9 cm from
+       `pistol_grip` and left `hand_r` / `hand_l` unrotated, detaching both hands from the gun.
+     - The first IK pass kept the stock too low and outward (`eye2ACOG = 154 mm`, left elbow
+       bent at 111°), so the Marine held the rifle crosswise instead of aiming down sights.
+     - Fix: added `move_bone` to center `weapon` on `pistol_grip`, then solved world-stabilized
+       Marksman ADS (`aim_idle`, `fire`, `crouch_idle`, `crouch_walk`) with arms extended
+       forward (`elbL = 157°–165°`), stock seated high-inboard on the shoulder pocket,
+       hands locked on pistol grip and vertical foregrip (`0.0 mm` keyframe error), and
+       right eye aligned down the ACOG sightline (`8.5–12.5 mm`).
+- **Fixed in this session:**
+  - Added `move_bone` (`crates/meshkernel/src/skin.rs`, `document.rs`, `tests/clips.rs`,
+    `crates/debug/src/commands.rs`, `skills/mesh-editing/TOOLS.md`) so a bone's rest pivot
+    and tail can be adjusted without rebuilding skin weights. (b)
+  - Docked `Assets` panel (`Leaf::Assets`) beside `Viewport` and `Selection` Inspector,
+    replacing the floating popup, with asset metadata and `Open in viewer` in `Selection`. (b)
+- **New engine and tooling gaps discovered:**
+  - **Mesh Viewer CPU rasterizer bottleneck (`viewer_shade.rs`)**: While the main 3D editor
+    viewport runs on Vulkan GPU, the Mesh Viewer skins every vertex and software-rasterizes
+    triangles on a single CPU thread into UI `Paint::Rect` runs. Even in `--release`, animating
+    an 88k-triangle character drops viewer FPS heavily; in `debug` builds it freezes long
+    enough to trigger Wayland/Hyprland "Application not responding" dialogs. Needs GPU mesh
+    rendering (or threaded skinning + texture upload instead of CPU `Paint::Rect` runs). (c)
+  - **Synchronous `transfer_weights` and `save` on the UI thread**: `transfer_weights` in
+    `crates/meshkernel/src/skin.rs` runs brute-force O(N × M) closest-point search on the main
+    thread (blocking Wayland for >15 s at 44k verts), and `save` writes the full multi-entry
+    `.history.json` synchronously on the UI thread (~132 MB after subdivision). Both need a
+    spatial index (BVH/KD-tree) and background/async execution. (c)
+  - **Missing kernel weight-smoothing and built-in two-bone IK commands**: Eliminating armpit
+    and crotch stretch required an external Python Laplacian weight-diffusion pass and
+    two-bone IK solver. Adding `smooth_weights {iterations, factor}` and a clip IK helper to
+    `meshkernel` would make high-detail character rigging self-contained. (b)
+
+## Soldier bare-body audit (stripped-slots review and structural guards)
+
+Inspecting `assets/meshes/soldier.json` in the GPU Mesh Viewer with all 9 gear slots hidden
+exposed severe bare-body anatomy and topology defects hidden underneath the uniform:
+
+- **What was broken on the bare body:**
+  - **27 disconnected islands (`part_seams: 0`)**: arms, deltoid caps, legs, torso, head, ears,
+    hair, eyeballs, irises, palms, and 10 individual finger cylinders were separate overlapping
+    primitives jammed together instead of one continuous skin shell.
+  - **Featureless primitives everywhere**: smooth vertical-grid cylinder torso with zero
+    clavicles, pectorals, ribcage, abs, iliac crest, scapulae, or spine; narrow pinhead on a
+    cylinder neck; flat extruded L-slab feet with a horizontal sole crease and no heel/arch/toes;
+    disconnected cylinder-peg hands.
+  - **Destroyed wrists and hands**: `junk_report` on the bare body flagged `536` folded edges
+    (worst `178.1°` at the hands), `1,282` slivers (`6.6%`), and `127` backfacing pixels per
+    hand after `push_inside` / `select_shrink_fatten` and Catmull-Clark `subdivide` crumpled the
+    low-poly wrist and finger primitives.
+  - **Zero references or regions**: `subject: None`, `references: []`, `regions: []`; the whole
+    body was rushed in ~14 minutes (`00:11` to `00:25`) and declared `body_done` before burying
+    every flaw under 9 clothing and armor slots.
+- **Root causes fixed structurally:**
+  1. **Added `evaluate {body, separate}` bare-body integrity gate** (`crates/meshkernel`,
+     `crates/debug/src/commands.rs`): fails automatically when bare skin has more than `1`
+     connected island, any degenerate faces, any folded edges over `100°`, or more than `2%`
+     slivers, and reports `references`, `regions`, and `part_seams` counts.
+  2. **Added `render_view {part, hide_slots}`** (`crates/meshkernel`,
+     `crates/debug/src/commands.rs`): lets agents render bare-body clay and wireframe close-ups
+     without deleting or mutating clothing slots.
+  3. **Added full-body authoring guide and hard stage gate**
+     (`skills/mesh-editing/CHARACTER-BODY.md`, linked from `skills/mesh-editing/SKILL.md` and
+     `skills/README.md`, plus bare-body joint-continuity rules in `skills/mesh-critique/SKILL.md`):
+     mandates references first, one continuous skin volume (`voxel_remesh union` + sculpt +
+     `retopo` or clean bridged loops), concrete anatomical landmarks, shaded + wireframe joint
+     close-ups, keeping bare skin intact under removable slots, and re-checking the bare body
+     after dressing and subdivision.
