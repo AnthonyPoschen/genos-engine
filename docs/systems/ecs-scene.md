@@ -101,7 +101,7 @@ Undo lives in the editor's change record, which stores the bits before and after
 
 The scene file `.gscene` is the saved world: one object per line, the handle, the parent handle, and the components in the `EngineSettings` text form (`to_text` / `parse`). `.rhai` stays a script that builds a scene, which is what `load_str` and `examples/camera/scene.rhai` do. An MCP edit dirties the `.gscene`. It still does not rewrite the script, which is the rule in the [scene record](scene.md).
 
-A prefab is a `.gprefab` file in that same grammar, without the world settings (no lighting preset, no menu). `prefab(path, x, z)` in Rhai, and `spawn_prefab` on the host, copy the components onto new handles and set `PrefabSource` to the file's hash. An override is a component on the instance. Saving the instance writes the override. It does not write the prefab file. Saving the prefab is an explicit command, `save_prefab`, and it writes only when the caller names the file.
+A prefab is a `.prefab` file in that same grammar, without the world settings (no lighting preset, no menu). `prefab(path, x, z)` in Rhai, and `spawn_prefab` on the host, copy the components onto new handles and set `PrefabSource` to the file's hash. An override is a component on the instance. Saving the instance writes the override. It does not write the prefab file. Saving the prefab is an explicit command, `save_prefab`, and it writes only when the caller names the file.
 
 ## 7. Transform hierarchy
 
@@ -146,7 +146,7 @@ The work for the placed objects stays in `genos-scene`, `genos-mcp`, and `genos-
 | E3 | Archetype table behind the vecs. `walls()`, `solids()`, and `lights()` stay. `World::from_scene` and `attach_scene` keep their signatures | `camera` room tests and `crates/scene/tests/scene_script.rs` |
 | E4 | `Parent`, local and world transforms, depth walk, cycle reject. `codimate_handle` looks up the solid. The picture uses world Y. Update [scene.md](scene.md) and the scene-handle paragraph in `CONTEXT.md` | `child_follows_parent`, `a_cycle_is_rejected` |
 | E5 | Ticks emit change records in handle order. Settings edits emit none. A material edit emits one (ADR 0014). The server flag stays off | `a_moved_solid_emits_one_record`, `a_menu_edit_emits_none` |
-| E6 | `.gscene` and `.gprefab` round-trip. Rhai `prefab`. An override does not change the prefab file's hash | `prefab_override_does_not_write_the_file` |
+| E6 | `.gscene` and `.prefab` round-trip. Rhai `prefab`. An override does not change the prefab file's hash | `prefab_override_does_not_write_the_file` |
 | E7 | Rhai `get` / `set` / `parent`. The physics replay path does not call them | `set_handle_emits_a_change_record`, `replay_does_not_run_rhai` |
 | E8 | `NetId` component. Snapshot apply by `NetId`. `debug/scene` on the shared scaffolding | `a_removal_does_not_retarget_the_survivor` |
 
@@ -174,7 +174,7 @@ Planted bugs, `--mutate <name>`. The harness fails while the mutation is on.
 | `record_vec_order` | Records follow vec order instead of handle order | the two-run record compare |
 | `drop_parent` | A child's world transform is its local transform | `child_follows_parent` |
 | `allow_cycle` | A parent cycle is stored | `a_cycle_is_rejected` |
-| `override_writes_prefab` | An instance color is written into the `.gprefab` | `prefab_override_does_not_write_the_file` |
+| `override_writes_prefab` | An instance color is written into the `.prefab` | `prefab_override_does_not_write_the_file` |
 | `rhai_in_replay` | The rollback calls `set` | `replay_does_not_run_rhai` |
 
 ## 12. Agent control and verification
@@ -229,7 +229,7 @@ The [job system](job-system.md) sets the frame ceiling: Must work ≤ 6.0 ms wal
 ## 16. Decisions for Anthony
 
 1. Custom archetypes in `genos-scene`, scene handle as index plus generation. bevy_ecs, hecs, and a flecs relationship graph stay out. The public word stays scene handle.
-2. Two components, `Parent` and `PrefabSource`, instead of a general relationship. Prefabs are `.gprefab` data files. `.rhai` stays the room script.
+2. Two components, `Parent` and `PrefabSource`, instead of a general relationship. Prefabs are `.prefab` data files. `.rhai` stays the room script.
 3. Change records in handle order, fed to ADR 0013. A menu edit emits none. The server emits none.
 
 ## References

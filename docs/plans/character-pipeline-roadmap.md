@@ -51,7 +51,7 @@ Six concrete gaps currently block character quality:
 
 Deliver the automated high-poly to low-poly asset build path and render baked maps live in `genos-editor`.
 
-- [x] **P1.1 Binary mesh format (`*.gmesh`):** Add a deterministic binary mesh format for 1 to 5 million face masters with fast load, save, and JSON round-trip tests.
+- [x] **P1.1 Binary mesh format (`*.mesh`):** Add a deterministic binary mesh format for 1 to 5 million face masters with fast load, save, and JSON round-trip tests.
 - [x] **P1.2 High-to-low ray-cast map baker:** Build a BVH-accelerated baker that casts rays from low-poly UV texels onto the high-poly master to write MikkTSpace `*_normal.png`, hemisphere `*_ao.png`, and `*_curvature.png` with edge padding.
 - [x] **P1.3 Weighted UV texel density:** Extend `pack_uvs` in `crates/meshkernel/src/pack.rs` with per-part scale weights so `head` and `hands` receive 3x to 4x higher pixel density than torso and legs.
 - [x] **P1.4 PBR maps in mesh assets and GPU viewer:** Bind `normal`, `roughness`, `metallic`, and `ao` maps in `genos-meshasset` and the Vulkan GPU Mesh Viewer, with channel inspection views (`albedo`, `normal`, `ao`, `roughness`).
@@ -137,7 +137,7 @@ This pipeline is an offline asset authoring and runtime mesh presentation system
 |---|---|---|---|
 | 2026-12-07 | Roadmap | Created initial character pipeline roadmap from soldier rebuild retro and benchmark review. | `9cb547bb` |
 | 2026-12-07 | P3.1–P3.5 | Implemented Dual Quaternion Skinning, sparse Laplacian bone heat, weight smoothing, rigid locks, twist bones, and corrective shapes. | `b592e08c` |
-| 2026-12-07 | P1.1, P1.2, P1.5 | Implemented `.gmesh` binary format, BVH high-to-low ray-cast map baker, and `genos-mesh-build` CLI. | `09ee1e89` |
+| 2026-12-07 | P1.1, P1.2, P1.5 | Implemented `.mesh` binary format, BVH high-to-low ray-cast map baker, and `genos-mesh-build` CLI. | `09ee1e89` |
 | 2026-12-07 | P1.3, P1.4 | Implemented weighted UV texel density, `head_back` seam preset, PBR asset maps, and GPU viewer inspection channels. | `f6bfe06d` |
 | 2026-12-07 | P2.3–P2.5 | Implemented shared `TriBvh`, `project_all`, `polish_features`, brush mirror validation, BFS fix, and BVH `layer_check`. | `d34a7f00` |
 | 2026-12-07 | P2.1, P2.2, P4.1–P4.3 | Implemented tangent-space `multires`, quad `base_head` and `base_hand` templates, and AO/curvature skin texture and portrait projector tool. | `4fc13645` |

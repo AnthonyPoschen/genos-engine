@@ -20,7 +20,7 @@ Status: **Accepted** (10 Nov 2026). Anthony approved the design in PR #131. Desi
 
 1. Store objects in archetype tables with contiguous columns. `walls()`, `solids()`, `lights()`, `World::from_scene` and `attach_scene` keep their signatures through the migration. The scene crate still owns the placed objects the renderer draws.
 2. Every object has a **scene handle**: index plus generation. A stale handle misses. Reloading a file keeps handles.
-3. Exactly two links, as components: **`Parent`** (local and world transforms, updated depth by depth, then by handle; cycles rejected) and **`PrefabSource`** (`.gprefab` data files; instances copy, then override). No general relation type. Other components (a wall, a light, an outfit) are ordinary columns, not links.
+3. Exactly two links, as components: **`Parent`** (local and world transforms, updated depth by depth, then by handle; cycles rejected) and **`PrefabSource`** (`.prefab` data files; instances copy, then override). No general relation type. Other components (a wall, a light, an outfit) are ordinary columns, not links.
 4. Columns store a write tick. Each tick emits **change records in handle order**; lighting (ADR 0013) consumes them instead of full compares. Menu/settings edits emit none. A replication pass can read the same tick and take one component's bytes.
 5. Three ids, three owners: scene handle (save, undo, MCP, Rhai, parent), `BodyId` (physics), `NetId` (snapshot, server-assigned; equals the file handle for objects from the shared file). Snapshots apply by `NetId`, never by local vec order.
 6. Save/load and the net snapshot share one codec over the tables, in `NetId` order.
@@ -56,7 +56,7 @@ The store itself is checked by `debug/ecs` (`genos-ecs-debug`): `--check` spawns
 | E3 | Archetype tables behind the vecs, signatures unchanged | camera room tests, `scene_script.rs` |
 | E4 | `Parent` and world transforms, cycle reject | `child_follows_parent`, `a_cycle_is_rejected` |
 | E5 | Change records in handle order | `a_moved_solid_emits_one_record`, `a_menu_edit_emits_none` |
-| E6 | `.gscene` / `.gprefab` round-trip | `prefab_override_does_not_write_the_file` |
+| E6 | `.gscene` / `.prefab` round-trip | `prefab_override_does_not_write_the_file` |
 | E7 | Rhai `get` / `set` / `parent` | `set_handle_emits_a_change_record`, `replay_does_not_run_rhai` |
 | E8 | `NetId` and snapshot apply; `debug/scene` | `a_removal_does_not_retarget_the_survivor` |
 
