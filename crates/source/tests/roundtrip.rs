@@ -94,7 +94,7 @@ fn cube_gltf_round_trips_to_the_cook_input() {
     assert_eq!(cook.scene.expect("cooked scene").meshes, scene.meshes);
     assert_eq!(cook.notes, doc.notes);
     assert_eq!(cook.kept, doc.kept);
-    assert!(cook.externals.iter().any(|(path, _)| ext_is(path, "gmesh")));
+    assert!(cook.externals.iter().any(|(path, _)| ext_is(path, "mesh")));
     let summary = Command::new(env!("CARGO_BIN_EXE_genos-source"))
         .args(["check", dir.to_str().expect("utf8")])
         .output()
@@ -315,13 +315,29 @@ fn rig_clips_and_pbr_slots_round_trip() {
     let dir = scratch("rig");
     stable(&asset, &dir);
     assert!(dir.join("weights/m0.gwgt").is_file());
-    assert!(dir.join("clips/c0.gclip").is_file());
-    assert!(dir.join("materials/mat0.gpbr").is_file());
+    assert!(dir.join("clips/c0.clip").is_file());
+    assert!(dir.join("materials/mat0.pbr").is_file());
     let back = to_scene(&asset).expect("back");
     assert_scene(&back, &scene);
     let cook = to_import(&asset).expect("cook");
     assert!(cook.externals.iter().any(|(path, _)| ext_is(path, "rgba")));
-    assert!(cook.externals.iter().any(|(path, _)| ext_is(path, "gclip")));
+    assert!(cook.externals.iter().any(|(path, _)| ext_is(path, "clip")));
+}
+
+#[test]
+fn a_directory_written_with_the_older_g_extensions_still_reads() {
+    let asset = from_scene(&skinned_scene()).expect("source");
+    let dir = scratch("old-extensions");
+    stable(&asset, &dir);
+    let written = read_dir(&dir).expect("read with the current names");
+    let mut manifest = std::fs::read_to_string(dir.join("asset.gsrc")).expect("manifest");
+    for (new, old) in [("clips/c0.clip", "clips/c0.gclip"), ("materials/mat0.pbr", "materials/mat0.gpbr"), ("rigs/r0.rig", "rigs/r0.grig"), ("meshes/m0.mesh", "meshes/m0.gmesh")] {
+        std::fs::rename(dir.join(new), dir.join(old)).expect("rename");
+        manifest = manifest.replace(new, old);
+    }
+    std::fs::write(dir.join("asset.gsrc"), manifest).expect("manifest");
+    let back = read_dir(&dir).expect("the manifest names the files; their extensions are not checked");
+    assert_eq!(back, written);
 }
 
 #[test]
@@ -358,17 +374,17 @@ fn a_large_primitive_is_a_hashed_buffer() {
     let asset = from_scene(&scene).expect("source");
     let dir = scratch("cloud");
     stable(&asset, &dir);
-    assert!(dir.join("buffers/m0_p0.gbuf").is_file());
+    assert!(dir.join("buffers/m0_p0.bin").is_file());
     assert!(!dir.join("weights/m0.gwgt").exists());
     let manifest = std::fs::read_to_string(dir.join("asset.gsrc")).expect("manifest");
     assert!(manifest
         .lines()
-        .any(|line| line.starts_with("buffer buffers/m0_p0.gbuf ")));
+        .any(|line| line.starts_with("buffer buffers/m0_p0.bin ")));
     assert_scene(&to_scene(&asset).expect("back"), &scene);
-    let mut bytes = std::fs::read(dir.join("buffers/m0_p0.gbuf")).expect("gbuf");
+    let mut bytes = std::fs::read(dir.join("buffers/m0_p0.bin")).expect("gbuf");
     let last = bytes.last_mut().expect("byte");
     *last ^= 0x01;
-    std::fs::write(dir.join("buffers/m0_p0.gbuf"), &bytes).expect("flip");
+    std::fs::write(dir.join("buffers/m0_p0.bin"), &bytes).expect("flip");
     let err = read_dir(&dir).expect_err("hash");
     assert!(err.to_string().contains("hash"), "{err}");
 }
@@ -432,7 +448,7 @@ fn every_material_names_the_four_pbr_slots() {
     let asset = from_scene(&scene).expect("source");
     let dir = scratch("factors");
     write_dir(&dir, &asset).expect("write");
-    let text = std::fs::read_to_string(dir.join("materials/mat0.gpbr")).expect("gpbr");
+    let text = std::fs::read_to_string(dir.join("materials/mat0.pbr")).expect("gpbr");
     for line in [
         "slot albedo factor",
         "slot normal factor",

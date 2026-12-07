@@ -100,6 +100,10 @@ pub struct Entry {
     pub hdr: Vec<(String, String)>,
     /// The file the scene was read from. `None` for text that was never a file.
     pub path: Option<PathBuf>,
+    /// The objects the edit session saved into the file (`model`, `material`,
+    /// `slot` and `solid` lines). They are read and checked; a load does not
+    /// place them yet.
+    pub saved: genos_scene::saved::SavedObjects,
 }
 
 impl Entry {
@@ -243,6 +247,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
     // Each pair is tried on a scratch value, so a bad key or a bad value is
     // refused here, with its line.
     let mut hdr_scratch = genos_scene::HdrSettings::legacy_bytes();
+    let mut saved = genos_scene::saved::SavedObjects::default();
 
     for (number, raw) in text.lines().enumerate() {
         let line = raw.trim();
@@ -306,6 +311,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
                     .map_err(|err| format!("line {}: {err}", number + 1))?;
                 hdr.push((key.to_string(), value.to_string()));
             }
+            key if genos_scene::saved::KEYS.contains(&key) => saved.push(key, &rest).map_err(|err| format!("line {}: {err}", number + 1))?,
             other => return Err(format!("line {}: unknown key {other}", number + 1)),
         }
     }
@@ -359,6 +365,7 @@ pub fn parse_str(text: &str) -> Result<Entry, String> {
         kind,
         hdr,
         path: None,
+        saved,
     })
 }
 
@@ -480,6 +487,53 @@ mod tests {
              check corner mean 8\n",
         );
         assert!(unknown.unwrap_err().contains("unknown checkpoint corner"));
+    }
+
+    #[test]
+    fn a_scene_holds_the_objects_the_edit_session_saved_and_a_save_keeps_its_launch_lines() {
+        let objects = genos_scene::saved::SavedObjects {
+            models: vec![genos_scene::saved::SavedModel {
+                handle: (3, 1),
+                translation: [1.0, 0.0, -2.5],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0, 2.0, 1.0],
+                asset: "assets/built/sponza/sponza.gltf".into(),
+                name: "the atrium".into(),
+                materials: vec![genos_scene::saved::SavedMaterial {
+                    name: "stone".into(),
+                    metallic: 0.0,
+                    roughness: 0.75,
+                    slots: vec![
+                        genos_scene::saved::SavedSlot { slot: "albedo".into(), path: Some("textures/stone.png".into()) },
+                        genos_scene::saved::SavedSlot { slot: "normal".into(), path: None },
+                    ],
+                }],
+            }],
+            solids: vec![genos_scene::saved::SavedSolid { handle: (7, 2), position: [4.0, 0.0, 1.0], yaw: 0.5, size: 1.0, height: 2.0 }],
+        };
+        let text = genos_scene::saved::merge_into(ROOM, &objects.lines());
+        assert!(text.starts_with(ROOM), "the launch lines stay first: {text}");
+        let entry = parse_str(&text).unwrap();
+        assert_eq!(entry.saved, objects, "the saved lines read back as written");
+        assert_eq!(entry.name, "room");
+        // A second save replaces the objects and keeps one marker.
+        let fewer = genos_scene::saved::SavedObjects { models: Vec::new(), solids: objects.solids.clone() };
+        let again = genos_scene::saved::merge_into(&text, &fewer.lines());
+        assert_eq!(again.matches(genos_scene::saved::MARKER).count(), 1);
+        assert_eq!(parse_str(&again).unwrap().saved, fewer);
+        // The older genos-scene text is read as saved lines too, without its header.
+        let old = genos_scene::saved::merge_into(&format!("{ROOM}genos-scene 1\nsolid 7:2 4 0 1 0.5 1 2\n"), &fewer.lines());
+        assert_eq!(parse_str(&old).unwrap().saved, fewer);
+    }
+
+    #[test]
+    fn a_saved_object_line_out_of_place_is_refused_with_its_line() {
+        let orphan = parse_str(&format!("{ROOM}material stone 0 0.5\n"));
+        assert!(orphan.unwrap_err().contains("line 6: a material line needs a model line above it"));
+        let short = parse_str(&format!("{ROOM}solid 1:1 0 0\n"));
+        assert!(short.unwrap_err().contains("line 6: solid is short"));
+        let nan = parse_str(&format!("{ROOM}model 1:1 0 0 0 0 0 0 1 1 1 NaN a.gltf x\n"));
+        assert!(nan.unwrap_err().contains("not a finite number"));
     }
 
     #[test]

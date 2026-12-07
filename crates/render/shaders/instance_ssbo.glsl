@@ -8,7 +8,7 @@
 //   vec4  atlas         @ 80  (16)
 //   vec4  normal_atlas  @ 96  (16)
 //   vec4  extra         @112  (16)  — cutoff, roughness, metallic, flags
-//   uvec4 ids           @128  (16)  — x = object id, y = bone id
+//   uvec4 ids           @128  (16)  — x = object id, y = bone id, z = skin base, w = skin count
 struct Instance {
     mat4 model;
     vec4 color;

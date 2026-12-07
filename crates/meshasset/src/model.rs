@@ -13,13 +13,25 @@ pub enum Map {
     Orm,
     MetallicRoughness,
     Occlusion,
+    Roughness,
+    Metallic,
     Emissive,
     /// Source for the normal and for wear; never shipped alone.
     Height,
 }
 
 impl Map {
-    pub const ALL: [Self; 7] = [Self::Albedo, Self::Normal, Self::Orm, Self::MetallicRoughness, Self::Occlusion, Self::Emissive, Self::Height];
+    pub const ALL: [Self; 9] = [
+        Self::Albedo,
+        Self::Normal,
+        Self::Orm,
+        Self::MetallicRoughness,
+        Self::Occlusion,
+        Self::Roughness,
+        Self::Metallic,
+        Self::Emissive,
+        Self::Height,
+    ];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -29,6 +41,8 @@ impl Map {
             Self::Orm => "orm",
             Self::MetallicRoughness => "metallic_roughness",
             Self::Occlusion => "occlusion",
+            Self::Roughness => "roughness",
+            Self::Metallic => "metallic",
             Self::Emissive => "emissive",
             Self::Height => "height",
         }
@@ -37,6 +51,9 @@ impl Map {
     /// # Errors
     /// `text` is not a map name.
     pub fn parse(text: &str) -> Result<Self, String> {
+        if text == "ao" {
+            return Ok(Self::Occlusion);
+        }
         Self::ALL.into_iter().find(|m| m.name() == text).ok_or_else(|| {
             let names: Vec<_> = Self::ALL.iter().map(|m| m.name()).collect();
             format!("{text} is not a texture map; use {}", names.join(", "))

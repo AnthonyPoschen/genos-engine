@@ -12,7 +12,11 @@
 
 mod arap;
 mod autoseam;
+pub mod bake_maps;
+pub mod binary;
+pub mod build_asset;
 mod bevel;
+pub(crate) mod bvh;
 mod clip;
 mod cleanup_ops;
 mod clothing_ops;
@@ -52,6 +56,7 @@ pub mod edge_snap;
 pub mod feature_lines;
 pub mod outer_skin;
 pub mod bitmap_font;
+mod bone_heat;
 pub mod band_smooth;
 pub mod biharmonic;
 pub mod conform_warp;
@@ -76,8 +81,10 @@ pub mod multires;
 mod pack;
 pub mod part_seams;
 pub mod parts;
+pub mod polish_features;
 pub mod primitives;
 pub mod probe;
+pub mod project_all;
 pub mod push_toward;
 pub mod raster;
 pub mod reference;
@@ -92,6 +99,7 @@ mod sculpt_brushes;
 mod subdivide;
 pub mod surface;
 pub mod surface_quality;
+pub mod templates;
 pub mod tip;
 pub mod feature_compare;
 pub mod import_parts;
@@ -352,6 +360,9 @@ impl Mesh {
 
     pub(crate) fn forget_vertex(&mut self, id: u64) {
         self.model.weights.remove(&id);
+        for shape in &mut self.model.correctives {
+            shape.deltas.remove(&id);
+        }
         for object in self.model.objects.values_mut() {
             object.vertices.retain(|v| *v != id);
         }

@@ -149,6 +149,8 @@ fn blank_vertex() -> GpuVertex {
         normal: [0.0, 1.0, 0.0],
         shade: 1.0,
         uv: [-1.0, -1.0],
+        joints: [0; 4],
+        weights: [0; 4],
     }
 }
 

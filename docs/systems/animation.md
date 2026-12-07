@@ -30,7 +30,7 @@ Play glTF skinned characters with blended clips, a data-driven state machine, ro
 |---|---|---|---|
 | Skinning | vertex-shader LBS each pass | **compute pre-skin into a buffer once/frame** | B: the G-buffer and the shadow pass read one skinned buffer |
 | Blending | 1D/2D blend spaces + layered masks | full node graph | A (graph is data, small node set) |
-| State machine | hard-coded | **data file (`.ganim` RON/JSON) + Rhai conditions** | data |
+| State machine | hard-coded | **data file (`.anim` RON/JSON) + Rhai conditions** | data |
 | Clip storage | raw f32 keys | ACL-style quantized (later) | raw first, quantize when memory shows |
 | Dual quaternion | yes | LBS only | LBS default, DQS per-skin flag later |
 
@@ -62,7 +62,7 @@ Stage 1: glTF skins and clips through the cook (ADR 0038 Addition A), CPU sampli
 | `animation.dqs` | off | off | off |
 | `animation.ik` | off | on | on |
 
-`.gskin` holds the skeleton, the clips, and the retarget map. `.ganim` holds states, transitions, blend spaces, masks, and notifies. Clips in `.gskin` come from glTF. Locomotion inputs (speed, heading) are filled on the machine that draws the character. A later network layer sends discrete events only.
+`.gskin` holds the skeleton, the clips, and the retarget map. `.anim` holds states, transitions, blend spaces, masks, and notifies. Clips in `.gskin` come from glTF. Locomotion inputs (speed, heading) are filled on the machine that draws the character. A later network layer sends discrete events only.
 
 ## 8. Per-frame stats and budget
 
@@ -80,7 +80,7 @@ Stage 1: glTF skins and clips through the cook (ADR 0038 Addition A), CPU sampli
 Mutations (must fail): ignore `inverseBindMatrices`, drop the 4th weight, swap slerp for nlerp without sign fix, wall-clock time, count clip bytes inside the 64 MB, wrong joint parent order.
 
 ## 10. Agent control and verification
-CLI `--anim-play <handle> <clip>`, `--anim-speed`, `--anim-freeze-tick N`. MCP `anim.set_param`, `anim.state` (returns state, clip times, weights for the selected scene handle), `anim.stats`, `view skin-weights|bones`. An agent changes a `.ganim` file, hot-reloads it, plays a scripted sequence and compares bone dumps plus screenshots. The 0.5 ms skin measurement is `genos-animation --measure-skin` on the owner's PC. `genos-animation --settings` prints the Low row. `genos-animation --set key=value` edits one knob and prints the text. `genos-animation --replay` runs 60 ticks of root motion and prints the body displacement. `genos-animation --pose` prints the two-joint palette probe: rest identity, the child position halfway through a quarter-turn about Z, and the rejected parent order. `genos-animation <file.gltf>` prints the import dump: joints, parents, rest TRS, inverse bind, ancestor, clips, influence counts, and the skin notes (missing inverse bind, a reduced fifth weight, an omitted cubic-spline). `genos-animation <file.gskin>` prints the cooked record: joints, parents, clips, influence counts, notes, and `clip_bytes` (`anim.clip_mb` before the unit conversion). That dump is the probe for the import and the cook.
+CLI `--anim-play <handle> <clip>`, `--anim-speed`, `--anim-freeze-tick N`. MCP `anim.set_param`, `anim.state` (returns state, clip times, weights for the selected scene handle), `anim.stats`, `view skin-weights|bones`. An agent changes a `.anim` file, hot-reloads it, plays a scripted sequence and compares bone dumps plus screenshots. The 0.5 ms skin measurement is `genos-animation --measure-skin` on the owner's PC. `genos-animation --settings` prints the Low row. `genos-animation --set key=value` edits one knob and prints the text. `genos-animation --replay` runs 60 ticks of root motion and prints the body displacement. `genos-animation --pose` prints the two-joint palette probe: rest identity, the child position halfway through a quarter-turn about Z, and the rejected parent order. `genos-animation <file.gltf>` prints the import dump: joints, parents, rest TRS, inverse bind, ancestor, clips, influence counts, and the skin notes (missing inverse bind, a reduced fifth weight, an omitted cubic-spline). `genos-animation <file.gskin>` prints the cooked record: joints, parents, clips, influence counts, notes, and `clip_bytes` (`anim.clip_mb` before the unit conversion). That dump is the probe for the import and the cook.
 
 ## 11. Decisions for Anthony
 1. Graph format: RON/JSON data + Rhai conditions (recommended) vs pure Rhai?

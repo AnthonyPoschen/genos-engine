@@ -105,7 +105,7 @@ The primitives and handles of one gizmo. They exist for visualisation and for th
 _Avoid_: Entity, prop
 
 **Prefab**:
-A `.gprefab` file of components. Spawning it copies those components onto new scene handles. An override is a component on the instance. The room script stays a script.
+A `.prefab` file of components. Spawning it copies those components onto new scene handles. An override is a component on the instance. The room script stays a script.
 _Avoid_: Blueprint
 
 **Agent endpoint**:

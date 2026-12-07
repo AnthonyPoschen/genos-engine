@@ -167,12 +167,18 @@ fn streamed_view(
     let Some(object) = world.objects.get(streamed.object) else {
         return far;
     };
-    let DrawKind::Mesh {
+    let (DrawKind::Mesh {
         vertices,
         texcoords,
         pose,
         ..
-    } = &object.kind
+    }
+    | DrawKind::SkinnedMesh {
+        vertices,
+        texcoords,
+        pose,
+        ..
+    }) = &object.kind
     else {
         return far;
     };
@@ -284,13 +290,20 @@ struct ViewCtx<'a> {
 }
 
 fn object_hit(object: &Object, ctx: &ViewCtx<'_>) -> Option<Hit> {
-    let DrawKind::Mesh {
+    let (DrawKind::Mesh {
         vertices,
         texcoords,
         pose,
         surface,
         ..
-    } = &object.kind
+    }
+    | DrawKind::SkinnedMesh {
+        vertices,
+        texcoords,
+        pose,
+        surface,
+        ..
+    }) = &object.kind
     else {
         return None;
     };

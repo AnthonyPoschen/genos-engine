@@ -20,7 +20,7 @@ Status: **Accepted** (10 Nov 2026). Anthony approved the design in PR #131. Desi
 
 1. Store objects in archetype tables with contiguous columns. `walls()`, `solids()`, `lights()`, `World::from_scene` and `attach_scene` keep their signatures through the migration. The scene crate still owns the placed objects the renderer draws.
 2. Every object has a **scene handle**: index plus generation. A stale handle misses. Reloading a file keeps handles.
-3. Exactly two links, as components: **`Parent`** (local and world transforms, updated depth by depth, then by handle; cycles rejected) and **`PrefabSource`** (`.gprefab` data files; instances copy, then override). No general relation type. Other components (a wall, a light, an outfit) are ordinary columns, not links.
+3. Exactly two links, as components: **`Parent`** (local and world transforms, updated depth by depth, then by handle; cycles rejected) and **`PrefabSource`** (`.prefab` data files; instances copy, then override). No general relation type. Other components (a wall, a light, an outfit) are ordinary columns, not links.
 4. Columns store a write tick. Each tick emits **change records in handle order**; lighting (ADR 0013) consumes them instead of full compares. Menu/settings edits emit none. A replication pass can read the same tick and take one component's bytes.
 5. Three ids, three owners: scene handle (save, undo, MCP, Rhai, parent), `BodyId` (physics), `NetId` (snapshot, server-assigned; equals the file handle for objects from the shared file). Snapshots apply by `NetId`, never by local vec order.
 6. Save/load and the net snapshot share one codec over the tables, in `NetId` order.
@@ -56,7 +56,7 @@ The store itself is checked by `debug/ecs` (`genos-ecs-debug`): `--check` spawns
 | E3 | Archetype tables behind the vecs, signatures unchanged | camera room tests, `scene_script.rs` |
 | E4 | `Parent` and world transforms, cycle reject | `child_follows_parent`, `a_cycle_is_rejected` |
 | E5 | Change records in handle order | `a_moved_solid_emits_one_record`, `a_menu_edit_emits_none` |
-| E6 | `.gscene` / `.gprefab` round-trip | `prefab_override_does_not_write_the_file` |
+| E6 | `.scene` / `.prefab` round-trip | `prefab_override_does_not_write_the_file` |
 | E7 | Rhai `get` / `set` / `parent` | `set_handle_emits_a_change_record`, `replay_does_not_run_rhai` |
 | E8 | `NetId` and snapshot apply; `debug/scene` | `a_removal_does_not_retarget_the_survivor` |
 
@@ -72,7 +72,7 @@ E1–E3 need no job system. E4's parallel depth pass waits for ADR 0031 J3; seri
 
 1. Hand-rolled archetypes. The cost of owning the storage is accepted. `bevy_ecs`, hecs, legion, and a flecs graph stay out.
 2. `Parent` and `PrefabSource` are the only links. A later skeleton socket is a component, not a relation.
-3. `.gscene` is the saved room. `.rhai` stays the script that builds a scene.
+3. The saved room is part of the `.scene` file (it was a separate `.gscene` file until 8 Dec 2026). `.rhai` stays the script that builds a scene.
 4. `NetId` equals the file's scene handle for objects that came from the shared file. A runtime spawn gets a server `NetId` that is not a client-local index. This change does not assign `NetId`; the replication ADR sits on the handle and the per-component tick.
 
 ## References

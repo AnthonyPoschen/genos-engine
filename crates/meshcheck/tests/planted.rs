@@ -219,7 +219,7 @@ fn the_report_is_json_and_text() {
     );
 }
 
-fn tube_rings(mid_blend: bool) -> Model {
+fn tube_rings(mid_blend: bool, dqs_blend: f64) -> Model {
     // 8-sided tube along Y, three rings at y = -1, 0, 1, radius 1.
     let mut model = Model::default();
     let mut id = 1u64;
@@ -255,12 +255,14 @@ fn tube_rings(mid_blend: bool) -> Model {
             parent: None,
             position: [0.0, -1.0, 0.0],
             tail: Some([0.0, 0.0, 0.0]),
+            dqs_blend,
         },
         genos_meshcheck::model::Bone {
             name: "upper".into(),
             parent: Some("root".into()),
             position: [0.0, 0.0, 0.0],
             tail: Some([0.0, 1.0, 0.0]),
+            dqs_blend,
         },
     ];
     let w = |bone: &str, weight: f64| genos_meshcheck::model::Influence {
@@ -316,6 +318,7 @@ fn box_model(bone_from: [f64; 3], bone_to: [f64; 3]) -> Model {
         parent: None,
         position: bone_from,
         tail: Some(bone_to),
+        ..genos_meshcheck::model::Bone::default()
     }];
     for id in 1..=8 {
         model.weights.insert(
@@ -332,7 +335,7 @@ fn box_model(bone_from: [f64; 3], bone_to: [f64; 3]) -> Model {
 #[test]
 fn a_blended_joint_fails_the_candy_wrapper_and_a_hard_joint_passes() {
     let bad = run(
-        &tube_rings(true),
+        &tube_rings(true, 0.0),
         &Options {
             pose_stretch_limit: 10.0,
             pose_volume_limit: 0.0,
@@ -342,7 +345,7 @@ fn a_blended_joint_fails_the_candy_wrapper_and_a_hard_joint_passes() {
     );
     assert!(
         bad.pose.worst_twist.as_ref().is_some_and(|t| t.ratio > 2.0),
-        "blended mid-ring should collapse, got {:?}",
+        "LBS blended mid-ring should collapse, got {:?}",
         bad.pose.worst_twist
     );
     assert!(
@@ -351,7 +354,7 @@ fn a_blended_joint_fails_the_candy_wrapper_and_a_hard_joint_passes() {
         bad.failures
     );
     let good = run(
-        &tube_rings(false),
+        &tube_rings(false, 0.0),
         &Options {
             pose_stretch_limit: 10.0,
             pose_volume_limit: 0.0,
@@ -371,6 +374,28 @@ fn a_blended_joint_fails_the_candy_wrapper_and_a_hard_joint_passes() {
         !good.failures.iter().any(|f| f.contains("candy-wrapper")),
         "{:?}",
         good.failures
+    );
+    let dqs = run(
+        &tube_rings(true, 1.0),
+        &Options {
+            pose_stretch_limit: 10.0,
+            pose_volume_limit: 0.0,
+            pose_twist_limit: 2.0,
+            ..Options::default()
+        },
+    );
+    assert!(
+        dqs.pose
+            .worst_twist
+            .as_ref()
+            .is_none_or(|t| t.ratio <= 1.01),
+        "DQS blended mid-ring should preserve radius, got {:?}",
+        dqs.pose.worst_twist
+    );
+    assert!(
+        !dqs.failures.iter().any(|f| f.contains("candy-wrapper")),
+        "{:?}",
+        dqs.failures
     );
 }
 
@@ -436,12 +461,14 @@ fn a_pose_failure_names_vertices_far_from_the_bones() {
                 parent: None,
                 position: [0.0, 0.0, 0.0],
                 tail: Some([0.0, 1.0, 0.0]),
+                ..Bone::default()
             },
             Bone {
                 name: "spine".into(),
                 parent: Some("hip".into()),
                 position: [0.0, 1.0, 0.0],
                 tail: Some([0.0, 2.0, 0.0]),
+                ..Bone::default()
             },
         ],
         weights: BTreeMap::from([

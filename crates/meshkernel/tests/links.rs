@@ -99,6 +99,22 @@ fn the_skeleton_clip_sets_and_own_actions_save_and_a_save_gives_a_key() {
 }
 
 #[test]
+fn the_binary_format_keeps_slot_options_and_references() {
+    let mut docs = hero();
+    assert!(run(&mut docs, r#"{"command":"set_slot","name":"weapon","order":9,"optional":true,"default":"rifle","options":[{"name":"rifle","mesh":{"path":"assets/meshes/rifle.json","key":"aaaaaaaaaaaaaaa6"},"clip_sets":[{"path":"assets/anims/rifle.clips"}]},{"name":"fists","parts":["body"]}]}"#).is_ok());
+    assert!(run(&mut docs, r#"{"command":"set_skeleton","skeleton":{"path":"assets/rigs/humanoid.skeleton","key":"aaaaaaaaaaaaaaa1"}}"#).is_ok());
+    let file = common::unique_temp_dir().join("hero.gmesh");
+    let done = run(&mut docs, &format!(r#"{{"command":"save","path":"{}"}}"#, file.display()));
+    assert!(done.is_ok(), "{done:?}");
+    let back = Mesh::load_file(&file);
+    let back = back.as_ref().ok();
+    assert!(back.is_some_and(|m| m.links.key.is_some()), "the binary save carries a key");
+    assert_eq!(back.and_then(|m| m.links.skeleton.as_ref()).map(|r| r.path.as_str()), Some("assets/rigs/humanoid.skeleton"));
+    let slot = back.and_then(|m| m.slots.get("weapon"));
+    assert!(slot.is_some_and(|s| s.optional && s.options.len() == 2 && s.option("rifle").is_some_and(|o| o.clip_sets.len() == 1)), "{slot:?}");
+}
+
+#[test]
 fn a_reference_whose_file_moved_is_followed_by_its_key() {
     let root = common::unique_temp_dir();
     let write = |path: &str, text: &str| {

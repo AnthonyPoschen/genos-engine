@@ -14,7 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use genos_assets::AssetRef;
 use genos_json::{array, bool as json_bool, int, object, string, Value};
 
-use crate::vec3::{add, scale, sub, V3};
+use crate::bvh::{triangles_from_faces, TriBvh};
+use crate::vec3::{add, scale, V3};
 use crate::Mesh;
 
 /// What an option shows.
@@ -226,40 +227,11 @@ pub struct Penetration {
     pub occluded_faces: Vec<u64>,
 }
 
-fn dot(a: V3, b: V3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: V3, b: V3) -> V3 {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-/// Distance along `dir` from `origin` to the triangle, if it is ahead.
-fn ray_triangle(origin: V3, dir: V3, tri: [V3; 3]) -> Option<f64> {
-    // Moller-Trumbore.
-    let edge_a = sub(tri[1], tri[0]);
-    let edge_b = sub(tri[2], tri[0]);
-    let across = cross(dir, edge_b);
-    let det = dot(edge_a, across);
-    if det.abs() < 1e-14 {
-        return None;
-    }
-    let to = sub(origin, tri[0]);
-    let first = dot(to, across) / det;
-    if !(0.0..=1.0).contains(&first) {
-        return None;
-    }
-    let up = cross(to, edge_a);
-    let second = dot(dir, up) / det;
-    if second < 0.0 || first + second > 1.0 {
-        return None;
-    }
-    let distance = dot(edge_b, up) / det;
-    (distance > 1e-9).then_some(distance)
+struct PairAcc {
+    rest: Penetration,
+    covered: BTreeSet<u64>,
+    worst: Option<(String, Penetration)>,
+    worst_clip: Option<(String, Penetration)>,
 }
 
 impl Mesh {
@@ -347,18 +319,9 @@ impl Mesh {
             .collect())
     }
 
-    fn triangles_of(&self, faces: &[u64], positions: &BTreeMap<u64, V3>) -> Vec<[V3; 3]> {
-        let mut out = Vec::new();
-        for f in faces {
-            let Some(c) = self.model.faces.get(f) else {
-                continue;
-            };
-            let pts: Vec<V3> = c.iter().filter_map(|v| positions.get(v).copied()).collect();
-            for k in 1..pts.len().saturating_sub(1) {
-                out.push([pts[0], pts[k], pts[k + 1]]);
-            }
-        }
-        out
+    fn outer_bvh(&self, outer: &str, positions: &BTreeMap<u64, V3>) -> Result<TriBvh, String> {
+        let outer_faces = self.part_faces(outer)?;
+        Ok(TriBvh::build(triangles_from_faces(self, &outer_faces, positions)))
     }
 
     /// Check one inner part against one outer part, at `positions` (the rest
@@ -374,18 +337,20 @@ impl Mesh {
         reach: f64,
         positions: &BTreeMap<u64, V3>,
     ) -> Result<Penetration, String> {
-        self.scan(inner, outer, reach, positions, None).map(|(found, _)| found)
+        let bvh = self.outer_bvh(outer, positions)?;
+        self.scan_with_bvh(inner, outer, reach, positions, &bvh, None).map(|(found, _)| found)
     }
 
-    /// As [`Mesh::penetration`], judging only the inner vertices in `only`
-    /// when it is given, and also returning the inner vertices the outer
-    /// layer covers there.
-    fn scan(
+    /// As [`Mesh::penetration`], reusing a prebuilt `outer_bvh`, judging only
+    /// the inner vertices in `only` when it is given, and also returning the
+    /// inner vertices the outer layer covers there.
+    fn scan_with_bvh(
         &self,
         inner: &str,
         outer: &str,
         reach: f64,
         positions: &BTreeMap<u64, V3>,
+        outer_bvh: &TriBvh,
         only: Option<&BTreeSet<u64>>,
     ) -> Result<(Penetration, BTreeSet<u64>), String> {
         if reach.is_nan() || reach <= 0.0 {
@@ -395,24 +360,21 @@ impl Mesh {
         if let Some(only) = only {
             inner_vertices.retain(|v| only.contains(v));
         }
-        let outer_faces = self.part_faces(outer)?;
-        let tris = self.triangles_of(&outer_faces, positions);
         let normals = self.normals_posed(&inner_vertices, positions);
+        let ray_limit = reach * (1.0 + 1e-9) + 1e-9;
         let mut vertices = Vec::new();
+        let mut penetrating = BTreeSet::new();
         let mut covered = BTreeSet::new();
         let mut max_depth = 0.0_f64;
         for (v, n) in &normals {
             let Some(&p) = positions.get(v) else { continue };
-            let ahead = tris
-                .iter()
-                .filter_map(|t| ray_triangle(p, *n, *t))
-                .fold(f64::INFINITY, f64::min);
-            let behind = tris
-                .iter()
-                .filter_map(|t| ray_triangle(p, scale(*n, -1.0), *t))
-                .fold(f64::INFINITY, f64::min);
+            let ahead = outer_bvh.ray_hit(p, *n, ray_limit).map_or(f64::INFINITY, |h| h.t);
+            let behind = outer_bvh
+                .ray_hit(p, scale(*n, -1.0), ray_limit)
+                .map_or(f64::INFINITY, |h| h.t);
             if behind <= reach && behind < ahead {
                 vertices.push(*v);
+                penetrating.insert(*v);
                 max_depth = max_depth.max(behind);
                 covered.insert(*v);
             } else if ahead <= reach {
@@ -425,7 +387,7 @@ impl Mesh {
             .filter(|f| {
                 self.model.faces.get(f).is_some_and(|c| {
                     c.iter()
-                        .all(|v| covered.contains(v) && !vertices.contains(v))
+                        .all(|v| covered.contains(v) && !penetrating.contains(v))
                 })
             })
             .collect();
@@ -445,11 +407,19 @@ impl Mesh {
     /// An active part that no longer exists.
     pub fn layer_check(&self, reach: f64) -> Result<Vec<Penetration>, String> {
         let layers = self.active_layers();
-        let rest = self.model.vertices.clone();
+        let rest = &self.model.vertices;
+        let mut bvhs: BTreeMap<String, TriBvh> = BTreeMap::new();
+        for (_, outer) in layers.iter().skip(1) {
+            if !bvhs.contains_key(outer) {
+                bvhs.insert(outer.clone(), self.outer_bvh(outer, rest)?);
+            }
+        }
         let mut out = Vec::new();
         for (i, (_, inner)) in layers.iter().enumerate() {
             for (_, outer) in layers.iter().skip(i + 1) {
-                out.push(self.penetration(inner, outer, reach, &rest)?);
+                let bvh = &bvhs[outer];
+                let (found, _) = self.scan_with_bvh(inner, outer, reach, rest, bvh, None)?;
+                out.push(found);
             }
         }
         Ok(out)
@@ -473,30 +443,49 @@ impl Mesh {
         if wanted != Poses::Rest {
             poses.extend(self.clip_frames());
         }
-        let rest_positions = self.model.vertices.clone();
-        let mut out = Vec::new();
-        for rest in self.layer_check(reach)? {
-            let (_, covered) = self.scan(&rest.inner, &rest.outer, reach, &rest_positions, None)?;
-            let mut worst: Option<(String, Penetration)> = None;
-            let mut worst_clip: Option<(String, Penetration)> = None;
-            for (k, (name, positions)) in poses.iter().enumerate() {
-                let (found, _) = self.scan(&rest.inner, &rest.outer, reach, positions, Some(&covered))?;
+        let layers = self.active_layers();
+        let rest_positions = &self.model.vertices;
+        let mut rest_bvhs: BTreeMap<String, TriBvh> = BTreeMap::new();
+        for (_, outer) in layers.iter().skip(1) {
+            if !rest_bvhs.contains_key(outer) {
+                rest_bvhs.insert(outer.clone(), self.outer_bvh(outer, rest_positions)?);
+            }
+        }
+        let mut pairs: Vec<PairAcc> = Vec::new();
+        for (i, (_, inner)) in layers.iter().enumerate() {
+            for (_, outer) in layers.iter().skip(i + 1) {
+                let (rest, covered) = self.scan_with_bvh(inner, outer, reach, rest_positions, &rest_bvhs[outer], None)?;
+                pairs.push(PairAcc { rest, covered, worst: None, worst_clip: None });
+            }
+        }
+        for (k, (name, positions)) in poses.iter().enumerate() {
+            let mut pose_bvhs: BTreeMap<String, TriBvh> = BTreeMap::new();
+            for acc in &mut pairs {
+                if acc.covered.is_empty() {
+                    continue;
+                }
+                if !pose_bvhs.contains_key(&acc.rest.outer) {
+                    pose_bvhs.insert(acc.rest.outer.clone(), self.outer_bvh(&acc.rest.outer, positions)?);
+                }
+                let (found, _) = self.scan_with_bvh(&acc.rest.inner, &acc.rest.outer, reach, positions, &pose_bvhs[&acc.rest.outer], Some(&acc.covered))?;
                 if found.vertices.is_empty() {
                     continue;
                 }
                 if k >= stress {
-                    keep_worst(&mut worst_clip, name, &found);
+                    keep_worst(&mut acc.worst_clip, name, &found);
                 }
-                keep_worst(&mut worst, name, &found);
+                keep_worst(&mut acc.worst, name, &found);
             }
-            out.push(PairReport {
-                rest,
-                poses: poses.len(),
-                worst_pose: worst,
-                worst_clip_frame: worst_clip,
-            });
         }
-        Ok(out)
+        Ok(pairs
+            .into_iter()
+            .map(|acc| PairReport {
+                rest: acc.rest,
+                poses: poses.len(),
+                worst_pose: acc.worst,
+                worst_clip_frame: acc.worst_clip,
+            })
+            .collect())
     }
 
     /// Push each inner vertex that pokes through `outer` back inside along
@@ -519,23 +508,19 @@ impl Mesh {
                 return Err(format!("{b} is {a} or inside it, so {a} would be pushed into itself; name the leaf parts"));
             }
         }
-        let found = self.penetration(inner, outer, reach, &self.model.vertices.clone())?;
+        let bvh = self.outer_bvh(outer, &self.model.vertices)?;
+        let (found, _) = self.scan_with_bvh(inner, outer, reach, &self.model.vertices, &bvh, None)?;
         let inner_vertices: BTreeSet<u64> = found.vertices.iter().copied().collect();
         let normals = self.normals_at(&inner_vertices);
-        let tris = self.triangles_of(&self.part_faces(outer)?, &self.model.vertices.clone());
         let mut moved = 0;
         for (v, n) in normals {
             let Some(&p) = self.model.vertices.get(&v) else {
                 continue;
             };
-            let depth = tris
-                .iter()
-                .filter_map(|t| ray_triangle(p, scale(n, -1.0), *t))
-                .fold(f64::INFINITY, f64::min);
-            if depth.is_finite() {
+            if let Some(hit) = bvh.ray_hit(p, scale(n, -1.0), f64::INFINITY) {
                 self.model
                     .vertices
-                    .insert(v, add(p, scale(n, -(depth + gap))));
+                    .insert(v, add(p, scale(n, -(hit.t + gap))));
                 moved += 1;
             }
         }

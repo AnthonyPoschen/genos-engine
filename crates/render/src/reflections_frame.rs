@@ -17,7 +17,7 @@ const PLANES: usize = crate::reflections::REFLECTOR_CAP;
 const WATER_BYTES: u64 = 96 + 12 * 80;
 const _: () = assert!(WATER_BYTES == 96 + (PLANES as u64) * 80);
 const LINK_BYTES: u64 = 13 * 16;
-const GGX_BYTES: u64 = 6 * 48;
+const GGX_BYTES: u64 = 6 * std::mem::size_of::<GpuVertex>() as u64;
 
 struct ReflectionGpu {
     planes: [Reflector; PLANES],
@@ -791,6 +791,8 @@ impl Gpu {
             normal: [0.0, 0.0, 1.0],
             shade: 1.0,
             uv: [0.0, 0.0],
+            joints: [0; 4],
+            weights: [0; 4],
         };
         let verts = [
             vert(-1.0, -1.0),

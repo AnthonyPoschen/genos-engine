@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use genos_meshcheck::uv::{check, Uv};
-use genos_meshkernel::{primitives, Edge, Limits, Mesh, Pack};
+use genos_meshkernel::{primitives, Edge, Limits, Mesh};
 
 fn close(a: f64, b: f64, by: f64) -> bool {
     (a - b).abs() < by
@@ -203,7 +203,7 @@ fn packing_fits_every_island_in_the_unit_square_apart_and_keeps_stretch_and_dens
     assert!(cube.mark_seams(&all_edges(&cube), true).is_ok());
     assert_eq!(cube.unwrap_uvs(&[]), Ok(6));
     let before = measure(&cube);
-    let packed = cube.pack_uvs(0.01).unwrap_or(Pack { islands: 0, scale: 0.0, used: 0.0 });
+    let packed = cube.pack_uvs(0.01).unwrap_or_default();
     assert_eq!(packed.islands, 6);
     let after = measure(&cube);
     assert!(close(ratio(&after), ratio(&before), 1e-9), "density ratio {} then {}", ratio(&before), ratio(&after));

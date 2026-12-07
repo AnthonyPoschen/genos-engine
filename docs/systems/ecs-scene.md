@@ -99,9 +99,9 @@ A scene handle is `{ index: u32, generation: u32 }`.
 
 Undo lives in the editor's change record, which stores the bits before and after each field write. `Scene::set_field` writes one field and reports whether the bits changed. It replaces the full `Scene` clone in `Host::with_frame` for the edit path. A counter `scene.full_compares` stays at 0 for a one-field edit. The clone can stay for the pose publish until the tick path lands, and the harness fails if a one-field edit still clones.
 
-The scene file `.gscene` is the saved world: one object per line, the handle, the parent handle, and the components in the `EngineSettings` text form (`to_text` / `parse`). `.rhai` stays a script that builds a scene, which is what `load_str` and `examples/camera/scene.rhai` do. An MCP edit dirties the `.gscene`. It still does not rewrite the script, which is the rule in the [scene record](scene.md).
+The scene file `.scene` is one format for the launch lines and the saved world. The saved world is the `model`, `material`, `slot` and `solid` lines the edit session writes below the launch lines (`genos_scene::saved`); a load reads them and does not place them yet. The plan for one object per line with the parent handle and the components in the `EngineSettings` text form (`to_text` / `parse`) extends those lines. `.rhai` stays a script that builds a scene, which is what `load_str` and `examples/camera/scene.rhai` do. An MCP edit rewrites the saved lines of the `.scene`. It still does not rewrite the script, which is the rule in the [scene record](scene.md).
 
-A prefab is a `.gprefab` file in that same grammar, without the world settings (no lighting preset, no menu). `prefab(path, x, z)` in Rhai, and `spawn_prefab` on the host, copy the components onto new handles and set `PrefabSource` to the file's hash. An override is a component on the instance. Saving the instance writes the override. It does not write the prefab file. Saving the prefab is an explicit command, `save_prefab`, and it writes only when the caller names the file.
+A prefab is a `.prefab` file in that same grammar, without the world settings (no lighting preset, no menu). `prefab(path, x, z)` in Rhai, and `spawn_prefab` on the host, copy the components onto new handles and set `PrefabSource` to the file's hash. An override is a component on the instance. Saving the instance writes the override. It does not write the prefab file. Saving the prefab is an explicit command, `save_prefab`, and it writes only when the caller names the file.
 
 ## 7. Transform hierarchy
 
@@ -146,7 +146,7 @@ The work for the placed objects stays in `genos-scene`, `genos-mcp`, and `genos-
 | E3 | Archetype table behind the vecs. `walls()`, `solids()`, and `lights()` stay. `World::from_scene` and `attach_scene` keep their signatures | `camera` room tests and `crates/scene/tests/scene_script.rs` |
 | E4 | `Parent`, local and world transforms, depth walk, cycle reject. `codimate_handle` looks up the solid. The picture uses world Y. Update [scene.md](scene.md) and the scene-handle paragraph in `CONTEXT.md` | `child_follows_parent`, `a_cycle_is_rejected` |
 | E5 | Ticks emit change records in handle order. Settings edits emit none. A material edit emits one (ADR 0014). The server flag stays off | `a_moved_solid_emits_one_record`, `a_menu_edit_emits_none` |
-| E6 | `.gscene` and `.gprefab` round-trip. Rhai `prefab`. An override does not change the prefab file's hash | `prefab_override_does_not_write_the_file` |
+| E6 | `.scene` and `.prefab` round-trip. Rhai `prefab`. An override does not change the prefab file's hash | `prefab_override_does_not_write_the_file` |
 | E7 | Rhai `get` / `set` / `parent`. The physics replay path does not call them | `set_handle_emits_a_change_record`, `replay_does_not_run_rhai` |
 | E8 | `NetId` component. Snapshot apply by `NetId`. `debug/scene` on the shared scaffolding | `a_removal_does_not_retarget_the_survivor` |
 
@@ -159,7 +159,7 @@ Crate tests, one per step above, are the fast harness. They use a fixed scene, n
 Oracles, independent of the table layout:
 
 - A recursive walk in the test, in handle order, matches the world transforms.
-- A reload of `.gscene` matches the handle, the parent, and the local transform of every object.
+- A reload of `.scene` matches the handle, the parent, and the local transform of every object.
 - Two runs emit the same change-record bytes.
 - The prefab file's hash is unchanged after an instance override.
 
@@ -174,7 +174,7 @@ Planted bugs, `--mutate <name>`. The harness fails while the mutation is on.
 | `record_vec_order` | Records follow vec order instead of handle order | the two-run record compare |
 | `drop_parent` | A child's world transform is its local transform | `child_follows_parent` |
 | `allow_cycle` | A parent cycle is stored | `a_cycle_is_rejected` |
-| `override_writes_prefab` | An instance color is written into the `.gprefab` | `prefab_override_does_not_write_the_file` |
+| `override_writes_prefab` | An instance color is written into the `.prefab` | `prefab_override_does_not_write_the_file` |
 | `rhai_in_replay` | The rollback calls `set` | `replay_does_not_run_rhai` |
 
 ## 12. Agent control and verification
@@ -184,7 +184,7 @@ Planted bugs, `--mutate <name>`. The harness fails while the mutation is on.
 - `get_scene_stats` returns `scene.objects`, `scene.handles_alive`, `scene.stale_rejects`, `scene.cycle_rejects`, `scene.change_records`, `scene.full_compares`, `scene.prefab_writes`, `scene.hierarchy_ms`.
 - The wiring check: `debug/scene --check` spawns a solid, reads `scene.objects == 1`, moves it, and reads `scene.change_records == 1`. A build that ignores `set_object` leaves both at 0 and `--check` exits non-zero.
 - Undo check: `undo` after `set_object` restores the field, and `get_scene` shows the generation the patch recorded.
-- An agent saves `.gscene`, reloads it, and compares handles. It does not need a GUI. The picture check, when E4 changes Y, is a screenshot from `debug/scene` on the owner's PC; the dump is the gate in CI.
+- An agent saves `.scene`, reloads it, and compares handles. It does not need a GUI. The picture check, when E4 changes Y, is a screenshot from `debug/scene` on the owner's PC; the dump is the gate in CI.
 
 The debug menu edits the same fields the commands write. [ADR 0019](../adr/0019-agent-operable.md) is the rule: the menu is a view on those commands.
 
@@ -209,7 +209,7 @@ The [job system](job-system.md) sets the frame ceiling: Must work ≤ 6.0 ms wal
 - Replicated state: for each replicated object, the `NetId`, the quantized root pose the physics plan already lists, the parent `NetId`, and the prefab content hash. Local transforms of cosmetic children stay on the client. The scene handle is the save id; on the wire the id is `NetId`.
 - Authority: the server assigns `NetId` and is the only writer of a replicated root. An owning client predicts the view body through the physics plan, not through this table.
 - Prediction / rollback: the owned view body only, by replaying `step`. Hierarchy under that body recomputes after the replay and is not in the checksum. Other objects interpolate from snapshots. Rhai does not run inside the replay.
-- Determinism: the same spawns, the same `.gscene` bytes, and `step` at 1/60 produce the same world transforms in handle order in one process. The parallel hierarchy reduce matches that order. Cross-machine `f32` identity is not required; the snapshot compares quantized poses.
+- Determinism: the same spawns, the same `.scene` bytes, and `step` at 1/60 produce the same world transforms in handle order in one process. The parallel hierarchy reduce matches that order. Cross-machine `f32` identity is not required; the snapshot compares quantized poses.
 - Headless server: no window, no Vulkan, no audio. `emit_change_records` is false. The tick uses the job system's serial mode. The server still holds the table, the handles, and the bodies.
 
 ## 15. Failure modes and probes
@@ -229,7 +229,7 @@ The [job system](job-system.md) sets the frame ceiling: Must work ≤ 6.0 ms wal
 ## 16. Decisions for Anthony
 
 1. Custom archetypes in `genos-scene`, scene handle as index plus generation. bevy_ecs, hecs, and a flecs relationship graph stay out. The public word stays scene handle.
-2. Two components, `Parent` and `PrefabSource`, instead of a general relationship. Prefabs are `.gprefab` data files. `.rhai` stays the room script.
+2. Two components, `Parent` and `PrefabSource`, instead of a general relationship. Prefabs are `.prefab` data files. `.rhai` stays the room script.
 3. Change records in handle order, fed to ADR 0013. A menu edit emits none. The server emits none.
 
 ## References

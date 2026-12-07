@@ -59,29 +59,27 @@ impl Mesh {
         }
     }
 
-    /// The document as saved to `file`, with a key: the document's own, or
-    /// the one the file there already holds, or the one the project registry
-    /// (in the working directory) has for that path, or a new one. The
-    /// document does not change, so a save is not an undo step; a save to a
-    /// new file gets a new key.
+    /// The key a save to `file` writes when the document holds none: the key
+    /// the JSON file there already holds, or the one the project registry (in
+    /// the working directory) has for that path, or a new one. `None` when the
+    /// document has its own key. The document does not change, so a save is
+    /// not an undo step; a save to a new file gets a new key.
     ///
     /// # Errors
     /// The random source cannot be read.
-    pub fn save_keyed(&self, file: &std::path::Path) -> Result<String, String> {
-        let text = self.save_text();
+    pub fn key_for_save(&self, file: &std::path::Path) -> Result<Option<Key>, String> {
         if self.links.key.is_some() {
-            return Ok(text);
+            return Ok(None);
         }
         let held = genos_assets::key::head_text(file).ok().and_then(|head| genos_assets::key::json_head_key(&head).ok().flatten());
         let registered = || {
             let path = file.to_str()?.trim_start_matches("./");
             genos_assets::Registry::load(std::path::Path::new(".")).ok()?.by_path(path).map(|e| e.key.clone())
         };
-        let key = match held.or_else(registered) {
-            Some(key) => key,
-            None => Key::mint()?,
-        };
-        genos_assets::key::set_json_key(&text, &key)
+        match held.or_else(registered) {
+            Some(key) => Ok(Some(key)),
+            None => Key::mint().map(Some),
+        }
     }
 
     /// Every reference the document holds, to read or rewrite in place.

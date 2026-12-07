@@ -541,6 +541,8 @@ pub fn water_quad(origin: Vec3, normal: Vec3) -> [GpuVertex; 6] {
         normal: [normal.x, normal.y, normal.z],
         shade: 1.0,
         uv: [-1.0, -1.0],
+        joints: [0; 4],
+        weights: [0; 4],
     };
     let a = corner(-1.0, -1.0);
     let b = corner(1.0, -1.0);
@@ -721,6 +723,8 @@ fn surface_quad(reflector: &crate::world::Reflector) -> [GpuVertex; 6] {
         normal: [normal.x, normal.y, normal.z],
         shade: 1.0,
         uv: [-1.0, -1.0],
+        joints: [0; 4],
+        weights: [0; 4],
     };
     let a = corner(-1.0, -1.0);
     let b = corner(1.0, -1.0);

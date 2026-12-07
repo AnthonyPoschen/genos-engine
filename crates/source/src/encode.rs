@@ -32,14 +32,14 @@ pub fn encode_files(asset: &SourceAsset) -> Result<Files, SourceError> {
     for mesh in &asset.meshes {
         let (text, blobs) = encode_mesh(mesh)?;
         files.extend(blobs);
-        files.push((format!("meshes/{}.gmesh", mesh.id), text.into_bytes()));
+        files.push((format!("meshes/{}.mesh", mesh.id), text.into_bytes()));
         if let Some(weights) = encode_weights(mesh)? {
             files.push((format!("weights/{}.gwgt", mesh.id), weights.into_bytes()));
         }
     }
     for material in &asset.materials {
         let text = encode_material(material);
-        files.push((format!("materials/{}.gpbr", material.id), text.into_bytes()));
+        files.push((format!("materials/{}.pbr", material.id), text.into_bytes()));
     }
     for texture in &asset.textures {
         files.push((
@@ -49,13 +49,13 @@ pub fn encode_files(asset: &SourceAsset) -> Result<Files, SourceError> {
     }
     for rig in &asset.rigs {
         files.push((
-            format!("rigs/{}.grig", rig.id),
+            format!("rigs/{}.rig", rig.id),
             encode_rig(rig).into_bytes(),
         ));
     }
     for clip in &asset.clips {
         files.push((
-            format!("clips/{}.gclip", clip.id),
+            format!("clips/{}.clip", clip.id),
             encode_clip(clip).into_bytes(),
         ));
     }
@@ -81,7 +81,7 @@ fn encode_manifest(asset: &SourceAsset, files: &Files) -> Result<String, SourceE
         }
     }
     for mesh in &asset.meshes {
-        let path = format!("meshes/{}.gmesh", mesh.id);
+        let path = format!("meshes/{}.mesh", mesh.id);
         text.push_str(&file_line("mesh", &mesh.id, &path, files)?);
         let weights = format!("weights/{}.gwgt", mesh.id);
         if files.iter().any(|(have, _)| have == &weights) {
@@ -89,7 +89,7 @@ fn encode_manifest(asset: &SourceAsset, files: &Files) -> Result<String, SourceE
         }
     }
     for material in &asset.materials {
-        let path = format!("materials/{}.gpbr", material.id);
+        let path = format!("materials/{}.pbr", material.id);
         text.push_str(&file_line("material", &material.id, &path, files)?);
     }
     for texture in &asset.textures {
@@ -104,11 +104,11 @@ fn encode_manifest(asset: &SourceAsset, files: &Files) -> Result<String, SourceE
         ]));
     }
     for rig in &asset.rigs {
-        let path = format!("rigs/{}.grig", rig.id);
+        let path = format!("rigs/{}.rig", rig.id);
         text.push_str(&file_line("rig", &rig.id, &path, files)?);
     }
     for clip in &asset.clips {
-        let path = format!("clips/{}.gclip", clip.id);
+        let path = format!("clips/{}.clip", clip.id);
         text.push_str(&file_line("clip", &clip.id, &path, files)?);
     }
     for (index, kept) in asset.kept.iter().enumerate() {
@@ -193,7 +193,7 @@ fn encode_mesh(mesh: &SourceMesh) -> Result<(String, Files), SourceError> {
         }
         if primitive.positions.len() > TEXT_VERTEX_MAX {
             let bytes = encode_gbuf(primitive)?;
-            let path = format!("buffers/{}_{}.gbuf", mesh.id, primitive.id);
+            let path = format!("buffers/{}_{}.bin", mesh.id, primitive.id);
             text.push_str(&join_line(&["buffer", &path]));
             blobs.push((path, bytes));
         } else {

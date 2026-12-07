@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use genos_json::{array, float, object, string, Value};
-use genos_meshcheck::skin::{skin_pose, SkinPose};
+use genos_meshcheck::skin::{skin_bone_palette, skin_pose, BonePosePalette, SkinPose};
 
 use crate::Mesh;
 
@@ -93,6 +93,37 @@ impl Mesh {
             .map(|(bone, rotation)| (bone.as_str(), *rotation))
             .collect();
         Ok(skin_pose(&self.model, &rotations))
+    }
+
+    /// Sample `name` at `time` seconds and return only the per-bone dual quaternions
+    /// and posed bone endpoints for GPU skinning (0 vertex iterations).
+    ///
+    /// # Errors
+    /// There is no clip of that name, or `time` is not finite.
+    pub fn sample_clip_palette(
+        &self,
+        name: &str,
+        time: f64,
+        wrap: bool,
+    ) -> Result<BonePosePalette, String> {
+        if !time.is_finite() {
+            return Err("the sample time is a finite number of seconds".into());
+        }
+        let clip = self
+            .clips
+            .get(name)
+            .ok_or_else(|| format!("there is no clip {name:?}"))?;
+        let at = sample_time(time, clip.duration, wrap);
+        let owned: BTreeMap<String, [f64; 3]> = clip
+            .tracks
+            .iter()
+            .map(|track| (track.bone.clone(), rotation_at(&track.keys, at)))
+            .collect();
+        let rotations: BTreeMap<&str, [f64; 3]> = owned
+            .iter()
+            .map(|(bone, rotation)| (bone.as_str(), *rotation))
+            .collect();
+        Ok(skin_bone_palette(&self.model, &rotations))
     }
 }
 
