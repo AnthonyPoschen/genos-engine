@@ -32,3 +32,6 @@ cargo deny check
 python3 scripts/lint-clippy.py
 python3 scripts/check-terms.py --self-test
 python3 scripts/check-terms.py
+# Asset references (ADR 0047): a missing, ambiguous or wrong-kind reference,
+# a duplicated key, or a skeleton mismatch fails the lint.
+cargo run -q -p genos-assets --bin genos-assets -- check

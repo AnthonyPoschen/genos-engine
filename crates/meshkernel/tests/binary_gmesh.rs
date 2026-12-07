@@ -64,12 +64,7 @@ fn rich_mesh() -> Mesh {
 
     mesh.slots.insert(
         "outer".to_owned(),
-        genos_meshkernel::layers::Slot {
-            name: "outer".to_owned(),
-            order: 1,
-            alternatives: vec!["upper".to_owned()],
-            active: Some("upper".to_owned()),
-        },
+        genos_meshkernel::layers::Slot::of_parts("outer", 1, &["upper".to_owned()], Some("upper".to_owned())),
     );
     mesh.mask.insert(all[0], 0.75);
     mesh.mark_feature_edges([[all[0], all[1]]]);
@@ -136,8 +131,16 @@ fn gmesh_round_trip_preserves_full_document_and_matches_json() {
     assert!(mesh.save_file(&gmesh_path).is_ok());
     assert!(mesh.save_file(&json_path).is_ok());
 
-    let from_gmesh = Mesh::load_file(&gmesh_path);
-    let from_json = Mesh::load_file(&json_path);
+    // A save gives a file with no key a new one (ADR 0047); the rest matches.
+    let unkeyed = |loaded: Result<Mesh, String>| {
+        loaded.map(|mut m| {
+            assert!(m.links.key.is_some(), "the saved file holds a key");
+            m.links.key = None;
+            m
+        })
+    };
+    let from_gmesh = unkeyed(Mesh::load_file(&gmesh_path));
+    let from_json = unkeyed(Mesh::load_file(&json_path));
     assert_eq!(from_gmesh.as_ref(), Ok(&mesh));
     assert_eq!(from_json.as_ref(), Ok(&mesh));
 
@@ -160,7 +163,8 @@ fn gmesh_round_trip_preserves_full_document_and_matches_json() {
     ))
     .unwrap_or(Value::Null);
     assert!(fresh.execute("reloaded", "agent", &load_cmd, None).is_ok());
-    assert_eq!(fresh.value("reloaded"), Ok(&mesh));
+    let reloaded = unkeyed(fresh.value("reloaded").cloned().map_err(|e| format!("{e:?}")));
+    assert_eq!(reloaded.as_ref(), Ok(&mesh));
 }
 
 #[test]

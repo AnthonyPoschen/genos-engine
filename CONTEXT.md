@@ -296,6 +296,38 @@ _Avoid_: Framebuffer, when the renderer has not sampled one
 Data a game holds after a load. An image, a mesh, PCM samples, and a font are assets.
 _Avoid_: Resource, content
 
+**Asset key**:
+A stable random id on an asset's line in the asset registry, and inside a document that holds its own. An edit does not change it. A reference uses it to find the asset after a move. It is not `AssetId`, which is the content hash.
+_Avoid_: GUID, UUID, asset id
+
+**Asset registry**:
+`asset-registry.jsonl` at the project root: one line per asset with its key, path, content hash, size, and created and updated times. A line whose file is gone and unmatched is lost.
+_Avoid_: Asset database, manifest, meta file
+
+**Asset reference**:
+A path plus an asset key, with the field that holds it. The path is primary. The key is the fallback when the path finds no file.
+_Avoid_: Link, dependency
+
+**Skeleton**:
+A `.skeleton` document: bones and a bind pose that meshes share. A mesh names one.
+_Avoid_: Rig file, armature asset
+
+**Skin clip**:
+Keys on the bones of one skeleton, in a clip set or inside a mesh document. It is not the PCM clip.
+_Avoid_: Animation clip, when the PCM clip could be meant
+
+**Clip set**:
+A `.clips` document: an array of skin clips for one skeleton, with optional actions that group them into variants. A mesh opts in to a clip set.
+_Avoid_: Animation library, anim pack
+
+**Action**:
+A name for one or more skin clip variants, for example `death`. A game plays one variant or picks one with a seed.
+_Avoid_: Animation, move
+
+**Slot**:
+A named place on a mesh with one or more options. One option is active. An optional slot can have none. A material slot in `genos-meshasset` is a different thing: a material binding.
+_Avoid_: Socket, attachment point
+
 **Byte source**:
 The supplier of bytes for one load. A file path and a memory block are byte sources.
 _Avoid_: Stream, backend

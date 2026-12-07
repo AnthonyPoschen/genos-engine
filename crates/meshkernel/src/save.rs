@@ -167,7 +167,8 @@ fn mesh_value(mesh: &Mesh) -> Value {
         regions: _,
         feature_lines: _,
         subject,
-        texture,
+        texture: _,
+        links: _, // saved beside the mesh by save_text
         sculpt_index: _, // rebuilt on demand; not saved
         next_vertex,
         next_face,
@@ -228,7 +229,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
             ("checkpoints".to_owned(), checkpoints_value(mesh)),
             ("current_checkpoint".to_owned(), current_value(mesh)),
             ("regions".to_owned(), crate::regions::regions_value(mesh)), ("feature_lines".to_owned(), crate::feature_lines::features_value(mesh)), ("subject".to_owned(), subject.as_ref().map_or(Value::Null, crate::subject::Subject::to_value)),
-            ("texture".to_owned(), texture.clone().map_or(Value::Null, string)),
+            ("texture".to_owned(), mesh.texture_value()),
             ("clips".to_owned(), crate::clip::clips_value(mesh)),
             ("next_vertex".to_owned(), id(*next_vertex)),
             ("next_face".to_owned(), id(*next_face)),
@@ -363,22 +364,7 @@ fn mask_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
 }
 
 fn slots_value(mesh: &Mesh) -> Value {
-    array(
-        mesh.slots
-            .values()
-            .map(|s| {
-                object([
-                    ("name", string(s.name.clone())),
-                    ("order", id(u64::from(s.order))),
-                    (
-                        "alternatives",
-                        array(s.alternatives.iter().cloned().map(string).collect()),
-                    ),
-                    ("active", optional(s.active.as_deref())),
-                ])
-            })
-            .collect(),
-    )
+    array(mesh.slots.values().map(Slot::to_json).collect())
 }
 
 fn model_value(m: &genos_meshcheck::Model) -> Value {
@@ -667,20 +653,8 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
         mesh.saved_selections.insert(text(saved, "name")?, selection);
     }
     for s in list(value, "slots")? {
-        let name = text(s, "name")?;
-        mesh.slots.insert(
-            name.clone(),
-            Slot {
-                name,
-                order: u32::try_from(size_of(s, "order")?).map_err(|e| e.to_string())?,
-                alternatives: list(s, "alternatives")?
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect(),
-                active: maybe_text(s, "active"),
-            },
-        );
+        let slot = Slot::from_json(s)?;
+        mesh.slots.insert(slot.name.clone(), slot);
     }
     for r in list(value, "references")? {
         mesh.references.insert(
@@ -717,7 +691,14 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     checkpoints_from(value, mesh)?;
     crate::regions::regions_from(value, mesh)?;
     crate::feature_lines::features_from(value, mesh)?; mesh.subject = value.get("subject").filter(|v| v.get("primary_ref").is_some()).map(crate::subject::Subject::from_value);
-    mesh.texture = maybe_text(value, "texture");
+    match value.get("texture") {
+        None | Some(Value::Null) => mesh.texture = None,
+        Some(t) => {
+            let found = genos_assets::AssetRef::from_json(t).or_else(|_| t.as_str().map(genos_assets::AssetRef::path).ok_or("texture is a path"))?;
+            mesh.texture = Some(found.path);
+            mesh.links.texture_key = found.key;
+        }
+    }
     crate::clip::clips_from(value, mesh)?;
     mesh.next_vertex = value.get("next_vertex").map_or(Ok(1), whole)?;
     mesh.next_face = value.get("next_face").map_or(Ok(1), whole)?;
@@ -736,11 +717,10 @@ impl Mesh {
     /// The whole document as JSON text.
     #[must_use]
     pub fn save_text(&self) -> String {
-        encode(&object([
-            ("format", string(FORMAT)),
-            ("version", genos_json::int(VERSION)),
-            ("mesh", mesh_value(self)),
-        ]))
+        let mut pairs = vec![("format".to_owned(), string(FORMAT)), ("version".to_owned(), genos_json::int(VERSION))];
+        pairs.extend(self.links.fields());
+        pairs.push(("mesh".to_owned(), mesh_value(self)));
+        encode(&Value::Object(pairs))
     }
 
     /// A document read back from [`Mesh::save_text`].
@@ -759,7 +739,12 @@ impl Mesh {
         {
             return Err(format!("this reads {FORMAT} version {VERSION} and older"));
         }
-        mesh_from(root.get("mesh").ok_or("no mesh in the file")?)
+        let texture_key = |m: &Mesh| m.links.texture_key.clone();
+        let mut mesh = mesh_from(root.get("mesh").ok_or("no mesh in the file")?)?;
+        let key = texture_key(&mesh);
+        mesh.links = crate::links::Links::from_document(&root)?;
+        mesh.links.texture_key = key;
+        Ok(mesh)
     }
 
     /// The whole document in the deterministic binary `.gmesh` format.
@@ -786,13 +771,24 @@ impl Mesh {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("could not make {}: {e}", dir.display()))?;
         }
+        let key = self.key_for_save(path)?;
         if is_binary_path(path) {
-            let data = self.save_binary();
+            let data = match &key {
+                None => self.save_binary(),
+                Some(key) => {
+                    let mut keyed = self.clone();
+                    keyed.links.key = Some(key.clone());
+                    keyed.save_binary()
+                }
+            };
             std::fs::write(path, &data)
                 .map_err(|e| format!("could not write {}: {e}", path.display()))?;
             Ok(data.len())
         } else {
-            let text_out = self.save_text();
+            let text_out = match &key {
+                None => self.save_text(),
+                Some(key) => genos_assets::key::set_json_key(&self.save_text(), key)?,
+            };
             std::fs::write(path, &text_out)
                 .map_err(|e| format!("could not write {}: {e}", path.display()))?;
             Ok(text_out.len())

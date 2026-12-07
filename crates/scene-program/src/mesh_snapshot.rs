@@ -242,7 +242,7 @@ fn dress(
     let mut slots: Vec<&genos_meshkernel::layers::Slot> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     for slot in slots {
-        for part in &slot.alternatives {
+        for part in &slot.all_parts() {
             let Ok(held) = mesh.part_vertices(part, true) else { continue };
             let inside: Vec<u32> = faces
                 .iter()
@@ -254,7 +254,9 @@ fn dress(
         snapshot.slots.push(SnapshotSlot {
             name: slot.name.clone(),
             order: slot.order,
-            alternatives: slot.alternatives.clone(),
+            options: slot.options.iter().map(|o| o.name.clone()).collect(),
+            option_parts: slot.options.iter().map(|o| o.parts().to_vec()).collect(),
+            optional: slot.optional,
             active: slot.active.clone(),
         });
     }

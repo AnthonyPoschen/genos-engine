@@ -12,7 +12,18 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use genos_json::Value;
+pub mod anim;
+mod extract;
+pub mod index;
+pub mod key;
+pub mod reference;
+pub mod registry;
+pub mod report;
+
+pub use index::{Finding, Index, Link, MeshActions, Resolution, Severity};
+pub use key::Key;
+pub use reference::{AssetRef, Edge};
+pub use registry::Registry;
 
 /// Folders under the project root that hold assets, and scenes.
 const FOLDERS: [&str; 2] = ["assets", "debug/scenes"];
@@ -40,14 +51,20 @@ pub enum Kind {
     Sound,
     /// A Rhai script.
     Script,
+    /// A skeleton shared by meshes (`.skeleton`).
+    Skeleton,
+    /// Skin clips for one skeleton, with optional actions (`.clips`).
+    ClipSet,
 }
 
 impl Kind {
     /// Every kind, in the order the list groups them.
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Model,
         Kind::Mesh,
         Kind::Source,
+        Kind::Skeleton,
+        Kind::ClipSet,
         Kind::Texture,
         Kind::Material,
         Kind::Sound,
@@ -67,6 +84,8 @@ impl Kind {
             Kind::Scene => "scene",
             Kind::Sound => "sound",
             Kind::Script => "script",
+            Kind::Skeleton => "skeleton",
+            Kind::ClipSet => "clip_set",
         }
     }
 
@@ -93,7 +112,10 @@ impl Kind {
             "gltf" | "glb" | "obj" | "gcook" | "gskin" => Some(Kind::Model),
             "png" | "jpg" | "jpeg" | "gtex" => Some(Kind::Texture),
             "material" => Some(Kind::Material),
-            "json" if is_mesh_document(path) => Some(Kind::Mesh),
+            "json" => json_kind(path),
+            "gmesh" => Some(Kind::Mesh),
+            "skeleton" => Some(Kind::Skeleton),
+            "clips" => Some(Kind::ClipSet),
             "wav" | "ogg" => Some(Kind::Sound),
             SCENE => Some(Kind::Scene),
             "rhai" => Some(Kind::Script),
@@ -211,11 +233,11 @@ impl Library {
         }
     }
 
-    /// The assets scene `name` reaches: every asset its file names by path,
-    /// and what each such model names (textures and buffers), one level deep.
+    /// The assets scene `name` reaches: every asset its file names, and what
+    /// those name in turn, through the reference graph ([`Index`]).
     ///
     /// # Errors
-    /// There is no scene file by that name, or it cannot be read.
+    /// There is no scene file by that name.
     pub fn used_in(&self, name: &str) -> Result<BTreeSet<String>, String> {
         let scene = self
             .assets
@@ -225,47 +247,8 @@ impl Library {
                     && Path::new(&a.path).file_stem().and_then(|s| s.to_str()) == Some(name)
             })
             .ok_or_else(|| format!("no scene named {name}"))?;
-        let text = std::fs::read_to_string(self.root.join(&scene.path))
-            .map_err(|err| format!("{}: {err}", scene.path))?;
-        let known: BTreeSet<&str> = self.assets.iter().map(|a| a.path.as_str()).collect();
-        let mut used = BTreeSet::new();
-        for line in text
-            .lines()
-            .filter(|line| !line.trim_start().starts_with('#'))
-        {
-            for token in line.split_whitespace() {
-                if known.contains(token) {
-                    used.insert(token.to_owned());
-                }
-            }
-        }
-        for model in used.clone().iter().filter(|path| is_gltf(path)) {
-            for uri in self.model_uris(model) {
-                if known.contains(uri.as_str()) {
-                    used.insert(uri);
-                }
-            }
-        }
-        Ok(used)
-    }
-
-    /// The files a glTF names by uri, as project paths.
-    fn model_uris(&self, model: &str) -> Vec<String> {
-        let Ok(text) = std::fs::read_to_string(self.root.join(model)) else {
-            return Vec::new();
-        };
-        let Ok(doc) = genos_json::parse(&text) else {
-            return Vec::new();
-        };
-        let dir = Path::new(model).parent().unwrap_or_else(|| Path::new(""));
-        ["images", "buffers"]
-            .iter()
-            .filter_map(|key| doc.get(key).and_then(Value::as_array))
-            .flatten()
-            .filter_map(|item| item.get("uri").and_then(Value::as_str))
-            .filter(|uri| !uri.starts_with("data:"))
-            .map(|uri| slash(&dir.join(uri)))
-            .collect()
+        let reached = Index::from_library(self).reach(&scene.path)?;
+        Ok(reached.into_iter().filter(|path| self.assets.iter().any(|a| &a.path == path)).collect())
     }
 
     /// A small picture of texture `path`, at most `edge` pixels on a side.
@@ -295,25 +278,33 @@ impl Library {
     }
 }
 
-fn is_gltf(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("gltf"))
-}
-
-/// Whether `path` is a saved native `genos-mesh-document` (not a `.history.json`).
-fn is_mesh_document(path: &Path) -> bool {
-    use std::io::Read;
+/// Whether a `.json` file is a saved native `genos-mesh-document` (not a
+/// `.history.json`), from the format its head names.
+fn json_kind(path: &Path) -> Option<Kind> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if name.to_ascii_lowercase().ends_with(".history.json") {
-        return false;
+        return None;
     }
-    let mut head = [0_u8; 256];
-    let read = std::fs::File::open(path)
-        .and_then(|mut file| file.read(&mut head))
-        .unwrap_or(0);
-    String::from_utf8_lossy(&head[..read]).contains("genos-mesh-document")
+    let head: String = key::head_text(path).ok()?.chars().filter(|c| !c.is_whitespace()).collect();
+    head.contains("\"format\":\"genos-mesh-document\"").then_some(Kind::Mesh)
+}
+
+/// Whether `path` is a saved native `genos-mesh-document`.
+fn is_mesh_document(path: &Path) -> bool {
+    json_kind(path) == Some(Kind::Mesh)
+}
+
+/// Whether the kind is a JSON document that keeps its key in its own `"key"` field.
+#[must_use]
+pub fn holds_own_key(kind: Kind, path: &Path) -> bool {
+    matches!(kind, Kind::Mesh | Kind::Skeleton | Kind::ClipSet) && path.is_file() && !is_binary_mesh(path)
+}
+
+/// Whether `path` is a binary mesh document (`.gmesh`). Its key is on its
+/// registry line, and its references are not read yet.
+#[must_use]
+pub fn is_binary_mesh(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gmesh"))
 }
 
 /// Include saved native mesh documents from `genos-debug/` without pulling

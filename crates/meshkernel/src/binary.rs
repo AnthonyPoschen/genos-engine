@@ -2,12 +2,17 @@
 //!
 //! Layout:
 //! - 8-byte magic: `GMESH001`
-//! - 4-byte little-endian format version (`1`)
+//! - 4-byte little-endian format version (`2`; version 1 files still read)
 //! - 4-byte little-endian flags (bit 0: mesh document extras present)
 //! - Model payload (vertices, faces, UVs, objects, bones, weights)
 //! - Optional Mesh document extras (seams, parts, part seams, selections,
 //!   slots, references, multires, mask, groups, mirrors, checkpoints, clips,
 //!   feature lines, texture, regions, subject, id counters).
+//!
+//! Version 2 writes each slot as its JSON form (ADR 0047 options), and the
+//! document's references (key, skeleton, clip sets, own actions, texture key)
+//! in the auxiliary JSON. A version 1 slot of part alternatives reads as one
+//! part option per part, and a version 1 file has no references.
 //!
 //! Sorted id sequences are delta-varint encoded; coordinates, UVs, weights and
 //! normals are stored as raw little-endian IEEE 754 `f64` values for bit-exact
@@ -34,7 +39,7 @@ use crate::Mesh;
 /// Magic header identifying a binary `.gmesh` file.
 pub const MAGIC: [u8; 8] = *b"GMESH001";
 /// Current `.gmesh` binary format version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 const FLAG_MESH_EXTRAS: u32 = 1;
 
@@ -327,6 +332,7 @@ fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
         feature_lines,
         subject,
         texture,
+        links,
         sculpt_index: _,
         next_vertex,
         next_face,
@@ -392,13 +398,7 @@ fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
 
     write_len(out, slots.len());
     for slot in slots.values() {
-        write_str(out, &slot.name);
-        write_u32(out, slot.order);
-        write_len(out, slot.alternatives.len());
-        for alt in &slot.alternatives {
-            write_str(out, alt);
-        }
-        write_opt_str(out, slot.active.as_deref());
+        write_str(out, &encode(&slot.to_json()));
     }
 
     write_len(out, references.len());
@@ -506,6 +506,8 @@ fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
     write_opt_str(out, texture.as_deref());
 
     let aux = object([
+        ("links", Value::Object(links.fields())),
+        ("texture_key", links.texture_key.as_ref().map_or(Value::Null, |k| genos_json::string(k.as_str()))),
         ("regions", crate::regions::regions_value(mesh)),
         (
             "subject",
@@ -524,11 +526,13 @@ fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
 struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
+    /// The format version the header named.
+    version: u32,
 }
 
 impl<'a> Reader<'a> {
     fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+        Self { data, pos: 0, version: VERSION }
     }
 
     fn remaining(&self) -> usize {
@@ -642,6 +646,7 @@ impl<'a> Reader<'a> {
                 "unsupported gmesh version {version} (max supported is {VERSION})"
             ));
         }
+        self.version = version;
         self.read_u32()
     }
 
@@ -932,6 +937,11 @@ impl<'a> Reader<'a> {
 
         let slot_count = self.read_len()?;
         for _ in 0..slot_count {
+            if self.version >= 2 {
+                let slot = Slot::from_json(&parse(&self.read_str()?)?)?;
+                mesh.slots.insert(slot.name.clone(), slot);
+                continue;
+            }
             let name = self.read_str()?;
             let order = self.read_u32()?;
             let alt_count = self.read_len()?;
@@ -940,15 +950,7 @@ impl<'a> Reader<'a> {
                 alternatives.push(self.read_str()?);
             }
             let active = self.read_opt_str()?;
-            mesh.slots.insert(
-                name.clone(),
-                Slot {
-                    name,
-                    order,
-                    alternatives,
-                    active,
-                },
-            );
+            mesh.slots.insert(name.clone(), Slot::of_parts(&name, order, &alternatives, active));
         }
 
         let ref_count = self.read_len()?;
@@ -1085,6 +1087,10 @@ impl<'a> Reader<'a> {
 
         let aux_json = self.read_str()?;
         let aux = parse(&aux_json)?;
+        if let Some(links) = aux.get("links") {
+            mesh.links = crate::links::Links::from_document(links)?;
+        }
+        mesh.links.texture_key = aux.get("texture_key").and_then(Value::as_str).map(genos_assets::Key::parse).transpose()?;
         crate::regions::regions_from(&aux, &mut mesh)?;
         mesh.subject = aux
             .get("subject")

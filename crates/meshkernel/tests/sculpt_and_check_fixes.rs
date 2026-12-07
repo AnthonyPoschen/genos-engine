@@ -131,18 +131,8 @@ fn dense_nested_layers(outer_radius: f64, bump_inner: bool) -> Result<Mesh, Stri
 
     inner.add_part("body", None, &inner_verts, &[])?;
     inner.add_part("jacket", None, &added.added_vertices, &[])?;
-    inner.set_slot(Slot {
-        name: "skin".into(),
-        order: 0,
-        alternatives: vec!["body".into()],
-        active: Some("body".into()),
-    })?;
-    inner.set_slot(Slot {
-        name: "outer".into(),
-        order: 1,
-        alternatives: vec!["jacket".into()],
-        active: Some("jacket".into()),
-    })?;
+    inner.set_slot(Slot::of_parts("skin", 0, &["body".into()], Some("body".into())))?;
+    inner.set_slot(Slot::of_parts("outer", 1, &["jacket".into()], Some("jacket".into())))?;
     Ok(inner)
 }
 

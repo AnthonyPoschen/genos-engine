@@ -1520,7 +1520,9 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             only(command, &["command", "path"])?;
             let path = text(command, "path")?;
             *mesh = Mesh::load_file(std::path::Path::new(path))?;
+            let moved = mesh.repair_refs(std::path::Path::new("."));
             object([
+                ("moved", array(moved.into_iter().map(string).collect())),
                 ("path", string(path)),
                 ("vertices", size(mesh.model.vertices.len())),
                 ("faces", size(mesh.model.faces.len())),
@@ -1681,30 +1683,8 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             reply
         }
         "set_slot" => {
-            only(
-                command,
-                &["command", "name", "order", "alternatives", "active"],
-            )?;
-            let alternatives = command
-                .get("alternatives")
-                .and_then(Value::as_array)
-                .ok_or("alternatives is a list of part names")?
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .ok_or("alternatives is a list of part names")
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            mesh.set_slot(crate::layers::Slot {
-                name: text(command, "name")?.to_owned(),
-                order: count(command, "order", 0)?,
-                alternatives,
-                active: command
-                    .get("active")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            })?;
+            only(command, &["command", "name", "order", "optional", "default", "options", "alternatives", "active"])?;
+            mesh.set_slot(crate::layers::Slot::from_json(command)?)?;
             slots_json(mesh)
         }
         "remove_slot" => {
@@ -1713,10 +1693,12 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             slots_json(mesh)
         }
         "set_active" => {
-            only(command, &["command", "slot", "part"])?;
-            mesh.set_active(text(command, "slot")?, text(command, "part")?)?;
+            only(command, &["command", "slot", "option", "part"])?;
+            let option = if command.get("option").is_some() { text(command, "option")? } else { text(command, "part")? };
+            mesh.set_active(text(command, "slot")?, option)?;
             slots_json(mesh)
         }
+        "links" | "set_skeleton" | "set_clip_sets" | "set_action" | "remove_action" => crate::links::command(mesh, command)?,
         "slots" => {
             only(command, &["command"])?;
             slots_json(mesh)
@@ -1796,13 +1778,8 @@ fn view_copy(mesh: &Mesh, command: &Value) -> Result<Option<Mesh>, String> {
                 .get(slot_name)
                 .ok_or_else(|| format!("no slot {slot_name}"))?
                 .clone();
-            for alt in &slot.alternatives {
-                if let Ok(verts) = copy.part_vertices(alt, true) {
-                    hide.extend(verts);
-                }
-            }
-            if let Some(active) = &slot.active {
-                if let Ok(verts) = copy.part_vertices(active, true) {
+            for part in slot.all_parts() {
+                if let Ok(verts) = copy.part_vertices(&part, true) {
                     hide.extend(verts);
                 }
             }

@@ -73,14 +73,15 @@ const LONGEST_STEP: f32 = 0.1;
 
 impl Viewer {
     /// Draw again from the snapshot: hide the faces of hidden slots and of
-    /// alternatives not shown, and pose by the clip.
+    /// options not shown, and pose by the clip.
     pub(super) fn reshow(&mut self) {
         let mut hidden = std::collections::BTreeSet::new();
         for slot in &self.snapshot.slots {
-            let wearing = self.wearing.get(&slot.name).filter(|part| slot.alternatives.contains(part)).or(slot.active.as_ref());
+            let wearing = self.wearing.get(&slot.name).filter(|option| slot.options.contains(option)).or(slot.active.as_ref());
             let slot_off = self.hidden_slots.contains(&slot.name);
-            for part in &slot.alternatives {
-                if slot_off || Some(part) != wearing {
+            let worn = wearing.map_or(&[][..], |option| slot.parts_of(option));
+            for part in slot.option_parts.iter().flatten() {
+                if slot_off || !worn.contains(part) {
                     hidden.extend(self.snapshot.part_faces.get(part).into_iter().flatten().copied());
                 }
             }
@@ -140,7 +141,7 @@ impl Viewer {
     /// The alternative slot `name` shows.
     fn wearing_of(&self, name: &str) -> Option<String> {
         let slot = self.snapshot.slots.iter().find(|slot| slot.name == name)?;
-        self.wearing.get(name).filter(|part| slot.alternatives.contains(part)).cloned().or_else(|| slot.active.clone())
+        self.wearing.get(name).filter(|option| slot.options.contains(option)).cloned().or_else(|| slot.active.clone())
     }
 }
 
@@ -174,8 +175,8 @@ impl Editor {
                     let wearing = viewer.wearing_of(&slot.name).unwrap_or_else(|| "-".into());
                     let mark = if shown { "[x]" } else { "[ ]" };
                     rows.push(row(format!("{mark} {}: {wearing}", slot.name), shown, Some(RowAction::ToggleSlot(slot.name.clone()))));
-                    if slot.alternatives.len() > 1 {
-                        for part in &slot.alternatives {
+                    if slot.options.len() > 1 {
+                        for part in &slot.options {
                             let on = Some(part) == viewer.wearing_of(&slot.name).as_ref();
                             let action = RowAction::Wear { slot: slot.name.clone(), part: part.clone() };
                             rows.push(row(format!("      {} {part}", if on { "(o)" } else { "( )" }), on, Some(action)));
@@ -284,8 +285,8 @@ impl Editor {
     fn wear(&mut self, slot: &str, part: &str) -> Result<(), String> {
         let viewer = self.viewer.as_mut().ok_or("the viewer is not open")?;
         let known = viewer.snapshot.slots.iter().find(|s| s.name == slot).ok_or_else(|| format!("no slot named {slot}"))?;
-        if !known.alternatives.iter().any(|a| a == part) {
-            return Err(format!("{part} is not one of slot {slot}'s alternatives {:?}", known.alternatives));
+        if !known.options.iter().any(|a| a == part) {
+            return Err(format!("{part} is not one of slot {slot}'s options {:?}", known.options));
         }
         viewer.wearing.insert(slot.to_owned(), part.to_owned());
         viewer.hidden_slots.remove(slot);
@@ -390,7 +391,8 @@ impl Editor {
                 .map(|slot| {
                     object([
                         ("name", string(slot.name.clone())),
-                        ("alternatives", array(slot.alternatives.iter().cloned().map(string).collect())),
+                        ("options", array(slot.options.iter().cloned().map(string).collect())),
+                        ("optional", flag(slot.optional)),
                         ("active", slot.active.clone().map_or(Value::Null, string)),
                         ("wearing", viewer.wearing_of(&slot.name).map_or(Value::Null, string)),
                         ("shown", flag(!viewer.hidden_slots.contains(&slot.name))),

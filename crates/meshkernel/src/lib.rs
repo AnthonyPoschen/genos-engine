@@ -38,6 +38,7 @@ pub mod junk;
 pub mod landmarks;
 pub mod lid;
 pub mod layers;
+pub mod links;
 mod local_subdivide;
 pub mod loop_profile;
 pub mod loop_report;
@@ -172,6 +173,8 @@ pub struct Mesh {
     /// Base-colour image (PNG or JPEG path) a placed document draws through
     /// its UVs (`set_texture`). `None` draws the part colours.
     pub texture: Option<String>,
+    /// The asset key, skeleton, clip sets and own actions (ADR 0047).
+    pub links: links::Links,
     /// The brush index kept between strokes.
     pub(crate) sculpt_index: sculpt_index::IndexCache,
     next_vertex: u64,
@@ -206,6 +209,7 @@ impl Mesh {
             && self.regions == other.regions
             && self.feature_lines == other.feature_lines
             && self.texture == other.texture
+            && self.links == other.links
             && self.next_vertex == other.next_vertex
             && self.next_face == other.next_face
     }
@@ -240,6 +244,7 @@ impl Mesh {
             feature_lines: BTreeSet::new(),
             subject: None,
             texture: None,
+            links: links::Links::default(),
             sculpt_index: sculpt_index::IndexCache::default(),
             slots: BTreeMap::new(),
             references: BTreeMap::new(),

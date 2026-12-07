@@ -1,0 +1,263 @@
+//! What each asset kind refers to: one function per kind (ADR 0047).
+//!
+//! The index, the checks, the MCP commands, the CLI and the editor all read
+//! these functions. A kind with no references (a texture, a sound, a folder
+//! asset) returns none.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use genos_json::Value;
+
+use crate::anim::{self, Action, ClipSet, Skeleton};
+use crate::key::{self, Key};
+use crate::reference::{AssetRef, Edge};
+use crate::{holds_own_key, slash, Asset, Kind};
+
+/// A mesh document's facts the action resolver and the checks need.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeshFacts {
+    pub skeleton: Option<AssetRef>,
+    pub clip_sets: Vec<AssetRef>,
+    pub actions: Vec<Action>,
+    pub bones: Vec<String>,
+    pub clips: Vec<String>,
+    pub slots: Vec<SlotFacts>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SlotFacts {
+    pub name: String,
+    pub order: u64,
+    pub optional: bool,
+    pub default: Option<String>,
+    pub options: Vec<OptionFacts>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OptionFacts {
+    pub name: String,
+    pub clip_sets: Vec<AssetRef>,
+}
+
+/// The parsed document, for the kinds the checks look inside.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Facts {
+    #[default]
+    None,
+    Mesh(MeshFacts),
+    Skeleton(Skeleton),
+    ClipSet(ClipSet),
+}
+
+/// What one asset holds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extracted {
+    /// The key the document holds itself; the registry holds the rest.
+    pub key: Option<Key>,
+    pub edges: Vec<Edge>,
+    pub facts: Facts,
+    /// Why the asset or its key could not be read.
+    pub errors: Vec<String>,
+    /// The file is a Git LFS pointer: the bytes were not pulled, so its
+    /// references are not read.
+    pub pointer: bool,
+}
+
+
+/// Read `asset`'s key and references. `known` is every listed asset path.
+pub fn extract(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracted {
+    let file = root.join(&asset.path);
+    let mut out = Extracted::default();
+    if holds_own_key(asset.kind, &file) {
+        match key::head_text(&file).and_then(|head| key::json_head_key(&head)) {
+            Ok(found) => out.key = found,
+            Err(err) => out.errors.push(format!("key: {err}")),
+        }
+    }
+    if file.is_file() && key::head_text(&file).is_ok_and(|head| head.starts_with(crate::registry::LFS_POINTER)) {
+        out.pointer = true;
+        return out;
+    }
+    let result = match asset.kind {
+        Kind::Mesh if file.is_file() && !crate::is_binary_mesh(&file) => json(&file).and_then(|v| mesh(&v, &mut out)),
+        Kind::Skeleton => json(&file).and_then(|v| Skeleton::from_json(&v)).map(|s| out.facts = Facts::Skeleton(s)),
+        Kind::ClipSet => json(&file).and_then(|v| ClipSet::from_json(&v)).map(|c| {
+            out.edges = c.edges();
+            out.facts = Facts::ClipSet(c);
+        }),
+        Kind::Scene => text(&file).map(|t| out.edges = scene(&t, root, known)),
+        Kind::Script => text(&file).map(|t| out.edges = script(&t, &asset.path, known)),
+        Kind::Material => text(&file).map(|t| out.edges = material(&t, &asset.path)),
+        Kind::Model if is_ext(&asset.path, "gltf") => json(&file).map(|v| out.edges = gltf(&v, &asset.path)),
+        Kind::Model | Kind::Mesh | Kind::Texture | Kind::Source | Kind::Sound => Ok(()),
+    };
+    if let Err(err) = result {
+        out.errors.push(err);
+    }
+    out
+}
+
+fn is_ext(path: &str, ext: &str) -> bool {
+    Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+fn text(file: &Path) -> Result<String, String> {
+    std::fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))
+}
+
+fn json(file: &Path) -> Result<Value, String> {
+    genos_json::parse(&text(file)?)
+}
+
+/// A mesh document's references: the skeleton, the clip sets, the own
+/// actions' skin clips, the texture, and the slot options' meshes, materials
+/// and clip sets.
+fn mesh(doc: &Value, out: &mut Extracted) -> Result<(), String> {
+    let mut facts = MeshFacts {
+        skeleton: doc.get("skeleton").filter(|v| !v.is_null()).map(AssetRef::from_json).transpose().map_err(|e| format!("skeleton: {e}"))?,
+        clip_sets: anim::refs_from(doc.get("clip_sets"), "clip_sets")?,
+        actions: anim::actions_from(doc.get("actions"))?,
+        ..MeshFacts::default()
+    };
+    if let Some(skeleton) = &facts.skeleton {
+        out.edges.push(Edge::new("skeleton", skeleton.clone()).expecting(&[Kind::Skeleton]));
+    }
+    for (i, set) in facts.clip_sets.iter().enumerate() {
+        out.edges.push(Edge::new(format!("clip_sets[{i}]"), set.clone()).expecting(&[Kind::ClipSet]));
+    }
+    for action in &facts.actions {
+        out.edges.extend(action.edges());
+    }
+    let body = doc.get("mesh").ok_or("a mesh document has a mesh")?;
+    if let Some(texture) = body.get("texture").filter(|v| !v.is_null()) {
+        // One bad reference is its own finding; the document's other references still count.
+        match AssetRef::from_json(texture) {
+            Ok(target) => out.edges.push(Edge::new("texture", target).expecting(&[Kind::Texture])),
+            Err(err) => out.errors.push(format!("texture: {err}")),
+        }
+    }
+    let names = |key: &str| -> Vec<String> { body.get(key).and_then(Value::as_array).map_or(&[][..], |l| l).iter().filter_map(|b| b.get("name").and_then(Value::as_str).map(str::to_owned)).collect() };
+    facts.bones = names("bones");
+    facts.clips = names("clips");
+    for slot in body.get("slots").and_then(Value::as_array).map_or(&[][..], |l| l) {
+        let parsed = slot_facts(slot, &mut out.edges)?;
+        facts.slots.push(parsed);
+    }
+    out.facts = Facts::Mesh(facts);
+    Ok(())
+}
+
+/// One slot: the new `options` form, or the old `alternatives` and `active`.
+fn slot_facts(slot: &Value, edges: &mut Vec<Edge>) -> Result<SlotFacts, String> {
+    let name = slot.get("name").and_then(Value::as_str).ok_or("a slot needs a name")?.to_owned();
+    let mut facts = SlotFacts {
+        order: slot.get("order").and_then(Value::as_u64).unwrap_or(0),
+        optional: slot.get("optional").and_then(Value::as_bool).unwrap_or(false),
+        default: slot.get("default").or_else(|| slot.get("active")).and_then(Value::as_str).map(str::to_owned),
+        name,
+        options: Vec::new(),
+    };
+    if let Some(options) = slot.get("options").and_then(Value::as_array) {
+        for option in options {
+            let option_name = option.get("name").and_then(Value::as_str).ok_or_else(|| format!("slot {}: an option needs a name", facts.name))?.to_owned();
+            let at = format!("slots[{}].options[{option_name}]", facts.name);
+            for (field, kinds) in [("mesh", &[Kind::Mesh, Kind::Model][..]), ("material", &[Kind::Material][..])] {
+                if let Some(target) = option.get(field).filter(|v| !v.is_null()) {
+                    edges.push(Edge::new(format!("{at}.{field}"), AssetRef::from_json(target).map_err(|e| format!("{at}.{field}: {e}"))?).expecting(kinds));
+                }
+            }
+            let clip_sets = anim::refs_from(option.get("clip_sets"), &format!("{at}.clip_sets"))?;
+            for (i, set) in clip_sets.iter().enumerate() {
+                edges.push(Edge::new(format!("{at}.clip_sets[{i}]"), set.clone()).expecting(&[Kind::ClipSet]));
+            }
+            facts.options.push(OptionFacts { name: option_name, clip_sets });
+        }
+    } else {
+        for part in slot.get("alternatives").and_then(Value::as_array).map_or(&[][..], |l| l).iter().filter_map(Value::as_str) {
+            facts.options.push(OptionFacts { name: part.to_owned(), clip_sets: Vec::new() });
+        }
+    }
+    Ok(facts)
+}
+
+/// Whether a scene token is meant as a path: it is listed, or it has `/` and
+/// the extension of an asset.
+fn looks_like_path(token: &str, root: &Path, known: &BTreeSet<String>) -> bool {
+    if known.contains(token) {
+        return true;
+    }
+    if !token.contains('/') || token.contains("://") || token.starts_with('/') {
+        return false;
+    }
+    let listed = Path::new(token).extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(e.to_ascii_lowercase().as_str(), "gltf" | "glb" | "obj" | "gcook" | "gskin" | "png" | "jpg" | "jpeg" | "gtex" | "material" | "json" | "wav" | "ogg" | "scene" | "rhai")
+    });
+    listed || root.join(token).exists()
+}
+
+/// A scene's references: each token outside a `#` line that names a path. The
+/// field is the line number and the line's first word.
+fn scene(text: &str, root: &Path, known: &BTreeSet<String>) -> Vec<Edge> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let word = line.split_whitespace().next().unwrap_or("");
+        for token in line.split_whitespace().skip(1) {
+            if looks_like_path(token, root, known) {
+                out.push(Edge::new(format!("line {} {word}", n + 1), AssetRef::path(token)));
+            }
+        }
+    }
+    out
+}
+
+/// A script's weak references: string literals that name a listed asset, from
+/// the project root or from the script's folder.
+fn script(text: &str, path: &str, known: &BTreeSet<String>) -> Vec<Edge> {
+    let dir = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or("");
+        for (i, literal) in code.split('"').enumerate() {
+            if i % 2 == 0 || literal.is_empty() {
+                continue;
+            }
+            let found = if known.contains(literal) { Some(literal.to_owned()) } else { Some(slash(&dir.join(literal))).filter(|p| known.contains(p)) };
+            if let Some(target) = found {
+                let mut edge = Edge::new(format!("line {} string", n + 1), AssetRef::path(target));
+                edge.weak = true;
+                out.push(edge);
+            }
+        }
+    }
+    out
+}
+
+/// A text material's `texture` line, from the material's folder.
+fn material(text: &str, path: &str) -> Vec<Edge> {
+    let dir = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
+    text.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next() == Some("texture")).then(|| words.next()).flatten()
+        })
+        .map(|name| Edge::new("texture", AssetRef::path(slash(&dir.join(name)))).expecting(&[Kind::Texture]))
+        .collect()
+}
+
+/// A glTF's images and buffers by uri, from the model's folder.
+fn gltf(doc: &Value, path: &str) -> Vec<Edge> {
+    let dir = Path::new(path).parent().unwrap_or_else(|| Path::new(""));
+    let mut out = Vec::new();
+    for (list, kinds) in [("images", &[Kind::Texture][..]), ("buffers", &[][..])] {
+        for (i, item) in doc.get(list).and_then(Value::as_array).map_or(&[][..], |l| l).iter().enumerate() {
+            if let Some(uri) = item.get("uri").and_then(Value::as_str).filter(|u| !u.starts_with("data:")) {
+                out.push(Edge::new(format!("{list}[{i}].uri"), AssetRef::path(slash(&dir.join(uri)))).expecting(kinds));
+            }
+        }
+    }
+    out
+}

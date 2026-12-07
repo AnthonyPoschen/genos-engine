@@ -1,5 +1,7 @@
-//! Clothing slots: named layers in a fixed inside-to-outside order, each
-//! with alternative parts and one active, all on the one rig. The layer
+//! Slots: named layers in a fixed inside-to-outside order, each with one or
+//! more options and one active (ADR 0047). An option shows parts of this
+//! mesh, another mesh, or a material over the slot's parts; an optional slot
+//! can show none. All share the one rig. The layer
 //! check finds inner vertices that poke through an outer layer, and the fix
 //! pushes them back in along their normals with a minimum gap.
 //!
@@ -9,20 +11,184 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use genos_assets::AssetRef;
+use genos_json::{array, bool as json_bool, int, object, string, Value};
+
 use crate::bvh::{triangles_from_faces, TriBvh};
 use crate::vec3::{add, scale, V3};
 use crate::Mesh;
 
-/// One clothing slot.
+/// What an option shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// Parts of this mesh.
+    Parts(Vec<String>),
+    /// Another mesh asset.
+    Mesh(AssetRef),
+    /// A material over the slot's parts.
+    Material(AssetRef),
+}
+
+/// One choice for a slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotOption {
+    pub name: String,
+    pub target: Target,
+    /// Clip sets added to the mesh's actions while this option is active.
+    pub clip_sets: Vec<AssetRef>,
+}
+
+impl SlotOption {
+    /// An option that shows one part of this mesh, named for it.
+    #[must_use]
+    pub fn part(name: &str) -> SlotOption {
+        SlotOption { name: name.to_owned(), target: Target::Parts(vec![name.to_owned()]), clip_sets: Vec::new() }
+    }
+
+    /// The parts of this mesh the option shows; none for a mesh or a material.
+    #[must_use]
+    pub fn parts(&self) -> &[String] {
+        match &self.target {
+            Target::Parts(parts) => parts,
+            Target::Mesh(_) | Target::Material(_) => &[],
+        }
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let target = match &self.target {
+            Target::Parts(parts) => ("parts", array(parts.iter().cloned().map(string).collect())),
+            Target::Mesh(r) => ("mesh", r.to_json()),
+            Target::Material(r) => ("material", r.to_json()),
+        };
+        object([("name", string(self.name.clone())), target, ("clip_sets", array(self.clip_sets.iter().map(AssetRef::to_json).collect()))])
+    }
+
+    /// `{name, parts | mesh | material, clip_sets}`.
+    ///
+    /// # Errors
+    /// A field is missing or wrong, or the option has more or less than one target.
+    pub fn from_json(value: &Value) -> Result<SlotOption, String> {
+        if let Value::Object(pairs) = value {
+            if let Some((key, _)) = pairs.iter().find(|(k, _)| !["name", "parts", "mesh", "material", "clip_sets"].contains(&k.as_str())) {
+                return Err(format!("an option has no field {key}; it takes name, parts, mesh, material and clip_sets"));
+            }
+        }
+        let name = value.get("name").and_then(Value::as_str).filter(|n| !n.is_empty() && *n != "none").ok_or("an option needs a name, and none is kept for no option")?.to_owned();
+        let found: Vec<&str> = ["parts", "mesh", "material"].into_iter().filter(|k| value.get(k).is_some_and(|v| !v.is_null())).collect();
+        let target = match found.as_slice() {
+            ["parts"] => Target::Parts(
+                value
+                    .get("parts")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| format!("option {name}: parts is a list of part names"))?
+                    .iter()
+                    .map(|p| p.as_str().map(str::to_owned).ok_or_else(|| format!("option {name}: parts is a list of part names")))
+                    .collect::<Result<_, _>>()?,
+            ),
+            ["mesh"] => Target::Mesh(AssetRef::from_json(value.get("mesh").ok_or("mesh")?).map_err(|e| format!("option {name} mesh: {e}"))?),
+            ["material"] => Target::Material(AssetRef::from_json(value.get("material").ok_or("material")?).map_err(|e| format!("option {name} material: {e}"))?),
+            _ => return Err(format!("option {name} needs one of parts, mesh or material")),
+        };
+        let clip_sets = genos_assets::anim::refs_from(value.get("clip_sets"), &format!("option {name} clip_sets"))?;
+        Ok(SlotOption { name, target, clip_sets })
+    }
+}
+
+/// One slot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slot {
     pub name: String,
     /// Inside to outside: the body is 0, an undershirt 1, a vest 3.
     pub order: u32,
-    /// Part names that can fill the slot.
-    pub alternatives: Vec<String>,
-    /// The part shown, one of the alternatives.
+    /// Whether the slot can show no option.
+    pub optional: bool,
+    pub options: Vec<SlotOption>,
+    /// The option shown, by name. Saved as the slot's default.
     pub active: Option<String>,
+}
+
+impl Slot {
+    /// A slot of part options, one per part, as slots were before options.
+    #[must_use]
+    pub fn of_parts(name: &str, order: u32, parts: &[String], active: Option<String>) -> Slot {
+        Slot { name: name.to_owned(), order, optional: false, options: parts.iter().map(|p| SlotOption::part(p)).collect(), active }
+    }
+
+    #[must_use]
+    pub fn option(&self, name: &str) -> Option<&SlotOption> {
+        self.options.iter().find(|o| o.name == name)
+    }
+
+    /// Every part of this mesh any option shows.
+    #[must_use]
+    pub fn all_parts(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for part in self.options.iter().flat_map(|o| o.parts().iter()) {
+            if !out.contains(part) {
+                out.push(part.clone());
+            }
+        }
+        out
+    }
+
+    /// The parts of this mesh the active option shows.
+    #[must_use]
+    pub fn active_parts(&self) -> &[String] {
+        self.active.as_deref().and_then(|a| self.option(a)).map_or(&[], SlotOption::parts)
+    }
+
+    /// `{name, order, optional, default, options}`.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        object([
+            ("name", string(self.name.clone())),
+            ("order", int(i64::from(self.order))),
+            ("optional", json_bool(self.optional)),
+            ("default", self.active.clone().map_or(Value::Null, string)),
+            ("options", array(self.options.iter().map(SlotOption::to_json).collect())),
+        ])
+    }
+
+    /// The `options` form, or the old `alternatives` (part names) and `active`.
+    ///
+    /// # Errors
+    /// A field is wrong.
+    pub fn from_json(value: &Value) -> Result<Slot, String> {
+        let name = value.get("name").and_then(Value::as_str).ok_or("a slot needs a name")?.to_owned();
+        let order = u32::try_from(value.get("order").and_then(Value::as_u64).unwrap_or(0)).map_err(|e| e.to_string())?;
+        let optional = match value.get("optional") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or("optional is true or false")?,
+        };
+        let active = match value.get("default").or_else(|| value.get("active")) {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_str().ok_or("default names an option")?.to_owned()),
+        };
+        let options = match (value.get("options"), value.get("alternatives")) {
+            (Some(list), None) => list.as_array().ok_or("options is a list")?.iter().map(SlotOption::from_json).collect::<Result<Vec<_>, _>>()?,
+            (None, Some(list)) => list
+                .as_array()
+                .ok_or("alternatives is a list of part names")?
+                .iter()
+                .map(|p| p.as_str().map(SlotOption::part).ok_or_else(|| "alternatives is a list of part names".to_owned()))
+                .collect::<Result<Vec<_>, _>>()?,
+            (None, None) => Vec::new(),
+            (Some(_), Some(_)) => return Err(format!("slot {name}: give options, or the older alternatives, not both")),
+        };
+        Ok(Slot { name, order, optional, options, active })
+    }
+
+    /// Every reference the slot's options hold.
+    pub fn refs_mut(&mut self) -> impl Iterator<Item = &mut AssetRef> {
+        self.options.iter_mut().flat_map(|o| {
+            let target = match &mut o.target {
+                Target::Mesh(r) | Target::Material(r) => Some(r),
+                Target::Parts(_) => None,
+            };
+            target.into_iter().chain(o.clip_sets.iter_mut())
+        })
+    }
 }
 
 /// One pair across the rest pose and every sampled pose.
@@ -69,29 +235,30 @@ struct PairAcc {
 }
 
 impl Mesh {
-    /// Add or replace a slot.
+    /// Add or replace a slot. A slot that is not optional and names no
+    /// active option takes its first.
     ///
     /// # Errors
-    /// An empty name, an alternative that is not a part, or an active part
-    /// that is not one of the alternatives.
-    pub fn set_slot(&mut self, slot: Slot) -> Result<(), String> {
+    /// An empty name, two options with one name, a part option naming a part
+    /// that is not on the mesh, or an active option that is not one of the options.
+    pub fn set_slot(&mut self, mut slot: Slot) -> Result<(), String> {
         if slot.name.is_empty() {
             return Err("a slot needs a name".into());
         }
-        if let Some(missing) = slot
-            .alternatives
-            .iter()
-            .find(|p| !self.parts.contains_key(*p))
-        {
-            return Err(format!("no part named {missing}"));
+        for (i, option) in slot.options.iter().enumerate() {
+            if slot.options[..i].iter().any(|o| o.name == option.name) {
+                return Err(format!("slot {} has two options named {}", slot.name, option.name));
+            }
+            if let Some(missing) = option.parts().iter().find(|p| !self.parts.contains_key(*p)) {
+                return Err(format!("no part named {missing}"));
+            }
         }
         if let Some(active) = &slot.active {
-            if !slot.alternatives.contains(active) {
-                return Err(format!(
-                    "{active} is not an alternative of slot {}",
-                    slot.name
-                ));
+            if slot.option(active).is_none() {
+                return Err(format!("{active} is not an option of slot {}", slot.name));
             }
+        } else if !slot.optional {
+            slot.active = slot.options.first().map(|o| o.name.clone());
         }
         self.slots.insert(slot.name.clone(), slot);
         Ok(())
@@ -105,29 +272,37 @@ impl Mesh {
         self.slots.remove(name).map(|_| ()).ok_or_else(|| format!("no slot named {name}"))
     }
 
-    /// Make `part` the active alternative of `slot`.
+    /// Make `option` the active option of `slot`; `none` clears an optional slot.
     ///
     /// # Errors
-    /// Unknown slot, or a part that is not one of its alternatives.
-    pub fn set_active(&mut self, slot: &str, part: &str) -> Result<(), String> {
+    /// Unknown slot, an option that is not one of its options, or `none` on a
+    /// slot that is not optional.
+    pub fn set_active(&mut self, slot: &str, option: &str) -> Result<(), String> {
         let s = self
             .slots
             .get_mut(slot)
             .ok_or_else(|| format!("no slot named {slot}"))?;
-        if !s.alternatives.iter().any(|p| p == part) {
-            return Err(format!("{part} is not an alternative of slot {slot}"));
+        if option == "none" {
+            if !s.optional {
+                return Err(format!("slot {slot} is not optional; choose one of its options"));
+            }
+            s.active = None;
+            return Ok(());
         }
-        s.active = Some(part.to_owned());
+        if s.option(option).is_none() {
+            return Err(format!("{option} is not an option of slot {slot}"));
+        }
+        s.active = Some(option.to_owned());
         Ok(())
     }
 
-    /// The active parts, inside to outside, ties by slot name.
+    /// The parts the active options show, inside to outside, ties by slot name.
     #[must_use]
     pub fn active_layers(&self) -> Vec<(u32, String)> {
         let mut out: Vec<(u32, String)> = self
             .slots
             .values()
-            .filter_map(|s| s.active.clone().map(|p| (s.order, p)))
+            .flat_map(|s| s.active_parts().iter().map(move |p| (s.order, p.clone())))
             .collect();
         out.sort();
         out

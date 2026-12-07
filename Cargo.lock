@@ -496,6 +496,7 @@ dependencies = [
 name = "genos-meshkernel"
 version = "0.1.0"
 dependencies = [
+ "genos-assets",
  "genos-docstore",
  "genos-json",
  "genos-load",
