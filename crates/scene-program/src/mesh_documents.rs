@@ -214,6 +214,12 @@ pub(crate) mod tools {
             }
         }
         match kind {
+            Kind::Native if tool == "mesh_doc_command" => {
+                if let Some(reply) = try_bake_with_high_doc(native, args) {
+                    return Some(reply);
+                }
+                return Some(dispatch_store(native, "native", tool, args, starting_mesh));
+            }
             Kind::Native => return Some(dispatch_store(native, "native", tool, args, starting_mesh)),
             Kind::Asset if tool == "mesh_doc_command" => {
                 let args = with_known(args, &native.names());
@@ -230,6 +236,34 @@ pub(crate) mod tools {
             return Some(list_all(workbench, native, assets));
         }
         Some(workbench.unwrap_or_else(|| Err(format!("{tool}: this program does not link mesh-workbench; use genos-mesh"))))
+    }
+
+    fn try_bake_with_high_doc(native: &Documents, args: &Value) -> Option<Result<Value, String>> {
+        let command = args.get("command")?;
+        if command.get("command").and_then(Value::as_str) != Some("bake_maps") {
+            return None;
+        }
+        let high_doc = command.get("high_doc").and_then(Value::as_str)?;
+        if !native.holds(high_doc) {
+            return None;
+        }
+        Some((|| {
+            only("mesh_doc_command", args, &COMMAND_ARGS)?;
+            let name = required("mesh_doc_command", args, "name")?;
+            let rev = native.revision(&name)?;
+            if let Some(value) = args.get("expect_revision") {
+                let want = value.as_u64().ok_or("expect_revision is a revision number")?;
+                if want != rev {
+                    return Err(format!("{name} is at revision {rev}, not {want}; read it again"));
+                }
+            }
+            let reply = genos_meshkernel::document::bake_maps_in_store(native, &name, command)?;
+            Ok(object([
+                ("document", json::string(name)),
+                ("revision", number(rev)),
+                ("reply", reply),
+            ]))
+        })())
     }
 
     /// A `check` command with `known` set to a word is answered with lists.

@@ -46,8 +46,7 @@ fn import_parts_command(mesh: &mut Mesh, command: &Value) -> Result<Value, Strin
         .iter()
         .filter_map(|n| n.as_str().map(str::to_owned))
         .collect();
-    let read = std::fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
-    let from = Mesh::load_text(&read)?;
+    let from = Mesh::load_file(std::path::Path::new(path))?;
     let done = mesh.import_parts(&from, &names)?;
     Ok(array(
         done.into_iter()

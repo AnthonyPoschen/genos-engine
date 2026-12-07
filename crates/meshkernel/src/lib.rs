@@ -12,6 +12,9 @@
 
 mod arap;
 mod autoseam;
+pub mod bake_maps;
+pub mod binary;
+pub mod build_asset;
 mod bevel;
 mod clip;
 mod cleanup_ops;

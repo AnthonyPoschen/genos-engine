@@ -1486,18 +1486,13 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
         "save" => {
             only(command, &["command", "path"])?;
             let path = text(command, "path")?;
-            let saved = mesh.save_text();
-            if let Some(dir) = std::path::Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()) {
-                std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
-            }
-            std::fs::write(path, &saved).map_err(|e| format!("could not write {path}: {e}"))?;
-            object([("path", string(path)), ("bytes", size(saved.len()))])
+            let bytes = mesh.save_file(std::path::Path::new(path))?;
+            object([("path", string(path)), ("bytes", size(bytes))])
         }
         "import_document" => {
             only(command, &["command", "path", "part", "parent", "bone"])?;
             let path = text(command, "path")?;
-            let read = std::fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
-            let other = Mesh::load_text(&read)?;
+            let other = Mesh::load_file(std::path::Path::new(path))?;
             let part = match command.get("part") {
                 Some(_) => text(command, "part")?.to_owned(),
                 None => std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).ok_or("name the import with part")?,
@@ -1516,9 +1511,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
         "load" => {
             only(command, &["command", "path"])?;
             let path = text(command, "path")?;
-            let read =
-                std::fs::read_to_string(path).map_err(|e| format!("could not read {path}: {e}"))?;
-            *mesh = Mesh::load_text(&read)?;
+            *mesh = Mesh::load_file(std::path::Path::new(path))?;
             object([
                 ("path", string(path)),
                 ("vertices", size(mesh.model.vertices.len())),

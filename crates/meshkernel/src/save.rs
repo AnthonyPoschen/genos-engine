@@ -724,6 +724,14 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     Ok(())
 }
 
+/// True when `path` ends in `.gmesh` (case-insensitive).
+#[must_use]
+pub fn is_binary_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gmesh"))
+}
+
 impl Mesh {
     /// The whole document as JSON text.
     #[must_use]
@@ -752,6 +760,60 @@ impl Mesh {
             return Err(format!("this reads {FORMAT} version {VERSION} and older"));
         }
         mesh_from(root.get("mesh").ok_or("no mesh in the file")?)
+    }
+
+    /// The whole document in the deterministic binary `.gmesh` format.
+    #[must_use]
+    pub fn save_binary(&self) -> Vec<u8> {
+        crate::binary::encode_mesh(self)
+    }
+
+    /// A document read back from [`Mesh::save_binary`] or [`crate::binary::encode_model`].
+    ///
+    /// # Errors
+    /// Invalid magic, unsupported version, or truncated/malformed payload.
+    pub fn load_binary(bytes_in: &[u8]) -> Result<Mesh, String> {
+        crate::binary::decode_mesh(bytes_in)
+    }
+
+    /// Save the document to `path`, choosing binary `.gmesh` when `path` ends
+    /// in `.gmesh` and JSON text otherwise. Returns the number of bytes written.
+    ///
+    /// # Errors
+    /// Parent directories cannot be created or the file cannot be written.
+    pub fn save_file(&self, path: &std::path::Path) -> Result<usize, String> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+        }
+        if is_binary_path(path) {
+            let data = self.save_binary();
+            std::fs::write(path, &data)
+                .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+            Ok(data.len())
+        } else {
+            let text_out = self.save_text();
+            std::fs::write(path, &text_out)
+                .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+            Ok(text_out.len())
+        }
+    }
+
+    /// Load a document from `path`. Files ending in `.gmesh` or starting with
+    /// the `GMESH001` magic header decode as binary; all other files decode as
+    /// JSON text.
+    ///
+    /// # Errors
+    /// The file cannot be read or fails binary/JSON decoding.
+    pub fn load_file(path: &std::path::Path) -> Result<Mesh, String> {
+        let data = std::fs::read(path)
+            .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        if is_binary_path(path) || crate::binary::has_magic(&data) {
+            return Self::load_binary(&data);
+        }
+        let text_in = std::str::from_utf8(&data)
+            .map_err(|e| format!("could not read {} as UTF-8: {e}", path.display()))?;
+        Self::load_text(text_in)
     }
 }
 

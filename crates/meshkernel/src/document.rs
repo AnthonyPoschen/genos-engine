@@ -17,6 +17,7 @@ use crate::{primitives, Change, Limits, Mesh};
 
 pub use genos_docstore::{history_path, Entry, BATCH, HISTORY, SAVED_UNDO};
 
+mod bake;
 mod groups;
 mod inspect;
 mod parts;
@@ -24,6 +25,7 @@ mod retopo;
 mod rig;
 mod sculpt;
 mod select;
+pub use bake::{bake_maps_in_store, bake_maps_with_high};
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
 use inspect::*;
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
@@ -39,7 +41,10 @@ impl Editable for Mesh {
 
     fn run(&mut self, command: &Value) -> Result<(String, Value), String> {
         let stitching = command.get("op").and_then(Value::as_str) == Some("stitch");
-        let exempt = matches!(command.get("command").and_then(Value::as_str), Some("group" | "save" | "load")) && !stitching;
+        let exempt = matches!(
+            command.get("command").and_then(Value::as_str),
+            Some("group" | "save" | "load" | "bake_maps" | "build_game_mesh")
+        ) && !stitching;
         // `within` as a group name or list of names is the per-command lock.
         // `unwrap_uvs` already uses `within` as an object of limits (or false);
         // those values are left on the command and are not a group scope.
@@ -144,8 +149,12 @@ pub fn starting_mesh(spec: &Value) -> Result<Mesh, String> {
         (Some(_), Some(_)) => Err("give a primitive or an import, not both".into()),
         (Some(primitive), None) => primitive_mesh(primitive),
         (None, Some(path)) => {
-            let path = path.as_str().ok_or("import is a path")?;
-            genos_meshcheck::load(Path::new(path)).map(Mesh::from_model)
+            let path = Path::new(path.as_str().ok_or("import is a path")?);
+            if crate::save::is_binary_path(path) {
+                Mesh::load_file(path)
+            } else {
+                genos_meshcheck::load(path).map(Mesh::from_model)
+            }
         }
         (None, None) => Ok(Mesh::new()),
     }
@@ -260,6 +269,9 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
         return Ok((name.to_owned(), reply));
     }
     if let Some(reply) = retopo::run(mesh, name, command)? {
+        return Ok((name.to_owned(), reply));
+    }
+    if let Some(reply) = bake::run(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
     }
     let reply = match name {

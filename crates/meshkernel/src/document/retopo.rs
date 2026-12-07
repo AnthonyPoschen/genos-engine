@@ -121,8 +121,7 @@ fn write_result(mesh: &mut Mesh, command: &Value, built: &Mesh) -> Result<Option
         let label = part_name.clone().unwrap_or_else(|| "retopo".to_owned());
         let vids: Vec<u64> = doc.model.vertices.keys().copied().collect();
         doc.add_part(&label, None, &vids, &[])?;
-        let text = doc.save_text();
-        std::fs::write(path, &text).map_err(|e| format!("could not write {path}: {e}"))?;
+        doc.save_file(std::path::Path::new(path))?;
     }
     let attach = part_name.clone().or_else(|| save.is_none().then(|| "retopo".to_owned()));
     if let Some(name) = attach {
