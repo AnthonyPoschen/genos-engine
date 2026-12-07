@@ -231,7 +231,7 @@ mod tests {
         let value = genos_json::parse(&text).expect("json");
         assert_eq!(
             value.get("leaves").and_then(Value::as_i64),
-            Some(3),
+            Some(4),
             "{text}"
         );
         let frame = value.get("frame").and_then(Value::as_array).expect("frame");
