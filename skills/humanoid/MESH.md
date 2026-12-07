@@ -1,4 +1,4 @@
-# Character Body Authoring and Bare-Body Gate
+# Humanoid mesh: body authoring and the bare-body gate
 
 Follow this guide when building any human or humanoid character body before adding clothing, armor, props, or a rig.
 
@@ -32,7 +32,7 @@ A body is **one connected skin shell** from crown to toes. Do not leave separate
 
 Every region must read as human anatomy in grey clay with no texture and no clothing:
 
-- **Head and neck:** Follow the head and ear recipes in [SKILL.md](SKILL.md). Neck flows continuously from jaw underside and mastoid into sternocleidomastoid and trapezius; never a thin pipe stabbing into a floating sphere.
+- **Head and neck:** Follow the head and ear recipes in [mesh-editing](../mesh-editing/SKILL.md). Neck flows continuously from jaw underside and mastoid into sternocleidomastoid and trapezius; never a thin pipe stabbing into a floating sphere.
 - **Shoulders and torso:** Continuous flow from trapezius to clavicle to deltoid cap to pectoral insertion and latissimus/armpit fold. Include sternum/pectoral planes, ribcage taper to waist, iliac crest, glute separation, scapulae, and spine furrow.
 - **Arms:** Distinct deltoid-to-biceps/triceps notch, medial/lateral elbow landmarks (olecranon), tapered brachioradialis forearm, and a slightly flattened oval wrist with ulnar/radial styloid transition.
 - **Hands and wrists:** Continuous bridge from forearm to wrist to sculpted palm (thenar eminence at thumb base, hypothenar pad on pinky side, slight palmar cup and metacarpal arch). Thumb exits from the lower anterior palm angled ~45° forward/down (never sticking straight out the flat side). Four distinct tapered fingers bridged continuously from the palm with knuckle/phalange breaks (never disconnected cylinder pegs).

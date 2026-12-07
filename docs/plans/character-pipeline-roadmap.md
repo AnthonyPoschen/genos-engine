@@ -26,7 +26,7 @@ Close the quality gap between raw voxel-sculpted meshes and modern high-to-low g
 - Retopology and UVs: `crates/meshkernel/src/retopo/`, `crates/meshkernel/src/unwrap.rs`, and `crates/meshkernel/src/pack.rs`.
 - Sparse linear solver: `crates/meshkernel/src/sparse.rs` and `crates/meshkernel/src/biharmonic.rs`.
 - World renderer atlases: `crates/render/src/world.rs` already defines normal and roughness atlas flags.
-- Workflow specification: `docs/systems/mesh-sculpt-retopo.md`, `docs/systems/mesh-skill-gaps.md`, and `skills/mesh-editing/CHARACTER-BODY.md`.
+- Workflow specification: `docs/systems/mesh-sculpt-retopo.md`, `docs/systems/mesh-skill-gaps.md`, and `skills/humanoid/MESH.md` (was `skills/mesh-editing/CHARACTER-BODY.md`).
 
 Six concrete gaps currently block character quality:
 

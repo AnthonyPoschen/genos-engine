@@ -6,12 +6,13 @@ The repository root is the plugin root, so the same folder installs in Claude Co
 
 | Skill | Use it when |
 |---|---|
-| `mesh-editing` | Any session that edits a mesh through `mesh.doc_*`. Load it first (and `mesh-editing/CHARACTER-BODY.md` before building a humanoid body). |
+| `mesh-editing` | Any session that edits a mesh through `mesh.doc_*`. Load it first. |
+| `humanoid` | Building, rigging, weighting or animating a humanoid character. Load it with the mesh skills; it routes to `MESH.md`, `RIG.md` and `ANIMATION.md`. |
 | `mesh-references` | You need front or side reference images: from the user, a licence-safe source, or generated. |
 | `mesh-hill-climb` | You are improving a mesh in scored rounds against references. |
 | `mesh-critique` | You are judging your own renders without a reference. |
 | `session-retro` | At the end of every session that used these tools. |
 
-Future engine skills (scenes, lighting, rigging, animation) go in sibling folders.
+Future engine skills (scenes, lighting) go in sibling folders. Knowledge true of one common kind of asset (humanoids) goes in its own skill, so a session loads it only for that kind.
 
 Every session that uses the mesh tools loads `mesh-editing` before its first edit, and ends with `session-retro`. When a session teaches something, change the skill in the same small PR as the tool change that it prompted, or in the next one.
