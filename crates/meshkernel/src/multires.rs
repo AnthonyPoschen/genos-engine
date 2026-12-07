@@ -15,7 +15,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::deform_ops::{closest_on_triangle, splitmix, Brush};
+#[cfg(test)]
+use crate::deform_ops::closest_on_triangle;
+use crate::deform_ops::{splitmix, Brush};
 use crate::vec3::{add, length, lerp, scale, sub, V3};
 use crate::Mesh;
 
@@ -330,6 +332,7 @@ impl Mesh {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn nearest_surface(&self, point: V3) -> V3 {
         let mut best = point;
         let mut best_d = f64::INFINITY;

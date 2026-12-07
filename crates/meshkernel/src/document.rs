@@ -40,6 +40,14 @@ impl Editable for Mesh {
     const KIND: &'static str = "native document";
 
     fn run(&mut self, command: &Value) -> Result<(String, Value), String> {
+        self.run_with_lookup(command, &|_| None)
+    }
+
+    fn run_with_lookup<'a>(
+        &mut self,
+        command: &Value,
+        lookup: &(dyn Fn(&str) -> Option<&'a Self> + 'a),
+    ) -> Result<(String, Value), String> {
         let stitching = command.get("op").and_then(Value::as_str) == Some("stitch");
         let exempt = matches!(
             command.get("command").and_then(Value::as_str),
@@ -70,7 +78,7 @@ impl Editable for Mesh {
             weights = Some(open);
         }
         let Some(weights) = weights.filter(|_| !exempt) else {
-            let reply = run(self, command)?;
+            let reply = run(self, command, lookup)?;
             self.prune_selection();
             self.prune_groups();
             return Ok(reply);
@@ -80,7 +88,7 @@ impl Editable for Mesh {
             pairs.retain(|(k, _)| k != "within");
         }
         let before = self.clone();
-        let outcome = run(self, &plain).and_then(|mut reply| {
+        let outcome = run(self, &plain, lookup).and_then(|mut reply| {
             if let Some(mirror) = mirrors.first() {
                 let copied = self.symmetric_edit(&before, *mirror, &weights)?;
                 if let Value::Object(pairs) = &mut reply.1 {
@@ -245,7 +253,11 @@ fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
 }
 
 /// Run one command on the mesh. Returns its name and reply.
-fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
+fn run<'a>(
+    mesh: &mut Mesh,
+    command: &Value,
+    lookup: &(dyn Fn(&str) -> Option<&'a Mesh> + 'a),
+) -> Result<(String, Value), String> {
     let name = command
         .get("command")
         .and_then(Value::as_str)
@@ -262,7 +274,7 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
     if let Some(reply) = run_parts(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
     }
-    if let Some(reply) = run_sculpt(mesh, name, command)? {
+    if let Some(reply) = run_sculpt(mesh, name, command, lookup)? {
         return Ok((name.to_owned(), reply));
     }
     if let Some(reply) = run_select(mesh, name, command)? {

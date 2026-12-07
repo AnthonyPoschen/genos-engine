@@ -134,9 +134,150 @@ fn feature_compare_command(mesh: &Mesh, command: &Value) -> Result<Value, String
     ))
 }
 
+fn opt_bool(command: &Value, key: &str) -> Result<Option<bool>, String> {
+    match command.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(other) => Err(format!("{key} must be true or false, not {}", genos_json::encode(other))),
+    }
+}
+
+fn opt_text(command: &Value, key: &str) -> Result<Option<String>, String> {
+    match command.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(other) => Err(format!("{key} must be text, not {}", genos_json::encode(other))),
+    }
+}
+
+/// `project_all`: re-project a cage (whole mesh or `part`) onto `target_doc`,
+/// `target_path`, or `target_part` using a deterministic triangle BVH.
+fn project_all_command<'a>(
+    mesh: &mut Mesh,
+    command: &Value,
+    lookup: &(dyn Fn(&str) -> Option<&'a Mesh> + 'a),
+) -> Result<Value, String> {
+    only(
+        command,
+        &[
+            "command",
+            "part",
+            "target_doc",
+            "target_path",
+            "target_part",
+            "max_distance",
+            "pin_boundary",
+            "keep_rings",
+            "relax_steps",
+            "relax_strength",
+        ],
+    )?;
+    let part = opt_text(command, "part")?;
+    let target_doc = opt_text(command, "target_doc")?;
+    let target_path = opt_text(command, "target_path")?;
+    let target_part = opt_text(command, "target_part")?;
+    if target_doc.is_some() && target_path.is_some() {
+        return Err("give target_doc or target_path, not both".into());
+    }
+    if target_doc.is_none() && target_path.is_none() && target_part.is_none() {
+        return Err("project_all needs target_doc, target_path, or target_part".into());
+    }
+    let max_distance = match command.get("max_distance") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(number(command, "max_distance", 0.0)?),
+    };
+    let pin_boundary = opt_bool(command, "pin_boundary")?.unwrap_or(true);
+    let keep_rings: Vec<String> = match command.get("keep_rings") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => v
+            .as_array()
+            .ok_or("keep_rings is a list of seam names")?
+            .iter()
+            .map(|n| n.as_str().map(str::to_owned).ok_or_else(|| "keep_rings is a list of seam names".to_owned()))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    let relax_steps = usize::try_from(count(command, "relax_steps", 2)?).unwrap_or(2);
+    let relax_strength = number(command, "relax_strength", 0.45)?;
+    let ask = crate::project_all::ProjectAsk {
+        part,
+        target_part,
+        max_distance,
+        pin_boundary,
+        keep_rings,
+        relax_steps,
+        relax_strength,
+    };
+    let report = if let Some(doc_name) = target_doc {
+        let target = lookup(&doc_name)
+            .ok_or_else(|| format!("target_doc {doc_name} is not an open native document"))?;
+        mesh.project_all(target, &ask)?
+    } else if let Some(path) = target_path {
+        let read = std::fs::read_to_string(&path).map_err(|e| format!("could not read {path}: {e}"))?;
+        let target = Mesh::load_text(&read)?;
+        mesh.project_all(&target, &ask)?
+    } else {
+        mesh.project_all_self(&ask)?
+    };
+    Ok(object([
+        ("projected", size(report.projected)),
+        ("skipped_masked", size(report.skipped_masked)),
+        ("skipped_pinned", size(report.skipped_pinned)),
+        ("mean_distance", float(report.mean_distance)),
+        ("p95_distance", float(report.p95_distance)),
+        ("max_distance", float(report.max_distance)),
+        ("before_mean_distance", float(report.before_mean_distance)),
+        ("before_p95_distance", float(report.before_p95_distance)),
+        ("after_mean_distance", float(report.after_mean_distance)),
+        ("after_p95_distance", float(report.after_p95_distance)),
+        ("folds", size(report.folds)),
+        ("boundary_loops", size(report.boundary_loops)),
+    ]))
+}
+
+/// `polish_features`: bilateral feature-preserving Taubin polish.
+fn polish_features_command(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(
+        command,
+        &[
+            "command",
+            "part",
+            "selection",
+            "steps",
+            "strength",
+            "crease_angle_deg",
+            "keep_part_borders",
+            "keep_seams",
+        ],
+    )?;
+    let ask = crate::polish_features::PolishAsk {
+        part: opt_text(command, "part")?,
+        selection: opt_bool(command, "selection")?,
+        steps: usize::try_from(count(command, "steps", 5)?).unwrap_or(5),
+        strength: number(command, "strength", 0.5)?,
+        crease_angle_deg: number(command, "crease_angle_deg", 28.0)?,
+        keep_part_borders: opt_bool(command, "keep_part_borders")?.unwrap_or(true),
+        keep_seams: opt_bool(command, "keep_seams")?.unwrap_or(true),
+    };
+    let report = mesh.polish_features(&ask)?;
+    Ok(object([
+        ("moved", size(report.moved)),
+        ("feature_edges", size(report.feature_edges)),
+        ("feature_vertices", size(report.feature_vertices)),
+        ("before_roughness_p95", float(report.before_roughness_p95)),
+        ("after_roughness_p95", float(report.after_roughness_p95)),
+    ]))
+}
+
 /// The sculpt and retopology commands. `None` when `name` is not one of them.
-pub(super) fn run_sculpt(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
+pub(super) fn run_sculpt<'a>(
+    mesh: &mut Mesh,
+    name: &str,
+    command: &Value,
+    lookup: &(dyn Fn(&str) -> Option<&'a Mesh> + 'a),
+) -> Result<Option<Value>, String> {
     Ok(Some(match name {
+        "project_all" => project_all_command(mesh, command, lookup)?,
+        "polish_features" => polish_features_command(mesh, command)?,
         "reference_overlay" => {
             only(command, &["command", "region", "png", "size", "mode", "opacity", "keep", "shading", "curvature_range", "marks"])?;
             let region = region_of(mesh, command)?;

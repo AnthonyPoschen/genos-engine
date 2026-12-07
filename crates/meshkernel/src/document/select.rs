@@ -1449,12 +1449,20 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 seed: command.get("seed").and_then(Value::as_u64).unwrap_or(0),
                 on_surface: command.get("on_surface").and_then(Value::as_bool) != Some(false),
                 delta: vec3(command, "delta", [0.0; 3])?,
-                mirror: match command.get("mirror").and_then(Value::as_str) {
-                    None => None,
-                    Some("x") => Some(0),
-                    Some("y") => Some(1),
-                    Some("z") => Some(2),
-                    Some(other) => return Err(format!("mirror is x, y or z, not {other}")),
+                mirror: match command.get("mirror") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(axis)) => match axis.as_str() {
+                        "x" => Some(0),
+                        "y" => Some(1),
+                        "z" => Some(2),
+                        other => return Err(format!("mirror is \"x\", \"y\" or \"z\", not \"{other}\"")),
+                    },
+                    Some(other) => {
+                        return Err(format!(
+                            "mirror must be \"x\", \"y\", \"z\" or null, not {}",
+                            genos_json::encode(other)
+                        ));
+                    }
                 },
                 project: match command.get("project") {
                     None | Some(Value::Null) => None,
