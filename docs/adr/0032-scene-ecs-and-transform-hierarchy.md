@@ -56,7 +56,7 @@ The store itself is checked by `debug/ecs` (`genos-ecs-debug`): `--check` spawns
 | E3 | Archetype tables behind the vecs, signatures unchanged | camera room tests, `scene_script.rs` |
 | E4 | `Parent` and world transforms, cycle reject | `child_follows_parent`, `a_cycle_is_rejected` |
 | E5 | Change records in handle order | `a_moved_solid_emits_one_record`, `a_menu_edit_emits_none` |
-| E6 | `.gscene` / `.prefab` round-trip | `prefab_override_does_not_write_the_file` |
+| E6 | `.scene` / `.prefab` round-trip | `prefab_override_does_not_write_the_file` |
 | E7 | Rhai `get` / `set` / `parent` | `set_handle_emits_a_change_record`, `replay_does_not_run_rhai` |
 | E8 | `NetId` and snapshot apply; `debug/scene` | `a_removal_does_not_retarget_the_survivor` |
 
@@ -72,7 +72,7 @@ E1–E3 need no job system. E4's parallel depth pass waits for ADR 0031 J3; seri
 
 1. Hand-rolled archetypes. The cost of owning the storage is accepted. `bevy_ecs`, hecs, legion, and a flecs graph stay out.
 2. `Parent` and `PrefabSource` are the only links. A later skeleton socket is a component, not a relation.
-3. `.gscene` is the saved room. `.rhai` stays the script that builds a scene.
+3. The saved room is part of the `.scene` file (it was a separate `.gscene` file until 8 Dec 2026). `.rhai` stays the script that builds a scene.
 4. `NetId` equals the file's scene handle for objects that came from the shared file. A runtime spawn gets a server `NetId` that is not a client-local index. This change does not assign `NetId`; the replication ADR sits on the handle and the per-component tick.
 
 ## References

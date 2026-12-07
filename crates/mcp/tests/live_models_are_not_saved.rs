@@ -34,7 +34,7 @@ fn model(name: &str, source: &str) -> Model {
 #[test]
 fn a_live_mesh_document_is_not_written_into_the_scene_file() {
     let file =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/live-models-not-saved.gscene");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/live-models-not-saved.scene");
     let _ = std::fs::remove_file(&file);
     inspect::set_scene_file(&file);
     let mut scene = Scene::empty(Floor {
@@ -49,7 +49,7 @@ fn a_live_mesh_document_is_not_written_into_the_scene_file() {
         .expect("live");
     inspect::save_scene(&scene).expect("save");
     let written = std::fs::read_to_string(&file).expect("scene file");
-    assert!(written.contains("genos-scene 1"), "{written}");
+    assert!(written.contains("\nmodel "), "{written}");
     assert!(written.contains("Crate"), "{written}");
     assert!(!written.contains("mesh_doc:"), "{written}");
     assert!(!written.contains("live-box"), "{written}");

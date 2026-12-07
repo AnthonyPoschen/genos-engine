@@ -728,7 +728,7 @@ fn run() -> Result<i32, String> {
     let load_world = loading_world();
     let mcp_host = genos_mcp::Host::new(app.scene().clone(), camera.clone());
     if let Some(path) = app.entry().path.clone() {
-        genos_mcp::inspect::set_scene_file(path.with_extension("gscene"));
+        genos_mcp::inspect::set_scene_file(path);
     }
     let mcp_port = opts.mcp_port.unwrap_or_else(mcp_port_from_env);
     let server = genos_mcp::Server::start_on(mcp_host, mcp_port)?;
@@ -5131,6 +5131,7 @@ mod tests {
             },
             hdr: Vec::new(),
             path: None,
+            saved: genos_scene::saved::SavedObjects::default(),
         }];
         assert!(gltf_scene(&entries, "sponza"));
         assert!(!gltf_scene(&entries, "room"));
