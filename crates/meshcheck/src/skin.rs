@@ -1365,6 +1365,42 @@ pub struct SkinPose {
     pub bones: BTreeMap<String, PosedBone>,
 }
 
+/// Bone-only pose output for GPU skinning: per-bone dual quaternions `(real, dual)`
+/// in GLSL `[x, y, z, w]` order plus posed bone endpoints for overlays.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BonePosePalette {
+    pub dual_quats: Vec<[[f64; 4]; 2]>,
+    pub bones: BTreeMap<String, PosedBone>,
+}
+
+/// Compute per-bone dual quaternions and posed bone endpoints without CPU vertex skinning.
+#[must_use]
+pub fn skin_bone_palette(
+    model: &Model,
+    rotations: &BTreeMap<&str, [f64; 3]>,
+) -> BonePosePalette {
+    let locals = local_matrices(&model.bones, rotations);
+    let matrices = skinning_local(&model.bones, &locals);
+    let mut dual_quats = Vec::with_capacity(model.bones.len());
+    let mut bones = BTreeMap::new();
+    for bone in &model.bones {
+        let matrix = matrices.get(&bone.name);
+        let (qr, qd) = matrix.map_or(
+            ([1.0, 0.0, 0.0, 0.0], [0.0; 4]),
+            matrix_to_dual_quat,
+        );
+        // GLSL BoneDq stores (x, y, z, w).
+        dual_quats.push([
+            [qr[1], qr[2], qr[3], qr[0]],
+            [qd[1], qd[2], qd[3], qd[0]],
+        ]);
+        let position = matrix.map_or(bone.position, |m| apply(m, bone.position));
+        let tail = bone.tail.map(|tip| matrix.map_or(tip, |m| apply(m, tip)));
+        bones.insert(bone.name.clone(), PosedBone { position, tail });
+    }
+    BonePosePalette { dual_quats, bones }
+}
+
 /// Skin `model` by `rotations` (bone name to euler degrees, X then Y then Z
 /// about the rest pivot), as the pose check and mesh-workbench.
 #[must_use]

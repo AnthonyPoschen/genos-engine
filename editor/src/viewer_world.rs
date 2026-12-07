@@ -13,8 +13,8 @@ use std::time::SystemTime;
 
 use genos_editor_dock::{OrbitCamera, PreviewMaterial, ViewChannel, ViewerState};
 use genos_render::{
-    Bounds, DrawKind, Object, Surface, World, MAT_ALPHA_METAL, MAT_BASE, MAT_FLAT_NORMAL,
-    MAT_NORMAL_ROUGH, MAT_PBR,
+    BoneDualQuat, Bounds, DrawKind, Object, Surface, World, MAT_ALPHA_METAL, MAT_BASE,
+    MAT_FLAT_NORMAL, MAT_NORMAL_ROUGH, MAT_PBR,
 };
 use genos_scene::{
     discover_sibling_maps, AmbientMode, Camera, DisplayTransform, ExposureMode, Floor, HdrSettings,
@@ -33,10 +33,11 @@ const MAX_CACHED_IMAGES: usize = 32;
 type TexId = Option<(String, u32, u32)>;
 
 #[derive(Clone, Debug, PartialEq)]
-struct BuildKey {
+struct MaterialKey {
     doc: String,
-    look: u64,
     solid: bool,
+    has_uvs: bool,
+    gpu_skinned: bool,
     material: PreviewMaterial,
     channel: ViewChannel,
     albedo: TexId,
@@ -44,6 +45,32 @@ struct BuildKey {
     ao: TexId,
     roughness: TexId,
     metallic: TexId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VertexColorSource {
+    None,
+    Mesh,
+    Normals,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CachedSurface {
+    index: Option<usize>,
+    textured: bool,
+    flat_color: [f32; 3],
+    color_source: VertexColorSource,
+}
+
+impl Default for CachedSurface {
+    fn default() -> Self {
+        Self {
+            index: None,
+            textured: false,
+            flat_color: [1.0; 3],
+            color_source: VertexColorSource::None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -79,7 +106,10 @@ impl ResolvedMaps {
 
 /// Persistent GPU world and camera for the full-screen mesh viewer.
 pub(crate) struct ViewerWorld {
-    key: Option<BuildKey>,
+    material_key: Option<MaterialKey>,
+    topology: Option<u64>,
+    look: Option<u64>,
+    surface: CachedSurface,
     world: World,
     backdrop: World,
     camera: Camera,
@@ -89,7 +119,10 @@ pub(crate) struct ViewerWorld {
 impl ViewerWorld {
     pub(crate) fn new() -> Self {
         Self {
-            key: None,
+            material_key: None,
+            topology: None,
+            look: None,
+            surface: CachedSurface::default(),
             world: empty_studio_world(),
             backdrop: empty_backdrop_world(),
             camera: Camera::opening(),
@@ -103,19 +136,22 @@ impl ViewerWorld {
         &self.backdrop
     }
 
-    /// Synchronize the GPU world and camera with `state`. Rebuilds geometry
-    /// only when the document, pose, visible slots, solid toggle, channel, or
-    /// material changes; camera movement updates only the camera and studio
-    /// lights.
+    /// Synchronize the GPU world and camera with `state`. Rebuilds PBR atlases
+    /// only when the document, solid toggle, channel, material, or textures
+    /// change; skinned animation ticks update only `world.skins[0]` (bone dual
+    /// quaternions) while bind-pose vertices stay resident in the GPU pool.
     pub(crate) fn sync(&mut self, state: &ViewerState<'_>) {
         let tex_id = |tex: &Option<std::sync::Arc<SnapshotTexture>>| {
             tex.as_deref()
                 .map(|t| (t.path.clone(), t.width, t.height))
         };
-        let key = BuildKey {
+        let has_uvs = snapshot_has_uvs(state.snapshot);
+        let gpu_skinned = use_gpu_skinning(state);
+        let mat_key = MaterialKey {
             doc: state.doc.to_owned(),
-            look: state.look,
             solid: state.solid,
+            has_uvs,
+            gpu_skinned,
             material: state.material,
             channel: state.channel,
             albedo: tex_id(&state.snapshot.texture),
@@ -124,9 +160,20 @@ impl ViewerWorld {
             roughness: tex_id(&state.snapshot.roughness_map),
             metallic: tex_id(&state.snapshot.metallic_map),
         };
-        if self.key.as_ref() != Some(&key) {
-            self.world = self.build_world(state);
-            self.key = Some(key);
+        if self.material_key.as_ref() != Some(&mat_key) {
+            let (world, surface) = self.build_world(state, has_uvs, gpu_skinned);
+            self.world = world;
+            self.surface = surface;
+            self.material_key = Some(mat_key);
+            self.topology = Some(state.topology);
+            self.look = Some(state.look);
+        } else if self.topology != Some(state.topology) || (!gpu_skinned && self.look != Some(state.look)) {
+            self.update_mesh_geometry(state, gpu_skinned);
+            self.topology = Some(state.topology);
+            self.look = Some(state.look);
+        } else if self.look != Some(state.look) {
+            self.update_skin_palette(state.snapshot);
+            self.look = Some(state.look);
         }
         apply_camera(&mut self.camera, state.camera);
         if state.channel == ViewChannel::Lit {
@@ -144,40 +191,59 @@ impl ViewerWorld {
         &self.camera
     }
 
-    fn build_world(&mut self, state: &ViewerState<'_>) -> World {
+    fn build_world(
+        &mut self,
+        state: &ViewerState<'_>,
+        has_uvs: bool,
+        gpu_skinned: bool,
+    ) -> (World, CachedSurface) {
         let mut world = if state.channel == ViewChannel::Lit {
             empty_studio_world()
         } else {
             empty_inspection_world()
         };
         if !state.solid || state.snapshot.faces.is_empty() {
-            return world;
+            return (world, CachedSurface::default());
         }
         let snapshot = state.snapshot;
-        let mesh = triangulate_snapshot(snapshot, state.material);
+        let positions = if gpu_skinned { state.rest_positions } else { &snapshot.positions };
+        let mesh = triangulate_snapshot(snapshot, positions, state.material, gpu_skinned);
         if mesh.vertices.is_empty() {
-            return world;
+            return (world, CachedSurface::default());
         }
         let maps = self.resolve_maps(snapshot);
-        let (surface_index, textured_surface, flat_color, vertex_colors) =
-            build_channel_surface(&mut world, state, &mesh, &maps);
-        let bounds = bounds_of(&mesh.vertices);
-        world.objects.push(Object {
-            hidden: false,
-            affects_light: false,
-            bounds,
-            kind: DrawKind::Mesh {
-                vertices: mesh.vertices,
-                normals: mesh.normals,
-                texcoords: if textured_surface { mesh.texcoords } else { Vec::new() },
-                color: flat_color,
-                colors: vertex_colors,
-                pose: genos_render::identity_pose(),
-                emission: [0.0; 3],
-                surface: surface_index,
-            },
-        });
-        world
+        let surface = build_channel_surface(&mut world, state, has_uvs, &maps);
+        if gpu_skinned {
+            world.skins = vec![skin_palette_for(snapshot)];
+        }
+        push_mesh_object(&mut world, mesh, surface, gpu_skinned);
+        (world, surface)
+    }
+
+    fn update_mesh_geometry(&mut self, state: &ViewerState<'_>, gpu_skinned: bool) {
+        // Keep the hidden floor at index 0 and replace only the mesh object.
+        self.world.objects.truncate(1);
+        if !state.solid || state.snapshot.faces.is_empty() {
+            return;
+        }
+        let positions = if gpu_skinned { state.rest_positions } else { &state.snapshot.positions };
+        let mesh = triangulate_snapshot(state.snapshot, positions, state.material, gpu_skinned);
+        if mesh.vertices.is_empty() {
+            return;
+        }
+        if gpu_skinned {
+            self.update_skin_palette(state.snapshot);
+        }
+        push_mesh_object(&mut self.world, mesh, self.surface, gpu_skinned);
+    }
+
+    fn update_skin_palette(&mut self, snapshot: &MeshSnapshot) {
+        let palette = skin_palette_for(snapshot);
+        if self.world.skins.is_empty() {
+            self.world.skins.push(palette);
+        } else {
+            self.world.skins[0] = palette;
+        }
     }
 
     fn resolve_maps(&mut self, snapshot: &MeshSnapshot) -> ResolvedMaps {
@@ -263,69 +329,160 @@ impl ViewerWorld {
     }
 }
 
+fn use_gpu_skinning(state: &ViewerState<'_>) -> bool {
+    let s = state.snapshot;
+    !s.has_correctives
+        && !s.bones.is_empty()
+        && s.skin_influences.len() == state.rest_positions.len()
+        && !state.rest_positions.is_empty()
+}
+
+fn skin_palette_for(snapshot: &MeshSnapshot) -> Vec<BoneDualQuat> {
+    if snapshot.bone_dual_quats.len() == snapshot.bones.len() && !snapshot.bone_dual_quats.is_empty()
+    {
+        snapshot
+            .bone_dual_quats
+            .iter()
+            .map(|&[real, dual]| BoneDualQuat { real, dual })
+            .collect()
+    } else {
+        vec![BoneDualQuat::IDENTITY; snapshot.bones.len().max(1)]
+    }
+}
+
+fn push_mesh_object(world: &mut World, mesh: Triangulated, surface: CachedSurface, gpu_skinned: bool) {
+    let mut bounds = bounds_of(&mesh.vertices);
+    if gpu_skinned {
+        // Pad skeletal bounds so posed limbs/weapons stay inside frustum culling.
+        bounds.half = bounds.half.map(|h| h * 2.0 + 0.5);
+    }
+    let vertex_colors = match surface.color_source {
+        VertexColorSource::None => Vec::new(),
+        VertexColorSource::Mesh => mesh.colors,
+        VertexColorSource::Normals => normals_as_linear_colors(&mesh.normals),
+    };
+    let texcoords = if surface.textured { mesh.texcoords } else { Vec::new() };
+    let kind = if gpu_skinned {
+        DrawKind::SkinnedMesh {
+            vertices: mesh.vertices,
+            normals: mesh.normals,
+            texcoords,
+            color: surface.flat_color,
+            colors: vertex_colors,
+            joints: mesh.joints,
+            weights: mesh.weights,
+            pose: genos_render::identity_pose(),
+            emission: [0.0; 3],
+            surface: surface.index,
+            skin: 0,
+        }
+    } else {
+        DrawKind::Mesh {
+            vertices: mesh.vertices,
+            normals: mesh.normals,
+            texcoords,
+            color: surface.flat_color,
+            colors: vertex_colors,
+            pose: genos_render::identity_pose(),
+            emission: [0.0; 3],
+            surface: surface.index,
+        }
+    };
+    world.objects.push(Object {
+        hidden: false,
+        affects_light: false,
+        bounds,
+        kind,
+    });
+}
+
+fn plain_surface(
+    world: &mut World,
+    roughness: f32,
+    metallic: f32,
+    flat_color: [f32; 3],
+    color_source: VertexColorSource,
+) -> CachedSurface {
+    CachedSurface {
+        index: Some(push_plain_surface(world, roughness, metallic)),
+        textured: false,
+        flat_color,
+        color_source,
+    }
+}
+
 fn build_channel_surface(
     world: &mut World,
     state: &ViewerState<'_>,
-    mesh: &Triangulated,
+    has_uvs: bool,
     maps: &ResolvedMaps,
-) -> (Option<usize>, bool, [f32; 3], Vec<[f32; 3]>) {
+) -> CachedSurface {
     let roughness = state.material.roughness.clamp(MIN_ROUGHNESS, 1.0);
     let metallic = state.material.metallic.clamp(0.0, 1.0);
     match state.channel {
-        ViewChannel::Lit => {
-            if mesh.has_uvs && maps.any() {
-                let surface =
-                    add_lit_pbr_surface(world, maps, state.material.base, roughness, metallic);
-                let textured = surface.is_some();
-                let color = if textured { [1.0; 3] } else { state.material.base };
-                let colors = if textured { Vec::new() } else { mesh.colors.clone() };
-                (surface, textured, color, colors)
-            } else {
-                (Some(push_plain_surface(world, roughness, metallic)), false, state.material.base, mesh.colors.clone())
+        ViewChannel::Lit if has_uvs && maps.any() => {
+            let index = add_lit_pbr_surface(world, maps, state.material.base, roughness, metallic);
+            let textured = index.is_some();
+            CachedSurface {
+                index,
+                textured,
+                flat_color: if textured { [1.0; 3] } else { state.material.base },
+                color_source: if textured { VertexColorSource::None } else { VertexColorSource::Mesh },
             }
         }
+        ViewChannel::Lit => {
+            plain_surface(world, roughness, metallic, state.material.base, VertexColorSource::Mesh)
+        }
         ViewChannel::Albedo => {
-            if let Some(albedo) = mesh.has_uvs.then_some(maps.albedo.as_ref()).flatten() {
-                let surface =
-                    add_inspection_surface(world, albedo.width, albedo.height, opaque_rgba(&albedo.rgba));
-                let textured = surface.is_some();
-                let color = if textured { [1.0; 3] } else { state.material.base };
-                let colors = if textured { Vec::new() } else { mesh.colors.clone() };
-                (surface, textured, color, colors)
-            } else {
-                (Some(push_plain_surface(world, 1.0, 0.0)), false, state.material.base, mesh.colors.clone())
+            let Some(albedo) = has_uvs.then_some(maps.albedo.as_ref()).flatten() else {
+                return plain_surface(world, 1.0, 0.0, state.material.base, VertexColorSource::Mesh);
+            };
+            let index = add_inspection_surface(world, albedo.width, albedo.height, opaque_rgba(&albedo.rgba));
+            let textured = index.is_some();
+            CachedSurface {
+                index,
+                textured,
+                flat_color: if textured { [1.0; 3] } else { state.material.base },
+                color_source: if textured { VertexColorSource::None } else { VertexColorSource::Mesh },
             }
         }
         ViewChannel::Normal => {
-            if let Some(normal) = mesh.has_uvs.then_some(maps.normal.as_ref()).flatten() {
-                let surface =
-                    add_inspection_surface(world, normal.width, normal.height, opaque_rgba(&normal.rgba));
-                let textured = surface.is_some();
-                let colors = if textured { Vec::new() } else { normals_as_linear_colors(&mesh.normals) };
-                (surface, textured, [1.0; 3], colors)
-            } else {
-                (Some(push_plain_surface(world, 1.0, 0.0)), false, [1.0; 3], normals_as_linear_colors(&mesh.normals))
+            let Some(normal) = has_uvs.then_some(maps.normal.as_ref()).flatten() else {
+                return plain_surface(world, 1.0, 0.0, [1.0; 3], VertexColorSource::Normals);
+            };
+            let index = add_inspection_surface(world, normal.width, normal.height, opaque_rgba(&normal.rgba));
+            let textured = index.is_some();
+            CachedSurface {
+                index,
+                textured,
+                flat_color: [1.0; 3],
+                color_source: if textured { VertexColorSource::None } else { VertexColorSource::Normals },
             }
         }
         ViewChannel::Ao => {
-            if let Some(ao) = mesh.has_uvs.then_some(maps.ao.as_ref()).flatten() {
-                let surface =
-                    add_inspection_surface(world, ao.width, ao.height, grayscale_rgba(&ao.rgba));
-                (surface, surface.is_some(), [1.0; 3], Vec::new())
-            } else {
-                (Some(push_plain_surface(world, 1.0, 0.0)), false, [1.0; 3], Vec::new())
+            let Some(ao) = has_uvs.then_some(maps.ao.as_ref()).flatten() else {
+                return plain_surface(world, 1.0, 0.0, [1.0; 3], VertexColorSource::None);
+            };
+            let index = add_inspection_surface(world, ao.width, ao.height, grayscale_rgba(&ao.rgba));
+            CachedSurface {
+                index,
+                textured: index.is_some(),
+                flat_color: [1.0; 3],
+                color_source: VertexColorSource::None,
             }
         }
         ViewChannel::Roughness => {
             let flat_r = srgb_to_linear(state.material.roughness.clamp(0.0, 1.0));
-            if let Some(rough) = mesh.has_uvs.then_some(maps.roughness.as_ref()).flatten() {
-                let surface =
-                    add_inspection_surface(world, rough.width, rough.height, grayscale_rgba(&rough.rgba));
-                let textured = surface.is_some();
-                let color = if textured { [1.0; 3] } else { [flat_r; 3] };
-                (surface, textured, color, Vec::new())
-            } else {
-                (Some(push_plain_surface(world, 1.0, 0.0)), false, [flat_r; 3], Vec::new())
+            let Some(rough) = has_uvs.then_some(maps.roughness.as_ref()).flatten() else {
+                return plain_surface(world, 1.0, 0.0, [flat_r; 3], VertexColorSource::None);
+            };
+            let index = add_inspection_surface(world, rough.width, rough.height, grayscale_rgba(&rough.rgba));
+            let textured = index.is_some();
+            CachedSurface {
+                index,
+                textured,
+                flat_color: if textured { [1.0; 3] } else { [flat_r; 3] },
+                color_source: VertexColorSource::None,
             }
         }
     }
@@ -370,6 +527,11 @@ fn add_lit_pbr_surface(
         linear_to_srgb_u8(fallback_base[1]),
         linear_to_srgb_u8(fallback_base[2]),
     ];
+    let srgb_to_lin: [f32; 256] =
+        std::array::from_fn(|i| srgb_to_linear(f32::from(u8::try_from(i).unwrap_or(0)) / 255.0));
+    let lin_to_srgb: Vec<u8> = (0..=4096_u16)
+        .map(|i| linear_to_srgb_u8(f32::from(i) / 4096.0))
+        .collect();
     for y in 0..ch {
         for x in 0..cw {
             let dst = usize::try_from((y * cw + x) * 4).unwrap_or(0);
@@ -380,8 +542,8 @@ fn add_lit_pbr_surface(
             if let Some(ao) = &maps.ao {
                 let ao_val = f32::from(sample_nearest_r(ao, x, y, cw, ch)) / 255.0;
                 for channel in &mut rgb_srgb {
-                    let lin = srgb_to_linear(f32::from(*channel) / 255.0) * ao_val;
-                    *channel = linear_to_srgb_u8(lin);
+                    let lin = srgb_to_lin[usize::from(*channel)] * ao_val;
+                    *channel = lin_to_srgb[unit_to_lut_index(lin)];
                 }
             }
             color_rgba[dst] = rgb_srgb[0];
@@ -504,15 +666,15 @@ fn linear_to_srgb_u8(v: f32) -> u8 {
     quantize_u8(s)
 }
 
+fn unit_to_lut_index(v: f32) -> usize {
+    // Adding 2^23 aligns the significand to integer units with round-to-nearest-even.
+    let biased = v.clamp(0.0, 1.0) * 4096.0 + 8_388_608.0;
+    usize::try_from(biased.to_bits() & 0x1FFF).unwrap_or(4096).min(4096)
+}
+
 fn quantize_u8(s: f32) -> u8 {
-    let clamped = (s.clamp(0.0, 1.0) * 255.0 + 0.5).floor();
-    let mut best = 0_u8;
-    for byte in 0..=u8::MAX {
-        if f32::from(byte) <= clamped {
-            best = byte;
-        }
-    }
-    best
+    let biased = s.clamp(0.0, 1.0) * 255.0 + 8_388_608.0;
+    u8::try_from(biased.to_bits() & 0xFF).unwrap_or(255)
 }
 
 fn empty_inspection_world() -> World {
@@ -667,92 +829,134 @@ struct Triangulated {
     normals: Vec<[f32; 3]>,
     texcoords: Vec<[f32; 2]>,
     colors: Vec<[f32; 3]>,
-    has_uvs: bool,
+    joints: Vec<[u16; 4]>,
+    weights: Vec<[f32; 4]>,
 }
 
-fn triangulate_snapshot(snapshot: &MeshSnapshot, material: PreviewMaterial) -> Triangulated {
-    let face_normals = compute_face_normals(snapshot);
-    let vertex_faces = build_vertex_faces(snapshot, &face_normals);
-    let has_uvs = !snapshot.face_uvs.is_empty()
+fn snapshot_has_uvs(snapshot: &MeshSnapshot) -> bool {
+    !snapshot.face_uvs.is_empty()
         && snapshot.face_uvs.len() == snapshot.faces.len()
         && snapshot
             .faces
             .iter()
             .zip(&snapshot.face_uvs)
-            .all(|(face, uvs)| uvs.len() == face.len());
-    let has_colors = snapshot.face_colors.iter().any(Option::is_some);
-    let mut vertices = Vec::new();
-    let mut normals = Vec::new();
-    let mut texcoords = Vec::new();
-    let mut colors = Vec::new();
-    for (face_index, face) in snapshot.faces.iter().enumerate() {
-        if face.len() < 3 {
-            continue;
-        }
-        let points64: Option<Vec<[f64; 3]>> = face
-            .iter()
-            .map(|corner| {
-                let idx = usize::try_from(*corner).ok()?;
-                let p = snapshot.positions.get(idx)?;
-                Some([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
-            })
-            .collect();
-        let Some(points64) = points64 else { continue };
-        let face_normal = face_normals[face_index];
-        let corner_normals: Vec<[f32; 3]> = face
-            .iter()
-            .map(|corner| {
-                let idx = usize::try_from(*corner).unwrap_or(usize::MAX);
-                smooth_normal(&vertex_faces, idx, face_normal)
-            })
-            .collect();
-        let face_color = snapshot
-            .face_colors
-            .get(face_index)
-            .copied()
-            .flatten()
-            .unwrap_or(material.base);
-        let face_uvs = if has_uvs {
-            snapshot.face_uvs.get(face_index)
-        } else {
-            None
-        };
-        for [a, b, c] in genos_workbench::triangulate(&points64) {
-            let tri_pos = [a, b, c].map(|k| {
-                let idx = usize::try_from(face[k]).unwrap_or(0);
-                snapshot.positions[idx]
-            });
-            let edge1 = sub(tri_pos[1], tri_pos[0]);
-            let edge2 = sub(tri_pos[2], tri_pos[0]);
-            if length_sq(cross(edge1, edge2)) <= 1.0e-18 {
-                continue;
-            }
-            let shift_u = face_uvs.map_or(0.0, |uvs| {
-                let min_u = uvs[a][0].min(uvs[b][0]).min(uvs[c][0]);
-                if min_u < 0.0 { (-min_u).ceil() } else { 0.0 }
-            });
-            for (slot, k) in [a, b, c].into_iter().enumerate() {
-                vertices.push(tri_pos[slot]);
-                normals.push(corner_normals[k]);
-                if let Some(uvs) = face_uvs {
-                    texcoords.push([uvs[k][0] + shift_u, uvs[k][1]]);
-                }
-                if has_colors {
-                    colors.push(face_color);
-                }
-            }
-        }
+            .all(|(face, uvs)| uvs.len() == face.len())
+}
+
+fn push_tri(
+    out: &mut Triangulated,
+    tri_pos: [[f32; 3]; 3],
+    tri_norm: [[f32; 3]; 3],
+    tri_uv: Option<[[f32; 2]; 3]>,
+    face_color: Option<[f32; 3]>,
+    tri_skin: Option<[([u16; 4], [f32; 4]); 3]>,
+) {
+    let edge1 = sub(tri_pos[1], tri_pos[0]);
+    let edge2 = sub(tri_pos[2], tri_pos[0]);
+    if length_sq(cross(edge1, edge2)) <= 1.0e-18 {
+        return;
     }
-    Triangulated {
-        vertices,
-        normals,
-        texcoords,
-        colors,
-        has_uvs,
+    let shift_u = tri_uv.map_or(0.0, |uvs| {
+        let min_u = uvs[0][0].min(uvs[1][0]).min(uvs[2][0]);
+        if min_u < 0.0 { (-min_u).ceil() } else { 0.0 }
+    });
+    for slot in 0..3 {
+        out.vertices.push(tri_pos[slot]);
+        out.normals.push(tri_norm[slot]);
+        if let Some(uvs) = tri_uv {
+            out.texcoords.push([uvs[slot][0] + shift_u, uvs[slot][1]]);
+        }
+        if let Some(color) = face_color {
+            out.colors.push(color);
+        }
+        if let Some(skin) = tri_skin {
+            out.joints.push(skin[slot].0);
+            out.weights.push(skin[slot].1);
+        }
     }
 }
 
-fn compute_face_normals(snapshot: &MeshSnapshot) -> Vec<[f32; 3]> {
+fn skin_at(snapshot: &MeshSnapshot, idx: usize) -> ([u16; 4], [f32; 4]) {
+    snapshot.skin_influences.get(idx).copied().unwrap_or(([0; 4], [0.0; 4]))
+}
+
+fn triangulate_snapshot(
+    snapshot: &MeshSnapshot,
+    positions: &[[f32; 3]],
+    material: PreviewMaterial,
+    gpu_skinned: bool,
+) -> Triangulated {
+    let face_normals = compute_face_normals(snapshot, positions);
+    let vertex_faces = build_vertex_faces(snapshot, positions, &face_normals);
+    let has_uvs = snapshot_has_uvs(snapshot);
+    let has_colors = snapshot.face_colors.iter().any(Option::is_some);
+    let est = snapshot.faces.len().saturating_mul(6);
+    let mut out = Triangulated {
+        vertices: Vec::with_capacity(est),
+        normals: Vec::with_capacity(est),
+        texcoords: if has_uvs { Vec::with_capacity(est) } else { Vec::new() },
+        colors: if has_colors { Vec::with_capacity(est) } else { Vec::new() },
+        joints: if gpu_skinned { Vec::with_capacity(est) } else { Vec::new() },
+        weights: if gpu_skinned { Vec::with_capacity(est) } else { Vec::new() },
+    };
+    let mut poly_points: Vec<[f64; 3]> = Vec::new();
+    let mut poly_normals: Vec<[f32; 3]> = Vec::new();
+    for (face_index, face) in snapshot.faces.iter().enumerate() {
+        let len = face.len();
+        if len < 3 {
+            continue;
+        }
+        let face_normal = face_normals[face_index];
+        let face_color = has_colors.then(|| {
+            snapshot.face_colors.get(face_index).copied().flatten().unwrap_or(material.base)
+        });
+        let face_uvs = has_uvs.then(|| snapshot.face_uvs.get(face_index)).flatten();
+        if len == 3 || len == 4 {
+            let (mut pos_buf, mut norm_buf, mut idx_buf) = ([[0.0_f32; 3]; 4], [[0.0_f32; 3]; 4], [0_usize; 4]);
+            let valid = (0..len).all(|k| {
+                let Some((idx, &p)) = usize::try_from(face[k]).ok().and_then(|i| Some((i, positions.get(i)?))) else {
+                    return false;
+                };
+                idx_buf[k] = idx;
+                pos_buf[k] = p;
+                norm_buf[k] = smooth_normal(&vertex_faces, idx, face_normal);
+                true
+            });
+            if !valid {
+                continue;
+            }
+            let tris: &[[usize; 3]] = if len == 3 { &[[0, 1, 2]] } else { &[[0, 1, 2], [0, 2, 3]] };
+            for &[a, b, c] in tris {
+                let tri_uv = face_uvs.map(|uvs| [uvs[a], uvs[b], uvs[c]]);
+                let tri_skin = gpu_skinned.then(|| [skin_at(snapshot, idx_buf[a]), skin_at(snapshot, idx_buf[b]), skin_at(snapshot, idx_buf[c])]);
+                push_tri(&mut out, [pos_buf[a], pos_buf[b], pos_buf[c]], [norm_buf[a], norm_buf[b], norm_buf[c]], tri_uv, face_color, tri_skin);
+            }
+            continue;
+        }
+        poly_points.clear();
+        poly_normals.clear();
+        if face.iter().any(|&corner| {
+            let Some((idx, &p)) = usize::try_from(corner).ok().and_then(|i| Some((i, positions.get(i)?))) else {
+                return true;
+            };
+            poly_points.push([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+            poly_normals.push(smooth_normal(&vertex_faces, idx, face_normal));
+            false
+        }) {
+            continue;
+        }
+        for [a, b, c] in genos_workbench::triangulate(&poly_points) {
+            let tri_idx = [a, b, c].map(|k| usize::try_from(face[k]).unwrap_or(0));
+            let tri_pos = tri_idx.map(|i| positions[i]);
+            let tri_uv = face_uvs.map(|uvs| [uvs[a], uvs[b], uvs[c]]);
+            let tri_skin = gpu_skinned.then(|| tri_idx.map(|i| skin_at(snapshot, i)));
+            push_tri(&mut out, tri_pos, [poly_normals[a], poly_normals[b], poly_normals[c]], tri_uv, face_color, tri_skin);
+        }
+    }
+    out
+}
+
+fn compute_face_normals(snapshot: &MeshSnapshot, positions: &[[f32; 3]]) -> Vec<[f32; 3]> {
     snapshot
         .faces
         .iter()
@@ -769,7 +973,7 @@ fn compute_face_normals(snapshot: &MeshSnapshot) -> Vec<[f32; 3]> {
                 ) else {
                     return [0.0, 1.0, 0.0];
                 };
-                let (Some(a), Some(b)) = (snapshot.positions.get(ai), snapshot.positions.get(bi))
+                let (Some(a), Some(b)) = (positions.get(ai), positions.get(bi))
                 else {
                     return [0.0, 1.0, 0.0];
                 };
@@ -784,9 +988,10 @@ fn compute_face_normals(snapshot: &MeshSnapshot) -> Vec<[f32; 3]> {
 
 fn build_vertex_faces(
     snapshot: &MeshSnapshot,
+    positions: &[[f32; 3]],
     face_normals: &[[f32; 3]],
 ) -> Vec<Vec<([f32; 3], f32)>> {
-    let mut table = vec![Vec::new(); snapshot.positions.len()];
+    let mut table = vec![Vec::new(); positions.len()];
     for (face_index, face) in snapshot.faces.iter().enumerate() {
         let count = face.len();
         if count < 3 {
@@ -802,9 +1007,9 @@ fn build_vertex_faces(
                 continue;
             };
             let (Some(prev), Some(curr), Some(next)) = (
-                snapshot.positions.get(pi),
-                snapshot.positions.get(ci),
-                snapshot.positions.get(ni),
+                positions.get(pi),
+                positions.get(ci),
+                positions.get(ni),
             ) else {
                 continue;
             };
@@ -926,7 +1131,7 @@ mod tests {
     #[test]
     fn cube_keeps_hard_edges_while_gentle_bend_blends_smooth_normals() {
         let cube = unit_cube();
-        let tri = triangulate_snapshot(&cube, PreviewMaterial::default());
+        let tri = triangulate_snapshot(&cube, &cube.positions, PreviewMaterial::default(), false);
         assert_eq!(tri.vertices.len(), 36);
         assert_eq!(tri.normals.len(), 36);
         for n in &tri.normals[..6] {
@@ -944,7 +1149,7 @@ mod tests {
             faces: vec![vec![0, 3, 4, 1], vec![1, 4, 5, 2]],
             ..MeshSnapshot::default()
         };
-        let smooth = triangulate_snapshot(&bent, PreviewMaterial::default());
+        let smooth = triangulate_snapshot(&bent, &bent.positions, PreviewMaterial::default(), false);
         let shared = smooth
             .vertices
             .iter()
@@ -972,6 +1177,8 @@ mod tests {
         let state = ViewerState {
             doc: "cube",
             look: 1,
+            topology: 1,
+            rest_positions: &snapshot.positions,
             snapshot: &snapshot,
             camera: OrbitCamera::new(),
             solid: true,
@@ -1038,6 +1245,8 @@ mod tests {
         let state = ViewerState {
             doc: "hero",
             look: 1,
+            topology: 1,
+            rest_positions: &snapshot.positions,
             snapshot: &snapshot,
             camera: OrbitCamera::new(),
             solid: true,
@@ -1096,6 +1305,8 @@ mod tests {
         vw.sync(&ViewerState {
             doc: "rough-only",
             look: 2,
+            topology: 1,
+            rest_positions: &rough_only.positions,
             snapshot: &rough_only,
             camera: OrbitCamera::new(),
             solid: true,
@@ -1113,5 +1324,102 @@ mod tests {
         assert_eq!(&vw.world().normal_atlas.rgba[..4], &[128, 128, 255, 110]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pose_tick_updates_geometry_without_rebuilding_pbr_atlases() {
+        let mut snap = unit_cube();
+        snap.face_uvs = vec![vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]; 6];
+        snap.roughness_map = Some(std::sync::Arc::new(SnapshotTexture {
+            path: String::new(),
+            width: 2,
+            height: 2,
+            rgba: [110, 110, 110, 255].repeat(4),
+        }));
+        let mut vw = ViewerWorld::new();
+        vw.sync(&ViewerState {
+            doc: "anim-cube",
+            look: 1,
+            topology: 1,
+            rest_positions: &snap.positions,
+            snapshot: &snap,
+            camera: OrbitCamera::new(),
+            solid: true,
+            material: PreviewMaterial::default(),
+            channel: ViewChannel::Lit,
+        });
+        let prev_color_key = vw.world().color_atlas.key;
+        let prev_normal_key = vw.world().normal_atlas.key;
+        let mut posed = snap.clone();
+        posed.positions[0][1] += 0.5;
+        vw.sync(&ViewerState {
+            doc: "anim-cube",
+            look: 2,
+            topology: 1,
+            rest_positions: &snap.positions,
+            snapshot: &posed,
+            camera: OrbitCamera::new(),
+            solid: true,
+            material: PreviewMaterial::default(),
+            channel: ViewChannel::Lit,
+        });
+        assert_eq!(vw.world().color_atlas.key, prev_color_key);
+        assert_eq!(vw.world().normal_atlas.key, prev_normal_key);
+        let DrawKind::Mesh { vertices, .. } = &vw.world().objects[1].kind else {
+            panic!("expected posed mesh draw");
+        };
+        assert!(vertices.iter().any(|v| (v[1] - 0.5).abs() < 1e-5));
+    }
+
+    #[test]
+    fn skinned_pose_tick_updates_only_bone_palette_and_keeps_vertices_resident() {
+        let mut snap = unit_cube();
+        snap.bones.push(genos_scene::SnapshotBone {
+            name: "root".into(),
+            head: [0.0, 0.0, 0.0],
+            tail: Some([0.0, 1.0, 0.0]),
+            parent: None,
+        });
+        snap.skin_influences = vec![([0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]); snap.positions.len()];
+        let rest = snap.positions.clone();
+        let mut vw = ViewerWorld::new();
+        vw.sync(&ViewerState {
+            doc: "skinned-cube",
+            look: 1,
+            topology: 1,
+            rest_positions: &rest,
+            snapshot: &snap,
+            camera: OrbitCamera::new(),
+            solid: true,
+            material: PreviewMaterial::default(),
+            channel: ViewChannel::Lit,
+        });
+        let DrawKind::SkinnedMesh { vertices, skin, .. } = &vw.world().objects[1].kind else {
+            panic!("expected GPU-skinned draw");
+        };
+        assert_eq!(*skin, 0);
+        let verts_ptr = vertices.as_ptr();
+        assert_eq!(vw.world().skins[0], vec![BoneDualQuat::IDENTITY]);
+
+        // Advance clip pose (look changes, topology stays 1): vertices buffer pointer must stay
+        // identical (zero re-triangulation) while world.skins[0] gets the new dual quaternion.
+        let moved_dq = [[0.0, 0.0, 0.0, 1.0], [0.0, 0.5, 0.0, 0.0]];
+        snap.bone_dual_quats = vec![moved_dq];
+        vw.sync(&ViewerState {
+            doc: "skinned-cube",
+            look: 2,
+            topology: 1,
+            rest_positions: &rest,
+            snapshot: &snap,
+            camera: OrbitCamera::new(),
+            solid: true,
+            material: PreviewMaterial::default(),
+            channel: ViewChannel::Lit,
+        });
+        let DrawKind::SkinnedMesh { vertices: after_verts, .. } = &vw.world().objects[1].kind else {
+            panic!("expected GPU-skinned draw");
+        };
+        assert_eq!(after_verts.as_ptr(), verts_ptr, "bind-pose vertex buffer must stay resident");
+        assert_eq!(vw.world().skins[0][0].dual, [0.0, 0.5, 0.0, 0.0]);
     }
 }

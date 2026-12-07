@@ -143,6 +143,10 @@ fn add(snapshot: &mut MeshSnapshot, model: &Model, seams: &[[u64; 2]]) -> BTreeM
         at.insert(*id, index(snapshot.positions.len()));
         snapshot.positions.push(narrow(*point));
         snapshot.weights.push(None);
+        snapshot.skin_influences.push(([0; 4], [0.0; 4]));
+    }
+    if !model.correctives.is_empty() {
+        snapshot.has_correctives = true;
     }
     for (face_id, corners) in &model.faces {
         let face: Vec<u32> = corners.iter().filter_map(|id| at.get(id).copied()).collect();
@@ -165,17 +169,40 @@ fn add(snapshot: &mut MeshSnapshot, model: &Model, seams: &[[u64; 2]]) -> BTreeM
             .map(|found| index(first_bone + found));
         snapshot.bones.push(SnapshotBone { name: bone.name.clone(), head: narrow(bone.position), tail: bone.tail.map(narrow), parent });
     }
+    let bone_idx: BTreeMap<&str, usize> = model
+        .bones
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.name.as_str(), first_bone + i))
+        .collect();
     for (vertex, influences) in &model.weights {
         let Some(slot) = at.get(vertex).map(|found| *found as usize).filter(|found| *found >= base) else {
             continue;
         };
-        let heaviest = influences
+        let mut sorted: Vec<(usize, f64)> = influences
             .iter()
-            .filter_map(|item| model.bones.iter().position(|bone| bone.name == item.bone).map(|found| (found, item.weight)))
-            .max_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((found, weight)) = heaviest {
-            snapshot.weights[slot] = Some((index(first_bone + found), narrow_one(weight)));
+            .filter_map(|item| bone_idx.get(item.bone.as_str()).map(|&found| (found, item.weight)))
+            .filter(|(_, w)| *w > 0.0)
+            .collect();
+        sorted.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        if let Some(&(found, weight)) = sorted.first() {
+            snapshot.weights[slot] = Some((index(found), narrow_one(weight)));
         }
+        let mut joints = [0_u16; 4];
+        let mut weights = [0.0_f32; 4];
+        let mut sum = 0.0_f64;
+        for (k, &(found, w)) in sorted.iter().take(4).enumerate() {
+            joints[k] = u16::try_from(found).unwrap_or(u16::MAX);
+            weights[k] = narrow_one(w);
+            sum += w;
+        }
+        if sum > 1e-9 {
+            let inv = narrow_one(1.0 / sum);
+            for w in &mut weights {
+                *w *= inv;
+            }
+        }
+        snapshot.skin_influences[slot] = (joints, weights);
     }
     placed
 }
@@ -426,6 +453,30 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
     let native = lock(&NATIVE);
     let store = native.as_ref().filter(|store| store.holds(name)).ok_or_else(|| format!("{name} is not an open native mesh: only those play clips"))?;
     let mesh = store.value(name)?;
+    if mesh.model.correctives.is_empty() && !mesh.model.bones.is_empty() {
+        let palette = mesh.sample_clip_palette(clip, f64::from(time), true)?;
+        let bone_dual_quats = palette
+            .dual_quats
+            .into_iter()
+            .map(|[r, d]| [r.map(narrow_one), d.map(narrow_one)])
+            .collect();
+        let bones = mesh
+            .model
+            .bones
+            .iter()
+            .map(|bone| {
+                let at = palette.bones.get(&bone.name);
+                let parent = bone.parent.as_ref().and_then(|p| mesh.model.bones.iter().position(|other| &other.name == p)).map(index);
+                SnapshotBone {
+                    name: bone.name.clone(),
+                    head: narrow(at.map_or(bone.position, |b| b.position)),
+                    tail: at.map_or(bone.tail, |b| b.tail).map(narrow),
+                    parent,
+                }
+            })
+            .collect();
+        return Ok(SnapshotPose { positions: Vec::new(), bones, bone_dual_quats });
+    }
     let posed = mesh.sample_clip(clip, f64::from(time), true)?;
     let positions = mesh.model.vertices.iter().map(|(id, rest)| narrow(posed.vertices.get(id).copied().unwrap_or(*rest))).collect();
     let bones = mesh
@@ -443,7 +494,7 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
             }
         })
         .collect();
-    Ok(SnapshotPose { positions, bones })
+    Ok(SnapshotPose { positions, bones, bone_dual_quats: Vec::new() })
 }
 
 /// Where saved mesh documents are looked for, under the repository root.

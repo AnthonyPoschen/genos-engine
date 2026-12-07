@@ -102,6 +102,11 @@ impl ViewChannel {
 pub struct ViewerState<'a> {
     pub doc: &'a str,
     pub look: u64,
+    /// Increments only when the visible topology or bind-pose vertices change
+    /// (slot toggles, document edits), not on GPU-skinned pose ticks.
+    pub topology: u64,
+    /// Unmodified bind-pose positions matching `snapshot.faces` for GPU skinning.
+    pub rest_positions: &'a [[f32; 3]],
     pub snapshot: &'a MeshSnapshot,
     pub camera: OrbitCamera,
     pub solid: bool,
@@ -146,6 +151,10 @@ pub(super) struct Viewer {
     pub files: Vec<String>,
     /// Counts every change to what is shown, so the fill knows to draw again.
     pub(super) look: u64,
+    /// Counts changes to visible topology or bind-pose geometry (not pose-only ticks).
+    pub(super) topology: u64,
+    /// Value of `look` for which `shown.positions` has been CPU-skinned.
+    pub(super) cpu_skinned_look: u64,
     pub camera: OrbitCamera,
     /// Half the diagonal of the mesh's box: the zoom keeps to a multiple of it.
     pub radius: f32,
@@ -228,6 +237,8 @@ impl Viewer {
             scroll: 0,
             files: Vec::new(),
             look: 0,
+            topology: 0,
+            cpu_skinned_look: 0,
             camera: OrbitCamera { target: super::Vec3::new(0.0, 0.0, 0.0), yaw: 0.7, pitch: -0.45, distance: 3.0 },
             radius: 1.0,
             overlays: Overlays { wire: false, bones: true, weights: false, seams: false },
@@ -524,6 +535,8 @@ impl Editor {
         Some(ViewerState {
             doc: &viewer.doc,
             look: viewer.look,
+            topology: viewer.topology,
+            rest_positions: &viewer.snapshot.positions,
             snapshot: &viewer.shown,
             camera: viewer.camera,
             solid: viewer.solid,

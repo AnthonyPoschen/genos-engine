@@ -290,6 +290,7 @@ fn reflection_shaders(out: &std::path::Path) -> Vec<(&'static str, PathBuf)> {
 fn rerun_shader_pieces() {
     for piece in [
         "cone_common.glsl",
+        "skin_dqs.glsl",
         "cone_gather.glsl",
         "cone_specular.glsl",
         "lighting_common.glsl",

@@ -89,7 +89,52 @@ impl Viewer {
         let pose = self.clip.as_ref().and(self.pose.as_ref());
         self.shown = self.snapshot.shown(keep, pose);
         self.edges = self.shown.edges();
+        self.topology += 1;
         self.look += 1;
+        self.cpu_skinned_look = if self.shown.bone_dual_quats.is_empty() { self.look } else { 0 };
+    }
+
+    /// Update only the posed bone palette (and optional CPU positions) on the
+    /// already-filtered mesh, keeping topology (`faces`, `face_uvs`, `edges`)
+    /// and GPU vertex buffers intact during clip playback.
+    pub(super) fn apply_pose(&mut self) {
+        let pose = self.clip.as_ref().and(self.pose.as_ref());
+        if let Some(pose) = pose {
+            if pose.bones.len() == self.shown.bones.len() {
+                self.shown.bones.clone_from(&pose.bones);
+            }
+            if pose.bone_dual_quats.len() == self.shown.bones.len() && !pose.bone_dual_quats.is_empty() {
+                self.shown.bone_dual_quats.clone_from(&pose.bone_dual_quats);
+            } else {
+                self.shown.bone_dual_quats.clear();
+                if pose.positions.len() == self.shown.positions.len() {
+                    self.shown.positions.clone_from(&pose.positions);
+                }
+            }
+        } else {
+            self.shown.bone_dual_quats.clear();
+            self.shown.positions.clone_from(&self.snapshot.positions);
+            self.shown.bones.clone_from(&self.snapshot.bones);
+        }
+        self.look += 1;
+        if self.shown.bone_dual_quats.is_empty() {
+            self.cpu_skinned_look = self.look;
+        }
+    }
+
+    /// Lazily evaluate CPU DQS into `shown.positions` when a CPU overlay (`wire`,
+    /// `weights`, `seams`) or software fallback needs posed vertices.
+    pub(super) fn ensure_cpu_positions(&mut self) {
+        if self.cpu_skinned_look == self.look || self.shown.bone_dual_quats.is_empty() {
+            return;
+        }
+        MeshSnapshot::skin_positions_cpu(
+            &self.snapshot.positions,
+            &self.snapshot.skin_influences,
+            &self.shown.bone_dual_quats,
+            &mut self.shown.positions,
+        );
+        self.cpu_skinned_look = self.look;
     }
 
     /// The alternative slot `name` shows.
@@ -278,12 +323,12 @@ impl Editor {
                 Ok(pose) => viewer.pose = Some(pose),
                 Err(err) => {
                     viewer.playing = false;
-                    viewer.reshow();
+                    viewer.apply_pose();
                     return Err(err);
                 }
             }
         }
-        viewer.reshow();
+        viewer.apply_pose();
         Ok(())
     }
 
