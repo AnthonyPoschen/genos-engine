@@ -396,6 +396,8 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
                     "inner",
                     "outer",
                     "face",
+                    "body",
+                    "separate",
                 ],
             )?;
             evaluate_command(mesh, command)?

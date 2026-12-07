@@ -1395,7 +1395,138 @@ pub(super) fn evaluate_command(mesh: &Mesh, command: &Value) -> Result<Value, St
     if let Some(name) = face {
         options.face_vertices = Some(mesh.part_vertices(name, true)?.into_iter().collect());
     }
-    Ok(genos_meshcheck::evaluate(&mesh.model, &options).to_json())
+    let mut out = genos_meshcheck::evaluate(&mesh.model, &options).to_json();
+    if command.get("separate").is_some() && command.get("body").is_none() {
+        return Err("separate needs body".into());
+    }
+    if let Some(body_name) = command.get("body").and_then(Value::as_str) {
+        let (body_json, body_failures) = evaluate_body(mesh, body_name, command.get("separate"))?;
+        if let Value::Object(pairs) = &mut out {
+            if !body_failures.is_empty() {
+                for (k, v) in pairs.iter_mut() {
+                    if k == "ok" {
+                        *v = Value::Bool(false);
+                    } else if k == "failures" {
+                        if let Value::Array(list) = v {
+                            list.extend(body_failures.iter().map(|f| string(f.clone())));
+                        }
+                    }
+                }
+            }
+            pairs.push(("body".to_owned(), body_json));
+        }
+    } else if command.get("body").is_some() {
+        return Err("body is a part name".into());
+    }
+    Ok(out)
+}
+
+/// Bare-body skin gate for `evaluate`: checks that the body skin (excluding
+/// named `separate` parts such as eyeballs or hair) is one continuous island
+/// free of degenerate faces, folds, and excessive slivers.
+fn evaluate_body(
+    mesh: &Mesh,
+    body_name: &str,
+    separate: Option<&Value>,
+) -> Result<(Value, Vec<String>), String> {
+    let mut skin_verts = mesh.part_vertices(body_name, true)?;
+    if let Some(sep) = separate {
+        let items = sep.as_array().ok_or("separate is a list of part names")?;
+        for item in items {
+            let name = item.as_str().ok_or("each separate entry is a part name")?;
+            for v in mesh.part_vertices(name, true)? {
+                skin_verts.remove(&v);
+            }
+        }
+    }
+    let skin_faces: Vec<u64> = mesh
+        .model
+        .faces
+        .iter()
+        .filter(|(_, corners)| corners.iter().all(|v| skin_verts.contains(v)))
+        .map(|(f, _)| *f)
+        .collect();
+    let islands = if skin_faces.is_empty() {
+        Vec::new()
+    } else {
+        mesh.islands(&skin_faces)?
+    };
+    let junk = if skin_verts.is_empty() {
+        crate::junk::JunkReport::default()
+    } else {
+        mesh.junk_report(&skin_verts, 10.0, 100.0, 10, true)?
+    };
+    let mut failures = Vec::new();
+    if skin_faces.is_empty() {
+        failures.push(format!("body: part {body_name} has no skin faces"));
+    } else {
+        if islands.len() > 1 {
+            failures.push(format!(
+                "body: {body_name} has {} disconnected skin islands (expected 1 continuous shell; fuse primitives with voxel_remesh union + retopo or join with loop_bridge)",
+                islands.len()
+            ));
+        }
+        if junk.degenerate > 0 {
+            failures.push(format!(
+                "body: {body_name} has {} degenerate faces",
+                junk.degenerate
+            ));
+        }
+        if junk.folds > 0 {
+            let worst = junk
+                .worst
+                .iter()
+                .find(|j| j.kind == "fold")
+                .map_or(0.0, |j| j.deg);
+            failures.push(format!(
+                "body: {body_name} has {} folded edges over 100 deg (worst {worst:.1} deg)",
+                junk.folds
+            ));
+        }
+        if junk.slivers.saturating_mul(50) > skin_faces.len() {
+            let pct = f64::from(u32::try_from(junk.slivers).unwrap_or(u32::MAX)) * 100.0
+                / f64::from(u32::try_from(skin_faces.len()).unwrap_or(u32::MAX).max(1));
+            failures.push(format!(
+                "body: {body_name} has {} sliver faces ({pct:.1}%, limit 2.0%)",
+                junk.slivers
+            ));
+        }
+    }
+    let sliver_fraction = if skin_faces.is_empty() {
+        0.0
+    } else {
+        f64::from(u32::try_from(junk.slivers).unwrap_or(u32::MAX))
+            / f64::from(u32::try_from(skin_faces.len()).unwrap_or(u32::MAX).max(1))
+    };
+    let island_sizes = array(islands.iter().map(|i| size(i.len())).collect());
+    let worst_json = array(
+        junk.worst
+            .iter()
+            .map(|j| {
+                object([
+                    ("kind", string(j.kind)),
+                    ("face", id(j.face)),
+                    ("at", array(j.at.iter().map(|x| float(*x)).collect())),
+                    ("deg", float(j.deg)),
+                ])
+            })
+            .collect(),
+    );
+    let body_json = object([
+        ("part", string(body_name)),
+        ("faces", size(skin_faces.len())),
+        ("skin_islands", size(islands.len())),
+        ("island_sizes", island_sizes),
+        ("degenerate", size(junk.degenerate)),
+        ("folds", size(junk.folds)),
+        ("slivers", size(junk.slivers)),
+        ("sliver_fraction", float(sliver_fraction)),
+        ("references", size(mesh.references.len())),
+        ("regions", size(mesh.regions.len())),
+        ("part_seams", size(mesh.part_seams.len())),
+        ("worst", worst_json),
+    ]);
+    Ok((body_json, failures))
 }
 
 /// `loop_to_outline`: lay the one selected closed boundary loop onto an

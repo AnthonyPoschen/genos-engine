@@ -1562,11 +1562,12 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 command,
                 &[
                     "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
-                    "normals", "radius", "light", "shading", "curvature_range", "light_dir", "wire", "groups", "clip", "time",
+                    "normals", "radius", "light", "shading", "curvature_range", "light_dir",
+                    "wire", "groups", "clip", "time", "part", "hide_slots",
                 ],
             )?;
-            let posed = posed_copy(mesh, command)?;
-            let mesh: &Mesh = posed.as_ref().unwrap_or(mesh);
+            let view = view_copy(mesh, command)?;
+            let mesh: &Mesh = view.as_ref().unwrap_or(mesh);
             let yaw = number(command, "yaw", 0.0)?;
             let pitch = number(command, "pitch", 0.0)?;
             // A radius alone frames a close-up around center: it used to be
@@ -1757,6 +1758,73 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
         _ => return Ok(None),
     };
     Ok(Some(reply))
+}
+
+/// Copy posed by `clip`/`time` and filtered by `part` and/or `hide_slots`, so
+/// a render can inspect the bare body or one layer without editing the mesh.
+fn view_copy(mesh: &Mesh, command: &Value) -> Result<Option<Mesh>, String> {
+    let posed = posed_copy(mesh, command)?;
+    let has_part = command.get("part").is_some();
+    let has_hide = command.get("hide_slots").is_some();
+    if !has_part && !has_hide {
+        return Ok(posed);
+    }
+    let mut copy = posed.unwrap_or_else(|| mesh.clone());
+    let keep: Option<std::collections::BTreeSet<u64>> = match command.get("part") {
+        None => None,
+        Some(Value::String(name)) => Some(copy.part_vertices(name, true)?),
+        Some(Value::Array(items)) => {
+            let mut set = std::collections::BTreeSet::new();
+            for item in items {
+                let name = item.as_str().ok_or("part is a part name or a list of part names")?;
+                set.extend(copy.part_vertices(name, true)?);
+            }
+            Some(set)
+        }
+        Some(_) => return Err("part is a part name or a list of part names".into()),
+    };
+    let mut hide = std::collections::BTreeSet::new();
+    if let Some(slots) = command.get("hide_slots") {
+        let items = slots
+            .as_array()
+            .ok_or("hide_slots is a list of slot names")?;
+        for item in items {
+            let slot_name = item.as_str().ok_or("each hide_slots entry is a slot name")?;
+            let slot = copy
+                .slots
+                .get(slot_name)
+                .ok_or_else(|| format!("no slot {slot_name}"))?
+                .clone();
+            for alt in &slot.alternatives {
+                if let Ok(verts) = copy.part_vertices(alt, true) {
+                    hide.extend(verts);
+                }
+            }
+            if let Some(active) = &slot.active {
+                if let Ok(verts) = copy.part_vertices(active, true) {
+                    hide.extend(verts);
+                }
+            }
+        }
+    }
+    copy.model.faces.retain(|_, corners| {
+        let in_keep = keep
+            .as_ref()
+            .is_none_or(|set| corners.iter().all(|v| set.contains(v)));
+        let in_hide = !hide.is_empty() && corners.iter().all(|v| hide.contains(v));
+        in_keep && !in_hide
+    });
+    if copy.model.faces.is_empty() {
+        return Err("nothing visible after part / hide_slots filter".into());
+    }
+    let used: std::collections::BTreeSet<u64> = copy
+        .model
+        .faces
+        .values()
+        .flat_map(|corners| corners.iter().copied())
+        .collect();
+    copy.model.vertices.retain(|v, _| used.contains(v));
+    Ok(Some(copy))
 }
 
 /// With `clip` (and `time` in seconds, looping), a copy of the mesh posed
