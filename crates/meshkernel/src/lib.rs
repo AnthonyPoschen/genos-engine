@@ -51,6 +51,7 @@ pub mod edge_snap;
 pub mod feature_lines;
 pub mod outer_skin;
 pub mod bitmap_font;
+mod bone_heat;
 pub mod band_smooth;
 pub mod biharmonic;
 pub mod conform_warp;
@@ -347,6 +348,9 @@ impl Mesh {
 
     pub(crate) fn forget_vertex(&mut self, id: u64) {
         self.model.weights.remove(&id);
+        for shape in &mut self.model.correctives {
+            shape.deltas.remove(&id);
+        }
         for object in self.model.objects.values_mut() {
             object.vertices.retain(|v| *v != id);
         }

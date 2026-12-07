@@ -197,6 +197,25 @@ pub(crate) fn pose(p: &skin::Pose) -> Value {
                 ])
             }),
         ),
+        (
+            "joint_volume",
+            array(
+                p.joint_volume
+                    .iter()
+                    .map(|j| {
+                        object([
+                            ("bone", string(j.bone.clone())),
+                            ("volume_retention", float(j.volume_retention)),
+                            (
+                                "twist_retention",
+                                j.twist_retention.map_or(Value::Null, float),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("joint_loops", joint_loops(&p.joint_loops)),
         ("over_limit_vertices", ids(&p.over_limit_vertices)),
         (
             "hint",
@@ -205,6 +224,20 @@ pub(crate) fn pose(p: &skin::Pose) -> Value {
                 .map_or(Value::Null, |hint| string(hint.clone())),
         ),
     ])
+}
+
+pub(crate) fn joint_loops(list: &[skin::JointLoop]) -> Value {
+    array(
+        list.iter()
+            .map(|j| {
+                object([
+                    ("bone", string(j.bone.clone())),
+                    ("loops", num(j.loops)),
+                    ("adequate", crate_bool(j.adequate)),
+                ])
+            })
+            .collect(),
+    )
 }
 
 pub(crate) fn budget(b: &budget::Budget) -> Value {
