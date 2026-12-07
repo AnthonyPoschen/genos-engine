@@ -1,6 +1,8 @@
 //! Part hierarchy: nest, summarise, target an edit, keep membership across
 //! topology edits, and propagate to a mirror.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::{starting_mesh, Documents};
 use genos_meshkernel::primitives;
@@ -385,8 +387,7 @@ fn render_view_filters_by_part_and_hide_slots_without_mutating_the_document() {
     assert!(run(&mut docs, "char", r#"{"command":"set_slot","name":"coat","order":1,"alternatives":["coat"]}"#).is_ok());
     let rev_before = docs.revision("char");
 
-    let dir = std::env::temp_dir().join(format!("genos-render-filter-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
+    let dir = common::unique_temp_dir();
     let full_png = dir.join("full.png");
     let part_png = dir.join("part.png");
     let hide_png = dir.join("hide.png");
