@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use genos_json::{encode, object, parse, Value};
-use genos_meshcheck::model::{Bone, Influence, Object};
+use genos_meshcheck::model::{Bone, CorrectiveShape, Influence, Object};
 use genos_meshcheck::Model;
 
 use crate::checkpoint::Checkpoint;
@@ -251,6 +251,7 @@ fn write_model(out: &mut Vec<u8>, m: &Model) {
         write_opt_str(out, bone.parent.as_deref());
         write_vec3(out, bone.position);
         write_opt_vec3(out, bone.tail);
+        write_f64(out, bone.dqs_blend);
     }
 
     let mut bone_names: Vec<&str> = Vec::new();
@@ -278,6 +279,22 @@ fn write_model(out: &mut Vec<u8>, m: &Model) {
             let idx = bone_index.get(inf.bone.as_str()).copied().unwrap_or(0);
             write_var_u64(out, idx);
             write_f64(out, inf.weight);
+        }
+    }
+
+    write_len(out, m.correctives.len());
+    for shape in &m.correctives {
+        write_str(out, &shape.name);
+        write_str(out, &shape.bone);
+        write_vec3(out, shape.axis);
+        write_f64(out, shape.trigger_deg);
+        write_f64(out, shape.falloff_deg);
+        write_len(out, shape.deltas.len());
+        let mut prev_v = 0_u64;
+        for (&vert_id, &delta) in &shape.deltas {
+            write_var_u64(out, vert_id.saturating_sub(prev_v));
+            prev_v = vert_id;
+            write_vec3(out, delta);
         }
     }
 }
@@ -748,6 +765,7 @@ impl<'a> Reader<'a> {
                 parent: self.read_opt_str()?,
                 position: self.read_vec3()?,
                 tail: self.read_opt_vec3()?,
+                dqs_blend: self.read_f64()?.clamp(0.0, 1.0),
             });
         }
 
@@ -777,6 +795,35 @@ impl<'a> Reader<'a> {
                 influences.push(Influence { bone, weight });
             }
             model.weights.insert(vert_id, influences);
+        }
+
+        let corrective_count = self.read_len()?;
+        model.correctives.reserve(corrective_count.min(self.remaining()));
+        for _ in 0..corrective_count {
+            let name = self.read_str()?;
+            let bone = self.read_str()?;
+            let axis = self.read_vec3()?;
+            let trigger_deg = self.read_f64()?;
+            let falloff_deg = self.read_f64()?;
+            let delta_count = self.read_len()?;
+            let mut deltas = BTreeMap::new();
+            let mut prev_v = 0_u64;
+            for _ in 0..delta_count {
+                let dv = self.read_var_u64()?;
+                let vert_id = prev_v
+                    .checked_add(dv)
+                    .ok_or("gmesh corrective vert id overflow")?;
+                prev_v = vert_id;
+                deltas.insert(vert_id, self.read_vec3()?);
+            }
+            model.correctives.push(CorrectiveShape {
+                name,
+                bone,
+                axis,
+                trigger_deg,
+                falloff_deg,
+                deltas,
+            });
         }
 
         Ok(model)
