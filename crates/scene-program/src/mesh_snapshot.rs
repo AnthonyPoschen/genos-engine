@@ -21,6 +21,42 @@ use crate::mesh_documents::tools::{ASSETS, NATIVE, OPEN};
 
 static OPENED_FILES: std::sync::Mutex<BTreeMap<String, PathBuf>> = std::sync::Mutex::new(BTreeMap::new());
 
+/// One document revision's rig and clip-set clips, for playing a clip the
+/// document does not hold itself. Rebuilt when the document or its revision changes.
+/// Rest translations, rotations and scales per runtime slot, as `PoseSource` reads them.
+type Rest = (Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<[f32; 3]>);
+
+struct Shared {
+    name: String,
+    revision: u64,
+    rig: crate::rig_bridge::Rig,
+    clips: Vec<genos_load::Clip>,
+    /// The document's own clips then its clip sets' (own first wins a name), for the animator.
+    all: Vec<genos_load::Clip>,
+    rest: Rest,
+    animator: Option<Result<(genos_scene::animator::Animator, u32), String>>,
+}
+
+static SHARED: std::sync::Mutex<BTreeMap<String, Shared>> = std::sync::Mutex::new(BTreeMap::new());
+/// Animator parameters set over MCP, by document; kept across rebuilds.
+static ANIM_PARAMS: std::sync::Mutex<BTreeMap<String, BTreeMap<String, f32>>> = std::sync::Mutex::new(BTreeMap::new());
+/// The viewer's test ground per document (animation plan stage 6): kind and its sizes.
+static ANIM_GROUND: std::sync::Mutex<BTreeMap<String, (String, f32, f32)>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// The test ground: `flat`; `slope` rising forward (+z) by `a` degrees;
+/// `step` of height `a` under the left side (+x); `stairs` of rise `a` and run `b` going forward.
+fn test_ground(kind: &str, a: f32, b: f32) -> Option<genos_scene::animator::Ground> {
+    match kind {
+        "slope" => Some(std::sync::Arc::new(move |_x: f32, z: f32| Some(z * a.to_radians().tan()))),
+        "step" => Some(std::sync::Arc::new(move |x: f32, _z: f32| Some(if x > 0.0 { a } else { 0.0 }))),
+        "stairs" if b > 0.0 => Some(std::sync::Arc::new(move |_x: f32, z: f32| Some((z / b).floor().max(0.0) * a))),
+        _ => None,
+    }
+}
+
+/// The clip name the viewer lists for a document's animator (`.anim`).
+pub const ANIMATOR_CLIP: &str = "animator";
+
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -265,6 +301,15 @@ fn dress(
         .into_iter()
         .map(|clip| SnapshotClip { name: clip.name.clone(), duration: narrow_one(clip.duration) })
         .collect();
+    if mesh.links.anim.is_some() {
+        snapshot.clips.insert(0, SnapshotClip { name: ANIMATOR_CLIP.to_owned(), duration: 0.0 });
+    }
+    // The clip sets the document opts in to play too; its own clip wins a name.
+    for (_, clip) in crate::rig_bridge::shared_clips(mesh, &genos_scene_lib::repo_root()).0 {
+        if !snapshot.clips.iter().any(|c| c.name == clip.name) {
+            snapshot.clips.push(SnapshotClip { name: clip.name.clone(), duration: narrow_one(clip.duration) });
+        }
+    }
     let mut made: Vec<_> = mesh.checkpoints.iter().collect();
     made.sort_by_key(|(_, point)| point.order);
     snapshot.checkpoints = made
@@ -446,6 +491,181 @@ fn halve(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// The document's animator, built on first use from its `.anim` and its
+/// skeleton's bone groups, with the parameters MCP set; ticked on the sim
+/// tick up to `time` seconds. A time before the last tick starts it over.
+fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) -> Result<Vec<genos_scene::JointTransform>, String> {
+    use genos_scene::animator::{Animator, AnimatorDef};
+    let target = genos_math::f32_from_f64(f64::from(time.max(0.0)) * f64::from(genos_scene::SIM_HZ));
+    // A clamped whole number of ticks, read back as an integer without a lossy cast.
+    let target: u32 = if target.is_finite() { format!("{:.0}", target.floor().clamp(0.0, 4.0e9)).parse().unwrap_or(0) } else { 0 };
+    let restart = !matches!(&shared.animator, Some(Ok((_, last))) if *last <= target);
+    if restart {
+        let root = genos_scene_lib::repo_root();
+        let built = (|| -> Result<(Animator, u32), String> {
+            let anim = mesh.links.anim.as_ref().ok_or("the document names no animator (set_anim)")?;
+            let text = std::fs::read_to_string(root.join(&anim.path)).map_err(|e| format!("{}: {e}", anim.path))?;
+            let names: Vec<String> = shared.all.iter().map(|c| c.name.clone()).collect();
+            let def = AnimatorDef::parse(&text, &names).map_err(|e| format!("{}: {e}", anim.path))?;
+            let groups = match &mesh.links.skeleton {
+                Some(sk) => {
+                    let text = std::fs::read_to_string(root.join(&sk.path)).map_err(|e| format!("{}: {e}", sk.path))?;
+                    genos_assets::anim::Skeleton::from_json(&genos_mcp::json::parse(&text)?)?.groups
+                }
+                None => BTreeMap::new(),
+            };
+            let joints: Vec<String> = shared.rig.skeleton.joints().iter().map(|j| j.name.clone()).collect();
+            let mut animator = Animator::bind(def, &joints, &groups, genos_scene::AnimationSettings::preset(genos_scene::AnimQuality::High))?;
+            animator.set_skeleton(shared.rig.skeleton.clone());
+            for socket in &mesh.links.sockets {
+                let (Some(&slot), Some(bone)) = (shared.rig.slot.get(&socket.bone), mesh.model.bones.iter().find(|b| b.name == socket.bone)) else { continue };
+                let offset = genos_scene::Vec3::new(
+                    genos_math::f32_from_f64(socket.position[0] - bone.position[0]),
+                    genos_math::f32_from_f64(socket.position[1] - bone.position[1]),
+                    genos_math::f32_from_f64(socket.position[2] - bone.position[2]),
+                );
+                animator.set_socket(&socket.name, slot, offset);
+            }
+            for (k, v) in lock(&ANIM_PARAMS).get(&shared.name).into_iter().flatten() {
+                let _ = animator.set(k, *v);
+            }
+            Ok((animator, 0))
+        })();
+        shared.animator = Some(built);
+    }
+    let source = genos_scene::PoseSource { clips: &shared.all, rest_t: &shared.rest.0, rest_r: &shared.rest.1, rest_s: &shared.rest.2 };
+    match shared.animator.as_mut() {
+        Some(Ok((animator, last))) => {
+            for (k, v) in lock(&ANIM_PARAMS).get(&shared.name).into_iter().flatten() {
+                let _ = animator.set(k, *v);
+            }
+            let ground = lock(&ANIM_GROUND).get(&shared.name).and_then(|(k, a, b)| test_ground(k, *a, *b));
+            animator.set_ground(ground);
+            // Catch up at most ten seconds of ticks in one call.
+            let from = if restart { 0 } else { *last + 1 };
+            for tick in from.max(target.saturating_sub(600))..=target {
+                let _ = animator.tick(&source, genos_scene::AnimFrame { tick, distance_m: 1.0 });
+            }
+            *last = target;
+            Ok(animator.pose().to_vec())
+        }
+        Some(Err(e)) => Err(e.clone()),
+        None => Err("no animator".into()),
+    }
+}
+
+/// Set animator parameters for document `name` (they hold until changed) and
+/// reply with every parameter, each layer's weight and target, and the states.
+///
+/// # Errors
+/// A value is not finite, or the animator names no such parameter.
+/// The viewer's animator sliders for document `name`: set parameter `set`
+/// first when given, then each parameter's name, value, min and max. Empty
+/// until the viewer has played the clip `animator`.
+#[must_use]
+pub fn view_anim(name: &str, set: Option<(&str, f32)>) -> Vec<(String, f32, f32, f32)> {
+    let cache = lock(&SHARED);
+    let Some(Some(Ok((animator, _)))) = cache.get(name).map(|c| c.animator.as_ref()) else { return Vec::new() };
+    let def = &animator.def;
+    if let Some((param, value)) = set {
+        if let Some(i) = def.params.iter().position(|p| p == param) {
+            let (lo, hi) = def.ranges[i];
+            lock(&ANIM_PARAMS).entry(name.to_owned()).or_default().insert(param.to_owned(), value.clamp(lo, hi));
+        }
+    }
+    let set_now = lock(&ANIM_PARAMS).get(name).cloned().unwrap_or_default();
+    def.params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.clone(), set_now.get(p).copied().unwrap_or(animator.params[i]), def.ranges[i].0, def.ranges[i].1))
+        .collect()
+}
+
+pub fn anim_ground(name: &str, kind: &str, a: f32, b: f32) -> Result<(), String> {
+    if !["flat", "slope", "step", "stairs"].contains(&kind) {
+        return Err(format!("ground kind is flat, slope, step or stairs, not {kind}"));
+    }
+    lock(&ANIM_GROUND).insert(name.to_owned(), (kind.to_owned(), a, b));
+    Ok(())
+}
+
+pub fn anim_params(name: &str, set: &BTreeMap<String, f32>) -> Result<genos_mcp::json::Value, String> {
+    use genos_mcp::json::{array, float, object, string, Value};
+    if let Some((k, v)) = set.iter().find(|(_, v)| !v.is_finite()) {
+        return Err(format!("{k}: {v} is not finite"));
+    }
+    lock(&ANIM_PARAMS).entry(name.to_owned()).or_default().extend(set.iter().map(|(k, v)| (k.clone(), *v)));
+    let cache = lock(&SHARED);
+    let Some(Some(Ok((animator, tick)))) = cache.get(name).map(|c| c.animator.as_ref()) else {
+        return Ok(object([("document", string(name)), ("playing", Value::Bool(false)), ("set", Value::Object(set.iter().map(|(k, v)| (k.clone(), float(f64::from(*v)))).collect()))]));
+    };
+    if let Some(k) = set.keys().find(|k| !animator.def.params.contains(k)) {
+        return Err(format!("no parameter {k}; the parameters are {}", animator.def.params.join(", ")));
+    }
+    let params = animator.def.params.iter().map(|p| (p.clone(), float(f64::from(set.get(p).copied().unwrap_or_else(|| animator.params[animator.def.params.iter().position(|q| q == p).unwrap_or(0)]))))).collect();
+    let layers = animator.layer_weights().into_iter().map(|(n, w, t)| object([("name", string(n)), ("weight", float(f64::from(w))), ("target", float(f64::from(t)))])).collect();
+    let states = animator.states().into_iter().map(|(l, s)| object([("layer", string(l)), ("state", string(s))])).collect();
+    let ik = animator.ik_misses().into_iter().map(|(n, m)| object([("name", string(n)), ("miss_m", if m.is_finite() { float(f64::from(m)) } else { Value::Null })])).collect();
+    Ok(object([
+        ("document", string(name)),
+        ("playing", Value::Bool(true)),
+        ("tick", genos_mcp::json::int(i64::from(*tick))),
+        ("params", Value::Object(params)),
+        ("layers", array(layers)),
+        ("states", array(states)),
+        ("ik", array(ik)),
+        ("feet", {
+            let (drop, misses) = animator.feet_state();
+            object([("pelvis_offset_m", float(f64::from(drop))), ("miss_m", array(misses.into_iter().map(|m| if m.is_finite() { float(f64::from(m)) } else { Value::Null }).collect()))])
+        }),
+    ]))
+}
+
+/// A clip from one of the document's clip sets, played through the pose
+/// runtime ([`crate::rig_bridge`]); the clip loops.
+fn shared_pose(name: &str, revision: u64, mesh: &genos_meshkernel::Mesh, clip: &str, time: f32) -> Result<SnapshotPose, String> {
+    let mut cache = lock(&SHARED);
+    if cache.get(name).is_none_or(|c| c.revision != revision) {
+        let rig = crate::rig_bridge::Rig::from_mesh(mesh)?;
+        let clips: Vec<genos_load::Clip> = crate::rig_bridge::shared_clips(mesh, &genos_scene_lib::repo_root()).0.iter().filter_map(|(_, c)| rig.clip_of(c).ok()).collect();
+        let mut all: Vec<genos_load::Clip> = mesh.clips().into_iter().filter_map(|c| rig.clip_of(c).ok()).collect();
+        for c in &clips {
+            if !all.iter().any(|a| a.name == c.name) {
+                all.push(c.clone());
+            }
+        }
+        let rest_pose = rig.rest();
+        let rest = (
+            rest_pose.iter().map(|j| [j.translation.x, j.translation.y, j.translation.z]).collect(),
+            rest_pose.iter().map(|j| [j.rotation.x, j.rotation.y, j.rotation.z, j.rotation.w]).collect(),
+            rest_pose.iter().map(|j| [j.scale.x, j.scale.y, j.scale.z]).collect(),
+        );
+        cache.insert(name.to_owned(), Shared { name: name.to_owned(), revision, rig, clips, all, rest, animator: None });
+    }
+    let shared = cache.get_mut(name).ok_or("no rig")?;
+    let pose = if clip == ANIMATOR_CLIP {
+        animator_pose(shared, mesh, time)?
+    } else {
+        let found = shared.clips.iter().find(|c| c.name == clip).ok_or_else(|| format!("there is no clip {clip:?} in {name} or its clip sets"))?;
+        let at = if found.duration > 0.0 { time.rem_euclid(found.duration) } else { 0.0 };
+        shared.rig.sample(found, at)?
+    };
+    let palette = shared.rig.palette(&pose)?;
+    let bones = mesh
+        .model
+        .bones
+        .iter()
+        .enumerate()
+        .map(|(i, bone)| SnapshotBone {
+            name: bone.name.clone(),
+            head: narrow(palette.heads[i]),
+            tail: palette.tails[i].map(narrow),
+            parent: bone.parent.as_ref().and_then(|p| mesh.model.bones.iter().position(|other| &other.name == p)).map(index),
+        })
+        .collect();
+    Ok(SnapshotPose { positions: Vec::new(), bones, bone_dual_quats: palette.dual_quats })
+}
+
 /// The open native document `name` posed by `clip` at `time` seconds (the
 /// clip loops): vertices in the snapshot's order, bones in its order.
 ///
@@ -455,6 +675,9 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
     let native = lock(&NATIVE);
     let store = native.as_ref().filter(|store| store.holds(name)).ok_or_else(|| format!("{name} is not an open native mesh: only those play clips"))?;
     let mesh = store.value(name)?;
+    if clip == ANIMATOR_CLIP || !mesh.clips().iter().any(|c| c.name == clip) {
+        return shared_pose(name, store.revision(name)?, mesh, clip, time);
+    }
     if mesh.model.correctives.is_empty() && !mesh.model.bones.is_empty() {
         let palette = mesh.sample_clip_palette(clip, f64::from(time), true)?;
         let bone_dual_quats = palette
@@ -648,6 +871,247 @@ mod tests {
         assert!(view_snapshot("never-opened").is_err());
         assert_eq!(view_revision("never-opened"), None);
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+    }
+
+    #[test]
+    fn the_soldier_fires_while_it_walks_and_its_legs_keep_the_walk() {
+        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return; // A clone without the LFS bytes has no soldier.
+        }
+        let name = "snapshot-soldier-anim";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        let snapshot = view_snapshot(name).expect("snapshot");
+        assert_eq!(snapshot.clips.first().map(|c| c.name.as_str()), Some(ANIMATOR_CLIP), "a document with an animator lists it first");
+        let walk = BTreeMap::from([("speed".to_owned(), 1.4), ("firing".to_owned(), 0.0)]);
+        anim_params(name, &walk).expect("walk");
+        let walking = view_pose(name, ANIMATOR_CLIP, 2.0).expect("walking");
+        anim_params(name, &BTreeMap::from([("firing".to_owned(), 1.0)])).expect("fire");
+        let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+        let firing = view_pose(name, ANIMATOR_CLIP, 2.0).expect("firing");
+        let state = anim_params(name, &BTreeMap::new()).expect("state");
+        let layers = state.get("layers").and_then(Value::as_array).expect("layers");
+        assert!(layers.iter().any(|l| l.get("name").and_then(Value::as_str) == Some("fire") && l.get("weight").and_then(Value::as_f64) == Some(1.0)), "{state:?}");
+        let head = |pose: &SnapshotPose, bone: &str| pose.bones.iter().find(|b| b.name == bone).map(|b| b.head).expect(bone);
+        for leg in ["thigh_l", "shin_l", "foot_r"] {
+            assert_eq!(head(&walking, leg), head(&firing, leg), "{leg} is outside the upper-body mask and keeps the walk");
+        }
+        assert_ne!(head(&walking, "hand_r"), head(&firing, "hand_r"), "the right hand plays the fire layer");
+        assert!(anim_params(name, &BTreeMap::from([("jump".to_owned(), 1.0)])).is_err_and(|e| e.contains("no parameter jump")));
+    }
+
+    #[test]
+    fn the_rifle_points_where_the_soldier_aims_across_the_aim_grid() {
+        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-soldier-aim";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        let rifle = |pitch: f32, yaw: f32| {
+            anim_params(name, &BTreeMap::from([("aim_pitch".to_owned(), pitch), ("aim_yaw".to_owned(), yaw), ("aiming".to_owned(), 1.0)])).expect("aim");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            let pose = view_pose(name, ANIMATOR_CLIP, 1.0).expect("aimed");
+            let weapon = pose.bones.iter().find(|b| b.name == "weapon").expect("weapon bone");
+            let tail = weapon.tail.expect("the weapon bone has a tail");
+            let d = [tail[0] - weapon.head[0], tail[1] - weapon.head[1], tail[2] - weapon.head[2]];
+            let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            [d[0] / n, d[1] / n, d[2] / n]
+        };
+        let level = rifle(0.0, 0.0);
+        // Pitch up turns about -X, yaw left about +Y (the soldier faces +Z, +Y up).
+        let turn = |v: [f32; 3], pitch: f32, yaw: f32| {
+            let (sp, cp) = (-pitch).to_radians().sin_cos();
+            let p = [v[0], cp * v[1] - sp * v[2], sp * v[1] + cp * v[2]];
+            let (sy, cy) = yaw.to_radians().sin_cos();
+            [cy * p[0] + sy * p[2], p[1], -sy * p[0] + cy * p[2]]
+        };
+        for (pitch, yaw) in [(30.0, 0.0), (-30.0, 0.0), (0.0, 30.0), (0.0, -40.0), (20.0, -20.0), (45.0, 45.0)] {
+            let want = turn(level, pitch, yaw);
+            let got = rifle(pitch, yaw);
+            let cos = (want[0] * got[0] + want[1] * got[1] + want[2] * got[2]).clamp(-1.0, 1.0);
+            let off = cos.acos().to_degrees();
+            assert!(off < 5.0, "aim pitch {pitch} yaw {yaw}: the rifle is {off} degrees off the aim");
+        }
+    }
+
+    #[test]
+    fn walking_and_running_left_side_step_with_the_hips_forward_and_the_feet_apart() {
+        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-soldier-strafe";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        let cycle = |speed: f32, angle: f32| {
+            anim_params(name, &BTreeMap::from([("speed".to_owned(), speed), ("move_angle".to_owned(), angle), ("aiming".to_owned(), 0.0), ("feet".to_owned(), 0.0)])).expect("params");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            (1..=24)
+                .map(|k| {
+                    let pose = view_pose(name, ANIMATOR_CLIP, f32::from(u8::try_from(k).unwrap_or(0)) / 24.0).expect("pose");
+                    let at = |b: &str| pose.bones.iter().find(|x| x.name == b).map(|x| x.head).expect(b);
+                    (at("foot_l"), at("foot_r"), at("thigh_l"), at("thigh_r"))
+                })
+                .collect::<Vec<_>>()
+        };
+        let facing = |l: [f32; 3], r: [f32; 3]| (r[2] - l[2]).atan2(r[0] - l[0]).to_degrees();
+        let forward = cycle(1.4, 0.0);
+        let hips_forward = facing(forward[0].2, forward[0].3);
+        for (speed, label) in [(1.4, "walk"), (3.8, "run")] {
+            let left = cycle(speed, 90.0);
+            let gaps: Vec<f32> = left.iter().map(|(l, r, _, _)| l[0] - r[0]).collect();
+            let narrowest = gaps.iter().copied().fold(f32::INFINITY, f32::min);
+            let widest = gaps.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            assert!(narrowest > 0.05, "{label} left: the feet never cross (narrowest {narrowest} m)");
+            assert!(widest > narrowest + 0.12, "{label} left: the left foot steps out and the right closes in ({narrowest} to {widest} m)");
+            for (_, _, tl, tr) in &left {
+                let turn = (facing(*tl, *tr) - hips_forward + 540.0).rem_euclid(360.0) - 180.0;
+                assert!(turn.abs() < 20.0, "{label} left: the hips stay forward ({turn} degrees)");
+            }
+            let lift_l = left.iter().map(|(l, _, _, _)| l[1]).fold(f32::NEG_INFINITY, f32::max) - left.iter().map(|(l, _, _, _)| l[1]).fold(f32::INFINITY, f32::min);
+            assert!(lift_l > 0.02, "{label} left: the left foot lifts to step ({lift_l} m)");
+        }
+    }
+
+    #[test]
+    fn the_grip_curls_only_the_fingers_toward_the_palm() {
+        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-soldier-grip";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        let pose = |grip: f32| {
+            anim_params(name, &BTreeMap::from([("grip".to_owned(), grip), ("hold".to_owned(), 0.0), ("speed".to_owned(), 0.0)])).expect("params");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            view_pose(name, ANIMATOR_CLIP, 1.0).expect("pose")
+        };
+        let (open_hand, gripped) = (pose(0.0), pose(1.0));
+        let finger = |b: &SnapshotBone| ["thumb_", "index_", "middle_", "ring_", "pinky_"].iter().any(|f| b.name.starts_with(f));
+        for (a, b) in open_hand.bones.iter().zip(&gripped.bones) {
+            if !finger(a) {
+                assert_eq!(a.head, b.head, "{} is not a finger and does not move with the grip", a.name);
+            }
+        }
+        let gap = |pose: &SnapshotPose, tip: &str, palm: &str| {
+            let at = |n: &str| pose.bones.iter().find(|b| b.name == n).expect(n);
+            let t = at(tip).tail.expect("tail");
+            let p = at(palm).head;
+            ((t[0] - p[0]).powi(2) + (t[1] - p[1]).powi(2) + (t[2] - p[2]).powi(2)).sqrt()
+        };
+        for (tip, palm) in [("middle_3_r", "hand_r"), ("ring_3_r", "hand_r"), ("middle_3_l", "hand_l")] {
+            let (before, after) = (gap(&open_hand, tip, palm), gap(&gripped, tip, palm));
+            assert!(after < before - 0.01, "{tip}: the grip brings the fingertip in toward the wrist: {before} -> {after}");
+        }
+    }
+
+    #[test]
+    fn the_left_hand_holds_the_foregrip_while_the_soldier_aims_and_fires() {
+        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-soldier-ik";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        let wrist = |grip: f32, pitch: f32, yaw: f32, firing: f32| {
+            // Not aiming leaves the arms to the walk, which swings them off the rifle.
+            let aiming = if firing > 0.0 || pitch != 0.0 { 1.0 } else { 0.0 };
+            let params = BTreeMap::from([("hold".to_owned(), grip), ("aim_pitch".to_owned(), pitch), ("aim_yaw".to_owned(), yaw), ("firing".to_owned(), firing), ("speed".to_owned(), 1.4), ("aiming".to_owned(), aiming)]);
+            anim_params(name, &params).expect("params");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            let pose = view_pose(name, ANIMATOR_CLIP, 1.1).expect("pose");
+            let state = anim_params(name, &BTreeMap::new()).expect("state");
+            let miss = state.get("ik").and_then(Value::as_array).and_then(|l| l.first()).and_then(|i| i.get("miss_m")).and_then(Value::as_f64);
+            (pose.bones.iter().find(|b| b.name == "hand_l").map(|b| b.head).expect("hand_l"), miss)
+        };
+        for (pitch, yaw, firing) in [(0.0, 0.0, 0.0), (30.0, 20.0, 0.0), (-20.0, -30.0, 1.0)] {
+            let (_, miss) = wrist(1.0, pitch, yaw, firing);
+            let miss = miss.expect("the IK ran");
+            assert!(miss < 1e-3, "aim {pitch} {yaw}, firing {firing}: the left wrist is {miss} m off the foregrip");
+        }
+        let (free, _) = wrist(0.0, 0.0, 0.0, 0.0);
+        let (held, miss) = wrist(1.0, 0.0, 0.0, 0.0);
+        let moved = ((free[0] - held[0]).powi(2) + (free[1] - held[1]).powi(2) + (free[2] - held[2]).powi(2)).sqrt();
+        assert!(moved > 0.01 && miss.is_some_and(|m| m < 1e-3), "walking without aiming swings the left hand off the rifle, and the IK puts it back: moved {moved} m, miss {miss:?}");
+    }
+
+    #[test]
+    fn the_feet_stand_on_a_step_and_a_slope_and_the_pelvis_drops_for_the_lower_foot() {
+        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-soldier-feet";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        let stand = |kind: &str, a: f32| {
+            anim_ground(name, kind, a, 0.0).expect("ground");
+            anim_params(name, &BTreeMap::from([("speed".to_owned(), 0.0)])).expect("params");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            let pose = view_pose(name, ANIMATOR_CLIP, 0.5).expect("pose");
+            let state = anim_params(name, &BTreeMap::new()).expect("state");
+            let feet = state.get("feet").cloned().expect("feet");
+            let at = |b: &str| pose.bones.iter().find(|x| x.name == b).map(|x| x.head).expect(b);
+            (at("foot_l"), at("foot_r"), at("pelvis"), feet)
+        };
+        let (flat_l, flat_r, flat_pelvis, _) = stand("flat", 0.0);
+        let (step_l, step_r, step_pelvis, feet) = stand("step", 0.15);
+        assert!(flat_l[0] > 0.0 && flat_r[0] < 0.0, "the left foot is on +x, under the step");
+        assert!((step_l[1] - flat_l[1] - 0.15).abs() < 0.01, "the left ankle rises onto the 15 cm step: {} -> {}", flat_l[1], step_l[1]);
+        assert!((step_r[1] - flat_r[1]).abs() < 0.01, "the right ankle stays on the floor");
+        assert!((step_pelvis[1] - flat_pelvis[1]).abs() < 0.01, "the pelvis stays: the lower foot did not drop");
+        let misses = feet.get("miss_m").and_then(Value::as_array).expect("misses");
+        assert!(misses.iter().all(|m| m.as_f64().is_some_and(|m| m < 0.01)), "{feet:?}");
+        let (slope_l, slope_r, slope_pelvis, _) = stand("slope", 20.0);
+        let rise = 20.0_f32.to_radians().tan();
+        for (got, flat) in [(slope_l, flat_l), (slope_r, flat_r)] {
+            assert!((got[1] - flat[1] - flat[2] * rise).abs() < 0.015, "on a 20 degree slope an ankle at z {} sits {} up, not {}", flat[2], flat[2] * rise, got[1] - flat[1]);
+        }
+        let lower = (flat_l[2] * rise).min(flat_r[2] * rise);
+        assert!((slope_pelvis[1] - flat_pelvis[1] - lower).abs() < 0.01, "the pelvis drops by the lower foot's drop: {lower}");
+    }
+
+    #[test]
+    fn a_clip_from_a_clip_set_is_listed_and_plays_like_the_same_clip_held_by_the_document() {
+        let name = "snapshot-shared";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{"primitive":{{"kind":"cuboid","size":[1,1,1]}}}}}}"#)).expect("open");
+        let run = |command: &str| ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{command}}}"#)).expect(command);
+        run(r#"{"command":"add_bone","name":"root","position":[0,-0.5,0],"tail":[0,0.5,0]}"#);
+        run(r#"{"command":"auto_weights"}"#);
+        let set = "target/test-clips/turns.clips";
+        let file = genos_scene_lib::repo_root().join(set);
+        std::fs::create_dir_all(file.parent().expect("dir")).expect("dir");
+        let track = r#"[{"bone":"root","keys":[{"time":0,"rotation":[0,0,0]},{"time":1,"rotation":[0,0,90]}]}]"#;
+        std::fs::write(&file, format!(r#"{{"format":"genos-clip-set","version":1,"skeleton":{{"path":"x.skeleton"}},"clips":[{{"name":"spin","duration":1,"tracks":{track}}}]}}"#)).expect("clip set");
+        run(&format!(r#"{{"command":"set_clip_sets","clip_sets":[{{"path":"{set}"}}]}}"#));
+        let snapshot = view_snapshot(name).expect("snapshot");
+        assert!(snapshot.clips.iter().any(|c| c.name == "spin"), "the clip set's clip is listed: {:?}", snapshot.clips);
+        let shared = view_pose(name, "spin", 0.25).expect("shared");
+        run(&format!(r#"{{"command":"set_clip","name":"own_spin","duration":1,"tracks":{track}}}"#));
+        let own = view_pose(name, "own_spin", 0.25).expect("own");
+        assert_eq!(shared.bone_dual_quats.len(), own.bone_dual_quats.len());
+        for (a, b) in shared.bone_dual_quats.iter().zip(&own.bone_dual_quats) {
+            let sign = if a[0].iter().zip(&b[0]).map(|(x, y)| x * y).sum::<f32>() < 0.0 { -1.0 } else { 1.0 };
+            for part in 0..2 {
+                for c in 0..4 {
+                    assert!((sign * a[part][c] - b[part][c]).abs() < 1e-4, "the bridge plays the clip set's clip as the kernel plays its own: {a:?} vs {b:?}");
+                }
+            }
+        }
+        assert!(view_pose(name, "nowhere", 0.0).is_err_and(|e| e.contains("or its clip sets")));
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

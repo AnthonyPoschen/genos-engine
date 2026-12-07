@@ -1,0 +1,34 @@
+---
+name: humanoid
+description: Load before you build, rig, weight, or animate a humanoid character (a head, two arms with hands, two legs) in genos-engine. Routes to MESH.md (proportions, anatomy, joint topology, the bare-body gate), RIG.md (the standard skeleton, finger bones, sockets, weighting) and ANIMATION.md (cycles, phase markers, 8-direction locomotion, layers, aim offsets, hand poses, foot curves). Not for props, vehicles, creatures, or hard-surface meshes; those use mesh-editing alone.
+---
+
+# Humanoid characters
+
+A humanoid is common enough to have its own rules. The generic mesh skills (`mesh-editing`, `mesh-critique`, `mesh-hill-climb`, `mesh-references`) apply to every mesh. This skill adds what is true only of humanoids. Load it with them, not instead of them.
+
+## Read the file for the step
+
+| Step | Read |
+|---|---|
+| Blocking out, sculpting, or retopologizing a human body, head, hands, or feet | [MESH.md](MESH.md) |
+| Adding bones, finger bones, twist bones, sockets, or weights; moving a rig to a shared `.skeleton` | [RIG.md](RIG.md) |
+| Making or editing clips: cycles, strafes, upper-body actions, aim poses, hand poses, turn in place | [ANIMATION.md](ANIMATION.md) |
+
+Read the earlier steps' files once before a later step: a rig on a body that fails the bare-body gate, or a clip on a rig that breaks the standard names, costs more to fix than to avoid.
+
+## The order of work
+
+1. **Body** ([MESH.md](MESH.md)). Pass the bare-body gate before any clothing, bone, or clip.
+2. **Rig** ([RIG.md](RIG.md)). Use the standard skeleton names and hierarchy, so the shared masks, hand poses and IK chains work with no extra data.
+3. **Weights** ([RIG.md](RIG.md)). Joint loops first, then `auto_weights`, then the hand and twist rules.
+4. **Clothing and kit** (`mesh-editing`, "Clothing layers, rig and clips").
+5. **Clips** ([ANIMATION.md](ANIMATION.md)). Shared clips go in a `.clips` clip set for the shared skeleton; a character's own clips stay in its document.
+
+## What the engine does with a humanoid
+
+The plan is [docs/systems/animation/plan.md](../../docs/systems/animation/plan.md). Each frame: directional locomotion, warping, upper-body layers through a mask, an aim offset, hand poses, then IK for the off hand and the feet. Data that follows this skill plugs into each stage; data that does not needs per-character fixes.
+
+## End the session
+
+Run `session-retro`. When a humanoid session teaches something, change the file here in the same pull request.

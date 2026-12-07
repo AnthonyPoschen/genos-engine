@@ -14,6 +14,11 @@ pub(super) fn run(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option
         "add_bone" => add_bone_cmd(mesh, command)?,
         "set_bone_parent" => set_bone_parent_cmd(mesh, command)?,
         "move_bone" => move_bone_cmd(mesh, command)?,
+        "rename_bone" => {
+            only(command, &["command", "name", "to"])?;
+            let weights = mesh.rename_bone(text(command, "name")?, text(command, "to")?)?;
+            object([("name", string(text(command, "to")?.to_owned())), ("weights", size(weights))])
+        }
         "set_weights" => set_weights_cmd(mesh, command)?,
         "transfer_weights" => {
             only(command, &["command", "from", "to"])?;

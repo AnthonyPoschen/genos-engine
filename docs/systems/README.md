@@ -53,6 +53,7 @@ Each record uses these headings:
 
 These are plans. They are not system records. A step edits the matching record when it changes a goal, an intent, a game use, or a limit.
 
+- [Humanoid animation](animation/plan.md): layers with per-bone masks, an aim offset, 8-direction locomotion with phase sync and warping, finger bones and hand poses, weapon sockets with off-hand IK, and foot IK, built on the pose runtime and the shared humanoid skeleton. Decided 8 Dec 2026; stages 0 to 6.
 - [Job system](job-system.md): a fiber-free work-stealing pool, serial when the server or a replay needs one order. Accepted ([ADR 0031](../adr/0031-job-system.md)). The crate is `genos-jobs`. The camera loop does not call it yet.
 - [Scene ECS](ecs-scene.md): archetype storage, a stable scene handle, a transform parent, and change records for lighting. Accepted ([ADR 0032](../adr/0032-scene-ecs-and-transform-hierarchy.md)). The tables are `genos-ecs`. The draw lists are handle order over that world. `FixedPart` still uses the list index.
 - [Asset plan](assets/plan.md): import, the cook, the cache, streaming, packaging, pre-fractured chunks, shared asset ids, and the assets debug binary.

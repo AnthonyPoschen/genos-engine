@@ -191,18 +191,22 @@ impl Predicate {
     ///
     /// A token that is not `name op number`, or a name outside speed, heading, vx, vz.
     pub fn compile(text: &str) -> Result<Self, String> {
+        Self::compile_with(text, &Names::default())
+    }
+
+    fn compile_with(text: &str, names: &Names) -> Result<Self, String> {
         let text = text.trim();
         if text.is_empty() {
             return Ok(Self { instrs: Vec::new() });
         }
         let mut instrs = Vec::new();
         for part in text.split("&&") {
-            instrs.push(compile_instr(part.trim())?);
+            instrs.push(split_cmp(part.trim(), names)?);
         }
         Ok(Self { instrs })
     }
 
-    fn holds(&self, params: &[f32; 4]) -> bool {
+    fn holds(&self, params: &[f32]) -> bool {
         self.instrs.iter().all(|instr| {
             let value = params.get(usize::from(instr.param)).copied().unwrap_or(0.0);
             match instr.cmp {
@@ -265,7 +269,17 @@ impl AnimGraph {
     ///
     /// JSON that is not the graph object, or a predicate that does not compile.
     pub fn parse(text: &str) -> Result<Self, String> {
-        graph_from(&genos_json::parse(text)?)
+        graph_from(&genos_json::parse(text)?, &Names::default())
+    }
+
+    /// A graph whose predicates and blends name `params`, and whose states
+    /// and cues may name a clip in `clips` instead of giving its index.
+    ///
+    /// # Errors
+    ///
+    /// JSON that is not the graph object, an unknown parameter, state or clip name.
+    pub fn parse_with(value: &Value, params: &[String], clips: &[String]) -> Result<Self, String> {
+        graph_from(value, &Names { params: params.to_vec(), clips: clips.to_vec() })
     }
 }
 
@@ -282,7 +296,9 @@ struct Blend {
 pub struct AnimCharacter {
     pub settings: AnimationSettings,
     pub state: u16,
-    pub params: [f32; 4],
+    /// The graph's parameters, in the order it names them: `speed`, `heading`,
+    /// `vx`, `vz` for a graph from [`AnimGraph::parse`].
+    pub params: Vec<f32>,
     /// Visual pelvis lift. Foot IK writes it after the graph. It does not move the body.
     pub pelvis_offset: f32,
     entered_tick: u32,
@@ -301,7 +317,7 @@ impl AnimCharacter {
         Self {
             settings,
             state: 0,
-            params: [0.0; 4],
+            params: vec![0.0; PARAMS.len()],
             pelvis_offset: 0.0,
             entered_tick: 0,
             blend: None,
@@ -312,6 +328,24 @@ impl AnimCharacter {
             hold: vec![[0.0; 10]; joints],
             scratch: vec![[0.0; 10]; joints.saturating_mul(5)],
         }
+    }
+}
+
+impl AnimCharacter {
+    /// Start over at the first state from `tick`: no crossfade, no remembered
+    /// times. A layer that enters restarts its clip.
+    pub fn restart(&mut self, tick: u32) {
+        self.state = 0;
+        self.entered_tick = tick;
+        self.blend = None;
+        self.prev_time = None;
+        self.prev_to_time = None;
+    }
+
+    /// The name of the state the character is in.
+    #[must_use]
+    pub fn state_name<'a>(&self, graph: &'a AnimGraph) -> &'a str {
+        graph.states.get(usize::from(self.state)).map_or("", |s| s.name.as_str())
     }
 }
 
@@ -615,7 +649,7 @@ enum Plan {
     Blend2D { tx: f32, ty: f32, clips: [u16; 4] },
 }
 
-fn plan_state(graph: &AnimGraph, state: u16, params: &[f32; 4]) -> Option<Plan> {
+fn plan_state(graph: &AnimGraph, state: u16, params: &[f32]) -> Option<Plan> {
     let node = &graph.states.get(usize::from(state))?.node;
     Some(match node {
         Node::Clip(clip) => Plan::Clip(*clip),
@@ -1027,11 +1061,41 @@ fn parse_switch(value: &str, name: &str) -> Result<bool, String> {
     }
 }
 
-fn compile_instr(text: &str) -> Result<Instr, String> {
-    split_cmp(text)
+/// The names a graph's text may use: its parameters, and the clips by name.
+#[derive(Clone, Debug)]
+struct Names {
+    params: Vec<String>,
+    clips: Vec<String>,
 }
 
-fn split_cmp(text: &str) -> Result<Instr, String> {
+impl Default for Names {
+    fn default() -> Self {
+        Self { params: PARAMS.iter().map(|p| (*p).to_owned()).collect(), clips: Vec::new() }
+    }
+}
+
+impl Names {
+    fn param(&self, name: &str) -> Result<u8, String> {
+        self.params
+            .iter()
+            .position(|param| param == name)
+            .and_then(|index| u8::try_from(index).ok())
+            .ok_or_else(|| format!("unknown animation param {name}"))
+    }
+
+    /// A clip by index, or by name when the graph was given clip names.
+    fn clip(&self, value: Option<&Value>) -> Result<u16, String> {
+        match value {
+            Some(v) if v.as_str().is_some() => {
+                let name = v.as_str().unwrap_or_default();
+                self.clips.iter().position(|c| c == name).and_then(|i| u16::try_from(i).ok()).ok_or_else(|| format!("unknown clip {name}"))
+            }
+            other => u16::try_from(other.and_then(Value::as_u64).unwrap_or(0)).map_err(|_| "clip index".to_string()),
+        }
+    }
+}
+
+fn split_cmp(text: &str, names: &Names) -> Result<Instr, String> {
     let (op, cmp) = if text.contains(">=") {
         (">=", Cmp::Ge)
     } else if text.contains("<=") {
@@ -1046,7 +1110,7 @@ fn split_cmp(text: &str) -> Result<Instr, String> {
     let Some((name, raw)) = text.split_once(op) else {
         return Err(format!("predicate needs a comparison, got {text}"));
     };
-    let param = param_index(name.trim())?;
+    let param = names.param(name.trim())?;
     let value: f32 = raw
         .trim()
         .parse()
@@ -1064,33 +1128,26 @@ fn f32_of(value: f64) -> f32 {
     format!("{value}").parse().unwrap_or(0.0)
 }
 
-fn param_index(name: &str) -> Result<u8, String> {
-    PARAMS
-        .iter()
-        .position(|param| *param == name)
-        .and_then(|index| u8::try_from(index).ok())
-        .ok_or_else(|| format!("unknown animation param {name}"))
-}
 
-fn graph_from(value: &Value) -> Result<AnimGraph, String> {
+fn graph_from(value: &Value, names: &Names) -> Result<AnimGraph, String> {
     let states = value
         .get("states")
         .and_then(Value::as_array)
         .ok_or("graph needs states")?;
     let mut parsed = Vec::new();
     for state in states {
-        parsed.push(state_from(state)?);
+        parsed.push(state_from(state, names)?);
     }
     let mut transitions = Vec::new();
     if let Some(items) = value.get("transitions").and_then(Value::as_array) {
         for item in items {
-            transitions.push(transition_from(item, &parsed)?);
+            transitions.push(transition_from(item, &parsed, names)?);
         }
     }
     let mut cues = Vec::new();
     if let Some(items) = value.get("cues").and_then(Value::as_array) {
         for item in items {
-            cues.push(cue_from(item)?);
+            cues.push(cue_from(item, names)?);
         }
     }
     Ok(AnimGraph {
@@ -1100,26 +1157,26 @@ fn graph_from(value: &Value) -> Result<AnimGraph, String> {
     })
 }
 
-fn state_from(value: &Value) -> Result<AnimState, String> {
+fn state_from(value: &Value, names: &Names) -> Result<AnimState, String> {
     let name = value
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or("state")
         .to_string();
-    let node = if let Some(clip) = value.get("clip").and_then(Value::as_u64) {
-        Node::Clip(u16::try_from(clip).map_err(|_| "clip index".to_string())?)
+    let node = if let Some(clip) = value.get("clip") {
+        Node::Clip(names.clip(Some(clip))?)
     } else if let Some(blend) = value.get("blend1d") {
-        blend_1d_from(blend)?
+        blend_1d_from(blend, names)?
     } else if let Some(blend) = value.get("blend2d") {
-        blend_2d_from(blend)?
+        blend_2d_from(blend, names)?
     } else {
         return Err("state needs clip, blend1d, or blend2d".into());
     };
     Ok(AnimState { name, node })
 }
 
-fn blend_1d_from(value: &Value) -> Result<Node, String> {
-    let param = param_index(
+fn blend_1d_from(value: &Value, names: &Names) -> Result<Node, String> {
+    let param = names.param(
         value
             .get("param")
             .and_then(Value::as_str)
@@ -1133,17 +1190,16 @@ fn blend_1d_from(value: &Value) -> Result<Node, String> {
     for row in rows {
         let row = row.as_array().ok_or("blend1d key")?;
         let at = f32_of(row.first().and_then(Value::as_f64).unwrap_or(0.0));
-        let clip = u16::try_from(row.get(1).and_then(Value::as_u64).unwrap_or(0))
-            .map_err(|_| "clip index".to_string())?;
+        let clip = names.clip(row.get(1))?;
         keys.push((at, clip));
     }
     keys.sort_by(|left, right| left.0.total_cmp(&right.0));
     Ok(Node::Blend1D { param, keys })
 }
 
-fn blend_2d_from(value: &Value) -> Result<Node, String> {
-    let x = param_index(value.get("x").and_then(Value::as_str).unwrap_or("vx"))?;
-    let y = param_index(value.get("y").and_then(Value::as_str).unwrap_or("vz"))?;
+fn blend_2d_from(value: &Value, names: &Names) -> Result<Node, String> {
+    let x = names.param(value.get("x").and_then(Value::as_str).unwrap_or("vx"))?;
+    let y = names.param(value.get("y").and_then(Value::as_str).unwrap_or("vz"))?;
     let min = pair(value.get("min"))?;
     let max = pair(value.get("max"))?;
     let clips_value = value
@@ -1155,8 +1211,7 @@ fn blend_2d_from(value: &Value) -> Result<Node, String> {
     }
     let mut clips = [0u16; 4];
     for (index, clip) in clips_value.iter().enumerate() {
-        clips[index] =
-            u16::try_from(clip.as_u64().unwrap_or(0)).map_err(|_| "clip index".to_string())?;
+        clips[index] = names.clip(Some(clip))?;
     }
     Ok(Node::Blend2D {
         x,
@@ -1176,7 +1231,7 @@ fn pair(value: Option<&Value>) -> Result<[f32; 2], String> {
     Ok([x, y])
 }
 
-fn transition_from(value: &Value, states: &[AnimState]) -> Result<Transition, String> {
+fn transition_from(value: &Value, states: &[AnimState], names: &Names) -> Result<Transition, String> {
     let from = state_index(
         states,
         value.get("from").and_then(Value::as_str).unwrap_or(""),
@@ -1186,7 +1241,7 @@ fn transition_from(value: &Value, states: &[AnimState]) -> Result<Transition, St
         value.get("to").and_then(Value::as_str).unwrap_or(""),
     )?;
     let duration = f32_of(value.get("duration").and_then(Value::as_f64).unwrap_or(0.0));
-    let when = Predicate::compile(value.get("when").and_then(Value::as_str).unwrap_or(""))?;
+    let when = Predicate::compile_with(value.get("when").and_then(Value::as_str).unwrap_or(""), names)?;
     Ok(Transition {
         from,
         to,
@@ -1203,9 +1258,8 @@ fn state_index(states: &[AnimState], name: &str) -> Result<u16, String> {
         .ok_or_else(|| format!("unknown animation state {name}"))
 }
 
-fn cue_from(value: &Value) -> Result<AnimCue, String> {
-    let clip = u16::try_from(value.get("clip").and_then(Value::as_u64).unwrap_or(0))
-        .map_err(|_| "clip index".to_string())?;
+fn cue_from(value: &Value, names: &Names) -> Result<AnimCue, String> {
+    let clip = names.clip(value.get("clip"))?;
     let time = f32_of(value.get("time").and_then(Value::as_f64).unwrap_or(0.0));
     let name = value
         .get("name")

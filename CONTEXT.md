@@ -76,6 +76,18 @@ _Avoid_: Touch event, flick
 The shared token for a key, a mouse button, or a gamepad control.
 _Avoid_: Keycode, scancode, virtual key
 
+**Bone group**:
+A named set of a skeleton's bones, each with a weight 0 to 1, in its `.skeleton` document. A layer uses one as its mask.
+_Avoid_: Bone set, mask asset
+
+**Animator**:
+A `.anim` document: named parameters, a base graph, and layers. It plays one character from those parameters.
+_Avoid_: Anim blueprint, controller
+
+**Layer**:
+A graph played over the base pose through a bone group, in override or additive mode, at a weight from a parameter.
+_Avoid_: Slot (a slot holds options), track
+
 **Action**:
 A named intent in a game, such as jump or move.
 _Avoid_: Event, command, binding

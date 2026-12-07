@@ -1,0 +1,666 @@
+//! Layers over a base graph (animation plan, stage 1).
+//!
+//! An [`AnimatorDef`] is the `.anim` document: named parameters with defaults,
+//! a base graph (locomotion), and layers. A layer is its own graph, a mode
+//! (override or additive), a bone group as its mask, and a weight: a fixed
+//! number or a parameter, reached over `blend_in` and `blend_out` seconds of
+//! sim time. Each graph runs as an [`AnimCharacter`] on the shared parameters;
+//! [`Animator::tick`] samples them on the same tick and lays each layer over
+//! the base through its mask ([`apply_layers`]). Bones outside a layer's mask
+//! keep the base pose bit for bit.
+//!
+//! ```json
+//! {"format": "genos-anim", "version": 1,
+//!  "params": [{"name": "speed"}, {"name": "firing", "default": 0}],
+//!  "base": {"states": [{"name": "walk", "clip": "walk"}]},
+//!  "layers": [{"name": "upper", "mask": "upper_body", "mode": "override",
+//!              "weight": "firing", "blend_in": 0.15, "blend_out": 0.25,
+//!              "restart": true, "graph": {"states": [{"name": "fire", "clip": "fire"}]}}]}
+//! ```
+
+use std::collections::BTreeMap;
+
+use genos_json::Value;
+
+use crate::animation::{tick, AnimCharacter, AnimFrame, AnimGraph, AnimationSettings, PoseSource, SIM_HZ};
+use crate::pose::{apply_layers, JointTransform, LayerMode, LayerSample};
+
+pub const FORMAT: &str = "genos-anim";
+
+/// An aim offset (plan stage 2): a 3 by 3 grid of single-key poses by aim
+/// pitch (rows, down to up) and yaw (columns, right to left), stored as their
+/// difference from a reference pose and added over the base, bilinearly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AimDef {
+    pub pitch: usize,
+    pub yaw: usize,
+    /// Degrees at the grid's rows and columns, rising.
+    pub pitch_steps: [f32; 3],
+    pub yaw_steps: [f32; 3],
+    pub reference: u16,
+    /// `clips[row][column]`.
+    pub clips: [[u16; 3]; 3],
+}
+
+/// Where a layer's weight comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Weight {
+    Fixed(f32),
+    /// A parameter, by index, clamped to 0..1.
+    Param(usize),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerDef {
+    pub name: String,
+    /// A bone group of the skeleton; `None` weights every bone.
+    pub mask: Option<String>,
+    pub mode: LayerMode,
+    pub weight: Weight,
+    /// Seconds to reach full weight, and to fall back to none.
+    pub blend_in: f32,
+    pub blend_out: f32,
+    /// Start the layer's graph over each time its weight leaves zero.
+    pub restart: bool,
+    pub graph: AnimGraph,
+    /// An aim offset in place of the graph.
+    pub aim: Option<AimDef>,
+}
+
+/// Directional locomotion (plan stage 3): samples at a movement angle
+/// (degrees, 0 forward, rising to the left) and a speed. The two nearest
+/// angles at the two nearest speeds blend; every sample plays on one shared
+/// normalized phase, so clips that start at the same foot contact stay in step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirectionalDef {
+    pub angle: usize,
+    pub speed: usize,
+    /// Angle, speed, clip. A speed of 0 is one sample that plays at any angle.
+    pub samples: Vec<(f32, f32, u16)>,
+}
+
+/// Two-bone IK after the layers (plan stage 5): the end of `chain` reaches
+/// the socket `target`, which the host places with [`Animator::set_socket`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct IkDef {
+    pub name: String,
+    pub chain: [String; 3],
+    pub target: String,
+    pub weight: Weight,
+}
+
+/// Feet on the ground (plan stage 6): the pelvis drops by the larger drop
+/// under the feet, then each leg's two-bone IK puts its ankle that far up or
+/// down from where the clip has it on flat ground.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeetDef {
+    pub pelvis: String,
+    pub legs: Vec<[String; 3]>,
+    pub weight: Weight,
+}
+
+/// The ground under a point: its height at `x`, `z` (model space), or `None` for no ground.
+pub type Ground = std::sync::Arc<dyn Fn(f32, f32) -> Option<f32> + Send + Sync>;
+
+/// The `.anim` document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnimatorDef {
+    pub params: Vec<String>,
+    pub defaults: Vec<f32>,
+    /// Each parameter's slider range: `min` and `max`, 0 to 1 by default.
+    pub ranges: Vec<(f32, f32)>,
+    pub base: AnimGraph,
+    /// Directional locomotion in place of the base graph.
+    pub directional: Option<DirectionalDef>,
+    pub layers: Vec<LayerDef>,
+    pub ik: Vec<IkDef>,
+    pub feet: Option<FeetDef>,
+}
+
+fn finite(value: Option<&Value>, default: f32, what: &str) -> Result<f32, String> {
+    match value {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v.as_f64().map(genos_math::f32_from_f64).filter(|x| x.is_finite()).ok_or_else(|| format!("{what} is a number")),
+    }
+}
+
+impl AnimatorDef {
+    /// Read the document. A state names its clip by index or by a name in `clips`.
+    ///
+    /// # Errors
+    /// Not a `genos-anim` document, or a field, parameter, state or clip is wrong.
+    pub fn parse(text: &str, clips: &[String]) -> Result<AnimatorDef, String> {
+        let doc = genos_json::parse(text)?;
+        if doc.get("format").and_then(Value::as_str) != Some(FORMAT) {
+            return Err(format!("not a {FORMAT} document"));
+        }
+        let mut params = Vec::new();
+        let mut defaults = Vec::new();
+        let mut ranges = Vec::new();
+        for p in doc.get("params").and_then(Value::as_array).map_or(&[][..], |l| l) {
+            let name = p.get("name").and_then(Value::as_str).ok_or("a parameter needs a name")?;
+            if params.iter().any(|q: &String| q == name) {
+                return Err(format!("two parameters are named {name}"));
+            }
+            params.push(name.to_owned());
+            defaults.push(finite(p.get("default"), 0.0, &format!("parameter {name} default"))?);
+            let (lo, hi) = (finite(p.get("min"), 0.0, "min")?, finite(p.get("max"), 1.0, "max")?);
+            if lo >= hi {
+                return Err(format!("parameter {name}: min {lo} is not below max {hi}"));
+            }
+            ranges.push((lo, hi));
+        }
+        let base_value = doc.get("base").ok_or("an animator needs base: a graph or directional")?;
+        let directional = base_value.get("directional").map(|d| directional_from(d, &params, clips).map_err(|e| format!("base directional: {e}"))).transpose()?;
+        let base = if directional.is_some() {
+            AnimGraph::parse_with(&genos_json::parse(r#"{"states":[{"name":"directional","clip":0}]}"#)?, &params, &[])?
+        } else {
+            AnimGraph::parse_with(base_value, &params, clips).map_err(|e| format!("base: {e}"))?
+        };
+        let mut layers = Vec::new();
+        for l in doc.get("layers").and_then(Value::as_array).map_or(&[][..], |l| l) {
+            let name = l.get("name").and_then(Value::as_str).ok_or("a layer needs a name")?.to_owned();
+            let mode = match l.get("mode").and_then(Value::as_str).unwrap_or("override") {
+                "override" => LayerMode::Override,
+                "additive" => LayerMode::Additive,
+                other => return Err(format!("layer {name}: mode {other} is not override or additive")),
+            };
+            let weight = match l.get("weight") {
+                None => Weight::Fixed(1.0),
+                Some(v) if v.as_str().is_some() => {
+                    let param = v.as_str().unwrap_or_default();
+                    Weight::Param(params.iter().position(|p| p == param).ok_or_else(|| format!("layer {name}: unknown parameter {param}"))?)
+                }
+                Some(v) => Weight::Fixed(finite(Some(v), 1.0, &format!("layer {name} weight"))?.clamp(0.0, 1.0)),
+            };
+            let aim = l.get("aim").map(|a| aim_from(a, &params, clips).map_err(|e| format!("layer {name} aim: {e}"))).transpose()?;
+            let graph = match (l.get("graph"), &aim) {
+                (Some(g), _) => AnimGraph::parse_with(g, &params, clips).map_err(|e| format!("layer {name}: {e}"))?,
+                (None, Some(_)) => AnimGraph::parse_with(&genos_json::parse(r#"{"states":[{"name":"aim","clip":0}]}"#)?, &params, &[])?,
+                (None, None) => return Err(format!("layer {name} needs graph or aim")),
+            };
+            layers.push(LayerDef {
+                mask: l.get("mask").and_then(Value::as_str).map(str::to_owned),
+                mode,
+                weight,
+                blend_in: finite(l.get("blend_in"), 0.0, "blend_in")?.max(0.0),
+                blend_out: finite(l.get("blend_out"), 0.0, "blend_out")?.max(0.0),
+                restart: l.get("restart").and_then(Value::as_bool).unwrap_or(false),
+                graph,
+                aim,
+                name,
+            });
+        }
+        let mut ik = Vec::new();
+        for item in doc.get("ik").and_then(Value::as_array).map_or(&[][..], |l| l) {
+            let name = item.get("name").and_then(Value::as_str).ok_or("an ik needs a name")?.to_owned();
+            let chain = item.get("chain").and_then(Value::as_array).filter(|c| c.len() == 3).ok_or_else(|| format!("ik {name}: chain is three bones, root to end"))?;
+            let bone = |i: usize| chain[i].as_str().map(str::to_owned).ok_or_else(|| format!("ik {name}: chain is three bone names"));
+            let weight = match item.get("weight") {
+                None => Weight::Fixed(1.0),
+                Some(v) if v.as_str().is_some() => {
+                    let param = v.as_str().unwrap_or_default();
+                    Weight::Param(params.iter().position(|p| p == param).ok_or_else(|| format!("ik {name}: unknown parameter {param}"))?)
+                }
+                Some(v) => Weight::Fixed(finite(Some(v), 1.0, "ik weight")?.clamp(0.0, 1.0)),
+            };
+            let target = item.get("target").and_then(Value::as_str).ok_or_else(|| format!("ik {name}: target names a socket"))?.to_owned();
+            ik.push(IkDef { chain: [bone(0)?, bone(1)?, bone(2)?], target, weight, name });
+        }
+        let feet = match doc.get("feet") {
+            None | Some(Value::Null) => None,
+            Some(f) => {
+                let pelvis = f.get("pelvis").and_then(Value::as_str).ok_or("feet needs pelvis: a bone")?.to_owned();
+                let mut legs = Vec::new();
+                for leg in f.get("legs").and_then(Value::as_array).ok_or("feet needs legs: [thigh, shin, foot] lists")? {
+                    let leg = leg.as_array().filter(|l| l.len() == 3).ok_or("a leg is [thigh, shin, foot]")?;
+                    let bone = |i: usize| leg[i].as_str().map(str::to_owned).ok_or("a leg is three bone names");
+                    legs.push([bone(0)?, bone(1)?, bone(2)?]);
+                }
+                let weight = match f.get("weight") {
+                    None => Weight::Fixed(1.0),
+                    Some(v) if v.as_str().is_some() => {
+                        let param = v.as_str().unwrap_or_default();
+                        Weight::Param(params.iter().position(|p| p == param).ok_or_else(|| format!("feet: unknown parameter {param}"))?)
+                    }
+                    Some(v) => Weight::Fixed(finite(Some(v), 1.0, "feet weight")?.clamp(0.0, 1.0)),
+                };
+                Some(FeetDef { pelvis, legs, weight })
+            }
+        };
+        Ok(AnimatorDef { params, defaults, ranges, base, directional, layers, ik, feet })
+    }
+}
+
+#[derive(Clone, Debug)]
+struct LayerRun {
+    character: AnimCharacter,
+    weight: f32,
+    mask: Vec<f32>,
+    pose: Vec<JointTransform>,
+    /// Five sampled poses for an aim offset: the reference and four corners.
+    scratch: Vec<Vec<[f32; 10]>>,
+}
+
+/// One character's base graph and layers. [`Animator::bind`] allocates;
+/// [`Animator::tick`] does not.
+#[derive(Clone)]
+pub struct Animator {
+    pub def: AnimatorDef,
+    pub params: Vec<f32>,
+    base: AnimCharacter,
+    layers: Vec<LayerRun>,
+    pose: Vec<JointTransform>,
+    no_events: Vec<Option<crate::animation::FiredCue>>,
+    /// The directional blend's shared phase, 0 to 1, and its last samples.
+    phase: f32,
+    active: [(u16, f32); 4],
+    walk: Vec<Vec<[f32; 10]>>,
+    /// The skeleton IK needs, the IK chains by slot, the sockets the host set
+    /// (bone slot and offset from its rest head, in the rest frame), the last miss of each IK.
+    skeleton: Option<crate::pose::Skeleton>,
+    chains: Vec<Option<[usize; 3]>>,
+    sockets: BTreeMap<String, (usize, genos_math::Vec3)>,
+    world: Vec<(genos_math::Quat, genos_math::Vec3)>,
+    ik_miss: Vec<f32>,
+    ground: Option<Ground>,
+    /// The pelvis slot and each leg's slots, and the last pelvis drop and ankle misses.
+    feet: Option<(usize, Vec<[usize; 3]>)>,
+    pub pelvis_offset: f32,
+    feet_miss: Vec<f32>,
+}
+
+impl std::fmt::Debug for Animator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Animator").field("params", &self.def.params).field("values", &self.params).field("layers", &self.layer_weights()).finish_non_exhaustive()
+    }
+}
+
+fn unpack(packed: &[[f32; 10]], out: &mut [JointTransform]) {
+    for (slot, v) in out.iter_mut().zip(packed) {
+        *slot = JointTransform::from_parts([v[0], v[1], v[2]], [v[3], v[4], v[5], v[6]], [v[7], v[8], v[9]]);
+    }
+}
+
+impl Animator {
+    /// Bind `def` to a skeleton whose joints are `joints` (slot order) and
+    /// whose bone groups are `groups` (group name to bone name to weight).
+    ///
+    /// # Errors
+    /// A layer names a group the skeleton does not have.
+    pub fn bind(def: AnimatorDef, joints: &[String], groups: &BTreeMap<String, BTreeMap<String, f32>>, settings: AnimationSettings) -> Result<Animator, String> {
+        let make = |count: usize| {
+            let mut c = AnimCharacter::bind(joints.len(), settings);
+            c.params = vec![0.0; count];
+            c
+        };
+        let mut layers = Vec::new();
+        for layer in &def.layers {
+            let mask = match &layer.mask {
+                None => Vec::new(),
+                Some(group) => {
+                    let weights = groups.get(group).ok_or_else(|| format!("layer {}: the skeleton has no bone group {group}", layer.name))?;
+                    joints.iter().map(|j| weights.get(j).copied().unwrap_or(0.0).clamp(0.0, 1.0)).collect()
+                }
+            };
+            let scratch = if layer.aim.is_some() { vec![vec![[0.0; 10]; joints.len()]; 5] } else { Vec::new() };
+            layers.push(LayerRun { character: make(def.params.len()), weight: 0.0, mask, pose: vec![JointTransform::IDENTITY; joints.len()], scratch });
+        }
+        Ok(Animator {
+            params: def.defaults.clone(),
+            base: make(def.params.len()),
+            layers,
+            pose: vec![JointTransform::IDENTITY; joints.len()],
+            no_events: Vec::new(),
+            phase: 0.0,
+            active: [(0, 0.0); 4],
+            walk: if def.directional.is_some() { vec![vec![[0.0; 10]; joints.len()]; 4] } else { Vec::new() },
+            skeleton: None,
+            chains: def.ik.iter().map(|ik| {
+                let slot = |n: &str| joints.iter().position(|j| j == n);
+                Some([slot(&ik.chain[0])?, slot(&ik.chain[1])?, slot(&ik.chain[2])?])
+            }).collect(),
+            sockets: BTreeMap::new(),
+            world: Vec::with_capacity(joints.len()),
+            ik_miss: vec![f32::NAN; def.ik.len()],
+            ground: None,
+            feet: def.feet.as_ref().and_then(|f| {
+                let slot = |n: &str| joints.iter().position(|j| j == n);
+                let legs: Option<Vec<[usize; 3]>> = f.legs.iter().map(|l| Some([slot(&l[0])?, slot(&l[1])?, slot(&l[2])?])).collect();
+                Some((slot(&f.pelvis)?, legs?))
+            }),
+            pelvis_offset: 0.0,
+            feet_miss: def.feet.as_ref().map_or_else(Vec::new, |f| vec![f32::NAN; f.legs.len()]),
+            def,
+        })
+    }
+
+    /// Set parameter `name`.
+    ///
+    /// # Errors
+    /// No parameter has that name, or the value is not finite.
+    pub fn set(&mut self, name: &str, value: f32) -> Result<(), String> {
+        if !value.is_finite() {
+            return Err(format!("{name}: {value} is not finite"));
+        }
+        let index = self.def.params.iter().position(|p| p == name).ok_or_else(|| format!("no parameter {name}; the parameters are {}", self.def.params.join(", ")))?;
+        self.params[index] = value;
+        Ok(())
+    }
+
+    fn target(&self, weight: &Weight) -> f32 {
+        match weight {
+            Weight::Fixed(w) => *w,
+            Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+        }
+    }
+
+    /// Advance one sim tick and return the pose: the base graph, then each
+    /// layer through its mask at its current weight.
+    pub fn tick(&mut self, source: &PoseSource<'_>, frame: AnimFrame) -> &[JointTransform] {
+        let step = 1.0 / f32::from(u16::try_from(SIM_HZ).unwrap_or(60));
+        if let Some(directional) = &self.def.directional {
+            self.active = directional_weights(directional, &self.params);
+            let duration: f32 = self.active.iter().map(|(c, w)| w * source.clips.get(usize::from(*c)).map_or(0.0, |c| c.duration)).sum();
+            if duration > 0.0 {
+                self.phase = (self.phase + step / duration).fract();
+            }
+            for ((clip, _), slot) in self.active.iter().zip(self.walk.iter_mut()) {
+                if let Some(clip) = source.clips.get(usize::from(*clip)) {
+                    let n = slot.len().min(source.rest_t.len());
+                    genos_load::sample_clip(clip, &source.rest_t[..n], &source.rest_r[..n], &source.rest_s[..n], self.phase * clip.duration, &mut slot[..n]);
+                }
+            }
+            blend_weighted(&self.active, &self.walk, &mut self.pose);
+        } else {
+            self.base.params.clone_from(&self.params);
+            tick(&self.def.base, source, &mut self.base, frame, None, &mut self.no_events);
+            unpack(&self.base.pose, &mut self.pose);
+        }
+        for (index, run) in self.layers.iter_mut().enumerate() {
+            let def = &self.def.layers[index];
+            let target = match &def.weight {
+                Weight::Fixed(w) => *w,
+                Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            };
+            if run.weight <= 0.0 && target > 0.0 && def.restart {
+                run.character.restart(frame.tick);
+            }
+            let time = if target > run.weight { def.blend_in } else { def.blend_out };
+            run.weight = if time <= 0.0 { target } else if target > run.weight { (run.weight + step / time).min(target) } else { (run.weight - step / time).max(target) };
+            if run.weight <= 0.0 {
+                continue;
+            }
+            if let Some(aim) = &def.aim {
+                aim_delta(aim, &self.params, source, &mut run.scratch, &mut run.pose);
+            } else {
+                run.character.params.clone_from(&self.params);
+                tick(&def.graph, source, &mut run.character, frame, None, &mut self.no_events);
+                unpack(&run.character.pose, &mut run.pose);
+            }
+            let layer = [LayerSample { mode: def.mode, weight: run.weight, mask: &run.mask, pose: &run.pose }];
+            let _ = apply_layers(&mut self.pose, &layer);
+        }
+        if let (Some(skeleton), Some(ground), Some(def), Some((pelvis, legs))) = (&self.skeleton, &self.ground, &self.def.feet, &self.feet) {
+            let weight = match &def.weight {
+                Weight::Fixed(w) => *w,
+                Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            };
+            if weight > 0.0 {
+                crate::ik::world(skeleton, &self.pose, &mut self.world);
+                // The ground's rise under each ankle, against the flat ground the clip was made on.
+                let mut drops = [0.0_f32; 4];
+                for (slot, leg) in drops.iter_mut().zip(legs) {
+                    let ankle = self.world.get(leg[2]).map_or(genos_math::Vec3::ZERO, |w| w.1);
+                    *slot = ground(ankle.x, ankle.z).unwrap_or(0.0) * weight;
+                }
+                let lowest = drops[..legs.len().min(4)].iter().copied().fold(f32::INFINITY, f32::min);
+                self.pelvis_offset = if lowest.is_finite() { lowest } else { 0.0 };
+                if let Some(joint) = self.pose.get_mut(*pelvis) {
+                    joint.translation.y += self.pelvis_offset;
+                }
+                for (index, leg) in legs.iter().enumerate() {
+                    crate::ik::world(skeleton, &self.pose, &mut self.world);
+                    let ankle = self.world.get(leg[2]).map_or(genos_math::Vec3::ZERO, |w| w.1);
+                    let target = ankle + genos_math::Vec3::new(0.0, drops[index.min(3)] - self.pelvis_offset, 0.0);
+                    self.feet_miss[index] = crate::ik::two_bone(skeleton, &mut self.pose, *leg, target, 1.0, &mut self.world);
+                }
+            }
+        }
+        if let Some(skeleton) = &self.skeleton {
+            for (index, ik) in self.def.ik.iter().enumerate() {
+                let weight = match &ik.weight {
+                    Weight::Fixed(w) => *w,
+                    Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+                };
+                let (Some(Some(chain)), Some((bone, offset))) = (self.chains.get(index), self.sockets.get(&ik.target)) else { continue };
+                if weight <= 0.0 {
+                    continue;
+                }
+                crate::ik::world(skeleton, &self.pose, &mut self.world);
+                let Some((q, t)) = self.world.get(*bone).copied() else { continue };
+                let target = t + q.rotate(*offset);
+                self.ik_miss[index] = crate::ik::two_bone(skeleton, &mut self.pose, *chain, target, weight, &mut self.world);
+            }
+        }
+        &self.pose
+    }
+
+    /// The skeleton IK works on (the one the pose's slots index).
+    pub fn set_skeleton(&mut self, skeleton: crate::pose::Skeleton) {
+        self.skeleton = Some(skeleton);
+    }
+
+    /// Place socket `name` on joint slot `bone`, `offset` from its rest head in the rest frame.
+    pub fn set_socket(&mut self, name: &str, bone: usize, offset: genos_math::Vec3) {
+        self.sockets.insert(name.to_owned(), (bone, offset));
+    }
+
+    /// The ground the feet stand on; `None` is flat ground at the clip's floor.
+    pub fn set_ground(&mut self, ground: Option<Ground>) {
+        self.ground = ground;
+    }
+
+    /// The last pelvis drop and each leg's distance left from ankle to target.
+    #[must_use]
+    pub fn feet_state(&self) -> (f32, Vec<f32>) {
+        (self.pelvis_offset, self.feet_miss.clone())
+    }
+
+    /// Each IK's name and its last distance left from the end joint to the target (NaN before it ran).
+    #[must_use]
+    pub fn ik_misses(&self) -> Vec<(String, f32)> {
+        self.def.ik.iter().zip(&self.ik_miss).map(|(ik, m)| (ik.name.clone(), *m)).collect()
+    }
+
+    /// The directional blend's phase (0 to 1) and its clips with their weights.
+    #[must_use]
+    pub fn locomotion(&self) -> (f32, [(u16, f32); 4]) {
+        (self.phase, self.active)
+    }
+
+    /// The pose of the last tick.
+    #[must_use]
+    pub fn pose(&self) -> &[JointTransform] {
+        &self.pose
+    }
+
+    /// Each layer's name, current weight and target weight.
+    #[must_use]
+    pub fn layer_weights(&self) -> Vec<(String, f32, f32)> {
+        self.def.layers.iter().zip(&self.layers).map(|(d, r)| (d.name.clone(), r.weight, self.target(&d.weight))).collect()
+    }
+
+    /// The base state's name, then each layer's.
+    #[must_use]
+    pub fn states(&self) -> Vec<(String, String)> {
+        let mut out = vec![("base".to_owned(), self.base.state_name(&self.def.base).to_owned())];
+        for (d, r) in self.def.layers.iter().zip(&self.layers) {
+            out.push((d.name.clone(), r.character.state_name(&d.graph).to_owned()));
+        }
+        out
+    }
+}
+
+fn aim_from(value: &Value, params: &[String], clips: &[String]) -> Result<AimDef, String> {
+    let param = |key: &str| -> Result<usize, String> {
+        let name = value.get(key).and_then(Value::as_str).ok_or_else(|| format!("needs {key}: a parameter"))?;
+        params.iter().position(|p| p == name).ok_or_else(|| format!("unknown parameter {name}"))
+    };
+    let clip = |v: Option<&Value>| -> Result<u16, String> {
+        let name = v.and_then(Value::as_str).ok_or("a clip is named")?;
+        clips.iter().position(|c| c == name).and_then(|i| u16::try_from(i).ok()).ok_or_else(|| format!("unknown clip {name}"))
+    };
+    let steps = |key: &str| -> Result<[f32; 3], String> {
+        let list = value.get(key).and_then(Value::as_array).filter(|l| l.len() == 3).ok_or_else(|| format!("{key} is three rising degrees"))?;
+        let mut out = [0.0; 3];
+        for (slot, v) in out.iter_mut().zip(list) {
+            *slot = finite(Some(v), 0.0, key)?;
+        }
+        if !(out[0] < out[1] && out[1] < out[2]) {
+            return Err(format!("{key} is three rising degrees"));
+        }
+        Ok(out)
+    };
+    let rows = value.get("clips").and_then(Value::as_array).filter(|r| r.len() == 3).ok_or("clips is three rows (pitch down, level, up) of three clips (yaw right, centre, left)")?;
+    let mut grid = [[0_u16; 3]; 3];
+    for (r, row) in rows.iter().enumerate() {
+        let row = row.as_array().filter(|c| c.len() == 3).ok_or("each clips row has three clips")?;
+        for (c, cell) in row.iter().enumerate() {
+            grid[r][c] = clip(Some(cell))?;
+        }
+    }
+    Ok(AimDef { pitch: param("pitch")?, yaw: param("yaw")?, pitch_steps: steps("pitch_steps")?, yaw_steps: steps("yaw_steps")?, reference: clip(value.get("reference"))?, clips: grid })
+}
+
+/// Where `value` falls on three rising steps: the lower index and the weight toward the next.
+fn cell(value: f32, steps: [f32; 3]) -> (usize, f32) {
+    let v = value.clamp(steps[0], steps[2]);
+    let i = usize::from(v > steps[1]);
+    let span = steps[i + 1] - steps[i];
+    (i, if span > 0.0 { (v - steps[i]) / span } else { 0.0 })
+}
+
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// The aim offset's delta pose: the four grid poses around the aim, each as
+/// its difference from the reference, blended bilinearly.
+fn aim_delta(aim: &AimDef, params: &[f32], source: &PoseSource<'_>, scratch: &mut [Vec<[f32; 10]>], out: &mut [JointTransform]) {
+    let (row, ty) = cell(params.get(aim.pitch).copied().unwrap_or(0.0), aim.pitch_steps);
+    let (col, tx) = cell(params.get(aim.yaw).copied().unwrap_or(0.0), aim.yaw_steps);
+    let picks = [aim.reference, aim.clips[row][col], aim.clips[row][col + 1], aim.clips[row + 1][col], aim.clips[row + 1][col + 1]];
+    for (slot, clip) in scratch.iter_mut().zip(picks) {
+        if let Some(clip) = source.clips.get(usize::from(clip)) {
+            let n = slot.len().min(source.rest_t.len());
+            genos_load::sample_clip(clip, &source.rest_t[..n], &source.rest_r[..n], &source.rest_s[..n], 0.0, &mut slot[..n]);
+        }
+    }
+    let delta = |pose: &[f32; 10], reference: &[f32; 10]| -> [f32; 10] {
+        let r = quat_mul([-reference[3], -reference[4], -reference[5], reference[6]], [pose[3], pose[4], pose[5], pose[6]]);
+        let ratio = |a: f32, b: f32| if b.abs() > 1e-6 { a / b } else { 1.0 };
+        [pose[0] - reference[0], pose[1] - reference[1], pose[2] - reference[2], r[0], r[1], r[2], r[3], ratio(pose[7], reference[7]), ratio(pose[8], reference[8]), ratio(pose[9], reference[9])]
+    };
+    let to_transform = |v: [f32; 10]| JointTransform::from_parts([v[0], v[1], v[2]], [v[3], v[4], v[5], v[6]], [v[7], v[8], v[9]]);
+    let (reference, corners) = scratch.split_at(1);
+    for (j, slot) in out.iter_mut().enumerate() {
+        let Some(base) = reference[0].get(j) else { continue };
+        let d: [JointTransform; 4] = std::array::from_fn(|k| corners.get(k).and_then(|c| c.get(j)).map_or(JointTransform::IDENTITY, |pose| to_transform(delta(pose, base))));
+        let lerp = |a: JointTransform, b: JointTransform, t: f32| JointTransform {
+            translation: a.translation + (b.translation - a.translation) * t,
+            rotation: a.rotation.slerp(b.rotation, t),
+            scale: a.scale + (b.scale - a.scale) * t,
+        };
+        *slot = lerp(lerp(d[0], d[1], tx), lerp(d[2], d[3], tx), ty);
+    }
+}
+
+fn directional_from(value: &Value, params: &[String], clips: &[String]) -> Result<DirectionalDef, String> {
+    let param = |key: &str| -> Result<usize, String> {
+        let name = value.get(key).and_then(Value::as_str).ok_or_else(|| format!("needs {key}: a parameter"))?;
+        params.iter().position(|p| p == name).ok_or_else(|| format!("unknown parameter {name}"))
+    };
+    let mut samples = Vec::new();
+    for row in value.get("samples").and_then(Value::as_array).ok_or("needs samples: [angle, speed, clip] rows")? {
+        let row = row.as_array().filter(|r| r.len() == 3).ok_or("a sample is [angle, speed, clip]")?;
+        let name = row[2].as_str().ok_or("a sample names its clip")?;
+        let clip = clips.iter().position(|c| c == name).and_then(|i| u16::try_from(i).ok()).ok_or_else(|| format!("unknown clip {name}"))?;
+        samples.push((finite(Some(&row[0]), 0.0, "angle")?, finite(Some(&row[1]), 0.0, "speed")?.max(0.0), clip));
+    }
+    if samples.is_empty() {
+        return Err("needs at least one sample".into());
+    }
+    Ok(DirectionalDef { angle: param("angle")?, speed: param("speed")?, samples })
+}
+
+/// Degrees from `a` to `b` the short way, -180 to 180.
+fn arc(a: f32, b: f32) -> f32 {
+    (b - a + 540.0).rem_euclid(360.0) - 180.0
+}
+
+/// The (up to) four samples and weights for the movement `angle` and `speed`:
+/// at each of the two speeds around `speed`, the two angles around `angle`.
+fn directional_weights(def: &DirectionalDef, params: &[f32]) -> [(u16, f32); 4] {
+    let angle = params.get(def.angle).copied().unwrap_or(0.0);
+    let speed = params.get(def.speed).copied().unwrap_or(0.0).max(0.0);
+    let mut levels: [f32; 8] = [f32::NAN; 8];
+    let mut count = 0;
+    for (_, s, _) in &def.samples {
+        if count < levels.len() && !levels[..count].iter().any(|l| (l - s).abs() < 1e-4) {
+            levels[count] = *s;
+            count += 1;
+        }
+    }
+    levels[..count].sort_by(f32::total_cmp);
+    let levels = &levels[..count];
+    let hi = levels.iter().position(|l| *l >= speed).unwrap_or(levels.len().saturating_sub(1));
+    let lo = hi.saturating_sub(usize::from(levels[hi] > speed && hi > 0));
+    let t = if hi == lo { 0.0 } else { ((speed - levels[lo]) / (levels[hi] - levels[lo])).clamp(0.0, 1.0) };
+    let at_level = |level: f32| -> [(u16, f32); 2] {
+        let mut before: Option<(f32, u16)> = None;
+        let mut after: Option<(f32, u16)> = None;
+        for (a, _, c) in def.samples.iter().filter(|(_, s, _)| (s - level).abs() < 1e-4) {
+            let d = arc(angle, *a);
+            if d <= 0.0 && before.is_none_or(|(b, _)| d > b) {
+                before = Some((d, *c));
+            }
+            if d >= 0.0 && after.is_none_or(|(b, _)| d < b) {
+                after = Some((d, *c));
+            }
+        }
+        match (before, after) {
+            (Some((db, cb)), Some((da, ca))) if da - db > 1e-4 => [(cb, da / (da - db)), (ca, -db / (da - db))],
+            (Some((_, c)), _) | (None, Some((_, c))) => [(c, 1.0), (c, 0.0)],
+            (None, None) => [(0, 0.0), (0, 0.0)],
+        }
+    };
+    let low = at_level(levels[lo]);
+    let high = at_level(levels[hi]);
+    [(low[0].0, low[0].1 * (1.0 - t)), (low[1].0, low[1].1 * (1.0 - t)), (high[0].0, high[0].1 * t), (high[1].0, high[1].1 * t)]
+}
+
+/// Blend the sampled poses by their weights: a running slerp, so the weights need not sum to one.
+fn blend_weighted(active: &[(u16, f32); 4], poses: &[Vec<[f32; 10]>], out: &mut [JointTransform]) {
+    let mut total = 0.0;
+    for ((_, w), pose) in active.iter().zip(poses) {
+        if *w <= 0.0 {
+            continue;
+        }
+        let t = w / (total + w);
+        total += w;
+        for (slot, v) in out.iter_mut().zip(pose) {
+            let next = JointTransform::from_parts([v[0], v[1], v[2]], [v[3], v[4], v[5], v[6]], [v[7], v[8], v[9]]);
+            *slot = if t >= 1.0 {
+                next
+            } else {
+                JointTransform { translation: slot.translation + (next.translation - slot.translation) * t, rotation: slot.rotation.slerp(next.rotation, t), scale: slot.scale + (next.scale - slot.scale) * t }
+            };
+        }
+    }
+}

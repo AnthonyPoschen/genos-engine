@@ -333,6 +333,7 @@ const fn kind_rank(kind: Kind) -> u8 {
         Kind::Source => 7,
         Kind::Skeleton => 8,
         Kind::ClipSet => 9,
+        Kind::Animator => 10,
     }
 }
 
@@ -348,6 +349,7 @@ const fn kind_tag(kind: Kind) -> &'static str {
         Kind::Source => "[F]",
         Kind::Skeleton => "[K]",
         Kind::ClipSet => "[C]",
+        Kind::Animator => "[N]",
     }
 }
 
@@ -405,7 +407,7 @@ fn build_inspector_lines(root: &Path, asset: &Asset) -> Vec<Line> {
                 lines.push(Line::new("Format", ext.to_ascii_uppercase()));
             }
         }
-        Kind::Scene | Kind::Material | Kind::Sound | Kind::Script | Kind::Source | Kind::Skeleton | Kind::ClipSet => {
+        Kind::Scene | Kind::Material | Kind::Sound | Kind::Script | Kind::Source | Kind::Skeleton | Kind::ClipSet | Kind::Animator => {
             if let Some(ext) = full.extension().and_then(|e| e.to_str()) {
                 lines.push(Line::new("Format", ext.to_ascii_uppercase()));
             }

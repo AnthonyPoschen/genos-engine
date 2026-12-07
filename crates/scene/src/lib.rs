@@ -4,6 +4,8 @@
 //! Positions and directions use `genos-math`.
 
 mod animation;
+pub mod ik;
+pub mod animator;
 mod edit;
 mod camera;
 mod codimation;

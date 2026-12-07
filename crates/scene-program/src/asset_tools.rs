@@ -59,6 +59,7 @@ pub fn run(tool: &str, args: &Value, current: &str) -> Option<Result<Value, Stri
         "editor_asset_refs" => Some(refs(&Index::build(&root), args)),
         "editor_asset_check" => Some(check(&Index::build(&root), args)),
         "editor_asset_actions" => Some(actions(&Index::build(&root), args)),
+        "editor_anim_params" | "editor_anim_state" => Some(anim(tool, args)),
         _ => None,
     }
 }
@@ -148,6 +149,35 @@ fn actions(index: &Index, args: &Value) -> Result<Value, String> {
         Some(_) => return Err("slots is an object: slot name to option name".into()),
     }
     Ok(report::actions(&path, &index.actions(&path, &slots)?))
+}
+
+fn anim(tool: &str, args: &Value) -> Result<Value, String> {
+    let known: &[&str] = if tool == "editor_anim_params" { &["document", "params", "ground"] } else { &["document"] };
+    only(tool, args, known)?;
+    let document = text(args, "document")?.ok_or_else(|| format!("{tool} needs document: an open mesh document"))?;
+    let mut set = std::collections::BTreeMap::new();
+    match args.get("params") {
+        None => {}
+        Some(Value::Object(pairs)) => {
+            for (k, v) in pairs {
+                let value = v.as_f64().map(genos_math::f32_from_f64).ok_or_else(|| format!("params.{k} is a number"))?;
+                set.insert(k.clone(), value);
+            }
+        }
+        Some(_) => return Err("params is an object: parameter name to number".into()),
+    }
+    if let Some(ground) = args.get("ground") {
+        let kind = ground.get("kind").and_then(Value::as_str).ok_or("ground needs kind: flat, slope, step or stairs")?;
+        let num = |k: &str, d: f64| ground.get(k).and_then(Value::as_f64).unwrap_or(d).clamp(-89.0, 89.0);
+        let (a, b) = match kind {
+            "slope" => (num("degrees", 15.0), 0.0),
+            "step" => (num("height", 0.15), 0.0),
+            "stairs" => (num("height", 0.17), num("run", 0.28)),
+            _ => (0.0, 0.0),
+        };
+        crate::mesh_snapshot::anim_ground(&document, kind, genos_math::f32_from_f64(a), genos_math::f32_from_f64(b))?;
+    }
+    crate::mesh_snapshot::anim_params(&document, &set)
 }
 
 fn panel(args: &Value) -> Result<Value, String> {

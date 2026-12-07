@@ -12,7 +12,7 @@ Before you add a feature, an editor surface, an MCP command, an asset path, a sc
 
 ## Agent skills
 
-Every agent session that uses the engine's MCP tools (live, scripted test, or cloud agent) loads the skills in `skills/` first: `skills/mesh-editing/SKILL.md` before any mesh edit. It ends with `skills/session-retro/SKILL.md`. The folder also installs as a Claude Code or Cursor plugin (`skills/README.md`). When a session teaches something, update the skill in the same PR as the tool change, or in the next one.
+Every agent session that uses the engine's MCP tools (live, scripted test, or cloud agent) loads the skills in `skills/` first: `skills/mesh-editing/SKILL.md` before any mesh edit, and `skills/humanoid/SKILL.md` before building, rigging or animating a humanoid. It ends with `skills/session-retro/SKILL.md`. The folder also installs as a Claude Code or Cursor plugin (`skills/README.md`). When a session teaches something, update the skill in the same PR as the tool change, or in the next one.
 
 ## Domain
 

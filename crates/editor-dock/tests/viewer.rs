@@ -3,7 +3,7 @@
 
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use genos_editor_dock::{Editor, EditorInput, EditorKey, MeshSource};
 use genos_scene::{Floor, MeshSnapshot, Model, Scene, SnapshotBone, SnapshotCheck, SnapshotCheckpoint, SnapshotClip, SnapshotPose, SnapshotSlot, Vec3, DOCUMENT_SOURCE};
@@ -110,7 +110,17 @@ fn checkpoint(name: &str, point: &str) -> Result<(), String> {
     Ok(())
 }
 
-const SOURCE: MeshSource = MeshSource { names, revision, snapshot, pose, files, open_file, checkpoint };
+const SOURCE: MeshSource = MeshSource { names, revision, snapshot, pose, files, open_file, checkpoint, anim };
+
+/// The fake animator's one parameter, `speed` 0 to 6, as f32 bits.
+static SPEED: AtomicU32 = AtomicU32::new(0x3F80_0000);
+
+fn anim(_: &str, set: Option<(&str, f32)>) -> Vec<(String, f32, f32, f32)> {
+    if let Some(("speed", value)) = set {
+        SPEED.store(value.to_bits(), Ordering::SeqCst);
+    }
+    vec![("speed".to_owned(), f32::from_bits(SPEED.load(Ordering::SeqCst)), 0.0, 6.0)]
+}
 
 fn model(name: &str, source: &str) -> Model {
     Model {
@@ -130,6 +140,24 @@ fn model(name: &str, source: &str) -> Model {
         center: [1.0, 0.5, 1.0],
         half: [0.5; 3],
     }
+}
+
+#[test]
+fn the_clips_drawer_slides_an_animator_parameter_by_where_it_is_pressed() {
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    editor.drive(r#"{"do":"viewer_view","drawer":"clips"}"#).expect("drawer");
+    let row = editor.viewer_row_pixel("speed").expect("the parameter's slider row");
+    click(&mut editor, row, 0);
+    let at_start = f32::from_bits(SPEED.load(Ordering::SeqCst));
+    click(&mut editor, [row[0] + 80.0, row[1]], 0);
+    let further = f32::from_bits(SPEED.load(Ordering::SeqCst));
+    assert!(at_start < 0.5, "pressed at the slider's start the speed is near its min: {at_start}");
+    assert!(further > at_start + 0.5, "pressed further along it is higher: {further}");
+    let label = editor.viewer_row_pixel(&format!("speed {further:.2}"));
+    assert!(label.is_some(), "the row shows the value");
 }
 
 fn editor() -> Editor {

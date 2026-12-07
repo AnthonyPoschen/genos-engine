@@ -30,6 +30,9 @@ use super::viewer_shade::{self, PreviewMaterial};
 use super::{inside, Editor};
 use genos_ecs::SceneHandle;
 
+/// An animator's sliders: set one when given, then each parameter's name, value, min and max.
+pub type AnimSliders = fn(&str, Option<(&str, f32)>) -> Vec<(String, f32, f32, f32)>;
+
 /// Where the editor reads open mesh documents.
 #[derive(Clone, Copy)]
 pub struct MeshSource {
@@ -47,6 +50,9 @@ pub struct MeshSource {
     pub open_file: fn(&str) -> Result<String, String>,
     /// Take a document back to one of its checkpoints (undoable).
     pub checkpoint: fn(&str, &str) -> Result<(), String>,
+    /// The document's animator sliders, after setting one when given: name,
+    /// value, min, max. Empty when it has no animator playing.
+    pub anim: AnimSliders,
 }
 
 /// Frames the panel's edge shows amber after a change lands.
@@ -636,6 +642,14 @@ impl Editor {
             }
             return Ok(true);
         }
+        // A held press on a slider row drags its value.
+        if input.buttons[0] && !pressed {
+            if let Some((row, rect)) = layout.rows.iter().enumerate().find(|(_, rect)| inside(**rect, x, y)).map(|(i, r)| (i, *r)) {
+                if self.drawer_slide(row, rect, x) {
+                    return Ok(true);
+                }
+            }
+        }
         if !pressed {
             return Ok(true);
         }
@@ -648,6 +662,11 @@ impl Editor {
             return self.viewer_button(id).map(|()| true);
         }
         if let Some(row) = layout.rows.iter().position(|rect| inside(*rect, x, y)) {
+            if let Some(rect) = layout.rows.get(row).copied() {
+                if self.drawer_slide(row, rect, x) {
+                    return Ok(true);
+                }
+            }
             return self.drawer_click(row).map(|()| true);
         }
         if layout.over_chrome(x, y) {

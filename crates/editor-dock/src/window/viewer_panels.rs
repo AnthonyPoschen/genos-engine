@@ -53,6 +53,8 @@ pub(super) enum RowAction {
     Wear { slot: String, part: String },
     Clip(Option<String>),
     Checkpoint(String),
+    /// An animator parameter's slider: its name, min and max.
+    Param(String, u32, u32),
 }
 
 /// One drawer row: its text, whether it is the current choice, and its action
@@ -62,10 +64,22 @@ pub(super) struct DrawerRow {
     pub label: String,
     pub on: bool,
     pub action: Option<RowAction>,
+    /// A slider's share, 0 to 1, drawn along the row's right part.
+    pub slider: Option<u32>,
 }
 
 fn row(label: String, on: bool, action: Option<RowAction>) -> DrawerRow {
-    DrawerRow { label, on, action }
+    DrawerRow { label, on, action, slider: None }
+}
+
+/// A share 0 to 1 kept in a row as millionths, so the row stays `Eq`.
+fn millionths(share: f32) -> u32 {
+    format!("{:.0}", (share.clamp(0.0, 1.0) * 1_000_000.0).floor()).parse().unwrap_or(0)
+}
+
+/// The slider track inside a drawer row: its right part.
+pub(super) fn slider_track(rect: genos_ui::Rect) -> genos_ui::Rect {
+    genos_ui::Rect { x: rect.x + rect.w * 0.5, y: rect.y, w: rect.w * 0.5 - 6.0, h: rect.h }
 }
 
 /// The longest step one frame of playback takes, seconds: a stall does not jump the clip.
@@ -195,6 +209,16 @@ impl Editor {
                 if viewer.snapshot.clips.is_empty() {
                     rows.push(row("no clips".into(), false, None));
                 }
+                let params = self.mesh_source.map_or_else(Vec::new, |source| (source.anim)(&viewer.doc, None));
+                if !params.is_empty() {
+                    rows.push(row("Animator parameters".into(), false, None));
+                }
+                for (name, value, lo, hi) in params {
+                    let bits = |v: f32| u32::from_ne_bytes(v.to_ne_bytes());
+                    let mut line = row(format!("  {name} {value:.2}"), false, Some(RowAction::Param(name, bits(lo), bits(hi))));
+                    line.slider = Some(millionths((value - lo) / (hi - lo)));
+                    rows.push(line);
+                }
             }
             Some(Drawer::Versions) => {
                 if viewer.snapshot.checkpoints.is_empty() {
@@ -244,6 +268,17 @@ impl Editor {
         viewer.scroll = if wheel > 0.0 { viewer.scroll.saturating_sub(3) } else { (viewer.scroll + 3).min(most) };
     }
 
+    /// A press or drag at `x` on drawer row `index`: when it is an animator
+    /// parameter's row, set the value from where along its slider the pointer is.
+    pub(super) fn drawer_slide(&mut self, index: usize, rect: genos_ui::Rect, x: f32) -> bool {
+        let Some(RowAction::Param(name, lo, hi)) = self.drawer_rows().into_iter().nth(index).and_then(|row| row.action) else { return false };
+        let (Some(source), Some(viewer)) = (self.mesh_source, self.viewer.as_ref()) else { return false };
+        let (lo, hi) = (f32::from_ne_bytes(lo.to_ne_bytes()), f32::from_ne_bytes(hi.to_ne_bytes()));
+        let share = crate::widgets::share_at(slider_track(rect), x);
+        let _ = (source.anim)(&viewer.doc, Some((&name, lo + share * (hi - lo))));
+        true
+    }
+
     /// A press on drawer row `index` (counted from the first shown).
     pub(super) fn drawer_click(&mut self, index: usize) -> Result<(), String> {
         let Some(action) = self.drawer_rows().into_iter().nth(index).and_then(|row| row.action) else { return Ok(()) };
@@ -260,6 +295,7 @@ impl Editor {
             }
             RowAction::Wear { slot, part } => self.wear(&slot, &part),
             RowAction::Checkpoint(name) => self.go_to_checkpoint(&name),
+            RowAction::Param(..) => Ok(()),
             RowAction::Clip(None) => self.pose_by(None, 0.0, false),
             RowAction::Clip(Some(name)) => {
                 let viewer = self.viewer.as_ref().ok_or("the viewer is not open")?;
