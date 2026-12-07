@@ -12,3 +12,7 @@ genos-docstore = { path = "../docstore" }
 genos-json = { path = "../json" }
 genos-load = { path = "../load" }
 genos-meshcheck = { path = "../meshcheck" }
+
+[[bin]]
+name = "genos-mesh-build"
+path = "src/bin/genos_mesh_build.rs"
