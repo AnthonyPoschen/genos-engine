@@ -301,3 +301,115 @@ fn a_stroke_along_a_thin_rim_leaves_the_far_face() {
         .fold(0.0, f64::max);
     assert!(far < 1e-9, "far face moved {far}");
 }
+
+#[test]
+fn sculpted_bump_rotates_with_low_level_surface_normal() {
+    let mut mesh = primitives::cuboid([1.0, 1.0, 1.0]).unwrap_or_default();
+    assert!(mesh.multires_add(3).is_ok());
+    // Sculpt a clear bump on the +Y face center.
+    assert!(mesh
+        .brush(Brush::Inflate, [0.0, 0.5, 0.0], 0.25, 0.06, [0.0; 3])
+        .is_ok());
+    // Find the peak sculpted vertex before rotation (top center, +Y normal).
+    let rest_before = mesh.multires.as_ref().map_or_default(|m| m.rest.clone());
+    let (peak_id, peak_disp_before) = mesh
+        .model
+        .vertices
+        .iter()
+        .filter_map(|(&id, &p)| {
+            let r = rest_before.get(&id)?;
+            let d = [p[0] - r[0], p[1] - r[1], p[2] - r[2]];
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            Some((id, d, len))
+        })
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map_or((0, [0.0; 3]), |(id, d, _)| (id, d));
+    let len_before = (peak_disp_before[0].powi(2)
+        + peak_disp_before[1].powi(2)
+        + peak_disp_before[2].powi(2))
+    .sqrt();
+    assert!(len_before > 0.04, "expected clear bump: {len_before}");
+    assert!(
+        peak_disp_before[1] / len_before > 0.99,
+        "bump starts pointing along +Y: {peak_disp_before:?}"
+    );
+
+    // Switch to Low and rotate the whole low mesh +90 degrees around Z: (x, y, z) -> (-y, x, z).
+    assert!(mesh.multires_level(Level::Low).is_ok());
+    for p in mesh.model.vertices.values_mut() {
+        let [x, y, z] = *p;
+        *p = [-y, x, z];
+    }
+
+    // Switch back to High: the sculpted bump must now point along -X (the rotated normal).
+    assert!(mesh.multires_level(Level::High).is_ok());
+    let rest_after = mesh.multires.as_ref().map_or_default(|m| m.rest.clone());
+    let p_after = mesh.model.vertices[&peak_id];
+    let r_after = rest_after[&peak_id];
+    let disp_after = [
+        p_after[0] - r_after[0],
+        p_after[1] - r_after[1],
+        p_after[2] - r_after[2],
+    ];
+    let len_after =
+        (disp_after[0].powi(2) + disp_after[1].powi(2) + disp_after[2].powi(2)).sqrt();
+    assert!(
+        (len_after - len_before).abs() < 1e-9,
+        "bump magnitude preserved: {len_after} vs {len_before}"
+    );
+    let rotated_normal = [-1.0, 0.0, 0.0];
+    let alignment = (disp_after[0] * rotated_normal[0]
+        + disp_after[1] * rotated_normal[1]
+        + disp_after[2] * rotated_normal[2])
+        / len_after;
+    assert!(
+        alignment > 0.99,
+        "rotated bump aligns with rotated normal (-X): alignment={alignment}, disp={disp_after:?}"
+    );
+}
+
+#[test]
+fn oblique_tangent_displacement_rotates_full_local_frame() {
+    let mut mesh = primitives::cuboid([1.0, 2.0, 1.0]).unwrap_or_default();
+    assert!(mesh.multires_add(2).is_ok());
+    // Pick the vertex closest to the center of the +Y face and apply an oblique offset
+    // with both tangential (+X, +Z) and normal (+Y) components.
+    let target_id = mesh
+        .model
+        .vertices
+        .iter()
+        .min_by(|(_, a), (_, b)| {
+            let da = a[0] * a[0] + (a[1] - 1.0).powi(2) + a[2] * a[2];
+            let db = b[0] * b[0] + (b[1] - 1.0).powi(2) + b[2] * b[2];
+            da.total_cmp(&db)
+        })
+        .map_or(0, |(&id, _)| id);
+    let offset = [0.03, 0.05, -0.02];
+    if let Some(p) = mesh.model.vertices.get_mut(&target_id) {
+        p[0] += offset[0];
+        p[1] += offset[1];
+        p[2] += offset[2];
+    }
+
+    // Rotate low level +90 degrees around Z: (x, y, z) -> (-y, x, z).
+    assert!(mesh.multires_level(Level::Low).is_ok());
+    for p in mesh.model.vertices.values_mut() {
+        let [x, y, z] = *p;
+        *p = [-y, x, z];
+    }
+    assert!(mesh.multires_level(Level::High).is_ok());
+
+    let rest = mesh.multires.as_ref().map_or_default(|m| m.rest.clone());
+    let p = mesh.model.vertices[&target_id];
+    let r = rest[&target_id];
+    let got = [p[0] - r[0], p[1] - r[1], p[2] - r[2]];
+    let expected = [-offset[1], offset[0], offset[2]];
+    let err = ((got[0] - expected[0]).powi(2)
+        + (got[1] - expected[1]).powi(2)
+        + (got[2] - expected[2]).powi(2))
+    .sqrt();
+    assert!(
+        err < 1e-9,
+        "full tangent frame rotated oblique offset: got={got:?}, expected={expected:?}, err={err}"
+    );
+}

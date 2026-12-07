@@ -10,16 +10,121 @@
 //! edits. The low mesh is the one to rig and animate; the high mesh is for
 //! baking and close-ups.
 //!
-//! Offsets are in object space, not tangent space: a detail follows a moved
-//! low vertex but does not turn with a rotated region.
+//! Offsets are converted through each rest vertex's orthonormal local surface
+//! frame `(T, B, N)`, so sculpted detail turns cleanly with rotated or posed
+//! low-level regions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 use crate::deform_ops::closest_on_triangle;
 use crate::deform_ops::{splitmix, Brush};
-use crate::vec3::{add, length, lerp, scale, sub, V3};
+use crate::vec3::{add, cross, dot, length, lerp, newell, scale, sub, unit, V3};
 use crate::Mesh;
+
+/// Deterministic orthonormal local surface frame `(tangent, bitangent, normal)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceFrame {
+    pub tangent: V3,
+    pub bitangent: V3,
+    pub normal: V3,
+}
+
+/// Build an orthonormal `(T, B, N)` frame at every vertex from smooth
+/// area-weighted normals and the first non-degenerate incident edge.
+#[must_use]
+pub fn surface_frames(
+    vertices: &BTreeMap<u64, V3>,
+    faces: &BTreeMap<u64, Vec<u64>>,
+) -> BTreeMap<u64, SurfaceFrame> {
+    let mut normal_sum: BTreeMap<u64, V3> = vertices.keys().map(|&id| (id, [0.0; 3])).collect();
+    let mut neighbors: BTreeMap<u64, BTreeSet<u64>> =
+        vertices.keys().map(|&id| (id, BTreeSet::new())).collect();
+    for corners in faces.values() {
+        let pts: Vec<V3> = corners
+            .iter()
+            .filter_map(|v| vertices.get(v).copied())
+            .collect();
+        if pts.len() < 3 {
+            continue;
+        }
+        let face_n = newell(&pts);
+        for (i, &a) in corners.iter().enumerate() {
+            let b = corners[(i + 1) % corners.len()];
+            if let Some(acc) = normal_sum.get_mut(&a) {
+                *acc = add(*acc, face_n);
+            }
+            if let Some(set) = neighbors.get_mut(&a) {
+                set.insert(b);
+            }
+            if let Some(set) = neighbors.get_mut(&b) {
+                set.insert(a);
+            }
+        }
+    }
+    let mut frames = BTreeMap::new();
+    for (&id, &pos) in vertices {
+        let normal = normal_sum
+            .get(&id)
+            .copied()
+            .and_then(unit)
+            .unwrap_or([0.0, 1.0, 0.0]);
+        let mut tangent = None;
+        if let Some(nbrs) = neighbors.get(&id) {
+            for &nbr in nbrs {
+                if let Some(&q) = vertices.get(&nbr) {
+                    let edge = sub(q, pos);
+                    let proj = sub(edge, scale(normal, dot(edge, normal)));
+                    if let Some(t) = unit(proj) {
+                        tangent = Some(t);
+                        break;
+                    }
+                }
+            }
+        }
+        let tangent = tangent.unwrap_or_else(|| {
+            let axis = if normal[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let proj = sub(axis, scale(normal, dot(axis, normal)));
+            unit(proj).unwrap_or([1.0, 0.0, 0.0])
+        });
+        let bitangent = unit(cross(normal, tangent)).unwrap_or_else(|| cross(normal, tangent));
+        frames.insert(
+            id,
+            SurfaceFrame {
+                tangent,
+                bitangent,
+                normal,
+            },
+        );
+    }
+    frames
+}
+
+/// Express a world/object-space displacement in `frame`'s local `(du, dv, dn)`.
+#[must_use]
+pub fn to_tangent_space(delta: V3, frame: SurfaceFrame) -> [f64; 3] {
+    [
+        dot(delta, frame.tangent),
+        dot(delta, frame.bitangent),
+        dot(delta, frame.normal),
+    ]
+}
+
+/// Reconstruct an object-space displacement from local `(du, dv, dn)` in `frame`.
+#[must_use]
+pub fn from_tangent_space(local: [f64; 3], frame: SurfaceFrame) -> V3 {
+    add(
+        add(
+            scale(frame.tangent, local[0]),
+            scale(frame.bitangent, local[1]),
+        ),
+        scale(frame.normal, local[2]),
+    )
+}
 
 /// Which level the document is editing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,11 +371,22 @@ impl Mesh {
                     });
                     return self.multires_info().ok_or_else(|| "no multires".into());
                 }
+                let old_frames = surface_frames(&rest, &other.model.faces);
+                let new_frames = surface_frames(&fresh.model.vertices, &fresh.model.faces);
                 let mut high = (*other).clone();
                 for (id, p) in &mut high.model.vertices {
                     let base = fresh.model.vertices.get(id).copied().unwrap_or(*p);
-                    let offset = rest.get(id).map_or([0.0; 3], |r| sub(*p, *r));
-                    *p = add(base, offset);
+                    let delta = rest.get(id).map_or([0.0; 3], |r| sub(*p, *r));
+                    if length(delta) < 1e-15 {
+                        *p = base;
+                    } else if let (Some(&old_f), Some(&new_f)) =
+                        (old_frames.get(id), new_frames.get(id))
+                    {
+                        let local = to_tangent_space(delta, old_f);
+                        *p = add(base, from_tangent_space(local, new_f));
+                    } else {
+                        *p = add(base, delta);
+                    }
                 }
                 high.model.weights.clone_from(&fresh.model.weights);
                 high.model.bones.clone_from(&fresh.model.bones);
