@@ -7,11 +7,15 @@
 //! for what a scene uses. It is read from disk on each call, so an asset an
 //! agent has just written is in it. The record is `docs/systems/asset-browser.md`.
 
-use genos_assets::{Kind, Library, Query};
+use genos_assets::{report, Index, Kind, Library, Query, Severity};
 use genos_mcp::json::{self, Value};
 
 const LIST_ARGS: [&str; 5] = ["kind", "query", "scene", "offset", "limit"];
 const THUMB_ARGS: [&str; 2] = ["path", "edge"];
+const REFS_ARGS: [&str; 4] = ["path", "direction", "depth", "weak"];
+const CHECK_ARGS: [&str; 2] = ["path", "notes"];
+const ACTIONS_ARGS: [&str; 2] = ["path", "slots"];
+const MAX_DEPTH: usize = 16;
 const PANEL_ARGS: [&str; 5] = ["open", "kind", "search", "used_in_scene", "choose"];
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1000;
@@ -52,6 +56,9 @@ pub fn run(tool: &str, args: &Value, current: &str) -> Option<Result<Value, Stri
         "editor_asset_list" => Some(list(&Library::scan(&root), args, current)),
         "editor_asset_thumbnail" => Some(thumbnail(&Library::scan(&root), args)),
         "editor_asset_panel" => Some(panel(args)),
+        "editor_asset_refs" => Some(refs(&Index::build(&root), args)),
+        "editor_asset_check" => Some(check(&Index::build(&root), args)),
+        "editor_asset_actions" => Some(actions(&Index::build(&root), args)),
         _ => None,
     }
 }
@@ -96,6 +103,51 @@ pub fn known_lists(library: &Library, open_meshes: &[String]) -> Value {
         ("materials".to_owned(), json::array(paths(Kind::Material).collect())),
         ("textures".to_owned(), json::array(paths(Kind::Texture).collect())),
     ])
+}
+
+fn flag(args: &Value, key: &str) -> Result<bool, String> {
+    match args.get(key) {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or_else(|| format!("{key} is true or false")),
+    }
+}
+
+fn refs(index: &Index, args: &Value) -> Result<Value, String> {
+    only("editor_asset_refs", args, &REFS_ARGS)?;
+    let path = text(args, "path")?.ok_or("editor_asset_refs needs path: an asset path from editor_asset_list")?;
+    let depth = count(args, "depth")?.unwrap_or(1).clamp(1, MAX_DEPTH);
+    let weak = flag(args, "weak")?;
+    let direction = text(args, "direction")?.unwrap_or_else(|| "uses".to_owned());
+    let found = match direction.as_str() {
+        "uses" => index.uses(&path, depth, weak)?,
+        "used_by" => index.used_by(&path, depth, weak)?,
+        other => return Err(format!("direction is uses or used_by, not {other}")),
+    };
+    Ok(report::links(index, &path, &direction, &found))
+}
+
+fn check(index: &Index, args: &Value) -> Result<Value, String> {
+    only("editor_asset_check", args, &CHECK_ARGS)?;
+    let path = text(args, "path")?;
+    let notes = flag(args, "notes")?;
+    let found: Vec<_> = index.check(path.as_deref())?.into_iter().filter(|f| notes || f.severity != Severity::Note).collect();
+    Ok(report::findings(&found))
+}
+
+fn actions(index: &Index, args: &Value) -> Result<Value, String> {
+    only("editor_asset_actions", args, &ACTIONS_ARGS)?;
+    let path = text(args, "path")?.ok_or("editor_asset_actions needs path: a saved mesh document")?;
+    let mut slots = std::collections::BTreeMap::new();
+    match args.get("slots") {
+        None => {}
+        Some(Value::Object(pairs)) => {
+            for (slot, option) in pairs {
+                slots.insert(slot.clone(), option.as_str().ok_or_else(|| format!("slots.{slot} names an option"))?.to_owned());
+            }
+        }
+        Some(_) => return Err("slots is an object: slot name to option name".into()),
+    }
+    Ok(report::actions(&path, &index.actions(&path, &slots)?))
 }
 
 fn panel(args: &Value) -> Result<Value, String> {
@@ -162,6 +214,23 @@ mod tests {
         assert!(call("editor_asset_list", r#"{"scene":"nowhere"}"#).expect_err("scene").contains("no scene named nowhere"));
         let current = call("editor_asset_list", r#"{"scene":"current"}"#).expect("current");
         assert_eq!(current.get("scene").and_then(Value::as_str), Some("mesh"));
+    }
+
+    #[test]
+    fn the_reference_tools_walk_both_ways_check_and_resolve_actions() {
+        let users = call("editor_asset_refs", r#"{"path":"assets/built/sponza/sponza.gltf","direction":"used_by"}"#).expect("used by");
+        let from: Vec<&str> = users.get("links").and_then(Value::as_array).expect("links").iter().filter_map(|l| l.get("from").and_then(Value::as_str)).collect();
+        assert!(from.contains(&"debug/scenes/sponza.scene"), "{from:?}");
+        let model_refs = call("editor_asset_refs", r#"{"path":"assets/built/sponza/sponza.gltf"}"#).expect("uses");
+        let links = model_refs.get("links").and_then(Value::as_array).expect("links");
+        assert!(links.iter().any(|l| l.get("field").and_then(Value::as_str) == Some("images[0].uri") && l.get("kind").and_then(Value::as_str) == Some("texture")), "a glTF names its images");
+        assert!(call("editor_asset_refs", r#"{"path":"assets/nowhere.png"}"#).expect_err("unknown").contains("no asset assets/nowhere.png"));
+        assert!(call("editor_asset_refs", r#"{"path":"assets/built/sponza/sponza.gltf","direction":"sideways"}"#).expect_err("direction").contains("uses or used_by"));
+        let checked = call("editor_asset_check", "{}").expect("check");
+        assert_eq!(checked.get("errors").and_then(Value::as_u64), Some(0), "the project has no reference errors: {checked:?}");
+        let actions = call("editor_asset_actions", r#"{"path":"assets/meshes/m4_rifle.json"}"#).expect("actions");
+        assert!(actions.get("actions").and_then(Value::as_array).is_some());
+        assert!(call("editor_asset_actions", r#"{"path":"assets/built/sponza/sponza.gltf"}"#).expect_err("model").contains("actions belong to a mesh document"));
     }
 
     #[test]
