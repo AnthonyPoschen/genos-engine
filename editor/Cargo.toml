@@ -25,9 +25,11 @@ genos-debug = { path = "../crates/debug" }
 genos-editor-dock = { path = "../crates/editor-dock" }
 genos-gizmo = { path = "../crates/gizmo" }
 genos-input = { path = "../crates/input" }
+genos-load = { path = "../crates/load" }
 genos-mcp = { path = "../crates/mcp" }
 genos-render = { path = "../crates/render" }
 genos-scene = { path = "../crates/scene" }
 genos-ui = { path = "../crates/ui" }
 genos-window = { path = "../crates/window" }
+genos-workbench = { path = "../crates/workbench" }
 

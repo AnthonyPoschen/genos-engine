@@ -145,6 +145,9 @@ pub(super) fn draw(
     focus: BoneFocus,
     mesh_depth: Option<(&[f32], [usize; 2])>,
 ) -> (Vec<Paint>, Vec<StrokeKind>) {
+    if snapshot.bones.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
     let size = [bone_cells(area.w), bone_cells(area.h)];
     let grid = Picture::looking(picture.eye, picture.forward, float(size[0]), float(size[1]), picture.view_tan, picture.parallel_half);
     let (width, height) = (size[0], size[1]);

@@ -58,7 +58,8 @@ pub use live::{EditorInput, EditorKey, EditorPaint, OrbitCamera};
 use record::Entry;
 pub use record::Author;
 pub use selection::{AssetKind, Open};
-pub use viewer::MeshSource;
+pub use viewer::{MeshSource, ViewerState};
+pub use viewer_shade::PreviewMaterial;
 
 /// The editor window.
 pub struct Editor {
@@ -125,6 +126,8 @@ pub struct Editor {
     viewer_wait_view: Option<genos_json::Value>,
     /// The scene camera and selection as they were when the full-screen view opened.
     viewer_restore: Option<viewer::ViewerRestore>,
+    /// True when a hardware GPU renders the mesh viewer instead of the CPU pass.
+    viewer_gpu: bool,
 }
 
 impl Editor {
@@ -175,6 +178,7 @@ impl Editor {
             viewer_waits: None,
             viewer_wait_view: None,
             viewer_restore: None,
+            viewer_gpu: false,
         };
         editor.rebuild();
         editor
