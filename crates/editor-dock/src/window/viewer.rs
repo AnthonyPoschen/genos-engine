@@ -62,15 +62,56 @@ fn fit_distance(radius: f32) -> f32 {
 }
 
 
+/// Which shading or diagnostic channel the mesh viewer displays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ViewChannel {
+    #[default]
+    Lit,
+    Albedo,
+    Normal,
+    Ao,
+    Roughness,
+}
+
+impl ViewChannel {
+    pub const ALL: [Self; 5] = [Self::Lit, Self::Albedo, Self::Normal, Self::Ao, Self::Roughness];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Lit => "lit",
+            Self::Albedo => "albedo",
+            Self::Normal => "normal",
+            Self::Ao => "ao",
+            Self::Roughness => "roughness",
+        }
+    }
+
+    /// # Errors
+    /// `text` is not a viewer channel name.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|c| c.name() == text)
+            .ok_or_else(|| format!("{text} is not a viewer channel; use lit, albedo, normal, ao or roughness"))
+    }
+}
+
 /// What the GPU mesh viewer needs for one frame.
 #[derive(Clone, Copy, Debug)]
 pub struct ViewerState<'a> {
     pub doc: &'a str,
     pub look: u64,
+    /// Increments only when the visible topology or bind-pose vertices change
+    /// (slot toggles, document edits), not on GPU-skinned pose ticks.
+    pub topology: u64,
+    /// Unmodified bind-pose positions matching `snapshot.faces` for GPU skinning.
+    pub rest_positions: &'a [[f32; 3]],
     pub snapshot: &'a MeshSnapshot,
     pub camera: OrbitCamera,
     pub solid: bool,
     pub material: PreviewMaterial,
+    pub channel: ViewChannel,
 }
 
 /// The four overlays.
@@ -110,6 +151,10 @@ pub(super) struct Viewer {
     pub files: Vec<String>,
     /// Counts every change to what is shown, so the fill knows to draw again.
     pub(super) look: u64,
+    /// Counts changes to visible topology or bind-pose geometry (not pose-only ticks).
+    pub(super) topology: u64,
+    /// Value of `look` for which `shown.positions` has been CPU-skinned.
+    pub(super) cpu_skinned_look: u64,
     pub camera: OrbitCamera,
     /// Half the diagonal of the mesh's box: the zoom keeps to a multiple of it.
     pub radius: f32,
@@ -126,6 +171,8 @@ pub(super) struct Viewer {
     pub solid: bool,
     /// What the fill draws every face with.
     pub material: PreviewMaterial,
+    /// Which PBR / diagnostic channel is displayed.
+    pub channel: ViewChannel,
     /// The last fill: what it was made for, its rectangles, the pixels it covers, and its depth.
     shaded: Option<Shaded>,
     /// The last key drawn by the GPU path, for counting redraws.
@@ -162,6 +209,7 @@ struct ShadeKey {
     view: [f32; 6],
     size: [f32; 2],
     material: PreviewMaterial,
+    channel: ViewChannel,
 }
 
 struct Shaded {
@@ -189,6 +237,8 @@ impl Viewer {
             scroll: 0,
             files: Vec::new(),
             look: 0,
+            topology: 0,
+            cpu_skinned_look: 0,
             camera: OrbitCamera { target: super::Vec3::new(0.0, 0.0, 0.0), yaw: 0.7, pitch: -0.45, distance: 3.0 },
             radius: 1.0,
             overlays: Overlays { wire: false, bones: true, weights: false, seams: false },
@@ -198,6 +248,7 @@ impl Viewer {
             orbiting: false,
             solid: true,
             material: PreviewMaterial::default(),
+            channel: ViewChannel::Lit,
             shaded: None,
             gpu_key: None,
             renders: 0,
@@ -230,6 +281,7 @@ impl Viewer {
             view: [camera.target.x, camera.target.y, camera.target.z, camera.yaw, camera.pitch, camera.distance],
             size: [area.w, area.h],
             material: self.material,
+            channel: self.channel,
         }
     }
 
@@ -250,7 +302,7 @@ impl Viewer {
         if self.shaded.as_ref().is_none_or(|made| made.key != key) {
             let size = [viewer_shade::cells(area.w), viewer_shade::cells(area.h)];
             let picture = camera.picture(viewer_shade::float(size[0]), viewer_shade::float(size[1]));
-            let image = viewer_shade::render(&self.shown, &picture, size, &self.material);
+            let image = viewer_shade::render_channel(&self.shown, &picture, size, &self.material, self.channel);
             let paints = viewer_shade::paints(&image, area);
             self.shaded = Some(Shaded { key, paints, depth: image.depth, size });
             self.renders += 1;
@@ -443,12 +495,13 @@ impl Editor {
                 extra: self.extra.clone(),
             });
         }
-        let overlays = self.viewer.as_ref().map(|viewer| (viewer.overlays, viewer.solid, viewer.material, viewer.names, viewer.drawer, viewer.files.clone()));
+        let overlays = self.viewer.as_ref().map(|viewer| (viewer.overlays, viewer.solid, viewer.material, viewer.channel, viewer.names, viewer.drawer, viewer.files.clone()));
         let mut viewer = Viewer::new(snapshot);
-        if let Some((overlays, solid, material, names, drawer, files)) = overlays {
+        if let Some((overlays, solid, material, channel, names, drawer, files)) = overlays {
             viewer.overlays = overlays;
             viewer.solid = solid;
             viewer.material = material;
+            viewer.channel = channel;
             viewer.names = names;
             viewer.drawer = drawer;
             viewer.files = files;
@@ -482,10 +535,13 @@ impl Editor {
         Some(ViewerState {
             doc: &viewer.doc,
             look: viewer.look,
+            topology: viewer.topology,
+            rest_positions: &viewer.snapshot.positions,
             snapshot: &viewer.shown,
             camera: viewer.camera,
             solid: viewer.solid,
             material: viewer.material,
+            channel: viewer.channel,
         })
     }
 
@@ -666,6 +722,7 @@ impl Editor {
             ("fullscreen", flag(true)),
             ("renderer", string(if self.viewer_gpu { "gpu" } else { "cpu" })),
             ("solid", flag(viewer.solid)),
+            ("channel", string(viewer.channel.name())),
             ("renders", int(i64::from(viewer.renders))),
             ("metallic", number(f64::from(viewer.material.metallic))),
             ("roughness", number(f64::from(viewer.material.roughness))),
@@ -683,6 +740,16 @@ impl Editor {
             ("error", viewer.error.as_ref().map_or(Value::Null, |text| string(text.clone()))),
             ("checks", array(checks)),
             ("textured", flag(snapshot.texture.is_some())),
+            (
+                "maps",
+                object([
+                    ("albedo", flag(snapshot.texture.is_some())),
+                    ("normal", flag(snapshot.normal_map.is_some())),
+                    ("ao", flag(snapshot.ao_map.is_some())),
+                    ("roughness", flag(snapshot.roughness_map.is_some())),
+                    ("metallic", flag(snapshot.metallic_map.is_some())),
+                ]),
+            ),
             ("coloured_faces", count(snapshot.face_colors.iter().filter(|c| c.is_some()).count())),
             ("shown_faces", count(viewer.shown.faces.len())),
             ("shown_centre", array(viewer.shown.bounds().0.iter().map(|c| number(f64::from(*c))).collect())),
@@ -709,6 +776,8 @@ impl Editor {
             let action = action.as_str().ok_or("do is a viewer action name")?;
             self.drive_viewer(action, request)
                 .ok_or_else(|| format!("{action} is not a viewer action: open_viewer, close_viewer, viewer_view, open_browser, open_file or viewer_step"))??;
+        } else if request.get("channel").is_some() {
+            self.viewer_view(request)?;
         }
         Ok(self.viewer_json())
     }
@@ -781,6 +850,10 @@ impl Editor {
         }
         if let Some(roughness) = number("roughness") {
             viewer.material.roughness = super::px(roughness)?.clamp(0.0, 1.0);
+        }
+        if let Some(channel) = value.get("channel") {
+            let name = channel.as_str().ok_or("channel is lit, albedo, normal, ao or roughness")?;
+            viewer.channel = ViewChannel::parse(name)?;
         }
         if let Some(colour) = value.get("base_color").and_then(genos_json::Value::as_array) {
             let channels: Vec<f32> = colour.iter().filter_map(genos_json::Value::as_f64).filter_map(|c| super::px(c).ok()).collect();

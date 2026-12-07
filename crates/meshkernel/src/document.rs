@@ -17,12 +17,15 @@ use crate::{primitives, Change, Limits, Mesh};
 
 pub use genos_docstore::{history_path, Entry, BATCH, HISTORY, SAVED_UNDO};
 
+mod bake;
 mod groups;
 mod inspect;
 mod parts;
 mod retopo;
+mod rig;
 mod sculpt;
 mod select;
+pub use bake::{bake_maps_in_store, bake_maps_with_high};
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
 use inspect::*;
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
@@ -37,8 +40,19 @@ impl Editable for Mesh {
     const KIND: &'static str = "native document";
 
     fn run(&mut self, command: &Value) -> Result<(String, Value), String> {
+        self.run_with_lookup(command, &|_| None)
+    }
+
+    fn run_with_lookup<'a>(
+        &mut self,
+        command: &Value,
+        lookup: &(dyn Fn(&str) -> Option<&'a Self> + 'a),
+    ) -> Result<(String, Value), String> {
         let stitching = command.get("op").and_then(Value::as_str) == Some("stitch");
-        let exempt = matches!(command.get("command").and_then(Value::as_str), Some("group" | "save" | "load")) && !stitching;
+        let exempt = matches!(
+            command.get("command").and_then(Value::as_str),
+            Some("group" | "save" | "load" | "bake_maps" | "build_game_mesh")
+        ) && !stitching;
         // `within` as a group name or list of names is the per-command lock.
         // `unwrap_uvs` already uses `within` as an object of limits (or false);
         // those values are left on the command and are not a group scope.
@@ -64,7 +78,7 @@ impl Editable for Mesh {
             weights = Some(open);
         }
         let Some(weights) = weights.filter(|_| !exempt) else {
-            let reply = run(self, command)?;
+            let reply = run(self, command, lookup)?;
             self.prune_selection();
             self.prune_groups();
             return Ok(reply);
@@ -74,7 +88,7 @@ impl Editable for Mesh {
             pairs.retain(|(k, _)| k != "within");
         }
         let before = self.clone();
-        let outcome = run(self, &plain).and_then(|mut reply| {
+        let outcome = run(self, &plain, lookup).and_then(|mut reply| {
             if let Some(mirror) = mirrors.first() {
                 let copied = self.symmetric_edit(&before, *mirror, &weights)?;
                 if let Value::Object(pairs) = &mut reply.1 {
@@ -143,8 +157,12 @@ pub fn starting_mesh(spec: &Value) -> Result<Mesh, String> {
         (Some(_), Some(_)) => Err("give a primitive or an import, not both".into()),
         (Some(primitive), None) => primitive_mesh(primitive),
         (None, Some(path)) => {
-            let path = path.as_str().ok_or("import is a path")?;
-            genos_meshcheck::load(Path::new(path)).map(Mesh::from_model)
+            let path = Path::new(path.as_str().ok_or("import is a path")?);
+            if crate::save::is_binary_path(path) {
+                Mesh::load_file(path)
+            } else {
+                genos_meshcheck::load(path).map(Mesh::from_model)
+            }
         }
         (None, None) => Ok(Mesh::new()),
     }
@@ -193,6 +211,42 @@ fn add_primitive(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     Ok(object([("vertices", size(vertices.len())), ("faces", size(faces.len()))]))
 }
 
+/// `add_template {kind: "head" | "hand", side?, part?, at?, scale?, closed?}`:
+/// insert a clean 100%-quad anatomical head or hand template with UVs and
+/// named landmark parts/groups into this document.
+fn add_template_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(
+        command,
+        &["command", "kind", "side", "part", "at", "scale", "closed"],
+    )?;
+    let kind = crate::templates::Template::parse(text(command, "kind")?)?;
+    let side = match command.get("side") {
+        None | Some(Value::Null) => crate::templates::Side::Right,
+        Some(v) => crate::templates::Side::parse(v.as_str().ok_or("side is left or right")?)?,
+    };
+    let part = match command.get("part") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str().ok_or("part is text")?),
+    };
+    let closed = match command.get("closed") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or("closed is true or false")?,
+    };
+    let options = crate::templates::Options {
+        kind,
+        side,
+        closed,
+        scale: number(command, "scale", 1.0)?,
+        at: vec3(command, "at", [0.0; 3])?,
+    };
+    let change = mesh.add_template(&options, part)?;
+    Ok(object([
+        ("vertices", size(change.added_vertices.len())),
+        ("faces", size(change.added_faces.len())),
+        ("parts", size(mesh.parts.len())),
+    ]))
+}
+
 fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
     let kind = spec
         .get("kind")
@@ -235,13 +289,20 @@ fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
 }
 
 /// Run one command on the mesh. Returns its name and reply.
-fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
+fn run<'a>(
+    mesh: &mut Mesh,
+    command: &Value,
+    lookup: &(dyn Fn(&str) -> Option<&'a Mesh> + 'a),
+) -> Result<(String, Value), String> {
     let name = command
         .get("command")
         .and_then(Value::as_str)
         .ok_or("a command needs command, its name")?;
     if name == "add_primitive" {
         return Ok((name.to_owned(), add_primitive(mesh, command)?));
+    }
+    if name == "add_template" {
+        return Ok((name.to_owned(), add_template_cmd(mesh, command)?));
     }
     if name == "group" {
         return Ok((name.to_owned(), groups::run_group(mesh, command)?));
@@ -252,13 +313,16 @@ fn run(mesh: &mut Mesh, command: &Value) -> Result<(String, Value), String> {
     if let Some(reply) = run_parts(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
     }
-    if let Some(reply) = run_sculpt(mesh, name, command)? {
+    if let Some(reply) = run_sculpt(mesh, name, command, lookup)? {
         return Ok((name.to_owned(), reply));
     }
     if let Some(reply) = run_select(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
     }
     if let Some(reply) = retopo::run(mesh, name, command)? {
+        return Ok((name.to_owned(), reply));
+    }
+    if let Some(reply) = bake::run(mesh, name, command)? {
         return Ok((name.to_owned(), reply));
     }
     let reply = match name {
@@ -356,6 +420,9 @@ fn subdivide_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     reason = "each arm is one command in a dispatch table"
 )]
 fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
+    if let Some(reply) = rig::run(mesh, name, command)? {
+        return Ok(Some(reply));
+    }
     if let Some(reply) = run_clips(mesh, name, command)? {
         return Ok(Some(reply));
     }
@@ -432,14 +499,27 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             )])
         }
         "mark_seams" => {
-            only(command, &["command", "edges", "seam"])?;
+            only(command, &["command", "edges", "seam", "seam_preset", "part"])?;
             let on = match command.get("seam") {
                 None => true,
                 Some(v) => v
                     .as_bool()
                     .ok_or("seam is true to mark the edges or false to clear them")?,
             };
-            mesh.mark_seams(&edge_pairs(command, "edges")?, on)?;
+            let preset = match command.get("seam_preset") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_str().ok_or("seam_preset is a preset name")?),
+            };
+            let part = match command.get("part") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_str().ok_or("part is a part name")?),
+            };
+            if let Some(preset) = preset {
+                mesh.mark_seam_preset(preset, part, on)?;
+            }
+            if command.get("edges").is_some() || preset.is_none() {
+                mesh.mark_seams(&edge_pairs(command, "edges")?, on)?;
+            }
             seam_list(mesh)
         }
         "seams" => {
@@ -465,12 +545,20 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             object([("count", size(islands.len())), ("islands", array(islands.iter().map(island).collect()))])
         }
         "unwrap_uvs" => {
-            only(command, &["command", "faces", "texture_size", "within"])?;
+            only(command, &["command", "faces", "texture_size", "within", "seam_preset", "part"])?;
             let faces = if command.get("faces").is_some() {
                 ids(command, "faces")?
             } else {
                 Vec::new()
             };
+            if let Some(preset) = command.get("seam_preset").filter(|v| !v.is_null()) {
+                let preset = preset.as_str().ok_or("seam_preset is a preset name")?;
+                let part = match command.get("part") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(v.as_str().ok_or("part is a part name")?),
+                };
+                mesh.mark_seam_preset(preset, part, true)?;
+            }
             let texture = number(command, "texture_size", 1024.0)?;
             // Within the limits unless the command says `within: false`: an agent gets UVs that pass without asking.
             let within = command.get("within");
@@ -513,103 +601,25 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             ])
         }
         "pack_uvs" => {
-            only(command, &["command", "gap", "texture_size"])?;
-            let packed = mesh.pack_uvs(number(command, "gap", 0.004)?)?;
+            only(command, &["command", "gap", "texture_size", "weights"])?;
+            let gap = number(command, "gap", 0.004)?;
+            let texture_size = number(command, "texture_size", 1024.0)?;
+            let weights = parse_pack_weights(command.get("weights"))?;
+            let packed = mesh.pack_uvs_weighted(gap, &weights, texture_size)?;
+            let texel_density = Value::Object(
+                packed
+                    .texel_density
+                    .iter()
+                    .map(|(part, density)| (part.clone(), float(*density)))
+                    .collect(),
+            );
             object([
                 ("islands", size(packed.islands)),
                 ("scale", float(packed.scale)),
                 ("used", float(packed.used)),
-                (
-                    "uv",
-                    uv_measure(mesh, number(command, "texture_size", 1024.0)?),
-                ),
+                ("texel_density", texel_density),
+                ("uv", uv_measure(mesh, texture_size)),
             ])
-        }
-        "add_bone" => {
-            only(command, &["command", "name", "parent", "position", "tail"])?;
-            let name = command
-                .get("name")
-                .and_then(Value::as_str)
-                .ok_or("add_bone needs name")?;
-            let tail = if command.get("tail").is_some() {
-                Some(vec3(command, "tail", [0.0; 3])?)
-            } else {
-                None
-            };
-            mesh.add_bone(
-                name,
-                command.get("parent").and_then(Value::as_str),
-                vec3(command, "position", [0.0; 3])?,
-                tail,
-            )?;
-            object([("bones", size(mesh.model.bones.len()))])
-        }
-        "set_bone_parent" => {
-            only(command, &["command", "name", "parent"])?;
-            let name = text(command, "name")?;
-            let parent = match command.get("parent") {
-                None | Some(Value::Null) => None,
-                Some(p) => Some(p.as_str().ok_or("parent is a bone name, or null for a root")?),
-            };
-            mesh.set_bone_parent(name, parent)?;
-            object([("name", string(name.to_owned())), ("parent", parent.map_or(Value::Null, |p| string(p.to_owned())))])
-        }
-        "move_bone" => {
-            only(command, &["command", "name", "position", "tail"])?;
-            let name = text(command, "name")?;
-            let position = vec3(command, "position", [0.0; 3])?;
-            let tail = if command.get("tail").is_some() {
-                Some(vec3(command, "tail", [0.0; 3])?)
-            } else {
-                None
-            };
-            mesh.move_bone(name, position, tail)?;
-            object([("name", string(name.to_owned()))])
-        }
-        "set_weights" => {
-            only(command, &["command", "vertices", "weights"])?;
-            let pairs = command
-                .get("weights")
-                .and_then(Value::as_array)
-                .ok_or("weights is a list of {bone, weight}")?;
-            let list: Vec<(String, f64)> = pairs
-                .iter()
-                .map(|p| {
-                    Some((
-                        p.get("bone")?.as_str()?.to_owned(),
-                        p.get("weight")?.as_f64()?,
-                    ))
-                })
-                .collect::<Option<_>>()
-                .ok_or("each weight is {bone, weight}")?;
-            let vertices = if command.get("vertices").is_some() {
-                ids(command, "vertices")?
-            } else {
-                mesh.selection.vertices.iter().copied().collect()
-            };
-            if vertices.is_empty() {
-                return Err("set_weights needs vertices, or a selection".into());
-            }
-            mesh.set_weights(&vertices, &list)?;
-            object([("vertices", size(vertices.len()))])
-        }
-        "transfer_weights" => {
-            only(command, &["command", "from", "to"])?;
-            let given = mesh.transfer_weights(text(command, "from")?, text(command, "to")?)?;
-            object([("weighted", size(given))])
-        }
-        "auto_weights" => {
-            only(command, &["command", "vertices", "count"])?;
-            let vertices = if command.get("vertices").is_some() {
-                ids(command, "vertices")?
-            } else {
-                Vec::new()
-            };
-            let done = mesh.auto_weights(
-                &vertices,
-                usize::try_from(count(command, "count", 2)?).unwrap_or(0),
-            )?;
-            object([("weighted", size(done))])
         }
         _ => return Ok(None),
     }))
@@ -725,6 +735,24 @@ fn seam_list(mesh: &Mesh) -> Value {
                 .collect(),
         ),
     )])
+}
+
+fn parse_pack_weights(value: Option<&Value>) -> Result<std::collections::BTreeMap<String, f64>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(out);
+    };
+    let Value::Object(pairs) = value else {
+        return Err("weights is an object mapping part name to positive scale multiplier".into());
+    };
+    for (part, entry) in pairs {
+        let weight = entry
+            .as_f64()
+            .filter(|w| w.is_finite() && *w > 0.0)
+            .ok_or_else(|| format!("weight for part {part} must be a positive number"))?;
+        out.insert(part.clone(), weight);
+    }
+    Ok(out)
 }
 
 /// What the UV check says of the mapped faces: stretch (1 keeps shape) and

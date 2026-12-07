@@ -12,8 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
+use crate::bvh::{Tri, TriBvh};
 use crate::deform_ops::{along_surface, closest_on_triangle, taubin_mu, toward_mean, Brush};
-use crate::vec3::{add, centroid, dot, length, newell, scale, sub, unit, V3};
+use crate::vec3::{add, centroid, cross, dot, length, newell, scale, sub, unit, V3};
 use crate::Mesh;
 
 /// A multiply-rotate hasher for whole-number keys (vertex and face ids,
@@ -57,6 +58,11 @@ pub(crate) struct SculptIndex {
     /// Faces spanning more than [`MOST_CELLS`] cells: kept out of the grid
     /// and offered to every query instead.
     big: BTreeSet<u64>,
+    /// Lazily built, refittable triangle BVH used when a nearest-surface
+    /// query would expand past [`MAX_NEAREST_CELLS`] grid cells.
+    tri_bvh: Option<TriBvh>,
+    /// Range `(start, count)` of each face's fan triangles in `tri_bvh`.
+    face_tris: HashMap<u64, (usize, usize)>,
 }
 
 /// The index kept from one stroke to the next. A stroke builds the index
@@ -126,6 +132,9 @@ const TAUBIN_MOST: f64 = 0.5;
 
 /// The most cells one face is filed under before it counts as big.
 const MOST_CELLS: f64 = 64.0;
+
+/// Maximum grid cells a nearest-surface query scans before switching to the BVH.
+const MAX_NEAREST_CELLS: f64 = 1000.0;
 
 fn count(range: ([f64; 3], [f64; 3])) -> f64 {
     (0..3).map(|k| range.1[k] - range.0[k] + 1.0).product()
@@ -228,7 +237,49 @@ impl SculptIndex {
             face_grid,
             face_cells,
             big,
+            tri_bvh: None,
+            face_tris: HashMap::default(),
         }
+    }
+
+    fn ensure_bvh(&mut self, mesh: &Mesh) {
+        if self.tri_bvh.is_some() {
+            return;
+        }
+        let mut tris = Vec::with_capacity(mesh.model.faces.len() * 2);
+        let mut face_tris = HashMap::with_capacity_and_hasher(
+            mesh.model.faces.len(),
+            BuildHasherDefault::default(),
+        );
+        let mut seq = 0_u64;
+        for (&face, corners) in &mesh.model.faces {
+            let pts: Vec<V3> = corners
+                .iter()
+                .filter_map(|v| mesh.model.vertices.get(v).copied())
+                .collect();
+            if pts.len() < 3 {
+                continue;
+            }
+            let start = tris.len();
+            let face_n = unit(newell(&pts)).unwrap_or([0.0; 3]);
+            for k in 1..pts.len().saturating_sub(1) {
+                let verts = [pts[0], pts[k], pts[k + 1]];
+                let tri_n = unit(cross(sub(verts[1], verts[0]), sub(verts[2], verts[0]))).unwrap_or(face_n);
+                tris.push(Tri { verts, normal: tri_n, id: seq });
+                seq += 1;
+            }
+            face_tris.insert(face, (start, tris.len() - start));
+        }
+        self.face_tris = face_tris;
+        self.tri_bvh = Some(TriBvh::build(tris));
+    }
+
+    fn nearest_via_bvh(&mut self, mesh: &Mesh, point: V3) -> V3 {
+        self.ensure_bvh(mesh);
+        self.tri_bvh
+            .as_ref()
+            .and_then(|bvh| bvh.closest_point(point, f64::INFINITY))
+            .map_or(point, |hit| hit.point)
     }
 
     /// Vertex ids within `r` of `p` at their current positions, ascending.
@@ -342,6 +393,32 @@ impl SculptIndex {
                     self.face_grid.entry(c).or_default().push(face);
                 }
             }
+        }
+        if let Some(bvh) = self.tri_bvh.as_mut() {
+            let mut dirty = Vec::new();
+            for &face in faces {
+                let Some(&(start, tri_count)) = self.face_tris.get(&face) else { continue };
+                let Some(corners) = mesh.model.faces.get(&face) else { continue };
+                let pts: Vec<V3> = corners
+                    .iter()
+                    .filter_map(|v| mesh.model.vertices.get(v).copied())
+                    .collect();
+                let face_n = unit(newell(&pts)).unwrap_or([0.0; 3]);
+                for offset in 0..tri_count {
+                    let k = offset + 1;
+                    if k + 1 >= pts.len() {
+                        break;
+                    }
+                    let verts = [pts[0], pts[k], pts[k + 1]];
+                    let tri_n = unit(cross(sub(verts[1], verts[0]), sub(verts[2], verts[0]))).unwrap_or(face_n);
+                    if let Some(leaf) = bvh.update_triangle(start + offset, verts, tri_n) {
+                        dirty.push(leaf);
+                    }
+                }
+            }
+            dirty.sort_unstable();
+            dirty.dedup();
+            bvh.refit_leaves(&dirty);
         }
     }
 
@@ -653,14 +730,25 @@ impl Mesh {
         cell: f64,
     ) -> V3 {
         self.index_for(index, cell);
-        let Some(ix) = index.as_ref() else {
+        let Some(ix) = index.as_mut() else {
             return point;
         };
+        if ix.tri_bvh.is_some() || ix.big.len() > 64 {
+            return ix.nearest_via_bvh(self, point);
+        }
         // Any face with a point within r of `point` has its box in the cube
         // of half-size r, so once the best found is within r it is the best.
-        let span = length(sub(ix.hi, ix.lo)) + length(sub(point, ix.lo));
+        // Cap grid ring expansion to `MAX_NEAREST_CELLS` so small radii or
+        // off-surface points never stall in unbounded cell BFS.
         let mut reach = ix.cell;
         loop {
+            let range = (
+                floors(sub(point, [reach; 3]), ix.cell),
+                floors(add(point, [reach; 3]), ix.cell),
+            );
+            if count(range) > MAX_NEAREST_CELLS {
+                return ix.nearest_via_bvh(self, point);
+            }
             let (mut best, mut best_d) = (point, f64::INFINITY);
             for face in ix.faces_around(point, reach) {
                 let pts: Vec<V3> = self.model.faces[&face]
@@ -678,9 +766,6 @@ impl Mesh {
             }
             if best_d <= reach {
                 return best;
-            }
-            if reach > span {
-                return self.nearest_surface(point);
             }
             reach = if best_d.is_finite() {
                 best_d

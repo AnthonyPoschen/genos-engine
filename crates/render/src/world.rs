@@ -157,6 +157,23 @@ pub struct Surface {
     pub material_flags: u32,
 }
 
+/// Dual quaternion `(real, dual)` for one skinned bone on the GPU (32 bytes, std430).
+/// `real` is `[x, y, z, w]` unit rotation quaternion; `dual` is `[x, y, z, w]`
+/// translation half-product `0.5 * (t_quat * real)`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoneDualQuat {
+    pub real: [f32; 4],
+    pub dual: [f32; 4],
+}
+
+impl BoneDualQuat {
+    pub const IDENTITY: Self = Self {
+        real: [0.0, 0.0, 0.0, 1.0],
+        dual: [0.0, 0.0, 0.0, 0.0],
+    };
+}
+
 #[derive(Clone, Debug)]
 pub enum DrawKind {
     Fixed(FixedPart),
@@ -175,6 +192,24 @@ pub enum DrawKind {
         emission: [f32; 3],
         /// Index into [`World::surfaces`]. `None` is a flat colour.
         surface: Option<usize>,
+    },
+    /// GPU Dual-Quaternion skinned mesh. Bind-pose geometry stays resident in the
+    /// vertex pool across animation frames; only [`World::skins`] updates per frame.
+    SkinnedMesh {
+        vertices: Vec<[f32; 3]>,
+        normals: Vec<[f32; 3]>,
+        texcoords: Vec<[f32; 2]>,
+        color: [f32; 3],
+        colors: Vec<[f32; 3]>,
+        /// Four bone indices per vertex into `World::skins[skin]`.
+        joints: Vec<[u16; 4]>,
+        /// Four bone weights per vertex (normalized on GPU).
+        weights: Vec<[f32; 4]>,
+        pose: [f32; 16],
+        emission: [f32; 3],
+        surface: Option<usize>,
+        /// Index into [`World::skins`] holding this instance's bone dual quaternions.
+        skin: usize,
     },
     Particles {
         points: Vec<[f32; 3]>,
@@ -465,6 +500,8 @@ pub struct World {
     /// More mip chains the frame streams, after the colour and normal atlases.
     /// Each names the object that supplies its distance and derivatives.
     pub stream_textures: Vec<StreamedTexture>,
+    /// Per-instance bone dual-quaternion palettes indexed by [`DrawKind::SkinnedMesh::skin`].
+    pub skins: Vec<Vec<BoneDualQuat>>,
     /// Which scene this is, from its fixed layout (see `scene_identity`). The
     /// same scene built twice gets the same value. The renderer drops the surface cache when the
     /// value changes. The light key cannot do that: it changes every frame with
@@ -514,6 +551,7 @@ impl World {
             color_atlas: MaterialAtlas::empty(),
             normal_atlas: MaterialAtlas::empty(),
             stream_textures: Vec::new(),
+            skins: Vec::new(),
             identity,
         }
     }
@@ -570,6 +608,7 @@ impl World {
 fn stand_in(object: &Object) -> Solid {
     let color = match &object.kind {
         DrawKind::Mesh { color, .. }
+        | DrawKind::SkinnedMesh { color, .. }
         | DrawKind::Particles { color, .. }
         | DrawKind::Shader { color, .. } => *color,
         DrawKind::Fixed(_) => [1.0, 1.0, 1.0],

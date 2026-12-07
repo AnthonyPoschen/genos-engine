@@ -87,7 +87,10 @@ pub use reflections::{
     ReflectionSettings, ReflectionTracer,
 };
 pub use edit::{is_sun, sun_angles, sun_direction, EditError};
-pub use mesh_snapshot::{MeshSnapshot, SnapshotBone, SnapshotCheck, SnapshotCheckpoint, SnapshotClip, SnapshotPose, SnapshotSlot, SnapshotTexture};
+pub use mesh_snapshot::{
+    discover_sibling_maps, MeshSnapshot, SiblingMaps, SnapshotBone, SnapshotCheck,
+    SnapshotCheckpoint, SnapshotClip, SnapshotPose, SnapshotSlot, SnapshotTexture,
+};
 pub use sun::{solar_angles, SunClock};
 pub use live_script::eval;
 pub use script::{load_path, load_str};

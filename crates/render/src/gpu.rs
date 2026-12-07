@@ -184,6 +184,7 @@ mod fog;
 mod media_check;
 mod particle_pass;
 mod pass_sync;
+mod skinning;
 mod stage;
 mod traffic;
 
@@ -1122,6 +1123,8 @@ impl Renderer {
                     let occ = pack.draw_occluder.get(draw_i).copied().flatten();
                     let obj = pack.draw_object.get(draw_i).copied();
                     let object_id = self.gpu.mover_object_id_for_draw(occ, obj);
+                    let (skin_base, skin_count) =
+                        pack.draw_skin.get(draw_i).copied().unwrap_or((0, 0));
                     instances.push(InstanceRec {
                         model: *model,
                         // w: emitted light as shared-exponent bits (0: none) for the
@@ -1135,7 +1138,7 @@ impl Renderer {
                         atlas: *color_rect,
                         normal_atlas: *normal_rect,
                         extra: [*cutoff, *roughness, *metallic, f32::from_bits(*material_flags)],
-                        ids: [object_id, 0, 0, 0],
+                        ids: [object_id, 0, skin_base, skin_count],
                     });
                     draws.push(DrawSpan {
                         shapes: true,
@@ -1192,6 +1195,7 @@ impl Renderer {
             self.gpu.upload(&dynamic)?;
         }
         self.gpu.write_instances(&instances)?;
+        self.gpu.write_bones(&pack.bones)?;
         if self.memory.image_uploaded() {
             // The particle image is one shared buffer. Both frames can sample it.
             let (width, height) = self.memory.image_size();
@@ -1901,6 +1905,7 @@ struct Gpu {
     /// buffer for its flight. A moving box can update the idle flight without
     /// waiting for the frame still on the GPU.
     instance_bufs: [Buffer; 2],
+    bone_bufs: [Buffer; 2],
     draws: Vec<DrawSpan>,
     vertex_count: u32,
     overlay_count: u32,
@@ -2891,6 +2896,7 @@ impl Gpu {
                 shapes: Buffer::empty(),
                 shapes_submitted: 0,
                 instance_bufs: [Buffer::empty(), Buffer::empty()],
+                bone_bufs: [Buffer::empty(), Buffer::empty()],
                 draws: Vec::new(),
                 vertex_count: 0,
                 overlay_count: 0,
@@ -4108,50 +4114,6 @@ impl Gpu {
         })();
         self.destroy_buffer(&mut staging);
         upload_res
-    }
-
-    fn write_instances(&mut self, items: &[InstanceRec]) -> Result<(), String> {
-        // mat4 + 4×vec4 + uvec4 ids = INSTANCE_REC_BYTES per instance.
-        let mut bytes = Vec::with_capacity(items.len() * INSTANCE_REC_BYTES);
-        for item in items {
-            for value in item
-                .model
-                .into_iter()
-                .chain(item.color)
-                .chain(item.atlas)
-                .chain(item.normal_atlas)
-                .chain(item.extra)
-            {
-                bytes.extend_from_slice(&value.to_ne_bytes());
-            }
-            for id in item.ids {
-                bytes.extend_from_slice(&id.to_ne_bytes());
-            }
-        }
-        // GI holds its light while nothing it sees changes (lighting_gpu.rs).
-        self.lighting.draw_key = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            bytes.hash(&mut hasher);
-            hasher.finish()
-        };
-        let slot = self.flight;
-        if self.instance_bufs[slot].size < bytes.len() as u64 {
-            // Both raster sets are rewritten. The other flight may still be executing.
-            self.wait_all_inflight()?;
-            let share = self.light_families();
-            let next = self.make_buffer_queues(
-                (bytes.len() as u64).max(5120),
-                0x20,
-                Memory::Upload,
-                &share,
-            )?;
-            let mut old = std::mem::replace(&mut self.instance_bufs[slot], next);
-            self.destroy_buffer(&mut old);
-            self.write_raster_sets()?;
-        }
-        self.write_buffer(&self.instance_bufs[slot], &bytes)?;
-        Ok(())
     }
 
     fn bind_flight(&mut self) {
@@ -5704,6 +5666,14 @@ impl Gpu {
                 stages: 0x10,
                 samplers: std::ptr::null(),
             },
+            // Per-frame bone dual-quaternion palette for GPU skinning. Vertex only.
+            Binding {
+                binding: 8,
+                kind: 7,
+                count: 1,
+                stages: 0x1,
+                samplers: std::ptr::null(),
+            },
         ];
         let info = Info {
             s_type: 32,
@@ -5734,6 +5704,7 @@ impl Gpu {
             self.make_buffer_queues(5120, 0x20, Memory::Upload, &share)?,
             self.make_buffer_queues(5120, 0x20, Memory::Upload, &share)?,
         ];
+        self.make_bone_buffers(&share)?;
         self.particle_buf =
             self.make_buffer_queues(16 + 256 * 256 * 4, 0x20, Memory::Upload, &share)?;
         self.atlas_sampler = self.make_sampler()?;
@@ -5881,195 +5852,8 @@ impl Gpu {
                 self.raster_sets[slot],
                 &self.frame_scene[slot],
                 &self.instance_bufs[slot],
+                &self.bone_bufs[slot],
             )?;
-        }
-        Ok(())
-    }
-
-    fn write_descriptors(
-        &self,
-        set: Handle,
-        scene: &Buffer,
-        instances: &Buffer,
-    ) -> Result<(), String> {
-        #[repr(C)]
-        struct BufInfo {
-            buffer: Handle,
-            offset: u64,
-            range: u64,
-        }
-        #[repr(C)]
-        struct Write {
-            s_type: i32,
-            next: *const c_void,
-            set: Handle,
-            binding: u32,
-            element: u32,
-            count: u32,
-            kind: u32,
-            image: *const c_void,
-            buffer: *const BufInfo,
-            texel: *const c_void,
-        }
-        let infos = [
-            BufInfo {
-                buffer: scene.buffer,
-                offset: 0,
-                range: u64::MAX,
-            },
-            BufInfo {
-                buffer: self.particle_buf.buffer,
-                offset: 0,
-                range: u64::MAX,
-            },
-            BufInfo {
-                buffer: instances.buffer,
-                offset: 0,
-                range: u64::MAX,
-            },
-            BufInfo {
-                buffer: self.mesh_field.buffer,
-                offset: 0,
-                range: u64::MAX,
-            },
-            BufInfo {
-                // Any buffer until GI sizes its G-buffer; only gbuffer.frag reads it.
-                buffer: if self.lighting.gbuf.buffer.is_null() {
-                    self.mesh_field.buffer
-                } else {
-                    self.lighting.gbuf.buffer
-                },
-                offset: 0,
-                range: u64::MAX,
-            },
-        ];
-        #[repr(C)]
-        struct ImageInfo {
-            sampler: Handle,
-            view: Handle,
-            layout: u32,
-        }
-        let mode = BufInfo {
-            buffer: self.atlas_mode.buffer,
-            offset: 0,
-            range: 16,
-        };
-        let color_info = ImageInfo {
-            sampler: self.atlas_sampler,
-            view: self.sampled_color.view,
-            layout: 1,
-        };
-        let normal_info = ImageInfo {
-            sampler: self.atlas_sampler,
-            view: self.sampled_normal.view,
-            layout: 1,
-        };
-        let writes = [
-            Write {
-                s_type: 35,
-                next: std::ptr::null(),
-                set,
-                binding: 0,
-                element: 0,
-                count: 1,
-                kind: 7,
-                image: std::ptr::null(),
-                buffer: &infos[0],
-                texel: std::ptr::null(),
-            },
-            Write {
-                s_type: 35,
-                next: std::ptr::null(),
-                set,
-                binding: 2,
-                element: 0,
-                count: 1,
-                kind: 7,
-                image: std::ptr::null(),
-                buffer: &infos[1],
-                texel: std::ptr::null(),
-            },
-            Write {
-                s_type: 35,
-                next: std::ptr::null(),
-                set,
-                binding: 3,
-                element: 0,
-                count: 1,
-                kind: 7,
-                image: std::ptr::null(),
-                buffer: &infos[2],
-                texel: std::ptr::null(),
-            },
-            Write {
-                s_type: 35,
-                next: std::ptr::null(),
-                set,
-                binding: 5,
-                element: 0,
-                count: 1,
-                kind: 7,
-                image: std::ptr::null(),
-                buffer: &infos[3],
-                texel: std::ptr::null(),
-            },
-            Write {
-                s_type: 35,
-                next: std::ptr::null(),
-                set,
-                binding: 6,
-                element: 0,
-                count: 1,
-                kind: 7,
-                image: std::ptr::null(),
-                buffer: &infos[4],
-                texel: std::ptr::null(),
-            },
-            Write {
-                s_type: 35,
-                next: std::ptr::null(),
-                set,
-                binding: 1,
-                element: 0,
-                count: 1,
-                kind: 6,
-                image: std::ptr::null(),
-                buffer: &mode,
-                texel: std::ptr::null(),
-            },
-            Write {
-                s_type: 35,
-                next: std::ptr::null(),
-                set,
-                binding: 4,
-                element: 0,
-                count: 1,
-                kind: 1,
-                image: &color_info as *const ImageInfo as *const c_void,
-                buffer: std::ptr::null(),
-                texel: std::ptr::null(),
-            },
-            Write {
-                s_type: 35,
-                next: std::ptr::null(),
-                set,
-                binding: 7,
-                element: 0,
-                count: 1,
-                kind: 1,
-                image: &normal_info as *const ImageInfo as *const c_void,
-                buffer: std::ptr::null(),
-                texel: std::ptr::null(),
-            },
-        ];
-        unsafe {
-            (self.fns.update_desc)(
-                self.device,
-                writes.len() as u32,
-                writes.as_ptr() as *const u8,
-                0,
-                std::ptr::null(),
-            );
         }
         Ok(())
     }
@@ -7266,7 +7050,7 @@ impl Gpu {
             }
             let bind = Bind {
                 binding: 0,
-                stride: 48,
+                stride: 64,
                 rate: 0,
             };
             let attrs = [
@@ -7300,6 +7084,18 @@ impl Gpu {
                     format: 103,
                     offset: 40,
                 },
+                Attr {
+                    location: 5,
+                    binding: 0,
+                    format: 95,
+                    offset: 48,
+                },
+                Attr {
+                    location: 6,
+                    binding: 0,
+                    format: 91,
+                    offset: 56,
+                },
             ];
             let vert_info = VertInfo {
                 s_type: 19,
@@ -7307,7 +7103,7 @@ impl Gpu {
                 flags: 0,
                 bind_count: 1,
                 binds: &bind,
-                attr_count: 5,
+                attr_count: 7,
                 attrs: attrs.as_ptr(),
             };
             #[repr(C)]
@@ -10202,6 +9998,7 @@ impl Gpu {
             self.destroy_buffer(&mut shapes);
             self.destroy_buffer(&mut instance_bufs[0]);
             self.destroy_buffer(&mut instance_bufs[1]);
+            self.destroy_bone_buffers();
             self.destroy_buffer(&mut scene_buf);
             // [1] names the same buffer as [0] (S70C).
             self.destroy_buffer(&mut frame_scene[0]);

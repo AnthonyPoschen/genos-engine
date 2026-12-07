@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "instance_ssbo.glsl"
+#include "skin_dqs.glsl"
 // GI G-buffer vertices (lighting_gpu.rs): scene.vert's positions, colour and normal,
 // computed the same way so the depth prepass's depth holds, plus the instance's
 // emitted light (instance colour w, shared-exponent RGB bits; 0 for none).
@@ -9,6 +10,8 @@ layout(location = 1) in vec3 in_albedo;
 layout(location = 2) in vec3 in_normal;
 layout(location = 3) in float in_shade;
 layout(location = 4) in vec2 in_uv;
+layout(location = 5) in uvec4 in_joints;
+layout(location = 6) in vec4 in_weights;
 layout(location = 0) out vec3 v_pos;
 layout(location = 1) out vec3 v_albedo;
 layout(location = 2) out vec3 v_normal;
@@ -31,8 +34,11 @@ layout(std430, set = 0, binding = 3) readonly buffer Instances {
 } instances;
 void main() {
     Instance item = instances.items[gl_InstanceIndex];
-    vec4 world = item.model * vec4(in_pos, 1.0);
-    vec3 spun = mat3(item.model) * in_normal;
+    vec3 local_pos = in_pos;
+    vec3 local_normal = in_normal;
+    skin_dqs(item.ids.z, item.ids.w, in_joints, in_weights, local_pos, local_normal);
+    vec4 world = item.model * vec4(local_pos, 1.0);
+    vec3 spun = mat3(item.model) * local_normal;
     float len = length(spun);
     gl_Position = pc.view_proj * world;
     v_pos = world.xyz;

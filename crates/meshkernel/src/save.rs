@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use genos_json::{array, encode, float, object, parse, string, Value};
-use genos_meshcheck::model::{Bone, Influence, Object};
+use genos_meshcheck::model::{Bone, CorrectiveShape, Influence, Object};
 
 use crate::group_mirror::{LiveMirror, Mirror};
 use crate::layers::Slot;
@@ -432,6 +432,7 @@ fn model_value(m: &genos_meshcheck::Model) -> Value {
                             ("parent", optional(b.parent.as_deref())),
                             ("position", floats(&b.position)),
                             ("tail", b.tail.map_or(Value::Null, |t| floats(&t))),
+                            ("dqs_blend", float(b.dqs_blend)),
                         ])
                     })
                     .collect(),
@@ -450,6 +451,24 @@ fn model_value(m: &genos_meshcheck::Model) -> Value {
                                     .map(|i| array(vec![string(i.bone.clone()), float(i.weight)]))
                                     .collect(),
                             ),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "correctives",
+            array(
+                m.correctives
+                    .iter()
+                    .map(|c| {
+                        object([
+                            ("name", string(c.name.clone())),
+                            ("bone", string(c.bone.clone())),
+                            ("axis", floats(&c.axis)),
+                            ("trigger_deg", float(c.trigger_deg)),
+                            ("falloff_deg", float(c.falloff_deg)),
+                            ("deltas", point_list(&c.deltas)),
                         ])
                     })
                     .collect(),
@@ -579,6 +598,10 @@ fn model_from(value: &Value, m: &mut genos_meshcheck::Model) -> Result<(), Strin
         );
     }
     for b in list(value, "bones")? {
+        let dqs_blend = match b.get("dqs_blend") {
+            None | Some(Value::Null) => 1.0,
+            Some(v) => number(v)?.clamp(0.0, 1.0),
+        };
         m.bones.push(Bone {
             name: text(b, "name")?,
             parent: maybe_text(b, "parent"),
@@ -587,6 +610,7 @@ fn model_from(value: &Value, m: &mut genos_meshcheck::Model) -> Result<(), Strin
                 None | Some(Value::Null) => None,
                 Some(t) => Some(three(t)?),
             },
+            dqs_blend,
         });
     }
     for w in list(value, "weights")? {
@@ -604,6 +628,20 @@ fn model_from(value: &Value, m: &mut genos_meshcheck::Model) -> Result<(), Strin
             })
             .collect::<Result<_, String>>()?;
         m.weights.insert(whole(&r[0])?, influences);
+    }
+    if value.get("correctives").is_some() {
+        for c in list(value, "correctives")? {
+            m.correctives.push(CorrectiveShape {
+                name: text(c, "name")?,
+                bone: text(c, "bone")?,
+                axis: three(c.get("axis").ok_or("a corrective shape has an axis")?)?,
+                trigger_deg: number(c.get("trigger_deg").ok_or("a corrective shape has trigger_deg")?)?,
+                falloff_deg: c
+                    .get("falloff_deg")
+                    .map_or(Ok(0.0), number)?,
+                deltas: points(c, "deltas")?,
+            });
+        }
     }
     Ok(())
 }
@@ -686,6 +724,14 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     Ok(())
 }
 
+/// True when `path` ends in `.gmesh` (case-insensitive).
+#[must_use]
+pub fn is_binary_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gmesh"))
+}
+
 impl Mesh {
     /// The whole document as JSON text.
     #[must_use]
@@ -714,6 +760,60 @@ impl Mesh {
             return Err(format!("this reads {FORMAT} version {VERSION} and older"));
         }
         mesh_from(root.get("mesh").ok_or("no mesh in the file")?)
+    }
+
+    /// The whole document in the deterministic binary `.gmesh` format.
+    #[must_use]
+    pub fn save_binary(&self) -> Vec<u8> {
+        crate::binary::encode_mesh(self)
+    }
+
+    /// A document read back from [`Mesh::save_binary`] or [`crate::binary::encode_model`].
+    ///
+    /// # Errors
+    /// Invalid magic, unsupported version, or truncated/malformed payload.
+    pub fn load_binary(bytes_in: &[u8]) -> Result<Mesh, String> {
+        crate::binary::decode_mesh(bytes_in)
+    }
+
+    /// Save the document to `path`, choosing binary `.gmesh` when `path` ends
+    /// in `.gmesh` and JSON text otherwise. Returns the number of bytes written.
+    ///
+    /// # Errors
+    /// Parent directories cannot be created or the file cannot be written.
+    pub fn save_file(&self, path: &std::path::Path) -> Result<usize, String> {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+        }
+        if is_binary_path(path) {
+            let data = self.save_binary();
+            std::fs::write(path, &data)
+                .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+            Ok(data.len())
+        } else {
+            let text_out = self.save_text();
+            std::fs::write(path, &text_out)
+                .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+            Ok(text_out.len())
+        }
+    }
+
+    /// Load a document from `path`. Files ending in `.gmesh` or starting with
+    /// the `GMESH001` magic header decode as binary; all other files decode as
+    /// JSON text.
+    ///
+    /// # Errors
+    /// The file cannot be read or fails binary/JSON decoding.
+    pub fn load_file(path: &std::path::Path) -> Result<Mesh, String> {
+        let data = std::fs::read(path)
+            .map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        if is_binary_path(path) || crate::binary::has_magic(&data) {
+            return Self::load_binary(&data);
+        }
+        let text_in = std::str::from_utf8(&data)
+            .map_err(|e| format!("could not read {} as UTF-8: {e}", path.display()))?;
+        Self::load_text(text_in)
     }
 }
 

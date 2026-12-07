@@ -6,12 +6,20 @@
 //! and an asset gathers its parts; a workspace is read from its `project.json`.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use genos_meshasset::Map;
 use genos_meshcheck::Model;
 use crate::placed::{narrow, narrow_one};
-use genos_scene::{MeshSnapshot, SnapshotBone, SnapshotCheck, SnapshotCheckpoint, SnapshotClip, SnapshotPose, SnapshotSlot, SnapshotTexture};
+use genos_scene::{
+    discover_sibling_maps, MeshSnapshot, SnapshotBone, SnapshotCheck, SnapshotCheckpoint,
+    SnapshotClip, SnapshotPose, SnapshotSlot, SnapshotTexture,
+};
 
 use crate::mesh_documents::tools::{ASSETS, NATIVE, OPEN};
+
+static OPENED_FILES: std::sync::Mutex<BTreeMap<String, PathBuf>> = std::sync::Mutex::new(BTreeMap::new());
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -66,7 +74,8 @@ pub fn view_snapshot(name: &str) -> Result<MeshSnapshot, String> {
         snapshot.revision = store.revision(name)?;
         let mesh = store.value(name)?;
         let faces = add(&mut snapshot, &mesh.model, &mesh.seams());
-        dress(&mut snapshot, mesh, &faces);
+        let file_anchor = lock(&OPENED_FILES).get(name).cloned();
+        dress(&mut snapshot, mesh, &faces, file_anchor.as_deref());
         snapshot.checks = checks(&[(mesh.model.clone(), Vec::new())]);
         return Ok(snapshot);
     } else if assets_has {
@@ -74,16 +83,36 @@ pub fn view_snapshot(name: &str) -> Result<MeshSnapshot, String> {
         let native = lock(&NATIVE);
         let assets = lock(&ASSETS);
         let store = assets.as_ref().ok_or("no asset store")?;
+        let asset = store.value(name)?;
         snapshot.kind = "asset".into();
         snapshot.revision = store.revision(name)?;
-        for part in &store.value(name)?.parts {
+        let mut part_uvs: Vec<Vec<[f32; 2]>> = Vec::new();
+        let mut all_uvs_present = !asset.parts.is_empty();
+        for part in &asset.parts {
             let mesh = native
                 .as_ref()
                 .filter(|held| held.holds(&part.mesh))
                 .map(|held| held.value(&part.mesh))
                 .transpose()?
                 .ok_or_else(|| format!("{name}'s part {} draws {}, which is not an open native mesh", part.name, part.mesh))?;
+            if let Some(slot) = asset.slots.iter().find(|s| s.name == part.slot) {
+                apply_asset_slot_maps(&mut snapshot, slot);
+            }
+            if snapshot.texture.is_none() {
+                if let Some(path) = mesh.texture.as_deref() {
+                    snapshot.texture = texture(path);
+                }
+            }
+            if let Some(uvs) = collect_model_uvs(&mesh.model) {
+                part_uvs.extend(uvs);
+            } else {
+                all_uvs_present = false;
+            }
             models.push((mesh.model.clone(), mesh.seams()));
+        }
+        fill_missing_siblings(&mut snapshot, None);
+        if all_uvs_present && has_any_map(&snapshot) {
+            snapshot.face_uvs = part_uvs;
         }
     } else {
         let open = lock(&OPEN);
@@ -114,6 +143,10 @@ fn add(snapshot: &mut MeshSnapshot, model: &Model, seams: &[[u64; 2]]) -> BTreeM
         at.insert(*id, index(snapshot.positions.len()));
         snapshot.positions.push(narrow(*point));
         snapshot.weights.push(None);
+        snapshot.skin_influences.push(([0; 4], [0.0; 4]));
+    }
+    if !model.correctives.is_empty() {
+        snapshot.has_correctives = true;
     }
     for (face_id, corners) in &model.faces {
         let face: Vec<u32> = corners.iter().filter_map(|id| at.get(id).copied()).collect();
@@ -136,17 +169,40 @@ fn add(snapshot: &mut MeshSnapshot, model: &Model, seams: &[[u64; 2]]) -> BTreeM
             .map(|found| index(first_bone + found));
         snapshot.bones.push(SnapshotBone { name: bone.name.clone(), head: narrow(bone.position), tail: bone.tail.map(narrow), parent });
     }
+    let bone_idx: BTreeMap<&str, usize> = model
+        .bones
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.name.as_str(), first_bone + i))
+        .collect();
     for (vertex, influences) in &model.weights {
         let Some(slot) = at.get(vertex).map(|found| *found as usize).filter(|found| *found >= base) else {
             continue;
         };
-        let heaviest = influences
+        let mut sorted: Vec<(usize, f64)> = influences
             .iter()
-            .filter_map(|item| model.bones.iter().position(|bone| bone.name == item.bone).map(|found| (found, item.weight)))
-            .max_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((found, weight)) = heaviest {
-            snapshot.weights[slot] = Some((index(first_bone + found), narrow_one(weight)));
+            .filter_map(|item| bone_idx.get(item.bone.as_str()).map(|&found| (found, item.weight)))
+            .filter(|(_, w)| *w > 0.0)
+            .collect();
+        sorted.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        if let Some(&(found, weight)) = sorted.first() {
+            snapshot.weights[slot] = Some((index(found), narrow_one(weight)));
         }
+        let mut joints = [0_u16; 4];
+        let mut weights = [0.0_f32; 4];
+        let mut sum = 0.0_f64;
+        for (k, &(found, w)) in sorted.iter().take(4).enumerate() {
+            joints[k] = u16::try_from(found).unwrap_or(u16::MAX);
+            weights[k] = narrow_one(w);
+            sum += w;
+        }
+        if sum > 1e-9 {
+            let inv = narrow_one(1.0 / sum);
+            for w in &mut weights {
+                *w *= inv;
+            }
+        }
+        snapshot.skin_influences[slot] = (joints, weights);
     }
     placed
 }
@@ -154,11 +210,17 @@ fn add(snapshot: &mut MeshSnapshot, model: &Model, seams: &[[u64; 2]]) -> BTreeM
 /// What a native document adds to its faces: part colours, the texture and
 /// its UVs, the clothing slots with each alternative's faces, and the clips.
 /// `faces` is where `add` put each face id.
-fn dress(snapshot: &mut MeshSnapshot, mesh: &genos_meshkernel::Mesh, faces: &BTreeMap<u64, u32>) {
+fn dress(
+    snapshot: &mut MeshSnapshot,
+    mesh: &genos_meshkernel::Mesh,
+    faces: &BTreeMap<u64, u32>,
+    file_anchor: Option<&Path>,
+) {
     let colours = mesh.face_colors();
     snapshot.face_colors = faces.keys().map(|id| colours.get(id).copied().map(narrow)).collect();
-    let texture = mesh.texture.as_deref().and_then(texture);
-    let uvs: Option<Vec<Vec<[f32; 2]>>> = texture.as_ref().and_then(|_| {
+    snapshot.texture = mesh.texture.as_deref().and_then(texture);
+    fill_missing_siblings(snapshot, file_anchor);
+    let uvs: Option<Vec<Vec<[f32; 2]>>> = has_any_map(snapshot).then(|| {
         faces
             .keys()
             .map(|id| {
@@ -167,10 +229,15 @@ fn dress(snapshot: &mut MeshSnapshot, mesh: &genos_meshkernel::Mesh, faces: &BTr
                 corners.iter().map(|v| mapped.get(v).map(|uv| [narrow_one(uv[0]), narrow_one(uv[1])])).collect()
             })
             .collect()
-    });
+    }).flatten();
     if let Some(uvs) = uvs {
         snapshot.face_uvs = uvs;
-        snapshot.texture = texture;
+    } else {
+        snapshot.texture = None;
+        snapshot.normal_map = None;
+        snapshot.ao_map = None;
+        snapshot.roughness_map = None;
+        snapshot.metallic_map = None;
     }
     let mut slots: Vec<&genos_meshkernel::layers::Slot> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
@@ -212,27 +279,152 @@ fn dress(snapshot: &mut MeshSnapshot, mesh: &genos_meshkernel::Mesh, faces: &BTr
 /// The longest side the viewer keeps of a texture: its picture is at most
 /// 800 pixels across, so a larger image only costs memory.
 const VIEW_TEXTURE: u32 = 1024;
+const MAX_CACHED_TEXTURES: usize = 32;
 
-/// The one decoded texture kept: its path, the file's modified time, the image.
-type KeptTexture = (String, Option<std::time::SystemTime>, std::sync::Arc<SnapshotTexture>);
+/// Cached decoded textures keyed by path with their last modified time.
+type TextureCache = BTreeMap<String, (Option<std::time::SystemTime>, Arc<SnapshotTexture>)>;
 
-/// The decoded image at `path`, halved until it fits [`VIEW_TEXTURE`]. One
-/// image is kept, by path and modified time, so a snapshot per edit does not
-/// decode it again and a new bake is read again.
-fn texture(path: &str) -> Option<std::sync::Arc<SnapshotTexture>> {
-    static KEPT: std::sync::Mutex<Option<KeptTexture>> = std::sync::Mutex::new(None);
+fn has_any_map(snapshot: &MeshSnapshot) -> bool {
+    snapshot.texture.is_some()
+        || snapshot.normal_map.is_some()
+        || snapshot.ao_map.is_some()
+        || snapshot.roughness_map.is_some()
+        || snapshot.metallic_map.is_some()
+}
+
+fn collect_model_uvs(model: &Model) -> Option<Vec<Vec<[f32; 2]>>> {
+    model
+        .faces
+        .iter()
+        .filter(|(_, corners)| corners.len() >= 3)
+        .map(|(id, corners)| {
+            let mapped = model.uvs.get(id)?;
+            corners.iter().map(|v| mapped.get(v).map(|uv| [narrow_one(uv[0]), narrow_one(uv[1])])).collect()
+        })
+        .collect()
+}
+
+fn apply_asset_slot_maps(snapshot: &mut MeshSnapshot, slot: &genos_meshasset::Slot) {
+    let load_map = |kind: Map| slot.maps.get(&kind).and_then(|p| resolve_asset_texture(p));
+    if snapshot.texture.is_none() {
+        snapshot.texture = load_map(Map::Albedo);
+    }
+    if snapshot.normal_map.is_none() {
+        snapshot.normal_map = load_map(Map::Normal);
+    }
+    if snapshot.ao_map.is_none() {
+        snapshot.ao_map = load_map(Map::Occlusion);
+    }
+    if snapshot.roughness_map.is_none() {
+        snapshot.roughness_map = load_map(Map::Roughness);
+    }
+    if snapshot.metallic_map.is_none() {
+        snapshot.metallic_map = load_map(Map::Metallic);
+    }
+    if let Some(orm) = load_map(Map::Orm) {
+        if snapshot.ao_map.is_none() {
+            snapshot.ao_map = Some(extract_channel(&orm, 0));
+        }
+        if snapshot.roughness_map.is_none() {
+            snapshot.roughness_map = Some(extract_channel(&orm, 1));
+        }
+        if snapshot.metallic_map.is_none() {
+            snapshot.metallic_map = Some(extract_channel(&orm, 2));
+        }
+    }
+    if let Some(mr) = load_map(Map::MetallicRoughness) {
+        if snapshot.roughness_map.is_none() {
+            snapshot.roughness_map = Some(extract_channel(&mr, 1));
+        }
+        if snapshot.metallic_map.is_none() {
+            snapshot.metallic_map = Some(extract_channel(&mr, 2));
+        }
+    }
+}
+
+fn resolve_asset_texture(path: &str) -> Option<Arc<SnapshotTexture>> {
+    if let Some(tex) = texture(path) {
+        return Some(tex);
+    }
+    let full = genos_scene_lib::repo_root().join(path);
+    texture(&full.to_string_lossy())
+}
+
+fn extract_channel(source: &SnapshotTexture, channel: usize) -> Arc<SnapshotTexture> {
+    let mut rgba = Vec::with_capacity(source.rgba.len());
+    for px in source.rgba.as_chunks::<4>().0 {
+        let v = px[channel.min(3)];
+        rgba.extend_from_slice(&[v, v, v, 255]);
+    }
+    Arc::new(SnapshotTexture {
+        path: String::new(),
+        width: source.width,
+        height: source.height,
+        rgba,
+    })
+}
+
+fn fill_missing_siblings(snapshot: &mut MeshSnapshot, file_anchor: Option<&Path>) {
+    let mut anchors: Vec<PathBuf> = Vec::new();
+    if let Some(tex) = snapshot.texture.as_deref().filter(|t| !t.path.is_empty()) {
+        anchors.push(PathBuf::from(&tex.path));
+    }
+    if let Some(anchor) = file_anchor {
+        anchors.push(anchor.to_path_buf());
+    }
+    for anchor in anchors {
+        let siblings = discover_sibling_maps(&anchor);
+        if snapshot.texture.is_none() {
+            if let Some(path) = siblings.albedo {
+                snapshot.texture = texture(&path.to_string_lossy());
+            }
+        }
+        if snapshot.normal_map.is_none() {
+            if let Some(path) = siblings.normal {
+                snapshot.normal_map = texture(&path.to_string_lossy());
+            }
+        }
+        if snapshot.ao_map.is_none() {
+            if let Some(path) = siblings.ao {
+                snapshot.ao_map = texture(&path.to_string_lossy());
+            }
+        }
+        if snapshot.roughness_map.is_none() {
+            if let Some(path) = siblings.roughness {
+                snapshot.roughness_map = texture(&path.to_string_lossy());
+            }
+        }
+        if snapshot.metallic_map.is_none() {
+            if let Some(path) = siblings.metallic {
+                snapshot.metallic_map = texture(&path.to_string_lossy());
+            }
+        }
+    }
+}
+
+/// The decoded image at `path`, halved until it fits [`VIEW_TEXTURE`]. Images
+/// are cached by path and modified time, so a snapshot per edit does not
+/// decode them again and a new bake is read again.
+fn texture(path: &str) -> Option<Arc<SnapshotTexture>> {
+    static KEPT: std::sync::Mutex<TextureCache> = std::sync::Mutex::new(BTreeMap::new());
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    let mut kept = lock(&KEPT);
-    if let Some((_, _, image)) = kept.as_ref().filter(|(at, when, _)| at == path && *when == modified) {
-        return Some(image.clone());
+    {
+        let kept = lock(&KEPT);
+        if let Some((_, image)) = kept.get(path).filter(|(when, _)| *when == modified) {
+            return Some(image.clone());
+        }
     }
     let image = std::fs::read(path).ok().and_then(|bytes| genos_load::decode_image(&bytes).ok())?;
     let (mut width, mut height, mut rgba) = (image.width, image.height, image.pixels);
     while width.max(height) > VIEW_TEXTURE && width % 2 == 0 && height % 2 == 0 {
         (rgba, width, height) = (halve(&rgba, width, height), width / 2, height / 2);
     }
-    let made = std::sync::Arc::new(SnapshotTexture { path: path.to_owned(), width, height, rgba });
-    *kept = Some((path.to_owned(), modified, made.clone()));
+    let made = Arc::new(SnapshotTexture { path: path.to_owned(), width, height, rgba });
+    let mut kept = lock(&KEPT);
+    if kept.len() >= MAX_CACHED_TEXTURES {
+        kept.clear();
+    }
+    kept.insert(path.to_owned(), (modified, made.clone()));
     Some(made)
 }
 
@@ -261,6 +453,30 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
     let native = lock(&NATIVE);
     let store = native.as_ref().filter(|store| store.holds(name)).ok_or_else(|| format!("{name} is not an open native mesh: only those play clips"))?;
     let mesh = store.value(name)?;
+    if mesh.model.correctives.is_empty() && !mesh.model.bones.is_empty() {
+        let palette = mesh.sample_clip_palette(clip, f64::from(time), true)?;
+        let bone_dual_quats = palette
+            .dual_quats
+            .into_iter()
+            .map(|[r, d]| [r.map(narrow_one), d.map(narrow_one)])
+            .collect();
+        let bones = mesh
+            .model
+            .bones
+            .iter()
+            .map(|bone| {
+                let at = palette.bones.get(&bone.name);
+                let parent = bone.parent.as_ref().and_then(|p| mesh.model.bones.iter().position(|other| &other.name == p)).map(index);
+                SnapshotBone {
+                    name: bone.name.clone(),
+                    head: narrow(at.map_or(bone.position, |b| b.position)),
+                    tail: at.map_or(bone.tail, |b| b.tail).map(narrow),
+                    parent,
+                }
+            })
+            .collect();
+        return Ok(SnapshotPose { positions: Vec::new(), bones, bone_dual_quats });
+    }
     let posed = mesh.sample_clip(clip, f64::from(time), true)?;
     let positions = mesh.model.vertices.iter().map(|(id, rest)| narrow(posed.vertices.get(id).copied().unwrap_or(*rest))).collect();
     let bones = mesh
@@ -278,7 +494,7 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
             }
         })
         .collect();
-    Ok(SnapshotPose { positions, bones })
+    Ok(SnapshotPose { positions, bones, bone_dual_quats: Vec::new() })
 }
 
 /// Where saved mesh documents are looked for, under the repository root.
@@ -362,6 +578,7 @@ pub fn view_open_file(path: &str) -> Result<String, String> {
         let _ = run("mesh_doc_close", object([("name", string(name))]));
         return Err(err);
     }
+    lock(&OPENED_FILES).insert(name.clone(), full);
     Ok(name)
 }
 
@@ -462,8 +679,14 @@ mod tests {
         assert!(snapshot.texture.is_none() && snapshot.face_uvs.is_empty(), "no texture set");
         let rest = view_pose(name, "turn", 0.0).expect("rest");
         let turned = view_pose(name, "turn", 0.5).expect("turned");
-        assert_eq!(turned.positions.len(), snapshot.positions.len());
-        assert_ne!(rest.positions, turned.positions, "half way through the clip the box has turned");
+        assert_eq!(turned.bone_dual_quats.len(), snapshot.bones.len());
+        assert_ne!(rest.bone_dual_quats, turned.bone_dual_quats, "half way through the clip the bone palette has turned");
+        let mut rest_pos = Vec::new();
+        let mut turned_pos = Vec::new();
+        MeshSnapshot::skin_positions_cpu(&snapshot.positions, &snapshot.skin_influences, &rest.bone_dual_quats, &mut rest_pos);
+        MeshSnapshot::skin_positions_cpu(&snapshot.positions, &snapshot.skin_influences, &turned.bone_dual_quats, &mut turned_pos);
+        assert_eq!(turned_pos.len(), snapshot.positions.len());
+        assert_ne!(rest_pos, turned_pos, "half way through the clip the box has turned");
         assert!(view_pose(name, "jump", 0.0).is_err());
         let dir = std::env::temp_dir().join("genos-snapshot-open");
         std::fs::create_dir_all(&dir).expect("dir");
@@ -476,6 +699,69 @@ mod tests {
         assert!(view_open_file(&dir.join("missing.json").to_string_lossy()).is_err());
         assert!(view_names().iter().all(|n| n != "missing"), "a file that does not load leaves nothing open");
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn native_and_asset_snapshots_load_sibling_and_explicit_pbr_maps() {
+        let dir = std::env::temp_dir().join(
+            format!("genos-snapshot-pbr-{}-{:?}", std::process::id(), std::thread::current().id())
+                .replace(['(', ')'], ""),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let write_png = |file: &str, rgba: [u8; 4]| {
+            let bgra = [rgba[2], rgba[1], rgba[0], rgba[3]].repeat(4);
+            let path = dir.join(file);
+            std::fs::write(&path, genos_debug::png::encode_png(2, 2, &bgra)).expect("png");
+            path
+        };
+        let albedo = write_png("crate_albedo.png", [180, 120, 80, 255]);
+        let normal = write_png("crate_normal.png", [128, 180, 255, 255]);
+        let ao = write_png("crate_ao.png", [200, 200, 200, 255]);
+        let rough = write_png("crate_roughness.png", [96, 96, 96, 255]);
+        let metal = write_png("crate_metallic.png", [40, 40, 40, 255]);
+
+        let mesh_name = "snapshot-pbr-mesh";
+        let asset_name = "snapshot-pbr-asset";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{mesh_name}"}}"#));
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{asset_name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{mesh_name}","native":{{"primitive":{{"kind":"cuboid","size":[1,1,1]}}}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{mesh_name}","command":{{"command":"project_uvs","projection":"box","size":1}}}}"#)).expect("uv");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{mesh_name}","command":{{"command":"set_texture","path":"{}"}}}}"#, albedo.display())).expect("tex");
+
+        let native_snap = view_snapshot(mesh_name).expect("native snapshot");
+        assert!(native_snap.texture.is_some());
+        assert!(native_snap.normal_map.is_some());
+        assert!(native_snap.ao_map.is_some());
+        assert!(native_snap.roughness_map.is_some());
+        assert!(native_snap.metallic_map.is_some());
+        assert_eq!(native_snap.face_uvs.len(), native_snap.faces.len());
+
+        ask("mesh_doc_open", &format!(r#"{{"name":"{asset_name}","asset":true}}"#)).expect("open asset");
+        ask(
+            "mesh_doc_command",
+            &format!(
+                r#"{{"name":"{asset_name}","command":[{{"command":"set_slot","name":"wood","maps":{{"albedo":"{}","normal":"{}","ao":"{}","roughness":"{}","metallic":"{}"}}}},{{"command":"set_part","name":"body","mesh":"{mesh_name}","slot":"wood"}}]}}"#,
+                albedo.display(),
+                normal.display(),
+                ao.display(),
+                rough.display(),
+                metal.display()
+            ),
+        )
+        .expect("asset setup");
+        let asset_snap = view_snapshot(asset_name).expect("asset snapshot");
+        assert_eq!(asset_snap.kind, "asset");
+        assert!(asset_snap.texture.is_some());
+        assert!(asset_snap.normal_map.is_some());
+        assert!(asset_snap.ao_map.is_some());
+        assert!(asset_snap.roughness_map.is_some());
+        assert!(asset_snap.metallic_map.is_some());
+        assert_eq!(asset_snap.face_uvs.len(), asset_snap.faces.len());
+
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{asset_name}"}}"#));
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{mesh_name}"}}"#));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

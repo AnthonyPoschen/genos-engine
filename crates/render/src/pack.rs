@@ -116,9 +116,13 @@ pub struct GpuVertex {
     pub shade: f32,
     /// Atlas coordinates. A negative x means the fragment keeps the albedo.
     pub uv: [f32; 2],
+    /// Up to 4 bone indices into the frame bone palette (`[0; 4]` for static meshes).
+    pub joints: [u16; 4],
+    /// Up to 4 normalized bone weights (`u16` UNORM, `[0; 4]` for static meshes).
+    pub weights: [u16; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<GpuVertex>() == 48);
+const _: () = assert!(std::mem::size_of::<GpuVertex>() == 64);
 const ATLAS_EDGE: u32 = 256;
 
 #[derive(Clone, Copy)]
@@ -215,6 +219,10 @@ pub struct Pack {
     pub draw_object: Vec<usize>,
     /// Parallel to `draws`: occluder index in `occs` when the object affects light.
     pub draw_occluder: Vec<Option<u32>>,
+    /// Parallel to `draws`: `(base, count)` range into `bones` for GPU-skinned draws (`(0, 0)` for static).
+    pub draw_skin: Vec<(u32, u32)>,
+    /// Flattened dual-quaternion bone palette for all skinned meshes in this frame.
+    pub bones: Vec<crate::world::BoneDualQuat>,
     /// Cells over the occluders and the lamps the light passes walk.
     pub grid: SceneGrid,
 }
@@ -395,21 +403,36 @@ pub(crate) fn build_shape(world: &World, source: &ShapeSource) -> Vec<GpuVertex>
         ShapeSource::MeshRef {
             object_index,
             shade,
-        } => {
-            if let Some(DrawKind::Mesh {
+        } => match world.objects.get(*object_index).map(|o| &o.kind) {
+            Some(DrawKind::Mesh {
                 vertices,
                 normals,
                 texcoords,
                 colors,
                 ..
-            }) = world.objects.get(*object_index).map(|o| &o.kind)
-            {
+            }) => {
                 let pose = crate::world::identity_pose();
                 push_mesh(
                     &mut verts, vertices, normals, texcoords, *shade, white, colors, &pose,
                 );
             }
-        }
+            Some(DrawKind::SkinnedMesh {
+                vertices,
+                normals,
+                texcoords,
+                colors,
+                joints,
+                weights,
+                ..
+            }) => {
+                let pose = crate::world::identity_pose();
+                push_skinned_mesh(
+                    &mut verts, vertices, normals, texcoords, *shade, white, colors, joints,
+                    weights, &pose,
+                );
+            }
+            _ => {}
+        },
         ShapeSource::Baked(verts_in) => verts = verts_in.clone(),
     }
     verts
@@ -508,9 +531,18 @@ pub fn pack_frame(
     }
     memory.admit_shapes(&shape_bytes);
     let places = resident_atlas(memory, world, view_proj);
+    let mut bones = Vec::new();
+    let mut skin_ranges: Vec<(u32, u32)> = Vec::with_capacity(world.skins.len());
+    for palette in &world.skins {
+        let base = u32::try_from(bones.len()).unwrap_or(u32::MAX);
+        let count = u32::try_from(palette.len()).unwrap_or(0);
+        bones.extend_from_slice(palette);
+        skin_ranges.push((base, count));
+    }
     let mut draws = Vec::new();
     let mut draw_object = Vec::new();
     let mut draw_occluder = Vec::new();
+    let mut draw_skin = Vec::new();
     let mut objects = Vec::new();
     for item in staged {
         match item {
@@ -524,9 +556,16 @@ pub fn pack_frame(
                         continue;
                     }
                 }
+                let skin_range = match world.objects.get(object_index).map(|o| &o.kind) {
+                    Some(DrawKind::SkinnedMesh { skin, .. }) => {
+                        skin_ranges.get(*skin).copied().unwrap_or((0, 0))
+                    }
+                    _ => (0, 0),
+                };
                 draws.push(draw);
                 draw_object.push(object_index);
                 draw_occluder.push(object_occluder.get(object_index).copied().flatten());
+                draw_skin.push(skin_range);
                 objects.push(gpu_object(color));
             }
             StagedDraw::Particle { index, color } => {
@@ -550,6 +589,7 @@ pub fn pack_frame(
                 draws.push(draw);
                 draw_object.push(index);
                 draw_occluder.push(object_occluder.get(index).copied().flatten());
+                draw_skin.push((0, 0));
                 objects.push(gpu_object(color));
             }
         }
@@ -580,6 +620,8 @@ pub fn pack_frame(
         draws,
         draw_object,
         draw_occluder,
+        draw_skin,
+        bones,
     }
 }
 
@@ -610,8 +652,9 @@ fn gpu_object(color: [f32; 3]) -> GpuObject {
 
 pub(crate) fn shape_vertex_bytes(world: &World, source: &ShapeSource) -> u64 {
     if let ShapeSource::MeshRef { object_index, .. } = source {
-        if let Some(DrawKind::Mesh { vertices, .. }) =
-            world.objects.get(*object_index).map(|o| &o.kind)
+        if let Some(
+            DrawKind::Mesh { vertices, .. } | DrawKind::SkinnedMesh { vertices, .. },
+        ) = world.objects.get(*object_index).map(|o| &o.kind)
         {
             let count = (vertices.len() / 3) * 3;
             return (count * std::mem::size_of::<GpuVertex>()) as u64;
@@ -758,7 +801,21 @@ fn pack_draw(
             emission,
             surface,
             ..
+        }
+        | DrawKind::SkinnedMesh {
+            vertices,
+            texcoords,
+            colors,
+            pose,
+            emission,
+            surface,
+            ..
         } => {
+            let tag = if matches!(object.kind, DrawKind::SkinnedMesh { .. }) {
+                6
+            } else {
+                4
+            };
             let shade = world
                 .surfaces
                 .get(surface.unwrap_or(usize::MAX))
@@ -774,7 +831,7 @@ fn pack_draw(
                     colors,
                     shade,
                 },
-                || shape_key_mesh(4, vertices, texcoords, colors, shade),
+                || shape_key_mesh(tag, vertices, texcoords, colors, shade),
             );
             // The shape's vertices carry the colours, so the draw does not tint them.
             let color = if colors.is_empty() { color } else { [1.0; 3] };
@@ -1129,6 +1186,8 @@ pub fn overlay_vertex(pos: [f32; 3], color: [f32; 3]) -> GpuVertex {
         normal: [0.0; 3],
         shade: 0.0,
         uv: [-1.0, -1.0],
+        joints: [0; 4],
+        weights: [0; 4],
     }
 }
 
@@ -1269,6 +1328,7 @@ fn object_color(world: &World, object: &crate::world::Object) -> [f32; 3] {
             .map(|solid| solid.color)
             .unwrap_or([1.0; 3]),
         DrawKind::Mesh { color, .. }
+        | DrawKind::SkinnedMesh { color, .. }
         | DrawKind::Particles { color, .. }
         | DrawKind::Shader { color, .. } => *color,
     }
@@ -1376,6 +1436,28 @@ fn push_object(
                 .unwrap_or(1.0);
             push_mesh(
                 out, vertices, normals, texcoords, shade, *color, colors, pose,
+            );
+        }
+        DrawKind::SkinnedMesh {
+            vertices,
+            normals,
+            texcoords,
+            color,
+            colors,
+            joints,
+            weights,
+            pose,
+            surface,
+            ..
+        } => {
+            let shade = world
+                .surfaces
+                .get(surface.unwrap_or(usize::MAX))
+                .is_some_and(|s| s.two_sided)
+                .then_some(1.2)
+                .unwrap_or(1.0);
+            push_skinned_mesh(
+                out, vertices, normals, texcoords, shade, *color, colors, joints, weights, pose,
             );
         }
         DrawKind::Particles {
@@ -1539,6 +1621,8 @@ fn push_cylinder(
                     normal,
                     shade: 1.0,
                     uv: [-1.0, -1.0],
+                    joints: [0; 4],
+                    weights: [0; 4],
                 });
             }
         };
@@ -1595,6 +1679,66 @@ fn push_mesh(
                 normal: corner(k),
                 shade,
                 uv: uv(k),
+                joints: [0; 4],
+                weights: [0; 4],
+            });
+        }
+    }
+}
+
+fn push_skinned_mesh(
+    out: &mut Vec<GpuVertex>,
+    vertices: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    shade: f32,
+    color: [f32; 3],
+    colors: &[[f32; 3]],
+    joints: &[[u16; 4]],
+    weights: &[[f32; 4]],
+    pose: &[f32; 16],
+) {
+    let quant = |w: [f32; 4]| {
+        w.map(|v| {
+            let biased = v.clamp(0.0, 1.0) * 65535.0 + 8_388_608.0;
+            u16::try_from(biased.to_bits() & 0xFFFF).unwrap_or(u16::MAX)
+        })
+    };
+    for (index, tri) in vertices.chunks(3).enumerate() {
+        if tri.len() < 3 {
+            continue;
+        }
+        let a = transform_pose(pose, tri[0]);
+        let b = transform_pose(pose, tri[1]);
+        let c = transform_pose(pose, tri[2]);
+        let flat = normal_of(a, b, c);
+        let corner = |k: usize| {
+            let Some(n) = normals.get(index * 3 + k).copied() else {
+                return flat;
+            };
+            let spun = [
+                pose[0] * n[0] + pose[4] * n[1] + pose[8] * n[2],
+                pose[1] * n[0] + pose[5] * n[1] + pose[9] * n[2],
+                pose[2] * n[0] + pose[6] * n[1] + pose[10] * n[2],
+            ];
+            let len = (spun[0] * spun[0] + spun[1] * spun[1] + spun[2] * spun[2]).sqrt();
+            if len > 1.0e-6 {
+                [spun[0] / len, spun[1] / len, spun[2] / len]
+            } else {
+                flat
+            }
+        };
+        let uv = |k: usize| uvs.get(index * 3 + k).copied().unwrap_or([-1.0, -1.0]);
+        for (pos, k) in [(a, 0), (b, 1), (c, 2)] {
+            let vi = index * 3 + k;
+            out.push(GpuVertex {
+                pos,
+                albedo: colors.get(vi).copied().unwrap_or(color),
+                normal: corner(k),
+                shade,
+                uv: uv(k),
+                joints: joints.get(vi).copied().unwrap_or([0; 4]),
+                weights: quant(weights.get(vi).copied().unwrap_or([0.0; 4])),
             });
         }
     }
@@ -2035,6 +2179,8 @@ fn push_tri_uv(
             normal,
             shade,
             uv,
+            joints: [0; 4],
+            weights: [0; 4],
         });
     }
 }

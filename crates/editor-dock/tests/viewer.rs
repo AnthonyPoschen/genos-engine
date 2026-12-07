@@ -83,7 +83,7 @@ fn pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, String> {
     }
     let lift = |p: [f32; 3]| [p[0], p[1] + time, p[2]];
     let bones = rest.bones.into_iter().map(|bone| SnapshotBone { head: lift(bone.head), tail: bone.tail.map(lift), ..bone }).collect();
-    Ok(SnapshotPose { positions: rest.positions.iter().copied().map(lift).collect(), bones })
+    Ok(SnapshotPose { positions: rest.positions.iter().copied().map(lift).collect(), bones, bone_dual_quats: Vec::new() })
 }
 
 fn files() -> Vec<String> {
@@ -535,5 +535,49 @@ fn gpu_mode_skips_cpu_fill_and_backdrop_while_keeping_chrome_and_overlays() {
     editor.drive(r#"{"do":"viewer_view","yaw":1.5}"#).expect("orbit");
     let _ = editor.paint();
     assert_eq!(number(&editor, "renders"), first + 1, "camera move counts a new draw");
+    REVISION.store(1, Ordering::SeqCst);
+}
+
+#[test]
+fn channel_inspection_modes_switch_via_editor_viewer_and_keep_overlays_intact() {
+    let _turn = turn();
+    REVISION.store(2, Ordering::SeqCst);
+    let mut editor = editor();
+    let call = |editor: &mut Editor, text: &str| {
+        editor.viewer_call(&genos_json::parse(text).unwrap_or(genos_json::Value::Null))
+    };
+    let opened = call(&mut editor, r#"{"do":"open_viewer","doc":"box"}"#).expect("open");
+    assert_eq!(text_of(&opened, "channel").as_deref(), Some("lit"));
+    assert_eq!(opened.get("solid").and_then(genos_json::Value::as_bool), Some(true));
+    assert_eq!(opened.get("show_bones").and_then(genos_json::Value::as_bool), Some(true));
+    assert_eq!(
+        opened.get("maps").and_then(|m| m.get("albedo")).and_then(genos_json::Value::as_bool),
+        Some(false)
+    );
+    editor.drive(r#"{"do":"viewer_view","wire":true}"#).expect("wire");
+    let _ = editor.paint();
+    let before_renders = number(&editor, "renders");
+    for (name, expected) in [
+        ("albedo", genos_editor_dock::ViewChannel::Albedo),
+        ("normal", genos_editor_dock::ViewChannel::Normal),
+        ("ao", genos_editor_dock::ViewChannel::Ao),
+        ("roughness", genos_editor_dock::ViewChannel::Roughness),
+        ("lit", genos_editor_dock::ViewChannel::Lit),
+    ] {
+        let reply = call(&mut editor, &format!(r#"{{"channel":"{name}"}}"#)).expect(name);
+        assert_eq!(text_of(&reply, "channel").as_deref(), Some(name));
+        assert_eq!(reply.get("wire").and_then(genos_json::Value::as_bool), Some(true));
+        assert_eq!(reply.get("solid").and_then(genos_json::Value::as_bool), Some(true));
+        assert_eq!(reply.get("show_bones").and_then(genos_json::Value::as_bool), Some(true));
+        let state = editor.viewer_state().expect("state");
+        assert_eq!(state.channel, expected);
+    }
+    let _ = editor.paint();
+    assert_eq!(number(&editor, "renders"), before_renders, "returning to lit matches cached key");
+    call(&mut editor, r#"{"do":"viewer_view","channel":"normal"}"#).expect("normal");
+    let _ = editor.paint();
+    assert_eq!(number(&editor, "renders"), before_renders + 1, "channel switch redraws");
+    assert!(call(&mut editor, r#"{"channel":"curvatures"}"#).is_err(), "unknown channel rejected");
+    assert_eq!(text_of(&viewer(&editor), "channel").as_deref(), Some("normal"));
     REVISION.store(1, Ordering::SeqCst);
 }

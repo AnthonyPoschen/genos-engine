@@ -39,6 +39,17 @@ impl SnapshotTexture {
     /// texels, or short of pixels, samples white.
     #[must_use]
     pub fn sample(&self, uv: [f32; 2]) -> [f32; 3] {
+        self.sample_with(uv, linear)
+    }
+
+    /// The raw linear channels at `uv` without sRGB decoding (for normal, AO,
+    /// roughness, and metallic maps).
+    #[must_use]
+    pub fn sample_linear(&self, uv: [f32; 2]) -> [f32; 3] {
+        self.sample_with(uv, |byte| f32::from(byte) / 255.0)
+    }
+
+    fn sample_with(&self, uv: [f32; 2], decode: fn(u8) -> f32) -> [f32; 3] {
         let (Ok(wide), Ok(tall)) = (u16::try_from(self.width), u16::try_from(self.height)) else {
             return [1.0; 3];
         };
@@ -57,7 +68,7 @@ impl SnapshotTexture {
         let (top, bottom, down) = place(uv[1], tall);
         let texel = |column: usize, row: usize| {
             let at = (row * width + column) * 4;
-            [0, 1, 2].map(|channel| linear(self.rgba[at + channel]))
+            [0, 1, 2].map(|channel| decode(self.rgba[at + channel]))
         };
         let (upper_left, upper_right) = (texel(left, top), texel(right, top));
         let (lower_left, lower_right) = (texel(left, bottom), texel(right, bottom));
@@ -66,6 +77,54 @@ impl SnapshotTexture {
             let lower = lower_left[i] * (1.0 - across) + lower_right[i] * across;
             upper * (1.0 - down) + lower * down
         })
+    }
+}
+
+/// Sibling PBR texture files found beside a mesh or albedo image.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SiblingMaps {
+    pub albedo: Option<std::path::PathBuf>,
+    pub normal: Option<std::path::PathBuf>,
+    pub ao: Option<std::path::PathBuf>,
+    pub roughness: Option<std::path::PathBuf>,
+    pub metallic: Option<std::path::PathBuf>,
+}
+
+/// Look beside `anchor` (a mesh file or albedo image) for sibling PNGs named
+/// `<stem>_albedo.png`, `<stem>_normal.png`, `<stem>_ao.png` (or
+/// `<stem>_occlusion.png`), `<stem>_roughness.png`, and `<stem>_metallic.png`.
+/// Strips common base-color suffixes (`_albedo`, `_basecolor`, `_base_color`,
+/// `_diffuse`, `_color`) from `anchor`'s file stem before probing.
+#[must_use]
+pub fn discover_sibling_maps(anchor: &std::path::Path) -> SiblingMaps {
+    let Some(dir) = anchor.parent() else {
+        return SiblingMaps::default();
+    };
+    let Some(raw_stem) = anchor.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()) else {
+        return SiblingMaps::default();
+    };
+    let stripped = ["_albedo", "_basecolor", "_base_color", "_diffuse", "_color"]
+        .iter()
+        .find_map(|suffix| raw_stem.strip_suffix(suffix))
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(raw_stem);
+    let find = |suffixes: &[&str]| -> Option<std::path::PathBuf> {
+        for stem in [stripped, raw_stem] {
+            for suffix in suffixes {
+                let candidate = dir.join(format!("{stem}{suffix}.png"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    };
+    SiblingMaps {
+        albedo: find(&["_albedo", "_basecolor", "_base_color"]),
+        normal: find(&["_normal"]),
+        ao: find(&["_ao", "_occlusion"]),
+        roughness: find(&["_roughness"]),
+        metallic: find(&["_metallic"]),
     }
 }
 
@@ -121,12 +180,14 @@ pub struct SnapshotCheckpoint {
     pub kept: bool,
 }
 
-/// The document posed by a clip at one time: positions in the snapshot's
-/// vertex order and bones in its bone order.
+/// The document posed by a clip at one time: optional CPU-skinned positions in
+/// the snapshot's vertex order, bones in its bone order, and per-bone dual
+/// quaternions `(real, dual)` in GLSL `[x, y, z, w]` layout for GPU skinning.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SnapshotPose {
     pub positions: Vec<[f32; 3]>,
     pub bones: Vec<SnapshotBone>,
+    pub bone_dual_quats: Vec<[[f32; 4]; 2]>,
 }
 
 /// What the viewer draws for one document at one revision.
@@ -144,6 +205,12 @@ pub struct MeshSnapshot {
     pub bones: Vec<SnapshotBone>,
     /// Per vertex, the bone that pulls it hardest and by how much.
     pub weights: Vec<Option<(u32, f32)>>,
+    /// Per vertex, up to 4 normalized `(joints, weights)` for GPU skinning.
+    pub skin_influences: Vec<([u16; 4], [f32; 4])>,
+    /// Current pose per-bone dual quaternions `(real, dual)` in `[x, y, z, w]` layout.
+    pub bone_dual_quats: Vec<[[f32; 4]; 2]>,
+    /// True when the mesh has pose-space corrective blendshapes requiring CPU vertex poses.
+    pub has_correctives: bool,
     pub checks: Vec<SnapshotCheck>,
     /// Per face, its part's colour (linear), or `None` for the plain material.
     /// Empty, or one per face.
@@ -153,6 +220,14 @@ pub struct MeshSnapshot {
     pub face_uvs: Vec<Vec<[f32; 2]>>,
     /// The image `face_uvs` index, shared between snapshots of one document.
     pub texture: Option<std::sync::Arc<SnapshotTexture>>,
+    /// Tangent-space normal map (linear RGB), optional.
+    pub normal_map: Option<std::sync::Arc<SnapshotTexture>>,
+    /// Ambient occlusion map (linear grayscale in R), optional.
+    pub ao_map: Option<std::sync::Arc<SnapshotTexture>>,
+    /// Roughness map (linear grayscale in R), optional.
+    pub roughness_map: Option<std::sync::Arc<SnapshotTexture>>,
+    /// Metallic map (linear grayscale in R), optional.
+    pub metallic_map: Option<std::sync::Arc<SnapshotTexture>>,
     /// Clothing slots, inside to outside.
     pub slots: Vec<SnapshotSlot>,
     /// The faces (indices into `faces`) of each part a slot can show.
@@ -211,13 +286,81 @@ impl MeshSnapshot {
                 out.face_uvs.push(uvs.clone());
             }
         }
-        if let Some(pose) = pose.filter(|pose| pose.positions.len() == self.positions.len()) {
-            out.positions.clone_from(&pose.positions);
+        if let Some(pose) = pose {
+            if pose.positions.len() == self.positions.len() {
+                out.positions.clone_from(&pose.positions);
+            }
             if pose.bones.len() == self.bones.len() {
                 out.bones.clone_from(&pose.bones);
             }
+            if pose.bone_dual_quats.len() == self.bones.len() {
+                out.bone_dual_quats.clone_from(&pose.bone_dual_quats);
+            } else {
+                out.bone_dual_quats.clear();
+            }
+        } else {
+            out.bone_dual_quats.clear();
         }
         out
+    }
+
+    /// Evaluate DQS on CPU into `dst` from bind-pose `rest` positions and `bone_dual_quats`
+    /// (used only when CPU overlays or the software viewer need posed vertices).
+    pub fn skin_positions_cpu(
+        rest: &[[f32; 3]],
+        influences: &[([u16; 4], [f32; 4])],
+        dqs: &[[[f32; 4]; 2]],
+        dst: &mut Vec<[f32; 3]>,
+    ) {
+        dst.resize(rest.len(), [0.0; 3]);
+        if dqs.is_empty() || influences.len() != rest.len() {
+            dst.copy_from_slice(rest);
+            return;
+        }
+        let max_j = dqs.len().saturating_sub(1);
+        for (i, (&p, &(joints, weights))) in rest.iter().zip(influences).enumerate() {
+            let wsum = weights[0] + weights[1] + weights[2] + weights[3];
+            if wsum <= 1e-6 {
+                dst[i] = p;
+                continue;
+            }
+            let inv = 1.0 / wsum;
+            let j0 = usize::from(joints[0]).min(max_j);
+            let [q0, d0] = dqs[j0];
+            let w0 = weights[0] * inv;
+            let mut br = [q0[0] * w0, q0[1] * w0, q0[2] * w0, q0[3] * w0];
+            let mut bd = [d0[0] * w0, d0[1] * w0, d0[2] * w0, d0[3] * w0];
+            for k in 1..4 {
+                let wk = weights[k] * inv;
+                if wk <= 0.0 {
+                    continue;
+                }
+                let jk = usize::from(joints[k]).min(max_j);
+                let [qk, dk] = dqs[jk];
+                let dot4 = q0[0] * qk[0] + q0[1] * qk[1] + q0[2] * qk[2] + q0[3] * qk[3];
+                let s = if dot4 < 0.0 { -wk } else { wk };
+                for c in 0..4 {
+                    br[c] += qk[c] * s;
+                    bd[c] += dk[c] * s;
+                }
+            }
+            let len = (br[0] * br[0] + br[1] * br[1] + br[2] * br[2] + br[3] * br[3])
+                .max(1e-12)
+                .sqrt();
+            let inv_l = 1.0 / len;
+            let qr = [br[0] * inv_l, br[1] * inv_l, br[2] * inv_l, br[3] * inv_l];
+            let qd = [bd[0] * inv_l, bd[1] * inv_l, bd[2] * inv_l, bd[3] * inv_l];
+            let tx = 2.0 * (qr[3] * qd[0] - qd[3] * qr[0] + (qr[1] * qd[2] - qr[2] * qd[1]));
+            let ty = 2.0 * (qr[3] * qd[1] - qd[3] * qr[1] + (qr[2] * qd[0] - qr[0] * qd[2]));
+            let tz = 2.0 * (qr[3] * qd[2] - qd[3] * qr[2] + (qr[0] * qd[1] - qr[1] * qd[0]));
+            let cx = qr[1] * p[2] - qr[2] * p[1] + qr[3] * p[0];
+            let cy = qr[2] * p[0] - qr[0] * p[2] + qr[3] * p[1];
+            let cz = qr[0] * p[1] - qr[1] * p[0] + qr[3] * p[2];
+            let rx = p[0] + 2.0 * (qr[1] * cz - qr[2] * cy) + tx;
+            let ry = p[1] + 2.0 * (qr[2] * cx - qr[0] * cz) + ty;
+            let rz = p[2] + 2.0 * (qr[0] * cy - qr[1] * cx) + tz;
+            dst[i] = [rx, ry, rz];
+        }
     }
 
     /// The unique edges of the faces, as index pairs with the lower first.

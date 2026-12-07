@@ -27,6 +27,9 @@ impl Editor {
         let drawer_rows = self.drawer_rows();
         let gpu = self.viewer_gpu;
         let Some(viewer) = self.viewer.as_mut() else { return (Vec::new(), Vec::new()) };
+        if (!gpu && viewer.solid) || viewer.overlays.wire || viewer.overlays.weights || viewer.overlays.seams {
+            viewer.ensure_cpu_positions();
+        }
         let layout = Layout::new(content, documents, viewer.more, viewer.checks_open, drawer_rows.len());
         let shaded = if gpu {
             if viewer.solid && !viewer.shown.faces.is_empty() {
