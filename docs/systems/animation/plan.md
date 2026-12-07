@@ -63,8 +63,8 @@
 
 ### Stage 2: aim offset
 
-- [ ] An `aim_offset` node: a 3 by 3 grid (pitch down, level, up by yaw left, centre, right) of additive poses against `aim_idle`.
-- [ ] Soldier clips `aim_u`, `aim_d`, `aim_l`, `aim_r`, and the four corners. Test: the rifle's forward axis is within 5 degrees of the aim direction across the grid.
+- [x] An `aim_offset` node (an animator layer with `aim`, `AimDef` in `animator.rs`): a 3 by 3 grid (pitch down, level, up by yaw left, centre, right) of additive poses against `aim_idle`.
+- [x] Soldier clips `aim_u`, `aim_d`, `aim_l`, `aim_r`, `aim_c` and the four corners in `assets/anims/humanoid_aim.clips`, 45 degrees a step, made from `aim_idle@0` by turning the spine 35 % of the aim and solving the chest so the two give the whole aim, in the root's frame (the rifle stance turns the pelvis 14 degrees). Test (`mesh_snapshot::tests::the_rifle_points_where_the_soldier_aims_across_the_aim_grid`): the rifle's forward axis is within 5 degrees of the aim direction across the grid.
 
 ### Stage 3: directional locomotion, warping, turn in place
 

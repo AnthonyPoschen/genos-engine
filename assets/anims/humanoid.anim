@@ -22,6 +22,14 @@
   {
    "name": "reloading",
    "default": 0
+  },
+  {
+   "name": "aim_pitch",
+   "default": 0
+  },
+  {
+   "name": "aim_yaw",
+   "default": 0
   }
  ],
  "base": {
@@ -66,6 +74,45 @@
       "name": "aim",
       "clip": "aim_idle"
      }
+    ]
+   }
+  },
+  {
+   "name": "aim_offset",
+   "mode": "additive",
+   "weight": "aiming",
+   "blend_in": 0.2,
+   "blend_out": 0.3,
+   "aim": {
+    "pitch": "aim_pitch",
+    "yaw": "aim_yaw",
+    "pitch_steps": [
+     -45.0,
+     0,
+     45.0
+    ],
+    "yaw_steps": [
+     -45.0,
+     0,
+     45.0
+    ],
+    "reference": "aim_c",
+    "clips": [
+     [
+      "aim_dr",
+      "aim_d",
+      "aim_dl"
+     ],
+     [
+      "aim_r",
+      "aim_c",
+      "aim_l"
+     ],
+     [
+      "aim_ur",
+      "aim_u",
+      "aim_ul"
+     ]
     ]
    }
   },

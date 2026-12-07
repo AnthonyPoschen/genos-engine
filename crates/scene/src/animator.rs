@@ -27,6 +27,21 @@ use crate::pose::{apply_layers, JointTransform, LayerMode, LayerSample};
 
 pub const FORMAT: &str = "genos-anim";
 
+/// An aim offset (plan stage 2): a 3 by 3 grid of single-key poses by aim
+/// pitch (rows, down to up) and yaw (columns, right to left), stored as their
+/// difference from a reference pose and added over the base, bilinearly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AimDef {
+    pub pitch: usize,
+    pub yaw: usize,
+    /// Degrees at the grid's rows and columns, rising.
+    pub pitch_steps: [f32; 3],
+    pub yaw_steps: [f32; 3],
+    pub reference: u16,
+    /// `clips[row][column]`.
+    pub clips: [[u16; 3]; 3],
+}
+
 /// Where a layer's weight comes from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Weight {
@@ -48,6 +63,8 @@ pub struct LayerDef {
     /// Start the layer's graph over each time its weight leaves zero.
     pub restart: bool,
     pub graph: AnimGraph,
+    /// An aim offset in place of the graph.
+    pub aim: Option<AimDef>,
 }
 
 /// The `.anim` document.
@@ -103,7 +120,12 @@ impl AnimatorDef {
                 }
                 Some(v) => Weight::Fixed(finite(Some(v), 1.0, &format!("layer {name} weight"))?.clamp(0.0, 1.0)),
             };
-            let graph = AnimGraph::parse_with(l.get("graph").ok_or_else(|| format!("layer {name} needs graph"))?, &params, clips).map_err(|e| format!("layer {name}: {e}"))?;
+            let aim = l.get("aim").map(|a| aim_from(a, &params, clips).map_err(|e| format!("layer {name} aim: {e}"))).transpose()?;
+            let graph = match (l.get("graph"), &aim) {
+                (Some(g), _) => AnimGraph::parse_with(g, &params, clips).map_err(|e| format!("layer {name}: {e}"))?,
+                (None, Some(_)) => AnimGraph::parse_with(&genos_json::parse(r#"{"states":[{"name":"aim","clip":0}]}"#)?, &params, &[])?,
+                (None, None) => return Err(format!("layer {name} needs graph or aim")),
+            };
             layers.push(LayerDef {
                 mask: l.get("mask").and_then(Value::as_str).map(str::to_owned),
                 mode,
@@ -112,6 +134,7 @@ impl AnimatorDef {
                 blend_out: finite(l.get("blend_out"), 0.0, "blend_out")?.max(0.0),
                 restart: l.get("restart").and_then(Value::as_bool).unwrap_or(false),
                 graph,
+                aim,
                 name,
             });
         }
@@ -125,6 +148,8 @@ struct LayerRun {
     weight: f32,
     mask: Vec<f32>,
     pose: Vec<JointTransform>,
+    /// Five sampled poses for an aim offset: the reference and four corners.
+    scratch: Vec<Vec<[f32; 10]>>,
 }
 
 /// One character's base graph and layers. [`Animator::bind`] allocates;
@@ -166,7 +191,8 @@ impl Animator {
                     joints.iter().map(|j| weights.get(j).copied().unwrap_or(0.0).clamp(0.0, 1.0)).collect()
                 }
             };
-            layers.push(LayerRun { character: make(def.params.len()), weight: 0.0, mask, pose: vec![JointTransform::IDENTITY; joints.len()] });
+            let scratch = if layer.aim.is_some() { vec![vec![[0.0; 10]; joints.len()]; 5] } else { Vec::new() };
+            layers.push(LayerRun { character: make(def.params.len()), weight: 0.0, mask, pose: vec![JointTransform::IDENTITY; joints.len()], scratch });
         }
         Ok(Animator {
             params: def.defaults.clone(),
@@ -219,9 +245,13 @@ impl Animator {
             if run.weight <= 0.0 {
                 continue;
             }
-            run.character.params.clone_from(&self.params);
-            tick(&def.graph, source, &mut run.character, frame, None, &mut self.no_events);
-            unpack(&run.character.pose, &mut run.pose);
+            if let Some(aim) = &def.aim {
+                aim_delta(aim, &self.params, source, &mut run.scratch, &mut run.pose);
+            } else {
+                run.character.params.clone_from(&self.params);
+                tick(&def.graph, source, &mut run.character, frame, None, &mut self.no_events);
+                unpack(&run.character.pose, &mut run.pose);
+            }
             let layer = [LayerSample { mode: def.mode, weight: run.weight, mask: &run.mask, pose: &run.pose }];
             let _ = apply_layers(&mut self.pose, &layer);
         }
@@ -248,5 +278,84 @@ impl Animator {
             out.push((d.name.clone(), r.character.state_name(&d.graph).to_owned()));
         }
         out
+    }
+}
+
+fn aim_from(value: &Value, params: &[String], clips: &[String]) -> Result<AimDef, String> {
+    let param = |key: &str| -> Result<usize, String> {
+        let name = value.get(key).and_then(Value::as_str).ok_or_else(|| format!("needs {key}: a parameter"))?;
+        params.iter().position(|p| p == name).ok_or_else(|| format!("unknown parameter {name}"))
+    };
+    let clip = |v: Option<&Value>| -> Result<u16, String> {
+        let name = v.and_then(Value::as_str).ok_or("a clip is named")?;
+        clips.iter().position(|c| c == name).and_then(|i| u16::try_from(i).ok()).ok_or_else(|| format!("unknown clip {name}"))
+    };
+    let steps = |key: &str| -> Result<[f32; 3], String> {
+        let list = value.get(key).and_then(Value::as_array).filter(|l| l.len() == 3).ok_or_else(|| format!("{key} is three rising degrees"))?;
+        let mut out = [0.0; 3];
+        for (slot, v) in out.iter_mut().zip(list) {
+            *slot = finite(Some(v), 0.0, key)?;
+        }
+        if !(out[0] < out[1] && out[1] < out[2]) {
+            return Err(format!("{key} is three rising degrees"));
+        }
+        Ok(out)
+    };
+    let rows = value.get("clips").and_then(Value::as_array).filter(|r| r.len() == 3).ok_or("clips is three rows (pitch down, level, up) of three clips (yaw right, centre, left)")?;
+    let mut grid = [[0_u16; 3]; 3];
+    for (r, row) in rows.iter().enumerate() {
+        let row = row.as_array().filter(|c| c.len() == 3).ok_or("each clips row has three clips")?;
+        for (c, cell) in row.iter().enumerate() {
+            grid[r][c] = clip(Some(cell))?;
+        }
+    }
+    Ok(AimDef { pitch: param("pitch")?, yaw: param("yaw")?, pitch_steps: steps("pitch_steps")?, yaw_steps: steps("yaw_steps")?, reference: clip(value.get("reference"))?, clips: grid })
+}
+
+/// Where `value` falls on three rising steps: the lower index and the weight toward the next.
+fn cell(value: f32, steps: [f32; 3]) -> (usize, f32) {
+    let v = value.clamp(steps[0], steps[2]);
+    let i = usize::from(v > steps[1]);
+    let span = steps[i + 1] - steps[i];
+    (i, if span > 0.0 { (v - steps[i]) / span } else { 0.0 })
+}
+
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+/// The aim offset's delta pose: the four grid poses around the aim, each as
+/// its difference from the reference, blended bilinearly.
+fn aim_delta(aim: &AimDef, params: &[f32], source: &PoseSource<'_>, scratch: &mut [Vec<[f32; 10]>], out: &mut [JointTransform]) {
+    let (row, ty) = cell(params.get(aim.pitch).copied().unwrap_or(0.0), aim.pitch_steps);
+    let (col, tx) = cell(params.get(aim.yaw).copied().unwrap_or(0.0), aim.yaw_steps);
+    let picks = [aim.reference, aim.clips[row][col], aim.clips[row][col + 1], aim.clips[row + 1][col], aim.clips[row + 1][col + 1]];
+    for (slot, clip) in scratch.iter_mut().zip(picks) {
+        if let Some(clip) = source.clips.get(usize::from(clip)) {
+            let n = slot.len().min(source.rest_t.len());
+            genos_load::sample_clip(clip, &source.rest_t[..n], &source.rest_r[..n], &source.rest_s[..n], 0.0, &mut slot[..n]);
+        }
+    }
+    let delta = |pose: &[f32; 10], reference: &[f32; 10]| -> [f32; 10] {
+        let r = quat_mul([-reference[3], -reference[4], -reference[5], reference[6]], [pose[3], pose[4], pose[5], pose[6]]);
+        let ratio = |a: f32, b: f32| if b.abs() > 1e-6 { a / b } else { 1.0 };
+        [pose[0] - reference[0], pose[1] - reference[1], pose[2] - reference[2], r[0], r[1], r[2], r[3], ratio(pose[7], reference[7]), ratio(pose[8], reference[8]), ratio(pose[9], reference[9])]
+    };
+    let to_transform = |v: [f32; 10]| JointTransform::from_parts([v[0], v[1], v[2]], [v[3], v[4], v[5], v[6]], [v[7], v[8], v[9]]);
+    let (reference, corners) = scratch.split_at(1);
+    for (j, slot) in out.iter_mut().enumerate() {
+        let Some(base) = reference[0].get(j) else { continue };
+        let d: [JointTransform; 4] = std::array::from_fn(|k| corners.get(k).and_then(|c| c.get(j)).map_or(JointTransform::IDENTITY, |pose| to_transform(delta(pose, base))));
+        let lerp = |a: JointTransform, b: JointTransform, t: f32| JointTransform {
+            translation: a.translation + (b.translation - a.translation) * t,
+            rotation: a.rotation.slerp(b.rotation, t),
+            scale: a.scale + (b.scale - a.scale) * t,
+        };
+        *slot = lerp(lerp(d[0], d[1], tx), lerp(d[2], d[3], tx), ty);
     }
 }

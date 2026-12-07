@@ -53,7 +53,9 @@ A clip that plays well alone can still blend badly. These rules make clips that 
 ## Aim offset poses
 
 - **Single-frame poses, made as differences from `aim_idle`.** `aim_u` is `aim_idle` with the aim raised by the grid step (for example 45 degrees); the engine stores the difference and adds it.
-- **Spread the turn over the spine.** About 30 % at `spine`, 40 % at `chest`, 30 % at `neck` and `head`, so no one joint folds.
+- **Spread the turn over the spine, and solve the last bone.** The soldier's poses turn `spine` 35 % of the aim and solve `chest` so the two give the whole aim: two partial pitch-and-yaw turns do not add up to the corner (the first try was 10 degrees off at 45 up and 45 left).
+- **Aim in the root's frame, not the pelvis's.** A rifle stance turns the pelvis (the soldier's by 14 degrees); express the aim through the pelvis's rotation, or every pose misses by that much.
+- **The reference is a pose clip too** (`aim_c`, the centre): the engine stores each pose minus it.
 - **The weapon's forward axis points at the aim** in every pose. The stage 2 test checks this within 5 degrees.
 
 ## Hand poses

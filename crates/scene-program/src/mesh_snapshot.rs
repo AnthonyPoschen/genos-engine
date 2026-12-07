@@ -37,7 +37,7 @@ struct Shared {
     animator: Option<Result<(genos_scene::animator::Animator, u32), String>>,
 }
 
-static SHARED: std::sync::Mutex<Option<Shared>> = std::sync::Mutex::new(None);
+static SHARED: std::sync::Mutex<BTreeMap<String, Shared>> = std::sync::Mutex::new(BTreeMap::new());
 /// Animator parameters set over MCP, by document; kept across rebuilds.
 static ANIM_PARAMS: std::sync::Mutex<BTreeMap<String, BTreeMap<String, f32>>> = std::sync::Mutex::new(BTreeMap::new());
 
@@ -541,7 +541,7 @@ pub fn anim_params(name: &str, set: &BTreeMap<String, f32>) -> Result<genos_mcp:
     }
     lock(&ANIM_PARAMS).entry(name.to_owned()).or_default().extend(set.iter().map(|(k, v)| (k.clone(), *v)));
     let cache = lock(&SHARED);
-    let Some(Some(Ok((animator, tick)))) = cache.as_ref().filter(|c| c.name == name).map(|c| c.animator.as_ref()) else {
+    let Some(Some(Ok((animator, tick)))) = cache.get(name).map(|c| c.animator.as_ref()) else {
         return Ok(object([("document", string(name)), ("playing", Value::Bool(false)), ("set", Value::Object(set.iter().map(|(k, v)| (k.clone(), float(f64::from(*v)))).collect()))]));
     };
     if let Some(k) = set.keys().find(|k| !animator.def.params.contains(k)) {
@@ -564,7 +564,7 @@ pub fn anim_params(name: &str, set: &BTreeMap<String, f32>) -> Result<genos_mcp:
 /// runtime ([`crate::rig_bridge`]); the clip loops.
 fn shared_pose(name: &str, revision: u64, mesh: &genos_meshkernel::Mesh, clip: &str, time: f32) -> Result<SnapshotPose, String> {
     let mut cache = lock(&SHARED);
-    if !cache.as_ref().is_some_and(|c| c.name == name && c.revision == revision) {
+    if cache.get(name).is_none_or(|c| c.revision != revision) {
         let rig = crate::rig_bridge::Rig::from_mesh(mesh)?;
         let clips: Vec<genos_load::Clip> = crate::rig_bridge::shared_clips(mesh, &genos_scene_lib::repo_root()).0.iter().filter_map(|(_, c)| rig.clip_of(c).ok()).collect();
         let mut all: Vec<genos_load::Clip> = mesh.clips().into_iter().filter_map(|c| rig.clip_of(c).ok()).collect();
@@ -579,9 +579,9 @@ fn shared_pose(name: &str, revision: u64, mesh: &genos_meshkernel::Mesh, clip: &
             rest_pose.iter().map(|j| [j.rotation.x, j.rotation.y, j.rotation.z, j.rotation.w]).collect(),
             rest_pose.iter().map(|j| [j.scale.x, j.scale.y, j.scale.z]).collect(),
         );
-        *cache = Some(Shared { name: name.to_owned(), revision, rig, clips, all, rest, animator: None });
+        cache.insert(name.to_owned(), Shared { name: name.to_owned(), revision, rig, clips, all, rest, animator: None });
     }
-    let shared = cache.as_mut().ok_or("no rig")?;
+    let shared = cache.get_mut(name).ok_or("no rig")?;
     let pose = if clip == ANIMATOR_CLIP {
         animator_pose(shared, mesh, time)?
     } else {
@@ -839,6 +839,43 @@ mod tests {
         }
         assert_ne!(head(&walking, "hand_r"), head(&firing, "hand_r"), "the right hand plays the fire layer");
         assert!(anim_params(name, &BTreeMap::from([("jump".to_owned(), 1.0)])).is_err_and(|e| e.contains("no parameter jump")));
+    }
+
+    #[test]
+    fn the_rifle_points_where_the_soldier_aims_across_the_aim_grid() {
+        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-soldier-aim";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        let rifle = |pitch: f32, yaw: f32| {
+            anim_params(name, &BTreeMap::from([("aim_pitch".to_owned(), pitch), ("aim_yaw".to_owned(), yaw), ("aiming".to_owned(), 1.0)])).expect("aim");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            let pose = view_pose(name, ANIMATOR_CLIP, 1.0).expect("aimed");
+            let weapon = pose.bones.iter().find(|b| b.name == "weapon").expect("weapon bone");
+            let tail = weapon.tail.expect("the weapon bone has a tail");
+            let d = [tail[0] - weapon.head[0], tail[1] - weapon.head[1], tail[2] - weapon.head[2]];
+            let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            [d[0] / n, d[1] / n, d[2] / n]
+        };
+        let level = rifle(0.0, 0.0);
+        // Pitch up turns about -X, yaw left about +Y (the soldier faces +Z, +Y up).
+        let turn = |v: [f32; 3], pitch: f32, yaw: f32| {
+            let (sp, cp) = (-pitch).to_radians().sin_cos();
+            let p = [v[0], cp * v[1] - sp * v[2], sp * v[1] + cp * v[2]];
+            let (sy, cy) = yaw.to_radians().sin_cos();
+            [cy * p[0] + sy * p[2], p[1], -sy * p[0] + cy * p[2]]
+        };
+        for (pitch, yaw) in [(30.0, 0.0), (-30.0, 0.0), (0.0, 30.0), (0.0, -40.0), (20.0, -20.0), (45.0, 45.0)] {
+            let want = turn(level, pitch, yaw);
+            let got = rifle(pitch, yaw);
+            let cos = (want[0] * got[0] + want[1] * got[1] + want[2] * got[2]).clamp(-1.0, 1.0);
+            let off = cos.acos().to_degrees();
+            assert!(off < 5.0, "aim pitch {pitch} yaw {yaw}: the rifle is {off} degrees off the aim");
+        }
     }
 
     #[test]
