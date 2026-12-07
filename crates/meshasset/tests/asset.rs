@@ -171,6 +171,32 @@ fn a_set_replaces_in_place_and_a_remove_of_nothing_is_refused() {
 }
 
 #[test]
+fn separate_pbr_map_slots_and_ao_alias_round_trip() {
+    let mut docs = Documents::new();
+    docs.open("hero", MeshAsset::default()).ok();
+    let built = run(
+        &mut docs,
+        "hero",
+        r#"[
+          {"command":"set_slot","name":"skin","maps":{"albedo":"tex/hero_albedo.png","normal":"tex/hero_normal.png","ao":"tex/hero_ao.png","roughness":"tex/hero_roughness.png","metallic":"tex/hero_metallic.png"}},
+          {"command":"set_part","name":"body","mesh":"mesh/body","slot":"skin"},
+          {"command":"set_lod","level":0,"keeps":1,"distance":0}
+        ]"#,
+    );
+    assert!(built.is_ok(), "pbr slot setup failed: {built:?}");
+    let asset = docs.value("hero").cloned().unwrap_or_default();
+    let text = asset.to_text();
+    let restored = MeshAsset::from_text(&text).unwrap_or_default();
+    assert_eq!(restored, asset);
+    let slot = &restored.slots[0];
+    assert_eq!(slot.maps.get(&genos_meshasset::Map::Albedo).map(String::as_str), Some("tex/hero_albedo.png"));
+    assert_eq!(slot.maps.get(&genos_meshasset::Map::Normal).map(String::as_str), Some("tex/hero_normal.png"));
+    assert_eq!(slot.maps.get(&genos_meshasset::Map::Occlusion).map(String::as_str), Some("tex/hero_ao.png"));
+    assert_eq!(slot.maps.get(&genos_meshasset::Map::Roughness).map(String::as_str), Some("tex/hero_roughness.png"));
+    assert_eq!(slot.maps.get(&genos_meshasset::Map::Metallic).map(String::as_str), Some("tex/hero_metallic.png"));
+}
+
+#[test]
 fn bad_fields_are_refused_by_name_and_change_nothing() {
     let (mut docs, name) = sword();
     let before = docs.value(&name).cloned().unwrap_or_default();

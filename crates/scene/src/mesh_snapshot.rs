@@ -39,6 +39,17 @@ impl SnapshotTexture {
     /// texels, or short of pixels, samples white.
     #[must_use]
     pub fn sample(&self, uv: [f32; 2]) -> [f32; 3] {
+        self.sample_with(uv, linear)
+    }
+
+    /// The raw linear channels at `uv` without sRGB decoding (for normal, AO,
+    /// roughness, and metallic maps).
+    #[must_use]
+    pub fn sample_linear(&self, uv: [f32; 2]) -> [f32; 3] {
+        self.sample_with(uv, |byte| f32::from(byte) / 255.0)
+    }
+
+    fn sample_with(&self, uv: [f32; 2], decode: fn(u8) -> f32) -> [f32; 3] {
         let (Ok(wide), Ok(tall)) = (u16::try_from(self.width), u16::try_from(self.height)) else {
             return [1.0; 3];
         };
@@ -57,7 +68,7 @@ impl SnapshotTexture {
         let (top, bottom, down) = place(uv[1], tall);
         let texel = |column: usize, row: usize| {
             let at = (row * width + column) * 4;
-            [0, 1, 2].map(|channel| linear(self.rgba[at + channel]))
+            [0, 1, 2].map(|channel| decode(self.rgba[at + channel]))
         };
         let (upper_left, upper_right) = (texel(left, top), texel(right, top));
         let (lower_left, lower_right) = (texel(left, bottom), texel(right, bottom));
@@ -66,6 +77,54 @@ impl SnapshotTexture {
             let lower = lower_left[i] * (1.0 - across) + lower_right[i] * across;
             upper * (1.0 - down) + lower * down
         })
+    }
+}
+
+/// Sibling PBR texture files found beside a mesh or albedo image.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SiblingMaps {
+    pub albedo: Option<std::path::PathBuf>,
+    pub normal: Option<std::path::PathBuf>,
+    pub ao: Option<std::path::PathBuf>,
+    pub roughness: Option<std::path::PathBuf>,
+    pub metallic: Option<std::path::PathBuf>,
+}
+
+/// Look beside `anchor` (a mesh file or albedo image) for sibling PNGs named
+/// `<stem>_albedo.png`, `<stem>_normal.png`, `<stem>_ao.png` (or
+/// `<stem>_occlusion.png`), `<stem>_roughness.png`, and `<stem>_metallic.png`.
+/// Strips common base-color suffixes (`_albedo`, `_basecolor`, `_base_color`,
+/// `_diffuse`, `_color`) from `anchor`'s file stem before probing.
+#[must_use]
+pub fn discover_sibling_maps(anchor: &std::path::Path) -> SiblingMaps {
+    let Some(dir) = anchor.parent() else {
+        return SiblingMaps::default();
+    };
+    let Some(raw_stem) = anchor.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()) else {
+        return SiblingMaps::default();
+    };
+    let stripped = ["_albedo", "_basecolor", "_base_color", "_diffuse", "_color"]
+        .iter()
+        .find_map(|suffix| raw_stem.strip_suffix(suffix))
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(raw_stem);
+    let find = |suffixes: &[&str]| -> Option<std::path::PathBuf> {
+        for stem in [stripped, raw_stem] {
+            for suffix in suffixes {
+                let candidate = dir.join(format!("{stem}{suffix}.png"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    };
+    SiblingMaps {
+        albedo: find(&["_albedo", "_basecolor", "_base_color"]),
+        normal: find(&["_normal"]),
+        ao: find(&["_ao", "_occlusion"]),
+        roughness: find(&["_roughness"]),
+        metallic: find(&["_metallic"]),
     }
 }
 
@@ -153,6 +212,14 @@ pub struct MeshSnapshot {
     pub face_uvs: Vec<Vec<[f32; 2]>>,
     /// The image `face_uvs` index, shared between snapshots of one document.
     pub texture: Option<std::sync::Arc<SnapshotTexture>>,
+    /// Tangent-space normal map (linear RGB), optional.
+    pub normal_map: Option<std::sync::Arc<SnapshotTexture>>,
+    /// Ambient occlusion map (linear grayscale in R), optional.
+    pub ao_map: Option<std::sync::Arc<SnapshotTexture>>,
+    /// Roughness map (linear grayscale in R), optional.
+    pub roughness_map: Option<std::sync::Arc<SnapshotTexture>>,
+    /// Metallic map (linear grayscale in R), optional.
+    pub metallic_map: Option<std::sync::Arc<SnapshotTexture>>,
     /// Clothing slots, inside to outside.
     pub slots: Vec<SnapshotSlot>,
     /// The faces (indices into `faces`) of each part a slot can show.

@@ -1,23 +1,28 @@
 //! Packing: place the islands of a UV map in the unit square without
-//! overlap, all at one scale so the texel density between them is kept.
+//! overlap. Unweighted islands share one scale; named parts in `weights` scale
+//! their islands linearly before packing so high-detail regions (such as head
+//! and hands) receive higher texel density.
 //!
 //! Islands are placed as their bounding boxes on shelves, tallest first,
 //! with a gap around each. The scale is the largest that fits, found by
 //! halving. Rotation and fitting one island inside another's hole are not
 //! done, so a map of long thin islands wastes room; the report says how much.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use crate::vec3::{cross, length, sub};
 use crate::Mesh;
 
 /// What a pack did.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pack {
     pub islands: usize,
-    /// The factor every island was scaled by.
+    /// The base factor every unweighted island was scaled by.
     pub scale: f64,
     /// Island area as a share of the unit square.
     pub used: f64,
+    /// Median texel density (pixels per meter at `texture_size`) for each part.
+    pub texel_density: BTreeMap<String, f64>,
 }
 
 struct Box2 {
@@ -61,19 +66,56 @@ impl Mesh {
     /// No face has UVs, `gap` is not from 0 up to a quarter, or the islands do
     /// not fit with that gap.
     pub fn pack_uvs(&mut self, gap: f64) -> Result<Pack, String> {
+        self.pack_uvs_weighted(gap, &BTreeMap::new(), 1024.0)
+    }
+
+    /// Scale and move every mapped island into the unit square with per-part
+    /// linear scale multipliers in `weights` (default `1.0`). Islands whose
+    /// faces belong to a weighted part (or any of its descendants) are scaled
+    /// by that multiplier before shelf packing.
+    ///
+    /// # Errors
+    /// No face has UVs, `gap` is not from 0 up to a quarter, `texture_size` is
+    /// not positive, a weight is non-positive or non-finite, or the islands do
+    /// not fit with that gap.
+    pub fn pack_uvs_weighted(
+        &mut self,
+        gap: f64,
+        weights: &BTreeMap<String, f64>,
+        texture_size: f64,
+    ) -> Result<Pack, String> {
         if !(0.0..0.25).contains(&gap) {
             return Err("the gap is from 0 up to a quarter of the square".into());
         }
-        let mapped: Vec<u64> = self.model.faces.keys().copied().filter(|id| self.model.uvs.get(id).is_some_and(|uv| !uv.is_empty())).collect();
+        if !texture_size.is_finite() || texture_size <= 0.0 {
+            return Err("texture_size must be a positive finite number".into());
+        }
+        for (part, &weight) in weights {
+            if !weight.is_finite() || weight <= 0.0 {
+                return Err(format!("weight for part {part} must be positive, got {weight}"));
+            }
+        }
+        let mapped: Vec<u64> = self
+            .model
+            .faces
+            .keys()
+            .copied()
+            .filter(|id| self.model.uvs.get(id).is_some_and(|uv| !uv.is_empty()))
+            .collect();
         if mapped.is_empty() {
             return Err("no face has UVs; unwrap or project first".into());
         }
         let islands = self.islands(&mapped)?;
+        let island_weights = self.island_weights(&islands, weights);
         let boxes: Vec<Box2> = islands
             .iter()
             .map(|island| {
                 let (mut low, mut high) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-                for uv in island.iter().filter_map(|f| self.model.uvs.get(f)).flat_map(BTreeMap::values) {
+                for uv in island
+                    .iter()
+                    .filter_map(|f| self.model.uvs.get(f))
+                    .flat_map(BTreeMap::values)
+                {
                     for k in 0..2 {
                         low[k] = low[k].min(uv[k]);
                         high[k] = high[k].max(uv[k]);
@@ -82,8 +124,18 @@ impl Mesh {
                 Box2 { low, size: [high[0] - low[0], high[1] - low[1]] }
             })
             .collect();
-        let sizes_at = |scale: f64| -> Vec<[f64; 2]> { boxes.iter().map(|b| [b.size[0] * scale, b.size[1] * scale]).collect() };
-        let widest = boxes.iter().flat_map(|b| b.size).fold(0.0_f64, f64::max);
+        let sizes_at = |scale: f64| -> Vec<[f64; 2]> {
+            boxes
+                .iter()
+                .zip(&island_weights)
+                .map(|(b, &w)| [b.size[0] * w * scale, b.size[1] * w * scale])
+                .collect()
+        };
+        let widest = boxes
+            .iter()
+            .zip(&island_weights)
+            .flat_map(|(b, &w)| [b.size[0] * w, b.size[1] * w])
+            .fold(0.0_f64, f64::max);
         if widest <= 0.0 {
             return Err("every island has no size".into());
         }
@@ -105,16 +157,140 @@ impl Mesh {
         }
         let scale = fits;
         let at = shelves(&sizes_at(scale), gap).ok_or("the islands do not fit")?;
-        for ((island, b), place) in islands.iter().zip(&boxes).zip(&at) {
+        for (((island, b), &weight), place) in
+            islands.iter().zip(&boxes).zip(&island_weights).zip(&at)
+        {
+            let effective = scale * weight;
             for face in island {
                 if let Some(corners) = self.model.uvs.get_mut(face) {
                     for uv in corners.values_mut() {
-                        *uv = [(uv[0] - b.low[0]) * scale + place[0], (uv[1] - b.low[1]) * scale + place[1]];
+                        *uv = [
+                            (uv[0] - b.low[0]) * effective + place[0],
+                            (uv[1] - b.low[1]) * effective + place[1],
+                        ];
                     }
                 }
             }
         }
-        let used = boxes.iter().map(|b| b.size[0] * b.size[1]).sum::<f64>() * scale * scale;
-        Ok(Pack { islands: boxes.len(), scale, used })
+        let used = boxes
+            .iter()
+            .zip(&island_weights)
+            .map(|(b, &w)| (b.size[0] * w) * (b.size[1] * w))
+            .sum::<f64>()
+            * scale
+            * scale;
+        let texel_density = self.part_texel_density(texture_size);
+        Ok(Pack { islands: boxes.len(), scale, used, texel_density })
+    }
+
+    /// Median texel density (pixels per meter at `texture_size`) for every
+    /// part that has at least one mapped face with non-zero UV area.
+    #[must_use]
+    pub fn part_texel_density(&self, texture_size: f64) -> BTreeMap<String, f64> {
+        if self.parts.is_empty() || !texture_size.is_finite() || texture_size <= 0.0 {
+            return BTreeMap::new();
+        }
+        let mut face_density: BTreeMap<u64, f64> = BTreeMap::new();
+        for (&face_id, corners) in &self.model.faces {
+            if corners.len() < 3 {
+                continue;
+            }
+            let Some(uv_map) = self.model.uvs.get(&face_id) else {
+                continue;
+            };
+            let uvs: Option<Vec<[f64; 2]>> =
+                corners.iter().map(|v| uv_map.get(v).copied()).collect();
+            let points: Option<Vec<[f64; 3]>> =
+                corners.iter().map(|v| self.model.vertices.get(v).copied()).collect();
+            let (Some(uvs), Some(points)) = (uvs, points) else {
+                continue;
+            };
+            let (mut size_sum, mut triangles) = (0.0_f64, 0_u32);
+            for i in 1..corners.len() - 1 {
+                let area_uv = ((uvs[i][0] - uvs[0][0]) * (uvs[i + 1][1] - uvs[0][1])
+                    - (uvs[i + 1][0] - uvs[0][0]) * (uvs[i][1] - uvs[0][1]))
+                    .abs()
+                    * 0.5;
+                let area_3d =
+                    length(cross(sub(points[i], points[0]), sub(points[i + 1], points[0]))) * 0.5;
+                if area_uv < 1e-14 || area_3d < 1e-14 {
+                    continue;
+                }
+                size_sum += (area_3d / area_uv).sqrt();
+                triangles += 1;
+            }
+            if triangles > 0 {
+                let mean_size = size_sum / f64::from(triangles);
+                if mean_size > 0.0 {
+                    face_density.insert(face_id, texture_size / mean_size);
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        for name in self.parts.keys() {
+            let Ok(verts) = self.part_vertices(name, true) else {
+                continue;
+            };
+            let mut densities: Vec<f64> = self
+                .model
+                .faces
+                .iter()
+                .filter(|(_, corners)| corners.iter().all(|v| verts.contains(v)))
+                .filter_map(|(id, _)| face_density.get(id).copied())
+                .collect();
+            if densities.is_empty() {
+                continue;
+            }
+            densities.sort_by(f64::total_cmp);
+            out.insert(name.clone(), densities[densities.len() / 2]);
+        }
+        out
+    }
+
+    fn island_weights(&self, islands: &[Vec<u64>], weights: &BTreeMap<String, f64>) -> Vec<f64> {
+        if weights.is_empty() {
+            return vec![1.0; islands.len()];
+        }
+        let depth = |name: &str| {
+            let mut d = 0usize;
+            let mut at = self.parts.get(name).and_then(|p| p.parent.as_deref());
+            while let Some(parent) = at {
+                d += 1;
+                if d > self.parts.len() {
+                    break;
+                }
+                at = self.parts.get(parent).and_then(|p| p.parent.as_deref());
+            }
+            d
+        };
+        let mut ranked: Vec<(usize, f64, BTreeSet<u64>)> = weights
+            .iter()
+            .filter_map(|(name, &weight)| {
+                let verts = self.part_vertices(name, true).ok()?;
+                Some((depth(name), weight, verts))
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
+        islands
+            .iter()
+            .map(|island| {
+                let mut counts: BTreeMap<u64, (usize, f64)> = BTreeMap::new();
+                for face_id in island {
+                    let Some(corners) = self.model.faces.get(face_id) else {
+                        continue;
+                    };
+                    let w = ranked
+                        .iter()
+                        .find(|(_, _, verts)| corners.iter().all(|v| verts.contains(v)))
+                        .map_or(1.0, |(_, weight, _)| *weight);
+                    let entry = counts.entry(w.to_bits()).or_insert((0, w));
+                    entry.0 += 1;
+                }
+                counts
+                    .into_values()
+                    .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))
+                    .map_or(1.0, |(_, w)| w)
+            })
+            .collect()
     }
 }

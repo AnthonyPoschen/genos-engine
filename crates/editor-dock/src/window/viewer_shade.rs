@@ -13,6 +13,7 @@ use genos_gizmo::{Picture, Pixel};
 use genos_scene::MeshSnapshot;
 use genos_ui::{Paint, Rect};
 
+use super::viewer::ViewChannel;
 use super::Vec3;
 
 /// Panel pixels per image pixel.
@@ -168,8 +169,32 @@ fn shade(normal: Vec3, view: Vec3, rig: &[Light; 3], up: Vec3, material: &Previe
     })
 }
 
+fn encode_srgb_quantised(linear: [f32; 3]) -> [f32; 3] {
+    linear.map(|v| {
+        let clamped = v.clamp(0.0, 1.0);
+        let encoded = if clamped <= 0.003_130_8 { clamped * 12.92 } else { 1.055 * clamped.powf(1.0 / 2.4) - 0.055 };
+        (encoded * LEVELS).round() / LEVELS
+    })
+}
+
+fn quantise_display(rgb: [f32; 3]) -> [f32; 3] {
+    rgb.map(|v| (v.clamp(0.0, 1.0) * LEVELS).round() / LEVELS)
+}
+
 /// Fill the document's faces into an image of `size` pixels, seen through `picture`.
+#[cfg_attr(not(test), expect(dead_code, reason = "tests call the default lit entry point directly"))]
 pub(super) fn render(snapshot: &MeshSnapshot, picture: &Picture, size: [usize; 2], material: &PreviewMaterial) -> Image {
+    render_channel(snapshot, picture, size, material, ViewChannel::Lit)
+}
+
+/// Fill the document's faces for the requested inspection `channel`.
+pub(super) fn render_channel(
+    snapshot: &MeshSnapshot,
+    picture: &Picture,
+    size: [usize; 2],
+    material: &PreviewMaterial,
+    channel: ViewChannel,
+) -> Image {
     let [width, height] = size;
     let mut rgb = vec![BACKGROUND; width * height];
     let mut depth = vec![f32::INFINITY; width * height];
@@ -188,7 +213,7 @@ pub(super) fn render(snapshot: &MeshSnapshot, picture: &Picture, size: [usize; 2
     };
     for (index, face) in snapshot.faces.iter().enumerate() {
         let Some(points) = corners(face) else { continue };
-        let painted = snapshot.texture.as_deref().zip(snapshot.face_uvs.get(index).filter(|uvs| uvs.len() == face.len()));
+        let face_uvs = snapshot.face_uvs.get(index).filter(|uvs| uvs.len() == face.len());
         let face_material = PreviewMaterial { base: snapshot.face_colors.get(index).copied().flatten().unwrap_or(material.base), ..*material };
         for pair in 1..points.len().saturating_sub(1) {
             triangles += 1;
@@ -196,7 +221,7 @@ pub(super) fn render(snapshot: &MeshSnapshot, picture: &Picture, size: [usize; 2
                 return Image { width, height, rgb, depth, covered };
             }
             let tri = [points[0], points[pair], points[pair + 1]];
-            let tri_uvs = painted.map(|(image, uvs)| (image, [uvs[0], uvs[pair], uvs[pair + 1]]));
+            let tri_uvs = face_uvs.map(|uvs| [uvs[0], uvs[pair], uvs[pair + 1]]);
             let normal = (tri[1].0 - tri[0].0).cross(tri[2].0 - tri[0].0);
             if normal.length_squared() <= 1.0e-18 {
                 continue;
@@ -238,21 +263,70 @@ pub(super) fn render(snapshot: &MeshSnapshot, picture: &Picture, size: [usize; 2
                     let direction = ray.direction.normalize();
                     let back = toward > 0.0;
                     let facing = if back { normal * -1.0 } else { normal };
-                    let surface = match tri_uvs {
-                        Some((image, uvs)) => {
-                            let hit = ray.origin + ray.direction * reach;
-                            let weights = barycentric(hit, [tri[0].0, tri[1].0, tri[2].0]);
-                            let uv = [0, 1].map(|axis| uvs[0][axis] * weights[0] + uvs[1][axis] * weights[1] + uvs[2][axis] * weights[2]);
-                            PreviewMaterial { base: image.sample(uv), ..*material }
-                        }
-                        None => face_material,
-                    };
-                    rgb[row * width + column] = shade(facing, direction * -1.0, &rig, picture.up, &surface, back);
+                    let uv = tri_uvs.map(|uvs| {
+                        let hit = ray.origin + ray.direction * reach;
+                        let weights = barycentric(hit, [tri[0].0, tri[1].0, tri[2].0]);
+                        [0, 1].map(|axis| uvs[0][axis] * weights[0] + uvs[1][axis] * weights[1] + uvs[2][axis] * weights[2])
+                    });
+                    rgb[row * width + column] = shade_channel(
+                        snapshot,
+                        uv,
+                        facing,
+                        direction * -1.0,
+                        &rig,
+                        picture.up,
+                        &face_material,
+                        material,
+                        back,
+                        channel,
+                    );
                 }
             }
         }
     }
     Image { width, height, rgb, depth, covered }
+}
+
+#[allow(clippy::too_many_arguments, reason = "internal pixel shading helper")]
+fn shade_channel(
+    snapshot: &MeshSnapshot,
+    uv: Option<[f32; 2]>,
+    facing: Vec3,
+    view: Vec3,
+    rig: &[Light; 3],
+    up: Vec3,
+    face_material: &PreviewMaterial,
+    material: &PreviewMaterial,
+    back: bool,
+    channel: ViewChannel,
+) -> [f32; 3] {
+    let base = uv
+        .and_then(|uv| snapshot.texture.as_deref().map(|tex| tex.sample(uv)))
+        .unwrap_or(face_material.base);
+    let ao = uv
+        .and_then(|uv| snapshot.ao_map.as_deref().map(|tex| tex.sample_linear(uv)[0]))
+        .unwrap_or(1.0);
+    let roughness = uv
+        .and_then(|uv| snapshot.roughness_map.as_deref().map(|tex| tex.sample_linear(uv)[0]))
+        .unwrap_or(material.roughness);
+    let metallic = uv
+        .and_then(|uv| snapshot.metallic_map.as_deref().map(|tex| tex.sample_linear(uv)[0]))
+        .unwrap_or(material.metallic);
+    match channel {
+        ViewChannel::Lit => {
+            let surface = PreviewMaterial { base: mul(base, ao), metallic, roughness };
+            shade(facing, view, rig, up, &surface, back)
+        }
+        ViewChannel::Albedo => encode_srgb_quantised(base),
+        ViewChannel::Normal => {
+            let display = uv
+                .and_then(|uv| snapshot.normal_map.as_deref().map(|tex| tex.sample_linear(uv)))
+                .unwrap_or([facing.x * 0.5 + 0.5, facing.y * 0.5 + 0.5, facing.z * 0.5 + 0.5]);
+            quantise_display(display)
+        }
+        ViewChannel::Ao => quantise_display([ao; 3]),
+        ViewChannel::Roughness => quantise_display([roughness; 3]),
+    }
 }
 
 /// The weights of `point` on the triangle's corners, summing to one.
