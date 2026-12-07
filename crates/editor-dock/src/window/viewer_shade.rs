@@ -26,7 +26,7 @@ const PI: f32 = std::f32::consts::PI;
 
 /// The surface the preview draws every face with.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct PreviewMaterial {
+pub struct PreviewMaterial {
     /// Linear base colour.
     pub base: [f32; 3],
     pub metallic: f32,

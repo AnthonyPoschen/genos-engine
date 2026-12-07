@@ -14,11 +14,12 @@ use genos_debug::png;
 use genos_json::Value;
 use genos_editor_dock::{DebugEvent, Editor, EditorInput, EditorKey};
 use genos_input::{InputCode, InputSystem};
-use genos_render::{Renderer, ScreenLine, ScreenRect};
+use genos_render::{Antialias, GpuKind, Renderer, ScreenLine, ScreenRect};
 use genos_scene::{Camera, Scene};
 use genos_scene_program::{LiveScene, Program};
 
 mod docs;
+mod viewer_world;
 use genos_window::{extent_changed, FocusGate, Window};
 
 /// The scene the editor opens when none is named: three solids and a lamp.
@@ -205,6 +206,10 @@ struct Rig {
     shared: Vec<(String, Scene)>,
     /// Relative pointer motion this frame while the pointer is locked.
     motion: Option<[f32; 2]>,
+    /// True when a hardware GPU renders the full-screen mesh viewer directly.
+    viewer_gpu: bool,
+    /// Persistent GPU world and camera for the full-screen mesh viewer.
+    viewer_world: viewer_world::ViewerWorld,
 }
 
 impl Rig {
@@ -325,9 +330,11 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     let (renderer, permit) = Renderer::open(window.display, window.surface, first.width, first.height)?;
     let mut owner = genos_window::Lifecycle::new(window, renderer, permit);
     let renderer = &mut *owner.device;
+    let viewer_gpu = renderer.gpu_kind() == GpuKind::Hardware;
     let mut camera = Camera::opening();
     live.opening_view(&mut camera)?;
     let mut editor = Editor::new();
+    editor.set_viewer_gpu(viewer_gpu);
     editor.set_mesh_source(MESH_SOURCE);
     editor.open_scene(live.scene().clone());
     editor.set_viewport([f32_of(renderer.width()), f32_of(renderer.height())]);
@@ -348,7 +355,18 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     tools.set_out_dir(opts.out.join("shots"));
     let mirror = editor.scene().clone();
     let size = (renderer.width(), renderer.height());
-    let mut rig = Rig { editor, live, tools, camera, mirror, epoch: 0, shared: Vec::new(), motion: None };
+    let mut rig = Rig {
+        editor,
+        live,
+        tools,
+        camera,
+        mirror,
+        epoch: 0,
+        shared: Vec::new(),
+        motion: None,
+        viewer_gpu,
+        viewer_world: viewer_world::ViewerWorld::new(),
+    };
     rig.reconcile();
     Ok(Some(Session {
         owner,
@@ -514,7 +532,31 @@ fn draw_frame(
     *clock = now;
     renderer.set_frame_dt(1.0 / 60.0);
     let draw_at = Instant::now();
-    let pixels = renderer.draw_with_overlay(rig.live.world(), &rig.camera, overlay, want, false)?;
+    let pixels = if let Some(state) = rig.editor.viewer_state() {
+        if rig.viewer_gpu {
+            rig.viewer_world.sync(&state);
+            renderer.set_antialias(Antialias::Fxaa);
+            renderer.draw_with_overlay(
+                rig.viewer_world.world(),
+                rig.viewer_world.camera(),
+                overlay,
+                want,
+                false,
+            )?
+        } else {
+            renderer.set_antialias(Antialias::Off);
+            renderer.draw_with_overlay(
+                rig.viewer_world.backdrop(),
+                rig.viewer_world.camera(),
+                overlay,
+                want,
+                false,
+            )?
+        }
+    } else {
+        renderer.set_antialias(Antialias::Off);
+        renderer.draw_with_overlay(rig.live.world(), &rig.camera, overlay, want, false)?
+    };
     if shot {
         send_shot(renderer, pixels.as_deref());
     }

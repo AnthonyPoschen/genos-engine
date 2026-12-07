@@ -310,6 +310,7 @@ dependencies = [
  "genos-gizmo",
  "genos-input",
  "genos-json",
+ "genos-load",
  "genos-mcp",
  "genos-meshbench",
  "genos-render",
@@ -317,6 +318,7 @@ dependencies = [
  "genos-scene-program",
  "genos-ui",
  "genos-window",
+ "genos-workbench",
 ]
 
 [[package]]

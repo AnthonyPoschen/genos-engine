@@ -59,7 +59,8 @@ pub use live::{EditorInput, EditorKey, EditorPaint, OrbitCamera};
 use record::Entry;
 pub use record::Author;
 pub use selection::{AssetKind, Open};
-pub use viewer::MeshSource;
+pub use viewer::{MeshSource, ViewerState};
+pub use viewer_shade::PreviewMaterial;
 
 /// The editor window.
 pub struct Editor {
@@ -128,6 +129,8 @@ pub struct Editor {
     viewer_restore: Option<viewer::ViewerRestore>,
     /// The docked Assets panel state.
     assets: assets_pane::AssetsPane,
+    /// True when a hardware GPU renders the mesh viewer instead of the CPU pass.
+    viewer_gpu: bool,
 }
 
 impl Editor {
@@ -179,6 +182,7 @@ impl Editor {
             viewer_wait_view: None,
             viewer_restore: None,
             assets: assets_pane::AssetsPane::new(),
+            viewer_gpu: false,
         };
         editor.rebuild();
         editor
