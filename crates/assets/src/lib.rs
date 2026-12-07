@@ -113,6 +113,7 @@ impl Kind {
             "png" | "jpg" | "jpeg" | "gtex" => Some(Kind::Texture),
             "material" => Some(Kind::Material),
             "json" => json_kind(path),
+            "gmesh" => Some(Kind::Mesh),
             "skeleton" => Some(Kind::Skeleton),
             "clips" => Some(Kind::ClipSet),
             "wav" | "ogg" => Some(Kind::Sound),
@@ -296,7 +297,14 @@ fn is_mesh_document(path: &Path) -> bool {
 /// Whether the kind is a JSON document that keeps its key in its own `"key"` field.
 #[must_use]
 pub fn holds_own_key(kind: Kind, path: &Path) -> bool {
-    matches!(kind, Kind::Mesh | Kind::Skeleton | Kind::ClipSet) && path.is_file()
+    matches!(kind, Kind::Mesh | Kind::Skeleton | Kind::ClipSet) && path.is_file() && !is_binary_mesh(path)
+}
+
+/// Whether `path` is a binary mesh document (`.gmesh`). Its key is on its
+/// registry line, and its references are not read yet.
+#[must_use]
+pub fn is_binary_mesh(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("gmesh"))
 }
 
 /// Include saved native mesh documents from `genos-debug/` without pulling

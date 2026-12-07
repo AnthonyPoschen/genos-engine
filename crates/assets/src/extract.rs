@@ -80,7 +80,7 @@ pub fn extract(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracte
         return out;
     }
     let result = match asset.kind {
-        Kind::Mesh if file.is_file() => json(&file).and_then(|v| mesh(&v, &mut out)),
+        Kind::Mesh if file.is_file() && !crate::is_binary_mesh(&file) => json(&file).and_then(|v| mesh(&v, &mut out)),
         Kind::Skeleton => json(&file).and_then(|v| Skeleton::from_json(&v)).map(|s| out.facts = Facts::Skeleton(s)),
         Kind::ClipSet => json(&file).and_then(|v| ClipSet::from_json(&v)).map(|c| {
             out.edges = c.edges();
@@ -131,7 +131,11 @@ fn mesh(doc: &Value, out: &mut Extracted) -> Result<(), String> {
     }
     let body = doc.get("mesh").ok_or("a mesh document has a mesh")?;
     if let Some(texture) = body.get("texture").filter(|v| !v.is_null()) {
-        out.edges.push(Edge::new("texture", AssetRef::from_json(texture).map_err(|e| format!("texture: {e}"))?).expecting(&[Kind::Texture]));
+        // One bad reference is its own finding; the document's other references still count.
+        match AssetRef::from_json(texture) {
+            Ok(target) => out.edges.push(Edge::new("texture", target).expecting(&[Kind::Texture])),
+            Err(err) => out.errors.push(format!("texture: {err}")),
+        }
     }
     let names = |key: &str| -> Vec<String> { body.get(key).and_then(Value::as_array).map_or(&[][..], |l| l).iter().filter_map(|b| b.get("name").and_then(Value::as_str).map(str::to_owned)).collect() };
     facts.bones = names("bones");

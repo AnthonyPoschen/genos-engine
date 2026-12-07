@@ -92,6 +92,7 @@ Tunables: `depth` and `weak` on `editor_asset_refs`; `notes` on `editor_asset_ch
 
 - The soldier (`assets/meshes/soldier.json`) still holds its 21 bones and 11 clips. Moving them into a shared skeleton and a clip set rewrites a 135 MB Git LFS object, so it is its own change.
 - The runtime does not play a clip set yet. `crates/scene` animation reads glTF skins; `editor_asset_actions` is the resolution a later runtime change plays.
+- A binary mesh document (`.gmesh`) is listed and registered, and its key is on its registry line, but its references are not read: the index would need the binary decoder, which lives in `genos-meshkernel`. Its slots and references round-trip through the binary format (version 2).
 - The mesh viewer draws part options only. A mesh or material option is listed in the slot drawer and not drawn.
 - A scene, a text material, a glTF and a script name paths only, so a moved file they name is `ref_missing` until the path is edited.
 - The index runs the Inspector's parse on the frame thread. A background index is a later change.
