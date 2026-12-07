@@ -5,6 +5,8 @@
 //! genos-assets check [PATH] [--fix] [--notes] [--json] [--root DIR]
 //! genos-assets actions PATH [--slot SLOT=OPTION]... [--json] [--root DIR]
 //! genos-assets key PATH... [--new] [--root DIR]
+//! genos-assets sync [--prune] [--root DIR]
+//! genos-assets forget PATH|KEY [--root DIR]
 //! ```
 //!
 //! The arguments are the only input. There is no environment variable.
@@ -13,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use genos_assets::{report, Index, Severity};
+use genos_assets::{registry, report, Index, Severity};
 
 const HELP: &str = "genos-assets: the project's asset references (ADR 0047)
 
@@ -23,14 +25,24 @@ usage:
       follows N steps (default 1). --weak adds paths found in script strings.
   genos-assets check [PATH] [--fix] [--notes] [--json]
       The findings for PATH, or for the project. Exits 1 when there is an
-      error. --notes adds notes. --fix writes moved paths into JSON referrers
-      and gives a new key to each copy of a duplicated key, then checks again.
+      error. --notes adds notes. --fix writes moved paths into JSON referrers,
+      gives a new key to each copy of a duplicated document key, and syncs the
+      registry, then checks again.
   genos-assets actions PATH [--slot SLOT=OPTION]... [--json]
       The actions mesh document PATH can play, with each variant's source.
       --slot picks an option (none clears an optional slot).
   genos-assets key PATH... [--new]
-      Print each asset's key, giving one to an asset that has none. --new
+      Print each asset's key, giving one to an asset that has none: in the
+      document's own key field, or on its line in asset-registry.jsonl. --new
       replaces the key.
+  genos-assets sync [--prune]
+      Bring asset-registry.jsonl up to date with the files under assets/ and
+      debug/scenes/: add new assets, record changed content, and follow a
+      moved file by the key its document holds or by its content hash. A file
+      that moved and changed is reported lost and keeps its line. --prune
+      drops lost lines that no reference names.
+  genos-assets forget PATH|KEY
+      Drop one registry line, for an asset deleted on purpose.
 
 every command:
   --root DIR   the project root (default: the current directory)
@@ -53,7 +65,7 @@ fn main() -> ExitCode {
 struct Args {
     command: String,
     paths: Vec<String>,
-    /// The switches given: `--used-by`, `--weak`, `--json`, `--fix`, `--notes`, `--new`.
+    /// The switches given: `--used-by`, `--weak`, `--json`, `--fix`, `--notes`, `--new`, `--prune`.
     switches: Vec<&'static str>,
     depth: usize,
     slots: BTreeMap<String, String>,
@@ -72,6 +84,7 @@ fn parse() -> Result<Option<Args>, String> {
             "--fix" => args.switches.push("--fix"),
             "--notes" => args.switches.push("--notes"),
             "--new" => args.switches.push("--new"),
+            "--prune" => args.switches.push("--prune"),
             "--depth" => args.depth = list.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0).ok_or("--depth takes a whole number above 0")?,
             "--root" => args.root = Some(PathBuf::from(list.next().ok_or("--root takes a folder")?)),
             "--slot" => {
@@ -138,7 +151,7 @@ fn run() -> Result<ExitCode, String> {
                 _ => return Err("check takes at most one PATH".into()),
             };
             let index = if args.has("--fix") {
-                for change in index.fix()? {
+                for change in index.fix(&registry::now())? {
                     println!("fixed {change}");
                 }
                 Index::build(&root)
@@ -182,6 +195,23 @@ fn run() -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        other => Err(format!("unknown command {other}; the commands are refs, check, actions and key")),
+        "sync" => {
+            if !args.paths.is_empty() {
+                return Err("sync takes no PATH".into());
+            }
+            let changes = index.sync(args.has("--prune"), &registry::now())?;
+            for change in &changes {
+                println!("{}", change.line());
+            }
+            println!("{} changes; {} lines in {}", changes.iter().filter(|c| !matches!(c, registry::Change::Lost { .. })).count(), Index::build(&root).registry().entries().len(), registry::FILE);
+            Ok(if changes.iter().any(|c| matches!(c, registry::Change::Lost { .. })) { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+        }
+        "forget" => {
+            let target = one(&args)?;
+            let gone = index.forget(target)?;
+            println!("forgot {} key {}", gone.path, gone.key);
+            Ok(ExitCode::SUCCESS)
+        }
+        other => Err(format!("unknown command {other}; the commands are refs, check, actions, key, sync and forget")),
     }
 }

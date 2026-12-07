@@ -107,8 +107,13 @@ fn a_reference_whose_file_moved_is_followed_by_its_key() {
         let _ = std::fs::write(file, text);
     };
     write("assets/rigs/moved/humanoid.json", r#"{"format":"genos-skeleton","version":1,"key":"aaaaaaaaaaaaaaa1","bones":[]}"#);
-    write("assets/tex/new/hero.png", "");
-    write("assets/tex/new/hero.png.gkey", "key aaaaaaaaaaaaaaa2\n");
+    write("assets/tex/new/hero.png", "hero");
+    let sha = genos_assets::registry::content_hash(&root.join("assets/tex/new/hero.png")).map_or_else(|_| String::new(), |(h, _)| h);
+    // The registry still has the texture at its old path; its content hash finds it.
+    write(
+        genos_assets::registry::FILE,
+        &format!("{{\"format\":\"genos-asset-registry\",\"version\":1}}\n{{\"key\":\"aaaaaaaaaaaaaaa2\",\"path\":\"assets/tex/hero.png\",\"sha256\":\"{sha}\",\"bytes\":4,\"created\":\"2026-12-08T00:00:00Z\",\"updated\":\"2026-12-08T00:00:00Z\"}}\n"),
+    );
     let mut mesh = Mesh::new();
     mesh.links.skeleton = Some(genos_assets::AssetRef::new("assets/rigs/humanoid.json", genos_assets::Key::parse("aaaaaaaaaaaaaaa1").ok()));
     mesh.texture = Some("assets/tex/hero.png".into());

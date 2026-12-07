@@ -15,6 +15,7 @@ use std::time::SystemTime;
 use crate::anim::{self, ResolvedAction, Source};
 use crate::extract::{self, Extracted, Facts, MeshFacts};
 use crate::key::{self, Key};
+use crate::registry::{self, Entry, Registry};
 use crate::reference::AssetRef;
 use crate::{holds_own_key, Asset, Kind, Library};
 
@@ -109,14 +110,14 @@ struct Node {
     extracted: Extracted,
 }
 
-/// A cached extraction: the file's size and modified time, and its sidecar's.
-type Stamp = (u64, Option<SystemTime>, Option<SystemTime>);
+/// A cached extraction: the file's size and modified time.
+type Stamp = (u64, Option<SystemTime>);
 
 static CACHE: Mutex<Option<HashMap<PathBuf, (Stamp, Extracted)>>> = Mutex::new(None);
 
-fn stamp(file: &Path, sidecar: Option<&Path>) -> Option<Stamp> {
+fn stamp(file: &Path) -> Option<Stamp> {
     let meta = file.metadata().ok()?;
-    Some((meta.len(), meta.modified().ok(), sidecar.and_then(|s| s.metadata().ok()).and_then(|m| m.modified().ok())))
+    Some((meta.len(), meta.modified().ok()))
 }
 
 /// Whether the kind's references depend only on its own bytes (not on the
@@ -130,11 +131,7 @@ fn extract_cached(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extra
     if !cacheable(asset.kind) || !file.is_file() {
         return extract::extract(root, asset, known);
     }
-    let sidecar = match key::holder(&file, holds_own_key(asset.kind, &file)) {
-        key::Holder::Sidecar(path) => Some(path),
-        key::Holder::Json(_) => None,
-    };
-    let Some(now) = stamp(&file, sidecar.as_deref()) else {
+    let Some(now) = stamp(&file) else {
         return extract::extract(root, asset, known);
     };
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -158,8 +155,15 @@ pub struct Index {
     links: Vec<Link>,
     incoming: BTreeMap<String, Vec<usize>>,
     outgoing: BTreeMap<String, Vec<usize>>,
-    /// Sidecars whose file or folder is gone.
-    orphan_sidecars: Vec<String>,
+    registry: Registry,
+    /// Why the registry file could not be read.
+    registry_error: Option<String>,
+    /// Registry lines whose file is gone, found again at a new path: old path to new.
+    moved_lines: BTreeMap<String, String>,
+    /// Registry lines whose file is gone and that nothing matched.
+    lost: Vec<Entry>,
+    /// Registered-folder assets with no registry line.
+    unregistered: Vec<String>,
 }
 
 impl Index {
@@ -180,9 +184,17 @@ impl Index {
             links: Vec::new(),
             incoming: BTreeMap::new(),
             outgoing: BTreeMap::new(),
-            orphan_sidecars: orphan_sidecars(&root, &known),
+            registry: Registry::default(),
+            registry_error: None,
+            moved_lines: BTreeMap::new(),
+            lost: Vec::new(),
+            unregistered: Vec::new(),
             root,
         };
+        match Registry::load(&index.root) {
+            Ok(registry) => index.registry = registry,
+            Err(err) => index.registry_error = Some(err),
+        }
         for asset in library.assets() {
             let extracted = extract_cached(&index.root, asset, &known);
             if let Some(key) = &extracted.key {
@@ -190,6 +202,7 @@ impl Index {
             }
             index.nodes.insert(asset.path.clone(), Node { asset: asset.clone(), extracted });
         }
+        index.read_registry();
         let mut links = Vec::new();
         for (path, node) in &index.nodes {
             for edge in &node.extracted.edges {
@@ -207,9 +220,61 @@ impl Index {
         index
     }
 
+    /// Add the registry's keys, and find each line whose file is gone: by the
+    /// key a document holds, then by content hash among the unregistered assets.
+    fn read_registry(&mut self) {
+        let mut gone = Vec::new();
+        for entry in self.registry.entries() {
+            if self.exists(&entry.path) {
+                let doc_key = self.nodes.get(&entry.path).and_then(|n| n.extracted.key.as_ref());
+                if doc_key.is_none() {
+                    self.by_key.entry(entry.key.clone()).or_default().push(entry.path.clone());
+                }
+            } else {
+                gone.push(entry.clone());
+            }
+        }
+        let mut unregistered: Vec<String> = self.nodes.keys().filter(|p| registry::registered(p) && self.registry.by_path(p).is_none()).cloned().collect();
+        let mut hashes: BTreeMap<String, String> = BTreeMap::new();
+        for entry in gone {
+            let by_key = unregistered.iter().find(|p| self.nodes.get(*p).and_then(|n| n.extracted.key.as_ref()) == Some(&entry.key)).cloned();
+            let found = by_key.or_else(|| {
+                for p in &unregistered {
+                    if !hashes.contains_key(p) {
+                        let hash = registry::content_hash(&self.root.join(p)).map_or_else(|_| String::new(), |(h, _)| h);
+                        hashes.insert(p.clone(), hash);
+                    }
+                }
+                let same: Vec<&String> = unregistered.iter().filter(|p| hashes.get(*p) == Some(&entry.sha256)).collect();
+                match same.as_slice() {
+                    [one] => Some((*one).clone()),
+                    _ => None,
+                }
+            });
+            match found {
+                Some(to) => {
+                    let holders = self.by_key.entry(entry.key.clone()).or_default();
+                    if !holders.contains(&to) {
+                        holders.push(to.clone());
+                    }
+                    unregistered.retain(|p| p != &to);
+                    self.moved_lines.insert(entry.path.clone(), to);
+                }
+                None => self.lost.push(entry),
+            }
+        }
+        self.unregistered = unregistered;
+    }
+
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The project's registry as read.
+    #[must_use]
+    pub fn registry(&self) -> &Registry {
+        &self.registry
     }
 
     /// The kind of an indexed asset.
@@ -218,10 +283,10 @@ impl Index {
         self.nodes.get(path).map(|n| n.asset.kind)
     }
 
-    /// The key an indexed asset holds.
+    /// The key of an asset: the one its document holds, or its registry line's.
     #[must_use]
     pub fn key(&self, path: &str) -> Option<&Key> {
-        self.nodes.get(path).and_then(|n| n.extracted.key.as_ref())
+        self.nodes.get(path).and_then(|n| n.extracted.key.as_ref()).or_else(|| self.registry.by_path(path).map(|e| &e.key))
     }
 
     /// The indexed assets that hold `key`.
@@ -344,8 +409,31 @@ impl Index {
                 }
             }
         }
-        for sidecar in self.orphan_sidecars.iter().filter(|s| path.is_none_or(|p| s.starts_with(p))) {
-            out.push(finding("key_sidecar_orphan", Severity::Warning, sidecar, None, "this key sidecar has no file beside it; move it with its file so a reference can find the file by key".into()));
+        if let Some(err) = &self.registry_error {
+            out.push(finding("registry_unreadable", Severity::Error, registry::FILE, None, err.clone()));
+        }
+        for (old, new) in self.moved_lines.iter().filter(|(_, n)| wanted(n)) {
+            out.push(finding("registry_moved", Severity::Warning, new, None, format!("the registry has this asset at {old}; genos-assets sync records the move")));
+        }
+        for entry in self.lost.iter().filter(|e| wanted(&e.path)) {
+            out.push(finding(
+                "asset_lost",
+                Severity::Warning,
+                &entry.path,
+                None,
+                format!(
+                    "gone, and no asset holds key {} or has its content (sha256 {}, {} bytes, last changed {}); find where it went with git log --oneline --name-status -M -- {}, then move it back or run genos-assets sync once it is in place; genos-assets forget {} drops the line",
+                    entry.key,
+                    &entry.sha256[..entry.sha256.len().min(12)],
+                    entry.bytes,
+                    entry.updated,
+                    entry.path,
+                    entry.key
+                ),
+            ));
+        }
+        for asset in self.unregistered.iter().filter(|p| wanted(p)) {
+            out.push(finding("asset_unregistered", Severity::Note, asset, None, "no registry line; genos-assets sync gives it a key".into()));
         }
         out.extend(self.cycles().into_iter().filter(|f| wanted(&f.asset)));
         for (asset, node) in self.nodes.iter().filter(|(p, _)| wanted(p)) {
@@ -378,7 +466,14 @@ impl Index {
             )),
             Resolution::Moved => out.push(finding("ref_moved", Severity::Warning, &link.from, field.clone(), format!("{target} is gone; the key found it at {}; the next save, or genos-assets check --fix, writes the new path", link.resolved.as_deref().unwrap_or("?")))),
             Resolution::Ambiguous(at) => out.push(finding("ref_key_ambiguous", Severity::Error, &link.from, field.clone(), format!("{target} is gone and its key is held by {}", at.join(", ")))),
-            Resolution::Missing => out.push(finding("ref_missing", Severity::Error, &link.from, field.clone(), format!("{target} is gone and no asset holds its key"))),
+            Resolution::Missing => {
+                let lost = link.target.key.as_ref().and_then(|k| self.lost.iter().find(|e| &e.key == k));
+                let why = match lost {
+                    Some(entry) => format!("{target} is gone and nothing matched its key or content; the registry last saw it at {} (see asset_lost)", entry.path),
+                    None => format!("{target} is gone and no asset holds its key"),
+                };
+                out.push(finding("ref_missing", Severity::Error, &link.from, field.clone(), why));
+            }
         }
         if let Some(to) = &link.resolved {
             if !link.expects.is_empty() {
@@ -559,19 +654,72 @@ impl Index {
     /// There is no asset at `path`, or the file cannot be written.
     pub fn ensure_key(&self, path: &str, fresh: bool) -> Result<Key, String> {
         let node = self.nodes.get(path).ok_or_else(|| format!("no asset {path}"))?;
-        if let (Some(key), false) = (&node.extracted.key, fresh) {
-            return Ok(key.clone());
+        let file = self.root.join(path);
+        if holds_own_key(node.asset.kind, &file) {
+            if let (Some(key), false) = (&node.extracted.key, fresh) {
+                return Ok(key.clone());
+            }
+            let key = Key::mint()?;
+            let text = std::fs::read_to_string(&file).map_err(|err| format!("{path}: {err}"))?;
+            std::fs::write(&file, key::set_json_key(&text, &key)?).map_err(|err| format!("{path}: {err}"))?;
+            return Ok(key);
         }
-        write_key(&self.root, &node.asset, &Key::mint()?)
+        if !registry::registered(path) {
+            return Err(format!("{path} is outside {}; only those folders are registered", registry::ROOTS.join(" and ")));
+        }
+        let mut lines = Registry::load(&self.root)?;
+        let old = lines.by_path(path).cloned();
+        if let (Some(entry), false) = (&old, fresh) {
+            return Ok(entry.key.clone());
+        }
+        let (sha256, bytes) = registry::content_hash(&file)?;
+        let now = registry::now();
+        let key = Key::mint()?;
+        let created = old.map_or_else(|| now.clone(), |e| e.created);
+        lines.put(Entry { key: key.clone(), path: path.to_owned(), sha256, bytes, created, updated: now });
+        lines.save(&self.root)?;
+        Ok(key)
+    }
+
+    /// Bring the registry up to date with the registered assets and write it
+    /// when it changed. With `prune`, a lost line no reference names is dropped.
+    ///
+    /// # Errors
+    /// The registry cannot be read or written, or an asset cannot be hashed.
+    pub fn sync(&self, prune: bool, now: &str) -> Result<Vec<registry::Change>, String> {
+        let mut lines = Registry::load(&self.root)?;
+        let mut live = Vec::new();
+        for (path, node) in self.nodes.iter().filter(|(p, _)| registry::registered(p)) {
+            let (sha256, bytes) = registry::content_hash(&self.root.join(path))?;
+            live.push(registry::Live { path: path.clone(), doc_key: node.extracted.key.clone(), sha256, bytes });
+        }
+        let named = |entry: &Entry| self.links.iter().any(|l| l.target.path == entry.path || l.target.key.as_ref() == Some(&entry.key));
+        let changes = registry::sync(&mut lines, &live, now, &|entry| prune && !named(entry))?;
+        if !changes.iter().all(|c| matches!(c, registry::Change::Lost { .. })) || !self.root.join(registry::FILE).exists() {
+            lines.save(&self.root)?;
+        }
+        Ok(changes)
+    }
+
+    /// Drop the registry line for a path or a key.
+    ///
+    /// # Errors
+    /// No line has that path or key, or the registry cannot be written.
+    pub fn forget(&self, path_or_key: &str) -> Result<Entry, String> {
+        let mut lines = Registry::load(&self.root)?;
+        let gone = lines.forget(path_or_key).ok_or_else(|| format!("no registry line for {path_or_key}"))?;
+        lines.save(&self.root)?;
+        Ok(gone)
     }
 
     /// Repair what can be repaired without a person: write the new path into
-    /// each JSON referrer of a moved asset, and give a new key to each copy of
-    /// a duplicated key that no reference names by path. Returns one line per change.
+    /// each JSON referrer of a moved asset, give a new key to each copy of a
+    /// duplicated document key that no reference names by path, then sync the
+    /// registry. Returns one line per change.
     ///
     /// # Errors
     /// A file cannot be read or written.
-    pub fn fix(&self) -> Result<Vec<String>, String> {
+    pub fn fix(&self, now: &str) -> Result<Vec<String>, String> {
         let mut changes = Vec::new();
         let mut moves: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
         for link in self.links.iter().filter(|l| l.resolution == Resolution::Moved) {
@@ -596,6 +744,10 @@ impl Index {
                 changes.push(format!("{p}: key {key} -> {fresh} (kept by {keeper})"));
             }
         }
+        let after = Index::build(&self.root);
+        for change in after.sync(false, now)? {
+            changes.push(format!("registry: {}", change.line()));
+        }
         Ok(changes)
     }
 }
@@ -610,49 +762,4 @@ pub struct MeshActions {
 
 fn finding(code: &'static str, severity: Severity, asset: &str, field: Option<String>, message: String) -> Finding {
     Finding { code, severity, asset: asset.to_owned(), field, message }
-}
-
-/// Write `key` into `asset`: its own `"key"` field, or its sidecar.
-fn write_key(root: &Path, asset: &Asset, new: &Key) -> Result<Key, String> {
-    let file = root.join(&asset.path);
-    let holder = key::holder(&file, holds_own_key(asset.kind, &file));
-    match &holder {
-        key::Holder::Json(path) => {
-            let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", asset.path))?;
-            std::fs::write(path, key::set_json_key(&text, new)?).map_err(|err| format!("{}: {err}", asset.path))?;
-        }
-        key::Holder::Sidecar(_) => key::write_sidecar(&holder, new)?,
-    }
-    Ok(new.clone())
-}
-
-/// Key sidecars under the asset folders whose file or folder is not listed.
-fn orphan_sidecars(root: &Path, known: &BTreeSet<String>) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut stack: Vec<PathBuf> = crate::FOLDERS.iter().map(|f| root.join(f)).collect();
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for path in entries.filter_map(Result::ok).map(|e| e.path()) {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
-            if path.is_dir() {
-                if !name.starts_with('.') && !crate::SKIPPED.contains(&name.as_str()) {
-                    stack.push(path);
-                }
-                continue;
-            }
-            let rel = crate::relative(root, &path);
-            let owner = if name == key::FOLDER_SIDECAR {
-                Some(crate::relative(root, &dir))
-            } else {
-                rel.strip_suffix(&format!(".{}", key::SIDECAR)).map(str::to_owned)
-            };
-            if let Some(owner) = owner {
-                if !known.contains(&owner) {
-                    out.push(rel);
-                }
-            }
-        }
-    }
-    out.sort();
-    out
 }

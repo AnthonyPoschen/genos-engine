@@ -27,9 +27,13 @@ fn r(path: &str, key: &str) -> String {
     format!(r#"{{"path":"{path}","key":"{key}"}}"#)
 }
 
+const T0: &str = "2026-12-08T00:00:00Z";
+const T1: &str = "2026-12-09T00:00:00Z";
+
 /// A humanoid skeleton, a walk clip, a locomotion clip set, a rifle clip set,
 /// a rifle mesh, a hero mesh that opts in to locomotion and wears the rifle in
-/// an optional slot, its texture with a key sidecar, and a scene.
+/// an optional slot, its texture (registered with a known key), and a scene,
+/// all registered.
 fn project(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("genos-refs-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -53,8 +57,13 @@ fn project(name: &str) -> PathBuf {
     );
     write(&root, "assets/anims/rifle.json", &format!(r#"{{"format":"genos-clip-set","version":1,"key":"{RIFLE_SET}","skeleton":{},"actions":[{{"name":"reload","variants":[{{"name":"reload","clip":{{"path":"assets/anims/reload.json"}}}}]}}]}}"#, r("assets/rigs/humanoid.json", SKELETON)));
     write(&root, "assets/meshes/rifle.json", &format!(r#"{{"format":"genos-mesh-document","version":1,"key":"{RIFLE}","mesh":{{"bones":[],"clips":[],"slots":[]}}}}"#));
-    write(&root, "assets/tex/hero.png", "");
-    write(&root, "assets/tex/hero.png.gkey", &format!("key {TEXTURE}\n"));
+    write(&root, "assets/tex/hero.png", "hero-png");
+    let (sha, bytes) = genos_assets::registry::content_hash(&root.join("assets/tex/hero.png")).expect("hash");
+    write(
+        &root,
+        genos_assets::registry::FILE,
+        &format!("{{\"format\":\"genos-asset-registry\",\"version\":1}}\n{{\"key\":\"{TEXTURE}\",\"path\":\"assets/tex/hero.png\",\"sha256\":\"{sha}\",\"bytes\":{bytes},\"created\":\"{T0}\",\"updated\":\"{T0}\"}}\n"),
+    );
     write(
         &root,
         "assets/meshes/hero.json",
@@ -72,6 +81,7 @@ fn project(name: &str) -> PathBuf {
         ),
     );
     write(&root, "debug/scenes/yard.scene", "name yard\nmesh assets/meshes/hero.json\n");
+    Index::build(&root).sync(false, T0).expect("sync");
     root
 }
 
@@ -106,22 +116,52 @@ fn a_texture_lists_the_meshes_that_use_it_and_a_mesh_lists_its_references() {
 }
 
 #[test]
-fn a_moved_texture_is_found_by_its_key_and_the_fix_writes_the_new_path() {
+fn a_moved_texture_is_found_by_its_content_and_the_fix_writes_the_new_path() {
     let root = project("moved");
     std::fs::create_dir_all(root.join("assets/textures")).expect("dir");
     std::fs::rename(root.join("assets/tex/hero.png"), root.join("assets/textures/hero.png")).expect("move");
-    std::fs::rename(root.join("assets/tex/hero.png.gkey"), root.join("assets/textures/hero.png.gkey")).expect("move key");
     let index = Index::build(&root);
     let written = AssetRef::new("assets/tex/hero.png", Some(Key::parse(TEXTURE).expect("key")));
-    assert_eq!(index.resolve(&written), (Some("assets/textures/hero.png".to_owned()), Resolution::Moved));
+    assert_eq!(index.resolve(&written), (Some("assets/textures/hero.png".to_owned()), Resolution::Moved), "the registry line's hash finds the moved file");
+    assert_eq!(index.key("assets/textures/hero.png"), None, "the new path has no line until a sync");
     assert_eq!(codes(&index, Some("assets/meshes/hero.json")), vec!["ref_moved assets/meshes/hero.json texture".to_owned()]);
+    assert_eq!(codes(&index, Some("assets/textures/hero.png")), vec!["registry_moved assets/textures/hero.png ".to_owned()]);
     let users: Vec<String> = index.used_by("assets/textures/hero.png", 1, false).expect("used by").into_iter().map(|l| l.from).collect();
     assert_eq!(users, vec!["assets/meshes/hero.json".to_owned()], "the moved texture still knows its user");
-    let changes = index.fix().expect("fix");
-    assert_eq!(changes, vec!["assets/meshes/hero.json: assets/tex/hero.png -> assets/textures/hero.png".to_owned()]);
+    let changes = index.fix(T1).expect("fix");
+    assert_eq!(changes[0], "assets/meshes/hero.json: assets/tex/hero.png -> assets/textures/hero.png");
+    assert!(changes.contains(&format!("registry: moved assets/tex/hero.png -> assets/textures/hero.png key {TEXTURE} (by content)")), "{changes:?}");
     let after = Index::build(&root);
     assert_eq!(codes(&after, None), Vec::<String>::new());
-    assert_eq!(after.resolve(&AssetRef::new("assets/textures/hero.png", Some(Key::parse(TEXTURE).expect("key")))).1, Resolution::Same);
+    assert_eq!(after.key("assets/textures/hero.png").map(Key::as_str), Some(TEXTURE), "the line moved with its key");
+    let line = after.registry().by_path("assets/textures/hero.png").expect("line");
+    assert_eq!((line.created.as_str(), line.updated.as_str()), (T0, T1), "created stays, updated is the move");
+}
+
+#[test]
+fn a_file_that_moved_and_changed_is_lost_with_its_last_path_until_found_or_forgotten() {
+    let root = project("lost");
+    std::fs::remove_file(root.join("assets/tex/hero.png")).expect("remove");
+    write(&root, "assets/textures/hero_v2.png", "hero-png, repainted");
+    let index = Index::build(&root);
+    let found = index.check(None).expect("check");
+    let lost = found.iter().find(|f| f.code == "asset_lost").expect("lost");
+    assert_eq!(lost.asset, "assets/tex/hero.png");
+    assert!(lost.message.contains(TEXTURE) && lost.message.contains("git log --oneline --name-status -M -- assets/tex/hero.png") && lost.message.contains(T0), "{}", lost.message);
+    let missing = found.iter().find(|f| f.code == "ref_missing").expect("missing");
+    assert!(missing.message.contains("registry last saw it at assets/tex/hero.png"), "{}", missing.message);
+    let changes = index.sync(false, T1).expect("sync");
+    assert!(changes.iter().any(|c| c.line() == format!("lost assets/tex/hero.png key {TEXTURE}")), "a sync keeps a lost line: {changes:?}");
+    assert!(Index::build(&root).registry().by_path("assets/tex/hero.png").is_some());
+    // A person names the file: putting it back at the path resolves it.
+    write(&root, "assets/tex/hero.png", "hero-png");
+    assert_eq!(codes(&Index::build(&root), Some("assets/meshes/hero.json")), Vec::<String>::new());
+    std::fs::remove_file(root.join("assets/tex/hero.png")).expect("remove again");
+    let gone = Index::build(&root).forget(TEXTURE).expect("forget");
+    assert_eq!(gone.path, "assets/tex/hero.png");
+    let after = codes(&Index::build(&root), None);
+    assert!(!after.iter().any(|c| c.starts_with("asset_lost")), "{after:?}");
+    assert!(after.contains(&"ref_missing assets/meshes/hero.json texture".to_owned()), "the reference is still broken: {after:?}");
 }
 
 #[test]
@@ -138,25 +178,55 @@ fn the_path_wins_over_the_key_and_a_lost_key_is_missing_or_ambiguous() {
     assert_eq!(index.resolve(&AssetRef::new("assets/gone.png", Some(other))), (None, Resolution::Missing));
     assert_eq!(index.resolve(&AssetRef::path("assets/gone.png")), (None, Resolution::Missing));
     assert_eq!(index.resolve(&AssetRef::path("assets/tex/hero.png")).1, Resolution::NoKey);
-    // A copy keeps the key: a duplicate, and once the original is gone, ambiguous.
-    std::fs::copy(root.join("assets/tex/hero.png"), root.join("assets/tex/hero_copy.png")).expect("copy");
-    std::fs::copy(root.join("assets/tex/hero.png.gkey"), root.join("assets/tex/hero_copy.png.gkey")).expect("copy key");
+    // A copied document keeps its key: a duplicate; the fix gives the copy no reference names a new one.
+    std::fs::copy(root.join("assets/meshes/rifle.json"), root.join("assets/meshes/rifle_copy.json")).expect("copy");
     let index = Index::build(&root);
     let found = codes(&index, None);
-    assert!(found.contains(&"key_duplicate assets/tex/hero_copy.png ".to_owned()), "{found:?}");
-    let changes = index.fix().expect("fix");
-    assert_eq!(changes.len(), 1, "{changes:?}");
-    assert!(changes[0].starts_with("assets/tex/hero_copy.png: key aaaaaaaaaaaaaaa2 -> "), "the copy no reference names gets the new key: {changes:?}");
+    assert!(found.contains(&"key_duplicate assets/meshes/rifle_copy.json ".to_owned()), "{found:?}");
+    let changes = index.fix(T1).expect("fix");
+    assert!(changes[0].starts_with(&format!("assets/meshes/rifle_copy.json: key {RIFLE} -> ")), "{changes:?}");
     assert_eq!(codes(&Index::build(&root), None), Vec::<String>::new());
-    std::fs::copy(root.join("assets/tex/hero.png.gkey"), root.join("assets/tex/hero_copy.png.gkey")).expect("copy key again");
-    std::fs::remove_file(root.join("assets/tex/hero.png")).expect("remove");
-    let index = Index::build(&root);
-    let found = codes(&index, None);
-    assert!(found.contains(&"key_sidecar_orphan assets/tex/hero.png.gkey ".to_owned()), "{found:?}");
-    let (_, how) = index.resolve(&AssetRef::new("assets/tex/hero.png", Some(Key::parse(TEXTURE).expect("key"))));
-    assert_eq!(how, Resolution::Moved, "the orphan sidecar is not an asset, so the copy is the one holder");
+    // Two copies hold the key of a document that is gone: ambiguous.
+    std::fs::copy(root.join("assets/meshes/rifle.json"), root.join("assets/meshes/rifle_b.json")).expect("copy");
+    std::fs::rename(root.join("assets/meshes/rifle.json"), root.join("assets/meshes/rifle_a.json")).expect("move");
+    let (_, how) = Index::build(&root).resolve(&AssetRef::new("assets/meshes/rifle.json", Some(Key::parse(RIFLE).expect("key"))));
+    assert_eq!(how, Resolution::Ambiguous(vec!["assets/meshes/rifle_a.json".to_owned(), "assets/meshes/rifle_b.json".to_owned()]));
 }
 
+#[test]
+fn a_sync_records_changed_and_moved_documents_and_prunes_what_nothing_names() {
+    let root = project("sync");
+    let index = Index::build(&root);
+    assert_eq!(index.sync(false, T1).expect("sync again"), Vec::new(), "an up-to-date registry has nothing to do");
+    let scene = index.registry().by_path("debug/scenes/yard.scene").cloned().expect("scene line");
+    assert_eq!(scene.created, T0);
+    // Edited in place: the hash and the time change, the key stays.
+    write(&root, "debug/scenes/yard.scene", "name yard\nmesh assets/meshes/hero.json\n# edited\n");
+    let changes = Index::build(&root).sync(false, T1).expect("sync");
+    assert_eq!(changes.iter().map(genos_assets::registry::Change::line).collect::<Vec<_>>(), vec!["changed debug/scenes/yard.scene".to_owned()]);
+    let line = Index::build(&root).registry().by_path("debug/scenes/yard.scene").cloned().expect("line");
+    assert_eq!((line.key, line.updated.as_str()), (scene.key, T1));
+    // A document that moved and changed is still found: it holds its key.
+    let text = std::fs::read_to_string(root.join("assets/meshes/rifle.json")).expect("read");
+    std::fs::remove_file(root.join("assets/meshes/rifle.json")).expect("remove");
+    write(&root, "assets/weapons/rifle.json", &text.replace(r#""slots":[]"#, r#""slots":[],"texture":null"#));
+    let changes = Index::build(&root).sync(false, T1).expect("sync");
+    assert!(changes.iter().any(|c| c.line() == format!("moved assets/meshes/rifle.json -> assets/weapons/rifle.json key {RIFLE} (by key)")), "{changes:?}");
+    // An unreferenced lost line goes with prune; a referenced one stays.
+    std::fs::remove_file(root.join("assets/anims/death_b.json")).expect("remove");
+    std::fs::remove_file(root.join("debug/scenes/yard.scene")).expect("remove");
+    let changes: Vec<String> = Index::build(&root).sync(true, T1).expect("prune").iter().map(genos_assets::registry::Change::line).collect();
+    assert!(changes.iter().any(|c| c.starts_with("forgot debug/scenes/yard.scene")), "{changes:?}");
+    assert!(changes.iter().any(|c| c.starts_with("lost assets/anims/death_b.json")), "the clip set still names it: {changes:?}");
+}
+
+#[test]
+fn a_timestamp_is_utc_to_the_second() {
+    assert_eq!(genos_assets::registry::timestamp(0), "1970-01-01T00:00:00Z");
+    assert_eq!(genos_assets::registry::timestamp(1_796_688_000), "2026-12-08T00:00:00Z");
+    assert_eq!(genos_assets::registry::timestamp(951_782_399), "2000-02-28T23:59:59Z");
+    assert_eq!(genos_assets::registry::timestamp(951_868_800), "2000-03-01T00:00:00Z");
+}
 #[test]
 fn the_checks_name_a_wrong_kind_a_skeleton_mismatch_and_a_bone_off_the_skeleton() {
     let root = project("checks");
@@ -246,8 +316,12 @@ fn a_key_is_sixteen_hex_digits_and_a_document_head_takes_one() {
     let minted = index.ensure_key("assets/anims/death_a.json", false).expect("ensure");
     assert_eq!(Index::build(&root).key("assets/anims/death_a.json"), Some(&minted), "the key is written into the document");
     assert_eq!(index.ensure_key("assets/tex/hero.png", false).expect("kept").as_str(), TEXTURE, "a held key is kept");
-    let scene = index.ensure_key("debug/scenes/yard.scene", false).expect("sidecar");
-    assert_eq!(std::fs::read_to_string(root.join("debug/scenes/yard.scene.gkey")).expect("sidecar"), format!("key {scene}\n"));
+    let scene = index.ensure_key("debug/scenes/yard.scene", false).expect("registered");
+    let fresh = index.ensure_key("debug/scenes/yard.scene", true).expect("new key");
+    assert_ne!(fresh, scene);
+    let registry = std::fs::read_to_string(root.join(genos_assets::registry::FILE)).expect("registry");
+    assert!(registry.contains(&format!("\"key\":\"{fresh}\",\"path\":\"debug/scenes/yard.scene\"")), "the key is on the scene's registry line");
+    assert!(!root.join("debug/scenes/yard.scene.gkey").exists(), "no sidecar");
 }
 
 #[test]

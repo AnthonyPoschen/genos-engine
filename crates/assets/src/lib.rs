@@ -17,11 +17,13 @@ mod extract;
 pub mod index;
 pub mod key;
 pub mod reference;
+pub mod registry;
 pub mod report;
 
 pub use index::{Finding, Index, Link, MeshActions, Resolution, Severity};
 pub use key::Key;
 pub use reference::{AssetRef, Edge};
+pub use registry::Registry;
 
 /// Folders under the project root that hold assets, and scenes.
 const FOLDERS: [&str; 2] = ["assets", "debug/scenes"];

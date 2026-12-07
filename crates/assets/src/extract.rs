@@ -54,6 +54,7 @@ pub enum Facts {
 /// What one asset holds.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extracted {
+    /// The key the document holds itself; the registry holds the rest.
     pub key: Option<Key>,
     pub edges: Vec<Edge>,
     pub facts: Facts,
@@ -64,18 +65,18 @@ pub struct Extracted {
     pub pointer: bool,
 }
 
-/// The first line of a Git LFS pointer file.
-const LFS_POINTER: &str = "version https://git-lfs.github.com/spec/v1";
 
 /// Read `asset`'s key and references. `known` is every listed asset path.
 pub fn extract(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracted {
     let file = root.join(&asset.path);
     let mut out = Extracted::default();
-    match key::read(&key::holder(&file, holds_own_key(asset.kind, &file))) {
-        Ok(found) => out.key = found,
-        Err(err) => out.errors.push(format!("key: {err}")),
+    if holds_own_key(asset.kind, &file) {
+        match key::head_text(&file).and_then(|head| key::json_head_key(&head)) {
+            Ok(found) => out.key = found,
+            Err(err) => out.errors.push(format!("key: {err}")),
+        }
     }
-    if file.is_file() && key::head_text(&file).is_ok_and(|head| head.starts_with(LFS_POINTER)) {
+    if file.is_file() && key::head_text(&file).is_ok_and(|head| head.starts_with(crate::registry::LFS_POINTER)) {
         out.pointer = true;
         return out;
     }

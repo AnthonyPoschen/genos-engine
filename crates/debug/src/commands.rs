@@ -461,7 +461,7 @@ fn asset_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "editor_asset_check",
-            "The reference checks for one asset (path) or the project: missing, moved and mismatched references, wrong kinds, duplicate keys, orphan key sidecars, cycles, skeleton mismatches between a mesh, its clip sets and their skin clips, bones not on the skeleton, slot defaults, and unreadable assets. Each finding has a code, a severity (error, warning, note), the asset, the field and a sentence; notes only with notes true. genos-assets check runs the same checks.",
+            "The reference checks for one asset (path) or the project: missing, moved and mismatched references, wrong kinds, duplicate keys, registry lines whose file moved (registry_moved) or is lost (asset_lost: its last path, hash and time, to trace in git history), assets with no registry line (a note), cycles, skeleton mismatches between a mesh, its clip sets and their skin clips, bones not on the skeleton, slot defaults, and unreadable assets. Each finding has a code, a severity (error, warning, note), the asset, the field and a sentence; notes only with notes true. genos-assets check runs the same checks.",
         ),
         spec(
             "editor_asset_actions",

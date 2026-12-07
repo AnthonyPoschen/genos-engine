@@ -60,9 +60,10 @@ impl Mesh {
     }
 
     /// The document as saved to `file`, with a key: the document's own, or
-    /// the one the file there already holds, or a new one. The document does
-    /// not change, so a save is not an undo step; a save to a new file gets a
-    /// new key.
+    /// the one the file there already holds, or the one the project registry
+    /// (in the working directory) has for that path, or a new one. The
+    /// document does not change, so a save is not an undo step; a save to a
+    /// new file gets a new key.
     ///
     /// # Errors
     /// The random source cannot be read.
@@ -72,7 +73,11 @@ impl Mesh {
             return Ok(text);
         }
         let held = genos_assets::key::head_text(file).ok().and_then(|head| genos_assets::key::json_head_key(&head).ok().flatten());
-        let key = match held {
+        let registered = || {
+            let path = file.to_str()?.trim_start_matches("./");
+            genos_assets::Registry::load(std::path::Path::new(".")).ok()?.by_path(path).map(|e| e.key.clone())
+        };
+        let key = match held.or_else(registered) {
             Some(key) => key,
             None => Key::mint()?,
         };
