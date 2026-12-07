@@ -89,6 +89,19 @@ pub struct IkDef {
     pub weight: Weight,
 }
 
+/// Feet on the ground (plan stage 6): the pelvis drops by the larger drop
+/// under the feet, then each leg's two-bone IK puts its ankle that far up or
+/// down from where the clip has it on flat ground.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FeetDef {
+    pub pelvis: String,
+    pub legs: Vec<[String; 3]>,
+    pub weight: Weight,
+}
+
+/// The ground under a point: its height at `x`, `z` (model space), or `None` for no ground.
+pub type Ground = std::sync::Arc<dyn Fn(f32, f32) -> Option<f32> + Send + Sync>;
+
 /// The `.anim` document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimatorDef {
@@ -99,6 +112,7 @@ pub struct AnimatorDef {
     pub directional: Option<DirectionalDef>,
     pub layers: Vec<LayerDef>,
     pub ik: Vec<IkDef>,
+    pub feet: Option<FeetDef>,
 }
 
 fn finite(value: Option<&Value>, default: f32, what: &str) -> Result<f32, String> {
@@ -185,7 +199,28 @@ impl AnimatorDef {
             let target = item.get("target").and_then(Value::as_str).ok_or_else(|| format!("ik {name}: target names a socket"))?.to_owned();
             ik.push(IkDef { chain: [bone(0)?, bone(1)?, bone(2)?], target, weight, name });
         }
-        Ok(AnimatorDef { params, defaults, base, directional, layers, ik })
+        let feet = match doc.get("feet") {
+            None | Some(Value::Null) => None,
+            Some(f) => {
+                let pelvis = f.get("pelvis").and_then(Value::as_str).ok_or("feet needs pelvis: a bone")?.to_owned();
+                let mut legs = Vec::new();
+                for leg in f.get("legs").and_then(Value::as_array).ok_or("feet needs legs: [thigh, shin, foot] lists")? {
+                    let leg = leg.as_array().filter(|l| l.len() == 3).ok_or("a leg is [thigh, shin, foot]")?;
+                    let bone = |i: usize| leg[i].as_str().map(str::to_owned).ok_or("a leg is three bone names");
+                    legs.push([bone(0)?, bone(1)?, bone(2)?]);
+                }
+                let weight = match f.get("weight") {
+                    None => Weight::Fixed(1.0),
+                    Some(v) if v.as_str().is_some() => {
+                        let param = v.as_str().unwrap_or_default();
+                        Weight::Param(params.iter().position(|p| p == param).ok_or_else(|| format!("feet: unknown parameter {param}"))?)
+                    }
+                    Some(v) => Weight::Fixed(finite(Some(v), 1.0, "feet weight")?.clamp(0.0, 1.0)),
+                };
+                Some(FeetDef { pelvis, legs, weight })
+            }
+        };
+        Ok(AnimatorDef { params, defaults, base, directional, layers, ik, feet })
     }
 }
 
@@ -201,7 +236,7 @@ struct LayerRun {
 
 /// One character's base graph and layers. [`Animator::bind`] allocates;
 /// [`Animator::tick`] does not.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Animator {
     pub def: AnimatorDef,
     pub params: Vec<f32>,
@@ -220,6 +255,17 @@ pub struct Animator {
     sockets: BTreeMap<String, (usize, genos_math::Vec3)>,
     world: Vec<(genos_math::Quat, genos_math::Vec3)>,
     ik_miss: Vec<f32>,
+    ground: Option<Ground>,
+    /// The pelvis slot and each leg's slots, and the last pelvis drop and ankle misses.
+    feet: Option<(usize, Vec<[usize; 3]>)>,
+    pub pelvis_offset: f32,
+    feet_miss: Vec<f32>,
+}
+
+impl std::fmt::Debug for Animator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Animator").field("params", &self.def.params).field("values", &self.params).field("layers", &self.layer_weights()).finish_non_exhaustive()
+    }
 }
 
 fn unpack(packed: &[[f32; 10]], out: &mut [JointTransform]) {
@@ -269,6 +315,14 @@ impl Animator {
             sockets: BTreeMap::new(),
             world: Vec::with_capacity(joints.len()),
             ik_miss: vec![f32::NAN; def.ik.len()],
+            ground: None,
+            feet: def.feet.as_ref().and_then(|f| {
+                let slot = |n: &str| joints.iter().position(|j| j == n);
+                let legs: Option<Vec<[usize; 3]>> = f.legs.iter().map(|l| Some([slot(&l[0])?, slot(&l[1])?, slot(&l[2])?])).collect();
+                Some((slot(&f.pelvis)?, legs?))
+            }),
+            pelvis_offset: 0.0,
+            feet_miss: def.feet.as_ref().map_or_else(Vec::new, |f| vec![f32::NAN; f.legs.len()]),
             def,
         })
     }
@@ -339,6 +393,32 @@ impl Animator {
             let layer = [LayerSample { mode: def.mode, weight: run.weight, mask: &run.mask, pose: &run.pose }];
             let _ = apply_layers(&mut self.pose, &layer);
         }
+        if let (Some(skeleton), Some(ground), Some(def), Some((pelvis, legs))) = (&self.skeleton, &self.ground, &self.def.feet, &self.feet) {
+            let weight = match &def.weight {
+                Weight::Fixed(w) => *w,
+                Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+            };
+            if weight > 0.0 {
+                crate::ik::world(skeleton, &self.pose, &mut self.world);
+                // The ground's rise under each ankle, against the flat ground the clip was made on.
+                let mut drops = [0.0_f32; 4];
+                for (slot, leg) in drops.iter_mut().zip(legs) {
+                    let ankle = self.world.get(leg[2]).map_or(genos_math::Vec3::ZERO, |w| w.1);
+                    *slot = ground(ankle.x, ankle.z).unwrap_or(0.0) * weight;
+                }
+                let lowest = drops[..legs.len().min(4)].iter().copied().fold(f32::INFINITY, f32::min);
+                self.pelvis_offset = if lowest.is_finite() { lowest } else { 0.0 };
+                if let Some(joint) = self.pose.get_mut(*pelvis) {
+                    joint.translation.y += self.pelvis_offset;
+                }
+                for (index, leg) in legs.iter().enumerate() {
+                    crate::ik::world(skeleton, &self.pose, &mut self.world);
+                    let ankle = self.world.get(leg[2]).map_or(genos_math::Vec3::ZERO, |w| w.1);
+                    let target = ankle + genos_math::Vec3::new(0.0, drops[index.min(3)] - self.pelvis_offset, 0.0);
+                    self.feet_miss[index] = crate::ik::two_bone(skeleton, &mut self.pose, *leg, target, 1.0, &mut self.world);
+                }
+            }
+        }
         if let Some(skeleton) = &self.skeleton {
             for (index, ik) in self.def.ik.iter().enumerate() {
                 let weight = match &ik.weight {
@@ -366,6 +446,17 @@ impl Animator {
     /// Place socket `name` on joint slot `bone`, `offset` from its rest head in the rest frame.
     pub fn set_socket(&mut self, name: &str, bone: usize, offset: genos_math::Vec3) {
         self.sockets.insert(name.to_owned(), (bone, offset));
+    }
+
+    /// The ground the feet stand on; `None` is flat ground at the clip's floor.
+    pub fn set_ground(&mut self, ground: Option<Ground>) {
+        self.ground = ground;
+    }
+
+    /// The last pelvis drop and each leg's distance left from ankle to target.
+    #[must_use]
+    pub fn feet_state(&self) -> (f32, Vec<f32>) {
+        (self.pelvis_offset, self.feet_miss.clone())
     }
 
     /// Each IK's name and its last distance left from the end joint to the target (NaN before it ran).

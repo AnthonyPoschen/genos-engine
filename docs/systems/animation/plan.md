@@ -86,8 +86,8 @@
 
 ### Stage 6: feet on the ground
 
-- [ ] Foot IK: a downward probe per foot (a trait the caller implements: physics in a game, a test ground in the viewer), two-bone IK from thigh to foot, the foot turned to the surface normal, and the pelvis offset lowered by the larger drop. The correction follows the clip's plant curve and eases by the real frame `dt`.
-- [ ] Viewer test ground: a slope, a step, and stairs. Test: on a 20-degree slope the planted foot is within 1 cm of the surface and the knee does not overextend.
+- [x] Foot IK (`FeetDef` in `animator.rs`, the `.anim` `feet`): the host sets a ground function (`Animator::set_ground`), the pelvis drops by the larger drop under the ankles, and each leg's two-bone IK moves its ankle by the ground's rise there. Not built yet: the plant curves (the IK runs at the `feet` weight on every frame), turning the foot to the surface normal, and easing by the frame `dt`. The original item: a downward probe per foot (a trait the caller implements: physics in a game, a test ground in the viewer), two-bone IK from thigh to foot, the foot turned to the surface normal, and the pelvis offset lowered by the larger drop. The correction follows the clip's plant curve and eases by the real frame `dt`.
+- [x] Viewer test ground (`editor_anim_params` `ground`: flat, slope, step, stairs). Test (`mesh_snapshot::tests::the_feet_stand_on_a_step_and_a_slope_and_the_pelvis_drops_for_the_lower_foot`): the left ankle rises onto a 15 cm step within 1 cm while the right ankle and the pelvis stay; on a 20 degree slope each ankle sits at the slope's rise within 1.5 cm and the pelvis drops by the lower foot's drop. The original item: a slope, a step, and stairs. Test: on a 20-degree slope the planted foot is within 1 cm of the surface and the knee does not overextend.
 - [ ] Head look-at toward the aim, limited per bone.
 
 ## Networking

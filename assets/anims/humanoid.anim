@@ -42,6 +42,10 @@
   {
    "name": "hold",
    "default": 1
+  },
+  {
+   "name": "feet",
+   "default": 1
   }
  ],
  "base": {
@@ -276,5 +280,21 @@
    "target": "foregrip_l",
    "weight": "hold"
   }
- ]
+ ],
+ "feet": {
+  "pelvis": "pelvis",
+  "legs": [
+   [
+    "thigh_l",
+    "shin_l",
+    "foot_l"
+   ],
+   [
+    "thigh_r",
+    "shin_r",
+    "foot_r"
+   ]
+  ],
+  "weight": "feet"
+ }
 }

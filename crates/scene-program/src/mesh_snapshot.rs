@@ -40,6 +40,19 @@ struct Shared {
 static SHARED: std::sync::Mutex<BTreeMap<String, Shared>> = std::sync::Mutex::new(BTreeMap::new());
 /// Animator parameters set over MCP, by document; kept across rebuilds.
 static ANIM_PARAMS: std::sync::Mutex<BTreeMap<String, BTreeMap<String, f32>>> = std::sync::Mutex::new(BTreeMap::new());
+/// The viewer's test ground per document (animation plan stage 6): kind and its sizes.
+static ANIM_GROUND: std::sync::Mutex<BTreeMap<String, (String, f32, f32)>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// The test ground: `flat`; `slope` rising forward (+z) by `a` degrees;
+/// `step` of height `a` under the left side (+x); `stairs` of rise `a` and run `b` going forward.
+fn test_ground(kind: &str, a: f32, b: f32) -> Option<genos_scene::animator::Ground> {
+    match kind {
+        "slope" => Some(std::sync::Arc::new(move |_x: f32, z: f32| Some(z * a.to_radians().tan()))),
+        "step" => Some(std::sync::Arc::new(move |x: f32, _z: f32| Some(if x > 0.0 { a } else { 0.0 }))),
+        "stairs" if b > 0.0 => Some(std::sync::Arc::new(move |_x: f32, z: f32| Some((z / b).floor().max(0.0) * a))),
+        _ => None,
+    }
+}
 
 /// The clip name the viewer lists for a document's animator (`.anim`).
 pub const ANIMATOR_CLIP: &str = "animator";
@@ -526,6 +539,8 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             for (k, v) in lock(&ANIM_PARAMS).get(&shared.name).into_iter().flatten() {
                 let _ = animator.set(k, *v);
             }
+            let ground = lock(&ANIM_GROUND).get(&shared.name).and_then(|(k, a, b)| test_ground(k, *a, *b));
+            animator.set_ground(ground);
             // Catch up at most ten seconds of ticks in one call.
             let from = if restart { 0 } else { *last + 1 };
             for tick in from.max(target.saturating_sub(600))..=target {
@@ -544,6 +559,14 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
 ///
 /// # Errors
 /// A value is not finite, or the animator names no such parameter.
+pub fn anim_ground(name: &str, kind: &str, a: f32, b: f32) -> Result<(), String> {
+    if !["flat", "slope", "step", "stairs"].contains(&kind) {
+        return Err(format!("ground kind is flat, slope, step or stairs, not {kind}"));
+    }
+    lock(&ANIM_GROUND).insert(name.to_owned(), (kind.to_owned(), a, b));
+    Ok(())
+}
+
 pub fn anim_params(name: &str, set: &BTreeMap<String, f32>) -> Result<genos_mcp::json::Value, String> {
     use genos_mcp::json::{array, float, object, string, Value};
     if let Some((k, v)) = set.iter().find(|(_, v)| !v.is_finite()) {
@@ -569,6 +592,10 @@ pub fn anim_params(name: &str, set: &BTreeMap<String, f32>) -> Result<genos_mcp:
         ("layers", array(layers)),
         ("states", array(states)),
         ("ik", array(ik)),
+        ("feet", {
+            let (drop, misses) = animator.feet_state();
+            object([("pelvis_offset_m", float(f64::from(drop))), ("miss_m", array(misses.into_iter().map(|m| if m.is_finite() { float(f64::from(m)) } else { Value::Null }).collect()))])
+        }),
     ]))
 }
 
@@ -981,6 +1008,43 @@ mod tests {
         let (held, miss) = wrist(1.0, 0.0, 0.0, 0.0);
         let moved = ((free[0] - held[0]).powi(2) + (free[1] - held[1]).powi(2) + (free[2] - held[2]).powi(2)).sqrt();
         assert!(moved > 0.01 && miss.is_some_and(|m| m < 1e-3), "walking without aiming swings the left hand off the rifle, and the IK puts it back: moved {moved} m, miss {miss:?}");
+    }
+
+    #[test]
+    fn the_feet_stand_on_a_step_and_a_slope_and_the_pelvis_drops_for_the_lower_foot() {
+        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-soldier-feet";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        let stand = |kind: &str, a: f32| {
+            anim_ground(name, kind, a, 0.0).expect("ground");
+            anim_params(name, &BTreeMap::from([("speed".to_owned(), 0.0)])).expect("params");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            let pose = view_pose(name, ANIMATOR_CLIP, 0.5).expect("pose");
+            let state = anim_params(name, &BTreeMap::new()).expect("state");
+            let feet = state.get("feet").cloned().expect("feet");
+            let at = |b: &str| pose.bones.iter().find(|x| x.name == b).map(|x| x.head).expect(b);
+            (at("foot_l"), at("foot_r"), at("pelvis"), feet)
+        };
+        let (flat_l, flat_r, flat_pelvis, _) = stand("flat", 0.0);
+        let (step_l, step_r, step_pelvis, feet) = stand("step", 0.15);
+        assert!(flat_l[0] > 0.0 && flat_r[0] < 0.0, "the left foot is on +x, under the step");
+        assert!((step_l[1] - flat_l[1] - 0.15).abs() < 0.01, "the left ankle rises onto the 15 cm step: {} -> {}", flat_l[1], step_l[1]);
+        assert!((step_r[1] - flat_r[1]).abs() < 0.01, "the right ankle stays on the floor");
+        assert!((step_pelvis[1] - flat_pelvis[1]).abs() < 0.01, "the pelvis stays: the lower foot did not drop");
+        let misses = feet.get("miss_m").and_then(Value::as_array).expect("misses");
+        assert!(misses.iter().all(|m| m.as_f64().is_some_and(|m| m < 0.01)), "{feet:?}");
+        let (slope_l, slope_r, slope_pelvis, _) = stand("slope", 20.0);
+        let rise = 20.0_f32.to_radians().tan();
+        for (got, flat) in [(slope_l, flat_l), (slope_r, flat_r)] {
+            assert!((got[1] - flat[1] - flat[2] * rise).abs() < 0.015, "on a 20 degree slope an ankle at z {} sits {} up, not {}", flat[2], flat[2] * rise, got[1] - flat[1]);
+        }
+        let lower = (flat_l[2] * rise).min(flat_r[2] * rise);
+        assert!((slope_pelvis[1] - flat_pelvis[1] - lower).abs() < 0.01, "the pelvis drops by the lower foot's drop: {lower}");
     }
 
     #[test]

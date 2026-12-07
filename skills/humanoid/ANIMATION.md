@@ -70,6 +70,10 @@ A clip that plays well alone can still blend badly. These rules make clips that 
 - When the aim leads the body by more than about 70 degrees, a turn clip plays. It ends with the feet under the hips, facing the new way, at `idle` or `aim_idle`.
 - The upper body turns first; the feet step in two or three steps for 90 degrees.
 
+## Check the feet on uneven ground
+
+`editor_anim_params {document, ground: {kind: step, height: 0.15}}` (or `slope` with `degrees`, `stairs` with `height` and `run`) puts the viewer's animator on a test ground; the reply's `feet` gives the pelvis drop and each ankle's miss. A miss over 1 cm means a leg cannot reach: the stance is too wide or the step too high.
+
 ## Review every clip
 
 - `render_view {clip, time}` at every key. Hands and weapon can be metres apart with no warning.
