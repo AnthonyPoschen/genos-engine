@@ -12,7 +12,6 @@ const SKELETON: &str = "aaaaaaaaaaaaaaa1";
 const TEXTURE: &str = "aaaaaaaaaaaaaaa2";
 const LOCOMOTION: &str = "aaaaaaaaaaaaaaa3";
 const RIFLE_SET: &str = "aaaaaaaaaaaaaaa4";
-const WALK: &str = "aaaaaaaaaaaaaaa5";
 const RIFLE: &str = "aaaaaaaaaaaaaaa6";
 const HERO: &str = "aaaaaaaaaaaaaaa7";
 const CREATURE_SKELETON: &str = "aaaaaaaaaaaaaaa8";
@@ -37,25 +36,22 @@ const T1: &str = "2026-12-09T00:00:00Z";
 fn project(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("genos-refs-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    write(&root, "assets/rigs/humanoid.json", &format!(r#"{{"format":"genos-skeleton","version":1,"key":"{SKELETON}","bones":[{{"name":"root","parent":null,"position":[0,0,0]}},{{"name":"chest","parent":"root","position":[0,1,0]}}]}}"#));
-    write(&root, "assets/rigs/creature.json", &format!(r#"{{"format":"genos-skeleton","version":1,"key":"{CREATURE_SKELETON}","bones":[{{"name":"spine","parent":null,"position":[0,0,0]}}]}}"#));
-    write(&root, "assets/anims/walk.json", &format!(r#"{{"format":"genos-skin-clip","version":1,"key":"{WALK}","skeleton":{},"duration":1,"tracks":[{{"bone":"chest","keys":[]}}]}}"#, r("assets/rigs/humanoid.json", SKELETON)));
-    write(&root, "assets/anims/death_a.json", &format!(r#"{{"format":"genos-skin-clip","version":1,"skeleton":{},"duration":1,"tracks":[]}}"#, r("assets/rigs/humanoid.json", SKELETON)));
-    write(&root, "assets/anims/death_b.json", &format!(r#"{{"format":"genos-skin-clip","version":1,"skeleton":{},"duration":1,"tracks":[]}}"#, r("assets/rigs/humanoid.json", SKELETON)));
-    write(&root, "assets/anims/reload.json", &format!(r#"{{"format":"genos-skin-clip","version":1,"skeleton":{},"duration":2,"tracks":[]}}"#, r("assets/rigs/humanoid.json", SKELETON)));
+    write(&root, "assets/rigs/humanoid.skeleton", &format!(r#"{{"format":"genos-skeleton","version":1,"key":"{SKELETON}","bones":[{{"name":"root","parent":null,"position":[0,0,0]}},{{"name":"chest","parent":"root","position":[0,1,0]}}]}}"#));
+    write(&root, "assets/rigs/creature.skeleton", &format!(r#"{{"format":"genos-skeleton","version":1,"key":"{CREATURE_SKELETON}","bones":[{{"name":"spine","parent":null,"position":[0,0,0]}}]}}"#));
     write(
         &root,
-        "assets/anims/locomotion.json",
+        "assets/anims/locomotion.clips",
         &format!(
-            r#"{{"format":"genos-clip-set","version":1,"key":"{LOCOMOTION}","skeleton":{},"actions":[
-              {{"name":"walk","variants":[{{"name":"walk","clip":{}}}]}},
-              {{"name":"death","variants":[{{"name":"death_a","clip":{{"path":"assets/anims/death_a.json"}},"weight":3,"tags":["front"]}},{{"name":"death_b","clip":{{"path":"assets/anims/death_b.json"}},"tags":["back"]}}]}},
-              {{"name":"idle","variants":[{{"name":"idle","clip":{{"path":"assets/anims/walk.json"}}}}]}}]}}"#,
-            r("assets/rigs/humanoid.json", SKELETON),
-            r("assets/anims/walk.json", WALK)
+            r#"{{"format":"genos-clip-set","version":1,"key":"{LOCOMOTION}","skeleton":{},"clips":[
+              {{"name":"walk","duration":1,"tracks":[{{"bone":"chest","keys":[]}}]}},
+              {{"name":"idle","duration":2,"tracks":[]}},
+              {{"name":"death_a","duration":1,"tracks":[]}},
+              {{"name":"death_b","duration":1,"tracks":[]}}],
+              "actions":[{{"name":"death","variants":[{{"name":"death_a","clip":"death_a","weight":3,"tags":["front"]}},{{"name":"death_b","clip":"death_b","tags":["back"]}}]}}]}}"#,
+            r("assets/rigs/humanoid.skeleton", SKELETON)
         ),
     );
-    write(&root, "assets/anims/rifle.json", &format!(r#"{{"format":"genos-clip-set","version":1,"key":"{RIFLE_SET}","skeleton":{},"actions":[{{"name":"reload","variants":[{{"name":"reload","clip":{{"path":"assets/anims/reload.json"}}}}]}}]}}"#, r("assets/rigs/humanoid.json", SKELETON)));
+    write(&root, "assets/anims/rifle.clips", &format!(r#"{{"format":"genos-clip-set","version":1,"key":"{RIFLE_SET}","skeleton":{},"clips":[{{"name":"reload","duration":2,"tracks":[]}}]}}"#, r("assets/rigs/humanoid.skeleton", SKELETON)));
     write(&root, "assets/meshes/rifle.json", &format!(r#"{{"format":"genos-mesh-document","version":1,"key":"{RIFLE}","mesh":{{"bones":[],"clips":[],"slots":[]}}}}"#));
     write(&root, "assets/tex/hero.png", "hero-png");
     let (sha, bytes) = genos_assets::registry::content_hash(&root.join("assets/tex/hero.png")).expect("hash");
@@ -69,15 +65,15 @@ fn project(name: &str) -> PathBuf {
         "assets/meshes/hero.json",
         &format!(
             r#"{{"format":"genos-mesh-document","version":1,"key":"{HERO}","skeleton":{},"clip_sets":[{}],
-              "actions":[{{"name":"death","mode":"extend","variants":[{{"name":"death_c","own":"fall"}}]}},{{"name":"idle","variants":[{{"name":"idle_own","own":"breathe"}}]}}],
+              "actions":[{{"name":"death","mode":"extend","variants":[{{"name":"death_c","clip":"fall"}}]}},{{"name":"idle","variants":[{{"name":"idle_own","clip":"breathe"}}]}}],
               "mesh":{{"texture":{},"bones":[{{"name":"root"}},{{"name":"chest"}}],"clips":[{{"name":"wave"}},{{"name":"fall"}},{{"name":"breathe"}}],
               "slots":[{{"name":"weapon","order":9,"optional":true,"default":"rifle","options":[{{"name":"rifle","mesh":{},"clip_sets":[{}]}}]}},
                        {{"name":"body","order":0,"default":"body","options":[{{"name":"body","parts":["body"]}}]}}]}}}}"#,
-            r("assets/rigs/humanoid.json", SKELETON),
-            r("assets/anims/locomotion.json", LOCOMOTION),
+            r("assets/rigs/humanoid.skeleton", SKELETON),
+            r("assets/anims/locomotion.clips", LOCOMOTION),
             r("assets/tex/hero.png", TEXTURE),
             r("assets/meshes/rifle.json", RIFLE),
-            r("assets/anims/rifle.json", RIFLE_SET)
+            r("assets/anims/rifle.clips", RIFLE_SET)
         ),
     );
     write(&root, "debug/scenes/yard.scene", "name yard\nmesh assets/meshes/hero.json\n");
@@ -98,19 +94,19 @@ fn a_texture_lists_the_meshes_that_use_it_and_a_mesh_lists_its_references() {
     assert_eq!(texture_users, vec![("assets/meshes/hero.json".to_owned(), "texture".to_owned())]);
     let hero_refs: Vec<(String, Option<String>)> = index.uses("assets/meshes/hero.json", 1, false).expect("uses").into_iter().map(|l| (l.field, l.resolved)).collect();
     for (field, target) in [
-        ("skeleton", "assets/rigs/humanoid.json"),
-        ("clip_sets[0]", "assets/anims/locomotion.json"),
+        ("skeleton", "assets/rigs/humanoid.skeleton"),
+        ("clip_sets[0]", "assets/anims/locomotion.clips"),
         ("texture", "assets/tex/hero.png"),
         ("slots[weapon].options[rifle].mesh", "assets/meshes/rifle.json"),
-        ("slots[weapon].options[rifle].clip_sets[0]", "assets/anims/rifle.json"),
+        ("slots[weapon].options[rifle].clip_sets[0]", "assets/anims/rifle.clips"),
     ] {
         assert!(hero_refs.contains(&(field.to_owned(), Some(target.to_owned()))), "{field} -> {target} in {hero_refs:?}");
     }
     // Two steps out, the skeleton is used by the hero through the clip sets and the clips.
-    let far: Vec<(String, usize)> = index.used_by("assets/rigs/humanoid.json", 3, false).expect("used by").into_iter().map(|l| (l.from, l.depth)).collect();
+    let far: Vec<(String, usize)> = index.used_by("assets/rigs/humanoid.skeleton", 3, false).expect("used by").into_iter().map(|l| (l.from, l.depth)).collect();
     assert!(far.contains(&("assets/meshes/hero.json".to_owned(), 1)), "{far:?}");
-    assert!(far.contains(&("assets/anims/walk.json".to_owned(), 1)), "{far:?}");
-    assert!(far.contains(&("assets/anims/locomotion.json".to_owned(), 2)), "{far:?}");
+    assert!(far.contains(&("assets/anims/locomotion.clips".to_owned(), 1)), "{far:?}");
+    assert!(far.contains(&("assets/anims/rifle.clips".to_owned(), 1)), "{far:?}");
     assert!(far.contains(&("debug/scenes/yard.scene".to_owned(), 2)), "{far:?}");
     assert!(index.uses("assets/nowhere.png", 1, false).expect_err("unknown").contains("no asset assets/nowhere.png"));
 }
@@ -174,7 +170,7 @@ fn the_path_wins_over_the_key_and_a_lost_key_is_missing_or_ambiguous() {
     assert_eq!((to.as_deref(), how), (Some("assets/tex/hero.png"), Resolution::KeyMismatch { key_at: None }));
     // A key held by the skeleton, at a path that holds another key.
     let (_, how) = index.resolve(&AssetRef::new("assets/tex/hero.png", Some(Key::parse(SKELETON).expect("key"))));
-    assert_eq!(how, Resolution::KeyMismatch { key_at: Some("assets/rigs/humanoid.json".to_owned()) });
+    assert_eq!(how, Resolution::KeyMismatch { key_at: Some("assets/rigs/humanoid.skeleton".to_owned()) });
     assert_eq!(index.resolve(&AssetRef::new("assets/gone.png", Some(other))), (None, Resolution::Missing));
     assert_eq!(index.resolve(&AssetRef::path("assets/gone.png")), (None, Resolution::Missing));
     assert_eq!(index.resolve(&AssetRef::path("assets/tex/hero.png")).1, Resolution::NoKey);
@@ -213,11 +209,11 @@ fn a_sync_records_changed_and_moved_documents_and_prunes_what_nothing_names() {
     let changes = Index::build(&root).sync(false, T1).expect("sync");
     assert!(changes.iter().any(|c| c.line() == format!("moved assets/meshes/rifle.json -> assets/weapons/rifle.json key {RIFLE} (by key)")), "{changes:?}");
     // An unreferenced lost line goes with prune; a referenced one stays.
-    std::fs::remove_file(root.join("assets/anims/death_b.json")).expect("remove");
+    std::fs::remove_file(root.join("assets/anims/rifle.clips")).expect("remove");
     std::fs::remove_file(root.join("debug/scenes/yard.scene")).expect("remove");
     let changes: Vec<String> = Index::build(&root).sync(true, T1).expect("prune").iter().map(genos_assets::registry::Change::line).collect();
     assert!(changes.iter().any(|c| c.starts_with("forgot debug/scenes/yard.scene")), "{changes:?}");
-    assert!(changes.iter().any(|c| c.starts_with("lost assets/anims/death_b.json")), "the clip set still names it: {changes:?}");
+    assert!(changes.iter().any(|c| c.starts_with("lost assets/anims/rifle.clips")), "the hero's slot option still names it: {changes:?}");
 }
 
 #[test]
@@ -234,11 +230,12 @@ fn the_checks_name_a_wrong_kind_a_skeleton_mismatch_and_a_bone_off_the_skeleton(
         &root,
         "assets/meshes/beast.json",
         &format!(
-            r#"{{"format":"genos-mesh-document","version":1,"skeleton":{},"clip_sets":[{},{}],"actions":[{{"name":"roar","variants":[{{"name":"roar","own":"nope"}}]}}],"mesh":{{"texture":{},"bones":[{{"name":"spine"}},{{"name":"tail"}}],"clips":[],"slots":[{{"name":"horns","options":[{{"name":"big","parts":["big"]}}],"default":"small"}}]}}}}"#,
-            r("assets/rigs/creature.json", CREATURE_SKELETON),
-            r("assets/anims/locomotion.json", LOCOMOTION),
-            r("assets/rigs/humanoid.json", SKELETON),
-            r("assets/rigs/humanoid.json", SKELETON)
+            r#"{{"format":"genos-mesh-document","version":1,"skeleton":{},"clip_sets":[{},{}],"actions":[{{"name":"roar","variants":[{{"name":"roar","clip":"nope"}},{{"name":"far","clip":"walk","from":{}}}]}}],"mesh":{{"texture":{},"bones":[{{"name":"spine"}},{{"name":"tail"}}],"clips":[],"slots":[{{"name":"horns","options":[{{"name":"big","parts":["big"]}}],"default":"small"}}]}}}}"#,
+            r("assets/rigs/creature.skeleton", CREATURE_SKELETON),
+            r("assets/anims/locomotion.clips", LOCOMOTION),
+            r("assets/rigs/humanoid.skeleton", SKELETON),
+            r("assets/anims/locomotion.clips", LOCOMOTION),
+            r("assets/rigs/humanoid.skeleton", SKELETON)
         ),
     );
     let found = codes(&Index::build(&root), Some("assets/meshes/beast.json"));
@@ -247,14 +244,15 @@ fn the_checks_name_a_wrong_kind_a_skeleton_mismatch_and_a_bone_off_the_skeleton(
         "ref_wrong_kind assets/meshes/beast.json clip_sets[1]",
         "ref_wrong_kind assets/meshes/beast.json texture",
         "bone_not_in_skeleton assets/meshes/beast.json bones",
-        "own_clip_unknown assets/meshes/beast.json actions[roar].variants[roar].own",
+        "clip_unknown assets/meshes/beast.json actions[roar].variants[roar].clip",
+        "skeleton_mismatch assets/meshes/beast.json actions[roar].variants[far].clip",
         "slot_default_unknown assets/meshes/beast.json slots[horns].default",
     ] {
         assert!(found.contains(&code.to_owned()), "{code} in {found:?}");
     }
-    write(&root, "assets/anims/bad_walk.json", &format!(r#"{{"format":"genos-skin-clip","version":1,"skeleton":{},"duration":1,"tracks":[{{"bone":"wing","keys":[]}}]}}"#, r("assets/rigs/humanoid.json", SKELETON)));
-    let found = codes(&Index::build(&root), Some("assets/anims/bad_walk.json"));
-    assert_eq!(found, vec!["bone_not_in_skeleton assets/anims/bad_walk.json tracks".to_owned()]);
+    write(&root, "assets/anims/bad.clips", &format!(r#"{{"format":"genos-clip-set","version":1,"skeleton":{},"clips":[{{"name":"fly","duration":1,"tracks":[{{"bone":"wing","keys":[]}}]}}],"actions":[{{"name":"soar","variants":[{{"name":"soar","clip":"glide"}}]}}]}}"#, r("assets/rigs/humanoid.skeleton", SKELETON)));
+    let found = codes(&Index::build(&root), Some("assets/anims/bad.clips"));
+    assert_eq!(found, vec!["clip_unknown assets/anims/bad.clips actions[soar].variants[soar].clip".to_owned(), "bone_not_in_skeleton assets/anims/bad.clips clips[fly]".to_owned()]);
 }
 
 #[test]
@@ -264,14 +262,14 @@ fn a_mesh_gets_its_clip_sets_then_its_slot_options_then_its_own_actions() {
     let worn = index.actions("assets/meshes/hero.json", &BTreeMap::new()).expect("actions");
     assert_eq!(worn.active, vec![("body".to_owned(), Some("body".to_owned())), ("weapon".to_owned(), Some("rifle".to_owned()))]);
     let names: Vec<&str> = worn.actions.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["walk", "death", "idle", "reload", "wave"], "shared first, the option's next, own clips not in an action last");
-    let death = &worn.actions[1];
+    assert_eq!(names, ["walk", "idle", "death", "reload", "wave"], "the clip set's ungrouped clips, then its actions; the option's next; own clips not in an action last");
+    let death = &worn.actions[2];
     let variants: Vec<(&str, String)> = death.variants.iter().map(|v| (v.variant.name.as_str(), v.source.label())).collect();
-    assert_eq!(variants, [("death_a", "clip_set:assets/anims/locomotion.json".to_owned()), ("death_b", "clip_set:assets/anims/locomotion.json".to_owned()), ("death_c", "own".to_owned())], "extend adds the own variant");
-    let idle = &worn.actions[2];
+    assert_eq!(variants, [("death_a", "clip_set:assets/anims/locomotion.clips".to_owned()), ("death_b", "clip_set:assets/anims/locomotion.clips".to_owned()), ("death_c", "own".to_owned())], "extend adds the own variant");
+    let idle = &worn.actions[1];
     assert_eq!(idle.variants.len(), 1, "the own idle replaces the shared one");
-    assert_eq!(idle.replaced, vec![Source::ClipSet("assets/anims/locomotion.json".to_owned())]);
-    assert_eq!(worn.actions[3].variants[0].source.label(), "slot:weapon/rifle:assets/anims/rifle.json");
+    assert_eq!(idle.replaced, vec![Source::ClipSet("assets/anims/locomotion.clips".to_owned())]);
+    assert_eq!(worn.actions[3].variants[0].source.label(), "slot:weapon/rifle:assets/anims/rifle.clips");
     let bare = index.actions("assets/meshes/hero.json", &BTreeMap::from([("weapon".to_owned(), "none".to_owned())])).expect("no rifle");
     assert!(!bare.actions.iter().any(|a| a.name == "reload"), "no rifle, no reload");
     assert!(index.actions("assets/meshes/hero.json", &BTreeMap::from([("body".to_owned(), "none".to_owned())])).expect_err("not optional").contains("not optional"));
@@ -312,9 +310,10 @@ fn a_key_is_sixteen_hex_digits_and_a_document_head_takes_one() {
     let replaced = genos_assets::key::set_json_key(&with, &other).expect("replace");
     assert_eq!(genos_assets::key::json_head_key(&replaced).expect("read"), Some(other));
     let root = project("keys");
+    write(&root, "assets/anims/extra.clips", &format!(r#"{{"format":"genos-clip-set","version":1,"skeleton":{},"clips":[]}}"#, r("assets/rigs/humanoid.skeleton", SKELETON)));
     let index = Index::build(&root);
-    let minted = index.ensure_key("assets/anims/death_a.json", false).expect("ensure");
-    assert_eq!(Index::build(&root).key("assets/anims/death_a.json"), Some(&minted), "the key is written into the document");
+    let minted = index.ensure_key("assets/anims/extra.clips", false).expect("ensure");
+    assert_eq!(genos_assets::key::json_head_key(&std::fs::read_to_string(root.join("assets/anims/extra.clips")).expect("read")).expect("key"), Some(minted), "the key is written into the document");
     assert_eq!(index.ensure_key("assets/tex/hero.png", false).expect("kept").as_str(), TEXTURE, "a held key is kept");
     let scene = index.ensure_key("debug/scenes/yard.scene", false).expect("registered");
     let fresh = index.ensure_key("debug/scenes/yard.scene", true).expect("new key");

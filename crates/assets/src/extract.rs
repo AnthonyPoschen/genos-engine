@@ -9,7 +9,7 @@ use std::path::Path;
 
 use genos_json::Value;
 
-use crate::anim::{self, Action, ClipSet, Skeleton, SkinClip};
+use crate::anim::{self, Action, ClipSet, Skeleton};
 use crate::key::{self, Key};
 use crate::reference::{AssetRef, Edge};
 use crate::{holds_own_key, slash, Asset, Kind};
@@ -48,7 +48,6 @@ pub enum Facts {
     Mesh(MeshFacts),
     Skeleton(Skeleton),
     ClipSet(ClipSet),
-    SkinClip(SkinClip),
 }
 
 /// What one asset holds.
@@ -87,10 +86,6 @@ pub fn extract(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracte
             out.edges = c.edges();
             out.facts = Facts::ClipSet(c);
         }),
-        Kind::SkinClip => json(&file).and_then(|v| SkinClip::from_json(&v)).map(|c| {
-            out.edges = vec![Edge::new("skeleton", c.skeleton.clone()).expecting(&[Kind::Skeleton])];
-            out.facts = Facts::SkinClip(c);
-        }),
         Kind::Scene => text(&file).map(|t| out.edges = scene(&t, root, known)),
         Kind::Script => text(&file).map(|t| out.edges = script(&t, &asset.path, known)),
         Kind::Material => text(&file).map(|t| out.edges = material(&t, &asset.path)),
@@ -122,7 +117,7 @@ fn mesh(doc: &Value, out: &mut Extracted) -> Result<(), String> {
     let mut facts = MeshFacts {
         skeleton: doc.get("skeleton").filter(|v| !v.is_null()).map(AssetRef::from_json).transpose().map_err(|e| format!("skeleton: {e}"))?,
         clip_sets: anim::refs_from(doc.get("clip_sets"), "clip_sets")?,
-        actions: anim::actions_from(doc.get("actions"), true)?,
+        actions: anim::actions_from(doc.get("actions"))?,
         ..MeshFacts::default()
     };
     if let Some(skeleton) = &facts.skeleton {
@@ -132,7 +127,7 @@ fn mesh(doc: &Value, out: &mut Extracted) -> Result<(), String> {
         out.edges.push(Edge::new(format!("clip_sets[{i}]"), set.clone()).expecting(&[Kind::ClipSet]));
     }
     for action in &facts.actions {
-        out.edges.extend(action.edges(""));
+        out.edges.extend(action.edges());
     }
     let body = doc.get("mesh").ok_or("a mesh document has a mesh")?;
     if let Some(texture) = body.get("texture").filter(|v| !v.is_null()) {

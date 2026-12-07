@@ -11,9 +11,8 @@ An agent or a person needs to see what the project holds without opening folders
 | `model` | A mesh to place | `.gltf`, `.glb`, `.obj`, `.gcook`, `.gskin` |
 | `mesh` | A mesh-workbench workspace or saved native mesh document | A folder with `project.json` (its files are not listed) or a `genos-mesh-document` `.json` file (not `.history.json`) |
 | `source` | An agent-editable source asset (ADR 0044) | A folder with `asset.gsrc`; its files are not listed |
-| `skeleton` | A skeleton meshes share (ADR 0047) | A `genos-skeleton` `.json` file |
-| `clip_set` | A list of actions for one skeleton | A `genos-clip-set` `.json` file |
-| `skin_clip` | Keys on the bones of one skeleton | A `genos-skin-clip` `.json` file |
+| `skeleton` | A skeleton meshes share (ADR 0047) | `.skeleton` |
+| `clip_set` | Skin clips for one skeleton, with optional actions | `.clips` |
 | `texture` | An image | `.png`, `.jpg`, `.jpeg`, `.gtex` |
 | `material` | A material text file | `.material` |
 | `sound` | A sound | `.wav`, `.ogg` |

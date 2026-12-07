@@ -42,7 +42,7 @@ impl Links {
             key: root.get("key").and_then(Value::as_str).map(Key::parse).transpose()?,
             skeleton: root.get("skeleton").filter(|v| !v.is_null()).map(AssetRef::from_json).transpose().map_err(|e| format!("skeleton: {e}"))?,
             clip_sets: anim::refs_from(root.get("clip_sets"), "clip_sets")?,
-            actions: anim::actions_from(root.get("actions"), true)?,
+            actions: anim::actions_from(root.get("actions"))?,
             texture_key: None,
         })
     }
@@ -91,8 +91,8 @@ impl Mesh {
         out.extend(self.links.clip_sets.iter_mut());
         for action in &mut self.links.actions {
             for variant in &mut action.variants {
-                if let anim::ClipSource::File(r) = &mut variant.clip {
-                    out.push(r);
+                if let anim::ClipSource::External { from, .. } = &mut variant.clip {
+                    out.push(from);
                 }
             }
         }
@@ -168,9 +168,9 @@ pub(crate) fn command(mesh: &mut Mesh, command: &Value) -> Result<Value, String>
             if let Value::Object(pairs) = &mut fields {
                 pairs.retain(|(k, _)| k != "command");
             }
-            let action = Action::from_json(&fields, true)?;
+            let action = Action::from_json(&fields)?;
             for variant in &action.variants {
-                if let anim::ClipSource::Own(clip) = &variant.clip {
+                if let anim::ClipSource::Local(clip) = &variant.clip {
                     if !mesh.clips().iter().any(|c| &c.name == clip) {
                         return Err(format!("variant {}: this document has no clip named {clip}", variant.name));
                     }

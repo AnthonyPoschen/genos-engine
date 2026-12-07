@@ -123,7 +123,7 @@ fn stamp(file: &Path) -> Option<Stamp> {
 /// Whether the kind's references depend only on its own bytes (not on the
 /// list of known paths), so a cached read stays right.
 fn cacheable(kind: Kind) -> bool {
-    matches!(kind, Kind::Mesh | Kind::Model | Kind::Skeleton | Kind::ClipSet | Kind::SkinClip)
+    matches!(kind, Kind::Mesh | Kind::Model | Kind::Skeleton | Kind::ClipSet)
 }
 
 fn extract_cached(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracted {
@@ -539,26 +539,15 @@ impl Index {
         match facts {
             Facts::Mesh(mesh) => self.mesh_findings(asset, mesh, out),
             Facts::ClipSet(set) => {
-                let skeleton = self.resolved_path(&set.skeleton);
-                for action in &set.actions {
-                    for variant in &action.variants {
-                        if let anim::ClipSource::File(clip) = &variant.clip {
-                            if let Some(Facts::SkinClip(c)) = self.facts(clip) {
-                                let theirs = self.resolved_path(&c.skeleton);
-                                if theirs != skeleton {
-                                    out.push(finding("skeleton_mismatch", Severity::Error, asset, Some(format!("actions[{}].variants[{}].clip", action.name, variant.name)), format!("{} is keyed for {}; this clip set is for {}", clip.path, theirs.as_deref().unwrap_or("?"), skeleton.as_deref().unwrap_or("?"))));
-                                }
-                            }
+                if let Some(skeleton) = self.skeleton_of(&set.skeleton) {
+                    for clip in &set.clips {
+                        for bone in clip.bones.iter().filter(|b| !skeleton.has_bone(b)) {
+                            out.push(finding("bone_not_in_skeleton", Severity::Error, asset, Some(format!("clips[{}]", clip.name)), format!("bone {bone} is not on {}", set.skeleton.path)));
                         }
                     }
                 }
-            }
-            Facts::SkinClip(clip) => {
-                if let Some(skeleton) = self.skeleton_of(&clip.skeleton) {
-                    for bone in clip.bones.iter().filter(|b| !skeleton.has_bone(b)) {
-                        out.push(finding("bone_not_in_skeleton", Severity::Error, asset, Some("tracks".into()), format!("bone {bone} is not on {}", clip.skeleton.path)));
-                    }
-                }
+                let skeleton = self.resolved_path(&set.skeleton);
+                self.variant_findings(asset, &set.actions, &set.clip_names(), skeleton.as_deref(), out);
             }
             Facts::Skeleton(_) | Facts::None => {}
         }
@@ -595,11 +584,31 @@ impl Index {
                 out.push(finding("bone_not_in_skeleton", Severity::Error, asset, Some("bones".into()), format!("bone {bone} is not on the skeleton")));
             }
         }
-        for action in &mesh.actions {
+        self.variant_findings(asset, &mesh.actions, &mesh.clips, skeleton_path.as_deref(), out);
+    }
+
+    /// Each variant names a clip that exists: in this document (`local`), or
+    /// in the clip set `from` names, which must be on the same skeleton.
+    fn variant_findings(&self, asset: &str, actions: &[anim::Action], local: &[String], skeleton: Option<&str>, out: &mut Vec<Finding>) {
+        for action in actions {
             for variant in &action.variants {
-                if let anim::ClipSource::Own(clip) = &variant.clip {
-                    if !mesh.clips.contains(clip) {
-                        out.push(finding("own_clip_unknown", Severity::Error, asset, Some(format!("actions[{}].variants[{}].own", action.name, variant.name)), format!("this mesh has no clip named {clip}")));
+                let field = Some(format!("actions[{}].variants[{}].clip", action.name, variant.name));
+                match &variant.clip {
+                    anim::ClipSource::Local(clip) => {
+                        if !local.contains(clip) {
+                            out.push(finding("clip_unknown", Severity::Error, asset, field, format!("this document has no clip named {clip}")));
+                        }
+                    }
+                    anim::ClipSource::External { from, clip } => {
+                        if let Some(Facts::ClipSet(set)) = self.facts(from) {
+                            if !set.clips.iter().any(|c| &c.name == clip) {
+                                out.push(finding("clip_unknown", Severity::Error, asset, field.clone(), format!("{} has no clip named {clip}", from.path)));
+                            }
+                            let theirs = self.resolved_path(&set.skeleton);
+                            if skeleton.is_some() && theirs.as_deref() != skeleton {
+                                out.push(finding("skeleton_mismatch", Severity::Error, asset, field, format!("{} is for {}; this document is for {}", from.path, theirs.as_deref().unwrap_or("?"), skeleton.unwrap_or("?"))));
+                            }
+                        }
                     }
                 }
             }
@@ -620,7 +629,7 @@ impl Index {
         if let Some(unknown) = choices.keys().find(|slot| !mesh.slots.iter().any(|s| &s.name == *slot)) {
             return Err(format!("{path} has no slot {unknown}"));
         }
-        let set_actions = |reference: &AssetRef| if let Some(Facts::ClipSet(c)) = self.facts(reference) { c.actions.clone() } else { Vec::new() };
+        let set_actions = |reference: &AssetRef| if let Some(Facts::ClipSet(c)) = self.facts(reference) { anim::clip_layer(&c.clip_names(), &c.actions) } else { Vec::new() };
         let mut layers: Vec<(Source, Vec<anim::Action>)> = Vec::new();
         for set in &mesh.clip_sets {
             layers.push((Source::ClipSet(self.resolved_path(set).unwrap_or_else(|| set.path.clone())), set_actions(set)));
@@ -644,7 +653,7 @@ impl Index {
             }
             active.push((slot.name.clone(), chosen));
         }
-        layers.push((Source::Own, anim::own_layer(&mesh.clips, &mesh.actions)));
+        layers.push((Source::Own, anim::clip_layer(&mesh.clips, &mesh.actions)));
         Ok(MeshActions { actions: anim::resolve(&layers), active })
     }
 

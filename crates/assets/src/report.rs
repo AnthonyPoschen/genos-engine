@@ -79,8 +79,8 @@ fn action(a: &ResolvedAction) -> Value {
         .iter()
         .map(|v| {
             let clip = match &v.variant.clip {
-                crate::anim::ClipSource::File(r) => object([("clip", r.to_json())]),
-                crate::anim::ClipSource::Own(name) => object([("own", string(name.clone()))]),
+                crate::anim::ClipSource::Local(name) => object([("clip", string(name.clone())), ("from", Value::Null)]),
+                crate::anim::ClipSource::External { from, clip } => object([("clip", string(clip.clone())), ("from", from.to_json())]),
             };
             object([
                 ("name", string(v.variant.name.clone())),

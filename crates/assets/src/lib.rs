@@ -51,23 +51,20 @@ pub enum Kind {
     Sound,
     /// A Rhai script.
     Script,
-    /// A skeleton shared by meshes (`genos-skeleton`).
+    /// A skeleton shared by meshes (`.skeleton`).
     Skeleton,
-    /// A list of actions for one skeleton (`genos-clip-set`).
+    /// Skin clips for one skeleton, with optional actions (`.clips`).
     ClipSet,
-    /// Keys on the bones of one skeleton (`genos-skin-clip`).
-    SkinClip,
 }
 
 impl Kind {
     /// Every kind, in the order the list groups them.
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Model,
         Kind::Mesh,
         Kind::Source,
         Kind::Skeleton,
         Kind::ClipSet,
-        Kind::SkinClip,
         Kind::Texture,
         Kind::Material,
         Kind::Sound,
@@ -89,7 +86,6 @@ impl Kind {
             Kind::Script => "script",
             Kind::Skeleton => "skeleton",
             Kind::ClipSet => "clip_set",
-            Kind::SkinClip => "skin_clip",
         }
     }
 
@@ -117,6 +113,8 @@ impl Kind {
             "png" | "jpg" | "jpeg" | "gtex" => Some(Kind::Texture),
             "material" => Some(Kind::Material),
             "json" => json_kind(path),
+            "skeleton" => Some(Kind::Skeleton),
+            "clips" => Some(Kind::ClipSet),
             "wav" | "ogg" => Some(Kind::Sound),
             SCENE => Some(Kind::Scene),
             "rhai" => Some(Kind::Script),
@@ -279,24 +277,15 @@ impl Library {
     }
 }
 
-/// The format a JSON document this engine writes names in its head: a saved
-/// native `genos-mesh-document` (not a `.history.json`), a skeleton, a clip
-/// set, or a skin clip.
+/// Whether a `.json` file is a saved native `genos-mesh-document` (not a
+/// `.history.json`), from the format its head names.
 fn json_kind(path: &Path) -> Option<Kind> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if name.to_ascii_lowercase().ends_with(".history.json") {
         return None;
     }
     let head: String = key::head_text(path).ok()?.chars().filter(|c| !c.is_whitespace()).collect();
-    [
-        ("genos-mesh-document", Kind::Mesh),
-        (anim::SKELETON_FORMAT, Kind::Skeleton),
-        (anim::CLIP_SET_FORMAT, Kind::ClipSet),
-        (anim::SKIN_CLIP_FORMAT, Kind::SkinClip),
-    ]
-    .into_iter()
-    .find(|(format, _)| head.contains(&format!("\"format\":\"{format}\"")))
-    .map(|(_, kind)| kind)
+    head.contains("\"format\":\"genos-mesh-document\"").then_some(Kind::Mesh)
 }
 
 /// Whether `path` is a saved native `genos-mesh-document`.
@@ -307,7 +296,7 @@ fn is_mesh_document(path: &Path) -> bool {
 /// Whether the kind is a JSON document that keeps its key in its own `"key"` field.
 #[must_use]
 pub fn holds_own_key(kind: Kind, path: &Path) -> bool {
-    matches!(kind, Kind::Mesh | Kind::Skeleton | Kind::ClipSet | Kind::SkinClip) && path.is_file()
+    matches!(kind, Kind::Mesh | Kind::Skeleton | Kind::ClipSet) && path.is_file()
 }
 
 /// Include saved native mesh documents from `genos-debug/` without pulling

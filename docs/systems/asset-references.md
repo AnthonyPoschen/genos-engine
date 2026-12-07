@@ -23,9 +23,9 @@ An agent or a person can see, for each asset, the assets it uses and the assets 
   - `key.rs`: the asset key and the `"key"` field of a JSON document.
   - `registry.rs`: `asset-registry.jsonl`, `sync` (add, change, move by key or content, lost, prune), `content_hash` (a Git LFS pointer hashes as its object), `timestamp`.
   - `reference.rs`: `AssetRef` (path and key) and `Edge` (a reference with its field and the kinds it takes).
-  - `extract.rs`: the reference function per kind: mesh document, skeleton, skin clip, clip set, scene, script (weak), text material, glTF.
+  - `extract.rs`: the reference function per kind: mesh document, skeleton, clip set, scene, script (weak), text material, glTF.
   - `index.rs`: `Index::build`, `resolve`, `uses`, `used_by`, `reach`, `check`, `actions`, `ensure_key`, `sync`, `forget`, `fix`.
-  - `anim.rs`: `Skeleton`, `SkinClip`, `ClipSet`, `Action`, `Variant`, `resolve`, `own_layer`, `pick`.
+  - `anim.rs`: `Skeleton`, `ClipSet`, `ClipInfo`, `Action`, `Variant`, `ClipSource`, `resolve`, `clip_layer`, `pick`.
   - `report.rs`: the JSON replies and text lines the MCP commands and the CLI share.
   - `bin/genos-assets.rs`: `refs`, `check`, `actions`, `key`, `sync`, `forget`.
 - `crates/meshkernel`: `layers.rs` (`Slot`, `SlotOption`, `Target`), `links.rs` (`Links`: key, skeleton, clip sets, own actions, texture key; `repair_refs`; the link commands), `save.rs` (the saved form).
@@ -37,10 +37,9 @@ An agent or a person can see, for each asset, the assets it uses and the assets 
 
 | Document | Fields |
 |---|---|
-| `genos-skeleton` | `key`, `bones` [`name`, `parent`, `position`, `tail`] |
-| `genos-skin-clip` | `key`, `skeleton`, `duration`, `tracks` [`bone`, `keys`] |
-| `genos-clip-set` | `key`, `skeleton`, `actions` [`name`, `mode`, `variants` [`name`, `clip`, `weight`, `tags`]] |
-| `genos-mesh-document` | top level: `key`, `skeleton`, `clip_sets`, `actions` (variants take `clip` or `own`); `mesh.texture`: a reference or a path; `mesh.slots` [`name`, `order`, `optional`, `default`, `options` [`name`, `parts` \| `mesh` \| `material`, `clip_sets`]] |
+| `.skeleton` (`genos-skeleton`) | `key`, `bones` [`name`, `parent`, `position`, `tail`] |
+| `.clips` (`genos-clip-set`) | `key`, `skeleton`, `clips` [`name`, `duration`, `tracks` [`bone`, `keys`]], `actions` [`name`, `mode`, `variants` [`name`, `clip`, `from`, `weight`, `tags`]] |
+| mesh document `.json` (`genos-mesh-document`) | top level: `key`, `skeleton`, `clip_sets`, `actions` (as in a clip set; `clip` names an own clip); `mesh.texture`: a reference or a path; `mesh.slots` [`name`, `order`, `optional`, `default`, `options` [`name`, `parts` \| `mesh` \| `material`, `clip_sets`]] |
 | `asset-registry.jsonl` | line 1 `{"format":"genos-asset-registry","version":1}`; then one line per asset under `assets/` and `debug/scenes/`, sorted by path: `key`, `path`, `sha256`, `bytes`, `created`, `updated` |
 
 A reference in JSON is `{"path", "key"}`. A plain string is a path with no key.
@@ -69,8 +68,8 @@ A reference in JSON is `{"path", "key"}`. A plain string is a path with no key.
 | A file moved and changed, or was deleted | `asset_lost`: key, last path, hash, size, last change, and the `git log --name-status -M` command; `genos-assets forget` for a deletion |
 | An asset with no registry line | `asset_unregistered` (note); `genos-assets sync` |
 | The registry file does not parse | `registry_unreadable` |
-| A mesh, its clip sets and their skin clips are on different skeletons | `skeleton_mismatch`, `bone_not_in_skeleton`, `clip_sets_no_skeleton` |
-| An own variant names a clip the mesh does not have | `own_clip_unknown` (the `set_action` command refuses it too) |
+| A mesh, its clip sets, and the clip sets their variants name are on different skeletons | `skeleton_mismatch`, `bone_not_in_skeleton`, `clip_sets_no_skeleton` |
+| A variant names a clip its document or its `from` clip set does not have | `clip_unknown` (the `set_action` command refuses an unknown own clip too) |
 | A slot default that is not an option | `slot_default_unknown`, `slot_no_default` |
 | A document that does not parse, or a Git LFS pointer | `asset_unreadable`, `asset_not_pulled` (note) |
 | Which actions a mesh plays, and from where | `editor_asset_actions`, `genos-assets actions`: each variant's source and each action's `replaced` |
@@ -87,12 +86,12 @@ Tunables: `depth` and `weak` on `editor_asset_refs`; `notes` on `editor_asset_ch
 - Authority: the server.
 - Prediction / rollback: the owning client predicts the variant with the same seed.
 - Determinism: the same seed, action, and tags give the same variant.
-- Headless server: the index, the skeletons, and the skin clips. No textures.
+- Headless server: the index, the skeletons, and the clip sets. No textures.
 
 ## Limits
 
 - The soldier (`assets/meshes/soldier.json`) still holds its 21 bones and 11 clips. Moving them into a shared skeleton and a clip set rewrites a 135 MB Git LFS object, so it is its own change.
-- The runtime does not play a skin clip document or a clip set yet. `crates/scene` animation reads glTF skins; `editor_asset_actions` is the resolution a later runtime change plays.
+- The runtime does not play a clip set yet. `crates/scene` animation reads glTF skins; `editor_asset_actions` is the resolution a later runtime change plays.
 - The mesh viewer draws part options only. A mesh or material option is listed in the slot drawer and not drawn.
 - A scene, a text material, a glTF and a script name paths only, so a moved file they name is `ref_missing` until the path is edited.
 - The index runs the Inspector's parse on the frame thread. A background index is a later change.

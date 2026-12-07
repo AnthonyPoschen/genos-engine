@@ -309,15 +309,15 @@ A path plus an asset key, with the field that holds it. The path is primary. The
 _Avoid_: Link, dependency
 
 **Skeleton**:
-A `genos-skeleton` document: bones and a bind pose that meshes share. A mesh names one.
+A `.skeleton` document: bones and a bind pose that meshes share. A mesh names one.
 _Avoid_: Rig file, armature asset
 
 **Skin clip**:
-Keys on the bones of one skeleton, in a `genos-skin-clip` document or inside a mesh document. It is not the PCM clip.
+Keys on the bones of one skeleton, in a clip set or inside a mesh document. It is not the PCM clip.
 _Avoid_: Animation clip, when the PCM clip could be meant
 
 **Clip set**:
-A list of actions for one skeleton. A mesh opts in to a clip set.
+A `.clips` document: an array of skin clips for one skeleton, with optional actions that group them into variants. A mesh opts in to a clip set.
 _Avoid_: Animation library, anim pack
 
 **Action**:

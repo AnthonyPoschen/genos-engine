@@ -42,7 +42,7 @@ fn a_slot_holds_part_mesh_and_material_options_and_saves_them() {
     let set = run(
         &mut docs,
         r#"{"command":"set_slot","name":"weapon","order":9,"optional":true,"default":"rifle","options":[
-            {"name":"rifle","mesh":{"path":"assets/meshes/rifle.json","key":"aaaaaaaaaaaaaaa6"},"clip_sets":[{"path":"assets/anims/rifle.json"}]},
+            {"name":"rifle","mesh":{"path":"assets/meshes/rifle.json","key":"aaaaaaaaaaaaaaa6"},"clip_sets":[{"path":"assets/anims/rifle.clips"}]},
             {"name":"fists","parts":["body"]},
             {"name":"camo","material":{"path":"assets/materials/camo.material"}}]}"#,
     );
@@ -77,10 +77,10 @@ fn the_skeleton_clip_sets_and_own_actions_save_and_a_save_gives_a_key() {
     let mut docs = hero();
     assert!(run(&mut docs, r#"{"command":"add_bone","name":"root","position":[0,0,0]}"#).is_ok());
     assert!(run(&mut docs, r#"{"command":"set_clip","name":"fall","duration":1,"tracks":[{"bone":"root","keys":[{"time":0,"rotation":[0,0,0]}]}]}"#).is_ok());
-    assert!(run(&mut docs, r#"{"command":"set_skeleton","skeleton":{"path":"assets/rigs/humanoid.json","key":"aaaaaaaaaaaaaaa1"}}"#).is_ok());
-    assert!(run(&mut docs, r#"{"command":"set_clip_sets","clip_sets":[{"path":"assets/anims/locomotion.json"}]}"#).is_ok());
-    assert!(run(&mut docs, r#"{"command":"set_action","name":"death","mode":"extend","variants":[{"name":"death_c","own":"fall","weight":2,"tags":["front"]}]}"#).is_ok());
-    assert!(run(&mut docs, r#"{"command":"set_action","name":"x","variants":[{"name":"x","own":"nope"}]}"#).is_err_and(|e| e.contains("no clip named nope")));
+    assert!(run(&mut docs, r#"{"command":"set_skeleton","skeleton":{"path":"assets/rigs/humanoid.skeleton","key":"aaaaaaaaaaaaaaa1"}}"#).is_ok());
+    assert!(run(&mut docs, r#"{"command":"set_clip_sets","clip_sets":[{"path":"assets/anims/locomotion.clips"}]}"#).is_ok());
+    assert!(run(&mut docs, r#"{"command":"set_action","name":"death","mode":"extend","variants":[{"name":"death_c","clip":"fall","weight":2,"tags":["front"]}]}"#).is_ok());
+    assert!(run(&mut docs, r#"{"command":"set_action","name":"x","variants":[{"name":"x","clip":"nope"}]}"#).is_err_and(|e| e.contains("no clip named nope")));
     let links = run(&mut docs, r#"{"command":"links"}"#).unwrap_or(Value::Null);
     assert!(links.get("key").is_some_and(Value::is_null), "no key before the first save");
     let revision = docs.revision("hero");
@@ -88,7 +88,7 @@ fn the_skeleton_clip_sets_and_own_actions_save_and_a_save_gives_a_key() {
     let back = saved_to(&mut docs, &file);
     assert!(back.links.key.is_some(), "the save gave the file a key");
     assert_eq!(docs.revision("hero"), revision, "the save is not an edit"); 
-    assert_eq!(back.links.skeleton.as_ref().map(|r| r.path.as_str()), Some("assets/rigs/humanoid.json"));
+    assert_eq!(back.links.skeleton.as_ref().map(|r| r.path.as_str()), Some("assets/rigs/humanoid.skeleton"));
     assert_eq!(back.links.clip_sets.len(), 1);
     assert_eq!(back.links.actions.first().map(|a| (a.name.as_str(), a.variants[0].weight)), Some(("death", 2.0)));
     let key = back.links.key.clone();
@@ -106,7 +106,7 @@ fn a_reference_whose_file_moved_is_followed_by_its_key() {
         let _ = std::fs::create_dir_all(file.parent().unwrap_or(&root));
         let _ = std::fs::write(file, text);
     };
-    write("assets/rigs/moved/humanoid.json", r#"{"format":"genos-skeleton","version":1,"key":"aaaaaaaaaaaaaaa1","bones":[]}"#);
+    write("assets/rigs/moved/humanoid.skeleton", r#"{"format":"genos-skeleton","version":1,"key":"aaaaaaaaaaaaaaa1","bones":[]}"#);
     write("assets/tex/new/hero.png", "hero");
     let sha = genos_assets::registry::content_hash(&root.join("assets/tex/new/hero.png")).map_or_else(|_| String::new(), |(h, _)| h);
     // The registry still has the texture at its old path; its content hash finds it.
@@ -115,12 +115,12 @@ fn a_reference_whose_file_moved_is_followed_by_its_key() {
         &format!("{{\"format\":\"genos-asset-registry\",\"version\":1}}\n{{\"key\":\"aaaaaaaaaaaaaaa2\",\"path\":\"assets/tex/hero.png\",\"sha256\":\"{sha}\",\"bytes\":4,\"created\":\"2026-12-08T00:00:00Z\",\"updated\":\"2026-12-08T00:00:00Z\"}}\n"),
     );
     let mut mesh = Mesh::new();
-    mesh.links.skeleton = Some(genos_assets::AssetRef::new("assets/rigs/humanoid.json", genos_assets::Key::parse("aaaaaaaaaaaaaaa1").ok()));
+    mesh.links.skeleton = Some(genos_assets::AssetRef::new("assets/rigs/humanoid.skeleton", genos_assets::Key::parse("aaaaaaaaaaaaaaa1").ok()));
     mesh.texture = Some("assets/tex/hero.png".into());
     mesh.links.texture_key = genos_assets::Key::parse("aaaaaaaaaaaaaaa2").ok();
     let moved = mesh.repair_refs(&root);
-    assert_eq!(moved, vec!["assets/rigs/humanoid.json -> assets/rigs/moved/humanoid.json".to_owned(), "assets/tex/hero.png -> assets/tex/new/hero.png".to_owned()]);
-    assert_eq!(mesh.links.skeleton.as_ref().map(|r| r.path.as_str()), Some("assets/rigs/moved/humanoid.json"));
+    assert_eq!(moved, vec!["assets/rigs/humanoid.skeleton -> assets/rigs/moved/humanoid.skeleton".to_owned(), "assets/tex/hero.png -> assets/tex/new/hero.png".to_owned()]);
+    assert_eq!(mesh.links.skeleton.as_ref().map(|r| r.path.as_str()), Some("assets/rigs/moved/humanoid.skeleton"));
     assert_eq!(mesh.texture.as_deref(), Some("assets/tex/new/hero.png"));
     let text = mesh.save_text();
     assert!(text.contains(r#""texture":{"path":"assets/tex/new/hero.png","key":"aaaaaaaaaaaaaaa2"}"#), "the texture saves with its key");

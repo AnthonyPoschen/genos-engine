@@ -1,11 +1,12 @@
-//! Shared skeletons, skin clips, clip sets, actions and variants (ADR 0047).
+//! Shared skeletons, clip sets, actions and variants (ADR 0047).
 //!
-//! A skeleton (`genos-skeleton`) is its own document. A skin clip
-//! (`genos-skin-clip`) and a clip set (`genos-clip-set`) each name the
-//! skeleton they are keyed for. A mesh opts in to clip sets; its actions are
-//! the clip sets' actions, then the active slot options' clip sets, then its
-//! own clips and actions, in that order ([`resolve`]). A game plays an exact
-//! variant or asks [`pick`] for one with a seed.
+//! A skeleton (`.skeleton`, `genos-skeleton`) is its own document. A clip set
+//! (`.clips`, `genos-clip-set`) names the skeleton it is keyed for and holds
+//! an array of skin clips, with optional actions that group them into
+//! variants. A mesh opts in to clip sets; its actions are the clip sets'
+//! actions, then the active slot options' clip sets, then its own clips and
+//! actions, in that order ([`resolve`]). A game plays an exact variant or asks
+//! [`pick`] for one with a seed.
 
 use genos_json::{array, float, object, string, Value};
 
@@ -14,17 +15,27 @@ use crate::reference::{AssetRef, Edge};
 use crate::Kind;
 
 pub const SKELETON_FORMAT: &str = "genos-skeleton";
-pub const SKIN_CLIP_FORMAT: &str = "genos-skin-clip";
 pub const CLIP_SET_FORMAT: &str = "genos-clip-set";
 pub const VERSION: i64 = 1;
 
 /// Where a variant's keys are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipSource {
-    /// A skin clip document.
-    File(AssetRef),
-    /// A clip inside the mesh document, by name. Only a mesh's own actions use this.
-    Own(String),
+    /// A clip of the same document, by name: a clip set's clip, or a mesh
+    /// document's own clip.
+    Local(String),
+    /// A clip of another clip set, by name.
+    External { from: AssetRef, clip: String },
+}
+
+impl ClipSource {
+    /// The clip's name.
+    #[must_use]
+    pub fn clip(&self) -> &str {
+        match self {
+            ClipSource::Local(clip) | ClipSource::External { clip, .. } => clip,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -95,13 +106,14 @@ fn known_fields(value: &Value, what: &str, known: &[&str]) -> Result<(), String>
 impl Variant {
     #[must_use]
     pub fn to_json(&self) -> Value {
-        let clip = match &self.clip {
-            ClipSource::File(r) => ("clip", r.to_json()),
-            ClipSource::Own(name) => ("own", string(name.clone())),
+        let from = match &self.clip {
+            ClipSource::Local(_) => Value::Null,
+            ClipSource::External { from, .. } => from.to_json(),
         };
         object([
             ("name", string(self.name.clone())),
-            clip,
+            ("clip", string(self.clip.clip())),
+            ("from", from),
             ("weight", float(self.weight)),
             ("tags", array(self.tags.iter().cloned().map(string).collect())),
         ])
@@ -109,14 +121,13 @@ impl Variant {
 
     /// # Errors
     /// A field is missing or wrong; the error names it.
-    pub fn from_json(value: &Value, own_allowed: bool) -> Result<Variant, String> {
-        known_fields(value, "a variant", &["name", "clip", "own", "weight", "tags"])?;
+    pub fn from_json(value: &Value) -> Result<Variant, String> {
+        known_fields(value, "a variant", &["name", "clip", "from", "weight", "tags"])?;
         let name = name_of(value, "a variant")?;
-        let clip = match (value.get("clip"), value.get("own")) {
-            (Some(c), None) => ClipSource::File(AssetRef::from_json(c)?),
-            (None, Some(o)) if own_allowed => ClipSource::Own(o.as_str().ok_or("own names a clip of this mesh")?.to_owned()),
-            (None, Some(_)) => return Err(format!("variant {name}: own names a clip inside a mesh; a clip set names a skin clip with clip")),
-            (Some(_), Some(_)) | (None, None) => return Err(format!("variant {name} needs clip (a skin clip reference) or own (a clip of this mesh), not both")),
+        let clip_name = value.get("clip").and_then(Value::as_str).filter(|c| !c.is_empty()).ok_or_else(|| format!("variant {name} needs clip: the name of a clip in this document, or in the clip set from names"))?.to_owned();
+        let clip = match value.get("from").filter(|v| !v.is_null()) {
+            None => ClipSource::Local(clip_name),
+            Some(from) => ClipSource::External { from: AssetRef::from_json(from).map_err(|e| format!("variant {name} from: {e}"))?, clip: clip_name },
         };
         let weight = match value.get("weight") {
             None => 1.0,
@@ -141,7 +152,7 @@ impl Action {
 
     /// # Errors
     /// A field is missing or wrong, the action has no variants, or two variants share a name.
-    pub fn from_json(value: &Value, own_allowed: bool) -> Result<Action, String> {
+    pub fn from_json(value: &Value) -> Result<Action, String> {
         known_fields(value, "an action", &["name", "mode", "variants"])?;
         let name = name_of(value, "an action")?;
         let mode = match value.get("mode").and_then(Value::as_str) {
@@ -154,7 +165,7 @@ impl Action {
             .and_then(Value::as_array)
             .ok_or_else(|| format!("action {name} needs variants: a list"))?
             .iter()
-            .map(|v| Variant::from_json(v, own_allowed).map_err(|e| format!("action {name}: {e}")))
+            .map(|v| Variant::from_json(v).map_err(|e| format!("action {name}: {e}")))
             .collect::<Result<Vec<_>, _>>()?;
         if variants.is_empty() {
             return Err(format!("action {name} has no variants"));
@@ -167,14 +178,14 @@ impl Action {
         Ok(Action { name, mode, variants })
     }
 
-    /// The skin clip references this action holds, with their fields.
+    /// The other clip sets this action's variants name, with their fields.
     #[must_use]
-    pub fn edges(&self, prefix: &str) -> Vec<Edge> {
+    pub fn edges(&self) -> Vec<Edge> {
         self.variants
             .iter()
             .filter_map(|v| match &v.clip {
-                ClipSource::File(r) => Some(Edge::new(format!("{prefix}actions[{}].variants[{}].clip", self.name, v.name), r.clone()).expecting(&[Kind::SkinClip])),
-                ClipSource::Own(_) => None,
+                ClipSource::External { from, .. } => Some(Edge::new(format!("actions[{}].variants[{}].from", self.name, v.name), from.clone()).expecting(&[Kind::ClipSet])),
+                ClipSource::Local(_) => None,
             })
             .collect()
     }
@@ -184,11 +195,11 @@ impl Action {
 ///
 /// # Errors
 /// An action is wrong, or two share a name.
-pub fn actions_from(value: Option<&Value>, own_allowed: bool) -> Result<Vec<Action>, String> {
+pub fn actions_from(value: Option<&Value>) -> Result<Vec<Action>, String> {
     let Some(list) = value.filter(|v| !v.is_null()) else {
         return Ok(Vec::new());
     };
-    let actions = list.as_array().ok_or("actions is a list")?.iter().map(|a| Action::from_json(a, own_allowed)).collect::<Result<Vec<_>, _>>()?;
+    let actions = list.as_array().ok_or("actions is a list")?.iter().map(Action::from_json).collect::<Result<Vec<_>, _>>()?;
     for (i, a) in actions.iter().enumerate() {
         if actions[..i].iter().any(|b| b.name == a.name) {
             return Err(format!("two actions are named {}", a.name));
@@ -294,40 +305,42 @@ impl Skeleton {
     }
 }
 
-/// A skin clip document: keys on the bones of one skeleton. The keys stay as
-/// JSON here; this crate reads only what the references and checks need.
+/// One skin clip of a clip set: keys on the bones of its skeleton. The keys
+/// stay as JSON here; this crate reads only what the references and checks need.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SkinClip {
-    pub key: Option<Key>,
-    pub skeleton: AssetRef,
+pub struct ClipInfo {
+    pub name: String,
     pub duration: f64,
     /// The bones the tracks key.
     pub bones: Vec<String>,
 }
 
-impl SkinClip {
+impl ClipInfo {
+    /// `{name, duration, tracks: [{bone, keys}]}`, the mesh document's clip form.
+    ///
     /// # Errors
-    /// The document is not a skin clip, or a field is wrong.
-    pub fn from_json(value: &Value) -> Result<SkinClip, String> {
-        let key = header(value, SKIN_CLIP_FORMAT)?;
-        let skeleton = AssetRef::from_json(value.get("skeleton").ok_or("a skin clip needs skeleton: a reference")?)?;
-        let duration = value.get("duration").and_then(Value::as_f64).ok_or("a skin clip needs duration: seconds")?;
+    /// A field is missing.
+    pub fn from_json(value: &Value) -> Result<ClipInfo, String> {
+        let name = name_of(value, "a clip")?;
+        let duration = value.get("duration").and_then(Value::as_f64).ok_or_else(|| format!("clip {name} needs duration: seconds"))?;
         let bones = value
             .get("tracks")
             .and_then(Value::as_array)
-            .ok_or("a skin clip needs tracks: a list")?
+            .ok_or_else(|| format!("clip {name} needs tracks: a list"))?
             .iter()
-            .map(|t| t.get("bone").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| "a track needs a bone".to_owned()))
+            .map(|t| t.get("bone").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| format!("clip {name}: a track needs a bone")))
             .collect::<Result<_, _>>()?;
-        Ok(SkinClip { key, skeleton, duration, bones })
+        Ok(ClipInfo { name, duration, bones })
     }
 }
 
-/// A list of actions for one skeleton. A mesh opts in to it.
+/// An array of skin clips for one skeleton, with optional actions that group
+/// them into variants. A mesh opts in to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClipSet {
     pub key: Option<Key>,
     pub skeleton: AssetRef,
+    pub clips: Vec<ClipInfo>,
     pub actions: Vec<Action>,
 }
 
@@ -337,25 +350,25 @@ impl ClipSet {
     pub fn from_json(value: &Value) -> Result<ClipSet, String> {
         let key = header(value, CLIP_SET_FORMAT)?;
         let skeleton = AssetRef::from_json(value.get("skeleton").ok_or("a clip set needs skeleton: a reference")?)?;
-        Ok(ClipSet { key, skeleton, actions: actions_from(value.get("actions"), false)? })
-    }
-
-    #[must_use]
-    pub fn to_json(&self) -> Value {
-        object([
-            ("format", string(CLIP_SET_FORMAT)),
-            ("version", genos_json::int(VERSION)),
-            ("key", key_pair(self.key.as_ref())),
-            ("skeleton", self.skeleton.to_json()),
-            ("actions", array(self.actions.iter().map(Action::to_json).collect())),
-        ])
+        let clips = value.get("clips").and_then(Value::as_array).ok_or("a clip set needs clips: a list")?.iter().map(ClipInfo::from_json).collect::<Result<Vec<_>, _>>()?;
+        for (i, c) in clips.iter().enumerate() {
+            if clips[..i].iter().any(|d| d.name == c.name) {
+                return Err(format!("two clips are named {}", c.name));
+            }
+        }
+        Ok(ClipSet { key, skeleton, clips, actions: actions_from(value.get("actions"))? })
     }
 
     #[must_use]
     pub fn edges(&self) -> Vec<Edge> {
         let mut out = vec![Edge::new("skeleton", self.skeleton.clone()).expecting(&[Kind::Skeleton])];
-        out.extend(self.actions.iter().flat_map(|a| a.edges("")));
+        out.extend(self.actions.iter().flat_map(Action::edges));
         out
+    }
+
+    #[must_use]
+    pub fn clip_names(&self) -> Vec<String> {
+        self.clips.iter().map(|c| c.name.clone()).collect()
     }
 }
 
@@ -430,16 +443,18 @@ pub fn resolve(layers: &[(Source, Vec<Action>)]) -> Vec<ResolvedAction> {
     out
 }
 
-/// A mesh's own clips as actions: one action per clip that no own action names.
+/// A document's clips and actions as one layer: one action of one variant
+/// per clip that no action of the document names, then its actions. A clip
+/// set and a mesh document's own clips follow the same rule.
 #[must_use]
-pub fn own_layer(clip_names: &[String], own_actions: &[Action]) -> Vec<Action> {
-    let grouped = |clip: &str| own_actions.iter().any(|a| a.variants.iter().any(|v| v.clip == ClipSource::Own(clip.to_owned())));
+pub fn clip_layer(clip_names: &[String], actions: &[Action]) -> Vec<Action> {
+    let grouped = |clip: &str| actions.iter().any(|a| a.variants.iter().any(|v| v.clip == ClipSource::Local(clip.to_owned())));
     let mut out: Vec<Action> = clip_names
         .iter()
-        .filter(|c| !grouped(c) && !own_actions.iter().any(|a| &a.name == *c))
-        .map(|c| Action { name: c.clone(), mode: Mode::Replace, variants: vec![Variant { name: c.clone(), clip: ClipSource::Own(c.clone()), weight: 1.0, tags: Vec::new() }] })
+        .filter(|c| !grouped(c) && !actions.iter().any(|a| &a.name == *c))
+        .map(|c| Action { name: c.clone(), mode: Mode::Replace, variants: vec![Variant { name: c.clone(), clip: ClipSource::Local(c.clone()), weight: 1.0, tags: Vec::new() }] })
         .collect();
-    out.extend(own_actions.iter().cloned());
+    out.extend(actions.iter().cloned());
     out
 }
 
