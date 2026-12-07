@@ -34,6 +34,10 @@
   {
    "name": "aim_yaw",
    "default": 0
+  },
+  {
+   "name": "grip",
+   "default": 1
   }
  ],
  "base": {
@@ -220,6 +224,38 @@
      {
       "name": "fire",
       "clip": "fire"
+     }
+    ]
+   }
+  },
+  {
+   "name": "hand_r",
+   "mask": "hand_r",
+   "mode": "override",
+   "weight": "grip",
+   "blend_in": 0.1,
+   "blend_out": 0.2,
+   "graph": {
+    "states": [
+     {
+      "name": "grip",
+      "clip": "grip_rifle_r"
+     }
+    ]
+   }
+  },
+  {
+   "name": "hand_l",
+   "mask": "hand_l",
+   "mode": "override",
+   "weight": "grip",
+   "blend_in": 0.1,
+   "blend_out": 0.2,
+   "graph": {
+    "states": [
+     {
+      "name": "grip",
+      "clip": "foregrip_l"
      }
     ]
    }

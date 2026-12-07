@@ -60,7 +60,8 @@ A clip that plays well alone can still blend badly. These rules make clips that 
 
 ## Hand poses
 
-- One key, on the finger bones only. `grip_rifle_r` closes round the `weapon` socket; `foregrip_l` matches the weapon's `foregrip_l` socket's shape.
+- One key, on the finger bones only. Curl each finger about the axis across its direction and the palm's normal (the palm part's flattest axis, signed toward the thumb); the soldier's `humanoid_hands.clips` were made that way.
+- Play hand layers last. An upper-body layer whose mask includes the fingers sets them to its clip; a grip layer after it puts the grip back. `grip_rifle_r` closes round the `weapon` socket; `foregrip_l` matches the weapon's `foregrip_l` socket's shape.
 - The thumb opposes the fingers on a grip; the trigger finger lies straight along the guard until `fire`.
 - A new weapon needs a hand pose only when its grip shape differs. Off-hand IK moves the hand; it does not shape the fingers.
 

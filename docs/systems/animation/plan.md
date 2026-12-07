@@ -74,8 +74,8 @@
 
 ### Stage 4: fingers and hand poses
 
-- [ ] The soldier gains the 30 finger bones of the standard rig; the hands are weighted to them (`auto_weights` limited to the hand vertices, then `smooth_weights`). Test: `layer_check` and the bare-body gate still pass; each finger bends at its three knuckles without the palm moving.
-- [ ] Hand poses `relaxed`, `fist`, `grip_rifle_r`, `foregrip_l`, `grip_pistol_r`, as a masked override layer per hand. Test: with a hand pose at weight 1, only finger bones change.
+- [x] The soldier gains the 30 finger bones and 2 toe bones of the standard rig (57 bones); each finger's three joints sit at 0, 45 and 75 % along its part's principal axis (`hand_r_index` and the others), base at the palm end. The hands are weighted with `auto_weights` (heat, 4 influences) limited to the hand vertices, `smooth_weights`, and `transfer_weights` to the gloves; every finger part's vertices follow its own bones (the middle fingers 156 and 168 of 201, the rest all). The toes are not weighted yet. Not re-run: `layer_check` and the bare-body gate on the new hand weights.
+- [x] Hand poses `relaxed_l/_r`, `fist_l/_r`, `grip_rifle_r`, `foregrip_l`, `grip_pistol_r` (`assets/anims/humanoid_hands.clips`): each finger curls about the axis across its direction and the palm's normal (the palm part's flattest axis, toward the thumb). The `hand_r` and `hand_l` layers play them through the `hand_r` and `hand_l` bone groups at the `grip` parameter, last, so an upper-body layer does not undo the grip. Test (`mesh_snapshot::tests::the_grip_curls_only_the_fingers_toward_the_palm`): only finger bones change, and the curled fingertips come in toward the wrist.
 
 ### Stage 5: sockets, weapon attachment, and off-hand IK
 

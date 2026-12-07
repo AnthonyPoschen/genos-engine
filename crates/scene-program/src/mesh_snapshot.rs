@@ -906,6 +906,40 @@ mod tests {
     }
 
     #[test]
+    fn the_grip_curls_only_the_fingers_toward_the_palm() {
+        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-soldier-grip";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        let pose = |grip: f32| {
+            anim_params(name, &BTreeMap::from([("grip".to_owned(), grip), ("speed".to_owned(), 0.0)])).expect("params");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            view_pose(name, ANIMATOR_CLIP, 1.0).expect("pose")
+        };
+        let (open_hand, gripped) = (pose(0.0), pose(1.0));
+        let finger = |b: &SnapshotBone| ["thumb_", "index_", "middle_", "ring_", "pinky_"].iter().any(|f| b.name.starts_with(f));
+        for (a, b) in open_hand.bones.iter().zip(&gripped.bones) {
+            if !finger(a) {
+                assert_eq!(a.head, b.head, "{} is not a finger and does not move with the grip", a.name);
+            }
+        }
+        let gap = |pose: &SnapshotPose, tip: &str, palm: &str| {
+            let at = |n: &str| pose.bones.iter().find(|b| b.name == n).expect(n);
+            let t = at(tip).tail.expect("tail");
+            let p = at(palm).head;
+            ((t[0] - p[0]).powi(2) + (t[1] - p[1]).powi(2) + (t[2] - p[2]).powi(2)).sqrt()
+        };
+        for (tip, palm) in [("middle_3_r", "hand_r"), ("ring_3_r", "hand_r"), ("middle_3_l", "hand_l")] {
+            let (before, after) = (gap(&open_hand, tip, palm), gap(&gripped, tip, palm));
+            assert!(after < before - 0.01, "{tip}: the grip brings the fingertip in toward the wrist: {before} -> {after}");
+        }
+    }
+
+    #[test]
     fn a_clip_from_a_clip_set_is_listed_and_plays_like_the_same_clip_held_by_the_document() {
         let name = "snapshot-shared";
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));

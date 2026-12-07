@@ -30,7 +30,8 @@ Use these bone names and this hierarchy for every humanoid. The shared `assets/r
 | `foot_l` / `_r` | `shin_*` | At the centre of the ankle, between the two malleoli. |
 | `toes_l` / `_r` | `foot_*` | At the ball of the foot. |
 
-That is 25 body bones, 30 finger bones (5 digits, 3 bones each, per hand), and 2 toe bones: 57 in all. The soldier has the body bones and a `weapon` bone; stage 4 of the plan adds the fingers and toes.
+That is 25 body bones, 30 finger bones (5 digits, 3 bones each, per hand), and 2 toe bones: 57 in all. The soldier and `assets/rigs/humanoid.skeleton` have all of them, plus the `weapon` bone.
+- **Place finger joints from the finger parts.** Model each finger as its own part (`hand_r_index`, ...). Its principal axis is the finger; the base is the end nearest the palm part; the joints sit at 0, 45 and 75 % of its length. A guess from the hand bone alone misses the knuckles.
 
 Give every bone a `tail` toward its child (or along the limb for an end bone). The tails make the bone directions that the IK pole rules and the viewer's bone overlay read.
 
