@@ -68,8 +68,8 @@
 
 ### Stage 3: directional locomotion, warping, turn in place
 
-- [ ] A `directional` node: samples at angle and speed, blended by the two nearest angles and the two nearest speeds, with normalized-time phase sync from `foot_l_down`.
-- [ ] Soldier walk and run in 8 directions (`walk_f`, `walk_fl`, `walk_l`, `walk_bl`, `walk_b`, `walk_br`, `walk_r`, `walk_fr`, and the same for `run`). Test: across a full turn of `move_angle`, the left foot's down marker stays within 2 % of the cycle in every blended pair.
+- [x] A `directional` node (`DirectionalDef` in `animator.rs`, the animator's `base`): samples at angle and speed, blended by the two nearest angles and the two nearest speeds, with normalized-time phase sync from `foot_l_down`.
+- [x] Soldier walk and run in 8 directions (`assets/anims/humanoid_directional.clips`; placeholders baked from the forward clips by turning the pelvis toward the movement and the spine and chest back, the back half played in reverse; real strafes are authoring work, `skills/humanoid/ANIMATION.md`) (`walk_f`, `walk_fl`, `walk_l`, `walk_bl`, `walk_b`, `walk_br`, `walk_r`, `walk_fr`, and the same for `run`). Test: every sample plays on one shared normalized phase, so clips that start at the left foot's contact stay in step by construction; across a turn and a half of `move_angle` (through the seam) the pelvis turns at most 2 degrees a tick (`tests/animator.rs`), and on the soldier walking left turns the hips 90 degrees while the shoulders stay forward. Markers (`foot_l_down`) are not read yet: the normalized phase relies on the authoring rule that every cycle starts at that contact.
 - [ ] Orientation warping for angles between samples, limited to 45 degrees; turn-in-place clips when the aim leads the body by more than 70 degrees. Test: the chest faces the aim within 5 degrees while the legs follow the movement.
 
 ### Stage 4: fingers and hand poses

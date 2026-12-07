@@ -879,6 +879,33 @@ mod tests {
     }
 
     #[test]
+    fn walking_left_turns_the_hips_toward_the_movement_and_keeps_the_shoulders_forward() {
+        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-soldier-strafe";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        let across = |angle: f32, left: &str, right: &str| {
+            anim_params(name, &BTreeMap::from([("speed".to_owned(), 1.4), ("move_angle".to_owned(), angle), ("aiming".to_owned(), 0.0)])).expect("params");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            let pose = view_pose(name, ANIMATOR_CLIP, 0.5).expect("pose");
+            let at = |bone: &str| pose.bones.iter().find(|b| b.name == bone).map(|b| b.head).expect(bone);
+            let (l, r) = (at(left), at(right));
+            (r[2] - l[2]).atan2(r[0] - l[0]).to_degrees()
+        };
+        let hips = across(90.0, "thigh_l", "thigh_r") - across(0.0, "thigh_l", "thigh_r");
+        let shoulders = across(90.0, "clavicle_l", "clavicle_r") - across(0.0, "clavicle_l", "clavicle_r");
+        let wrap = |d: f32| (d + 540.0).rem_euclid(360.0) - 180.0;
+        assert!((wrap(hips).abs() - 90.0).abs() < 15.0, "walking left turns the hips about 90 degrees: {hips}");
+        assert!(wrap(shoulders).abs() < 20.0, "the shoulders stay forward: {shoulders}");
+        let state = anim_params(name, &BTreeMap::new()).expect("state");
+        assert!(state.get("params").and_then(|p| p.get("move_angle")).is_some(), "{state:?}");
+    }
+
+    #[test]
     fn a_clip_from_a_clip_set_is_listed_and_plays_like_the_same_clip_held_by_the_document() {
         let name = "snapshot-shared";
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));

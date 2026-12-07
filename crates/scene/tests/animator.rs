@@ -135,3 +135,70 @@ fn an_unknown_parameter_clip_or_bone_group_is_refused_by_name() {
     let mut fine = animator("0");
     assert!(fine.set("nope", 1.0).expect_err("name").contains("the parameters are speed, firing"));
 }
+
+/// A seamless one-second loop about Z on every joint: `base`, `base + 10`, `base`.
+fn cycle(name: &str, base: f32) -> Clip {
+    let mut clip = swing(name, base, base + 10.0);
+    for channel in &mut clip.channels {
+        channel.times = vec![0.0, 0.5, 1.0];
+        let first: Vec<f32> = channel.values[..4].to_vec();
+        channel.values.extend(first);
+    }
+    clip
+}
+
+/// Eight walk clips, one per direction: each turns the pelvis to its own angle, so a pose names its blend.
+fn directional_source() -> (Source, Vec<String>) {
+    let mut source = Source::new();
+    let mut names = Vec::new();
+    source.clips.clear();
+    for (i, dir) in ["f", "fl", "l", "bl", "b", "br", "r", "fr"].iter().enumerate() {
+        let base = f32::from(u8::try_from(i).unwrap_or(0)) * 45.0;
+        source.clips.push(cycle(&format!("walk_{dir}"), base));
+        names.push(format!("walk_{dir}"));
+    }
+    source.clips.push(swing("idle", 0.0, 0.0));
+    names.push("idle".to_owned());
+    (source, names)
+}
+
+fn directional() -> Animator {
+    let (_, clips) = directional_source();
+    let samples: Vec<String> = ["f", "fl", "l", "bl", "b", "br", "r", "fr"].iter().enumerate().map(|(i, d)| format!(r#"[{}, 1.4, "walk_{d}"]"#, i * 45)).collect();
+    let doc = format!(
+        r#"{{"format":"genos-anim","version":1,"params":[{{"name":"speed","default":1.4}},{{"name":"move_angle"}}],
+           "base":{{"directional":{{"angle":"move_angle","speed":"speed","samples":[[0, 0, "idle"],{}]}}}},"layers":[]}}"#,
+        samples.join(",")
+    );
+    let def = AnimatorDef::parse(&doc, &clips).expect("parse");
+    Animator::bind(def, &names(), &groups(), AnimationSettings::preset(AnimQuality::High)).expect("bind")
+}
+
+#[test]
+fn a_full_turn_of_the_movement_angle_blends_neighbours_in_step_without_a_jump() {
+    let (source, _) = directional_source();
+    let mut animator = directional();
+    animator.set("move_angle", 22.5).expect("angle");
+    let _ = animator.tick(&source.get(), frame(0));
+    let (_, active) = animator.locomotion();
+    let weights: Vec<(u16, f32)> = active.iter().copied().filter(|(_, w)| *w > 0.0).collect();
+    assert_eq!(weights.len(), 2, "between forward and forward-left only those two play: {active:?}");
+    assert!(weights.iter().all(|(_, w)| (w - 0.5).abs() < 1e-4), "half way they weigh half each: {active:?}");
+    let mut previous = animator.pose().to_vec();
+    let mut worst = 0.0_f32;
+    for tick in 1..=720 {
+        // A full turn and a half over 12 seconds, through the -180/180 seam.
+        animator.set("move_angle", f32::from(u16::try_from(tick).unwrap_or(0)) * 0.75 - 180.0).expect("angle");
+        let pose = animator.tick(&source.get(), frame(tick)).to_vec();
+        if tick > 1 {
+            worst = worst.max(angle(pose[0], previous[0]));
+        }
+        previous = pose;
+    }
+    assert!(worst < 2.0, "the pelvis turns at most {worst} degrees in one tick across the whole turn");
+    animator.set("speed", 0.7).expect("speed");
+    let _ = animator.tick(&source.get(), frame(721));
+    let (phase, active) = animator.locomotion();
+    let total: f32 = active.iter().map(|(_, w)| w).sum();
+    assert!((total - 1.0).abs() < 1e-4 && (0.0..1.0).contains(&phase), "half way to walking speed, idle and the walk share the weight on one phase: {active:?} {phase}");
+}

@@ -67,12 +67,26 @@ pub struct LayerDef {
     pub aim: Option<AimDef>,
 }
 
+/// Directional locomotion (plan stage 3): samples at a movement angle
+/// (degrees, 0 forward, rising to the left) and a speed. The two nearest
+/// angles at the two nearest speeds blend; every sample plays on one shared
+/// normalized phase, so clips that start at the same foot contact stay in step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DirectionalDef {
+    pub angle: usize,
+    pub speed: usize,
+    /// Angle, speed, clip. A speed of 0 is one sample that plays at any angle.
+    pub samples: Vec<(f32, f32, u16)>,
+}
+
 /// The `.anim` document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimatorDef {
     pub params: Vec<String>,
     pub defaults: Vec<f32>,
     pub base: AnimGraph,
+    /// Directional locomotion in place of the base graph.
+    pub directional: Option<DirectionalDef>,
     pub layers: Vec<LayerDef>,
 }
 
@@ -103,7 +117,13 @@ impl AnimatorDef {
             params.push(name.to_owned());
             defaults.push(finite(p.get("default"), 0.0, &format!("parameter {name} default"))?);
         }
-        let base = AnimGraph::parse_with(doc.get("base").ok_or("an animator needs base: a graph")?, &params, clips).map_err(|e| format!("base: {e}"))?;
+        let base_value = doc.get("base").ok_or("an animator needs base: a graph or directional")?;
+        let directional = base_value.get("directional").map(|d| directional_from(d, &params, clips).map_err(|e| format!("base directional: {e}"))).transpose()?;
+        let base = if directional.is_some() {
+            AnimGraph::parse_with(&genos_json::parse(r#"{"states":[{"name":"directional","clip":0}]}"#)?, &params, &[])?
+        } else {
+            AnimGraph::parse_with(base_value, &params, clips).map_err(|e| format!("base: {e}"))?
+        };
         let mut layers = Vec::new();
         for l in doc.get("layers").and_then(Value::as_array).map_or(&[][..], |l| l) {
             let name = l.get("name").and_then(Value::as_str).ok_or("a layer needs a name")?.to_owned();
@@ -138,7 +158,7 @@ impl AnimatorDef {
                 name,
             });
         }
-        Ok(AnimatorDef { params, defaults, base, layers })
+        Ok(AnimatorDef { params, defaults, base, directional, layers })
     }
 }
 
@@ -162,6 +182,10 @@ pub struct Animator {
     layers: Vec<LayerRun>,
     pose: Vec<JointTransform>,
     no_events: Vec<Option<crate::animation::FiredCue>>,
+    /// The directional blend's shared phase, 0 to 1, and its last samples.
+    phase: f32,
+    active: [(u16, f32); 4],
+    walk: Vec<Vec<[f32; 10]>>,
 }
 
 fn unpack(packed: &[[f32; 10]], out: &mut [JointTransform]) {
@@ -200,6 +224,9 @@ impl Animator {
             layers,
             pose: vec![JointTransform::IDENTITY; joints.len()],
             no_events: Vec::new(),
+            phase: 0.0,
+            active: [(0, 0.0); 4],
+            walk: if def.directional.is_some() { vec![vec![[0.0; 10]; joints.len()]; 4] } else { Vec::new() },
             def,
         })
     }
@@ -228,9 +255,24 @@ impl Animator {
     /// layer through its mask at its current weight.
     pub fn tick(&mut self, source: &PoseSource<'_>, frame: AnimFrame) -> &[JointTransform] {
         let step = 1.0 / f32::from(u16::try_from(SIM_HZ).unwrap_or(60));
-        self.base.params.clone_from(&self.params);
-        tick(&self.def.base, source, &mut self.base, frame, None, &mut self.no_events);
-        unpack(&self.base.pose, &mut self.pose);
+        if let Some(directional) = &self.def.directional {
+            self.active = directional_weights(directional, &self.params);
+            let duration: f32 = self.active.iter().map(|(c, w)| w * source.clips.get(usize::from(*c)).map_or(0.0, |c| c.duration)).sum();
+            if duration > 0.0 {
+                self.phase = (self.phase + step / duration).fract();
+            }
+            for ((clip, _), slot) in self.active.iter().zip(self.walk.iter_mut()) {
+                if let Some(clip) = source.clips.get(usize::from(*clip)) {
+                    let n = slot.len().min(source.rest_t.len());
+                    genos_load::sample_clip(clip, &source.rest_t[..n], &source.rest_r[..n], &source.rest_s[..n], self.phase * clip.duration, &mut slot[..n]);
+                }
+            }
+            blend_weighted(&self.active, &self.walk, &mut self.pose);
+        } else {
+            self.base.params.clone_from(&self.params);
+            tick(&self.def.base, source, &mut self.base, frame, None, &mut self.no_events);
+            unpack(&self.base.pose, &mut self.pose);
+        }
         for (index, run) in self.layers.iter_mut().enumerate() {
             let def = &self.def.layers[index];
             let target = match &def.weight {
@@ -256,6 +298,12 @@ impl Animator {
             let _ = apply_layers(&mut self.pose, &layer);
         }
         &self.pose
+    }
+
+    /// The directional blend's phase (0 to 1) and its clips with their weights.
+    #[must_use]
+    pub fn locomotion(&self) -> (f32, [(u16, f32); 4]) {
+        (self.phase, self.active)
     }
 
     /// The pose of the last tick.
@@ -357,5 +405,89 @@ fn aim_delta(aim: &AimDef, params: &[f32], source: &PoseSource<'_>, scratch: &mu
             scale: a.scale + (b.scale - a.scale) * t,
         };
         *slot = lerp(lerp(d[0], d[1], tx), lerp(d[2], d[3], tx), ty);
+    }
+}
+
+fn directional_from(value: &Value, params: &[String], clips: &[String]) -> Result<DirectionalDef, String> {
+    let param = |key: &str| -> Result<usize, String> {
+        let name = value.get(key).and_then(Value::as_str).ok_or_else(|| format!("needs {key}: a parameter"))?;
+        params.iter().position(|p| p == name).ok_or_else(|| format!("unknown parameter {name}"))
+    };
+    let mut samples = Vec::new();
+    for row in value.get("samples").and_then(Value::as_array).ok_or("needs samples: [angle, speed, clip] rows")? {
+        let row = row.as_array().filter(|r| r.len() == 3).ok_or("a sample is [angle, speed, clip]")?;
+        let name = row[2].as_str().ok_or("a sample names its clip")?;
+        let clip = clips.iter().position(|c| c == name).and_then(|i| u16::try_from(i).ok()).ok_or_else(|| format!("unknown clip {name}"))?;
+        samples.push((finite(Some(&row[0]), 0.0, "angle")?, finite(Some(&row[1]), 0.0, "speed")?.max(0.0), clip));
+    }
+    if samples.is_empty() {
+        return Err("needs at least one sample".into());
+    }
+    Ok(DirectionalDef { angle: param("angle")?, speed: param("speed")?, samples })
+}
+
+/// Degrees from `a` to `b` the short way, -180 to 180.
+fn arc(a: f32, b: f32) -> f32 {
+    (b - a + 540.0).rem_euclid(360.0) - 180.0
+}
+
+/// The (up to) four samples and weights for the movement `angle` and `speed`:
+/// at each of the two speeds around `speed`, the two angles around `angle`.
+fn directional_weights(def: &DirectionalDef, params: &[f32]) -> [(u16, f32); 4] {
+    let angle = params.get(def.angle).copied().unwrap_or(0.0);
+    let speed = params.get(def.speed).copied().unwrap_or(0.0).max(0.0);
+    let mut levels: [f32; 8] = [f32::NAN; 8];
+    let mut count = 0;
+    for (_, s, _) in &def.samples {
+        if count < levels.len() && !levels[..count].iter().any(|l| (l - s).abs() < 1e-4) {
+            levels[count] = *s;
+            count += 1;
+        }
+    }
+    levels[..count].sort_by(f32::total_cmp);
+    let levels = &levels[..count];
+    let hi = levels.iter().position(|l| *l >= speed).unwrap_or(levels.len().saturating_sub(1));
+    let lo = hi.saturating_sub(usize::from(levels[hi] > speed && hi > 0));
+    let t = if hi == lo { 0.0 } else { ((speed - levels[lo]) / (levels[hi] - levels[lo])).clamp(0.0, 1.0) };
+    let at_level = |level: f32| -> [(u16, f32); 2] {
+        let mut before: Option<(f32, u16)> = None;
+        let mut after: Option<(f32, u16)> = None;
+        for (a, _, c) in def.samples.iter().filter(|(_, s, _)| (s - level).abs() < 1e-4) {
+            let d = arc(angle, *a);
+            if d <= 0.0 && before.is_none_or(|(b, _)| d > b) {
+                before = Some((d, *c));
+            }
+            if d >= 0.0 && after.is_none_or(|(b, _)| d < b) {
+                after = Some((d, *c));
+            }
+        }
+        match (before, after) {
+            (Some((db, cb)), Some((da, ca))) if da - db > 1e-4 => [(cb, da / (da - db)), (ca, -db / (da - db))],
+            (Some((_, c)), _) | (None, Some((_, c))) => [(c, 1.0), (c, 0.0)],
+            (None, None) => [(0, 0.0), (0, 0.0)],
+        }
+    };
+    let low = at_level(levels[lo]);
+    let high = at_level(levels[hi]);
+    [(low[0].0, low[0].1 * (1.0 - t)), (low[1].0, low[1].1 * (1.0 - t)), (high[0].0, high[0].1 * t), (high[1].0, high[1].1 * t)]
+}
+
+/// Blend the sampled poses by their weights: a running slerp, so the weights need not sum to one.
+fn blend_weighted(active: &[(u16, f32); 4], poses: &[Vec<[f32; 10]>], out: &mut [JointTransform]) {
+    let mut total = 0.0;
+    for ((_, w), pose) in active.iter().zip(poses) {
+        if *w <= 0.0 {
+            continue;
+        }
+        let t = w / (total + w);
+        total += w;
+        for (slot, v) in out.iter_mut().zip(pose) {
+            let next = JointTransform::from_parts([v[0], v[1], v[2]], [v[3], v[4], v[5], v[6]], [v[7], v[8], v[9]]);
+            *slot = if t >= 1.0 {
+                next
+            } else {
+                JointTransform { translation: slot.translation + (next.translation - slot.translation) * t, rotation: slot.rotation.slerp(next.rotation, t), scale: slot.scale + (next.scale - slot.scale) * t }
+            };
+        }
     }
 }
