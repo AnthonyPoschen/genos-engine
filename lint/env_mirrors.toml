@@ -43,6 +43,66 @@ kind = "mirror"
 detail = "--menu"
 
 [[var]]
+name = "GENOS_MESH_AO_RADIUS"
+kind = "mirror"
+detail = "--ao-radius"
+
+[[var]]
+name = "GENOS_MESH_AO_SAMPLES"
+kind = "mirror"
+detail = "--ao-samples"
+
+[[var]]
+name = "GENOS_MESH_CAGE"
+kind = "mirror"
+detail = "--cage"
+
+[[var]]
+name = "GENOS_MESH_CAGE_OFFSET"
+kind = "mirror"
+detail = "--cage-offset"
+
+[[var]]
+name = "GENOS_MESH_FORMAT"
+kind = "mirror"
+detail = "--format"
+
+[[var]]
+name = "GENOS_MESH_MAX_DISTANCE"
+kind = "mirror"
+detail = "--max-distance"
+
+[[var]]
+name = "GENOS_MESH_NAME"
+kind = "mirror"
+detail = "--name"
+
+[[var]]
+name = "GENOS_MESH_OUT"
+kind = "mirror"
+detail = "--out"
+
+[[var]]
+name = "GENOS_MESH_PADDING"
+kind = "mirror"
+detail = "--padding"
+
+[[var]]
+name = "GENOS_MESH_SIZE"
+kind = "mirror"
+detail = "--size"
+
+[[var]]
+name = "GENOS_MESH_SOURCE"
+kind = "mirror"
+detail = "--source"
+
+[[var]]
+name = "GENOS_MESH_TARGET_FACES"
+kind = "mirror"
+detail = "--target-faces"
+
+[[var]]
 name = "GENOS_GPU_TIMES"
 kind = "mirror"
 detail = "--gpu-times"

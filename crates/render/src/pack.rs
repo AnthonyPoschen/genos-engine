@@ -1699,7 +1699,10 @@ fn push_skinned_mesh(
     pose: &[f32; 16],
 ) {
     let quant = |w: [f32; 4]| {
-        w.map(|v| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16)
+        w.map(|v| {
+            let biased = v.clamp(0.0, 1.0) * 65535.0 + 8_388_608.0;
+            u16::try_from(biased.to_bits() & 0xFFFF).unwrap_or(u16::MAX)
+        })
     };
     for (index, tri) in vertices.chunks(3).enumerate() {
         if tri.len() < 3 {

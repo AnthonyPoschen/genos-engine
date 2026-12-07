@@ -13,6 +13,10 @@ layout(std430, set = 0, binding = 8) readonly buffer Bones {
     BoneDq items[];
 } bones;
 
+const float SKIN_WEIGHT_EPS = 1e-6;
+const float SKIN_NORM_EPS = 1e-12;
+const float SKIN_DOUBLE = 2.0;
+
 void skin_dqs(
     uint base,
     uint count,
@@ -25,7 +29,7 @@ void skin_dqs(
         return;
     }
     float wsum = weights.x + weights.y + weights.z + weights.w;
-    if (wsum <= 1e-6) {
+    if (wsum <= SKIN_WEIGHT_EPS) {
         return;
     }
     vec4 w = weights / wsum;
@@ -58,10 +62,10 @@ void skin_dqs(
         br += q3 * s3;
         bd += d3 * s3;
     }
-    float inv_len = inversesqrt(max(dot(br, br), 1e-12));
+    float inv_len = inversesqrt(max(dot(br, br), SKIN_NORM_EPS));
     vec4 qr = br * inv_len;
     vec4 qd = bd * inv_len;
-    vec3 t = 2.0 * (qr.w * qd.xyz - qd.w * qr.xyz + cross(qd.xyz, -qr.xyz));
-    pos = pos + 2.0 * cross(qr.xyz, cross(qr.xyz, pos) + qr.w * pos) + t;
-    norm = norm + 2.0 * cross(qr.xyz, cross(qr.xyz, norm) + qr.w * norm);
+    vec3 t = SKIN_DOUBLE * (qr.w * qd.xyz - qd.w * qr.xyz + cross(qr.xyz, qd.xyz));
+    pos = pos + SKIN_DOUBLE * cross(qr.xyz, cross(qr.xyz, pos) + qr.w * pos) + t;
+    norm = norm + SKIN_DOUBLE * cross(qr.xyz, cross(qr.xyz, norm) + qr.w * norm);
 }

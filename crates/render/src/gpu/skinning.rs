@@ -58,11 +58,12 @@ impl Gpu {
             hasher.finish()
         };
         let slot = self.flight;
-        if self.instance_bufs[slot].size < bytes.len() as u64 {
+        let need = u64::try_from(bytes.len()).map_err(|_| "instance buffer overflow".to_owned())?;
+        if self.instance_bufs[slot].size < need {
             self.wait_all_inflight()?;
             let share = self.light_families();
             let next = self.make_buffer_queues(
-                (bytes.len() as u64).max(5120),
+                need.max(5120),
                 0x20,
                 Memory::Upload,
                 &share,
@@ -93,11 +94,12 @@ impl Gpu {
             hasher.finish()
         };
         let slot = self.flight;
-        if self.bone_bufs[slot].size < bytes.len() as u64 {
+        let need = u64::try_from(bytes.len()).map_err(|_| "bone buffer overflow".to_owned())?;
+        if self.bone_bufs[slot].size < need {
             self.wait_all_inflight()?;
             let share = self.light_families();
             let next = self.make_buffer_queues(
-                (bytes.len() as u64).max(INITIAL_BONE_BYTES),
+                need.max(INITIAL_BONE_BYTES),
                 0x20,
                 Memory::Upload,
                 &share,
