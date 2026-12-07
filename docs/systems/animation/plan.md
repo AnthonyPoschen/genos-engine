@@ -49,10 +49,10 @@
 
 ### Stage 0: the bridge and the shared humanoid skeleton
 
-- [ ] `Skeleton` and clips from a mesh document: rest translation is the bone head minus its parent's head, rest rotation is identity, and each Euler key becomes a quaternion (Z·Y·X, degrees). Test: every bone head of every soldier clip at every key matches `Mesh::sample_clip` within 1e-5 m; between keys, within 1 mm.
-- [ ] Palette to dual quaternions in the viewer's order. Test: the viewer's palette from the bridge equals `sample_clip_palette` at key times.
-- [ ] `rename_bone` in the mesh kernel: renames the bone, its children's parent, its weights and every clip track on it. Test: a renamed bone's weights and keys are unchanged under the new name.
-- [ ] `assets/rigs/humanoid.skeleton` from the standard (finger bones included); the soldier's clips move to `assets/anims/soldier_*.clips`; the soldier references both. Test: `genos-assets check` has no error, and `editor_asset_actions` lists the 11 clips with their sources.
+- [x] `Skeleton` and clips from a mesh document: rest translation is the bone head minus its parent's head, rest rotation is identity, and each Euler key becomes a quaternion (Z·Y·X, degrees). Test: every bone head of every soldier clip at every key matches `Mesh::sample_clip` within 1e-5 m; between keys, within 0.5 mm (`rig_bridge::tests`). The kernel interpolates Euler angles and the runtime slerps, so the bridge samples each track through the kernel at 60 Hz and at every key.
+- [x] Palette to dual quaternions in the viewer's order. Test: the viewer's palette from the bridge equals `sample_clip_palette` at key times.
+- [x] `rename_bone` in the mesh kernel: renames the bone, its children's parent, its weights and every clip track on it. Test: a renamed bone's weights and keys are unchanged under the new name.
+- [x] `assets/rigs/humanoid.skeleton` from the standard (finger bones included); the soldier's 11 clips move to `assets/anims/humanoid_locomotion.clips` and `humanoid_combat.clips`; the soldier references both, and the viewer lists and plays clip-set clips through the bridge. The finger and toe bones join the skeleton in stage 4, with the soldier's. Test: `genos-assets check` has no error, and `editor_asset_actions` lists the 11 clips with their sources.
 
 ### Stage 1: layers and masks as data
 

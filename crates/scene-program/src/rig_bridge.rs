@@ -60,6 +60,8 @@ pub struct Rig {
     pub slot: BTreeMap<String, usize>,
     /// Rest head of each runtime slot, in the document's frame.
     heads: Vec<[f64; 3]>,
+    /// Rest tail of each runtime slot, when the bone has one.
+    tails: Vec<Option<[f64; 3]>>,
     /// Parent slot of each runtime slot.
     parents: Vec<Option<usize>>,
 }
@@ -72,6 +74,8 @@ pub struct Palette {
     pub dual_quats: Vec<[[f32; 4]; 2]>,
     /// In the document's bone order.
     pub heads: Vec<[f64; 3]>,
+    /// Posed tails, in the document's bone order.
+    pub tails: Vec<Option<[f64; 3]>>,
 }
 
 impl Rig {
@@ -110,6 +114,7 @@ impl Rig {
         let slot: BTreeMap<String, usize> = order.iter().enumerate().map(|(s, &i)| (bones[i].name.clone(), s)).collect();
         let mut joints = Vec::with_capacity(order.len());
         let mut heads = Vec::with_capacity(order.len());
+        let mut tails = Vec::with_capacity(order.len());
         let mut parents = Vec::with_capacity(order.len());
         for &i in &order {
             let bone = &bones[i];
@@ -125,10 +130,11 @@ impl Rig {
                 ancestor: Mat4::IDENTITY,
             });
             heads.push(bone.position);
+            tails.push(bone.tail);
             parents.push(parent_slot);
         }
         let skeleton = Skeleton::try_from_joints(joints).map_err(|err| err.to_string())?;
-        Ok(Rig { skeleton, document_index: order, slot, heads, parents })
+        Ok(Rig { skeleton, document_index: order, slot, heads, tails, parents })
     }
 
     /// The document clip `name` as a pose runtime clip: one linear rotation
@@ -142,6 +148,16 @@ impl Rig {
     /// The document has no clip of that name, or a track names a bone the rig lacks.
     pub fn clip(&self, mesh: &Mesh, name: &str) -> Result<Clip, String> {
         let clip = mesh.clips().into_iter().find(|c| c.name == name).ok_or_else(|| format!("there is no clip {name:?}"))?;
+        self.clip_of(clip)
+    }
+
+    /// A clip in the mesh document's form (its own, or one of a clip set) as a
+    /// pose runtime clip; see [`Rig::clip`].
+    ///
+    /// # Errors
+    /// A track names a bone the rig lacks.
+    pub fn clip_of(&self, clip: &genos_meshkernel::clip::Clip) -> Result<Clip, String> {
+        let name = &clip.name;
         let mut channels = Vec::with_capacity(clip.tracks.len());
         for track in &clip.tracks {
             let joint = *self.slot.get(&track.bone).ok_or_else(|| format!("clip {name}: bone {} is not on the rig", track.bone))?;
@@ -204,6 +220,7 @@ impl Rig {
         }
         let mut dual_quats = vec![[[0.0_f32, 0.0, 0.0, 1.0], [0.0; 4]]; pose.len()];
         let mut heads = vec![[0.0; 3]; pose.len()];
+        let mut tails = vec![None; pose.len()];
         for s in 0..pose.len() {
             let q = world_q[s];
             let rest = q_rotate(q, self.heads[s]);
@@ -212,8 +229,12 @@ impl Rig {
             let at = self.document_index[s];
             dual_quats[at] = [[narrow(q[1]), narrow(q[2]), narrow(q[3]), narrow(q[0])], [narrow(d[1]), narrow(d[2]), narrow(d[3]), narrow(d[0])]];
             heads[at] = world_t[s];
+            tails[at] = self.tails[s].map(|tail| {
+                let r = q_rotate(q, tail);
+                [r[0] + t[0], r[1] + t[1], r[2] + t[2]]
+            });
         }
-        Ok(Palette { dual_quats, heads })
+        Ok(Palette { dual_quats, heads, tails })
     }
 
     /// The rest pose.
@@ -239,6 +260,64 @@ impl Rig {
     }
 }
 
+/// A clip in the mesh document's form from its JSON: `{name, duration,
+/// tracks: [{bone, keys: [{time, rotation}]}]}`, as a `.clips` clip set and a
+/// mesh document both write it.
+///
+/// # Errors
+/// A field is missing or not a number.
+pub fn kernel_clip(value: &genos_mcp::json::Value) -> Result<genos_meshkernel::clip::Clip, String> {
+    use genos_mcp::json::Value;
+    use genos_meshkernel::clip::{Clip as KernelClip, Key, Track};
+    let name = value.get("name").and_then(Value::as_str).ok_or("a clip needs a name")?.to_owned();
+    let duration = value.get("duration").and_then(Value::as_f64).ok_or_else(|| format!("clip {name} needs duration"))?;
+    let mut tracks = Vec::new();
+    for track in value.get("tracks").and_then(Value::as_array).ok_or_else(|| format!("clip {name} needs tracks"))? {
+        let bone = track.get("bone").and_then(Value::as_str).ok_or_else(|| format!("clip {name}: a track needs a bone"))?.to_owned();
+        let mut keys = Vec::new();
+        for key in track.get("keys").and_then(Value::as_array).ok_or_else(|| format!("clip {name}: track {bone} needs keys"))? {
+            let time = key.get("time").and_then(Value::as_f64).ok_or_else(|| format!("clip {name}: a key needs a time"))?;
+            let r = key.get("rotation").and_then(Value::as_array).filter(|r| r.len() == 3).ok_or_else(|| format!("clip {name}: a key needs rotation [x, y, z] degrees"))?;
+            let at = |i: usize| r[i].as_f64().ok_or_else(|| format!("clip {name}: a rotation is three numbers"));
+            keys.push(Key { time, rotation: [at(0)?, at(1)?, at(2)?] });
+        }
+        tracks.push(Track { bone, keys });
+    }
+    Ok(KernelClip { name, duration, tracks })
+}
+
+/// The clips of the clip sets `mesh` opts in to, and of each slot's active
+/// option, read from `root`: clip set path and clip, in resolution order. A
+/// clip set that cannot be read is skipped with its reason.
+#[must_use]
+pub fn shared_clips(mesh: &Mesh, root: &std::path::Path) -> (Vec<(String, genos_meshkernel::clip::Clip)>, Vec<String>) {
+    let mut sets: Vec<String> = mesh.links.clip_sets.iter().map(|r| r.path.clone()).collect();
+    let mut slots: Vec<_> = mesh.slots.values().collect();
+    slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
+    for slot in slots {
+        if let Some(option) = slot.active.as_deref().and_then(|a| slot.option(a)) {
+            sets.extend(option.clip_sets.iter().map(|r| r.path.clone()));
+        }
+    }
+    let mut out = Vec::new();
+    let mut problems = Vec::new();
+    for path in sets {
+        let read = std::fs::read_to_string(root.join(&path)).map_err(|e| e.to_string()).and_then(|t| genos_mcp::json::parse(&t));
+        match read {
+            Ok(doc) => {
+                for clip in doc.get("clips").and_then(genos_mcp::json::Value::as_array).map_or(&[][..], |l| l) {
+                    match kernel_clip(clip) {
+                        Ok(c) => out.push((path.clone(), c)),
+                        Err(e) => problems.push(format!("{path}: {e}")),
+                    }
+                }
+            }
+            Err(e) => problems.push(format!("{path}: {e}")),
+        }
+    }
+    (out, problems)
+}
+
 #[cfg(test)]
 #[expect(clippy::expect_used, reason = "tests fail by panicking")]
 mod tests {
@@ -250,7 +329,14 @@ mod tests {
         if text.starts_with("version https://git-lfs") {
             return None;
         }
-        Mesh::load_text(&text).ok()
+        let mut mesh = Mesh::load_text(&text).ok()?;
+        // The soldier's clips live in its clip sets; the oracle samples clips it holds, so copy them in.
+        let (shared, problems) = shared_clips(&mesh, &genos_scene_lib::repo_root());
+        assert!(problems.is_empty(), "{problems:?}");
+        for (_, clip) in shared {
+            mesh.set_clip(&clip.name, clip.duration, clip.tracks).expect("a shared clip fits the soldier's rig");
+        }
+        Some(mesh)
     }
 
     fn worst(rig: &Rig, mesh: &Mesh, clip: &str, time: f64) -> f64 {
@@ -301,7 +387,7 @@ mod tests {
                 checked += 1;
             }
             for pair in times.windows(2) {
-                let mid = (pair[0] + pair[1]) * 0.5;
+                let mid = f64::midpoint(pair[0], pair[1]);
                 let gap = worst(&rig, &mesh, &clip.name, mid);
                 assert!(gap < 5e-4, "{}@{mid}: between keys a bone head is {gap} m from the mesh kernel's", clip.name);
             }

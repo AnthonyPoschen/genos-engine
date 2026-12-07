@@ -21,6 +21,17 @@ use crate::mesh_documents::tools::{ASSETS, NATIVE, OPEN};
 
 static OPENED_FILES: std::sync::Mutex<BTreeMap<String, PathBuf>> = std::sync::Mutex::new(BTreeMap::new());
 
+/// One document revision's rig and clip-set clips, for playing a clip the
+/// document does not hold itself. Rebuilt when the document or its revision changes.
+struct Shared {
+    name: String,
+    revision: u64,
+    rig: crate::rig_bridge::Rig,
+    clips: Vec<genos_load::Clip>,
+}
+
+static SHARED: std::sync::Mutex<Option<Shared>> = std::sync::Mutex::new(None);
+
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -265,6 +276,12 @@ fn dress(
         .into_iter()
         .map(|clip| SnapshotClip { name: clip.name.clone(), duration: narrow_one(clip.duration) })
         .collect();
+    // The clip sets the document opts in to play too; its own clip wins a name.
+    for (_, clip) in crate::rig_bridge::shared_clips(mesh, &genos_scene_lib::repo_root()).0 {
+        if !snapshot.clips.iter().any(|c| c.name == clip.name) {
+            snapshot.clips.push(SnapshotClip { name: clip.name.clone(), duration: narrow_one(clip.duration) });
+        }
+    }
     let mut made: Vec<_> = mesh.checkpoints.iter().collect();
     made.sort_by_key(|(_, point)| point.order);
     snapshot.checkpoints = made
@@ -446,6 +463,34 @@ fn halve(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// A clip from one of the document's clip sets, played through the pose
+/// runtime ([`crate::rig_bridge`]); the clip loops.
+fn shared_pose(name: &str, revision: u64, mesh: &genos_meshkernel::Mesh, clip: &str, time: f32) -> Result<SnapshotPose, String> {
+    let mut cache = lock(&SHARED);
+    if !cache.as_ref().is_some_and(|c| c.name == name && c.revision == revision) {
+        let rig = crate::rig_bridge::Rig::from_mesh(mesh)?;
+        let clips = crate::rig_bridge::shared_clips(mesh, &genos_scene_lib::repo_root()).0.iter().filter_map(|(_, c)| rig.clip_of(c).ok()).collect();
+        *cache = Some(Shared { name: name.to_owned(), revision, rig, clips });
+    }
+    let shared = cache.as_ref().ok_or("no rig")?;
+    let found = shared.clips.iter().find(|c| c.name == clip).ok_or_else(|| format!("there is no clip {clip:?} in {name} or its clip sets"))?;
+    let at = if found.duration > 0.0 { time.rem_euclid(found.duration) } else { 0.0 };
+    let palette = shared.rig.palette(&shared.rig.sample(found, at)?)?;
+    let bones = mesh
+        .model
+        .bones
+        .iter()
+        .enumerate()
+        .map(|(i, bone)| SnapshotBone {
+            name: bone.name.clone(),
+            head: narrow(palette.heads[i]),
+            tail: palette.tails[i].map(narrow),
+            parent: bone.parent.as_ref().and_then(|p| mesh.model.bones.iter().position(|other| &other.name == p)).map(index),
+        })
+        .collect();
+    Ok(SnapshotPose { positions: Vec::new(), bones, bone_dual_quats: palette.dual_quats })
+}
+
 /// The open native document `name` posed by `clip` at `time` seconds (the
 /// clip loops): vertices in the snapshot's order, bones in its order.
 ///
@@ -455,6 +500,9 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
     let native = lock(&NATIVE);
     let store = native.as_ref().filter(|store| store.holds(name)).ok_or_else(|| format!("{name} is not an open native mesh: only those play clips"))?;
     let mesh = store.value(name)?;
+    if !mesh.clips().iter().any(|c| c.name == clip) {
+        return shared_pose(name, store.revision(name)?, mesh, clip, time);
+    }
     if mesh.model.correctives.is_empty() && !mesh.model.bones.is_empty() {
         let palette = mesh.sample_clip_palette(clip, f64::from(time), true)?;
         let bone_dual_quats = palette
@@ -648,6 +696,38 @@ mod tests {
         assert!(view_snapshot("never-opened").is_err());
         assert_eq!(view_revision("never-opened"), None);
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+    }
+
+    #[test]
+    fn a_clip_from_a_clip_set_is_listed_and_plays_like_the_same_clip_held_by_the_document() {
+        let name = "snapshot-shared";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{"primitive":{{"kind":"cuboid","size":[1,1,1]}}}}}}"#)).expect("open");
+        let run = |command: &str| ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{command}}}"#)).expect(command);
+        run(r#"{"command":"add_bone","name":"root","position":[0,-0.5,0],"tail":[0,0.5,0]}"#);
+        run(r#"{"command":"auto_weights"}"#);
+        let set = "target/test-clips/turns.clips";
+        let file = genos_scene_lib::repo_root().join(set);
+        std::fs::create_dir_all(file.parent().expect("dir")).expect("dir");
+        let track = r#"[{"bone":"root","keys":[{"time":0,"rotation":[0,0,0]},{"time":1,"rotation":[0,0,90]}]}]"#;
+        std::fs::write(&file, format!(r#"{{"format":"genos-clip-set","version":1,"skeleton":{{"path":"x.skeleton"}},"clips":[{{"name":"spin","duration":1,"tracks":{track}}}]}}"#)).expect("clip set");
+        run(&format!(r#"{{"command":"set_clip_sets","clip_sets":[{{"path":"{set}"}}]}}"#));
+        let snapshot = view_snapshot(name).expect("snapshot");
+        assert!(snapshot.clips.iter().any(|c| c.name == "spin"), "the clip set's clip is listed: {:?}", snapshot.clips);
+        let shared = view_pose(name, "spin", 0.25).expect("shared");
+        run(&format!(r#"{{"command":"set_clip","name":"own_spin","duration":1,"tracks":{track}}}"#));
+        let own = view_pose(name, "own_spin", 0.25).expect("own");
+        assert_eq!(shared.bone_dual_quats.len(), own.bone_dual_quats.len());
+        for (a, b) in shared.bone_dual_quats.iter().zip(&own.bone_dual_quats) {
+            let sign = if a[0].iter().zip(&b[0]).map(|(x, y)| x * y).sum::<f32>() < 0.0 { -1.0 } else { 1.0 };
+            for part in 0..2 {
+                for c in 0..4 {
+                    assert!((sign * a[part][c] - b[part][c]).abs() < 1e-4, "the bridge plays the clip set's clip as the kernel plays its own: {a:?} vs {b:?}");
+                }
+            }
+        }
+        assert!(view_pose(name, "nowhere", 0.0).is_err_and(|e| e.contains("or its clip sets")));
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

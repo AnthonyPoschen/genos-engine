@@ -2,7 +2,7 @@
 
 Status: proposed, 27 Oct 2026. Updated 10 Nov 2026: the cook record and the Low table are [ADR 0038](../adr/0038-animation-adopts-design-and-fills-gaps.md). The replication bytes are not part of that update. Owner: Engine. Binds to [ADR 0012](../adr/0012-gi.md) (a moving mesh keeps an object-space proxy), [physics plan](physics/plan.md) (foot IK is the visual foot plant), [asset plan](assets/plan.md), [agent rubric](../agent-rubric.md).
 
-The humanoid plan (layers, aim offset, 8-direction locomotion, finger bones, sockets, off-hand and foot IK) is [animation/plan.md](animation/plan.md).
+The humanoid plan (layers, aim offset, 8-direction locomotion, finger bones, sockets, off-hand and foot IK) is [animation/plan.md](animation/plan.md). Stage 0 is in: `crates/scene-program/src/rig_bridge.rs` turns a mesh document's rig and Euler clips into the pose runtime (`Rig::from_mesh`, `Rig::clip_of`, `Rig::palette`), checked against the mesh kernel's sampler; the viewer plays a clip from the document's clip sets through it. The soldier uses `assets/rigs/humanoid.skeleton` and the `humanoid_locomotion` and `humanoid_combat` clip sets.
 
 ## 1. Goal
 Play glTF skinned characters with blended clips, a data-driven state machine, root motion and later IK, on the GPU, deterministic enough that a server and clients agree on poses that matter to gameplay.
