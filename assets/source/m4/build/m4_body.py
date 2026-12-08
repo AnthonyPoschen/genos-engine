@@ -228,6 +228,7 @@ anod = "anodized_aluminium"
 park = "parkerized_steel"
 poly = "polymer_black"
 mats = {
+    "markings": "stamped_marking",
     "upper_receiver": anod, "forward_assist_housing": anod, "brass_deflector": anod, "top_rail": anod, "top_rail_teeth": anod,
     "lower_receiver": anod, "magwell": anod, "receiver_boss": anod, "trigger_guard": anod, "buffer_tube": anod, "buffer_tube_key": anod,
     "handguard": anod, "ras_rail_top": anod, "ras_rail_bottom": anod, "ras_rail_left": anod, "ras_rail_right": anod,

@@ -273,6 +273,7 @@ elif name in ("mag_stanag_30", "mag_pmag_40"):
 else:
     raise SystemExit("unknown attachment " + name)
 
+mats.setdefault("markings", "stamped_marking")
 for part in list(d.parts):
     if part in mats:
         d.part(part, mats[part])

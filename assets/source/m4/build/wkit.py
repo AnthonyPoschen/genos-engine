@@ -167,6 +167,10 @@ class Doc:
             return
         # z0 is the centre of the line. Seen from +x the rifle points left,
         # so text there runs toward -z; seen from -x it runs toward +z.
+        # Every stamp goes into one `markings` part (material stamped_marking:
+        # no wear, so the letters neither wear nor wear a halo into the part
+        # round them; dirt fills them like an engraving).
+        part = "markings"
         px = height / 7.0
         run = -outward
         cz = z0 - run * len(text) * 6 * px / 2.0

@@ -85,7 +85,7 @@ for zz, yy in ((0.024, -0.0195), (-0.010, -0.017)):
 
 mats = {"slide": "painted_steel", "barrel_hood": "parkerized_steel", "barrel": "parkerized_steel", "rear_sight": "parkerized_steel", "front_sight": "parkerized_steel",
         "frame": "polymer_tan", "trigger_guard": "polymer_tan", "trigger": "polymer_black", "slide_catch": "parkerized_steel", "takedown_lever": "parkerized_steel",
-        "mag_release": "polymer_tan", "mag_baseplate": "polymer_black", "grip_stipple": "polymer_tan"}
+        "mag_release": "polymer_tan", "mag_baseplate": "polymer_black", "grip_stipple": "polymer_tan", "markings": "stamped_marking"}
 for part in list(d.parts):
     if part in mats:
         d.part(part, mats[part])
