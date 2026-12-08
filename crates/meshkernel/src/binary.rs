@@ -17,6 +17,10 @@
 //! Sorted id sequences are delta-varint encoded; coordinates, UVs, weights and
 //! normals are stored as raw little-endian IEEE 754 `f64` values for bit-exact
 //! lossless round-trips.
+//!
+//! [`write_mesh`] streams the bytes to a writer through a 1 MiB buffer, so a
+//! save of a sculpt level of millions of faces holds no copy of the file in
+//! memory.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -49,15 +53,78 @@ pub fn has_magic(bytes: &[u8]) -> bool {
     bytes.len() >= MAGIC.len() && bytes[..MAGIC.len()] == MAGIC
 }
 
+/// Where the encoder puts its bytes: a buffer that is the whole output, or a
+/// buffer flushed to a writer each time it fills. The first write error is
+/// kept, and later bytes are dropped.
+pub(crate) struct Out<'a> {
+    buf: Vec<u8>,
+    sink: Option<&'a mut dyn std::io::Write>,
+    error: Option<std::io::Error>,
+    written: usize,
+}
+
+/// How much a streamed [`Out`] holds before it writes.
+const CHUNK: usize = 1 << 20;
+
+impl<'a> Out<'a> {
+    fn memory(capacity: usize) -> Self {
+        Self { buf: Vec::with_capacity(capacity), sink: None, error: None, written: 0 }
+    }
+
+    fn stream(sink: &'a mut dyn std::io::Write) -> Self {
+        Self { buf: Vec::with_capacity(CHUNK), sink: Some(sink), error: None, written: 0 }
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.buf.push(byte);
+        self.spill();
+    }
+
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+        self.spill();
+    }
+
+    fn spill(&mut self) {
+        if self.buf.len() >= CHUNK {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        let Some(sink) = self.sink.as_mut() else { return };
+        if self.error.is_none() {
+            match sink.write_all(&self.buf) {
+                Ok(()) => self.written += self.buf.len(),
+                Err(e) => self.error = Some(e),
+            }
+        }
+        self.buf.clear();
+    }
+
+    /// The bytes written in all, or the first error.
+    fn finish(mut self) -> std::io::Result<usize> {
+        self.flush();
+        if let Some(sink) = self.sink.as_mut() {
+            if self.error.is_none() {
+                if let Err(e) = sink.flush() {
+                    self.error = Some(e);
+                }
+            }
+        }
+        self.error.map_or(Ok(self.written), Err)
+    }
+}
+
 /// Encode a standalone [`Model`] into deterministic `.gmesh` bytes.
 #[must_use]
 pub fn encode_model(model: &Model) -> Vec<u8> {
-    let mut out = Vec::with_capacity(estimate_model_bytes(model) + 16);
+    let mut out = Out::memory(estimate_model_bytes(model) + 16);
     out.extend_from_slice(&MAGIC);
     write_u32(&mut out, VERSION);
     write_u32(&mut out, 0);
     write_model(&mut out, model);
-    out
+    out.buf
 }
 
 /// Decode a [`Model`] from `.gmesh` bytes (accepts both model-only and full
@@ -74,12 +141,29 @@ pub fn decode_model(bytes: &[u8]) -> Result<Model, String> {
 /// Encode a full [`Mesh`] document into deterministic `.gmesh` bytes.
 #[must_use]
 pub fn encode_mesh(mesh: &Mesh) -> Vec<u8> {
-    let mut out = Vec::with_capacity(estimate_model_bytes(&mesh.model) + 256);
+    let mut out = Out::memory(estimate_model_bytes(&mesh.model) + 256);
+    write_mesh_header(&mut out);
+    write_mesh_body(&mut out, mesh, None);
+    out.buf
+}
+
+/// Stream a full [`Mesh`] document as `.gmesh` bytes to `sink`, the same
+/// bytes [`encode_mesh`] gives. `key`, when given, is written as the
+/// document's asset key in place of the one it holds. Returns the byte count.
+///
+/// # Errors
+/// A write to `sink` fails.
+pub fn write_mesh(mesh: &Mesh, key: Option<&genos_assets::key::Key>, sink: &mut dyn std::io::Write) -> std::io::Result<usize> {
+    let mut out = Out::stream(sink);
+    write_mesh_header(&mut out);
+    write_mesh_body(&mut out, mesh, key);
+    out.finish()
+}
+
+fn write_mesh_header(out: &mut Out<'_>) {
     out.extend_from_slice(&MAGIC);
-    write_u32(&mut out, VERSION);
-    write_u32(&mut out, FLAG_MESH_EXTRAS);
-    write_mesh_body(&mut out, mesh);
-    out
+    write_u32(out, VERSION);
+    write_u32(out, FLAG_MESH_EXTRAS);
 }
 
 /// Decode a full [`Mesh`] document from `.gmesh` bytes.
@@ -102,23 +186,23 @@ fn estimate_model_bytes(model: &Model) -> usize {
         + model.uvs.len().saturating_mul(64)
 }
 
-fn write_u8(out: &mut Vec<u8>, value: u8) {
+fn write_u8(out: &mut Out<'_>, value: u8) {
     out.push(value);
 }
 
-fn write_u32(out: &mut Vec<u8>, value: u32) {
+fn write_u32(out: &mut Out<'_>, value: u32) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
-fn write_u64(out: &mut Vec<u8>, value: u64) {
+fn write_u64(out: &mut Out<'_>, value: u64) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
-fn write_f64(out: &mut Vec<u8>, value: f64) {
+fn write_f64(out: &mut Out<'_>, value: f64) {
     out.extend_from_slice(&value.to_le_bytes());
 }
 
-fn write_var_u64(out: &mut Vec<u8>, mut value: u64) {
+fn write_var_u64(out: &mut Out<'_>, mut value: u64) {
     loop {
         let low = u8::try_from(value & 0x7f).unwrap_or(0);
         value >>= 7;
@@ -130,16 +214,16 @@ fn write_var_u64(out: &mut Vec<u8>, mut value: u64) {
     }
 }
 
-fn write_len(out: &mut Vec<u8>, len: usize) {
+fn write_len(out: &mut Out<'_>, len: usize) {
     write_var_u64(out, u64::try_from(len).unwrap_or(u64::MAX));
 }
 
-fn write_str(out: &mut Vec<u8>, text: &str) {
+fn write_str(out: &mut Out<'_>, text: &str) {
     write_len(out, text.len());
     out.extend_from_slice(text.as_bytes());
 }
 
-fn write_opt_str(out: &mut Vec<u8>, text: Option<&str>) {
+fn write_opt_str(out: &mut Out<'_>, text: Option<&str>) {
     match text {
         None => write_u8(out, 0),
         Some(s) => {
@@ -149,18 +233,18 @@ fn write_opt_str(out: &mut Vec<u8>, text: Option<&str>) {
     }
 }
 
-fn write_bytes(out: &mut Vec<u8>, data: &[u8]) {
+fn write_bytes(out: &mut Out<'_>, data: &[u8]) {
     write_len(out, data.len());
     out.extend_from_slice(data);
 }
 
-fn write_vec3(out: &mut Vec<u8>, v: [f64; 3]) {
+fn write_vec3(out: &mut Out<'_>, v: [f64; 3]) {
     write_f64(out, v[0]);
     write_f64(out, v[1]);
     write_f64(out, v[2]);
 }
 
-fn write_opt_vec3(out: &mut Vec<u8>, v: Option<[f64; 3]>) {
+fn write_opt_vec3(out: &mut Out<'_>, v: Option<[f64; 3]>) {
     match v {
         None => write_u8(out, 0),
         Some(p) => {
@@ -170,7 +254,7 @@ fn write_opt_vec3(out: &mut Vec<u8>, v: Option<[f64; 3]>) {
     }
 }
 
-fn write_point_map(out: &mut Vec<u8>, points: &BTreeMap<u64, [f64; 3]>) {
+fn write_point_map(out: &mut Out<'_>, points: &BTreeMap<u64, [f64; 3]>) {
     write_len(out, points.len());
     let mut prev = 0_u64;
     for (&id, &pos) in points {
@@ -180,7 +264,7 @@ fn write_point_map(out: &mut Vec<u8>, points: &BTreeMap<u64, [f64; 3]>) {
     }
 }
 
-fn write_id_set(out: &mut Vec<u8>, ids: &BTreeSet<u64>) {
+fn write_id_set(out: &mut Out<'_>, ids: &BTreeSet<u64>) {
     write_len(out, ids.len());
     let mut prev = 0_u64;
     for &id in ids {
@@ -189,7 +273,7 @@ fn write_id_set(out: &mut Vec<u8>, ids: &BTreeSet<u64>) {
     }
 }
 
-fn write_edge_set(out: &mut Vec<u8>, edges: &BTreeSet<[u64; 2]>) {
+fn write_edge_set(out: &mut Out<'_>, edges: &BTreeSet<[u64; 2]>) {
     write_len(out, edges.len());
     for &[a, b] in edges {
         write_var_u64(out, a);
@@ -197,7 +281,7 @@ fn write_edge_set(out: &mut Vec<u8>, edges: &BTreeSet<[u64; 2]>) {
     }
 }
 
-fn write_selection(out: &mut Vec<u8>, sel: &Selection) {
+fn write_selection(out: &mut Out<'_>, sel: &Selection) {
     let mode = match sel.mode {
         Mode::Vertex => 0_u8,
         Mode::Edge => 1_u8,
@@ -209,7 +293,7 @@ fn write_selection(out: &mut Vec<u8>, sel: &Selection) {
     write_id_set(out, &sel.faces);
 }
 
-fn write_model(out: &mut Vec<u8>, m: &Model) {
+fn write_model(out: &mut Out<'_>, m: &Model) {
     write_point_map(out, &m.vertices);
 
     write_len(out, m.faces.len());
@@ -308,7 +392,7 @@ fn write_model(out: &mut Vec<u8>, m: &Model) {
     clippy::too_many_lines,
     reason = "writes every Mesh document section sequentially in one pass"
 )]
-fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
+fn write_mesh_body(out: &mut Out<'_>, mesh: &Mesh, key: Option<&genos_assets::key::Key>) {
     // Exhaustive destructure so adding a field to Mesh requires updating binary.rs.
     let Mesh {
         model,
@@ -333,7 +417,9 @@ fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
         subject,
         texture,
         links,
+        settings: _, // a session value; not saved
         sculpt_index: _,
+        record: _, // only while the store records an edit
         next_vertex,
         next_face,
     } = mesh;
@@ -433,7 +519,7 @@ fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
                 },
             );
             write_point_map(out, &mr.rest);
-            write_mesh_body(out, &mr.other);
+            write_mesh_body(out, &mr.other, None);
         }
     }
 
@@ -496,7 +582,7 @@ fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
             None => write_u8(out, 0),
             Some(m) => {
                 write_u8(out, 1);
-                write_mesh_body(out, m);
+                write_mesh_body(out, m, None);
             }
         }
     }
@@ -506,7 +592,13 @@ fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
     write_opt_str(out, texture.as_deref());
 
     let aux = object([
-        ("links", Value::Object(links.fields())),
+        (
+            "links",
+            Value::Object(match key {
+                Some(key) => crate::links::Links { key: Some(key.clone()), ..links.clone() }.fields(),
+                None => links.fields(),
+            }),
+        ),
         ("texture_key", links.texture_key.as_ref().map_or(Value::Null, |k| genos_json::string(k.as_str()))),
         (
             "part_materials",

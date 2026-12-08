@@ -1,0 +1,16 @@
+[package]
+name = "genos-mesh-kernel-debug"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "genos-mesh-scale"
+path = "src/main.rs"
+
+[dependencies]
+genos-json = { path = "../../crates/json" }
+genos-meshkernel = { path = "../../crates/meshkernel" }
