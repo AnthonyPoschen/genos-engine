@@ -775,17 +775,22 @@ impl Mesh {
         }
         let key = self.key_for_save(path)?;
         if is_binary_path(path) {
-            let data = match &key {
-                None => self.save_binary(),
-                Some(key) => {
-                    let mut keyed = self.clone();
-                    keyed.links.key = Some(key.clone());
-                    keyed.save_binary()
-                }
+            // Stream to a file beside the target, then move it over the
+            // target: no copy of the file is held in memory, and a failed
+            // write leaves the old file as it was.
+            let mut part = path.as_os_str().to_owned();
+            part.push(".part");
+            let part = std::path::PathBuf::from(part);
+            let fail = |e: std::io::Error| {
+                let _ = std::fs::remove_file(&part);
+                format!("could not write {}: {e}", path.display())
             };
-            std::fs::write(path, &data)
-                .map_err(|e| format!("could not write {}: {e}", path.display()))?;
-            Ok(data.len())
+            let file = std::fs::File::create(&part).map_err(fail)?;
+            let mut sink = std::io::BufWriter::new(file);
+            let bytes = crate::binary::write_mesh(self, key.as_ref(), &mut sink).map_err(fail)?;
+            drop(sink);
+            std::fs::rename(&part, path).map_err(fail)?;
+            Ok(bytes)
         } else {
             let text_out = match &key {
                 None => self.save_text(),
