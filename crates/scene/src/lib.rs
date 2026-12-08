@@ -93,7 +93,7 @@ pub use reflections::{
 pub use edit::{is_sun, sun_angles, sun_direction, EditError};
 pub use mesh_snapshot::{
     discover_sibling_maps, MeshSnapshot, SiblingMaps, SnapshotBone, SnapshotCheck,
-    SnapshotCheckpoint, SnapshotClip, SnapshotPose, SnapshotSlot, SnapshotTexture,
+    SnapshotCheckpoint, SnapshotClip, SnapshotMaps, SnapshotPose, SnapshotSlot, SnapshotTexture,
 };
 pub use sun::{solar_angles, SunClock};
 pub use live_script::eval;

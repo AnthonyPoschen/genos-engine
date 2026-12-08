@@ -214,6 +214,8 @@ pub(super) fn render_channel(
     for (index, face) in snapshot.faces.iter().enumerate() {
         let Some(points) = corners(face) else { continue };
         let face_uvs = snapshot.face_uvs.get(index).filter(|uvs| uvs.len() == face.len());
+        // A held mesh's faces read its own maps.
+        let maps = snapshot.maps(snapshot.map_set_of(index));
         let face_material = PreviewMaterial { base: snapshot.face_colors.get(index).copied().flatten().unwrap_or(material.base), ..*material };
         for pair in 1..points.len().saturating_sub(1) {
             triangles += 1;
@@ -269,7 +271,7 @@ pub(super) fn render_channel(
                         [0, 1].map(|axis| uvs[0][axis] * weights[0] + uvs[1][axis] * weights[1] + uvs[2][axis] * weights[2])
                     });
                     rgb[row * width + column] = shade_channel(
-                        snapshot,
+                        &maps,
                         uv,
                         facing,
                         direction * -1.0,
@@ -289,7 +291,7 @@ pub(super) fn render_channel(
 
 #[allow(clippy::too_many_arguments, reason = "internal pixel shading helper")]
 fn shade_channel(
-    snapshot: &MeshSnapshot,
+    maps: &genos_scene::SnapshotMaps,
     uv: Option<[f32; 2]>,
     facing: Vec3,
     view: Vec3,
@@ -301,16 +303,16 @@ fn shade_channel(
     channel: ViewChannel,
 ) -> [f32; 3] {
     let base = uv
-        .and_then(|uv| snapshot.texture.as_deref().map(|tex| tex.sample(uv)))
+        .and_then(|uv| maps.texture.as_deref().map(|tex| tex.sample(uv)))
         .unwrap_or(face_material.base);
     let ao = uv
-        .and_then(|uv| snapshot.ao_map.as_deref().map(|tex| tex.sample_linear(uv)[0]))
+        .and_then(|uv| maps.ao_map.as_deref().map(|tex| tex.sample_linear(uv)[0]))
         .unwrap_or(1.0);
     let roughness = uv
-        .and_then(|uv| snapshot.roughness_map.as_deref().map(|tex| tex.sample_linear(uv)[0]))
+        .and_then(|uv| maps.roughness_map.as_deref().map(|tex| tex.sample_linear(uv)[0]))
         .unwrap_or(material.roughness);
     let metallic = uv
-        .and_then(|uv| snapshot.metallic_map.as_deref().map(|tex| tex.sample_linear(uv)[0]))
+        .and_then(|uv| maps.metallic_map.as_deref().map(|tex| tex.sample_linear(uv)[0]))
         .unwrap_or(material.metallic);
     match channel {
         ViewChannel::Lit => {
@@ -320,7 +322,7 @@ fn shade_channel(
         ViewChannel::Albedo => encode_srgb_quantised(base),
         ViewChannel::Normal => {
             let display = uv
-                .and_then(|uv| snapshot.normal_map.as_deref().map(|tex| tex.sample_linear(uv)))
+                .and_then(|uv| maps.normal_map.as_deref().map(|tex| tex.sample_linear(uv)))
                 .unwrap_or([facing.x * 0.5 + 0.5, facing.y * 0.5 + 0.5, facing.z * 0.5 + 0.5]);
             quantise_display(display)
         }
@@ -467,6 +469,22 @@ mod tests {
         let (left, right) = (image.rgb[row + image.width / 2 - 2], image.rgb[row + image.width / 2 + 2]);
         assert!(left[1] > left[2] && left[1] > left[0], "the left of the face is green: {left:?}");
         assert!(right[2] > right[1] && right[2] > right[0], "the right of the face is blue: {right:?}");
+    }
+
+    #[test]
+    fn a_held_meshs_face_draws_with_its_own_maps_not_the_documents() {
+        let one = |rgba: [u8; 4]| Some(std::sync::Arc::new(genos_scene::SnapshotTexture { path: String::new(), width: 1, height: 1, rgba: rgba.to_vec() }));
+        let mut snapshot = MeshSnapshot::default();
+        square(&mut snapshot, 1.0, 0.0);
+        snapshot.texture = one([0, 220, 0, 255]);
+        snapshot.face_uvs = vec![vec![[0.5, 0.5]; 4]];
+        let material = PreviewMaterial::default();
+        let own = centre(&render(&snapshot, &picture(40, 40), [40, 40], &material));
+        assert!(own[1] > own[0] && own[1] > own[2], "the document's own map is green: {own:?}");
+        snapshot.held_maps = vec![genos_scene::SnapshotMaps { texture: one([220, 0, 0, 255]), ..genos_scene::SnapshotMaps::default() }];
+        snapshot.face_maps = vec![1];
+        let held = centre(&render(&snapshot, &picture(40, 40), [40, 40], &material));
+        assert!(held[0] > held[1] && held[0] > held[2], "the held mesh's own map is red: {held:?}");
     }
 
     #[test]

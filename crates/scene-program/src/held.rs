@@ -14,11 +14,15 @@
 //! weapon and the grip it holds now. The viewer draws every weapon option
 //! with its default attachments, skinned whole to the bone, and shows the
 //! one worn; a game reads [`Held::world`] after the animator's tick.
+//!
+//! The same rule draws a weapon document's own attachments in the viewer
+//! ([`dress`]): every option of each mesh slot, at its socket, with the maps
+//! baked beside the attachment's document.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use genos_meshkernel::layers::Target;
+use genos_meshkernel::layers::{SlotOption, Target};
 use genos_meshkernel::links::Socket;
 use genos_meshkernel::Mesh;
 use genos_scene::attach::{Attachment, Frame};
@@ -29,12 +33,19 @@ pub const HOLD_SOCKET: &str = "weapon";
 /// The held mesh's socket that goes to its holder's socket.
 pub const GRIP_SOCKET: &str = "grip_r";
 
-/// An attachment on a held mesh: the active option of one of the held mesh's
-/// own slots, and where its frame sits in the held mesh's frame.
+/// How many levels of held meshes below a document are read: an
+/// attachment's own slots hold meshes too, and a loop of documents stops here.
+pub const HOLD_DEPTH: usize = 4;
+
+/// An attached mesh: the active option of one of a held mesh's slots, or of
+/// one of that attachment's own slots, and where its frame sits in the held
+/// mesh's frame.
 #[derive(Clone, Debug)]
 pub struct Attached {
     pub slot: String,
     pub option: String,
+    /// The attached document's path, from the project root.
+    pub path: String,
     pub mesh: Mesh,
     pub local: Frame,
 }
@@ -113,23 +124,61 @@ fn held_by(socket: &Socket, held: &Mesh) -> Frame {
     frame(socket).then(grip.inverse())
 }
 
+/// The mesh document at `path` under `root`.
+fn read(root: &Path, path: &str) -> Result<Mesh, String> {
+    std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string()).and_then(|t| Mesh::load_text(&t))
+}
+
+/// One mesh option read and placed in its holder's frame.
+struct Hold {
+    path: String,
+    mesh: Mesh,
+    local: Frame,
+}
+
+/// Option `option` of `holder`'s slot `slot`, read from `root` and placed in
+/// `holder`'s frame by the one rule: its grip (or origin) on `holder`'s
+/// socket named for the slot. `None` when the option does not show a mesh;
+/// an error when there is no such socket or the file does not load.
+fn hold(holder: &Mesh, slot: &str, option: &SlotOption, root: &Path) -> Option<Result<Hold, String>> {
+    let Target::Mesh(reference) = &option.target else { return None };
+    let Some(socket) = holder.links.sockets.iter().find(|s| s.name == slot) else {
+        return Some(Err(format!("no socket named {slot} to hold {}", reference.path)));
+    };
+    Some(match read(root, &reference.path) {
+        Ok(mesh) => Ok(Hold { path: reference.path.clone(), local: held_by(socket, &mesh), mesh }),
+        Err(e) => Err(format!("{} does not load: {e}", reference.path)),
+    })
+}
+
 /// The active option of each of `holder`'s slots that shows a mesh, read from
-/// `root` and held by `holder`'s socket named for the slot.
-fn attachments(holder: &Mesh, path: &str, root: &Path, problems: &mut Vec<String>) -> Vec<Attached> {
+/// `root` and held by `holder`'s socket named for the slot, then their own
+/// slots' options, `depth` levels down. Every frame is in `holder`'s frame.
+fn attachments(holder: &Mesh, path: &str, root: &Path, depth: usize, problems: &mut Vec<String>) -> Vec<Attached> {
     let mut out = Vec::new();
     for slot in holder.slots.values() {
         let Some(option) = slot.active.as_deref().and_then(|a| slot.option(a)) else { continue };
-        let Target::Mesh(reference) = &option.target else { continue };
-        let Some(socket) = holder.links.sockets.iter().find(|s| s.name == slot.name) else {
-            problems.push(format!("{path}: slot {} has no socket of its name", slot.name));
-            continue;
-        };
-        match std::fs::read_to_string(root.join(&reference.path)).map_err(|e| e.to_string()).and_then(|t| Mesh::load_text(&t)) {
-            Ok(mesh) => out.push(Attached { slot: slot.name.clone(), option: option.name.clone(), local: held_by(socket, &mesh), mesh }),
-            Err(e) => problems.push(format!("{path} slot {}: {}: {e}", slot.name, reference.path)),
+        match hold(holder, &slot.name, option, root) {
+            None => {}
+            Some(Err(e)) => problems.push(format!("{path} slot {}: {e}", slot.name)),
+            Some(Ok(held)) => {
+                if depth > 1 {
+                    for deeper in attachments(&held.mesh, &held.path, root, depth - 1, problems) {
+                        out.push(Attached { local: held.local.then(deeper.local), ..deeper });
+                    }
+                } else if holds_meshes(&held.mesh) {
+                    problems.push(format!("{}: held meshes more than {HOLD_DEPTH} levels down are not read", held.path));
+                }
+                out.push(Attached { slot: slot.name.clone(), option: option.name.clone(), path: held.path, mesh: held.mesh, local: held.local });
+            }
         }
     }
     out
+}
+
+/// `mesh` has a slot option that shows another mesh.
+fn holds_meshes(mesh: &Mesh) -> bool {
+    mesh.slots.values().flat_map(|s| &s.options).any(|o| matches!(o.target, Target::Mesh(_)))
 }
 
 /// The option the viewer shows in `slot` of document `name`: its own choice,
@@ -186,8 +235,7 @@ pub fn held_meshes(character: &Mesh, root: &Path) -> (Vec<Held>, Vec<String>) {
                 problems.push(format!("{what}: the {} socket is on no bone of the character", slot.name));
                 continue;
             };
-            let read = std::fs::read_to_string(root.join(&reference.path)).map_err(|e| e.to_string()).and_then(|t| Mesh::load_text(&t));
-            let mesh = match read {
+            let mesh = match read(root, &reference.path) {
                 Ok(mesh) => mesh,
                 Err(e) => {
                     problems.push(format!("{what}: {}: {e}", reference.path));
@@ -207,7 +255,7 @@ pub fn held_meshes(character: &Mesh, root: &Path) -> (Vec<Held>, Vec<String>) {
                 bone: bone.name.clone(),
                 attachment: Attachment { joint: 0, local },
                 bone_rest,
-                attachments: attachments(&mesh, &reference.path, root, &mut problems),
+                attachments: attachments(&mesh, &reference.path, root, HOLD_DEPTH - 1, &mut problems),
                 mesh,
             });
         }
@@ -215,49 +263,86 @@ pub fn held_meshes(character: &Mesh, root: &Path) -> (Vec<Held>, Vec<String>) {
     (held, problems)
 }
 
-/// The name the viewer's slot drawer hides a held mesh's faces by.
+/// The name the viewer's slot drawer hides a held mesh's faces by: its slot
+/// and option.
 #[must_use]
-pub fn part_key(held: &Held) -> String {
-    format!("{}/{}", held.slot, held.option)
+pub fn part_key(slot: &str, option: &str) -> String {
+    format!("{slot}/{option}")
 }
 
-/// Add every held mesh to `snapshot` at its rest place, skinned whole to its
-/// bone, with its part colours, and list it as its option's part. Returns how many,
-/// and what could not be placed.
-pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, character: &Mesh) -> (usize, Vec<String>) {
-    let (held, problems) = held_meshes(character, &genos_scene_lib::repo_root());
-    for one in &held {
-        let Some(bone) = character.model.bones.iter().position(|b| b.name == one.bone) else { continue };
-        let joint = u16::try_from(bone).unwrap_or(u16::MAX);
-        let place = one.rest();
-        let mut faces = Vec::new();
-        append(snapshot, &one.mesh, place, joint, &mut faces);
-        for attached in &one.attachments {
-            append(snapshot, &attached.mesh, place.then(attached.local), joint, &mut faces);
-        }
-        let key = part_key(one);
-        if let Some(slot) = snapshot.slots.iter_mut().find(|s| s.name == one.slot) {
-            if let Some(i) = slot.options.iter().position(|o| *o == one.option) {
-                if let Some(parts) = slot.option_parts.get_mut(i) {
-                    parts.push(key.clone());
+/// Add every mesh option of `doc`'s slots to `snapshot`, read from `root`
+/// and placed by the one rule (its grip, else its origin, on `doc`'s socket
+/// named for the slot), with the active options of its own slots
+/// [`HOLD_DEPTH`] levels down. Each held document draws with its own maps
+/// (read beside it) and part colours, skinned whole to the socket's bone
+/// when `doc` has that bone, else fixed. Each option's faces are its part
+/// in the slot drawer, so the drawer switches them; an option that cannot
+/// be drawn gets a note there. Returns how many options are drawn, and what
+/// could not be read.
+pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, doc: &Mesh, root: &Path) -> (usize, Vec<String>) {
+    let mut drawn = 0;
+    let mut problems = Vec::new();
+    let mut slots: Vec<_> = doc.slots.values().collect();
+    slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
+    for slot in slots {
+        for option in &slot.options {
+            let mut notes = Vec::new();
+            let mut faces = Vec::new();
+            match hold(doc, &slot.name, option, root) {
+                None => continue,
+                Some(Err(e)) => notes.push(e),
+                Some(Ok(held)) => {
+                    let bone = doc.links.sockets.iter().find(|s| s.name == slot.name).and_then(|s| s.bone.as_ref());
+                    let joint = bone.and_then(|b| doc.model.bones.iter().position(|x| &x.name == b)).and_then(|i| u16::try_from(i).ok());
+                    for attached in attachments(&held.mesh, &held.path, root, HOLD_DEPTH - 1, &mut notes) {
+                        append(snapshot, &attached.mesh, &root.join(&attached.path), held.local.then(attached.local), joint, &mut faces);
+                    }
+                    append(snapshot, &held.mesh, &root.join(&held.path), held.local, joint, &mut faces);
+                    drawn += 1;
                 }
             }
+            let key = part_key(&slot.name, &option.name);
+            if let Some(shown) = snapshot.slots.iter_mut().find(|s| s.name == slot.name) {
+                if let Some(i) = shown.options.iter().position(|o| *o == option.name) {
+                    if let Some(parts) = shown.option_parts.get_mut(i) {
+                        parts.push(key.clone());
+                    }
+                    if let Some(note) = shown.option_notes.get_mut(i) {
+                        *note = notes.join("; ");
+                    }
+                }
+            }
+            snapshot.part_faces.insert(key, faces);
+            problems.extend(notes.into_iter().map(|n| format!("slot {} option {}: {n}", slot.name, option.name)));
         }
-        snapshot.part_faces.insert(key, faces);
     }
-    (held.len(), problems)
+    (drawn, problems)
 }
 
-/// Append `mesh` placed by `place`, skinned whole to bone `joint`, with its
-/// part colours and no UVs; push its face indices to `faces`.
-fn append(snapshot: &mut genos_scene::MeshSnapshot, mesh: &Mesh, place: Frame, joint: u16, faces: &mut Vec<u32>) {
+/// Append `mesh` (the document at `file`) placed by `place`, skinned whole
+/// to bone `joint` or fixed, with its part colours, and with its own maps
+/// and UVs when it has maps and every face has UVs; push its face indices to
+/// `faces`.
+fn append(snapshot: &mut genos_scene::MeshSnapshot, mesh: &Mesh, file: &Path, place: Frame, joint: Option<u16>, faces: &mut Vec<u32>) {
     let mut at = BTreeMap::new();
     for (id, p) in &mesh.model.vertices {
         let moved = place.point(vec3(*p));
         at.insert(*id, u32::try_from(snapshot.positions.len()).unwrap_or(u32::MAX));
         snapshot.positions.push([moved.x, moved.y, moved.z]);
-        snapshot.weights.push(Some((u32::from(joint), 1.0)));
-        snapshot.skin_influences.push(([joint, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
+        snapshot.weights.push(joint.map(|j| (u32::from(j), 1.0)));
+        snapshot.skin_influences.push(joint.map_or(([0; 4], [0.0; 4]), |j| ([j, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])));
+    }
+    let uv = |id: &u64, corners: &[u64]| -> Option<Vec<[f32; 2]>> {
+        let mapped = mesh.model.uvs.get(id)?;
+        corners.iter().map(|v| mapped.get(v).map(|c| [genos_math::f32_from_f64(c[0]), genos_math::f32_from_f64(c[1])])).collect()
+    };
+    let maps = crate::mesh_snapshot::maps_beside(file, mesh.texture.as_deref(), crate::mesh_snapshot::HELD_TEXTURE);
+    let textured = maps.any() && mesh.model.faces.iter().all(|(id, corners)| corners.len() < 3 || uv(id, corners).is_some());
+    snapshot.held_maps.push(if textured { maps } else { genos_scene::SnapshotMaps::default() });
+    let set = u16::try_from(snapshot.held_maps.len()).unwrap_or(u16::MAX);
+    snapshot.face_maps.resize(snapshot.faces.len(), 0);
+    if textured && snapshot.face_uvs.is_empty() {
+        snapshot.face_uvs.resize(snapshot.faces.len(), Vec::new());
     }
     let colours = mesh.face_colors();
     for (id, corners) in &mesh.model.faces {
@@ -267,12 +352,13 @@ fn append(snapshot: &mut genos_scene::MeshSnapshot, mesh: &Mesh, place: Frame, j
         }
         faces.push(u32::try_from(snapshot.faces.len()).unwrap_or(u32::MAX));
         snapshot.faces.push(face);
+        snapshot.face_maps.push(set);
         if !snapshot.face_colors.is_empty() {
             snapshot.face_colors.push(colours.get(id).map(|c| c.map(genos_math::f32_from_f64)));
         }
         if !snapshot.face_uvs.is_empty() {
-            // No UVs: the face draws in its part colour.
-            snapshot.face_uvs.push(Vec::new());
+            // Without maps the face draws in its part colour.
+            snapshot.face_uvs.push(if textured { uv(id, corners).unwrap_or_default() } else { Vec::new() });
         }
     }
 }
@@ -419,5 +505,102 @@ pub(crate) mod tests {
             assert_eq!(head(&rifle, bone), head(&pistol, bone), "{bone} does not change with the weapon");
         }
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+    }
+
+    /// The mean of the points `faces` (indices into `snapshot.faces`) use.
+    fn drawn_centre(snapshot: &genos_scene::MeshSnapshot, faces: &[u32]) -> [f32; 3] {
+        let corners: std::collections::BTreeSet<u32> = faces.iter().flat_map(|f| snapshot.faces[usize::try_from(*f).expect("index")].iter().copied()).collect();
+        let sum = corners.iter().fold([0.0_f32; 3], |s, c| {
+            let p = snapshot.positions[usize::try_from(*c).expect("index")];
+            [s[0] + p[0], s[1] + p[1], s[2] + p[2]]
+        });
+        let n = f32::from(u16::try_from(corners.len()).expect("few points"));
+        sum.map(|c| c / n)
+    }
+
+    /// Where the mean of document `path`'s points lands when its origin is on `socket`.
+    fn on_socket(root: &Path, path: &str, socket: [f64; 3]) -> [f32; 3] {
+        let mesh = read(root, path).expect(path);
+        let n = f32::from(u16::try_from(mesh.model.vertices.len()).expect("few points"));
+        let sum = mesh.model.vertices.values().fold(Vec3::new(0.0, 0.0, 0.0), |s, p| s + vec3(*p));
+        let at = vec3(socket) + sum * (1.0 / n);
+        [at.x, at.y, at.z]
+    }
+
+    #[test]
+    fn the_viewer_draws_each_attachment_of_the_test_rifle_at_its_socket_and_notes_a_missing_file() {
+        let (name, root) = ("held-viewer-rifle", genos_scene_lib::repo_root());
+        let file = root.join("assets/test/meshes/test_rifle.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        let rifle = read(&root, "assets/test/meshes/test_rifle.json").expect("rifle");
+        let socket = |slot: &str| rifle.links.sockets.iter().find(|s| s.name == slot).expect(slot).position;
+        let snapshot = view_snapshot(name).expect("snapshot");
+        let mut sets = std::collections::BTreeSet::new();
+        for slot in ["optic", "muzzle", "foregrip", "rail_side", "magazine"] {
+            let shown = snapshot.slots.iter().find(|s| s.name == slot).expect(slot);
+            let option = shown.active.clone().expect("a default option");
+            assert_eq!(shown.parts_of(&option), [format!("{slot}/{option}")], "the option's faces are its part, so the drawer switches them");
+            let faces = snapshot.part_faces.get(&format!("{slot}/{option}")).expect("its faces");
+            assert!(!faces.is_empty(), "{slot}: the attachment is drawn");
+            let want = on_socket(&root, &format!("assets/test/meshes/test_rifle/test_{slot}.json"), socket(slot));
+            assert!(gap(drawn_centre(&snapshot, faces), want) < 1e-4, "{slot}: its origin is on the rifle's {slot} socket");
+            let set: std::collections::BTreeSet<u16> = faces.iter().map(|f| snapshot.map_set_of(usize::try_from(*f).expect("index"))).collect();
+            assert!(set.len() == 1 && !set.contains(&0), "{slot}: its faces read its own maps, not the rifle's: {set:?}");
+            sets.extend(set);
+            assert_eq!(shown.note_of(&option), "");
+        }
+        assert_eq!(sets.len(), 5, "one map set per attachment");
+        let muzzle = r#"{"command":"set_slot","name":"muzzle","order":2,"optional":false,"default":"test_muzzle","options":[
+            {"name":"test_muzzle","mesh":{"path":"assets/test/meshes/test_rifle/test_muzzle.json"}},
+            {"name":"long","mesh":{"path":"assets/test/meshes/test_rifle/test_rail_side.json"}},
+            {"name":"gone","mesh":{"path":"assets/test/meshes/test_rifle/missing.json"}}]}"#;
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{muzzle}}}"#)).expect("set_slot");
+        let snapshot = view_snapshot(name).expect("snapshot");
+        let shown = snapshot.slots.iter().find(|s| s.name == "muzzle").expect("muzzle");
+        let long = snapshot.part_faces.get("muzzle/long").expect("the other option is drawn too, to switch to");
+        let want = on_socket(&root, "assets/test/meshes/test_rifle/test_rail_side.json", socket("muzzle"));
+        assert!(gap(drawn_centre(&snapshot, long), want) < 1e-4, "an option is held by its slot's socket");
+        assert!(shown.note_of("gone").contains("missing.json does not load"), "{:?}", shown.note_of("gone"));
+        assert!(snapshot.part_faces.get("muzzle/gone").is_some_and(Vec::is_empty));
+        let held = snapshot.checks.iter().find(|c| c.name == "held").expect("a held check");
+        assert!(!held.ok && held.detail.contains("missing.json"), "{}", held.detail);
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+    }
+
+    #[test]
+    fn an_attachments_own_mesh_slot_is_held_at_its_socket_and_a_loop_stops_at_the_depth() {
+        let root = genos_scene_lib::repo_root();
+        let text = std::fs::read_to_string(root.join("assets/test/meshes/test_rifle.json")).expect("the test rifle");
+        if text.starts_with("version https://git-lfs") {
+            return;
+        }
+        // A project where the rifle's optic slot shows the rifle itself: the
+        // optic holds a rifle, whose optic holds a rifle, and so on.
+        let project = std::env::temp_dir().join(format!("genos-held-loop-{}", std::process::id()));
+        let kit = "assets/test/meshes/test_rifle";
+        std::fs::create_dir_all(project.join(kit)).expect("project");
+        for slot in ["muzzle", "foregrip", "rail_side", "magazine"] {
+            std::fs::copy(root.join(format!("{kit}/test_{slot}.json")), project.join(format!("{kit}/test_{slot}.json"))).expect("copy");
+        }
+        let mut looped = Mesh::load_text(&text).expect("rifle");
+        looped.slots.get_mut("optic").expect("optic").options[0].target = Target::Mesh(genos_assets::AssetRef::path("loop.json"));
+        std::fs::write(project.join("loop.json"), looped.save_text()).expect("write");
+        let mut problems = Vec::new();
+        let found = attachments(&looped, "loop.json", &project, HOLD_DEPTH, &mut problems);
+        let _ = std::fs::remove_dir_all(&project);
+        // Each level holds four attachments and one rifle; the last rifle's own are not read.
+        assert_eq!(found.len(), 5 * HOLD_DEPTH, "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("more than 4 levels")), "{problems:?}");
+        // The rifle in the optic slot has its grip on the optic socket; its
+        // muzzle attachment sits on its own muzzle socket.
+        let socket = |slot: &str| vec3(looped.links.sockets.iter().find(|s| s.name == slot).expect(slot).position);
+        let want = socket("optic") - socket(GRIP_SOCKET) + socket("muzzle");
+        let muzzles: Vec<Vec3> = found.iter().filter(|a| a.slot == "muzzle").map(|a| a.local.point(Vec3::new(0.0, 0.0, 0.0))).collect();
+        assert!(muzzles.iter().any(|p| (*p - want).length() < 1e-5), "{muzzles:?} has no {want:?}");
     }
 }
