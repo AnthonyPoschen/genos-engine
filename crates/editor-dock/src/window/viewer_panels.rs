@@ -327,6 +327,12 @@ impl Editor {
         viewer.wearing.insert(slot.to_owned(), part.to_owned());
         viewer.hidden_slots.remove(slot);
         viewer.reshow();
+        // A held weapon brings its own hand poses and IK targets: pose again with it.
+        let doc = viewer.doc.clone();
+        if let Some(source) = self.mesh_source {
+            (source.wear)(&doc, slot, part)?;
+            self.pose_now()?;
+        }
         Ok(())
     }
 

@@ -13,7 +13,7 @@ A clip that plays well alone can still blend badly. These rules make clips that 
 | Turns in place | `turn_l_90`, `turn_r_90`, `turn_l_180`, `turn_r_180` |
 | Upper body | `fire`, `reload`, `throw`, `hit_react` |
 | Aim offset poses | `aim_u`, `aim_d`, `aim_l`, `aim_r`, `aim_ul`, `aim_ur`, `aim_dl`, `aim_dr` |
-| Hand poses | `relaxed_l`, `fist_r`, `grip_rifle_r`, `foregrip_l`, `grip_pistol_r` |
+| Hand poses | `relaxed_l`, `fist_r`; each weapon's `grip_r` and `support_l`, in its own clip set |
 | Variants | an action's variants: `death_a`, `death_b` (ADR 0047) |
 
 `f` is forward along +Z, `r` is the character's right. A direction is the way the body moves while the chest faces forward.
@@ -63,7 +63,7 @@ A clip that plays well alone can still blend badly. These rules make clips that 
 ## Hand poses
 
 - One key, on the finger bones only. Curl each finger about the axis across its direction and the palm's normal (the palm part's flattest axis, signed toward the thumb); the soldier's `humanoid_hands.clips` were made that way.
-- Play hand layers last. An upper-body layer whose mask includes the fingers sets them to its clip; a grip layer after it puts the grip back. `grip_rifle_r` closes round the `weapon` socket; `foregrip_l` matches the weapon's `foregrip_l` socket's shape.
+- Play hand layers last. An upper-body layer whose mask includes the fingers sets them to its clip; a grip layer after it puts the grip back. A weapon's `grip_r` closes round the `weapon` socket; its `support_l` matches the weapon's `foregrip_l` socket's shape. Put them in a clip set for that weapon (`humanoid_rifle.clips`, `humanoid_pistol.clips`) and list it on the weapon's slot option, so the hand layers play the grip of the weapon held now.
 - The thumb opposes the fingers on a grip; the trigger finger lies straight along the guard until `fire`.
 - A new weapon needs a hand pose only when its grip shape differs. Off-hand IK moves the hand; it does not shape the fingers.
 
@@ -81,4 +81,5 @@ A clip that plays well alone can still blend badly. These rules make clips that 
 - `render_view {clip, time}` at every key. Hands and weapon can be metres apart with no warning.
 - `layer_check {poses: clips, summary: true}`: clothing must not cross the body at any key.
 - Play the loop in the mesh viewer (`editor_viewer` with `clip`). Watch the seam and the feet.
+- Switch the weapon with `editor_viewer {wear: {weapon: pistol}}` while the clip `animator` plays. The grip and the off hand's target change in the same frame; the document does not change. A failing `held` line in the viewer's checks names a weapon it could not place.
 - After stage 3, play the blend space through a full turn of `move_angle` and watch for crossed legs.

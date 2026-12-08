@@ -295,6 +295,7 @@ const MESH_SOURCE: genos_editor_dock::MeshSource = genos_editor_dock::MeshSource
     open_file: genos_scene_program::mesh_view_open_file,
     checkpoint: genos_scene_program::mesh_view_checkpoint,
     anim: genos_scene_program::mesh_view_anim,
+    wear: genos_scene_program::mesh_view_wear,
 };
 
 fn run() -> Result<i32, String> {

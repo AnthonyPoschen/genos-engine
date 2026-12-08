@@ -391,6 +391,10 @@ mod mesh_snapshot;
 #[cfg(feature = "mesh")]
 pub mod rig_bridge;
 #[cfg(feature = "mesh")]
+pub mod held;
+#[cfg(feature = "mesh")]
+pub use held::view_wear as mesh_view_wear;
+#[cfg(feature = "mesh")]
 pub use mesh_snapshot::{
     view_anim as mesh_view_anim, view_checkpoint as mesh_view_checkpoint, view_files as mesh_view_files, view_names as mesh_view_names, view_open_file as mesh_view_open_file, view_pose as mesh_view_pose, view_revision as mesh_view_revision,
     view_snapshot as mesh_view_snapshot,

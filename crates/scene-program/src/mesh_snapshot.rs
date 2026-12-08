@@ -35,6 +35,8 @@ struct Shared {
     all: Vec<genos_load::Clip>,
     rest: Rest,
     animator: Option<Result<(genos_scene::animator::Animator, u32), String>>,
+    /// The options the viewer chose over the document's (slot to option).
+    worn: BTreeMap<String, String>,
 }
 
 static SHARED: std::sync::Mutex<BTreeMap<String, Shared>> = std::sync::Mutex::new(BTreeMap::new());
@@ -112,7 +114,12 @@ pub fn view_snapshot(name: &str) -> Result<MeshSnapshot, String> {
         let faces = add(&mut snapshot, &mesh.model, &mesh.seams());
         let file_anchor = lock(&OPENED_FILES).get(name).cloned();
         dress(&mut snapshot, mesh, &faces, file_anchor.as_deref());
+        let (held, problems) = crate::held::dress(&mut snapshot, mesh);
         snapshot.checks = checks(&[(mesh.model.clone(), Vec::new())]);
+        if held > 0 || !problems.is_empty() {
+            let detail = if problems.is_empty() { format!("{held} held by socket") } else { problems.join("; ") };
+            snapshot.checks.push(SnapshotCheck { name: "held".into(), ok: problems.is_empty(), detail });
+        }
         return Ok(snapshot);
     } else if assets_has {
         // The same order `run` takes them in.
@@ -518,13 +525,24 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             let mut animator = Animator::bind(def, &joints, &groups, genos_scene::AnimationSettings::preset(genos_scene::AnimQuality::High))?;
             animator.set_skeleton(shared.rig.skeleton.clone());
             for socket in &mesh.links.sockets {
-                let (Some(&slot), Some(bone)) = (shared.rig.slot.get(&socket.bone), mesh.model.bones.iter().find(|b| b.name == socket.bone)) else { continue };
+                let Some(name) = socket.bone.as_deref() else { continue };
+                let (Some(&slot), Some(bone)) = (shared.rig.slot.get(name), mesh.model.bones.iter().find(|b| b.name == name)) else { continue };
                 let offset = genos_scene::Vec3::new(
                     genos_math::f32_from_f64(socket.position[0] - bone.position[0]),
                     genos_math::f32_from_f64(socket.position[1] - bone.position[1]),
                     genos_math::f32_from_f64(socket.position[2] - bone.position[2]),
                 );
                 animator.set_socket(&socket.name, slot, offset);
+            }
+            // The held weapon's own sockets (its foregrip), on the bone that holds it.
+            for held in crate::held::held_meshes(mesh, &root).0 {
+                if crate::held::worn(&shared.name, mesh, &held.slot).as_deref() != Some(held.option.as_str()) {
+                    continue;
+                }
+                let Some(&slot) = shared.rig.slot.get(&held.bone) else { continue };
+                for (socket, offset) in held.sockets() {
+                    animator.set_socket(&socket, slot, offset);
+                }
             }
             for (k, v) in lock(&ANIM_PARAMS).get(&shared.name).into_iter().flatten() {
                 let _ = animator.set(k, *v);
@@ -625,9 +643,10 @@ pub fn anim_params(name: &str, set: &BTreeMap<String, f32>) -> Result<genos_mcp:
 /// runtime ([`crate::rig_bridge`]); the clip loops.
 fn shared_pose(name: &str, revision: u64, mesh: &genos_meshkernel::Mesh, clip: &str, time: f32) -> Result<SnapshotPose, String> {
     let mut cache = lock(&SHARED);
-    if cache.get(name).is_none_or(|c| c.revision != revision) {
+    let worn = crate::held::wearing(name);
+    if cache.get(name).is_none_or(|c| c.revision != revision || c.worn != worn) {
         let rig = crate::rig_bridge::Rig::from_mesh(mesh)?;
-        let clips: Vec<genos_load::Clip> = crate::rig_bridge::shared_clips(mesh, &genos_scene_lib::repo_root()).0.iter().filter_map(|(_, c)| rig.clip_of(c).ok()).collect();
+        let clips: Vec<genos_load::Clip> = crate::rig_bridge::shared_clips_worn(mesh, &genos_scene_lib::repo_root(), &worn).0.iter().filter_map(|(_, c)| rig.clip_of(c).ok()).collect();
         let mut all: Vec<genos_load::Clip> = mesh.clips().into_iter().filter_map(|c| rig.clip_of(c).ok()).collect();
         for c in &clips {
             if !all.iter().any(|a| a.name == c.name) {
@@ -640,7 +659,7 @@ fn shared_pose(name: &str, revision: u64, mesh: &genos_meshkernel::Mesh, clip: &
             rest_pose.iter().map(|j| [j.rotation.x, j.rotation.y, j.rotation.z, j.rotation.w]).collect(),
             rest_pose.iter().map(|j| [j.scale.x, j.scale.y, j.scale.z]).collect(),
         );
-        cache.insert(name.to_owned(), Shared { name: name.to_owned(), revision, rig, clips, all, rest, animator: None });
+        cache.insert(name.to_owned(), Shared { name: name.to_owned(), revision, rig, clips, all, rest, animator: None, worn });
     }
     let shared = cache.get_mut(name).ok_or("no rig")?;
     let pose = if clip == ANIMATOR_CLIP {
@@ -1020,9 +1039,8 @@ mod tests {
             return;
         }
         let name = "snapshot-soldier-ik";
-        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
-        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
-        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        // The foregrip is the held rifle's own socket.
+        crate::held::tests::soldier(name).expect("the soldier");
         let wrist = |grip: f32, pitch: f32, yaw: f32, firing: f32| {
             // Not aiming leaves the arms to the walk, which swings them off the rifle.
             let aiming = if firing > 0.0 || pitch != 0.0 { 1.0 } else { 0.0 };

@@ -110,7 +110,17 @@ fn checkpoint(name: &str, point: &str) -> Result<(), String> {
     Ok(())
 }
 
-const SOURCE: MeshSource = MeshSource { names, revision, snapshot, pose, files, open_file, checkpoint, anim };
+const SOURCE: MeshSource = MeshSource { names, revision, snapshot, pose, files, open_file, checkpoint, anim, wear };
+
+/// The fake source has no held meshes; choosing an option changes nothing it
+/// poses. It knows the documents it names.
+fn wear(doc: &str, _: &str, _: &str) -> Result<(), String> {
+    if names().iter().any(|n| n == doc) {
+        Ok(())
+    } else {
+        Err(format!("{doc} is not an open native mesh"))
+    }
+}
 
 /// The fake animator's one parameter, `speed` 0 to 6, as f32 bits.
 static SPEED: AtomicU32 = AtomicU32::new(0x3F80_0000);

@@ -70,21 +70,23 @@ The weights fade up the spine so an upper-body layer does not crease the waist.
 ## The root and the weapon
 
 - **Clips turn bones; they do not move them** (the mesh document's clips are rotations). Until clips can translate, the soldier's `root` sits about 1 m behind the hips: a rotation about it, cancelled in the pelvis, moves the body. A new rig puts `root` on the floor and waits for translation keys.
-- **A weapon is a part on a bone.** The character has a `weapon` bone under `hand_r`. Build the weapon as its own document; until sockets exist, `import_document {path, bone: weapon}` brings it in rigid on that bone. Solve the weapon's rest frame once, with the hand share the mesh was placed with, then solve every pose against that one frame.
+- **A weapon is its own document, held by socket.** The character has a `weapon` bone under `hand_r` and a `weapon` socket on it. Build the weapon in its own frame (bore along +Z, +Y up, +X its left), give it a `grip_r` socket and a `foregrip_l` socket with no bone, and add it to the character's `weapon` slot as a `mesh` option with its hand-pose clip set. Do not import it into the character.
 
 ## Sockets (plan stage 5)
 
-A socket is a named point with an orientation, on a bone or a part.
+A socket is a named frame: `set_socket {name, bone, position, rotation}` (rotation in Euler degrees, as clip keys). Leave `bone` out on a mesh with no rig: the socket is then in the document's own frame.
 
 | On | Socket | Use |
 |---|---|---|
 | Weapon | `grip_r` | Where the right hand holds it. It sits on the character's `weapon` socket. |
 | Weapon | `foregrip_l` | Where the left hand reaches. Off-hand IK targets it each frame. |
 | Weapon | `sight`, `muzzle` | Aiming down the sight; effects. |
-| Character | `weapon` | On `hand_r`, at the centre of the closed grip. |
+| Character | `weapon` | On the `weapon` bone, at the centre of the closed grip, turned to the weapon's axes in the hand. A weapon's `grip_r` lands here, its axes on the socket's. |
 | Character | `holster`, `back` | Where a stowed weapon sits. |
 
-Put `grip_r` where the palm closes, not at the trigger. Make `foregrip_l` where the authored aim pose already puts the left wrist (map the posed wrist into the weapon bone's rest frame): IK then holds the grip you authored when layers move the arms, and changes nothing where the clip already holds it. A weapon whose foregrip is out of reach of the default pose needs its own clip set (a pistol is not a short rifle); IK only fixes small differences.
+Put `grip_r` where the palm closes, not at the trigger, with no rotation: the character's `weapon` socket then sets how every weapon sits in the hand, and two weapons with level bores hold their bores the same way. Make `foregrip_l` where the authored aim pose already puts the left wrist (map the posed wrist into the weapon bone's rest frame): IK then holds the grip you authored when layers move the arms, and changes nothing where the clip already holds it. On a pistol, `foregrip_l` is the support wrist in a two-hand grip: left of and below the shooting wrist. A weapon whose foregrip is out of reach of the default pose needs its own clip set (a pistol is not a short rifle); IK only fixes small differences.
+
+To move a weapon that was modelled as a part of the character into its own document, fit the weapon document to the part (the rigid transform of the part centroids; the soldier's rifle fitted within 0.65 mm). The character's `weapon` socket is that transform applied to the weapon's `grip_r`, with the transform's rotation.
 
 ## Moving a rig to the shared skeleton (plan stage 0)
 
