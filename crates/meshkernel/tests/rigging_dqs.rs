@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use genos_json::{parse, Value};
-use genos_meshcheck::model::CorrectiveShape;
+use genos_meshcheck::model::{BoneDriver, CorrectiveShape, Driver};
 use genos_meshcheck::skin;
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::skin::{WeightMethod, MAX_INFLUENCES};
@@ -385,10 +385,7 @@ fn corrective_shape_mcp_command_clips_undo_and_save_roundtrip() {
     assert!(direct
         .add_corrective_shape(CorrectiveShape {
             name: "bad".into(),
-            bone: "missing".into(),
-            axis: [0.0, 0.0, 1.0],
-            trigger_deg: 90.0,
-            falloff_deg: 30.0,
+            driver: Driver::Bone(BoneDriver { bone: "missing".into(), axis: [0.0, 0.0, 1.0], trigger_deg: 90.0, falloff_deg: 30.0 }),
             deltas: BTreeMap::new(),
         })
         .is_err());

@@ -32,15 +32,48 @@ impl Default for Bone {
     }
 }
 
-/// A pose-space corrective blendshape driven by one bone's local rotation about an axis.
+/// One bone's local rotation about an axis, which drives a corrective shape.
 #[derive(Clone, Debug, PartialEq)]
-pub struct CorrectiveShape {
-    pub name: String,
+pub struct BoneDriver {
     pub bone: String,
     pub axis: [f64; 3],
     pub trigger_deg: f64,
     pub falloff_deg: f64,
+}
+
+/// What sets a corrective shape's weight.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Driver {
+    /// A bone angle. The offsets go on after skinning, turned by the bone's parent.
+    Bone(BoneDriver),
+    /// The equipped slot options that name the shape, each with a weight.
+    /// The offsets go on the rest positions before skinning.
+    Slots,
+}
+
+/// A corrective blendshape: per-vertex offsets and what drives them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CorrectiveShape {
+    pub name: String,
+    pub driver: Driver,
     pub deltas: BTreeMap<u64, [f64; 3]>,
+}
+
+impl CorrectiveShape {
+    /// The bone driver, or `None` for a slot shape.
+    #[must_use]
+    pub fn bone(&self) -> Option<&BoneDriver> {
+        match &self.driver {
+            Driver::Bone(b) => Some(b),
+            Driver::Slots => None,
+        }
+    }
+
+    /// Driven by equipped slot options.
+    #[must_use]
+    pub fn is_slot_shape(&self) -> bool {
+        matches!(self.driver, Driver::Slots)
+    }
 }
 
 /// How much one bone pulls one vertex.
@@ -68,6 +101,36 @@ pub struct Model {
     pub bones: Vec<Bone>,
     pub weights: BTreeMap<u64, Vec<Influence>>,
     pub correctives: Vec<CorrectiveShape>,
+}
+
+impl Model {
+    /// Whether any corrective shape is driven by a bone angle: those need the
+    /// CPU pose, as the GPU skin has no corrective pass.
+    #[must_use]
+    pub fn has_bone_correctives(&self) -> bool {
+        self.correctives.iter().any(|c| c.bone().is_some())
+    }
+
+    /// The rest positions with slot shapes on: each named slot shape's
+    /// offsets times its weight (clamped to 0..=1), added in shape order.
+    /// A name that is not a slot shape adds nothing.
+    #[must_use]
+    pub fn slot_shaped(&self, weights: &BTreeMap<String, f64>) -> BTreeMap<u64, [f64; 3]> {
+        let mut out = self.vertices.clone();
+        for shape in self.correctives.iter().filter(|c| c.is_slot_shape()) {
+            let Some(weight) = weights.get(&shape.name).map(|w| w.clamp(0.0, 1.0)).filter(|w| *w > 0.0) else {
+                continue;
+            };
+            for (id, delta) in &shape.deltas {
+                if let Some(p) = out.get_mut(id) {
+                    for (c, d) in p.iter_mut().zip(delta) {
+                        *c += weight * d;
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Read `project.json` text.
@@ -194,24 +257,31 @@ fn parse_correctives(
             .and_then(Value::as_str)
             .ok_or("a corrective shape has a name")?
             .to_owned();
-        let bone = item
-            .get("bone")
-            .and_then(Value::as_str)
-            .ok_or("a corrective shape has a bone")?
-            .to_owned();
-        let axis_val = item
-            .get("axis")
-            .or_else(|| item.get("axis_index"))
-            .ok_or("a corrective shape has an axis")?;
-        let axis = parse_axis(axis_val)?;
-        let trigger_deg = item
-            .get("trigger_deg")
-            .and_then(Value::as_f64)
-            .ok_or("a corrective shape has trigger_deg")?;
-        let falloff_deg = item
-            .get("falloff_deg")
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| trigger_deg.abs() * 0.5);
+        let driver = match item.get("driver").and_then(Value::as_str) {
+            Some("slots") => Driver::Slots,
+            None | Some("bone") => {
+                let bone = item
+                    .get("bone")
+                    .and_then(Value::as_str)
+                    .ok_or("a corrective shape has a bone")?
+                    .to_owned();
+                let axis_val = item
+                    .get("axis")
+                    .or_else(|| item.get("axis_index"))
+                    .ok_or("a corrective shape has an axis")?;
+                let axis = parse_axis(axis_val)?;
+                let trigger_deg = item
+                    .get("trigger_deg")
+                    .and_then(Value::as_f64)
+                    .ok_or("a corrective shape has trigger_deg")?;
+                let falloff_deg = item
+                    .get("falloff_deg")
+                    .and_then(Value::as_f64)
+                    .unwrap_or_else(|| trigger_deg.abs() * 0.5);
+                Driver::Bone(BoneDriver { bone, axis, trigger_deg, falloff_deg })
+            }
+            Some(other) => return Err(format!("a corrective shape's driver is bone or slots, not {other}")),
+        };
         let mut deltas = BTreeMap::new();
         if let Some(raw_deltas) = item.get("deltas") {
             if let Some(arr) = raw_deltas.as_array() {
@@ -234,14 +304,7 @@ fn parse_correctives(
                 }
             }
         }
-        out.push(CorrectiveShape {
-            name,
-            bone,
-            axis,
-            trigger_deg,
-            falloff_deg,
-            deltas,
-        });
+        out.push(CorrectiveShape { name, driver, deltas });
     }
     Ok(())
 }
