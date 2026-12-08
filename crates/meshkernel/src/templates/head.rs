@@ -64,7 +64,7 @@ const UPPER_HEAD_GRID: [[V3; COLS]; ROWS - 2] = [
         [0.000, 0.072, 0.097],
         [0.020, 0.072, 0.091],
         [0.041, 0.077, 0.076],
-        [0.061, 0.095, 0.041],
+        [0.060, 0.095, 0.041],
         [0.073, 0.100, -0.004],
         [0.068, 0.118, -0.058],
         [0.000, 0.132, -0.099],
@@ -73,8 +73,8 @@ const UPPER_HEAD_GRID: [[V3; COLS]; ROWS - 2] = [
     [
         [0.000, 0.093, 0.099],
         [0.018, 0.097, 0.096],
-        [0.041, 0.098, 0.080],
-        [0.064, 0.110, 0.044],
+        [0.041, 0.094, 0.081],
+        [0.060, 0.106, 0.049],
         [0.075, 0.118, -0.004],
         [0.071, 0.136, -0.058],
         [0.000, 0.153, -0.100],
@@ -84,7 +84,7 @@ const UPPER_HEAD_GRID: [[V3; COLS]; ROWS - 2] = [
         [0.000, 0.106, 0.121],
         [0.016, 0.105, 0.102],
         [0.040, 0.110, 0.086],
-        [0.066, 0.119, 0.050],
+        [0.060, 0.117, 0.057],
         [0.076, 0.139, -0.004],
         [0.072, 0.158, -0.058],
         [0.000, 0.174, -0.098],
@@ -94,7 +94,7 @@ const UPPER_HEAD_GRID: [[V3; COLS]; ROWS - 2] = [
         [0.000, 0.120, 0.110],
         [0.012, 0.118, 0.098],
         [0.032, 0.118, 0.091],
-        [0.055, 0.122, 0.072],
+        [0.057, 0.125, 0.067],
         [0.076, 0.151, 0.008],
         [0.072, 0.178, -0.055],
         [0.000, 0.193, -0.093],
@@ -260,9 +260,9 @@ pub(super) fn build(closed: bool) -> Result<Mesh, String> {
     // Subtle anatomical semi-sharp creases along nose bridge and jaw line.
     cage.crease(g[8][0], g[9][0], 0.22);
     cage.crease(g[9][0], g[10][0], 0.18);
-    cage.crease(g[3][0], g[3][1], 0.18);
-    cage.crease(g[3][1], g[3][2], 0.22);
-    cage.crease(g[3][2], g[3][3], 0.22);
+    // A light jawline crease: 0.22 left a hard smear along the jaw side.
+    cage.crease(g[3][0], g[3][1], 0.12);
+    cage.crease(g[3][1], g[3][2], 0.1);
 
     let crown_v = t3;
     let chin_v = g[3][0];
@@ -570,7 +570,11 @@ fn refine_head_geometry(mesh: &mut Mesh, closed: bool) {
         }
     }
     for (&id, &p) in &mesh.model.vertices {
-        if p[0].abs() < 1e-6 || p[0].abs() > 0.077 || (closed && p[1].abs() < 1e-4) {
+        // Lock the ear bowl only. A lock on every vertex past |x| = 0.077 ran
+        // down the side of the face, and the smoothed skin next to it left a
+        // ridge from the cheek to the ear (the face smear).
+        let in_ear = p[0].abs() > 0.072 && (0.095..0.15).contains(&p[1]) && p[2] < 0.002 && p[2] > -0.045;
+        if p[0].abs() < 1e-6 || in_ear || p[1] < 0.015 || (closed && p[1].abs() < 1e-4) {
             locked.insert(id);
         }
         if (p[0].abs() - 0.032).abs() < 0.013
@@ -580,7 +584,7 @@ fn refine_head_geometry(mesh: &mut Mesh, closed: bool) {
             locked.insert(id);
         }
     }
-    taubin_smooth_unlocked(mesh, &locked, 2, 0.25, -0.26);
+    taubin_smooth_unlocked(mesh, &locked, 30, 0.25, -0.26);
 
     if let Some(neck) = mesh.parts.get("neck_ring").cloned() {
         for v in neck.vertices {

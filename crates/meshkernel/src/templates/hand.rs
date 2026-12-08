@@ -330,17 +330,22 @@ fn extrude_thumb(cage: &mut QuadCage, root: [u64; 4]) {
     );
     // Thumb trajectory waypoints (right hand: sweeps outward +X, forward +Z, down -Y in opposition).
     // 10 rings: thenar/CMC transition, 3 MCP loops, shaft, 3 IP loops, pad, tip taper.
+    // Relaxed adult thumb (right hand, standard hand proportions): the
+    // metacarpal (CMC to MCP, about 4.6 cm) stays inside the thenar mass, the
+    // free thumb starts at the MCP about a third of the way down the palm, and
+    // the tip (proximal phalanx 3.1 cm, distal 2.5 cm) rests beside the middle
+    // of the index finger's proximal phalanx, a little to the palm side.
     let waypoints: [(V3, f64, f64, f64); 10] = [
-        ([0.050, -0.002, 0.044], 0.022, 0.020, 0.08), // CMC thenar base (clears palm wall!)
-        ([0.057, -0.006, 0.060], 0.021, 0.019, 0.22), // MCP prox
-        ([0.061, -0.009, 0.070], 0.021, 0.019, 0.32), // MCP center
-        ([0.064, -0.011, 0.078], 0.020, 0.017, 0.40), // MCP dist
-        ([0.066, -0.014, 0.091], 0.019, 0.016, 0.46), // proximal phalanx mid
-        ([0.067, -0.016, 0.099], 0.019, 0.017, 0.50), // IP prox
-        ([0.067, -0.018, 0.105], 0.019, 0.017, 0.54), // IP center
-        ([0.067, -0.019, 0.111], 0.018, 0.016, 0.56), // IP dist
-        ([0.066, -0.021, 0.121], 0.017, 0.014, 0.60), // distal nail bed / pad
-        ([0.064, -0.023, 0.129], 0.011, 0.009, 0.64), // thumb tip taper
+        ([0.050, -0.008, 0.050], 0.024, 0.022, 0.10), // thenar mass over the metacarpal
+        ([0.052, -0.014, 0.057], 0.022, 0.020, 0.20), // MCP prox
+        ([0.054, -0.017, 0.062], 0.021, 0.019, 0.30), // MCP center
+        ([0.056, -0.020, 0.067], 0.020, 0.018, 0.40), // MCP dist
+        ([0.058, -0.023, 0.077], 0.019, 0.017, 0.50), // proximal phalanx mid
+        ([0.059, -0.026, 0.084], 0.019, 0.017, 0.55), // IP prox
+        ([0.060, -0.027, 0.089], 0.019, 0.017, 0.60), // IP center
+        ([0.060, -0.028, 0.094], 0.018, 0.016, 0.62), // IP dist
+        ([0.060, -0.030, 0.104], 0.017, 0.014, 0.66), // distal nail bed / pad
+        ([0.059, -0.031, 0.111], 0.011, 0.009, 0.70), // thumb tip taper
     ];
 
     let mut prev = root;
