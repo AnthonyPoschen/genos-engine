@@ -163,7 +163,8 @@ pub struct Report {
     /// Vertices each stroke moved, summed over its dabs (the reply's `touched`).
     pub touched: Vec<u64>,
     /// CPU seconds per stroke on the running thread (`/proc/thread-self/schedstat`):
-    /// the stroke's own work, without the time other processes held the core.
+    /// the work on that thread (not a large dab's helper threads), without the
+    /// time other processes held the core.
     pub stroke_cpu: Vec<f64>,
     /// Seconds per undo step, in order.
     pub undos: Vec<f64>,

@@ -12,7 +12,7 @@ Author AAA-quality game characters with sharp facial anatomy, clean joint deform
 
 Close the quality gap between raw voxel-sculpted meshes and modern high-to-low game character pipelines:
 
-- Keep high-detail sculpting (1 to 5 million triangles) in `assets/source/<name>/` for baking only.
+- Keep high-detail sculpting (1 to 5 million triangles, 10 million faces at most: the `max_faces` setting) in `assets/source/<name>/` for baking only.
 - Ship a clean 30k to 100k triangle LOD0 mesh with baked normal, ambient occlusion, curvature, roughness, and albedo maps in `assets/built/<name>/`.
 - Replace coarse coordinate-blind face sculpting with clean quad face templates, feature-aware polish, and high face texel density.
 - Replace volume-collapsing skinning and air-gap weight leaks with Dual Quaternion Skinning (DQS), Laplacian bone heat, and twist bones.
@@ -144,3 +144,4 @@ This pipeline is an offline asset authoring and runtime mesh presentation system
 | 2026-12-07 | P3.2 fix | Fixed multi-layer bone heat using per-component BVH 3-axis enclosure and front-face occlusion so solidified clothing never suffers inner-body occlusion. | `ef4ff53a` |
 | 2026-12-07 | P3.1 GPU | Added hardware GPU Dual Quaternion Skinning (`DrawKind::SkinnedMesh`, `World::skins`, `skin_dqs.glsl`) and unified the editor viewer onto the real game render path (~760 FPS on RTX 4070, clean Vulkan validation). | `c6f352de` |
 | 2026-12-07 | P5.1–P5.3 | Rebuilt USMC soldier with quad head/hands, 72.9% hero-weighted UV atlas, match-by-part 2048x2048 PBR maps, clean bone-heat rig, and live RTX 4070 visual proof. | Phase 5 |
+| 2026-12-08 | Sculpt scale | High-detail master: `max_faces` setting (10M default), stroke undo keeps only the moved vertices, a trusted brush index, and a streamed `.gmesh` save. `genos-mesh-scale` at 5.0M faces: 200 strokes mean 0.065 s, max 0.45 s (before: 4 to 8 s each and an OOM at the third stroke under a 16 GiB cap), 50 exact undos, save 1.5 s, peak 6.48 GiB. Numbers in `docs/systems/mesh-kernel.md`. | this PR |

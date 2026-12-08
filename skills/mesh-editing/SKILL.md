@@ -339,6 +339,25 @@ vertex. Design note: `docs/systems/mesh-sculpt-retopo.md`.
 6. Save each stage (`save`) as its own file (`sculpt/s0.json`, `s1`, ...).
 7. Retopology is a separate step (`retopo`, being built).
 
+### Sculpting at millions of faces
+
+A bake master can hold up to 10 million faces. The ceiling is the `max_faces` setting (default 10,000,000). Read it with `mesh_settings`. Change it with `set_mesh_settings {max_faces}`. `subdivide` and `multires_add` refuse a result over it, and the refusal names the face count and the ceiling.
+
+Measured on the soldier master (207k faces, plus a sphere, `multires_add` levels 2, 5.0 million faces, `genos-mesh-scale`):
+
+- `multires_add` takes about 40 s and peaks at about 6.5 GiB. It also builds the brush index, so the first stroke is not slow.
+- A `brush_stroke` (radius 0.03, 3 path points) takes 0.07 s on average. Its time follows the vertices under the brush, not the mesh size: about 1 µs per vertex per dab. The slowest strokes in dense regions (the face, the hands) move about 400k vertex-dabs and take about 0.45 s. Use a smaller radius there.
+- Undo of a stroke takes about 0.01 s and is exact. The undo step keeps only the vertices the stroke moved.
+- `save` to `.gmesh` takes about 1.5 s for a 736 MB file, with no extra memory.
+
+Rules at this size:
+
+- Keep the sculpt level at about 5 million faces. Memory is about 1.3 to 1.5 GiB per million faces.
+- Only `brush_stroke` (without `refine`), `save`, `multires_info` and `mesh_settings` are light edits. Every other edit (a `select`, a move, a smooth over a selection) copies the whole document for its undo step: about 3.4 GiB and a few seconds at 5 million faces. Batch those edits, and do them on the low level (`multires_level low`) when you can.
+- A group lock (`active_groups`), a live mirror or a `within` scope makes a stroke a whole-copy edit too. Use `mirror` on the stroke instead of a live mirror while you sculpt a dense level.
+- `lock` and `only` on a stroke walk every vertex once. Paint a mask instead.
+- Keep stroke paths on or near the surface. A dab far off the surface searches outward for the nearest face, and its cost grows with the distance.
+
 ### Starting from a primitive blockout
 
 Remeshing an old head carries its flaws into the clay. Start a head from
