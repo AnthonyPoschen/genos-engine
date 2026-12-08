@@ -1,0 +1,349 @@
+{
+ "format": "genos-anim",
+ "version": 1,
+ "key": "148379e060419f9f",
+ "skeleton": {
+  "path": "assets/test/rigs/test_humanoid.skeleton",
+  "key": "c6a7d1bb51343597"
+ },
+ "params": [
+  {
+   "name": "speed",
+   "default": 0,
+   "min": 0,
+   "max": 6
+  },
+  {
+   "name": "move_angle",
+   "default": 0,
+   "min": -180,
+   "max": 180
+  },
+  {
+   "name": "aiming",
+   "default": 1,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "firing",
+   "default": 0,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "reloading",
+   "default": 0,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "aim_pitch",
+   "default": 0,
+   "min": -45,
+   "max": 45
+  },
+  {
+   "name": "aim_yaw",
+   "default": 0,
+   "min": -45,
+   "max": 45
+  },
+  {
+   "name": "grip",
+   "default": 1,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "hold",
+   "default": 1,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "feet",
+   "default": 1,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "look",
+   "default": 1,
+   "min": 0,
+   "max": 1
+  }
+ ],
+ "base": {
+  "directional": {
+   "angle": "move_angle",
+   "speed": "speed",
+   "samples": [
+    [
+     0,
+     0,
+     "idle"
+    ],
+    [
+     0,
+     1.4,
+     "walk_f"
+    ],
+    [
+     45,
+     1.4,
+     "walk_fl"
+    ],
+    [
+     90,
+     1.4,
+     "walk_l"
+    ],
+    [
+     135,
+     1.4,
+     "walk_bl"
+    ],
+    [
+     180,
+     1.4,
+     "walk_b"
+    ],
+    [
+     -135,
+     1.4,
+     "walk_br"
+    ],
+    [
+     -90,
+     1.4,
+     "walk_r"
+    ],
+    [
+     -45,
+     1.4,
+     "walk_fr"
+    ],
+    [
+     0,
+     3.8,
+     "run_f"
+    ],
+    [
+     45,
+     3.8,
+     "run_fl"
+    ],
+    [
+     90,
+     3.8,
+     "run_l"
+    ],
+    [
+     135,
+     3.8,
+     "run_bl"
+    ],
+    [
+     180,
+     3.8,
+     "run_b"
+    ],
+    [
+     -135,
+     3.8,
+     "run_br"
+    ],
+    [
+     -90,
+     3.8,
+     "run_r"
+    ],
+    [
+     -45,
+     3.8,
+     "run_fr"
+    ],
+    [
+     0,
+     6,
+     "sprint"
+    ]
+   ]
+  }
+ },
+ "layers": [
+  {
+   "name": "aim",
+   "mask": "upper_body",
+   "mode": "override",
+   "weight": "aiming",
+   "blend_in": 0.2,
+   "blend_out": 0.3,
+   "graph": {
+    "states": [
+     {
+      "name": "aim",
+      "clip": "aim_idle"
+     }
+    ]
+   }
+  },
+  {
+   "name": "aim_offset",
+   "mode": "additive",
+   "weight": "aiming",
+   "blend_in": 0.2,
+   "blend_out": 0.3,
+   "aim": {
+    "pitch": "aim_pitch",
+    "yaw": "aim_yaw",
+    "pitch_steps": [
+     -45.0,
+     0,
+     45.0
+    ],
+    "yaw_steps": [
+     -45.0,
+     0,
+     45.0
+    ],
+    "reference": "aim_c",
+    "clips": [
+     [
+      "aim_dr",
+      "aim_d",
+      "aim_dl"
+     ],
+     [
+      "aim_r",
+      "aim_c",
+      "aim_l"
+     ],
+     [
+      "aim_ur",
+      "aim_u",
+      "aim_ul"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "reload",
+   "mask": "upper_body",
+   "mode": "override",
+   "weight": "reloading",
+   "blend_in": 0.15,
+   "blend_out": 0.25,
+   "restart": true,
+   "graph": {
+    "states": [
+     {
+      "name": "reload",
+      "clip": "reload"
+     }
+    ]
+   }
+  },
+  {
+   "name": "fire",
+   "mask": "upper_body",
+   "mode": "override",
+   "weight": "firing",
+   "blend_in": 0.08,
+   "blend_out": 0.2,
+   "restart": true,
+   "graph": {
+    "states": [
+     {
+      "name": "fire",
+      "clip": "fire"
+     }
+    ]
+   }
+  },
+  {
+   "name": "hand_r",
+   "mask": "hand_r",
+   "mode": "override",
+   "weight": "grip",
+   "blend_in": 0.1,
+   "blend_out": 0.2,
+   "graph": {
+    "states": [
+     {
+      "name": "grip",
+      "clip": "grip_r"
+     }
+    ]
+   }
+  },
+  {
+   "name": "hand_l",
+   "mask": "hand_l",
+   "mode": "override",
+   "weight": "grip",
+   "blend_in": 0.1,
+   "blend_out": 0.2,
+   "graph": {
+    "states": [
+     {
+      "name": "grip",
+      "clip": "support_l"
+     }
+    ]
+   }
+  }
+ ],
+ "ik": [
+  {
+   "name": "off_hand",
+   "chain": [
+    "upper_arm_l",
+    "forearm_l",
+    "hand_l"
+   ],
+   "target": "foregrip_l",
+   "weight": "hold"
+  }
+ ],
+ "feet": {
+  "pelvis": "pelvis",
+  "legs": [
+   [
+    "thigh_l",
+    "shin_l",
+    "foot_l"
+   ],
+   [
+    "thigh_r",
+    "shin_r",
+    "foot_r"
+   ]
+  ],
+  "weight": "feet",
+  "plant": [
+   "foot_l_plant",
+   "foot_r_plant"
+  ],
+  "ease": 0.12,
+  "align": true
+ },
+ "look": {
+  "bones": [
+   {
+    "bone": "neck",
+    "share": 0.4,
+    "limit": 30
+   },
+   {
+    "bone": "head",
+    "share": 1.0,
+    "limit": 50
+   }
+  ],
+  "yaw": "aim_yaw",
+  "pitch": "aim_pitch",
+  "weight": "look"
+ }
+}
