@@ -15,6 +15,7 @@ mod autoseam;
 pub mod bake_maps;
 pub mod binary;
 pub mod build_asset;
+pub mod material_bake;
 mod bevel;
 pub(crate) mod bvh;
 pub mod clip;

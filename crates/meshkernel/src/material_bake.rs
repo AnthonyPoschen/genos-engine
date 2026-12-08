@@ -1,0 +1,647 @@
+//! The material pass of the mesh build: part materials to baked PBR maps.
+//!
+//! The high-to-low bake ([`crate::bake_maps`]) casts one ray per texel. With
+//! part materials it also records the material index of the face each ray
+//! hits. This module turns those indices, the material recipes
+//! (`genos_assets::recipe`) and the baked AO and curvature into a base colour
+//! map, a packed ORM map (R occlusion, G roughness, B metallic), a material
+//! ID map and an RGBA tint mask. A texel shows one material; padding copies
+//! the nearest covered texel and never blends two materials. The record is
+//! `docs/systems/material-recipes.md`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use genos_assets::recipe::{MaterialRef, ParamValue, Pattern, Recipe, Values};
+use genos_json::{array, bool as json_bool, int, object, string, Value};
+
+use crate::bake_maps::{bake_internal, to_u8, usize_to_f64, BakeOptions, BakeResult, FaceMaterials, LowSample, NO_MATERIAL};
+use crate::vec3::V3;
+use crate::Mesh;
+
+/// Most tintable materials one tint mask holds (its R, G, B and A channels).
+pub const MASK_CHANNELS: usize = 4;
+
+/// Where the build finds recipes, and the build-time parameter overrides.
+#[derive(Clone, Debug)]
+pub struct MaterialOptions {
+    /// The project root that recipe paths start from.
+    pub root: PathBuf,
+    /// The folder, from `root`, a material name is looked up in.
+    pub materials_dir: String,
+    /// `(material, parameter, value)`: a material by its legend name.
+    pub params: Vec<(String, String, ParamValue)>,
+}
+
+impl Default for MaterialOptions {
+    fn default() -> Self {
+        Self { root: PathBuf::from("."), materials_dir: "assets/materials".to_owned(), params: Vec::new() }
+    }
+}
+
+impl MaterialOptions {
+    /// Read one `--param` text: `<material>.<parameter>=<value>`.
+    ///
+    /// # Errors
+    /// The text has no `.` or `=`, or the value is not one or three numbers.
+    pub fn parse_param(text: &str) -> Result<(String, String, ParamValue), String> {
+        let (name, value) = text.split_once('=').ok_or_else(|| format!("{text:?} is <material>.<parameter>=<value>"))?;
+        let (material, param) = name.split_once('.').ok_or_else(|| format!("{text:?} is <material>.<parameter>=<value>"))?;
+        Ok((material.trim().to_owned(), param.trim().to_owned(), ParamValue::parse_text(value)?))
+    }
+}
+
+/// Where a material slot's recipe came from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// Faces of no material part and no coloured part: neutral grey.
+    Default,
+    /// Faces of a coloured part with no material.
+    PartColor([f64; 3]),
+    /// A part material and the recipe file it found.
+    Recipe { material: MaterialRef, path: String },
+}
+
+impl Source {
+    fn label(&self) -> String {
+        match self {
+            Source::Default => "default".to_owned(),
+            Source::PartColor(c) => format!("color_{:02x}{:02x}{:02x}", to_u8(c[0] * 255.0), to_u8(c[1] * 255.0), to_u8(c[2] * 255.0)),
+            Source::Recipe { path, .. } => path.clone(),
+        }
+    }
+}
+
+/// One material of the bake.
+#[derive(Clone, Debug)]
+pub struct MaterialSlot {
+    pub name: String,
+    pub source: Source,
+    pub recipe: Recipe,
+    pub values: Values,
+}
+
+/// One row of the legend.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotReport {
+    pub index: u16,
+    pub name: String,
+    pub source: String,
+    pub id_color: [u8; 3],
+    /// The tint mask channel (0 R, 1 G, 2 B, 3 A), when the recipe is tintable and a channel was free.
+    pub mask_channel: Option<usize>,
+    /// Covered texels (before padding) that show this material.
+    pub texels: usize,
+    pub metallic: f64,
+    pub values: Values,
+}
+
+/// The material maps of one bake, each `size * size` texels.
+#[derive(Clone, Debug)]
+pub struct MaterialMaps {
+    pub size: usize,
+    /// sRGB base colour, 3 bytes a texel.
+    pub albedo_rgb: Vec<u8>,
+    /// R occlusion, G roughness, B metallic (linear), 3 bytes a texel.
+    pub orm_rgb: Vec<u8>,
+    /// One flat colour per material, 3 bytes a texel.
+    pub id_rgb: Vec<u8>,
+    /// One channel per tintable material, 4 bytes a texel.
+    pub tint_rgba: Vec<u8>,
+    /// The material index of each texel after padding ([`NO_MATERIAL`] where nothing reached).
+    pub ids: Vec<u16>,
+    pub slots: Vec<SlotReport>,
+    pub elapsed_ms: u64,
+}
+
+impl MaterialMaps {
+    /// The legend `<name>_materials.json` holds.
+    #[must_use]
+    pub fn legend(&self) -> Value {
+        let rows = self.slots.iter().map(|s| {
+            object([
+                ("index", int(i64::from(s.index))),
+                ("name", string(s.name.clone())),
+                ("source", string(s.source.clone())),
+                ("id_color", array(s.id_color.iter().map(|c| int(i64::from(*c))).collect())),
+                ("mask_channel", s.mask_channel.map_or(Value::Null, |c| string(["r", "g", "b", "a"][c.min(3)]))),
+                ("texels", int(i64::try_from(s.texels).unwrap_or(i64::MAX))),
+                ("metallic", genos_json::float(s.metallic)),
+                ("tintable", json_bool(s.mask_channel.is_some())),
+                ("params", s.values.to_json()),
+            ])
+        });
+        object([("format", string("genos-material-legend")), ("size", int(i64::try_from(self.size).unwrap_or(i64::MAX))), ("materials", array(rows.collect()))])
+    }
+}
+
+/// The materials of `low` and `high`, and each face's material index. Index 0
+/// is always the default grey. The high map holds only faces of a material
+/// part; the low map holds every face, so a texel whose high face has no
+/// material takes its low face's.
+///
+/// # Errors
+/// A recipe file is missing or does not parse (the error names the part and
+/// the path), or a parameter override names no material or is out of range.
+pub fn resolve_slots(low: &Mesh, high: &Mesh, opts: &MaterialOptions) -> Result<(Vec<MaterialSlot>, BTreeMap<u64, u16>, BTreeMap<u64, u16>), String> {
+    let mut slots: Vec<MaterialSlot> = vec![plain_slot("default".to_owned(), Source::Default, [0.5; 3])];
+    let mut by_ref: BTreeMap<MaterialRef, u16> = BTreeMap::new();
+    let mut by_color: BTreeMap<[u64; 3], u16> = BTreeMap::new();
+    let mut add_ref = |mesh: &Mesh, material: &MaterialRef, slots: &mut Vec<MaterialSlot>| -> Result<u16, String> {
+        if let Some(&i) = by_ref.get(material) {
+            return Ok(i);
+        }
+        let path = material.path(&opts.materials_dir);
+        let part = mesh.parts.values().find(|p| p.material.as_ref() == Some(material)).map_or("?", |p| p.name.as_str());
+        let file = opts.root.join(&path);
+        let text = std::fs::read_to_string(&file).map_err(|e| format!("part {part}: material {}: {path}: {e}", material.label()))?;
+        if text.starts_with(genos_assets::registry::LFS_POINTER) {
+            return Err(format!("part {part}: material {}: {path} is a Git LFS pointer; run git lfs pull", material.label()));
+        }
+        let recipe = Recipe::parse(&text).map_err(|e| format!("part {part}: material {}: {path}: {e}", material.label()))?;
+        let values = recipe.values(&[]).map_err(|e| format!("{path}: {e}"))?;
+        let index = next_index(slots.len())?;
+        slots.push(MaterialSlot { name: unique_name(slots, &material.label()), source: Source::Recipe { material: material.clone(), path }, recipe, values });
+        by_ref.insert(material.clone(), index);
+        Ok(index)
+    };
+    let mut high_map = BTreeMap::new();
+    for (face, material) in high.face_materials() {
+        high_map.insert(face, add_ref(high, &material, &mut slots)?);
+    }
+    let mut low_map = BTreeMap::new();
+    let low_materials = low.face_materials();
+    let low_colors = low.face_colors();
+    for &face in low.model.faces.keys() {
+        let index = if let Some(material) = low_materials.get(&face) {
+            add_ref(low, material, &mut slots)?
+        } else if let Some(color) = low_colors.get(&face) {
+            let key = color.map(f64::to_bits);
+            if let Some(&i) = by_color.get(&key) {
+                i
+            } else {
+                let index = next_index(slots.len())?;
+                let source = Source::PartColor(*color);
+                slots.push(plain_slot(source.label(), source, *color));
+                by_color.insert(key, index);
+                index
+            }
+        } else {
+            0
+        };
+        low_map.insert(face, index);
+    }
+    for (material, param, value) in &opts.params {
+        let names: Vec<String> = slots.iter().map(|s| s.name.clone()).collect();
+        let slot = slots
+            .iter_mut()
+            .find(|s| &s.name == material)
+            .ok_or_else(|| format!("--param {material}.{param}: no material is named {material}; the materials are {}", names.join(", ")))?;
+        let merged = merge(&slot.recipe, &slot.values, &[(param.clone(), *value)]).map_err(|e| format!("--param {material}.{e}"))?;
+        slot.values = merged;
+    }
+    Ok((slots, high_map, low_map))
+}
+
+fn merge(recipe: &Recipe, current: &Values, overrides: &[(String, ParamValue)]) -> Result<Values, String> {
+    let fresh = recipe.values(overrides)?;
+    let mut out = *current;
+    for (name, _) in overrides {
+        match name.as_str() {
+            "tint" => out.tint = fresh.tint,
+            "wear" => out.wear = fresh.wear,
+            "dirt" => out.dirt = fresh.dirt,
+            "roughness_variation" => out.roughness_variation = fresh.roughness_variation,
+            "pattern_scale" => out.pattern_scale = fresh.pattern_scale,
+            _ => out.pattern_strength = fresh.pattern_strength,
+        }
+    }
+    Ok(out)
+}
+
+fn next_index(len: usize) -> Result<u16, String> {
+    u16::try_from(len).ok().filter(|i| *i < NO_MATERIAL).ok_or_else(|| "a mesh has at most 65534 materials".to_owned())
+}
+
+fn unique_name(slots: &[MaterialSlot], label: &str) -> String {
+    let mut name = label.to_owned();
+    let mut n = 2;
+    while slots.iter().any(|s| s.name == name) {
+        name = format!("{label}_{n}");
+        n += 1;
+    }
+    name
+}
+
+fn plain_slot(name: String, source: Source, color: [f64; 3]) -> MaterialSlot {
+    let recipe = Recipe::plain(color, 0.5, 0.0);
+    // A plain slot is the flat colour: no wear, dirt or pattern.
+    let values = Values { tint: [1.0; 3], wear: 0.0, dirt: 0.0, roughness_variation: 0.0, pattern_scale: Pattern::None.default_scale(), pattern_strength: 0.0 };
+    MaterialSlot { name, source, recipe, values }
+}
+
+/// Bake the normal, AO and curvature maps and the material maps of `low`
+/// from `high`.
+///
+/// # Errors
+/// See [`resolve_slots`] and [`crate::bake_maps::bake_maps`].
+pub fn bake_material_maps(low: &Mesh, high: &Mesh, bake: &BakeOptions, opts: &MaterialOptions) -> Result<(BakeResult, MaterialMaps), String> {
+    let (slots, high_map, low_map) = resolve_slots(low, high, opts)?;
+    bake_with_slots(low, high, bake, &slots, &high_map, &low_map)
+}
+
+/// [`bake_material_maps`] with materials already resolved.
+///
+/// # Errors
+/// See [`crate::bake_maps::bake_maps`].
+pub fn bake_with_slots(low: &Mesh, high: &Mesh, bake: &BakeOptions, slots: &[MaterialSlot], high_map: &BTreeMap<u64, u16>, low_map: &BTreeMap<u64, u16>) -> Result<(BakeResult, MaterialMaps), String> {
+    let baked = bake_internal(low, high, bake, Some(FaceMaterials { high: high_map, low: low_map }))?;
+    let start = Instant::now();
+    let size = baked.result.size;
+    let texels = size * size;
+    let channels = mask_channels(slots);
+
+    let mut albedo_rgb = vec![0_u8; texels * 3];
+    let mut orm_rgb = vec![0_u8; texels * 3];
+    let mut tint_rgba = vec![0_u8; texels * 4];
+    shade_parallel(&baked.samples, &baked.ids, &baked.result, slots, &channels, &mut albedo_rgb, &mut orm_rgb, &mut tint_rgba);
+
+    let mut counts = vec![0_usize; slots.len()];
+    for (sample, id) in baked.samples.iter().zip(&baked.ids) {
+        if sample.is_some() {
+            if let Some(c) = counts.get_mut(usize::from(*id)) {
+                *c += 1;
+            }
+        }
+    }
+    let palette: Vec<[u8; 3]> = (0..slots.len()).map(id_color).collect();
+
+    // Padding: each uncovered texel near an island copies one covered texel.
+    let source = pad_sources(size, &baked.result.filled, bake.padding);
+    let mut ids = baked.ids;
+    copy_from(&source, &mut ids, 1);
+    copy_from(&source, &mut albedo_rgb, 3);
+    copy_from(&source, &mut orm_rgb, 3);
+    copy_from(&source, &mut tint_rgba, 4);
+    let mut id_rgb = vec![0_u8; texels * 3];
+    for (px, id) in id_rgb.as_chunks_mut::<3>().0.iter_mut().zip(&ids) {
+        if let Some(c) = palette.get(usize::from(*id)) {
+            *px = *c;
+        }
+    }
+    if ids.iter().all(|i| *i == NO_MATERIAL) {
+        // A bake that covered nothing still ships a full set: neutral defaults.
+        fill_neutral(&mut albedo_rgb, &mut orm_rgb);
+    }
+
+    let reports = slots
+        .iter()
+        .enumerate()
+        .map(|(i, s)| SlotReport {
+            index: u16::try_from(i).unwrap_or(NO_MATERIAL),
+            name: s.name.clone(),
+            source: s.source.label(),
+            id_color: palette[i],
+            mask_channel: channels.get(i).copied().flatten(),
+            texels: counts[i],
+            metallic: s.recipe.metallic,
+            values: s.values,
+        })
+        .collect();
+    let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok((baked.result, MaterialMaps { size, albedo_rgb, orm_rgb, id_rgb, tint_rgba, ids, slots: reports, elapsed_ms }))
+}
+
+fn fill_neutral(albedo: &mut [u8], orm: &mut [u8]) {
+    for px in albedo.as_chunks_mut::<3>().0 {
+        *px = [188, 188, 188];
+    }
+    for px in orm.as_chunks_mut::<3>().0 {
+        *px = [255, 128, 0];
+    }
+}
+
+/// The tint mask channel of each slot: the first four tintable recipes, in index order.
+fn mask_channels(slots: &[MaterialSlot]) -> Vec<Option<usize>> {
+    let mut next = 0;
+    slots
+        .iter()
+        .map(|s| {
+            if s.recipe.tintable && next < MASK_CHANNELS {
+                next += 1;
+                Some(next - 1)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// A distinct flat colour per index; index 0 (default) is mid grey.
+fn id_color(index: usize) -> [u8; 3] {
+    if index == 0 {
+        return [128, 128, 128];
+    }
+    let hue = (usize_to_f64(index) * 0.618_033_988_749_895).fract();
+    let value = if index % 2 == 0 { 0.75 } else { 0.95 };
+    let rgb = hsv(hue, 0.7, value);
+    rgb.map(|c| to_u8(c * 255.0))
+}
+
+fn hsv(h: f64, s: f64, v: f64) -> [f64; 3] {
+    let f = |n: f64| {
+        let k = (n + h * 6.0) % 6.0;
+        v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
+    };
+    [f(5.0), f(3.0), f(1.0)]
+}
+
+/// For each texel, the covered texel it shows: itself when covered, else the
+/// first covered neighbour reached within `passes` rings, in a fixed order.
+fn pad_sources(size: usize, filled: &[bool], passes: usize) -> Vec<Option<usize>> {
+    let mut source: Vec<Option<usize>> = filled.iter().enumerate().map(|(i, f)| f.then_some(i)).collect();
+    for _ in 0..passes {
+        let before = source.clone();
+        let mut changed = false;
+        for y in 0..size {
+            for x in 0..size {
+                let idx = y * size + x;
+                if before[idx].is_some() {
+                    continue;
+                }
+                let mut found = None;
+                'search: for ny in y.saturating_sub(1)..=(y + 1).min(size - 1) {
+                    for nx in x.saturating_sub(1)..=(x + 1).min(size - 1) {
+                        if let Some(s) = before[ny * size + nx] {
+                            found = Some(s);
+                            break 'search;
+                        }
+                    }
+                }
+                if found.is_some() {
+                    source[idx] = found;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    source
+}
+
+fn copy_from<T: Copy>(source: &[Option<usize>], buffer: &mut [T], channels: usize) {
+    for (idx, from) in source.iter().enumerate() {
+        if let Some(from) = from.filter(|f| *f != idx) {
+            let (a, b) = (from * channels, idx * channels);
+            for c in 0..channels {
+                buffer[b + c] = buffer[a + c];
+            }
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "the pass reads three inputs and writes three disjoint outputs")]
+fn shade_parallel(samples: &[Option<LowSample>], ids: &[u16], baked: &BakeResult, slots: &[MaterialSlot], channels: &[Option<usize>], albedo: &mut [u8], orm: &mut [u8], tint: &mut [u8]) {
+    let texels = samples.len();
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).clamp(1, 8);
+    let per = texels.div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let parts = samples.chunks(per).zip(ids.chunks(per)).zip(albedo.chunks_mut(per * 3)).zip(orm.chunks_mut(per * 3)).zip(tint.chunks_mut(per * 4)).enumerate();
+        for (chunk, ((((s, i), a), o), t)) in parts {
+            let first = chunk * per;
+            scope.spawn(move || {
+                for (k, sample) in s.iter().enumerate() {
+                    let Some(sample) = sample else {
+                        continue;
+                    };
+                    let Some(slot) = slots.get(usize::from(i[k])) else {
+                        continue;
+                    };
+                    let at = first + k;
+                    let ao = f64::from(baked.ao_rgb[at * 3]) / 255.0;
+                    let curvature = (f64::from(baked.curvature_rgb[at * 3]) - 128.0) / 127.0;
+                    let texel = shade_texel(slot, usize::from(i[k]), sample, ao, curvature);
+                    a[k * 3..k * 3 + 3].copy_from_slice(&texel.albedo.map(|c| to_u8(srgb(c) * 255.0)));
+                    o[k * 3..k * 3 + 3].copy_from_slice(&[to_u8(ao * 255.0), to_u8(texel.roughness * 255.0), to_u8(texel.metallic * 255.0)]);
+                    if let Some(channel) = channels.get(usize::from(i[k])).copied().flatten() {
+                        t[k * 4 + channel] = to_u8(texel.mask * 255.0);
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// One shaded texel, linear.
+#[derive(Clone, Copy, Debug)]
+struct Texel {
+    albedo: [f64; 3],
+    roughness: f64,
+    metallic: f64,
+    /// The share the runtime tint applies to: 1 on the clean material, 0 under wear.
+    mask: f64,
+}
+
+fn shade_texel(slot: &MaterialSlot, index: usize, sample: &LowSample, ao: f64, curvature: f64) -> Texel {
+    let r = &slot.recipe;
+    let v = &slot.values;
+    let seed = usize_to_f64(index) * 17.31;
+    let at = [sample.pos[0] + seed, sample.pos[1] + seed * 0.5, sample.pos[2] - seed];
+    let scale = v.pattern_scale.max(1.0e-6);
+    // A pattern finer than two texels fades out instead of aliasing.
+    let fade = ((scale / sample.texel.max(1.0e-12) - 2.0) / 2.0).clamp(0.0, 1.0);
+    let p = pattern(r.pattern, at, sample.normal, scale) * fade;
+    let mottle = noise3(scale3(at, 1.0 / (scale * 9.0)));
+
+    let base = r.camo.as_ref().map_or(r.base_color, |camo| camo_color(&camo.colors, at, camo.scale));
+    let shade = 1.0 + 0.3 * v.pattern_strength * p;
+    let mut albedo = [0, 1, 2].map(|c| (base[c] * shade * v.tint[c]).clamp(0.0, 1.0));
+    let mut roughness = (r.roughness + v.roughness_variation * (0.15 * p + 0.1 * mottle)).clamp(0.02, 1.0);
+    let mut metallic = r.metallic;
+    let mut mask = 1.0;
+
+    let convex = curvature.max(0.0);
+    let concave = (-curvature).max(0.0);
+    if v.wear > 0.0 {
+        let chip = noise3(scale3(at, 1.0 / (scale * 3.0)));
+        let edge = convex * (0.8 + 0.2 * chip);
+        let threshold = 1.0 - v.wear;
+        let w = smoothstep(threshold, threshold + 0.12, edge);
+        albedo = mix3(albedo, r.wear_color, w);
+        roughness = lerp(roughness, r.wear_roughness, w);
+        metallic = lerp(metallic, r.wear_metallic, w);
+        mask = 1.0 - w;
+    }
+    if v.dirt > 0.0 {
+        let cavity = (concave + (1.0 - ao) * 0.8).clamp(0.0, 1.0);
+        let d = smoothstep(0.0, 1.0, (cavity * v.dirt * 1.6 * (0.75 + 0.25 * mottle)).clamp(0.0, 1.0));
+        albedo = mix3(albedo, r.dirt_color, d * 0.85);
+        roughness = lerp(roughness, 1.0, d * 0.6);
+        metallic *= 1.0 - d;
+    }
+    Texel { albedo, roughness: roughness.clamp(0.0, 1.0), metallic: metallic.clamp(0.0, 1.0), mask }
+}
+
+fn camo_color(colors: &[[f64; 3]], at: V3, scale: f64) -> [f64; 3] {
+    let n = 0.65 * noise3(scale3(at, 1.0 / scale)) + 0.35 * noise3(scale3(at, 2.3 / scale));
+    let t = ((n * 0.5 + 0.5) * usize_to_f64(colors.len())).clamp(0.0, usize_to_f64(colors.len()) - 1.0e-9);
+    let mut pick = colors.len() - 1;
+    for i in 0..colors.len() {
+        if t < usize_to_f64(i + 1) {
+            pick = i;
+            break;
+        }
+    }
+    colors[pick]
+}
+
+/// The detail pattern at `at`, from -1 to 1.
+fn pattern(kind: Pattern, at: V3, normal: V3, scale: f64) -> f64 {
+    let (u, v) = project(at, normal);
+    let (u, v) = (u / scale, v / scale);
+    let q = scale3(at, 1.0 / scale);
+    match kind {
+        Pattern::None => 0.0,
+        Pattern::FabricWeave => {
+            let over = parity(u, v);
+            let thread = if over { (std::f64::consts::PI * v.rem_euclid(1.0)).sin() } else { (std::f64::consts::PI * u.rem_euclid(1.0)).sin() };
+            (thread * 2.0 - 1.0) * 0.8 + 0.2 * noise3([u * 0.25, v * 0.25, 0.5])
+        }
+        Pattern::NylonWebbing => 0.8 * (2.0 * (std::f64::consts::PI * u).sin().abs() - 1.0) + 0.2 * noise3([u * 0.2, v * 6.0, 1.5]),
+        Pattern::PolymerGrain => 0.7 * noise3(q) + 0.3 * noise3(scale3(q, 2.7)),
+        Pattern::Stipple => 1.0 - 2.0 * smoothstep(0.18, 0.38, cell_distance(u, v)),
+        Pattern::Knurling => {
+            let a = (std::f64::consts::PI * (u + v)).sin();
+            let b = (std::f64::consts::PI * (u - v)).sin();
+            2.0 * (a * b).abs().sqrt() - 1.0
+        }
+        Pattern::BrushedMetal => 0.6 * noise3([u * 0.04, v, 2.5]) + 0.4 * noise3([u * 0.015, v * 3.1, 3.5]),
+        Pattern::Parkerized => 0.6 * noise3(q) + 0.4 * noise3(scale3(q, 2.0)),
+        Pattern::Rubber => 0.5 * noise3(q),
+        Pattern::Leather => {
+            let n = noise3(q);
+            0.8 * ((n.abs() * 3.0).min(1.0) * 2.0 - 1.0) + 0.2 * noise3(scale3(q, 4.0))
+        }
+        Pattern::Skin => {
+            let pore = 1.0 - smoothstep(0.06, 0.2, cell_distance(u, v));
+            0.6 * noise3(scale3(q, 0.05)) - 0.8 * pore
+        }
+    }
+}
+
+/// The two coordinates across the normal's main axis.
+fn project(at: V3, n: V3) -> (f64, f64) {
+    let (ax, ay, az) = (n[0].abs(), n[1].abs(), n[2].abs());
+    if ax >= ay && ax >= az {
+        (at[2], at[1])
+    } else if ay >= az {
+        (at[0], at[2])
+    } else {
+        (at[0], at[1])
+    }
+}
+
+fn parity(u: f64, v: f64) -> bool {
+    let s = u.floor() + v.floor();
+    (s * 0.5).fract().abs() < 0.25
+}
+
+/// The distance from (u, v) to the jittered point of its grid cell.
+fn cell_distance(u: f64, v: f64) -> f64 {
+    let (cu, cv) = (u.floor(), v.floor());
+    let jx = 0.2 + 0.6 * hash3(cu, cv, 7.0);
+    let jy = 0.2 + 0.6 * hash3(cu, cv, 13.0);
+    let (dx, dy) = (u - cu - jx, v - cv - jy);
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn scale3(p: V3, k: f64) -> V3 {
+    [p[0] * k, p[1] * k, p[2] * k]
+}
+
+/// A value in 0 to 1 from three whole numbers held as floats.
+fn hash3(x: f64, y: f64, z: f64) -> f64 {
+    let mut h = 0x9E37_79B9_7F4A_7C15_u64;
+    for v in [x, y, z] {
+        h ^= (v + 0.0).to_bits();
+        h = h.wrapping_mul(0xBF58_4767_1CE4_E5B9);
+        h ^= h >> 29;
+        h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+        h ^= h >> 32;
+    }
+    f64::from(u32::try_from(h >> 32).unwrap_or(0)) / 4_294_967_296.0
+}
+
+/// Smooth value noise, -1 to 1.
+fn noise3(p: V3) -> f64 {
+    let base = p.map(f64::floor);
+    let f = [0, 1, 2].map(|k| {
+        let t = p[k] - base[k];
+        t * t * (3.0 - 2.0 * t)
+    });
+    let corner = |dx: f64, dy: f64, dz: f64| hash3(base[0] + dx, base[1] + dy, base[2] + dz);
+    let x00 = lerp(corner(0.0, 0.0, 0.0), corner(1.0, 0.0, 0.0), f[0]);
+    let x10 = lerp(corner(0.0, 1.0, 0.0), corner(1.0, 1.0, 0.0), f[0]);
+    let x01 = lerp(corner(0.0, 0.0, 1.0), corner(1.0, 0.0, 1.0), f[0]);
+    let x11 = lerp(corner(0.0, 1.0, 1.0), corner(1.0, 1.0, 1.0), f[0]);
+    let y0 = lerp(x00, x10, f[1]);
+    let y1 = lerp(x01, x11, f[1]);
+    lerp(y0, y1, f[2]) * 2.0 - 1.0
+}
+
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+fn mix3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
+}
+
+fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Linear to sRGB (IEC 61966-2-1).
+fn srgb(c: f64) -> f64 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Write `<name>_<kind>.png` files and the legend into `dir`. Returns the paths.
+///
+/// # Errors
+/// A file cannot be written.
+pub fn write_outputs(dir: &Path, name: &str, maps: &MaterialMaps) -> Result<MaterialFiles, String> {
+    let file = |kind: &str, ext: &str| dir.join(format!("{name}_{kind}.{ext}"));
+    let files = MaterialFiles {
+        albedo: file("albedo", "png"),
+        orm: file("orm", "png"),
+        material_id: file("material_id", "png"),
+        tint_mask: file("tint_mask", "png"),
+        legend: file("materials", "json"),
+    };
+    crate::build_asset::write_png(&files.albedo, &maps.albedo_rgb, maps.size)?;
+    crate::build_asset::write_png(&files.orm, &maps.orm_rgb, maps.size)?;
+    crate::build_asset::write_png(&files.material_id, &maps.id_rgb, maps.size)?;
+    std::fs::write(&files.tint_mask, crate::raster::png_rgba(&maps.tint_rgba, maps.size, maps.size)).map_err(|e| format!("could not write {}: {e}", files.tint_mask.display()))?;
+    std::fs::write(&files.legend, genos_json::encode(&maps.legend())).map_err(|e| format!("could not write {}: {e}", files.legend.display()))?;
+    Ok(files)
+}
+
+/// The files [`write_outputs`] wrote.
+#[derive(Clone, Debug)]
+pub struct MaterialFiles {
+    pub albedo: PathBuf,
+    pub orm: PathBuf,
+    pub material_id: PathBuf,
+    pub tint_mask: PathBuf,
+    pub legend: PathBuf,
+}
