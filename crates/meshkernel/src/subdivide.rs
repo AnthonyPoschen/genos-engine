@@ -41,6 +41,29 @@ fn count(n: usize) -> f64 {
 }
 
 impl Mesh {
+    /// Every edge whose two faces turn by more than `degrees` (the angle between
+    /// their normals), each once as a vertex pair. A hard-surface model's
+    /// corners, for creases that hold through [`Mesh::subdivide`] while its
+    /// bevels and curves smooth. An edge with one face or three is left out.
+    #[must_use]
+    pub fn sharp_edges(&self, degrees: f64) -> Vec<[u64; 2]> {
+        let mut faces_of: BTreeMap<Key, Vec<u64>> = BTreeMap::new();
+        for (&id, c) in &self.model.faces {
+            for i in 0..c.len() {
+                faces_of.entry(key(c[i], c[(i + 1) % c.len()])).or_default().push(id);
+            }
+        }
+        let limit = degrees.to_radians().cos();
+        faces_of
+            .into_iter()
+            .filter_map(|((a, b), faces)| {
+                let [f, g] = faces[..] else { return None };
+                let (n, m) = (self.face_normal(f)?, self.face_normal(g)?);
+                (n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < limit).then_some([a, b])
+            })
+            .collect()
+    }
+
     /// Subdivide the whole mesh `levels` times (1 to 4). `creases` are edges (pairs of vertex
     /// ids) with a sharpness each, 0 or more.
     ///
