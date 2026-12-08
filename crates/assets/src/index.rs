@@ -123,7 +123,7 @@ fn stamp(file: &Path) -> Option<Stamp> {
 /// Whether the kind's references depend only on its own bytes (not on the
 /// list of known paths), so a cached read stays right.
 fn cacheable(kind: Kind) -> bool {
-    matches!(kind, Kind::Mesh | Kind::Model | Kind::Skeleton | Kind::ClipSet | Kind::Animator)
+    matches!(kind, Kind::Mesh | Kind::Model | Kind::Skeleton | Kind::ClipSet | Kind::Animator | Kind::MaterialRecipe)
 }
 
 fn extract_cached(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracted {
