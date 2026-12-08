@@ -155,8 +155,14 @@ def band_volume(faces, verts, keep):
     edges = defaultdict(int)
     for f in faces:
         if all(v in keep for v in f):
-            for k in range(1, len(f) - 1):
-                tri.append((f[0], f[k], f[k + 1]))
+            # Both diagonals of a quad at half weight: the volume then does
+            # not depend on the corner a face starts at, so a mirrored face
+            # measures the same.
+            starts = range(len(f)) if len(f) == 4 else [0]
+            for s0 in starts:
+                g = f[s0:] + f[:s0]
+                for k in range(1, len(g) - 1):
+                    tri.append((g[0], g[k], g[k + 1], 1.0 / len(starts)))
             for k in range(len(f)):
                 edges[(f[k], f[(k + 1) % len(f)])] += 1
     boundary = [(a, b) for (a, b) in edges if (b, a) not in edges]
@@ -178,8 +184,8 @@ def band_volume(faces, verts, keep):
         for i in range(len(loop)):
             u, w = loop[i], loop[(i + 1) % len(loop)]
             vol += np.dot(c, np.cross(verts[w], verts[u])) / 6
-    for a, b, c in tri:
-        vol += np.dot(verts[a], np.cross(verts[b], verts[c])) / 6
+    for a, b, c, w in tri:
+        vol += w * np.dot(verts[a], np.cross(verts[b], verts[c])) / 6
     return abs(vol)
 
 
