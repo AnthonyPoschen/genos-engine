@@ -52,6 +52,9 @@ vec3 material_perturb(vec3 n, vec3 pos, vec2 uv, vec3 mapped) {
 }
 
 void main() {
+    // UV derivatives in uniform control flow, for the atlas's mip level.
+    vec2 duv_dx = dFdx(v_uv);
+    vec2 duv_dy = dFdy(v_uv);
     // Particle cards and unlit quads stay out of the G-buffer. A textured
     // surface (uv.x >= 0) used to discard here; it now samples the atlas.
     if (v_shade < 0.5 || v_shade > 1.5) {
@@ -89,7 +92,7 @@ void main() {
     float metal = v_metal;
     bool textured = v_uv.x >= 0.0 && v_atlas.z > 0.5;
     if (textured) {
-        vec4 texel = material_fetch(v_atlas, v_uv);
+        vec4 texel = material_fetch(v_atlas, v_uv, duv_dx, duv_dy);
         if (v_cutoff > 0.0 && texel.a < v_cutoff) {
             discard;
         }
@@ -105,7 +108,7 @@ void main() {
             bool want_normal = (v_mat & 8u) == 0u;
             bool want_rough = (v_mat & 4u) != 0u;
             if (want_normal || want_rough) {
-                vec4 norm_tex = material_normal_fetch(v_normal_atlas, v_uv);
+                vec4 norm_tex = material_normal_fetch(v_normal_atlas, v_uv, duv_dx, duv_dy);
                 if (want_normal) {
                     // ADR 0035: Z is rebuilt from RG on the RGBA8 path and the BC5 path.
                     vec2 xy = norm_tex.xy * kSnormToSigned - 1.0;
