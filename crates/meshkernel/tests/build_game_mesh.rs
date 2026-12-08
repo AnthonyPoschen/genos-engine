@@ -170,6 +170,10 @@ fn build_game_mesh_works_without_explicit_cage_using_multires_or_auto_uv() {
         report.get("cage_source").and_then(Value::as_str),
         Some("multires")
     );
+    assert!(
+        matches!(report.get("regions"), Some(Value::Object(_))),
+        "the report lists the draw-order regions (none on a mesh without slots)"
+    );
     assert_eq!(
         report
             .get("bake")
