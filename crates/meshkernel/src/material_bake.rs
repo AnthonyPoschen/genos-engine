@@ -140,6 +140,9 @@ impl MaterialMaps {
     }
 }
 
+/// The materials, the high mesh's face indices, and the low mesh's face indices.
+pub type Resolved = (Vec<MaterialSlot>, BTreeMap<u64, u16>, BTreeMap<u64, u16>);
+
 /// The materials of `low` and `high`, and each face's material index. Index 0
 /// is always the default grey. The high map holds only faces of a material
 /// part; the low map holds every face, so a texel whose high face has no
@@ -148,7 +151,7 @@ impl MaterialMaps {
 /// # Errors
 /// A recipe file is missing or does not parse (the error names the part and
 /// the path), or a parameter override names no material or is out of range.
-pub fn resolve_slots(low: &Mesh, high: &Mesh, opts: &MaterialOptions) -> Result<(Vec<MaterialSlot>, BTreeMap<u64, u16>, BTreeMap<u64, u16>), String> {
+pub fn resolve_slots(low: &Mesh, high: &Mesh, opts: &MaterialOptions) -> Result<Resolved, String> {
     let mut slots: Vec<MaterialSlot> = vec![plain_slot("default".to_owned(), Source::Default, [0.5; 3])];
     let mut by_ref: BTreeMap<MaterialRef, u16> = BTreeMap::new();
     let mut by_color: BTreeMap<[u64; 3], u16> = BTreeMap::new();
@@ -348,7 +351,7 @@ fn id_color(index: usize) -> [u8; 3] {
         return [128, 128, 128];
     }
     let hue = (usize_to_f64(index) * 0.618_033_988_749_895).fract();
-    let value = if index % 2 == 0 { 0.75 } else { 0.95 };
+    let value = if index.is_multiple_of(2) { 0.75 } else { 0.95 };
     let rgb = hsv(hue, 0.7, value);
     rgb.map(|c| to_u8(c * 255.0))
 }
@@ -507,7 +510,7 @@ fn camo_color(colors: &[[f64; 3]], at: V3, scale: f64) -> [f64; 3] {
 fn pattern(kind: Pattern, at: V3, normal: V3, scale: f64) -> f64 {
     let (u, v) = project(at, normal);
     let (u, v) = (u / scale, v / scale);
-    let q = scale3(at, 1.0 / scale);
+    let grain = scale3(at, 1.0 / scale);
     match kind {
         Pattern::None => 0.0,
         Pattern::FabricWeave => {
@@ -516,23 +519,23 @@ fn pattern(kind: Pattern, at: V3, normal: V3, scale: f64) -> f64 {
             (thread * 2.0 - 1.0) * 0.8 + 0.2 * noise3([u * 0.25, v * 0.25, 0.5])
         }
         Pattern::NylonWebbing => 0.8 * (2.0 * (std::f64::consts::PI * u).sin().abs() - 1.0) + 0.2 * noise3([u * 0.2, v * 6.0, 1.5]),
-        Pattern::PolymerGrain => 0.7 * noise3(q) + 0.3 * noise3(scale3(q, 2.7)),
+        Pattern::PolymerGrain => 0.7 * noise3(grain) + 0.3 * noise3(scale3(grain, 2.7)),
         Pattern::Stipple => 1.0 - 2.0 * smoothstep(0.18, 0.38, cell_distance(u, v)),
         Pattern::Knurling => {
-            let a = (std::f64::consts::PI * (u + v)).sin();
-            let b = (std::f64::consts::PI * (u - v)).sin();
-            2.0 * (a * b).abs().sqrt() - 1.0
+            let rise = (std::f64::consts::PI * (u + v)).sin();
+            let fall = (std::f64::consts::PI * (u - v)).sin();
+            2.0 * (rise * fall).abs().sqrt() - 1.0
         }
         Pattern::BrushedMetal => 0.6 * noise3([u * 0.04, v, 2.5]) + 0.4 * noise3([u * 0.015, v * 3.1, 3.5]),
-        Pattern::Parkerized => 0.6 * noise3(q) + 0.4 * noise3(scale3(q, 2.0)),
-        Pattern::Rubber => 0.5 * noise3(q),
+        Pattern::Parkerized => 0.6 * noise3(grain) + 0.4 * noise3(scale3(grain, 2.0)),
+        Pattern::Rubber => 0.5 * noise3(grain),
         Pattern::Leather => {
-            let n = noise3(q);
-            0.8 * ((n.abs() * 3.0).min(1.0) * 2.0 - 1.0) + 0.2 * noise3(scale3(q, 4.0))
+            let crease = noise3(grain);
+            0.8 * ((crease.abs() * 3.0).min(1.0) * 2.0 - 1.0) + 0.2 * noise3(scale3(grain, 4.0))
         }
         Pattern::Skin => {
             let pore = 1.0 - smoothstep(0.06, 0.2, cell_distance(u, v));
-            0.6 * noise3(scale3(q, 0.05)) - 0.8 * pore
+            0.6 * noise3(scale3(grain, 0.05)) - 0.8 * pore
         }
     }
 }

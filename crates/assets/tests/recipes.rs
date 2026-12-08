@@ -63,8 +63,8 @@ fn the_starter_library_parses_and_its_metals_are_the_metals() {
     let mut metals = Vec::new();
     for name in ["multicam_fabric", "nylon_webbing", "polymer_black", "anodized_aluminium", "parkerized_steel", "rubber", "leather", "skin", "brass", "glass_lens"] {
         let text = std::fs::read_to_string(dir.join(format!("{name}.recipe"))).expect("a starter recipe");
-        let recipe = Recipe::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        recipe.values(&[]).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let recipe = Recipe::parse(&text).map_err(|e| format!("{name}: {e}")).expect("a starter recipe parses");
+        recipe.values(&[]).map_err(|e| format!("{name}: {e}")).expect("its defaults are in range");
         if recipe.metallic > 0.5 {
             metals.push(name);
         }
@@ -94,7 +94,7 @@ fn a_part_material_reference_is_listed_as_uses_and_used_by() {
     assert_eq!(kinds, vec![Kind::MaterialRecipe]);
     let users: Vec<(String, String)> = index.used_by("assets/materials/polymer.recipe", 1, false).expect("used by").into_iter().map(|l| (l.from, l.field)).collect();
     assert_eq!(users, vec![("assets/meshes/rifle.json".to_owned(), "parts[stock].material".to_owned())]);
-    let uses: Vec<String> = index.uses("assets/meshes/rifle.json", 1, false).expect("uses").into_iter().map(|l| l.field).collect();
-    assert_eq!(uses, vec!["parts[stock].material".to_owned()], "a material name is not a file reference");
+    let fields: Vec<String> = index.uses("assets/meshes/rifle.json", 1, false).expect("uses").into_iter().map(|l| l.field).collect();
+    assert_eq!(fields, vec!["parts[stock].material".to_owned()], "a material name is not a file reference");
     let _ = std::fs::remove_dir_all(&root);
 }

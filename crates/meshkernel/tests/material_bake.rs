@@ -1,6 +1,7 @@
 //! The material pass of the mesh build: the high mesh's part materials reach
 //! their texels, metallic stays on the metal, and a parameter of one material
 //! changes only that material's texels.
+#![expect(clippy::expect_used, reason = "tests fail by panicking")]
 
 mod common;
 
@@ -66,9 +67,7 @@ fn bake(root: &Path, params: Vec<(String, String, ParamValue)>) -> MaterialMaps 
     let low = two_quads();
     let opts = MaterialOptions { root: root.to_path_buf(), materials_dir: "mats".to_owned(), params };
     let bake = BakeOptions { size: 64, ao_samples: 4, padding: 2, ..BakeOptions::default() };
-    let result = bake_material_maps(&low, &high, &bake, &opts);
-    assert!(result.is_ok(), "{result:?}");
-    result.map(|(_, maps)| maps).unwrap_or_else(|_| unreachable!())
+    bake_material_maps(&low, &high, &bake, &opts).expect("the bake runs").1
 }
 
 fn index_of(maps: &MaterialMaps, name: &str) -> u16 {
@@ -199,7 +198,7 @@ fn genos_mesh_build_writes_the_full_pbr_set_and_the_legend() {
     let rubber = rows.iter().find(|r| r.get("name").and_then(genos_json::Value::as_str) == Some("rubber"));
     assert_eq!(rubber.and_then(|r| r.get("params")).and_then(|p| p.get("wear")).and_then(genos_json::Value::as_f64), Some(0.5), "{legend:?}");
     let bad = Command::new(env!("CARGO_BIN_EXE_genos-mesh-build")).current_dir(&root).args(["--source", "src", "--out", "built", "--size", "16", "--materials", "mats", "--param", "rubber.shine=1"]).output();
-    let stderr = bad.map(|o| String::from_utf8_lossy(&o.stderr).into_owned()).unwrap_or_default();
+    let stderr = bad.map_or_default(|o| String::from_utf8_lossy(&o.stderr).into_owned());
     assert!(stderr.contains("shine is not a material parameter"), "{stderr}");
     let _ = std::fs::remove_dir_all(&root);
 }

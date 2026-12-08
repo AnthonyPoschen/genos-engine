@@ -353,7 +353,7 @@ fn a_part_material_reaches_its_faces_survives_save_and_a_bad_one_is_refused() {
     assert!(run(&mut docs, "box", r#"{"command":"set_part_material","name":"nope","material":"skin"}"#).is_err(), "an unknown part is refused");
     assert!(run(&mut docs, "box", r#"{"command":"set_part_material","name":"lid","material":"../x"}"#).is_err(), "a path outside the project is refused");
     assert!(run(&mut docs, "box", r#"{"command":"set_part_material","name":"lid","material":null}"#).is_ok());
-    let after = docs.value("box").map(genos_meshkernel::Mesh::face_materials).unwrap_or_default();
+    let after = docs.value("box").map_or_default(genos_meshkernel::Mesh::face_materials);
     assert_eq!(after.get(&1).map(genos_meshkernel::MaterialRef::label).as_deref(), Some("polymer_black"), "a cleared child takes its parent's");
 }
 

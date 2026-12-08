@@ -17,7 +17,7 @@ pub const MAX_TINTS: usize = 4;
 /// # Errors
 /// The images differ in size, or are not whole RGBA pixels.
 pub fn apply_tint(rgba: &mut [u8], mask: &[u8], tints: &[[f64; 3]]) -> Result<(), String> {
-    if rgba.len() != mask.len() || rgba.len() % 4 != 0 {
+    if rgba.len() != mask.len() || !rgba.len().is_multiple_of(4) {
         return Err(format!("the colour image ({} bytes) and the tint mask ({} bytes) are not the same RGBA size", rgba.len(), mask.len()));
     }
     if tints.iter().take(MAX_TINTS).all(|t| t.iter().all(|c| (*c - 1.0).abs() < 1.0e-9)) {

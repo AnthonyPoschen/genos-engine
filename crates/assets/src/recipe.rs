@@ -67,15 +67,12 @@ impl Pattern {
         match self {
             Pattern::None => 0.01,
             Pattern::FabricWeave => 0.0012,
-            Pattern::NylonWebbing => 0.002,
-            Pattern::PolymerGrain => 0.0015,
+            Pattern::NylonWebbing | Pattern::Rubber => 0.002,
+            Pattern::PolymerGrain | Pattern::Knurling | Pattern::Skin => 0.0015,
             Pattern::Stipple => 0.003,
-            Pattern::Knurling => 0.0015,
             Pattern::BrushedMetal => 0.0008,
             Pattern::Parkerized => 0.0006,
-            Pattern::Rubber => 0.002,
             Pattern::Leather => 0.004,
-            Pattern::Skin => 0.0015,
         }
     }
 
