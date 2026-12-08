@@ -118,6 +118,17 @@ fn one(args: &Args) -> Result<&str, String> {
     }
 }
 
+/// For a mesh document, each slot option's hides and shapes, one line each.
+fn print_slot_effects(index: &Index, path: &str) {
+    let effects = index.slot_effects(path);
+    if !effects.is_empty() {
+        println!("slot options change the wearer:");
+        for effect in &effects {
+            println!("  {}", report::slot_effect_line(effect));
+        }
+    }
+}
+
 fn run() -> Result<ExitCode, String> {
     let Some(args) = parse()? else {
         println!("{HELP}");
@@ -143,12 +154,8 @@ fn run() -> Result<ExitCode, String> {
                 if found.is_empty() {
                     println!("  nothing");
                 }
-                let effects = index.slot_effects(path);
-                if !effects.is_empty() && !args.has("--used-by") {
-                    println!("slot options change the wearer:");
-                    for effect in &effects {
-                        println!("  {}", report::slot_effect_line(effect));
-                    }
+                if !args.has("--used-by") {
+                    print_slot_effects(&index, path);
                 }
             }
             Ok(ExitCode::SUCCESS)
