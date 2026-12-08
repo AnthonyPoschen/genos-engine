@@ -261,3 +261,30 @@ fn the_check_can_judge_only_the_clips_and_reply_with_the_failing_pairs() {
     assert!(pair.get("worst").and_then(|w| w.get("vertices")).and_then(Value::as_u64).is_some_and(|n| n > 0));
     assert!(go(&mut docs, r#"{"command":"layer_check","poses":"walk"}"#).is_err());
 }
+
+#[test]
+fn a_check_by_clips_reads_the_clips_of_the_clip_sets_the_document_opts_in_to() {
+    use genos_docstore::Editable;
+    let mut mesh = dressed([2.2, 2.2, 2.2]);
+    assert!(mesh.add_bone("root", None, [0.0, -1.5, 0.0], Some([0.0, 0.0, 0.0])).is_ok());
+    assert!(mesh.add_bone("chest", Some("root"), [0.0, 0.0, 0.0], Some([0.0, 1.0, 0.0])).is_ok());
+    let shirt: Vec<u64> = mesh.part_vertices("shirt", false).unwrap_or_default().into_iter().collect();
+    let vest: Vec<u64> = mesh.part_vertices("vest", false).unwrap_or_default().into_iter().collect();
+    assert!(mesh.set_weights(&shirt, &[("chest".into(), 1.0)]).is_ok());
+    assert!(mesh.set_weights(&vest, &[("root".into(), 1.0)]).is_ok());
+    // The clip turns the shirt 45 degrees inside the vest: its corners come through the sides.
+    let set = "target/test-clips/layer_check_turn.clips";
+    assert!(std::fs::create_dir_all("target/test-clips").is_ok());
+    let clips = r#"{"format":"genos-clip-set","version":1,"skeleton":{"path":"x.skeleton"},"clips":[{"name":"turn","duration":1,"tracks":[{"bone":"chest","keys":[{"time":0,"rotation":[0,45,0]}]}]}]}"#;
+    assert!(std::fs::write(set, clips).is_ok());
+    let check = |mesh: &mut Mesh| mesh.run(&genos_json::parse(r#"{"command":"layer_check","poses":"clips","reach":0.5}"#).unwrap_or(genos_json::Value::Null)).map(|r| r.1);
+    let alone = check(&mut mesh).unwrap_or(genos_json::Value::Null);
+    assert_eq!(alone.get("ok").and_then(genos_json::Value::as_bool), Some(true), "no clip of its own, so only rest: {alone:?}");
+    let opted = mesh.run(&genos_json::parse(&format!(r#"{{"command":"set_clip_sets","clip_sets":[{{"path":"{set}"}}]}}"#)).unwrap_or(genos_json::Value::Null));
+    assert!(opted.is_ok(), "{opted:?}");
+    let reply = check(&mut mesh).unwrap_or(genos_json::Value::Null);
+    assert_eq!(reply.get("clip_sets").and_then(genos_json::Value::as_u64), Some(1), "{reply:?}");
+    assert_eq!(reply.get("poses").and_then(genos_json::Value::as_u64), Some(1), "the clip set's one key: {reply:?}");
+    assert_eq!(reply.get("ok").and_then(genos_json::Value::as_bool), Some(false), "the turned shirt comes through the vest: {reply:?}");
+    assert!(mesh.clips().is_empty(), "the check does not copy the clips into the document");
+}
