@@ -8,6 +8,8 @@ import argparse
 import json
 import sys
 
+import numpy as np
+
 parser = argparse.ArgumentParser(
     description="Slice a body mesh document at landmark heights and compare widths and depths "
     "with the soldier v2 S1 targets (assets/source/soldier/SPEC.md). Exit code 1 when a landmark is out of range."
@@ -106,5 +108,84 @@ fl, fb = foot()
 ok = abs(fl - 0.27) <= 0.015 and abs(fb - 0.10) <= 0.012
 bad += not ok
 print(f"foot             length {fl:.3f}/0.270 breadth {fb:.3f}/0.100 {'ok' if ok else 'OUT'}")
+
+# Segment lengths, joint to joint (the A-pose hides them from heights and widths).
+# Joints are placed as the S3a skeleton fit places them (tools/character/soldier_s3a/fit_skeleton.py):
+# arm axes from the 24-vertex lathe rings, the glenohumeral centre 3 cm under and 1.8 cm inside
+# the acromion tip at x 0.2155, the elbow where the upper-arm and forearm axes meet, the wrist at
+# the hand template's wrist ring, the sternoclavicular joint 1.8 cm behind the front skin at
+# (0.025, 1.445); the hip at 0.90 m, the knee at the narrowest leg section, the ankle at the widest.
+parts = {q["name"]: q["vertices"] for q in d["parts"]}
+
+
+def crossings(origin, normal):
+    o = np.asarray(origin, float)
+    n = np.asarray(normal, float)
+    out = []
+    for a, b in E:
+        pa, pb = np.array(P[a]), np.array(P[b])
+        da, db = np.dot(pa - o, n), np.dot(pb - o, n)
+        if da * db <= 0 and da != db:
+            out.append(pa + (pb - pa) * da / (da - db))
+    return np.array(out)
+
+
+def axis(points):
+    c = points.mean(0)
+    _, _, vt = np.linalg.svd(points - c)
+    return c, vt[0] / np.linalg.norm(vt[0])
+
+
+def meet(c1, d1, c2, d2):
+    w = c1 - c2
+    a, b, c = d1 @ d1, d1 @ d2, d2 @ d2
+    dd, e = d1 @ w, d2 @ w
+    den = a * c - b * b
+    return 0.5 * ((c1 + d1 * (b * e - c * dd) / den) + (c2 + d2 * (a * e - b * dd) / den))
+
+
+arm_ids = sorted(parts["arm_l"])
+rings = np.array([np.mean([P[i] for i in arm_ids[k:k + 24]], axis=0) for k in range(0, len(arm_ids), 24)])
+uc, ud = axis(rings[2:8])
+fc, fd = axis(rings[9:18])
+cut = crossings([0, 0, uc[2]], [0, 0, 1])
+top = cut[(cut[:, 1] > 1.38) & (np.abs(cut[:, 0] - 0.2155) < 0.004)]
+acro = np.array([0.2155, top[:, 1].max(), uc[2]])
+g = acro - np.array([0.018, 0.030, 0.0])
+gh = uc + ud * np.dot(g - uc, ud)
+elbow = meet(uc, ud, fc, fd)
+wrist = np.mean([P[i] for i in parts["hand_l_wrist_ring"]], axis=0)
+cut = crossings([0, 1.445, 0], [0, 1, 0])
+sc_front = cut[np.abs(cut[:, 0] - 0.025) < 0.004][:, 2].max()
+sc = np.array([0.025, 1.445, sc_front - 0.018])
+
+
+def leg_section(y):
+    c = crossings([0, y, 0], [0, 1, 0])
+    return c[(c[:, 0] > 0.012) & (c[:, 0] < 0.3)]
+
+
+ky = min(np.arange(0.40, 0.60, 0.005), key=lambda y: np.ptp(leg_section(y)[:, 0]))
+ks = leg_section(ky)
+knee = np.array([ks[:, 0].mean(), ky, ks[:, 2].max() - 0.5 * np.ptp(ks[:, 2])])
+ay = max(np.arange(0.05, 0.13, 0.005), key=lambda y: np.ptp(leg_section(y)[:, 0]))
+an = leg_section(ay)
+ankle = np.array([0.5 * (an[:, 0].min() + an[:, 0].max()), ay, 0.5 * (an[:, 2].min() + an[:, 2].max())])
+mid = crossings([0, 0.90, 0], [0, 1, 0])
+mz = mid[np.abs(mid[:, 0]) < 0.01][:, 2]
+hip = np.array([knee[0], 0.90, 0.5 * (mz.min() + mz.max())])
+# name, length, target, low, high, source
+segments = [
+    ("upper arm", np.linalg.norm(elbow - gh), 0.31, 0.29, 0.33, "ANSUR II shoulder-elbow at 1.78 m"),
+    ("forearm", np.linalg.norm(wrist - elbow), 0.26, 0.24, 0.28, "ANSUR II elbow-wrist at 1.78 m"),
+    ("clavicle", np.linalg.norm(gh - sc), 0.17, 0.14, 0.19, "sternoclavicular joint to glenohumeral centre"),
+    ("thigh", np.linalg.norm(knee - hip), 0.43, 0.40, 0.46, "hip centre to knee axis"),
+    ("shin", np.linalg.norm(ankle - knee), 0.41, 0.38, 0.44, "knee axis to ankle axis"),
+]
+for name, length, target, low, high, src in segments:
+    ok = low <= length <= high
+    bad += not ok
+    print(f"{name:16s} {length:.3f}/{target:.2f} ({low:.2f} to {high:.2f}; {src}) {'ok' if ok else 'OUT'}")
+print(f"joints: glenohumeral {np.round(gh, 3).tolist()} elbow {np.round(elbow, 3).tolist()} wrist {np.round(wrist, 3).tolist()} sc {np.round(sc, 3).tolist()}")
 print("PASS" if bad == 0 else f"FAIL ({bad} out of range)")
 sys.exit(1 if bad else 0)
