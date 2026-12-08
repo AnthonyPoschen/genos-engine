@@ -25,16 +25,16 @@ The joint heights come from the old `assets/rigs/humanoid.skeleton` (measured on
 | Chin | 1.545 m | |
 | C7 / neck base (back) | 1.48 m | Old `neck` head. |
 | Acromion (shoulder top) | 1.44 to 1.46 m | Biacromial breadth 0.415 m (ANSUR II); front outline at 1.43 m about 0.41 m (Richer pl. 74). |
-| Shoulder joint centre | (±0.184, 1.418, -0.006) (changed) | The old `upper_arm` head (±0.19, 1.39) sat 3 cm too low for the plates; the body's arm root was raised 2.8 cm and moved 6 mm in. S3 puts the joint here. |
+| Shoulder joint centre | (±0.207, 1.431, 0.084) (changed 2026-12-08) | 3 cm under and 1.8 cm inside the acromion tip, on the upper-arm axis (`tools/character/body_landmarks.py`, the S3a fit rule). The girdle moved 5.6 cm forward after the S3a fit: the joint sat 11 cm behind the sternal notch (clavicle 0.213 m, now 0.190 m). |
 | Bideltoid breadth | 0.50 to 0.51 m | ANSUR II 50.9 cm. Measure in S3 with the arms rotated down. |
 | Chest (nipple) height | 1.28 m | Chest breadth 0.33 m, depth 0.25 m. |
-| Elbow centre | (±0.374, 1.218, 0.015) (changed) | Moved with the arm root. |
+| Elbow centre | (±0.382, 1.193, 0.079) (changed 2026-12-08) | Where the upper-arm and forearm axes meet. Moved 4.7 cm down the arm after the S3a fit: upper arm 0.252 to 0.296 m, forearm 0.295 to 0.246 m (ANSUR II 0.31 and 0.26). |
 | Waist (narrowest) | 1.08 m | Breadth 0.30 m, depth 0.22 m. |
-| Wrist centre | (±0.554, 1.018, 0.045) (changed) | Moved with the arm root. |
+| Wrist centre | (±0.553, 1.019, 0.111) | The hand template's wrist ring centre; unchanged by the elbow fix. |
 | Hip joint centre | (±0.112, 0.90, 0.005) | |
 | Hip breadth (trochanters) | 0.35 m at 0.92 m | Buttock depth 0.25 m. |
 | Crotch | 0.84 to 0.85 m | 0.47 to 0.48 of stature. |
-| Knee centre | (±0.115, 0.495, 0.015) | Knee breadth 0.10 to 0.11 m. |
+| Knee centre | (±0.115, 0.495, 0.015) | Knee breadth 0.10 to 0.11 m. The knee rings sit 1 cm forward of the hip-ankle line (2026-12-08) for a small rest bend; the side outline still lies on Richer pl. 76. |
 | Calf (widest) | 0.34 to 0.36 m | Calf breadth 0.11 to 0.12 m. |
 | Ankle centre | (±0.118, 0.095, 0.005) | Ankle breadth 0.07 m. |
 | Ball of foot | z = 0.15 m | Old `toes` head. |
