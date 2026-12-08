@@ -51,3 +51,4 @@ The M4A1 (`assets/meshes/m4_rifle.json`, attachments in `assets/meshes/m4/`, ref
 
 - `cargo run -p genos-meshkernel --example mesh_do -- DOC.json COMMANDS` runs one command or a list on a saved document and saves it back. Use it when the MCP server is not running.
 - Keep each list one intent (one part, one subassembly). Save the lists you sent: they are the replayable record of the session, and a rebuild with a changed bevel is one replay.
+- `mesh_do` has no undo (`undo` is not a document command). Copy the document before each list, and go back by copying the file back. Run each list once: a list run twice (for example after a reply was cut off) applies twice. Name the copies with an extension other than `.json` (`.snap`), or `genos-assets check` reports every copy as `key_duplicate`.
