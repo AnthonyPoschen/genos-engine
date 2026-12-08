@@ -23,7 +23,7 @@ import layer_gaps as L  # noqa: E402
 # name: (width x, height y, depth z, n, material, flap)
 KINDS = {
     "rifle_mag_pouch": (0.080, 0.125, 0.048, 10, "ocp_cordura", True),
-    "ifak": (0.140, 0.160, 0.060, 11, "ocp_cordura", True),
+    "ifak": (0.140, 0.150, 0.060, 11, "ocp_cordura", True),
     "radio_pouch": (0.085, 0.170, 0.055, 11, "coyote_cordura", True),
     "admin_pouch": (0.200, 0.085, 0.028, 9, "ocp_cordura", False),
     "dump_pouch": (0.160, 0.100, 0.030, 9, "ocp_cordura", False),
@@ -50,20 +50,13 @@ def pouch_doc(kind, path):
     doc.add(None, p, f)
     count = len(f)
     if flap:
-        # the lid: a strip over the top and down the front, 3 mm proud
-        k = 8
-        pts = []
-        for i in range(k + 1):
-            x = -w / 2 * 0.96 + w * 0.96 * i / k
-            for y, z in ((h / 2 + 0.003, 0.0), (h / 2 + 0.003, dz + 0.003), (h / 2 - h * 0.35, dz + 0.003)):
-                pts.append([x, y, z])
-        quads = []
-        for i in range(k):
-            for j in range(2):
-                a0 = 3 * i + j
-                quads.append([a0, a0 + 1, a0 + 4, a0 + 3])
-        doc.add(None, pts, quads)
-        count += len(quads)
+        # the lid: a 5 mm slab over the top and one down the front, 1 mm proud
+        t = 0.005
+        for centre, size in (([0.0, h / 2 + t / 2 + 0.001, dz / 2], [w * 0.97, t, dz * 0.97]),
+                             ([0.0, h / 2 - h * 0.17, dz + t / 2 + 0.001], [w * 0.97, h * 0.36, t])):
+            bp, bf = rounded_box(size, 3, power=6.0)
+            doc.add(None, bp + np.asarray(centre), bf)
+            count += len(bf)
     doc.write(path)
     return count
 
@@ -118,7 +111,7 @@ def main():
     for name, xc in (("pouch_front_l", 0.080), ("pouch_front_c", 0.0), ("pouch_front_r", -0.080)):
         place.append((name, "rifle_mag_pouch", front_socket(xc, 1.150, "rifle_mag_pouch"), 0))
     place.append(("pouch_admin", "admin_pouch", front_socket(0.0, 1.270, "admin_pouch"), 0))
-    place.append(("pouch_side_l", "ifak", side_socket(1.130, 0.035, "ifak", 1), 90))
+    place.append(("pouch_side_l", "ifak", side_socket(1.105, 0.035, "ifak", 1), 90))
     place.append(("pouch_side_r", "radio_pouch", side_socket(1.115, 0.035, "radio_pouch", -1), -90))
     place.append(("pouch_dump", "dump_pouch", front_socket(0.090, 1.070, "dump_pouch", back=True), 180))
     place.append(("back", "hydration_carrier", front_socket(0.0, 1.295, "hydration_carrier", back=True), 180))

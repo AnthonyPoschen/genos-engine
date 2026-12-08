@@ -173,6 +173,8 @@ New recipes, not in the old library: `eye_sclera`, `eye_iris`, `eye_cornea`, `te
 
 The weapon side (`grip_r`, `foregrip_l`, `sight`, `muzzle`) belongs to the weapon documents.
 
+S2 (2026-12-09): the low cages are dressed on the body in `assets/source/soldier/dressed_cage.gmesh` (one document, every slot, so `layer_check` judges every pair). The pouches, the hydration carrier, the holster, the helmet and the eyewear are also their own documents in `assets/source/soldier/kit/`; the dressed document imports each at its socket. The sockets have positions and no bone yet (`set_socket` refuses a bone the document does not have); S3b binds `holster`, `back`, `helmet`, `eyewear` and the pouch sockets. Measured placement: magazine pouches at x -0.080, 0, +0.080 m (the pouch is 0.080 m wide; -0.075 left no gap), y 1.150 m; admin pouch y 1.270 m; IFAK y 1.105 m and radio y 1.115 m (lower than the plate centre: the arm hangs beside the cummerbund above that); dump pouch y 1.070 m under the hydration carrier; holster y 0.790 m, under the coat hem, not 0.08 m under the belt. The boot sole bottom is at y -0.045 m: S3 puts the dressed root there.
+
 ## Layer order and clearances
 
 Inside to outside. A clearance is the smallest gap along the inner layer's normal, at rest, where the outer layer covers the inner one. `layer_check` must report 0 failing pairs at rest (the old soldier failed 18 of 45) and 0 at every clip key (`layer_check {poses: clips, summary: true}`).

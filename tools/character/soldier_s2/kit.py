@@ -297,7 +297,7 @@ def main():
     print(f"{a.part}: {len(cmds)} commands")
 
 
-BUILDERS = {"trousers": trousers, "boots": boots, "coat": coat, "gloves": gloves, "hair": hair, "helmet": helmet, "eyewear": eyewear, "armour": armour, "belt": belt, "knee_pads": knee_pads, "armour_parts": armour_parts, "budget_fill": budget_fill, "knee_pads_redo": knee_pads_redo}
+BUILDERS = {"trousers": trousers, "boots": boots, "coat": coat, "gloves": gloves, "hair": hair, "helmet": helmet, "eyewear": eyewear, "armour": armour, "belt": belt, "knee_pads": knee_pads, "armour_parts": armour_parts, "budget_fill": budget_fill, "hair_rim": lambda b: rim("hair", 30, 0.05), "knee_pads_redo": knee_pads_redo}
 
 if __name__ == "__main__":
     main()

@@ -1,7 +1,7 @@
 # Soldier v2: a new U.S. Army soldier from a clean slate
 
 Date: 2026-12-08.
-Status: S0 done. S1 closed (2026-12-08). S2 started on branch `soldier-v2-s2`. Open: S2 (branch `soldier-v2-s2`) and S3a (branch `soldier-v2-s3a`). Left to S4 sculpt: the fine cheek planes (a faint shading from the nose wing toward the ear in the low side view), the toes and the face detail.
+Status: S0 done. S1 closed (2026-12-08). S2 cages built on branch `soldier-v2-s2` (#549); open: silhouette IoU, option cages. Open: S2 (branch `soldier-v2-s2`) and S3a (branch `soldier-v2-s3a`). Left to S4 sculpt: the fine cheek planes (a faint shading from the nose wing toward the ear in the low side view), the toes and the face detail.
 Spec: [assets/source/soldier/SPEC.md](../../assets/source/soldier/SPEC.md). References: [assets/source/soldier/CREDITS.md](../../assets/source/soldier/CREDITS.md).
 
 ## Goal
@@ -77,7 +77,7 @@ Gate:
 | Check | Pass |
 |---|---|
 | `layer_check` at rest (body, all default slots) | 0 failing pairs |
-| Clearances | every row of SPEC "Layer order" at or above its minimum (`layer_check` with `reach` set to the minimum) |
+| Clearances | every row of SPEC "Layer order" at or above its minimum, measured with `tools/character/layer_gaps.py` (the gap along each inner normal; `layer_check` with a short `reach` only finds the outer layer behind a vertex, it does not measure the gap) |
 | Bare body after dressing | S1 `evaluate` still passes, with all slots hidden |
 | Budget | each part within ±10 % of its LOW budget |
 | Silhouette | front and side renders against the primary soldier references; IoU ≥ 0.80 dressed |
@@ -157,6 +157,8 @@ Gate: every material has texels above 0; `default` has 0 texels; ORM blue only o
 | 2026-12-08 | S2 (started) | Branch `soldier-v2-s2` off the S1 body (`soldier-v2-s0-s1`). Order: the base layer (combat shirt, trousers) as offset shells of `body_cage.gmesh`, then the boots, the plate carrier, the helmet and the eyewear as modelled hard parts, then the belt and the pouches; each in its own document with the SPEC sockets. Gate: `layer_check` at rest and at the SPEC clearances, LOW budget per part within 10 %, dressed silhouette IoU at least 0.80. | Not started: no cage yet. |
 
 | 2026-12-08 | S1 (fix after S3a) | The S3a skeleton fit measured the elbow 5 to 6 cm too high and the shoulder joints 11 cm behind the sternal notch. `tools/character/soldier_s1/arm_fix.py` (step `76_arm_fix.json`): the upper-arm lathe rings slide along the upper-arm axis and the forearm rings are re-laid from the new elbow to the unchanged wrist, so the elbow loops move as a set; the girdle moves 5.6 cm forward at the shoulder joint, fading to 0 at the wrist, with the torso around the arm root following over 12 cm. Knee rings 1 cm forward (step `77_knee_forward.json`): the side outline moved onto the plate's knee. `body_landmarks.py` now checks segment lengths. The clavicle (sternoclavicular joint to glenohumeral centre) cannot reach 0.15 to 0.17 m while the joint sits 0.1975 m out (the acromion line of the 0.431 m shoulder breadth): 0.183 m is the floor at zero depth offset. | Upper arm 0.252 to 0.296 m, forearm 0.295 to 0.246 m, clavicle 0.213 to 0.190 m, thigh 0.425 m, shin 0.400 m; 16 of 16 landmarks and 5 of 5 segments in range; 1 skin island, 0 folds. Pairs: `genos-debug/soldier/s1/pair_arm_{front,side,35}.png`, `pair_shoulder_top.png`. |
+
+| 2026-12-09 | S2 | Low cages on the S1 body in `assets/source/soldier/dressed_cage.gmesh`, built by `tools/character/soldier_s2/run/build.sh`. Cloth (trousers, coat, boots, hair, knee pads, belt, cargo pockets) as offset shells of the body faces (`kit.py`: duplicate, separate, subdivide, shrinkwrap at the offset, taubin, straightened rims, solidify where it has thickness), pushed out to each clearance with `layer_gaps.py --fix`. Hard kit as generated documents: the helmet a quad-sphere dome fitted over the hair with a high-cut rim, chin strap, NVG shroud and rails (`helmet.py`); the eyewear a wrapped lens and temple arms (`eyewear.py`); pouches, hydration carrier and holster as rounded boxes with lids (`pouches.py`), placed on sockets measured on the armour; sleeve pockets, shoulder pads, side panels and boot soles laid on the surface by rays (`patches.py`). Gloves by `glove_fit.py` (a plain normal offset folded in the finger webs). `layer_check` changed: a vertex is through only when no surface of its own part lies between it and the outer layer; the old rule failed 14 pairs, all self-occlusion (table in #549). | `layer_check` at rest: 0 of 190 pairs fail. Every part within 10 % of its LOW budget (kit 38,840 faces + body 7,692). Clearances: every SPEC row at or above its minimum except the glove finger webs (68 vertices under 2.5 mm, fingers closer than two glove thicknesses) and 2 chin-strap vertices at 0.9 mm. Bare body `evaluate`: 1 skin island, 0 folds. Not done: the silhouette IoU against the references, and the helmet and pouch option cages. |
 
 Sign-off (2026-12-08): separate toes and the face detail move to S4. The feet are inside boots in the default loadout.
 
