@@ -3,7 +3,8 @@
 //! Reads a source directory containing `master.gmesh` or `master.json` (and an
 //! optional `cage.gmesh` / `cage.json`), ensures clean UVs on the low-poly
 //! cage, bakes tangent-space normal, ambient occlusion, and curvature maps,
-//! and writes the game-ready mesh and `build_report.json` into `--out`.
+//! bakes the part materials into base colour, ORM, material ID and tint mask
+//! maps, and writes the game-ready mesh and `build_report.json` into `--out`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -11,9 +12,16 @@ use std::process::ExitCode;
 use genos_json::encode;
 use genos_meshkernel::bake_maps::BakeOptions;
 use genos_meshkernel::build_asset::{build_game_mesh, BuildRequest, OutputFormat};
+use genos_meshkernel::material_bake::MaterialOptions;
 
 const HELP: &str = "\
 genos-mesh-build — build a game-ready low-poly mesh and baked PBR maps from a high-poly source.
+
+Every build writes <name>_albedo.png (base colour), <name>_normal.png, <name>_orm.png
+(R occlusion, G roughness, B metallic), <name>_ao.png, <name>_curvature.png,
+<name>_material_id.png, <name>_tint_mask.png (RGBA, one channel per tintable material)
+and <name>_materials.json (the legend). Part materials come from the master's parts
+(set_part_material); a face of no material part takes its part colour or grey.
 
 USAGE:
   genos-mesh-build --source <dir> [OPTIONS]
@@ -45,6 +53,13 @@ OPTIONS:
   --format <gmesh|json>     Output mesh format: gmesh or json
                             (env: GENOS_MESH_FORMAT; default: gmesh).
   --miss-map                Also write <name>_miss.png highlighting missed ray texels in red.
+  --materials <dir>         Folder, from the working directory, where a part material name
+                            is found as <dir>/<name>.recipe; references to .recipe files are
+                            from the working directory too
+                            (env: GENOS_MESH_MATERIALS; default: assets/materials).
+  --param <m>.<p>=<value>   Override material parameter <p> of material <m> (its legend
+                            name) for this build: a number, or r,g,b for tint. Repeat it
+                            for more. Out-of-range values are refused.
   -h, --help                Show this help text and exit.
 
 PRECEDENCE:
@@ -68,6 +83,8 @@ struct CliArgs {
     target_faces: Option<String>,
     format: Option<String>,
     miss_map: bool,
+    materials: Option<String>,
+    params: Vec<String>,
 }
 
 fn parse_args(args: &[String]) -> Result<CliArgs, String> {
@@ -99,6 +116,8 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             "--target-faces" => parsed.target_faces = Some(next_val(&mut idx, "--target-faces")?),
             "--format" => parsed.format = Some(next_val(&mut idx, "--format")?),
             "--miss-map" => parsed.miss_map = true,
+            "--materials" => parsed.materials = Some(next_val(&mut idx, "--materials")?),
+            "--param" => parsed.params.push(next_val(&mut idx, "--param")?),
             other if other.starts_with('-') => {
                 return Err(format!("unknown option {other:?}; run with --help for usage"));
             }
@@ -226,6 +245,11 @@ fn run() -> Result<(), String> {
         },
         target_faces,
         format,
+        materials: MaterialOptions {
+            root: PathBuf::from("."),
+            materials_dir: with_env(cli.materials, "GENOS_MESH_MATERIALS").unwrap_or_else(|| "assets/materials".to_owned()),
+            params: cli.params.iter().map(|p| MaterialOptions::parse_param(p).map_err(|e| format!("--param {e}"))).collect::<Result<_, _>>()?,
+        },
     };
 
     let built = build_game_mesh(&req)?;

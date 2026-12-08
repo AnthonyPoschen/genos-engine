@@ -82,6 +82,32 @@ pub struct BakeResult {
 /// Returns an error if `size` is zero, either mesh has no triangles, `low` has
 /// no UVs, or numeric options are invalid.
 pub fn bake_maps(low: &Mesh, high: &Mesh, opts: &BakeOptions) -> Result<BakeResult, String> {
+    bake_internal(low, high, opts, None).map(|done| done.result)
+}
+
+/// A texel or face with no material index.
+pub(crate) const NO_MATERIAL: u16 = u16::MAX;
+
+/// Material index per face id, for [`bake_internal`]. A texel takes its high
+/// face's index, or its low face's when the high face has none.
+#[derive(Clone, Copy)]
+pub(crate) struct FaceMaterials<'a> {
+    pub high: &'a BTreeMap<u64, u16>,
+    pub low: &'a BTreeMap<u64, u16>,
+}
+
+/// What [`bake_internal`] keeps for the material pass.
+pub(crate) struct Baked {
+    pub result: BakeResult,
+    /// The low surface point under each texel, before padding.
+    pub samples: Vec<Option<LowSample>>,
+    /// The material index of each texel ([`NO_MATERIAL`] where no UV
+    /// triangle covers it); empty when no materials were given.
+    pub ids: Vec<u16>,
+}
+
+/// [`bake_maps`], and with `materials` the material index each ray hit.
+pub(crate) fn bake_internal(low: &Mesh, high: &Mesh, opts: &BakeOptions, materials: Option<FaceMaterials<'_>>) -> Result<Baked, String> {
     let start = Instant::now();
     if opts.size == 0 || opts.size > 8192 {
         return Err("bake size must be between 1 and 8192".into());
@@ -96,8 +122,8 @@ pub fn bake_maps(low: &Mesh, high: &Mesh, opts: &BakeOptions) -> Result<BakeResu
         return Err("ao_radius must be a finite number > 0".into());
     }
 
-    let high_data = HighMesh::build(high)?;
-    let low_tris = build_low_triangles(low)?;
+    let high_data = HighMesh::build(high, materials.map(|m| m.high))?;
+    let low_tris = build_low_triangles(low, materials.map(|m| m.low))?;
     if low_tris.is_empty() {
         return Err("low-poly mesh has no UV-mapped triangles; unwrap and pack UVs first".into());
     }
@@ -118,6 +144,7 @@ pub fn bake_maps(low: &Mesh, high: &Mesh, opts: &BakeOptions) -> Result<BakeResu
     let mut ao_rgb = vec![0_u8; pixel_count * 3];
     let mut curvature_rgb = vec![0_u8; pixel_count * 3];
     let mut miss_rgb = opts.write_miss_map.then(|| vec![0_u8; pixel_count * 3]);
+    let mut ids = if materials.is_some() { vec![NO_MATERIAL; pixel_count] } else { Vec::new() };
 
     for px in normal_rgb.as_chunks_mut::<3>().0 {
         *px = NEUTRAL_NORMAL;
@@ -150,6 +177,7 @@ pub fn bake_maps(low: &Mesh, high: &Mesh, opts: &BakeOptions) -> Result<BakeResu
         &mut ao_rgb,
         &mut curvature_rgb,
         miss_rgb.as_deref_mut(),
+        (!ids.is_empty()).then_some(ids.as_mut_slice()),
     );
 
     if opts.padding > 0 {
@@ -164,7 +192,7 @@ pub fn bake_maps(low: &Mesh, high: &Mesh, opts: &BakeOptions) -> Result<BakeResu
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    Ok(BakeResult {
+    let result = BakeResult {
         size,
         texels_baked: stats.texels_baked,
         ray_misses: stats.ray_misses,
@@ -175,7 +203,8 @@ pub fn bake_maps(low: &Mesh, high: &Mesh, opts: &BakeOptions) -> Result<BakeResu
         curvature_rgb,
         miss_rgb,
         filled,
-    })
+    };
+    Ok(Baked { result, samples, ids })
 }
 
 #[derive(Clone, Copy)]
@@ -207,6 +236,7 @@ fn bake_rows_parallel(
     ao_rgb: &mut [u8],
     curvature_rgb: &mut [u8],
     miss_rgb: Option<&mut [u8]>,
+    ids: Option<&mut [u16]>,
 ) -> RowStats {
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
@@ -225,6 +255,7 @@ fn bake_rows_parallel(
         let mut curv_chunks = curvature_rgb.chunks_mut(chunk_bytes);
         let mut sample_chunks = samples.chunks(chunk_samples);
         let mut miss_iter = miss_rgb.map(|buf| buf.chunks_mut(chunk_bytes));
+        let mut id_iter = ids.map(|buf| buf.chunks_mut(chunk_samples));
 
         for stat_slot in &mut chunk_stats {
             let (Some(n_out), Some(a_out), Some(c_out), Some(s_in)) = (
@@ -236,9 +267,9 @@ fn bake_rows_parallel(
                 break;
             };
             let m_out = miss_iter.as_mut().and_then(Iterator::next);
+            let i_out = id_iter.as_mut().and_then(Iterator::next);
             scope.spawn(move || {
-                *stat_slot =
-                    bake_chunk(s_in, high, hemi_dirs, params, n_out, a_out, c_out, m_out);
+                *stat_slot = bake_chunk(s_in, high, hemi_dirs, params, Outputs { normal_rgb: n_out, ao_rgb: a_out, curvature_rgb: c_out, miss_rgb: m_out, ids: i_out });
             });
         }
     });
@@ -252,20 +283,17 @@ fn bake_rows_parallel(
     total
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "writes per-texel results into disjoint output slices"
-)]
-fn bake_chunk(
-    samples: &[Option<LowSample>],
-    high: &HighMesh,
-    hemi_dirs: &[V3],
-    params: RayParams,
-    normal_rgb: &mut [u8],
-    ao_rgb: &mut [u8],
-    curvature_rgb: &mut [u8],
-    mut miss_rgb: Option<&mut [u8]>,
-) -> RowStats {
+/// One chunk's disjoint slices of the output buffers.
+struct Outputs<'a> {
+    normal_rgb: &'a mut [u8],
+    ao_rgb: &'a mut [u8],
+    curvature_rgb: &'a mut [u8],
+    miss_rgb: Option<&'a mut [u8]>,
+    ids: Option<&'a mut [u16]>,
+}
+
+fn bake_chunk(samples: &[Option<LowSample>], high: &HighMesh, hemi_dirs: &[V3], params: RayParams, out: Outputs<'_>) -> RowStats {
+    let Outputs { normal_rgb, ao_rgb, curvature_rgb, mut miss_rgb, mut ids } = out;
     let mut stats = RowStats::default();
     for (idx, sample) in samples.iter().enumerate() {
         let Some(s) = sample else {
@@ -273,7 +301,12 @@ fn bake_chunk(
         };
         stats.texels_baked += 1;
         let px = idx * 3;
-        let Some(hit) = project_onto_high(high, s.pos, s.normal, params.cage_offset, params.max_distance) else {
+        let hit = project_onto_high(high, s.pos, s.normal, params.cage_offset, params.max_distance);
+        if let Some(texel_ids) = ids.as_deref_mut() {
+            let from_high = hit.as_ref().map_or(NO_MATERIAL, |h| high.tris[h.tri].mat);
+            texel_ids[idx] = if from_high == NO_MATERIAL { s.mat } else { from_high };
+        }
+        let Some(hit) = hit else {
             stats.ray_misses += 1;
             normal_rgb[px..px + 3].copy_from_slice(&NEUTRAL_NORMAL);
             ao_rgb[px..px + 3].copy_from_slice(&WHITE_AO);
@@ -540,17 +573,24 @@ struct LowTri {
     sign: [f64; 3],
     uv: [[f64; 2]; 3],
     face_n: V3,
+    mat: u16,
 }
 
+/// The low surface under one texel.
 #[derive(Clone, Copy)]
-struct LowSample {
-    pos: V3,
-    normal: V3,
+pub(crate) struct LowSample {
+    pub pos: V3,
+    pub normal: V3,
     tangent: V3,
     bitangent: V3,
+    /// The low face's material index, or [`NO_MATERIAL`].
+    pub mat: u16,
+    /// The width of one texel on the surface, in mesh units.
+    pub texel: f64,
 }
 
 struct RawLowTri {
+    face: u64,
     v: [u64; 3],
     pos: [V3; 3],
     uv: [[f64; 2]; 3],
@@ -627,6 +667,7 @@ fn collect_raw_low_triangles(low: &Mesh) -> (Vec<RawLowTri>, TangentAcc) {
                 entry.1 = add(entry.1, scale(b_tri, angle));
             }
             raw_tris.push(RawLowTri {
+                face: face_id,
                 v,
                 pos: pts,
                 uv: uvs,
@@ -638,7 +679,7 @@ fn collect_raw_low_triangles(low: &Mesh) -> (Vec<RawLowTri>, TangentAcc) {
     (raw_tris, acc)
 }
 
-fn build_low_triangles(low: &Mesh) -> Result<Vec<LowTri>, String> {
+fn build_low_triangles(low: &Mesh, materials: Option<&BTreeMap<u64, u16>>) -> Result<Vec<LowTri>, String> {
     if low.model.faces.is_empty() {
         return Err("low-poly mesh has no faces".into());
     }
@@ -676,6 +717,7 @@ fn build_low_triangles(low: &Mesh) -> Result<Vec<LowTri>, String> {
             sign: signs,
             uv: tri.uv,
             face_n: tri.face_n,
+            mat: materials.and_then(|m| m.get(&tri.face)).copied().unwrap_or(NO_MATERIAL),
         });
     }
     Ok(out)
@@ -695,6 +737,8 @@ fn rasterize_low_uvs(low_tris: &[LowTri], size: usize) -> Vec<Option<LowSample>>
             continue;
         }
         let inv_area = 1.0 / area;
+        let world_area = length(cross(sub(tri.pos[1], tri.pos[0]), sub(tri.pos[2], tri.pos[0])));
+        let texel = (world_area / area.abs()).sqrt();
 
         let min_x = p0[0].min(p1[0]).min(p2[0]);
         let max_x = p0[0].max(p1[0]).max(p2[0]);
@@ -759,6 +803,8 @@ fn rasterize_low_uvs(low_tris: &[LowTri], size: usize) -> Vec<Option<LowSample>>
                     normal,
                     tangent,
                     bitangent,
+                    mat: tri.mat,
+                    texel,
                 });
             }
         }
@@ -845,6 +891,7 @@ struct HighTri {
     n: [V3; 3],
     c: [f64; 3],
     face_n: V3,
+    mat: u16,
 }
 
 impl HighTri {
@@ -864,7 +911,7 @@ struct HighMesh {
 }
 
 impl HighMesh {
-    fn build(high: &Mesh) -> Result<Self, String> {
+    fn build(high: &Mesh, materials: Option<&BTreeMap<u64, u16>>) -> Result<Self, String> {
         if high.model.faces.is_empty() {
             return Err("high-poly mesh has no faces".into());
         }
@@ -873,10 +920,11 @@ impl HighMesh {
         let mut tris = Vec::with_capacity(high.model.faces.len() * 2);
         let mut all_bounds = Aabb::EMPTY;
 
-        for corners in high.model.faces.values() {
+        for (face, corners) in &high.model.faces {
             if corners.len() < 3 {
                 continue;
             }
+            let mat = materials.and_then(|m| m.get(face)).copied().unwrap_or(NO_MATERIAL);
             for k in 1..corners.len() - 1 {
                 let ids = [corners[0], corners[k], corners[k + 1]];
                 let (Some(&p0), Some(&p1), Some(&p2)) = (
@@ -907,6 +955,7 @@ impl HighMesh {
                     n,
                     c,
                     face_n,
+                    mat,
                 });
             }
         }
@@ -1386,7 +1435,7 @@ fn fallback_tangent(n: V3) -> V3 {
     unit(cross(up, n)).unwrap_or([1.0, 0.0, 0.0])
 }
 
-fn usize_to_f64(n: usize) -> f64 {
+pub(crate) fn usize_to_f64(n: usize) -> f64 {
     f64::from(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
@@ -1410,7 +1459,7 @@ fn floor_clamped(v: f64, limit: usize) -> usize {
     lo
 }
 
-fn to_u8(v: f64) -> u8 {
+pub(crate) fn to_u8(v: f64) -> u8 {
     let x = v.round().clamp(0.0, 255.0);
     let mut lo = 0_u8;
     let mut hi = 255_u8;

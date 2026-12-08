@@ -197,6 +197,35 @@ fn separate_pbr_map_slots_and_ao_alias_round_trip() {
 }
 
 #[test]
+fn slot_tints_round_trip_and_recolour_only_the_masked_texels() {
+    let mut docs = Documents::new();
+    docs.open("hero", MeshAsset::default()).ok();
+    let set = run(
+        &mut docs,
+        "hero",
+        r#"{"command":"set_slot","name":"gear","maps":{"albedo":"built/hero_albedo.png","orm":"built/hero_orm.png","tint_mask":"built/hero_tint_mask.png"},"tints":[[0.5,0.6,0.4],[1,1,1]]}"#,
+    );
+    assert!(set.is_ok(), "{set:?}");
+    let asset = docs.value("hero").cloned().unwrap_or_default();
+    let restored = MeshAsset::from_text(&asset.to_text()).unwrap_or_default();
+    assert_eq!(restored, asset);
+    assert_eq!(restored.slots[0].tints, vec![[0.5, 0.6, 0.4], [1.0, 1.0, 1.0]]);
+    let five = r#"{"command":"set_slot","name":"gear","tints":[[1,1,1],[1,1,1],[1,1,1],[1,1,1],[1,1,1]]}"#;
+    assert!(run(&mut docs, "hero", five).err().is_some_and(|e| e.contains("at most 4")));
+    assert!(run(&mut docs, "hero", r#"{"command":"set_slot","name":"gear","tints":[[2,0,0]]}"#).err().is_some_and(|e| e.contains("tints[0] channels are 0 to 1")));
+
+    // Three texels: under channel R, under channel G, and under no channel.
+    let mut colour = vec![200, 200, 200, 255, 200, 200, 200, 255, 200, 200, 200, 255];
+    let mask = vec![255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0];
+    assert!(genos_meshasset::apply_tint(&mut colour, &mask, &[[0.5, 0.5, 0.5], [1.0, 0.0, 0.0]]).is_ok());
+    // sRGB 200 is linear 0.578; half of it is linear 0.289, sRGB 146.
+    assert_eq!(&colour[0..4], &[146, 146, 146, 255], "R channel at half");
+    assert_eq!(&colour[4..8], &[200, 0, 0, 255], "G channel keeps red only");
+    assert_eq!(&colour[8..12], &[200, 200, 200, 255], "an unmasked texel is untouched");
+    assert!(genos_meshasset::apply_tint(&mut colour, &mask[..8], &[[0.5; 3]]).is_err(), "sizes must match");
+}
+
+#[test]
 fn bad_fields_are_refused_by_name_and_change_nothing() {
     let (mut docs, name) = sword();
     let before = docs.value(&name).cloned().unwrap_or_default();

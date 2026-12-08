@@ -8,6 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use genos_assets::recipe::MaterialRef;
+
 use crate::vec3::{length, newell, sub};
 use crate::{Change, Mesh};
 
@@ -50,6 +52,9 @@ pub struct Part {
     /// Base colour (linear RGB, 0 to 1) the part draws in. `None` takes the
     /// parent's; a part with no coloured ancestor draws in the viewer's grey.
     pub color: Option<[f64; 3]>,
+    /// The material the part's faces take (a name or a recipe reference).
+    /// `None` takes the parent's.
+    pub material: Option<MaterialRef>,
 }
 
 impl Mesh {
@@ -99,6 +104,7 @@ impl Mesh {
                 vertices: ids,
                 relation: Relation::Unique,
                 color: None,
+                material: None,
             },
         );
         Ok(())
@@ -207,6 +213,58 @@ impl Mesh {
         let part = self.parts.get_mut(name).ok_or_else(|| format!("{name} is not a part"))?;
         part.color = color;
         Ok(())
+    }
+
+    /// Set the material part `name`'s faces take, or clear it with `None` so
+    /// they take the parent's.
+    ///
+    /// # Errors
+    /// The part is unknown.
+    pub fn set_part_material(&mut self, name: &str, material: Option<MaterialRef>) -> Result<(), String> {
+        let part = self.parts.get_mut(name).ok_or_else(|| format!("{name} is not a part"))?;
+        part.material = material;
+        Ok(())
+    }
+
+    /// The material each face takes: that of the deepest part holding all its
+    /// corners, or of that part's nearest ancestor with a material. A face of
+    /// no such part is left out.
+    #[must_use]
+    pub fn face_materials(&self) -> BTreeMap<u64, MaterialRef> {
+        let parent = |name: &str| self.parts.get(name).and_then(|p| p.parent.clone());
+        let depth = |name: &str| {
+            let mut d = 0usize;
+            let mut at = parent(name);
+            while let Some(n) = at {
+                d += 1;
+                if d > self.parts.len() {
+                    break;
+                }
+                at = parent(&n);
+            }
+            d
+        };
+        let inherited = |name: &str| {
+            let mut part = self.parts.get(name);
+            for _ in 0..=self.parts.len() {
+                let p = part?;
+                if p.material.is_some() {
+                    return p.material.clone();
+                }
+                part = p.parent.as_deref().and_then(|n| self.parts.get(n));
+            }
+            None
+        };
+        let mut ranked: Vec<(&Part, usize, Option<MaterialRef>)> = self.parts.values().map(|p| (p, depth(&p.name), inherited(&p.name))).collect();
+        ranked.sort_by_key(|r| std::cmp::Reverse(r.1));
+        let mut out = BTreeMap::new();
+        for (&face, corners) in &self.model.faces {
+            let owner = ranked.iter().find(|(p, _, _)| corners.iter().all(|v| p.vertices.contains(v)));
+            if let Some((_, _, Some(m))) = owner {
+                out.insert(face, m.clone());
+            }
+        }
+        out
     }
 
     /// The colour each face draws in: that of the deepest part holding all
@@ -438,6 +496,7 @@ impl Mesh {
             parent: part.parent.clone(),
             relation: part.relation.clone(),
             color: part.color,
+            material: part.material.clone(),
             vertices: live,
             faces: faces.len(),
             missing: self.part_breaks(name),
@@ -617,6 +676,7 @@ pub struct PartSummary {
     pub parent: Option<String>,
     pub relation: Relation,
     pub color: Option<[f64; 3]>,
+    pub material: Option<MaterialRef>,
     pub vertices: usize,
     pub faces: usize,
     pub missing: Vec<u64>,
