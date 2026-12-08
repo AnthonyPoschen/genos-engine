@@ -25,7 +25,7 @@ The joint heights come from the old `assets/rigs/humanoid.skeleton` (measured on
 | Chin | 1.545 m | |
 | C7 / neck base (back) | 1.48 m | Old `neck` head. |
 | Acromion (shoulder top) | 1.44 to 1.46 m | Biacromial breadth 0.415 m (ANSUR II); front outline at 1.43 m about 0.41 m (Richer pl. 74). |
-| Shoulder joint centre | (±0.207, 1.431, 0.084) (changed 2026-12-08) | 3 cm under and 1.8 cm inside the acromion tip, on the upper-arm axis (`tools/character/body_landmarks.py`, the S3a fit rule). The girdle moved 5.6 cm forward after the S3a fit: the joint sat 11 cm behind the sternal notch (clavicle 0.213 m, now 0.190 m). |
+| Shoulder joint centre | (±0.207, 1.431, 0.084) (changed 2026-12-08) | 3 cm under and 1.8 cm inside the acromion tip, on the upper-arm axis (`tools/character/body_landmarks.py`, the S3a fit rule). The girdle moved 5.6 cm forward after the S3a fit: the joint sat 11 cm behind the sternal notch (clavicle 0.213 m, now 0.190 m). Accepted at 0.190 m: with the joint 0.1975 m out on the 0.431 m acromion line and the sternoclavicular joint 0.025 m out, 0.183 m is the floor; 0.15 to 0.17 m would need narrower shoulders. |
 | Bideltoid breadth | 0.50 to 0.51 m | ANSUR II 50.9 cm. Measure in S3 with the arms rotated down. |
 | Chest (nipple) height | 1.28 m | Chest breadth 0.33 m, depth 0.25 m. |
 | Elbow centre | (±0.382, 1.193, 0.079) (changed 2026-12-08) | Where the upper-arm and forearm axes meet. Moved 4.7 cm down the arm after the S3a fit: upper arm 0.252 to 0.296 m, forearm 0.295 to 0.246 m (ANSUR II 0.31 and 0.26). |

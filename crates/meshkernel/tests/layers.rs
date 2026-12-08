@@ -323,3 +323,33 @@ fn the_back_of_an_eye_is_not_through_the_lens_in_front_of_it() {
     assert_eq!(found.len(), 1);
     assert!(found[0].vertices.is_empty(), "reported {:?}", found[0].vertices);
 }
+
+#[test]
+fn a_real_poke_through_is_still_reported_on_a_part_that_hides_itself_elsewhere() {
+    // The eye behind the lens (its back corners see the lens only through the
+    // eye itself), and a side panel of the same outer part that the eye's +x
+    // face pokes through by 2 mm: those four corners are through.
+    let mut mesh = eye_behind_lens();
+    let mut panel = primitives::cuboid([0.002, 0.2, 0.2]).unwrap_or_default();
+    for p in panel.model.vertices.values_mut() {
+        p[0] += 0.010;
+    }
+    let added = mesh.append(&panel);
+    let mut lens = mesh.part_vertices("lens", false).unwrap_or_default();
+    lens.extend(added.added_vertices.iter().copied());
+    let lens: Vec<u64> = lens.into_iter().collect();
+    assert!(mesh.remove_part("lens").is_ok());
+    assert!(mesh.add_part("lens", None, &lens, &[]).is_ok());
+    let found = mesh.layer_check(0.1).unwrap_or_default();
+    let eye_out: Vec<u64> = mesh
+        .model
+        .vertices
+        .iter()
+        .filter(|(_, p)| (p[0] - 0.012).abs() < 1e-9 && p[1].abs() < 0.0121 && p[2].abs() < 0.0121)
+        .map(|(v, _)| *v)
+        .collect();
+    assert_eq!(eye_out.len(), 4);
+    for v in &eye_out {
+        assert!(found[0].vertices.contains(v), "corner {v} pokes through the panel");
+    }
+}
