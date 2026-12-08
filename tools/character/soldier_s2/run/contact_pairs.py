@@ -54,7 +54,7 @@ def label(rows, items):
 def render(doc, prefix):
     cmds = []
     for name, (v, _) in VIEWS.items():
-        cmds.append({"command": "render_view", "size": 700, "png": f"{prefix}_{name}.png", **v})
+        cmds.append({"command": "render_view", "size": 384, "png": f"{prefix}_{name}.png", **v})
     r = subprocess.run([MD, doc, json.dumps(cmds), "--no-save"], capture_output=True, text=True)
     if r.returncode:
         # a document without slots cannot hide one: render those views whole
@@ -70,16 +70,26 @@ def main():
     render(before, "pb")
     render(after, "pa")
     for name, (_, items) in VIEWS.items():
-        a = Image.open(f"pb_{name}.png").convert("RGB").resize((600, 600))
-        b = Image.open(f"pa_{name}.png").convert("RGB").resize((600, 600))
-        w = Image.new("RGB", (1200, 660))
+        a = Image.open(f"pb_{name}.png").convert("RGB").resize((384, 384))
+        b = Image.open(f"pa_{name}.png").convert("RGB").resize((384, 384))
+        w = Image.new("RGB", (768, 444))
         w.paste(a, (0, 60))
-        w.paste(b, (600, 60))
+        w.paste(b, (384, 60))
         d = ImageDraw.Draw(w)
         d.text((8, 6), "BEFORE: " + label(rb, items), fill=(255, 110, 110))
         d.text((8, 30), "AFTER:  " + label(ra, items), fill=(120, 255, 120))
         w.save(os.path.join(outdir, f"{tag}_{name}.png"))
-    print(f"{len(VIEWS)} pairs in {outdir}")
+    # one sheet per decision: four pairs stacked, 768 px wide
+    sheets = {"kit": ["front_pouches_low", "side_l", "back", "holster_side"],
+              "straps": ["front_pouches", "side_r", "dump", "holster"],
+              "helmet": ["helmet_side", "helmet_back", "helmet_front", "nvg_graze"],
+              "eyewear": ["eyewear_low", "eyewear_side", "eyewear_top", "eyewear_back"]}
+    for sheet, names in sheets.items():
+        s = Image.new("RGB", (768, 444 * len(names)))
+        for k, name in enumerate(names):
+            s.paste(Image.open(os.path.join(outdir, f"{tag}_{name}.png")), (0, 444 * k))
+        s.save(os.path.join(outdir, f"{tag}_sheet_{sheet}.png"))
+    print(f"{len(VIEWS)} pairs and {len(sheets)} sheets in {outdir}")
 
 
 if __name__ == "__main__":

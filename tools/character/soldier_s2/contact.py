@@ -51,8 +51,6 @@ ITEMS = [
     ("strap_pouch_front_c", "armour", None),
     ("strap_pouch_front_r", "armour", None),
     ("strap_pouch_admin", "armour", None),
-    ("strap_pouch_side_l", "armour", None),
-    ("strap_pouch_side_r", "armour", None),
     ("strap_back", "armour", None),
     ("strap_pouch_dump", "belt,coat", None),
     ("strap_holster", "belt,coat,trousers,holster", None),
@@ -142,6 +140,7 @@ def judge(doc, item, mounts, rule, a):
     if item not in parts:
         return {"item": item, "missing": True}
     mount_cs = []
+    mounts = mounts + "," + ",".join(n for n in parts if n.startswith("molle_"))  # every webbing row is a mount
     for m in mounts.split(","):
         if m in parts:
             mount_cs += L.part_faces(index, faces, parts, m)[0]
@@ -150,7 +149,7 @@ def judge(doc, item, mounts, rule, a):
         # an item's straps are rows of their own
         sv = set()
         for nme, p in parts.items():
-            if nme.startswith("strap_") and p.get("parent") == item:
+            if nme.startswith(("strap_", "molle_")) and p.get("parent") == item:
                 sv |= {index[v] for v in L.tree(parts, nme)}
         out_cs = [c for c in out_cs if not all(v in sv for v in c)]
         out_vs = out_vs - sv

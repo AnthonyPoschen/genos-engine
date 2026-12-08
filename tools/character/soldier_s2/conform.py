@@ -32,6 +32,15 @@ ITEMS = {
 }
 
 
+def own_extras(parts, index, item):
+    """Vertices of an item's webbing row and straps (children named molle_*, strap_*)."""
+    out = set()
+    for n, p in parts.items():
+        if p.get("parent") == item and n.startswith(("molle_", "strap_")):
+            out |= {index[v] for v in L.tree(parts, n)}
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("document", help="dressed document (JSON)")
@@ -46,14 +55,19 @@ def main():
         if item not in parts:
             continue
         _, ivs0 = L.part_faces(index, faces, parts, item)
+        ivs0 = ivs0 - own_extras(parts, index, item)
         ip = pos[sorted(ivs0)]
         _, _, vt = np.linalg.svd(ip - ip.mean(axis=0))
         n = vt[2] if vt[2] @ np.asarray(axis, float) > 0 else -vt[2]
         mount_cs = []
+        for mname in parts:  # every webbing row is a mount
+            if mname.startswith("molle_"):
+                mount_cs += L.part_faces(index, faces, parts, mname)[0]
         for mname in mounts.split(","):
             mount_cs += L.part_faces(index, faces, parts, mname)[0]
         mt = pos[L.tris(mount_cs)]
         _, ivs = L.part_faces(index, faces, parts, item)
+        ivs = ivs - own_extras(parts, index, item)  # the webbing row and the straps stay put
         iv = np.array(sorted(ivs))
         u = pos[iv] @ n
         back, front = u.min(), u.max()

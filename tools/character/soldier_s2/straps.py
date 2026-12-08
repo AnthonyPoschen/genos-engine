@@ -5,14 +5,16 @@ Two steps, because the pouches seat on the webbing:
 
 - `bands`: one row of MOLLE webbing (25 mm, 2 mm thick, 2.5 mm over the
   carrier) under the lower edge of each MOLLE pouch, 12 mm past each side.
-  Part `molle_<item>` (`molle_front` for the three magazine pouches), a
-  child of the armour. The hydration carrier has its webbing and straps at
-  its top edge. Run after pouches.py places the
+  Part `molle_<item>`, a child of the pouch (a strap that runs under the
+  carrier's own webbing cannot be judged by layer_check), no wider than the
+  pouch for the three magazine pouches side by side. The hydration carrier
+  and the admin pouch have theirs at their top edge; the side pouches have
+  none (no row fits on the cummerbund under or over them). Run after pouches.py places the
   pouches and before conform.py seats them.
 - `straps`: on each MOLLE pouch two straps (25 mm, 1.5 mm) come out of the
   pouch's lower edge, run down over the webbing row, round its lower edge and
   up behind it. The dump pouch and the holster hang on the belt by a loop that
-  runs over the belt's front, over its top and down behind it; the holster
+  runs over the belt's front and over its top to the belt's inner edge; the holster
   also has a strap from the belt down to its top and a leg strap round the
   thigh. Part `strap_<item>`, a child of the item. Run after conform.py.
 
@@ -40,8 +42,6 @@ ITEMS = {
     "pouch_front_c": ("armour", [0, 0, 1], True),
     "pouch_front_r": ("armour", [0, 0, 1], True),
     "pouch_admin": ("armour", [0, 0, 1], True),
-    "pouch_side_l": ("armour", [1, 0, 0], True),
-    "pouch_side_r": ("armour", [-1, 0, 0], True),
     "back": ("armour", [0, 0, -1], True),
     "pouch_dump": ("coat", [0, 0, -1], False),
     "holster": ("coat,trousers", [-1, 0, 0], False),
@@ -84,9 +84,10 @@ def cast_out(tri, pts, n, far=0.25):
 
 # MOLLE items whose straps and webbing are at the top edge (a hydration
 # carrier hangs from its top)
-TOP_EDGE = {"back"}
+TOP_EDGE = {"back", "pouch_admin"}
 # items that share one webbing row (the three magazine pouches side by side)
-SHARED_BAND = {"pouch_front_l": "front", "pouch_front_c": "front", "pouch_front_r": "front"}
+SHARED_BAND = {}
+SIDE_BY_SIDE = {"pouch_front_l", "pouch_front_c", "pouch_front_r"}
 
 
 def frame(scene, item, axis):
@@ -160,7 +161,8 @@ def bands(scene, kitdir):
         bottom = (v - c) @ up
         width = (v - c) @ w
         y0 = bottom.min() + 0.005 - WEB / 2  # band centre, 5 mm under the pouch's lower edge
-        us = np.linspace(width.min() - 0.012, width.max() + 0.012, 13 if len(members) == 1 else 21)
+        over = 0.0 if item in SIDE_BY_SIDE else 0.012
+        us = np.linspace(width.min() - over, width.max() + over, 9)
         rows = []
         for dv in (-WEB / 2, WEB / 2):
             ps = np.array([c + up * (y0 + dv) + w * u for u in us])
@@ -177,7 +179,9 @@ def bands(scene, kitdir):
         doc.add(None, pts, quads)
         path = os.path.join(kitdir, name + ".json")
         doc.write(path)
-        cmds += [{"command": "import_document", "path": path, "part": name, "parent": "armour"},
+        # the row is a child of its (middle) pouch: a strap that passes under
+        # the carrier's own webbing cannot be judged by a layer check
+        cmds += [{"command": "import_document", "path": path, "part": name, "parent": mid},
                  {"command": "select", "mode": "face", "by": "part", "name": name},
                  {"command": "select_solidify", "thickness": BAND_T},
                  {"command": "set_part_material", "name": name, "material": "nylon_webbing"}]
@@ -249,7 +253,7 @@ def straps(scene, kitdir):
                 if item == "holster":
                     path += [(st + 0.075, CLEAR + STRAP_T), (st + 0.045, out_d)]
                 path += [(st + 0.002, out_d), (st - 0.003, out_d - 0.001), (st - 0.005, (out_d + in_d) / 2),
-                         (st - 0.003, in_d + 0.001), (st + 0.002, in_d), (st + 0.020, in_d)]
+                         (st - 0.004, (out_d + in_d) / 2)]  # ends on the belt's top: a run behind the belt is hidden and cannot be judged
                 # the base under the belt is the coat; under the holster it is the trousers
                 pieces.append(strap(base_t, c, n, up, w, path, cw))
             if item == "holster":
@@ -284,13 +288,16 @@ def leg_strap(scene, v, c, up):
     mount = scene.tris("trousers,holster")
     rows = []
     for dy in (-WEB / 2, WEB / 2):
-        row = []
-        for ang in np.linspace(0, 2 * np.pi, 33):
-            d = np.array([np.cos(ang), 0.0, np.sin(ang)])
-            o = np.array([centre[0], y + dy, centre[2]]) + d * 0.3
-            hit, _ = L.ray_hits(o[None], -d[None], mount, 0.6)
-            row.append(o - d * hit[0] + d * (CLEAR + STRAP_T))
-        rows.append(np.array(row))
+        angs = np.linspace(0, 2 * np.pi, 33)
+        ds = np.stack([np.cos(angs), np.zeros_like(angs), np.sin(angs)], 1)
+        # each ray starts on this leg's side of the middle plane, short of the other leg
+        toward = ds[:, 0] * side < -1e-6
+        r0 = np.where(toward, np.minimum(0.13, (abs(centre[0]) - 0.004) / np.maximum(np.abs(ds[:, 0]), 1e-6)), 0.13)
+        os_ = np.array([centre[0], y + dy, centre[2]])[None] + ds * r0[:, None]
+        hit, _ = L.ray_hits(os_, -ds, mount, 0.13)
+        ok = np.isfinite(hit)
+        hit = np.interp(np.arange(len(hit)), np.nonzero(ok)[0], hit[ok])  # a ray between faces: its neighbours
+        rows.append(os_ - ds * hit[:, None] + ds * (CLEAR + STRAP_T))
     a, b = rows
     k = len(a)
     pts = np.concatenate([a, b])

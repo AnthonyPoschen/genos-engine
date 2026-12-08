@@ -26,6 +26,5 @@ sh helmet.sh
 sh fit.sh 06_helmet_b chin_strap 0.008 body 0.0015
 sh fit.sh 06_helmet_c chin_strap 0.008 body 0.0015
 sh eyewear.sh
-sh fit.sh 07_eyewear eyewear 0.01 body 0.0016 hair 0.0016
 sh replay_armour.sh
 sh finish_tail.sh

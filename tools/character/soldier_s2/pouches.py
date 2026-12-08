@@ -22,13 +22,13 @@ import layer_gaps as L  # noqa: E402
 
 # name: (width x, height y, depth z, n, material, flap)
 KINDS = {
-    "rifle_mag_pouch": (0.080, 0.125, 0.048, 10, "ocp_cordura", True),
-    "ifak": (0.120, 0.130, 0.050, 11, "ocp_cordura", True),
-    "radio_pouch": (0.075, 0.150, 0.050, 11, "coyote_cordura", True),
-    "admin_pouch": (0.200, 0.085, 0.028, 9, "ocp_cordura", False),
-    "dump_pouch": (0.160, 0.090, 0.030, 9, "ocp_cordura", False),
-    "hydration_carrier": (0.220, 0.260, 0.050, 13, "ocp_cordura", False),
-    "drop_holster": (0.110, 0.210, 0.055, 11, "coyote_cordura", False),
+    "rifle_mag_pouch": (0.080, 0.125, 0.048, 9, "ocp_cordura", True),
+    "ifak": (0.120, 0.130, 0.050, 9, "ocp_cordura", True),
+    "radio_pouch": (0.075, 0.150, 0.050, 9, "coyote_cordura", True),
+    "admin_pouch": (0.200, 0.085, 0.028, 8, "ocp_cordura", False),
+    "dump_pouch": (0.160, 0.090, 0.030, 8, "ocp_cordura", False),
+    "hydration_carrier": (0.220, 0.260, 0.050, 12, "ocp_cordura", False),
+    "drop_holster": (0.110, 0.210, 0.055, 9, "coyote_cordura", False),
 }
 
 

@@ -9,7 +9,7 @@ python3 -I $T/pouches.py dressed.json kit steps/15_pouches.json --gap 0.0015 | t
 sh run.sh steps/15_pouches.json
 python3 -I $T/straps.py bands dressed.json kit steps/15_bands.json | tail -1
 sh run.sh steps/15_bands.json
-python3 -I $T/conform.py dressed.json steps/15_conform.json --gap 0.0015 | tail -1
+python3 -I $T/conform.py dressed.json steps/15_conform.json --gap 0.0018 | tail -1
 sh run.sh steps/15_conform.json
 for pass in 1 2; do
   python3 -I $T/contact.py dressed.json --only pouch_front_l,pouch_front_c,pouch_front_r,pouch_admin,pouch_side_l,pouch_side_r,pouch_dump,back,holster --fix steps/15_seat_fix_$pass.json | tail -1 || true
