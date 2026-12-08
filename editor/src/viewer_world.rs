@@ -396,6 +396,9 @@ fn push_mesh_object(world: &mut World, mesh: Triangulated, surface: CachedSurfac
             emission: [0.0; 3],
             surface: surface.index,
             skin: 0,
+            // The viewer skins from the worn rest pose it is given, and filters hidden faces.
+            morph: Vec::new(),
+            hidden: Vec::new(),
         }
     } else {
         DrawKind::Mesh {
