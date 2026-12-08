@@ -406,6 +406,19 @@ fn evaluate_body_catches_disconnected_skin_islands_and_accepts_separate_children
 }
 
 #[test]
+fn add_primitive_in_edge_mode_selects_the_new_part_for_the_next_transform() {
+    let mut docs = Documents::new();
+    open_cube(&mut docs, "doc");
+    assert!(run(&mut docs, "doc", r#"{"command":"select","mode":"edge","by":"all"}"#).is_ok());
+    assert!(run(&mut docs, "doc", r#"{"command":"add_primitive","part":"arm","primitive":{"kind":"cylinder","radius":0.1,"height":1,"segments":8}}"#).is_ok());
+    let moved = run(&mut docs, "doc", r#"{"command":"select_move","delta":[5,0,0]}"#);
+    assert!(moved.is_ok(), "{moved:?}");
+    let part = run(&mut docs, "doc", r#"{"command":"part","name":"arm"}"#).unwrap_or(Value::Null);
+    let min_x = part.get("bounds").and_then(|b| b.get("min")).and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_f64);
+    assert!(min_x.is_some_and(|x| x > 4.8), "the new part moved: {part:?}");
+}
+
+#[test]
 fn evaluate_body_counts_a_template_hand_with_uv_islands_as_one_skin_island() {
     let mut docs = Documents::new();
     docs.open("hand", genos_meshkernel::Mesh::new()).ok();

@@ -325,9 +325,17 @@ fn add_primitive(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     if let Some(part) = command.get("part").and_then(Value::as_str) {
         mesh.add_part(part, None, &vertices, &faces)?;
     }
-    mesh.selection.vertices = vertices.iter().copied().collect();
-    mesh.selection.edges.clear();
-    mesh.selection.faces = faces.iter().copied().collect();
+    // Select the new primitive in whatever mode the selection is in: in edge
+    // mode an empty edge set left nothing selected for the next transform.
+    let mut edges = std::collections::BTreeSet::new();
+    for face in &faces {
+        let corners = mesh.face(*face)?.clone();
+        for (i, &a) in corners.iter().enumerate() {
+            let b = corners[(i + 1) % corners.len()];
+            edges.insert([a.min(b), a.max(b)]);
+        }
+    }
+    mesh.apply_selection(crate::select::SetOp::Set, vertices.iter().copied().collect(), edges, faces.iter().copied().collect());
     Ok(object([("vertices", size(vertices.len())), ("faces", size(faces.len()))]))
 }
 
