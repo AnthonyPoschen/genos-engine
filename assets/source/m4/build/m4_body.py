@@ -33,7 +33,7 @@ d.bbox("port_cover_latch", [-0.0162, Y(140), Z(452)], [-0.0146, Y(134), Z(474)],
 rail_y0 = 0.0703
 d.prism_xy("top_rail", [[-0.0078, rail_y0], [0.0078, rail_y0], [0.0078, 0.0731], [-0.0078, 0.0731]], 0.202, z0=-0.066, bevel=0.0004, seg=2)
 tooth = [[-0.0106, 0.0728], [-0.0078, 0.0728], [-0.0078, 0.0715], [0.0078, 0.0715], [0.0078, 0.0728], [0.0106, 0.0728], [0.0098, 0.0758], [-0.0098, 0.0758]]
-d.prism_xy("top_rail_teeth", tooth, 0.00477, z0=-0.0649, bevel=0.0004, seg=2)
+d.prism_xy("top_rail_teeth", tooth, 0.00477, z0=-0.0649, bevel=0.0008, seg=2)
 d.array_last(19, [0, 0, 0.01])
 # Charging handle at the rear of the rail, with its latch.
 d.bbox("charging_handle", [-0.021, 0.0603, -0.0748], [0.021, 0.0676, -0.0676], 0.0008)
@@ -118,11 +118,11 @@ d.cyl("sling_loop", 0.0024, 0.03, [-0.015, BORE - 0.024, -0.0725], axis="x", seg
 
 # ---- stock (polymer) ------------------------------------------------------------
 stock = [(29, 110), (34, 104), (236, 106), (240, 112), (240, 165), (200, 165), (200, 193), (145, 201), (100, 215), (98, 230), (52, 266), (42, 271), (33, 268), (30, 250)]
-d.prism("stock", zy(stock, STOCK_SHIFT), 0.0290 if hi else 0.0364, bevel=0.003, seg=4)
+d.prism("stock", zy(stock, STOCK_SHIFT), 0.0290, bevel=0.003, seg=4)
 # Side flutes: the outer skin is panels with real gaps where the slots are.
 rows = [(133, 141), (143, 151)]
 cols = [(40, 78), (78, 116), (116, 154), (154, 192), (192, 226)]
-for side in ((1, -1) if hi else ()):
+for side in (1, -1):
     xs = side * 0.0163
     d.prism("stock_skin_top_%d" % side, zy([(34, 106), (236, 107), (238, 133), (34, 133)], STOCK_SHIFT), 0.0034, x=xs, bevel=0.0012, seg=3)
     d.prism("stock_skin_low_%d" % side, zy([(34, 153), (238, 153), (238, 165), (200, 165), (200, 193), (145, 201), (100, 215), (98, 230), (52, 266), (42, 270), (34, 266)], STOCK_SHIFT), 0.0034, x=xs, bevel=0.0012, seg=3)
@@ -154,7 +154,7 @@ def ccw(poly):
     return poly if area > 0 else poly[::-1]
 
 
-if hi:
+if True:  # both levels: the vents are real openings on the game mesh too
     # The diagonal faces are recessed 2.5 mm (the flats stay at full width);
     # strips and bars over each diagonal leave seven real vent openings.
     t = 0.0025
@@ -181,8 +181,6 @@ if hi:
             z_hi = edges[k + 1]
             if z_hi - z_lo > 0.0005:
                 d.prism_xy("handguard_bar_%s_%d" % (tag, k), strip(0.15, 0.85), z_hi - z_lo, z0=z_lo, bevel=0.0005, seg=2)
-else:
-    d.prism_xy("handguard", oct_, ras_len, z0=ras_z0)
 # Four rails, each a core and 16 teeth (top, bottom, left, right).
 for name, (ax, sgn) in {"top": (1, 1), "bottom": (1, -1), "left": (0, 1), "right": (0, -1)}.items():
     reach = 0.0265 if ax == 0 else 0.0265
@@ -196,7 +194,7 @@ for name, (ax, sgn) in {"top": (1, 1), "bottom": (1, -1), "left": (0, 1), "right
     if sgn < 0:
         core, t = core[::-1], t[::-1]
     d.prism_xy("ras_rail_%s" % name, core, 0.162, z0=0.162, bevel=0.0004, seg=2)
-    d.prism_xy("ras_rail_%s_teeth" % name, t, 0.00477, z0=0.1631, bevel=0.0004 if hi else 0, seg=2)
+    d.prism_xy("ras_rail_%s_teeth" % name, t, 0.00477, z0=0.1631, bevel=0.0008, seg=2)
     d.array_last(15 if hi else 15, [0, 0, 0.01])
 # Rail numbers on the right rail's teeth faces (R14 to R28, even numbers).
 if hi:

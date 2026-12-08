@@ -134,7 +134,7 @@ elif name == "muzzle_flash_hider":
     d.lathe("fh_collar", [[0.0035, 0], [0.0098, 0], [0.0112, 0.002], [0.0112, 0.012], [0.0035, 0.012]], [0, 0, 0], 96, 14, closed=False)
     d.lathe("fh_crown", [[0.0035, 0.0395], [0.0112, 0.0395], [0.0112, 0.0445], [0.0102, 0.0465], [0.0035, 0.0465]], [0, 0, 0], 96, 14, closed=False)
     d.lathe("fh_bore", [[0.0035, 0.012], [0.0048, 0.012], [0.0048, 0.0395], [0.0035, 0.0395]], [0, 0, 0], 48, 10, closed=False)
-    if hi:
+    if True:  # both levels: the five slots are real openings on the game mesh too
         # Bars between five top slots, and the closed bottom.
         slot = math.radians(14)
         centres = [math.radians(90 + k * 36) for k in (-2, -1, 0, 1, 2)]

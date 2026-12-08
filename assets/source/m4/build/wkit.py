@@ -57,17 +57,23 @@ class Doc:
 
     def prism(self, part, outline, depth, x=0.0, bevel=0.0, seg=None):
         """Side outline [[z, y], ...] extruded across x, centred on x."""
-        # The game mesh keeps a one-step chamfer where the master's bevel is
-        # 1.5 mm or more: the silhouette corner reads, for a few faces.
-        b = bevel if self.hi else (bevel if bevel >= 0.0015 else 0.0)
-        s = (seg if seg is not None else 4) if self.hi else 1
+        # The game mesh keeps the master's bevel where it is 0.8 mm or more,
+        # in 2 steps (3 at 3 mm or more): the silhouette corners are round,
+        # and the baked edge highlights sit on rounded geometry.
+        if self.hi:
+            b, s = bevel, (seg if seg is not None else 4)
+        else:
+            b = bevel if bevel >= 0.0008 else 0.0
+            s = 3 if bevel >= 0.003 else 2
         prim = {"kind": "prism", "outline": outline, "depth": round(depth, 6), "bevel": round(b, 6), "segments": s if b > 0 else 1}
         self._add(part, prim, [x, 0.0, 0.0], [0, -90, 0])
 
     def prism_xy(self, part, outline, depth, z0=0.0, bevel=0.0, seg=None):
         """Cross-section [[x, y], ...] extruded along +z from z0 (a profile along the bore)."""
-        b = bevel if self.hi else 0.0
-        s = seg if seg is not None else (3 if self.hi else 1)
+        if self.hi:
+            b, s = bevel, (seg if seg is not None else 3)
+        else:
+            b, s = (bevel if bevel >= 0.0008 else 0.0), 2
         prim = {"kind": "prism", "outline": outline, "depth": round(depth, 6), "bevel": round(b, 6), "segments": s if b > 0 else 1}
         # A prism outline [a, b] maps to (z, y) under rotate [0, -90, 0]; with
         # rotate [0, 0, 0] it is (x, y) and the depth runs along z, centred.
@@ -76,7 +82,9 @@ class Doc:
     def lathe(self, part, profile, at, seg_hi=96, seg_lo=16, axis="z", closed=False):
         """Profile [[r, h], ...] turned about the axis through `at`, h along +axis."""
         rot = {"z": [90, 0, 0], "y": [0, 0, 0], "x": [0, 0, -90], "-x": [0, 0, 90]}[axis]
-        prim = {"kind": "lathe", "profile": [[round(r, 6), round(h, 6)] for r, h in profile], "segments": seg_hi if self.hi else seg_lo, "closed": closed}
+        # The game mesh takes at least half of the master's segments: tubes read round.
+        segs = seg_hi if self.hi else max(seg_lo, seg_hi // 2)
+        prim = {"kind": "lathe", "profile": [[round(r, 6), round(h, 6)] for r, h in profile], "segments": segs, "closed": closed}
         self._add(part, prim, at, rot)
 
     def box(self, part, lo, hi):
@@ -86,8 +94,14 @@ class Doc:
 
     def bbox(self, part, lo, hi, bevel=0.0006, seg=2):
         """A box with bevelled edges on the master (a prism of its side outline)."""
-        if not self.hi or bevel <= 0:
+        if bevel <= 0:
             return self.box(part, lo, hi)
+        if not self.hi:
+            # A one-step chamfer on the game mesh.
+            outline = [[lo[2], lo[1]], [hi[2], lo[1]], [hi[2], hi[1]], [lo[2], hi[1]]]
+            b = min(max(bevel, 0.0005), 0.3 * min(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]))
+            prim = {"kind": "prism", "outline": outline, "depth": round(hi[0] - lo[0], 6), "bevel": round(b, 6), "segments": 1}
+            return self._add(part, prim, [(lo[0] + hi[0]) / 2.0, 0.0, 0.0], [0, -90, 0])
         outline = [[lo[2], lo[1]], [hi[2], lo[1]], [hi[2], hi[1]], [lo[2], hi[1]]]
         b = min(bevel, 0.45 * min(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]))
         self.prism(part, outline, hi[0] - lo[0], x=(lo[0] + hi[0]) / 2.0, bevel=b, seg=seg)

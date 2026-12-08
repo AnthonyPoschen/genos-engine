@@ -14,7 +14,7 @@ These scripts are the replayable record of the weapon meshes. Each one writes a 
 | `assemble.py DOC LOD OPTION...` | Imports attachments at their sockets into a scratch document. |
 | `install.py ROOT` | Copies the built meshes and maps to `assets/meshes/` with the keys and slot table in `keys.json`. |
 
-`LOD` is `hi` (the master: bevels with segments, 96 to 128 lathe segments, teeth, vents, knurling, markings, screws) or `lo` (the game mesh: the same outlines with few segments, and UVs from a box projection packed at one texel density).
+`LOD` is `hi` (the master: bevels with segments, 96 to 128 lathe segments, teeth, vents, knurling, markings, screws) or `lo` (the game mesh: the same outlines, the master bevels of 0.8 mm or more in 2 or 3 steps, half the lathe segments, real vents, slots and flutes, and UVs from a box projection packed at one texel density).
 
 ## Rebuild
 

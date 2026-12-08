@@ -53,7 +53,7 @@ The engine's test rifle (`assets/test/meshes/test_rifle.json`, one attachment pe
 
 The M4, its twelve attachments and the pistol are built this way (`assets/source/m4/build/`, README there). Use it for a new weapon.
 
-- Write one description that emits both levels: `hi` (bevels with 3 to 5 segments, 96 to 128 lathe segments, teeth, vents, knurling, screws, markings) and `lo` (the same outlines, a one-step chamfer only where the master's bevel is 1.5 mm or more, 10 to 16 lathe segments, no small detail). The low then sits inside the cage offset of the high everywhere.
+- Write one description that emits both levels: `hi` (bevels with 3 to 5 segments, 96 to 128 lathe segments, teeth, vents, knurling, screws, markings) and `lo` (the same outlines and the master's bevels wherever they are 0.8 mm or more, in 2 or 3 steps; half the master's lathe segments; real openings such as vents, slots and flutes; no knurling, screws or markings). Spend the budget: the first M4 game mesh was 2 121 faces of 10k and read boxy (hard 90 degree corners, faceted tubes); the second is 6.4k with round silhouette edges, so the baked edge highlights sit on rounded geometry. The low sits inside the cage offset of the high everywhere.
 - Make the master with `subdivide {levels: 3, crease_angle: 30}`: corners stay sharp, bevels and curves smooth. The M4 body went from 34k to 1.9M faces in 13 s; attachments land at 35k to 400k.
 - A part name is unique. Add the first piece with `part`, later pieces without it, each followed by `part_add_verts {name}` (the new piece is selected). `add_primitive` with an existing part name is refused.
 - `mesh_do` takes at most 1024 commands a call: split a long list.
@@ -68,6 +68,7 @@ The M4, its twelve attachments and the pistol are built this way (`assets/source
 - `genos-mesh-build` keeps the cage's UVs only when every face has them; otherwise it unwraps its own.
 - Run the bake from the repository root, or pass `--materials` as an absolute path: the recipe folder is found from the working directory.
 - A `--param` override lasts for one bake only. Record it in the build script (the pistol's coyote slide is `--param painted_steel.tint=0.42,0.33,0.22`).
+- Normals: the bake, the mesh viewer and the game draw all use `Mesh::corner_normals(HARD_EDGE_DEGREES)` (55 degrees): smooth across bevels and curves, split at harder edges. A bevelled game mesh therefore shades its bevels smooth and keeps hard corners hard, and the map is lit against the normals it was baked against.
 - Each foregrip attachment carries its own `foregrip_l` socket (where the off hand holds it); the rifle keeps one for no foregrip.
 
 ## Silhouette score
@@ -78,7 +79,7 @@ The M4, its twelve attachments and the pistol are built this way (`assets/source
 
 ## Review renders
 
-`genos-editor --headless --viewer-gpu` on a private headless Weston with lavapipe, `viewer_view` with `target` on the part and a close `distance`, and the `channel` (albedo, normal, roughness) when a picture looks wrong. A checker albedo of 16-texel squares tells a viewer limit from a bake problem.
+`genos-editor --headless --viewer-gpu` on a private headless Weston with lavapipe, `viewer_view` with `target` on the part and a close `distance`, and the `channel` (albedo, normal, roughness) when a picture looks wrong. A checker albedo of 2-texel squares tells a sampling limit from a bake problem (16-texel squares survive a 4x downsample and prove nothing). The atlas was read nearest-texel until the renderer's filtering fix; square blocks on worn edges meant that, not the bake.
 
 ## Working without the editor
 
