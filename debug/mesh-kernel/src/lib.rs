@@ -160,6 +160,11 @@ pub struct Report {
     pub high_vertices: usize,
     /// Seconds per stroke, in order.
     pub strokes: Vec<f64>,
+    /// Vertices each stroke moved, summed over its dabs (the reply's `touched`).
+    pub touched: Vec<u64>,
+    /// CPU seconds per stroke on the running thread (`/proc/thread-self/schedstat`):
+    /// the stroke's own work, without the time other processes held the core.
+    pub stroke_cpu: Vec<f64>,
     /// Seconds per undo step, in order.
     pub undos: Vec<f64>,
     /// The vertex positions after undoing matched, bit for bit, the ones
@@ -249,6 +254,9 @@ impl Report {
             ("stroke_p95_s", float(p95)),
             ("stroke_max_s", float(max)),
             ("stroke_seconds", array(self.strokes.iter().map(|s| float(*s)).collect())),
+            ("stroke_touched", array(self.touched.iter().map(|n| big(*n)).collect())),
+            ("stroke_cpu_max_s", float(stats(&self.stroke_cpu).2)),
+            ("stroke_cpu_seconds", array(self.stroke_cpu.iter().map(|s| float(*s)).collect())),
             ("undo_count", size(self.undos.len())),
             ("undo_mean_s", float(undo_mean)),
             ("undo_max_s", float(undo_max)),
@@ -268,6 +276,8 @@ impl Report {
         }
         let (mean, p95, max) = stats(&self.strokes);
         let _ = writeln!(text, "strokes: {} (mean {mean:.3} s, p95 {p95:.3} s, max {max:.3} s)", self.strokes.len());
+        let (cpu_mean, cpu_p95, cpu_max) = stats(&self.stroke_cpu);
+        let _ = writeln!(text, "stroke cpu: mean {cpu_mean:.3} s, p95 {cpu_p95:.3} s, max {cpu_max:.3} s");
         let (undo_mean, _, undo_max) = stats(&self.undos);
         let _ = writeln!(text, "undos: {} (mean {undo_mean:.3} s, max {undo_max:.3} s), exact: {}", self.undos.len(), self.undo_exact);
         let _ = writeln!(text, "saved: {} bytes, history {} bytes", self.saved_bytes, self.history_bytes);
@@ -286,6 +296,14 @@ fn status_bytes(field: &str) -> u64 {
         .find_map(|l| l.strip_prefix(field))
         .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
         .map_or(0, |kb| kb * 1024)
+}
+
+/// Seconds this thread has run on a CPU. 0 off Linux.
+fn thread_cpu() -> f64 {
+    std::fs::read_to_string("/proc/thread-self/schedstat")
+        .ok()
+        .and_then(|t| t.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()))
+        .map_or(0.0, |ns| std::time::Duration::from_nanos(ns).as_secs_f64())
 }
 
 /// Reset `VmHWM` to the current resident size.
@@ -447,13 +465,18 @@ pub fn run(options: &Options) -> Result<Report, String> {
     let back_to = options.strokes.saturating_sub(options.undo);
     let mut expected = (back_to == 0).then(|| fingerprint(&docs));
     let mut times = Vec::with_capacity(options.strokes);
+    let mut touched = Vec::with_capacity(options.strokes);
+    let mut cpu = Vec::with_capacity(options.strokes);
     phase(&mut report, "strokes", || {
         let mut state = options.seed;
         for at in 0..options.strokes {
             let stroke = stroke_command(&docs, &ids, options, at, &mut state)?;
             let start = Instant::now();
-            exec(&mut docs, &stroke)?;
+            let on_cpu = thread_cpu();
+            let reply = exec(&mut docs, &stroke)?;
+            cpu.push(thread_cpu() - on_cpu);
             let took = start.elapsed().as_secs_f64();
+            touched.push(reply.get("touched").and_then(Value::as_u64).unwrap_or(0));
             if at < 5 || (at + 1) % 25 == 0 {
                 eprintln!("  stroke {:>4} {took:>7.3} s  rss {:>6.2} GiB", at + 1, gb(status_bytes("VmRSS:")));
             }
@@ -465,6 +488,8 @@ pub fn run(options: &Options) -> Result<Report, String> {
         Ok(())
     })?;
     report.strokes = times;
+    report.touched = touched;
+    report.stroke_cpu = cpu;
     let mut undos = Vec::with_capacity(options.undo);
     phase(&mut report, "undo", || {
         for _ in 0..options.undo.min(options.strokes) {

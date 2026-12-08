@@ -11,7 +11,7 @@ It drives one native document through the `Documents` store, as an agent does ov
 5. Undo some of them (`--undo`). Check that the vertices are the same bits as after the stroke that the undos went back to.
 6. Save a `.gmesh` and its history file.
 
-Each phase reports its wall time and its peak resident memory (`VmHWM`). The benchmark resets the peak between phases. It writes `metrics.json` under `./genos-debug/mesh-scale/`. `--out <dir>` changes that directory. The saved file is removed unless `--keep` is given. `--gate` exits 1 when a stroke is slower than `--gate-stroke-s`, a phase peaks over `--gate-peak-gb`, or the undo is not exact.
+Each phase reports its wall time and its peak resident memory (`VmHWM`). The benchmark resets the peak between phases. Each stroke reports its wall time, its CPU time on the running thread (`/proc/thread-self/schedstat`), and the vertices it moved over all its dabs (`stroke_touched`). A stroke's cost follows that count. On a shared machine the CPU time is the steadier figure. It writes `metrics.json` under `./genos-debug/mesh-scale/`. `--out <dir>` changes that directory. The saved file is removed unless `--keep` is given. `--gate` exits 1 when a stroke is slower than `--gate-stroke-s`, a phase peaks over `--gate-peak-gb`, or the undo is not exact.
 
 The soldier check (5 million faces):
 
