@@ -147,6 +147,10 @@ A game recolours a tintable material without a new bake:
 - Only the first four recipes with `tintable: true` get a channel. Worn edges are out of the mask, so the tint does not cover bare metal.
 - The tint applies when the colour image loads. There is no per-instance GPU tint yet.
 
+## Review
+
+Judge materials only in lit renders through the real renderer with the environment light on, then run the stage gates in [mesh-critique/GATES.md](../mesh-critique/GATES.md) (wear, markings, texture sampling, metallic).
+
 ## Do not
 
 - Do not paint colours into a texture by hand for a material that a recipe can make.

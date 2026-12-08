@@ -11,6 +11,7 @@ description: Use at the end of every session that drove genos-engine tools, live
 - **Wasted calls:** the step, how many calls it took, how many it should have taken.
 - **Missing or awkward tools:** a command or parameter you wanted, and the workaround you used.
 - **Scores:** the first and last values of each metric in the session.
+- **Gates that lied:** each check that passed while the fault was visible, what it measured, and what it should measure. Add the fault to [mesh-critique/GATES.md](../mesh-critique/GATES.md) section 4.
 
 ## Feed two loops
 
