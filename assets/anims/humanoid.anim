@@ -267,7 +267,7 @@
     "states": [
      {
       "name": "grip",
-      "clip": "grip_rifle_r"
+      "clip": "grip_r"
      }
     ]
    }
@@ -283,7 +283,7 @@
     "states": [
      {
       "name": "grip",
-      "clip": "foregrip_l"
+      "clip": "support_l"
      }
     ]
    }

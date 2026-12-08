@@ -291,11 +291,19 @@ pub fn kernel_clip(value: &genos_mcp::json::Value) -> Result<genos_meshkernel::c
 /// clip set that cannot be read is skipped with its reason.
 #[must_use]
 pub fn shared_clips(mesh: &Mesh, root: &std::path::Path) -> (Vec<(String, genos_meshkernel::clip::Clip)>, Vec<String>) {
+    shared_clips_worn(mesh, root, &BTreeMap::new())
+}
+
+/// As [`shared_clips`], with `worn` (slot to option) in place of the
+/// document's active option where it names one: the viewer's choice.
+#[must_use]
+pub fn shared_clips_worn(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> (Vec<(String, genos_meshkernel::clip::Clip)>, Vec<String>) {
     let mut sets: Vec<String> = mesh.links.clip_sets.iter().map(|r| r.path.clone()).collect();
     let mut slots: Vec<_> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     for slot in slots {
-        if let Some(option) = slot.active.as_deref().and_then(|a| slot.option(a)) {
+        let chosen = worn.get(&slot.name).filter(|o| slot.option(o).is_some()).map(String::as_str);
+        if let Some(option) = chosen.or(slot.active.as_deref()).and_then(|a| slot.option(a)) {
             sets.extend(option.clip_sets.iter().map(|r| r.path.clone()));
         }
     }

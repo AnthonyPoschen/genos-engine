@@ -53,6 +53,9 @@ pub struct MeshSource {
     /// The document's animator sliders, after setting one when given: name,
     /// value, min, max. Empty when it has no animator playing.
     pub anim: AnimSliders,
+    /// Show an option in a slot (document, slot, option) without editing the
+    /// document, so a held weapon's hand poses and IK targets play.
+    pub wear: fn(&str, &str, &str) -> Result<(), String>,
 }
 
 /// Frames the panel's edge shows amber after a change lands.

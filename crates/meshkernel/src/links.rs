@@ -8,14 +8,35 @@ use genos_json::{array, string, Value};
 
 use crate::Mesh;
 
-/// A named point on a bone (animation plan stage 5): `position` is in the
-/// rest pose; it moves with the bone. `grip_r` and `foregrip_l` on a weapon,
-/// where IK puts a hand.
+/// A named frame (animation plan stage 5): `position` and `rotation` (Euler
+/// degrees, `Rz · Ry · Rx` as clip keys turn) in the rest pose. On a bone it
+/// moves with the bone; with no bone it stays in the document's frame, as on
+/// a weapon with no rig. `weapon` on a character is where a weapon's `grip_r`
+/// goes, turned so the weapon's axes take the socket's; a weapon's
+/// `foregrip_l` is where off-hand IK puts the left wrist.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Socket {
     pub name: String,
-    pub bone: String,
+    pub bone: Option<String>,
     pub position: [f64; 3],
+    pub rotation: [f64; 3],
+}
+
+impl Socket {
+    /// The saved form: `bone` and `rotation` only when they are set.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let numbers = |v: [f64; 3]| array(v.iter().map(|c| genos_json::float(*c)).collect());
+        let mut pairs = vec![("name".to_owned(), string(self.name.clone()))];
+        if let Some(bone) = &self.bone {
+            pairs.push(("bone".to_owned(), string(bone.clone())));
+        }
+        pairs.push(("position".to_owned(), numbers(self.position)));
+        if self.rotation.iter().any(|c| c.abs() > 0.0) {
+            pairs.push(("rotation".to_owned(), numbers(self.rotation)));
+        }
+        Value::Object(pairs)
+    }
 }
 
 /// The document's references, saved beside the mesh.
@@ -46,7 +67,7 @@ impl Links {
             ("actions".into(), array(self.actions.iter().map(Action::to_json).collect())),
             (
                 "sockets".into(),
-                array(self.sockets.iter().map(|s| genos_json::object([("name", string(s.name.clone())), ("bone", string(s.bone.clone())), ("position", array(s.position.iter().map(|c| genos_json::float(*c)).collect()))])).collect()),
+                array(self.sockets.iter().map(Socket::to_json).collect()),
             ),
         ]
     }
@@ -210,14 +231,14 @@ pub(crate) fn command(mesh: &mut Mesh, command: &Value) -> Result<Value, String>
             }
         }
         "set_socket" => {
-            only(command, &["command", "name", "bone", "position"])?;
+            only(command, &["command", "name", "bone", "position", "rotation"])?;
             let mut fields = command.clone();
             if let Value::Object(pairs) = &mut fields {
                 pairs.retain(|(k, _)| k != "command");
             }
             let socket = sockets_from(Some(&array(vec![fields])))?.remove(0);
-            if !mesh.model.bones.iter().any(|b| b.name == socket.bone) {
-                return Err(format!("no bone named {}", socket.bone));
+            if let Some(bone) = socket.bone.as_ref().filter(|bone| !mesh.model.bones.iter().any(|b| &b.name == *bone)) {
+                return Err(format!("no bone named {bone}; leave bone out for a socket in the document's frame"));
             }
             mesh.links.sockets.retain(|s| s.name != socket.name);
             mesh.links.sockets.push(socket);
@@ -252,11 +273,17 @@ fn sockets_from(value: Option<&Value>) -> Result<Vec<Socket>, String> {
         .iter()
         .map(|s| {
             let name = s.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or("a socket needs a name")?.to_owned();
-            let bone = s.get("bone").and_then(Value::as_str).ok_or_else(|| format!("socket {name} needs a bone"))?.to_owned();
-            let p = s.get("position").and_then(Value::as_array).filter(|p| p.len() == 3).ok_or_else(|| format!("socket {name} needs position [x, y, z]"))?;
-            let at = |i: usize| p[i].as_f64().filter(|v| v.is_finite()).ok_or_else(|| format!("socket {name}: position is three numbers"));
-            let position = [at(0)?, at(1)?, at(2)?];
-            Ok(Socket { name, bone, position })
+            let bone = match s.get("bone") {
+                None | Some(Value::Null) => None,
+                Some(b) => Some(b.as_str().filter(|b| !b.is_empty()).ok_or_else(|| format!("socket {name}: bone is a bone name"))?.to_owned()),
+            };
+            let three = |field: &str, default: Option<[f64; 3]>| -> Result<[f64; 3], String> {
+                let Some(p) = s.get(field).filter(|v| !v.is_null()) else { return default.ok_or_else(|| format!("socket {name} needs {field} [x, y, z]")) };
+                let p = p.as_array().filter(|p| p.len() == 3).ok_or_else(|| format!("socket {name}: {field} is [x, y, z]"))?;
+                let at = |i: usize| p[i].as_f64().filter(|v| v.is_finite()).ok_or_else(|| format!("socket {name}: {field} is three numbers"));
+                Ok([at(0)?, at(1)?, at(2)?])
+            };
+            Ok(Socket { bone, position: three("position", None)?, rotation: three("rotation", Some([0.0; 3]))?, name })
         })
         .collect()
 }

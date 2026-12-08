@@ -340,6 +340,14 @@ _Avoid_: Animation, move
 A named place on a mesh with one or more options. One option is active. An optional slot can have none. A material slot in `genos-meshasset` is a different thing: a material binding.
 _Avoid_: Socket, attachment point
 
+**Socket**:
+A named frame on a mesh document: a position and a rotation in the rest pose, on a bone or in the document's own frame. A character's `weapon` socket holds a weapon. A weapon's `grip_r` socket goes to it, and the weapon's `foregrip_l` socket is an IK target for the other hand.
+_Avoid_: Slot, attachment point, port
+
+**Held mesh**:
+A slot option that shows another mesh document, placed by its `grip_r` socket on the character's `weapon` socket. It moves with that socket's bone.
+_Avoid_: Attached part, prop
+
 **Material recipe**:
 A `.recipe` document (`genos-material-recipe`): a base colour, roughness and metallic, a detail pattern, and material parameters. The mesh build turns it into baked maps. It is not the line-based `.material` file.
 _Avoid_: Shader, smart material, material graph

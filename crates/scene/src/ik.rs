@@ -10,7 +10,7 @@ use genos_math::{Quat, Vec3};
 
 use crate::pose::{JointTransform, Skeleton};
 
-fn mul(a: Quat, b: Quat) -> Quat {
+pub(crate) fn mul(a: Quat, b: Quat) -> Quat {
     Quat::new(
         a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
         a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
@@ -19,7 +19,7 @@ fn mul(a: Quat, b: Quat) -> Quat {
     )
 }
 
-fn conj(q: Quat) -> Quat {
+pub(crate) fn conj(q: Quat) -> Quat {
     Quat::new(-q.x, -q.y, -q.z, q.w)
 }
 
