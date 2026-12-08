@@ -1,7 +1,7 @@
 {
   "format": "genos-material-recipe",
   "version": 1,
-  "description": "Black Type III hard-anodised aluminium for receivers, rails, optic bodies and lights. The dyed oxide is a dark, satin metal with fine machining lines; wear cuts through to bright bare aluminium. Tintable (a tint shifts the dye colour).",
+  "description": "Black Type III hard-anodised aluminium for receivers, rails, optic bodies and lights. The dyed oxide is a dark, satin metal with fine machining lines; wear cuts through to grey-silver bare aluminium, only on high, handled edges at the default. Tintable (a tint shifts the dye colour).",
   "base_color": [0.013, 0.013, 0.0152],
   "roughness": 0.42,
   "metallic": 1,
@@ -12,13 +12,13 @@
     "strength": 0.15,
     "relief": 0.15
   },
-  "wear_color": [0.6939, 0.7011, 0.7157],
-  "wear_roughness": 0.28,
+  "wear_color": [0.3419, 0.3564, 0.3763],
+  "wear_roughness": 0.35,
   "wear_metallic": 1,
   "dirt_color": [0.0423, 0.0356, 0.0273],
   "tintable": true,
   "params": [
-    { "name": "wear", "default": 0.25, "min": 0, "max": 1 },
+    { "name": "wear", "default": 0.1, "min": 0, "max": 1 },
     { "name": "dirt", "default": 0.2, "min": 0, "max": 1 },
     { "name": "pattern_strength", "default": 0.25, "min": 0, "max": 1 },
     { "name": "roughness_variation", "default": 0.35, "min": 0, "max": 1 },

@@ -30,8 +30,8 @@ The library is in `assets/materials/`. "Light base" means a 0.45 to 0.8 grey mea
 
 | Recipe | Use |
 |---|---|
-| `anodized_aluminium` | Receivers, rails, optic and light bodies. Black satin metal with machining lines; wear shows bright aluminium. Tintable. |
-| `parkerized_steel` | Barrels, bolts, pins, sights, screws. Matte phosphate (not metal); wear shows bright steel (metal). |
+| `anodized_aluminium` | Receivers, rails, optic and light bodies. Black satin metal with machining lines; wear (default 0.1, high edges only) shows grey-silver aluminium. Tintable. |
+| `parkerized_steel` | Barrels, bolts, pins, sights, screws. Matte phosphate (not metal); wear (default 0.15) shows grey steel (metal). |
 | `painted_steel` | Suppressors, light and laser housings. Orange-peel paint, light base, default tint flat black; chips show steel. |
 | `polymer_black` | Grips, stocks, handguards, magazines. Tintable, but stays near black. |
 | `polymer_tan` | Coloured furniture. Light base, default tint flat dark earth (tan, olive drab: see the recipe). |
