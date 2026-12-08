@@ -519,8 +519,7 @@ impl Mesh {
         let share = scale(stroke.delta, 1.0 / crate::reference::count(count_dabs));
         let mut state = stroke.seed;
         let (mut touched, mut applied) = (0, 0);
-        let cache = self.sculpt_index.clone();
-        let mut index = cache.take(self, stroke.radius);
+        let mut index = self.sculpt_index.take(self, stroke.radius);
         for (centre, t, along) in dabs {
             let share = if stroke.kind == crate::deform_ops::Brush::ClayStrips { along } else { share };
             let jitter = [
@@ -567,7 +566,9 @@ impl Mesh {
                 applied += 1;
             }
         }
-        cache.keep(self, index);
+        let mut cache = std::mem::take(&mut self.sculpt_index);
+        cache.keep(self, index, self.record.is_on());
+        self.sculpt_index = cache;
         Ok((applied, touched))
     }
 }

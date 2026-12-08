@@ -5,10 +5,10 @@
 
 use genos_json::{array, encode, int, object, parse, string, Value};
 
-use crate::{Document, Editable, Entry};
+use crate::{Document, Editable, Entry, Step};
 
-/// How many undo (and redo) states the history file keeps: whole copies of
-/// the document, so fewer than are held in memory.
+/// How many undo (and redo) states the history file keeps (whole copies of
+/// the document, or a light edit's delta), so fewer than are held in memory.
 pub const SAVED_UNDO: usize = 8;
 /// A reply longer than this is cut in the record, marked with `…`.
 pub(crate) const REPLY_CHARS: usize = 2000;
@@ -45,9 +45,26 @@ fn texts(items: &[String]) -> Value {
     array(items.iter().map(|t| string(t.as_str())).collect())
 }
 
-fn states<T: Editable>(list: &[T]) -> Option<Value> {
+/// The newest [`SAVED_UNDO`] steps: a whole state is its text, a delta is
+/// `{"delta": text}`.
+fn states<T: Editable>(list: &[Step<T>]) -> Option<Value> {
     let start = list.len().saturating_sub(SAVED_UNDO);
-    list[start..].iter().map(|s| s.to_text().map(string)).collect::<Option<Vec<_>>>().map(array)
+    list[start..]
+        .iter()
+        .map(|step| match step {
+            Step::Whole(state) => state.to_text().map(string),
+            Step::Delta(delta) => T::delta_to_text(delta).map(|t| object([("delta", string(t))])),
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(array)
+}
+
+fn step_of<T: Editable>(value: &Value) -> Result<Step<T>, String> {
+    if let Some(text) = value.as_str() {
+        return T::from_text(text).map(Step::Whole);
+    }
+    let text = value.get("delta").and_then(Value::as_str).ok_or("a saved step is a document's text or {delta}")?;
+    T::delta_from_text(text).map(Step::Delta)
 }
 
 /// Write the history beside `path`. The reply note says what was kept, or
@@ -103,11 +120,11 @@ fn number(value: &Value, key: &str) -> Result<u64, String> {
     value.get(key).and_then(Value::as_u64).ok_or_else(|| format!("{key} is missing"))
 }
 
-struct Loaded<T> {
+struct Loaded<T: Editable> {
     revision: u64,
     journal: Vec<Entry>,
-    undo: Vec<T>,
-    redo: Vec<T>,
+    undo: Vec<Step<T>>,
+    redo: Vec<Step<T>>,
 }
 
 fn decode<T: Editable>(text: &str) -> Result<Loaded<T>, String> {
@@ -131,7 +148,9 @@ fn decode<T: Editable>(text: &str) -> Result<Loaded<T>, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let read = |key: &str| -> Result<Vec<T>, String> { strings(file.get(key))?.iter().map(|t| T::from_text(t)).collect() };
+    let read = |key: &str| -> Result<Vec<Step<T>>, String> {
+        file.get(key).and_then(Value::as_array).ok_or_else(|| format!("{key} is missing"))?.iter().map(step_of::<T>).collect()
+    };
     Ok(Loaded { revision: number(&file, "revision")?, journal, undo: read("undo")?, redo: read("redo")? })
 }
 

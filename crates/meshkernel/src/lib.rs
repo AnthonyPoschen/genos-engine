@@ -88,10 +88,12 @@ pub mod probe;
 pub mod project_all;
 pub mod push_toward;
 pub mod raster;
+pub mod record;
 pub mod reference;
 pub mod save;
 pub(crate) mod sculpt_index;
 pub mod select;
+pub mod settings;
 pub mod shade;
 pub mod skin;
 mod solve;
@@ -176,8 +178,12 @@ pub struct Mesh {
     pub texture: Option<String>,
     /// The asset key, skeleton, clip sets and own actions (ADR 0047).
     pub links: links::Links,
+    /// The ceilings an edit must stay under (`set_mesh_settings`). Not saved.
+    pub settings: settings::MeshSettings,
     /// The brush index kept between strokes.
     pub(crate) sculpt_index: sculpt_index::IndexCache,
+    /// What a light edit changes, while the document store records one.
+    pub(crate) record: record::Recorder,
     next_vertex: u64,
     next_face: u64,
 }
@@ -211,6 +217,7 @@ impl Mesh {
             && self.feature_lines == other.feature_lines
             && self.texture == other.texture
             && self.links == other.links
+            && self.settings == other.settings
             && self.next_vertex == other.next_vertex
             && self.next_face == other.next_face
     }
@@ -246,7 +253,9 @@ impl Mesh {
             subject: None,
             texture: None,
             links: links::Links::default(),
+            settings: settings::MeshSettings::default(),
             sculpt_index: sculpt_index::IndexCache::default(),
+            record: record::Recorder::default(),
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
             multires: None,

@@ -27,9 +27,6 @@ use crate::{Change, Mesh};
 
 type Key = (u64, u64);
 
-/// The most faces a subdivision may make.
-const MAX_FACES: usize = 400_000;
-
 fn key(a: u64, b: u64) -> Key {
     (a.min(b), a.max(b))
 }
@@ -50,7 +47,7 @@ impl Mesh {
     /// # Errors
     /// A level count outside 1 to 4, a crease edge that is not in the mesh or has a sharpness that
     /// is negative or not a number, no faces, an edge with three or more faces, a result over
-    /// 400,000 faces, or a result the topology check names when the mesh was clean before.
+    /// the `max_faces` setting ([`crate::settings::MeshSettings`], 10 million by default), or a result the topology check names when the mesh was clean before.
     pub fn subdivide(&mut self, levels: usize, creases: &[([u64; 2], f64)]) -> Result<Change, String> {
         if !(1..=4).contains(&levels) {
             return Err("levels is a whole number from 1 to 4".into());
@@ -59,8 +56,10 @@ impl Mesh {
             return Err("there are no faces to subdivide".into());
         }
         let corners: usize = self.model.faces.values().map(Vec::len).sum();
-        if corners.saturating_mul(4_usize.pow(u32::try_from(levels - 1).unwrap_or(0))) > MAX_FACES {
-            return Err(format!("{levels} levels would make more than {MAX_FACES} faces"));
+        let most = self.settings.max_faces;
+        let made = corners.saturating_mul(4_usize.pow(u32::try_from(levels - 1).unwrap_or(0)));
+        if made > most {
+            return Err(format!("{levels} levels would make {made} faces, more than the max_faces setting of {most}; raise it with set_mesh_settings or use fewer levels"));
         }
         let edges: BTreeSet<Key> = self.model.faces.values().flat_map(|c| (0..c.len()).map(|i| key(c[i], c[(i + 1) % c.len()]))).collect();
         let mut sharp: BTreeMap<Key, f64> = BTreeMap::new();

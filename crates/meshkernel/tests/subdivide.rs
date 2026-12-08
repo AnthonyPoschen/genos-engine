@@ -215,7 +215,9 @@ fn bad_requests_are_refused_and_the_mesh_does_not_move() {
         assert_eq!(mesh, before);
     }
     assert!(Mesh::new().subdivide(1, &[]).is_err_and(|e| e.contains("no faces")));
-    // Too many faces: a 30 by 30 grid is 900 quads; 4 levels is 230,400, 5 is out of range, so use a bigger grid.
+    // Too many faces: a 100 by 100 grid at 3 levels is 640,000 faces, over a
+    // ceiling of 400,000. The refusal names the count and the ceiling.
     let mut big = primitives::grid(1.0, 1.0, 100, 100).unwrap_or_default();
-    assert!(big.subdivide(3, &[]).is_err_and(|e| e.contains("400000")));
+    big.settings.max_faces = 400_000;
+    assert!(big.subdivide(3, &[]).is_err_and(|e| e.contains("640000 faces") && e.contains("max_faces setting of 400000")));
 }
