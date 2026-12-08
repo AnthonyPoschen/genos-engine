@@ -13,9 +13,8 @@
 //! cargo test (on a Wayland compositor; lavapipe works) -p genos-render --test material_filter -- --nocapture
 //! ```
 //!
-//! The atlas used to be read with one `texelFetch` at the resident mip:
-//! nearest texels up close and aliasing far off. A baked weapon map showed
-//! square blocks on every worn edge.
+//! The atlas used to be read with one `texelFetch` (the nearest texel): a
+//! baked weapon map showed square blocks on every worn edge.
 
 use genos_render::{identity_pose, Bounds, DebugView, DrawKind, MaterialAtlas, Object, Renderer, Surface, ViewMode, World};
 use genos_scene::{Camera, Floor, Scene, Vec3};

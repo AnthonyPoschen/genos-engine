@@ -50,59 +50,35 @@ vec4 material_bilinear_normal(vec4 rect, vec2 uv, int lod) {
     return mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
 }
 
-// The mip level a pixel covers: log2 of the larger texel step across the
-// pixel (the UV derivatives, taken in uniform control flow by the caller),
-// never finer than the resident level, never past the last level.
-float material_lod(vec4 rect, vec2 duv_dx, vec2 duv_dy, uint resident, int levels) {
-    vec2 tx = duv_dx * rect.zw;
-    vec2 ty = duv_dy * rect.zw;
-    float rho2 = max(dot(tx, tx), dot(ty, ty));
-    float lod = 0.5 * log2(max(rho2, 1.0e-12));
-    return clamp(lod, float(resident), float(max(levels - 1, int(resident))));
-}
-
-// Trilinear: bilinear on the two levels round the pixel's level, blended.
-// The atlas used to be read with one texelFetch at the resident level:
-// nearest texels up close (hard squares on every worn edge) and aliasing far off.
-vec4 material_fetch(vec4 rect, vec2 uv, vec2 duv_dx, vec2 duv_dy) {
+// Bilinear at the resident level. Only that level of the device atlas holds
+// texels: the RGBA path blits the resident mip up into level 0 and the block
+// path copies it into its own level, and no coarser level is filled. The atlas
+// used to be read with one texelFetch (nearest): a baked map drew hard squares
+// on every worn edge. Trilinear filtering waits on the renderer filling the
+// atlas's mip chain on the GPU.
+vec4 material_fetch(vec4 rect, vec2 uv) {
     ivec2 size = textureSize(material_color, 0);
     if (uv.x < 0.0 || rect.z <= 0.5 || size.x <= 0 || size.y <= 0) {
         return vec4(1.0);
     }
-    int levels = textureQueryLevels(material_color);
-    float lod = material_lod(rect, duv_dx, duv_dy, atlas_mode.color_lod, levels);
-    int l0 = int(floor(lod));
-    vec4 a = material_bilinear_color(rect, uv, l0);
-    float t = lod - float(l0);
-    if (t > 0.001 && l0 + 1 < levels) {
-        a = mix(a, material_bilinear_color(rect, uv, l0 + 1), t);
-    }
-    return a;
+    return material_bilinear_color(rect, uv, int(atlas_mode.color_lod));
 }
 
-vec4 material_normal_fetch(vec4 rect, vec2 uv, vec2 duv_dx, vec2 duv_dy) {
+vec4 material_normal_fetch(vec4 rect, vec2 uv) {
     ivec2 size = textureSize(material_normal, 0);
     const float material_rect_present = 0.5;
     if (uv.x < 0.0 || rect.z <= material_rect_present || size.x <= 0 || size.y <= 0) {
         return vec4(material_rect_present, material_rect_present, 1.0, 1.0);
     }
-    int levels = textureQueryLevels(material_normal);
-    float lod = material_lod(rect, duv_dx, duv_dy, atlas_mode.normal_lod, levels);
-    int l0 = int(floor(lod));
-    vec4 a = material_bilinear_normal(rect, uv, l0);
-    float t = lod - float(l0);
-    if (t > 0.001 && l0 + 1 < levels) {
-        a = mix(a, material_bilinear_normal(rect, uv, l0 + 1), t);
-    }
-    return a;
+    return material_bilinear_normal(rect, uv, int(atlas_mode.normal_lod));
 }
 
-float material_normal_alpha(vec4 rect, vec2 uv, vec2 duv_dx, vec2 duv_dy) {
-    return material_normal_fetch(rect, uv, duv_dx, duv_dy).a;
+float material_normal_alpha(vec4 rect, vec2 uv) {
+    return material_normal_fetch(rect, uv).a;
 }
 
-vec3 material_normal_at(vec4 rect, vec2 uv, vec2 duv_dx, vec2 duv_dy) {
-    return material_normal_fetch(rect, uv, duv_dx, duv_dy).rgb;
+vec3 material_normal_at(vec4 rect, vec2 uv) {
+    return material_normal_fetch(rect, uv).rgb;
 }
 
 float material_linear(float c) {

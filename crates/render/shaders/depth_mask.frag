@@ -16,10 +16,8 @@ layout(location = 0) out vec4 out_color;
 #include "material_atlas.glsl"
 
 void main() {
-    vec2 duv_dx = dFdx(v_uv);
-    vec2 duv_dy = dFdy(v_uv);
     if (v_cutoff > 0.0 && v_uv.x >= 0.0) {
-        vec4 texel = material_fetch(v_atlas, v_uv, duv_dx, duv_dy);
+        vec4 texel = material_fetch(v_atlas, v_uv);
         if (texel.a < v_cutoff) {
             discard;
         }
