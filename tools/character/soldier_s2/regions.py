@@ -16,7 +16,8 @@ hidden faces end under the garment, not at its rim:
 
 `ear_tuck`: from checkpoint `before_ear_tuck`, each ear vertex moves toward
 the side of the head (its height over the ear root plane x = +-ROOT_X scaled
-by --tuck), then `record_slot_shape` keeps the move as the shape and puts the
+by --tuck over 1.68 m, fading to none at 1.66 m; where the hair sheet lies
+over the helix top it stays), then `record_slot_shape` keeps the move as the shape and puts the
 rest pose back. The helmet option drives it at 1. The body skin in the rest
 pose does not move.
 """
@@ -40,7 +41,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("document", help="dressed document (JSON) with its slots set")
     ap.add_argument("out", help="step list to write (JSON)")
-    ap.add_argument("--tuck", type=float, default=0.45, help="ear height over its root plane kept by ear_tuck (default 0.45)")
+    ap.add_argument("--tuck", type=float, default=0.6, help="ear height over its root plane kept by ear_tuck (default 0.6: the high-cut shell clears the ears, and a deeper fold crossed the hair, the eyewear arms and the shell); not where the hair covers the ear")
     a = ap.parse_args()
     ids, pos, index, faces, parts = L.load(a.document)
 
@@ -88,13 +89,26 @@ def main():
     # ear_tuck: fold each ear toward the head
     cmds.append({"command": "checkpoint", "name": "before_ear_tuck"})
     moved = 0
+    hair_t = pos[L.tris(L.part_faces(index, faces, parts, "hair")[0])]
     for side, sgn in (("ear_l", 1.0), ("ear_r", -1.0)):
         for k in sorted(vset(side)):
             x = pos[k][0]
             h = sgn * x - ROOT_X
             if h <= 0:
                 continue
-            nx = sgn * (ROOT_X + h * a.tuck)
+            # where the hair sheet lies over the ear (the helix top) the ear
+            # does not move: folded in or out it crossed the hair layer
+            o = np.array([[sgn * 0.3, pos[k][1], pos[k][2]]])
+            hit, _ = L.ray_hits(o, np.array([[-sgn, 0.0, 0.0]]), hair_t, 0.3)
+            # the shell's edge and pads press the top of the ear: full fold over
+            # 1.68 m, none under 1.66 m (folding the lobe flipped its back faces)
+            wy = float(np.clip((pos[k][1] - 1.66) / 0.02, 0, 1))
+            nh = h * (1 - wy * (1 - a.tuck))
+            if np.isfinite(hit[0]):
+                nh = h  # under the hair sheet the ear stays as it is (tucked in or out, it crossed the hair)
+            if nh >= h:
+                continue
+            nx = sgn * (ROOT_X + nh)
             cmds.append({"command": "select", "mode": "vertex", "by": "ids", "vertices": [int(ids[k])]})
             cmds.append({"command": "select_move", "delta": [round(float(nx - x), 7), 0.0, 0.0]})
             moved += 1

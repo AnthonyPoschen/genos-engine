@@ -47,13 +47,12 @@ ITEMS = [
     ("pouch_dump", "armour,belt,coat", None),
     ("back", "armour", None),
     ("holster", "trousers", None),
-    ("strap_pouch_front_l", "armour", None),
-    ("strap_pouch_front_c", "armour", None),
-    ("strap_pouch_front_r", "armour", None),
-    ("strap_pouch_admin", "armour", None),
-    ("strap_back", "armour", None),
-    ("strap_pouch_dump", "belt,coat", None),
     ("strap_holster", "belt,coat,trousers,holster", None),
+    ("side_panel_l", "armour", None),
+    ("side_panel_r", "armour", None),
+    # the carrier's own shell at the sides (the cummerbund) wraps the ribs:
+    # its inner face 8 to 12 mm over the coat (SPEC "Layer order": minimum 8, target 10 to 12)
+    ("armour", "coat", "own_sides", (0.008, 0.012)),
     ("nvg_shroud", "helmet_shell", None),
     ("rail_l", "helmet_shell", None),
     ("rail_r", "helmet_shell", None),
@@ -119,8 +118,11 @@ def _closest_on_tris(p, a, b, c):
     return out
 
 
-def select_rule(rule, pos, sel):
+def select_rule(rule, pos, sel, own=None):
     p = pos[sel]
+    if rule == "own_sides":
+        # the part's own vertices (not its children) on the sides of the torso
+        return np.isin(sel, own) & (np.abs(p[:, 0]) > 0.15) & (p[:, 1] > 1.06)
     if rule == "bridge":
         # the lens's lowest vertices over the nose: the nose pads
         band = np.abs(p[:, 0]) < 0.012
@@ -172,7 +174,14 @@ def judge(doc, item, mounts, rule, a):
         # is in the set too: it overhangs, and its gap counts as --reach.
         strap = item.startswith("strap_")
         if rule:
-            face &= select_rule(rule, pos, sel)
+            own = None
+            if rule == "own_sides":
+                kids = set()
+                for nme, pp in parts.items():
+                    if pp.get("parent") == item:
+                        kids |= {index[v] for v in L.tree(parts, nme)}
+                own = np.array(sorted({index[v] for v in parts[item]["vertices"]} - kids))
+            face &= select_rule(rule, pos, sel, own)
         elif strap:
             pass  # a strap wraps its webbing: every face that looks at the mount
         elif face.any():
@@ -201,12 +210,16 @@ def judge(doc, item, mounts, rule, a):
             delta = n[face][k] * (g[k] - a.seat)
             a.fix.append({"command": "select", "mode": "vertex", "by": "ids", "vertices": [int(ids[sel[face][k]])]})
             a.fix.append({"command": "select_move", "delta": [round(float(x), 7) for x in delta]})
-    floor = min(a.floor, 0.0002) if item.startswith("strap_") else a.floor  # a strap lies tight on its webbing
-    share = float(np.mean((g <= a.contact) & (g >= floor - 1e-9)))
+    floor = min(a.floor, 0.0002) if item.startswith("strap_") else a.floor  # a strap lies tight on what it wraps
+    lo, hi = (floor, a.contact) if a.window is None else a.window
+    share = float(np.mean((g <= hi) & (g >= lo - 1e-9)))
     row = {"item": item, "mount": mounts, "facing": int(face.sum()), "share": round(share, 3),
            "min_mm": round(float(g.min()) * 1000, 2), "median_mm": round(float(np.median(g)) * 1000, 2),
            "max_mm": round(float(g.max()) * 1000, 2)}
-    row["pass"] = bool(share >= a.share and g.max() <= a.max and g.min() >= floor)
+    if a.window is None:
+        row["pass"] = bool(share >= a.share and g.max() <= a.max and g.min() >= floor)
+    else:  # a layer with its own clearance: the window, 1 mm under it and 2 mm over it at worst
+        row["pass"] = bool(share >= a.share and g.max() <= hi + 0.002 and g.min() >= lo - 0.001)
     return row
 
 
@@ -228,7 +241,9 @@ def main():
     doc = L.load(a.document)
     only = set(a.only.split(",")) if a.only else None
     rows = []
-    for item, mounts, rule in ITEMS:
+    for row in ITEMS:
+        item, mounts, rule = row[:3]
+        a.window = row[3] if len(row) > 3 else None
         if only and item not in only:
             continue
         r = judge(doc, item, mounts, rule, a)

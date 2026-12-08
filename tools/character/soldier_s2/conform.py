@@ -41,6 +41,29 @@ def own_extras(parts, index, item):
     return out
 
 
+def refine(faces, pos, iv, u, back, depth, n, front, mt, surf, a, item):
+    """select + select_subdivide for each back face of the item that spans a step."""
+    k_of = {int(v): k for k, v in enumerate(iv)}
+    back_f = [(fid, c) for fid, c in faces.items()
+              if all(v in k_of for v in c) and all(u[k_of[v]] - back < a.flat * depth for v in c)]
+    pick = []
+    for fid, c in back_f:
+        corner = np.array([surf[k_of[v]] for v in c])
+        pts = pos[c]
+        samples = [pts.mean(axis=0)] + [(pts[i] + pts[(i + 1) % len(c)]) / 2 for i in range(len(c))]
+        o = np.array(samples) + n[None] * (front - np.array(samples) @ n + 0.003)[:, None]
+        hit, _ = L.ray_hits(o, np.repeat(-n[None], len(o), 0), mt, 0.4)
+        h = o @ n - hit
+        if not np.isfinite(h).all():
+            continue
+        if np.max(np.abs(h - corner.mean())) > a.step:  # a step, not the carrier's curve
+            pick.append(int(fid))
+    print(f"{item}: {len(pick)} of {len(back_f)} back faces cross a step")
+    if not pick:
+        return []
+    return [{"command": "select", "mode": "face", "by": "ids", "faces": pick}, {"command": "select_subdivide"}]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("document", help="dressed document (JSON)")
@@ -48,6 +71,8 @@ def main():
     ap.add_argument("--gap", type=float, default=0.003, help="back face over the mount, metres (default 0.003)")
     ap.add_argument("--flat", type=float, default=0.2, help="share of the depth, from the back, laid flat on the mount (default 0.2)")
     ap.add_argument("--limit", type=float, default=0.04, help="largest move of a column, metres (default 0.04)")
+    ap.add_argument("--refine", action="store_true", help="instead: subdivide each back face that crosses a step in its mount (the mount under its middle or edge midpoints is more than --step off its corners' mean), so the seat can follow the step")
+    ap.add_argument("--step", type=float, default=0.0025, help="mount height off a back face's corner mean that asks for a loop, metres (default 0.0025; under 2 mm the thigh's and the carrier's curve read as steps and the budget doubled)")
     a = ap.parse_args()
     ids, pos, index, faces, parts = L.load(a.document)
     cmds = []
@@ -81,6 +106,9 @@ def main():
             print(f"{item}: no mount under it")
             continue
         surf = np.where(ok, surf, np.nanmedian(surf[ok]))
+        if a.refine:
+            cmds += refine(faces, pos, iv, u, back, depth, n, front, mt, surf, a, item)
+            continue
         # each column's back face goes onto the mount at --gap. The back
         # --flat share of the depth (the rounded rim of the back) lies on the
         # mount too, so the back is flat on the carrier, not a cushion edge;

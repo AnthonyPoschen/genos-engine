@@ -154,7 +154,7 @@ def main():
         p, f = axis_patch(coat_t, sh - (elbow - sh) * 0.15, elbow, out_dir + np.array([0, 0.6, 0]), (0.0, 0.12), (-1.1, 1.3), (16, 12), 0.016)
         save("shoulder_pad_" + side, p, f, "armour", 0.006, "ocp_cordura")
         # side panel: on the cummerbund, under the armpit
-        p, f = parallel_patch(armour_t, np.array([sgn * 0.2, 1.15, 0.02]), [sgn, 0, 0], [0, 0, 1], (0.13, 0.14), (12, 12), 0.007)
+        p, f = parallel_patch(armour_t, np.array([sgn * 0.2, 1.15, 0.02]), [sgn, 0, 0], [0, 0, 1], (0.13, 0.17), (12, 14), 0.0083)  # inner face 1.5 mm over the cummerbund
         save("side_panel_" + side, p, f, "armour", 0.006, "ocp_cordura")
         foot = boot_p[(np.sign(boot_p[:, 0]) == sgn) & (boot_p[:, 1] < -0.02)]
         p, f = sole(foot, 12)

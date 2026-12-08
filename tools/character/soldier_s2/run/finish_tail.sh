@@ -13,8 +13,11 @@ sh run.sh steps/18_seat_fix.json
 # vertices out (6 mm falloff; 15 mm lifted the pouches off again: contact 9 of 23)
 for pair in "armour pouch_side_l" "armour pouch_side_r" "armour back" "armour pouch_front_c" "armour pouch_front_l" "armour pouch_front_r" "belt pouch_dump" "trousers holster" "coat holster" "belt holster" "hair eyewear" "body hair"; do
   set -- $pair
-  sh fit.sh "18_unpoke_$1_$2" "$2" 0.006 "$1" 0.0003 | tail -1
+  sh fit.sh "18_unpoke_$1_$2" "$2" "${3:-0.006}" "$1" 0.0003 | tail -1
 done
+# a side panel corner under a side pouch: the panel is kit, so it gives way (push_inside moves the inner layer)
+../../target/release/examples/mesh_do dressed.json '[{"command":"push_inside","inner":"side_panel_l","outer":"pouch_side_l","gap":0.004,"reach":0.02},{"command":"push_inside","inner":"side_panel_r","outer":"pouch_side_r","gap":0.004,"reach":0.02}]' | tail -c 200
+echo
 python3 -I ../../tools/character/soldier_s2/regions.py dressed.json steps/19_regions.json
 sh run.sh steps/19_regions.json
 python3 -I ../../tools/character/soldier_s2/budget.py dressed.json

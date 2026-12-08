@@ -37,14 +37,11 @@ import docgen  # noqa: E402
 import layer_gaps as L  # noqa: E402
 
 # item: (base surface parts, outward axis, MOLLE pouch)
+# Only silhouette straps are geometry (SPEC "Straps"): MOLLE webbing, pouch
+# straps and belt loops go to the S4 sculpt and the bake. `bands` and the MOLLE
+# branch stay for a later option.
 ITEMS = {
-    "pouch_front_l": ("armour", [0, 0, 1], True),
-    "pouch_front_c": ("armour", [0, 0, 1], True),
-    "pouch_front_r": ("armour", [0, 0, 1], True),
-    "pouch_admin": ("armour", [0, 0, 1], True),
-    "back": ("armour", [0, 0, -1], True),
-    "pouch_dump": ("coat", [0, 0, -1], False),
-    "holster": ("coat,trousers", [-1, 0, 0], False),
+    "holster": ("belt,coat,trousers", [-1, 0, 0], False),
 }
 WEB = 0.025       # webbing and strap width
 BAND_GAP = 0.0040  # webbing inner face over the carrier (room for a strap behind it)
@@ -129,9 +126,9 @@ def path_points(base_tri, origin, n, up, w, path, offset_w):
     out = []
     for s, d in path:
         p = origin - up * s + w * offset_w
-        h = cast_out(base_tri, p, n, far=0.06)[0]  # near: a far cast meets the sleeve over a hip strap
-        if not np.isfinite(h):
-            h = origin @ n
+        # the highest base within 4 mm along the strap, so it rides over a hem's edge
+        hs = cast_out(base_tri, np.array([p + up * e for e in (-0.004, 0.0, 0.004)]), n, far=0.10)
+        h = np.nanmax(np.where(np.isfinite(hs), hs, np.nan)) if np.isfinite(hs).any() else origin @ n
         out.append(p + n * (h - p @ n + d))
     return np.array(out)
 
@@ -244,14 +241,22 @@ def straps(scene, kitdir):
                     continue
                 p_mid = c + up * (s_top - 0.02) + w * cw
                 bo, bi = belt_span(scene, p_mid[None], n)
-                hb = cast_out(base_t, p_mid, n, far=0.06)[0]
+                hb = cast_out(base_t, p_mid, n, far=0.10)[0]
                 out_d = bo[0] - hb + CLEAR + STRAP_T
+                if item == "holster":
+                    out_d = CLEAR + STRAP_T + 0.0005  # the belt is in the holster's base: on its front
                 in_d = max(bi[0] - hb - CLEAR - STRAP_T, 0.0002) if np.isfinite(bi[0]) else 0.0002
                 start = -(top - 0.012) if item != "holster" else -(top - 0.015)
                 st = -s_top
                 path = [(start, out_d if item != "holster" else CLEAR + STRAP_T)]
                 if item == "holster":
                     path += [(st + 0.075, CLEAR + STRAP_T), (st + 0.045, out_d)]
+                if item == "holster":  # 3 mm steps down the drop strap, so it follows the hem
+                    path = [path[0]] + [(s, CLEAR + STRAP_T) for s in np.arange(path[0][0] - 0.003, st + 0.075, -0.003)] + path[1:]
+                if item == "holster":
+                    path += [(st + 0.004, out_d)]
+                    pieces.append(strap(base_t, c, n, up, w, path, cw))
+                    continue
                 path += [(st + 0.002, out_d), (st - 0.003, out_d - 0.001), (st - 0.005, (out_d + in_d) / 2),
                          (st - 0.004, (out_d + in_d) / 2)]  # ends on the belt's top: a run behind the belt is hidden and cannot be judged
                 # the base under the belt is the coat; under the holster it is the trousers
@@ -285,19 +290,25 @@ def leg_strap(scene, v, c, up):
     side = np.sign(c[0])
     band = tr[(np.abs(tr[:, 1] - y) < 0.02) & (tr[:, 0] * side > 0.02)]
     centre = band.mean(axis=0)
-    mount = scene.tris("trousers,holster")
+    # the outer envelope of this leg's trousers and the holster round the band,
+    # per angle: the largest radius of their vertices near the strap (rays met
+    # the trousers' inner wall and the other leg), widened to the neighbour bins
+    near = np.concatenate([tr[(np.abs(tr[:, 1] - y) < 0.03) & (tr[:, 0] * side > 0.0)], v[np.abs(v[:, 1] - y) < 0.03]])
+    rel = near - centre
+    ang_v = np.arctan2(rel[:, 2], rel[:, 0])
+    rad_v = np.hypot(rel[:, 0], rel[:, 2])
+    nb = 32
+    bins = ((ang_v + np.pi) / (2 * np.pi) * nb).astype(int) % nb
+    rmax = np.zeros(nb)
+    np.maximum.at(rmax, bins, rad_v)
+    rmax = np.where(rmax > 0, rmax, np.median(rmax[rmax > 0]))
+    rmax = np.maximum(rmax, np.maximum(np.roll(rmax, 1), np.roll(rmax, -1)))
+    angs = -np.pi + (np.arange(nb + 1) + 0.5) * 2 * np.pi / nb
+    r = np.append(rmax, rmax[0]) + CLEAR + STRAP_T + 0.001
+    ds = np.stack([np.cos(angs), np.zeros_like(angs), np.sin(angs)], 1)
     rows = []
     for dy in (-WEB / 2, WEB / 2):
-        angs = np.linspace(0, 2 * np.pi, 33)
-        ds = np.stack([np.cos(angs), np.zeros_like(angs), np.sin(angs)], 1)
-        # each ray starts on this leg's side of the middle plane, short of the other leg
-        toward = ds[:, 0] * side < -1e-6
-        r0 = np.where(toward, np.minimum(0.13, (abs(centre[0]) - 0.004) / np.maximum(np.abs(ds[:, 0]), 1e-6)), 0.13)
-        os_ = np.array([centre[0], y + dy, centre[2]])[None] + ds * r0[:, None]
-        hit, _ = L.ray_hits(os_, -ds, mount, 0.13)
-        ok = np.isfinite(hit)
-        hit = np.interp(np.arange(len(hit)), np.nonzero(ok)[0], hit[ok])  # a ray between faces: its neighbours
-        rows.append(os_ - ds * hit[:, None] + ds * (CLEAR + STRAP_T))
+        rows.append(np.array([centre[0], y + dy, centre[2]])[None] + ds * r[:, None])
     a, b = rows
     k = len(a)
     pts = np.concatenate([a, b])

@@ -6,8 +6,9 @@ mesh_do step list of moves; smooth and re-fit the clearances after it.
 Profiles (extra metres over the shell already built):
   trousers  0 at the seat, 9 mm at the knee and shin, 16 mm bloused over the
             boot top (0.21 to 0.27 m), 0 inside the boot (under 0.20 m)
-  coat      3 mm on the torso, 7 mm on the sleeves, 11 mm on the cuff (the
-            last 7 cm before the wrist)
+  coat      3 mm on the torso, 13 mm on the sleeves (from |x| 0.17), 18 mm
+            on the cuff (the last 7 cm before the wrist); at 7 mm the sleeves
+            read as skin
   boots     5 mm on the shaft (0.08 to 0.21 m), 4 mm over the toe box
 """
 import argparse
@@ -60,7 +61,7 @@ def main():
     bn = np.array([normal[i] / max(np.linalg.norm(normal[i]), 1e-12) for i in bids])
     kd = cKDTree(bpos)
     wrists = [np.mean([P[i] for i in parts[f"hand_{s}_wrist_ring"]["vertices"]], axis=0) for s in ("l", "r")]
-    arm_x = 0.20
+    arm_x = 0.17
     cmds = []
     for i in sorted(tree(a.part)):
         p = P[i]
@@ -72,7 +73,7 @@ def main():
         elif a.part == "coat":
             dw = min(np.linalg.norm(p - w) for w in wrists)
             if abs(p[0]) > arm_x and p[1] > 1.0:
-                extra = 0.007 + 0.004 * float(np.clip((0.12 - dw) / 0.05, 0, 1))
+                extra = 0.013 + 0.005 * float(np.clip((0.12 - dw) / 0.05, 0, 1))
             else:
                 extra = 0.003
         else:

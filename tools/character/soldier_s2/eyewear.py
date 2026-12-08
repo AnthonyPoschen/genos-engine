@@ -40,7 +40,7 @@ def main():
     ap.add_argument("--brow", type=float, default=0.006, help="lens sheet in front of the brow skin, metres (default 0.006)")
     ap.add_argument("--eye", type=float, default=0.012, help="lens sheet in front of the eyeball front, metres (default 0.012)")
     ap.add_argument("--pad", type=float, default=0.0038, help="lens sheet over the nose at the bridge, metres (default 0.0038: 2 mm lens + 1.8 mm)")
-    ap.add_argument("--arm", type=float, default=0.0038, help="temple arm sheet over the skin or hair, metres (default 0.0038)")
+    ap.add_argument("--arm", type=float, default=0.0030, help="temple arm sheet over the skin or hair, metres (default 0.0030: 2 mm arm + 1 mm along x, about 1.5 mm along the surface; 1.2 mm more over the hair at the temple)")
     a = ap.parse_args()
 
     ids, pos, index, faces, parts = L.load(a.document)
@@ -140,7 +140,8 @@ def main():
                 # the outermost head layer here (skin or hair), not the ear
                 hs = [h for h in (h1, h2) if np.isfinite(h)]
                 xsurf = side * max(hs) if hs else side * 0.072
-                x = xsurf + side * a.arm
+                # over the hair at the temple the arm stands 0.5 mm further out
+                x = xsurf + side * (a.arm + (0.0012 if zq > 0.05 else 0.0006 if zq > 0.025 else 0.0))
                 if zq > z_front - 0.03:  # the hinge: from the lens end, not the cheek in front of the temple
                     x = side * max(side * x, abs(xs[k]))
                 row.append([x, yq, zq])

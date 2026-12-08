@@ -22,13 +22,13 @@ import layer_gaps as L  # noqa: E402
 
 # name: (width x, height y, depth z, n, material, flap)
 KINDS = {
-    "rifle_mag_pouch": (0.080, 0.125, 0.048, 9, "ocp_cordura", True),
+    "rifle_mag_pouch": (0.080, 0.125, 0.048, 10, "ocp_cordura", True),
     "ifak": (0.120, 0.130, 0.050, 9, "ocp_cordura", True),
     "radio_pouch": (0.075, 0.150, 0.050, 9, "coyote_cordura", True),
     "admin_pouch": (0.200, 0.085, 0.028, 8, "ocp_cordura", False),
-    "dump_pouch": (0.160, 0.090, 0.030, 8, "ocp_cordura", False),
+    "dump_pouch": (0.160, 0.080, 0.030, 8, "ocp_cordura", False),
     "hydration_carrier": (0.220, 0.260, 0.050, 12, "ocp_cordura", False),
-    "drop_holster": (0.110, 0.210, 0.055, 9, "coyote_cordura", False),
+    "drop_holster": (0.110, 0.210, 0.055, 8, "coyote_cordura", False),
 }
 
 
@@ -44,6 +44,13 @@ def pouch_doc(kind, path):
     w, h, dz, n, material, flap = KINDS[kind]
     p, f = rounded_box([w, h, dz], n)
     p[:, 2] += dz / 2.0  # back face on z = 0
+    if kind == "hydration_carrier":
+        # a filled bladder: the front domes, full at the middle, thin at the rim
+        u = np.clip(2 * np.abs(p[:, 0]) / w, 0, 1)
+        v = np.clip(2 * np.abs(p[:, 1]) / h, 0, 1)
+        dome = (1 - u ** 2.5) * (1 - v ** 3)
+        front = p[:, 2] > 0.35 * dz
+        p[front, 2] = 0.35 * dz + (p[front, 2] - 0.35 * dz) * (0.35 + 0.95 * dome[front])
     # no parts inside: one type document is imported once a slot, and the
     # import names its root part for the slot (two imports of one child name clash)
     doc = docgen.Doc(kind)
@@ -121,14 +128,14 @@ def main():
     # degrees). Each pouch sits whole on one mount (the plate pocket, a side panel,
     # the belt), tilted to it: a flat-backed pouch over the plate pocket's edge, or
     # square to a sloping plate, stood 2 to 6 cm off it.
-    hy, hz = 0.790, 0.030  # holster: top at 0.895, under the coat hem (SPEC: 0.08 m under the belt)
+    hy, hz = 0.784, 0.030  # holster: top at 0.895, under the coat hem (SPEC: 0.08 m under the belt)
     spec = []
     for name, xc in (("pouch_front_l", 0.080), ("pouch_front_c", 0.0), ("pouch_front_r", -0.080)):
         spec.append((name, "rifle_mag_pouch", armour_t, [xc, 1.195, 0.2], [0, 0, 1], [1, 0, 0], 0))
     spec.append(("pouch_admin", "admin_pouch", armour_t, [0.0, 1.310, 0.2], [0, 0, 1], [1, 0, 0], 0))
     spec.append(("pouch_side_l", "ifak", armour_t, [0.2, 1.150, 0.020], [1, 0, 0], [0, 0, -1], 90))
     spec.append(("pouch_side_r", "radio_pouch", armour_t, [-0.2, 1.150, 0.020], [-1, 0, 0], [0, 0, 1], -90))
-    spec.append(("pouch_dump", "dump_pouch", belt_t, [0.090, 1.000, -0.1], [0, 0, -1], [-1, 0, 0], 180))
+    spec.append(("pouch_dump", "dump_pouch", belt_t, [0.090, 1.024, -0.1], [0, 0, -1], [-1, 0, 0], 180))  # inside the belt's height: across its lower edge the edge cut the pouch
     spec.append(("back", "hydration_carrier", armour_t, [0.0, 1.250, -0.1], [0, 0, -1], [-1, 0, 0], 180))
     spec.append(("holster", "drop_holster", thigh_t, [-0.15, hy, hz], [-1, 0, 0], [0, 0, 1], -90))
 

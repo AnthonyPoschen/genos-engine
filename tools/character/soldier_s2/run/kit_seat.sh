@@ -1,14 +1,15 @@
 #!/bin/sh
-# kit_seat.sh: place the pouches, hydration carrier and holster, lay the MOLLE
-# webbing under them, seat each back face 1.5 mm over its mount, move stray
-# back-face vertices onto it, then add the straps and belt loops.
+# kit_seat.sh: place the pouches, hydration carrier and holster, add a loop in
+# each item's back where it crosses a step in its mount, seat each back face
+# 1.8 mm over its mount, move stray back-face vertices onto it, then add the
+# holster's drop and leg strap.
 # Run from genos-debug/s2 (dressed.json at its pre-pouch state).
 set -e
 T=../../tools/character/soldier_s2
 python3 -I $T/pouches.py dressed.json kit steps/15_pouches.json --gap 0.0015 | tail -1
 sh run.sh steps/15_pouches.json
-python3 -I $T/straps.py bands dressed.json kit steps/15_bands.json | tail -1
-sh run.sh steps/15_bands.json
+python3 -I $T/conform.py dressed.json steps/15_refine.json --refine --flat 0.2 | grep -v " 0 of " || true
+sh run.sh steps/15_refine.json
 python3 -I $T/conform.py dressed.json steps/15_conform.json --gap 0.0018 | tail -1
 sh run.sh steps/15_conform.json
 for pass in 1 2; do
