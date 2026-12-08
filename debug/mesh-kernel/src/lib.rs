@@ -2,9 +2,10 @@
 //!
 //! It drives one native document through the `Documents` store, as an agent
 //! does over MCP: load a master, add a sculpt level, run seeded brush
-//! strokes, undo some of them, and save. Then it selects on the sculpt level,
-//! turns on a live mirror, and runs and undoes mirrored strokes. Each phase reports its wall time and
-//! its peak resident memory (`VmHWM`, reset between phases through
+//! strokes, undo some of them, and save. Then it selects on the sculpt level.
+//! Last it opens the master again with a live mirror on, adds the sculpt
+//! level under the mirror, and runs and undoes mirrored strokes. Each phase
+//! reports its wall time and its peak resident memory (`VmHWM`, reset between phases through
 //! `/proc/self/clear_refs`). It writes `metrics.json` under
 //! `./genos-debug/mesh-scale/` unless `--out` names another directory. It does
 //! not open a window.
@@ -82,9 +83,10 @@ pub const USAGE: &str = "\
 genos-mesh-scale: the mesh kernel's scale benchmark (headless)
 
 Loads a master, adds a sculpt level, runs seeded brush strokes through the
-document store, undoes some, saves, selects on the sculpt level, turns on a
-live mirror on x, runs and undoes mirrored strokes, and prints the time and
-the peak memory (VmHWM) of each phase.
+document store, undoes some, saves, and selects on the sculpt level. Then it
+opens the master again, turns on a live mirror on x, adds the sculpt level
+under it, runs and undoes mirrored strokes, and prints the time and the peak
+memory (VmHWM) of each phase.
 
   --master PATH        the .gmesh (or project) to load (default: a sphere)
   --levels N           multires_add levels (default 2)
@@ -195,8 +197,14 @@ pub struct Report {
     pub history_bytes: u64,
     /// Seconds per `select` on the sculpt level, in order.
     pub selects: Vec<f64>,
-    /// Faces after the live mirror is on.
+    /// Faces of the sculpt level added under the live mirror.
     pub mirror_faces: usize,
+    /// How `multires_add` kept the live mirror: `snapped` (the ids stay) or
+    /// `rebuilt` (the derived half was made again).
+    pub mirror_level: String,
+    /// Mirrored strokes that moved a vertex across the plane, so they
+    /// rebuilt the derived half and kept the whole document.
+    pub mirror_rebuilt: usize,
     /// Seconds per stroke under the live mirror, in order.
     pub mirror_strokes: Vec<f64>,
     /// Vertices each mirrored stroke moved (the reply's `touched`).
@@ -305,6 +313,8 @@ impl Report {
             ("select_mean_s", float(stats(&self.selects).0)),
             ("select_max_s", float(stats(&self.selects).2)),
             ("mirror_faces", size(self.mirror_faces)),
+            ("mirror_level", string(self.mirror_level.as_str())),
+            ("mirror_rebuilt", size(self.mirror_rebuilt)),
             ("mirror_stroke_count", size(self.mirror_strokes.len())),
             ("mirror_stroke_mean_s", float(stats(&self.mirror_strokes).0)),
             ("mirror_stroke_p95_s", float(stats(&self.mirror_strokes).1)),
@@ -336,7 +346,14 @@ impl Report {
         let (select_mean, _, select_max) = stats(&self.selects);
         let _ = writeln!(text, "selects: {} (mean {select_mean:.3} s, max {select_max:.3} s)", self.selects.len());
         let (mean, p95, max) = stats(&self.mirror_strokes);
-        let _ = writeln!(text, "mirrored strokes: {} on {} faces (mean {mean:.3} s, p95 {p95:.3} s, max {max:.3} s)", self.mirror_strokes.len(), self.mirror_faces);
+        let _ = writeln!(
+            text,
+            "mirrored strokes: {} on {} faces, level {} (mean {mean:.3} s, p95 {p95:.3} s, max {max:.3} s), {} rebuilt the derived half",
+            self.mirror_strokes.len(),
+            self.mirror_faces,
+            self.mirror_level,
+            self.mirror_rebuilt
+        );
         let (undo_mean, _, undo_max) = stats(&self.mirror_undos);
         let _ = writeln!(text, "mirrored undos: {} (mean {undo_mean:.3} s, max {undo_max:.3} s), exact: {}", self.mirror_undos.len(), self.mirror_undo_exact);
         let _ = writeln!(text, "peak: {:.2} GiB", self.peak_gb());
@@ -503,16 +520,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
     std::fs::create_dir_all(&out).map_err(|e| format!("could not make {}: {e}", out.display()))?;
     let mut report = Report { out: out.clone(), ..Report::default() };
     let mut docs = Documents::new();
-    phase(&mut report, "load", || {
-        let spec = match &options.master {
-            Some(path) => object([("import", string(path.to_string_lossy()))]),
-            None => command(r#"{"primitive":{"kind":"uv_sphere","radius":0.5,"segments":32,"rings":16}}"#)?,
-        };
-        let mesh = starting_mesh(&spec)?;
-        docs.open(NAME, mesh)?;
-        exec(&mut docs, &command(&format!(r#"[{{"command":"set_mesh_settings","max_faces":{}}},{{"command":"select","by":"none"}}]"#, options.max_faces))?)?;
-        Ok(())
-    })?;
+    phase(&mut report, "load", || open_master(&mut docs, options))?;
     let ids: Vec<u64> = docs.value(NAME)?.model.vertices.keys().copied().collect();
     if ids.is_empty() {
         return Err("the master has no vertices".into());
@@ -579,6 +587,18 @@ pub fn run(options: &Options) -> Result<Report, String> {
     Ok(report)
 }
 
+/// Open the master (or a sphere) as the document, with the face ceiling.
+fn open_master(docs: &mut Documents, options: &Options) -> Result<(), String> {
+    let spec = match &options.master {
+        Some(path) => object([("import", string(path.to_string_lossy()))]),
+        None => command(r#"{"primitive":{"kind":"uv_sphere","radius":0.5,"segments":32,"rings":16}}"#)?,
+    };
+    let mesh = starting_mesh(&spec)?;
+    docs.open(NAME, mesh)?;
+    exec(docs, &command(&format!(r#"[{{"command":"set_mesh_settings","max_faces":{}}},{{"command":"select","by":"none"}}]"#, options.max_faces))?)?;
+    Ok(())
+}
+
 /// `select` by sphere around seeded master vertices on the sculpt level,
 /// set then add in turn, and one `selection_save`.
 fn select_phase(docs: &mut Documents, report: &mut Report, ids: &[u64], options: &Options) -> Result<(), String> {
@@ -587,7 +607,7 @@ fn select_phase(docs: &mut Documents, report: &mut Report, ids: &[u64], options:
     }
     let mut times = Vec::with_capacity(options.selects);
     phase(report, "select", || {
-        let mut state = options.seed ^ 0x5e1e_c7;
+        let mut state = options.seed ^ 0x005e_1ec7;
         let len = u64::try_from(ids.len()).unwrap_or(1).max(1);
         for at in 0..options.selects {
             let id = ids[usize::try_from(next_u64(&mut state) % len).unwrap_or(0)];
@@ -613,13 +633,22 @@ fn select_phase(docs: &mut Documents, report: &mut Report, ids: &[u64], options:
     Ok(())
 }
 
-/// Turn on a live mirror on x (keep +x), run seeded strokes that start on the
-/// kept side, and undo some of them.
+/// Mirrored sculpting as a person does it: close the document, open the
+/// master again, turn on a live mirror on x (keep +x) on the low mesh, add
+/// the sculpt level under it, run seeded strokes that start on the kept
+/// side, and undo some of them.
 fn mirror_phases(docs: &mut Documents, report: &mut Report, ids: &[u64], options: &Options) -> Result<(), String> {
     if options.mirror_strokes == 0 {
         return Ok(());
     }
-    phase(report, "live_mirror", || exec(docs, &command(r#"{"command":"group","op":"live_mirror","axis":"x"}"#)?).map(|_| ()))?;
+    docs.close(NAME)?;
+    phase(report, "mirror_setup", || {
+        open_master(docs, options)?;
+        grow(docs, options)?;
+        exec(docs, &command(r#"{"command":"group","op":"live_mirror","axis":"x"}"#)?).map(|_| ())
+    })?;
+    let info = phase(report, "mirror_multires", || exec(docs, &command(&format!(r#"{{"command":"multires_add","levels":{}}}"#, options.levels))?))?;
+    info.get("live_mirror").and_then(Value::as_str).unwrap_or("").clone_into(&mut report.mirror_level);
     report.mirror_faces = docs.value(NAME)?.model.faces.len();
     let mesh = docs.value(NAME)?;
     let kept: Vec<u64> = ids.iter().copied().filter(|id| mesh.model.vertices.get(id).is_some_and(|p| p[0] > options.radius)).collect();
@@ -629,6 +658,7 @@ fn mirror_phases(docs: &mut Documents, report: &mut Report, ids: &[u64], options
     let back_to = options.mirror_strokes.saturating_sub(options.mirror_undo);
     let mut expected = (back_to == 0).then(|| fingerprint(docs));
     let (mut times, mut touched) = (Vec::with_capacity(options.mirror_strokes), Vec::with_capacity(options.mirror_strokes));
+    let mut rebuilt = 0;
     phase(report, "mirror_strokes", || {
         let mut state = options.seed ^ 0x0303_0303;
         for at in 0..options.mirror_strokes {
@@ -637,6 +667,12 @@ fn mirror_phases(docs: &mut Documents, report: &mut Report, ids: &[u64], options
             let reply = exec(docs, &stroke)?;
             let took = start.elapsed().as_secs_f64();
             touched.push(reply.get("touched").and_then(Value::as_u64).unwrap_or(0));
+            if reply.get("live_mirror_rebuilt") == Some(&Value::Bool(true)) {
+                rebuilt += 1;
+                if rebuilt <= 5 {
+                    eprintln!("  mirrored stroke {} rebuilt the derived half: {}", at + 1, encode(&reply));
+                }
+            }
             if at < 5 || (at + 1) % 25 == 0 {
                 eprintln!("  mirrored stroke {:>4} {took:>7.3} s  rss {:>6.2} GiB", at + 1, gb(status_bytes("VmRSS:")));
             }
@@ -649,6 +685,7 @@ fn mirror_phases(docs: &mut Documents, report: &mut Report, ids: &[u64], options
     })?;
     report.mirror_strokes = times;
     report.mirror_touched = touched;
+    report.mirror_rebuilt = rebuilt;
     let mut undos = Vec::with_capacity(options.mirror_undo);
     phase(report, "mirror_undo", || {
         for _ in 0..options.mirror_undo.min(options.mirror_strokes) {

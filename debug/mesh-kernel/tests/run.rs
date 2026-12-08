@@ -18,7 +18,7 @@ fn a_small_run_undoes_exactly_and_writes_its_metrics() {
     assert!(report.mirror_undo_exact);
     assert!(report.saved_bytes > 0);
     let names: Vec<&str> = report.phases.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["load", "grow", "multires", "strokes", "undo", "save", "select", "live_mirror", "mirror_strokes", "mirror_undo"]);
+    assert_eq!(names, ["load", "grow", "multires", "strokes", "undo", "save", "select", "mirror_setup", "mirror_multires", "mirror_strokes", "mirror_undo"]);
     assert!(out.join("metrics.json").exists());
     assert!(!out.join("scale.gmesh").exists(), "the saved file is removed without --keep");
 }
