@@ -276,10 +276,11 @@ impl ViewerWorld {
                     .as_deref()
                     .and_then(|p| self.load_path(&p.to_string_lossy()))
             });
+        let orm = siblings.orm.as_deref();
         let roughness = snapshot
             .roughness_map
             .as_deref()
-            .map(|tex| self.load_full_texture(tex))
+            .map(|tex| self.load_channel_texture(tex, orm, 1))
             .or_else(|| {
                 siblings
                     .roughness
@@ -289,7 +290,7 @@ impl ViewerWorld {
         let metallic = snapshot
             .metallic_map
             .as_deref()
-            .map(|tex| self.load_full_texture(tex))
+            .map(|tex| self.load_channel_texture(tex, orm, 2))
             .or_else(|| {
                 siblings
                     .metallic
@@ -306,6 +307,24 @@ impl ViewerWorld {
             }
         }
         DecodedImage { width: tex.width, height: tex.height, rgba: tex.rgba.clone() }
+    }
+
+    /// A roughness or metallic map. The snapshot takes those channels from
+    /// the packed `<stem>_orm.png` at its own halved size (no path); here the
+    /// ORM is read again at full size, so they line up texel for texel with
+    /// the full-size colour and normal maps.
+    fn load_channel_texture(&mut self, tex: &SnapshotTexture, orm: Option<&Path>, channel: usize) -> DecodedImage {
+        if tex.path.is_empty() {
+            if let Some(full) = orm.and_then(|p| self.load_path(&p.to_string_lossy())) {
+                let mut rgba = Vec::with_capacity(full.rgba.len());
+                for px in full.rgba.as_chunks::<4>().0 {
+                    let v = px[channel.min(3)];
+                    rgba.extend_from_slice(&[v, v, v, 255]);
+                }
+                return DecodedImage { width: full.width, height: full.height, rgba };
+            }
+        }
+        self.load_full_texture(tex)
     }
 
     fn load_path(&mut self, path: &str) -> Option<DecodedImage> {
