@@ -27,6 +27,6 @@ systemd-run --user --wait -q -P -p MemoryMax=8G --working-directory="$PWD" -- \
   --subdivide 1 --levels 2 --target-faces 5000000 --gate
 ```
 
-Measured 8 Dec 2026 (low 313,184 faces, sculpt level 5,004,704): `multires_add` 24.0 s; 200 strokes mean 0.135 s (CPU mean 0.097 s), p95 0.22 s, mean 9,580 vertices moved; 50 undos exact; 21 selects mean 1.93 s; 200 mirrored strokes mean 0.073 s, p95 0.093 s, none rebuilt the derived half; 50 mirrored undos exact; peak 6.41 GiB. `--gate` fails on one stroke in each phase (5.6 s plain, 3.2 s mirrored): the first dab whose nearest-surface query walks more than `MAX_NEAREST_CELLS` builds the triangle BVH of the whole level (about 1.6 GiB). A stroke off a thin limb or finger does that; the soldier's master did not. Every other stroke is under 0.33 s.
+Measured 8 Dec 2026 (low 313,184 faces, sculpt level 5,004,704): `multires_add` 24.0 s; 200 strokes mean 0.135 s (CPU mean 0.097 s), p95 0.22 s, mean 9,580 vertices moved; 50 undos exact; 21 selects mean 1.93 s; 200 mirrored strokes mean 0.073 s, p95 0.093 s, none rebuilt the derived half; 50 mirrored undos exact; peak 6.41 GiB. Those numbers predate the far-query fix (PR #546): then `--gate` failed on one stroke in each phase (5.6 s plain, 3.2 s mirrored) because a far dab built the whole-level triangle BVH. With the fix the gate passes: strokes max 0.144 s, mirrored max 0.308 s, peak 4.53 GiB.
 
 `cargo run -p genos-mesh-kernel-debug -- --help` lists every argument.

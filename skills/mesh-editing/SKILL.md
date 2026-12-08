@@ -351,7 +351,7 @@ Measured on the soldier master (207k faces, plus a sphere, `multires_add` levels
 - `save` to `.gmesh` takes about 1.5 s for a 736 MB file, with no extra memory.
 - Under a live mirror (turned on before `multires_add`), a stroke takes 0.09 s on average and at most about 0.5 s, and its undo is exact. 200 mirrored strokes keep the peak at 6.6 GiB.
 - A `select` takes about 3 s at 5 million faces (it walks every vertex and face) and copies nothing.
-- The first dab that lands far from the surface (a stroke off a thin limb or a finger) builds a triangle BVH of the whole level: about 3 to 6 s and 1.6 GiB more at 5 million faces, once. The soldier master never did this; the test mannequin (`--master assets/test/meshes/test_mannequin.json --subdivide 1`, the check since the soldier was removed) does it once per run. Its other strokes average 0.135 s (mirrored 0.073 s) and stay under 0.33 s, peak 6.4 GiB.
+- A dab far from the surface (a stroke off a thin limb or a finger) is answered from the brush index; no whole-level triangle BVH is built. At 5 million faces on the test mannequin (`--master assets/test/meshes/test_mannequin.json --subdivide 1`) strokes stay under 0.15 s (mirrored under 0.31 s), peak 4.5 GiB. Strokes in very dense regions that move about 400,000 vertices can still take 0.5 to 0.7 s.
 
 Rules at this size:
 
