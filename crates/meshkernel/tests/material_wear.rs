@@ -154,13 +154,13 @@ fn metallic_is_zero_or_one_except_one_antialiased_texel_at_the_wear_line() {
 
 #[test]
 fn a_tint_changes_the_tintable_polymer_visibly() {
-    // The library recipe, from the repository.
+    // The test fixture recipe, from the repository.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut mesh = ridge();
-    assert!(mesh.set_part_material("ridge", Some(MaterialRef::Name("polymer_tan".to_owned()))).is_ok());
+    assert!(mesh.set_part_material("ridge", Some(MaterialRef::Name("test_tintable".to_owned()))).is_ok());
     let bake = |tint: [f64; 3]| {
-        let params = vec![("polymer_tan".to_owned(), "tint".to_owned(), ParamValue::Color(tint)), ("polymer_tan".to_owned(), "wear".to_owned(), ParamValue::Scalar(0.0))];
-        let opts = MaterialOptions { root: root.clone(), materials_dir: "assets/materials".to_owned(), params };
+        let params = vec![("test_tintable".to_owned(), "tint".to_owned(), ParamValue::Color(tint)), ("test_tintable".to_owned(), "wear".to_owned(), ParamValue::Scalar(0.0))];
+        let opts = MaterialOptions { root: root.clone(), materials_dir: "assets/test/materials".to_owned(), params };
         let maps = bake_material_maps(&mesh, &mesh, &BakeOptions { size: 64, ao_samples: 2, padding: 1, ..BakeOptions::default() }, &opts).expect("the bake runs").1;
         let texel = 32 * 64 + 16;
         [0, 1, 2].map(|c| i32::from(maps.albedo_rgb[texel * 3 + c]))

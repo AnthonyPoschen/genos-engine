@@ -1,5 +1,5 @@
 //! Bring a saved document into the open one as a new part: a rifle into a
-//! soldier, a helmet onto a head.
+//! character, a helmet onto a head.
 
 use std::collections::BTreeMap;
 
