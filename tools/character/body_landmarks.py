@@ -55,7 +55,6 @@ def foot():
 # name, y, x range, target width, target depth, tolerance (fraction)
 rows = [
     ("neck", 1.53, (-0.1, 0.1), 0.128, None, 0.10),
-    ("acromion", 1.43, (-0.3, 0.3), 0.41, None, 0.06),
     ("chest", 1.26, (-0.2, 0.2), 0.336, 0.265, 0.08),
     ("waist", 1.08, (-0.22, 0.22), 0.302, 0.241, 0.08),
     ("iliac crest", 1.00, (-0.22, 0.22), 0.312, 0.244, 0.08),
@@ -81,6 +80,28 @@ for name, y, (a, b), tw, td, tol in rows:
     bad += (not ok_w) + (not ok_d)
     dtxt = f" depth {dd:.3f}/{td:.3f} {'ok' if ok_d else 'OUT'}" if td else ""
     print(f"{name:16s} y={y:.2f} width {w:.3f}/{tw:.3f} {'ok' if ok_w else 'OUT'}{dtxt}")
+
+# Shoulder, neck and head landmarks (the arm root decides where the S3 shoulder joint goes).
+shoulder = [p for p in V if 0.15 < abs(p[0]) < 0.26 and abs(p[2]) < 0.08 and p[1] > 1.3]
+acromion = max(p[1] for p in shoulder)
+ok = 1.445 <= acromion <= 1.475
+bad += not ok
+print(f"acromion height   {acromion:.3f}/1.46 (ANSUR II 1.439 at 1.755 m, scaled) {'ok' if ok else 'OUT'}")
+r = band(acromion - 0.015, -0.3, 0.3)
+ok = r is not None and 0.48 <= r[0] <= 0.55
+bad += not ok
+print(f"bideltoid breadth {r[0] if r else 0:.3f} at acromion - 1.5 cm in the A-pose (ANSUR II 0.509 at 1.755 m) {'ok' if ok else 'OUT'}")
+front = sorted((p for p in V if abs(p[0]) < 0.004 and 1.38 < p[1] < 1.62 and p[2] > 0), key=lambda p: p[1])
+chin = min(p[1] for p in front if p[2] > 0.13 and p[1] > 1.5)
+neck_z = max(p[2] for p in front if chin - 0.04 < p[1] < chin - 0.02)
+notch = max(p[1] for p in front if p[1] < chin - 0.03 and p[2] > neck_z + 0.02)
+ok = 0.09 <= chin - notch <= 0.13
+bad += not ok
+print(f"neck front length {chin - notch:.3f} (chin {chin:.3f} to sternal notch {notch:.3f}; plate 0.118) {'ok' if ok else 'OUT'}")
+hb = band(1.70, -0.2, 0.2)
+ok = hb is not None and 0.145 <= hb[0] <= 0.168
+bad += not ok
+print(f"head breadth      {hb[0] if hb else 0:.3f} at 1.70 m (ANSUR II 0.154) {'ok' if ok else 'OUT'}")
 fl, fb = foot()
 ok = abs(fl - 0.27) <= 0.015 and abs(fb - 0.10) <= 0.012
 bad += not ok
