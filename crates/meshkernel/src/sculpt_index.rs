@@ -695,19 +695,38 @@ fn indexed_normals(near: &Near<'_>, ix: &SculptIndex, ids: &[u64]) -> Vec<Option
     let mut faces: Vec<u64> = ids.iter().filter_map(|v| ix.vertex_faces.get(v)).flatten().copied().collect();
     faces.sort_unstable();
     faces.dedup();
-    let mut points: Vec<V3> = Vec::with_capacity(8);
-    for face in faces {
-        let Some(corners) = ix.corners_of(face) else { continue };
-        points.clear();
-        points.extend(corners.iter().filter_map(|c| near.get(*c)));
-        let n = newell(&points);
-        for c in corners {
+    let face_normals: Vec<V3> = par_map(&faces, |face| {
+        let points: Vec<V3> = ix.corners_of(*face).unwrap_or(&[]).iter().filter_map(|c| near.get(*c)).collect();
+        newell(&points)
+    });
+    for (face, n) in faces.iter().zip(face_normals) {
+        for c in ix.corners_of(*face).unwrap_or(&[]) {
             if let Some(&i) = slot.get(c) {
                 sums[i] = add(sums[i], n);
             }
         }
     }
     sums.into_iter().map(unit).collect()
+}
+
+/// `f` over `items`, in order. A long list is split across up to 8
+/// threads; each item's result is the same as on one thread, so the
+/// output is too.
+fn par_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+    const SHORT: usize = 16_384;
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(8);
+    if items.len() < SHORT || threads < 2 {
+        return items.iter().map(f).collect();
+    }
+    let size = items.len().div_ceil(threads);
+    let f = &f;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = items.chunks(size).map(|part| scope.spawn(move || part.iter().map(f).collect::<Vec<U>>())).collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    })
 }
 
 /// Taubin's back step over the vertices under a dab, through the index.
@@ -775,7 +794,6 @@ impl Mesh {
     /// [`Mesh::brush`] through an index that lives for a whole stroke. The
     /// index must have been built on this mesh, with no edits since but its
     /// own dabs.
-    #[expect(clippy::too_many_lines, reason = "one dab: gather, normals, side, the step per brush kind, move")]
     pub(crate) fn brush_indexed(
         &mut self,
         index: &mut Option<SculptIndex>,
@@ -837,9 +855,7 @@ impl Mesh {
             let to = sub(centre, p);
             sub(to, scale(mean_normal, dot(to, mean_normal)))
         };
-        let steps: Vec<(u64, V3, V3)> = kept
-            .iter()
-            .map(|&(v, p, w, normal)| {
+        let steps: Vec<(u64, V3, V3)> = par_map(&kept, |&(v, p, w, normal)| {
                 let step = match kind {
                     Brush::Inflate => scale(normal, strength * w),
                     Brush::Draw => scale(mean_normal, strength * w),
@@ -872,8 +888,7 @@ impl Mesh {
                     }
                 };
                 (v, p, step)
-            })
-            .collect();
+            });
         for (v, p, step) in steps {
             let to = add(p, step);
             ix.moved(v, p, to);
