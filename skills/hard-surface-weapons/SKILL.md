@@ -40,7 +40,7 @@ The engine's test rifle (`assets/test/meshes/test_rifle.json`, one attachment pe
 - Put a socket on the body for each slot, on a bone (`add_bone weapon`, then `set_socket`). Give the socket the slot's name. Author each attachment with its origin at that socket: a rail clamp's lower face at y = 0, a muzzle device's rear face at z = 0.
 - An attachment that must sit elsewhere on the same rail (the rear sight behind the optic socket) moves its own geometry, not the socket.
 - `set_slot` with `mesh` options (a path and the key). A slot that can be empty is `optional`. The `default` options reproduce the reference look.
-- See a configuration by `import_document` with `socket` for each active option into a scratch copy, then render it. The mesh viewer does not yet draw `mesh` options.
+- See a configuration in the mesh viewer: open the body document (`open_file`). The viewer draws the active option of each slot at its socket, with the maps baked beside the attachment document (`<stem>_albedo.png`, `_normal.png`, `_orm.png`). An attachment's own `mesh` slots are drawn too, down 4 levels. Switch an option in the Slots drawer, or with `editor_viewer` `viewer_view` `wear` ({slot: option}); the document does not change. An option that cannot be drawn (no file, no socket of the slot's name) shows its reason under it in the drawer and in `slots[].notes`.
 - Render every option in a slot against the default set, from the right, the left and three-quarter views, and read each picture.
 
 ## Keys and checks

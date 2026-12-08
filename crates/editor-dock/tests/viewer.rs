@@ -73,6 +73,7 @@ fn snapshot(name: &str) -> Result<MeshSnapshot, String> {
             active: Some("lid".into()),
             option_hides: vec![Vec::new(), Vec::new(), vec!["side".into()]],
             option_shapes: vec![Vec::new(), Vec::new(), vec![("lift".into(), 1.0)]],
+            option_notes: vec![String::new(), String::new(), "assets/meshes/visor.json does not load".into()],
         }],
         part_faces: [("lid".to_owned(), vec![0]), ("cap".to_owned(), if at >= 2 { vec![1] } else { Vec::new() }), ("side".to_owned(), if at >= 2 { vec![2] } else { Vec::new() })].into_iter().collect(),
         slot_shapes: [("lift".to_owned(), vec![(0, [0.0, 0.5, 0.0])])].into_iter().collect(),
@@ -513,6 +514,10 @@ fn the_slots_drawer_hides_a_slot_and_shows_another_alternative_without_editing_t
     assert_eq!(slot.get("shown").and_then(genos_json::Value::as_bool), Some(true), "picking an alternative shows the slot");
     assert_eq!(shown(&editor), Some(2.0));
     assert!(editor.drive(r#"{"do":"viewer_view","wear":{"cover":"hat"}}"#).is_err(), "only an alternative of the slot");
+    let rows: Vec<String> = viewer(&editor).get("rows").and_then(genos_json::Value::as_array).expect("rows").iter().filter_map(genos_json::Value::as_str).map(str::to_owned).collect();
+    assert!(rows.iter().any(|r| r.trim() == "! assets/meshes/visor.json does not load"), "an option that cannot be drawn says why: {rows:?}");
+    let note = slot.get("notes").and_then(|n| n.get("helmet")).and_then(genos_json::Value::as_str);
+    assert_eq!(note, Some("assets/meshes/visor.json does not load"));
 }
 
 #[test]
