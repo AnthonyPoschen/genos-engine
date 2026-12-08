@@ -57,6 +57,21 @@ fn parse_errors_name_the_field() {
     assert!(unknown.contains("gloss is not a material parameter"), "{unknown}");
 }
 
+#[test]
+fn the_starter_library_parses_and_its_metals_are_the_metals() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/materials");
+    let mut metals = Vec::new();
+    for name in ["multicam_fabric", "nylon_webbing", "polymer_black", "anodized_aluminium", "parkerized_steel", "rubber", "leather", "skin", "brass", "glass_lens"] {
+        let text = std::fs::read_to_string(dir.join(format!("{name}.recipe"))).expect("a starter recipe");
+        let recipe = Recipe::parse(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        recipe.values(&[]).unwrap_or_else(|e| panic!("{name}: {e}"));
+        if recipe.metallic > 0.5 {
+            metals.push(name);
+        }
+    }
+    assert_eq!(metals, ["anodized_aluminium", "brass"]);
+}
+
 fn write(root: &Path, path: &str, text: &str) {
     let file = root.join(path);
     std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");

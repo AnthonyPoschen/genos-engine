@@ -1,0 +1,17 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Black moulded rubber for butt pads, boot soles, eyecups and seals: soft low-contrast noise, very rough.",
+  "base_color": [0.025, 0.025, 0.025],
+  "roughness": 0.92,
+  "metallic": 0,
+  "pattern": "rubber",
+  "wear_color": [0.05, 0.05, 0.05],
+  "wear_roughness": 0.8,
+  "wear_metallic": 0,
+  "dirt_color": [0.11, 0.09, 0.07],
+  "params": [
+    { "name": "wear", "default": 0.1, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.4, "min": 0, "max": 1 }
+  ]
+}
