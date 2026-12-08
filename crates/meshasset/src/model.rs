@@ -18,10 +18,12 @@ pub enum Map {
     Emissive,
     /// Source for the normal and for wear; never shipped alone.
     Height,
+    /// RGBA: one channel per tintable material, for the slot's `tints`.
+    TintMask,
 }
 
 impl Map {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Albedo,
         Self::Normal,
         Self::Orm,
@@ -31,6 +33,7 @@ impl Map {
         Self::Metallic,
         Self::Emissive,
         Self::Height,
+        Self::TintMask,
     ];
 
     #[must_use]
@@ -45,6 +48,7 @@ impl Map {
             Self::Metallic => "metallic",
             Self::Emissive => "emissive",
             Self::Height => "height",
+            Self::TintMask => "tint_mask",
         }
     }
 
@@ -83,12 +87,15 @@ pub struct Lod {
 }
 
 /// A named bind point for a material and its texture maps.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Slot {
     pub name: String,
     pub material: Option<String>,
     /// Texture ids that override or fill the material's maps.
     pub maps: BTreeMap<Map, String>,
+    /// Runtime tint colours (linear RGB, 0 to 1), one per `tint_mask`
+    /// channel R, G, B, A; at most four. Applied by [`crate::apply_tint`].
+    pub tints: Vec<[f64; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,7 +215,8 @@ impl MeshAsset {
         });
         let slots = self.slots.iter().map(|s| {
             let maps = Value::Object(s.maps.iter().map(|(k, v)| (k.name().to_owned(), string(v.clone()))).collect());
-            object([("name", string(s.name.clone())), ("material", s.material.clone().map_or(Value::Null, string)), ("maps", maps)])
+            let tints = array(s.tints.iter().map(|t| array(t.iter().map(|c| float(*c)).collect())).collect());
+            object([("name", string(s.name.clone())), ("material", s.material.clone().map_or(Value::Null, string)), ("maps", maps), ("tints", tints)])
         });
         let rig = self.rig.iter().map(|b| object([("name", string(b.name.clone())), ("parent", b.parent.clone().map_or(Value::Null, string))]));
         let clips = self.clips.iter().map(|c| object([("name", string(c.name.clone())), ("source", string(c.source.clone())), ("duration", float(c.duration)), ("bones", words(&c.bones))]));
