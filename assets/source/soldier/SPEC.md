@@ -189,10 +189,14 @@ Inside to outside. A clearance is the smallest gap along the inner layer's norma
 | Coat | Trousers (at the waist overlap) and torso skin | 6 mm over trousers; 12 mm over skin | 15 to 18 mm | The coat is worn outside the trousers. |
 | Coat cuff | Glove cuff | 4 mm | 6 mm | The sleeve goes over the glove cuff. |
 | Belt | Coat | 2 mm | 3 mm | Worn over the coat. |
-| Armour (inner face) | Coat | 8 mm | 10 to 12 mm | The armour shell is 25 to 30 mm thick. |
-| Pouches | Armour outer face | 1.5 mm | 2 mm | Rigid on the armour socket. |
+| Armour (inner face) | Coat | 8 mm | 10 to 12 mm | The carrier shell is 12 mm thick; with the plate pockets it is 24 mm at the front and back. At the sides (the cummerbund) it wraps the ribs: `contact.py` row `armour` (inner face 8 to 12 mm over the coat). A 25 mm shell read as wings in the side view. |
+| Pouches | Armour outer face | 1.5 mm | 2 mm | Soft goods: each back face follows the carrier, steps and edges included (a loop is added where it crosses a step), 1.5 to 2 mm over it. `contact.py`: 90 % of the back within 2 mm. |
 | Hydration carrier | Armour back | 2 mm | 3 mm | |
 | Eyewear | Face skin and lashes | 6 mm (lens to lashes) | 8 mm | Temple arms 1.5 mm over skin or hair, under the helmet. |
 | Helmet shell (inner) | Scalp or hair | 12 mm | 15 to 19 mm | Pads fill the gap. Chin strap 2 mm over skin. |
+
+## Straps
+
+In the low cage, only straps that change the silhouette are geometry: the belt, the holster's drop strap and leg strap, and the helmet's chin strap. MOLLE webbing rows, pouch straps and belt loops go to the S4 sculpt and the bake (normal map and material), decided 2026-12-09: at the low cage they were 2 to 7 mm off the webbing they wrap, and a strap under the carrier's webbing cannot pass `layer_check`.
 
 `push_inside` and `select_shrink_fatten` crumple thin parts (cuffs, fingers). After any push, run the bare-body gate again (`evaluate {body: body}`), and look at the hands and the cuffs.
