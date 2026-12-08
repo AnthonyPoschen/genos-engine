@@ -152,6 +152,26 @@ fn metallic_is_zero_or_one_except_one_antialiased_texel_at_the_wear_line() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+fn a_tint_changes_the_tintable_polymer_visibly() {
+    // The library recipe, from the repository.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut mesh = ridge();
+    assert!(mesh.set_part_material("ridge", Some(MaterialRef::Name("polymer_tan".to_owned()))).is_ok());
+    let bake = |tint: [f64; 3]| {
+        let params = vec![("polymer_tan".to_owned(), "tint".to_owned(), ParamValue::Color(tint)), ("polymer_tan".to_owned(), "wear".to_owned(), ParamValue::Scalar(0.0))];
+        let opts = MaterialOptions { root: root.clone(), materials_dir: "assets/materials".to_owned(), params };
+        let maps = bake_material_maps(&mesh, &mesh, &BakeOptions { size: 64, ao_samples: 2, padding: 1, ..BakeOptions::default() }, &opts).expect("the bake runs").1;
+        let texel = 32 * 64 + 16;
+        [0, 1, 2].map(|c| i32::from(maps.albedo_rgb[texel * 3 + c]))
+    };
+    let olive = bake([0.35, 0.45, 0.25]);
+    let tan = bake([0.8, 0.64, 0.42]);
+    assert!(olive[1] > olive[0] && olive[1] > olive[2], "an olive tint is green: {olive:?}");
+    assert!(tan[0] > tan[1] && tan[1] > tan[2], "a tan tint is warm: {tan:?}");
+    assert!((tan[0] - olive[0]).abs() > 40, "the tint moves the sRGB colour by more than 40 codes: {tan:?} {olive:?}");
+}
+
 /// Two 10 cm boxes 1 cm apart, `coated` in u below 0.5 and `plain` above.
 fn two_boxes() -> Mesh {
     let mut mesh = Mesh::new();

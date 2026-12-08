@@ -109,6 +109,10 @@ What this change adds (the smallest correct step):
 Limits of runtime tint:
 
 - A tint multiplies the baked colour. It darkens or shifts the hue. It cannot make a dark material light. Bake a light base for a material that must take many colours.
+
+### Tintable polymer
+
+`polymer_black` (base 0.03) is tintable, but a multiplied tint on it stays near black. A tint does not replace the base colour: the build-time tint and the runtime tint then stay one rule (multiply), and the tint mask keeps one meaning. The library has a polymer meant for tinting instead: `polymer_tan`, base colour 0.55 grey, tintable, default tint `[0.8, 0.64, 0.42]` (flat dark earth). Its baked colour is 0.55 × tint, so a tint sets the colour directly (olive drab is about `[0.45, 0.5, 0.3]`). Use `polymer_black` for black furniture and `polymer_tan` for any coloured furniture.
 - Four tintable materials per mesh. A fifth tintable material gets no channel; the legend says so.
 - The tint is per asset slot, applied when the colour image loads. A change uploads the colour image again. There is no per-instance or per-draw tint on the GPU yet; that needs a material parameter in the G-buffer shade.
 

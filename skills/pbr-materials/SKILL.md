@@ -32,7 +32,8 @@ The starter library is in `assets/materials/`:
 |---|---|
 | `multicam_fabric` | Uniform, plate carrier and pouch fabric (camo blotches, weave). Tintable. |
 | `nylon_webbing` | Straps, MOLLE rows, slings. Tintable. |
-| `polymer_black` | Grips, stocks, handguards, magazines. Tintable. |
+| `polymer_black` | Grips, stocks, handguards, magazines. Tintable, but a tint on black stays near black. |
+| `polymer_tan` | Coloured polymer furniture. Light grey base meant for tinting: the colour is 0.55 × `tint`. Default tint is flat dark earth. |
 | `anodized_aluminium` | Receivers, rails, scope bodies. Metal. Tintable. |
 | `parkerized_steel` | Barrels, bolts, pins. Matte coating; wear shows bare metal. |
 | `rubber` | Butt pads, soles, eyecups. |
@@ -105,7 +106,7 @@ A game recolours a tintable material without a new bake:
 ```
 
 - `tints[c]` goes with mask channel `c` (R, G, B, A). The legend's `mask_channel` says which material has which channel.
-- A tint multiplies the baked colour. White changes nothing. A tint cannot make a dark material light.
+- A tint multiplies the baked colour. White changes nothing. A tint cannot make a dark material light. For coloured furniture use `polymer_tan`, not `polymer_black`.
 - Only the first four recipes with `tintable: true` get a channel. Worn edges are out of the mask, so the tint does not cover bare metal.
 - The tint applies when the colour image loads. There is no per-instance GPU tint yet.
 
