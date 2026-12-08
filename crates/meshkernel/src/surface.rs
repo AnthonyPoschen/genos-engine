@@ -59,7 +59,9 @@ impl Mesh {
         }
         let ids: Vec<u64> = if faces.is_empty() { self.model.faces.keys().copied().collect() } else { faces.to_vec() };
         let mut made: BTreeMap<u64, BTreeMap<u64, [f64; 2]>> = BTreeMap::new();
-        for id in ids {
+        // The side of the box each face takes: its axis, and whether its UVs were mirrored.
+        let mut side: BTreeMap<u64, (usize, bool)> = BTreeMap::new();
+        for &id in &ids {
             let corners = self.face(id)?.clone();
             let points = self.corner_points(&corners)?;
             let axis = match projection {
@@ -68,12 +70,34 @@ impl Mesh {
             };
             let (u, v) = axes(axis);
             let mut uv: Vec<[f64; 2]> = points.iter().map(|p| [p[u] / size, p[v] / size]).collect();
-            if matches!(projection, Projection::Box) && area(&uv) < 0.0 {
+            let flipped = matches!(projection, Projection::Box) && area(&uv) < 0.0;
+            if flipped {
                 for pair in &mut uv {
                     pair[0] = -pair[0];
                 }
             }
+            side.insert(id, (axis, flipped));
             made.insert(id, corners.into_iter().zip(uv).collect());
+        }
+        if matches!(projection, Projection::Box) {
+            // A box projection cuts the surface where two faces take different
+            // sides: without a seam there the pack sees one island whose sides
+            // overlap in UV.
+            let mut across: BTreeMap<(u64, u64), Vec<u64>> = BTreeMap::new();
+            for &id in &ids {
+                let corners = self.face(id)?;
+                for (i, &a) in corners.iter().enumerate() {
+                    let b = corners[(i + 1) % corners.len()];
+                    across.entry((a.min(b), a.max(b))).or_default().push(id);
+                }
+            }
+            for (edge, sharing) in across {
+                if let [f, g] = sharing[..] {
+                    if side.get(&f) != side.get(&g) {
+                        self.seams.insert([edge.0, edge.1]);
+                    }
+                }
+            }
         }
         self.model.uvs.extend(made);
         Ok(())
