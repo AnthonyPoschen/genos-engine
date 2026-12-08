@@ -1,6 +1,7 @@
 //! Light edits: the kind records what a command changes, and the undo step
 //! keeps only that. A toy document: a row of numbers, where `set` is light
-//! and `grow` is not.
+//! and `grow` is not, and a `note` that is light but no undo step of its own
+//! (as a selection is).
 
 use std::collections::BTreeMap;
 
@@ -10,8 +11,23 @@ use genos_json::{parse, Value};
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
     cells: Vec<i64>,
+    /// Kept in a delta at [`NOTE`].
+    note: i64,
     /// The first value of each cell `set` changed while recording.
     recording: Option<BTreeMap<usize, i64>>,
+}
+
+/// The delta key of the note.
+const NOTE: usize = usize::MAX;
+
+impl Row {
+    fn slot(&mut self, at: usize) -> &mut i64 {
+        if at == NOTE {
+            &mut self.note
+        } else {
+            &mut self.cells[at]
+        }
+    }
 }
 
 impl Editable for Row {
@@ -31,6 +47,14 @@ impl Editable for Row {
                 }
                 Ok((name.into(), Value::Null))
             }
+            "note" => {
+                let to = command.get("to").and_then(Value::as_i64).ok_or("note needs to")?;
+                let was = std::mem::replace(&mut self.note, to);
+                if let Some(rec) = self.recording.as_mut() {
+                    rec.entry(NOTE).or_insert(was);
+                }
+                Ok((name.into(), Value::Null))
+            }
             "grow" => {
                 self.cells.push(0);
                 Ok((name.into(), Value::Null))
@@ -41,7 +65,7 @@ impl Editable for Row {
     }
 
     fn light(&self, command: &Value) -> bool {
-        matches!(command.get("command").and_then(Value::as_str), Some("set" | "read"))
+        matches!(command.get("command").and_then(Value::as_str), Some("set" | "note" | "read"))
     }
 
     fn begin_record(&mut self) {
@@ -50,12 +74,24 @@ impl Editable for Row {
 
     fn end_record(&mut self) -> Option<Self::Delta> {
         let rec = self.recording.take()?;
-        let changed: Vec<(usize, i64)> = rec.into_iter().filter(|(at, was)| self.cells[*at] != *was).collect();
+        let changed: Vec<(usize, i64)> = rec.into_iter().filter(|(at, was)| *self.slot(*at) != *was).collect();
         (!changed.is_empty()).then_some(changed)
     }
 
     fn swap(&mut self, delta: Self::Delta) -> Self::Delta {
-        delta.into_iter().map(|(at, v)| (at, std::mem::replace(&mut self.cells[at], v))).collect()
+        delta.into_iter().map(|(at, v)| (at, std::mem::replace(self.slot(at), v))).collect()
+    }
+
+    fn undoable_delta(delta: &Self::Delta) -> bool {
+        delta.iter().any(|(at, _)| *at != NOTE)
+    }
+
+    fn fold(older: &mut Self::Delta, newer: Self::Delta) {
+        for (at, was) in newer {
+            if !older.iter().any(|(o, _)| *o == at) {
+                older.push((at, was));
+            }
+        }
     }
 }
 
@@ -73,7 +109,7 @@ fn cells(store: &Store<Row>) -> Vec<i64> {
 
 fn opened() -> Store<Row> {
     let mut store = Store::new();
-    store.open("r", Row { cells: vec![0; 4], recording: None }).ok();
+    store.open("r", Row { cells: vec![0; 4], note: 0, recording: None }).ok();
     store
 }
 
@@ -118,4 +154,30 @@ fn whole_steps_and_light_steps_undo_in_order() {
     assert_eq!(cells(&store), vec![1, 0, 0, 0, 8]);
     store.step("r", "agent", 3, false).ok();
     assert_eq!(cells(&store), vec![0; 4]);
+}
+
+fn note(store: &Store<Row>) -> i64 {
+    store.value("r").map_or(-1, |r| r.note)
+}
+
+/// A note is journaled but is no undo step: undo takes it back with the edit
+/// before it, as a whole copy of the row would.
+#[test]
+fn a_change_that_is_no_undo_step_goes_back_with_the_edit_before_it() {
+    let mut store = opened();
+    store.execute("r", "agent", &json(r#"{"command":"note","to":4}"#), None).ok();
+    assert_eq!((note(&store), store.revision("r")), (4, Ok(2)), "journaled, and nothing to fold into");
+    store.execute("r", "agent", &set(1, 5), None).ok();
+    store.execute("r", "agent", &json(r#"{"command":"note","to":6}"#), None).ok();
+    store.execute("r", "agent", &json(r#"{"command":"note","to":7}"#), None).ok();
+    store.execute("r", "agent", &set(2, 3), None).ok();
+    assert_eq!((cells(&store), note(&store), store.revision("r")), (vec![0, 5, 3, 0], 7, Ok(6)));
+    store.undo("r", "agent").ok();
+    assert_eq!((cells(&store), note(&store)), (vec![0, 5, 0, 0], 7));
+    store.undo("r", "agent").ok();
+    assert_eq!((cells(&store), note(&store)), (vec![0; 4], 4), "the notes went back with the set before them");
+    let undone = store.undo("r", "agent");
+    assert!(undone.is_err(), "the first note was no step: {undone:?}");
+    store.step("r", "agent", 2, true).ok();
+    assert_eq!((cells(&store), note(&store)), (vec![0, 5, 3, 0], 7));
 }

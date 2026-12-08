@@ -121,6 +121,21 @@ pub trait Editable: Clone + PartialEq {
         None
     }
 
+    /// Whether a light edit's `delta` is worth an undo step, as
+    /// [`Editable::undoable_change`] says for a whole copy. When it is not
+    /// (a change to only the selection), the store journals the edit and
+    /// folds the delta into the newest undo step ([`Editable::fold`]), so
+    /// that undo puts it back with the edit before it, as a whole copy would.
+    /// The default is yes.
+    fn undoable_delta(_delta: &Self::Delta) -> bool {
+        true
+    }
+
+    /// Join `newer` (the values a later light edit changed) into `older`, so
+    /// that `older` puts back the state from before both. A value `older`
+    /// already keeps stays. The default drops `newer`.
+    fn fold(_older: &mut Self::Delta, _newer: Self::Delta) {}
+
     /// Put `delta`'s values back and return the values they replaced: the
     /// delta that goes the other way.
     fn swap(&mut self, delta: Self::Delta) -> Self::Delta {
@@ -373,7 +388,11 @@ impl<T: Editable> Store<T> {
         if let Some(delta) = delta {
             let record = |values: &[Value]| values.iter().map(saved::clip).collect::<Vec<_>>();
             let (requests, reply_texts) = (record(list), record(&replies));
-            doc.remember(Step::Delta(delta));
+            if T::undoable_delta(&delta) {
+                doc.remember(Step::Delta(delta));
+            } else if let Some(Step::Delta(older)) = doc.history.last_mut() {
+                T::fold(older, delta);
+            }
             doc.journal.push(Entry { author: author.to_owned(), commands: names, before: doc.revision, after: doc.revision + 1, requests, replies: reply_texts });
             doc.revision += 1;
         }
