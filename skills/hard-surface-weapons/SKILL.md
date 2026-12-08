@@ -59,7 +59,7 @@ The M4, its twelve attachments and the pistol are built this way (`assets/source
 - `mesh_do` takes at most 1024 commands a call: split a long list.
 - Openings without a boolean: build the frame round them from pieces. The handguard's diagonal faces are recessed 2.5 mm, and strips and bars over them leave seven real vents; the front sight towers are a rear strut and a front post round an open window; the stock's flutes are gaps between skin panels. A solid shape where the photograph shows daylight costs IoU.
 - Keep hidden surface out of the game mesh: the low stock is one full-width block, not a core under skins. Hidden faces take texels.
-- Stamped markings: neutral text (`PROPERTY OF U.S. GOVT`, `M4A1 CARBINE`, rail numbers), not a maker's name or logo. Seen from +x the weapon points left, so text there runs toward -z.
+- Stamped markings go into one `markings` part with `stamped_marking` (no wear, dirt): they bake as a dark engraving. With the part's own worn material they baked as bright blobs with a halo. Stamped markings: neutral text (`PROPERTY OF U.S. GOVT`, `M4A1 CARBINE`, rail numbers), not a maker's name or logo. Seen from +x the weapon points left, so text there runs toward -z.
 
 ## Game-mesh UVs and the bake
 

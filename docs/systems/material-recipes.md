@@ -101,6 +101,10 @@ The existing high-to-low bake casts one ray per texel from the low cage to the h
 
 `build_report.json` lists the same files and each material's texel count.
 
+### Materials with no wear
+
+The wear pass reads an edge field without the faces of materials whose `wear` is 0 (`EdgeField::build_filtered`). A marking, a lens or skin is often a separate shell sitting on a part; its edges used to enter the part's wear field, so the part wore a bright halo round every letter. Dirt still reads the full field, so a marking collects grime. `stamped_marking` is the recipe for stamped and engraved markings.
+
 ### Normals the bake and the draw agree on
 
 The bake writes the high surface's normal relative to the low surface's normal and tangent frame, so the low normals must be the ones the renderer interpolates. All three paths use one rule, `genos_meshkernel::shade::HARD_EDGE_DEGREES` (55 degrees) and `Mesh::corner_normals`: a corner's normal is the area-weighted mean of the faces round its vertex that turn by at most 55 degrees from its own face. Curves and bevels shade smooth; a sharper edge is split. The bake uses it for the low and for the high surface; the mesh viewer uses it (`SMOOTH_COS`); the game's placed documents use it (`scene-program/src/placed.rs`, which drew one flat normal per triangle before). Before, the bake averaged across every edge, so a map baked on a hard 90 degree corner was lit against a different normal and shaded wrong next to every corner.
