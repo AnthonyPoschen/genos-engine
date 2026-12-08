@@ -125,7 +125,8 @@ Limits of runtime tint:
 - `crates/meshkernel/src/material_bake.rs`: the material pass, the patterns and the outputs.
 - `crates/meshkernel/src/bake_maps.rs`: the ray hit carries the face material.
 - `crates/meshasset/src/tint.rs`: `apply_tint`.
-- `assets/materials/*.recipe`: the starter library.
+- `assets/materials/*.recipe`: the production library, being rebuilt with the new character art (empty until then).
+- `assets/test/materials/*.recipe`: the test fixtures (`test_metal`, `test_dielectric`, `test_coated`, `test_tintable`) that `crates/assets/tests/recipes.rs` and `crates/meshkernel/tests/material_wear.rs` read. Not game art.
 
 ## Game use
 
