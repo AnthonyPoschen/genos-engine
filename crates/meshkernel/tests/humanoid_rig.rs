@@ -172,6 +172,23 @@ fn the_soldier_body_bound_by_bone_heat_keeps_its_volume_at_the_extreme_poses() {
         mesh.set_bone_dqs_blend(&b.name, 1.0).expect("dqs");
     }
     mesh.auto_weights(&[], 4).expect("bone heat");
+    // The body is an exact mirror, so its weights are too (`_l` and `_r` swapped).
+    let swap = |b: &str| b.strip_suffix("_l").map(|s| format!("{s}_r")).or_else(|| b.strip_suffix("_r").map(|s| format!("{s}_l"))).unwrap_or_else(|| b.to_owned());
+    let mut by_place: BTreeMap<[i64; 3], u64> = BTreeMap::new();
+    let key = |p: [f64; 3]| p.map(|c| (c * 1e7).round().clamp(-1e12, 1e12)).map(|c| format!("{c:.0}").parse::<i64>().unwrap_or(0));
+    for (&v, &p) in &mesh.model.vertices {
+        by_place.insert(key(p), v);
+    }
+    let weights = |v: u64| -> BTreeMap<String, f64> { mesh.model.weights.get(&v).map_or_else(BTreeMap::new, |l| l.iter().map(|i| (i.bone.clone(), i.weight)).collect()) };
+    let mut worst = 0.0_f64;
+    for (&v, &p) in &mesh.model.vertices {
+        let twin = by_place.get(&key([-p[0], p[1], p[2]])).copied().expect("every vertex has a mirror twin");
+        let (mine, theirs) = (weights(v), weights(twin));
+        for (bone, w) in &mine {
+            worst = worst.max((w - theirs.get(&swap(bone)).copied().unwrap_or(0.0)).abs());
+        }
+    }
+    assert!(worst < 1e-6, "bone heat on the mirrored body: a weight differs from its mirror's by {worst}");
     let at = |n: &str| bones.iter().find(|b| b.name == n).expect(n).head;
     let upper = sub(at("forearm_l"), at("upper_arm_l"));
     let fore = sub(at("hand_l"), at("forearm_l"));
