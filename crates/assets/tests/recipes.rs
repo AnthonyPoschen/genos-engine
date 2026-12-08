@@ -58,18 +58,18 @@ fn parse_errors_name_the_field() {
 }
 
 #[test]
-fn the_starter_library_parses_and_its_metals_are_the_metals() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/materials");
+fn the_test_recipes_parse_and_their_metals_are_the_metals() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test/materials");
     let mut metals = Vec::new();
-    for name in ["multicam_fabric", "nylon_webbing", "polymer_black", "anodized_aluminium", "parkerized_steel", "rubber", "leather", "skin", "brass", "glass_lens"] {
-        let text = std::fs::read_to_string(dir.join(format!("{name}.recipe"))).expect("a starter recipe");
-        let recipe = Recipe::parse(&text).map_err(|e| format!("{name}: {e}")).expect("a starter recipe parses");
+    for name in ["test_coated", "test_dielectric", "test_metal", "test_tintable"] {
+        let text = std::fs::read_to_string(dir.join(format!("{name}.recipe"))).expect("a test recipe");
+        let recipe = Recipe::parse(&text).map_err(|e| format!("{name}: {e}")).expect("a test recipe parses");
         recipe.values(&[]).map_err(|e| format!("{name}: {e}")).expect("its defaults are in range");
         if recipe.metallic > 0.5 {
             metals.push(name);
         }
     }
-    assert_eq!(metals, ["anodized_aluminium", "brass"]);
+    assert_eq!(metals, ["test_metal"]);
 }
 
 fn write(root: &Path, path: &str, text: &str) {

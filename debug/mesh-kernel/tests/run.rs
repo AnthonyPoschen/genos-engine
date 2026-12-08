@@ -25,9 +25,9 @@ fn a_small_run_undoes_exactly_and_writes_its_metrics() {
 
 #[test]
 fn arguments_read_and_a_bad_one_is_named() {
-    let args = ["--strokes", "3", "--kinds", "draw,smooth", "--gate", "--target-faces", "5000000", "--mirror-strokes", "7", "--selects", "0"].map(String::from);
+    let args = ["--strokes", "3", "--kinds", "draw,smooth", "--gate", "--target-faces", "5000000", "--mirror-strokes", "7", "--selects", "0", "--subdivide", "3"].map(String::from);
     let options = parse_args(args);
-    assert_eq!(options.as_ref().map(|o| (o.strokes, o.kinds.len(), o.gate, o.target_faces, o.mirror_strokes, o.selects)), Ok((3, 2, true, 5_000_000, 7, 0)));
+    assert_eq!(options.as_ref().map(|o| (o.strokes, o.kinds.len(), o.gate, o.target_faces, o.mirror_strokes, o.selects, o.subdivide)), Ok((3, 2, true, 5_000_000, 7, 0, 3)));
     assert!(parse_args(["--nope".to_owned()]).err().unwrap_or_default().contains("--nope"));
     assert!(parse_args(["--levels".to_owned()]).is_err());
 }
