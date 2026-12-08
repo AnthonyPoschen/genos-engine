@@ -933,12 +933,12 @@ mod tests {
     }
 
     #[test]
-    fn the_soldier_fires_while_it_walks_and_its_legs_keep_the_walk() {
-        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+    fn the_mannequin_fires_while_it_walks_and_its_legs_keep_the_walk() {
+        let file = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
         if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
-            return; // A clone without the LFS bytes has no soldier.
+            return; // A clone without the LFS bytes has no mannequin.
         }
-        let name = "snapshot-soldier-anim";
+        let name = "snapshot-mannequin-anim";
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
         ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
         ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
@@ -962,12 +962,12 @@ mod tests {
     }
 
     #[test]
-    fn the_rifle_points_where_the_soldier_aims_across_the_aim_grid() {
-        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+    fn the_rifle_points_where_the_mannequin_aims_across_the_aim_grid() {
+        let file = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
         if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
             return;
         }
-        let name = "snapshot-soldier-aim";
+        let name = "snapshot-mannequin-aim";
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
         ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
         ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
@@ -982,7 +982,7 @@ mod tests {
             [d[0] / n, d[1] / n, d[2] / n]
         };
         let level = rifle(0.0, 0.0);
-        // Pitch up turns about -X, yaw left about +Y (the soldier faces +Z, +Y up).
+        // Pitch up turns about -X, yaw left about +Y (the mannequin faces +Z, +Y up).
         let turn = |v: [f32; 3], pitch: f32, yaw: f32| {
             let (sp, cp) = (-pitch).to_radians().sin_cos();
             let p = [v[0], cp * v[1] - sp * v[2], sp * v[1] + cp * v[2]];
@@ -1000,11 +1000,11 @@ mod tests {
 
     #[test]
     fn walking_and_running_left_side_step_with_the_hips_forward_and_the_feet_apart() {
-        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        let file = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
         if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
             return;
         }
-        let name = "snapshot-soldier-strafe";
+        let name = "snapshot-mannequin-strafe";
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
         ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
         ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
@@ -1040,11 +1040,11 @@ mod tests {
 
     #[test]
     fn the_grip_curls_only_the_fingers_toward_the_palm() {
-        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        let file = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
         if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
             return;
         }
-        let name = "snapshot-soldier-grip";
+        let name = "snapshot-mannequin-grip";
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
         ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
         ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
@@ -1073,14 +1073,14 @@ mod tests {
     }
 
     #[test]
-    fn the_left_hand_holds_the_foregrip_while_the_soldier_aims_and_fires() {
-        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+    fn the_left_hand_holds_the_foregrip_while_the_mannequin_aims_and_fires() {
+        let file = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
         if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
             return;
         }
-        let name = "snapshot-soldier-ik";
+        let name = "snapshot-mannequin-ik";
         // The foregrip is the held rifle's own socket.
-        crate::held::tests::soldier(name).expect("the soldier");
+        crate::held::tests::mannequin(name).expect("the mannequin");
         let wrist = |grip: f32, pitch: f32, yaw: f32, firing: f32| {
             // Not aiming leaves the arms to the walk, which swings them off the rifle.
             let aiming = if firing > 0.0 || pitch != 0.0 { 1.0 } else { 0.0 };
@@ -1105,11 +1105,11 @@ mod tests {
 
     #[test]
     fn the_feet_stand_on_a_step_and_a_slope_and_the_pelvis_drops_for_the_lower_foot() {
-        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        let file = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
         if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
             return;
         }
-        let name = "snapshot-soldier-feet";
+        let name = "snapshot-mannequin-feet";
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
         ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
         ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
@@ -1153,11 +1153,11 @@ mod tests {
 
     #[test]
     fn walking_sets_down_and_lifts_the_left_foot_by_its_plant_curve_and_the_head_looks_at_the_aim() {
-        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        let file = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
         if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
             return;
         }
-        let name = "snapshot-soldier-plant";
+        let name = "snapshot-mannequin-plant";
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
         ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
         ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");

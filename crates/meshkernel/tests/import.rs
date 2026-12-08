@@ -26,14 +26,14 @@ fn a_saved_prop_comes_in_as_a_nested_part_on_a_bone_and_selected() {
     let saved = go(&mut docs, "rifle", &format!(r#"{{"command":"save","path":"{}"}}"#, path.display()));
     assert!(saved.is_ok(), "{saved:?}");
 
-    cube(&mut docs, "soldier");
-    go(&mut docs, "soldier", r#"{"command":"add_part","name":"body","faces":[1]}"#).ok();
-    go(&mut docs, "soldier", r#"{"command":"add_bone","name":"hand","position":[0,0,0],"tail":[0,1,0]}"#).ok();
-    let reply = go(&mut docs, "soldier", &format!(r#"{{"command":"import_document","path":"{}","bone":"hand"}}"#, path.display()));
+    cube(&mut docs, "mannequin");
+    go(&mut docs, "mannequin", r#"{"command":"add_part","name":"body","faces":[1]}"#).ok();
+    go(&mut docs, "mannequin", r#"{"command":"add_bone","name":"hand","position":[0,0,0],"tail":[0,1,0]}"#).ok();
+    let reply = go(&mut docs, "mannequin", &format!(r#"{{"command":"import_document","path":"{}","bone":"hand"}}"#, path.display()));
     let reply = reply.unwrap_or(Value::Null);
     assert_eq!(reply.get("part").and_then(Value::as_str), Some("rifle"), "named after the file: {reply:?}");
     assert_eq!(reply.get("unweighted").and_then(Value::as_u64), Some(0));
-    let mesh = docs.value("soldier").cloned().unwrap_or_default();
+    let mesh = docs.value("mannequin").cloned().unwrap_or_default();
     assert_eq!(mesh.model.faces.len(), 12);
     assert_eq!(mesh.parts.get("stock").and_then(|p| p.parent.clone()).as_deref(), Some("rifle"));
     assert_eq!(mesh.parts.get("stock").and_then(|p| p.color), Some([0.1, 0.1, 0.1]));
@@ -44,11 +44,11 @@ fn a_saved_prop_comes_in_as_a_nested_part_on_a_bone_and_selected() {
     });
     assert!(rigid, "every new vertex follows the hand");
 
-    let again = go(&mut docs, "soldier", &format!(r#"{{"command":"import_document","path":"{}"}}"#, path.display()));
+    let again = go(&mut docs, "mannequin", &format!(r#"{{"command":"import_document","path":"{}"}}"#, path.display()));
     assert!(again.is_err(), "the part names are taken");
-    let missing = go(&mut docs, "soldier", &format!(r#"{{"command":"import_document","path":"{}","part":"m4","bone":"ghost"}}"#, path.display()));
+    let missing = go(&mut docs, "mannequin", &format!(r#"{{"command":"import_document","path":"{}","part":"m4","bone":"ghost"}}"#, path.display()));
     assert!(missing.is_err(), "an unknown bone is refused");
-    let mut direct = docs.value("soldier").cloned().unwrap_or_default();
+    let mut direct = docs.value("mannequin").cloned().unwrap_or_default();
     let before_verts = direct.model.vertices.len();
     let prop = docs.value("rifle").cloned().unwrap_or_default();
     let bad_parent = direct.import_document(&prop, "m4", Some("no_such_parent"), None);
