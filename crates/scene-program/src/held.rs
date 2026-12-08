@@ -1,12 +1,19 @@
 //! Meshes a character holds by socket (animation plan stage 5).
 //!
-//! A slot option that shows another mesh (a weapon) is that mesh document,
-//! placed so its `grip_r` socket lands on the character's `weapon` socket
-//! ([`genos_scene::attach`]). It moves with the socket's bone. Its other
-//! sockets (`foregrip_l`, `muzzle`, `sight`) become sockets on that bone, so
-//! off-hand IK reaches the foregrip of the weapon the character holds now.
-//! The viewer draws every weapon option, skinned whole to the bone, and
-//! shows the one worn; a game reads [`Held::world`] after the animator's tick.
+//! One rule places every held mesh: a slot option that shows another mesh is
+//! held by the holder's socket named for the slot, and the held mesh's
+//! `grip_r` socket goes there (its origin, when it has no `grip_r`). The
+//! character's `weapon` slot holds a weapon by its `weapon` socket; the
+//! weapon's own slots (`optic`, `foregrip`, `magazine`) hold its attachments
+//! by its sockets of those names ([`genos_scene::attach`]). A socket's
+//! position is in its document's rest pose, on a bone or not.
+//!
+//! The held weapon moves with the character socket's bone. Its other sockets
+//! (`foregrip_l`, `muzzle`) become sockets on that bone, and an attachment's
+//! socket of the same name wins, so off-hand IK reaches the foregrip of the
+//! weapon and the grip it holds now. The viewer draws every weapon option
+//! with its default attachments, skinned whole to the bone, and shows the
+//! one worn; a game reads [`Held::world`] after the animator's tick.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -19,8 +26,18 @@ use genos_scene::{Quat, Vec3};
 
 /// The character's socket a held mesh's grip goes to.
 pub const HOLD_SOCKET: &str = "weapon";
-/// The held mesh's socket that goes to [`HOLD_SOCKET`].
+/// The held mesh's socket that goes to its holder's socket.
 pub const GRIP_SOCKET: &str = "grip_r";
+
+/// An attachment on a held mesh: the active option of one of the held mesh's
+/// own slots, and where its frame sits in the held mesh's frame.
+#[derive(Clone, Debug)]
+pub struct Attached {
+    pub slot: String,
+    pub option: String,
+    pub mesh: Mesh,
+    pub local: Frame,
+}
 
 /// Options the viewer shows instead of the document's active ones, by
 /// document, then slot. Seeing a weapon in the viewer does not edit the document.
@@ -44,6 +61,8 @@ pub struct Held {
     pub attachment: Attachment,
     /// The bone's frame in the character's rest pose.
     pub bone_rest: Frame,
+    /// The held mesh's attachments: its own slots' active options.
+    pub attachments: Vec<Attached>,
 }
 
 impl Held {
@@ -64,7 +83,16 @@ impl Held {
     /// holding bone (what `Animator::set_socket` takes): IK targets.
     #[must_use]
     pub fn sockets(&self) -> Vec<(String, Vec3)> {
-        self.mesh.links.sockets.iter().filter(|s| s.name != GRIP_SOCKET).map(|s| (s.name.clone(), self.attachment.offset_of(vec3(s.position)))).collect()
+        let mut out: Vec<(String, Vec3)> = self.mesh.links.sockets.iter().filter(|s| s.name != GRIP_SOCKET).map(|s| (s.name.clone(), self.attachment.offset_of(vec3(s.position)))).collect();
+        // An attachment's socket (a vertical grip's foregrip_l) wins over the weapon's.
+        for attached in &self.attachments {
+            for s in attached.mesh.links.sockets.iter().filter(|s| s.name != GRIP_SOCKET) {
+                let at = self.attachment.offset_of(attached.local.point(vec3(s.position)));
+                out.retain(|(name, _)| *name != s.name);
+                out.push((s.name.clone(), at));
+            }
+        }
+        out
     }
 }
 
@@ -76,6 +104,32 @@ fn frame(socket: &Socket) -> Frame {
     let q = crate::rig_bridge::euler_quat(socket.rotation);
     let f = genos_math::f32_from_f64;
     Frame::new(Quat::new(f(q[1]), f(q[2]), f(q[3]), f(q[0])), vec3(socket.position))
+}
+
+/// Where a mesh held by `socket` sits in the holder's frame: its `grip_r`
+/// socket on `socket`, or its origin when it has none.
+fn held_by(socket: &Socket, held: &Mesh) -> Frame {
+    let grip = held.links.sockets.iter().find(|s| s.name == GRIP_SOCKET).map_or(Frame::IDENTITY, frame);
+    frame(socket).then(grip.inverse())
+}
+
+/// The active option of each of `holder`'s slots that shows a mesh, read from
+/// `root` and held by `holder`'s socket named for the slot.
+fn attachments(holder: &Mesh, path: &str, root: &Path, problems: &mut Vec<String>) -> Vec<Attached> {
+    let mut out = Vec::new();
+    for slot in holder.slots.values() {
+        let Some(option) = slot.active.as_deref().and_then(|a| slot.option(a)) else { continue };
+        let Target::Mesh(reference) = &option.target else { continue };
+        let Some(socket) = holder.links.sockets.iter().find(|s| s.name == slot.name) else {
+            problems.push(format!("{path}: slot {} has no socket of its name", slot.name));
+            continue;
+        };
+        match std::fs::read_to_string(root.join(&reference.path)).map_err(|e| e.to_string()).and_then(|t| Mesh::load_text(&t)) {
+            Ok(mesh) => out.push(Attached { slot: slot.name.clone(), option: option.name.clone(), local: held_by(socket, &mesh), mesh }),
+            Err(e) => problems.push(format!("{path} slot {}: {}: {e}", slot.name, reference.path)),
+        }
+    }
+    out
 }
 
 /// The option the viewer shows in `slot` of document `name`: its own choice,
@@ -111,7 +165,8 @@ pub fn view_wear(name: &str, slot: &str, option: &str) -> Result<(), String> {
 }
 
 /// Every mesh option of `character`'s slots, read from `root` and placed by
-/// its grip on the character's [`HOLD_SOCKET`]. Also what could not be
+/// its grip on the character's socket named for the slot ([`HOLD_SOCKET`] for
+/// the weapon), with the option's own attachments. Also what could not be
 /// placed, by name: a missing file, socket or bone.
 #[must_use]
 pub fn held_meshes(character: &Mesh, root: &Path) -> (Vec<Held>, Vec<String>) {
@@ -123,12 +178,12 @@ pub fn held_meshes(character: &Mesh, root: &Path) -> (Vec<Held>, Vec<String>) {
         for option in &slot.options {
             let Target::Mesh(reference) = &option.target else { continue };
             let what = format!("slot {} option {}", slot.name, option.name);
-            let Some(socket) = character.links.sockets.iter().find(|s| s.name == HOLD_SOCKET) else {
-                problems.push(format!("{what}: the character has no {HOLD_SOCKET} socket to hold it"));
+            let Some(socket) = character.links.sockets.iter().find(|s| s.name == slot.name) else {
+                problems.push(format!("{what}: the character has no {} socket to hold it", slot.name));
                 continue;
             };
             let Some(bone) = socket.bone.as_ref().and_then(|b| character.model.bones.iter().find(|x| &x.name == b)) else {
-                problems.push(format!("{what}: the {HOLD_SOCKET} socket is on no bone of the character"));
+                problems.push(format!("{what}: the {} socket is on no bone of the character", slot.name));
                 continue;
             };
             let read = std::fs::read_to_string(root.join(&reference.path)).map_err(|e| e.to_string()).and_then(|t| Mesh::load_text(&t));
@@ -139,18 +194,20 @@ pub fn held_meshes(character: &Mesh, root: &Path) -> (Vec<Held>, Vec<String>) {
                     continue;
                 }
             };
-            let Some(grip) = mesh.links.sockets.iter().find(|s| s.name == GRIP_SOCKET).map(frame) else {
+            if !mesh.links.sockets.iter().any(|s| s.name == GRIP_SOCKET) {
                 problems.push(format!("{what}: {} has no {GRIP_SOCKET} socket", reference.path));
                 continue;
-            };
+            }
             let bone_rest = Frame::new(Quat::IDENTITY, vec3(bone.position));
+            let local = bone_rest.inverse().then(held_by(socket, &mesh));
             held.push(Held {
                 slot: slot.name.clone(),
                 option: option.name.clone(),
                 path: reference.path.clone(),
                 bone: bone.name.clone(),
-                attachment: Attachment::new(0, bone_rest, frame(socket), grip),
+                attachment: Attachment { joint: 0, local },
                 bone_rest,
+                attachments: attachments(&mesh, &reference.path, root, &mut problems),
                 mesh,
             });
         }
@@ -173,30 +230,10 @@ pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, character: &Mesh) -> (usi
         let Some(bone) = character.model.bones.iter().position(|b| b.name == one.bone) else { continue };
         let joint = u16::try_from(bone).unwrap_or(u16::MAX);
         let place = one.rest();
-        let mut at = BTreeMap::new();
-        for (id, p) in &one.mesh.model.vertices {
-            let moved = place.point(vec3(*p));
-            at.insert(*id, u32::try_from(snapshot.positions.len()).unwrap_or(u32::MAX));
-            snapshot.positions.push([moved.x, moved.y, moved.z]);
-            snapshot.weights.push(Some((u32::from(joint), 1.0)));
-            snapshot.skin_influences.push(([joint, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
-        }
-        let colours = one.mesh.face_colors();
         let mut faces = Vec::new();
-        for (id, corners) in &one.mesh.model.faces {
-            let face: Vec<u32> = corners.iter().filter_map(|v| at.get(v).copied()).collect();
-            if face.len() != corners.len() || face.len() < 3 {
-                continue;
-            }
-            faces.push(u32::try_from(snapshot.faces.len()).unwrap_or(u32::MAX));
-            snapshot.faces.push(face);
-            if !snapshot.face_colors.is_empty() {
-                snapshot.face_colors.push(colours.get(id).map(|c| c.map(genos_math::f32_from_f64)));
-            }
-            if !snapshot.face_uvs.is_empty() {
-                // No UVs: the face draws in its part colour.
-                snapshot.face_uvs.push(Vec::new());
-            }
+        append(snapshot, &one.mesh, place, joint, &mut faces);
+        for attached in &one.attachments {
+            append(snapshot, &attached.mesh, place.then(attached.local), joint, &mut faces);
         }
         let key = part_key(one);
         if let Some(slot) = snapshot.slots.iter_mut().find(|s| s.name == one.slot) {
@@ -211,6 +248,35 @@ pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, character: &Mesh) -> (usi
     (held.len(), problems)
 }
 
+/// Append `mesh` placed by `place`, skinned whole to bone `joint`, with its
+/// part colours and no UVs; push its face indices to `faces`.
+fn append(snapshot: &mut genos_scene::MeshSnapshot, mesh: &Mesh, place: Frame, joint: u16, faces: &mut Vec<u32>) {
+    let mut at = BTreeMap::new();
+    for (id, p) in &mesh.model.vertices {
+        let moved = place.point(vec3(*p));
+        at.insert(*id, u32::try_from(snapshot.positions.len()).unwrap_or(u32::MAX));
+        snapshot.positions.push([moved.x, moved.y, moved.z]);
+        snapshot.weights.push(Some((u32::from(joint), 1.0)));
+        snapshot.skin_influences.push(([joint, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]));
+    }
+    let colours = mesh.face_colors();
+    for (id, corners) in &mesh.model.faces {
+        let face: Vec<u32> = corners.iter().filter_map(|v| at.get(v).copied()).collect();
+        if face.len() != corners.len() || face.len() < 3 {
+            continue;
+        }
+        faces.push(u32::try_from(snapshot.faces.len()).unwrap_or(u32::MAX));
+        snapshot.faces.push(face);
+        if !snapshot.face_colors.is_empty() {
+            snapshot.face_colors.push(colours.get(id).map(|c| c.map(genos_math::f32_from_f64)));
+        }
+        if !snapshot.face_uvs.is_empty() {
+            // No UVs: the face draws in its part colour.
+            snapshot.face_uvs.push(Vec::new());
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
@@ -223,8 +289,7 @@ pub(crate) mod tests {
         crate::mesh_documents::run(None, tool, &json::parse(args).expect("json")).expect("ours")
     }
 
-    /// The soldier open as `name`, its rifle option pointed at a copy of the
-    /// rifle with the grip and foregrip sockets when the rifle has none yet.
+    /// The soldier open as `name`, holding the real rifle and pistol documents.
     /// `None` in a clone without the LFS bytes.
     pub(crate) fn soldier(name: &str) -> Option<()> {
         let root = genos_scene_lib::repo_root();
@@ -235,20 +300,6 @@ pub(crate) mod tests {
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
         ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
         ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
-        let rifle = Mesh::load_text(&std::fs::read_to_string(root.join("assets/meshes/m4_rifle.json")).ok()?).ok()?;
-        if !rifle.links.sockets.iter().any(|s| s.name == GRIP_SOCKET) {
-            use genos_docstore::Editable;
-            let mut rifle = rifle;
-            // Where the soldier's rifle part held them, in the rifle's own frame.
-            for socket in [r#"{"command":"set_socket","name":"grip_r","position":[0,-0.058,-0.018]}"#, r#"{"command":"set_socket","name":"foregrip_l","position":[0.0423,-0.04787,0.20626]}"#] {
-                rifle.run(&json::parse(socket).expect("json")).expect("socket");
-            }
-            let copy = "target/test-weapons/m4_rifle.json";
-            std::fs::create_dir_all(root.join("target/test-weapons")).expect("dir");
-            std::fs::write(root.join(copy), rifle.save_text()).expect("copy");
-            let slot = format!(r#"{{"command":"set_slot","name":"weapon","order":9,"optional":false,"default":"m4_rifle","options":[{{"name":"m4_rifle","mesh":{{"path":"{copy}"}},"clip_sets":[{{"path":"assets/anims/humanoid_rifle.clips"}}]}},{{"name":"pistol","mesh":{{"path":"assets/meshes/pistol.json"}},"clip_sets":[{{"path":"assets/anims/humanoid_pistol.clips"}}]}}]}}"#);
-            ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{slot}}}"#)).expect("slot");
-        }
         Some(())
     }
 
@@ -342,6 +393,21 @@ pub(crate) mod tests {
         let at = one.rest().point(vec3(fore.position));
         let target = skin(&rifle, weapon, [at.x, at.y, at.z]);
         assert!(gap(head(&rifle, "hand_l"), target) < 1e-3, "the left wrist is on the rifle's own foregrip socket");
+        assert_eq!(one.attachments.len(), 5, "the rifle holds its default optic, muzzle, foregrip, rail and magazine");
+        // The bore points where the weapon bone points; the aim test holds that bone on the aim.
+        let muzzle = one.mesh.links.sockets.iter().find(|s| s.name == "muzzle").expect("a muzzle");
+        let tip = one.rest().point(vec3(muzzle.position));
+        let breech = one.rest().point(vec3([muzzle.position[0], muzzle.position[1], 0.0]));
+        let (tip, breech) = (skin(&rifle, weapon, [tip.x, tip.y, tip.z]), skin(&rifle, weapon, [breech.x, breech.y, breech.z]));
+        let bone = rifle.bones.iter().find(|b| b.name == "weapon").expect("weapon bone");
+        let along = |a: [f32; 3], b: [f32; 3]| {
+            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            d.map(|c| c / n)
+        };
+        let (barrel_dir, pointing) = (along(breech, tip), along(bone.head, bone.tail.expect("tail")));
+        let off = (barrel_dir[0] * pointing[0] + barrel_dir[1] * pointing[1] + barrel_dir[2] * pointing[2]).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!(off < 5.0, "the rifle's bore is {off} degrees off the weapon bone's aim");
         view_wear(name, "weapon", "pistol").expect("wear the pistol");
         let (pistol, state) = posed(name, &aim, 1.1);
         assert!(ik_miss(&state) < 1e-3, "the left wrist is on the pistol's foregrip: {state:?}");

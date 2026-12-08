@@ -78,7 +78,7 @@ impl MeshAsset {
                 self.lods.remove(at);
             }
             "set_slot" => {
-                only(command, &["command", "name", "material", "maps"])?;
+                only(command, &["command", "name", "material", "maps", "tints"])?;
                 let material = match command.get("material") {
                     None | Some(Value::Null) => None,
                     Some(value) => Some(value.as_str().filter(|m| !m.is_empty()).ok_or("material is a name")?.to_owned()),
@@ -87,7 +87,8 @@ impl MeshAsset {
                 for (kind, texture) in strings(command.get("maps"))? {
                     maps.insert(Map::parse(&kind)?, texture);
                 }
-                upsert(&mut self.slots, Slot { name: text(command, "name")?, material, maps }, |s| s.name.clone());
+                let tints = tints_of(command.get("tints"))?;
+                upsert(&mut self.slots, Slot { name: text(command, "name")?, material, maps, tints }, |s| s.name.clone());
             }
             _ => {
                 only(command, &["command", "name"])?;
@@ -245,4 +246,26 @@ fn strings(value: Option<&Value>) -> Result<BTreeMap<String, String>, String> {
         Some(Value::Object(pairs)) => pairs.iter().map(|(k, v)| v.as_str().filter(|s| !s.is_empty()).map(|s| (k.clone(), s.to_owned())).ok_or_else(|| format!("{k} is a name"))).collect(),
         Some(Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_)) => Err("expected an object of names".into()),
     }
+}
+
+/// A slot's `tints`: up to four colours `[r, g, b]`, each 0 to 1.
+fn tints_of(value: Option<&Value>) -> Result<Vec<[f64; 3]>, String> {
+    let list = match value {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(v) => v.as_array().ok_or("tints is a list of colours [r, g, b]")?,
+    };
+    if list.len() > crate::MAX_TINTS {
+        return Err(format!("tints holds at most {} colours, one per tint_mask channel; it has {}", crate::MAX_TINTS, list.len()));
+    }
+    list.iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let rgb = c.as_array().filter(|c| c.len() == 3).ok_or_else(|| format!("tints[{i}] is [r, g, b]"))?;
+            let mut out = [0.0; 3];
+            for (slot, v) in out.iter_mut().zip(rgb) {
+                *slot = v.as_f64().filter(|x| (0.0..=1.0).contains(x)).ok_or_else(|| format!("tints[{i}] channels are 0 to 1"))?;
+            }
+            Ok(out)
+        })
+        .collect()
 }

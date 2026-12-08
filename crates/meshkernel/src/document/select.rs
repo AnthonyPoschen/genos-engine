@@ -1498,9 +1498,22 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             object([("path", string(path)), ("bytes", size(bytes))])
         }
         "import_document" => {
-            only(command, &["command", "path", "part", "parent", "bone"])?;
+            only(command, &["command", "path", "part", "parent", "bone", "at", "socket"])?;
             let path = text(command, "path")?;
-            let other = Mesh::load_file(std::path::Path::new(path))?;
+            let mut other = Mesh::load_file(std::path::Path::new(path))?;
+            // The import's origin goes to `at`, or to this document's socket.
+            let origin = match (command.get("at"), command.get("socket")) {
+                (Some(_), Some(_)) => return Err("give at or socket, not both".into()),
+                (Some(_), None) => vec3(command, "at", [0.0; 3])?,
+                (None, Some(_)) => {
+                    let name = text(command, "socket")?;
+                    mesh.links.sockets.iter().find(|s| s.name == name).map(|s| s.position).ok_or_else(|| format!("no socket named {name}"))?
+                }
+                (None, None) => [0.0; 3],
+            };
+            for p in other.model.vertices.values_mut() {
+                *p = [p[0] + origin[0], p[1] + origin[1], p[2] + origin[2]];
+            }
             let part = match command.get("part") {
                 Some(_) => text(command, "part")?.to_owned(),
                 None => std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).ok_or("name the import with part")?,
@@ -1566,7 +1579,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 &[
                     "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
                     "normals", "radius", "light", "shading", "curvature_range", "light_dir",
-                    "wire", "groups", "clip", "time", "part", "hide_slots",
+                    "wire", "groups", "clip", "time", "part", "hide_slots", "hard_edges",
                 ],
             )?;
             let view = view_copy(mesh, command)?;
@@ -1633,7 +1646,13 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 None if headlight => crate::views::Shading::Headlight,
                 None => crate::views::Shading::Studio,
             };
-            let mut rendered = mesh.render_shaded(&camera, pixels, shading);
+            // Hard edges split the drawn copy where faces turn more than this many degrees.
+            let hard = match command.get("hard_edges") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_f64().filter(|d| (0.0..=180.0).contains(d)).ok_or("hard_edges is an angle in degrees, 0 to 180")?),
+            };
+            let split = hard.map(|d| mesh.split_hard_edges(d));
+            let mut rendered = split.as_ref().unwrap_or(mesh).render_shaded(&camera, pixels, shading);
             if command.get("light_dir").is_some() {
                 // One key light from a world direction (toward the light), to
                 // match a reference photo's lighting.
