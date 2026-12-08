@@ -13,6 +13,11 @@ layout(std140, set = 0, binding = 1) uniform AtlasMode {
 layout(set = 0, binding = 4) uniform sampler2D material_color;
 layout(set = 0, binding = 7) uniform sampler2D material_normal;
 
+// Half a texel: a texel's centre sits half a texel in from its corner.
+const float kTexelCentre = 0.5;
+// One texel step, in the level's own texels.
+const float kTexelStep = 1.0;
+
 // A bilinear sample of the material's own rect at mip `lod`: the four texels
 // round the point, each held inside the rect (scaled to that level), so a
 // neighbour in the atlas never bleeds in at full size.
@@ -20,12 +25,12 @@ vec4 material_bilinear_color(vec4 rect, vec2 uv, int lod) {
     ivec2 size = textureSize(material_color, lod);
     float s = exp2(float(lod));
     vec2 lo = floor(rect.xy / s);
-    vec2 hi = max(lo, ceil((rect.xy + rect.zw) / s) - 1.0);
-    vec2 p = (rect.xy + fract(uv) * rect.zw) / s - 0.5;
+    vec2 hi = max(lo, ceil((rect.xy + rect.zw) / s) - kTexelStep);
+    vec2 p = (rect.xy + fract(uv) * rect.zw) / s - kTexelCentre;
     vec2 f = fract(p);
     vec2 b = floor(p);
     ivec2 c00 = clamp(ivec2(clamp(b, lo, hi)), ivec2(0), size - 1);
-    ivec2 c11 = clamp(ivec2(clamp(b + 1.0, lo, hi)), ivec2(0), size - 1);
+    ivec2 c11 = clamp(ivec2(clamp(b + kTexelStep, lo, hi)), ivec2(0), size - 1);
     vec4 t00 = texelFetch(material_color, c00, lod);
     vec4 t10 = texelFetch(material_color, ivec2(c11.x, c00.y), lod);
     vec4 t01 = texelFetch(material_color, ivec2(c00.x, c11.y), lod);
@@ -37,12 +42,12 @@ vec4 material_bilinear_normal(vec4 rect, vec2 uv, int lod) {
     ivec2 size = textureSize(material_normal, lod);
     float s = exp2(float(lod));
     vec2 lo = floor(rect.xy / s);
-    vec2 hi = max(lo, ceil((rect.xy + rect.zw) / s) - 1.0);
-    vec2 p = (rect.xy + fract(uv) * rect.zw) / s - 0.5;
+    vec2 hi = max(lo, ceil((rect.xy + rect.zw) / s) - kTexelStep);
+    vec2 p = (rect.xy + fract(uv) * rect.zw) / s - kTexelCentre;
     vec2 f = fract(p);
     vec2 b = floor(p);
     ivec2 c00 = clamp(ivec2(clamp(b, lo, hi)), ivec2(0), size - 1);
-    ivec2 c11 = clamp(ivec2(clamp(b + 1.0, lo, hi)), ivec2(0), size - 1);
+    ivec2 c11 = clamp(ivec2(clamp(b + kTexelStep, lo, hi)), ivec2(0), size - 1);
     vec4 t00 = texelFetch(material_normal, c00, lod);
     vec4 t10 = texelFetch(material_normal, ivec2(c11.x, c00.y), lod);
     vec4 t01 = texelFetch(material_normal, ivec2(c00.x, c11.y), lod);
