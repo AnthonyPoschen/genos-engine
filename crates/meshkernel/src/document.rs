@@ -176,8 +176,8 @@ impl Mesh {
                 None => only_these,
             });
         }
-        let named: Vec<&String> = self.active_groups.iter().chain(within.iter().flatten()).collect();
-        let mirrors: Vec<crate::group_mirror::Mirror> = named.iter().filter_map(|n| self.group_mirror.get(*n).copied()).collect();
+        let named: Vec<String> = self.active_groups.iter().chain(within.iter().flatten()).cloned().collect();
+        let mirrors: Vec<crate::group_mirror::Mirror> = named.iter().filter_map(|n| self.group_mirror.get(n).copied()).collect();
         if mirrors.windows(2).any(|pair| pair[0] != pair[1]) {
             return Err("the active groups are mirrored across different axes or tolerances; use one".into());
         }
@@ -210,8 +210,10 @@ impl Mesh {
                 }
             }
             let held = self.enforce_lock(&before, &weights)?;
-            let into: Vec<String> = self.active_groups.iter().chain(within.iter().flatten()).cloned().collect();
-            self.admit_new_vertices(&before, &into);
+            if held.vertices > 0 && self.same_except_selection(&before) {
+                return Err(self.fully_held_refusal(&named, held.vertices));
+            }
+            self.admit_new_vertices(&before, &named);
             if held.vertices > 0 {
                 if let Value::Object(pairs) = &mut reply.1 {
                     pairs.push(("locked_held".into(), object([("vertices", size(held.vertices)), ("max_distance", float(held.max_distance))])));
