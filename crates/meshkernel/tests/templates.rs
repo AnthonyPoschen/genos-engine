@@ -133,7 +133,11 @@ fn assert_clean_quad_mesh(
 fn base_head_open_and_closed_are_clean_quads_with_single_uv_island_and_landmarks(
 ) -> Result<(), String> {
     let head = base_head(false)?;
-    assert_clean_quad_mesh(&head, 1, 1.8)?;
+    // 1.9 for the head: each standing ear is its own island, a cup cut round
+    // its root, along its free rim and down its back into the concha; the
+    // cup still flattens with a little more stretch than the skin (1.80 before
+    // the ears; 1.80 open and 1.89 closed with them).
+    assert_clean_quad_mesh(&head, 1, 1.9)?;
 
     let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -193,7 +197,7 @@ fn base_head_open_and_closed_are_clean_quads_with_single_uv_island_and_landmarks
     }
 
     let closed_head = base_head(true)?;
-    assert_clean_quad_mesh(&closed_head, 0, 1.8)?;
+    assert_clean_quad_mesh(&closed_head, 0, 1.9)?;
     assert_eq!(closed_head.islands(&[])?.len(), 3);
     Ok(())
 }
@@ -391,6 +395,50 @@ fn ear_measures(head: &Mesh) -> Result<(f64, f64, f64, f64), String> {
         .map(|p| p[0])
         .fold(f64::MAX, f64::min);
     Ok((max_y - min_y, standoff, lean, crest - floor))
+}
+
+/// Shape of the left ear in the side view (y up, z forward): the width of its
+/// upper half over the width of its lower half; how far its deepest point (the
+/// concha floor) sits below and in front of the ear's middle; and how much
+/// further the back third stands off the head than the front third.
+fn ear_shape(head: &Mesh) -> Result<(f64, f64, f64, f64), String> {
+    let part = head.parts.get("ear_l").ok_or("no ear_l part")?;
+    let pts: Vec<[f64; 3]> = part.vertices.iter().filter_map(|v| head.model.vertices.get(v).copied()).collect();
+    let n = f64::from(u32::try_from(pts.len().max(1)).unwrap_or(1));
+    let (cy, cz) = (pts.iter().map(|p| p[1]).sum::<f64>() / n, pts.iter().map(|p| p[2]).sum::<f64>() / n);
+    let (min_y, max_y) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+    let height = max_y - min_y;
+    // the width of a band a quarter of the height above or below the middle
+    let width = |upper: bool| {
+        let at = if upper { cy + 0.25 * height } else { cy - 0.25 * height };
+        let zs: Vec<f64> = pts.iter().filter(|p| (p[1] - at).abs() < 0.12 * height).map(|p| p[2]).collect();
+        zs.iter().copied().fold(f64::MIN, f64::max) - zs.iter().copied().fold(f64::MAX, f64::min)
+    };
+    let floor = pts.iter().copied().fold([f64::MAX, 0.0, 0.0], |a, p| if p[0] < a[0] { p } else { a });
+    let (min_z, max_z) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[2]), b.max(p[2])));
+    // the highest point off the head in the front and the back thirds
+    let lift = |front: bool| {
+        pts.iter()
+            .filter(|p| if front { p[2] > max_z - 0.3 * (max_z - min_z) } else { p[2] < min_z + 0.3 * (max_z - min_z) })
+            .map(|p| p[0])
+            .fold(f64::MIN, f64::max)
+    };
+    Ok((width(true) / width(false), cy - floor[1], floor[2] - cz, lift(false) - lift(true)))
+}
+
+#[test]
+fn base_head_ear_is_shaped_like_an_ear() -> Result<(), String> {
+    // The first standing ear (2026-12-09) was an oval dish with a closed rim
+    // round it, like a satellite dish (upper over lower width 1.01). An ear is broad at the top and narrows
+    // to the lobe; its deep concha sits low and forward, behind the tragus; the
+    // helix rolls over the top and back only, so the front and the lobe lie
+    // near the head while the top and back stand off.
+    let (top_over_bottom, floor_below, floor_forward, lift) = ear_shape(&base_head(false)?)?;
+    assert!(top_over_bottom >= 1.2, "upper half {top_over_bottom:.2} times as wide as the lower half");
+    assert!(floor_below >= 0.003, "concha floor {floor_below:.4} m below the ear's middle");
+    assert!(floor_forward >= 0.002, "concha floor {floor_forward:.4} m in front of the ear's middle");
+    assert!(lift >= 0.008, "the back third stands {lift:.4} m further off the head than the front third");
+    Ok(())
 }
 
 #[test]
