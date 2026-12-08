@@ -3,9 +3,11 @@
 //! Reads a source directory (such as `assets/source/<name>/`) containing
 //! `master.gmesh` or `master.json` plus an optional `cage.gmesh` / `cage.json`,
 //! ensures the low-poly cage has packed UVs, bakes tangent-space normal,
-//! ambient occlusion, and curvature maps via [`crate::bake_maps`], and writes
-//! the game-ready mesh, PNG maps, and `build_report.json` into the output
-//! directory (such as `assets/built/<name>/`).
+//! ambient occlusion, and curvature maps via [`crate::bake_maps`], bakes the
+//! part materials into base colour, ORM, material ID and tint mask maps via
+//! [`crate::material_bake`], and writes the game-ready mesh, PNG maps, the
+//! material legend and `build_report.json` into the output directory (such
+//! as `assets/built/<name>/`).
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -13,7 +15,8 @@ use std::time::Instant;
 use genos_json::{bool as json_bool, encode, float, int, object, string, Value};
 use genos_meshcheck::topology;
 
-use crate::bake_maps::{bake_maps, BakeOptions};
+use crate::bake_maps::BakeOptions;
+use crate::material_bake::{bake_material_maps, write_outputs, MaterialOptions, SlotReport};
 use crate::multires::Level;
 use crate::retopo::RetopoAsk;
 use crate::surface::Projection;
@@ -58,6 +61,8 @@ pub struct BuildRequest {
     pub bake: BakeOptions,
     pub target_faces: Option<u32>,
     pub format: OutputFormat,
+    /// Where recipes are found, and the build-time parameter overrides.
+    pub materials: MaterialOptions,
 }
 
 impl BuildRequest {
@@ -74,6 +79,7 @@ impl BuildRequest {
             },
             target_faces: None,
             format: OutputFormat::Gmesh,
+            materials: MaterialOptions::default(),
         }
     }
 }
@@ -106,6 +112,13 @@ pub struct BuildReport {
     pub ao_png: String,
     pub curvature_png: String,
     pub miss_png: Option<String>,
+    pub albedo_png: String,
+    pub orm_png: String,
+    pub material_id_png: String,
+    pub tint_mask_png: String,
+    pub materials_json: String,
+    pub material_elapsed_ms: u64,
+    pub materials: Vec<SlotReport>,
 }
 
 impl BuildReport {
@@ -121,6 +134,12 @@ impl BuildReport {
             ("normal_png".to_owned(), string(&self.normal_png)),
             ("ao_png".to_owned(), string(&self.ao_png)),
             ("curvature_png".to_owned(), string(&self.curvature_png)),
+            ("albedo_png".to_owned(), string(&self.albedo_png)),
+            ("orm_png".to_owned(), string(&self.orm_png)),
+            ("material_id_png".to_owned(), string(&self.material_id_png)),
+            ("tint_mask_png".to_owned(), string(&self.tint_mask_png)),
+            ("materials_json".to_owned(), string(&self.materials_json)),
+            ("material_elapsed_ms".to_owned(), u64_val(self.material_elapsed_ms)),
         ];
         if let Some(miss) = &self.miss_png {
             bake_fields.push(("miss_png".to_owned(), string(miss)));
@@ -143,6 +162,23 @@ impl BuildReport {
             ("low_manifold", json_bool(self.low_manifold)),
             ("low_boundary_loops", size_val(self.low_boundary_loops)),
             ("bake", Value::Object(bake_fields)),
+            (
+                "materials",
+                genos_json::array(
+                    self.materials
+                        .iter()
+                        .map(|m| {
+                            object([
+                                ("index", int(i64::from(m.index))),
+                                ("name", string(&m.name)),
+                                ("source", string(&m.source)),
+                                ("texels", size_val(m.texels)),
+                                ("mask_channel", m.mask_channel.map_or(Value::Null, |c| string(["r", "g", "b", "a"][c.min(3)]))),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
             ("total_elapsed_ms", u64_val(self.total_elapsed_ms)),
         ])
     }
@@ -187,7 +223,7 @@ pub fn build_game_mesh(req: &BuildRequest) -> Result<BuildOutput, String> {
     let (high, mut low, cage_source) = resolve_high_and_low(req, &master)?;
     ensure_uvs(&mut low)?;
 
-    let baked = bake_maps(&low, &high, &req.bake)?;
+    let (baked, material_maps) = bake_material_maps(&low, &high, &req.bake, &req.materials)?;
 
     std::fs::create_dir_all(&req.out_dir).map_err(|e| {
         format!(
@@ -210,6 +246,8 @@ pub fn build_game_mesh(req: &BuildRequest) -> Result<BuildOutput, String> {
     } else {
         None
     };
+
+    let material_files = write_outputs(&req.out_dir, &name, &material_maps)?;
 
     let mesh_path = req
         .out_dir
@@ -247,6 +285,13 @@ pub fn build_game_mesh(req: &BuildRequest) -> Result<BuildOutput, String> {
         ao_png: ao_path.display().to_string(),
         curvature_png: curv_path.display().to_string(),
         miss_png,
+        albedo_png: material_files.albedo.display().to_string(),
+        orm_png: material_files.orm.display().to_string(),
+        material_id_png: material_files.material_id.display().to_string(),
+        tint_mask_png: material_files.tint_mask.display().to_string(),
+        materials_json: material_files.legend.display().to_string(),
+        material_elapsed_ms: material_maps.elapsed_ms,
+        materials: material_maps.slots,
     };
 
     let report_json = encode(&report.to_json());

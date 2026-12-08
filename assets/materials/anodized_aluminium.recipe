@@ -1,0 +1,19 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Black hard-anodised aluminium for receivers, rails and scope bodies. The dyed oxide reads as a dark metal; wear cuts through to bright bare aluminium.",
+  "base_color": [0.04, 0.04, 0.045],
+  "roughness": 0.45,
+  "metallic": 1,
+  "pattern": "brushed_metal",
+  "wear_color": [0.91, 0.92, 0.92],
+  "wear_roughness": 0.3,
+  "wear_metallic": 1,
+  "dirt_color": [0.06, 0.05, 0.04],
+  "tintable": true,
+  "params": [
+    { "name": "wear", "default": 0.25, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.2, "min": 0, "max": 1 },
+    { "name": "pattern_strength", "default": 0.2, "min": 0, "max": 1 }
+  ]
+}

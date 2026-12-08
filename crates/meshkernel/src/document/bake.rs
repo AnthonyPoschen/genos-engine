@@ -43,6 +43,8 @@ const BUILD_FIELDS: &[&str] = &[
     "format",
     "miss_map",
     "load_result",
+    "materials",
+    "params",
 ];
 
 pub(super) fn run(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
@@ -240,6 +242,7 @@ fn build_game_mesh_command(mesh: &mut Mesh, command: &Value) -> Result<Value, St
         },
         target_faces,
         format,
+        materials: material_options(command)?,
     };
 
     let built = build_game_mesh(&req)?;
@@ -247,6 +250,27 @@ fn build_game_mesh_command(mesh: &mut Mesh, command: &Value) -> Result<Value, St
         *mesh = built.low_mesh;
     }
     Ok(built.report.to_json())
+}
+
+/// `materials` (the folder) and `params` (`{"<material>.<parameter>": value}`).
+fn material_options(command: &Value) -> Result<crate::material_bake::MaterialOptions, String> {
+    let mut opts = crate::material_bake::MaterialOptions::default();
+    if let Some(dir) = command.get("materials").filter(|v| !v.is_null()) {
+        dir.as_str().ok_or("materials is a folder path")?.clone_into(&mut opts.materials_dir);
+    }
+    if let Some(params) = command.get("params").filter(|v| !v.is_null()) {
+        let Value::Object(pairs) = params else {
+            return Err("params is {\"<material>.<parameter>\": a number or [r, g, b]}".into());
+        };
+        for (name, value) in pairs {
+            let text = match value.as_array() {
+                Some(list) => list.iter().map(|v| v.as_f64().map(|f| f.to_string()).ok_or_else(|| format!("params {name}: numbers"))).collect::<Result<Vec<_>, _>>()?.join(","),
+                None => value.as_f64().ok_or_else(|| format!("params {name}: a number or [r, g, b]"))?.to_string(),
+            };
+            opts.params.push(crate::material_bake::MaterialOptions::parse_param(&format!("{name}={text}")).map_err(|e| format!("params {e}"))?);
+        }
+    }
+    Ok(opts)
 }
 
 fn opt_number(command: &Value, key: &str) -> Result<Option<f64>, String> {

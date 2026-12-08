@@ -23,7 +23,8 @@ An agent or a person can see, for each asset, the assets it uses and the assets 
   - `key.rs`: the asset key and the `"key"` field of a JSON document.
   - `registry.rs`: `asset-registry.jsonl`, `sync` (add, change, move by key or content, lost, prune), `content_hash` (a Git LFS pointer hashes as its object), `timestamp`.
   - `reference.rs`: `AssetRef` (path and key) and `Edge` (a reference with its field and the kinds it takes).
-  - `extract.rs`: the reference function per kind: mesh document, skeleton, clip set, scene, script (weak), text material, glTF.
+  - `extract.rs`: the reference function per kind: mesh document (with its part materials), skeleton, clip set, scene, script (weak), text material, material recipe (no references; it must parse), glTF.
+  - `recipe.rs`: `Recipe` (the `.recipe` material recipe) and `MaterialRef` (a part material: a name or a reference). See [material recipes](material-recipes.md).
   - `index.rs`: `Index::build`, `resolve`, `uses`, `used_by`, `reach`, `check`, `actions`, `ensure_key`, `sync`, `forget`, `fix`.
   - `anim.rs`: `Skeleton`, `ClipSet`, `ClipInfo`, `Action`, `Variant`, `ClipSource`, `resolve`, `clip_layer`, `pick`.
   - `report.rs`: the JSON replies and text lines the MCP commands and the CLI share.
@@ -39,7 +40,8 @@ An agent or a person can see, for each asset, the assets it uses and the assets 
 |---|---|
 | `.skeleton` (`genos-skeleton`) | `key`, `bones` [`name`, `parent`, `position`, `tail`] |
 | `.clips` (`genos-clip-set`) | `key`, `skeleton`, `clips` [`name`, `duration`, `tracks` [`bone`, `keys`]], `actions` [`name`, `mode`, `variants` [`name`, `clip`, `from`, `weight`, `tags`]] |
-| mesh document `.json` (`genos-mesh-document`) | top level: `key`, `skeleton`, `clip_sets`, `actions` (as in a clip set; `clip` names an own clip); `mesh.texture`: a reference or a path; `mesh.slots` [`name`, `order`, `optional`, `default`, `options` [`name`, `parts` \| `mesh` \| `material`, `clip_sets`]] |
+| mesh document `.json` (`genos-mesh-document`) | top level: `key`, `skeleton`, `clip_sets`, `actions` (as in a clip set; `clip` names an own clip); `mesh.texture`: a reference or a path; `mesh.slots` [`name`, `order`, `optional`, `default`, `options` [`name`, `parts` \| `mesh` \| `material`, `clip_sets`]]; `mesh.parts[*].material`: a material name (not a reference) or a reference to a `.recipe` file (field `parts[<name>].material`) |
+| `.recipe` (`genos-material-recipe`) | `key`, `base_color`, `roughness`, `metallic`, `pattern`, `wear_color`, `wear_roughness`, `wear_metallic`, `dirt_color`, `camo`, `tintable`, `params` [`name`, `default`, `min`, `max`]; no references |
 | `asset-registry.jsonl` | line 1 `{"format":"genos-asset-registry","version":1}`; then one line per asset under `assets/` and `debug/scenes/`, sorted by path: `key`, `path`, `sha256`, `bytes`, `created`, `updated` |
 
 A reference in JSON is `{"path", "key"}`. A plain string is a path with no key.

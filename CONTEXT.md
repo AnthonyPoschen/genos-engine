@@ -340,6 +340,34 @@ _Avoid_: Animation, move
 A named place on a mesh with one or more options. One option is active. An optional slot can have none. A material slot in `genos-meshasset` is a different thing: a material binding.
 _Avoid_: Socket, attachment point
 
+**Material recipe**:
+A `.recipe` document (`genos-material-recipe`): a base colour, roughness and metallic, a detail pattern, and material parameters. The mesh build turns it into baked maps. It is not the line-based `.material` file.
+_Avoid_: Shader, smart material, material graph
+
+**Material parameter**:
+A named value of a material recipe with a default and a range, for example `wear` or `tint`. A build can override it.
+_Avoid_: Uniform, property
+
+**Part material**:
+The material a mesh part names: a material name that the build finds in the materials folder, or an asset reference to a material recipe. Child parts without one take their parent's.
+_Avoid_: Material slot (that is the `genos-meshasset` binding)
+
+**Detail pattern**:
+The procedural fine surface of a material recipe, for example fabric weave or knurling, with a period in metres.
+_Avoid_: Detail texture, noise
+
+**Material ID map**:
+A baked image with one flat colour per material. Each texel shows one material.
+_Avoid_: ID mask, colour ID
+
+**ORM map**:
+One baked image: R ambient occlusion, G roughness, B metallic.
+_Avoid_: Packed map, mask map
+
+**Tint mask**:
+A baked RGBA image. Each channel covers one tintable material, so a game can multiply that region by a tint colour without a new bake.
+_Avoid_: Colour mask, dye mask
+
 **Byte source**:
 The supplier of bytes for one load. A file path and a memory block are byte sources.
 _Avoid_: Stream, backend
