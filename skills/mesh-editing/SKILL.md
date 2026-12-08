@@ -351,6 +351,7 @@ Measured on the soldier master (207k faces, plus a sphere, `multires_add` levels
 - `save` to `.gmesh` takes about 1.5 s for a 736 MB file, with no extra memory.
 - Under a live mirror (turned on before `multires_add`), a stroke takes 0.09 s on average and at most about 0.5 s, and its undo is exact. 200 mirrored strokes keep the peak at 6.6 GiB.
 - A `select` takes about 3 s at 5 million faces (it walks every vertex and face) and copies nothing.
+- The first dab that lands far from the surface (a stroke off a thin limb or a finger) builds a triangle BVH of the whole level: about 3 to 6 s and 1.6 GiB more at 5 million faces, once. The soldier master never did this; the test mannequin (`--master assets/test/meshes/test_mannequin.json --subdivide 1`, the check since the soldier was removed) does it once per run. Its other strokes average 0.135 s (mirrored 0.073 s) and stay under 0.33 s, peak 6.4 GiB.
 
 Rules at this size:
 
@@ -558,6 +559,8 @@ For a humanoid character, load the `humanoid` skill first: its [MESH.md](../huma
 ## No scripts that build the model
 
 Every edit is a live tool call that you chose after looking at the previous result. Don't write a program that emits the mesh or a long precomputed command list for a figure. Small shell helpers are allowed: a curl wrapper, a server restart, a scorer that prints one line. Replaying a recorded session is allowed too. Whatever a session learned goes into the skills and the tools, not into a script.
+
+The one exception is an engine test fixture, which is not art: `crates/meshkernel/examples/test_fixtures.rs` builds the test mannequin, rifle and pistol in `assets/test/meshes/` with kernel commands, so a test input can be built again the same way. Do not build game art that way.
 
 ## End the session
 

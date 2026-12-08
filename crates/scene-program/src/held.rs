@@ -289,11 +289,11 @@ pub(crate) mod tests {
         crate::mesh_documents::run(None, tool, &json::parse(args).expect("json")).expect("ours")
     }
 
-    /// The soldier open as `name`, holding the real rifle and pistol documents.
+    /// The mannequin open as `name`, holding the test rifle and pistol documents.
     /// `None` in a clone without the LFS bytes.
-    pub(crate) fn soldier(name: &str) -> Option<()> {
+    pub(crate) fn mannequin(name: &str) -> Option<()> {
         let root = genos_scene_lib::repo_root();
-        let file = root.join("assets/meshes/soldier.json");
+        let file = root.join("assets/test/meshes/test_mannequin.json");
         if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
             return None;
         }
@@ -335,24 +335,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_held_rifle_is_drawn_on_the_hand_and_follows_it_while_the_soldier_walks_and_aims() {
+    fn the_held_rifle_is_drawn_on_the_hand_and_follows_it_while_the_mannequin_walks_and_aims() {
         let name = "held-follow";
-        if soldier(name).is_none() {
+        if mannequin(name).is_none() {
             return;
         }
         let snapshot = view_snapshot(name).expect("snapshot");
         let held = snapshot.checks.iter().find(|c| c.name == "held").expect("a held check");
         assert!(held.ok, "{}", held.detail);
-        let faces = snapshot.part_faces.get("weapon/m4_rifle").expect("the rifle's faces");
-        let pistol = snapshot.part_faces.get("weapon/pistol").expect("the pistol's faces");
+        let faces = snapshot.part_faces.get("weapon/test_rifle").expect("the rifle's faces");
+        let pistol = snapshot.part_faces.get("weapon/test_pistol").expect("the pistol's faces");
         assert!(faces.len() > 300 && !pistol.is_empty(), "both weapons are drawn, each its option's part");
         let slot = snapshot.slots.iter().find(|s| s.name == "weapon").expect("weapon slot");
-        assert_eq!(slot.parts_of("m4_rifle"), ["weapon/m4_rifle".to_owned()]);
+        assert_eq!(slot.parts_of("test_rifle"), ["weapon/test_rifle".to_owned()]);
         let weapon = snapshot.bones.iter().position(|b| b.name == "weapon").expect("weapon bone");
         let corner = snapshot.faces[usize::try_from(faces[0]).expect("index")][0];
         let (joints, weights) = snapshot.skin_influences[usize::try_from(corner).expect("index")];
         assert_eq!((usize::from(joints[0]), weights[0]), (weapon, 1.0), "the rifle is skinned whole to the weapon bone");
-        // The rifle's grip in the rest pose: the soldier's weapon socket.
+        // The rifle's grip in the rest pose: the mannequin's weapon socket.
         let grip = [-0.62259, 0.92494, 0.04306];
         let mut spread: Vec<f32> = Vec::new();
         let walk = [("speed", 1.4), ("aiming", 0.0), ("firing", 0.0), ("aim_pitch", 0.0), ("aim_yaw", 0.0)];
@@ -375,7 +375,7 @@ pub(crate) mod tests {
     #[test]
     fn the_left_hand_reaches_the_held_rifle_foregrip_and_the_pistol_changes_the_grip_and_the_target() {
         let name = "held-swap";
-        if soldier(name).is_none() {
+        if mannequin(name).is_none() {
             return;
         }
         let aim = [("speed", 1.4), ("aiming", 1.0), ("aim_pitch", 10.0), ("hold", 1.0), ("grip", 1.0)];
@@ -383,12 +383,12 @@ pub(crate) mod tests {
         assert!(ik_miss(&state) < 1e-3, "the left wrist is on the rifle's foregrip: {state:?}");
         let character = {
             let native = crate::mesh_documents::tools::NATIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            native.as_ref().expect("store").value(name).expect("soldier").clone()
+            native.as_ref().expect("store").value(name).expect("mannequin").clone()
         };
         let (held, problems) = held_meshes(&character, &genos_scene_lib::repo_root());
         assert!(problems.is_empty(), "{problems:?}");
         let weapon = rifle.bones.iter().position(|b| b.name == "weapon").expect("weapon bone");
-        let one = held.iter().find(|h| h.option == "m4_rifle").expect("the rifle");
+        let one = held.iter().find(|h| h.option == "test_rifle").expect("the rifle");
         let fore = one.mesh.links.sockets.iter().find(|s| s.name == "foregrip_l").expect("a foregrip");
         let at = one.rest().point(vec3(fore.position));
         let target = skin(&rifle, weapon, [at.x, at.y, at.z]);
@@ -408,7 +408,7 @@ pub(crate) mod tests {
         let (barrel_dir, pointing) = (along(breech, tip), along(bone.head, bone.tail.expect("tail")));
         let off = (barrel_dir[0] * pointing[0] + barrel_dir[1] * pointing[1] + barrel_dir[2] * pointing[2]).clamp(-1.0, 1.0).acos().to_degrees();
         assert!(off < 5.0, "the rifle's bore is {off} degrees off the weapon bone's aim");
-        view_wear(name, "weapon", "pistol").expect("wear the pistol");
+        view_wear(name, "weapon", "test_pistol").expect("wear the pistol");
         let (pistol, state) = posed(name, &aim, 1.1);
         assert!(ik_miss(&state) < 1e-3, "the left wrist is on the pistol's foregrip: {state:?}");
         let moved = gap(head(&rifle, "hand_l"), head(&pistol, "hand_l"));

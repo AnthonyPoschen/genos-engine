@@ -79,7 +79,7 @@ fn every_library_recipe_parses_and_only_the_metals_are_metal() {
             metals.push(name.as_str());
         }
     }
-    assert_eq!(metals, ["anodized_aluminium", "brass"]);
+    assert_eq!(metals, ["test_metal"]);
 }
 
 const LAYERED: &str = r#"{
@@ -148,4 +148,19 @@ fn a_part_material_reference_is_listed_as_uses_and_used_by() {
     let fields: Vec<String> = index.uses("assets/meshes/rifle.json", 1, false).expect("uses").into_iter().map(|l| l.field).collect();
     assert_eq!(fields, vec!["parts[stock].material".to_owned()], "a material name is not a file reference");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_test_recipes_parse_and_their_metals_are_the_metals() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test/materials");
+    let mut metals = Vec::new();
+    for name in ["test_coated", "test_dielectric", "test_metal", "test_tintable"] {
+        let text = std::fs::read_to_string(dir.join(format!("{name}.recipe"))).expect("a test recipe");
+        let recipe = Recipe::parse(&text).map_err(|e| format!("{name}: {e}")).expect("a test recipe parses");
+        recipe.values(&[]).map_err(|e| format!("{name}: {e}")).expect("its defaults are in range");
+        if recipe.metallic > 0.5 {
+            metals.push(name);
+        }
+    }
+    assert_eq!(metals, ["test_metal"]);
 }

@@ -1,6 +1,6 @@
 # Asset references
 
-Status: built ([ADR 0047](../adr/0047-asset-references-are-paths-with-a-key-fallback.md), proposed). The index, the checks, the CLI, the MCP commands, the Inspector rows, the mesh document's references and slot options, and action resolution are in. The soldier still holds its own bones and clips (Limits).
+Status: built ([ADR 0047](../adr/0047-asset-references-are-paths-with-a-key-fallback.md), proposed). The index, the checks, the CLI, the MCP commands, the Inspector rows, the mesh document's references and slot options, and action resolution are in. The production characters and their skeleton, clip sets and recipes are being rebuilt from a clean slate; the test fixtures in `assets/test/` exercise every reference kind (a mesh document with a skeleton, an animator, clip sets, slot options with clip sets, and recipe references).
 
 ## Goal
 
@@ -92,7 +92,7 @@ Tunables: `depth` and `weak` on `editor_asset_refs`; `notes` on `editor_asset_ch
 
 ## Limits
 
-- The soldier (`assets/meshes/soldier.json`) still holds its 21 bones and 11 clips. Moving them into a shared skeleton and a clip set rewrites a 135 MB Git LFS object, so it is its own change.
+- Engine test fixtures live under `assets/test/` (see [assets](../engine/assets.md)). The index lists and checks them like any asset, so `editor_asset_list` shows them; their names start with `test_` so a person does not take them for game art.
 - The runtime does not play a clip set yet. `crates/scene` animation reads glTF skins; `editor_asset_actions` is the resolution a later runtime change plays.
 - A binary mesh document (`.gmesh`) is listed and registered, and its key is on its registry line, but its references are not read: the index would need the binary decoder, which lives in `genos-meshkernel`. Its slots and references round-trip through the binary format (version 2).
 - The mesh viewer draws part options only. A mesh or material option is listed in the slot drawer and not drawn.
