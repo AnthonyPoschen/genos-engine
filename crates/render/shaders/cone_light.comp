@@ -47,6 +47,9 @@ const float CONE_CARRIED_BEFORE = 2.0;
 const float CONE_WORLD_NEAR_PAD = 2.0;
 const uint CONE_CARRIED_FRAME = 0x1fffffffu;
 const uint CONE_CARRIED_FULL = 0x20000000u;
+// The lift off the face and off the probe's surface of the world-layer
+// sight ray (metres), so a ray along a shared floor does not graze it.
+const float CONE_WORLD_SIGHT_LIFT = 0.05;
 // Last frame's irradiance at a voxel of `level` whose seat is `seat`,
 // facing `n`: from the cascade-0 probe whose cell holds the seat at the
 // level nearest the voxel's that has one (pixels put probes at one level a
@@ -118,8 +121,27 @@ bool carried_at_lod(int lod, int level, vec3 seat, int face, vec3 n, vec3 eye, b
         if (k >= 0 && abs(off) > nearest) {
             continue;
         }
-        bool sees = !cone_sight_light_on() || (k < 0 && off <= near_plane && dot(diff, diff) <= near_3d * near_3d);
-        if (!sees) {
+        bool world_probe = cone_world_layer_on() && cone_clip_stable_on();
+        bool sees = !cone_sight_light_on() || (!world_probe && k < 0 && off <= near_plane && dot(diff, diff) <= near_3d * near_3d);
+        if (!sees && world_probe) {
+            // A world probe's cell can straddle a wall (a 4 m cell holds both
+            // rooms of a 0.4 m wall): its seat is the mean of both rooms'
+            // surfaces, and the field's march cannot see a wall that thin at
+            // that size. The face takes it only where the scene's own
+            // geometry lets it see the probe (Anthony, 9 Dec 2026: the lamp
+            // past the room's wall lit the boxes through it).
+            vec3 probe_way = cone_word3(cone_probe(0, found) + 16u);
+            vec3 from_ = seat + n * CONE_WORLD_SIGHT_LIFT;
+            vec3 to_ = to + probe_way * CONE_WORLD_SIGHT_LIFT;
+            vec3 span = to_ - from_;
+            float len = length(span);
+            sees = len <= CONE_WORLD_SIGHT_LIFT;
+            if (!sees) {
+                SceneHit hit;
+                float tmin = max(CONE_WORLD_SIGHT_LIFT * CONE_HALF, 2.0 * mf_skin() + CONE_WORLD_SIGHT_LIFT * 0.2);
+                sees = !trace_ray(from_, span / len, tmin, len, hit);
+            }
+        } else if (!sees) {
             cone_horizon_on = true;
             cone_horizon_n = n;
             sees = cone_passing(seat, to) > CONE_HALF;
