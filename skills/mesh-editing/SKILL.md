@@ -349,12 +349,17 @@ Measured on the soldier master (207k faces, plus a sphere, `multires_add` levels
 - A `brush_stroke` (radius 0.03, 3 path points) takes 0.07 s on average. Its time follows the vertices under the brush, not the mesh size: about 1 µs per vertex per dab. The slowest strokes in dense regions (the face, the hands) move about 400k vertex-dabs and take about 0.45 s. Use a smaller radius there.
 - Undo of a stroke takes about 0.01 s and is exact. The undo step keeps only the vertices the stroke moved.
 - `save` to `.gmesh` takes about 1.5 s for a 736 MB file, with no extra memory.
+- Under a live mirror (turned on before `multires_add`), a stroke takes 0.09 s on average and at most about 0.5 s, and its undo is exact. 200 mirrored strokes keep the peak at 6.6 GiB.
+- A `select` takes about 3 s at 5 million faces (it walks every vertex and face) and copies nothing.
 
 Rules at this size:
 
 - Keep the sculpt level at about 5 million faces. Memory is about 1.3 to 1.5 GiB per million faces.
-- Only `brush_stroke` (without `refine`), `save`, `multires_info` and `mesh_settings` are light edits. Every other edit (a `select`, a move, a smooth over a selection) copies the whole document for its undo step: about 3.4 GiB and a few seconds at 5 million faces. Batch those edits, and do them on the low level (`multires_level low`) when you can.
-- A group lock (`active_groups`), a live mirror or a `within` scope makes a stroke a whole-copy edit too. Use `mirror` on the stroke instead of a live mirror while you sculpt a dense level.
+- Light edits keep only what they change: `brush_stroke` without `refine` (also under a group lock, a mirrored group, a live mirror or `within`), `select`, `select_mode`, `selection_save`, `selection_load`, `save`, `multires_info` and `mesh_settings`. Sculpt with a live mirror or a group lock freely.
+- Every other edit copies the whole document for its undo step: about 3.4 GiB and a few seconds at 5 million faces. These are a stroke with `refine`, the other selection commands (`select_skin`, `select_outline`, `select_outline_loop`, `select_loop_profile`, `select_smooth_curve`, `region_set`), every edit of the selected vertices (`select_move`, `select_smooth` and the rest), every topology edit, `group` edits, `multires_add` and `multires_level`. Batch those, and do them on the low level (`multires_level low`) when you can.
+- Turn the live mirror on before `multires_add`, on the low mesh. The sculpt level then is the exact mirror on both halves. The reply says `live_mirror: snapped` when the ids stay, or `rebuilt` when the halves did not match one to one (overlapping or duplicate vertices) and the derived half was made again. `group op live_mirror` on a dense level is a whole-copy edit, and its copy stays in the undo history.
+- The live mirror clips a stroke at the plane: a kept vertex does not reach or cross the plane, and a seam vertex stays on it (the reply's `live_mirror_clipped` counts them). Other edits under the live mirror still weld and split at the plane. If a reply says `live_mirror_rebuilt: true`, two vertices share a mirrored position; that stroke copied the whole document.
+- On a mirrored group (`group op mirror`), each stroke still finds the partners over every vertex (`mirror_partners`). Use the live mirror on a dense level.
 - `lock` and `only` on a stroke walk every vertex once. Paint a mask instead.
 - Keep stroke paths on or near the surface. A dab far off the surface searches outward for the nearest face, and its cost grows with the distance.
 

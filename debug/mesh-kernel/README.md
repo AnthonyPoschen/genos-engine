@@ -10,8 +10,11 @@ It drives one native document through the `Documents` store, as an agent does ov
 4. Run seeded brush strokes (`--strokes`, `--kinds`, `--radius`).
 5. Undo some of them (`--undo`). Check that the vertices are the same bits as after the stroke that the undos went back to.
 6. Save a `.gmesh` and its history file.
+7. Select by sphere on the sculpt level (`--selects`), set and add in turn, then `selection_save`.
+8. Close the document. Open the master again, add the sphere, turn on a live mirror on x (keep +x), and add the sculpt level under it (`mirror_setup`, `mirror_multires`).
+9. Run seeded strokes that start on the kept side (`--mirror-strokes`), and undo some (`--mirror-undo`). Check the bits as in step 5. A stroke whose reply says `live_mirror_rebuilt: true` kept the whole document; the first five are printed and `mirror_rebuilt` counts them.
 
-Each phase reports its wall time and its peak resident memory (`VmHWM`). The benchmark resets the peak between phases. Each stroke reports its wall time, the CPU time of the thread that runs it (`/proc/thread-self/schedstat`; a large dab also uses helper threads, which this leaves out), and the vertices it moved over all its dabs (`stroke_touched`). A stroke's cost follows that count. On a shared machine the CPU time is the steadier figure. It writes `metrics.json` under `./genos-debug/mesh-scale/`. `--out <dir>` changes that directory. The saved file is removed unless `--keep` is given. `--gate` exits 1 when a stroke is slower than `--gate-stroke-s`, a phase peaks over `--gate-peak-gb`, or the undo is not exact.
+Each phase reports its wall time and its peak resident memory (`VmHWM`). The benchmark resets the peak between phases. Each stroke reports its wall time, the CPU time of the thread that runs it (`/proc/thread-self/schedstat`; a large dab also uses helper threads, which this leaves out), and the vertices it moved over all its dabs (`stroke_touched`). A stroke's cost follows that count. On a shared machine the CPU time is the steadier figure. It writes `metrics.json` under `./genos-debug/mesh-scale/`. `--out <dir>` changes that directory. The saved file is removed unless `--keep` is given. `--gate` exits 1 when a stroke (plain or mirrored) is slower than `--gate-stroke-s`, a phase peaks over `--gate-peak-gb`, or an undo is not exact.
 
 The soldier check (5 million faces):
 

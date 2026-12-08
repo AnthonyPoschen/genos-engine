@@ -123,7 +123,7 @@ fn parts_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     Ok(())
 }
 
-fn selection_value(s: &Selection) -> Value {
+pub(crate) fn selection_value(s: &Selection) -> Value {
     let mode = match s.mode {
         Mode::Vertex => "vertex",
         Mode::Edge => "edge",
@@ -137,7 +137,7 @@ fn selection_value(s: &Selection) -> Value {
     ])
 }
 
-fn selection_from(s: &Value) -> Result<Selection, String> {
+pub(crate) fn selection_from(s: &Value) -> Result<Selection, String> {
     Ok(Selection {
         mode: match text(s, "mode")?.as_str() {
             "vertex" => Mode::Vertex,
@@ -180,6 +180,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
         settings: _, // a session value; not saved
         sculpt_index: _, // rebuilt on demand; not saved
         record: _, // only while the store records an edit
+        live_pairs: _, // rebuilt on demand; not saved
         next_vertex,
         next_face,
     } = mesh;

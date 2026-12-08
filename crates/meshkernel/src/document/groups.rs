@@ -219,7 +219,7 @@ pub(super) fn run_group(mesh: &mut Mesh, command: &Value) -> Result<Value, Strin
                 keep_positive: command.get("keep").and_then(Value::as_str).unwrap_or("+") != "-",
                 weld: number(command, "weld", 1e-4)?,
             };
-            mesh.symmetrize(live.axis, live.keep_positive, live.weld)?;
+            mesh.rebuild_live_mirror(live)?;
             mesh.live_mirror = Some(live);
             mesh.prune_selection();
             mesh.prune_groups();

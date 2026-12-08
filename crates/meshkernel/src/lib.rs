@@ -185,6 +185,8 @@ pub struct Mesh {
     pub(crate) sculpt_index: sculpt_index::IndexCache,
     /// What a light edit changes, while the document store records one.
     pub(crate) record: record::Recorder,
+    /// The live mirror's kept-to-image pairs, kept between strokes.
+    pub(crate) live_pairs: group_mirror::LivePairs,
     next_vertex: u64,
     next_face: u64,
 }
@@ -257,6 +259,7 @@ impl Mesh {
             settings: settings::MeshSettings::default(),
             sculpt_index: sculpt_index::IndexCache::default(),
             record: record::Recorder::default(),
+            live_pairs: group_mirror::LivePairs::default(),
             slots: BTreeMap::new(),
             references: BTreeMap::new(),
             multires: None,

@@ -211,6 +211,12 @@ impl Mesh {
     /// # Errors
     /// `axis` is not 0, 1 or 2, or `weld_distance` is negative.
     pub fn mirror(&mut self, axis: usize, weld_distance: f64) -> Result<Change, String> {
+        self.mirror_with_images(axis, weld_distance).map(|(change, _)| change)
+    }
+
+    /// [`Mesh::mirror`], and each vertex's image: its copy, or itself when
+    /// it is on the plane.
+    pub(crate) fn mirror_with_images(&mut self, axis: usize, weld_distance: f64) -> Result<(Change, BTreeMap<u64, u64>), String> {
         if axis > 2 {
             return Err("the axis is 0 (x), 1 (y) or 2 (z)".into());
         }
@@ -247,7 +253,7 @@ impl Mesh {
             }
             change.added_faces.push(new);
         }
-        Ok(change)
+        Ok((change, image))
     }
 
     fn chosen_faces(&self, faces: &[u64]) -> Result<BTreeSet<u64>, String> {
