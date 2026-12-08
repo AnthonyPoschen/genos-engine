@@ -16,6 +16,7 @@ pub mod bake_maps;
 pub mod binary;
 pub mod build_asset;
 pub mod material_bake;
+pub mod edge_field;
 mod bevel;
 pub(crate) mod bvh;
 pub mod clip;

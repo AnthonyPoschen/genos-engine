@@ -68,14 +68,14 @@ fn swatches(names: &[String], edge: f64) -> Result<Mesh, String> {
     let mut x = 0.0;
     for name in names {
         let mut one = primitives::cuboid([edge, edge, edge])?;
-        let creases: Vec<([u64; 2], f64)> = one.model.faces.values().flat_map(|f| (0..f.len()).map(|i| ([f[i], f[(i + 1) % f.len()]], 1.5)).collect::<Vec<_>>()).collect();
+        let creases: Vec<([u64; 2], f64)> = one.model.faces.values().flat_map(|f| (0..f.len()).map(|i| ([f[i], f[(i + 1) % f.len()]], 2.5)).collect::<Vec<_>>()).collect();
         one.subdivide(3, &creases)?;
         let all: Vec<u64> = one.model.vertices.keys().copied().collect();
         one.translate_vertices(&all, [x, 0.0, 0.0])?;
         let change = mesh.append(&one);
         mesh.add_part(name, None, &change.added_vertices, &[])?;
         mesh.set_part_material(name, Some(MaterialRef::Name(name.clone())))?;
-        x += edge * 1.5;
+        x += edge * 2.0;
     }
     Ok(mesh)
 }
@@ -104,7 +104,9 @@ fn run() -> Result<(), String> {
         out_dir: args.out.join("built"),
         name: Some("swatches".to_owned()),
         cage_path: None,
-        bake: BakeOptions { size: args.size, ..BakeOptions::default() },
+        // AO reaches half a box: the next box is a box away, so it does not
+        // shade this one (the default radius is a quarter of the whole row).
+        bake: BakeOptions { size: args.size, ao_radius: Some(args.edge * 0.5), ..BakeOptions::default() },
         target_faces: None,
         format: OutputFormat::Json,
         materials: MaterialOptions {

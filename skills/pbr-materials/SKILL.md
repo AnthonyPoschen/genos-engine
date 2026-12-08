@@ -32,7 +32,8 @@ The starter library is in `assets/materials/`:
 |---|---|
 | `multicam_fabric` | Uniform, plate carrier and pouch fabric (camo blotches, weave). Tintable. |
 | `nylon_webbing` | Straps, MOLLE rows, slings. Tintable. |
-| `polymer_black` | Grips, stocks, handguards, magazines. Tintable. |
+| `polymer_black` | Grips, stocks, handguards, magazines. Tintable, but a tint on black stays near black. |
+| `polymer_tan` | Coloured polymer furniture. Light grey base meant for tinting: the colour is 0.55 × `tint`. Default tint is flat dark earth. |
 | `anodized_aluminium` | Receivers, rails, scope bodies. Metal. Tintable. |
 | `parkerized_steel` | Barrels, bolts, pins. Matte coating; wear shows bare metal. |
 | `rubber` | Butt pads, soles, eyecups. |
@@ -50,7 +51,7 @@ Every recipe has these material parameters. A recipe can change a default or nar
 | Parameter | Range | Does |
 |---|---|---|
 | `tint` | `[r, g, b]`, each 0 to 1 | Multiplies the base colour at build time. |
-| `wear` | 0 to 1 | Edge wear on convex edges. 0 is none. |
+| `wear` | 0 to 1 | Edge wear on convex edges of the high mesh, broken up by chip noise. Flat faces stay clean. Over 0.5 it adds some patches on open faces. 0 is none. |
 | `dirt` | 0 to 1 | Dirt in cavities and low AO. 0 is none. |
 | `roughness_variation` | 0 to 1 | How much the pattern moves the roughness. |
 | `pattern_scale` | metres | The period of the detail pattern. |
@@ -91,6 +92,8 @@ Checks after a build:
 2. Metallic (ORM blue) is bright only on metal parts. If a fabric part is bright blue, its part has a metal material.
 3. `default` with many texels means faces with no material and no part colour. Assign them.
 4. A pattern finer than two texels fades out. To see it, raise `--size` or raise `pattern_scale`.
+5. Metallic (ORM blue) is 0 or 255, except one texel at a wear line. A wide grey band in it is a bug.
+6. Edge wear needs real edges on the high mesh. A smooth sculpt or an edge rounded wider than about 3 mm shows little wear at the default; raise `wear`. Wear lengths are metres.
 
 `--size 4096` works. A 4096 bake of ten swatch boxes took 12.5 s and 2.6 GB peak memory (8 threads). Run it under `systemd-run --user --wait -q -p MemoryMax=8G`.
 
@@ -103,7 +106,7 @@ A game recolours a tintable material without a new bake:
 ```
 
 - `tints[c]` goes with mask channel `c` (R, G, B, A). The legend's `mask_channel` says which material has which channel.
-- A tint multiplies the baked colour. White changes nothing. A tint cannot make a dark material light.
+- A tint multiplies the baked colour. White changes nothing. A tint cannot make a dark material light. For coloured furniture use `polymer_tan`, not `polymer_black`.
 - Only the first four recipes with `tintable: true` get a channel. Worn edges are out of the mask, so the tint does not cover bare metal.
 - The tint applies when the colour image loads. There is no per-instance GPU tint yet.
 

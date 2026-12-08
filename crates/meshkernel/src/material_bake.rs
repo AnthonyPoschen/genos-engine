@@ -2,10 +2,11 @@
 //!
 //! The high-to-low bake ([`crate::bake_maps`]) casts one ray per texel. With
 //! part materials it also records the material index of the face each ray
-//! hits. This module turns those indices, the material recipes
-//! (`genos_assets::recipe`) and the baked AO and curvature into a base colour
-//! map, a packed ORM map (R occlusion, G roughness, B metallic), a material
-//! ID map and an RGBA tint mask. A texel shows one material; padding copies
+//! hits and the point it hit. This module turns those, the material recipes
+//! (`genos_assets::recipe`), the baked AO and the turning of the high
+//! surface near each point ([`crate::edge_field`]) into a base colour map, a
+//! packed ORM map (R occlusion, G roughness, B metallic), a material ID map
+//! and an RGBA tint mask. A texel shows one material; padding copies
 //! the nearest covered texel and never blends two materials. The record is
 //! `docs/systems/material-recipes.md`.
 
@@ -17,6 +18,7 @@ use genos_assets::recipe::{MaterialRef, ParamValue, Pattern, Recipe, Values};
 use genos_json::{array, bool as json_bool, int, object, string, Value};
 
 use crate::bake_maps::{bake_internal, to_u8, usize_to_f64, BakeOptions, BakeResult, FaceMaterials, LowSample, NO_MATERIAL};
+use crate::edge_field::EdgeField;
 use crate::vec3::V3;
 use crate::Mesh;
 
@@ -26,6 +28,27 @@ pub const MASK_CHANNELS: usize = 4;
 const CHIP_M: f64 = 0.006;
 /// The size of a dirt and roughness blotch, in metres.
 const MOTTLE_M: f64 = 0.02;
+/// The wear ball radius at wear 0 and the growth to wear 1, in metres: wear
+/// `w` reads the surface's turning in a ball of `WEAR_REACH_M + w * WEAR_GROW_M`.
+const WEAR_REACH_M: f64 = 0.0005;
+const WEAR_GROW_M: f64 = 0.0055;
+/// How many times wider the ball is that tells an edge from an even curve.
+const WEAR_WIDE: f64 = 3.0;
+/// The least wear ball radius, in texels, so a coarse bake still draws an edge.
+const WEAR_REACH_TEXELS: f64 = 2.0;
+/// The convex turning (radians) inside the wear ball where bare edge starts,
+/// at wear 0, and how much wear 1 lowers it. A sharp 90 degree edge turns
+/// pi / 2: at the default wear only the chips where the noise is high pass;
+/// at wear 1 the whole edge and its bevel do. One 22.5 degree facet of a
+/// cylinder stays under it.
+const WEAR_TURN: f64 = 1.6;
+const WEAR_TURN_DROP: f64 = 1.1;
+/// The ball radius dirt reads concave turning in, metres.
+const DIRT_REACH_M: f64 = 0.006;
+/// The patch size of the face wear that wear over 0.5 adds, metres.
+const FACE_WEAR_M: f64 = 0.025;
+/// Dirt at or over this share clears metallic: dirt is a dielectric film.
+const DIRT_CLEARS_METAL: f64 = 0.5;
 
 /// Where the build finds recipes, and the build-time parameter overrides.
 #[derive(Clone, Debug)]
@@ -272,7 +295,11 @@ pub fn bake_with_slots(low: &Mesh, high: &Mesh, bake: &BakeOptions, slots: &[Mat
     let mut albedo_rgb = vec![0_u8; texels * 3];
     let mut orm_rgb = vec![0_u8; texels * 3];
     let mut tint_rgba = vec![0_u8; texels * 4];
-    shade_parallel(&baked.samples, &baked.ids, &baked.result, slots, &channels, &mut albedo_rgb, &mut orm_rgb, &mut tint_rgba);
+    let worn = slots.iter().any(|s| s.values.wear > 0.0 || s.values.dirt > 0.0);
+    let field = if worn { EdgeField::build(high, WEAR_REACH_M + WEAR_GROW_M) } else { EdgeField::build(&Mesh::new(), 1.0) };
+    let wear = wear_fields(&baked.samples, &baked.ids, &baked.hits, &baked.result, slots, &field);
+    let input = ShadeInput { samples: &baked.samples, ids: &baked.ids, hits: &baked.hits, baked: &baked.result, field: &field, wear: &wear };
+    shade_parallel(&input, slots, &channels, &mut albedo_rgb, &mut orm_rgb, &mut tint_rgba);
 
     let mut counts = vec![0_usize; slots.len()];
     for (sample, id) in baked.samples.iter().zip(&baked.ids) {
@@ -410,13 +437,23 @@ fn copy_from<T: Copy>(source: &[Option<usize>], buffer: &mut [T], channels: usiz
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "the pass reads three inputs and writes three disjoint outputs")]
-fn shade_parallel(samples: &[Option<LowSample>], ids: &[u16], baked: &BakeResult, slots: &[MaterialSlot], channels: &[Option<usize>], albedo: &mut [u8], orm: &mut [u8], tint: &mut [u8]) {
-    let texels = samples.len();
+/// What the shading pass reads, one entry a texel.
+struct ShadeInput<'a> {
+    samples: &'a [Option<LowSample>],
+    ids: &'a [u16],
+    hits: &'a [V3],
+    baked: &'a BakeResult,
+    field: &'a EdgeField,
+    /// The wear field of each texel ([`wear_fields`]).
+    wear: &'a [f64],
+}
+
+fn shade_parallel(input: &ShadeInput<'_>, slots: &[MaterialSlot], channels: &[Option<usize>], albedo: &mut [u8], orm: &mut [u8], tint: &mut [u8]) {
+    let texels = input.samples.len();
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).clamp(1, 8);
     let per = texels.div_ceil(threads).max(1);
     std::thread::scope(|scope| {
-        let parts = samples.chunks(per).zip(ids.chunks(per)).zip(albedo.chunks_mut(per * 3)).zip(orm.chunks_mut(per * 3)).zip(tint.chunks_mut(per * 4)).enumerate();
+        let parts = input.samples.chunks(per).zip(input.ids.chunks(per)).zip(albedo.chunks_mut(per * 3)).zip(orm.chunks_mut(per * 3)).zip(tint.chunks_mut(per * 4)).enumerate();
         for (chunk, ((((s, i), a), o), t)) in parts {
             let first = chunk * per;
             scope.spawn(move || {
@@ -428,9 +465,10 @@ fn shade_parallel(samples: &[Option<LowSample>], ids: &[u16], baked: &BakeResult
                         continue;
                     };
                     let at = first + k;
-                    let ao = f64::from(baked.ao_rgb[at * 3]) / 255.0;
-                    let curvature = (f64::from(baked.curvature_rgb[at * 3]) - 128.0) / 127.0;
-                    let texel = shade_texel(slot, usize::from(i[k]), sample, ao, curvature);
+                    let ao = f64::from(input.baked.ao_rgb[at * 3]) / 255.0;
+                    let hit = input.hits.get(at).copied().unwrap_or(sample.pos);
+                    let worn = wear_mask(input.wear, input.ids, input.baked.size, at);
+                    let texel = shade_texel(slot, usize::from(i[k]), sample, hit, ao, worn, input.field);
                     a[k * 3..k * 3 + 3].copy_from_slice(&texel.albedo.map(|c| to_u8(srgb(c) * 255.0)));
                     o[k * 3..k * 3 + 3].copy_from_slice(&[to_u8(ao * 255.0), to_u8(texel.roughness * 255.0), to_u8(texel.metallic * 255.0)]);
                     if let Some(channel) = channels.get(usize::from(i[k])).copied().flatten() {
@@ -452,11 +490,104 @@ struct Texel {
     mask: f64,
 }
 
-fn shade_texel(slot: &MaterialSlot, index: usize, sample: &LowSample, ao: f64, curvature: f64) -> Texel {
+/// A material's noise position: the point, moved by a per-material offset.
+fn seeded(index: usize, p: V3) -> V3 {
+    let seed = usize_to_f64(index) * 17.31;
+    [p[0] + seed, p[1] + seed * 0.5, p[2] - seed]
+}
+
+/// The wear field at `p`: above 0 is bare, below 0 is the clean coat. It is
+/// the convex turning near `p` (edges only: a flat face has none), broken up
+/// by chip noise and less where AO is low. Over wear 0.5, noise patches on
+/// the open faces join it.
+fn wear_field(index: usize, wear: f64, p: V3, ao: f64, texel: f64, field: &EdgeField) -> f64 {
+    let at = seeded(index, p);
+    let reach = (WEAR_REACH_M + WEAR_GROW_M * wear).max(WEAR_REACH_TEXELS * texel);
+    // An edge is turning that is local: what the ball holds over a third of
+    // what a ball three times as wide holds. A cylinder or a gentle curve
+    // turns evenly, so the two balls hold the same share and it does not
+    // wear as a whole; a sharp edge keeps its full turn at the centre.
+    let near = field.turning(p, reach).convex;
+    let wide = field.turning(p, reach * WEAR_WIDE).convex;
+    let convex = (near - wide / WEAR_WIDE).max(0.0) * WEAR_WIDE / (WEAR_WIDE - 1.0);
+    let chip = 0.5 * noise3(scale3(at, 1.0 / CHIP_M)) + 0.3 * noise3(scale3(at, 2.5 / CHIP_M)) + 0.2 * noise3(scale3(at, 0.4 / CHIP_M));
+    let exposure = 0.7 + 0.3 * ao;
+    let edge = convex * exposure * (1.0 + 0.8 * chip) - (WEAR_TURN - WEAR_TURN_DROP * wear);
+    let face_amount = ((wear - 0.5) / 0.5).clamp(0.0, 1.0);
+    if face_amount <= 0.0 {
+        return edge;
+    }
+    let noise = 0.7 * noise3(scale3(at, 1.0 / FACE_WEAR_M)) + 0.3 * noise3(scale3(at, 2.7 / FACE_WEAR_M));
+    let patch = noise.mul_add(0.5, 0.5);
+    let face = 2.0 * (patch * ao - (1.0 - 0.35 * face_amount));
+    edge.max(face)
+}
+
+/// The wear field of every texel ([`wear_field`]); NaN where no texel is
+/// covered or its material has no wear.
+fn wear_fields(samples: &[Option<LowSample>], ids: &[u16], hits: &[V3], baked: &BakeResult, slots: &[MaterialSlot], field: &EdgeField) -> Vec<f64> {
+    let mut out = vec![f64::NAN; samples.len()];
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).clamp(1, 8);
+    let per = samples.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (chunk, part) in out.chunks_mut(per).enumerate() {
+            let first = chunk * per;
+            scope.spawn(move || {
+                for (k, value) in part.iter_mut().enumerate() {
+                    let at = first + k;
+                    let (Some(Some(sample)), Some(id)) = (samples.get(at), ids.get(at)) else {
+                        continue;
+                    };
+                    let Some(slot) = slots.get(usize::from(*id)).filter(|s| s.values.wear > 0.0) else {
+                        continue;
+                    };
+                    let ao = f64::from(baked.ao_rgb[at * 3]) / 255.0;
+                    let hit = hits.get(at).copied().unwrap_or(sample.pos);
+                    *value = wear_field(usize::from(*id), slot.values.wear, hit, ao, sample.texel.max(1.0e-9), field);
+                }
+            });
+        }
+    });
+    out
+}
+
+/// The worn share of texel `at`: 0 or 1, and between only on the one texel
+/// the wear field crosses 0 in. The field's change to the next texels of the
+/// same material sets the ramp, so a texel whose neighbours are
+/// on the other side of the line is the only partial one. A texel at an
+/// island's border (a neighbour missing) is 0 or 1: there a one-sided change
+/// does not say where the line is.
+fn wear_mask(wear: &[f64], ids: &[u16], size: usize, at: usize) -> f64 {
+    let f0 = wear.get(at).copied().unwrap_or(f64::NAN);
+    if f0.is_nan() {
+        return 0.0;
+    }
+    let hard = if f0 > 0.0 { 1.0 } else { 0.0 };
+    let id = ids.get(at).copied();
+    let read = |i: Option<usize>| i.and_then(|i| wear.get(i).copied().filter(|f| !f.is_nan() && ids.get(i).copied() == id));
+    let (x, y) = (at % size, at / size);
+    let left = read(x.checked_sub(1).map(|_| at - 1));
+    let right = read((x + 1 < size).then_some(at + 1));
+    let up = read(y.checked_sub(1).map(|_| at - size));
+    let down = read((y + 1 < size).then_some(at + size));
+    let (Some(left), Some(right), Some(up), Some(down)) = (left, right, up, down) else {
+        return hard;
+    };
+    // The larger one-sided change on each axis: a curving field does not
+    // stretch the ramp over two texels.
+    let (gx, gy) = ((right - f0).abs().max((f0 - left).abs()), (down - f0).abs().max((f0 - up).abs()));
+    let step = (gx * gx + gy * gy).sqrt();
+    if step > 1.0e-9 {
+        (f0 / step + 0.5).clamp(0.0, 1.0)
+    } else {
+        hard
+    }
+}
+
+fn shade_texel(slot: &MaterialSlot, index: usize, sample: &LowSample, hit: V3, ao: f64, worn: f64, field: &EdgeField) -> Texel {
     let r = &slot.recipe;
     let v = &slot.values;
-    let seed = usize_to_f64(index) * 17.31;
-    let at = [sample.pos[0] + seed, sample.pos[1] + seed * 0.5, sample.pos[2] - seed];
+    let at = seeded(index, sample.pos);
     let scale = v.pattern_scale.max(1.0e-6);
     // A pattern finer than two texels fades out instead of aliasing.
     let fade = ((scale / sample.texel.max(1.0e-12) - 2.0) / 2.0).clamp(0.0, 1.0);
@@ -471,24 +602,25 @@ fn shade_texel(slot: &MaterialSlot, index: usize, sample: &LowSample, ao: f64, c
     let mut metallic = r.metallic;
     let mut mask = 1.0;
 
-    let convex = curvature.max(0.0);
-    let concave = (-curvature).max(0.0);
     if v.wear > 0.0 {
-        let chip = 0.6 * noise3(scale3(at, 1.0 / CHIP_M)) + 0.4 * noise3(scale3(at, 0.4 / CHIP_M));
-        let edge = convex * (0.75 + 0.25 * chip);
-        let threshold = 1.0 - v.wear;
-        let w = smoothstep(threshold, threshold + 0.12, edge);
+        // One mask for colour, roughness and metallic: metallic is 0 or 1
+        // but on the one antialiased texel at the wear line.
+        let w = worn;
         albedo = mix3(albedo, r.wear_color, w);
         roughness = lerp(roughness, r.wear_roughness, w);
         metallic = lerp(metallic, r.wear_metallic, w);
         mask = 1.0 - w;
     }
     if v.dirt > 0.0 {
+        let reach = DIRT_REACH_M.max(WEAR_REACH_TEXELS * sample.texel);
+        let concave = (field.turning(hit, reach).concave / std::f64::consts::FRAC_PI_2).min(1.0);
         let cavity = (concave + (1.0 - ao) * 0.8).clamp(0.0, 1.0);
         let d = smoothstep(0.0, 1.0, (cavity * v.dirt * 1.6 * (0.75 + 0.25 * mottle)).clamp(0.0, 1.0));
         albedo = mix3(albedo, r.dirt_color, d * 0.85);
         roughness = lerp(roughness, 1.0, d * 0.6);
-        metallic *= 1.0 - d;
+        if d >= DIRT_CLEARS_METAL {
+            metallic = 0.0;
+        }
     }
     Texel { albedo, roughness: roughness.clamp(0.0, 1.0), metallic: metallic.clamp(0.0, 1.0), mask }
 }

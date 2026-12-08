@@ -58,6 +58,7 @@ Cascades | quality | Cascades | open | lighting_cone_lamp_radius
 Cascades | quality | Cascades | open | lighting_cone_lamp_map_tiles
 Cascades | quality | Cascades | open | lighting_cone_reset
 Cascades | fallback | Fallback | closed | lighting_ambient
+Cascades | fallback | Fallback | closed | lighting_ambient_specular
 Perf | - | - | open | lighting_full_effort
 Reflections | - | - | open | enabled
 Reflections | - | - | open | water

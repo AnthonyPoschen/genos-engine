@@ -4186,6 +4186,7 @@ fn menu_label(name: &str, fallback: &str) -> String {
         "lighting_sky" => "Sky light",
         "lighting_emissive" => "Emissive",
         "lighting_ambient" => "Fallback ambient",
+        "lighting_ambient_specular" => "Ambient specular",
         "lighting_full_effort" => "Full effort",
         _ => fallback,
     }

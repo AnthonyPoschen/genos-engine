@@ -58,7 +58,7 @@ Colours are linear RGB, each channel 0 to 1. Lengths are metres.
 | Name | Range | Default | Effect |
 |---|---|---|---|
 | `tint` | each channel 0 to 1 | `[1, 1, 1]` | Multiplies the base colour (build time). |
-| `wear` | 0 to 1 | 0.25 | Edge wear on convex curvature. 0 is none. |
+| `wear` | 0 to 1 | 0.25 | Edge wear on convex edges. 0 is none. Over 0.5 it also adds patches on open faces. |
 | `dirt` | 0 to 1 | 0.3 | Dirt in cavities (concave curvature and low AO). 0 is none. |
 | `roughness_variation` | 0 to 1 | 0.3 | How much the pattern and noise move the roughness. |
 | `pattern_scale` | 0.0002 to 1 m | per pattern | The period of the detail pattern. |
@@ -73,14 +73,16 @@ A build-time override is `--param <material>.<name>=<value>` on `genos-mesh-buil
 The existing high-to-low bake casts one ray per texel from the low cage to the high master. That ray now also carries the material of the face it hits.
 
 1. Faces to materials. The build reads the part materials on the master. A texel whose high face has no material takes the material of its low face. A face of no material part takes its part colour, or neutral grey.
+   The ray is the high surface nearest the low point along its normal: one ray outward up to the cage offset and one inward up to the maximum distance, each taking only faces that look along the low normal. A ray that starts at the cage and takes the first face it meets finds another part's face when two parts are closer than the cage offset (the default is 5% of the mesh's diagonal). That drew dotted lines of the other part's material, normal and AO inside an island.
 2. Material ID map. One material index per texel, before padding. Padding copies the nearest covered texel's index and colours; it never averages two materials.
-3. Per texel, from the recipe and the baked AO, curvature and cavity:
+3. Edge field (`crates/meshkernel/src/edge_field.rs`). Each edge of the high mesh turns the surface by its dihedral angle, convex or concave. The **turning** near a point in a ball of radius `r` is the sum of each edge's angle times the share of a `2r` span the edge has inside the ball. A sharp 90 degree edge through the point turns π/2, a bevel of small steps turns about the same, and a flat face turns 0, however its triangles lie. The old input, a per-vertex curvature interpolated across each triangle, spread a box corner's curvature over the whole flat face; with chip noise on top that drew large bright patches on flat faces.
+4. Per texel, from the recipe, the baked AO and the edge field at the point the ray hit:
    - base colour = recipe base (or camo colour) × pattern × `tint`;
-   - edge wear blends to the wear colour, roughness and metallic where convex curvature passes `1 − wear`;
-   - dirt blends to the dirt colour, raises roughness and clears metallic where cavity × `dirt` is high;
-   - cavity = concave curvature + (1 − AO), clamped to 0 to 1;
-   - a pattern finer than two texels fades out, so a 4096 bake and a 512 bake of the same recipe do not alias.
-4. Outputs, at `--size` (4096 works):
+   - **edge wear**: the wear field is `edge × exposure × (1 + 0.8 × chip) − (1.6 − 1.1 × wear)`, where `edge` is the convex turning in a ball of `0.5 mm + 5.5 mm × wear` less a third of the turning in a ball three times as wide (scaled back so a sharp edge keeps π/2). An even curve (a barrel, a rounded grip) turns the same in both balls and does not wear as a whole. `exposure` is `0.7 + 0.3 × AO`. `chip` is noise of 6 mm and 2.4 mm that breaks the edge line. A flat face has no turning, so no noise can wear it. Over wear 0.5, noise patches of 25 mm on open faces (high AO) join the field. At wear 1 the edges are bare and some face is bare; the part is not;
+   - **one wear mask** sets the colour, the roughness and the metallic. The mask is 0 or 1. The texel the field crosses 0 in takes a share from the field's change to its next texels of the same material (one antialiased texel). A texel at an island's border is 0 or 1. So metallic is 0 or 1 except on that one texel;
+   - **dirt** blends to the dirt colour and raises roughness where cavity × `dirt` is high. Cavity = concave turning in a 6 mm ball / (π/2) + (1 − AO), clamped to 0 to 1. Dirt at or over one half clears metallic (a film of dirt is not metal); under one half metallic stays;
+   - a pattern finer than two texels fades out, so a 4096 bake and a 512 bake of the same recipe do not alias. The wear ball is never under two texels, so a coarse bake still draws an edge.
+5. Outputs, at `--size` (4096 works):
 
 | File | Content |
 |---|---|
@@ -107,6 +109,10 @@ What this change adds (the smallest correct step):
 Limits of runtime tint:
 
 - A tint multiplies the baked colour. It darkens or shifts the hue. It cannot make a dark material light. Bake a light base for a material that must take many colours.
+
+### Tintable polymer
+
+`polymer_black` (base 0.03) is tintable, but a multiplied tint on it stays near black. A tint does not replace the base colour: the build-time tint and the runtime tint then stay one rule (multiply), and the tint mask keeps one meaning. The library has a polymer meant for tinting instead: `polymer_tan`, base colour 0.55 grey, tintable, default tint `[0.8, 0.64, 0.42]` (flat dark earth). Its baked colour is 0.55 × tint, so a tint sets the colour directly (olive drab is about `[0.45, 0.5, 0.3]`). Use `polymer_black` for black furniture and `polymer_tan` for any coloured furniture.
 - Four tintable materials per mesh. A fifth tintable material gets no channel; the legend says so.
 - The tint is per asset slot, applied when the colour image loads. A change uploads the colour image again. There is no per-instance or per-draw tint on the GPU yet; that needs a material parameter in the G-buffer shade.
 
@@ -134,6 +140,9 @@ Limits of runtime tint:
 | A recipe does not parse | The error names the field. `genos-assets check` reports `asset_unreadable`. |
 | A face has the wrong material | `<name>_material_id.png` and the per-material texel counts in `build_report.json`. |
 | Wear or dirt is too strong | The ORM and albedo maps; the parameter values in `<name>_materials.json`. |
+| Wear on a flat face | The face has an edge it should not have (a fold or a non-planar quad): the edge field counts every edge over 1 degree. `EdgeField::turning` at the point gives the turning. |
+| Half-metal texels | ORM blue: only the texel at a wear line is between 0 and 255. `crates/meshkernel/tests/material_wear.rs` checks it. |
+| A dotted line of another material inside an island | `<name>_material_id.png`; the bake takes the nearest high surface, so this means two parts overlap within a texel. |
 | A pattern aliases | The pattern fades below two texels a period; the legend lists `pattern_scale`. |
 | A runtime tint shows on worn edges | `<name>_tint_mask.png` is 0 under wear. |
 
@@ -150,6 +159,8 @@ Measured 8 Dec 2026 on the development box (release, 8 bake threads), ten swatch
 | 1024 | — | 57 ms | 0.7 s | — |
 | 4096 | 9.0 s | 1.9 s | 12.5 s | 2.6 GB |
 
+The edge field (8 Dec 2026, the M4 with its five default attachments, 4529 faces, 2048, release, 8 threads): material pass 0.9 s at the default wear (559 ms before the edge field), 3.2 s at wear 0.8 (the wide ball reads more edges). The per-texel hit points add 24 bytes a texel.
+
 The texel samples (about 110 bytes a texel) are most of the memory; a 4096 bake holds 16.8 M of them. The PNGs are written uncompressed (a 4096 RGB map is 50 MB).
 
 ## Networking
@@ -162,7 +173,9 @@ The texel samples (about 110 bytes a texel) are most of the memory; a 4096 bake 
 
 ## Limits
 
-- Wear and dirt use baked curvature and AO only. No stroke painting, no hand masks.
+- Wear and dirt use the high mesh's edges and the baked AO only. No stroke painting, no hand masks. A smooth sculpt with no edges over 1 degree has no edge wear; a rounded edge of radius over about `2 × reach / 1.3` (3 mm at the default wear) does not wear at the default wear.
+- Edges with one face (open borders) do not wear.
+- The wear lengths are in metres: a mesh in other units wears at the wrong size.
 - A `.gmesh` document's part materials are not read by `genos-assets refs` (binary references are not read yet; see asset references). A `.json` document's are.
 - Per-part parameter overrides in the document are not stored. Make a second recipe file for a variant, or pass `--param`.
 - The soldier assets are not rebuilt with materials in this change.
