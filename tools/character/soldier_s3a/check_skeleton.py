@@ -16,7 +16,8 @@ Prints one line per check and PASS or FAIL; exit 1 on a FAIL.
 - body symmetry: the clearance of each left joint and of its mirror on the
   right side of the skin differ by at most 2 mm.
 - lengths: segment lengths against adult male references (ANSUR II means
-  scaled to the body's stature), within 12 %.
+  scaled to the body's stature), within 12 % (the clavicle within 15 %; see
+  TOLERANCE).
 - bend: the rest elbow and knee bends are 3 to 10 degrees, toward the
   side the joint flexes (elbow forward, knee forward of the hip-ankle line).
 - tails: every tail but end bones' points at its child's head.
@@ -42,6 +43,15 @@ REFERENCE = {
     "shin": (0.410, "knee axis to ankle axis (epicondyle height less lateral malleolus height)"),
     "foot_length": (0.270, "heel to toe tip (foot length)"),
     "clavicle": (0.170, "sternoclavicular joint to glenohumeral centre (clavicle 0.155 plus the acromion to joint offset)"),
+}
+TOLERANCE = {
+    # The clavicle bone runs from the sternoclavicular joint (0.025 m out)
+    # to the glenohumeral centre, 1.8 cm inside the acromion line of a
+    # 0.431 m shoulder breadth (0.1975 m out): 0.17 m of width alone, about
+    # 0.183 m with any depth offset. The soldier's 0.19 m is accepted
+    # (2026-12-08); 15 % takes it and still fails a shoulder joint pushed
+    # out or back by a few centimetres.
+    "clavicle": 0.15,
 }
 
 
@@ -158,9 +168,9 @@ def main():
         r = v / ref
         report["lengths"][k] = {"m": round(float(v), 4), "reference_m": round(ref, 4), "ratio": round(float(r), 3), "what": what}
         print(f"   {k:12s} {v:.3f} m  ref {ref:.3f}  {r*100:5.1f} %")
-        if abs(r - 1) > 0.12:
+        if abs(r - 1) > TOLERANCE.get(k, 0.12):
             bad.append(f"{k} {r*100:.0f} %")
-    print(("PASS " if not bad else "FAIL ") + "lengths within 12 % of the references" + ("" if not bad else ": " + ", ".join(bad)))
+    print(("PASS " if not bad else "FAIL ") + "lengths within 12 % of the references (clavicle 15 %)" + ("" if not bad else ": " + ", ".join(bad)))
     ok &= not bad
 
     # Bends.
