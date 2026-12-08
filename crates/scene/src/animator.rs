@@ -92,12 +92,36 @@ pub struct IkDef {
 /// Feet on the ground (plan stage 6): the pelvis drops by the larger drop
 /// under the feet, then each leg's two-bone IK puts its ankle that far up or
 /// down from where the clip has it on flat ground.
+///
+/// Each leg's correction follows its clip's plant curve (`plant`, one curve
+/// name per leg: 1 on the ground, 0 in the air; a clip with no curve counts
+/// as planted). The foot turns to the ground's normal by the same share. The
+/// pelvis drop and each leg's rise ease toward their targets over `ease`
+/// seconds of real frame time ([`Animator::set_frame_dt`]); 0 snaps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FeetDef {
     pub pelvis: String,
     pub legs: Vec<[String; 3]>,
     pub weight: Weight,
+    pub plant: Vec<String>,
+    pub ease: f32,
+    /// Turn each foot to the ground's normal.
+    pub align: bool,
 }
+
+/// Head look-at (plan stage 6): `bones`, root first, each turn a `share` of
+/// what is left between the head's forward (+Z) and the look direction (yaw
+/// about +Y, pitch up about -X, degrees, in model space), at most `limit` degrees.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LookDef {
+    pub bones: Vec<(String, f32, f32)>,
+    pub yaw: usize,
+    pub pitch: usize,
+    pub weight: Weight,
+}
+
+/// A clip's named curve: the clip's index in the pose source, the name, and `(time, value)` keys.
+type Curve = (u16, String, Vec<(f32, f32)>);
 
 /// The ground under a point: its height at `x`, `z` (model space), or `None` for no ground.
 pub type Ground = std::sync::Arc<dyn Fn(f32, f32) -> Option<f32> + Send + Sync>;
@@ -115,6 +139,33 @@ pub struct AnimatorDef {
     pub layers: Vec<LayerDef>,
     pub ik: Vec<IkDef>,
     pub feet: Option<FeetDef>,
+    pub look: Option<LookDef>,
+}
+
+fn weight_from(value: Option<&Value>, params: &[String], what: &str) -> Result<Weight, String> {
+    match value {
+        None => Ok(Weight::Fixed(1.0)),
+        Some(v) if v.as_str().is_some() => {
+            let param = v.as_str().unwrap_or_default();
+            Ok(Weight::Param(params.iter().position(|p| p == param).ok_or_else(|| format!("{what}: unknown parameter {param}"))?))
+        }
+        Some(v) => Ok(Weight::Fixed(finite(Some(v), 1.0, &format!("{what} weight"))?.clamp(0.0, 1.0))),
+    }
+}
+
+fn look_from(value: &Value, params: &[String]) -> Result<LookDef, String> {
+    let param = |field: &str| -> Result<usize, String> {
+        let name = value.get(field).and_then(Value::as_str).ok_or_else(|| format!("{field} names a parameter"))?;
+        params.iter().position(|p| p == name).ok_or_else(|| format!("unknown parameter {name}"))
+    };
+    let mut bones = Vec::new();
+    for b in value.get("bones").and_then(Value::as_array).ok_or("bones is a list of {bone, share, limit}")? {
+        let bone = b.get("bone").and_then(Value::as_str).ok_or("each look bone names its bone")?.to_owned();
+        let share = finite(b.get("share"), 1.0, "share")?.clamp(0.0, 1.0);
+        let limit = finite(b.get("limit"), 45.0, "limit")?.max(0.0);
+        bones.push((bone, share, limit));
+    }
+    Ok(LookDef { bones, yaw: param("yaw")?, pitch: param("pitch")?, weight: weight_from(value.get("weight"), params, "look")? })
 }
 
 fn finite(value: Option<&Value>, default: f32, what: &str) -> Result<f32, String> {
@@ -217,18 +268,18 @@ impl AnimatorDef {
                     let bone = |i: usize| leg[i].as_str().map(str::to_owned).ok_or("a leg is three bone names");
                     legs.push([bone(0)?, bone(1)?, bone(2)?]);
                 }
-                let weight = match f.get("weight") {
-                    None => Weight::Fixed(1.0),
-                    Some(v) if v.as_str().is_some() => {
-                        let param = v.as_str().unwrap_or_default();
-                        Weight::Param(params.iter().position(|p| p == param).ok_or_else(|| format!("feet: unknown parameter {param}"))?)
-                    }
-                    Some(v) => Weight::Fixed(finite(Some(v), 1.0, "feet weight")?.clamp(0.0, 1.0)),
+                let weight = weight_from(f.get("weight"), &params, "feet")?;
+                let plant: Vec<String> = match f.get("plant") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(p) => p.as_array().filter(|p| p.len() == legs.len()).ok_or("feet plant is one curve name per leg")?.iter().map(|c| c.as_str().map(str::to_owned).ok_or("feet plant is one curve name per leg")).collect::<Result<_, _>>()?,
                 };
-                Some(FeetDef { pelvis, legs, weight })
+                let ease = finite(f.get("ease"), 0.0, "feet ease")?.max(0.0);
+                let align = f.get("align").and_then(Value::as_bool).unwrap_or(false);
+                Some(FeetDef { pelvis, legs, weight, plant, ease, align })
             }
         };
-        Ok(AnimatorDef { params, defaults, ranges, base, directional, layers, ik, feet })
+        let look = doc.get("look").filter(|v| !v.is_null()).map(|l| look_from(l, &params).map_err(|e| format!("look: {e}"))).transpose()?;
+        Ok(AnimatorDef { params, defaults, ranges, base, directional, layers, ik, feet, look })
     }
 }
 
@@ -268,6 +319,16 @@ pub struct Animator {
     feet: Option<(usize, Vec<[usize; 3]>)>,
     pub pelvis_offset: f32,
     feet_miss: Vec<f32>,
+    /// Each leg's eased rise, its plant share on the last tick, and whether easing has started.
+    eased: Vec<f32>,
+    plants: Vec<f32>,
+    eased_ready: bool,
+    /// The real frame time the host gave for the next tick's easing.
+    frame_dt: f32,
+    /// Named curves of the clips (clip, name, (time, value) keys), as the host set them.
+    curves: Vec<Curve>,
+    /// The look bones' slots.
+    look: Vec<usize>,
 }
 
 impl std::fmt::Debug for Animator {
@@ -306,6 +367,7 @@ impl Animator {
             let scratch = if layer.aim.is_some() { vec![vec![[0.0; 10]; joints.len()]; 5] } else { Vec::new() };
             layers.push(LayerRun { character: make(def.params.len()), weight: 0.0, mask, pose: vec![JointTransform::IDENTITY; joints.len()], scratch });
         }
+        let look = def.look.as_ref().map_or_else(|| Ok(Vec::new()), |l| l.bones.iter().map(|(b, _, _)| joints.iter().position(|j| j == b).ok_or_else(|| format!("look: the skeleton has no bone {b}"))).collect::<Result<Vec<usize>, String>>())?;
         Ok(Animator {
             params: def.defaults.clone(),
             base: make(def.params.len()),
@@ -331,6 +393,12 @@ impl Animator {
             }),
             pelvis_offset: 0.0,
             feet_miss: def.feet.as_ref().map_or_else(Vec::new, |f| vec![f32::NAN; f.legs.len()]),
+            eased: def.feet.as_ref().map_or_else(Vec::new, |f| vec![0.0; f.legs.len()]),
+            plants: def.feet.as_ref().map_or_else(Vec::new, |f| vec![1.0; f.legs.len()]),
+            eased_ready: false,
+            frame_dt: 0.0,
+            curves: Vec::new(),
+            look,
             def,
         })
     }
@@ -401,32 +469,8 @@ impl Animator {
             let layer = [LayerSample { mode: def.mode, weight: run.weight, mask: &run.mask, pose: &run.pose }];
             let _ = apply_layers(&mut self.pose, &layer);
         }
-        if let (Some(skeleton), Some(ground), Some(def), Some((pelvis, legs))) = (&self.skeleton, &self.ground, &self.def.feet, &self.feet) {
-            let weight = match &def.weight {
-                Weight::Fixed(w) => *w,
-                Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
-            };
-            if weight > 0.0 {
-                crate::ik::world(skeleton, &self.pose, &mut self.world);
-                // The ground's rise under each ankle, against the flat ground the clip was made on.
-                let mut drops = [0.0_f32; 4];
-                for (slot, leg) in drops.iter_mut().zip(legs) {
-                    let ankle = self.world.get(leg[2]).map_or(genos_math::Vec3::ZERO, |w| w.1);
-                    *slot = ground(ankle.x, ankle.z).unwrap_or(0.0) * weight;
-                }
-                let lowest = drops[..legs.len().min(4)].iter().copied().fold(f32::INFINITY, f32::min);
-                self.pelvis_offset = if lowest.is_finite() { lowest } else { 0.0 };
-                if let Some(joint) = self.pose.get_mut(*pelvis) {
-                    joint.translation.y += self.pelvis_offset;
-                }
-                for (index, leg) in legs.iter().enumerate() {
-                    crate::ik::world(skeleton, &self.pose, &mut self.world);
-                    let ankle = self.world.get(leg[2]).map_or(genos_math::Vec3::ZERO, |w| w.1);
-                    let target = ankle + genos_math::Vec3::new(0.0, drops[index.min(3)] - self.pelvis_offset, 0.0);
-                    self.feet_miss[index] = crate::ik::two_bone(skeleton, &mut self.pose, *leg, target, 1.0, &mut self.world);
-                }
-            }
-        }
+        self.look_at();
+        self.place_feet(source);
         if let Some(skeleton) = &self.skeleton {
             for (index, ik) in self.def.ik.iter().enumerate() {
                 let weight = match &ik.weight {
@@ -459,6 +503,103 @@ impl Animator {
     /// The ground the feet stand on; `None` is flat ground at the clip's floor.
     pub fn set_ground(&mut self, ground: Option<Ground>) {
         self.ground = ground;
+    }
+
+    /// The real time since the last frame, seconds: the next tick eases the
+    /// feet by it (cosmetic time, not the sim tick). A host that draws calls
+    /// it once a frame; without it the feet hold their eased place.
+    pub fn set_frame_dt(&mut self, dt: f32) {
+        self.frame_dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+    }
+
+    /// Give clip `clip` (an index into the pose source's clips) the curve
+    /// `name`: `(time, value)` keys, time rising. A foot's plant curve is one.
+    pub fn set_curve(&mut self, clip: u16, name: &str, keys: Vec<(f32, f32)>) {
+        self.curves.retain(|(c, n, _)| !(*c == clip && n == name));
+        self.curves.push((clip, name.to_owned(), keys));
+    }
+
+    /// Each leg's plant share on the last tick (1 on the ground, 0 in the air).
+    #[must_use]
+    pub fn plants(&self) -> &[f32] {
+        &self.plants
+    }
+
+    /// Feet on the ground (after the look, before the hands): the pelvis drop,
+    /// each leg by its plant share, and each planted foot turned to the ground.
+    fn place_feet(&mut self, source: &PoseSource<'_>) {
+    // Cosmetic easing steps by the real frame time the host gave, once a frame.
+    let dt = std::mem::take(&mut self.frame_dt);
+    if let (Some(skeleton), Some(ground), Some(def), Some((pelvis, legs))) = (&self.skeleton, &self.ground, &self.def.feet, &self.feet) {
+        let weight = match &def.weight {
+            Weight::Fixed(w) => *w,
+            Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+        };
+        if weight > 0.0 {
+            for (index, slot) in self.plants.iter_mut().enumerate() {
+                *slot = def.plant.get(index).map_or(1.0, |name| plant_value(&self.curves, &self.active, self.phase, self.def.directional.is_some(), source, name));
+            }
+            crate::ik::world(skeleton, &self.pose, &mut self.world);
+            // The ground's rise under each ankle, against the flat ground the clip was made on.
+            let mut drops = [0.0_f32; 4];
+            for (slot, leg) in drops.iter_mut().zip(legs) {
+                let ankle = self.world.get(leg[2]).map_or(genos_math::Vec3::ZERO, |w| w.1);
+                *slot = ground(ankle.x, ankle.z).unwrap_or(0.0) * weight;
+            }
+            let lowest = drops[..legs.len().min(4)].iter().copied().fold(f32::INFINITY, f32::min);
+            let lowest = if lowest.is_finite() { lowest } else { 0.0 };
+            // Ease toward the targets by real time; the first frame, or no easing, snaps.
+            let share = if self.eased_ready && def.ease > 0.0 { 1.0 - (-dt / def.ease).exp() } else { 1.0 };
+            self.eased_ready = true;
+            self.pelvis_offset += (lowest - self.pelvis_offset) * share;
+            for (eased, drop) in self.eased.iter_mut().zip(drops) {
+                *eased += (drop - *eased) * share;
+            }
+            if let Some(joint) = self.pose.get_mut(*pelvis) {
+                joint.translation.y += self.pelvis_offset;
+            }
+            for (index, leg) in legs.iter().enumerate() {
+                crate::ik::world(skeleton, &self.pose, &mut self.world);
+                let ankle = self.world.get(leg[2]).map_or(genos_math::Vec3::ZERO, |w| w.1);
+                // A planted foot stands on its ground; a lifted one keeps the clip's height over the pelvis.
+                let plant = self.plants.get(index).copied().unwrap_or(1.0);
+                let rise = self.eased.get(index).copied().unwrap_or(0.0) * plant + self.pelvis_offset * (1.0 - plant);
+                let target = ankle + genos_math::Vec3::new(0.0, rise - self.pelvis_offset, 0.0);
+                self.feet_miss[index] = crate::ik::two_bone(skeleton, &mut self.pose, *leg, target, 1.0, &mut self.world);
+                if def.align {
+                    crate::ik::world(skeleton, &self.pose, &mut self.world);
+                    let ankle = self.world.get(leg[2]).map_or(genos_math::Vec3::ZERO, |w| w.1);
+                    let normal = ground_normal(ground, ankle.x, ankle.z);
+                    let turn = genos_math::Quat::IDENTITY.slerp(crate::ik::between(genos_math::Vec3::new(0.0, 1.0, 0.0), normal), weight * plant);
+                    turn_in_world(skeleton, &mut self.pose, &self.world, leg[2], turn);
+                }
+            }
+        }
+    }
+    }
+
+    /// Turn the look bones toward the look direction (after the layers, before the feet).
+    fn look_at(&mut self) {
+        let (Some(skeleton), Some(def)) = (&self.skeleton, &self.def.look) else { return };
+        let weight = match &def.weight {
+            Weight::Fixed(w) => *w,
+            Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+        };
+        let (Some(&last), true) = (self.look.last(), weight > 0.0) else { return };
+        let (yaw, pitch) = (self.params.get(def.yaw).copied().unwrap_or(0.0), self.params.get(def.pitch).copied().unwrap_or(0.0));
+        let turn = crate::ik::mul(genos_math::Quat::from_axis_angle(genos_math::Vec3::new(0.0, 1.0, 0.0), yaw.to_radians()), genos_math::Quat::from_axis_angle(genos_math::Vec3::new(-1.0, 0.0, 0.0), pitch.to_radians()));
+        let want = turn.rotate(genos_math::Vec3::new(0.0, 0.0, 1.0));
+        for (slot, (_, share, limit)) in self.look.iter().zip(&def.bones) {
+            crate::ik::world(skeleton, &self.pose, &mut self.world);
+            let Some((head, _)) = self.world.get(last).copied() else { return };
+            let facing = head.rotate(genos_math::Vec3::new(0.0, 0.0, 1.0));
+            let full = crate::ik::between(facing, want);
+            // The share of what is left, at most the bone's limit.
+            let angle = 2.0 * full.w.clamp(-1.0, 1.0).acos();
+            let step = (angle * share).min(limit.to_radians());
+            let part = if angle > 1e-6 { genos_math::Quat::IDENTITY.slerp(full, (step / angle) * weight) } else { genos_math::Quat::IDENTITY };
+            turn_in_world(skeleton, &mut self.pose, &self.world, *slot, part);
+        }
     }
 
     /// The last pelvis drop and each leg's distance left from ankle to target.
@@ -662,5 +803,61 @@ fn blend_weighted(active: &[(u16, f32); 4], poses: &[Vec<[f32; 10]>], out: &mut 
                 JointTransform { translation: slot.translation + (next.translation - slot.translation) * t, rotation: slot.rotation.slerp(next.rotation, t), scale: slot.scale + (next.scale - slot.scale) * t }
             };
         }
+    }
+}
+
+/// A clip curve's value at `time`, held past its ends; `None` when the clip has no such curve.
+fn curve_at(curves: &[Curve], clip: u16, name: &str, time: f32) -> Option<f32> {
+    let keys = &curves.iter().find(|(c, n, _)| *c == clip && n == name)?.2;
+    let first = keys.first()?;
+    if time <= first.0 {
+        return Some(first.1);
+    }
+    for pair in keys.windows(2) {
+        let ((t0, v0), (t1, v1)) = (pair[0], pair[1]);
+        if time <= t1 {
+            let span = t1 - t0;
+            return Some(if span > 0.0 { v0 + (v1 - v0) * (time - t0) / span } else { v1 });
+        }
+    }
+    keys.last().map(|k| k.1)
+}
+
+/// A leg's plant share now: the directional samples' curves at the shared phase,
+/// by their weights. A sample with no such curve, and a base that is not
+/// directional, count as planted.
+fn plant_value(curves: &[Curve], active: &[(u16, f32); 4], phase: f32, directional: bool, source: &PoseSource<'_>, name: &str) -> f32 {
+    if !directional {
+        return 1.0;
+    }
+    let (mut sum, mut total) = (0.0, 0.0);
+    for (clip, weight) in active.iter().filter(|(_, w)| *w > 0.0) {
+        let duration = source.clips.get(usize::from(*clip)).map_or(0.0, |c| c.duration);
+        sum += weight * curve_at(curves, *clip, name, phase * duration).unwrap_or(1.0).clamp(0.0, 1.0);
+        total += weight;
+    }
+    if total > 0.0 { sum / total } else { 1.0 }
+}
+
+/// The ground's normal at `x`, `z`, from its heights 5 cm either side, tilted at most 35 degrees.
+fn ground_normal(ground: &Ground, x: f32, z: f32) -> genos_math::Vec3 {
+    const SIDE: f32 = 0.05;
+    let at = |x: f32, z: f32| ground(x, z).unwrap_or(0.0);
+    let dx = (at(x + SIDE, z) - at(x - SIDE, z)) / (2.0 * SIDE);
+    let dz = (at(x, z + SIDE) - at(x, z - SIDE)) / (2.0 * SIDE);
+    let most = 35f32.to_radians().tan();
+    let (dx, dz) = (dx.clamp(-most, most), dz.clamp(-most, most));
+    let length = (dx * dx + 1.0 + dz * dz).sqrt();
+    genos_math::Vec3::new(-dx / length, 1.0 / length, -dz / length)
+}
+
+/// Turn joint `slot` by `turn` in model space, keeping its children's local
+/// transforms. `world` is the pose's model-space frames before the turn.
+fn turn_in_world(skeleton: &crate::pose::Skeleton, pose: &mut [JointTransform], world: &[(genos_math::Quat, genos_math::Vec3)], slot: usize, turn: genos_math::Quat) {
+    let Some((rotation, _)) = world.get(slot).copied() else { return };
+    let parent = skeleton.joints().get(slot).and_then(|j| j.parent).and_then(|p| world.get(p.as_usize())).map_or(genos_math::Quat::IDENTITY, |w| w.0);
+    let wanted = crate::ik::mul(turn, rotation).normalize();
+    if let Some(joint) = pose.get_mut(slot) {
+        joint.rotation = crate::ik::mul(crate::ik::conj(parent), wanted).normalize();
     }
 }
