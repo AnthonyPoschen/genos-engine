@@ -1,0 +1,4 @@
+[{"command":"select","mode":"vertex","by":"box","min":[-1,0.64,-0.3],"max":[1,1.44,0.3]},{"command":"select_move","delta":[0,0,0.028],"proportional":{"radius":0.14}},
+{"command":"select","mode":"vertex","by":"box","min":[-0.14,0.97,0.05],"max":[0.14,1.13,0.3]},{"command":"select_shrink_fatten","distance":0.012,"proportional":{"radius":0.06}},
+{"command":"select","mode":"vertex","by":"box","min":[-0.16,1.2,0.07],"max":[0.16,1.37,0.3]},{"command":"select_shrink_fatten","distance":0.012,"proportional":{"radius":0.05}},
+{"command":"symmetrize","axis":"x","keep":"+"},{"command":"describe"}]

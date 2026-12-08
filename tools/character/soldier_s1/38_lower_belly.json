@@ -1,0 +1,1 @@
+[{"command": "select", "mode": "vertex", "by": "box", "min": [-0.12, 0.96, 0.06], "max": [0.12, 1.05, 0.3]}, {"command": "select_shrink_fatten", "distance": -0.006, "proportional": {"radius": 0.04}}, {"command": "describe"}]
