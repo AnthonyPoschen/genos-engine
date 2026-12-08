@@ -344,6 +344,14 @@ _Avoid_: Socket, attachment point
 A named frame on a mesh document: a position and a rotation in the rest pose, on a bone or in the document's own frame. A character's `weapon` socket holds a weapon. A weapon's `grip_r` socket goes to it, and the weapon's `foregrip_l` socket is an IK target for the other hand.
 _Avoid_: Slot, attachment point, port
 
+**Plant curve**:
+A clip curve per foot, `foot_l_plant` and `foot_r_plant`: 1 while the foot is on the ground, 0 in the air. Foot IK moves a foot onto the ground by that share.
+_Avoid_: Contact track, foot lock
+
+**Look-at**:
+The animator's turn of the neck and the head toward a look direction after the layers, each bone a share of the turn and at most its limit.
+_Avoid_: Head tracking, aim, when the aim offset is meant
+
 **Held mesh**:
 A slot option that shows another mesh document, placed by its `grip_r` socket on the character's `weapon` socket. It moves with that socket's bone.
 _Avoid_: Attached part, prop
