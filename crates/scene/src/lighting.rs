@@ -1900,8 +1900,14 @@ impl LightingSettings {
             ("GENOS_LIGHTING_SC_FLAGS", "sc_flags"),
             ("GENOS_LIGHTING_TOGGLES", "toggles"),
             ("GENOS_LIGHTING_SURFACE_CACHE_SH_CELLS", "surface_cache.sh_cells"),
-            ("GENOS_LIGHTING_SURFACE_CACHE_SH_TEXEL_DETAIL", "surface_cache.sh_texel_detail"),
-            ("GENOS_LIGHTING_SURFACE_CACHE_SH_TEXEL_RAY_CUT", "surface_cache.sh_texel_ray_cut"),
+            (
+                "GENOS_LIGHTING_SURFACE_CACHE_SH_TEXEL_DETAIL",
+                "surface_cache.sh_texel_detail",
+            ),
+            (
+                "GENOS_LIGHTING_SURFACE_CACHE_SH_TEXEL_RAY_CUT",
+                "surface_cache.sh_texel_ray_cut",
+            ),
             ("GENOS_LIGHTING_SURFACE_CACHE_SH_PROBE_RETIRE", "surface_cache.sh_probe_retire"),
             ("GENOS_LIGHTING_FINE_LOD_CREATE", "surface_cache.fine_lod_create"),
             ("GENOS_LIGHTING_FINE_LOD_DROP", "surface_cache.fine_lod_drop"),
