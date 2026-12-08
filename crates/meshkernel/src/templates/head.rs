@@ -31,9 +31,9 @@ const UPPER_HEAD_GRID: [[V3; COLS]; ROWS - 2] = [
     ],
     // r = 3: jawline bottom / chin bottom (menton) / skull base
     [
-        [0.000, 0.025, 0.083],
-        [0.019, 0.028, 0.077],
-        [0.038, 0.039, 0.057],
+        [0.000, 0.027, 0.080],
+        [0.019, 0.030, 0.074],
+        [0.038, 0.041, 0.054],
         [0.054, 0.058, 0.022],
         [0.060, 0.068, -0.018],
         [0.048, 0.072, -0.058],
@@ -74,8 +74,8 @@ const UPPER_HEAD_GRID: [[V3; COLS]; ROWS - 2] = [
         [0.000, 0.093, 0.099],
         [0.018, 0.097, 0.096],
         [0.041, 0.094, 0.081],
-        [0.060, 0.106, 0.049],
-        [0.075, 0.118, -0.004],
+        [0.060, 0.106, 0.050],
+        [0.075, 0.118, -0.003],
         [0.071, 0.136, -0.058],
         [0.000, 0.153, -0.100],
     ],
@@ -84,8 +84,8 @@ const UPPER_HEAD_GRID: [[V3; COLS]; ROWS - 2] = [
         [0.000, 0.106, 0.121],
         [0.016, 0.105, 0.102],
         [0.040, 0.110, 0.086],
-        [0.060, 0.117, 0.057],
-        [0.076, 0.139, -0.004],
+        [0.060, 0.117, 0.060],
+        [0.076, 0.139, 0.001],
         [0.072, 0.158, -0.058],
         [0.000, 0.174, -0.098],
     ],
@@ -257,12 +257,11 @@ pub(super) fn build(closed: bool) -> Result<Mesh, String> {
         cage.quad(g[0][6], g[0][5], g[0][4], b4);
     }
 
-    // Subtle anatomical semi-sharp creases along nose bridge and jaw line.
+    // Subtle anatomical semi-sharp creases along the nose bridge.
     cage.crease(g[8][0], g[9][0], 0.22);
     cage.crease(g[9][0], g[10][0], 0.18);
-    // A light jawline crease: 0.22 left a hard smear along the jaw side.
-    cage.crease(g[3][0], g[3][1], 0.12);
-    cage.crease(g[3][1], g[3][2], 0.1);
+    // No jawline crease: a semi-sharp crease on the row under the jaw left a
+    // smear along the jaw side of every head built on the template.
 
     let crown_v = t3;
     let chin_v = g[3][0];
@@ -299,7 +298,7 @@ fn add_eye_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
     let r1_pos: [V3; 8] = [
         [0.017, 0.123, 0.091],
         [0.032, 0.122, 0.091],
-        [0.047, 0.124, 0.081],
+        [0.047, 0.128, 0.078],
         [0.051, 0.132, 0.076],
         [0.047, 0.143, 0.084],
         [0.031, 0.144, 0.093],

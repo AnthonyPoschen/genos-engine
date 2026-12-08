@@ -246,8 +246,9 @@ fn cheek_band_degrees(head: &Mesh) -> f64 {
 }
 
 #[test]
-#[ignore = "known failing: the head template still shows a band from the lateral eye corner toward the ear (31 deg here, target under 20 deg); the eye and temple rows of the cage need a rework"]
 fn base_head_cheeks_have_no_band() -> Result<(), String> {
+    // The old template turned a row of faces down under the lateral eye corner
+    // (31.4 deg) and left a band from the eye to the ear.
     let band = cheek_band_degrees(&base_head(false)?);
     assert!(band < 20.0, "cheek band {band:.1} deg: a row of faces turns against its neighbours and reads as a band");
     Ok(())

@@ -192,9 +192,21 @@ fn build_palm_grid(cage: &mut QuadCage) -> ([[u64; PALM_COLS]; PALM_ROWS], [[u64
             let x = col_x_carpal[c] + (col_x_knuckle[c] - col_x_carpal[c]) * t;
             let z = knuckle_z[c] * t;
             let norm_x = (x / 0.042).clamp(-1.0, 1.0);
-            let arch = (1.0 - norm_x * norm_x * 0.45) * 0.005;
+            // A transverse arch over the metacarpals (higher in the middle,
+            // rounding down to both edges, most of all on the thumb side)
+            // instead of a flat box top with hard side edges.
+            let radial = if x > 0.0 { 1.35 } else { 1.0 };
+            let arch = (1.0 - norm_x * norm_x * 0.9 * radial).max(0.0) * 0.007;
             let thick_t = 1.0 - 0.25 * t;
-            let y_top = 0.0135 * thick_t + arch;
+            // Knuckles: one smooth bump over each metacarpal head on the
+            // knuckle rows, so the row reads as four rounded heads.
+            let knuckle = [0.032, 0.0095, -0.0125, -0.0325]
+                .iter()
+                .map(|cx: &f64| (-((x - cx) / 0.0075).powi(2)).exp())
+                .fold(0.0, f64::max)
+                * ((t - 0.75) / 0.25).clamp(0.0, 1.0)
+                * 0.0035;
+            let y_top = 0.0125 * thick_t + arch + knuckle;
             let thenar = ((-((x - 0.022) / 0.018).powi(2) - ((t - 0.38) / 0.26).powi(2)).exp()) * 0.011;
             let hypothenar = ((-((x + 0.026) / 0.015).powi(2) - ((t - 0.42) / 0.30).powi(2)).exp()) * 0.006;
             let palm_hollow = ((-((x + 0.002) / 0.018).powi(2) - ((t - 0.65) / 0.22).powi(2)).exp()) * 0.003;
