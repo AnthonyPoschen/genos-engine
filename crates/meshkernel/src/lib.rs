@@ -33,6 +33,7 @@ mod detail_ops;
 pub mod document;
 mod edit;
 mod extrude;
+pub mod face_measure;
 pub mod features;
 pub mod frame_ops;
 pub mod import;

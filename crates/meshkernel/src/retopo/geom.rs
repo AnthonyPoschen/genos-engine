@@ -7,7 +7,7 @@
 use crate::vec3::{add, cross, dot, length, scale, sub, unit, V3};
 
 /// Nearest integer, saturated, without a float-to-int cast.
-pub(super) fn iround(x: f64) -> i32 {
+pub(crate) fn iround(x: f64) -> i32 {
     if !x.is_finite() {
         return 0;
     }
@@ -41,7 +41,7 @@ fn trunc_to_i32(x: f64) -> i32 {
 }
 
 /// Floor, for grid bins that extend below the origin.
-pub(super) fn ifloor(x: f64) -> i32 {
+pub(crate) fn ifloor(x: f64) -> i32 {
     if !x.is_finite() {
         return 0;
     }
