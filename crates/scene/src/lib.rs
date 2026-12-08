@@ -5,6 +5,7 @@
 
 mod animation;
 pub mod ik;
+pub mod attach;
 pub mod animator;
 mod edit;
 mod camera;
