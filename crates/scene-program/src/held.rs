@@ -393,6 +393,21 @@ pub(crate) mod tests {
         let at = one.rest().point(vec3(fore.position));
         let target = skin(&rifle, weapon, [at.x, at.y, at.z]);
         assert!(gap(head(&rifle, "hand_l"), target) < 1e-3, "the left wrist is on the rifle's own foregrip socket");
+        assert_eq!(one.attachments.len(), 5, "the rifle holds its default optic, muzzle, foregrip, rail and magazine");
+        // The bore points where the weapon bone points; the aim test holds that bone on the aim.
+        let muzzle = one.mesh.links.sockets.iter().find(|s| s.name == "muzzle").expect("a muzzle");
+        let tip = one.rest().point(vec3(muzzle.position));
+        let breech = one.rest().point(vec3([muzzle.position[0], muzzle.position[1], 0.0]));
+        let (tip, breech) = (skin(&rifle, weapon, [tip.x, tip.y, tip.z]), skin(&rifle, weapon, [breech.x, breech.y, breech.z]));
+        let bone = rifle.bones.iter().find(|b| b.name == "weapon").expect("weapon bone");
+        let along = |a: [f32; 3], b: [f32; 3]| {
+            let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            d.map(|c| c / n)
+        };
+        let (bore, pointing) = (along(breech, tip), along(bone.head, bone.tail.expect("tail")));
+        let off = (bore[0] * pointing[0] + bore[1] * pointing[1] + bore[2] * pointing[2]).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!(off < 5.0, "the rifle's bore is {off} degrees off the weapon bone's aim");
         view_wear(name, "weapon", "pistol").expect("wear the pistol");
         let (pistol, state) = posed(name, &aim, 1.1);
         assert!(ik_miss(&state) < 1e-3, "the left wrist is on the pistol's foregrip: {state:?}");
