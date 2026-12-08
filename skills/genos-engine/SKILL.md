@@ -1,0 +1,70 @@
+---
+name: genos-engine
+description: Load first for any work with the Genos Engine, in a game project or in the engine repository - building or editing meshes, characters, weapons, materials, rigs, animations, scenes or assets through the Genos editor's MCP tools or its command-line tools. It says how to connect, how a project's assets are laid out, which Genos skill to load for each task, and the checks every piece of work ends with.
+---
+
+# Genos Engine
+
+Genos Engine is a game engine and a Linux editor. An agent works through the editor's MCP tools and a few command-line tools. This skill is the entry point: read it first, then load the skill for your task from the table below.
+
+## Connect
+
+- Start the editor: `genos-editor` (MCP on `http://127.0.0.1:8765/mcp`, `--mcp-port` changes it). In the engine repository, `make editor` does the same.
+- Add the server to your agent's MCP config as `genos-editor` (HTTP). If the tools do not answer, the editor is not running; ask the user to start it. Do not open windows or move the pointer on the user's desktop yourself.
+- Command-line tools work with no editor running:
+  - `genos-assets` - the asset index: `refs`, `check`, `actions`, `key`, `sync`, `forget`.
+  - `genos-mesh-build` - bakes a high-poly master onto a game mesh with PBR maps.
+- Output files (renders, bakes, dumps) go under `./genos-debug/<kind>/` in the current directory unless you pass `--out`.
+
+## A project's assets
+
+```text
+assets/source/<name>/     originals, references and CREDITS.md (licence, author, URL per file)
+assets/built/<name>/      engine-ready output (game meshes, baked maps, build_report.json)
+assets/meshes/            mesh documents (.json) and binary meshes (.gmesh)
+assets/rigs/              skeletons (.skeleton)
+assets/anims/             clip sets (.clips) and animators (.anim)
+assets/materials/         material recipes (.recipe)
+asset-registry.jsonl      key, path, created and updated for every asset
+```
+
+- An asset reference is a path with a key fallback. After you add, move or rename an asset, run `genos-assets sync`, then `genos-assets check`. It must report 0 findings.
+- `genos-assets refs <path>` lists what an asset uses and what uses it. Read it before you change or delete a shared asset (a skeleton, a clip set, a recipe).
+- Use only licence-safe references and sources, and record each in the asset's `CREDITS.md`.
+
+## Load the skill for the task
+
+| Task | Skill |
+|---|---|
+| Any mesh edit through the editor's `mesh.doc_*` tools | `mesh-editing` (load before the first edit) |
+| A humanoid: body, rig, weights, clips, animator | `humanoid` (with `mesh-editing`) |
+| A firearm, weapon attachment or other machined prop | `hard-surface-weapons` (with `mesh-editing`) |
+| Materials, wear, tint, baking PBR maps | `pbr-materials` |
+| Reference images: find, license, align | `mesh-references` |
+| Improving a mesh in scored rounds against references | `mesh-hill-climb` |
+| Judging your own renders, and the end of every art stage | `mesh-critique` and its `GATES.md` |
+| The end of every session | `session-retro` |
+
+## Every piece of work ends the same way
+
+1. Run the stage gates in `mesh-critique/GATES.md`: a check must fail on a fault you can see before you trust it, and you look at the renders yourself at grazing angles.
+2. Run `genos-assets check` (0 findings).
+3. Run `session-retro`.
+
+## Work efficiently
+
+A long art session costs about (model requests) x (context size). One soldier stage took 2,214 requests at a median context of 490k tokens. Cut both:
+
+- Put a step's commands in one command list or script, and print a short summary: numbers, PASS or FAIL, file paths. Do not make one tool call per mesh command or per probe.
+- Render at 768 px wide or less. Put the views for one decision in one labelled contact sheet. Do not read an image twice: give each round a new file name. Iterate on the numeric checks, and look at images at decision points.
+- Read a skill once, by section. Do not print whole skill files again.
+- Build command-line tools once and reuse them. Run the slow checks before you hand work over, not after every edit.
+- Do not poll a long job. Start it in the background and wait for it to finish.
+- Give each stage its own session. At the end of a stage, write a short handoff file (state, decisions, paths, next steps), so the next session starts small.
+
+## Two kinds of session
+
+- **Game project.** You build the project's own assets with the engine's tools. Paths in these skills that start with `docs/`, `crates/` or `assets/test/`, and `cargo run` commands, belong to the engine repository. In a project, use the installed tools (`genos-editor`, `genos-assets`, `genos-mesh-build`) and the project's own `assets/` folders. The engine's test fixtures (`test_*` files) show each file format; do not ship them as game art.
+- **Engine repository.** You also change the engine. Follow the repository's `AGENTS.md` for its rules (rubric, tests, lint, pull requests). When a session finds a missing tool, add it there with a test, and fix the skill in the same pull request.
+
+When a skill is wrong or missing something, say so in the session retro. In the engine repository, fix the skill in the same pull request as the tool change.

@@ -11,11 +11,12 @@ description: Use at the end of every session that drove genos-engine tools, live
 - **Wasted calls:** the step, how many calls it took, how many it should have taken.
 - **Missing or awkward tools:** a command or parameter you wanted, and the workaround you used.
 - **Scores:** the first and last values of each metric in the session.
+- **Gates that lied:** each check that passed while the fault was visible, what it measured, and what it should measure. Add the fault to [mesh-critique/GATES.md](../mesh-critique/GATES.md) section 4.
 
 ## Feed two loops
 
 1. **Skill text.** Edit the SKILL.md that misled you, or add the pitfall to the skill that owns that step. Keep the advice general enough to reuse, and include the concrete case.
-2. **Tools.** Add or fix the command or parameter in the engine, with a test, in a small PR. Update the tool description in `crates/debug/src/commands.rs` and the system doc.
+2. **Tools.** In a game project, record the missing or wrong command or parameter, with the workaround you used, and report it to the engine (an issue on the engine repository). In the engine repository, add or fix it with a test in a small pull request, update the tool description in `crates/debug/src/commands.rs` and the system doc, as `AGENTS.md` says.
 
 ## Score each change
 
@@ -24,4 +25,4 @@ For each change, record:
 - the calls needed for the same task, before and after;
 - the evaluation (IoU per view and region, or the critique's high-severity count), before and after.
 
-Keep a change only if it cuts calls without lowering quality, or raises quality. Put the before and after in the PR body.
+Keep a change only if it cuts calls without lowering quality, or raises quality. Put the before and after in the pull request body, or in the issue.

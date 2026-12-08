@@ -1,6 +1,6 @@
 ---
 name: mesh-critique
-description: Use to judge your own mesh renders without a reference. Render full-body views and zoomed regions, then write a compact fault list (region, fault, severity) covering anatomy, artefacts and realism, which feeds the next round's edits alongside the metrics.
+description: Use to judge your own mesh renders without a reference. Render full-body views and zoomed regions, then write a compact fault list (region, fault, severity) covering anatomy, artefacts and realism, which feeds the next round's edits alongside the metrics. At the end of every art stage, also run GATES.md.
 ---
 
 # Critiquing your own renders
@@ -38,4 +38,5 @@ One line per fault, worst first:
 For example: `shoulders | arm cylinders intersect torso wall with floating deltoid blobs | high | fuse torso, deltoids and arms with voxel_remesh union, sculpt clavicle/deltoid/pec transition, then retopo`.
 
 - **Never write an optimistic checkpoint note that contradicts the renders.** Describe what the pixels actually show.
+- **End of a stage:** run every step in [GATES.md](GATES.md) before you report the stage as done: calibrate each check on the visible fault, render at grazing angles, show before/after pairs, and check the list of faults seen before.
 - **Stage gate:** Do not advance from bare body to clothing, rigging, or subdivision while any `high` bare-body fault remains open or `evaluate {body: ...}` fails. Feed the high faults into the next round. If the critique and the score disagree, say so in the round log.
