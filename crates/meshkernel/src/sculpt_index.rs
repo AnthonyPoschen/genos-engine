@@ -63,8 +63,11 @@ pub(crate) struct SculptIndex {
     /// holds: a nearest-surface query far from the mesh walks these, not
     /// the empty fine cells between.
     coarse: HashMap<[u64; 3], u32>,
-    /// Faces spanning more than [`MOST_CELLS`] cells: kept out of the grid
-    /// and offered to every query instead.
+    /// Faces spanning more than [`MOST_CELLS`] cells, filed under every
+    /// coarse cell their box touches (at most [`MOST_CELLS`] of those).
+    big_grid: HashMap<[u64; 3], Vec<u64>>,
+    /// Faces spanning more than [`MOST_CELLS`] coarse cells: kept out of
+    /// both grids and offered to every query instead.
     big: BTreeSet<u64>,
     /// Lazily built, refittable triangle BVH used for nearest-surface
     /// queries when more than 4096 faces are too big for the grid.
@@ -251,6 +254,32 @@ fn coarse_of(c: [u64; 3]) -> [u64; 3] {
     key(c.map(|b| (f64::from_bits(b) / COARSE).floor() + 0.0))
 }
 
+/// The coarse cells a range of fine cells lies in.
+fn coarse_range(r: ([f64; 3], [f64; 3])) -> ([f64; 3], [f64; 3]) {
+    (r.0.map(|v| (v / COARSE).floor() + 0.0), r.1.map(|v| (v / COARSE).floor() + 0.0))
+}
+
+/// Where a face spanning fine cells `r` is filed.
+#[derive(PartialEq)]
+enum Filing {
+    /// Under each fine cell: `face_grid`.
+    Fine,
+    /// Under each coarse cell: `big_grid`.
+    Coarse,
+    /// In `big`, offered to every query.
+    Every,
+}
+
+fn filing(r: ([f64; 3], [f64; 3])) -> Filing {
+    if count(r) <= MOST_CELLS {
+        Filing::Fine
+    } else if count(coarse_range(r)) <= MOST_CELLS {
+        Filing::Coarse
+    } else {
+        Filing::Every
+    }
+}
+
 /// The distance from `point` to the box of cell `at` (in units of `size`).
 fn gap_to_cell(point: V3, at: [f64; 3], size: f64) -> f64 {
     (0..3)
@@ -339,15 +368,25 @@ impl SculptIndex {
         let mut all_corners: Vec<u64> = Vec::with_capacity(mesh.model.faces.len() * 4);
         let mut spans = HashMap::with_capacity_and_hasher(mesh.model.faces.len(), BuildHasherDefault::default());
         let mut big = BTreeSet::new();
+        let mut big_grid: HashMap<[u64; 3], Vec<u64>> = HashMap::default();
         for (&face, corners) in &mesh.model.faces {
             spans.insert(face, (all_corners.len(), corners.len()));
             all_corners.extend_from_slice(corners);
             let range = face_box(mesh, corners, cell);
-            if count(range) > MOST_CELLS {
-                big.insert(face);
-            } else {
-                for c in cells(range.0, range.1) {
-                    face_grid.entry(c).or_default().push(face);
+            match filing(range) {
+                Filing::Fine => {
+                    for c in cells(range.0, range.1) {
+                        face_grid.entry(c).or_default().push(face);
+                    }
+                }
+                Filing::Coarse => {
+                    let up = coarse_range(range);
+                    for c in cells(up.0, up.1) {
+                        big_grid.entry(c).or_default().push(face);
+                    }
+                }
+                Filing::Every => {
+                    big.insert(face);
                 }
             }
             face_cells.insert(face, range);
@@ -377,6 +416,7 @@ impl SculptIndex {
             face_grid,
             face_cells,
             coarse,
+            big_grid,
             big,
             tri_bvh: None,
             face_tris: HashMap::default(),
@@ -479,6 +519,7 @@ impl SculptIndex {
         }
         let step = self.cell * 0.5;
         let mut seen = std::collections::HashSet::new();
+        let mut seen_coarse = std::collections::HashSet::new();
         let mut found = self.big.clone();
         let mut t = enter;
         loop {
@@ -487,6 +528,15 @@ impl SculptIndex {
                 if seen.insert(c) {
                     if let Some(faces) = self.face_grid.get(&c) {
                         found.extend(faces.iter().copied());
+                    }
+                    if self.big_grid.is_empty() {
+                        continue;
+                    }
+                    let up = coarse_of(c);
+                    if seen_coarse.insert(up) {
+                        if let Some(faces) = self.big_grid.get(&up) {
+                            found.extend(faces.iter().copied());
+                        }
                     }
                 }
             }
@@ -511,31 +561,64 @@ impl SculptIndex {
             if was == now {
                 continue;
             }
-            if !self.big.remove(&face) {
-                for c in cells(was.0, was.1) {
-                    if let Some(ids) = self.face_grid.get_mut(&c) {
-                        let before = ids.len();
-                        ids.retain(|f| *f != face);
-                        let gone = u32::try_from(before - ids.len()).unwrap_or(u32::MAX);
-                        let up = coarse_of(c);
-                        if let Some(n) = self.coarse.get_mut(&up) {
-                            *n = n.saturating_sub(gone);
-                            if *n == 0 {
-                                self.coarse.remove(&up);
+            match filing(was) {
+                Filing::Every => {
+                    self.big.remove(&face);
+                }
+                Filing::Coarse => {
+                    let up = coarse_range(was);
+                    for c in cells(up.0, up.1) {
+                        if let Some(ids) = self.big_grid.get_mut(&c) {
+                            ids.retain(|f| *f != face);
+                            if ids.is_empty() {
+                                self.big_grid.remove(&c);
                             }
                         }
                     }
                 }
+                Filing::Fine => self.unfile_fine(was, face),
             }
-            if count(now) > MOST_CELLS {
-                self.big.insert(face);
-            } else {
-                for c in cells(now.0, now.1) {
-                    self.face_grid.entry(c).or_default().push(face);
-                    *self.coarse.entry(coarse_of(c)).or_default() += 1;
+            match filing(now) {
+                Filing::Every => {
+                    self.big.insert(face);
+                }
+                Filing::Coarse => {
+                    let up = coarse_range(now);
+                    for c in cells(up.0, up.1) {
+                        self.big_grid.entry(c).or_default().push(face);
+                    }
+                }
+                Filing::Fine => {
+                    for c in cells(now.0, now.1) {
+                        self.face_grid.entry(c).or_default().push(face);
+                        *self.coarse.entry(coarse_of(c)).or_default() += 1;
+                    }
                 }
             }
         }
+        self.refit_bvh(mesh, faces);
+    }
+
+    /// Take `face` out of the fine cells of `was`.
+    fn unfile_fine(&mut self, was: ([f64; 3], [f64; 3]), face: u64) {
+        for c in cells(was.0, was.1) {
+            if let Some(ids) = self.face_grid.get_mut(&c) {
+                let before = ids.len();
+                ids.retain(|f| *f != face);
+                let gone = u32::try_from(before - ids.len()).unwrap_or(u32::MAX);
+                let up = coarse_of(c);
+                if let Some(n) = self.coarse.get_mut(&up) {
+                    *n = n.saturating_sub(gone);
+                    if *n == 0 {
+                        self.coarse.remove(&up);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Follow moved faces in the triangle BVH, when one was built.
+    fn refit_bvh(&mut self, mesh: &Mesh, faces: &BTreeSet<u64>) {
         if let Some(bvh) = self.tri_bvh.as_mut() {
             let mut dirty = Vec::new();
             for &face in faces {
@@ -1011,7 +1094,8 @@ impl Mesh {
             let width = 2.0 * ring + 1.0;
             visited += width * width * width;
             if visited > MAX_NEAREST_CELLS {
-                return self.nearest_far(ix, point, best).map_or(point, |(.., q)| q);
+                best = self.nearest_far(ix, point, best);
+                break;
             }
             let lo = sub(centre, [ring; 3]);
             let hi = add(centre, [ring; 3]);
@@ -1036,7 +1120,29 @@ impl Mesh {
             }
             ring += 1.0;
         }
-        best.map_or(point, |(.., q)| q)
+        self.nearest_big(ix, point, best).map_or(point, |(.., q)| q)
+    }
+
+    /// Offer the faces filed under coarse cells to `best`: those in the
+    /// coarse cells no farther than the best so far, nearest cell first.
+    fn nearest_big(&self, ix: &SculptIndex, point: V3, mut best: Nearest) -> Nearest {
+        let size = ix.cell * COARSE;
+        let mut order: Vec<(f64, [u64; 3])> = ix
+            .big_grid
+            .keys()
+            .map(|c| (gap_to_cell(point, c.map(f64::from_bits), size), *c))
+            .filter(|(gap, _)| best.is_none_or(|(d, ..)| *gap <= d))
+            .collect();
+        order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (gap, c) in order {
+            if best.is_some_and(|(d, ..)| gap > d) {
+                break;
+            }
+            for &face in ix.big_grid.get(&c).map_or(&[][..], Vec::as_slice) {
+                self.consider_face(ix, point, face, &mut best);
+            }
+        }
+        best
     }
 
     /// Offer `face`'s fan triangles to `best`: nearer wins; a tie goes to
@@ -1238,5 +1344,32 @@ mod tests {
         }
         assert_eq!(fast.model.vertices, plain.model.vertices);
         assert!(index.is_some_and(|ix| ix.tri_bvh.is_none()), "no triangle BVH was built");
+    }
+
+    /// More than 4096 faces too wide for the fine grid (a 96 by 48 sphere,
+    /// cells a thirtieth of a face), near and far points, rays, and grabs:
+    /// the plain scans' answers, from the coarse cells, with no BVH.
+    #[test]
+    fn thousands_of_faces_wider_than_a_cell_are_found_from_the_coarse_cells() {
+        let mut fast = primitives::uv_sphere(1.0, 96, 48).unwrap_or_default();
+        let mut plain = fast.clone();
+        let mut index: Option<SculptIndex> = None;
+        let mut seed = 31;
+        for round in 0..60 {
+            let r = [splitmix(&mut seed), splitmix(&mut seed), splitmix(&mut seed)];
+            let point = [r[0] * 2.5, r[1] * 2.5, r[2] * 2.5];
+            let near = plain.nearest_surface(point);
+            assert_eq!(fast.nearest_surface_indexed(&mut index, point, 0.002), near, "nearest, round {round}");
+            let toward = [r[1] - 0.1, r[2], r[0] + 0.4];
+            assert_eq!(fast.cast_toward_indexed(&mut index, point, toward, 0.002), plain.cast_toward(point, toward), "ray, round {round}");
+            if round % 4 == 0 {
+                let dab = (Brush::Grab, near, 0.06, 1.0, [r[2] * 0.05, 0.03, r[0] * 0.05]);
+                let a = fast.brush_indexed(&mut index, dab, &crate::tip::Tip::default(), None);
+                let b = plain.brush(dab.0, dab.1, dab.2, dab.3, dab.4);
+                assert_eq!(a, b, "touched, round {round}");
+            }
+        }
+        assert_eq!(fast.model.vertices, plain.model.vertices);
+        assert!(index.as_ref().is_some_and(|ix| ix.big_grid.len() > 100 && ix.tri_bvh.is_none()), "the faces are on the coarse cells and no triangle BVH was built");
     }
 }
