@@ -51,6 +51,17 @@ asset-registry.jsonl      key, path, created and updated for every asset
 2. Run `genos-assets check` (0 findings).
 3. Run `session-retro`.
 
+## Work efficiently
+
+A long art session costs about (model requests) x (context size). One soldier stage took 2,214 requests at a median context of 490k tokens. Cut both:
+
+- Put a step's commands in one command list or script, and print a short summary: numbers, PASS or FAIL, file paths. Do not make one tool call per mesh command or per probe.
+- Render at 768 px wide or less. Put the views for one decision in one labelled contact sheet. Do not read an image twice: give each round a new file name. Iterate on the numeric checks, and look at images at decision points.
+- Read a skill once, by section. Do not print whole skill files again.
+- Build command-line tools once and reuse them. Run the slow checks before you hand work over, not after every edit.
+- Do not poll a long job. Start it in the background and wait for it to finish.
+- Give each stage its own session. At the end of a stage, write a short handoff file (state, decisions, paths, next steps), so the next session starts small.
+
 ## Two kinds of session
 
 - **Game project.** You build the project's own assets with the engine's tools. Paths in these skills that start with `docs/`, `crates/` or `assets/test/`, and `cargo run` commands, belong to the engine repository. In a project, use the installed tools (`genos-editor`, `genos-assets`, `genos-mesh-build`) and the project's own `assets/` folders. The engine's test fixtures (`test_*` files) show each file format; do not ship them as game art.
