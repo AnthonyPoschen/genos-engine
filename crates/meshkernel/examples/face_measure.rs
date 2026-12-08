@@ -55,7 +55,7 @@ fn run(args: &[String]) -> Result<bool, String> {
     let mut mesh = if args.iter().any(|a| a == "--template") {
         base_head(false)?
     } else {
-        let doc = args.iter().find(|a| !a.starts_with("--") && a.parse::<f64>().is_err() && !a.ends_with(".csv")).ok_or("give DOC or --template")?;
+        let doc = args.iter().find(|a| !a.starts_with("--") && a.parse::<f64>().is_err() && !std::path::Path::new(a).extension().is_some_and(|e| e.eq_ignore_ascii_case("csv"))).ok_or("give DOC or --template")?;
         Mesh::load_file(std::path::Path::new(doc))?
     };
     let offset = triple(args, "--offset", [0.0; 3])?;

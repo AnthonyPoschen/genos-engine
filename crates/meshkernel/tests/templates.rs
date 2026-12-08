@@ -89,11 +89,7 @@ fn assert_clean_quad_mesh(
     // nose, and the lips meet at the mouth corner. Judge those at 155 degrees
     // too. The eyeballs are separate spheres.
     let mut ear_zone = ear_zone;
-    for name in ["eye_l_rim", "eye_r_rim", "nostril_l", "nostril_r", "nose", "lips", "eyeball_l", "eyeball_r"] {
-        if let Some(part) = mesh.parts.get(name) {
-            ear_zone.extend(part.vertices.iter().copied());
-        }
-    }
+    ear_zone.extend(["eye_l_rim", "eye_r_rim", "nostril_l", "nostril_r", "nose", "lips", "eyeball_l", "eyeball_r"].iter().filter_map(|n| mesh.parts.get(*n)).flat_map(|p| p.vertices.iter().copied()));
     let rest: BTreeSet<u64> = mesh.model.vertices.keys().copied().filter(|v| !ear_zone.contains(v)).collect();
     let junk = mesh.junk_report(&rest, 5.0, 100.0, 12, false)?;
     assert_eq!(junk.degenerate, 0, "junk degenerate: {}", junk.degenerate);
@@ -291,7 +287,7 @@ fn cheek_band_degrees(head: &Mesh) -> (f64, [f64; 3]) {
                 let d: f64 = (0..3).map(|k| (na[k] - 2.0 * nf[k] + nb[k]).powi(2)).sum::<f64>().sqrt();
                 if d.to_degrees() > worst.0 {
                     let mut p = [0.0; 3];
-                    for v in c.iter() {
+                    for v in *c {
                         for k in 0..3 {
                             p[k] += head.model.vertices[v][k] / 4.0;
                         }

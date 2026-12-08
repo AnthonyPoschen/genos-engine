@@ -142,12 +142,12 @@ impl Caster {
             if det.abs() < 1e-14 {
                 continue;
             }
-            let u = ((a - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (b - p0[1])) / det;
-            let v = ((p1[0] - p0[0]) * (b - p0[1]) - (a - p0[0]) * (p1[1] - p0[1])) / det;
-            if u < -1e-9 || v < -1e-9 || u + v > 1.0 + 1e-9 {
+            let bu = ((a - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (b - p0[1])) / det;
+            let bv = ((p1[0] - p0[0]) * (b - p0[1]) - (a - p0[0]) * (p1[1] - p0[1])) / det;
+            if bu < -1e-9 || bv < -1e-9 || bu + bv > 1.0 + 1e-9 {
                 continue;
             }
-            let d = tri[0][id] + u * (tri[1][id] - tri[0][id]) + v * (tri[2][id] - tri[0][id]);
+            let d = tri[0][id] + bu * (tri[1][id] - tri[0][id]) + bv * (tri[2][id] - tri[0][id]);
             if best.is_none_or(|(bd, _)| d > bd) {
                 best = Some((d, *kind));
             }
@@ -200,7 +200,7 @@ fn midline(mesh: &Mesh, skin: &BTreeSet<u64>) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) 
         }
         out
     };
-    let starts: Vec<u64> = adj.get(&top).map(|n| n.iter().copied().collect()).unwrap_or_default();
+    let starts: Vec<u64> = adj.get(&top).map_or_default(|n| n.iter().copied().collect());
     let mut chains: Vec<Vec<[f64; 2]>> = starts.into_iter().map(walk).collect();
     chains.sort_by(|a, b| {
         let za = a.get(3).map_or(0.0, |p| p[1]);
@@ -229,8 +229,8 @@ fn next_extreme(p: &[[f64; 2]], from: usize, want_max: bool, h: f64) -> Option<u
 
 fn angle_at(a: [f64; 2], at: [f64; 2], b: [f64; 2]) -> f64 {
     let (u, w) = ([a[0] - at[0], a[1] - at[1]], [b[0] - at[0], b[1] - at[1]]);
-    let c = (u[0] * w[0] + u[1] * w[1]) / ((u[0].hypot(u[1])) * (w[0].hypot(w[1]))).max(1e-15);
-    c.clamp(-1.0, 1.0).acos().to_degrees()
+    let cosine = (u[0] * w[0] + u[1] * w[1]) / ((u[0].hypot(u[1])) * (w[0].hypot(w[1]))).max(1e-15);
+    cosine.clamp(-1.0, 1.0).acos().to_degrees()
 }
 
 /// Signed distance of `p` behind the line from `a` to `b` in the profile
@@ -364,6 +364,9 @@ pub struct Measured {
 }
 
 /// Measure a head in the template frame. `mesh` is subdivided once first.
+///
+/// # Errors
+/// The subdivision fails (the mesh has no faces).
 pub fn measure(head: &Mesh) -> Result<Measured, String> {
     measure_with(head, None)
 }
@@ -379,6 +382,9 @@ pub struct Photos {
 
 impl Photos {
     /// Read the two CSV files (`row,col` and `v,u`; `#` lines and the header are skipped).
+    ///
+    /// # Errors
+    /// A file has too few points to score against.
     pub fn parse(side_csv: &str, front_csv: &str) -> Result<Self, String> {
         let rows = |t: &str| -> Vec<[f64; 2]> {
             t.lines()
@@ -448,6 +454,9 @@ fn side_overlay(head: &Profile, photo_px: &[[f64; 2]], notes: &mut Vec<(f64, f64
 }
 
 /// Measure a head, and with `photos`, score its outlines against them.
+///
+/// # Errors
+/// The subdivision fails (the mesh has no faces).
 pub fn measure_with(head: &Mesh, photos: Option<&Photos>) -> Result<Measured, String> {
     let mut mesh = head.clone();
     mesh.subdivide(1, &[])?;
@@ -477,7 +486,7 @@ pub fn measure_with(head: &Mesh, photos: Option<&Photos>) -> Result<Measured, St
     };
 
     // the ear: length, breadth, lean, protrusion and tragion
-    let ear: Vec<V3> = mesh.parts.get("ear_l").map(|p| p.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect()).unwrap_or_default();
+    let ear: Vec<V3> = mesh.parts.get("ear_l").map_or_default(|p| p.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect());
     let mut tragion: Option<V3> = None;
     if ear.len() > 10 {
         let n = crate::reference::count(ear.len());
@@ -544,47 +553,53 @@ pub fn measure_with(head: &Mesh, photos: Option<&Photos>) -> Result<Measured, St
     eyes(&mesh, &front_all, &front_skin, &mut points, &mut values);
     nose_and_mouth(&mesh, &front_skin, &points, &mut values);
     let mut notes = Vec::new();
-    if let Some(ph) = photos {
-        let mut side_rows = Vec::new();
-        if let Some((mean, max)) = side_overlay(&profile, &ph.side, &mut side_rows) {
-            if let Some((y, a)) = side_rows.iter().max_by(|p, q| p.1.abs().total_cmp(&q.1.abs())) {
-                notes.push(format!("side largest gap at y {y:.4}: photo {a:+.1} mm ahead of the head"));
-            }
-            for (y, a) in side_rows.iter().step_by(20) {
-                notes.push(format!("side y {y:.3}: photo {a:+.1} mm ahead of the head"));
-            }
-            values.insert("side_outline_mean", mean);
-            values.insert("side_outline_max", max);
-        }
-        // the front: the jaw and cheek outline in front of the ear, at the
-        // photo's heights as fractions of the pupil-to-chin height
-        let pupil = points.get("pupil").map(|p| p[1]);
-        if let (Some(py), Some(gn), Some(t)) = (pupil, points.get("gn"), tragion) {
-            let (h, ipd) = (py - gn[1], 2.0 * points.get("pupil").map_or(0.032, |p| p[0]));
-            let mut ds = Vec::new();
-            let mut rows = Vec::new();
-            for q in &ph.front {
-                let y = py - q[0] * h;
-                if let Some(w) = half_width(y, t[2] + 0.01, 0.12) {
-                    ds.push(mm((w - q[1] * ipd).abs()));
-                    rows.push(format!("v {:.2}: head {:.1} photo {:.1} mm", q[0], mm(w), mm(q[1] * ipd)));
-                }
-            }
-            if ds.len() == ph.front.len() {
-                let n = crate::reference::count(ds.len());
-                values.insert("front_outline_mean", ds.iter().sum::<f64>() / n);
-                values.insert("front_outline_max", ds.iter().copied().fold(0.0, f64::max));
-            }
-            notes.extend(rows);
-        }
+    if let (Some(ph), Some(t)) = (photos, tragion) {
+        outline_scores(ph, &profile, &points, t, &side_skin, &mut values, &mut notes);
     }
-    Ok(Measured { values, profile, points, notes })
+    Ok(Measured { notes, values, profile, points })
+}
+
+/// The outline scores against the primary photographs: the side profile and
+/// the front outline of the cheeks and the jaw.
+fn outline_scores(ph: &Photos, profile: &Profile, points: &BTreeMap<&'static str, V3>, t: V3, side_skin: &Caster, values: &mut BTreeMap<&'static str, f64>, notes: &mut Vec<String>) {
+    let mut side_rows = Vec::new();
+    if let Some((mean, max)) = side_overlay(profile, &ph.side, &mut side_rows) {
+        if let Some((y, a)) = side_rows.iter().max_by(|p, q| p.1.abs().total_cmp(&q.1.abs())) {
+            notes.push(format!("side largest gap at y {y:.4}: photo {a:+.1} mm ahead of the head"));
+        }
+        for (y, a) in side_rows.iter().step_by(20) {
+            notes.push(format!("side y {y:.3}: photo {a:+.1} mm ahead of the head"));
+        }
+        values.insert("side_outline_mean", mean);
+        values.insert("side_outline_max", max);
+    }
+    // the front: the jaw and cheek outline in front of the ear, at the
+    // photo's heights as fractions of the pupil-to-chin height
+    let pupil = points.get("pupil").map(|p| p[1]);
+    if let (Some(py), Some(gn)) = (pupil, points.get("gn")) {
+        let (h, ipd) = (py - gn[1], 2.0 * points.get("pupil").map_or(0.032, |p| p[0]));
+        let mut ds = Vec::new();
+        let mut rows = Vec::new();
+        for q in &ph.front {
+            let y = py - q[0] * h;
+            if let Some(w) = steps(t[2] + 0.01, 0.12, 0.001).into_iter().filter_map(|z| side_skin.cast(z, y).map(|h| h.0)).reduce(f64::max) {
+                ds.push(mm((w - q[1] * ipd).abs()));
+                rows.push(format!("v {:.2}: head {:.1} photo {:.1} mm", q[0], mm(w), mm(q[1] * ipd)));
+            }
+        }
+        if ds.len() == ph.front.len() {
+            let n = crate::reference::count(ds.len());
+            values.insert("front_outline_mean", ds.iter().sum::<f64>() / n);
+            values.insert("front_outline_max", ds.iter().copied().fold(0.0, f64::max));
+        }
+        notes.extend(rows);
+    }
 }
 
 /// Eye measures: the visible eyeball, the lids, and the depths round it.
 fn eyes(mesh: &Mesh, front_all: &Caster, front_skin: &Caster, points: &mut BTreeMap<&'static str, V3>, values: &mut BTreeMap<&'static str, f64>) {
-    let ball: Vec<V3> = mesh.parts.get("eyeball_l").map(|p| p.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect()).unwrap_or_default();
-    let rim: Vec<V3> = mesh.parts.get("eye_l_rim").map(|p| p.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect()).unwrap_or_default();
+    let ball: Vec<V3> = mesh.parts.get("eyeball_l").map_or_default(|p| p.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect());
+    let rim: Vec<V3> = mesh.parts.get("eye_l_rim").map_or_default(|p| p.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect());
     let (cornea, apex): (f64, [f64; 2]) = if ball.len() > 8 {
         let n = crate::reference::count(ball.len());
         let c = [ball.iter().map(|p| p[0]).sum::<f64>() / n, ball.iter().map(|p| p[1]).sum::<f64>() / n, ball.iter().map(|p| p[2]).sum::<f64>() / n];
@@ -629,7 +644,7 @@ fn eyes(mesh: &Mesh, front_all: &Caster, front_skin: &Caster, points: &mut BTree
     }
     // the opening: the lid margin (part `eye_l_margin`), with the eyeball
     // seen through it at the pupil
-    let margin: Vec<V3> = mesh.parts.get("eye_l_margin").map(|p| p.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect()).unwrap_or_default();
+    let margin: Vec<V3> = mesh.parts.get("eye_l_margin").map_or_default(|p| p.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect());
     let ball_seen = front_all.cast(px, py).is_some_and(|h| h.1 == 1);
     if margin.len() > 6 && ball_seen {
         let x0 = margin.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
@@ -669,7 +684,7 @@ fn nose_and_mouth(mesh: &Mesh, front_skin: &Caster, points: &BTreeMap<&'static s
     for y in steps(sn[1] + 0.001, sn[1] + 0.009, 0.001) {
         for x in steps(0.015, 0.026, 0.0005) {
             if let (Some(a), Some(m), Some(b)) = (front_skin.cast(x - 0.0025, y), front_skin.cast(x, y), front_skin.cast(x + 0.0025, y)) {
-                let c = 0.5 * (a.0 + b.0) - m.0;
+                let c = f64::midpoint(a.0, b.0) - m.0;
                 if best.is_none_or(|q| c > q.0) {
                     best = Some((c, x));
                 }
@@ -721,7 +736,7 @@ fn nose_and_mouth(mesh: &Mesh, front_skin: &Caster, points: &BTreeMap<&'static s
             values.insert("philtrum_depth", mm(d));
         }
     }
-    let lips: Vec<V3> = mesh.parts.get("lips").map(|p| p.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect()).unwrap_or_default();
+    let lips: Vec<V3> = mesh.parts.get("lips").map_or_default(|p| p.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect());
     if let Some(x) = lips.iter().map(|p| p[0]).reduce(f64::max) {
         values.insert("mouth_width_ch_ch", mm(2.0 * x));
     }

@@ -52,7 +52,7 @@ fn point_list<const N: usize>(list: &[genos_json::Value], key: &str) -> Result<[
     }
     let mut out = [[0.0; 3]; N];
     for (slot, p) in out.iter_mut().zip(list) {
-        let n: Vec<f64> = p.as_array().map(|a| a.iter().filter_map(genos_json::Value::as_f64).collect()).unwrap_or_default();
+        let n: Vec<f64> = p.as_array().map_or_default(|a| a.iter().filter_map(genos_json::Value::as_f64).collect());
         let [x, y, z] = n[..] else { return Err(format!("head cage: a point in {key} is not [x, y, z]")) };
         *slot = [x, y, z];
     }
@@ -65,7 +65,7 @@ fn read_points<const N: usize>(v: &genos_json::Value, key: &str) -> Result<[V3; 
 }
 
 fn read_numbers<const N: usize>(v: &genos_json::Value, key: &str) -> Result<[f64; N], String> {
-    let n: Vec<f64> = v.get(key).and_then(genos_json::Value::as_array).map(|a| a.iter().filter_map(genos_json::Value::as_f64).collect()).unwrap_or_default();
+    let n: Vec<f64> = v.get(key).and_then(genos_json::Value::as_array).map_or_default(|a| a.iter().filter_map(genos_json::Value::as_f64).collect());
     n.try_into().map_err(|_| format!("head cage: {key} is not {N} numbers"))
 }
 
@@ -107,8 +107,8 @@ fn base_grid_positions(data: &CageData) -> [[V3; COLS]; ROWS] {
         [x, y, cz + radius * theta.cos()]
     };
     let mut grid = [[[0.0; 3]; COLS]; ROWS];
-    for c in 0..COLS {
-        grid[0][c] = neck_pt(c, 0.000, NECK_RADIUS, NECK_CENTER_Z);
+    for (c, slot) in grid[0].iter_mut().enumerate() {
+        *slot = neck_pt(c, 0.000, NECK_RADIUS, NECK_CENTER_Z);
     }
     grid[1] = data.neck;
     grid[2..].copy_from_slice(&data.grid);
@@ -215,14 +215,7 @@ pub(super) fn build(closed: bool) -> Result<Mesh, String> {
     // Single-island LSCM UV unwrap with seam ONLY down the back of the scalp (never on face!).
     unwrap_head_single_island(&mut mesh, closed, crown_v, chin_v, left_cheek_v)?;
 
-    // The eyeballs: spheres in the sockets, behind the lids, each its own part and UV island.
-    for (part, sign) in [("eyeball_l", 1.0), ("eyeball_r", -1.0)] {
-        let (c, r) = data.ball;
-        let ball = eyeball([sign * c[0], c[1], c[2]], r, 8);
-        let added = mesh.append(&ball);
-        mesh.add_part(part, Some("head"), &added.added_vertices, &[])?;
-    }
-    sync_groups_from_parts(&mut mesh);
+    add_eyeballs(&mut mesh, data.ball)?;
 
     Ok(mesh)
 }
@@ -277,9 +270,21 @@ fn add_eye_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS], data: &CageData) 
     }
 }
 
+/// The eyeballs: spheres in the sockets, behind the lids, each its own part and UV island.
+fn add_eyeballs(mesh: &mut Mesh, ball: (V3, f64)) -> Result<(), String> {
+    for (part, sign) in [("eyeball_l", 1.0), ("eyeball_r", -1.0)] {
+        let (c, r) = ball;
+        let sphere = eyeball([sign * c[0], c[1], c[2]], r, 8);
+        let added = mesh.append(&sphere);
+        mesh.add_part(part, Some("head"), &added.added_vertices, &[])?;
+    }
+    sync_groups_from_parts(mesh);
+    Ok(())
+}
+
 /// A quad sphere (a cube's six faces, `n` by `n` quads each, pushed onto the
 /// sphere), with each cube face its own square in the UV atlas.
-fn eyeball(centre: V3, radius: f64, n: u32) -> Mesh {
+fn eyeball(centre: V3, radius: f64, cells: u32) -> Mesh {
     let mut mesh = Mesh::new();
     // (normal, u, v) with u x v = normal, so every face winds outward
     let faces: [(V3, V3, V3); 6] = [
@@ -290,7 +295,7 @@ fn eyeball(centre: V3, radius: f64, n: u32) -> Mesh {
         ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
         ([0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
     ];
-    let steps = f64::from(n);
+    let steps = f64::from(cells);
     let mut ids: Vec<([i32; 3], u64)> = Vec::new();
     let mut vert = |mesh: &mut Mesh, p: V3| -> u64 {
         // a cube-edge point shared by two faces is one vertex
@@ -298,30 +303,29 @@ fn eyeball(centre: V3, radius: f64, n: u32) -> Mesh {
         if let Some((_, id)) = ids.iter().find(|(k, _)| *k == key) {
             return *id;
         }
-        let d = unit(p).unwrap_or([0.0, 0.0, 1.0]);
+        let dir = unit(p).unwrap_or([0.0, 0.0, 1.0]);
         // the cornea: a clear dome over the iris, about 1 mm proud of the
         // sphere at its centre and meeting it at the limbus (35 degrees off the axis)
         let rim = 35.0_f64.to_radians().cos();
-        let dome = ((d[2] - rim) / (1.0 - rim)).max(0.0);
-        let id = mesh.add_vertex(add(centre, scale(d, radius + 0.001 * dome.sqrt() * dome)));
+        let dome = ((dir[2] - rim) / (1.0 - rim)).max(0.0);
+        let id = mesh.add_vertex(add(centre, scale(dir, radius + 0.001 * dome.sqrt() * dome)));
         ids.push((key, id));
         id
     };
-    for (f, (nrm, u, v)) in faces.iter().enumerate() {
+    for (f, (nrm, axis_u, axis_v)) in faces.iter().enumerate() {
         let tile = crate::reference::count(f);
         let (col, row) = (tile % 3.0, (tile / 3.0).floor());
-        for i in 0..n {
-            for j in 0..n {
+        for i in 0..cells {
+            for j in 0..cells {
                 let mut vs = Vec::new();
                 let mut uvs = std::collections::BTreeMap::new();
-                for (a, b) in [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)] {
-                    let (s, t) = (f64::from(a) / steps, f64::from(b) / steps);
+                for (ci, cj) in [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)] {
+                    let (fs, ft) = (f64::from(ci) / steps, f64::from(cj) / steps);
                     // equal angles across each cube face, so the quads are near square on the sphere
-                    let (a, b) = (((2.0 * s - 1.0) * std::f64::consts::FRAC_PI_4).tan(), ((2.0 * t - 1.0) * std::f64::consts::FRAC_PI_4).tan());
-                    let p = add(*nrm, add(scale(*u, a), scale(*v, b)));
-                    let id = vert(&mut mesh, p);
+                    let (ta, tb) = (((2.0 * fs - 1.0) * std::f64::consts::FRAC_PI_4).tan(), ((2.0 * ft - 1.0) * std::f64::consts::FRAC_PI_4).tan());
+                    let id = vert(&mut mesh, add(*nrm, add(scale(*axis_u, ta), scale(*axis_v, tb))));
                     vs.push(id);
-                    uvs.insert(id, [(col + 0.95 - 0.9 * s) / 3.0, (row + 0.05 + 0.9 * t) / 3.0]);
+                    uvs.insert(id, [(col + 0.95 - 0.9 * fs) / 3.0, (row + 0.05 + 0.9 * ft) / 3.0]);
                 }
                 let face = mesh.push_face(vs);
                 mesh.model.uvs.insert(face, uvs);
@@ -504,10 +508,7 @@ fn add_ear(cage: &mut QuadCage, grid: &[[u64; COLS]; ROWS], ear: &[f64; 8]) {
     // inferior crus (inner) round the fossa triangularis; then the helix crus
     // (front top), the tragus (front, over the canal) and the antitragus
     // (back, over the lobe) on its inner ring
-    let ridge = |phi: f64| {
-        let deg = phi.to_degrees().rem_euclid(360.0);
-        (((deg - 55.0) / 20.0).clamp(0.0, 1.0)).min(((285.0 - deg) / 30.0).clamp(0.0, 1.0))
-    };
+    let ridge = |phi: f64| (((phi.to_degrees().rem_euclid(360.0) - 55.0) / 20.0).clamp(0.0, 1.0)).min(((285.0 - phi.to_degrees().rem_euclid(360.0)) / 30.0).clamp(0.0, 1.0));
     let fork = |phi: f64| bump(phi, 88.0, 22.0);
     let base = |phi: f64| 0.8 * stand(phi) + 0.001;
     let superior = ring(cage, &|phi| outline_at(phi, 0.72 - 0.06 * (1.0 - rim(phi)), (base(phi) + 0.005 * ridge(phi)).max(scapha_lift(phi) + 0.0005)));
@@ -525,8 +526,7 @@ fn add_ear(cage: &mut QuadCage, grid: &[[u64; COLS]; ROWS], ear: &[f64; 8]) {
         place(0.001 + 0.0050 * c, -0.006 + 0.0095 * s, 0.2 * stand(phi) + 0.0015 * bump(phi, -15.0, 30.0))
     });
     let floor = cage.vert(place(0.001, -0.006, -0.002));
-    // the free helix rim: a UV cut along it opens the ear like a book
-    let free_rim: Vec<u64> = (0..12).filter(|&k| rim(angles[k]) > 0.5).map(|k| lip[k]).collect();
+    let free_rim: Vec<u64> = (0..12).filter(|&k| rim(angles[k]) > 0.5).map(|k| lip[k]).collect(); // a UV cut along the free helix rim opens the ear like a book
     cage.tag_many("ear_rim_l", &free_rim);
     // and a slit from the rim at the back down into the concha floor, so the
     // cup flattens (the rim cut alone left the ear stretched 2 times)
