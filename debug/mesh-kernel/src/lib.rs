@@ -2,7 +2,8 @@
 //!
 //! It drives one native document through the `Documents` store, as an agent
 //! does over MCP: load a master, add a sculpt level, run seeded brush
-//! strokes, undo some of them, and save. Each phase reports its wall time and
+//! strokes, undo some of them, and save. Then it selects on the sculpt level,
+//! turns on a live mirror, and runs and undoes mirrored strokes. Each phase reports its wall time and
 //! its peak resident memory (`VmHWM`, reset between phases through
 //! `/proc/self/clear_refs`). It writes `metrics.json` under
 //! `./genos-debug/mesh-scale/` unless `--out` names another directory. It does
@@ -33,6 +34,12 @@ pub struct Options {
     /// Stroke kinds, used in turn.
     pub kinds: Vec<String>,
     pub seed: u64,
+    /// `select` commands on the sculpt level. 0 skips the select phase.
+    pub selects: usize,
+    /// Brush strokes under a live mirror on x. 0 skips the mirror phases.
+    pub mirror_strokes: usize,
+    /// Mirrored strokes to undo afterwards.
+    pub mirror_undo: usize,
     /// Directory for `metrics.json` and the saved file. `None` is
     /// `./genos-debug/mesh-scale`.
     pub out: Option<PathBuf>,
@@ -57,6 +64,9 @@ impl Default for Options {
             radius: 0.03,
             kinds: ["draw", "inflate", "smooth", "clay", "flatten", "crease"].map(str::to_owned).to_vec(),
             seed: 1,
+            selects: 20,
+            mirror_strokes: 200,
+            mirror_undo: 50,
             out: None,
             keep: false,
             gate: false,
@@ -72,8 +82,9 @@ pub const USAGE: &str = "\
 genos-mesh-scale: the mesh kernel's scale benchmark (headless)
 
 Loads a master, adds a sculpt level, runs seeded brush strokes through the
-document store, undoes some, saves, and prints the time and the peak memory
-(VmHWM) of each phase.
+document store, undoes some, saves, selects on the sculpt level, turns on a
+live mirror on x, runs and undoes mirrored strokes, and prints the time and
+the peak memory (VmHWM) of each phase.
 
   --master PATH        the .gmesh (or project) to load (default: a sphere)
   --levels N           multires_add levels (default 2)
@@ -86,12 +97,18 @@ document store, undoes some, saves, and prints the time and the peak memory
   --kinds A,B,...      stroke kinds in turn (default
                        draw,inflate,smooth,clay,flatten,crease)
   --seed N             stroke seed (default 1)
+  --selects N          select commands on the sculpt level (default 20;
+                       0 skips the select phase)
+  --mirror-strokes N   strokes under a live mirror on x (default 200;
+                       0 skips the mirror phases)
+  --mirror-undo N      mirrored strokes to undo afterwards (default 50)
   --out DIR            write metrics.json and the saved file here
                        (default ./genos-debug/mesh-scale)
   --keep               keep the saved .gmesh and its history file
   --gate               exit 1 when a limit is broken: a stroke over
                        --gate-stroke-s (default 0.5), a phase peak over
-                       --gate-peak-gb (default 8), or an undo that is not exact
+                       --gate-peak-gb (default 8), or an undo that is not
+                       exact (plain or mirrored strokes)
   -h, --help           this text
 
 The soldier check: --master assets/source/soldier/master.gmesh --levels 2
@@ -125,6 +142,9 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
             "--radius" => options.radius = number(&value_of(&mut args, &flag)?, &flag)?,
             "--kinds" => options.kinds = value_of(&mut args, &flag)?.split(',').map(str::to_owned).collect(),
             "--seed" => options.seed = number(&value_of(&mut args, &flag)?, &flag)?,
+            "--selects" => options.selects = number(&value_of(&mut args, &flag)?, &flag)?,
+            "--mirror-strokes" => options.mirror_strokes = number(&value_of(&mut args, &flag)?, &flag)?,
+            "--mirror-undo" => options.mirror_undo = number(&value_of(&mut args, &flag)?, &flag)?,
             "--out" => options.out = Some(PathBuf::from(value_of(&mut args, &flag)?)),
             "--keep" => options.keep = true,
             "--gate" => options.gate = true,
@@ -173,6 +193,18 @@ pub struct Report {
     pub undo_exact: bool,
     pub saved_bytes: u64,
     pub history_bytes: u64,
+    /// Seconds per `select` on the sculpt level, in order.
+    pub selects: Vec<f64>,
+    /// Faces after the live mirror is on.
+    pub mirror_faces: usize,
+    /// Seconds per stroke under the live mirror, in order.
+    pub mirror_strokes: Vec<f64>,
+    /// Vertices each mirrored stroke moved (the reply's `touched`).
+    pub mirror_touched: Vec<u64>,
+    /// Seconds per undo of a mirrored stroke.
+    pub mirror_undos: Vec<f64>,
+    /// The mirrored undos gave back the vertices bit for bit.
+    pub mirror_undo_exact: bool,
     pub out: PathBuf,
 }
 
@@ -207,9 +239,11 @@ impl Report {
     #[must_use]
     pub fn failures(&self, options: &Options) -> Vec<String> {
         let mut out = Vec::new();
-        let (_, _, slowest) = stats(&self.strokes);
-        if slowest > options.gate_stroke_s {
-            out.push(format!("slowest stroke {slowest:.3} s is over {} s", options.gate_stroke_s));
+        for (what, list) in [("stroke", &self.strokes), ("mirrored stroke", &self.mirror_strokes)] {
+            let (_, _, slowest) = stats(list);
+            if slowest > options.gate_stroke_s {
+                out.push(format!("slowest {what} {slowest:.3} s is over {} s", options.gate_stroke_s));
+            }
         }
         for phase in &self.phases {
             if gb(phase.peak_bytes) > options.gate_peak_gb {
@@ -218,6 +252,9 @@ impl Report {
         }
         if !self.undo_exact {
             out.push("undo did not give back the earlier vertices bit for bit".into());
+        }
+        if options.mirror_strokes > 0 && !self.mirror_undo_exact {
+            out.push("undo of the mirrored strokes did not give back the earlier vertices bit for bit".into());
         }
         out
     }
@@ -264,6 +301,20 @@ impl Report {
             ("undo_exact", json_bool(self.undo_exact)),
             ("saved_bytes", big(self.saved_bytes)),
             ("history_bytes", big(self.history_bytes)),
+            ("select_count", size(self.selects.len())),
+            ("select_mean_s", float(stats(&self.selects).0)),
+            ("select_max_s", float(stats(&self.selects).2)),
+            ("mirror_faces", size(self.mirror_faces)),
+            ("mirror_stroke_count", size(self.mirror_strokes.len())),
+            ("mirror_stroke_mean_s", float(stats(&self.mirror_strokes).0)),
+            ("mirror_stroke_p95_s", float(stats(&self.mirror_strokes).1)),
+            ("mirror_stroke_max_s", float(stats(&self.mirror_strokes).2)),
+            ("mirror_stroke_seconds", array(self.mirror_strokes.iter().map(|s| float(*s)).collect())),
+            ("mirror_stroke_touched", array(self.mirror_touched.iter().map(|n| big(*n)).collect())),
+            ("mirror_undo_count", size(self.mirror_undos.len())),
+            ("mirror_undo_mean_s", float(stats(&self.mirror_undos).0)),
+            ("mirror_undo_max_s", float(stats(&self.mirror_undos).2)),
+            ("mirror_undo_exact", json_bool(self.mirror_undo_exact)),
         ])
     }
 
@@ -282,6 +333,12 @@ impl Report {
         let (undo_mean, _, undo_max) = stats(&self.undos);
         let _ = writeln!(text, "undos: {} (mean {undo_mean:.3} s, max {undo_max:.3} s), exact: {}", self.undos.len(), self.undo_exact);
         let _ = writeln!(text, "saved: {} bytes, history {} bytes", self.saved_bytes, self.history_bytes);
+        let (select_mean, _, select_max) = stats(&self.selects);
+        let _ = writeln!(text, "selects: {} (mean {select_mean:.3} s, max {select_max:.3} s)", self.selects.len());
+        let (mean, p95, max) = stats(&self.mirror_strokes);
+        let _ = writeln!(text, "mirrored strokes: {} on {} faces (mean {mean:.3} s, p95 {p95:.3} s, max {max:.3} s)", self.mirror_strokes.len(), self.mirror_faces);
+        let (undo_mean, _, undo_max) = stats(&self.mirror_undos);
+        let _ = writeln!(text, "mirrored undos: {} (mean {undo_mean:.3} s, max {undo_max:.3} s), exact: {}", self.mirror_undos.len(), self.mirror_undo_exact);
         let _ = writeln!(text, "peak: {:.2} GiB", self.peak_gb());
         let _ = writeln!(text, "metrics: {}", self.out.join("metrics.json").display());
         text
@@ -374,7 +431,7 @@ fn sphere_corners(segments: usize, rings: usize) -> usize {
     segments * 6 + segments * rings.saturating_sub(2) * 4
 }
 
-/// Add a sphere beside the mesh, with enough corners that `levels` of
+/// Add a sphere behind the mesh, with enough corners that `levels` of
 /// subdivision make at least `target` faces.
 fn grow(docs: &mut Documents, options: &Options) -> Result<(), String> {
     let mesh = docs.value(NAME)?;
@@ -397,7 +454,8 @@ fn grow(docs: &mut Documents, options: &Options) -> Result<(), String> {
         }
     }
     let radius = 0.3;
-    let at = [hi[0] + radius * 1.5, f64::midpoint(lo[1], hi[1]), f64::midpoint(lo[2], hi[2])];
+    // On the plane x = 0, behind the mesh, so a live mirror on x keeps it whole.
+    let at = [0.0, f64::midpoint(lo[1], hi[1]), hi[2] + radius * 1.5];
     let add = format!(
         r#"[{{"command":"add_primitive","primitive":{{"kind":"uv_sphere","radius":{radius},"segments":{segments},"rings":{rings}}},"at":[{},{},{}]}},{{"command":"select","by":"none"}}]"#,
         at[0], at[1], at[2]
@@ -514,7 +572,93 @@ pub fn run(options: &Options) -> Result<Report, String> {
         let _ = std::fs::remove_file(&saved);
         let _ = std::fs::remove_file(&history);
     }
+    select_phase(&mut docs, &mut report, &ids, options)?;
+    mirror_phases(&mut docs, &mut report, &ids, options)?;
     let metrics = out.join("metrics.json");
     std::fs::write(&metrics, encode(&report.to_json())).map_err(|e| format!("could not write {}: {e}", metrics.display()))?;
     Ok(report)
+}
+
+/// `select` by sphere around seeded master vertices on the sculpt level,
+/// set then add in turn, and one `selection_save`.
+fn select_phase(docs: &mut Documents, report: &mut Report, ids: &[u64], options: &Options) -> Result<(), String> {
+    if options.selects == 0 {
+        return Ok(());
+    }
+    let mut times = Vec::with_capacity(options.selects);
+    phase(report, "select", || {
+        let mut state = options.seed ^ 0x5e1e_c7;
+        let len = u64::try_from(ids.len()).unwrap_or(1).max(1);
+        for at in 0..options.selects {
+            let id = ids[usize::try_from(next_u64(&mut state) % len).unwrap_or(0)];
+            let p = docs.value(NAME)?.model.vertices.get(&id).copied().ok_or_else(|| format!("vertex {id} is gone"))?;
+            let op = if at % 2 == 0 { "set" } else { "add" };
+            let text = format!(
+                r#"{{"command":"select","by":"sphere","op":"{op}","center":[{},{},{}],"radius":{}}}"#,
+                p[0],
+                p[1],
+                p[2],
+                options.radius * 4.0
+            );
+            let start = Instant::now();
+            exec(docs, &command(&text)?)?;
+            times.push(start.elapsed().as_secs_f64());
+        }
+        let start = Instant::now();
+        exec(docs, &command(r#"[{"command":"selection_save","name":"bench"},{"command":"select","by":"none"}]"#)?)?;
+        times.push(start.elapsed().as_secs_f64());
+        Ok(())
+    })?;
+    report.selects = times;
+    Ok(())
+}
+
+/// Turn on a live mirror on x (keep +x), run seeded strokes that start on the
+/// kept side, and undo some of them.
+fn mirror_phases(docs: &mut Documents, report: &mut Report, ids: &[u64], options: &Options) -> Result<(), String> {
+    if options.mirror_strokes == 0 {
+        return Ok(());
+    }
+    phase(report, "live_mirror", || exec(docs, &command(r#"{"command":"group","op":"live_mirror","axis":"x"}"#)?).map(|_| ()))?;
+    report.mirror_faces = docs.value(NAME)?.model.faces.len();
+    let mesh = docs.value(NAME)?;
+    let kept: Vec<u64> = ids.iter().copied().filter(|id| mesh.model.vertices.get(id).is_some_and(|p| p[0] > options.radius)).collect();
+    if kept.is_empty() {
+        return Err("no master vertex lies on the kept side (x > radius) of the live mirror".into());
+    }
+    let back_to = options.mirror_strokes.saturating_sub(options.mirror_undo);
+    let mut expected = (back_to == 0).then(|| fingerprint(docs));
+    let (mut times, mut touched) = (Vec::with_capacity(options.mirror_strokes), Vec::with_capacity(options.mirror_strokes));
+    phase(report, "mirror_strokes", || {
+        let mut state = options.seed ^ 0x0303_0303;
+        for at in 0..options.mirror_strokes {
+            let stroke = stroke_command(docs, &kept, options, at, &mut state)?;
+            let start = Instant::now();
+            let reply = exec(docs, &stroke)?;
+            let took = start.elapsed().as_secs_f64();
+            touched.push(reply.get("touched").and_then(Value::as_u64).unwrap_or(0));
+            if at < 5 || (at + 1) % 25 == 0 {
+                eprintln!("  mirrored stroke {:>4} {took:>7.3} s  rss {:>6.2} GiB", at + 1, gb(status_bytes("VmRSS:")));
+            }
+            times.push(took);
+            if at + 1 == back_to {
+                expected = Some(fingerprint(docs));
+            }
+        }
+        Ok(())
+    })?;
+    report.mirror_strokes = times;
+    report.mirror_touched = touched;
+    let mut undos = Vec::with_capacity(options.mirror_undo);
+    phase(report, "mirror_undo", || {
+        for _ in 0..options.mirror_undo.min(options.mirror_strokes) {
+            let start = Instant::now();
+            docs.step(NAME, "genos-mesh-scale", 1, false)?;
+            undos.push(start.elapsed().as_secs_f64());
+        }
+        Ok(())
+    })?;
+    report.mirror_undos = undos;
+    report.mirror_undo_exact = expected == Some(fingerprint(docs));
+    Ok(())
 }
