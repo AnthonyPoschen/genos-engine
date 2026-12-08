@@ -24,12 +24,12 @@ The joint heights come from the old `assets/rigs/humanoid.skeleton` (measured on
 | Chin | 1.545 m | |
 | C7 / neck base (back) | 1.48 m | Old `neck` head. |
 | Acromion (shoulder top) | 1.44 to 1.46 m | Biacromial breadth 0.415 m (ANSUR II); front outline at 1.43 m about 0.41 m (Richer pl. 74). |
-| Shoulder joint centre | (±0.19, 1.39, -0.006) | Old `upper_arm` head. |
+| Shoulder joint centre | (±0.184, 1.418, -0.006) (changed) | The old `upper_arm` head (±0.19, 1.39) sat 3 cm too low for the plates; the body's arm root was raised 2.8 cm and moved 6 mm in. S3 puts the joint here. |
 | Bideltoid breadth | 0.50 to 0.51 m | ANSUR II 50.9 cm. Measure in S3 with the arms rotated down. |
 | Chest (nipple) height | 1.28 m | Chest breadth 0.33 m, depth 0.25 m. |
-| Elbow centre | (±0.38, 1.19, 0.015) | |
+| Elbow centre | (±0.374, 1.218, 0.015) (changed) | Moved with the arm root. |
 | Waist (narrowest) | 1.08 m | Breadth 0.30 m, depth 0.22 m. |
-| Wrist centre | (±0.56, 0.99, 0.045) | |
+| Wrist centre | (±0.554, 1.018, 0.045) (changed) | Moved with the arm root. |
 | Hip joint centre | (±0.112, 0.90, 0.005) | |
 | Hip breadth (trochanters) | 0.35 m at 0.92 m | Buttock depth 0.25 m. |
 | Crotch | 0.84 to 0.85 m | 0.47 to 0.48 of stature. |
