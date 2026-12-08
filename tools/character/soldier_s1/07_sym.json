@@ -1,0 +1,1 @@
+[{"command":"symmetrize","axis":"x","keep":"+"},{"command":"describe"},{"command":"render_view","yaw":0,"size":900,"png":"r_full_f1.png"},{"command":"render_view","yaw":90,"size":900,"png":"r_full_s1.png"},{"command":"render_view","yaw":35,"size":900,"png":"r_full_q1.png"}]
