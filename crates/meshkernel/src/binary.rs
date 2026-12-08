@@ -510,6 +510,10 @@ fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
         ("texture_key", links.texture_key.as_ref().map_or(Value::Null, |k| genos_json::string(k.as_str()))),
         ("regions", crate::regions::regions_value(mesh)),
         (
+            "part_materials",
+            Value::Object(mesh.parts.values().filter_map(|p| Some((p.name.clone(), genos_json::string(p.material.clone()?)))).collect()),
+        ),
+        (
             "subject",
             subject
                 .as_ref()
@@ -902,6 +906,7 @@ impl<'a> Reader<'a> {
                     vertices,
                     relation,
                     color,
+                    material: None,
                 },
             );
         }
@@ -1092,6 +1097,13 @@ impl<'a> Reader<'a> {
         }
         mesh.links.texture_key = aux.get("texture_key").and_then(Value::as_str).map(genos_assets::Key::parse).transpose()?;
         crate::regions::regions_from(&aux, &mut mesh)?;
+        if let Some(Value::Object(materials)) = aux.get("part_materials") {
+            for (name, material) in materials {
+                if let (Some(part), Some(material)) = (mesh.parts.get_mut(name), material.as_str()) {
+                    part.material = Some(material.to_owned());
+                }
+            }
+        }
         mesh.subject = aux
             .get("subject")
             .filter(|v| v.get("primary_ref").is_some())

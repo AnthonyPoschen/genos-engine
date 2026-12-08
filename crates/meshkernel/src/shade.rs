@@ -54,6 +54,52 @@ pub struct Shaded {
 }
 
 impl Mesh {
+    /// A copy to draw with hard edges: a vertex whose faces turn more than
+    /// `degrees` from each other is split, one copy per group of faces that
+    /// face the same way, so a hard-surface corner shades crisp and a curve
+    /// stays smooth. Only the geometry is copied; the copy is for a render.
+    #[must_use]
+    pub fn split_hard_edges(&self, degrees: f64) -> Mesh {
+        let limit = degrees.to_radians().cos();
+        let face_normal: BTreeMap<u64, V3> = self
+            .model
+            .faces
+            .iter()
+            .map(|(f, corners)| {
+                let pts: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+                (*f, unit(crate::vec3::newell(&pts)).unwrap_or([0.0; 3]))
+            })
+            .collect();
+        let mut around: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for (f, corners) in &self.model.faces {
+            for v in corners {
+                around.entry(*v).or_default().push(*f);
+            }
+        }
+        let mut out = Mesh::new();
+        // (vertex, face) -> the copy that face uses.
+        let mut copy_of: BTreeMap<(u64, u64), u64> = BTreeMap::new();
+        for (v, faces) in &around {
+            let Some(p) = self.model.vertices.get(v).copied() else { continue };
+            let mut groups: Vec<(V3, u64)> = Vec::new();
+            for f in faces {
+                let n = face_normal.get(f).copied().unwrap_or([0.0; 3]);
+                let id = if let Some((_, id)) = groups.iter().find(|(seed, _)| dot(*seed, n) >= limit) {
+                    *id
+                } else {
+                    let id = out.add_vertex(p);
+                    groups.push((n, id));
+                    id
+                };
+                copy_of.insert((*v, *f), id);
+            }
+        }
+        for (f, corners) in &self.model.faces {
+            out.push_face(corners.iter().filter_map(|v| copy_of.get(&(*v, *f)).copied()).collect());
+        }
+        out
+    }
+
     /// Every vertex's smooth normal.
     pub(crate) fn smooth_normals(&self) -> BTreeMap<u64, V3> {
         let all: BTreeSet<u64> = self.model.vertices.keys().copied().collect();

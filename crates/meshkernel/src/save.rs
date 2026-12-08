@@ -80,6 +80,7 @@ fn parts_value(mesh: &Mesh) -> Vec<Value> {
                 ("vertices", ids(p.vertices.iter().copied())),
                 ("relation", relation),
                 ("color", color_value(p.color)),
+                ("material", optional(p.material.as_deref())),
             ])
         })
         .collect()
@@ -109,6 +110,7 @@ fn parts_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
                     .collect(),
                 relation,
                 color: color_from(p.get("color"))?,
+                material: maybe_text(p, "material"),
             },
         );
     }

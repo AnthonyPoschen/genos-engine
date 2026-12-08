@@ -251,7 +251,7 @@ fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
     let kind = spec
         .get("kind")
         .and_then(Value::as_str)
-        .ok_or("a primitive needs kind: cuboid, cylinder, uv_sphere or grid")?;
+        .ok_or("a primitive needs kind: cuboid, cylinder, uv_sphere, grid, lathe or prism")?;
     match kind {
         "cuboid" => {
             only(spec, &["kind", "size"])?;
@@ -282,10 +282,36 @@ fn primitive_mesh(spec: &Value) -> Result<Mesh, String> {
                 count(spec, "cells_z", 1)?,
             )
         }
+        "lathe" => {
+            only(spec, &["kind", "profile", "segments", "closed"])?;
+            let closed = match spec.get("closed") {
+                None | Some(Value::Null) => false,
+                Some(v) => v.as_bool().ok_or("closed is true or false")?,
+            };
+            primitives::lathe(&points2(spec, "profile")?, count(spec, "segments", 24)?, closed)
+        }
+        "prism" => {
+            only(spec, &["kind", "outline", "depth", "bevel", "segments"])?;
+            primitives::prism(&points2(spec, "outline")?, number(spec, "depth", 1.0)?, number(spec, "bevel", 0.0)?, count(spec, "segments", 2)?)
+        }
         other => Err(format!(
-            "{other} is not a primitive; use cuboid, cylinder, uv_sphere or grid"
+            "{other} is not a primitive; use cuboid, cylinder, uv_sphere, grid, lathe or prism"
         )),
     }
+}
+
+/// A list of `[a, b]` number pairs under `key`.
+fn points2(spec: &Value, key: &str) -> Result<Vec<[f64; 2]>, String> {
+    let wrong = || format!("{key} is a list of [a, b] number pairs");
+    spec.get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(wrong)?
+        .iter()
+        .map(|p| match p.as_array() {
+            Some([a, b]) => Ok([a.as_f64().ok_or_else(wrong)?, b.as_f64().ok_or_else(wrong)?]),
+            _ => Err(wrong()),
+        })
+        .collect()
 }
 
 /// Run one command on the mesh. Returns its name and reply.

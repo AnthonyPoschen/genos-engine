@@ -50,6 +50,10 @@ pub struct Part {
     /// Base colour (linear RGB, 0 to 1) the part draws in. `None` takes the
     /// parent's; a part with no coloured ancestor draws in the viewer's grey.
     pub color: Option<[f64; 3]>,
+    /// The name of the material the part is made of (`anodized_aluminium`,
+    /// `polymer_black`). `None` takes the parent's. A material system reads
+    /// the name; the kernel only stores it.
+    pub material: Option<String>,
 }
 
 impl Mesh {
@@ -99,6 +103,7 @@ impl Mesh {
                 vertices: ids,
                 relation: Relation::Unique,
                 color: None,
+                material: None,
             },
         );
         Ok(())
@@ -207,6 +212,42 @@ impl Mesh {
         let part = self.parts.get_mut(name).ok_or_else(|| format!("{name} is not a part"))?;
         part.color = color;
         Ok(())
+    }
+
+    /// Name the material part `name` is made of, or clear it with `None` so it
+    /// takes its parent's.
+    ///
+    /// # Errors
+    /// The part is unknown, or the name is empty or has characters other than
+    /// lower-case letters, digits and `_`.
+    pub fn set_part_material(&mut self, name: &str, material: Option<&str>) -> Result<(), String> {
+        if let Some(m) = material {
+            if m.is_empty() || !m.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+                return Err(format!("a material name is lower_snake_case, got {m:?}"));
+            }
+        }
+        let part = self.parts.get_mut(name).ok_or_else(|| format!("{name} is not a part"))?;
+        part.material = material.map(str::to_owned);
+        Ok(())
+    }
+
+    /// The material part `name` is made of: its own, or its nearest
+    /// ancestor's. `None` when no part on the way up names one.
+    #[must_use]
+    pub fn part_material(&self, name: &str) -> Option<&str> {
+        let mut at = self.parts.get(name);
+        let mut steps = 0;
+        while let Some(part) = at {
+            if let Some(m) = &part.material {
+                return Some(m);
+            }
+            steps += 1;
+            if steps > self.parts.len() {
+                return None;
+            }
+            at = part.parent.as_deref().and_then(|p| self.parts.get(p));
+        }
+        None
     }
 
     /// The colour each face draws in: that of the deepest part holding all
@@ -438,6 +479,7 @@ impl Mesh {
             parent: part.parent.clone(),
             relation: part.relation.clone(),
             color: part.color,
+            material: self.part_material(name).map(str::to_owned),
             vertices: live,
             faces: faces.len(),
             missing: self.part_breaks(name),
@@ -617,6 +659,8 @@ pub struct PartSummary {
     pub parent: Option<String>,
     pub relation: Relation,
     pub color: Option<[f64; 3]>,
+    /// The material the part is made of, its own or its nearest ancestor's.
+    pub material: Option<String>,
     pub vertices: usize,
     pub faces: usize,
     pub missing: Vec<u64>,
