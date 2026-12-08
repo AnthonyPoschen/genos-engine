@@ -12,8 +12,8 @@ A mesh gets its look from **material recipes**, not from painted images. Each pa
 Use the document command `set_part_material`:
 
 ```json
-{"command": "set_part_material", "name": "stock", "material": "polymer_black"}
-{"command": "set_part_material", "name": "receiver", "material": {"path": "assets/materials/anodized_aluminium.recipe"}}
+{"command": "set_part_material", "name": "stock", "material": "test_dielectric"}
+{"command": "set_part_material", "name": "receiver", "material": {"path": "assets/test/materials/test_metal.recipe"}}
 {"command": "set_part_material", "name": "lid", "material": null}
 ```
 
@@ -59,7 +59,9 @@ The library is in `assets/materials/`. "Light base" means a 0.45 to 0.8 grey mea
 
 The camo is generated (`camo.layers`), not a copy of the OCP artwork. Do not import a camouflage texture; tune the layers.
 
-To make a variant, copy a recipe to a new file and change it. Then run `genos-assets sync` and `genos-assets check` (0 findings). The file is JSON with `format: "genos-material-recipe"`. A parse error names the field (`params[1].default: 1.4 is outside 0 to 1`).
+The engine's test fixtures are in `assets/test/materials/` (`test_metal`, `test_dielectric`, `test_coated`, `test_tintable`). Tests bake them. Do not use them as game art.
+
+To make a recipe, copy one to a new file and change it. Then run `genos-assets sync` and `genos-assets check` (0 findings). The file is JSON with `format: "genos-material-recipe"`. A parse error names the field (`params[1].default: 1.4 is outside 0 to 1`).
 
 ## 3. Tune parameters
 
@@ -86,7 +88,7 @@ For one build, override without editing the file:
 genos-mesh-build m4 --param polymer_black.wear=0.5 --param ocp_fabric.tint=0.9,0.85,0.8
 ```
 
-The material name in `--param` is its legend name: the recipe file stem. MCP `build_game_mesh` takes `params: {"polymer_black.wear": 0.5}` and `materials: "<folder>"`.
+The material name in `--param` is its legend name: the recipe file stem. MCP `build_game_mesh` takes `params: {"test_dielectric.wear": 0.5}` and `materials: "<folder>"`.
 
 To look at one recipe fast, bake swatches:
 
@@ -137,11 +139,11 @@ Checks after a build:
 A game recolours a tintable material without a new bake:
 
 ```json
-{"command": "set_slot", "name": "gear", "maps": {"albedo": "assets/built/soldier/soldier_albedo.png", "orm": "assets/built/soldier/soldier_orm.png", "tint_mask": "assets/built/soldier/soldier_tint_mask.png"}, "tints": [[0.6, 0.65, 0.5], [1, 1, 1]]}
+{"command": "set_slot", "name": "gear", "maps": {"albedo": "assets/built/<asset>/<asset>_albedo.png", "orm": "assets/built/<asset>/<asset>_orm.png", "tint_mask": "assets/built/<asset>/<asset>_tint_mask.png"}, "tints": [[0.6, 0.65, 0.5], [1, 1, 1]]}
 ```
 
 - `tints[c]` goes with mask channel `c` (R, G, B, A). The legend's `mask_channel` says which material has which channel.
-- A tint multiplies the baked colour. White changes nothing. A tint cannot make a dark material light. For coloured furniture use `polymer_tan`, not `polymer_black`.
+- A tint multiplies the baked colour. White changes nothing. A tint cannot make a dark material light. For a coloured part use a tintable recipe with a light base (as `test_tintable`), not a black one.
 - Only the first four recipes with `tintable: true` get a channel. Worn edges are out of the mask, so the tint does not cover bare metal.
 - The tint applies when the colour image loads. There is no per-instance GPU tint yet.
 

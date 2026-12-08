@@ -44,7 +44,7 @@ A clip that plays well alone can still blend badly. These rules make clips that 
 
 ## The animator
 
-`assets/anims/humanoid.anim` plays a humanoid: `speed` blends `idle`, `walk`, `run` and `sprint`; the `aim`, `reload` and `fire` layers play over the `upper_body` bone group. Set its parameters with `editor_anim_params {document, params}` and watch the clip `animator` in the mesh viewer; `editor_anim_state` shows each layer's weight. A new upper-body action is a new layer with its own parameter, not a new full-body clip.
+A humanoid `.anim` plays a humanoid (the production one is being rebuilt; the test fixture `assets/test/anims/test_humanoid.anim` shows the format and drives the engine tests): `speed` blends `idle`, `walk`, `run` and `sprint`; the `aim`, `reload` and `fire` layers play over the `upper_body` bone group. Set its parameters with `editor_anim_params {document, params}` and watch the clip `animator` in the mesh viewer; `editor_anim_state` shows each layer's weight. A new upper-body action is a new layer with its own parameter, not a new full-body clip.
 
 ## Upper-body clips
 
@@ -62,8 +62,8 @@ A clip that plays well alone can still blend badly. These rules make clips that 
 
 ## Hand poses
 
-- One key, on the finger bones only. Curl each finger about the axis across its direction and the palm's normal (the palm part's flattest axis, signed toward the thumb); the soldier's `humanoid_hands.clips` were made that way.
-- Play hand layers last. An upper-body layer whose mask includes the fingers sets them to its clip; a grip layer after it puts the grip back. A weapon's `grip_r` closes round the `weapon` socket; its `support_l` matches the weapon's `foregrip_l` socket's shape. Put them in a clip set for that weapon (`humanoid_rifle.clips`, `humanoid_pistol.clips`) and list it on the weapon's slot option, so the hand layers play the grip of the weapon held now.
+- One key, on the finger bones only. Curl each finger about the axis across its direction and the palm's normal (the palm part's flattest axis, signed toward the thumb); the first soldier's hand clips were made that way (now the test fixture `assets/test/anims/test_humanoid_hands.clips`).
+- Play hand layers last. An upper-body layer whose mask includes the fingers sets them to its clip; a grip layer after it puts the grip back. A weapon's `grip_r` closes round the `weapon` socket; its `support_l` matches the weapon's `foregrip_l` socket's shape. Put them in a clip set for that weapon (the test fixtures are `test_humanoid_rifle.clips` and `test_humanoid_pistol.clips`) and list it on the weapon's slot option, so the hand layers play the grip of the weapon held now.
 - The thumb opposes the fingers on a grip; the trigger finger lies straight along the guard until `fire`.
 - A new weapon needs a hand pose only when its grip shape differs. Off-hand IK moves the hand; it does not shape the fingers.
 
@@ -85,5 +85,5 @@ The `.anim` `look` turns the neck and the head toward `aim_yaw` and `aim_pitch`,
 - `render_view {clip, time}` at every key. Hands and weapon can be metres apart with no warning.
 - `layer_check {poses: clips, summary: true}`: clothing must not cross the body at any key.
 - Play the loop in the mesh viewer (`editor_viewer` with `clip`). Watch the seam and the feet.
-- Switch the weapon with `editor_viewer {wear: {weapon: pistol}}` while the clip `animator` plays. The grip and the off hand's target change in the same frame; the document does not change. A failing `held` line in the viewer's checks names a weapon it could not place.
+- Switch the weapon with `editor_viewer {wear: {weapon: <option>}}` (on the test mannequin, `test_pistol`) while the clip `animator` plays. The grip and the off hand's target change in the same frame; the document does not change. A failing `held` line in the viewer's checks names a weapon it could not place.
 - After stage 3, play the blend space through a full turn of `move_angle` and watch for crossed legs.

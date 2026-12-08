@@ -20,6 +20,8 @@
 
 ## Current state
 
+> **Clean slate (8 Dec 2026).** The first soldier, its M4 and pistol, the material recipes, `assets/rigs/humanoid.skeleton`, the `assets/anims/humanoid_*.clips` clip sets and `humanoid.anim` were removed. A new soldier is being rebuilt in a separate stream. The skeleton, clip sets and animator live on, unchanged, as test fixtures in `assets/test/` (`rigs/test_humanoid.skeleton`, `anims/test_humanoid_*.clips`, `anims/test_humanoid.anim`), on a test mannequin, a test rifle and a test pistol (`assets/test/meshes/`, built by `crates/meshkernel/examples/test_fixtures.rs`). Every test the checked stages below name runs on those fixtures. The soldier and the `assets/meshes/`, `assets/rigs/` and `assets/anims/` paths below are history.
+
 - `crates/scene/src/pose.rs`: `Skeleton`, `JointTransform`, `blend_override`, `blend_additive`, `apply_layers` with a per-joint mask, and `write_palette`. It is correct and tested, and no character uses it.
 - `crates/scene/src/animation.rs`: `AnimGraph` (states, `Blend1D`, a four-corner `Blend2D`, crossfade transitions, cues) and `AnimCharacter`. Four fixed parameters (`speed`, `heading`, `vx`, `vz`). One layer. Used only by `debug/animation`.
 - The soldier (`assets/meshes/soldier.json`) is a mesh document: 25 bones (no fingers), 11 clips of Euler keys (`walk`, `run`, `sprint`, `crouch_walk`, `idle`, `aim_idle`, `crouch_idle`, `fire`, `reload`, `hit_react`, `death`), all forward or in place. The editor's mesh viewer plays one clip at a time through `Mesh::sample_clip_palette` and GPU dual-quaternion skinning.
@@ -57,14 +59,14 @@
 ### Stage 1: layers and masks as data
 
 - [x] Bone groups on `.skeleton`, named parameters, and layers in `.anim` with blend-in and blend-out. `crates/scene/src/animator.rs` (`AnimatorDef`, `Animator`); graphs name their parameters and clips (`AnimGraph::parse_with`); a mesh document names its animator with `set_anim`; the soldier uses `assets/anims/humanoid.anim` (speed for idle to sprint, then aim, reload and fire layers through `upper_body`).
-- [x] Fire and reload over walk (`crates/scene/tests/animator.rs`; on the soldier, `mesh_snapshot::tests::the_soldier_fires_while_it_walks_and_its_legs_keep_the_walk`). Test: with the upper-body layer at weight 1, every bone outside the mask keeps the locomotion pose bit for bit; at weight 0 the pose equals locomotion alone; no joint jumps more than the crossfade threshold between ticks while the layer blends.
+- [x] Fire and reload over walk (`crates/scene/tests/animator.rs`; on the soldier, `mesh_snapshot::tests::the_mannequin_fires_while_it_walks_and_its_legs_keep_the_walk`). Test: with the upper-body layer at weight 1, every bone outside the mask keeps the locomotion pose bit for bit; at weight 0 the pose equals locomotion alone; no joint jumps more than the crossfade threshold between ticks while the layer blends.
 - [x] MCP `editor_anim_params`, `editor_anim_state`; the viewer lists the clip `animator` and plays it.
 - [x] Viewer: the Clips drawer shows a slider per animator parameter (its `min` and `max` from the `.anim`) once the animator has played; a press or drag along a row sets the value (`MeshSource::anim`). Test: `the_clips_drawer_slides_an_animator_parameter_by_where_it_is_pressed`. Layer switches are the weight parameters' sliders.
 
 ### Stage 2: aim offset
 
 - [x] An `aim_offset` node (an animator layer with `aim`, `AimDef` in `animator.rs`): a 3 by 3 grid (pitch down, level, up by yaw left, centre, right) of additive poses against `aim_idle`.
-- [x] Soldier clips `aim_u`, `aim_d`, `aim_l`, `aim_r`, `aim_c` and the four corners in `assets/anims/humanoid_aim.clips`, 45 degrees a step, made from `aim_idle@0` by turning the spine 35 % of the aim and solving the chest so the two give the whole aim, in the root's frame (the rifle stance turns the pelvis 14 degrees). Test (`mesh_snapshot::tests::the_rifle_points_where_the_soldier_aims_across_the_aim_grid`): the rifle's forward axis is within 5 degrees of the aim direction across the grid.
+- [x] Soldier clips `aim_u`, `aim_d`, `aim_l`, `aim_r`, `aim_c` and the four corners in `assets/anims/humanoid_aim.clips`, 45 degrees a step, made from `aim_idle@0` by turning the spine 35 % of the aim and solving the chest so the two give the whole aim, in the root's frame (the rifle stance turns the pelvis 14 degrees). Test (`mesh_snapshot::tests::the_rifle_points_where_the_mannequin_aims_across_the_aim_grid`): the rifle's forward axis is within 5 degrees of the aim direction across the grid.
 
 ### Stage 3: directional locomotion, warping, turn in place
 
