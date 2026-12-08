@@ -420,6 +420,7 @@ fn write_mesh_body(out: &mut Out<'_>, mesh: &Mesh, key: Option<&genos_assets::ke
         settings: _, // a session value; not saved
         sculpt_index: _,
         record: _, // only while the store records an edit
+        live_pairs: _, // rebuilt on demand; not saved
         next_vertex,
         next_face,
     } = mesh;

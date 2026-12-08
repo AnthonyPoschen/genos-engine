@@ -20,6 +20,7 @@ pub use genos_docstore::{history_path, Entry, BATCH, HISTORY, SAVED_UNDO};
 mod bake;
 mod groups;
 mod inspect;
+mod light;
 mod parts;
 mod retopo;
 mod rig;
@@ -36,10 +37,9 @@ use select::run_select;
 /// The native documents held open, by name.
 pub type Documents = Store<Mesh>;
 
-/// The commands that run as light edits (see [`Editable::light`]): a brush
-/// stroke records the vertices and mask values it changes; the reads and
-/// `save` change nothing.
-const LIGHT: [&str; 4] = ["brush_stroke", "save", "multires_info", "mesh_settings"];
+/// Light edits (see [`Editable::light`]) that change nothing: the reads and
+/// `save`. A brush stroke and a select are light too (`document/light.rs`).
+const LIGHT: [&str; 3] = ["save", "multires_info", "mesh_settings"];
 
 impl Editable for Mesh {
     const KIND: &'static str = "native document";
@@ -55,9 +55,10 @@ impl Editable for Mesh {
         lookup: &(dyn Fn(&str) -> Option<&'a Self> + 'a),
     ) -> Result<(String, Value), String> {
         if self.record.is_on() {
-            // A light edit (see `light`): no group lock or live mirror is on,
-            // and it adds and removes no ids, so there is nothing to prune.
-            return run(self, command, lookup);
+            // A light edit (see `light`): it adds and removes no ids (or, a
+            // live-mirror rebuild, prunes them itself), so there is nothing
+            // to prune here.
+            return light::run_light(self, command, lookup);
         }
         self.run_heavy(command, lookup)
     }
@@ -66,8 +67,13 @@ impl Editable for Mesh {
     /// vertices and faces are what it was left on. A new or switched sculpt
     /// level builds it here, so the first stroke does not.
     fn settle(&mut self, before: &Self) {
-        if self.sculpt_index.trusted() && (self.model.vertices != before.model.vertices || self.model.faces != before.model.faces) {
+        let changed = self.model.vertices != before.model.vertices || self.model.faces != before.model.faces;
+        if self.sculpt_index.trusted() && changed {
             self.sculpt_index.distrust();
+        }
+        self.live_pairs.settle(changed);
+        if let Some(live) = self.live_mirror {
+            self.prime_live_pairs(live);
         }
         let level = |m: &Self| m.multires.as_ref().map(|r| (r.levels, r.active));
         if level(self) != level(before) && level(self).is_some_and(|(_, active)| active == crate::multires::Level::High) {
@@ -98,18 +104,30 @@ impl Editable for Mesh {
         Some((command.get("path").and_then(Value::as_str)?.to_owned(), load))
     }
 
-    /// A brush stroke (without `refine`, which adds vertices), `save` and the
-    /// settings and multires reads, when no group lock or live mirror is on
-    /// and the command names no `within` scope.
+    /// A brush stroke without `refine` (which adds vertices), also under a
+    /// group lock, a live mirror or `within`; and, without `within`, a
+    /// select, `select_mode`, `selection_save`, `selection_load`, `save` and
+    /// the settings and multires reads. (Under a lock or a live mirror the
+    /// last four change no vertex, so the lock has nothing to hold.)
     fn light(&self, command: &Value) -> bool {
         let Some(name) = command.get("command").and_then(Value::as_str) else {
             return false;
         };
-        LIGHT.contains(&name)
-            && command.get("within").is_none()
-            && !(name == "brush_stroke" && command.get("refine").is_some())
-            && self.active_groups.is_empty()
-            && self.live_mirror.is_none()
+        let no_scope = command.get("within").is_none();
+        match name {
+            "brush_stroke" => command.get("refine").is_none(),
+            _ => no_scope && (light::SELECTING.contains(&name) || LIGHT.contains(&name)),
+        }
+    }
+
+    /// A change to only the selection or the saved selections is no undo
+    /// step of its own, as for a whole copy ([`Mesh::undoable_change`]).
+    fn undoable_delta(delta: &Self::Delta) -> bool {
+        delta.is_step()
+    }
+
+    fn fold(older: &mut Self::Delta, newer: Self::Delta) {
+        older.fold(newer);
     }
 
     fn begin_record(&mut self) {
@@ -201,7 +219,7 @@ impl Mesh {
             }
             let edited = self.model.vertices != before.model.vertices || self.model.faces != before.model.faces;
             if let Some(live) = self.live_mirror.filter(|_| edited) {
-                self.symmetrize(live.axis, live.keep_positive, live.weld)?;
+                self.rebuild_live_mirror(live)?;
             }
             Ok(reply)
         });
@@ -236,7 +254,7 @@ impl Mesh {
         let how = if self.snap_live_mirror(live) {
             "snapped"
         } else {
-            self.symmetrize(live.axis, live.keep_positive, live.weld)?;
+            self.rebuild_live_mirror(live)?;
             "rebuilt"
         };
         self.prune_selection();

@@ -1152,6 +1152,17 @@ impl Mesh {
         keep_positive: bool,
         weld_distance: f64,
     ) -> Result<Change, String> {
+        self.symmetrize_with_images(axis, keep_positive, weld_distance).map(|(change, _)| change)
+    }
+
+    /// [`Mesh::symmetrize`], and each vertex's image, as
+    /// [`Mesh::mirror_with_images`] gives it.
+    pub(crate) fn symmetrize_with_images(
+        &mut self,
+        axis: usize,
+        keep_positive: bool,
+        weld_distance: f64,
+    ) -> Result<(Change, BTreeMap<u64, u64>), String> {
         if axis > 2 {
             return Err("the axis is x, y or z".into());
         }
@@ -1168,13 +1179,13 @@ impl Mesh {
         } else {
             self.delete_faces(&doomed)?
         };
-        let mirrored = self.mirror(axis, weld_distance)?;
+        let (mirrored, images) = self.mirror_with_images(axis, weld_distance)?;
         change.added_vertices.extend(mirrored.added_vertices);
         change.added_faces.extend(mirrored.added_faces);
         change.removed_vertices.extend(mirrored.removed_vertices);
         change.removed_faces.extend(mirrored.removed_faces);
         self.prune_selection();
-        Ok(change)
+        Ok((change, images))
     }
 
     /// Faces in the same UV island as `face`.

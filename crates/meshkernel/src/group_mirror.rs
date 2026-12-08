@@ -51,6 +51,69 @@ impl LiveMirror {
     }
 }
 
+/// Each kept vertex's image on the derived side of a live mirror: the
+/// derived vertex at exactly its mirrored position. A light stroke under the
+/// live mirror moves an image with its kept vertex instead of rebuilding the
+/// derived half (`document/light.rs`), so the ids stay.
+///
+/// A rebuild of the derived half ([`Mesh::rebuild_live_mirror`]) and
+/// `multires_add` ([`Mesh::snap_live_mirror`]) set the pairs they made, so
+/// they are exact even where two vertices share a position. Otherwise they
+/// are found by position ([`Mesh::prime_live_pairs`]), and a kept vertex
+/// whose image position two vertices hold has none. Kept while the ids and
+/// faces stay what they were made on: the store's `settle` drops them after
+/// any other edit that changes a vertex or a face, unless that edit set them
+/// (`fresh`). A clone holds none, and the cache is equal always.
+#[derive(Default)]
+pub(crate) struct LivePairs {
+    built: Option<(LiveMirror, HashMap<u64, u64>)>,
+    fresh: bool,
+}
+
+impl Clone for LivePairs {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for LivePairs {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for LivePairs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.built.is_some() { "LivePairs(built)" } else { "LivePairs(none)" })
+    }
+}
+
+impl LivePairs {
+    /// After an edit the store keeps as a whole copy: drop the pairs when
+    /// the edit changed the vertices or faces (`changed`) and did not set
+    /// them itself.
+    pub(crate) fn settle(&mut self, changed: bool) {
+        if changed && !self.fresh {
+            self.built = None;
+        }
+        self.fresh = false;
+    }
+
+    /// The pairs, when they were built for `live`.
+    pub(crate) fn get(&self, live: LiveMirror) -> Option<&HashMap<u64, u64>> {
+        self.built.as_ref().filter(|(built, _)| *built == live).map(|(_, pairs)| pairs)
+    }
+
+    fn set(&mut self, live: LiveMirror, pairs: HashMap<u64, u64>, fresh: bool) {
+        self.built = Some((live, pairs));
+        self.fresh = fresh;
+    }
+}
+
+fn bits(p: V3) -> [u64; 3] {
+    p.map(f64::to_bits)
+}
+
 /// How well a set matches its mirror image.
 #[derive(Clone, Debug, Default)]
 pub struct PairMatch {
@@ -194,6 +257,65 @@ impl Mesh {
         Ok(count)
     }
 
+    /// Build the kept-to-image pairs for `live` unless they are built. A
+    /// kept vertex whose mirrored position no derived vertex holds exactly,
+    /// or two hold, or another kept vertex shares, has no pair.
+    pub(crate) fn prime_live_pairs(&mut self, live: LiveMirror) {
+        if self.live_pairs.get(live).is_some() {
+            return;
+        }
+        let mut images: HashMap<[u64; 3], u64> = HashMap::new();
+        let mut shared: HashSet<[u64; 3]> = HashSet::new();
+        for (id, p) in &self.model.vertices {
+            if live.side(*p) == Side::Kept {
+                let key = bits(flipped(*p, live.axis));
+                if images.insert(key, *id).is_some() {
+                    shared.insert(key);
+                }
+            }
+        }
+        for key in &shared {
+            images.remove(key);
+        }
+        let mut pairs: HashMap<u64, u64> = HashMap::with_capacity(images.len());
+        let mut twice: HashSet<u64> = HashSet::new();
+        for (id, p) in &self.model.vertices {
+            if live.side(*p) == Side::Derived {
+                if let Some(kept) = images.get(&bits(*p)) {
+                    if pairs.insert(*kept, *id).is_some() {
+                        twice.insert(*kept);
+                    }
+                }
+            }
+        }
+        for kept in twice {
+            pairs.remove(&kept);
+        }
+        self.live_pairs.set(live, pairs, false);
+    }
+
+    /// Rebuild the derived half of a live mirror from the kept half
+    /// ([`Mesh::symmetrize`]) and keep the pairs it made: each kept vertex
+    /// with its new image. A derived vertex a kept face still uses is copied
+    /// across too; its copy is the kept one of that pair.
+    ///
+    /// # Errors
+    /// A refused mirror.
+    pub(crate) fn rebuild_live_mirror(&mut self, live: LiveMirror) -> Result<crate::Change, String> {
+        let (change, images) = self.symmetrize_with_images(live.axis, live.keep_positive, live.weld)?;
+        let mut pairs: HashMap<u64, u64> = HashMap::with_capacity(images.len());
+        for (from, to) in images.into_iter().filter(|(from, to)| from != to) {
+            let side = |v: u64| self.model.vertices.get(&v).map(|p| live.side(*p));
+            if side(from) == Some(Side::Kept) {
+                pairs.insert(from, to);
+            } else if side(to) == Some(Side::Kept) {
+                pairs.insert(to, from);
+            }
+        }
+        self.live_pairs.set(live, pairs, true);
+        Ok(change)
+    }
+
     /// Make the derived half of a live mirror the exact mirror image of the
     /// kept half, keeping every id: each derived vertex goes to the mirrored
     /// position of the kept vertex whose image lies within the weld distance
@@ -213,6 +335,7 @@ impl Mesh {
                 p[live.axis] = 0.0;
             }
         }
+        self.live_pairs.set(live, image.into_iter().collect(), true);
         true
     }
 
