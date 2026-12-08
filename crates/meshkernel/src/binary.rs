@@ -333,6 +333,7 @@ fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
         subject,
         texture,
         links,
+        settings: _, // a session value; not saved
         sculpt_index: _,
         next_vertex,
         next_face,

@@ -1519,7 +1519,9 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
         "load" => {
             only(command, &["command", "path"])?;
             let path = text(command, "path")?;
+            let settings = mesh.settings;
             *mesh = Mesh::load_file(std::path::Path::new(path))?;
+            mesh.settings = settings;
             let moved = mesh.repair_refs(std::path::Path::new("."));
             object([
                 ("moved", array(moved.into_iter().map(string).collect())),

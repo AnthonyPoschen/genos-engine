@@ -360,6 +360,20 @@ fn run<'a>(
         }
         "flip_faces" => flip_faces_cmd(mesh, command)?,
         "subdivide" => subdivide_cmd(mesh, command)?,
+        "mesh_settings" => {
+            only(command, &["command"])?;
+            settings_reply(mesh.settings)
+        }
+        "set_mesh_settings" => {
+            only(command, &["command", "max_faces"])?;
+            let mut next = mesh.settings;
+            if let Some(value) = command.get("max_faces") {
+                let n = value.as_u64().ok_or("max_faces is a whole number")?;
+                next.set_key("max_faces", &n.to_string())?;
+            }
+            mesh.settings = next;
+            settings_reply(next)
+        }
         "undo" | "redo" => {
             return Err(format!(
                 "{name} is not a document command; use the mesh.doc_undo tool ({{\"name\", \"steps\"?, \"redo\"?}})"
@@ -368,6 +382,11 @@ fn run<'a>(
         other => return Err(format!("{other} is not a native command")),
     };
     Ok((name.to_owned(), reply))
+}
+
+/// The settings as a command reply: each key and its value.
+fn settings_reply(settings: crate::settings::MeshSettings) -> Value {
+    object([("max_faces", size(settings.max_faces))])
 }
 
 fn flip_faces_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
