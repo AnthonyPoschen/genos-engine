@@ -38,6 +38,7 @@ pub type Documents = Store<Mesh>;
 
 impl Editable for Mesh {
     const KIND: &'static str = "native document";
+    type Delta = ();
 
     fn run(&mut self, command: &Value) -> Result<(String, Value), String> {
         self.run_with_lookup(command, &|_| None)
