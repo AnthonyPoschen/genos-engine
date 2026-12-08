@@ -139,6 +139,19 @@ Limits of runtime tint:
 
 Tunables: the material parameters, `--materials`, `--param`, `--size`.
 
+To look at recipes, `cargo run --release -p genos-meshkernel --example material_swatches -- [--size N] [--param m.p=v] [<material>...]` bakes one rounded box per recipe into `./genos-debug/material-bake/built/`.
+
+## Cost
+
+Measured 8 Dec 2026 on the development box (release, 8 bake threads), ten swatch boxes (`material_swatches`):
+
+| Size | Ray bake | Material pass | Total | Peak memory |
+|---|---|---|---|---|
+| 1024 | — | 57 ms | 0.7 s | — |
+| 4096 | 9.0 s | 1.9 s | 12.5 s | 2.6 GB |
+
+The texel samples (about 110 bytes a texel) are most of the memory; a 4096 bake holds 16.8 M of them. The PNGs are written uncompressed (a 4096 RGB map is 50 MB).
+
 ## Networking
 
 - Replicated state: none. Recipes and baked maps are content. A runtime tint is game state that the game replicates as its own value.
