@@ -1,12 +1,13 @@
 """Seat placed kit on its mount: each vertex of an item moves along the item's
-outward axis so its back face lies on the mount surface at --gap, and the move
-fades to nothing at the item's front face (a pouch pressed onto a curved
-carrier gets a curved back; its front stays flat). Writes a mesh_do step list.
+outward axis so its back face lies on the mount surface at --gap (the back
+--flat share of the depth, the rounded back rim, lies on the mount too), and
+the rest of the item keeps its depth above that: a soft pouch pressed onto a
+curved carrier follows it. Run it once on the item as placed. Writes a mesh_do step list.
 
 pouches.py first seats each item on a plane fitted to its mount; this step
 then takes up the mount's curvature (the cummerbund round the side, the back
 plate across the back), at most --limit metres a column. The item's depth axis
-is its smallest principal axis, signed outward by the table below. Measure with layer_gaps.py --seat afterwards.
+is its smallest principal axis, signed outward by the table below. Judge with contact.py afterwards.
 """
 import argparse
 import json
@@ -23,8 +24,8 @@ ITEMS = {
     "pouch_front_c": ("armour", [0, 0, 1]),
     "pouch_front_r": ("armour", [0, 0, 1]),
     "pouch_admin": ("armour", [0, 0, 1]),
-    "pouch_side_l": ("armour,coat,belt", [1, 0, 0]),
-    "pouch_side_r": ("armour,coat,belt", [-1, 0, 0]),
+    "pouch_side_l": ("armour", [1, 0, 0]),
+    "pouch_side_r": ("armour", [-1, 0, 0]),
     "pouch_dump": ("armour,belt,coat", [0, 0, -1]),
     "back": ("armour", [0, 0, -1]),
     "holster": ("trousers", [-1, 0, 0]),
@@ -36,6 +37,7 @@ def main():
     ap.add_argument("document", help="dressed document (JSON)")
     ap.add_argument("out", help="step list to write (JSON)")
     ap.add_argument("--gap", type=float, default=0.003, help="back face over the mount, metres (default 0.003)")
+    ap.add_argument("--flat", type=float, default=0.2, help="share of the depth, from the back, laid flat on the mount (default 0.2)")
     ap.add_argument("--limit", type=float, default=0.04, help="largest move of a column, metres (default 0.04)")
     a = ap.parse_args()
     ids, pos, index, faces, parts = L.load(a.document)
@@ -57,7 +59,7 @@ def main():
         back, front = u.min(), u.max()
         depth = max(front - back, 1e-6)
         # the mount under each vertex, looking back along the axis from in front of the item
-        origins = pos[iv] + n[None] * (front - u + 0.05)[:, None]
+        origins = pos[iv] + n[None] * (front - u + 0.003)[:, None]  # just in front: a ray from further out meets the arm
         hit, _ = L.ray_hits(origins, np.repeat(-n[None], len(iv), 0), mt, 0.4)
         surf = origins @ n - hit  # mount surface coordinate along the axis
         ok = np.isfinite(surf)
@@ -65,16 +67,22 @@ def main():
             print(f"{item}: no mount under it")
             continue
         surf = np.where(ok, surf, np.nanmedian(surf[ok]))
-        shift = np.clip((surf + a.gap) - back, -a.limit, a.limit)  # where the back face should go, per column
-        f = (u - back) / depth
-        move = shift * (1.0 - f)
+        # each column's back face goes onto the mount at --gap. The back
+        # --flat share of the depth (the rounded rim of the back) lies on the
+        # mount too, so the back is flat on the carrier, not a cushion edge;
+        # the rest of the item keeps its depth above that.
+        target = np.clip(surf + a.gap, back - a.limit, back + a.limit)
+        z = u - back
+        zf = a.flat * depth
+        z2 = np.where(z < zf, 0.0, (z - zf) / (1.0 - a.flat))
+        move = target + z2 - u
         moved = 0
         for k, vid in enumerate(iv):
             if abs(move[k]) > 1e-6:
                 cmds.append({"command": "select", "mode": "vertex", "by": "ids", "vertices": [int(ids[vid])]})
                 cmds.append({"command": "select_move", "delta": [round(float(x), 7) for x in n * move[k]]})
                 moved += 1
-        print(f"{item}: {moved} vertices, back face shift {np.min(shift) * 1000:.1f} to {np.max(shift) * 1000:.1f} mm, {int((~ok).sum())} without a mount")
+        print(f"{item}: {moved} vertices, back face shift {np.min(target - back) * 1000:.1f} to {np.max(target - back) * 1000:.1f} mm, {int((~ok).sum())} without a mount")
     json.dump(cmds, open(a.out, "w"))
 
 

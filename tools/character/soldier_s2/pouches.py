@@ -50,10 +50,10 @@ def pouch_doc(kind, path):
     doc.add(None, p, f)
     count = len(f)
     if flap:
-        # the lid: a 5 mm slab over the top and one down the front, 1 mm proud
+        # the lid: a 5 mm slab over the top and one down the front, sunk 0.5 mm into the pouch (a lid lies on it; a gap read as a floating plate)
         t = 0.005
-        for centre, size in (([0.0, h / 2 + t / 2 + 0.001, dz / 2], [w * 0.97, t, dz * 0.97]),
-                             ([0.0, h / 2 - h * 0.17, dz + t / 2 + 0.001], [w * 0.97, h * 0.36, t])):
+        for centre, size in (([0.0, h / 2 + t / 2 - 0.0005, dz / 2], [w * 0.97, t, dz * 0.97]),
+                             ([0.0, h / 2 - h * 0.17, dz + t / 2 - 0.0005], [w * 0.97, h * 0.36, t])):
             bp, bf = rounded_box(size, 3, power=6.0)
             doc.add(None, bp + np.asarray(centre), bf)
             count += len(bf)
