@@ -1,0 +1,34 @@
+# Weapon build: the M4A1, its attachments and the pistol
+
+These scripts are the replayable record of the weapon meshes. Each one writes a `mesh_do` command list for one document at two levels of detail from one description, so the high master and the game mesh share every outline and placement.
+
+| File | Writes |
+|---|---|
+| `wkit.py` | The kit: prisms, lathes, bevelled boxes, rail teeth arrays, knurling and stippling, stamped markings, screw heads, and the game-mesh UV commands. It also holds the photograph-to-rifle frame (1.256 px/mm). |
+| `m4_body.py LOD OUT [photo]` | The rifle body. `photo` puts the stock one position in, as on the primary photograph, for the silhouette score. |
+| `m4_attach.py NAME LOD OUT` | One attachment: `optic_acog`, `optic_red_dot`, `optic_holographic`, `optic_iron`, `muzzle_flash_hider`, `muzzle_suppressor`, `foregrip_vertical`, `foregrip_angled`, `rail_laser`, `rail_flashlight`, `mag_stanag_30`, `mag_pmag_40`. |
+| `pistol.py LOD OUT` | The M17-class pistol ([../../pistol/DIMENSIONS.md](../../pistol/DIMENSIONS.md)). |
+| `build.sh DOC CMDS` | Runs a list into a fresh document, in chunks of 1000 (`mesh_do` takes at most 1024 commands a call). |
+| `bake.sh NAME HI LO SIZE LEVELS OUT [MEM] [ARGS]` | Builds both documents, subdivides the master `LEVELS` times with `crease_angle: 30`, and runs `genos-mesh-build`. Holds the shared heavy-run lock. |
+| `iou.py DOC PREFIX` | The silhouette score against the primary photograph, with real openings kept and with openings filled. |
+| `assemble.py DOC LOD OPTION...` | Imports attachments at their sockets into a scratch document. |
+| `install.py ROOT` | Copies the built meshes and maps to `assets/meshes/` with the keys and slot table in `keys.json`. |
+
+`LOD` is `hi` (the master: bevels with segments, 96 to 128 lathe segments, teeth, vents, knurling, markings, screws) or `lo` (the game mesh: the same outlines with few segments, and UVs from a box projection packed at one texel density).
+
+## Rebuild
+
+From a work folder under `genos-debug/` (the scripts write relative paths), with release builds of `mesh_do` and `genos-mesh-build`:
+
+```sh
+python3 assets/source/m4/build/m4_body.py hi body_hi.json
+python3 assets/source/m4/build/m4_body.py lo body_lo.json
+bash assets/source/m4/build/bake.sh m4_rifle body_hi.json body_lo.json 4096 3 m4/built 12
+# each attachment: 2048, three levels
+bash assets/source/m4/build/bake.sh optic_acog acog_hi.json acog_lo.json 2048 3 att/built/optic_acog 8
+# the pistol: 4096, the slide tinted coyote
+bash assets/source/m4/build/bake.sh pistol pistol_hi.json pistol_lo.json 4096 3 pistol/built 12 "--param painted_steel.tint=0.42,0.33,0.22"
+python3 assets/source/m4/build/install.py .
+```
+
+The masters are not stored: a 1.9 M-face master is about 300 MB of JSON, and the command lists rebuild it in seconds.
