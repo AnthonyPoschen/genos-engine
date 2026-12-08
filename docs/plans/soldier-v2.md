@@ -1,0 +1,156 @@
+# Soldier v2: a new U.S. Army soldier from a clean slate
+
+Date: 2026-12-08.
+Status: S0 done. S1: number gates pass; anatomy landmarks not yet good enough (fault list in the progress log).
+Spec: [assets/source/soldier/SPEC.md](../../assets/source/soldier/SPEC.md). References: [assets/source/soldier/CREDITS.md](../../assets/source/soldier/CREDITS.md).
+
+## Goal
+
+Build a new U.S. Army soldier character from nothing: a 5 to 6 million face sculpt master, baked to a game mesh of about 54,000 faces with 4096 PBR maps, on a new humanoid skeleton, with a new animation set and animator. The old soldier, the old skeleton, the old clips, the weapons and the material recipes are deleted in a parallel change. Two other streams rebuild the weapons and the material recipes. This stream owns the character: body, clothing and gear, the skeleton, and the animations.
+
+A second goal is to test the skills (`skills/`) end to end. Each stage records where a skill was wrong, missing or misleading, and fixes the skill in the same pull request (`skills/session-retro/SKILL.md`).
+
+## Interfaces with the other streams
+
+| Stream | What this stream gives | What this stream takes |
+|---|---|---|
+| Materials | The recipe names in SPEC "Materials" | The recipes in `assets/materials/` under those names. Until they exist, S5 uses the part colours only. |
+| Weapons | The `weapon` socket on the `weapon` bone; the `grip_r` and `foregrip_l` rule of `skills/humanoid/RIG.md`; the hand pose clip names `grip_r`, `support_l` | Rifle and pistol documents with `grip_r` and `foregrip_l` sockets, each with its own hand-pose clip set. Until they exist, S3 and A1 to A4 use a stand-in box "weapon" document with the same sockets. |
+
+## Memory and run rules
+
+- This machine has 30 GB. A 5 million face document takes about 6.5 GiB. Run each heavy job alone, under `systemd-run --user --wait -q -P -p MemoryMax=<N>G`. Never run two 5 million face jobs at once.
+- Sculpt each part in its own document (at most 1.5 million faces, about 2.2 GiB). Two part sculpts can run at once (2 × 2.2 GiB). The bake run builds the master from the part documents and runs alone (MemoryMax 12G).
+- Outputs go to `./genos-debug/soldier/<stage>/`, never `/tmp`.
+- Pictures are headless: `render_view` in `mesh_do` (CPU), or a private Weston with lavapipe for the GPU viewer. Never open a window on the desktop.
+
+## Where parallel work is safe
+
+```
+S0 refs+spec ─ S1 body ─┬─ S2a clothing cages (top, bottom, boots, gloves) ─┐
+                        ├─ S2b hard kit cages (armour, helmet, eyewear, pouches, belt)
+                        ├─ S3a skeleton fit ── S3b weights, sockets, slots ──┼─ A1..A4 animations
+                        └─ S4 body detail sculpt (after S2a fixes the body form)
+                                                                             └─ S4 kit sculpt (per part, 2 at once) ─ S5 bake ─ S6 review
+```
+
+- Before S1 passes, nothing else starts: every later part takes its form from the body.
+- After S1: the clothing cages (S2a), the hard kit cages (S2b) and the skeleton fit (S3a) can run in parallel. They touch different documents.
+- The S4 sculpts run per part. At most two at once (memory).
+- The animations (A1 to A4) need S3b only. They do not wait for S4 or S5.
+
+## Stages and gates
+
+Each gate has picture checks (headless renders that a person or an agent looks at, with the paths in the log) and number checks (command replies). A stage is done only when every check passes. Record the numbers in the progress log.
+
+### S0: references and specification (done in this change)
+
+- Licence-safe references in `assets/source/soldier/references/`, each recorded in `CREDITS.md` (source URL, licence, author, change).
+- `SPEC.md`: size, parts, budgets, UV plan, materials, slots, sockets, layer order.
+- Gate: every reference file has a CREDITS row; budgets sum to 5 to 6 million (HIGH) and about 54,000 (LOW).
+
+### S1: bare body base (game topology)
+
+Build the bare body as one quad skin (replay lists: `tools/character/soldier_s1/`, run from `genos-debug/s1/` with `mesh_do body_cage.json <list>`): torso, neck, arms and legs from lathe tubes and grid-filled caps, the quad head template on the neck, the quad hand templates on the wrists (`add_template`), joined with `loop_bridge`, built on the +X side and mirrored with `symmetrize`. Save as `assets/source/soldier/body_cage.gmesh`.
+
+Gate (all of `skills/humanoid/MESH.md` section 3):
+
+| Check | Command | Pass |
+|---|---|---|
+| One skin island | `evaluate {body: "body", separate: [eye parts]}` | `skin_islands == 1` |
+| No degenerate or folded faces | same | `degenerate == 0`, `folds == 0` |
+| Few slivers | same | `sliver_fraction <= 0.02` |
+| Closed and manifold | `describe` | no failures, 0 boundary loops |
+| Joint loops | `evaluate` joint-loop check | 3 loops at each elbow, knee and wrist; rings at shoulders and hips |
+| Height | bounds | 1.78 m ± 0.01 |
+| Proportions and silhouette | `python3 tools/character/body_landmarks.py DOC.json` | every landmark width and depth within its tolerance (6 to 12 %) of the Richer plates 74 and 76 scaled to 1.78 m, cross-checked with ANSUR II |
+| Silhouette IoU | `reference_score` | Recorded only. The threshold cut of the engraved Richer plates fills 67 % of the crop (the paper texture is as dark as the shading), so the IoU is not a valid gate on them. A clean mask image would make it one. |
+| LOW budget | `describe` | body skin about 9,000 faces |
+| Pictures | `render_view` front, 3/4, side, back, plus wire close-ups of the head, shoulders, hips, hands and feet | Read each PNG; write the fault list (`mesh-critique`); no `high` fault left |
+
+### S2: clothing and gear cages (low)
+
+For each slot of the default loadout: a low cage at its LOW budget, as an offset shell of the body (`select_duplicate`, `select_separate`, `select_shrink_fatten`) or a modelled hard part (lathe, prism, extrude) for the helmet, the eyewear, the buckles and the pouches. Each pouch type, the armour, the helmet and the eyewear are their own documents with their own sockets.
+
+Gate:
+
+| Check | Pass |
+|---|---|
+| `layer_check` at rest (body, all default slots) | 0 failing pairs |
+| Clearances | every row of SPEC "Layer order" at or above its minimum (`layer_check` with `reach` set to the minimum) |
+| Bare body after dressing | S1 `evaluate` still passes, with all slots hidden |
+| Budget | each part within ±10 % of its LOW budget |
+| Silhouette | front and side renders against the primary soldier references; IoU ≥ 0.80 dressed |
+| Pictures | front, 3/4, side, back dressed; each slot alone; the helmet and pouch options |
+
+### S3: skeleton, weights, sockets and slots
+
+S3a: a new `assets/rigs/humanoid.skeleton` (new key) fitted to the body: the 57 bones of `skills/humanoid/RIG.md` (25 body bones, 30 finger bones, 2 toe bones) plus `weapon`, with tails, the bone groups `upper_body`, `lower_body`, `head`, `hand_l`, `hand_r`, and the joints at the SPEC heights. The `root` is on the floor under the pelvis.
+
+S3b: bone heat weights (`auto_weights`), finger and toe rules, twist bones, `transfer_weights` to the cloth, rigid kit with `lock_part_bone`, DQS, the sockets and the slots of SPEC.
+
+Gate:
+
+| Check | Pass |
+|---|---|
+| `editor_asset_check` (or `genos-assets check`) | 0 findings; no `bone_not_in_skeleton` |
+| Rig tests | the DQS volume test (≤ 5 % loss at 90 degrees forearm twist and 120 degrees elbow bend) on this body; no cross-finger or inner-thigh weight bleed |
+| Range of motion | `render_view {clip, time}` of a test clip set (shoulder raise 90 degrees, elbow 140, knee 140, hip flexion 100, crouch): no candy-wrap, no collapse, no tear |
+| Layers in poses | `layer_check {poses: sweep}`: 0 failing pairs that do not also fail at rest |
+| Sockets | a stand-in weapon on `weapon`; `foregrip_l` within reach of the left hand in `aim_idle` |
+
+### A1 to A4: animations (after S3)
+
+The clips follow `skills/humanoid/ANIMATION.md` and the engine stages in `docs/systems/animation/plan.md`. They go in clip sets beside the new skeleton (`assets/anims/humanoid_*.clips`). The animator is `assets/anims/humanoid.anim`. The tests that show what the systems need are the fixtures of the parallel change (they replace `crates/scene/tests/feet_look.rs`, `crates/scene-program/src/rig_bridge.rs` and `crates/scene-program/src/held.rs` uses of the old files).
+
+| Stage | Clips and data | Gate |
+|---|---|---|
+| A1 locomotion | `idle`, `aim_idle`, `crouch_idle`; `walk_*`, `run_*`, `crouch_walk_*` in 8 directions; `sprint`; turns `turn_l_90`, `turn_r_90`, `turn_l_180`, `turn_r_180` | Phase 0 is the left contact in every cycle; one cycle length per gait; speeds 1.4, 3.8, 6.0 m/s and stride = speed × cycle ÷ 2 (foot slide under 2 cm per step); seamless loops; feet never cross |
+| A2 upper body | aim grid (`aim_c` and 8 poses, 45 degree steps), `fire`, `reload`, `throw`, `hit_react`, `death_a`, `death_b` | Each starts and ends at `aim_idle`; the weapon forward axis is within 5 degrees of each aim; no leg keys |
+| A3 hands, feet, animator | `relaxed_l`, `relaxed_r`, `fist_l`, `fist_r`; per-weapon `grip_r` and `support_l` (with the weapons stream); `foot_l_plant`, `foot_r_plant` curves and `foot_*_down` markers; `humanoid.anim` with `speed`, `move_angle`, `aiming`, `firing`, `reloading`, `aim_pitch`, `aim_yaw`, `grip`, `hold`, `feet`, `look`, the directional base, the aim, aim offset, reload, fire and hand layers, off-hand IK, foot IK and look | Plant curves 1 for about 60 % of a walk; `editor_anim_params` on a 0.15 m step: each ankle miss under 1 cm; `editor_anim_state` layer weights as set |
+| A4 review | every clip on the dressed soldier | `render_view {clip, time}` at every key; `layer_check {poses: clips, summary: true}` 0 failing pairs; a full turn of `move_angle` with no crossed legs |
+
+### S4: multires and detail sculpt (5 to 6 million faces in all)
+
+Per part, in its own document: `multires_add` to the part's HIGH budget (SPEC), live mirror on until the asymmetry pass. Detail in this order: primary forms, secondary forms (muscle planes, cloth folds from the A-pose and gravity), tertiary (seams, stitching, MOLLE slots, boot tread, laces, pores, lips, lids). Wear and age detail last, from the primary references only.
+
+Gate, per part:
+
+| Check | Pass |
+|---|---|
+| Faces | within ±10 % of the HIGH budget; under the `max_faces` ceiling |
+| Surface | `surface_quality` and `junk_report`: 0 folds, 0 degenerate |
+| Projection | `project_all` of the LOW cage onto the sculpt: p95 distance under 3 mm, 0 folds, 0 boundary loops |
+| Pictures | matcap and curvature close-ups of each named detail against its reference crop |
+| Memory | peak under 1.5 GiB per million faces (`genos-mesh-scale` numbers) |
+
+### S5: materials, bake and build at 4096
+
+`set_part_material` on every master part (SPEC names), UVs and packing by the SPEC weights, then `genos-mesh-build soldier --materials assets/materials --size 4096` (alone, MemoryMax 12G).
+
+Gate: every material has texels above 0; `default` has 0 texels; ORM blue only on metal parts; ray misses under 0.1 %; texel density of each region at 90 % of its target or more; `genos-assets check` 0 findings; a live GPU capture (headless lavapipe) of the textured character, dressed and bare, with Vulkan validation clean.
+
+### S6: final review
+
+- Against the references: front, side, back and 3/4 renders next to the primary references, cropped to the same scale.
+- Against the old soldier: no screenshots of the old soldier are in git history (only its texture maps). Render the old document from commit `86ec4d9b` (`assets/meshes/soldier.json`) with `render_view` at the same views, and put the pairs side by side.
+- All earlier gates run again on the final files.
+- `session-retro`: skill fixes in the same pull request.
+
+## Progress log
+
+| Date | Stage | Summary | Numbers |
+|---|---|---|---|
+| 2026-12-08 | S0 | References (24 files, CREDITS.md), SPEC.md, this plan. | HIGH 5.9 M, LOW 54 k faces. |
+| 2026-12-08 | S1 (partial) | Body cage `assets/source/soldier/body_cage.gmesh`: lathe torso and limbs, quad head and hand templates, mirrored. Parts: `body` (root, all skin), `head`, `arm_l/r`, `hand_l/r` with finger parts, `leg_l/r`, `eyeball_l/r`. Renders: `genos-debug/soldier/s1/` (front, 3/4, side, back, wire, close-ups). | 7,568 faces (7,184 skin + 384 eyes), all quads; `evaluate`: 1 skin island, 0 degenerate, 0 folds, slivers 1.43 % (all in the head template), 0 boundary loops; height 1.779 m; 12 of 12 landmarks in range. |
+
+S1 fault list (`mesh-critique`), to fix before S1 is done:
+
+| Region | Fault | Severity | Proposed edit |
+|---|---|---|---|
+| Feet | A slab: no toes, no medial arch, no malleoli, foot 0.255 m (target 0.27) | high | Re-block the forefoot with a toe row (5 short extrusions or one toe mass with a split), lift the medial arch, add the malleoli with `select_shrink_fatten` |
+| Face | Head template is generic: open lip slit, stub ears, flat brow | high (for S4) | Sculpt the face at multires (S4); ears by the ear recipe in `mesh-editing` |
+| Torso | Pectorals, clavicles, ribcage and abdomen planes are weak; side view chest is flat | medium | `select_shrink_fatten` per mass with a proportional radius, then a local `taubin` |
+| Hands | Palm is flat (no thenar or hypothenar pads); fingers only curled at the knuckles | medium | Pads with `select_shrink_fatten`; curl the middle and end joints 5 to 10 degrees |
+| Armpit, crotch | 3- and 5-poles where the bridges meet the grid corners | low | Slide the poles onto flatter skin in S2 or S4 |
+| Head | A dark band across the left cheek in the CPU render (shading of the template normals) | low | Check in the GPU viewer before S5 |
