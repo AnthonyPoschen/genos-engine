@@ -1730,7 +1730,13 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 "rest" => crate::layers::Poses::Rest,
                 other => return Err(format!("poses is all (stress poses and clip keys), clips or rest, not {other}")),
             };
-            let reports = mesh.layer_check_posed(number(command, "reach", 0.05)?, poses)?;
+            // A character's clips are mostly in its clip sets: check by those too.
+            let (sets, problems, held) = if poses == crate::layers::Poses::Rest { (0, Vec::new(), None) } else {
+                let (copy, sets, problems) = with_clip_sets(mesh);
+                (sets, problems, Some(copy))
+            };
+            let checked = held.as_ref().unwrap_or(mesh);
+            let reports = checked.layer_check_posed(number(command, "reach", 0.05)?, poses)?;
             let fails = |r: &&crate::layers::PairReport| !r.rest.vertices.is_empty() || r.worst_pose.is_some();
             let failing = reports.iter().filter(fails).count();
             // A summary names only the failing pairs, each by its worst frame:
@@ -1744,6 +1750,9 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("ok", Value::Bool(failing == 0)),
                 ("checked", size(reports.len())),
                 ("failing", size(failing)),
+                ("poses", size(reports.first().map_or(0, |r| r.poses))),
+                ("clip_sets", size(sets)),
+                ("problems", array(problems.into_iter().map(string).collect())),
                 ("pairs", array(listed)),
             ])
         }
@@ -1868,4 +1877,47 @@ fn into_part(mesh: &mut Mesh, command: &Value, change: &Change) -> Result<(), St
         corners.extend(mesh.model.faces.get(f).into_iter().flatten().copied());
     }
     mesh.part_add_vertices(part, &corners).map(|_| ())
+}
+
+/// A copy of `mesh` that also holds the clips of the clip sets it opts in to,
+/// then those of each slot's active option (ADR 0047), read from the working
+/// directory. A check by clip then sees the clips the character plays. The
+/// document's own clip wins a name. Returns the copy, how many sets were read,
+/// and what could not be read.
+fn with_clip_sets(mesh: &Mesh) -> (Mesh, usize, Vec<String>) {
+    let mut paths: Vec<String> = mesh.links.clip_sets.iter().map(|r| r.path.clone()).collect();
+    let mut slots: Vec<&crate::layers::Slot> = mesh.slots.values().collect();
+    slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
+    for slot in slots {
+        if let Some(option) = slot.active.as_deref().and_then(|a| slot.option(a)) {
+            paths.extend(option.clip_sets.iter().map(|r| r.path.clone()));
+        }
+    }
+    let mut copy = mesh.clone();
+    let mut problems = Vec::new();
+    let mut read = 0;
+    for path in &paths {
+        let doc = match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| genos_json::parse(&t)) {
+            Ok(doc) => doc,
+            Err(e) => {
+                problems.push(format!("{path}: {e}"));
+                continue;
+            }
+        };
+        read += 1;
+        for clip in doc.get("clips").and_then(Value::as_array).map_or(&[][..], |l| l) {
+            let Some(name) = clip.get("name").and_then(Value::as_str) else {
+                problems.push(format!("{path}: a clip has no name"));
+                continue;
+            };
+            if copy.clips.contains_key(name) {
+                continue;
+            }
+            let duration = clip.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+            if let Err(e) = parse_tracks(clip).and_then(|tracks| copy.set_clip(name, duration, tracks)) {
+                problems.push(format!("{path}: {name}: {e}"));
+            }
+        }
+    }
+    (copy, read, problems)
 }
