@@ -14,6 +14,7 @@ Follow this guide when building any human or humanoid character body before addi
    - Total height: 7.2 to 7.5 head heights for an adult male.
    - Shoulder width: roughly 2.0 to 2.3 head widths (never a narrow pinhead on a barrel torso).
    - Crotch/pelvis bottom near 0.48 to 0.50 of total height; fingertips near mid-thigh; elbows near waist/navel; wrists near hip/greater trochanter.
+   - Segment lengths, measured joint to joint along the A-pose limb (not heights, which the A-pose hides): shoulder joint to elbow about 0.31 m and elbow to wrist about 0.26 m at 1.76 m (ANSUR II), so the upper arm is about 1.2 times the forearm. The soldier v2 cage passed every width, depth and height landmark with its elbow loops 5 to 6 cm too high (upper arm 0.25 m, forearm 0.30 m); the S3 skeleton check found it. Place the elbow loops by this length before the rig.
 
 ## 1. Build One Continuous Skin Volume
 

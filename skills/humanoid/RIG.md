@@ -11,7 +11,7 @@ The production skeleton, clip sets and characters are being rebuilt from a clean
 | Bone | Parent | Head (the pivot) |
 |---|---|---|
 | `root` | none | On the floor, under the pelvis. It carries the whole body. |
-| `pelvis` | `root` | Between the hip joints, at the top of the sacrum. |
+| `pelvis` | `root` | On the centre line, above the hip joints and below the top of the sacrum (the soldier: 5 cm above the hip joints, 2 cm behind them). |
 | `spine` | `pelvis` | At L3, the small of the back. |
 | `chest` | `spine` | At T7, behind the sternum. |
 | `neck` | `chest` | At C7, the base of the neck. |
@@ -28,14 +28,19 @@ The production skeleton, clip sets and characters are being rebuilt from a clean
 | `index_2_l`, `index_3_l` / `_r` | the previous finger bone | At the middle and the end knuckle. |
 | `middle_*`, `ring_*`, `pinky_*` | as `index_*` | As `index_*`. |
 | `thigh_l` / `_r` | `pelvis` | At the centre of the hip ball, inside the groin crease, not at the side of the hip. |
-| `shin_l` / `_r` | `thigh_*` | At the knee's centre of rotation, behind the kneecap. |
+| `shin_l` / `_r` | `thigh_*` | At the knee's centre of rotation, through the femoral condyles: at half the knee's depth, not just behind the kneecap. |
 | `foot_l` / `_r` | `shin_*` | At the centre of the ankle, between the two malleoli. |
 | `toes_l` / `_r` | `foot_*` | At the ball of the foot. |
 
-That is 25 body bones, 30 finger bones (5 digits, 3 bones each, per hand), and 2 toe bones: 57 in all, with the `root` and the `weapon` bone. The test skeleton and the test mannequin have all of them.
-- **Place finger joints from the finger parts.** Model each finger as its own part (`hand_r_index`, ...). Its principal axis is the finger; the base is the end nearest the palm part; the joints sit at 0, 45 and 75 % of its length. A guess from the hand bone alone misses the knuckles.
+That is 24 body bones (with `root`), 30 finger bones (5 digits, 3 bones each, per hand) and 2 toe bones, plus the `weapon` bone: 57 in all. (Before 2026-12-08 this line said 25 body bones; the table has 24.) `assets/rigs/humanoid.skeleton` (the soldier v2 rig), the test skeleton and the test mannequin have all of them.
+- **Place finger joints at the template's knuckle rings, not by length.** On a body built from the quad hand template (one subdivision), count rings out from each finger part's root ring by edge steps: PIP at ring 12 and DIP at ring 18 (the template's dorsal crease rings), the end bone's tail at ring 24. Put the MCP at ring 1, under the knuckle bump on the palm's last row (the metacarpal head); the template's MCP crease ring (4) is 1.5 cm out on the proximal phalanx. Thumb: MCP at ring 6, IP at ring 14, and the CMC 4.6 cm back from the MCP along the line from the thumb part's root ring (inside the thenar mass). The old rule (joints at 0, 45 and 75 % of the finger part's principal axis) fails on curled fingers: the axis of a curled finger is not the finger. `tools/character/soldier_s3a/fit_skeleton.py` does this.
+- **Bones have no roll.** A genos bone is a head, a tail and a parent: its rest frame is the world's axes, and a clip key is world-axis Euler degrees (X, then Y, then Z) about the bone's head, composed down the hierarchy. There is no roll to set or keep consistent. What makes mirrored clips work is an exact mirror: each `_r` bone's head and tail are its `_l` twin's with x negated; then swapping `_l` and `_r` and negating the Y and Z angles ([ANIMATION.md](ANIMATION.md)) gives the mirrored pose. Fit one side and mirror it; do not fit both sides.
+- **Look at the joints.** `render_view {bones: true}` (or a list of bone names) draws the bones over the render through the skin, posed by `clip` and `time` when given: `_l` blue, `_r` red, the rest yellow; a stretch behind the skin is half strength. Render front, side, the hands with `part: hand_l` (so the other hand does not hide the palm), the shoulder, the head, the hips and the feet.
+- **Measure the joints against the body.** Every joint inside the skin with a few millimetres to spare across the bone (the soldier: 5.6 mm at the smallest, a pinky DIP), the elbow and knee bends, and the segment lengths against ANSUR II (`tools/character/soldier_s3a/check_skeleton.py`). A length far off the reference is a body proportion fault: fix the body, do not move the joint off the body's joint loops.
 
 Give every bone a `tail` toward its child (or along the limb for an end bone). The tails make the bone directions that the IK pole rules and the viewer's bone overlay read.
+
+A `.skeleton` holds bones and bone groups only. Sockets (`weapon`, `holster`, ...) are on the mesh document that references the skeleton (`set_socket`).
 
 ## The rest pose
 
@@ -64,14 +69,16 @@ The weights fade up the spine so an upper-body layer does not crease the waist.
 - **Hard kit is rigid.** A helmet to `head` alone; a pouch to the bone it sits on (`lock_part_bone`).
 - **Weight along the chain, not by nearest bone.** Clavicle and chest blend into the upper arm over the first 10 cm; upper arm to forearm over ±5 cm at the elbow; the underarm keeps a chest share. Plain nearest-bone weighting gave the armpit 40 % forearm weight and the sleeve tore through the vest in aim.
 - **Twist bones take the roll.** The forearm twist bone takes about half of the hand's roll and the upper-arm twist about half of the upper arm's, so the wrist and the shoulder do not candy-wrap. Dual-quaternion skinning keeps the volume; the twist bones still spread the roll.
-- **Fingers.** Limit `auto_weights` to the hand vertices, then `smooth_weights` along the edges. The palm stays on `hand_*`; each finger segment follows its bone, with a blend over the knuckle loops.
+- **Fingers.** Bone heat gives a finger up to 37 % of a neighbour finger's bones (the soldier body). Limiting `auto_weights` to the hand vertices does not stop it: heat still sees every bone. Keep each finger part's vertices on that finger's three bones and `hand_*` only, and renormalize; the palm keeps what heat gave it.
+- **Keep each limb on its side, and the arm off the waist.** Heat gave the inner thigh up to 20 % of the other thigh, and the upper arm and the clavicle weight on the torso down to the waist: a shoulder raise pulled the flanks up into wings. Drop the other side's bones from every arm, hand and leg vertex; on the torso, fade the arm chain out over 10 cm from the arm's root ring and the clavicle out over 10 cm below the armpit, giving the freed weight to the spine bones. `tools/character/soldier_s3a/weight_rules.py` applies these rules, the toe rule and rigid eyes after `auto_weights`; `weights_report.py` checks them.
+- **Pose the extremes and measure.** `tools/character/soldier_s3a/pose_check.py` keys shoulder raise (arm horizontal), elbow 120, forearm twist 90 (hand 90, forearm twist bone 45), deep squat and fist on the left, mirrors them, and measures the closed volume of a band of skin rings round each joint and each ring's area, posed over rest (the old P3 gate: under 5 % loss). The soldier with the knee axis just behind the kneecap lost 12 to 14 % of the knee in a deep squat; at half the knee's depth it lost 1 to 3 %.
 - **Toes.** Move part of each vertex's `foot_*` weight to `toes_*` by how far forward of the ball of the foot it is: none 2.5 cm behind the toe bone's head, all of it 2.5 cm in front, a smoothstep between. Do the same to the body and the boots, so the boot bends with the foot inside it. A boot sole that does not reach the ball of the foot stays on `foot_*`.
 - **Check the weights in the poses the character plays.** After a weight change, run `layer_check {poses: clips, summary: true}` from the repository root (it reads the clip sets) and the bare-body `evaluate` ([MESH.md](MESH.md)). Compare each failing pair with the same pair at rest: a pair that fails at rest is a modelling fault, not a weight fault. Both hands are one `gloves` part, so where the clip puts the hands together the check reports one hand against the other glove.
 - **Cloth takes the body's skin.** `transfer_weights {from: body, to: blouse}`, so a layer bends with the skin under it.
 
 ## The root and the weapon
 
-- **Clips turn bones; they do not move them** (the mesh document's clips are rotations). Until clips can translate, the `root` of the test skeleton (copied from the first soldier) sits about 1 m behind the hips: a rotation about it, cancelled in the pelvis, moves the body. A new rig puts `root` on the floor and waits for translation keys.
+- **Clips turn bones; they do not move them** (the mesh document's clips are rotations). Until clips can translate, the `root` of the test skeleton (copied from the first soldier) sits about 1 m behind the hips: a rotation about it, cancelled in the pelvis, moves the body. A new rig puts `root` on the floor and waits for translation keys. `assets/rigs/humanoid.skeleton` has its `root` on the floor; the test clip sets (which key `root`) still pass the mannequin animator, IK and held-weapon tests on it (`tools/character/soldier_s3a/scene_tests.sh`, 17 of 17).
 - **A weapon is its own document, held by socket.** The character has a `weapon` bone under `hand_r` and a `weapon` socket on it. Build the weapon in its own frame (bore along +Z, +Y up, +X its left), give it `grip_r` and `foregrip_l` sockets, and add it to the character's `weapon` slot as a `mesh` option with its hand-pose clip set. Do not import it into the character.
 - **One rule holds every mesh option: the holder's socket named for the slot.** The character's `weapon` slot uses its `weapon` socket; the weapon's `optic`, `foregrip`, `muzzle`, `rail_side` and `magazine` slots use the weapon's sockets of those names. The held mesh's `grip_r` goes on that socket, or its origin when it has no `grip_r` (an attachment is authored with its origin at its socket). A socket's position is in its document's rest pose, on a bone or not; the bone only says what it moves with.
 

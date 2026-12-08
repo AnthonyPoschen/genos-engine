@@ -1,7 +1,7 @@
 # Soldier v2: a new U.S. Army soldier from a clean slate
 
 Date: 2026-12-08.
-Status: S0 done. S1 closed (2026-12-08). S3a started on branch `soldier-v2-s3a`. Open: S2 (branch `soldier-v2-s2`) and S3a (branch `soldier-v2-s3a`). Left to S4 sculpt: the fine cheek planes (a faint shading from the nose wing toward the ear in the low side view), the toes and the face detail.
+Status: S0 done. S1 closed (2026-12-08). S3a done on branch `soldier-v2-s3a` (open items below). Open: S2 (branch `soldier-v2-s2`); next S3b. Left to S4 sculpt: the fine cheek planes (a faint shading from the nose wing toward the ear in the low side view), the toes and the face detail.
 Spec: [assets/source/soldier/SPEC.md](../../assets/source/soldier/SPEC.md). References: [assets/source/soldier/CREDITS.md](../../assets/source/soldier/CREDITS.md).
 
 ## Goal
@@ -155,6 +155,7 @@ Gate: every material has texels above 0; `default` has 0 texels; ORM blue only o
 | 2026-12-08 | S1 (closed) | Final bounded pass. Probes on the head as placed in the body (inverse placement x / 1.06, y - 1.535, z - 0.0599), before this pass: band 18.9 deg, line 17.1 deg, mouth corner to jaw 12.3 deg. Cheek planes: a probe-scored search on the template moved the mouth-corner column points of rows 4 and 5 by 2 to 4 mm (`base_head`); the body took the change with `tools/character/template_delta.py` (step `74_cheek_planes.json`). Neck: sternocleidomastoid ridges from the mastoid to the clavicle head and the sternal notch put back (step `75_scm_notch.json`), with the upper end kept low so the neck outline has no step. A faint low-side cheek shading from the nose wing toward the ear remains; S4 sculpt takes the fine planes. | Body head: band 17.9 deg (limit 20), line 17.1 deg (limit 18), mouth corner to jaw under 9.5 deg (not in the top list; was 12.3). 7,692 faces (7,308 skin + 384 eyes), all quads; 1 skin island, 0 degenerate, 0 folds, 0 boundary loops; 16 of 16 landmarks; thumb +0.22 index lengths. Pairs: `genos-debug/soldier/s1/pair_final_{face_35,face_flat,face_side,neck}.png`. |
 
 | 2026-12-08 | S3a (started) | Branch `soldier-v2-s3a` off the S1 body (`soldier-v2-s0-s1`). A new `assets/rigs/humanoid.skeleton` with a new key: the 57 bones of `skills/humanoid/RIG.md` plus `weapon`, with tails and the bone groups, joints at the SPEC heights (shoulder ±0.184, 1.418; elbow ±0.374, 1.218; wrist ±0.554, 1.018), fitted inside `body_cage.gmesh` (`evaluate` fit: outside fraction under 5 %). It runs in parallel with S2: different documents. | Not started: no skeleton yet. |
+| 2026-12-08 | S3a (done) | `assets/rigs/humanoid.skeleton` (key d1f9da7d3c1c4db2), 57 bones with tails and the five bone groups, fitted by `tools/character/soldier_s3a/fit_skeleton.py` from measurements of the body: limb joints from the lathe ring axes and sections, the spine on the S-curve at anatomical depths in front of the back skin (L3 6.5 cm, T7 7.5 cm, C7 6 cm), C1 under the ear canal, the fingers at the hand template's knuckle rings, the right side an exact mirror. `run.sh` fits, checks, binds (bone heat, then the RIG.md weight rules), renders the skeleton over the body and the poses, and measures. New `render_view {bones}` draws the skeleton. The mannequin animator, IK and held-weapon tests pass on a test mannequin built on this skeleton (`scene_tests.sh`). Renders: `genos-debug/soldier/s3a/skel_*.png`, `genos-debug/soldier/s3a/poses/`. | Joints inside the skin: 55 of 55, smallest clearance across the bone 5.6 mm (pinky DIP); mirror exact; body left/right clearance within 0.9 mm. Weights: 4 influences at most, 0 cross-finger and 0 cross-side vertices over 1 %. DQS, closed volume of the joint band posed over rest (each ring's area within): elbow 120 96.3 % (98.4 to 101.0 %), forearm twist 90 99.6 to 100.2 % (100 %), deep squat knee 97.2 / 99.2 %, shoulder raise to horizontal 107 % (bulge), fist 101 to 103 % (97 to 102 %). Fails, body proportion: upper arm 0.252 m (80 % of ANSUR II), forearm 0.295 m (111 %), clavicle 0.213 m (124 %, the chest leads the shoulders by 11 cm); rest bends elbow 11.2 deg, knee 0.6 deg. |
 
 Sign-off (2026-12-08): separate toes and the face detail move to S4. The feet are inside boots in the default loadout.
 
@@ -166,3 +167,13 @@ S1 open items (`mesh-critique`):
 | Face | The head template is generic: open lip slit, stub ears, a flat brow. | medium (cage), high for S4 | S4 face sculpt; ears by the ear recipe in `mesh-editing`. |
 | Chest | The lower pectoral border is a soft shelf, not a crease. | low | S4 detail pass. |
 | Armpit, crotch | 3- and 5-poles where the bridges meet the grid corners. | low | Slide them in S4 if they pinch in the S3 range-of-motion renders. |
+
+S3a open items:
+
+| Region | Fault | Severity | Decision or edit |
+|---|---|---|---|
+| Arm | The body's elbow loops are 5 to 6 cm high: upper arm 0.25 m, forearm 0.30 m (ANSUR II 0.31 and 0.26 m). The rig follows the loops. | high | Move the elbow rings about 5 cm down the arm in the body (an S1 edit), then rerun `tools/character/soldier_s3a/run.sh --write-skeleton`. Needs a decision: it changes the S1 sign-off. |
+| Shoulder | The sternoclavicular joint is 11 cm in front of the shoulder joint (clavicle bone 0.21 m). | medium | Accept (it follows the plate's leading chest), or bring the shoulders forward in the body. |
+| Knee | The body's legs are straight: with the knee axis at half the knee depth the rest bend is 0.6 deg (knee 1.6 mm ahead of the hip-ankle line). Two-bone IK still gets a forward bend plane. | low | Accept, or move the knee rings 1 to 2 cm forward in the body for a 3 to 5 deg bend. |
+| Shoulder | Arms raised overhead (about 127 deg from the side) pull the flanks into a lat wing; to horizontal it reads well. | medium | S3b corrective shape on `upper_arm_*`, or an S4 armpit fix. |
+| Weapon | The `weapon` bone head (the closed-grip centre) is 9.5 cm along the hand from the wrist, 1.2 cm to the little-finger side, 2.5 cm palmar; the turn is the test fixture's. | low | Confirm with the weapons stream when the rifle and its `grip_r` clip exist (A3). |
