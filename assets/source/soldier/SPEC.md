@@ -20,6 +20,7 @@ The joint heights come from the old `assets/rigs/humanoid.skeleton` (measured on
 |---|---|---|
 | Stature (floor to crown) | 1.780 m | Old skeleton `head` tail. U.S. Army male (ANSUR II) mean is about 1.76 m. |
 | Head height (chin to crown) | 0.235 m | 7.5 heads in the stature. Quad head template at scale 1.0. |
+| Neck ring (head to body seam) | 28 vertices | The quad head template has 8 columns a side since 2026-12-08 (a temple column), so its neck ring has 28 vertices; the body's neck opening is an 8 x 6 patch of the torso top grid. Collars, the coat neck and the helmet chin strap (S2) are built on this 28 ring. |
 | Eye line | 1.667 m | |
 | Chin | 1.545 m | |
 | C7 / neck base (back) | 1.48 m | Old `neck` head. |
