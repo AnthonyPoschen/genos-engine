@@ -126,6 +126,7 @@ impl Mesh {
     }
 
     pub(crate) fn set_mask(&mut self, vertex: u64, value: f64) {
+        self.note_mask(vertex);
         let value = value.clamp(0.0, 1.0);
         if value <= 1e-12 {
             self.mask.remove(&vertex);

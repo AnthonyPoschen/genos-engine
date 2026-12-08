@@ -154,7 +154,7 @@ impl Mesh {
                 let steps = clay_steps(&cands, centre, radius, strength, along, strips, tip);
                 for (v, step) in &steps {
                     let p = self.model.vertices[v];
-                    self.model.vertices.insert(*v, add(p, *step));
+                    self.put_vertex(*v, add(p, *step));
                 }
                 Some(steps.len())
             }

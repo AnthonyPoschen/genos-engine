@@ -171,6 +171,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
         links: _, // saved beside the mesh by save_text
         settings: _, // a session value; not saved
         sculpt_index: _, // rebuilt on demand; not saved
+        record: _, // only while the store records an edit
         next_vertex,
         next_face,
     } = mesh;

@@ -335,6 +335,7 @@ fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
         links,
         settings: _, // a session value; not saved
         sculpt_index: _,
+        record: _, // only while the store records an edit
         next_vertex,
         next_face,
     } = mesh;

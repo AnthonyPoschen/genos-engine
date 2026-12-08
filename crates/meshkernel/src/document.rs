@@ -36,15 +36,107 @@ use select::run_select;
 /// The native documents held open, by name.
 pub type Documents = Store<Mesh>;
 
+/// The commands that run as light edits (see [`Editable::light`]): a brush
+/// stroke records the vertices and mask values it changes; the reads and
+/// `save` change nothing.
+const LIGHT: [&str; 4] = ["brush_stroke", "save", "multires_info", "mesh_settings"];
+
 impl Editable for Mesh {
     const KIND: &'static str = "native document";
-    type Delta = ();
+    type Delta = crate::record::Delta;
 
     fn run(&mut self, command: &Value) -> Result<(String, Value), String> {
         self.run_with_lookup(command, &|_| None)
     }
 
     fn run_with_lookup<'a>(
+        &mut self,
+        command: &Value,
+        lookup: &(dyn Fn(&str) -> Option<&'a Self> + 'a),
+    ) -> Result<(String, Value), String> {
+        if self.record.is_on() {
+            // A light edit (see `light`): no group lock or live mirror is on,
+            // and it adds and removes no ids, so there is nothing to prune.
+            return run(self, command, lookup);
+        }
+        self.run_heavy(command, lookup)
+    }
+
+    /// The brush index kept between strokes stays trusted only while the
+    /// vertices and faces are what it was left on. A new or switched sculpt
+    /// level builds it here, so the first stroke does not.
+    fn settle(&mut self, before: &Self) {
+        if self.sculpt_index.trusted() && (self.model.vertices != before.model.vertices || self.model.faces != before.model.faces) {
+            self.sculpt_index.distrust();
+        }
+        let level = |m: &Self| m.multires.as_ref().map(|r| (r.levels, r.active));
+        if level(self) != level(before) && level(self).is_some_and(|(_, active)| active == crate::multires::Level::High) {
+            self.prime_sculpt_index();
+        }
+    }
+
+    /// Selecting (and saving a selection) is not an undo step of its own.
+    fn undoable_change(&self, before: &Self) -> bool {
+        !self.same_except_selection(before)
+    }
+
+    fn to_text(&self) -> Option<String> {
+        Some(self.save_text())
+    }
+
+    fn from_text(text: &str) -> Result<Self, String> {
+        Self::load_text(text)
+    }
+
+    /// `save` and `load` keep the history file beside their path.
+    fn saves_to(command: &Value) -> Option<(String, bool)> {
+        let load = match command.get("command").and_then(Value::as_str)? {
+            "save" => false,
+            "load" => true,
+            _ => return None,
+        };
+        Some((command.get("path").and_then(Value::as_str)?.to_owned(), load))
+    }
+
+    /// A brush stroke (without `refine`, which adds vertices), `save` and the
+    /// settings and multires reads, when no group lock or live mirror is on
+    /// and the command names no `within` scope.
+    fn light(&self, command: &Value) -> bool {
+        let Some(name) = command.get("command").and_then(Value::as_str) else {
+            return false;
+        };
+        LIGHT.contains(&name)
+            && command.get("within").is_none()
+            && !(name == "brush_stroke" && command.get("refine").is_some())
+            && self.active_groups.is_empty()
+            && self.live_mirror.is_none()
+    }
+
+    fn begin_record(&mut self) {
+        Mesh::begin_record(self);
+    }
+
+    fn end_record(&mut self) -> Option<Self::Delta> {
+        Mesh::end_record(self)
+    }
+
+    fn swap(&mut self, delta: Self::Delta) -> Self::Delta {
+        self.swap_delta(delta)
+    }
+
+    fn delta_to_text(delta: &Self::Delta) -> Option<String> {
+        Some(delta.to_text())
+    }
+
+    fn delta_from_text(text: &str) -> Result<Self::Delta, String> {
+        crate::record::Delta::from_text(text)
+    }
+}
+
+impl Mesh {
+    /// A command that is not a light edit: under a group lock or live
+    /// mirror, the edit is checked against the locked vertices and mirrored.
+    fn run_heavy<'a>(
         &mut self,
         command: &Value,
         lookup: &(dyn Fn(&str) -> Option<&'a Self> + 'a),
@@ -121,29 +213,6 @@ impl Editable for Mesh {
                 Err(e)
             }
         }
-    }
-
-    /// Selecting (and saving a selection) is not an undo step of its own.
-    fn undoable_change(&self, before: &Self) -> bool {
-        !self.same_except_selection(before)
-    }
-
-    fn to_text(&self) -> Option<String> {
-        Some(self.save_text())
-    }
-
-    fn from_text(text: &str) -> Result<Self, String> {
-        Self::load_text(text)
-    }
-
-    /// `save` and `load` keep the history file beside their path.
-    fn saves_to(command: &Value) -> Option<(String, bool)> {
-        let load = match command.get("command").and_then(Value::as_str)? {
-            "save" => false,
-            "load" => true,
-            _ => return None,
-        };
-        Some((command.get("path").and_then(Value::as_str)?.to_owned(), load))
     }
 }
 
