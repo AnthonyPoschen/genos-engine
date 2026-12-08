@@ -405,8 +405,8 @@ pub(crate) mod tests {
             let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
             d.map(|c| c / n)
         };
-        let (bore, pointing) = (along(breech, tip), along(bone.head, bone.tail.expect("tail")));
-        let off = (bore[0] * pointing[0] + bore[1] * pointing[1] + bore[2] * pointing[2]).clamp(-1.0, 1.0).acos().to_degrees();
+        let (barrel_dir, pointing) = (along(breech, tip), along(bone.head, bone.tail.expect("tail")));
+        let off = (barrel_dir[0] * pointing[0] + barrel_dir[1] * pointing[1] + barrel_dir[2] * pointing[2]).clamp(-1.0, 1.0).acos().to_degrees();
         assert!(off < 5.0, "the rifle's bore is {off} degrees off the weapon bone's aim");
         view_wear(name, "weapon", "pistol").expect("wear the pistol");
         let (pistol, state) = posed(name, &aim, 1.1);
