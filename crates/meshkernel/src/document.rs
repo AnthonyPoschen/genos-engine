@@ -558,9 +558,16 @@ fn flip_faces_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
 }
 
 fn subdivide_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
-    only(command, &["command", "levels", "creases"])?;
+    only(command, &["command", "levels", "creases", "crease_angle", "sharpness"])?;
     let levels = usize::try_from(count(command, "levels", 1)?).unwrap_or(usize::MAX);
     let mut creases = Vec::new();
+    // `crease_angle`: every edge whose faces turn by more than this many
+    // degrees is a crease of `sharpness` (default: sharp through every level).
+    if let Some(angle) = command.get("crease_angle").filter(|v| !v.is_null()) {
+        let angle = angle.as_f64().filter(|a| (0.0..180.0).contains(a)).ok_or("crease_angle is degrees, 0 to under 180")?;
+        let sharpness = number(command, "sharpness", f64::from(u32::try_from(levels).unwrap_or(4)))?;
+        creases.extend(mesh.sharp_edges(angle).into_iter().map(|edge| (edge, sharpness)));
+    }
     for item in command
         .get("creases")
         .map_or(&[][..], |c| c.as_array().unwrap_or(&[]))
@@ -643,9 +650,17 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             evaluate_command(mesh, command)?
         }
         "project_uvs" => {
-            only(command, &["command", "faces", "projection", "axis", "size"])?;
+            only(command, &["command", "faces", "part", "projection", "axis", "size"])?;
             let faces = if command.get("faces").is_some() {
                 ids(command, "faces")?
+            } else if let Some(part) = command.get("part").filter(|v| !v.is_null()) {
+                // A part's faces, its child parts' too: a machined block
+                // projects to one flat island per side.
+                let faces = mesh.part_faces(part.as_str().ok_or("part is a part name")?)?;
+                if faces.is_empty() {
+                    return Err("the part has no whole faces to project".into());
+                }
+                faces
             } else {
                 Vec::new()
             };
@@ -774,10 +789,12 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             ])
         }
         "pack_uvs" => {
-            only(command, &["command", "gap", "texture_size", "weights"])?;
+            only(command, &["command", "gap", "texture_size", "weights", "equalize"])?;
             let gap = number(command, "gap", 0.004)?;
             let texture_size = number(command, "texture_size", 1024.0)?;
             let weights = parse_pack_weights(command.get("weights"))?;
+            // `equalize`: one texel density for every island before the pack.
+            let equalized = if command.get("equalize").and_then(Value::as_bool) == Some(true) { Some(mesh.equalize_uv_density()?) } else { None };
             let packed = mesh.pack_uvs_weighted(gap, &weights, texture_size)?;
             let texel_density = Value::Object(
                 packed
@@ -788,6 +805,7 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
             );
             object([
                 ("islands", size(packed.islands)),
+                ("equalized", equalized.map_or(Value::Null, float)),
                 ("scale", float(packed.scale)),
                 ("used", float(packed.used)),
                 ("texel_density", texel_density),

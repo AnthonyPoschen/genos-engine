@@ -226,3 +226,51 @@ fn a_texel_takes_its_own_parts_surface_not_the_next_parts() {
     assert_eq!(tilted, 0, "texels whose ray found another surface");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A 10 cm coated plate (the low and part of the high) and, on the high, a
+/// 4 mm block on its middle with material `block`.
+fn plate_and_block(block: &str) -> (Mesh, Mesh) {
+    let mut model = Model::default();
+    let mut uvs = BTreeMap::new();
+    for (k, (x, y)) in [(-0.05, -0.05), (0.05, -0.05), (0.05, 0.05), (-0.05, 0.05)].into_iter().enumerate() {
+        let id = u64::try_from(k).unwrap_or(0) + 1;
+        model.vertices.insert(id, [x, y, 0.0]);
+        uvs.insert(id, [x * 10.0 + 0.5, y * 10.0 + 0.5]);
+    }
+    model.faces.insert(1, vec![1, 2, 3, 4]);
+    model.uvs.insert(1, uvs);
+    let mut low = Mesh::from_model(model);
+    assert!(low.add_part("plate", None, &[], &[1]).is_ok());
+    assert!(low.set_part_material("plate", Some(MaterialRef::Name("coated".to_owned()))).is_ok());
+    let mut high = low.clone();
+    let mut cube = primitives::cuboid([0.004, 0.004, 0.004]).expect("a block");
+    let all: Vec<u64> = cube.model.vertices.keys().copied().collect();
+    assert!(cube.translate_vertices(&all, [0.0, 0.0, 0.0]).is_ok());
+    let change = high.append(&cube);
+    assert!(high.add_part("block", None, &change.added_vertices, &[]).is_ok());
+    assert!(high.set_part_material("block", Some(MaterialRef::Name(block.to_owned()))).is_ok());
+    (low, high)
+}
+
+/// Worn texels (metallic) that show the plate's own material.
+fn worn_plate_texels(block: &str) -> usize {
+    let root = project();
+    let (low, high) = plate_and_block(block);
+    // Wear 0.5: edge wear only (over 0.5 noise patches join on open faces).
+    let opts = MaterialOptions { root: root.clone(), materials_dir: "mats".to_owned(), params: vec![("coated".to_owned(), "wear".to_owned(), ParamValue::Scalar(0.5))] };
+    let bake = BakeOptions { size: SIZE, ao_samples: 2, padding: 2, ..BakeOptions::default() };
+    let maps = bake_material_maps(&low, &high, &bake, &opts).expect("the bake runs").1;
+    let coated = maps.slots.iter().find(|s| s.name == "coated").map_or(u16::MAX, |s| s.index);
+    let _ = std::fs::remove_dir_all(&root);
+    maps.ids.iter().enumerate().filter(|(i, id)| **id == coated && maps.orm_rgb[i * 3 + 2] > 128).count()
+}
+
+#[test]
+fn a_material_with_no_wear_adds_no_edges_to_the_wear_round_it() {
+    // A worn block's edges wear a ring into the plate round it; a marking
+    // (no wear) leaves the plate clean.
+    let ring = worn_plate_texels("coated");
+    let clean = worn_plate_texels("plain");
+    assert!(ring > 20, "a worn block wears the plate round it: {ring} texels");
+    assert_eq!(clean, 0, "a block of a material with no wear adds no wear to the plate");
+}

@@ -314,7 +314,13 @@ pub fn bake_with_slots(low: &Mesh, high: &Mesh, bake: &BakeOptions, slots: &[Mat
     let mut tint_rgba = vec![0_u8; texels * 4];
     let worn = slots.iter().any(|s| s.values.wear > 0.0 || s.values.dirt > 0.0);
     let field = if worn { EdgeField::build(high, WEAR_REACH_M + WEAR_GROW_M) } else { EdgeField::build(&Mesh::new(), 1.0) };
-    let wear = wear_fields(&baked.samples, &baked.ids, &baked.hits, &baked.result, slots, &field);
+    // A material with no wear (a marking, a lens, skin) adds no edges to the
+    // wear of the surface round it: stamped letters wore a bright halo into
+    // the receiver. Dirt still reads every edge, so letters collect grime.
+    let unworn = |face: u64| high_map.get(&face).and_then(|i| slots.get(usize::from(*i))).is_some_and(|s| s.values.wear <= 0.0);
+    let skip_any = worn && high.model.faces.keys().any(|f| unworn(*f));
+    let wear_edges = if skip_any { Some(EdgeField::build_filtered(high, WEAR_REACH_M + WEAR_GROW_M, |f| !unworn(f))) } else { None };
+    let wear = wear_fields(&baked.samples, &baked.ids, &baked.hits, &baked.result, slots, wear_edges.as_ref().unwrap_or(&field));
     let mut normal_rgb = std::mem::take(&mut baked.result.normal_rgb);
     let input = ShadeInput { samples: &baked.samples, ids: &baked.ids, hits: &baked.hits, baked: &baked.result, field: &field, wear: &wear };
     shade_parallel(&input, slots, &channels, Outputs { albedo: &mut albedo_rgb, orm: &mut orm_rgb, tint: &mut tint_rgba, normal: &mut normal_rgb });

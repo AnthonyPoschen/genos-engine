@@ -23,6 +23,8 @@ use genos_scene::{
 };
 
 const STUDIO_SKY: [f32; 3] = [0.011, 0.013, 0.016];
+/// cos 55°: `genos_meshkernel::shade::HARD_EDGE_DEGREES`, the hard-edge rule the
+/// mesh bake and the game draw share, so a baked normal map lights as baked.
 const SMOOTH_COS: f32 = 0.573_576_45;
 const MIN_ROUGHNESS: f32 = 0.04;
 const STUDIO_AMBIENT_SKY: [f32; 3] = [0.30, 0.34, 0.42];
