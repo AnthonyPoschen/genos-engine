@@ -31,13 +31,13 @@ The joint heights come from the old `assets/rigs/humanoid.skeleton` (measured on
 | Elbow centre | (±0.382, 1.193, 0.079) (changed 2026-12-08) | Where the upper-arm and forearm axes meet. Moved 4.7 cm down the arm after the S3a fit: upper arm 0.252 to 0.296 m, forearm 0.295 to 0.246 m (ANSUR II 0.31 and 0.26). |
 | Waist (narrowest) | 1.08 m | Breadth 0.30 m, depth 0.22 m. |
 | Wrist centre | (±0.553, 1.019, 0.111) | The hand template's wrist ring centre; unchanged by the elbow fix. |
-| Hip joint centre | (±0.112, 0.90, 0.005) | |
+| Hip joint centre | (±0.103, 0.90, 0.012) (changed in S3a) | x is the leg's section centre (the legs stand at x = 0.10); z is the centre of the body's depth at 0.90 m. |
 | Hip breadth (trochanters) | 0.35 m at 0.92 m | Buttock depth 0.25 m. |
 | Crotch | 0.84 to 0.85 m | 0.47 to 0.48 of stature. |
-| Knee centre | (±0.115, 0.495, 0.015) | Knee breadth 0.10 to 0.11 m. The knee rings sit 1 cm forward of the hip-ankle line (2026-12-08) for a small rest bend; the side outline still lies on Richer pl. 76. |
+| Knee centre | (±0.103, 0.49, 0.019) (changed in S3a) | At half the knee's depth (the femoral condyles); rest bend 3.2 deg. Knee breadth 0.10 to 0.11 m. The knee rings sit 1 cm forward of the hip-ankle line (2026-12-08) for a small rest bend; the side outline still lies on Richer pl. 76. |
 | Calf (widest) | 0.34 to 0.36 m | Calf breadth 0.11 to 0.12 m. |
-| Ankle centre | (±0.118, 0.095, 0.005) | Ankle breadth 0.07 m. |
-| Ball of foot | z = 0.15 m | Old `toes` head. |
+| Ankle centre | (±0.100, 0.080, 0.004) (changed in S3a) | Between the malleoli (the widest ankle section). Ankle breadth 0.07 m. |
+| Ball of foot | (±0.100, 0.021, 0.145) (changed in S3a) | The widest forefoot section, at half the foot's thickness. |
 | Foot | heel z = -0.065, toe z = 0.20 to 0.21 m | Foot length 0.265 to 0.275 m, breadth 0.10 m. |
 | Hand length (wrist crease to middle fingertip) | 0.19 m (changed) | The old skeleton's hand was 0.15 m, too short. The quad hand template at scale 1.04. The new skeleton moves the finger joints to the new hand. |
 | Fingertips (arms down at the side) | mid-thigh | Check in S3 with a posed render, arms rotated to the side. |
@@ -160,7 +160,7 @@ New recipes, not in the old library: `eye_sclera`, `eye_iris`, `eye_cornea`, `te
 
 | On | Socket | Bone | Where |
 |---|---|---|---|
-| Character | `weapon` | `weapon` (under `hand_r`) | Centre of the closed right grip, turned to the weapon axes. |
+| Character | `weapon` | `weapon` (under `hand_r`) | Centre of the closed right grip, turned to the weapon axes. The S3a skeleton's `weapon` bone head is there: (-0.610, 0.940, 0.131), Euler (27.8, 31.2, -3.75) degrees (the test fixture's turn carried into this hand), set on the body document in S3b. |
 | Character | `holster` | `thigh_r` | Outside of the right thigh, 0.08 m below the belt. |
 | Character | `back` | `chest` | Centre of the upper back, on the armour surface. |
 | Character | `helmet` | `head` | The helmet origin. |
