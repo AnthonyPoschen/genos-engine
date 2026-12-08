@@ -11,6 +11,7 @@ The repository root is the plugin root, so the same folder installs in Claude Co
 | `mesh-references` | You need front or side reference images: from the user, a licence-safe source, or generated. |
 | `mesh-hill-climb` | You are improving a mesh in scored rounds against references. |
 | `mesh-critique` | You are judging your own renders without a reference. |
+| `hard-surface-weapons` | You model a firearm, a weapon attachment, or another machined prop: references, scale, prisms and lathes, rails, attachment slots. |
 | `session-retro` | At the end of every session that used these tools. |
 
 Future engine skills (scenes, lighting) go in sibling folders. Knowledge true of one common kind of asset (humanoids) goes in its own skill, so a session loads it only for that kind.
