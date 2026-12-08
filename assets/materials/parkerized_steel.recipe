@@ -1,0 +1,19 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Manganese-phosphate (parkerised) steel for barrels, bolts, pins, sights and screws: a matte dark grey crystalline coating that is not metal. Wear shows grey steel, which is, on high edges.",
+  "base_color": [0.0273, 0.0284, 0.0273],
+  "roughness": 0.72,
+  "metallic": 0,
+  "pattern": "parkerized",
+  "wear_color": [0.2705, 0.2789, 0.2918],
+  "wear_roughness": 0.3,
+  "wear_metallic": 1,
+  "dirt_color": [0.0437, 0.0343, 0.0242],
+  "params": [
+    { "name": "wear", "default": 0.15, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.3, "min": 0, "max": 1 },
+    { "name": "pattern_strength", "default": 0.5, "min": 0, "max": 1 },
+    { "name": "relief", "default": 0.25, "min": 0, "max": 1 }
+  ]
+}

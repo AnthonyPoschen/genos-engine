@@ -26,16 +26,40 @@ Use the document command `set_part_material`:
 
 ## 2. Pick or make a recipe
 
-The production recipe library (`assets/materials/`) is being rebuilt with the new character art. Until it lands, the folder is empty, and a material name that the build looks up there is not found: give the build `--materials <folder>` or use a reference.
+The library is in `assets/materials/`. "Light base" means a 0.45 to 0.8 grey meant for tinting: the default `tint` gives the usual colour, and another tint gives another colour (a tint on a dark base stays dark).
 
-The engine's test fixtures are in `assets/test/materials/`. They show the format. Tests bake them. Do not use them as game art:
-
-| Recipe | What it is |
+| Recipe | Use |
 |---|---|
-| `test_metal` | A bright metal (`metallic` 1). |
-| `test_dielectric` | A rough black dielectric. |
-| `test_coated` | A matte dielectric coating; wear shows bare metal. |
-| `test_tintable` | A tintable polymer: the colour is 0.55 × `tint`. |
+| `anodized_aluminium` | Receivers, rails, optic and light bodies. Black satin metal with machining lines; wear (default 0.1, high edges only) shows grey-silver aluminium. Tintable. |
+| `parkerized_steel` | Barrels, bolts, pins, sights, screws. Matte phosphate (not metal); wear (default 0.15) shows grey steel (metal). |
+| `painted_steel` | Suppressors, light and laser housings. Orange-peel paint, light base, default tint flat black; chips show steel. |
+| `polymer_black` | Grips, stocks, handguards, magazines. Tintable, but stays near black. |
+| `polymer_tan` | Coloured furniture. Light base, default tint flat dark earth (tan, olive drab: see the recipe). |
+| `polymer_grip` | Stippled grip surfaces, pistol frames. Raised dots. |
+| `rubber` | Butt pads, eyecups, caps, boot soles, nose pads. Black-brown, rough. |
+| `glass_lens` | Optic and light lenses. Opaque in the renderer. |
+| `brass` | Cases and fittings. Metal. |
+| `ocp_fabric` | Uniform (jacket, trousers, cap). Generated OCP-style camo on ripstop. Tintable. |
+| `ocp_cordura` | Plate carrier, pouches, packs. The same camo on 500D basket weave. Tintable. |
+| `helmet_cover` | The camo cover on a helmet shell. Tintable. |
+| `coyote_cordura` | Plain pouches, holsters, belt panels. Light base, default coyote 498. |
+| `nylon_webbing` | Straps, MOLLE rows, slings, chin straps. Light base, default tan 499. |
+| `mesh_fabric` | Spacer mesh, liners, drag handles. Holes in rows. Light base. |
+| `elastic_cord` | Laces, cuffs, retention bands, shock cord. Ribbed knit. Light base, default black. |
+| `hook_loop` | Hook-and-loop panels, patches. Fuzzy pile. Light base, default coyote. |
+| `suede_coyote` | Rough-out coyote boot uppers. Nap over a coarse pebble. |
+| `boot_nylon` | Boot side panels. Tight weave, light base, default coyote. |
+| `glove_leather` | Goatskin glove palms. Fine pebble, light base. |
+| `glove_fabric` | Stretch-knit glove backs. Light base. |
+| `leather` | Smooth dark leather: holsters, belts, straps. Pebble grain. |
+| `skin` | Hands, faces. Light base; set the tone with `tint` (examples in the recipe). |
+| `hair_short` | Hair cards and short hair caps. Strands along +y. Light base, default dark brown. |
+| `eye_sclera`, `eye_iris`, `eye_cornea`, `teeth` | Eyes and mouth. The iris takes its colour from `tint`. The renderer draws the cornea opaque: keep it out of the game mesh, or it hides the iris. |
+| `lens_clear`, `lens_smoke` | Eyewear lenses. Opaque in the renderer. |
+
+The camo is generated (`camo.layers`), not a copy of the OCP artwork. Do not import a camouflage texture; tune the layers.
+
+The engine's test fixtures are in `assets/test/materials/` (`test_metal`, `test_dielectric`, `test_coated`, `test_tintable`). Tests bake them. Do not use them as game art.
 
 To make a recipe, copy one to a new file and change it. Then run `genos-assets sync` and `genos-assets check` (0 findings). The file is JSON with `format: "genos-material-recipe"`. A parse error names the field (`params[1].default: 1.4 is outside 0 to 1`).
 
@@ -50,12 +74,18 @@ Every recipe has these material parameters. A recipe can change a default or nar
 | `dirt` | 0 to 1 | Dirt in cavities and low AO. 0 is none. |
 | `roughness_variation` | 0 to 1 | How much the pattern moves the roughness. |
 | `pattern_scale` | metres | The period of the detail pattern. |
-| `pattern_strength` | 0 to 1 | How much the pattern moves the colour. |
+| `pattern_strength` | 0 to 1 | How much the pattern moves the colour. A recipe can widen the range (mesh holes use 2). |
+| `relief` | 0 to 1 | How far the pattern tilts the baked normal (threads, pebbles, stipple). 0 leaves the normal map as the high bake. |
+
+Two recipe fields add detail without a parameter:
+
+- `detail: {pattern, scale, strength, relief}` is a second pattern at its own scale: a ripstop grid (5 mm) over a 1 mm weave, a pebble under a nap.
+- `camo: {layers: [{color, scale, coverage, warp, stretch}, ...]}` paints up to eight layers of organic shapes over `base_color`, first layer first. `coverage` is the share each layer covers before later layers paint over it, so the final share of an early layer is less. Big soft fields first (scale 0.06 to 0.1 m), small dark twigs last (about 0.01 m, `stretch` `[0.6, 1.8, 0.6]` for vertical bits).
 
 For one build, override without editing the file:
 
 ```sh
-genos-mesh-build <asset> --param test_dielectric.wear=0.5 --param test_tintable.tint=0.9,0.85,0.8
+genos-mesh-build m4 --param polymer_black.wear=0.5 --param ocp_fabric.tint=0.9,0.85,0.8
 ```
 
 The material name in `--param` is its legend name: the recipe file stem. MCP `build_game_mesh` takes `params: {"test_dielectric.wear": 0.5}` and `materials: "<folder>"`.
@@ -63,10 +93,22 @@ The material name in `--param` is its legend name: the recipe file stem. MCP `bu
 To look at one recipe fast, bake swatches:
 
 ```sh
-cargo run --release -p genos-meshkernel --example material_swatches -- --size 1024 --materials assets/test/materials test_metal test_tintable
+cargo run --release -p genos-meshkernel --example material_swatches -- --size 1024 ocp_fabric polymer_black
 ```
 
-It writes `./genos-debug/material-bake/built/swatches_*.png`.
+It writes `./genos-debug/material-bake/built/swatches_*.png`. Add `--shape all` for a sphere (0.1 m) over a turned knob in each column, 0.2 m apart along +x: the knob's chamfers and groove show edge wear and cavity dirt.
+
+Do not judge a recipe from the maps alone. Render it lit and read the picture:
+
+```sh
+genos-editor --headless --viewer-gpu --size 560x640 --frames 40 --mcp-port 0 --out DIR \
+  --drive '{"do":"open_file","path":"genos-debug/material-bake/built/swatches.json"}' \
+  --drive '{"do":"viewer_view","fit":true,"bones":false,"target":[0.2,-0.07,0],"yaw":0.35,"pitch":0.3,"distance":0.36}'
+```
+
+- Run it on a private headless Weston with lavapipe (`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`), never on the desktop. `--viewer-gpu` is needed there: without it a software device draws the viewer without the maps' lighting.
+- `target` is the orbit centre (column `i` is at x = 0.2 × i); `distance` down to 0.03 gives a macro of the sphere, where the weave and the relief show.
+- Look at each material at two distances. At game distance a camo must read as the pattern; at macro distance the threads and pebbles must read as the material, not as lines or noise.
 
 ## 4. Read the maps
 

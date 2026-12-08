@@ -37,6 +37,9 @@ genos-editor: the scene editor
   --press X,Y       a left click at that window pixel, one per ten frames after the
                     first thirty (repeatable)
   --headless        open the proof window (no focus, for checks)
+  --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
+                    specular) on a software device too (lavapipe review renders);
+                    by default only a hardware GPU draws it
   --out DIR         where --frames writes editor.png (default ./genos-debug/editor)
   --help            this text
 ";
@@ -46,6 +49,7 @@ struct Options {
     mcp_port: Option<u16>,
     frames: Option<u32>,
     headless: bool,
+    viewer_gpu: bool,
     out: PathBuf,
     scene: String,
     drive: Vec<String>,
@@ -58,6 +62,7 @@ fn options() -> Result<Option<Options>, String> {
         mcp_port: None,
         frames: None,
         headless: false,
+        viewer_gpu: false,
         out: PathBuf::from("genos-debug").join("editor"),
         scene: DEFAULT_SCENE.to_string(),
         drive: Vec::new(),
@@ -96,6 +101,7 @@ fn options() -> Result<Option<Options>, String> {
                 ]);
             }
             "--headless" => opts.headless = true,
+            "--viewer-gpu" => opts.viewer_gpu = true,
             "--out" => opts.out = PathBuf::from(value("--out")?),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -332,7 +338,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     let (renderer, permit) = Renderer::open(window.display, window.surface, first.width, first.height)?;
     let mut owner = genos_window::Lifecycle::new(window, renderer, permit);
     let renderer = &mut *owner.device;
-    let viewer_gpu = renderer.gpu_kind() == GpuKind::Hardware;
+    let viewer_gpu = opts.viewer_gpu || renderer.gpu_kind() == GpuKind::Hardware;
     let mut camera = Camera::opening();
     live.opening_view(&mut camera)?;
     let mut editor = Editor::new();
