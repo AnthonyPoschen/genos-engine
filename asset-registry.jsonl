@@ -1,10 +1,10 @@
 {"format":"genos-asset-registry","version":1}
-{"key":"be93e59c42ca021c","path":"assets/anims/humanoid.anim","sha256":"15380f93906d6efe69be13c8be0f91d0e25c000e5acc900f28203c5102fb1657","bytes":3971,"created":"2026-12-07T16:46:52Z","updated":"2026-12-08T01:53:31Z"}
+{"key":"be93e59c42ca021c","path":"assets/anims/humanoid.anim","sha256":"bbb674c6bde7bfccb69f7e032fabc5073dd8dfc0dcb2dab9ab6981a7dcdb3633","bytes":4354,"created":"2026-12-07T16:46:52Z","updated":"2026-12-08T02:09:34Z"}
 {"key":"ee3aea607ab6dd06","path":"assets/anims/humanoid_aim.clips","sha256":"ac15dd56d444bbf25b4560cfed1de19ab2cdc71f77aabd6f7915c6a0e5e845c7","bytes":11844,"created":"2026-12-07T16:55:52Z","updated":"2026-12-07T16:57:38Z"}
 {"key":"7468eddf00f0c2bd","path":"assets/anims/humanoid_combat.clips","sha256":"192b35ea7da1a8c9850d3379de6b38a8ce01fa2db43f13e07150c91467fbcab9","bytes":16837,"created":"2026-12-07T16:40:55Z","updated":"2026-12-07T16:40:55Z"}
-{"key":"35be923ea3addebf","path":"assets/anims/humanoid_directional.clips","sha256":"b0253ba61994b6fe527c66d7ecdf3908915e9f73af631621b4ae8222b095a617","bytes":131631,"created":"2026-12-07T17:00:51Z","updated":"2026-12-07T17:25:52Z"}
+{"key":"35be923ea3addebf","path":"assets/anims/humanoid_directional.clips","sha256":"c2ff781624a8cd1b8ab910b669cace649651d6e15da3e79b6cbe35ca03c3fb2a","bytes":151714,"created":"2026-12-07T17:00:51Z","updated":"2026-12-08T02:09:34Z"}
 {"key":"64a4fb742b7c7422","path":"assets/anims/humanoid_hands.clips","sha256":"95f04f66a3482d890c1d759f9e65e92223e2bc5c77168ba4b8a63955772d8a36","bytes":4969,"created":"2026-12-07T17:05:26Z","updated":"2026-12-08T01:53:31Z"}
-{"key":"581ac8e4bd2a1575","path":"assets/anims/humanoid_locomotion.clips","sha256":"89967eacfb9405e0d6077847d72298f14cf387aa6b24e2cf4d0daca8f4c77308","bytes":29364,"created":"2026-12-07T16:40:55Z","updated":"2026-12-07T16:40:55Z"}
+{"key":"581ac8e4bd2a1575","path":"assets/anims/humanoid_locomotion.clips","sha256":"f91ba198db14e8a752d3ca816a6cd9a555f76144d5b586d0c0d79b4cacc059a3","bytes":34465,"created":"2026-12-07T16:40:55Z","updated":"2026-12-08T02:09:34Z"}
 {"key":"cdf58705a4c99eaf","path":"assets/anims/humanoid_pistol.clips","sha256":"6452e9185b8438045b3b457ef4680076ca508860702ddf83f60e7f90c7017551","bytes":2563,"created":"2026-12-08T01:53:31Z","updated":"2026-12-08T01:53:31Z"}
 {"key":"4f5a92690c65537f","path":"assets/anims/humanoid_rifle.clips","sha256":"6fe274df56af105c452965e1b6b2f83045b5c01e6d095e2ed1661d6479671127","bytes":2558,"created":"2026-12-08T01:53:31Z","updated":"2026-12-08T01:53:31Z"}
 {"key":"9ff1c8ccbc0f744f","path":"assets/built/soldier/soldier.gmesh","sha256":"c375994625257dc4fe2a1bf34a47471ffb3740701da10935d14eaf8bc59e1fa1","bytes":9044785,"created":"2026-12-07T15:59:37Z","updated":"2026-12-07T15:59:37Z"}

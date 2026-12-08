@@ -36,7 +36,7 @@ fn len(a: Vec3) -> f32 {
 }
 
 /// The shortest rotation taking direction `from` to direction `to`.
-fn between(from: Vec3, to: Vec3) -> Quat {
+pub(crate) fn between(from: Vec3, to: Vec3) -> Quat {
     let (lf, lt) = (len(from), len(to));
     if lf < 1e-9 || lt < 1e-9 {
         return Quat::IDENTITY;

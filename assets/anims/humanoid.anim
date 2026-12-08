@@ -66,6 +66,12 @@
    "default": 1,
    "min": 0,
    "max": 1
+  },
+  {
+   "name": "look",
+   "default": 1,
+   "min": 0,
+   "max": 1
   }
  ],
  "base": {
@@ -315,6 +321,29 @@
     "foot_r"
    ]
   ],
-  "weight": "feet"
+  "weight": "feet",
+  "plant": [
+   "foot_l_plant",
+   "foot_r_plant"
+  ],
+  "ease": 0.12,
+  "align": true
+ },
+ "look": {
+  "bones": [
+   {
+    "bone": "neck",
+    "share": 0.4,
+    "limit": 30
+   },
+   {
+    "bone": "head",
+    "share": 1.0,
+    "limit": 50
+   }
+  ],
+  "yaw": "aim_yaw",
+  "pitch": "aim_pitch",
+  "weight": "look"
  }
 }

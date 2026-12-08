@@ -476,7 +476,7 @@ fn asset_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "editor_anim_state",
-            "Read the animator of an open mesh document: its parameters, each layer's weight and target, and each graph's state, as editor_anim_params replies.",
+            "Read the animator of an open mesh document: its parameters, each layer's weight and target, each graph's state, each IK's miss, and the feet (pelvis drop, each ankle's miss, each leg's plant share), as editor_anim_params replies.",
         ),
         spec(
             "editor_asset_thumbnail",

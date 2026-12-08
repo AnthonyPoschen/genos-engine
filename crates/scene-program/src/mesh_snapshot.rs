@@ -565,6 +565,12 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
                 );
                 animator.set_socket(&socket.name, slot, offset);
             }
+            // The clips' named curves (the feet's plant curves), by the clip's place in the source.
+            for (clip, curve, keys) in crate::rig_bridge::clip_curves(mesh, &root, &shared.worn) {
+                if let Some(at) = shared.all.iter().position(|c| c.name == clip).and_then(|i| u16::try_from(i).ok()) {
+                    animator.set_curve(at, &curve, keys);
+                }
+            }
             // The held weapon's own sockets (its foregrip), on the bone that holds it.
             for held in crate::held::held_meshes(mesh, &root).0 {
                 if crate::held::worn(&shared.name, mesh, &held.slot).as_deref() != Some(held.option.as_str()) {
@@ -590,6 +596,9 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             }
             let ground = lock(&ANIM_GROUND).get(&shared.name).and_then(|(k, a, b)| test_ground(k, *a, *b));
             animator.set_ground(ground);
+            // The viewer's frame time: how far its clock moved since the last pose.
+            let moved = if restart { 0 } else { target.saturating_sub(*last) };
+            animator.set_frame_dt(genos_math::f32_from_f64(f64::from(moved) / f64::from(genos_scene::SIM_HZ)));
             // Catch up at most ten seconds of ticks in one call.
             let from = if restart { 0 } else { *last + 1 };
             for tick in from.max(target.saturating_sub(600))..=target {
@@ -665,7 +674,7 @@ pub fn anim_params(name: &str, set: &BTreeMap<String, f32>) -> Result<genos_mcp:
         ("ik", array(ik)),
         ("feet", {
             let (drop, misses) = animator.feet_state();
-            object([("pelvis_offset_m", float(f64::from(drop))), ("miss_m", array(misses.into_iter().map(|m| if m.is_finite() { float(f64::from(m)) } else { Value::Null }).collect()))])
+            object([("pelvis_offset_m", float(f64::from(drop))), ("miss_m", array(misses.into_iter().map(|m| if m.is_finite() { float(f64::from(m)) } else { Value::Null }).collect())), ("plant", array(animator.plants().iter().map(|p| float(f64::from(*p))).collect()))])
         }),
     ]))
 }
@@ -1129,6 +1138,47 @@ mod tests {
         }
         let lower = (flat_l[2] * rise).min(flat_r[2] * rise);
         assert!((slope_pelvis[1] - flat_pelvis[1] - lower).abs() < 0.01, "the pelvis drops by the lower foot's drop: {lower}");
+        // Standing on the slope, each foot turns to it: the heel-to-toe line rises with the slope.
+        let pitch = |ground: &str, a: f32| {
+            anim_ground(name, ground, a, 0.0).expect("ground");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            let pose = view_pose(name, ANIMATOR_CLIP, 0.5).expect("pose");
+            let at = |b: &str| pose.bones.iter().find(|x| x.name == b).map(|x| x.head).expect(b);
+            let (ankle, toes) = (at("foot_l"), at("toes_l"));
+            (toes[1] - ankle[1]).atan2(toes[2] - ankle[2]).to_degrees()
+        };
+        let (flat_pitch, slope_pitch) = (pitch("flat", 0.0), pitch("slope", 20.0));
+        assert!((slope_pitch - flat_pitch - 20.0).abs() < 3.0, "the left foot pitches up with the 20 degree slope: {flat_pitch} -> {slope_pitch}");
+    }
+
+    #[test]
+    fn walking_sets_down_and_lifts_the_left_foot_by_its_plant_curve_and_the_head_looks_at_the_aim() {
+        let file = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-soldier-plant";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        anim_ground(name, "step", 0.15, 0.0).expect("ground");
+        anim_params(name, &BTreeMap::from([("speed".to_owned(), 1.4), ("aiming".to_owned(), 0.0), ("aim_yaw".to_owned(), 40.0), ("aim_pitch".to_owned(), 0.0)])).expect("params");
+        let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+        let head = view_snapshot(name).expect("snapshot").bones.iter().position(|b| b.name == "head").expect("head");
+        let mut plants = Vec::new();
+        for k in 1..=30u8 {
+            let pose = view_pose(name, ANIMATOR_CLIP, f32::from(k) / 30.0).expect("pose");
+            let state = anim_params(name, &BTreeMap::new()).expect("state");
+            let plant = state.get("feet").and_then(|f| f.get("plant")).and_then(Value::as_array).and_then(|p| p.first()).and_then(Value::as_f64).expect("plant");
+            plants.push(plant);
+            // The head's forward (+z at rest) turned by its skinning rotation.
+            let r = pose.bone_dual_quats[head][0];
+            let forward = genos_scene::Quat::new(r[0], r[1], r[2], r[3]).rotate(genos_scene::Vec3::new(0.0, 0.0, 1.0));
+            let yaw = forward.x.atan2(forward.z).to_degrees();
+            assert!((yaw - 40.0).abs() < 3.0, "walking forward without aiming, the head looks 40 degrees left at the aim: {yaw}");
+        }
+        let (low, high) = plants.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(*p), h.max(*p)));
+        assert!(low < 0.05 && high > 0.95, "over a walk cycle the left foot is set down and lifted: plant {low} to {high}");
     }
 
     #[test]

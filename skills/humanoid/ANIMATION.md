@@ -24,7 +24,7 @@ A clip that plays well alone can still blend badly. These rules make clips that 
 - **One cycle length per gait.** All 8 walk directions take the same time (a walk cycle of two steps is about 1.0 to 1.1 s; a run about 0.7 s), so normalized time lines up.
 - **Speeds are real.** A walk moves about 1.4 m/s, a run 3.5 to 4 m/s, a sprint about 6 m/s. Stride length = speed × cycle time ÷ 2. A foot that slides on the ground is a stride that does not match the speed.
 - **The loop is seamless.** The last key equals the first; check the velocity across the seam too (the key before the end and the key after the start move the same way).
-- **Plant curves.** `foot_l_plant` and `foot_r_plant` are 1 while the foot is on the ground and 0 in the air, with a short ramp at contact and lift (plan stage 6). Foot IK only works where the curve is 1.
+- **Plant curves.** `foot_l_plant` and `foot_r_plant` are 1 while the foot is on the ground and 0 in the air, with a short ramp at contact and lift (plan stage 6). Foot IK only works where the curve is 1. A clip in a clip set carries them as `"curves": {"foot_l_plant": [[time, value], ...]}`. Make them from the ankle height: 1 within 4 cm of the ankle's lowest point in the cycle, 0 from 6 cm. A tighter threshold (1 cm) planted the soldier's walk for only 14 % of the cycle, because the heel lifts before the toe leaves the ground; a real walk is planted about 60 %.
 
 ## Directions
 
@@ -71,6 +71,10 @@ A clip that plays well alone can still blend badly. These rules make clips that 
 
 - When the aim leads the body by more than about 70 degrees, a turn clip plays. It ends with the feet under the hips, facing the new way, at `idle` or `aim_idle`.
 - The upper body turns first; the feet step in two or three steps for 90 degrees.
+
+## The head
+
+The `.anim` `look` turns the neck and the head toward `aim_yaw` and `aim_pitch`, each a share of what is left and at most its limit (the soldier: neck 40 % up to 30 degrees, head the rest up to 50). Do not key a head turn into a locomotion clip to face the aim: the look does it for every clip, and a keyed turn adds to it.
 
 ## Check the feet on uneven ground
 

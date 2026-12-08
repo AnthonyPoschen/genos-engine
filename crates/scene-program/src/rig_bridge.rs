@@ -294,10 +294,9 @@ pub fn shared_clips(mesh: &Mesh, root: &std::path::Path) -> (Vec<(String, genos_
     shared_clips_worn(mesh, root, &BTreeMap::new())
 }
 
-/// As [`shared_clips`], with `worn` (slot to option) in place of the
-/// document's active option where it names one: the viewer's choice.
-#[must_use]
-pub fn shared_clips_worn(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> (Vec<(String, genos_meshkernel::clip::Clip)>, Vec<String>) {
+/// The clip sets `mesh` plays from: its own, then each slot's option (the
+/// one in `worn`, else the active one), slots by order then name.
+fn clip_set_paths(mesh: &Mesh, worn: &BTreeMap<String, String>) -> Vec<String> {
     let mut sets: Vec<String> = mesh.links.clip_sets.iter().map(|r| r.path.clone()).collect();
     let mut slots: Vec<_> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
@@ -307,6 +306,37 @@ pub fn shared_clips_worn(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<St
             sets.extend(option.clip_sets.iter().map(|r| r.path.clone()));
         }
     }
+    sets
+}
+
+/// A clip's named curve: the clip's name, the curve's name, and `(time, value)` keys.
+pub type NamedCurve = (String, String, Vec<(f32, f32)>);
+
+/// The named curves of the clips in `mesh`'s clip sets (`foot_l_plant`):
+/// clip name, curve name and `(time, value)` keys. A clip's `curves` is an
+/// object of curve name to `[[time, value], ...]`, time rising.
+#[must_use]
+pub fn clip_curves(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> Vec<NamedCurve> {
+    use genos_mcp::json::Value;
+    let mut out = Vec::new();
+    for path in clip_set_paths(mesh, worn) {
+        let Ok(doc) = std::fs::read_to_string(root.join(&path)).map_err(|e| e.to_string()).and_then(|t| genos_mcp::json::parse(&t)) else { continue };
+        for clip in doc.get("clips").and_then(Value::as_array).map_or(&[][..], |l| l) {
+            let (Some(name), Some(Value::Object(curves))) = (clip.get("name").and_then(Value::as_str), clip.get("curves")) else { continue };
+            for (curve, keys) in curves {
+                let keys: Vec<(f32, f32)> = keys.as_array().map_or(&[][..], |l| l).iter().filter_map(|k| { let pair = k.as_array().filter(|p| p.len() == 2)?; Some((narrow(pair[0].as_f64()?), narrow(pair[1].as_f64()?))) }).collect();
+                out.push((name.to_owned(), curve.clone(), keys));
+            }
+        }
+    }
+    out
+}
+
+/// As [`shared_clips`], with `worn` (slot to option) in place of the
+/// document's active option where it names one: the viewer's choice.
+#[must_use]
+pub fn shared_clips_worn(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> (Vec<(String, genos_meshkernel::clip::Clip)>, Vec<String>) {
+    let sets = clip_set_paths(mesh, worn);
     let mut out = Vec::new();
     let mut problems = Vec::new();
     for path in sets {
