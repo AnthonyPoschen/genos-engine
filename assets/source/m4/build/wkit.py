@@ -39,6 +39,9 @@ class Doc:
         self.cmds = []
         self.parts = {}
         self.made = set()
+        # The part every stamp goes into; an attachment names its own, so it
+        # imports into the rifle without a clash.
+        self.marking_part = "markings"
         self.kind = {}
 
     # -- primitives ---------------------------------------------------------
@@ -170,7 +173,7 @@ class Doc:
         # Every stamp goes into one `markings` part (material stamped_marking:
         # no wear, so the letters neither wear nor wear a halo into the part
         # round them; dirt fills them like an engraving).
-        part = "markings"
+        part = self.marking_part
         px = height / 7.0
         run = -outward
         cz = z0 - run * len(text) * 6 * px / 2.0

@@ -13,6 +13,7 @@ from wkit import Doc, Y, Z
 
 name, lod, out = sys.argv[1], sys.argv[2], sys.argv[3]
 d = Doc(lod)
+d.marking_part = name + "_markings"
 hi = d.hi
 ANOD, PARK, PAINT, POLY, GLASS, RUB = "anodized_aluminium", "parkerized_steel", "painted_steel", "polymer_black", "glass_lens", "rubber"
 
@@ -273,7 +274,7 @@ elif name in ("mag_stanag_30", "mag_pmag_40"):
 else:
     raise SystemExit("unknown attachment " + name)
 
-mats.setdefault("markings", "stamped_marking")
+mats.setdefault(d.marking_part, "stamped_marking")
 for part in list(d.parts):
     if part in mats:
         d.part(part, mats[part])
