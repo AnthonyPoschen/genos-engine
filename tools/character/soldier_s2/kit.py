@@ -259,7 +259,7 @@ def budget_fill(b):
         xs = [b.c[f][0] for f in leg if 0.62 < b.c[f][1] < 0.70]
         xc = sum(xs) / len(xs)
         cargo = {f for f in leg if 0.56 < b.c[f][1] < 0.74 and sgn * (b.c[f][0] - xc) > 0.035}
-        c += child_shell("cargo_pocket_" + side, "trousers", cargo, TROUSERS + 0.007, 0.004, "ocp_fabric", smooth=0.05, edge=10)
+        c += child_shell("cargo_pocket_" + side, "trousers", cargo, TROUSERS + 0.014, 0.004, "ocp_fabric", smooth=0.05, edge=10)
     return c
 
 

@@ -159,6 +159,11 @@ def main():
         foot = boot_p[(np.sign(boot_p[:, 0]) == sgn) & (boot_p[:, 1] < -0.02)]
         p, f = sole(foot, 12)
         save("sole_" + side, p, f, "boots", 0.0, "rubber")
+    # coat collar: a band round the neck from the coat's neckline up 5 cm, open at the front
+    body_t = tris("body")
+    p, f = axis_patch(body_t, np.array([0.0, 1.49, 0.025]), np.array([0.0, 1.56, 0.05]), np.array([0.0, 0.0, 1.0]),
+                      (0.012, 0.070), (0.45, 2 * np.pi - 0.45), (22, 4), 0.016)
+    save("collar", p, f, "coat", 0.003, "ocp_fabric")
     steps = []
     for name, parent, thickness, material, nf in made:
         steps.append({"command": "import_document", "path": os.path.join(a.kitdir, name + ".json"), "part": name, "parent": parent})

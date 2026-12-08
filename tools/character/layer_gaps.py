@@ -8,6 +8,10 @@ distance is the gap. Where the outer part is behind the vertex instead
 outer layer: a negative gap. Prints the count of covered vertices, the
 smallest gap, the 5th percentile and the count under `--min`.
 
+With `--seat MAX`, checks a rigid item on its mount instead: every vertex of
+the item whose face looks at the mount must be within MAX of it, so a pouch
+standing off its carrier or a holster off the thigh fails.
+
 With `--fix OUT`, writes moves for the outer vertices near each short inner
 vertex: each moves along the inner normal by the shortfall plus `--margin`,
 faded over `--radius`. Run the list with mesh_do, then measure again.
@@ -100,6 +104,67 @@ def ray_hits(o, d, tri_pts, reach):
     return fwd, back
 
 
+def facing_hits(o, d, tri_pts, reach):
+    """Nearest positive hit of each ray and the hit triangle's unit normal."""
+    a, b, c = tri_pts[:, 0], tri_pts[:, 1], tri_pts[:, 2]
+    e1, e2 = b - a, c - a
+    tn = np.cross(e1, e2)
+    tn /= np.maximum(np.linalg.norm(tn, axis=1), 1e-18)[:, None]
+    dist = np.full(len(o), np.inf)
+    nrm = np.zeros((len(o), 3))
+    centre = tri_pts.mean(axis=1)
+    kd = cKDTree(centre)
+    size = np.max(np.linalg.norm(tri_pts - centre[:, None, :], axis=2))
+    for k, js in enumerate(kd.query_ball_point(o, reach + size)):
+        if not js:
+            continue
+        js = np.array(js)
+        p = np.cross(d[k], e2[js])
+        det = np.einsum("ij,ij->i", e1[js], p)
+        ok = np.abs(det) > 1e-14
+        inv = np.zeros_like(det)
+        inv[ok] = 1.0 / det[ok]
+        s = o[k] - a[js]
+        u = np.einsum("ij,ij->i", s, p) * inv
+        q = np.cross(s, e1[js])
+        v = np.einsum("j,ij->i", d[k], q) * inv
+        t = np.einsum("ij,ij->i", e2[js], q) * inv
+        hit = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-9) & (t <= reach)
+        if hit.any():
+            j = np.argmin(np.where(hit, t, np.inf))
+            dist[k] = t[j]
+            nrm[k] = tn[js[j]]
+    return dist, nrm
+
+
+def seat(pos, out_cs, out_vs, in_cs, reach, limit, name):
+    """The mount check: every face of the outer item that faces the mount must lie
+    within `limit` of it. Returns True when the item is seated."""
+    sel, n = vertex_normals(pos, out_cs, out_vs)
+    dist, tn = facing_hits(pos[sel], n, pos[tris(in_cs)], reach)
+    # parallel to the mount (the winding of solidified kit is not reliable), and no
+    # face of the item itself between (a front face looks through its own back)
+    own, _ = ray_hits(pos[sel] + n * 1e-4, n, pos[tris(out_cs)], reach)
+    facing = np.isfinite(dist) & (np.abs(np.einsum("ij,ij->i", n, tn)) > 0.8) & ~(own + 1e-4 < dist)
+    if not facing.any():
+        print(f"{name}: seat FAIL, no face of the item faces its mount within {reach * 1000:.0f} mm")
+        return False
+    # the item's back: the facing vertices within 25 degrees of their mean normal
+    # (the rounded edges look past the mount's rim and are not the back)
+    d = n[facing].sum(axis=0)
+    d /= np.linalg.norm(d)
+    facing &= n @ d > np.cos(np.radians(25))
+    # and in the back third of the item along that normal (a lid's inner face
+    # also looks at the mount, past the item's side)
+    along = pos[sel] @ d
+    facing &= along >= along.max() - 0.3 * (along.max() - along.min())
+    g = dist[facing]
+    ok = g.max() <= limit
+    print(f"{name}: seat {'ok' if ok else 'FAIL'}, {int(facing.sum())} vertices face the mount, gap min {g.min() * 1000:.1f} "
+          f"median {np.median(g) * 1000:.1f} p95 {np.percentile(g, 95) * 1000:.1f} max {g.max() * 1000:.1f} mm (limit {limit * 1000:.1f})")
+    return ok
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("document", help="character document (JSON)")
@@ -110,10 +175,17 @@ def main():
     ap.add_argument("--fix", metavar="OUT", help="write a step list that pushes the outer layer out where the gap is under --min")
     ap.add_argument("--margin", type=float, default=0.001, help="extra push past --min, metres (default 0.001)")
     ap.add_argument("--radius", type=float, default=0.02, help="falloff radius of a push, metres (default 0.02)")
+    ap.add_argument("--seat", type=float, metavar="MAX", help="mount check instead: INNER is the mount (parts joined by commas), OUTER a rigid item on it; every item face that faces the mount must lie within MAX metres of it (exit code 1 when not)")
     ap.add_argument("--worst", type=int, default=5, help="worst inner vertices to print (default 5)")
     a = ap.parse_args()
 
     ids, pos, index, faces, parts = load(a.document)
+    if a.seat is not None:
+        mount_cs = []
+        for name in a.inner.split(","):
+            mount_cs += part_faces(index, faces, parts, name)[0]
+        out_cs, out_vs = part_faces(index, faces, parts, a.outer)
+        sys.exit(0 if seat(pos, out_cs, out_vs, mount_cs, max(a.reach, 0.1), a.seat, f"{a.outer} on {a.inner}") else 1)
     in_cs, in_vs = part_faces(index, faces, parts, a.inner)
     out_cs, out_vs = part_faces(index, faces, parts, a.outer)
     if in_vs & out_vs:

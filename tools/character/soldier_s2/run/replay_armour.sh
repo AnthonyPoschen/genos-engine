@@ -14,8 +14,12 @@ python3 -I ../../tools/character/soldier_s2/patches.py dressed.json kit steps/13
 sh run.sh steps/13_patches.json
 sh fit.sh 14_armour armour 0.03 coat 0.008
 sh fit.sh 14_trousers trousers 0.01 body 0.007
+sh fit.sh 14_knee knee_pads 0.02 trousers 0.003
 python3 -I ../../tools/character/soldier_s2/pouches.py dressed.json kit steps/15_pouches.json --gap 0.0042
 sh run.sh steps/15_pouches.json
+python3 -I ../../tools/character/soldier_s2/conform.py dressed.json steps/15_conform.json
+sh run.sh steps/15_conform.json
+sh seats.sh 0.006 || true
 python3 -I ../../tools/character/soldier_s2/slots.py steps/16_slots.json
 sh run.sh steps/16_slots.json
 python3 -I ../../tools/character/soldier_s2/budget.py dressed.json

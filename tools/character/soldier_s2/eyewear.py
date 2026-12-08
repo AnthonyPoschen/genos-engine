@@ -44,30 +44,36 @@ def main():
 
     nx, ny = 28, 8
     xs = np.linspace(-0.072, 0.072, nx + 1)
-    ys = np.linspace(1.648, 1.688, ny + 1)
     yc = 1.668
     ky = 2.0
-    grid = np.array([[x, y] for y in ys for x in xs])
+
+    def ybot(x):
+        # the bridge arches over the nose; the outer ends taper up
+        return 1.649 + 0.016 * np.exp(-(x / 0.013) ** 2) + 0.010 * max(0.0, (abs(x) - 0.052) / 0.020) ** 2
+
+    def ytop(x):
+        return 1.688 - 0.008 * max(0.0, (abs(x) - 0.048) / 0.024) ** 2
+
+    grid = np.array([[x, ybot(x) + (ytop(x) - ybot(x)) * j / ny] for j in range(ny + 1) for x in xs])
     hit = cast(body_t, [[x, y, 0.4] for x, y in grid], [0, 0, -1])
     skin_z = 0.4 - hit
     need = np.where(np.isfinite(skin_z), skin_z + a.lens, -1.0)
-    need = np.maximum(need, eye_front + a.eye - 0.0 * grid[:, 0])
-    # one wrap curve zc(x) that clears every row, smoothed, then a gentle vertical curve
+    # over each eye the lens clears the eyeball; the bridge clears the skin only
+    over_eye = np.abs(np.abs(grid[:, 0]) - 0.034) < 0.022
+    need = np.where(over_eye, np.maximum(need, eye_front + a.eye), need)
+    # one wrap curve zc(x) that clears every row: smoothed over a short window,
+    # so it follows the face round to the temples instead of a flat plate
     req = (need + ky * (grid[:, 1] - yc) ** 2).reshape(ny + 1, nx + 1).max(axis=0)
     zc = req.copy()
-    for _ in range(30):
-        zc = np.maximum(req, np.convolve(np.pad(zc, 2, mode="edge"), np.ones(5) / 5, mode="valid"))
+    for _ in range(12):
+        zc = np.maximum(req, np.convolve(np.pad(zc, 1, mode="edge"), np.ones(3) / 3, mode="valid"))
+    # and at least this much wrap: the ends 3 cm behind the centre
+    zc = np.maximum(zc, zc.max() - 0.030 * (xs / 0.072) ** 2 - 0.004)
     z0 = float(zc.max())
     pts = np.array([[x, y, zc[i % (nx + 1)] - ky * (y - yc) ** 2] for i, (x, y) in enumerate(grid)])
     quads = []
     for j in range(ny):
         for i in range(nx):
-            xm = (xs[i] + xs[i + 1]) / 2
-            ym = (ys[j] + ys[j + 1]) / 2
-            if abs(xm) < 0.013 and ym < 1.662:
-                continue  # nose bridge cut-out
-            if abs(xm) > 0.058 and (ym < 1.654 or ym > 1.683):
-                continue  # rounded outer corners
             a0 = j * (nx + 1) + i
             quads.append([a0, a0 + 1, a0 + nx + 2, a0 + nx + 1])
     used = sorted({v for q in quads for v in q})

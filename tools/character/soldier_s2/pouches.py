@@ -23,12 +23,12 @@ import layer_gaps as L  # noqa: E402
 # name: (width x, height y, depth z, n, material, flap)
 KINDS = {
     "rifle_mag_pouch": (0.080, 0.125, 0.048, 10, "ocp_cordura", True),
-    "ifak": (0.140, 0.150, 0.060, 11, "ocp_cordura", True),
-    "radio_pouch": (0.085, 0.170, 0.055, 11, "coyote_cordura", True),
+    "ifak": (0.120, 0.130, 0.050, 11, "ocp_cordura", True),
+    "radio_pouch": (0.075, 0.150, 0.050, 11, "coyote_cordura", True),
     "admin_pouch": (0.200, 0.085, 0.028, 9, "ocp_cordura", False),
-    "dump_pouch": (0.160, 0.100, 0.030, 9, "ocp_cordura", False),
-    "hydration_carrier": (0.240, 0.340, 0.050, 13, "ocp_cordura", False),
-    "drop_holster": (0.055, 0.210, 0.110, 11, "coyote_cordura", False),
+    "dump_pouch": (0.160, 0.090, 0.030, 9, "ocp_cordura", False),
+    "hydration_carrier": (0.220, 0.260, 0.050, 13, "ocp_cordura", False),
+    "drop_holster": (0.110, 0.210, 0.055, 11, "coyote_cordura", False),
 }
 
 
@@ -90,45 +90,62 @@ def main():
     for kind in KINDS:
         counts[kind] = pouch_doc(kind, os.path.join(a.kitdir, kind + ".json"))
 
-    def front_socket(xc, yc, kind, back=False):
-        w, h = KINDS[kind][0], KINDS[kind][1]
-        sgn = -1.0 if back else 1.0
-        zs = [surface_z(armour_t, xc + dx * w / 2, yc + dy * h / 2, sgn * 0.6, -sgn)
-              for dx in np.linspace(-1, 1, 9) for dy in np.linspace(-1, 1, 9)]
-        zs = [z for z in zs if np.isfinite(z)]
-        z = (max(zs) if not back else min(zs)) + sgn * a.gap
-        return [xc, yc, z]
+    belt_t = pos[L.tris(L.part_faces(index, faces, parts, "belt")[0] + L.part_faces(index, faces, parts, "coat")[0]
+                        + L.part_faces(index, faces, parts, "armour")[0])]
 
-    def side_socket(yc, zc, kind, side):
+    def seat_on(mt, centre, n, u, kind):
+        """Fit a plane to the mount under the item's footprint; the item's back
+        lies on that plane, `gap` off the highest mount point under it."""
         w, h = KINDS[kind][0], KINDS[kind][1]
-        xs = [surface_x(armour_t, yc + dy * h / 2, zc + dz * w / 2, side) for dz in np.linspace(-1, 1, 9) for dy in np.linspace(-1, 1, 9)]
-        xs = [x for x in xs if np.isfinite(x)]
-        x = (max(xs) if side > 0 else min(xs)) + side * a.gap
-        return [x, yc, zc]
+        n, u = np.asarray(n, float), np.asarray(u, float)
+        v = np.cross(n, u)
+        origins = np.array([centre + u * sx * w / 2 + v * sy * h / 2 + n * 0.4
+                            for sx in np.linspace(-1, 1, 9) for sy in np.linspace(-1, 1, 9)])
+        hit, _ = L.ray_hits(origins, np.repeat(-n[None], len(origins), 0), mt, 0.8)
+        ok = np.isfinite(hit)
+        ok &= np.abs(hit - np.median(hit[ok])) < 0.06  # a ray through a gap in the mount hits the far side
+        pts = origins[ok] - n[None] * hit[ok][:, None]
+        cen = pts.mean(axis=0)
+        _, _, vt = np.linalg.svd(pts - cen)
+        m = vt[2] if vt[2] @ n > 0 else -vt[2]
+        if m @ n < np.cos(np.radians(30)):
+            m = n  # a mount that turns more than 30 degrees under the item: keep the axis
+        off = float(np.max((pts - cen) @ m)) + a.gap
+        sock = cen + m * off
+        ax = np.cross(n, m)
+        deg = float(np.degrees(np.arcsin(min(np.linalg.norm(ax), 1.0))))
+        ax = ax / np.linalg.norm(ax) if deg > 0.05 else None
+        return sock, ax, deg
 
-    # (slot / socket, kind, socket position, rotation about y in degrees)
-    place = []
+    # (slot / socket, kind, mount, centre, outward axis, width axis, turn about y in
+    # degrees). Each pouch sits whole on one mount (the plate pocket, a side panel,
+    # the belt), tilted to it: a flat-backed pouch over the plate pocket's edge, or
+    # square to a sloping plate, stood 2 to 6 cm off it.
+    hy, hz = 0.790, 0.030  # holster: top at 0.895, under the coat hem (SPEC: 0.08 m under the belt)
+    spec = []
     for name, xc in (("pouch_front_l", 0.080), ("pouch_front_c", 0.0), ("pouch_front_r", -0.080)):
-        place.append((name, "rifle_mag_pouch", front_socket(xc, 1.150, "rifle_mag_pouch"), 0))
-    place.append(("pouch_admin", "admin_pouch", front_socket(0.0, 1.270, "admin_pouch"), 0))
-    place.append(("pouch_side_l", "ifak", side_socket(1.105, 0.035, "ifak", 1), 90))
-    place.append(("pouch_side_r", "radio_pouch", side_socket(1.115, 0.035, "radio_pouch", -1), -90))
-    place.append(("pouch_dump", "dump_pouch", front_socket(0.090, 1.070, "dump_pouch", back=True), 180))
-    place.append(("back", "hydration_carrier", front_socket(0.0, 1.295, "hydration_carrier", back=True), 180))
-    # holster: outside of the right thigh, under the belt (SPEC: 0.08 m) and the coat hem
-    hy, hz = 0.790, 0.030  # top at 0.895, under the coat hem
-    hx = min(surface_x(thigh_t, hy + dy * 0.105, hz + dz * 0.055, -1) for dz in (-1, 0, 1) for dy in (-1, 0, 1)) - a.gap - 0.002
-    place.append(("holster", "drop_holster", [hx, hy, hz], -90))
+        spec.append((name, "rifle_mag_pouch", armour_t, [xc, 1.195, 0.2], [0, 0, 1], [1, 0, 0], 0))
+    spec.append(("pouch_admin", "admin_pouch", armour_t, [0.0, 1.310, 0.2], [0, 0, 1], [1, 0, 0], 0))
+    spec.append(("pouch_side_l", "ifak", armour_t, [0.2, 1.150, 0.020], [1, 0, 0], [0, 0, -1], 90))
+    spec.append(("pouch_side_r", "radio_pouch", armour_t, [-0.2, 1.150, 0.020], [-1, 0, 0], [0, 0, 1], -90))
+    spec.append(("pouch_dump", "dump_pouch", belt_t, [0.090, 1.000, -0.1], [0, 0, -1], [-1, 0, 0], 180))
+    spec.append(("back", "hydration_carrier", armour_t, [0.0, 1.250, -0.1], [0, 0, -1], [-1, 0, 0], 180))
+    spec.append(("holster", "drop_holster", thigh_t, [-0.15, hy, hz], [-1, 0, 0], [0, 0, 1], -90))
 
     cmds = []
-    for name, kind, at, deg in place:
-        at = [round(float(v), 5) for v in at]
+    for name, kind, mt, centre, n, u, deg in spec:
+        sock, ax, tilt = seat_on(mt, np.asarray(centre, float), n, u, kind)
+        at = [round(float(x), 5) for x in sock]
         cmds.append({"command": "set_socket", "name": name, "position": at})
         cmds.append({"command": "import_document", "path": os.path.join(a.kitdir, kind + ".json"), "part": name, "at": at})
         cmds.append({"command": "set_part_material", "name": name, "material": KINDS[kind][4]})
         if deg:
             cmds.append({"command": "select", "mode": "face", "by": "part", "name": name})
             cmds.append({"command": "select_rotate", "axis": [0, 1, 0], "degrees": deg, "pivot": at})
+        if ax is not None:
+            cmds.append({"command": "select", "mode": "face", "by": "part", "name": name})
+            cmds.append({"command": "select_rotate", "axis": [round(float(x), 6) for x in ax], "degrees": round(tilt, 3), "pivot": at})
+        print(f"{name}: socket {at}, tilt {tilt:.1f} deg")
     json.dump(cmds, open(a.out, "w"))
     total = sum(counts[k] for k in ("ifak", "radio_pouch", "admin_pouch", "dump_pouch")) + 3 * counts["rifle_mag_pouch"]
     print("faces:", counts, "pouch set", total)
