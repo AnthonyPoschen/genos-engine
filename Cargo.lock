@@ -470,6 +470,14 @@ name = "genos-mesh"
 version = "0.1.0"
 
 [[package]]
+name = "genos-mesh-kernel-debug"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+ "genos-meshkernel",
+]
+
+[[package]]
 name = "genos-meshasset"
 version = "0.1.0"
 dependencies = [

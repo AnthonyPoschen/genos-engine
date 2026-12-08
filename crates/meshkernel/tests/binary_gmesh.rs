@@ -207,3 +207,20 @@ fn gmesh_rejects_corrupt_and_unsupported_inputs() {
     future.extend_from_slice(&0_u32.to_le_bytes());
     assert!(Mesh::load_binary(&future).is_err());
 }
+
+/// The streamed writer gives the bytes the in-memory encoder gives, and a
+/// key given to it is written as if the document held it.
+#[test]
+fn a_streamed_save_writes_the_encoder_bytes() {
+    let mut mesh = rich_mesh();
+    let _ = mesh.multires_add(1);
+    let mut streamed = Vec::new();
+    let written = genos_meshkernel::binary::write_mesh(&mesh, None, &mut streamed);
+    assert_eq!(written.ok(), Some(streamed.len()));
+    assert!(streamed == genos_meshkernel::binary::encode_mesh(&mesh));
+    let Ok(key) = genos_assets::key::Key::mint() else { return };
+    let mut keyed = Vec::new();
+    assert!(genos_meshkernel::binary::write_mesh(&mesh, Some(&key), &mut keyed).is_ok());
+    mesh.links.key = Some(key);
+    assert!(keyed == genos_meshkernel::binary::encode_mesh(&mesh));
+}

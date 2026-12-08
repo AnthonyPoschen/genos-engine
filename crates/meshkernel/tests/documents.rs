@@ -384,3 +384,20 @@ fn named_selections_survive_save_and_load() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(path.with_extension("json.history.json"));
 }
+
+/// The face ceiling is a document setting: a subdivision over it is refused
+/// with the ceiling named, and raising it lets the same command through.
+#[test]
+fn the_face_ceiling_is_a_setting_the_refusal_names() {
+    let mut docs = Documents::new();
+    open(&mut docs, "c", CUBE);
+    let read = run(&mut docs, "c", r#"{"command":"mesh_settings"}"#).unwrap_or(Value::Null);
+    assert_eq!(read.get("max_faces").and_then(Value::as_u64), Some(10_000_000));
+    run(&mut docs, "c", r#"{"command":"set_mesh_settings","max_faces":50}"#).ok();
+    let err = run(&mut docs, "c", r#"{"command":"multires_add","levels":2}"#).err().unwrap_or_default();
+    assert!(err.contains("96 faces") && err.contains("max_faces setting of 50"), "{err}");
+    assert!(run(&mut docs, "c", r#"{"command":"set_mesh_settings","max_faces":0}"#).is_err());
+    run(&mut docs, "c", r#"{"command":"set_mesh_settings","max_faces":96}"#).ok();
+    assert!(run(&mut docs, "c", r#"{"command":"multires_add","levels":2}"#).is_ok());
+    assert_eq!(faces(&mut docs, "c"), 96);
+}

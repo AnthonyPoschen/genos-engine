@@ -8,6 +8,7 @@ struct Tally(i64);
 
 impl Editable for Tally {
     const KIND: &'static str = "tally";
+    type Delta = ();
 
     fn run(&mut self, command: &Value) -> Result<(String, Value), String> {
         let name = command.get("command").and_then(Value::as_str).ok_or("a command needs command")?;
