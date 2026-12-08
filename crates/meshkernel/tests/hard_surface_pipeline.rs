@@ -7,6 +7,29 @@ use genos_json::{parse, Value};
 use genos_meshkernel::document::Documents;
 use genos_meshkernel::Mesh;
 
+#[test]
+fn corner_normals_split_a_box_corner_and_smooth_a_sphere() {
+    use genos_meshkernel::shade::HARD_EDGE_DEGREES;
+    let cube = genos_meshkernel::primitives::cuboid([1.0, 1.0, 1.0]).expect("cube");
+    for ((face, _), n) in cube.corner_normals(HARD_EDGE_DEGREES) {
+        let p: Vec<[f64; 3]> = cube.model.faces[&face].iter().map(|v| cube.model.vertices[v]).collect();
+        let e1 = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+        let e2 = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
+        let f = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        let len = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+        let along = (n[0] * f[0] + n[1] * f[1] + n[2] * f[2]) / len;
+        assert!(along > 0.9999, "a 90 degree corner keeps each face's own normal: {along}");
+    }
+    // On a sphere every corner of a vertex shares one normal: the vertex's.
+    let sphere = genos_meshkernel::primitives::uv_sphere(1.0, 24, 12).expect("sphere");
+    let mut by_vertex: std::collections::BTreeMap<u64, [f64; 3]> = std::collections::BTreeMap::new();
+    for ((_, v), n) in sphere.corner_normals(HARD_EDGE_DEGREES) {
+        let first = *by_vertex.entry(v).or_insert(n);
+        let d = (first[0] - n[0]).abs() + (first[1] - n[1]).abs() + (first[2] - n[2]).abs();
+        assert!(d < 1e-9, "vertex {v}: its corners disagree by {d}");
+    }
+}
+
 fn run(docs: &mut Documents, command: &str) -> Value {
     docs.execute("doc", "agent", &parse(command).expect("json"), None).expect("the command runs")
 }
