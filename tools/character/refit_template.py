@@ -23,6 +23,7 @@ ap.add_argument("--extra-scale", type=float, nargs=3, default=[1, 1, 1], help="a
 ap.add_argument("--part", required=True, help="the placed template's part in the body")
 ap.add_argument("--side", choices=["+x", "-x", "all"], default="all", help="only body vertices on this side")
 ap.add_argument("--out", required=True, help="output prefix; writes PREFIX_0.json, PREFIX_1.json, ...")
+ap.add_argument("--applied", help="a template document already carried into the body; the change is then new minus applied (same ids as --old and --new)")
 ap.add_argument("--body", help="the current body document; with --absolute, the vertices of that part go exactly to the new template, dropping later edits")
 ap.add_argument("--absolute", help="a part (for example hand_l_thumb) whose later edits fought the template change")
 a = ap.parse_args()
@@ -46,6 +47,7 @@ def rot(v, axis, deg):
 PV, PP = load(a.placed)
 OV, _ = load(a.old)
 NV, _ = load(a.new)
+AV = load(a.applied)[0] if a.applied else None
 sx = -1 if a.mirror_x else 1
 ids = [i for i in PP[a.part] if i in PV]
 if a.side != "all":
@@ -78,7 +80,8 @@ for i in ids:
     p[0] *= sx
     j, q = min(old, key=lambda kv: sum((kv[1][k] - p[k]) ** 2 for k in range(3)))
     worst = max(worst, math.sqrt(sum((q[k] - p[k]) ** 2 for k in range(3))))
-    dlt = [NV[j][k] - OV[j][k] for k in range(3)]
+    base = AV if a.applied else OV
+    dlt = [NV[j][k] - base[j][k] for k in range(3)]
     if max(abs(x) for x in dlt) < 1e-7:
         continue
     dlt[0] *= sx
