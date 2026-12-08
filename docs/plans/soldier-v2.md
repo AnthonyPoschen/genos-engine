@@ -1,7 +1,7 @@
 # Soldier v2: a new U.S. Army soldier from a clean slate
 
 Date: 2026-12-08.
-Status: S0 done. S1 closed (2026-12-08). Open: S2 (branch `soldier-v2-s2`) and S3a (branch `soldier-v2-s3a`). Left to S4 sculpt: the fine cheek planes (a faint shading from the nose wing toward the ear in the low side view), the toes and the face detail.
+Status: S0 done. S1 closed (2026-12-08). S2 started on branch `soldier-v2-s2`. Open: S2 (branch `soldier-v2-s2`) and S3a (branch `soldier-v2-s3a`). Left to S4 sculpt: the fine cheek planes (a faint shading from the nose wing toward the ear in the low side view), the toes and the face detail.
 Spec: [assets/source/soldier/SPEC.md](../../assets/source/soldier/SPEC.md). References: [assets/source/soldier/CREDITS.md](../../assets/source/soldier/CREDITS.md).
 
 ## Goal
@@ -153,6 +153,8 @@ Gate: every material has texels above 0; `default` has 0 texels; ORM blue only o
 | 2026-12-08 | S1 (review 3) | Option A: `base_head` gets a temple column between the lateral-orbit column and the ear column (8 columns a side, 28-vertex neck ring). The line detector `base_head_side_has_no_streak_line` (mesh-line kinks on the twice-subdivided head) failed the 7-column head at 22.7 deg and passes at 17.1; `base_head_cheeks_have_no_band` 18.9 deg. Body: the old head, the neck bridge rows and one torso top column a side removed (selections checked: 4 rows of 24 faces, 12 side cells, 28/28 bridge chains), the new head placed by the fitted placement (x 1.06, +0.06 z; 3.4 mm worst fit), bridged in 4 rows, the neck relaxed; the pectoral bulge flattened into a chest plane. | 7,692 faces (7,308 skin + 384 eyes), all quads; 1 skin island, 0 folds, 0 boundary loops; 16 of 16 landmarks; thumb +0.22 index lengths. |
 
 | 2026-12-08 | S1 (closed) | Final bounded pass. Probes on the head as placed in the body (inverse placement x / 1.06, y - 1.535, z - 0.0599), before this pass: band 18.9 deg, line 17.1 deg, mouth corner to jaw 12.3 deg. Cheek planes: a probe-scored search on the template moved the mouth-corner column points of rows 4 and 5 by 2 to 4 mm (`base_head`); the body took the change with `tools/character/template_delta.py` (step `74_cheek_planes.json`). Neck: sternocleidomastoid ridges from the mastoid to the clavicle head and the sternal notch put back (step `75_scm_notch.json`), with the upper end kept low so the neck outline has no step. A faint low-side cheek shading from the nose wing toward the ear remains; S4 sculpt takes the fine planes. | Body head: band 17.9 deg (limit 20), line 17.1 deg (limit 18), mouth corner to jaw under 9.5 deg (not in the top list; was 12.3). 7,692 faces (7,308 skin + 384 eyes), all quads; 1 skin island, 0 degenerate, 0 folds, 0 boundary loops; 16 of 16 landmarks; thumb +0.22 index lengths. Pairs: `genos-debug/soldier/s1/pair_final_{face_35,face_flat,face_side,neck}.png`. |
+
+| 2026-12-08 | S2 (started) | Branch `soldier-v2-s2` off the S1 body (`soldier-v2-s0-s1`). Order: the base layer (combat shirt, trousers) as offset shells of `body_cage.gmesh`, then the boots, the plate carrier, the helmet and the eyewear as modelled hard parts, then the belt and the pouches; each in its own document with the SPEC sockets. Gate: `layer_check` at rest and at the SPEC clearances, LOW budget per part within 10 %, dressed silhouette IoU at least 0.80. | Not started: no cage yet. |
 
 Sign-off (2026-12-08): separate toes and the face detail move to S4. The feet are inside boots in the default loadout.
 
