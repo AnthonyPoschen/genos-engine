@@ -14,6 +14,7 @@ A humanoid is common enough to have its own rules. The generic mesh skills (`mes
 | Blocking out, sculpting, or retopologizing a human body, head, hands, or feet | [MESH.md](MESH.md) |
 | Adding bones, finger bones, twist bones, sockets, or weights; moving a rig to a shared `.skeleton` | [RIG.md](RIG.md) |
 | Making or editing clips: cycles, strafes, upper-body actions, aim poses, hand poses, turn in place | [ANIMATION.md](ANIMATION.md) |
+| Making an option hide part of the body (boots, gloves, a helmet) or reshape it (`ear_tuck`, `cuff_tight`) | [SLOTS.md](SLOTS.md) |
 
 Read the earlier steps' files once before a later step: a rig on a body that fails the bare-body gate, or a clip on a rig that breaks the standard names, costs more to fix than to avoid.
 
