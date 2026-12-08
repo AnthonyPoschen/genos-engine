@@ -406,6 +406,16 @@ fn evaluate_body_catches_disconnected_skin_islands_and_accepts_separate_children
 }
 
 #[test]
+fn evaluate_body_counts_a_template_hand_with_uv_islands_as_one_skin_island() {
+    let mut docs = Documents::new();
+    docs.open("hand", genos_meshkernel::Mesh::new()).ok();
+    assert!(run(&mut docs, "hand", r#"{"command":"add_template","kind":"hand","side":"left","part":"hand"}"#).is_ok());
+    let reply = run(&mut docs, "hand", r#"{"command":"evaluate","body":"hand"}"#).unwrap_or(Value::Null);
+    let body = reply.get("body").unwrap_or(&Value::Null);
+    assert_eq!(body.get("skin_islands").and_then(Value::as_u64), Some(1), "UV seams do not cut the skin: {body:?}");
+}
+
+#[test]
 fn render_view_filters_by_part_and_hide_slots_without_mutating_the_document() {
     let mut docs = Documents::new();
     open_cube(&mut docs, "char");

@@ -1449,7 +1449,7 @@ fn evaluate_body(
     let islands = if skin_faces.is_empty() {
         Vec::new()
     } else {
-        mesh.islands(&skin_faces)?
+        mesh.connected_pieces(&skin_faces)?
     };
     let junk = if skin_verts.is_empty() {
         crate::junk::JunkReport::default()
