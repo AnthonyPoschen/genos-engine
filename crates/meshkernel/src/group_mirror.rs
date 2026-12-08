@@ -6,7 +6,7 @@
 //! differently. Live mirror: one half is authored, the other half is derived
 //! (locked during the edit, rebuilt from the authored half after it).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::vec3::{length, sub, V3};
 use crate::Mesh;
@@ -24,6 +24,31 @@ pub struct LiveMirror {
     pub axis: usize,
     pub keep_positive: bool,
     pub weld: f64,
+}
+
+/// Which side of a live mirror a position is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// Authored: farther than half the weld distance on the kept side.
+    Kept,
+    /// Within half the weld distance of the plane: shared by both halves.
+    Seam,
+    /// Rebuilt from the kept half; locked during an edit.
+    Derived,
+}
+
+impl LiveMirror {
+    pub(crate) fn side(self, p: V3) -> Side {
+        let sign = if self.keep_positive { 1.0 } else { -1.0 };
+        let at = p[self.axis] * sign * 2.0;
+        if at > self.weld {
+            Side::Kept
+        } else if at < -self.weld {
+            Side::Derived
+        } else {
+            Side::Seam
+        }
+    }
 }
 
 /// How well a set matches its mirror image.
@@ -167,6 +192,85 @@ impl Mesh {
             self.model.vertices.insert(v, p);
         }
         Ok(count)
+    }
+
+    /// Make the derived half of a live mirror the exact mirror image of the
+    /// kept half, keeping every id: each derived vertex goes to the mirrored
+    /// position of the kept vertex whose image lies within the weld distance
+    /// of it, and each seam vertex onto the plane. Only when the halves
+    /// already match one to one, vertex for vertex and face for face (a sculpt
+    /// level subdivided from a mirrored low mesh does, to a few ulps);
+    /// otherwise nothing changes and the answer is false: rebuild the derived
+    /// half with [`Mesh::symmetrize`].
+    pub(crate) fn snap_live_mirror(&mut self, live: LiveMirror) -> bool {
+        let Some(image) = self.live_images(live) else { return false };
+        for (kept, derived) in &image {
+            let Some(p) = self.model.vertices.get(kept).copied() else { return false };
+            self.model.vertices.insert(*derived, flipped(p, live.axis));
+        }
+        for p in self.model.vertices.values_mut() {
+            if live.side(*p) == Side::Seam {
+                p[live.axis] = 0.0;
+            }
+        }
+        true
+    }
+
+    /// Each kept vertex's derived partner within the weld distance of its
+    /// image, when the halves match one to one and every face's mirror image
+    /// is a face.
+    fn live_images(&self, live: LiveMirror) -> Option<BTreeMap<u64, u64>> {
+        let cell = live.weld.max(1e-9);
+        let key = |p: V3| [0, 1, 2].map(|k| ((p[k] / cell).floor() + 0.0).to_bits());
+        let mut grid: HashMap<[u64; 3], Vec<u64>> = HashMap::new();
+        let mut derived = 0_usize;
+        for (id, p) in &self.model.vertices {
+            if live.side(*p) == Side::Derived {
+                grid.entry(key(*p)).or_default().push(*id);
+                derived += 1;
+            }
+        }
+        let mut image: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut taken: HashSet<u64> = HashSet::with_capacity(derived);
+        for (id, p) in &self.model.vertices {
+            if live.side(*p) != Side::Kept {
+                continue;
+            }
+            let target = flipped(*p, live.axis);
+            let mut best: Option<(f64, u64)> = None;
+            for dx in [-1.0, 0.0, 1.0] {
+                for dy in [-1.0, 0.0, 1.0] {
+                    for dz in [-1.0, 0.0, 1.0] {
+                        let near = [(target[0] / cell).floor() + dx + 0.0, (target[1] / cell).floor() + dy + 0.0, (target[2] / cell).floor() + dz + 0.0].map(f64::to_bits);
+                        for other in grid.get(&near).into_iter().flatten() {
+                            let gap = self.model.vertices.get(other).map_or(f64::INFINITY, |q| length(sub(*q, target)));
+                            if gap <= cell && best.is_none_or(|(g, o)| gap < g || (gap.to_bits() == g.to_bits() && *other < o)) {
+                                best = Some((gap, *other));
+                            }
+                        }
+                    }
+                }
+            }
+            let (_, other) = best?;
+            if !taken.insert(other) {
+                return None;
+            }
+            image.insert(*id, other);
+        }
+        if taken.len() != derived {
+            return None;
+        }
+        let back: HashMap<u64, u64> = image.iter().map(|(k, d)| (*d, *k)).collect();
+        let swap = |v: &u64| image.get(v).or_else(|| back.get(v)).copied().unwrap_or(*v);
+        let shape = |corners: &mut Vec<u64>| -> u64 {
+            corners.sort_unstable();
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(&corners, &mut h);
+            std::hash::Hasher::finish(&h)
+        };
+        let faces: HashSet<u64> = self.model.faces.values().map(|c| shape(&mut c.clone())).collect();
+        let mirrored = self.model.faces.values().all(|c| faces.contains(&shape(&mut c.iter().map(&swap).collect())));
+        mirrored.then_some(image)
     }
 
     /// The vertices on the derived side of a live mirror (kept half is

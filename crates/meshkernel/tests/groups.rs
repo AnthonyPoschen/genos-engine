@@ -287,6 +287,23 @@ fn live_mirror_keeps_the_derived_half_exact_until_apply() {
     assert!(m.pair_match(&everything(&m), 0, 0.4).max > 0.05, "after apply the halves should be free to differ");
 }
 
+/// A sculpt level added under a live mirror keeps the mirror: the derived
+/// half is the exact image of the kept half, and the level's ids stay, so
+/// its rest positions cover every vertex.
+#[test]
+fn a_sculpt_level_added_under_a_live_mirror_is_its_exact_mirror() {
+    let mut docs = sphere();
+    run(&mut docs, r#"{"command":"group","op":"live_mirror","axis":"x"}"#).ok();
+    let reply = run(&mut docs, r#"{"command":"multires_add","levels":1}"#).unwrap_or(Value::Null);
+    assert_eq!(reply.get("live_mirror").and_then(Value::as_str), Some("snapped"), "{reply:?}");
+    let m = mesh(&docs);
+    let all = m.model.vertices.keys().copied().collect();
+    let found = m.pair_match(&all, 0, 1e-12);
+    assert!(found.unmatched.is_empty() && found.max == 0.0, "{found:?}");
+    let rest = m.multires.as_ref().map(|r| r.rest.keys().copied().collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!(rest, m.model.vertices.keys().copied().collect::<Vec<_>>());
+}
+
 #[test]
 fn a_subdivide_inside_a_lock_admits_new_vertices_to_the_group() {
     let mut docs = sphere();

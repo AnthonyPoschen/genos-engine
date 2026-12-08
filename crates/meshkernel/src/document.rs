@@ -163,6 +163,9 @@ impl Mesh {
         if mirrors.windows(2).any(|pair| pair[0] != pair[1]) {
             return Err("the active groups are mirrored across different axes or tolerances; use one".into());
         }
+        if let (Some(live), true) = (self.live_mirror, command.get("command").and_then(Value::as_str) == Some("multires_add") && weights.is_none()) {
+            return self.multires_add_mirrored(live, command, lookup);
+        }
         if let Some(live) = self.live_mirror.filter(|_| !exempt) {
             let mut open = weights.take().unwrap_or_else(|| self.model.vertices.keys().map(|v| (*v, 1.0)).collect());
             for v in self.derived_side(live) {
@@ -213,6 +216,35 @@ impl Mesh {
                 Err(e)
             }
         }
+    }
+}
+
+impl Mesh {
+    /// `multires_add` under a live mirror (and no group lock): subdivide both
+    /// halves, then make the derived half of the sculpt level the exact
+    /// mirror image of the kept half. When the halves match one to one (a
+    /// mirrored low mesh), the ids stay, so the level's rest positions and
+    /// a stroke's mirror images keep them; otherwise the derived half is
+    /// rebuilt. The reply says which (`live_mirror`: `snapped` or `rebuilt`).
+    fn multires_add_mirrored<'a>(
+        &mut self,
+        live: crate::group_mirror::LiveMirror,
+        command: &Value,
+        lookup: &(dyn Fn(&str) -> Option<&'a Self> + 'a),
+    ) -> Result<(String, Value), String> {
+        let (label, mut reply) = run(self, command, lookup)?;
+        let how = if self.snap_live_mirror(live) {
+            "snapped"
+        } else {
+            self.symmetrize(live.axis, live.keep_positive, live.weld)?;
+            "rebuilt"
+        };
+        self.prune_selection();
+        self.prune_groups();
+        if let Value::Object(pairs) = &mut reply {
+            pairs.push(("live_mirror".into(), string(how)));
+        }
+        Ok((label, reply))
     }
 }
 
