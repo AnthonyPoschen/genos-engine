@@ -88,9 +88,9 @@ ok = 1.445 <= acromion <= 1.475
 bad += not ok
 print(f"acromion height   {acromion:.3f}/1.46 (ANSUR II 1.439 at 1.755 m, scaled) {'ok' if ok else 'OUT'}")
 r = band(acromion - 0.015, -0.3, 0.3)
-ok = r is not None and 0.48 <= r[0] <= 0.55
+ok = r is not None and 0.38 <= r[0] <= 0.44
 bad += not ok
-print(f"bideltoid breadth {r[0] if r else 0:.3f} at acromion - 1.5 cm in the A-pose (ANSUR II 0.509 at 1.755 m) {'ok' if ok else 'OUT'}")
+print(f"shoulder breadth  {r[0] if r else 0:.3f} at acromion - 1.5 cm (Richer pl. 74 outline on the Epaule line 0.41; ANSUR II biacromial 0.415) {'ok' if ok else 'OUT'}")
 front = sorted((p for p in V if abs(p[0]) < 0.004 and 1.38 < p[1] < 1.62 and p[2] > 0), key=lambda p: p[1])
 chin = min(p[1] for p in front if p[2] > 0.13 and p[1] > 1.5)
 neck_z = max(p[2] for p in front if chin - 0.04 < p[1] < chin - 0.02)
