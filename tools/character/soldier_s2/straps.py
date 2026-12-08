@@ -293,16 +293,21 @@ def leg_strap(scene, v, c, up):
     # the outer envelope of this leg's trousers and the holster round the band,
     # per angle: the largest radius of their vertices near the strap (rays met
     # the trousers' inner wall and the other leg), widened to the neighbour bins
-    near = np.concatenate([tr[(np.abs(tr[:, 1] - y) < 0.03) & (tr[:, 0] * side > 0.0)], v[np.abs(v[:, 1] - y) < 0.03]])
-    rel = near - centre
-    ang_v = np.arctan2(rel[:, 2], rel[:, 0])
-    rad_v = np.hypot(rel[:, 0], rel[:, 2])
     nb = 32
-    bins = ((ang_v + np.pi) / (2 * np.pi) * nb).astype(int) % nb
-    rmax = np.zeros(nb)
-    np.maximum.at(rmax, bins, rad_v)
-    rmax = np.where(rmax > 0, rmax, np.median(rmax[rmax > 0]))
-    rmax = np.maximum(rmax, np.maximum(np.roll(rmax, 1), np.roll(rmax, -1)))
+
+    def envelope(pts):
+        rel = pts - centre
+        bins = ((np.arctan2(rel[:, 2], rel[:, 0]) + np.pi) / (2 * np.pi) * nb).astype(int) % nb
+        r = np.zeros(nb)
+        np.maximum.at(r, bins, np.hypot(rel[:, 0], rel[:, 2]))
+        return r
+
+    # the trousers widened to the neighbour bins (a face spans two); the holster
+    # only in its own bins (widened, it stood the strap 24 mm off past its edges)
+    rt = envelope(tr[(np.abs(tr[:, 1] - y) < 0.013) & (tr[:, 0] * side > 0.0)])  # the thigh tapers: a wider band stood the strap 8 mm off
+    rt = np.where(rt > 0, rt, np.median(rt[rt > 0]))
+    rt = np.maximum(rt, np.maximum(np.roll(rt, 1), np.roll(rt, -1)))
+    rmax = np.maximum(rt, envelope(v[np.abs(v[:, 1] - y) < 0.013]))
     angs = -np.pi + (np.arange(nb + 1) + 0.5) * 2 * np.pi / nb
     r = np.append(rmax, rmax[0]) + CLEAR + STRAP_T + 0.001
     ds = np.stack([np.cos(angs), np.zeros_like(angs), np.sin(angs)], 1)

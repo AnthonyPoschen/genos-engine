@@ -18,6 +18,14 @@ done
 # a side panel corner under a side pouch: the panel is kit, so it gives way (push_inside moves the inner layer)
 ../../target/release/examples/mesh_do dressed.json '[{"command":"push_inside","inner":"side_panel_l","outer":"pouch_side_l","gap":0.004,"reach":0.02},{"command":"push_inside","inner":"side_panel_r","outer":"pouch_side_r","gap":0.004,"reach":0.02}]' | tail -c 200
 echo
+# the carrier's side (rim curl under the arm) back into its window, then the
+# side panels and side pouches onto it once more
+python3 -I ../../tools/character/soldier_s2/contact.py dressed.json --only armour --fix steps/18_cummerbund.json | tail -1 || true
+sh run.sh steps/18_cummerbund.json
+python3 -I ../../tools/character/soldier_s2/contact.py dressed.json --only side_panel_l,side_panel_r --fix steps/18_panels.json | tail -1 || true
+sh run.sh steps/18_panels.json
+python3 -I ../../tools/character/soldier_s2/contact.py dressed.json --only pouch_side_l,pouch_side_r --fix steps/18_side_pouches.json | tail -1 || true
+sh run.sh steps/18_side_pouches.json
 python3 -I ../../tools/character/soldier_s2/regions.py dressed.json steps/19_regions.json
 sh run.sh steps/19_regions.json
 python3 -I ../../tools/character/soldier_s2/budget.py dressed.json

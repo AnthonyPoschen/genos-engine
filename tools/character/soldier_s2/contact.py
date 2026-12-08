@@ -19,7 +19,10 @@ largest gap and the smallest. A row passes when the share is at least
 --share, the largest gap at most --max and the smallest gap at least --floor.
 
 Rows with a rule judge only part of an item's mounting face (the eyewear's
-nose pads, the temple arm's last 3 cm over and behind the ear).
+nose pads, the temple arm's last 3 cm over and behind the ear). A hanging
+strap (`hanging`, the holster's drop and leg strap) is judged where it is
+attached: on the belt, at the holster's top and round the thigh; the span
+between may hang clear of the coat hem, as a real strap does.
 
 Exit code 1 when a row fails. `--json OUT` writes the numbers. `--fix OUT`
 writes a step list that moves each stray mounting-face vertex onto the mount
@@ -47,7 +50,9 @@ ITEMS = [
     ("pouch_dump", "armour,belt,coat", None),
     ("back", "armour", None),
     ("holster", "trousers", None),
-    ("strap_holster", "belt,coat,trousers,holster", None),
+    # a hanging strap: attached at both ends (on the belt; at the holster's top) and
+    # the leg strap round the thigh, each within 2 mm; the span over the coat hem may hang
+    ("strap_holster", "belt,coat,trousers,holster", "hanging"),
     ("side_panel_l", "armour", None),
     ("side_panel_r", "armour", None),
     # the carrier's own shell at the sides (the cummerbund) wraps the ribs:
@@ -118,6 +123,10 @@ def _closest_on_tris(p, a, b, c):
     return out
 
 
+def parent_of(parts, item):
+    return parts[item].get("parent") or item
+
+
 def select_rule(rule, pos, sel, own=None):
     p = pos[sel]
     if rule == "own_sides":
@@ -130,6 +139,8 @@ def select_rule(rule, pos, sel, own=None):
             return np.zeros(len(sel), bool)
         y0 = p[band, 1].min()
         return band & (p[:, 1] < y0 + 0.003)
+    if rule == "hanging":
+        return np.ones(len(sel), bool)  # narrowed in judge(), which knows the parts
     if rule in ("ear_l", "ear_r"):
         # the arm's last 3 cm: it lies over the ear root and behind the ear
         z0 = p[:, 2].min()
@@ -182,6 +193,15 @@ def judge(doc, item, mounts, rule, a):
                         kids |= {index[v] for v in L.tree(parts, nme)}
                 own = np.array(sorted({index[v] for v in parts[item]["vertices"]} - kids))
             face &= select_rule(rule, pos, sel, own)
+            if rule == "hanging":
+                # the ends (within 6 mm of the belt or the holster) and the leg
+                # strap (3 cm and more under the holster's top)
+                own_item = {index[v] for v in set(parts[parent_of(parts, item)]["vertices"]) - set(parts[item]["vertices"])}
+                hv = pos[sorted(own_item)]  # the holster without its straps
+                cs = L.part_faces(index, faces, parts, "belt")[0] + [c for c in faces.values() if all(v in own_item for v in c)]
+                near = np.abs(closest_dist(pos[sel], pos[L.tris(cs)], 0.006)) < 0.006
+                low = pos[sel][:, 1] < hv[:, 1].max() - 0.03  # the leg strap
+                face &= near | low
         elif strap:
             pass  # a strap wraps its webbing: every face that looks at the mount
         elif face.any():
@@ -202,7 +222,7 @@ def judge(doc, item, mounts, rule, a):
         return {"item": item, "mount": mounts, "facing": 0, "pass": False}
     g = closest_dist(pos[sel[face]], mt, a.reach)
     g = np.where(np.isfinite(g), g, a.reach)
-    if a.fix is not None:
+    if a.fix is not None and a.window is None:
         # move each mounting-face vertex outside [--fix_lo, --contact] along its
         # normal to --seat over the mount (normal points at the mount)
         bad = np.isfinite(g) & ((g < a.fix_lo) | (g > a.contact)) & (g < a.reach)
@@ -210,6 +230,29 @@ def judge(doc, item, mounts, rule, a):
             delta = n[face][k] * (g[k] - a.seat)
             a.fix.append({"command": "select", "mode": "vertex", "by": "ids", "vertices": [int(ids[sel[face][k]])]})
             a.fix.append({"command": "select_move", "delta": [round(float(x), 7) for x in delta]})
+    elif a.fix is not None:
+        # a layer with its own clearance (the cummerbund): the inner face into
+        # the middle of the window, and the same move faded over --falloff to
+        # the item's other vertices (its outer face), so the shell keeps its thickness
+        lo, hi = a.window
+        mid = 0.5 * (lo + hi)
+        bad = np.isfinite(g) & ((g < lo) | (g > hi)) & (g < a.reach)
+        moves = {}
+        allv = np.array(sorted(out_vs))
+        from scipy.spatial import cKDTree as _T
+        kd = _T(pos[allv])
+        for k in np.nonzero(bad)[0]:
+            vk = sel[face][k]
+            delta = n[face][k] * (g[k] - mid)
+            for j in kd.query_ball_point(pos[vk], a.falloff):
+                w = 0.5 * (1 + np.cos(np.pi * np.linalg.norm(pos[allv[j]] - pos[vk]) / a.falloff))
+                cand = delta * w
+                old = moves.get(int(allv[j]))
+                if old is None or np.dot(cand, cand) > np.dot(old, old):
+                    moves[int(allv[j])] = cand
+        for vi, d in moves.items():
+            a.fix.append({"command": "select", "mode": "vertex", "by": "ids", "vertices": [int(ids[vi])]})
+            a.fix.append({"command": "select_move", "delta": [round(float(x), 7) for x in d]})
     floor = min(a.floor, 0.0002) if item.startswith("strap_") else a.floor  # a strap lies tight on what it wraps
     lo, hi = (floor, a.contact) if a.window is None else a.window
     share = float(np.mean((g <= hi) & (g >= lo - 1e-9)))
@@ -236,6 +279,7 @@ def main():
     ap.add_argument("--fix", metavar="OUT", dest="fix_out", help="write a mesh_do step list that moves each mounting-face vertex outside [--fix-lo, --contact] to --seat over its mount, along its normal")
     ap.add_argument("--fix-lo", type=float, default=0.001, dest="fix_lo", help="lower edge of the band --fix leaves alone, metres (default 0.001)")
     ap.add_argument("--seat", type=float, default=0.0015, help="gap --fix moves a vertex to, metres (default 0.0015)")
+    ap.add_argument("--falloff", type=float, default=0.015, help="for a windowed row (the cummerbund), --fix carries each move to the item's vertices within this radius, metres (default 0.015)")
     a = ap.parse_args()
     a.fix = [] if a.fix_out else None
     doc = L.load(a.document)
