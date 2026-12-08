@@ -54,8 +54,19 @@ impl EdgeField {
     /// queries use; a larger radius reads more cells).
     #[must_use]
     pub fn build(mesh: &Mesh, cell: f64) -> Self {
+        Self::build_filtered(mesh, cell, |_| true)
+    }
+
+    /// [`EdgeField::build`] with only the faces `keep` accepts. A face left
+    /// out adds no edge, and an edge it shared with a kept face has one face
+    /// and does not turn.
+    #[must_use]
+    pub fn build_filtered(mesh: &Mesh, cell: f64, keep: impl Fn(u64) -> bool) -> Self {
         let mut normals: BTreeMap<u64, (V3, V3)> = BTreeMap::new();
         for (&face, corners) in &mesh.model.faces {
+            if !keep(face) {
+                continue;
+            }
             let pts: Vec<V3> = corners.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect();
             if pts.len() < 3 || pts.len() != corners.len() {
                 continue;
