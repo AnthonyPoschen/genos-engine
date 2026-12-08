@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run genos-camera and the gpu_frame suite under the Khronos validation layer
+"""Run genos-camera, the gpu_frame suite and the skinned_regions test under the Khronos validation layer
 and fail on any validation error not listed in lint/vk-device-limits.txt.
 
 Test pass/fail is not graded here (software-GPU results are unproven); only
@@ -103,6 +103,21 @@ def main() -> int:
                 "genos-render",
                 "--test",
                 "gpu_frame",
+                "--",
+                "--test-threads=1",
+            ]
+        )
+        # The skinned draw: hidden triangle ranges and bind-pose morph offsets.
+        text += run(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                *profile,
+                "-p",
+                "genos-render",
+                "--test",
+                "skinned_regions",
                 "--",
                 "--test-threads=1",
             ]
