@@ -1724,6 +1724,20 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             only(command, &["command"])?;
             slots_json(mesh)
         }
+        "set_option_effects" => {
+            only(command, &["command", "slot", "option", "hides", "shapes"])?;
+            let hides = command.get("hides").map(|h| crate::layers::hides_from(Some(h))).transpose()?;
+            let shapes = command.get("shapes").map(|s| crate::layers::shapes_from(Some(s))).transpose()?;
+            if hides.is_none() && shapes.is_none() {
+                return Err("set_option_effects needs hides, shapes or both".into());
+            }
+            mesh.set_option_effects(text(command, "slot")?, text(command, "option")?, hides, shapes)?;
+            slots_json(mesh)
+        }
+        "worn" => {
+            only(command, &["command", "wear"])?;
+            worn_json(mesh, &wear_choices(command)?)
+        }
         "layer_check" => {
             only(command, &["command", "reach", "poses", "summary"])?;
             let poses = match command.get("poses").and_then(Value::as_str).unwrap_or("all") {
@@ -1755,6 +1769,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("poses", size(reports.first().map_or(0, |r| r.poses))),
                 ("clip_sets", size(sets)),
                 ("problems", array(problems.into_iter().map(string).collect())),
+                ("worn", worn_json(mesh, &std::collections::BTreeMap::new())),
                 ("pairs", array(listed)),
             ])
         }
@@ -1771,6 +1786,32 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
         _ => return Ok(None),
     };
     Ok(Some(reply))
+}
+
+/// `wear`: slot name to option name (`none` for no option), over the active options.
+fn wear_choices(command: &Value) -> Result<std::collections::BTreeMap<String, String>, String> {
+    match command.get("wear") {
+        None | Some(Value::Null) => Ok(std::collections::BTreeMap::new()),
+        Some(Value::Object(pairs)) => pairs
+            .iter()
+            .map(|(slot, option)| option.as_str().map(|o| (slot.clone(), o.to_owned())).ok_or_else(|| format!("wear: {slot} names an option")))
+            .collect(),
+        Some(_) => Err("wear is an object of slot name to option name".into()),
+    }
+}
+
+/// What the equipped options do: per region its hidden face count, the
+/// weight of each slot shape, and the slot shapes no option drives.
+fn worn_json(mesh: &Mesh, choices: &std::collections::BTreeMap<String, String>) -> Value {
+    let regions = mesh.hidden_regions(choices);
+    let weights = mesh.shape_weights(choices);
+    let hidden: usize = regions.values().map(Vec::len).sum();
+    object([
+        ("hidden_faces", size(hidden)),
+        ("regions", Value::Object(regions.into_iter().map(|(r, f)| (r, size(f.len()))).collect())),
+        ("shapes", Value::Object(weights.into_iter().map(|(s, w)| (s, float(w))).collect())),
+        ("slot_shapes", array(mesh.slot_shape_names().into_iter().map(string).collect())),
+    ])
 }
 
 /// Copy posed by `clip`/`time` and filtered by `part` and/or `hide_slots`, so

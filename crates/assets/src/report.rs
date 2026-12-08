@@ -4,7 +4,7 @@
 use genos_json::{array, float, int, object, string, Value};
 
 use crate::anim::ResolvedAction;
-use crate::index::{Finding, Index, Link, MeshActions, Resolution};
+use crate::index::{Finding, Index, Link, MeshActions, Resolution, SlotEffect};
 
 fn count(n: usize) -> Value {
     int(i64::try_from(n).unwrap_or(i64::MAX))
@@ -46,7 +46,32 @@ pub fn links(index: &Index, path: &str, direction: &str, found: &[Link]) -> Valu
         ("direction", string(direction)),
         ("count", count(found.len())),
         ("links", array(found.iter().map(|l| link(index, l)).collect())),
+        ("slot_effects", array(index.slot_effects(path).iter().map(slot_effect).collect())),
     ])
+}
+
+/// One option's hides and shapes.
+#[must_use]
+pub fn slot_effect(e: &SlotEffect) -> Value {
+    object([
+        ("slot", string(e.slot.clone())),
+        ("option", string(e.option.clone())),
+        ("hides", array(e.hides.iter().cloned().map(string).collect())),
+        ("shapes", Value::Object(e.shapes.iter().map(|(s, w)| (s.clone(), float(*w))).collect())),
+    ])
+}
+
+/// One line per option: `slots[slot].options[option] hides a, b; shapes ear_tuck 1`.
+#[must_use]
+pub fn slot_effect_line(e: &SlotEffect) -> String {
+    let mut parts = Vec::new();
+    if !e.hides.is_empty() {
+        parts.push(format!("hides {}", e.hides.join(", ")));
+    }
+    if !e.shapes.is_empty() {
+        parts.push(format!("shapes {}", e.shapes.iter().map(|(s, w)| format!("{s} {w}")).collect::<Vec<_>>().join(", ")));
+    }
+    format!("slots[{}].options[{}] {}", e.slot, e.option, parts.join("; "))
 }
 
 /// One finding.

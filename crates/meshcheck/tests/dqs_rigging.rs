@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use genos_meshcheck::model::{Bone, CorrectiveShape, Influence, Model};
+use genos_meshcheck::model::{Bone, BoneDriver, CorrectiveShape, Driver, Influence, Model};
 use genos_meshcheck::skin::{check_joint_loops, skin_pose};
 use genos_meshcheck::{evaluate, parse, run, Options};
 
@@ -257,10 +257,7 @@ fn corrective_shape_gives_zero_at_rest_smooth_midpoint_and_exact_delta_at_trigge
 
     base.correctives.push(CorrectiveShape {
         name: "elbow_bulge".into(),
-        bone: "upper".into(),
-        axis: [0.0, 0.0, 1.0],
-        trigger_deg: 90.0,
-        falloff_deg: 60.0,
+        driver: Driver::Bone(BoneDriver { bone: "upper".into(), axis: [0.0, 0.0, 1.0], trigger_deg: 90.0, falloff_deg: 60.0 }),
         deltas: BTreeMap::from([(target_v, delta)]),
     });
 
@@ -294,6 +291,6 @@ fn corrective_shape_gives_zero_at_rest_smooth_midpoint_and_exact_delta_at_trigge
     let parsed = parse(corr_json).expect("corrective json parses");
     assert!((parsed.bones[0].dqs_blend - 0.5).abs() < 1e-12);
     assert_eq!(parsed.correctives.len(), 1);
-    assert_eq!(parsed.correctives[0].axis, [0.0, 0.0, 1.0]);
+    assert_eq!(parsed.correctives[0].bone().map(|d| d.axis), Some([0.0, 0.0, 1.0]));
     assert_eq!(parsed.correctives[0].deltas[&1], [0.1, 0.2, 0.3]);
 }

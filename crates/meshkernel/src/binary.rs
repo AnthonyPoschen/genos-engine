@@ -14,6 +14,11 @@
 //! in the auxiliary JSON. A version 1 slot of part alternatives reads as one
 //! part option per part, and a version 1 file has no references.
 //!
+//! A slot shape (a corrective shape driven by slot options) is written as a
+//! corrective record with an empty bone name, a zero axis and zero angles.
+//! No bone has an empty name, so an older reader sees a shape that never
+//! fires, and the layout stays version 2.
+//!
 //! Sorted id sequences are delta-varint encoded; coordinates, UVs, weights and
 //! normals are stored as raw little-endian IEEE 754 `f64` values for bit-exact
 //! lossless round-trips.
@@ -26,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use genos_json::{encode, object, parse, Value};
-use genos_meshcheck::model::{Bone, CorrectiveShape, Influence, Object};
+use genos_meshcheck::model::{Bone, BoneDriver, CorrectiveShape, Driver, Influence, Object};
 use genos_meshcheck::Model;
 
 use crate::checkpoint::Checkpoint;
@@ -374,10 +379,20 @@ fn write_model(out: &mut Out<'_>, m: &Model) {
     write_len(out, m.correctives.len());
     for shape in &m.correctives {
         write_str(out, &shape.name);
-        write_str(out, &shape.bone);
-        write_vec3(out, shape.axis);
-        write_f64(out, shape.trigger_deg);
-        write_f64(out, shape.falloff_deg);
+        match &shape.driver {
+            Driver::Bone(driver) => {
+                write_str(out, &driver.bone);
+                write_vec3(out, driver.axis);
+                write_f64(out, driver.trigger_deg);
+                write_f64(out, driver.falloff_deg);
+            }
+            Driver::Slots => {
+                write_str(out, "");
+                write_vec3(out, [0.0; 3]);
+                write_f64(out, 0.0);
+                write_f64(out, 0.0);
+            }
+        }
         write_len(out, shape.deltas.len());
         let mut prev_v = 0_u64;
         for (&vert_id, &delta) in &shape.deltas {
@@ -923,14 +938,9 @@ impl<'a> Reader<'a> {
                 prev_v = vert_id;
                 deltas.insert(vert_id, self.read_vec3()?);
             }
-            out.push(CorrectiveShape {
-                name,
-                bone,
-                axis,
-                trigger_deg,
-                falloff_deg,
-                deltas,
-            });
+            // An empty bone name is a slot shape (no bone can have it).
+            let driver = if bone.is_empty() { Driver::Slots } else { Driver::Bone(BoneDriver { bone, axis, trigger_deg, falloff_deg }) };
+            out.push(CorrectiveShape { name, driver, deltas });
         }
         Ok(out)
     }

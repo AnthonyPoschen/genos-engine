@@ -36,19 +36,25 @@ pub enum Target {
 }
 
 /// One choice for a slot.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SlotOption {
     pub name: String,
     pub target: Target,
     /// Clip sets added to the mesh's actions while this option is active.
     pub clip_sets: Vec<AssetRef>,
+    /// Regions (parts of this mesh) the option hides while it is equipped:
+    /// boots hide the feet. See `docs/systems/slot-hides-and-shapes.md`.
+    pub hides: Vec<String>,
+    /// Slot shapes the option drives, with a weight 0 to 1 each: a helmet
+    /// folds the ears flat (`ear_tuck`).
+    pub shapes: BTreeMap<String, f64>,
 }
 
 impl SlotOption {
     /// An option that shows one part of this mesh, named for it.
     #[must_use]
     pub fn part(name: &str) -> SlotOption {
-        SlotOption { name: name.to_owned(), target: Target::Parts(vec![name.to_owned()]), clip_sets: Vec::new() }
+        SlotOption { name: name.to_owned(), target: Target::Parts(vec![name.to_owned()]), clip_sets: Vec::new(), hides: Vec::new(), shapes: BTreeMap::new() }
     }
 
     /// The parts of this mesh the option shows; none for a mesh or a material.
@@ -67,17 +73,25 @@ impl SlotOption {
             Target::Mesh(r) => ("mesh", r.to_json()),
             Target::Material(r) => ("material", r.to_json()),
         };
-        object([("name", string(self.name.clone())), target, ("clip_sets", array(self.clip_sets.iter().map(AssetRef::to_json).collect()))])
+        let mut fields = vec![("name", string(self.name.clone())), target, ("clip_sets", array(self.clip_sets.iter().map(AssetRef::to_json).collect()))];
+        // Written only when set, so a document without them saves as before.
+        if !self.hides.is_empty() {
+            fields.push(("hides", array(self.hides.iter().cloned().map(string).collect())));
+        }
+        if !self.shapes.is_empty() {
+            fields.push(("shapes", Value::Object(self.shapes.iter().map(|(k, w)| (k.clone(), genos_json::float(*w))).collect())));
+        }
+        Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
     }
 
-    /// `{name, parts | mesh | material, clip_sets}`.
+    /// `{name, parts | mesh | material, clip_sets, hides, shapes}`.
     ///
     /// # Errors
     /// A field is missing or wrong, or the option has more or less than one target.
     pub fn from_json(value: &Value) -> Result<SlotOption, String> {
         if let Value::Object(pairs) = value {
-            if let Some((key, _)) = pairs.iter().find(|(k, _)| !["name", "parts", "mesh", "material", "clip_sets"].contains(&k.as_str())) {
-                return Err(format!("an option has no field {key}; it takes name, parts, mesh, material and clip_sets"));
+            if let Some((key, _)) = pairs.iter().find(|(k, _)| !["name", "parts", "mesh", "material", "clip_sets", "hides", "shapes"].contains(&k.as_str())) {
+                return Err(format!("an option has no field {key}; it takes name, parts, mesh, material, clip_sets, hides and shapes"));
             }
         }
         let name = value.get("name").and_then(Value::as_str).filter(|n| !n.is_empty() && *n != "none").ok_or("an option needs a name, and none is kept for no option")?.to_owned();
@@ -97,7 +111,52 @@ impl SlotOption {
             _ => return Err(format!("option {name} needs one of parts, mesh or material")),
         };
         let clip_sets = genos_assets::anim::refs_from(value.get("clip_sets"), &format!("option {name} clip_sets"))?;
-        Ok(SlotOption { name, target, clip_sets })
+        let hides = hides_from(value.get("hides")).map_err(|e| format!("option {name}: {e}"))?;
+        let shapes = shapes_from(value.get("shapes")).map_err(|e| format!("option {name}: {e}"))?;
+        Ok(SlotOption { name, target, clip_sets, hides, shapes })
+    }
+}
+
+/// `hides`: a list of region (part) names; missing or null is none.
+///
+/// # Errors
+/// Not a list of names.
+pub fn hides_from(value: Option<&Value>) -> Result<Vec<String>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let mut out: Vec<String> = Vec::new();
+            for item in items {
+                let name = item.as_str().filter(|n| !n.is_empty()).ok_or("hides is a list of part names")?;
+                if !out.iter().any(|h| h == name) {
+                    out.push(name.to_owned());
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err("hides is a list of part names".into()),
+    }
+}
+
+/// `shapes`: an object of slot shape name to weight, 0 to 1; missing or null is none.
+///
+/// # Errors
+/// Not an object of names to weights in 0..=1.
+pub fn shapes_from(value: Option<&Value>) -> Result<BTreeMap<String, f64>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(BTreeMap::new()),
+        Some(Value::Object(pairs)) => {
+            let mut out = BTreeMap::new();
+            for (name, weight) in pairs {
+                let w = weight.as_f64().filter(|w| (0.0..=1.0).contains(w)).ok_or_else(|| format!("shape {name}: the weight is a number from 0 to 1"))?;
+                if name.is_empty() {
+                    return Err("a shape needs a name".into());
+                }
+                out.insert(name.clone(), w);
+            }
+            Ok(out)
+        }
+        Some(_) => Err("shapes is an object of slot shape name to weight, for example {\"ear_tuck\": 1}".into()),
     }
 }
 
@@ -233,6 +292,12 @@ pub struct Penetration {
     pub occluded_faces: Vec<u64>,
 }
 
+/// The mesh as the active options wear it, for the layer check.
+struct WornView<'a> {
+    rest: std::borrow::Cow<'a, BTreeMap<u64, V3>>,
+    hidden: BTreeSet<u64>,
+}
+
 struct PairAcc {
     rest: Penetration,
     covered: BTreeSet<u64>,
@@ -258,6 +323,7 @@ impl Mesh {
             if let Some(missing) = option.parts().iter().find(|p| !self.parts.contains_key(*p)) {
                 return Err(format!("no part named {missing}"));
             }
+            self.check_option_effects(&slot.name, option)?;
         }
         if let Some(active) = &slot.active {
             if slot.option(active).is_none() {
@@ -328,6 +394,34 @@ impl Mesh {
     fn outer_bvh(&self, outer: &str, positions: &BTreeMap<u64, V3>) -> Result<TriBvh, String> {
         let outer_faces = self.part_faces(outer)?;
         Ok(TriBvh::build(triangles_from_faces(self, &outer_faces, positions)))
+    }
+
+    /// As `outer_bvh`, without the faces the equipped options hide: a hidden
+    /// region covers nothing.
+    fn shown_bvh(&self, outer: &str, positions: &BTreeMap<u64, V3>, worn: &WornView<'_>) -> Result<TriBvh, String> {
+        if worn.hidden.is_empty() {
+            return self.outer_bvh(outer, positions);
+        }
+        let mut faces = self.part_faces(outer)?;
+        faces.retain(|f| !worn.hidden.contains(f));
+        Ok(TriBvh::build(triangles_from_faces(self, &faces, positions)))
+    }
+
+    /// The vertices of `inner` that a shown face uses, or `None` when
+    /// nothing is hidden: a hidden region cannot fail.
+    fn shown_vertices(&self, inner: &str, worn: &WornView<'_>) -> Result<Option<BTreeSet<u64>>, String> {
+        if worn.hidden.is_empty() {
+            return Ok(None);
+        }
+        let faces = self.part_faces(inner)?;
+        Ok(Some(faces.iter().filter(|f| !worn.hidden.contains(f)).filter_map(|f| self.model.faces.get(f)).flatten().copied().collect()))
+    }
+
+    /// The mesh as the active options wear it: rest positions with slot
+    /// shapes on, and the hidden faces.
+    fn worn_view(&self) -> WornView<'_> {
+        let none = BTreeMap::new();
+        WornView { rest: self.worn_rest(&self.shape_weights(&none)), hidden: self.hidden_faces(&none) }
     }
 
     /// Check one inner part against one outer part, at `positions` (the rest
@@ -423,24 +517,28 @@ impl Mesh {
         Ok((found, covered))
     }
 
-    /// Every active inner, outer pair at rest.
+    /// Every active inner, outer pair at rest, as the active options wear
+    /// the mesh: slot shapes on, hidden regions neither judged nor covering.
     ///
     /// # Errors
     /// An active part that no longer exists.
     pub fn layer_check(&self, reach: f64) -> Result<Vec<Penetration>, String> {
         let layers = self.active_layers();
-        let rest = &self.model.vertices;
+        let worn = self.worn_view();
+        let rest = worn.rest.as_ref();
         let mut bvhs: BTreeMap<String, TriBvh> = BTreeMap::new();
         for (_, outer) in layers.iter().skip(1) {
             if !bvhs.contains_key(outer) {
-                bvhs.insert(outer.clone(), self.outer_bvh(outer, rest)?);
+                bvhs.insert(outer.clone(), self.shown_bvh(outer, rest, &worn)?);
             }
         }
         let mut out = Vec::new();
         for (i, (_, inner)) in layers.iter().enumerate() {
+            let shown = self.shown_vertices(inner, &worn)?;
             for (_, outer) in layers.iter().skip(i + 1) {
                 let bvh = &bvhs[outer];
-                let (found, _) = self.scan_with_bvh(inner, outer, reach, rest, bvh, None)?;
+                let (mut found, _) = self.scan_with_bvh(inner, outer, reach, rest, bvh, shown.as_ref())?;
+                found.occluded_faces.retain(|f| !worn.hidden.contains(f));
                 out.push(found);
             }
         }
@@ -456,27 +554,33 @@ impl Mesh {
     /// the armhole, lies against the vest's side when the arm comes down;
     /// that is the outfit worn, not the sleeve through the vest.
     ///
+    /// As [`Mesh::layer_check`], the mesh is judged as the active options
+    /// wear it: slot shapes on before skinning, hidden regions left out.
+    ///
     /// # Errors
     /// An active part that no longer exists.
     pub fn layer_check_posed(&self, reach: f64, poses: Poses) -> Result<Vec<PairReport>, String> {
         let wanted = poses;
-        let mut poses = if wanted == Poses::All { genos_meshcheck::skin::sampled_poses(&self.model) } else { Vec::new() };
+        let worn = self.worn_view();
+        let rest_positions = worn.rest.as_ref();
+        let mut poses = if wanted == Poses::All { genos_meshcheck::skin::sampled_poses_from(&self.model, rest_positions) } else { Vec::new() };
         let stress = poses.len();
         if wanted != Poses::Rest {
             poses.extend(self.clip_frames());
         }
         let layers = self.active_layers();
-        let rest_positions = &self.model.vertices;
         let mut rest_bvhs: BTreeMap<String, TriBvh> = BTreeMap::new();
         for (_, outer) in layers.iter().skip(1) {
             if !rest_bvhs.contains_key(outer) {
-                rest_bvhs.insert(outer.clone(), self.outer_bvh(outer, rest_positions)?);
+                rest_bvhs.insert(outer.clone(), self.shown_bvh(outer, rest_positions, &worn)?);
             }
         }
         let mut pairs: Vec<PairAcc> = Vec::new();
         for (i, (_, inner)) in layers.iter().enumerate() {
+            let shown = self.shown_vertices(inner, &worn)?;
             for (_, outer) in layers.iter().skip(i + 1) {
-                let (rest, covered) = self.scan_with_bvh(inner, outer, reach, rest_positions, &rest_bvhs[outer], None)?;
+                let (mut rest, covered) = self.scan_with_bvh(inner, outer, reach, rest_positions, &rest_bvhs[outer], shown.as_ref())?;
+                rest.occluded_faces.retain(|f| !worn.hidden.contains(f));
                 pairs.push(PairAcc { rest, covered, worst: None, worst_clip: None });
             }
         }
@@ -487,7 +591,7 @@ impl Mesh {
                     continue;
                 }
                 if !pose_bvhs.contains_key(&acc.rest.outer) {
-                    pose_bvhs.insert(acc.rest.outer.clone(), self.outer_bvh(&acc.rest.outer, positions)?);
+                    pose_bvhs.insert(acc.rest.outer.clone(), self.shown_bvh(&acc.rest.outer, positions, &worn)?);
                 }
                 let (found, _) = self.scan_with_bvh(&acc.rest.inner, &acc.rest.outer, reach, positions, &pose_bvhs[&acc.rest.outer], Some(&acc.covered))?;
                 if found.vertices.is_empty() {

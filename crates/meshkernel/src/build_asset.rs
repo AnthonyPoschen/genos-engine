@@ -119,6 +119,10 @@ pub struct BuildReport {
     pub materials_json: String,
     pub material_elapsed_ms: u64,
     pub materials: Vec<SlotReport>,
+    /// The game mesh's draw order (`Mesh::draw_groups`): per region a slot
+    /// option shows or hides, its runs of faces, so a hidden region is a
+    /// skipped range at draw time.
+    pub regions: std::collections::BTreeMap<String, Vec<[u32; 2]>>,
 }
 
 impl BuildReport {
@@ -178,6 +182,10 @@ impl BuildReport {
                         })
                         .collect(),
                 ),
+            ),
+            (
+                "regions",
+                Value::Object(self.regions.iter().map(|(r, runs)| (r.clone(), genos_json::array(runs.iter().map(|[a, b]| genos_json::array(vec![int(i64::from(*a)), int(i64::from(*b))])).collect()))).collect()),
             ),
             ("total_elapsed_ms", u64_val(self.total_elapsed_ms)),
         ])
@@ -275,6 +283,7 @@ pub fn build_game_mesh(req: &BuildRequest) -> Result<BuildOutput, String> {
         low_triangles: topo.triangles,
         low_manifold,
         low_boundary_loops: topo.boundary_loops,
+        regions: low.draw_groups().regions,
         size: baked.size,
         texels_baked: baked.texels_baked,
         ray_misses: baked.ray_misses,

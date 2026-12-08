@@ -151,8 +151,12 @@ impl Mesh {
                 touched += 1;
             }
         }
-        for shape in self.model.correctives.iter_mut().filter(|c| c.bone == from) {
-            to.clone_into(&mut shape.bone);
+        for shape in &mut self.model.correctives {
+            if let genos_meshcheck::model::Driver::Bone(driver) = &mut shape.driver {
+                if driver.bone == from {
+                    to.clone_into(&mut driver.bone);
+                }
+            }
         }
         for clip in self.clips.values_mut() {
             for track in clip.tracks.iter_mut().filter(|t| t.bone == from) {
@@ -548,7 +552,8 @@ impl Mesh {
         Ok(added)
     }
 
-    /// Add or replace a pose-space corrective blendshape driven by one bone's rotation.
+    /// Add or replace a corrective blendshape: driven by one bone's rotation,
+    /// or a slot shape driven by the equipped slot options that name it.
     ///
     /// # Errors
     /// The name is empty, the bone does not exist, the axis is zero or non-finite,
@@ -558,26 +563,24 @@ impl Mesh {
         if shape.name.trim().is_empty() {
             return Err("a corrective shape needs a name".into());
         }
-        if !self.model.bones.iter().any(|b| b.name == shape.bone) {
-            return Err(format!("bone {} does not exist", shape.bone));
-        }
-        if shape.axis.iter().any(|v| !v.is_finite()) {
-            return Err("corrective axis must have finite components".into());
-        }
-        let axis_len = length(shape.axis);
-        if axis_len <= 1e-12 {
-            return Err("corrective axis must be non-zero".into());
-        }
-        shape.axis = [
-            shape.axis[0] / axis_len,
-            shape.axis[1] / axis_len,
-            shape.axis[2] / axis_len,
-        ];
-        if !shape.trigger_deg.is_finite() || shape.trigger_deg.abs() <= 1e-9 {
-            return Err("trigger_deg must be a non-zero finite angle in degrees".into());
-        }
-        if !shape.falloff_deg.is_finite() || shape.falloff_deg < 0.0 {
-            return Err("falloff_deg must be a finite non-negative angle in degrees".into());
+        if let genos_meshcheck::model::Driver::Bone(driver) = &mut shape.driver {
+            if !self.model.bones.iter().any(|b| b.name == driver.bone) {
+                return Err(format!("bone {} does not exist", driver.bone));
+            }
+            if driver.axis.iter().any(|v| !v.is_finite()) {
+                return Err("corrective axis must have finite components".into());
+            }
+            let axis_len = length(driver.axis);
+            if axis_len <= 1e-12 {
+                return Err("corrective axis must be non-zero".into());
+            }
+            driver.axis = driver.axis.map(|c| c / axis_len);
+            if !driver.trigger_deg.is_finite() || driver.trigger_deg.abs() <= 1e-9 {
+                return Err("trigger_deg must be a non-zero finite angle in degrees".into());
+            }
+            if !driver.falloff_deg.is_finite() || driver.falloff_deg < 0.0 {
+                return Err("falloff_deg must be a finite non-negative angle in degrees".into());
+            }
         }
         for (&vid, delta) in &shape.deltas {
             self.position(vid)?;

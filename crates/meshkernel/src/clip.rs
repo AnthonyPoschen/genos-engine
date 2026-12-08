@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use genos_json::{array, float, object, string, Value};
-use genos_meshcheck::skin::{skin_bone_palette, skin_pose, BonePosePalette, SkinPose};
+use genos_meshcheck::skin::{skin_bone_palette, skin_pose_from, BonePosePalette, SkinPose};
 
 use crate::Mesh;
 
@@ -75,6 +75,16 @@ impl Mesh {
     /// # Errors
     /// There is no clip of that name, or `time` is not finite.
     pub fn sample_clip(&self, name: &str, time: f64, wrap: bool) -> Result<SkinPose, String> {
+        self.sample_clip_worn(name, time, wrap, &BTreeMap::new())
+    }
+
+    /// As [`Mesh::sample_clip`], with the slot shapes of the options `choices`
+    /// equips (slot to option; a slot left out keeps its active option) on
+    /// the rest positions before skinning.
+    ///
+    /// # Errors
+    /// There is no clip of that name, or `time` is not finite.
+    pub fn sample_clip_worn(&self, name: &str, time: f64, wrap: bool, choices: &BTreeMap<String, String>) -> Result<SkinPose, String> {
         if !time.is_finite() {
             return Err("the sample time is a finite number of seconds".into());
         }
@@ -92,7 +102,8 @@ impl Mesh {
             .iter()
             .map(|(bone, rotation)| (bone.as_str(), *rotation))
             .collect();
-        Ok(skin_pose(&self.model, &rotations))
+        let rest = self.worn_rest(&self.shape_weights(choices));
+        Ok(skin_pose_from(&self.model, &rest, &rotations))
     }
 
     /// Sample `name` at `time` seconds and return only the per-bone dual quaternions

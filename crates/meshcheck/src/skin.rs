@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::{count, cross, dot, length, sub, Bone, CorrectiveShape, Model};
+use crate::model::{count, cross, dot, length, sub, Bone, BoneDriver, Model};
 
 /// Weights summing within this of 1 are normalised.
 const SUM_TOLERANCE: f64 = 1e-3;
@@ -279,7 +279,7 @@ fn apply_dual_quat(dq: DualQuat, p: [f64; 3]) -> [f64; 3] {
     [rot[0] + 2.0 * t[1], rot[1] + 2.0 * t[2], rot[2] + 2.0 * t[3]]
 }
 
-fn corrective_weight(shape: &CorrectiveShape, local: &Matrix) -> f64 {
+fn corrective_weight(shape: &BoneDriver, local: &Matrix) -> f64 {
     let len = length(shape.axis);
     if len <= 1e-12 || !shape.trigger_deg.is_finite() || shape.trigger_deg.abs() <= 1e-12 {
         return 0.0;
@@ -740,6 +740,12 @@ pub fn stress(model: &Model, limit: f64) -> Pose {
 /// axis. Names are `bone+x` and so on; the positions are skinned.
 #[must_use]
 pub fn sampled_poses(model: &Model) -> Vec<(String, BTreeMap<u64, [f64; 3]>)> {
+    sampled_poses_from(model, &model.vertices)
+}
+
+/// As [`sampled_poses`], from `rest` in place of the model's rest positions.
+#[must_use]
+pub fn sampled_poses_from(model: &Model, rest: &BTreeMap<u64, [f64; 3]>) -> Vec<(String, BTreeMap<u64, [f64; 3]>)> {
     let mut out = Vec::new();
     if model.bones.is_empty() || model.weights.is_empty() {
         return out;
@@ -758,7 +764,7 @@ pub fn sampled_poses(model: &Model) -> Vec<(String, BTreeMap<u64, [f64; 3]>)> {
                     if sign > 0.0 { "+" } else { "-" },
                     ["x", "y", "z"][axis]
                 );
-                out.push((name, posed_vertices(model, &matrices, &locals)));
+                out.push((name, posed_vertices(model, rest, &matrices, &locals)));
             }
         }
     }
@@ -809,7 +815,7 @@ pub fn stress_limits(model: &Model, limit: f64, volume_limit: f64, twist_limit: 
                 let rotations = BTreeMap::from([(bone.name.as_str(), degrees)]);
                 let locals = local_matrices(&model.bones, &rotations);
                 let matrices = skinning_local(&model.bones, &locals);
-                let posed = posed_vertices(model, &matrices, &locals);
+                let posed = posed_vertices(model, &model.vertices, &matrices, &locals);
                 out.poses += 1;
                 if let Some(ratio) = record_volume(&mut out, model, &posed, &bone.name, &pose_name)
                 {
@@ -1016,7 +1022,7 @@ fn record_twists(model: &Model, out: &mut Pose) -> BTreeMap<String, f64> {
             continue;
         }
         let locals = BTreeMap::from([(bone.name.as_str(), about_axis(180.0, axis, bone.position))]);
-        let posed = posed_vertices(model, &skinning_local(&model.bones, &locals), &locals);
+        let posed = posed_vertices(model, &model.vertices, &skinning_local(&model.bones, &locals), &locals);
         let Some(now) = mean_radius(&ring, &posed, bone.position, axis) else {
             continue;
         };
@@ -1258,15 +1264,16 @@ fn apply_correctives(
     posed: &mut BTreeMap<u64, [f64; 3]>,
 ) {
     for shape in &model.correctives {
-        let local = locals.get(shape.bone.as_str()).copied().unwrap_or(IDENTITY);
-        let weight = corrective_weight(shape, &local);
+        let Some(driver) = shape.bone() else { continue };
+        let local = locals.get(driver.bone.as_str()).copied().unwrap_or(IDENTITY);
+        let weight = corrective_weight(driver, &local);
         if weight <= 1e-12 {
             continue;
         }
         let parent_m = model
             .bones
             .iter()
-            .find(|b| b.name == shape.bone)
+            .find(|b| b.name == driver.bone)
             .and_then(|b| b.parent.as_deref())
             .and_then(|p| matrices.get(p))
             .copied()
@@ -1284,6 +1291,7 @@ fn apply_correctives(
 
 fn posed_vertices(
     model: &Model,
+    rest: &BTreeMap<u64, [f64; 3]>,
     matrices: &BTreeMap<String, Matrix>,
     locals: &BTreeMap<&str, Matrix>,
 ) -> BTreeMap<u64, [f64; 3]> {
@@ -1296,8 +1304,7 @@ fn posed_vertices(
         .iter()
         .map(|(name, m)| (name.as_str(), matrix_to_dual_quat(m)))
         .collect();
-    let mut posed: BTreeMap<u64, [f64; 3]> = model
-        .vertices
+    let mut posed: BTreeMap<u64, [f64; 3]> = rest
         .iter()
         .map(|(&id, &rest)| {
             let list = model.weights.get(&id).map_or(&[][..], Vec::as_slice);
@@ -1405,6 +1412,13 @@ pub fn skin_bone_palette(
 /// about the rest pivot), as the pose check and mesh-workbench.
 #[must_use]
 pub fn skin_pose(model: &Model, rotations: &BTreeMap<&str, [f64; 3]>) -> SkinPose {
+    skin_pose_from(model, &model.vertices, rotations)
+}
+
+/// As [`skin_pose`], from `rest` in place of the model's rest positions: the
+/// worn rest, with slot shapes on, poses as the model does.
+#[must_use]
+pub fn skin_pose_from(model: &Model, rest: &BTreeMap<u64, [f64; 3]>, rotations: &BTreeMap<&str, [f64; 3]>) -> SkinPose {
     let locals = local_matrices(&model.bones, rotations);
     let matrices = skinning_local(&model.bones, &locals);
     let bones = model
@@ -1418,7 +1432,7 @@ pub fn skin_pose(model: &Model, rotations: &BTreeMap<&str, [f64; 3]>) -> SkinPos
         })
         .collect();
     SkinPose {
-        vertices: posed_vertices(model, &matrices, &locals),
+        vertices: posed_vertices(model, rest, &matrices, &locals),
         bones,
     }
 }

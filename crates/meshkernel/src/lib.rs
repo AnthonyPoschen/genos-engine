@@ -96,6 +96,7 @@ pub(crate) mod sculpt_index;
 pub mod select;
 pub mod settings;
 pub mod shade;
+pub mod slot_effects;
 pub mod skin;
 mod solve;
 mod sparse;

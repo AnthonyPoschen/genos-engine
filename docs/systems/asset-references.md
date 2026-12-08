@@ -73,6 +73,7 @@ A reference in JSON is `{"path", "key"}`. A plain string is a path with no key.
 | A mesh, its clip sets, and the clip sets their variants name are on different skeletons | `skeleton_mismatch`, `bone_not_in_skeleton`, `clip_sets_no_skeleton` |
 | A variant names a clip its document or its `from` clip set does not have | `clip_unknown` (the `set_action` command refuses an unknown own clip too) |
 | A slot default that is not an option | `slot_default_unknown`, `slot_no_default` |
+| A slot option hides a region that is not a part, or drives a name that is not a slot shape ([slot hides and shapes](slot-hides-and-shapes.md)) | `slot_hide_unknown`, `slot_shape_unknown`; `refs` lists each option's `slot_effects` |
 | A document that does not parse, or a Git LFS pointer | `asset_unreadable`, `asset_not_pulled` (note) |
 | Which actions a mesh plays, and from where | `editor_asset_actions`, `genos-assets actions`: each variant's source and each action's `replaced` |
 

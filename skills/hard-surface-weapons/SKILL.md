@@ -49,6 +49,38 @@ The engine's test rifle (`assets/test/meshes/test_rifle.json`, one attachment pe
 - Delete scratch copies of an asset in `genos-debug/` before `genos-assets check`. The check lists `genos-debug/` documents and reports each copy as `key_duplicate`.
 - Run `describe` on each document (no failures, no boundary loops), the `backfacing` count of each render, and `genos-assets check` (0 findings).
 
+## Master and game mesh from one description
+
+The M4, its twelve attachments and the pistol are built this way (`assets/source/m4/build/`, README there). Use it for a new weapon.
+
+- Write one description that emits both levels: `hi` (bevels with 3 to 5 segments, 96 to 128 lathe segments, teeth, vents, knurling, screws, markings) and `lo` (the same outlines and the master's bevels wherever they are 0.8 mm or more, in 2 or 3 steps; half the master's lathe segments; real openings such as vents, slots and flutes; no knurling, screws or markings). Spend the budget: the first M4 game mesh was 2 121 faces of 10k and read boxy (hard 90 degree corners, faceted tubes); the second is 6.4k with round silhouette edges, so the baked edge highlights sit on rounded geometry. The low sits inside the cage offset of the high everywhere.
+- Make the master with `subdivide {levels: 3, crease_angle: 30}`: corners stay sharp, bevels and curves smooth. The M4 body went from 34k to 1.9M faces in 13 s; attachments land at 35k to 400k.
+- A part name is unique. Add the first piece with `part`, later pieces without it, each followed by `part_add_verts {name}` (the new piece is selected). `add_primitive` with an existing part name is refused.
+- `mesh_do` takes at most 1024 commands a call: split a long list.
+- Openings without a boolean: build the frame round them from pieces. The handguard's diagonal faces are recessed 2.5 mm, and strips and bars over them leave seven real vents; the front sight towers are a rear strut and a front post round an open window; the stock's flutes are gaps between skin panels. A solid shape where the photograph shows daylight costs IoU.
+- Keep hidden surface out of the game mesh: the low stock is one full-width block, not a core under skins. Hidden faces take texels.
+- Stamped markings go into one `markings` part with `stamped_marking` (no wear, dirt): they bake as a dark engraving. With the part's own worn material they baked as bright blobs with a halo. Stamped markings: neutral text (`PROPERTY OF U.S. GOVT`, `M4A1 CARBINE`, rail numbers), not a maker's name or logo. Seen from +x the weapon points left, so text there runs toward -z.
+
+## Game-mesh UVs and the bake
+
+- `project_uvs {projection: box, size: 1}`, then `pack_uvs {equalize: true, gap: 0.0005, texture_size: 4096}`. The box projection cuts a seam between faces that take different sides; `equalize` gives every island one texel density and lays tall islands flat. The M4 body: 71% of the map covered, 0.18 mm a texel at 4096.
+- Do not `unwrap_uvs` a prism: its caps fan into narrow triangles (a bowtie) and the markings and edges smear. Before the seam fix a box projection overlapped a closed shell's sides; a 4096 bake covered 6% of the map.
+- `genos-mesh-build` keeps the cage's UVs only when every face has them; otherwise it unwraps its own.
+- Run the bake from the repository root, or pass `--materials` as an absolute path: the recipe folder is found from the working directory.
+- A `--param` override lasts for one bake only. Record it in the build script (the pistol's coyote slide is `--param painted_steel.tint=0.42,0.33,0.22`).
+- Normals: the bake, the mesh viewer and the game draw all use `Mesh::corner_normals(HARD_EDGE_DEGREES)` (55 degrees): smooth across bevels and curves, split at harder edges. A bevelled game mesh therefore shades its bevels smooth and keeps hard corners hard, and the map is lit against the normals it was baked against.
+- Each foregrip attachment carries its own `foregrip_l` socket (where the off hand holds it); the rifle keeps one for no foregrip.
+
+## Silhouette score
+
+- Render the scoring copy in the photograph's configuration (the stock at the photograph's position, its optic, muzzle and magazine), from the right at the photograph's scale.
+- Report two numbers: openings kept (the trigger guard, the front sight window and the stock's sling slot are real holes in the photograph) and openings filled in both. A plain hole fill makes the trigger guard solid in the photograph only. The M4: 0.843 kept, 0.860 filled (0.858 was the old score).
+- Rank the misses on a grid (red: photograph only, blue: model only) and fix the largest first; on the M4 they were the optic's top, the front sight window and the stock's underside.
+
+## Review renders
+
+`genos-editor --headless --viewer-gpu` on a private headless Weston with lavapipe, `viewer_view` with `target` on the part and a close `distance`, and the `channel` (albedo, normal, roughness) when a picture looks wrong. A checker albedo of 2-texel squares tells a sampling limit from a bake problem (16-texel squares survive a 4x downsample and prove nothing). The atlas was read nearest-texel until the renderer's filtering fix; square blocks on worn edges meant that, not the bake.
+
 ## Working without the editor
 
 - `cargo run -p genos-meshkernel --example mesh_do -- DOC.json COMMANDS` runs one command or a list on a saved document and saves it back. Use it when the MCP server is not running.
