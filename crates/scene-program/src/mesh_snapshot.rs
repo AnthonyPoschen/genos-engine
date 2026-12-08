@@ -394,6 +394,26 @@ fn apply_asset_slot_maps(snapshot: &mut MeshSnapshot, slot: &genos_meshasset::Sl
             snapshot.metallic_map = Some(extract_channel(&mr, 2));
         }
     }
+    if !slot.tints.is_empty() {
+        if let Some(mask) = load_map(Map::TintMask) {
+            tint_albedo(snapshot, &mask, &slot.tints);
+        }
+    }
+}
+
+/// Recolour the albedo through the build's tint mask by the slot's tints.
+/// A mask of another size than the albedo is left out.
+fn tint_albedo(snapshot: &mut MeshSnapshot, mask: &SnapshotTexture, tints: &[[f64; 3]]) {
+    let Some(base) = snapshot.texture.as_deref() else {
+        return;
+    };
+    if base.width != mask.width || base.height != mask.height {
+        return;
+    }
+    let mut rgba = base.rgba.clone();
+    if genos_meshasset::apply_tint(&mut rgba, &mask.rgba, tints).is_ok() {
+        snapshot.texture = Some(Arc::new(SnapshotTexture { path: base.path.clone(), width: base.width, height: base.height, rgba }));
+    }
 }
 
 fn resolve_asset_texture(path: &str) -> Option<Arc<SnapshotTexture>> {
@@ -451,6 +471,17 @@ fn fill_missing_siblings(snapshot: &mut MeshSnapshot, file_anchor: Option<&Path>
         if snapshot.metallic_map.is_none() {
             if let Some(path) = siblings.metallic {
                 snapshot.metallic_map = texture(&path.to_string_lossy());
+            }
+        }
+        if let Some(orm) = siblings.orm.and_then(|path| texture(&path.to_string_lossy())) {
+            if snapshot.ao_map.is_none() {
+                snapshot.ao_map = Some(extract_channel(&orm, 0));
+            }
+            if snapshot.roughness_map.is_none() {
+                snapshot.roughness_map = Some(extract_channel(&orm, 1));
+            }
+            if snapshot.metallic_map.is_none() {
+                snapshot.metallic_map = Some(extract_channel(&orm, 2));
             }
         }
     }
@@ -1243,6 +1274,57 @@ mod tests {
         assert!(asset_snap.roughness_map.is_some());
         assert!(asset_snap.metallic_map.is_some());
         assert_eq!(asset_snap.face_uvs.len(), asset_snap.faces.len());
+
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{asset_name}"}}"#));
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{mesh_name}"}}"#));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_built_orm_sibling_fills_the_maps_and_slot_tints_recolour_the_masked_albedo() {
+        let dir = std::env::temp_dir().join(
+            format!("genos-snapshot-tint-{}-{:?}", std::process::id(), std::thread::current().id())
+                .replace(['(', ')'], ""),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let write_png = |file: &str, rgba: [u8; 4]| {
+            let bgra = [rgba[2], rgba[1], rgba[0], rgba[3]].repeat(4);
+            let path = dir.join(file);
+            std::fs::write(&path, genos_debug::png::encode_png(2, 2, &bgra)).expect("png");
+            path
+        };
+        let albedo = write_png("kit_albedo.png", [200, 200, 200, 255]);
+        let _orm = write_png("kit_orm.png", [255, 140, 0, 255]);
+        let mask = write_png("kit_tint_mask.png", [255, 0, 0, 255]);
+
+        let mesh_name = "snapshot-tint-mesh";
+        let asset_name = "snapshot-tint-asset";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{mesh_name}"}}"#));
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{asset_name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{mesh_name}","native":{{"primitive":{{"kind":"cuboid","size":[1,1,1]}}}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{mesh_name}","command":{{"command":"project_uvs","projection":"box","size":1}}}}"#)).expect("uv");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{mesh_name}","command":{{"command":"set_texture","path":"{}"}}}}"#, albedo.display())).expect("tex");
+        let native = view_snapshot(mesh_name).expect("native snapshot");
+        let channel = |map: &Option<Arc<SnapshotTexture>>| map.as_ref().map(|m| m.rgba[0]);
+        assert_eq!(channel(&native.ao_map), Some(255), "AO from the ORM red channel");
+        assert_eq!(channel(&native.roughness_map), Some(140), "roughness from green");
+        assert_eq!(channel(&native.metallic_map), Some(0), "metallic from blue");
+
+        ask("mesh_doc_open", &format!(r#"{{"name":"{asset_name}","asset":true}}"#)).expect("open asset");
+        let slot = |tints: &str| {
+            format!(
+                r#"{{"name":"{asset_name}","command":[{{"command":"set_slot","name":"gear","maps":{{"albedo":"{}","tint_mask":"{}"}},"tints":{tints}}},{{"command":"set_part","name":"body","mesh":"{mesh_name}","slot":"gear"}}]}}"#,
+                albedo.display(),
+                mask.display()
+            )
+        };
+        ask("mesh_doc_command", &slot("[[1,0,0]]")).expect("tinted slot");
+        let tinted = view_snapshot(asset_name).expect("asset snapshot");
+        assert_eq!(tinted.texture.as_ref().map(|t| t.rgba[0..3].to_vec()), Some(vec![200, 0, 0]), "the R channel's tint keeps red only");
+        ask("mesh_doc_command", &slot("[]")).expect("untinted slot");
+        let plain = view_snapshot(asset_name).expect("asset snapshot");
+        assert_eq!(plain.texture.as_ref().map(|t| t.rgba[0..3].to_vec()), Some(vec![200, 200, 200]), "no tints, no change");
 
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{asset_name}"}}"#));
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{mesh_name}"}}"#));

@@ -270,8 +270,18 @@ fn dot(rgb: &mut [u8], slot: usize, s: [f64; 3], colour: [u8; 3]) {
 /// Encode RGB pixels as a PNG with stored (uncompressed) deflate blocks.
 #[must_use]
 pub fn png(rgb: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let mut raw = Vec::with_capacity((width * 3 + 1) * height);
-    for row in rgb.chunks(width * 3).take(height) {
+    encode(rgb, width, height, 3)
+}
+
+/// Encode RGBA pixels as a PNG with stored (uncompressed) deflate blocks.
+#[must_use]
+pub fn png_rgba(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
+    encode(rgba, width, height, 4)
+}
+
+fn encode(pixels: &[u8], width: usize, height: usize, channels: usize) -> Vec<u8> {
+    let mut raw = Vec::with_capacity((width * channels + 1) * height);
+    for row in pixels.chunks(width * channels).take(height) {
         raw.push(0);
         raw.extend_from_slice(row);
     }
@@ -289,7 +299,7 @@ pub fn png(rgb: &[u8], width: usize, height: usize) -> Vec<u8> {
     let mut header = Vec::new();
     header.extend_from_slice(&u32::try_from(width).unwrap_or(0).to_be_bytes());
     header.extend_from_slice(&u32::try_from(height).unwrap_or(0).to_be_bytes());
-    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    header.extend_from_slice(&[8, if channels == 4 { 6 } else { 2 }, 0, 0, 0]);
     chunk(&mut out, *b"IHDR", &header);
     chunk(&mut out, *b"IDAT", &z);
     chunk(&mut out, *b"IEND", &[]);

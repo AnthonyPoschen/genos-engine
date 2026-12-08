@@ -16,6 +16,7 @@ pub mod anim;
 mod extract;
 pub mod index;
 pub mod key;
+pub mod recipe;
 pub mod reference;
 pub mod registry;
 pub mod report;
@@ -57,11 +58,13 @@ pub enum Kind {
     ClipSet,
     /// A base graph and layers that play a character (`.anim`).
     Animator,
+    /// A material recipe the mesh build bakes (`.recipe`).
+    MaterialRecipe,
 }
 
 impl Kind {
     /// Every kind, in the order the list groups them.
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 12] = [
         Kind::Model,
         Kind::Mesh,
         Kind::Source,
@@ -70,6 +73,7 @@ impl Kind {
         Kind::Animator,
         Kind::Texture,
         Kind::Material,
+        Kind::MaterialRecipe,
         Kind::Sound,
         Kind::Scene,
         Kind::Script,
@@ -90,6 +94,7 @@ impl Kind {
             Kind::Skeleton => "skeleton",
             Kind::ClipSet => "clip_set",
             Kind::Animator => "animator",
+            Kind::MaterialRecipe => "material_recipe",
         }
     }
 
@@ -121,6 +126,7 @@ impl Kind {
             "skeleton" => Some(Kind::Skeleton),
             "clips" => Some(Kind::ClipSet),
             "anim" => Some(Kind::Animator),
+            "recipe" => Some(Kind::MaterialRecipe),
             "wav" | "ogg" => Some(Kind::Sound),
             SCENE => Some(Kind::Scene),
             "rhai" => Some(Kind::Script),
@@ -302,7 +308,7 @@ fn is_mesh_document(path: &Path) -> bool {
 /// Whether the kind is a JSON document that keeps its key in its own `"key"` field.
 #[must_use]
 pub fn holds_own_key(kind: Kind, path: &Path) -> bool {
-    matches!(kind, Kind::Mesh | Kind::Skeleton | Kind::ClipSet | Kind::Animator) && path.is_file() && !is_binary_mesh(path)
+    matches!(kind, Kind::Mesh | Kind::Skeleton | Kind::ClipSet | Kind::Animator | Kind::MaterialRecipe) && path.is_file() && !is_binary_mesh(path)
 }
 
 /// Whether `path` is a binary mesh document (`.gmesh`). Its key is on its

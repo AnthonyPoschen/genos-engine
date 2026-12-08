@@ -94,6 +94,7 @@ pub fn extract(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracte
         Kind::Scene => text(&file).map(|t| out.edges = scene(&t, root, known)),
         Kind::Script => text(&file).map(|t| out.edges = script(&t, &asset.path, known)),
         Kind::Material => text(&file).map(|t| out.edges = material(&t, &asset.path)),
+        Kind::MaterialRecipe => text(&file).and_then(|t| crate::recipe::Recipe::parse(&t)).map(|_| ()),
         Kind::Model if is_ext(&asset.path, "gltf") => json(&file).map(|v| out.edges = gltf(&v, &asset.path)),
         Kind::Model | Kind::Mesh | Kind::Texture | Kind::Source | Kind::Sound => Ok(()),
     };
@@ -149,6 +150,17 @@ fn mesh(doc: &Value, out: &mut Extracted) -> Result<(), String> {
         }
     }
     let names = |key: &str| -> Vec<String> { body.get(key).and_then(Value::as_array).map_or(&[][..], |l| l).iter().filter_map(|b| b.get("name").and_then(Value::as_str).map(str::to_owned)).collect() };
+    for part in body.get("parts").and_then(Value::as_array).map_or(&[][..], |l| l) {
+        let Some(value) = part.get("material").filter(|v| !v.is_null()) else {
+            continue;
+        };
+        let name = part.get("name").and_then(Value::as_str).unwrap_or_default();
+        match crate::recipe::MaterialRef::from_json(value) {
+            Ok(crate::recipe::MaterialRef::Recipe(target)) => out.edges.push(Edge::new(format!("parts[{name}].material"), target).expecting(&[Kind::MaterialRecipe])),
+            Ok(crate::recipe::MaterialRef::Name(_)) => {}
+            Err(err) => out.errors.push(format!("parts[{name}].material: {err}")),
+        }
+    }
     facts.bones = names("bones");
     facts.clips = names("clips");
     for slot in body.get("slots").and_then(Value::as_array).map_or(&[][..], |l| l) {

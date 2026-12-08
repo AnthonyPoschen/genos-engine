@@ -34,6 +34,8 @@ fn rich_mesh() -> Mesh {
     if let Some(p) = mesh.parts.get_mut("upper") {
         p.color = Some([0.8, 0.3, 0.2]);
     }
+    let _ = mesh.set_part_material("upper", Some(genos_meshkernel::MaterialRef::Name("multicam_fabric".to_owned())));
+    let _ = mesh.set_part_material("lower", Some(genos_meshkernel::MaterialRef::Recipe(genos_assets::AssetRef::path("assets/materials/rubber.recipe"))));
 
     let _ = mesh.add_bone("root", None, [0.0, 0.0, 0.0], Some([0.0, 0.5, 0.0]));
     let _ = mesh.add_bone("head", Some("root"), [0.0, 0.5, 0.0], Some([0.0, 1.0, 0.0]));

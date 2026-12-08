@@ -63,6 +63,7 @@ impl Mesh {
                     vertices: source.vertices.iter().filter_map(|v| map.get(v).copied()).collect(),
                     relation: source.relation.clone(),
                     color: source.color,
+                    material: source.material.clone(),
                 },
             );
         }

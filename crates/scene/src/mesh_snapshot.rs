@@ -88,11 +88,14 @@ pub struct SiblingMaps {
     pub ao: Option<std::path::PathBuf>,
     pub roughness: Option<std::path::PathBuf>,
     pub metallic: Option<std::path::PathBuf>,
+    /// R occlusion, G roughness, B metallic in one image (`<stem>_orm.png`).
+    pub orm: Option<std::path::PathBuf>,
 }
 
 /// Look beside `anchor` (a mesh file or albedo image) for sibling PNGs named
 /// `<stem>_albedo.png`, `<stem>_normal.png`, `<stem>_ao.png` (or
-/// `<stem>_occlusion.png`), `<stem>_roughness.png`, and `<stem>_metallic.png`.
+/// `<stem>_occlusion.png`), `<stem>_roughness.png`, `<stem>_metallic.png`, and
+/// `<stem>_orm.png` (the mesh build's packed map).
 /// Strips common base-color suffixes (`_albedo`, `_basecolor`, `_base_color`,
 /// `_diffuse`, `_color`) from `anchor`'s file stem before probing.
 #[must_use]
@@ -125,6 +128,7 @@ pub fn discover_sibling_maps(anchor: &std::path::Path) -> SiblingMaps {
         ao: find(&["_ao", "_occlusion"]),
         roughness: find(&["_roughness"]),
         metallic: find(&["_metallic"]),
+        orm: find(&["_orm"]),
     }
 }
 
