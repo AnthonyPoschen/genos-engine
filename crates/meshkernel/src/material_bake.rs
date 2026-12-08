@@ -22,6 +22,10 @@ use crate::Mesh;
 
 /// Most tintable materials one tint mask holds (its R, G, B and A channels).
 pub const MASK_CHANNELS: usize = 4;
+/// The size of an edge wear chip, in metres.
+const CHIP_M: f64 = 0.006;
+/// The size of a dirt and roughness blotch, in metres.
+const MOTTLE_M: f64 = 0.02;
 
 /// Where the build finds recipes, and the build-time parameter overrides.
 #[derive(Clone, Debug)]
@@ -454,7 +458,8 @@ fn shade_texel(slot: &MaterialSlot, index: usize, sample: &LowSample, ao: f64, c
     // A pattern finer than two texels fades out instead of aliasing.
     let fade = ((scale / sample.texel.max(1.0e-12) - 2.0) / 2.0).clamp(0.0, 1.0);
     let p = pattern(r.pattern, at, sample.normal, scale) * fade;
-    let mottle = noise3(scale3(at, 1.0 / (scale * 9.0)));
+    // Wear chips and dirt blotches have their own sizes, not the pattern's.
+    let mottle = noise3(scale3(at, 1.0 / MOTTLE_M));
 
     let base = r.camo.as_ref().map_or(r.base_color, |camo| camo_color(&camo.colors, at, camo.scale));
     let shade = 1.0 + 0.3 * v.pattern_strength * p;
@@ -466,8 +471,8 @@ fn shade_texel(slot: &MaterialSlot, index: usize, sample: &LowSample, ao: f64, c
     let convex = curvature.max(0.0);
     let concave = (-curvature).max(0.0);
     if v.wear > 0.0 {
-        let chip = noise3(scale3(at, 1.0 / (scale * 3.0)));
-        let edge = convex * (0.8 + 0.2 * chip);
+        let chip = 0.6 * noise3(scale3(at, 1.0 / CHIP_M)) + 0.4 * noise3(scale3(at, 0.4 / CHIP_M));
+        let edge = convex * (0.75 + 0.25 * chip);
         let threshold = 1.0 - v.wear;
         let w = smoothstep(threshold, threshold + 0.12, edge);
         albedo = mix3(albedo, r.wear_color, w);
