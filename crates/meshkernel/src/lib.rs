@@ -15,6 +15,7 @@ mod autoseam;
 pub mod bake_maps;
 pub mod binary;
 pub mod build_asset;
+pub mod material_bake;
 mod bevel;
 pub(crate) mod bvh;
 pub mod clip;
@@ -117,7 +118,7 @@ pub use autoseam::{Limits, Unwrap};
 pub use genos_meshcheck::Model;
 pub use pack::Pack;
 pub use clip::{Clip, Key, Track};
-pub use parts::{Part, PartSummary, Relation};
+pub use parts::{MaterialRef, Part, PartSummary, Relation};
 pub use unwrap::Edge;
 
 /// What one operation added and removed, in ids.

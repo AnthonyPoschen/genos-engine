@@ -68,6 +68,11 @@ kind = "mirror"
 detail = "--format"
 
 [[var]]
+name = "GENOS_MESH_MATERIALS"
+kind = "mirror"
+detail = "--materials"
+
+[[var]]
 name = "GENOS_MESH_MAX_DISTANCE"
 kind = "mirror"
 detail = "--max-distance"

@@ -80,6 +80,7 @@ fn parts_value(mesh: &Mesh) -> Vec<Value> {
                 ("vertices", ids(p.vertices.iter().copied())),
                 ("relation", relation),
                 ("color", color_value(p.color)),
+                ("material", p.material.as_ref().map_or(Value::Null, crate::parts::MaterialRef::to_json)),
             ])
         })
         .collect()
@@ -99,6 +100,12 @@ fn parts_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
             other => return Err(format!("unknown part relation {other}")),
         };
         let name = text(p, "name")?;
+        let material = p
+            .get("material")
+            .filter(|v| !v.is_null())
+            .map(crate::parts::MaterialRef::from_json)
+            .transpose()
+            .map_err(|e| format!("part {name}: material: {e}"))?;
         mesh.parts.insert(
             name.clone(),
             Part {
@@ -109,6 +116,7 @@ fn parts_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
                     .collect(),
                 relation,
                 color: color_from(p.get("color"))?,
+                material,
             },
         );
     }

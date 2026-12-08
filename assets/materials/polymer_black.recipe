@@ -1,0 +1,19 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Black glass-filled polymer for grips, stocks, handguards and magazines: fine moulded grain. Wear polishes edges a little lighter and smoother.",
+  "base_color": [0.03, 0.03, 0.032],
+  "roughness": 0.55,
+  "metallic": 0,
+  "pattern": "polymer_grain",
+  "wear_color": [0.08, 0.08, 0.085],
+  "wear_roughness": 0.35,
+  "wear_metallic": 0,
+  "dirt_color": [0.09, 0.08, 0.06],
+  "tintable": true,
+  "params": [
+    { "name": "wear", "default": 0.2, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.25, "min": 0, "max": 1 },
+    { "name": "pattern_strength", "default": 0.35, "min": 0, "max": 1 }
+  ]
+}
