@@ -261,9 +261,9 @@ mod tests {
         let checked = call("editor_asset_check", "{}").expect("check");
         assert_eq!(checked.get("errors").and_then(Value::as_u64), Some(0), "the project has no reference errors: {checked:?}");
         // Without the Git LFS bytes the rifle document is a pointer, not a listed mesh.
-        let rifle_pulled = std::fs::read_to_string(genos_scene_lib::repo_root().join("assets/meshes/m4_rifle.json")).is_ok_and(|t| !t.starts_with("version https://git-lfs"));
+        let rifle_pulled = std::fs::read_to_string(genos_scene_lib::repo_root().join("assets/test/meshes/test_rifle.json")).is_ok_and(|t| !t.starts_with("version https://git-lfs"));
         if rifle_pulled {
-            let actions = call("editor_asset_actions", r#"{"path":"assets/meshes/m4_rifle.json"}"#).expect("actions");
+            let actions = call("editor_asset_actions", r#"{"path":"assets/test/meshes/test_rifle.json"}"#).expect("actions");
             assert!(actions.get("actions").and_then(Value::as_array).is_some());
         }
         assert!(call("editor_asset_actions", r#"{"path":"assets/built/sponza/sponza.gltf"}"#).expect_err("model").contains("actions belong to a mesh document"));

@@ -131,6 +131,19 @@ The select and live-mirror phases (`genos-mesh-scale --gate`, same master, 2026-
 
 The sphere that grows the level sits on the plane x = 0, so the mirror keeps it whole (4.9 million faces under the mirror). On the soldier, `multires_add` reports `rebuilt`: its low mesh has duplicate vertices, so the halves do not match one to one. A select still walks every vertex and face once (about 3 s at 5 million faces); only its undo step is light.
 
+The soldier master was removed with the first soldier (8 Dec 2026). The check now runs on the test mannequin: `--master assets/test/meshes/test_mannequin.json --subdivide 1 --levels 2 --target-faces 5000000 --gate` (`--subdivide` is new: Catmull-Clark levels on the master before the sculpt level). The sphere that `grow` adds now has its poles along x and square quads: with a pole on the mirror plane and about 1,000 rings of 256 segments, the pole-fan vertices came closer than the weld distance and the mirror's rebuild left three faces on one edge (`multires_add` refused). Measured the same day, 5,004,704 faces (low 313,184), peak 6.41 GiB:
+
+| | Mannequin |
+|---|---|
+| `multires_add` | 24.0 s, 3.99 GiB peak |
+| One stroke | mean 0.135 s (CPU 0.097 s), p95 0.22 s, mean 9,580 vertices moved |
+| 50 undos | 0.49 s, exact bit for bit |
+| `select` (21) | mean 1.93 s |
+| Mirrored stroke | mean 0.073 s, p95 0.093 s, none rebuilt the derived half |
+| 50 mirrored undos | 0.69 s, exact bit for bit |
+
+Without the far-query fix below, `--gate` failed on one stroke per phase (5.6 s plain, 3.2 s mirrored): the first dab far off a thin limb built the whole-level triangle BVH (about 1.6 GiB). The fix answers those queries from the brush index, and the gate passes.
+
 Far nearest-surface queries from the grid (8 Dec 2026, `genos-mesh-scale --gate --levels 2 --target-faces 5000000`, 200 strokes and 200 mirrored strokes of radius 0.03). Before, the first dab far off the surface (or every query, with more than 4096 wide faces) built the triangle BVH:
 
 | | Before | After |

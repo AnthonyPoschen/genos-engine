@@ -16,12 +16,16 @@ use std::time::Instant;
 
 use genos_json::{array, bool as json_bool, encode, float, int, object, string, Value};
 use genos_meshkernel::document::{starting_mesh, Documents};
+use genos_meshkernel::Mesh;
 
 /// Arguments for `genos-mesh-scale`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     /// The master to load. `None` starts from a primitive sphere.
     pub master: Option<PathBuf>,
+    /// Catmull-Clark levels (`subdivide`) on the master before the sculpt
+    /// level, so a light master is as dense as a sculpt master.
+    pub subdivide: usize,
     /// Subdivision levels for `multires_add`.
     pub levels: usize,
     /// Add a sphere beside the master so the sculpt level has at least this
@@ -57,6 +61,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             master: None,
+            subdivide: 0,
             levels: 2,
             target_faces: 0,
             max_faces: genos_meshkernel::settings::DEFAULT_MAX_FACES,
@@ -88,8 +93,11 @@ opens the master again, turns on a live mirror on x, adds the sculpt level
 under it, runs and undoes mirrored strokes, and prints the time and the peak
 memory (VmHWM) of each phase.
 
-  --master PATH        the .gmesh (or project) to load (default: a sphere)
-  --levels N           multires_add levels (default 2)
+  --master PATH        the .gmesh, mesh document .json, or project to load
+                       (default: a sphere)
+  --subdivide N        subdivide the master N levels (Catmull-Clark) before
+                       the sculpt level (default 0)
+  --levels N          multires_add levels (default 2)
   --target-faces N     add a sphere beside the master so the sculpt level
                        has at least N faces (default 0: add nothing)
   --max-faces N        the document's max_faces setting (default 10000000)
@@ -113,8 +121,9 @@ memory (VmHWM) of each phase.
                        exact (plain or mirrored strokes)
   -h, --help           this text
 
-The soldier check: --master assets/source/soldier/master.gmesh --levels 2
---target-faces 5000000. Run it under a memory cap, for example
+The 5 million face check: --master assets/test/meshes/test_mannequin.json
+--subdivide 1 --levels 2 --target-faces 5000000. Run it under a memory cap,
+for example
 systemd-run --user --wait -q -p MemoryMax=16G --working-directory=\"$PWD\" -- ...
 ";
 
@@ -136,6 +145,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--master" => options.master = Some(PathBuf::from(value_of(&mut args, &flag)?)),
+            "--subdivide" => options.subdivide = number(&value_of(&mut args, &flag)?, &flag)?,
             "--levels" => options.levels = number(&value_of(&mut args, &flag)?, &flag)?,
             "--target-faces" => options.target_faces = number(&value_of(&mut args, &flag)?, &flag)?,
             "--max-faces" => options.max_faces = number(&value_of(&mut args, &flag)?, &flag)?,
@@ -458,11 +468,16 @@ fn grow(docs: &mut Documents, options: &Options) -> Result<(), String> {
     if want <= corners {
         return Ok(());
     }
-    let segments = 256;
+    // Square quads: twice as many segments as rings. A sphere of 256
+    // segments and a thousand rings had edges a quarter as long one way as
+    // the other.
     let mut rings = 3;
-    while sphere_corners(segments, rings) < want - corners {
+    while sphere_corners(rings * 2, rings) < want - corners {
         rings += 1;
     }
+    let segments = (rings * 2).max(256);
+    // An even count puts a ring on the equator, which lies on the mirror plane.
+    rings += rings % 2;
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for p in mesh.model.vertices.values() {
         for k in 0..3 {
@@ -471,10 +486,13 @@ fn grow(docs: &mut Documents, options: &Options) -> Result<(), String> {
         }
     }
     let radius = 0.3;
-    // On the plane x = 0, behind the mesh, so a live mirror on x keeps it whole.
+    // On the plane x = 0, behind the mesh, so a live mirror on x keeps it
+    // whole. The poles point along x: with a pole on the plane, a sphere of
+    // many rings put pole-fan vertices closer than the weld distance to each
+    // other there, and the mirror's rebuild joined three faces on one edge.
     let at = [0.0, f64::midpoint(lo[1], hi[1]), hi[2] + radius * 1.5];
     let add = format!(
-        r#"[{{"command":"add_primitive","primitive":{{"kind":"uv_sphere","radius":{radius},"segments":{segments},"rings":{rings}}},"at":[{},{},{}]}},{{"command":"select","by":"none"}}]"#,
+        r#"[{{"command":"add_primitive","primitive":{{"kind":"uv_sphere","radius":{radius},"segments":{segments},"rings":{rings}}},"rotate":[0,0,90],"at":[{},{},{}]}},{{"command":"select","by":"none"}}]"#,
         at[0], at[1], at[2]
     );
     exec(docs, &command(&add)?)?;
@@ -587,15 +605,20 @@ pub fn run(options: &Options) -> Result<Report, String> {
     Ok(report)
 }
 
-/// Open the master (or a sphere) as the document, with the face ceiling.
+/// Open the master (or a sphere) as the document, with the face ceiling,
+/// and subdivide it `--subdivide` levels.
 fn open_master(docs: &mut Documents, options: &Options) -> Result<(), String> {
-    let spec = match &options.master {
-        Some(path) => object([("import", string(path.to_string_lossy()))]),
-        None => command(r#"{"primitive":{"kind":"uv_sphere","radius":0.5,"segments":32,"rings":16}}"#)?,
+    let mesh = match &options.master {
+        // A native mesh document.
+        Some(path) if path.extension().is_some_and(|e| e == "json") && path.is_file() => Mesh::load_file(path)?,
+        Some(path) => starting_mesh(&object([("import", string(path.to_string_lossy()))]))?,
+        None => starting_mesh(&command(r#"{"primitive":{"kind":"uv_sphere","radius":0.5,"segments":32,"rings":16}}"#)?)?,
     };
-    let mesh = starting_mesh(&spec)?;
     docs.open(NAME, mesh)?;
     exec(docs, &command(&format!(r#"[{{"command":"set_mesh_settings","max_faces":{}}},{{"command":"select","by":"none"}}]"#, options.max_faces))?)?;
+    if options.subdivide > 0 {
+        exec(docs, &command(&format!(r#"{{"command":"subdivide","levels":{}}}"#, options.subdivide))?)?;
+    }
     Ok(())
 }
 

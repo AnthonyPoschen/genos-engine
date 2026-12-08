@@ -140,7 +140,7 @@ impl Rig {
     /// The document clip `name` as a pose runtime clip: one linear rotation
     /// channel per track. The mesh kernel interpolates Euler angles and the
     /// runtime slerps quaternions; they agree at the keys and differ between
-    /// them on a large swing (6 mm on the soldier's `death`). So each track is
+    /// them on a large swing (6 mm on the humanoid `death` clip). So each track is
     /// sampled through the kernel's own interpolation at the 60 Hz sim rate and
     /// at every authored key, and the runtime slerps between those samples.
     ///
@@ -361,18 +361,18 @@ pub fn shared_clips_worn(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<St
 mod tests {
     use super::*;
 
-    fn soldier() -> Option<Mesh> {
-        let path = genos_scene_lib::repo_root().join("assets/meshes/soldier.json");
+    fn mannequin() -> Option<Mesh> {
+        let path = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
         let text = std::fs::read_to_string(path).ok()?;
         if text.starts_with("version https://git-lfs") {
             return None;
         }
         let mut mesh = Mesh::load_text(&text).ok()?;
-        // The soldier's clips live in its clip sets; the oracle samples clips it holds, so copy them in.
+        // The mannequin's clips live in its clip sets; the oracle samples clips it holds, so copy them in.
         let (shared, problems) = shared_clips(&mesh, &genos_scene_lib::repo_root());
         assert!(problems.is_empty(), "{problems:?}");
         for (_, clip) in shared {
-            mesh.set_clip(&clip.name, clip.duration, clip.tracks).expect("a shared clip fits the soldier's rig");
+            mesh.set_clip(&clip.name, clip.duration, clip.tracks).expect("a shared clip fits the mannequin's rig");
         }
         Some(mesh)
     }
@@ -403,9 +403,9 @@ mod tests {
     }
 
     #[test]
-    fn every_soldier_clip_matches_the_mesh_kernel_at_every_key() {
-        let Some(mesh) = soldier() else {
-            return; // A clone without the LFS bytes has no soldier to check.
+    fn every_mannequin_clip_matches_the_mesh_kernel_at_every_key() {
+        let Some(mesh) = mannequin() else {
+            return; // A clone without the LFS bytes has no mannequin to check.
         };
         let rig = Rig::from_mesh(&mesh).expect("rig");
         assert_eq!(rig.slot.len(), mesh.model.bones.len());
@@ -430,12 +430,12 @@ mod tests {
                 assert!(gap < 5e-4, "{}@{mid}: between keys a bone head is {gap} m from the mesh kernel's", clip.name);
             }
         }
-        assert!(checked > 50, "the soldier's clips have keys to check: {checked}");
+        assert!(checked > 50, "the mannequin's clips have keys to check: {checked}");
     }
 
     #[test]
     fn the_palette_skins_like_the_mesh_kernel() {
-        let Some(mesh) = soldier() else {
+        let Some(mesh) = mannequin() else {
             return;
         };
         let rig = Rig::from_mesh(&mesh).expect("rig");
