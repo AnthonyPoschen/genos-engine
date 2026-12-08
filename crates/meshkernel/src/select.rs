@@ -174,6 +174,21 @@ impl Mesh {
         out
     }
 
+    /// The edges of [`Mesh::all_edges`] with both ends in `vertices`,
+    /// without building every edge: a sculpt level has millions.
+    pub(crate) fn edges_among(&self, vertices: &BTreeSet<u64>) -> BTreeSet<[u64; 2]> {
+        let mut edges = BTreeSet::new();
+        for corners in self.model.faces.values() {
+            for (i, &a) in corners.iter().enumerate() {
+                let b = corners[(i + 1) % corners.len()];
+                if vertices.contains(&a) && vertices.contains(&b) {
+                    edges.insert(key(a, b));
+                }
+            }
+        }
+        edges
+    }
+
     pub(crate) fn edge_faces(&self) -> BTreeMap<[u64; 2], Vec<u64>> {
         let mut out: BTreeMap<[u64; 2], Vec<u64>> = BTreeMap::new();
         for (&id, corners) in &self.model.faces {
@@ -264,11 +279,7 @@ impl Mesh {
             .into_iter()
             .filter(|v| self.model.vertices.contains_key(v))
             .collect();
-        self.selection.edges = self
-            .all_edges()
-            .into_iter()
-            .filter(|e| vertices.contains(&e[0]) && vertices.contains(&e[1]))
-            .collect();
+        self.selection.edges = self.edges_among(&vertices);
         self.selection.faces = self
             .model
             .faces
@@ -391,11 +402,7 @@ impl Mesh {
             .filter(|(id, p)| keep(**id, **p))
             .map(|(id, _)| *id)
             .collect();
-        let edges = self
-            .all_edges()
-            .into_iter()
-            .filter(|e| vertices.contains(&e[0]) && vertices.contains(&e[1]))
-            .collect();
+        let edges = self.edges_among(&vertices);
         let faces = self
             .model
             .faces
@@ -430,11 +437,7 @@ impl Mesh {
             .copied()
             .filter(|v| dot(self.vertex_normal(*v)) >= cos - 1e-12)
             .collect();
-        let edges = self
-            .all_edges()
-            .into_iter()
-            .filter(|e| vertices.contains(&e[0]) && vertices.contains(&e[1]))
-            .collect();
+        let edges = self.edges_among(&vertices);
         let faces = self
             .model
             .faces
