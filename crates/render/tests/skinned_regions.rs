@@ -1,0 +1,153 @@
+#![cfg_attr(
+    test,
+    expect(
+        clippy::expect_used,
+        reason = "a test aborts when the window or the draw fails"
+    )
+)]
+
+//! A GPU-skinned mesh draws the wearer as the equipped slot options make it
+//! (`docs/systems/slot-hides-and-shapes.md`): a hidden region is a skipped
+//! triangle range and draws nothing; a slot shape's `morph` offsets go on
+//! the bind pose before DQS skinning and move the drawn vertices.
+//!
+//! ```text
+//! cargo test (on a Wayland compositor; lavapipe works) -p genos-render --test skinned_regions -- --nocapture
+//! ```
+
+use genos_render::{identity_pose, BoneDualQuat, Bounds, DebugView, DrawKind, Object, Renderer, ViewMode, World};
+use genos_scene::{Camera, Floor, Scene, Vec3};
+use genos_window::Window;
+
+/// A hung GPU wait fails the run instead of blocking it. Override with
+/// `GENOS_TEST_TIMEOUT_SECS`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test harness watchdog: reads its timeout and sleeps on its own thread"
+)]
+fn watchdog() {
+    static ARMED: std::sync::Once = std::sync::Once::new();
+    ARMED.call_once(|| {
+        let secs = std::env::var("GENOS_TEST_TIMEOUT_SECS").ok().and_then(|value| value.parse::<u64>().ok()).unwrap_or(300);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            eprintln!("skinned_regions: timed out after {secs}s (GPU wait hung)");
+            genos_window::exit(124);
+        });
+    });
+}
+
+fn scene() -> Scene {
+    let mut scene = Scene::from_lists(
+        Floor { position: Vec3::new(0.0, 0.0, 0.0), half_x: 8.0, half_z: 8.0, color: [0.0, 0.0, 0.0] },
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    scene.ceiling = None;
+    scene.sky = None;
+    scene
+}
+
+/// Two triangles of a quad facing +Z, from `low` to `high` in x and y.
+fn quad(low: [f32; 2], high: [f32; 2]) -> Vec<[f32; 3]> {
+    let [x0, y0] = low;
+    let [x1, y1] = high;
+    vec![[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]]
+}
+
+/// A skinned mesh of two quads on one bone: triangles 0 and 1 are the green
+/// "hand" on the left, triangles 2 and 3 the red "ear" on the right.
+fn world(hidden: Vec<[u32; 2]>, morph: Vec<[f32; 3]>) -> World {
+    let mut world = World::from_scene(scene());
+    let mut vertices = quad([-1.2, 1.2], [-0.2, 2.2]);
+    vertices.extend(quad([0.2, 1.2], [1.2, 2.2]));
+    let mut colors = vec![[0.0, 1.0, 0.0]; 6];
+    colors.extend(vec![[1.0, 0.0, 1.0]; 6]);
+    let count = vertices.len();
+    world.skins = vec![vec![BoneDualQuat::IDENTITY]];
+    world.objects.push(Object {
+        hidden: false,
+        affects_light: false,
+        bounds: Bounds { center: [0.0, 1.7, 0.0], half: [3.0, 3.0, 3.0] },
+        kind: DrawKind::SkinnedMesh {
+            vertices,
+            normals: Vec::new(),
+            texcoords: Vec::new(),
+            color: [1.0; 3],
+            colors,
+            joints: vec![[0; 4]; count],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; count],
+            pose: identity_pose(),
+            emission: [0.0; 3],
+            surface: None,
+            skin: 0,
+            morph,
+            hidden,
+        },
+    });
+    world
+}
+
+/// Pixels whose green channel is lit and whose other two are dark (the
+/// hand), and pixels lit in the two outer channels with dark green (the ear).
+/// Each split by the picture's middle row: (hand, ear top half, ear bottom half).
+fn count(pixels: &[u8], width: usize) -> (usize, usize, usize) {
+    let rows = pixels.len() / 4 / width.max(1);
+    let (mut hand, mut ear_top, mut ear_low) = (0, 0, 0);
+    for (i, p) in pixels.chunks(4).enumerate() {
+        let (a, g, b) = (p[0], p[1], p[2]);
+        if g > 60 && a < 30 && b < 30 {
+            hand += 1;
+        } else if a > 60 && b > 60 && g < 30 {
+            if i / width < rows / 2 {
+                ear_top += 1;
+            } else {
+                ear_low += 1;
+            }
+        }
+    }
+    (hand, ear_top, ear_low)
+}
+
+#[test]
+fn a_hidden_region_draws_nothing_and_a_slot_shape_moves_the_skinned_vertices() {
+    static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    watchdog();
+    let _guard = GPU.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut window = Window::open_proof(640, 360).expect("proof window");
+    let frame = window.pump();
+    let width = usize::try_from(frame.width).expect("width");
+    let (renderer, permit) = Renderer::open(window.display, window.surface, frame.width, frame.height).expect("renderer");
+    let mut owner = genos_window::Lifecycle::new(window, renderer, permit);
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    renderer.set_debug_view(DebugView { mode: ViewMode::Albedo, lamp: 0 });
+    let camera = Camera::new(0.0, 3.0, 0.0);
+    let mut draw = |world: &World| {
+        let mut pixels = Vec::new();
+        for _ in 0..3 {
+            let _ = window.pump();
+            pixels = renderer.draw(world, &camera, true).expect("draw").expect("readback");
+        }
+        count(&pixels, width)
+    };
+    let worn = draw(&world(Vec::new(), Vec::new()));
+    eprintln!("skinned_regions bare: hand {} ear top {} ear low {}", worn.0, worn.1, worn.2);
+    assert!(worn.0 > 1000 && worn.1 + worn.2 > 1000, "both quads draw: {worn:?}");
+    assert!(worn.1 > 100 && worn.2 > 100, "the ear straddles the middle row: {worn:?}");
+
+    let gloved = draw(&world(vec![[0, 2]], Vec::new()));
+    eprintln!("skinned_regions gloved: hand {} ear top {} ear low {}", gloved.0, gloved.1, gloved.2);
+    assert_eq!(gloved.0, 0, "the hidden hand draws nothing: {gloved:?}");
+    assert!((gloved.1 + gloved.2).abs_diff(worn.1 + worn.2) < 50, "the ear still draws: {gloved:?} vs {worn:?}");
+
+    // The ear's slot shape lifts it 0.8 m before skinning.
+    let mut morph = vec![[0.0; 3]; 6];
+    morph.extend(vec![[0.0, 0.8, 0.0]; 6]);
+    let tucked = draw(&world(Vec::new(), morph));
+    eprintln!("skinned_regions tucked: hand {} ear top {} ear low {}", tucked.0, tucked.1, tucked.2);
+    assert!(tucked.0.abs_diff(worn.0) < 50, "the hand has no offset and stays: {tucked:?} vs {worn:?}");
+    assert!(tucked.2 < worn.2 / 4, "the lifted ear leaves the lower half: {tucked:?} vs {worn:?}");
+    assert!(tucked.1 > worn.1, "and fills more of the upper half: {tucked:?} vs {worn:?}");
+}

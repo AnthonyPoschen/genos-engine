@@ -418,6 +418,7 @@ pub(crate) fn build_shape(world: &World, source: &ShapeSource) -> Vec<GpuVertex>
             }
             Some(DrawKind::SkinnedMesh {
                 vertices,
+                morph,
                 normals,
                 texcoords,
                 colors,
@@ -427,7 +428,7 @@ pub(crate) fn build_shape(world: &World, source: &ShapeSource) -> Vec<GpuVertex>
             }) => {
                 let pose = crate::world::identity_pose();
                 push_skinned_mesh(
-                    &mut verts, vertices, normals, texcoords, *shade, white, colors, joints,
+                    &mut verts, vertices, morph, normals, texcoords, *shade, white, colors, joints,
                     weights, &pose,
                 );
             }
@@ -816,6 +817,10 @@ fn pack_draw(
             } else {
                 4
             };
+            let morph: &[[f32; 3]] = match &object.kind {
+                DrawKind::SkinnedMesh { morph, .. } => morph,
+                _ => &[],
+            };
             let shade = world
                 .surfaces
                 .get(surface.unwrap_or(usize::MAX))
@@ -830,8 +835,9 @@ fn pack_draw(
                     uvs: texcoords,
                     colors,
                     shade,
+                    morph,
                 },
-                || shape_key_mesh(tag, vertices, texcoords, colors, shade),
+                || shape_key_mesh(tag, vertices, texcoords, colors, shade, morph),
             );
             // The shape's vertices carry the colours, so the draw does not tint them.
             let color = if colors.is_empty() { color } else { [1.0; 3] };
@@ -921,6 +927,7 @@ fn shape_key_mesh(
     uvs: &[[f32; 2]],
     colors: &[[f32; 3]],
     shade: f32,
+    morph: &[[f32; 3]],
 ) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -939,6 +946,11 @@ fn shape_key_mesh(
     }
     for color in colors {
         for value in color {
+            value.to_bits().hash(&mut hasher);
+        }
+    }
+    for offset in morph {
+        for value in offset {
             value.to_bits().hash(&mut hasher);
         }
     }
@@ -1440,6 +1452,7 @@ fn push_object(
         }
         DrawKind::SkinnedMesh {
             vertices,
+            morph,
             normals,
             texcoords,
             color,
@@ -1457,7 +1470,7 @@ fn push_object(
                 .then_some(1.2)
                 .unwrap_or(1.0);
             push_skinned_mesh(
-                out, vertices, normals, texcoords, shade, *color, colors, joints, weights, pose,
+                out, vertices, morph, normals, texcoords, shade, *color, colors, joints, weights, pose,
             );
         }
         DrawKind::Particles {
@@ -1689,6 +1702,7 @@ fn push_mesh(
 fn push_skinned_mesh(
     out: &mut Vec<GpuVertex>,
     vertices: &[[f32; 3]],
+    morph: &[[f32; 3]],
     normals: &[[f32; 3]],
     uvs: &[[f32; 2]],
     shade: f32,
@@ -1708,9 +1722,15 @@ fn push_skinned_mesh(
         if tri.len() < 3 {
             continue;
         }
-        let a = transform_pose(pose, tri[0]);
-        let b = transform_pose(pose, tri[1]);
-        let c = transform_pose(pose, tri[2]);
+        // Slot shapes go on the bind pose before the GPU skins it.
+        let worn = |k: usize| {
+            let p = tri[k];
+            let d = morph.get(index * 3 + k).copied().unwrap_or([0.0; 3]);
+            [p[0] + d[0], p[1] + d[1], p[2] + d[2]]
+        };
+        let a = transform_pose(pose, worn(0));
+        let b = transform_pose(pose, worn(1));
+        let c = transform_pose(pose, worn(2));
         let flat = normal_of(a, b, c);
         let corner = |k: usize| {
             let Some(n) = normals.get(index * 3 + k).copied() else {
@@ -2211,12 +2231,48 @@ fn push_f32(bytes: &mut Vec<u8>, value: f32) {
     bytes.extend_from_slice(&value.to_ne_bytes());
 }
 
+/// The vertex spans `(first, count)` of a resident shape at `offset` with
+/// `count` vertices that a draw records when the triangle ranges `hidden`
+/// (`[first, end)`, sorted or not, overlapping or not) are skipped.
+pub(crate) fn shown_spans(offset: u32, count: u32, hidden: &[[u32; 2]]) -> Vec<(u32, u32)> {
+    if hidden.is_empty() {
+        return vec![(offset, count)];
+    }
+    let mut cuts: Vec<[u32; 2]> = hidden
+        .iter()
+        .map(|[a, b]| [a.saturating_mul(3).min(count), b.saturating_mul(3).min(count)])
+        .filter(|[a, b]| a < b)
+        .collect();
+    cuts.sort_unstable();
+    let mut out = Vec::new();
+    let mut at = 0_u32;
+    for [a, b] in cuts {
+        if a > at {
+            out.push((offset + at, a - at));
+        }
+        at = at.max(b);
+    }
+    if at < count {
+        out.push((offset + at, count - at));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::world::World;
     use crate::FrameMemory;
     use genos_scene::{view_proj, Camera, Floor, Light, Scene, Shape, Solid, Vec3, Wall};
+
+    #[test]
+    fn hidden_triangle_ranges_split_the_draw_into_the_shown_spans() {
+        assert_eq!(shown_spans(30, 12, &[]), vec![(30, 12)]);
+        assert_eq!(shown_spans(30, 12, &[[1, 2]]), vec![(30, 3), (36, 6)], "triangle 1 is vertices 3..6");
+        assert_eq!(shown_spans(30, 12, &[[3, 4], [0, 2]]), vec![(36, 3)], "unsorted ranges");
+        assert_eq!(shown_spans(30, 12, &[[0, 2], [1, 3]]), vec![(39, 3)], "overlapping ranges");
+        assert!(shown_spans(30, 12, &[[0, 99]]).is_empty(), "all hidden draws nothing");
+    }
 
     #[test]
     fn packed_objects_name_their_vertex_ranges() {

@@ -210,6 +210,15 @@ pub enum DrawKind {
         surface: Option<usize>,
         /// Index into [`World::skins`] holding this instance's bone dual quaternions.
         skin: usize,
+        /// Bind-pose offsets, one per vertex, added before DQS skinning: the
+        /// equipped slot options' slot shapes (`docs/systems/slot-hides-and-shapes.md`).
+        /// Empty adds nothing. A change uploads the bind pose once; the
+        /// palette alone changes per frame.
+        morph: Vec<[f32; 3]>,
+        /// Triangle ranges `[first, end)` the draw skips: the regions the
+        /// equipped options hide. The bind pose stays resident; a change only
+        /// records the draw again.
+        hidden: Vec<[u32; 2]>,
     },
     Particles {
         points: Vec<[f32; 3]>,

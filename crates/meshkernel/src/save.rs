@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use genos_json::{array, encode, float, object, parse, string, Value};
-use genos_meshcheck::model::{Bone, CorrectiveShape, Influence, Object};
+use genos_meshcheck::model::{Bone, BoneDriver, CorrectiveShape, Driver, Influence, Object};
 
 use crate::group_mirror::{LiveMirror, Mirror};
 use crate::layers::Slot;
@@ -458,15 +458,20 @@ fn model_value(m: &genos_meshcheck::Model) -> Value {
             array(
                 m.correctives
                     .iter()
-                    .map(|c| {
-                        object([
+                    .map(|c| match &c.driver {
+                        Driver::Bone(d) => object([
                             ("name", string(c.name.clone())),
-                            ("bone", string(c.bone.clone())),
-                            ("axis", floats(&c.axis)),
-                            ("trigger_deg", float(c.trigger_deg)),
-                            ("falloff_deg", float(c.falloff_deg)),
+                            ("bone", string(d.bone.clone())),
+                            ("axis", floats(&d.axis)),
+                            ("trigger_deg", float(d.trigger_deg)),
+                            ("falloff_deg", float(d.falloff_deg)),
                             ("deltas", point_list(&c.deltas)),
-                        ])
+                        ]),
+                        Driver::Slots => object([
+                            ("name", string(c.name.clone())),
+                            ("driver", string("slots")),
+                            ("deltas", point_list(&c.deltas)),
+                        ]),
                     })
                     .collect(),
             ),
@@ -628,16 +633,17 @@ fn model_from(value: &Value, m: &mut genos_meshcheck::Model) -> Result<(), Strin
     }
     if value.get("correctives").is_some() {
         for c in list(value, "correctives")? {
-            m.correctives.push(CorrectiveShape {
-                name: text(c, "name")?,
-                bone: text(c, "bone")?,
-                axis: three(c.get("axis").ok_or("a corrective shape has an axis")?)?,
-                trigger_deg: number(c.get("trigger_deg").ok_or("a corrective shape has trigger_deg")?)?,
-                falloff_deg: c
-                    .get("falloff_deg")
-                    .map_or(Ok(0.0), number)?,
-                deltas: points(c, "deltas")?,
-            });
+            let driver = match c.get("driver").and_then(Value::as_str) {
+                Some("slots") => Driver::Slots,
+                None | Some("bone") => Driver::Bone(BoneDriver {
+                    bone: text(c, "bone")?,
+                    axis: three(c.get("axis").ok_or("a corrective shape has an axis")?)?,
+                    trigger_deg: number(c.get("trigger_deg").ok_or("a corrective shape has trigger_deg")?)?,
+                    falloff_deg: c.get("falloff_deg").map_or(Ok(0.0), number)?,
+                }),
+                Some(other) => return Err(format!("a corrective shape's driver is bone or slots, not {other}")),
+            };
+            m.correctives.push(CorrectiveShape { name: text(c, "name")?, driver, deltas: points(c, "deltas")? });
         }
     }
     Ok(())

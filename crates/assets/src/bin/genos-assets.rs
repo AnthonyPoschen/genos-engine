@@ -23,6 +23,8 @@ usage:
   genos-assets refs PATH [--used-by] [--depth N] [--weak] [--json]
       What PATH refers to, or with --used-by what refers to PATH. --depth N
       follows N steps (default 1). --weak adds paths found in script strings.
+      For a mesh document it also lists each slot option's hides (regions)
+      and shapes (slot shapes with weights).
   genos-assets check [PATH] [--fix] [--notes] [--json]
       The findings for PATH, or for the project. Exits 1 when there is an
       error. --notes adds notes. --fix writes moved paths into JSON referrers,
@@ -116,6 +118,17 @@ fn one(args: &Args) -> Result<&str, String> {
     }
 }
 
+/// For a mesh document, each slot option's hides and shapes, one line each.
+fn print_slot_effects(index: &Index, path: &str) {
+    let effects = index.slot_effects(path);
+    if !effects.is_empty() {
+        println!("slot options change the wearer:");
+        for effect in &effects {
+            println!("  {}", report::slot_effect_line(effect));
+        }
+    }
+}
+
 fn run() -> Result<ExitCode, String> {
     let Some(args) = parse()? else {
         println!("{HELP}");
@@ -140,6 +153,9 @@ fn run() -> Result<ExitCode, String> {
                 }
                 if found.is_empty() {
                     println!("  nothing");
+                }
+                if !args.has("--used-by") {
+                    print_slot_effects(&index, path);
                 }
             }
             Ok(ExitCode::SUCCESS)

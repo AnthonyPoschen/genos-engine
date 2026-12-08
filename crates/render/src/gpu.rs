@@ -1140,12 +1140,19 @@ impl Renderer {
                         extra: [*cutoff, *roughness, *metallic, f32::from_bits(*material_flags)],
                         ids: [object_id, 0, skin_base, skin_count],
                     });
-                    draws.push(DrawSpan {
-                        shapes: true,
-                        first: block.offset,
-                        count: block.count,
-                        instance,
-                    });
+                    // A skinned mesh's hidden regions are skipped triangle ranges.
+                    let hidden: &[[u32; 2]] = match obj.and_then(|o| world.objects.get(o)).map(|o| &o.kind) {
+                        Some(crate::world::DrawKind::SkinnedMesh { hidden, .. }) => hidden,
+                        _ => &[],
+                    };
+                    for (first, count) in pack::shown_spans(block.offset, block.count, hidden) {
+                        draws.push(DrawSpan {
+                            shapes: true,
+                            first,
+                            count,
+                            instance,
+                        });
+                    }
                 }
                 pack::PackedDraw::Dynamic(verts) => {
                     if verts.is_empty() {

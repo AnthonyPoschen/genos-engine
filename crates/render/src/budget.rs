@@ -23,6 +23,8 @@ pub(crate) struct MeshKeyInput<'a> {
     pub uvs: &'a [[f32; 2]],
     pub colors: &'a [[f32; 3]],
     pub shade: f32,
+    /// Bind-pose offsets of a skinned mesh (`DrawKind::SkinnedMesh::morph`), or empty.
+    pub morph: &'a [[f32; 3]],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,9 @@ struct MeshFingerprint {
     col_len: usize,
     shade_bits: u32,
     sample: [u32; 9],
+    morph_ptr: usize,
+    morph_len: usize,
+    morph_mid: [u32; 3],
 }
 
 impl MeshFingerprint {
@@ -45,8 +50,10 @@ impl MeshFingerprint {
         uvs: &[[f32; 2]],
         colors: &[[f32; 3]],
         shade: f32,
+        morph: &[[f32; 3]],
     ) -> Self {
         let len = positions.len();
+        let mid = morph.get(morph.len() / 2).copied().unwrap_or([0.0; 3]);
         let p0 = positions.first().copied().unwrap_or([0.0; 3]);
         let pm = positions.get(len / 2).copied().unwrap_or([0.0; 3]);
         let p1 = positions.last().copied().unwrap_or([0.0; 3]);
@@ -70,6 +77,9 @@ impl MeshFingerprint {
                 p1[1].to_bits(),
                 p1[2].to_bits(),
             ],
+            morph_ptr: morph.as_ptr().addr(),
+            morph_len: morph.len(),
+            morph_mid: mid.map(f32::to_bits),
         }
     }
 }
@@ -149,6 +159,7 @@ impl FrameMemory {
             input.uvs,
             input.colors,
             input.shade,
+            input.morph,
         );
         if let Some(&(cached_fp, key)) = self.mesh_keys.get(&input.object_index) {
             if cached_fp == fp {

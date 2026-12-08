@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use genos_meshcheck::model::CorrectiveShape;
+use genos_meshcheck::model::{BoneDriver, CorrectiveShape, Driver};
 
 use crate::skin::WeightMethod;
 
@@ -37,6 +37,11 @@ pub(super) fn run(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option
             ])
         }
         "add_corrective_shape" => add_corrective_shape_cmd(mesh, command)?,
+        "record_slot_shape" => record_slot_shape_cmd(mesh, command)?,
+        "correctives" => {
+            only(command, &["command"])?;
+            object([("correctives", correctives_json(mesh))])
+        }
         _ => return Ok(None),
     }))
 }
@@ -264,6 +269,7 @@ fn add_corrective_shape_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, S
         &[
             "command",
             "name",
+            "driver",
             "bone",
             "axis",
             "axis_index",
@@ -273,37 +279,71 @@ fn add_corrective_shape_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, S
         ],
     )?;
     let name = text(command, "name")?.to_owned();
-    let bone = text(command, "bone")?.to_owned();
-    let axis_val = command
-        .get("axis")
-        .or_else(|| command.get("axis_index"))
-        .ok_or("add_corrective_shape needs axis or axis_index")?;
-    let axis = parse_axis(axis_val)?;
-    let trigger_deg = command
-        .get("trigger_deg")
-        .and_then(Value::as_f64)
-        .ok_or("add_corrective_shape needs trigger_deg")?;
-    let falloff_deg = command
-        .get("falloff_deg")
-        .and_then(Value::as_f64)
-        .unwrap_or_else(|| trigger_deg.abs() * 0.5);
+    let driver = match command.get("driver").and_then(Value::as_str) {
+        Some("slots") => {
+            if let Some(extra) = ["bone", "axis", "axis_index", "trigger_deg", "falloff_deg"].into_iter().find(|k| command.get(k).is_some()) {
+                return Err(format!("a slot shape is driven by slot options; it takes no {extra}"));
+            }
+            Driver::Slots
+        }
+        None | Some("bone") => {
+            let bone = text(command, "bone")?.to_owned();
+            let axis_val = command
+                .get("axis")
+                .or_else(|| command.get("axis_index"))
+                .ok_or("add_corrective_shape needs axis or axis_index")?;
+            let axis = parse_axis(axis_val)?;
+            let trigger_deg = command
+                .get("trigger_deg")
+                .and_then(Value::as_f64)
+                .ok_or("add_corrective_shape needs trigger_deg")?;
+            let falloff_deg = command
+                .get("falloff_deg")
+                .and_then(Value::as_f64)
+                .unwrap_or_else(|| trigger_deg.abs() * 0.5);
+            Driver::Bone(BoneDriver { bone, axis, trigger_deg, falloff_deg })
+        }
+        Some(other) => return Err(format!("driver is bone or slots, not {other}")),
+    };
     let deltas = parse_deltas(
         command
             .get("deltas")
             .ok_or("add_corrective_shape needs deltas")?,
     )?;
     let vert_count = deltas.len();
-    mesh.add_corrective_shape(CorrectiveShape {
-        name: name.clone(),
-        bone,
-        axis,
-        trigger_deg,
-        falloff_deg,
-        deltas,
-    })?;
+    mesh.add_corrective_shape(CorrectiveShape { name: name.clone(), driver, deltas })?;
     Ok(object([
         ("name", string(name)),
         ("vertices", size(vert_count)),
         ("correctives", size(mesh.model.correctives.len())),
     ]))
+}
+
+fn record_slot_shape_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
+    only(command, &["command", "name", "base"])?;
+    let name = text(command, "name")?.to_owned();
+    let recorded = mesh.record_slot_shape(&name, text(command, "base")?)?;
+    Ok(object([
+        ("name", string(name)),
+        ("vertices", size(recorded.vertices)),
+        ("max_offset", float(recorded.max_offset)),
+        ("correctives", size(mesh.model.correctives.len())),
+    ]))
+}
+
+/// Every corrective shape: its name, driver and vertex count.
+fn correctives_json(mesh: &Mesh) -> Value {
+    array(
+        mesh.model
+            .correctives
+            .iter()
+            .map(|c| {
+                let driver = match &c.driver {
+                    Driver::Bone(d) => object([("kind", string("bone")), ("bone", string(d.bone.clone())), ("trigger_deg", float(d.trigger_deg))]),
+                    Driver::Slots => object([("kind", string("slots"))]),
+                };
+                object([("name", string(c.name.clone())), ("driver", driver), ("vertices", size(c.deltas.len()))])
+            })
+            .collect(),
+    )
 }
