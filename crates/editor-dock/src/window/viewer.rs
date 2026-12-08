@@ -146,6 +146,9 @@ pub(super) struct Viewer {
     pub hidden_slots: BTreeSet<String>,
     /// Per slot, the alternative the picture shows in place of the document's active one.
     pub wearing: BTreeMap<String, String>,
+    /// The rest positions with the shown options' slot shapes on: what the
+    /// picture skins from (`docs/systems/slot-hides-and-shapes.md`).
+    pub worn_rest: Vec<[f32; 3]>,
     /// The clip the picture is posed by, and where in it.
     pub clip: Option<String>,
     pub time: f32,
@@ -237,6 +240,7 @@ impl Viewer {
             snapshot,
             hidden_slots: BTreeSet::new(),
             wearing: BTreeMap::new(),
+            worn_rest: Vec::new(),
             clip: None,
             time: 0.0,
             playing: false,
@@ -545,7 +549,7 @@ impl Editor {
             doc: &viewer.doc,
             look: viewer.look,
             topology: viewer.topology,
-            rest_positions: &viewer.snapshot.positions,
+            rest_positions: &viewer.worn_rest,
             snapshot: &viewer.shown,
             camera: viewer.camera,
             solid: viewer.solid,

@@ -62,9 +62,20 @@ fn snapshot(name: &str) -> Result<MeshSnapshot, String> {
             SnapshotCheck { name: "topology".into(), ok: at >= 2, detail: "boundary loops".into() },
             SnapshotCheck { name: "skin".into(), ok: true, detail: "ok".into() },
         ],
-        // One slot, "cover", worn as "lid" (face 0) or "cap" (face 1 when it exists).
-        slots: vec![SnapshotSlot { name: "cover".into(), order: 1, options: vec!["lid".into(), "cap".into()], option_parts: vec![vec!["lid".into()], vec!["cap".into()]], optional: false, active: Some("lid".into()) }],
-        part_faces: [("lid".to_owned(), vec![0]), ("cap".to_owned(), if at >= 2 { vec![1] } else { Vec::new() })].into_iter().collect(),
+        // One slot, "cover", worn as "lid" (face 0), "cap" (face 1 when it exists), or
+        // "helmet": the cap, hiding the region "side" (face 2) and lifting vertex 0 by its shape "lift".
+        slots: vec![SnapshotSlot {
+            name: "cover".into(),
+            order: 1,
+            options: vec!["lid".into(), "cap".into(), "helmet".into()],
+            option_parts: vec![vec!["lid".into()], vec!["cap".into()], vec!["cap".into()]],
+            optional: false,
+            active: Some("lid".into()),
+            option_hides: vec![Vec::new(), Vec::new(), vec!["side".into()]],
+            option_shapes: vec![Vec::new(), Vec::new(), vec![("lift".into(), 1.0)]],
+        }],
+        part_faces: [("lid".to_owned(), vec![0]), ("cap".to_owned(), if at >= 2 { vec![1] } else { Vec::new() }), ("side".to_owned(), if at >= 2 { vec![2] } else { Vec::new() })].into_iter().collect(),
+        slot_shapes: [("lift".to_owned(), vec![(0, [0.0, 0.5, 0.0])])].into_iter().collect(),
         clips: vec![SnapshotClip { name: "rise".into(), duration: 2.0 }],
         // Checkpoint "one" is revision 1 and "two" revision 2; "old" was pruned.
         checkpoints: [("old", false), ("one", true), ("two", true)]
@@ -451,6 +462,31 @@ fn number_of(state: &genos_json::Value, key: &str) -> Option<f64> {
 fn click(editor: &mut Editor, at: [f32; 2], now_ms: u64) {
     frame(editor, at, true, now_ms);
     frame(editor, at, false, now_ms + 30);
+}
+
+#[test]
+fn wearing_an_option_hides_its_regions_and_puts_its_slot_shapes_on_the_rest_pose() {
+    let _turn = turn();
+    REVISION.store(2, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    let shown = |editor: &Editor| number_of(&viewer(editor), "shown_faces");
+    let rest_y = |editor: &Editor| editor.viewer_state().map(|s| s.rest_positions[0][1]);
+    assert_eq!(shown(&editor), Some(2.0), "the lid and the side");
+    assert_eq!(rest_y(&editor), Some(0.0));
+    editor.drive(r#"{"do":"viewer_view","wear":{"cover":"helmet"}}"#).expect("wear");
+    assert_eq!(shown(&editor), Some(1.0), "the helmet shows the cap and hides the side");
+    assert_eq!(rest_y(&editor), Some(0.5), "its shape lifts vertex 0 before skinning");
+    assert_eq!(editor.viewer_state().map(|s| s.snapshot.positions[0][1]), Some(0.5), "the picture draws the worn rest");
+    let slot = viewer(&editor).get("slots").and_then(genos_json::Value::as_array).and_then(|s| s.first()).cloned().expect("a slot");
+    let hides = slot.get("hides").and_then(genos_json::Value::as_array).map(|h| h.iter().filter_map(genos_json::Value::as_str).map(str::to_owned).collect::<Vec<_>>());
+    assert_eq!(hides, Some(vec!["side".to_owned()]));
+    assert_eq!(slot.get("shapes").and_then(|s| s.get("lift")).and_then(genos_json::Value::as_f64), Some(1.0));
+    editor.drive(r#"{"do":"viewer_view","hide_slots":["cover"]}"#).expect("hide");
+    assert_eq!(rest_y(&editor), Some(0.0), "a hidden slot drives no shape");
+    editor.drive(r#"{"do":"viewer_view","wear":{"cover":"cap"}}"#).expect("wear");
+    assert_eq!(shown(&editor), Some(2.0), "the cap hides nothing");
+    assert_eq!(rest_y(&editor), Some(0.0));
 }
 
 #[test]

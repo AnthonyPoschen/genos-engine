@@ -188,7 +188,7 @@ fn add(snapshot: &mut MeshSnapshot, model: &Model, seams: &[[u64; 2]]) -> BTreeM
         snapshot.weights.push(None);
         snapshot.skin_influences.push(([0; 4], [0.0; 4]));
     }
-    if !model.correctives.is_empty() {
+    if model.has_bone_correctives() {
         snapshot.has_correctives = true;
     }
     for (face_id, corners) in &model.faces {
@@ -285,7 +285,13 @@ fn dress(
     let mut slots: Vec<&genos_meshkernel::layers::Slot> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     for slot in slots {
-        for part in &slot.all_parts() {
+        let mut regions = slot.all_parts();
+        for region in slot.options.iter().flat_map(|o| o.hides.iter()) {
+            if !regions.contains(region) {
+                regions.push(region.clone());
+            }
+        }
+        for part in &regions {
             let Ok(held) = mesh.part_vertices(part, true) else { continue };
             let inside: Vec<u32> = faces
                 .iter()
@@ -301,7 +307,15 @@ fn dress(
             option_parts: slot.options.iter().map(|o| o.parts().to_vec()).collect(),
             optional: slot.optional,
             active: slot.active.clone(),
+            option_hides: slot.options.iter().map(|o| o.hides.clone()).collect(),
+            option_shapes: slot.options.iter().map(|o| o.shapes.iter().map(|(s, w)| (s.clone(), narrow_one(*w))).collect()).collect(),
         });
+    }
+    // A native document is the only model in its snapshot: vertex `i` in id order is position `i`.
+    let at: BTreeMap<u64, u32> = mesh.model.vertices.keys().enumerate().map(|(i, id)| (*id, index(i))).collect();
+    for shape in mesh.model.correctives.iter().filter(|c| c.is_slot_shape()) {
+        let offsets = shape.deltas.iter().filter_map(|(id, d)| at.get(id).map(|i| (*i, narrow(*d)))).collect();
+        snapshot.slot_shapes.insert(shape.name.clone(), offsets);
     }
     snapshot.clips = mesh
         .clips()
@@ -737,7 +751,7 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
     if clip == ANIMATOR_CLIP || !mesh.clips().iter().any(|c| c.name == clip) {
         return shared_pose(name, store.revision(name)?, mesh, clip, time);
     }
-    if mesh.model.correctives.is_empty() && !mesh.model.bones.is_empty() {
+    if !mesh.model.has_bone_correctives() && !mesh.model.bones.is_empty() {
         let palette = mesh.sample_clip_palette(clip, f64::from(time), true)?;
         let bone_dual_quats = palette
             .dual_quats
@@ -761,7 +775,7 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
             .collect();
         return Ok(SnapshotPose { positions: Vec::new(), bones, bone_dual_quats });
     }
-    let posed = mesh.sample_clip(clip, f64::from(time), true)?;
+    let posed = mesh.sample_clip_worn(clip, f64::from(time), true, &crate::held::wearing(name))?;
     let positions = mesh.model.vertices.iter().map(|(id, rest)| narrow(posed.vertices.get(id).copied().unwrap_or(*rest))).collect();
     let bones = mesh
         .model
@@ -1265,6 +1279,36 @@ mod tests {
         assert!(view_names().iter().all(|n| n != "missing"), "a file that does not load leaves nothing open");
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_native_snapshot_carries_each_options_hides_and_shapes_and_the_slot_shape_offsets() {
+        let name = "snapshot-hides";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{"primitive":{{"kind":"cuboid","size":[1,1,1]}}}}}}"#)).expect("open");
+        let run = |command: &str| ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{command}}}"#)).expect(command);
+        let read = run(r#"{"command":"read"}"#);
+        let Some(Value::Object(vertices)) = read.get("reply").and_then(|r| r.get("vertices")) else { panic!("read lists vertices") };
+        let top: Vec<String> = vertices
+            .iter()
+            .filter(|(_, at)| at.as_array().and_then(|p| p.get(1)).and_then(Value::as_f64).is_some_and(|y| y > 0.0))
+            .map(|(id, _)| id.clone())
+            .collect();
+        run(&format!(r#"{{"command":"add_part","name":"top","vertices":[{}]}}"#, top.join(",")));
+        run(&format!(r#"{{"command":"add_corrective_shape","name":"lift","driver":"slots","deltas":{{"{}":[0,0.25,0]}}}}"#, top[0]));
+        run(r#"{"command":"set_slot","name":"hat","order":2,"optional":true,"default":"cap","options":[{"name":"cap","parts":[],"hides":["top"],"shapes":{"lift":1}}]}"#);
+        let snapshot = view_snapshot(name).expect("snapshot");
+        assert!(!snapshot.has_correctives, "a slot shape needs no CPU pose");
+        let slot = snapshot.slots.first().expect("a slot");
+        assert_eq!(slot.hides_of("cap"), ["top".to_owned()]);
+        assert_eq!(slot.shapes_of("cap"), [("lift".to_owned(), 1.0)]);
+        assert_eq!(snapshot.part_faces.get("top").map(Vec::len), Some(1), "the hidden region's faces");
+        let offsets = snapshot.slot_shapes.get("lift").expect("the shape's offsets");
+        assert_eq!(offsets.len(), 1);
+        let worn = snapshot.worn_positions(&BTreeMap::from([("lift".to_owned(), 1.0)]));
+        let at = usize::try_from(offsets[0].0).expect("index");
+        assert!((worn[at][1] - snapshot.positions[at][1] - 0.25).abs() < 1e-6);
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
     }
 
     #[test]

@@ -87,9 +87,11 @@ const LONGEST_STEP: f32 = 0.1;
 
 impl Viewer {
     /// Draw again from the snapshot: hide the faces of hidden slots and of
-    /// options not shown, and pose by the clip.
+    /// options not shown, hide the regions the shown options hide, put their
+    /// slot shapes on the rest pose, and pose by the clip.
     pub(super) fn reshow(&mut self) {
         let mut hidden = std::collections::BTreeSet::new();
+        let mut weights: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
         for slot in &self.snapshot.slots {
             let wearing = self.wearing.get(&slot.name).filter(|option| slot.options.contains(option)).or(slot.active.as_ref());
             let slot_off = self.hidden_slots.contains(&slot.name);
@@ -99,10 +101,23 @@ impl Viewer {
                     hidden.extend(self.snapshot.part_faces.get(part).into_iter().flatten().copied());
                 }
             }
+            let Some(option) = wearing.filter(|_| !slot_off) else { continue };
+            for region in slot.hides_of(option) {
+                hidden.extend(self.snapshot.part_faces.get(region).into_iter().flatten().copied());
+            }
+            for (shape, w) in slot.shapes_of(option) {
+                let total = weights.entry(shape.clone()).or_insert(0.0);
+                *total = (*total + w).min(1.0);
+            }
         }
+        self.worn_rest = self.snapshot.worn_positions(&weights);
         let keep = |at: usize| u32::try_from(at).is_ok_and(|at| !hidden.contains(&at));
         let pose = self.clip.as_ref().and(self.pose.as_ref());
         self.shown = self.snapshot.shown(keep, pose);
+        // A CPU pose from the program already has the worn shapes on; otherwise draw the worn rest.
+        if pose.is_none_or(|p| p.positions.len() != self.snapshot.positions.len()) {
+            self.shown.positions.clone_from(&self.worn_rest);
+        }
         self.edges = self.shown.edges();
         self.topology += 1;
         self.look += 1;
@@ -128,7 +143,7 @@ impl Viewer {
             }
         } else {
             self.shown.bone_dual_quats.clear();
-            self.shown.positions.clone_from(&self.snapshot.positions);
+            self.shown.positions.clone_from(&self.worn_rest);
             self.shown.bones.clone_from(&self.snapshot.bones);
         }
         self.look += 1;
@@ -144,7 +159,7 @@ impl Viewer {
             return;
         }
         MeshSnapshot::skin_positions_cpu(
-            &self.snapshot.positions,
+            &self.worn_rest,
             &self.snapshot.skin_influences,
             &self.shown.bone_dual_quats,
             &mut self.shown.positions,
@@ -431,6 +446,8 @@ impl Editor {
                 .slots
                 .iter()
                 .map(|slot| {
+                    let wearing = viewer.wearing_of(&slot.name);
+                    let worn = wearing.as_deref().filter(|_| !viewer.hidden_slots.contains(&slot.name));
                     object([
                         ("name", string(slot.name.clone())),
                         ("options", array(slot.options.iter().cloned().map(string).collect())),
@@ -438,6 +455,8 @@ impl Editor {
                         ("active", slot.active.clone().map_or(Value::Null, string)),
                         ("wearing", viewer.wearing_of(&slot.name).map_or(Value::Null, string)),
                         ("shown", flag(!viewer.hidden_slots.contains(&slot.name))),
+                        ("hides", array(worn.map_or(&[][..], |o| slot.hides_of(o)).iter().cloned().map(string).collect())),
+                        ("shapes", Value::Object(worn.map_or(&[][..], |o| slot.shapes_of(o)).iter().map(|(s, w)| (s.clone(), genos_json::float(f64::from(*w)))).collect())),
                     ])
                 })
                 .collect(),

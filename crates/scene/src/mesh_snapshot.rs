@@ -155,7 +155,7 @@ fn linear(byte: u8) -> f32 {
 }
 
 /// One slot: its options, the parts each shows, and the one the document wears.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SnapshotSlot {
     pub name: String,
     /// Inside to outside.
@@ -167,6 +167,10 @@ pub struct SnapshotSlot {
     pub option_parts: Vec<Vec<String>>,
     pub optional: bool,
     pub active: Option<String>,
+    /// The regions (parts of this document) each option hides, beside `options`.
+    pub option_hides: Vec<Vec<String>>,
+    /// The slot shapes each option drives, with their weights, beside `options`.
+    pub option_shapes: Vec<Vec<(String, f32)>>,
 }
 
 impl SnapshotSlot {
@@ -174,6 +178,18 @@ impl SnapshotSlot {
     #[must_use]
     pub fn parts_of(&self, name: &str) -> &[String] {
         self.options.iter().position(|o| o == name).and_then(|i| self.option_parts.get(i)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The regions option `name` hides.
+    #[must_use]
+    pub fn hides_of(&self, name: &str) -> &[String] {
+        self.options.iter().position(|o| o == name).and_then(|i| self.option_hides.get(i)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The slot shapes option `name` drives, with their weights.
+    #[must_use]
+    pub fn shapes_of(&self, name: &str) -> &[(String, f32)] {
+        self.options.iter().position(|o| o == name).and_then(|i| self.option_shapes.get(i)).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -247,8 +263,10 @@ pub struct MeshSnapshot {
     pub metallic_map: Option<std::sync::Arc<SnapshotTexture>>,
     /// Clothing slots, inside to outside.
     pub slots: Vec<SnapshotSlot>,
-    /// The faces (indices into `faces`) of each part a slot can show.
+    /// The faces (indices into `faces`) of each part a slot can show or hide.
     pub part_faces: std::collections::BTreeMap<String, Vec<u32>>,
+    /// Each slot shape: its offsets as (index into `positions`, offset).
+    pub slot_shapes: std::collections::BTreeMap<String, Vec<(u32, [f32; 3])>>,
     pub clips: Vec<SnapshotClip>,
     pub checkpoints: Vec<SnapshotCheckpoint>,
 }
@@ -278,6 +296,27 @@ impl MeshSnapshot {
         let span = [high[0] - low[0], high[1] - low[1], high[2] - low[2]];
         let half = (span[0] * span[0] + span[1] * span[1] + span[2] * span[2]).sqrt() * 0.5;
         (centre, half.max(1.0e-3))
+    }
+
+    /// `positions` with the slot shapes at `weights` on (each clamped to
+    /// 0..=1): the rest pose a worn option skins from.
+    #[must_use]
+    pub fn worn_positions(&self, weights: &std::collections::BTreeMap<String, f32>) -> Vec<[f32; 3]> {
+        let mut out = self.positions.clone();
+        for (name, weight) in weights {
+            let w = weight.clamp(0.0, 1.0);
+            if w <= 0.0 {
+                continue;
+            }
+            for (at, delta) in self.slot_shapes.get(name).map_or(&[][..], Vec::as_slice) {
+                if let Some(p) = usize::try_from(*at).ok().and_then(|i| out.get_mut(i)) {
+                    for (c, d) in p.iter_mut().zip(delta) {
+                        *c += w * d;
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The same document showing only the faces `keep` accepts, with their
