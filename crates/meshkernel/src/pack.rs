@@ -210,11 +210,11 @@ impl Mesh {
                         continue;
                     }
                     for i in 1..pts.len().saturating_sub(1) {
-                        let (a, b) = (crate::vec3::sub(pts[i], pts[0]), crate::vec3::sub(pts[i + 1], pts[0]));
-                        let c = crate::vec3::cross(a, b);
-                        surface += 0.5 * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
-                        let (p, q) = ([tex[i][0] - tex[0][0], tex[i][1] - tex[0][1]], [tex[i + 1][0] - tex[0][0], tex[i + 1][1] - tex[0][1]]);
-                        uv += 0.5 * (p[0] * q[1] - p[1] * q[0]).abs();
+                        let (edge_a, edge_b) = (crate::vec3::sub(pts[i], pts[0]), crate::vec3::sub(pts[i + 1], pts[0]));
+                        let normal = crate::vec3::cross(edge_a, edge_b);
+                        surface += 0.5 * (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+                        let (uv_a, uv_b) = ([tex[i][0] - tex[0][0], tex[i][1] - tex[0][1]], [tex[i + 1][0] - tex[0][0], tex[i + 1][1] - tex[0][1]]);
+                        uv += 0.5 * (uv_a[0] * uv_b[1] - uv_a[1] * uv_b[0]).abs();
                     }
                 }
                 (surface > 0.0 && uv > 0.0).then(|| uv / surface)

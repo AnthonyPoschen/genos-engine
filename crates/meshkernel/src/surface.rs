@@ -60,7 +60,7 @@ impl Mesh {
         let ids: Vec<u64> = if faces.is_empty() { self.model.faces.keys().copied().collect() } else { faces.to_vec() };
         let mut made: BTreeMap<u64, BTreeMap<u64, [f64; 2]>> = BTreeMap::new();
         // The side of the box each face takes: its axis, and whether its UVs were mirrored.
-        let mut side: BTreeMap<u64, (usize, bool)> = BTreeMap::new();
+        let mut facing: BTreeMap<u64, (usize, bool)> = BTreeMap::new();
         for &id in &ids {
             let corners = self.face(id)?.clone();
             let points = self.corner_points(&corners)?;
@@ -76,7 +76,7 @@ impl Mesh {
                     pair[0] = -pair[0];
                 }
             }
-            side.insert(id, (axis, flipped));
+            facing.insert(id, (axis, flipped));
             made.insert(id, corners.into_iter().zip(uv).collect());
         }
         if matches!(projection, Projection::Box) {
@@ -93,7 +93,7 @@ impl Mesh {
             }
             for (edge, sharing) in across {
                 if let [f, g] = sharing[..] {
-                    if side.get(&f) != side.get(&g) {
+                    if facing.get(&f) != facing.get(&g) {
                         self.seams.insert([edge.0, edge.1]);
                     }
                 }

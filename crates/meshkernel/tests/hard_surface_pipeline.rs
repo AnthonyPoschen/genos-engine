@@ -31,7 +31,7 @@ fn a_crease_angle_subdivision_keeps_the_corners_and_a_plain_one_rounds_them() {
     let mut sharp = blocks();
     let before = bounds(&mut sharp);
     let reply = run(&mut sharp, r#"{"command":"subdivide","levels":2,"crease_angle":30}"#);
-    assert_eq!(reply.get("check").and_then(|c| c.get("failures")).and_then(Value::as_array).map(|f| f.len()), Some(0), "{reply:?}");
+    assert_eq!(reply.get("check").and_then(|c| c.get("failures")).and_then(Value::as_array).map(<[Value]>::len), Some(0), "{reply:?}");
     let after = bounds(&mut sharp);
     for (a, b) in before.iter().zip(&after) {
         assert!((a - b).abs() < 1e-9, "a creased block keeps its box: {before:?} {after:?}");

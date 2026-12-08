@@ -79,7 +79,7 @@ fn every_library_recipe_parses_and_only_the_metals_are_metal() {
             metals.push(name.as_str());
         }
     }
-    assert_eq!(metals, ["test_metal"]);
+    assert_eq!(metals, ["anodized_aluminium", "brass"]);
 }
 
 const LAYERED: &str = r#"{
