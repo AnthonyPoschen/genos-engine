@@ -169,7 +169,9 @@ fn a_sleeve_clear_of_the_vest_at_rest_may_lie_against_it_in_a_clip() {
     assert!(mesh.set_clip("arms_down", 1.0, vec![Track { bone: "arm".into(), keys }]).is_ok());
     let down = mesh.sample_clip("arms_down", 1.0, false).unwrap_or_default();
     let unrestricted = mesh.penetration("shirt", "vest", 0.5, &down.vertices).unwrap_or_default();
-    assert_ne!(unrestricted.vertices, Vec::<u64>::new(), "the reach rule alone calls the sleeve's far side through the vest");
+    // The sleeve's far side looks back through the sleeve itself at the vest:
+    // its own near side lies between, so even the unrestricted check clears it.
+    assert_eq!(unrestricted.vertices, Vec::<u64>::new(), "the sleeve's own near side is between its far side and the vest");
     let reports = mesh.layer_check_posed(0.5, Poses::All).unwrap_or_default();
     assert_eq!(reports[0].rest.vertices.len(), 0);
     assert_eq!(reports[0].poses, 2, "the clip's two keys (a root bone gets no stress poses)");
@@ -287,4 +289,37 @@ fn a_check_by_clips_reads_the_clips_of_the_clip_sets_the_document_opts_in_to() {
     assert_eq!(reply.get("poses").and_then(genos_json::Value::as_u64), Some(1), "the clip set's one key: {reply:?}");
     assert_eq!(reply.get("ok").and_then(genos_json::Value::as_bool), Some(false), "the turned shirt comes through the vest: {reply:?}");
     assert!(mesh.clips().is_empty(), "the check does not copy the clips into the document");
+}
+
+/// An eye cube of side 0.024 behind a wide lens slab 8 mm in front of it.
+fn eye_behind_lens() -> Mesh {
+    let mut mesh = primitives::cuboid([0.024, 0.024, 0.024]).unwrap_or_default();
+    let eye: Vec<u64> = mesh.model.vertices.keys().copied().collect();
+    let mut lens = primitives::cuboid([0.2, 0.2, 0.002]).unwrap_or_default();
+    for p in lens.model.vertices.values_mut() {
+        p[2] += 0.02;
+    }
+    let added = mesh.append(&lens);
+    assert!(mesh.add_part("eye", None, &eye, &[]).is_ok());
+    assert!(mesh.add_part("lens", None, &added.added_vertices, &[]).is_ok());
+    let slot = |name: &str, order: u32, part: &str| Slot {
+        name: name.into(),
+        order,
+        optional: false,
+        options: vec![genos_meshkernel::layers::SlotOption::part(part)],
+        active: Some(part.into()),
+    };
+    assert!(mesh.set_slot(slot("body", 0, "eye")).is_ok());
+    assert!(mesh.set_slot(slot("eyewear", 11, "lens")).is_ok());
+    mesh
+}
+
+#[test]
+fn the_back_of_an_eye_is_not_through_the_lens_in_front_of_it() {
+    // The back corners look backward through the eye itself to the lens: the
+    // eye's own front lies between them, so they are not through it.
+    let mesh = eye_behind_lens();
+    let found = mesh.layer_check(0.1).unwrap_or_default();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].vertices.is_empty(), "reported {:?}", found[0].vertices);
 }

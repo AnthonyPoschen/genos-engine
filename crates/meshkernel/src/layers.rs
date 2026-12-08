@@ -7,7 +7,9 @@
 //!
 //! Coverage is partial by design: an inner vertex only counts against an
 //! outer layer when that layer is within `reach` of it along its normal, so a
-//! shirt may show around a vest without being reported.
+//! shirt may show around a vest without being reported. Nor does it count
+//! when a surface of the inner part lies between the vertex and the outer
+//! layer behind it (the back of an eye behind a lens).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +19,10 @@ use genos_json::{array, bool as json_bool, int, object, string, Value};
 use crate::bvh::{triangles_from_faces, TriBvh};
 use crate::vec3::{add, scale, V3};
 use crate::Mesh;
+
+/// How far along the ray the own-surface test starts, past the faces that
+/// meet at the vertex (a folded quad's other triangle can lie a hair below it).
+const SELF_SKIP: f64 = 1e-4;
 
 /// What an option shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -366,13 +372,29 @@ impl Mesh {
         let mut penetrating = BTreeSet::new();
         let mut covered = BTreeSet::new();
         let mut max_depth = 0.0_f64;
+        // Built on the first candidate only: most pairs have none.
+        let mut inner_bvh: Option<TriBvh> = None;
         for (v, n) in &normals {
             let Some(&p) = positions.get(v) else { continue };
             let ahead = outer_bvh.ray_hit(p, *n, ray_limit).map_or(f64::INFINITY, |h| h.t);
             let behind = outer_bvh
                 .ray_hit(p, scale(*n, -1.0), ray_limit)
                 .map_or(f64::INFINITY, |h| h.t);
-            if behind <= reach && behind < ahead {
+            let mut through = behind <= reach && behind < ahead;
+            if through {
+                // The outer layer behind a vertex is only through it when no
+                // surface of the inner part lies between them: the back of an
+                // eye looks through the eye's own front at the lens, a hand
+                // through its own palm at the hip it hangs beside.
+                if inner_bvh.is_none() {
+                    inner_bvh = Some(self.outer_bvh(inner, positions)?);
+                }
+                let back = scale(*n, -1.0);
+                let start = add(p, scale(back, SELF_SKIP));
+                let own = inner_bvh.as_ref().and_then(|b| b.ray_hit(start, back, behind - 2.0 * SELF_SKIP));
+                through = own.is_none();
+            }
+            if through {
                 vertices.push(*v);
                 penetrating.insert(*v);
                 max_depth = max_depth.max(behind);
