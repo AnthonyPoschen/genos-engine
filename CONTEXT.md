@@ -340,6 +340,18 @@ _Avoid_: Animation, move
 A named place on a mesh with one or more options. One option is active. An optional slot can have none. A material slot in `genos-meshasset` is a different thing: a material binding.
 _Avoid_: Socket, attachment point
 
+**Region**:
+A part of a wearer's mesh that a slot hide names, as a set of faces: the faces whose corners are all in the part or its children. The reference-work regions of a mesh document are a different thing.
+_Avoid_: Face group, mask, zone
+
+**Slot hide**:
+The regions a slot option hides while it is equipped. Boots hide the feet. The hidden faces are not drawn and are not checked.
+_Avoid_: Cull, mask
+
+**Slot shape**:
+A corrective shape driven by equipped slot options, not by a bone angle. An option names the shape and a weight. Its offsets go on the rest positions before skinning, for example `ear_tuck` under a helmet.
+_Avoid_: Morph target, blendshape (for this driver)
+
 **Socket**:
 A named frame on a mesh document: a position and a rotation in the rest pose, on a bone or in the document's own frame. A character's `weapon` socket holds a weapon. A weapon's `grip_r` socket goes to it, and the weapon's `foregrip_l` socket is an IK target for the other hand.
 _Avoid_: Slot, attachment point, port
