@@ -1,10 +1,11 @@
 //! Hard-surface tools: lathe and prism primitives, part materials, imports
-//! placed at a socket, and hard-edged renders.
+//! placed at a socket, hard-edged renders, and the M4 rifle's attachment slots.
 
 mod common;
 
 use genos_json::{parse, Value};
 use genos_meshkernel::document::{starting_mesh, Documents};
+use genos_meshkernel::layers::Target;
 use genos_meshkernel::Mesh;
 
 fn json(text: &str) -> Value {
@@ -134,4 +135,33 @@ fn a_hard_edged_render_splits_corners_and_keeps_curves_smooth() {
     assert!(drawn.is_ok_and(|r| r.get("backfacing").and_then(Value::as_u64) == Some(0)), "the split copy still faces out");
     assert!(run(&mut docs, "cube", r#"{"command":"render_view","size":16,"hard_edges":200}"#).is_err(), "an angle past 180 is refused");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The rifle's slots: every option of every slot is an attachment document
+/// that loads, and the rifle has a socket for each slot. Skips a clone
+/// without the Git LFS bytes.
+#[test]
+fn every_rifle_slot_option_is_an_attachment_with_a_socket() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let rifle_path = root.join("assets/meshes/m4_rifle.json");
+    if std::fs::read_to_string(&rifle_path).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+        return;
+    }
+    let rifle = Mesh::load_file(&rifle_path).unwrap_or_default();
+    let names: Vec<&str> = rifle.slots.keys().map(String::as_str).collect();
+    assert_eq!(names, ["foregrip", "magazine", "muzzle", "optic", "rail_side"]);
+    for slot in rifle.slots.values() {
+        assert!(rifle.links.sockets.iter().any(|s| s.name == slot.name), "slot {} has no socket", slot.name);
+        assert!(slot.active.is_some(), "slot {} has a default", slot.name);
+        for option in &slot.options {
+            let Target::Mesh(r) = &option.target else {
+                assert!(matches!(option.target, Target::Mesh(_)), "{}/{} is not a mesh", slot.name, option.name);
+                continue;
+            };
+            let attachment = Mesh::load_file(&root.join(&r.path));
+            assert!(attachment.as_ref().is_ok_and(|m| !m.model.faces.is_empty()), "{}/{}: {}", slot.name, option.name, r.path);
+            let materials = attachment.is_ok_and(|m| m.parts.keys().all(|p| m.part_material(p).is_some()));
+            assert!(materials, "{}/{}: every part names a material", slot.name, option.name);
+        }
+    }
 }
