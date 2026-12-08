@@ -767,6 +767,8 @@ fn empty_studio_world() -> World {
     lighting.ambient.color = STUDIO_AMBIENT_SKY;
     lighting.ambient.ground = STUDIO_AMBIENT_GROUND;
     lighting.ambient.intensity = STUDIO_AMBIENT_INTENSITY;
+    // Metals reflect the sky and ground halves of the hemisphere fill.
+    lighting.ambient.specular = true;
     scene.lighting = lighting;
     let mut hdr = HdrSettings::for_preset(LightingPreset::High);
     hdr.display = DisplayTransform::Agx;

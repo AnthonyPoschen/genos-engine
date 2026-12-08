@@ -392,6 +392,7 @@ pub fn lighting_knobs(lighting: &LightingSettings) -> Vec<Knob> {
             ambient_index(lighting.ambient.mode),
             &["off", "constant", "hemisphere", "day", "curve"],
         ),
+        Knob::switch("lighting_ambient_specular", "Ambient specular", lighting.ambient.specular),
     ]
 }
 
@@ -541,6 +542,7 @@ pub fn apply_lighting_knob(
         "lighting_compose_reuse" => ("compose_reuse", on_off(v)),
         "lighting_sky" => ("sky", on_off(v)),
         "lighting_emissive" => ("emissive", on_off(v)),
+        "lighting_ambient_specular" => ("ambient_specular", on_off(v)),
         "lighting_cone_cascades" => ("cone_cascades", on_off(v)),
         "lighting_cone_direct_lamps" => ("cone_cascades.direct_lamps", on_off(v)),
         "lighting_cone_sun" => ("cone_cascades.sun", on_off(v)),
@@ -825,6 +827,7 @@ mod tests {
         "lighting_emissive",
         "lighting_full_effort",
         "lighting_ambient",
+        "lighting_ambient_specular",
     ];
 
     #[test]

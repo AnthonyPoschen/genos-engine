@@ -129,6 +129,9 @@ const CTRL_DENOISE_ITERS_SHIFT: u32 = 16;
 const CTRL_DENOISE_SCREEN: u32 = 1 << 19;
 /// Direct pixels use the GGX lobe. Bit 21. Off keeps Lambert on irradiance.
 const CTRL_DIRECT_SPECULAR: u32 = 1 << 21;
+/// Bit of the ctrl block's ambient mode word: ambient specular is on
+/// (`AMBIENT_SPECULAR_BIT` in `lighting_direct.comp`).
+const AMBIENT_SPECULAR: u32 = 1 << 8;
 /// Skip later wavelet iterations on stable texels. Bit 20. Off unless the
 /// experimental knob is on.
 const CTRL_DENOISE_ADAPTIVE: u32 = 1 << 20;
@@ -329,11 +332,15 @@ pub(crate) fn pack_lighting_ctrl(
     if mode == AmbientMode::Hemisphere {
         bits |= CTRL_HEMISPHERE;
     }
-    let ambient_mode = match mode {
+    let mut ambient_mode = match mode {
         AmbientMode::Off => 0,
         AmbientMode::Constant | AmbientMode::Day | AmbientMode::Curve => 1,
         AmbientMode::Hemisphere => 2,
     };
+    // The bits word is full. The mode word holds the ambient specular switch.
+    if settings.ambient.specular && settings.direct.specular {
+        ambient_mode |= AMBIENT_SPECULAR;
+    }
     let ctrl = Ctrl {
         bits,
         max_lights: settings.direct.max_lights,

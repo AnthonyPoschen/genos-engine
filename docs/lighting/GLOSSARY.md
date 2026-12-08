@@ -42,6 +42,9 @@ Role: LIGHTS · Literature: GIBS treats it as a shadow-ray light · More detail:
 **Ambient fill**: a flat light used only when GI is off (constant/hemisphere/day/curve). It is not GI.
 Role: OUT · Literature: — (classic ambient term) · More detail: `AmbientMode`
 
+**Ambient specular** (`ambient_specular`, off in every preset; needs `direct_specular`): the metal share of a pixel's light from the ambient fill, read along its mirror direction (the hemisphere's sky colour above the horizon, its ground colour below, the blend wider as roughness grows) and weighted by the split-sum environment term. A dielectric keeps its Lambert fill. The mesh viewer turns it on so a metal shows its surroundings.
+Role: OUT · Literature: the split-sum environment term (Karis, SIGGRAPH 2013) in its analytic fit (Karis 2014); a two-colour hemisphere stands in for a prefiltered environment map · More detail: [toggles](../systems/lighting/toggles.md); `lighting_direct.comp` `ambient_specular`
+
 **Emissive**: a surface that gives off light. GI rays see it like any other lit surface.
 Role: OUT · Literature: Lumen emissive via surface cache · More detail: [../systems/gi-design.md#emissive-surfaces](../systems/gi-design.md#emissive-surfaces); [../systems/pbr-materials-design.md](../systems/pbr-materials-design.md)
 

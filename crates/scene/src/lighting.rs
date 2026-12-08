@@ -702,8 +702,10 @@ pub struct AmbientSettings {
     /// Dusk key (18:00).
     pub dusk_color: [f32; 3],
     pub dusk_intensity: f32,
+    /// Key `ambient_specular`: a metal also takes this fill along its mirror
+    /// direction. Needs `direct_specular`.
+    pub specular: bool,
 }
-
 
 /// Knobs of the surface light cache. The world cache is this same cache.
 ///
@@ -1109,6 +1111,7 @@ impl LightingSettings {
                 noon_intensity: 1.0,
                 dusk_color: [1.0, 0.42, 0.22],
                 dusk_intensity: 0.40,
+                specular: false,
             },
             lamp_pick: LampPickSettings::default(),
             restir_di: false,
@@ -1459,42 +1462,19 @@ impl LightingSettings {
         let _ = writeln!(out, "emissive={}", bit(self.emissive));
         let _ = writeln!(out, "ambient={}", self.ambient.mode.name());
         let _ = writeln!(out, "ambient_color={}", rgb(self.ambient.color));
-        let _ = writeln!(
-            out,
-            "ambient_intensity={}",
-            num_text(self.ambient.intensity)
-        );
+        let _ = writeln!(out, "ambient_intensity={}", num_text(self.ambient.intensity));
         let _ = writeln!(out, "ambient_ground={}", rgb(self.ambient.ground));
+        let _ = writeln!(out, "ambient_specular={}", bit(self.ambient.specular));
         let _ = writeln!(out, "night_color={}", rgb(self.ambient.night_color));
-        let _ = writeln!(
-            out,
-            "night_intensity={}",
-            num_text(self.ambient.night_intensity)
-        );
+        let _ = writeln!(out, "night_intensity={}", num_text(self.ambient.night_intensity));
         let _ = writeln!(out, "day_color={}", rgb(self.ambient.day_color));
-        let _ = writeln!(
-            out,
-            "day_intensity={}",
-            num_text(self.ambient.day_intensity)
-        );
+        let _ = writeln!(out, "day_intensity={}", num_text(self.ambient.day_intensity));
         let _ = writeln!(out, "dawn_color={}", rgb(self.ambient.dawn_color));
-        let _ = writeln!(
-            out,
-            "dawn_intensity={}",
-            num_text(self.ambient.dawn_intensity)
-        );
+        let _ = writeln!(out, "dawn_intensity={}", num_text(self.ambient.dawn_intensity));
         let _ = writeln!(out, "noon_color={}", rgb(self.ambient.noon_color));
-        let _ = writeln!(
-            out,
-            "noon_intensity={}",
-            num_text(self.ambient.noon_intensity)
-        );
+        let _ = writeln!(out, "noon_intensity={}", num_text(self.ambient.noon_intensity));
         let _ = writeln!(out, "dusk_color={}", rgb(self.ambient.dusk_color));
-        let _ = writeln!(
-            out,
-            "dusk_intensity={}",
-            num_text(self.ambient.dusk_intensity)
-        );
+        let _ = writeln!(out, "dusk_intensity={}", num_text(self.ambient.dusk_intensity));
         let _ = writeln!(out, "time_of_day={}", num_text(self.time_of_day));
         out
     }
@@ -1716,6 +1696,7 @@ impl LightingSettings {
             "ambient_color" => self.ambient.color = parse_rgb(value)?,
             "ambient_intensity" => self.ambient.intensity = num_f32(value)?,
             "ambient_ground" => self.ambient.ground = parse_rgb(value)?,
+            "ambient_specular" => self.ambient.specular = on(value)?,
             "night_color" => self.ambient.night_color = parse_rgb(value)?,
             "night_intensity" => self.ambient.night_intensity = num_f32(value)?,
             "day_color" => self.ambient.day_color = parse_rgb(value)?,
@@ -1895,10 +1876,7 @@ impl LightingSettings {
             ("GENOS_LIGHTING_DUSK_COLOR", "dusk_color"),
             ("GENOS_LIGHTING_DUSK_INTENSITY", "dusk_intensity"),
             ("GENOS_LIGHTING_LAMP_PICK", "lamp_pick"),
-            (
-                "GENOS_LIGHTING_LAMP_PICK_CANDIDATES",
-                "lamp_pick_candidates",
-            ),
+            ("GENOS_LIGHTING_LAMP_PICK_CANDIDATES", "lamp_pick_candidates"),
             ("GENOS_LIGHTING_LAMP_PICK_RAYS", "lamp_pick_rays"),
             ("GENOS_LIGHTING_LAMP_PICK_SAMPLES", "lamp_pick_samples"),
             ("GENOS_LIGHTING_LAMP_PICK_RADIUS", "lamp_pick_radius"),
@@ -1910,10 +1888,7 @@ impl LightingSettings {
             ("GENOS_RESTIR_SPATIAL_RADIUS", "restir_spatial_radius"),
             ("GENOS_RESTIR_RESOLUTION_SCALE", "restir_resolution_scale"),
             ("GENOS_RESTIR_CANDIDATES", "restir_candidates"),
-            (
-                "GENOS_RESTIR_SPATIAL_CHECKERBOARD",
-                "restir_spatial_checkerboard",
-            ),
+            ("GENOS_RESTIR_SPATIAL_CHECKERBOARD", "restir_spatial_checkerboard"),
             ("GENOS_RESTIR_SPLIT_PASSES", "restir_split_passes"),
             ("GENOS_LIGHTING_ASYNC", "cache_async"),
             ("GENOS_LIGHTING_CACHE_HZ", "cache_hz"),
@@ -1924,46 +1899,16 @@ impl LightingSettings {
             ("GENOS_LIGHTING_SC_SETTLE", "sc_settle"),
             ("GENOS_LIGHTING_SC_FLAGS", "sc_flags"),
             ("GENOS_LIGHTING_TOGGLES", "toggles"),
-            (
-                "GENOS_LIGHTING_SURFACE_CACHE_SH_CELLS",
-                "surface_cache.sh_cells",
-            ),
-            (
-                "GENOS_LIGHTING_SURFACE_CACHE_SH_TEXEL_DETAIL",
-                "surface_cache.sh_texel_detail",
-            ),
-            (
-                "GENOS_LIGHTING_SURFACE_CACHE_SH_TEXEL_RAY_CUT",
-                "surface_cache.sh_texel_ray_cut",
-            ),
-            (
-                "GENOS_LIGHTING_SURFACE_CACHE_SH_PROBE_RETIRE",
-                "surface_cache.sh_probe_retire",
-            ),
-            (
-                "GENOS_LIGHTING_FINE_LOD_CREATE",
-                "surface_cache.fine_lod_create",
-            ),
-            (
-                "GENOS_LIGHTING_FINE_LOD_DROP",
-                "surface_cache.fine_lod_drop",
-            ),
-            (
-                "GENOS_LIGHTING_FINE_LOD_LOOKAHEAD",
-                "surface_cache.fine_lod_lookahead",
-            ),
-            (
-                "GENOS_LIGHTING_FINE_BUDGET_SHARE",
-                "surface_cache.fine_budget_share",
-            ),
-            (
-                "GENOS_LIGHTING_FINE_SCREEN_BOOST",
-                "surface_cache.fine_screen_boost",
-            ),
-            (
-                "GENOS_LIGHTING_FINE_CLOSE_BOOST",
-                "surface_cache.fine_close_boost",
-            ),
+            ("GENOS_LIGHTING_SURFACE_CACHE_SH_CELLS", "surface_cache.sh_cells"),
+            ("GENOS_LIGHTING_SURFACE_CACHE_SH_TEXEL_DETAIL", "surface_cache.sh_texel_detail"),
+            ("GENOS_LIGHTING_SURFACE_CACHE_SH_TEXEL_RAY_CUT", "surface_cache.sh_texel_ray_cut"),
+            ("GENOS_LIGHTING_SURFACE_CACHE_SH_PROBE_RETIRE", "surface_cache.sh_probe_retire"),
+            ("GENOS_LIGHTING_FINE_LOD_CREATE", "surface_cache.fine_lod_create"),
+            ("GENOS_LIGHTING_FINE_LOD_DROP", "surface_cache.fine_lod_drop"),
+            ("GENOS_LIGHTING_FINE_LOD_LOOKAHEAD", "surface_cache.fine_lod_lookahead"),
+            ("GENOS_LIGHTING_FINE_BUDGET_SHARE", "surface_cache.fine_budget_share"),
+            ("GENOS_LIGHTING_FINE_SCREEN_BOOST", "surface_cache.fine_screen_boost"),
+            ("GENOS_LIGHTING_FINE_CLOSE_BOOST", "surface_cache.fine_close_boost"),
         ];
         for (var, key) in keys {
             if key == "direct_specular" && launch.direct_specular.is_some() {
@@ -2661,7 +2606,6 @@ fn finite_nonneg(value: f32, fallback: f32) -> f32 {
         fallback
     }
 }
-
 
 fn num_f32(value: &str) -> Result<f32, String> {
     value
