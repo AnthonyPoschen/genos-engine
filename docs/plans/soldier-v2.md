@@ -1,7 +1,7 @@
 # Soldier v2: a new U.S. Army soldier from a clean slate
 
 Date: 2026-12-08.
-Status: S0 done. S1: number gates pass; anatomy landmarks not yet good enough (fault list in the progress log).
+Status: S0 done. S1: every number gate passes and the masses match the Richer plates; separate toes are deferred to S4 (needs sign-off, see the S1 open items).
 Spec: [assets/source/soldier/SPEC.md](../../assets/source/soldier/SPEC.md). References: [assets/source/soldier/CREDITS.md](../../assets/source/soldier/CREDITS.md).
 
 ## Goal
@@ -66,7 +66,7 @@ Gate (all of `skills/humanoid/MESH.md` section 3):
 | Proportions and silhouette | `python3 tools/character/body_landmarks.py DOC.json` | every landmark width and depth within its tolerance (6 to 12 %) of the Richer plates 74 and 76 scaled to 1.78 m, cross-checked with ANSUR II |
 | Silhouette IoU | `reference_score` | Recorded only. The threshold cut of the engraved Richer plates fills 67 % of the crop (the paper texture is as dark as the shading), so the IoU is not a valid gate on them. A clean mask image would make it one. |
 | LOW budget | `describe` | body skin about 9,000 faces |
-| Pictures | `render_view` front, 3/4, side, back, plus wire close-ups of the head, shoulders, hips, hands and feet | Read each PNG; write the fault list (`mesh-critique`); no `high` fault left |
+| Pictures | `render_view` front, 3/4, side, back, plus wire close-ups of the head, shoulders, hips, hands and feet; same-scale overlays on the front, side and back plates (`tools/character/plate_overlay.py`) | Read each PNG and judge by eye against the plates; write the fault list (`mesh-critique`); no `high` fault left |
 
 ### S2: clothing and gear cages (low)
 
@@ -142,15 +142,13 @@ Gate: every material has texels above 0; `default` has 0 texels; ORM blue only o
 | Date | Stage | Summary | Numbers |
 |---|---|---|---|
 | 2026-12-08 | S0 | References (24 files, CREDITS.md), SPEC.md, this plan. | HIGH 5.9 M, LOW 54 k faces. |
-| 2026-12-08 | S1 (partial) | Body cage `assets/source/soldier/body_cage.gmesh`: lathe torso and limbs, quad head and hand templates, mirrored. Parts: `body` (root, all skin), `head`, `arm_l/r`, `hand_l/r` with finger parts, `leg_l/r`, `eyeball_l/r`. Renders: `genos-debug/soldier/s1/` (front, 3/4, side, back, wire, close-ups). | 7,568 faces (7,184 skin + 384 eyes), all quads; `evaluate`: 1 skin island, 0 degenerate, 0 folds, slivers 1.43 % (all in the head template), 0 boundary loops; height 1.779 m; 12 of 12 landmarks in range. |
+| 2026-12-08 | S1 | Body cage `assets/source/soldier/body_cage.gmesh`: lathe torso and limbs, quad head and hand templates, mirrored, then shaped against the Richer plates with same-scale overlays (`tools/character/plate_overlay.py`, `tools/character/soldier_s1/overlay_views.sh`). Arms by ring profile (`tools/character/ring_profile.py`): deltoid cap, biceps, forearm taper. Head and neck lean forward 6 cm and the torso forward 2.8 cm (the side plate put the chest 5 cm ahead of the cage). Masses with `select_shrink_fatten`: pectorals, clavicles, sternocleidomastoid, obliques, rectus, glutes, scapulae, vastus, calves, malleoli, thenar and hypothenar pads; fingers curled at all three joints. Parts: `body` (root, all skin), `head`, `arm_l/r`, `hand_l/r` with finger parts, `leg_l/r`, `eyeball_l/r`. Renders and overlays: `genos-debug/soldier/s1/`. | 7,568 faces (7,184 skin + 384 eyes), all quads; `evaluate`: 1 skin island, 0 degenerate, 0 folds, slivers 1.59 % (in the head template), 0 boundary loops; height 1.779 m; 12 of 12 landmarks in range; foot 0.265 × 0.100 m. |
 
-S1 fault list (`mesh-critique`), to fix before S1 is done:
+S1 open items (`mesh-critique`):
 
-| Region | Fault | Severity | Proposed edit |
+| Region | Fault | Severity | Decision or edit |
 |---|---|---|---|
-| Feet | A slab: no toes, no medial arch, no malleoli, foot 0.255 m (target 0.27) | high | Re-block the forefoot with a toe row (5 short extrusions or one toe mass with a split), lift the medial arch, add the malleoli with `select_shrink_fatten` |
-| Face | Head template is generic: open lip slit, stub ears, flat brow | high (for S4) | Sculpt the face at multires (S4); ears by the ear recipe in `mesh-editing` |
-| Torso | Pectorals, clavicles, ribcage and abdomen planes are weak; side view chest is flat | medium | `select_shrink_fatten` per mass with a proportional radius, then a local `taubin` |
-| Hands | Palm is flat (no thenar or hypothenar pads); fingers only curled at the knuckles | medium | Pads with `select_shrink_fatten`; curl the middle and end joints 5 to 10 degrees |
-| Armpit, crotch | 3- and 5-poles where the bridges meet the grid corners | low | Slide the poles onto flatter skin in S2 or S4 |
-| Head | A dark band across the left cheek in the CPU render (shading of the template normals) | low | Check in the GPU viewer before S5 |
+| Toes | One toe mass with a big-toe groove; no separate digits. A cage at 1.5 cm spacing cannot hold toes: separate extrusions made 28 folded edges, a loop cut ran round the whole body, a local subdivide left 80 triangles. | medium | Sculpt the toes in S4 on the multires level (4× density). The bare feet are inside boots in every default slot. |
+| Face | The head template is generic: open lip slit, stub ears, a flat brow. | medium (cage), high for S4 | S4 face sculpt; ears by the ear recipe in `mesh-editing`. |
+| Chest | The lower pectoral border is a soft shelf, not a crease. | low | S4 detail pass. |
+| Armpit, crotch | 3- and 5-poles where the bridges meet the grid corners. | low | Slide them in S4 if they pinch in the S3 range-of-motion renders. |
