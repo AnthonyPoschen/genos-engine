@@ -317,14 +317,24 @@ const uint CONE_HASH_SCREEN = 9u;
 // The world layer (cone_world.comp): probes on the surfaces about the eye that
 // no pixel covers, so the light pass has light for what the camera does not
 // see. Off screen is far coarser than on it (Anthony, 25 Nov 2026: the world
-// layer must cost a fraction of the screen's): 2 m voxels within 8 m of the
-// eye, 4 m ones out to 16 m; traced on CONE_WORLD_CASCADES cascades (the far
-// field taken from the sky), and a CONE_WORLD_SHARE of them each frame.
-const int CONE_WORLD_NEAR = 6;
-const float CONE_WORLD_NEAR_REACH = 12.0;
+// layer must cost a fraction of the screen's): CONE_WORLD_RINGS rings, ring r
+// of level CONE_WORLD_FIRST + r (1, 2, 4, 8 m voxels) out to
+// cone_world_reach(r) (12, 24, 48, 100 m, the largest axis gap from the eye),
+// so each ring holds about as many probes as the one inside it; traced on
+// CONE_WORLD_CASCADES cascades (the far field taken from the sky), and a
+// CONE_WORLD_SHARE of them each frame. Bounce stopped at 24 m, and a room
+// seen from 30 m away went black (Anthony, 8 Dec 2026: pad it to 100 m).
+const int CONE_WORLD_RINGS = 4;
+const int CONE_WORLD_FIRST = 6;
+const int CONE_WORLD_OUTER = CONE_WORLD_FIRST + CONE_WORLD_RINGS - 1;
+// The blend into the next ring at ring 0; it doubles each ring.
 const float CONE_WORLD_BLEND = 4.0;
-const int CONE_WORLD_FAR = 7;
-const float CONE_WORLD_FAR_REACH = 24.0;
+const float CONE_WORLD_REACHES[CONE_WORLD_RINGS] = float[CONE_WORLD_RINGS](12.0, 24.0, 48.0, 100.0);
+float cone_world_reach(int ring) {
+    return CONE_WORLD_REACHES[clamp(ring, 0, CONE_WORLD_RINGS - 1)];
+}
+// The outermost ring's reach: past it no face takes bounce.
+const float CONE_WORLD_OUTER_REACH = 100.0;
 const int CONE_WORLD_CASCADES = 2;
 const uint CONE_WORLD_SHARE = 8u;
 // No cell: a cone_weights `own` that matches none.

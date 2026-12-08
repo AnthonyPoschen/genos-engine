@@ -84,9 +84,10 @@ const CONE_PROBE_SLACK: u64 = 6;
 const CONE_CASCADE_SHARE: u64 = 3;
 const CONE_MIN_CAP: u64 = 64;
 /// Cascade-0 room for the world layer's probes (`cone_world.comp`): one a
-/// surface face at 2 m within 8 m of the eye and 4 m within 16 m;
-/// Sponza has about 7,500 such faces on screen or off.
-const CONE_WORLD_CAP: u64 = 16_384;
+/// surface face in each of four rings (1, 2, 4, 8 m voxels out to 12, 24,
+/// 48, 100 m from the eye). Sponza had about 7,500 such faces with the old
+/// two rings; each ring holds about as many as the one inside it.
+const CONE_WORLD_CAP: u64 = 32_768;
 /// Header words cleared each frame; the layout follows them.
 const CONE_CLEARED: u64 = 64;
 const CONE_LAYOUT_AT: u64 = 64;

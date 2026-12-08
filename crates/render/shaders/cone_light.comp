@@ -151,12 +151,13 @@ bool carried(int level, vec3 seat, int face, vec3 n, bool in_frustum, bool in_wo
     vec3 eye = vec3(uintBitsToFloat(cwork.w[CONE_PREV_EYE]), uintBitsToFloat(cwork.w[CONE_PREV_EYE + 1u]), uintBitsToFloat(cwork.w[CONE_PREV_EYE + 2u]));
     bool world_only = cone_world_layer_on() && cone_clip_stable_on();
     float t_far = 0.0;
+    int ring = 0;
     int cand[4];
     if (world_only) {
         if (!in_world_far) {
             return false;
         }
-        ivec3 far_block = ivec3(floor(seat / cone_size(CONE_WORLD_FAR))) >> 1;
+        ivec3 far_block = ivec3(floor(seat / cone_size(CONE_WORLD_OUTER))) >> 1;
         uint last = (pc.params.x & CONE_CARRIED_FRAME) - 1u;
         carried_turn = (pc.params.x & CONE_CARRIED_FULL) != 0u
             || cone_world_turn_hash(far_block, face) % CONE_WORLD_SHARE == last % CONE_WORLD_SHARE;
@@ -165,8 +166,17 @@ bool carried(int level, vec3 seat, int face, vec3 n, bool in_frustum, bool in_wo
         }
         vec3 away = abs(seat - eye);
         float dist = max(away.x, max(away.y, away.z));
-        float near_limit = CONE_WORLD_NEAR_REACH - CONE_WORLD_NEAR_PAD * cone_size(CONE_WORLD_NEAR);
-        t_far = clamp((dist - (near_limit - CONE_WORLD_BLEND)) / CONE_WORLD_BLEND, 0.0, 1.0);
+        // The ring the face is in (the first whose padded reach holds it),
+        // blended into the next one out over the last of its reach.
+        while (ring < CONE_WORLD_RINGS - 1) {
+            float limit = cone_world_reach(ring) - CONE_WORLD_NEAR_PAD * cone_size(CONE_WORLD_FIRST + ring);
+            if (dist < limit) {
+                float blend = CONE_WORLD_BLEND * float(1 << ring);
+                t_far = clamp((dist - (limit - blend)) / blend, 0.0, 1.0);
+                break;
+            }
+            ring++;
+        }
     } else {
         if (!in_frustum) {
             return false;
@@ -188,7 +198,8 @@ bool carried(int level, vec3 seat, int face, vec3 n, bool in_frustum, bool in_wo
     vec3 irr_far = vec3(0.0);
     bool has_near = false;
     bool has_far = false;
-    int passes = world_only ? 2 : 4;
+    // The outermost ring has none past it: the one pass.
+    int passes = world_only ? (ring < CONE_WORLD_RINGS - 1 ? 2 : 1) : 4;
     for (int pass = 0; pass < passes; pass++) {
         int lod;
         bool allow_beside = false;
@@ -197,7 +208,7 @@ bool carried(int level, vec3 seat, int face, vec3 n, bool in_frustum, bool in_wo
             if (!want) {
                 continue;
             }
-            lod = (pass == 0) ? CONE_WORLD_NEAR : CONE_WORLD_FAR;
+            lod = CONE_WORLD_FIRST + ring + pass;
             allow_beside = (pass == 0) ? true : (t_far >= 1.0 || !has_near);
         } else {
             lod = cand[pass];
@@ -388,11 +399,11 @@ vec3 target_light_at(int level, ivec3 cell, int face, vec3 seat, vec3 albedo, fl
         // sun at once, or it stayed black until a probe reached it, and
         // popped lit as the camera came near (Anthony, 25 Nov 2026).
         // The world layer's own test (cone_world.comp): the middle of the
-        // 4 m voxel that holds the face, so a face holds only where a world
-        // probe will come for it.
-        float wide = cone_size(CONE_WORLD_FAR);
+        // outermost ring's voxel that holds the face, so a face holds only
+        // where a world probe will come for it.
+        float wide = cone_size(CONE_WORLD_OUTER);
         vec3 away = abs((floor(inside / wide) + CONE_HALF) * wide - scene.eye.xyz);
-        if (max(away.x, max(away.y, away.z)) <= CONE_WORLD_FAR_REACH) {
+        if (max(away.x, max(away.y, away.z)) <= CONE_WORLD_OUTER_REACH) {
             return vec3(-1.0);
         }
     }
@@ -534,7 +545,7 @@ void main() {
     vec3 prev_eye = has_prev
         ? vec3(uintBitsToFloat(cwork.w[CONE_PREV_EYE]), uintBitsToFloat(cwork.w[CONE_PREV_EYE + 1u]), uintBitsToFloat(cwork.w[CONE_PREV_EYE + 2u]))
         : vec3(0.0);
-    float far_side = cone_size(CONE_WORLD_FAR);
+    float far_side = cone_size(CONE_WORLD_OUTER);
     bool world_only = cone_world_layer_on() && cone_clip_stable_on();
     bool full_light = (pc.params.x & (0x80000000u | 0x40000000u | CONE_CARRIED_FULL)) != 0u || !has_prev || !world_only;
     uint last = (pc.params.x & CONE_CARRIED_FRAME) - 1u;
@@ -572,7 +583,7 @@ void main() {
         march_sun = sun_turn(base_idx);
         center = (vec3(cell) + CONE_HALF) * size;
         vec3 away_prev = abs(center - prev_eye);
-        in_world_far = has_prev && max(away_prev.x, max(away_prev.y, away_prev.z)) <= CONE_WORLD_FAR_REACH + far_side + size;
+        in_world_far = has_prev && max(away_prev.x, max(away_prev.y, away_prev.z)) <= CONE_WORLD_OUTER_REACH + far_side + size;
         if (!full_light && !march_sun && !in_world_far) {
             return;
         }
@@ -617,7 +628,7 @@ void main() {
         march_sun = sun_turn(j + 0x40000000u);
         center = (vec3(cell) + CONE_HALF) * size;
         vec3 away_prev = abs(center - prev_eye);
-        in_world_far = has_prev && max(away_prev.x, max(away_prev.y, away_prev.z)) <= CONE_WORLD_FAR_REACH + far_side + size;
+        in_world_far = has_prev && max(away_prev.x, max(away_prev.y, away_prev.z)) <= CONE_WORLD_OUTER_REACH + far_side + size;
         if (!full_light && !march_sun && !in_world_far) {
             return;
         }

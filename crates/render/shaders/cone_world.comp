@@ -1,9 +1,9 @@
 #version 450
 // Cone-traced cascades, pass 1a, after the pixels' insert: the world layer.
 // The screen's voxel layer stays the probes the pixels read; this adds a
-// coarse probe on each surface face about the eye (2 m
-// voxels within CONE_WORLD_NEAR_REACH of the eye, 4 m ones out to
-// CONE_WORLD_FAR_REACH, a CONE_WORLD_SHARE of them each frame), so the light pass (cone_light.comp) has light for
+// coarse probe on each surface face about the eye (each ring's voxels,
+// 1, 2, 4 and 8 m, out to its cone_world_reach, a CONE_WORLD_SHARE of them
+// each frame: cone_common.glsl), so the light pass (cone_light.comp) has light for
 // the surfaces the camera does not see: the floor behind it, the walls
 // beside it, the far side of a ceiling, and the voxels of a face the screen
 // covers in part that lie off it. Their bounce then reaches the
@@ -33,21 +33,21 @@ void main() {
     }
     uint o = ctab.info.y + slot * 4u;
     int level = int(ctab.table[o + 3u]);
-    if (level != CONE_WORLD_NEAR && level != CONE_WORLD_FAR) {
+    if (level < CONE_WORLD_FIRST || level > CONE_WORLD_OUTER) {
         return;
     }
     ivec3 cell = ivec3(int(ctab.table[o]), int(ctab.table[o + 1u]), int(ctab.table[o + 2u])) * CONE_BRICK + local - ivec3(1);
     float size = cone_size(level);
     vec3 away = abs((vec3(cell) + CONE_HALF) * size - scene.eye.xyz);
     float reach = max(away.x, max(away.y, away.z));
-    // 2 m voxels near the eye, and every 4 m one out to the far reach: the
-    // near ones too. A face is lit from the probe of the 2 m or the 4 m
-    // voxel that holds it, and holds its light while it has neither
-    // (cone_light.comp); with the 4 m voxels left out near the eye, a face
-    // whose 2 m voxel's middle lay past the near reach and whose 4 m
-    // voxel's lay inside it had no probe and held for ever what it had when
-    // last on screen (gate D: two pictures for one view).
-    if (reach > (level == CONE_WORLD_NEAR ? CONE_WORLD_NEAR_REACH : CONE_WORLD_FAR_REACH)) {
+    // Each ring's voxels from the eye out to its reach: the near ones too.
+    // A face is lit from the probes of the two rings about it, and holds its
+    // light while it has neither (cone_light.comp); with a coarser ring's
+    // voxels left out near the eye, a face whose fine voxel's middle lay past
+    // the fine reach and whose coarse voxel's lay inside it had no probe and
+    // held for ever what it had when last on screen (gate D: two pictures
+    // for one view).
+    if (reach > cone_world_reach(level - CONE_WORLD_FIRST)) {
         return;
     }
     uint t = cone_coarse_voxel(slot, local);
@@ -64,7 +64,10 @@ void main() {
         // may not take finds the others of its block there that frame
         // (cone_light.comp carried).
         // (The light pass reckons the same turn: cone_light.comp carried.)
-        ivec3 far_block = cell >> (CONE_WORLD_FAR - level + 1);
+        // The turn is the outermost ring's 2 by 2 by 2 block's (16 m), the
+        // same for every ring, so the light pass finds a face's probes of
+        // both rings about it on the one frame.
+        ivec3 far_block = cell >> (CONE_WORLD_OUTER - level + 1);
         bool turn = pc.params.x != 0u || (cone_world_turn_hash(far_block, face) % CONE_WORLD_SHARE) == pc.lamp.w % CONE_WORLD_SHARE;
         if (key == CONE_EMPTY || !turn) {
             continue;
