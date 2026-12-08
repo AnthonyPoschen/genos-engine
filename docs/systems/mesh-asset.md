@@ -8,7 +8,7 @@ The bundled mesh asset (`genos-meshasset`) is one engine type that holds what a 
 |---|---|---|
 | Part | `mesh` (a native document name or source mesh id), `slot` | name |
 | Level of detail | `keeps` (share of level 0's triangles, above 0 and at most 1), `distance` (metres), optional authored `meshes` per part | level number; level 0 is the full mesh |
-| Material slot | `material`, and `maps`: texture ids for albedo, normal, orm, metallic_roughness, occlusion, emissive, height | name |
+| Material slot | `material`; `maps`: texture ids for albedo, normal, orm, metallic_roughness, occlusion, emissive, height, tint_mask; `tints`: up to four runtime tint colours, one per `tint_mask` channel ([material recipes](material-recipes.md)) | name |
 | Rig | bones, each with an optional `parent` bone | bone name |
 | Clip | `source`, `duration`, the `bones` it keys | name |
 | Collision shape | `layer` (physics, pick or trigger), `form` (box, sphere, capsule, hull, or the mesh of a part), `bone` (absent: static), `offset`, and for triggers the `senses` tags | name |
@@ -57,6 +57,10 @@ What the host did not list is reported under `not_checked`, never as clean.
 - A command that is refused leaves the asset as it was; a refused command in a list undoes the whole list.
 - An edit based on an old read is refused when `expect_revision` is stale.
 - Replicated state: none. Authority: the machine holding the document. Determinism: the same commands give the same asset and the same findings.
+
+## Runtime tint
+
+`apply_tint(base, mask, tints)` multiplies an sRGB base colour image by `mix(1, tints[c], mask[c])` for each mask channel `c`, in linear light. The mesh viewer snapshot applies a slot's `tints` when it loads the slot's `albedo` and `tint_mask`. A white tint changes nothing. Four channels at most. There is no per-instance GPU tint; a change loads the colour image again ([material recipes](material-recipes.md), Runtime tint).
 
 ## Not yet
 

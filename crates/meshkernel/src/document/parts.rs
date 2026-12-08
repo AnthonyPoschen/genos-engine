@@ -128,12 +128,14 @@ pub(super) fn run_parts(mesh: &mut Mesh, name: &str, command: &Value) -> Result<
         "set_part_material" => {
             only(command, &["command", "name", "material"])?;
             let part = text(command, "name")?;
-            let material = match command.get("material") {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(v.as_str().ok_or("material is a name, or null")?),
-            };
-            mesh.set_part_material(part, material)?;
-            object([("name", string(part.to_owned())), ("material", mesh.part_material(part).map_or(Value::Null, |m| string(m.to_owned())))])
+            let material = command.get("material").filter(|v| !v.is_null()).map(crate::parts::MaterialRef::from_json).transpose()?;
+            mesh.set_part_material(part, material.clone())?;
+            let faces = mesh.face_materials().values().filter(|m| Some(*m) == material.as_ref()).count();
+            object([
+                ("name", string(part.to_owned())),
+                ("material", material.as_ref().map_or(Value::Null, crate::parts::MaterialRef::to_json)),
+                ("faces", size(faces)),
+            ])
         }
         "remove_part" => {
             only(command, &["command", "name"])?;
@@ -265,7 +267,7 @@ pub(super) fn part_json(summary: crate::PartSummary) -> Value {
         ("parent", summary.parent.map_or(Value::Null, string)),
         ("relation", relation),
         ("color", summary.color.map_or(Value::Null, |c| array(c.iter().map(|v| float(*v)).collect()))),
-        ("material", summary.material.map_or(Value::Null, string)),
+        ("material", summary.material.as_ref().map_or(Value::Null, crate::parts::MaterialRef::to_json)),
         ("vertices", size(summary.vertices)),
         ("faces", size(summary.faces)),
         (

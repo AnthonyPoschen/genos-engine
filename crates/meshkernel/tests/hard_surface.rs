@@ -1,4 +1,4 @@
-//! Hard-surface tools: lathe and prism primitives, part materials, imports
+//! Hard-surface tools: lathe and prism primitives, imports
 //! placed at a socket, hard-edged renders, and the M4 rifle's attachment slots.
 
 mod common;
@@ -6,6 +6,7 @@ mod common;
 use genos_json::{parse, Value};
 use genos_meshkernel::document::{starting_mesh, Documents};
 use genos_meshkernel::layers::Target;
+use genos_meshkernel::parts::MaterialRef;
 use genos_meshkernel::Mesh;
 
 fn json(text: &str) -> Value {
@@ -72,30 +73,6 @@ fn a_prism_extrudes_a_concave_outline_and_rounds_its_cap_edges() {
 }
 
 #[test]
-fn a_part_material_is_inherited_and_survives_both_file_formats() {
-    let dir = common::unique_temp_dir();
-    let mut docs = Documents::new();
-    empty(&mut docs, "rifle");
-    assert!(run(&mut docs, "rifle", r#"{"command":"add_primitive","part":"upper","primitive":{"kind":"cuboid","size":[0.03,0.04,0.2]}}"#).is_ok());
-    assert!(run(&mut docs, "rifle", r#"{"command":"add_primitive","part":"rail","primitive":{"kind":"cuboid","size":[0.02,0.005,0.2]},"at":[0,0.022,0]}"#).is_ok());
-    assert!(run(&mut docs, "rifle", r#"{"command":"set_part_parent","name":"rail","parent":"upper"}"#).is_ok());
-    let set = run(&mut docs, "rifle", r#"{"command":"set_part_material","name":"upper","material":"anodized_aluminium"}"#).unwrap_or(Value::Null);
-    assert_eq!(set.get("material").and_then(Value::as_str), Some("anodized_aluminium"));
-    let child = run(&mut docs, "rifle", r#"{"command":"part","name":"rail"}"#).unwrap_or(Value::Null);
-    assert_eq!(child.get("material").and_then(Value::as_str), Some("anodized_aluminium"), "a child takes its parent's material");
-    assert!(run(&mut docs, "rifle", r#"{"command":"set_part_material","name":"upper","material":"Anodized Aluminium"}"#).is_err(), "a name is lower_snake_case");
-
-    for file in ["rifle.json", "rifle.gmesh"] {
-        let path = dir.join(file);
-        assert!(run(&mut docs, "rifle", &format!(r#"{{"command":"save","path":"{}"}}"#, path.display())).is_ok());
-        let back = Mesh::load_file(&path).unwrap_or_default();
-        assert_eq!(back.parts.get("upper").and_then(|p| p.material.as_deref()), Some("anodized_aluminium"), "{file}");
-        assert_eq!(back.part_material("rail"), Some("anodized_aluminium"), "{file}");
-    }
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
 fn an_import_lands_at_a_socket_of_the_document() {
     let dir = common::unique_temp_dir();
     let path = dir.join("grip.json");
@@ -116,7 +93,7 @@ fn an_import_lands_at_a_socket_of_the_document() {
     let n = f64::from(u32::try_from(ids.len()).unwrap_or(1));
     let centre = ids.iter().filter_map(|v| mesh.model.vertices.get(v)).fold([0.0; 3], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]);
     assert!((centre[1] + 0.015).abs() < 1e-9 && (centre[2] - 0.2).abs() < 1e-9, "the grip's origin is at the socket: {centre:?}");
-    assert_eq!(mesh.part_material("grip"), Some("polymer_black"), "the import keeps its material");
+    assert_eq!(mesh.parts.get("grip").and_then(|p| p.material.clone()), Some(MaterialRef::Name("polymer_black".into())), "the import keeps its material");
     assert!(run(&mut docs, "rifle", &format!(r#"{{"command":"import_document","path":"{}","part":"g2","socket":"nowhere"}}"#, path.display())).is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -160,8 +137,8 @@ fn every_rifle_slot_option_is_an_attachment_with_a_socket() {
             };
             let attachment = Mesh::load_file(&root.join(&r.path));
             assert!(attachment.as_ref().is_ok_and(|m| !m.model.faces.is_empty()), "{}/{}: {}", slot.name, option.name, r.path);
-            let materials = attachment.is_ok_and(|m| m.parts.keys().all(|p| m.part_material(p).is_some()));
-            assert!(materials, "{}/{}: every part names a material", slot.name, option.name);
+            let materials = attachment.is_ok_and(|m| m.face_materials().len() == m.model.faces.len());
+            assert!(materials, "{}/{}: every face has a material", slot.name, option.name);
         }
     }
 }

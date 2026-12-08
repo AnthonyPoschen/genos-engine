@@ -508,11 +508,11 @@ fn write_mesh_body(out: &mut Vec<u8>, mesh: &Mesh) {
     let aux = object([
         ("links", Value::Object(links.fields())),
         ("texture_key", links.texture_key.as_ref().map_or(Value::Null, |k| genos_json::string(k.as_str()))),
-        ("regions", crate::regions::regions_value(mesh)),
         (
             "part_materials",
-            Value::Object(mesh.parts.values().filter_map(|p| Some((p.name.clone(), genos_json::string(p.material.clone()?)))).collect()),
+            Value::Object(parts.values().filter_map(|p| p.material.as_ref().map(|m| (p.name.clone(), m.to_json()))).collect()),
         ),
+        ("regions", crate::regions::regions_value(mesh)),
         (
             "subject",
             subject
@@ -1096,14 +1096,13 @@ impl<'a> Reader<'a> {
             mesh.links = crate::links::Links::from_document(links)?;
         }
         mesh.links.texture_key = aux.get("texture_key").and_then(Value::as_str).map(genos_assets::Key::parse).transpose()?;
-        crate::regions::regions_from(&aux, &mut mesh)?;
-        if let Some(Value::Object(materials)) = aux.get("part_materials") {
-            for (name, material) in materials {
-                if let (Some(part), Some(material)) = (mesh.parts.get_mut(name), material.as_str()) {
-                    part.material = Some(material.to_owned());
-                }
+        if let Some(Value::Object(pairs)) = aux.get("part_materials") {
+            for (name, value) in pairs {
+                let material = crate::parts::MaterialRef::from_json(value).map_err(|e| format!("gmesh part {name}: material: {e}"))?;
+                mesh.parts.get_mut(name).ok_or_else(|| format!("gmesh part_materials names {name}, which is not a part"))?.material = Some(material);
             }
         }
+        crate::regions::regions_from(&aux, &mut mesh)?;
         mesh.subject = aux
             .get("subject")
             .filter(|v| v.get("primary_ref").is_some())

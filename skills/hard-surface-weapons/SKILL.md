@@ -30,7 +30,7 @@ The M4A1 (`assets/meshes/m4_rifle.json`, attachments in `assets/meshes/m4/`, ref
 - Build a rail as a core box and one tooth (4.77 mm long, 21.2 mm wide), then `select_array` with `count` copies at 0.01 m. The copies join the tooth's part.
 - Cut holes and slots in two steps. Loop cut the band first, so each hole is whole faces. Select the faces by `normal`, intersect with the part, and subtract the bars with boxes (`box` in face mode tests face centres). Then `select_inset` with `region: true` and `select_shrink_fatten` with a negative distance. Do not use `select_extrude` with a negative distance: it turns the pocket walls inside out.
 - Look at the clay with `render_view` `hard_edges: 40`. Plain smooth normals blur every 90 degree corner. The engine draws placed documents with flat normals, so the split copy is closer to the game picture.
-- Give every part a material with `set_part_material`: `anodized_aluminium`, `parkerized_steel`, `polymer_black`, `rubber` or `glass_lens`. A child part takes its parent's material. Give each top part a colour too.
+- Give every part a material with `set_part_material`: `anodized_aluminium`, `parkerized_steel`, `polymer_black`, `rubber` or `glass_lens`. A child part takes its parent's material. The names are the recipes in `assets/materials/` (see the `pbr-materials` skill). Give each top part a colour too.
 
 ## Attachments and slots
 

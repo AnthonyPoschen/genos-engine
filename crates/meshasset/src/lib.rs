@@ -14,8 +14,10 @@ mod check;
 mod commands;
 mod load;
 mod model;
+mod tint;
 
 pub use check::{check, Finding, Known, Report};
+pub use tint::{apply_tint, MAX_TINTS};
 pub use model::{Attach, Bone, Clip, Form, Layer, Lod, Map, MeshAsset, Part, Shape, Slot};
 
 /// The mesh asset documents held open, by name.
