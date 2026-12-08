@@ -5,7 +5,7 @@
     {
       "name": "genos-engine",
       "source": ".",
-      "description": "Genos Engine agent skills: mesh editing, references, hill-climbing, critique and retros."
+      "description": "Genos Engine agent skills. Entry point: the genos-engine skill."
     }
   ]
 }

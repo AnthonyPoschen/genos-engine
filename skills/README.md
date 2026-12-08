@@ -1,11 +1,12 @@
 # Genos Engine agent skills
 
-Skills for agents that drive the engine through its MCP tools. Each folder holds one skill: a `SKILL.md` with `name` and `description` frontmatter, plus any helper files it names.
+Skills for agents that use the Genos Engine through its MCP tools and command-line tools, in a game project or in this repository. The entry point is `genos-engine/SKILL.md`; it routes to the others. Each folder holds one skill: a `SKILL.md` with `name` and `description` frontmatter, plus any helper files it names.
 
 The repository root is the plugin root, so the same folder installs in Claude Code (`.claude-plugin/`) and Cursor (`.cursor-plugin/`). The plugin version is the engine version in `editor/Cargo.toml`. Bump both together at each engine release.
 
 | Skill | Use it when |
 |---|---|
+| `genos-engine` | **Always first.** Any work with the Genos Engine. It routes to the skills below. |
 | `mesh-editing` | Any session that edits a mesh through `mesh.doc_*`. Load it first. |
 | `humanoid` | Building, rigging, weighting or animating a humanoid character. Load it with the mesh skills; it routes to `MESH.md`, `RIG.md` and `ANIMATION.md`. |
 | `pbr-materials` | Assigning materials to mesh parts, tuning material recipes, baking and reading the PBR maps, or setting runtime tints. |
@@ -17,4 +18,4 @@ The repository root is the plugin root, so the same folder installs in Claude Co
 
 Future engine skills (scenes, lighting) go in sibling folders. Knowledge true of one common kind of asset (humanoids) goes in its own skill, so a session loads it only for that kind.
 
-Every session that uses the mesh tools loads `mesh-editing` before its first edit, and ends with `session-retro`. When a session teaches something, change the skill in the same small PR as the tool change that it prompted, or in the next one.
+Every session loads `genos-engine` first, loads `mesh-editing` before its first mesh edit, and ends with `session-retro`. Rules for changing the engine itself (rubric, tests, pull requests) are in the repository's `AGENTS.md`, not in these skills, so the skills stay usable in a game project. When a session teaches something, change the skill in the same small PR as the tool change that it prompted, or in the next one.

@@ -29,8 +29,8 @@ Read the earlier steps' files once before a later step: a rig on a body that fai
 
 ## What the engine does with a humanoid
 
-The plan is [docs/systems/animation/plan.md](../../docs/systems/animation/plan.md). Each frame: directional locomotion, warping, upper-body layers through a mask, an aim offset, hand poses, then IK for the off hand and the feet. Data that follows this skill plugs into each stage; data that does not needs per-character fixes.
+The engine repository's plan is `docs/systems/animation/plan.md`. Each frame: directional locomotion, warping, upper-body layers through a mask, an aim offset, hand poses, then IK for the off hand and the feet. Data that follows this skill plugs into each stage; data that does not needs per-character fixes.
 
 ## End the session
 
-Run `session-retro`. When a humanoid session teaches something, change the file here in the same pull request.
+Run `session-retro`. When a humanoid session teaches something, record it in the retro; in the engine repository, change the file here in the same pull request.
