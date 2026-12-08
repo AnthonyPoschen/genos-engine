@@ -118,6 +118,11 @@ impl Mesh {
         for slot in self.slots.values_mut() {
             out.extend(slot.refs_mut());
         }
+        for part in self.parts.values_mut() {
+            if let Some(genos_assets::recipe::MaterialRef::Recipe(r)) = &mut part.material {
+                out.push(r);
+            }
+        }
         out
     }
 

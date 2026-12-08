@@ -326,6 +326,38 @@ fn a_part_colour_survives_save_and_load_and_null_clears_it() {
 }
 
 #[test]
+fn a_part_material_reaches_its_faces_survives_save_and_a_bad_one_is_refused() {
+    let mut docs = Documents::new();
+    open_cube(&mut docs, "box");
+    for command in [
+        r#"{"command":"add_part","name":"body","vertices":[1,2,3,4,5,6,7,8]}"#,
+        r#"{"command":"add_part","name":"lid","parent":"body","faces":[1]}"#,
+        r#"{"command":"set_part_material","name":"body","material":"polymer_black"}"#,
+    ] {
+        assert!(run(&mut docs, "box", command).is_ok(), "{command}");
+    }
+    let reply = run(&mut docs, "box", r#"{"command":"set_part_material","name":"lid","material":{"path":"assets/materials/rubber.recipe"}}"#).unwrap_or(Value::Null);
+    assert_eq!(reply.get("faces").and_then(Value::as_u64), Some(1), "{reply:?}");
+    let mesh = docs.value("box").cloned().unwrap_or_default();
+    let faces = mesh.face_materials();
+    let labels: Vec<String> = faces.values().map(genos_meshkernel::MaterialRef::label).collect();
+    assert_eq!(labels.iter().filter(|l| *l == "polymer_black").count(), 5, "the body's faces except the lid's: {labels:?}");
+    assert_eq!(faces.get(&1).map(genos_meshkernel::MaterialRef::label).as_deref(), Some("rubber"));
+
+    let text = mesh.save_text();
+    let loaded = genos_meshkernel::Mesh::load_text(&text).unwrap_or_default();
+    assert_eq!(loaded.face_materials(), faces, "the JSON form keeps the materials");
+    let part = run(&mut docs, "box", r#"{"command":"part","name":"lid"}"#).unwrap_or(Value::Null);
+    assert_eq!(part.get("material").and_then(|m| m.get("path")).and_then(Value::as_str), Some("assets/materials/rubber.recipe"));
+
+    assert!(run(&mut docs, "box", r#"{"command":"set_part_material","name":"nope","material":"skin"}"#).is_err(), "an unknown part is refused");
+    assert!(run(&mut docs, "box", r#"{"command":"set_part_material","name":"lid","material":"../x"}"#).is_err(), "a path outside the project is refused");
+    assert!(run(&mut docs, "box", r#"{"command":"set_part_material","name":"lid","material":null}"#).is_ok());
+    let after = docs.value("box").map(genos_meshkernel::Mesh::face_materials).unwrap_or_default();
+    assert_eq!(after.get(&1).map(genos_meshkernel::MaterialRef::label).as_deref(), Some("polymer_black"), "a cleared child takes its parent's");
+}
+
+#[test]
 fn evaluate_body_catches_disconnected_skin_islands_and_accepts_separate_children() {
     let mut docs = Documents::new();
     open_cube(&mut docs, "char");
