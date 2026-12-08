@@ -1,0 +1,494 @@
+//! The mesh kernel's scale benchmark: a sculpt master at millions of faces.
+//!
+//! It drives one native document through the `Documents` store, as an agent
+//! does over MCP: load a master, add a sculpt level, run seeded brush
+//! strokes, undo some of them, and save. Each phase reports its wall time and
+//! its peak resident memory (`VmHWM`, reset between phases through
+//! `/proc/self/clear_refs`). It writes `metrics.json` under
+//! `./genos-debug/mesh-scale/` unless `--out` names another directory. It does
+//! not open a window.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use genos_json::{array, bool as json_bool, encode, float, int, object, string, Value};
+use genos_meshkernel::document::{starting_mesh, Documents};
+
+/// Arguments for `genos-mesh-scale`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    /// The master to load. `None` starts from a primitive sphere.
+    pub master: Option<PathBuf>,
+    /// Subdivision levels for `multires_add`.
+    pub levels: usize,
+    /// Add a sphere beside the master so the sculpt level has at least this
+    /// many faces. 0 adds nothing.
+    pub target_faces: usize,
+    /// The `max_faces` setting for the document.
+    pub max_faces: usize,
+    pub strokes: usize,
+    pub undo: usize,
+    pub radius: f64,
+    /// Stroke kinds, used in turn.
+    pub kinds: Vec<String>,
+    pub seed: u64,
+    /// Directory for `metrics.json` and the saved file. `None` is
+    /// `./genos-debug/mesh-scale`.
+    pub out: Option<PathBuf>,
+    /// Keep the saved `.gmesh` and its history file.
+    pub keep: bool,
+    /// Exit 1 when a limit below is broken.
+    pub gate: bool,
+    pub gate_stroke_s: f64,
+    pub gate_peak_gb: f64,
+    pub help: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            master: None,
+            levels: 2,
+            target_faces: 0,
+            max_faces: genos_meshkernel::settings::DEFAULT_MAX_FACES,
+            strokes: 200,
+            undo: 50,
+            radius: 0.03,
+            kinds: ["draw", "inflate", "smooth", "clay", "flatten", "crease"].map(str::to_owned).to_vec(),
+            seed: 1,
+            out: None,
+            keep: false,
+            gate: false,
+            gate_stroke_s: 0.5,
+            gate_peak_gb: 8.0,
+            help: false,
+        }
+    }
+}
+
+/// Usage text. `--help` prints this and exits 0.
+pub const USAGE: &str = "\
+genos-mesh-scale: the mesh kernel's scale benchmark (headless)
+
+Loads a master, adds a sculpt level, runs seeded brush strokes through the
+document store, undoes some, saves, and prints the time and the peak memory
+(VmHWM) of each phase.
+
+  --master PATH        the .gmesh (or project) to load (default: a sphere)
+  --levels N           multires_add levels (default 2)
+  --target-faces N     add a sphere beside the master so the sculpt level
+                       has at least N faces (default 0: add nothing)
+  --max-faces N        the document's max_faces setting (default 10000000)
+  --strokes N          brush strokes to run (default 200)
+  --undo N             strokes to undo afterwards (default 50)
+  --radius R           brush radius (default 0.03)
+  --kinds A,B,...      stroke kinds in turn (default
+                       draw,inflate,smooth,clay,flatten,crease)
+  --seed N             stroke seed (default 1)
+  --out DIR            write metrics.json and the saved file here
+                       (default ./genos-debug/mesh-scale)
+  --keep               keep the saved .gmesh and its history file
+  --gate               exit 1 when a limit is broken: a stroke over
+                       --gate-stroke-s (default 0.5), a phase peak over
+                       --gate-peak-gb (default 8), or an undo that is not exact
+  -h, --help           this text
+
+The soldier check: --master assets/source/soldier/master.gmesh --levels 2
+--target-faces 5000000. Run it under a memory cap, for example
+systemd-run --user --wait -q -p MemoryMax=16G --working-directory=\"$PWD\" -- ...
+";
+
+fn value_of(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
+    args.next().ok_or_else(|| format!("{flag} needs a value"))
+}
+
+fn number<T: std::str::FromStr>(text: &str, flag: &str) -> Result<T, String> {
+    text.parse().map_err(|_| format!("{flag} does not take {text}"))
+}
+
+/// Parse `args`, the process arguments after the program name.
+///
+/// # Errors
+/// An unknown flag, a missing value, or a value that does not read.
+pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
+    let mut options = Options::default();
+    let mut args = args.into_iter();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--master" => options.master = Some(PathBuf::from(value_of(&mut args, &flag)?)),
+            "--levels" => options.levels = number(&value_of(&mut args, &flag)?, &flag)?,
+            "--target-faces" => options.target_faces = number(&value_of(&mut args, &flag)?, &flag)?,
+            "--max-faces" => options.max_faces = number(&value_of(&mut args, &flag)?, &flag)?,
+            "--strokes" => options.strokes = number(&value_of(&mut args, &flag)?, &flag)?,
+            "--undo" => options.undo = number(&value_of(&mut args, &flag)?, &flag)?,
+            "--radius" => options.radius = number(&value_of(&mut args, &flag)?, &flag)?,
+            "--kinds" => options.kinds = value_of(&mut args, &flag)?.split(',').map(str::to_owned).collect(),
+            "--seed" => options.seed = number(&value_of(&mut args, &flag)?, &flag)?,
+            "--out" => options.out = Some(PathBuf::from(value_of(&mut args, &flag)?)),
+            "--keep" => options.keep = true,
+            "--gate" => options.gate = true,
+            "--gate-stroke-s" => options.gate_stroke_s = number(&value_of(&mut args, &flag)?, &flag)?,
+            "--gate-peak-gb" => options.gate_peak_gb = number(&value_of(&mut args, &flag)?, &flag)?,
+            "-h" | "--help" => options.help = true,
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    if options.kinds.iter().any(String::is_empty) {
+        return Err("--kinds is a comma list of brush kinds".into());
+    }
+    Ok(options)
+}
+
+/// One phase: wall time and the peak resident memory during it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Phase {
+    pub name: String,
+    pub seconds: f64,
+    /// `VmHWM` at the end of the phase, after a reset at its start.
+    pub peak_bytes: u64,
+    /// `VmRSS` at the end of the phase.
+    pub rss_bytes: u64,
+}
+
+/// What a run measured.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    pub phases: Vec<Phase>,
+    pub low_faces: usize,
+    pub high_faces: usize,
+    pub high_vertices: usize,
+    /// Seconds per stroke, in order.
+    pub strokes: Vec<f64>,
+    /// Seconds per undo step, in order.
+    pub undos: Vec<f64>,
+    /// The vertex positions after undoing matched, bit for bit, the ones
+    /// after the stroke the undos went back to.
+    pub undo_exact: bool,
+    pub saved_bytes: u64,
+    pub history_bytes: u64,
+    pub out: PathBuf,
+}
+
+fn gb(bytes: u64) -> f64 {
+    // Exact below 2^53 bytes; memory sizes stay far under that.
+    f64::from(u32::try_from(bytes >> 20).unwrap_or(u32::MAX)) / 1024.0
+}
+
+fn count(n: usize) -> f64 {
+    f64::from(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+fn stats(samples: &[f64]) -> (f64, f64, f64) {
+    if samples.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let mean = sorted.iter().sum::<f64>() / count(sorted.len());
+    let at = (sorted.len() * 95).div_ceil(100).saturating_sub(1);
+    (mean, sorted[at], sorted[sorted.len() - 1])
+}
+
+impl Report {
+    /// The phase's peak, in GiB.
+    #[must_use]
+    pub fn peak_gb(&self) -> f64 {
+        self.phases.iter().map(|p| gb(p.peak_bytes)).fold(0.0, f64::max)
+    }
+
+    /// The limits `--gate` checks that this run broke.
+    #[must_use]
+    pub fn failures(&self, options: &Options) -> Vec<String> {
+        let mut out = Vec::new();
+        let (_, _, slowest) = stats(&self.strokes);
+        if slowest > options.gate_stroke_s {
+            out.push(format!("slowest stroke {slowest:.3} s is over {} s", options.gate_stroke_s));
+        }
+        for phase in &self.phases {
+            if gb(phase.peak_bytes) > options.gate_peak_gb {
+                out.push(format!("{} peaked at {:.2} GiB, over {} GiB", phase.name, gb(phase.peak_bytes), options.gate_peak_gb));
+            }
+        }
+        if !self.undo_exact {
+            out.push("undo did not give back the earlier vertices bit for bit".into());
+        }
+        out
+    }
+
+    /// The report as JSON.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let big = |n: u64| int(i64::try_from(n).unwrap_or(i64::MAX));
+        let size = |n: usize| int(i64::try_from(n).unwrap_or(i64::MAX));
+        let (mean, p95, max) = stats(&self.strokes);
+        let (undo_mean, _, undo_max) = stats(&self.undos);
+        object([
+            ("low_faces", size(self.low_faces)),
+            ("high_faces", size(self.high_faces)),
+            ("high_vertices", size(self.high_vertices)),
+            (
+                "phases",
+                array(
+                    self.phases
+                        .iter()
+                        .map(|p| {
+                            object([
+                                ("name", string(p.name.as_str())),
+                                ("seconds", float(p.seconds)),
+                                ("peak_bytes", big(p.peak_bytes)),
+                                ("rss_bytes", big(p.rss_bytes)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("peak_gb", float(self.peak_gb())),
+            ("stroke_count", size(self.strokes.len())),
+            ("stroke_mean_s", float(mean)),
+            ("stroke_p95_s", float(p95)),
+            ("stroke_max_s", float(max)),
+            ("stroke_seconds", array(self.strokes.iter().map(|s| float(*s)).collect())),
+            ("undo_count", size(self.undos.len())),
+            ("undo_mean_s", float(undo_mean)),
+            ("undo_max_s", float(undo_max)),
+            ("undo_exact", json_bool(self.undo_exact)),
+            ("saved_bytes", big(self.saved_bytes)),
+            ("history_bytes", big(self.history_bytes)),
+        ])
+    }
+
+    /// A few lines for a person.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let mut text = String::new();
+        let _ = writeln!(text, "faces: low {}, sculpt level {} ({} vertices)", self.low_faces, self.high_faces, self.high_vertices);
+        for p in &self.phases {
+            let _ = writeln!(text, "{:<12} {:>8.2} s  peak {:>6.2} GiB  rss {:>6.2} GiB", p.name, p.seconds, gb(p.peak_bytes), gb(p.rss_bytes));
+        }
+        let (mean, p95, max) = stats(&self.strokes);
+        let _ = writeln!(text, "strokes: {} (mean {mean:.3} s, p95 {p95:.3} s, max {max:.3} s)", self.strokes.len());
+        let (undo_mean, _, undo_max) = stats(&self.undos);
+        let _ = writeln!(text, "undos: {} (mean {undo_mean:.3} s, max {undo_max:.3} s), exact: {}", self.undos.len(), self.undo_exact);
+        let _ = writeln!(text, "saved: {} bytes, history {} bytes", self.saved_bytes, self.history_bytes);
+        let _ = writeln!(text, "peak: {:.2} GiB", self.peak_gb());
+        let _ = writeln!(text, "metrics: {}", self.out.join("metrics.json").display());
+        text
+    }
+}
+
+/// A `/proc/self/status` field in bytes (the file gives kB). 0 off Linux.
+fn status_bytes(field: &str) -> u64 {
+    let Ok(text) = std::fs::read_to_string("/proc/self/status") else {
+        return 0;
+    };
+    text.lines()
+        .find_map(|l| l.strip_prefix(field))
+        .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+        .map_or(0, |kb| kb * 1024)
+}
+
+/// Reset `VmHWM` to the current resident size.
+fn reset_peak() {
+    let _ = std::fs::write("/proc/self/clear_refs", "5");
+}
+
+fn phase<T>(report: &mut Report, name: &str, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    reset_peak();
+    let start = Instant::now();
+    let value = work().map_err(|e| format!("{name}: {e}"))?;
+    let done = Phase {
+        name: name.to_owned(),
+        seconds: start.elapsed().as_secs_f64(),
+        peak_bytes: status_bytes("VmHWM:"),
+        rss_bytes: status_bytes("VmRSS:"),
+    };
+    // Progress on stderr, so a run the memory cap kills still says how far it got.
+    eprintln!("{:<12} {:>8.2} s  peak {:>6.2} GiB", done.name, done.seconds, gb(done.peak_bytes));
+    report.phases.push(done);
+    Ok(value)
+}
+
+/// `splitmix64`: the stroke seed's next whole number.
+fn next_u64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// The stroke seed's next number, 0 to 1.
+fn next(state: &mut u64) -> f64 {
+    f64::from(u32::try_from(next_u64(state) >> 40).unwrap_or(0)) / f64::from(1_u32 << 24)
+}
+
+fn exec(docs: &mut Documents, command: &Value) -> Result<Value, String> {
+    docs.execute(NAME, "genos-mesh-scale", command, None)
+}
+
+fn command(text: &str) -> Result<Value, String> {
+    genos_json::parse(text)
+}
+
+const NAME: &str = "scale";
+
+/// A fingerprint of every vertex id and position, bit for bit.
+fn fingerprint(docs: &Documents) -> u64 {
+    let Ok(mesh) = docs.value(NAME) else { return 0 };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |n: u64| {
+        h ^= n;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    for (id, p) in &mesh.model.vertices {
+        mix(*id);
+        for c in p {
+            mix(c.to_bits());
+        }
+    }
+    h
+}
+
+/// The corners a sphere of `segments` around and `rings` from pole to pole has.
+fn sphere_corners(segments: usize, rings: usize) -> usize {
+    segments * 6 + segments * rings.saturating_sub(2) * 4
+}
+
+/// Add a sphere beside the mesh, with enough corners that `levels` of
+/// subdivision make at least `target` faces.
+fn grow(docs: &mut Documents, options: &Options) -> Result<(), String> {
+    let mesh = docs.value(NAME)?;
+    let corners: usize = mesh.model.faces.values().map(Vec::len).sum();
+    let per = 4_usize.pow(u32::try_from(options.levels.saturating_sub(1)).unwrap_or(0));
+    let want = options.target_faces.div_ceil(per.max(1));
+    if want <= corners {
+        return Ok(());
+    }
+    let segments = 256;
+    let mut rings = 3;
+    while sphere_corners(segments, rings) < want - corners {
+        rings += 1;
+    }
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in mesh.model.vertices.values() {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let radius = 0.3;
+    let at = [hi[0] + radius * 1.5, f64::midpoint(lo[1], hi[1]), f64::midpoint(lo[2], hi[2])];
+    let add = format!(
+        r#"[{{"command":"add_primitive","primitive":{{"kind":"uv_sphere","radius":{radius},"segments":{segments},"rings":{rings}}},"at":[{},{},{}]}},{{"command":"select","by":"none"}}]"#,
+        at[0], at[1], at[2]
+    );
+    exec(docs, &command(&add)?)?;
+    Ok(())
+}
+
+/// The seeded brush strokes: each starts at a vertex of the master (the low
+/// mesh's ids live on in the sculpt level) and runs four radii along a
+/// seeded direction. Dabs snap to the surface.
+fn stroke_command(docs: &Documents, ids: &[u64], options: &Options, at: usize, state: &mut u64) -> Result<Value, String> {
+    let mesh = docs.value(NAME)?;
+    let len = u64::try_from(ids.len()).unwrap_or(1).max(1);
+    let id = ids[usize::try_from(next_u64(state) % len).unwrap_or(0)];
+    let p = mesh.model.vertices.get(&id).copied().ok_or_else(|| format!("vertex {id} is gone"))?;
+    let d = [next(state) - 0.5, next(state) - 0.5, next(state) - 0.5];
+    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
+    let reach = options.radius * 4.0 / len;
+    let end = [p[0] + d[0] * reach, p[1] + d[1] * reach, p[2] + d[2] * reach];
+    let mid = [f64::midpoint(p[0], end[0]), f64::midpoint(p[1], end[1]), f64::midpoint(p[2], end[2])];
+    let kind = &options.kinds[at % options.kinds.len()];
+    let strength = match kind.as_str() {
+        "smooth" | "relax" | "taubin" => 0.5,
+        "grab" => 1.0,
+        _ => options.radius * 0.05,
+    };
+    let text = format!(
+        r#"{{"command":"brush_stroke","kind":"{kind}","path":[[{},{},{}],[{},{},{}],[{},{},{}]],"radius":{},"strength":{strength},"seed":{at},"delta":[0,{},0]}}"#,
+        p[0], p[1], p[2], mid[0], mid[1], mid[2], end[0], end[1], end[2], options.radius, options.radius * 0.2
+    );
+    command(&text)
+}
+
+fn file_size(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |m| m.len())
+}
+
+/// Run the benchmark.
+///
+/// # Errors
+/// The master does not load, a command is refused, or the output cannot be written.
+pub fn run(options: &Options) -> Result<Report, String> {
+    let out = options.out.clone().unwrap_or_else(|| PathBuf::from("genos-debug").join("mesh-scale"));
+    std::fs::create_dir_all(&out).map_err(|e| format!("could not make {}: {e}", out.display()))?;
+    let mut report = Report { out: out.clone(), ..Report::default() };
+    let mut docs = Documents::new();
+    phase(&mut report, "load", || {
+        let spec = match &options.master {
+            Some(path) => object([("import", string(path.to_string_lossy()))]),
+            None => command(r#"{"primitive":{"kind":"uv_sphere","radius":0.5,"segments":32,"rings":16}}"#)?,
+        };
+        let mesh = starting_mesh(&spec)?;
+        docs.open(NAME, mesh)?;
+        exec(&mut docs, &command(&format!(r#"[{{"command":"set_mesh_settings","max_faces":{}}},{{"command":"select","by":"none"}}]"#, options.max_faces))?)?;
+        Ok(())
+    })?;
+    let ids: Vec<u64> = docs.value(NAME)?.model.vertices.keys().copied().collect();
+    if ids.is_empty() {
+        return Err("the master has no vertices".into());
+    }
+    phase(&mut report, "grow", || grow(&mut docs, options))?;
+    let info = phase(&mut report, "multires", || exec(&mut docs, &command(&format!(r#"{{"command":"multires_add","levels":{}}}"#, options.levels))?))?;
+    let read = |key: &str| info.get(key).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+    (report.low_faces, report.high_faces, report.high_vertices) = (read("low_faces"), read("high_faces"), read("high_vertices"));
+    let back_to = options.strokes.saturating_sub(options.undo);
+    let mut expected = (back_to == 0).then(|| fingerprint(&docs));
+    let mut times = Vec::with_capacity(options.strokes);
+    phase(&mut report, "strokes", || {
+        let mut state = options.seed;
+        for at in 0..options.strokes {
+            let stroke = stroke_command(&docs, &ids, options, at, &mut state)?;
+            let start = Instant::now();
+            exec(&mut docs, &stroke)?;
+            let took = start.elapsed().as_secs_f64();
+            if at < 5 || (at + 1) % 25 == 0 {
+                eprintln!("  stroke {:>4} {took:>7.3} s  rss {:>6.2} GiB", at + 1, gb(status_bytes("VmRSS:")));
+            }
+            times.push(took);
+            if at + 1 == back_to {
+                expected = Some(fingerprint(&docs));
+            }
+        }
+        Ok(())
+    })?;
+    report.strokes = times;
+    let mut undos = Vec::with_capacity(options.undo);
+    phase(&mut report, "undo", || {
+        for _ in 0..options.undo.min(options.strokes) {
+            let start = Instant::now();
+            docs.step(NAME, "genos-mesh-scale", 1, false)?;
+            undos.push(start.elapsed().as_secs_f64());
+        }
+        Ok(())
+    })?;
+    report.undos = undos;
+    report.undo_exact = expected == Some(fingerprint(&docs));
+    let saved = out.join(format!("{NAME}.gmesh"));
+    phase(&mut report, "save", || {
+        let save = object([("command", string("save")), ("path", string(saved.to_string_lossy()))]);
+        exec(&mut docs, &save).map(|_| ())
+    })?;
+    let history = PathBuf::from(genos_meshkernel::document::history_path(&saved.to_string_lossy()));
+    report.saved_bytes = file_size(&saved);
+    report.history_bytes = file_size(&history);
+    if !options.keep {
+        let _ = std::fs::remove_file(&saved);
+        let _ = std::fs::remove_file(&history);
+    }
+    let metrics = out.join("metrics.json");
+    std::fs::write(&metrics, encode(&report.to_json())).map_err(|e| format!("could not write {}: {e}", metrics.display()))?;
+    Ok(report)
+}
