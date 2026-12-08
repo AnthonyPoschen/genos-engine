@@ -59,11 +59,15 @@ pub(crate) struct SculptIndex {
     face_grid: HashMap<[u64; 3], Vec<u64>>,
     /// The cell range each face is filed under.
     face_cells: HashMap<u64, ([f64; 3], [f64; 3])>,
+    /// How many face filings each coarse cell ([`COARSE`] cells a side)
+    /// holds: a nearest-surface query far from the mesh walks these, not
+    /// the empty fine cells between.
+    coarse: HashMap<[u64; 3], u32>,
     /// Faces spanning more than [`MOST_CELLS`] cells: kept out of the grid
     /// and offered to every query instead.
     big: BTreeSet<u64>,
-    /// Lazily built, refittable triangle BVH used when a nearest-surface
-    /// query would expand past [`MAX_NEAREST_CELLS`] grid cells.
+    /// Lazily built, refittable triangle BVH used for nearest-surface
+    /// queries when more than 4096 faces are too big for the grid.
     tri_bvh: Option<TriBvh>,
     /// Range `(start, count)` of each face's fan triangles in `tri_bvh`.
     face_tris: HashMap<u64, (usize, usize)>,
@@ -232,11 +236,34 @@ const TAUBIN_MOST: f64 = 0.5;
 /// The most cells one face is filed under before it counts as big.
 const MOST_CELLS: f64 = 512.0;
 
-/// Maximum grid cells a nearest-surface query scans before switching to the
-/// BVH. Empty cells cost one hash lookup each; the BVH over every face is
-/// built once and holds about 200 bytes per face, so the grid is tried far
-/// out (64 cells each way) first.
-const MAX_NEAREST_CELLS: f64 = 2_200_000.0;
+/// Grid cells a nearest-surface query walks ring by ring (8 cells each way)
+/// before it walks the coarse cells instead. Empty cells cost one hash
+/// lookup each. Before, the query went on to 2.2 million cells and then
+/// built a triangle BVH of the whole level (about 1.6 GiB and 3 to 6 s at 5
+/// million faces) for a dab off a thin limb.
+const MAX_NEAREST_CELLS: f64 = 4913.0;
+
+/// Fine cells a side of one coarse cell.
+const COARSE: f64 = 8.0;
+
+/// The coarse cell that holds fine cell `c`.
+fn coarse_of(c: [u64; 3]) -> [u64; 3] {
+    key(c.map(|b| (f64::from_bits(b) / COARSE).floor() + 0.0))
+}
+
+/// The distance from `point` to the box of cell `at` (in units of `size`).
+fn gap_to_cell(point: V3, at: [f64; 3], size: f64) -> f64 {
+    (0..3)
+        .map(|k| {
+            let (a, b) = (at[k] * size, (at[k] + 1.0) * size);
+            (a - point[k]).max(point[k] - b).max(0.0)
+        })
+        .fold(0.0, |acc, g| acc + g * g)
+        .sqrt()
+}
+
+/// The best point so far: distance, face, fan triangle, point.
+type Nearest = Option<(f64, u64, usize, V3)>;
 
 fn count(range: ([f64; 3], [f64; 3])) -> f64 {
     (0..3).map(|k| range.1[k] - range.0[k] + 1.0).product()
@@ -335,6 +362,10 @@ impl SculptIndex {
             list.sort_unstable();
             list.dedup();
         }
+        let mut coarse: HashMap<[u64; 3], u32> = HashMap::default();
+        for (c, faces) in &face_grid {
+            *coarse.entry(coarse_of(*c)).or_default() += u32::try_from(faces.len()).unwrap_or(u32::MAX);
+        }
         Self {
             cell,
             grid,
@@ -345,6 +376,7 @@ impl SculptIndex {
             hi,
             face_grid,
             face_cells,
+            coarse,
             big,
             tri_bvh: None,
             face_tris: HashMap::default(),
@@ -482,7 +514,16 @@ impl SculptIndex {
             if !self.big.remove(&face) {
                 for c in cells(was.0, was.1) {
                     if let Some(ids) = self.face_grid.get_mut(&c) {
+                        let before = ids.len();
                         ids.retain(|f| *f != face);
+                        let gone = u32::try_from(before - ids.len()).unwrap_or(u32::MAX);
+                        let up = coarse_of(c);
+                        if let Some(n) = self.coarse.get_mut(&up) {
+                            *n = n.saturating_sub(gone);
+                            if *n == 0 {
+                                self.coarse.remove(&up);
+                            }
+                        }
                     }
                 }
             }
@@ -491,6 +532,7 @@ impl SculptIndex {
             } else {
                 for c in cells(now.0, now.1) {
                     self.face_grid.entry(c).or_default().push(face);
+                    *self.coarse.entry(coarse_of(c)).or_default() += 1;
                 }
             }
         }
@@ -951,23 +993,12 @@ impl Mesh {
         // than the best distance found can hold nothing nearer, and ring k is
         // at least (k - 1) cells away, so the walk stops once that passes the
         // best. Ties go to the lowest face id, then the first triangle, as
-        // the plain scan's walk in id order gives. Points far off the mesh
-        // fall back to the BVH after `MAX_NEAREST_CELLS` cells.
+        // the plain scan's walk in id order gives. A point far off the mesh
+        // walks the coarse cells after `MAX_NEAREST_CELLS` fine cells.
         let size = ix.cell;
         let centre = floors(point, size);
-        let mut best: Option<(f64, u64, usize, V3)> = None;
-        let consider = |face: u64, best: &mut Option<(f64, u64, usize, V3)>| {
-            let Some(corners) = ix.corners_of(face) else { return };
-            let pts: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
-            for k in 1..pts.len().saturating_sub(1) {
-                let q = closest_on_triangle(point, [pts[0], pts[k], pts[k + 1]]);
-                let d = length(sub(q, point));
-                let better = best.is_none_or(|(bd, bf, bk, _)| d.total_cmp(&bd).then((face, k).cmp(&(bf, bk))).is_lt());
-                if better {
-                    *best = Some((d, face, k, q));
-                }
-            }
-        };
+        let mut best: Nearest = None;
+        let consider = |face: u64, best: &mut Nearest| self.consider_face(ix, point, face, best);
         for &face in &ix.big {
             consider(face, &mut best);
         }
@@ -980,7 +1011,7 @@ impl Mesh {
             let width = 2.0 * ring + 1.0;
             visited += width * width * width;
             if visited > MAX_NEAREST_CELLS {
-                return ix.nearest_via_bvh(self, point);
+                return self.nearest_far(ix, point, best).map_or(point, |(.., q)| q);
             }
             let lo = sub(centre, [ring; 3]);
             let hi = add(centre, [ring; 3]);
@@ -993,14 +1024,7 @@ impl Mesh {
                             continue;
                         }
                         let Some(faces) = ix.face_grid.get(&key(at)) else { continue };
-                        // The distance from the point to this cell's box.
-                        let gap = (0..3)
-                            .map(|k| {
-                                let (a, b) = (at[k] * size, (at[k] + 1.0) * size);
-                                (a - point[k]).max(point[k] - b).max(0.0)
-                            })
-                            .fold(0.0, |acc, g| acc + g * g)
-                            .sqrt();
+                        let gap = gap_to_cell(point, at, size);
                         if best.is_some_and(|(d, ..)| gap > d) {
                             continue;
                         }
@@ -1013,6 +1037,53 @@ impl Mesh {
             ring += 1.0;
         }
         best.map_or(point, |(.., q)| q)
+    }
+
+    /// Offer `face`'s fan triangles to `best`: nearer wins; a tie goes to
+    /// the lower face id, then the first triangle.
+    fn consider_face(&self, ix: &SculptIndex, point: V3, face: u64, best: &mut Nearest) {
+        let Some(corners) = ix.corners_of(face) else { return };
+        let pts: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+        for k in 1..pts.len().saturating_sub(1) {
+            let q = closest_on_triangle(point, [pts[0], pts[k], pts[k + 1]]);
+            let d = length(sub(q, point));
+            let better = best.is_none_or(|(bd, bf, bk, _)| d.total_cmp(&bd).then((face, k).cmp(&(bf, bk))).is_lt());
+            if better {
+                *best = Some((d, face, k, q));
+            }
+        }
+    }
+
+    /// The nearest surface point for a point the ring walk did not reach:
+    /// the occupied coarse cells nearest first, and in each the fine cells,
+    /// skipping any cell farther than the best so far. A face nearer than
+    /// the best lies in a fine cell, and a coarse cell, no farther than the
+    /// best, so the result is the ring walk's. It reads only the index.
+    fn nearest_far(&self, ix: &SculptIndex, point: V3, mut best: Nearest) -> Nearest {
+        let size = ix.cell * COARSE;
+        let mut order: Vec<(f64, [u64; 3])> = ix.coarse.keys().map(|c| (gap_to_cell(point, c.map(f64::from_bits), size), *c)).collect();
+        order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (gap, c) in order {
+            if best.is_some_and(|(d, ..)| gap > d) {
+                break;
+            }
+            let lo = c.map(|b| f64::from_bits(b) * COARSE);
+            for x in steps(lo[0], lo[0] + COARSE - 1.0) {
+                for y in steps(lo[1], lo[1] + COARSE - 1.0) {
+                    for z in steps(lo[2], lo[2] + COARSE - 1.0) {
+                        let at = [x, y, z];
+                        let Some(faces) = ix.face_grid.get(&key(at)) else { continue };
+                        if best.is_some_and(|(d, ..)| gap_to_cell(point, at, ix.cell) > d) {
+                            continue;
+                        }
+                        for &face in faces {
+                            self.consider_face(ix, point, face, &mut best);
+                        }
+                    }
+                }
+            }
+        }
+        best
     }
 }
 
@@ -1139,5 +1210,33 @@ mod tests {
             }
         }
         assert_eq!(fast.model.vertices, plain.model.vertices);
+    }
+
+    /// Points far off the mesh (hundreds of cells away), between grabs that
+    /// refile faces: the same nearest point as the plain scan, found from
+    /// the grid alone, with no triangle BVH built.
+    #[test]
+    fn a_point_far_off_the_mesh_finds_the_plain_scans_point_without_a_bvh() {
+        let (mut fast, mut plain) = (dense(), dense());
+        let mut index: Option<SculptIndex> = None;
+        let mut seed = 23;
+        for round in 0..60 {
+            let r = [splitmix(&mut seed), splitmix(&mut seed), splitmix(&mut seed)];
+            // 1.5 to 5 radii from the centre, cells of 0.01.
+            let reach = 1.5 + 3.5 * (r[0] * 0.5 + 0.5);
+            let dir = [r[1], r[2], r[0] - 0.3];
+            let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt().max(1e-9);
+            let point = dir.map(|c| c / n * reach);
+            let near = plain.nearest_surface(point);
+            assert_eq!(fast.nearest_surface_indexed(&mut index, point, 0.01), near, "nearest, round {round}");
+            if round % 3 == 0 {
+                let dab = (Brush::Grab, near, 0.3, 1.0, [r[2] * 0.1, 0.05, r[1] * 0.1]);
+                let a = fast.brush_indexed(&mut index, dab, &crate::tip::Tip::default(), None);
+                let b = plain.brush(dab.0, dab.1, dab.2, dab.3, dab.4);
+                assert_eq!(a, b, "touched, round {round}");
+            }
+        }
+        assert_eq!(fast.model.vertices, plain.model.vertices);
+        assert!(index.is_some_and(|ix| ix.tri_bvh.is_none()), "no triangle BVH was built");
     }
 }
