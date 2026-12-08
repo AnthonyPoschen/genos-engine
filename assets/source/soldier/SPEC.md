@@ -25,19 +25,19 @@ The joint heights come from the old `assets/rigs/humanoid.skeleton` (measured on
 | Chin | 1.545 m | |
 | C7 / neck base (back) | 1.48 m | Old `neck` head. |
 | Acromion (shoulder top) | 1.44 to 1.46 m | Biacromial breadth 0.415 m (ANSUR II); front outline at 1.43 m about 0.41 m (Richer pl. 74). |
-| Shoulder joint centre | (±0.208, 1.431, 0.027) (changed in S3a) | Fitted to the body: on the upper arm's ring axis, 2.4 cm under the acromion (x 0.2155, y 1.454) and 8 mm inside it. The S1 value (±0.184, 1.418, -0.006) was 3 cm behind the body's arm, which S1 moved forward with the torso. |
+| Shoulder joint centre | (±0.207, 1.431, 0.084) (changed 2026-12-08) | 3 cm under and 1.8 cm inside the acromion tip, on the upper-arm axis (`tools/character/body_landmarks.py`, the S3a fit rule). The girdle moved 5.6 cm forward after the S3a fit: the joint sat 11 cm behind the sternal notch (clavicle 0.213 m, now 0.190 m). |
 | Bideltoid breadth | 0.50 to 0.51 m | ANSUR II 50.9 cm. Measure in S3 with the arms rotated down. |
 | Chest (nipple) height | 1.28 m | Chest breadth 0.33 m, depth 0.25 m. |
-| Elbow centre | (±0.357, 1.229, 0.045) (changed in S3a) | Where the upper arm and forearm ring axes meet (the body's elbow loops). The upper arm is 0.25 m and the forearm 0.30 m: the elbow loops are 5 to 6 cm high against ANSUR II (0.31 and 0.26 m); see the plan's S3a open item. |
+| Elbow centre | (±0.382, 1.193, 0.079) (changed 2026-12-08) | Where the upper-arm and forearm axes meet. Moved 4.7 cm down the arm after the S3a fit: upper arm 0.252 to 0.296 m, forearm 0.295 to 0.246 m (ANSUR II 0.31 and 0.26). |
 | Waist (narrowest) | 1.08 m | Breadth 0.30 m, depth 0.22 m. |
-| Wrist centre | (±0.553, 1.019, 0.111) (changed in S3a) | The centre of the hand template's wrist ring. |
-| Hip joint centre | (±0.103, 0.90, 0.012) (changed in S3a) | x is the leg's section centre (the legs stand at x = 0.10); z is the centre of the body's depth at 0.90 m. |
+| Wrist centre | (±0.553, 1.019, 0.111) | The hand template's wrist ring centre; unchanged by the elbow fix. |
+| Hip joint centre | (±0.112, 0.90, 0.005) | |
 | Hip breadth (trochanters) | 0.35 m at 0.92 m | Buttock depth 0.25 m. |
 | Crotch | 0.84 to 0.85 m | 0.47 to 0.48 of stature. |
-| Knee centre | (±0.103, 0.49, 0.010) (changed in S3a) | At half the knee's depth (the femoral condyles). Knee breadth 0.10 to 0.11 m. |
+| Knee centre | (±0.115, 0.495, 0.015) | Knee breadth 0.10 to 0.11 m. The knee rings sit 1 cm forward of the hip-ankle line (2026-12-08) for a small rest bend; the side outline still lies on Richer pl. 76. |
 | Calf (widest) | 0.34 to 0.36 m | Calf breadth 0.11 to 0.12 m. |
-| Ankle centre | (±0.100, 0.080, 0.004) (changed in S3a) | Between the malleoli (the widest ankle section). Ankle breadth 0.07 m. |
-| Ball of foot | (±0.100, 0.021, 0.145) (changed in S3a) | The widest forefoot section, at half the foot's thickness. |
+| Ankle centre | (±0.118, 0.095, 0.005) | Ankle breadth 0.07 m. |
+| Ball of foot | z = 0.15 m | Old `toes` head. |
 | Foot | heel z = -0.065, toe z = 0.20 to 0.21 m | Foot length 0.265 to 0.275 m, breadth 0.10 m. |
 | Hand length (wrist crease to middle fingertip) | 0.19 m (changed) | The old skeleton's hand was 0.15 m, too short. The quad hand template at scale 1.04. The new skeleton moves the finger joints to the new hand. |
 | Fingertips (arms down at the side) | mid-thigh | Check in S3 with a posed render, arms rotated to the side. |
@@ -160,7 +160,7 @@ New recipes, not in the old library: `eye_sclera`, `eye_iris`, `eye_cornea`, `te
 
 | On | Socket | Bone | Where |
 |---|---|---|---|
-| Character | `weapon` | `weapon` (under `hand_r`) | Centre of the closed right grip, turned to the weapon axes. The S3a skeleton's `weapon` bone head is there: (-0.610, 0.940, 0.131), Euler (27.8, 31.2, -3.75) degrees (the test fixture's turn carried into this hand), set on the body document in S3b. |
+| Character | `weapon` | `weapon` (under `hand_r`) | Centre of the closed right grip, turned to the weapon axes. |
 | Character | `holster` | `thigh_r` | Outside of the right thigh, 0.08 m below the belt. |
 | Character | `back` | `chest` | Centre of the upper back, on the armour surface. |
 | Character | `helmet` | `head` | The helmet origin. |
