@@ -1,17 +1,18 @@
 {
   "format": "genos-material-recipe",
   "version": 1,
-  "description": "Cartridge brass for cases and small fittings. Dirt is dark tarnish in recesses; wear polishes edges brighter.",
-  "base_color": [0.91, 0.78, 0.42],
+  "description": "Cartridge brass for cases and small fittings: a warm yellow metal. Dirt is dark tarnish in recesses; wear polishes edges brighter.",
+  "base_color": [0.6724, 0.4508, 0.1441],
   "roughness": 0.3,
   "metallic": 1,
-  "pattern": "none",
-  "wear_color": [0.95, 0.85, 0.55],
+  "pattern": "brushed_metal",
+  "wear_color": [0.8714, 0.6795, 0.3231],
   "wear_roughness": 0.15,
   "wear_metallic": 1,
-  "dirt_color": [0.15, 0.12, 0.06],
+  "dirt_color": [0.0685, 0.0423, 0.013],
   "params": [
     { "name": "wear", "default": 0.2, "min": 0, "max": 1 },
-    { "name": "dirt", "default": 0.25, "min": 0, "max": 1 }
+    { "name": "dirt", "default": 0.25, "min": 0, "max": 1 },
+    { "name": "pattern_strength", "default": 0.15, "min": 0, "max": 1 }
   ]
 }

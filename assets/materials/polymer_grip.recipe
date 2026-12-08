@@ -1,0 +1,27 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Black polymer with a moulded stipple (pistol frames, grip panels, magazine floor plates): small raised dots a few millimetres apart. Wear rubs the dots lighter.",
+  "base_color": [0.0168, 0.0168, 0.0168],
+  "roughness": 0.75,
+  "metallic": 0,
+  "pattern": "stipple",
+  "detail": {
+    "pattern": "polymer_grain",
+    "scale": 0.0008,
+    "strength": 0.3,
+    "relief": 0.1
+  },
+  "wear_color": [0.0423, 0.0423, 0.0395],
+  "wear_roughness": 0.5,
+  "wear_metallic": 0,
+  "dirt_color": [0.0685, 0.0545, 0.0369],
+  "tintable": true,
+  "params": [
+    { "name": "wear", "default": 0.2, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.3, "min": 0, "max": 1 },
+    { "name": "pattern_scale", "default": 0.0016 },
+    { "name": "pattern_strength", "default": 0.6, "min": 0, "max": 1 },
+    { "name": "relief", "default": 0.5, "min": 0, "max": 1 }
+  ]
+}

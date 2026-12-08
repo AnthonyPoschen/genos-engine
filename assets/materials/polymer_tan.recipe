@@ -1,20 +1,21 @@
 {
   "format": "genos-material-recipe",
   "version": 1,
-  "description": "Glass-filled polymer with a light neutral base for tinting: furniture, magazines and housings in flat dark earth, tan, olive or grey. The tint multiplies a 0.55 grey, so the baked colour is 0.55 times the tint. The default tint gives flat dark earth (FDE). Wear polishes edges lighter and smoother.",
+  "description": "Glass-filled polymer with a light neutral base for tinting: furniture, magazines and housings in flat dark earth, tan, olive or grey. The baked colour is 0.55 times the tint; the default tint [0.52, 0.4, 0.26] gives flat dark earth (FDE); tan is about [0.75, 0.62, 0.45], olive drab about [0.3, 0.32, 0.2]. Wear polishes edges lighter and smoother.",
   "base_color": [0.55, 0.55, 0.55],
   "roughness": 0.6,
   "metallic": 0,
   "pattern": "polymer_grain",
-  "wear_color": [0.6, 0.6, 0.6],
+  "wear_color": [0.62, 0.6, 0.56],
   "wear_roughness": 0.4,
   "wear_metallic": 0,
-  "dirt_color": [0.12, 0.1, 0.07],
+  "dirt_color": [0.0685, 0.0545, 0.0369],
   "tintable": true,
   "params": [
-    { "name": "tint", "default": [0.8, 0.64, 0.42] },
+    { "name": "tint", "default": [0.52, 0.4, 0.26] },
     { "name": "wear", "default": 0.2, "min": 0, "max": 1 },
     { "name": "dirt", "default": 0.25, "min": 0, "max": 1 },
-    { "name": "pattern_strength", "default": 0.35, "min": 0, "max": 1 }
+    { "name": "pattern_strength", "default": 0.35, "min": 0, "max": 1 },
+    { "name": "relief", "default": 0.12, "min": 0, "max": 1 }
   ]
 }

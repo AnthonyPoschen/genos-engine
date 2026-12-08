@@ -83,11 +83,11 @@ fn native_mesh_documents_in_assets_and_genos_debug_are_listed_as_meshes() {
         std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
         std::fs::write(file, text).expect("write");
     };
-    write("assets/meshes/soldier.json", r#"{"format":"genos-mesh-document","version":1}"#);
-    write("assets/meshes/soldier.history.json", r#"{"format":"genos-mesh-document"}"#);
+    write("assets/meshes/mannequin.json", r#"{"format":"genos-mesh-document","version":1}"#);
+    write("assets/meshes/mannequin.history.json", r#"{"format":"genos-mesh-document"}"#);
     write("assets/meshes/other.json", r#"{"plain":true}"#);
-    write("genos-debug/soldier/m4.json", r#"{"format":"genos-mesh-document","version":1}"#);
-    write("genos-debug/soldier/render.png", "not-listed-debug-png");
+    write("genos-debug/mannequin/m4.json", r#"{"format":"genos-mesh-document","version":1}"#);
+    write("genos-debug/mannequin/render.png", "not-listed-debug-png");
     let lib = Library::scan(&root);
     let meshes: Vec<String> = lib
         .list(&Query {
@@ -102,12 +102,12 @@ fn native_mesh_documents_in_assets_and_genos_debug_are_listed_as_meshes() {
         meshes,
         [
             "assets/meshes/crate",
-            "assets/meshes/soldier.json",
-            "genos-debug/soldier/m4.json",
+            "assets/meshes/mannequin.json",
+            "genos-debug/mannequin/m4.json",
         ]
     );
     assert!(
-        lib.assets().iter().all(|a| a.path != "genos-debug/soldier/render.png"),
+        lib.assets().iter().all(|a| a.path != "genos-debug/mannequin/render.png"),
         "scratch debug renders stay out of the texture list"
     );
     let _ = std::fs::remove_dir_all(root);

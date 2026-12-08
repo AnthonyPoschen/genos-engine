@@ -58,18 +58,69 @@ fn parse_errors_name_the_field() {
 }
 
 #[test]
-fn the_starter_library_parses_and_its_metals_are_the_metals() {
+fn every_library_recipe_parses_and_only_the_metals_are_metal() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/materials");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .expect("the library folder")
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".recipe")).map(str::to_owned))
+        .collect();
+    names.sort();
     let mut metals = Vec::new();
-    for name in ["multicam_fabric", "nylon_webbing", "polymer_black", "anodized_aluminium", "parkerized_steel", "rubber", "leather", "skin", "brass", "glass_lens"] {
-        let text = std::fs::read_to_string(dir.join(format!("{name}.recipe"))).expect("a starter recipe");
-        let recipe = Recipe::parse(&text).map_err(|e| format!("{name}: {e}")).expect("a starter recipe parses");
+    for name in &names {
+        let text = std::fs::read_to_string(dir.join(format!("{name}.recipe"))).expect("a library recipe");
+        if text.starts_with("version https://git-lfs") {
+            continue;
+        }
+        let recipe = Recipe::parse(&text).map_err(|e| format!("{name}: {e}")).expect("a library recipe parses");
         recipe.values(&[]).map_err(|e| format!("{name}: {e}")).expect("its defaults are in range");
+        assert_eq!(Recipe::from_json(&recipe.to_json()).as_ref(), Ok(&recipe), "{name} round-trips");
         if recipe.metallic > 0.5 {
-            metals.push(name);
+            metals.push(name.as_str());
         }
     }
     assert_eq!(metals, ["anodized_aluminium", "brass"]);
+}
+
+const LAYERED: &str = r#"{
+  "format": "genos-material-recipe", "version": 1,
+  "base_color": [0.4, 0.35, 0.25], "roughness": 0.8, "metallic": 0,
+  "pattern": "fabric_weave",
+  "detail": {"pattern": "ripstop", "scale": 0.005, "strength": 0.3, "relief": 0.4},
+  "camo": {"layers": [{"color": [0.2, 0.22, 0.12], "scale": 0.08, "coverage": 0.4, "warp": 0.9, "stretch": [1, 1.5, 1]},
+                      {"color": [0.05, 0.04, 0.03], "scale": 0.01, "coverage": 0.05}]},
+  "params": [{"name": "relief", "default": 0.3}]
+}"#;
+
+#[test]
+fn a_layered_camo_and_a_second_detail_read_and_round_trip() {
+    use genos_assets::recipe::{Camo, Detail};
+    let recipe = Recipe::parse(LAYERED).expect("recipe");
+    let layers = match &recipe.camo {
+        Some(Camo::Layers(layers)) => Some(layers.clone()),
+        _ => None,
+    }
+    .expect("a layered camo");
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[0].stretch, [1.0, 1.5, 1.0]);
+    assert!((layers[1].warp - 0.6).abs() < 1e-12, "warp defaults to 0.6");
+    assert_eq!(layers[1].stretch, [1.0; 3]);
+    assert_eq!(recipe.detail, Some(Detail { pattern: Pattern::Ripstop, scale: 0.005, strength: 0.3, relief: 0.4 }));
+    assert!((recipe.values(&[]).expect("values").relief - 0.3).abs() < 1e-12);
+    assert_eq!(Recipe::from_json(&recipe.to_json()).expect("round trip"), recipe);
+    let cases = [
+        (LAYERED.replace("\"coverage\": 0.4", "\"coverage\": 1.4"), "camo.layers[0].coverage: 1.4 is outside 0 to 1"),
+        (LAYERED.replace("\"warp\": 0.9", "\"warp\": 3"), "camo.layers[0].warp: a number, 0 to 2"),
+        (LAYERED.replace("[1, 1.5, 1]", "[1, 1.5]"), "camo.layers[0].stretch:"),
+        (LAYERED.replace("\"camo\": {\"layers\"", "\"camo\": {\"scale\": 1, \"layers\""), "camo.scale: a layered camo has only layers"),
+        (LAYERED.replace("\"pattern\": \"ripstop\"", "\"pattern\": \"tweed\""), "detail.pattern: \"tweed\" is not a pattern"),
+        (LAYERED.replace("\"strength\": 0.3", "\"strength\": 3"), "detail.strength: a number, 0 to 2"),
+        (LAYERED.replace("\"relief\": 0.4", "\"relief\": 0.4, \"tone\": 1"), "detail.tone: a detail has"),
+    ];
+    for (text, want) in cases {
+        let got = error_of(&text);
+        assert!(got.contains(want), "want {want:?} in {got:?}");
+    }
 }
 
 fn write(root: &Path, path: &str, text: &str) {
@@ -97,4 +148,19 @@ fn a_part_material_reference_is_listed_as_uses_and_used_by() {
     let fields: Vec<String> = index.uses("assets/meshes/rifle.json", 1, false).expect("uses").into_iter().map(|l| l.field).collect();
     assert_eq!(fields, vec!["parts[stock].material".to_owned()], "a material name is not a file reference");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_test_recipes_parse_and_their_metals_are_the_metals() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/test/materials");
+    let mut metals = Vec::new();
+    for name in ["test_coated", "test_dielectric", "test_metal", "test_tintable"] {
+        let text = std::fs::read_to_string(dir.join(format!("{name}.recipe"))).expect("a test recipe");
+        let recipe = Recipe::parse(&text).map_err(|e| format!("{name}: {e}")).expect("a test recipe parses");
+        recipe.values(&[]).map_err(|e| format!("{name}: {e}")).expect("its defaults are in range");
+        if recipe.metallic > 0.5 {
+            metals.push(name);
+        }
+    }
+    assert_eq!(metals, ["test_metal"]);
 }

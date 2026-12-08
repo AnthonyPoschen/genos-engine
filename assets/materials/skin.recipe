@@ -1,16 +1,25 @@
 {
   "format": "genos-material-recipe",
   "version": 1,
-  "description": "Human skin: pores and low-frequency mottling, no edge wear. Set the skin tone with the tint parameter at build time.",
-  "base_color": [0.56, 0.36, 0.27],
+  "description": "Human skin: pores, fine creases and low mottling, no edge wear. A light neutral base for tinting: the baked colour is about 0.8 times the tint. The default tint is a medium tone; set the tone with tint (light about [0.95, 0.75, 0.62], dark about [0.32, 0.2, 0.14]).",
+  "base_color": [0.8, 0.78, 0.76],
   "roughness": 0.5,
   "metallic": 0,
   "pattern": "skin",
-  "dirt_color": [0.2, 0.13, 0.09],
+  "detail": {
+    "pattern": "leather",
+    "scale": 0.0025,
+    "strength": 0.1,
+    "relief": 0.08
+  },
+  "dirt_color": [0.147, 0.0887, 0.0578],
+  "tintable": true,
   "params": [
+    { "name": "tint", "default": [0.5, 0.32, 0.22] },
     { "name": "wear", "default": 0, "min": 0, "max": 1 },
     { "name": "dirt", "default": 0.1, "min": 0, "max": 1 },
     { "name": "roughness_variation", "default": 0.4, "min": 0, "max": 1 },
-    { "name": "pattern_strength", "default": 0.3, "min": 0, "max": 1 }
+    { "name": "pattern_strength", "default": 0.25, "min": 0, "max": 1 },
+    { "name": "relief", "default": 0.15, "min": 0, "max": 1 }
   ]
 }

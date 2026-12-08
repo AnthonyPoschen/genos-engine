@@ -19,6 +19,8 @@ Each mesh holds its own bones and skin clips. `soldier.json` has 21 bones and 11
 
 The mesh document already has a slot: `slots[] { name, order, alternatives[], active }`. Every soldier slot has one alternative, except `weapon`.
 
+Note (8 Dec 2026): the soldier, `m4_rifle` and the files this context names were removed for a clean-slate rebuild. The context above is how they were. The engine's test fixtures in `assets/test/` show each reference form now: `assets/test/meshes/test_mannequin.json` names its skeleton, animator and clip sets, and its `weapon` slot names `test_rifle` and `test_pistol`, each with a clip set.
+
 ## Decision
 
 ### Identity
@@ -35,7 +37,7 @@ The mesh document already has a slot: `slots[] { name, order, alternatives[], ac
 ### References
 
 4. An **asset reference** is a path plus a key. The path is the project path, with `/` between parts.
-   - JSON: `{"path": "assets/rigs/humanoid.json", "key": "3f9a0c1e7b2d4a65"}`. A plain string is read as a path with no key, which is how the mesh document's `texture` was written before.
+   - JSON: `{"path": "assets/test/rigs/test_humanoid.skeleton", "key": "3f9a0c1e7b2d4a65"}`. A plain string is read as a path with no key, which is how the mesh document's `texture` was written before.
    - A scene file, a text material, a glTF and a script name paths only. Those references are found by path, and the check notes them as `ref_no_key`.
 5. The path is primary. The key is the fallback when the path finds no file. A reference resolves in this order:
 
@@ -54,7 +56,7 @@ The mesh document already has a slot: `slots[] { name, order, alternatives[], ac
 
 ### The reference graph
 
-9. Each asset kind has one function that reads its bytes and returns its key and its references. A reference has a `field` (where it is in the referrer, for example `slots[weapon].options[m4_rifle].mesh`) and a target. That function replaces the text search in `Library::used_in`.
+9. Each asset kind has one function that reads its bytes and returns its key and its references. A reference has a `field` (where it is in the referrer, for example `slots[weapon].options[test_rifle].mesh`) and a target. That function replaces the text search in `Library::used_in`.
 10. A string literal in a `.rhai` script that resolves to an asset path is a **weak** reference. A weak reference is listed only when the caller asks for weak references.
 11. The project index holds, for each asset: the path, the key, the kind, the references out, and the references in. The index walks the same roots as `Library` and reads the registry; it does not write it. In one process it parses a mesh document, a model, a skeleton, a skin clip, or a clip set again only when the file's size or modified time changed. It hashes files only to match a gone line, and keeps each hash while the file's size and modified time stay the same. A Git LFS pointer is not parsed: it is the note `asset_not_pulled`.
 12. The checks on the graph are the rows in decision 5, `key_duplicate`, `registry_moved` (a line whose file was found at a new path; `sync` records it), `asset_lost`, `asset_unregistered` (a note), `registry_unreadable`, `ref_wrong_kind` (for example a texture where a skeleton is expected), `ref_cycle`, `asset_unreadable`, `asset_unused` (a note), and the checks of decisions 18 and 23.
@@ -73,8 +75,8 @@ The mesh document already has a slot: `slots[] { name, order, alternatives[], ac
 
 20. A **slot** is a name and one or more options. One option is active at a time. A slot marked `optional` can have no active option. A slot with one optional option is an on/off slot. A slot with several options switches between them.
 21. An option is a name and a target. The target is one of these:
-   - part names in the same mesh document (the soldier's `blouse`)
-   - a mesh reference (the soldier's `m4_rifle`)
+   - part names in the same mesh document (the test mannequin's `body`)
+   - a mesh reference (the test mannequin's `test_rifle`)
    - a material reference, which overrides the material on the slot's parts
 22. An option can list clip set references. Those clip sets are added after the mesh's own clip sets while the option is active. The rifle's reload actions come with the rifle option.
 23. The slot keeps the name "slot". It is saved as `{name, order, optional, default, options}`, and an option as `{name, parts | mesh | material, clip_sets}`. The reader and `set_slot` still accept the older `alternatives` (part names, one option each) and `active`. A slot that is not optional and names no default takes its first option. A default that is not an option is `slot_default_unknown`. `set_active` takes `option`, or `none` for an optional slot; it still accepts `part`.

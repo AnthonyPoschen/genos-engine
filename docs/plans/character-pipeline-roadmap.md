@@ -1,7 +1,7 @@
 # Character Pipeline Roadmap
 
 Date: 2026-12-07.
-Status: Complete.
+Status: Complete. Note (8 Dec 2026): the Phase 5 soldier files (`assets/source/soldier/`, `assets/built/soldier/`, `assets/meshes/soldier.json`) and its weapons were removed. A new soldier is being rebuilt from a clean slate in a separate stream; the pipeline and its tools stay. Engine tests use the fixtures in `assets/test/` (see `docs/engine/assets.md`). The phases below are history.
 Document path: `docs/plans/character-pipeline-roadmap.md`.
 
 ## Goal

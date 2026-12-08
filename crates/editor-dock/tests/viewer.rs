@@ -307,6 +307,22 @@ fn a_viewer_asked_for_with_wait_opens_when_the_document_appears() {
 }
 
 #[test]
+fn a_view_request_aims_at_a_point_and_comes_close_for_a_detail_shot() {
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    let fitted = viewer(&editor).get("distance").and_then(genos_json::Value::as_f64).expect("distance");
+    editor.drive(r#"{"do":"viewer_view","fit":true,"target":[0.25,-0.5,1],"distance":0.01}"#).expect("view");
+    let shown = viewer(&editor);
+    let target: Vec<f64> = shown.get("target").and_then(genos_json::Value::as_array).expect("target").iter().filter_map(genos_json::Value::as_f64).collect();
+    assert_eq!(target, [0.25, -0.5, 1.0], "the fit runs first, then the target moves the orbit centre");
+    let close = shown.get("distance").and_then(genos_json::Value::as_f64).expect("distance");
+    assert!(close < fitted * 0.2, "a request comes closer than the wheel: {close} against a fit of {fitted}");
+    assert!(editor.drive(r#"{"do":"viewer_view","target":[1,2]}"#).is_err(), "a target is three numbers");
+}
+
+#[test]
 fn a_fit_leaves_a_margin_around_the_mesh_in_a_short_panel() {
     let _turn = turn();
     REVISION.store(1, Ordering::SeqCst);

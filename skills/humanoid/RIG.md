@@ -1,6 +1,8 @@
 # Humanoid rig: the standard skeleton, weights and sockets
 
-Use these bone names and this hierarchy for every humanoid. The shared `assets/rigs/humanoid.skeleton`, its bone groups (the layer masks), the hand poses, and the IK chains all name these bones. A rig that keeps them needs no per-character data.
+Use these bone names and this hierarchy for every humanoid. The shared humanoid `.skeleton`, its bone groups (the layer masks), the hand poses, and the IK chains all name these bones. A rig that keeps them needs no per-character data.
+
+The production skeleton, clip sets and characters are being rebuilt from a clean slate (a new soldier). Until they land, the engine's test fixtures show every format: the skeleton `assets/test/rigs/test_humanoid.skeleton`, the clip sets and animator in `assets/test/anims/`, and the rigged test mannequin `assets/test/meshes/test_mannequin.json` (built by `crates/meshkernel/examples/test_fixtures.rs`). They are for tests, not game art.
 
 ## The standard skeleton
 
@@ -30,7 +32,7 @@ Use these bone names and this hierarchy for every humanoid. The shared `assets/r
 | `foot_l` / `_r` | `shin_*` | At the centre of the ankle, between the two malleoli. |
 | `toes_l` / `_r` | `foot_*` | At the ball of the foot. |
 
-That is 25 body bones, 30 finger bones (5 digits, 3 bones each, per hand), and 2 toe bones: 57 in all. The soldier and `assets/rigs/humanoid.skeleton` have all of them, plus the `weapon` bone.
+That is 25 body bones, 30 finger bones (5 digits, 3 bones each, per hand), and 2 toe bones: 57 in all, with the `root` and the `weapon` bone. The test skeleton and the test mannequin have all of them.
 - **Place finger joints from the finger parts.** Model each finger as its own part (`hand_r_index`, ...). Its principal axis is the finger; the base is the end nearest the palm part; the joints sit at 0, 45 and 75 % of its length. A guess from the hand bone alone misses the knuckles.
 
 Give every bone a `tail` toward its child (or along the limb for an end bone). The tails make the bone directions that the IK pole rules and the viewer's bone overlay read.
@@ -69,7 +71,7 @@ The weights fade up the spine so an upper-body layer does not crease the waist.
 
 ## The root and the weapon
 
-- **Clips turn bones; they do not move them** (the mesh document's clips are rotations). Until clips can translate, the soldier's `root` sits about 1 m behind the hips: a rotation about it, cancelled in the pelvis, moves the body. A new rig puts `root` on the floor and waits for translation keys.
+- **Clips turn bones; they do not move them** (the mesh document's clips are rotations). Until clips can translate, the `root` of the test skeleton (copied from the first soldier) sits about 1 m behind the hips: a rotation about it, cancelled in the pelvis, moves the body. A new rig puts `root` on the floor and waits for translation keys.
 - **A weapon is its own document, held by socket.** The character has a `weapon` bone under `hand_r` and a `weapon` socket on it. Build the weapon in its own frame (bore along +Z, +Y up, +X its left), give it `grip_r` and `foregrip_l` sockets, and add it to the character's `weapon` slot as a `mesh` option with its hand-pose clip set. Do not import it into the character.
 - **One rule holds every mesh option: the holder's socket named for the slot.** The character's `weapon` slot uses its `weapon` socket; the weapon's `optic`, `foregrip`, `muzzle`, `rail_side` and `magazine` slots use the weapon's sockets of those names. The held mesh's `grip_r` goes on that socket, or its origin when it has no `grip_r` (an attachment is authored with its origin at its socket). A socket's position is in its document's rest pose, on a bone or not; the bone only says what it moves with.
 
@@ -92,5 +94,5 @@ To move a weapon that was modelled as a part of the character into its own docum
 ## Moving a rig to the shared skeleton (plan stage 0)
 
 1. Keep the standard names. Rename a bone with `rename_bone` (plan stage 0 adds it), never by deleting and adding it: a deleted bone loses its weights and every clip track on it.
-2. Reference `assets/rigs/humanoid.skeleton` from the document (`set_skeleton`), and opt in to the shared clip sets (`set_clip_sets`).
+2. Reference the shared `.skeleton` from the document (`set_skeleton`), and opt in to the shared clip sets (`set_clip_sets`). The test mannequin shows the links.
 3. Run `editor_asset_check` on the document: `bone_not_in_skeleton` names a bone the skeleton lacks.

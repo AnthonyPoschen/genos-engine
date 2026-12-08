@@ -7,7 +7,31 @@ Art that the engine draws lives under `assets/`. Git LFS stores the bytes. Git s
 ```text
 assets/source/<name>/    untouched originals, plus a credits file
 assets/built/<name>/     engine-ready files, when conversion is not cheap
+assets/test/             engine test fixtures, not game art
 ```
+
+## Test fixtures
+
+Engine tests that need a real asset read it from `assets/test/`, never from production art. Production art can then be deleted or rebuilt without breaking a test. Every fixture name starts with `test_`, so nobody takes it for game art. Do not reference a fixture from a game scene or a production asset.
+
+```text
+assets/test/rigs/test_humanoid.skeleton      the standard humanoid skeleton (57 bones)
+assets/test/anims/test_humanoid_*.clips      locomotion, directional, combat, aim, hands, rifle and pistol clip sets
+assets/test/anims/test_humanoid.anim         the humanoid animator
+assets/test/meshes/test_mannequin.json       a rigid-segment mannequin on the skeleton, weighted, with a weapon socket and slot
+assets/test/meshes/test_rifle.json           a rifle with grip_r, foregrip_l and one attachment slot per socket
+assets/test/meshes/test_rifle/test_<slot>.json   the rifle's attachments
+assets/test/meshes/test_pistol.json          a pistol with its own sockets
+assets/test/materials/test_*.recipe          a metal, a dielectric, a coated dielectric and a tintable recipe
+```
+
+The skeleton, clip sets and animator are copies of the first soldier's, kept as fixtures when the production character art was removed on 8 Dec 2026. `crates/meshkernel/examples/test_fixtures.rs` builds the meshes with kernel commands. After a change to it or to the test skeleton, run it from the repository root, then `genos-assets sync` and `genos-assets check` (0 findings):
+
+```sh
+cargo run -p genos-meshkernel --example test_fixtures
+```
+
+The meshes are Git LFS like other mesh documents. A test that reads one skips when it finds the LFS pointer text, so a clone without the bytes still passes.
 
 `assets/source/<name>/` is the archive or the files as the author published them. Do not edit those bytes. An agent-editable source directory (`gsrc`, [ADR 0044](../adr/0044-agent-source-assets.md)) is a working copy and does not live in this tree. Put a `CREDITS.md` next to them with the source URL, the checksum, the licence, and who to name.
 

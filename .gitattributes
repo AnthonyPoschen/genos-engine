@@ -3,6 +3,7 @@
 assets/**/*.bin filter=lfs diff=lfs merge=lfs -text
 assets/**/*.gmesh filter=lfs diff=lfs merge=lfs -text
 assets/meshes/**/*.json filter=lfs diff=lfs merge=lfs -text
+assets/test/meshes/**/*.json filter=lfs diff=lfs merge=lfs -text
 assets/built/**/*.json filter=lfs diff=lfs merge=lfs -text
 assets/**/*.glb filter=lfs diff=lfs merge=lfs -text
 assets/**/*.gltf filter=lfs diff=lfs merge=lfs -text
