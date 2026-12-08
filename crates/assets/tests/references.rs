@@ -332,3 +332,24 @@ fn a_git_lfs_pointer_is_a_note_and_not_an_unreadable_asset() {
     assert!(found.contains(&("asset_not_pulled".to_owned(), genos_assets::Severity::Note)), "{found:?}");
     assert!(found.iter().all(|(_, s)| *s == genos_assets::Severity::Note), "a clone without the LFS bytes has no errors: {found:?}");
 }
+
+#[test]
+fn a_slot_option_hiding_a_missing_part_or_driving_a_missing_slot_shape_is_an_error_and_refs_lists_both() {
+    let root = project("slot-effects");
+    write(
+        &root,
+        "assets/meshes/trooper.json",
+        r#"{"format":"genos-mesh-document","version":1,"mesh":{"parts":[{"name":"body"},{"name":"hair"}],"correctives":[{"name":"ear_tuck","driver":"slots","deltas":[]},{"name":"elbow","bone":"arm","axis":[1,0,0],"trigger_deg":90,"deltas":[]}],"slots":[{"name":"helmet","optional":true,"default":"ach","options":[{"name":"ach","parts":["body"],"hides":["hair","feet"],"shapes":{"ear_tuck":1,"elbow":1,"cuff_tight":0.5}}]}]}}"#,
+    );
+    let index = Index::build(&root);
+    let found = codes(&index, Some("assets/meshes/trooper.json"));
+    let hide = "slot_hide_unknown assets/meshes/trooper.json slots[helmet].options[ach].hides".to_owned();
+    let shape = "slot_shape_unknown assets/meshes/trooper.json slots[helmet].options[ach].shapes".to_owned();
+    assert_eq!(found.iter().filter(|c| **c == hide).count(), 1, "feet is not a part; hair is: {found:?}");
+    assert_eq!(found.iter().filter(|c| **c == shape).count(), 2, "elbow is a bone shape and cuff_tight is none: {found:?}");
+    let effects = index.slot_effects("assets/meshes/trooper.json");
+    assert_eq!(effects.len(), 1);
+    assert_eq!(genos_assets::report::slot_effect_line(&effects[0]), "slots[helmet].options[ach] hides hair, feet; shapes ear_tuck 1, elbow 1, cuff_tight 0.5");
+    let json = genos_json::encode(&genos_assets::report::links(&index, "assets/meshes/trooper.json", "uses", &[]));
+    assert!(json.contains(r#""slot_effects":[{"slot":"helmet","option":"ach","hides":["hair","feet"]"#), "{json}");
+}

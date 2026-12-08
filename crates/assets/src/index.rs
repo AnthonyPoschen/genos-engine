@@ -559,6 +559,12 @@ impl Index {
         for slot in &mesh.slots {
             for option in &slot.options {
                 sets.extend(option.clip_sets.iter().enumerate().map(|(i, s)| (format!("slots[{}].options[{}].clip_sets[{i}]", slot.name, option.name), s)));
+                for region in option.hides.iter().filter(|r| !mesh.parts.contains(r)) {
+                    out.push(finding("slot_hide_unknown", Severity::Error, asset, Some(format!("slots[{}].options[{}].hides", slot.name, option.name)), format!("{region} is not a part of this mesh; a region a slot option hides is a part")));
+                }
+                for (shape, _) in option.shapes.iter().filter(|(s, _)| !mesh.slot_shapes.contains(s)) {
+                    out.push(finding("slot_shape_unknown", Severity::Error, asset, Some(format!("slots[{}].options[{}].shapes", slot.name, option.name)), format!("{shape} is not a slot shape of this mesh (a corrective shape with driver slots)")));
+                }
             }
             if let Some(default) = &slot.default {
                 if !slot.options.iter().any(|o| &o.name == default) {
@@ -613,6 +619,23 @@ impl Index {
                 }
             }
         }
+    }
+
+    /// What each slot option of mesh `path` does to the wearer when it is
+    /// equipped: the regions it hides and the slot shapes it drives. Only
+    /// options with one or the other; empty for any other asset.
+    #[must_use]
+    pub fn slot_effects(&self, path: &str) -> Vec<SlotEffect> {
+        let Some(Facts::Mesh(mesh)) = self.nodes.get(path).map(|n| &n.extracted.facts) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for slot in &mesh.slots {
+            for option in slot.options.iter().filter(|o| !o.hides.is_empty() || !o.shapes.is_empty()) {
+                out.push(SlotEffect { slot: slot.name.clone(), option: option.name.clone(), hides: option.hides.clone(), shapes: option.shapes.clone() });
+            }
+        }
+        out
     }
 
     /// The actions mesh `path` can play with the slot options `choices`
@@ -759,6 +782,17 @@ impl Index {
         }
         Ok(changes)
     }
+}
+
+/// What one slot option does to the wearer when it is equipped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotEffect {
+    pub slot: String,
+    pub option: String,
+    /// The regions (parts) it hides.
+    pub hides: Vec<String>,
+    /// The slot shapes it drives, with their weights.
+    pub shapes: Vec<(String, f64)>,
 }
 
 /// The actions a mesh resolves to, and the option active in each slot.

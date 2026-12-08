@@ -23,6 +23,10 @@ pub struct MeshFacts {
     pub bones: Vec<String>,
     pub clips: Vec<String>,
     pub slots: Vec<SlotFacts>,
+    /// The part names: the regions a slot option can hide.
+    pub parts: Vec<String>,
+    /// The corrective shapes driven by slot options.
+    pub slot_shapes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,6 +42,10 @@ pub struct SlotFacts {
 pub struct OptionFacts {
     pub name: String,
     pub clip_sets: Vec<AssetRef>,
+    /// The regions (parts) the option hides.
+    pub hides: Vec<String>,
+    /// The slot shapes the option drives, with their weights.
+    pub shapes: Vec<(String, f64)>,
 }
 
 /// The parsed document, for the kinds the checks look inside.
@@ -163,6 +171,15 @@ fn mesh(doc: &Value, out: &mut Extracted) -> Result<(), String> {
     }
     facts.bones = names("bones");
     facts.clips = names("clips");
+    facts.parts = names("parts");
+    facts.slot_shapes = body
+        .get("correctives")
+        .and_then(Value::as_array)
+        .map_or(&[][..], |l| l)
+        .iter()
+        .filter(|c| c.get("driver").and_then(Value::as_str) == Some("slots"))
+        .filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_owned))
+        .collect();
     for slot in body.get("slots").and_then(Value::as_array).map_or(&[][..], |l| l) {
         let parsed = slot_facts(slot, &mut out.edges)?;
         facts.slots.push(parsed);
@@ -194,11 +211,16 @@ fn slot_facts(slot: &Value, edges: &mut Vec<Edge>) -> Result<SlotFacts, String> 
             for (i, set) in clip_sets.iter().enumerate() {
                 edges.push(Edge::new(format!("{at}.clip_sets[{i}]"), set.clone()).expecting(&[Kind::ClipSet]));
             }
-            facts.options.push(OptionFacts { name: option_name, clip_sets });
+            let hides = option.get("hides").and_then(Value::as_array).map_or(&[][..], |l| l).iter().filter_map(Value::as_str).map(str::to_owned).collect();
+            let shapes = match option.get("shapes") {
+                Some(Value::Object(pairs)) => pairs.iter().map(|(k, w)| (k.clone(), w.as_f64().unwrap_or(0.0))).collect(),
+                _ => Vec::new(),
+            };
+            facts.options.push(OptionFacts { name: option_name, clip_sets, hides, shapes });
         }
     } else {
         for part in slot.get("alternatives").and_then(Value::as_array).map_or(&[][..], |l| l).iter().filter_map(Value::as_str) {
-            facts.options.push(OptionFacts { name: part.to_owned(), clip_sets: Vec::new() });
+            facts.options.push(OptionFacts { name: part.to_owned(), ..OptionFacts::default() });
         }
     }
     Ok(facts)
