@@ -197,6 +197,15 @@ fn base_grid_positions() -> [[V3; COLS]; ROWS] {
     grid
 }
 
+/// Ear centre in the template frame (y, z), the helix outline's half width and
+/// half height, the backward lean, and how far the back of the helix stands
+/// off the skull more than the attached front edge (about 25 degrees).
+const EAR_CENTRE: [f64; 2] = [0.122, -0.025];
+const EAR_HALF_WIDTH: f64 = 0.020;
+const EAR_HALF_HEIGHT: f64 = 0.036;
+const EAR_TILT_DEG: f64 = 15.0;
+const EAR_STANDOFF: f64 = 0.017;
+
 /// Build the clean quad head template.
 pub(super) fn build(closed: bool) -> Result<Mesh, String> {
     let mut cage = QuadCage::new();
@@ -249,8 +258,8 @@ pub(super) fn build(closed: bool) -> Result<Mesh, String> {
     // 3. Nostril wing & underside cavity inset.
     add_nostril_inset(&mut cage, &g);
 
-    // 4. Sculpted ear helix & concha bowl inset.
-    add_ear_inset(&mut cage, &g);
+    // 4. The ear: helix, antihelix, tragus, concha, standing off the skull.
+    add_ear(&mut cage, &g);
 
     // 5. Pure-quad crown cap (1x4 on +X -> 2x4 symmetric dome, smooth profile!).
     let t2 = cage.vert([0.0, 0.238, 0.036]);
@@ -288,7 +297,7 @@ pub(super) fn build(closed: bool) -> Result<Mesh, String> {
     let left_cheek_v = g[8][3];
 
     // Mirror +X half -> full symmetric head (`eye_l_rim` mirrors to `eye_r_rim`).
-    cage.mirror_x_symmetric(&[("eye_l_rim", "eye_r_rim")]);
+    cage.mirror_x_symmetric(&[("eye_l_rim", "eye_r_rim"), ("ear_l", "ear_r"), ("ear_root_l", "ear_root_r"), ("ear_rim_l", "ear_rim_r")]);
 
     let mut mesh = cage.finalize_subdiv("head")?;
     ensure_outward_winding(&mut mesh);
@@ -523,77 +532,166 @@ fn add_nostril_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
     cage.quad(cav[0], cav[1], cav[2], cav[3]);
 }
 
-/// Clean sculpted anatomical ear helix & concha bowl on the side of the head.
-fn add_ear_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
-    let outer: [u64; 6] = [
-        g[6][5], // 0: earlobe front
-        g[6][6], // 1: earlobe back
-        g[7][6], // 2: mid-back helix
-        g[8][6], // 3: upper-back helix
-        g[8][5], // 4: upper-front root
-        g[7][5], // 5: tragus front
+/// The ear: a pinna that stands off the side of the head, built on the head
+/// grid's 6-vertex ear hole (character's left, +X; the mirror makes the right).
+///
+/// Rings round the ear, 12 vertices each, from the hole outward: the root
+/// collar (A), the outer helix (B, the ear's outline: 6 cm tall, top at the
+/// brow line, bottom at the nose base, leaning back 15 degrees, its back edge
+/// 2 cm off the skull), the helix crest (C), the scapha groove, the antihelix
+/// ridge (D, with the tragus
+/// and antitragus bumps), the concha wall (E) and a concha floor below the
+/// skin. The hole's 6 edges join the 12-vertex collar with pentagons; the
+/// subdivision makes them quads.
+fn add_ear(cage: &mut QuadCage, grid: &[[u64; COLS]; ROWS]) {
+    let root: [u64; 6] = [
+        grid[6][5], // 0: lobe front
+        grid[6][6], // 1: lobe back
+        grid[7][6], // 2: mid back
+        grid[8][6], // 3: upper back
+        grid[8][5], // 4: upper front
+        grid[7][5], // 5: tragus front
     ];
-    let r1_pos: [V3; 6] = [
-        [0.075, 0.102, -0.008],
-        [0.078, 0.104, -0.024],
-        [0.082, 0.121, -0.032],
-        [0.081, 0.139, -0.026],
-        [0.077, 0.141, -0.009],
-        [0.076, 0.121, -0.005],
-    ];
-    let r2_pos: [V3; 6] = [
-        [0.078, 0.103, -0.012],
-        [0.082, 0.106, -0.022],
-        [0.085, 0.122, -0.029],
-        [0.084, 0.137, -0.024],
-        [0.080, 0.138, -0.013],
-        [0.078, 0.121, -0.009],
-    ];
-    let r3_pos: [V3; 6] = [
-        [0.076, 0.108, -0.014],
-        [0.078, 0.110, -0.020],
-        [0.079, 0.122, -0.024],
-        [0.079, 0.132, -0.021],
-        [0.078, 0.132, -0.015],
-        [0.076, 0.121, -0.012],
-    ];
-    let mk = |cage: &mut QuadCage, pts: &[V3; 6]| -> [u64; 6] {
-        let mut out = [0u64; 6];
-        for i in 0..6 {
-            out[i] = cage.vert(pts[i]);
+    let (ear_y, ear_z) = (EAR_CENTRE[0], EAR_CENTRE[1]);
+    let tilt = EAR_TILT_DEG.to_radians();
+    // The angle of each root vertex round the ear centre (u forward, v up),
+    // and the midpoints between them: the 12 ring directions.
+    let mut angles = [0.0f64; 12];
+    let root_angle: Vec<f64> = root
+        .iter()
+        .map(|v| {
+            let p = cage.mesh.model.vertices[v];
+            (p[1] - ear_y).atan2(p[2] - ear_z)
+        })
+        .collect();
+    // Even 30 degree steps, in the hole's own direction round, from its first
+    // vertex: uneven steps left a pointed top on the subdivided helix.
+    let turn = (root_angle[1] - root_angle[0] + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+    let step = if turn < 0.0 { -std::f64::consts::TAU / 12.0 } else { std::f64::consts::TAU / 12.0 };
+    let mut next_angle = root_angle[0];
+    for angle in &mut angles {
+        *angle = next_angle;
+        next_angle += step;
+    }
+    let head_x = |z: f64| 0.0745 + 0.08 * (z + 0.03);
+    // A point of a ring: `scale` of the helix outline, its centre shifted by
+    // (du, dv), `lift` off the skin; `phi` is the ring direction.
+    let point_uv = |phi: f64, scale_u: f64, scale_v: f64, du: f64, dv: f64, lift: f64| -> V3 {
+        let (sin, cos) = phi.sin_cos();
+        // a D outline: the attached front edge flatter, the lobe narrower
+        let mut half_u = if sin < -0.6 { EAR_HALF_WIDTH * 0.82 } else { EAR_HALF_WIDTH };
+        if cos > 0.0 {
+            half_u *= 0.75;
+        }
+        let (u, v) = (cos * half_u * scale_u + du, sin * EAR_HALF_HEIGHT * scale_v + dv);
+        // lean back: the top goes behind the root
+        let (u, v) = (u * tilt.cos() - v * tilt.sin(), u * tilt.sin() + v * tilt.cos());
+        let z = ear_z + u;
+        [head_x(z) + lift, ear_y + v, z]
+    };
+    let point = |phi: f64, scale: f64, du: f64, dv: f64, lift: f64| point_uv(phi, scale, scale, du, dv, lift);
+    // Lift of the outer helix: 4 mm at the attached front edge, 2 cm at the back.
+    let stand = |phi: f64| 0.002 + EAR_STANDOFF * (1.0 - phi.cos()) * 0.5;
+    // The helix rim rolls over the top and the back only: the front edge
+    // (tragus, the helix root) lies on the cheek.
+    let rim = |phi: f64| 1.0 - ((phi.cos() - 0.4) / 0.5).clamp(0.0, 1.0);
+    let bump = |phi: f64, centre: f64, width: f64| {
+        let off = (phi - centre + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+        (-(off / width).powi(2)).exp()
+    };
+    let ring = |cage: &mut QuadCage, place: &dyn Fn(f64) -> V3| -> [u64; 12] {
+        let mut out = [0u64; 12];
+        for k in 0..12 {
+            out[k] = cage.vert(place(angles[k]));
         }
         out
     };
-    let r1 = mk(cage, &r1_pos);
-    let r2 = mk(cage, &r2_pos);
-    let r3 = mk(cage, &r3_pos);
-    cage.crease_loop(&r2, true, 0.28);
-
+    // the attachment: a narrow oval along the front half of the ear, so the
+    // back of the ear runs out and back from the skull, not out on a stalk
+    let attach = ring(cage, &|phi| { let free = rim(phi); point_uv(phi, 0.35 * free + 0.97 * (1.0 - free), 0.62 * free + 0.97 * (1.0 - free), 0.008 * free, 0.0, 0.004 * free + 0.002 * (1.0 - free)) });
+    let (mid, fillet) = ear_skin_rings(cage, &root, &attach);
+    let helix = ring(cage, &|phi| { let free = rim(phi); point(phi, 0.97 * free + 0.93 * (1.0 - free), 0.0, 0.0, stand(phi) - 0.002 * free + 0.0005 * (1.0 - free)) });
+    // the helix lip, rounded over three rows (one row turned the rim past 100 degrees)
+    let lip = ring(cage, &|phi| { let free = rim(phi); point(phi, 1.0 * free + 0.90 * (1.0 - free), 0.0, 0.0, stand(phi) + 0.002 * free + 0.001 * (1.0 - free)) });
+    let crest = ring(cage, &|phi| { let free = rim(phi); point(phi, 0.90 * free + 0.86 * (1.0 - free), 0.0, 0.0, stand(phi) + 0.004 * free + 0.0015 * (1.0 - free)) });
+    let scapha = ring(cage, &|phi| point(phi, 0.72, 0.0, 0.0, 0.8 * stand(phi) + 0.001 + 0.0015 * (1.0 - rim(phi))));
+    let antihelix = ring(cage, &|phi| {
+        let tragus = 0.003 * bump(phi, -0.35, 0.45);
+        let antitragus = 0.003 * bump(phi, -2.2, 0.4);
+        point(phi, 0.55, 0.002, -0.002, 0.8 * stand(phi) + 0.004 + tragus + antitragus)
+    });
+    let concha = ring(cage, &|phi| point(phi, 0.32, 0.004, -0.002, 0.2 * stand(phi) + 0.002 * bump(phi, -0.35, 0.5)));
+    let floor = {
+        let p = point(0.0, 0.0, 0.004, -0.002, -0.007);
+        cage.vert(p)
+    };
+    // the free helix rim (top and back): a UV cut along it opens the ear
+    // like a book, so its back and its front lie flat
+    let free_rim: Vec<u64> = (0..12).filter(|&k| rim(angles[k]) > 0.5).map(|k| lip[k]).collect();
+    cage.tag_many("ear_rim_l", &free_rim);
+    let all: Vec<u64> = attach.iter().chain(&helix).chain(&lip).chain(&crest).chain(&scapha).chain(&antihelix).chain(&concha).copied().chain([floor]).collect();
+    cage.tag_many("ear_l", &all);
+    cage.crease_loop(&crest, true, 0.35);
     for i in 0..6 {
         let j = (i + 1) % 6;
-        cage.quad(outer[i], outer[j], r1[j], r1[i]);
-        cage.quad(r1[i], r1[j], r2[j], r2[i]);
-        cage.quad(r2[i], r2[j], r3[j], r3[i]);
+        cage.mesh.push_face(vec![root[i], root[j], mid[(2 * j) % 12], mid[2 * i + 1], mid[2 * i]]);
     }
-    cage.quad(r3[0], r3[1], r3[2], r3[5]);
-    cage.quad(r3[5], r3[2], r3[3], r3[4]);
+    for (prev, next) in [(&mid, &fillet), (&fillet, &attach), (&attach, &helix), (&helix, &lip), (&lip, &crest), (&crest, &scapha), (&scapha, &antihelix), (&antihelix, &concha)] {
+        for k in 0..12 {
+            let l = (k + 1) % 12;
+            cage.quad(prev[k], prev[l], next[l], next[k]);
+        }
+    }
+    for i in 0..6 {
+        cage.quad(concha[2 * i], concha[2 * i + 1], concha[(2 * i + 2) % 12], floor);
+    }
+}
+
+/// The skin between the ear hole and the ear's attachment: a ring most of the
+/// way to the attachment (so the hole's corners do not pull the skin into
+/// creases), and a fillet ring in the groove behind the ear (the skin turns up
+/// into the back of the ear over two rows, not one).
+fn ear_skin_rings(cage: &mut QuadCage, root: &[u64; 6], attach: &[u64; 12]) -> ([u64; 12], [u64; 12]) {
+    let head_x = |z: f64| 0.0745 + 0.08 * (z + 0.03);
+    let mut mid = [0u64; 12];
+    for k in 0..12 {
+        let i = k / 2;
+        let pr = cage.mesh.model.vertices[&root[i]];
+        let hole = if k % 2 == 0 {
+            pr
+        } else {
+            let qr = cage.mesh.model.vertices[&root[(i + 1) % 6]];
+            [f64::midpoint(pr[0], qr[0]), f64::midpoint(pr[1], qr[1]), f64::midpoint(pr[2], qr[2])]
+        };
+        let pa = cage.mesh.model.vertices[&attach[k]];
+        let (y, z) = (0.35 * hole[1] + 0.65 * pa[1], 0.35 * hole[2] + 0.65 * pa[2]);
+        mid[k] = cage.vert([head_x(z) + 0.001, y, z]);
+    }
+    cage.tag_many("ear_root_l", &mid);
+    let mut fillet = [0u64; 12];
+    for k in 0..12 {
+        let pm = cage.mesh.model.vertices[&mid[k]];
+        let pa = cage.mesh.model.vertices[&attach[k]];
+        let (y, z) = (0.4 * pm[1] + 0.6 * pa[1], 0.4 * pm[2] + 0.6 * pa[2]);
+        fillet[k] = cage.vert([head_x(z) + 0.0022, y, z]);
+    }
+    (mid, fillet)
 }
 
 /// Post-subdivision cleanup: exact circular 24-vert neck ring at Y = 0, exact
 /// bilateral X-symmetry, and gentle Taubin smoothing on broad skin areas only.
 fn refine_head_geometry(mesh: &mut Mesh, closed: bool) {
     let mut locked = BTreeSet::new();
-    for part_name in ["eye_l_rim", "eye_r_rim", "lips", "nose", "neck_ring"] {
+    for part_name in ["eye_l_rim", "eye_r_rim", "lips", "nose", "neck_ring", "ear_l", "ear_r"] {
         if let Some(part) = mesh.parts.get(part_name) {
             locked.extend(part.vertices.iter().copied());
         }
     }
     for (&id, &p) in &mesh.model.vertices {
-        // Lock the ear bowl only. A lock on every vertex past |x| = 0.077 ran
-        // down the side of the face, and the smoothed skin next to it left a
-        // ridge from the cheek to the ear (the face smear).
-        let in_ear = p[0].abs() > 0.072 && (0.095..0.15).contains(&p[1]) && p[2] < 0.002 && p[2] > -0.045;
-        if p[0].abs() < 1e-6 || in_ear || p[1] < 0.015 || (closed && p[1].abs() < 1e-4) {
+        // The ear is locked by its parts (above). A box lock round it also took
+        // skin, and the smoothed skin next to the box left a ridge (the face
+        // smear, then a line forward from the top of the new ear).
+        if p[0].abs() < 1e-6 || p[1] < 0.015 || (closed && p[1].abs() < 1e-4) {
             locked.insert(id);
         }
         if (p[0].abs() - 0.032).abs() < 0.013
@@ -649,6 +747,22 @@ fn unwrap_head_single_island(
                 && pb[2] <= NECK_CENTER_Z + 1e-4;
             if on_midline && on_back && (above_neck || neck_cap_slit) {
                 seam_edges.push([a.min(b), a.max(b)]);
+            }
+        }
+    }
+    // Each ear is its own UV island, cut round its root in the skin, and cut
+    // along its free helix rim: in the head island the standing ear stretched
+    // its faces up to 68 times.
+    for root_part in ["ear_root_l", "ear_root_r", "ear_rim_l", "ear_rim_r"] {
+        // the part holds the ring's vertices after the subdivision (the cage
+        // ring and its edge points): its edges are the ring
+        let Some(ring) = mesh.parts.get(root_part).map(|p| p.vertices.clone()) else { continue };
+        for corners in mesh.model.faces.values() {
+            for i in 0..corners.len() {
+                let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+                if ring.contains(&a) && ring.contains(&b) {
+                    seam_edges.push([a.min(b), a.max(b)]);
+                }
             }
         }
     }

@@ -162,6 +162,8 @@ Gate: every material has texels above 0; `default` has 0 texels; ORM blue only o
 
 | 2026-12-09 | S1 (fingers) | Fingers spread for the glove (decision on #549): `tools/character/soldier_s1/finger_spread.py` (step `78_finger_spread.json`) turns each finger away from the middle of the hand, 2.5 mm a neighbour, from 2 cm past the knuckle (the palm does not move). | Smallest finger gaps 7.0/7.3/8.3 mm to 9.5/9.8/10.2 mm (index-middle, middle-ring, ring-pinky); 16 of 16 landmarks, 5 of 5 segments; 1 skin island, 0 folds. Pair: `genos-debug/soldier/s1/pair_finger_spread.png`. |
 
+| 2026-12-09 | S1 (ears) | User review: the ears were flat discs. `base_head` gets a standing ear on the grid's ear hole (helix rim and lip, scapha, antihelix with tragus and antitragus, concha; 6.5 cm tall, 15 degrees back, standing 21 degrees off), each ear its own UV island, and the test `base_head_ear_reads_as_an_ear` (it fails the disc ear: 3 degrees off the head). The body took the new ears in place (`tools/character/soldier_s1/ear_swap.py`, step `79_ear_swap.json`: old ear 80 faces a side out, new ear 438 in, welded on the 12-vertex hole ring). | 1 skin island, 0 boundary loops, 0 folds past 155 degrees; the 24 folds past 100 degrees are all in the groove behind the ears. 16 of 16 landmarks, 5 of 5 segments. Pair: `genos-debug/soldier/s1/pair_ear.png`. |
+
 Sign-off (2026-12-08): separate toes and the face detail move to S4. The feet are inside boots in the default loadout.
 
 S1 open items (`mesh-critique`):
