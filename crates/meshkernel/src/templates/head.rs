@@ -250,8 +250,10 @@ fn add_eye_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS], data: &CageData) 
     }
     // the lid margin: the opening the eyeball shows through
     cage.tag_many("eye_l_margin", &rings[3]);
-    // the tuck behind the eyeball: a UV island of its own, cut round this ring
-    cage.tag_many("eye_l_tuck", &rings[4]);
+    // the lids, the tuck behind the eyeball and its cap: a UV island of its
+    // own, cut along the crease ring (the upper lid crease); in the head's
+    // island the socket stretched its faces up to 130 times
+    cage.tag_many("eye_l_tuck", &rings[0]);
     cage.tag("eye_l_rim", cap);
     // the upper lid crease, the lid's front edge and the margin
     for k in [4usize, 5, 6] {
@@ -292,7 +294,7 @@ fn eyeball(centre: V3, radius: f64, n: u32) -> Mesh {
     let mut ids: Vec<([i32; 3], u64)> = Vec::new();
     let mut vert = |mesh: &mut Mesh, p: V3| -> u64 {
         // a cube-edge point shared by two faces is one vertex
-        let key = p.map(|c| crate::retopo::geom::iround(c * 1.0e6));
+        let key = p.map(|c| crate::retopo::geom::iround(c * 1.0e5));
         if let Some((_, id)) = ids.iter().find(|(k, _)| *k == key) {
             return *id;
         }
@@ -314,10 +316,12 @@ fn eyeball(centre: V3, radius: f64, n: u32) -> Mesh {
                 let mut uvs = std::collections::BTreeMap::new();
                 for (a, b) in [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)] {
                     let (s, t) = (f64::from(a) / steps, f64::from(b) / steps);
-                    let p = add(*nrm, add(scale(*u, 2.0 * s - 1.0), scale(*v, 2.0 * t - 1.0)));
+                    // equal angles across each cube face, so the quads are near square on the sphere
+                    let (a, b) = (((2.0 * s - 1.0) * std::f64::consts::FRAC_PI_4).tan(), ((2.0 * t - 1.0) * std::f64::consts::FRAC_PI_4).tan());
+                    let p = add(*nrm, add(scale(*u, a), scale(*v, b)));
                     let id = vert(&mut mesh, p);
                     vs.push(id);
-                    uvs.insert(id, [(col + 0.95 - 0.9 * s) / 3.0, (row + 0.05 + 0.9 * t) / 2.0]);
+                    uvs.insert(id, [(col + 0.95 - 0.9 * s) / 3.0, (row + 0.05 + 0.9 * t) / 3.0]);
                 }
                 let face = mesh.push_face(vs);
                 mesh.model.uvs.insert(face, uvs);
@@ -494,7 +498,7 @@ fn add_ear(cage: &mut QuadCage, grid: &[[u64; COLS]; ROWS], ear: &[f64; 8]) {
     let crest = ring(cage, &|phi| outline_at(phi, 0.90 - 0.06 * (1.0 - rim(phi)), stand(phi) + 0.004 * rim(phi) + 0.0015 * (1.0 - rim(phi))));
     // the scapha: a groove inside the helix where the rim rolls, flat on the lobe
     let scapha_lift = |phi: f64| stand(phi) * (0.8 + 0.2 * (1.0 - rim(phi))) + 0.001 + 0.0015 * (1.0 - rim(phi));
-    let scapha = ring(cage, &|phi| outline_at(phi, 0.77 - 0.06 * (1.0 - rim(phi)), scapha_lift(phi)));
+    let scapha = ring(cage, &|phi| outline_at(phi, 0.82 - 0.06 * (1.0 - rim(phi)), scapha_lift(phi)));
     // the antihelix: a ridge up the back and over the top (`ridge`), which
     // forks at the top front (`fork`) into the superior crus (outer) and the
     // inferior crus (inner) round the fossa triangularis; then the helix crus
@@ -504,10 +508,10 @@ fn add_ear(cage: &mut QuadCage, grid: &[[u64; COLS]; ROWS], ear: &[f64; 8]) {
         let deg = phi.to_degrees().rem_euclid(360.0);
         (((deg - 55.0) / 20.0).clamp(0.0, 1.0)).min(((285.0 - deg) / 30.0).clamp(0.0, 1.0))
     };
-    let fork = |phi: f64| bump(phi, 88.0, 18.0);
+    let fork = |phi: f64| bump(phi, 88.0, 22.0);
     let base = |phi: f64| 0.8 * stand(phi) + 0.001;
-    let superior = ring(cage, &|phi| outline_at(phi, 0.685 - 0.06 * (1.0 - rim(phi)), (base(phi) + 0.005 * ridge(phi)).max(scapha_lift(phi) + 0.0005)));
-    let fossa = ring(cage, &|phi| outline_at(phi, 0.595 - 0.05 * (1.0 - rim(phi)), base(phi) + 0.005 * ridge(phi) * (1.0 - fork(phi)) + 0.0005 * fork(phi)));
+    let superior = ring(cage, &|phi| outline_at(phi, 0.72 - 0.06 * (1.0 - rim(phi)), (base(phi) + 0.005 * ridge(phi)).max(scapha_lift(phi) + 0.0005)));
+    let fossa = ring(cage, &|phi| outline_at(phi, 0.61 - 0.05 * (1.0 - rim(phi)), base(phi) + 0.005 * ridge(phi) * (1.0 - fork(phi)) - 0.002 * fork(phi)));
     let antihelix = ring(cage, &|phi| {
         let crus = 0.003 * bump(phi, 45.0, 18.0);
         let tragus = 0.004 * bump(phi, -15.0, 22.0);
@@ -725,3 +729,4 @@ fn unwrap_head_single_island(
     orient_single_island_uv(mesh, crown_v, chin_v, left_cheek_v, right_cheek_v, 0.03);
     Ok(())
 }
+

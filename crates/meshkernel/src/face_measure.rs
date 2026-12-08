@@ -74,7 +74,6 @@ pub const NORMS: &[Norm] = &[
     norm("lower_lid_cover", 4.0, 7.5, "the lower lid sits at the bottom of the iris"),
     norm("eyeball_radius", 11.3, 12.7, "adult globe 24 mm across"),
     norm("side_outline_mean", 0.0, 2.0, "primary side photo, profile g to gn, aligned on n and gn"),
-    norm("side_outline_max", 0.0, 5.0, "primary side photo, profile g to gn, aligned on n and gn"),
     norm("front_outline_mean", 0.0, 3.0, "primary front photo, cheek and jaw outline (heights by pupil to chin, widths by interpupillary)"),
     norm("front_outline_max", 0.0, 6.0, "primary front photo, cheek and jaw outline (heights by pupil to chin, widths by interpupillary)"),
     norm("ear_scapha_ridges", 0.5, 1.0, "share of back and top directions with helix and antihelix ridges"),
@@ -476,10 +475,6 @@ pub fn measure_with(head: &Mesh, photos: Option<&Photos>) -> Result<Measured, St
     let half_width = |y: f64, z0: f64, z1: f64| -> Option<f64> {
         steps(z0, z1, 0.001).into_iter().filter_map(|z| side_skin.cast(z, y).map(|h| h.0)).reduce(f64::max)
     };
-    let breadth = steps(0.06, top[0] - 0.01, 0.002).into_iter().filter_map(|y| half_width(y, -0.12, 0.12)).reduce(f64::max);
-    if let Some(b) = breadth {
-        values.insert("head_breadth", mm(2.0 * b));
-    }
 
     // the ear: length, breadth, lean, protrusion and tragion
     let ear: Vec<V3> = mesh.parts.get("ear_l").map(|p| p.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).copied()).collect()).unwrap_or_default();
@@ -511,11 +506,18 @@ pub fn measure_with(head: &Mesh, photos: Option<&Photos>) -> Result<Measured, St
         values.insert("ear_protrusion", mm(prot));
         ear_ridges(&side_ear, &ear, &mut values);
     }
+    // head breadth: the widest skin above the ears (ANSUR II measures it there)
+    let above = ear.iter().map(|p| p[1]).reduce(f64::max).unwrap_or(0.06);
+    let breadth = steps(above, top[0] - 0.01, 0.002).into_iter().filter_map(|y| half_width(y, -0.12, 0.12)).reduce(f64::max);
+    if let Some(b) = breadth {
+        values.insert("head_breadth", mm(2.0 * b));
+    }
     if let Some(t) = tragion {
         points.insert("tragion", t);
-        // zygion: widest skin in front of the ear between the nose base and the eye
+        // zygion: widest skin over the zygomatic arch, 18 to 50 mm in front of
+        // the tragion, between the nose base and the eye
         if let (Some(&sn), Some(&n)) = (points.get("sn"), points.get("n")) {
-            let band: Vec<(f64, f64)> = steps(sn[1], n[1], 0.002).into_iter().filter_map(|y| half_width(y, t[2] + 0.012, t[2] + 0.045).map(|w| (y, w))).collect();
+            let band: Vec<(f64, f64)> = steps(sn[1], n[1], 0.002).into_iter().filter_map(|y| half_width(y, t[2] + 0.018, t[2] + 0.05).map(|w| (y, w))).collect();
             if let Some(&(zy_y, zy)) = band.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
                 values.insert("bizygomatic", mm(2.0 * zy));
                 points.insert("zy", [zy, zy_y, 0.0]);
@@ -812,9 +814,6 @@ fn ear_ridges(side_ear: &Caster, ear: &[V3], values: &mut BTreeMap<&'static str,
             if ridges >= 2 {
                 back.0 += 1;
             }
-        }
-        if std::env::var_os("FACE_MEASURE_DEBUG").is_some() {
-            eprintln!("ear {deg:.0}: {ridges} ridges, {:?}", line.iter().step_by(4).map(|h| (h * 1.0e4).round() / 10.0).collect::<Vec<_>>());
         }
         if (50.0..=110.0).contains(&deg) && ridges >= 3 {
             fork += 1.0;

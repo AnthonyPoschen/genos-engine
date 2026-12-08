@@ -150,7 +150,9 @@ fn base_head_open_and_closed_are_clean_quads_with_single_uv_island_and_landmarks
     // its root, along its free rim and down its back into the concha; the
     // cup still flattens with a little more stretch than the skin (1.80 before
     // the ears; 1.80 open and 1.89 closed with them).
-    assert_clean_quad_mesh(&head, 1, 1.9)?;
+    // 1.95 since 2026-12-09: the ears with their antihelix crura (p95 2.35
+    // on their own) and the eye islands; the skin alone is 1.80.
+    assert_clean_quad_mesh(&head, 1, 1.95)?;
 
     let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -215,7 +217,7 @@ fn base_head_open_and_closed_are_clean_quads_with_single_uv_island_and_landmarks
     }
 
     let closed_head = base_head(true)?;
-    assert_clean_quad_mesh(&closed_head, 0, 1.9)?;
+    assert_clean_quad_mesh(&closed_head, 0, 1.95)?;
     assert_eq!(closed_head.islands(&[])?.len(), 7);
     Ok(())
 }
