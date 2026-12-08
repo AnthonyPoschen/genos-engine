@@ -367,60 +367,48 @@ fn project_onto_high(
     cage_offset: f64,
     max_distance: f64,
 ) -> Option<SurfaceHit> {
-    // 1. Primary ray: start outward at cage_offset along low normal, cast inward along -normal.
-    let cage_origin = add(pos, scale(normal, cage_offset));
+    // The high surface nearest the low point along its normal: one ray
+    // outward up to the cage and one inward up to max_distance, each taking
+    // only faces that look along the low normal. A ray that started at the
+    // cage took the first such face from there, which on a mesh of separate
+    // parts (the swatch row, a rifle) was often another part's face.
+    let eps = (cage_offset * 1.0e-4).max(1.0e-12);
     let inward = scale(normal, -1.0);
-    if let Some(hit) = high.bvh.intersect(
+    let found_in = high.bvh.intersect(
         &high.tris,
         RayQuery {
-            origin: cage_origin,
+            origin: add(pos, scale(normal, eps)),
             dir: inward,
             t_min: 0.0,
-            t_max: cage_offset + max_distance,
-            two_sided: false,
+            t_max: max_distance + eps,
+            cull: Cull::Back,
             skip_tri: None,
         },
-    ) {
-        let hit_pos = add(cage_origin, scale(inward, hit.t));
-        let dist = length(sub(hit_pos, pos));
-        if dist <= max_distance.max(cage_offset) {
-            return Some(SurfaceHit {
-                tri: hit.tri,
-                pos: hit_pos,
-                u: hit.u,
-                v: hit.v,
-                distance: dist,
-            });
-        }
-    }
-
-    // 2. Outward ray from low-poly surface along +normal (catches tall bumps exceeding cage_offset).
-    if let Some(hit) = high.bvh.intersect(
+    );
+    let found_out = high.bvh.intersect(
         &high.tris,
         RayQuery {
-            origin: pos,
+            origin: add(pos, scale(inward, eps)),
             dir: normal,
             t_min: 0.0,
-            t_max: max_distance,
-            two_sided: true,
+            t_max: cage_offset + eps,
+            cull: Cull::Front,
             skip_tri: None,
         },
-    ) {
-        let tri = &high.tris[hit.tri];
-        if dot(tri.face_n, normal) > 0.0 {
-            let hit_pos = add(pos, scale(normal, hit.t));
-            return Some(SurfaceHit {
-                tri: hit.tri,
-                pos: hit_pos,
-                u: hit.u,
-                v: hit.v,
-                distance: hit.t,
-            });
-        }
+    );
+    let as_surface = |hit: RayHit, origin: V3, dir: V3| {
+        let hit_pos = add(origin, scale(dir, hit.t));
+        SurfaceHit { tri: hit.tri, pos: hit_pos, u: hit.u, v: hit.v, distance: length(sub(hit_pos, pos)) }
+    };
+    let inside = found_in.map(|h| as_surface(h, add(pos, scale(normal, eps)), inward));
+    let outside = found_out.map(|h| as_surface(h, add(pos, scale(inward, eps)), normal));
+    match (inside, outside) {
+        (Some(a), Some(b)) => Some(if b.distance < a.distance { b } else { a }),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        // Fallback to closest point on high-poly surface within max_distance.
+        (None, None) => high.bvh.closest(&high.tris, pos, max_distance),
     }
-
-    // 3. Fallback to closest point on high-poly surface within max_distance.
-    high.bvh.closest(&high.tris, pos, max_distance)
 }
 
 fn compute_ao(
@@ -1045,8 +1033,18 @@ struct RayQuery {
     dir: V3,
     t_min: f64,
     t_max: f64,
-    two_sided: bool,
+    cull: Cull,
     skip_tri: Option<usize>,
+}
+
+/// Which side of a triangle a ray does not hit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cull {
+    /// Faces whose front looks along the ray.
+    Back,
+    /// Faces whose front looks against the ray.
+    Front,
+    None,
 }
 
 #[derive(Clone, Copy)]
@@ -1120,7 +1118,7 @@ impl Bvh {
                 dir,
                 t_min,
                 t_max: *lim,
-                two_sided: true,
+                cull: Cull::None,
                 skip_tri,
             };
             found = hit_triangle(&tris[idx], idx, query).is_some();
@@ -1258,7 +1256,12 @@ fn hit_triangle(tri: &HighTri, index: usize, query: RayQuery) -> Option<RayHit> 
     let pvec = cross(query.dir, edge2);
     let det = dot(edge1, pvec);
     let back = det < 0.0;
-    if det.abs() < 1.0e-15 || (back && !query.two_sided) {
+    let culled = match query.cull {
+        Cull::Back => back,
+        Cull::Front => !back,
+        Cull::None => false,
+    };
+    if det.abs() < 1.0e-15 || culled {
         return None;
     }
     let inv = 1.0 / det;
