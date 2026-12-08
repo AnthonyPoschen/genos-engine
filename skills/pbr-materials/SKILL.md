@@ -50,7 +50,7 @@ Every recipe has these material parameters. A recipe can change a default or nar
 | Parameter | Range | Does |
 |---|---|---|
 | `tint` | `[r, g, b]`, each 0 to 1 | Multiplies the base colour at build time. |
-| `wear` | 0 to 1 | Edge wear on convex edges. 0 is none. |
+| `wear` | 0 to 1 | Edge wear on convex edges of the high mesh, broken up by chip noise. Flat faces stay clean. Over 0.5 it adds some patches on open faces. 0 is none. |
 | `dirt` | 0 to 1 | Dirt in cavities and low AO. 0 is none. |
 | `roughness_variation` | 0 to 1 | How much the pattern moves the roughness. |
 | `pattern_scale` | metres | The period of the detail pattern. |
@@ -91,6 +91,8 @@ Checks after a build:
 2. Metallic (ORM blue) is bright only on metal parts. If a fabric part is bright blue, its part has a metal material.
 3. `default` with many texels means faces with no material and no part colour. Assign them.
 4. A pattern finer than two texels fades out. To see it, raise `--size` or raise `pattern_scale`.
+5. Metallic (ORM blue) is 0 or 255, except one texel at a wear line. A wide grey band in it is a bug.
+6. Edge wear needs real edges on the high mesh. A smooth sculpt or an edge rounded wider than about 3 mm shows little wear at the default; raise `wear`. Wear lengths are metres.
 
 `--size 4096` works. A 4096 bake of ten swatch boxes took 12.5 s and 2.6 GB peak memory (8 threads). Run it under `systemd-run --user --wait -q -p MemoryMax=8G`.
 

@@ -104,6 +104,9 @@ pub(crate) struct Baked {
     /// The material index of each texel ([`NO_MATERIAL`] where no UV
     /// triangle covers it); empty when no materials were given.
     pub ids: Vec<u16>,
+    /// The high surface point each texel's ray found (the low point on a
+    /// miss); empty when no materials were given.
+    pub hits: Vec<V3>,
 }
 
 /// [`bake_maps`], and with `materials` the material index each ray hit.
@@ -145,6 +148,7 @@ pub(crate) fn bake_internal(low: &Mesh, high: &Mesh, opts: &BakeOptions, materia
     let mut curvature_rgb = vec![0_u8; pixel_count * 3];
     let mut miss_rgb = opts.write_miss_map.then(|| vec![0_u8; pixel_count * 3]);
     let mut ids = if materials.is_some() { vec![NO_MATERIAL; pixel_count] } else { Vec::new() };
+    let mut hits = if materials.is_some() { vec![[0.0; 3]; pixel_count] } else { Vec::new() };
 
     for px in normal_rgb.as_chunks_mut::<3>().0 {
         *px = NEUTRAL_NORMAL;
@@ -178,6 +182,7 @@ pub(crate) fn bake_internal(low: &Mesh, high: &Mesh, opts: &BakeOptions, materia
         &mut curvature_rgb,
         miss_rgb.as_deref_mut(),
         (!ids.is_empty()).then_some(ids.as_mut_slice()),
+        (!hits.is_empty()).then_some(hits.as_mut_slice()),
     );
 
     if opts.padding > 0 {
@@ -204,7 +209,7 @@ pub(crate) fn bake_internal(low: &Mesh, high: &Mesh, opts: &BakeOptions, materia
         miss_rgb,
         filled,
     };
-    Ok(Baked { result, samples, ids })
+    Ok(Baked { result, samples, ids, hits })
 }
 
 #[derive(Clone, Copy)]
@@ -237,6 +242,7 @@ fn bake_rows_parallel(
     curvature_rgb: &mut [u8],
     miss_rgb: Option<&mut [u8]>,
     ids: Option<&mut [u16]>,
+    hits: Option<&mut [V3]>,
 ) -> RowStats {
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
@@ -256,6 +262,7 @@ fn bake_rows_parallel(
         let mut sample_chunks = samples.chunks(chunk_samples);
         let mut miss_iter = miss_rgb.map(|buf| buf.chunks_mut(chunk_bytes));
         let mut id_iter = ids.map(|buf| buf.chunks_mut(chunk_samples));
+        let mut hit_iter = hits.map(|buf| buf.chunks_mut(chunk_samples));
 
         for stat_slot in &mut chunk_stats {
             let (Some(n_out), Some(a_out), Some(c_out), Some(s_in)) = (
@@ -268,8 +275,9 @@ fn bake_rows_parallel(
             };
             let m_out = miss_iter.as_mut().and_then(Iterator::next);
             let i_out = id_iter.as_mut().and_then(Iterator::next);
+            let h_out = hit_iter.as_mut().and_then(Iterator::next);
             scope.spawn(move || {
-                *stat_slot = bake_chunk(s_in, high, hemi_dirs, params, Outputs { normal_rgb: n_out, ao_rgb: a_out, curvature_rgb: c_out, miss_rgb: m_out, ids: i_out });
+                *stat_slot = bake_chunk(s_in, high, hemi_dirs, params, Outputs { normal_rgb: n_out, ao_rgb: a_out, curvature_rgb: c_out, miss_rgb: m_out, ids: i_out, hits: h_out });
             });
         }
     });
@@ -290,10 +298,11 @@ struct Outputs<'a> {
     curvature_rgb: &'a mut [u8],
     miss_rgb: Option<&'a mut [u8]>,
     ids: Option<&'a mut [u16]>,
+    hits: Option<&'a mut [V3]>,
 }
 
 fn bake_chunk(samples: &[Option<LowSample>], high: &HighMesh, hemi_dirs: &[V3], params: RayParams, out: Outputs<'_>) -> RowStats {
-    let Outputs { normal_rgb, ao_rgb, curvature_rgb, mut miss_rgb, mut ids } = out;
+    let Outputs { normal_rgb, ao_rgb, curvature_rgb, mut miss_rgb, mut ids, mut hits } = out;
     let mut stats = RowStats::default();
     for (idx, sample) in samples.iter().enumerate() {
         let Some(s) = sample else {
@@ -305,6 +314,9 @@ fn bake_chunk(samples: &[Option<LowSample>], high: &HighMesh, hemi_dirs: &[V3], 
         if let Some(texel_ids) = ids.as_deref_mut() {
             let from_high = hit.as_ref().map_or(NO_MATERIAL, |h| high.tris[h.tri].mat);
             texel_ids[idx] = if from_high == NO_MATERIAL { s.mat } else { from_high };
+        }
+        if let Some(texel_hits) = hits.as_deref_mut() {
+            texel_hits[idx] = hit.as_ref().map_or(s.pos, |h| h.pos);
         }
         let Some(hit) = hit else {
             stats.ray_misses += 1;
