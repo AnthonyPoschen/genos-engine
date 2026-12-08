@@ -162,7 +162,7 @@ fn base_head_open_and_closed_are_clean_quads_with_single_uv_island_and_landmarks
     }
 
     let neck = &head.parts["neck_ring"].vertices;
-    assert_eq!(neck.len(), 24, "24-vertex neck seam ring");
+    assert_eq!(neck.len(), 28, "28-vertex neck seam ring");
     for &v in neck {
         let p = head.model.vertices[&v];
         assert!(p[1].abs() < 1e-6, "neck vertex at Y=0: {p:?}");
@@ -251,6 +251,92 @@ fn base_head_cheeks_have_no_band() -> Result<(), String> {
     // (31.4 deg) and left a band from the eye to the ear.
     let band = cheek_band_degrees(&base_head(false)?);
     assert!(band < 20.0, "cheek band {band:.1} deg: a row of faces turns against its neighbours and reads as a band");
+    Ok(())
+}
+
+/// Largest kink along the edge lines of the head after two Catmull-Clark
+/// levels (the smooth surface the head stands for), in degrees, on the cheek,
+/// temple and jaw skin away from the eyes, nose, lips and ears. At each
+/// valence-4 vertex v on a mesh line a - v - b, the turn is the angle between
+/// v - a and b - v; the kink is that turn less the mean of the turns at a and b
+/// along the same line. A straight cage edge between two inset poles (the old
+/// edge from the lateral eye corner to the ear root) leaves a run of kinked
+/// vertices across the lines: the streak in a low side view.
+fn subdivided_line_kink_degrees(head: &Mesh) -> Result<f64, String> {
+    use std::collections::BTreeMap;
+    let mut fine = head.clone();
+    fine.subdivide(2, &[])?;
+    let pos = &fine.model.vertices;
+    let mut pairs: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
+    for c in fine.model.faces.values() {
+        if c.len() != 4 {
+            continue;
+        }
+        for i in 0..4 {
+            pairs.entry(c[i]).or_default().push((c[(i + 1) % 4], c[(i + 3) % 4]));
+        }
+    }
+    let ring = |v: u64| -> Option<[u64; 4]> {
+        let p = pairs.get(&v)?;
+        if p.len() != 4 {
+            return None;
+        }
+        let mut order = vec![p[0].0];
+        while order.len() < 4 {
+            let last = *order.last()?;
+            let next = p.iter().find(|(_, prev)| *prev == last).map(|(n, _)| *n)?;
+            if order.contains(&next) {
+                return None;
+            }
+            order.push(next);
+        }
+        Some([order[0], order[1], order[2], order[3]])
+    };
+    let rings: BTreeMap<u64, [u64; 4]> = pos.keys().filter_map(|v| ring(*v).map(|r| (*v, r))).collect();
+    let turn = |a: u64, v: u64, b: u64| -> f64 {
+        let (pa, pv, pb) = (pos[&a], pos[&v], pos[&b]);
+        let u = [pv[0] - pa[0], pv[1] - pa[1], pv[2] - pa[2]];
+        let w = [pb[0] - pv[0], pb[1] - pv[1], pb[2] - pv[2]];
+        let lu = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt().max(1e-12);
+        let lw = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt().max(1e-12);
+        ((u[0] * w[0] + u[1] * w[1] + u[2] * w[2]) / (lu * lw)).clamp(-1.0, 1.0).acos().to_degrees()
+    };
+    let beyond = |prev: u64, v: u64| -> Option<u64> {
+        let r = rings.get(&v)?;
+        let i = r.iter().position(|x| *x == prev)?;
+        Some(r[(i + 2) % 4])
+    };
+    let dist = |p: [f64; 3], c: [f64; 3]| ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)).sqrt();
+    let in_region = |p: [f64; 3]| -> bool {
+        let q = [p[0].abs(), p[1], p[2]];
+        let skin = (0.035..0.08).contains(&q[0]) && (0.06..0.17).contains(&q[1]) && q[2] > -0.01;
+        let away = [([0.032, 0.132, 0.086], 0.026), ([0.079, 0.122, -0.018], 0.03), ([0.0, 0.108, 0.108], 0.035), ([0.0, 0.072, 0.094], 0.04)]
+            .iter()
+            .all(|(c, r)| dist(q, *c) >= *r);
+        skin && away
+    };
+    let mut worst: f64 = 0.0;
+    for (v, r) in &rings {
+        if pos[v][0] <= 0.0 || !in_region(pos[v]) {
+            continue;
+        }
+        for (a, b) in [(r[0], r[2]), (r[1], r[3])] {
+            if let (Some(a2), Some(b2)) = (beyond(*v, a), beyond(*v, b)) {
+                worst = worst.max(turn(a, *v, b) - f64::midpoint(turn(a2, a, *v), turn(*v, b, b2)));
+            }
+        }
+    }
+    Ok(worst)
+}
+
+#[test]
+fn base_head_side_has_no_streak_line() -> Result<(), String> {
+    // The 7-column cage ran one straight edge from the lateral eye corner pole
+    // to the ear root pole; it kinked the subdivided lines by 22.7 deg and
+    // showed as a streak from the eye toward the ear. The temple column breaks
+    // that edge.
+    let kink = subdivided_line_kink_degrees(&base_head(false)?)?;
+    assert!(kink < 18.0, "line kink {kink:.1} deg on the subdivided cheek and temple");
     Ok(())
 }
 
