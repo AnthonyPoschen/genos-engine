@@ -12,6 +12,7 @@ A humanoid is common enough to have its own rules. The generic mesh skills (`mes
 | Step | Read |
 |---|---|
 | Blocking out, sculpting, or retopologizing a human body, head, hands, or feet | [MESH.md](MESH.md) |
+| Building or changing a head from photographs and measurements; the face checks | [HEAD.md](HEAD.md) |
 | Adding bones, finger bones, twist bones, sockets, or weights; moving a rig to a shared `.skeleton` | [RIG.md](RIG.md) |
 | Making or editing clips: cycles, strafes, upper-body actions, aim poses, hand poses, turn in place | [ANIMATION.md](ANIMATION.md) |
 
