@@ -6442,10 +6442,12 @@ impl Gpu {
         self.lighting.light_scene = lighting_scene_key(pack, &bytes);
         self.lighting.trace_key = lighting_trace_key(pack);
         // A camera cut: auto exposure starts again from under the new view's
-        // value (hdr_output::cut_exposure).
+        // value (hdr_output::cut_exposure). A cut while one is waiting keeps
+        // it: started again, it took a quarter of the already-cut exposure,
+        // and a scroll-zoom's notches took the picture to black.
         if let Some(was) = self.lighting.exposure_eye {
             let moved = (0..3).map(|a| (pack.eye[a] - was[a]).powi(2)).sum::<f32>().sqrt();
-            if moved > crate::hdr_output::EXPOSURE_CUT_DISTANCE {
+            if moved > crate::hdr_output::EXPOSURE_CUT_DISTANCE && self.lighting.exposure_cut == 0 {
                 self.lighting.exposure_cut = crate::hdr_output::EXPOSURE_CUT_FRAMES;
             }
         }

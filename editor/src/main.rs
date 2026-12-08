@@ -24,6 +24,9 @@ use genos_window::{extent_changed, FocusGate, Window};
 
 /// The scene the editor opens when none is named: three solids and a lamp.
 const DEFAULT_SCENE: &str = "room";
+/// The longest frame the renderer's time-stepped state steps by (seconds):
+/// a stall does not jump exposure or the lighting history.
+const MAX_FRAME_SECONDS: f32 = 0.25;
 
 const USAGE: &str = "\
 genos-editor: the scene editor
@@ -530,9 +533,14 @@ fn draw_frame(
     clock: &mut Instant,
 ) -> Result<Option<Vec<u8>>, String> {
     let now = Instant::now();
-    let frame_ms = now.saturating_duration_since(*clock).as_secs_f64() * 1000.0;
+    let since = now.saturating_duration_since(*clock);
+    let frame_ms = since.as_secs_f64() * 1000.0;
     *clock = now;
-    renderer.set_frame_dt(1.0 / 60.0);
+    // The real frame time: exposure adaptation and the other time-stepped
+    // renderer state step by it. A fixed 1/60 at 500 fps adapted exposure
+    // eight times too fast, and it strobed on every scroll-zoom notch.
+    let real_dt = since.as_secs_f32().min(MAX_FRAME_SECONDS);
+    renderer.set_frame_dt(rig.tools.fixed_step().unwrap_or(real_dt));
     let draw_at = Instant::now();
     let pixels = if let Some(state) = rig.editor.viewer_state() {
         if rig.viewer_gpu {

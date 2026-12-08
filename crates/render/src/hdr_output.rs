@@ -23,6 +23,9 @@ pub const EXPOSURE_CUT_HOLD: f64 = 0.25;
 /// under, so the picture comes up to its exposure and never down from a
 /// blown-out one.
 pub const EXPOSURE_CUT_START: f64 = 0.5;
+/// A cut whose new view meters within this many stops of the exposure before
+/// it is the same light: exposure goes back to where it was.
+pub const EXPOSURE_CUT_SAME_STOPS: f64 = 1.0;
 
 /// Auto exposure across a camera cut. `left` is the frames still to wait
 /// (`EXPOSURE_CUT_FRAMES` on the cut frame, 1 on the last). `before` is the
@@ -31,9 +34,17 @@ pub const EXPOSURE_CUT_START: f64 = 0.5;
 /// Until 23 Nov 2026 a cut kept the old scale and adapted from it. A jump from
 /// a dark corner to a sunlit hall started at four times the hall's exposure,
 /// with the bloom that goes with it, and fell for 40 frames.
+///
+/// A view that meters within [`EXPOSURE_CUT_SAME_STOPS`] of `before` goes back
+/// to `before`: a scroll-zoom notch in the editor moves the eye past
+/// [`EXPOSURE_CUT_DISTANCE`] at 20 m, and started each notch one stop under
+/// the same room, which then climbed back for a second (Anthony, 9 Dec 2026:
+/// the bounce went away and came back on every scroll).
 pub fn cut_exposure(left: u8, before: f64, target: f64) -> f64 {
     if left > 1 {
         before * EXPOSURE_CUT_HOLD
+    } else if (target / before.max(f64::MIN_POSITIVE)).log2().abs() <= EXPOSURE_CUT_SAME_STOPS {
+        before
     } else {
         target * EXPOSURE_CUT_START
     }
@@ -2205,6 +2216,20 @@ mod tests {
             assert!(scale <= target + 1.0e-6, "exposure rose past the target: {scale}");
         }
         assert!((scale - target).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_cut_into_the_same_light_goes_back_to_the_exposure_before_it() {
+        // A scroll-zoom notch: the same room, metered a little brighter.
+        let before = 2.0;
+        let target = 2.6;
+        let mut left = EXPOSURE_CUT_FRAMES;
+        let mut shown = Vec::new();
+        while left > 0 {
+            shown.push(cut_exposure(left, before, target));
+            left -= 1;
+        }
+        assert_eq!(shown[shown.len() - 1], before);
     }
 
     #[test]
