@@ -1,0 +1,19 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Hair cards and close-cropped hair caps: fine strands along +y with a sheen. A light neutral base for tinting; the default tint is dark brown (blond about [0.75, 0.6, 0.4], black about [0.05, 0.045, 0.04]).",
+  "base_color": [0.6, 0.6, 0.6],
+  "roughness": 0.45,
+  "metallic": 0,
+  "pattern": "hair",
+  "dirt_color": [0.0467, 0.0319, 0.0194],
+  "tintable": true,
+  "params": [
+    { "name": "tint", "default": [0.12, 0.085, 0.06] },
+    { "name": "wear", "default": 0, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.1, "min": 0, "max": 1 },
+    { "name": "roughness_variation", "default": 0.6, "min": 0, "max": 1 },
+    { "name": "pattern_strength", "default": 1.0, "min": 0, "max": 2 },
+    { "name": "relief", "default": 0.6, "min": 0, "max": 1 }
+  ]
+}

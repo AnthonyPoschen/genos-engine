@@ -1,0 +1,15 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Clear polycarbonate eyewear lens: very smooth and dark grey, as clear plastic over a dark eye reads. The renderer draws it opaque.",
+  "base_color": [0.0103, 0.0123, 0.013],
+  "roughness": 0.03,
+  "metallic": 0,
+  "pattern": "none",
+  "dirt_color": [0.0685, 0.0545, 0.0369],
+  "params": [
+    { "name": "wear", "default": 0, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.05, "min": 0, "max": 1 },
+    { "name": "roughness_variation", "default": 0.05, "min": 0, "max": 1 }
+  ]
+}
