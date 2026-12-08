@@ -1,7 +1,7 @@
 //! Brush strokes are light edits: the undo step keeps the vertices and mask
 //! values a stroke changed, not a copy of the sculpt level. Undo and redo
 //! stay exact, bit for bit, on a dense level. That holds under a group lock,
-//! a mirrored group, `within` and a live mirror too, and each such stroke
+//! a mirrored group, `in_groups` and a live mirror too, and each such stroke
 //! gives what the whole-copy path gives. A select keeps the selection it
 //! changed, and undo puts it back with the edit before it, as a whole copy
 //! does.
@@ -255,10 +255,10 @@ fn group_locked_strokes_match_the_whole_copy_and_undo_bit_for_bit() {
 }
 
 #[test]
-fn within_strokes_match_the_whole_copy_and_undo_bit_for_bit() {
+fn in_groups_strokes_match_the_whole_copy_and_undo_bit_for_bit() {
     let mut docs = opened();
     run(&mut docs, TOP).ok();
-    let within: Vec<String> = side_strokes().iter().map(|s| s.replace(r#""command":"brush_stroke","#, r#""command":"brush_stroke","within":"top","#)).collect();
+    let within: Vec<String> = side_strokes().iter().map(|s| s.replace(r#""command":"brush_stroke","#, r#""command":"brush_stroke","in_groups":"top","#)).collect();
     light_matches_whole(&mut docs, &within, &by_id);
 }
 
