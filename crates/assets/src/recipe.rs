@@ -27,10 +27,17 @@ pub enum Pattern {
     Rubber,
     Leather,
     Skin,
+    Ripstop,
+    BasketWeave,
+    MeshFabric,
+    RibbedKnit,
+    LoopPile,
+    Hair,
+    OrangePeel,
 }
 
 impl Pattern {
-    pub const ALL: [Pattern; 11] = [
+    pub const ALL: [Pattern; 18] = [
         Pattern::None,
         Pattern::FabricWeave,
         Pattern::NylonWebbing,
@@ -42,6 +49,13 @@ impl Pattern {
         Pattern::Rubber,
         Pattern::Leather,
         Pattern::Skin,
+        Pattern::Ripstop,
+        Pattern::BasketWeave,
+        Pattern::MeshFabric,
+        Pattern::RibbedKnit,
+        Pattern::LoopPile,
+        Pattern::Hair,
+        Pattern::OrangePeel,
     ];
 
     #[must_use]
@@ -58,6 +72,13 @@ impl Pattern {
             Pattern::Rubber => "rubber",
             Pattern::Leather => "leather",
             Pattern::Skin => "skin",
+            Pattern::Ripstop => "ripstop",
+            Pattern::BasketWeave => "basket_weave",
+            Pattern::MeshFabric => "mesh_fabric",
+            Pattern::RibbedKnit => "ribbed_knit",
+            Pattern::LoopPile => "loop_pile",
+            Pattern::Hair => "hair",
+            Pattern::OrangePeel => "orange_peel",
         }
     }
 
@@ -69,10 +90,14 @@ impl Pattern {
             Pattern::FabricWeave => 0.0012,
             Pattern::NylonWebbing | Pattern::Rubber => 0.002,
             Pattern::PolymerGrain | Pattern::Knurling | Pattern::Skin => 0.0015,
-            Pattern::Stipple => 0.003,
+            Pattern::Stipple | Pattern::MeshFabric => 0.003,
             Pattern::BrushedMetal => 0.0008,
-            Pattern::Parkerized => 0.0006,
+            Pattern::Parkerized | Pattern::Hair => 0.0006,
             Pattern::Leather => 0.004,
+            Pattern::Ripstop => 0.005,
+            Pattern::BasketWeave => 0.0025,
+            Pattern::RibbedKnit => 0.0018,
+            Pattern::LoopPile | Pattern::OrangePeel => 0.001,
         }
     }
 
@@ -136,6 +161,7 @@ pub fn builtin_params(pattern: Pattern) -> Vec<ParamDef> {
         ParamDef { name: "roughness_variation", default: ParamValue::Scalar(0.3), min: 0.0, max: 1.0 },
         ParamDef { name: "pattern_scale", default: ParamValue::Scalar(pattern.default_scale()), min: 0.0002, max: 1.0 },
         ParamDef { name: "pattern_strength", default: ParamValue::Scalar(0.5), min: 0.0, max: 1.0 },
+        ParamDef { name: "relief", default: ParamValue::Scalar(0.0), min: 0.0, max: 1.0 },
     ]
 }
 
@@ -148,6 +174,8 @@ pub struct Values {
     pub roughness_variation: f64,
     pub pattern_scale: f64,
     pub pattern_strength: f64,
+    /// How far the pattern tilts the baked normal: 0 is flat, 1 is a slope of about 0.6.
+    pub relief: f64,
 }
 
 impl Values {
@@ -160,16 +188,44 @@ impl Values {
             ("roughness_variation", float(self.roughness_variation)),
             ("pattern_scale", float(self.pattern_scale)),
             ("pattern_strength", float(self.pattern_strength)),
+            ("relief", float(self.relief)),
         ])
     }
 }
 
-/// A camouflage macro pattern: colours picked by smooth noise.
+/// A camouflage macro pattern.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Camo {
-    pub colors: Vec<[f64; 3]>,
-    /// The blotch period in metres.
+pub enum Camo {
+    /// Colours picked by bands of one smooth noise of period `scale` (metres).
+    Bands { colors: Vec<[f64; 3]>, scale: f64 },
+    /// Shapes painted over the base colour: each layer over the ones before it.
+    Layers(Vec<CamoLayer>),
+}
+
+/// One layer of a layered camouflage: irregular shapes of one colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CamoLayer {
+    pub color: [f64; 3],
+    /// The shape period in metres.
     pub scale: f64,
+    /// The share of the surface the layer covers, 0 to 1.
+    pub coverage: f64,
+    /// How far the shape outlines are pushed about, as a share of `scale`, 0 to 2.
+    pub warp: f64,
+    /// The shape size along x, y and z as a multiple of `scale`: `[1, 2, 1]` makes shapes twice as tall as wide.
+    pub stretch: [f64; 3],
+}
+
+/// A second detail pattern at its own scale, over the main pattern.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Detail {
+    pub pattern: Pattern,
+    /// The period in metres.
+    pub scale: f64,
+    /// How much it moves the base colour, 0 to 2 (as `pattern_strength`).
+    pub strength: f64,
+    /// How far it tilts the baked normal, 0 to 1 (as `relief`).
+    pub relief: f64,
 }
 
 /// A material recipe document.
@@ -185,11 +241,12 @@ pub struct Recipe {
     pub wear_metallic: f64,
     pub dirt_color: [f64; 3],
     pub camo: Option<Camo>,
+    pub detail: Option<Detail>,
     pub tintable: bool,
     pub params: Vec<ParamDef>,
 }
 
-const FIELDS: [&str; 15] = [
+const FIELDS: [&str; 16] = [
     "format",
     "version",
     "key",
@@ -202,6 +259,7 @@ const FIELDS: [&str; 15] = [
     "wear_metallic",
     "dirt_color",
     "camo",
+    "detail",
     "tintable",
     "params",
     "description",
@@ -222,6 +280,7 @@ impl Recipe {
             wear_metallic: metallic,
             dirt_color: [0.1, 0.085, 0.07],
             camo: None,
+            detail: None,
             tintable: false,
             params: builtin_params(Pattern::None),
         }
@@ -272,6 +331,10 @@ impl Recipe {
             None | Some(Value::Null) => None,
             Some(c) => Some(camo(c)?),
         };
+        let detail = match doc.get("detail") {
+            None | Some(Value::Null) => None,
+            Some(d) => Some(detail(d)?),
+        };
         let tintable = match doc.get("tintable") {
             None | Some(Value::Null) => false,
             Some(v) => v.as_bool().ok_or("tintable: true or false")?,
@@ -298,6 +361,7 @@ impl Recipe {
             wear_metallic: opt_unit("wear_metallic", metallic)?,
             dirt_color: opt_color("dirt_color", [0.1, 0.085, 0.07])?,
             camo,
+            detail,
             tintable,
             params,
         })
@@ -323,6 +387,7 @@ impl Recipe {
             roughness_variation: scalar("roughness_variation"),
             pattern_scale: scalar("pattern_scale"),
             pattern_strength: scalar("pattern_strength"),
+            relief: scalar("relief"),
         })
     }
 
@@ -351,8 +416,18 @@ impl Recipe {
                 array(self.params.iter().map(|p| object([("name", string(p.name)), ("default", p.default.to_json()), ("min", float(p.min)), ("max", float(p.max))])).collect()),
             ),
         ]);
-        if let Some(c) = &self.camo {
-            pairs.push(("camo".to_owned(), object([("colors", array(c.colors.iter().map(|k| color_json(*k)).collect())), ("scale", float(c.scale))])));
+        match &self.camo {
+            None => {}
+            Some(Camo::Bands { colors, scale }) => pairs.push(("camo".to_owned(), object([("colors", array(colors.iter().map(|k| color_json(*k)).collect())), ("scale", float(*scale))]))),
+            Some(Camo::Layers(layers)) => {
+                let rows = layers.iter().map(|l| {
+                    object([("color", color_json(l.color)), ("scale", float(l.scale)), ("coverage", float(l.coverage)), ("warp", float(l.warp)), ("stretch", array(l.stretch.iter().map(|v| float(*v)).collect()))])
+                });
+                pairs.push(("camo".to_owned(), object([("layers", array(rows.collect()))])));
+            }
+        }
+        if let Some(d) = &self.detail {
+            pairs.push(("detail".to_owned(), object([("pattern", string(d.pattern.name())), ("scale", float(d.scale)), ("strength", float(d.strength)), ("relief", float(d.relief))])));
         }
         Value::Object(pairs)
     }
@@ -414,18 +489,85 @@ fn override_param(params: &mut [ParamDef], item: &Value, at: &str) -> Result<(),
 }
 
 fn camo(value: &Value) -> Result<Camo, String> {
-    if let Value::Object(pairs) = value {
-        if let Some((name, _)) = pairs.iter().find(|(n, _)| n != "colors" && n != "scale") {
-            return Err(format!("camo.{name}: camo has colors and scale"));
+    let Value::Object(pairs) = value else {
+        return Err("camo: {colors, scale} or {layers}".into());
+    };
+    if pairs.iter().any(|(n, _)| n == "layers") {
+        if let Some((name, _)) = pairs.iter().find(|(n, _)| n != "layers") {
+            return Err(format!("camo.{name}: a layered camo has only layers"));
         }
+        let list = value.get("layers").and_then(Value::as_array).ok_or("camo.layers: a list of one to eight layers")?;
+        if !(1..=8).contains(&list.len()) {
+            return Err(format!("camo.layers: one to eight layers, not {}", list.len()));
+        }
+        let layers = list.iter().enumerate().map(|(i, l)| camo_layer(l, &format!("camo.layers[{i}]"))).collect::<Result<Vec<_>, _>>()?;
+        return Ok(Camo::Layers(layers));
+    }
+    if let Some((name, _)) = pairs.iter().find(|(n, _)| n != "colors" && n != "scale") {
+        return Err(format!("camo.{name}: camo has colors and scale, or layers"));
     }
     let list = value.get("colors").and_then(Value::as_array).ok_or("camo.colors: a list of two to six colours")?;
     if !(2..=6).contains(&list.len()) {
         return Err(format!("camo.colors: two to six colours, not {}", list.len()));
     }
     let colors = list.iter().enumerate().map(|(i, c)| color(c, &format!("camo.colors[{i}]"))).collect::<Result<Vec<_>, _>>()?;
-    let scale = value.get("scale").and_then(Value::as_f64).filter(|s| s.is_finite() && *s > 0.0 && *s <= 10.0).ok_or("camo.scale: metres, above 0 and at most 10")?;
-    Ok(Camo { colors, scale })
+    let scale = metres(value.get("scale"), "camo.scale")?;
+    Ok(Camo::Bands { colors, scale })
+}
+
+fn camo_layer(value: &Value, at: &str) -> Result<CamoLayer, String> {
+    let Value::Object(pairs) = value else {
+        return Err(format!("{at}: a layer is {{color, scale, coverage, warp, stretch}}"));
+    };
+    if let Some((name, _)) = pairs.iter().find(|(n, _)| !["color", "scale", "coverage", "warp", "stretch"].contains(&n.as_str())) {
+        return Err(format!("{at}.{name}: a layer has color, scale, coverage, warp and stretch"));
+    }
+    let color = color(value.get("color").ok_or_else(|| format!("{at}.color: a layer needs a colour"))?, &format!("{at}.color"))?;
+    let scale = metres(value.get("scale"), &format!("{at}.scale"))?;
+    let coverage = unit(value.get("coverage").ok_or_else(|| format!("{at}.coverage: a layer needs coverage, 0 to 1"))?, &format!("{at}.coverage"))?;
+    let warp = match value.get("warp") {
+        None | Some(Value::Null) => 0.6,
+        Some(v) => v.as_f64().filter(|w| (0.0..=2.0).contains(w)).ok_or_else(|| format!("{at}.warp: a number, 0 to 2"))?,
+    };
+    let stretch = match value.get("stretch") {
+        None | Some(Value::Null) => [1.0; 3],
+        Some(v) => {
+            let list = v.as_array().filter(|l| l.len() == 3).ok_or_else(|| format!("{at}.stretch: [x, y, z], each 0.1 to 10"))?;
+            let mut out = [1.0; 3];
+            for (i, (slot, k)) in out.iter_mut().zip(list).enumerate() {
+                *slot = k.as_f64().filter(|k| (0.1..=10.0).contains(k)).ok_or_else(|| format!("{at}.stretch[{i}]: a number, 0.1 to 10"))?;
+            }
+            out
+        }
+    };
+    Ok(CamoLayer { color, scale, coverage, warp, stretch })
+}
+
+fn detail(value: &Value) -> Result<Detail, String> {
+    let Value::Object(pairs) = value else {
+        return Err("detail: {pattern, scale, strength, relief}".into());
+    };
+    if let Some((name, _)) = pairs.iter().find(|(n, _)| !["pattern", "scale", "strength", "relief"].contains(&n.as_str())) {
+        return Err(format!("detail.{name}: a detail has pattern, scale, strength and relief"));
+    }
+    let pattern = Pattern::parse(value.get("pattern").and_then(Value::as_str).ok_or("detail.pattern: a pattern name")?).map_err(|e| format!("detail.pattern: {e}"))?;
+    let scale = match value.get("scale") {
+        None | Some(Value::Null) => pattern.default_scale(),
+        Some(v) => v.as_f64().filter(|s| (0.0002..=1.0).contains(s)).ok_or("detail.scale: metres, 0.0002 to 1")?,
+    };
+    let strength = match value.get("strength") {
+        None | Some(Value::Null) => 0.5,
+        Some(v) => v.as_f64().filter(|s| (0.0..=2.0).contains(s)).ok_or("detail.strength: a number, 0 to 2")?,
+    };
+    let relief = match value.get("relief") {
+        None | Some(Value::Null) => 0.0,
+        Some(v) => unit(v, "detail.relief")?,
+    };
+    Ok(Detail { pattern, scale, strength, relief })
+}
+
+fn metres(value: Option<&Value>, field: &str) -> Result<f64, String> {
+    value.and_then(Value::as_f64).filter(|s| s.is_finite() && *s > 0.0 && *s <= 10.0).ok_or_else(|| format!("{field}: metres, above 0 and at most 10"))
 }
 
 fn unit(value: &Value, field: &str) -> Result<f64, String> {

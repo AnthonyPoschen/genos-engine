@@ -581,8 +581,8 @@ struct LowTri {
 pub(crate) struct LowSample {
     pub pos: V3,
     pub normal: V3,
-    tangent: V3,
-    bitangent: V3,
+    pub tangent: V3,
+    pub bitangent: V3,
     /// The low face's material index, or [`NO_MATERIAL`].
     pub mat: u16,
     /// The width of one texel on the surface, in mesh units.
@@ -1454,7 +1454,7 @@ pub(crate) fn usize_to_f64(n: usize) -> f64 {
     f64::from(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-fn floor_clamped(v: f64, limit: usize) -> usize {
+pub(crate) fn floor_clamped(v: f64, limit: usize) -> usize {
     if v <= 0.0 || !v.is_finite() {
         return 0;
     }

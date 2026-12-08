@@ -46,10 +46,11 @@ Colours are linear RGB, each channel 0 to 1. Lengths are metres.
 | Field | Meaning | Default |
 |---|---|---|
 | `base_color`, `roughness`, `metallic` | The clean surface. Required. | — |
-| `pattern` | The detail pattern: `none`, `fabric_weave`, `nylon_webbing`, `polymer_grain`, `stipple`, `knurling`, `brushed_metal`, `parkerized`, `rubber`, `leather`, `skin`. | `none` |
+| `pattern` | The detail pattern: `none`, `fabric_weave`, `nylon_webbing`, `polymer_grain`, `stipple`, `knurling`, `brushed_metal`, `parkerized`, `rubber`, `leather` (pebble cells), `skin`, `ripstop` (a grid of thick threads), `basket_weave` (Cordura), `mesh_fabric` (round holes in rows), `ribbed_knit` (elastic), `loop_pile` (hook-and-loop pile, suede nap), `hair` (strands along +y), `orange_peel` (paint). | `none` |
+| `detail` | Optional second pattern at its own scale: `{pattern, scale (m), strength (0 to 2), relief (0 to 1)}`. A ripstop grid over a weave, a pebble under a nap. | none |
 | `wear_color`, `wear_roughness`, `wear_metallic` | What edge wear shows. | the base, lighter, same roughness and metallic |
 | `dirt_color` | What dirt in a cavity shows. | `[0.1, 0.085, 0.07]` |
-| `camo` | Optional macro pattern: two to six `colors` picked by smooth noise of the period `scale`. | none |
+| `camo` | Optional macro pattern. `{colors, scale}`: two to six colours in bands of one smooth noise. `{layers}`: one to eight layers of shapes painted over `base_color` in order, each `{color, scale (m), coverage (0 to 1), warp (0 to 2, default 0.6), stretch ([x, y, z] multiples of scale, default [1, 1, 1])}`. | none |
 | `tintable` | The material gets a tint mask channel. | `false` |
 | `params` | Overrides of the parameter defaults and ranges. | the built-in ones |
 
@@ -62,7 +63,8 @@ Colours are linear RGB, each channel 0 to 1. Lengths are metres.
 | `dirt` | 0 to 1 | 0.3 | Dirt in cavities (concave curvature and low AO). 0 is none. |
 | `roughness_variation` | 0 to 1 | 0.3 | How much the pattern and noise move the roughness. |
 | `pattern_scale` | 0.0002 to 1 m | per pattern | The period of the detail pattern. |
-| `pattern_strength` | 0 to 1 | 0.5 | How much the pattern moves the base colour. |
+| `pattern_strength` | 0 to 1 | 0.5 | How much the pattern moves the base colour: the colour is multiplied by `1 + 0.3 × strength × pattern`. A recipe may widen the range (mesh holes use 2). |
+| `relief` | 0 to 1 | 0 | How far the pattern tilts the baked normal. The pattern is a height of `relief × 0.1 × pattern_scale`; at 1 a sine thread leans about 0.6. |
 
 A recipe may change a default or narrow a range. A default outside its range is an error. An unknown parameter name is an error. A parse error names the field, for example `params[1].default: 1.4 is outside 0 to 1`.
 
@@ -82,6 +84,9 @@ The existing high-to-low bake casts one ray per texel from the low cage to the h
    - **one wear mask** sets the colour, the roughness and the metallic. The mask is 0 or 1. The texel the field crosses 0 in takes a share from the field's change to its next texels of the same material (one antialiased texel). A texel at an island's border is 0 or 1. So metallic is 0 or 1 except on that one texel;
    - **dirt** blends to the dirt colour and raises roughness where cavity × `dirt` is high. Cavity = concave turning in a 6 mm ball / (π/2) + (1 − AO), clamped to 0 to 1. Dirt at or over one half clears metallic (a film of dirt is not metal); under one half metallic stays;
    - a pattern finer than two texels fades out, so a 4096 bake and a 512 bake of the same recipe do not alias. The wear ball is never under two texels, so a coarse bake still draws an edge.
+   - a flat pattern (a weave, webbing, knurling, ripstop) is drawn in the three axis planes and blended by the normal to the eighth power, so it turns with a curved surface. A solid pattern (grain, pile, pebble, hair) is 3D noise and has no planes;
+   - **relief**: where `relief` (or the detail's `relief`) is above 0, the pattern is a height. Its change across half a texel along the texel's tangent and bitangent tilts the baked normal (a whiteout blend over the high mesh's normal). The padding then copies the tilted normals. With no relief the normal map is the high-to-low bake, byte for byte;
+   - **layered camo**: each layer is domain-warped noise of three octaves at its `scale` (stretched per axis), cut at the value that a table of 16 384 samples puts `coverage` above. Its colour is painted over the colour so far, with a soft edge one hundredth of the noise spread wide. The layers use the low surface point, so one camo runs on across UV seams.
 5. Outputs, at `--size` (4096 works):
 
 | File | Content |
@@ -125,7 +130,7 @@ Limits of runtime tint:
 - `crates/meshkernel/src/material_bake.rs`: the material pass, the patterns and the outputs.
 - `crates/meshkernel/src/bake_maps.rs`: the ray hit carries the face material.
 - `crates/meshasset/src/tint.rs`: `apply_tint`.
-- `assets/materials/*.recipe`: the starter library.
+- `assets/materials/*.recipe`: the library (30 recipes: weapon finishes and the soldier set named in `assets/source/soldier/SPEC.md`). `genos-debug` review renders: `material_swatches --shape all` and `genos-editor --headless --viewer-gpu`.
 
 ## Game use
 
@@ -148,7 +153,7 @@ Limits of runtime tint:
 
 Tunables: the material parameters, `--materials`, `--param`, `--size`.
 
-To look at recipes, `cargo run --release -p genos-meshkernel --example material_swatches -- [--size N] [--param m.p=v] [<material>...]` bakes one rounded box per recipe into `./genos-debug/material-bake/built/`.
+To look at recipes, `cargo run --release -p genos-meshkernel --example material_swatches -- [--size N] [--shape box|sphere|object|all] [--param m.p=v] [<material>...]` bakes one swatch per recipe into `./genos-debug/material-bake/built/`: a rounded box, a sphere, a turned knob (chamfers, a groove, a dome: edge wear and cavity dirt) or a sphere over a knob. Render it lit with `genos-editor --headless --viewer-gpu` and `viewer_view` `target` on one swatch (see the `pbr-materials` skill).
 
 ## Cost
 
@@ -160,6 +165,8 @@ Measured 8 Dec 2026 on the development box (release, 8 bake threads), ten swatch
 | 4096 | 9.0 s | 1.9 s | 12.5 s | 2.6 GB |
 
 The edge field (8 Dec 2026, the M4 with its five default attachments, 4529 faces, 2048, release, 8 threads): material pass 0.9 s at the default wear (559 ms before the edge field), 3.2 s at wear 0.8 (the wide ball reads more edges). The per-texel hit points add 24 bytes a texel.
+
+Relief, a detail layer and a layered camo (8 Dec 2026, `material_swatches --size 4096 --shape all`, seven recipes, 18 368 faces, 9.3 M covered texels): ray bake 8.7 s, material pass 6.9 s, total 17.8 s. Each relief layer evaluates its pattern four more times a texel; a flat pattern evaluates three planes where the normal is oblique; a camo layer costs four noise lookups a texel. The OCP recipes (seven layers, a weave and a ripstop with relief) are the most expensive in the library.
 
 The texel samples (about 110 bytes a texel) are most of the memory; a 4096 bake holds 16.8 M of them. The PNGs are written uncompressed (a 4096 RGB map is 50 MB).
 
