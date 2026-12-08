@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import layer_gaps as L  # noqa: E402
 from helmet import rim_height  # noqa: E402
 
-ROOT_X = 0.070  # the ear root plane, |x| (S1 head)
+ROOT_X = 0.075  # the ear root plane, |x| (head template v2: ear_root_l at x 0.075 to 0.077)
 RING = 0.035    # one cage ring
 
 

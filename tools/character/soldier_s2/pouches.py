@@ -27,7 +27,7 @@ KINDS = {
     "radio_pouch": (0.075, 0.150, 0.050, 9, "coyote_cordura", True),
     "admin_pouch": (0.200, 0.085, 0.028, 8, "ocp_cordura", False),
     "dump_pouch": (0.160, 0.080, 0.030, 8, "ocp_cordura", False),
-    "hydration_carrier": (0.220, 0.260, 0.050, 12, "ocp_cordura", False),
+    "hydration_carrier": (0.220, 0.260, 0.050, 10, "ocp_cordura", False),
     "drop_holster": (0.110, 0.210, 0.055, 8, "coyote_cordura", False),
 }
 

@@ -174,6 +174,11 @@ def main():
         z = np.where(z < 0.3 * size[2], 0.0, z)  # a flat back: the rounded back rim lies on the shell too
         return CENTRE + dirs * (rr + lift + z)[:, None], bf
 
+    inner = set()
+    for nme in parts:
+        if nme in ("lips", "jaw", "nostril_l", "nostril_r") or nme.startswith(("eye_", "eyeball_")):
+            inner |= {index[v] for v in L.tree(parts, nme)}
+    outer_skin_t = pos[L.tris([c for c in skin_cs if not all(v in inner for v in c)])]
     # chin strap: a ribbon in the plane through both rim points in front of the
     # ears and under the chin. Its top ends run up inside the shell and lie on
     # the shell's inner face (8 mm under the outer sheet), so the strap hangs
@@ -181,7 +186,7 @@ def main():
     rim_y = rim_height(np.array([1.0, 0.0, 0.3]))
     a_l = np.array([0.070, rim_y + 0.012, 0.078])
     a_r = np.array([-0.070, rim_y + 0.012, 0.078])
-    chin = np.array([0.0, 1.560, 0.120])
+    chin = np.array([0.0, 1.535, 0.100])  # under the chin (head template v2: chin at 1.535 m)
     centre = np.array([0.0, 1.650, 0.060])
     nrm = np.cross(a_r - a_l, chin - a_l)
     nrm /= np.linalg.norm(nrm)
@@ -193,12 +198,17 @@ def main():
     span = np.arccos(np.clip(np.dot((a_l - centre) / np.linalg.norm(a_l - centre), u), -1, 1))
     seg = 40
     pts = []
+    angs = -0.25 + (np.pi + 0.5) * np.arange(seg + 1) / seg  # past each rim point, up inside the shell
+    dirs = np.cos(angs)[:, None] * u[None] + np.sin(angs)[:, None] * w[None]
+    # the first outer skin along each ray, within 13 cm (head template v2 has
+    # inner parts, the mouth and the eye tucks, that a ray met first; a ray
+    # that missed went on to the shoulder): a miss takes its neighbours' value
+    hits = first_hits(centre, dirs, outer_skin_t, 0.13)
+    ok = np.isfinite(hits)
+    hits = np.interp(np.arange(len(hits)), np.nonzero(ok)[0], hits[ok]) if ok.any() else np.full(len(hits), 0.09)
     for k in range(seg + 1):
-        ang = -0.25 + (np.pi + 0.5) * k / seg  # past each rim point, up inside the shell
-        dirn = np.cos(ang) * u + np.sin(ang) * w
-        hit = first_hits(centre, dirn[None], skin_t, 0.25)[0]
-        if not np.isfinite(hit):
-            hit = 0.09
+        dirn = dirs[k]
+        hit = hits[k]
         mid = centre + dirn * (hit + a.strap)
         # out over the eyewear temple arms where it crosses them
         mid = centre + dirn * (hit + a.strap + 0.0070 * float(np.clip(1.4 - abs(mid[1] - 1.688) / 0.016, 0, 1)))

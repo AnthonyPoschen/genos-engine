@@ -39,7 +39,7 @@ def main():
     ap.add_argument("out", help="eyewear document to write (JSON)")
     ap.add_argument("--brow", type=float, default=0.006, help="lens sheet in front of the brow skin, metres (default 0.006)")
     ap.add_argument("--eye", type=float, default=0.012, help="lens sheet in front of the eyeball front, metres (default 0.012)")
-    ap.add_argument("--pad", type=float, default=0.0038, help="lens sheet over the nose at the bridge, metres (default 0.0038: 2 mm lens + 1.8 mm)")
+    ap.add_argument("--pad", type=float, default=0.0033, help="lens sheet over the nose at the bridge, metres (default 0.0033: 2 mm lens + 1.3 mm along z, about 1.6 mm along the surface)")
     ap.add_argument("--arm", type=float, default=0.0030, help="temple arm sheet over the skin or hair, metres (default 0.0030: 2 mm arm + 1 mm along x, about 1.5 mm along the surface; 1.2 mm more over the hair at the temple)")
     a = ap.parse_args()
 
@@ -63,7 +63,7 @@ def main():
         return 0.4 - h if np.isfinite(h) else np.nan
 
     nx, ny = 28, 8
-    xs = np.linspace(-0.072, 0.072, nx + 1)
+    xs = np.linspace(-0.068, 0.068, nx + 1)  # head template v2 is real size (the old head was 6 % wide)
     yc = 1.668
     ky = 2.0
 
