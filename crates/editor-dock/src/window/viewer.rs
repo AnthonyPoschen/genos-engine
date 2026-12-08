@@ -759,6 +759,7 @@ impl Editor {
             ("yaw", number(f64::from(viewer.camera.yaw))),
             ("pitch", number(f64::from(viewer.camera.pitch))),
             ("distance", number(f64::from(viewer.camera.distance))),
+            ("target", array(vec![number(f64::from(viewer.camera.target.x)), number(f64::from(viewer.camera.target.y)), number(f64::from(viewer.camera.target.z))])),
             ("error", viewer.error.as_ref().map_or(Value::Null, |text| string(text.clone()))),
             ("checks", array(checks)),
             ("textured", flag(snapshot.texture.is_some())),
@@ -858,6 +859,11 @@ impl Editor {
                 *field = on;
             }
         }
+        if let Some(target) = value.get("target").and_then(genos_json::Value::as_array) {
+            let point: Vec<f32> = target.iter().filter_map(genos_json::Value::as_f64).filter_map(|c| super::px(c).ok()).collect();
+            let [x, y, z] = point[..] else { return Err("target is [x, y, z]".into()) };
+            viewer.camera.target = super::Vec3::new(x, y, z);
+        }
         if let Some(yaw) = number("yaw") {
             viewer.camera.yaw = super::px(yaw)?;
         }
@@ -865,7 +871,8 @@ impl Editor {
             viewer.camera.pitch = super::px(pitch)?.clamp(-1.5, 1.5);
         }
         if let Some(distance) = number("distance") {
-            viewer.camera.distance = super::px(distance)?.clamp(viewer.radius * 0.3, viewer.radius * 40.0);
+            // A request may come closer than the wheel does: a close-up of one part of a large mesh.
+            viewer.camera.distance = super::px(distance)?.clamp(viewer.radius * 0.01, viewer.radius * 40.0);
         }
         if let Some(metallic) = number("metallic") {
             viewer.material.metallic = super::px(metallic)?.clamp(0.0, 1.0);

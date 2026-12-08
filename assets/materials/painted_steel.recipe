@@ -1,0 +1,21 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Steel under a baked enamel or ceramic paint (suppressors, light bodies, laser housings): a fine orange-peel finish. Light neutral base for tinting; the default tint is flat black. Wear chips the paint to bright steel (metal).",
+  "base_color": [0.5, 0.5, 0.5],
+  "roughness": 0.55,
+  "metallic": 0,
+  "pattern": "orange_peel",
+  "wear_color": [0.3813, 0.3916, 0.4072],
+  "wear_roughness": 0.3,
+  "wear_metallic": 1,
+  "dirt_color": [0.0437, 0.0343, 0.0242],
+  "tintable": true,
+  "params": [
+    { "name": "tint", "default": [0.05, 0.05, 0.05] },
+    { "name": "wear", "default": 0.25, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.25, "min": 0, "max": 1 },
+    { "name": "pattern_strength", "default": 0.2, "min": 0, "max": 1 },
+    { "name": "relief", "default": 0.2, "min": 0, "max": 1 }
+  ]
+}

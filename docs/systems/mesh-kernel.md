@@ -105,7 +105,7 @@ A sculpt master for a bake holds up to the `max_faces` setting (10 million faces
 - `tests/sculpt_undo.rs` checks a group lock with a soft border, `within`, a mirrored group and a live mirror on a 98k-face level: each stroke against the whole-copy path on a copy of the document (by id; for the live mirror, by position, since the whole-copy path gives new ids), each step a delta in the saved history, and undo and redo bit for bit. It also checks the clip, the whole-document case, and selects. A mirrored group's partners are still found over every vertex, once per stroke (`mirror_partners`).
 - **A sculpt level under a live mirror.** `multires_add` with a live mirror on (and no group lock) subdivides both halves, then moves each derived vertex to the exact mirrored position of its kept partner (within the weld distance), so the ids stay and the level's rest positions cover every vertex. The reply says `live_mirror: snapped`. When the halves do not match one to one, it rebuilds the derived half (`rebuilt`). Before, the lock refused `multires_add` under a live mirror.
 - **Light selects.** `select`, `select_mode`, `selection_save` and `selection_load` keep the selection (or the saved selection) they changed, not a copy of the level.
-- **A trusted brush index.** The index (`crates/meshkernel/src/sculpt_index.rs`) is kept between strokes. Before, each stroke fingerprinted every vertex and face to check that the mesh was what the last stroke left. Now a stroke the store records leaves a token on the mesh, and the store's `settle` clears it after any other edit that changes a vertex or a face, so a matching token is the check. A new or switched sculpt level builds the index before the first stroke, with a cell of 8 short edges (the tenth percentile). The index keeps every position in a hash map and every face's corners in one array, so a dab reads nothing from the mesh's ordered maps. A face is refiled only when a corner leaves its cell. The nearest-surface query walks rings of cells outward and stops when the next ring is farther than the best face found.
+- **A trusted brush index.** The index (`crates/meshkernel/src/sculpt_index.rs`) is kept between strokes. Before, each stroke fingerprinted every vertex and face to check that the mesh was what the last stroke left. Now a stroke the store records leaves a token on the mesh, and the store's `settle` clears it after any other edit that changes a vertex or a face, so a matching token is the check. A new or switched sculpt level builds the index before the first stroke, with a cell of 8 short edges (the tenth percentile). The index keeps every position in a hash map and every face's corners in one array, so a dab reads nothing from the mesh's ordered maps. A face is refiled only when a corner leaves its cell. The nearest-surface query walks rings of cells outward and stops when the next ring is farther than the best face found. After 8 rings it walks the coarse cells instead (8 cells a side, counted as faces are filed), nearest first, and their cells, skipping any cell farther than the best face; a dab off a thin limb then reads only the index. A face wider than 512 cells is filed under its coarse cells, and only a face wider than 512 coarse cells goes to every query. Before, a far dab walked up to 2.2 million cells and then built a triangle BVH of the whole level (about 1.6 GiB and 3 to 6 s at 5 million faces), and more than 4096 wide faces (a coarse master beside a dense sphere) sent every query to it. The BVH is now built only when more than 4096 faces are wider than 512 coarse cells.
 - **A streamed save.** A `.gmesh` save writes through a 1 MiB buffer to `<path>.part`, then renames it over the path (`binary::write_mesh`). It holds no copy of the file. The saved history keeps a stroke's undo step as `{"delta": text}`, not as a copy of the document.
 
 `genos-mesh-scale` (`debug/mesh-kernel`) measures this. On the soldier master with a sphere added to reach 5,001,664 faces (levels 2, 200 strokes of radius 0.03, 50 undos, a save):
@@ -130,6 +130,29 @@ The select and live-mirror phases (`genos-mesh-scale --gate`, same master, 2026-
 | 50 mirrored undos | not reached | 1.0 s, exact bit for bit |
 
 The sphere that grows the level sits on the plane x = 0, so the mirror keeps it whole (4.9 million faces under the mirror). On the soldier, `multires_add` reports `rebuilt`: its low mesh has duplicate vertices, so the halves do not match one to one. A select still walks every vertex and face once (about 3 s at 5 million faces); only its undo step is light.
+
+The soldier master was removed with the first soldier (8 Dec 2026). The check now runs on the test mannequin: `--master assets/test/meshes/test_mannequin.json --subdivide 1 --levels 2 --target-faces 5000000 --gate` (`--subdivide` is new: Catmull-Clark levels on the master before the sculpt level). The sphere that `grow` adds now has its poles along x and square quads: with a pole on the mirror plane and about 1,000 rings of 256 segments, the pole-fan vertices came closer than the weld distance and the mirror's rebuild left three faces on one edge (`multires_add` refused). Measured the same day, 5,004,704 faces (low 313,184), peak 6.41 GiB:
+
+| | Mannequin |
+|---|---|
+| `multires_add` | 24.0 s, 3.99 GiB peak |
+| One stroke | mean 0.135 s (CPU 0.097 s), p95 0.22 s, mean 9,580 vertices moved |
+| 50 undos | 0.49 s, exact bit for bit |
+| `select` (21) | mean 1.93 s |
+| Mirrored stroke | mean 0.073 s, p95 0.093 s, none rebuilt the derived half |
+| 50 mirrored undos | 0.69 s, exact bit for bit |
+
+Without the far-query fix below, `--gate` failed on one stroke per phase (5.6 s plain, 3.2 s mirrored): the first dab far off a thin limb built the whole-level triangle BVH (about 1.6 GiB). The fix answers those queries from the brush index, and the gate passes.
+
+Far nearest-surface queries from the grid (8 Dec 2026, `genos-mesh-scale --gate --levels 2 --target-faces 5000000`, 200 strokes and 200 mirrored strokes of radius 0.03). Before, the first dab far off the surface (or every query, with more than 4096 wide faces) built the triangle BVH:
+
+| | Before | After |
+|---|---|---|
+| Test mannequin (`--subdivide 1`, 5,004,704 faces) | one stroke 5.6 s, one mirrored 3.2 s; peak 6.41 GiB; gate fails | strokes max 0.144 s (mean 0.070), mirrored max 0.308 s (mean 0.084); peak 4.53 GiB; gate passes |
+| Sphere master (no `--master`, 5,019,712 faces) | first stroke 2.7 s and first mirrored 2.7 s (7,200 wide faces); peak 6.20 GiB; gate fails | strokes max 0.114 s (mean 0.046), mirrored max 0.104 s (mean 0.049); peak 3.91 GiB; gate passes |
+| Soldier master (removed art, from history) | one mirrored stroke 5.4 s; peak 7.99 GiB | mirrored max 0.71 s; peak 6.64 GiB |
+
+The soldier's slowest strokes now are dense regions (about 400,000 vertex-dabs, 0.5 to 0.7 s on a loaded machine, as before the change), not the BVH. `multires_add` is unchanged (21.8 s and 18.1 s). The mannequin and sphere runs used the benchmark of PR #545 (`--subdivide`, a mesh document master, the sphere with its poles along x).
 
 A stroke costs about 1 µs per vertex per dab. Its time follows the brush's footprint: the same 200 strokes take the same time at 3.3 million faces (mean 0.069 s, max 0.48 s, peak 4.96 GiB) as at 5 million. A dab over more than 16,384 vertices or faces works out its face normals and its vertex steps on up to 8 threads; each result is the same as on one thread. A dab in the densest regions (the face, the hands) at radius 0.03 moves about 25,000 vertices, so those strokes are the slowest.
 

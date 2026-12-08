@@ -114,13 +114,13 @@ fn a_hard_edged_render_splits_corners_and_keeps_curves_smooth() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The rifle's slots: every option of every slot is an attachment document
+/// The test rifle's slots: every option of every slot is an attachment document
 /// that loads, and the rifle has a socket for each slot. Skips a clone
 /// without the Git LFS bytes.
 #[test]
 fn every_rifle_slot_option_is_an_attachment_with_a_socket() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let rifle_path = root.join("assets/meshes/m4_rifle.json");
+    let rifle_path = root.join("assets/test/meshes/test_rifle.json");
     if std::fs::read_to_string(&rifle_path).map_or(true, |t| t.starts_with("version https://git-lfs")) {
         return;
     }

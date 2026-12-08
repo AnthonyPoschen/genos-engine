@@ -481,9 +481,9 @@ fn unquiet(command: &Value) -> (std::borrow::Cow<'_, Value>, bool) {
     (std::borrow::Cow::Owned(Value::Object(rest)), quiet)
 }
 
-/// A document saves to one file, named after it: `soldier` to
-/// `soldier.json`. Saving it under another name made a second copy of the
-/// asset (`soldier.pre-cull.json`) that a person cannot tell from the real
+/// A document saves to one file, named after it: `mannequin` to
+/// `mannequin.json`. Saving it under another name made a second copy of the
+/// asset (`mannequin.pre-cull.json`) that a person cannot tell from the real
 /// one; a version is a checkpoint inside the file instead.
 fn one_file_per_document(name: &str, path: &str, load: bool) -> Result<(), String> {
     let stem = std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
