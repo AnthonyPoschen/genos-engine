@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 
 use genos_json::Value;
 
+use crate::fade::{ease_from, Ease, Fade};
 use crate::animation::{tick, AnimCharacter, AnimFrame, AnimGraph, AnimationSettings, PoseSource, SIM_HZ};
 use crate::pose::{apply_layers, JointTransform, LayerMode, LayerSample};
 
@@ -60,6 +61,15 @@ pub struct LayerDef {
     /// Seconds to reach full weight, and to fall back to none.
     pub blend_in: f32,
     pub blend_out: f32,
+    /// The weight curve between targets.
+    pub ease: Ease,
+    /// A bone whose turn the layer holds in the root's frame (`chest` for a
+    /// rifle carry or aim): after the mask blend, the bone turns so its
+    /// model-space rotation moves to the layer's own by the layer's weight.
+    /// The bones under it follow, so the rifle points where the clip points it
+    /// whatever the pelvis and spine of the base do (a diagonal walk turns the
+    /// pelvis 25 degrees). It fades out while a turn in place plays.
+    pub anchor: Option<String>,
     /// Start the layer's graph over each time its weight leaves zero.
     pub restart: bool,
     pub graph: AnimGraph,
@@ -97,6 +107,7 @@ pub struct StanceDef {
     pub weight: Weight,
     pub blend_in: f32,
     pub blend_out: f32,
+    pub ease: Ease,
     pub samples: Vec<(f32, f32, u16)>,
 }
 
@@ -132,6 +143,10 @@ pub struct IkDef {
     pub weight: Weight,
     pub blend_in: f32,
     pub blend_out: f32,
+    pub ease: Ease,
+    /// Layers this IK gives way to: its weight is multiplied by one less each
+    /// one's weight, so a reload moves the off hand to the pouch and back.
+    pub yield_to: Vec<String>,
 }
 
 /// Feet on the ground (plan stage 6): the pelvis drops by the larger drop
@@ -210,7 +225,9 @@ fn ik_from(item: &Value, params: &[String]) -> Result<IkDef, String> {
     let target = item.get("target").and_then(Value::as_str).ok_or_else(|| format!("ik {name}: target names a socket"))?.to_owned();
     let blend_in = finite(item.get("blend_in"), 0.0, "ik blend_in")?.max(0.0);
     let blend_out = finite(item.get("blend_out"), 0.0, "ik blend_out")?.max(0.0);
-    Ok(IkDef { chain: [bone(0)?, bone(1)?, bone(2)?], target, weight, blend_in, blend_out, name })
+    let ease = ease_from(item.get("ease"), &format!("ik {name}"))?;
+    let yield_to = item.get("yield_to").and_then(Value::as_array).map_or(&[][..], |l| l).iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| format!("ik {name}: yield_to is a list of layer names"))).collect::<Result<Vec<_>, _>>()?;
+    Ok(IkDef { chain: [bone(0)?, bone(1)?, bone(2)?], target, weight, blend_in, blend_out, ease, yield_to, name })
 }
 
 fn weight_from(value: Option<&Value>, params: &[String], what: &str) -> Result<Weight, String> {
@@ -307,6 +324,8 @@ impl AnimatorDef {
                 weight,
                 blend_in: finite(l.get("blend_in"), 0.0, "blend_in")?.max(0.0),
                 blend_out: finite(l.get("blend_out"), 0.0, "blend_out")?.max(0.0),
+                ease: ease_from(l.get("ease"), &format!("layer {name}"))?,
+                anchor: l.get("anchor").and_then(Value::as_str).map(str::to_owned),
                 restart: l.get("restart").and_then(Value::as_bool).unwrap_or(false),
                 graph,
                 aim,
@@ -314,6 +333,11 @@ impl AnimatorDef {
             });
         }
         let ik = doc.get("ik").and_then(Value::as_array).map_or(&[][..], |l| l).iter().map(|item| ik_from(item, &params)).collect::<Result<Vec<_>, _>>()?;
+        for one in &ik {
+            if let Some(name) = one.yield_to.iter().find(|n| !layers.iter().any(|l: &LayerDef| &l.name == *n)) {
+                return Err(format!("ik {}: yield_to names no layer {name}", one.name));
+            }
+        }
         let feet = match doc.get("feet") {
             None | Some(Value::Null) => None,
             Some(f) => {
@@ -344,6 +368,9 @@ impl AnimatorDef {
 struct LayerRun {
     character: AnimCharacter,
     weight: f32,
+    fade: Fade,
+    /// The anchor bone's slot.
+    anchor: Option<usize>,
     mask: Vec<f32>,
     pose: Vec<JointTransform>,
     /// Five sampled poses for an aim offset: the reference and four corners.
@@ -368,6 +395,7 @@ pub struct Animator {
     walk: Vec<Vec<[f32; 10]>>,
     /// Each stance's current weight.
     stance_weight: Vec<f32>,
+    stance_fade: Vec<Fade>,
     /// The turn in place: its clip, time and weight, the pose it samples, and the yaw the host has not taken.
     turning: Option<(u16, f32)>,
     turn_weight: f32,
@@ -384,6 +412,7 @@ pub struct Animator {
     ik_miss: Vec<f32>,
     /// Each IK's current weight.
     ik_weight: Vec<f32>,
+    ik_fade: Vec<Fade>,
     ground: Option<Ground>,
     /// The pelvis slot and each leg's slots, and the last pelvis drop and ankle misses.
     feet: Option<(usize, Vec<[usize; 3]>)>,
@@ -435,7 +464,8 @@ impl Animator {
                 }
             };
             let scratch = if layer.aim.is_some() { vec![vec![[0.0; 10]; joints.len()]; 5] } else { Vec::new() };
-            layers.push(LayerRun { character: make(def.params.len()), weight: 0.0, mask, pose: vec![JointTransform::IDENTITY; joints.len()], scratch });
+            let anchor = layer.anchor.as_ref().map(|a| joints.iter().position(|j| j == a).ok_or_else(|| format!("layer {}: the skeleton has no bone {a}", layer.name))).transpose()?;
+            layers.push(LayerRun { character: make(def.params.len()), weight: 0.0, fade: Fade::new(0.0), anchor, mask, pose: vec![JointTransform::IDENTITY; joints.len()], scratch });
         }
         let look = def.look.as_ref().map_or_else(|| Ok(Vec::new()), |l| l.bones.iter().map(|(b, _, _)| joints.iter().position(|j| j == b).ok_or_else(|| format!("look: the skeleton has no bone {b}"))).collect::<Result<Vec<usize>, String>>())?;
         // The base sample set and each stance's; none without directional locomotion.
@@ -451,6 +481,7 @@ impl Animator {
             active_speed: vec![0.0; sets * 4],
             walk: vec![vec![[0.0; 10]; joints.len()]; sets * 4],
             stance_weight: vec![0.0; sets.saturating_sub(1)],
+            stance_fade: vec![Fade::new(0.0); sets.saturating_sub(1)],
             turning: None,
             turn_weight: 0.0,
             turn_pose: if def.turn.is_some() { vec![[0.0; 10]; joints.len()] } else { Vec::new() },
@@ -465,6 +496,7 @@ impl Animator {
             world: Vec::with_capacity(joints.len()),
             ik_miss: vec![f32::NAN; def.ik.len()],
             ik_weight: def.ik.iter().map(|ik| if ik.blend_in > 0.0 { 0.0 } else { 1.0 }).collect(),
+            ik_fade: def.ik.iter().map(|ik| Fade::new(if ik.blend_in > 0.0 { 0.0 } else { 1.0 })).collect(),
             ground: None,
             feet: def.feet.as_ref().and_then(|f| {
                 let slot = |n: &str| joints.iter().position(|j| j == n);
@@ -511,13 +543,12 @@ impl Animator {
             let angle = self.params.get(directional.angle).copied().unwrap_or(0.0);
             let speed = self.params.get(directional.speed).copied().unwrap_or(0.0).max(0.0);
             // Each stance's weight steps toward its target on the sim tick.
-            for (stance, weight) in directional.stances.iter().zip(self.stance_weight.iter_mut()) {
+            for ((stance, weight), fade) in directional.stances.iter().zip(self.stance_weight.iter_mut()).zip(self.stance_fade.iter_mut()) {
                 let target = match &stance.weight {
                     Weight::Fixed(w) => *w,
                     Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
                 };
-                let time = if target > *weight { stance.blend_in } else { stance.blend_out };
-                *weight = if time <= 0.0 { target } else if target > *weight { (*weight + step / time).min(target) } else { (*weight - step / time).max(target) };
+                *weight = fade.step(target, stance.blend_in, stance.blend_out, step, stance.ease);
             }
             // The base set's share is what the stances over it leave; each stance's, its weight times what the later ones leave.
             let sets = 1 + directional.stances.len();
@@ -577,8 +608,7 @@ impl Animator {
             if run.weight <= 0.0 && target > 0.0 && def.restart {
                 run.character.restart(frame.tick);
             }
-            let time = if target > run.weight { def.blend_in } else { def.blend_out };
-            run.weight = if time <= 0.0 { target } else if target > run.weight { (run.weight + step / time).min(target) } else { (run.weight - step / time).max(target) };
+            run.weight = run.fade.step(target, def.blend_in, def.blend_out, step, def.ease);
             if run.weight <= 0.0 {
                 continue;
             }
@@ -591,9 +621,18 @@ impl Animator {
             }
             let layer = [LayerSample { mode: def.mode, weight: run.weight, mask: &run.mask, pose: &run.pose }];
             let _ = apply_layers(&mut self.pose, &layer);
+            if let (Some(slot), Some(skeleton)) = (run.anchor, &self.skeleton) {
+                hold_anchor(skeleton, &mut self.pose, &run.pose, slot, run.weight * (1.0 - self.turn_weight), &mut self.world);
+            }
         }
         self.look_at();
         self.place_feet(source);
+        self.reach(step);
+        &self.pose
+    }
+
+    /// The IK chains after the layers, each at its eased weight times what the layers it yields to leave.
+    fn reach(&mut self, step: f32) {
         if let Some(skeleton) = &self.skeleton {
             for (index, ik) in self.def.ik.iter().enumerate() {
                 let target = match &ik.weight {
@@ -601,10 +640,10 @@ impl Animator {
                     Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
                 };
                 // The weight steps toward its target on the sim tick, as a layer's does.
-                let Some(weight) = self.ik_weight.get_mut(index) else { continue };
-                let time = if target > *weight { ik.blend_in } else { ik.blend_out };
-                *weight = if time <= 0.0 { target } else if target > *weight { (*weight + step / time).min(target) } else { (*weight - step / time).max(target) };
-                let weight = *weight;
+                let (Some(weight), Some(fade)) = (self.ik_weight.get_mut(index), self.ik_fade.get_mut(index)) else { continue };
+                *weight = fade.step(target, ik.blend_in, ik.blend_out, step, ik.ease);
+                let given: f32 = ik.yield_to.iter().filter_map(|n| self.def.layers.iter().position(|l| &l.name == n)).map(|i| 1.0 - self.layers.get(i).map_or(0.0, |r| r.weight)).product();
+                let weight = *weight * given;
                 let (Some(Some(chain)), Some((bone, offset))) = (self.chains.get(index), self.sockets.get(&ik.target)) else { continue };
                 if weight <= 0.0 {
                     continue;
@@ -615,7 +654,6 @@ impl Animator {
                 self.ik_miss[index] = crate::ik::two_bone(skeleton, &mut self.pose, *chain, target, weight, &mut self.world);
             }
         }
-        &self.pose
     }
 
     /// Start, play or end the turn in place over the base pose.
@@ -937,6 +975,7 @@ fn directional_from(value: &Value, params: &[String], clips: &[String]) -> Resul
             weight: weight_from(s.get("weight"), params, &format!("stance {name}"))?,
             blend_in: finite(s.get("blend_in"), 0.0, "blend_in")?.max(0.0),
             blend_out: finite(s.get("blend_out"), 0.0, "blend_out")?.max(0.0),
+            ease: ease_from(s.get("ease"), &format!("stance {name}"))?,
             samples: own,
             name,
         });
@@ -1140,6 +1179,23 @@ fn ground_normal(ground: &Ground, x: f32, z: f32) -> genos_math::Vec3 {
 
 /// Turn joint `slot` by `turn` in model space, keeping its children's local
 /// transforms. `world` is the pose's model-space frames before the turn.
+/// Turn `slot` in `pose` so its model-space rotation moves toward its
+/// rotation in `layer` by `weight`; the bones under it follow.
+fn hold_anchor(skeleton: &crate::pose::Skeleton, pose: &mut [JointTransform], layer: &[JointTransform], slot: usize, weight: f32, world: &mut Vec<(genos_math::Quat, genos_math::Vec3)>) {
+    if weight <= 0.0 {
+        return;
+    }
+    crate::ik::world(skeleton, layer, world);
+    let Some((want, _)) = world.get(slot).copied() else { return };
+    crate::ik::world(skeleton, pose, world);
+    let Some((now, _)) = world.get(slot).copied() else { return };
+    let parent = skeleton.joints().get(slot).and_then(|j| j.parent).map_or(genos_math::Quat::IDENTITY, |p| world.get(p.as_usize()).map_or(genos_math::Quat::IDENTITY, |w| w.0));
+    let target = now.slerp(want, weight.min(1.0));
+    if let Some(joint) = pose.get_mut(slot) {
+        joint.rotation = crate::ik::mul(crate::ik::conj(parent), target).normalize();
+    }
+}
+
 fn turn_in_world(skeleton: &crate::pose::Skeleton, pose: &mut [JointTransform], world: &[(genos_math::Quat, genos_math::Vec3)], slot: usize, turn: genos_math::Quat) {
     let Some((rotation, _)) = world.get(slot).copied() else { return };
     let parent = skeleton.joints().get(slot).and_then(|j| j.parent).and_then(|p| world.get(p.as_usize())).map_or(genos_math::Quat::IDENTITY, |w| w.0);
