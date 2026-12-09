@@ -78,9 +78,16 @@ STRAPS = {
 # spine let the coat through the plate's lower edge when the spine bent.
 FOOT, FOOT_FADE = 0.07, 0.04
 ARM_FADE = (0.05, 0.30)  # the footprint share fades out as the skin's arm weight rises over this
+# A chest footprint on the torso stops above the spine joint: the share fades
+# out from BEND[1] down to BEND[0] (rest y). With no fade the plates, the
+# hydration carrier and the pouches put the whole lower back (skin, coat,
+# carrier, belt top) on chest 1.0 down to the belt, across the spine joint;
+# aiming down lifted the carrier's lower back and tore it open.
+BEND = (1.06, 1.16)
 # The plate carrier's own cloth (not the plates, pads or panels) rides the
-# torso: heat gave its low edge thigh weight.
-CARRIER = ("armour", ["chest", "spine", "clavicle_l", "clavicle_r"])
+# torso: heat gave its low edge thigh weight. Its lower band (cummerbund)
+# takes the pelvis with the skin under it (waist_band).
+CARRIER = ("armour", ["chest", "spine", "pelvis", "clavicle_l", "clavicle_r"])
 # Sockets: name -> (bone, position or a part whose centre it takes, rotation).
 WEAPON = ([-0.609728, 0.940439, 0.131846], [27.458, 31.422, -3.877])
 SOCKET_BONES = {
@@ -218,6 +225,9 @@ def prep(args):
         sys.exit(f"{len(missing)} body vertices have no weight in {args.bound}")
     # A document bound before (run.sh --write) binds again from the same start.
     mesh["parts"] = [p for p in mesh["parts"] if p["name"] not in ("knee_pad_l", "knee_pad_r", *COVER)]
+    # Bone correctives were sculpted on the old weights: drop them (run.sh
+    # records shapes/*.json again after the weights). Slot shapes stay.
+    mesh["correctives"] = [c for c in mesh.get("correctives", []) if "bone" not in c]
     mesh["bones"] = bound["bones"]
     mesh["weights"] = [[v, bw[v]] for v in sorted(body)]
     key = None
@@ -368,7 +378,7 @@ def slot_order(mesh, under):
     return out
 
 
-def footprints(mesh, parts, under, pos, weights):
+def footprints(mesh, parts, under, pos, weights, bend=BEND):
     """Vertex -> (bone, share) for the layers under rigid kit (the largest share).
 
     The share is measured on the skin (the distance from a skin vertex to the
@@ -414,6 +424,9 @@ def footprints(mesh, parts, under, pos, weights):
             if np.isfinite(dist):
                 t = min(1.0, max(0.0, (FOOT + FOOT_FADE - dist) / FOOT_FADE))
                 share[v] = t * t * (3 - 2 * t) * keep[v]
+                if bone == "chest" and bend:
+                    b = min(1.0, max(0.0, (pos[v][1] - bend[0]) / (bend[1] - bend[0])))
+                    share[v] *= b * b * (3 - 2 * b)
         for v in free:
             x = share.get(near[v], 0.0)
             if x > 0 and order[v] < top and x > out.get(v, (None, 0.0))[1]:
@@ -583,7 +596,7 @@ def rules(args):
             continue  # the twins lie over different fingers: each keeps its own finger
         else:
             weights[t] = {swap(x): y for x, y in a.items()}
-    foot = footprints(mesh, parts, under, pos, weights)
+    foot = footprints(mesh, parts, under, pos, weights, args.bend)
     for v, (bone, share) in foot.items():
         w = {b: x * (1 - share) for b, x in weights[v].items()}
         w[bone] = w.get(bone, 0.0) + share
@@ -639,7 +652,7 @@ def report(args):
         if any(weights.get(v) != {bone: 1.0} for v in ids):
             bad.append(part)
     line(not bad, f"rigid: {len(LOCKS)} parts each on one bone" + (": " + ", ".join(bad) if bad else ""))
-    foot = footprints(mesh, parts, under, pos, weights)
+    foot = footprints(mesh, parts, under, pos, weights, getattr(args, "bend", BEND))
     for strap, bones in STRAPS.items():
         stray = [v for v in under(strap) if v not in foot and set(weights.get(v, {})) - set(bones)]
         line(not stray, f"strap {strap}: on {'+'.join(bones)} only, but under rigid kit ({len(stray)} stray)")
@@ -681,6 +694,7 @@ def main():
     r.add_argument("doc")
     r.add_argument("out", nargs="?")
     r.add_argument("--rim-share", type=float, default=RIM_SHARE, help="share of the skin's weights at the carrier's arm opening rim (default %(default)s)")
+    r.add_argument("--bend", type=lambda s: tuple(float(x) for x in s.split(",")) if s != "none" else None, default=BEND, help="LO,HI: a chest footprint on the torso fades out from rest y HI down to LO; none keeps it (default %(default)s)")
     q = sub.add_parser("report")
     q.add_argument("doc")
     args = ap.parse_args()

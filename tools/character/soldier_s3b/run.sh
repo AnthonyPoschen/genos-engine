@@ -11,6 +11,8 @@
 # --write     copy the bound document to assets/source/soldier/dressed_cage.gmesh
 # --correctives  also record the bone-driven corrective shapes (correctives.py;
 #               off by default: on 2026-12-10 they raised the failing pairs, 16 to 20)
+# --bend LO,HI  passed to bind.py rules (a chest footprint on the torso fades out
+#               from rest y HI down to LO; none keeps it)
 # --no-shapes  skip the hand-sculpted corrective shapes (shapes/*.json,
 #               recorded with hand_fix.py apply after the weights)
 #
@@ -20,13 +22,15 @@ OUT=genos-debug/soldier/s3b
 WRITE=0
 CORR=0
 SHAPES=1
+BEND=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--out) OUT="$2"; shift 2 ;;
 	--write) WRITE=1; shift ;;
 	--correctives) CORR=1; shift ;;
 	--no-shapes) SHAPES=0; shift ;;
-	-h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+	--bend) BEND="--bend $2"; shift 2 ;;
+	-h|--help) sed -n '2,20p' "$0"; exit 0 ;;
 	*) echo "unknown argument $1" >&2; exit 2 ;;
 	esac
 done
@@ -38,7 +42,7 @@ $MESH_DO "$OUT/dressed.gmesh" "{\"command\":\"save\",\"path\":\"$OUT/dressed.jso
 $MESH_DO "$OUT/fit/bound.gmesh" "{\"command\":\"save\",\"path\":\"$OUT/fit/bound.json\"}" --no-save > /dev/null
 python3 -I $T/bind.py prep "$OUT/dressed.json" "$OUT/fit/bound.json" assets/rigs/humanoid.skeleton "$OUT/bind_steps.json"
 $MESH_DO "$OUT/dressed.json" "$OUT/bind_steps.json" > "$OUT/bind_reply.json"
-python3 -I $T/bind.py rules "$OUT/dressed.json"
+python3 -I $T/bind.py rules "$OUT/dressed.json" $BEND
 python3 -I $T/bind.py report "$OUT/dressed.json" || true
 $MESH_DO "$OUT/dressed.json" "{\"command\":\"save\",\"path\":\"$OUT/dressed.gmesh\"}" --no-save > /dev/null
 if [ "$SHAPES" = 1 ]; then
