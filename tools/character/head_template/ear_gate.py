@@ -21,6 +21,11 @@ The checks (left ear, part `ear_l`; the template's +X side):
   front root  the side-view profile across the ear's attached front edge (tragus to helix
               crus): no groove deeper than 0.15 mm (a ring round the front root is a
               fault; the preauricular skin runs into the tragus and the crus).
+  front seam  on the same rows, the mean curvature along the side view across the front
+              edge: its largest ripple (departure from its own 1 mm blur) within 2 mm
+              behind to 4 mm in front of the edge, as a share of the curvature render's
+              colour range (the head's 95th percentile). A band along the front (a
+              staircase of creases with no groove) is a ripple near 1.3.
   back        horizontal sections through the concha: the concha's back wall leaves the
               skull near square (cranioconchal angle), then the scapha and helix turn back
               (the ear is not a flat plate hinged at its front).
@@ -31,7 +36,8 @@ Usage:
   python3 -I tools/character/head_template/ear_gate.py DOC.json [--offset X Y Z]
       [--scale X Y Z] [--png OUT.png] [--debug]
   --offset, --scale: the template's placement on a body (body = template * scale + offset).
-  --debug: print the per-sector rim values, the back lines and the outline areas.
+  --debug: print the per-sector rim values, the back lines, the outline areas, the
+           front seam's ripple per row and its worst points.
   --png: write a 768 x 384 overlay: the relief with both outlines and the landmarks (left),
          the sections behind the ear (right).
 """
@@ -49,6 +55,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REF = os.path.join(HERE, "..", "..", "..", "assets", "source", "head", "ear_lateral.csv")
 EAR_LENGTH_MM = 64.0
 PX = 0.25e-3  # raster pixel, metres
+# front seam: the largest curvature ripple, as a share of the curvature render's colour range.
+# The 2026-12-09 template (a band along the front in clay and curvature) read 1.30; stacked
+# edge loops 1.40 to 1.51; the seam field (no band in clay) 0.61 to 0.69.
+SEAM_RIPPLE = 0.8
 
 
 def load(path, offset, scale):
@@ -71,9 +81,11 @@ def tris(faces, keep=None):
     return np.array(out, dtype=int)
 
 
-def raster(p2, t, h, origin, shape):
-    """z-buffer: for each pixel the largest h over the triangles that cover it (NaN: none)."""
+def raster(p2, t, h, origin, shape, vals=None):
+    """z-buffer: for each pixel the largest h over the triangles that cover it (NaN: none).
+    With vals (one row of values per vertex), also those values interpolated on that triangle."""
     img = np.full(shape, np.nan)
+    out = None if vals is None else np.full(shape + (vals.shape[1],), np.nan)
     a, b, c = p2[t[:, 0]], p2[t[:, 1]], p2[t[:, 2]]
     for k in range(len(t)):
         tri = np.array([a[k], b[k], c[k]])
@@ -99,8 +111,37 @@ def raster(p2, t, h, origin, shape):
         hv = h[t[k, 0]] + u * (h[t[k, 1]] - h[t[k, 0]]) + v * (h[t[k, 2]] - h[t[k, 0]])
         sub = img[lo[1]:hi[1] + 1, lo[0]:hi[0] + 1]
         cur = np.where(np.isnan(sub), -np.inf, sub)
+        if out is not None:
+            win = inside & (hv > cur)
+            va = vals[t[k, 0]]
+            vv = va + u[..., None] * (vals[t[k, 1]] - va) + v[..., None] * (vals[t[k, 2]] - va)
+            out[lo[1]:hi[1] + 1, lo[0]:hi[0] + 1][win] = vv[win]
         sub[inside] = np.maximum(cur, hv)[inside]
-    return img
+    return img if out is None else (img, out)
+
+
+def normals_and_curvature(pts, t):
+    """Per vertex: the area-weighted normal and the mean curvature (1/m, + convex) from the
+    cotangent Laplacian over barycentric areas, as the curvature render computes it."""
+    p = pts[t]
+    fn = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    nrm = np.zeros_like(pts)
+    for i in range(3):
+        np.add.at(nrm, t[:, i], fn)
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1), 1e-18)[:, None]
+    lap = np.zeros_like(pts)
+    area = np.zeros(len(pts))
+    a = 0.5 * np.linalg.norm(fn, axis=1)
+    for i in range(3):
+        j, l = (i + 1) % 3, (i + 2) % 3
+        u, w = p[:, j] - p[:, i], p[:, l] - p[:, i]
+        cot = (u * w).sum(1) / np.maximum(np.linalg.norm(np.cross(u, w), axis=1), 1e-18)
+        e = (p[:, l] - p[:, j]) * cot[:, None]
+        np.add.at(lap, t[:, j], e)
+        np.add.at(lap, t[:, l], -e)
+        np.add.at(area, t[:, i], a / 3.0)
+    curv = -(lap * nrm).sum(1) / np.maximum(4.0 * area, 1e-18)
+    return nrm, curv
 
 
 def frame(mask_pts):
@@ -193,7 +234,7 @@ def main():
     hi = pts[ev][:, [2, 1]].max(0) + 0.012
     shape = (int((hi[1] - lo[1]) / PX) + 1, int((hi[0] - lo[0]) / PX) + 1)
     p2 = pts[:, [2, 1]]
-    near = {k for k in range(len(pts)) if (lo <= p2[k]).all() and (p2[k] <= hi).all()}
+    near = {k for k in range(len(pts)) if (lo - 0.015 <= p2[k]).all() and (p2[k] <= hi + 0.015).all() and pts[k, 0] > 0.0}
     all_t = tris(faces, near)
     height = raster(p2, all_t, pts[:, 0], lo, shape)
     ear_mask = ~np.isnan(raster(p2, ear_t, pts[:, 0], lo, shape))
@@ -363,6 +404,44 @@ def main():
     if a.debug and front_at:
         print("front root deepest groove %.2f mm at z %.1f y %.1f mm; heights back to front: %s" % (front_turn, front_at[0] * 1e3, front_at[1] * 1e3, front_prof))
     check("front root: no groove round it", front_turn, front_turn <= 0.15, "mm")
+
+    # ---- front seam: the cheek runs into the tragus and the crus with no edge ------------
+    # A soft band along the front attachment is a curvature ripple, not a groove: stacked
+    # loops at the edge made a staircase of convex and concave lines 0.5 mm apart. On the
+    # rows above (1 mm apart), the mean curvature (as the curvature render computes it)
+    # every 0.5 mm along the side view from 4 mm behind the traced front edge to 8 mm in
+    # front of it; the ripple is its largest departure from its own 1 mm blur within 2 mm
+    # behind to 4 mm in front of the edge, as a share of the render's colour range (the
+    # head's 95th percentile of |curvature|). A share near 1 draws a full-colour stripe.
+    nrm, curv = normals_and_curvature(pts, tris(faces))
+    k_range = float(np.percentile(np.abs(curv), 95))
+    _, nk = raster(p2, all_t, pts[:, 0], lo, shape, np.column_stack([nrm, curv]))
+    seam, seam_at, rows_ = 0.0, None, []
+    for row in range(int((y_lo - lo[1]) / PX), int((y_hi - lo[1]) / PX) + 1, 4):
+        cols = np.nonzero(r_mask[row])[0]
+        if not len(cols):
+            continue
+        zf = lo[0] + (cols.max() + 0.5) * PX
+        zs = np.arange(zf - 4e-3, zf + 8e-3 + 1e-9, 0.5e-3)
+        ix = ((zs - lo[0]) / PX).astype(int)
+        if ix.min() < 0 or ix.max() >= shape[1]:
+            continue
+        kv = nk[row, ix, 3]
+        if np.isnan(kv).any():
+            continue
+        rip = np.abs(kv - ndimage.gaussian_filter1d(kv, 2.0, mode="nearest"))[4:17].max() / k_range
+        rows_.append("%.1f:%.2f" % ((lo[1] + (row + 0.5) * PX) * 1e3, rip))
+        if a.debug and rip > 0.5:
+            rr_ = np.abs(kv - ndimage.gaussian_filter1d(kv, 2.0, mode="nearest")) / k_range
+            for j in np.nonzero(rr_[4:17] > 0.5)[0] + 4:
+                print("seam spike y %.1f z %.1f (edge %+.1f mm) x %.2f mm: ripple %.2f curv %.0f" % ((lo[1] + (row + 0.5) * PX) * 1e3, zs[j] * 1e3, (zs[j] - zf) * 1e3, height[row, ix[j]] * 1e3, rr_[j], kv[j]))
+        if rip > seam:
+            seam, seam_at = float(rip), (zf, lo[1] + (row + 0.5) * PX)
+            seam_prof = " ".join("%.0f" % v for v in kv)
+    if a.debug and seam_at:
+        print("front seam rows (y mm: ripple): " + " ".join(rows_))
+        print("front seam: colour range %.0f 1/m; worst ripple at z %.1f y %.1f mm; curvature back to front: %s" % (k_range, seam_at[0] * 1e3, seam_at[1] * 1e3, seam_prof))
+    check("front seam: no ripple at edge", seam, seam <= SEAM_RIPPLE, "of range")
 
     # ---- back: horizontal sections through the concha ---------------------------------
     sections = []
