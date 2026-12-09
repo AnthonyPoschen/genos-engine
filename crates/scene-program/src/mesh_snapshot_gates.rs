@@ -11,7 +11,13 @@
 //!   differs by more than 2 degrees from the same tick with the parameters of
 //!   the tick before (the jump the change itself makes in one tick).
 //! - The turn in place: with the body turned by the yaw the animator gives,
-//!   the pelvis turns at most 2 degrees a tick.
+//!   the pelvis's turn speed changes at most 2 degrees a tick from one tick
+//!   to the next, also on the tick the body takes the turn.
+//!
+//! A second test bakes the animator's output, one key a tick, into
+//! `genos-debug/soldier/a2/baked/humanoid_baked.clips` (under the repository
+//! root) for the renders: carrying the rifle while walking and running, and
+//! walking while the rifle comes up to the aim.
 //! - The carry, without the off-hand IK: the left wrist within 1 cm of the
 //!   rifle's `foregrip_l` while walking, running and crouch-walking (the
 //!   rifle is on the `weapon` bone under the right hand, so the right hand
@@ -25,6 +31,12 @@ use genos_scene::animator::Animator;
 use genos_scene::{AnimFrame, JointTransform, PoseSource, Quat, Skeleton, Vec3};
 
 use super::{anim_params, lock, view_pose, ANIMATOR_CLIP, SHARED};
+
+type Params = Vec<(&'static str, f32)>;
+/// A sweep: its name, the parameters it starts from, the parameters by tick, and its ticks.
+type Sweep = (&'static str, Params, Box<dyn Fn(u32) -> Params>, u32);
+/// A baked clip: its name, ticks, forward speed, and the parameters by tick.
+type Plan = (&'static str, u32, f32, Box<dyn Fn(u32) -> Params>);
 
 struct Bound {
     animator: Animator,
@@ -117,7 +129,7 @@ fn slide(b: &Bound, params: &[(&str, f32)], angle_deg: f32, speed: f32, seconds:
                 let s = *start.get_or_insert(*p);
                 worst = worst.max(((p.x - s.x).powi(2) + (p.z - s.z).powi(2)).sqrt());
                 if let Some(l) = last {
-                    drift = drift + (*p - l) * 60.0;
+                    drift += (*p - l) * 60.0;
                     on += 1.0;
                 }
                 last = Some(*p);
@@ -199,8 +211,7 @@ fn a_production_animator_meets_the_a2_gates() {
         println!("REFERENCE slide {label}: {:.2} cm", s * 100.0);
     }
     // Pose jumps through the parameter sweeps.
-    type Sweep = Box<dyn Fn(u32) -> Vec<(&'static str, f32)>>;
-    let sweeps: Vec<(&str, Vec<(&str, f32)>, Sweep, u32)> = vec![
+    let sweeps: Vec<Sweep> = vec![
         ("move_angle walk", vec![("speed", 1.4)], Box::new(|t| vec![("move_angle", ramp(t, 360, -180.0, 180.0))]), 400),
         ("move_angle run", vec![("speed", 3.8)], Box::new(|t| vec![("move_angle", ramp(t, 360, -180.0, 180.0))]), 400),
         ("move_angle crouch", vec![("speed", 1.0), ("crouch", 1.0)], Box::new(|t| vec![("move_angle", ramp(t, 360, -180.0, 180.0))]), 400),
@@ -276,4 +287,67 @@ fn a_production_animator_meets_the_a2_gates() {
         }
     }
     assert!(fails.is_empty(), "A2 gates fail: {fails:?}");
+}
+
+/// Euler degrees `[x, y, z]` of `q`, with the turn Rz . Ry . Rx (the clip key form).
+fn euler(turn: Quat) -> [f64; 3] {
+    let q = turn;
+    let (qx, qy, qz, qw) = (f64::from(q.x), f64::from(q.y), f64::from(q.z), f64::from(q.w));
+    let m20 = 2.0 * (qx * qz - qw * qy);
+    let (m21, m22) = (2.0 * (qy * qz + qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy));
+    let (m10, m00) = (2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qy * qy + qz * qz));
+    [m21.atan2(m22).to_degrees(), (-m20).clamp(-1.0, 1.0).asin().to_degrees(), m10.atan2(m00).to_degrees()]
+}
+
+#[test]
+fn a_production_animator_bakes_the_a2_render_clips() {
+    use genos_mcp::json::{array, float, object, string, Value};
+    let Some(b) = bound() else { return };
+    if !b.animator.def.layers.iter().any(|l| l.name == "carry") {
+        return;
+    }
+    // Name, ticks, speed (forward), and the parameters by tick.
+    let plans: Vec<Plan> = vec![
+        ("carry_walk", 60, 1.4, Box::new(|_| vec![("speed", 1.4)])),
+        ("carry_run", 42, 3.8, Box::new(|_| vec![("speed", 3.8)])),
+        ("carry_crouch_walk", 72, 1.0, Box::new(|_| vec![("speed", 1.0), ("crouch", 1.0)])),
+        ("walk_to_aim", 120, 1.4, Box::new(|t| vec![("speed", 1.4), ("aiming", if t >= 30 { 1.0 } else { 0.0 })])),
+        ("idle_to_aim", 90, 0.0, Box::new(|t| vec![("speed", 0.0), ("aiming", if t >= 20 { 1.0 } else { 0.0 })])),
+    ];
+    let names: Vec<String> = b.skeleton.joints().iter().map(|j| j.name.clone()).collect();
+    let mut clips = Vec::new();
+    for (name, ticks, speed, plan) in &plans {
+        let mut animator = b.animator.clone();
+        // Settle for two seconds on the first tick's parameters, then record.
+        let mut keys: Vec<Vec<Value>> = vec![Vec::new(); names.len()];
+        for tick in 0..(120 + ticks) {
+            let recorded = tick.checked_sub(120);
+            set(&mut animator, &plan(recorded.unwrap_or(0)));
+            animator.set_frame_dt(1.0 / 60.0);
+            let pose = animator.tick(&b.source(), AnimFrame { tick, distance_m: 1.0 }).to_vec();
+            let Some(at) = recorded else { continue };
+            let time = f64::from(at) / 60.0;
+            for (j, joint) in pose.iter().enumerate() {
+                let rest = b.rest.0[j];
+                let offset = [joint.translation.x - rest[0], joint.translation.y - rest[1], joint.translation.z - rest[2]];
+                let mut key = vec![("time", float(time)), ("rotation", array(euler(joint.rotation).iter().map(|v| float(*v)).collect()))];
+                if offset.iter().any(|v| v.abs() > 1e-6) {
+                    key.push(("offset", array(offset.iter().map(|v| float(f64::from(*v))).collect())));
+                }
+                keys[j].push(Value::Object(key.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()));
+            }
+        }
+        let tracks = names.iter().zip(keys).map(|(n, k)| object([("bone", string(n.as_str())), ("keys", array(k))])).collect();
+        clips.push(object([
+            ("name", string(*name)),
+            ("duration", float(f64::from(*ticks) / 60.0)),
+            ("velocity", array(vec![float(0.0), float(0.0), float(f64::from(*speed))])),
+            ("tracks", array(tracks)),
+        ]));
+    }
+    let doc = object([("format", string("genos-clip-set")), ("version", genos_mcp::json::int(1)), ("clips", array(clips))]);
+    let dir = genos_scene_lib::repo_root().join("genos-debug/soldier/a2/baked");
+    std::fs::create_dir_all(&dir).expect("the baked folder");
+    std::fs::write(dir.join("humanoid_baked.clips"), genos_mcp::json::encode(&doc)).expect("write the baked clips");
+    println!("BAKED {}", dir.join("humanoid_baked.clips").display());
 }
