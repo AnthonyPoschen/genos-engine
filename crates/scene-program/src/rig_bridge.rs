@@ -306,13 +306,14 @@ pub fn shared_clips(mesh: &Mesh, root: &std::path::Path) -> (Vec<(String, genos_
     shared_clips_worn(mesh, root, &BTreeMap::new())
 }
 
-/// The clip sets `mesh` plays from: its own, then each slot's option (the
-/// one in `worn`, else the active one), slots by order then name. An option
-/// that shows another mesh (a held weapon) puts that mesh's own slots'
-/// active options' sets (its fitted foregrip's hand pose) before its own: the
-/// first clip of a name wins, so the fitted attachment's `support_l` plays.
+/// The clip sets `mesh` plays from: each slot's option (the one in `worn`,
+/// else the active one), slots by order then name, then its own. The first
+/// clip of a name wins, so a worn weapon's set replaces the character's clips
+/// of the same name (the pistol's `carry` and `aim_c` over the rifle's). An
+/// option that shows another mesh (a held weapon) puts that mesh's own slots'
+/// active options' sets (its fitted foregrip's `support_l`) before its own.
 fn clip_set_paths(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> Vec<String> {
-    let mut sets: Vec<String> = mesh.links.clip_sets.iter().map(|r| r.path.clone()).collect();
+    let mut sets: Vec<String> = Vec::new();
     let mut slots: Vec<_> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     for slot in slots {
@@ -326,6 +327,7 @@ fn clip_set_paths(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, S
             sets.extend(option.clip_sets.iter().map(|r| r.path.clone()));
         }
     }
+    sets.extend(mesh.links.clip_sets.iter().map(|r| r.path.clone()));
     sets
 }
 
