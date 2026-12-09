@@ -364,6 +364,18 @@ _Avoid_: Pivot, spin
 The upper-body pose that holds the weapon with both hands while the character does not aim (the rifle at the low ready). It plays at `hold`, under the aim.
 _Avoid_: Idle arms, rest pose
 
+**Re-grip**:
+A one-shot upper-body clip from the relaxed arms to the carry. The carry layer plays it each time `hold` comes back from 0, then hands over to the carry.
+_Avoid_: Grab, pick-up
+
+**Anchor**:
+The bone whose turn an upper-body layer holds in the root's frame after its mask blend, so the bones under it follow the layer's clip whatever the base does to the pelvis and spine.
+_Avoid_: Root-space bone, world lock
+
+**Smooth fade**:
+A layer, stance or IK weight that eases in and out (`"ease": "smooth"`): its speed is 0 at the start and the end of a blend and does not change in steps when the target changes.
+_Avoid_: Ease curve, soft blend
+
 **Held mesh**:
 A slot option that shows another mesh document, placed by its `grip_r` socket on the character's `weapon` socket. It moves with that socket's bone.
 _Avoid_: Attached part, prop
