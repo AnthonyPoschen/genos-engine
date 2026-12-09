@@ -186,7 +186,9 @@ def main():
     rim_y = rim_height(np.array([1.0, 0.0, 0.3]))
     a_l = np.array([0.070, rim_y + 0.012, 0.078])
     a_r = np.array([-0.070, rim_y + 0.012, 0.078])
-    chin = np.array([0.0, 1.535, 0.100])  # under the chin (head template v2: chin at 1.535 m)
+    # the chin cup sits under the front of the chin, as on the ACH and IHPS
+    # straps: through the chin-neck crease (1.535 m, z 0.097) it cut 30 mm into the neck
+    chin = np.array([0.0, 1.546, 0.135])
     centre = np.array([0.0, 1.650, 0.060])
     nrm = np.cross(a_r - a_l, chin - a_l)
     nrm /= np.linalg.norm(nrm)
@@ -206,20 +208,25 @@ def main():
     hits = first_hits(centre, dirs, outer_skin_t, 0.13)
     ok = np.isfinite(hits)
     hits = np.interp(np.arange(len(hits)), np.nonzero(ok)[0], hits[ok]) if ok.any() else np.full(len(hits), 0.09)
+    # each edge of the ribbon on its own ray: in the jaw's hollow the middle's
+    # height put one edge under the skin
     for k in range(seg + 1):
-        dirn = dirs[k]
-        hit = hits[k]
-        mid = centre + dirn * (hit + a.strap)
-        # out over the eyewear temple arms where it crosses them
-        mid = centre + dirn * (hit + a.strap + 0.0070 * float(np.clip(1.4 - abs(mid[1] - 1.688) / 0.016, 0, 1)))
-        # inside the shell: onto its inner face
-        dsh = (mid - CENTRE) / np.linalg.norm(mid - CENTRE)
-        rs = first_hits(CENTRE, dsh[None], full_t, 0.4)[0]
-        inner = CENTRE + dsh * (rs - 0.008 - a.seat)
-        t = float(np.clip((mid[1] - (rim_y - 0.010)) / 0.012, 0, 1))
-        mid = mid * (1 - t) + inner * t
-        pts.append(mid - nrm * 0.009)
-        pts.append(mid + nrm * 0.009)
+        mid0 = centre + dirs[k] * hits[k]
+        for e in (-1.0, 1.0):
+            pe = mid0 + e * nrm * 0.009
+            dirn = (pe - centre) / np.linalg.norm(pe - centre)
+            hit = first_hits(centre, dirn[None], outer_skin_t, 0.13)[0]
+            if not np.isfinite(hit):
+                hit = float(np.linalg.norm(pe - centre))
+            mid = centre + dirn * (hit + a.strap)
+            # out over the eyewear temple arms where it crosses them
+            mid = centre + dirn * (hit + a.strap + 0.0070 * float(np.clip(1.4 - abs(mid[1] - 1.688) / 0.016, 0, 1)))
+            # inside the shell: onto its inner face
+            dsh = (mid - CENTRE) / np.linalg.norm(mid - CENTRE)
+            rs = first_hits(CENTRE, dsh[None], full_t, 0.4)[0]
+            inner = CENTRE + dsh * (rs - 0.008 - a.seat)
+            t = float(np.clip((mid[1] - (rim_y - 0.010)) / 0.012, 0, 1))
+            pts.append(mid * (1 - t) + inner * t)
     del span
     strap_faces = [[2 * k, 2 * k + 2, 2 * k + 3, 2 * k + 1] for k in range(seg)]
     m0 = (pts[0] + pts[2] + pts[3] + pts[1]) / 4
