@@ -307,18 +307,33 @@ pub fn shared_clips(mesh: &Mesh, root: &std::path::Path) -> (Vec<(String, genos_
 }
 
 /// The clip sets `mesh` plays from: its own, then each slot's option (the
-/// one in `worn`, else the active one), slots by order then name.
-fn clip_set_paths(mesh: &Mesh, worn: &BTreeMap<String, String>) -> Vec<String> {
+/// one in `worn`, else the active one), slots by order then name. An option
+/// that shows another mesh (a held weapon) puts that mesh's own slots'
+/// active options' sets (its fitted foregrip's hand pose) before its own: the
+/// first clip of a name wins, so the fitted attachment's `support_l` plays.
+fn clip_set_paths(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> Vec<String> {
     let mut sets: Vec<String> = mesh.links.clip_sets.iter().map(|r| r.path.clone()).collect();
     let mut slots: Vec<_> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     for slot in slots {
         let chosen = worn.get(&slot.name).filter(|o| slot.option(o).is_some()).map(String::as_str);
         if let Some(option) = chosen.or(slot.active.as_deref()).and_then(|a| slot.option(a)) {
+            if let genos_meshkernel::layers::Target::Mesh(reference) = &option.target {
+                if let Ok(held) = std::fs::read_to_string(root.join(&reference.path)).map_err(|e| e.to_string()).and_then(|t| Mesh::load_text(&t)) {
+                    sets.extend(attachment_sets(&held));
+                }
+            }
             sets.extend(option.clip_sets.iter().map(|r| r.path.clone()));
         }
     }
     sets
+}
+
+/// The clip sets of the active option of each of `held`'s slots, slots by order then name.
+fn attachment_sets(held: &Mesh) -> Vec<String> {
+    let mut slots: Vec<_> = held.slots.values().collect();
+    slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
+    slots.iter().filter_map(|slot| slot.active.as_deref().and_then(|a| slot.option(a))).flat_map(|o| o.clip_sets.iter().map(|r| r.path.clone())).collect()
 }
 
 /// A clip's named curve: the clip's name, the curve's name, and `(time, value)` keys.
@@ -331,7 +346,7 @@ pub type NamedCurve = (String, String, Vec<(f32, f32)>);
 pub fn clip_curves(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> Vec<NamedCurve> {
     use genos_mcp::json::Value;
     let mut out = Vec::new();
-    for path in clip_set_paths(mesh, worn) {
+    for path in clip_set_paths(mesh, root, worn) {
         let Ok(doc) = std::fs::read_to_string(root.join(&path)).map_err(|e| e.to_string()).and_then(|t| genos_mcp::json::parse(&t)) else { continue };
         for clip in doc.get("clips").and_then(Value::as_array).map_or(&[][..], |l| l) {
             let (Some(name), Some(Value::Object(curves))) = (clip.get("name").and_then(Value::as_str), clip.get("curves")) else { continue };
@@ -348,7 +363,7 @@ pub fn clip_curves(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, 
 /// document's active option where it names one: the viewer's choice.
 #[must_use]
 pub fn shared_clips_worn(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> (Vec<(String, genos_meshkernel::clip::Clip)>, Vec<String>) {
-    let sets = clip_set_paths(mesh, worn);
+    let sets = clip_set_paths(mesh, root, worn);
     let mut out = Vec::new();
     let mut problems = Vec::new();
     for path in sets {
@@ -372,6 +387,22 @@ pub fn shared_clips_worn(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<St
 #[expect(clippy::expect_used, reason = "tests fail by panicking")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_weapons_fitted_attachment_brings_its_clip_sets_before_the_weapons() {
+        let Some(mut mesh) = mannequin() else { return };
+        let slot = mesh.slots.get_mut("weapon").expect("a weapon slot");
+        let option = slot.options.iter_mut().find(|o| o.name == "test_rifle").expect("the rifle option");
+        option.target = genos_meshkernel::layers::Target::Mesh(genos_assets::AssetRef { path: "assets/meshes/m4_rifle.json".to_owned(), key: None });
+        let root = genos_scene_lib::repo_root();
+        if std::fs::read_to_string(root.join("assets/meshes/m4_rifle.json")).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let sets = clip_set_paths(&mesh, &root, &BTreeMap::new());
+        let fitted = sets.iter().position(|p| p == "assets/anims/humanoid_m4_vertical.clips").expect("the vertical foregrip's set");
+        let own = sets.iter().position(|p| p == "assets/test/anims/test_humanoid_rifle.clips").expect("the option's own set");
+        assert!(fitted < own, "the fitted foregrip's support_l wins: {sets:?}");
+    }
 
     fn mannequin() -> Option<Mesh> {
         let path = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");

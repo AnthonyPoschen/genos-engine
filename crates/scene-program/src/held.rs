@@ -389,10 +389,11 @@ pub(crate) mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         let weapon = rifle.bones.iter().position(|b| b.name == "weapon").expect("weapon bone");
         let one = held.iter().find(|h| h.option == "test_rifle").expect("the rifle");
-        let fore = one.mesh.links.sockets.iter().find(|s| s.name == "foregrip_l").expect("a foregrip");
-        let at = one.rest().point(vec3(fore.position));
+        // The fitted foregrip's foregrip_l wins over the rifle's own (the handguard's).
+        let fore = one.attachments.iter().find(|a| a.slot == "foregrip").and_then(|a| a.mesh.links.sockets.iter().find(|s| s.name == "foregrip_l").map(|s| a.local.point(vec3(s.position)))).expect("the fitted foregrip's foregrip_l");
+        let at = one.rest().point(fore);
         let target = skin(&rifle, weapon, [at.x, at.y, at.z]);
-        assert!(gap(head(&rifle, "hand_l"), target) < 1e-3, "the left wrist is on the rifle's own foregrip socket");
+        assert!(gap(head(&rifle, "hand_l"), target) < 1e-3, "the left wrist is on the fitted foregrip's foregrip_l");
         assert_eq!(one.attachments.len(), 5, "the rifle holds its default optic, muzzle, foregrip, rail and magazine");
         // The bore points where the weapon bone points; the aim test holds that bone on the aim.
         let muzzle = one.mesh.links.sockets.iter().find(|s| s.name == "muzzle").expect("a muzzle");
