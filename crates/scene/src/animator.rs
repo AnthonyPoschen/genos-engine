@@ -265,6 +265,20 @@ fn look_from(value: &Value, params: &[String]) -> Result<LookDef, String> {
     Ok(LookDef { bones, yaw: param("yaw")?, pitch: param("pitch")?, weight: weight_from(value.get("weight"), params, "look")?, yield_to })
 }
 
+/// The look's `yield_to` names layers and each layer's `anchor_yield` names stances.
+fn check_yields(layers: &[LayerDef], look: Option<&LookDef>, directional: Option<&DirectionalDef>) -> Result<(), String> {
+    if let Some(name) = look.and_then(|l| l.yield_to.iter().find(|n| !layers.iter().any(|l| &l.name == *n))) {
+        return Err(format!("look: yield_to names no layer {name}"));
+    }
+    let stances: Vec<&str> = directional.map_or(Vec::new(), |d| d.stances.iter().map(|s| s.name.as_str()).collect());
+    for layer in layers {
+        if let Some(name) = layer.anchor_yield.iter().find(|n| !stances.contains(&n.as_str())) {
+            return Err(format!("layer {}: anchor_yield names no stance {name}", layer.name));
+        }
+    }
+    Ok(())
+}
+
 fn finite(value: Option<&Value>, default: f32, what: &str) -> Result<f32, String> {
     match value {
         None | Some(Value::Null) => Ok(default),
@@ -369,15 +383,7 @@ impl AnimatorDef {
             }
         };
         let look = doc.get("look").filter(|v| !v.is_null()).map(|l| look_from(l, &params).map_err(|e| format!("look: {e}"))).transpose()?;
-        if let Some(name) = look.as_ref().and_then(|l| l.yield_to.iter().find(|n| !layers.iter().any(|l: &LayerDef| &l.name == *n))) {
-            return Err(format!("look: yield_to names no layer {name}"));
-        }
-        let stance_names: Vec<&str> = directional.as_ref().map_or(Vec::new(), |d| d.stances.iter().map(|s| s.name.as_str()).collect());
-        for layer in &layers {
-            if let Some(name) = layer.anchor_yield.iter().find(|n| !stance_names.contains(&n.as_str())) {
-                return Err(format!("layer {}: anchor_yield names no stance {name}", layer.name));
-            }
-        }
+        check_yields(&layers, look.as_ref(), directional.as_ref())?;
         let turn = doc.get("turn").filter(|v| !v.is_null()).map(|t| turn_from(t, &params, clips).map_err(|e| format!("turn: {e}"))).transpose()?;
         Ok(AnimatorDef { params, defaults, ranges, base, directional, turn, layers, ik, feet, look })
     }
