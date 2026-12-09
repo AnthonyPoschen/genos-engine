@@ -1,0 +1,200 @@
+[
+ {
+  "name": "shoulder_raise_coat",
+  "pose": "pose_shoulder_raise",
+  "mirror": true,
+  "driver": {
+   "bone": "upper_arm_l",
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "trigger_deg": 35.78,
+   "falloff_deg": 25
+  },
+  "strokes": [
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       185083,
+       185085,
+       185087,
+       185089,
+       186950,
+       186955
+      ]
+     }
+    ],
+    "delta": [
+     0.012,
+     -0.022,
+     0.006
+    ],
+    "radius": 0.05
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       185091,
+       185093,
+       186900,
+       187068,
+       187072,
+       187076,
+       187079
+      ]
+     }
+    ],
+    "delta": [
+     0.008,
+     -0.016,
+     0.011
+    ],
+    "radius": 0.04
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189775
+      ]
+     }
+    ],
+    "delta": [
+     0.00325,
+     -0.00309,
+     0.0022
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189775
+      ]
+     }
+    ],
+    "delta": [
+     0.00325,
+     -0.00309,
+     0.0022
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189776
+      ]
+     }
+    ],
+    "delta": [
+     0.00279,
+     -0.00341,
+     0.00236
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       187076
+      ]
+     }
+    ],
+    "delta": [
+     0.0032,
+     -0.00346,
+     0.00167
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       187076
+      ]
+     }
+    ],
+    "delta": [
+     0.0032,
+     -0.00346,
+     0.00167
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       184870
+      ]
+     }
+    ],
+    "delta": [
+     -0.00388,
+     0.00315,
+     0.00025
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186616
+      ]
+     }
+    ],
+    "delta": [
+     -0.00395,
+     0.00296,
+     0.00081
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186616
+      ]
+     }
+    ],
+    "delta": [
+     -0.00395,
+     0.00296,
+     0.00081
+    ],
+    "radius": 0.02
+   }
+  ]
+ }
+]

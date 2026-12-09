@@ -1,0 +1,285 @@
+[
+ {
+  "name": "neck_turn_strap",
+  "pose": "pose_head_turn_60",
+  "mirror": true,
+  "driver": {
+   "bone": "neck",
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "trigger_deg": 30,
+   "falloff_deg": 20
+  },
+  "strokes": [
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "part",
+      "name": "chin_strap"
+     },
+     {
+      "command": "select",
+      "by": "part",
+      "name": "chin_cup",
+      "op": "add"
+     },
+     {
+      "command": "select",
+      "by": "part",
+      "name": "chin_buckle",
+      "op": "add"
+     },
+     {
+      "command": "select",
+      "by": "sphere",
+      "center": [
+       0.066,
+       1.62,
+       0.058
+      ],
+      "radius": 0.03,
+      "op": "intersect"
+     }
+    ],
+    "delta": [
+     0.0045,
+     -0.0045,
+     -0.0085
+    ],
+    "radius": 0.04
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "part",
+      "name": "chin_strap"
+     },
+     {
+      "command": "select",
+      "by": "part",
+      "name": "chin_cup",
+      "op": "add"
+     },
+     {
+      "command": "select",
+      "by": "part",
+      "name": "chin_buckle",
+      "op": "add"
+     },
+     {
+      "command": "select",
+      "by": "sphere",
+      "center": [
+       -0.035,
+       1.555,
+       0.105
+      ],
+      "radius": 0.03,
+      "op": "intersect"
+     }
+    ],
+    "delta": [
+     -0.0055,
+     -0.0055,
+     0.0045
+    ],
+    "radius": 0.04
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       200315
+      ]
+     }
+    ],
+    "delta": [
+     0.00296,
+     -0.00124,
+     -0.0024
+    ],
+    "radius": 0.02,
+    "mirror_tolerance": 0.01
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       202766
+      ]
+     }
+    ],
+    "delta": [
+     -0.00348,
+     -0.00076,
+     0.0018
+    ],
+    "radius": 0.02,
+    "mirror_tolerance": 0.01
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       200257
+      ]
+     }
+    ],
+    "delta": [
+     0.00024,
+     -0.00132,
+     -0.00376
+    ],
+    "radius": 0.02,
+    "mirror_tolerance": 0.01
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       202725
+      ]
+     }
+    ],
+    "delta": [
+     -0.00261,
+     -0.00057,
+     0.00135
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       170686
+      ]
+     }
+    ],
+    "delta": [
+     0.00261,
+     0.00057,
+     -0.00135
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       200266
+      ]
+     }
+    ],
+    "delta": [
+     0.00117,
+     -0.0034,
+     -0.00175
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       200267
+      ]
+     }
+    ],
+    "delta": [
+     0.00125,
+     -0.00353,
+     -0.0014
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       200267
+      ]
+     }
+    ],
+    "delta": [
+     0.00125,
+     -0.00353,
+     -0.0014
+    ],
+    "radius": 0.02
+   }
+  ]
+ },
+ {
+  "name": "neck_nod_strap",
+  "pose": "pose_head_nod_30",
+  "driver": {
+   "bone": "neck",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "trigger_deg": 15,
+   "falloff_deg": 10
+  },
+  "strokes": [
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       202622,
+       202697
+      ]
+     }
+    ],
+    "delta": [
+     0,
+     -0.0019,
+     0.00045
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       202777
+      ]
+     }
+    ],
+    "delta": [
+     -0.00131,
+     -0.00145,
+     -0.00045
+    ],
+    "radius": 0.02
+   }
+  ]
+ }
+]

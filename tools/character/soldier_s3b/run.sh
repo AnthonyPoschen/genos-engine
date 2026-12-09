@@ -11,18 +11,22 @@
 # --write     copy the bound document to assets/source/soldier/dressed_cage.gmesh
 # --correctives  also record the bone-driven corrective shapes (correctives.py;
 #               off by default: on 2026-12-10 they raised the failing pairs, 16 to 20)
+# --no-shapes  skip the hand-sculpted corrective shapes (shapes/*.json,
+#               recorded with hand_fix.py apply after the weights)
 #
 # Prints the bind report (PASS or FAIL lines). The bound document is DIR/dressed.gmesh.
 set -e
 OUT=genos-debug/soldier/s3b
 WRITE=0
 CORR=0
+SHAPES=1
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--out) OUT="$2"; shift 2 ;;
 	--write) WRITE=1; shift ;;
 	--correctives) CORR=1; shift ;;
-	-h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+	--no-shapes) SHAPES=0; shift ;;
+	-h|--help) sed -n '2,18p' "$0"; exit 0 ;;
 	*) echo "unknown argument $1" >&2; exit 2 ;;
 	esac
 done
@@ -37,6 +41,13 @@ $MESH_DO "$OUT/dressed.json" "$OUT/bind_steps.json" > "$OUT/bind_reply.json"
 python3 -I $T/bind.py rules "$OUT/dressed.json"
 python3 -I $T/bind.py report "$OUT/dressed.json" || true
 $MESH_DO "$OUT/dressed.json" "{\"command\":\"save\",\"path\":\"$OUT/dressed.gmesh\"}" --no-save > /dev/null
+if [ "$SHAPES" = 1 ]; then
+	# One bone corrective per fault, sculpted by hand from the posed checks.
+	python3 -I $T/posed_check.py "$OUT/dressed.gmesh" --clips-only --out "$OUT/posed"
+	for f in $T/shapes/*.json; do
+		python3 -I $T/hand_fix.py --clips "$OUT/posed/pose_clips.json" apply "$OUT/dressed.gmesh" "$f"
+	done
+fi
 if [ "$CORR" = 1 ]; then
 	# Correctives: stage 1 at the normal poses, stage 2 on top at the extremes.
 	python3 -I $T/posed_check.py "$OUT/dressed.gmesh" --clips-only --out "$OUT/posed"
