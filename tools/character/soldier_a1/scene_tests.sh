@@ -7,6 +7,9 @@
 # when the A1 set has none) and put back after it, also on an interrupt.
 # The test animator's directional samples take each clip's own speed (the
 # length of its velocity), so a slower side-step blends at its speed.
+# When the clips folder has the A3 upper-body sets (humanoid_aim, _combat,
+# _hands, _m4, _pistol), they replace the test aim, combat, hands, rifle and
+# pistol sets for the run too.
 #
 # Usage (from the repository root):
 #   tools/character/soldier_a1/scene_tests.sh [--out DIR] [--clips DIR] [--anim PATH] [--weapon-socket x,y,z,rx,ry,rz] [-- TEST FILTERS]
@@ -40,7 +43,9 @@ done
 FIX=assets/test
 mkdir -p "$OUT"
 cargo build --release -p genos-meshkernel --example test_fixtures
-for f in meshes/test_mannequin.json anims/test_humanoid_locomotion.clips anims/test_humanoid_directional.clips anims/test_humanoid.anim; do
+SETS="aim:aim combat:combat hands:hands m4:rifle pistol:pistol"
+for f in meshes/test_mannequin.json anims/test_humanoid_locomotion.clips anims/test_humanoid_directional.clips anims/test_humanoid.anim \
+	anims/test_humanoid_aim.clips anims/test_humanoid_combat.clips anims/test_humanoid_hands.clips anims/test_humanoid_rifle.clips anims/test_humanoid_pistol.clips; do
 	cp "$FIX/$f" "$OUT/backup_$(basename "$f")"
 done
 restore() {
@@ -48,10 +53,14 @@ restore() {
 	cp "$OUT/backup_test_humanoid_locomotion.clips" "$FIX/anims/test_humanoid_locomotion.clips"
 	cp "$OUT/backup_test_humanoid_directional.clips" "$FIX/anims/test_humanoid_directional.clips"
 	cp "$OUT/backup_test_humanoid.anim" "$FIX/anims/test_humanoid.anim"
+	for s in $SETS; do cp "$OUT/backup_test_humanoid_${s#*:}.clips" "$FIX/anims/test_humanoid_${s#*:}.clips"; done
 	# The work files hold document keys, which genos-assets check reports.
 	rm -rf "$OUT"
 }
 trap restore EXIT INT TERM
+if [ -f "$CLIPS/humanoid_aim.clips" ]; then
+	for s in $SETS; do cp "$CLIPS/humanoid_${s%%:*}.clips" "$FIX/anims/test_humanoid_${s#*:}.clips"; done
+fi
 python3 -I - "$CLIPS" "$FIX/anims" "$ANIM" <<'EOF'
 import json, sys
 src, fix, production = sys.argv[1], sys.argv[2], sys.argv[3]

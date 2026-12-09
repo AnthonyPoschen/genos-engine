@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the soldier's production animator, assets/anims/humanoid.anim (soldier v2 A2).
+"""Write the soldier's production animator, assets/anims/humanoid.anim (soldier v2 A2, A3).
 
 Usage (from the repository root):
   python3 -I tools/character/soldier_a2/animator.py [--out PATH] [--clips DIR]
@@ -15,6 +15,13 @@ base); the `crouch` stance is `crouch_idle` and the crouch walk in 8
 directions. The upper body carries the rifle (`carry`, at `hold`: both hands on the rifle), and the aim,
 aim offset, reload and fire layers go over it; the hand layers and the
 off-hand IK come last. The document key is kept when the file exists.
+
+A3: the walk and crouch walk have samples at 67.5 and 112.5 degrees too. The
+upper-body layers hold the chest in the root's frame (`anchor`), ease in and
+out (`ease: smooth`; the aim comes up in 0.25 s), and the carry layer plays
+`regrip` once (0.45 s) before `carry` each time `hold` comes back from 0. The
+aim offset comes after reload and fire, so a shot or a reload at any aim keeps
+the aim.
 """
 import argparse
 import json
@@ -23,6 +30,8 @@ import os
 import secrets
 
 DIRS = (("f", 0), ("fl", 45), ("l", 90), ("bl", 135), ("b", 180), ("br", -135), ("r", -90), ("fr", -45))
+# The A3 samples between the diagonals and the side-steps (walk and crouch walk).
+EXTRA = (("l67", 67.5), ("l112", 112.5), ("r112", -112.5), ("r67", -67.5))
 
 
 def main():
@@ -37,14 +46,19 @@ def main():
                 speed[c["name"]] = round(math.sqrt(sum(v * v for v in c["velocity"])), 4)
 
     def gait(prefix):
-        return [[a, speed[f"{prefix}_{d}"], f"{prefix}_{d}"] for d, a in DIRS]
+        extra = EXTRA if f"{prefix}_l67" in speed else ()
+        return [[a, speed[f"{prefix}_{d}"], f"{prefix}_{d}"] for d, a in DIRS + extra]
 
     try:
         key = json.load(open(args.out))["key"]
     except (OSError, KeyError, ValueError):
         key = secrets.token_hex(8)
     p = lambda name, default=0, lo=0, hi=1: {"name": name, "default": default, "min": lo, "max": hi}  # noqa: E731
-    over = lambda name, mask, weight, clip, i, o, restart=False: {"name": name, "mask": mask, "mode": "override", "weight": weight, "blend_in": i, "blend_out": o, "restart": restart, "graph": {"states": [{"name": name, "clip": clip}]}}  # noqa: E731
+    def over(name, mask, weight, clip, i, o, restart=False):
+        layer = {"name": name, "mask": mask, "mode": "override", "weight": weight, "blend_in": i, "blend_out": o, "restart": restart, "graph": {"states": [{"name": name, "clip": clip}]}}
+        if mask.startswith("upper_body"):
+            layer.update(ease="smooth", anchor="chest")
+        return layer
     doc = {
         "format": "genos-anim",
         "version": 1,
@@ -57,23 +71,25 @@ def main():
             "angle": "move_angle", "speed": "speed",
             "samples": [[0, 0, "idle"]] + gait("walk") + gait("run") + [[0, speed["sprint"], "sprint"]],
             "stances": [
-                {"name": "aim", "weight": "aiming", "blend_in": 0.4, "blend_out": 0.4, "samples": [[0, 0, "aim_idle"]]},
+                {"name": "aim", "weight": "aiming", "blend_in": 0.25, "blend_out": 0.25, "ease": "smooth", "samples": [[0, 0, "aim_idle"]]},
                 {"name": "crouch", "weight": "crouch", "blend_in": 0.45, "blend_out": 0.45, "samples": [[0, 0, "crouch_idle"]] + gait("crouch_walk")},
             ],
         }},
         "turn": {"angle": "turn", "speed": "speed", "threshold": 70, "still": 0.1, "left": "turn_l_90", "right": "turn_r_90", "yaw": 90, "blend_in": 0.15},
         "layers": [
-            over("carry", "upper_body", "hold", "carry", 0.3, 0.3),
-            over("aim", "upper_body", "aiming", "aim_idle", 0.4, 0.4),
-            {"name": "aim_offset", "mode": "additive", "weight": "aiming", "blend_in": 0.4, "blend_out": 0.4,
+            dict(over("carry", "upper_body", "hold", "carry", 0.3, 0.3, True),
+                 graph={"states": [{"name": "regrip", "clip": "regrip"}, {"name": "carry", "clip": "carry"}],
+                        "transitions": [{"from": "regrip", "to": "carry", "after": 0.45}]}),
+            over("aim", "upper_body", "aiming", "aim_c", 0.25, 0.25),
+            over("reload", "upper_body_chest", "reloading", "reload", 0.15, 0.25, True),
+            over("fire", "upper_body_chest", "firing", "fire", 0.05, 0.15, True),
+            {"name": "aim_offset", "mode": "additive", "weight": "aiming", "blend_in": 0.25, "blend_out": 0.25, "ease": "smooth",
              "aim": {"pitch": "aim_pitch", "yaw": "aim_yaw", "pitch_steps": [-45.0, 0, 45.0], "yaw_steps": [-45.0, 0, 45.0], "reference": "aim_c",
                      "clips": [["aim_dr", "aim_d", "aim_dl"], ["aim_r", "aim_c", "aim_l"], ["aim_ur", "aim_u", "aim_ul"]]}},
-            over("reload", "upper_body", "reloading", "reload", 0.15, 0.25, True),
-            over("fire", "upper_body", "firing", "fire", 0.08, 0.2, True),
             over("hand_r", "hand_r", "grip", "grip_r", 0.1, 0.2),
             over("hand_l", "hand_l", "grip", "support_l", 0.1, 0.2),
         ],
-        "ik": [{"name": "off_hand", "chain": ["upper_arm_l", "forearm_l", "hand_l"], "target": "foregrip_l", "weight": "hold", "blend_in": 0.3, "blend_out": 0.3}],
+        "ik": [{"name": "off_hand", "chain": ["upper_arm_l", "forearm_l", "hand_l"], "target": "foregrip_l", "weight": "hold", "blend_in": 0.45, "blend_out": 0.3, "ease": "smooth", "yield_to": ["reload"]}],
         "feet": {"pelvis": "pelvis", "legs": [["thigh_l", "shin_l", "foot_l"], ["thigh_r", "shin_r", "foot_r"]], "weight": "feet",
                  "plant": ["foot_l_plant", "foot_r_plant"], "ease": 0.12, "align": True},
         "look": {"bones": [{"bone": "neck", "share": 0.4, "limit": 30}, {"bone": "head", "share": 1.0, "limit": 50}], "yaw": "aim_yaw", "pitch": "aim_pitch", "weight": "look"},
