@@ -51,14 +51,17 @@ fn rich_mesh() -> Mesh {
                 Key {
                     time: 0.0,
                     rotation: [0.0, 0.0, 0.0],
+                    offset: [0.0; 3],
                 },
                 Key {
                     time: 0.5,
                     rotation: [15.0, 0.0, 0.0],
+                    offset: [0.0; 3],
                 },
                 Key {
                     time: 1.0,
                     rotation: [0.0, 0.0, 0.0],
+                    offset: [0.0; 3],
                 },
             ],
         }],

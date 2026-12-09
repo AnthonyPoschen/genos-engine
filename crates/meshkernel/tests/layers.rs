@@ -163,8 +163,8 @@ fn a_sleeve_clear_of_the_vest_at_rest_may_lie_against_it_in_a_clip() {
     // The arm comes down 3.6 degrees: the sleeve's far side ends up 0.22 from
     // the vest's side, outside it, within the 0.5 reach.
     let keys = vec![
-        Key { time: 0.0, rotation: [0.0, 0.0, 0.0] },
-        Key { time: 1.0, rotation: [0.0, 0.0, -3.6] },
+        Key::turn(0.0, [0.0, 0.0, 0.0]),
+        Key::turn(1.0, [0.0, 0.0, -3.6]),
     ];
     assert!(mesh.set_clip("arms_down", 1.0, vec![Track { bone: "arm".into(), keys }]).is_ok());
     let down = mesh.sample_clip("arms_down", 1.0, false).unwrap_or_default();
@@ -194,8 +194,8 @@ fn twisted() -> Mesh {
     assert!(mesh.set_weights(&vest, &[("root".into(), 1.0)]).is_ok());
     // A 40 degree twist: more than any stress pose turns the chest.
     let keys = vec![
-        Key { time: 0.0, rotation: [0.0, 0.0, 0.0] },
-        Key { time: 0.5, rotation: [0.0, 40.0, 0.0] },
+        Key::turn(0.0, [0.0, 0.0, 0.0]),
+        Key::turn(0.5, [0.0, 40.0, 0.0]),
     ];
     assert!(mesh.set_clip("twist", 0.5, vec![Track { bone: "chest".into(), keys }]).is_ok());
     mesh

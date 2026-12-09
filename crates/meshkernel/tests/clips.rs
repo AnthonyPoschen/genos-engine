@@ -35,10 +35,12 @@ fn a_clip_samples_a_midpoint_rotation_and_moves_skinned_vertices() {
                 Key {
                     time: 0.0,
                     rotation: [0.0, 0.0, 0.0],
+                    offset: [0.0; 3],
                 },
                 Key {
                     time: 1.0,
                     rotation: [0.0, 0.0, 90.0],
+                    offset: [0.0; 3],
                 },
             ],
         }],
@@ -88,10 +90,12 @@ fn sampling_holds_the_last_key_and_looping_wraps_to_the_start() {
                 Key {
                     time: 0.0,
                     rotation: [0.0, 0.0, 0.0],
+                    offset: [0.0; 3],
                 },
                 Key {
                     time: 1.0,
                     rotation: [0.0, 0.0, 90.0],
+                    offset: [0.0; 3],
                 },
             ],
         }],
@@ -124,7 +128,8 @@ fn a_bad_clip_is_refused_and_nothing_changes() {
                 bone: "missing".into(),
                 keys: vec![Key {
                     time: 0.0,
-                    rotation: [0.0; 3]
+                    rotation: [0.0; 3],
+                    offset: [0.0; 3],
                 }]
             }],
         )
@@ -138,11 +143,13 @@ fn a_bad_clip_is_refused_and_nothing_changes() {
                 keys: vec![
                     Key {
                         time: 0.5,
-                        rotation: [0.0; 3]
+                        rotation: [0.0; 3],
+                        offset: [0.0; 3],
                     },
                     Key {
                         time: 0.25,
-                        rotation: [0.0; 3]
+                        rotation: [0.0; 3],
+                        offset: [0.0; 3],
                     }
                 ],
             }],
@@ -240,8 +247,8 @@ fn render_view_draws_the_bones_posed_by_the_clip_through_the_skin() {
 fn clips_survive_a_save_and_load() {
     let mut mesh = rigged_box();
     let keys = vec![
-        Key { time: 0.0, rotation: [0.0, 0.0, 0.0] },
-        Key { time: 0.4, rotation: [10.0, -20.0, 30.5] },
+        Key::turn(0.0, [0.0, 0.0, 0.0]),
+        Key::turn(0.4, [10.0, -20.0, 30.5]),
     ];
     assert!(mesh.set_clip("wave", 0.8, vec![Track { bone: "spine".into(), keys }]).is_ok());
     let loaded = Mesh::load_text(&mesh.save_text()).unwrap_or_default();
@@ -260,7 +267,7 @@ fn a_root_added_above_the_hip_carries_the_whole_rig_and_a_cycle_is_refused() {
     assert!(mesh.set_bone_parent("ghost", None).is_err());
     let turn = vec![Track {
         bone: "root".into(),
-        keys: vec![Key { time: 0.0, rotation: [0.0, 0.0, 0.0] }, Key { time: 1.0, rotation: [90.0, 0.0, 0.0] }],
+        keys: vec![Key::turn(0.0, [0.0, 0.0, 0.0]), Key::turn(1.0, [90.0, 0.0, 0.0])],
     }];
     assert!(mesh.set_clip("lean", 1.0, turn).is_ok());
     let posed = mesh.sample_clip("lean", 1.0, false).map_or_else(|_| std::collections::BTreeMap::new(), |p| p.vertices);
@@ -275,11 +282,34 @@ fn move_bone_updates_the_rotation_pivot_for_sampled_poses() {
     assert!(mesh.move_bone("ghost", [0.0, 0.0, 0.0], None).is_err());
     let turn = vec![Track {
         bone: "spine".into(),
-        keys: vec![Key { time: 0.0, rotation: [0.0, 0.0, 0.0] }, Key { time: 1.0, rotation: [90.0, 0.0, 0.0] }],
+        keys: vec![Key::turn(0.0, [0.0, 0.0, 0.0]), Key::turn(1.0, [90.0, 0.0, 0.0])],
     }];
     assert!(mesh.set_clip("nod", 1.0, turn).is_ok());
     let before = mesh.sample_clip("nod", 1.0, false).unwrap_or_default().vertices;
     assert!(mesh.move_bone("spine", [0.0, 1.0, 0.0], Some([0.0, 2.0, 0.0])).is_ok());
     let after = mesh.sample_clip("nod", 1.0, false).unwrap_or_default().vertices;
     assert_ne!(before, after, "moving the bone pivot shifts how rotated vertices swing");
+}
+
+#[test]
+fn an_offset_key_moves_the_bone_and_its_child_after_the_turn_and_survives_a_save() {
+    let mut mesh = rigged_box();
+    let keys = vec![
+        Key { time: 0.0, rotation: [0.0, 0.0, 0.0], offset: [0.0, 0.0, 0.0] },
+        Key { time: 1.0, rotation: [0.0, 0.0, 90.0], offset: [0.0, -0.2, 0.4] },
+    ];
+    assert!(mesh.set_clip("bob", 1.0, vec![Track { bone: "hip".into(), keys }]).is_ok());
+    let head = |p: &genos_meshcheck::skin::SkinPose, bone: &str| p.bones.get(bone).map_or([f64::NAN; 3], |b| b.position);
+    let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-9);
+    let half = mesh.sample_clip("bob", 0.5, false).unwrap_or_default();
+    assert!(near(head(&half, "hip"), [0.0, -1.1, 0.2]), "half way the hip's head moved half the offset: {:?}", head(&half, "hip"));
+    let end = mesh.sample_clip("bob", 1.0, false).unwrap_or_default();
+    // The spine's head is 1 m above the hip's: the hip turns 90 degrees about Z, then moves.
+    assert!(near(head(&end, "spine"), [-1.0, -1.2, 0.4]), "the child turns about the hip's head, then moves with it: {:?}", head(&end, "spine"));
+    let text = Mesh::load_text(&mesh.save_text()).unwrap_or_default();
+    assert_eq!(text.clips(), mesh.clips(), "the text form keeps the offset");
+    let binary = genos_meshkernel::binary::decode_mesh(&genos_meshkernel::binary::encode_mesh(&mesh)).unwrap_or_default();
+    assert_eq!(binary.clips(), mesh.clips(), "the binary form keeps the offset");
+    let palette = mesh.sample_clip_palette("bob", 1.0, false).unwrap_or_default();
+    assert!(palette.bones.get("spine").is_some_and(|b| near(b.position, [-1.0, -1.2, 0.4])), "the GPU palette moves as the pose does");
 }

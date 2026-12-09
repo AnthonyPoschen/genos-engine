@@ -2,7 +2,7 @@
 //!
 //! Layout:
 //! - 8-byte magic: `GMESH001`
-//! - 4-byte little-endian format version (`2`; version 1 files still read)
+//! - 4-byte little-endian format version (`3`; versions 1 and 2 still read)
 //! - 4-byte little-endian flags (bit 0: mesh document extras present)
 //! - Model payload (vertices, faces, UVs, objects, bones, weights)
 //! - Optional Mesh document extras (seams, parts, part seams, selections,
@@ -48,7 +48,7 @@ use crate::Mesh;
 /// Magic header identifying a binary `.gmesh` file.
 pub const MAGIC: [u8; 8] = *b"GMESH001";
 /// Current `.gmesh` binary format version.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 const FLAG_MESH_EXTRAS: u32 = 1;
 
@@ -454,6 +454,7 @@ fn write_mesh_body(out: &mut Out<'_>, mesh: &Mesh, key: Option<&genos_assets::ke
             for key in &track.keys {
                 write_f64(out, key.time);
                 write_vec3(out, key.rotation);
+                write_vec3(out, key.offset);
             }
         }
     }
@@ -966,10 +967,10 @@ impl<'a> Reader<'a> {
                 let key_count = self.read_len()?;
                 let mut keys = Vec::with_capacity(key_count.min(self.remaining()));
                 for _ in 0..key_count {
-                    keys.push(Key {
-                        time: self.read_f64()?,
-                        rotation: self.read_vec3()?,
-                    });
+                    let time = self.read_f64()?;
+                    let rotation = self.read_vec3()?;
+                    let offset = if self.version >= 3 { self.read_vec3()? } else { [0.0; 3] };
+                    keys.push(Key { time, rotation, offset });
                 }
                 tracks.push(Track { bone, keys });
             }

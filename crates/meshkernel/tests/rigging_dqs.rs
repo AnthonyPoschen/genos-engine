@@ -335,10 +335,12 @@ fn corrective_shape_mcp_command_clips_undo_and_save_roundtrip() {
                 Key {
                     time: 0.0,
                     rotation: [0.0, 0.0, 0.0],
+                    offset: [0.0; 3],
                 },
                 Key {
                     time: 1.0,
                     rotation: [0.0, 0.0, 90.0],
+                    offset: [0.0; 3],
                 },
             ],
         }],

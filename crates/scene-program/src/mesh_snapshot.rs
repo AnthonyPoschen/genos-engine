@@ -44,6 +44,8 @@ static SHARED: std::sync::Mutex<BTreeMap<String, Shared>> = std::sync::Mutex::ne
 static ANIM_PARAMS: std::sync::Mutex<BTreeMap<String, BTreeMap<String, f32>>> = std::sync::Mutex::new(BTreeMap::new());
 /// The viewer's test ground per document (animation plan stage 6): kind and its sizes.
 static ANIM_GROUND: std::sync::Mutex<BTreeMap<String, (String, f32, f32)>> = std::sync::Mutex::new(BTreeMap::new());
+/// The yaw (degrees, + left) the viewer turned each document's body by after its turns in place.
+static BODY_YAW: std::sync::Mutex<BTreeMap<String, f32>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// The test ground: `flat`; `slope` rising forward (+z) by `a` degrees;
 /// `step` of height `a` under the left side (+x); `stairs` of rise `a` and run `b` going forward.
@@ -615,11 +617,33 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             animator.set_frame_dt(genos_math::f32_from_f64(f64::from(moved) / f64::from(genos_scene::SIM_HZ)));
             // Catch up at most ten seconds of ticks in one call.
             let from = if restart { 0 } else { *last + 1 };
+            if restart {
+                lock(&BODY_YAW).remove(&shared.name);
+            }
             for tick in from.max(target.saturating_sub(600))..=target {
                 let _ = animator.tick(&source, genos_scene::AnimFrame { tick, distance_m: 1.0 });
+                // The viewer is the host of a turn in place: it turns the body by the
+                // finished turn's yaw and lowers the yaw error by as much.
+                let yaw = animator.take_turn();
+                if yaw != 0.0 {
+                    *lock(&BODY_YAW).entry(shared.name.clone()).or_default() += yaw;
+                    if let Some(turn) = &animator.def.turn {
+                        let name = animator.def.params[turn.angle].clone();
+                        let error = animator.params[turn.angle] - yaw;
+                        lock(&ANIM_PARAMS).entry(shared.name.clone()).or_default().insert(name.clone(), error);
+                        let _ = animator.set(&name, error);
+                    }
+                }
             }
             *last = target;
-            Ok(animator.pose().to_vec())
+            let mut pose = animator.pose().to_vec();
+            let yaw = lock(&BODY_YAW).get(&shared.name).copied().unwrap_or(0.0);
+            if let (true, Some(root)) = (yaw != 0.0, pose.first_mut()) {
+                let turn = genos_math::Quat::from_axis_angle(genos_math::Vec3::new(0.0, 1.0, 0.0), yaw.to_radians());
+                let turned = genos_scene::attach::Frame::new(turn, genos_math::Vec3::ZERO).then(genos_scene::attach::Frame::new(root.rotation, root.translation));
+                (root.rotation, root.translation) = (turned.rotation, turned.translation);
+            }
+            Ok(pose)
         }
         Some(Err(e)) => Err(e.clone()),
         None => Err("no animator".into()),
@@ -915,6 +939,10 @@ fn checks(models: &[(Model, Vec<[u64; 2]>)]) -> Vec<SnapshotCheck> {
 }
 
 #[cfg(test)]
+#[path = "mesh_snapshot_gates.rs"]
+mod gates;
+
+#[cfg(test)]
 mod tests {
     #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
     use super::*;
@@ -1049,6 +1077,48 @@ mod tests {
             }
             let lift_l = left.iter().map(|(l, _, _, _)| l[1]).fold(f32::NEG_INFINITY, f32::max) - left.iter().map(|(l, _, _, _)| l[1]).fold(f32::INFINITY, f32::min);
             assert!(lift_l > 0.02, "{label} left: the left foot lifts to step ({lift_l} m)");
+        }
+    }
+
+    #[test]
+    fn a_turn_and_a_half_of_the_movement_angle_through_the_seam_jerks_no_foot_more_than_a_straight_cycle() {
+        let file = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-mannequin-turn";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        // The largest second difference of a bone head over ticks (m per tick per tick):
+        // a jump in the blend shows as a spike well over what the cycle itself has.
+        let jerk = |speed: f32, turning: bool| {
+            anim_params(name, &BTreeMap::from([("speed".to_owned(), speed), ("move_angle".to_owned(), 0.0), ("aiming".to_owned(), 0.0), ("feet".to_owned(), 0.0)])).expect("params");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            let mut heads: Vec<Vec<[f32; 3]>> = Vec::new();
+            for tick in 1..=720_u16 {
+                if turning {
+                    // A turn and a half over 12 s, through the -180/180 seam.
+                    let angle = (f32::from(tick) * 0.75 + 180.0).rem_euclid(360.0) - 180.0;
+                    anim_params(name, &BTreeMap::from([("move_angle".to_owned(), angle)])).expect("angle");
+                }
+                let pose = view_pose(name, ANIMATOR_CLIP, f32::from(tick) / 60.0).expect("pose");
+                let at = |b: &str| pose.bones.iter().find(|x| x.name == b).map(|x| x.head).expect(b);
+                heads.push(["foot_l", "foot_r", "pelvis", "hand_l", "hand_r"].map(at).to_vec());
+            }
+            let mut worst = 0.0_f32;
+            for w in heads.windows(3) {
+                for b in 0..w[0].len() {
+                    let d = (0..3).map(|k| (w[2][b][k] - 2.0 * w[1][b][k] + w[0][b][k]).powi(2)).sum::<f32>().sqrt();
+                    worst = worst.max(d);
+                }
+            }
+            worst
+        };
+        for speed in [1.4_f32, 3.8] {
+            let straight = jerk(speed, false);
+            let turning = jerk(speed, true);
+            assert!(turning <= 1.5 * straight + 0.01, "at {speed} m/s a full turn of move_angle jerks a bone head {turning} m/tick² against {straight} going straight");
         }
     }
 

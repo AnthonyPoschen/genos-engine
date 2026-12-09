@@ -405,6 +405,19 @@ fn skinning_local(bones: &[Bone], locals: &BTreeMap<&str, Matrix>) -> BTreeMap<S
     out
 }
 
+/// Add each bone's offset to its local matrix's translation: the turn about
+/// the head comes first, then the move. A bone with an offset and no turn
+/// gets a pure translation.
+fn moved<'a>(mut locals: BTreeMap<&'a str, Matrix>, offsets: &BTreeMap<&'a str, [f64; 3]>) -> BTreeMap<&'a str, Matrix> {
+    for (&name, offset) in offsets {
+        let m = locals.entry(name).or_insert(IDENTITY);
+        for k in 0..3 {
+            m[k][3] += offset[k];
+        }
+    }
+    locals
+}
+
 fn local_matrices<'a>(
     bones: &[Bone],
     rotations: &BTreeMap<&'a str, [f64; 3]>,
@@ -1386,7 +1399,18 @@ pub fn skin_bone_palette(
     model: &Model,
     rotations: &BTreeMap<&str, [f64; 3]>,
 ) -> BonePosePalette {
-    let locals = local_matrices(&model.bones, rotations);
+    skin_bone_palette_moved(model, rotations, &BTreeMap::new())
+}
+
+/// As [`skin_bone_palette`], with `offsets` (bone name to metres in the
+/// parent's frame) that move a bone's head, and its children, after its turn.
+#[must_use]
+pub fn skin_bone_palette_moved(
+    model: &Model,
+    rotations: &BTreeMap<&str, [f64; 3]>,
+    offsets: &BTreeMap<&str, [f64; 3]>,
+) -> BonePosePalette {
+    let locals = moved(local_matrices(&model.bones, rotations), offsets);
     let matrices = skinning_local(&model.bones, &locals);
     let mut dual_quats = Vec::with_capacity(model.bones.len());
     let mut bones = BTreeMap::new();
@@ -1412,14 +1436,36 @@ pub fn skin_bone_palette(
 /// about the rest pivot), as the pose check and mesh-workbench.
 #[must_use]
 pub fn skin_pose(model: &Model, rotations: &BTreeMap<&str, [f64; 3]>) -> SkinPose {
-    skin_pose_from(model, &model.vertices, rotations)
+    skin_pose_moved_from(model, &model.vertices, rotations, &BTreeMap::new())
 }
 
 /// As [`skin_pose`], from `rest` in place of the model's rest positions: the
 /// worn rest, with slot shapes on, poses as the model does.
 #[must_use]
 pub fn skin_pose_from(model: &Model, rest: &BTreeMap<u64, [f64; 3]>, rotations: &BTreeMap<&str, [f64; 3]>) -> SkinPose {
-    let locals = local_matrices(&model.bones, rotations);
+    skin_pose_moved_from(model, rest, rotations, &BTreeMap::new())
+}
+
+/// As [`skin_pose`], with `offsets` (bone name to metres in the parent's
+/// frame) that move a bone's head, and its children, after its turn.
+#[must_use]
+pub fn skin_pose_moved(
+    model: &Model,
+    rotations: &BTreeMap<&str, [f64; 3]>,
+    offsets: &BTreeMap<&str, [f64; 3]>,
+) -> SkinPose {
+    skin_pose_moved_from(model, &model.vertices, rotations, offsets)
+}
+
+/// As [`skin_pose_moved`], from `rest` in place of the model's rest positions.
+#[must_use]
+pub fn skin_pose_moved_from(
+    model: &Model,
+    rest: &BTreeMap<u64, [f64; 3]>,
+    rotations: &BTreeMap<&str, [f64; 3]>,
+    offsets: &BTreeMap<&str, [f64; 3]>,
+) -> SkinPose {
+    let locals = moved(local_matrices(&model.bones, rotations), offsets);
     let matrices = skinning_local(&model.bones, &locals);
     let bones = model
         .bones

@@ -229,6 +229,10 @@ fn rifle_attachments(out: &Path) -> Result<Vec<(String, String, String)>, String
         for (primitive, at, rotate, part, material) in parts {
             doc.add(&primitive, at, rotate, part, Some(material))?;
         }
+        if slot == "foregrip" {
+            // The support wrist on the grip, as on the M4's vertical grip: the off hand's IK target when it is fitted.
+            doc.run(r#"{"command":"set_socket","name":"foregrip_l","position":[0.071,-0.0572,-0.028]}"#)?;
+        }
         let file = dir.join(format!("test_{slot}.json"));
         let key = doc.save(&file)?;
         made.push((slot.to_owned(), file.display().to_string(), key));
@@ -291,6 +295,8 @@ fn pistol(out: &Path) -> Result<(String, String), String> {
     for (name, at) in sockets {
         doc.run(&format!(r#"{{"command":"set_socket","name":"{name}","position":{}}}"#, v(at)))?;
     }
+    // The pistol sits in the hand at its own angle (the production pistol's, from upper.py --fit-pistol-grip).
+    doc.run(r#"{"command":"set_socket","name":"grip_r","position":[0,-0.05,-0.035],"rotation":[-31.51,53.91,-17.56]}"#)?;
     let file = out.join("test_pistol.json");
     let key = doc.save(&file)?;
     Ok((file.display().to_string(), key))
