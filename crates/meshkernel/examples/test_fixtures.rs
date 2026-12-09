@@ -291,7 +291,7 @@ fn pistol(out: &Path) -> Result<(String, String), String> {
     doc.add(&cuboid([0.022, 0.02, 0.15]), [0.0, -0.012, 0.035], none, "test_frame", Some("test_dielectric"))?;
     doc.add(&cuboid([0.028, 0.1, 0.045]), [0.0, -0.06, -0.04], [-22.0, 0.0, 0.0], "test_grip", Some("test_dielectric"))?;
     doc.add(&cylinder(0.005, 0.02, 16), [0.0, 0.012, 0.13], [90.0, 0.0, 0.0], "test_barrel", Some("test_metal"))?;
-    let sockets: [(&str, [f64; 3]); 4] = [("grip_r", [0.0, -0.05, -0.035]), ("foregrip_l", [0.105, -0.005, -0.03]), ("muzzle", [0.0, 0.0, 0.12]), ("sight", [0.0, 0.026, -0.062])];
+    let sockets: [(&str, [f64; 3]); 4] = [("grip_r", [0.0, -0.05, -0.035]), ("foregrip_l", [0.055, -0.095, -0.045]), ("muzzle", [0.0, 0.0, 0.12]), ("sight", [0.0, 0.026, -0.062])];
     for (name, at) in sockets {
         doc.run(&format!(r#"{{"command":"set_socket","name":"{name}","position":{}}}"#, v(at)))?;
     }

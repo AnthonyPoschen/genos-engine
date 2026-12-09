@@ -24,7 +24,7 @@ Sources are in [CREDITS.md](CREDITS.md). "Estimate" means the value is a best es
 | Socket | Position (x, y, z) | Use |
 |---|---|---|
 | `grip_r` | 0, -0.05, -0.035 | the firing hand |
-| `foregrip_l` | 0.105, -0.005, -0.03 | the support hand (kept from the old pistol) |
+| `foregrip_l` | 0.055, -0.095, -0.045 | the support wrist: beside and under the grip, the hand wrapping the firing hand (soldier A3 round 3; it was 0.105, -0.005, -0.03, out at the bore's height) |
 | `muzzle` | 0, 0, 0.12 | muzzle effects |
 | `sight` | 0, 0.026, -0.062 | the rear sight, for aiming |
 
