@@ -122,12 +122,16 @@ pub struct TurnDef {
 
 /// Two-bone IK after the layers (plan stage 5): the end of `chain` reaches
 /// the socket `target`, which the host places with [`Animator::set_socket`].
+/// Its weight reaches the target over `blend_in` and `blend_out` seconds of
+/// sim time (0 snaps), so a hand does not jump onto or off its grip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IkDef {
     pub name: String,
     pub chain: [String; 3],
     pub target: String,
     pub weight: Weight,
+    pub blend_in: f32,
+    pub blend_out: f32,
 }
 
 /// Feet on the ground (plan stage 6): the pelvis drops by the larger drop
@@ -150,6 +154,9 @@ pub struct FeetDef {
     pub align: bool,
 }
 
+/// How far the directional phase may run faster or slower than its samples' own rate to match the speed.
+const PHASE_WARP: f32 = 1.3;
+
 /// Head look-at (plan stage 6): `bones`, root first, each turn a `share` of
 /// what is left between the head's forward (+Z) and the look direction (yaw
 /// about +Y, pitch up about -X, degrees, in model space), at most `limit` degrees.
@@ -163,6 +170,9 @@ pub struct LookDef {
 
 /// A clip's named curve: the clip's index in the pose source, the name, and `(time, value)` keys.
 type Curve = (u16, String, Vec<(f32, f32)>);
+
+/// A directional pick: clip, weight and the sample's speed.
+type Pick = (u16, f32, f32);
 
 /// The ground under a point: its height at `x`, `z` (model space), or `None` for no ground.
 pub type Ground = std::sync::Arc<dyn Fn(f32, f32) -> Option<f32> + Send + Sync>;
@@ -299,7 +309,9 @@ impl AnimatorDef {
                 Some(v) => Weight::Fixed(finite(Some(v), 1.0, "ik weight")?.clamp(0.0, 1.0)),
             };
             let target = item.get("target").and_then(Value::as_str).ok_or_else(|| format!("ik {name}: target names a socket"))?.to_owned();
-            ik.push(IkDef { chain: [bone(0)?, bone(1)?, bone(2)?], target, weight, name });
+            let blend_in = finite(item.get("blend_in"), 0.0, "ik blend_in")?.max(0.0);
+            let blend_out = finite(item.get("blend_out"), 0.0, "ik blend_out")?.max(0.0);
+            ik.push(IkDef { chain: [bone(0)?, bone(1)?, bone(2)?], target, weight, blend_in, blend_out, name });
         }
         let feet = match doc.get("feet") {
             None | Some(Value::Null) => None,
@@ -360,6 +372,8 @@ pub struct Animator {
     turn_weight: f32,
     turn_pose: Vec<[f32; 10]>,
     turned: f32,
+    /// The still samples' own clock, seconds.
+    still_time: f32,
     /// The skeleton IK needs, the IK chains by slot, the sockets the host set
     /// (bone slot and offset from its rest head, in the rest frame), the last miss of each IK.
     skeleton: Option<crate::pose::Skeleton>,
@@ -367,6 +381,8 @@ pub struct Animator {
     sockets: BTreeMap<String, (usize, genos_math::Vec3)>,
     world: Vec<(genos_math::Quat, genos_math::Vec3)>,
     ik_miss: Vec<f32>,
+    /// Each IK's current weight.
+    ik_weight: Vec<f32>,
     ground: Option<Ground>,
     /// The pelvis slot and each leg's slots, and the last pelvis drop and ankle misses.
     feet: Option<(usize, Vec<[usize; 3]>)>,
@@ -438,6 +454,7 @@ impl Animator {
             turn_weight: 0.0,
             turn_pose: if def.turn.is_some() { vec![[0.0; 10]; joints.len()] } else { Vec::new() },
             turned: 0.0,
+            still_time: 0.0,
             skeleton: None,
             chains: def.ik.iter().map(|ik| {
                 let slot = |n: &str| joints.iter().position(|j| j == n);
@@ -446,6 +463,7 @@ impl Animator {
             sockets: BTreeMap::new(),
             world: Vec::with_capacity(joints.len()),
             ik_miss: vec![f32::NAN; def.ik.len()],
+            ik_weight: def.ik.iter().map(|ik| if ik.blend_in > 0.0 { 0.0 } else { 1.0 }).collect(),
             ground: None,
             feet: def.feet.as_ref().and_then(|f| {
                 let slot = |n: &str| joints.iter().position(|j| j == n);
@@ -511,22 +529,35 @@ impl Animator {
                     self.active_speed[set * 4 + k] = sample_speed;
                 }
             }
-            let (mut total, mut duration, mut stride) = (0.0, 0.0, 0.0);
+            // The moving samples' natural rate (cycles a second) and blended stride (metres). Joint
+            // turns blend by slerp, which keeps a swing's size, so two strides along different
+            // angles blend to the weighted sum of their lengths (not of their vectors).
+            let (mut total, mut duration, mut stride) = (0.0, 0.0, 0.0_f32);
             for ((clip, weight), sample_speed) in self.active.iter().zip(&self.active_speed) {
+                if *sample_speed <= 1e-4 {
+                    continue;
+                }
                 let length = source.clips.get(usize::from(*clip)).map_or(0.0, |c| c.duration);
                 total += weight;
                 duration += weight * length;
                 stride += weight * sample_speed * length;
             }
-            let rate = if stride > 1e-5 && speed > 1e-4 { speed / stride } else if duration > 0.0 { total / duration } else { 0.0 };
+            let natural = if duration > 1e-6 { total / duration } else { 0.0 };
+            // The phase moves so the blend's summed stride covers the ground at `speed`,
+            // within PHASE_WARP of the samples' own rate (past it the feet slide).
+            let rate = if stride > 1e-5 && speed > 1e-4 { (speed / stride).clamp(natural / PHASE_WARP, natural * PHASE_WARP) } else { natural };
             self.phase = (self.phase + step * rate).fract();
-            for ((clip, weight), slot) in self.active.iter().zip(self.walk.iter_mut()) {
+            // Wrapped at an hour (a whole number of 2, 2.4 and 3.2 s stands), so the clock keeps its precision.
+            self.still_time = (self.still_time + step) % 3600.0;
+            for (((clip, weight), sample_speed), slot) in self.active.iter().zip(&self.active_speed).zip(self.walk.iter_mut()) {
                 if *weight <= 0.0 {
                     continue;
                 }
                 if let Some(clip) = source.clips.get(usize::from(*clip)) {
                     let n = slot.len().min(source.rest_t.len());
-                    genos_load::sample_clip(clip, &source.rest_t[..n], &source.rest_r[..n], &source.rest_s[..n], self.phase * clip.duration, &mut slot[..n]);
+                    // A still sample (a stand) keeps its own clock; the moving ones share the phase.
+                    let time = if *sample_speed <= 1e-4 { self.still_time.rem_euclid(clip.duration.max(1e-6)) } else { self.phase * clip.duration };
+                    genos_load::sample_clip(clip, &source.rest_t[..n], &source.rest_r[..n], &source.rest_s[..n], time, &mut slot[..n]);
                 }
             }
             blend_weighted(&self.active, &self.walk, &mut self.pose);
@@ -564,10 +595,15 @@ impl Animator {
         self.place_feet(source);
         if let Some(skeleton) = &self.skeleton {
             for (index, ik) in self.def.ik.iter().enumerate() {
-                let weight = match &ik.weight {
+                let target = match &ik.weight {
                     Weight::Fixed(w) => *w,
                     Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
                 };
+                // The weight steps toward its target on the sim tick, as a layer's does.
+                let Some(weight) = self.ik_weight.get_mut(index) else { continue };
+                let time = if target > *weight { ik.blend_in } else { ik.blend_out };
+                *weight = if time <= 0.0 { target } else if target > *weight { (*weight + step / time).min(target) } else { (*weight - step / time).max(target) };
+                let weight = *weight;
                 let (Some(Some(chain)), Some((bone, offset))) = (self.chains.get(index), self.sockets.get(&ik.target)) else { continue };
                 if weight <= 0.0 {
                     continue;
@@ -637,6 +673,12 @@ impl Animator {
     /// The skeleton IK works on (the one the pose's slots index).
     pub fn set_skeleton(&mut self, skeleton: crate::pose::Skeleton) {
         self.skeleton = Some(skeleton);
+    }
+
+    /// Socket `name` as the host set it: its bone slot and its offset from the bone's rest head.
+    #[must_use]
+    pub fn socket(&self, name: &str) -> Option<(usize, genos_math::Vec3)> {
+        self.sockets.get(name).copied()
     }
 
     /// Place socket `name` on joint slot `bone`, `offset` from its rest head in the rest frame.
@@ -949,9 +991,15 @@ fn arc(a: f32, b: f32) -> f32 {
 /// blends its two neighbouring directions, and its speed is the same blend of
 /// their speeds; a direction with fewer gaits repeats its fastest. Then the two
 /// gaits around `speed` blend. A speed-0 sample is the gait below the walk and
-/// plays at any angle.
-/// Each of the four is (clip, weight, the sample's own speed).
-fn directional_weights(samples: &[(f32, f32, u16)], angle: f32, speed: f32) -> [(u16, f32, f32); 4] {
+/// plays at any angle. Each pick is (clip, weight, the sample's speed).
+///
+/// Joint turns blend by slerp, which keeps a swing's size: two clips at
+/// different angles blend to a stride along about the shares' mean angle, of
+/// about the shares' mean length. (Shares that point the vector sum of the
+/// strides at `angle` were tried: on the soldier half `walk_f` and half
+/// `walk_fl` then drift 0.09 m/s, and next to a quick side-step the shares
+/// swing 9 % a degree, which jumps the legs 3 degrees a tick.)
+fn directional_weights(samples: &[(f32, f32, u16)], angle: f32, speed: f32) -> [Pick; 4] {
     let still = samples.iter().find(|(_, s, _)| *s <= 1e-4).map(|(_, _, c)| *c);
     let mut before: Option<(f32, f32)> = None;
     let mut after: Option<(f32, f32)> = None;
@@ -967,10 +1015,10 @@ fn directional_weights(samples: &[(f32, f32, u16)], angle: f32, speed: f32) -> [
             after = Some((d, *a));
         }
     }
-    // The two directions and their shares.
+    // The two directions and how far `angle` is from each (degrees).
     let sides: [(f32, f32); 2] = match (before, after) {
-        (Some((db, ab)), Some((da, aa))) if da - db > 1e-4 => [(ab, da / (da - db)), (aa, -db / (da - db))],
-        (Some((_, a)), _) | (None, Some((_, a))) => [(a, 1.0), (a, 0.0)],
+        (Some((db, ab)), Some((da, aa))) if da - db > 1e-4 => [(ab, -db), (aa, da)],
+        (Some((_, a)), _) | (None, Some((_, a))) => [(a, 0.0), (a, 0.0)],
         (None, None) => return [(still.unwrap_or(0), 1.0, 0.0), (0, 0.0, 0.0), (0, 0.0, 0.0), (0, 0.0, 0.0)],
     };
     // A direction's gaits in speed order.
@@ -990,16 +1038,20 @@ fn directional_weights(samples: &[(f32, f32, u16)], angle: f32, speed: f32) -> [
     let (second, second_count) = gaits(sides[1].0);
     let rungs = first_count.max(second_count);
     let offset = usize::from(still.is_some());
-    // Gait `i` (0 is the still sample when there is one): its speed and its two clips with their own speeds.
-    let gait = |i: usize| -> (f32, (u16, f32), (u16, f32)) {
+    // Gait `i` (0 is the still sample when there is one): its speed and its two picks.
+    let gait = |i: usize| -> (f32, [Pick; 2]) {
         if i < offset {
             let c = still.unwrap_or(0);
-            return (0.0, (c, 0.0), (c, 0.0));
+            return (0.0, [(c, 1.0, 0.0), (c, 0.0, 0.0)]);
         }
         let k = i - offset;
         let x = first[k.min(first_count.saturating_sub(1))];
         let y = second[k.min(second_count.saturating_sub(1))];
-        (x.0 * sides[0].1 + y.0 * sides[1].1, (x.1, x.0), (y.1, y.0))
+        // The shares by angle: the nearer direction weighs more.
+        let span = sides[0].1 + sides[1].1;
+        let wy = if span > 1e-6 { sides[0].1 / span } else { 0.0 };
+        let wx = 1.0 - wy;
+        (x.0 * wx + y.0 * wy, [(x.1, wx, x.0), (y.1, wy, y.0)])
     };
     let count = rungs + offset;
     let mut hi = count.saturating_sub(1);
@@ -1012,11 +1064,13 @@ fn directional_weights(samples: &[(f32, f32, u16)], angle: f32, speed: f32) -> [
     let lo = if hi > 0 && gait(hi).0 > speed { hi - 1 } else { hi };
     let (low, high) = (gait(lo), gait(hi));
     let t = if high.0 - low.0 > 1e-4 { ((speed - low.0) / (high.0 - low.0)).clamp(0.0, 1.0) } else { 0.0 };
-    let share = |g: (f32, (u16, f32), (u16, f32)), w: f32| -> [(u16, f32, f32); 2] { if g.1 .0 == g.2 .0 { [(g.1 .0, w, g.1 .1), (g.2 .0, 0.0, g.2 .1)] } else { [(g.1 .0, sides[0].1 * w, g.1 .1), (g.2 .0, sides[1].1 * w, g.2 .1)] } };
-    let low = share(low, 1.0 - t);
-    let high = share(high, t);
+    let share = |g: [Pick; 2], w: f32| -> [Pick; 2] { if g[0].0 == g[1].0 { [(g[0].0, w, g[0].2), (g[1].0, 0.0, g[1].2)] } else { [(g[0].0, g[0].1 * w, g[0].2), (g[1].0, g[1].1 * w, g[1].2)] } };
+    let low = share(low.1, 1.0 - t);
+    let high = share(high.1, t);
     [low[0], low[1], high[0], high[1]]
 }
+
+
 
 /// Blend the sampled poses by their weights: a running slerp, so the weights need not sum to one.
 fn blend_weighted(active: &[(u16, f32)], poses: &[Vec<[f32; 10]>], out: &mut [JointTransform]) {

@@ -389,10 +389,11 @@ fn the_phase_moves_so_the_blended_stride_matches_the_speed() {
     let forward_half = rate(0.0, 0.7, 0);
     assert!((forward_half - 1.0).abs() < 1e-3, "half idle, half walk at 0.7 m/s: the walk's 1.4 m stride at half weight is 0.7 m, one cycle a second ({forward_half})");
     let between = rate(67.5, 0.95, 1);
-    let want = 0.95 / (0.5 * 1.1 + 0.5 * 0.8 * 0.55);
+    // Half each: the diagonal's 1.1 m stride and the side-step's 0.44 m. Slerped joint turns keep a swing's size, so the lengths add.
+    let want = 0.95 / (0.5 * 1.1 + 0.5 * 0.44);
     assert!((between - want).abs() < 1e-3, "between the diagonal and the side-step the cycles per second are the speed over the blended stride: {between} against {want}");
     let still = rate(0.0, 0.0, 2);
-    assert!((still - 1.0).abs() < 1e-3, "standing, the idle's own length sets the phase: {still}");
+    assert!(still.abs() < 1e-6, "standing, the phase holds: the stand plays on its own clock ({still})");
 }
 
 #[test]
