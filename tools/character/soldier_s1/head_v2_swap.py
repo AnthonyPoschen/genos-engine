@@ -20,7 +20,7 @@ eyes = [f for f, c in faces.items() if all(v in parts["eyeball_l"] | parts["eyeb
 bridge_top = [f for f, c in faces.items() if sum(v in ring for v in c) >= 2 and not all(v in head for v in c)]
 assert len(bridge_top) == 28, len(bridge_top)
 remove = sorted(set(old_head + eyes + bridge_top))
-heads = [p["name"] for p in d["parts"] if p.get("parent") == "head"] + ["head", "eyeball_l", "eyeball_r"]
+heads = list(dict.fromkeys([p["name"] for p in d["parts"] if p.get("parent") == "head"] + ["head", "eyeball_l", "eyeball_r"]))  # once each: the eyeballs may be children of the head
 cmds = [
     {"command": "select", "mode": "face", "by": "ids", "faces": remove},
     {"command": "select_delete"},
