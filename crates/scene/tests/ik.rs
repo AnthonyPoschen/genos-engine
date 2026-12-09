@@ -42,3 +42,34 @@ fn the_hand_reaches_a_target_in_reach_and_the_elbow_keeps_its_side() {
         assert!((a.rotation.x - b.rotation.x).abs() < 1e-6 && (a.rotation.w - b.rotation.w).abs() < 1e-6, "weight 0 changes nothing");
     }
 }
+
+#[test]
+fn a_hinted_arm_straightens_softly_as_its_target_leaves_reach() {
+    use genos_scene::ik::two_bone_toward;
+    // The target moves away 1 cm a step through full reach (0.55 m). The
+    // exact clamp turns the elbow fastest in the last centimetres before
+    // straight (a released rifle took the support arm straight at 12 degrees
+    // a tick); the hinted arm's largest turn a step is much smaller.
+    // The pose bends the elbow 60 degrees (its own reach 0.48 m): past that the hinted arm straightens softly.
+    let (skeleton, mut rest) = arm();
+    rest[1].rotation = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 60.0_f32.to_radians());
+    let fastest = |hint: Vec3| {
+        let mut w = Vec::new();
+        let (mut last, mut top) = (None::<f32>, 0.0_f32);
+        for k in 0..40_u8 {
+            let mut pose = rest.clone();
+            let target = Vec3::new(0.40 + 0.01 * f32::from(k), 1.4, 0.0);
+            let _ = two_bone_toward(&skeleton, &mut pose, [0, 1, 2], target, 1.0, hint, &mut w);
+            world(&skeleton, &pose, &mut w);
+            let (a, b) = (w[1].1 - w[0].1, w[2].1 - w[1].1);
+            let bend = (a.dot(b) / (a.length() * b.length())).clamp(-1.0, 1.0).acos().to_degrees();
+            if let Some(before) = last {
+                top = top.max((bend - before).abs());
+            }
+            last = Some(bend);
+        }
+        top
+    };
+    let (exact, soft) = (fastest(Vec3::new(0.0, 0.0, 0.0)), fastest(Vec3::new(0.0, -1.0, 0.0)));
+    assert!(soft < 0.6 * exact, "the hinted elbow turns at most {soft:.2} deg a step, the exact clamp {exact:.2}");
+}
