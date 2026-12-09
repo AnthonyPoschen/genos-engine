@@ -10,7 +10,7 @@ import numpy as np
 
 
 class Skin:
-    def __init__(self, path, part="body", skip=("eyeball_l", "eyeball_r")):
+    def __init__(self, path, part=None, skip=("eyeball_l", "eyeball_r")):
         doc = json.load(open(path))
         mesh = doc["mesh"]
         self.doc = doc
@@ -19,7 +19,9 @@ class Skin:
         drop = set()
         for s in skip:
             drop |= self.parts.get(s, set())
-        keep = self.parts[part] - drop
+        # part=None: every vertex. The head is its own part, beside "body".
+        every = set(self.pos) if part is None else self.parts[part]
+        keep = every - drop
         tris = []
         self.faces = []
         for _, corners in mesh["faces"]:

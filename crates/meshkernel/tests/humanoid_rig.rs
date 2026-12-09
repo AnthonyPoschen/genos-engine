@@ -54,6 +54,11 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = sub(a, b);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
 fn unit(a: [f64; 3]) -> [f64; 3] {
     let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
     [a[0] / n, a[1] / n, a[2] / n]
@@ -182,7 +187,13 @@ fn the_soldier_body_bound_by_bone_heat_keeps_its_volume_at_the_extreme_poses() {
     let weights = |v: u64| -> BTreeMap<String, f64> { mesh.model.weights.get(&v).map_or_else(BTreeMap::new, |l| l.iter().map(|i| (i.bone.clone(), i.weight)).collect()) };
     let mut worst = 0.0_f64;
     for (&v, &p) in &mesh.model.vertices {
-        let twin = by_place.get(&key([-p[0], p[1], p[2]])).copied().expect("every vertex has a mirror twin");
+        let m = [-p[0], p[1], p[2]];
+        // A coordinate on a rounding boundary misses the key: take the nearest vertex then.
+        let twin = by_place.get(&key(m)).copied().unwrap_or_else(|| {
+            let near = mesh.model.vertices.iter().map(|(&o, &q)| (o, dist(q, m))).min_by(|a, b| a.1.total_cmp(&b.1)).expect("vertices");
+            assert!(near.1 < 1e-9, "every vertex has a mirror twin");
+            near.0
+        });
         let (mine, theirs) = (weights(v), weights(twin));
         for (bone, w) in &mine {
             worst = worst.max((w - theirs.get(&swap(bone)).copied().unwrap_or(0.0)).abs());

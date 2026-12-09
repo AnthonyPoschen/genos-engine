@@ -39,6 +39,7 @@ L3_Y, L3_DEPTH = 1.080, 0.065  # spine head: L3 body centre, this far in front o
 T7_Y, T7_DEPTH = 1.290, 0.075  # chest head: T7 body centre
 C7_Y, C7_DEPTH = 1.475, 0.060  # neck head: C7 body centre
 C1_BELOW_EAR, C1_BEHIND_EAR = 0.030, 0.010  # head head: the atlanto-occipital joint under the ear canal
+CONCHA_FLOOR = 0.002  # ear canal: the concha vertices within this of the ear's innermost x
 SC_X, SC_Y, SC_DEPTH = 0.025, 1.445, 0.018  # sternoclavicular joint beside the sternal notch
 ACROMION_X = 0.2155  # acromion tip: half the S1 biacromial breadth (0.431 m at the acromion line)
 GH_BELOW_ACROMION, GH_INSIDE_ACROMION = 0.030, 0.018  # glenohumeral centre (MESH.md)
@@ -104,6 +105,18 @@ def axis_fit(points):
 
 def closest_on_line(p, c, d):
     return c + d * np.dot(p - c, d)
+
+
+def ear_canal(skin):
+    """The ear canal: the deepest floor of the left concha (the ear vertices
+    nearest the skull, not the root ring or the fillet skin). A head with no
+    ear part takes the mean of the head's side band at ear height."""
+    if "ear_l" not in skin.parts:
+        head = skin.part_points("head")
+        return head[(head[:, 1] > 1.58) & (head[:, 1] < 1.72) & (head[:, 0] > 0.072)].mean(0)
+    ids = skin.parts["ear_l"] - skin.parts.get("ear_root_l", set()) - skin.parts.get("ear_skin_l", set())
+    ear = np.array([skin.pos[i] for i in sorted(ids)])
+    return ear[ear[:, 0] < ear[:, 0].min() + CONCHA_FLOOR].mean(0)
 
 
 def lines_meet(c1, d1, c2, d2):
@@ -180,8 +193,7 @@ def fit(body, fixture):
     j["chest"] = np.array([0.0, T7_Y, midline(skin, T7_Y)[0] + T7_DEPTH])
     j["neck"] = np.array([0.0, C7_Y, midline(skin, C7_Y)[0] + C7_DEPTH])
     head = skin.part_points("head")
-    band = head[(head[:, 1] > 1.58) & (head[:, 1] < 1.72) & (head[:, 0] > 0.072)]
-    ear = band.mean(0)
+    ear = ear_canal(skin)
     j["head"] = np.array([0.0, ear[1] - C1_BELOW_EAR, ear[2] - C1_BEHIND_EAR])
     crown = head[np.argmax(head[:, 1])]
     j["head_tail"] = np.array([0.0, crown[1], j["head"][2]])

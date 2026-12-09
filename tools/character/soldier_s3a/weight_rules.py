@@ -9,6 +9,10 @@ It writes OUT_0.json, OUT_1.json, ... (mesh_do takes at most 1024 commands a cal
 
 Rules (skills/humanoid/RIG.md, "Weights"):
 - eyes: the eyeballs on head alone (rigid kit rule).
+- skull: the ears (ear_<s>) on head alone, and on the rest of the head part
+  the neck's weight fades out (smoothstep) from the head bone's head (C1) to
+  SKULL_BLEND above it, the freed weight to head. The skull above C1 does not
+  bend; heat gave the ears 30 % neck.
 - limbs keep their side: a vertex of leg_<s>, arm_<s> or hand_<s> (and the
   hand's finger parts) drops every bone of the other side (inner-thigh and
   hand-to-thigh bleed).
@@ -35,6 +39,7 @@ from collections import defaultdict
 FINGERS = ["thumb", "index", "middle", "ring", "pinky"]
 TOE_BLEND = 0.025
 ARM_REACH = 0.10  # the arm and the clavicle blend into the torso over this distance
+SKULL_BLEND = 0.03  # the neck fades out of the head part over this height above C1 (the ear canal)
 ARM_CHAIN = ("upper", "forearm", "hand", "thumb", "index", "middle", "ring", "pinky")
 
 
@@ -69,6 +74,9 @@ def main():
             for v in parts[f"hand_{s}_{f}"]:
                 finger_of[v] = (s, f)
     eyes = parts.get("eyeball_l", set()) | parts.get("eyeball_r", set())
+    ears = parts.get("ear_l", set()) | parts.get("ear_r", set())
+    skull = parts.get("head", set()) - eyes - ears
+    c1_y = bones["head"]["position"][1]
     limbs = set().union(*[parts[p] for p in parts if p.startswith(("arm_", "hand_", "leg_"))])
     torso = parts["body"] - limbs - parts["head"] - eyes
     arm_root = {s: [pos[i] for i in sorted(parts[f"arm_{s}"])[:24]] for s in "lr"}
@@ -78,8 +86,12 @@ def main():
     changed = 0
     for vid, w in weights.items():
         new = dict(w)
-        if vid in eyes:
+        if vid in eyes or vid in ears:
             new = {"head": 1.0}
+        elif vid in skull and new.get("neck", 0.0) > 0:
+            t = smoothstep(c1_y, c1_y + SKULL_BLEND, pos[vid][1])
+            new["head"] = new.get("head", 0.0) + new["neck"] * t
+            new["neck"] *= 1 - t
         else:
             if vid in side_of:
                 other = "_r" if side_of[vid] == "l" else "_l"
