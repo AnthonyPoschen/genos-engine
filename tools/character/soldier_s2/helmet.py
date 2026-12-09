@@ -3,12 +3,13 @@
 A quad-sphere dome, cut at the high-cut rim (brow, above the ears, nape), fitted
 radially over the hair and the head skin of the dressed document (not the
 ears: the helmet option drives the ear_tuck slot shape) and smoothed so it
-reads as a shell, not as the skull. Children: chin strap (2 mm over the skin
-in front of the ears and under the chin, its ends up inside the shell on its
-inner face), NVG shroud, two side rails and a counterweight, each a rounded
-box bent onto the shell with its back face --seat over it. The shell and the
-strap are sheets here; solidify them with mesh_do (helmet 8 mm, strap 1.5 mm,
-both inward).
+reads as a shell, not as the skull. Children: the four-point chin strap
+(chinstrap.py: chin_strap, chin_buckle, chin_cup; build the eyewear first, the
+strap lifts over its temple arms), NVG shroud, two side rails and a
+counterweight, each a rounded box bent onto the shell with its back face
+--seat over it. The shell and the strap parts are sheets here; solidify them
+inward with mesh_do (helmet 8 mm, strap 2 mm, buckle 4 mm, cup 3 mm; the
+thicknesses are also written to OUT.thickness.json).
 """
 import argparse
 import json
@@ -19,6 +20,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import chinstrap  # noqa: E402
 import docgen  # noqa: E402
 import layer_gaps as L  # noqa: E402
 from pouches import rounded_box  # noqa: E402
@@ -65,7 +67,7 @@ def main():
     ap.add_argument("--n", type=int, default=24, help="quads along a cube side of the dome (default 24)")
     ap.add_argument("--outer", type=float, default=0.029, help="outer shell over the hair or skin, metres (default 0.029)")
     ap.add_argument("--seat", type=float, default=0.0015, help="helmet items' back face over the shell, metres (default 0.0015)")
-    ap.add_argument("--strap", type=float, default=0.0035, help="chin strap sheet over the skin, metres (default 0.0035; it is solidified 1.5 mm inward)")
+    ap.add_argument("--strap", type=float, default=0.0013, help="chin strap, buckle and cup inner face over the skin or hair, metres (default 0.0013; each sheet is that plus its thickness out, and is solidified inward)")
     ap.add_argument("--smooth", type=int, default=40, help="radius smoothing passes (default 40)")
     a = ap.parse_args()
 
@@ -178,62 +180,30 @@ def main():
     for nme in parts:
         if nme in ("lips", "jaw", "nostril_l", "nostril_r") or nme.startswith(("eye_", "eyeball_")):
             inner |= {index[v] for v in L.tree(parts, nme)}
-    outer_skin_t = pos[L.tris([c for c in skin_cs if not all(v in inner for v in c)])]
-    # chin strap: a ribbon in the plane through both rim points in front of the
-    # ears and under the chin. Its top ends run up inside the shell and lie on
-    # the shell's inner face (8 mm under the outer sheet), so the strap hangs
-    # from the helmet; below the rim it lies --strap over the skin.
-    rim_y = rim_height(np.array([1.0, 0.0, 0.3]))
-    a_l = np.array([0.070, rim_y + 0.012, 0.078])
-    a_r = np.array([-0.070, rim_y + 0.012, 0.078])
-    # the chin cup sits under the front of the chin, as on the ACH and IHPS
-    # straps: through the chin-neck crease (1.535 m, z 0.097) it cut 30 mm into the neck
-    chin = np.array([0.0, 1.546, 0.135])
-    centre = np.array([0.0, 1.650, 0.060])
-    nrm = np.cross(a_r - a_l, chin - a_l)
-    nrm /= np.linalg.norm(nrm)
-    u = (a_l - centre) - np.dot(a_l - centre, nrm) * nrm
-    u /= np.linalg.norm(u)
-    w = np.cross(nrm, u)
-    if np.dot(w, chin - centre) < 0:
-        w = -w
-    span = np.arccos(np.clip(np.dot((a_l - centre) / np.linalg.norm(a_l - centre), u), -1, 1))
-    seg = 40
-    pts = []
-    angs = -0.25 + (np.pi + 0.5) * np.arange(seg + 1) / seg  # past each rim point, up inside the shell
-    dirs = np.cos(angs)[:, None] * u[None] + np.sin(angs)[:, None] * w[None]
-    # the first outer skin along each ray, within 13 cm (head template v2 has
-    # inner parts, the mouth and the eye tucks, that a ray met first; a ray
-    # that missed went on to the shoulder): a miss takes its neighbours' value
-    hits = first_hits(centre, dirs, outer_skin_t, 0.13)
-    ok = np.isfinite(hits)
-    hits = np.interp(np.arange(len(hits)), np.nonzero(ok)[0], hits[ok]) if ok.any() else np.full(len(hits), 0.09)
-    # each edge of the ribbon on its own ray: in the jaw's hollow the middle's
-    # height put one edge under the skin
-    for k in range(seg + 1):
-        mid0 = centre + dirs[k] * hits[k]
-        for e in (-1.0, 1.0):
-            pe = mid0 + e * nrm * 0.009
-            dirn = (pe - centre) / np.linalg.norm(pe - centre)
-            hit = first_hits(centre, dirn[None], outer_skin_t, 0.13)[0]
-            if not np.isfinite(hit):
-                hit = float(np.linalg.norm(pe - centre))
-            mid = centre + dirn * (hit + a.strap)
-            # out over the eyewear temple arms where it crosses them
-            mid = centre + dirn * (hit + a.strap + 0.0070 * float(np.clip(1.4 - abs(mid[1] - 1.688) / 0.016, 0, 1)))
-            # inside the shell: onto its inner face
-            dsh = (mid - CENTRE) / np.linalg.norm(mid - CENTRE)
-            rs = first_hits(CENTRE, dsh[None], full_t, 0.4)[0]
-            inner = CENTRE + dsh * (rs - 0.008 - a.seat)
-            t = float(np.clip((mid[1] - (rim_y - 0.010)) / 0.012, 0, 1))
-            pts.append(mid * (1 - t) + inner * t)
-    del span
-    strap_faces = [[2 * k, 2 * k + 2, 2 * k + 3, 2 * k + 1] for k in range(seg)]
-    m0 = (pts[0] + pts[2] + pts[3] + pts[1]) / 4
-    n0 = np.cross(pts[2] - pts[0], pts[1] - pts[0])
-    if np.dot(n0, m0 - centre) < 0:
-        strap_faces = [f[::-1] for f in strap_faces]
-    doc.add("chin_strap", pts, strap_faces, parent=None, material="nylon_webbing")
+    # the four-point chin strap (chinstrap.py): front and rear straps to a
+    # buckle under each ear, a strap along the jaw to the chin cup; over the
+    # eyewear temple arms where they cross (the eyewear is built first)
+    surf_cs = [c for c in skin_cs if not all(v in inner or v in ear for v in c)]
+    surf = chinstrap.Surface(np.concatenate([pos[L.tris(surf_cs)], hair_t]), L.ray_hits)
+    arm_cs = []
+    for nme in ("temple_l", "temple_r"):
+        if nme in parts:
+            arm_cs += L.part_faces(index, faces, parts, nme)[0]
+    arm_t = pos[L.tris(arm_cs)] if arm_cs else None
+
+    def shell_inner(v):
+        dsh = (v - CENTRE) / np.linalg.norm(v - CENTRE)
+        rs = first_hits(CENTRE, dsh[None], full_t, 0.4)[0]
+        return CENTRE + dsh * (rs - 0.008 - a.seat)
+
+    strap_parts, info = chinstrap.build(surf, L.ray_hits, arm_t, shell_inner, rim_height, seat=a.strap,
+                                       ear_pts=pos[sorted(ear)] if ear else None)
+    strap_faces = []
+    for nme, sp, sq, th in strap_parts:
+        doc.add(nme, sp, sq, parent=None, material="nylon_webbing" if nme == "chin_strap" else "polymer_black")
+        strap_faces += sq
+    json.dump({n: th for n, _, _, th in strap_parts}, open(a.out + ".thickness.json", "w"))
+    print("chin strap:", {k: round(v * 1000, 1) for k, v in info.items()}, "mm")
 
     # NVG shroud on the brow, a rail along each side just over the rim, the
     # counterweight on the back: each bent onto the shell, back face --seat over it

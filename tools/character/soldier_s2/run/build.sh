@@ -18,15 +18,17 @@ SMOOTH=0.09 sh ease.sh 03 coat
 python3 -I ../../tools/character/soldier_s2/kit.py coat_rim dressed.json steps/03_coat_rim.json
 sh run.sh steps/03_coat_rim.json
 sh fit.sh 03_coat_eased coat 0.09 body 0.012 trousers 0.006
+python3 -I ../../tools/character/soldier_s2/coat_tuck.py dressed.json steps/03_coat_tuck.json
+sh run.sh steps/03_coat_tuck.json
+sh fit.sh 03_coat_tucked coat 0.02 body 0.012 trousers 0.006
 python3 -I ../../tools/character/soldier_s2/kit.py gloves dressed.json steps/04_gloves.json
 sh run.sh steps/04_gloves.json
 python3 -I ../../tools/character/soldier_s2/glove_fit.py dressed.json steps/04_gloves_fit.json --offset 0.0042 --floor 0.0015 --passes 25 | tail -1
 sh run.sh steps/04_gloves_fit.json
 python3 -I ../../tools/character/layer_gaps.py dressed.json body gloves --min 0.0025 | head -1
 sh part.sh 05 hair body 0.0015
-sh helmet.sh
-sh fit.sh 06_helmet_b chin_strap 0.008 body 0.0015
-sh fit.sh 06_helmet_c chin_strap 0.008 body 0.0015
 sh eyewear.sh
+sh helmet.sh
+sh fit.sh 06_helmet_b chin_strap 0.008 body 0.0010
 sh replay_armour.sh
 sh finish_tail.sh

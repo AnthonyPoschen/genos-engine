@@ -3,7 +3,7 @@
 # later pushes move kit), then the body regions, ear_tuck and option effects, the budget,
 # the layer check and the contact gate. Run from genos-debug/s2.
 set -e
-sh fit.sh 17_strap chin_strap 0.006 body 0.0018
+sh fit.sh 17_strap chin_strap 0.006 body 0.0010
 python3 -I ../../tools/character/soldier_s2/kit.py hair_rim dressed.json steps/18_hair_rim.json
 sh run.sh steps/18_hair_rim.json
 sh fit.sh 18_hair hair 0.01 body 0.0015
@@ -11,7 +11,7 @@ python3 -I ../../tools/character/soldier_s2/contact.py dressed.json --only pouch
 sh run.sh steps/18_seat_fix.json
 # where a mount's edge or step pokes through a seated item, push only those item
 # vertices out (6 mm falloff; 15 mm lifted the pouches off again: contact 9 of 23)
-for pair in "armour pouch_side_l" "armour pouch_side_r" "armour back" "armour pouch_front_c" "armour pouch_front_l" "armour pouch_front_r" "belt pouch_dump 0.010" "trousers holster" "trousers strap_holster 0.004" "coat holster" "belt holster" "hair eyewear" "body hair"; do
+for pair in "armour pouch_side_l" "armour pouch_side_r" "armour back" "armour pouch_front_c" "armour pouch_front_l" "armour pouch_front_r" "belt pouch_dump 0.010" "armour pouch_dump" "trousers holster" "trousers strap_holster 0.004" "coat holster" "belt holster" "hair eyewear" "body hair"; do
   set -- $pair
   sh fit.sh "18_unpoke_$1_$2" "$2" "${3:-0.006}" "$1" 0.0003 | tail -1
 done
