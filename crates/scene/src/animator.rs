@@ -71,12 +71,53 @@ pub struct LayerDef {
 /// (degrees, 0 forward, rising to the left) and a speed. The two nearest
 /// angles at the two nearest speeds blend; every sample plays on one shared
 /// normalized phase, so clips that start at the same foot contact stay in step.
+///
+/// The phase moves so that the blended stride matches the speed: each sample's
+/// stride is its speed times its clip's length, and the phase rate is the
+/// speed divided by the weighted sum of the strides (a still sample has no
+/// stride). With no stride (standing), the phase moves by the samples' mean length.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DirectionalDef {
     pub angle: usize,
     pub speed: usize,
     /// Angle, speed, clip. A speed of 0 is one sample that plays at any angle.
     pub samples: Vec<(f32, f32, u16)>,
+    /// Other sample sets (a crouch, an aim stance), each blended over the ones
+    /// before it by its weight, on the same angle, speed and phase.
+    pub stances: Vec<StanceDef>,
+}
+
+/// A second set of directional samples (a crouch) blended over the base set
+/// by `weight`, reached over `blend_in` and `blend_out` seconds of sim time.
+/// A stance with no moving samples (only a still one) moves with the base
+/// set's moving samples: an aim stance changes how the character stands, not how it walks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StanceDef {
+    pub name: String,
+    pub weight: Weight,
+    pub blend_in: f32,
+    pub blend_out: f32,
+    pub samples: Vec<(f32, f32, u16)>,
+}
+
+/// A turn in place (plan stage 3): while the `speed` parameter is under
+/// `still` and the `angle` parameter (the body's yaw error, degrees, + to the
+/// left) is past `threshold`, the `left` or `right` clip plays once over the
+/// whole body. It starts from the base pose over `blend_in` seconds. When it
+/// ends, the animator gives the host `yaw` degrees (+ left) to turn the body by
+/// ([`Animator::take_turn`]); the clip ends in the stance turned by that much,
+/// so the pose does not jump when the host turns the body on the same tick.
+/// A speed at or over `still` stops the turn: it fades out over `blend_in` and gives no yaw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnDef {
+    pub angle: usize,
+    pub speed: usize,
+    pub threshold: f32,
+    pub still: f32,
+    pub left: u16,
+    pub right: u16,
+    pub yaw: f32,
+    pub blend_in: f32,
 }
 
 /// Two-bone IK after the layers (plan stage 5): the end of `chain` reaches
@@ -136,6 +177,8 @@ pub struct AnimatorDef {
     pub base: AnimGraph,
     /// Directional locomotion in place of the base graph.
     pub directional: Option<DirectionalDef>,
+    /// A turn in place over the base.
+    pub turn: Option<TurnDef>,
     pub layers: Vec<LayerDef>,
     pub ik: Vec<IkDef>,
     pub feet: Option<FeetDef>,
@@ -279,7 +322,8 @@ impl AnimatorDef {
             }
         };
         let look = doc.get("look").filter(|v| !v.is_null()).map(|l| look_from(l, &params).map_err(|e| format!("look: {e}"))).transpose()?;
-        Ok(AnimatorDef { params, defaults, ranges, base, directional, layers, ik, feet, look })
+        let turn = doc.get("turn").filter(|v| !v.is_null()).map(|t| turn_from(t, &params, clips).map_err(|e| format!("turn: {e}"))).transpose()?;
+        Ok(AnimatorDef { params, defaults, ranges, base, directional, turn, layers, ik, feet, look })
     }
 }
 
@@ -303,10 +347,19 @@ pub struct Animator {
     layers: Vec<LayerRun>,
     pose: Vec<JointTransform>,
     no_events: Vec<Option<crate::animation::FiredCue>>,
-    /// The directional blend's shared phase, 0 to 1, and its last samples.
+    /// The directional blend's shared phase, 0 to 1, and its last samples:
+    /// four (clip, weight) for the base set and four for each stance, and each sample's speed.
     phase: f32,
-    active: [(u16, f32); 4],
+    active: Vec<(u16, f32)>,
+    active_speed: Vec<f32>,
     walk: Vec<Vec<[f32; 10]>>,
+    /// Each stance's current weight.
+    stance_weight: Vec<f32>,
+    /// The turn in place: its clip, time and weight, the pose it samples, and the yaw the host has not taken.
+    turning: Option<(u16, f32)>,
+    turn_weight: f32,
+    turn_pose: Vec<[f32; 10]>,
+    turned: f32,
     /// The skeleton IK needs, the IK chains by slot, the sockets the host set
     /// (bone slot and offset from its rest head, in the rest frame), the last miss of each IK.
     skeleton: Option<crate::pose::Skeleton>,
@@ -368,6 +421,8 @@ impl Animator {
             layers.push(LayerRun { character: make(def.params.len()), weight: 0.0, mask, pose: vec![JointTransform::IDENTITY; joints.len()], scratch });
         }
         let look = def.look.as_ref().map_or_else(|| Ok(Vec::new()), |l| l.bones.iter().map(|(b, _, _)| joints.iter().position(|j| j == b).ok_or_else(|| format!("look: the skeleton has no bone {b}"))).collect::<Result<Vec<usize>, String>>())?;
+        // The base sample set and each stance's; none without directional locomotion.
+        let sets = def.directional.as_ref().map_or(0, |d| 1 + d.stances.len());
         Ok(Animator {
             params: def.defaults.clone(),
             base: make(def.params.len()),
@@ -375,8 +430,14 @@ impl Animator {
             pose: vec![JointTransform::IDENTITY; joints.len()],
             no_events: Vec::new(),
             phase: 0.0,
-            active: [(0, 0.0); 4],
-            walk: if def.directional.is_some() { vec![vec![[0.0; 10]; joints.len()]; 4] } else { Vec::new() },
+            active: vec![(0, 0.0); sets * 4],
+            active_speed: vec![0.0; sets * 4],
+            walk: vec![vec![[0.0; 10]; joints.len()]; sets * 4],
+            stance_weight: vec![0.0; sets.saturating_sub(1)],
+            turning: None,
+            turn_weight: 0.0,
+            turn_pose: if def.turn.is_some() { vec![[0.0; 10]; joints.len()] } else { Vec::new() },
+            turned: 0.0,
             skeleton: None,
             chains: def.ik.iter().map(|ik| {
                 let slot = |n: &str| joints.iter().position(|j| j == n);
@@ -428,12 +489,41 @@ impl Animator {
     pub fn tick(&mut self, source: &PoseSource<'_>, frame: AnimFrame) -> &[JointTransform] {
         let step = 1.0 / f32::from(u16::try_from(SIM_HZ).unwrap_or(60));
         if let Some(directional) = &self.def.directional {
-            self.active = directional_weights(directional, &self.params);
-            let duration: f32 = self.active.iter().map(|(c, w)| w * source.clips.get(usize::from(*c)).map_or(0.0, |c| c.duration)).sum();
-            if duration > 0.0 {
-                self.phase = (self.phase + step / duration).fract();
+            let angle = self.params.get(directional.angle).copied().unwrap_or(0.0);
+            let speed = self.params.get(directional.speed).copied().unwrap_or(0.0).max(0.0);
+            // Each stance's weight steps toward its target on the sim tick.
+            for (stance, weight) in directional.stances.iter().zip(self.stance_weight.iter_mut()) {
+                let target = match &stance.weight {
+                    Weight::Fixed(w) => *w,
+                    Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
+                };
+                let time = if target > *weight { stance.blend_in } else { stance.blend_out };
+                *weight = if time <= 0.0 { target } else if target > *weight { (*weight + step / time).min(target) } else { (*weight - step / time).max(target) };
             }
-            for ((clip, _), slot) in self.active.iter().zip(self.walk.iter_mut()) {
+            // The base set's share is what the stances over it leave; each stance's, its weight times what the later ones leave.
+            let sets = 1 + directional.stances.len();
+            for set in 0..sets {
+                let samples = if set == 0 { &directional.samples } else { &directional.stances[set - 1].samples };
+                let own = if set == 0 { 1.0 } else { self.stance_weight[set - 1] };
+                let left: f32 = self.stance_weight[set..].iter().map(|w| 1.0 - w).product();
+                for (k, (clip, weight, sample_speed)) in directional_weights(samples, angle, speed).into_iter().enumerate() {
+                    self.active[set * 4 + k] = (clip, weight * own * left);
+                    self.active_speed[set * 4 + k] = sample_speed;
+                }
+            }
+            let (mut total, mut duration, mut stride) = (0.0, 0.0, 0.0);
+            for ((clip, weight), sample_speed) in self.active.iter().zip(&self.active_speed) {
+                let length = source.clips.get(usize::from(*clip)).map_or(0.0, |c| c.duration);
+                total += weight;
+                duration += weight * length;
+                stride += weight * sample_speed * length;
+            }
+            let rate = if stride > 1e-5 && speed > 1e-4 { speed / stride } else if duration > 0.0 { total / duration } else { 0.0 };
+            self.phase = (self.phase + step * rate).fract();
+            for ((clip, weight), slot) in self.active.iter().zip(self.walk.iter_mut()) {
+                if *weight <= 0.0 {
+                    continue;
+                }
                 if let Some(clip) = source.clips.get(usize::from(*clip)) {
                     let n = slot.len().min(source.rest_t.len());
                     genos_load::sample_clip(clip, &source.rest_t[..n], &source.rest_r[..n], &source.rest_s[..n], self.phase * clip.duration, &mut slot[..n]);
@@ -445,6 +535,7 @@ impl Animator {
             tick(&self.def.base, source, &mut self.base, frame, None, &mut self.no_events);
             unpack(&self.base.pose, &mut self.pose);
         }
+        self.turn_in_place(source, step);
         for (index, run) in self.layers.iter_mut().enumerate() {
             let def = &self.def.layers[index];
             let target = match &def.weight {
@@ -488,6 +579,59 @@ impl Animator {
             }
         }
         &self.pose
+    }
+
+    /// Start, play or end the turn in place over the base pose.
+    fn turn_in_place(&mut self, source: &PoseSource<'_>, step: f32) {
+        let Some(def) = &self.def.turn else { return };
+        let error = self.params.get(def.angle).copied().unwrap_or(0.0);
+        let still = self.params.get(def.speed).copied().unwrap_or(0.0).abs() < def.still;
+        if self.turning.is_none() && self.turn_weight <= 0.0 && still && error.abs() > def.threshold {
+            self.turning = Some((if error > 0.0 { def.left } else { def.right }, 0.0));
+        }
+        let Some((clip_index, time)) = self.turning else { return };
+        let Some(clip) = source.clips.get(usize::from(clip_index)) else {
+            self.turning = None;
+            return;
+        };
+        let fade = if def.blend_in > 0.0 { step / def.blend_in } else { 1.0 };
+        if still {
+            if time + step >= clip.duration {
+                // The clip ends turned by the yaw: the host turns the body, and the base pose carries on.
+                self.turned += if clip_index == def.left { def.yaw } else { -def.yaw };
+                self.turning = None;
+                self.turn_weight = 0.0;
+                return;
+            }
+            self.turn_weight = (self.turn_weight + fade).min(1.0);
+        } else {
+            self.turn_weight = (self.turn_weight - fade).max(0.0);
+            if self.turn_weight <= 0.0 {
+                self.turning = None;
+                return;
+            }
+        }
+        let time = (time + step).min(clip.duration);
+        self.turning = Some((clip_index, time));
+        let n = self.turn_pose.len().min(source.rest_t.len());
+        genos_load::sample_clip(clip, &source.rest_t[..n], &source.rest_r[..n], &source.rest_s[..n], time, &mut self.turn_pose[..n]);
+        let w = self.turn_weight;
+        for (slot, v) in self.pose.iter_mut().zip(&self.turn_pose) {
+            let next = JointTransform::from_parts([v[0], v[1], v[2]], [v[3], v[4], v[5], v[6]], [v[7], v[8], v[9]]);
+            *slot = JointTransform { translation: slot.translation + (next.translation - slot.translation) * w, rotation: slot.rotation.slerp(next.rotation, w), scale: slot.scale + (next.scale - slot.scale) * w };
+        }
+    }
+
+    /// The yaw (degrees, + left) the turns in place finished since the last
+    /// call. The host turns the body by it and lowers its yaw error by it.
+    pub fn take_turn(&mut self) -> f32 {
+        std::mem::take(&mut self.turned)
+    }
+
+    /// The turn in place playing now: its clip and time.
+    #[must_use]
+    pub fn turning(&self) -> Option<(u16, f32)> {
+        self.turning
     }
 
     /// The skeleton IK works on (the one the pose's slots index).
@@ -537,7 +681,14 @@ impl Animator {
         };
         if weight > 0.0 {
             for (index, slot) in self.plants.iter_mut().enumerate() {
-                *slot = def.plant.get(index).map_or(1.0, |name| plant_value(&self.curves, &self.active, self.phase, self.def.directional.is_some(), source, name));
+                *slot = def.plant.get(index).map_or(1.0, |name| {
+                    let base = plant_value(&self.curves, &self.active, self.phase, self.def.directional.is_some(), source, name);
+                    // A turn in place follows its own clip's curve by its weight.
+                    match self.turning {
+                        Some((clip, time)) => base + (curve_at(&self.curves, clip, name, time).unwrap_or(1.0).clamp(0.0, 1.0) - base) * self.turn_weight,
+                        None => base,
+                    }
+                });
             }
             crate::ik::world(skeleton, &self.pose, &mut self.world);
             // The ground's rise under each ankle, against the flat ground the clip was made on.
@@ -616,8 +767,8 @@ impl Animator {
 
     /// The directional blend's phase (0 to 1) and its clips with their weights.
     #[must_use]
-    pub fn locomotion(&self) -> (f32, [(u16, f32); 4]) {
-        (self.phase, self.active)
+    pub fn locomotion(&self) -> (f32, &[(u16, f32)]) {
+        (self.phase, &self.active)
     }
 
     /// The pose of the last tick.
@@ -635,7 +786,11 @@ impl Animator {
     /// The base state's name, then each layer's.
     #[must_use]
     pub fn states(&self) -> Vec<(String, String)> {
-        let mut out = vec![("base".to_owned(), self.base.state_name(&self.def.base).to_owned())];
+        let base = match (self.turning, &self.def.turn) {
+            (Some((clip, _)), Some(turn)) => if clip == turn.left { "turn_left" } else { "turn_right" },
+            _ => self.base.state_name(&self.def.base),
+        };
+        let mut out = vec![("base".to_owned(), base.to_owned())];
         for (d, r) in self.def.layers.iter().zip(&self.layers) {
             out.push((d.name.clone(), r.character.state_name(&d.graph).to_owned()));
         }
@@ -727,6 +882,26 @@ fn directional_from(value: &Value, params: &[String], clips: &[String]) -> Resul
         let name = value.get(key).and_then(Value::as_str).ok_or_else(|| format!("needs {key}: a parameter"))?;
         params.iter().position(|p| p == name).ok_or_else(|| format!("unknown parameter {name}"))
     };
+    let samples = samples_from(value, clips)?;
+    let mut stances = Vec::new();
+    for s in value.get("stances").and_then(Value::as_array).map_or(&[][..], |l| l) {
+        let name = s.get("name").and_then(Value::as_str).ok_or("a stance needs a name")?.to_owned();
+        let mut own = samples_from(s, clips).map_err(|e| format!("stance {name}: {e}"))?;
+        if own.iter().all(|(_, speed, _)| *speed <= 1e-4) {
+            own.extend(samples.iter().copied().filter(|(_, speed, _)| *speed > 1e-4));
+        }
+        stances.push(StanceDef {
+            weight: weight_from(s.get("weight"), params, &format!("stance {name}"))?,
+            blend_in: finite(s.get("blend_in"), 0.0, "blend_in")?.max(0.0),
+            blend_out: finite(s.get("blend_out"), 0.0, "blend_out")?.max(0.0),
+            samples: own,
+            name,
+        });
+    }
+    Ok(DirectionalDef { angle: param("angle")?, speed: param("speed")?, samples, stances })
+}
+
+fn samples_from(value: &Value, clips: &[String]) -> Result<Vec<(f32, f32, u16)>, String> {
     let mut samples = Vec::new();
     for row in value.get("samples").and_then(Value::as_array).ok_or("needs samples: [angle, speed, clip] rows")? {
         let row = row.as_array().filter(|r| r.len() == 3).ok_or("a sample is [angle, speed, clip]")?;
@@ -737,7 +912,28 @@ fn directional_from(value: &Value, params: &[String], clips: &[String]) -> Resul
     if samples.is_empty() {
         return Err("needs at least one sample".into());
     }
-    Ok(DirectionalDef { angle: param("angle")?, speed: param("speed")?, samples })
+    Ok(samples)
+}
+
+fn turn_from(value: &Value, params: &[String], clips: &[String]) -> Result<TurnDef, String> {
+    let param = |key: &str| -> Result<usize, String> {
+        let name = value.get(key).and_then(Value::as_str).ok_or_else(|| format!("needs {key}: a parameter"))?;
+        params.iter().position(|p| p == name).ok_or_else(|| format!("unknown parameter {name}"))
+    };
+    let clip = |key: &str| -> Result<u16, String> {
+        let name = value.get(key).and_then(Value::as_str).ok_or_else(|| format!("needs {key}: a clip"))?;
+        clips.iter().position(|c| c == name).and_then(|i| u16::try_from(i).ok()).ok_or_else(|| format!("unknown clip {name}"))
+    };
+    Ok(TurnDef {
+        angle: param("angle")?,
+        speed: param("speed")?,
+        threshold: finite(value.get("threshold"), 70.0, "threshold")?.abs(),
+        still: finite(value.get("still"), 0.1, "still")?.max(0.0),
+        left: clip("left")?,
+        right: clip("right")?,
+        yaw: finite(value.get("yaw"), 90.0, "yaw")?,
+        blend_in: finite(value.get("blend_in"), 0.1, "blend_in")?.max(0.0),
+    })
 }
 
 /// Degrees from `a` to `b` the short way, -180 to 180.
@@ -754,13 +950,12 @@ fn arc(a: f32, b: f32) -> f32 {
 /// their speeds; a direction with fewer gaits repeats its fastest. Then the two
 /// gaits around `speed` blend. A speed-0 sample is the gait below the walk and
 /// plays at any angle.
-fn directional_weights(def: &DirectionalDef, params: &[f32]) -> [(u16, f32); 4] {
-    let angle = params.get(def.angle).copied().unwrap_or(0.0);
-    let speed = params.get(def.speed).copied().unwrap_or(0.0).max(0.0);
-    let still = def.samples.iter().find(|(_, s, _)| *s <= 1e-4).map(|(_, _, c)| *c);
+/// Each of the four is (clip, weight, the sample's own speed).
+fn directional_weights(samples: &[(f32, f32, u16)], angle: f32, speed: f32) -> [(u16, f32, f32); 4] {
+    let still = samples.iter().find(|(_, s, _)| *s <= 1e-4).map(|(_, _, c)| *c);
     let mut before: Option<(f32, f32)> = None;
     let mut after: Option<(f32, f32)> = None;
-    for (a, s, _) in &def.samples {
+    for (a, s, _) in samples {
         if *s <= 1e-4 {
             continue;
         }
@@ -776,13 +971,13 @@ fn directional_weights(def: &DirectionalDef, params: &[f32]) -> [(u16, f32); 4] 
     let sides: [(f32, f32); 2] = match (before, after) {
         (Some((db, ab)), Some((da, aa))) if da - db > 1e-4 => [(ab, da / (da - db)), (aa, -db / (da - db))],
         (Some((_, a)), _) | (None, Some((_, a))) => [(a, 1.0), (a, 0.0)],
-        (None, None) => return [(still.unwrap_or(0), 1.0), (0, 0.0), (0, 0.0), (0, 0.0)],
+        (None, None) => return [(still.unwrap_or(0), 1.0, 0.0), (0, 0.0, 0.0), (0, 0.0, 0.0), (0, 0.0, 0.0)],
     };
     // A direction's gaits in speed order.
     let gaits = |at: f32| -> ([(f32, u16); 8], usize) {
         let mut list = [(0.0, 0_u16); 8];
         let mut count = 0;
-        for (a, s, c) in &def.samples {
+        for (a, s, c) in samples {
             if *s > 1e-4 && arc(at, *a).abs() < 1e-4 && count < list.len() {
                 list[count] = (*s, *c);
                 count += 1;
@@ -795,16 +990,16 @@ fn directional_weights(def: &DirectionalDef, params: &[f32]) -> [(u16, f32); 4] 
     let (second, second_count) = gaits(sides[1].0);
     let rungs = first_count.max(second_count);
     let offset = usize::from(still.is_some());
-    // Gait `i` (0 is the still sample when there is one): its speed and its two clips.
-    let gait = |i: usize| -> (f32, u16, u16) {
+    // Gait `i` (0 is the still sample when there is one): its speed and its two clips with their own speeds.
+    let gait = |i: usize| -> (f32, (u16, f32), (u16, f32)) {
         if i < offset {
             let c = still.unwrap_or(0);
-            return (0.0, c, c);
+            return (0.0, (c, 0.0), (c, 0.0));
         }
         let k = i - offset;
         let x = first[k.min(first_count.saturating_sub(1))];
         let y = second[k.min(second_count.saturating_sub(1))];
-        (x.0 * sides[0].1 + y.0 * sides[1].1, x.1, y.1)
+        (x.0 * sides[0].1 + y.0 * sides[1].1, (x.1, x.0), (y.1, y.0))
     };
     let count = rungs + offset;
     let mut hi = count.saturating_sub(1);
@@ -817,14 +1012,14 @@ fn directional_weights(def: &DirectionalDef, params: &[f32]) -> [(u16, f32); 4] 
     let lo = if hi > 0 && gait(hi).0 > speed { hi - 1 } else { hi };
     let (low, high) = (gait(lo), gait(hi));
     let t = if high.0 - low.0 > 1e-4 { ((speed - low.0) / (high.0 - low.0)).clamp(0.0, 1.0) } else { 0.0 };
-    let share = |g: (f32, u16, u16), w: f32| -> [(u16, f32); 2] { if g.1 == g.2 { [(g.1, w), (g.2, 0.0)] } else { [(g.1, sides[0].1 * w), (g.2, sides[1].1 * w)] } };
+    let share = |g: (f32, (u16, f32), (u16, f32)), w: f32| -> [(u16, f32, f32); 2] { if g.1 .0 == g.2 .0 { [(g.1 .0, w, g.1 .1), (g.2 .0, 0.0, g.2 .1)] } else { [(g.1 .0, sides[0].1 * w, g.1 .1), (g.2 .0, sides[1].1 * w, g.2 .1)] } };
     let low = share(low, 1.0 - t);
     let high = share(high, t);
     [low[0], low[1], high[0], high[1]]
 }
 
 /// Blend the sampled poses by their weights: a running slerp, so the weights need not sum to one.
-fn blend_weighted(active: &[(u16, f32); 4], poses: &[Vec<[f32; 10]>], out: &mut [JointTransform]) {
+fn blend_weighted(active: &[(u16, f32)], poses: &[Vec<[f32; 10]>], out: &mut [JointTransform]) {
     let mut total = 0.0;
     for ((_, w), pose) in active.iter().zip(poses) {
         if *w <= 0.0 {
@@ -863,7 +1058,7 @@ fn curve_at(curves: &[Curve], clip: u16, name: &str, time: f32) -> Option<f32> {
 /// A leg's plant share now: the directional samples' curves at the shared phase,
 /// by their weights. A sample with no such curve, and a base that is not
 /// directional, count as planted.
-fn plant_value(curves: &[Curve], active: &[(u16, f32); 4], phase: f32, directional: bool, source: &PoseSource<'_>, name: &str) -> f32 {
+fn plant_value(curves: &[Curve], active: &[(u16, f32)], phase: f32, directional: bool, source: &PoseSource<'_>, name: &str) -> f32 {
     if !directional {
         return 1.0;
     }
