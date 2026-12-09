@@ -630,20 +630,32 @@ UPPER = ("spine", "chest", "neck", "head", "clavicle_l", "clavicle_r", "upper_ar
 AIM_SOURCE = "assets/test/anims/test_humanoid_locomotion.clips"
 
 
-def aim_idle_clip(b):
+# The rifle stance's hip turn (degrees, - is to the right): TC 3-22.9 blades the
+# feet and hips toward the support side, so the hips take most of the aim's
+# turn and the waist (between the belt and the rigid plate carrier) little.
+# The pistol's isosceles stance is square.
+AIM_STANCE_YAW = -32.0
+PISTOL_STANCE_YAW = -4.0
+
+
+def aim_idle_clip(b, name="aim_idle", stance_yaw=AIM_STANCE_YAW, **legs):
     """aim_idle: the rifle-ready stance every upper-body layer starts and ends at.
 
     The upper body (spine to hands and the weapon) is the test aim pose, which the
     aim offset, fire and reload clips are made against; its root pitch and pelvis
-    turn become the pelvis's world turn here. The legs are new: a bladed stance,
-    the left foot 20 cm ahead, knees bent, both feet planted, a slow weight shift."""
+    pitch become the pelvis's world turn here, turned to `stance_yaw`. The legs
+    are new: a bladed stance (the feet turn with the hips), the left foot 20 cm
+    ahead, knees bent, both feet planted, a slow weight shift. `legs` replaces
+    IDLES["aim_idle"] values (the pistol's square stance)."""
     src = next(c for c in json.load(open(AIM_SOURCE))["clips"] if c["name"] == "aim_idle")
     first = {t["bone"]: t["keys"][0]["rotation"] for t in src["tracks"]}
-    g = dict(IDLES["aim_idle"])
-    g["pelvis_turn"] = euler_matrix(first["root"]) @ euler_matrix(first["pelvis"])
+    g = dict(IDLES["aim_idle"], **legs)
+    turn = euler_matrix(first["root"]) @ euler_matrix(first["pelvis"])
+    src_yaw = float(np.degrees(np.arctan2(turn[0, 2], turn[2, 2])))
+    g["pelvis_turn"] = ry(stance_yaw - src_yaw) @ turn
     g["T"] = src["duration"]
     psi0 = float(np.degrees(np.arctan2(g["pelvis_turn"][0, 2], g["pelvis_turn"][2, 2])))
-    clip, st = b.clip("aim_idle", None, 0, psi0, idle=g)
+    clip, st = b.clip(name, None, 0, psi0, idle=g)
     keep = [t for t in clip["tracks"] if t["bone"] not in UPPER]
     clip["tracks"] = keep + [t for t in src["tracks"] if t["bone"] in UPPER]
     return clip, st
@@ -684,6 +696,7 @@ def main():
     add(loco, "idle", None, 0, 0, idle=IDLES["idle"])
     add(loco, "crouch_idle", None, 0, 0, idle=IDLES["crouch_idle"])
     add_made(loco, "aim_idle", aim_idle_clip(b))
+    add_made(loco, "aim_idle_square", aim_idle_clip(b, "aim_idle_square", PISTOL_STANCE_YAW, stagger=0.04, toe_out=10, width=0.13))
     add_made(loco, "turn_l_90", turn_clip(b, "turn_l_90", 90.0, IDLES["idle"]))
     add_made(loco, "turn_r_90", turn_clip(b, "turn_r_90", -90.0, IDLES["idle"]))
     for gait in ("walk", "run", "crouch_walk"):

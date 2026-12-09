@@ -341,13 +341,35 @@
      {
       "name": "carry",
       "clip": "carry"
+     },
+     {
+      "name": "carry_crouch",
+      "clip": "carry_crouch"
      }
     ],
     "transitions": [
      {
       "from": "regrip",
+      "to": "carry_crouch",
+      "after": 0.45,
+      "when": "crouch >= 0.5"
+     },
+     {
+      "from": "regrip",
       "to": "carry",
       "after": 0.45
+     },
+     {
+      "from": "carry",
+      "to": "carry_crouch",
+      "when": "crouch >= 0.5",
+      "duration": 0.6
+     },
+     {
+      "from": "carry_crouch",
+      "to": "carry",
+      "when": "crouch < 0.5",
+      "duration": 0.6
      }
     ]
    },

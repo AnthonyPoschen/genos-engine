@@ -416,8 +416,14 @@ pub(crate) mod tests {
         assert!(moved > 0.05, "the off hand goes to the pistol's foregrip, {moved} m from the rifle's");
         let tip = |pose: &SnapshotPose| pose.bones.iter().find(|b| b.name == "ring_3_r").and_then(|b| b.tail).expect("ring fingertip");
         assert!(gap(tip(&rifle), tip(&pistol)) > 0.002, "the right hand takes the pistol grip: {} m", gap(tip(&rifle), tip(&pistol)));
+        // Aiming, each weapon has its own stance (the rifle's bladed, the
+        // pistol's square); carrying, the legs do not change with the weapon.
+        let carry = [("speed", 1.4), ("aiming", 0.0), ("hold", 1.0), ("grip", 1.0)];
+        let (pistol_carry, _) = posed(name, &carry, 1.1);
+        view_wear(name, "weapon", "test_rifle").expect("wear the rifle");
+        let (rifle_carry, _) = posed(name, &carry, 1.1);
         for bone in ["thigh_l", "shin_r", "spine"] {
-            assert_eq!(head(&rifle, bone), head(&pistol, bone), "{bone} does not change with the weapon");
+            assert_eq!(head(&rifle_carry, bone), head(&pistol_carry, bone), "{bone} does not change with the weapon");
         }
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
     }
