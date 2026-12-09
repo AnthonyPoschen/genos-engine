@@ -13,7 +13,7 @@
 #                    fit_skeleton.py printed for the committed skeleton)
 set -e
 OUT=genos-debug/soldier/s3a/mannequin
-SOCKET=" -0.609879,0.940393,0.131238,27.802,31.213,-3.75"
+SOCKET=" -0.609728,0.940439,0.131846,27.458,31.422,-3.877"
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--out) OUT="$2"; shift 2 ;;
