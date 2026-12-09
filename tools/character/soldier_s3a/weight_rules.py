@@ -27,6 +27,11 @@ Rules (skills/humanoid/RIG.md, "Weights"):
   spine, pelvis, neck) in proportion, or to chest. Plain heat gave the upper
   arm and the clavicle weight down to the waist (y = 1.10), and a shoulder
   raise pulled the flanks up into wings.
+- leg on the torso: a torso vertex keeps the thigh's weight only up to
+  LEG_REACH (10 cm) above the hip joint, fading out (smoothstep); the freed
+  weight goes to the spine bones as above. Heat gave the belly 50 % thigh at
+  the belt line (y = 1.04), and a hip flexion of 90 degrees pushed the skin
+  and the trousers 4 to 5 cm through the belt (S3b).
 - toes: part of each foot vertex's foot_<s> weight moves to toes_<s> by how
   far forward of the ball it is (none 2.5 cm behind the toe bone's head, all
   2.5 cm in front, smoothstep between).
@@ -39,6 +44,7 @@ from collections import defaultdict
 FINGERS = ["thumb", "index", "middle", "ring", "pinky"]
 TOE_BLEND = 0.025
 ARM_REACH = 0.10  # the arm and the clavicle blend into the torso over this distance
+LEG_REACH = 0.10  # the thigh blends into the torso over this height above the hip joint
 SKULL_BLEND = 0.03  # the neck fades out of the head part over this height above C1 (the ear canal)
 ARM_CHAIN = ("upper", "forearm", "hand", "thumb", "index", "middle", "ring", "pinky")
 
@@ -81,6 +87,7 @@ def main():
     torso = parts["body"] - limbs - parts["head"] - eyes
     arm_root = {s: [pos[i] for i in sorted(parts[f"arm_{s}"])[:24]] for s in "lr"}
     armpit_y = {s: min(p[1] for p in arm_root[s]) for s in "lr"}
+    hip_y = bones["thigh_l"]["position"][1]
 
     out = []
     changed = 0
@@ -113,6 +120,14 @@ def main():
                         elif b == f"clavicle_{s}":
                             freed += new[b] * (1 - keep_clav)
                             new[b] *= keep_clav
+                    # The leg off the waist: thigh weight fades out from the hip
+                    # joint up over LEG_REACH; the freed weight goes to the spine bones.
+                    keep_leg = 1 - smoothstep(hip_y, hip_y + LEG_REACH, pos[vid][1])
+                    if f"thigh_{s}" in new and keep_leg < 1:
+                        freed += new[f"thigh_{s}"] * (1 - keep_leg)
+                        new[f"thigh_{s}"] *= keep_leg
+                        if new[f"thigh_{s}"] <= 1e-9:
+                            del new[f"thigh_{s}"]
                     if freed > 0:
                         spine = {b: x for b, x in new.items() if b in ("chest", "spine", "pelvis", "neck")}
                         total = sum(spine.values())
