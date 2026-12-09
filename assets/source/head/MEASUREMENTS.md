@@ -67,6 +67,21 @@ All sizes are in mm, angles in degrees, for an adult man of 1.78 m.
 | Fork ridges | 1 or more | top directions that cross three ridges: the antihelix's inferior and superior crura, then the helix |
 | Concha depth | 7 to 20 | the highest ridge over the concha floor |
 
+`tools/character/head_template/ear_gate.py` scores the ear against the traced side view (`ear_lateral.csv`) and the lower lid against the eyeball:
+
+| Check | Gate | 2026-12-09 ring ear | v2 ear |
+|---|---|---|---|
+| Outline IoU (same length, best breadth) | 0.90 or more | 0.87 | 0.97 |
+| Outline mean distance | 1.2 mm or less | 1.61 | 0.36 |
+| Incisura anterior under the tragus and crus root (the concha opens to the front) | 1.5 mm or more | -1.08 | 2.94 |
+| Antitragus over the cavum | 3 mm or more | 0.81 | 12.9 |
+| Cranioconchal angle (the concha's back wall off the skull, cavum section) | 65 to 115 deg | 42.2 | 93.6 |
+| Scaphoconchal turn (the scapha turns back from the wall) | 35 deg or more | -4.4 | 51.9 |
+| Lid skin over the eyeball (no ball through the lower lid) | 0.05 mm or more | -0.77 | 0.13 |
+| Lower lid margin gap over the eyeball | 0.5 mm or less | 0.43 | 0.44 |
+
+The other checks (helix rim over the top and back, no rim on the lobe, scapha groove, antihelix and both crura, fossa, helix crus between cymba and cavum, concha depth and floor, tragus, intertragic notch) pass on both: concentric rings put a ridge everywhere, so those checks are guards, not the calibration.
+
 ## Outlines against the primary photographs
 
 | Measure | Gate | How |
