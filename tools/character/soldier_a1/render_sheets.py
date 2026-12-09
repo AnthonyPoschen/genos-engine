@@ -11,6 +11,8 @@ CLIPS     clip sets (default assets/anims/humanoid_locomotion.clips and
 --tag     a name for this round, so a new round never reuses a file name (default r1)
 --frames  frames per cycle (default 8)
 --only    comma-separated clip names (default every clip)
+--group   put the clips on one sheet of this name, in --only order (default:
+          one sheet per gait)
 --mesh-do the mesh_do binary (default target/release/examples/mesh_do)
 
 Each row is one clip, seen from the side of its movement (the camera looks
@@ -40,12 +42,13 @@ def main():
     ap.add_argument("--tag", default="r1")
     ap.add_argument("--frames", type=int, default=8)
     ap.add_argument("--only", default="")
+    ap.add_argument("--group", default="")
     ap.add_argument("--mesh-do", default="target/release/examples/mesh_do")
     args = ap.parse_args()
     clips = [c for p in args.clips for c in json.load(open(p))["clips"]]
     if args.only:
         keep = args.only.split(",")
-        clips = [c for c in clips if c["name"] in keep]
+        clips = sorted((c for c in clips if c["name"] in keep), key=lambda c: keep.index(c["name"]))
     frames_dir = os.path.join(args.out, f"frames_{args.tag}")
     os.makedirs(frames_dir, exist_ok=True)
     work = os.path.join(args.out, "work.gmesh")
@@ -71,10 +74,10 @@ def main():
     # sheets: rows of frames, cropped to the figure's middle, at most 768 px wide
     cell_w = min(SIZE, 768 // args.frames)
     left = (SIZE - cell_w) // 2
-    rows_per_sheet = 8
+    rows_per_sheet = 8 if not args.group else len(clips)
     groups = {}
     for c in clips:
-        g = c["name"].rsplit("_", 1)[0] if c["name"].split("_")[-1] in ("f", "fl", "l", "bl", "b", "br", "r", "fr") else "single"
+        g = args.group or (c["name"].rsplit("_", 1)[0] if c["name"].split("_")[-1] in ("f", "fl", "l", "bl", "b", "br", "r", "fr") else "single")
         groups.setdefault(g, []).append(c)
     out = []
     for g, cs in groups.items():

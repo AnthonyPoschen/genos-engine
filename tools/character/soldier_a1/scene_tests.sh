@@ -3,8 +3,10 @@
 # (genos-scene-program: mesh_snapshot, held, rig_bridge) with the A1
 # locomotion clip sets in place of the test ones, on a test mannequin built on
 # assets/rigs/humanoid.skeleton. The test locomotion and directional clip
-# sets are swapped for the run (the locomotion one keeps the test aim_idle,
-# which the aim tests read) and put back after it, also on an interrupt.
+# sets are swapped for the run (the locomotion one keeps the test aim_idle
+# when the A1 set has none) and put back after it, also on an interrupt.
+# The test animator's directional samples take each clip's own speed (the
+# length of its velocity), so a slower side-step blends at its speed.
 #
 # Usage (from the repository root):
 #   tools/character/soldier_a1/scene_tests.sh [--out DIR] [--clips DIR] [--weapon-socket x,y,z,rx,ry,rz] [-- TEST FILTERS]
@@ -25,7 +27,7 @@ while [ $# -gt 0 ]; do
 	--clips) CLIPS="$2"; shift 2 ;;
 	--weapon-socket) SOCKET=" $2"; shift 2 ;;
 	--) shift; break ;;
-	-h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+	-h|--help) sed -n '2,21p' "$0"; exit 0 ;;
 	*) echo "unknown argument $1" >&2; exit 2 ;;
 	esac
 done
@@ -33,13 +35,14 @@ done
 FIX=assets/test
 mkdir -p "$OUT"
 cargo build --release -p genos-meshkernel --example test_fixtures
-for f in meshes/test_mannequin.json anims/test_humanoid_locomotion.clips anims/test_humanoid_directional.clips; do
+for f in meshes/test_mannequin.json anims/test_humanoid_locomotion.clips anims/test_humanoid_directional.clips anims/test_humanoid.anim; do
 	cp "$FIX/$f" "$OUT/backup_$(basename "$f")"
 done
 restore() {
 	cp "$OUT/backup_test_mannequin.json" "$FIX/meshes/test_mannequin.json"
 	cp "$OUT/backup_test_humanoid_locomotion.clips" "$FIX/anims/test_humanoid_locomotion.clips"
 	cp "$OUT/backup_test_humanoid_directional.clips" "$FIX/anims/test_humanoid_directional.clips"
+	cp "$OUT/backup_test_humanoid.anim" "$FIX/anims/test_humanoid.anim"
 	# The work files hold document keys, which genos-assets check reports.
 	rm -rf "$OUT"
 }
@@ -54,6 +57,12 @@ loco["clips"] += [c for c in old["clips"] if c["name"] not in names and c["name"
 json.dump(loco, open(f"{fix}/test_humanoid_locomotion.clips", "w"), separators=(",", ":"))
 direc = json.load(open(f"{src}/humanoid_directional.clips"))
 json.dump(direc, open(f"{fix}/test_humanoid_directional.clips", "w"), separators=(",", ":"))
+speed = {c["name"]: sum(x * x for x in c["velocity"]) ** 0.5 for c in loco["clips"] + direc["clips"] if c.get("velocity")}
+anim = json.load(open(f"{fix}/test_humanoid.anim"))
+for row in anim["base"]["directional"]["samples"]:
+    if row[2] in speed:
+        row[1] = round(speed[row[2]], 4)
+json.dump(anim, open(f"{fix}/test_humanoid.anim", "w"), indent=1)
 EOF
 target/release/examples/test_fixtures --out "$OUT" --skeleton assets/rigs/humanoid.skeleton --weapon-socket "$SOCKET"
 cp "$OUT/test_mannequin.json" "$FIX/meshes/test_mannequin.json"
