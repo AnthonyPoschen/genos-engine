@@ -317,6 +317,27 @@ fn sight(b: &Bound, frames: &[(Quat, Vec3)], aim: Vec3) -> (f32, f32) {
     (off.length(), bore.dot(aim).clamp(-1.0, 1.0).acos().to_degrees())
 }
 
+/// The aim's posture (degrees), as `tools/character/soldier_a3/body.py`
+/// `posture`: the neck's forward bend from the chest, the right clavicle's
+/// forward and upward turn in the chest's frame, and the chest's forward bend
+/// from the pelvis.
+fn posture(b: &Bound, frames: &[(Quat, Vec3)]) -> [f32; 4] {
+    let rest = b.frames(&b.rest.0.iter().zip(&b.rest.1).zip(&b.rest.2).map(|((t, r), s)| JointTransform::from_parts(*t, *r, *s)).collect::<Vec<_>>());
+    let head = |bone: &str| (frames[b.slot(bone)].1, rest[b.slot(bone)].1);
+    let chest = frames[b.slot("chest")].0;
+    let inv = Quat::new(-chest.x, -chest.y, -chest.z, chest.w);
+    let turn = |d: Vec3, d0: Vec3, a: fn(Vec3) -> f32, f: fn(Vec3) -> f32| (a(d).atan2(f(d)) - a(d0).atan2(f(d0))).to_degrees();
+    let ((n, n0), (h, h0)) = (head("neck"), head("head"));
+    let neck = turn(inv.rotate(h - n), h0 - n0, |v| v.z, |v| v.y);
+    let ((c, c0), (u, u0)) = (head("clavicle_r"), head("upper_arm_r"));
+    let (d, d0) = (inv.rotate(u - c), u0 - c0);
+    let forward = turn(d, d0, |v| v.z, |v| -v.x);
+    let up = turn(d, d0, |v| v.y, |v| -v.x);
+    let pelvis = frames[b.slot("pelvis")].0;
+    let rel = Quat::new(-pelvis.x, -pelvis.y, -pelvis.z, pelvis.w).rotate(chest.rotate(Vec3::new(0.0, 1.0, 0.0)));
+    [neck, forward, up, rel.z.atan2(rel.y).to_degrees()]
+}
+
 fn ramp(tick: u32, ticks: u32, from: f32, to: f32) -> f32 {
     let t = tick.min(ticks).to_string().parse::<f32>().unwrap_or(0.0) / ticks.max(1).to_string().parse::<f32>().unwrap_or(1.0);
     from + (to - from) * t
@@ -433,6 +454,26 @@ fn a_production_animator_meets_the_a2_gates() {
         println!("GATE sight {label}: eye at most {:.2} cm from the sight line, bore at most {bore:.2} deg from the aim", eye * 100.0);
         if eye > 0.01 || bore > 2.0 {
             fails.push(format!("sight {label}: eye {:.2} cm, bore {bore:.2} deg", eye * 100.0));
+        }
+    }
+    // Posture, aiming still (TC 3-22.9 figure 6-7): the head nearly upright, no
+    // shoulder shrug, the low row bends the hips, not the chest.
+    for (yaw, pitch) in GRID {
+        let mut animator = b.animator.clone();
+        set(&mut animator, &[("aiming", 1.0), ("aim_yaw", yaw), ("aim_pitch", pitch)]);
+        let mut frames = Vec::new();
+        for tick in 0..90 {
+            animator.set_frame_dt(1.0 / 60.0);
+            frames = b.frames(animator.tick(&b.source(), AnimFrame { tick, distance_m: 1.0 }));
+        }
+        let p = posture(&b, &frames);
+        let label = format!("yaw {yaw:.0} pitch {pitch:.0}");
+        println!("GATE posture {label}: neck {:.1} deg forward, right clavicle {:+.1} forward {:+.1} up, chest {:.1} forward of the pelvis", p[0], p[1], p[2], p[3]);
+        if p[3] > 36.0 {
+            fails.push(format!("posture {label}: chest {:.1} deg forward of the pelvis (at most 36)", p[3]));
+        }
+        if yaw == 0.0 && pitch == 0.0 && (p[0] > 21.0 || p[1].abs() > 13.0 || p[2] > 11.0) {
+            fails.push(format!("posture {label}: neck {:.1} (at most 21), clavicle {:+.1} (at most 13 either way) {:+.1} up (at most 11)", p[0], p[1], p[2]));
         }
     }
     // Reload: the left wrist reaches the magazine pouch.
