@@ -511,7 +511,7 @@ fn a_bone_corrective_recorded_from_a_checkpoint_moves_only_the_bent_pose() {
     let _ = mesh.add_bone("hip", None, [0.0, -1.0, 0.0], Some([0.0, 0.0, 0.0]));
     let _ = mesh.add_bone("spine", Some("hip"), [0.0, 0.0, 0.0], Some([0.0, 1.0, 0.0]));
     let _ = mesh.auto_weights(&[], 2);
-    let keys = vec![Key { time: 0.0, rotation: [0.0, 0.0, 0.0] }, Key { time: 1.0, rotation: [0.0, 0.0, 90.0] }];
+    let keys = vec![Key { time: 0.0, rotation: [0.0, 0.0, 0.0], offset: [0.0; 3] }, Key { time: 1.0, rotation: [0.0, 0.0, 90.0], offset: [0.0; 3] }];
     let _ = mesh.set_clip("bend", 1.0, vec![Track { bone: "spine".into(), keys }]);
     let target = *mesh.model.vertices.keys().next().unwrap_or(&1);
     let rest_before = mesh.model.vertices[&target];
