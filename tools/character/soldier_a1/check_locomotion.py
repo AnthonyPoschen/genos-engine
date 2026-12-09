@@ -25,8 +25,10 @@ Euler angle between keys, `offset` linear) at 240 samples a second:
           (stride length x cadence = speed)
   seam    the last pose equals the first (bone heads within 1 mm) and the
           velocity across the loop changes no more than at a key inside it
-  phase   every cycle of a gait has the same length; foot_l_down is 0 and
-          foot_r_down half a cycle, each within 3 % of the foot's real contact
+  phase   in normalized time (a share of the cycle) foot_l_down is 0 and
+          foot_r_down 0.5 in every moving clip, so clips of different lengths
+          (a quick side-step) stay in step on the animator's one phase; each
+          marker within 3 % of the foot's real contact
   limits  knee 0 to 150 and at least 3 deg while planted; hip flexion -30 to 125,
           abduction -30 to 45, turn +-45; ankle -55 to 45 (the weight-bearing lunge norm); toes -30 to 65;
           pelvis-to-chest twist 50, bend 30; elbow 0 to 150; arm up to 120
@@ -249,7 +251,7 @@ def check_clip(sk, clip, gait_of):
             e = min(abs((g - want[s] + T / 2) % T - T / 2) / T for g in got)
             errs.append(f"{e * 100:.1f} %")
             ok = ok and e <= 0.03
-        res["phase"] = (ok, f"markers {mk or 'none'}; contact vs marker {', '.join(errs)}; gait {gait_of(clip)} cycle {T} s")
+        res["phase"] = (ok, f"markers {mk or 'none'}; contact vs marker {', '.join(errs)}; normalized {mk.get('foot_l_down', [0])[0] / T:.2f}, {mk.get('foot_r_down', [0])[0] / T:.2f}; cycle {T} s")
     # limits
     worst = limits(sk, clip, plants)
     bad = [f"{k} {v[0]:.0f} ({v[1]}..{v[2]})" for k, v in worst.items() if v[3] > 0]
@@ -348,17 +350,11 @@ def main():
     idle = next((c for c in given if c["name"] == "idle"), None)
     clips = [naive(sk), naive(sk, open_loop=True), naive(sk, crossed=True), naive(sk, snap=True)] + ([naive_turn(idle)] if idle else []) if args.calibrate else given
     gait_of = lambda c: c["name"].rsplit("_", 1)[0] if c["name"].split("_")[-1] in ("f", "fl", "l", "bl", "b", "br", "r", "fr") else c["name"]  # noqa: E731
-    lengths = {}
-    for c in clips:
-        if c.get("velocity"):
-            lengths.setdefault(gait_of(c), set()).add(c["duration"])
     report, failed, passed_naive = {}, 0, []
     for c in clips:
         res = check_clip(sk, c, gait_of)
         if c["name"].startswith("turn_"):
             res["turn"] = turn_gate(sk, c, idle) if idle else (False, "no idle clip to compare with")
-        if c.get("velocity") and len(lengths[gait_of(c)]) > 1:
-            res["phase"] = (False, f"gait {gait_of(c)} has cycle lengths {sorted(lengths[gait_of(c)])}")
         report[c["name"]] = {k: {"pass": bool(v[0]), "detail": v[1]} for k, v in res.items()}
         for gate, (ok, detail) in res.items():
             print(f"{c['name']:16s} {gate:7s} {'PASS' if ok else 'FAIL'}  {detail}")

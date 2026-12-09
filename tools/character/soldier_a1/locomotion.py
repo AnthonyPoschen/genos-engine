@@ -43,9 +43,9 @@ WEAPON_GRIP = (64.35, -7.69, -60.74)
 GAITS = {
     "walk": dict(v=1.4, T=1.0, duty=0.62, n=32, prog=3, window=(0.03, 0.9), reach_from=0.8, hs=16, s1=0.14, s2=0.50, to=48, lift=0.05, skew=(1.2, 1.6), cap=0.0, flex=10,
                  yaw=5, list=4, tilt=3, sway=0.022, lean=3, arm=20, elbow=18, elbow_swing=14, arm_out=9, width=0.085),
-    "run": dict(v=3.8, T=0.70, duty=0.32, prog=3, ext=20, rate=90, window=(0.0, 0.98), reach_from=0.8, kick=True, prof=(1.0, 0.5), backward_swing=dict(prof=(0.5, 0.5)), n=28, hs=6, s1=0.10, s2=0.36, to=50, lift=0.16, skew=(1.1, 1.2), cap=0.0, flex=25,
+    "run": dict(v=3.8, T=0.70, duty=0.32, prog=3, ext=20, rate=90, window=(0.0, 0.98), reach_from=0.8, kick=True, prof=(1.0, 0.5), backward_swing=dict(prof=(0.5, 0.5), reach_until=0.25), n=28, hs=6, s1=0.10, s2=0.36, to=50, lift=0.16, skew=(1.1, 1.2), cap=0.0, flex=25,
                 yaw=8, list=5, tilt=4, sway=0.008, lean=8, arm=34, elbow=82, elbow_swing=14, arm_out=12, width=0.07),
-    "sprint": dict(v=6.0, T=0.56, duty=0.27, prog=3, ext=20, rate=120, window=(0.0, 0.98), reach_from=0.8, kick=True, prof=(0.8, 0.5), backward_swing=dict(prof=(0.5, 0.5)), n=28, hs=4, s1=0.08, s2=0.34, to=52, lift=0.24, skew=(1.1, 1.2), cap=0.0, flex=22,
+    "sprint": dict(v=6.0, T=0.56, duty=0.27, prog=3, ext=20, rate=120, window=(0.0, 0.98), reach_from=0.8, kick=True, prof=(0.8, 0.5), backward_swing=dict(prof=(0.5, 0.5), reach_until=0.25), n=28, hs=4, s1=0.08, s2=0.34, to=52, lift=0.24, skew=(1.1, 1.2), cap=0.0, flex=22,
                    yaw=10, list=4, tilt=6, sway=0.005, lean=14, arm=48, elbow=90, elbow_swing=18, arm_out=10, width=0.065),
     "crouch_walk": dict(v=1.0, T=1.20, duty=0.66, n=36, hs=10, s1=0.14, s2=0.32, to=40, lift=0.06, skew=(1.6, 1.8), ankle_up=45.0, cap=-0.16, flex=0, back=0.12,
                         yaw=4, list=3, tilt=16, sway=0.02, lean=18, arm=12, elbow=42, elbow_swing=10, arm_out=12, width=0.11),
@@ -59,11 +59,14 @@ DIRECTIONS = {"f": 0, "fl": 45, "l": 90, "bl": 135, "b": 180, "br": -135, "r": -
 # the rifle forward and the feet apart; the feet never cross. Each foot moves
 # speed x cycle in its swing, so in a walk (no flight) the gap between the feet
 # opens and closes by speed x cycle x the sideways share: the side-steps are
-# slower than the forward walk. A run has flights: the fifth value (pair) keeps
+# slower than the forward walk, or quicker: the sixth value is its own cycle (s),
+# so walk_l takes short quick steps (0.55 s) at 0.8 m/s. The animator plays every
+# sample on one normalized phase, so clips of different lengths blend in step.
+# A run has flights: the fifth value (pair) keeps
 # the airborne foot level with the planted one across the hips, so the side run
 # can be faster. The diagonals turn the hips part of the way.
 PLAN = {
-    "walk": {0: (1.4, 0, 0, 0.5), 45: (1.1, 25, 0, 0.5), 90: (0.5, 0, 0, 0.15), 135: (1.1, -25, 0, 0.5), 180: (1.4, 0, 0, 0.5)},
+    "walk": {0: (1.4, 0, 0, 0.5), 45: (1.1, 25, 0, 0.5), 90: (0.8, 0, 0, 0.15, 0.0, 0.55), 135: (1.1, -25, 0, 0.5), 180: (1.4, 0, 0, 0.5)},
     "run": {0: (3.8, 0, 0, 0.5), 45: (3.0, 30, 0, 0.5), 90: (2.4, 0, 0, 0.15, 0.85), 135: (3.0, -30, 0, 0.5), 180: (3.8, 0, 0, 0.5)},
     "crouch_walk": {0: (1.0, 0, 0, 0.5), 45: (0.8, 20, 0, 0.5), 90: (0.45, 0, 0, 0.0), 135: (0.8, -25, 0, 0.0), 180: (1.0, 0, 0, 0.5)},
 }
@@ -275,10 +278,12 @@ class Builder:
         return ankle, rf, rt, False, sig
 
     # -- one clip ---------------------------------------------------------
-    def clip(self, name, gait, angle, psi0, idle=None, chest=0.0, speed=None, turn=0.5, pair=0.0):
+    def clip(self, name, gait, angle, psi0, idle=None, chest=0.0, speed=None, turn=0.5, pair=0.0, cycle=None):
         g = dict(GAITS[gait]) if idle is None else dict(idle)
         if speed is not None:
             g["v"] = speed
+        if cycle is not None:
+            g["T"] = cycle
         g["pair"] = pair
         a = np.radians(angle)
         g["m"] = np.array([np.sin(a), 0.0, np.cos(a)])
@@ -372,7 +377,7 @@ class Builder:
             for s, leg in self.legs.items():
                 ankle, _, _, planted, sh = f["feet"][s]
                 give = g["flex"] * (0.5 if g["backward"] else 1.0)
-                if not planted and sh < g.get("reach_from", 2.0):
+                if not planted and g.get("reach_until", -1.0) < sh < g.get("reach_from", 2.0):
                     # Early in the swing a foot out of reach is lifted (within_reach): lowering
                     # the pelvis for the whole swing crouched the gait.
                     continue
@@ -668,9 +673,10 @@ def main():
     add_made(loco, "turn_r_90", turn_clip(b, "turn_r_90", -90.0, IDLES["idle"]))
     for gait in ("walk", "run", "crouch_walk"):
         for d, angle in DIRECTIONS.items():
-            v, yaw, chest, turn, *pair = PLAN[gait][abs(angle)]
+            v, yaw, chest, turn, *more = PLAN[gait][abs(angle)]
             sign = 1 if angle >= 0 else -1
-            add(direc, f"{gait}_{d}", gait, angle, sign * yaw, chest=sign * chest, speed=v, turn=turn, pair=pair[0] if pair else 0.0)
+            pair, cycle = more + [0.0, None][len(more):]
+            add(direc, f"{gait}_{d}", gait, angle, sign * yaw, chest=sign * chest, speed=v, turn=turn, pair=pair, cycle=cycle)
     walk_f = next(c for c in direc if c["name"] == "walk_f")
     run_f = next(c for c in direc if c["name"] == "run_f")
     loco.append(dict(walk_f, name="walk"))
