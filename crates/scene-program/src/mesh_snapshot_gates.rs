@@ -51,9 +51,10 @@ use super::{anim_params, lock, view_pose, ANIMATOR_CLIP, SHARED};
 
 /// The right eye's centre on `head` at rest, and the left wrist's place on
 /// `chest` when the hand holds a magazine in the carrier's front pouch
-/// (`tools/character/soldier_a3/body.py`, `EYE_R` and `MAG_POUCH_L`).
+/// (`tools/character/soldier_a3/body.py`, `EYE_R` and `MAG_POUCH_L`: 3 cm over
+/// the carrier's `mag_pouch_l` socket, soldier-v2-s3b ef17b633).
 const EYE_R: Vec3 = Vec3::new(-0.032, 1.669, 0.1314);
-const MAG_POUCH_L: Vec3 = Vec3::new(0.07, 1.27, 0.245);
+const MAG_POUCH_L: Vec3 = Vec3::new(0.0898, 1.2908, 0.22);
 /// The rifle's sight line height over its grip frame (m).
 const SIGHT_Y: f32 = 0.112;
 /// Gates that fail on the soldier and are recorded, not fixed (A3 handoff):
@@ -688,4 +689,241 @@ fn bake(b: &Bound, plans: &[Plan], settle: &[(&'static str, f32)], settled: &str
         ]));
     }
     clips
+}
+
+/// The plate carrier and its pouches as boxes on `chest` at rest (min, max,
+/// and whether the sleeve or the arm clears it), from the dressed cage on
+/// soldier-v2-s3b ef17b633 (`tools/character/soldier_a3/body.py`, `KIT`).
+const KIT: [(&str, [f32; 3], [f32; 3], bool); 11] = [
+    ("pouch_side_l", [0.179, 1.08, -0.046], [0.272, 1.219, 0.081], true),
+    ("pouch_side_r", [-0.275, 1.071, -0.025], [-0.19, 1.23, 0.058], true),
+    ("side_panel_l", [0.168, 1.065, -0.045], [0.222, 1.235, 0.085], true),
+    ("side_panel_r", [-0.221, 1.065, -0.045], [-0.168, 1.235, 0.085], true),
+    ("plate_front", [-0.149, 1.094, 0.147], [0.149, 1.39, 0.238], false),
+    ("pouch_front_l", [0.042, 1.124, 0.18], [0.136, 1.261, 0.274], false),
+    ("pouch_front_c", [-0.04, 1.126, 0.209], [0.04, 1.261, 0.283], false),
+    ("pouch_front_r", [-0.136, 1.124, 0.181], [-0.042, 1.261, 0.274], false),
+    ("pouch_admin", [-0.1, 1.265, 0.219], [0.1, 1.352, 0.267], false),
+    ("plate_back", [-0.15, 1.098, -0.16], [0.15, 1.423, -0.07], false),
+    ("back", [-0.11, 1.117, -0.212], [0.11, 1.378, -0.104], false),
+];
+/// The arm's radius along each bone, (share of the bone, m): the coat's
+/// sleeve, then the glove past the cuff; and the arm itself (`body.py`, `RADIUS`).
+const SLEEVE_UPPER: [(f32, f32); 3] = [(0.0, 0.067), (0.3, 0.085), (1.0, 0.068)];
+const SLEEVE_FORE: [(f32, f32); 5] = [(0.0, 0.07), (0.5, 0.065), (0.88, 0.059), (0.9, 0.03), (1.0, 0.03)];
+const SKIN_UPPER: [(f32, f32); 2] = [(0.0, 0.053), (1.0, 0.053)];
+const SKIN_FORE: [(f32, f32); 3] = [(0.0, 0.04), (0.9, 0.035), (1.0, 0.03)];
+/// The upper arm's share at the carrier's armhole: above it is not checked.
+const ARMHOLE: f32 = 0.25;
+/// The front pouches and plate, where the left hand takes a magazine in a reload.
+const RELOAD_FRONT: [&str; 5] = ["pouch_front_l", "pouch_front_c", "pouch_front_r", "pouch_admin", "plate_front"];
+
+fn interp(profile: &[(f32, f32)], t: f32) -> f32 {
+    for w in profile.windows(2) {
+        if t <= w[1].0 {
+            let s = (t - w[0].0) / (w[1].0 - w[0].0).max(1e-6);
+            return w[0].1 + (w[1].1 - w[0].1) * s.clamp(0.0, 1.0);
+        }
+    }
+    profile.last().map_or(0.0, |p| p.1)
+}
+
+fn rest_frames(b: &Bound) -> Vec<(Quat, Vec3)> {
+    b.frames(&b.rest.0.iter().zip(&b.rest.1).zip(&b.rest.2).map(|((t, r), s)| JointTransform::from_parts(*t, *r, *s)).collect::<Vec<_>>())
+}
+
+fn conj(q: Quat) -> Quat {
+    Quat::new(-q.x, -q.y, -q.z, q.w)
+}
+
+/// The child's twist on its parent about the rest direction `axis` (degrees).
+fn twist(parent: Quat, child: Quat, axis: Vec3) -> f32 {
+    let rel = qmul(conj(parent), child);
+    let a = axis.normalize();
+    2.0 * (rel.x * a.x + rel.y * a.y + rel.z * a.z).atan2(rel.w).to_degrees()
+}
+
+/// The torso's twist (degrees): the spine on the pelvis, the chest on the
+/// spine, and the waist (the chest on the pelvis), each about its bone.
+fn torso(b: &Bound, frames: &[(Quat, Vec3)], rest: &[(Quat, Vec3)]) -> [f32; 3] {
+    let (pelvis, spine, chest, neck) = (b.slot("pelvis"), b.slot("spine"), b.slot("chest"), b.slot("neck"));
+    let spine_axis = rest[chest].1 - rest[spine].1;
+    let chest_axis = rest[neck].1 - rest[chest].1;
+    [
+        twist(frames[pelvis].0, frames[spine].0, spine_axis),
+        twist(frames[spine].0, frames[chest].0, chest_axis),
+        twist(frames[pelvis].0, frames[chest].0, chest_axis),
+    ]
+}
+
+/// The arms' least clearance from the kit (m) and where: each arm bone a
+/// capsule against each box on the chest, `skip` (bone, box) left out.
+fn clearance(bound: &Bound, frames: &[(Quat, Vec3)], rest: &[(Quat, Vec3)], skip: &dyn Fn(&str, &str) -> bool) -> (f32, String) {
+    let chest = bound.slot("chest");
+    let (turn, head) = frames[chest];
+    let to_rest = |point: Vec3| conj(turn).rotate(point - head) + rest[chest].1;
+    let mut worst = (f32::INFINITY, String::new());
+    for side in ["l", "r"] {
+        for (bone, end, sleeve, skin, from) in [
+            (format!("upper_arm_{side}"), format!("forearm_{side}"), &SLEEVE_UPPER[..], &SKIN_UPPER[..], ARMHOLE),
+            (format!("forearm_{side}"), format!("hand_{side}"), &SLEEVE_FORE[..], &SKIN_FORE[..], 0.0),
+        ] {
+            let (start, stop) = (to_rest(frames[bound.slot(&bone)].1), to_rest(frames[bound.slot(&end)].1));
+            for (name, lo, hi, by_sleeve) in KIT {
+                if skip(&bone, name) {
+                    continue;
+                }
+                for step in 0..=60_u8 {
+                    let share = from + (1.0 - from) * f32::from(step) / 60.0;
+                    let at = start + (stop - start) * share;
+                    let outside = |axis: usize, value: f32| (lo[axis] - value).max(value - hi[axis]).max(0.0);
+                    let gap = Vec3::new(outside(0, at.x), outside(1, at.y), outside(2, at.z)).length();
+                    let clear = gap - interp(if by_sleeve { sleeve } else { skin }, share);
+                    if clear < worst.0 {
+                        worst = (clear, format!("{bone} to {name}"));
+                    }
+                }
+            }
+        }
+    }
+    worst
+}
+
+/// What `run` hands each tick: the tick and the joints' world frames.
+type EachTick<'a> = &'a mut dyn FnMut(u32, &[(Quat, Vec3)]);
+
+/// Tick `ticks` ticks with `params` by tick and hand each tick's frames to `each`.
+fn run(b: &Bound, ticks: u32, params: &dyn Fn(u32) -> Params, each: EachTick<'_>) {
+    let mut animator = b.animator.clone();
+    for tick in 0..ticks {
+        set(&mut animator, &params(tick));
+        animator.set_frame_dt(1.0 / 60.0);
+        let frames = b.frames(animator.tick(&b.source(), AnimFrame { tick, distance_m: 1.0 }));
+        each(tick, &frames);
+    }
+}
+
+/// The A3 round 3 gates (the dressed soldier, soldier-v2-s3b round 5):
+/// - Torso twist, aiming still at the 9 grid poses, through a shot and a
+///   reload, with the rifle and with the pistol: the spine on the pelvis and
+///   the chest on the spine at most 12 degrees, the chest on the pelvis (the
+///   waist, between the belt and the rigid plate carrier) at most 20.
+/// - Arm clearance while carrying (still, walking, running, sprinting,
+///   crouched) and through a reload: the coat's sleeve at least 1 cm from the
+///   side pouches and the cummerbund, the arm at least 1 cm from the plates
+///   and the front pouches (the left forearm may meet the front pouches in a
+///   reload: the hand takes a magazine there).
+/// - The crouched carry: the muzzle 30 to 45 degrees down.
+/// - The pistol's aim: the support wrist at most 14 cm from the firing wrist.
+#[test]
+fn a_production_animator_keeps_the_waist_and_the_sleeves_clear() {
+    let Some(b) = bound_wearing("gates-mannequin-r3", None) else { return };
+    if !b.animator.def.layers.iter().any(|l| l.name == "carry") {
+        return;
+    }
+    let rest = rest_frames(&b);
+    let mut fails = Vec::new();
+    let twist_gate = |label: &str, t: [f32; 3], fails: &mut Vec<String>| {
+        println!("GATE twist {label}: spine {:+.1} chest {:+.1} deg (at most 12), waist {:+.1} (at most 20)", t[0], t[1], t[2]);
+        if t[0].abs() > 12.0 || t[1].abs() > 12.0 || t[2].abs() > 20.0 {
+            fails.push(format!("twist {label}: {t:?}"));
+        }
+    };
+    let worst = |a: [f32; 3], b: [f32; 3]| if a[0].abs().max(a[1].abs()).max(a[2].abs() * 0.6) >= b[0].abs().max(b[1].abs()).max(b[2].abs() * 0.6) { a } else { b };
+    for (label, bound) in [("rifle", Some(&b)), ("pistol", bound_wearing("gates-mannequin-r3-pistol", Some("test_pistol")).as_ref())] {
+        let Some(w) = bound else { continue };
+        for (yaw, pitch) in GRID {
+            let mut last = [0.0; 3];
+            run(w, 90, &|_| vec![("aiming", 1.0), ("aim_yaw", yaw), ("aim_pitch", pitch)], &mut |_, f| last = torso(w, f, &rest));
+            twist_gate(&format!("{label} aim yaw {yaw:.0} pitch {pitch:.0}"), last, &mut fails);
+        }
+        for (action, param, ticks) in [("fire", "firing", 15_u32), ("reload", "reloading", 132)] {
+            let mut most = [0.0_f32; 3];
+            run(w, 60 + ticks + 40, &|t| vec![("aiming", 1.0), (param, if (60..60 + ticks).contains(&t) { 1.0 } else { 0.0 })], &mut |t, f| {
+                if t >= 60 {
+                    let now = torso(w, f, &rest);
+                    if std::env::var_os("A3_TRACE").is_some() && t % 5 == 0 {
+                        println!("TRACE {label} {action} tick {t}: {now:?}");
+                    }
+                    most = worst(most, now);
+                }
+            });
+            twist_gate(&format!("{label} {action}"), most, &mut fails);
+        }
+    }
+    // For reference (NOT FIXED): aiming while walking keeps the walk's hips.
+    for (label, params) in [("walking aim", vec![("speed", 1.4), ("aiming", 1.0)]), ("carry walk", vec![("speed", 1.4)]), ("carry still", vec![])] {
+        let mut most = [0.0_f32; 3];
+        run(&b, 150, &|_| params.clone(), &mut |t, f| {
+            if t >= 60 {
+                most = worst(most, torso(&b, f, &rest));
+            }
+        });
+        println!("REFERENCE twist {label}: spine {:+.1} chest {:+.1} waist {:+.1} deg", most[0], most[1], most[2]);
+    }
+    // The sleeves clear the kit.
+    let none = |_: &str, _: &str| false;
+    let carries: [(&str, Params); 8] = [
+        ("still", vec![]),
+        ("walk", vec![("speed", 1.4)]),
+        ("walk left", vec![("speed", 0.8), ("move_angle", 90.0)]),
+        ("walk back", vec![("speed", 1.4), ("move_angle", 180.0)]),
+        ("run", vec![("speed", 3.8)]),
+        ("sprint", vec![("speed", 6.0)]),
+        ("crouched", vec![("crouch", 1.0)]),
+        ("crouch walk", vec![("speed", 1.0), ("crouch", 1.0)]),
+    ];
+    for (label, params) in carries {
+        let mut most = (f32::INFINITY, String::new());
+        run(&b, 180, &|_| params.clone(), &mut |t, f| {
+            if t >= 60 {
+                let c = clearance(&b, f, &rest, &none);
+                if c.0 < most.0 {
+                    most = c;
+                }
+            }
+        });
+        println!("GATE clear carry {label}: {:+.1} cm ({}; at least 1)", most.0 * 100.0, most.1);
+        if most.0 < 0.01 {
+            fails.push(format!("clear carry {label}: {:+.1} cm {}", most.0 * 100.0, most.1));
+        }
+    }
+    let reload_skip = |bone: &str, box_name: &str| bone == "forearm_l" && RELOAD_FRONT.contains(&box_name);
+    let mut most = (f32::INFINITY, String::new());
+    run(&b, 260, &|t| vec![("aiming", 1.0), ("reloading", if (60..192).contains(&t) { 1.0 } else { 0.0 })], &mut |t, f| {
+        if t >= 60 {
+            let c = clearance(&b, f, &rest, &reload_skip);
+            if c.0 < most.0 {
+                most = (c.0, format!("{} at tick {t}", c.1));
+            }
+        }
+    });
+    println!("GATE clear reload: {:+.1} cm ({}; at least 1)", most.0 * 100.0, most.1);
+    if most.0 < 0.01 {
+        fails.push(format!("clear reload: {:+.1} cm {}", most.0 * 100.0, most.1));
+    }
+    // The crouched carry's muzzle.
+    let mut frames = Vec::new();
+    run(&b, 120, &|_| vec![("crouch", 1.0)], &mut |_, f| frames = f.to_vec());
+    let socket = |name: &str| {
+        let (bone, offset) = b.animator.socket(name).expect(name);
+        let (q, t) = frames[bone];
+        t + q.rotate(offset)
+    };
+    let bore = (socket("foregrip") - socket("magazine")).normalize();
+    let down = (-bore.y).clamp(-1.0, 1.0).asin().to_degrees();
+    println!("GATE crouch carry muzzle: {down:.1} deg down (30 to 45)");
+    if !(30.0..=45.0).contains(&down) {
+        fails.push(format!("crouch carry muzzle {down:.1} deg down"));
+    }
+    // The pistol's support hand on the pistol.
+    if let Some(p) = bound_wearing("gates-mannequin-r3-pistol-aim", Some("test_pistol")) {
+        let mut apart = 0.0_f32;
+        run(&p, 90, &|_| vec![("aiming", 1.0)], &mut |_, f| apart = (f[p.slot("hand_l")].1 - f[p.slot("hand_r")].1).length());
+        println!("GATE pistol support: the left wrist {:.1} cm from the right (at most 14)", apart * 100.0);
+        if apart > 0.14 {
+            fails.push(format!("pistol support {:.1} cm", apart * 100.0));
+        }
+    }
+    assert!(fails.is_empty(), "A3 round 3 gates fail: {fails:?}");
 }
