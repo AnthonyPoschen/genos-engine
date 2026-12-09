@@ -1,0 +1,19 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Black-brown moulded rubber for butt pads, eyecups, grip sleeves, caps, boot soles and nose pads: matte and rough, scuffed grey on worn edges, mud in grooves. Not metal under wear.",
+  "base_color": [0.013, 0.011, 0.0091],
+  "roughness": 0.9,
+  "metallic": 0,
+  "pattern": "rubber",
+  "wear_color": [0.063, 0.0561, 0.0467],
+  "wear_roughness": 0.8,
+  "wear_metallic": 0,
+  "dirt_color": [0.0742, 0.0595, 0.0382],
+  "params": [
+    { "name": "wear", "default": 0.2, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.35, "min": 0, "max": 1 },
+    { "name": "pattern_strength", "default": 0.45, "min": 0, "max": 1 },
+    { "name": "relief", "default": 0.15, "min": 0, "max": 1 }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Coated optic glass for scope, sight and light lenses: very smooth, dark, with a faint green-amber coating. The renderer draws it opaque; there is no transmission.",
+  "base_color": [0.0037, 0.0075, 0.0056],
+  "roughness": 0.04,
+  "metallic": 0,
+  "pattern": "none",
+  "dirt_color": [0.0685, 0.0545, 0.0369],
+  "params": [
+    { "name": "wear", "default": 0, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.05, "min": 0, "max": 1 },
+    { "name": "roughness_variation", "default": 0.05, "min": 0, "max": 1 }
+  ]
+}

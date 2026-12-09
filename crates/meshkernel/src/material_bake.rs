@@ -14,10 +14,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use genos_assets::recipe::{MaterialRef, ParamValue, Pattern, Recipe, Values};
+use std::sync::OnceLock;
+
+use genos_assets::recipe::{Camo, CamoLayer, MaterialRef, ParamValue, Pattern, Recipe, Values};
 use genos_json::{array, bool as json_bool, int, object, string, Value};
 
-use crate::bake_maps::{bake_internal, to_u8, usize_to_f64, BakeOptions, BakeResult, FaceMaterials, LowSample, NO_MATERIAL};
+use crate::bake_maps::{bake_internal, floor_clamped, to_u8, usize_to_f64, BakeOptions, BakeResult, FaceMaterials, LowSample, NO_MATERIAL};
 use crate::edge_field::EdgeField;
 use crate::vec3::V3;
 use crate::Mesh;
@@ -49,6 +51,12 @@ const DIRT_REACH_M: f64 = 0.006;
 const FACE_WEAR_M: f64 = 0.025;
 /// Dirt at or over this share clears metallic: dirt is a dielectric film.
 const DIRT_CLEARS_METAL: f64 = 0.5;
+/// The pattern's height, as a share of its period, at relief 1. A sine
+/// pattern then tilts the normal by a slope of about 0.6.
+const RELIEF_HEIGHT: f64 = 0.1;
+/// How fast the three planar projections hand over on a curve: the weight of
+/// a projection is its normal component to this power.
+const TRIPLANAR_POWER: i32 = 8;
 
 /// Where the build finds recipes, and the build-time parameter overrides.
 #[derive(Clone, Debug)]
@@ -107,6 +115,14 @@ pub struct MaterialSlot {
     pub source: Source,
     pub recipe: Recipe,
     pub values: Values,
+}
+
+impl MaterialSlot {
+    /// The recipe's pattern or its detail tilts the normal map.
+    #[must_use]
+    pub fn has_relief(&self) -> bool {
+        self.values.relief > 0.0 || self.recipe.detail.is_some_and(|d| d.relief > 0.0)
+    }
 }
 
 /// One row of the legend.
@@ -244,6 +260,7 @@ fn merge(recipe: &Recipe, current: &Values, overrides: &[(String, ParamValue)]) 
             "dirt" => out.dirt = fresh.dirt,
             "roughness_variation" => out.roughness_variation = fresh.roughness_variation,
             "pattern_scale" => out.pattern_scale = fresh.pattern_scale,
+            "relief" => out.relief = fresh.relief,
             _ => out.pattern_strength = fresh.pattern_strength,
         }
     }
@@ -267,7 +284,7 @@ fn unique_name(slots: &[MaterialSlot], label: &str) -> String {
 fn plain_slot(name: String, source: Source, color: [f64; 3]) -> MaterialSlot {
     let recipe = Recipe::plain(color, 0.5, 0.0);
     // A plain slot is the flat colour: no wear, dirt or pattern.
-    let values = Values { tint: [1.0; 3], wear: 0.0, dirt: 0.0, roughness_variation: 0.0, pattern_scale: Pattern::None.default_scale(), pattern_strength: 0.0 };
+    let values = Values { tint: [1.0; 3], wear: 0.0, dirt: 0.0, roughness_variation: 0.0, pattern_scale: Pattern::None.default_scale(), pattern_strength: 0.0, relief: 0.0 };
     MaterialSlot { name, source, recipe, values }
 }
 
@@ -286,7 +303,7 @@ pub fn bake_material_maps(low: &Mesh, high: &Mesh, bake: &BakeOptions, opts: &Ma
 /// # Errors
 /// See [`crate::bake_maps::bake_maps`].
 pub fn bake_with_slots(low: &Mesh, high: &Mesh, bake: &BakeOptions, slots: &[MaterialSlot], high_map: &BTreeMap<u64, u16>, low_map: &BTreeMap<u64, u16>) -> Result<(BakeResult, MaterialMaps), String> {
-    let baked = bake_internal(low, high, bake, Some(FaceMaterials { high: high_map, low: low_map }))?;
+    let mut baked = bake_internal(low, high, bake, Some(FaceMaterials { high: high_map, low: low_map }))?;
     let start = Instant::now();
     let size = baked.result.size;
     let texels = size * size;
@@ -297,9 +314,16 @@ pub fn bake_with_slots(low: &Mesh, high: &Mesh, bake: &BakeOptions, slots: &[Mat
     let mut tint_rgba = vec![0_u8; texels * 4];
     let worn = slots.iter().any(|s| s.values.wear > 0.0 || s.values.dirt > 0.0);
     let field = if worn { EdgeField::build(high, WEAR_REACH_M + WEAR_GROW_M) } else { EdgeField::build(&Mesh::new(), 1.0) };
-    let wear = wear_fields(&baked.samples, &baked.ids, &baked.hits, &baked.result, slots, &field);
+    // A material with no wear (a marking, a lens, skin) adds no edges to the
+    // wear of the surface round it: stamped letters wore a bright halo into
+    // the receiver. Dirt still reads every edge, so letters collect grime.
+    let unworn = |face: u64| high_map.get(&face).and_then(|i| slots.get(usize::from(*i))).is_some_and(|s| s.values.wear <= 0.0);
+    let skip_any = worn && high.model.faces.keys().any(|f| unworn(*f));
+    let wear_edges = if skip_any { Some(EdgeField::build_filtered(high, WEAR_REACH_M + WEAR_GROW_M, |f| !unworn(f))) } else { None };
+    let wear = wear_fields(&baked.samples, &baked.ids, &baked.hits, &baked.result, slots, wear_edges.as_ref().unwrap_or(&field));
+    let mut normal_rgb = std::mem::take(&mut baked.result.normal_rgb);
     let input = ShadeInput { samples: &baked.samples, ids: &baked.ids, hits: &baked.hits, baked: &baked.result, field: &field, wear: &wear };
-    shade_parallel(&input, slots, &channels, &mut albedo_rgb, &mut orm_rgb, &mut tint_rgba);
+    shade_parallel(&input, slots, &channels, Outputs { albedo: &mut albedo_rgb, orm: &mut orm_rgb, tint: &mut tint_rgba, normal: &mut normal_rgb });
 
     let mut counts = vec![0_usize; slots.len()];
     for (sample, id) in baked.samples.iter().zip(&baked.ids) {
@@ -318,6 +342,10 @@ pub fn bake_with_slots(low: &Mesh, high: &Mesh, bake: &BakeOptions, slots: &[Mat
     copy_from(&source, &mut albedo_rgb, 3);
     copy_from(&source, &mut orm_rgb, 3);
     copy_from(&source, &mut tint_rgba, 4);
+    if slots.iter().any(MaterialSlot::has_relief) {
+        copy_from(&source, &mut normal_rgb, 3);
+    }
+    baked.result.normal_rgb = normal_rgb;
     let mut id_rgb = vec![0_u8; texels * 3];
     for (px, id) in id_rgb.as_chunks_mut::<3>().0.iter_mut().zip(&ids) {
         if let Some(c) = palette.get(usize::from(*id)) {
@@ -448,13 +476,23 @@ struct ShadeInput<'a> {
     wear: &'a [f64],
 }
 
-fn shade_parallel(input: &ShadeInput<'_>, slots: &[MaterialSlot], channels: &[Option<usize>], albedo: &mut [u8], orm: &mut [u8], tint: &mut [u8]) {
+/// The maps the shading pass writes.
+struct Outputs<'a> {
+    albedo: &'a mut [u8],
+    orm: &'a mut [u8],
+    tint: &'a mut [u8],
+    /// The baked tangent-space normal; a material with relief tilts it.
+    normal: &'a mut [u8],
+}
+
+fn shade_parallel(input: &ShadeInput<'_>, slots: &[MaterialSlot], channels: &[Option<usize>], out: Outputs<'_>) {
+    let Outputs { albedo, orm, tint, normal } = out;
     let texels = input.samples.len();
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).clamp(1, 8);
     let per = texels.div_ceil(threads).max(1);
     std::thread::scope(|scope| {
-        let parts = input.samples.chunks(per).zip(input.ids.chunks(per)).zip(albedo.chunks_mut(per * 3)).zip(orm.chunks_mut(per * 3)).zip(tint.chunks_mut(per * 4)).enumerate();
-        for (chunk, ((((s, i), a), o), t)) in parts {
+        let parts = input.samples.chunks(per).zip(input.ids.chunks(per)).zip(albedo.chunks_mut(per * 3)).zip(orm.chunks_mut(per * 3)).zip(tint.chunks_mut(per * 4)).zip(normal.chunks_mut(per * 3)).enumerate();
+        for (chunk, (((((s, i), a), o), t), n)) in parts {
             let first = chunk * per;
             scope.spawn(move || {
                 for (k, sample) in s.iter().enumerate() {
@@ -474,6 +512,11 @@ fn shade_parallel(input: &ShadeInput<'_>, slots: &[MaterialSlot], channels: &[Op
                     if let Some(channel) = channels.get(usize::from(i[k])).copied().flatten() {
                         t[k * 4 + channel] = to_u8(texel.mask * 255.0);
                     }
+                    if texel.slope != [0.0, 0.0] {
+                        if let Some(px) = n.get_mut(k * 3..k * 3 + 3) {
+                            tilt_normal(px, texel.slope);
+                        }
+                    }
                 }
             });
         }
@@ -488,6 +531,19 @@ struct Texel {
     metallic: f64,
     /// The share the runtime tint applies to: 1 on the clean material, 0 under wear.
     mask: f64,
+    /// The pattern's height change per unit length along the texel's tangent and bitangent.
+    slope: [f64; 2],
+}
+
+/// Tilt one encoded tangent-space normal by a height slope (a whiteout blend:
+/// the detail normal `(-sx, -sy, 1)` added to the baked one in its plane).
+fn tilt_normal(px: &mut [u8], slope: [f64; 2]) {
+    let decode = |b: u8| f64::from(b) / 255.0 * 2.0 - 1.0;
+    let n = [decode(px[0]) - slope[0], decode(px[1]) - slope[1], decode(px[2]).max(1.0e-3)];
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    for (b, c) in px.iter_mut().zip(n) {
+        *b = to_u8((c / len * 0.5 + 0.5) * 255.0);
+    }
 }
 
 /// A material's noise position: the point, moved by a per-material offset.
@@ -584,21 +640,64 @@ fn wear_mask(wear: &[f64], ids: &[u16], size: usize, at: usize) -> f64 {
     }
 }
 
+/// One detail pattern layer of a recipe: the main pattern or its `detail`.
+#[derive(Clone, Copy)]
+struct PatternLayer {
+    kind: Pattern,
+    scale: f64,
+    strength: f64,
+    relief: f64,
+}
+
+impl PatternLayer {
+    /// A pattern finer than two texels fades out instead of aliasing.
+    fn fade(&self, texel: f64) -> f64 {
+        ((self.scale / texel - 2.0) / 2.0).clamp(0.0, 1.0)
+    }
+}
+
 fn shade_texel(slot: &MaterialSlot, index: usize, sample: &LowSample, hit: V3, ao: f64, worn: f64, field: &EdgeField) -> Texel {
     let r = &slot.recipe;
     let v = &slot.values;
     let at = seeded(index, sample.pos);
-    let scale = v.pattern_scale.max(1.0e-6);
-    // A pattern finer than two texels fades out instead of aliasing.
-    let fade = ((scale / sample.texel.max(1.0e-12) - 2.0) / 2.0).clamp(0.0, 1.0);
-    let p = pattern(r.pattern, at, sample.normal, scale) * fade;
+    let texel = sample.texel.max(1.0e-12);
+    let main = PatternLayer { kind: r.pattern, scale: v.pattern_scale.max(1.0e-6), strength: v.pattern_strength, relief: v.relief };
+    let second = r.detail.map(|d| PatternLayer { kind: d.pattern, scale: d.scale, strength: d.strength, relief: d.relief });
+    let mut shade = 1.0;
+    let mut grain = 0.0;
+    let mut slope = [0.0, 0.0];
+    for (k, layer) in [Some(main), second].into_iter().flatten().enumerate() {
+        let fade = layer.fade(texel);
+        if fade <= 0.0 {
+            continue;
+        }
+        let p = pattern(layer.kind, at, sample.normal, layer.scale) * fade;
+        shade += 0.3 * layer.strength * p;
+        grain += if k == 0 { p } else { 0.5 * p };
+        if layer.relief > 0.0 {
+            // The height is the pattern; its change across one texel along
+            // the texel's tangent and bitangent tilts the normal.
+            let height = layer.relief * RELIEF_HEIGHT * layer.scale * fade;
+            let step = 0.5 * texel;
+            let along = |dir: V3| {
+                let p1 = pattern(layer.kind, seeded(index, offset(sample.pos, dir, step)), sample.normal, layer.scale);
+                let p0 = pattern(layer.kind, seeded(index, offset(sample.pos, dir, -step)), sample.normal, layer.scale);
+                height * (p1 - p0) / (2.0 * step)
+            };
+            slope[0] += along(sample.tangent);
+            slope[1] += along(sample.bitangent);
+        }
+    }
     // Wear chips and dirt blotches have their own sizes, not the pattern's.
     let mottle = noise3(scale3(at, 1.0 / MOTTLE_M));
 
-    let base = r.camo.as_ref().map_or(r.base_color, |camo| camo_color(&camo.colors, at, camo.scale));
-    let shade = 1.0 + 0.3 * v.pattern_strength * p;
+    let base = match &r.camo {
+        None => r.base_color,
+        Some(Camo::Bands { colors, scale }) => camo_color(colors, at, *scale),
+        Some(Camo::Layers(layers)) => camo_layers(r.base_color, layers, at),
+    };
     let mut albedo = [0, 1, 2].map(|c| (base[c] * shade * v.tint[c]).clamp(0.0, 1.0));
-    let mut roughness = (r.roughness + v.roughness_variation * (0.15 * p + 0.1 * mottle)).clamp(0.02, 1.0);
+    let mut roughness = (r.roughness + v.roughness_variation * (0.15 * grain + 0.1 * mottle)).clamp(0.02, 1.0);
     let mut metallic = r.metallic;
     let mut mask = 1.0;
 
@@ -622,7 +721,11 @@ fn shade_texel(slot: &MaterialSlot, index: usize, sample: &LowSample, hit: V3, a
             metallic = 0.0;
         }
     }
-    Texel { albedo, roughness: roughness.clamp(0.0, 1.0), metallic: metallic.clamp(0.0, 1.0), mask }
+    Texel { albedo, roughness: roughness.clamp(0.0, 1.0), metallic: metallic.clamp(0.0, 1.0), mask, slope }
+}
+
+fn offset(p: V3, dir: V3, by: f64) -> V3 {
+    [p[0] + dir[0] * by, p[1] + dir[1] * by, p[2] + dir[2] * by]
 }
 
 fn camo_color(colors: &[[f64; 3]], at: V3, scale: f64) -> [f64; 3] {
@@ -638,49 +741,139 @@ fn camo_color(colors: &[[f64; 3]], at: V3, scale: f64) -> [f64; 3] {
     colors[pick]
 }
 
-/// The detail pattern at `at`, from -1 to 1.
+/// How many samples of the camo field set the coverage thresholds.
+const CAMO_SAMPLES: usize = 16_384;
+/// Half the width of a camo shape's soft edge, in field units (the field's spread is about 0.25).
+const CAMO_EDGE: f64 = 0.01;
+/// The warp the coverage thresholds are measured at.
+const CAMO_TABLE_WARP: f64 = 0.6;
+
+/// A layered camo: each layer's shapes painted over the colour so far.
+fn camo_layers(base: [f64; 3], layers: &[CamoLayer], at: V3) -> [f64; 3] {
+    let mut color = base;
+    for (i, layer) in layers.iter().enumerate() {
+        let shift = usize_to_f64(i) * 37.13;
+        let s = layer.stretch;
+        let q = [at[0] / (layer.scale * s[0]) + shift, at[1] / (layer.scale * s[1]) - shift * 0.7, at[2] / (layer.scale * s[2]) + shift * 1.3];
+        let t = camo_threshold(layer.coverage);
+        let n = camo_field(q, layer.warp);
+        color = mix3(color, layer.color, smoothstep(t - CAMO_EDGE, t + CAMO_EDGE, n));
+    }
+    color
+}
+
+/// Domain-warped noise of three octaves: the shapes have ragged, organic
+/// outlines, as printed camouflage does.
+fn camo_field(q: V3, warp: f64) -> f64 {
+    let h = scale3(q, 0.5);
+    let w = [noise3(h), noise3([h[0] + 5.2, h[1] + 1.3, h[2] + 2.8]), noise3([h[0] + 1.7, h[1] + 9.2, h[2] + 4.1])];
+    let p = [q[0] + warp * w[0], q[1] + warp * w[1], q[2] + warp * w[2]];
+    0.6 * noise3(p) + 0.28 * noise3(scale3(p, 2.2)) + 0.12 * noise3(scale3(p, 4.7))
+}
+
+/// The field value above which a layer covers about `coverage` of the surface.
+fn camo_threshold(coverage: f64) -> f64 {
+    static TABLE: OnceLock<Vec<f64>> = OnceLock::new();
+    if coverage <= 0.0 {
+        return f64::INFINITY;
+    }
+    if coverage >= 1.0 {
+        return f64::NEG_INFINITY;
+    }
+    let table = TABLE.get_or_init(|| {
+        let mut v: Vec<f64> = (0..CAMO_SAMPLES)
+            .map(|i| {
+                let f = usize_to_f64(i);
+                let spread = |k: f64| (f * k).fract() * 400.0;
+                camo_field([spread(0.618_033_988_7), spread(0.754_877_666_2), spread(0.569_840_290_9)], CAMO_TABLE_WARP)
+            })
+            .collect();
+        v.sort_by(f64::total_cmp);
+        v
+    });
+    let last = table.len() - 1;
+    table[floor_clamped((1.0 - coverage) * usize_to_f64(last), last)]
+}
+
+/// The detail pattern at `at`, from -1 to 1. A flat pattern (a weave, a
+/// knurl) is drawn in the three axis planes and blended by the normal, so it
+/// turns with a curved surface instead of switching plane at 45 degrees.
 fn pattern(kind: Pattern, at: V3, normal: V3, scale: f64) -> f64 {
-    let (u, v) = project(at, normal);
-    let (u, v) = (u / scale, v / scale);
     let grain = scale3(at, 1.0 / scale);
+    if let Some(value) = solid_pattern(kind, grain) {
+        return value;
+    }
+    let w = normal.map(|c| c.abs().powi(TRIPLANAR_POWER));
+    let sum = w[0] + w[1] + w[2];
+    let planes = [(at[2], at[1]), (at[0], at[2]), (at[0], at[1])];
+    if sum <= 1.0e-12 {
+        return planar_pattern(kind, at[0] / scale, at[1] / scale, grain);
+    }
+    let mut out = 0.0;
+    for (k, (u, v)) in planes.into_iter().enumerate() {
+        let share = w[k] / sum;
+        if share > 0.01 {
+            out += share * planar_pattern(kind, u / scale, v / scale, grain);
+        }
+    }
+    out
+}
+
+/// A pattern that is a solid noise: no plane, no direction to turn.
+fn solid_pattern(kind: Pattern, grain: V3) -> Option<f64> {
+    Some(match kind {
+        Pattern::PolymerGrain => 0.7 * noise3(grain) + 0.3 * noise3(scale3(grain, 2.7)),
+        Pattern::Parkerized => 0.6 * noise3(grain) + 0.4 * noise3(scale3(grain, 2.0)),
+        Pattern::Rubber => 0.5 * noise3(grain),
+        // Pebble grain: raised cells with narrow grooves between them.
+        Pattern::Leather => 0.85 * (2.0 * smoothstep(0.0, 0.12, cell_gap(grain)) - 1.0) + 0.15 * noise3(scale3(grain, 4.0)),
+        Pattern::LoopPile => 0.6 * (1.0 - 2.0 * noise3(grain).abs()) + 0.4 * noise3(scale3(grain, 2.9)),
+        // Strands run along y: the noise changes fast across them and slowly along them.
+        Pattern::Hair => 0.7 * noise3([grain[0], grain[1] * 0.03, grain[2]]) + 0.3 * noise3([grain[0] * 2.3, grain[1] * 0.07, grain[2] * 2.3]),
+        Pattern::OrangePeel => 0.8 * noise3(grain) + 0.2 * noise3(scale3(grain, 2.3)),
+        Pattern::None | Pattern::FabricWeave | Pattern::NylonWebbing | Pattern::Stipple | Pattern::Knurling | Pattern::BrushedMetal | Pattern::Skin | Pattern::Ripstop | Pattern::BasketWeave | Pattern::MeshFabric | Pattern::RibbedKnit => return None,
+    })
+}
+
+/// A flat pattern at plane coordinates `(u, v)`, in periods.
+fn planar_pattern(kind: Pattern, u: f64, v: f64, grain: V3) -> f64 {
+    use std::f64::consts::PI;
     match kind {
-        Pattern::None => 0.0,
         Pattern::FabricWeave => {
             let over = parity(u, v);
-            let thread = if over { (std::f64::consts::PI * v.rem_euclid(1.0)).sin() } else { (std::f64::consts::PI * u.rem_euclid(1.0)).sin() };
+            let thread = if over { (PI * v.rem_euclid(1.0)).sin() } else { (PI * u.rem_euclid(1.0)).sin() };
             (thread * 2.0 - 1.0) * 0.8 + 0.2 * noise3([u * 0.25, v * 0.25, 0.5])
         }
-        Pattern::NylonWebbing => 0.8 * (2.0 * (std::f64::consts::PI * u).sin().abs() - 1.0) + 0.2 * noise3([u * 0.2, v * 6.0, 1.5]),
-        Pattern::PolymerGrain => 0.7 * noise3(grain) + 0.3 * noise3(scale3(grain, 2.7)),
+        Pattern::NylonWebbing => 0.8 * (2.0 * (PI * u).sin().abs() - 1.0) + 0.2 * noise3([u * 0.2, v * 6.0, 1.5]),
         Pattern::Stipple => 1.0 - 2.0 * smoothstep(0.18, 0.38, cell_distance(u, v)),
         Pattern::Knurling => {
-            let rise = (std::f64::consts::PI * (u + v)).sin();
-            let fall = (std::f64::consts::PI * (u - v)).sin();
+            let rise = (PI * (u + v)).sin();
+            let fall = (PI * (u - v)).sin();
             2.0 * (rise * fall).abs().sqrt() - 1.0
         }
         Pattern::BrushedMetal => 0.6 * noise3([u * 0.04, v, 2.5]) + 0.4 * noise3([u * 0.015, v * 3.1, 3.5]),
-        Pattern::Parkerized => 0.6 * noise3(grain) + 0.4 * noise3(scale3(grain, 2.0)),
-        Pattern::Rubber => 0.5 * noise3(grain),
-        Pattern::Leather => {
-            let crease = noise3(grain);
-            0.8 * ((crease.abs() * 3.0).min(1.0) * 2.0 - 1.0) + 0.2 * noise3(scale3(grain, 4.0))
-        }
         Pattern::Skin => {
             let pore = 1.0 - smoothstep(0.06, 0.2, cell_distance(u, v));
             0.6 * noise3(scale3(grain, 0.05)) - 0.8 * pore
         }
-    }
-}
-
-/// The two coordinates across the normal's main axis.
-fn project(at: V3, n: V3) -> (f64, f64) {
-    let (ax, ay, az) = (n[0].abs(), n[1].abs(), n[2].abs());
-    if ax >= ay && ax >= az {
-        (at[2], at[1])
-    } else if ay >= az {
-        (at[0], at[2])
-    } else {
-        (at[0], at[1])
+        Pattern::Ripstop => {
+            // Thicker threads every period, both ways, over a flat weave.
+            let line = |x: f64| 1.0 - smoothstep(0.035, 0.075, (x - x.round()).abs());
+            1.2 * line(u).max(line(v)) - 0.2 + 0.1 * noise3([u * 3.0, v * 3.0, 4.5])
+        }
+        Pattern::BasketWeave => {
+            // Pairs of threads over and under: a coarse Cordura-like weave with slub.
+            let thread = if parity(u * 0.5, v * 0.5) { (PI * v.rem_euclid(1.0)).sin() } else { (PI * u.rem_euclid(1.0)).sin() };
+            0.75 * (thread * 2.0 - 1.0) + 0.25 * noise3([u * 0.7, v * 0.7, 5.5])
+        }
+        Pattern::MeshFabric => {
+            // Round holes in rows, each row shifted half a hole.
+            let shift = if (v.floor() * 0.5).fract().abs() < 0.25 { 0.0 } else { 0.5 };
+            let (du, dv) = ((u + shift).rem_euclid(1.0) - 0.5, v.rem_euclid(1.0) - 0.5);
+            1.6 * smoothstep(0.26, 0.34, (du * du + dv * dv).sqrt()) - 1.0
+        }
+        Pattern::RibbedKnit => 0.75 * (2.0 * (PI * u).sin().abs() - 1.0) + 0.25 * (2.0 * PI * (v * 2.0 + 0.5 * u.rem_euclid(1.0))).sin(),
+        Pattern::None | Pattern::PolymerGrain | Pattern::Parkerized | Pattern::Rubber | Pattern::Leather | Pattern::LoopPile | Pattern::Hair | Pattern::OrangePeel => 0.0,
     }
 }
 
@@ -696,6 +889,29 @@ fn cell_distance(u: f64, v: f64) -> f64 {
     let jy = 0.2 + 0.6 * hash3(cu, cv, 13.0);
     let (dx, dy) = (u - cu - jx, v - cv - jy);
     (dx * dx + dy * dy).sqrt()
+}
+
+/// The gap between the nearest and the second nearest jittered cell point of
+/// a 3D grid (Worley F2 - F1): 0 on a cell border, larger inside a cell.
+fn cell_gap(p: V3) -> f64 {
+    let base = p.map(f64::floor);
+    let (mut f1, mut f2) = (f64::INFINITY, f64::INFINITY);
+    for dx in [-1.0, 0.0, 1.0] {
+        for dy in [-1.0, 0.0, 1.0] {
+            for dz in [-1.0, 0.0, 1.0] {
+                let c = [base[0] + dx, base[1] + dy, base[2] + dz];
+                let q = [c[0] + hash3(c[0], c[1], c[2]), c[1] + hash3(c[0], c[1], c[2] + 91.0), c[2] + hash3(c[0], c[1] + 53.0, c[2])];
+                let d = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt();
+                if d < f1 {
+                    f2 = f1;
+                    f1 = d;
+                } else if d < f2 {
+                    f2 = d;
+                }
+            }
+        }
+    }
+    f2 - f1
 }
 
 fn scale3(p: V3, k: f64) -> V3 {

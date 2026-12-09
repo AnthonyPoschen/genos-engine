@@ -85,7 +85,15 @@ Each attachment is its own mesh document. Its origin is the rifle socket of the 
 | 30-round STANAG magazine | 22.5 wide, about 66 front to back | 147 below the top of the well | Photo |
 | 40-round PMAG-style magazine | 24.5 wide | 54 longer than the 30-round, more curve | Magpul MAG233 (2-1/8 in longer) |
 
+## Detail on the master
+
+The high master carries the detail the game mesh bakes: bevels on every machined edge, the receiver rail's 20 teeth and the RAS rails' 4 x 16, seven real vents on each RAS diagonal, the open front sight window, the stock's side flutes (gaps between skin panels), A2 grip checkering, the takedown, pivot, hammer and trigger pins with heads, a grooved magazine release, the selector and bolt catch, castle nut lugs, delta ring ribs, and stamped markings: `PROPERTY OF U.S. GOVT`, `M4A1 CARBINE`, `CAL. 5.56 MM`, `SAFE` / `SEMI` / `AUTO`, `M4` and the rail numbers `R14` to `R28`. No maker's name or logo is stamped.
+
 ## Not modelled in this pass
 
-- The stock's ten side slots and sling slot, the rail numbers, the receiver markings, and the fire-control pins. They are detail for the high master and the baked normal map.
-- The rear BUIS folded behind the optic, as the photograph shows it. Only the iron sights option has a rear sight.
+- The rear BUIS folded behind the optic, as the photograph shows it. Only the iron sights option has a rear sight. It is the largest part of the silhouette miss (about 1600 px of the photograph).
+- The stock's sling slot is solid.
+
+## Silhouette score
+
+`build/iou.py`, photograph configuration (red dot, A2 flash hider, 30-round magazine, the stock one position in): IoU 0.843 with real openings kept (the trigger guard, the front sight window), 0.860 with openings filled in both.

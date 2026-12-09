@@ -14,6 +14,11 @@ use crate::reference::{cell, count};
 use crate::vec3::{add, cross, dot, scale, sub, unit, V3};
 use crate::Mesh;
 
+/// Faces that turn by more than this many degrees meet at a hard edge: the
+/// bake, the mesh viewer and the game draw split normals there and smooth
+/// them across gentler edges ([`Mesh::corner_normals`]).
+pub const HARD_EDGE_DEGREES: f64 = 55.0;
+
 /// Where the camera stands and what it frames.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -96,6 +101,43 @@ impl Mesh {
         }
         for (f, corners) in &self.model.faces {
             out.push_face(corners.iter().filter_map(|v| copy_of.get(&(*v, *f)).copied()).collect());
+        }
+        out
+    }
+
+    /// The normal of each face corner, `(face, vertex)`: the area-weighted
+    /// mean of the vertex's faces that turn by at most `degrees` from this
+    /// face. A curve shades smooth; a corner sharper than `degrees` shades hard.
+    /// With [`HARD_EDGE_DEGREES`] this is the one rule the bake, the mesh viewer
+    /// and the game draw use, so a baked normal map lights the way it was baked.
+    #[must_use]
+    pub fn corner_normals(&self, degrees: f64) -> BTreeMap<(u64, u64), V3> {
+        let limit = degrees.to_radians().cos();
+        let mut face_n: BTreeMap<u64, V3> = BTreeMap::new();
+        let mut faces_at: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for (&f, corners) in &self.model.faces {
+            let pts: Vec<V3> = corners.iter().filter_map(|v| self.model.vertices.get(v).copied()).collect();
+            if pts.len() < 3 {
+                continue;
+            }
+            face_n.insert(f, crate::vec3::newell(&pts));
+            for &v in corners {
+                faces_at.entry(v).or_default().push(f);
+            }
+        }
+        let mut out = BTreeMap::new();
+        for (&f, corners) in &self.model.faces {
+            let Some(own) = face_n.get(&f).and_then(|n| unit(*n)) else { continue };
+            for &v in corners {
+                let mut sum = [0.0; 3];
+                for g in faces_at.get(&v).into_iter().flatten() {
+                    let Some(n) = face_n.get(g) else { continue };
+                    if unit(*n).is_some_and(|u| dot(u, own) >= limit) {
+                        sum = add(sum, *n);
+                    }
+                }
+                out.insert((f, v), unit(sum).unwrap_or(own));
+            }
         }
         out
     }

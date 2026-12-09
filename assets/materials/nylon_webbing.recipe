@@ -1,0 +1,22 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Woven nylon webbing for straps, MOLLE rows, slings and buckles' bands: tight ribs across the strap. Light base meant for tinting; the default tint is tan 499 (coyote 498 is about [0.42, 0.24, 0.1]).",
+  "base_color": [0.55, 0.55, 0.55],
+  "roughness": 0.7,
+  "metallic": 0,
+  "pattern": "nylon_webbing",
+  "wear_color": [0.62, 0.58, 0.5],
+  "wear_roughness": 0.8,
+  "wear_metallic": 0,
+  "dirt_color": [0.0782, 0.0561, 0.0343],
+  "tintable": true,
+  "params": [
+    { "name": "tint", "default": [0.61, 0.46, 0.27] },
+    { "name": "wear", "default": 0.2, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.3, "min": 0, "max": 1 },
+    { "name": "pattern_scale", "default": 0.0016, "min": 0.0004, "max": 0.01 },
+    { "name": "pattern_strength", "default": 0.5, "min": 0, "max": 1 },
+    { "name": "relief", "default": 0.5, "min": 0, "max": 1 }
+  ]
+}

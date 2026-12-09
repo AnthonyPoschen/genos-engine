@@ -183,6 +183,79 @@ impl Mesh {
         Ok(Pack { islands: boxes.len(), scale, used, texel_density })
     }
 
+    /// Scale each UV island about its own corner so every island has the same
+    /// UV area per square metre of surface: the island's UV area over its
+    /// surface area is set to the median of all islands. An unwrap gives each
+    /// island its own scale; after this a pack gives every part one texel
+    /// density. Returns the largest change of scale (1 when all agreed).
+    ///
+    /// # Errors
+    /// No face has UVs.
+    pub fn equalize_uv_density(&mut self) -> Result<f64, String> {
+        let mapped: Vec<u64> = self.model.faces.keys().copied().filter(|id| self.model.uvs.get(id).is_some_and(|uv| !uv.is_empty())).collect();
+        if mapped.is_empty() {
+            return Err("no face has UVs; unwrap or project first".into());
+        }
+        let islands = self.islands(&mapped)?;
+        let ratios: Vec<Option<f64>> = islands
+            .iter()
+            .map(|island| {
+                let (mut surface, mut uv) = (0.0, 0.0);
+                for face in island {
+                    let Some(corners) = self.model.faces.get(face) else { continue };
+                    let Some(uvs) = self.model.uvs.get(face) else { continue };
+                    let pts: Vec<[f64; 3]> = corners.iter().filter_map(|c| self.model.vertices.get(c).copied()).collect();
+                    let tex: Vec<[f64; 2]> = corners.iter().filter_map(|c| uvs.get(c).copied()).collect();
+                    if pts.len() != corners.len() || tex.len() != corners.len() {
+                        continue;
+                    }
+                    for i in 1..pts.len().saturating_sub(1) {
+                        let (edge_a, edge_b) = (crate::vec3::sub(pts[i], pts[0]), crate::vec3::sub(pts[i + 1], pts[0]));
+                        let normal = crate::vec3::cross(edge_a, edge_b);
+                        surface += 0.5 * (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+                        let (uv_a, uv_b) = ([tex[i][0] - tex[0][0], tex[i][1] - tex[0][1]], [tex[i + 1][0] - tex[0][0], tex[i + 1][1] - tex[0][1]]);
+                        uv += 0.5 * (uv_a[0] * uv_b[1] - uv_a[1] * uv_b[0]).abs();
+                    }
+                }
+                (surface > 0.0 && uv > 0.0).then(|| uv / surface)
+            })
+            .collect();
+        let mut sorted: Vec<f64> = ratios.iter().flatten().copied().collect();
+        if sorted.is_empty() {
+            return Ok(1.0);
+        }
+        sorted.sort_by(f64::total_cmp);
+        let median = sorted[sorted.len() / 2];
+        let mut most: f64 = 1.0;
+        for (island, ratio) in islands.iter().zip(&ratios) {
+            let Some(ratio) = ratio else { continue };
+            let k = (median / ratio).sqrt();
+            most = most.max(k.max(1.0 / k));
+            let low = island
+                .iter()
+                .filter_map(|f| self.model.uvs.get(f))
+                .flat_map(BTreeMap::values)
+                .fold([f64::INFINITY; 2], |m, uv| [m[0].min(uv[0]), m[1].min(uv[1])]);
+            let high = island
+                .iter()
+                .filter_map(|f| self.model.uvs.get(f))
+                .flat_map(BTreeMap::values)
+                .fold([f64::NEG_INFINITY; 2], |m, uv| [m[0].max(uv[0]), m[1].max(uv[1])]);
+            // Lay a tall island on its side: shelves of long, low islands
+            // waste little of the square.
+            let turn = high[1] - low[1] > high[0] - low[0];
+            for face in island {
+                if let Some(corners) = self.model.uvs.get_mut(face) {
+                    for uv in corners.values_mut() {
+                        let (du, dv) = ((uv[0] - low[0]) * k, (uv[1] - low[1]) * k);
+                        *uv = if turn { [low[0] + dv, low[1] + (high[0] - low[0]) * k - du] } else { [low[0] + du, low[1] + dv] };
+                    }
+                }
+            }
+        }
+        Ok(most)
+    }
+
     /// Median texel density (pixels per meter at `texture_size`) for every
     /// part that has at least one mapped face with non-zero UV area.
     #[must_use]

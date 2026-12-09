@@ -31,6 +31,7 @@ A person, or an agent, opens a scene in the dock, selects an object, and sees wh
 - The Debug pages open on the `room` scene. `--scene` picks another. A change of scene, or of a setting, goes through the same settings code the lighting program uses, and a new scene becomes the editor's document.
 - MCP serves on 8765 (`--mcp-port`, else `GENOS_MCP_PORT`). The debug tools run each frame, so the scene edit tools and `screenshot` work; an agent's edit is adopted by the dock.
 - `--frames N --headless --out DIR` writes `DIR/editor.png` and quits. `--drive JSON` runs an editor command once the scene is open. `--press X,Y` sends a left click at that window pixel; the pointer stays there between clicks so a dropdown list is not closed by a jump. On the Fog page, Enabled is fog, not reflections.
+- `--viewer-gpu` draws the mesh viewer with the full GPU path (the baked maps, lit, with ambient specular) on a software device too. Without it only a hardware GPU draws that path, and lavapipe gets the simpler CPU picture. Use it for headless review renders of baked materials: `genos-editor --headless --viewer-gpu --frames 40 --drive {"do":"open_file",...} --drive {"do":"viewer_view","target":[x,y,z],"distance":d}`.
 
 The mesh viewer is the package's other binary, `genos-mesh` (`make mesh`).
 

@@ -66,13 +66,37 @@ fn assert_clean_quad_mesh(
         topo.boundary_loops, expected_boundary_loops
     );
 
-    let junk = mesh.junk_report(&BTreeSet::new(), 5.0, 100.0, 12, false)?;
+    // The groove behind a standing ear turns the skin into the back of the ear
+    // (about 25 degrees between them), past 100 degrees between two faces at
+    // cage density. Judge the ear and the skin round it at 155
+    // degrees (a crumpled rim still fails), the rest at 100.
+    let mut ear_pts: Vec<[f64; 3]> = Vec::new();
+    for name in ["ear_l", "ear_r"] {
+        if let Some(part) = mesh.parts.get(name) {
+            ear_pts.extend(part.vertices.iter().filter_map(|v| mesh.model.vertices.get(v).copied()));
+        }
+    }
+    // the ear and the skin within 1.5 cm of it (the groove under the helix)
+    let ear_zone: BTreeSet<u64> = mesh
+        .model
+        .vertices
+        .iter()
+        .filter(|(_, p)| ear_pts.iter().any(|q| (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2) < 0.015 * 0.015))
+        .map(|(v, _)| *v)
+        .collect();
+    let rest: BTreeSet<u64> = mesh.model.vertices.keys().copied().filter(|v| !ear_zone.contains(v)).collect();
+    let junk = mesh.junk_report(&rest, 5.0, 100.0, 12, false)?;
     assert_eq!(junk.degenerate, 0, "junk degenerate: {}", junk.degenerate);
     assert_eq!(
         junk.folds, 0,
         "folds found: {} (worst: {:?})",
         junk.folds, junk.worst
     );
+    if !ear_zone.is_empty() {
+        let ear = mesh.junk_report(&ear_zone, 5.0, 155.0, 12, false)?;
+        assert_eq!(ear.degenerate, 0, "ear degenerate: {}", ear.degenerate);
+        assert_eq!(ear.folds, 0, "ear folds past 155 deg: {} (worst: {:?})", ear.folds, ear.worst);
+    }
 
     let uv_report = uv::check(&mesh.model, Some(1024.0));
     assert!(!uv_report.unmapped, "mesh must have UVs");
@@ -109,7 +133,11 @@ fn assert_clean_quad_mesh(
 fn base_head_open_and_closed_are_clean_quads_with_single_uv_island_and_landmarks(
 ) -> Result<(), String> {
     let head = base_head(false)?;
-    assert_clean_quad_mesh(&head, 1, 1.8)?;
+    // 1.9 for the head: each standing ear is its own island, a cup cut round
+    // its root, along its free rim and down its back into the concha; the
+    // cup still flattens with a little more stretch than the skin (1.80 before
+    // the ears; 1.80 open and 1.89 closed with them).
+    assert_clean_quad_mesh(&head, 1, 1.9)?;
 
     let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -131,7 +159,7 @@ fn base_head_open_and_closed_are_clean_quads_with_single_uv_island_and_landmarks
     assert!(max_z > 0.10 && min_z < -0.07, "faces +Z: {min_z}..{max_z}");
 
     let islands = head.islands(&[])?;
-    assert_eq!(islands.len(), 1, "head must have 1 UV island");
+    assert_eq!(islands.len(), 3, "head must have 3 UV islands: the head and one for each ear");
     for [a, b] in head.seams() {
         let pa = head.model.vertices[&a];
         let pb = head.model.vertices[&b];
@@ -169,8 +197,8 @@ fn base_head_open_and_closed_are_clean_quads_with_single_uv_island_and_landmarks
     }
 
     let closed_head = base_head(true)?;
-    assert_clean_quad_mesh(&closed_head, 0, 1.8)?;
-    assert_eq!(closed_head.islands(&[])?.len(), 1);
+    assert_clean_quad_mesh(&closed_head, 0, 1.9)?;
+    assert_eq!(closed_head.islands(&[])?.len(), 3);
     Ok(())
 }
 
@@ -337,6 +365,94 @@ fn base_head_side_has_no_streak_line() -> Result<(), String> {
     // that edge.
     let kink = subdivided_line_kink_degrees(&base_head(false)?)?;
     assert!(kink < 18.0, "line kink {kink:.1} deg on the subdivided cheek and temple");
+    Ok(())
+}
+
+/// Height, stand-off from the skull, backward lean and concha depth of the
+/// left ear (`ear_l`), in metres and degrees.
+fn ear_measures(head: &Mesh) -> Result<(f64, f64, f64, f64), String> {
+    let part = head.parts.get("ear_l").ok_or("no ear_l part")?;
+    let pts: Vec<[f64; 3]> = part.vertices.iter().filter_map(|v| head.model.vertices.get(v).copied()).collect();
+    let (min_y, max_y) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+    let (min_z, max_z) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[2]), b.max(p[2])));
+    let front: Vec<f64> = pts.iter().filter(|p| p[2] > max_z - 0.01).map(|p| p[0]).collect();
+    let x_front = front.iter().sum::<f64>() / f64::from(u32::try_from(front.len().max(1)).unwrap_or(1));
+    let x_back = pts.iter().filter(|p| p[2] < min_z + 0.01).map(|p| p[0]).fold(f64::MIN, f64::max);
+    let standoff = (x_back - x_front).atan2(max_z - min_z).to_degrees();
+    // lean: the long axis of the ear in the side view, from vertical
+    let n = f64::from(u32::try_from(pts.len().max(1)).unwrap_or(1));
+    let (cy, cz) = (pts.iter().map(|p| p[1]).sum::<f64>() / n, pts.iter().map(|p| p[2]).sum::<f64>() / n);
+    let (syy, szz, syz) = pts.iter().fold((0.0, 0.0, 0.0), |(a, b, c), p| {
+        let (dy, dz) = (p[1] - cy, p[2] - cz);
+        (a + dy * dy, b + dz * dz, c + dy * dz)
+    });
+    let angle = 0.5 * (2.0 * syz).atan2(syy - szz); // long axis from +y toward +z
+    let lean = -angle.to_degrees();
+    let crest = pts.iter().map(|p| p[0]).fold(f64::MIN, f64::max);
+    let floor = pts
+        .iter()
+        .filter(|p| (p[1] - cy).abs() < 0.012 && (p[2] - cz).abs() < 0.012)
+        .map(|p| p[0])
+        .fold(f64::MAX, f64::min);
+    Ok((max_y - min_y, standoff, lean, crest - floor))
+}
+
+/// Shape of the left ear in the side view (y up, z forward): the width of its
+/// upper half over the width of its lower half; how far its deepest point (the
+/// concha floor) sits below and in front of the ear's middle; and how much
+/// further the back third stands off the head than the front third.
+fn ear_shape(head: &Mesh) -> Result<(f64, f64, f64, f64), String> {
+    let part = head.parts.get("ear_l").ok_or("no ear_l part")?;
+    let pts: Vec<[f64; 3]> = part.vertices.iter().filter_map(|v| head.model.vertices.get(v).copied()).collect();
+    let n = f64::from(u32::try_from(pts.len().max(1)).unwrap_or(1));
+    let (cy, cz) = (pts.iter().map(|p| p[1]).sum::<f64>() / n, pts.iter().map(|p| p[2]).sum::<f64>() / n);
+    let (min_y, max_y) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+    let height = max_y - min_y;
+    // the width of a band a quarter of the height above or below the middle
+    let width = |upper: bool| {
+        let at = if upper { cy + 0.25 * height } else { cy - 0.25 * height };
+        let zs: Vec<f64> = pts.iter().filter(|p| (p[1] - at).abs() < 0.12 * height).map(|p| p[2]).collect();
+        zs.iter().copied().fold(f64::MIN, f64::max) - zs.iter().copied().fold(f64::MAX, f64::min)
+    };
+    let floor = pts.iter().copied().fold([f64::MAX, 0.0, 0.0], |a, p| if p[0] < a[0] { p } else { a });
+    let (min_z, max_z) = pts.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[2]), b.max(p[2])));
+    // the highest point off the head in the front and the back thirds
+    let lift = |front: bool| {
+        pts.iter()
+            .filter(|p| if front { p[2] > max_z - 0.3 * (max_z - min_z) } else { p[2] < min_z + 0.3 * (max_z - min_z) })
+            .map(|p| p[0])
+            .fold(f64::MIN, f64::max)
+    };
+    Ok((width(true) / width(false), cy - floor[1], floor[2] - cz, lift(false) - lift(true)))
+}
+
+#[test]
+fn base_head_ear_is_shaped_like_an_ear() -> Result<(), String> {
+    // The first standing ear (2026-12-09) was an oval dish with a closed rim
+    // round it, like a satellite dish (upper over lower width 1.01). An ear is broad at the top and narrows
+    // to the lobe; its deep concha sits low and forward, behind the tragus; the
+    // helix rolls over the top and back only, so the front and the lobe lie
+    // near the head while the top and back stand off.
+    let (top_over_bottom, floor_below, floor_forward, lift) = ear_shape(&base_head(false)?)?;
+    assert!(top_over_bottom >= 1.2, "upper half {top_over_bottom:.2} times as wide as the lower half");
+    assert!(floor_below >= 0.003, "concha floor {floor_below:.4} m below the ear's middle");
+    assert!(floor_forward >= 0.002, "concha floor {floor_forward:.4} m in front of the ear's middle");
+    assert!(lift >= 0.008, "the back third stands {lift:.4} m further off the head than the front third");
+    Ok(())
+}
+
+#[test]
+fn base_head_ear_reads_as_an_ear() -> Result<(), String> {
+    // The 2026-12-08 ear was a flat disc set into the side of the head (it
+    // stood about 1 cm off the skull at most, with a 4 cm bowl). An ear is
+    // about 6 cm tall (brow line to nose base), leans back about 15 degrees,
+    // stands 20 to 30 degrees off the head and has a concha bowl inside a
+    // helix rim.
+    let (height, standoff, lean, concha) = ear_measures(&base_head(false)?)?;
+    assert!((0.055..=0.070).contains(&height), "ear height {height:.3} m");
+    assert!((18.0..=35.0).contains(&standoff), "ear stands {standoff:.1} deg off the head");
+    assert!((8.0..=24.0).contains(&lean), "ear leans back {lean:.1} deg");
+    assert!(concha >= 0.010, "concha {concha:.4} m deep under the rim");
     Ok(())
 }
 

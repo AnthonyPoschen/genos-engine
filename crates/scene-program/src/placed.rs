@@ -25,7 +25,9 @@ use genos_workbench::triangulate;
 const COLOR: [f32; 3] = [0.72, 0.74, 0.78];
 const PLACE_ARGS: [&str; 5] = ["name", "scene", "translation", "rotation", "scale"];
 
-/// What a document draws: triangles with one flat normal each.
+/// What a document draws: triangles whose corners carry the document's
+/// corner normals (smooth across gentle edges, split at hard ones; the rule
+/// the mesh bake uses, so a baked normal map lights as it was baked).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Soup {
     pub revision: u64,
@@ -77,10 +79,12 @@ impl Soup {
         if !colours.is_empty() || !self.colors.is_empty() {
             self.colors.resize(self.positions.len(), COLOR);
         }
+        let normals = mesh.corner_normals(genos_meshkernel::shade::HARD_EDGE_DEGREES);
         for (id, corners) in &model.faces {
             let colour = (!colours.is_empty()).then(|| colours.get(id).map_or(COLOR, |c| narrow(*c)));
             let uv = if mapped { model.uvs.get(id) } else { None };
-            self.face(model, corners, colour, uv);
+            let corner_n: Vec<Option<[f64; 3]>> = corners.iter().map(|v| normals.get(&(*id, *v)).copied()).collect();
+            self.face(model, corners, &corner_n, colour, uv);
         }
     }
 
@@ -88,6 +92,7 @@ impl Soup {
         &mut self,
         model: &genos_meshkernel::Model,
         corners: &[u64],
+        corner_n: &[Option<[f64; 3]>],
         colour: Option<[f32; 3]>,
         uv: Option<&std::collections::BTreeMap<u64, [f64; 2]>>,
     ) {
@@ -105,11 +110,10 @@ impl Soup {
                     self.texcoords.push([f32_from_f64(t[0]), f32_from_f64(t[1])]);
                 }
             }
-            let (a, b, c) = (points[a], points[b], points[c]);
-            let normal = unit(cross(sub(b, a), sub(c, a)));
-            for point in [a, b, c] {
-                self.positions.push(narrow(point));
-                self.normals.push(normal);
+            let flat = unit(cross(sub(points[b], points[a]), sub(points[c], points[a])));
+            for k in [a, b, c] {
+                self.positions.push(narrow(points[k]));
+                self.normals.push(corner_n.get(k).copied().flatten().map_or(flat, narrow));
             }
         }
         if !self.colors.is_empty() || colour.is_some() {

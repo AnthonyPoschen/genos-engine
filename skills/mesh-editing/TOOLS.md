@@ -25,7 +25,7 @@ The dispatcher on this branch has **137** native document commands (counted from
 ### Kept ID commands, and why
 
 - **`flip_faces`** — no `select_*` equivalent; faces are named by id.
-- **`subdivide`** — whole-mesh Catmull-Clark with `levels` and edge `creases`. Not the same job as `select_subdivide` (split the selected faces once, new points on the old faces).
+- **`subdivide`** — whole-mesh Catmull-Clark with `levels` and edge `creases`, or `crease_angle` (every edge sharper than that many degrees, sharp through all levels): a bevelled hard-surface block-out becomes a smooth-bevelled master (`crease_angle: 30`, 3 levels: the M4 body went from 34k to 1.9M faces in 13 s). Not the same job as `select_subdivide` (split the selected faces once, new points on the old faces).
 - **UV, seam, skin and part commands** (`project_uvs`, `mark_seams`, `add_bone`, `set_weights`, `add_part`, `inflate_part`, and the rest of those families) — they address named objects, not the current selection.
 - **`mask_selection`**, **`mask_invert`**, **`mask_blur`**, **`mask_clear`**, **`mask_info`** — verbs on the paint mask, not a second paint dab (that dab is `brush_stroke` kind `mask`).
 - **`multires_*`**, **`landmark_*`**, **`reference_*`**, **`selection_save` / `selection_load`**, **`select_push_toward`**, **`select_shrinkwrap`** — separate jobs, not a parameter of another command.
@@ -204,7 +204,7 @@ A feature against a reference is a pipeline, not one tool: register the region �
 
 ### UVs and skin (after the mesh is stable)
 
-- **`project_uvs`**, **`mark_seams`**, **`seams`**, **`islands`** (`summary: true` for `{faces, first}` per island), **`unwrap_uvs`**, **`pack_uvs`** — UV layout. Use only once the form and topology have settled. Don't unwrap mid-sculpt. For multi-part characters or closed shells without manual seams, prefer `project_uvs {projection: "box", size: 1.0}` followed by `pack_uvs` instead of `unwrap_uvs` (LSCM on closed seam-less shells can explode UV coordinates and cause `pack_uvs` to collapse islands to zero).
+- **`project_uvs`**, **`mark_seams`**, **`seams`**, **`islands`** (`summary: true` for `{faces, first}` per island), **`unwrap_uvs`**, **`pack_uvs`** — UV layout. Use only once the form and topology have settled. Don't unwrap mid-sculpt. For multi-part characters or closed shells without manual seams, prefer `project_uvs {projection: "box", size: 1.0}` followed by `pack_uvs {equalize: true, gap: 0.0005}` instead of `unwrap_uvs` (LSCM on closed seam-less shells can explode UV coordinates and cause `pack_uvs` to collapse islands to zero). The box projection marks a seam wherever two faces take different sides; `equalize` gives every island one texel density. On the M4 body this took the 4096 map from 6% to 71% covered. `project_uvs` takes `part` to project one part.
 - **`add_bone`**, **`set_bone_parent`**, **`move_bone`** (reposition an existing bone's rest `position` and optional `tail` without rebuilding weights; place a weapon bone pivot at the grip center so clip rotations never swing the grip out of the hand), **`set_weights`** (uses the selection when `vertices` is omitted), **`transfer_weights`** (copies nearest-surface weights from one part to another), **`auto_weights`**, **`set_clip`**, **`remove_clip`**, **`clips`**, **`sample_clip`** — rigging and animation clips (saved with the document). Use after the mesh is a character, not during an ear benchmark.
 
 ---

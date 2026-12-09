@@ -1,0 +1,182 @@
+{
+ "assets/meshes/m4_rifle.json": {
+  "key": "14c129b980af9cd4",
+  "slots": [
+   {
+    "name": "foregrip",
+    "order": 3,
+    "optional": true,
+    "default": "vertical",
+    "options": [
+     {
+      "name": "vertical",
+      "mesh": {
+       "path": "assets/meshes/m4/foregrip_vertical.json",
+       "key": "b8b979717eb2fa62"
+      },
+      "clip_sets": []
+     },
+     {
+      "name": "angled",
+      "mesh": {
+       "path": "assets/meshes/m4/foregrip_angled.json",
+       "key": "ef87a532b5d1f0cf"
+      },
+      "clip_sets": []
+     }
+    ]
+   },
+   {
+    "name": "magazine",
+    "order": 5,
+    "optional": false,
+    "default": "stanag_30",
+    "options": [
+     {
+      "name": "stanag_30",
+      "mesh": {
+       "path": "assets/meshes/m4/mag_stanag_30.json",
+       "key": "a1aa3128eacd3378"
+      },
+      "clip_sets": []
+     },
+     {
+      "name": "pmag_40",
+      "mesh": {
+       "path": "assets/meshes/m4/mag_pmag_40.json",
+       "key": "13d1fc6d3981a330"
+      },
+      "clip_sets": []
+     }
+    ]
+   },
+   {
+    "name": "muzzle",
+    "order": 2,
+    "optional": false,
+    "default": "flash_hider",
+    "options": [
+     {
+      "name": "flash_hider",
+      "mesh": {
+       "path": "assets/meshes/m4/muzzle_flash_hider.json",
+       "key": "03bccf0a3976dee7"
+      },
+      "clip_sets": []
+     },
+     {
+      "name": "suppressor",
+      "mesh": {
+       "path": "assets/meshes/m4/muzzle_suppressor.json",
+       "key": "3416dcec4bb8ddbd"
+      },
+      "clip_sets": []
+     }
+    ]
+   },
+   {
+    "name": "optic",
+    "order": 1,
+    "optional": false,
+    "default": "acog",
+    "options": [
+     {
+      "name": "acog",
+      "mesh": {
+       "path": "assets/meshes/m4/optic_acog.json",
+       "key": "91776b51d5f53da2"
+      },
+      "clip_sets": []
+     },
+     {
+      "name": "red_dot",
+      "mesh": {
+       "path": "assets/meshes/m4/optic_red_dot.json",
+       "key": "434443b46733c327"
+      },
+      "clip_sets": []
+     },
+     {
+      "name": "holographic",
+      "mesh": {
+       "path": "assets/meshes/m4/optic_holographic.json",
+       "key": "810316ddaec0dae9"
+      },
+      "clip_sets": []
+     },
+     {
+      "name": "iron",
+      "mesh": {
+       "path": "assets/meshes/m4/optic_iron.json",
+       "key": "ffc169416a165fe0"
+      },
+      "clip_sets": []
+     }
+    ]
+   },
+   {
+    "name": "rail_side",
+    "order": 4,
+    "optional": true,
+    "default": "laser",
+    "options": [
+     {
+      "name": "laser",
+      "mesh": {
+       "path": "assets/meshes/m4/rail_laser.json",
+       "key": "736fd46a8a3cf75c"
+      },
+      "clip_sets": []
+     },
+     {
+      "name": "flashlight",
+      "mesh": {
+       "path": "assets/meshes/m4/rail_flashlight.json",
+       "key": "780aafc47af7030d"
+      },
+      "clip_sets": []
+     }
+    ]
+   }
+  ]
+ },
+ "assets/meshes/pistol.json": {
+  "key": "7f42954aae14279e"
+ },
+ "assets/meshes/m4/foregrip_angled.json": {
+  "key": "ef87a532b5d1f0cf"
+ },
+ "assets/meshes/m4/foregrip_vertical.json": {
+  "key": "b8b979717eb2fa62"
+ },
+ "assets/meshes/m4/mag_pmag_40.json": {
+  "key": "13d1fc6d3981a330"
+ },
+ "assets/meshes/m4/mag_stanag_30.json": {
+  "key": "a1aa3128eacd3378"
+ },
+ "assets/meshes/m4/muzzle_flash_hider.json": {
+  "key": "03bccf0a3976dee7"
+ },
+ "assets/meshes/m4/muzzle_suppressor.json": {
+  "key": "3416dcec4bb8ddbd"
+ },
+ "assets/meshes/m4/optic_acog.json": {
+  "key": "91776b51d5f53da2"
+ },
+ "assets/meshes/m4/optic_holographic.json": {
+  "key": "810316ddaec0dae9"
+ },
+ "assets/meshes/m4/optic_iron.json": {
+  "key": "ffc169416a165fe0"
+ },
+ "assets/meshes/m4/optic_red_dot.json": {
+  "key": "434443b46733c327"
+ },
+ "assets/meshes/m4/rail_flashlight.json": {
+  "key": "780aafc47af7030d"
+ },
+ "assets/meshes/m4/rail_laser.json": {
+  "key": "736fd46a8a3cf75c"
+ }
+}

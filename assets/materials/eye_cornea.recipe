@@ -1,0 +1,14 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "The cornea shell: clear and very smooth. The renderer draws it opaque, so its colour is what shows over the iris: keep the shell off in the game mesh or keep this very dark and glossy only as a highlight layer.",
+  "base_color": [0.0044, 0.0033, 0.0027],
+  "roughness": 0.02,
+  "metallic": 0,
+  "pattern": "none",
+  "params": [
+    { "name": "wear", "default": 0, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0, "min": 0, "max": 1 },
+    { "name": "roughness_variation", "default": 0, "min": 0, "max": 1 }
+  ]
+}

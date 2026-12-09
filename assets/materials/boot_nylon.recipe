@@ -1,0 +1,22 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Nylon side panels of a combat boot: a tight plain weave, a little sheen. Light base for tinting; the default tint is coyote.",
+  "base_color": [0.55, 0.55, 0.55],
+  "roughness": 0.72,
+  "metallic": 0,
+  "pattern": "basket_weave",
+  "wear_color": [0.62, 0.58, 0.5],
+  "wear_roughness": 0.8,
+  "wear_metallic": 0,
+  "dirt_color": [0.0782, 0.0561, 0.0343],
+  "tintable": true,
+  "params": [
+    { "name": "tint", "default": [0.55, 0.42, 0.28] },
+    { "name": "wear", "default": 0.2, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.45, "min": 0, "max": 1 },
+    { "name": "pattern_scale", "default": 0.0012, "min": 0.0004, "max": 0.01 },
+    { "name": "pattern_strength", "default": 0.4, "min": 0, "max": 1 },
+    { "name": "relief", "default": 0.4, "min": 0, "max": 1 }
+  ]
+}

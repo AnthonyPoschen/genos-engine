@@ -581,8 +581,8 @@ struct LowTri {
 pub(crate) struct LowSample {
     pub pos: V3,
     pub normal: V3,
-    tangent: V3,
-    bitangent: V3,
+    pub tangent: V3,
+    pub bitangent: V3,
     /// The low face's material index, or [`NO_MATERIAL`].
     pub mat: u16,
     /// The width of one texel on the surface, in mesh units.
@@ -683,7 +683,10 @@ fn build_low_triangles(low: &Mesh, materials: Option<&BTreeMap<u64, u16>>) -> Re
     if low.model.faces.is_empty() {
         return Err("low-poly mesh has no faces".into());
     }
-    let vert_normals = smooth_vertex_normals(low);
+    // The low normals follow the renderers' rule: smooth across gentle edges,
+    // split at edges sharper than HARD_EDGE_DEGREES. A map baked against
+    // fully smoothed normals lit wrong at every hard corner.
+    let corner_normals = low.corner_normals(crate::shade::HARD_EDGE_DEGREES);
     let (raw_tris, acc) = collect_raw_low_triangles(low);
 
     let mut out = Vec::with_capacity(raw_tris.len());
@@ -692,7 +695,7 @@ fn build_low_triangles(low: &Mesh, materials: Option<&BTreeMap<u64, u16>>) -> Re
         let mut tangents = [[0.0; 3]; 3];
         let mut signs = [1.0; 3];
         for ci in 0..3 {
-            let n = vert_normals.get(&tri.v[ci]).copied().unwrap_or(tri.face_n);
+            let n = corner_normals.get(&(tri.face, tri.v[ci])).copied().unwrap_or(tri.face_n);
             normals[ci] = n;
             let key = (
                 tri.v[ci],
@@ -917,6 +920,10 @@ impl HighMesh {
         }
         let normals = smooth_vertex_normals(high);
         let curvatures = vertex_curvatures(high, &normals);
+        // The shading normal of the high surface: smooth across gentle edges,
+        // split at hard ones, by the same rule as the low (a hard 90 degree
+        // corner of a master is a corner, not a curve to blend across).
+        let corner_normals = high.corner_normals(crate::shade::HARD_EDGE_DEGREES);
         let mut tris = Vec::with_capacity(high.model.faces.len() * 2);
         let mut all_bounds = Aabb::EMPTY;
 
@@ -937,11 +944,7 @@ impl HighMesh {
                 let Some(face_n) = unit(cross(sub(p1, p0), sub(p2, p0))) else {
                     continue;
                 };
-                let n = [
-                    normals.get(&ids[0]).copied().unwrap_or(face_n),
-                    normals.get(&ids[1]).copied().unwrap_or(face_n),
-                    normals.get(&ids[2]).copied().unwrap_or(face_n),
-                ];
+                let n = ids.map(|v| corner_normals.get(&(*face, v)).copied().unwrap_or(face_n));
                 let c = [
                     curvatures.get(&ids[0]).copied().unwrap_or(0.0),
                     curvatures.get(&ids[1]).copied().unwrap_or(0.0),
@@ -1454,7 +1457,7 @@ pub(crate) fn usize_to_f64(n: usize) -> f64 {
     f64::from(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-fn floor_clamped(v: f64, limit: usize) -> usize {
+pub(crate) fn floor_clamped(v: f64, limit: usize) -> usize {
     if v <= 0.0 || !v.is_finite() {
         return 0;
     }

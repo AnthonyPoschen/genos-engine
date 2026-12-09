@@ -1,0 +1,32 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "500D Cordura nylon printed in the generated OCP-style camouflage, for plate carriers, pouches and packs: a coarse basket weave with a slight sheen, stiffer and a little darker than the uniform. Tintable.",
+  "base_color": [0.3231, 0.2705, 0.1714],
+  "roughness": 0.78,
+  "metallic": 0,
+  "pattern": "basket_weave",
+  "camo": {
+    "layers": [
+      { "color": [0.2086, 0.2159, 0.1301], "scale": 0.1, "coverage": 0.5, "warp": 0.9, "stretch": [1.0, 1.5, 1.0] },
+      { "color": [0.3916, 0.3372, 0.2159], "scale": 0.06, "coverage": 0.18, "warp": 1.0, "stretch": [1.0, 1.3, 1.0] },
+      { "color": [0.147, 0.1441, 0.0762], "scale": 0.05, "coverage": 0.16, "warp": 1.1, "stretch": [1.0, 1.4, 1.0] },
+      { "color": [0.1746, 0.1095, 0.063], "scale": 0.04, "coverage": 0.12, "warp": 1.2, "stretch": [1.0, 1.3, 1.0] },
+      { "color": [0.5395, 0.4621, 0.3005], "scale": 0.02, "coverage": 0.05, "warp": 1.2, "stretch": [1.0, 1.2, 1.0] },
+      { "color": [0.0685, 0.0467, 0.0273], "scale": 0.008, "coverage": 0.07, "warp": 1.5, "stretch": [0.6, 1.8, 0.6] },
+      { "color": [0.0497, 0.0529, 0.0296], "scale": 0.007, "coverage": 0.03, "warp": 1.5, "stretch": [0.7, 1.4, 0.7] }
+    ]
+  },
+  "wear_color": [0.4621, 0.4072, 0.2874],
+  "wear_roughness": 0.85,
+  "wear_metallic": 0,
+  "dirt_color": [0.0782, 0.0561, 0.0343],
+  "tintable": true,
+  "params": [
+    { "name": "wear", "default": 0.2, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.35, "min": 0, "max": 1 },
+    { "name": "pattern_scale", "default": 0.0022, "min": 0.0004, "max": 0.01 },
+    { "name": "pattern_strength", "default": 0.4, "min": 0, "max": 1 },
+    { "name": "relief", "default": 0.45, "min": 0, "max": 1 }
+  ]
+}
