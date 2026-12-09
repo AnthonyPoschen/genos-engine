@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Write the soldier's production animator, assets/anims/humanoid.anim (soldier v2 A2).
+
+Usage (from the repository root):
+  python3 -I tools/character/soldier_a2/animator.py [--out PATH] [--clips DIR]
+
+--out PATH   the animator to write (default assets/anims/humanoid.anim)
+--clips DIR  the folder of humanoid_locomotion.clips and
+             humanoid_directional.clips (default assets/anims)
+
+Each directional sample takes its clip's own speed (the length of the clip's
+`velocity`), so a slow side-step blends at its speed. The base is the stand,
+walk, run and sprint; the `aim` stance stands in `aim_idle` (it walks with the
+base); the `crouch` stance is `crouch_idle` and the crouch walk in 8
+directions. The upper body carries the rifle (`carry`, at `hold`: both hands on the rifle), and the aim,
+aim offset, reload and fire layers go over it; the hand layers and the
+off-hand IK come last. The document key is kept when the file exists.
+"""
+import argparse
+import json
+import math
+import os
+import secrets
+
+DIRS = (("f", 0), ("fl", 45), ("l", 90), ("bl", 135), ("b", 180), ("br", -135), ("r", -90), ("fr", -45))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", default="assets/anims/humanoid.anim")
+    ap.add_argument("--clips", default="assets/anims")
+    args = ap.parse_args()
+    speed = {}
+    for name in ("humanoid_locomotion.clips", "humanoid_directional.clips"):
+        for c in json.load(open(os.path.join(args.clips, name)))["clips"]:
+            if c.get("velocity"):
+                speed[c["name"]] = round(math.sqrt(sum(v * v for v in c["velocity"])), 4)
+
+    def gait(prefix):
+        return [[a, speed[f"{prefix}_{d}"], f"{prefix}_{d}"] for d, a in DIRS]
+
+    try:
+        key = json.load(open(args.out))["key"]
+    except (OSError, KeyError, ValueError):
+        key = secrets.token_hex(8)
+    p = lambda name, default=0, lo=0, hi=1: {"name": name, "default": default, "min": lo, "max": hi}  # noqa: E731
+    over = lambda name, mask, weight, clip, i, o, restart=False: {"name": name, "mask": mask, "mode": "override", "weight": weight, "blend_in": i, "blend_out": o, "restart": restart, "graph": {"states": [{"name": name, "clip": clip}]}}  # noqa: E731
+    doc = {
+        "format": "genos-anim",
+        "version": 1,
+        "key": key,
+        "skeleton": {"path": "assets/rigs/humanoid.skeleton", "key": json.load(open("assets/rigs/humanoid.skeleton"))["key"]},
+        "params": [p("speed", 0, 0, 6.5), p("move_angle", 0, -180, 180), p("crouch"), p("aiming"), p("firing"), p("reloading"),
+                   p("aim_pitch", 0, -45, 45), p("aim_yaw", 0, -45, 45), p("grip", 1), p("hold", 1), p("feet", 1), p("look", 1),
+                   p("turn", 0, -180, 180)],
+        "base": {"directional": {
+            "angle": "move_angle", "speed": "speed",
+            "samples": [[0, 0, "idle"]] + gait("walk") + gait("run") + [[0, speed["sprint"], "sprint"]],
+            "stances": [
+                {"name": "aim", "weight": "aiming", "blend_in": 0.2, "blend_out": 0.3, "samples": [[0, 0, "aim_idle"]]},
+                {"name": "crouch", "weight": "crouch", "blend_in": 0.3, "blend_out": 0.3, "samples": [[0, 0, "crouch_idle"]] + gait("crouch_walk")},
+            ],
+        }},
+        "turn": {"angle": "turn", "speed": "speed", "threshold": 70, "still": 0.1, "left": "turn_l_90", "right": "turn_r_90", "yaw": 90, "blend_in": 0.15},
+        "layers": [
+            over("carry", "upper_body", "hold", "carry", 0.2, 0.2),
+            over("aim", "upper_body", "aiming", "aim_idle", 0.2, 0.3),
+            {"name": "aim_offset", "mode": "additive", "weight": "aiming", "blend_in": 0.2, "blend_out": 0.3,
+             "aim": {"pitch": "aim_pitch", "yaw": "aim_yaw", "pitch_steps": [-45.0, 0, 45.0], "yaw_steps": [-45.0, 0, 45.0], "reference": "aim_c",
+                     "clips": [["aim_dr", "aim_d", "aim_dl"], ["aim_r", "aim_c", "aim_l"], ["aim_ur", "aim_u", "aim_ul"]]}},
+            over("reload", "upper_body", "reloading", "reload", 0.15, 0.25, True),
+            over("fire", "upper_body", "firing", "fire", 0.08, 0.2, True),
+            over("hand_r", "hand_r", "grip", "grip_r", 0.1, 0.2),
+            over("hand_l", "hand_l", "grip", "support_l", 0.1, 0.2),
+        ],
+        "ik": [{"name": "off_hand", "chain": ["upper_arm_l", "forearm_l", "hand_l"], "target": "foregrip_l", "weight": "hold"}],
+        "feet": {"pelvis": "pelvis", "legs": [["thigh_l", "shin_l", "foot_l"], ["thigh_r", "shin_r", "foot_r"]], "weight": "feet",
+                 "plant": ["foot_l_plant", "foot_r_plant"], "ease": 0.12, "align": True},
+        "look": {"bones": [{"bone": "neck", "share": 0.4, "limit": 30}, {"bone": "head", "share": 1.0, "limit": 50}], "yaw": "aim_yaw", "pitch": "aim_pitch", "weight": "look"},
+    }
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w") as fh:
+        json.dump(doc, fh, indent=1)
+        fh.write("\n")
+    print(f"wrote {args.out}")
+
+
+if __name__ == "__main__":
+    main()
