@@ -81,7 +81,7 @@ def main():
     views(rifle, args.clips, out, f"reloadf_{t}", "reload", "0.03,0.2,0.33,0.45,0.6,0.72,0.86,0.99", "40", args.mesh_do)
     rl = [0.03, 0.2, 0.33, 0.45, 0.6, 0.72, 0.86, 0.99]
     made.append(grid([(frame(out, f"reloadf_{t}", "reload", s, 40.0), f"{s * 2.5:.2f} s") for s in rl], 4, os.path.join(out, f"reload_{t}.png"), size=190, title="reload (2.2 s from 0.08 s), camera 40 degrees left of front"))
-    made.append(views(pistol, args.clips, out, f"pistol_{t}", "pistol_carry_walk,pistol_idle_to_aim,pistol_reload", "0.0,0.5,0.99", "90,30", args.mesh_do))
+    made.append(views(pistol, args.clips, out, f"pistol_{t}", "pistol_carry_walk,pistol_idle_to_aim,pistol_reload", "0.5,0.99", "90,30", args.mesh_do))
     # Overlays on the TC 3-22.9 figures: rows and columns of the crown, soles and head in the crops.
     views(rifle, args.clips, out, f"ovr_{t}", "carry_walk,idle_to_aim", "0,0.99", "70", args.mesh_do)
     ovl = []
