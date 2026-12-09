@@ -27,9 +27,10 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from rig import BALL, HEEL, Skeleton, axis_angle, between, euler_matrix, matrix_euler, rx, ry, rz  # noqa: E402
+from rig import BALL, HEEL, TOE, Skeleton, axis_angle, between, euler_matrix, matrix_euler, rx, ry, rz  # noqa: E402
 
 ANKLE_Y = 0.08  # the ankle's height over the floor with the foot flat
+GAP = 0.12  # the planned narrowest gap between the feet across the hips (the gate wants 6 cm)
 # The weapon bone's turn in the right hand that the test upper-body, aim and hand
 # clip sets key (assets/test/anims/test_humanoid_*.clips); A3 replaces it with the
 # rifle's own grip, and every clip keeps one value.
@@ -40,24 +41,32 @@ WEAPON_GRIP = (64.35, -7.69, -60.74)
 # swing lift m, swing peak skew, pelvis cap (m from rest), knee flex at mid-stance over the 5 deg floor,
 # pelvis yaw / list / tilt deg, side sway m, chest lean deg, arm swing deg, elbow base deg, elbow swing deg, arm out deg
 GAITS = {
-    "walk": dict(v=1.4, T=1.0, duty=0.62, n=32, prog=3, window=(0.03, 0.92), hs=16, s1=0.14, s2=0.50, to=48, lift=0.05, skew=(1.2, 2.4), cap=0.0, flex=10,
+    "walk": dict(v=1.4, T=1.0, duty=0.62, n=32, prog=3, window=(0.03, 0.9), reach_from=0.8, hs=16, s1=0.14, s2=0.50, to=48, lift=0.05, skew=(1.2, 1.6), cap=0.0, flex=10,
                  yaw=5, list=4, tilt=3, sway=0.022, lean=3, arm=20, elbow=18, elbow_swing=14, arm_out=9, width=0.085),
-    "run": dict(v=3.8, T=0.70, duty=0.32, prog=3, ext=20, rate=90, window=(0.015, 0.94), n=28, hs=6, s1=0.10, s2=0.36, to=50, lift=0.16, skew=(1.1, 1.8), cap=0.0, flex=25,
+    "run": dict(v=3.8, T=0.70, duty=0.32, prog=3, ext=20, rate=90, window=(0.0, 0.98), reach_from=0.8, kick=True, prof=(1.0, 0.5), backward_swing=dict(prof=(0.5, 0.5)), n=28, hs=6, s1=0.10, s2=0.36, to=50, lift=0.16, skew=(1.1, 1.2), cap=0.0, flex=25,
                 yaw=8, list=5, tilt=4, sway=0.008, lean=8, arm=34, elbow=82, elbow_swing=14, arm_out=12, width=0.07),
-    "sprint": dict(v=6.0, T=0.56, duty=0.27, prog=3, ext=20, rate=120, window=(0.015, 0.94), n=28, hs=4, s1=0.08, s2=0.34, to=52, lift=0.24, skew=(1.1, 1.8), cap=0.0, flex=22,
+    "sprint": dict(v=6.0, T=0.56, duty=0.27, prog=3, ext=20, rate=120, window=(0.0, 0.98), reach_from=0.8, kick=True, prof=(0.8, 0.5), backward_swing=dict(prof=(0.5, 0.5)), n=28, hs=4, s1=0.08, s2=0.34, to=52, lift=0.24, skew=(1.1, 1.2), cap=0.0, flex=22,
                    yaw=10, list=4, tilt=6, sway=0.005, lean=14, arm=48, elbow=90, elbow_swing=18, arm_out=10, width=0.065),
-    "crouch_walk": dict(v=1.0, T=1.20, duty=0.66, n=36, hs=10, s1=0.14, s2=0.32, to=40, lift=0.05, skew=(1.6, 2.4), cap=-0.16, flex=0, back=0.12,
+    "crouch_walk": dict(v=1.0, T=1.20, duty=0.66, n=36, hs=10, s1=0.14, s2=0.32, to=40, lift=0.06, skew=(1.6, 1.8), ankle_up=45.0, cap=-0.16, flex=0, back=0.12,
                         yaw=4, list=3, tilt=16, sway=0.02, lean=18, arm=12, elbow=42, elbow_swing=10, arm_out=12, width=0.11),
 }
 
 # name suffix: move angle (+ is the character's left, +X), pelvis yaw toward the movement
 DIRECTIONS = {"f": 0, "fl": 45, "l": 90, "bl": 135, "b": 180, "br": -135, "r": -90, "fr": -45}
-# pelvis yaw toward the movement at f, fl, l, bl, b (the right side mirrors it): a strafe
-# at walking or running speed cannot side-step (the stance would open by speed x cycle),
-# so the hips turn and the legs cross over; the chest stays forward
-# (pelvis yaw, chest yaw): at a run sideways the hips turn 60 degrees, more than the
-# spine can take back, so the chest turns 15 with them and the aim offset does the rest
-HIP_YAW = {"walk": ((0, 0), (25, 0), (50, 10), (-25, 0), (0, 0)), "run": ((0, 0), (30, 0), (60, 22), (-30, 0), (0, 0))}
+# Per gait, at a movement angle of 0, 45, 90, 135 and 180 degrees (the right side
+# mirrors the left): speed m/s, pelvis yaw toward the movement, chest yaw, and the
+# share of the sideways angle the feet turn. A soldier side-steps with the hips and
+# the rifle forward and the feet apart; the feet never cross. Each foot moves
+# speed x cycle in its swing, so in a walk (no flight) the gap between the feet
+# opens and closes by speed x cycle x the sideways share: the side-steps are
+# slower than the forward walk. A run has flights: the fifth value (pair) keeps
+# the airborne foot level with the planted one across the hips, so the side run
+# can be faster. The diagonals turn the hips part of the way.
+PLAN = {
+    "walk": {0: (1.4, 0, 0, 0.5), 45: (1.1, 25, 0, 0.5), 90: (0.5, 0, 0, 0.15), 135: (1.1, -25, 0, 0.5), 180: (1.4, 0, 0, 0.5)},
+    "run": {0: (3.8, 0, 0, 0.5), 45: (3.0, 30, 0, 0.5), 90: (2.4, 0, 0, 0.15, 0.85), 135: (3.0, -30, 0, 0.5), 180: (3.8, 0, 0, 0.5)},
+    "crouch_walk": {0: (1.0, 0, 0, 0.5), 45: (0.8, 20, 0, 0.5), 90: (0.45, 0, 0, 0.0), 135: (0.8, -25, 0, 0.0), 180: (1.0, 0, 0, 0.5)},
+}
 
 
 def smooth(x):
@@ -79,21 +88,31 @@ def stance(s, g, backward):
         s = 1.0 - s
     hs, to = g["hs_eff"], g["to_eff"]
     if s < g["s1"]:
-        p = hs * (1 - smooth(s / g["s1"]))
+        x = s / g["s1"]
+        # walking back, a kick lifts the toe fast at the end of the stance (see heel-off)
+        p = hs * ((1 - x) ** 2 if g.get("kick") and backward else 1 - smooth(x))
         return HEEL + rx(-p) @ (-HEEL), p
     if s <= g["s2"]:
         return np.zeros(3), 0.0
-    p = -to * smooth((s - g["s2"]) / (1 - g["s2"]))
+    x = (s - g["s2"]) / (1 - g["s2"])
+    # with a kick the heel still rises fast at lift (ease in), and the swing carries
+    # that speed on; without one the heel comes to rest there
+    p = -to * (x * x if g.get("kick") else smooth(x))
     return BALL + rx(-p) @ (-BALL), p
 
 
 _XS = np.linspace(0.0, 1.0, 2001)
-_CDF = np.concatenate([[0.0], np.cumsum((_XS[1:] - 0.5 / 2000) ** 0.5 * (1 - (_XS[1:] - 0.5 / 2000)) ** 0.5)])
-_CDF /= _CDF[-1]
+_CDFS = {}
 
 
-def beta_cdf(x):
-    return float(np.interp(x, _XS, _CDF))
+def beta_cdf(x, shape=(0.5, 0.5)):
+    """The share of the swing's forward move done at x: the integral of the speed
+    profile x^p (1 - x)^q, normalized. p under 1 leaves fast; q over 1 ends gently."""
+    if shape not in _CDFS:
+        mid = _XS[1:] - 0.5 / 2000
+        cdf = np.concatenate([[0.0], np.cumsum(mid ** shape[0] * (1 - mid) ** shape[1])])
+        _CDFS[shape] = cdf / cdf[-1]
+    return float(np.interp(x, _XS, _CDFS[shape]))
 
 
 def hermite(p0, v0, p1, v1, tau, x):
@@ -114,6 +133,30 @@ class Leg:
 
     def length(self, flex):
         return np.linalg.norm(self.thigh + rx(flex) @ self.shin)
+
+    def within_reach(self, hip, ankle, flex=5.0):
+        """Re-plan a swing ankle that the leg reaches only with the knee under `flex`.
+
+        With q = (straight leg length)^2 - (hip to ankle)^2, q is ts * knee^2 near
+        a straight knee: a hard clamp of the knee snaps (the knee's rate is
+        dq / (2 ts knee)). Below q1 (the knee at `flex`) q eases to 0 as
+        q1 * exp(q / q1 - 1), so the knee bends smoothly and never locks. The
+        ankle rises to the new distance: a heel kick behind the hip, and a foot
+        that comes down from above in front. A stance foot's knee is bent 5
+        degrees or more, so the swing meets it at contact unchanged."""
+        ts = float(np.linalg.norm(self.thigh) * np.linalg.norm(self.shin))
+        full = self.length(0.0)
+        q1 = 2 * ts * (1 - np.cos(np.radians(flex)))
+        d = ankle - hip
+        dist = float(np.linalg.norm(d))
+        q = full**2 - dist**2
+        if q >= q1:
+            return ankle
+        want = np.sqrt(full**2 - q1 * np.exp(q / q1 - 1))
+        dh = float(np.hypot(d[0], d[2]))
+        if dh >= want:
+            return hip + d * (want / dist)
+        return np.array([ankle[0], hip[1] - np.sqrt(want**2 - dh**2), ankle[2]])
 
     def solve(self, hip, ankle, pole, floor=2.0):
         """Thigh world rotation and knee flex putting the ankle at `ankle`; returns the miss too."""
@@ -190,22 +233,53 @@ class Builder:
         # its speed until late, or it swings far ahead of the knee and comes back.
         start, end = g.get("window", (0.06, 0.92))
         x = float(np.clip((sig - start) / (end - start), 0.0, 1.0))
-        prog = x**3 * (10 - 15 * x + 6 * x**2) if g.get("prog", 5) == 5 else beta_cdf(x)
+        prog = x**3 * (10 - 15 * x + 6 * x**2) if g.get("prog", 5) == 5 else beta_cdf(x, g.get("prof", (0.5, 0.5)))
         ankle = a0 + (a1 + v * m * tau - a0) * prog - v * m * tau * sig
         a, b = g["skew"]
         peak = (a / (a + b)) ** a * (b / (a + b)) ** b
         ankle = ankle + np.array([0, g["lift"], 0]) * (sig**a * (1 - sig) ** b / peak)
         ankle = ankle + g["lat"] * side * g["detour"] * 4 * sig * (1 - sig)
         pitch = p1 + (p0 - p1) * smooth(sig)
+        if g.get("kick"):
+            # the swing starts at the speed the heel-off ends with (the ankle turning
+            # about the ball), and that speed fades out: no jump in speed at toe-off
+            eps = 1e-4
+            rel_e, p_e = stance(1.0 - eps, g, g["backward"])
+            rate = 1.0 / (eps * beta * T)
+            hump = sig * (1 - sig) ** 2 * tau
+            ankle = ankle + ryaw @ (rel1 - rel_e) * rate * hump
+            pitch = pitch + (p1 - p_e) * rate * hump
+        k = g.get("pair", 0.0)
+        if k > 0 and beta < 0.5:
+            # A running side-step: across the hips the airborne foot keeps pace with the
+            # planted one (ground-still) and both move together in the flights, so the
+            # gap between the feet opens and closes by (1 - k) of a free swing's.
+            lat = g["lat"]
+            v_lat = v * float(m @ lat)
+            f_len = (0.5 - beta) * T
+            t_s = sig * tau
+
+            def ease(x):
+                x = min(max(x, 0.0), f_len)
+                return x / f_len - np.sin(2 * np.pi * x / f_len) / (2 * np.pi)
+
+            paired = float(a0 @ lat) - v_lat * t_s + 0.5 * v_lat * T * (ease(t_s) + ease(t_s - f_len - beta * T))
+            ankle = ankle + lat * k * (paired - float(ankle @ lat))
         # the toes leave the ground bent up, and straighten by 40 % of the swing
         rf = foot_rot(yaw, pitch)
         bend = min(0.0, pitch)  # flat on the floor while the foot points down
+        lim = -g["to_eff"]
+        if bend < lim:  # past the heel-off's bend the toes turn with the foot (soft, C1)
+            bend = lim - 10.0 * np.tanh((lim - bend) / 10.0)
         rt = rf @ rx(bend)
         return ankle, rf, rt, False, sig
 
     # -- one clip ---------------------------------------------------------
-    def clip(self, name, gait, angle, psi0, idle=None, chest=0.0):
+    def clip(self, name, gait, angle, psi0, idle=None, chest=0.0, speed=None, turn=0.5, pair=0.0):
         g = dict(GAITS[gait]) if idle is None else dict(idle)
+        if speed is not None:
+            g["v"] = speed
+        g["pair"] = pair
         a = np.radians(angle)
         g["m"] = np.array([np.sin(a), 0.0, np.cos(a)])
         g["psi0"] = psi0
@@ -215,6 +289,8 @@ class Builder:
         g["lat"] = hip_lat
         c = float(g["m"] @ hip_fwd) if g["v"] > 0 else 1.0
         g["backward"] = c < 0
+        if g["backward"]:
+            g.update(g.get("backward_swing", {}))
         k = 0.45 + 0.55 * abs(c)
         g["hs_eff"], g["to_eff"] = g["hs"] * k, g["to"] * k
         if g["backward"]:
@@ -222,7 +298,7 @@ class Builder:
             g["hs_eff"], g["to_eff"] = 0.6 * g["hs_eff"], 0.6 * g["to_eff"]
         side_share = abs(float(g["m"] @ hip_lat)) if g["v"] > 0 else 0.0
         # the feet turn part of the way toward a sideways movement in the hips' frame
-        g["foot_turn"] = 0.5 * float(np.degrees(np.arcsin(np.clip(g["m"] @ hip_lat, -1, 1)))) * (1 if c >= 0 else -1) if g["v"] > 0 else 0.0
+        g["foot_turn"] = turn * float(np.degrees(np.arcsin(np.clip(g["m"] @ hip_lat, -1, 1)))) * (1 if c >= 0 else -1) if g["v"] > 0 else 0.0
         g.setdefault("toe_out", 5.0)
         width = g["width"] + 0.08 * side_share
         stagger = g.get("stagger", 0.0)
@@ -235,21 +311,37 @@ class Builder:
         t_ml = g.get("duty", 0.5) * T / 2  # the left foot's mid-stance
         cs = c
 
-        best = None
-        for fm in np.linspace(0.15, 0.85, 29) if g["v"] > 0 else [0.5]:
-            g["fm"] = fm
-            frames = self.frames(g, times, w, t_ml, cs, hip_lat, idle)
-            ymax, ext = self.reach(g, frames)
-            score = ymax.min() - 0.01 * max(0.0, ext - g.get("ext", 26.0) + (4.0 if g["backward"] and g["v"] > 3 else 0.0))
-            if best is None or score > best[0]:
-                best = (score, fm, frames, ymax)
-        _, g["fm"], frames, ymax = best
+        for _ in range(3 if g["v"] > 0 else 1):
+            best = None
+            for fm in np.linspace(0.15, 0.85, 29) if g["v"] > 0 else [0.5]:
+                g["fm"] = fm
+                frames = self.frames(g, times, w, t_ml, cs, hip_lat, idle)
+                ymax, ext = self.reach(g, frames)
+                score = ymax.min() - 0.01 * max(0.0, ext - g.get("ext", 26.0) + (4.0 if g["backward"] and g["v"] > 3 else 0.0))
+                if best is None or score > best[0]:
+                    best = (score, fm, frames, ymax)
+            _, g["fm"], frames, ymax = best
+            # The feet never cross: across the hips the left heel, ankle and toe stay
+            # GAP left of the right ones. Each foot's path moves with its base, so widen
+            # the bases by half of what is missing and plan again.
+            narrow = min(self.gap(f, hip_lat) for f in frames)
+            if narrow >= GAP - 0.002:
+                break
+            width += (GAP - narrow) / 2
+            g["base"] = {s: width * s * hip_lat + stagger * s * hip_fwd for s in (1, -1)}
+        g["narrow"] = narrow if g["v"] > 0 else None
         y = lowpass(ymax, g.get("harmonics", 6))
         y -= max(0.0, float(np.max(y - ymax)))
         for f, yi in zip(frames, y):
             f["off"] = f["off"] + np.array([0, yi, 0])
         g["cs"] = cs
         return self.keys(name, g, frames, y, w, psi0, idle)
+
+    @staticmethod
+    def gap(f, lat):
+        """The narrowest of the heel, ankle and toe gaps across the hips in a frame."""
+        (al, fl, _, _, _), (ar, fr, _, _, _) = f["feet"][1], f["feet"][-1]
+        return min(float((al - ar) @ lat), float((al + fl @ HEEL - ar - fr @ HEEL) @ lat), float((al + fl @ TOE - ar - fr @ TOE) @ lat))
 
     def frames(self, g, times, w, t_ml, cs, hip_lat, idle):
         psi0 = g["psi0"]
@@ -263,6 +355,8 @@ class Builder:
                 f["psi"] = psi0 + g["yaw"] * np.sin(w * t)
                 f["tilt"] = g["tilt"]
             f["rp"] = ry(f["psi"]) @ rz(f["list"]) @ rx(f["tilt"])
+            if "pelvis_turn" in g:  # aim_idle: the test aim pose's root and pelvis turn
+                f["rp"] = ry(f["psi"] - psi0) @ g["pelvis_turn"]
             sway = g["sway"] * np.cos(w * (t - t_ml))
             f["off"] = sway * hip_lat - g.get("back", 0.0) * (ry(psi0) @ np.array([0, 0, 1.0]))
             f["feet"] = {s: self.foot(g, s, t) for s in (1, -1)}
@@ -278,12 +372,13 @@ class Builder:
             for s, leg in self.legs.items():
                 ankle, _, _, planted, sh = f["feet"][s]
                 give = g["flex"] * (0.5 if g["backward"] else 1.0)
-                if not planted:
-                    # A swing foot out of reach ends short of its path, along the line from
-                    # the hip (the IK's clamp): that is continuous, and the stance frames
-                    # on each side are in reach. Lowering the pelvis for it crouches the gait.
+                if not planted and sh < g.get("reach_from", 2.0):
+                    # Early in the swing a foot out of reach is lifted (within_reach): lowering
+                    # the pelvis for the whole swing crouched the gait.
                     continue
-                flex = 5.0 + give * np.sin(np.pi * sh)
+                # a run lands with the knee bent (cflex), so the leg reaching forward late in
+                # the swing, just before contact, is in reach at the same pelvis height
+                flex = 5.0 + give * np.sin(np.pi * sh) + g.get("cflex", 0.0) * (1 - smooth(sh / 0.4)) if planted else 5.0
                 hip = f["rp"] @ (leg.hip - self.pelvis_head) + self.pelvis_head + f["off"]
                 dh = np.hypot(*(ankle - hip)[[0, 2]])
                 reach = leg.length(flex)
@@ -298,8 +393,8 @@ class Builder:
 
         tracks = {b: [] for b in ("pelvis", "spine", "chest", "neck", "head", "upper_arm_l", "forearm_l", "upper_arm_r", "forearm_r",
                                   "thigh_l", "shin_l", "foot_l", "toes_l", "thigh_r", "shin_r", "foot_r", "toes_r", "weapon")}
-        stats = {"miss": 0.0, "knee_contact_min": 180.0, "pelvis_y": (float(y.min()), float(y.max()))}
-        for f in frames:
+        stats = {"miss": 0.0, "knee_contact_min": 180.0, "pelvis_y": (float(y.min()), float(y.max())), "narrow": g.get("narrow"), "v": g["v"]}
+        for i, f in enumerate(frames):
             t = f["t"]
             rp = f["rp"]
             keys = {"pelvis": (rp, f["off"])}
@@ -307,8 +402,11 @@ class Builder:
             rc = ry(g["chest"] - 0.45 * (f["psi"] - psi0)) @ rz(-0.5 * f["list"]) @ rx(g["lean"] + 0.5 * np.cos(2 * w * t) * (g["v"] > 0))
             if idle is not None:
                 rc = ry(-0.6 * (f["psi"] - psi0)) @ rx(g["lean"] + g.get("breath", 0.0) * np.sin(w * t * g.get("breaths", 1)))
-            rs = rp @ half(rp.T @ rc)
             rh = rx(0.3 * g["lean"])
+            if "chest_yaw" in f:  # a turn in place: the head and chest lead the hips
+                rc = ry(f["chest_yaw"]) @ rx(g["lean"] + g.get("breath", 0.0) * np.sin(w * t))
+                rh = ry(f["head_yaw"]) @ rh
+            rs = rp @ half(rp.T @ rc)
             rn = rc @ half(rc.T @ rh)
             keys["spine"] = rp.T @ rs
             keys["chest"] = rs.T @ rc
@@ -331,7 +429,11 @@ class Builder:
             for s, leg in self.legs.items():
                 ankle, rf, rtoe, planted, sh = f["feet"][s]
                 hip = rp @ (leg.hip - self.pelvis_head) + self.pelvis_head + f["off"]
-                pole = ry(psi0 + g["foot_turn"] + s * g["toe_out"]) @ np.array([0, 0, 1.0])
+                pole = f["pole"][s] if "pole" in f else ry(psi0 + g["foot_turn"] + s * g["toe_out"]) @ np.array([0, 0, 1.0])
+                if not planted:
+                    planned = ankle
+                    ankle = leg.within_reach(hip, ankle)
+                    stats["short"] = max(stats.get("short", 0.0), float(np.linalg.norm(ankle - planned)))
                 rt, flex, miss = leg.solve(hip, ankle, pole)
                 stats["miss"] = max(stats["miss"], miss)
                 if not planted and (sh < 0.15 or sh > 0.85):
@@ -343,10 +445,11 @@ class Builder:
                 keys[sh_] = rx(flex)
                 local = (rt @ rx(flex)).T @ rf
                 if not planted:
-                    # in the air the foot keeps within the ankle's range of the shin (-40 to 25)
+                    # in the air the foot keeps within the ankle's range of the shin (-40 to 25;
+                    # a crouch's shin leans far forward, so its foot may bend up to 45)
                     fwd = local @ np.array([0, 0, 1.0])
                     pitch = float(np.degrees(np.arctan2(fwd[1], fwd[2])))
-                    local = rx(-(np.clip(pitch, -40.0, 25.0) - pitch)) @ local
+                    local = rx(-(np.clip(pitch, -40.0, g.get("ankle_up", 25.0)) - pitch)) @ local
                 keys[ft] = local
                 keys[to] = rf.T @ rtoe
             # the weapon bone holds the grip every upper-body clip uses, so a layer that
@@ -365,17 +468,101 @@ class Builder:
                 if prev is not None:
                     kk["rotation"] = prev + (kk["rotation"] - prev + 180.0) % 360.0 - 180.0
                 prev = kk["rotation"]
-            end = dict(keys[0])
-            end["time"] = round(T, 5)
-            if np.max(np.abs(keys[-1]["rotation"] - keys[0]["rotation"])) > 90:
-                raise SystemExit(f"{name}: {b} winds a full turn over the cycle")
-            keys.append(end)  # the last key is the first: a seamless loop
+            if not g.get("one_shot"):
+                end = dict(keys[0])
+                end["time"] = round(T, 5)
+                if np.max(np.abs(keys[-1]["rotation"] - keys[0]["rotation"])) > 90:
+                    raise SystemExit(f"{name}: {b} winds a full turn over the cycle")
+                keys.append(end)  # the last key is the first: a seamless loop
             out_tracks.append({"bone": b, "keys": [fmt(kk) for kk in keys]})
         clip = {"name": name, "duration": round(T, 5), "tracks": out_tracks}
         if g["v"] > 0:
             clip["velocity"] = [round(float(x), 4) for x in g["v"] * g["m"]]
             clip["markers"] = {"foot_l_down": [0.0], "foot_r_down": [round(T / 2, 5)]}
         return clip, stats
+
+
+def step_path(p0, p1, x, lift):
+    """A foot's step from p0 to p1 at step share x (0 to 1): quintic in the floor
+    plane (it leaves and lands at rest) and a sin^2 lift."""
+    e = x**3 * (10 - 15 * x + 6 * x**2)
+    return p0 + (p1 - p0) * e + np.array([0.0, lift * np.sin(np.pi * x) ** 2, 0.0]), e
+
+
+def turn_clip(b, name, turn, g, T=1.1):
+    """A turn in place of `turn` degrees (+ is left) from `g`'s stance (idle or aim_idle).
+
+    The head leads, then the chest, then the hips; the feet step three times: the
+    foot on the side of the turn opens half way, the other foot comes round, and the
+    first foot settles. Each step leaves and lands at rest, one foot at a time, and
+    the hips shift over the planted foot. The clip ends in the stance turned by
+    `turn` about the root (the engine does not take the turn from the clip as root
+    motion yet: issue #530)."""
+    g = dict(g)
+    g["one_shot"] = True
+    g["T"] = T
+    g["m"] = np.array([0.0, 0.0, 1.0])
+    g["psi0"] = 0.0
+    g["chest"] = 0.0
+    g["foot_turn"] = 0.0
+    g["lat"] = np.array([1.0, 0, 0])
+    g.setdefault("toe_out", 5.0)
+    g["cs"] = 1.0
+    lead = 1 if turn > 0 else -1
+    n = int(round(T * 60))
+    times = np.arange(n + 1) * T / n
+    w = 2 * np.pi / T
+    base = {s: g["width"] * s * np.array([1.0, 0, 0]) + g.get("stagger", 0.0) * s * np.array([0, 0, 1.0]) for s in (1, -1)}
+    yaw0 = {s: s * g["toe_out"] + g.get("foot_yaw", {}).get(s, 0.0) for s in (1, -1)}
+    ank = {s: base[s] + np.array([0, ANKLE_Y, 0]) for s in (1, -1)}
+    # (foot, start share, end share, from turn share, to turn share)
+    steps = [(lead, 0.12, 0.42, 0.0, 0.5), (-lead, 0.42, 0.74, 0.0, 1.0), (lead, 0.74, 0.96, 0.5, 1.0)]
+    frames = []
+    for t in times:
+        u = t / T
+        f = {"t": t, "list": 0.0, "tilt": g["tilt"]}
+        f["head_yaw"] = turn * smooth(u / 0.55)
+        f["chest_yaw"] = turn * smooth((u - 0.05) / 0.7)
+        f["psi"] = turn * smooth((u - 0.12) / 0.8)
+        f["rp"] = ry(f["psi"]) @ rx(g["tilt"])
+        feet, support = {}, []
+        for s in (1, -1):
+            share = 0.0
+            pos = ank[s]
+            air = False
+            sh = 0.5
+            for foot, a, e, k0, k1 in steps:
+                if foot != s:
+                    continue
+                if u >= e:
+                    share = k1
+                elif u > a:
+                    x = (u - a) / (e - a)
+                    p_from = ry(turn * k0) @ ank[s]
+                    p_to = ry(turn * k1) @ ank[s]
+                    pos, ee = step_path(p_from, p_to, x, 0.07)
+                    share = k0 + (k1 - k0) * ee
+                    air, sh = True, x
+                    break
+            if not air:
+                pos = ry(turn * share) @ ank[s]
+            else:
+                support.append(-s)
+            r = foot_rot(turn * share + yaw0[s], 0.0)
+            feet[s] = (pos, r, r, not air, sh)
+        f["feet"] = feet
+        f["pole"] = {q: feet[q][1] @ np.array([0, 0, 1.0]) for q in (1, -1)}
+        # the hips sit between the feet, and shift toward the planted foot in a step
+        mid = 0.5 * (feet[1][0] + feet[-1][0])
+        shift = np.zeros(3)
+        for foot, a, e, _, _ in steps:
+            if a - 0.06 < u < e + 0.06:
+                k = np.sin(np.pi * np.clip((u - a + 0.06) / (e - a + 0.12), 0, 1)) ** 2
+                shift = shift + 0.45 * k * (feet[-foot][0] - mid)
+        f["off"] = np.array([mid[0] + shift[0], g["cap"], mid[2] + shift[2]]) - g.get("back", 0.0) * (ry(f["psi"]) @ np.array([0, 0, 1.0]))
+        frames.append(f)
+    y = np.array([fr["off"][1] for fr in frames])
+    return b.keys(name, g, frames, y, w, 0.0, g)
 
 
 def half(r):
@@ -412,9 +599,34 @@ def plant_curves(sk, clip, samples=None):
 IDLES = {
     "idle": dict(v=0.0, T=3.2, n=32, duty=1.0, cap=-0.012, flex=0, yaw=1.0, list=1.0, tilt=2, sway=0.012, lean=1, breath=1.0, breaths=1,
                  arm=2, elbow=14, elbow_swing=0, arm_out=8, width=0.11, stagger=0.0, hs=0, to=0, s1=0.1, s2=0.9, lift=0, skew=(2, 2), toe_out=7),
+    "aim_idle": dict(v=0.0, T=2.0, n=32, duty=1.0, cap=-0.03, flex=0, yaw=0.4, list=0.8, tilt=0, sway=0.01, lean=0, breath=0.0, breaths=1,
+                     arm=2, elbow=14, elbow_swing=0, arm_out=8, width=0.12, stagger=0.10, hs=0, to=0, s1=0.1, s2=0.9, lift=0, skew=(2, 2), toe_out=14),
     "crouch_idle": dict(v=0.0, T=2.4, n=24, duty=1.0, cap=-0.22, flex=0, back=0.13, yaw=1.0, list=1.0, tilt=18, sway=0.01, lean=20, breath=1.0, breaths=1,
                         arm=14, elbow=48, elbow_swing=0, arm_out=12, width=0.13, stagger=0.06, hs=0, to=0, s1=0.1, s2=0.9, lift=0, skew=(2, 2), toe_out=10),
 }
+
+
+UPPER = ("spine", "chest", "neck", "head", "clavicle_l", "clavicle_r", "upper_arm_l", "upper_arm_r", "forearm_l", "forearm_r", "hand_l", "hand_r", "weapon")
+AIM_SOURCE = "assets/test/anims/test_humanoid_locomotion.clips"
+
+
+def aim_idle_clip(b):
+    """aim_idle: the rifle-ready stance every upper-body layer starts and ends at.
+
+    The upper body (spine to hands and the weapon) is the test aim pose, which the
+    aim offset, fire and reload clips are made against; its root pitch and pelvis
+    turn become the pelvis's world turn here. The legs are new: a bladed stance,
+    the left foot 20 cm ahead, knees bent, both feet planted, a slow weight shift."""
+    src = next(c for c in json.load(open(AIM_SOURCE))["clips"] if c["name"] == "aim_idle")
+    first = {t["bone"]: t["keys"][0]["rotation"] for t in src["tracks"]}
+    g = dict(IDLES["aim_idle"])
+    g["pelvis_turn"] = euler_matrix(first["root"]) @ euler_matrix(first["pelvis"])
+    g["T"] = src["duration"]
+    psi0 = float(np.degrees(np.arctan2(g["pelvis_turn"][0, 2], g["pelvis_turn"][2, 2])))
+    clip, st = b.clip("aim_idle", None, 0, psi0, idle=g)
+    keep = [t for t in clip["tracks"] if t["bone"] not in UPPER]
+    clip["tracks"] = keep + [t for t in src["tracks"] if t["bone"] in UPPER]
+    return clip, st
 
 
 def clip_set(sk, clips, key):
@@ -440,25 +652,31 @@ def main():
     report = []
 
     def add(dest, name, *a, **kw):
-        clip, st = b.clip(name, *a, **kw)
+        add_made(dest, name, b.clip(name, *a, **kw))
+
+    def add_made(dest, name, made):
+        clip, st = made
         clip["curves"] = plant_curves(sk, clip)
         dest.append(clip)
         plant = np.mean([v for _, v in clip["curves"]["foot_l_plant"][:-1]])
-        report.append(f"{name:16s} ankle miss {st['miss'] * 100:5.2f} cm (swing ends {st.get('miss_ends', 0) * 100:4.2f})  knee in contact >= {st['knee_contact_min']:5.1f} deg  pelvis y {st['pelvis_y'][0]:+.3f}..{st['pelvis_y'][1]:+.3f} m  left planted {plant * 100:3.0f} %")
+        report.append(f"{name:16s} ankle miss {st['miss'] * 100:5.2f} cm  knee in contact >= {st['knee_contact_min']:5.1f} deg  pelvis y {st['pelvis_y'][0]:+.3f}..{st['pelvis_y'][1]:+.3f} m  swing short {st.get('short', 0) * 100:4.1f} cm  left planted {plant * 100:3.0f} %" + (f"  {st['v']:.2f} m/s, feet {st['narrow'] * 100:+.1f} cm apart at the narrowest" if st.get("narrow") is not None else ""))
 
     add(loco, "idle", None, 0, 0, idle=IDLES["idle"])
     add(loco, "crouch_idle", None, 0, 0, idle=IDLES["crouch_idle"])
-    for gait in ("walk", "run"):
+    add_made(loco, "aim_idle", aim_idle_clip(b))
+    add_made(loco, "turn_l_90", turn_clip(b, "turn_l_90", 90.0, IDLES["idle"]))
+    add_made(loco, "turn_r_90", turn_clip(b, "turn_r_90", -90.0, IDLES["idle"]))
+    for gait in ("walk", "run", "crouch_walk"):
         for d, angle in DIRECTIONS.items():
-            yaw, chest = HIP_YAW[gait][[0, 45, 90, 135, 180].index(abs(angle))]
+            v, yaw, chest, turn, *pair = PLAN[gait][abs(angle)]
             sign = 1 if angle >= 0 else -1
-            add(direc, f"{gait}_{d}", gait, angle, sign * yaw, chest=sign * chest)
+            add(direc, f"{gait}_{d}", gait, angle, sign * yaw, chest=sign * chest, speed=v, turn=turn, pair=pair[0] if pair else 0.0)
     walk_f = next(c for c in direc if c["name"] == "walk_f")
     run_f = next(c for c in direc if c["name"] == "run_f")
     loco.append(dict(walk_f, name="walk"))
     loco.append(dict(run_f, name="run"))
     add(loco, "sprint", "sprint", 0, 0)
-    add(loco, "crouch_walk", "crouch_walk", 0, 0)
+    loco.append(dict(next(c for c in direc if c["name"] == "crouch_walk_f"), name="crouch_walk"))
     print("\n".join(report))
     if args.write:
         paths = ("assets/anims/humanoid_locomotion.clips", "assets/anims/humanoid_directional.clips")
