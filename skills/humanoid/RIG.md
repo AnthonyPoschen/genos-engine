@@ -103,6 +103,7 @@ A socket is a named frame: `set_socket {name, bone, position, rotation}` (rotati
 | Weapon | `sight`, `muzzle` | Aiming down the sight; effects. |
 | Character | `weapon` | On the `weapon` bone, at the centre of the closed grip, turned to the weapon's axes in the hand. A weapon's `grip_r` lands here, its axes on the socket's. |
 | Character | `holster`, `back` | Where a stowed weapon sits. |
+| Character | `mag_pouch_l` | On `chest`, at the centre of the top (the opening) of the front-left magazine pouch, +Y out of the opening. The left hand reaches it to take a magazine in a reload. |
 
 Put `grip_r` where the palm closes, not at the trigger, with no rotation: the character's `weapon` socket then sets how every weapon sits in the hand, and two weapons with level bores hold their bores the same way. Make `foregrip_l` where the authored aim pose already puts the left wrist (map the posed wrist into the weapon bone's rest frame): IK then holds the grip you authored when layers move the arms, and changes nothing where the clip already holds it. An attachment's socket of an IK target's name wins over the weapon's: give a vertical grip its own `foregrip_l` and the left hand takes it when that grip is fitted. On a pistol, `foregrip_l` is the support wrist in a two-hand grip: left of and below the shooting wrist. A weapon whose foregrip is out of reach of the default pose needs its own clip set (a pistol is not a short rifle); IK only fixes small differences.
 

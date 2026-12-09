@@ -362,6 +362,12 @@ def sockets(doc, mesh, parts, under, pos):
     # option's on the bridge (the nose pads' centre).
     out.append({"command": "set_socket", "name": "helmet", "bone": "head", "position": centre(under("helmet_shell"), pos), "rotation": [0, 0, 0]})
     out.append({"command": "set_socket", "name": "eyewear", "bone": "head", "position": centre(under("nose_pads"), pos), "rotation": [0, 0, 0]})
+    # The left hand takes a magazine out of the front-left magazine pouch in
+    # a reload: the centre of the pouch's top (its opening), +y out of it.
+    pouch = [pos[v] for v in parts["pouch_front_l"]]
+    top = max(p[1] for p in pouch)
+    mouth = np.mean([p for p in pouch if p[1] > top - 0.005], axis=0)
+    out.append({"command": "set_socket", "name": "mag_pouch_l", "bone": "chest", "position": [round(float(mouth[0]), 6), round(float(top), 6), round(float(mouth[2]), 6)], "rotation": [0, 0, 0]})
     for c in out:
         c["position"][0] = 0.0 if abs(c["position"][0]) < 1e-4 else c["position"][0]
     return out
