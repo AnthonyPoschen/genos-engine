@@ -77,6 +77,7 @@ All sizes are in mm, angles in degrees, for an adult man of 1.78 m.
 | Antitragus over the cavum | 3 mm or more | 0.81 | 12.9 |
 | Cranioconchal angle (the concha's back wall off the skull, cavum section) | 65 to 115 deg | 42.2 | 93.6 |
 | Scaphoconchal turn (the scapha turns back from the wall) | 35 deg or more | -4.4 | 51.9 |
+| Front root groove, tragus to helix crus (the ear runs into the cheek with no ring) | 0.15 mm or less | 0.37 (first v2 ear 0.74) | 0.09 |
 | Lid skin over the eyeball (no ball through the lower lid) | 0.05 mm or more | -0.77 | 0.13 |
 | Lower lid margin gap over the eyeball | 0.5 mm or less | 0.43 | 0.44 |
 

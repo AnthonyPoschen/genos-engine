@@ -247,7 +247,7 @@ pub(super) fn build(closed: bool) -> Result<Mesh, String> {
     let left_cheek_v = g[8][3];
 
     // Mirror +X half -> full symmetric head (`eye_l_rim` mirrors to `eye_r_rim`).
-    cage.mirror_x_symmetric(&[("eye_l_rim", "eye_r_rim"), ("eye_l_margin", "eye_r_margin"), ("eye_l_tuck", "eye_r_tuck"), ("nostril_l", "nostril_r"), ("ear_l", "ear_r"), ("ear_root_l", "ear_root_r"), ("ear_rim_l", "ear_rim_r"), ("ear_slit_l", "ear_slit_r")]);
+    cage.mirror_x_symmetric(&[("eye_l_rim", "eye_r_rim"), ("eye_l_margin", "eye_r_margin"), ("eye_l_tuck", "eye_r_tuck"), ("nostril_l", "nostril_r"), ("ear_l", "ear_r"), ("ear_root_l", "ear_root_r"), ("ear_rim_l", "ear_rim_r"), ("ear_slit_l", "ear_slit_r"), ("ear_skin_l", "ear_skin_r")]);
 
     let mut mesh = cage.finalize_subdiv("head")?;
     ensure_outward_winding(&mut mesh);
@@ -489,12 +489,20 @@ fn add_ear(cage: &mut QuadCage, grid: &[[u64; COLS]; ROWS], ear: &EarData) {
     slit.extend([floor[ear.slit / 2], centre]);
     cage.tag_many("ear_slit_l", &slit);
     // the ear part: the free ear and its rim; on the attached front the loops
-    // behind the rim lie on the cheek and stay skin
+    // behind the rim lie on the cheek and stay skin. The first three front loops
+    // there are in the ear but also in `ear_skin_l`, which the head's smoothing
+    // does not lock, so the cheek runs into the tragus and the crus (locked,
+    // they left a ring round the ear's front root)
     let rim_ring = ear.rim_ring;
     let mut all: Vec<u64> = (0..12).filter(|&i| ear.free[2 * i] > 0.0).map(|i| attach[i]).collect();
+    let mut blend: Vec<u64> = Vec::new();
     for (j, ring) in rings.iter().enumerate() {
         all.extend((0..24).filter(|&k| j >= rim_ring || ear.free[k] > 0.0).map(|k| ring[k]));
+        if (rim_ring..rim_ring + 6).contains(&j) {
+            blend.extend((0..24).filter(|&k| ear.free[k] <= 0.0).map(|k| ring[k]));
+        }
     }
+    cage.tag_many("ear_skin_l", &blend);
     all.extend(floor);
     all.push(centre);
     cage.tag_many("ear_l", &all);
@@ -591,6 +599,13 @@ fn refine_head_geometry(mesh: &mut Mesh, closed: bool, ball: (V3, f64)) {
         let (c, r) = ball;
         if (p[0].abs() - c[0]).abs() < r + 0.001 && (p[1] - c[1]).abs() < r && p[2] > c[2] {
             locked.insert(id);
+        }
+    }
+    for part_name in ["ear_skin_l", "ear_skin_r"] {
+        if let Some(part) = mesh.parts.get(part_name) {
+            for v in &part.vertices {
+                locked.remove(v);
+            }
         }
     }
     taubin_smooth_unlocked(mesh, &locked, 30, 0.25, -0.26);

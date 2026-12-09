@@ -199,6 +199,7 @@ EAR_WIDEN = 1.07           # the traced ear is narrow (breadth 0.50 of its lengt
 TRAGUS_AT = (0.1165, -0.0150)   # (y, z) of the tragus crest, in front of the tragion
 SKULL = (0.0745, 0.08, -0.03)   # the skull's side under the ear: x = a + b (z - c)
 N_SPOKES = 24
+EDGE_LIFT = 0.5            # the attached front edge (mm off the skull line): level with the cheek, no groove round the root
 HOLE_PULL = 0.3            # how far each attachment spoke turns toward its head-grid hole vertex
 # the rim's height off the skull (mm) and its strength (1: a rolled helix; 0: none),
 # by the outline point's direction round the ear centre (0 forward, 90 up, 180 back)
@@ -369,9 +370,9 @@ def ear_cage():
         t = 1.0 / (1.0 + math.exp(-(p[1] - v_crus) / 1.5))
         # deepest at the canal's mouth behind the tragus; shallower toward the incisura
         canal = marks["cavum"] + np.array([1.5, -2.8])
-        deep = math.exp(-0.5 * (np.linalg.norm(p - canal) / 4.5) ** 2)
+        deep = math.exp(-0.5 * (np.linalg.norm(p - canal) / 6.0) ** 2)
         mouth = math.exp(-0.5 * (np.linalg.norm(p - canal) / 2.2) ** 2)   # the canal's mouth
-        return (1.5 - 3.0 * deep - 6.0 * mouth) * (1 - t) + 3.5 * t
+        return (1.5 - 4.0 * deep - 7.5 * mouth) * (1 - t) + 3.5 * t
 
     def crus_lift(p, h):
         d = _seg_dist(p, lines["helix_crus"])
@@ -415,7 +416,7 @@ def ear_cage():
         mix = lambda f, a_, b_: a_ + (b_ - a_) * f
         h0 = mix(w, 0.7, rim - 1.2 * strength - 0.8 * (1 - strength) - (3.0 + 0.6 * (1 - strength)) + 0.6)
         # the rim: edge, crest and inner lip; then loops evenly spaced down to the floor
-        h1 = max(rim - 1.2 * strength - 1.5 * (1 - strength), h0 + 0.4, 1.6 if (a > 290 or a < 25) else 0.0)
+        h1 = max(rim - 1.2 * strength - 1.5 * (1 - strength), h0 + 0.4, EDGE_LIFT + 0.3)
         h2 = rim + 1.5 * strength - 0.6 * (1 - strength)
         h3 = rim - 0.8 * strength - 0.2 * (1 - strength)
         # on the attached front the ear's edge is a ramp of the back loops just inside
@@ -424,7 +425,7 @@ def ear_cage():
         ls = L - 1.8 * (1 - wp)
         t2 = ls - min(1.2, 0.08 * L)
         t3 = ls - min(2.4 + 0.3 * strength, 0.16 * L)
-        edge = lambda f: (at(L - 1.4 * f), 0.5 + (h1 - 0.5) * f)
+        edge = lambda f: (at(L - 1.4 * f), EDGE_LIFT + (h1 - EDGE_LIFT) * f)
         tf = 0.1 * L
         front = [(ls, h1), (t2, max(h2, lift(at(t2))) if strength < 0.5 else h2), (t3, max(h3, lift(at(t3))) if strength < 0.5 else h3)]
         for i in range(len(inner)):
@@ -437,6 +438,17 @@ def ear_cage():
                 (ta_, ha_), (tb_, hb_) = front[j - 1], front[j]
                 step = 1.4 * abs(ta_ - tb_)
                 front[j] = (tb_, min(max(hb_, ha_ - step), ha_ + step))
+        if w < 1.0:
+            # on the attached front the concha opens to the cheek: no ridge along the
+            # front edge (it read as a ring round the ear's root), only the tragus and
+            # the crus root stand above the edge
+            g_ = lambda d_, s_: math.exp(-0.5 * (d_ / s_) ** 2)
+            capped = []
+            for t, h in front:
+                q = at(t)
+                cap = h1 + 6.5 * g_(np.linalg.norm(q - marks["tragus"]), 2.3) + 6.0 * g_(_seg_dist(q, lines["helix_crus"]), 1.7)
+                capped.append((t, mix(w, min(h, cap), h)))
+            front = capped
         for n, (t, h) in zip(("H1", "H2", "H3") + inner, front):
             rings[n].append(P(t, h))
         c0 = outer_lift(at(tc))
@@ -452,7 +464,7 @@ def ear_cage():
             x_, y_, h_ = q[0] + (pf[0] - q[0]) * wp, q[1] + (pf[1] - q[1]) * wp, hc + (h_free - hc) * wp
             t_ = float(np.dot(np.array([x_, y_]) - p0, u))
             if t_ < L - 0.3:   # under the ear: keep 1.2 mm under its front surface
-                h_ = min(h_, front_at(t_) - 1.2)
+                h_ -= wp * max(0.0, h_ - (front_at(t_) - 1.2))   # only where the ear stands free (on the attached edge it dug the ring round the root)
             return (float(x_), float(y_), float(h_))
         if k % 2 == 0:
             rings["F"].append(P(tf, lift(at(tf))))
@@ -463,6 +475,19 @@ def ear_cage():
         rings["B2"].append(back(2.0 / 3.0, 0.5 * (tc + L), max(under(0.5 * (tc + L), outer_lift(at(0.5 * (tc + L))) - 2.5, 2.5), 0.6)))
         rings["H0"].append(back(1.0, L - 0.5, max(under(L - 0.5, h0, 2.0), 0.7)))
 
+
+    # round the attached front, even out each loop's height between neighbouring spokes
+    # (spoke-to-spoke jumps there folded the faces)
+    for _ in range(4):
+        for n in ("attach", "B1", "B2", "H0", "H1", "H2", "H3") + inner:
+            ring = rings[n]
+            m_ = len(ring)
+            ws = [free[k * (N_SPOKES // m_)] for k in range(m_)]
+            new_ = []
+            for k, q in enumerate(ring):
+                nb = 0.5 * (ring[k - 1][2] + ring[(k + 1) % m_][2])
+                new_.append((q[0], q[1], q[2] + 0.5 * (1 - ws[k]) * (nb - q[2])))
+            rings[n] = new_
 
     def place(p):
         u, v = rot(p)
