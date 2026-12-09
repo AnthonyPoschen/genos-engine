@@ -290,7 +290,7 @@
       ],
       [
        67.5,
-       0.6,
+       0.62,
        "crouch_walk_l67"
       ],
       [
@@ -305,7 +305,7 @@
       ],
       [
        -67.5,
-       0.6,
+       0.62,
        "crouch_walk_r67"
       ]
      ]
@@ -352,7 +352,10 @@
     ]
    },
    "ease": "smooth",
-   "anchor": "chest"
+   "anchor": "chest",
+   "anchor_yield": [
+    "crouch"
+   ]
   },
   {
    "name": "aim",
@@ -541,6 +544,9 @@
   ],
   "yaw": "aim_yaw",
   "pitch": "aim_pitch",
-  "weight": "look"
+  "weight": "look",
+  "yield_to": [
+   "aim"
+  ]
  }
 }

@@ -31,7 +31,7 @@ import secrets
 
 DIRS = (("f", 0), ("fl", 45), ("l", 90), ("bl", 135), ("b", 180), ("br", -135), ("r", -90), ("fr", -45))
 # The A3 samples between the diagonals and the side-steps (walk and crouch walk).
-EXTRA = (("l67", 67.5), ("l112", 112.5), ("r112", -112.5), ("r67", -67.5))
+EXTRA = (("l67", 67.5), ("l78", 78.75), ("l112", 112.5), ("r112", -112.5), ("r78", -78.75), ("r67", -67.5))
 
 
 def main():
@@ -47,7 +47,7 @@ def main():
 
     def gait(prefix):
         extra = EXTRA if f"{prefix}_l67" in speed else ()
-        return [[a, speed[f"{prefix}_{d}"], f"{prefix}_{d}"] for d, a in DIRS + extra]
+        return [[a, speed[f"{prefix}_{d}"], f"{prefix}_{d}"] for d, a in DIRS + extra if f"{prefix}_{d}" in speed]
 
     try:
         key = json.load(open(args.out))["key"]
@@ -77,7 +77,7 @@ def main():
         }},
         "turn": {"angle": "turn", "speed": "speed", "threshold": 70, "still": 0.1, "left": "turn_l_90", "right": "turn_r_90", "yaw": 90, "blend_in": 0.15},
         "layers": [
-            dict(over("carry", "upper_body", "hold", "carry", 0.3, 0.3, True),
+            dict(over("carry", "upper_body", "hold", "carry", 0.3, 0.3, True), anchor_yield=["crouch"],
                  graph={"states": [{"name": "regrip", "clip": "regrip"}, {"name": "carry", "clip": "carry"}],
                         "transitions": [{"from": "regrip", "to": "carry", "after": 0.45}]}),
             over("aim", "upper_body", "aiming", "aim_c", 0.25, 0.25),
@@ -92,7 +92,7 @@ def main():
         "ik": [{"name": "off_hand", "chain": ["upper_arm_l", "forearm_l", "hand_l"], "target": "foregrip_l", "weight": "hold", "blend_in": 0.45, "blend_out": 0.3, "ease": "smooth", "yield_to": ["reload"]}],
         "feet": {"pelvis": "pelvis", "legs": [["thigh_l", "shin_l", "foot_l"], ["thigh_r", "shin_r", "foot_r"]], "weight": "feet",
                  "plant": ["foot_l_plant", "foot_r_plant"], "ease": 0.12, "align": True},
-        "look": {"bones": [{"bone": "neck", "share": 0.4, "limit": 30}, {"bone": "head", "share": 1.0, "limit": 50}], "yaw": "aim_yaw", "pitch": "aim_pitch", "weight": "look"},
+        "look": {"bones": [{"bone": "neck", "share": 0.4, "limit": 30}, {"bone": "head", "share": 1.0, "limit": 50}], "yaw": "aim_yaw", "pitch": "aim_pitch", "weight": "look", "yield_to": ["aim"]},
     }
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     with open(args.out, "w") as fh:

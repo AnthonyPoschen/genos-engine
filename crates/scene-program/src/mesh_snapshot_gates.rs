@@ -58,12 +58,11 @@ const MAG_POUCH_L: Vec3 = Vec3::new(0.07, 1.27, 0.245);
 const SIGHT_Y: f32 = 0.112;
 /// Gates that fail on the soldier and are recorded, not fixed (A3 handoff):
 /// they print `NOT FIXED` with the number instead of failing the test.
-/// - slide `crouch 50% 67.5` (1.6 cm; it was 5.6 before the 67.5 degree samples);
-/// - jump `move_angle walk` and `move_angle run` (2.1 and 2.8 degrees a tick
-///   next to the 112.5 degree samples, whose cycles differ from the side-step's);
-/// - smooth `re-grip` and `release`: the off-hand IK turns the left arm 10 to 14
-///   degrees in two ticks (without the IK the same steps have 0.25).
-const NOT_FIXED: [&str; 7] = ["slide crouch 50% 67.5", "jump move_angle walk", "jump move_angle run", "smooth re-grip still", "smooth re-grip walking", "smooth release still", "smooth release walking"];
+/// - jump `move_angle run` (2.5 degrees a tick at 83 degrees: the 67.5 degree
+///   run swings the foot toe down like a forward run, the side run keeps it
+///   level, 55 degrees apart over 22.5; a sample between halves the span, not
+///   the rate).
+const NOT_FIXED: [&str; 1] = ["jump move_angle run"];
 
 /// Record a failing gate, or print it as NOT FIXED when it is on the list.
 fn fail(fails: &mut Vec<String>, gate: &str, detail: String) {
@@ -474,6 +473,25 @@ fn a_production_animator_meets_the_a2_gates() {
         }
         if yaw == 0.0 && pitch == 0.0 && (p[0] > 21.0 || p[1].abs() > 13.0 || p[2] > 11.0) {
             fails.push(format!("posture {label}: neck {:.1} (at most 21), clavicle {:+.1} (at most 13 either way) {:+.1} up (at most 11)", p[0], p[1], p[2]));
+        }
+    }
+    // The crouched carry: the chest follows the crouch's lean (the carry's anchor gives way to the crouch stance).
+    {
+        let lean = |params: &[(&str, f32)]| {
+            let mut animator = b.animator.clone();
+            set(&mut animator, params);
+            let mut frames = Vec::new();
+            for tick in 0..90 {
+                animator.set_frame_dt(1.0 / 60.0);
+                frames = b.frames(animator.tick(&b.source(), AnimFrame { tick, distance_m: 1.0 }));
+            }
+            let up = frames[b.slot("chest")].0.rotate(Vec3::new(0.0, 1.0, 0.0));
+            up.z.atan2(up.y).to_degrees()
+        };
+        let (carried, free, standing) = (lean(&[("crouch", 1.0), ("hold", 1.0)]), lean(&[("crouch", 1.0), ("hold", 0.0)]), lean(&[("hold", 1.0)]));
+        println!("GATE crouch carry: chest {carried:.1} deg forward (crouched without the rifle {free:.1}, standing with it {standing:.1})");
+        if (carried - free).abs() > 5.0 {
+            fails.push(format!("crouch carry: chest {carried:.1} deg forward, the crouch's {free:.1}"));
         }
     }
     // Reload: the left wrist reaches the magazine pouch.
