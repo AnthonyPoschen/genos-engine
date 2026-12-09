@@ -1039,6 +1039,48 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_and_a_half_of_the_movement_angle_through_the_seam_jerks_no_foot_more_than_a_straight_cycle() {
+        let file = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-mannequin-turn";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        // The largest second difference of a bone head over ticks (m per tick per tick):
+        // a jump in the blend shows as a spike well over what the cycle itself has.
+        let jerk = |speed: f32, turning: bool| {
+            anim_params(name, &BTreeMap::from([("speed".to_owned(), speed), ("move_angle".to_owned(), 0.0), ("aiming".to_owned(), 0.0), ("feet".to_owned(), 0.0)])).expect("params");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            let mut heads: Vec<Vec<[f32; 3]>> = Vec::new();
+            for tick in 1..=720_u16 {
+                if turning {
+                    // A turn and a half over 12 s, through the -180/180 seam.
+                    let angle = (f32::from(tick) * 0.75 + 180.0).rem_euclid(360.0) - 180.0;
+                    anim_params(name, &BTreeMap::from([("move_angle".to_owned(), angle)])).expect("angle");
+                }
+                let pose = view_pose(name, ANIMATOR_CLIP, f32::from(tick) / 60.0).expect("pose");
+                let at = |b: &str| pose.bones.iter().find(|x| x.name == b).map(|x| x.head).expect(b);
+                heads.push(["foot_l", "foot_r", "pelvis", "hand_l", "hand_r"].map(at).to_vec());
+            }
+            let mut worst = 0.0_f32;
+            for w in heads.windows(3) {
+                for b in 0..w[0].len() {
+                    let d = (0..3).map(|k| (w[2][b][k] - 2.0 * w[1][b][k] + w[0][b][k]).powi(2)).sum::<f32>().sqrt();
+                    worst = worst.max(d);
+                }
+            }
+            worst
+        };
+        for speed in [1.4_f32, 3.8] {
+            let straight = jerk(speed, false);
+            let turning = jerk(speed, true);
+            assert!(turning <= 1.5 * straight + 0.01, "at {speed} m/s a full turn of move_angle jerks a bone head {turning} m/tick² against {straight} going straight");
+        }
+    }
+
+    #[test]
     fn the_grip_curls_only_the_fingers_toward_the_palm() {
         let file = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
         if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
