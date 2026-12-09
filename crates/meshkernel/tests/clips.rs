@@ -204,6 +204,38 @@ fn a_document_clip_is_undone_and_a_sample_does_not_move_the_revision() {
         .is_err());
 }
 
+/// The colour of `png` at pixel (`x`, `y`).
+fn pixel(png: &std::path::Path, x: u32, y: u32) -> [u8; 3] {
+    let bytes = std::fs::read(png).unwrap_or_default();
+    genos_load::decode_image(&bytes).ok().and_then(|image| image.pixel(x, y)).map_or([0, 0, 0], |[r, g, b, _]| [r, g, b])
+}
+
+#[test]
+fn render_view_draws_the_bones_posed_by_the_clip_through_the_skin() {
+    let mut docs = Documents::new();
+    docs.open("box", rigged_box()).ok();
+    let wave = r#"{"command":"set_clip","name":"wave","duration":1,"tracks":[{"bone":"spine","keys":[{"time":0,"rotation":[0,0,0]},{"time":1,"rotation":[0,0,90]}]}]}"#;
+    assert!(docs.execute("box", "agent", &json(wave), None).is_ok());
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let (rest, posed) = (dir.join("bones_rest.png"), dir.join("bones_posed.png"));
+    let mut render = |png: &std::path::Path, extra: &str| {
+        let text = format!(r#"{{"command":"render_view","yaw":0,"center":[0,0,0],"extent":2,"size":128,"png":"{}","bones":true{extra}}}"#, png.display());
+        docs.execute("box", "agent", &json(&text), None).unwrap_or(Value::Null)
+    };
+    let reply = render(&rest, "");
+    assert_eq!(reply.get("bones").and_then(Value::as_u64), Some(2), "{reply:?}");
+    render(&posed, r#","clip":"wave","time":0.99"#);
+    // Half the image is 2 m, so 0.5 m is 16 pixels. The spine runs up from
+    // the centre at rest, inside the box (drawn at half strength over the
+    // clay); the clip turns it to point at -X (time 0.99: render_view loops, so time 1 is time 0).
+    let yellowish = |c: [u8; 3]| c[0] > 180 && c[1] > 150 && c[2] < 150;
+    assert!(yellowish(pixel(&rest, 64, 48)), "rest: the spine is drawn above the centre, through the box: {:?}", pixel(&rest, 64, 48));
+    assert!(!yellowish(pixel(&rest, 48, 64)), "rest: nothing left of the centre");
+    assert!(yellowish(pixel(&posed, 48, 64)), "posed: the spine points left: {:?}", pixel(&posed, 48, 64));
+    let missing = format!(r#"{{"command":"render_view","png":"{}","bones":["tail"]}}"#, rest.display());
+    assert!(docs.execute("box", "agent", &json(&missing), None).is_err_and(|e| e.contains("tail")));
+}
+
 #[test]
 fn clips_survive_a_save_and_load() {
     let mut mesh = rigged_box();
