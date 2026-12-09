@@ -34,7 +34,7 @@ Euler angle between keys, `offset` linear) at 240 samples a second:
           pelvis-to-chest twist 50, bend 30; elbow 0 to 150; arm up to 120
   legs    the legs do not pass through each other: thigh (7 cm), shin (5.5 cm)
           and foot (4.5 cm) capsules of the two legs keep apart
-  turn    (turn_* clips, which do not loop and skip seam) the clip starts at
+  turn    (turn_* clips; they and `regrip` do not loop and skip seam) the clip starts at
           idle (bone heads within 1.5 cm) and ends with the hips turned by the
           name's angle (within 3 deg) and the ankles at idle's turned (2 cm)
   smooth  no kink in a leg: the velocity of a knee, ankle or toe tip changes
@@ -153,7 +153,7 @@ def check_clip(sk, clip, gait_of):
         return lambda t: float(np.interp(t % T, kt, kv))
 
     plants = {s: plant_fn(s) for s in ("l", "r")}
-    one_shot = clip["name"].startswith("turn_")
+    one_shot = clip["name"].startswith(("turn_", "regrip"))
 
     # slide and speed
     worst_slide, sweep, sweep_w, on_floor, lowest, worst_at = 0.0, np.zeros(3), 0.0, {"l": 0, "r": 0}, 1.0, ""
@@ -231,7 +231,7 @@ def check_clip(sk, clip, gait_of):
         if dv.max() > kink:
             kink, kink_at = float(dv.max()), f"{labels[int(np.argmax(dv))]} at {t / T:.2f}"
     res["smooth"] = (kink <= KINK, f"largest leg velocity change at a key {kink:.2f} m/s ({kink_at}; at most {KINK})")
-    if clip["name"].startswith("turn_"):
+    if clip["name"].startswith(("turn_", "regrip")):
         res.pop("seam", None)
     else:
         res["seam"] = (gap < 0.001 and seam_jump <= allowed, f"pose gap {gap * 1000:.2f} mm, velocity jump {seam_jump:.2f} m/s (at most {allowed:.2f}, the largest change at a key inside)")

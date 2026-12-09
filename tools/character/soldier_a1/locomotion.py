@@ -53,6 +53,18 @@ GAITS = {
 
 # name suffix: move angle (+ is the character's left, +X), pelvis yaw toward the movement
 DIRECTIONS = {"f": 0, "fl": 45, "l": 90, "bl": 135, "b": 180, "br": -135, "r": -90, "fr": -45}
+# Samples between the diagonals and the side-steps (soldier v2 A3): with
+# only the 45 and 90 degree samples, the blend at 67.5 degrees mixed a 1.0 s
+# cycle with the side-step's 0.55 s one and slid 4.8 cm a contact (112.5: 3.5;
+# the half crouch at 67.5: 5.6). A sample there has its own stride and cycle,
+# between its neighbours', so each blend partner is close.
+EXTRA = {
+    "walk": {"l67": 67.5, "l112": 112.5, "r112": -112.5, "r67": -67.5},
+    "crouch_walk": {"l67": 67.5, "l112": 112.5, "r112": -112.5, "r67": -67.5},
+    # The run needs them too: the animator blends gaits at one angle, so an
+    # angle with a walk sample and no run sample plays the walk at run speed.
+    "run": {"l67": 67.5, "l112": 112.5, "r112": -112.5, "r67": -67.5},
+}
 # Per gait, at a movement angle of 0, 45, 90, 135 and 180 degrees (the right side
 # mirrors the left): speed m/s, pelvis yaw toward the movement, chest yaw, and the
 # share of the sideways angle the feet turn. A soldier side-steps with the hips and
@@ -66,9 +78,9 @@ DIRECTIONS = {"f": 0, "fl": 45, "l": 90, "bl": 135, "b": 180, "br": -135, "r": -
 # the airborne foot level with the planted one across the hips, so the side run
 # can be faster. The diagonals turn the hips part of the way.
 PLAN = {
-    "walk": {0: (1.4, 0, 0, 0.5), 45: (1.1, 25, 0, 0.5), 90: (0.8, 0, 0, 0.15, 0.0, 0.55), 135: (1.1, -25, 0, 0.5), 180: (1.4, 0, 0, 0.5)},
-    "run": {0: (3.8, 0, 0, 0.5), 45: (3.0, 30, 0, 0.5), 90: (2.4, 0, 0, 0.15, 0.85), 135: (3.0, -30, 0, 0.5), 180: (3.8, 0, 0, 0.5)},
-    "crouch_walk": {0: (1.0, 0, 0, 0.5), 45: (0.8, 20, 0, 0.5), 90: (0.45, 0, 0, 0.0), 135: (0.8, -25, 0, 0.0), 180: (1.0, 0, 0, 0.5)},
+    "walk": {0: (1.4, 0, 0, 0.5), 45: (1.1, 25, 0, 0.5), 67.5: (0.95, 15, 0, 0.3, 0.0, 0.9), 112.5: (0.95, -12, 0, 0.25, 0.0, 0.7), 90: (0.8, 0, 0, 0.15, 0.0, 0.55), 135: (1.1, -25, 0, 0.5), 180: (1.4, 0, 0, 0.5)},
+    "run": {0: (3.8, 0, 0, 0.5), 45: (3.0, 30, 0, 0.5), 67.5: (2.7, 25, 0, 0.3, 0.4), 112.5: (2.6, -12, 0, 0.25, 0.6), 90: (2.4, 0, 0, 0.15, 0.85), 135: (3.0, -30, 0, 0.5), 180: (3.8, 0, 0, 0.5)},
+    "crouch_walk": {0: (1.0, 0, 0, 0.5), 45: (0.8, 20, 0, 0.5), 67.5: (0.6, 10, 0, 0.0, 0.0, 0.9), 112.5: (0.6, -12, 0, 0.0, 0.0, 1.0), 90: (0.45, 0, 0, 0.0), 135: (0.8, -25, 0, 0.0), 180: (1.0, 0, 0, 0.5)},
 }
 
 
@@ -672,7 +684,7 @@ def main():
     add_made(loco, "turn_l_90", turn_clip(b, "turn_l_90", 90.0, IDLES["idle"]))
     add_made(loco, "turn_r_90", turn_clip(b, "turn_r_90", -90.0, IDLES["idle"]))
     for gait in ("walk", "run", "crouch_walk"):
-        for d, angle in DIRECTIONS.items():
+        for d, angle in list(DIRECTIONS.items()) + list(EXTRA.get(gait, {}).items()):
             v, yaw, chest, turn, *more = PLAN[gait][abs(angle)]
             sign = 1 if angle >= 0 else -1
             pair, cycle = more + [0.0, None][len(more):]
