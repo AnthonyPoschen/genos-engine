@@ -23,7 +23,7 @@ The joint heights come from the old `assets/rigs/humanoid.skeleton` (measured on
 | Neck ring (head to body seam) | 28 vertices | The quad head template has 8 columns a side since 2026-12-08 (a temple column), so its neck ring has 28 vertices; the body's neck opening is an 8 x 6 patch of the torso top grid. Collars, the coat neck and the helmet chin strap (S2) are built on this 28 ring. |
 | Eye line | 1.667 m | |
 | Chin | 1.545 m | |
-| C7 / neck base (back) | 1.48 m | Old `neck` head. |
+| C7/T1 (the `neck` bone head) | 1.53 m (changed 2026-12-10) | ANSUR II: the cervicale 0.231 m and the tragion about 0.13 m under the vertex, so C7/T1 is about 9 cm under the atlanto-occipital joint (C1, 3 cm under the ear canal). Neck bone C7/T1 to C1 0.094 m (reference 0.102 m, within 15 %; `check_skeleton.py`). It was 1.475 m (the acromion height) and 0.155 m. |
 | Acromion (shoulder top) | 1.44 to 1.46 m | Biacromial breadth 0.415 m (ANSUR II); front outline at 1.43 m about 0.41 m (Richer pl. 74). |
 | Shoulder joint centre | (±0.207, 1.431, 0.084) (changed 2026-12-08) | 3 cm under and 1.8 cm inside the acromion tip, on the upper-arm axis (`tools/character/body_landmarks.py`, the S3a fit rule). The girdle moved 5.6 cm forward after the S3a fit: the joint sat 11 cm behind the sternal notch (clavicle 0.213 m, now 0.190 m). Accepted at 0.190 m: with the joint 0.1975 m out on the 0.431 m acromion line and the sternoclavicular joint 0.025 m out, 0.183 m is the floor; 0.15 to 0.17 m would need narrower shoulders. |
 | Bideltoid breadth | 0.50 to 0.51 m | ANSUR II 50.9 cm. Measure in S3 with the arms rotated down. |
@@ -160,16 +160,18 @@ New recipes, not in the old library: `eye_sclera`, `eye_iris`, `eye_cornea`, `te
 
 | On | Socket | Bone | Where |
 |---|---|---|---|
-| Character | `weapon` | `weapon` (under `hand_r`) | Centre of the closed right grip, turned to the weapon axes. The S3a skeleton's `weapon` bone head is there: (-0.610, 0.940, 0.131), Euler (27.8, 31.2, -3.75) degrees (the test fixture's turn carried into this hand), set on the body document in S3b. |
-| Character | `holster` | `thigh_r` | Outside of the right thigh, 0.08 m below the belt. |
-| Character | `back` | `chest` | Centre of the upper back, on the armour surface. |
-| Character | `helmet` | `head` | The helmet origin. |
-| Character | `eyewear` | `head` | The bridge of the nose. |
+| Character | `weapon` | `weapon` (under `hand_r`) | Centre of the closed right grip, turned to the weapon axes: (-0.609728, 0.940439, 0.131846), Euler (27.458, 31.422, -3.877) degrees (the S3a skeleton's `weapon` bone head; the test fixture's turn carried into this hand). Set on `dressed_cage.gmesh` in S3b. |
+| Character | `holster` | `thigh_r` | Outside of the right thigh, 0.08 m below the belt: (-0.205, 0.786, 0.030). |
+| Character | `back` | `chest` | Centre of the upper back, on the armour surface: (0, 1.248, -0.148). |
+| Character | `helmet` | `head` | The helmet origin, the centre of the shell's box: (0, 1.729, 0.064). |
+| Character | `eyewear` | `head` | The bridge of the nose, the centre of the nose pads: (0, 1.665, 0.160). |
 | Armour | `pouch_front_l`, `pouch_front_c`, `pouch_front_r` | (armour document) | Front MOLLE rows 2 to 4, columns at -0.075, 0, +0.075 m. |
 | Armour | `pouch_side_l`, `pouch_side_r` | (armour document) | Cummerbund, over the side plates. |
 | Armour | `pouch_admin` | (armour document) | Front top row, above the magazine pouches. |
 | Armour | `pouch_dump` | (armour document) | Back of the cummerbund, left. |
 | Helmet | `nvg` | (helmet document) | The front shroud, for a later NVG device. |
+
+Until the pouches are their own documents, `dressed_cage.gmesh` also holds the pouch sockets: `pouch_front_l`, `pouch_front_c`, `pouch_front_r`, `pouch_admin`, `pouch_side_l` and `pouch_side_r` on `chest`, `pouch_dump` on `pelvis` (each on the bone its pouch is locked to).
 
 The weapon side (`grip_r`, `foregrip_l`, `sight`, `muzzle`) belongs to the weapon documents.
 
