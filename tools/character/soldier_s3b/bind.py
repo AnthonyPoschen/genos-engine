@@ -77,6 +77,7 @@ STRAPS = {
 # FOOT + FOOT_FADE, and each lower layer takes its nearest skin's share. A chest plate over a coat on chest and
 # spine let the coat through the plate's lower edge when the spine bent.
 FOOT, FOOT_FADE = 0.07, 0.04
+ARM_FADE = (0.05, 0.30)  # the footprint share fades out as the skin's arm weight rises over this
 # The plate carrier's own cloth (not the plates, pads or panels) rides the
 # torso: heat gave its low edge thigh weight.
 CARRIER = ("armour", ["chest", "spine", "clavicle_l", "clavicle_r"])
@@ -233,6 +234,11 @@ def prep(args):
         {"command": "add_part", "name": "knee_pad_r", "parent": "knee_pads", "vertices": [v for v in pads if pos[v][0] < 0]},
     ]
     regions = cover_regions(mesh, parts, under, pos)
+    skel = {b["name"]: np.array(b["position"]) for b in json.load(open(args.skeleton))["bones"]}
+    for side in "lr":
+        crease = elbow_crease(skel, side, pos, regions[f"arm_cover_{side}"])
+        regions[f"arm_cover_{side}"] = sorted(set(regions[f"arm_cover_{side}"]) - crease)
+        print(f"elbow crease {side}: {len(crease)} skin vertices stay drawn")
     hides = {}
     regions = {n: ids for n, ids in regions.items() if ids}
     for name, ids in regions.items():
@@ -257,6 +263,22 @@ def prep(args):
     cmds += sockets(doc, mesh, parts, under, pos)
     json.dump(cmds, open(args.out, "w"))
     print(f"prep: {len(body)} body vertices weighted, {len(mesh['bones'])} bones, skeleton key {key}; {len(cmds)} steps -> {args.out}")
+
+
+CREASE = (0.06, 0.0)  # elbow crease: within this far along the arm of the joint, in front of this
+
+
+def elbow_crease(skel, side, pos, ids):
+    """The arm skin at the front of the elbow. It stays drawn under the
+    sleeve: with it hidden, the sleeve's deep crease at a bent elbow showed
+    the sleeve's inside."""
+    u = skel[f"forearm_{side}"] - skel[f"upper_arm_{side}"]
+    u /= np.linalg.norm(u)
+    front = np.array([0.0, 0.0, 1.0]) - u[2] * u
+    front /= np.linalg.norm(front)
+    e = skel[f"forearm_{side}"]
+    along, ahead = CREASE
+    return {v for v in ids if abs((np.asarray(pos[v]) - e) @ u) < along and (np.asarray(pos[v]) - e) @ front > ahead}
 
 
 def cover_regions(mesh, parts, under, pos):
@@ -371,7 +393,16 @@ def footprints(mesh, parts, under, pos, weights):
     # Skin that moves with an arm keeps its weights: the side pouches' share
     # on the armpit skin put the coat's underarm on chest, and a shoulder
     # raise stretched it into a web under the arm.
-    arm = {v for v in skin if sum(x for b, x in weights.get(v, {}).items() if b.startswith(("upper_arm", "clavicle", "forearm"))) > 0.05}
+    # The share fades out as the arm's weight on the skin rises (ARM_FADE): a
+    # hard cut at 5 % put chest 1.0 beside spine 0.9 on the side panels and
+    # the coat, and aiming up and down tore them apart by 35 to 46 mm.
+    lo, hi = ARM_FADE
+    keep = {}
+    for v in skin:
+        a = sum(x for b, x in weights.get(v, {}).items() if b.startswith(("upper_arm", "clavicle", "forearm")))
+        t = min(1.0, max(0.0, (a - lo) / (hi - lo)))
+        keep[v] = 1 - t * t * (3 - 2 * t)
+    arm = {v for v, k in keep.items() if k <= 0}
     out = {}
     for part, bone, desc in LOCKS:
         ids = sorted(under(part) if desc else parts[part])
@@ -382,7 +413,7 @@ def footprints(mesh, parts, under, pos, weights):
         for v, dist in zip(seg, d):
             if np.isfinite(dist):
                 t = min(1.0, max(0.0, (FOOT + FOOT_FADE - dist) / FOOT_FADE))
-                share[v] = t * t * (3 - 2 * t)
+                share[v] = t * t * (3 - 2 * t) * keep[v]
         for v in free:
             x = share.get(near[v], 0.0)
             if x > 0 and order[v] < top and x > out.get(v, (None, 0.0))[1]:
@@ -395,7 +426,7 @@ RIM_SHARE = 0.6  # the share of the skin's weights at the rim itself
 RIM_STANDOFF = 0.02  # the carrier sits about this far off the skin
 
 
-def carrier_rules(mesh, parts, under, pos, weights, rigid):
+def carrier_rules(mesh, parts, under, pos, weights, rigid, rim_share=RIM_SHARE):
     """The plate carrier's arm opening and lower edge.
 
     - The rim of each arm opening takes RIM_SHARE of the skin's weights under
@@ -404,7 +435,10 @@ def carrier_rules(mesh, parts, under, pos, weights, rigid):
       at a 90 degree raise.
     - The coat under the carrier near the opening (not the sleeve) moves to
       chest as it goes in under the carrier, over the same distance.
-    The carrier's lower edge is in the waist band (waist_band)."""
+    The carrier's lower edge is in the waist band (waist_band).
+    On 10 Dec rim shares 0, 0.3 and 0.6 gave the same posed check: the
+    footprints after this rule set the same vertices. The coat at a shoulder
+    raise is fixed by a corrective (shapes/02_shoulder.json)."""
     # The carrier is a closed shell: its arm opening is where it passes the
     # arm root, the skin ring where the upper arm takes 30 to 70 % (above
     # the armpit). Distances run from that ring, less the carrier's stand-off.
@@ -422,7 +456,7 @@ def carrier_rules(mesh, parts, under, pos, weights, rigid):
         w = dict(weights[v])
         if dist < RIM_REACH:
             t = min(1.0, max(0.0, dist) / RIM_REACH)
-            a = RIM_SHARE * (1 - t * t * (3 - 2 * t))
+            a = rim_share * (1 - t * t * (3 - 2 * t))
             sk = weights[skin[skin_tree.query(pos[v])[1]]]
             w = {b: (1 - a) * w.get(b, 0) + a * sk.get(b, 0) for b in set(w) | set(sk)}
             n_rim += 1
@@ -448,6 +482,7 @@ def carrier_rules(mesh, parts, under, pos, weights, rigid):
 
 
 WAIST = (0.95, 1.25, 0.03)  # rest y band and its fade
+WAIST_K, WAIST_REACH = 8, 0.02  # the skin a soft layer vertex averages: up to 8 vertices within 2 cm of the nearest
 
 
 def waist_band(mesh, parts, under, pos, weights, rigid):
@@ -460,12 +495,26 @@ def waist_band(mesh, parts, under, pos, weights, rigid):
     skin = sorted(under("body") - parts["eyeball_l"] - parts["eyeball_r"])
     tree = cKDTree(np.array([pos[v] for v in skin]))
     soft = [v for g in ("trousers", "coat", "belt", "armour") for v in under(g) if v not in rigid and lo - fade <= pos[v][1] <= hi + fade]
-    _, k = tree.query(np.array([pos[v] for v in soft]))
-    for v, i in zip(soft, k):
+    # The mean of the skin within WAIST_REACH (by inverse distance), not the
+    # nearest skin vertex: one row off on the nearest pick copied a step in
+    # the skin's weights onto the cloth.
+    dist, k = tree.query(np.array([pos[v] for v in soft]), k=WAIST_K)
+    for v, ds, ks in zip(soft, dist, k):
         y = pos[v][1]
         t = min(1.0, max(0.0, (y - (lo - fade)) / fade), max(0.0, (hi + fade - y) / fade))
         a = t * t * (3 - 2 * t)
-        sk = weights[skin[i]]
+        if sum(x for b, x in weights[skin[ks[0]]].items() if b.startswith(("upper_arm", "forearm", "hand"))) > 0.5:
+            continue  # a sleeve beside the hip (the hands hang in the band at rest) follows its arm
+        near = [(d, i) for d, i in zip(ds, ks) if d <= ds[0] + WAIST_REACH]
+        sk = {}
+        for d, i in near:
+            for b, x in weights[skin[i]].items():
+                sk[b] = sk.get(b, 0) + x / (d + 0.005)
+        # The waist does not follow the arms: the armpit skin's arm weights
+        # on the side panels under the side pouches made 3 cm spikes at a
+        # shoulder raise.
+        sk = {b: x for b, x in sk.items() if not b.startswith(("upper_arm", "forearm", "hand", "clavicle"))} or sk
+        sk = dict(normalize(sk, keep=6))
         w = weights[v]
         weights[v] = dict(normalize({b: (1 - a) * w.get(b, 0) + a * sk.get(b, 0) for b in set(w) | set(sk)}))
     print(f"waist: {len(soft)} soft layer vertices take their skin's weights")
@@ -512,7 +561,7 @@ def rules(args):
         if new != weights[v]:
             weights[v] = new
             changed += 1
-    carrier_rules(mesh, parts, under, pos, weights, rigid)
+    carrier_rules(mesh, parts, under, pos, weights, rigid, args.rim_share)
     # The x-mirror: the cloth was fitted side by side, so a twin is the
     # mutual nearest mirror point of the same part within TWIN_TOL. The
     # right twin takes the left vertex's weights with the sides swapped.
@@ -547,9 +596,19 @@ def rules(args):
     again = 0
     for v, t in pairs:
         fv, ft = foot.get(v, (None, 0)), foot.get(t, (None, 0))
-        if t != v and fv[1] == ft[1] and (fv[0] is None or swap(fv[0]) == ft[0] or fv[0] == ft[0]) and (finger_of[v] or "  ")[1] == (finger_of[t] or "  ")[1]:
+        if t != v and (abs(fv[1] - ft[1]) < 0.05 or (fv[0] is not None and ft[0] is not None)) and (fv[0] is None or swap(fv[0]) == ft[0] or fv[0] == ft[0]) and (finger_of[v] or "  ")[1] == (finger_of[t] or "  ")[1]:
             weights[t] = {swap(x): y for x, y in weights[v].items()}
             again += 1
+        elif t == v:
+            # A vertex on the middle line: the mean with its own mirror (the
+            # waist band's mean over the nearest skin can lean to one side).
+            a = weights[v]
+            m = {x: 0.5 * (a.get(x, 0) + a.get(swap(x), 0)) for x in set(a) | {swap(x) for x in a}}
+            while len(m) > 4:
+                low = min(m, key=m.get)
+                m.pop(swap(low), None)
+                m.pop(low, None)
+            weights[v] = dict(normalize(m))
     print(f"mirror again: {again} twin pairs")
     mesh["weights"] = [[v, normalize(weights[v])] for v in sorted(weights)]
     json.dump(doc, open(args.doc, "w"))
@@ -621,6 +680,7 @@ def main():
     r = sub.add_parser("rules")
     r.add_argument("doc")
     r.add_argument("out", nargs="?")
+    r.add_argument("--rim-share", type=float, default=RIM_SHARE, help="share of the skin's weights at the carrier's arm opening rim (default %(default)s)")
     q = sub.add_parser("report")
     q.add_argument("doc")
     args = ap.parse_args()
