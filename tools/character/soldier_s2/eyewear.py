@@ -39,7 +39,7 @@ def main():
     ap.add_argument("out", help="eyewear document to write (JSON)")
     ap.add_argument("--brow", type=float, default=0.006, help="lens sheet in front of the brow skin, metres (default 0.006)")
     ap.add_argument("--eye", type=float, default=0.012, help="lens sheet in front of the eyeball front, metres (default 0.012)")
-    ap.add_argument("--pad", type=float, default=0.0033, help="lens sheet over the nose at the bridge, metres (default 0.0033: 2 mm lens + 1.3 mm along z, about 1.6 mm along the surface)")
+    ap.add_argument("--pad", type=float, default=0.0027, help="lens sheet over the nose at the bridge, metres (default 0.0027: 2 mm lens + 0.7 mm along z; on head template v2 the pads stood 2.1 mm off at 3.3 mm and 1.9 mm at 3.0 mm)")
     ap.add_argument("--arm", type=float, default=0.0030, help="temple arm sheet over the skin or hair, metres (default 0.0030: 2 mm arm + 1 mm along x, about 1.5 mm along the surface; 1.2 mm more over the hair at the temple)")
     a = ap.parse_args()
 
