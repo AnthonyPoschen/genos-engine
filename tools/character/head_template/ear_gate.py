@@ -18,6 +18,9 @@ The checks (left ear, part `ear_l`; the template's +X side):
               cavum with the intertragic notch between them; the incisura anterior
               lower than the tragus and the crus root (the concha opens to the front;
               a ring closed round the front, as on the ring ear, fails it).
+  front root  the side-view profile across the ear's attached front edge (tragus to helix
+              crus): no groove deeper than 0.15 mm (a ring round the front root is a
+              fault; the preauricular skin runs into the tragus and the crus).
   back        horizontal sections through the concha: the concha's back wall leaves the
               skull near square (cranioconchal angle), then the scapha and helix turn back
               (the ear is not a flat plate hinged at its front).
@@ -328,6 +331,38 @@ def main():
     inc = at("incisura_anterior", 2.0, "min", relmm)
     check("incisura anterior (open front)", min(tr, crus) - inc, min(tr, crus) - inc >= 1.5, "mm")
     check("intertragic notch", min(tr, at_) - notch, min(tr, at_) - notch >= 1.5, "mm")
+
+    # ---- front root: the ear runs into the cheek with no ring ---------------------------
+    # On each row from the tragus up past the helix crus, the side-view profile
+    # (height against z) from 4 mm in front of the traced ear's front edge to 2 mm behind it,
+    # in 0.5 mm steps: the deepest groove (a low point with higher ground on both sides).
+    # The ring round the root on the 2026-12-09 ears was a 0.3 to 0.7 mm groove; the
+    # preauricular skin runs into the tragus and the crus with none.
+    front_turn, front_at = 0.0, None
+    y_lo = marks["tragus"][1]
+    y_hi = marks["helix_crus"][1] + 4e-3 * mlen / (EAR_LENGTH_MM * 1e-3)
+    for row in range(int((y_lo - lo[1]) / PX), int((y_hi - lo[1]) / PX) + 1, 4):
+        cols = np.nonzero(r_mask[row])[0]  # the traced ear's front edge on this row
+        if not len(cols):
+            continue
+        zf = lo[0] + (cols.max() + 0.5) * PX
+        zs = np.arange(zf - 2e-3, zf + 4e-3 + 1e-9, 0.5e-3)
+        ix = ((zs - lo[0]) / PX).astype(int)
+        if ix.min() < 0 or ix.max() >= shape[1]:
+            continue
+        h = height[row, ix]
+        if np.isnan(h).any():
+            continue
+        # a groove: a low point with higher ground on both sides of it
+        left = np.maximum.accumulate(h)
+        right = np.maximum.accumulate(h[::-1])[::-1]
+        turn = float((np.minimum(left, right) - h).max() * 1e3)
+        if turn > front_turn:
+            front_turn, front_at = turn, (zf, lo[1] + (row + 0.5) * PX)
+            front_prof = " ".join("%.1f" % (v * 1e3) for v in h)
+    if a.debug and front_at:
+        print("front root deepest groove %.2f mm at z %.1f y %.1f mm; heights back to front: %s" % (front_turn, front_at[0] * 1e3, front_at[1] * 1e3, front_prof))
+    check("front root: no groove round it", front_turn, front_turn <= 0.15, "mm")
 
     # ---- back: horizontal sections through the concha ---------------------------------
     sections = []
