@@ -31,6 +31,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bind import COVER_REACH, parts_of  # noqa: E402
 
 TEAR_LONG, TEAR_SHORT = 1.6, 0.5
+# A tear patch fails the gate when it is large enough to see: at least
+# TEAR_MIN_AREA of posed face area (faces with two corners in the patch), or
+# at least TEAR_MIN_ELEMENTS connected bad edges and turned faces. A smaller
+# patch (one 6 mm edge on a sleeve) is reported as info.
+TEAR_MIN_AREA, TEAR_MIN_ELEMENTS = 2e-4, 3
 EXPOSE_REACH = COVER_REACH
 
 
@@ -97,6 +102,10 @@ class Surface:
             for a, b in zip(c, c[1:] + c[:1]):
                 edges.add((min(a, b), max(a, b)))
         self.edges = np.array(sorted(edges))
+        self.vert_faces = {}
+        for k in self.kit_faces:
+            for v in self.faces[k]:
+                self.vert_faces.setdefault(v, []).append(k)
         self.rest_len = np.linalg.norm(self.rest[self.edges[:, 0]] - self.rest[self.edges[:, 1]], axis=1)
         # The neighbours of each vertex (for the local rotation).
         nbr = set()
@@ -190,14 +199,22 @@ class Surface:
             for v in vs:
                 names[self.leaf.get(v, "?")] = names.get(self.leaf.get(v, "?"), 0) + 1
             span = self.rest[vs].max(0) - self.rest[vs].min(0)
+            vset = set(vs.tolist())
+            fk = {k for v in vs for k in self.vert_faces.get(v, ())}
+            fk = [k for k in fk if sum(v in vset for v in self.faces[k]) >= 2]
+            area = float(np.linalg.norm(self.face_normals(P, fk), axis=1).sum() / 2) if fk else 0.0
+            elements = int(len(es)) + len(fl)
             faults.append({
                 "part": max(names, key=names.get), "edges": int(len(es)), "flipped": len(fl),
+                "area_cm2": round(area * 1e4, 2),
+                "visible": bool(area >= TEAR_MIN_AREA or elements >= TEAR_MIN_ELEMENTS),
                 "change_mm": round(float(change[es].max() * 1000) if len(es) else 0.0, 1),
                 "span_mm": round(float(np.linalg.norm(span) * 1000), 1),
                 "centre": np.round(self.rest[vs].mean(0), 3).tolist(),
             })
-        faults.sort(key=lambda x: -(x["edges"] + x["flipped"]))
+        faults.sort(key=lambda x: (not x["visible"], -(x["edges"] + x["flipped"])))
         return {
+            "visible": sum(f["visible"] for f in faults), "small": sum(not f["visible"] for f in faults),
             "edges": int(bad.sum()), "flipped": len(flipped),
             "max_ratio": float(ratio.max()), "min_ratio": float(ratio.min()),
             "faults": faults,
@@ -242,7 +259,7 @@ class Surface:
 
 def run(args, groups):
     """groups: name -> list of set_clip commands. Prints per pose the tears and
-    exposed faces; returns {group: (tear faults, exposed faces)}."""
+    exposed faces; returns {group: (visible tear patches, exposed faces, small tear patches)}."""
     mesh = mesh_json(args.mesh_do, args.doc, args.out)
     clips = [c for g in groups.values() for c in g]
     posed, worn = pose_positions(args.mesh_do, args.doc, args.out, clips)
@@ -253,20 +270,22 @@ def run(args, groups):
         print(f"   rest {name}: {x['faces']} of {x['of']} faces not under {x['by']} near {x['centre']}")
     report, totals = {"rest_exposed": rest_out}, {}
     for g, cl in groups.items():
-        tears = exposed = 0
+        tears = exposed = small = 0
         for c in cl:
             P = s.posed_array(posed[c["name"]])
             t = s.tears(P)
             e, eo = s.exposed(P)
             report[c["name"]] = {"tears": t, "exposed": eo}
-            tears += t["edges"] + t["flipped"]
+            tears += t["visible"]
+            small += t["small"]
             exposed += e
-            flag = "FAIL" if t["edges"] or t["flipped"] or e else "ok"
-            print(f"  {g:7s} {c['name']:24s} {flag:4s} edges {t['edges']:4d} flipped {t['flipped']:3d} in {len(t['faults'])} patches (stretch {t['min_ratio']:.2f}-{t['max_ratio']:.2f}) exposed {e}")
+            flag = "FAIL" if t["visible"] or e else "ok"
+            print(f"  {g:8s} {c['name']:28s} {flag:4s} tear patches {t['visible']:3d} (small {t['small']:3d}; edges {t['edges']}, flipped {t['flipped']}, stretch {t['min_ratio']:.2f}-{t['max_ratio']:.2f}) exposed {e}")
             for x in t["faults"][:args.list]:
-                print(f"       tear {x['part']}: {x['edges']} edges, {x['flipped']} flipped, change {x['change_mm']} mm, span {x['span_mm']} mm at {x['centre']}")
+                tag = "tear" if x["visible"] else "info"
+                print(f"       {tag} {x['part']}: {x['edges']} edges, {x['flipped']} flipped, {x['area_cm2']} cm2, change {x['change_mm']} mm, span {x['span_mm']} mm at {x['centre']}")
             for name, x in sorted(eo.items(), key=lambda kv: -kv[1]["faces"])[:3]:
                 print(f"       exposed {name}: {x['faces']} of {x['of']} faces not under {x['by']} near {x['centre']}")
-        totals[g] = (tears, exposed)
+        totals[g] = (tears, exposed, small)
     json.dump(report, open(os.path.join(args.out, "surface.json"), "w"), indent=1)
     return totals

@@ -3,23 +3,29 @@
 
 Usage (from the repository root):
   python3 -I tools/character/soldier_s3b/posed_check.py DOC.gmesh
-      [--sets normal,extreme,clips,sweep] [--out genos-debug/soldier/s3b/posed]
+      [--sets rest,normal,production,extreme,sweep,surface] [--production BAKED.clips]
+      [--out genos-debug/soldier/s3b/posed]
       [--mesh-do target/release/examples/mesh_do] [--clips-only]
 
 Each set runs `layer_check {summary: true}` on a copy of DOC with the worn
 options (hides and slot shapes such as ear_tuck apply):
 - normal:  the range-of-motion poses a soldier plays (shoulder raise to
            horizontal, elbow 120, forearm twist 90, fist, hip flexion 90,
-           crouch, wrist flexion 60 and extension 50, head nod and turn,
-           spine flexion and extension as in aiming down and up);
+           crouch, wrist flexion 60 and extension 50, head nod and turn);
 - extreme: arms overhead (127 degrees from the side), elbow 140, deep squat
-           (hip 120, knee 140), wrist flexion 80 and extension 70;
-- clips:   every key of the test clip sets (assets/test/anims/*.clips);
+           (hip 120, knee 140), wrist flexion 80 and extension 70, and the
+           old test aim torso fold (spine 22 + chest 30 forward, 32 back);
+- production: sampled keys of the production animator's baked clips
+           (carry walk, run and crouch, the aim grid, fire, reload, pistol
+           carry and reload; --production, PRODUCTION below);
+- clips:   every key of the test clip sets (assets/test/anims/*.clips; old,
+           not in the default sets);
 - sweep:   the one-bone stress poses (each bone 30 degrees about each axis);
 - surface: weight tears (edge stretch and turned-over faces on garments and
-           kit) and exposed hidden regions (surface_check.py) in the normal
-           poses, the aim clips (assets/test/anims/test_humanoid_aim.clips)
-           and the extreme poses. The gate is 0 in normal and aim.
+           kit, in patches of at least 2 cm2 or 3 elements; smaller patches
+           are info) and exposed hidden regions (surface_check.py) in the
+           normal, production and extreme poses. The gate is 0 in normal and
+           production.
 Every pose keys the left side and mirrors it to the right.
 
 Prints per set the failing pairs (inner, outer, worst pose, vertices, depth)
@@ -80,9 +86,6 @@ def pose_table(bones):
         "pose_wrist_extend_50": wrist(-50),
         "pose_head_nod_30": {"neck": axis_angle([1, 0, 0], 15), "head": axis_angle([1, 0, 0], 15)},
         "pose_head_turn_60": {"neck": axis_angle([0, 1, 0], 30), "head": axis_angle([0, 1, 0], 30)},
-        # Aiming down and up (the test aim clips: spine 22 and chest 32 degrees forward; chest 24 back).
-        "pose_spine_flex": {"spine": axis_angle([1, 0, 0], 22), "chest": axis_angle([1, 0, 0], 30)},
-        "pose_spine_extend": {"spine": axis_angle([1, 0, 0], -8), "chest": axis_angle([1, 0, 0], -24)},
     }
     extreme = {
         "pose_arms_overhead": raise_arm(drop + 37),
@@ -90,8 +93,40 @@ def pose_table(bones):
         "pose_deep_squat": base["pose_deep_squat"],
         "pose_wrist_flex_80": wrist(80),
         "pose_wrist_extend_70": wrist(-70),
+        # The old test aim clips' torso fold (spine 22 and chest 30 degrees
+        # forward, 52 in all; 32 back). The production aim grid bends the hips
+        # and keeps the chest within 35 degrees, so these are limits now.
+        "pose_spine_flex": {"spine": axis_angle([1, 0, 0], 22), "chest": axis_angle([1, 0, 0], 30)},
+        "pose_spine_extend": {"spine": axis_angle([1, 0, 0], -8), "chest": axis_angle([1, 0, 0], -24)},
     }
     return normal, extreme
+
+
+# Production poses: keys of the clips the production animator bakes
+# (assets/anims/humanoid.anim with the humanoid_* clip sets;
+# `tools/character/soldier_a1/scene_tests.sh --anim assets/anims/humanoid.anim
+# -- a_production_animator_bakes_the_render_clips` writes them).
+# Clip -> number of evenly spaced keys taken (0: every key).
+PRODUCTION = {
+    "carry_walk": 10, "carry_run": 7, "carry_crouch_walk": 9, "carry_crouch_idle": 1,
+    "idle_to_aim": 1, "aim_grid": 0, "fire": 10, "reload": 15,
+    "pistol_carry_walk": 5, "pistol_reload": 8,
+}
+
+
+def production_commands(path):
+    """set_clip commands, one static pose per sampled key of the baked clips."""
+    out = []
+    for clip in json.load(open(path))["clips"]:
+        want = PRODUCTION.get(clip["name"])
+        if want is None:
+            continue
+        n = len(clip["tracks"][0]["keys"])
+        rows = range(n) if want == 0 else sorted({round((n - 1) * (i + 1) / want) for i in range(want)})
+        for i in rows:
+            tracks = [{"bone": t["bone"], "keys": [dict(t["keys"][i], time=0.0)]} for t in clip["tracks"]]
+            out.append({"command": "set_clip", "name": f"{clip['name']}@{i:03d}", "duration": 0, "tracks": tracks})
+    return out
 
 
 def clip_commands(table):
@@ -129,7 +164,8 @@ def run_set(args, name, cmds):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("doc")
-    ap.add_argument("--sets", default="normal,extreme,clips,sweep,surface")
+    ap.add_argument("--sets", default="rest,normal,production,extreme,sweep,surface")
+    ap.add_argument("--production", default="genos-debug/soldier/a3/baked/humanoid_baked.clips", help="the baked production clips (default %(default)s)")
     ap.add_argument("--out", default="genos-debug/soldier/s3b/posed")
     ap.add_argument("--mesh-do", default="target/release/examples/mesh_do")
     ap.add_argument("--skeleton", default="assets/rigs/humanoid.skeleton")
@@ -140,8 +176,11 @@ def main():
     bones = {b["name"]: b for b in json.load(open(args.skeleton))["bones"]}
     normal, extreme = pose_table(bones)
     if args.clips_only:
-        json.dump({"normal": clip_commands(normal), "extreme": clip_commands(extreme)}, open(os.path.join(args.out, "pose_clips.json"), "w"))
-        print(f"{len(normal)} normal and {len(extreme)} extreme pose clips -> {args.out}/pose_clips.json")
+        table = {"normal": clip_commands(normal), "extreme": clip_commands(extreme)}
+        if os.path.exists(args.production):
+            table["production"] = production_commands(args.production)
+        json.dump(table, open(os.path.join(args.out, "pose_clips.json"), "w"))
+        print(f"{len(normal)} normal, {len(extreme)} extreme and {len(table.get('production', []))} production pose clips -> {args.out}/pose_clips.json")
         return
     summary = {}
     for s in args.sets.split(","):
@@ -149,18 +188,19 @@ def main():
             cmds = clip_commands(normal) + [{"command": "layer_check", "poses": "clips", "summary": True}]
         elif s == "extreme":
             cmds = clip_commands(extreme) + [{"command": "layer_check", "poses": "clips", "summary": True}]
+        elif s == "production":
+            cmds = production_commands(args.production) + [{"command": "layer_check", "poses": "clips", "summary": True}]
         elif s == "clips":
             refs = [registry_ref(f"assets/test/anims/test_humanoid_{c}.clips") for c in CLIP_SETS]
             cmds = [{"command": "set_clip_sets", "clip_sets": refs}, {"command": "layer_check", "poses": "clips", "summary": True}]
         elif s == "sweep":
             cmds = [{"command": "layer_check", "poses": "all", "summary": True}]
         elif s == "surface":
-            aim = json.load(open("assets/test/anims/test_humanoid_aim.clips"))["clips"]
-            groups = {"normal": clip_commands(normal), "aim": [dict(c, command="set_clip") for c in aim], "extreme": clip_commands(extreme)}
+            groups = {"normal": clip_commands(normal), "production": production_commands(args.production), "extreme": clip_commands(extreme)}
             totals = surface_check.run(args, groups)
-            for g, (t, e) in totals.items():
-                print(f"surface {g}: {t} tear faults, {e} exposed hidden faces")
-            summary[s] = sum(t + e for g, (t, e) in totals.items() if g != "extreme")
+            for g, (t, e, small) in totals.items():
+                print(f"surface {g}: {t} tear patches (>= 2 cm2 or >= 3 elements), {e} exposed hidden faces; info: {small} small patches")
+            summary[s] = sum(t + e for g, (t, e, _) in totals.items() if g != "extreme")
             continue
         elif s == "rest":
             cmds = [{"command": "layer_check", "poses": "rest", "summary": True}]

@@ -58,7 +58,7 @@ def mesh_do(args, doc, cmds, save=False):
 
 def clips(args):
     c = json.load(open(args.clips))
-    return {x["name"]: x for x in c["normal"] + c["extreme"]}
+    return {x["name"]: x for x in c["normal"] + c["extreme"] + c.get("production", [])}
 
 
 def doc_json(args, doc):
