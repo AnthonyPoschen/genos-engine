@@ -283,40 +283,93 @@ def straps(scene, kitdir):
 
 
 def leg_strap(scene, v, c, up):
-    """A strap round the thigh 35 mm over the holster's lower edge, over the
-    trousers and the holster."""
+    """A strap round the thigh 35 mm over the holster's lower edge (over the cargo pocket's top where the pocket is there): an open
+    band over the trousers from the holster's back edge round the inside of
+    the thigh to its front edge (as on a drop-leg holster, the strap does not
+    pass over the holster's face)."""
     y = v[:, 1].min() + 0.035
     tr = scene.verts("trousers")
     side = np.sign(c[0])
+    # over the cargo pocket's top, not across the pocket: over its box the
+    # strap stood 7 to 10 mm off the cloth at the pocket's front and back
+    for nme in scene.parts:
+        if nme.startswith("cargo_pocket"):
+            pk = scene.verts(nme)
+            if np.mean(pk[:, 0]) * side > 0 and pk[:, 1].min() < y + WEB / 2 and pk[:, 1].max() > y - WEB / 2:
+                y = pk[:, 1].max() + 0.006 + WEB / 2
     band = tr[(np.abs(tr[:, 1] - y) < 0.02) & (tr[:, 0] * side > 0.02)]
     centre = band.mean(axis=0)
-    # the outer envelope of this leg's trousers and the holster round the band,
-    # per angle: the largest radius of their vertices near the strap (rays met
-    # the trousers' inner wall and the other leg), widened to the neighbour bins
-    nb = 32
+    # the outer surface of this leg's trousers and the coat, per angle and per
+    # edge row (vertex radii stood the strap up to 15 mm off between the
+    # vertices; over the holster's face it bridged 18 mm off past its edges).
+    # Faces of the other leg are left out.
+    nb = 48
+    step = 2 * np.pi / nb
 
-    def envelope(pts):
-        rel = pts - centre
-        bins = ((np.arctan2(rel[:, 2], rel[:, 0]) + np.pi) / (2 * np.pi) * nb).astype(int) % nb
+    def near(names):
+        t = scene.tris(names)
+        cn = t.mean(axis=1)
+        return t[(cn[:, 0] * side > 0.0) & (np.abs(cn[:, 1] - y) < 0.04)]
+
+    def section(t, yy):
+        pts = []
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            pa, pb = t[:, i], t[:, j]
+            dy = pb[:, 1] - pa[:, 1]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                f = (yy - pa[:, 1]) / dy
+            m = (np.abs(dy) > 1e-12) & (f >= 0) & (f <= 1)
+            pts.append(pa[m] + (pb[m] - pa[m]) * f[m][:, None])
+        q = np.concatenate(pts) - centre
+        return np.arctan2(q[:, 2], q[:, 0]), np.hypot(q[:, 0], q[:, 2])
+
+    cloth = near("trousers,coat")
+    angs = -np.pi + (np.arange(nb) + 0.5) * step
+
+    def surface(yy):
+        # the largest radius of the section points within a bin of each strap
+        # vertex, over cos(half a bin): the chord between two strap vertices
+        # passes over a corner between them (the cargo pocket's)
+        qa, qr = section(cloth, yy)
         r = np.zeros(nb)
-        np.maximum.at(r, bins, np.hypot(rel[:, 0], rel[:, 2]))
-        return r
+        for k in range(nb):
+            m = np.abs(np.angle(np.exp(1j * (qa - angs[k])))) < step
+            if m.any():
+                r[k] = np.max(qr[m]) / np.cos(step / 2)
+        ok = r > 0
+        return np.interp(np.arange(nb), np.nonzero(ok)[0], r[ok])
 
-    # the trousers widened to the neighbour bins (a face spans two); the holster
-    # only in its own bins (widened, it stood the strap 24 mm off past its edges)
-    rt = envelope(tr[(np.abs(tr[:, 1] - y) < 0.013) & (tr[:, 0] * side > 0.0)])  # the thigh tapers: a wider band stood the strap 8 mm off
-    rt = np.where(rt > 0, rt, np.median(rt[rt > 0]))
-    rt = np.maximum(rt, np.maximum(np.roll(rt, 1), np.roll(rt, -1)))
-    rmax = np.maximum(rt, envelope(v[np.abs(v[:, 1] - y) < 0.013]))
-    angs = -np.pi + (np.arange(nb + 1) + 0.5) * 2 * np.pi / nb
-    r = np.append(rmax, rmax[0]) + CLEAR + STRAP_T + 0.001
-    ds = np.stack([np.cos(angs), np.zeros_like(angs), np.sin(angs)], 1)
+    # the angles the holster covers at the strap's rows, and half a bin more
+    covered = np.zeros(nb, bool)
+    for yy in (y - WEB / 2, y, y + WEB / 2):
+        ha, _ = section(near("holster"), yy)
+        for k in range(nb):
+            covered[k] |= bool(np.any(np.abs(np.angle(np.exp(1j * (ha - angs[k])))) < step))
+    # the longest run of free angles, round the circle
+    if covered.all() or not covered.any():
+        run = list(range(nb))
+    else:
+        s0 = int(np.nonzero(covered)[0][-1]) + 1
+        order = [(s0 + i) % nb for i in range(nb)]
+        best, cur = [], []
+        for k in order:
+            if covered[k]:
+                best, cur = (cur if len(cur) > len(best) else best), []
+            else:
+                cur.append(k)
+        run = cur if len(cur) > len(best) else best
+    lo, hi = surface(y - WEB / 2), surface(y + WEB / 2)
+    # where the surface bulges between the rows, both rows go out by the bulge
+    # (a third row on its own section, 36 bins, measured worse: 34 % within
+    # 2 mm, max 7 mm, and the holster over its budget)
+    lift = np.maximum(surface(y) - 0.5 * (lo + hi), 0.0) + CLEAR + STRAP_T
+    ks = np.array(run)
+    ds = np.stack([np.cos(angs[ks]), np.zeros(len(ks)), np.sin(angs[ks])], 1)
     rows = []
-    for dy in (-WEB / 2, WEB / 2):
-        rows.append(np.array([centre[0], y + dy, centre[2]])[None] + ds * r[:, None])
-    a, b = rows
-    k = len(a)
-    pts = np.concatenate([a, b])
+    for dy, r in ((-WEB / 2, lo + lift), (WEB / 2, hi + lift)):
+        rows.append(np.array([centre[0], y + dy, centre[2]])[None] + ds * r[ks][:, None])
+    k = len(rows[0])
+    pts = np.concatenate(rows)
     quads = [[i, i + 1, k + i + 1, k + i] for i in range(k - 1)]
     p0, p1, p3 = pts[0], pts[1], pts[k]
     if np.cross(p1 - p0, p3 - p0) @ (p0 - np.array([centre[0], p0[1], centre[2]])) < 0:
