@@ -61,6 +61,10 @@ A humanoid `.anim` plays a humanoid (the production one is being rebuilt; the te
 
 ## Upper-body clips
 
+The rifle carry (`carry`) is the upper body at the low ready: `aim_idle` with the rifle turned down and in about the stock, both wrists on the rifle's `grip_r` and `foregrip_l`. It plays at `hold` (both hands on the weapon), under the aim layer, so `aiming` lifts the rifle from the carry. Keep the carry close to the aim: a 0.4 s aim blend moves the arm up to 2 degrees a tick. A `hold` step from a swinging arm to the carry is a re-grip, which a blend alone makes too fast; a re-grip clip is not made yet.
+
+Blends next to the quick walk side-step (`walk_l`, a 0.55 s cycle with a 0.44 m stride) slide 3.5 to 5.6 cm a contact: the side-step's stride is too short against its neighbours. Do not fix that in the animator; make the side-steps' strides closer to the diagonals', or add samples at 67.5 and 112.5 degrees.
+
 - **Key the upper body; leave the legs at rest.** `fire`, `reload` and `throw` play on the `upper_body` layer through its mask, so leg keys are ignored. A leg key in an upper-body clip is noise that confuses review.
 - **Start and end at `aim_idle`.** A layer blends in from and out to the aim pose; a clip that starts elsewhere pops when the layer enters.
 - **Keep the weapon on its line.** Fire is a short recoil and return. Big motions (reload) may leave the aim line, but return to it.
@@ -81,6 +85,8 @@ A humanoid `.anim` plays a humanoid (the production one is being rebuilt; the te
 - A new weapon needs a hand pose only when its grip shape differs. Off-hand IK moves the hand; it does not shape the fingers.
 
 ## Turns in place
+
+The animator plays a turn clip once when the body's yaw error (`turn`) passes the threshold while the character is still, and gives the yaw to the host at the end (`Animator::take_turn`). Make each turn end in the stance turned by its `yaw`, so the pose does not jump when the host turns the body. Start a turn slowly: its blend-in adds the clip's own speed to the blend's.
 
 - When the aim leads the body by more than about 70 degrees, a turn clip plays. It ends with the feet under the hips, facing the new way, at `idle` or `aim_idle`.
 - The upper body turns first; the feet step in two or three steps for 90 degrees. The soldier's `turn_l_90` and `turn_r_90` (1.1 s, in `humanoid_locomotion.clips`): the head leads, then the chest, then the hips; the foot on the side of the turn opens half way, the other foot comes round, the first settles; one foot in the air at a time, the hips shift over the planted foot, and each step leaves and lands at rest and lifts 7 cm (the plant curve releases a foot only above 6 cm). The clip ends at `idle` turned 90 degrees about the root. A turn is not a loop: it has no seam gate, and the engine does not take the turn from the clip as root motion yet (issue #530).

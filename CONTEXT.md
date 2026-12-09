@@ -352,6 +352,18 @@ _Avoid_: Contact track, foot lock
 The animator's turn of the neck and the head toward a look direction after the layers, each bone a share of the turn and at most its limit.
 _Avoid_: Head tracking, aim, when the aim offset is meant
 
+**Stance**:
+A second set of directional samples (a crouch, an aim stand) that the animator blends over the base set by a weight parameter, on the same movement angle, speed and phase.
+_Avoid_: Pose set, posture layer
+
+**Turn in place**:
+A one-shot clip the animator plays over the whole body when the body's yaw error passes a threshold while the character is still. At its end the host turns the body by the clip's yaw.
+_Avoid_: Pivot, spin
+
+**Carry**:
+The upper-body pose that holds the weapon with both hands while the character does not aim (the rifle at the low ready). It plays at `hold`, under the aim.
+_Avoid_: Idle arms, rest pose
+
 **Held mesh**:
 A slot option that shows another mesh document, placed by its `grip_r` socket on the character's `weapon` socket. It moves with that socket's bone.
 _Avoid_: Attached part, prop

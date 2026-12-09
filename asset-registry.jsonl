@@ -1,4 +1,7 @@
 {"format":"genos-asset-registry","version":1}
+{"key":"7efe60b4918c3dfb","path":"assets/anims/humanoid.anim","sha256":"9049c89bcf94f215e13239fc37b857d395daa0ceba5d1ab6d8f1faefe6752a47","bytes":5949,"created":"2026-12-09T19:44:07Z","updated":"2026-12-09T19:44:07Z"}
+{"key":"04f422c1f6da40fa","path":"assets/anims/humanoid_directional.clips","sha256":"4582276f143e53afe1892227e6363117ac098446e5ce2bc3d61ab9d65ca30412","bytes":1496823,"created":"2026-12-09T19:44:07Z","updated":"2026-12-09T19:44:07Z"}
+{"key":"0f486848251662fb","path":"assets/anims/humanoid_locomotion.clips","sha256":"9a78d49a8c56c750bec2c410368451548606928b654e77833cde9ccf88ce7e6a","bytes":775514,"created":"2026-12-09T19:44:07Z","updated":"2026-12-09T19:44:07Z"}
 {"key":"6419d8b0736d5754","path":"assets/built/sponza/sponza.gltf","sha256":"9f86ae03ffaf03151dc566b9d6d92b8cdd33248ae01b68b10d7609579d425240","bytes":30629,"created":"2026-12-07T14:31:09Z","updated":"2026-12-07T14:31:09Z"}
 {"key":"a49ce5decc433dcf","path":"assets/built/sponza/textures/Background_Albedo.png","sha256":"1194e338edfd61e7184e8fe9bc9b16082ceca1f38749f8f0f2a9d0b0ee553b33","bytes":1858508,"created":"2026-12-07T14:31:09Z","updated":"2026-12-07T14:31:09Z"}
 {"key":"accef959f17cc86a","path":"assets/built/sponza/textures/Background_Normal.png","sha256":"f16f86722122b603fdc304fb3c764c681fc09734d5c53a71152733ca5791437c","bytes":1713699,"created":"2026-12-07T14:31:09Z","updated":"2026-12-07T14:31:09Z"}
