@@ -84,6 +84,23 @@ ARM_FADE = (0.05, 0.30)  # the footprint share fades out as the skin's arm weigh
 # carrier, belt top) on chest 1.0 down to the belt, across the spine joint;
 # aiming down lifted the carrier's lower back and tore it open.
 BEND = (1.06, 1.16)
+# The other chest footprint rule (`--bend edge,FADE`): each chest kit part
+# keeps its footprint down to its own lower edge (the lowest of its vertices
+# within EDGE_REACH across, rest x), then fades out over FADE below it.
+# On 10 Dec (production poses) edge,0.02 had 2 % fewer tear patches and 13 %
+# more exposed faces than BEND, and broke the weight mirror; BEND stays.
+EDGE_REACH = 0.04
+# The chest footprint rule. "torso": the footprint moves only the torso
+# bones under the chest (TORSO_BELOW) to chest and keeps the arm, clavicle
+# and neck weights, and the carrier's own cloth over the plates takes it
+# too. "all" (round 4): it scales every weight down, fades out with the
+# skin's arm weight (ARM_FADE) and skips the carrier cloth. The production
+# aim turns the chest 37 degrees about the spine; with "all" the carrier
+# front kept spine 0.40 over the chest plate and tore 61 mm. On 10 Dec "torso"
+# cut the production tear patches by 6 % and the exposed faces by 4 %, added
+# one layer pair and broke the weight mirror (0.05), so "all" stays.
+CHEST_RULE = "all"
+TORSO_BELOW = ("spine", "pelvis")
 # The plate carrier's own cloth (not the plates, pads or panels) rides the
 # torso: heat gave its low edge thigh weight. Its lower band (cummerbund)
 # takes the pelvis with the skin under it (waist_band).
@@ -384,7 +401,7 @@ def slot_order(mesh, under):
     return out
 
 
-def footprints(mesh, parts, under, pos, weights, bend=BEND):
+def footprints(mesh, parts, under, pos, weights, bend=BEND, torso=False):
     """Vertex -> (bone, share) for the layers under rigid kit (the largest share).
 
     The share is measured on the skin (the distance from a skin vertex to the
@@ -419,6 +436,14 @@ def footprints(mesh, parts, under, pos, weights, bend=BEND):
         t = min(1.0, max(0.0, (a - lo) / (hi - lo)))
         keep[v] = 1 - t * t * (3 - 2 * t)
     arm = {v for v, k in keep.items() if k <= 0}
+    # torso: a chest footprint moves only the torso share (spine, pelvis) to
+    # chest and keeps the arm and clavicle weights, so it needs no arm fade;
+    # the carrier's own cloth over the plates rides them too (CARRIER_RIDES).
+    ride = set()
+    if torso:
+        keep = {v: 1.0 for v in keep}
+        arm = set()
+        ride = {v for v in under(CARRIER[0]) if v not in rigid}
     out = {}
     for part, bone, desc in LOCKS:
         ids = sorted(under(part) if desc else parts[part])
@@ -426,16 +451,27 @@ def footprints(mesh, parts, under, pos, weights, bend=BEND):
         seg = sorted(segment.get(bone, parts["body"]) - arm)
         d, _ = cKDTree(np.array([pos[v] for v in ids])).query(np.array([pos[v] for v in seg]), distance_upper_bound=FOOT + FOOT_FADE)
         share = {}
+        edge = bone == "chest" and bend and bend[0] == "edge"
+        if edge:
+            kit = np.array([pos[v] for v in ids])
+            order_x = np.argsort(kit[:, 0])
+            kx = kit[order_x, 0]
+            ky = kit[order_x, 1]
         for v, dist in zip(seg, d):
             if np.isfinite(dist):
                 t = min(1.0, max(0.0, (FOOT + FOOT_FADE - dist) / FOOT_FADE))
                 share[v] = t * t * (3 - 2 * t) * keep[v]
-                if bone == "chest" and bend:
+                if edge:
+                    i0, i1 = np.searchsorted(kx, pos[v][0] - EDGE_REACH), np.searchsorted(kx, pos[v][0] + EDGE_REACH)
+                    low = ky[i0:i1].min() if i1 > i0 else ky.min()
+                    b = min(1.0, max(0.0, (pos[v][1] - (low - bend[1])) / bend[1]))
+                    share[v] *= b * b * (3 - 2 * b)
+                elif bone == "chest" and bend:
                     b = min(1.0, max(0.0, (pos[v][1] - bend[0]) / (bend[1] - bend[0])))
                     share[v] *= b * b * (3 - 2 * b)
         for v in free:
             x = share.get(near[v], 0.0)
-            if x > 0 and order[v] < top and x > out.get(v, (None, 0.0))[1]:
+            if x > 0 and (order[v] < top or (bone == "chest" and v in ride)) and x > out.get(v, (None, 0.0))[1]:
                 out[v] = (bone, x)
     return out
 
@@ -602,10 +638,19 @@ def rules(args):
             continue  # the twins lie over different fingers: each keeps its own finger
         else:
             weights[t] = {swap(x): y for x, y in a.items()}
-    foot = footprints(mesh, parts, under, pos, weights, args.bend)
+    foot = footprints(mesh, parts, under, pos, weights, args.bend, args.chest_rule == "torso")
     for v, (bone, share) in foot.items():
-        w = {b: x * (1 - share) for b, x in weights[v].items()}
-        w[bone] = w.get(bone, 0.0) + share
+        if bone == "chest" and args.chest_rule == "torso":
+            w = dict(weights[v])
+            moved = 0.0
+            for b in TORSO_BELOW:
+                if b in w:
+                    moved += w[b] * share
+                    w[b] *= 1 - share
+        else:
+            w = {b: x * (1 - share) for b, x in weights[v].items()}
+            moved = share
+        w[bone] = w.get(bone, 0.0) + moved
         weights[v] = dict(normalize(w))
     print(f"footprints: {len(foot)} vertices under rigid kit ({sum(1 for v in foot if v in body)} skin) take its bone")
     waist_band(mesh, parts, under, pos, weights, rigid)
@@ -658,7 +703,7 @@ def report(args):
         if any(weights.get(v) != {bone: 1.0} for v in ids):
             bad.append(part)
     line(not bad, f"rigid: {len(LOCKS)} parts each on one bone" + (": " + ", ".join(bad) if bad else ""))
-    foot = footprints(mesh, parts, under, pos, weights, getattr(args, "bend", BEND))
+    foot = footprints(mesh, parts, under, pos, weights, getattr(args, "bend", BEND), getattr(args, "chest_rule", CHEST_RULE) == "torso")
     for strap, bones in STRAPS.items():
         stray = [v for v in under(strap) if v not in foot and set(weights.get(v, {})) - set(bones)]
         line(not stray, f"strap {strap}: on {'+'.join(bones)} only, but under rigid kit ({len(stray)} stray)")
@@ -688,6 +733,13 @@ def report(args):
     return ok
 
 
+def parse_bend(text):
+    if text == "none":
+        return None
+    a, b = text.split(",")
+    return ("edge", float(b)) if a == "edge" else (float(a), float(b))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="what", required=True)
@@ -700,7 +752,8 @@ def main():
     r.add_argument("doc")
     r.add_argument("out", nargs="?")
     r.add_argument("--rim-share", type=float, default=RIM_SHARE, help="share of the skin's weights at the carrier's arm opening rim (default %(default)s)")
-    r.add_argument("--bend", type=lambda s: tuple(float(x) for x in s.split(",")) if s != "none" else None, default=BEND, help="LO,HI: a chest footprint on the torso fades out from rest y HI down to LO; none keeps it (default %(default)s)")
+    r.add_argument("--chest-rule", choices=["torso", "all"], default=CHEST_RULE, help="torso: a chest footprint moves only spine and pelvis to chest, and the carrier cloth over the plates takes it; all: the round 4 rule (default %(default)s)")
+    r.add_argument("--bend", type=parse_bend, default=BEND, help="LO,HI: a chest footprint on the torso fades out from rest y HI down to LO; edge,FADE: each chest kit part's footprint fades out over FADE below its own lower edge; none keeps it (default %(default)s)")
     q = sub.add_parser("report")
     q.add_argument("doc")
     args = ap.parse_args()
