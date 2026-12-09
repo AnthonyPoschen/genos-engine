@@ -8,9 +8,11 @@ CLIPS        clip sets to check (default assets/anims/humanoid_locomotion.clips
              and assets/anims/humanoid_directional.clips)
 --skeleton   the shared skeleton (default assets/rigs/humanoid.skeleton)
 --out FILE   the full report as JSON (default ./genos-debug/soldier/a1/gates.json)
---calibrate  check three naive clips instead (a sine-wave walk with no plant,
-             the same walk with an open loop, and one with crossed thighs and
-             knees bent backward); every gate must FAIL on one of them
+--calibrate  check naive clips instead (a sine-wave walk with no plant, the
+             same walk with an open loop, one with crossed thighs and knees bent
+             backward, the walk with one key that bends the knees 40 degrees
+             more, and a turn that spins the hips 80 degrees with the feet
+             riding along); every gate must FAIL on one of them
 
 The clips are sampled the way the mesh kernel samples them (linear in each
 Euler angle between keys, `offset` linear) at 240 samples a second:
@@ -30,6 +32,15 @@ Euler angle between keys, `offset` linear) at 240 samples a second:
           pelvis-to-chest twist 50, bend 30; elbow 0 to 150; arm up to 120
   legs    the legs do not pass through each other: thigh (7 cm), shin (5.5 cm)
           and foot (4.5 cm) capsules of the two legs keep apart
+  turn    (turn_* clips, which do not loop and skip seam) the clip starts at
+          idle (bone heads within 1.5 cm) and ends with the hips turned by the
+          name's angle (within 3 deg) and the ankles at idle's turned (2 cm)
+  smooth  no kink in a leg: the velocity of a knee, ankle or toe tip changes
+          by at most 6 m/s at a key (the first A1 sprint changed 9.7 at the
+          knee where the swing foot hit the IK's reach, the run 6.3 to 6.9)
+  cross   the feet never cross: across the hips (thigh heads) the left heel,
+          ankle and toe tip stay at least 6 cm left of the right ones; a
+          soldier side-steps with the hips forward and the feet apart
 Prints one line per clip and gate, then PASS or FAIL; exits 1 on a FAIL
 (with --calibrate: on a gate that passes a naive clip).
 """
@@ -47,6 +58,8 @@ RATE = 240
 FLOOR = 0.005
 TOUCH = 0.002  # a contact starts when a sole point comes within 2 mm
 RADII = {"thigh": 0.07, "shin": 0.055, "foot": 0.045}
+KINK = 6.0  # m/s: the most a knee, ankle or toe tip's velocity may change at one key
+CROSS = 0.06  # the narrowest heel, ankle or toe gap across the hips
 
 
 def world(sk, clip, time, wrap=True):
@@ -138,6 +151,7 @@ def check_clip(sk, clip, gait_of):
         return lambda t: float(np.interp(t % T, kt, kv))
 
     plants = {s: plant_fn(s) for s in ("l", "r")}
+    one_shot = clip["name"].startswith("turn_")
 
     # slide and speed
     worst_slide, sweep, sweep_w, on_floor, lowest, worst_at = 0.0, np.zeros(3), 0.0, {"l": 0, "r": 0}, 1.0, ""
@@ -154,7 +168,7 @@ def check_clip(sk, clip, gait_of):
             if down.all() or not down.any():
                 runs = [list(range(n))] if down.all() else []
             else:
-                start = int(np.argmin(down))  # a frame in the air: runs do not wrap past it
+                start = 0 if one_shot else int(np.argmin(down))  # a frame in the air: runs do not wrap past it (a one-shot clip does not wrap)
                 order = [(start + i) % n for i in range(n)]
                 runs, cur = [], []
                 for i in order:
@@ -201,7 +215,24 @@ def check_clip(sk, clip, gait_of):
     seam_jump = float(np.linalg.norm(((heads(h) - heads(0.0)) - (heads(T) - heads(T - h))) / h, axis=1).max())
     inner = [float(np.linalg.norm(((heads(t + h) - heads(t)) - (heads(t) - heads(t - h))) / h, axis=1).max()) for t in key_ts[1:-1]]
     allowed = max(0.1, 1.05 * max(inner)) if inner else 0.1
-    res["seam"] = (gap < 0.001 and seam_jump <= allowed, f"pose gap {gap * 1000:.2f} mm, velocity jump {seam_jump:.2f} m/s (at most {allowed:.2f}, the largest change at a key inside)")
+    # smooth: no kink in a leg's motion (a toe-off that starts at once, a knee that snaps straight)
+    def legs_at(t):
+        w = world(sk, clip, t, wrap=False)
+        out = [sk.point(w, b, sk.head(b)) for b in ("shin_l", "shin_r", "foot_l", "foot_r")]
+        return np.array(out + [sk.point(w, f"toes_{q}", sk.head(f"foot_{q}") + TOE) for q in "lr"])
+
+    labels = ("knee_l", "knee_r", "ankle_l", "ankle_r", "toe_l", "toe_r")
+    kink, kink_at = 0.0, ""
+    for t in key_ts[1:-1]:
+        a, b, c = legs_at(t - h), legs_at(t), legs_at(t + h)
+        dv = np.linalg.norm(((c - b) - (b - a)) / h, axis=1)
+        if dv.max() > kink:
+            kink, kink_at = float(dv.max()), f"{labels[int(np.argmax(dv))]} at {t / T:.2f}"
+    res["smooth"] = (kink <= KINK, f"largest leg velocity change at a key {kink:.2f} m/s ({kink_at}; at most {KINK})")
+    if clip["name"].startswith("turn_"):
+        res.pop("seam", None)
+    else:
+        res["seam"] = (gap < 0.001 and seam_jump <= allowed, f"pose gap {gap * 1000:.2f} mm, velocity jump {seam_jump:.2f} m/s (at most {allowed:.2f}, the largest change at a key inside)")
     # phase
     if moving:
         mk = clip.get("markers", {})
@@ -240,10 +271,53 @@ def check_clip(sk, clip, gait_of):
                 if d < clear:
                     clear, where = d, f"{a}_l/{b}_r"
     res["legs"] = (clear > 0.0, f"closest {where} {clear * 100:+.1f} cm")
+    # cross: the left foot stays left of the right one, across the hips
+    narrow, wide, at = 1.0, -1.0, 0.0
+    for i, w in enumerate(poses[:: max(1, n // 96)]):
+        lat = sk.point(w, "thigh_l", sk.head("thigh_l")) - sk.point(w, "thigh_r", sk.head("thigh_r"))
+        lat[1] = 0.0
+        lat /= np.linalg.norm(lat)
+        feet = {s: sole(sk, w, s) | {"ankle": sk.point(w, f"foot_{s}", sk.head(f"foot_{s}"))} for s in ("l", "r")}
+        gap = min((feet["l"][k] - feet["r"][k]) @ lat for k in ("ankle", "heel", "toe"))
+        if gap < narrow:
+            narrow, at = float(gap), i * max(1, n // 96) / n
+        wide = max(wide, float((feet["l"]["ankle"] - feet["r"]["ankle"]) @ lat))
+    res["cross"] = (narrow >= CROSS, f"narrowest {narrow * 100:+.1f} cm across the hips (at {at:.2f}; at least {CROSS * 100:.0f}), ankles up to {wide * 100:.0f} cm apart")
     return res
 
 
-def naive(sk, open_loop=False, crossed=False):
+def turn_gate(sk, clip, idle):
+    """A turn in place starts at idle and ends at idle turned by its angle (the name's)."""
+    angle = (1 if "_l_" in clip["name"] else -1) * float(clip["name"].rsplit("_", 1)[1])
+    T = clip["duration"]
+    a, b = world(sk, clip, 0.0, wrap=False), world(sk, idle, 0.0)
+    start = max(np.linalg.norm(sk.point(a, n, sk.head(n)) - sk.point(b, n, sk.head(n))) for n in sk.order)
+    end = world(sk, clip, T, wrap=False)
+    lat = sk.point(end, "thigh_l", sk.head("thigh_l")) - sk.point(end, "thigh_r", sk.head("thigh_r"))
+    yaw = float(np.degrees(np.arctan2(-lat[2], lat[0])))
+    c, s_ = np.cos(np.radians(angle)), np.sin(np.radians(angle))
+    turned = lambda p: np.array([c * p[0] + s_ * p[2], p[1], -s_ * p[0] + c * p[2]])  # noqa: E731
+    feet = max(np.linalg.norm(sk.point(end, f"foot_{q}", sk.head(f"foot_{q}")) - turned(sk.point(b, f"foot_{q}", sk.head(f"foot_{q}")))) for q in "lr")
+    ok = start < 0.015 and abs(yaw - angle) < 3.0 and feet < 0.02
+    return ok, f"starts {start * 100:.1f} cm from idle; ends with the hips turned {yaw:+.1f} deg (want {angle:+.0f}) and the ankles {feet * 100:.1f} cm from idle turned"
+
+
+def naive_turn(idle):
+    """A turn that spins the hips 80 degrees with the feet riding along: the feet
+    slide on the floor and the turn ends short (calibration for slide and turn)."""
+    clip = json.loads(json.dumps(idle))
+    clip["name"] = "turn_l_90"
+    clip["duration"] = 1.0
+    for t in clip["tracks"]:
+        first = t["keys"][0]
+        t["keys"] = [dict(first, time=0.0), dict(first, time=1.0)]
+        if t["bone"] == "pelvis":
+            t["keys"][1] = dict(first, time=1.0, rotation=[first["rotation"][0], first["rotation"][1] + 80.0, first["rotation"][2]])
+    clip.pop("curves", None)
+    return clip
+
+
+def naive(sk, open_loop=False, crossed=False, snap=False):
     """A sine-wave walk with no plant: what the gates must refuse. `crossed`
     swings the thighs in across each other and bends the knees backward."""
     T, n = 1.06, 32
@@ -255,9 +329,10 @@ def naive(sk, open_loop=False, crossed=False):
             a = 2 * np.pi * t / (T * (0.9 if open_loop else 1.0)) + ph
             side = 1 if s == "l" else -1
             keys[f"thigh_{s}"].append({"time": t, "rotation": [-25 * np.cos(a), 0, (-22 * side) if crossed else 0]})
-            keys[f"shin_{s}"].append({"time": t, "rotation": [-15 if crossed else 20 * (1 - np.cos(a + 1.2)), 0, 0]})
+            flex = -15 if crossed else 20 * (1 - np.cos(a + 1.2)) + (40 if snap and i == 10 else 0)  # snap: one key bends the knee 40 more
+            keys[f"shin_{s}"].append({"time": t, "rotation": [flex, 0, 0]})
         tracks += [{"bone": b, "keys": k} for b, k in keys.items()]
-    return {"name": "naive_walk" + ("_open" if open_loop else "") + ("_crossed" if crossed else ""), "duration": T, "tracks": tracks, "velocity": [0, 0, 1.4],
+    return {"name": "naive_walk" + ("_open" if open_loop else "") + ("_crossed" if crossed else "") + ("_snap" if snap else ""), "duration": T, "tracks": tracks, "velocity": [0, 0, 1.4],
             "markers": {"foot_l_down": [0.0], "foot_r_down": [T / 2]}}
 
 
@@ -269,7 +344,9 @@ def main():
     ap.add_argument("--calibrate", action="store_true")
     args = ap.parse_args()
     sk = Skeleton(args.skeleton)
-    clips = [naive(sk), naive(sk, open_loop=True), naive(sk, crossed=True)] if args.calibrate else [c for p in args.clips for c in json.load(open(p))["clips"]]
+    given = [c for p in args.clips for c in json.load(open(p))["clips"]]
+    idle = next((c for c in given if c["name"] == "idle"), None)
+    clips = [naive(sk), naive(sk, open_loop=True), naive(sk, crossed=True), naive(sk, snap=True)] + ([naive_turn(idle)] if idle else []) if args.calibrate else given
     gait_of = lambda c: c["name"].rsplit("_", 1)[0] if c["name"].split("_")[-1] in ("f", "fl", "l", "bl", "b", "br", "r", "fr") else c["name"]  # noqa: E731
     lengths = {}
     for c in clips:
@@ -278,6 +355,8 @@ def main():
     report, failed, passed_naive = {}, 0, []
     for c in clips:
         res = check_clip(sk, c, gait_of)
+        if c["name"].startswith("turn_"):
+            res["turn"] = turn_gate(sk, c, idle) if idle else (False, "no idle clip to compare with")
         if c.get("velocity") and len(lengths[gait_of(c)]) > 1:
             res["phase"] = (False, f"gait {gait_of(c)} has cycle lengths {sorted(lengths[gait_of(c)])}")
         report[c["name"]] = {k: {"pass": bool(v[0]), "detail": v[1]} for k, v in res.items()}
@@ -291,9 +370,13 @@ def main():
     if args.calibrate:
         # the closed naive walk loops (its seam passes by design); the open one must fail the seam
         # the crossed walk must fail limits and legs
-        expected = {"naive_walk:seam", "naive_walk_open:legs", "naive_walk:legs", "naive_walk:limits", "naive_walk_open:limits", "naive_walk_crossed:seam"}
+        expected = {"naive_walk:seam", "naive_walk_open:legs", "naive_walk:legs", "naive_walk:limits", "naive_walk_open:limits", "naive_walk_crossed:seam",
+                    "naive_walk:cross", "naive_walk_open:cross",
+                    "turn_l_90:limits", "turn_l_90:legs", "turn_l_90:cross",
+                    "naive_walk:smooth", "naive_walk_open:smooth", "naive_walk_crossed:smooth", "turn_l_90:smooth",
+                    "naive_walk_snap:seam", "naive_walk_snap:limits", "naive_walk_snap:legs", "naive_walk_snap:cross"}
         wrong = [p for p in passed_naive if p not in expected]
-        print(("CALIBRATION FAIL: gates passed a naive clip: " + ", ".join(wrong)) if wrong else "CALIBRATION PASS: every gate refuses a naive clip (slide, speed, phase: the sine walk; seam: the open loop; limits, legs: the crossed walk)")
+        print(("CALIBRATION FAIL: gates passed a naive clip: " + ", ".join(wrong)) if wrong else "CALIBRATION PASS: every gate refuses a naive clip (slide, speed, phase: the sine walk; seam: the open loop; limits, legs, cross: the crossed walk; slide, turn: a turn that spins the hips 80 degrees with the feet riding along; smooth: the walk with one key that bends the knees 40 degrees more)")
         sys.exit(1 if wrong else 0)
     print(f"{'PASS' if failed == 0 else 'FAIL'}: {failed} failing gates over {len(clips)} clips; report {args.out}")
     sys.exit(1 if failed else 0)
