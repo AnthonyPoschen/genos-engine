@@ -11,7 +11,7 @@ python3 -I ../../tools/character/soldier_s2/contact.py dressed.json --only pouch
 sh run.sh steps/18_seat_fix.json
 # where a mount's edge or step pokes through a seated item, push only those item
 # vertices out (6 mm falloff; 15 mm lifted the pouches off again: contact 9 of 23)
-for pair in "armour pouch_side_l" "armour pouch_side_r" "armour back" "armour pouch_front_c" "armour pouch_front_l" "armour pouch_front_r" "belt pouch_dump" "trousers holster" "coat holster" "belt holster" "hair eyewear" "body hair"; do
+for pair in "armour pouch_side_l" "armour pouch_side_r" "armour back" "armour pouch_front_c" "armour pouch_front_l" "armour pouch_front_r" "belt pouch_dump 0.010" "trousers holster" "trousers strap_holster 0.004" "coat holster" "belt holster" "hair eyewear" "body hair"; do
   set -- $pair
   sh fit.sh "18_unpoke_$1_$2" "$2" "${3:-0.006}" "$1" 0.0003 | tail -1
 done
@@ -19,13 +19,16 @@ done
 ../../target/release/examples/mesh_do dressed.json '[{"command":"push_inside","inner":"side_panel_l","outer":"pouch_side_l","gap":0.004,"reach":0.02},{"command":"push_inside","inner":"side_panel_r","outer":"pouch_side_r","gap":0.004,"reach":0.02}]' | tail -c 200
 echo
 # the carrier's side (rim curl under the arm) back into its window, then the
-# side panels and side pouches onto it once more
-python3 -I ../../tools/character/soldier_s2/contact.py dressed.json --only armour --fix steps/18_cummerbund.json | tail -1 || true
-sh run.sh steps/18_cummerbund.json
-python3 -I ../../tools/character/soldier_s2/contact.py dressed.json --only side_panel_l,side_panel_r --fix steps/18_panels.json | tail -1 || true
-sh run.sh steps/18_panels.json
-python3 -I ../../tools/character/soldier_s2/contact.py dressed.json --only pouch_side_l,pouch_side_r --fix steps/18_side_pouches.json | tail -1 || true
-sh run.sh steps/18_side_pouches.json
+# side panels and side pouches onto it; twice (one pass left the carrier 14 mm
+# off the coat under the arm on head template v2)
+for pass in 1 2; do
+  python3 -I ../../tools/character/soldier_s2/contact.py dressed.json --only armour --fix steps/18_cummerbund_$pass.json | tail -1 || true
+  sh run.sh steps/18_cummerbund_$pass.json
+  python3 -I ../../tools/character/soldier_s2/contact.py dressed.json --only side_panel_l,side_panel_r --fix steps/18_panels_$pass.json | tail -1 || true
+  sh run.sh steps/18_panels_$pass.json
+  python3 -I ../../tools/character/soldier_s2/contact.py dressed.json --only pouch_side_l,pouch_side_r --fix steps/18_side_pouches_$pass.json | tail -1 || true
+  sh run.sh steps/18_side_pouches_$pass.json
+done
 python3 -I ../../tools/character/soldier_s2/regions.py dressed.json steps/19_regions.json
 sh run.sh steps/19_regions.json
 python3 -I ../../tools/character/soldier_s2/budget.py dressed.json

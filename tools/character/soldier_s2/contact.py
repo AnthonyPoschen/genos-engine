@@ -68,9 +68,10 @@ ITEMS = [
 ]
 
 
-def closest_dist(points, tri_pts, reach):
+def closest_dist(points, tri_pts, reach, where=None):
     """Distance from each point to the nearest triangle (inf past reach), and the
-    sign: negative when the point is behind the triangle's face."""
+    sign: negative when the point is behind the triangle's face. With `where`
+    (an array like points), the nearest point on the triangles goes into it."""
     a, b, c = tri_pts[:, 0], tri_pts[:, 1], tri_pts[:, 2]
     tn = np.cross(b - a, c - a)
     tn /= np.maximum(np.linalg.norm(tn, axis=1), 1e-18)[:, None]
@@ -88,6 +89,8 @@ def closest_dist(points, tri_pts, reach):
         if d[j] <= reach:
             s = np.sign((points[k] - q[j]) @ tn[js[j]])
             out[k] = d[j] * (s if s != 0 else 1.0)
+            if where is not None:
+                where[k] = q[j]
     return out
 
 
@@ -220,14 +223,20 @@ def judge(doc, item, mounts, rule, a):
             face &= u >= u.max() - 0.35 * depth
     if not face.any():
         return {"item": item, "mount": mounts, "facing": 0, "pass": False}
-    g = closest_dist(pos[sel[face]], mt, a.reach)
+    near_q = np.array(pos[sel[face]], float)
+    g = closest_dist(pos[sel[face]], mt, a.reach, near_q)
+    # the way to the mount: toward the nearest point on it (at a rim curl the
+    # normal looked past the mount and a fix moved the vertex away from it)
+    to_m = near_q - pos[sel[face]]
+    ln = np.linalg.norm(to_m, axis=1)
+    to_m = np.where((ln > 1e-6)[:, None] & (g > 0)[:, None], to_m / np.maximum(ln, 1e-9)[:, None], n[face])
     g = np.where(np.isfinite(g), g, a.reach)
     if a.fix is not None and a.window is None:
         # move each mounting-face vertex outside [--fix_lo, --contact] along its
         # normal to --seat over the mount (normal points at the mount)
         bad = np.isfinite(g) & ((g < a.fix_lo) | (g > a.contact)) & (g < a.reach)
         for k in np.nonzero(bad)[0]:
-            delta = n[face][k] * (g[k] - a.seat)
+            delta = to_m[k] * (g[k] - a.seat)
             a.fix.append({"command": "select", "mode": "vertex", "by": "ids", "vertices": [int(ids[sel[face][k]])]})
             a.fix.append({"command": "select_move", "delta": [round(float(x), 7) for x in delta]})
     elif a.fix is not None:
@@ -243,7 +252,7 @@ def judge(doc, item, mounts, rule, a):
         kd = _T(pos[allv])
         for k in np.nonzero(bad)[0]:
             vk = sel[face][k]
-            delta = n[face][k] * (g[k] - mid)
+            delta = to_m[k] * (g[k] - mid)
             for j in kd.query_ball_point(pos[vk], a.falloff):
                 w = 0.5 * (1 + np.cos(np.pi * np.linalg.norm(pos[allv[j]] - pos[vk]) / a.falloff))
                 cand = delta * w
@@ -259,6 +268,9 @@ def judge(doc, item, mounts, rule, a):
     row = {"item": item, "mount": mounts, "facing": int(face.sum()), "share": round(share, 3),
            "min_mm": round(float(g.min()) * 1000, 2), "median_mm": round(float(np.median(g)) * 1000, 2),
            "max_mm": round(float(g.max()) * 1000, 2)}
+    lo_, hi_ = (floor, a.contact) if a.window is None else a.window
+    off = list(np.argsort(-np.maximum(g - hi_, lo_ - g))[:3]) + [int(np.argmin(g))]
+    row["worst"] = [[round(float(x), 3) for x in pos[sel[face]][k]] + [round(float(g[k]) * 1000, 1)] for k in off]
     if a.window is None:
         row["pass"] = bool(share >= a.share and g.max() <= a.max and g.min() >= floor)
     else:  # a layer with its own clearance: the window, 1 mm under it and 2 mm over it at worst
@@ -275,6 +287,7 @@ def main():
     ap.add_argument("--max", type=float, default=0.004, help="largest allowed gap, metres (default 0.004)")
     ap.add_argument("--floor", type=float, default=0.0005, help="smallest allowed gap, metres; under it the item cuts its mount (default 0.0005)")
     ap.add_argument("--reach", type=float, default=0.06, help="how far a mounting face looks for its mount, metres (default 0.06)")
+    ap.add_argument("--worst", action="store_true", help="under each failing row, print its three vertices furthest outside the band (x, y, z, gap mm)")
     ap.add_argument("--json", metavar="OUT", help="write the rows as JSON")
     ap.add_argument("--fix", metavar="OUT", dest="fix_out", help="write a mesh_do step list that moves each mounting-face vertex outside [--fix-lo, --contact] to --seat over its mount, along its normal")
     ap.add_argument("--fix-lo", type=float, default=0.001, dest="fix_lo", help="lower edge of the band --fix leaves alone, metres (default 0.001)")
@@ -300,6 +313,8 @@ def main():
             continue
         print(f"{item:15s} {'ok  ' if r['pass'] else 'FAIL'}  in contact {r['share'] * 100:5.1f} %  gap min {r['min_mm']:6.1f}  "
               f"median {r['median_mm']:5.1f}  max {r['max_mm']:5.1f} mm  ({r['facing']} vertices)")
+        if a.worst and not r["pass"]:
+            print("    worst (x, y, z, gap mm):", r["worst"])
     if a.json:
         json.dump(rows, open(a.json, "w"), indent=1)
     if a.fix_out:
