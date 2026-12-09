@@ -276,6 +276,7 @@ fn add_corrective_shape_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, S
             "trigger_deg",
             "falloff_deg",
             "deltas",
+            "base",
         ],
     )?;
     let name = text(command, "name")?.to_owned();
@@ -305,10 +306,25 @@ fn add_corrective_shape_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, S
         }
         Some(other) => return Err(format!("driver is bone or slots, not {other}")),
     };
+    // `base`: record the offsets from a sculpt since that checkpoint, as
+    // record_slot_shape does; the rest pose goes back to the checkpoint.
+    if let Some(base) = command.get("base") {
+        if command.get("deltas").is_some() {
+            return Err("give deltas or base, not both".into());
+        }
+        let base = base.as_str().ok_or("base names a checkpoint")?;
+        let recorded = mesh.record_corrective(&name, base, driver)?;
+        return Ok(object([
+            ("name", string(name)),
+            ("vertices", size(recorded.vertices)),
+            ("max_offset", float(recorded.max_offset)),
+            ("correctives", size(mesh.model.correctives.len())),
+        ]));
+    }
     let deltas = parse_deltas(
         command
             .get("deltas")
-            .ok_or("add_corrective_shape needs deltas")?,
+            .ok_or("add_corrective_shape needs deltas, or base (a checkpoint to record from)")?,
     )?;
     let vert_count = deltas.len();
     mesh.add_corrective_shape(CorrectiveShape { name: name.clone(), driver, deltas })?;
