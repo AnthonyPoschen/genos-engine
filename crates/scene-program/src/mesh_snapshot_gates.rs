@@ -8,7 +8,7 @@
 //! - Foot slide in blended states (between direction samples, between gaits,
 //!   half crouched): each sole point on the floor stays within 1.5 cm in the
 //!   ground's frame through each contact.
-//! - Pose jump, for locomotion sweeps (move_angle, speed, crouch, the aim's
+//! - Pose jump, for locomotion sweeps (`move_angle`, speed, crouch, the aim's
 //!   pitch and yaw, the turn): no joint's model-space turn differs by more
 //!   than 2 degrees from the same tick with the parameters of the tick before
 //!   (the jump the change itself makes in one tick).
@@ -33,8 +33,8 @@
 //! A second test bakes the animator's output, one key a tick, into
 //! `genos-debug/soldier/a3/baked/humanoid_baked.clips` (under the repository
 //! root) for the renders: carrying the rifle while walking and running,
-//! the aim coming up, the aim grid, a shot, a reload, the re-grip, and the
-//! pistol's carry and aim (with the pistol worn).
+//! the aim coming up, the aim grid, a shot, a reload, the re-grip, the
+//! crouched carry, and the pistol's carry, aim and reload (with the pistol worn).
 //! - The carry, without the off-hand IK: the left wrist within 1 cm of the
 //!   rifle's `foregrip_l` while walking, running and crouch-walking (the
 //!   rifle is on the `weapon` bone under the right hand, so the right hand
@@ -51,7 +51,7 @@ use super::{anim_params, lock, view_pose, ANIMATOR_CLIP, SHARED};
 
 /// The right eye's centre on `head` at rest, and the left wrist's place on
 /// `chest` when the hand holds a magazine in the carrier's front pouch
-/// (`tools/character/soldier_a3/body.py`, EYE_R and MAG_POUCH_L).
+/// (`tools/character/soldier_a3/body.py`, `EYE_R` and `MAG_POUCH_L`).
 const EYE_R: Vec3 = Vec3::new(-0.032, 1.669, 0.1314);
 const MAG_POUCH_L: Vec3 = Vec3::new(0.07, 1.27, 0.245);
 /// The rifle's sight line height over its grip frame (m).
@@ -65,7 +65,7 @@ const SIGHT_Y: f32 = 0.112;
 const NOT_FIXED: [&str; 1] = ["jump move_angle run"];
 
 /// Record a failing gate, or print it as NOT FIXED when it is on the list.
-fn fail(fails: &mut Vec<String>, gate: &str, detail: String) {
+fn fail(fails: &mut Vec<String>, gate: &str, detail: &str) {
     if NOT_FIXED.contains(&gate) {
         println!("NOT FIXED {gate}: {detail}");
     } else {
@@ -76,6 +76,8 @@ fn fail(fails: &mut Vec<String>, gate: &str, detail: String) {
 type Params = Vec<(&'static str, f32)>;
 /// A sweep: its name, the parameters it starts from, the parameters by tick, and its ticks.
 type Sweep = (&'static str, Params, Box<dyn Fn(u32) -> Params>, u32);
+/// A layer step: its name, the parameters it starts from, the parameters by tick, and the parameters of the run without the step.
+type Step = (&'static str, Params, Box<dyn Fn(u32) -> Params>, Params);
 /// A baked clip: its name, ticks, forward speed, and the parameters by tick.
 type Plan = (&'static str, u32, f32, Box<dyn Fn(u32) -> Params>);
 
@@ -246,6 +248,7 @@ fn rotvec(q: Quat) -> Vec3 {
 /// away from the run without the step (`steady`), its velocity a tick and that
 /// velocity's change a tick. Returns (largest change / largest velocity,
 /// largest velocity, where the largest change is).
+#[expect(clippy::many_single_char_names, reason = "the run with the step, the run without it, and their velocities, one letter each")]
 fn smoothness(b: &Bound, start: &[(&str, f32)], sweep: &dyn Fn(u32) -> Vec<(&'static str, f32)>, steady: &[(&str, f32)], ticks: u32) -> (f32, f32, String) {
     let mut moved = b.animator.clone();
     let mut still = b.animator.clone();
@@ -326,12 +329,12 @@ fn posture(b: &Bound, frames: &[(Quat, Vec3)]) -> [f32; 4] {
     let chest = frames[b.slot("chest")].0;
     let inv = Quat::new(-chest.x, -chest.y, -chest.z, chest.w);
     let turn = |d: Vec3, d0: Vec3, a: fn(Vec3) -> f32, f: fn(Vec3) -> f32| (a(d).atan2(f(d)) - a(d0).atan2(f(d0))).to_degrees();
-    let ((n, n0), (h, h0)) = (head("neck"), head("head"));
-    let neck = turn(inv.rotate(h - n), h0 - n0, |v| v.z, |v| v.y);
-    let ((c, c0), (u, u0)) = (head("clavicle_r"), head("upper_arm_r"));
-    let (d, d0) = (inv.rotate(u - c), u0 - c0);
-    let forward = turn(d, d0, |v| v.z, |v| -v.x);
-    let up = turn(d, d0, |v| v.y, |v| -v.x);
+    let ((neck_at, neck_rest), (head_at, head_rest)) = (head("neck"), head("head"));
+    let neck = turn(inv.rotate(head_at - neck_at), head_rest - neck_rest, |v| v.z, |v| v.y);
+    let ((clavicle_at, clavicle_rest), (arm_at, arm_rest)) = (head("clavicle_r"), head("upper_arm_r"));
+    let (span, span_rest) = (inv.rotate(arm_at - clavicle_at), arm_rest - clavicle_rest);
+    let forward = turn(span, span_rest, |v| v.z, |v| -v.x);
+    let up = turn(span, span_rest, |v| v.y, |v| -v.x);
     let pelvis = frames[b.slot("pelvis")].0;
     let rel = Quat::new(-pelvis.x, -pelvis.y, -pelvis.z, pelvis.w).rotate(chest.rotate(Vec3::new(0.0, 1.0, 0.0)));
     [neck, forward, up, rel.z.atan2(rel.y).to_degrees()]
@@ -367,7 +370,7 @@ fn a_production_animator_meets_the_a2_gates() {
         let s = slide(&b, &[("move_angle", a), ("speed", v), ("crouch", c), ("aiming", 0.0)], a, v, 3.0);
         println!("GATE slide {label}: {:.2} cm", s * 100.0);
         if s > 0.015 {
-            fail(&mut fails, &format!("slide {label}"), format!("{:.2} cm", s * 100.0));
+            fail(&mut fails, &format!("slide {label}"), &format!("{:.2} cm", s * 100.0));
         }
     }
     // For reference, not gated: half way between the A3 samples and the
@@ -397,11 +400,11 @@ fn a_production_animator_meets_the_a2_gates() {
         let (worst, at) = jump(&b, start, sweep.as_ref(), *ticks);
         println!("GATE jump {label}: {worst:.2} deg/tick ({at})");
         if worst > 2.0 {
-            fail(&mut fails, &format!("jump {label}"), format!("{worst:.2} deg at {at}"));
+            fail(&mut fails, &format!("jump {label}"), &format!("{worst:.2} deg at {at}"));
         }
     }
     // Layer transitions: no velocity discontinuity (the run without the step is the reference).
-    let steps: Vec<(&str, Params, Box<dyn Fn(u32) -> Params>, Params)> = vec![
+    let steps: Vec<Step> = vec![
         ("aiming step still", vec![("speed", 0.0)], Box::new(|t| vec![("aiming", if (60..180).contains(&t) { 1.0 } else { 0.0 })]), vec![("aiming", 0.0)]),
         ("aiming step walking", vec![("speed", 1.4)], Box::new(|t| vec![("aiming", if (60..180).contains(&t) { 1.0 } else { 0.0 })]), vec![("aiming", 0.0)]),
         ("re-grip still", vec![("speed", 0.0), ("hold", 0.0)], Box::new(|t| vec![("hold", if t >= 60 { 1.0 } else { 0.0 })]), vec![("hold", 0.0)]),
@@ -432,7 +435,7 @@ fn a_production_animator_meets_the_a2_gates() {
         println!("GATE smooth {label}: velocity change {ratio:.2} of the peak {top:.2} deg/tick ({kick_at}); for reference the step's own jump {worst:.2} deg/tick ({at})");
         // The reload's own keys move the hands; only the transitions are gated.
         if ratio > 0.35 && !label.starts_with("reload") {
-            fail(&mut fails, &format!("smooth {label}"), format!("{ratio:.2} at {kick_at}"));
+            fail(&mut fails, &format!("smooth {label}"), &format!("{ratio:.2} at {kick_at}"));
         }
     }
     // Sight line: aiming, standing and walking.
@@ -520,7 +523,7 @@ fn a_production_animator_meets_the_a2_gates() {
         set(&mut animator, &[("speed", 0.0), ("aiming", 1.0)]);
         let mut steady = animator.clone();
         let (mut worst, mut peak, mut which) = (0.0_f32, 0.0_f32, String::new());
-        for tick in 0..(60 + ticks + 1) {
+        for tick in 0..=(60 + ticks) {
             set(&mut animator, &[("firing", if (60..60 + ticks).contains(&tick) { 1.0 } else { 0.0 })]);
             animator.set_frame_dt(1.0 / 60.0);
             steady.set_frame_dt(1.0 / 60.0);
@@ -628,12 +631,14 @@ fn a_production_animator_bakes_the_render_clips() {
         ("fire", 30, 0.0, Box::new(|t| vec![("speed", 0.0), ("aiming", 1.0), ("firing", if (5..20).contains(&t) { 1.0 } else { 0.0 })])),
         ("reload", 150, 0.0, Box::new(|t| vec![("speed", 0.0), ("aiming", 1.0), ("reloading", if (5..137).contains(&t) { 1.0 } else { 0.0 })])),
         ("regrip_walk", 60, 1.4, Box::new(|t| vec![("speed", 1.4), ("hold", if t >= 10 { 1.0 } else { 0.0 })])),
+        ("carry_crouch_idle", 60, 0.0, Box::new(|_| vec![("speed", 0.0), ("crouch", 1.0)])),
     ];
     let mut clips = bake(&b, &plans, &[("hold", 0.0)], "regrip_walk");
     if let Some(p) = bound_wearing("gates-mannequin-pistol", Some("test_pistol")) {
         let pistol: Vec<Plan> = vec![
             ("pistol_carry_walk", 60, 1.4, Box::new(|_| vec![("speed", 1.4)])),
             ("pistol_idle_to_aim", 60, 0.0, Box::new(|t| vec![("speed", 0.0), ("aiming", if t >= 20 { 1.0 } else { 0.0 })])),
+            ("pistol_reload", 120, 0.0, Box::new(|t| vec![("speed", 0.0), ("aiming", 1.0), ("reloading", if (5..110).contains(&t) { 1.0 } else { 0.0 })])),
         ];
         clips.extend(bake(&p, &pistol, &[], ""));
     }
