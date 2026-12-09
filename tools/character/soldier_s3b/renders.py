@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Render the bound, dressed soldier in poses and put the views in one
+labelled contact sheet (at most 768 px wide).
+
+Usage (from the repository root, after posed_check.py --clips-only):
+  python3 -I tools/character/soldier_s3b/renders.py DOC.gmesh SHEET.png
+      [--clips genos-debug/soldier/s3b/posed/pose_clips.json]
+      [--views NAME:POSE:YAW:CX,CY,CZ:EXTENT ...] [--cols 4] [--tile 192]
+      [--mesh-do target/release/examples/mesh_do]
+
+Without --views it renders the full figure at a three-quarter view in eight
+poses (rest, shoulder raise, arms overhead, elbow 140, hip flexion 90, crouch,
+deep squat, head turn). A view's POSE is a clip name from the pose clips, or
+`rest`. The tiles are written beside SHEET as SHEET_<name>.png.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+from PIL import Image, ImageDraw
+
+FULL = [
+    ("rest", "rest", 35), ("shoulder raise 90", "pose_shoulder_raise", 35), ("arms overhead 127", "pose_arms_overhead", 35),
+    ("elbow 140", "pose_elbow_140", 35), ("hip flexion 90", "pose_hip_flexion_90", 60), ("crouch", "pose_crouch", 60),
+    ("deep squat", "pose_deep_squat", 60), ("head turn 60", "pose_head_turn_60", 35),
+]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("doc")
+    ap.add_argument("sheet")
+    ap.add_argument("--clips", default="genos-debug/soldier/s3b/posed/pose_clips.json")
+    ap.add_argument("--views", nargs="*")
+    ap.add_argument("--cols", type=int, default=4)
+    ap.add_argument("--tile", type=int, default=192)
+    ap.add_argument("--mesh-do", default="target/release/examples/mesh_do")
+    args = ap.parse_args()
+    clips = json.load(open(args.clips))
+    cmds = clips["normal"] + clips["extreme"]
+    views = []
+    if args.views:
+        for v in args.views:
+            name, pose, yaw, c, ext = v.split(":")
+            views.append((name, pose, float(yaw), [float(x) for x in c.split(",")], float(ext)))
+    else:
+        views = [(n, p, y, [0, 0.9, 0.05], 0.95) for n, p, y in FULL]
+    base = os.path.splitext(args.sheet)[0]
+    tiles = []
+    for name, pose, yaw, centre, extent in views:
+        png = f"{base}_{name.replace(' ', '_')}.png"
+        c = {"command": "render_view", "size": args.tile * 2, "yaw": yaw, "pitch": 8, "center": centre, "extent": extent, "png": png}
+        if pose != "rest":
+            c["clip"], c["time"] = pose, 0
+        cmds.append(c)
+        tiles.append((name, png))
+    work = base + "_work.gmesh"
+    shutil.copyfile(args.doc, work)
+    path = base + "_commands.json"
+    json.dump(cmds, open(path, "w"))
+    r = subprocess.run([args.mesh_do, work, path, "--no-save"], capture_output=True, text=True)
+    os.remove(work)
+    os.remove(path)
+    if r.returncode != 0:
+        print(r.stderr[-2000:])
+        sys.exit(2)
+    t = args.tile
+    rows = (len(tiles) + args.cols - 1) // args.cols
+    sheet = Image.new("RGB", (t * args.cols, rows * (t + 16)), "white")
+    draw = ImageDraw.Draw(sheet)
+    for n, (name, png) in enumerate(tiles):
+        im = Image.open(png).convert("RGB")
+        im.thumbnail((t, t))
+        x, y = (n % args.cols) * t, (n // args.cols) * (t + 16)
+        sheet.paste(im, (x + (t - im.width) // 2, y + 16))
+        draw.text((x + 4, y + 2), name, fill="black")
+    sheet.save(args.sheet)
+    print(f"sheet {sheet.width}x{sheet.height}: {os.path.abspath(args.sheet)}")
+
+
+if __name__ == "__main__":
+    main()

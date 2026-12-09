@@ -1,0 +1,51 @@
+#!/bin/sh
+# Stage S3b of docs/plans/soldier-v2.md: bind the dressed soldier
+# (assets/source/soldier/dressed_cage.gmesh) to assets/rigs/humanoid.skeleton.
+#
+# Usage (from the repository root, after
+# `cargo build --release -p genos-meshkernel --example mesh_do` and
+# `tools/character/soldier_s3a/run.sh --out DIR/fit`, which binds the body):
+#   tools/character/soldier_s3b/run.sh [--out DIR] [--write]
+#
+# --out DIR   work folder (default ./genos-debug/soldier/s3b)
+# --write     copy the bound document to assets/source/soldier/dressed_cage.gmesh
+# --correctives  also record the bone-driven corrective shapes (correctives.py;
+#               off by default: on 2026-12-10 they raised the failing pairs, 16 to 20)
+#
+# Prints the bind report (PASS or FAIL lines). The bound document is DIR/dressed.gmesh.
+set -e
+OUT=genos-debug/soldier/s3b
+WRITE=0
+CORR=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--out) OUT="$2"; shift 2 ;;
+	--write) WRITE=1; shift ;;
+	--correctives) CORR=1; shift ;;
+	-h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+	*) echo "unknown argument $1" >&2; exit 2 ;;
+	esac
+done
+T=tools/character/soldier_s3b
+MESH_DO=target/release/examples/mesh_do
+mkdir -p "$OUT"
+cp assets/source/soldier/dressed_cage.gmesh "$OUT/dressed.gmesh"
+$MESH_DO "$OUT/dressed.gmesh" "{\"command\":\"save\",\"path\":\"$OUT/dressed.json\"}" --no-save > /dev/null
+$MESH_DO "$OUT/fit/bound.gmesh" "{\"command\":\"save\",\"path\":\"$OUT/fit/bound.json\"}" --no-save > /dev/null
+python3 -I $T/bind.py prep "$OUT/dressed.json" "$OUT/fit/bound.json" assets/rigs/humanoid.skeleton "$OUT/bind_steps.json"
+$MESH_DO "$OUT/dressed.json" "$OUT/bind_steps.json" > "$OUT/bind_reply.json"
+python3 -I $T/bind.py rules "$OUT/dressed.json"
+python3 -I $T/bind.py report "$OUT/dressed.json" || true
+$MESH_DO "$OUT/dressed.json" "{\"command\":\"save\",\"path\":\"$OUT/dressed.gmesh\"}" --no-save > /dev/null
+if [ "$CORR" = 1 ]; then
+	# Correctives: stage 1 at the normal poses, stage 2 on top at the extremes.
+	python3 -I $T/posed_check.py "$OUT/dressed.gmesh" --clips-only --out "$OUT/posed"
+	python3 -I $T/correctives.py "$OUT/dressed.gmesh" "$OUT/stage1.gmesh" --stage 1 --clips "$OUT/posed/pose_clips.json"
+	python3 -I $T/correctives.py "$OUT/stage1.gmesh" "$OUT/stage2.gmesh" --stage 2 --clips "$OUT/posed/pose_clips.json"
+	cp "$OUT/stage2.gmesh" "$OUT/dressed.gmesh"
+	rm -f "$OUT/stage1.gmesh" "$OUT/stage2.gmesh"
+fi
+if [ "$WRITE" = 1 ]; then cp "$OUT/dressed.gmesh" assets/source/soldier/dressed_cage.gmesh; fi
+# The JSON copies hold the documents' keys; genos-assets check reports duplicated keys.
+rm -f "$OUT/fit/bound.json" "$OUT"/*.history.json "$OUT"/fit/*.history.json
+echo "bound: $OUT/dressed.gmesh ($OUT/dressed.json is a working copy; delete it before genos-assets check)"
