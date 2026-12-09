@@ -250,3 +250,27 @@ def elbow_bend(sk, pose, side):
     h = point(sk, w, f"hand_{side}", sk.head(f"hand_{side}"))
     a, b = e - s, h - e
     return float(np.degrees(np.arccos(np.clip(a @ b / np.linalg.norm(a) / np.linalg.norm(b), -1.0, 1.0))))
+
+
+def _turn(d, d0, a, b):
+    """The turn (degrees) of `d` from `d0` in the plane of the axes `a` (toward) and `b` (from)."""
+    return float(np.degrees(np.arctan2(d[a], d[b]) - np.arctan2(d0[a], d0[b])))
+
+
+def posture(sk, w):
+    """The aim's posture numbers (degrees), each in its parent's frame:
+    `neck`: the neck's forward bend from the chest (+ forward);
+    `clavicle_r`: the right clavicle's forward turn (protraction + forward, retraction -);
+    `clavicle_r_up`: its turn up (elevation, + up);
+    `fold`: the chest's forward bend from the pelvis (+ forward)."""
+    rc = w["chest"][0]
+    d = rc.T @ (point(sk, w, "head", sk.head("head")) - point(sk, w, "neck", sk.head("neck")))
+    neck = _turn(d, sk.head("head") - sk.head("neck"), 2, 1)
+    d = rc.T @ (point(sk, w, "upper_arm_r", sk.head("upper_arm_r")) - point(sk, w, "clavicle_r", sk.head("clavicle_r")))
+    flip = np.array([-1.0, 1.0, 1.0])
+    d0 = (sk.head("upper_arm_r") - sk.head("clavicle_r")) * flip
+    clav = _turn(d * flip, d0, 2, 0)
+    lift = _turn(d * flip, d0, 1, 0)
+    up = w["pelvis"][0].T @ rc @ np.array([0.0, 1.0, 0.0])
+    fold = float(np.degrees(np.arctan2(up[2], up[1])))
+    return {"neck": neck, "clavicle_r": clav, "clavicle_r_up": lift, "fold": fold}

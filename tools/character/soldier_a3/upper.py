@@ -51,12 +51,20 @@ from scipy.spatial.transform import Rotation
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from body import (BUTT, EYE_R, EYE_Z, MAG_POUCH_L, PISTOL_SIGHT, POCKET_R, SIGHT_Y, STOCK, SUPPORT_L, Pose, Skeleton, Weapon,  # noqa: E402
-                  aim_dir, angle, first_keys, hold, look, matrix_euler, point, rot, solve_arm, weapon_frame)
+                  aim_dir, angle, first_keys, hold, look, matrix_euler, point, posture, rot, solve_arm, weapon_frame)
+import skin as skin_mod  # noqa: E402
 
 LEAN = 8.0        # chest forward lean in the aim, degrees
 BLADE = -18.0     # chest yaw in the aim (to the right: the bladed stance)
 POLE_R = (-0.35, -1.0, -0.25)   # right elbow: down, out a little, back
 POLE_L = (0.15, -1.0, 0.1)      # left elbow: down under the handguard
+# The aim's posture limits (TC 3-22.9 figure 6-7: the head nearly upright, the
+# rifle brought up to the eye, the chest not folded).
+NECK_MAX = 20.0      # the neck's forward bend from the chest, degrees
+CLAVICLE_MAX = 12.0  # the right clavicle's forward (or back) turn, degrees
+CLAVICLE_UP_MAX = 10.0  # the right clavicle's turn up (a shrug), degrees
+SHOULDER_TOP = 0.065  # the right shoulder's skin top at least this far under the eye, m
+FOLD_MAX = 35.0      # the chest's forward bend from the pelvis at every grid pose, degrees
 FAILS = []
 # Full-body poses for the renders: name -> [(time, Pose)].
 PREVIEW = {}
@@ -468,10 +476,12 @@ def main():
     ap.add_argument("--body", default="assets/source/soldier/body_cage.gmesh")
     ap.add_argument("--mesh-do", default="target/release/examples/mesh_do")
     ap.add_argument("--skeleton", default="assets/rigs/humanoid.skeleton")
+    ap.add_argument("--skin", default="genos-debug/soldier/a3/render/bound.gmesh")
     args = ap.parse_args()
     sk = Skeleton(args.skeleton)
     rifle, pistol = Weapon(args.rifle), Weapon(args.pistol)
     face = face_points(args.body, args.mesh_do, os.path.join(args.out, "work"))
+    skin = skin_mod.load(args.skin, args.mesh_do, os.path.join(args.out, "work")) if os.path.exists(args.skin) else None
     loco_path = "assets/anims/humanoid_locomotion.clips"
     loco = json.load(open(loco_path))
     clips = {c["name"]: c for c in loco["clips"]}
@@ -486,6 +496,15 @@ def main():
     gate(info["butt_miss"] < 0.01, f"aim_c: butt {info['butt_miss'] * 100:.2f} cm from the shoulder pocket")
     gate(-0.012 <= info["cheek"] <= 0.005, f"aim_c: cheek weld, face {info['cheek'] * 100:+.2f} cm from the stock (- is pressed in)")
     gate(max(info["miss_r"], info["miss_l"]) < 0.005, "aim_c: both wrists on the rifle")
+    pos = posture(sk, aim.world())
+    gate(pos["neck"] <= NECK_MAX, f"aim_c: neck bends {pos['neck']:.1f} deg forward (at most {NECK_MAX:.0f})")
+    gate(abs(pos["clavicle_r"]) <= CLAVICLE_MAX, f"aim_c: right clavicle {pos['clavicle_r']:+.1f} deg forward (- is back; at most {CLAVICLE_MAX:.0f} either way)")
+    gate(pos["clavicle_r_up"] <= CLAVICLE_UP_MAX, f"aim_c: right clavicle {pos['clavicle_r_up']:+.1f} deg up (at most {CLAVICLE_UP_MAX:.0f})")
+    if skin is None:
+        print(f"UNSURE aim_c: no bound body at {args.skin} for the shoulder hump gate")
+    else:
+        top = skin_mod.shoulder_top(skin, sk, aim.world())
+        gate(top >= SHOULDER_TOP, f"aim_c: right shoulder skin top {top * 100:.1f} cm under the eye (at least {SHOULDER_TOP * 100:.1f}: no hump)")
     PREVIEW["aim_c"] = [(0.0, aim)]
 
     # The carry.
@@ -518,6 +537,10 @@ def main():
         err = np.degrees(np.arccos(np.clip(rr @ [0, 0, 1] @ aim_dir(yaw, pitch), -1, 1)))
         dist, _ = eye_line(sk, p, rifle, np.array([0.0, SIGHT_Y, 0.0]))
         gate(err < 1.0 and dist < 0.01, f"{name}: bore {err:.2f} deg off the aim, eye {dist * 100:.2f} cm from the sight line")
+        q = p.copy()
+        q.base = dict(q.base, spine=q.base["spine"] @ s)
+        fold = posture(sk, q.world())["fold"]
+        gate(fold <= FOLD_MAX, f"{name}: chest {fold:.1f} deg forward of the pelvis (at most {FOLD_MAX:.0f})")
         grid[name] = clip_from(name, [(0.0, p.keys())], 0, spine=[(0.0, s)])
         if name in ("aim_ul", "aim_dr"):
             q = p.copy()
