@@ -745,45 +745,82 @@ fn arc(a: f32, b: f32) -> f32 {
     (b - a + 540.0).rem_euclid(360.0) - 180.0
 }
 
-/// The (up to) four samples and weights for the movement `angle` and `speed`:
-/// at each of the two speeds around `speed`, the two angles around `angle`.
+/// The (up to) four samples and weights for the movement `angle` and `speed`.
+///
+/// The samples at one angle, in speed order, are that direction's gaits: the
+/// first is its walk, the next its run, and so on. Each direction can have its
+/// own speeds (a side-step is slower than a forward walk). At `angle` each gait
+/// blends its two neighbouring directions, and its speed is the same blend of
+/// their speeds; a direction with fewer gaits repeats its fastest. Then the two
+/// gaits around `speed` blend. A speed-0 sample is the gait below the walk and
+/// plays at any angle.
 fn directional_weights(def: &DirectionalDef, params: &[f32]) -> [(u16, f32); 4] {
     let angle = params.get(def.angle).copied().unwrap_or(0.0);
     let speed = params.get(def.speed).copied().unwrap_or(0.0).max(0.0);
-    let mut levels: [f32; 8] = [f32::NAN; 8];
-    let mut count = 0;
-    for (_, s, _) in &def.samples {
-        if count < levels.len() && !levels[..count].iter().any(|l| (l - s).abs() < 1e-4) {
-            levels[count] = *s;
-            count += 1;
+    let still = def.samples.iter().find(|(_, s, _)| *s <= 1e-4).map(|(_, _, c)| *c);
+    let mut before: Option<(f32, f32)> = None;
+    let mut after: Option<(f32, f32)> = None;
+    for (a, s, _) in &def.samples {
+        if *s <= 1e-4 {
+            continue;
+        }
+        let d = arc(angle, *a);
+        if d <= 0.0 && before.is_none_or(|(b, _)| d > b) {
+            before = Some((d, *a));
+        }
+        if d >= 0.0 && after.is_none_or(|(b, _)| d < b) {
+            after = Some((d, *a));
         }
     }
-    levels[..count].sort_by(f32::total_cmp);
-    let levels = &levels[..count];
-    let hi = levels.iter().position(|l| *l >= speed).unwrap_or(levels.len().saturating_sub(1));
-    let lo = hi.saturating_sub(usize::from(levels[hi] > speed && hi > 0));
-    let t = if hi == lo { 0.0 } else { ((speed - levels[lo]) / (levels[hi] - levels[lo])).clamp(0.0, 1.0) };
-    let at_level = |level: f32| -> [(u16, f32); 2] {
-        let mut before: Option<(f32, u16)> = None;
-        let mut after: Option<(f32, u16)> = None;
-        for (a, _, c) in def.samples.iter().filter(|(_, s, _)| (s - level).abs() < 1e-4) {
-            let d = arc(angle, *a);
-            if d <= 0.0 && before.is_none_or(|(b, _)| d > b) {
-                before = Some((d, *c));
-            }
-            if d >= 0.0 && after.is_none_or(|(b, _)| d < b) {
-                after = Some((d, *c));
-            }
-        }
-        match (before, after) {
-            (Some((db, cb)), Some((da, ca))) if da - db > 1e-4 => [(cb, da / (da - db)), (ca, -db / (da - db))],
-            (Some((_, c)), _) | (None, Some((_, c))) => [(c, 1.0), (c, 0.0)],
-            (None, None) => [(0, 0.0), (0, 0.0)],
-        }
+    // The two directions and their shares.
+    let sides: [(f32, f32); 2] = match (before, after) {
+        (Some((db, ab)), Some((da, aa))) if da - db > 1e-4 => [(ab, da / (da - db)), (aa, -db / (da - db))],
+        (Some((_, a)), _) | (None, Some((_, a))) => [(a, 1.0), (a, 0.0)],
+        (None, None) => return [(still.unwrap_or(0), 1.0), (0, 0.0), (0, 0.0), (0, 0.0)],
     };
-    let low = at_level(levels[lo]);
-    let high = at_level(levels[hi]);
-    [(low[0].0, low[0].1 * (1.0 - t)), (low[1].0, low[1].1 * (1.0 - t)), (high[0].0, high[0].1 * t), (high[1].0, high[1].1 * t)]
+    // A direction's gaits in speed order.
+    let gaits = |at: f32| -> ([(f32, u16); 8], usize) {
+        let mut list = [(0.0, 0_u16); 8];
+        let mut count = 0;
+        for (a, s, c) in &def.samples {
+            if *s > 1e-4 && arc(at, *a).abs() < 1e-4 && count < list.len() {
+                list[count] = (*s, *c);
+                count += 1;
+            }
+        }
+        list[..count].sort_by(|x, y| x.0.total_cmp(&y.0));
+        (list, count)
+    };
+    let (first, first_count) = gaits(sides[0].0);
+    let (second, second_count) = gaits(sides[1].0);
+    let rungs = first_count.max(second_count);
+    let offset = usize::from(still.is_some());
+    // Gait `i` (0 is the still sample when there is one): its speed and its two clips.
+    let gait = |i: usize| -> (f32, u16, u16) {
+        if i < offset {
+            let c = still.unwrap_or(0);
+            return (0.0, c, c);
+        }
+        let k = i - offset;
+        let x = first[k.min(first_count.saturating_sub(1))];
+        let y = second[k.min(second_count.saturating_sub(1))];
+        (x.0 * sides[0].1 + y.0 * sides[1].1, x.1, y.1)
+    };
+    let count = rungs + offset;
+    let mut hi = count.saturating_sub(1);
+    for i in 0..count {
+        if gait(i).0 >= speed {
+            hi = i;
+            break;
+        }
+    }
+    let lo = if hi > 0 && gait(hi).0 > speed { hi - 1 } else { hi };
+    let (low, high) = (gait(lo), gait(hi));
+    let t = if high.0 - low.0 > 1e-4 { ((speed - low.0) / (high.0 - low.0)).clamp(0.0, 1.0) } else { 0.0 };
+    let share = |g: (f32, u16, u16), w: f32| -> [(u16, f32); 2] { if g.1 == g.2 { [(g.1, w), (g.2, 0.0)] } else { [(g.1, sides[0].1 * w), (g.2, sides[1].1 * w)] } };
+    let low = share(low, 1.0 - t);
+    let high = share(high, t);
+    [low[0], low[1], high[0], high[1]]
 }
 
 /// Blend the sampled poses by their weights: a running slerp, so the weights need not sum to one.

@@ -202,3 +202,48 @@ fn a_full_turn_of_the_movement_angle_blends_neighbours_in_step_without_a_jump() 
     let total: f32 = active.iter().map(|(_, w)| w).sum();
     assert!((total - 1.0).abs() < 1e-4 && (0.0..1.0).contains(&phase), "half way to walking speed, idle and the walk share the weight on one phase: {active:?} {phase}");
 }
+
+/// The clips with weight now, by name, in name order.
+fn playing(animator: &Animator, clips: &[String]) -> Vec<(String, f32)> {
+    let (_, active) = animator.locomotion();
+    let mut out: Vec<(String, f32)> = Vec::new();
+    for (clip, weight) in active.iter().filter(|(_, w)| *w > 1e-4) {
+        let name = clips[usize::from(*clip)].clone();
+        match out.iter_mut().find(|(n, _)| *n == name) {
+            Some(entry) => entry.1 += weight,
+            None => out.push((name, *weight)),
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[test]
+fn each_direction_blends_at_its_own_speed_and_a_slow_side_step_never_mixes_left_with_right() {
+    let (source, clips) = directional_source();
+    // A side-step is slower than a forward walk: forward 1.4, diagonals 1.2, sideways 0.9, back 1.1.
+    let speeds = [1.4, 1.2, 0.9, 1.1, 1.1, 1.1, 0.9, 1.2];
+    let samples: Vec<String> = ["f", "fl", "l", "bl", "b", "br", "r", "fr"].iter().zip(speeds).enumerate().map(|(i, (d, s))| format!(r#"[{}, {s}, "walk_{d}"]"#, i * 45)).collect();
+    let doc = format!(
+        r#"{{"format":"genos-anim","version":1,"params":[{{"name":"speed","default":1.4}},{{"name":"move_angle"}}],
+           "base":{{"directional":{{"angle":"move_angle","speed":"speed","samples":[[0, 0, "idle"],{}]}}}},"layers":[]}}"#,
+        samples.join(",")
+    );
+    let def = AnimatorDef::parse(&doc, &clips).expect("parse");
+    let mut animator = Animator::bind(def, &names(), &groups(), AnimationSettings::preset(AnimQuality::High)).expect("bind");
+    let mut at = |angle: f32, speed: f32, tick: u32| -> Vec<(String, f32)> {
+        animator.set("move_angle", angle).expect("angle");
+        animator.set("speed", speed).expect("speed");
+        let _ = animator.tick(&source.get(), frame(tick));
+        playing(&animator, &clips)
+    };
+    let close = |got: &[(String, f32)], want: &[(&str, f32)]| got.len() == want.len() && got.iter().zip(want).all(|((n, w), (m, v))| n == m && (w - v).abs() < 1e-3);
+    let side = at(90.0, 0.9, 0);
+    assert!(close(&side, &[("walk_l", 1.0)]), "sideways at the side-step's own speed plays the side-step alone: {side:?}");
+    let between = at(67.5, 1.05, 1);
+    assert!(close(&between, &[("walk_fl", 0.5), ("walk_l", 0.5)]), "half way between the diagonal (1.2) and the side (0.9), at their mean speed, the two share: {between:?}");
+    let forward = at(0.0, 0.7, 2);
+    assert!(close(&forward, &[("idle", 0.5), ("walk_f", 0.5)]), "forward at half the forward walk's speed is half idle: {forward:?}");
+    let slow_side = at(-90.0, 0.45, 3);
+    assert!(close(&slow_side, &[("idle", 0.5), ("walk_r", 0.5)]), "right at half the side-step's speed is half idle: {slow_side:?}");
+}
