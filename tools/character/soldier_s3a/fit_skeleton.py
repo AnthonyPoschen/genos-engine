@@ -37,7 +37,13 @@ BALL_Z = 0.145  # ball of the foot: the widest forefoot section
 PELVIS_Y = 0.950  # pelvis pivot: between the hip joints and the top of the sacrum
 L3_Y, L3_DEPTH = 1.080, 0.065  # spine head: L3 body centre, this far in front of the back skin
 T7_Y, T7_DEPTH = 1.290, 0.075  # chest head: T7 body centre
-C7_Y, C7_DEPTH = 1.475, 0.060  # neck head: C7 body centre
+# neck head: the C7/T1 joint. ANSUR II puts the cervicale (the C7 spine) 0.231 m
+# and the tragion about 0.13 m under the vertex (male means at 1.756 m), so
+# the cervicale is 0.10 m under the ear canal; the atlanto-occipital joint
+# (C1 below) is 3 cm under the canal, and C7/T1 sits about 1 cm over the
+# cervicale tip: 1.530 m on this 1.779 m body, a 9 cm rise to C1. It was
+# 1.475 m (the acromion height) and the neck bone 0.155 m (S3b, 2026-12-10).
+C7_Y, C7_DEPTH = 1.530, 0.060
 C1_BELOW_EAR, C1_BEHIND_EAR = 0.030, 0.010  # head head: the atlanto-occipital joint under the ear canal
 CONCHA_FLOOR = 0.002  # ear canal: the concha vertices within this of the ear's innermost x
 SC_X, SC_Y, SC_DEPTH = 0.025, 1.445, 0.018  # sternoclavicular joint beside the sternal notch

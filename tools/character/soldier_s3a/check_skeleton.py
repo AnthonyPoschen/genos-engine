@@ -16,8 +16,8 @@ Prints one line per check and PASS or FAIL; exit 1 on a FAIL.
 - body symmetry: the clearance of each left joint and of its mirror on the
   right side of the skin differ by at most 2 mm.
 - lengths: segment lengths against adult male references (ANSUR II means
-  scaled to the body's stature), within 12 % (the clavicle within 15 %; see
-  TOLERANCE).
+  scaled to the body's stature), within 12 % (the clavicle within 15 %, the
+  neck C7/T1 to C0/C1 within 15 %; see TOLERANCE).
 - bend: the rest elbow and knee bends are 3 to 10 degrees, toward the
   side the joint flexes (elbow forward, knee forward of the hip-ankle line).
 - tails: every tail but end bones' points at its child's head.
@@ -43,6 +43,13 @@ REFERENCE = {
     "shin": (0.410, "knee axis to ankle axis (epicondyle height less lateral malleolus height)"),
     "foot_length": (0.270, "heel to toe tip (foot length)"),
     "clavicle": (0.170, "sternoclavicular joint to glenohumeral centre (clavicle 0.155 plus the acromion to joint offset)"),
+    # The cervical column chord, C7/T1 to the atlanto-occipital joint. ANSUR
+    # II puts the cervicale 0.231 m and the tragion about 0.13 m under the
+    # vertex: a 9 cm rise from C7/T1 to the joint 3 cm under the ear canal,
+    # and the lordosis adds a 2 to 4 cm forward run. Gray's Anatomy gives
+    # 12.5 cm along the curve, atlas included (vertebral column 71 cm, adult
+    # male). Chord about 0.10 m; 0.155 m (C7 at the acromion height) fails.
+    "neck": (0.100, "C7/T1 to the atlanto-occipital joint (cervical column chord)"),
 }
 TOLERANCE = {
     # The clavicle bone runs from the sternoclavicular joint (0.025 m out)
@@ -52,6 +59,7 @@ TOLERANCE = {
     # (2026-12-08); 15 % takes it and still fails a shoulder joint pushed
     # out or back by a few centimetres.
     "clavicle": 0.15,
+    "neck": 0.15,
 }
 
 
@@ -159,6 +167,7 @@ def main():
         "shin": np.linalg.norm(P("foot_l") - P("shin_l")),
         "foot_length": toe_tip - heel,
         "clavicle": np.linalg.norm(P("upper_arm_l") - P("clavicle_l")),
+        "neck": np.linalg.norm(P("head") - P("neck")),
     }
     report["lengths"] = {}
     bad = []
@@ -170,7 +179,7 @@ def main():
         print(f"   {k:12s} {v:.3f} m  ref {ref:.3f}  {r*100:5.1f} %")
         if abs(r - 1) > TOLERANCE.get(k, 0.12):
             bad.append(f"{k} {r*100:.0f} %")
-    print(("PASS " if not bad else "FAIL ") + "lengths within 12 % of the references (clavicle 15 %)" + ("" if not bad else ": " + ", ".join(bad)))
+    print(("PASS " if not bad else "FAIL ") + "lengths within 12 % of the references (clavicle 15 %, neck 15 %)" + ("" if not bad else ": " + ", ".join(bad)))
     ok &= not bad
 
     # Bends.
