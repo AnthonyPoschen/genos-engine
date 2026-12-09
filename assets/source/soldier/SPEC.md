@@ -186,14 +186,14 @@ Inside to outside. A clearance is the smallest gap along the inner layer's norma
 | Trousers | Leg and hip skin | 6 mm | 8 to 11 mm | Wider at the knee (pad pocket) and the cargo pockets. |
 | Boots | Trouser bottom (bloused into the boot top) | 4 mm | 6 mm | The trouser bottom goes inside the boot. Boot inside ≥ 10 mm from the ankle skin. |
 | Knee pads | Trousers | 3 mm | 5 mm | |
-| Coat | Trousers (at the waist overlap) and torso skin | 6 mm over trousers; 12 mm over skin | 15 to 18 mm | The coat is worn outside the trousers. |
+| Coat | Trousers (at the waist overlap) and torso skin | 6 mm over trousers; 12 mm over skin | 15 to 18 mm | The coat is worn outside the trousers; its hem is tucked under the belt (S2 round 5: a hem 8 cm under the belt flared out under the carrier). |
 | Coat cuff | Glove cuff | 4 mm | 6 mm | The sleeve goes over the glove cuff. |
 | Belt | Coat | 2 mm | 3 mm | Worn over the coat. |
 | Armour (inner face) | Coat | 8 mm | 10 to 12 mm | The carrier shell is 12 mm thick; with the plate pockets it is 24 mm at the front and back. At the sides (the cummerbund) it wraps the ribs: `contact.py` row `armour` (inner face 8 to 12 mm over the coat). A 25 mm shell read as wings in the side view. |
 | Pouches | Armour outer face | 1.5 mm | 2 mm | Soft goods: each back face follows the carrier, steps and edges included (a loop is added where it crosses a step), 1.5 to 2 mm over it. `contact.py`: 90 % of the back within 2 mm. |
 | Hydration carrier | Armour back | 2 mm | 3 mm | |
-| Eyewear | Face skin and lashes | 6 mm (lens to lashes) | 8 mm | Temple arms 1.5 mm over skin or hair, under the helmet. |
-| Helmet shell (inner) | Scalp or hair | 12 mm | 15 to 19 mm | Pads fill the gap. Chin strap 2 mm over skin. |
+| Eyewear | Face skin and lashes | 6 mm (lens to lashes) | 8 mm | Generic wrap ballistic eyewear: one 2.5 mm shield lens wrapped about 72 degrees round the face, a nose piece with two pads on the nose (inner face about 1 mm off), temple arms 4 mm tall and 2 mm thick, 1 mm over skin or hair, under the helmet. Gate: `tools/character/soldier_s2/eyewear_gate.py`. |
+| Helmet shell (inner) | Scalp or hair | 12 mm | 15 to 19 mm | Pads fill the gap. Chin strap: ACH/IHPS four-point retention, 20 mm webbing 2 mm thick, front and rear straps to a buckle under each ear, a strap along the jaw to a chin cup; inner face 1 to 1.5 mm over skin or hair, over the eyewear arms where they cross. |
 
 ## Straps
 
