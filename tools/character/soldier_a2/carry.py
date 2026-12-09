@@ -7,8 +7,8 @@ Usage (from the repository root):
 
 --write          replace `carry` in assets/anims/humanoid_locomotion.clips
                  (default: write DIR/humanoid_locomotion.clips)
---pitch DEG      the muzzle's turn down from the aim (default 32)
---yaw DEG        the muzzle's turn in, to the left (default 22)
+--pitch DEG      the muzzle's turn down from the aim (default 24)
+--yaw DEG        the muzzle's turn in, to the left (default 15)
 --drop M         how far the stock comes down from the shoulder (default 0.06)
 --rifle PATH     the rifle document with grip_r and foregrip_l sockets
                  (default assets/meshes/m4_rifle.json; the master rifle)
@@ -97,8 +97,8 @@ def solve_arm(sk, world, side, wrist, hand_rot):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--write", action="store_true")
-    ap.add_argument("--pitch", type=float, default=32.0)
-    ap.add_argument("--yaw", type=float, default=22.0)
+    ap.add_argument("--pitch", type=float, default=24.0)
+    ap.add_argument("--yaw", type=float, default=15.0)
     ap.add_argument("--drop", type=float, default=0.06)
     ap.add_argument("--rifle", default="assets/meshes/m4_rifle.json")
     ap.add_argument("--weapon-socket", default=SOCKET)

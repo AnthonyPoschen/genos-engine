@@ -186,8 +186,8 @@
     {
      "name": "aim",
      "weight": "aiming",
-     "blend_in": 0.2,
-     "blend_out": 0.3,
+     "blend_in": 0.4,
+     "blend_out": 0.4,
      "samples": [
       [
        0,
@@ -199,8 +199,8 @@
     {
      "name": "crouch",
      "weight": "crouch",
-     "blend_in": 0.3,
-     "blend_out": 0.3,
+     "blend_in": 0.45,
+     "blend_out": 0.45,
      "samples": [
       [
        0,
@@ -268,8 +268,8 @@
    "mask": "upper_body",
    "mode": "override",
    "weight": "hold",
-   "blend_in": 0.2,
-   "blend_out": 0.2,
+   "blend_in": 0.3,
+   "blend_out": 0.3,
    "restart": false,
    "graph": {
     "states": [
@@ -285,8 +285,8 @@
    "mask": "upper_body",
    "mode": "override",
    "weight": "aiming",
-   "blend_in": 0.2,
-   "blend_out": 0.3,
+   "blend_in": 0.4,
+   "blend_out": 0.4,
    "restart": false,
    "graph": {
     "states": [
@@ -301,8 +301,8 @@
    "name": "aim_offset",
    "mode": "additive",
    "weight": "aiming",
-   "blend_in": 0.2,
-   "blend_out": 0.3,
+   "blend_in": 0.4,
+   "blend_out": 0.4,
    "aim": {
     "pitch": "aim_pitch",
     "yaw": "aim_yaw",
@@ -414,7 +414,9 @@
     "hand_l"
    ],
    "target": "foregrip_l",
-   "weight": "hold"
+   "weight": "hold",
+   "blend_in": 0.3,
+   "blend_out": 0.3
   }
  ],
  "feet": {
