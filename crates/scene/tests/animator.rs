@@ -203,6 +203,36 @@ fn a_full_turn_of_the_movement_angle_blends_neighbours_in_step_without_a_jump() 
     assert!((total - 1.0).abs() < 1e-4 && (0.0..1.0).contains(&phase), "half way to walking speed, idle and the walk share the weight on one phase: {active:?} {phase}");
 }
 
+#[test]
+fn quick_side_steps_of_their_own_length_blend_through_a_full_turn_without_a_jump() {
+    let (mut source, _) = directional_source();
+    // walk_l and walk_r (clips 2 and 6) take 0.55 s, the others 1 s: one normalized phase keeps them in step.
+    for index in [2, 6] {
+        let clip = &mut source.clips[index];
+        clip.duration = 0.55;
+        for channel in &mut clip.channels {
+            channel.times.iter_mut().for_each(|t| *t *= 0.55);
+        }
+    }
+    let mut animator = directional();
+    animator.set("move_angle", -180.0).expect("angle");
+    let mut previous = animator.tick(&source.get(), frame(0)).to_vec();
+    let mut worst = 0.0_f32;
+    let mut phase_step = 0.0_f32;
+    let mut last_phase = animator.locomotion().0;
+    for tick in 1..=720 {
+        animator.set("move_angle", f32::from(u16::try_from(tick).unwrap_or(0)) * 0.75 - 180.0).expect("angle");
+        let pose = animator.tick(&source.get(), frame(tick)).to_vec();
+        worst = worst.max(angle(pose[0], previous[0]));
+        let phase = animator.locomotion().0;
+        phase_step = phase_step.max((phase - last_phase).rem_euclid(1.0));
+        last_phase = phase;
+        previous = pose;
+    }
+    assert!(worst < 2.0, "the pelvis turns at most {worst} degrees in one tick through f, l, b and r and the seam");
+    assert!(phase_step < 1.0 / (60.0 * 0.55) + 1e-3, "the phase never steps more than a 0.55 s clip's tick ({phase_step})");
+}
+
 /// The clips with weight now, by name, in name order.
 fn playing(animator: &Animator, clips: &[String]) -> Vec<(String, f32)> {
     let (_, active) = animator.locomotion();
