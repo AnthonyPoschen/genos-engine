@@ -60,15 +60,15 @@ LOCKS = [
 ]
 # Straps: the body's weights, kept on the bones they are anchored to.
 STRAPS = {
-    "shoulder_pad_l": ["chest", "clavicle_l"],
-    "shoulder_pad_r": ["chest", "clavicle_r"],
-    "side_panel_l": ["chest", "spine"],
-    "side_panel_r": ["chest", "spine"],
-    "belt": ["pelvis", "spine"],
     # The knee pads are strapped on: they bend with the knee (a pad rigid on
     # the shin let the trousers through it in a crouch).
     "knee_pad_l": ["thigh_l", "shin_l"],
     "knee_pad_r": ["thigh_r", "shin_r"],
+    # The chin strap rides the skin of the head and neck only: with the
+    # clavicle's share it moved into the eyewear arms at a shoulder raise.
+    "chin_strap": ["head", "neck", "chest"],
+    "chin_cup": ["head", "neck", "chest"],
+    "chin_buckle": ["head", "neck", "chest"],
     "temple_l": ["head", "neck"],
     "temple_r": ["head", "neck"],
 }
@@ -76,7 +76,7 @@ STRAPS = {
 # part takes that part's bone, fading back to its own weights by
 # FOOT + FOOT_FADE, and each lower layer takes its nearest skin's share. A chest plate over a coat on chest and
 # spine let the coat through the plate's lower edge when the spine bent.
-FOOT, FOOT_FADE = 0.045, 0.04
+FOOT, FOOT_FADE = 0.07, 0.04
 # The plate carrier's own cloth (not the plates, pads or panels) rides the
 # torso: heat gave its low edge thigh weight.
 CARRIER = ("armour", ["chest", "spine", "clavicle_l", "clavicle_r"])
@@ -88,6 +88,34 @@ SOCKET_BONES = {
     "back": "chest", "holster": "thigh_r",
 }
 FINGERS = ["thumb", "index", "middle", "ring", "pinky"]
+# Skin the default outfit covers is hidden (skills/humanoid/SLOTS.md): a skin
+# vertex is covered when a ray along its normal meets the garment within
+# COVER_REACH; the region is the covered set less one ring at its edge, so a
+# band of skin stays drawn under each garment edge (collar, cuffs, boot tops).
+# region -> (skin parts it is cut from, garments that cover it, slots whose
+# option hides it).
+COVER_REACH = 0.05
+COVER = {
+    "torso_cover": (["body"], ["coat", "trousers"], ["top", "bottom"]),
+    "arm_cover_l": (["arm_l"], ["coat"], ["top"]),
+    "arm_cover_r": (["arm_r"], ["coat"], ["top"]),
+    "leg_cover_l": (["leg_l"], ["trousers", "boots"], ["bottom", "boots"]),
+    "leg_cover_r": (["leg_r"], ["trousers", "boots"], ["bottom", "boots"]),
+    # Cloth under cloth and kit, by the same rule: the layer under is not
+    # drawn where the one over it covers it.
+    "trousers_under_coat": (["trousers"], ["coat"], ["top"]),
+    "trousers_under_belt": (["trousers"], ["belt"], ["belt"]),
+    "trousers_under_armour": (["trousers"], ["armour"], ["armour"]),
+    "trousers_under_boots": (["trousers"], ["boots"], ["boots"]),
+    "coat_under_belt": (["coat"], ["belt"], ["belt"]),
+    "coat_under_armour": (["coat"], ["armour"], ["armour"]),
+    "coat_under_back": (["coat"], ["back"], ["back"]),
+    "coat_under_pouch_dump": (["coat"], ["pouch_dump"], ["pouch_dump"]),
+    "belt_under_armour": (["belt"], ["armour"], ["armour"]),
+    "belt_under_pouch_dump": (["belt"], ["pouch_dump"], ["pouch_dump"]),
+    "belt_under_holster": (["belt"], ["holster"], ["holster"]),
+    **{f"armour_under_{k}": (["armour"], [k], [k]) for k in ("pouch_front_l", "pouch_front_c", "pouch_front_r", "pouch_admin", "pouch_side_l", "pouch_side_r", "pouch_dump", "back")},
+}
 
 
 def load(path):
@@ -188,7 +216,7 @@ def prep(args):
     if missing:
         sys.exit(f"{len(missing)} body vertices have no weight in {args.bound}")
     # A document bound before (run.sh --write) binds again from the same start.
-    mesh["parts"] = [p for p in mesh["parts"] if p["name"] not in ("knee_pad_l", "knee_pad_r")]
+    mesh["parts"] = [p for p in mesh["parts"] if p["name"] not in ("knee_pad_l", "knee_pad_r", *COVER)]
     mesh["bones"] = bound["bones"]
     mesh["weights"] = [[v, bw[v]] for v in sorted(body)]
     key = None
@@ -204,6 +232,22 @@ def prep(args):
         {"command": "add_part", "name": "knee_pad_l", "parent": "knee_pads", "vertices": [v for v in pads if pos[v][0] > 0]},
         {"command": "add_part", "name": "knee_pad_r", "parent": "knee_pads", "vertices": [v for v in pads if pos[v][0] < 0]},
     ]
+    regions = cover_regions(mesh, parts, under, pos)
+    hides = {}
+    regions = {n: ids for n, ids in regions.items() if ids}
+    for name, ids in regions.items():
+        cmds.append({"command": "add_part", "name": name, "parent": COVER[name][0][0] if COVER[name][0][0] in ("trousers", "coat", "belt", "armour") else "body", "vertices": ids})
+        for slot in COVER[name][2]:
+            hides.setdefault(slot, []).append(name)
+    for slot in mesh["slots"]:
+        if slot["name"] in hides:
+            opt = next(o for o in slot["options"] if o["name"] == slot.get("default"))
+            keep = [h for h in (opt.get("hides") or []) if h not in COVER]
+            c = {"command": "set_option_effects", "slot": slot["name"], "option": opt["name"], "hides": keep + hides[slot["name"]]}
+            if opt.get("shapes"):
+                c["shapes"] = opt["shapes"]
+            cmds.append(c)
+    print("cover regions: " + ", ".join(f"{n} {len(v)}" for n, v in regions.items()))
     for part in CLOTH:
         cmds.append({"command": "transfer_weights", "from": "body", "to": part})
     for part in CLOTH:
@@ -213,6 +257,60 @@ def prep(args):
     cmds += sockets(doc, mesh, parts, under, pos)
     json.dump(cmds, open(args.out, "w"))
     print(f"prep: {len(body)} body vertices weighted, {len(mesh['bones'])} bones, skeleton key {key}; {len(cmds)} steps -> {args.out}")
+
+
+def cover_regions(mesh, parts, under, pos):
+    """The covered skin regions of COVER (vertex ids), each eroded one ring."""
+    faces = [c for _, c in mesh["faces"]]
+    nbrs = {}
+    normal = {}
+    for c in faces:
+        p = [np.asarray(pos[v]) for v in c]
+        n = sum(np.cross(p[k] - p[0], p[k + 1] - p[0]) for k in range(1, len(c) - 1))
+        for k, v in enumerate(c):
+            normal[v] = normal.get(v, 0) + n
+            nbrs.setdefault(v, set()).update((c[k - 1], c[(k + 1) % len(c)]))
+    body = under("body")
+    out = {}
+    for name, (skin_parts, garments, _) in COVER.items():
+        skin = sorted(set().union(*((parts[p] if p in ("body",) else under(p)) for p in skin_parts)) - set().union(*(under(g) for g in garments)))
+        gids = set().union(*(under(g) for g in garments))
+        tri = np.array([[pos[c[0]], pos[c[k]], pos[c[k + 1]]] for c in faces if all(v in gids for v in c) for k in range(1, len(c) - 1)], float)
+        tree = cKDTree(tri.mean(axis=1))
+        covered = set()
+        for v in skin:
+            o = np.asarray(pos[v], float)
+            d = normal[v] / (np.linalg.norm(normal[v]) + 1e-30)
+            cand = tree.query_ball_point(o, COVER_REACH + 0.03)
+            if not cand:
+                continue
+            t = tri[cand]
+            e1, e2 = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+            h = np.cross(d, e2)
+            a = np.einsum("ij,ij->i", e1, h)
+            ok = np.abs(a) > 1e-12
+            f = np.where(ok, 1.0 / np.where(ok, a, 1), 0)
+            sv = o - t[:, 0]
+            u = f * np.einsum("ij,ij->i", sv, h)
+            q = np.cross(sv, e1)
+            w = f * (q @ d)
+            dist = f * np.einsum("ij,ij->i", e2, q)
+            if np.any(ok & (u >= 0) & (w >= 0) & (u + w <= 1) & (dist > 0) & (dist < COVER_REACH)):
+                covered.add(v)
+        out[name] = covered
+    # One ring at the edge stays drawn: drop covered vertices next to skin
+    # that no region covers (the hands, feet and forearms hidden by S2 count
+    # as covered).
+    s2 = set().union(*(under(r) for r in ("hands", "feet", "forearm_l", "forearm_r")))
+    for name, covered in out.items():
+        host = set().union(*(under(p) for p in COVER[name][0]))
+        if host <= body:
+            host, every = body, set().union(s2, *(c for n, c in out.items() if set().union(*(under(p) for p in COVER[n][0])) <= body))
+        else:
+            every = set().union(*(c for n, c in out.items() if COVER[n][0] == COVER[name][0]))
+        edge = {v for v in covered if any(u in host and u not in every for u in nbrs.get(v, ()))}
+        out[name] = sorted(covered - edge)
+    return out
 
 
 def centre(ids, pos):
@@ -292,6 +390,87 @@ def footprints(mesh, parts, under, pos, weights):
     return out
 
 
+RIM_REACH = 0.05  # the carrier's arm opening rim blends toward the arm within this
+RIM_SHARE = 0.6  # the share of the skin's weights at the rim itself
+RIM_STANDOFF = 0.02  # the carrier sits about this far off the skin
+
+
+def carrier_rules(mesh, parts, under, pos, weights, rigid):
+    """The plate carrier's arm opening and lower edge.
+
+    - The rim of each arm opening takes RIM_SHARE of the skin's weights under
+      it (clavicle, upper arm), falling off to 0 at RIM_REACH: a carrier on
+      chest, spine and the clavicles let the coat 22 mm through the opening
+      at a 90 degree raise.
+    - The coat under the carrier near the opening (not the sleeve) moves to
+      chest as it goes in under the carrier, over the same distance.
+    The carrier's lower edge is in the waist band (waist_band)."""
+    # The carrier is a closed shell: its arm opening is where it passes the
+    # arm root, the skin ring where the upper arm takes 30 to 70 % (above
+    # the armpit). Distances run from that ring, less the carrier's stand-off.
+    carrier = sorted(under("armour") - rigid - set().union(*(under(p) for p in ("side_panel_l", "side_panel_r"))))
+    rim = sorted(v for v in under("body") if pos[v][1] > 1.3 and 0.3 <= sum(x for b, x in weights[v].items() if b.startswith("upper_arm")) <= 0.7)
+    if not rim:
+        print("carrier: no arm root found")
+        return
+    rim_tree = cKDTree(np.array([pos[v] for v in rim]))
+    skin = sorted(under("body") - parts["eyeball_l"] - parts["eyeball_r"])
+    skin_tree = cKDTree(np.array([pos[v] for v in skin]))
+    n_rim = n_coat = 0
+    d, _ = rim_tree.query(np.array([pos[v] for v in carrier]))
+    for v, dist in zip(carrier, d - RIM_STANDOFF):
+        w = dict(weights[v])
+        if dist < RIM_REACH:
+            t = min(1.0, max(0.0, dist) / RIM_REACH)
+            a = RIM_SHARE * (1 - t * t * (3 - 2 * t))
+            sk = weights[skin[skin_tree.query(pos[v])[1]]]
+            w = {b: (1 - a) * w.get(b, 0) + a * sk.get(b, 0) for b in set(w) | set(sk)}
+            n_rim += 1
+        weights[v] = dict(normalize(w))
+    coat = [v for v in under("coat") if v not in rigid]
+    car_tree = cKDTree(np.array([pos[v] for v in carrier]))
+    for v in coat:
+        dr, _ = rim_tree.query(pos[v])
+        dr = max(0.0, dr - RIM_STANDOFF)
+        if dr > RIM_REACH:
+            continue
+        dc, _ = car_tree.query(pos[v])
+        w = weights[v]
+        if dc > 0.025 or sum(x for b, x in w.items() if b.startswith(("upper_arm", "forearm"))) > 0.5:
+            continue
+        t = min(1.0, dr / RIM_REACH)
+        b = t * t * (3 - 2 * t)
+        nw = {k: (1 - b) * x for k, x in w.items()}
+        nw["chest"] = nw.get("chest", 0) + b
+        weights[v] = dict(normalize(nw))
+        n_coat += 1
+    print(f"carrier: {len(rim)} rim vertices; {n_rim} carrier vertices blend toward the arm, {n_coat} coat vertices under the opening toward chest")
+
+
+WAIST = (0.95, 1.25, 0.03)  # rest y band and its fade
+
+
+def waist_band(mesh, parts, under, pos, weights, rigid):
+    """In the waist band every soft layer (trousers, coat, belt, the
+    carrier's cloth) takes the weights of its nearest skin vertex (after the
+    footprints), so the layers bend alike and keep their order. Belt, coat
+    and carrier each on their own bones folded into one another by up to
+    48 mm when the spine bent 22 and the chest 30 degrees (aiming down)."""
+    lo, hi, fade = WAIST
+    skin = sorted(under("body") - parts["eyeball_l"] - parts["eyeball_r"])
+    tree = cKDTree(np.array([pos[v] for v in skin]))
+    soft = [v for g in ("trousers", "coat", "belt", "armour") for v in under(g) if v not in rigid and lo - fade <= pos[v][1] <= hi + fade]
+    _, k = tree.query(np.array([pos[v] for v in soft]))
+    for v, i in zip(soft, k):
+        y = pos[v][1]
+        t = min(1.0, max(0.0, (y - (lo - fade)) / fade), max(0.0, (hi + fade - y) / fade))
+        a = t * t * (3 - 2 * t)
+        sk = weights[skin[i]]
+        w = weights[v]
+        weights[v] = dict(normalize({b: (1 - a) * w.get(b, 0) + a * sk.get(b, 0) for b in set(w) | set(sk)}))
+    print(f"waist: {len(soft)} soft layer vertices take their skin's weights")
+
+
 def normalize(w, keep=4):
     w = sorted(((b, x) for b, x in w.items() if x > 1e-9), key=lambda t: -t[1])[:keep]
     s = sum(x for _, x in w)
@@ -333,6 +512,7 @@ def rules(args):
         if new != weights[v]:
             weights[v] = new
             changed += 1
+    carrier_rules(mesh, parts, under, pos, weights, rigid)
     # The x-mirror: the cloth was fitted side by side, so a twin is the
     # mutual nearest mirror point of the same part within TWIN_TOL. The
     # right twin takes the left vertex's weights with the sides swapped.
@@ -360,6 +540,17 @@ def rules(args):
         w[bone] = w.get(bone, 0.0) + share
         weights[v] = dict(normalize(w))
     print(f"footprints: {len(foot)} vertices under rigid kit ({sum(1 for v in foot if v in body)} skin) take its bone")
+    waist_band(mesh, parts, under, pos, weights, rigid)
+    # The mirror again where the kit over both twins mirrors (the footprints
+    # and the waist band read the nearest skin, which can pick a vertex one
+    # row off on one side).
+    again = 0
+    for v, t in pairs:
+        fv, ft = foot.get(v, (None, 0)), foot.get(t, (None, 0))
+        if t != v and fv[1] == ft[1] and (fv[0] is None or swap(fv[0]) == ft[0] or fv[0] == ft[0]) and (finger_of[v] or "  ")[1] == (finger_of[t] or "  ")[1]:
+            weights[t] = {swap(x): y for x, y in weights[v].items()}
+            again += 1
+    print(f"mirror again: {again} twin pairs")
     mesh["weights"] = [[v, normalize(weights[v])] for v in sorted(weights)]
     json.dump(doc, open(args.doc, "w"))
     print(f"rules: {changed} kit vertices changed; {len(pairs)} twin pairs (worst weight gap {worst:.3g} before the mirror), {lonely} kit vertices with no twin")

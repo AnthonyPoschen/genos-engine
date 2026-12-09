@@ -56,6 +56,8 @@ SHAPES = [
     (1, "spine_flex", "spine", "pose_spine_flex", "spine", 0.18, 0.3),
     (1, "spine_extend", "chest", "pose_spine_extend", "spine", 0.18, 0.3),
     (1, "groin_flex", "thigh_l", "pose_hip_flexion_90", "thigh_l", 0.16, 0.35),
+    (3, "waist_flex", "spine", "pose_spine_flex", "spine", 0.0, 0.3),
+    (3, "waist_extend", "chest", "pose_spine_extend", "spine", 0.0, 0.3),
     (2, "arms_overhead", "upper_arm_l", "pose_arms_overhead", "upper_arm_l", 0.20, 0.6),
     (2, "elbow_deep", "forearm_l", "pose_elbow_140", "forearm_l", 0.09, 0.92),
     (2, "wrist_deep", "hand_l", "pose_wrist_flex_80", "hand_l", 0.07, 0.75),
@@ -147,6 +149,58 @@ def frames(p, ids, nbrs, vfaces, faces):
 GAP = 0.0015  # a pushed layer ends this far outside the layers under it
 PUSH_CAP = 0.012  # the largest push of one vertex
 PUSH_PASSES = 6
+
+
+TUCK_BAND = (0.97, 1.26)  # the waist band a tuck shape moves (rest y)
+TUCK_FADE = 0.03
+TUCK_CAP = 0.03
+
+
+def tuck(rest, P, layers, nbrs):
+    """The waist tuck at a spine pose: inside the band, each layer is moved
+    in under the layers over it (outermost first), so the trousers top, the
+    coat hem, the belt and the carrier's lower edge keep their order. Kit
+    does not move (rigid parts are not movable); the push field is capped
+    and relaxed."""
+    lo, hi = TUCK_BAND
+    pc = dict(P)
+    off = {}
+
+    def fade(y):
+        t = min(1.0, max(0.0, (y - lo) / TUCK_FADE), max(0.0, (hi - y) / TUCK_FADE))
+        return t * t * (3 - 2 * t)
+
+    for n in range(len(layers) - 2, 0, -1):
+        order, movable, _ = layers[n]
+        mine = [v for v in movable if lo <= rest[v][1] <= hi]
+        if not mine:
+            continue
+        outer = [c for o, _, fs in layers[n + 1:] if o > order for c in fs if lo - 0.05 <= rest[c[0]][1] <= hi + 0.05]
+        if not outer:
+            continue
+        tri = np.array([[pc[c[0]], pc[c[k]], pc[c[k + 1]]] for c in outer for k in range(1, len(c) - 1)])
+        nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        nrm /= np.linalg.norm(nrm, axis=1)[:, None] + 1e-30
+        tree = cKDTree(tri.mean(axis=1))
+        field = {v: np.zeros(3) for v in mine}
+        for v in mine:
+            p = pc[v]
+            _, cand = tree.query(p, k=min(24, len(tri)))
+            q = closest_on_triangles(p, tri[cand, 0], tri[cand, 1], tri[cand, 2])
+            j = np.argmin(np.linalg.norm(q - p, axis=1))
+            d = (p - q[j]) @ nrm[cand[j]]
+            if d > -GAP and np.linalg.norm(p - q[j]) < 0.05:
+                push = -(d + GAP) * nrm[cand[j]]
+                nn = np.linalg.norm(push)
+                field[v] = push * min(1.0, TUCK_CAP / nn) * fade(rest[v][1])
+        mine_set = set(mine)
+        for _ in range(PUSH_PASSES):
+            field = {v: 0.5 * field[v] + 0.5 * np.mean([field.get(u, field[v]) for u in nbrs[v] if u in mine_set] or [field[v]], axis=0) for v in mine}
+        for v, o in field.items():
+            if np.linalg.norm(o) > 1e-5:
+                off[v] = off.get(v, 0) + o
+                pc[v] = pc[v] + o
+    return off
 
 
 def fade_of(p, centre, radius, side):
@@ -312,6 +366,21 @@ def main():
                 par = par @ rot.get(b, np.eye(3))
             centre = np.array(bones[joint]["position"])
             P = posed[pose]
+            if args.stage == 3:
+                off = tuck(rest, P, layers, nbrs)
+                push = {}
+                moved = {v: par.T @ o for v, o in off.items()}
+                targets[shape] = (pose, {v: P[v] + off[v] for v in moved})
+                big = max((np.linalg.norm(o) for o in moved.values()), default=0)
+                print(f"{shape}: driver {driver} trigger {trigger:.1f} deg; tuck {len(moved)} vertices, largest {big * 1000:.1f} mm")
+                cmds = [{"command": "checkpoint", "name": f"before_{shape}"}]
+                for v, dd in moved.items():
+                    cmds.append({"command": "select", "mode": "vertex", "by": "ids", "vertices": [v]})
+                    cmds.append({"command": "select_move", "delta": [round(float(x), 7) for x in dd]})
+                cmds.append({"command": "add_corrective_shape", "name": shape, "bone": driver, "axis": [round(float(x), 6) for x in axis],
+                             "trigger_deg": round(float(trigger), 3), "falloff_deg": round(abs(float(trigger)) * (1 - start), 3), "base": f"before_{shape}"})
+                record += cmds
+                continue
             region = [v for v in skin if np.linalg.norm(rest[v] - centre) < radius]
             ids = set(region)
             s_rest = smooth(rest, ids, nbrs, args.iterations)
