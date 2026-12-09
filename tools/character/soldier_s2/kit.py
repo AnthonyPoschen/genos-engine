@@ -111,7 +111,10 @@ def boots(b):
 def coat(b):
     hand_touch = touching(b, ["hand_l", "hand_r"])
     head = b.faces_in("head")
-    faces = {f for f in skin_faces(b) - hand_touch - head if 0.90 < b.c[f][1] < 1.515}
+    # the hem is tucked under the belt (faces from the 0.971 m row up; the belt
+    # covers 0.97 to 1.06 m and coat_tuck.py lifts the hem to 0.986 m): a hem
+    # at 0.89 m flared out under the carrier
+    faces = {f for f in skin_faces(b) - hand_touch - head if 0.975 < b.c[f][1] < 1.515}
     return shell("coat", faces, COAT, subdivide=1, relax=1, smooth=0.06, material="ocp_fabric", color=[0.45, 0.43, 0.33])
 
 

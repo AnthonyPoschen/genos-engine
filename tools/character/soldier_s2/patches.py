@@ -148,7 +148,7 @@ def main():
         elbow = np.array([sgn * 0.374, 1.218, near[:, 2].mean()])
         out_dir = np.array([sgn * 0.7, 0.7, 0.0])
         # sleeve pocket: the outer face of the upper arm, 0.30 to 0.62 down from the shoulder
-        p, f = axis_patch(coat_t, sh, elbow, out_dir, (0.10, 0.19), (-0.45, 0.70), (8, 8), 0.005)
+        p, f = axis_patch(coat_t, sh, elbow, out_dir, (0.10, 0.19), (-0.45, 0.70), (9, 9), 0.005)
         save("sleeve_pocket_" + side, p, f, "coat", 0.004, "ocp_fabric")
         # shoulder pad: over the deltoid cap
         p, f = axis_patch(coat_t, sh - (elbow - sh) * 0.15, elbow, out_dir + np.array([0, 0.6, 0]), (0.0, 0.12), (-1.1, 1.3), (16, 12), 0.016)
