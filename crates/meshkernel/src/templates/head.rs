@@ -46,13 +46,16 @@ struct CageData {
 }
 
 /// The ear's cage, laid out by the design script from a traced side view of a
-/// real ear: the skull's side under it (`x = a + b (z - c)`), the 12-vertex
-/// attachment, the 24-vertex loops from the back of the ear over the rim to
-/// the concha, the 12-vertex concha floor and its centre, how free the ear
-/// stands at each of the 24 spokes, the loop that carries the rim's UV cut,
-/// and the spoke of the UV slit into the concha.
+/// real ear: the 12-vertex attachment, the 24-vertex loops from the back of
+/// the ear over the rim to the concha, the 12-vertex concha floor and its
+/// centre, how free the ear stands at each of the 24 spokes, the loop that
+/// carries the rim's UV cut, and the spoke of the UV slit into the concha.
+/// Two 12-vertex skin rows lie
+/// between the head grid's ear hole and the attachment (`ear_skin_mid`, then
+/// `ear_skin_fillet`).
 struct EarData {
-    skull: [f64; 3],
+    mid: [V3; 12],
+    fillet: [V3; 12],
     attach: [V3; 12],
     rings: Vec<[V3; 24]>,
     floor: [V3; 12],
@@ -74,7 +77,8 @@ fn read_ear(v: &genos_json::Value) -> Result<EarData, String> {
         Ok(k)
     };
     let ear = EarData {
-        skull: read_numbers(v, "ear_skull")?,
+        mid: read_points(v, "ear_skin_mid")?,
+        fillet: read_points(v, "ear_skin_fillet")?,
         attach: read_points(v, "ear_attach")?,
         floor: read_points(v, "ear_floor")?,
         centre: read_points::<1>(v, "ear_centre")?[0],
@@ -472,11 +476,10 @@ fn add_ear(cage: &mut QuadCage, grid: &[[u64; COLS]; ROWS], ear: &EarData) {
         grid[8][5], // 4: upper front
         grid[7][5], // 5: tragus front
     ];
-    let skull = ear.skull;
-    let head_x = |z: f64| skull[0] + skull[1] * (z - skull[2]);
     let attach = ear.attach.map(|p| cage.vert(p));
-    let attach_free: [f64; 12] = std::array::from_fn(|i| ear.free[2 * i]);
-    let (mid, fillet) = ear_skin_rings(cage, &root, &attach, &attach_free, &head_x);
+    let mid = ear.mid.map(|p| cage.vert(p));
+    cage.tag_many("ear_root_l", &mid);
+    let fillet = ear.fillet.map(|p| cage.vert(p));
     let rings: Vec<[u64; 24]> = ear.rings.iter().map(|r| r.map(|p| cage.vert(p))).collect();
     let floor = ear.floor.map(|p| cage.vert(p));
     let centre = cage.vert(ear.centre);
@@ -537,47 +540,6 @@ fn add_ear(cage: &mut QuadCage, grid: &[[u64; COLS]; ROWS], ear: &EarData) {
     for i in 0..6 {
         cage.quad(floor[2 * i], floor[2 * i + 1], floor[(2 * i + 2) % 12], centre);
     }
-}
-
-/// The skin between the ear hole and the ear's attachment: a ring most of the
-/// way to the attachment (so the hole's corners do not pull the skin into
-/// creases), and a fillet ring in the groove behind the ear (the skin turns up
-/// into the back of the ear over two rows, not one). In front of the attached
-/// edge (`free` 0) the fillet lies flat: a raised fillet there stood up as a
-/// fin along the ear's front edge.
-fn ear_skin_rings(cage: &mut QuadCage, root: &[u64; 6], attach: &[u64; 12], free: &[f64; 12], head_x: &dyn Fn(f64) -> f64) -> ([u64; 12], [u64; 12]) {
-    let mut mid = [0u64; 12];
-    for k in 0..12 {
-        let i = k / 2;
-        let pr = cage.mesh.model.vertices[&root[i]];
-        let hole = if k % 2 == 0 {
-            pr
-        } else {
-            let qr = cage.mesh.model.vertices[&root[(i + 1) % 6]];
-            [f64::midpoint(pr[0], qr[0]), f64::midpoint(pr[1], qr[1]), f64::midpoint(pr[2], qr[2])]
-        };
-        let pa = cage.mesh.model.vertices[&attach[k]];
-        // nearer the hole at the back: there the hole reaches far behind the
-        // ear, and a ring pulled forward kinked the back of the head into a band
-        let toward_hole = 0.35;
-        let (y, z) = (toward_hole * hole[1] + (1.0 - toward_hole) * pa[1], toward_hole * hole[2] + (1.0 - toward_hole) * pa[2]);
-        // behind the free ear the ring lies 1 mm off the skull; in front of the
-        // attached edge it runs straight from the hole to the attachment (the
-        // skull line sat 2 mm over the cheek there and folded the skin)
-        let straight = toward_hole * hole[0] + (1.0 - toward_hole) * pa[0];
-        let f = free[k];
-        mid[k] = cage.vert([f * (head_x(z) + 0.001) + (1.0 - f) * straight, y, z]);
-    }
-    cage.tag_many("ear_root_l", &mid);
-    let mut fillet = [0u64; 12];
-    for k in 0..12 {
-        let pm = cage.mesh.model.vertices[&mid[k]];
-        let pa = cage.mesh.model.vertices[&attach[k]];
-        let (y, z) = (0.4 * pm[1] + 0.6 * pa[1], 0.4 * pm[2] + 0.6 * pa[2]);
-        let f = free[k];
-        fillet[k] = cage.vert([f * (head_x(z) + 0.0011) + (1.0 - f) * (0.4 * pm[0] + 0.6 * pa[0]), y, z]);
-    }
-    (mid, fillet)
 }
 
 /// Post-subdivision cleanup: exact circular 24-vert neck ring at Y = 0, exact

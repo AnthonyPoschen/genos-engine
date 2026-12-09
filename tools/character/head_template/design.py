@@ -200,6 +200,14 @@ TRAGUS_AT = (0.1165, -0.0150)   # (y, z) of the tragus crest, in front of the tr
 SKULL = (0.0745, 0.08, -0.03)   # the skull's side under the ear: x = a + b (z - c)
 N_SPOKES = 24
 EDGE_LIFT = 0.5            # the attached front edge (mm off the skull line): level with the cheek, no groove round the root
+# the front seam (the cheek runs into the tragus, the incisura and the crus root as one surface)
+SEAM_FREE = 1.0            # a spoke with free weight w takes (1 - w / SEAM_FREE) of the seam layout
+SEAM_BLUR = 2.0            # mm (gaussian sigma): the cheek and the front relief blur together over this
+SEAM_GRADE = 0.75          # the edge loops' spacing across the band: (i / 6) ** SEAM_GRADE (below 1: wide at the cheek)
+SEAM_OUT = 3.0             # mm: the attachment loop lies this far out on the cheek (its 12-to-24 pentagons
+                           # and the 3-valent vertices after them stay out of the curved seam)
+SEAM_SKIN = (5.0, 2.0)     # mm from the attachment toward the hole: the two skin rows in front of the ear
+CRUS_ROOT = (1.0, 4.0)     # mm: the crus rises from the edge's height over [1] mm, from [0] mm in front of its traced root
 HOLE_PULL = 0.3            # how far each attachment spoke turns toward its head-grid hole vertex
 # the rim's height off the skull (mm) and its strength (1: a rolled helix; 0: none),
 # by the outline point's direction round the ear centre (0 forward, 90 up, 180 back)
@@ -379,9 +387,11 @@ def ear_cage():
         end = lines["helix_crus"][-1]
         fade = min(1.0, max(0.0, (p[0] - end[0]) / 3.0 + 0.6))
         g = math.exp(-0.5 * (d / 1.7) ** 2) * fade
-        # the crus rises out of the helix root: low at the ear's front edge
+        # the crus rises out of the cheek at the ear's front edge (its root is level with
+        # the edge; a 3 mm cap there stood up as a knob on the front seam)
         root = lines["helix_crus"][0]
-        crest = 3.0 + 5.5 * min(1.0, max(0.0, (root[0] - p[0]) / 4.0))
+        r_ = min(1.0, max(0.0, (root[0] - p[0] + CRUS_ROOT[0]) / CRUS_ROOT[1]))
+        crest = EDGE_LIFT + (3.0 - EDGE_LIFT) * r_ * r_ * (3.0 - 2.0 * r_) + 5.5 * min(1.0, max(0.0, (root[0] - p[0]) / 4.0))
         return h + (crest - h) * g if h < crest else h
 
     from matplotlib.path import Path
@@ -397,9 +407,58 @@ def ear_cage():
             h = floor_lift(p) + (h - floor_lift(p)) * wall
         return crus_lift(p, h)
 
+    # The front seam's height field over the ear's plane (mm off the skull line): inside
+    # the outline the front relief (the concha, the tragus and the crus; elsewhere capped
+    # by the cheek's slope carried on into the ear, so the edge is no crest), outside it
+    # the cheek falling from the edge to the head grid's hole; blurred
+    # (gaussian SEAM_BLUR mm) within 2 mm of the edge, fading to the plain relief 5 mm in.
+    from scipy import ndimage
+    G = 0.2
+    gu = np.arange(outline[:, 0].min() - 8.0, outline[:, 0].max() + 8.0, G)
+    gv = np.arange(outline[:, 1].min() - 8.0, outline[:, 1].max() + 8.0, G)
+    GU, GV = np.meshgrid(gu, gv)
+    gq = np.stack([GU.ravel(), GV.ravel()], 1)
+    inside = Path(outline).contains_points(gq).reshape(GU.shape)
+    d_out = ndimage.distance_transform_edt(~inside) * G
+    d_in = ndimage.distance_transform_edt(inside) * G
+    gg = lambda d_, s_: math.exp(-0.5 * (d_ / s_) ** 2)
+    base = np.empty(GU.shape)
+    # the cheek's fall from the edge to the head grid's hole, by direction round p0
+    sp_ang = np.array([math.atan2(*(spokes[k] - p0)[::-1]) for k in range(N_SPOKES)])
+    sp_fall = np.array([(EDGE_LIFT - hole_dir[k][1]) / np.linalg.norm(spokes[k] - hole_dir[k][0]) for k in range(N_SPOKES)])
+    order_ = np.argsort(sp_ang)
+    fall = np.interp(np.arctan2(GV - p0[1], GU - p0[0]), sp_ang[order_], sp_fall[order_], period=2 * math.pi)
+    cheek_out = EDGE_LIFT - fall * d_out
+    cheek_in = EDGE_LIFT + fall * d_in
+    for (i, j), _ in np.ndenumerate(base):
+        if not inside[i, j]:
+            base[i, j] = cheek_out[i, j]
+        elif d_in[i, j] > 8.0 or GU[i, j] < 0.0:
+            base[i, j] = np.nan
+        else:
+            q = np.array([GU[i, j], GV[i, j]])
+            cap = cheek_in[i, j] + 6.5 * gg(np.linalg.norm(q - marks["tragus"]), 2.3) + 6.0 * gg(_seg_dist(q, lines["helix_crus"]), 1.7)
+            wq = _table(FREE, math.degrees(math.atan2(q[1], q[0])), 0)   # the free ear keeps its rim
+            h_ = lift(q)
+            base[i, j] = h_ + (1.0 - wq) * (min(h_, cap) - h_)
+    ok_ = np.isfinite(base)
+    sg = SEAM_BLUR / G
+    blur = ndimage.gaussian_filter(np.where(ok_, base, 0.0), sg) / np.maximum(ndimage.gaussian_filter(ok_.astype(float), sg), 1e-9)
+    t_ = np.clip((d_in - 2.0) / 3.0, 0.0, 1.0)
+    fade = 1.0 - t_ * t_ * (3.0 - 2.0 * t_)
+    field = np.where(ok_, base + (blur - base) * fade, np.nan)
+
+    def seam_field(q):
+        from scipy.ndimage import map_coordinates
+        fi, fj = (q[1] - gv[0]) / G, (q[0] - gu[0]) / G
+        v_ = map_coordinates(np.nan_to_num(field, nan=0.0), [[fi], [fj]], order=1)[0]
+        return float(v_)
+
+    seam_w = {}
     rings = {n: [] for n in ("attach", "B1", "B2", "H0", "H1", "H2", "H3", "O1", "O2", "O3", "O4", "O5", "C0", "C1", "C2", "C3", "F")}
     inner = ("O1", "O2", "O3", "O4", "O5", "C0", "C1", "C2", "C3")
     free = []
+    seam_skin = {}
     for k in range(N_SPOKES):
         o = spokes[k]
         d = o - p0
@@ -474,7 +533,37 @@ def ear_cage():
         rings["B1"].append(back(1.0 / 3.0, tc + 1.5, max(under(tc + 1.5, c0 - 3.0, 2.0), 0.55)))
         rings["B2"].append(back(2.0 / 3.0, 0.5 * (tc + L), max(under(0.5 * (tc + L), outer_lift(at(0.5 * (tc + L))) - 2.5, 2.5), 0.6)))
         rings["H0"].append(back(1.0, L - 0.5, max(under(L - 0.5, h0, 2.0), 0.7)))
-
+        if w < SEAM_FREE:
+            # On the attached front the cheek runs into the tragus, the incisura and the
+            # crus root as one surface: the two skin rows, the attachment and the loops to
+            # the floor are one row. The edge loops spread over the band from the edge to
+            # the third rim loop (graded: wide at the cheek); the inner loops keep their
+            # places, in step with the free spokes next to these. Every height comes from
+            # one smooth field (`seam_field`), so neighbouring loops and spokes agree.
+            # Loops stacked at the edge, each with its own height, made a staircase of
+            # creases: a band round the ear's front.
+            names = ("B1", "B2", "H0", "H1", "H2", "H3") + inner
+            band = L - t3
+            ss = [-SEAM_OUT + (band + SEAM_OUT) * (i / 6.0) ** SEAM_GRADE for i in range(7)] + [L - t for t, _ in front[3:]]
+            keep = w / SEAM_FREE
+            seam_w[k] = 1.0 - keep
+            blend = lambda old, new: tuple(o * keep + n * (1.0 - keep) for o, n in zip(old, new))
+            on = lambda q: (float(q[0]), float(q[1]), seam_field(q))
+            if k % 2 == 0:
+                qa = at(L - ss[0])
+                rings["attach"][-1] = blend(rings["attach"][-1], on(qa))
+                hole2 = hole_dir[k][0]
+                D = float(np.linalg.norm(qa - hole2))
+                seam_skin[k // 2] = (keep, [on(qa + (hole2 - qa) * (f_ / D)) for f_ in SEAM_SKIN])
+            for n, x in zip(names, ss[1:]):
+                new_q = on(at(L - x))
+                if x > band:
+                    # the inner loops take the field near the band, their own heights
+                    # (the concha's floor as laid out above) from 3 mm further in
+                    f_ = min(1.0, (x - band) / 3.0)
+                    f_ = f_ * f_ * (3.0 - 2.0 * f_)
+                    new_q = (new_q[0], new_q[1], new_q[2] + f_ * (rings[n][-1][2] - new_q[2]))
+                rings[n][-1] = blend(rings[n][-1], new_q)
 
     # round the attached front, even out each loop's height between neighbouring spokes
     # (spoke-to-spoke jumps there folded the faces)
@@ -486,7 +575,8 @@ def ear_cage():
             new_ = []
             for k, q in enumerate(ring):
                 nb = 0.5 * (ring[k - 1][2] + ring[(k + 1) % m_][2])
-                new_.append((q[0], q[1], q[2] + 0.5 * (1 - ws[k]) * (nb - q[2])))
+                sw = seam_w.get(k * (N_SPOKES // m_), 0.0)
+                new_.append((q[0], q[1], q[2] + 0.5 * (1 - ws[k]) * (1 - sw) * (nb - q[2])))
             rings[n] = new_
 
     def place(p):
@@ -494,11 +584,35 @@ def ear_cage():
         z = z0 + u / 1000.0
         return [round(SKULL[0] + SKULL[1] * (z - SKULL[2]) + p[2] / 1000.0, 5), round(y0 + v / 1000.0, 5), round(z, 5)]
 
+    # the skin between the head grid's ear hole and the attachment: a row 35% of the way
+    # to the hole (behind the free ear 1 mm off the skull; the hole's corners otherwise
+    # pull the skin into creases) and a fillet row 40% of the way from the attachment to
+    # it (behind the ear the skin turns up into the ear over two rows). On the attached
+    # front both rows lie on the seam field, SEAM_SKIN mm out from the attachment.
+    head_x = lambda z: SKULL[0] + SKULL[1] * (z - SKULL[2])
+    attach3 = [place(p) for p in rings["attach"]]
+    mids, fillets = [], []
+    for i in range(12):
+        a_, b_ = root[i // 2], root[(i // 2 + 1) % 6]
+        h = a_ if i % 2 == 0 else [0.5 * (a_[n] + b_[n]) for n in range(3)]
+        pa, f = attach3[i], free[2 * i]
+        y, z = 0.35 * h[1] + 0.65 * pa[1], 0.35 * h[2] + 0.65 * pa[2]
+        pm = [f * (head_x(z) + 0.001) + (1 - f) * (0.35 * h[0] + 0.65 * pa[0]), y, z]
+        y, z = 0.4 * pm[1] + 0.6 * pa[1], 0.4 * pm[2] + 0.6 * pa[2]
+        pf = [f * (head_x(z) + 0.0011) + (1 - f) * (0.4 * pm[0] + 0.6 * pa[0]), y, z]
+        if i in seam_skin:
+            keep, (sm, sf) = seam_skin[i]
+            pm = [keep * o + (1 - keep) * n for o, n in zip(pm, place(sm))]
+            pf = [keep * o + (1 - keep) * n for o, n in zip(pf, place(sf))]
+        mids.append([round(c, 5) for c in pm])
+        fillets.append([round(c, 5) for c in pf])
+
     order = ("B1", "B2", "H0", "H1", "H2", "H3", "O1", "O2", "O3", "O4", "O5", "C0", "C1", "C2", "C3")
     slit = min(range(0, N_SPOKES, 4), key=lambda k: abs(((deg[k] - 195.0) + 180) % 360 - 180))
     return {
-        "ear_skull": list(SKULL),
-        "ear_attach": [place(p) for p in rings["attach"]],
+        "ear_skin_mid": mids,
+        "ear_skin_fillet": fillets,
+        "ear_attach": attach3,
         "ear_rings": [[place(p) for p in rings[n]] for n in order],
         "ear_floor": [place(p) for p in rings["F"]],
         "ear_centre": [place((p0[0], p0[1], lift(p0) - 0.3))],
