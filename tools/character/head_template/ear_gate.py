@@ -412,9 +412,11 @@ def main():
     # every 0.5 mm along the side view from 4 mm behind the traced front edge to 8 mm in
     # front of it; the ripple is its largest departure from its own 1 mm blur within 2 mm
     # behind to 4 mm in front of the edge, as a share of the render's colour range (the
-    # head's 95th percentile of |curvature|). A share near 1 draws a full-colour stripe.
+    # head's 95th percentile of |curvature|; part `head` when the head sits on a body). A share
+    # near 1 draws a full-colour stripe.
     nrm, curv = normals_and_curvature(pts, tris(faces))
-    k_range = float(np.percentile(np.abs(curv), 95))
+    head_v = sorted(parts["head"]) if "head" in parts else slice(None)  # the head alone when it sits on a body
+    k_range = float(np.percentile(np.abs(curv[head_v]), 95))
     _, nk = raster(p2, all_t, pts[:, 0], lo, shape, np.column_stack([nrm, curv]))
     seam, seam_at, rows_ = 0.0, None, []
     for row in range(int((y_lo - lo[1]) / PX), int((y_hi - lo[1]) / PX) + 1, 4):
