@@ -94,8 +94,11 @@ class Weapon:
         doc = json.load(open(path))
         self.sockets = {s["name"]: np.array(s["position"], float) for s in doc["sockets"]}
         self.grip = self.sockets["grip_r"]
+        # The weapon's frame on the weapon bone: the character's socket, less the
+        # grip socket's own turn (held.rs: socket then the grip's inverse).
+        self.grip_rot = np.array(next((s.get("rotation", [0.0, 0.0, 0.0]) for s in doc["sockets"] if s["name"] == "grip_r")), float)
         self.pos = np.array(SOCKET[:3])
-        self.rs = rot(SOCKET[3:])
+        self.rs = rot(SOCKET[3:]) @ rot(self.grip_rot).T
 
 
 class Pose:
