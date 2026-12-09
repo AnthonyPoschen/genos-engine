@@ -91,21 +91,28 @@ def main():
     moved = 0
     hair_t = pos[L.tris(L.part_faces(index, faces, parts, "hair")[0])]
     for side, sgn in (("ear_l", 1.0), ("ear_r", -1.0)):
-        for k in sorted(vset(side)):
+        ks = sorted(vset(side))
+        # where the hair sheet lies over the ear (the helix top) or under it
+        # (the v2 ear's front top) the ear does not move: folded in or out it
+        # crossed the hair layer
+        o = np.array([[sgn * 0.3, pos[k][1], pos[k][2]] for k in ks])
+        hit, _ = L.ray_hits(o, np.repeat(np.array([[-sgn, 0.0, 0.0]]), len(ks), 0), hair_t, 0.3)
+        stays = {k for k, h in zip(ks, hit) if np.isfinite(h)}
+        stay = pos[sorted(stays)]
+        for k in ks:
             x = pos[k][0]
             h = sgn * x - ROOT_X
-            if h <= 0:
+            if h <= 0 or k in stays:
                 continue
-            # where the hair sheet lies over the ear (the helix top) the ear
-            # does not move: folded in or out it crossed the hair layer
-            o = np.array([[sgn * 0.3, pos[k][1], pos[k][2]]])
-            hit, _ = L.ray_hits(o, np.array([[-sgn, 0.0, 0.0]]), hair_t, 0.3)
             # the shell's edge and pads press the top of the ear: full fold over
             # 1.68 m, none under 1.66 m (folding the lobe flipped its back faces)
             wy = float(np.clip((pos[k][1] - 1.66) / 0.02, 0, 1))
+            # and none next to an ear vertex that stays, fading in over 10 mm:
+            # a fold beside it tilted its normal, and on head template v2
+            # layer_check then saw the hair and the eyewear arm through it
+            if len(stay):
+                wy *= float(np.clip(np.min(np.linalg.norm(stay - pos[k], axis=1)) / 0.010, 0, 1))
             nh = h * (1 - wy * (1 - a.tuck))
-            if np.isfinite(hit[0]):
-                nh = h  # under the hair sheet the ear stays as it is (tucked in or out, it crossed the hair)
             if nh >= h:
                 continue
             nx = sgn * (ROOT_X + nh)

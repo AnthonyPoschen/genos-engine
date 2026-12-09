@@ -39,4 +39,5 @@ Use the standard names: `ear_tuck`, `hair_flat`, `cuff_tight`, `collar_tight`, `
 ## Limits
 
 - A slot shape is linear. A fold that must follow a bend also needs a bone-driven corrective.
+- Where some vertices of a part stay and their neighbours move, fade the move in over about 10 mm from the vertices that stay. A full fold beside a vertex that stays tilts its normal, and `layer_check` then sees the layer behind it through the skin (soldier `ear_tuck`: the ear's front top saw the hair and the eyewear arm).
 - `push_inside` moves rest positions and does not apply slot shapes. Fix a tucked part with the shape, not with `push_inside`.
