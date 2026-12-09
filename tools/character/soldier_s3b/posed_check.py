@@ -15,7 +15,11 @@ options (hides and slot shapes such as ear_tuck apply):
 - extreme: arms overhead (127 degrees from the side), elbow 140, deep squat
            (hip 120, knee 140), wrist flexion 80 and extension 70;
 - clips:   every key of the test clip sets (assets/test/anims/*.clips);
-- sweep:   the one-bone stress poses (each bone 30 degrees about each axis).
+- sweep:   the one-bone stress poses (each bone 30 degrees about each axis);
+- surface: weight tears (edge stretch and turned-over faces on garments and
+           kit) and exposed hidden regions (surface_check.py) in the normal
+           poses, the aim clips (assets/test/anims/test_humanoid_aim.clips)
+           and the extreme poses. The gate is 0 in normal and aim.
 Every pose keys the left side and mirrors it to the right.
 
 Prints per set the failing pairs (inner, outer, worst pose, vertices, depth)
@@ -36,6 +40,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "soldier_s3a"))
 from fit_skeleton import euler_matrix  # noqa: E402
 from pose_check import axis_angle, poses as s3a_poses, tracks, unit  # noqa: E402
+
+sys.path.insert(0, HERE)
+import surface_check  # noqa: E402
 
 CLIP_SETS = ["aim", "combat", "directional", "hands", "locomotion", "pistol", "rifle"]
 
@@ -122,11 +129,12 @@ def run_set(args, name, cmds):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("doc")
-    ap.add_argument("--sets", default="normal,extreme,clips,sweep")
+    ap.add_argument("--sets", default="normal,extreme,clips,sweep,surface")
     ap.add_argument("--out", default="genos-debug/soldier/s3b/posed")
     ap.add_argument("--mesh-do", default="target/release/examples/mesh_do")
     ap.add_argument("--skeleton", default="assets/rigs/humanoid.skeleton")
     ap.add_argument("--clips-only", action="store_true")
+    ap.add_argument("--list", type=int, default=3, help="surface: tear patches listed per pose (default %(default)s)")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     bones = {b["name"]: b for b in json.load(open(args.skeleton))["bones"]}
@@ -146,6 +154,14 @@ def main():
             cmds = [{"command": "set_clip_sets", "clip_sets": refs}, {"command": "layer_check", "poses": "clips", "summary": True}]
         elif s == "sweep":
             cmds = [{"command": "layer_check", "poses": "all", "summary": True}]
+        elif s == "surface":
+            aim = json.load(open("assets/test/anims/test_humanoid_aim.clips"))["clips"]
+            groups = {"normal": clip_commands(normal), "aim": [dict(c, command="set_clip") for c in aim], "extreme": clip_commands(extreme)}
+            totals = surface_check.run(args, groups)
+            for g, (t, e) in totals.items():
+                print(f"surface {g}: {t} tear faults, {e} exposed hidden faces")
+            summary[s] = sum(t + e for g, (t, e) in totals.items() if g != "extreme")
+            continue
         elif s == "rest":
             cmds = [{"command": "layer_check", "poses": "rest", "summary": True}]
         else:

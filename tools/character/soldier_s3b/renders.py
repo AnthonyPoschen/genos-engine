@@ -10,7 +10,7 @@ Usage (from the repository root, after posed_check.py --clips-only):
 
 Without --views it renders the full figure at a three-quarter view in eight
 poses (rest, shoulder raise, arms overhead, elbow 140, hip flexion 90, crouch,
-deep squat, head turn). A view's POSE is a clip name from the pose clips, or
+deep squat, head turn). A view's POSE is a clip name from the pose clips or the aim clips, or
 `rest`. The tiles are written beside SHEET as SHEET_<name>.png.
 """
 import argparse
@@ -41,6 +41,8 @@ def main():
     args = ap.parse_args()
     clips = json.load(open(args.clips))
     cmds = clips["normal"] + clips["extreme"]
+    # The aim clips (aim_c, aim_d, aim_dl, ...) are poses too.
+    cmds += [dict(c, command="set_clip") for c in json.load(open("assets/test/anims/test_humanoid_aim.clips"))["clips"]]
     views = []
     if args.views:
         for v in args.views:

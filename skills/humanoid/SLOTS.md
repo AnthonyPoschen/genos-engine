@@ -34,6 +34,7 @@ Use the standard names: `ear_tuck`, `hair_flat`, `cuff_tight`, `collar_tight`, `
 ## Check
 
 - `layer_check` judges the mesh as the active options wear it: shapes on, hidden regions out. Its reply has `worn`. Run it with each option active (`set_active`), not only the default.
+- A hidden region must stay covered in every pose, not only at rest. `layer_check` does not judge hidden faces, so it passed while aiming down opened the soldier's carrier and showed the hidden coat. Run the posed exposure check (`posed_check.py --sets surface`, [RIG.md](RIG.md)).
 - `worn` with `wear: {"helmet": "none"}` shows what another set of options would do, without changing the document.
 - In the viewer's Slots drawer, wear each option and look at the edge of each hidden region and each shape at grazing angles.
 - `genos-assets check` reports `slot_hide_unknown` and `slot_shape_unknown` after a part is renamed or a shape is removed. `genos-assets refs` lists each option's hides and shapes.
