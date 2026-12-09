@@ -925,6 +925,10 @@ fn checks(models: &[(Model, Vec<[u64; 2]>)]) -> Vec<SnapshotCheck> {
 }
 
 #[cfg(test)]
+#[path = "mesh_snapshot_gates.rs"]
+mod gates;
+
+#[cfg(test)]
 mod tests {
     #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
     use super::*;
