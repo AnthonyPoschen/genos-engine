@@ -18,3 +18,6 @@ for pass in 1 2; do
 done
 python3 -I $T/straps.py straps dressed.json kit steps/15_straps.json
 sh run.sh steps/15_straps.json
+# the leg strap presses the trousers in where they bulge between its edges
+../../target/release/examples/mesh_do dressed.json '{"command":"push_inside","inner":"trousers","outer":"strap_holster","gap":0.0008,"reach":0.02}' | tail -c 120
+echo

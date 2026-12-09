@@ -327,15 +327,36 @@ def leg_strap(scene, v, c, up):
     angs = -np.pi + (np.arange(nb) + 0.5) * step
 
     def surface(yy):
-        # the largest radius of the section points within a bin of each strap
-        # vertex, over cos(half a bin): the chord between two strap vertices
-        # passes over a corner between them (the cargo pocket's)
-        qa, qr = section(cloth, yy)
+        # the cloth's outer radius at each strap vertex's angle: the ray from
+        # the centre against the section's segments (one per cut triangle).
+        # The largest section radius within a bin each side stood the strap
+        # 3 to 5 mm off where the radius changes fast with the angle (the
+        # inner thigh, the back of the thigh)
+        segs = []
+        t = cloth
+        for tri in t:
+            d = tri[:, 1] - yy
+            pts = []
+            for i, j in ((0, 1), (1, 2), (2, 0)):
+                if (d[i] < 0) != (d[j] < 0):
+                    f = d[i] / (d[i] - d[j])
+                    pts.append(tri[i] + (tri[j] - tri[i]) * f)
+            if len(pts) == 2:
+                segs.append((pts[0] - centre, pts[1] - centre))
         r = np.zeros(nb)
-        for k in range(nb):
-            m = np.abs(np.angle(np.exp(1j * (qa - angs[k])))) < step
-            if m.any():
-                r[k] = np.max(qr[m]) / np.cos(step / 2)
+        if segs:
+            p0 = np.array([sg[0][[0, 2]] for sg in segs])
+            p1 = np.array([sg[1][[0, 2]] for sg in segs])
+            e = p1 - p0
+            for k in range(nb):
+                dv = np.array([np.cos(angs[k]), np.sin(angs[k])])
+                den = dv[0] * e[:, 1] - dv[1] * e[:, 0]
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    tr = (p0[:, 0] * e[:, 1] - p0[:, 1] * e[:, 0]) / den
+                    u = (p0[:, 0] * dv[1] - p0[:, 1] * dv[0]) / den
+                m = np.isfinite(tr) & (tr > 0) & (u >= -1e-9) & (u <= 1 + 1e-9)
+                if m.any():
+                    r[k] = tr[m].max()
         ok = r > 0
         return np.interp(np.arange(nb), np.nonzero(ok)[0], r[ok])
 
@@ -359,15 +380,26 @@ def leg_strap(scene, v, c, up):
                 cur.append(k)
         run = cur if len(cur) > len(best) else best
     lo, hi = surface(y - WEB / 2), surface(y + WEB / 2)
-    # where the surface bulges between the rows, both rows go out by the bulge
-    # (a third row on its own section, 36 bins, measured worse: 34 % within
-    # 2 mm, max 7 mm, and the holster over its budget)
-    lift = np.maximum(surface(y) - 0.5 * (lo + hi), 0.0) + CLEAR + STRAP_T
+    # each row on its own section; where the cloth bulges between the rows the
+    # strap does not lift: kit_seat.sh presses the trousers in under it, as a
+    # tight leg strap does (lifting both rows by the bulge left the upper row
+    # 5 mm off at the back of the thigh: contact 44 %)
+    lift = CLEAR + STRAP_T
     ks = np.array(run)
     ds = np.stack([np.cos(angs[ks]), np.zeros(len(ks)), np.sin(angs[ks])], 1)
     rows = []
     for dy, r in ((-WEB / 2, lo + lift), (WEB / 2, hi + lift)):
         rows.append(np.array([centre[0], y + dy, centre[2]])[None] + ds * r[ks][:, None])
+    # each strap vertex at the sheet height over the nearest cloth, not along
+    # the ray from the leg's centre: where the cloth meets the ray at a slant
+    # (the inner thigh) the radial height stood the strap 2.3 mm off
+    import contact  # noqa: E402 (late: contact imports helmet)
+    for r_ in rows:
+        near_p = np.array(r_, float)
+        g = contact.closest_dist(r_, cloth, 0.05, near_p)
+        out = np.isfinite(g) & (g > 0)
+        dv = r_[out] - near_p[out]
+        r_[out] = near_p[out] + dv / np.linalg.norm(dv, axis=1)[:, None] * (CLEAR + STRAP_T)
     k = len(rows[0])
     pts = np.concatenate(rows)
     quads = [[i, i + 1, k + i + 1, k + i] for i in range(k - 1)]
