@@ -182,8 +182,20 @@ impl Rig {
                 previous = Some(q);
                 values.extend([narrow(q[1]), narrow(q[2]), narrow(q[3]), narrow(q[0])]);
             }
+            let index = u16::try_from(joint).map_err(|_| "too many bones for the pose runtime".to_owned())?;
+            if track.moves() {
+                // A key's offset moves the head in the parent's frame: the
+                // joint's rest translation plus the offset.
+                let parent_head = self.parents[joint].map_or([0.0; 3], |p| self.heads[p]);
+                let mut moved = Vec::with_capacity(times.len() * 3);
+                for &time in &times {
+                    let offset = genos_meshkernel::clip::offset_at(&track.keys, time);
+                    moved.extend((0..3).map(|k| narrow(self.heads[joint][k] - parent_head[k] + offset[k])));
+                }
+                channels.push(Channel { joint: index, path: ChannelPath::Translation, interpolation: Interpolation::Linear, times: times.iter().map(|t| narrow(*t)).collect(), values: moved });
+            }
             channels.push(Channel {
-                joint: u16::try_from(joint).map_err(|_| "too many bones for the pose runtime".to_owned())?,
+                joint: index,
                 path: ChannelPath::Rotation,
                 interpolation: Interpolation::Linear,
                 times: times.iter().map(|t| narrow(*t)).collect(),
@@ -279,7 +291,7 @@ pub fn kernel_clip(value: &genos_mcp::json::Value) -> Result<genos_meshkernel::c
             let time = key.get("time").and_then(Value::as_f64).ok_or_else(|| format!("clip {name}: a key needs a time"))?;
             let r = key.get("rotation").and_then(Value::as_array).filter(|r| r.len() == 3).ok_or_else(|| format!("clip {name}: a key needs rotation [x, y, z] degrees"))?;
             let at = |i: usize| r[i].as_f64().ok_or_else(|| format!("clip {name}: a rotation is three numbers"));
-            keys.push(Key { time, rotation: [at(0)?, at(1)?, at(2)?] });
+            keys.push(Key { time, rotation: [at(0)?, at(1)?, at(2)?], offset: genos_meshkernel::clip::offset_of(key)? });
         }
         tracks.push(Track { bone, keys });
     }
@@ -431,6 +443,25 @@ mod tests {
             }
         }
         assert!(checked > 50, "the mannequin's clips have keys to check: {checked}");
+    }
+
+    #[test]
+    fn a_moved_pelvis_matches_the_mesh_kernel_at_and_between_keys() {
+        let Some(mut mesh) = mannequin() else {
+            return;
+        };
+        let key = |time: f64, rotation: [f64; 3], offset: [f64; 3]| genos_meshkernel::clip::Key { time, rotation, offset };
+        let tracks = vec![
+            genos_meshkernel::clip::Track { bone: "root".into(), keys: vec![key(0.0, [0.0, 0.0, 0.0], [0.0; 3]), key(1.0, [0.0, 30.0, 0.0], [0.0; 3])] },
+            genos_meshkernel::clip::Track { bone: "pelvis".into(), keys: vec![key(0.0, [0.0; 3], [0.0; 3]), key(0.5, [5.0, -10.0, 4.0], [0.02, -0.05, 0.1]), key(1.0, [0.0; 3], [0.0; 3])] },
+            genos_meshkernel::clip::Track { bone: "thigh_l".into(), keys: vec![key(0.0, [-30.0, 0.0, 0.0], [0.0; 3]), key(1.0, [20.0, 0.0, 0.0], [0.0; 3])] },
+        ];
+        mesh.set_clip("bob", 1.0, tracks).expect("clip");
+        let rig = Rig::from_mesh(&mesh).expect("rig");
+        for time in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let gap = worst(&rig, &mesh, "bob", time);
+            assert!(gap < 1e-4, "bob@{time}: a bone head is {gap} m from the mesh kernel's");
+        }
     }
 
     #[test]

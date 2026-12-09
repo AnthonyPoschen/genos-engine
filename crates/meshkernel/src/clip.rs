@@ -3,15 +3,30 @@
 use std::collections::BTreeMap;
 
 use genos_json::{array, float, object, string, Value};
-use genos_meshcheck::skin::{skin_bone_palette, skin_pose, BonePosePalette, SkinPose};
+use genos_meshcheck::skin::{skin_bone_palette_moved, skin_pose_moved, BonePosePalette, SkinPose};
 
 use crate::Mesh;
 
-/// One rotation key: `time` in seconds, `rotation` euler degrees (X then Y then Z).
+/// A value per bone name: Euler degrees or an offset in metres.
+pub type BoneValues<'a> = BTreeMap<&'a str, [f64; 3]>;
+
+/// One key: `time` in seconds, `rotation` euler degrees (X then Y then Z)
+/// about the bone's head, and `offset`, metres in the parent's frame that
+/// move the head (and the children) after the turn. A clip that moves the
+/// hips (the pelvis bob) keys `offset` on `pelvis`; most keys leave it zero.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Key {
     pub time: f64,
     pub rotation: [f64; 3],
+    pub offset: [f64; 3],
+}
+
+impl Key {
+    /// A turn with no move.
+    #[must_use]
+    pub fn turn(time: f64, rotation: [f64; 3]) -> Key {
+        Key { time, rotation, offset: [0.0; 3] }
+    }
 }
 
 /// The keys of one bone, in time order.
@@ -83,16 +98,8 @@ impl Mesh {
             .get(name)
             .ok_or_else(|| format!("there is no clip {name:?}"))?;
         let at = sample_time(time, clip.duration, wrap);
-        let owned: BTreeMap<String, [f64; 3]> = clip
-            .tracks
-            .iter()
-            .map(|track| (track.bone.clone(), rotation_at(&track.keys, at)))
-            .collect();
-        let rotations: BTreeMap<&str, [f64; 3]> = owned
-            .iter()
-            .map(|(bone, rotation)| (bone.as_str(), *rotation))
-            .collect();
-        Ok(skin_pose(&self.model, &rotations))
+        let (rotations, offsets) = clip.pose_at(at);
+        Ok(skin_pose_moved(&self.model, &rotations, &offsets))
     }
 
     /// Sample `name` at `time` seconds and return only the per-bone dual quaternions
@@ -114,16 +121,32 @@ impl Mesh {
             .get(name)
             .ok_or_else(|| format!("there is no clip {name:?}"))?;
         let at = sample_time(time, clip.duration, wrap);
-        let owned: BTreeMap<String, [f64; 3]> = clip
+        let (rotations, offsets) = clip.pose_at(at);
+        Ok(skin_bone_palette_moved(&self.model, &rotations, &offsets))
+    }
+}
+
+impl Clip {
+    /// Each track's rotation at `time` seconds (held at the ends), and the
+    /// offsets of the tracks that move.
+    #[must_use]
+    pub fn pose_at(&self, time: f64) -> (BoneValues<'_>, BoneValues<'_>) {
+        let rotations = self.tracks.iter().map(|t| (t.bone.as_str(), rotation_at(&t.keys, time))).collect();
+        let offsets = self
             .tracks
             .iter()
-            .map(|track| (track.bone.clone(), rotation_at(&track.keys, at)))
+            .filter(|t| t.moves())
+            .map(|t| (t.bone.as_str(), offset_at(&t.keys, time)))
             .collect();
-        let rotations: BTreeMap<&str, [f64; 3]> = owned
-            .iter()
-            .map(|(bone, rotation)| (bone.as_str(), *rotation))
-            .collect();
-        Ok(skin_bone_palette(&self.model, &rotations))
+        (rotations, offsets)
+    }
+}
+
+impl Track {
+    /// True when a key moves the bone's head.
+    #[must_use]
+    pub fn moves(&self) -> bool {
+        self.keys.iter().any(|k| k.offset.iter().any(|c| c.abs() > 0.0))
     }
 }
 
@@ -167,10 +190,14 @@ pub(crate) fn clips_value(mesh: &Mesh) -> Value {
                             .keys
                             .iter()
                             .map(|key| {
-                                object([
+                                let mut fields = vec![
                                     ("time", float(key.time)),
                                     ("rotation", array(key.rotation.iter().copied().map(float).collect())),
-                                ])
+                                ];
+                                if key.offset.iter().any(|c| c.abs() > 0.0) {
+                                    fields.push(("offset", array(key.offset.iter().copied().map(float).collect())));
+                                }
+                                Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
                             })
                             .collect();
                         object([("bone", string(track.bone.clone())), ("keys", array(keys))])
@@ -206,13 +233,26 @@ pub(crate) fn clips_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
                 let time = key.get("time").and_then(Value::as_f64).ok_or("a saved key needs a time")?;
                 let r = key.get("rotation").and_then(Value::as_array).map_or(&[][..], |r| r);
                 let axis = |i: usize| r.get(i).and_then(Value::as_f64).ok_or("a saved rotation is three numbers");
-                keys.push(Key { time, rotation: [axis(0)?, axis(1)?, axis(2)?] });
+                keys.push(Key { time, rotation: [axis(0)?, axis(1)?, axis(2)?], offset: offset_of(key)? });
             }
             tracks.push(Track { bone: bone.to_owned(), keys });
         }
         mesh.set_clip(name, duration, tracks)?;
     }
     Ok(())
+}
+
+/// A key's optional `offset`: three metres, or zero when it is absent.
+///
+/// # Errors
+/// `offset` is there and is not three numbers.
+pub fn offset_of(key: &Value) -> Result<[f64; 3], String> {
+    let Some(value) = key.get("offset") else {
+        return Ok([0.0; 3]);
+    };
+    let o = value.as_array().filter(|o| o.len() == 3).ok_or("a key's offset is three numbers: metres x, y, z")?;
+    let axis = |i: usize| o[i].as_f64().ok_or("a key's offset is three numbers: metres x, y, z");
+    Ok([axis(0)?, axis(1)?, axis(2)?])
 }
 
 fn build_clip(
@@ -247,6 +287,9 @@ fn build_clip(
                     track.bone
                 ));
             }
+            if key.offset.iter().any(|c| !c.is_finite()) {
+                return Err(format!("an offset on {} is three finite metres", track.bone));
+            }
             if key.rotation.iter().any(|c| !c.is_finite()) {
                 return Err(format!(
                     "a rotation on {} is three finite degrees",
@@ -277,6 +320,26 @@ fn sample_time(time: f64, duration: f64, wrap: bool) -> f64 {
     } else {
         time.clamp(0.0, duration)
     }
+}
+
+/// The offset of a track's `keys` at `time` seconds: held before the first
+/// key and after the last, linear between keys.
+#[must_use]
+pub fn offset_at(keys: &[Key], time: f64) -> [f64; 3] {
+    let Some(first) = keys.first() else {
+        return [0.0; 3];
+    };
+    if time <= first.time {
+        return first.offset;
+    }
+    for pair in keys.windows(2) {
+        if time <= pair[1].time {
+            let span = pair[1].time - pair[0].time;
+            let t = if span > 0.0 { (time - pair[0].time) / span } else { 0.0 };
+            return [0, 1, 2].map(|i| pair[0].offset[i] + (pair[1].offset[i] - pair[0].offset[i]) * t);
+        }
+    }
+    keys.last().map_or(first.offset, |k| k.offset)
 }
 
 /// The Euler rotation of a track's `keys` at `time` seconds: held before the

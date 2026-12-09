@@ -854,8 +854,8 @@ fn parse_tracks(command: &Value) -> Result<Vec<crate::Track>, String> {
             let keys = keys
                 .iter()
                 .map(|key| {
-                    let time = key.get("time").and_then(Value::as_f64).ok_or("each key is {time, rotation}")?;
-                    Ok(crate::Key { time, rotation: vec3(key, "rotation", [0.0; 3])? })
+                    let time = key.get("time").and_then(Value::as_f64).ok_or("each key is {time, rotation, offset?}")?;
+                    Ok(crate::Key { time, rotation: vec3(key, "rotation", [0.0; 3])?, offset: crate::clip::offset_of(key)? })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             Ok(crate::Track { bone: bone.to_owned(), keys })
