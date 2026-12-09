@@ -44,6 +44,8 @@ static SHARED: std::sync::Mutex<BTreeMap<String, Shared>> = std::sync::Mutex::ne
 static ANIM_PARAMS: std::sync::Mutex<BTreeMap<String, BTreeMap<String, f32>>> = std::sync::Mutex::new(BTreeMap::new());
 /// The viewer's test ground per document (animation plan stage 6): kind and its sizes.
 static ANIM_GROUND: std::sync::Mutex<BTreeMap<String, (String, f32, f32)>> = std::sync::Mutex::new(BTreeMap::new());
+/// The yaw (degrees, + left) the viewer turned each document's body by after its turns in place.
+static BODY_YAW: std::sync::Mutex<BTreeMap<String, f32>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// The test ground: `flat`; `slope` rising forward (+z) by `a` degrees;
 /// `step` of height `a` under the left side (+x); `stairs` of rise `a` and run `b` going forward.
@@ -601,11 +603,33 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             animator.set_frame_dt(genos_math::f32_from_f64(f64::from(moved) / f64::from(genos_scene::SIM_HZ)));
             // Catch up at most ten seconds of ticks in one call.
             let from = if restart { 0 } else { *last + 1 };
+            if restart {
+                lock(&BODY_YAW).remove(&shared.name);
+            }
             for tick in from.max(target.saturating_sub(600))..=target {
                 let _ = animator.tick(&source, genos_scene::AnimFrame { tick, distance_m: 1.0 });
+                // The viewer is the host of a turn in place: it turns the body by the
+                // finished turn's yaw and lowers the yaw error by as much.
+                let yaw = animator.take_turn();
+                if yaw != 0.0 {
+                    *lock(&BODY_YAW).entry(shared.name.clone()).or_default() += yaw;
+                    if let Some(turn) = &animator.def.turn {
+                        let name = animator.def.params[turn.angle].clone();
+                        let error = animator.params[turn.angle] - yaw;
+                        lock(&ANIM_PARAMS).entry(shared.name.clone()).or_default().insert(name.clone(), error);
+                        let _ = animator.set(&name, error);
+                    }
+                }
             }
             *last = target;
-            Ok(animator.pose().to_vec())
+            let mut pose = animator.pose().to_vec();
+            let yaw = lock(&BODY_YAW).get(&shared.name).copied().unwrap_or(0.0);
+            if let (true, Some(root)) = (yaw != 0.0, pose.first_mut()) {
+                let turn = genos_math::Quat::from_axis_angle(genos_math::Vec3::new(0.0, 1.0, 0.0), yaw.to_radians());
+                let turned = genos_scene::attach::Frame::new(turn, genos_math::Vec3::ZERO).then(genos_scene::attach::Frame::new(root.rotation, root.translation));
+                (root.rotation, root.translation) = (turned.rotation, turned.translation);
+            }
+            Ok(pose)
         }
         Some(Err(e)) => Err(e.clone()),
         None => Err("no animator".into()),
