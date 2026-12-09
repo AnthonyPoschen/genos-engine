@@ -176,6 +176,22 @@ fn a_one_shot_state_hands_over_when_its_time_is_up_and_plays_again_on_reentry() 
 }
 
 #[test]
+fn a_look_and_an_anchor_name_what_they_give_way_to() {
+    let clips = CLIPS.map(str::to_owned);
+    let with_look = |look: &str| {
+        let base = doc(AIM, "");
+        format!("{},\"look\":{look}}}", base.trim_end().strip_suffix('}').expect("a document"))
+    };
+    let ok = AnimatorDef::parse(&with_look(r#"{"bones":[{"bone":"neck"}],"yaw":"aiming","pitch":"aiming","weight":"hold","yield_to":["aim"]}"#), &clips);
+    assert!(ok.is_ok_and(|d| d.look.is_some_and(|l| l.yield_to == ["aim"])), "a look gives way to the aim layer");
+    let refused = AnimatorDef::parse(&with_look(r#"{"bones":[{"bone":"neck"}],"yaw":"aiming","pitch":"aiming","yield_to":["nothing"]}"#), &clips);
+    assert!(refused.is_err_and(|e| e.contains("nothing")), "a look that yields to an unknown layer is refused by name");
+    let anchored = AIM.replace(r#""anchor":"chest""#, r#""anchor":"chest","anchor_yield":["crouch"]"#);
+    let refused = AnimatorDef::parse(&doc(&anchored, ""), &clips);
+    assert!(refused.is_err_and(|e| e.contains("crouch")), "an anchor that yields to a stance the animator does not have is refused by name");
+}
+
+#[test]
 fn an_off_hand_ik_gives_way_to_a_reload_layer() {
     let body = Body::new();
     let reload = r#"{"name":"reload","mask":"upper_body","mode":"override","weight":"reloading","blend_in":0.1,"blend_out":0.1,"graph":{"states":[{"name":"reload","clip":"reload"}]}}"#;

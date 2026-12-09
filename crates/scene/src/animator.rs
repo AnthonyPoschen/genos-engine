@@ -70,6 +70,10 @@ pub struct LayerDef {
     /// whatever the pelvis and spine of the base do (a diagonal walk turns the
     /// pelvis 25 degrees). It fades out while a turn in place plays.
     pub anchor: Option<String>,
+    /// Stances the anchor gives way to: its share times (1 - each one's
+    /// weight). A carry's chest then follows a crouch's lean, under the
+    /// crouched spine, in place of staying upright over the bent legs.
+    pub anchor_yield: Vec<String>,
     /// Start the layer's graph over each time its weight leaves zero.
     pub restart: bool,
     pub graph: AnimGraph,
@@ -181,6 +185,10 @@ pub struct LookDef {
     pub yaw: usize,
     pub pitch: usize,
     pub weight: Weight,
+    /// Layers the look gives way to: its weight times (1 - each one's
+    /// weight). An aim layer holds the head on the stock (the cheek weld), and
+    /// its aim offset already turns the head with the rifle.
+    pub yield_to: Vec<String>,
 }
 
 /// A clip's named curve: the clip's index in the pose source, the name, and `(time, value)` keys.
@@ -253,7 +261,8 @@ fn look_from(value: &Value, params: &[String]) -> Result<LookDef, String> {
         let limit = finite(b.get("limit"), 45.0, "limit")?.max(0.0);
         bones.push((bone, share, limit));
     }
-    Ok(LookDef { bones, yaw: param("yaw")?, pitch: param("pitch")?, weight: weight_from(value.get("weight"), params, "look")? })
+    let yield_to = value.get("yield_to").and_then(Value::as_array).map_or(&[][..], |l| l).iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| "yield_to is a list of layer names".to_owned())).collect::<Result<Vec<_>, _>>()?;
+    Ok(LookDef { bones, yaw: param("yaw")?, pitch: param("pitch")?, weight: weight_from(value.get("weight"), params, "look")?, yield_to })
 }
 
 fn finite(value: Option<&Value>, default: f32, what: &str) -> Result<f32, String> {
@@ -326,6 +335,7 @@ impl AnimatorDef {
                 blend_out: finite(l.get("blend_out"), 0.0, "blend_out")?.max(0.0),
                 ease: ease_from(l.get("ease"), &format!("layer {name}"))?,
                 anchor: l.get("anchor").and_then(Value::as_str).map(str::to_owned),
+                anchor_yield: l.get("anchor_yield").and_then(Value::as_array).map_or(&[][..], |a| a).iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| format!("layer {name}: anchor_yield is a list of stance names"))).collect::<Result<Vec<_>, _>>()?,
                 restart: l.get("restart").and_then(Value::as_bool).unwrap_or(false),
                 graph,
                 aim,
@@ -359,6 +369,15 @@ impl AnimatorDef {
             }
         };
         let look = doc.get("look").filter(|v| !v.is_null()).map(|l| look_from(l, &params).map_err(|e| format!("look: {e}"))).transpose()?;
+        if let Some(name) = look.as_ref().and_then(|l| l.yield_to.iter().find(|n| !layers.iter().any(|l: &LayerDef| &l.name == *n))) {
+            return Err(format!("look: yield_to names no layer {name}"));
+        }
+        let stance_names: Vec<&str> = directional.as_ref().map_or(Vec::new(), |d| d.stances.iter().map(|s| s.name.as_str()).collect());
+        for layer in &layers {
+            if let Some(name) = layer.anchor_yield.iter().find(|n| !stance_names.contains(&n.as_str())) {
+                return Err(format!("layer {}: anchor_yield names no stance {name}", layer.name));
+            }
+        }
         let turn = doc.get("turn").filter(|v| !v.is_null()).map(|t| turn_from(t, &params, clips).map_err(|e| format!("turn: {e}"))).transpose()?;
         Ok(AnimatorDef { params, defaults, ranges, base, directional, turn, layers, ik, feet, look })
     }
@@ -622,7 +641,9 @@ impl Animator {
             let layer = [LayerSample { mode: def.mode, weight: run.weight, mask: &run.mask, pose: &run.pose }];
             let _ = apply_layers(&mut self.pose, &layer);
             if let (Some(slot), Some(skeleton)) = (run.anchor, &self.skeleton) {
-                hold_anchor(skeleton, &mut self.pose, &run.pose, slot, run.weight * (1.0 - self.turn_weight), &mut self.world);
+                let stances = self.def.directional.as_ref().map_or(&[][..], |d| &d.stances[..]);
+                let given: f32 = def.anchor_yield.iter().filter_map(|n| stances.iter().position(|s| &s.name == n)).map(|i| 1.0 - self.stance_weight.get(i).copied().unwrap_or(0.0)).product();
+                hold_anchor(skeleton, &mut self.pose, &run.pose, slot, run.weight * (1.0 - self.turn_weight) * given, &mut self.world);
             }
         }
         self.look_at();
@@ -651,7 +672,8 @@ impl Animator {
                 crate::ik::world(skeleton, &self.pose, &mut self.world);
                 let Some((q, t)) = self.world.get(*bone).copied() else { continue };
                 let target = t + q.rotate(*offset);
-                self.ik_miss[index] = crate::ik::two_bone(skeleton, &mut self.pose, *chain, target, weight, &mut self.world);
+                // An arm's elbow passes down when the arm is nearly straight.
+                self.ik_miss[index] = crate::ik::two_bone_toward(skeleton, &mut self.pose, *chain, target, weight, genos_math::Vec3::new(0.0, -1.0, 0.0), &mut self.world);
             }
         }
     }
@@ -817,6 +839,8 @@ impl Animator {
             Weight::Fixed(w) => *w,
             Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
         };
+        let given: f32 = def.yield_to.iter().filter_map(|n| self.def.layers.iter().position(|l| &l.name == n)).map(|i| 1.0 - self.layers.get(i).map_or(0.0, |r| r.weight)).product();
+        let weight = weight * given;
         let (Some(&last), true) = (self.look.last(), weight > 0.0) else { return };
         let (yaw, pitch) = (self.params.get(def.yaw).copied().unwrap_or(0.0), self.params.get(def.pitch).copied().unwrap_or(0.0));
         let turn = crate::ik::mul(genos_math::Quat::from_axis_angle(genos_math::Vec3::new(0.0, 1.0, 0.0), yaw.to_radians()), genos_math::Quat::from_axis_angle(genos_math::Vec3::new(-1.0, 0.0, 0.0), pitch.to_radians()));
