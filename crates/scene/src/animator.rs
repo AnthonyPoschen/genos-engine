@@ -195,6 +195,24 @@ pub struct AnimatorDef {
     pub look: Option<LookDef>,
 }
 
+fn ik_from(item: &Value, params: &[String]) -> Result<IkDef, String> {
+    let name = item.get("name").and_then(Value::as_str).ok_or("an ik needs a name")?.to_owned();
+    let chain = item.get("chain").and_then(Value::as_array).filter(|c| c.len() == 3).ok_or_else(|| format!("ik {name}: chain is three bones, root to end"))?;
+    let bone = |i: usize| chain[i].as_str().map(str::to_owned).ok_or_else(|| format!("ik {name}: chain is three bone names"));
+    let weight = match item.get("weight") {
+        None => Weight::Fixed(1.0),
+        Some(v) if v.as_str().is_some() => {
+            let param = v.as_str().unwrap_or_default();
+            Weight::Param(params.iter().position(|p| p == param).ok_or_else(|| format!("ik {name}: unknown parameter {param}"))?)
+        }
+        Some(v) => Weight::Fixed(finite(Some(v), 1.0, "ik weight")?.clamp(0.0, 1.0)),
+    };
+    let target = item.get("target").and_then(Value::as_str).ok_or_else(|| format!("ik {name}: target names a socket"))?.to_owned();
+    let blend_in = finite(item.get("blend_in"), 0.0, "ik blend_in")?.max(0.0);
+    let blend_out = finite(item.get("blend_out"), 0.0, "ik blend_out")?.max(0.0);
+    Ok(IkDef { chain: [bone(0)?, bone(1)?, bone(2)?], target, weight, blend_in, blend_out, name })
+}
+
 fn weight_from(value: Option<&Value>, params: &[String], what: &str) -> Result<Weight, String> {
     match value {
         None => Ok(Weight::Fixed(1.0)),
@@ -295,24 +313,7 @@ impl AnimatorDef {
                 name,
             });
         }
-        let mut ik = Vec::new();
-        for item in doc.get("ik").and_then(Value::as_array).map_or(&[][..], |l| l) {
-            let name = item.get("name").and_then(Value::as_str).ok_or("an ik needs a name")?.to_owned();
-            let chain = item.get("chain").and_then(Value::as_array).filter(|c| c.len() == 3).ok_or_else(|| format!("ik {name}: chain is three bones, root to end"))?;
-            let bone = |i: usize| chain[i].as_str().map(str::to_owned).ok_or_else(|| format!("ik {name}: chain is three bone names"));
-            let weight = match item.get("weight") {
-                None => Weight::Fixed(1.0),
-                Some(v) if v.as_str().is_some() => {
-                    let param = v.as_str().unwrap_or_default();
-                    Weight::Param(params.iter().position(|p| p == param).ok_or_else(|| format!("ik {name}: unknown parameter {param}"))?)
-                }
-                Some(v) => Weight::Fixed(finite(Some(v), 1.0, "ik weight")?.clamp(0.0, 1.0)),
-            };
-            let target = item.get("target").and_then(Value::as_str).ok_or_else(|| format!("ik {name}: target names a socket"))?.to_owned();
-            let blend_in = finite(item.get("blend_in"), 0.0, "ik blend_in")?.max(0.0);
-            let blend_out = finite(item.get("blend_out"), 0.0, "ik blend_out")?.max(0.0);
-            ik.push(IkDef { chain: [bone(0)?, bone(1)?, bone(2)?], target, weight, blend_in, blend_out, name });
-        }
+        let ik = doc.get("ik").and_then(Value::as_array).map_or(&[][..], |l| l).iter().map(|item| ik_from(item, &params)).collect::<Result<Vec<_>, _>>()?;
         let feet = match doc.get("feet") {
             None | Some(Value::Null) => None,
             Some(f) => {
