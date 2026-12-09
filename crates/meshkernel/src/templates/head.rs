@@ -2,7 +2,7 @@
 //! facing `+Z`, centered on `X = 0`, 28-vertex circular neck ring at `Y = 0`).
 
 use std::collections::BTreeSet;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::PI;
 
 use crate::templates::{
     ensure_outward_winding, orient_single_island_uv, sync_groups_from_parts,
@@ -41,9 +41,52 @@ struct CageData {
     nose_rim: [V3; 4],
     nose_cav: [V3; 4],
     crown: [V3; 4],
-    /// The ear: centre (y, z), scale, lean (degrees), stand-off (m), and the
-    /// skull's side under it, `x = a + b (z - c)`.
-    ear: [f64; 8],
+    /// The ear (see `add_ear`).
+    ear: EarData,
+}
+
+/// The ear's cage, laid out by the design script from a traced side view of a
+/// real ear: the skull's side under it (`x = a + b (z - c)`), the 12-vertex
+/// attachment, the 24-vertex loops from the back of the ear over the rim to
+/// the concha, the 12-vertex concha floor and its centre, how free the ear
+/// stands at each of the 24 spokes, the loop that carries the rim's UV cut,
+/// and the spoke of the UV slit into the concha.
+struct EarData {
+    skull: [f64; 3],
+    attach: [V3; 12],
+    rings: Vec<[V3; 24]>,
+    floor: [V3; 12],
+    centre: V3,
+    free: [f64; 24],
+    rim_ring: usize,
+    slit: usize,
+}
+
+fn read_ear(v: &genos_json::Value) -> Result<EarData, String> {
+    let rings = v.get("ear_rings").and_then(genos_json::Value::as_array).ok_or("head cage: no ear_rings")?;
+    let rings = rings
+        .iter()
+        .map(|r| point_list::<24>(r.as_array().ok_or("head cage: an ear ring is not a list")?, "ear_rings"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let index = |key: &str| -> Result<usize, String> {
+        let n = v.get(key).and_then(genos_json::Value::as_f64).ok_or_else(|| format!("head cage: no {key}"))?;
+        let k = format!("{n:.0}").parse::<usize>().map_err(|e| format!("head cage: {key}: {e}"))?;
+        Ok(k)
+    };
+    let ear = EarData {
+        skull: read_numbers(v, "ear_skull")?,
+        attach: read_points(v, "ear_attach")?,
+        floor: read_points(v, "ear_floor")?,
+        centre: read_points::<1>(v, "ear_centre")?[0],
+        free: read_numbers(v, "ear_free")?,
+        rim_ring: index("ear_rim_ring")?,
+        slit: index("ear_slit")?,
+        rings,
+    };
+    if ear.rings.len() < 2 || ear.rim_ring >= ear.rings.len() || ear.slit >= 24 || !ear.slit.is_multiple_of(4) {
+        return Err("head cage: the ear's rings, rim ring or slit spoke are out of range".into());
+    }
+    Ok(ear)
 }
 
 fn point_list<const N: usize>(list: &[genos_json::Value], key: &str) -> Result<[V3; N], String> {
@@ -91,7 +134,7 @@ fn cage_data() -> Result<CageData, String> {
         nose_rim: read_points(&v, "nose_rim")?,
         nose_cav: read_points(&v, "nose_cav")?,
         crown: read_points(&v, "crown")?,
-        ear: read_numbers(&v, "ear")?,
+        ear: read_ear(&v)?,
     })
 }
 
@@ -411,15 +454,16 @@ fn add_nostril_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS], data: &CageDa
 /// The ear: a pinna that stands off the side of the head, built on the head
 /// grid's 6-vertex ear hole (character's left, +X; the mirror makes the right).
 ///
-/// Rings round the ear, 12 vertices each, from the hole outward: the root
-/// collar (A), the outer helix (B, the ear's outline: 6 cm tall, top at the
-/// brow line, bottom at the nose base, leaning back 15 degrees, its back edge
-/// 2 cm off the skull), the helix crest (C), the scapha groove, the antihelix
-/// ridge (D, with the tragus
-/// and antitragus bumps), the concha wall (E) and a concha floor below the
-/// skin. The hole's 6 edges join the 12-vertex collar with pentagons; the
+/// From the hole outward: two skin rings (12 vertices) and the ear's
+/// attachment (12), then the ear's own loops (24 vertices, one per spoke from
+/// the cavum to the outline): the back of the concha wall, the back of the
+/// scapha and the back of the helix; the helix edge, crest and inner lip; the
+/// scapha, antihelix and fossa loops; the concha rim and wall; then the
+/// concha floor (12) round a centre. The outer loops follow the helix, the
+/// middle ones the antihelix, the inner ones the concha (real ear topology,
+/// not rings round a funnel). The 12-to-24 steps are pentagons; the
 /// subdivision makes them quads.
-fn add_ear(cage: &mut QuadCage, grid: &[[u64; COLS]; ROWS], ear: &[f64; 8]) {
+fn add_ear(cage: &mut QuadCage, grid: &[[u64; COLS]; ROWS], ear: &EarData) {
     let root: [u64; 6] = [
         grid[6][5], // 0: lobe front
         grid[6][6], // 1: lobe back
@@ -428,174 +472,72 @@ fn add_ear(cage: &mut QuadCage, grid: &[[u64; COLS]; ROWS], ear: &[f64; 8]) {
         grid[8][5], // 4: upper front
         grid[7][5], // 5: tragus front
     ];
-    let (ear_y, ear_z) = (ear[0], ear[1]);
-    let (ear_scale, tilt, standoff) = (ear[2], ear[3].to_radians(), ear[4]);
-    let skull = [ear[5], ear[6], ear[7]];
-    // The 12 ring directions: even 30 degree steps round the ear centre (u
-    // forward, v up), in the hole's own direction round, from its first vertex.
-    let root_angle: Vec<f64> = root
-        .iter()
-        .map(|v| {
-            let p = cage.mesh.model.vertices[v];
-            (p[1] - ear_y).atan2(p[2] - ear_z)
-        })
-        .collect();
-    let turn = (root_angle[1] - root_angle[0] + PI).rem_euclid(TAU) - PI;
-    let step = if turn < 0.0 { -TAU / 12.0 } else { TAU / 12.0 };
-    let mut angles = [0.0f64; 12];
-    let mut next_angle = root_angle[0];
-    for angle in &mut angles {
-        *angle = next_angle;
-        next_angle += step;
-    }
+    let skull = ear.skull;
     let head_x = |z: f64| skull[0] + skull[1] * (z - skull[2]);
-    // Lean back: the top goes behind the root.
-    let place = |u: f64, v: f64, lift: f64| -> V3 {
-        let (u, v) = (u * tilt.cos() - v * tilt.sin(), u * tilt.sin() + v * tilt.cos());
-        let z = ear_z + u;
-        [head_x(z) + lift, ear_y + v, z]
-    };
-    // Helix rim strength round the ear: it rolls over the top and down the
-    // back (from the crus at the front top to above the lobe) and is not there
-    // at the attached front or on the lobe.
-    let rim = |phi: f64| {
-        let deg = phi.to_degrees().rem_euclid(360.0);
-        let rise = ((deg - 55.0) / 30.0).clamp(0.0, 1.0);
-        let fall = ((235.0 - deg) / 25.0).clamp(0.0, 1.0);
-        rise.min(fall)
-    };
-    // Stand-off of the outline: 2 mm on the attached front, 1.8 cm at the back,
-    // 6 mm on the lobe.
-    let stand = |phi: f64| {
-        let back = (1.0 - phi.cos()) * 0.5;
-        let lobe = (-phi.sin()).max(0.0) * (1.0 - back);
-        0.002 + standoff * back.powf(1.6) + 0.004 * lobe
-    };
-    let bump = |phi: f64, centre_deg: f64, width_deg: f64| {
-        let off = (phi.to_degrees() - centre_deg + 180.0).rem_euclid(360.0) - 180.0;
-        (-(off / width_deg).powi(2)).exp()
-    };
-    let ring = |cage: &mut QuadCage, at: &dyn Fn(f64) -> V3| -> [u64; 12] {
-        let mut out = [0u64; 12];
-        for k in 0..12 {
-            out[k] = cage.vert(at(angles[k]));
-        }
-        out
-    };
-    // The attachment: a thin strip along the front edge, the full height of
-    // the ear, so the front is joined to the head and the back flap stands off.
-    let attach = ring(cage, &|phi| {
-        // on the front the attachment is the ear's edge (nothing hangs over
-        // it); toward the back it moves in, under the standing flap
-        let (u, v) = ear_outline(phi, ear_scale);
-        let back = (1.0 - phi.cos()) * 0.5;
-        place(u * (1.0 - back) + 0.004 * back, 0.72 * v, 0.002 + 0.002 * back)
-    });
-    let (mid, fillet) = ear_skin_rings(cage, &root, &attach, &head_x);
-    let outline_at = |phi: f64, scale: f64, lift: f64| {
-        let (u, v) = ear_outline(phi, ear_scale);
-        place(scale * u, scale * v, lift)
-    };
-    let helix = ring(cage, &|phi| outline_at(phi, 0.97 * rim(phi) + 0.95 * (1.0 - rim(phi)), stand(phi) - 0.002 * rim(phi) + 0.0005 * (1.0 - rim(phi))));
-    // the helix lip, rounded over three rows (one row turned the rim past 100 degrees)
-    let lip = ring(cage, &|phi| outline_at(phi, 1.0 - 0.08 * (1.0 - rim(phi)), stand(phi) + 0.002 * rim(phi) + 0.0008 * (1.0 - rim(phi))));
-    let crest = ring(cage, &|phi| outline_at(phi, 0.90 - 0.06 * (1.0 - rim(phi)), stand(phi) + 0.004 * rim(phi) + 0.0015 * (1.0 - rim(phi))));
-    // the scapha: a groove inside the helix where the rim rolls, flat on the lobe
-    let scapha_lift = |phi: f64| stand(phi) * (0.8 + 0.2 * (1.0 - rim(phi))) + 0.001 + 0.0015 * (1.0 - rim(phi));
-    let scapha = ring(cage, &|phi| outline_at(phi, 0.82 - 0.06 * (1.0 - rim(phi)), scapha_lift(phi)));
-    // the antihelix: a ridge up the back and over the top (`ridge`), which
-    // forks at the top front (`fork`) into the superior crus (outer) and the
-    // inferior crus (inner) round the fossa triangularis; then the helix crus
-    // (front top), the tragus (front, over the canal) and the antitragus
-    // (back, over the lobe) on its inner ring
-    let ridge = |phi: f64| (((phi.to_degrees().rem_euclid(360.0) - 55.0) / 20.0).clamp(0.0, 1.0)).min(((285.0 - phi.to_degrees().rem_euclid(360.0)) / 30.0).clamp(0.0, 1.0));
-    let fork = |phi: f64| bump(phi, 88.0, 22.0);
-    let base = |phi: f64| 0.8 * stand(phi) + 0.001;
-    let superior = ring(cage, &|phi| outline_at(phi, 0.72 - 0.06 * (1.0 - rim(phi)), (base(phi) + 0.005 * ridge(phi)).max(scapha_lift(phi) + 0.0005)));
-    let fossa = ring(cage, &|phi| outline_at(phi, 0.61 - 0.05 * (1.0 - rim(phi)), base(phi) + 0.005 * ridge(phi) * (1.0 - fork(phi)) - 0.002 * fork(phi)));
-    let antihelix = ring(cage, &|phi| {
-        let crus = 0.003 * bump(phi, 45.0, 18.0);
-        let tragus = 0.004 * bump(phi, -15.0, 22.0);
-        let antitragus = 0.003 * bump(phi, 250.0, 22.0);
-        let lift = (base(phi) + 0.005 * ridge(phi) + crus + tragus + antitragus).max(scapha_lift(phi) + 0.0005);
-        outline_at(phi, 0.50 - 0.05 * (1.0 - rim(phi)), lift)
-    });
-    // the concha: a deep bowl low and forward, behind the tragus
-    let concha = ring(cage, &|phi| {
-        let (s, c) = phi.sin_cos();
-        place(0.001 + 0.0050 * c, -0.006 + 0.0095 * s, 0.2 * stand(phi) + 0.0015 * bump(phi, -15.0, 30.0))
-    });
-    let floor = cage.vert(place(0.001, -0.006, -0.002));
-    let free_rim: Vec<u64> = (0..12).filter(|&k| rim(angles[k]) > 0.5).map(|k| lip[k]).collect(); // a UV cut along the free helix rim opens the ear like a book
+    let attach = ear.attach.map(|p| cage.vert(p));
+    let attach_free: [f64; 12] = std::array::from_fn(|i| ear.free[2 * i]);
+    let (mid, fillet) = ear_skin_rings(cage, &root, &attach, &attach_free, &head_x);
+    let rings: Vec<[u64; 24]> = ear.rings.iter().map(|r| r.map(|p| cage.vert(p))).collect();
+    let floor = ear.floor.map(|p| cage.vert(p));
+    let centre = cage.vert(ear.centre);
+    // a UV cut along the free helix edge opens the ear like a book, and a slit
+    // from the rim at the back down into the concha floor lets the cup flatten
+    let rim = &rings[ear.rim_ring];
+    let free_rim: Vec<u64> = (0..24).filter(|&k| ear.free[k] > 0.5).map(|k| rim[k]).collect();
     cage.tag_many("ear_rim_l", &free_rim);
-    // and a slit from the rim at the back down into the concha floor, so the
-    // cup flattens (the rim cut alone left the ear stretched 2 times)
-    let back_k = (0..12)
-        .min_by(|&i, &j| {
-            let off = |k: usize| ((angles[k].to_degrees() - 200.0 + 180.0).rem_euclid(360.0) - 180.0).abs();
-            off(i).total_cmp(&off(j))
-        })
-        .unwrap_or(0);
-    cage.tag_many("ear_slit_l", &[lip[back_k], crest[back_k], scapha[back_k], superior[back_k], fossa[back_k], antihelix[back_k], concha[back_k], floor]);
-    let all: Vec<u64> = attach.iter().chain(&helix).chain(&lip).chain(&crest).chain(&scapha).chain(&superior).chain(&fossa).chain(&antihelix).chain(&concha).copied().chain([floor]).collect();
+    let mut slit: Vec<u64> = rings[ear.rim_ring..].iter().map(|r| r[ear.slit]).collect();
+    slit.extend([floor[ear.slit / 2], centre]);
+    cage.tag_many("ear_slit_l", &slit);
+    // the ear part: the free ear and its rim; on the attached front the loops
+    // behind the rim lie on the cheek and stay skin
+    let rim_ring = ear.rim_ring;
+    let mut all: Vec<u64> = (0..12).filter(|&i| ear.free[2 * i] > 0.0).map(|i| attach[i]).collect();
+    for (j, ring) in rings.iter().enumerate() {
+        all.extend((0..24).filter(|&k| j >= rim_ring || ear.free[k] > 0.0).map(|k| ring[k]));
+    }
+    all.extend(floor);
+    all.push(centre);
     cage.tag_many("ear_l", &all);
-    ear_faces(cage, &root, &[&mid, &fillet, &attach, &helix, &lip, &crest, &scapha, &superior, &fossa, &antihelix, &concha], floor);
-}
-
-/// The ear's faces: pentagons from the 6-vertex hole to the first 12-ring
-/// (the subdivision makes them quads), quads ring to ring, and a fan of quads
-/// from the last ring to the floor vertex.
-fn ear_faces(cage: &mut QuadCage, root: &[u64; 6], rings: &[&[u64; 12]], floor: u64) {
-    let first = rings[0];
+    // skin: the hole to the first ring (pentagons), ring to ring
     for i in 0..6 {
         let j = (i + 1) % 6;
-        cage.mesh.push_face(vec![root[i], root[j], first[(2 * j) % 12], first[2 * i + 1], first[2 * i]]);
+        cage.mesh.push_face(vec![root[i], root[j], mid[(2 * j) % 12], mid[2 * i + 1], mid[2 * i]]);
     }
-    for pair in rings.windows(2) {
-        let (prev, next) = (pair[0], pair[1]);
+    for (prev, next) in [(&mid, &fillet), (&fillet, &attach)] {
         for k in 0..12 {
             let l = (k + 1) % 12;
             cage.quad(prev[k], prev[l], next[l], next[k]);
         }
     }
-    let last = rings[rings.len() - 1];
-    for i in 0..6 {
-        cage.quad(last[2 * i], last[2 * i + 1], last[(2 * i + 2) % 12], floor);
+    // the attachment (12) to the first ear loop (24), loop to loop, the last
+    // loop to the floor (12), the floor to its centre
+    for i in 0..12 {
+        let j = (i + 1) % 12;
+        cage.mesh.push_face(vec![attach[i], attach[j], rings[0][(2 * j) % 24], rings[0][2 * i + 1], rings[0][2 * i]]);
     }
-}
-
-/// The helix outline in the side view, (u forward, v up) in metres from the
-/// ear centre, for the direction `phi` (0 forward, 90 degrees up): broad and
-/// round at the top, widest above the middle, narrowing to the lobe, the front
-/// edge nearly straight where it joins the head. A question mark, not an oval.
-fn ear_outline(phi: f64, ear_scale: f64) -> (f64, f64) {
-    const TABLE: [(f64, f64, f64); 13] = [
-        (0.0, 0.013, 0.000),
-        (30.0, 0.013, 0.014),
-        (60.0, 0.008, 0.029),
-        (90.0, -0.003, 0.035),
-        (120.0, -0.017, 0.031),
-        (150.0, -0.024, 0.020),
-        (180.0, -0.022, 0.005),
-        (210.0, -0.013, -0.012),
-        (240.0, -0.008, -0.020),
-        (270.0, -0.0015, -0.026),
-        (300.0, 0.0055, -0.022),
-        (330.0, 0.012, -0.012),
-        (360.0, 0.013, 0.000),
-    ];
-    let deg = phi.to_degrees().rem_euclid(360.0);
-    let k = TABLE.iter().position(|t| t.0 > deg).unwrap_or(12).max(1);
-    let (a, b) = (TABLE[k - 1], TABLE[k]);
-    let t = (deg - a.0) / (b.0 - a.0);
-    (ear_scale * (a.1 + (b.1 - a.1) * t), ear_scale * (a.2 + (b.2 - a.2) * t))
+    for pair in rings.windows(2) {
+        for k in 0..24 {
+            let l = (k + 1) % 24;
+            cage.quad(pair[0][k], pair[0][l], pair[1][l], pair[1][k]);
+        }
+    }
+    let last = &rings[rings.len() - 1];
+    for i in 0..12 {
+        let j = (i + 1) % 12;
+        cage.mesh.push_face(vec![last[2 * i], last[2 * i + 1], last[(2 * i + 2) % 24], floor[j], floor[i]]);
+    }
+    for i in 0..6 {
+        cage.quad(floor[2 * i], floor[2 * i + 1], floor[(2 * i + 2) % 12], centre);
+    }
 }
 
 /// The skin between the ear hole and the ear's attachment: a ring most of the
 /// way to the attachment (so the hole's corners do not pull the skin into
 /// creases), and a fillet ring in the groove behind the ear (the skin turns up
-/// into the back of the ear over two rows, not one).
-fn ear_skin_rings(cage: &mut QuadCage, root: &[u64; 6], attach: &[u64; 12], head_x: &dyn Fn(f64) -> f64) -> ([u64; 12], [u64; 12]) {
+/// into the back of the ear over two rows, not one). In front of the attached
+/// edge (`free` 0) the fillet lies flat: a raised fillet there stood up as a
+/// fin along the ear's front edge.
+fn ear_skin_rings(cage: &mut QuadCage, root: &[u64; 6], attach: &[u64; 12], free: &[f64; 12], head_x: &dyn Fn(f64) -> f64) -> ([u64; 12], [u64; 12]) {
     let mut mid = [0u64; 12];
     for k in 0..12 {
         let i = k / 2;
@@ -611,7 +553,12 @@ fn ear_skin_rings(cage: &mut QuadCage, root: &[u64; 6], attach: &[u64; 12], head
         // ear, and a ring pulled forward kinked the back of the head into a band
         let toward_hole = 0.35;
         let (y, z) = (toward_hole * hole[1] + (1.0 - toward_hole) * pa[1], toward_hole * hole[2] + (1.0 - toward_hole) * pa[2]);
-        mid[k] = cage.vert([head_x(z) + 0.001, y, z]);
+        // behind the free ear the ring lies 1 mm off the skull; in front of the
+        // attached edge it runs straight from the hole to the attachment (the
+        // skull line sat 2 mm over the cheek there and folded the skin)
+        let straight = toward_hole * hole[0] + (1.0 - toward_hole) * pa[0];
+        let f = free[k];
+        mid[k] = cage.vert([f * (head_x(z) + 0.001) + (1.0 - f) * straight, y, z]);
     }
     cage.tag_many("ear_root_l", &mid);
     let mut fillet = [0u64; 12];
@@ -619,7 +566,8 @@ fn ear_skin_rings(cage: &mut QuadCage, root: &[u64; 6], attach: &[u64; 12], head
         let pm = cage.mesh.model.vertices[&mid[k]];
         let pa = cage.mesh.model.vertices[&attach[k]];
         let (y, z) = (0.4 * pm[1] + 0.6 * pa[1], 0.4 * pm[2] + 0.6 * pa[2]);
-        fillet[k] = cage.vert([head_x(z) + 0.0030, y, z]);
+        let f = free[k];
+        fillet[k] = cage.vert([f * (head_x(z) + 0.0011) + (1.0 - f) * (0.4 * pm[0] + 0.6 * pa[0]), y, z]);
     }
     (mid, fillet)
 }

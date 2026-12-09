@@ -109,21 +109,24 @@ def eye_rings():
             z = 0.0775   # the medial canthus, by the caruncle
         margin.append([x, y, z])
 
-    def out(p, d_xy, lift):
-        # away from the opening's centre in x-y by d_xy, and lifted off the ball
+    def out(p, d_xy, lift, drop=0.004):
+        # away from the opening's centre in x-y by d_xy, and lifted off the ball; at
+        # most `drop` behind the margin (past the ball's edge it falls to the rim)
         dx, dy = p[0] - cx, p[1] - cy
         n = math.hypot(dx, dy) or 1.0
         x, y = p[0] + d_xy * dx / n, p[1] + d_xy * dy / n
-        return [x, y, max(on_ball(x, y, lift), p[2] - 0.004)]
+        return [x, y, max(on_ball(x, y, lift), p[2] - drop)]
 
-    front = [out(p, 0.0008, 0.0027 if k in (3, 4, 5, 6, 7) else 0.0020) for k, p in enumerate(margin)]
+    front = [out(p, 0.0008, 0.0027 if k in (3, 4, 5, 6, 7) else 0.0024) for k, p in enumerate(margin)]
     # the lid fold: the upper lid over the ball (4 mm above the margin), the lower lid (3 mm below)
     fold = []
     for k, p in enumerate(margin):
         up = k in (4, 5, 6)
         down = k in (0, 1, 2)
         d = 0.0042 if up else (0.0032 if down else 0.0030)
-        fold.append(out(p, d, 0.0036 if up else 0.0012))
+        # the lower lid keeps off the ball at its inner corner too (a 4 mm drop there
+        # took the subdivided lid 0.8 mm into the eyeball)
+        fold.append(out(p, d, 0.0036 if up else 0.0024, 0.004 if not down else 0.0015))
     # the canthi: the lid front sits just in front of the margin there too
     front[3][2] = margin[3][2] + 0.0008
     front[7] = [0.0148, 0.1326, margin[7][2] + 0.0008]
@@ -175,8 +178,309 @@ MOUTH_M = [[0.0, 0.0640, 0.0945], [0.0120, 0.0640, 0.0905]]
 NOSE_RIM = [[0.0030, 0.0840, 0.1095], [0.0145, 0.0895, 0.0915], [0.0158, 0.0930, 0.1010], [0.0040, 0.0885, 0.1175]]
 NOSE_CAV = [[0.0060, 0.0925, 0.1060], [0.0112, 0.0940, 0.0945], [0.0118, 0.0958, 0.1005], [0.0062, 0.0962, 0.1050]]
 
-# ---- the ear: centre (y, z), outline scale, lean (deg), back stand-off, skull side x = a + b (z - c)
-EAR = [0.122, -0.029, 1.12, 11.0, 0.019, 0.0745, 0.08, -0.03]
+# ---- the ear ---------------------------------------------------------------------
+# The ear is built from the traced side view of a real ear (assets/source/head/
+# ear_lateral.csv: the outline, the concha rim, the antihelix and crura crest lines, the
+# helix crus, and Gray's fig. 904 landmarks), scaled to the ANSUR II ear length and leaned
+# back. It is laid out in the ear's own upright frame (U forward, V up, millimetres; lift =
+# millimetres off the skull's side) and then placed on the head.
+#
+# Topology (the cage; one subdivision makes the template): 24 spokes run from the cavum
+# out to the outline. Loops cross them: on the back of the ear the attachment (12, on the
+# skull behind the concha), the back of the concha wall (B1), the back of the scapha (B2)
+# and the back of the helix (H0); round the rim the helix edge (H1), crest (H2) and inner
+# lip (H3); on the front five loops over the scapha, antihelix and fossa (O1-O5), the
+# concha rim (C0), three loops down the concha wall (C1-C3), the floor (12) and its centre.
+# The outer loops follow the helix, the middle ones the antihelix, the inner ones the
+# concha. The relief (helix crus, crura, tragus, antitragus) is set per vertex.
+EAR_LENGTH = 65.5          # mm, ANSUR II 64.4 +-4.5
+EAR_LEAN = 15.0            # degrees, the top behind the bottom
+EAR_WIDEN = 1.07           # the traced ear is narrow (breadth 0.50 of its length); ANSUR II 0.56
+TRAGUS_AT = (0.1165, -0.0150)   # (y, z) of the tragus crest, in front of the tragion
+SKULL = (0.0745, 0.08, -0.03)   # the skull's side under the ear: x = a + b (z - c)
+N_SPOKES = 24
+HOLE_PULL = 0.3            # how far each attachment spoke turns toward its head-grid hole vertex
+# the rim's height off the skull (mm) and its strength (1: a rolled helix; 0: none),
+# by the outline point's direction round the ear centre (0 forward, 90 up, 180 back)
+RIM = [(0, 1.0, 0.0), (35, 2.0, 0.0), (60, 6.5, 0.5), (85, 12.5, 1.0), (130, 16.5, 1.0),
+       (175, 20.5, 1.0), (215, 19.5, 1.0), (240, 13.5, 0.4), (262, 10.0, 0.0), (285, 6.0, 0.0),
+       (315, 1.5, 0.0), (360, 1.0, 0.0)]
+# how free the ear stands at that direction (0: the attached front edge; 1: free)
+FREE = [(0, 0.0), (25, 0.0), (50, 0.5), (75, 1.0), (245, 1.0), (275, 0.5), (305, 0.0), (360, 0.0)]
+
+
+def _table(tab, deg, col):
+    deg %= 360.0
+    for (a0, *r0), (a1, *r1) in zip(tab, tab[1:]):
+        if a0 <= deg <= a1:
+            t = (deg - a0) / (a1 - a0)
+            return r0[col] + t * (r1[col] - r0[col])
+    return tab[0][1 + col]
+
+
+def _ear_reference():
+    import csv
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "assets", "source", "head", "ear_lateral.csv")
+    rows = [r for r in csv.reader(line for line in open(path) if not line.startswith("#"))][1:]
+    pt = lambda r: (float(r[2]), -float(r[3]))   # photo x forward, y down -> (forward, up)
+    out = {"outline": [], "concha": [], "marks": {}, "lines": {}}
+    for r in rows:
+        if r[0] in ("outline", "concha"):
+            out[r[0]].append(pt(r))
+        elif r[0] == "mark":
+            out["marks"][r[1]] = pt(r)
+        elif r[0] == "line":
+            out["lines"].setdefault(r[1], []).append(pt(r))
+    # the ear's frame: the outline's area centroid and long axis, its length scaled to EAR_LENGTH
+    import numpy as np
+    o = np.array(out["outline"])
+    xs = np.linspace(o[:, 0].min(), o[:, 0].max(), 120)
+    ys = np.linspace(o[:, 1].min(), o[:, 1].max(), 200)
+    from matplotlib.path import Path
+    g = np.stack(np.meshgrid(xs, ys), -1).reshape(-1, 2)
+    fill = g[Path(o).contains_points(g)]
+    c = fill.mean(0)
+    w, v = np.linalg.eigh(np.cov((fill - c).T))
+    up = v[:, np.argmax(w)]
+    up = up if up[1] > 0 else -up
+    fwd = np.array([up[1], -up[0]])
+    fwd = fwd if fwd[0] > 0 else -fwd
+    proj = lambda p: np.stack([(np.asarray(p) - c) @ fwd, (np.asarray(p) - c) @ up], -1)
+    length = np.ptp(proj(o)[:, 1])
+    k = EAR_LENGTH / length * np.array([EAR_WIDEN, 1.0])
+    return {
+        "outline": proj(o) * k,
+        "concha": proj(out["concha"]) * k,
+        "marks": {n: proj(p) * k for n, p in out["marks"].items()},
+        "lines": {n: proj(p) * k for n, p in out["lines"].items()},
+    }
+
+
+def _seg_dist(p, line):
+    import numpy as np
+    best = 1e9
+    for a, b in zip(line[:-1], line[1:]):
+        d = b - a
+        t = min(max(float(np.dot(p - a, d) / np.dot(d, d)), 0.0), 1.0)
+        best = min(best, float(np.linalg.norm(a + t * d - p)))
+    return best
+
+
+def _ray_poly(p0, d, poly):
+    """Smallest t > 0 with p0 + t d on the closed polygon."""
+    import numpy as np
+    best = None
+    for a, b in zip(poly, np.roll(poly, -1, 0)):
+        m = np.array([[d[0], a[0] - b[0]], [d[1], a[1] - b[1]]])
+        if abs(np.linalg.det(m)) < 1e-12:
+            continue
+        t, s = np.linalg.solve(m, a - p0)
+        if t > 1e-9 and -1e-9 <= s <= 1 + 1e-9 and (best is None or t < best):
+            best = t
+    return best
+
+
+def ear_cage():
+    import numpy as np
+    ref = _ear_reference()
+    outline, concha, marks, lines = ref["outline"], ref["concha"], ref["marks"], ref["lines"]
+    # the spokes' centre: between the middle of the concha and the canal's mouth (the pole
+    # sits deep in the cavum, under the crus, not on it)
+    p0 = 0.5 * (concha.mean(0) + marks["cavum"] + np.array([1.5, -1.0]))
+    rimline = lines["antihelix"]
+
+    # the spokes: 24 outline points, clockwise from the lobe front (the head grid's ear
+    # hole runs lobe front, lobe back, back, top back, top front, tragus), closer together
+    # round the top and the back where the crura and the scapha are
+    dense = []
+    for a, b in zip(outline, np.roll(outline, -1, 0)):
+        for t in np.linspace(0, 1, 40, endpoint=False):
+            dense.append(a + t * (b - a))
+    dense = np.array(dense)
+    ang = np.degrees(np.arctan2(dense[:, 1], dense[:, 0])) % 360
+    seg = np.linalg.norm(np.roll(dense, -1, 0) - dense, axis=1)
+    weight = np.array([1.35 if 55 <= x <= 215 else (0.8 if (x > 300 or x < 35) else 1.0) for x in ang])
+    # the outline was traced anticlockwise in (forward, up) from the top: turn it clockwise
+    dense, seg, weight, ang = dense[::-1], np.roll(seg[::-1], -1), weight[::-1], ang[::-1]
+    start = int(np.argmin([abs(((x - 300.0) + 180) % 360 - 180) for x in ang]))   # the lobe front
+    dense, seg, weight, ang = (np.roll(v, -start, 0) for v in (dense, seg, weight, ang))
+    cum = np.concatenate([[0], np.cumsum(seg * weight)])[:-1]
+    picks = [int(np.argmin(abs(cum - cum[-1] * k / N_SPOKES))) for k in range(N_SPOKES)]
+    # place: lean back, the tragus crest at TRAGUS_AT, lift off the skull's side
+    tl = math.radians(EAR_LEAN)
+    rot = lambda p: (p[0] * math.cos(tl) - p[1] * math.sin(tl), p[0] * math.sin(tl) + p[1] * math.cos(tl))
+    unrot = lambda q: np.array([q[0] * math.cos(tl) + q[1] * math.sin(tl), -q[0] * math.sin(tl) + q[1] * math.cos(tl)])
+    tu, tv = rot(marks["tragus"])
+    y0, z0 = TRAGUS_AT[0] - tv / 1000.0, TRAGUS_AT[1] - tu / 1000.0
+    # Each even spoke (an attachment vertex) points about where its head-grid hole vertex
+    # lies, so the skin rings between the hole and the ear do not twist: the direction is
+    # the mean of the hole vertex's direction and the arc-length pick's, round p0.
+    g = lambda r, c: GRID[r][c]
+    root = [g(6, 5), g(6, 6), g(7, 6), g(8, 6), g(8, 5), g(7, 5)]
+    hole = []
+    for i in range(12):
+        a_, b_ = root[i // 2], root[(i // 2 + 1) % 6]
+        h = a_ if i % 2 == 0 else [0.5 * (a_[n] + b_[n]) for n in range(3)]
+        hole.append(unrot(((h[2] - z0) * 1000.0, (h[1] - y0) * 1000.0)))
+    hole_lift = []
+    for i in range(12):
+        a_, b_ = root[i // 2], root[(i // 2 + 1) % 6]
+        h = a_ if i % 2 == 0 else [0.5 * (a_[n] + b_[n]) for n in range(3)]
+        hole_lift.append((h[0] - (SKULL[0] + SKULL[1] * (h[2] - SKULL[2]))) * 1000.0)
+    hole_dir = []
+    for k in range(N_SPOKES):
+        if k % 2 == 0:
+            hole_dir.append((hole[k // 2], hole_lift[k // 2]))
+        else:
+            i, j = k // 2, (k // 2 + 1) % 12
+            hole_dir.append((0.5 * (hole[i] + hole[j]), 0.5 * (hole_lift[i] + hole_lift[j])))
+    circ = lambda a_, b_, t: a_ + t * ((b_ - a_ + math.pi) % (2 * math.pi) - math.pi)
+    pick_ang = [math.atan2(*(dense[picks[2 * i]] - p0)[::-1]) for i in range(12)]
+    hole_ang = [math.atan2(*(hole[i] - p0)[::-1]) for i in range(12)]
+    even = [circ(pick_ang[i], hole_ang[i], HOLE_PULL) for i in range(12)]
+    angles = []
+    for i in range(12):
+        angles += [even[i], circ(even[i], even[(i + 1) % 12], 0.5)]
+    spokes = np.array([p0 + _ray_poly(p0, np.array([math.cos(t), math.sin(t)]), outline) * np.array([math.cos(t), math.sin(t)]) for t in angles])
+    deg = np.degrees(np.arctan2(spokes[:, 1], spokes[:, 0])) % 360
+
+    def outer_lift(p):
+        """The front surface outside the concha: helix-level base, less the scapha, plus ridges."""
+        a = math.degrees(math.atan2(p[1], p[0])) % 360
+        rim, strength = _table(RIM, a, 0), _table(RIM, a, 1)
+        h = rim - 3.5 * strength
+        g = lambda d, s: math.exp(-0.5 * (d / s) ** 2)
+        h += 3.0 * g(_seg_dist(p, rimline), 1.8)
+        h += 1.0 * g(_seg_dist(p, rimline[-3:]), 1.6)   # the superior crus stands clear of the fossa
+        h += 3.0 * g(_seg_dist(p, lines["inferior_crus"]), 1.6)
+        h += 3.0 * g(np.linalg.norm(p - marks["antitragus"]), 2.6)
+        h += 5.0 * g(np.linalg.norm(p - marks["tragus"]), 2.3)
+        h -= 2.5 * g(np.linalg.norm(p - marks["incisura_anterior"]), 2.5)   # between tragus and crus root
+        h -= 2.0 * g(np.linalg.norm(p - marks["intertragic_notch"]), 2.0)
+        h -= 2.5 * g(np.linalg.norm(p - marks["fossa"]), 3.0)
+        h += 2.5 * g(np.linalg.norm(p - marks["lobe"]), 6.0)   # the lobe: a soft pillow
+        return h
+
+    def floor_lift(p):
+        """The concha floor: the cavum deep, the cymba (above the helix crus) shallower."""
+        crus = lines["helix_crus"]
+        v_crus = np.interp(p[0], crus[::-1, 0], crus[::-1, 1])
+        t = 1.0 / (1.0 + math.exp(-(p[1] - v_crus) / 1.5))
+        # deepest at the canal's mouth behind the tragus; shallower toward the incisura
+        canal = marks["cavum"] + np.array([1.5, -2.8])
+        deep = math.exp(-0.5 * (np.linalg.norm(p - canal) / 4.5) ** 2)
+        mouth = math.exp(-0.5 * (np.linalg.norm(p - canal) / 2.2) ** 2)   # the canal's mouth
+        return (1.5 - 3.0 * deep - 6.0 * mouth) * (1 - t) + 3.5 * t
+
+    def crus_lift(p, h):
+        d = _seg_dist(p, lines["helix_crus"])
+        end = lines["helix_crus"][-1]
+        fade = min(1.0, max(0.0, (p[0] - end[0]) / 3.0 + 0.6))
+        g = math.exp(-0.5 * (d / 1.7) ** 2) * fade
+        # the crus rises out of the helix root: low at the ear's front edge
+        root = lines["helix_crus"][0]
+        crest = 3.0 + 5.5 * min(1.0, max(0.0, (root[0] - p[0]) / 4.0))
+        return h + (crest - h) * g if h < crest else h
+
+    from matplotlib.path import Path
+    concha_path = Path(concha)
+    closed = np.vstack([concha, concha[:1]])
+
+    def lift(p):
+        """The front surface: the outer relief, sinking into the concha bowl inside its rim."""
+        h = outer_lift(p)
+        if concha_path.contains_point(p):
+            dc = _seg_dist(p, closed)
+            wall = math.exp(-0.5 * (dc / 1.8) ** 2)
+            h = floor_lift(p) + (h - floor_lift(p)) * wall
+        return crus_lift(p, h)
+
+    rings = {n: [] for n in ("attach", "B1", "B2", "H0", "H1", "H2", "H3", "O1", "O2", "O3", "O4", "O5", "C0", "C1", "C2", "C3", "F")}
+    inner = ("O1", "O2", "O3", "O4", "O5", "C0", "C1", "C2", "C3")
+    free = []
+    for k in range(N_SPOKES):
+        o = spokes[k]
+        d = o - p0
+        L = float(np.linalg.norm(d))
+        u = d / L
+        tc = _ray_poly(p0, u, concha) or 0.7 * L     # the concha rim on this spoke (mm from p0)
+        tc = min(tc, L - 3.0)
+        a = deg[k]
+        w = _table(FREE, a, 0)
+        free.append(w)
+        rim, strength = _table(RIM, a, 0), _table(RIM, a, 1)
+        at = lambda t: p0 + u * t
+        P = lambda t, h: (float(at(t)[0]), float(at(t)[1]), float(h))
+        mix = lambda f, a_, b_: a_ + (b_ - a_) * f
+        h0 = mix(w, 0.7, rim - 1.2 * strength - 0.8 * (1 - strength) - (3.0 + 0.6 * (1 - strength)) + 0.6)
+        # the rim: edge, crest and inner lip; then loops evenly spaced down to the floor
+        h1 = max(rim - 1.2 * strength - 1.5 * (1 - strength), h0 + 0.4, 1.6 if (a > 290 or a < 25) else 0.0)
+        h2 = rim + 1.5 * strength - 0.6 * (1 - strength)
+        h3 = rim - 0.8 * strength - 0.2 * (1 - strength)
+        # on the attached front the ear's edge is a ramp of the back loops just inside
+        # the outline (loops on the cheek in front of the ear folded the skin there)
+        wp = w   # the back loops leave the edge only where the ear stands free
+        ls = L - 1.8 * (1 - wp)
+        t2 = ls - min(1.2, 0.08 * L)
+        t3 = ls - min(2.4 + 0.3 * strength, 0.16 * L)
+        edge = lambda f: (at(L - 1.4 * f), 0.5 + (h1 - 0.5) * f)
+        tf = 0.1 * L
+        front = [(ls, h1), (t2, max(h2, lift(at(t2))) if strength < 0.5 else h2), (t3, max(h3, lift(at(t3))) if strength < 0.5 else h3)]
+        for i in range(len(inner)):
+            t = t3 + (tf - t3) * (i + 1) / (len(inner) + 1)
+            front.append((t, lift(at(t))))
+        if w < 0.6:
+            # on the attached front no cliff off the cheek: each loop rises or falls at
+            # most 1.4 times its distance from the last (a cliff there folded the faces)
+            for j in range(1, len(front)):
+                (ta_, ha_), (tb_, hb_) = front[j - 1], front[j]
+                step = 1.4 * abs(ta_ - tb_)
+                front[j] = (tb_, min(max(hb_, ha_ - step), ha_ + step))
+        for n, (t, h) in zip(("H1", "H2", "H3") + inner, front):
+            rings[n].append(P(t, h))
+        c0 = outer_lift(at(tc))
+        # the back: the concha's back wall (B1) rises near square off the skull, then the
+        # scapha and helix (B2, H0) lean back; on the attached front they stack at the edge
+        # every back loop keeps at least 2 mm under the front surface above it (the
+        # cartilage sheet; a back loop over its front folded the helix root into a spike)
+        front_at = lambda t: lift(at(t)) if t < t3 else max(h2, h3)
+        under = lambda t, h, gap_: min(h, front_at(t) - gap_) if t < L else h
+        def back(f_edge, t_free, h_free):
+            q, hc = edge(f_edge)
+            pf = at(t_free)
+            x_, y_, h_ = q[0] + (pf[0] - q[0]) * wp, q[1] + (pf[1] - q[1]) * wp, hc + (h_free - hc) * wp
+            t_ = float(np.dot(np.array([x_, y_]) - p0, u))
+            if t_ < L - 0.3:   # under the ear: keep 1.2 mm under its front surface
+                h_ = min(h_, front_at(t_) - 1.2)
+            return (float(x_), float(y_), float(h_))
+        if k % 2 == 0:
+            rings["F"].append(P(tf, lift(at(tf))))
+            # the attachment: on the free ear, on the skull behind the concha wall; on the
+            # front, at the outline (the ear's front edge meets the cheek)
+            rings["attach"].append(back(0.0, tc - 1.5, 0.8))
+        rings["B1"].append(back(1.0 / 3.0, tc + 1.5, max(under(tc + 1.5, c0 - 3.0, 2.0), 0.55)))
+        rings["B2"].append(back(2.0 / 3.0, 0.5 * (tc + L), max(under(0.5 * (tc + L), outer_lift(at(0.5 * (tc + L))) - 2.5, 2.5), 0.6)))
+        rings["H0"].append(back(1.0, L - 0.5, max(under(L - 0.5, h0, 2.0), 0.7)))
+
+
+    def place(p):
+        u, v = rot(p)
+        z = z0 + u / 1000.0
+        return [round(SKULL[0] + SKULL[1] * (z - SKULL[2]) + p[2] / 1000.0, 5), round(y0 + v / 1000.0, 5), round(z, 5)]
+
+    order = ("B1", "B2", "H0", "H1", "H2", "H3", "O1", "O2", "O3", "O4", "O5", "C0", "C1", "C2", "C3")
+    slit = min(range(0, N_SPOKES, 4), key=lambda k: abs(((deg[k] - 195.0) + 180) % 360 - 180))
+    return {
+        "ear_skull": list(SKULL),
+        "ear_attach": [place(p) for p in rings["attach"]],
+        "ear_rings": [[place(p) for p in rings[n]] for n in order],
+        "ear_floor": [place(p) for p in rings["F"]],
+        "ear_centre": [place((p0[0], p0[1], lift(p0) - 0.3))],
+        "ear_free": [round(w, 3) for w in free],
+        "ear_rim_ring": order.index("H1"),
+        "ear_slit": slit,
+    }
 
 
 def main():
@@ -200,7 +504,7 @@ def main():
         "nose_rim": [r(p) for p in NOSE_RIM],
         "nose_cav": [r(p) for p in NOSE_CAV],
         "crown": [r(p) for p in CROWN],
-        "ear": EAR,
+        **ear_cage(),
     }
     with open(sys.argv[1], "w") as f:
         json.dump(cage, f, indent=1)
