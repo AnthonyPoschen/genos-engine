@@ -22,6 +22,7 @@ const SOURCE: MeshSource = MeshSource {
     checkpoint: genos_scene_program::mesh_view_checkpoint,
     anim: genos_scene_program::mesh_view_anim,
     wear: genos_scene_program::mesh_view_wear,
+    weapon: genos_scene_program::mesh_view_weapon,
 };
 
 fn viewer(editor: &Editor) -> Value {
