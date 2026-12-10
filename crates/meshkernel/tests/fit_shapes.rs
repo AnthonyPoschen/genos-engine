@@ -104,3 +104,35 @@ fn a_vest_fitted_with_the_shell_off_comes_down_to_the_body_within_the_gap() {
     assert_eq!(saved.shape_weights(&bare).get("vest_fit_bare"), Some(&1.0), "the none effects save");
 }
 
+#[test]
+fn cloth_that_the_vest_itself_hides_is_still_under_the_vest() {
+    let mut mesh = kit();
+    let front: Vec<u64> = mesh.part_vertices("shell", false).unwrap_or_default().into_iter().filter(|v| mesh.model.vertices[v][2] > 0.0).collect();
+    assert!(mesh.add_part("shell_under_vest", Some("shell"), &front, &[]).is_ok());
+    ok(&mut mesh, r#"{"command":"set_option_effects","slot":"vest","option":"vest","hides":["shell_under_vest"]}"#);
+    let fit = ok(&mut mesh, r#"{"command":"fit_to_layer","parts":["vest"],"under":["shell","body"],"option":{"slot":"top","option":"shell"},"gap":0.003,"rigid":["pouch"]}"#);
+    assert!(num(&fit, &["max_offset"]) < 0.01, "the vest stays on the shell it hides, not on the body under it: {fit:?}");
+    let contact = ok(&mut mesh, r#"{"command":"contact_check","parts":["vest"],"except":["pouch"],"under":["shell","body"],"reach":0.1}"#);
+    let c = &contact.get("parts").and_then(Value::as_array).map_or_else(Vec::new, <[Value]>::to_vec)[0];
+    assert!(num(c, &["inside"]) == 0.0 && num(c, &["max_gap"]) <= 0.0045, "the contact check measures the vest on the hidden shell: {c:?}");
+}
+
+#[test]
+fn a_pouch_on_a_rigid_plate_panel_moves_with_the_panel() {
+    let mut mesh = kit();
+    // The vest's front cap is a rigid plate panel; the pouch sits on it, with no soft vest within reach.
+    let panel: Vec<u64> = mesh.part_vertices("vest", false).unwrap_or_default().into_iter().filter(|v| mesh.model.vertices[v][2] > 0.12).collect();
+    assert!(mesh.add_part("panel", Some("vest"), &panel, &[]).is_ok());
+    let fit = ok(&mut mesh, r#"{"command":"fit_to_layer","parts":["vest"],"under":["shell","body"],"option":{"slot":"top","option":"none"},"gap":0.003,"attach":0.05,"rigid":["panel","pouch"]}"#);
+    assert!(num(&fit, &["rigid", "panel"]) > 0.0 && num(&fit, &["rigid", "pouch"]) > 0.0, "the pouch follows the panel placed before it: {fit:?}");
+    let bare: BTreeMap<String, String> = BTreeMap::from([("top".to_owned(), "none".to_owned())]);
+    let worn = mesh.worn_rest(&mesh.shape_weights(&bare)).into_owned();
+    let pouch: Vec<u64> = mesh.part_vertices("pouch", false).unwrap_or_default().into_iter().collect();
+    let gaps = |at: &BTreeMap<u64, [f64; 3]>| pouch.iter().flat_map(|a| panel.iter().step_by(7).map(move |b| (*a, *b))).map(|(a, b)| radius([at[&a][0] - at[&b][0], at[&a][1] - at[&b][1], at[&a][2] - at[&b][2]])).collect::<Vec<f64>>();
+    let (was, now) = (gaps(&mesh.model.vertices), gaps(&worn));
+    let worst = was.iter().zip(&now).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    assert!(worst < 1e-6, "pouch and panel move as one body: {worst}");
+    let shift = pouch.iter().map(|v| mesh.model.vertices[v][2] - worn[v][2]).sum::<f64>() / f64::from(u32::try_from(pouch.len()).unwrap_or(1));
+    assert!(shift > 0.02, "the pouch came in with the panel: {shift}");
+}
+

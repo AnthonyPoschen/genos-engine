@@ -86,6 +86,16 @@ pub enum EditorKey {
     Move,
     Rotate,
     Scale,
+    /// A printable character typed this frame (no Control held). Only a
+    /// focused text box reads it.
+    Char(char),
+    Backspace,
+    Enter,
+    /// Arrow presses, for a focused list. The held arrows also walk the camera.
+    Up,
+    Down,
+    Left,
+    Right,
 }
 
 /// One frame of pointer and keys, in window pixels.
@@ -416,6 +426,7 @@ impl Editor {
     /// Window size in pixels.
     pub fn set_viewport(&mut self, viewport: [f32; 2]) {
         self.viewport = viewport;
+        self.hold_assets_width();
     }
 
     /// The camera the renderer draws with.
@@ -518,6 +529,33 @@ impl Editor {
     }
 
     fn keys(&mut self, keys: &[EditorKey]) -> Result<(), String> {
+        // A focused Assets panel takes the typing keys and the letters' commands.
+        if self.assets.focused() {
+            self.assets_keys(keys)?;
+            for key in keys {
+                match key {
+                    EditorKey::Undo => self.run("undo")?,
+                    EditorKey::UndoAgent => self.run("undo_agent")?,
+                    EditorKey::Redo => self.run("redo")?,
+                    EditorKey::Duplicate => self.run("duplicate")?,
+                    EditorKey::Delete
+                    | EditorKey::Frame
+                    | EditorKey::SelectParent
+                    | EditorKey::Clear
+                    | EditorKey::Move
+                    | EditorKey::Rotate
+                    | EditorKey::Scale
+                    | EditorKey::Char(_)
+                    | EditorKey::Backspace
+                    | EditorKey::Enter
+                    | EditorKey::Up
+                    | EditorKey::Down
+                    | EditorKey::Left
+                    | EditorKey::Right => {}
+                }
+            }
+            return Ok(());
+        }
         for key in keys {
             match key {
                 EditorKey::Undo => self.run("undo")?,
@@ -531,6 +569,13 @@ impl Editor {
                 EditorKey::Move => self.live.gizmos.set_mode(Mode::Translate),
                 EditorKey::Rotate => self.live.gizmos.set_mode(Mode::Rotate),
                 EditorKey::Scale => self.live.gizmos.set_mode(Mode::Scale),
+                EditorKey::Char(_)
+                | EditorKey::Backspace
+                | EditorKey::Enter
+                | EditorKey::Up
+                | EditorKey::Down
+                | EditorKey::Left
+                | EditorKey::Right => {}
             }
         }
         Ok(())
@@ -619,6 +664,7 @@ impl Editor {
     }
 
     fn input_inner(&mut self, input: &EditorInput) -> Result<(), String> {
+        self.hold_assets_width();
         let placed = dock::layout(&self.root, view_rect(self.viewport));
         let leaf_of = |leaf: Leaf| placed.leaves.iter().find(|item| item.leaf == leaf).copied();
         let viewport = leaf_of(Leaf::Viewport);
@@ -640,7 +686,12 @@ impl Editor {
             return self.viewer_input(window, input, dx, dy, pressed).map(|_| ());
         }
         self.keys(&input.keys)?;
-        self.walk(input.walk, since_ms);
+        // The arrows walk the Assets tree while it has focus, not the camera.
+        let walk = if self.assets.focused() { [0.0; 3] } else { input.walk };
+        self.walk(walk, since_ms);
+        if let Some(leaf) = leaf_of(Leaf::Assets) {
+            self.assets.hover(leaf.content, x, y);
+        }
         if in_view && input.wheel != 0.0 {
             let camera = &mut self.live.camera;
             camera.distance = (camera.distance * 0.88_f32.powf(input.wheel)).clamp(0.5, 500.0);
@@ -689,6 +740,9 @@ impl Editor {
 
     fn press(&mut self, placed: &dock::Layout, x: f32, y: f32, toggle: bool) -> Result<(), String> {
         let leaf_of = |leaf: Leaf| placed.leaves.iter().find(|item| item.leaf == leaf).copied();
+        if !leaf_of(Leaf::Assets).is_some_and(|leaf| inside(leaf.content, x, y)) {
+            self.assets.blur();
+        }
         let viewport = leaf_of(Leaf::Viewport);
         if let Some(bar) = placed.splitters.iter().find(|bar| inside(bar.rect, x, y)) {
             self.live.drag = Drag::Splitter { id: bar.id };

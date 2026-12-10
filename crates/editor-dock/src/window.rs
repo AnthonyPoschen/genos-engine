@@ -42,6 +42,7 @@ struct Shot {
 }
 
 mod assets_pane;
+mod assets_tree;
 mod camera;
 mod lamps;
 mod live;
@@ -321,6 +322,7 @@ impl Editor {
                 "asset_count",
                 genos_json::int(i64::try_from(self.assets.asset_count()).unwrap_or(0)),
             ),
+            ("assets", self.assets.summary()),
             ("pick", pick_json(&self.last_pick)),
             (
                 "x_bits",
@@ -383,6 +385,13 @@ impl Editor {
                 self.select_asset_path(path)?;
             }
             "refresh_assets" => self.assets.refresh(),
+            "asset_tree" => {
+                let mut args = value.clone();
+                if let Value::Object(pairs) = &mut args {
+                    pairs.retain(|(key, _)| key != "do");
+                }
+                self.asset_tree_call(&args)?;
+            }
             "gizmo" => {
                 let mode = value
                     .get("mode")

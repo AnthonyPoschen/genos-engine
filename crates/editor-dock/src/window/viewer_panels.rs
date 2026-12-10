@@ -491,6 +491,20 @@ impl Editor {
         let now = std::time::Instant::now();
         let step = viewer.last_tick.map_or(0.0, |then| now.duration_since(then).as_secs_f32().min(LONGEST_STEP));
         viewer.last_tick = Some(now);
+        self.step_clip(step);
+    }
+
+    /// Move a playing clip on by `seconds` of simulated time: a scripted
+    /// frame step that does not depend on how fast frames paint. The next
+    /// painted frame counts real time from this call.
+    pub fn advance_viewer(&mut self, seconds: f32) {
+        let Some(viewer) = self.viewer.as_mut().filter(|viewer| viewer.playing) else { return };
+        viewer.last_tick = Some(std::time::Instant::now());
+        self.step_clip(seconds.max(0.0));
+    }
+
+    fn step_clip(&mut self, step: f32) {
+        let Some(viewer) = self.viewer.as_mut() else { return };
         let Some(clip) = viewer.clip.clone() else { return };
         let duration = viewer.snapshot.clips.iter().find(|c| c.name == clip).map_or(0.0, |c| c.duration);
         viewer.time = clip_time(&clip, duration, viewer.time + step);

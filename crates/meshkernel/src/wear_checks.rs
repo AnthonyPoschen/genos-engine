@@ -199,10 +199,19 @@ impl Mesh {
     }
 
     /// The faces the active options hide that are not under the parts of
-    /// the option that hides them at `positions`.
+    /// the option that hides them at `positions`. A face of those parts
+    /// that an outer option hides still covers: that face is judged against
+    /// its own option (skin under trousers under a belt is covered by the
+    /// trousers, and the trousers there by the belt). Faces of parts that no
+    /// active option wears are not judged.
     #[must_use]
     pub fn exposed(&self, positions: &BTreeMap<u64, V3>) -> usize {
-        let none = BTreeMap::new();
+        // A hidden face of a part no active option wears is not drawn either
+        // way (the blouse's faces under the vest while a T-shirt is worn).
+        let mut worn = BTreeSet::new();
+        for (_, part) in self.active_layers() {
+            worn.extend(self.part_faces(&part).unwrap_or_default());
+        }
         let mut count = 0;
         for slot in self.slots.values() {
             let Some(option) = slot.worn_option(slot.active.as_deref()) else { continue };
@@ -213,11 +222,12 @@ impl Mesh {
             for part in option.parts() {
                 cover.extend(self.part_faces(part).unwrap_or_default());
             }
-            let hidden = self.hidden_faces(&none);
-            cover.retain(|f| !hidden.contains(f));
             let surface = Under::build(self, &cover, positions);
             for region in &option.hides {
                 for f in self.part_faces(region).unwrap_or_default() {
+                    if !worn.contains(&f) {
+                        continue;
+                    }
                     let Some(c) = self.model.faces.get(&f) else { continue };
                     let points: Vec<V3> = c.iter().filter_map(|v| positions.get(v).copied()).collect();
                     let Some(n) = unit(newell(&points)) else { continue };
