@@ -80,6 +80,11 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 - **Black under the kit:** an AO bake against the whole outfit makes the cloth under the carrier, the belt and the pouches black (no light, and full cavity dirt). It shows as soon as that slot is off. Bake the hidden regions (`*_under_*` parts) against the garment and the body only, and render each top with the armour slot off.
 - **Square blocks on a character that the map does not have:** the soldier's camo drew as flat blocks the size of a face while the atlas was sharp. The streamer kept a coarse mip because it read the mip demand from one triangle (fixed: it reads the finest of many). Compare a crop of the atlas with the render before you judge the map.
 
+### Poses and animation
+
+- **Aim leans toward the gun:** a rifle aim must keep the torso upright and bladed: the spine and the chest bent at most 3° to the side (summed), the head rolled at most 10°, the torso leaned at most 10° forward (from the hips), the shoulder line 20 to 35° (the left shoulder forward), and staggered, planted feet. The soldier's aim bent the torso 14.5° toward the stock and rolled the head 18.5° while every twist, butt and eye gate passed. Measure the side bend and the head roll, not only the twist.
+- **A stale copy of a socket:** a script that keeps its own copy of an asset's socket (`body.py` `WEAR_POCKET`) goes stale when the asset changes. The tops stage moved the shoulder pockets 4 cm inboard, and the editor's aim put the butt 2.7 cm off the worn pocket while the script's gate said 0.5 cm. Measure on the asset (the engine gate), and print the asset's commit with the copy.
+
 ## 5. Report
 
 - Write the fault list from `SKILL.md` (region, fault, severity, edit), worst first.

@@ -219,7 +219,7 @@ class Builder:
         T, v, m = g["T"], g["v"], g["m"]
         phase = 0.0 if side > 0 else 0.5
         u = (t / T - phase) % 1.0
-        yaw = g["psi0"] + g["foot_turn"] + side * g["toe_out"]
+        yaw = g["feet"][side][2] if "feet" in g else g["psi0"] + g["foot_turn"] + side * g["toe_out"]
         ryaw = ry(yaw)
         base = g["base"][side]
         beta = g["duty"]
@@ -323,6 +323,8 @@ class Builder:
         width = g["width"] + 0.08 * side_share
         stagger = g.get("stagger", 0.0)
         g["base"] = {s: width * s * hip_lat + stagger * s * hip_fwd for s in (1, -1)}
+        if "feet" in g:  # a still stance placed in the root's frame (the rifle stance: x left, z toward the target)
+            g["base"] = {s: np.array([g["feet"][s][0], 0.0, g["feet"][s][1]]) for s in (1, -1)}
         g["detour"] = 0.04 * side_share
         T = g["T"]
         n = int(round(T * g.get("rate", 60)))  # keys a second: at least the 60 Hz sim tick; more where the sole turns fast
@@ -634,10 +636,18 @@ AIM_SOURCE = "assets/test/anims/test_humanoid_locomotion.clips"
 # feet and hips toward the support side, so the hips take most of the aim's
 # turn and the waist (between the belt and the rigid plate carrier) little.
 # The pistol's isosceles stance is square.
-AIM_STANCE_YAW = -32.0
+AIM_STANCE_YAW = -26.0
+# The rifle stance's feet in the root's frame (A7, the user's three reference
+# photos): (x left, z toward the target, heading + left) of each ankle. The
+# left foot 28 cm ahead and 30 cm left of the right (gates body.py STAGGER
+# 20 to 40, WIDTH 25 to 40), pointing 8 degrees right of the target line
+# (FRONT_FOOT_MAX 15); the right foot turned out 45 (REAR_FOOT 35 to 55).
+# The old stance (width 0.12 and stagger 0.10 across and along the hips'
+# 32 degree turn) put the ankles 9.8 cm apart across the target line.
+AIM_FEET = {1: (0.15, 0.14, -8.0), -1: (-0.15, -0.14, -45.0)}
 PISTOL_STANCE_YAW = -4.0
 # The aim walk's hips: turned with the aim stance.
-AIM_WALK_YAW = AIM_STANCE_YAW
+AIM_WALK_YAW = -22.0  # A7: the engine's blend of the wide aim stance into the aim walk slid 2.0, 1.8 and 1.6 cm at -45 and 135 with the hips at 32, 28 and 26; the chest turns to the shoulder line's 30
 # More aim walk samples: next to the forward and back ones the hips' turn puts
 # a diagonal step beside a side-step (the blend at 22.5 degrees slid 2.6 cm).
 AIM_EXTRA = {"l22": 22.5, "r22": -22.5, "l157": 157.5, "r157": -157.5}
@@ -651,9 +661,12 @@ def aim_idle_clip(b, name="aim_idle", stance_yaw=AIM_STANCE_YAW, **legs):
     The upper body (spine to hands and the weapon) is the test aim pose, which the
     aim offset, fire and reload clips are made against; its root pitch and pelvis
     pitch become the pelvis's world turn here, turned to `stance_yaw`. The legs
-    are new: a bladed stance (the feet turn with the hips), the left foot 20 cm
-    ahead, knees bent, both feet planted, a slow weight shift. `legs` replaces
-    IDLES["aim_idle"] values (the pistol's square stance)."""
+    are new: a bladed stance, knees bent, both feet planted, a slow weight
+    shift. `legs` replaces IDLES["aim_idle"] values: `feet` (AIM_FEET, the
+    rifle) places each ankle and its heading in the root's frame (the left
+    foot 28 cm ahead and 30 cm left of the right, toward the target; the
+    right turned out 45), the pistol's square stance gives width, stagger
+    and toe_out across the hips."""
     src = next(c for c in json.load(open(AIM_SOURCE))["clips"] if c["name"] == "aim_idle")
     first = {t["bone"]: t["keys"][0]["rotation"] for t in src["tracks"]}
     g = dict(IDLES["aim_idle"], **legs)
@@ -702,7 +715,7 @@ def main():
 
     add(loco, "idle", None, 0, 0, idle=IDLES["idle"])
     add(loco, "crouch_idle", None, 0, 0, idle=IDLES["crouch_idle"])
-    add_made(loco, "aim_idle", aim_idle_clip(b))
+    add_made(loco, "aim_idle", aim_idle_clip(b, feet=AIM_FEET))
     add_made(loco, "aim_idle_square", aim_idle_clip(b, "aim_idle_square", PISTOL_STANCE_YAW, stagger=0.04, toe_out=10, width=0.13))
     add_made(loco, "turn_l_90", turn_clip(b, "turn_l_90", 90.0, IDLES["idle"]))
     add_made(loco, "turn_r_90", turn_clip(b, "turn_r_90", -90.0, IDLES["idle"]))

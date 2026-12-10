@@ -55,7 +55,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from body import (MAG_POUCH_L, SUPPORT_L, UPPER, Pose, Skeleton, Weapon, first_keys, hold, look, matrix_euler, point, quat_slerp, rot,  # noqa: E402
                   solve_arm, weapon_frame)
-from upper import PISTOL_SUPPORT, POLE_R, clip_from, existing_key, fix_gimbal, foregrip_target, reload_clip, smooth  # noqa: E402
+from upper import PISTOL_SUPPORT, POLE_R, RELOAD_WS, clip_from, existing_key, fix_gimbal, foregrip_target, reload_clip, smooth  # noqa: E402
 
 STEP = 1 / 120
 # The last frames each clip was built from, by name (probes read them).
@@ -168,20 +168,26 @@ def inverse(a):
     return a[0].T, -a[0].T @ a[1]
 
 
-def build(sk, aim, weapon, mech, kind, plan, duration, action, ws_turn, ws_off, pole_r, pole_l, name, stow=None):
+def build(sk, aim, weapon, mech, kind, plan, duration, action, ws_turn, ws_off, pole_r, pole_l, name, stow=None, ws_chest=None):
     """Key the clip: per time the weapon's share toward the workspace, the
     left wrist's target (a weapon point, a chest point, or a grip track),
     the hand's turn (in the weapon's frame) and the left elbow's pole (a
     plan row's optional fifth item), each eased between plan rows.
     `stow` (grab, pouch times) writes the pouch into the action: the
     magazine's frame on the chest while the hand is at the pouch, carried
-    as the hand took it at the grab. Returns the clip and the largest wrist miss."""
+    as the hand took it at the grab. `ws_chest` (Euler turn, point in the
+    chest's rest frame) places the workspace on the chest instead (the
+    rifle's magazine change: upper.py RELOAD_WS). Returns the clip and the
+    largest wrist miss."""
     w = aim.world()
     r0, at0 = weapon_frame(sk, w, weapon)
     origin0 = at0(np.zeros(3))
     chest0 = w["chest"]
     r_ws = r0 @ rot((ws_turn[0], 0.0, 0.0)) @ rot((0.0, 0.0, ws_turn[1]))
     origin_ws = origin0 + chest0[0] @ np.array(ws_off)
+    if ws_chest is not None:
+        r_ws = chest0[0] @ rot(ws_chest[0])
+        origin_ws = point(sk, w, "chest", np.array(ws_chest[1]))
     head_up = look((0, 0, 1.0))
     frames, misses = [], []
     times = np.round(np.arange(0.0, duration + 1e-6, STEP), 4)
@@ -273,7 +279,7 @@ def reach(grip, start, on, off, end, wrist, hand=None):
     return out
 
 
-def clips_for(sk, aim, weapon, mech, kind, pole_r, pole_l, back=0.0):
+def clips_for(sk, aim, weapon, mech, kind, pole_r, pole_l, back=0.0, mag_ws=None):
     """The four clips of a weapon kind (`rifle` or `pistol`)."""
     wr = WRIST[kind]
     fg = ("rifle", weapon.sockets["foregrip_l"])
@@ -397,7 +403,7 @@ def clips_for(sk, aim, weapon, mech, kind, pole_r, pole_l, back=0.0):
         plan.append((end, 0.0, fg, support))
         action = {"markers": {k: round(v, 4) for k, v in markers.items()}, "reach": reaches, "carry": {"from": "grab", "to": round(held, 4)}}
         name = "mag_change_empty" if empty else "mag_change_tactical"
-        out[name] = build(sk, aim, weapon, mech, kind, plan, round(end, 4), action, ws_mag, off_mag, pole_r, pole_l, name, stow=(g, 1.34))
+        out[name] = build(sk, aim, weapon, mech, kind, plan, round(end, 4), action, ws_mag, off_mag, pole_r, pole_l, name, stow=(g, 1.34), ws_chest=mag_ws)
     return out
 
 
@@ -434,7 +440,7 @@ def main():
     pole_l = (0.4, -1.0, 0.6)
     if args.check:
         aim = aim_from(sk, load("assets/anims/humanoid_locomotion.clips")["aim_idle"])
-        mine, _, _ = reload_clip(sk, aim, rifle, step=1 / 240, pole_r=POLE_R, pole_l=pole_l)
+        mine, _, _ = reload_clip(sk, aim, rifle, step=1 / 240, pole_r=POLE_R, pole_l=pole_l, ws_chest=RELOAD_WS["body"])
         stored = load("assets/anims/humanoid_combat.clips")["reload"]
         worst = 0.0
         for a, b in zip(mine["tracks"], stored["tracks"]):
@@ -450,7 +456,9 @@ def main():
     for wear in wears:
         src = {"body": "assets/anims/humanoid_locomotion.clips", "coat": "assets/anims/humanoid_coat.clips", "carrier": "assets/anims/humanoid_carrier.clips"}[wear]
         aim = aim_from(sk, load(src)["aim_idle"])
-        made = clips_for(sk, aim, rifle, rmech, "rifle", POLE_R, pole_l, back={"body": 0.0, "coat": 0.03, "carrier": 0.05}[wear])
+        made = clips_for(sk, aim, rifle, rmech, "rifle", POLE_R, pole_l, back={"body": 0.0, "coat": 0.03, "carrier": 0.05}[wear],
+                         # A7: the magazine change's workspace on the chest (the aim-relative one missed by 2 to 5 cm over the upright aim), `back` as before.
+                         mag_ws=(RELOAD_WS[wear][0], np.subtract(RELOAD_WS[wear][1], (0.0, 0.0, {"body": 0.0, "coat": 0.03, "carrier": 0.05}[wear]))))
         for name, (clip, miss) in made.items():
             ok = miss < 0.01
             fails += not ok

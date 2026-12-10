@@ -45,11 +45,11 @@ const MATERIALS: &str = "assets/test/materials";
 const ANIM: &str ="assets/test/anims/test_humanoid.anim";
 const CLIP_SETS: [&str; 5] = ["hands", "locomotion", "combat", "aim", "directional"];
 /// The skin shoulder pocket from the right clavicle's head (the soldier's
-/// `POCKET_R` 1.5 cm up, `tools/character/soldier_a3/body.py`), and how far a
+/// skin socket on the dressed soldier, `tools/character/soldier_a3/body.py` `WEAR_POCKET` (A7)), and how far a
 /// worn coat's and plate carrier's faces put it, (inboard, up, forward) (`WEAR_POCKET`).
-const POCKET_FROM_CLAVICLE: [f64; 3] = [-0.125, -0.03, 0.004];
-const COAT_OUT: [f64; 3] = [0.03, 0.035, 0.035];
-const CARRIER_OUT: [f64; 3] = [0.04, 0.045, 0.05];
+const POCKET_FROM_CLAVICLE: [f64; 3] = [-0.0855, -0.0127, 0.0163];
+const COAT_OUT: [f64; 3] = [0.0003, 0.0015, 0.0024];
+const CARRIER_OUT: [f64; 3] = [0.0056, 0.002, 0.0138];
 const RIFLE_CLIPS: &str = "assets/test/anims/test_humanoid_rifle.clips";
 const PISTOL_CLIPS: &str = "assets/test/anims/test_humanoid_pistol.clips";
 

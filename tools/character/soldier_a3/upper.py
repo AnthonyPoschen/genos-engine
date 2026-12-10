@@ -30,7 +30,7 @@ Usage (from the repository root):
             with the butt on its pocket. Run carrier and coat before body
             (they read A1's aim_idle before body's write).
 
-It reads A1's `aim_idle` (the bladed rifle stance, the hips 32 degrees to
+It reads A1's `aim_idle` (the bladed rifle stance, the hips 26 degrees to
 the right) and `aim_idle_square` (the pistol's square stance) from
 assets/anims/humanoid_locomotion.clips: run locomotion.py --write first.
 
@@ -54,10 +54,14 @@ The aim: the rifle's sight line goes through the right eye with the eye 9 cm
 behind the grip, the butt's upper half in the shoulder pocket, the head
 upright (its forward axis on the aim, so the animator's look leaves it), and
 the cheek on the stock. A least-squares solve finds the chest, neck, head
-cant and right clavicle. The hips take most of the chest's blade (the
-stance), the spine and the chest share the rest. The aim grid's yaw turns
-the hips over the planted feet (the legs re-solved) and the waist up to
-WAIST_GOAL of twist; its low row bends the hips and the knees. The carry is
+cant, right clavicle and the rifle's cant. A7: the stance is bladed and
+upright (body.py `stance`): no side bend of the spine and the chest, the
+head's roll at most HEAD_ROLL_MAX, the torso's lean at most LEAN_MAX from
+the hips, the shoulder line at SHOULDER_AIM. Each aim grid pose is a least
+squares over the hips' turn and roll over the planted feet, the feet's
+pivot, the upper body's roll about the bore and the spine's share (the side
+bend 0, the waist's twist at most WAIST_GOAL); its low row bends the hips
+and the knees. The carry is
 the low ready of TC 3-22.9 (figure 6-5): chest upright with a slight lean,
 the butt on the plate carrier under the pocket, the muzzle 35 degrees down,
 the head up, the elbows as low as the carrier's pouches let them be; the
@@ -79,18 +83,20 @@ from scipy.spatial.transform import Rotation
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from body import (MASK, CARRIER_FRONT, CARRY_AHEAD, WEAR_POCKET, pocket_of, CLEAR_MIN, CONTACT_MAX, FRONT_POUCHES, KIT, NEED, TWIST_MAX, WAIST_MAX, clearance, solve_leg, twists, SOCKET, UPPER, BUTT, elbow_bend, EYE_R, EYE_Z, MAG_POUCH_L, PISTOL_SIGHT, POCKET_R, SIGHT_Y, STOCK, SUPPORT_L, Pose, Skeleton, Weapon,  # noqa: E402
-                  aim_dir, angle, first_keys, hold, look, matrix_euler, point, posture, rot, solve_arm, weapon_frame)
+                  aim_dir, angle, first_keys, hold, look, matrix_euler, point, posture, rot, solve_arm, weapon_frame,
+                  stance, LATERAL_MAX, HEAD_ROLL_MAX, LEAN_MAX, SHOULDER_LINE, FRONT_FOOT_MAX, REAR_FOOT, STAGGER, WIDTH, KNEE_SOFT, ELBOW_DROP, ELBOW_OUT)
 import skin as skin_mod  # noqa: E402
 
-LEAN = 20.0       # chest forward lean in the aim (model space), degrees
-BLADE = -36.0     # chest yaw in the aim (to the right: the bladed stance; round 5: 4 over the hips' 32, with the S3b skeleton's chest bone the grid's corners share the waist's 20 with the feet's pivot)
+LEAN = 8.0        # chest forward lean in the aim (model space), degrees (A7: 20 with a 40 degree neck roll leaned the torso toward the gun; the lean is the hips')
+BLADE = -27.0     # chest yaw in the aim, a start (A7: the solve turns the chest to SHOULDER_AIM; round 5 held it at -36, the shoulder line 42)
+SHOULDER_AIM = 30.0  # the shoulder line's turn the solve aims for, left forward (gate body.py SHOULDER_LINE 20 to 35)
 HIP = 8.0         # the aim stance's hip bend: the pelvis turns forward, the thighs keep their turn
-SPINE_LEAN = 14.0  # the aim stance's spine lean in the model (between the hips and the chest)
+SPINE_LEAN = 8.0  # the aim stance's spine lean in the model (A7: the hips' bend, so the spine is straight on the pelvis; 14 bent it)
 HIP_DOWN = 30.0   # more hip bend at the grid's low row (aim 45 degrees down; round 5: 25 left the down-right waist at 21)
-HIP_UP = 16.0     # the top row: the hips tilt back (the chest pitched up over a level pelvis twisted the waist 23 at up-left)
+HIP_UP = 24.0     # the top row: the hips tilt back (A7: 16 with the spine and the chest straight on the hips arched the chest 37 back of them; the chest pitched up over a level pelvis twisted the waist 23 at up-left)
 KNEE_DROP = 0.04  # the low row: the pelvis lower (the knees bend), m
 SIT_BACK = 0.03   # and further back, m
-TRUNK_SHARE = (0.4, 1.0)  # the aim grid's yaw: the waist's share to the right and to the left (the hips take the rest)
+KNEE_DROP_UP = 0.02  # the top row: the pelvis this much lower (A7: the hips tilted back lifted a planted ball 0.8 to 1.6 cm at up-left), m
 CARRY_CHEST = -4.0  # the carry's chest yaw over the square hips (round 3: -22 twisted the waist 27 walking; A6: the diagonal carry is near square)
 CARRY_SPINE = -8.0  # the carry's spine key (the layer takes 30 %: the spine turns about half the chest's yaw)
 # The diagonal low ready (soldier A6, the user's two references): the muzzle
@@ -106,15 +112,17 @@ CARRY_BUTT_OUT = 0.02   # and outboard of it, m
 CARRY_OFF_VEST = 0.055  # the butt this far ahead of the worn layer's face at the pocket: the receiver then clears the front pouches, m
 HIP_MAX = 34.0  # the grid's hip turn over planted feet at most (degrees; past it the feet step: a turn in place; the corners need 33)
 FOOT_PIVOT_MAX = 8.0  # past HIP_MAX the grid's corners pivot the feet on their balls at most this far (degrees; round 5: the up-left corner needs 6 to 8 with the plate carrier)
-WAIST_GOAL = 17.0  # the waist's twist the grid's yaw may reach, degrees (gate WAIST_MAX)
+WAIST_GOAL = 15.0  # the waist's twist the grid's yaw may reach, degrees (gate WAIST_MAX 20; A7: the engine read 20.4 at aim_l over 17 here)
 # The cheek's place along the stock and the butt's height in the pocket are
 # solved inside these ranges (TC 3-22.9: the butt is high enough in the
 # shoulder for an upright head; each firer finds the cheek's place).
 EYE_Z_RANGE = (-0.21, -0.06)   # the eye along the bore from the rifle's origin (m; round 4: the butt on the vest puts the cheek further back on the stock; round 5: the body alone wants it 7 cm, -0.08 held it)
 INBOARD = 0.001  # the butt at most this far inboard of the pocket (m; round 4: none, the worn layer's socket is where it sits)
 BUTT_UP = 0.06    # the butt's middle at most this far over the pocket (m; the pad is 0.13 high: the pocket stays on its face)
+CANT_MAX = 8.0  # the rifle's roll about its bore in the aim at most (degrees, + its top to the left; A7: upright, the sight reaches the eye over the pocket by a slight cant)
 HEAD_TILT = 12.0  # the head's forward tilt from upright at most (degrees; round 5: 10 with the neck at C7 left the butt 1.1 cm off the pocket)
 POLE_R = (-0.35, -1.0, -0.25)   # right elbow: down, out a little, back
+AIM_POLE_R = (-0.9, -0.65, -0.2)  # the aim's right elbow: out and down (A7, the user's photos: out a little below shoulder height; 18 cm under the shoulder and 7 out; POLE_R hung it 21 under and tucked; 10 under turned the aiming step's left forearm 0.36 of its peak speed, the gate 0.35)
 POLE_L = (0.15, -1.0, 0.1)      # left elbow: down under the handguard
 WRIST_MAX = 45.0  # a held weapon's grip keeps the shooting wrist within this bend, degrees
 # The pistol's magazine base (the baseplate's middle) in its frame.
@@ -125,11 +133,12 @@ PISTOL_SUPPORT = (-0.97, -47.48, -157.42)
 # The aim's posture limits (TC 3-22.9 figure 6-7: the head nearly upright, the
 # rifle brought up to the eye, the chest not folded).
 NECK_MAX = 30.0      # the neck's forward bend from the chest, degrees (round 5: the S3b skeleton put the neck joint at C7, 9 cm under the head, and leaning 11 back at rest: 20 left the head off the stock)
-NECK_ROLL_MAX = 40.0  # the neck's side bend toward the stock at most, degrees (the cervical spine bends about 45; round 4: 30 with the longer neck)
+NECK_ROLL_MAX = 45.0  # the neck's side bend toward the stock at most, degrees (the cervical spine bends about 45; round 4: 30 with the longer neck)
 CLAVICLE_MAX = 12.0  # the right clavicle's forward (or back) turn, degrees
 CLAVICLE_UP_MAX = 10.0  # the right clavicle's turn up (a shrug), degrees
 SHOULDER_TOP = 0.065  # the right shoulder's skin top at least this far under the eye, m
 FOLD_MAX = 35.0      # the chest's forward bend from the pelvis at every grid pose, degrees
+ARCH_MAX = 30.0     # the chest's backward bend from the pelvis at every grid pose, degrees (A7: without the hips' roll the top row arched it 38)
 FAILS = []
 # Full-body poses for the renders: name -> [(time, Pose)].
 PREVIEW = {}
@@ -172,6 +181,34 @@ def twist_gate(name, w):
     gate(max(abs(t["spine"]), abs(t["chest"])) <= TWIST_MAX and abs(t["waist"]) <= WAIST_MAX,
          f"{name}: twist spine {t['spine']:+.1f} chest {t['chest']:+.1f} deg (at most {TWIST_MAX:.0f}), waist {t['waist']:+.1f} (at most {WAIST_MAX:.0f}); neck {t['neck']:+.1f}")
     return t
+
+
+def stance_gate(name, w, yaw=0.0, lean=True, centre=False):
+    """The bladed upright stance (body.py `stance`): the spine and chest's side
+    bend summed at most LATERAL_MAX, the head's roll at most HEAD_ROLL_MAX,
+    with `lean` the torso's forward lean at most LEAN_MAX, and at the
+    `centre` aim the shoulder line, the feet and the knees."""
+    s = stance(SK, w, yaw)
+    if centre:
+        print(f"INFO {name} stance: " + ", ".join(f"{k} {v:+.3f}" if k in ("stagger", "width") else f"{k} {v:+.1f}" for k, v in s.items()))
+    gate(abs(s["lateral"]) <= LATERAL_MAX, f"{name}: spine and chest side bend {s['lateral']:+.1f} deg summed (at most {LATERAL_MAX:.0f})")
+    gate(abs(s["head_roll"]) <= HEAD_ROLL_MAX, f"{name}: head roll {s['head_roll']:+.1f} deg (at most {HEAD_ROLL_MAX:.0f})")
+    if lean:
+        gate(s["lean"] <= LEAN_MAX, f"{name}: torso lean {s['lean']:+.1f} deg forward (at most {LEAN_MAX:.0f})")
+    else:
+        print(f"INFO {name}: torso lean {s['lean']:+.1f} deg forward (not gated off the centre row)")
+    if centre:
+        lo, hi = SHOULDER_LINE
+        gate(lo <= s["shoulders"] <= hi, f"{name}: shoulder line {s['shoulders']:+.1f} deg, left forward ({lo:.0f} to {hi:.0f})")
+        gate(abs(s["front_foot"]) <= FRONT_FOOT_MAX and REAR_FOOT[0] <= s["rear_foot"] <= REAR_FOOT[1],
+             f"{name}: front foot {s['front_foot']:+.1f} deg off the target line (at most {FRONT_FOOT_MAX:.0f}), rear foot out {s['rear_foot']:+.1f} ({REAR_FOOT[0]:.0f} to {REAR_FOOT[1]:.0f})")
+        gate(STAGGER[0] <= s["stagger"] <= STAGGER[1] and WIDTH[0] <= s["width"] <= WIDTH[1],
+             f"{name}: feet stagger {s['stagger'] * 100:.1f} cm ({STAGGER[0] * 100:.0f} to {STAGGER[1] * 100:.0f}), width {s['width'] * 100:.1f} cm ({WIDTH[0] * 100:.0f} to {WIDTH[1] * 100:.0f})")
+        gate(all(KNEE_SOFT[0] <= s[k] <= KNEE_SOFT[1] for k in ("knee_l", "knee_r")),
+             f"{name}: knees bent l {s['knee_l']:.1f} r {s['knee_r']:.1f} deg ({KNEE_SOFT[0]:.0f} to {KNEE_SOFT[1]:.0f})")
+        gate(ELBOW_DROP[0] <= s["elbow_drop"] <= ELBOW_DROP[1] and s["elbow_out"] >= ELBOW_OUT,
+             f"{name}: right elbow {s['elbow_drop'] * 100:.1f} cm under the shoulder ({ELBOW_DROP[0] * 100:.0f} to {ELBOW_DROP[1] * 100:.0f}), {s['elbow_out'] * 100:+.1f} cm out (at least {ELBOW_OUT * 100:.0f})")
+    return s
 
 
 def clear_gate(name, worst):
@@ -280,9 +317,9 @@ def solve_aim(sk, base, rifle, face, skin=None, d=(0, 0, 1.0)):
     butt's height in the pocket, inside the posture limits (NECK_MAX,
     CLAVICLE_MAX, CLAVICLE_UP_MAX, HEAD_TILT, SHOULDER_TOP)."""
     d = np.asarray(d, float)
-    r_rifle = look(d)
 
     def build(x):
+        r_rifle = look(d, roll=x[13])
         p = base.copy()
         p.chest = rot((x[0], x[1], x[2]))
         p.layer["neck"] = rot((x[3], x[4], x[5]))
@@ -293,10 +330,10 @@ def solve_aim(sk, base, rifle, face, skin=None, d=(0, 0, 1.0)):
         w = p.world()
         eye = point(sk, w, "head", EYE_R)
         origin = eye - r_rifle @ np.array([0.0, SIGHT_Y, x[10]])
-        return p, w, eye, origin
+        return p, w, eye, origin, r_rifle
 
     def resid(x):
-        p, w, eye, origin = build(x)
+        p, w, eye, origin, r_rifle = build(x)
         butt = origin + r_rifle @ (BUTT + np.array([0.0, x[11], 0.0]))
         pocket = point(sk, w, "clavicle_r", pocket_of(WEAR)) + w["chest"][0] @ np.array([x[12], 0.0, 0.0])
         hw = w["head"]
@@ -304,29 +341,33 @@ def solve_aim(sk, base, rifle, face, skin=None, d=(0, 0, 1.0)):
         gap = stock_gap(fw, r_rifle, origin)
         pos = posture(sk, w)
         r = list((butt - pocket) / 0.002)  # round 5: 4 mm let the neck at C7 leave the butt 1.1 to 1.3 cm off
-        r += [(x[0] - LEAN) / 4, (x[1] - BLADE) / 1, x[2] / 6, x[3] / 15, x[4] / 15, x[5] / 15, x[6] / 8, x[7] / 12, x[8] / 12, x[9] / 10,
-              (x[10] + 0.11) / 0.3, x[11] / 0.04, x[12] / 0.03]
+        r += [(x[0] - LEAN) / 4, (x[1] - BLADE) / 10, x[2] / 6, x[3] / 15, x[4] / 15, x[5] / 15, x[6] / 8, x[7] / 12, x[8] / 12, x[9] / 10,
+              (x[10] + 0.11) / 0.3, x[11] / 0.04, x[12] / 0.03, x[13] / 3]
         r.append((gap + 0.008) / 0.004)
+        # A7: upright and bladed: no side bend of the spine and the chest, the torso's lean at most LEAN_MAX, the shoulder line at SHOULDER_AIM.
+        st = stance(sk, w)
+        r += [st["lateral"] / 0.3, max(0.0, st["lean"] - LEAN_MAX + 0.5) / 0.2, (st["shoulders"] - SHOULDER_AIM) / 1.0]
         r += [max(0.0, pos["neck"] - NECK_MAX + 0.5) / 0.2, max(0.0, abs(pos["clavicle_r"]) - CLAVICLE_MAX + 0.5) / 0.2,
               max(0.0, pos["clavicle_r_up"] - CLAVICLE_UP_MAX + 0.5) / 0.2]
         if skin is not None:
             r.append(max(0.0, SHOULDER_TOP + 0.003 - skin_mod.shoulder_top(skin, sk, w)) / 0.002)
         return r
 
-    lo = [-10, BLADE - 5, -20, -30, -30, -NECK_ROLL_MAX, -20, -30, -30, 0.0, EYE_Z_RANGE[0], -BUTT_UP, 0.0]
-    hi = [40, 10, 20, 30, 30, NECK_ROLL_MAX, 20, 30, 30, HEAD_TILT + 1e-6, EYE_Z_RANGE[1], 0.0, INBOARD]
+    roll = HEAD_ROLL_MAX - 0.5
+    lo = [-10, BLADE - 15, -20, -30, -30, -NECK_ROLL_MAX, -roll, -30, -30, 0.0, EYE_Z_RANGE[0], -BUTT_UP, 0.0, -CANT_MAX]
+    hi = [40, 10, 20, 30, 30, NECK_ROLL_MAX, roll, 30, 30, HEAD_TILT + 1e-6, EYE_Z_RANGE[1], 0.0, INBOARD, CANT_MAX]
     # Starts with the cheek forward and back on the stock: one alone fell in a square-chest minimum.
-    sol = min((least_squares(resid, np.array([LEAN, BLADE, 0, 5, 0, 0, 0, 0, 0, 0.0, z, -0.02, 0.0]), diff_step=1e-3, bounds=(lo, hi)) for z in (-0.11, -0.15, -0.18)),
+    sol = min((least_squares(resid, np.array([LEAN, BLADE, 0, 5, 0, 0, 0, 0, 0, 0.0, z, -0.02, 0.0, 0.0]), diff_step=1e-3, bounds=(lo, hi)) for z in (-0.11, -0.15, -0.18)),
               key=lambda s: s.cost)
-    p, w, eye, origin = build(sol.x)
+    p, w, eye, origin, r_rifle = build(sol.x)
     butt = origin + r_rifle @ (BUTT + np.array([0.0, sol.x[11], 0.0]))
     pocket = point(sk, w, "clavicle_r", pocket_of(WEAR)) + w["chest"][0] @ np.array([sol.x[12], 0.0, 0.0])
     fw = face @ w["head"][0].T + w["head"][1]
     gap = stock_gap(fw, r_rifle, origin)
     info = {"x": np.round(sol.x[:10], 2).tolist(), "eye_z": float(sol.x[10]), "butt_up": float(-sol.x[11]),
-            "butt_miss": float(np.linalg.norm(butt - pocket)), "cheek": gap, "inboard": float(sol.x[12])}
+            "butt_miss": float(np.linalg.norm(butt - pocket)), "cheek": gap, "inboard": float(sol.x[12]), "cant": float(sol.x[13])}
     left = rifle.sockets["foregrip_l"]
-    m = place(sk, p, rifle, r_rifle, origin, np.zeros(3), left, rot(SUPPORT_L))
+    m = place(sk, p, rifle, r_rifle, origin, np.zeros(3), left, rot(SUPPORT_L), pole_r=AIM_POLE_R)
     info.update(miss_r=m[0], miss_l=m[1], wrist_r=m[2], wrist_l=m[3])
     return p, info
 
@@ -479,78 +520,54 @@ def grid_pose(sk, center, yaw, pitch, spine_share=0.5):
 
 def grid_clip(sk, center, name, yaw, pitch, spine_share=0.5):
     """An aim offset pose as the engine plays it: each key is added (local,
-    after the base) to the aim stance under the aim layer. The yaw: the hips
-    turn over the planted feet (the legs re-solved, the feet fixed) and the
-    waist (spine and chest) takes TRUNK_SHARE of the yaw, its twist at most
-    WAIST_GOAL. The low row bends the hips by up to HIP_DOWN about the aim's
-    pitch axis and the knees (the pelvis KNEE_DROP lower and SIT_BACK back).
-    The spine takes `spine_share` of what is left and the chest the rest, so
-    the chest's model turn is the aim turned by (yaw, pitch). Returns the clip
-    and the composed world pose."""
-    loc = center.locals()
-    w0 = center._fk(loc)
-    loc["chest"] = w0["spine"][0].T @ center.chest
-    w0 = center._fk(loc)
-    waist0 = twists(sk, w0)["waist"]
-    goal = float(np.clip(waist0 + TRUNK_SHARE[yaw > 0] * yaw, -WAIST_GOAL, WAIST_GOAL))
+    after the base) to the aim stance under the aim layer. A7: one least
+    squares per pose over the hips' turn over the planted feet (the legs
+    re-solved), the feet's pivot on their balls (past HIP_MAX, at most
+    FOOT_PIVOT_MAX), the upper body's roll
+    about the bore (the head and the rifle with it, the head's roll at most
+    HEAD_ROLL_MAX) and the spine's share of the turn: the spine and the chest
+    bend no more than LATERAL_MAX to the side (body.py `stance`), the waist's
+    twist at most WAIST_GOAL, the spine and the chest share it evenly, the
+    chest at most FOLD_MAX forward of the pelvis and ARCH_MAX back. The low row bends the hips
+    by up to HIP_DOWN about the aim's pitch axis and the knees (the pelvis
+    KNEE_DROP lower and SIT_BACK back); the top row tilts them back HIP_UP.
+    The chest's model turn is the aim turned by (yaw, pitch) and rolled about
+    the bore. Returns the clip and the composed world pose."""
+    if yaw == 0 and pitch == 0:
+        # The reference pose is the centre itself: the engine stores each pose
+        # minus it, so a solved centre off the stance (A7: the hips 4.7 degrees)
+        # put every engine pose 4.4 degrees off this script's.
+        return _grid_pose(sk, center, name, 0.0, 0.0, spine_share, 0.0, 0.0, 0.0)
+    w0 = center.world()
+    pelvis0 = yaw_of(w0["pelvis"][0])
+    roll0 = stance(sk, w0)["head_roll"]
+    balls0 = [point(sk, w0, f"toes_{s}", sk.head(f"toes_{s}")) for s in "lr"]
 
-    def miss(hip_yaw):
-        return twists(sk, _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw)[1])["waist"] - goal
-    # The hips' turn toward + (left) lowers the waist's twist: bisect.
-    lo, hi = yaw - 60.0, yaw + 60.0
-    for _ in range(30):
-        mid = (lo + hi) / 2
-        if miss(mid) > 0:
-            lo = mid
-        else:
-            hi = mid
-    # Past HIP_MAX of the hips' heading over planted feet a turn in place
-    # takes over (the animator rule): the waist takes the rest. The heading
-    # has the low row's hip bend in it too, so bisect the root's turn back to
-    # the cap (round 4 stepped it back by the excess: the down-right corner
-    # stopped 0.9 degrees short and its waist took them).
-    hip_yaw = (lo + hi) / 2
-    pelvis0 = yaw_of(center.world()["pelvis"][0])
-
-    def heading(h):
-        return yaw_of(_grid_pose(sk, center, name, yaw, pitch, spine_share, h)[1]["pelvis"][0]) - pelvis0
-    # Round 5: past the cap the feet pivot on their balls (FOOT_PIVOT_MAX at
-    # most), so the hips turn on over the feet's new heading; the waist takes
-    # what is left.
-    pivot = 0.0
-    if abs(heading(hip_yaw)) > HIP_MAX:
-        side = np.sign(heading(hip_yaw))
-        pivot = float(side * min(abs(heading(hip_yaw)) - HIP_MAX, FOOT_PIVOT_MAX))
-        cap = side * (HIP_MAX - 0.01) + pivot
-        near, far = 0.0, hip_yaw
-        for _ in range(30):
-            mid = (near + far) / 2
-            if abs(heading(mid)) > abs(cap):
-                far = mid
-            else:
-                near = mid
-        hip_yaw = near
-    # The spine and the chest share the waist's twist evenly: the spine's
-    # share of the turn that keeps the larger of their twists least (the
-    # waist does not change with it). A fixed half put 15 degrees on the
-    # spine and 6 on the chest at the cross corners (up-right, down-left).
-    def larger(share):
-        t = twists(sk, _grid_pose(sk, center, name, yaw, pitch, share, hip_yaw, pivot)[1])
-        return max(abs(t["spine"]), abs(t["chest"]))
-    lo, hi = 0.15, 0.85
-    for _ in range(24):
-        a, b = lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618
-        if larger(a) <= larger(b):
-            hi = b
-        else:
-            lo = a
-    best = min(((lo + hi) / 2, spine_share), key=larger)
-    return _grid_pose(sk, center, name, yaw, pitch, best, hip_yaw, pivot)
+    def resid(v):
+        hip_yaw, pivot, phi, share = v
+        w = _grid_pose(sk, center, name, yaw, pitch, share, hip_yaw, pivot, phi)[1]
+        t, s = twists(sk, w), stance(sk, w, yaw)
+        hips = yaw_of(w["pelvis"][0]) - pelvis0 - pivot
+        # The balls stay planted: a rolled hip out of the leg's reach lifts one.
+        balls = max(np.linalg.norm(point(sk, w, f"toes_{x}", sk.head(f"toes_{x}")) - b0) for x, b0 in zip("lr", balls0))
+        return [s["lateral"] / 0.3, max(0.0, abs(s["head_roll"]) - HEAD_ROLL_MAX + 3.0) / 0.2,  # A7: the engine read 12.0 at aim_dl over 9.5 here
+                max(0.0, abs(t["waist"]) - WAIST_GOAL) / 0.2, t["waist"] / 15.0, (t["spine"] - t["chest"]) / 2.0,
+                max(0.0, abs(hips) - HIP_MAX + 0.3) / 0.1, pivot / 4.0, (s["head_roll"] - roll0) / 6.0,
+                max(0.0, posture(sk, w)["fold"] - FOLD_MAX + 0.5) / 0.2, max(0.0, -posture(sk, w)["fold"] - ARCH_MAX) / 0.2, max(0.0, balls - 0.003) / 0.0005]
+    best = None
+    for start in ((yaw, 0.0, 0.0, spine_share), (0.6 * yaw, 0.0, 0.0, spine_share)):
+        sol = least_squares(resid, np.array(start, float), diff_step=1e-3,
+                            bounds=([yaw - 70.0, -FOOT_PIVOT_MAX, -30.0, 0.15], [yaw + 70.0, FOOT_PIVOT_MAX, 30.0, 0.85]))
+        if best is None or sol.cost < best.cost:
+            best = sol
+    hip_yaw, pivot, phi, share = best.x
+    return _grid_pose(sk, center, name, yaw, pitch, share, hip_yaw, pivot, phi)
 
 
-def _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw, pivot=0.0):
+def _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw, pivot=0.0, phi=0.0):
     turn = rot((0, yaw, 0)) @ rot((-pitch, 0, 0))
-    target = turn @ center.chest
+    # The upper body rolled `phi` about the bore (the rifle, the head and the chest together: the eye stays on the sight line).
+    target = Rotation.from_rotvec(np.radians(phi) * aim_dir(yaw, pitch)).as_matrix() @ turn @ center.chest
     h = HIP_DOWN * max(0.0, -pitch) / 45.0 - HIP_UP * max(0.0, pitch) / 45.0
     loc = center.locals()
     w0 = center._fk(loc)
@@ -558,6 +575,8 @@ def _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw, pivot=0.0):
     w0 = center._fk(loc)
     # The low row: the hips bend, the knees bend and the pelvis sits back.
     low = max(0.0, -pitch) / 45.0
+    # A7: the top row lowers the pelvis a little too, so the legs reach the planted balls under the hips' tilt.
+    drop = np.array([0.0, -KNEE_DROP, -SIT_BACK]) * low + np.array([0.0, -KNEE_DROP_UP, 0.0]) * max(0.0, pitch) / 45.0
     out = dict(loc)
     off = dict(center.off)
     r_root = w0["root"][0]
@@ -569,8 +588,8 @@ def _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw, pivot=0.0):
     out["root"] = rot((0.0, hip_yaw, 0.0)) @ r_root
     pel_w = rot((0.0, yaw, 0.0)) @ rot((h, 0.0, 0.0)) @ rot((0.0, hip_yaw - yaw, 0.0)) @ w0["pelvis"][0]
     out["pelvis"] = out["root"].T @ pel_w
-    if low > 0:
-        off["pelvis"] = np.asarray(off.get("pelvis", np.zeros(3)), float) + np.array([0.0, -KNEE_DROP, -SIT_BACK]) * low
+    if np.any(drop):
+        off["pelvis"] = np.asarray(off.get("pelvis", np.zeros(3)), float) + drop
     # Past the hips' cap the feet pivot on their balls by `pivot` (the start
     # of a turn in place): each ankle turns about its ball, the ball stays.
     r_pivot = rot((0.0, pivot, 0.0))
@@ -600,10 +619,10 @@ def _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw, pivot=0.0):
         if t["bone"] in keys:
             t["keys"][0]["rotation"] = [round(float(v), 4) for v in matrix_euler(rot(t["keys"][0]["rotation"]) @ keys.pop(t["bone"]))]
     clip["tracks"] += [{"bone": b, "keys": [{"time": 0.0, "rotation": [round(float(v), 4) for v in matrix_euler(k)]}]} for b, k in keys.items()]
-    if low > 0:
+    if np.any(drop):
         # The offset adds (the reference has no pelvis track).
         pk = next(t for t in clip["tracks"] if t["bone"] == "pelvis")["keys"][0]
-        pk["offset"] = [round(float(v), 5) for v in np.array([0.0, -KNEE_DROP, -SIT_BACK]) * low]
+        pk["offset"] = [round(float(v), 5) for v in drop]
     return clip, w
 
 
@@ -679,15 +698,32 @@ def smooth(x):
     return x * x * (3 - 2 * x)
 
 
+# The rifle reload's workspace in the chest's rest frame, per worn layer (A7):
+# the round 5 aim's (the muzzle 20 down, canted 35 right, 3 cm left, 12 down
+# and 10 forward of the aim), kept in the chest's frame. Over the A7 aim (the
+# chest 15 degrees squarer and upright) the aim-relative workspace put the
+# left upper arm 3.5 cm into the front plate and left the wrist 1.6 cm short.
+RELOAD_WS = {"carrier": ((-21.242, 20.835, -64.003), (0.0892, 1.4566, 0.4596)),
+             "coat": ((-21.87, 21.389, -62.286), (0.0798, 1.4542, 0.4403)),
+             "body": ((-28.804, 15.866, -59.03), (0.0492, 1.4777, 0.3719))}
+# The rifle reload's workspace moved in the chest's rest frame, per worn layer:
+# with the carrier 1.5 cm to the right, so the right upper arm clears the
+# front plate on the way down (-0.1 cm at the round 5 place). The hand
+# actions' magazine change (actions.py) keeps the round 5 place: moved, its
+# left forearm's speed changed 5.5 degrees a tick at the seat (round 5: 3.0).
+RELOAD_SHIFT = {"carrier": (-0.015, 0.0, 0.0), "coat": (0.0, 0.0, 0.0), "body": (0.0, 0.0, 0.0)}
+
+
 def reload_clip(sk, aim, rifle, step=1 / 120, name="reload", mag=None, ws_turn=(20.0, -35.0), ws_off=(0.03, -0.12, 0.10), support=None,
-                scale=1.0, seat=(0.04, 0.02, 0.02), pole_r=POLE_R, pole_l=POLE_L, strip=(0.14, -0.14, 0.04)):
+                scale=1.0, seat=(0.04, 0.02, 0.02), pole_r=POLE_R, pole_l=POLE_L, strip=(0.14, -0.14, 0.04), ws_chest=None):
     """The magazine change (2.2 s times `scale`): the weapon comes off the
     aim into the workspace (`ws_turn`: muzzle down and cant, degrees;
     `ws_off`: the move in the chest's frame), canted so the magazine well
     faces the left hand; the left hand strips the magazine (at `mag` in the
     weapon's frame), goes to the pouch, brings a new one, seats it, hits the
     bolt or slide catch (`seat`), and goes back to the support grip as the
-    weapon returns."""
+    weapon returns. `ws_chest` (Euler turn, point), when given, is the
+    workspace in the chest's rest frame instead (the rifle: RELOAD_WS)."""
     w = aim.world()
     r0, at0 = weapon_frame(sk, w, rifle)
     origin0 = at0(np.zeros(3))
@@ -695,6 +731,9 @@ def reload_clip(sk, aim, rifle, step=1 / 120, name="reload", mag=None, ws_turn=(
     # The workspace, in the chest's frame: muzzle down, canted to the right, the butt (the arms) off the aim.
     r_ws = r0 @ rot((ws_turn[0], 0.0, 0.0)) @ rot((0.0, 0.0, ws_turn[1]))
     origin_ws = origin0 + chest0[0] @ np.array(ws_off)
+    if ws_chest is not None:
+        r_ws = chest0[0] @ rot(ws_chest[0])
+        origin_ws = point(sk, w, "chest", np.array(ws_chest[1]))
     support = rot(SUPPORT_L) if support is None else support
     # The hand keeps the support turn (in the canted rifle's frame) at the pouch: a turn to a world grip pose spun it 10 degrees a tick.
     mag = rifle.sockets["magazine"] if mag is None else np.asarray(mag, float)
@@ -1090,7 +1129,10 @@ def main():
     aim_base = stance_base(sk, clips["aim_idle"], weapon_key, chest_yaw=yaw_of(aim.chest))
     aim, info = solve_aim(sk, aim_base, rifle, face, skin)
     # The right elbow out of the carrier's front (the left arm clears it already).
-    aim_clear = clear_pole(sk, aim, "r", POLE_R) if WEAR == "carrier" else (np.asarray(POLE_R, float), None)
+    aim_clear = clear_pole(sk, aim, "r", AIM_POLE_R) if WEAR == "carrier" else (np.asarray(AIM_POLE_R, float), None)
+    if WEAR == "carrier":
+        # A7: the upright aim brought the left upper arm 0.1 cm off the front plate: its elbow round to the lowest place that clears.
+        clear_pole(sk, aim, "l", POLE_L)
     tw = twists(sk, aim.world())
     print(f"aim stance: hips {yaw_of(aim.world()['pelvis'][0]):.1f}, chest {yaw_of(aim.chest):.1f} deg heading; twist spine {tw['spine']:+.1f} chest {tw['chest']:+.1f} waist {tw['waist']:+.1f} neck {tw['neck']:+.1f}")
     dist, along = eye_line(sk, aim, rifle, np.array([0.0, SIGHT_Y, 0.0]))
@@ -1109,6 +1151,7 @@ def main():
         top = skin_mod.shoulder_top(skin, sk, aim.world())
         gate(top >= SHOULDER_TOP, f"aim_c: right shoulder skin top {top * 100:.1f} cm under the eye (at least {SHOULDER_TOP * 100:.1f}: no hump)")
     PREVIEW["aim_c"] = [(0.0, aim)]
+    stance_gate("aim_c", aim.world(), centre=True)
 
     # The carry.
     carry_base = base_pose(sk, clips["idle"], weapon_key)
@@ -1173,13 +1216,14 @@ def main():
         gate(feet < 0.005 and abs(hips) <= HIP_MAX + 0.05 and abs(pivot) <= FOOT_PIVOT_MAX + 0.05,
              f"{name}: hips turn {hips:+.1f} deg over the feet (at most {HIP_MAX:.0f}), the feet pivot {pivot:+.1f} on their balls (at most {FOOT_PIVOT_MAX:.0f}; balls move {feet * 100:.2f} cm)")
         twist_gate(name, wp)
+        stance_gate(name, wp, yaw, lean=(pitch == 0))
         grid[name] = clip
         if name in ("aim_ul", "aim_dr", "aim_d"):
             PREVIEW[name] = [(0.0, composed(aim, clip))]
 
     # Fire, reload, re-grip.
     fire = fire_clip(sk, aim)
-    reload, pouch, reload_miss = reload_clip(sk, aim, rifle, step=1 / 360, pole_r=aim_clear[0], pole_l=(0.4, -1.0, 0.6))
+    reload, pouch, reload_miss = reload_clip(sk, aim, rifle, step=1 / 360, pole_r=aim_clear[0], pole_l=(0.4, -1.0, 0.6), ws_chest=(RELOAD_WS[WEAR][0], np.add(RELOAD_WS[WEAR][1], RELOAD_SHIFT[WEAR])))
     PREVIEW["reload_rifle"] = PREVIEW.pop("reload")
     gate(pouch <= 0.01, f"reload: left wrist {pouch * 100:.2f} cm from the magazine pouch")
     gate(reload_miss < 0.01, f"reload: hands on their targets within {reload_miss * 100:.2f} cm")
@@ -1188,6 +1232,10 @@ def main():
         worst = max((twists(sk, w) for w in ws), key=lambda t: max(abs(t["spine"]), abs(t["chest"]), abs(t["waist"]) * TWIST_MAX / WAIST_MAX))
         gate(max(abs(worst["spine"]), abs(worst["chest"])) <= TWIST_MAX and abs(worst["waist"]) <= WAIST_MAX,
              f"{label}: twist at most spine {worst['spine']:+.1f} chest {worst['chest']:+.1f} waist {worst['waist']:+.1f} deg")
+        st = [stance(sk, w) for w in ws]
+        bend, roll, lean = max(abs(s["lateral"]) for s in st), max(abs(s["head_roll"]) for s in st), max(s["lean"] for s in st)
+        gate(bend <= LATERAL_MAX and roll <= HEAD_ROLL_MAX and lean <= LEAN_MAX,
+             f"{label}: at most side bend {bend:.1f} (at most {LATERAL_MAX:.0f}), head roll {roll:.1f} (at most {HEAD_ROLL_MAX:.0f}), torso lean {lean:+.1f} deg (at most {LEAN_MAX:.0f})")
     # The left hand takes a magazine from the front pouch: its forearm may meet those pouches.
     skip = {("forearm_l", b) for b in FRONT_POUCHES} | {("forearm_l", "plate_front")}
     clear_gate("reload", min((worst_clear(sk, p.world(), skip) for _, p in PREVIEW["reload_rifle"]), key=lambda kv: kv[1]))
