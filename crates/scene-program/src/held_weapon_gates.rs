@@ -34,7 +34,7 @@ use genos_weapons::motion;
 use genos_weapons::state::{Bolt, Chamber};
 use genos_weapons::Mechanism;
 
-use super::{anim_params, lock, view_open_file, view_pose, ANIMATOR_CLIP, SHARED};
+use super::{anim_params, lock, view_pose, ANIMATOR_CLIP, SHARED};
 use crate::held_weapon::{frame_of, HeldWeapon, REACH};
 
 const SOLDIER: &str = "assets/source/soldier/dressed_cage.gmesh";
@@ -66,7 +66,14 @@ fn soldier(option: &str) -> Option<(Bound, HeldWeapon)> {
     if std::fs::read(root.join(SOLDIER)).map_or(true, |b| b.starts_with(b"version https://git-lfs")) {
         return None;
     }
-    let name = view_open_file(SOLDIER).expect("open the soldier");
+    // Its own name: the slot-hide tests open the same file as `dressed_cage` on another thread.
+    let name = "held-weapon-gates-soldier".to_owned();
+    let run = |tool: &str, args: String| crate::mesh_documents::run(None, tool, &genos_mcp::json::parse(&args).expect("json")).expect("a document tool");
+    if crate::mesh_snapshot::view_revision(&name).is_none() {
+        run("mesh_doc_open", format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        let path = root.join(SOLDIER).display().to_string();
+        run("mesh_doc_command", format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{path}"}}}}"#)).expect("load the soldier");
+    }
     crate::held::view_wear(&name, "weapon", option).expect("wear");
     anim_params(&name, &BTreeMap::new()).expect("params");
     let _ = view_pose(&name, ANIMATOR_CLIP, 0.0).expect("build the animator");
