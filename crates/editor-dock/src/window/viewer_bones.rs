@@ -34,6 +34,10 @@ const MIN_SPHERE_PX: f32 = 5.0;
 const SPHERE: f32 = 0.7;
 /// Picture pixels per bone-image pixel. Finer than the mesh fill, so the diamond is smooth.
 const TEXEL: f32 = 1.0;
+/// Most bone-image pixels along the longer side. A larger viewer gets coarser bone pixels, not a smaller picture.
+const MAX_CELLS: f32 = 1600.0;
+/// [`MAX_CELLS`] as a count, with room for a part pixel at the edge.
+const CELL_LIMIT: usize = 1602;
 const BEHIND: f32 = 0.38;
 
 struct Raster<'a> {
@@ -148,8 +152,9 @@ pub(super) fn draw(
     if snapshot.bones.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let size = [bone_cells(area.w), bone_cells(area.h)];
-    let grid = Picture::looking(picture.eye, picture.forward, float(size[0]), float(size[1]), picture.view_tan, picture.parallel_half);
+    let texel = bone_texel(area);
+    let grid = bone_grid(picture, texel);
+    let size = [cell(grid.width.ceil(), CELL_LIMIT).max(1), cell(grid.height.ceil(), CELL_LIMIT).max(1)];
     let (width, height) = (size[0], size[1]);
     let mut colour = vec![[0.0; 3]; width * height];
     let mut alpha = vec![0.0_f32; width * height];
@@ -176,7 +181,7 @@ pub(super) fn draw(
         fill_sphere(&mut raster, &grid, head, radius, base, light, mesh_depth);
     }
     }
-    let paints = runs(&colour, &alpha, width, height, area);
+    let paints = runs(&colour, &alpha, width, height, area, texel);
     let mut dashes = outlines;
     for bone in &snapshot.bones {
         let Some(parent) = bone.parent.and_then(|p| snapshot.bones.get(at(p))) else { continue };
@@ -208,8 +213,15 @@ fn bone_radius(bone: &genos_scene::SnapshotBone, snapshot: &MeshSnapshot, pictur
     (half * SPHERE).max(world_for_pixels(picture, head, MIN_SPHERE_PX))
 }
 
-fn bone_cells(panel: f32) -> usize {
-    cell(panel / TEXEL, 1600).max(1)
+/// Picture pixels per bone-image pixel for `area`: [`TEXEL`], or coarser so the longer side fits in [`MAX_CELLS`].
+fn bone_texel(area: Rect) -> f32 {
+    (area.w.max(area.h) / MAX_CELLS).max(TEXEL)
+}
+
+/// The bone image's picture: the same eye, axes and lens as `picture`, scaled down by `texel`.
+/// Only the pixel scale changes, so a point lands on the same spot of the area as in `picture`.
+fn bone_grid(picture: &Picture, texel: f32) -> Picture {
+    Picture { width: picture.width / texel, height: picture.height / texel, ..*picture }
 }
 
 fn bone_outlines(corners: [Vec3; 6], picture: &Picture, area: Rect) -> Vec<StrokeKind> {
@@ -369,7 +381,7 @@ fn cell(value: f32, size: usize) -> usize {
     (0..size).rev().find(|at| float(*at) <= value).unwrap_or(0)
 }
 
-fn runs(colour: &[[f32; 3]], alpha: &[f32], width: usize, height: usize, area: Rect) -> Vec<Paint> {
+fn runs(colour: &[[f32; 3]], alpha: &[f32], width: usize, height: usize, area: Rect, texel: f32) -> Vec<Paint> {
     let mut out = Vec::new();
     for row in 0..height {
         let mut column = 0;
@@ -385,7 +397,7 @@ fn runs(colour: &[[f32; 3]], alpha: &[f32], width: usize, height: usize, area: R
                 end += 1;
             }
             if cover > 0.0 {
-                let rect = Rect { x: area.x + float(column) * TEXEL, y: area.y + float(row) * TEXEL, w: float(end - column) * TEXEL, h: TEXEL };
+                let rect = Rect { x: area.x + float(column) * texel, y: area.y + float(row) * texel, w: float(end - column) * texel, h: texel };
                 let w = rect.w.min(area.x + area.w - rect.x);
                 let h = rect.h.min(area.y + area.h - rect.y);
                 if w > 0.0 && h > 0.0 {
@@ -519,6 +531,44 @@ mod tests {
         let wide = octahedron(head, tail, min_half).unwrap();
         let wide_w = (wide[1] - wide[3]).length() * 0.5;
         assert!(wide_w > natural_w && (wide_w - min_half).abs() < 1.0e-5, "{wide_w} {natural_w}");
+    }
+
+    /// Window pixels on the bone axis (the head, a third and two thirds along) that no filled bone pixel covers.
+    fn axis_points_off_the_fill(area: Rect, eye: Vec3, forward: Vec3) -> Vec<[f32; 2]> {
+        let (head, tail) = (Vec3::new(0.6, 0.1, 0.2), Vec3::new(0.9, 0.5, 0.1));
+        let snapshot = MeshSnapshot {
+            bones: vec![SnapshotBone { name: "arm".into(), head: [head.x, head.y, head.z], tail: Some([tail.x, tail.y, tail.z]), parent: None }],
+            ..MeshSnapshot::default()
+        };
+        let picture = Picture::looking(eye, forward, area.w, area.h, genos_gizmo::DEFAULT_VIEW_TAN, 0.0);
+        let (paints, _) = draw(&snapshot, &picture, area, BoneFocus::default(), None);
+        assert!(!paints.is_empty(), "the bone fills");
+        let covered = |at: [f32; 2]| paints.iter().any(|p| at[0] >= p.x - 1.0 && at[0] <= p.x + p.w + 1.0 && at[1] >= p.y - 1.0 && at[1] <= p.y + p.h + 1.0);
+        [0.0, 1.0 / 3.0, 2.0 / 3.0]
+            .into_iter()
+            .filter_map(|t| picture.project(head + (tail - head) * t))
+            .map(|Pixel { x, y }| [area.x + x, area.y + y])
+            .filter(|at| !covered(*at))
+            .collect()
+    }
+
+    #[test]
+    fn the_solid_bone_lies_on_its_outline_in_a_wide_and_a_tall_viewer_from_two_angles() {
+        let views = [
+            (Vec3::new(0.0, 0.3, 4.0), Vec3::new(0.0, 0.0, -1.0)),
+            (Vec3::new(3.0, 1.5, 2.5), Vec3::new(-0.75, -0.3, -0.6)),
+        ];
+        let areas = [
+            Rect { x: 0.0, y: 0.0, w: 640.0, h: 360.0 },
+            Rect { x: 37.0, y: 52.0, w: 2560.0, h: 1300.0 },
+            Rect { x: 0.0, y: 30.0, w: 1200.0, h: 2100.5 },
+        ];
+        for area in areas {
+            for (eye, forward) in views {
+                let off = axis_points_off_the_fill(area, eye, forward);
+                assert!(off.is_empty(), "area {area:?} eye {eye:?}: bone axis pixels {off:?} have no solid bone under them");
+            }
+        }
     }
 
     #[test]
