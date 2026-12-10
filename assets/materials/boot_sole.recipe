@@ -1,0 +1,22 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Boot soles: the black-brown rubber of rubber.recipe with moulded lugs on the faces that look down (12 mm blocks, each row shifted half a block) and level ribs on the sole's sides (features: lug_tread). Not tintable.",
+  "base_color": [0.013, 0.011, 0.0091],
+  "roughness": 0.9,
+  "metallic": 0,
+  "pattern": "rubber",
+  "features": [
+    { "pattern": "lug_tread", "scale": 0.012, "strength": 0.6, "relief": 0.8 }
+  ],
+  "wear_color": [0.063, 0.0561, 0.0467],
+  "wear_roughness": 0.8,
+  "wear_metallic": 0,
+  "dirt_color": [0.0742, 0.0595, 0.0382],
+  "params": [
+    { "name": "wear", "default": 0.2, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.35, "min": 0, "max": 1 },
+    { "name": "pattern_strength", "default": 0.45, "min": 0, "max": 1 },
+    { "name": "relief", "default": 0.15, "min": 0, "max": 1 }
+  ]
+}

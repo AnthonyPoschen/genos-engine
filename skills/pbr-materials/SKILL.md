@@ -36,14 +36,15 @@ The library is in `assets/materials/`. "Light base" means a 0.45 to 0.8 grey mea
 | `polymer_black` | Grips, stocks, handguards, magazines. Tintable, but stays near black. |
 | `polymer_tan` | Coloured furniture. Light base, default tint flat dark earth (tan, olive drab: see the recipe). |
 | `polymer_grip` | Stippled grip surfaces, pistol frames. Raised dots. |
-| `rubber` | Butt pads, eyecups, caps, boot soles, nose pads. Black-brown, rough. |
+| `rubber` | Butt pads, eyecups, caps, nose pads. Black-brown, rough. |
+| `boot_sole` | Boot soles: `rubber` with lugs on the faces that look down and ribs on the sides (`features: lug_tread`). |
 | `glass_lens` | Optic and light lenses. Opaque in the renderer. |
 | `brass` | Cases and fittings. Metal. |
 | `ocp_fabric` | Uniform (jacket, trousers, cap). Generated OCP-style camo on ripstop. Tintable. |
 | `cotton_jersey` | T-shirts and the torso of a combat shirt. Matte fine knit. Light base, default tan 499. |
-| `ocp_cordura` | Plate carrier, pouches, packs. The same camo on 500D basket weave. Tintable. |
+| `ocp_cordura` | Plate carrier, pouches, packs. The same camo on 500D basket weave, with MOLLE rows on the upright faces (`features`). Tintable. |
 | `helmet_cover` | The camo cover on a helmet shell. Tintable. |
-| `coyote_cordura` | Plain pouches, holsters, belt panels. Light base, default coyote 498. |
+| `coyote_cordura` | Plain pouches, holsters, belt panels. Light base, default coyote 498. MOLLE rows on the upright faces. |
 | `nylon_webbing` | Straps, MOLLE rows, slings, chin straps. Light base, default tan 499. |
 | `mesh_fabric` | Spacer mesh, liners, drag handles. Holes in rows. Light base. |
 | `elastic_cord` | Laces, cuffs, retention bands, shock cord. Ribbed knit. Light base, default black. |
@@ -81,6 +82,7 @@ Every recipe has these material parameters. A recipe can change a default or nar
 Two recipe fields add detail without a parameter:
 
 - `detail: {pattern, scale, strength, relief}` is a second pattern at its own scale: a ripstop grid (5 mm) over a 1 mm weave, a pebble under a nap.
+- `features: [{pattern, scale, strength, relief}, ...]` adds up to four more layers the same way. `molle` (rows 38 mm apart, level along +Y, on upright faces only) and `lug_tread` (on faces that look down) are laid out by the world's up axis, so they need the mesh in its rest pose with +Y up.
 - `camo: {layers: [{color, scale, coverage, warp, stretch}, ...]}` paints up to eight layers of organic shapes over `base_color`, first layer first. `coverage` is the share each layer covers before later layers paint over it, so the final share of an early layer is less. Big soft fields first (scale 0.06 to 0.1 m), small dark twigs last (about 0.01 m, `stretch` `[0.6, 1.8, 0.6]` for vertical bits).
 
 For one build, override without editing the file:
@@ -134,6 +136,10 @@ Checks after a build:
 6. Edge wear needs real edges on the high mesh. A smooth sculpt or an edge rounded wider than about 3 mm shows little wear at the default; raise `wear`. Wear lengths are metres.
 
 `--size 4096` works. A 4096 bake of ten swatch boxes took 12.5 s and 2.6 GB peak memory (8 threads). Run it under `systemd-run --user --wait -q -p MemoryMax=8G`.
+
+## 4b. A character with several atlases
+
+A slotted character can have one map set per part: `set_texture` with `part` gives that part's faces, and its child parts' faces, the image at `path`, and the viewer reads `<stem>_normal.png` and `<stem>_orm.png` beside it. A child part's own texture wins over its parent's. Every face of a textured part needs UVs, or that part's set is left out. The soldier uses five 2048 atlases this way (`tools/character/soldier_tex/run.sh`): skin, uniform, tops, kit and gear. Bake each atlas with `genos-mesh-build`, a low cage of that atlas's faces and a high master of the parts worn together, so the AO shows kit contact.
 
 ## 5. Runtime tint
 

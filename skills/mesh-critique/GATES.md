@@ -77,6 +77,8 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 - **Options float:** every slot option sits on its mount: magazines at one seat depth with the catch notch at the catch, clamps on the rail, a suppressor on the barrel. Gate each option on its socket, not only the default.
 - **Texture sampling:** square texel blocks in a close-up mean the renderer is not filtering. Fix it in the engine, because a game shows the same blocks.
 - **Metallic:** metallic is 0 or 1, with at most a one-texel edge. Half-metal patches read chalky.
+- **Black under the kit:** an AO bake against the whole outfit makes the cloth under the carrier, the belt and the pouches black (no light, and full cavity dirt). It shows as soon as that slot is off. Bake the hidden regions (`*_under_*` parts) against the garment and the body only, and render each top with the armour slot off.
+- **Square blocks on a character that the map does not have:** the soldier's camo drew as flat blocks the size of a face while the atlas was sharp. The streamer kept a coarse mip because it read the mip demand from one triangle (fixed: it reads the finest of many). Compare a crop of the atlas with the render before you judge the map.
 
 ### Poses and animation
 

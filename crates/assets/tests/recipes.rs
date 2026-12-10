@@ -164,3 +164,20 @@ fn the_test_recipes_parse_and_their_metals_are_the_metals() {
     }
     assert_eq!(metals, ["test_metal"]);
 }
+
+#[test]
+fn features_add_pattern_layers_and_round_trip() {
+    use genos_assets::recipe::{Detail, MAX_FEATURES};
+    let text = r#"{"format":"genos-material-recipe","version":1,"base_color":[0.3,0.3,0.3],"roughness":0.8,"metallic":0,"pattern":"basket_weave",
+  "features":[{"pattern":"molle","scale":0.0381,"strength":0.35,"relief":0.4},{"pattern":"lug_tread"}]}"#;
+    let recipe = Recipe::parse(text).expect("recipe");
+    assert_eq!(recipe.features.len(), 2);
+    assert_eq!(recipe.features[0], Detail { pattern: Pattern::Molle, scale: 0.0381, strength: 0.35, relief: 0.4 });
+    assert_eq!(recipe.features[1].pattern, Pattern::LugTread);
+    assert!((recipe.features[1].scale - Pattern::LugTread.default_scale()).abs() < 1e-12, "a feature's scale defaults to its pattern's");
+    assert_eq!(Recipe::from_json(&recipe.to_json()).expect("round trip"), recipe);
+    let five = format!(r#"{{"format":"genos-material-recipe","base_color":[0,0,0],"roughness":0.5,"metallic":0,"features":[{}]}}"#, [r#"{"pattern":"molle"}"#; MAX_FEATURES + 1].join(","));
+    assert!(error_of(&five).contains("features: at most"), "{}", error_of(&five));
+    let bad = text.replace("\"relief\":0.4", "\"relief\":1.4");
+    assert!(error_of(&bad).contains("features[0].relief"), "{}", error_of(&bad));
+}

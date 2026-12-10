@@ -1,0 +1,9 @@
+{
+ "extends": "config.json",
+ "atlases": ["skin"],
+ "atlas_roots": {"body": "skin"},
+ "part_materials": {"body": "skin", "eyeball_l": "eye_sclera", "eyeball_r": "eye_sclera"},
+ "runs": [
+  {"name": "skin", "atlas": "skin", "low": ["body"], "high": ["body"]}
+ ]
+}

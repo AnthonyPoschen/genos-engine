@@ -176,6 +176,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
         feature_lines: _,
         subject,
         texture: _,
+        part_textures: _, // written below with the texture
         links: _, // saved beside the mesh by save_text
         settings: _, // a session value; not saved
         sculpt_index: _, // rebuilt on demand; not saved
@@ -241,6 +242,7 @@ fn mesh_value(mesh: &Mesh) -> Value {
             ("current_checkpoint".to_owned(), current_value(mesh)),
             ("regions".to_owned(), crate::regions::regions_value(mesh)), ("feature_lines".to_owned(), crate::feature_lines::features_value(mesh)), ("subject".to_owned(), subject.as_ref().map_or(Value::Null, crate::subject::Subject::to_value)),
             ("texture".to_owned(), mesh.texture_value()),
+            ("part_textures".to_owned(), Value::Object(mesh.part_textures.iter().map(|(k, v)| (k.clone(), string(v.clone()))).collect())),
             ("clips".to_owned(), crate::clip::clips_value(mesh)),
             ("next_vertex".to_owned(), id(*next_vertex)),
             ("next_face".to_owned(), id(*next_face)),
@@ -716,6 +718,11 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
             mesh.links.texture_key = found.key;
         }
     }
+    mesh.part_textures = match value.get("part_textures") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(Value::Object(pairs)) => pairs.iter().map(|(k, v)| v.as_str().map(|p| (k.clone(), p.to_owned())).ok_or_else(|| format!("part_textures.{k} is a path"))).collect::<Result<_, String>>()?,
+        Some(_) => return Err("part_textures is an object of part name to image path".into()),
+    };
     crate::clip::clips_from(value, mesh)?;
     mesh.next_vertex = value.get("next_vertex").map_or(Ok(1), whole)?;
     mesh.next_face = value.get("next_face").map_or(Ok(1), whole)?;

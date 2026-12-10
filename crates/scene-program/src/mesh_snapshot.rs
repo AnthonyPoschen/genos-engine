@@ -286,24 +286,33 @@ fn dress(
     snapshot.face_colors = faces.keys().map(|id| colours.get(id).copied().map(narrow)).collect();
     snapshot.texture = mesh.texture.as_deref().and_then(texture);
     fill_missing_siblings(snapshot, file_anchor);
-    let uvs: Option<Vec<Vec<[f32; 2]>>> = has_any_map(snapshot).then(|| {
-        faces
-            .keys()
-            .map(|id| {
-                let corners = mesh.model.faces.get(id)?;
-                let mapped = mesh.model.uvs.get(id)?;
-                corners.iter().map(|v| mapped.get(v).map(|uv| [narrow_one(uv[0]), narrow_one(uv[1])])).collect()
-            })
-            .collect()
-    }).flatten();
-    if let Some(uvs) = uvs {
-        snapshot.face_uvs = uvs;
-    } else {
+    let corner_uvs: Vec<Option<Vec<[f32; 2]>>> = faces
+        .keys()
+        .map(|id| {
+            let corners = mesh.model.faces.get(id)?;
+            let mapped = mesh.model.uvs.get(id)?;
+            corners.iter().map(|v| mapped.get(v).map(|uv| [narrow_one(uv[0]), narrow_one(uv[1])])).collect()
+        })
+        .collect();
+    let part_sets = part_map_sets(snapshot, mesh, faces, &corner_uvs);
+    let own = has_any_map(snapshot) && corner_uvs.iter().all(Option::is_some);
+    if !own {
         snapshot.texture = None;
         snapshot.normal_map = None;
         snapshot.ao_map = None;
         snapshot.roughness_map = None;
         snapshot.metallic_map = None;
+    }
+    if own || part_sets.iter().any(|set| *set > 0) {
+        // A face of no textured set draws in its part colour.
+        snapshot.face_uvs = corner_uvs
+            .into_iter()
+            .zip(&part_sets)
+            .map(|(uv, set)| if own || *set > 0 { uv.unwrap_or_default() } else { Vec::new() })
+            .collect();
+    }
+    if part_sets.iter().any(|set| *set > 0) {
+        snapshot.face_maps = part_sets;
     }
     let mut slots: Vec<&genos_meshkernel::layers::Slot> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
@@ -369,6 +378,50 @@ fn dress(
         })
         .collect();
 }
+
+/// The map set of each face (in `faces` order) from the document's part
+/// textures (`set_texture` with `part`): each texture with the normal and
+/// ORM maps beside it becomes one entry of `held_maps`, and its faces read
+/// it. A texture some of whose faces have no UVs, or that does not load,
+/// is left out: those faces read set 0.
+fn part_map_sets(
+    snapshot: &mut MeshSnapshot,
+    mesh: &genos_meshkernel::Mesh,
+    faces: &BTreeMap<u64, u32>,
+    corner_uvs: &[Option<Vec<[f32; 2]>>],
+) -> Vec<u16> {
+    let by_face = mesh.face_part_textures();
+    let mut sets = vec![0_u16; faces.len()];
+    if by_face.is_empty() {
+        return sets;
+    }
+    let mut paths: Vec<&String> = by_face.values().collect();
+    paths.sort();
+    paths.dedup();
+    for path in paths {
+        let at: Vec<usize> = faces.keys().enumerate().filter(|(_, id)| by_face.get(id) == Some(path)).map(|(i, _)| i).collect();
+        if at.iter().any(|i| corner_uvs.get(*i).is_none_or(Option::is_none)) {
+            continue;
+        }
+        let file = PathBuf::from(path);
+        let file = if file.is_file() { file } else { genos_scene_lib::repo_root().join(path) };
+        let maps = maps_beside(&file, None, PART_TEXTURE);
+        if !maps.any() {
+            continue;
+        }
+        snapshot.held_maps.push(maps);
+        let set = u16::try_from(snapshot.held_maps.len()).unwrap_or(u16::MAX);
+        for i in at {
+            sets[i] = set;
+        }
+    }
+    sets
+}
+
+/// The longest side the viewer keeps of a part texture: a character's
+/// atlases each hold a few parts, and a close-up of the face or a glove
+/// needs the full 2048.
+const PART_TEXTURE: u32 = 2048;
 
 /// The longest side the viewer keeps of a texture: its picture is at most
 /// 800 pixels across, so a larger image only costs memory.
@@ -1534,6 +1587,67 @@ mod tests {
         let at = usize::try_from(offsets[0].0).expect("index");
         assert!((worn[at][1] - snapshot.positions[at][1] - 0.25).abs() < 1e-6);
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+    }
+
+    #[test]
+    fn each_part_texture_is_its_own_map_set_on_a_slotted_document() {
+        let dir = std::env::temp_dir().join(format!("genos-snapshot-part-maps-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let write_png = |file: &str, rgba: [u8; 4]| {
+            let bgra = [rgba[2], rgba[1], rgba[0], rgba[3]].repeat(4);
+            let path = dir.join(file);
+            std::fs::write(&path, genos_debug::png::encode_png(2, 2, &bgra)).expect("png");
+            path
+        };
+        let cloth = write_png("cloth_albedo.png", [200, 10, 10, 255]);
+        write_png("cloth_normal.png", [128, 200, 255, 255]);
+        write_png("cloth_orm.png", [255, 220, 0, 255]);
+        let kit = write_png("kit_albedo.png", [10, 10, 200, 255]);
+        write_png("kit_normal.png", [60, 128, 255, 255]);
+        let name = "snapshot-part-maps";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{"primitive":{{"kind":"cuboid","size":[1,1,1]}}}}}}"#)).expect("open");
+        let run = |command: &str| ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{command}}}"#)).expect(command);
+        let read = run(r#"{"command":"read"}"#);
+        let Some(Value::Object(vertices)) = read.get("reply").and_then(|r| r.get("vertices")) else { panic!("read lists vertices") };
+        let all: Vec<String> = vertices.iter().map(|(id, _)| id.clone()).collect();
+        let top: Vec<String> = vertices
+            .iter()
+            .filter(|(_, at)| at.as_array().and_then(|p| p.get(1)).and_then(Value::as_f64).is_some_and(|y| y > 0.0))
+            .map(|(id, _)| id.clone())
+            .collect();
+        run(r#"{"command":"project_uvs","projection":"box","size":1}"#);
+        run(&format!(r#"{{"command":"add_part","name":"coat","vertices":[{}]}}"#, all.join(",")));
+        run(&format!(r#"{{"command":"add_part","name":"lid","parent":"coat","vertices":[{}]}}"#, top.join(",")));
+        run(r#"{"command":"set_slot","name":"top","order":1,"optional":true,"default":"coat","options":[{"name":"coat","parts":["coat"]}]}"#);
+        run(&format!(r#"{{"command":"set_texture","part":"coat","path":"{}"}}"#, cloth.display()));
+        let reply = run(&format!(r#"{{"command":"set_texture","part":"lid","path":"{}"}}"#, kit.display()));
+        assert_eq!(reply.get("reply").and_then(|r| r.get("faces")).and_then(Value::as_u64), Some(1), "the lid owns the top face: {reply:?}");
+
+        let snapshot = view_snapshot(name).expect("snapshot");
+        assert!(snapshot.texture.is_none(), "no document texture");
+        assert_eq!(snapshot.held_maps.len(), 2, "one map set per part texture");
+        assert_eq!(snapshot.face_maps.len(), snapshot.faces.len());
+        assert_eq!(snapshot.face_uvs.len(), snapshot.faces.len());
+        let colour = |set: u16| snapshot.maps(set).texture.map(|t| t.rgba[0..3].to_vec());
+        let reds = (0..snapshot.faces.len()).filter(|f| colour(snapshot.map_set_of(*f)) == Some(vec![200, 10, 10])).count();
+        let blues = (0..snapshot.faces.len()).filter(|f| colour(snapshot.map_set_of(*f)) == Some(vec![10, 10, 200])).count();
+        assert_eq!((reds, blues), (5, 1), "the lid's face reads its own set, the coat's five faces the coat's");
+        let lid_face = (0..snapshot.faces.len()).find(|f| colour(snapshot.map_set_of(*f)) == Some(vec![10, 10, 200])).expect("lid face");
+        let lid_maps = snapshot.maps(snapshot.map_set_of(lid_face));
+        assert_eq!(lid_maps.normal_map.map(|t| t.rgba[0]), Some(60), "the normal map beside the part's image");
+        let coat_maps = snapshot.maps(snapshot.map_set_of((0..snapshot.faces.len()).find(|f| *f != lid_face).expect("a coat face")));
+        assert_eq!(coat_maps.roughness_map.map(|t| t.rgba[0]), Some(220), "roughness from the ORM beside the coat image");
+        assert_eq!(snapshot.part_faces.get("coat").map(Vec::len), Some(6), "the slot still sees its option's faces");
+
+        // A child part with no texture of its own takes its parent's: clearing the lid's gives it the coat's.
+        run(r#"{"command":"set_texture","part":"lid","path":null}"#);
+        let cleared = view_snapshot(name).expect("snapshot");
+        assert_eq!(cleared.held_maps.len(), 1);
+        assert!(cleared.face_maps.iter().all(|s| *s == 1));
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

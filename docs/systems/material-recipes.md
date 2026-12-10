@@ -46,8 +46,9 @@ Colours are linear RGB, each channel 0 to 1. Lengths are metres.
 | Field | Meaning | Default |
 |---|---|---|
 | `base_color`, `roughness`, `metallic` | The clean surface. Required. | — |
-| `pattern` | The detail pattern: `none`, `fabric_weave`, `nylon_webbing`, `polymer_grain`, `stipple`, `knurling`, `brushed_metal`, `parkerized`, `rubber`, `leather` (pebble cells), `skin`, `ripstop` (a grid of thick threads), `basket_weave` (Cordura), `mesh_fabric` (round holes in rows), `ribbed_knit` (elastic), `loop_pile` (hook-and-loop pile, suede nap), `hair` (strands along +y), `orange_peel` (paint). | `none` |
+| `pattern` | The detail pattern: `none`, `fabric_weave`, `nylon_webbing`, `polymer_grain`, `stipple`, `knurling`, `brushed_metal`, `parkerized`, `rubber`, `leather` (pebble cells), `skin`, `ripstop` (a grid of thick threads), `basket_weave` (Cordura), `mesh_fabric` (round holes in rows), `ribbed_knit` (elastic), `loop_pile` (hook-and-loop pile, suede nap), `hair` (strands along +y), `orange_peel` (paint), `molle` (MOLLE rows: 25 mm webbing every 38 mm with bar tacks, level along world +Y, on upright faces only), `lug_tread` (boot sole lugs on faces that look down, level ribs on the sole's sides). | `none` |
 | `detail` | Optional second pattern at its own scale: `{pattern, scale (m), strength (0 to 2), relief (0 to 1)}`. A ripstop grid over a weave, a pebble under a nap. | none |
+| `features` | Optional list of up to four more pattern layers, each as `detail`, added after it: MOLLE rows on a carrier's Cordura, lugs on a sole. A feature's scale defaults to its pattern's. | none |
 | `wear_color`, `wear_roughness`, `wear_metallic` | What edge wear shows. | the base, lighter, same roughness and metallic |
 | `dirt_color` | What dirt in a cavity shows. | `[0.1, 0.085, 0.07]` |
 | `camo` | Optional macro pattern. `{colors, scale}`: two to six colours in bands of one smooth noise. `{layers}`: one to eight layers of shapes painted over `base_color` in order, each `{color, scale (m), coverage (0 to 1), warp (0 to 2, default 0.6), stretch ([x, y, z] multiples of scale, default [1, 1, 1])}`. | none |
