@@ -630,20 +630,39 @@ UPPER = ("spine", "chest", "neck", "head", "clavicle_l", "clavicle_r", "upper_ar
 AIM_SOURCE = "assets/test/anims/test_humanoid_locomotion.clips"
 
 
-def aim_idle_clip(b):
+# The rifle stance's hip turn (degrees, - is to the right): TC 3-22.9 blades the
+# feet and hips toward the support side, so the hips take most of the aim's
+# turn and the waist (between the belt and the rigid plate carrier) little.
+# The pistol's isosceles stance is square.
+AIM_STANCE_YAW = -32.0
+PISTOL_STANCE_YAW = -4.0
+# The aim walk's hips: turned with the aim stance.
+AIM_WALK_YAW = AIM_STANCE_YAW
+# More aim walk samples: next to the forward and back ones the hips' turn puts
+# a diagonal step beside a side-step (the blend at 22.5 degrees slid 2.6 cm).
+AIM_EXTRA = {"l22": 22.5, "r22": -22.5, "l157": 157.5, "r157": -157.5}
+AIM_WALK_SPEED = 0.8  # of the walk's speed: shorter steps keep the pelvis drop of the square walk (at 1.0 it dropped 17 cm)
+AIM_WALK_CYCLE = 0.8  # of the sample's cycle: quicker, shorter steps (at 0.85 to 1.1 a side-step slid 1.02 to 1.09 cm a contact)
+
+
+def aim_idle_clip(b, name="aim_idle", stance_yaw=AIM_STANCE_YAW, **legs):
     """aim_idle: the rifle-ready stance every upper-body layer starts and ends at.
 
     The upper body (spine to hands and the weapon) is the test aim pose, which the
     aim offset, fire and reload clips are made against; its root pitch and pelvis
-    turn become the pelvis's world turn here. The legs are new: a bladed stance,
-    the left foot 20 cm ahead, knees bent, both feet planted, a slow weight shift."""
+    pitch become the pelvis's world turn here, turned to `stance_yaw`. The legs
+    are new: a bladed stance (the feet turn with the hips), the left foot 20 cm
+    ahead, knees bent, both feet planted, a slow weight shift. `legs` replaces
+    IDLES["aim_idle"] values (the pistol's square stance)."""
     src = next(c for c in json.load(open(AIM_SOURCE))["clips"] if c["name"] == "aim_idle")
     first = {t["bone"]: t["keys"][0]["rotation"] for t in src["tracks"]}
-    g = dict(IDLES["aim_idle"])
-    g["pelvis_turn"] = euler_matrix(first["root"]) @ euler_matrix(first["pelvis"])
+    g = dict(IDLES["aim_idle"], **legs)
+    turn = euler_matrix(first["root"]) @ euler_matrix(first["pelvis"])
+    src_yaw = float(np.degrees(np.arctan2(turn[0, 2], turn[2, 2])))
+    g["pelvis_turn"] = ry(stance_yaw - src_yaw) @ turn
     g["T"] = src["duration"]
     psi0 = float(np.degrees(np.arctan2(g["pelvis_turn"][0, 2], g["pelvis_turn"][2, 2])))
-    clip, st = b.clip("aim_idle", None, 0, psi0, idle=g)
+    clip, st = b.clip(name, None, 0, psi0, idle=g)
     keep = [t for t in clip["tracks"] if t["bone"] not in UPPER]
     clip["tracks"] = keep + [t for t in src["tracks"] if t["bone"] in UPPER]
     return clip, st
@@ -684,6 +703,7 @@ def main():
     add(loco, "idle", None, 0, 0, idle=IDLES["idle"])
     add(loco, "crouch_idle", None, 0, 0, idle=IDLES["crouch_idle"])
     add_made(loco, "aim_idle", aim_idle_clip(b))
+    add_made(loco, "aim_idle_square", aim_idle_clip(b, "aim_idle_square", PISTOL_STANCE_YAW, stagger=0.04, toe_out=10, width=0.13))
     add_made(loco, "turn_l_90", turn_clip(b, "turn_l_90", 90.0, IDLES["idle"]))
     add_made(loco, "turn_r_90", turn_clip(b, "turn_r_90", -90.0, IDLES["idle"]))
     for gait in ("walk", "run", "crouch_walk"):
@@ -692,6 +712,17 @@ def main():
             sign = 1 if angle >= 0 else -1
             pair, cycle = more + [0.0, None][len(more):]
             add(direc, f"{gait}_{d}", gait, angle, sign * yaw, chest=sign * chest, speed=v, turn=turn, pair=pair, cycle=cycle)
+    # The aim walk (A3 round 4): the walk with the hips at AIM_WALK_YAW in every direction
+    # (as in aim_idle: the aimed chest holds the blade), so the waist
+    # keeps its twist under 20 degrees (the square walk's hips twisted it 49).
+    for d, angle in list(DIRECTIONS.items()) + list(EXTRA["walk"].items()) + list(AIM_EXTRA.items()):
+        # The step (speed, foot turn, cycle) of the walk sample nearest the movement's angle to the hips.
+        rel = abs((angle - AIM_WALK_YAW + 180.0) % 360.0 - 180.0)
+        v, yaw, chest, turn, *more = PLAN["walk"][min(PLAN["walk"], key=lambda k: abs(k - rel))]
+        sign = 1 if angle >= 0 else -1
+        pair, cycle = more + [0.0, None][len(more):]
+        cycle = (cycle or GAITS["walk"]["T"]) * AIM_WALK_CYCLE
+        add(direc, f"aim_walk_{d}", "walk", angle, AIM_WALK_YAW, chest=sign * chest, speed=v * AIM_WALK_SPEED, turn=turn, pair=pair, cycle=cycle)
     walk_f = next(c for c in direc if c["name"] == "walk_f")
     run_f = next(c for c in direc if c["name"] == "run_f")
     loco.append(dict(walk_f, name="walk"))

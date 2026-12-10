@@ -187,6 +187,9 @@ fn holds_meshes(mesh: &Mesh) -> bool {
 pub fn worn(name: &str, mesh: &Mesh, slot: &str) -> Option<String> {
     let chosen = lock(&WEARING).get(name).and_then(|w| w.get(slot)).cloned();
     let known = mesh.slots.get(slot)?;
+    if chosen.as_deref() == Some("none") && known.optional {
+        return None;
+    }
     chosen.filter(|o| known.option(o).is_some()).or_else(|| known.active.clone())
 }
 
@@ -197,7 +200,9 @@ pub fn wearing(name: &str) -> BTreeMap<String, String> {
 }
 
 /// Show `option` in `slot` of document `name` in the viewer: the drawn
-/// weapon, its hand poses and its IK targets. The document is not edited.
+/// weapon, its hand poses, its IK targets and the sockets and clip sets its
+/// option gives; `none` takes an optional slot's option off. The document
+/// is not edited.
 ///
 /// # Errors
 /// A native document by that name is not open, or it has no such slot or option.
@@ -206,7 +211,8 @@ pub fn view_wear(name: &str, slot: &str, option: &str) -> Result<(), String> {
     let store = native.as_ref().filter(|s| s.holds(name)).ok_or_else(|| format!("{name} is not an open native mesh"))?;
     let mesh = store.value(name)?;
     let known = mesh.slots.get(slot).ok_or_else(|| format!("{name} has no slot {slot}"))?;
-    if known.option(option).is_none() {
+    // `none` takes an optional slot's option off (a plate carrier, a coat).
+    if known.option(option).is_none() && !(option == "none" && known.optional) {
         return Err(format!("slot {slot} has no option {option}; it has {}", known.options.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
     lock(&WEARING).entry(name.to_owned()).or_default().insert(slot.to_owned(), option.to_owned());
@@ -502,8 +508,14 @@ pub(crate) mod tests {
         assert!(moved > 0.05, "the off hand goes to the pistol's foregrip, {moved} m from the rifle's");
         let tip = |pose: &SnapshotPose| pose.bones.iter().find(|b| b.name == "ring_3_r").and_then(|b| b.tail).expect("ring fingertip");
         assert!(gap(tip(&rifle), tip(&pistol)) > 0.002, "the right hand takes the pistol grip: {} m", gap(tip(&rifle), tip(&pistol)));
+        // Aiming, each weapon has its own stance (the rifle's bladed, the
+        // pistol's square); carrying, the legs do not change with the weapon.
+        let carry = [("speed", 1.4), ("aiming", 0.0), ("hold", 1.0), ("grip", 1.0)];
+        let (pistol_carry, _) = posed(name, &carry, 1.1);
+        view_wear(name, "weapon", "test_rifle").expect("wear the rifle");
+        let (rifle_carry, _) = posed(name, &carry, 1.1);
         for bone in ["thigh_l", "shin_r", "spine"] {
-            assert_eq!(head(&rifle, bone), head(&pistol, bone), "{bone} does not change with the weapon");
+            assert_eq!(head(&rifle_carry, bone), head(&pistol_carry, bone), "{bone} does not change with the weapon");
         }
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
     }

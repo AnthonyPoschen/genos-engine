@@ -99,7 +99,7 @@ for part in list(d.parts):
         d.part(part, "brass")
     else:
         d.part(part, "parkerized_steel")
-for name, pos in (("grip_r", [0, -0.05, -0.035]), ("foregrip_l", [0.105, -0.005, -0.03]), ("muzzle", [0, 0, 0.12]), ("sight", [0, 0.026, -0.062])):
+for name, pos in (("grip_r", [0, -0.05, -0.035]), ("foregrip_l", [0.055, -0.095, -0.045]), ("muzzle", [0, 0, 0.12]), ("sight", [0, 0.026, -0.062])):
     d.cmds.append({"command": "set_socket", "name": name, "position": pos})
 n = d.write(out)
 print("pistol", lod, n, "commands,", len(d.parts), "parts")

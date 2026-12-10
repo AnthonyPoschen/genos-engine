@@ -21,7 +21,14 @@ upper-body layers hold the chest in the root's frame (`anchor`), ease in and
 out (`ease: smooth`; the aim comes up in 0.25 s), and the carry layer plays
 `regrip` once (0.45 s) before `carry` each time `hold` comes back from 0. The
 aim offset comes after reload and fire, so a shot or a reload at any aim keeps
-the aim.
+the aim. The carry layer cross-fades to `carry_crouch` (CROUCH_FADE) when `crouch` passes 0.5: the
+crouched carry keeps the muzzle 35 degrees down in the world while the chest
+leans with the crouch.
+
+A3 round 4: the aim stance walks on its own samples (`aim_walk_*`, the hips
+turned with the stance; no run samples, which dragged its cadence), and the
+carry layer cross-fades to `carry_aim` (the carry with its spine square)
+over AIM_FADE while `aiming` is past 0.5.
 """
 import argparse
 import json
@@ -31,7 +38,12 @@ import secrets
 
 DIRS = (("f", 0), ("fl", 45), ("l", 90), ("bl", 135), ("b", 180), ("br", -135), ("r", -90), ("fr", -45))
 # The A3 samples between the diagonals and the side-steps (walk and crouch walk).
-EXTRA = (("l67", 67.5), ("l78", 78.75), ("l112", 112.5), ("r112", -112.5), ("r78", -78.75), ("r67", -67.5))
+EXTRA = (("l67", 67.5), ("l78", 78.75), ("l112", 112.5), ("r112", -112.5), ("r78", -78.75), ("r67", -67.5),
+         ("l22", 22.5), ("r22", -22.5), ("l157", 157.5), ("r157", -157.5))
+# The carry and the crouched carry cross-fade over this time (s) when `crouch` crosses 0.5.
+CROUCH_FADE = 0.6
+# The carry and carry_aim (the carry with its spine square, under the aim) cross-fade over the aim's blend.
+AIM_FADE = 0.25
 
 
 def main():
@@ -71,15 +83,23 @@ def main():
             "angle": "move_angle", "speed": "speed",
             "samples": [[0, 0, "idle"]] + gait("walk") + gait("run") + [[0, speed["sprint"], "sprint"]],
             "stances": [
-                {"name": "aim", "weight": "aiming", "blend_in": 0.25, "blend_out": 0.25, "ease": "smooth", "samples": [[0, 0, "aim_idle"]]},
+                {"name": "aim", "weight": "aiming", "blend_in": 0.25, "blend_out": 0.25, "ease": "smooth",
+                 "samples": [[0, 0, "aim_idle"]] + gait("aim_walk")},
                 {"name": "crouch", "weight": "crouch", "blend_in": 0.45, "blend_out": 0.45, "samples": [[0, 0, "crouch_idle"]] + gait("crouch_walk")},
             ],
         }},
         "turn": {"angle": "turn", "speed": "speed", "threshold": 70, "still": 0.1, "left": "turn_l_90", "right": "turn_r_90", "yaw": 90, "blend_in": 0.15},
         "layers": [
             dict(over("carry", "upper_body", "hold", "carry", 0.3, 0.3, True), anchor_yield=["crouch"],
-                 graph={"states": [{"name": "regrip", "clip": "regrip"}, {"name": "carry", "clip": "carry"}],
-                        "transitions": [{"from": "regrip", "to": "carry", "after": 0.45}]}),
+                 graph={"states": [{"name": "regrip", "clip": "regrip"}, {"name": "carry", "clip": "carry"}, {"name": "carry_aim", "clip": "carry_aim"},
+                                   {"name": "carry_crouch", "clip": "carry_crouch"}],
+                        "transitions": [{"from": "regrip", "to": "carry_crouch", "after": 0.45, "when": "crouch >= 0.5"},
+                                        {"from": "regrip", "to": "carry_aim", "after": 0.45, "when": "aiming >= 0.5"}, {"from": "regrip", "to": "carry", "after": 0.45},
+                                        {"from": "carry", "to": "carry_crouch", "when": "crouch >= 0.5", "duration": CROUCH_FADE},
+                                        {"from": "carry", "to": "carry_aim", "when": "aiming >= 0.5", "duration": AIM_FADE},
+                                        {"from": "carry_aim", "to": "carry_crouch", "when": "crouch >= 0.5", "duration": CROUCH_FADE},
+                                        {"from": "carry_aim", "to": "carry", "when": "aiming < 0.5", "duration": AIM_FADE},
+                                        {"from": "carry_crouch", "to": "carry", "when": "crouch < 0.5", "duration": CROUCH_FADE}]}),
             over("aim", "upper_body", "aiming", "aim_c", 0.25, 0.25),
             over("reload", "upper_body_chest", "reloading", "reload", 0.15, 0.25, True),
             over("fire", "upper_body_chest", "firing", "fire", 0.05, 0.15, True),
