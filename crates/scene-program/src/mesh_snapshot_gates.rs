@@ -137,6 +137,41 @@ fn bound_wearing(name: &str, weapon: Option<&str>) -> Option<Bound> {
     Some(Bound { animator, clips: shared.all.clone(), rest: shared.rest.clone(), skeleton: shared.rig.skeleton.clone() })
 }
 
+/// The coat and the plate carrier worn (the dressed soldier, soldier-v2-s3b).
+const DRESSED: &[(&str, &str)] = &[("coat", "test_coat"), ("carrier", "test_carrier")];
+
+/// As [`bound_wearing`], with `worn` (slot, option; `none` takes it off) shown too.
+fn bound_dressed(name: &str, weapon: Option<&str>, worn: &[(&str, &str)]) -> Option<Bound> {
+    crate::held::tests::mannequin(name)?;
+    for (slot, option) in worn {
+        crate::held::view_wear(name, slot, option).expect("the mannequin's worn slots");
+    }
+    bound_wearing(name, weapon)
+}
+
+/// The rifle's frame from its magazine, foregrip and optic sockets (as
+/// [`sight`]): the origin and the right, up and bore axes.
+fn rifle_frame(b: &Bound, frames: &[(Quat, Vec3)]) -> (Vec3, [Vec3; 3]) {
+    let socket = |name: &str| {
+        let (bone, offset) = b.animator.socket(name).expect(name);
+        let (q, t) = frames[bone];
+        t + q.rotate(offset)
+    };
+    let (mag, fore, optic) = (socket("magazine"), socket("foregrip"), socket("optic"));
+    let bore = (fore - mag) * (1.0 / (fore - mag).length());
+    let rise = optic - mag;
+    let up = rise - bore * rise.dot(bore);
+    let up = up * (1.0 / up.length());
+    let right = up.cross(bore);
+    (mag - up * 0.0129 - bore * 0.09, [right, up, bore])
+}
+
+/// The butt pad's back face in the rifle's frame: z with the stock 3.3 cm in
+/// (`body.py` `STOCK_IN`, the position a soldier in plates sets; the weapons
+/// stream owns it), from the pad's bottom to its top.
+const BUTT_Z: f32 = -0.272;
+const BUTT_Y: (f32, f32) = (-0.066, 0.065);
+
 /// The largest slide of a sole point on the floor in one contact, in metres,
 /// moving at `speed` toward `angle` (0 forward, + left) for `seconds` after one second.
 fn slide(b: &Bound, params: &[(&str, f32)], angle_deg: f32, speed: f32, seconds: f32) -> f32 {
@@ -250,7 +285,7 @@ fn rotvec(q: Quat) -> Vec3 {
 /// velocity's change a tick. Returns (largest change / largest velocity,
 /// largest velocity, where the largest change is).
 #[expect(clippy::many_single_char_names, reason = "the run with the step, the run without it, and their velocities, one letter each")]
-fn smoothness(b: &Bound, start: &[(&str, f32)], sweep: &dyn Fn(u32) -> Vec<(&'static str, f32)>, steady: &[(&str, f32)], ticks: u32) -> (f32, f32, String) {
+fn smoothness(b: &Bound, start: &[(&str, f32)], sweep: &dyn Fn(u32) -> Vec<(&'static str, f32)>, steady: &[(&str, f32)], ticks: u32, keep: &dyn Fn(&str) -> bool) -> (f32, f32, String) {
     let mut moved = b.animator.clone();
     let mut still = b.animator.clone();
     set(&mut moved, start);
@@ -271,7 +306,7 @@ fn smoothness(b: &Bound, start: &[(&str, f32)], sweep: &dyn Fn(u32) -> Vec<(&'st
         if !last.is_empty() {
             let v: Vec<Vec3> = now.iter().zip(&last).map(|(n, l)| *n - *l).collect();
             history.push(v.iter().map(|x| x.length()).collect());
-            for (j, vj) in v.iter().enumerate() {
+            for (j, vj) in v.iter().enumerate().filter(|(j, _)| keep(&b.skeleton.joints()[*j].name)) {
                 top = top.max(vj.length());
                 if let Some(prev) = speed.get(j) {
                     let k = (*vj - *prev).length();
@@ -374,6 +409,14 @@ fn a_production_animator_meets_the_a2_gates() {
             fail(&mut fails, &format!("slide {label}"), &format!("{:.2} cm", s * 100.0));
         }
     }
+    // The aim walk (A3 round 4): its own samples, the hips turned with the stance.
+    for (label, a, v) in [("aim walk 0", 0.0, 0.9), ("aim walk 22.5", 22.5, 0.85), ("aim walk -22.5", -22.5, 0.85), ("aim walk 45", 45.0, 0.8), ("aim walk -45", -45.0, 0.8), ("aim walk 67.5", 67.5, 0.7), ("aim walk 90", 90.0, 0.7), ("aim walk -90", -90.0, 0.7), ("aim walk 135", 135.0, 0.8), ("aim walk 180", 180.0, 0.9)] {
+        let s = slide(&b, &[("move_angle", a), ("speed", v), ("aiming", 1.0)], a, v, 3.0);
+        println!("GATE slide {label}: {:.2} cm", s * 100.0);
+        if s > 0.015 {
+            fail(&mut fails, &format!("slide {label}"), &format!("{:.2} cm", s * 100.0));
+        }
+    }
     // For reference, not gated: half way between the A3 samples and the
     // side-steps (their cycles still differ by a third; NOT FIXED).
     for (label, a, v, c) in [("walk 56.25", 56.25, 1.02, 0.0), ("walk 78.75", 78.75, 0.88, 0.0), ("walk 101.25", 101.25, 0.88, 0.0), ("walk 123.75", 123.75, 1.02, 0.0), ("crouch 50% 78.75", 78.75, 0.7, 0.5)] {
@@ -389,6 +432,7 @@ fn a_production_animator_meets_the_a2_gates() {
     let sweeps: Vec<Sweep> = vec![
         ("move_angle walk", vec![("speed", 1.4)], Box::new(|t| vec![("move_angle", ramp(t, 360, -180.0, 180.0))]), 400),
         ("move_angle run", vec![("speed", 3.8)], Box::new(|t| vec![("move_angle", ramp(t, 360, -180.0, 180.0))]), 400),
+        ("move_angle aim walk", vec![("speed", 0.8), ("aiming", 1.0)], Box::new(|t| vec![("move_angle", ramp(t, 360, -180.0, 180.0))]), 400),
         ("move_angle crouch", vec![("speed", 1.0), ("crouch", 1.0)], Box::new(|t| vec![("move_angle", ramp(t, 360, -180.0, 180.0))]), 400),
         ("speed 0-6.5 forward", vec![], Box::new(|t| vec![("speed", if t < 240 { ramp(t, 240, 0.0, 6.5) } else { ramp(t - 240, 240, 6.5, 0.0) })]), 500),
         ("speed 0-3.8 left", vec![("move_angle", 90.0)], Box::new(|t| vec![("speed", if t < 180 { ramp(t, 180, 0.0, 3.8) } else { ramp(t - 180, 180, 3.8, 0.0) })]), 380),
@@ -418,21 +462,28 @@ fn a_production_animator_meets_the_a2_gates() {
         let mut no_ik = Bound { animator: b.animator.clone(), clips: b.clips.clone(), rest: b.rest.clone(), skeleton: b.skeleton.clone() };
         no_ik.animator.def.ik.clear();
         let sweep = |t: u32| vec![("hold", if (60..180).contains(&t) { 0.0 } else { 1.0 })];
-        let (ratio, top, at) = smoothness(&no_ik, &[("speed", 0.0)], &sweep, &[("hold", 1.0)], 300);
+        let (ratio, top, at) = smoothness(&no_ik, &[("speed", 0.0)], &sweep, &[("hold", 1.0)], 300, &|_| true);
         println!("TRACE smooth hold step still without IK: {ratio:.2} of {top:.2} ({at})");
         let mut linear = Bound { animator: b.animator.clone(), clips: b.clips.clone(), rest: b.rest.clone(), skeleton: b.skeleton.clone() };
         for ik in &mut linear.animator.def.ik {
             ik.ease = genos_scene::fade::Ease::Linear;
         }
-        let (ratio, top, at) = smoothness(&linear, &[("speed", 0.0)], &sweep, &[("hold", 1.0)], 300);
+        let (ratio, top, at) = smoothness(&linear, &[("speed", 0.0)], &sweep, &[("hold", 1.0)], 300, &|_| true);
         println!("TRACE smooth hold step still with a linear IK fade: {ratio:.2} of {top:.2} ({at})");
         let regrip = |t: u32| vec![("hold", if t >= 60 { 1.0 } else { 0.0 })];
-        let (ratio, top, at) = smoothness(&b, &[("speed", 0.0), ("hold", 0.0)], &regrip, &[("hold", 0.0)], 200);
+        let (ratio, top, at) = smoothness(&b, &[("speed", 0.0), ("hold", 0.0)], &regrip, &[("hold", 0.0)], 200, &|_| true);
         println!("TRACE smooth re-grip only: {ratio:.2} of {top:.2} ({at})");
     }
+    // Walking, the aim's step changes the gait (A3 round 4: the aim walk's
+    // shorter steps turn the hips with the stance). Both gaits share the
+    // normalized phase, so the legs cross-fade in step, but the cadence
+    // changes and the run without the step drifts out of phase, so the legs
+    // are left out there (the aim walk's feet have their slide gates).
+    let not_leg = |name: &str| !["pelvis", "thigh", "shin", "foot", "toe", "root"].iter().any(|p| name.starts_with(p));
     for (label, start, sweep, steady) in &steps {
         let (worst, at) = jump(&b, start, sweep.as_ref(), 300);
-        let (ratio, top, kick_at) = smoothness(&b, start, sweep.as_ref(), steady, 300);
+        let gait_change = *label == "aiming step walking";
+        let (ratio, top, kick_at) = smoothness(&b, start, sweep.as_ref(), steady, 300, if gait_change { &not_leg } else { &|_| true });
         println!("GATE smooth {label}: velocity change {ratio:.2} of the peak {top:.2} deg/tick ({kick_at}); for reference the step's own jump {worst:.2} deg/tick ({at})");
         // The reload's own keys move the hands; only the transitions are gated.
         if ratio > 0.35 && !label.starts_with("reload") {
@@ -614,7 +665,8 @@ const GRID: [(f32, f32); 9] = [(0.0, 0.0), (0.0, 45.0), (45.0, 45.0), (45.0, 0.0
 
 #[test]
 fn a_production_animator_bakes_the_render_clips() {
-    let Some(b) = bound_wearing("bake-mannequin", None) else { return };
+    // The dressed soldier (coat and plate carrier), and below the body alone and the coat alone for the aim.
+    let Some(b) = bound_dressed("bake-mannequin", None, DRESSED) else { return };
     if !b.animator.def.layers.iter().any(|l| l.name == "carry") {
         return;
     }
@@ -633,8 +685,18 @@ fn a_production_animator_bakes_the_render_clips() {
         ("reload", 150, 0.0, Box::new(|t| vec![("speed", 0.0), ("aiming", 1.0), ("reloading", if (5..137).contains(&t) { 1.0 } else { 0.0 })])),
         ("regrip_walk", 60, 1.4, Box::new(|t| vec![("speed", 1.4), ("hold", if t >= 10 { 1.0 } else { 0.0 })])),
         ("carry_crouch_idle", 60, 0.0, Box::new(|_| vec![("speed", 0.0), ("crouch", 1.0)])),
+        ("aim_walk", 60, 0.9, Box::new(|_| vec![("speed", 0.9), ("aiming", 1.0)])),
+        ("carry_idle", 30, 0.0, Box::new(|_| vec![("speed", 0.0)])),
     ];
     let mut clips = bake(&b, &plans, &[("hold", 0.0)], "regrip_walk");
+    for (label, worn, [aim, walk]) in [("body", &[("coat", "none"), ("carrier", "none")][..], ["idle_to_aim_body", "carry_walk_body"]), ("coat", &[("coat", "test_coat"), ("carrier", "none")][..], ["idle_to_aim_coat", "carry_walk_coat"])] {
+        let Some(w) = bound_dressed(&format!("bake-mannequin-{label}"), None, worn) else { continue };
+        let plans: Vec<Plan> = vec![
+            (aim, 60, 0.0, Box::new(|t| vec![("speed", 0.0), ("aiming", if t >= 20 { 1.0 } else { 0.0 })])),
+            (walk, 60, 1.4, Box::new(|_| vec![("speed", 1.4)])),
+        ];
+        clips.extend(bake(&w, &plans, &[], ""));
+    }
     if let Some(p) = bound_wearing("gates-mannequin-pistol", Some("test_pistol")) {
         let pistol: Vec<Plan> = vec![
             ("pistol_carry_walk", 60, 1.4, Box::new(|_| vec![("speed", 1.4)])),
@@ -692,21 +754,30 @@ fn bake(b: &Bound, plans: &[Plan], settle: &[(&'static str, f32)], settled: &str
 }
 
 /// The plate carrier and its pouches as boxes on `chest` at rest (min, max,
-/// and whether the sleeve or the arm clears it), from the dressed cage on
-/// soldier-v2-s3b ef17b633 (`tools/character/soldier_a3/body.py`, `KIT`).
-const KIT: [(&str, [f32; 3], [f32; 3], bool); 11] = [
-    ("pouch_side_l", [0.179, 1.08, -0.046], [0.272, 1.219, 0.081], true),
-    ("pouch_side_r", [-0.275, 1.071, -0.025], [-0.19, 1.23, 0.058], true),
-    ("side_panel_l", [0.168, 1.065, -0.045], [0.222, 1.235, 0.085], true),
-    ("side_panel_r", [-0.221, 1.065, -0.045], [-0.168, 1.235, 0.085], true),
-    ("plate_front", [-0.149, 1.094, 0.147], [0.149, 1.39, 0.238], false),
-    ("pouch_front_l", [0.042, 1.124, 0.18], [0.136, 1.261, 0.274], false),
-    ("pouch_front_c", [-0.04, 1.126, 0.209], [0.04, 1.261, 0.283], false),
-    ("pouch_front_r", [-0.136, 1.124, 0.181], [-0.042, 1.261, 0.274], false),
-    ("pouch_admin", [-0.1, 1.265, 0.219], [0.1, 1.352, 0.267], false),
-    ("plate_back", [-0.15, 1.098, -0.16], [0.15, 1.423, -0.07], false),
-    ("back", [-0.11, 1.117, -0.212], [0.11, 1.378, -0.104], false),
+/// whether the sleeve or the arm is measured, and the least clearance), from
+/// the dressed cage on soldier-v2-s3b ef17b633 (`tools/character/soldier_a3/body.py`,
+/// `KIT`). A3 round 4 (lead review): the side pouches, the plates and the
+/// back stay 1 cm clear; a soldier's sleeve rubs the front pouches and the
+/// cummerbund in a low ready, so there the sleeve may press 5 mm in.
+const KIT: [KitBox; 11] = [
+    ("pouch_side_l", [0.179, 1.08, -0.046], [0.272, 1.219, 0.081], true, CLEAR),
+    ("pouch_side_r", [-0.275, 1.071, -0.025], [-0.19, 1.23, 0.058], true, CLEAR),
+    ("side_panel_l", [0.168, 1.065, -0.045], [0.222, 1.235, 0.085], true, CONTACT),
+    ("side_panel_r", [-0.221, 1.065, -0.045], [-0.168, 1.235, 0.085], true, CONTACT),
+    ("plate_front", [-0.149, 1.094, 0.147], [0.149, 1.39, 0.238], false, CLEAR),
+    ("pouch_front_l", [0.042, 1.124, 0.18], [0.136, 1.261, 0.274], true, CONTACT),
+    ("pouch_front_c", [-0.04, 1.126, 0.209], [0.04, 1.261, 0.283], true, CONTACT),
+    ("pouch_front_r", [-0.136, 1.124, 0.181], [-0.042, 1.261, 0.274], true, CONTACT),
+    ("pouch_admin", [-0.1, 1.265, 0.219], [0.1, 1.352, 0.267], true, CONTACT),
+    ("plate_back", [-0.15, 1.098, -0.16], [0.15, 1.423, -0.07], false, CLEAR),
+    ("back", [-0.11, 1.117, -0.212], [0.11, 1.378, -0.104], false, CLEAR),
 ];
+/// One kit box: name, min, max, measured by the sleeve (or the arm), least clearance.
+type KitBox = (&'static str, [f32; 3], [f32; 3], bool, f32);
+/// A "clear" box's least clearance (m).
+const CLEAR: f32 = 0.01;
+/// A "contact" box's least clearance (m): the sleeve at most 5 mm in.
+const CONTACT: f32 = -0.005;
 /// The arm's radius along each bone, (share of the bone, m): the coat's
 /// sleeve, then the glove past the cuff; and the arm itself (`body.py`, `RADIUS`).
 const SLEEVE_UPPER: [(f32, f32); 3] = [(0.0, 0.067), (0.3, 0.085), (1.0, 0.068)];
@@ -756,8 +827,9 @@ fn torso(b: &Bound, frames: &[(Quat, Vec3)], rest: &[(Quat, Vec3)]) -> [f32; 3] 
     ]
 }
 
-/// The arms' least clearance from the kit (m) and where: each arm bone a
-/// capsule against each box on the chest, `skip` (bone, box) left out.
+/// The arms' least margin over the kit's rules (m; < 0 fails) and where:
+/// each arm bone a capsule against each box on the chest, its clearance less
+/// the box's least clearance, `skip` (bone, box) left out.
 fn clearance(bound: &Bound, frames: &[(Quat, Vec3)], rest: &[(Quat, Vec3)], skip: &dyn Fn(&str, &str) -> bool) -> (f32, String) {
     let chest = bound.slot("chest");
     let (turn, head) = frames[chest];
@@ -769,7 +841,7 @@ fn clearance(bound: &Bound, frames: &[(Quat, Vec3)], rest: &[(Quat, Vec3)], skip
             (format!("forearm_{side}"), format!("hand_{side}"), &SLEEVE_FORE[..], &SKIN_FORE[..], 0.0),
         ] {
             let (start, stop) = (to_rest(frames[bound.slot(&bone)].1), to_rest(frames[bound.slot(&end)].1));
-            for (name, lo, hi, by_sleeve) in KIT {
+            for (name, lo, hi, by_sleeve, need) in KIT {
                 if skip(&bone, name) {
                     continue;
                 }
@@ -778,7 +850,7 @@ fn clearance(bound: &Bound, frames: &[(Quat, Vec3)], rest: &[(Quat, Vec3)], skip
                     let at = start + (stop - start) * share;
                     let outside = |axis: usize, value: f32| (lo[axis] - value).max(value - hi[axis]).max(0.0);
                     let gap = Vec3::new(outside(0, at.x), outside(1, at.y), outside(2, at.z)).length();
-                    let clear = gap - interp(if by_sleeve { sleeve } else { skin }, share);
+                    let clear = gap - interp(if by_sleeve { sleeve } else { skin }, share) - need;
                     if clear < worst.0 {
                         worst = (clear, format!("{bone} to {name}"));
                     }
@@ -803,21 +875,25 @@ fn run(b: &Bound, ticks: u32, params: &dyn Fn(u32) -> Params, each: EachTick<'_>
     }
 }
 
-/// The A3 round 3 gates (the dressed soldier, soldier-v2-s3b round 5):
+/// The A3 round 3 and 4 gates (the dressed soldier, soldier-v2-s3b round 5):
 /// - Torso twist, aiming still at the 9 grid poses, through a shot and a
 ///   reload, with the rifle and with the pistol: the spine on the pelvis and
 ///   the chest on the spine at most 12 degrees, the chest on the pelvis (the
-///   waist, between the belt and the rigid plate carrier) at most 20.
+///   waist, between the belt and the rigid plate carrier) at most 20; also
+///   walking aimed (the aim walk, 7 directions) and carrying (still, walking,
+///   running, crouch walking). The grid's hips at most 34 degrees over the feet.
 /// - Arm clearance while carrying (still, walking, running, sprinting,
 ///   crouched) and through a reload: the coat's sleeve at least 1 cm from the
-///   side pouches and the cummerbund, the arm at least 1 cm from the plates
-///   and the front pouches (the left forearm may meet the front pouches in a
-///   reload: the hand takes a magazine there).
+///   side pouches, the arm at least 1 cm from the plates and the back; the
+///   sleeve at most 5 mm into the front pouches and the cummerbund (round 4:
+///   a sleeve rubs them in a low ready; the left forearm may meet the front
+///   pouches in a reload: the hand takes a magazine there).
 /// - The crouched carry: the muzzle 30 to 45 degrees down.
 /// - The pistol's aim: the support wrist at most 14 cm from the firing wrist.
 #[test]
 fn a_production_animator_keeps_the_waist_and_the_sleeves_clear() {
-    let Some(b) = bound_wearing("gates-mannequin-r3", None) else { return };
+    // The dressed soldier: the coat and the plate carrier worn (their sets and pockets).
+    let Some(b) = bound_dressed("gates-mannequin-r3", None, DRESSED) else { return };
     if !b.animator.def.layers.iter().any(|l| l.name == "carry") {
         return;
     }
@@ -830,7 +906,7 @@ fn a_production_animator_keeps_the_waist_and_the_sleeves_clear() {
         }
     };
     let worst = |a: [f32; 3], b: [f32; 3]| if a[0].abs().max(a[1].abs()).max(a[2].abs() * 0.6) >= b[0].abs().max(b[1].abs()).max(b[2].abs() * 0.6) { a } else { b };
-    for (label, bound) in [("rifle", Some(&b)), ("pistol", bound_wearing("gates-mannequin-r3-pistol", Some("test_pistol")).as_ref())] {
+    for (label, bound) in [("rifle", Some(&b)), ("pistol", bound_dressed("gates-mannequin-r3-pistol", Some("test_pistol"), DRESSED).as_ref())] {
         let Some(w) = bound else { continue };
         for (yaw, pitch) in GRID {
             let mut last = [0.0; 3];
@@ -851,15 +927,47 @@ fn a_production_animator_keeps_the_waist_and_the_sleeves_clear() {
             twist_gate(&format!("{label} {action}"), most, &mut fails);
         }
     }
-    // For reference (NOT FIXED): aiming while walking keeps the walk's hips.
-    for (label, params) in [("walking aim", vec![("speed", 1.4), ("aiming", 1.0)]), ("carry walk", vec![("speed", 1.4)]), ("carry still", vec![])] {
+    // Round 4: walking aimed plays the aim walk (the hips turned with the
+    // stance; the square walk twisted the waist 49 degrees), and the carry's
+    // chest turns 12 degrees, not 22 (the waist 23 still, 27 walking).
+    let moving: [(&str, Params); 12] = [
+        ("aim walk", vec![("speed", 0.9), ("aiming", 1.0)]),
+        ("aim walk fast", vec![("speed", 1.4), ("aiming", 1.0)]),
+        ("aim walk left", vec![("speed", 0.7), ("aiming", 1.0), ("move_angle", 90.0)]),
+        ("aim walk right", vec![("speed", 0.7), ("aiming", 1.0), ("move_angle", -90.0)]),
+        ("aim walk back", vec![("speed", 0.9), ("aiming", 1.0), ("move_angle", 180.0)]),
+        ("aim walk front left", vec![("speed", 0.8), ("aiming", 1.0), ("move_angle", 45.0)]),
+        ("aim walk back right", vec![("speed", 0.8), ("aiming", 1.0), ("move_angle", -135.0)]),
+        ("carry still", vec![]),
+        ("carry walk", vec![("speed", 1.4)]),
+        ("carry walk left", vec![("speed", 0.8), ("move_angle", 90.0)]),
+        ("carry run", vec![("speed", 3.8)]),
+        ("carry crouch walk", vec![("speed", 1.0), ("crouch", 1.0)]),
+    ];
+    for (label, params) in moving {
         let mut most = [0.0_f32; 3];
         run(&b, 150, &|_| params.clone(), &mut |t, f| {
             if t >= 60 {
                 most = worst(most, torso(&b, f, &rest));
             }
         });
-        println!("REFERENCE twist {label}: spine {:+.1} chest {:+.1} waist {:+.1} deg", most[0], most[1], most[2]);
+        twist_gate(label, most, &mut fails);
+    }
+    // The aim grid turns the hips at most 34 degrees over the planted feet
+    // (round 3: 49 at down-right); past that the feet step (a turn in place).
+    let heading = |f: &[(Quat, Vec3)]| {
+        let forward = f[b.slot("pelvis")].0.rotate(Vec3::new(0.0, 0.0, 1.0));
+        forward.x.atan2(forward.z).to_degrees()
+    };
+    let mut stance = 0.0;
+    run(&b, 90, &|_| vec![("aiming", 1.0)], &mut |_, f| stance = heading(f));
+    for (yaw, pitch) in GRID {
+        let mut turn = 0.0;
+        run(&b, 90, &|_| vec![("aiming", 1.0), ("aim_yaw", yaw), ("aim_pitch", pitch)], &mut |_, f| turn = heading(f) - stance);
+        println!("GATE grid hips yaw {yaw:.0} pitch {pitch:.0}: {turn:+.1} deg over the planted feet (at most 34)");
+        if turn.abs() > 34.5 {
+            fails.push(format!("grid hips yaw {yaw} pitch {pitch}: {turn:+.1}"));
+        }
     }
     // The sleeves clear the kit.
     let none = |_: &str, _: &str| false;
@@ -883,8 +991,8 @@ fn a_production_animator_keeps_the_waist_and_the_sleeves_clear() {
                 }
             }
         });
-        println!("GATE clear carry {label}: {:+.1} cm ({}; at least 1)", most.0 * 100.0, most.1);
-        if most.0 < 0.01 {
+        println!("GATE clear carry {label}: margin {:+.1} cm ({}; at least 0: a side pouch, plate or the back 1 cm clear, a front pouch or the cummerbund at most 5 mm into the sleeve)", most.0 * 100.0, most.1);
+        if most.0 < 0.0 {
             fails.push(format!("clear carry {label}: {:+.1} cm {}", most.0 * 100.0, most.1));
         }
     }
@@ -898,8 +1006,8 @@ fn a_production_animator_keeps_the_waist_and_the_sleeves_clear() {
             }
         }
     });
-    println!("GATE clear reload: {:+.1} cm ({}; at least 1)", most.0 * 100.0, most.1);
-    if most.0 < 0.01 {
+    println!("GATE clear reload: margin {:+.1} cm ({}; at least 0)", most.0 * 100.0, most.1);
+    if most.0 < 0.0 {
         fails.push(format!("clear reload: {:+.1} cm {}", most.0 * 100.0, most.1));
     }
     // The crouched carry's muzzle.
@@ -917,7 +1025,7 @@ fn a_production_animator_keeps_the_waist_and_the_sleeves_clear() {
         fails.push(format!("crouch carry muzzle {down:.1} deg down"));
     }
     // The pistol's support hand on the pistol.
-    if let Some(p) = bound_wearing("gates-mannequin-r3-pistol-aim", Some("test_pistol")) {
+    if let Some(p) = bound_dressed("gates-mannequin-r3-pistol-aim", Some("test_pistol"), DRESSED) {
         let mut apart = 0.0_f32;
         run(&p, 90, &|_| vec![("aiming", 1.0)], &mut |_, f| apart = (f[p.slot("hand_l")].1 - f[p.slot("hand_r")].1).length());
         println!("GATE pistol support: the left wrist {:.1} cm from the right (at most 14)", apart * 100.0);
@@ -926,4 +1034,71 @@ fn a_production_animator_keeps_the_waist_and_the_sleeves_clear() {
         }
     }
     assert!(fails.is_empty(), "A3 round 3 gates fail: {fails:?}");
+}
+
+/// A3 round 4: the butt follows what is worn. The character's
+/// `shoulder_pocket_r` is the skin pocket; a worn coat and plate carrier each
+/// give their own on their face, and the outermost worn one wins (with its
+/// aim set). Aiming with the body only, the coat only and the coat and the
+/// carrier: the pocket on the butt pad's back face within 1 cm, the eye
+/// within 0.5 cm of the sight line, and with the carrier the arms by the
+/// kit's rules and the stock at most 1 cm into a kit box (it rests on the
+/// carrier's face).
+#[test]
+fn a_production_animator_puts_the_butt_on_the_worn_shoulder_pocket() {
+    let Some(base) = bound_wearing("gates-wear-base", None) else { return };
+    if base.animator.socket("shoulder_pocket_r").is_none() || !base.animator.def.layers.iter().any(|l| l.name == "carry") {
+        return;
+    }
+    let rest = rest_frames(&base);
+    let mut fails = Vec::new();
+    let mut pockets = Vec::new();
+    for (label, worn) in [("body", &[("coat", "none"), ("carrier", "none")][..]), ("coat", &[("coat", "test_coat"), ("carrier", "none")][..]), ("carrier", DRESSED)] {
+        let Some(b) = bound_dressed(&format!("gates-wear-{label}"), None, worn) else { continue };
+        let mut frames = Vec::new();
+        run(&b, 90, &|_| vec![("aiming", 1.0)], &mut |_, f| frames = f.to_vec());
+        let (bone, offset) = b.animator.socket("shoulder_pocket_r").expect("the pocket");
+        let pocket = frames[bone].1 + frames[bone].0.rotate(offset);
+        let (origin, [side, lift, along_bore]) = rifle_frame(&b, &frames);
+        let at = |x: f32, y: f32, z: f32| origin + side * x + lift * y + along_bore * z;
+        let along = (pocket - at(0.0, 0.0, BUTT_Z)).dot(lift).clamp(BUTT_Y.0, BUTT_Y.1);
+        let miss = (pocket - at(0.0, along, BUTT_Z)).length();
+        let (eye, _) = sight(&b, &frames, along_bore);
+        println!("GATE wear {label}: the pocket {:.2} cm from the butt pad's face (at most 1), the eye {:.2} cm from the sight line (at most 0.5)", miss * 100.0, eye * 100.0);
+        if miss > 0.01 || eye > 0.005 {
+            fails.push(format!("wear {label}: butt {:.2} cm, eye {:.2} cm", miss * 100.0, eye * 100.0));
+        }
+        pockets.push(offset.z);
+        if label == "carrier" {
+            let none = |_: &str, _: &str| false;
+            let arms = clearance(&b, &frames, &rest, &none);
+            // The stock's bottom, middle and top from the pad 12 cm forward, in the chest's rest frame.
+            let chest = b.slot("chest");
+            let (turn, head) = frames[chest];
+            let to_rest = |p: Vec3| conj(turn).rotate(p - head) + rest[chest].1;
+            let mut deepest = (0.0_f32, String::new());
+            for step in 0..=20_u8 {
+                let z = BUTT_Z + 0.12 * f32::from(step) / 20.0;
+                for y in [BUTT_Y.0, 0.0, BUTT_Y.1] {
+                    let p = to_rest(at(0.0, y, z));
+                    for (name, lo, hi, _, _) in KIT {
+                        let inside = [p.x - lo[0], hi[0] - p.x, p.y - lo[1], hi[1] - p.y, p.z - lo[2], hi[2] - p.z].into_iter().fold(f32::INFINITY, f32::min);
+                        if inside > deepest.0 {
+                            deepest = (inside, name.to_owned());
+                        }
+                    }
+                }
+            }
+            println!("GATE wear carrier: arms margin {:+.1} cm ({}; at least 0), the stock {:.1} cm into {} (at most 1)", arms.0 * 100.0, arms.1, deepest.0 * 100.0, deepest.1);
+            if arms.0 < 0.0 || deepest.0 > 0.01 {
+                fails.push(format!("wear carrier: arms {:+.1} cm {}, stock {:.1} cm into {}", arms.0 * 100.0, arms.1, deepest.0 * 100.0, deepest.1));
+            }
+        }
+    }
+    // Each layer's pocket is further out than the one under it.
+    println!("GATE wear pockets (rest z on the clavicle: body, coat, carrier): {pockets:?}");
+    if pockets.len() != 3 || pockets.windows(2).any(|w| w[1] <= w[0]) {
+        fails.push(format!("wear pockets not outward: {pockets:?}"));
+    }
+    assert!(fails.is_empty(), "A3 round 4 wear gates fail: {fails:?}");
 }
