@@ -208,6 +208,10 @@ SEAM_OUT = 3.0             # mm: the attachment loop lies this far out on the ch
                            # and the 3-valent vertices after them stay out of the curved seam)
 SEAM_SKIN = (5.0, 2.0)     # mm from the attachment toward the hole: the two skin rows in front of the ear
 CRUS_ROOT = (1.0, 4.0)     # mm: the crus rises from the edge's height over [1] mm, from [0] mm in front of its traced root
+SEAM_ATTACH = 0.45         # the attachment (and its skin rows) keeps its free place where the free weight is this or
+                           # more, and fades to the seam place below it (linear, it lay inside the ring B1 at the
+                           # helix root and folded the faces there 174 deg, issue #567)
+SKIN_TURN_MAX = 75.0       # degrees: the skin rows leave the attachment at most this far off the ring's outward normal
 HOLE_PULL = 0.3            # how far each attachment spoke turns toward its head-grid hole vertex
 # the rim's height off the skull (mm) and its strength (1: a rolled helix; 0: none),
 # by the outline point's direction round the ear centre (0 forward, 90 up, 180 back)
@@ -551,10 +555,15 @@ def ear_cage():
             on = lambda q: (float(q[0]), float(q[1]), seam_field(q))
             if k % 2 == 0:
                 qa = at(L - ss[0])
-                rings["attach"][-1] = blend(rings["attach"][-1], on(qa))
+                # The attachment stays at its free place until the ear is nearly attached:
+                # where the helix root meets the temple, a linear fade put it inside ring
+                # B1 on one spoke and outside on the next, and the faces folded flat.
+                ka = min(1.0, keep / SEAM_ATTACH)
+                ka = ka * ka * (3.0 - 2.0 * ka)
+                rings["attach"][-1] = tuple(o * ka + n * (1.0 - ka) for o, n in zip(rings["attach"][-1], on(qa)))
                 hole2 = hole_dir[k][0]
                 D = float(np.linalg.norm(qa - hole2))
-                seam_skin[k // 2] = (keep, [on(qa + (hole2 - qa) * (f_ / D)) for f_ in SEAM_SKIN])
+                seam_skin[k // 2] = (ka, [on(qa + (hole2 - qa) * (f_ / D)) for f_ in SEAM_SKIN])
             for n, x in zip(names, ss[1:]):
                 new_q = on(at(L - x))
                 if x > band:
@@ -604,6 +613,24 @@ def ear_cage():
             keep, (sm, sf) = seam_skin[i]
             pm = [keep * o + (1 - keep) * n for o, n in zip(pm, place(sm))]
             pf = [keep * o + (1 - keep) * n for o, n in zip(pf, place(sf))]
+        # Where the hole vertex lies along the attachment ring (the top front, where the
+        # helix root meets the temple: the hole's corner is in front of the ear's top),
+        # the skin rows ran along the ring and folded the faces between it and the
+        # fillet row. Turn them toward the ring's outward normal.
+        ta = np.array(attach3[(i + 1) % 12]) - np.array(attach3[i - 1])
+        nrm = np.array([0.0, -ta[2], ta[1]])
+        nrm /= np.linalg.norm(nrm)
+        if np.dot(nrm, np.array(pa) - np.mean(attach3, 0)) < 0:
+            nrm = -nrm
+        def turn(q):
+            dy, dz = q[1] - pa[1], q[2] - pa[2]
+            ang = math.atan2(nrm[1] * dz - nrm[2] * dy, nrm[1] * dy + nrm[2] * dz)
+            lim = math.radians(SKIN_TURN_MAX)
+            if abs(ang) <= lim:
+                return q
+            th, r = math.copysign(lim, ang), math.hypot(dy, dz)
+            return [q[0], pa[1] + r * (nrm[1] * math.cos(th) - nrm[2] * math.sin(th)), pa[2] + r * (nrm[1] * math.sin(th) + nrm[2] * math.cos(th))]
+        pm, pf = turn(pm), turn(pf)
         mids.append([round(c, 5) for c in pm])
         fillets.append([round(c, 5) for c in pf])
 

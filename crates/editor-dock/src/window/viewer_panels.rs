@@ -207,6 +207,7 @@ impl Viewer {
             &self.shown.bone_dual_quats,
             &mut self.shown.positions,
         );
+        MeshSnapshot::apply_bone_correctives(&self.snapshot.bone_correctives, &self.shown.bone_dual_quats, &mut self.shown.positions);
         self.cpu_skinned_look = self.look;
     }
 
