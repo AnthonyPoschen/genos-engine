@@ -29,6 +29,15 @@ A3 round 4: the aim stance walks on its own samples (`aim_walk_*`, the hips
 turned with the stance; no run samples, which dragged its cadence), and the
 carry layer cross-fades to `carry_aim` (the carry with its spine square)
 over AIM_FADE while `aiming` is past 0.5.
+
+The hand-action layer (`action`, one-shot, the clips in ACTIONS from
+actions.py), the `reach` parameter and the `action_hand` IK are written too,
+so a regenerated animator keeps them.
+
+A6: the held weapon's `hands.carry` picks the carry: `hold` (two hands: the
+`carry` layer and the off hand's IK) or `side_hold`
+(one hand: `side_carry`, masked to the right arm, `arm_r`, over the shared
+idle, walk and run).
 """
 import argparse
 import json
@@ -40,6 +49,8 @@ DIRS = (("f", 0), ("fl", 45), ("l", 90), ("bl", 135), ("b", 180), ("br", -135), 
 # The A3 samples between the diagonals and the side-steps (walk and crouch walk).
 EXTRA = (("l67", 67.5), ("l78", 78.75), ("l112", 112.5), ("r112", -112.5), ("r78", -78.75), ("r67", -67.5),
          ("l22", 22.5), ("r22", -22.5), ("l157", 157.5), ("r157", -157.5))
+# The hand-action clips (actions.py), in the action layer.
+ACTIONS = ("rack_handle", "rack_slide", "bolt_catch_press", "slide_release", "mag_change_tactical", "mag_change_empty")
 # The carry and the crouched carry cross-fade over this time (s) when `crouch` crosses 0.5.
 CROUCH_FADE = 0.6
 # The carry and carry_aim (the carry with its spine square, under the aim) cross-fade over the aim's blend.
@@ -78,7 +89,7 @@ def main():
         "skeleton": {"path": "assets/rigs/humanoid.skeleton", "key": json.load(open("assets/rigs/humanoid.skeleton"))["key"]},
         "params": [p("speed", 0, 0, 6.5), p("move_angle", 0, -180, 180), p("crouch"), p("aiming"), p("firing"), p("reloading"),
                    p("aim_pitch", 0, -45, 45), p("aim_yaw", 0, -45, 45), p("grip", 1), p("hold", 1), p("feet", 1), p("look", 1),
-                   p("turn", 0, -180, 180)],
+                   p("turn", 0, -180, 180), p("reach"), p("side_hold")],
         "base": {"directional": {
             "angle": "move_angle", "speed": "speed",
             "samples": [[0, 0, "idle"]] + gait("walk") + gait("run") + [[0, speed["sprint"], "sprint"]],
@@ -100,8 +111,13 @@ def main():
                                         {"from": "carry_aim", "to": "carry_crouch", "when": "crouch >= 0.5", "duration": CROUCH_FADE},
                                         {"from": "carry_aim", "to": "carry", "when": "aiming < 0.5", "duration": AIM_FADE},
                                         {"from": "carry_crouch", "to": "carry", "when": "crouch < 0.5", "duration": CROUCH_FADE}]}),
+            # A one-handed weapon (`hands.carry: one_hand`): the right arm holds it at the side over the shared idle, walk and run.
+            over("side_carry", "arm_r", "side_hold", "side_carry", 0.3, 0.3),
             over("aim", "upper_body", "aiming", "aim_c", 0.25, 0.25),
             over("reload", "upper_body_chest", "reloading", "reload", 0.15, 0.25, True),
+            # The held weapon's hand actions (actions.py): one-shot clips the weapon starts.
+            {"name": "action", "mask": "upper_body_chest", "mode": "override", "weight": 1, "one_shot": True, "blend_in": 0.3, "blend_out": 0.3, "ease": "smooth", "anchor": "chest",
+             "graph": {"states": [{"name": n, "clip": n} for n in ACTIONS]}},
             over("fire", "upper_body_chest", "firing", "fire", 0.05, 0.15, True),
             {"name": "aim_offset", "mode": "additive", "weight": "aiming", "blend_in": 0.25, "blend_out": 0.25, "ease": "smooth",
              "aim": {"pitch": "aim_pitch", "yaw": "aim_yaw", "pitch_steps": [-45.0, 0, 45.0], "yaw_steps": [-45.0, 0, 45.0], "reference": "aim_c",
@@ -109,7 +125,8 @@ def main():
             over("hand_r", "hand_r", "grip", "grip_r", 0.1, 0.2),
             over("hand_l", "hand_l", "grip", "support_l", 0.1, 0.2),
         ],
-        "ik": [{"name": "off_hand", "chain": ["upper_arm_l", "forearm_l", "hand_l"], "target": "foregrip_l", "weight": "hold", "blend_in": 0.45, "blend_out": 0.3, "ease": "smooth", "yield_to": ["reload"]}],
+        "ik": [{"name": "off_hand", "chain": ["upper_arm_l", "forearm_l", "hand_l"], "target": "foregrip_l", "weight": "hold", "blend_in": 0.45, "blend_out": 0.3, "ease": "smooth", "yield_to": ["reload", "action"]},
+               {"name": "action_hand", "chain": ["upper_arm_l", "forearm_l", "hand_l"], "target": "action_grip", "weight": "reach", "blend_in": 0, "blend_out": 0}],
         "feet": {"pelvis": "pelvis", "legs": [["thigh_l", "shin_l", "foot_l"], ["thigh_r", "shin_r", "foot_r"]], "weight": "feet",
                  "plant": ["foot_l_plant", "foot_r_plant"], "ease": 0.12, "align": True},
         "look": {"bones": [{"bone": "neck", "share": 0.4, "limit": 30}, {"bone": "head", "share": 1.0, "limit": 50}], "yaw": "aim_yaw", "pitch": "aim_pitch", "weight": "look", "yield_to": ["aim"]},

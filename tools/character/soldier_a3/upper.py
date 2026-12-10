@@ -91,8 +91,19 @@ HIP_UP = 16.0     # the top row: the hips tilt back (the chest pitched up over a
 KNEE_DROP = 0.04  # the low row: the pelvis lower (the knees bend), m
 SIT_BACK = 0.03   # and further back, m
 TRUNK_SHARE = (0.4, 1.0)  # the aim grid's yaw: the waist's share to the right and to the left (the hips take the rest)
-CARRY_CHEST = -12.0  # the carry's chest yaw over the square hips (round 3: -22 twisted the waist 27 walking)
-CARRY_SPINE = -20.0  # the carry's spine key (the layer takes 30 %: the spine turns about half the chest's yaw)
+CARRY_CHEST = -4.0  # the carry's chest yaw over the square hips (round 3: -22 twisted the waist 27 walking; A6: the diagonal carry is near square)
+CARRY_SPINE = -8.0  # the carry's spine key (the layer takes 30 %: the spine turns about half the chest's yaw)
+# The diagonal low ready (soldier A6, the user's two references): the muzzle
+# 30 to 50 degrees down (the default leans to the higher, shallower one),
+# turned across the body to the left; the butt high on the right chest.
+CARRY_DOWN = 36.0
+CARRY_ACROSS = 60.0
+CROUCH_CARRY = {"down": 34.0, "across": 55.0, "butt_drop": 0.04}  # the crouched carry (the muzzle down in the world)
+CROUCH_OFF_VEST = 0.035
+CARRY_CANT = -20.0  # the rifle's roll about its bore (degrees, + turns its top to the left; -20 drops the right elbow from 1.36 m, forward of the chest, to 1.20 m by the side: the grip then turns the forearm under the front pouches)
+CARRY_BUTT_DROP = 0.09  # the butt under the shoulder pocket, m
+CARRY_BUTT_OUT = 0.02   # and outboard of it, m
+CARRY_OFF_VEST = 0.055  # the butt this far ahead of the worn layer's face at the pocket: the receiver then clears the front pouches, m
 HIP_MAX = 34.0  # the grid's hip turn over planted feet at most (degrees; past it the feet step: a turn in place; the corners need 33)
 FOOT_PIVOT_MAX = 8.0  # past HIP_MAX the grid's corners pivot the feet on their balls at most this far (degrees; round 5: the up-left corner needs 6 to 8 with the plate carrier)
 WAIST_GOAL = 17.0  # the waist's twist the grid's yaw may reach, degrees (gate WAIST_MAX)
@@ -351,11 +362,63 @@ def clear_pole(sk, pose, side, pole, margin=0.003, skip=()):
     return best
 
 
-def carry_pose(sk, base, rifle, down=40.0, inward=12.0, below=0.03, ahead=None, chest_yaw=CARRY_CHEST, out=0.05, clav_l=-55.0, chest_lean=5.0, spine_yaw=0.0,
-               pole_r=(0.15, -1.0, -0.6), pole_l=(0.1, -1.0, 0.0)):
-    """The low ready: chest upright (lean 5), head up, the butt on the plate
-    carrier's front just under the pocket, muzzle `down` degrees, the elbows
-    as low as the carrier and its pouches let them be (`clear_pole`)."""
+INDEX = ("index_1_r", "index_2_r", "index_3_r")
+INDEX_UP = 22.0  # the indexed finger's turn up from the bore, degrees (its tip lies on the receiver over the trigger guard; at 8 it ran 1.8 cm under the trigger's pivot)
+
+
+def indexed_grip(sk, pose, weapon, grip_clip, up=INDEX_UP):
+    """`grip_clip` (a right-hand grip pose) with the index finger indexed
+    (soldier A6): straight, along the weapon's bore and `up` degrees over it,
+    so it lies along the receiver above the trigger guard, off the trigger.
+    The weapon rides the hand, so the keys hold in every pose; `pose` is any
+    pose that holds `weapon`."""
+    loc = pose.locals()
+    w0 = pose.world()
+    eul = {b: matrix_euler(m) for b, m in loc.items()}
+    eul["chest"] = matrix_euler(w0["spine"][0].T @ pose.chest)
+    keys = first_keys(grip_clip)[0]
+    for b in INDEX:
+        if b in keys:
+            eul[b] = keys[b]
+    w = sk.pose(eul, pose.off)
+    rr, _ = weapon_frame(sk, w, weapon)
+    target = rr @ np.array([0.0, np.sin(np.radians(up)), np.cos(np.radians(up))])
+    parent_new = w["hand_r"][0]
+    parent_old = w["hand_r"][0]
+    made = {}
+    for i, b in enumerate(INDEX):
+        seg = sk.head(INDEX[i + 1]) - sk.head(b) if i + 1 < len(INDEX) else sk.head(b) - sk.head(INDEX[i - 1])
+        r = parent_new @ (parent_old.T @ w[b][0])
+        d = r @ seg
+        d /= np.linalg.norm(d)
+        axis = np.cross(d, target)
+        s = np.linalg.norm(axis)
+        turn = Rotation.from_rotvec(axis / s * np.arctan2(s, d @ target)).as_matrix() if s > 1e-9 else np.eye(3)
+        r_new = turn @ r
+        made[b] = [round(float(v), 4) for v in matrix_euler(parent_new.T @ r_new)]
+        parent_old, parent_new = w[b][0], r_new
+    out = json.loads(json.dumps(grip_clip))
+    tracks = {t["bone"]: t for t in out["tracks"]}
+    for b, e in made.items():
+        if b in tracks:
+            for k in tracks[b]["keys"]:
+                k["rotation"] = e
+        else:
+            out["tracks"].append({"bone": b, "keys": [{"time": 0.0, "rotation": e}]})
+    return out
+
+
+def carry_pose(sk, base, rifle, down=CARRY_DOWN, across=CARRY_ACROSS, butt_drop=CARRY_BUTT_DROP, ahead=None, chest_yaw=CARRY_CHEST, butt_out=CARRY_BUTT_OUT, cant=CARRY_CANT,
+               clav_l=-55.0, chest_lean=3.0, spine_yaw=0.0, pole_r=(-0.6, -1.0, -0.3), pole_l=(0.5, -1.0, -0.2)):
+    """The diagonal low ready (soldier A6): the rifle across the front of the
+    body, against the outermost worn layer. The butt high on the right side
+    of the chest (`butt_drop` under the shoulder pocket, `butt_out` outboard
+    of it), the muzzle `down` degrees under the horizontal and `across`
+    degrees to the left, ending by the left hip; the right hand on the pistol
+    grip at the stomach, the left hand under the handguard (or on the fitted
+    foregrip) by the left hip, both elbows close in. The chest upright, the
+    head up; the elbows as low as the carrier and its pouches let them be
+    (`clear_pole`)."""
     p = base.copy()
     p.chest = rot((chest_lean, chest_yaw, 0.0))
     if spine_yaw:
@@ -367,10 +430,10 @@ def carry_pose(sk, base, rifle, down=40.0, inward=12.0, below=0.03, ahead=None, 
     w = p.world()
     p.set_world(w, "head", look((0, 0, 1.0)))
     w = p.world()
-    r_rifle = look(aim_dir(inward, -down))
-    # The butt rests on the outermost worn layer's face (WEAR), under the pocket.
-    ahead = CARRY_AHEAD[WEAR] if ahead is None else ahead
-    pocket = point(sk, w, "clavicle_r", POCKET_R) + np.array([0.0, -below, 0.0]) + w["chest"][0] @ np.array([-out, 0.0, ahead])
+    r_rifle = look(aim_dir(across, -down), roll=cant)
+    # The butt rests on the outermost worn layer's face (WEAR), under and outboard of the pocket.
+    ahead = CARRY_AHEAD[WEAR] + CARRY_OFF_VEST if ahead is None else ahead
+    pocket = point(sk, w, "clavicle_r", POCKET_R) + np.array([0.0, -butt_drop, 0.0]) + w["chest"][0] @ np.array([-butt_out, 0.0, ahead])
     origin = pocket - r_rifle @ BUTT
     m = place(sk, p, rifle, r_rifle, origin, np.zeros(3), rifle.sockets["foregrip_l"], rot(SUPPORT_L), pole_r=pole_r, pole_l=pole_l)
     if WEAR == "carrier":
@@ -392,6 +455,11 @@ def crouch_carry_pose(sk, base, rifle, chest_yaw=CARRY_CHEST, **kw):
     w = p._fk(loc)
     lean = float(np.degrees(np.arcsin(-(w["chest"][0] @ [0, 0, 1])[1])))
     want = rot((lean, chest_yaw, 0.0))
+    # Crouched the left arm is short of the standing carry's foregrip (it hung straight, 1.1 cm off): the butt higher and closer, the muzzle less across.
+    for k, v in CROUCH_CARRY.items():
+        kw.setdefault(k, v)
+    if "ahead" not in kw:
+        kw["ahead"] = CARRY_AHEAD[WEAR] + CROUCH_OFF_VEST
     held, info = carry_pose(sk, base, rifle, chest_lean=lean, chest_yaw=chest_yaw, **kw)
     local_b = loc["chest"]
     local_t = w["spine"][0].T @ want
@@ -834,6 +902,26 @@ def pistol_carry(sk, base, pistol):
     return p, {"miss_r": m[0], "miss_l": m[1], "wrist_r": m[2], "wrist_l": m[3]}
 
 
+SIDE_DOWN = 68.0  # the one-handed carry's muzzle under the horizontal, degrees
+SIDE_WRIST = (-0.10, -0.46, 0.24)  # its right wrist from the right shoulder in the hips' frame (x: - is outward), m
+SIDE_POLE = (-0.8, -0.5, -0.3)  # its elbow: out, down and a little back (the arm clears the radio pouch and the side panel)
+
+
+def side_carry(sk, base, pistol, down=SIDE_DOWN, wrist_at=SIDE_WRIST, pole=SIDE_POLE):
+    """The one-handed carry (soldier A6, `hands.carry: one_hand`): the
+    handgun in the right hand at the side, the elbow a little bent, the muzzle
+    `down` degrees under the horizontal; only the right arm is keyed (the
+    `arm_r` layer), so the body keeps its own idle, walk and run."""
+    p = base.copy()
+    w = p.world()
+    r_frame = look(aim_dir(0.0, -down))
+    r_h, wrist0 = hold(sk, p, w, pistol, r_frame, np.zeros(3), pistol.grip)
+    shoulder = point(sk, w, "upper_arm_r", sk.head("upper_arm_r"))
+    target = shoulder + w["pelvis"][0] @ np.array(wrist_at)
+    miss, bend = solve_arm(sk, p, "r", target, r_h, pole)
+    return p, {"miss_r": miss, "wrist_r": bend}
+
+
 def hinged(track, clip):
     """A pelvis or thigh track of the aim stance with the hip bend (HIP) at every key."""
     if track["bone"] not in ("pelvis", "thigh_l", "thigh_r"):
@@ -1033,9 +1121,12 @@ def main():
     chest_lean = np.degrees(np.arcsin(-(w["chest"][0] @ [0, 0, 1])[1]))
     head_pitch = np.degrees(np.arcsin(-(w["head"][0] @ [0, 0, 1])[1]))
     elbows = [point(sk, w, f"forearm_{s}", sk.head(f"forearm_{s}")) for s in "rl"]
-    gate(30 <= muzzle <= 45, f"carry: muzzle {muzzle:.1f} deg down")
+    across = yaw_of(rr)
+    gate(30 <= muzzle <= 50 and 15 <= across <= 80, f"carry: muzzle {muzzle:.1f} deg down (30 to 50), {across:.1f} deg across to the left (15 to 80)")
     ahead = (w["chest"][0].T @ (butt - pocket))[2]
-    gate(0.0 <= pocket[1] - butt[1] <= 0.05 and abs(ahead - CARRY_AHEAD[WEAR]) < 0.01, f"carry: butt {(pocket[1] - butt[1]) * 100:.1f} cm under the pocket, {ahead * 100:+.1f} cm ahead of the skin (on the {WEAR}: {CARRY_AHEAD[WEAR] * 100:.1f})")
+    want = CARRY_AHEAD[WEAR] + CARRY_OFF_VEST
+    gate(0.95 <= butt[1] <= 1.42 and butt[0] < -0.05 and abs(ahead - want) < 0.01,
+         f"carry: butt {butt[1]:.2f} m high (0.95 to 1.42), {butt[0]:+.2f} m (right side: under -0.05), {ahead * 100:+.1f} cm ahead of the skin (on the {WEAR}: {want * 100:.1f})")
     gate(0 <= chest_lean <= 12, f"carry: chest lean {chest_lean:.1f} deg forward")
     gate(abs(head_pitch) <= 5, f"carry: head pitch {head_pitch:.1f} deg (looking forward)")
     gate(max(cinfo["miss_r"], cinfo["miss_l"]) < 0.005, f"carry: wrists on the rifle (r {cinfo['miss_r'] * 100:.2f}, l {cinfo['miss_l'] * 100:.2f} cm); wrist bend r {cinfo['wrist_r']:.0f} l {cinfo['wrist_l']:.0f} deg")
@@ -1142,7 +1233,7 @@ def main():
     tp = {c["name"]: c for c in json.load(open("assets/test/anims/test_humanoid_pistol.clips"))["clips"]}
     hands = [dict(th[n], name=n) for n in ("relaxed_l", "relaxed_r", "fist_l", "fist_r")]
     support = dict(tr["support_l"], name="support_l")
-    m4 = [dict(tr["grip_r"], name="grip_r"), support]
+    m4 = [indexed_grip(sk, carry, rifle, dict(tr["grip_r"], name="grip_r")), support]
     # A fitted foregrip's own set: its support hand pose, played in place of the handguard's.
     m4_vertical = [mix(support, th["fist_l"], "support_l", 0.85)]
     m4_angled = [mix(support, th["fist_l"], "support_l", 0.35)]
@@ -1190,6 +1281,17 @@ def main():
         print("pistol aim, hands in the pistol frame:", {b: np.round(rr.T @ (point(sk, ww, b, sk.head(b)) - o), 3).tolist() for b in ("hand_r", "hand_l", "forearm_l")}, "eye", np.round(rr.T @ (point(sk, ww, "head", EYE_R) - o), 3).tolist())
     pcarry, pcinfo = pistol_carry(sk, carry_base, pistol)
     PREVIEW["pistol_carry"] = [(0.0, pcarry)]
+    # The one-handed carry (`hands.carry: one_hand`): the right arm alone, over the shared cycles.
+    side, sinfo = side_carry(sk, carry_base, pistol)
+    w = side.world()
+    rr, _ = weapon_frame(sk, w, pistol)
+    sdown = np.degrees(np.arcsin(-(rr @ [0, 0, 1])[1]))
+    (sbone, sbox), sclear = min(((k, x) for k, x in clearance(sk, w).items() if k[0].endswith("_r")), key=lambda kv: kv[1])
+    gate(sdown >= 55 and sinfo["miss_r"] < 0.005 and sinfo["wrist_r"] <= WRIST_MAX,
+         f"side_carry: muzzle {sdown:.1f} deg down (at least 55), wrist {sinfo['miss_r'] * 100:.2f} cm off, wrist bend {sinfo['wrist_r']:.0f} (at most {WRIST_MAX:.0f}), elbow bent {elbow_bend(sk, side, 'r'):.0f}")
+    gate(sclear >= 0.0, f"side_carry: right arm margin {sclear * 100:+.1f} cm over the kit ({sbone} to {sbox}; at least 0)")
+    PREVIEW["side_carry"] = [(0.0, side)]
+    side_clip = layer_clip("side_carry", side)
     gate(max(pcinfo["miss_r"], pcinfo["miss_l"]) < 0.01, f"pistol carry: wrists r {pcinfo['miss_r'] * 100:.2f} l {pcinfo['miss_l'] * 100:.2f} cm; bend r {pcinfo['wrist_r']:.0f} l {pcinfo['wrist_l']:.0f}")
     pgrid = []
     for name, (yaw, pitch) in {"aim_c": (0, 0), "aim_u": (0, 45), "aim_d": (0, -45), "aim_l": (45, 0), "aim_r": (-45, 0),
@@ -1197,7 +1299,7 @@ def main():
         pclip, pw = grid_clip(sk, paim, name, yaw, pitch)
         twist_gate(f"pistol {name}", pw)
         pgrid.append(pclip)
-    pistol_set = [dict(tp["grip_r"], name="grip_r"), dict(tp["support_l"], name="support_l"), layer_clip("carry", pcarry), layer_clip("carry_aim", pcarry),
+    pistol_set = [indexed_grip(sk, pcarry, pistol, dict(tp["grip_r"], name="grip_r")), dict(tp["support_l"], name="support_l"), layer_clip("carry", pcarry), layer_clip("carry_aim", pcarry),
                   regrip_clip(sk, relaxed, pcarry, pistol), stance_clip(clips["aim_idle_square"], paim, "aim_idle"), *pgrid,
                   fire_clip(sk, paim, kick=5.0, back=0.5, duration=0.22)]
     # The pistol walks aimed on the square walk (its stance is square): the walk_* legs, the pistol aim's upper body.
@@ -1213,7 +1315,7 @@ def main():
     gate(pinfo["wrist_r"] <= WRIST_MAX and pcinfo["wrist_r"] <= WRIST_MAX, f"pistol: right wrist bend aim {pinfo['wrist_r']:.0f}, carry {pcinfo['wrist_r']:.0f} deg (at most {WRIST_MAX:.0f}; the pistol's grip_r turn {pistol.grip_rot.tolist()})")
 
     # Write.
-    loco["clips"] = [c for c in loco["clips"] if c["name"] not in ("aim_idle", "aim_idle_square", "carry", "carry_aim", "carry_crouch", "regrip")] + [aim_idle, carry_clip, carry_aim_clip, crouch_clip, regrip]
+    loco["clips"] = [c for c in loco["clips"] if c["name"] not in ("aim_idle", "aim_idle_square", "carry", "carry_aim", "carry_crouch", "regrip", "side_carry")] + [aim_idle, carry_clip, carry_aim_clip, crouch_clip, regrip, side_clip]
     skel = {"path": "assets/rigs/humanoid.skeleton", "key": sk.key}
     sets = {
         "humanoid_locomotion.clips": loco["clips"],

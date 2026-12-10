@@ -90,6 +90,12 @@
    "default": 0,
    "min": 0,
    "max": 1
+  },
+  {
+   "name": "side_hold",
+   "default": 0,
+   "min": 0,
+   "max": 1
   }
  ],
  "base": {
@@ -492,6 +498,23 @@
    "anchor_yield": [
     "crouch"
    ]
+  },
+  {
+   "name": "side_carry",
+   "mask": "arm_r",
+   "mode": "override",
+   "weight": "side_hold",
+   "blend_in": 0.3,
+   "blend_out": 0.3,
+   "restart": false,
+   "graph": {
+    "states": [
+     {
+      "name": "side_carry",
+      "clip": "side_carry"
+     }
+    ]
+   }
   },
   {
    "name": "aim",

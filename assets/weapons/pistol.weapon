@@ -39,6 +39,7 @@
   },
   "actions": ["fire", "mag_out", "mag_in", "rack", "bolt_catch_release", "selector"],
   "hands": {
+    "carry": "one_hand",
     "clips": {"rack": "rack_slide", "release": "slide_release", "mag_tactical": "mag_change_tactical", "mag_empty": "mag_change_empty"},
     "grips": {"handle": "slide_grab", "release": "bolt_catch_button", "magazine": "magazine"}
   },
