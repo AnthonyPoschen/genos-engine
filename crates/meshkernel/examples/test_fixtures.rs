@@ -17,7 +17,7 @@ const HELP: &str = "\
 test_fixtures: build the engine's test fixture meshes with kernel commands.
 
 USAGE:
-  test_fixtures [--out <dir>] [--skeleton <path>]
+  test_fixtures [--out <dir>] [--skeleton <path>] [--weapon-socket x,y,z,rx,ry,rz]
 
 OPTIONS:
   --out <dir>         Folder for the meshes (default: assets/test/meshes).
@@ -26,6 +26,13 @@ OPTIONS:
   --skeleton <path>   The test skeleton the mannequin copies its bones from
                       and links to (default:
                       assets/test/rigs/test_humanoid.skeleton).
+  --weapon-socket x,y,z,rx,ry,rz
+                      The mannequin's weapon socket on the weapon bone:
+                      position (m) and Euler degrees (default: the test
+                      skeleton's, -0.62259,0.92494,0.04306,22,16,0). Give it
+                      with a --skeleton whose right hand is elsewhere, such
+                      as assets/rigs/humanoid.skeleton (its socket is in
+                      tools/character/soldier_s3a/fit_skeleton.py's output).
   -h, --help          Show this help text and exit.
 
 Run it from the repository root: the documents link to the test skeleton,
@@ -47,10 +54,19 @@ const WEAPON_SOCKET: ([f64; 3], [f64; 3]) = ([-0.62259, 0.92494, 0.04306], [22.0
 struct Args {
     out: PathBuf,
     skeleton: String,
+    weapon_socket: ([f64; 3], [f64; 3]),
+}
+
+fn socket(text: &str) -> Result<([f64; 3], [f64; 3]), String> {
+    let n: Vec<f64> = text.split(',').map(|s| s.trim().parse::<f64>().map_err(|_| format!("--weapon-socket: {s} is not a number"))).collect::<Result<_, _>>()?;
+    match n[..] {
+        [x, y, z, rx, ry, rz] => Ok(([x, y, z], [rx, ry, rz])),
+        _ => Err("--weapon-socket is six numbers: x,y,z,rx,ry,rz".into()),
+    }
 }
 
 fn parse(raw: &[String]) -> Result<Option<Args>, String> {
-    let mut args = Args { out: PathBuf::from("assets/test/meshes"), skeleton: "assets/test/rigs/test_humanoid.skeleton".to_owned() };
+    let mut args = Args { out: PathBuf::from("assets/test/meshes"), skeleton: "assets/test/rigs/test_humanoid.skeleton".to_owned(), weapon_socket: WEAPON_SOCKET };
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
@@ -58,6 +74,7 @@ fn parse(raw: &[String]) -> Result<Option<Args>, String> {
             "-h" | "--help" => return Ok(None),
             "--out" => args.out = PathBuf::from(value("--out")?),
             "--skeleton" => args.skeleton = value("--skeleton")?,
+            "--weapon-socket" => args.weapon_socket = socket(&value("--weapon-socket")?)?,
             other => return Err(format!("unknown argument {other}; run with --help")),
         }
     }
@@ -212,6 +229,10 @@ fn rifle_attachments(out: &Path) -> Result<Vec<(String, String, String)>, String
         for (primitive, at, rotate, part, material) in parts {
             doc.add(&primitive, at, rotate, part, Some(material))?;
         }
+        if slot == "foregrip" {
+            // The support wrist on the grip, as on the M4's vertical grip: the off hand's IK target when it is fitted.
+            doc.run(r#"{"command":"set_socket","name":"foregrip_l","position":[0.071,-0.0572,-0.028]}"#)?;
+        }
         let file = dir.join(format!("test_{slot}.json"));
         let key = doc.save(&file)?;
         made.push((slot.to_owned(), file.display().to_string(), key));
@@ -274,6 +295,8 @@ fn pistol(out: &Path) -> Result<(String, String), String> {
     for (name, at) in sockets {
         doc.run(&format!(r#"{{"command":"set_socket","name":"{name}","position":{}}}"#, v(at)))?;
     }
+    // The pistol sits in the hand at its own angle (the production pistol's, from upper.py --fit-pistol-grip).
+    doc.run(r#"{"command":"set_socket","name":"grip_r","position":[0,-0.05,-0.035],"rotation":[-31.51,53.91,-17.56]}"#)?;
     let file = out.join("test_pistol.json");
     let key = doc.save(&file)?;
     Ok((file.display().to_string(), key))
@@ -392,7 +415,7 @@ fn mannequin(args: &Args, rifle: &(String, String), pistol: &(String, String)) -
     doc.run(r#"{"command":"add_part","name":"body"}"#)?;
     doc.run(r#"{"command":"set_part_color","name":"body","color":[0.55,0.56,0.6]}"#)?;
     doc.run(r#"{"command":"set_slot","name":"body","order":0,"optional":false,"default":"body","options":[{"name":"body","parts":["body"]}]}"#)?;
-    let (wpos, wrot) = WEAPON_SOCKET;
+    let (wpos, wrot) = args.weapon_socket;
     doc.run(&format!(r#"{{"command":"set_socket","name":"weapon","bone":"weapon","position":{},"rotation":{}}}"#, v(wpos), v(wrot)))?;
     doc.run(&format!(
         r#"{{"command":"set_slot","name":"weapon","order":9,"optional":false,"default":"test_rifle","options":[{{"name":"test_rifle","mesh":{{"path":"{}","key":"{}"}},"clip_sets":[{}]}},{{"name":"test_pistol","mesh":{{"path":"{}","key":"{}"}},"clip_sets":[{}]}}]}}"#,

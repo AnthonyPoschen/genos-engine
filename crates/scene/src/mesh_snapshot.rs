@@ -331,6 +331,41 @@ impl MeshSnapshot {
         (centre, half.max(1.0e-3))
     }
 
+    /// What the viewer draws for a choice of options: the faces it does not
+    /// draw (the parts of options not worn and of slots switched off, and
+    /// the regions the worn options hide) and the slot shape weights.
+    /// `wearing` overrides a slot's active option (an unknown name keeps
+    /// the active one); a slot in `off` wears nothing, so its hides and
+    /// shapes do not apply.
+    #[must_use]
+    pub fn worn(
+        &self,
+        wearing: &std::collections::BTreeMap<String, String>,
+        off: &std::collections::BTreeSet<String>,
+    ) -> (std::collections::BTreeSet<u32>, std::collections::BTreeMap<String, f32>) {
+        let mut hidden = std::collections::BTreeSet::new();
+        let mut weights: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
+        for slot in &self.slots {
+            let option = wearing.get(&slot.name).filter(|option| slot.options.contains(option)).or(slot.active.as_ref());
+            let slot_off = off.contains(&slot.name);
+            let worn = option.map_or(&[][..], |option| slot.parts_of(option));
+            for part in slot.option_parts.iter().flatten() {
+                if slot_off || !worn.contains(part) {
+                    hidden.extend(self.part_faces.get(part).into_iter().flatten().copied());
+                }
+            }
+            let Some(option) = option.filter(|_| !slot_off) else { continue };
+            for region in slot.hides_of(option) {
+                hidden.extend(self.part_faces.get(region).into_iter().flatten().copied());
+            }
+            for (shape, w) in slot.shapes_of(option) {
+                let total = weights.entry(shape.clone()).or_insert(0.0);
+                *total = (*total + w).min(1.0);
+            }
+        }
+        (hidden, weights)
+    }
+
     /// `positions` with the slot shapes at `weights` on (each clamped to
     /// 0..=1): the rest pose a worn option skins from.
     #[must_use]

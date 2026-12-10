@@ -1,0 +1,2146 @@
+[
+ {
+  "name": "crouch_waist",
+  "pose": "pose_crouch",
+  "driver": {
+   "bone": "spine",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "trigger_deg": 10,
+   "falloff_deg": 8
+  },
+  "strokes": [
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "box",
+      "min": [
+       -0.18,
+       0.99,
+       0.0
+      ],
+      "max": [
+       0.18,
+       1.02,
+       0.17
+      ]
+     },
+     {
+      "command": "select",
+      "by": "part",
+      "name": "trousers",
+      "op": "intersect"
+     }
+    ],
+    "delta": [
+     0,
+     0.004,
+     -0.016
+    ],
+    "radius": 0.03
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "box",
+      "min": [
+       -0.17,
+       1.035,
+       -0.2
+      ],
+      "max": [
+       0.17,
+       1.05,
+       -0.04
+      ]
+     },
+     {
+      "command": "select",
+      "by": "part",
+      "name": "belt",
+      "op": "intersect"
+     }
+    ],
+    "delta": [
+     0,
+     -0.001,
+     0.005
+    ],
+    "radius": 0.02
+   }
+  ]
+ },
+ {
+  "name": "aim_down_waist",
+  "pose": "pose_spine_flex",
+  "driver": {
+   "bone": "chest",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "trigger_deg": 30,
+   "falloff_deg": 20
+  },
+  "strokes": [
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "box",
+      "min": [
+       -0.16,
+       1.28,
+       0.16
+      ],
+      "max": [
+       0.16,
+       1.35,
+       0.19
+      ]
+     },
+     {
+      "command": "select",
+      "by": "part",
+      "name": "coat",
+      "op": "intersect"
+     }
+    ],
+    "delta": [
+     0,
+     0.021,
+     -0.007
+    ],
+    "radius": 0.03
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "box",
+      "min": [
+       -0.18,
+       1.03,
+       -0.12
+      ],
+      "max": [
+       0.18,
+       1.07,
+       0.0
+      ]
+     },
+     {
+      "command": "select",
+      "by": "part",
+      "name": "coat",
+      "op": "intersect"
+     }
+    ],
+    "delta": [
+     0,
+     -0.002,
+     0.009
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "box",
+      "min": [
+       -0.18,
+       1.055,
+       -0.12
+      ],
+      "max": [
+       0.18,
+       1.07,
+       0.0
+      ]
+     },
+     {
+      "command": "select",
+      "by": "part",
+      "name": "belt",
+      "op": "intersect"
+     }
+    ],
+    "delta": [
+     0,
+     0.0005,
+     0.006
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "box",
+      "min": [
+       -0.18,
+       0.99,
+       0.0
+      ],
+      "max": [
+       0.18,
+       1.02,
+       0.17
+      ]
+     },
+     {
+      "command": "select",
+      "by": "part",
+      "name": "trousers",
+      "op": "intersect"
+     }
+    ],
+    "delta": [
+     0,
+     -0.015,
+     -0.004
+    ],
+    "radius": 0.03
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "box",
+      "min": [
+       0.14,
+       1.03,
+       -0.06
+      ],
+      "max": [
+       0.19,
+       1.07,
+       0.06
+      ]
+     },
+     {
+      "command": "select",
+      "by": "part",
+      "name": "coat",
+      "op": "intersect"
+     }
+    ],
+    "delta": [
+     -0.006,
+     0,
+     0
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "box",
+      "min": [
+       -0.19,
+       1.03,
+       -0.06
+      ],
+      "max": [
+       -0.14,
+       1.07,
+       0.06
+      ]
+     },
+     {
+      "command": "select",
+      "by": "part",
+      "name": "coat",
+      "op": "intersect"
+     }
+    ],
+    "delta": [
+     0.006,
+     0,
+     0
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       213060,
+       203490
+      ]
+     }
+    ],
+    "delta": [
+     0.003,
+     0,
+     0
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       176443
+      ]
+     }
+    ],
+    "delta": [
+     0.00599,
+     0.00027,
+     0.0001
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       176507
+      ]
+     }
+    ],
+    "delta": [
+     0.00021,
+     -0.00564,
+     -0.00204
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       176509
+      ]
+     }
+    ],
+    "delta": [
+     0.0,
+     -0.00567,
+     -0.00195
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       176512
+      ]
+     }
+    ],
+    "delta": [
+     -1e-05,
+     -0.00567,
+     -0.00195
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       177743
+      ]
+     }
+    ],
+    "delta": [
+     0.00596,
+     -0.00062,
+     -0.00027
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       177799
+      ]
+     }
+    ],
+    "delta": [
+     -0.00021,
+     -0.00564,
+     -0.00204
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       178917
+      ]
+     }
+    ],
+    "delta": [
+     0.00599,
+     9e-05,
+     -0.00027
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       179549
+      ]
+     }
+    ],
+    "delta": [
+     0.00589,
+     -0.00107,
+     -0.00045
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       179570
+      ]
+     }
+    ],
+    "delta": [
+     0.00518,
+     0.00239,
+     0.00185
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186353
+      ]
+     }
+    ],
+    "delta": [
+     -0.0003,
+     -0.00359,
+     -0.00173
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186357
+      ]
+     }
+    ],
+    "delta": [
+     0.00043,
+     -0.00373,
+     -0.00139
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186361
+      ]
+     }
+    ],
+    "delta": [
+     0.00068,
+     -0.00377,
+     -0.00114
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186365
+      ]
+     }
+    ],
+    "delta": [
+     0.00065,
+     -0.00384,
+     -0.00091
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186369
+      ]
+     }
+    ],
+    "delta": [
+     0.00063,
+     -0.00389,
+     -0.00068
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186373
+      ]
+     }
+    ],
+    "delta": [
+     0.00053,
+     -0.00393,
+     -0.00055
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186377
+      ]
+     }
+    ],
+    "delta": [
+     0.00028,
+     -0.00396,
+     -0.00047
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186380
+      ]
+     }
+    ],
+    "delta": [
+     -2e-05,
+     -0.00398,
+     -0.00044
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       187978
+      ]
+     }
+    ],
+    "delta": [
+     0.0003,
+     -0.00359,
+     -0.00173
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       187982
+      ]
+     }
+    ],
+    "delta": [
+     -0.00043,
+     -0.00373,
+     -0.00139
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       187986
+      ]
+     }
+    ],
+    "delta": [
+     -0.00068,
+     -0.00377,
+     -0.00114
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       187990
+      ]
+     }
+    ],
+    "delta": [
+     -0.00065,
+     -0.00384,
+     -0.00091
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       187994
+      ]
+     }
+    ],
+    "delta": [
+     -0.00061,
+     -0.00389,
+     -0.00068
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       187998
+      ]
+     }
+    ],
+    "delta": [
+     -0.00052,
+     -0.00393,
+     -0.00054
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       188000
+      ]
+     }
+    ],
+    "delta": [
+     -0.0003,
+     -0.00396,
+     -0.00047
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189503
+      ]
+     }
+    ],
+    "delta": [
+     -0.00078,
+     -0.00335,
+     -0.00205
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       207872
+      ]
+     }
+    ],
+    "delta": [
+     -0.00378,
+     -0.00104,
+     0.00311
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       207969
+      ]
+     }
+    ],
+    "delta": [
+     0.00291,
+     0.00209,
+     0.00349
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       176443
+      ]
+     }
+    ],
+    "delta": [
+     0.00362,
+     0.00414,
+     0.0024
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       177743
+      ]
+     }
+    ],
+    "delta": [
+     0.006,
+     0.0001,
+     0.00022
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       178917
+      ]
+     }
+    ],
+    "delta": [
+     0.0059,
+     -0.00047,
+     -0.001
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       178938
+      ]
+     }
+    ],
+    "delta": [
+     0.00266,
+     0.0036,
+     0.004
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       179549
+      ]
+     }
+    ],
+    "delta": [
+     0.00596,
+     0.00051,
+     0.00045
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186369
+      ]
+     }
+    ],
+    "delta": [
+     0.00061,
+     -0.00389,
+     -0.00068
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186373
+      ]
+     }
+    ],
+    "delta": [
+     0.00052,
+     -0.00393,
+     -0.00055
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186377
+      ]
+     }
+    ],
+    "delta": [
+     0.00027,
+     -0.00396,
+     -0.00047
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186380
+      ]
+     }
+    ],
+    "delta": [
+     -2e-05,
+     -0.00398,
+     -0.00044
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       187998
+      ]
+     }
+    ],
+    "delta": [
+     -0.00051,
+     -0.00393,
+     -0.00054
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       188000
+      ]
+     }
+    ],
+    "delta": [
+     -0.00029,
+     -0.00396,
+     -0.00047
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189504
+      ]
+     }
+    ],
+    "delta": [
+     0.0004,
+     -0.00368,
+     -0.00153
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189505
+      ]
+     }
+    ],
+    "delta": [
+     0.00071,
+     -0.00373,
+     -0.00125
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189506
+      ]
+     }
+    ],
+    "delta": [
+     0.00044,
+     -0.00384,
+     -0.00104
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189507
+      ]
+     }
+    ],
+    "delta": [
+     0.00062,
+     -0.00387,
+     -0.00079
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189508
+      ]
+     }
+    ],
+    "delta": [
+     0.00064,
+     -0.0039,
+     -0.00061
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189509
+      ]
+     }
+    ],
+    "delta": [
+     0.00043,
+     -0.00394,
+     -0.00051
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189510
+      ]
+     }
+    ],
+    "delta": [
+     0.00012,
+     -0.00397,
+     -0.00045
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       190274
+      ]
+     }
+    ],
+    "delta": [
+     0.00018,
+     -0.0034,
+     -0.00209
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       190275
+      ]
+     }
+    ],
+    "delta": [
+     -0.00045,
+     -0.00367,
+     -0.00153
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       190276
+      ]
+     }
+    ],
+    "delta": [
+     -0.00071,
+     -0.00373,
+     -0.00125
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       175037
+      ]
+     }
+    ],
+    "delta": [
+     -0.00377,
+     0.00359,
+     0.00298
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       175696
+      ]
+     }
+    ],
+    "delta": [
+     0.00459,
+     0.00386,
+     -1e-05
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       176443
+      ]
+     }
+    ],
+    "delta": [
+     0.00367,
+     0.00431,
+     0.00198
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       177743
+      ]
+     }
+    ],
+    "delta": [
+     0.00599,
+     -0.00039,
+     -8e-05
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       178938
+      ]
+     }
+    ],
+    "delta": [
+     0.00023,
+     0.00405,
+     0.00442
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       186365
+      ]
+     }
+    ],
+    "delta": [
+     0.00069,
+     -0.00383,
+     -0.00091
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189506
+      ]
+     }
+    ],
+    "delta": [
+     0.00043,
+     -0.00384,
+     -0.00104
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189507
+      ]
+     }
+    ],
+    "delta": [
+     0.00092,
+     -0.00381,
+     -0.00078
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       189508
+      ]
+     }
+    ],
+    "delta": [
+     0.00064,
+     -0.0039,
+     -0.00061
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       190277
+      ]
+     }
+    ],
+    "delta": [
+     -0.00037,
+     -0.00385,
+     -0.00104
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       190278
+      ]
+     }
+    ],
+    "delta": [
+     -0.00061,
+     -0.00387,
+     -0.00079
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       190279
+      ]
+     }
+    ],
+    "delta": [
+     -0.00096,
+     -0.00384,
+     -0.00059
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       190280
+      ]
+     }
+    ],
+    "delta": [
+     -0.00044,
+     -0.00394,
+     -0.0005
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       190281
+      ]
+     }
+    ],
+    "delta": [
+     -0.00015,
+     -0.00397,
+     -0.00045
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       175037
+      ]
+     }
+    ],
+    "delta": [
+     -0.00251,
+     0.003,
+     0.00455
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       175696
+      ]
+     }
+    ],
+    "delta": [
+     0.00451,
+     0.00396,
+     8e-05
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       178938
+      ]
+     }
+    ],
+    "delta": [
+     -0.00225,
+     0.00405,
+     0.00382
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       187990
+      ]
+     }
+    ],
+    "delta": [
+     -0.00064,
+     -0.00384,
+     -0.00091
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       190277
+      ]
+     }
+    ],
+    "delta": [
+     -0.00042,
+     -0.00384,
+     -0.00104
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       190278
+      ]
+     }
+    ],
+    "delta": [
+     -0.00059,
+     -0.00388,
+     -0.0008
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       190279
+      ]
+     }
+    ],
+    "delta": [
+     -0.0009,
+     -0.00385,
+     -0.0006
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       175037
+      ]
+     }
+    ],
+    "delta": [
+     -0.00102,
+     0.00283,
+     0.00519
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       175696
+      ]
+     }
+    ],
+    "delta": [
+     0.00389,
+     0.00455,
+     0.00035
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       177740
+      ]
+     }
+    ],
+    "delta": [
+     -0.00539,
+     0.00257,
+     0.00055
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       177741
+      ]
+     }
+    ],
+    "delta": [
+     -0.00221,
+     0.00483,
+     0.00278
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       178938
+      ]
+     }
+    ],
+    "delta": [
+     -0.00343,
+     0.00396,
+     0.00293
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       175696,
+       177740,
+       177741
+      ]
+     }
+    ],
+    "delta": [
+     0.014,
+     0.0,
+     0.0
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       178938
+      ]
+     }
+    ],
+    "delta": [
+     -0.007,
+     0.0,
+     0.0
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       207748
+      ]
+     }
+    ],
+    "delta": [
+     -7e-05,
+     -0.00301,
+     -0.00519
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208446
+      ]
+     }
+    ],
+    "delta": [
+     0.00239,
+     -0.00515,
+     -0.00193
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208119
+      ]
+     }
+    ],
+    "delta": [
+     0.004,
+     -0.00402,
+     -0.00197
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208446
+      ]
+     }
+    ],
+    "delta": [
+     0.00239,
+     -0.00515,
+     -0.00193
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208119
+      ]
+     }
+    ],
+    "delta": [
+     0.004,
+     -0.00402,
+     -0.00197
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208446
+      ]
+     }
+    ],
+    "delta": [
+     0.00239,
+     -0.00515,
+     -0.00193
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208006
+      ]
+     }
+    ],
+    "delta": [
+     0.00078,
+     0.0053,
+     0.0027
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208141
+      ]
+     }
+    ],
+    "delta": [
+     -0.00167,
+     0.00548,
+     0.00179
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208446
+      ]
+     }
+    ],
+    "delta": [
+     0.00239,
+     -0.00515,
+     -0.00193
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208006
+      ]
+     }
+    ],
+    "delta": [
+     0.00078,
+     0.0053,
+     0.0027
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208581
+      ]
+     }
+    ],
+    "delta": [
+     -0.00167,
+     0.00548,
+     0.00179
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208446
+      ]
+     }
+    ],
+    "delta": [
+     0.0016,
+     -0.00344,
+     -0.00128
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       207872
+      ]
+     }
+    ],
+    "delta": [
+     -0.00573,
+     -0.00164,
+     0.00534
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208092
+      ]
+     }
+    ],
+    "delta": [
+     -0.00242,
+     0.00112,
+     0.00754
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208006
+      ]
+     }
+    ],
+    "delta": [
+     0.00277,
+     0.00163,
+     0.00238
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208057
+      ]
+     }
+    ],
+    "delta": [
+     -0.00376,
+     0.00121,
+     0.00063
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       207785
+      ]
+     }
+    ],
+    "delta": [
+     -0.00398,
+     0.00017,
+     0.00039
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       207872
+      ]
+     }
+    ],
+    "delta": [
+     -0.00664,
+     -0.002,
+     0.004
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208006
+      ]
+     }
+    ],
+    "delta": [
+     0.00277,
+     0.00163,
+     0.00238
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       207872
+      ]
+     }
+    ],
+    "delta": [
+     -0.00547,
+     -0.00259,
+     0.00523
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       207873
+      ]
+     }
+    ],
+    "delta": [
+     0.00793,
+     0.0,
+     -0.00103
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       208093
+      ]
+     }
+    ],
+    "delta": [
+     0.00752,
+     0.00241,
+     -0.0013
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       213096
+      ]
+     }
+    ],
+    "delta": [
+     0.00334,
+     0.00126,
+     -0.00181
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       213096
+      ]
+     }
+    ],
+    "delta": [
+     0.00334,
+     0.00126,
+     -0.00181
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       213096
+      ]
+     }
+    ],
+    "delta": [
+     0.00334,
+     0.00126,
+     -0.00181
+    ],
+    "radius": 0.02
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       207872
+      ]
+     }
+    ],
+    "delta": [
+     0.0,
+     -0.006,
+     0.012
+    ],
+    "radius": 0.02
+   }
+  ]
+ },
+ {
+  "name": "crouch_holster",
+  "pose": "pose_crouch",
+  "driver": {
+   "bone": "thigh_r",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "trigger_deg": -90,
+   "falloff_deg": 40
+  },
+  "strokes": [
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       177698
+      ]
+     }
+    ],
+    "delta": [
+     0.002,
+     0,
+     0
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       175676
+      ]
+     }
+    ],
+    "delta": [
+     0.00198,
+     -0.00026,
+     -0.00011
+    ],
+    "radius": 0.01
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       178828
+      ]
+     }
+    ],
+    "delta": [
+     0.00195,
+     0.00042,
+     5e-05
+    ],
+    "radius": 0.01
+   }
+  ]
+ },
+ {
+  "name": "aim_up_side",
+  "pose": "pose_spine_extend",
+  "mirror": true,
+  "driver": {
+   "bone": "chest",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "trigger_deg": -24,
+   "falloff_deg": 16
+  },
+  "strokes": [
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       185153
+      ]
+     }
+    ],
+    "delta": [
+     -0.00112,
+     0.00383,
+     -0.0003
+    ],
+    "radius": 0.015
+   },
+   {
+    "select": [
+     {
+      "command": "select",
+      "by": "ids",
+      "vertices": [
+       187155
+      ]
+     }
+    ],
+    "delta": [
+     -0.00192,
+     0.00341,
+     -0.00085
+    ],
+    "radius": 0.015
+   }
+  ]
+ }
+]

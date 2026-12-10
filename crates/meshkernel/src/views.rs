@@ -406,6 +406,62 @@ impl Mesh {
         }
     }
 
+    /// Draw bones over `rgb` through the skin: each bone a line from its head
+    /// to its tail, each head a dot. `_l` bones are blue, `_r` bones red, the
+    /// rest yellow; a stretch behind the skin is drawn at half strength, so
+    /// a joint's depth reads in one picture.
+    pub fn draw_bones(camera: &Camera, size: usize, shaded: &Shaded, bones: &[(String, V3, Option<V3>)], rgb: &mut [u8]) {
+        let (right, up, toward) = camera.axes();
+        let half = count(size) / 2.0;
+        let project = |p: V3| {
+            let d = sub(p, camera.center);
+            [half + dot(d, right) / camera.extent * half, half - dot(d, up) / camera.extent * half, dot(d, toward)]
+        };
+        let slack = 2.5 * camera.extent / half;
+        let mut paint = |x: f64, y: f64, z: f64, colour: [u8; 3]| {
+            let (Some(col), Some(row)) = (cell(x, size), cell(y, size)) else { return };
+            let i = row * size + col;
+            let hidden = shaded.covered[i] && z + slack < shaded.depth[i];
+            for (k, c) in colour.iter().enumerate() {
+                let old = f64::from(rgb[i * 3 + k]);
+                let new = f64::from(*c);
+                rgb[i * 3 + k] = if hidden { byte(0.5 * old + 0.5 * new) } else { *c };
+            }
+        };
+        // Far bones first, so a near bone draws over the bone behind it.
+        let mut order: Vec<&(String, V3, Option<V3>)> = bones.iter().collect();
+        order.sort_by(|a, b| project(a.1)[2].total_cmp(&project(b.1)[2]));
+        for (name, head, tail) in order {
+            let colour = if name.ends_with("_l") {
+                [40, 110, 255]
+            } else if name.ends_with("_r") {
+                [235, 40, 40]
+            } else {
+                [250, 210, 30]
+            };
+            let a = project(*head);
+            if let Some(t) = tail {
+                let b = project(*t);
+                let steps = (b[0] - a[0]).abs().max((b[1] - a[1]).abs()).ceil().clamp(1.0, 4096.0);
+                for s in 0..=cell(steps, 4097).unwrap_or(1) {
+                    let f = count(s) / steps;
+                    let at = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+                    for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
+                        paint(at[0] + dx, at[1] + dy, at[2], colour);
+                    }
+                }
+            }
+            for dy in -3_i32..=3 {
+                for dx in -3_i32..=3 {
+                    if dx * dx + dy * dy <= 9 {
+                        let dark = colour.map(|c| c / 3);
+                        paint(a[0] + f64::from(dx), a[1] + f64::from(dy), a[2], if dx * dx + dy * dy <= 3 { colour } else { dark });
+                    }
+                }
+            }
+        }
+    }
+
     /// Render from `region`'s camera with the region's reference photo over
     /// it, the photo's outline in yellow, its landmarks as green crosses and
     /// `marks` (mesh landmarks, world points) as magenta crosses joined to

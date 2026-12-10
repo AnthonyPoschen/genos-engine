@@ -163,13 +163,15 @@ fn a_sleeve_clear_of_the_vest_at_rest_may_lie_against_it_in_a_clip() {
     // The arm comes down 3.6 degrees: the sleeve's far side ends up 0.22 from
     // the vest's side, outside it, within the 0.5 reach.
     let keys = vec![
-        Key { time: 0.0, rotation: [0.0, 0.0, 0.0] },
-        Key { time: 1.0, rotation: [0.0, 0.0, -3.6] },
+        Key::turn(0.0, [0.0, 0.0, 0.0]),
+        Key::turn(1.0, [0.0, 0.0, -3.6]),
     ];
     assert!(mesh.set_clip("arms_down", 1.0, vec![Track { bone: "arm".into(), keys }]).is_ok());
     let down = mesh.sample_clip("arms_down", 1.0, false).unwrap_or_default();
     let unrestricted = mesh.penetration("shirt", "vest", 0.5, &down.vertices).unwrap_or_default();
-    assert_ne!(unrestricted.vertices, Vec::<u64>::new(), "the reach rule alone calls the sleeve's far side through the vest");
+    // The sleeve's far side looks back through the sleeve itself at the vest:
+    // its own near side lies between, so even the unrestricted check clears it.
+    assert_eq!(unrestricted.vertices, Vec::<u64>::new(), "the sleeve's own near side is between its far side and the vest");
     let reports = mesh.layer_check_posed(0.5, Poses::All).unwrap_or_default();
     assert_eq!(reports[0].rest.vertices.len(), 0);
     assert_eq!(reports[0].poses, 2, "the clip's two keys (a root bone gets no stress poses)");
@@ -192,8 +194,8 @@ fn twisted() -> Mesh {
     assert!(mesh.set_weights(&vest, &[("root".into(), 1.0)]).is_ok());
     // A 40 degree twist: more than any stress pose turns the chest.
     let keys = vec![
-        Key { time: 0.0, rotation: [0.0, 0.0, 0.0] },
-        Key { time: 0.5, rotation: [0.0, 40.0, 0.0] },
+        Key::turn(0.0, [0.0, 0.0, 0.0]),
+        Key::turn(0.5, [0.0, 40.0, 0.0]),
     ];
     assert!(mesh.set_clip("twist", 0.5, vec![Track { bone: "chest".into(), keys }]).is_ok());
     mesh
@@ -287,4 +289,67 @@ fn a_check_by_clips_reads_the_clips_of_the_clip_sets_the_document_opts_in_to() {
     assert_eq!(reply.get("poses").and_then(genos_json::Value::as_u64), Some(1), "the clip set's one key: {reply:?}");
     assert_eq!(reply.get("ok").and_then(genos_json::Value::as_bool), Some(false), "the turned shirt comes through the vest: {reply:?}");
     assert!(mesh.clips().is_empty(), "the check does not copy the clips into the document");
+}
+
+/// An eye cube of side 0.024 behind a wide lens slab 8 mm in front of it.
+fn eye_behind_lens() -> Mesh {
+    let mut mesh = primitives::cuboid([0.024, 0.024, 0.024]).unwrap_or_default();
+    let eye: Vec<u64> = mesh.model.vertices.keys().copied().collect();
+    let mut lens = primitives::cuboid([0.2, 0.2, 0.002]).unwrap_or_default();
+    for p in lens.model.vertices.values_mut() {
+        p[2] += 0.02;
+    }
+    let added = mesh.append(&lens);
+    assert!(mesh.add_part("eye", None, &eye, &[]).is_ok());
+    assert!(mesh.add_part("lens", None, &added.added_vertices, &[]).is_ok());
+    let slot = |name: &str, order: u32, part: &str| Slot {
+        name: name.into(),
+        order,
+        optional: false,
+        options: vec![genos_meshkernel::layers::SlotOption::part(part)],
+        active: Some(part.into()),
+    };
+    assert!(mesh.set_slot(slot("body", 0, "eye")).is_ok());
+    assert!(mesh.set_slot(slot("eyewear", 11, "lens")).is_ok());
+    mesh
+}
+
+#[test]
+fn the_back_of_an_eye_is_not_through_the_lens_in_front_of_it() {
+    // The back corners look backward through the eye itself to the lens: the
+    // eye's own front lies between them, so they are not through it.
+    let mesh = eye_behind_lens();
+    let found = mesh.layer_check(0.1).unwrap_or_default();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].vertices.is_empty(), "reported {:?}", found[0].vertices);
+}
+
+#[test]
+fn a_real_poke_through_is_still_reported_on_a_part_that_hides_itself_elsewhere() {
+    // The eye behind the lens (its back corners see the lens only through the
+    // eye itself), and a side panel of the same outer part that the eye's +x
+    // face pokes through by 2 mm: those four corners are through.
+    let mut mesh = eye_behind_lens();
+    let mut panel = primitives::cuboid([0.002, 0.2, 0.2]).unwrap_or_default();
+    for p in panel.model.vertices.values_mut() {
+        p[0] += 0.010;
+    }
+    let added = mesh.append(&panel);
+    let mut lens = mesh.part_vertices("lens", false).unwrap_or_default();
+    lens.extend(added.added_vertices.iter().copied());
+    let lens: Vec<u64> = lens.into_iter().collect();
+    assert!(mesh.remove_part("lens").is_ok());
+    assert!(mesh.add_part("lens", None, &lens, &[]).is_ok());
+    let found = mesh.layer_check(0.1).unwrap_or_default();
+    let eye_out: Vec<u64> = mesh
+        .model
+        .vertices
+        .iter()
+        .filter(|(_, p)| (p[0] - 0.012).abs() < 1e-9 && p[1].abs() < 0.0121 && p[2].abs() < 0.0121)
+        .map(|(v, _)| *v)
+        .collect();
+    assert_eq!(eye_out.len(), 4);
+    for v in &eye_out {
+        assert!(found[0].vertices.contains(v), "corner {v} pokes through the panel");
+    }
 }

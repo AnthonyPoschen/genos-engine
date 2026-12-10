@@ -42,7 +42,7 @@ A corrective shape without `driver` is driven by a bone angle, as before. In `.g
 
 ## Runtime
 
-- The viewer's Slots drawer: an option equipped in the picture hides its regions and applies its shapes. Hiding the slot drops both.
+- The viewer's Slots drawer: an option equipped in the picture hides its regions and applies its shapes. Hiding the slot drops both. `MeshSnapshot::worn` computes the faces it does not draw; the CPU fill and the GPU skinning both draw from that filter. A test (`crates/scene-program/src/mesh_snapshot_slot_hides.rs`, on the dressed soldier when its LFS bytes are present) checks that it hides the same faces as `Mesh::hidden_faces` with each slot off, that each hidden face lies under its own option's garment, and that the bare body is whole with every clothing slot off.
 - `DrawKind::SkinnedMesh` takes `hidden` (triangle ranges that the draw skips) and `morph` (per-vertex bind-pose offsets added before DQS skinning). The bind pose stays resident. A change of `hidden` re-records the draw and uploads nothing. A change of `morph` uploads the bind pose once. Per frame, only the bone palette changes.
 - `Mesh::draw_groups()` puts the faces of each region in one run, so a hidden region is one or a few skipped ranges. `genos-mesh-build` writes the ranges in `build_report.json`.
 

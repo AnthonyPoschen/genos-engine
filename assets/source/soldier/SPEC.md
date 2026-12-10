@@ -23,21 +23,21 @@ The joint heights come from the old `assets/rigs/humanoid.skeleton` (measured on
 | Neck ring (head to body seam) | 28 vertices | The quad head template has 8 columns a side since 2026-12-08 (a temple column), so its neck ring has 28 vertices; the body's neck opening is an 8 x 6 patch of the torso top grid. Collars, the coat neck and the helmet chin strap (S2) are built on this 28 ring. |
 | Eye line | 1.667 m | |
 | Chin | 1.545 m | |
-| C7 / neck base (back) | 1.48 m | Old `neck` head. |
+| C7/T1 (the `neck` bone head) | 1.53 m (changed 2026-12-10) | ANSUR II: the cervicale 0.231 m and the tragion about 0.13 m under the vertex, so C7/T1 is about 9 cm under the atlanto-occipital joint (C1, 3 cm under the ear canal). Neck bone C7/T1 to C1 0.094 m (reference 0.102 m, within 15 %; `check_skeleton.py`). It was 1.475 m (the acromion height) and 0.155 m. |
 | Acromion (shoulder top) | 1.44 to 1.46 m | Biacromial breadth 0.415 m (ANSUR II); front outline at 1.43 m about 0.41 m (Richer pl. 74). |
-| Shoulder joint centre | (±0.207, 1.431, 0.084) (changed 2026-12-08) | 3 cm under and 1.8 cm inside the acromion tip, on the upper-arm axis (`tools/character/body_landmarks.py`, the S3a fit rule). The girdle moved 5.6 cm forward after the S3a fit: the joint sat 11 cm behind the sternal notch (clavicle 0.213 m, now 0.190 m). |
+| Shoulder joint centre | (±0.207, 1.431, 0.084) (changed 2026-12-08) | 3 cm under and 1.8 cm inside the acromion tip, on the upper-arm axis (`tools/character/body_landmarks.py`, the S3a fit rule). The girdle moved 5.6 cm forward after the S3a fit: the joint sat 11 cm behind the sternal notch (clavicle 0.213 m, now 0.190 m). Accepted at 0.190 m: with the joint 0.1975 m out on the 0.431 m acromion line and the sternoclavicular joint 0.025 m out, 0.183 m is the floor; 0.15 to 0.17 m would need narrower shoulders. |
 | Bideltoid breadth | 0.50 to 0.51 m | ANSUR II 50.9 cm. Measure in S3 with the arms rotated down. |
 | Chest (nipple) height | 1.28 m | Chest breadth 0.33 m, depth 0.25 m. |
 | Elbow centre | (±0.382, 1.193, 0.079) (changed 2026-12-08) | Where the upper-arm and forearm axes meet. Moved 4.7 cm down the arm after the S3a fit: upper arm 0.252 to 0.296 m, forearm 0.295 to 0.246 m (ANSUR II 0.31 and 0.26). |
 | Waist (narrowest) | 1.08 m | Breadth 0.30 m, depth 0.22 m. |
 | Wrist centre | (±0.553, 1.019, 0.111) | The hand template's wrist ring centre; unchanged by the elbow fix. |
-| Hip joint centre | (±0.112, 0.90, 0.005) | |
+| Hip joint centre | (±0.103, 0.90, 0.012) (changed in S3a) | x is the leg's section centre (the legs stand at x = 0.10); z is the centre of the body's depth at 0.90 m. |
 | Hip breadth (trochanters) | 0.35 m at 0.92 m | Buttock depth 0.25 m. |
 | Crotch | 0.84 to 0.85 m | 0.47 to 0.48 of stature. |
-| Knee centre | (±0.115, 0.495, 0.015) | Knee breadth 0.10 to 0.11 m. The knee rings sit 1 cm forward of the hip-ankle line (2026-12-08) for a small rest bend; the side outline still lies on Richer pl. 76. |
+| Knee centre | (±0.103, 0.49, 0.019) (changed in S3a) | At half the knee's depth (the femoral condyles); rest bend 3.2 deg. Knee breadth 0.10 to 0.11 m. The knee rings sit 1 cm forward of the hip-ankle line (2026-12-08) for a small rest bend; the side outline still lies on Richer pl. 76. |
 | Calf (widest) | 0.34 to 0.36 m | Calf breadth 0.11 to 0.12 m. |
-| Ankle centre | (±0.118, 0.095, 0.005) | Ankle breadth 0.07 m. |
-| Ball of foot | z = 0.15 m | Old `toes` head. |
+| Ankle centre | (±0.100, 0.080, 0.004) (changed in S3a) | Between the malleoli (the widest ankle section). Ankle breadth 0.07 m. |
+| Ball of foot | (±0.100, 0.021, 0.145) (changed in S3a) | The widest forefoot section, at half the foot's thickness. |
 | Foot | heel z = -0.065, toe z = 0.20 to 0.21 m | Foot length 0.265 to 0.275 m, breadth 0.10 m. |
 | Hand length (wrist crease to middle fingertip) | 0.19 m (changed) | The old skeleton's hand was 0.15 m, too short. The quad hand template at scale 1.04. The new skeleton moves the finger joints to the new hand. |
 | Fingertips (arms down at the side) | mid-thigh | Check in S3 with a posed render, arms rotated to the side. |
@@ -160,18 +160,22 @@ New recipes, not in the old library: `eye_sclera`, `eye_iris`, `eye_cornea`, `te
 
 | On | Socket | Bone | Where |
 |---|---|---|---|
-| Character | `weapon` | `weapon` (under `hand_r`) | Centre of the closed right grip, turned to the weapon axes. |
-| Character | `holster` | `thigh_r` | Outside of the right thigh, 0.08 m below the belt. |
-| Character | `back` | `chest` | Centre of the upper back, on the armour surface. |
-| Character | `helmet` | `head` | The helmet origin. |
-| Character | `eyewear` | `head` | The bridge of the nose. |
+| Character | `weapon` | `weapon` (under `hand_r`) | Centre of the closed right grip, turned to the weapon axes: (-0.609728, 0.940439, 0.131846), Euler (27.458, 31.422, -3.877) degrees (the S3a skeleton's `weapon` bone head; the test fixture's turn carried into this hand). Set on `dressed_cage.gmesh` in S3b. |
+| Character | `holster` | `thigh_r` | Outside of the right thigh, 0.08 m below the belt: (-0.205, 0.786, 0.030). |
+| Character | `back` | `chest` | Centre of the upper back, on the armour surface: (0, 1.248, -0.148). |
+| Character | `helmet` | `head` | The helmet origin, the centre of the shell's box: (0, 1.729, 0.064). |
+| Character | `eyewear` | `head` | The bridge of the nose, the centre of the nose pads: (0, 1.665, 0.160). |
 | Armour | `pouch_front_l`, `pouch_front_c`, `pouch_front_r` | (armour document) | Front MOLLE rows 2 to 4, columns at -0.075, 0, +0.075 m. |
 | Armour | `pouch_side_l`, `pouch_side_r` | (armour document) | Cummerbund, over the side plates. |
 | Armour | `pouch_admin` | (armour document) | Front top row, above the magazine pouches. |
 | Armour | `pouch_dump` | (armour document) | Back of the cummerbund, left. |
 | Helmet | `nvg` | (helmet document) | The front shroud, for a later NVG device. |
 
+Until the pouches are their own documents, `dressed_cage.gmesh` also holds the pouch sockets: `pouch_front_l`, `pouch_front_c`, `pouch_front_r`, `pouch_admin`, `pouch_side_l` and `pouch_side_r` on `chest`, `pouch_dump` on `pelvis` (each on the bone its pouch is locked to).
+
 The weapon side (`grip_r`, `foregrip_l`, `sight`, `muzzle`) belongs to the weapon documents.
+
+S2 (2026-12-09): the low cages are dressed on the body in `assets/source/soldier/dressed_cage.gmesh` (one document, every slot, so `layer_check` judges every pair). The pouches, the hydration carrier, the holster, the helmet and the eyewear are also their own documents in `assets/source/soldier/kit/`; the dressed document imports each at its socket. The sockets have positions and no bone yet (`set_socket` refuses a bone the document does not have); S3b binds `holster`, `back`, `helmet`, `eyewear` and the pouch sockets. Measured placement: magazine pouches at x -0.080, 0, +0.080 m (the pouch is 0.080 m wide; -0.075 left no gap), y 1.150 m; admin pouch y 1.270 m; IFAK y 1.105 m and radio y 1.115 m (lower than the plate centre: the arm hangs beside the cummerbund above that); dump pouch y 1.070 m under the hydration carrier; holster y 0.790 m, under the coat hem, not 0.08 m under the belt. The boot sole bottom is at y -0.045 m: S3 puts the dressed root there.
 
 ## Layer order and clearances
 
@@ -184,13 +188,17 @@ Inside to outside. A clearance is the smallest gap along the inner layer's norma
 | Trousers | Leg and hip skin | 6 mm | 8 to 11 mm | Wider at the knee (pad pocket) and the cargo pockets. |
 | Boots | Trouser bottom (bloused into the boot top) | 4 mm | 6 mm | The trouser bottom goes inside the boot. Boot inside ≥ 10 mm from the ankle skin. |
 | Knee pads | Trousers | 3 mm | 5 mm | |
-| Coat | Trousers (at the waist overlap) and torso skin | 6 mm over trousers; 12 mm over skin | 15 to 18 mm | The coat is worn outside the trousers. |
+| Coat | Trousers (at the waist overlap) and torso skin | 6 mm over trousers; 12 mm over skin | 15 to 18 mm | The coat is worn outside the trousers; its hem is tucked under the belt (S2 round 5: a hem 8 cm under the belt flared out under the carrier). |
 | Coat cuff | Glove cuff | 4 mm | 6 mm | The sleeve goes over the glove cuff. |
 | Belt | Coat | 2 mm | 3 mm | Worn over the coat. |
-| Armour (inner face) | Coat | 8 mm | 10 to 12 mm | The armour shell is 25 to 30 mm thick. |
-| Pouches | Armour outer face | 1.5 mm | 2 mm | Rigid on the armour socket. |
+| Armour (inner face) | Coat | 8 mm | 10 to 12 mm | The carrier shell is 12 mm thick; with the plate pockets it is 24 mm at the front and back. At the sides (the cummerbund) it wraps the ribs: `contact.py` row `armour` (inner face 8 to 12 mm over the coat). A 25 mm shell read as wings in the side view. |
+| Pouches | Armour outer face | 1.5 mm | 2 mm | Soft goods: each back face follows the carrier, steps and edges included (a loop is added where it crosses a step), 1.5 to 2 mm over it. `contact.py`: 90 % of the back within 2 mm. |
 | Hydration carrier | Armour back | 2 mm | 3 mm | |
-| Eyewear | Face skin and lashes | 6 mm (lens to lashes) | 8 mm | Temple arms 1.5 mm over skin or hair, under the helmet. |
-| Helmet shell (inner) | Scalp or hair | 12 mm | 15 to 19 mm | Pads fill the gap. Chin strap 2 mm over skin. |
+| Eyewear | Face skin and lashes | 6 mm (lens to lashes) | 8 mm | Generic wrap ballistic eyewear: one 2.5 mm shield lens wrapped about 72 degrees round the face, a nose piece with two pads on the nose (inner face about 1 mm off), temple arms 4 mm tall and 2 mm thick, 1 mm over skin or hair, under the helmet. Gate: `tools/character/soldier_s2/eyewear_gate.py`. |
+| Helmet shell (inner) | Scalp or hair | 12 mm | 15 to 19 mm | Pads fill the gap. Chin strap: ACH/IHPS four-point retention, 20 mm webbing 2 mm thick, front and rear straps to a buckle under each ear, a strap along the jaw to a chin cup; inner face 1 to 1.5 mm over skin or hair, over the eyewear arms where they cross. |
+
+## Straps
+
+In the low cage, only straps that change the silhouette are geometry: the belt, the holster's drop strap and leg strap, and the helmet's chin strap. MOLLE webbing rows, pouch straps and belt loops go to the S4 sculpt and the bake (normal map and material), decided 2026-12-09: at the low cage they were 2 to 7 mm off the webbing they wrap, and a strap under the carrier's webbing cannot pass `layer_check`.
 
 `push_inside` and `select_shrink_fatten` crumple thin parts (cuffs, fingers). After any push, run the bare-body gate again (`evaluate {body: body}`), and look at the hands and the cuffs.

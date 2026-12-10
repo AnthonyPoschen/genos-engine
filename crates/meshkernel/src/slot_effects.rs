@@ -173,6 +173,18 @@ impl Mesh {
     /// No checkpoint `base`, the vertices differ from `base` (the topology
     /// changed), or nothing moved.
     pub fn record_slot_shape(&mut self, name: &str, base: &str) -> Result<Recorded, String> {
+        self.record_corrective(name, base, Driver::Slots)
+    }
+
+    /// Record corrective shape `name` with `driver` from a sculpt, as
+    /// [`Self::record_slot_shape`]. For a bone driver the offsets are in the
+    /// rest frame of the driver bone's parent: sculpt the fix in the rest
+    /// pose with the parent's turn taken out.
+    ///
+    /// # Errors
+    /// No checkpoint `base`, the vertices differ from `base` (the topology
+    /// changed), or nothing moved.
+    pub fn record_corrective(&mut self, name: &str, base: &str, driver: Driver) -> Result<Recorded, String> {
         let before = self
             .checkpoints
             .get(base)
@@ -184,7 +196,7 @@ impl Mesh {
         let added = self.model.vertices.keys().filter(|v| !then.contains_key(v)).count();
         let removed = then.keys().filter(|v| !self.model.vertices.contains_key(v)).count();
         if added + removed > 0 {
-            return Err(format!("the vertices changed since {base} ({added} added, {removed} removed); a slot shape moves the same vertices, so sculpt without adding or deleting"));
+            return Err(format!("the vertices changed since {base} ({added} added, {removed} removed); a corrective shape moves the same vertices, so sculpt without adding or deleting"));
         }
         let mut deltas = BTreeMap::new();
         let mut max_offset = 0.0_f64;
@@ -200,7 +212,7 @@ impl Mesh {
             return Err(format!("nothing moved since {base}; sculpt the shape first"));
         }
         let vertices = deltas.len();
-        self.add_corrective_shape(CorrectiveShape { name: name.to_owned(), driver: Driver::Slots, deltas })?;
+        self.add_corrective_shape(CorrectiveShape { name: name.to_owned(), driver, deltas })?;
         for (id, p) in then {
             self.model.vertices.insert(*id, *p);
         }

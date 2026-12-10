@@ -202,3 +202,239 @@ fn a_full_turn_of_the_movement_angle_blends_neighbours_in_step_without_a_jump() 
     let total: f32 = active.iter().map(|(_, w)| w).sum();
     assert!((total - 1.0).abs() < 1e-4 && (0.0..1.0).contains(&phase), "half way to walking speed, idle and the walk share the weight on one phase: {active:?} {phase}");
 }
+
+#[test]
+fn quick_side_steps_of_their_own_length_blend_through_a_full_turn_without_a_jump() {
+    let (mut source, _) = directional_source();
+    // walk_l and walk_r (clips 2 and 6) take 0.55 s, the others 1 s: one normalized phase keeps them in step.
+    for index in [2, 6] {
+        let clip = &mut source.clips[index];
+        clip.duration = 0.55;
+        for channel in &mut clip.channels {
+            channel.times.iter_mut().for_each(|t| *t *= 0.55);
+        }
+    }
+    let mut animator = directional();
+    animator.set("move_angle", -180.0).expect("angle");
+    let mut previous = animator.tick(&source.get(), frame(0)).to_vec();
+    let mut worst = 0.0_f32;
+    let mut phase_step = 0.0_f32;
+    let mut last_phase = animator.locomotion().0;
+    for tick in 1..=720 {
+        animator.set("move_angle", f32::from(u16::try_from(tick).unwrap_or(0)) * 0.75 - 180.0).expect("angle");
+        let pose = animator.tick(&source.get(), frame(tick)).to_vec();
+        worst = worst.max(angle(pose[0], previous[0]));
+        let phase = animator.locomotion().0;
+        phase_step = phase_step.max((phase - last_phase).rem_euclid(1.0));
+        last_phase = phase;
+        previous = pose;
+    }
+    assert!(worst < 2.0, "the pelvis turns at most {worst} degrees in one tick through f, l, b and r and the seam");
+    assert!(phase_step < 1.0 / (60.0 * 0.55) + 1e-3, "the phase never steps more than a 0.55 s clip's tick ({phase_step})");
+}
+
+/// The clips with weight now, by name, in name order.
+fn playing(animator: &Animator, clips: &[String]) -> Vec<(String, f32)> {
+    let (_, active) = animator.locomotion();
+    let mut out: Vec<(String, f32)> = Vec::new();
+    for (clip, weight) in active.iter().filter(|(_, w)| *w > 1e-4) {
+        let name = clips[usize::from(*clip)].clone();
+        match out.iter_mut().find(|(n, _)| *n == name) {
+            Some(entry) => entry.1 += weight,
+            None => out.push((name, *weight)),
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+#[test]
+fn each_direction_blends_at_its_own_speed_and_a_slow_side_step_never_mixes_left_with_right() {
+    let (source, clips) = directional_source();
+    // A side-step is slower than a forward walk: forward 1.4, diagonals 1.2, sideways 0.9, back 1.1.
+    let speeds = [1.4, 1.2, 0.9, 1.1, 1.1, 1.1, 0.9, 1.2];
+    let samples: Vec<String> = ["f", "fl", "l", "bl", "b", "br", "r", "fr"].iter().zip(speeds).enumerate().map(|(i, (d, s))| format!(r#"[{}, {s}, "walk_{d}"]"#, i * 45)).collect();
+    let doc = format!(
+        r#"{{"format":"genos-anim","version":1,"params":[{{"name":"speed","default":1.4}},{{"name":"move_angle"}}],
+           "base":{{"directional":{{"angle":"move_angle","speed":"speed","samples":[[0, 0, "idle"],{}]}}}},"layers":[]}}"#,
+        samples.join(",")
+    );
+    let def = AnimatorDef::parse(&doc, &clips).expect("parse");
+    let mut animator = Animator::bind(def, &names(), &groups(), AnimationSettings::preset(AnimQuality::High)).expect("bind");
+    let mut at = |angle: f32, speed: f32, tick: u32| -> Vec<(String, f32)> {
+        animator.set("move_angle", angle).expect("angle");
+        animator.set("speed", speed).expect("speed");
+        let _ = animator.tick(&source.get(), frame(tick));
+        playing(&animator, &clips)
+    };
+    let close = |got: &[(String, f32)], want: &[(&str, f32)]| got.len() == want.len() && got.iter().zip(want).all(|((n, w), (m, v))| n == m && (w - v).abs() < 1e-3);
+    let side = at(90.0, 0.9, 0);
+    assert!(close(&side, &[("walk_l", 1.0)]), "sideways at the side-step's own speed plays the side-step alone: {side:?}");
+    let between = at(67.5, 1.05, 1);
+    assert!(close(&between, &[("walk_fl", 0.5), ("walk_l", 0.5)]), "half way between the diagonal (1.2) and the side (0.9), at their mean speed, the two share: {between:?}");
+    let forward = at(0.0, 0.7, 2);
+    assert!(close(&forward, &[("idle", 0.5), ("walk_f", 0.5)]), "forward at half the forward walk's speed is half idle: {forward:?}");
+    let slow_side = at(-90.0, 0.45, 3);
+    assert!(close(&slow_side, &[("idle", 0.5), ("walk_r", 0.5)]), "right at half the side-step's speed is half idle: {slow_side:?}");
+}
+
+/// The directional source plus a crouch set (`crouch_*`, each 20 degrees past
+/// its walk), a crouch idle, an aim idle and two one-second turns.
+fn stance_source() -> (Source, Vec<String>) {
+    let (mut source, mut names) = directional_source();
+    for (i, dir) in ["f", "fl", "l", "bl", "b", "br", "r", "fr"].iter().enumerate() {
+        let base = f32::from(u8::try_from(i).unwrap_or(0)) * 45.0 + 20.0;
+        let mut clip = cycle(&format!("crouch_{dir}"), base);
+        clip.duration = 1.2;
+        for channel in &mut clip.channels {
+            channel.times.iter_mut().for_each(|t| *t *= 1.2);
+        }
+        source.clips.push(clip);
+        names.push(format!("crouch_{dir}"));
+    }
+    for (name, from, to) in [("crouch_idle", -20.0, -20.0), ("aim_idle", -40.0, -40.0), ("turn_l", 0.0, 60.0), ("turn_r", 0.0, -60.0)] {
+        let mut clip = swing(name, from, to);
+        // A turn holds still for its first quarter second, as a real one starts slowly.
+        for channel in &mut clip.channels {
+            channel.times = vec![0.0, 0.25, 1.0];
+            let first: Vec<f32> = channel.values[..4].to_vec();
+            channel.values.splice(4..4, first);
+        }
+        source.clips.push(clip);
+        names.push(name.to_owned());
+    }
+    (source, names)
+}
+
+fn stance_animator(clips: &[String]) -> Animator {
+    let walk: Vec<String> = ["f", "fl", "l", "bl", "b", "br", "r", "fr"].iter().enumerate().map(|(i, d)| format!(r#"[{}, 1.4, "walk_{d}"]"#, i * 45)).collect();
+    let crouch: Vec<String> = ["f", "fl", "l", "bl", "b", "br", "r", "fr"].iter().enumerate().map(|(i, d)| format!(r#"[{}, 1.0, "crouch_{d}"]"#, i * 45)).collect();
+    let doc = format!(
+        r#"{{"format":"genos-anim","version":1,"params":[{{"name":"speed","default":1.0}},{{"name":"move_angle"}},{{"name":"crouch"}},{{"name":"aiming"}},{{"name":"turn","min":-180,"max":180}}],
+           "base":{{"directional":{{"angle":"move_angle","speed":"speed","samples":[[0, 0, "idle"],{}],
+             "stances":[{{"name":"aim","weight":"aiming","blend_in":0.2,"blend_out":0.2,"samples":[[0, 0, "aim_idle"]]}},
+                        {{"name":"crouch","weight":"crouch","blend_in":0.25,"blend_out":0.25,"samples":[[0, 0, "crouch_idle"],{}]}}]}}}},
+           "turn":{{"angle":"turn","speed":"speed","threshold":70,"still":0.2,"left":"turn_l","right":"turn_r","yaw":90,"blend_in":0.1}},
+           "layers":[]}}"#,
+        walk.join(","),
+        crouch.join(",")
+    );
+    let def = AnimatorDef::parse(&doc, clips).expect("parse");
+    Animator::bind(def, &names(), &groups(), AnimationSettings::preset(AnimQuality::High)).expect("bind")
+}
+
+#[test]
+fn a_crouch_set_blends_over_the_walk_by_its_weight_on_one_phase_without_a_jump() {
+    let (source, clips) = stance_source();
+    let mut animator = stance_animator(&clips);
+    let mut previous = animator.tick(&source.get(), frame(0)).to_vec();
+    animator.set("crouch", 1.0).expect("crouch");
+    let mut worst = 0.0_f32;
+    let mut half = Vec::new();
+    for tick in 1..=60 {
+        let pose = animator.tick(&source.get(), frame(tick)).to_vec();
+        worst = worst.max(angle(pose[0], previous[0]));
+        previous = pose;
+        if tick == 8 {
+            half = playing(&animator, &clips);
+        }
+    }
+    let crouched = playing(&animator, &clips);
+    assert!(worst < 2.0, "the pelvis turns at most {worst} degrees a tick while the crouch blends in");
+    assert!(crouched.len() == 1 && crouched[0].0 == "crouch_f" && (crouched[0].1 - 1.0).abs() < 1e-4, "after the blend-in only the crouch walk plays: {crouched:?}");
+    let crouch = half.iter().find(|(n, _)| n == "crouch_f").map_or(0.0, |w| w.1);
+    let total: f32 = half.iter().map(|w| w.1).sum();
+    assert!((crouch - 8.0 / 15.0).abs() < 1e-3 && (total - 1.0).abs() < 1e-3, "8 ticks into a 0.25 s blend the crouch has 8/15 of the weight, the walk set the rest: {half:?}");
+}
+
+#[test]
+fn an_aim_stance_with_only_a_still_sample_changes_the_stand_and_walks_with_the_base() {
+    let (source, clips) = stance_source();
+    let mut animator = stance_animator(&clips);
+    animator.set("aiming", 1.0).expect("aiming");
+    animator.set("speed", 0.0).expect("speed");
+    for tick in 0..30 {
+        let _ = animator.tick(&source.get(), frame(tick));
+    }
+    assert_eq!(playing(&animator, &clips), vec![("aim_idle".to_owned(), 1.0)], "standing and aiming plays the aim stance");
+    animator.set("speed", 1.4).expect("speed");
+    let _ = animator.tick(&source.get(), frame(30));
+    assert_eq!(playing(&animator, &clips), vec![("walk_f".to_owned(), 1.0)], "walking and aiming plays the base walk");
+}
+
+#[test]
+fn the_phase_moves_so_the_blended_stride_matches_the_speed() {
+    let (mut source, clips) = directional_source();
+    // walk_l takes 0.55 s at 0.8 m/s, walk_f 1 s at 1.4 m/s.
+    let clip = &mut source.clips[2];
+    clip.duration = 0.55;
+    for channel in &mut clip.channels {
+        channel.times.iter_mut().for_each(|t| *t *= 0.55);
+    }
+    let samples: Vec<String> = ["f", "fl", "l", "bl", "b", "br", "r", "fr"].iter().zip([1.4, 1.1, 0.8, 1.1, 1.4, 1.1, 0.8, 1.1]).enumerate().map(|(i, (d, s))| format!(r#"[{}, {s}, "walk_{d}"]"#, i * 45)).collect();
+    let doc = format!(
+        r#"{{"format":"genos-anim","version":1,"params":[{{"name":"speed"}},{{"name":"move_angle","min":-180,"max":180}}],
+           "base":{{"directional":{{"angle":"move_angle","speed":"speed","samples":[[0, 0, "idle"],{}]}}}},"layers":[]}}"#,
+        samples.join(",")
+    );
+    let def = AnimatorDef::parse(&doc, &clips).expect("parse");
+    let mut animator = Animator::bind(def, &names(), &groups(), AnimationSettings::preset(AnimQuality::High)).expect("bind");
+    let mut rate = |angle: f32, speed: f32, tick: u32| -> f32 {
+        animator.set("move_angle", angle).expect("angle");
+        animator.set("speed", speed).expect("speed");
+        let before = animator.locomotion().0;
+        let _ = animator.tick(&source.get(), frame(tick));
+        (animator.locomotion().0 - before).rem_euclid(1.0) * 60.0
+    };
+    let forward_half = rate(0.0, 0.7, 0);
+    assert!((forward_half - 1.0).abs() < 1e-3, "half idle, half walk at 0.7 m/s: the walk's 1.4 m stride at half weight is 0.7 m, one cycle a second ({forward_half})");
+    let between = rate(67.5, 0.95, 1);
+    // Half each: the diagonal's 1.1 m stride and the side-step's 0.44 m. Slerped joint turns keep a swing's size, so the lengths add.
+    let want = 0.95 / (0.5 * 1.1 + 0.5 * 0.44);
+    assert!((between - want).abs() < 1e-3, "between the diagonal and the side-step the cycles per second are the speed over the blended stride: {between} against {want}");
+    let still = rate(0.0, 0.0, 2);
+    assert!(still.abs() < 1e-6, "standing, the phase holds: the stand plays on its own clock ({still})");
+}
+
+#[test]
+fn a_turn_in_place_plays_once_past_the_threshold_and_gives_the_host_its_yaw() {
+    let (source, clips) = stance_source();
+    let mut animator = stance_animator(&clips);
+    animator.set("speed", 0.0).expect("speed");
+    animator.set("turn", 60.0).expect("turn");
+    for tick in 0..10 {
+        let _ = animator.tick(&source.get(), frame(tick));
+    }
+    assert!(animator.turning().is_none(), "a 60 degree error is under the 70 degree threshold");
+    animator.set("turn", 80.0).expect("turn");
+    let mut previous = animator.tick(&source.get(), frame(10)).to_vec();
+    assert!(animator.turning().is_some_and(|(c, _)| clips[usize::from(c)] == "turn_l"), "an 80 degree error to the left starts the left turn");
+    let mut worst = 0.0_f32;
+    let mut yaw = 0.0;
+    let mut ended = None;
+    for tick in 11..=80 {
+        let pose = animator.tick(&source.get(), frame(tick)).to_vec();
+        let taken = animator.take_turn();
+        if taken != 0.0 {
+            yaw += taken;
+            ended = Some(tick);
+            animator.set("turn", 80.0 - taken).expect("the host lowers the error");
+        }
+        if ended != Some(tick) {
+            worst = worst.max(angle(pose[0], previous[0]));
+        }
+        previous = pose;
+    }
+    assert!((yaw - 90.0).abs() < 1e-4, "the turn gives the host 90 degrees once: {yaw}");
+    assert!(ended.is_some_and(|t| (69..=71).contains(&t)), "the one-second clip ends about 60 ticks after it starts: {ended:?}");
+    assert!(worst < 2.0, "the pelvis turns at most {worst} degrees a tick as the turn blends in and plays");
+    assert!(animator.turning().is_none(), "a -10 degree error starts no turn");
+    animator.set("turn", -100.0).expect("turn");
+    let _ = animator.tick(&source.get(), frame(81));
+    assert!(animator.turning().is_some_and(|(c, _)| clips[usize::from(c)] == "turn_r"), "a 100 degree error to the right starts the right turn");
+    animator.set("speed", 1.0).expect("speed");
+    for tick in 82..100 {
+        let _ = animator.tick(&source.get(), frame(tick));
+    }
+    assert!(animator.turning().is_none() && animator.take_turn() == 0.0, "moving stops a turn, and it gives no yaw");
+}

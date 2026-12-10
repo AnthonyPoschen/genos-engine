@@ -1581,9 +1581,29 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 &[
                     "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
                     "normals", "radius", "light", "shading", "curvature_range", "light_dir",
-                    "wire", "groups", "clip", "time", "part", "hide_slots", "hard_edges",
+                    "wire", "groups", "clip", "time", "part", "hide_slots", "worn", "hard_edges", "bones",
                 ],
             )?;
+            // The bones to draw, posed by the clip when one is given.
+            let shown: Option<Vec<&str>> = match command.get("bones") {
+                None | Some(Value::Bool(false)) => None,
+                Some(Value::Bool(true)) => Some(mesh.model.bones.iter().map(|b| b.name.as_str()).collect()),
+                Some(Value::Array(list)) => Some(list.iter().map(|v| v.as_str().ok_or("bones is true or a list of bone names")).collect::<Result<_, _>>()?),
+                Some(_) => return Err("bones is true or a list of bone names".into()),
+            };
+            let drawn_bones: Vec<(String, crate::vec3::V3, Option<crate::vec3::V3>)> = match shown {
+                None => Vec::new(),
+                Some(names) => {
+                    if let Some(missing) = names.iter().find(|n| !mesh.model.bones.iter().any(|b| b.name == **n)) {
+                        return Err(format!("bones names {missing}, which is not a bone"));
+                    }
+                    let all: Vec<(String, crate::vec3::V3, Option<crate::vec3::V3>)> = match command.get("clip").and_then(Value::as_str) {
+                        Some(clip) => mesh.sample_clip(clip, number(command, "time", 0.0)?, true)?.bones.into_iter().map(|(n, b)| (n, b.position, b.tail)).collect(),
+                        None => mesh.model.bones.iter().map(|b| (b.name.clone(), b.position, b.tail)).collect(),
+                    };
+                    all.into_iter().filter(|(n, _, _)| names.contains(&n.as_str())).collect()
+                }
+            };
             let view = view_copy(mesh, command)?;
             let mesh: &Mesh = view.as_ref().unwrap_or(mesh);
             let yaw = number(command, "yaw", 0.0)?;
@@ -1664,6 +1684,10 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 let shaded = rendered.shaded.clone();
                 mesh.draw_wire(&camera, pixels, &shaded, &mut rendered.rgb);
             }
+            if !drawn_bones.is_empty() {
+                let shaded = rendered.shaded.clone();
+                Mesh::draw_bones(&camera, pixels, &shaded, &drawn_bones, &mut rendered.rgb);
+            }
             let mut legend: Vec<Value> = Vec::new();
             if let Some(shown) = command.get("groups") {
                 let names: Vec<String> = match shown {
@@ -1695,6 +1719,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("covered", size(covered)),
                 ("backfacing", size(shaded.backfacing)),
                 ("curvature_range", rendered.range.map_or(Value::Null, float)),
+                ("bones", size(drawn_bones.len())),
             ]);
             if !legend.is_empty() {
                 if let Value::Object(pairs) = &mut reply {
@@ -1820,7 +1845,12 @@ fn view_copy(mesh: &Mesh, command: &Value) -> Result<Option<Mesh>, String> {
     let posed = posed_copy(mesh, command)?;
     let has_part = command.get("part").is_some();
     let has_hide = command.get("hide_slots").is_some();
-    if !has_part && !has_hide {
+    let worn = match command.get("worn") {
+        None | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err("worn is true or false".into()),
+    };
+    if !has_part && !has_hide && !worn {
         return Ok(posed);
     }
     let mut copy = posed.unwrap_or_else(|| mesh.clone());
@@ -1856,6 +1886,14 @@ fn view_copy(mesh: &Mesh, command: &Value) -> Result<Option<Mesh>, String> {
             }
         }
     }
+    // Worn: the faces the equipped options hide are not drawn; a slot in
+    // hide_slots equips nothing, so its hides do not apply.
+    let mut unworn: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    if let Some(Value::Array(items)) = command.get("hide_slots") {
+        unworn.extend(items.iter().filter_map(Value::as_str).map(|s| (s.to_owned(), "none".to_owned())));
+    }
+    let covered = if worn { copy.hidden_faces(&unworn) } else { std::collections::BTreeSet::new() };
+    copy.model.faces.retain(|id, _| !covered.contains(id));
     copy.model.faces.retain(|_, corners| {
         let in_keep = keep
             .as_ref()
