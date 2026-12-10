@@ -7,8 +7,15 @@ to workspace crates, the maps are widened to the reverse dependency closure
 closure picks the jobs to run.
 
 Fail safe. Anything this script does not recognise, any workflow, CI script,
-Cargo.lock, manifest-root, toolchain or asset change, any push, and any error
-while computing the answer runs EVERYTHING. A skip is only reported when
+Cargo.lock, manifest-root or toolchain change, any push, and any error while
+computing the answer runs EVERYTHING.
+
+Art under assets/ is Git LFS. CI checks out without LFS, so a job only ever
+sees the pointer text, never the bytes. An LFS file that no crate names in
+source is lint-only: the always-run lint job checks it with `genos-assets
+check`. A non-LFS file under assets/ (a recipe, a clip set, a skeleton) is
+text that a test can read, so it maps like any other path: to the crates that
+name it, else everything. A skip is only reported when
 every changed path was positively mapped to "unaffected".
 
 Output (stdout as `key=value`, or `$GITHUB_OUTPUT` with --github-output):
@@ -20,6 +27,7 @@ Output (stdout as `key=value`, or `$GITHUB_OUTPUT` with --github-output):
   gpu_integrity   true/false
   noise_gate      true/false
   gate_knockout   true/false
+  window          true/false (the window-* workflows: genos-window, genos-input)
 """
 
 from __future__ import annotations
@@ -39,20 +47,26 @@ JOB_ROOTS = {
     "gpu_integrity": {"genos-render", "genos-stress"},
     "noise_gate": {"genos-stress"},
     "gate_knockout": {"genos-render", "genos-stress"},
+    "window": {"genos-window", "genos-input"},
 }
 
 # Anything here changes how every job builds or what a gate means.
 FULL_EXACT = {
     "Cargo.toml", "Cargo.lock", "clippy.toml", "deny.toml", "Makefile",
     "rust-toolchain", "rust-toolchain.toml", "scripts/vk-validation-gate.py",
+    ".gitattributes",  # it decides which assets are LFS
 }
-FULL_PREFIXES = (".github/", ".cargo/", ".config/", "scripts/ci-", "assets/")
+FULL_PREFIXES = (".github/", ".cargo/", ".config/", "scripts/ci-")
+ASSETS = "assets/"
+# The asset registry is read by `genos-assets check` in lint; tests write
+# their own registries.
+ASSET_LINT_FILES = {"asset-registry.jsonl"}
 
 # Prose and editor config. No crate or job reads these unless a crate names the
 # file in source (that is checked first, see `references`).
-INERT_PREFIXES = ("docs/", ".cursor/", "skills/", ".claude-plugin/")
+INERT_PREFIXES = ("docs/", ".cursor/", "skills/", ".claude-plugin/", "genos-debug/")
 INERT_SUFFIXES = (".md",)
-INERT_FILES = {"LICENSE", ".gitignore", ".gitattributes", ".mcp.json"}
+INERT_FILES = {"LICENSE", ".gitignore", ".mcp.json"}
 
 # Checked by the always-run lint job's own self-tests and scans, not by cargo.
 LINT_ONLY_PREFIXES = (
@@ -176,7 +190,22 @@ def referenced_by(path: str, refs: dict[str, set[str]]) -> set[str]:
     return out
 
 
-def classify(changed: list[str], graph: Graph, refs: dict[str, set[str]], event: str = "pull_request") -> dict:
+def lfs_paths(paths: list[str], root: Path) -> set[str]:
+    """The paths whose `filter` attribute is `lfs`, as git itself decides."""
+    if not paths:
+        return set()
+    run = subprocess.run(
+        ["git", "check-attr", "-z", "--stdin", "filter"],
+        cwd=root, input="\0".join(paths) + "\0", text=True, capture_output=True, check=True,
+    )
+    fields = run.stdout.split("\0")
+    return {fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] == "lfs"}
+
+
+def classify(
+    changed: list[str], graph: Graph, refs: dict[str, set[str]], event: str = "pull_request",
+    lfs: set[str] | frozenset[str] = frozenset(),
+) -> dict:
     everything = sorted(graph.dirs)
 
     def full(reason: str) -> dict:
@@ -195,7 +224,7 @@ def classify(changed: list[str], graph: Graph, refs: dict[str, set[str]], event:
     clippy_all = False
     for path in paths:
         if path in FULL_EXACT or path.startswith(FULL_PREFIXES):
-            return full(f"{path}: workflow, CI script, lockfile, toolchain or asset change")
+            return full(f"{path}: workflow, CI script, lockfile or toolchain change")
         named = referenced_by(path, refs) | graph.foreign.get(path, set())
         owner = graph.owner(path)
         seeds |= named
@@ -205,6 +234,8 @@ def classify(changed: list[str], graph: Graph, refs: dict[str, set[str]], event:
             if owner:
                 seeds.add(owner)
         elif path in INERT_FILES or path.endswith(INERT_SUFFIXES) or path.startswith(INERT_PREFIXES):
+            pass
+        elif (path.startswith(ASSETS) and path in lfs) or path in ASSET_LINT_FILES:
             pass
         elif path.startswith(CLIPPY_FULL_PREFIXES):
             pass
@@ -280,7 +311,9 @@ def main() -> int:
             lines = []
         meta = cargo_metadata(root)
         graph = Graph(meta["workspace_root"], meta["packages"])
-        result = classify(lines, graph, references(graph, root), args.event)
+        paths = [p.strip() for p in lines if p.strip()]
+        lfs = lfs_paths([p for p in paths if p.startswith(ASSETS)], root) if paths else set()
+        result = classify(lines, graph, references(graph, root), args.event, lfs)
         out = render(result)
     except Exception as err:  # noqa: BLE001 - any failure must widen, never skip
         print(f"ci-affected: {err}; running everything", file=sys.stderr)

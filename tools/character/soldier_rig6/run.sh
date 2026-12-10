@@ -1,7 +1,7 @@
 #!/bin/sh
 # Soldier rig round 6: the crotch and seat weight fields on the dressed
 # soldier. --seat adds the trouser seat's flexion corrective (not in the
-# asset: it lowered the worst seat change 43 -> 31 mm but added 12 tear
+# asset: it added 12 tear
 # patches and 4 exposed faces at the gate's worst pose).
 #
 # Usage (from the repository root, after

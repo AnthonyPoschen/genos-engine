@@ -7,10 +7,11 @@ weight field cannot spread that: the outside of the bend is longer by about
 the hip's radius times the angle. Trousers slide up over the seat instead.
 This shape, driven by the thigh's flexion (about -x, full at TRIGGER),
 moves the lower seat rows (the thigh-weighted ones under the buttock) up
-towards the waist by LIFT (12 mm; 20 mm with a 5 cm radius
-lowered the worst change from 56 to 31 mm but bared 36 more hidden faces in
-the crouch), with a smooth falloff of RADIUS round them, so
-the stretch spreads over the rows above. The right side is mirrored.
+towards the waist by LIFT (12 mm; 20 mm bared 36 more hidden faces in the
+crouch), with a smooth falloff of RADIUS round them, so the stretch spreads
+over the rows above. The right side is mirrored. Not in the asset: at 12 mm
+the gate's worst pose got 12 more tear patches and 4 more exposed faces
+(`run.sh --seat` adds it).
 
 Usage (from the repository root, on a document saved as JSON by mesh_do):
   python3 -I tools/character/soldier_rig6/seat_spec.py DOC.json OUT_SPEC.json [--lift 0.012] [--radius 0.07]
