@@ -17,6 +17,7 @@ const HELP: &str = "genos-weapons: the weapons debug binary (headless)
 USAGE:
   genos-weapons --weapon FILE [--mesh FILE] [--gates] [--calibrate] [--dump]
                 [--events LIST] [--start STATE] [--out DIR] [--root DIR]
+                [--hand KIND --clips FILE]
 
 ARGUMENTS:
   --weapon FILE   the .weapon document (mechanism data)
@@ -32,6 +33,13 @@ ARGUMENTS:
   --end SECONDS   the dump's length; default: 0.3 s after the last event
   --out DIR       output folder; default ./genos-debug/weapons
   --root DIR      where asset paths start; default the current folder
+  --hand KIND     play a hand action on the mechanism alone (no character): rack, release,
+                  mag_tactical or mag_empty, or reload (the one the --start state asks for);
+                  prints the clip's markers, the events at them and a travel gate, and
+                  writes per tick (60 Hz) the reach, every role value and the state to
+                  OUT/<name>_hand_<KIND>.jsonl
+  --clips FILE    the clip set that holds the weapon's human clips (`action` objects),
+                  for --hand (the soldier's: assets/anims/humanoid_combat.clips)
 ";
 
 struct Options {
@@ -45,6 +53,8 @@ struct Options {
     end: Option<f64>,
     out: PathBuf,
     root: PathBuf,
+    hand: Option<String>,
+    clips: Option<PathBuf>,
 }
 
 fn options() -> Result<Option<Options>, String> {
@@ -60,6 +70,8 @@ fn options() -> Result<Option<Options>, String> {
         end: None,
         out: PathBuf::from("genos-debug/weapons"),
         root: PathBuf::from("."),
+        hand: None,
+        clips: None,
     };
     let value = |name: &str, args: &mut std::iter::Skip<std::env::Args>| args.next().ok_or(format!("{name} needs a value"));
     while let Some(a) = args.next() {
@@ -78,6 +90,8 @@ fn options() -> Result<Option<Options>, String> {
             "--end" => o.end = Some(value("--end", &mut args)?.parse().map_err(|_| "--end is seconds")?),
             "--out" => o.out = PathBuf::from(value("--out", &mut args)?),
             "--root" => o.root = PathBuf::from(value("--root", &mut args)?),
+            "--hand" => o.hand = Some(value("--hand", &mut args)?),
+            "--clips" => o.clips = Some(PathBuf::from(value("--clips", &mut args)?)),
             other => return Err(format!("unknown argument {other}; see --help")),
         }
     }
@@ -153,6 +167,7 @@ fn event_name(e: Event) -> String {
         Event::Rack => "rack".into(),
         Event::BoltCatchRelease => "bolt_catch".into(),
         Event::Selector(i) => format!("selector:{i}"),
+        Event::Hand(k, then_rack) => format!("hand:{}{}", k.name(), if then_rack { "+rack" } else { "" }),
     }
 }
 
@@ -166,6 +181,7 @@ fn state_json(mech: &Mechanism, s: &WeaponState) -> Value {
         ("action_start", s.current.map_or(Value::Null, |c| int(i64::from(c.start)))),
         ("port_open", flag(s.port_open)),
         ("reload", string(s.reload_kind())),
+        ("hand", s.hand.map_or(Value::Null, |h| object([("kind", string(h.kind.name())), ("start", int(i64::from(h.start))), ("had_mag", flag(h.had_mag)), ("then_rack", flag(h.then_rack))]))),
         ("hash", string(format!("{:016x}", net::hash(s)))),
     ])
 }
@@ -297,6 +313,75 @@ fn calibrate(mech: &Mechanism, doc: &MeshDoc) -> bool {
     ok
 }
 
+/// Play the hand actions of `kind` (or the reload the state asks for) on the
+/// mechanism alone, as a server steps them: the hand action goes into the
+/// replicated state (`Event::Hand`) and its events come at the clip's
+/// markers (`hands::advance`). Print the events and a travel gate, write
+/// the ticks (with the replicated bytes' hash).
+fn hand(mech: &Mechanism, opts: &Options, kind: &str) -> Result<(PathBuf, bool), String> {
+    use genos_weapons::hands::{self, HandClip, HandKind, HandSet};
+    let path = opts.clips.as_ref().ok_or("--hand needs --clips FILE")?;
+    let doc = genos_json::parse(&read(path)?)?;
+    let mut clips = std::collections::BTreeMap::new();
+    for c in doc.get("clips").and_then(genos_json::Value::as_array).map_or(&[][..], |l| l) {
+        let (Some(name), Some(action)) = (c.get("name").and_then(genos_json::Value::as_str), c.get("action")) else { continue };
+        clips.insert(name.to_owned(), HandClip::from_json(name, c.get("duration").and_then(genos_json::Value::as_f64).unwrap_or(0.0), action)?);
+    }
+    let set = HandSet::resolve(&mech.hands, &clips);
+    let mut state = start_state(mech, &opts.start)?;
+    let plan = if kind == "reload" { hands::reload_plan(&state) } else { vec![HandKind::parse(kind)?] };
+    let first = *plan.first().ok_or("nothing to reload")?;
+    for k in &plan {
+        let name = mech.hands.clip(*k).ok_or_else(|| format!("{} names no clip for {}", mech.name, k.name()))?;
+        let clip = set.get(*k).ok_or_else(|| format!("{}: no clip {name} with an action object", path.display()))?;
+        println!("{} ({name}, {:.2} s): markers {:?}", k.name(), clip.duration, clip.markers);
+    }
+    let out = state.apply(mech, Event::Hand(first, plan.len() > 1), 0);
+    println!("  tick 0 hand {} -> {}", first.name(), outcome_name(out));
+    let mut lines = Vec::new();
+    let mut ok = true;
+    let step = mech.tick_hz / 60;
+    let mut tick = 0_u32;
+    while state.hand.is_some() && tick < mech.tick_hz * 20 {
+        let next = tick + step.max(1);
+        for (t, event, out) in hands::advance(&mut state, mech, &set, tick, next) {
+            println!("  tick {t} ({:.3} s) {event:?} -> {}", f64::from(t) / f64::from(mech.tick_hz), outcome_name(out));
+        }
+        tick = next;
+        let now = f64::from(tick) / f64::from(mech.tick_hz);
+        let values = motion::role_values_timed_unclamped(mech, &state, now, &[], hands::timing_of(&state, &set));
+        for (role, v) in &values {
+            if let Some(rig) = mech.rig(*role) {
+                if *v < rig.travel[0] - 1e-9 || *v > rig.travel[1] + 1e-9 {
+                    ok = false;
+                }
+            }
+        }
+        let (action, reach, carry) = match state.hand.and_then(|h| set.get(h.kind).map(|c| (h, c))) {
+            Some((h, c)) => {
+                let t = now - f64::from(h.start) / f64::from(mech.tick_hz);
+                let reach = c.reaches_at(t).into_iter().map(|(r, w)| genos_json::object([("grip", genos_json::string(r.grip.clone())), ("weight", genos_json::float((w * 1e4).round() / 1e4))])).collect();
+                (genos_json::string(h.kind.name()), reach, c.carries(t))
+            }
+            None => (Value::Null, Vec::new(), false),
+        };
+        lines.push(genos_json::encode(&genos_json::object([
+            ("tick", int(i64::from(tick))),
+            ("action", action),
+            ("reach", genos_json::array(reach)),
+            ("carry", genos_json::bool(carry)),
+            ("roles", Value::Object(values.iter().map(|(r, v)| (r.name().to_owned(), genos_json::float((v * 1e6).round() / 1e6))).collect())),
+            ("state", state_json(mech, &state)),
+        ])));
+    }
+    println!("after: mag {:?}, chamber {}, bolt {:?}", state.mag, chamber_name(state.chamber), state.bolt);
+    println!("{} travel: every part inside its travel through the hand actions", if ok { "PASS" } else { "FAIL" });
+    std::fs::create_dir_all(&opts.out).map_err(|e| e.to_string())?;
+    let file = opts.out.join(format!("{}_hand_{kind}.jsonl", mech.name.replace(' ', "_")));
+    std::fs::write(&file, lines.join("\n") + "\n").map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok((file, ok))
+}
+
 fn run() -> Result<i32, String> {
     let Some(opts) = options()? else { return Ok(0) };
     let mech = Mechanism::parse(&read(&opts.weapon)?).map_err(|e| format!("{}: {e}", opts.weapon.display()))?;
@@ -307,6 +392,13 @@ fn run() -> Result<i32, String> {
         Err(_) => None,
     };
     let mut code = 0;
+    if let Some(kind) = &opts.hand {
+        let (file, ok) = hand(&mech, &opts, kind)?;
+        println!("hand action per tick: {}", file.display());
+        if !ok {
+            code = 1;
+        }
+    }
     if opts.dump {
         let path = dump(&mech, doc.as_ref(), &opts)?;
         println!("pose per tick: {}", path.display());
@@ -319,7 +411,7 @@ fn run() -> Result<i32, String> {
             code = 1;
         }
     }
-    if !opts.dump && !opts.gates && !opts.calibrate {
+    if !opts.dump && !opts.gates && !opts.calibrate && opts.hand.is_none() {
         println!("{}", genos_json::encode(&state_json(&mech, &WeaponState::loaded(&mech))));
     }
     Ok(code)

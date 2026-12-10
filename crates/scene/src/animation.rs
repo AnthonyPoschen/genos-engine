@@ -241,6 +241,17 @@ pub struct AnimState {
     node: Node,
 }
 
+impl AnimState {
+    /// The clip a single-clip state plays; `None` for a blend.
+    #[must_use]
+    pub fn clip(&self) -> Option<u16> {
+        match self.node {
+            Node::Clip(c) => Some(c),
+            Node::Blend1D { .. } | Node::Blend2D { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Transition {
     from: u16,

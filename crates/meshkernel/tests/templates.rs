@@ -101,7 +101,8 @@ fn assert_clean_quad_mesh(
     if !ear_zone.is_empty() {
         // 160 degrees: the collar of skin round the top of the ear root bends
         // 155 to 158 degrees between two faces at cage density (154.6 on the
-        // 2026-12-09 ear); a crumpled rim goes past 170. NOT FIXED: S4 sculpt.
+        // 2026-12-09 ear); a crumpled rim goes past 170. The attachment loop
+        // crossing loop B1 at the helix root folded 8 faces to 174.4 (#567).
         let ear = mesh.junk_report(&ear_zone, 5.0, 160.0, 12, false)?;
         assert_eq!(ear.degenerate, 0, "ear degenerate: {}", ear.degenerate);
         assert_eq!(ear.folds, 0, "ear folds past 160 deg: {} (worst: {:?})", ear.folds, ear.worst);

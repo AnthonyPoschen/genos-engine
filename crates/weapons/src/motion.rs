@@ -108,14 +108,39 @@ pub fn cycle_share(mech: &Mechanism, u: f64, end: f64) -> f64 {
     }
 }
 
-/// The share a hand pulls the charging handle or slide through a rack.
-fn pull_share(u: f64) -> f64 {
-    if u < 0.55 {
-        smooth(u / 0.55)
-    } else if u < 0.65 {
+/// When a hand moves the pulled part through a rack, in seconds from the
+/// action's start: the part reaches full travel at `pull`, the hand holds it
+/// there and lets go at `release`, and the spring runs it home. A human
+/// clip's markers give these (`crate::hands`); without a clip the
+/// mechanism's `durations.rack` sets them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HandTiming {
+    pub pull: f64,
+    pub release: f64,
+}
+
+impl HandTiming {
+    /// The timing of a rack with no human clip: full at 55 % of
+    /// `durations.rack`, let go at 65 %.
+    #[must_use]
+    pub fn default_for(mech: &Mechanism) -> HandTiming {
+        HandTiming { pull: 0.55 * mech.durations.rack, release: 0.65 * mech.durations.rack }
+    }
+}
+
+/// Seconds the spring takes to run the pulled part home after the hand lets go.
+fn spring_seconds(mech: &Mechanism) -> f64 {
+    0.12 * mech.durations.rack
+}
+
+/// The share a hand pulls the charging handle or slide, `t` seconds into a rack.
+fn pull_share(mech: &Mechanism, timing: HandTiming, t: f64) -> f64 {
+    if t < timing.pull {
+        smooth(t / timing.pull.max(1e-6))
+    } else if t < timing.release {
         1.0
     } else {
-        let x = clamp01((u - 0.65) / 0.12);
+        let x = clamp01((t - timing.release) / spring_seconds(mech));
         1.0 - x * x
     }
 }
@@ -124,14 +149,27 @@ fn pull_share(u: f64) -> f64 {
 /// own value (a slider), before followers take theirs.
 #[must_use]
 pub fn role_values(mech: &Mechanism, state: &WeaponState, now: f64, overrides: &[(Role, f64)]) -> Vec<(Role, f64)> {
-    values(mech, state, now, overrides, true)
+    values(mech, state, now, overrides, true, None)
+}
+
+/// As [`role_values`], with a rack timed by a human clip's markers: the
+/// hand holds the pulled part at full travel until `timing.release`.
+#[must_use]
+pub fn role_values_timed(mech: &Mechanism, state: &WeaponState, now: f64, overrides: &[(Role, f64)], timing: Option<HandTiming>) -> Vec<(Role, f64)> {
+    values(mech, state, now, overrides, true, timing)
 }
 
 /// As [`role_values`], without holding each value inside its travel: the
 /// travel gate reads these.
 #[must_use]
 pub fn role_values_unclamped(mech: &Mechanism, state: &WeaponState, now: f64, overrides: &[(Role, f64)]) -> Vec<(Role, f64)> {
-    values(mech, state, now, overrides, false)
+    values(mech, state, now, overrides, false, None)
+}
+
+/// As [`role_values_timed`], without holding each value inside its travel.
+#[must_use]
+pub fn role_values_timed_unclamped(mech: &Mechanism, state: &WeaponState, now: f64, overrides: &[(Role, f64)], timing: Option<HandTiming>) -> Vec<(Role, f64)> {
+    values(mech, state, now, overrides, false, timing)
 }
 
 fn hold_in(rig: &RoleRig, value: f64, clamp: bool) -> f64 {
@@ -142,17 +180,23 @@ fn hold_in(rig: &RoleRig, value: f64, clamp: bool) -> f64 {
     }
 }
 
-fn values(mech: &Mechanism, state: &WeaponState, now: f64, overrides: &[(Role, f64)], clamp: bool) -> Vec<(Role, f64)> {
+fn values(mech: &Mechanism, state: &WeaponState, now: f64, overrides: &[(Role, f64)], clamp: bool, timing: Option<HandTiming>) -> Vec<(Role, f64)> {
     let locked = state.bolt == Bolt::LockedBack;
     let cyc = mech.rig(mech.cycles);
     let lock_share = cyc.map_or(0.0, |r| {
         let span = full(r) - r.rest;
         if span.abs() > 1e-12 { (mech.lock_value - r.rest) / span } else { 0.0 }
     });
+    let rack = timing.unwrap_or_else(|| HandTiming::default_for(mech));
     let action = state.current.and_then(|c| {
-        let seconds = c.action.seconds(mech);
-        let u = (now - f64::from(c.start) / f64::from(mech.tick_hz)) / seconds;
-        (0.0..1.0).contains(&u).then_some((c, u))
+        let mut seconds = c.action.seconds(mech);
+        if c.action == Action::Rack && timing.is_some() {
+            seconds = rack.release + spring_seconds(mech);
+        }
+        // The state already holds the action: a clock a little before its start tick (a frame between ticks) reads its start.
+        let t = (now - f64::from(c.start) / f64::from(mech.tick_hz)).max(0.0);
+        let u = t / seconds;
+        (0.0..1.0).contains(&u).then_some((c, u, t))
     });
     let mut values: Vec<(Role, f64)> = mech
         .roles
@@ -167,7 +211,8 @@ fn values(mech: &Mechanism, state: &WeaponState, now: f64, overrides: &[(Role, f
                 0.0
             };
             let mut share = steady;
-            if let Some((c, u)) = action {
+            if let Some((c, u, t)) = action {
+                let hand_on = t < rack.release;
                 let hold = if c.from_locked { lock_share } else { 0.0 };
                 let end = if c.to_locked { lock_share } else { 0.0 };
                 share = match c.action {
@@ -180,12 +225,12 @@ fn values(mech: &Mechanism, state: &WeaponState, now: f64, overrides: &[(Role, f
                         if u < 0.08 { u / 0.08 } else if u < back { 1.0 - (u - 0.08) / (back - 0.08) } else { 0.0 }
                     }
                     Action::DryFire if role == Role::Hammer => clamp01(u / 0.3),
-                    Action::Rack if role == mech.pulls && role == mech.cycles => pull_share(u).max(if u < 0.65 { hold } else { end }),
-                    Action::Rack if role == mech.pulls => pull_share(u),
+                    Action::Rack if role == mech.pulls && role == mech.cycles => pull_share(mech, rack, t).max(if hand_on { hold } else { end }),
+                    Action::Rack if role == mech.pulls => pull_share(mech, rack, t),
                     Action::Rack if role == mech.cycles => {
-                        if u < 0.65 { hold } else { end }
+                        if hand_on { hold } else { end }
                     }
-                    Action::Rack if role == Role::BoltCatch => f64::from(u8::from(if u < 0.65 { c.from_locked } else { c.to_locked })),
+                    Action::Rack if role == Role::BoltCatch => f64::from(u8::from(if hand_on { c.from_locked } else { c.to_locked })),
                     Action::MagOut if role == Role::MagRelease => {
                         if u < 0.35 { 1.0 } else { 1.0 - clamp01((u - 0.35) / 0.1) }
                     }

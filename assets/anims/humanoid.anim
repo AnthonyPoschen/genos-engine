@@ -84,6 +84,12 @@
    "default": 0,
    "min": -180,
    "max": 180
+  },
+  {
+   "name": "reach",
+   "default": 0,
+   "min": 0,
+   "max": 1
   }
  ],
  "base": {
@@ -526,6 +532,45 @@
    "anchor": "chest"
   },
   {
+   "name": "action",
+   "mask": "upper_body_chest",
+   "mode": "override",
+   "weight": 1,
+   "one_shot": true,
+   "blend_in": 0.3,
+   "blend_out": 0.3,
+   "ease": "smooth",
+   "anchor": "chest",
+   "graph": {
+    "states": [
+     {
+      "name": "rack_handle",
+      "clip": "rack_handle"
+     },
+     {
+      "name": "rack_slide",
+      "clip": "rack_slide"
+     },
+     {
+      "name": "bolt_catch_press",
+      "clip": "bolt_catch_press"
+     },
+     {
+      "name": "slide_release",
+      "clip": "slide_release"
+     },
+     {
+      "name": "mag_change_tactical",
+      "clip": "mag_change_tactical"
+     },
+     {
+      "name": "mag_change_empty",
+      "clip": "mag_change_empty"
+     }
+    ]
+   }
+  },
+  {
    "name": "fire",
    "mask": "upper_body_chest",
    "mode": "override",
@@ -633,8 +678,21 @@
    "blend_out": 0.3,
    "ease": "smooth",
    "yield_to": [
-    "reload"
+    "reload",
+    "action"
    ]
+  },
+  {
+   "name": "action_hand",
+   "chain": [
+    "upper_arm_l",
+    "forearm_l",
+    "hand_l"
+   ],
+   "target": "action_grip",
+   "weight": "reach",
+   "blend_in": 0,
+   "blend_out": 0
   }
  ],
  "feet": {

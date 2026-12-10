@@ -240,10 +240,14 @@ def weapon_frame(sk, w, weapon):
     return r, at
 
 
-def solve_arm(sk, pose, side, wrist, r_hand, pole):
+def solve_arm(sk, pose, side, wrist, r_hand, pole, twists=None):
     """Key the arm so its wrist lands on `wrist` with the hand's world turn
     `r_hand`: the elbow toward `pole` (a direction) from the shoulder-wrist
     line, the elbow a hinge, the forearm's roll taking the hand's twist.
+    `twists` (a dict, optional) keeps each side's last twist: the twist is
+    taken on the turn nearest it, so a hand that rolls past 180 degrees from
+    the forearm does not flip the forearm, and the roll eases into its
+    110 degree limit past 80 (the pistol's overhand rack).
     Returns the wrist miss (m) and the wrist's bend (degrees)."""
     ua, fa, hd, cl = f"upper_arm_{side}", f"forearm_{side}", f"hand_{side}", f"clavicle_{side}"
     w = pose.world()
@@ -283,6 +287,15 @@ def solve_arm(sk, pose, side, wrist, r_hand, pole):
     tw /= np.linalg.norm(tw)
     twist = Rotation.from_quat(tw).as_rotvec()
     tw_deg = np.degrees(np.linalg.norm(twist) * np.sign(twist @ axis_l))
+    if twists is not None:
+        last = twists.get(side)
+        if last is not None:
+            tw_deg += 360.0 * round((last - tw_deg) / 360.0)
+        twists[side] = tw_deg
+        # The forearm's roll eases into its limit past 80 degrees (no stop in one tick); the hand takes the rest.
+        mag = abs(tw_deg)
+        if mag > 80.0:
+            tw_deg = float(np.sign(tw_deg) * (80.0 + 30.0 * np.tanh((mag - 80.0) / 30.0)))
     tw_deg = float(np.clip(tw_deg, -110.0, 110.0))
     r_fa = r_fa @ Rotation.from_rotvec(np.radians(tw_deg) * axis_l).as_matrix()
     pose.layer[ua] = w[cl][0].T @ r_ua

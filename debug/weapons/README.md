@@ -9,6 +9,13 @@ cargo run --release -p genos-weapons-debug -- --weapon assets/weapons/pistol.wea
 cargo run --release -p genos-weapons-debug -- --weapon assets/weapons/m4_rifle.weapon --dump --start last --events "fire@0.1"
 ```
 
+## Hand actions
+
+`genos-weapons --weapon FILE --hand KIND --clips SET [--start STATE]` plays a hand action on the mechanism alone, timed by the human clip's markers: `rack`, `release`, `mag_tactical`, `mag_empty`, or `reload` (the change the `--start` state asks for). It prints the markers, each event with its outcome, the state after and a travel gate (PASS or FAIL), and writes per tick (60 Hz) the reach windows, the carry, every role value and the state to `OUT/<name>_hand_<KIND>.jsonl`.
+
+    genos-weapons --weapon assets/weapons/m4_rifle.weapon --start empty --hand reload --clips assets/anims/humanoid_combat.clips
+    genos-weapons --weapon assets/test/weapons/test_side_rifle.weapon --hand rack --clips assets/anims/humanoid_combat.clips
+
 ## Arguments
 
 | Argument | Meaning |

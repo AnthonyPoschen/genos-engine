@@ -2,6 +2,7 @@
 //! ticks, so a server and every client reach the same state from the same
 //! events.
 
+use crate::hands::HandKind;
 use crate::mechanism::Mechanism;
 
 /// What is in the chamber.
@@ -75,6 +76,20 @@ pub struct Current {
     pub ejected: Chamber,
 }
 
+/// The hand action playing: what a remote client needs to draw the arm.
+/// Everything else (the clip time, the reach, the events at the markers)
+/// comes from the clip set and the tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HandAction {
+    pub kind: HandKind,
+    /// The weapon tick of the clip's time 0.
+    pub start: u32,
+    /// A magazine was in when it started (a change with none strips nothing).
+    pub had_mag: bool,
+    /// A reload plan: a rack starts on the tick this action ends.
+    pub then_rack: bool,
+}
+
 /// An input to the state model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Event {
@@ -89,6 +104,9 @@ pub enum Event {
     BoltCatchRelease,
     /// Turn the selector to the detent at this index.
     Selector(u8),
+    /// A hand action starts (`then_rack`: a rack follows it). Its own
+    /// events come at its clip's markers ([`crate::hands::advance`]).
+    Hand(HandKind, bool),
 }
 
 /// Why an event did nothing.
@@ -151,6 +169,8 @@ pub struct WeaponState {
     pub current: Option<Current>,
     /// Shots fired; seeds each casing.
     pub shots: u32,
+    /// The hand action playing.
+    pub hand: Option<HandAction>,
 }
 
 impl WeaponState {
@@ -168,6 +188,7 @@ impl WeaponState {
             trigger_reset: true,
             current: None,
             shots: 0,
+            hand: None,
         }
     }
 
@@ -239,6 +260,14 @@ impl WeaponState {
                 Outcome::Set
             }
             _ if busy => Outcome::Refused(Refusal::Busy),
+            Event::Hand(..) | Event::Fire if self.hand.is_some() => Outcome::Refused(Refusal::Busy),
+            Event::Hand(kind, then_rack) => {
+                if matches!(kind, HandKind::Release | HandKind::MagEmpty) && self.bolt != Bolt::LockedBack {
+                    return Outcome::Refused(Refusal::BoltForward);
+                }
+                self.hand = Some(HandAction { kind, start: tick, had_mag: self.mag.is_some(), then_rack });
+                Outcome::Set
+            }
             Event::Fire => {
                 let detent = mech.detents.get(usize::from(self.selector));
                 if detent.is_none_or(|d| d.safe) {

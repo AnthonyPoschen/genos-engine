@@ -8,16 +8,19 @@
 //! [`motion`] turns a state and a time into a value per role and a rigid
 //! transform per bone. [`casing`] is the cosmetic casing that a replicated
 //! fire event spawns. [`gates`] checks a mechanism against its mesh.
+//! [`hands`] times the hand actions (rack, release, magazine changes) by the
+//! markers of one human clip per action type.
 //!
 //! The record is `docs/systems/weapons.md`.
 
 pub mod casing;
 pub mod doc;
 pub mod gates;
+pub mod hands;
 pub mod mechanism;
 pub mod motion;
 pub mod net;
 pub mod state;
 
 pub use mechanism::{Mechanism, Motion, Role, RoleRig};
-pub use state::{Action, Bolt, Chamber, Event, Outcome, WeaponState};
+pub use state::{Action, Bolt, Chamber, Event, HandAction, Outcome, WeaponState};

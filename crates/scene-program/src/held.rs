@@ -124,6 +124,16 @@ fn held_by(socket: &Socket, held: &Mesh) -> Frame {
     frame(socket).then(grip.inverse())
 }
 
+/// Where `held` sits when `character` holds it in slot `slot` by the one
+/// rule: the holding bone's name and the held mesh's frame on that bone.
+#[must_use]
+pub fn hold_on(character: &Mesh, slot: &str, held: &Mesh) -> Option<(String, Frame)> {
+    let socket = holder_socket(character, slot)?;
+    let bone = socket.bone.as_ref().and_then(|b| character.model.bones.iter().find(|x| &x.name == b))?;
+    let bone_rest = Frame::new(Quat::IDENTITY, vec3(bone.position));
+    Some((bone.name.clone(), bone_rest.inverse().then(held_by(&socket, held))))
+}
+
 /// The mesh document at `path` under `root`.
 fn read(root: &Path, path: &str) -> Result<Mesh, String> {
     std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string()).and_then(|t| Mesh::load_text(&t))
@@ -292,9 +302,10 @@ pub fn part_key(slot: &str, option: &str) -> String {
 /// in the slot drawer, so the drawer switches them; an option that cannot
 /// be drawn gets a note there. Returns how many options are drawn, and what
 /// could not be read.
-pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, doc: &Mesh, root: &Path) -> (usize, Vec<String>) {
+pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, name: &str, doc: &Mesh, root: &Path) -> (usize, Vec<String>) {
     let mut drawn = 0;
     let mut problems = Vec::new();
+    let mut extra = Vec::new();
     let mut slots: Vec<_> = doc.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     for slot in slots {
@@ -308,10 +319,26 @@ pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, doc: &Mesh, root: &Path) 
                     let socket = holder_socket(doc, &slot.name);
                     let bone = socket.as_ref().and_then(|s| s.bone.as_ref());
                     let joint = bone.and_then(|b| doc.model.bones.iter().position(|x| &x.name == b)).and_then(|i| u16::try_from(i).ok());
-                    for attached in attachments(&held.mesh, &held.path, root, HOLD_DEPTH - 1, &mut notes) {
-                        append(snapshot, &attached.mesh, &root.join(&attached.path), held.local.then(attached.local), joint, &mut faces);
+                    // A weapon a mechanism drives: a joint per role bone, the pooled casings and the flash.
+                    let mech = joint.and(held.mesh.links.key.as_ref()).and_then(|k| crate::held_weapon::mechanism_for(root, k.as_str()));
+                    let mut bone_joints = BTreeMap::new();
+                    if let (Some(mech), Some(holder)) = (mech.as_ref(), joint) {
+                        bone_joints = crate::held_weapon::dress_weapon(snapshot, mech, &held.mesh, &slot.name, &option.name, holder, held.local, &mut extra, &mut faces);
                     }
-                    append(snapshot, &held.mesh, &root.join(&held.path), held.local, joint, &mut faces);
+                    let magazine = mech.as_ref().and_then(|m| m.rig(genos_weapons::Role::Magazine)).map(|r| r.bone.clone());
+                    for attached in attachments(&held.mesh, &held.path, root, HOLD_DEPTH - 1, &mut notes) {
+                        // An attachment held at a socket on a role bone (the magazine) moves with that role.
+                        let bone = held.mesh.links.sockets.iter().find(|s| s.name == attached.slot).and_then(|s| s.bone.clone());
+                        let on = bone.as_ref().and_then(|b| bone_joints.get(b)).copied();
+                        let file = root.join(&attached.path);
+                        append(snapshot, &attached.mesh, &file, held.local.then(attached.local), on.or(joint), &BTreeMap::new(), &mut faces);
+                        // The magazine has a spare: the one the hand draws from the pouch while an empty change drops the old one.
+                        if let (Some(b), Some(holder), true) = (bone.as_ref(), joint, on.is_some() && bone == magazine) {
+                            let spare = crate::held_weapon::add_spare(snapshot, &held.mesh, b, &slot.name, &option.name, holder, held.local, &mut extra);
+                            append(snapshot, &attached.mesh, &file, held.local.then(attached.local), Some(spare), &BTreeMap::new(), &mut faces);
+                        }
+                    }
+                    append(snapshot, &held.mesh, &root.join(&held.path), held.local, joint, &bone_joints, &mut faces);
                     drawn += 1;
                 }
             }
@@ -330,17 +357,20 @@ pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, doc: &Mesh, root: &Path) 
             problems.extend(notes.into_iter().map(|n| format!("slot {} option {}: {n}", slot.name, option.name)));
         }
     }
+    crate::held_weapon::set_extra(name, extra);
     (drawn, problems)
 }
 
 /// Append `mesh` (the document at `file`) placed by `place`, skinned whole
-/// to bone `joint` or fixed, with its part colours, and with its own maps
-/// and UVs when it has maps and every face has UVs; push its face indices to
-/// `faces`.
-fn append(snapshot: &mut genos_scene::MeshSnapshot, mesh: &Mesh, file: &Path, place: Frame, joint: Option<u16>, faces: &mut Vec<u32>) {
+/// to bone `joint` or fixed (a vertex bound most to a bone in `bones`, a
+/// held weapon's role bone, takes that joint), with its part colours, and
+/// with its own maps and UVs when it has maps and every face has UVs; push
+/// its face indices to `faces`.
+fn append(snapshot: &mut genos_scene::MeshSnapshot, mesh: &Mesh, file: &Path, place: Frame, joint: Option<u16>, bones: &BTreeMap<String, u16>, faces: &mut Vec<u32>) {
     let mut at = BTreeMap::new();
     for (id, p) in &mesh.model.vertices {
         let moved = place.point(vec3(*p));
+        let joint = mesh.model.weights.get(id).and_then(|w| w.iter().max_by(|a, b| a.weight.total_cmp(&b.weight))).and_then(|w| bones.get(&w.bone)).copied().or(joint);
         at.insert(*id, u32::try_from(snapshot.positions.len()).unwrap_or(u32::MAX));
         snapshot.positions.push([moved.x, moved.y, moved.z]);
         snapshot.weights.push(joint.map(|j| (u32::from(j), 1.0)));

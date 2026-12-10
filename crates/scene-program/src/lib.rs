@@ -393,6 +393,8 @@ pub mod rig_bridge;
 #[cfg(feature = "mesh")]
 pub mod held;
 #[cfg(feature = "mesh")]
+pub mod held_weapon;
+#[cfg(feature = "mesh")]
 pub use held::view_wear as mesh_view_wear;
 #[cfg(feature = "mesh")]
 pub mod weapon_view;

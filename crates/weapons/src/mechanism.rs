@@ -217,6 +217,8 @@ pub struct Mechanism {
     /// A point inside a solid part where a viewer parks unused casings and
     /// the flash marker (a skinned vertex cannot be hidden).
     pub park: [f64; 3],
+    /// The human clip of each hand action and the socket of each grip.
+    pub hands: crate::hands::Hands,
 }
 
 fn num(v: &Value, key: &str) -> Result<f64, String> {
@@ -409,9 +411,7 @@ impl Mechanism {
             Some(f) => Some(Face { eye: vec3(f, "eye")?, cheek: vec3(f, "cheek")?, clearance: num(f, "clearance")? }),
         };
         let tick_hz = u32::try_from(doc.get("tick_hz").and_then(Value::as_u64).unwrap_or(240)).map_err(|_| "tick_hz is too large")?;
-        if tick_hz == 0 {
-            return Err("tick_hz is at least 1".into());
-        }
+        (tick_hz > 0).then_some(()).ok_or("tick_hz is at least 1")?;
         Ok(Mechanism {
             key: doc.get("key").and_then(Value::as_str).map(str::to_owned),
             name: doc.get("name").and_then(Value::as_str).unwrap_or("weapon").to_owned(),
@@ -431,6 +431,7 @@ impl Mechanism {
             actions: names(doc, "actions"),
             face,
             park: if doc.get("park").is_some() { vec3(doc, "park")? } else { [0.0; 3] },
+            hands: crate::hands::Hands::from_json(doc.get("hands")).map_err(|e| format!("hands: {e}"))?,
         })
     }
 

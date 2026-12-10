@@ -116,7 +116,7 @@ pub fn view_snapshot(name: &str) -> Result<MeshSnapshot, String> {
         let faces = add(&mut snapshot, &mesh.model, &mesh.seams());
         let file_anchor = lock(&OPENED_FILES).get(name).cloned();
         dress(&mut snapshot, mesh, &faces, file_anchor.as_deref());
-        let (held, problems) = crate::held::dress(&mut snapshot, mesh, &genos_scene_lib::repo_root());
+        let (held, problems) = crate::held::dress(&mut snapshot, name, mesh, &genos_scene_lib::repo_root());
         crate::weapon_view::dress(&mut snapshot, name, mesh, &genos_scene_lib::repo_root());
         snapshot.checks = checks(&[(mesh.model.clone(), Vec::new())]);
         if held > 0 || !problems.is_empty() {
@@ -659,6 +659,10 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             }
             Ok((animator, 0))
         })();
+        if built.is_ok() {
+            // The held weapon's mechanism and hand actions start over with the animator.
+            crate::held_weapon::begin(&shared.name, mesh, &shared.rig, &shared.worn);
+        }
         shared.animator = Some(built);
     }
     let source = genos_scene::PoseSource { clips: &shared.all, rest_t: &shared.rest.0, rest_r: &shared.rest.1, rest_s: &shared.rest.2 };
@@ -677,8 +681,18 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             if restart {
                 lock(&BODY_YAW).remove(&shared.name);
             }
+            let held = crate::held_weapon::driven(&shared.name);
+            let step = 1.0 / f64::from(genos_scene::SIM_HZ);
+            let mut frames = Vec::new();
             for tick in from.max(target.saturating_sub(600))..=target {
+                if held {
+                    crate::held_weapon::pre_tick(&shared.name, animator, step);
+                }
                 let _ = animator.tick(&source, genos_scene::AnimFrame { tick, distance_m: 1.0 });
+                if held {
+                    genos_scene::ik::world(&shared.rig.skeleton, animator.pose(), &mut frames);
+                    crate::held_weapon::post_tick(&shared.name, &frames);
+                }
                 // The viewer is the host of a turn in place: it turns the body by the
                 // finished turn's yaw and lowers the yaw error by as much.
                 let yaw = animator.take_turn();
@@ -699,6 +713,10 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
                 let turn = genos_math::Quat::from_axis_angle(genos_math::Vec3::new(0.0, 1.0, 0.0), yaw.to_radians());
                 let turned = genos_scene::attach::Frame::new(turn, genos_math::Vec3::ZERO).then(genos_scene::attach::Frame::new(root.rotation, root.translation));
                 (root.rotation, root.translation) = (turned.rotation, turned.translation);
+            }
+            if held {
+                genos_scene::ik::world(&shared.rig.skeleton, &pose, &mut frames);
+                crate::held_weapon::settle(&shared.name, &frames);
             }
             Ok(pose)
         }
@@ -817,7 +835,9 @@ fn shared_pose(name: &str, revision: u64, mesh: &genos_meshkernel::Mesh, clip: &
             parent: bone.parent.as_ref().and_then(|p| mesh.model.bones.iter().position(|other| &other.name == p)).map(index),
         })
         .collect();
-    Ok(SnapshotPose { positions: Vec::new(), bones, bone_dual_quats: palette.dual_quats })
+    let mut out = SnapshotPose { positions: Vec::new(), bones, bone_dual_quats: palette.dual_quats };
+    crate::held_weapon::extend_pose(name, &mut out, clip == ANIMATOR_CLIP);
+    Ok(out)
 }
 
 /// The open native document `name` posed by `clip` at `time` seconds (the
@@ -857,7 +877,9 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
                 }
             })
             .collect();
-        return Ok(SnapshotPose { positions: Vec::new(), bones, bone_dual_quats });
+        let mut out = SnapshotPose { positions: Vec::new(), bones, bone_dual_quats };
+        crate::held_weapon::extend_pose(name, &mut out, false);
+        return Ok(out);
     }
     let posed = mesh.sample_clip_worn(clip, f64::from(time), true, &crate::held::wearing(name))?;
     let positions = mesh.model.vertices.iter().map(|(id, rest)| narrow(posed.vertices.get(id).copied().unwrap_or(*rest))).collect();
@@ -1005,6 +1027,10 @@ mod gates;
 #[cfg(test)]
 #[path = "mesh_snapshot_slot_hides.rs"]
 mod slot_hides;
+
+#[cfg(test)]
+#[path = "held_weapon_gates.rs"]
+mod held_weapon_gates;
 
 #[cfg(test)]
 mod tests {
