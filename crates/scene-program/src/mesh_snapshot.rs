@@ -557,7 +557,8 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             let joints: Vec<String> = shared.rig.skeleton.joints().iter().map(|j| j.name.clone()).collect();
             let mut animator = Animator::bind(def, &joints, &groups, genos_scene::AnimationSettings::preset(genos_scene::AnimQuality::High))?;
             animator.set_skeleton(shared.rig.skeleton.clone());
-            for socket in &mesh.links.sockets {
+            // The sockets with what the character wears: the outermost worn layer that gives one wins.
+            for socket in &genos_meshkernel::layers::resolved_sockets(mesh, &shared.worn) {
                 let Some(name) = socket.bone.as_deref() else { continue };
                 let (Some(&slot), Some(bone)) = (shared.rig.slot.get(name), mesh.model.bones.iter().find(|b| b.name == name)) else { continue };
                 let offset = genos_scene::Vec3::new(

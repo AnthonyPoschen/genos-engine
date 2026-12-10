@@ -138,6 +138,9 @@ fn attachments(holder: &Mesh, path: &str, root: &Path, problems: &mut Vec<String
 pub fn worn(name: &str, mesh: &Mesh, slot: &str) -> Option<String> {
     let chosen = lock(&WEARING).get(name).and_then(|w| w.get(slot)).cloned();
     let known = mesh.slots.get(slot)?;
+    if chosen.as_deref() == Some("none") && known.optional {
+        return None;
+    }
     chosen.filter(|o| known.option(o).is_some()).or_else(|| known.active.clone())
 }
 
@@ -148,7 +151,9 @@ pub fn wearing(name: &str) -> BTreeMap<String, String> {
 }
 
 /// Show `option` in `slot` of document `name` in the viewer: the drawn
-/// weapon, its hand poses and its IK targets. The document is not edited.
+/// weapon, its hand poses, its IK targets and the sockets and clip sets its
+/// option gives; `none` takes an optional slot's option off. The document
+/// is not edited.
 ///
 /// # Errors
 /// A native document by that name is not open, or it has no such slot or option.
@@ -157,7 +162,8 @@ pub fn view_wear(name: &str, slot: &str, option: &str) -> Result<(), String> {
     let store = native.as_ref().filter(|s| s.holds(name)).ok_or_else(|| format!("{name} is not an open native mesh"))?;
     let mesh = store.value(name)?;
     let known = mesh.slots.get(slot).ok_or_else(|| format!("{name} has no slot {slot}"))?;
-    if known.option(option).is_none() {
+    // `none` takes an optional slot's option off (a plate carrier, a coat).
+    if known.option(option).is_none() && !(option == "none" && known.optional) {
         return Err(format!("slot {slot} has no option {option}; it has {}", known.options.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
     lock(&WEARING).entry(name.to_owned()).or_default().insert(slot.to_owned(), option.to_owned());

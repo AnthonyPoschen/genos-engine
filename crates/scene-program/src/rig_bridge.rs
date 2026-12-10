@@ -307,17 +307,21 @@ pub fn shared_clips(mesh: &Mesh, root: &std::path::Path) -> (Vec<(String, genos_
 }
 
 /// The clip sets `mesh` plays from: each slot's option (the one in `worn`,
-/// else the active one), slots by order then name, then its own. The first
-/// clip of a name wins, so a worn weapon's set replaces the character's clips
-/// of the same name (the pistol's `carry` and `aim_c` over the rifle's). An
+/// else the active one), the outermost slot first (by order, then name),
+/// then its own. The first clip of a name wins, so a worn weapon's set
+/// replaces the character's clips of the same name (the pistol's `carry`
+/// and `aim_c` over the rifle's), and a plate carrier's aim (the butt on its
+/// face) the coat's and the body's, as with the sockets
+/// (`genos_meshkernel::layers::resolved_sockets`). An
 /// option that shows another mesh (a held weapon) puts that mesh's own slots'
 /// active options' sets (its fitted foregrip's `support_l`) before its own.
 fn clip_set_paths(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> Vec<String> {
     let mut sets: Vec<String> = Vec::new();
     let mut slots: Vec<_> = mesh.slots.values().collect();
-    slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
+    slots.sort_by(|a, b| (b.order, &b.name).cmp(&(a.order, &a.name)));
     for slot in slots {
-        let chosen = worn.get(&slot.name).filter(|o| slot.option(o).is_some()).map(String::as_str);
+        // `none` takes an optional slot's option off.
+        let chosen = worn.get(&slot.name).filter(|o| slot.option(o).is_some() || o.as_str() == "none").map(String::as_str);
         if let Some(option) = chosen.or(slot.active.as_deref()).and_then(|a| slot.option(a)) {
             if let genos_meshkernel::layers::Target::Mesh(reference) = &option.target {
                 if let Ok(held) = std::fs::read_to_string(root.join(&reference.path)).map_err(|e| e.to_string()).and_then(|t| Mesh::load_text(&t)) {
