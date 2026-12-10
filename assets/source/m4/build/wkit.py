@@ -219,13 +219,13 @@ class Doc:
             cz += 6 * px * run
         return out
 
-    def engrave(self, face_part, x_face, outward, height, texts=(), rects=(), depth=0.0002):
+    def engrave(self, face_part, x_face, outward, height, texts=(), rects=(), depth=0.0003):
         """Recessed engraving on a flat side face at x = x_face (master only).
 
         A grid sheet lies on the game mesh's face over the text (the face
         part is sunk 0.4 mm on the master, see prism), with cells half a
-        glyph pixel wide. The nodes inside the glyphs go down `depth`,
-        so each stroke is a V groove with 45 degree walls: the bake carries
+        glyph pixel wide. The nodes inside the glyphs go down `depth` (0.3 mm; the bake keeps about 0.17 mm of a 0.2 mm groove),
+        so each stroke is a V groove: the bake carries
         it into the normal and AO maps (a vertical wall is invisible to the
         bake's rays). The glyph cells join `<face_part>_engraving_fill`
         (stamped_marking), so the fill reads in the albedo; the sheet is
