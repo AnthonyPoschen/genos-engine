@@ -266,7 +266,7 @@ pub(crate) fn command(mesh: &mut Mesh, command: &Value) -> Result<Value, String>
     Ok(reply(mesh))
 }
 
-fn sockets_from(value: Option<&Value>) -> Result<Vec<Socket>, String> {
+pub(crate) fn sockets_from(value: Option<&Value>) -> Result<Vec<Socket>, String> {
     let Some(list) = value.filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
     list.as_array()
         .ok_or("sockets is a list")?

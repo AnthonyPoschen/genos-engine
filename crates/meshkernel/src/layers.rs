@@ -30,19 +30,23 @@ pub enum Target {
 }
 
 /// One choice for a slot.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SlotOption {
     pub name: String,
     pub target: Target,
     /// Clip sets added to the mesh's actions while this option is active.
     pub clip_sets: Vec<AssetRef>,
+    /// Sockets the option gives the character while it is worn, or puts in
+    /// place of the character's own of the same name (a plate carrier's
+    /// `shoulder_pocket_r` on its face). See [`resolved_sockets`].
+    pub sockets: Vec<crate::links::Socket>,
 }
 
 impl SlotOption {
     /// An option that shows one part of this mesh, named for it.
     #[must_use]
     pub fn part(name: &str) -> SlotOption {
-        SlotOption { name: name.to_owned(), target: Target::Parts(vec![name.to_owned()]), clip_sets: Vec::new() }
+        SlotOption { name: name.to_owned(), target: Target::Parts(vec![name.to_owned()]), clip_sets: Vec::new(), sockets: Vec::new() }
     }
 
     /// The parts of this mesh the option shows; none for a mesh or a material.
@@ -61,17 +65,21 @@ impl SlotOption {
             Target::Mesh(r) => ("mesh", r.to_json()),
             Target::Material(r) => ("material", r.to_json()),
         };
-        object([("name", string(self.name.clone())), target, ("clip_sets", array(self.clip_sets.iter().map(AssetRef::to_json).collect()))])
+        let mut pairs = vec![("name", string(self.name.clone())), target, ("clip_sets", array(self.clip_sets.iter().map(AssetRef::to_json).collect()))];
+        if !self.sockets.is_empty() {
+            pairs.push(("sockets", array(self.sockets.iter().map(crate::links::Socket::to_json).collect())));
+        }
+        Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
     }
 
-    /// `{name, parts | mesh | material, clip_sets}`.
+    /// `{name, parts | mesh | material, clip_sets, sockets}` (`sockets` as the document's own).
     ///
     /// # Errors
     /// A field is missing or wrong, or the option has more or less than one target.
     pub fn from_json(value: &Value) -> Result<SlotOption, String> {
         if let Value::Object(pairs) = value {
-            if let Some((key, _)) = pairs.iter().find(|(k, _)| !["name", "parts", "mesh", "material", "clip_sets"].contains(&k.as_str())) {
-                return Err(format!("an option has no field {key}; it takes name, parts, mesh, material and clip_sets"));
+            if let Some((key, _)) = pairs.iter().find(|(k, _)| !["name", "parts", "mesh", "material", "clip_sets", "sockets"].contains(&k.as_str())) {
+                return Err(format!("an option has no field {key}; it takes name, parts, mesh, material, clip_sets and sockets"));
             }
         }
         let name = value.get("name").and_then(Value::as_str).filter(|n| !n.is_empty() && *n != "none").ok_or("an option needs a name, and none is kept for no option")?.to_owned();
@@ -91,7 +99,11 @@ impl SlotOption {
             _ => return Err(format!("option {name} needs one of parts, mesh or material")),
         };
         let clip_sets = genos_assets::anim::refs_from(value.get("clip_sets"), &format!("option {name} clip_sets"))?;
-        Ok(SlotOption { name, target, clip_sets })
+        let sockets = match value.get("sockets").filter(|v| !v.is_null()) {
+            Some(v) => crate::links::sockets_from(Some(v)).map_err(|e| format!("option {name} sockets: {e}"))?,
+            None => Vec::new(),
+        };
+        Ok(SlotOption { name, target, clip_sets, sockets })
     }
 }
 
@@ -232,6 +244,32 @@ struct PairAcc {
     covered: BTreeSet<u64>,
     worst: Option<(String, Penetration)>,
     worst_clip: Option<(String, Penetration)>,
+}
+
+/// The character's sockets with what it wears: its own, then each slot's
+/// worn option (the one in `worn`, else the active one; `none` or an unknown
+/// option shows nothing) from the inside out, an option's socket taking the
+/// place of one of the same name. So the outermost worn layer that gives a
+/// socket wins (a plate carrier's `shoulder_pocket_r` over the coat's over
+/// the body's), and taking it off gives the one under it back. The result
+/// depends only on the document and the slot choices, which a game
+/// replicates; slots of the same order go by name.
+#[must_use]
+pub fn resolved_sockets(mesh: &Mesh, worn: &BTreeMap<String, String>) -> Vec<crate::links::Socket> {
+    let mut out = mesh.links.sockets.clone();
+    let mut slots: Vec<&Slot> = mesh.slots.values().collect();
+    slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
+    for slot in slots {
+        let chosen = match worn.get(&slot.name) {
+            Some(name) => slot.option(name),
+            None => slot.active.as_deref().and_then(|a| slot.option(a)),
+        };
+        for socket in chosen.map_or(&[][..], |o| &o.sockets[..]) {
+            out.retain(|s| s.name != socket.name);
+            out.push(socket.clone());
+        }
+    }
+    out
 }
 
 impl Mesh {
