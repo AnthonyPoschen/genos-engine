@@ -1214,6 +1214,7 @@ impl<'a> Reader<'a> {
 
         mesh.next_vertex = self.read_u64()?;
         mesh.next_face = self.read_u64()?;
+        mesh.keep_ids_ahead();
 
         Ok(mesh)
     }

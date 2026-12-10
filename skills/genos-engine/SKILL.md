@@ -60,6 +60,7 @@ A long art session costs about (model requests) x (context size). One soldier st
 - Read a skill once, by section. Do not print whole skill files again.
 - Build command-line tools once and reuse them. Run the slow checks before you hand work over, not after every edit.
 - Do not poll a long job. Start it in the background and wait for it to finish.
+- Share the machine. Run one heavy process (a full character gate, a bake, a sculpt at millions of faces) at a time, with a memory cap, at low priority: `nice -n 19 ionice -c 3`, or `systemd-run --user -p MemoryMax=8G -p Nice=19 -p IOSchedulingClass=idle`. Never fan a heavy check out as one process per variant: four parallel gate processes of 3 GB each ran a 30 GB machine out of memory.
 - Give each stage its own session. At the end of a stage, write a short handoff file (state, decisions, paths, next steps), so the next session starts small.
 
 ## Two kinds of session
