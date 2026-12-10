@@ -1,11 +1,14 @@
 {
   "format": "genos-material-recipe",
   "version": 1,
-  "description": "Plain coyote-brown 500D Cordura for pouches, belts and bags with no print: coarse basket weave. Light base meant for tinting; the default tint is coyote brown 498 (Ranger green is about [0.27, 0.3, 0.22]).",
+  "description": "Plain coyote-brown 500D Cordura for pouches, belts and bags with no print: coarse basket weave, MOLLE rows on the upright faces (features). Light base meant for tinting; the default tint is coyote brown 498 (Ranger green is about [0.27, 0.3, 0.22]).",
   "base_color": [0.55, 0.55, 0.55],
   "roughness": 0.8,
   "metallic": 0,
   "pattern": "basket_weave",
+  "features": [
+    { "pattern": "molle", "scale": 0.0381, "strength": 0.8, "relief": 0.7 }
+  ],
   "wear_color": [0.62, 0.58, 0.5],
   "wear_roughness": 0.85,
   "wear_metallic": 0,

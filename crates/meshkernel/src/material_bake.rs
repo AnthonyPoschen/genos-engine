@@ -121,7 +121,7 @@ impl MaterialSlot {
     /// The recipe's pattern or its detail tilts the normal map.
     #[must_use]
     pub fn has_relief(&self) -> bool {
-        self.values.relief > 0.0 || self.recipe.detail.is_some_and(|d| d.relief > 0.0)
+        self.values.relief > 0.0 || self.recipe.detail.is_some_and(|d| d.relief > 0.0) || self.recipe.features.iter().any(|d| d.relief > 0.0)
     }
 }
 
@@ -662,11 +662,13 @@ fn shade_texel(slot: &MaterialSlot, index: usize, sample: &LowSample, hit: V3, a
     let at = seeded(index, sample.pos);
     let texel = sample.texel.max(1.0e-12);
     let main = PatternLayer { kind: r.pattern, scale: v.pattern_scale.max(1.0e-6), strength: v.pattern_strength, relief: v.relief };
-    let second = r.detail.map(|d| PatternLayer { kind: d.pattern, scale: d.scale, strength: d.strength, relief: d.relief });
+    let as_layer = |d: &genos_assets::recipe::Detail| PatternLayer { kind: d.pattern, scale: d.scale, strength: d.strength, relief: d.relief };
+    let second = r.detail.as_ref().map(as_layer);
+    let features = r.features.iter().map(as_layer);
     let mut shade = 1.0;
     let mut grain = 0.0;
     let mut slope = [0.0, 0.0];
-    for (k, layer) in [Some(main), second].into_iter().flatten().enumerate() {
+    for (k, layer) in [Some(main), second].into_iter().flatten().chain(features).enumerate() {
         let fade = layer.fade(texel);
         if fade <= 0.0 {
             continue;
@@ -799,6 +801,9 @@ fn camo_threshold(coverage: f64) -> f64 {
 /// knurl) is drawn in the three axis planes and blended by the normal, so it
 /// turns with a curved surface instead of switching plane at 45 degrees.
 fn pattern(kind: Pattern, at: V3, normal: V3, scale: f64) -> f64 {
+    if let Some(value) = oriented_pattern(kind, at, normal, scale) {
+        return value;
+    }
     let grain = scale3(at, 1.0 / scale);
     if let Some(value) = solid_pattern(kind, grain) {
         return value;
@@ -819,6 +824,46 @@ fn pattern(kind: Pattern, at: V3, normal: V3, scale: f64) -> f64 {
     out
 }
 
+/// A pattern that is laid out by the world's up axis (+Y), not by the
+/// surface: MOLLE rows run level on the upright faces, and sole lugs are
+/// on the faces that look down.
+fn oriented_pattern(kind: Pattern, at: V3, normal: V3, scale: f64) -> Option<f64> {
+    let (x, y, z) = (at[0] / scale, at[1] / scale, at[2] / scale);
+    Some(match kind {
+        Pattern::Molle => {
+            // Webbing 25 mm wide in rows 38 mm apart, bar tacks every
+            // 38 mm along the row, the slots between rows dark. A face
+            // that looks up or down has no rows.
+            let (wx, wz) = (normal[0].abs(), normal[2].abs());
+            let upright = (1.0 - normal[1].abs() * 1.6).clamp(0.0, 1.0);
+            let sum = wx + wz;
+            if upright <= 0.0 || sum <= 1.0e-9 {
+                return Some(0.0);
+            }
+            let row = |u: f64| {
+                let f = y.rem_euclid(1.0);
+                let web = smoothstep(0.0, 0.05, f) * (1.0 - smoothstep(0.61, 0.66, f));
+                let c = (u.rem_euclid(1.0) - 0.5).abs();
+                let tack = 1.0 - smoothstep(0.025, 0.045, c);
+                2.0 * web - 1.0 + 0.35 * web * tack
+            };
+            upright * (wx * row(z) + wz * row(x)) / sum
+        }
+        Pattern::LugTread => {
+            // Lugs: blocks with grooves, each row shifted half a block, on
+            // faces that look down; level ribs on the sole's sides.
+            let down = (-normal[1]).max(0.0).powi(2);
+            let side = 1.0 - normal[1].abs();
+            let shift = if (z.floor() * 0.5).fract().abs() < 0.25 { 0.0 } else { 0.5 };
+            let (du, dv) = ((x + shift).rem_euclid(1.0) - 0.5, z.rem_euclid(1.0) - 0.5);
+            let lug = 1.0 - 2.0 * smoothstep(0.30, 0.36, du.abs().max(dv.abs() * 0.8));
+            let rib = (2.0 * std::f64::consts::PI * y * 2.5).sin();
+            down * lug + side * 0.6 * rib
+        }
+        _ => return None,
+    })
+}
+
 /// A pattern that is a solid noise: no plane, no direction to turn.
 fn solid_pattern(kind: Pattern, grain: V3) -> Option<f64> {
     Some(match kind {
@@ -831,7 +876,7 @@ fn solid_pattern(kind: Pattern, grain: V3) -> Option<f64> {
         // Strands run along y: the noise changes fast across them and slowly along them.
         Pattern::Hair => 0.7 * noise3([grain[0], grain[1] * 0.03, grain[2]]) + 0.3 * noise3([grain[0] * 2.3, grain[1] * 0.07, grain[2] * 2.3]),
         Pattern::OrangePeel => 0.8 * noise3(grain) + 0.2 * noise3(scale3(grain, 2.3)),
-        Pattern::None | Pattern::FabricWeave | Pattern::NylonWebbing | Pattern::Stipple | Pattern::Knurling | Pattern::BrushedMetal | Pattern::Skin | Pattern::Ripstop | Pattern::BasketWeave | Pattern::MeshFabric | Pattern::RibbedKnit => return None,
+        Pattern::None | Pattern::FabricWeave | Pattern::NylonWebbing | Pattern::Stipple | Pattern::Knurling | Pattern::BrushedMetal | Pattern::Skin | Pattern::Ripstop | Pattern::BasketWeave | Pattern::MeshFabric | Pattern::RibbedKnit | Pattern::Molle | Pattern::LugTread => return None,
     })
 }
 
@@ -873,7 +918,7 @@ fn planar_pattern(kind: Pattern, u: f64, v: f64, grain: V3) -> f64 {
             1.6 * smoothstep(0.26, 0.34, (du * du + dv * dv).sqrt()) - 1.0
         }
         Pattern::RibbedKnit => 0.75 * (2.0 * (PI * u).sin().abs() - 1.0) + 0.25 * (2.0 * PI * (v * 2.0 + 0.5 * u.rem_euclid(1.0))).sin(),
-        Pattern::None | Pattern::PolymerGrain | Pattern::Parkerized | Pattern::Rubber | Pattern::Leather | Pattern::LoopPile | Pattern::Hair | Pattern::OrangePeel => 0.0,
+        Pattern::None | Pattern::PolymerGrain | Pattern::Parkerized | Pattern::Rubber | Pattern::Leather | Pattern::LoopPile | Pattern::Hair | Pattern::OrangePeel | Pattern::Molle | Pattern::LugTread => 0.0,
     }
 }
 
