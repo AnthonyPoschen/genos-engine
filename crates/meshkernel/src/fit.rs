@@ -255,14 +255,14 @@ impl Mesh {
         let mut weights = self.shape_weights(&choices);
         weights.remove(&name);
         let rest = self.model.slot_shaped(&weights);
-        let hidden = self.hidden_faces(&choices);
+        let hidden_under = self.hidden_under_gear(&choices, &params.parts);
         let under_vertices = vertices_of(self, &params.under)?;
         let gear = vertices_of(self, &params.parts)?;
         if let Some(v) = gear.iter().find(|v| under_vertices.contains(v)) {
             return Err(format!("vertex {v} is in the gear and under it; name parts that do not overlap"));
         }
         let under_parts = worn_only(self, &params.under, &choices);
-        let under = Under::build(self, &shown_faces(self, &under_parts, &hidden)?, &rest);
+        let under = Under::build(self, &shown_faces(self, &under_parts, &hidden_under)?, &rest);
         let rigid_vertices = vertices_of(self, &params.rigid)?;
         let soft: BTreeSet<u64> = gear.iter().copied().filter(|v| !rigid_vertices.contains(v)).collect();
         let normals = self.normals_posed(&soft, &rest);
@@ -330,14 +330,19 @@ impl Mesh {
                 *d = add(*d, scale(nu, params.gap + INSIDE - now));
             }
         }
-        // Rigid parts follow the gear they are attached to.
+        // Rigid parts follow the gear they are attached to, in the order
+        // given: a later rigid part also follows the rigid parts placed
+        // before it (pouches on a rigid plate panel).
         let mut rigid_report = Vec::new();
+        let mut placed: BTreeSet<u64> = BTreeSet::new();
         for part in &params.rigid {
             let own_vertices = self.part_vertices(part, true)?;
             let points: Vec<V3> = own_vertices.iter().filter_map(|v| rest.get(v).copied()).collect();
             let attached: Vec<u64> = soft
                 .iter()
+                .chain(placed.iter())
                 .copied()
+                .filter(|v| !own_vertices.contains(v))
                 .filter(|v| rest.get(v).is_some_and(|p| points.iter().any(|q| length(sub(*p, *q)) <= params.attach)))
                 .collect();
             let from: Vec<V3> = attached.iter().filter_map(|v| rest.get(v).copied()).collect();
@@ -363,6 +368,7 @@ impl Mesh {
                     field.insert(v, sub(p, *r));
                 }
             }
+            placed.extend(own_vertices.iter().copied());
             rigid_report.push((part.clone(), attached.len()));
         }
         let deltas: BTreeMap<u64, V3> = field.into_iter().filter(|(_, d)| length(*d) > MOVED).collect();
@@ -373,7 +379,7 @@ impl Mesh {
                 *p = add(*p, *d);
             }
         }
-        let after = self.contact_at(&params.parts, &params.rigid, &under_parts, &fitted, &hidden, params.reach)?;
+        let after = self.contact_at(&params.parts, &params.rigid, &under_parts, &fitted, &hidden_under, params.reach)?;
         let max_gap = after.iter().map(|c| c.max_gap).fold(0.0, f64::max);
         let min_height = gear.iter().filter_map(|v| fitted.get(v)).filter_map(|p| under.nearest(*p, params.reach)).map(|(_, _, h)| h).fold(f64::INFINITY, f64::min);
         let report = FitReport { name: name.clone(), inner: inner.len(), outer: outer.len(), moved: deltas.len(), max_offset, rigid: rigid_report, max_gap, min_height };
@@ -387,14 +393,29 @@ impl Mesh {
 
     /// How each gear part's inner surface sits on the shown faces of
     /// `under` in the configuration `wear` (over the active options): slot
-    /// and fit shapes on, hidden faces left out. The vertices of the parts
+    /// and fit shapes on, hidden faces left out (a face that only the gear's
+    /// own options hide is still under it). The vertices of the parts
     /// in `except` (rigid pouches that stand off the vest) are not judged.
     ///
     /// # Errors
     /// An unknown part.
     pub fn contact(&self, parts: &[String], except: &[String], under: &[String], wear: &BTreeMap<String, String>, reach: f64) -> Result<Vec<Contact>, String> {
         let rest = self.worn_rest(&self.shape_weights(wear));
-        self.contact_at(parts, except, &worn_only(self, under, wear), rest.as_ref(), &self.hidden_faces(wear), reach)
+        self.contact_at(parts, except, &worn_only(self, under, wear), rest.as_ref(), &self.hidden_under_gear(wear, parts), reach)
+    }
+
+    /// The faces hidden in the configuration `choices`, less those that only
+    /// the options wearing `gear` hide: the layer as it lies under the gear
+    /// (the trousers under the belt are still under the belt).
+    fn hidden_under_gear(&self, choices: &BTreeMap<String, String>, gear: &[String]) -> BTreeSet<u64> {
+        let mut without_gear = choices.clone();
+        for slot in self.slots.values() {
+            let worn = slot.worn_option(choices.get(&slot.name).or(slot.active.as_ref()).map(String::as_str));
+            if worn.is_some_and(|o| o.parts().iter().any(|p| gear.contains(p))) {
+                without_gear.insert(slot.name.clone(), "none".to_owned());
+            }
+        }
+        self.hidden_faces(&without_gear)
     }
 
     /// As [`Mesh::contact`], at `positions` (a worn rest or a pose) with

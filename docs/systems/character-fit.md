@@ -15,8 +15,8 @@ Each combination of slot options looks right and passes its checks. The gear tou
 - **Older readers still work.** A surface socket also saves its rest `position` and `bone` (the bone that skins the anchor most). A reader that does not know `surface` finds the socket where it is at rest.
 - **Option sockets win as before.** An option's socket takes the place of the character's socket of the same name, and the outermost worn layer wins (A3). A surface socket on an option is placed after that choice, on the worn surface.
 - **A slot can act with nothing on.** `none: {hides, shapes, sockets}` on a slot applies while the slot wears nothing. A vest's fit to the bare body is the shape `vest_fit_bare` that the top slot drives with `none`.
-- **A fit shape** is a slot shape that `fit_to_layer` records for one worn configuration. The gear's inner surface goes onto the nearest shown under-surface plus `gap`. The outer surface moves with the inner surface behind it, so the gear keeps its thickness (or takes `thickness`). The move is smoothed over the gear, then the inner surface goes back into the band from `gap` to `gap` + 1 mm, and no vertex stays inside. Rigid sub-parts (`rigid`: plates, pouches) move as rigid bodies that follow the gear within `attach` of them (Horn's least-squares fit).
-- **The contact check** measures how gear sits on the layer under it: the inner-surface vertices with the layer within `reach`, how many are inside and how deep, and the gap (largest, mean, 95th percentile).
+- **A fit shape** is a slot shape that `fit_to_layer` records for one worn configuration. The gear's inner surface goes onto the nearest shown under-surface plus `gap`. A face that only the gear's own options hide (the trousers under the belt) is still under the gear. The outer surface moves with the inner surface behind it, so the gear keeps its thickness (or takes `thickness`). The move is smoothed over the gear, then the inner surface goes back into the band from `gap` to `gap` + 1 mm, and no vertex stays inside. Rigid sub-parts (`rigid`: plates, pouches) move as rigid bodies that follow the gear within `attach` of them (Horn's least-squares fit). They are placed in the order given, and a later rigid part also follows the rigid parts placed before it: give a plate panel first, then the pouches on it.
+- **The contact check** measures how gear sits on the layer under it: the inner-surface vertices with the layer within `reach`, how many are inside and how deep, and the gap (largest, mean, 95th percentile). As in the fit, a face that only the gear's own options hide is still under it.
 - **The combination gate** (`debug/character`) runs the checks over every combination of given slot options.
 
 ## Data
@@ -45,7 +45,7 @@ The `.gmesh` stores the sockets and the slots as JSON, so it keeps both. Files w
 
 ## Debug binary
 
-`genos-character-gate` (`debug/character`, [README](../../debug/character/README.md)): `--doc`, `--slot NAME=A,B` (repeat), `--contact GEAR:UNDER` (repeat), `--except`, `--pocket`, `--poses rest|clips|all`, `--reach`, `--contact-reach`, `--gap-max`, `--pocket-max`, `--out`, `--gate`. Per combination: `layer_check`, contact, tears, exposed hidden faces and the pocket check. One table, and `summary.json` under `./genos-debug/character-gate/`.
+`genos-character-gate` (`debug/character`, [README](../../debug/character/README.md)): `--doc`, `--slot NAME=A,B` (repeat), `--follow SLOT:A,B` (slots that come off with SLOT, such as the pouches on a vest; repeat), `--contact GEAR:UNDER` (repeat), `--except`, `--pocket`, `--poses rest|clips|all`, `--reach`, `--contact-reach`, `--gap-max`, `--pocket-max`, `--out`, `--gate`. Per combination: `layer_check`, contact, tears, exposed hidden faces and the pocket check. One table, and `summary.json` under `./genos-debug/character-gate/`.
 
 ## Probes
 
@@ -55,7 +55,7 @@ The `.gmesh` stores the sockets and the slots as JSON, so it keeps both. Files w
 | A socket does not follow the vest's shape or the pose | `sockets` with `wear`, and with `clip`/`time`; gate column `pocket` |
 | A surface anchor points at a deleted vertex or face | `set_socket` refuses it; `genos-assets check` `socket_anchor_unknown` |
 | A pouch deforms with the vest | `fit_to_layer` `rigid` reply; `tests/fit_shapes.rs` checks its edge lengths |
-| A combination pokes through, tears or shows a hidden region | gate columns `layer`, `tears`, `exposed` |
+| A combination pokes through, tears or shows a hidden region | gate columns `layer`, `tears`, `exposed`; `tools/character/soldier_tops/exposed.py` and `layers.py` split them by region and pair |
 | The butt pocket is buried or inside a layer | gate column `pocket` (height over the drawn surface, `buried`) |
 
 Tunables: `gap`, `reach`, `smooth`, `thickness`, `attach` (fit); `reach`, `except` (contact); `--gap-max`, `--pocket-max`, `--reach`, `--contact-reach`, `--poses` (gate). Each is a command field or a gate argument.
@@ -70,6 +70,8 @@ Tunables: `gap`, `reach`, `smooth`, `thickness`, `attach` (fit); `reach`, `excep
 
 ## Limits
 
+- The exposed check judges a hidden face against all faces of its own option's parts, hidden ones too (each hidden face is judged against its own option), and skips faces of parts that no worn option wears.
+- The layer check can flag a gear edge vertex whose normal runs along a pouch beside it (soldier, top none: the carrier's back panel edge beside the IFAK, 47 mm "deep" with no visible poke).
 - `fit_to_layer` runs in the editor, not at load time: its output is a saved slot shape. One fit covers one configuration; make one per under-layer that changes the fit (`vest_fit_bare`, `vest_fit_tshirt`).
 - The fit is linear like any slot shape. A vest that must slide over a bending under-layer still needs bone correctives.
 - A sheet gear (no inner surface that faces the under layer) fits every vertex as inner, at `gap`.
