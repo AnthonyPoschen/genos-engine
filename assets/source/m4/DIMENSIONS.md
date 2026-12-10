@@ -109,4 +109,4 @@ The high master carries the detail the game mesh bakes: bevels on every machined
 
 ## Silhouette score
 
-`build/iou.py`, photograph configuration (red dot, A2 flash hider, 30-round magazine, the stock one position in): IoU 0.843 with real openings kept (the trigger guard, the front sight window), 0.860 with openings filled in both.
+`build/iou.py`, photograph configuration (red dot, A2 flash hider, 30-round magazine, the stock one position in): IoU 0.843 with real openings kept (the trigger guard, the front sight window), 0.863 with openings filled in both (0.860 before the magazine seat and trigger changes).
