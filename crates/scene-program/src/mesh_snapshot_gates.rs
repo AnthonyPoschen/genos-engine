@@ -35,10 +35,9 @@
 //! root) for the renders: carrying the rifle while walking and running,
 //! the aim coming up, the aim grid, a shot, a reload, the re-grip, the
 //! crouched carry, and the pistol's carry, aim and reload (with the pistol worn).
-//! - The carry, without the off-hand IK: the left wrist within 1 cm of the
-//!   rifle's `foregrip_l` while walking, running and crouch-walking (the
-//!   rifle is on the `weapon` bone under the right hand, so the right hand
-//!   holds it by construction).
+//! The carry's left wrist is gated on the held M4 (`held_weapon_gates`): the
+//! production clips put the hand on its fitted vertical grip, not on the test
+//! rifle's foregrip.
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use std::collections::BTreeMap;
@@ -624,29 +623,6 @@ fn a_production_animator_meets_the_a2_gates() {
     println!("GATE turn: gave {turned} deg; pelvis at most {fastest:.2} deg/tick; its speed changes at most {kink:.2} deg/tick a tick, {at_end:.2} as the body takes the turn");
     if (turned - 90.0).abs() > 1e-3 || at_end.is_nan() || at_end > 2.0 || kink > 2.0 {
         fails.push(format!("turn gave {turned}, speed change {kink:.2}, at the end {at_end:.2}"));
-    }
-    // The carry alone (no off-hand IK) keeps the left wrist on the foregrip.
-    let (bone, offset) = b.animator.socket("foregrip_l").expect("the rifle's foregrip_l socket");
-    let hand = b.slot("hand_l");
-    for (label, a, v, c) in [("idle", 0.0, 0.0, 0.0), ("walk f", 0.0, 1.4, 0.0), ("walk l", 90.0, 0.8, 0.0), ("walk b", 180.0, 1.4, 0.0), ("run f", 0.0, 3.8, 0.0), ("run fl", 45.0, 3.0, 0.0), ("sprint", 0.0, 6.0, 0.0), ("crouch walk", 0.0, 1.0, 1.0)] {
-        let mut animator = b.animator.clone();
-        animator.def.ik.clear();
-        set(&mut animator, &[("move_angle", a), ("speed", v), ("crouch", c)]);
-        let mut most = 0.0_f32;
-        for tick in 0..180 {
-            let frames = b.frames(animator.tick(&b.source(), AnimFrame { tick, distance_m: 1.0 }));
-            if tick < 60 {
-                continue;
-            }
-            let (q, t) = frames[bone];
-            let grip = t + q.rotate(offset);
-            let wrist = frames[hand].1;
-            most = most.max((grip - wrist).length());
-        }
-        println!("GATE carry {label}: left wrist {:.2} cm from foregrip_l (no IK)", most * 100.0);
-        if most > 0.01 {
-            fails.push(format!("carry {label} {:.2} cm", most * 100.0));
-        }
     }
     assert!(fails.is_empty(), "A2 and A3 gates fail: {fails:?}");
 }

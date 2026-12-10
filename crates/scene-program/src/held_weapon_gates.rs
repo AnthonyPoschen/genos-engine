@@ -2,6 +2,9 @@
 //! phases 3 and 4). One test, so the soldier document is not shared between
 //! threads. It prints one `GATE` line per check.
 //!
+//! - Carry: without the IK, the left wrist within 1 cm of the held M4's
+//!   resolved `foregrip_l` (its fitted vertical grip's, not the handguard's)
+//!   while idle, walking, running and crouch-walking.
 //! - Reuse: the same human clip keeps the left wrist on its grip within 1 cm
 //!   while the reach holds it (weight 1): `rack_handle` on the M4 (top
 //!   handle) and on the side-handle fixture
@@ -321,6 +324,33 @@ fn act(b: &Bound, weapon: &mut HeldWeapon, start: &dyn Fn(&mut HeldWeapon) -> Re
     trace
 }
 
+/// The carry alone (no IK): the worst left-wrist distance (m) from the held
+/// weapon's resolved `foregrip_l` (a fitted foregrip's wins) per state.
+fn carry(b: &Bound) -> Vec<(&'static str, f32)> {
+    let (bone, offset) = b.animator.socket("foregrip_l").expect("the held weapon's foregrip_l socket");
+    let hand = b.slot("hand_l");
+    let mut out = Vec::new();
+    for (label, a, v, c) in [("idle", 0.0, 0.0, 0.0), ("walk f", 0.0, 1.4, 0.0), ("walk l", 90.0, 0.8, 0.0), ("walk b", 180.0, 1.4, 0.0), ("run f", 0.0, 3.8, 0.0), ("run fl", 45.0, 3.0, 0.0), ("sprint", 0.0, 6.0, 0.0), ("crouch walk", 0.0, 1.0, 1.0)] {
+        let mut animator = b.animator.clone();
+        animator.def.ik.clear();
+        for (k, x) in [("move_angle", a), ("speed", v), ("crouch", c)] {
+            animator.set(k, x).expect(k);
+        }
+        let (mut most, mut frames) = (0.0_f32, Vec::new());
+        for tick in 0..180 {
+            let pose = animator.tick(&b.source(), AnimFrame { tick, distance_m: 1.0 }).to_vec();
+            if tick < 60 {
+                continue;
+            }
+            genos_scene::ik::world(&b.skeleton, &pose, &mut frames);
+            let (q, t) = frames[bone];
+            most = most.max((t + q.rotate(offset) - frames[hand].1).length());
+        }
+        out.push((label, most));
+    }
+    out
+}
+
 fn gate(fails: &mut Vec<String>, ok: bool, line: String) {
     println!("GATE {} {line}", if ok { "PASS" } else { "FAIL" });
     if !ok {
@@ -469,6 +499,9 @@ fn the_held_weapons_hand_actions_keep_the_hand_on_the_moving_grip_and_follow_the
     let Some((rifle_b, m4)) = soldier("m4_rifle") else { return };
     let m4 = m4.with_slots(rifle_b.slots());
     let mut fails = Vec::new();
+    for (label, most) in carry(&rifle_b) {
+        gate(&mut fails, most <= HAND_MISS, format!("m4 carry {label}: left wrist {:.2} cm from the held foregrip_l (no IK; at most 1)", most * 100.0));
+    }
     let line = |t: &Trace| format!("wrist {:.2} cm from the grip over {} full-reach ticks (at most 1; worst {}), hand turn {:.1} deg off the grip (at most {TURN}; {}), joint speed change {:.2} deg/tick (at most 2; {}), travel over by {:.4}", t.miss * 100.0, t.ticks_full, t.at, t.turn, t.turn_at, t.jump, t.jump_at, t.travel);
     let ok = |t: &Trace| t.miss <= HAND_MISS && t.turn <= TURN && t.jump <= JUMP && t.travel <= 1e-9 && t.ticks_full > 0;
     // Reuse: rack_handle on the M4 and on the side handle.
