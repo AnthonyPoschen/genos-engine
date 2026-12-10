@@ -57,6 +57,8 @@ The `.gmesh` stores the sockets and the slots as JSON, so it keeps both. Files w
 | A pouch deforms with the vest | `fit_to_layer` `rigid` reply; `tests/fit_shapes.rs` checks its edge lengths |
 | A combination pokes through, tears or shows a hidden region | gate columns `layer`, `tears`, `exposed`; `tools/character/soldier_tops/exposed.py` and `layers.py` split them by region and pair |
 | The butt pocket is buried or inside a layer | gate column `pocket` (height over the drawn surface, `buried`) |
+| Which parts tear or show a hidden region in which pose, for one combination | `tools/character/soldier_rig5/wear_probe.py` (the worn parts only, as the gate) |
+| Which layer pairs fail in the normal and production poses only | `tools/character/soldier_rig5/layer_probe.py` (the options' clip sets left out) |
 
 Tunables: `gap`, `reach`, `smooth`, `thickness`, `attach` (fit); `reach`, `except` (contact); `--gap-max`, `--pocket-max`, `--reach`, `--contact-reach`, `--poses` (gate). Each is a command field or a gate argument.
 
@@ -77,4 +79,5 @@ Tunables: `gap`, `reach`, `smooth`, `thickness`, `attach` (fit); `reach`, `excep
 - A sheet gear (no inner surface that faces the under layer) fits every vertex as inner, at `gap`.
 - The animator skins a surface socket linearly from its anchor's bones; the mesh skin is dual quaternion. At a strongly twisted joint the target can differ from the drawn surface by a few millimetres.
 - The `sockets` command with `clip` places only surface sockets in the pose; a bone socket keeps its rest place there.
+- The gate's `layer` column and `layer_check {poses: clips}` also judge every key of the worn options' clip sets (the soldier's carrier), not only the gated pose clips.
 - The gate's pocket check uses the drawn surface, not the rifle: the animator's butt-on-pocket gate stays in `crates/scene-program/src/mesh_snapshot_gates.rs`.

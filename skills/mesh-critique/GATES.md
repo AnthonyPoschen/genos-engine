@@ -52,6 +52,8 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 ### Clothing and kit
 
+- **Collar:** a shirt collar has a stand close to the neck and a fall that folds over it, with points at the front. A wide tube 7 to 20 mm off the neck reads as a coat collar and pushes the neckline through the vest. Gate the blouse with the vest on at rest (`layer_check` 0) and look at the neckline from the front, the side and the back.
+
 - **Contact:** every pouch, panel, holster, strap and helmet item sits on its mount. Straps wrap the webbing, belt loops go round the belt, rail clamps sit on the rail, and the NVG mount is fixed to the shell.
 - **Cloth volume:** the low mesh already carries the garment's silhouette: ease over the body, a collar, cuffs, trouser volume, cargo pockets, and a boot shaft and sole. A skin-tight suit is a fault.
 - **Inflated top:** a top 20 to 30 mm off the skin all round reads as a jumper full of air. Measure the ease (gap to the layer under it) by region: torso 8 to 15 mm, sleeve 5 to 8 mm for a loose blouse, 2 to 4 mm for a T-shirt or a combat shirt.
