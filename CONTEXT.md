@@ -345,7 +345,7 @@ A part of a wearer's mesh that a slot hide names, as a set of faces: the faces w
 _Avoid_: Face group, mask, zone
 
 **Slot hide**:
-The regions a slot option hides while it is equipped. Boots hide the feet. The hidden faces are not drawn and are not checked.
+The regions a slot option hides while it is equipped. Boots hide the feet. The hidden faces are not drawn and are not checked. A slot's `none` can hide and shape too, while the slot wears nothing.
 _Avoid_: Cull, mask
 
 **Slot shape**:
@@ -355,6 +355,14 @@ _Avoid_: Morph target, blendshape (for this driver)
 **Socket**:
 A named frame on a mesh document: a position and a rotation in the rest pose, on a bone or in the document's own frame. A character's `weapon` socket holds a weapon. A weapon's `grip_r` socket goes to it, and the weapon's `foregrip_l` socket is an IK target for the other hand.
 _Avoid_: Slot, attachment point, port
+
+**Surface socket**:
+A socket anchored to the mesh surface: a vertex, or a face and one weight per corner, with an offset in the surface frame there. It follows the shaped and skinned surface, so a pouch socket on a vest moves when a fit shape tightens the vest.
+_Avoid_: Vertex socket, attachment point
+
+**Fit shape**:
+A slot shape that `fit_to_layer` records: it moves gear onto the layer under it in one worn configuration (top `none`: `vest_fit_bare`). Rigid sub-parts move whole.
+_Avoid_: Shrinkwrap, conform shape
 
 **Plant curve**:
 A clip curve per foot, `foot_l_plant` and `foot_r_plant`: 1 while the foot is on the ground, 0 in the air. Foot IK moves a foot onto the ground by that share.
