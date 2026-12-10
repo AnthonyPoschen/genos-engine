@@ -1581,7 +1581,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 &[
                     "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
                     "normals", "radius", "light", "shading", "curvature_range", "light_dir",
-                    "wire", "groups", "clip", "time", "part", "hide_slots", "hard_edges", "bones",
+                    "wire", "groups", "clip", "time", "part", "hide_slots", "worn", "hard_edges", "bones",
                 ],
             )?;
             // The bones to draw, posed by the clip when one is given.
@@ -1845,7 +1845,12 @@ fn view_copy(mesh: &Mesh, command: &Value) -> Result<Option<Mesh>, String> {
     let posed = posed_copy(mesh, command)?;
     let has_part = command.get("part").is_some();
     let has_hide = command.get("hide_slots").is_some();
-    if !has_part && !has_hide {
+    let worn = match command.get("worn") {
+        None | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err("worn is true or false".into()),
+    };
+    if !has_part && !has_hide && !worn {
         return Ok(posed);
     }
     let mut copy = posed.unwrap_or_else(|| mesh.clone());
@@ -1881,6 +1886,14 @@ fn view_copy(mesh: &Mesh, command: &Value) -> Result<Option<Mesh>, String> {
             }
         }
     }
+    // Worn: the faces the equipped options hide are not drawn; a slot in
+    // hide_slots equips nothing, so its hides do not apply.
+    let mut unworn: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    if let Some(Value::Array(items)) = command.get("hide_slots") {
+        unworn.extend(items.iter().filter_map(Value::as_str).map(|s| (s.to_owned(), "none".to_owned())));
+    }
+    let covered = if worn { copy.hidden_faces(&unworn) } else { std::collections::BTreeSet::new() };
+    copy.model.faces.retain(|id, _| !covered.contains(id));
     copy.model.faces.retain(|_, corners| {
         let in_keep = keep
             .as_ref()

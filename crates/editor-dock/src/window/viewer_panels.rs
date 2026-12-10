@@ -90,26 +90,7 @@ impl Viewer {
     /// options not shown, hide the regions the shown options hide, put their
     /// slot shapes on the rest pose, and pose by the clip.
     pub(super) fn reshow(&mut self) {
-        let mut hidden = std::collections::BTreeSet::new();
-        let mut weights: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
-        for slot in &self.snapshot.slots {
-            let wearing = self.wearing.get(&slot.name).filter(|option| slot.options.contains(option)).or(slot.active.as_ref());
-            let slot_off = self.hidden_slots.contains(&slot.name);
-            let worn = wearing.map_or(&[][..], |option| slot.parts_of(option));
-            for part in slot.option_parts.iter().flatten() {
-                if slot_off || !worn.contains(part) {
-                    hidden.extend(self.snapshot.part_faces.get(part).into_iter().flatten().copied());
-                }
-            }
-            let Some(option) = wearing.filter(|_| !slot_off) else { continue };
-            for region in slot.hides_of(option) {
-                hidden.extend(self.snapshot.part_faces.get(region).into_iter().flatten().copied());
-            }
-            for (shape, w) in slot.shapes_of(option) {
-                let total = weights.entry(shape.clone()).or_insert(0.0);
-                *total = (*total + w).min(1.0);
-            }
-        }
+        let (hidden, weights) = self.snapshot.worn(&self.wearing, &self.hidden_slots);
         self.worn_rest = self.snapshot.worn_positions(&weights);
         let keep = |at: usize| u32::try_from(at).is_ok_and(|at| !hidden.contains(&at));
         let pose = self.clip.as_ref().and(self.pose.as_ref());
