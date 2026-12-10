@@ -1,0 +1,47 @@
+{
+  "format": "genos-weapon",
+  "version": 1,
+  "key": "5be1a7c0f4d29e81",
+  "name": "M4A1",
+  "mesh": {"path": "assets/meshes/m4_rifle.json", "key": "14c129b980af9cd4"},
+  "tick_hz": 240,
+  "park": [0, 0, -0.226],
+  "capacity": 30,
+  "cycles": "bolt_carrier",
+  "pulls": "charging_handle",
+  "lock_value": 0.064,
+  "roles": [
+    {"role": "charging_handle", "parts": ["charging_handle", "charging_handle_latch"], "motion": "slide", "axis": [0, 0, -1], "pivot": [0, 0.0672, -0.072], "travel": [0, 0.08],
+     "clear_of": ["upper_receiver", "top_rail", "receiver_boss", "end_plate", "castle_nut", "buffer_tube", "stock", "stock_skin_top_1", "stock_skin_top_-1"]},
+    {"role": "bolt_carrier", "parts": ["bolt_carrier"], "motion": "slide", "axis": [0, 0, -1], "pivot": [0, 0.044, 0.06], "travel": [0, 0.08],
+     "follows": {"role": "charging_handle", "map": [[0, 0], [0.08, 0.08]]},
+     "clear_of": ["upper_receiver", "upper_receiver_wall_top", "upper_receiver_wall_bottom", "upper_receiver_wall_front", "upper_receiver_wall_rear", "ejection_port_cover", "brass_deflector"]},
+    {"role": "trigger", "parts": ["trigger"], "motion": "turn", "axis": [1, 0, 0], "pivot": [0, 0.0028, 0.0367], "travel": [0, 12],
+     "clear_of": ["trigger_guard"]},
+    {"role": "hammer", "parts": [], "motion": "turn", "axis": [1, 0, 0], "pivot": [0, 0.0052, 0.0145], "travel": [0, 60]},
+    {"role": "magazine", "parts": [], "motion": "slide", "axis": [0, -1, 0], "pivot": [0, 0.0129, 0.09], "travel": [0, 0.15]},
+    {"role": "mag_release", "parts": ["mag_release"], "motion": "slide", "axis": [1, 0, 0], "pivot": [-0.0166, 0.0092, 0.0503], "travel": [0, 0.002]},
+    {"role": "bolt_catch", "parts": ["bolt_catch"], "motion": "turn", "axis": [1, 0, 0], "pivot": [0.017, 0.0255, 0.0519], "travel": [-8, 0], "rest": 0},
+    {"role": "selector", "parts": ["selector", "selector_lever"], "motion": "turn", "axis": [-1, 0, 0], "pivot": [0.0136, 0.0116, -0.0206], "travel": [0, 180]},
+    {"role": "ejection_port_cover", "parts": ["ejection_port_cover", "port_cover_ridge", "port_cover_latch"], "motion": "turn", "axis": [0, 0, 1], "pivot": [-0.0141, 0.0387, 0.095], "travel": [0, 150],
+     "clear_of": ["upper_receiver", "magwell", "lower_receiver"]}
+  ],
+  "detents": [
+    {"name": "safe", "value": 0, "safe": true},
+    {"name": "semi", "value": 90},
+    {"name": "auto", "value": 180, "auto": true}
+  ],
+  "cycle": {"seconds": 0.065, "rate_rpm": 800, "back": 0.4, "dwell": 0.48, "eject_at": 0.3},
+  "durations": {"rack": 0.45, "mag_out": 0.35, "mag_in": 0.3, "release": 0.12},
+  "ejection": {"socket": "ejection_port", "direction": [-0.9, 0.3, -0.3], "spread_deg": 10, "speed": [3.0, 5.0], "spin": [30, 80], "restitution": 0.35, "lifetime": 2.0, "length": 0.045, "radius": 0.0048},
+  "sockets": {
+    "muzzle": "muzzle",
+    "ejection_port": "ejection_port",
+    "mag_well": "magazine",
+    "charging_handle_grab": "charging_handle_grab",
+    "bolt_catch_button": "bolt_catch_button",
+    "mag_release_button": "mag_release_button"
+  },
+  "actions": ["fire", "mag_out", "mag_in", "rack", "bolt_catch_release", "selector"],
+  "face": {"eye": [0, 0.112, -0.18], "cheek": [0.015, 0.072, -0.2], "clearance": 0.08}
+}

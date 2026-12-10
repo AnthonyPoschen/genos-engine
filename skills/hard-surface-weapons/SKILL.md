@@ -87,6 +87,19 @@ The M4, its twelve attachments and the pistol are built this way (`assets/source
 
 `genos-editor --headless --viewer-gpu` on a private headless Weston with lavapipe, `viewer_view` with `target` on the part and a close `distance`, and the `channel` (albedo, normal, roughness) when a picture looks wrong. A checker albedo of 2-texel squares tells a sampling limit from a bake problem (16-texel squares survive a 4x downsample and prove nothing). The atlas was read nearest-texel until the renderer's filtering fix; square blocks on worn edges meant that, not the bake. `viewer_view` `yaw` and `pitch` are radians (1.5708 is the right side of a weapon, -1.5708 the left); a value in degrees gives an end-on or upside-down view. The camera's near plane is 0.05 m: a `distance` that puts it inside the part shows the far face from inside, mirrored. `wear` takes option names; empty an optional slot with `hide_slots`.
 
+## Weapon rigs and mechanism data
+
+A weapon that moves has a rig in its mesh document and a mechanism file beside it. The M4 (`assets/weapons/m4_rifle.weapon`) and the pistol (`assets/weapons/pistol.weapon`) are the worked examples. The record is `docs/systems/weapons.md`.
+
+- Use the standard role names for the bones, not names for one weapon: `bolt_carrier`, `charging_handle`, `slide`, `barrel`, `trigger`, `hammer`, `magazine`, `mag_release`, `bolt_catch`, `selector`, `ejection_port_cover`. Leave out a role the weapon does not have.
+- Make each moving part its own part in the generator. Model the parts at rest: bolt forward, cover closed, trigger forward, selector on the detent that the `rest` value names.
+- Give a moving part room to move. A part that slides into the receiver needs a slot in the model, not a solid. The M4 carrier runs back into a slot behind a real ejection port: the right wall is pieces round the port and a 0.8 mm skin behind it. A slide that runs back must show what is under it: the pistol barrel runs from the hood to the crown.
+- Write the `.weapon` file: per role the parts, `motion` (`slide` in metres or `turn` in degrees), `axis`, `pivot` (the pin centre for a turn), `travel`, `rest`, `follows` (a leader and a map: the carrier follows the handle on a pull; the pistol barrel tilts from 3 mm of slide), and `clear_of` (the parts it must never cross). Then `cycles`, `pulls`, `lock_value`, `detents`, `cycle`, `durations`, `ejection`, `sockets`, `actions`, `face`, `park`. Read the part bounds with a short script on the game mesh before you choose pivots.
+- Run `assets/source/m4/build/rig.py WEAPON DOC` (`install.py` runs it after an install). It adds a bone per role under `weapon` (head on the pivot), binds the parts with `lock_part_bone`, and puts the sockets on their bones: the ejection port on `weapon`, each grab and button on its role bone, the magazine socket on `magazine` (a held magazine then follows it).
+- Run `genos-weapons --weapon FILE --gates` and `--calibrate`. All six gates pass, and each calibration is `CAUGHT`. The intersection gate found the M4 charging handle 3 mm inside the end plate at rest and in the stock's top at 80 mm of pull; the fix was in the model (the handle 3.2 mm higher, a 5 mm dip in the stock's top front), not in the travel.
+- Run `fit_check.py` again: the seat checks must still pass after the rig.
+- Look at the mechanism: `genos-weapons --dump` gives the bone transforms per tick, and a copy of the document posed by those transforms, drawn with `render_view hard_edges: 40`, gives clay pictures at any tick. In the viewer, open the Weapon drawer, or send `viewer_view` `{weapon: {action: fire}, clip: weapon, time: T, play: false}` and step `time` to hold frames of the cycle.
+
 ## Working without the editor
 
 - `cargo run -p genos-meshkernel --example mesh_do -- DOC.json COMMANDS` runs one command or a list on a saved document and saves it back. Use it when the MCP server is not running.

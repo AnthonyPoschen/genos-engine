@@ -627,6 +627,7 @@ dependencies = [
  "genos-scene-lib",
  "genos-stress",
  "genos-ui",
+ "genos-weapons",
  "genos-window",
  "genos-workbench",
 ]
@@ -686,6 +687,21 @@ version = "0.1.0"
 dependencies = [
  "genos-json",
  "genos-ui",
+]
+
+[[package]]
+name = "genos-weapons"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+]
+
+[[package]]
+name = "genos-weapons-debug"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+ "genos-weapons",
 ]
 
 [[package]]

@@ -59,6 +59,14 @@ pub enum Facts {
     Mesh(MeshFacts),
     Skeleton(Skeleton),
     ClipSet(ClipSet),
+    Weapon(WeaponFacts),
+}
+
+/// A weapon document's mesh and the bones its rig adds to that mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeaponFacts {
+    pub mesh: AssetRef,
+    pub bones: Vec<String>,
 }
 
 /// What one asset holds.
@@ -106,6 +114,7 @@ pub fn extract(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracte
         Kind::Script => text(&file).map(|t| out.edges = script(&t, &asset.path, known)),
         Kind::Material => text(&file).map(|t| out.edges = material(&t, &asset.path)),
         Kind::MaterialRecipe => text(&file).and_then(|t| crate::recipe::Recipe::parse(&t)).map(|_| ()),
+        Kind::Weapon => json(&file).and_then(|v| weapon(&v, &mut out)),
         Kind::Model if is_ext(&asset.path, "gltf") => json(&file).map(|v| out.edges = gltf(&v, &asset.path)),
         Kind::Model | Kind::Mesh | Kind::Texture | Kind::Source | Kind::Sound => Ok(()),
     };
@@ -125,6 +134,25 @@ fn text(file: &Path) -> Result<String, String> {
 
 fn json(file: &Path) -> Result<Value, String> {
     genos_json::parse(&text(file)?)
+}
+
+/// A weapon document's reference: the mesh document its rig drives.
+fn weapon(doc: &Value, out: &mut Extracted) -> Result<(), String> {
+    if doc.get("format").and_then(Value::as_str) != Some("genos-weapon") {
+        return Err("a weapon document has format genos-weapon".into());
+    }
+    let mesh = doc.get("mesh").ok_or("a weapon document names its mesh")?;
+    let target = AssetRef::from_json(mesh).map_err(|e| format!("mesh: {e}"))?;
+    out.edges.push(Edge::new("mesh", target.clone()).expecting(&[Kind::Mesh]));
+    let bones = doc
+        .get("roles")
+        .and_then(Value::as_array)
+        .map_or(&[][..], |l| l)
+        .iter()
+        .filter_map(|r| r.get("bone").or_else(|| r.get("role")).and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    out.facts = Facts::Weapon(WeaponFacts { mesh: target, bones });
+    Ok(())
 }
 
 /// A mesh document's references: the skeleton, the clip sets, the own
