@@ -628,7 +628,7 @@ fn a_production_animator_meets_the_a2_gates() {
 }
 
 /// Euler degrees `[x, y, z]` of `q`, with the turn Rz . Ry . Rx (the clip key form).
-fn euler(turn: Quat) -> [f64; 3] {
+pub(super) fn euler(turn: Quat) -> [f64; 3] {
     let q = turn;
     let (qx, qy, qz, qw) = (f64::from(q.x), f64::from(q.y), f64::from(q.z), f64::from(q.w));
     let m20 = 2.0 * (qx * qz - qw * qy);
@@ -740,7 +740,7 @@ fn bake(b: &Bound, plans: &[Plan], settle: &[(&'static str, f32)], settled: &str
 /// `KIT`). A3 round 4 (lead review): the side pouches, the plates and the
 /// back stay 1 cm clear; a soldier's sleeve rubs the front pouches and the
 /// cummerbund in a low ready, so there the sleeve may press 5 mm in.
-const KIT: [KitBox; 11] = [
+pub(super) const KIT: [KitBox; 11] = [
     ("pouch_side_l", [0.179, 1.08, -0.046], [0.272, 1.219, 0.081], true, CLEAR),
     ("pouch_side_r", [-0.275, 1.071, -0.025], [-0.19, 1.23, 0.058], true, CLEAR),
     ("side_panel_l", [0.168, 1.065, -0.045], [0.222, 1.235, 0.085], true, CONTACT),
@@ -754,23 +754,23 @@ const KIT: [KitBox; 11] = [
     ("back", [-0.11, 1.117, -0.212], [0.11, 1.378, -0.104], false, CLEAR),
 ];
 /// One kit box: name, min, max, measured by the sleeve (or the arm), least clearance.
-type KitBox = (&'static str, [f32; 3], [f32; 3], bool, f32);
+pub(super) type KitBox = (&'static str, [f32; 3], [f32; 3], bool, f32);
 /// A "clear" box's least clearance (m).
-const CLEAR: f32 = 0.01;
+pub(super) const CLEAR: f32 = 0.01;
 /// A "contact" box's least clearance (m): the sleeve at most 5 mm in.
-const CONTACT: f32 = -0.005;
+pub(super) const CONTACT: f32 = -0.005;
 /// The arm's radius along each bone, (share of the bone, m): the coat's
 /// sleeve, then the glove past the cuff; and the arm itself (`body.py`, `RADIUS`).
-const SLEEVE_UPPER: [(f32, f32); 3] = [(0.0, 0.067), (0.3, 0.085), (1.0, 0.068)];
-const SLEEVE_FORE: [(f32, f32); 5] = [(0.0, 0.07), (0.5, 0.065), (0.88, 0.059), (0.9, 0.03), (1.0, 0.03)];
-const SKIN_UPPER: [(f32, f32); 2] = [(0.0, 0.053), (1.0, 0.053)];
-const SKIN_FORE: [(f32, f32); 3] = [(0.0, 0.04), (0.9, 0.035), (1.0, 0.03)];
+pub(super) const SLEEVE_UPPER: [(f32, f32); 3] = [(0.0, 0.067), (0.3, 0.085), (1.0, 0.068)];
+pub(super) const SLEEVE_FORE: [(f32, f32); 5] = [(0.0, 0.07), (0.5, 0.065), (0.88, 0.059), (0.9, 0.03), (1.0, 0.03)];
+pub(super) const SKIN_UPPER: [(f32, f32); 2] = [(0.0, 0.053), (1.0, 0.053)];
+pub(super) const SKIN_FORE: [(f32, f32); 3] = [(0.0, 0.04), (0.9, 0.035), (1.0, 0.03)];
 /// The upper arm's share at the carrier's armhole: above it is not checked.
-const ARMHOLE: f32 = 0.25;
+pub(super) const ARMHOLE: f32 = 0.25;
 /// The front pouches and plate, where the left hand takes a magazine in a reload.
 const RELOAD_FRONT: [&str; 5] = ["pouch_front_l", "pouch_front_c", "pouch_front_r", "pouch_admin", "plate_front"];
 
-fn interp(profile: &[(f32, f32)], t: f32) -> f32 {
+pub(super) fn interp(profile: &[(f32, f32)], t: f32) -> f32 {
     for w in profile.windows(2) {
         if t <= w[1].0 {
             let s = (t - w[0].0) / (w[1].0 - w[0].0).max(1e-6);

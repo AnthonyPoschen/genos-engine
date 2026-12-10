@@ -275,12 +275,48 @@ pub fn reload_plan(state: &WeaponState) -> Vec<HandKind> {
     }
 }
 
+/// How the character carries the weapon when it does not aim (`hands.carry`
+/// in the `.weapon` file).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Carry {
+    /// Both hands on it, across the body (a rifle: the diagonal low ready).
+    #[default]
+    TwoHands,
+    /// The right hand alone, the arm at the side (a pistol); the character
+    /// keeps its own idle, walk and run.
+    OneHand,
+}
+
+impl Carry {
+    /// # Errors
+    /// The name is not `two_hands` or `one_hand`.
+    pub fn parse(name: &str) -> Result<Carry, String> {
+        match name {
+            "two_hands" => Ok(Carry::TwoHands),
+            "one_hand" => Ok(Carry::OneHand),
+            other => Err(format!("hands.carry is two_hands or one_hand, not {other}")),
+        }
+    }
+
+    /// The character animator's parameters that pick this carry: `hold`
+    /// weights the two-handed carry layer and the off hand's IK, `side_hold`
+    /// the one-handed arm layer.
+    #[must_use]
+    pub fn params(self) -> [(&'static str, f32); 2] {
+        match self {
+            Carry::TwoHands => [("hold", 1.0), ("side_hold", 0.0)],
+            Carry::OneHand => [("hold", 0.0), ("side_hold", 1.0)],
+        }
+    }
+}
+
 /// A weapon's hand data (`hands` in the `.weapon` file): the human clip of
-/// each action kind, and the socket of each grip purpose.
+/// each action kind, the socket of each grip purpose, and the carry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hands {
     pub clips: Vec<(HandKind, String)>,
     pub grips: Vec<(String, String)>,
+    pub carry: Carry,
 }
 
 impl Hands {
@@ -298,6 +334,9 @@ impl Hands {
             for (k, s) in pairs {
                 out.grips.push((k.clone(), s.as_str().ok_or_else(|| format!("hands.grips.{k} is a socket name"))?.to_owned()));
             }
+        }
+        if let Some(c) = v.get("carry").filter(|c| !c.is_null()) {
+            out.carry = Carry::parse(c.as_str().ok_or("hands.carry is text")?)?;
         }
         Ok(out)
     }

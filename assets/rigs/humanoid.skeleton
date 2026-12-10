@@ -951,6 +951,14 @@
       "pinky_1_r": 1.0,
       "pinky_2_r": 1.0,
       "pinky_3_r": 1.0
+    },
+    "arm_r": {
+      "upper_arm_r": 1.0,
+      "upper_arm_twist_r": 1.0,
+      "forearm_r": 1.0,
+      "forearm_twist_r": 1.0,
+      "hand_r": 1.0,
+      "weapon": 1.0
     }
   }
 }
