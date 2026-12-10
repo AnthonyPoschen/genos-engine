@@ -28,6 +28,8 @@ These references give the form of the attachments and the parts that the primary
 | `references/acog_m150_rco_side_usmc.jpg` | M150 RCO, side view | https://commons.wikimedia.org/wiki/File:M150_RCO_ACOG.jpg | Public domain (PD-USGov) | U.S. Marine Corps Training Command |
 | `references/an_peq2a.jpg` | AN/PEQ-2A infrared aiming light | https://commons.wikimedia.org/wiki/File:AN-PEQ-2A-aiminglight.jpg | Public domain | U.S. government |
 | `references/pmag_cereghino_2000.jpg` | Magpul PMAG 30, side view | https://commons.wikimedia.org/wiki/File:Magpul_PMAG.jpg | CC BY 2.0 (https://creativecommons.org/licenses/by/2.0) | Joe Cereghino (Flickr: IMG_0531). Resized to 2000 px from the 5616 px original. |
+| `references/usgi_30rd_left_side.jpg` | USGI aluminium 30-round magazine, left side: the two side ribs, the catch notch | https://commons.wikimedia.org/wiki/File:M1-M14-M16-magazines.JPG | CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0) | M62. Cropped to the 30-round magazine (1230, 30 to 1510, 840 of the 1600 px original). |
+| `references/usgi_30rd_epm_three_quarter.jpg` | USGI Enhanced Performance Magazine, 30-round, three-quarter view of the side panel and the floor plate | https://commons.wikimedia.org/wiki/File:STANAG_box_magazine_NSN_1005-01-630-9508.jpg | Public domain (U.S. Army) | U.S. Army. Unchanged. |
 
 ## Dimension sources
 

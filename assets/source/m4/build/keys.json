@@ -137,6 +137,62 @@
       "clip_sets": []
      }
     ]
+   },
+   {
+    "name": "rail_top",
+    "order": 6,
+    "optional": true,
+    "default": null,
+    "options": [
+     {
+      "name": "laser",
+      "mesh": {
+       "path": "assets/meshes/m4/rail_laser.json",
+       "key": "736fd46a8a3cf75c"
+      },
+      "clip_sets": []
+     },
+     {
+      "name": "flashlight",
+      "mesh": {
+       "path": "assets/meshes/m4/rail_flashlight.json",
+       "key": "780aafc47af7030d"
+      },
+      "clip_sets": []
+     },
+     {
+      "name": "front_sight",
+      "mesh": {
+       "path": "assets/meshes/m4/sight_front.json",
+       "key": "e5c7897bf0e03a6f"
+      },
+      "clip_sets": []
+     }
+    ]
+   },
+   {
+    "name": "rail_side_r",
+    "order": 7,
+    "optional": true,
+    "default": null,
+    "options": [
+     {
+      "name": "laser",
+      "mesh": {
+       "path": "assets/meshes/m4/rail_laser.json",
+       "key": "736fd46a8a3cf75c"
+      },
+      "clip_sets": []
+     },
+     {
+      "name": "flashlight",
+      "mesh": {
+       "path": "assets/meshes/m4/rail_flashlight.json",
+       "key": "780aafc47af7030d"
+      },
+      "clip_sets": []
+     }
+    ]
    }
   ]
  },
@@ -178,5 +234,8 @@
  },
  "assets/meshes/m4/rail_laser.json": {
   "key": "736fd46a8a3cf75c"
+ },
+ "assets/meshes/m4/sight_front.json": {
+  "key": "e5c7897bf0e03a6f"
  }
 }

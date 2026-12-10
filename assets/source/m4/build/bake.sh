@@ -6,7 +6,7 @@
 set -euo pipefail
 name="$1"; hi="$2"; lo="$3"; size="$4"; levels="$5"; out="$6"; mem="${7:-12}"; extra="${8:-}"
 here="$(cd "$(dirname "$0")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
+root="$(cd "$here/../../../.." && pwd)"
 # The shared heavy-run lock lives in the main checkout (worktrees share it).
 lock="$(cd "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)/genos-debug/agents/heavy.lock"
 mkdir -p "$(dirname "$lock")"

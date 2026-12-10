@@ -67,6 +67,8 @@ Each attachment is its own mesh document. Its origin is the rifle socket of the 
 | `muzzle` | 0, 0.044, 0.4795 (bore, at the crown shoulder) | +z forward along the bore |
 | `foregrip` | 0, 0.0122, 0.255 (face of the bottom rail) | -y down from the rail |
 | `rail_side` | 0.0318, 0.044, 0.27 (face of the left rail) | +x out from the rail |
+| `rail_top` | 0, 0.0758, 0.232 (face of the top RAS rail), rotation 0, 0, 90 | the rail-item frame turned so +x is up |
+| `rail_side_r` | -0.0318, 0.044, 0.27 (face of the right rail), rotation 0, 0, 180 | the rail-item frame turned half round the bore |
 | `magazine` | 0, 0.0129, 0.09 (top of the magazine well) | -y down |
 | `grip_r`, `foregrip_l` | 0, -0.055, -0.05 and 0, -0.045, 0.255 | hand targets for IK |
 
@@ -75,19 +77,30 @@ Each attachment is its own mesh document. Its origin is the rifle socket of the 
 | ACOG TA31 (M150 RCO) on a flat-top mount | body 148 long, bell 49 dia | optical axis 34 mm over the rail (64 mm over the bore) | FM 3-22.9 table 2-7 (5.8 in); axis height is an estimate |
 | Red dot (Aimpoint CompM2, M68 CCO) | 129 long, 38 dia bells, 30 mm tube | axis 29 mm over the rail (61 mm over the bore), z 0.008 to 0.137 | Photo; FM table 2-7 (4.9 in, 2.5 in) |
 | Holographic (EOTech 553 style) | 124 x 49 x 71, window 33 x 26 | hood at the rear | Retail specification (4.9 x 1.8 x 2.8 in) |
+| Front sight, folding (rail_top) | base 32 long, folded 12 high | at the front of the top rail, z 0.284 to 0.316, 3 mm behind the front sight base; folded under every sight line | Estimate |
 | Iron sights (rear BUIS, raised) | base 32 long | aperture 34 mm over the rail (66 mm over the bore), at z -0.05 | Iron sight line from the photo |
 | A2 flash hider | 22.4 dia, 46.5 long, 5 slots over the top | bottom closed | Photo |
 | Suppressor (QDSS-NT4 style) | 38.1 dia, 165 long | starts 10 mm behind the crown shoulder | Retail specification (1.5 x 6.5 in) |
 | Vertical grip | 32 dia, 106 long | clamp 43 long | Estimate from the SOPMOD poster |
 | Angled grip (AFG style) | 104 long, 32 deep at the rear | | Estimate |
-| Flashlight with offset mount | 32 bezel, 126 long | light axis 30 mm out from the rail | Estimate from the SOPMOD poster |
-| Laser box (AN/PEQ-2A style) | 163 x 50 x 30 | on the left rail; 30 mm out from the rail | FM table 2-7 (6.4 in, 1.2 in); the 50 mm width is an estimate |
-| 30-round STANAG magazine | 22.5 wide, about 66 front to back | 147 below the top of the well | Photo |
-| 40-round PMAG-style magazine | 24.5 wide | 54 longer than the 30-round, more curve | Magpul MAG233 (2-1/8 in longer) |
+| Flashlight with offset mount | 32 bezel, 126 long | light axis 20 mm out from the rail face and 32 mm to its side (below a side rail; beside the sight lines on the top rail) | Estimate from the SOPMOD poster |
+| Laser box (AN/PEQ-2A style) | 165 x 50 x 26.5 with its clamp | left, right or top rail | FM table 2-7 (6.4 in, 1.2 in); the 50 mm width is an estimate. The box is 3.5 mm lower than the FM height, so on the top rail it stays 3 mm under the red dot's axis (y 0.1048). |
+| 30-round STANAG magazine | 22.5 wide, about 66 front to back | 147 below the top of the well; two side ribs at 0.33 and 0.61 of the panel width from the front at the top, 0.37 and 0.67 at the bottom, 6.5 wide, 0.9 proud | Photo; ribs measured on `references/usgi_30rd_left_side.jpg` |
+| 40-round PMAG-style magazine | 24.5 wide | 54 longer than the 30-round below the magwell's mouth, more curve; round-count window at 0.83 of the panel width from the front, four square panels at 0.52, grip bars at 0.13 | Magpul MAG233 (2-1/8 in longer); the side detail from `references/pmag_cereghino_2000.jpg` (a PMAG 30). Which edge the window is near is an estimate from that photograph. |
+| Magazine seat (every magazine) | top y 0.0251, 3 mm under the magwell's top | the magazine runs up inside the well; the catch notch (left side) is z 0.049 to 0.057, y 0.007 to 0.011, round the mag catch's axis | Photo: the magazine release button centre is (407, 176) px, z 0.0503, y 0.0092 |
 
 ## Detail on the master
 
 The high master carries the detail the game mesh bakes: bevels on every machined edge, the receiver rail's 20 teeth and the RAS rails' 4 x 16, seven real vents on each RAS diagonal, the open front sight window, the stock's side flutes (gaps between skin panels), A2 grip checkering, the takedown, pivot, hammer and trigger pins with heads, a grooved magazine release, the selector and bolt catch, castle nut lugs, delta ring ribs, and stamped markings: `PROPERTY OF U.S. GOVT`, `M4A1 CARBINE`, `CAL. 5.56 MM`, `SAFE` / `SEMI` / `AUTO`, `M4` and the rail numbers `R14` to `R28`. No maker's name or logo is stamped.
+
+## Lower receiver controls
+
+| Item | Model | Source |
+|---|---|---|
+| Magazine release (right side) | button r 4.9 mm at z 0.0503, y 0.0092, in a pocket with a fence round its top, front and bottom | Photo (the button and fence at 393 to 441 px) |
+| Bolt catch (left side) | lever with a serrated paddle on a boss at the rear of the magwell, z 0.043 to 0.059 | Estimate: the left side is not on the photograph |
+| Fire selector markings (left side) | SAFE forward of the selector hub, SEMI over it, AUTO behind it, each with a pointer tick toward the hub; recessed 0.3 mm with a paint fill | M4A1: SAFE, SEMI, AUTO. The M4's BURST is not on an M4A1, so it is not modelled. |
+| Trigger | the blade hangs from the receiver and curves forward; the finger face (front) is concave | Photo, and the AR-15 trigger form |
 
 ## Not modelled in this pass
 
@@ -96,4 +109,4 @@ The high master carries the detail the game mesh bakes: bevels on every machined
 
 ## Silhouette score
 
-`build/iou.py`, photograph configuration (red dot, A2 flash hider, 30-round magazine, the stock one position in): IoU 0.843 with real openings kept (the trigger guard, the front sight window), 0.860 with openings filled in both.
+`build/iou.py`, photograph configuration (red dot, A2 flash hider, 30-round magazine, the stock one position in): IoU 0.843 with real openings kept (the trigger guard, the front sight window), 0.863 with openings filled in both (0.860 before the magazine seat and trigger changes).

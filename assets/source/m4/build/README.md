@@ -6,10 +6,12 @@ These scripts are the replayable record of the weapon meshes. Each one writes a 
 |---|---|
 | `wkit.py` | The kit: prisms, lathes, bevelled boxes, rail teeth arrays, knurling and stippling, stamped markings, screw heads, and the game-mesh UV commands. It also holds the photograph-to-rifle frame (1.256 px/mm). |
 | `m4_body.py LOD OUT [photo]` | The rifle body. `photo` puts the stock one position in, as on the primary photograph, for the silhouette score. |
-| `m4_attach.py NAME LOD OUT` | One attachment: `optic_acog`, `optic_red_dot`, `optic_holographic`, `optic_iron`, `muzzle_flash_hider`, `muzzle_suppressor`, `foregrip_vertical`, `foregrip_angled`, `rail_laser`, `rail_flashlight`, `mag_stanag_30`, `mag_pmag_40`. |
+| `m4_attach.py NAME LOD OUT` | One attachment: `optic_acog`, `optic_red_dot`, `optic_holographic`, `optic_iron`, `muzzle_flash_hider`, `muzzle_suppressor`, `foregrip_vertical`, `foregrip_angled`, `rail_laser`, `rail_flashlight`, `sight_front`, `mag_stanag_30`, `mag_pmag_40`. |
 | `pistol.py LOD OUT` | The M17-class pistol ([../../pistol/DIMENSIONS.md](../../pistol/DIMENSIONS.md)). |
 | `build.sh DOC CMDS` | Runs a list into a fresh document, in chunks of 1000 (`mesh_do` takes at most 1024 commands a call). |
 | `bake.sh NAME HI LO SIZE LEVELS OUT [MEM] [ARGS]` | Builds both documents, subdivides the master `LEVELS` times with `crease_angle: 30`, and runs `genos-mesh-build`. Holds the shared heavy-run lock. |
+| `fit_check.py [--docs DIR]` | The gates on the installed meshes and maps: trigger orientation, every option seated on its socket, collisions and sight lines across slots, recessed selector markings in the baked maps. `--docs` checks unbaked documents. |
+| `mag_ref_check.py NAME MASTER` | The magazine side-panel detail (ribs, window, panels, bars) against the reference photographs. |
 | `iou.py DOC PREFIX` | The silhouette score against the primary photograph, with real openings kept and with openings filled. |
 | `assemble.py DOC LOD OPTION...` | Imports attachments at their sockets into a scratch document. |
 | `install.py ROOT` | Copies the built meshes and maps to `assets/meshes/` with the keys and slot table in `keys.json`. |

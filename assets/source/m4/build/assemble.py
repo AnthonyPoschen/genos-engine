@@ -6,7 +6,7 @@ import os
 import sys
 
 doc, lod, options = sys.argv[1], sys.argv[2], sys.argv[3:]
-slot_of = {"optic": "optic", "muzzle": "muzzle", "foregrip": "foregrip", "rail": "rail_side", "mag": "magazine"}
+slot_of = {"optic": "optic", "muzzle": "muzzle", "foregrip": "foregrip", "rail": "rail_side", "sight": "rail_top", "mag": "magazine"}
 cmds = []
 for opt in options:
     slot = slot_of[opt.split("_")[0]]
