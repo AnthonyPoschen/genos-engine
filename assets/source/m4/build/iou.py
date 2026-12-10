@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from wkit import Y, Z, PX_PER_M  # noqa: E402
 
 doc, prefix = sys.argv[1], sys.argv[2]
-root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
+root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../.."))
 photo_path = os.path.join(root, "assets/source/m4/references/side_m4a1_peo_soldier.jpg")
 photo = np.asarray(Image.open(photo_path).convert("L")).astype(int)
 H, W = photo.shape

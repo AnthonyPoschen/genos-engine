@@ -5,7 +5,7 @@
 set -euo pipefail
 doc="$1"; cmds="$2"; mem="${3:-8}"
 here="$(cd "$(dirname "$0")" && pwd)"
-bin="$here/../../../target/release/examples/mesh_do"
+bin="$here/../../../../target/release/examples/mesh_do"
 mkdir -p "$(dirname "$doc")"
 rm -f "$doc" "$doc".chunk*
 python3 -c '
