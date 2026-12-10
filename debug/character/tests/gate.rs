@@ -80,3 +80,29 @@ fn arguments_read_and_a_bad_one_is_named() {
     assert!(parse_args(["--nope".to_owned()]).is_err_and(|e| e.contains("--nope")));
     assert!(parse_args(["--slot".to_owned(), "top".to_owned()]).is_err());
 }
+
+#[test]
+fn a_slot_that_follows_the_vest_comes_off_with_it() {
+    let mut mesh = kit(true);
+    let mut tag = primitives::cuboid([0.02, 0.02, 0.01]).unwrap_or_default();
+    for p in tag.model.vertices.values_mut() {
+        p[2] += 0.26;
+    }
+    let tag = mesh.append(&tag).added_vertices;
+    assert!(mesh.add_part("tag", None, &tag, &[]).is_ok());
+    ok(&mut mesh, r#"{"command":"set_slot","name":"tag","order":4,"optional":true,"default":"tag","options":[{"name":"tag","parts":["tag"]}]}"#);
+    let run = |follow: bool| {
+        let mut args = vec!["--slot", "vest=vest,none", "--poses", "rest", "--pocket", "-"];
+        if follow {
+            args.extend(["--follow", "vest:tag"]);
+        }
+        let mut o = parse_args(args.into_iter().map(String::from)).unwrap_or_default();
+        o.out = Some(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(if follow { "gate-follow" } else { "gate-no-follow" }));
+        run_on(&mesh, &o).map_or_else(|_| Vec::new(), |r| r.rows.iter().map(|row| row.layer_checked).collect::<Vec<_>>())
+    };
+    let (with, without) = (run(true), run(false));
+    assert_eq!(with.len(), 2);
+    assert_eq!(with[0], without[0], "with the vest on, the tag is worn either way");
+    assert!(with[1] < without[1], "with the vest off, --follow takes the tag off too: {with:?} vs {without:?}");
+    assert!(parse_args(["--follow".to_owned(), "vest".to_owned()]).is_err());
+}

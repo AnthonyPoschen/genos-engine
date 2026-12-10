@@ -2,7 +2,7 @@
 
 `genos-character-gate` is the slot-combination gate of a dressed character ([character fit](../../docs/systems/character-fit.md)). It is headless. It does not open a window.
 
-It enumerates the slot-option combinations that you give (`--slot top=none,tshirt,shirt,blouse --slot vest=vest,none` gives eight). For each combination it makes a copy of the document that wears them, and runs:
+It enumerates the slot-option combinations that you give (`--slot top=none,tshirt,shirt,blouse --slot vest=vest,none` gives eight). `--follow vest:pouch_l,pouch_r` takes those slots off too in each combination where the vest wears `none`, so pouches do not float where the vest was. For each combination it makes a copy of the document that wears them, and runs:
 
 1. `layer_check` at rest and in the posed set of `--poses` (`rest`, `clips`: every clip key of the document's and the worn options' clip sets, or `all`: the stress poses too), as the MCP command does.
 2. `contact` of each `--contact` gear on the parts under it, at the worn rest. An under part that the combination does not wear is left out. The gear fails when a vertex is inside the layer under it, when the 95th-percentile gap is over `--gap-max`, or when no layer is under it within `--contact-reach`. `--except` names parts that are not judged (rigid pouches).

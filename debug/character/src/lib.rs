@@ -32,6 +32,9 @@ Usage: genos-character-gate --doc PATH --slot NAME=OPT,OPT,... [options]
   --doc PATH            the character: a .gmesh or a mesh document .json
   --slot NAME=A,B,...   a slot and the options to try (none for nothing on);
                         repeat for each slot; every combination is run
+  --follow S:A,B,...    slots A, B, ... hang on slot S: a combination where S
+                        wears none takes them off too (pouches on a vest);
+                        repeat
   --contact G,..:U,..   gear parts and the parts under them (an under part a
                         combination does not wear is left out); repeat
   --except P,...        parts the contact check does not judge (rigid pouches)
@@ -56,6 +59,7 @@ Usage: genos-character-gate --doc PATH --slot NAME=OPT,OPT,... [options]
 pub struct Options {
     pub doc: Option<PathBuf>,
     pub slots: Vec<(String, Vec<String>)>,
+    pub follow: Vec<(String, Vec<String>)>,
     pub contacts: Vec<(Vec<String>, Vec<String>)>,
     pub except: Vec<String>,
     pub pocket: Option<String>,
@@ -74,6 +78,7 @@ impl Default for Options {
         Options {
             doc: None,
             slots: Vec::new(),
+            follow: Vec::new(),
             contacts: Vec::new(),
             except: Vec::new(),
             pocket: Some("shoulder_pocket_r".to_owned()),
@@ -121,6 +126,15 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
                     return Err("--slot is NAME=OPTION,OPTION,...".into());
                 }
                 options.slots.push((name.to_owned(), opts));
+            }
+            "--follow" => {
+                let text = value_of(&mut args, &flag)?;
+                let (host, slots) = text.split_once(':').ok_or("--follow is SLOT:SLOT,SLOT,...")?;
+                let slots = list(slots);
+                if host.trim().is_empty() || slots.is_empty() {
+                    return Err("--follow is SLOT:SLOT,SLOT,...".into());
+                }
+                options.follow.push((host.trim().to_owned(), slots));
             }
             "--contact" => {
                 let text = value_of(&mut args, &flag)?;
@@ -350,6 +364,13 @@ pub fn run_on(mesh: &Mesh, options: &Options) -> Result<Report, String> {
         let mut copy = mesh.clone();
         for (slot, option) in &wear {
             copy.set_active(slot, option).map_err(|e| format!("--slot {slot}={option}: {e}"))?;
+        }
+        for (host, slots) in &options.follow {
+            if wear.iter().any(|(s, o)| s == host && o == "none") {
+                for slot in slots {
+                    copy.set_active(slot, "none").map_err(|e| format!("--follow {host}:{slot}: {e}"))?;
+                }
+            }
         }
         rows.push(check(&mut copy, wear, options, &mut problems)?);
     }
