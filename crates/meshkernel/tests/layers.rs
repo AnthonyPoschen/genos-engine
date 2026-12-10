@@ -355,3 +355,42 @@ fn a_real_poke_through_is_still_reported_on_a_part_that_hides_itself_elsewhere()
         assert!(found[0].vertices.contains(v), "corner {v} pokes through the panel");
     }
 }
+
+/// A sheet folded to 30 degrees along x = 0 (its tip edge on the z axis, both
+/// halves toward -x) beside a box at x 0.02 to 0.3. The tip's mean normal
+/// runs along the fold, toward -x: a ray behind it (+x) met the box. Along the
+/// normal of each of its two faces the box is not behind it: it is not through.
+#[test]
+fn a_folded_rim_beside_a_box_is_not_through_it() {
+    let mut mesh = primitives::cuboid([0.28, 0.1, 2.0]).unwrap_or_default();
+    for p in mesh.model.vertices.values_mut() {
+        *p = [p[0] + 0.16, p[1], p[2] + 0.5];
+    }
+    let block: Vec<u64> = mesh.model.vertices.keys().copied().collect();
+    let (s, c) = (150.0_f64.to_radians().sin(), 150.0_f64.to_radians().cos());
+    for (k, z) in [0.0, 1.0].into_iter().enumerate() {
+        let k = u64::try_from(k).unwrap_or(0);
+        mesh.model.vertices.insert(101 + k, [0.0, 0.0, z]);
+        mesh.model.vertices.insert(103 + k, [-1.0, 0.0, z]);
+        // The right half, turned 150 degrees about z onto the left one.
+        mesh.model.vertices.insert(105 + k, [c, s, z]);
+    }
+    mesh.model.faces.insert(101, vec![101, 103, 104, 102]);
+    mesh.model.faces.insert(102, vec![101, 102, 106, 105]);
+    let fin: Vec<u64> = (101..=106).collect();
+    assert!(mesh.add_part("fin", None, &fin, &[]).is_ok());
+    assert!(mesh.add_part("block", None, &block, &[]).is_ok());
+    let slot = |name: &str, order: u32, part: &str| Slot {
+        name: name.into(),
+        order,
+        optional: false,
+        options: vec![genos_meshkernel::layers::SlotOption::part(part)],
+        active: Some(part.into()),
+        none: None,
+    };
+    assert!(mesh.set_slot(slot("inner", 1, "fin")).is_ok());
+    assert!(mesh.set_slot(slot("outer", 3, "block")).is_ok());
+    let found = mesh.layer_check(0.05).unwrap_or_default();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].vertices.is_empty(), "the fold's tip is beside the box, not in it: {:?} at {}", found[0].vertices, found[0].max_depth);
+}

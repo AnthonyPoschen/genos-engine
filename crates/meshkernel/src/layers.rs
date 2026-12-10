@@ -17,12 +17,17 @@ use genos_assets::AssetRef;
 use genos_json::{array, bool as json_bool, int, object, string, Value};
 
 use crate::bvh::{triangles_from_faces, TriBvh};
-use crate::vec3::{add, scale, V3};
+use crate::vec3::{add, dot, newell, scale, unit, V3};
 use crate::Mesh;
 
 /// How far along the ray the own-surface test starts, past the faces that
 /// meet at the vertex (a folded quad's other triangle can lie a hair below it).
 const SELF_SKIP: f64 = 1e-4;
+
+/// Two faces round a vertex that turn further than this from each other
+/// (cos 95 degrees) make it a rim vertex: the edge of a two-sided panel,
+/// whose mean normal runs along the panel instead of out of a surface.
+const RIM_COS: f64 = -0.087;
 
 /// What an option shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -622,6 +627,33 @@ impl Mesh {
                 covered.insert(*v);
             }
         }
+        if !vertices.is_empty() {
+            // A rim vertex is through only when it is also through along the
+            // normal of each face round it: the carrier's panel edge beside a
+            // pouch has a mean normal along the panel, and a ray along it met
+            // the pouch's side 37 mm away.
+            let around = self.vertex_face_normals(&penetrating, positions);
+            let through_along = |p: V3, n: V3| {
+                let ahead = outer_bvh.ray_hit(p, n, ray_limit).map_or(f64::INFINITY, |h| h.t);
+                let behind = outer_bvh.ray_hit(p, scale(n, -1.0), ray_limit).map_or(f64::INFINITY, |h| h.t);
+                (behind <= reach && behind < ahead).then_some(behind)
+            };
+            vertices.retain(|v| {
+                let faces = around.get(v).map_or(&[][..], Vec::as_slice);
+                let rim = faces.iter().enumerate().any(|(i, a)| faces[i + 1..].iter().any(|b| dot(*a, *b) < RIM_COS));
+                let keep = !rim || positions.get(v).is_some_and(|&p| faces.iter().all(|f| through_along(p, *f).is_some()));
+                if !keep {
+                    penetrating.remove(v);
+                    covered.remove(v);
+                }
+                keep
+            });
+            max_depth = vertices
+                .iter()
+                .filter_map(|v| Some((positions.get(v)?, normals.get(v)?)))
+                .filter_map(|(&p, &n)| through_along(p, n))
+                .fold(0.0, f64::max);
+        }
         let occluded_faces = self
             .part_faces(inner)?
             .into_iter()
@@ -640,6 +672,22 @@ impl Mesh {
             occluded_faces,
         };
         Ok((found, covered))
+    }
+
+    /// The unit normal of each face round each of `vertices`, at `positions`.
+    fn vertex_face_normals(&self, vertices: &BTreeSet<u64>, positions: &BTreeMap<u64, V3>) -> BTreeMap<u64, Vec<V3>> {
+        let mut out: BTreeMap<u64, Vec<V3>> = BTreeMap::new();
+        for corners in self.model.faces.values() {
+            if !corners.iter().any(|c| vertices.contains(c)) {
+                continue;
+            }
+            let points: Vec<V3> = corners.iter().filter_map(|c| positions.get(c).copied()).collect();
+            let Some(n) = unit(newell(&points)) else { continue };
+            for c in corners.iter().filter(|c| vertices.contains(c)) {
+                out.entry(*c).or_default().push(n);
+            }
+        }
+        out
     }
 
     /// Every active inner, outer pair at rest, as the active options wear

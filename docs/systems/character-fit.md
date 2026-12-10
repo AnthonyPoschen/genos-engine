@@ -71,7 +71,7 @@ Tunables: `gap`, `reach`, `smooth`, `thickness`, `attach` (fit); `reach`, `excep
 ## Limits
 
 - The exposed check judges a hidden face against all faces of its own option's parts, hidden ones too (each hidden face is judged against its own option), and skips faces of parts that no worn option wears.
-- The layer check can flag a gear edge vertex whose normal runs along a pouch beside it (soldier, top none: the carrier's back panel edge beside the IFAK, 47 mm "deep" with no visible poke).
+- A rim vertex (two faces round it turn more than 95 degrees from each other: the edge of a two-sided panel) has a mean normal along the panel, not out of a surface. The layer check judges it through only when it is through along the normal of each face round it too. Before, the soldier's carrier back panel edge (top none) was flagged 37 mm "under" the IFAK beside it: the vertex was 15 mm outside the pouch (`tests/layers.rs` `a_folded_rim_beside_a_box_is_not_through_it`). A rim that really pokes through along only one of its faces is not reported; its neighbours on that face are.
 - `fit_to_layer` runs in the editor, not at load time: its output is a saved slot shape. One fit covers one configuration; make one per under-layer that changes the fit (`vest_fit_bare`, `vest_fit_tshirt`).
 - The fit is linear like any slot shape. A vest that must slide over a bending under-layer still needs bone correctives.
 - A sheet gear (no inner surface that faces the under layer) fits every vertex as inner, at `gap`.
