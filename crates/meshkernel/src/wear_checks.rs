@@ -16,7 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::fit::{best_rotation, rotate, Under, M3};
+use crate::fit::{add_outer, best_rotation, rotate, Under, M3};
 use crate::layers::Poses;
 use crate::vec3::{add, dot, length, newell, scale, sub, unit, V3};
 use crate::Mesh;
@@ -26,6 +26,43 @@ pub const TEAR_SHORT: f64 = 0.5;
 pub const TEAR_MIN_AREA: f64 = 2e-4;
 pub const TEAR_MIN_ELEMENTS: usize = 3;
 pub const EXPOSE_REACH: f64 = 0.05;
+
+/// The root of `v` in a union-find forest, with the path shortened.
+fn root(parent: &mut BTreeMap<u64, u64>, v: u64) -> u64 {
+    let mut r = v;
+    while let Some(&p) = parent.get(&r).filter(|p| **p != r) {
+        r = p;
+    }
+    parent.insert(v, r);
+    r
+}
+
+/// Elements (each a chain of vertices) joined where they share a vertex:
+/// per patch, its element count and its vertices.
+fn patches(elements: Vec<Vec<u64>>) -> Vec<(usize, BTreeSet<u64>)> {
+    let mut parent: BTreeMap<u64, u64> = BTreeMap::new();
+    for chain in &elements {
+        for w in chain.windows(2) {
+            parent.entry(w[0]).or_insert(w[0]);
+            parent.entry(w[1]).or_insert(w[1]);
+            let (ra, rb) = (root(&mut parent, w[0]), root(&mut parent, w[1]));
+            if ra != rb {
+                parent.insert(ra.max(rb), ra.min(rb));
+            }
+        }
+    }
+    let mut out: BTreeMap<u64, (usize, BTreeSet<u64>)> = BTreeMap::new();
+    for chain in elements {
+        let Some(first) = chain.first().copied() else { continue };
+        let entry = out.entry(root(&mut parent, first)).or_default();
+        entry.0 += 1;
+        entry.1.extend(chain);
+    }
+    out.into_values().collect()
+}
+
+/// Poses by name, each with every vertex position.
+pub type PoseSet = Vec<(String, BTreeMap<u64, V3>)>;
 
 /// The tears in one pose.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -71,7 +108,7 @@ impl Mesh {
     /// the active options' clip sets (`Clips`, `All`), or none (`Rest`). All
     /// start from the worn rest. The second list says what did not read.
     #[must_use]
-    pub fn check_poses(&self, poses: Poses) -> (Vec<(String, BTreeMap<u64, V3>)>, Vec<String>) {
+    pub fn check_poses(&self, poses: Poses) -> (PoseSet, Vec<String>) {
         if poses == Poses::Rest {
             return (Vec::new(), Vec::new());
         }
@@ -115,12 +152,7 @@ impl Mesh {
             .map(|(v, ns)| {
                 let mut s = [[0.0; 3]; 3];
                 for n in ns {
-                    let (a, b) = (sub(at(rest, *n), at(rest, *v)), sub(at(posed, *n), at(posed, *v)));
-                    for i in 0..3 {
-                        for j in 0..3 {
-                            s[i][j] += a[i] * b[j];
-                        }
-                    }
+                    add_outer(&mut s, sub(at(rest, *n), at(rest, *v)), sub(at(posed, *n), at(posed, *v)));
                 }
                 (*v, s)
             })
@@ -131,12 +163,10 @@ impl Mesh {
             let Some(c) = self.model.faces.get(f) else { continue };
             let (n0, n1) = (normal(rest, c), normal(posed, c));
             let mut s = [[0.0; 3]; 3];
-            for v in c {
-                if let Some(m) = cov.get(v) {
-                    for i in 0..3 {
-                        for j in 0..3 {
-                            s[i][j] += m[i][j];
-                        }
+            for m in c.iter().filter_map(|v| cov.get(v)) {
+                for (row, add_row) in s.iter_mut().zip(m) {
+                    for (cell, x) in row.iter_mut().zip(add_row) {
+                        *cell += x;
                     }
                 }
             }
@@ -146,45 +176,10 @@ impl Mesh {
         }
         out.flipped = turned.len();
         // Patches: connected bad edges and turned faces.
-        let mut parent: BTreeMap<u64, u64> = BTreeMap::new();
-        fn root(parent: &mut BTreeMap<u64, u64>, v: u64) -> u64 {
-            let mut r = v;
-            while let Some(&p) = parent.get(&r).filter(|p| **p != r) {
-                r = p;
-            }
-            parent.insert(v, r);
-            r
-        }
-        let join = |parent: &mut BTreeMap<u64, u64>, a: u64, b: u64| {
-            parent.entry(a).or_insert(a);
-            parent.entry(b).or_insert(b);
-            let (ra, rb) = (root(parent, a), root(parent, b));
-            if ra != rb {
-                parent.insert(ra.max(rb), ra.min(rb));
-            }
-        };
-        let mut elements: Vec<(u64, Vec<u64>)> = Vec::new();
-        for [a, b] in &bad {
-            join(&mut parent, *a, *b);
-            elements.push((*a, vec![*a, *b]));
-        }
-        for f in &turned {
-            let c = self.model.faces.get(f).cloned().unwrap_or_default();
-            for w in c.windows(2) {
-                join(&mut parent, w[0], w[1]);
-            }
-            if let Some(first) = c.first() {
-                elements.push((*first, c.clone()));
-            }
-        }
-        let mut patches: BTreeMap<u64, (usize, BTreeSet<u64>)> = BTreeMap::new();
-        for (v, corners) in elements {
-            let r = root(&mut parent, v);
-            let entry = patches.entry(r).or_default();
-            entry.0 += 1;
-            entry.1.extend(corners);
-        }
-        for (count, vertices) in patches.values() {
+        let mut elements: Vec<Vec<u64>> = bad.iter().map(|e| e.to_vec()).collect();
+        elements.extend(turned.iter().filter_map(|f| self.model.faces.get(f).cloned()));
+        let patches = patches(elements);
+        for (count, vertices) in &patches {
             let area: f64 = faces
                 .iter()
                 .filter_map(|f| self.model.faces.get(f))

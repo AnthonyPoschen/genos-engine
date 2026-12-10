@@ -63,7 +63,7 @@ fn every_combination_passes_with_the_fit_shape_and_the_bare_vest_fails_without_i
     assert!(report.passed(), "{}", report.summary());
     let bare = &report.rows[2];
     assert!(bare.contacts.first().is_some_and(|c| c.inside == 0 && c.p95_gap < 0.005), "the fitted vest sits on the body: {bare:?}");
-    let pocket = bare.pocket.map(|p| p.0).unwrap_or(f64::NAN);
+    let pocket = bare.pocket.map_or(f64::NAN, |p| p.0);
     assert!(pocket.abs() < 1e-6, "the vest's pocket rides on the fitted vest: {pocket}");
     assert!(options("gate-fitted").out.is_some_and(|o| o.join("summary.json").exists()));
 

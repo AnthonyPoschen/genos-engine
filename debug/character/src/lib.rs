@@ -16,6 +16,7 @@
 //! `--gate` exits 1 when a combination fails.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use genos_docstore::Editable;
@@ -204,12 +205,12 @@ impl Report {
             let contact = row.contacts.iter().map(|c| if c.judged == 0 { format!("{} nothing within reach", c.gear) } else { format!("{} {} {:.1}", c.gear, c.inside, c.p95_gap * 1000.0) }).collect::<Vec<_>>().join("; ");
             let pocket = row.pocket.map_or_else(|| "-".to_owned(), |(r, lo, hi, buried)| format!("{:.1} ({:.1}..{:.1}){}", r * 1000.0, lo * 1000.0, hi * 1000.0, if buried { " buried" } else { "" }));
             let result = if row.failures.is_empty() { "PASS".to_owned() } else { format!("FAIL {}", row.failures.join(", ")) };
-            out.push_str(&format!("{} | {}/{} | {} | {} {} | {} {} | {} | {}\n", row.label(), row.layer_failing, row.layer_checked, if contact.is_empty() { "-".into() } else { contact }, row.tears.0, row.tears.1, row.exposed.0, row.exposed.1, pocket, result));
+            let _ = writeln!(out, "{} | {}/{} | {} | {} {} | {} {} | {} | {}", row.label(), row.layer_failing, row.layer_checked, if contact.is_empty() { "-".into() } else { contact }, row.tears.0, row.tears.1, row.exposed.0, row.exposed.1, pocket, result);
         }
         let failing = self.rows.iter().filter(|r| !r.failures.is_empty()).count();
-        out.push_str(&format!("{} combinations, {failing} failing\n", self.rows.len()));
+        let _ = writeln!(out, "{} combinations, {failing} failing", self.rows.len());
         for p in &self.problems {
-            out.push_str(&format!("note: {p}\n"));
+            let _ = writeln!(out, "note: {p}");
         }
         out
     }

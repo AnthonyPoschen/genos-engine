@@ -105,6 +105,9 @@ pub struct Contact {
     pub p95_gap: f64,
 }
 
+/// Gear vertices on one side, each with the under-surface normal and its height over it.
+type Side = BTreeMap<u64, (V3, f64)>;
+
 /// The shown under-surface: its triangles, for the nearest point and its normal.
 pub(crate) struct Under {
     bvh: TriBvh,
@@ -185,7 +188,7 @@ fn vertices_of(mesh: &Mesh, parts: &[String]) -> Result<BTreeSet<u64>, String> {
 /// Gear vertices that face the under-surface (their normal points into it),
 /// each with the nearest point's normal and height. When none faces it the
 /// gear is a sheet, and every vertex counts as inner.
-fn inner_side(vertices: &BTreeSet<u64>, normals: &BTreeMap<u64, V3>, positions: &BTreeMap<u64, V3>, under: &Under, reach: f64) -> (BTreeMap<u64, (V3, f64)>, BTreeMap<u64, (V3, f64)>) {
+fn inner_side(vertices: &BTreeSet<u64>, normals: &BTreeMap<u64, V3>, positions: &BTreeMap<u64, V3>, under: &Under, reach: f64) -> (Side, Side) {
     let mut inner = BTreeMap::new();
     let mut outer = BTreeMap::new();
     for v in vertices {
@@ -239,6 +242,7 @@ impl Mesh {
     /// # Errors
     /// An unknown part, slot or option, gear that is also under, a gap or
     /// reach out of range, or no gear vertex near the under-surface.
+    #[expect(clippy::too_many_lines, reason = "one fit in its steps: inner, outer, smooth, band, rigid parts, record")]
     pub fn fit_to_layer(&mut self, params: &FitParams) -> Result<FitReport, String> {
         if params.parts.is_empty() || params.under.is_empty() {
             return Err("fit_to_layer needs parts (the gear) and under (what it fits onto)".into());
@@ -375,7 +379,7 @@ impl Mesh {
         let report = FitReport { name: name.clone(), inner: inner.len(), outer: outer.len(), moved: deltas.len(), max_offset, rigid: rigid_report, max_gap, min_height };
         self.model.correctives.retain(|c| c.name != name);
         self.add_corrective_shape(CorrectiveShape { name: name.clone(), driver: Driver::Slots, deltas })?;
-        let mut shapes = self.slots.get(&params.slot).and_then(|s| s.worn_option(Some(&params.option))).map(|o| o.shapes.clone()).unwrap_or_default();
+        let mut shapes = self.slots.get(&params.slot).and_then(|s| s.worn_option(Some(&params.option))).map_or_else(BTreeMap::new, |o| o.shapes.clone());
         shapes.insert(name, 1.0);
         self.set_option_effects(&params.slot.clone(), &params.option.clone(), None, Some(shapes))?;
         Ok(report)
@@ -445,19 +449,24 @@ fn rigid_fit(from: &[V3], to: &[V3]) -> (M3, V3) {
     let (Some(ca), Some(cb)) = (mean_of(from), mean_of(to)) else { return (IDENTITY, [0.0; 3]) };
     let mut s = [[0.0; 3]; 3];
     for (a, b) in from.iter().zip(to) {
-        let (a, b) = (sub(*a, ca), sub(*b, cb));
-        for i in 0..3 {
-            for j in 0..3 {
-                s[i][j] += a[i] * b[j];
-            }
-        }
+        add_outer(&mut s, sub(*a, ca), sub(*b, cb));
     }
     let r = best_rotation(&s);
     (r, sub(cb, rotate(&r, ca)))
 }
 
+/// `s += a bᵀ`.
+pub(crate) fn add_outer(s: &mut M3, a: V3, b: V3) {
+    for (row, ai) in s.iter_mut().zip(a) {
+        for (cell, bj) in row.iter_mut().zip(b) {
+            *cell += ai * bj;
+        }
+    }
+}
+
 /// The rotation `R` that best turns the `a` of a covariance `Σ a bᵀ` onto
 /// its `b` (Horn's quaternion method).
+#[expect(clippy::many_single_char_names, reason = "the terms of Horn's quaternion method")]
 pub(crate) fn best_rotation(s: &M3) -> M3 {
     let [[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]] = *s;
     let n = [
@@ -475,6 +484,7 @@ pub(crate) fn best_rotation(s: &M3) -> M3 {
 }
 
 /// The unit eigenvector of the largest eigenvalue of a symmetric 4x4 (Jacobi).
+#[expect(clippy::many_single_char_names, clippy::needless_range_loop, reason = "the Jacobi rotation in its textbook form")]
 fn largest_eigenvector(mut a: [[f64; 4]; 4]) -> [f64; 4] {
     let mut v = [[0.0; 4]; 4];
     for (i, row) in v.iter_mut().enumerate() {

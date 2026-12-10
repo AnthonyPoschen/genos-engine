@@ -113,7 +113,7 @@ fn a_surface_socket_follows_the_skinned_surface_in_a_pose() {
     let rotations = BTreeMap::from([("upper_arm_l", [0.0, 0.0, 50.0]), ("forearm_l", [40.0, 0.0, 0.0])]);
     let posed = posed_surface_sockets(&mesh, &BTreeMap::new(), &rotations);
     let skinned = genos_meshcheck::skin::skin_pose(&mesh.model, &rotations).vertices[&vertex];
-    let watch = posed.iter().find(|s| s.name == "watch").map(|s| s.position).unwrap_or_default();
+    let watch = posed.iter().find(|s| s.name == "watch").map_or([0.0; 3], |s| s.position);
     assert!(gap(watch, skinned) < 1e-9, "on the skinned vertex: {watch:?} vs {skinned:?}");
     assert!(gap(watch, mesh.model.vertices[&vertex]) > 0.05, "the pose moved it");
     let bone = resolved_sockets(&mesh, &BTreeMap::new()).into_iter().find(|s| s.name == "watch").and_then(|s| s.bone);

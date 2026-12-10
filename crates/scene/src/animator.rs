@@ -681,7 +681,7 @@ impl Animator {
                 let mut total = 0.0;
                 for (bone, offset, w) in binding {
                     let Some((q, t)) = self.world.get(*bone).copied() else { continue };
-                    target = target + (t + q.rotate(*offset)) * *w;
+                    target += (t + q.rotate(*offset)) * *w;
                     total += *w;
                 }
                 if total <= 0.0 {

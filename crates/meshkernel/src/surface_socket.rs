@@ -186,6 +186,7 @@ fn euler_matrix(degrees: [f64; 3]) -> [[f64; 3]; 3] {
 }
 
 /// The Euler degrees of a rotation, the inverse of [`euler_matrix`].
+#[expect(clippy::many_single_char_names, reason = "the three angles and the matrix")]
 fn matrix_euler(m: &[[f64; 3]; 3]) -> [f64; 3] {
     let y = (-m[2][0]).clamp(-1.0, 1.0).asin();
     let (x, z) = if m[2][0].abs() < 1.0 - 1e-9 { (m[2][1].atan2(m[2][2]), m[1][0].atan2(m[0][0])) } else { ((-m[1][2]).atan2(m[1][1]), 0.0) };
@@ -214,7 +215,7 @@ pub fn place(mesh: &Mesh, socket: &Socket, positions: &BTreeMap<u64, V3>) -> Opt
     let turn = mat_mul(&basis(&now), &transpose(&basis(&rest)));
     let rotation = matrix_euler(&mat_mul(&turn, &euler_matrix(socket.rotation)));
     let bone = binding(mesh, anchor).into_iter().next().map(|(b, _)| b).or_else(|| socket.bone.clone());
-    Some(Socket { position, rotation, bone, ..socket.clone() })
+    Some(Socket { bone, position, rotation, ..socket.clone() })
 }
 
 /// The bones that skin the anchor, heaviest first, with their weights (the
@@ -257,14 +258,14 @@ pub fn nearest_anchor(mesh: &Mesh, part: Option<&str>, point: V3) -> Result<Anch
             continue;
         }
         for k in 1..points.len() - 1 {
-            let (q, [a, b, c]) = closest_on_triangle(point, points[0], points[k], points[k + 1]);
-            let d = crate::vec3::length(sub(point, q));
-            if best.as_ref().is_none_or(|(bd, _, _)| d < *bd) {
+            let (near, [w0, w1, w2]) = closest_on_triangle(point, points[0], points[k], points[k + 1]);
+            let dist = crate::vec3::length(sub(point, near));
+            if best.as_ref().is_none_or(|(bd, _, _)| dist < *bd) {
                 let mut weights = vec![0.0; points.len()];
-                weights[0] += a;
-                weights[k] += b;
-                weights[k + 1] += c;
-                best = Some((d, face, weights));
+                weights[0] += w0;
+                weights[k] += w1;
+                weights[k + 1] += w2;
+                best = Some((dist, face, weights));
             }
         }
     }
@@ -272,6 +273,7 @@ pub fn nearest_anchor(mesh: &Mesh, part: Option<&str>, point: V3) -> Result<Anch
 }
 
 /// The point of triangle `abc` nearest `p`, and its barycentric weights.
+#[expect(clippy::many_single_char_names, reason = "the closest-point routine in its textbook form")]
 pub(crate) fn closest_on_triangle(p: V3, a: V3, b: V3, c: V3) -> (V3, [f64; 3]) {
     let ab = sub(b, a);
     let ac = sub(c, a);

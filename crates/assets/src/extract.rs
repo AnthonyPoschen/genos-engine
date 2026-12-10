@@ -216,7 +216,7 @@ fn bad_anchors(doc: &Value, body: &Value) -> Vec<(String, String)> {
         list(body.get(key)).iter().filter_map(|e| {
             let e = e.as_array()?;
             let id = e.first()?.as_u64()?;
-            let corners = e.get(1).and_then(Value::as_array).map_or(0, |l| l.len());
+            let corners = e.get(1).and_then(Value::as_array).map_or(0, <[Value]>::len);
             Some((id, corners))
         }).collect()
     };
@@ -228,7 +228,7 @@ fn bad_anchors(doc: &Value, body: &Value) -> Vec<(String, String)> {
         let problem = match (surface.get("vertex").and_then(Value::as_u64), surface.get("face").and_then(Value::as_u64)) {
             (Some(v), None) => (!vertices.contains_key(&v)).then(|| format!("socket {name} is anchored to vertex {v}, which the mesh has not got")),
             (None, Some(f)) => {
-                let weights = surface.get("bary").and_then(Value::as_array).map_or(0, |l| l.len());
+                let weights = surface.get("bary").and_then(Value::as_array).map_or(0, <[Value]>::len);
                 match faces.get(&f) {
                     None => Some(format!("socket {name} is anchored to face {f}, which the mesh has not got")),
                     Some(n) if *n != weights => Some(format!("socket {name}: face {f} has {n} corners and bary has {weights} weights")),

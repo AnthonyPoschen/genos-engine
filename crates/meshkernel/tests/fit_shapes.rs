@@ -20,7 +20,7 @@ fn ok(mesh: &mut Mesh, command: &str) -> Value {
 }
 
 fn num(v: &Value, path: &[&str]) -> f64 {
-    path.iter().fold(Some(v), |at, k| at.and_then(|x| x.get(k))).and_then(Value::as_f64).unwrap_or(f64::NAN)
+    path.iter().try_fold(v, |at, k| at.get(k)).and_then(Value::as_f64).unwrap_or(f64::NAN)
 }
 
 fn radius(p: [f64; 3]) -> f64 {
@@ -76,10 +76,10 @@ fn a_vest_fitted_with_the_shell_off_comes_down_to_the_body_within_the_gap() {
     assert_eq!(mesh.shape_weights(&bare).get("vest_fit_bare"), Some(&1.0));
     assert_eq!(mesh.shape_weights(&BTreeMap::new()).get("vest_fit_bare"), None);
     let contact = ok(&mut mesh, r#"{"command":"contact_check","parts":["vest"],"except":["pouch"],"under":["shell","body"],"wear":{"top":"none"},"reach":0.1}"#);
-    let c = &contact.get("parts").and_then(Value::as_array).map(<[Value]>::to_vec).unwrap_or_default()[0];
+    let c = &contact.get("parts").and_then(Value::as_array).map_or_else(Vec::new, <[Value]>::to_vec)[0];
     assert!(num(c, &["inside"]) == 0.0 && num(c, &["max_gap"]) <= 0.004 + 1e-9 && num(c, &["judged"]) > 100.0, "the contact gate: {c:?}");
     let shelled = ok(&mut mesh, r#"{"command":"contact_check","parts":["vest"],"except":["pouch"],"under":["shell","body"],"reach":0.1}"#);
-    let s = &shelled.get("parts").and_then(Value::as_array).map(<[Value]>::to_vec).unwrap_or_default()[0];
+    let s = &shelled.get("parts").and_then(Value::as_array).map_or_else(Vec::new, <[Value]>::to_vec)[0];
     assert!(num(s, &["inside"]) == 0.0 && (num(s, &["max_gap"]) - 0.005).abs() < 0.002, "with the shell on the vest is as built: {s:?}");
 
     // The vest keeps its thickness, the pouch moves whole, and the anchored socket follows.
