@@ -556,6 +556,9 @@ impl Index {
     fn mesh_findings(&self, asset: &str, mesh: &MeshFacts, out: &mut Vec<Finding>) {
         let skeleton_path = mesh.skeleton.as_ref().and_then(|s| self.resolved_path(s));
         let mut sets: Vec<(String, &AssetRef)> = mesh.clip_sets.iter().enumerate().map(|(i, s)| (format!("clip_sets[{i}]"), s)).collect();
+        for (at, problem) in &mesh.bad_anchors {
+            out.push(finding("socket_anchor_unknown", Severity::Error, asset, Some(at.clone()), problem.clone()));
+        }
         for slot in &mesh.slots {
             for option in &slot.options {
                 sets.extend(option.clip_sets.iter().enumerate().map(|(i, s)| (format!("slots[{}].options[{}].clip_sets[{i}]", slot.name, option.name), s)));

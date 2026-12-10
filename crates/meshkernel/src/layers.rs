@@ -61,6 +61,47 @@ impl SlotOption {
         SlotOption { name: name.to_owned(), target: Target::Parts(vec![name.to_owned()]), clip_sets: Vec::new(), hides: Vec::new(), shapes: BTreeMap::new(), sockets: Vec::new() }
     }
 
+    /// The effects of no option: no parts, nothing hidden or shaped.
+    #[must_use]
+    pub fn none() -> SlotOption {
+        SlotOption { name: "none".to_owned(), target: Target::Parts(Vec::new()), clip_sets: Vec::new(), hides: Vec::new(), shapes: BTreeMap::new(), sockets: Vec::new() }
+    }
+
+    /// Whether the option hides, shapes and gives nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.hides.is_empty() && self.shapes.is_empty() && self.sockets.is_empty()
+    }
+
+    /// `{hides, shapes, sockets}`, each only when set: a slot's `none`.
+    #[must_use]
+    pub fn effects_json(&self) -> Value {
+        let mut out = self.to_json();
+        if let Value::Object(pairs) = &mut out {
+            pairs.retain(|(k, _)| matches!(k.as_str(), "hides" | "shapes" | "sockets"));
+        }
+        out
+    }
+
+    /// A slot's `none`: `{hides, shapes, sockets}`.
+    ///
+    /// # Errors
+    /// Another field, or a field is wrong.
+    pub fn none_from_json(value: &Value) -> Result<SlotOption, String> {
+        if let Value::Object(pairs) = value {
+            if let Some((key, _)) = pairs.iter().find(|(k, _)| !["hides", "shapes", "sockets"].contains(&k.as_str())) {
+                return Err(format!("none has no field {key}; it takes hides, shapes and sockets"));
+            }
+        } else {
+            return Err("none is an object of hides, shapes and sockets".into());
+        }
+        let sockets = match value.get("sockets").filter(|v| !v.is_null()) {
+            Some(v) => crate::links::sockets_from(Some(v)).map_err(|e| format!("sockets: {e}"))?,
+            None => Vec::new(),
+        };
+        Ok(SlotOption { hides: hides_from(value.get("hides"))?, shapes: shapes_from(value.get("shapes"))?, sockets, ..SlotOption::none() })
+    }
+
     /// The parts of this mesh the option shows; none for a mesh or a material.
     #[must_use]
     pub fn parts(&self) -> &[String] {
@@ -182,18 +223,41 @@ pub struct Slot {
     pub options: Vec<SlotOption>,
     /// The option shown, by name. Saved as the slot's default.
     pub active: Option<String>,
+    /// What the slot does while it wears nothing (`none`): the hides, slot
+    /// shapes and sockets of no option. A vest's fit to the bare body
+    /// (`vest_fit_bare`) is a shape the top slot drives with nothing on.
+    /// Saved as `none` only when set.
+    pub none: Option<SlotOption>,
 }
 
 impl Slot {
     /// A slot of part options, one per part, as slots were before options.
     #[must_use]
     pub fn of_parts(name: &str, order: u32, parts: &[String], active: Option<String>) -> Slot {
-        Slot { name: name.to_owned(), order, optional: false, options: parts.iter().map(|p| SlotOption::part(p)).collect(), active }
+        Slot { name: name.to_owned(), order, optional: false, options: parts.iter().map(|p| SlotOption::part(p)).collect(), active, none: None }
     }
 
     #[must_use]
     pub fn option(&self, name: &str) -> Option<&SlotOption> {
         self.options.iter().find(|o| o.name == name)
+    }
+
+    /// The option a choice wears: `None` (the active one is none) or
+    /// `none` gives the slot's [`Slot::none`] effects, a name its option.
+    #[must_use]
+    pub fn worn_option(&self, choice: Option<&str>) -> Option<&SlotOption> {
+        match choice {
+            None | Some("none") => self.none.as_ref(),
+            Some(name) => self.option(name),
+        }
+    }
+
+    /// The option `name` names, or the `none` effects for `none`, to edit.
+    pub fn option_mut(&mut self, name: &str) -> Option<&mut SlotOption> {
+        if name == "none" {
+            return Some(self.none.get_or_insert_with(SlotOption::none));
+        }
+        self.options.iter_mut().find(|o| o.name == name)
     }
 
     /// Every part of this mesh any option shows.
@@ -214,16 +278,20 @@ impl Slot {
         self.active.as_deref().and_then(|a| self.option(a)).map_or(&[], SlotOption::parts)
     }
 
-    /// `{name, order, optional, default, options}`.
+    /// `{name, order, optional, default, options}`, and `none` when set.
     #[must_use]
     pub fn to_json(&self) -> Value {
-        object([
+        let mut out = object([
             ("name", string(self.name.clone())),
             ("order", int(i64::from(self.order))),
             ("optional", json_bool(self.optional)),
             ("default", self.active.clone().map_or(Value::Null, string)),
             ("options", array(self.options.iter().map(SlotOption::to_json).collect())),
-        ])
+        ]);
+        if let (Value::Object(pairs), Some(none)) = (&mut out, self.none.as_ref().filter(|n| !n.is_empty())) {
+            pairs.push(("none".to_owned(), none.effects_json()));
+        }
+        out
     }
 
     /// The `options` form, or the old `alternatives` (part names) and `active`.
@@ -252,7 +320,11 @@ impl Slot {
             (None, None) => Vec::new(),
             (Some(_), Some(_)) => return Err(format!("slot {name}: give options, or the older alternatives, not both")),
         };
-        Ok(Slot { name, order, optional, options, active })
+        let none = match value.get("none").filter(|v| !v.is_null()) {
+            Some(v) => Some(SlotOption::none_from_json(v).map_err(|e| format!("slot {name} none: {e}"))?),
+            None => None,
+        };
+        Ok(Slot { name, order, optional, options, active, none })
     }
 
     /// Every reference the slot's options hold.
@@ -318,25 +390,33 @@ struct PairAcc {
 
 /// The character's sockets with what it wears: its own, then each slot's
 /// worn option (the one in `worn`, else the active one; `none` or an unknown
-/// option shows nothing) from the inside out, an option's socket taking the
-/// place of one of the same name. So the outermost worn layer that gives a
-/// socket wins (a plate carrier's `shoulder_pocket_r` over the coat's over
-/// the body's), and taking it off gives the one under it back. The result
-/// depends only on the document and the slot choices, which a game
-/// replicates; slots of the same order go by name.
+/// option gives the slot's `none` effects, if any) from the inside out, an
+/// option's socket taking the place of one of the same name. So the
+/// outermost worn layer that gives a socket wins (a plate carrier's
+/// `shoulder_pocket_r` over the coat's over the body's), and taking it off
+/// gives the one under it back. A surface socket then takes its place on the
+/// worn rest surface (slot shapes and fit shapes on), with its bone the one
+/// that skins its anchor most. The result depends only on the document and
+/// the slot choices, which a game replicates; slots of the same order go by
+/// name.
 #[must_use]
 pub fn resolved_sockets(mesh: &Mesh, worn: &BTreeMap<String, String>) -> Vec<crate::links::Socket> {
     let mut out = mesh.links.sockets.clone();
     let mut slots: Vec<&Slot> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     for slot in slots {
-        let chosen = match worn.get(&slot.name) {
-            Some(name) => slot.option(name),
-            None => slot.active.as_deref().and_then(|a| slot.option(a)),
-        };
+        let chosen = slot.worn_option(worn.get(&slot.name).map(String::as_str).or(slot.active.as_deref()));
         for socket in chosen.map_or(&[][..], |o| &o.sockets[..]) {
             out.retain(|s| s.name != socket.name);
             out.push(socket.clone());
+        }
+    }
+    if out.iter().any(|s| s.surface.is_some()) {
+        let rest = mesh.worn_rest(&mesh.shape_weights(worn));
+        for socket in &mut out {
+            if let Some(placed) = crate::surface_socket::place(mesh, socket, rest.as_ref()) {
+                *socket = placed;
+            }
         }
     }
     out
@@ -361,6 +441,14 @@ impl Mesh {
                 return Err(format!("no part named {missing}"));
             }
             self.check_option_effects(&slot.name, option)?;
+        }
+        if let Some(none) = &slot.none {
+            self.check_option_effects(&slot.name, none)?;
+        }
+        for option in slot.options.iter_mut().chain(slot.none.iter_mut()) {
+            for socket in &mut option.sockets {
+                *socket = self.anchored_socket(socket.clone()).map_err(|e| format!("slot {} option {}: {e}", slot.name, option.name))?;
+            }
         }
         if let Some(active) = &slot.active {
             if slot.option(active).is_none() {

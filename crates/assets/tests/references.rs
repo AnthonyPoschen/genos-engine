@@ -353,3 +353,19 @@ fn a_slot_option_hiding_a_missing_part_or_driving_a_missing_slot_shape_is_an_err
     let json = genos_json::encode(&genos_assets::report::links(&index, "assets/meshes/trooper.json", "uses", &[]));
     assert!(json.contains(r#""slot_effects":[{"slot":"helmet","option":"ach","hides":["hair","feet"]"#), "{json}");
 }
+
+#[test]
+fn a_surface_socket_on_a_missing_vertex_or_face_is_an_error_and_a_none_shape_is_checked() {
+    let root = project("socket-anchors");
+    write(
+        &root,
+        "assets/meshes/vested.json",
+        r#"{"format":"genos-mesh-document","version":1,"sockets":[{"name":"ok","position":[0,0,0],"surface":{"vertex":1}},{"name":"gone","position":[0,0,0],"surface":{"vertex":9}}],"mesh":{"vertices":[[1,0,0,0],[2,1,0,0],[3,0,1,0]],"faces":[[1,[1,2,3]]],"parts":[{"name":"body"}],"correctives":[],"slots":[{"name":"top","optional":true,"options":[{"name":"vest","parts":["body"],"sockets":[{"name":"pouch","position":[0,0,0],"surface":{"face":1,"bary":[0.5,0.5]}}]}],"none":{"shapes":{"vest_fit_bare":1}}}]}}"#,
+    );
+    let index = Index::build(&root);
+    let found = codes(&index, Some("assets/meshes/vested.json"));
+    assert!(found.contains(&"socket_anchor_unknown assets/meshes/vested.json sockets[gone].surface".to_owned()), "{found:?}");
+    assert!(found.contains(&"socket_anchor_unknown assets/meshes/vested.json slots[top].options[vest].sockets[pouch].surface".to_owned()), "two weights on a triangle: {found:?}");
+    assert!(!found.iter().any(|c| c.contains("sockets[ok]")), "{found:?}");
+    assert!(found.contains(&"slot_shape_unknown assets/meshes/vested.json slots[top].options[none].shapes".to_owned()), "the none shapes are checked: {found:?}");
+}

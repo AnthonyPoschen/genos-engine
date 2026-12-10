@@ -104,6 +104,7 @@ mod sparse;
 mod sculpt_brushes;
 mod subdivide;
 pub mod surface;
+pub mod surface_socket;
 pub mod surface_quality;
 pub mod templates;
 pub mod tip;

@@ -1729,7 +1729,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             reply
         }
         "set_slot" => {
-            only(command, &["command", "name", "order", "optional", "default", "options", "alternatives", "active"])?;
+            only(command, &["command", "name", "order", "optional", "default", "options", "alternatives", "active", "none"])?;
             mesh.set_slot(crate::layers::Slot::from_json(command)?)?;
             slots_json(mesh)
         }
@@ -1745,18 +1745,32 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             slots_json(mesh)
         }
         "links" | "set_skeleton" | "set_anim" | "set_clip_sets" | "set_action" | "remove_action" | "set_socket" | "remove_socket" => crate::links::command(mesh, command)?,
+        "sockets" => {
+            only(command, &["command", "wear", "clip", "time"])?;
+            let worn = wear_choices(command)?;
+            let placed = match command.get("clip") {
+                None | Some(Value::Null) => crate::layers::resolved_sockets(mesh, &worn),
+                Some(_) => {
+                    let pose = mesh.sample_clip_worn(text(command, "clip")?, number(command, "time", 0.0)?, false, &worn)?;
+                    let resolved = crate::layers::resolved_sockets(mesh, &worn);
+                    resolved.iter().map(|s| crate::surface_socket::place(mesh, s, &pose.vertices).unwrap_or_else(|| s.clone())).collect()
+                }
+            };
+            object([("sockets", array(placed.iter().map(crate::links::Socket::to_json).collect())), ("worn", worn_json(mesh, &worn))])
+        }
         "slots" => {
             only(command, &["command"])?;
             slots_json(mesh)
         }
         "set_option_effects" => {
-            only(command, &["command", "slot", "option", "hides", "shapes"])?;
+            only(command, &["command", "slot", "option", "hides", "shapes", "sockets"])?;
             let hides = command.get("hides").map(|h| crate::layers::hides_from(Some(h))).transpose()?;
             let shapes = command.get("shapes").map(|s| crate::layers::shapes_from(Some(s))).transpose()?;
-            if hides.is_none() && shapes.is_none() {
-                return Err("set_option_effects needs hides, shapes or both".into());
+            let sockets = command.get("sockets").map(|s| crate::links::sockets_on(Some(mesh), Some(s))).transpose()?;
+            if hides.is_none() && shapes.is_none() && sockets.is_none() {
+                return Err("set_option_effects needs hides, shapes, sockets or some of them".into());
             }
-            mesh.set_option_effects(text(command, "slot")?, text(command, "option")?, hides, shapes)?;
+            mesh.set_option_effects_with(text(command, "slot")?, text(command, "option")?, hides, shapes, sockets)?;
             slots_json(mesh)
         }
         "worn" => {

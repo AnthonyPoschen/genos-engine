@@ -136,17 +136,24 @@ struct Hold {
     local: Frame,
 }
 
+/// The holder's socket `name` with what it wears (its active options), a
+/// surface socket placed on its worn rest surface and on the bone that skins
+/// its anchor most ([`genos_meshkernel::layers::resolved_sockets`]).
+fn holder_socket(holder: &Mesh, name: &str) -> Option<Socket> {
+    genos_meshkernel::layers::resolved_sockets(holder, &std::collections::BTreeMap::new()).into_iter().find(|s| s.name == name)
+}
+
 /// Option `option` of `holder`'s slot `slot`, read from `root` and placed in
 /// `holder`'s frame by the one rule: its grip (or origin) on `holder`'s
 /// socket named for the slot. `None` when the option does not show a mesh;
 /// an error when there is no such socket or the file does not load.
 fn hold(holder: &Mesh, slot: &str, option: &SlotOption, root: &Path) -> Option<Result<Hold, String>> {
     let Target::Mesh(reference) = &option.target else { return None };
-    let Some(socket) = holder.links.sockets.iter().find(|s| s.name == slot) else {
+    let Some(socket) = holder_socket(holder, slot) else {
         return Some(Err(format!("no socket named {slot} to hold {}", reference.path)));
     };
     Some(match read(root, &reference.path) {
-        Ok(mesh) => Ok(Hold { path: reference.path.clone(), local: held_by(socket, &mesh), mesh }),
+        Ok(mesh) => Ok(Hold { path: reference.path.clone(), local: held_by(&socket, &mesh), mesh }),
         Err(e) => Err(format!("{} does not load: {e}", reference.path)),
     })
 }
@@ -233,7 +240,7 @@ pub fn held_meshes(character: &Mesh, root: &Path) -> (Vec<Held>, Vec<String>) {
         for option in &slot.options {
             let Target::Mesh(reference) = &option.target else { continue };
             let what = format!("slot {} option {}", slot.name, option.name);
-            let Some(socket) = character.links.sockets.iter().find(|s| s.name == slot.name) else {
+            let Some(socket) = holder_socket(character, &slot.name) else {
                 problems.push(format!("{what}: the character has no {} socket to hold it", slot.name));
                 continue;
             };
@@ -253,7 +260,7 @@ pub fn held_meshes(character: &Mesh, root: &Path) -> (Vec<Held>, Vec<String>) {
                 continue;
             }
             let bone_rest = Frame::new(Quat::IDENTITY, vec3(bone.position));
-            let local = bone_rest.inverse().then(held_by(socket, &mesh));
+            let local = bone_rest.inverse().then(held_by(&socket, &mesh));
             held.push(Held {
                 slot: slot.name.clone(),
                 option: option.name.clone(),
@@ -298,7 +305,8 @@ pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, doc: &Mesh, root: &Path) 
                 None => continue,
                 Some(Err(e)) => notes.push(e),
                 Some(Ok(held)) => {
-                    let bone = doc.links.sockets.iter().find(|s| s.name == slot.name).and_then(|s| s.bone.as_ref());
+                    let socket = holder_socket(doc, &slot.name);
+                    let bone = socket.as_ref().and_then(|s| s.bone.as_ref());
                     let joint = bone.and_then(|b| doc.model.bones.iter().position(|x| &x.name == b)).and_then(|i| u16::try_from(i).ok());
                     for attached in attachments(&held.mesh, &held.path, root, HOLD_DEPTH - 1, &mut notes) {
                         append(snapshot, &attached.mesh, &root.join(&attached.path), held.local.then(attached.local), joint, &mut faces);
