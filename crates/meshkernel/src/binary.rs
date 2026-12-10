@@ -431,6 +431,7 @@ fn write_mesh_body(out: &mut Out<'_>, mesh: &Mesh, key: Option<&genos_assets::ke
         feature_lines,
         subject,
         texture,
+        part_textures: _, // in the auxiliary JSON
         links,
         settings: _, // a session value; not saved
         sculpt_index: _,
@@ -617,6 +618,7 @@ fn write_mesh_body(out: &mut Out<'_>, mesh: &Mesh, key: Option<&genos_assets::ke
             }),
         ),
         ("texture_key", links.texture_key.as_ref().map_or(Value::Null, |k| genos_json::string(k.as_str()))),
+        ("part_textures", Value::Object(mesh.part_textures.iter().map(|(k, v)| (k.clone(), genos_json::string(v.as_str()))).collect())),
         (
             "part_materials",
             Value::Object(parts.values().filter_map(|p| p.material.as_ref().map(|m| (p.name.clone(), m.to_json()))).collect()),
@@ -1204,6 +1206,12 @@ impl<'a> Reader<'a> {
             for (name, value) in pairs {
                 let material = crate::parts::MaterialRef::from_json(value).map_err(|e| format!("gmesh part {name}: material: {e}"))?;
                 mesh.parts.get_mut(name).ok_or_else(|| format!("gmesh part_materials names {name}, which is not a part"))?.material = Some(material);
+            }
+        }
+        if let Some(Value::Object(pairs)) = aux.get("part_textures") {
+            for (name, value) in pairs {
+                let path = value.as_str().ok_or_else(|| format!("gmesh part_textures.{name} is a path"))?;
+                mesh.part_textures.insert(name.clone(), path.to_owned());
             }
         }
         crate::regions::regions_from(&aux, &mut mesh)?;

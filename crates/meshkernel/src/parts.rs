@@ -128,6 +128,9 @@ impl Mesh {
             .ok_or_else(|| format!("{name} is not a part"))?;
         to.clone_into(&mut part.name);
         self.parts.insert(to.to_owned(), part);
+        if let Some(texture) = self.part_textures.remove(name) {
+            self.part_textures.insert(to.to_owned(), texture);
+        }
         for part in self.parts.values_mut() {
             if part.parent.as_deref() == Some(name) {
                 part.parent = Some(to.to_owned());
@@ -267,6 +270,52 @@ impl Mesh {
         out
     }
 
+    /// The part texture each face draws (`part_textures`): that of the
+    /// deepest part holding all its corners, or of that part's nearest
+    /// ancestor with one. A face of no such part is left out.
+    #[must_use]
+    pub fn face_part_textures(&self) -> BTreeMap<u64, String> {
+        let mut out = BTreeMap::new();
+        if self.part_textures.is_empty() {
+            return out;
+        }
+        let parent = |name: &str| self.parts.get(name).and_then(|p| p.parent.clone());
+        let depth = |name: &str| {
+            let mut d = 0usize;
+            let mut at = parent(name);
+            while let Some(n) = at {
+                d += 1;
+                if d > self.parts.len() {
+                    break;
+                }
+                at = parent(&n);
+            }
+            d
+        };
+        let inherited = |name: &str| {
+            let mut at = Some(name.to_owned());
+            for _ in 0..=self.parts.len() {
+                let n = at?;
+                if let Some(t) = self.part_textures.get(&n) {
+                    return Some(t.clone());
+                }
+                at = parent(&n);
+            }
+            None
+        };
+        // Deepest part first: a face takes the deepest part holding all its corners.
+        let mut ranked: Vec<(&Part, usize, Option<String>)> = self.parts.values().map(|p| (p, depth(&p.name), inherited(&p.name))).collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.cmp(&b.0.name)));
+        for (id, corners) in &self.model.faces {
+            if let Some((_, _, texture)) = ranked.iter().find(|(p, _, _)| corners.iter().all(|v| p.vertices.contains(v))) {
+                if let Some(t) = texture {
+                    out.insert(*id, t.clone());
+                }
+            }
+        }
+        out
+    }
+
     /// The colour each face draws in: that of the deepest part holding all
     /// its corners, or of that part's nearest coloured ancestor. A face of no
     /// coloured part is left out.
@@ -317,6 +366,7 @@ impl Mesh {
         self.parts
             .remove(name)
             .ok_or_else(|| format!("{name} is not a part"))?;
+        self.part_textures.remove(name);
         for part in self.parts.values_mut() {
             if part.parent.as_deref() == Some(name) {
                 part.parent = None;
