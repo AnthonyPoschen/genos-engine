@@ -34,19 +34,19 @@ const MAX_CACHED_IMAGES: usize = 32;
 
 type TexId = Option<(String, u32, u32)>;
 
+/// One map set the shown faces read: its number, whether all its faces have
+/// UVs, and its albedo, normal, AO, roughness and metallic maps.
+type SetKey = (u16, bool, [TexId; 5]);
+
 #[derive(Clone, Debug, PartialEq)]
 struct MaterialKey {
     doc: String,
     solid: bool,
-    has_uvs: bool,
     gpu_skinned: bool,
     material: PreviewMaterial,
     channel: ViewChannel,
-    albedo: TexId,
-    normal: TexId,
-    ao: TexId,
-    roughness: TexId,
-    metallic: TexId,
+    /// The document's own maps and each held mesh's own: one surface each.
+    sets: Vec<SetKey>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +111,8 @@ pub(crate) struct ViewerWorld {
     material_key: Option<MaterialKey>,
     topology: Option<u64>,
     look: Option<u64>,
-    surface: CachedSurface,
+    /// The surface of each map set drawn, one mesh object each, in order.
+    surfaces: Vec<(u16, CachedSurface)>,
     world: World,
     backdrop: World,
     camera: Camera,
@@ -124,7 +125,7 @@ impl ViewerWorld {
             material_key: None,
             topology: None,
             look: None,
-            surface: CachedSurface::default(),
+            surfaces: Vec::new(),
             world: empty_studio_world(),
             backdrop: empty_backdrop_world(),
             camera: Camera::opening(),
@@ -143,29 +144,19 @@ impl ViewerWorld {
     /// change; skinned animation ticks update only `world.skins[0]` (bone dual
     /// quaternions) while bind-pose vertices stay resident in the GPU pool.
     pub(crate) fn sync(&mut self, state: &ViewerState<'_>) {
-        let tex_id = |tex: &Option<std::sync::Arc<SnapshotTexture>>| {
-            tex.as_deref()
-                .map(|t| (t.path.clone(), t.width, t.height))
-        };
-        let has_uvs = snapshot_has_uvs(state.snapshot);
         let gpu_skinned = use_gpu_skinning(state);
         let mat_key = MaterialKey {
             doc: state.doc.to_owned(),
             solid: state.solid,
-            has_uvs,
             gpu_skinned,
             material: state.material,
             channel: state.channel,
-            albedo: tex_id(&state.snapshot.texture),
-            normal: tex_id(&state.snapshot.normal_map),
-            ao: tex_id(&state.snapshot.ao_map),
-            roughness: tex_id(&state.snapshot.roughness_map),
-            metallic: tex_id(&state.snapshot.metallic_map),
+            sets: set_keys(state.snapshot),
         };
         if self.material_key.as_ref() != Some(&mat_key) {
-            let (world, surface) = self.build_world(state, has_uvs, gpu_skinned);
+            let (world, surfaces) = self.build_world(state, &mat_key.sets, gpu_skinned);
             self.world = world;
-            self.surface = surface;
+            self.surfaces = surfaces;
             self.material_key = Some(mat_key);
             self.topology = Some(state.topology);
             self.look = Some(state.look);
@@ -193,50 +184,57 @@ impl ViewerWorld {
         &self.camera
     }
 
+    /// A world with one mesh object per map set in `sets`, each with its own
+    /// surface: the document's own maps and each held mesh's own.
     fn build_world(
         &mut self,
         state: &ViewerState<'_>,
-        has_uvs: bool,
+        sets: &[SetKey],
         gpu_skinned: bool,
-    ) -> (World, CachedSurface) {
+    ) -> (World, Vec<(u16, CachedSurface)>) {
         let mut world = if state.channel == ViewChannel::Lit {
             empty_studio_world()
         } else {
             empty_inspection_world()
         };
+        let mut surfaces = Vec::new();
         if !state.solid || state.snapshot.faces.is_empty() {
-            return (world, CachedSurface::default());
+            return (world, surfaces);
         }
-        let snapshot = state.snapshot;
-        let positions = if gpu_skinned { state.rest_positions } else { &snapshot.positions };
-        let mesh = triangulate_snapshot(snapshot, positions, state.material, gpu_skinned);
-        if mesh.vertices.is_empty() {
-            return (world, CachedSurface::default());
+        let positions = if gpu_skinned { state.rest_positions } else { &state.snapshot.positions };
+        for &(set, has_uvs, _) in sets {
+            let part = of_set(state.snapshot, set);
+            let mesh = triangulate_snapshot(&part, positions, state.material, gpu_skinned);
+            if mesh.vertices.is_empty() {
+                continue;
+            }
+            let maps = self.resolve_maps(&part);
+            let surface = build_channel_surface(&mut world, state, has_uvs, &maps);
+            push_mesh_object(&mut world, mesh, surface, gpu_skinned);
+            surfaces.push((set, surface));
         }
-        let maps = self.resolve_maps(snapshot);
-        let surface = build_channel_surface(&mut world, state, has_uvs, &maps);
         if gpu_skinned {
-            world.skins = vec![skin_palette_for(snapshot)];
+            world.skins = vec![skin_palette_for(state.snapshot)];
         }
-        push_mesh_object(&mut world, mesh, surface, gpu_skinned);
-        (world, surface)
+        (world, surfaces)
     }
 
     fn update_mesh_geometry(&mut self, state: &ViewerState<'_>, gpu_skinned: bool) {
-        // Keep the hidden floor at index 0 and replace only the mesh object.
+        // Keep the hidden floor at index 0 and replace only the mesh objects.
         self.world.objects.truncate(1);
         if !state.solid || state.snapshot.faces.is_empty() {
             return;
         }
         let positions = if gpu_skinned { state.rest_positions } else { &state.snapshot.positions };
-        let mesh = triangulate_snapshot(state.snapshot, positions, state.material, gpu_skinned);
-        if mesh.vertices.is_empty() {
-            return;
-        }
         if gpu_skinned {
             self.update_skin_palette(state.snapshot);
         }
-        push_mesh_object(&mut self.world, mesh, self.surface, gpu_skinned);
+        for &(set, surface) in &self.surfaces {
+            let mesh = triangulate_snapshot(&of_set(state.snapshot, set), positions, state.material, gpu_skinned);
+            if !mesh.vertices.is_empty() {
+                push_mesh_object(&mut self.world, mesh, surface, gpu_skinned);
+            }
+        }
     }
 
     fn update_skin_palette(&mut self, snapshot: &MeshSnapshot) {
@@ -348,6 +346,34 @@ impl ViewerWorld {
             .insert(path.to_owned(), CachedTexture { modified, image: image.clone() });
         Some(image)
     }
+}
+
+/// The faces of `snapshot` that read map set `set`, with those maps as its own.
+fn of_set(snapshot: &MeshSnapshot, set: u16) -> std::borrow::Cow<'_, MeshSnapshot> {
+    if snapshot.face_maps.is_empty() {
+        std::borrow::Cow::Borrowed(snapshot)
+    } else {
+        std::borrow::Cow::Owned(snapshot.of_map_set(set))
+    }
+}
+
+/// Each map set the faces read, in order, with whether all its faces have
+/// UVs and which maps it has.
+fn set_keys(snapshot: &MeshSnapshot) -> Vec<SetKey> {
+    let tex_id = |tex: &Option<std::sync::Arc<SnapshotTexture>>| tex.as_deref().map(|t| (t.path.clone(), t.width, t.height));
+    let mut uvs: BTreeMap<u16, bool> = BTreeMap::new();
+    for (at, face) in snapshot.faces.iter().enumerate() {
+        let complete = snapshot.face_uvs.get(at).is_some_and(|uv| uv.len() == face.len());
+        let all = uvs.entry(snapshot.map_set_of(at)).or_insert(true);
+        *all = *all && complete;
+    }
+    uvs.into_iter()
+        .map(|(set, has_uvs)| {
+            let maps = snapshot.maps(set);
+            let ids = [tex_id(&maps.texture), tex_id(&maps.normal_map), tex_id(&maps.ao_map), tex_id(&maps.roughness_map), tex_id(&maps.metallic_map)];
+            (set, has_uvs, ids)
+        })
+        .collect()
 }
 
 fn use_gpu_skinning(state: &ViewerState<'_>) -> bool {
@@ -1447,5 +1473,56 @@ mod tests {
         };
         assert_eq!(after_verts.as_ptr(), verts_ptr, "bind-pose vertex buffer must stay resident");
         assert_eq!(vw.world().skins[0][0].dual, [0.0, 0.5, 0.0, 0.0]);
+    }
+
+    /// What the open viewer shows: the map sets of its shown faces and their count.
+    fn shown_sets(editor: &genos_editor_dock::Editor) -> (Vec<u16>, usize) {
+        let state = editor.viewer_state().expect("the viewer is open");
+        (state.snapshot.map_sets(), state.snapshot.faces.len())
+    }
+
+    #[test]
+    fn the_viewer_draws_the_test_rifle_attachments_on_both_paths_and_a_switch_changes_them() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let text = std::fs::read_to_string(root.join("assets/test/meshes/test_rifle.json")).expect("the test rifle");
+        if text.starts_with("version https://git-lfs") {
+            return;
+        }
+        // The test rifle with a second muzzle option to switch to.
+        let muzzle = r#""5199baf36c569e92"},"clip_sets":[]}]"#;
+        let long = r#""5199baf36c569e92"},"clip_sets":[]},{"name":"long","mesh":{"path":"assets/test/meshes/test_rifle/test_rail_side.json"},"clip_sets":[]}]"#;
+        assert!(text.contains(muzzle), "the fixture's muzzle option");
+        let dir = std::env::temp_dir().join(format!("genos-viewer-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("viewer_held_rifle.json");
+        std::fs::write(&file, text.replacen(muzzle, long, 1)).expect("write");
+        let mut editor = genos_editor_dock::Editor::new();
+        editor.set_viewport([1280.0, 720.0]);
+        editor.set_mesh_source(crate::MESH_SOURCE);
+        let call = |editor: &mut genos_editor_dock::Editor, request: &str| editor.viewer_call(&genos_json::parse(request).expect("json")).expect(request);
+        let opened = call(&mut editor, &format!(r#"{{"do":"open_file","path":"{}"}}"#, file.display()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(opened.get("shown_map_sets").and_then(genos_json::Value::as_i64), Some(6), "the rifle and its five attachments: {opened:?}");
+        let (before, faces_before) = shown_sets(&editor);
+        assert_eq!(before.len(), 6, "the rifle's own faces and one set per default attachment: {before:?}");
+        // The GPU path: one mesh object (after the hidden floor) per map set, each its own surface.
+        let mut gpu = ViewerWorld::new();
+        gpu.sync(&editor.viewer_state().expect("state"));
+        assert_eq!(gpu.world().objects.len(), 7, "the floor, the rifle and five attachments");
+        let surfaces: std::collections::BTreeSet<Option<usize>> = gpu.surfaces.iter().map(|(_, s)| s.index).collect();
+        assert_eq!(surfaces.len(), 6, "each draws with its own surface");
+        // Switch the muzzle: the other attachment is drawn, the default is not.
+        let switched = call(&mut editor, r#"{"do":"viewer_view","wear":{"muzzle":"long"}}"#);
+        let wearing = switched.get("slots").and_then(genos_json::Value::as_array).and_then(|s| s.iter().find(|s| s.get("name").and_then(genos_json::Value::as_str) == Some("muzzle"))).and_then(|s| s.get("wearing")).and_then(genos_json::Value::as_str);
+        assert_eq!(wearing, Some("long"));
+        let (after, faces_after) = shown_sets(&editor);
+        assert_eq!(after.len(), 6);
+        assert_ne!(after, before, "the muzzle's map set is another one");
+        assert_ne!(faces_after, faces_before, "the long option has another face count than the default muzzle");
+        gpu.sync(&editor.viewer_state().expect("state"));
+        assert_eq!(gpu.world().objects.len(), 7);
+        let drawn: Vec<u16> = gpu.surfaces.iter().map(|(set, _)| *set).collect();
+        assert_eq!(drawn, after, "the GPU draws the switched attachment");
+        call(&mut editor, r#"{"do":"close_viewer"}"#);
     }
 }

@@ -16,6 +16,8 @@ A humanoid is common enough to have its own rules. The generic mesh skills (`mes
 | Making or editing clips: cycles, strafes, upper-body actions, aim poses, hand poses, turn in place | [ANIMATION.md](ANIMATION.md) |
 | Making an option hide part of the body (boots, gloves, a helmet) or reshape it (`ear_tuck`, `cuff_tight`) | [SLOTS.md](SLOTS.md) |
 
+Each step ends with the stage gates in [mesh-critique/GATES.md](../mesh-critique/GATES.md). A numeric gate alone is not enough: on the first soldier rebuild every number passed while the face band, the high elbow, the flat ears and the hovering kit were plain in the renders.
+
 Read the earlier steps' files once before a later step: a rig on a body that fails the bare-body gate, or a clip on a rig that breaks the standard names, costs more to fix than to avoid.
 
 ## The order of work
@@ -28,8 +30,8 @@ Read the earlier steps' files once before a later step: a rig on a body that fai
 
 ## What the engine does with a humanoid
 
-The plan is [docs/systems/animation/plan.md](../../docs/systems/animation/plan.md). Each frame: directional locomotion, warping, upper-body layers through a mask, an aim offset, hand poses, then IK for the off hand and the feet. Data that follows this skill plugs into each stage; data that does not needs per-character fixes.
+The engine repository's plan is `docs/systems/animation/plan.md`. Each frame: directional locomotion, warping, upper-body layers through a mask, an aim offset, hand poses, then IK for the off hand and the feet. Data that follows this skill plugs into each stage; data that does not needs per-character fixes.
 
 ## End the session
 
-Run `session-retro`. When a humanoid session teaches something, change the file here in the same pull request.
+Run `session-retro`. When a humanoid session teaches something, record it in the retro; in the engine repository, change the file here in the same pull request.

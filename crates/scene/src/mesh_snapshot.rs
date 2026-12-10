@@ -171,6 +171,9 @@ pub struct SnapshotSlot {
     pub option_hides: Vec<Vec<String>>,
     /// The slot shapes each option drives, with their weights, beside `options`.
     pub option_shapes: Vec<Vec<(String, f32)>>,
+    /// Why each option is not drawn in full (a mesh file that does not
+    /// load, a missing socket), beside `options`; empty when it is.
+    pub option_notes: Vec<String>,
 }
 
 impl SnapshotSlot {
@@ -184,6 +187,12 @@ impl SnapshotSlot {
     #[must_use]
     pub fn hides_of(&self, name: &str) -> &[String] {
         self.options.iter().position(|o| o == name).and_then(|i| self.option_hides.get(i)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Why option `name` is not drawn in full, or `""`.
+    #[must_use]
+    pub fn note_of(&self, name: &str) -> &str {
+        self.options.iter().position(|o| o == name).and_then(|i| self.option_notes.get(i)).map_or("", String::as_str)
     }
 
     /// The slot shapes option `name` drives, with their weights.
@@ -221,6 +230,24 @@ pub struct SnapshotPose {
     pub positions: Vec<[f32; 3]>,
     pub bones: Vec<SnapshotBone>,
     pub bone_dual_quats: Vec<[[f32; 4]; 2]>,
+}
+
+/// One set of PBR maps: the document's own, or a held mesh's own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SnapshotMaps {
+    pub texture: Option<std::sync::Arc<SnapshotTexture>>,
+    pub normal_map: Option<std::sync::Arc<SnapshotTexture>>,
+    pub ao_map: Option<std::sync::Arc<SnapshotTexture>>,
+    pub roughness_map: Option<std::sync::Arc<SnapshotTexture>>,
+    pub metallic_map: Option<std::sync::Arc<SnapshotTexture>>,
+}
+
+impl SnapshotMaps {
+    /// It has at least one map.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        self.texture.is_some() || self.normal_map.is_some() || self.ao_map.is_some() || self.roughness_map.is_some() || self.metallic_map.is_some()
+    }
 }
 
 /// What the viewer draws for one document at one revision.
@@ -261,6 +288,12 @@ pub struct MeshSnapshot {
     pub roughness_map: Option<std::sync::Arc<SnapshotTexture>>,
     /// Metallic map (linear grayscale in R), optional.
     pub metallic_map: Option<std::sync::Arc<SnapshotTexture>>,
+    /// The maps of each held mesh (a slot option that shows another mesh
+    /// document), read beside that document. `face_maps` points here.
+    pub held_maps: Vec<SnapshotMaps>,
+    /// Per face, the maps it reads: 0 the document's own (`texture` and the
+    /// maps after it), `k` `held_maps[k - 1]`. Empty (all 0), or one per face.
+    pub face_maps: Vec<u16>,
     /// Clothing slots, inside to outside.
     pub slots: Vec<SnapshotSlot>,
     /// The faces (indices into `faces`) of each part a slot can show or hide.
@@ -354,6 +387,62 @@ impl MeshSnapshot {
         out
     }
 
+    /// The map set face `face` reads (see `face_maps`).
+    #[must_use]
+    pub fn map_set_of(&self, face: usize) -> u16 {
+        self.face_maps.get(face).copied().unwrap_or(0)
+    }
+
+    /// Map set `set`: 0 the document's own, `k` `held_maps[k - 1]`.
+    #[must_use]
+    pub fn maps(&self, set: u16) -> SnapshotMaps {
+        if set == 0 {
+            return SnapshotMaps {
+                texture: self.texture.clone(),
+                normal_map: self.normal_map.clone(),
+                ao_map: self.ao_map.clone(),
+                roughness_map: self.roughness_map.clone(),
+                metallic_map: self.metallic_map.clone(),
+            };
+        }
+        self.held_maps.get(usize::from(set - 1)).cloned().unwrap_or_default()
+    }
+
+    /// The map sets the faces read, each once, in order.
+    #[must_use]
+    pub fn map_sets(&self) -> Vec<u16> {
+        if self.face_maps.is_empty() {
+            return if self.faces.is_empty() { Vec::new() } else { vec![0] };
+        }
+        let mut sets: Vec<u16> = self.face_maps.clone();
+        sets.sort_unstable();
+        sets.dedup();
+        sets
+    }
+
+    /// The faces that read map set `set`, with those maps as the document's
+    /// own: what a renderer with one material per draw takes. Positions,
+    /// bones and skin stay as they are.
+    #[must_use]
+    pub fn of_map_set(&self, set: u16) -> Self {
+        let keep: Vec<usize> = (0..self.faces.len()).filter(|f| self.map_set_of(*f) == set).collect();
+        let maps = self.maps(set);
+        Self {
+            faces: keep.iter().filter_map(|f| self.faces.get(*f).cloned()).collect(),
+            face_colors: keep.iter().filter_map(|f| self.face_colors.get(*f).copied()).collect(),
+            face_uvs: keep.iter().filter_map(|f| self.face_uvs.get(*f).cloned()).collect(),
+            face_maps: Vec::new(),
+            held_maps: Vec::new(),
+            part_faces: std::collections::BTreeMap::new(),
+            texture: maps.texture,
+            normal_map: maps.normal_map,
+            ao_map: maps.ao_map,
+            roughness_map: maps.roughness_map,
+            metallic_map: maps.metallic_map,
+            ..self.clone()
+        }
+    }
+
     /// The same document showing only the faces `keep` accepts, with their
     /// colours and UVs, and posed by `pose` when it fits.
     #[must_use]
@@ -362,6 +451,7 @@ impl MeshSnapshot {
             faces: Vec::new(),
             face_colors: Vec::new(),
             face_uvs: Vec::new(),
+            face_maps: Vec::new(),
             part_faces: std::collections::BTreeMap::new(),
             ..self.clone()
         };
@@ -375,6 +465,9 @@ impl MeshSnapshot {
             }
             if let Some(uvs) = self.face_uvs.get(at) {
                 out.face_uvs.push(uvs.clone());
+            }
+            if let Some(maps) = self.face_maps.get(at) {
+                out.face_maps.push(*maps);
             }
         }
         if let Some(pose) = pose {

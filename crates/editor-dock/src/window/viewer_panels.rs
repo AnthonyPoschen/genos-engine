@@ -190,7 +190,12 @@ impl Editor {
                             let on = Some(part) == viewer.wearing_of(&slot.name).as_ref();
                             let action = RowAction::Wear { slot: slot.name.clone(), part: part.clone() };
                             rows.push(row(format!("      {} {part}", if on { "(o)" } else { "( )" }), on, Some(action)));
+                            if !slot.note_of(part).is_empty() {
+                                rows.push(row(format!("          ! {}", slot.note_of(part)), false, None));
+                            }
                         }
+                    } else if let Some(only) = slot.options.first().filter(|o| !slot.note_of(o).is_empty()) {
+                        rows.push(row(format!("      ! {only}: {}", slot.note_of(only)), false, None));
                     }
                 }
             }
@@ -438,6 +443,7 @@ impl Editor {
                         ("shown", flag(!viewer.hidden_slots.contains(&slot.name))),
                         ("hides", array(worn.map_or(&[][..], |o| slot.hides_of(o)).iter().cloned().map(string).collect())),
                         ("shapes", Value::Object(worn.map_or(&[][..], |o| slot.shapes_of(o)).iter().map(|(s, w)| (s.clone(), genos_json::float(f64::from(*w)))).collect())),
+                        ("notes", Value::Object(slot.options.iter().filter(|o| !slot.note_of(o).is_empty()).map(|o| (o.clone(), string(slot.note_of(o).to_owned()))).collect())),
                     ])
                 })
                 .collect(),

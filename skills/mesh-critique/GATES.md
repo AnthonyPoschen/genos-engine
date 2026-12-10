@@ -1,0 +1,71 @@
+# Stage gates: what to check before you call art done
+
+Use this file at the end of every art stage: a body, clothing or kit, a rig, a weapon, a material, a bake. Do every step. A stage is not done until each step passes.
+
+The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed while the user could see the fault. The rules below stop that.
+
+## 1. Calibrate every check on the fault you can see
+
+- Before you trust a check, run it on the version that shows the fault. The check must FAIL on it. If it passes, the check measures the wrong thing. Fix the check first.
+- Measure what the eye sees, not a proxy:
+
+  | Fault | Wrong proxy (passed the fault) | Right measure |
+  |---|---|---|
+  | Band or streak across a face | Bump height (0.35 mm, passed) | Normal turn between rows (degrees), and the turn along a mesh line between two poles after two subdivisions |
+  | Elbow too high | 16 body widths and depths (all passed) | Joint-to-joint lengths: upper arm, forearm, clavicle, thigh, shin |
+  | Shoulder too wide | Breadth slice that cut through the arms | Breadth 1.5 cm under the acromion, against the plate |
+  | Kit hovering off the body | No poke-through (0 of 190 pairs, passed) | Contact: the share of the mounting face within 2 mm of its mount, and the largest gap |
+  | Smooth surface on a low mesh | Probe on the template only | Probe on the part as placed in the asset |
+
+- Add the new check as a test or a gate script in the same PR, so the fault cannot come back.
+
+## 2. Look, at the angles where faults hide
+
+- Open every render yourself before you report. Describe what the pixels show, not what the numbers say.
+- Render these views. Use a new file name for each round, because a viewer can show a cached old image.
+  - Full figure: front, side, back, three-quarter.
+  - Grazing angles: a low side view of the face, and a view along each surface that carries kit. A hovering pouch or helmet rail shows only at a grazing angle.
+  - Flat-shaded and curvature renders of the face and hands. A shading band shows there first.
+  - Wireframe on every joint join (neck, shoulder, hip, wrist, ankle).
+  - For materials and weapons: a lit render through the real renderer with the environment light (`ambient_specular`), a full view and close-ups at 30 cm.
+- Overlay the render on the reference at the same scale (front, side, back). Compare outlines along the shoulder line, the chest and belly profile, and the limb lengths, not only the overall area.
+
+## 3. Show before and after
+
+- For each fix, put the before and the after side by side in one image, with a label and the measured number on it.
+- If a fault is not fixed, label the pair NOT FIXED and say why. Never close a stage on a check that passes while the fault still shows.
+
+## 4. Check this list of faults seen before
+
+### Body and head
+
+- **Face band:** a straight streak from the outer eye corner to the ear. It follows the head template's row layout, and smoothing makes it sharper. Fix the template's control rows (the temple column), not the surface.
+- **Ears:** a flat disc is a fault. An ear needs a helix rim, antihelix, concha bowl, tragus, antitragus and lobe. It is about 6 cm tall, from the brow line to the nose base, tilted back about 15°, and stands 20–30° off the head.
+- **Ears, satellite dish or rings round a funnel:** concentric rings closed round the concha are a fault, even when every ridge measures right (helix, antihelix, crura, concha depth). On a real ear the helix and the antihelix are C shapes open at the front: the concha opens forward between the tragus and the helix crus (the incisura anterior), the helix crus splits the concha into cymba and cavum, and the helix rim fades into a soft lobe. From behind, the concha's back wall leaves the skull near square and the scapha then turns back; a flat plate hinged at the front is a fault. Trace the outline and the ridge lines from a real side photograph, and gate the outline, the open incisura and the back sections against it (`tools/character/head_template/ear_gate.py` on `head-template-v2`). Ridge checks alone pass on rings.
+- **A ring at the front ear root:** at the front the ear has no root edge. The tragus and the helix crus run straight into the cheek and temple skin; a groove or a step round the front of the ear reads as a ring. A groove belongs only behind the ear (the postauricular sulcus) and where the helix root meets the scalp. Gate it on the side-view profile across the front edge, tragus to helix crus: no groove deeper than 0.15 mm (the first v2 ear had 0.74 mm).
+- **Thumb:** the free thumb starts about one third of the way down the palm from the wrist crease. Its metacarpal is inside the palm mass. At rest the tip reaches the middle of the index finger's first segment.
+- **Back of the hand:** a gentle arch across it, a rounded thumb-side edge, and four smooth knuckle bumps. A flat box is a fault.
+- **Shoulders:** a short trapezius slope off the neck, then a near-flat shelf at the acromion on the plate's shoulder line, a clavicle ridge, a deltoid cap, and a pectoral mass with a lower border and an armpit fold. A long slope from a thick tube neck is a fault.
+- **Torso profile (side view):** the chest leads, the abdomen is flat below the rib cage, and the lower back has a lumbar hollow. A belly that bulges past the chest is a fault.
+- **Segment lengths for a 1.78 m adult male:** upper arm 0.29–0.33 m, forearm 0.24–0.28 m, thigh 0.40–0.46 m, shin 0.38–0.44 m, clavicle 0.14–0.19 m.
+- **Mirrored weights:** on a mirrored body, each vertex's weights must equal its mirror's. A left/right gap in pose volumes means the weights are not mirrored.
+
+### Clothing and kit
+
+- **Contact:** every pouch, panel, holster, strap and helmet item sits on its mount. Straps wrap the webbing, belt loops go round the belt, rail clamps sit on the rail, and the NVG mount is fixed to the shell.
+- **Cloth volume:** the low mesh already carries the garment's silhouette: ease over the body, a collar, cuffs, trouser volume, cargo pockets, and a boot shaft and sole. A skin-tight suit is a fault.
+- **Eyewear:** the lens wraps along the brow curve, and the glasses rest on the nose bridge, with the arms over the ears. A flat rectangle is a fault.
+
+### Weapons and materials
+
+- **Budget:** spend most of the face budget on the silhouette (bevels, round tubes, the stock profile). A mesh at a quarter of its budget that reads boxy is a fault.
+- **Wear:** wear sits on high and handled edges only. Chalky outlines on every edge are a fault. Anodised aluminium wears to grey-silver, not white.
+- **Markings:** stamped text is a recessed engraving with dirt. It must not wear bright.
+- **Texture sampling:** square texel blocks in a close-up mean the renderer is not filtering. Fix it in the engine, because a game shows the same blocks.
+- **Metallic:** metallic is 0 or 1, with at most a one-texel edge. Half-metal patches read chalky.
+
+## 5. Report
+
+- Write the fault list from `SKILL.md` (region, fault, severity, edit), worst first.
+- Give the render paths and the numbers, and say which faults go to a later stage and why.
+- Add each new fault you find to section 4 in the same PR.

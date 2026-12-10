@@ -116,7 +116,7 @@ pub fn view_snapshot(name: &str) -> Result<MeshSnapshot, String> {
         let faces = add(&mut snapshot, &mesh.model, &mesh.seams());
         let file_anchor = lock(&OPENED_FILES).get(name).cloned();
         dress(&mut snapshot, mesh, &faces, file_anchor.as_deref());
-        let (held, problems) = crate::held::dress(&mut snapshot, mesh);
+        let (held, problems) = crate::held::dress(&mut snapshot, mesh, &genos_scene_lib::repo_root());
         snapshot.checks = checks(&[(mesh.model.clone(), Vec::new())]);
         if held > 0 || !problems.is_empty() {
             let detail = if problems.is_empty() { format!("{held} held by socket") } else { problems.join("; ") };
@@ -311,6 +311,7 @@ fn dress(
             active: slot.active.clone(),
             option_hides: slot.options.iter().map(|o| o.hides.clone()).collect(),
             option_shapes: slot.options.iter().map(|o| o.shapes.iter().map(|(s, w)| (s.clone(), narrow_one(*w))).collect()).collect(),
+            option_notes: vec![String::new(); slot.options.len()],
         });
     }
     // A native document is the only model in its snapshot: vertex `i` in id order is position `i`.
@@ -349,7 +350,10 @@ fn dress(
 /// The longest side the viewer keeps of a texture: its picture is at most
 /// 800 pixels across, so a larger image only costs memory.
 const VIEW_TEXTURE: u32 = 1024;
-const MAX_CACHED_TEXTURES: usize = 32;
+/// The longest side the viewer keeps of a held mesh's map: an attachment
+/// is a small part of the picture.
+pub(crate) const HELD_TEXTURE: u32 = 512;
+const MAX_CACHED_TEXTURES: usize = 96;
 
 /// Cached decoded textures keyed by path with their last modified time.
 type TextureCache = BTreeMap<String, (Option<std::time::SystemTime>, Arc<SnapshotTexture>)>;
@@ -454,6 +458,23 @@ fn extract_channel(source: &SnapshotTexture, channel: usize) -> Arc<SnapshotText
     })
 }
 
+/// The maps of the mesh document at `document` (its own `texture`, else
+/// `<stem>_albedo.png`, and the normal and ORM maps beside it), each at most
+/// `longest` pixels on a side.
+pub(crate) fn maps_beside(document: &Path, texture: Option<&str>, longest: u32) -> genos_scene::SnapshotMaps {
+    let at = |path: &Path| texture_within(&path.to_string_lossy(), longest);
+    let siblings = discover_sibling_maps(document);
+    let albedo = texture.map(|t| document.parent().map_or_else(|| PathBuf::from(t), |dir| dir.join(t))).filter(|p| p.is_file()).or(siblings.albedo);
+    let orm = siblings.orm.as_deref().and_then(at);
+    genos_scene::SnapshotMaps {
+        texture: albedo.as_deref().and_then(at),
+        normal_map: siblings.normal.as_deref().and_then(at),
+        ao_map: siblings.ao.as_deref().and_then(at).or_else(|| orm.as_deref().map(|o| extract_channel(o, 0))),
+        roughness_map: siblings.roughness.as_deref().and_then(at).or_else(|| orm.as_deref().map(|o| extract_channel(o, 1))),
+        metallic_map: siblings.metallic.as_deref().and_then(at).or_else(|| orm.as_deref().map(|o| extract_channel(o, 2))),
+    }
+}
+
 fn fill_missing_siblings(snapshot: &mut MeshSnapshot, file_anchor: Option<&Path>) {
     let mut anchors: Vec<PathBuf> = Vec::new();
     if let Some(tex) = snapshot.texture.as_deref().filter(|t| !t.path.is_empty()) {
@@ -507,17 +528,23 @@ fn fill_missing_siblings(snapshot: &mut MeshSnapshot, file_anchor: Option<&Path>
 /// are cached by path and modified time, so a snapshot per edit does not
 /// decode them again and a new bake is read again.
 fn texture(path: &str) -> Option<Arc<SnapshotTexture>> {
+    texture_within(path, VIEW_TEXTURE)
+}
+
+/// The decoded image at `path`, halved until its longest side is at most `longest`.
+fn texture_within(path: &str, longest: u32) -> Option<Arc<SnapshotTexture>> {
     static KEPT: std::sync::Mutex<TextureCache> = std::sync::Mutex::new(BTreeMap::new());
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let key = format!("{path}@{longest}");
     {
         let kept = lock(&KEPT);
-        if let Some((_, image)) = kept.get(path).filter(|(when, _)| *when == modified) {
+        if let Some((_, image)) = kept.get(&key).filter(|(when, _)| *when == modified) {
             return Some(image.clone());
         }
     }
     let image = std::fs::read(path).ok().and_then(|bytes| genos_load::decode_image(&bytes).ok())?;
     let (mut width, mut height, mut rgba) = (image.width, image.height, image.pixels);
-    while width.max(height) > VIEW_TEXTURE && width % 2 == 0 && height % 2 == 0 {
+    while width.max(height) > longest && width % 2 == 0 && height % 2 == 0 {
         (rgba, width, height) = (halve(&rgba, width, height), width / 2, height / 2);
     }
     let made = Arc::new(SnapshotTexture { path: path.to_owned(), width, height, rgba });
@@ -525,7 +552,7 @@ fn texture(path: &str) -> Option<Arc<SnapshotTexture>> {
     if kept.len() >= MAX_CACHED_TEXTURES {
         kept.clear();
     }
-    kept.insert(path.to_owned(), (modified, made.clone()));
+    kept.insert(key, (modified, made.clone()));
     Some(made)
 }
 
