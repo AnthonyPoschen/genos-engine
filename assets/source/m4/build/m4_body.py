@@ -5,6 +5,7 @@ Outlines are traced on the primary photograph in its pixels and converted
 by wkit.Z / wkit.Y (DIMENSIONS.md frame: +z forward, +y up, +x left, bore at
 y 0.044). Widths come from the dimension sheet.
 """
+import math
 import sys
 
 from wkit import Doc, Y, Z, zy, STOCK_SHIFT
@@ -18,7 +19,7 @@ hi = d.hi
 BORE = 0.044
 
 # ---- upper receiver (anodised) -----------------------------------------------
-d.prism("upper_receiver", zy([(262, 101), (515, 101), (517, 104), (517, 150), (513, 153), (266, 153), (262, 149)]), 0.027, bevel=0.0012)
+d.prism("upper_receiver", zy([(262, 101), (515, 101), (517, 104), (517, 150), (513, 153), (266, 153), (262, 149)]), 0.027, bevel=0.0012, sink=0.0004)
 # The forward assist housing and the brass deflector bulge on the right (-x).
 d.lathe("forward_assist_housing", [[0, 0], [0.0068, 0], [0.0072, 0.002], [0.0072, 0.024], [0.0066, 0.027], [0, 0.027]], [-0.0118, Y(121), Z(368)], 64, 10)
 d.prism("brass_deflector", zy([(372, 104), (398, 104), (404, 122), (398, 140), (372, 140)]), 0.006, x=-0.0158, bevel=0.0012)
@@ -41,37 +42,62 @@ d.bbox("charging_handle_latch", [0.004, 0.0603, -0.0752], [0.0215, 0.0685, -0.07
 
 # ---- lower receiver (anodised) -------------------------------------------------
 lower = [(263, 152), (500, 152), (500, 160), (264, 160)]
-d.prism("lower_receiver", zy([(263, 152), (412, 152), (412, 200), (335, 200), (290, 197), (282, 192), (270, 184), (264, 172)]), 0.025, bevel=0.001)
-d.prism("magwell", zy([(412, 152), (500, 152), (502, 158), (502, 212), (505, 214), (500, 219), (412, 232)]), 0.031, bevel=0.0012)
+d.prism("lower_receiver", zy([(263, 152), (412, 152), (412, 200), (335, 200), (290, 197), (282, 192), (270, 184), (264, 172)]), 0.025, bevel=0.001, sink=0.0004)
+d.prism("magwell", zy([(412, 152), (500, 152), (502, 158), (502, 212), (505, 214), (500, 219), (412, 232)]), 0.031, bevel=0.0012, sink=0.0004)
 # Buffer-tube boss and the receiver's rear tang.
 d.lathe("receiver_boss", [[0, 0], [0.0175, 0], [0.0175, 0.008], [0, 0.008]], [0, BORE, Z(262) - 0.002], 64, 12)
 # Trigger guard: bottom bar, front and rear posts.
 d.prism("trigger_guard", zy([(342, 198), (350, 198), (350, 226), (356, 228), (408, 228), (412, 224), (412, 198), (416, 198), (416, 230), (410, 234), (352, 234), (342, 228)]), 0.009, bevel=0.0012)
-# Trigger (curved blade).
-d.prism("trigger", zy([(372, 198), (380, 198), (383, 208), (382, 218), (376, 224), (372, 222), (376, 214), (375, 205)]), 0.0042, bevel=0.0006, seg=3)
+# Trigger: the blade hangs from the receiver and curves forward to its tip;
+# the finger face (the front edge) is concave, the back convex.
+d.prism("trigger", zy([(372, 198), (381, 198), (378, 205), (377, 212), (379, 218), (383, 222), (381, 225), (377, 223), (373, 217), (371, 210), (372, 203)]), 0.0042, bevel=0.0006, seg=3)
 # Pins through the lower: takedown, pivot, hammer and trigger pins.
 for name, px, py, r in [("takedown_pin", 298, 163, 0.0032), ("pivot_pin", 492, 162, 0.0032), ("hammer_pin", 362, 181, 0.002), ("trigger_pin", 390, 184, 0.002)]:
     d.lathe(name, [[0, 0], [r, 0], [r, 0.0278], [0, 0.0278]], [-0.0139, Y(py), Z(px)], 32, 8, axis="x")
     if hi:
         d.lathe(name + "_head", [[0, 0], [r * 1.45, 0], [r * 1.45, 0.0006], [r * 1.2, 0.0011], [0, 0.0012]], [0.0125, Y(py), Z(px)], 32, 8, axis="x")
-# Selector (left side): a lever with a round hub.
-d.lathe("selector", [[0, 0], [0.0042, 0], [0.0042, 0.0016], [0.0035, 0.0022], [0, 0.0022]], [0.0125, Y(173), Z(318)], 48, 10, axis="x")
+# Selector (left side): a lever with a round hub, on SAFE (pointing forward).
+SEL_Z, SEL_Y = Z(318), Y(173)
+d.lathe("selector", [[0, 0], [0.0042, 0], [0.0042, 0.0016], [0.0035, 0.0022], [0, 0.0022]], [0.0125, SEL_Y, SEL_Z], 48, 10, axis="x")
 d.prism("selector_lever", zy([(312, 170), (336, 168), (338, 172), (316, 176)]), 0.0018, x=0.0146, bevel=0.0004, seg=2)
-# Bolt catch (left side) and magazine release (right side, grooved button).
-d.prism("bolt_catch", zy([(470, 160), (482, 158), (486, 176), (474, 178)]), 0.0024, x=0.0137, bevel=0.0005, seg=2)
-d.lathe("mag_release", [[0, 0], [0.0049, 0], [0.0049, 0.0028], [0.0043, 0.0034], [0, 0.0034]], [-0.0155, Y(180), Z(470)], 48, 10, axis="-x")
+# Bolt catch (left side, behind the magwell): a boss, the lever with its
+# serrated paddle, and its roll pin.
+d.prism("bolt_catch_boss", zy([(394, 150), (412, 150), (412, 188), (398, 188), (394, 182)]), 0.0026, x=0.0137, bevel=0.0006, seg=2)
+d.prism("bolt_catch", zy([(400, 152), (416, 152), (418, 157), (413, 163), (413, 180), (401, 182), (398, 176), (401, 163)]), 0.0026, x=0.0157, bevel=0.0005, seg=2)
+d.lathe("bolt_catch_pin", [[0, 0], [0.0014, 0], [0.0014, 0.0006], [0, 0.0007]], [0.017, Y(155.5), Z(409)], 24, 8, axis="x")
+if hi:
+    for k in range(6):
+        yy = Y(166 + 2.6 * k)
+        d.bbox("bolt_catch_serration_%d" % k, [0.0168, yy - 0.0005, Z(400.5)], [0.0173, yy + 0.0005, Z(412.5)], 0.0002, 1)
+# Magazine release (right side): the button in the fence's pocket at the
+# rear of the magwell, over the front of the trigger guard (photograph:
+# button centre (407, 176), the fence round its top, front and bottom).
+d.prism("mag_release_pocket", zy([(394, 156), (421, 156), (419, 191), (396, 191)]), 0.002, x=-0.0135, bevel=0.0004, seg=2)
+d.prism("mag_release_fence_top", zy([(393, 148), (441, 148), (438, 156), (393, 156)]), 0.005, x=-0.015, bevel=0.0008, seg=2)
+d.prism("mag_release_fence_front", zy([(420, 156), (431, 156), (427, 196), (418, 196)]), 0.005, x=-0.015, bevel=0.0008, seg=2)
+d.prism("mag_release_fence_bottom", zy([(395, 191), (424, 191), (424, 198), (397, 198)]), 0.005, x=-0.015, bevel=0.0008, seg=2)
+d.lathe("mag_release", [[0, 0], [0.0049, 0], [0.0049, 0.0036], [0.0043, 0.0042], [0, 0.0042]], [-0.0145, Y(176), Z(407)], 48, 10, axis="-x")
 if hi:
     for k in range(7):
-        d.bbox("mag_release_ridge_%d" % k, [-0.0193, Y(180) - 0.0042, Z(470) - 0.0035 + k * 0.0011], [-0.0187, Y(180) + 0.0042, Z(470) - 0.003 + k * 0.0011], 0.0001, 1)
-# Grip screw under the grip (a domed hex head).
-# Stamped markings on the left of the magwell and the fire-control marks.
-d.stamp("lower_receiver", "PROPERTY OF U.S. GOVT", 0.0155, 1, Z(456), Y(196), 0.0022)
-d.stamp("lower_receiver", "M4A1 CARBINE", 0.0155, 1, Z(456), Y(204), 0.0028)
-d.stamp("lower_receiver", "CAL. 5.56 MM", 0.0155, 1, Z(456), Y(212), 0.0028)
-d.stamp("lower_receiver", "SAFE", 0.0125, 1, Z(302), Y(166), 0.0018)
-d.stamp("lower_receiver", "SEMI", 0.0125, 1, Z(318), Y(160), 0.0018)
-d.stamp("lower_receiver", "AUTO", 0.0125, 1, Z(338), Y(168), 0.0018)
-d.stamp("upper_receiver", "M4", 0.0135, 1, Z(470), Y(130), 0.0035)
+        d.bbox("mag_release_ridge_%d" % k, [-0.0190, Y(176) - 0.0036, Z(407) - 0.0035 + k * 0.0011], [-0.0186, Y(176) + 0.0036, Z(407) - 0.003 + k * 0.0011], 0.0001, 1)
+# Markings: recessed engravings with a paint fill (wkit.engrave); the
+# receiver faces under them are sunk 0.4 mm on the master (prism sink). The fire
+# selector is M4A1 (SAFE / SEMI / AUTO, no BURST): SAFE forward of the hub,
+# SEMI over it, AUTO behind it, each with a pointer tick toward the hub.
+H_SEL = 0.0026
+ticks = []
+for ang in (0, 90, 180):
+    c, s_ = round(math.cos(math.radians(ang)), 6), round(math.sin(math.radians(ang)), 6)
+    r0, r1, w = 0.0058, 0.0084, H_SEL / 7.0
+    za, zb = sorted([SEL_Z + c * r0, SEL_Z + c * r1])
+    ya, yb = sorted([SEL_Y + s_ * r0, SEL_Y + s_ * r1])
+    ticks.append((za - w / 2 if c == 0 else za, zb + w / 2 if c == 0 else zb, ya - w / 2 if s_ == 0 else ya, yb + w / 2 if s_ == 0 else yb))
+d.engrave("lower_receiver", 0.0125, 1, H_SEL, [("SAFE", SEL_Z + 0.0215, SEL_Y - H_SEL / 2)], [ticks[0]])
+d.engrave("lower_receiver", 0.0125, 1, H_SEL, [("SEMI", SEL_Z, SEL_Y + 0.0105 - H_SEL / 2)], [ticks[1]])
+d.engrave("lower_receiver", 0.0125, 1, H_SEL, [("AUTO", SEL_Z - 0.0215, SEL_Y - H_SEL / 2)], [ticks[2]])
+d.engrave("magwell", 0.0155, 1, 0.0022, [("PROPERTY OF U.S. GOVT", Z(456), Y(196))])
+d.engrave("magwell", 0.0155, 1, 0.0028, [("M4A1 CARBINE", Z(456), Y(204)), ("CAL. 5.56 MM", Z(456), Y(212))])
+d.engrave("upper_receiver", 0.0135, 1, 0.0035, [("M4", Z(470), Y(130))])
 
 # ---- pistol grip (polymer) -----------------------------------------------------
 grip = [(x - 4 if y > 205 else x, y) for x, y in [(290, 196), (336, 196), (336, 214), (331, 232), (334, 240), (329, 250), (323, 262), (318, 276), (302, 300), (296, 318), (288, 323), (252, 323), (238, 316), (236, 304), (248, 278), (262, 246), (274, 218), (283, 203)]]
@@ -237,8 +263,11 @@ mats = {
     "pistol_grip": poly, "pistol_grip_checkering": poly, "stock": poly, "stock_latch": park, "butt_pad": "rubber",
     "barrel": park, "gas_tube": park, "front_sight_base": park, "fsb_tower": park, "fsb_tower_r": park, "fsb_bridge": park,
     "front_sight_post": park, "front_sight_detent": park, "bayonet_lug": park, "sling_swivel": park,
+    "bolt_catch_boss": anod, "mag_release_pocket": anod, "mag_release_fence_top": anod, "mag_release_fence_front": anod, "mag_release_fence_bottom": anod,
 }
 for name in list(d.parts):
+    if d.parts[name] is not None:
+        continue  # set by its maker (engraving sheets and fills)
     m = mats.get(name)
     if m is None:
         if name.startswith(("stock_skin", "pistol_grip")):
@@ -255,5 +284,10 @@ d.cmds += [
 for name, pos in [("optic", [0, 0.0758, 0.05]), ("muzzle", [0, BORE, 0.4795]), ("foregrip", [0, 0.0122, 0.255]), ("rail_side", [0.0318, BORE, 0.27]),
                   ("magazine", [0, 0.0129, 0.09]), ("grip_r", [0, -0.059, -0.042]), ("foregrip_l", [0.0423, -0.0488, 0.182])]:
     d.cmds.append({"command": "set_socket", "name": name, "bone": "weapon", "position": pos})
+# Rail items author +x out from the rail face. The top rail turns them so +x
+# is up (forward of every optic's footprint, under every sight line); the
+# right rail turns them half round the bore.
+d.cmds.append({"command": "set_socket", "name": "rail_top", "bone": "weapon", "position": [0, 0.0758, 0.232], "rotation": [0, 0, 90]})
+d.cmds.append({"command": "set_socket", "name": "rail_side_r", "bone": "weapon", "position": [-0.0318, BORE, 0.27], "rotation": [0, 0, 180]})
 n = d.write(out)
 print(lod, n, "commands,", len(d.parts), "parts")
