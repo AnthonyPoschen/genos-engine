@@ -61,20 +61,20 @@ const JUMP: f32 = 2.0;
 const TURN: f32 = 15.0;
 const MAG_STEP: f32 = 0.10;
 
-struct Bound {
-    animator: Animator,
-    clips: Vec<genos_load::Clip>,
-    rest: super::Rest,
-    skeleton: Skeleton,
-    mesh: genos_meshkernel::Mesh,
+pub(super) struct Bound {
+    pub(super) animator: Animator,
+    pub(super) clips: Vec<genos_load::Clip>,
+    pub(super) rest: super::Rest,
+    pub(super) skeleton: Skeleton,
+    pub(super) mesh: genos_meshkernel::Mesh,
 }
 
 impl Bound {
-    fn source(&self) -> PoseSource<'_> {
+    pub(super) fn source(&self) -> PoseSource<'_> {
         PoseSource { clips: &self.clips, rest_t: &self.rest.0, rest_r: &self.rest.1, rest_s: &self.rest.2 }
     }
 
-    fn slot(&self, name: &str) -> usize {
+    pub(super) fn slot(&self, name: &str) -> usize {
         self.skeleton.joints().iter().position(|j| j.name == name).expect(name)
     }
 
@@ -92,13 +92,18 @@ impl Bound {
 }
 
 /// The dressed soldier holding `option`, its animator and its held weapon. `None` without the LFS bytes.
-fn soldier(option: &str) -> Option<(Bound, HeldWeapon)> {
+pub(super) fn soldier(option: &str) -> Option<(Bound, HeldWeapon)> {
+    soldier_as("held-weapon-gates-soldier", option)
+}
+
+/// [`soldier`] as the viewer document `name` (one name per test thread).
+pub(super) fn soldier_as(name: &str, option: &str) -> Option<(Bound, HeldWeapon)> {
     let root = genos_scene_lib::repo_root();
     if std::fs::read(root.join(SOLDIER)).map_or(true, |b| b.starts_with(b"version https://git-lfs")) {
         return None;
     }
     // Its own name: the slot-hide tests open the same file as `dressed_cage` on another thread.
-    let name = "held-weapon-gates-soldier".to_owned();
+    let name = name.to_owned();
     let run = |tool: &str, args: String| crate::mesh_documents::run(None, tool, &genos_mcp::json::parse(&args).expect("json")).expect("a document tool");
     if crate::mesh_snapshot::view_revision(&name).is_none() {
         run("mesh_doc_open", format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");

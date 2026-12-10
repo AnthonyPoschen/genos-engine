@@ -653,6 +653,15 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
                 for (socket, offset) in held.sockets() {
                     animator.set_socket(&socket, slot, offset);
                 }
+                // The weapon's carry picks the carry layer (`hands.carry` in its `.weapon` file):
+                // a long gun two-handed across the body, a handgun in the right hand at the side.
+                // The viewer's own parameters, set below, still win.
+                let key = held.mesh.links.key.as_ref().map(|k| k.as_str().to_owned());
+                if let Some(mech) = key.filter(|_| held.slot == crate::held::HOLD_SOCKET).and_then(|k| crate::held_weapon::mechanism_for(&root, &k)) {
+                    for (k, v) in mech.hands.carry.params() {
+                        let _ = animator.set(k, v);
+                    }
+                }
             }
             for (k, v) in lock(&ANIM_PARAMS).get(&shared.name).into_iter().flatten() {
                 let _ = animator.set(k, *v);
@@ -1031,6 +1040,10 @@ mod slot_hides;
 #[cfg(test)]
 #[path = "held_weapon_gates.rs"]
 mod held_weapon_gates;
+
+#[cfg(test)]
+#[path = "held_carry_gates.rs"]
+mod held_carry_gates;
 
 #[cfg(test)]
 mod tests {
