@@ -719,6 +719,7 @@ fn extras_from(value: &Value, mesh: &mut Mesh) -> Result<(), String> {
     crate::clip::clips_from(value, mesh)?;
     mesh.next_vertex = value.get("next_vertex").map_or(Ok(1), whole)?;
     mesh.next_face = value.get("next_face").map_or(Ok(1), whole)?;
+    mesh.keep_ids_ahead();
     Ok(())
 }
 
