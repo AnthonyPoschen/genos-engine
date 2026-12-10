@@ -40,6 +40,7 @@ A corrective shape without `driver` is driven by a bone angle, as before. In `.g
 - `add_corrective_shape` with `driver: "slots"` adds a slot shape from explicit `deltas`.
 - `record_slot_shape` (`name`, `base`): the offsets are the current positions minus the positions at checkpoint `base`. The positions then go back to `base`, so the rest pose stays as it was. Sculpt the tucked ear after a checkpoint, then record.
 - `worn` reports what the equipped options do: hidden faces per region and the weight of each slot shape.
+- `render_view` with `worn: true` draws the mesh as the active options wear it: only the active options' parts, their hidden regions left out, and (at rest) their slot shapes on.
 - `slots` and `genos-assets refs` show each option's hides and shapes. `genos-assets check` reports `slot_hide_unknown` (a region that is not a part) and `slot_shape_unknown` (a name that is not a slot shape).
 
 ## Runtime

@@ -1895,6 +1895,20 @@ fn view_copy(mesh: &Mesh, command: &Value) -> Result<Option<Mesh>, String> {
     }
     let covered = if worn { copy.hidden_faces(&unworn) } else { std::collections::BTreeSet::new() };
     copy.model.faces.retain(|id, _| !covered.contains(id));
+    if worn {
+        // Only the active options' parts are drawn, and at rest their slot
+        // shapes are on (a posed copy has them from the clip sampling).
+        let mut layered = std::collections::BTreeSet::new();
+        for (_, part) in copy.active_layers() {
+            layered.extend(copy.part_faces(&part).unwrap_or_default());
+        }
+        copy.model.faces.retain(|id, _| layered.contains(id));
+        if command.get("clip").is_none() {
+            let none = std::collections::BTreeMap::new();
+            let rest = copy.worn_rest(&copy.shape_weights(&none)).into_owned();
+            copy.model.vertices = rest;
+        }
+    }
     copy.model.faces.retain(|_, corners| {
         let in_keep = keep
             .as_ref()
