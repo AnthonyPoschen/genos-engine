@@ -44,6 +44,12 @@ keeps its key.
 const MATERIALS: &str = "assets/test/materials";
 const ANIM: &str ="assets/test/anims/test_humanoid.anim";
 const CLIP_SETS: [&str; 5] = ["hands", "locomotion", "combat", "aim", "directional"];
+/// The skin shoulder pocket from the right clavicle's head (the soldier's
+/// `POCKET_R` 1.5 cm up, `tools/character/soldier_a3/body.py`), and how far a
+/// worn coat's and plate carrier's faces put it, (inboard, up, forward) (`WEAR_POCKET`).
+const POCKET_FROM_CLAVICLE: [f64; 3] = [-0.125, -0.03, 0.004];
+const COAT_OUT: [f64; 3] = [0.03, 0.035, 0.035];
+const CARRIER_OUT: [f64; 3] = [0.04, 0.045, 0.05];
 const RIFLE_CLIPS: &str = "assets/test/anims/test_humanoid_rifle.clips";
 const PISTOL_CLIPS: &str = "assets/test/anims/test_humanoid_pistol.clips";
 
@@ -415,6 +421,20 @@ fn mannequin(args: &Args, rifle: &(String, String), pistol: &(String, String)) -
     doc.run(r#"{"command":"add_part","name":"body"}"#)?;
     doc.run(r#"{"command":"set_part_color","name":"body","color":[0.55,0.56,0.6]}"#)?;
     doc.run(r#"{"command":"set_slot","name":"body","order":0,"optional":false,"default":"body","options":[{"name":"body","parts":["body"]}]}"#)?;
+    // The rifle's butt goes on `shoulder_pocket_r`: the skin pocket on the
+    // right clavicle, which a worn coat and plate carrier each move out to
+    // their face (the outermost worn one wins). They show no parts here and
+    // are off by default; each brings its own aim set when worn.
+    let clavicle = bone("clavicle_r")?.head;
+    let pocket = |out: [f64; 3]| [clavicle[0] + POCKET_FROM_CLAVICLE[0] + out[0], clavicle[1] + POCKET_FROM_CLAVICLE[1] + out[1], clavicle[2] + POCKET_FROM_CLAVICLE[2] + out[2]];
+    doc.run(&format!(r#"{{"command":"set_socket","name":"shoulder_pocket_r","bone":"clavicle_r","position":{}}}"#, v(pocket([0.0; 3]))))?;
+    for (slot, order, out) in [("coat", 1, COAT_OUT), ("carrier", 3, CARRIER_OUT)] {
+        doc.run(&format!(
+            r#"{{"command":"set_slot","name":"{slot}","order":{order},"optional":true,"options":[{{"name":"test_{slot}","parts":[],"clip_sets":[{}],"sockets":[{{"name":"shoulder_pocket_r","bone":"clavicle_r","position":{}}}]}}]}}"#,
+            reference(&format!("assets/test/anims/test_humanoid_{slot}.clips"))?,
+            v(pocket(out))
+        ))?;
+    }
     let (wpos, wrot) = args.weapon_socket;
     doc.run(&format!(r#"{{"command":"set_socket","name":"weapon","bone":"weapon","position":{},"rotation":{}}}"#, v(wpos), v(wrot)))?;
     doc.run(&format!(
