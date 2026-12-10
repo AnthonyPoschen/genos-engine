@@ -43,5 +43,9 @@
     "mag_release_button": "mag_release_button"
   },
   "actions": ["fire", "mag_out", "mag_in", "rack", "bolt_catch_release", "selector"],
+  "hands": {
+    "clips": {"rack": "rack_handle", "release": "bolt_catch_press", "mag_tactical": "mag_change_tactical", "mag_empty": "mag_change_empty"},
+    "grips": {"handle": "charging_handle_grab", "release": "bolt_catch_button", "magazine": "magazine"}
+  },
   "face": {"eye": [0, 0.112, -0.18], "cheek": [0.015, 0.072, -0.2], "clearance": 0.08}
 }

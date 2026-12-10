@@ -1,0 +1,278 @@
+//! Hand actions: one human clip per action type, shared by every weapon of
+//! that type.
+//!
+//! A human clip (`rack_handle`, `rack_slide`, `bolt_catch_press`,
+//! `slide_release`, `mag_change_tactical`, `mag_change_empty`) carries an
+//! `action` object in its clip set: named markers (`grab`, `pull`,
+//! `release`, `seat`, `press`), the reach windows in which the hand's IK
+//! holds a grip of the weapon, and the window in which the hand carries the
+//! magazine. A grip is a purpose (`handle`, `magazine`, `release`); the
+//! weapon's `.weapon` file maps each purpose to its own socket, and each
+//! action kind to its clip. So the same clip fits a top charging handle and
+//! a side one: the hand's IK target is the weapon's moving grab socket, the
+//! moving part follows the mechanism curve timed by the markers, and the
+//! hand rides it.
+//!
+//! The weapon events of an action come from the markers, by rule
+//! ([`events`]); which reload to play comes from the state ([`reload_plan`]).
+
+use genos_json::Value;
+
+use crate::motion::HandTiming;
+use crate::state::{Bolt, Chamber, Event, WeaponState};
+
+/// An action type a hand plays on a weapon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HandKind {
+    /// Pull the charging handle or the slide fully back and let it go.
+    Rack,
+    /// Press the bolt catch or the slide release: the held-open part runs forward.
+    Release,
+    /// A magazine change with a round chambered: no rack.
+    MagTactical,
+    /// A magazine change with the bolt held open; it ends with the bolt catch
+    /// or slide release.
+    MagEmpty,
+}
+
+impl HandKind {
+    pub const ALL: [HandKind; 4] = [HandKind::Rack, HandKind::Release, HandKind::MagTactical, HandKind::MagEmpty];
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            HandKind::Rack => "rack",
+            HandKind::Release => "release",
+            HandKind::MagTactical => "mag_tactical",
+            HandKind::MagEmpty => "mag_empty",
+        }
+    }
+
+    /// # Errors
+    /// The name is not an action kind.
+    pub fn parse(name: &str) -> Result<HandKind, String> {
+        HandKind::ALL.into_iter().find(|k| k.name() == name).ok_or_else(|| format!("{name} is not a hand action; the hand actions are rack, release, mag_tactical, mag_empty"))
+    }
+
+    /// The markers the kind's events and timing need.
+    #[must_use]
+    pub fn needs(self) -> &'static [&'static str] {
+        match self {
+            HandKind::Rack | HandKind::Release => &["grab", "pull", "release"],
+            HandKind::MagTactical => &["grab", "pull", "seat", "release"],
+            HandKind::MagEmpty => &["grab", "pull", "seat", "press", "release"],
+        }
+    }
+}
+
+/// A window in which the hand's IK holds one grip of the weapon.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reach {
+    /// The grip's purpose (`handle`, `magazine`, `release`).
+    pub grip: String,
+    /// The weight rises from 0 at `start` to 1 at `on`, holds, and falls from
+    /// 1 at `off` to 0 at `end` (seconds in the clip, smoothstep ramps).
+    pub start: f64,
+    pub on: f64,
+    pub off: f64,
+    pub end: f64,
+    /// The wrist in the grip socket's frame (m): the hand's own offset from
+    /// the point it holds.
+    pub wrist: [f64; 3],
+}
+
+/// The `action` object of a human clip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HandClip {
+    pub name: String,
+    pub duration: f64,
+    pub markers: Vec<(String, f64)>,
+    pub reach: Vec<Reach>,
+    /// Seconds in the clip between which the hand carries the magazine.
+    pub carry: Option<(f64, f64)>,
+}
+
+fn smooth(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+fn seconds(v: &Value, key: &str, markers: &[(String, f64)]) -> Result<f64, String> {
+    match v.get(key) {
+        Some(Value::String(m)) => markers.iter().find(|(n, _)| n == m).map(|(_, t)| *t).ok_or_else(|| format!("{key}: no marker {m}")),
+        Some(x) => x.as_f64().ok_or_else(|| format!("{key} is seconds or a marker name")),
+        None => Err(format!("{key} is seconds or a marker name")),
+    }
+}
+
+impl HandClip {
+    /// Read the `action` object of clip `name` (`duration` seconds long).
+    ///
+    /// # Errors
+    /// A marker, a reach window or the carry is missing a field, a window's
+    /// times do not rise, or a time is outside the clip.
+    pub fn from_json(name: &str, duration: f64, action: &Value) -> Result<HandClip, String> {
+        let at = |e: String| format!("clip {name} action: {e}");
+        let mut markers = Vec::new();
+        if let Some(Value::Object(pairs)) = action.get("markers") {
+            for (k, v) in pairs {
+                let t = v.as_f64().ok_or_else(|| at(format!("marker {k} is seconds")))?;
+                if !(0.0..=duration).contains(&t) {
+                    return Err(at(format!("marker {k} at {t} s is outside the clip (0 to {duration} s)")));
+                }
+                markers.push((k.clone(), t));
+            }
+        }
+        markers.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut reach = Vec::new();
+        for r in action.get("reach").and_then(Value::as_array).map_or(&[][..], |l| l) {
+            let grip = r.get("grip").and_then(Value::as_str).ok_or_else(|| at("a reach names its grip".into()))?.to_owned();
+            let one = |k: &str| seconds(r, k, &markers).map_err(|e| at(format!("reach {grip}: {e}")));
+            let (start, on, off, end) = (one("start")?, one("on")?, one("off")?, one("end")?);
+            if !(start <= on && on <= off && off <= end) {
+                return Err(at(format!("reach {grip}: start, on, off, end must rise ({start}, {on}, {off}, {end})")));
+            }
+            let wrist = match r.get("wrist").and_then(Value::as_array) {
+                None => [0.0; 3],
+                Some([x, y, z]) => [x.as_f64().unwrap_or(0.0), y.as_f64().unwrap_or(0.0), z.as_f64().unwrap_or(0.0)],
+                Some(_) => return Err(at(format!("reach {grip}: wrist is [x, y, z]"))),
+            };
+            reach.push(Reach { grip, start, on, off, end, wrist });
+        }
+        let carry = match action.get("carry") {
+            None | Some(Value::Null) => None,
+            Some(c) => Some((seconds(c, "from", &markers).map_err(|e| at(format!("carry: {e}")))?, seconds(c, "to", &markers).map_err(|e| at(format!("carry: {e}")))?)),
+        };
+        Ok(HandClip { name: name.to_owned(), duration, markers, reach, carry })
+    }
+
+    /// The time of marker `name`.
+    #[must_use]
+    pub fn marker(&self, name: &str) -> Option<f64> {
+        self.markers.iter().find(|(n, _)| n == name).map(|(_, t)| *t)
+    }
+
+    /// The reach windows that hold at `t`, each with its weight (0 to 1).
+    /// Where two overlap (one falls as the next rises), the hand's target
+    /// is their weighted mean, so it slides from one grip to the next.
+    #[must_use]
+    pub fn reaches_at(&self, t: f64) -> Vec<(&Reach, f64)> {
+        self.reach
+            .iter()
+            .map(|r| {
+                let w = if t < r.start || t > r.end {
+                    0.0
+                } else if t < r.on {
+                    smooth((t - r.start) / (r.on - r.start).max(1e-6))
+                } else if t <= r.off {
+                    1.0
+                } else {
+                    1.0 - smooth((t - r.off) / (r.end - r.off).max(1e-6))
+                };
+                (r, w)
+            })
+            .filter(|(_, w)| *w > 0.0)
+            .collect()
+    }
+
+    /// The hand carries the magazine at `t`.
+    #[must_use]
+    pub fn carries(&self, t: f64) -> bool {
+        self.carry.is_some_and(|(a, b)| (a..b).contains(&t))
+    }
+
+    /// The clip has every marker `kind` needs.
+    ///
+    /// # Errors
+    /// It names the first marker that is missing.
+    pub fn check(&self, kind: HandKind) -> Result<(), String> {
+        match kind.needs().iter().find(|m| self.marker(m).is_none()) {
+            Some(m) => Err(format!("clip {} has no {m} marker, which a {} needs", self.name, kind.name())),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The weapon events of `kind`, at the clip's markers (seconds in the clip):
+/// a rack at `grab` (the hand then holds the part to `release`); a release
+/// at `pull` (the press); a magazine out at `grab` (the hand rides it down
+/// to `pull`) and in at `seat` with `rounds`; the empty change's bolt catch
+/// at `press`.
+///
+/// # Errors
+/// The clip lacks a marker the kind needs.
+pub fn events(kind: HandKind, clip: &HandClip, rounds: u16) -> Result<Vec<(f64, Event)>, String> {
+    clip.check(kind)?;
+    let m = |n: &str| clip.marker(n).unwrap_or(0.0);
+    Ok(match kind {
+        HandKind::Rack => vec![(m("grab"), Event::Rack)],
+        HandKind::Release => vec![(m("pull"), Event::BoltCatchRelease)],
+        HandKind::MagTactical => vec![(m("grab"), Event::MagOut), (m("seat"), Event::MagIn(rounds))],
+        HandKind::MagEmpty => vec![(m("grab"), Event::MagOut), (m("seat"), Event::MagIn(rounds)), (m("press"), Event::BoltCatchRelease)],
+    })
+}
+
+/// The rack's timing from the clip's markers, from the rack event at `grab`.
+#[must_use]
+pub fn timing(kind: HandKind, clip: &HandClip) -> Option<HandTiming> {
+    if kind != HandKind::Rack {
+        return None;
+    }
+    let grab = clip.marker("grab")?;
+    Some(HandTiming { pull: clip.marker("pull")? - grab, release: clip.marker("release")? - grab })
+}
+
+/// What a reload plays from `state`: a tactical change with a round
+/// chambered and the bolt forward (no rack); an empty change, which ends
+/// with the bolt catch, when the bolt is held open; with the bolt forward on
+/// an empty chamber, a magazine (when there is none, or it is empty) and
+/// then a rack.
+#[must_use]
+pub fn reload_plan(state: &WeaponState) -> Vec<HandKind> {
+    match (state.chamber, state.bolt) {
+        (_, Bolt::LockedBack) => vec![HandKind::MagEmpty],
+        (Chamber::Loaded, Bolt::Forward) => vec![HandKind::MagTactical],
+        (Chamber::Empty | Chamber::Spent, Bolt::Forward) if state.mag.is_some_and(|n| n > 0) => vec![HandKind::Rack],
+        (Chamber::Empty | Chamber::Spent, Bolt::Forward) => vec![HandKind::MagTactical, HandKind::Rack],
+    }
+}
+
+/// A weapon's hand data (`hands` in the `.weapon` file): the human clip of
+/// each action kind, and the socket of each grip purpose.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hands {
+    pub clips: Vec<(HandKind, String)>,
+    pub grips: Vec<(String, String)>,
+}
+
+impl Hands {
+    /// # Errors
+    /// An action kind is unknown or a value is not text.
+    pub fn from_json(v: Option<&Value>) -> Result<Hands, String> {
+        let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(Hands::default()) };
+        let mut out = Hands::default();
+        if let Some(Value::Object(pairs)) = v.get("clips") {
+            for (k, c) in pairs {
+                out.clips.push((HandKind::parse(k)?, c.as_str().ok_or_else(|| format!("hands.clips.{k} is a clip name"))?.to_owned()));
+            }
+        }
+        if let Some(Value::Object(pairs)) = v.get("grips") {
+            for (k, s) in pairs {
+                out.grips.push((k.clone(), s.as_str().ok_or_else(|| format!("hands.grips.{k} is a socket name"))?.to_owned()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The human clip that plays `kind` on this weapon.
+    #[must_use]
+    pub fn clip(&self, kind: HandKind) -> Option<&str> {
+        self.clips.iter().find(|(k, _)| *k == kind).map(|(_, c)| c.as_str())
+    }
+
+    /// The weapon's socket for grip purpose `grip`.
+    #[must_use]
+    pub fn socket(&self, grip: &str) -> Option<&str> {
+        self.grips.iter().find(|(g, _)| g == grip).map(|(_, s)| s.as_str())
+    }
+}
