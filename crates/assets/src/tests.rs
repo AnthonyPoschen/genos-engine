@@ -288,3 +288,33 @@ fn a_texture_shrinks_to_a_thumbnail_that_keeps_its_shape_and_other_kinds_refuse(
     assert!(bad.contains("unused.png"), "{bad}");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_git_lfs_pointer_under_the_mesh_folders_is_still_a_mesh() {
+    // A clone without LFS bytes (CI) holds pointer text in place of each mesh
+    // document; a `.weapon` file's mesh reference must still find a mesh.
+    let root = project("lfs-pointer");
+    let write = |path: &str, text: &str| {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+        std::fs::write(file, text).expect("write");
+    };
+    let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 1\n";
+    write("assets/meshes/rifle.json", pointer);
+    write("assets/test/meshes/test_rifle.json", pointer);
+    write("assets/other/pointer.json", pointer);
+    let lib = Library::scan(&root);
+    let meshes: Vec<String> = lib
+        .list(&Query {
+            kind: Some(Kind::Mesh),
+            ..Query::default()
+        })
+        .items
+        .iter()
+        .map(|a| a.path.clone())
+        .collect();
+    assert!(meshes.contains(&"assets/meshes/rifle.json".to_owned()), "{meshes:?}");
+    assert!(meshes.contains(&"assets/test/meshes/test_rifle.json".to_owned()), "{meshes:?}");
+    assert!(!meshes.contains(&"assets/other/pointer.json".to_owned()), "only the LFS mesh folders: {meshes:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
