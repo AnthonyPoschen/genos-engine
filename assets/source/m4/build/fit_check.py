@@ -356,7 +356,7 @@ if "markings" in ONLY:
 
     sel = rifle.part_points("selector")
     hz, hy = sel[:, 2].mean(), sel[:, 1].mean()
-    words = {"SAFE": (hz + 0.017, hy - 0.0002), "SEMI": (hz, hy + 0.0118), "AUTO": (hz - 0.017, hy - 0.0002)}
+    words = {"SAFE": (hz + 0.0215, hy), "SEMI": (hz, hy + 0.0105), "AUTO": (hz - 0.0215, hy)}  # m4_body.py: centres on the selector hub
     for word, (wz, wy) in words.items():
         depths = []
         for dy in np.linspace(-0.0011, 0.0011, 7):
@@ -386,10 +386,21 @@ if "markings" in ONLY:
             x = zs[good]
             hh = hh[good] - np.polyval(np.polyfit(x, hh[good], 1), x)  # take out drift
             fill = fill[good]
-            dark = fill < np.percentile(fill, 25)
-            light = fill > np.percentile(fill, 60)
-            if dark.any() and light.any():
-                depths.append(np.median(hh[light]) - np.median(hh[dark]))
+            # The fill is the albedo that differs from the face round it
+            # (lighter than black anodising, darker than a light finish).
+            dev = np.abs(fill - np.median(fill))
+            groove = dev > max(np.percentile(dev, 80), 8.0)
+            ground = dev < np.percentile(dev, 40)
+            if groove.sum() >= 3 and ground.any():
+                # Against the face beside each stroke (within 0.8 mm), not
+                # the whole line: the integration drifts over 13 mm.
+                local = []
+                for k in np.where(groove)[0]:
+                    near = ground & (np.abs(x - x[k]) < 0.0008)
+                    if near.any():
+                        local.append(np.median(hh[near]) - hh[k])
+                if local:
+                    depths.append(np.percentile(local, 90))
         depth = max(depths) if depths else 0.0
         report("marking " + word, depth >= 0.00015, "groove %.3f mm below the face where the fill is (need >= 0.15)" % (depth * 1e3))
 
