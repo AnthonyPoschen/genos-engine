@@ -236,6 +236,15 @@ impl Mesh {
         Self::from_model(Model::default())
     }
 
+    /// Raise the id counters past every vertex and face id, so a new vertex
+    /// or face never takes an id that is already in use. A loaded file can
+    /// hold counters below its own ids after an outside edit of its JSON.
+    pub(crate) fn keep_ids_ahead(&mut self) {
+        let after = |last: Option<&u64>| last.map_or(1, |id| id + 1);
+        self.next_vertex = self.next_vertex.max(after(self.model.vertices.keys().next_back()));
+        self.next_face = self.next_face.max(after(self.model.faces.keys().next_back()));
+    }
+
     /// Edit `model`. New ids start after its highest.
     #[must_use]
     pub fn from_model(model: Model) -> Self {

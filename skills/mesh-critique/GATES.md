@@ -18,6 +18,11 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
   | Smooth surface on a low mesh | Probe on the template only | Probe on the part as placed in the asset |
 
 - Add the new check as a test or a gate script in the same PR, so the fault cannot come back.
+- Measure on fresh inputs. Regenerate every derived file a check reads (baked clips, built meshes, fit shapes) from the current sources before you trust the number. A rig round once read a 56° chest twist from a stale bake in its own folder; the real worst case was 23°. Print the source commit or file time of each input in the check's output.
+- When an upstream asset changes, rerun the downstream gates. A skeleton, a template or a weapon socket change makes every gate that uses it stale: moving the neck joint to C7 tilted the twist axis 17° and put the eye 4.4 cm off the sight line, while the animation gates still showed their old pass.
+- Every stage that measures the same quantity uses one definition, in one shared function or script. Two gates that measure a twist about different axes give different numbers for the same pose.
+- Production gates measure the production assets as a game uses them: the weapon the character holds with its fitted options, the worn layers. A gate that reads a test fixture passes or fails for the wrong reason (a carry gate on the test rifle reported a 6 cm miss that was not there).
+- A build or install script owns every value in the file it writes. When you fix an installed file by hand, fix the script too, or the next rebuild drops the fix (the pistol's grip rotation was lost this way).
 
 ## 2. Look, at the angles where faults hide
 
