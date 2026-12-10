@@ -224,5 +224,9 @@
    ]
   }
  },
- "orphan_part": "body"
+ "orphan_part": "body",
+ "bare_with": [
+  "body",
+  "hair"
+ ]
 }

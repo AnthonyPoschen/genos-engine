@@ -13,6 +13,9 @@ the AO is cast against the high master, so a pouch darkens the carrier
 under it and a strap the cloth it crosses. The runs of one atlas are
 merged by the faces each run owns. Then the map layers in config `layers`
 go on top (garment seams and stitches, lips, brows, irises, ground dirt).
+The hidden regions of a run (parts named *_under_*) come from a second,
+bare bake against the run's own parts and config `bare_with` only, so they
+do not draw black when the outer slot is off.
 
 Writes DIR/<atlas>_albedo.png, _normal.png, _orm.png, _tint_mask.png and
 _materials.json (one legend per run, merged), and prints one line per
@@ -140,25 +143,21 @@ def main():
     uv = {(f, v): (u, w) for f, v, u, w in doc.mesh["uvs"]}
     vn = vertex_normals(doc)
 
-    # 1. Runs.
-    run_faces = {}
-    for run in cfg["runs"]:
-        low = [k for k, r in enumerate(roots) if r in run["low"]]
-        if isinstance(run["high"], str) and run["high"].startswith("worn:"):
-            top = run["high"].split(":", 1)[1]
-            others = set(cfg["tops"]) - {top}
-            high = [k for k, r in enumerate(roots) if r not in others]
-        else:
-            high = [k for k, r in enumerate(roots) if r in run["high"]]
-        run_faces[run["name"]] = low
-        rdir = out / "runs" / run["name"]
+    # 1. Runs. A run whose faces include hidden regions (parts named
+    # *_under_*: the coat under the carrier, the trousers under the belt)
+    # also bakes them bare, against the run's own parts and the body only:
+    # with the outer slot off they show, and the worn bake drew them black
+    # (no light, full cavity dirt).
+    b = cfg["bake"]
+
+    def build(name, low, high):
+        rdir = out / "runs" / name
         rdir.mkdir(parents=True, exist_ok=True)
         if a.skip_build:
-            continue
+            return
         (rdir / "cage.json").write_text(json.dumps(subset(doc.data, low, doc, True)))
         (rdir / "master.json").write_text(json.dumps(subset(doc.data, high, doc, False)))
-        b = cfg["bake"]
-        cmd = [a.mesh_build, "--source", str(rdir), "--out", str(rdir / "out"), "--name", run["name"], "--size", str(size),
+        cmd = [a.mesh_build, "--source", str(rdir), "--out", str(rdir / "out"), "--name", name, "--size", str(size),
                "--cage-offset", str(b["cage_offset"]), "--max-distance", str(b["max_distance"]), "--ao-radius", str(b["ao_radius"]),
                "--ao-samples", str(b["ao_samples"]), "--padding", str(b["padding"]), "--format", "json"]
         # genos-mesh-build refuses a parameter of a material its master does not use.
@@ -168,12 +167,30 @@ def main():
                 cmd += ["--param", p]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
-            sys.exit(f"genos-mesh-build {run['name']} failed: {r.stderr[-2000:]}")
-        # The built mesh and the inputs hold no key, but they are big: drop them.
+            sys.exit(f"genos-mesh-build {name} failed: {r.stderr[-2000:]}")
+        # The built mesh and the inputs are big: drop them.
         for f in [rdir / "cage.json", rdir / "master.json", *rdir.glob("out/*.json")]:
-            if f.name.endswith("_materials.json"):
-                continue
-            f.unlink(missing_ok=True)
+            if not f.name.endswith("_materials.json"):
+                f.unlink(missing_ok=True)
+
+    hidden = np.array([bool(p) and any("_under_" in n for n in doc.ancestors(p)) for p in owners])
+    run_faces = {}
+    bare_runs = set()
+    for run in cfg["runs"]:
+        low = [k for k, r in enumerate(roots) if r in run["low"]]
+        if isinstance(run["high"], str) and run["high"].startswith("worn:"):
+            top = run["high"].split(":", 1)[1]
+            others = set(cfg["tops"]) - {top}
+            high = [k for k, r in enumerate(roots) if r not in others]
+        else:
+            high = [k for k, r in enumerate(roots) if r in run["high"]]
+        run_faces[run["name"]] = low
+        build(run["name"], low, high)
+        bare_roots = set(run["low"]) | set(cfg["bare_with"])
+        bare_high = [k for k, r in enumerate(roots) if r in bare_roots]
+        if hidden[low].any() and len(bare_high) < len(high):
+            bare_runs.add(run["name"])
+            build(run["name"] + "_bare", low, bare_high)
 
     # 2. Atlases.
     isl = islands_of(doc, {k: np.array(v) for k, v in uv.items()})
@@ -212,14 +229,18 @@ def main():
         normal = np.zeros((size, size, 3), np.uint8)
         orm = np.zeros((size, size, 3), np.uint8)
         tint = np.zeros((size, size, 4), np.uint8)
+        under = hidden[np.maximum(owner_f, 0)]
         for i, r in enumerate(runs):
-            o = out / "runs" / r["name"] / "out"
-            sel = pick == i
-            albedo[sel] = load_rgb(o / f"{r['name']}_albedo.png")[sel]
-            normal[sel] = load_rgb(o / f"{r['name']}_normal.png")[sel]
-            orm[sel] = load_rgb(o / f"{r['name']}_orm.png")[sel]
-            tint[sel] = load_rgba(o / f"{r['name']}_tint_mask.png")[sel]
-            legend[r["name"]] = json.loads((o / f"{r['name']}_materials.json").read_text())
+            names = [(r["name"], (pick == i) & ~under if r["name"] in bare_runs else pick == i)]
+            if r["name"] in bare_runs:
+                names.append((r["name"] + "_bare", (pick == i) & under))
+            for name, sel in names:
+                o = out / "runs" / name / "out"
+                albedo[sel] = load_rgb(o / f"{name}_albedo.png")[sel]
+                normal[sel] = load_rgb(o / f"{name}_normal.png")[sel]
+                orm[sel] = load_rgb(o / f"{name}_orm.png")[sel]
+                tint[sel] = load_rgba(o / f"{name}_tint_mask.png")[sel]
+            legend[r["name"]] = json.loads((out / "runs" / r["name"] / "out" / f"{r['name']}_materials.json").read_text())
 
         lin = srgb_to_lin(albedo.astype(np.float64))
         rough = orm[..., 1].astype(np.float64) / 255.0
