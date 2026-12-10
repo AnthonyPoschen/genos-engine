@@ -200,7 +200,8 @@ fn dump(mech: &Mechanism, doc: Option<&MeshDoc>, opts: &Options) -> Result<PathB
         let bones = motion::bone_transforms(mech, &s.values);
         let casings: Vec<Value> = fired
             .iter()
-            .filter_map(|c| casing::at(c, -1.4, now).map(|at| object([("pos", vec3(at.pos)), ("alpha", float(at.alpha)), ("bounces", int(i64::from(at.bounces)))])))
+            .zip(0_i64..)
+            .filter_map(|(c, i)| casing::at(c, -1.4, now).map(|at| object([("shot", int(i)), ("pos", vec3(at.pos)), ("alpha", float(at.alpha)), ("bounces", int(i64::from(at.bounces)))])))
             .collect();
         let line = object([
             ("tick", int(i64::from(s.tick))),

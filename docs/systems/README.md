@@ -24,6 +24,7 @@ Each record uses these headings:
 - [Math](math.md) owns positions, directions, matrices, quaternions, the headless exposure curves, and the proposed bloom chain.
 - [Physics](physics.md) owns the collision step, including mass, friction, springs, capsule, box, and mesh shapes, and the fracture hot-swap. The next pipeline is [physics/plan.md](physics/plan.md).
 - [Fracture](fracture.md) owns the offline Voronoi cook and the `.gfract` asset. The step does not cook.
+- [Weapons](weapons.md) owns the weapon rigs (a bone per standard role), the `.weapon` mechanism data, the replicable weapon state model, the firing cycle and the cosmetic casings. Debug binary: `debug/weapons`.
 - [Scene](scene.md) owns the camera, the scripted layout, the coordinate frame, and the agent endpoint.
 - [Renderer](renderer.md) owns the Vulkan draw, the world, and culling.
 - [UI](ui.md) owns layout, pointer hits, the lighting panel, and the editor dock prototype ([ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md)).
