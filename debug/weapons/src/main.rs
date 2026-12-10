@@ -167,6 +167,7 @@ fn event_name(e: Event) -> String {
         Event::Rack => "rack".into(),
         Event::BoltCatchRelease => "bolt_catch".into(),
         Event::Selector(i) => format!("selector:{i}"),
+        Event::Hand(k, then_rack) => format!("hand:{}{}", k.name(), if then_rack { "+rack" } else { "" }),
     }
 }
 
@@ -180,6 +181,7 @@ fn state_json(mech: &Mechanism, s: &WeaponState) -> Value {
         ("action_start", s.current.map_or(Value::Null, |c| int(i64::from(c.start)))),
         ("port_open", flag(s.port_open)),
         ("reload", string(s.reload_kind())),
+        ("hand", s.hand.map_or(Value::Null, |h| object([("kind", string(h.kind.name())), ("start", int(i64::from(h.start))), ("had_mag", flag(h.had_mag)), ("then_rack", flag(h.then_rack))]))),
         ("hash", string(format!("{:016x}", net::hash(s)))),
     ])
 }
@@ -312,58 +314,65 @@ fn calibrate(mech: &Mechanism, doc: &MeshDoc) -> bool {
 }
 
 /// Play the hand actions of `kind` (or the reload the state asks for) on the
-/// mechanism alone, timed by the human clips' markers: print the events and
-/// a travel gate, write the ticks.
+/// mechanism alone, as a server steps them: the hand action goes into the
+/// replicated state (`Event::Hand`) and its events come at the clip's
+/// markers (`hands::advance`). Print the events and a travel gate, write
+/// the ticks (with the replicated bytes' hash).
 fn hand(mech: &Mechanism, opts: &Options, kind: &str) -> Result<(PathBuf, bool), String> {
-    use genos_weapons::hands::{self, HandClip, HandKind};
+    use genos_weapons::hands::{self, HandClip, HandKind, HandSet};
     let path = opts.clips.as_ref().ok_or("--hand needs --clips FILE")?;
-    let set = genos_json::parse(&read(path)?)?;
-    let clip_of = |name: &str| -> Result<HandClip, String> {
-        let c = set.get("clips").and_then(genos_json::Value::as_array).and_then(|l| l.iter().find(|c| c.get("name").and_then(genos_json::Value::as_str) == Some(name))).ok_or_else(|| format!("{}: no clip {name}", path.display()))?;
-        let action = c.get("action").ok_or_else(|| format!("clip {name} has no action object"))?;
-        HandClip::from_json(name, c.get("duration").and_then(genos_json::Value::as_f64).unwrap_or(0.0), action)
-    };
+    let doc = genos_json::parse(&read(path)?)?;
+    let mut clips = std::collections::BTreeMap::new();
+    for c in doc.get("clips").and_then(genos_json::Value::as_array).map_or(&[][..], |l| l) {
+        let (Some(name), Some(action)) = (c.get("name").and_then(genos_json::Value::as_str), c.get("action")) else { continue };
+        clips.insert(name.to_owned(), HandClip::from_json(name, c.get("duration").and_then(genos_json::Value::as_f64).unwrap_or(0.0), action)?);
+    }
+    let set = HandSet::resolve(&mech.hands, &clips);
     let mut state = start_state(mech, &opts.start)?;
     let plan = if kind == "reload" { hands::reload_plan(&state) } else { vec![HandKind::parse(kind)?] };
+    let first = *plan.first().ok_or("nothing to reload")?;
+    for k in &plan {
+        let name = mech.hands.clip(*k).ok_or_else(|| format!("{} names no clip for {}", mech.name, k.name()))?;
+        let clip = set.get(*k).ok_or_else(|| format!("{}: no clip {name} with an action object", path.display()))?;
+        println!("{} ({name}, {:.2} s): markers {:?}", k.name(), clip.duration, clip.markers);
+    }
+    let out = state.apply(mech, Event::Hand(first, plan.len() > 1), 0);
+    println!("  tick 0 hand {} -> {}", first.name(), outcome_name(out));
     let mut lines = Vec::new();
     let mut ok = true;
-    let mut start = 0.0;
-    for k in plan {
-        let name = mech.hands.clip(k).ok_or_else(|| format!("{} names no clip for {}", mech.name, k.name()))?;
-        let clip = clip_of(name)?;
-        let events = hands::events(k, &clip, mech.capacity)?;
-        let timing = hands::timing(k, &clip);
-        println!("{} ({name}, {:.2} s): markers {:?}", k.name(), clip.duration, clip.markers);
-        let mut next = 0;
-        let steps = (clip.duration * 60.0).ceil();
-        let mut i = 0.0;
-        while i <= steps {
-            let t = i / 60.0;
-            while let Some(&(at, event)) = events.get(next).filter(|(at, _)| *at <= t + 1e-9) {
-                let out = state.apply(mech, event, mech.tick_at(start + at));
-                println!("  {at:.3} s {event:?} -> {}", outcome_name(out));
-                next += 1;
-            }
-            let values = motion::role_values_timed_unclamped(mech, &state, start + t, &[], timing);
-            for (role, v) in &values {
-                if let Some(rig) = mech.rig(*role) {
-                    if *v < rig.travel[0] - 1e-9 || *v > rig.travel[1] + 1e-9 {
-                        ok = false;
-                    }
+    let step = mech.tick_hz / 60;
+    let mut tick = 0_u32;
+    while state.hand.is_some() && tick < mech.tick_hz * 20 {
+        let next = tick + step.max(1);
+        for (t, event, out) in hands::advance(&mut state, mech, &set, tick, next) {
+            println!("  tick {t} ({:.3} s) {event:?} -> {}", f64::from(t) / f64::from(mech.tick_hz), outcome_name(out));
+        }
+        tick = next;
+        let now = f64::from(tick) / f64::from(mech.tick_hz);
+        let values = motion::role_values_timed_unclamped(mech, &state, now, &[], hands::timing_of(&state, &set));
+        for (role, v) in &values {
+            if let Some(rig) = mech.rig(*role) {
+                if *v < rig.travel[0] - 1e-9 || *v > rig.travel[1] + 1e-9 {
+                    ok = false;
                 }
             }
-            let reach: Vec<genos_json::Value> = clip.reaches_at(t).into_iter().map(|(r, w)| genos_json::object([("grip", genos_json::string(r.grip.clone())), ("weight", genos_json::float((w * 1e4).round() / 1e4))])).collect();
-            lines.push(genos_json::encode(&genos_json::object([
-                ("action", genos_json::string(k.name())),
-                ("t", genos_json::float((t * 1e4).round() / 1e4)),
-                ("reach", genos_json::array(reach)),
-                ("carry", genos_json::bool(clip.carries(t))),
-                ("roles", Value::Object(values.iter().map(|(r, v)| (r.name().to_owned(), genos_json::float((v * 1e6).round() / 1e6))).collect())),
-                ("state", state_json(mech, &state)),
-            ])));
-            i += 1.0;
         }
-        start += clip.duration;
+        let (action, reach, carry) = match state.hand.and_then(|h| set.get(h.kind).map(|c| (h, c))) {
+            Some((h, c)) => {
+                let t = now - f64::from(h.start) / f64::from(mech.tick_hz);
+                let reach = c.reaches_at(t).into_iter().map(|(r, w)| genos_json::object([("grip", genos_json::string(r.grip.clone())), ("weight", genos_json::float((w * 1e4).round() / 1e4))])).collect();
+                (genos_json::string(h.kind.name()), reach, c.carries(t))
+            }
+            None => (Value::Null, Vec::new(), false),
+        };
+        lines.push(genos_json::encode(&genos_json::object([
+            ("tick", int(i64::from(tick))),
+            ("action", action),
+            ("reach", genos_json::array(reach)),
+            ("carry", genos_json::bool(carry)),
+            ("roles", Value::Object(values.iter().map(|(r, v)| (r.name().to_owned(), genos_json::float((v * 1e6).round() / 1e6))).collect())),
+            ("state", state_json(mech, &state)),
+        ])));
     }
     println!("after: mag {:?}, chamber {}, bolt {:?}", state.mag, chamber_name(state.chamber), state.bolt);
     println!("{} travel: every part inside its travel through the hand actions", if ok { "PASS" } else { "FAIL" });

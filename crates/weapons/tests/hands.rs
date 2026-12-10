@@ -1,7 +1,8 @@
 //! The hand actions: which reload the state asks for, the events at a human
 //! clip's markers, and the rack timed by those markers.
 
-use genos_weapons::hands::{self, HandClip, HandKind};
+use genos_weapons::hands::{self, HandClip, HandKind, HandSet};
+use genos_weapons::net;
 use genos_weapons::motion::{self, HandTiming};
 use genos_weapons::state::{Bolt, Chamber, Event, WeaponState};
 use genos_weapons::{Mechanism, Role};
@@ -107,4 +108,78 @@ fn each_weapon_maps_every_hand_action_to_a_clip_and_every_grip_to_its_socket() {
             assert!(m.hands.clip(kind).is_some(), "{name} has a clip for {}", kind.name());
         }
     }
+}
+
+const RACK: &str = r#"{"markers": {"grab": 0.5, "pull": 0.7, "release": 0.78},
+    "reach": [{"grip": "handle", "start": 0.1, "on": "grab", "off": "release", "end": 1.23, "wrist": [0.08, 0.04, 0.01]}]}"#;
+
+/// The server, the owner (who predicts) and a remote client, over a
+/// transport that takes `LAG` ticks each way. The server steps tick `T` when
+/// the owner's input for `T` has arrived; the owner predicts at once and
+/// reconciles on each server state; the remote decodes the server's bytes
+/// and presents them in tick order.
+#[test]
+fn a_remote_replica_rebuilds_the_hand_action_and_the_parts_from_the_replicated_bytes() {
+    const LAG: u32 = 12;
+    let m = weapon("m4_rifle");
+    let set = HandSet { clips: vec![(HandKind::Rack, clip(RACK, 1.45)), (HandKind::MagTactical, clip(MAG, 2.8))] };
+    let safe = m.detents.iter().position(|d| d.safe).and_then(|i| u8::try_from(i).ok()).unwrap_or(0);
+    let start = WeaponState::loaded(&m);
+    let mut server = start;
+    let mut owner = net::Predictor::new(start, 0);
+    // The owner's inputs: a shot (the server turned the selector to safe at
+    // tick 95, which the owner does not know yet), a rack, then a reload (a
+    // change and a rack).
+    let inputs = [(100, Event::Fire), (400, Event::Hand(HandKind::Rack, false)), (1200, Event::Hand(HandKind::MagTactical, true))];
+    let server_only = [(95, Event::Selector(safe))];
+    let mut wrong_at = None;
+    let mut owner_seen = Vec::new();
+    let mut server_seen = Vec::new();
+    let mut remote_seen = Vec::new();
+    let end = 2600_u32;
+    for now in 1..end + 2 * LAG {
+        if now < end {
+            for (t, e) in inputs.iter().filter(|(t, _)| *t == now) {
+                owner.input(&m, *t, *e);
+            }
+            owner.advance(&m, &set, now);
+            owner_seen.push((now, owner.predicted));
+        }
+        // The server steps the tick whose inputs have arrived.
+        if let Some(t) = now.checked_sub(LAG).filter(|t| (1..end).contains(t)) {
+            let arrived: Vec<(u32, Event)> = inputs.iter().chain(&server_only).filter(|(at, _)| *at == t).copied().collect();
+            hands::run(&mut server, &m, &set, t - 1, t, &arrived);
+            server_seen.push((t, server, net::encode(&server)));
+        }
+        // The state of tick `now - 2 LAG` reaches the owner and the remote.
+        if let Some((t, _, bytes)) = now.checked_sub(2 * LAG).and_then(|t| server_seen.iter().find(|(at, _, _)| *at == t)) {
+            let s = net::decode(bytes).unwrap_or_else(|e| unreachable!("{e}"));
+            if owner.reconcile(&m, &set, s, *t) && wrong_at.is_none() {
+                wrong_at = Some(now);
+            }
+            remote_seen.push((*t, s));
+        }
+    }
+    let wrong_at = wrong_at.unwrap_or_else(|| unreachable!("the refused shot is a misprediction"));
+    assert!(wrong_at <= 100 + 2 * LAG + 1, "corrected at {wrong_at}");
+    let hz = f64::from(m.tick_hz);
+    let parts = |s: &WeaponState, t: u32| motion::role_values_timed(&m, s, f64::from(t) / hz, &[], hands::timing_of(s, &set));
+    let mut hand_ticks = 0;
+    for ((t, s, _), (rt, r)) in server_seen.iter().zip(&remote_seen) {
+        assert_eq!(t, rt);
+        assert_eq!(s, r, "tick {t}: the remote's state is the server's");
+        assert_eq!(parts(s, *t), parts(r, *t), "tick {t}: the remote's parts");
+        hand_ticks += usize::from(r.hand.is_some());
+    }
+    assert!(hand_ticks > 600, "the remote saw the hand actions on {hand_ticks} ticks");
+    // After the correction the owner's prediction is the server's state at each tick, through the rack and the reload.
+    for (t, o) in owner_seen.iter().filter(|(t, _)| *t > 100 + 2 * LAG) {
+        let (_, s, _) = server_seen.iter().find(|(at, _, _)| at == t).unwrap_or_else(|| unreachable!("tick {t}"));
+        assert_eq!(o, s, "tick {t}: the owner's prediction");
+    }
+    // The reload's rack started on the tick the change ended, on every side.
+    let rack_start = remote_seen.iter().find_map(|(_, s)| s.hand.filter(|h| h.kind == HandKind::Rack && h.start > 1200).map(|h| h.start));
+    assert_eq!(rack_start, Some(1200 + m.tick_at(2.8)));
+    let last = server_seen.last().map_or(start, |(_, s, _)| *s);
+    assert_eq!((last.mag, last.chamber, last.hand), (Some(m.capacity - 1), Chamber::Loaded, None));
 }

@@ -23,4 +23,4 @@ pub mod net;
 pub mod state;
 
 pub use mechanism::{Mechanism, Motion, Role, RoleRig};
-pub use state::{Action, Bolt, Chamber, Event, Outcome, WeaponState};
+pub use state::{Action, Bolt, Chamber, Event, HandAction, Outcome, WeaponState};
