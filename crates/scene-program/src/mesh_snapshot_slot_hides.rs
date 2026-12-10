@@ -68,7 +68,7 @@ fn a_slot_switched_off_shows_the_faces_its_option_hid_and_each_hidden_face_is_un
     let name = view_open_file(PATH).expect("the soldier opens");
     let snapshot = view_snapshot(&name).expect("snapshot");
     let at: BTreeMap<u64, u32> = mesh.model.faces.keys().enumerate().map(|(i, id)| (*id, u32::try_from(i).expect("face count"))).collect();
-    assert_eq!(at.len(), snapshot.faces.len(), "one snapshot face per document face");
+    assert!(snapshot.faces.len() >= at.len(), "the document's faces come first, then the held weapon's: {} against {}", snapshot.faces.len(), at.len());
     let part_faces = |parts: &[String]| -> BTreeSet<u32> { parts.iter().flat_map(|p| snapshot.part_faces.get(p).into_iter().flatten().copied()).collect() };
 
     // The kernel and the viewer agree with each slot off.
@@ -77,7 +77,8 @@ fn a_slot_switched_off_shows_the_faces_its_option_hid_and_each_hidden_face_is_un
         let own = part_faces(&slot.option_parts.concat());
         let kernel: BTreeSet<u32> = mesh.hidden_faces(&BTreeMap::from([(slot.name.clone(), "none".to_owned())])).iter().filter_map(|f| at.get(f).copied()).filter(|f| !own.contains(f)).collect();
         let (viewer, _) = snapshot.worn(&BTreeMap::new(), &BTreeSet::from([slot.name.clone()]));
-        let viewer: BTreeSet<u32> = viewer.into_iter().filter(|f| !own.contains(f)).collect();
+        // The held weapon's faces come after the document's; its attachment options hide some of them.
+        let viewer: BTreeSet<u32> = viewer.into_iter().filter(|f| !own.contains(f) && idx(*f) < at.len()).collect();
         if kernel != viewer {
             failures.push(format!("{} off: kernel hides {} faces, the viewer {}", slot.name, kernel.len(), viewer.len()));
         }
