@@ -18,11 +18,38 @@ hi = d.hi
 ANOD, PARK, PAINT, POLY, GLASS, RUB = "anodized_aluminium", "parkerized_steel", "painted_steel", "polymer_black", "glass_lens", "rubber"
 
 
+def mirror_x(outline):
+    return [[-x, y] for x, y in reversed(outline)]
+
+
+def mirror_y(outline):
+    return [[x, -y] for x, y in reversed(outline)]
+
+
+# A clamp jaw's cross-section [[x, y], ...] on a rail under it (y up from the
+# teeth tops): it closes on the dovetail face from its foot (x 10.6 mm, 3 mm
+# down) to the tooth top (x 9.8 mm).
+JAW_UP = [[0.0106, -0.003], [0.0132, -0.003], [0.0132, 0.0045], [0.0098, 0.0045], [0.0098, 0.0]]
+# The same on a rail item (+x out from the rail face, y along the rail's width).
+JAW_SIDE = [[-0.0028, 0.0106], [0.0, 0.0098], [0.0015, 0.0098], [0.0015, 0.0132], [-0.0028, 0.0132]]
+
+
+def side_clamp(part, z0, z1):
+    """A rail item's mount: a 1 mm plate on the rail face and two jaws on the dovetail."""
+    d.prism("%s" % part, [[z0, -0.0132], [z1, -0.0132], [z1, 0.0132], [z0, 0.0132]], 0.0015, x=0.00075, bevel=0.0004, seg=2)
+    d.prism_xy(part + "_jaw_a", JAW_SIDE, z1 - z0, z0=z0, bevel=0.0003, seg=2)
+    d.prism_xy(part + "_jaw_b", mirror_y(JAW_SIDE), z1 - z0, z0=z0, bevel=0.0003, seg=2)
+    d.part(part + "_jaw_a", None, part)
+    d.part(part + "_jaw_b", None, part)
+
+
 def rail_clamp(part, z0, z1, height=0.009, width=0.026):
     """A Picatinny clamp: a block over the rail with dovetail jaws below."""
     d.bbox(part, [-width / 2, 0.0035, z0], [width / 2, height, z1], 0.0008)
-    d.prism_xy(part + "_jaw_l", [[0.0098, 0.0], [0.0132, 0.0], [0.0132, 0.0045], [0.0098, 0.0045]], z1 - z0, z0=z0, bevel=0.0004, seg=2)
-    d.prism_xy(part + "_jaw_r", [[-0.0132, 0.0], [-0.0098, 0.0], [-0.0098, 0.0045], [-0.0132, 0.0045]], z1 - z0, z0=z0, bevel=0.0004, seg=2)
+    # The jaws reach 3 mm under the teeth tops and close on the dovetail's
+    # faces (21.2 mm across at its foot, 19.6 mm at the tops).
+    d.prism_xy(part + "_jaw_l", JAW_UP, z1 - z0, z0=z0, bevel=0.0004, seg=2)
+    d.prism_xy(part + "_jaw_r", mirror_x(JAW_UP), z1 - z0, z0=z0, bevel=0.0004, seg=2)
     d.part(part + "_jaw_l", None, part)
     d.part(part + "_jaw_r", None, part)
 
@@ -166,14 +193,16 @@ elif name == "muzzle_suppressor":
         for r in (0.009, 0.0135):
             d.lathe("sup_cap_ring_%d" % int(r * 1e4), [[r - 0.0006, 0.1555], [r + 0.0006, 0.1555], [r + 0.0006, 0.1562], [r - 0.0006, 0.1562]], [0, 0, 0], 96, 12, closed=True)
         d.stamp("sup_body", "5.56 NATO", -0.0188, -1, 0.07, -0.0015, 0.004)
-    mats = {"sup_body": PAINT, "sup_collar": PAINT, "sup_latch": PARK}
+    # The rear bushing closes the gap between the bore and the barrel (r 8.3 mm behind the crown).
+    d.lathe("sup_bushing", [[0.0083, -0.0115], [0.0116, -0.0115], [0.0116, -0.004], [0.0083, -0.004]], [0, 0, 0], 96, 16, closed=True)
+    mats = {"sup_body": PAINT, "sup_collar": PAINT, "sup_latch": PARK, "sup_bushing": PARK}
 
 elif name == "foregrip_vertical":
     # 32 mm by 106 mm grip under a 43 mm clamp; finger grooves; a cap.
     rail_clamp_y = 0.0
     d.bbox("vg_clamp", [-0.013, -0.011, -0.0215], [0.013, -0.0035, 0.0215], 0.001)
-    d.prism_xy("vg_jaw_l", [[0.0098, -0.0045], [0.0132, -0.0045], [0.0132, 0.0], [0.0098, 0.0]], 0.043, z0=-0.0215, bevel=0.0004, seg=2)
-    d.prism_xy("vg_jaw_r", [[-0.0132, -0.0045], [-0.0098, -0.0045], [-0.0098, 0.0], [-0.0132, 0.0]], 0.043, z0=-0.0215, bevel=0.0004, seg=2)
+    d.prism_xy("vg_jaw_l", mirror_y(JAW_UP), 0.043, z0=-0.0215, bevel=0.0004, seg=2)
+    d.prism_xy("vg_jaw_r", mirror_x(mirror_y(JAW_UP)), 0.043, z0=-0.0215, bevel=0.0004, seg=2)
     prof = [[0, 0]]
     for k in range(25):
         h = 0.106 * k / 24
@@ -196,8 +225,8 @@ elif name == "foregrip_angled":
     # AFG style: 104 mm long, 32 mm deep at the rear, clamps the bottom rail.
     out_ = [[-0.052, 0.0], [0.052, 0.0], [0.052, -0.006], [0.02, -0.012], [-0.03, -0.026], [-0.05, -0.032], [-0.056, -0.028], [-0.056, -0.004]]
     d.prism("afg_body", out_, 0.028, bevel=0.005, seg=5)
-    d.prism_xy("afg_jaw_l", [[0.0098, -0.0045], [0.0132, -0.0045], [0.0132, 0.0], [0.0098, 0.0]], 0.09, z0=-0.045, bevel=0.0004, seg=2)
-    d.prism_xy("afg_jaw_r", [[-0.0132, -0.0045], [-0.0098, -0.0045], [-0.0098, 0.0], [-0.0132, 0.0]], 0.09, z0=-0.045, bevel=0.0004, seg=2)
+    d.prism_xy("afg_jaw_l", mirror_y(JAW_UP), 0.09, z0=-0.045, bevel=0.0004, seg=2)
+    d.prism_xy("afg_jaw_r", mirror_x(mirror_y(JAW_UP)), 0.09, z0=-0.045, bevel=0.0004, seg=2)
     for k, zz in enumerate((-0.035, 0.035)):
         d.cyl("afg_screw_%d" % k, 0.0022, 0.0285, [-0.01425, -0.0048, zz], axis="x", seg_hi=24)
         d.screw_head("afg_screw_%d" % k, [0.0142, -0.0048, zz], "x")
@@ -205,22 +234,27 @@ elif name == "foregrip_angled":
     d.cmds.append({"command": "set_socket", "name": "foregrip_l", "position": [0, -0.022, -0.02]})
 
 elif name == "rail_laser":
-    # AN/PEQ-2A style: 163 x 50 x 30 mm, 30 mm out from the left rail.
-    d.prism("peq_body", [[-0.08, -0.025], [0.072, -0.025], [0.083, -0.012], [0.083, 0.02], [0.074, 0.025], [-0.08, 0.025]], 0.026, x=0.017, bevel=0.003, seg=4)
+    # AN/PEQ-2A style: 165 x 50 x 26.5 mm with its clamp, +x out from the rail.
+    # The same document serves rail_side, rail_side_r and rail_top: on the top
+    # rail its 26.5 mm height stays 3 mm under the red dot's axis.
+    cx = 0.0135
+    d.prism("peq_body", [[-0.074, -0.025], [0.063, -0.025], [0.074, -0.012], [0.074, 0.02], [0.065, 0.025], [-0.074, 0.025]], 0.025, x=cx, bevel=0.003, seg=4)
     for k, (yy, r) in enumerate(((0.011, 0.0085), (-0.008, 0.0105))):
-        d.lathe("peq_emitter_%d" % k, [[0, 0], [r, 0], [r, 0.012], [r - 0.0012, 0.013], [0, 0.013]], [0.017, yy, 0.072], 64, 12)
-        lens("peq_lens_%d" % k, [0.017, yy, 0.0852], r - 0.0018)
-    knob("peq_mode_switch", [0.017, 0.025, -0.02], "y", 0.009, 0.007)
-    d.lathe("peq_battery_cap", [[0, 0], [0.0105, 0], [0.0105, 0.012], [0.009, 0.014], [0, 0.014]], [0.017, 0.0, -0.094], 64, 12)
-    d.prism("peq_mount", [[-0.03, -0.012], [0.03, -0.012], [0.03, 0.012], [-0.03, 0.012]], 0.004, x=0.002, bevel=0.0008, seg=2)
+        d.lathe("peq_emitter_%d" % k, [[0, 0], [r, 0], [r, 0.011], [r - 0.0012, 0.012], [0, 0.012]], [cx, yy, 0.066], 64, 12)
+        lens("peq_lens_%d" % k, [cx, yy, 0.0782], r - 0.0018)
+    knob("peq_mode_switch", [cx, 0.025, -0.02], "y", 0.009, 0.007)
+    d.lathe("peq_battery_cap", [[0, 0], [0.0105, 0], [0.0105, 0.011], [0.009, 0.0125], [0, 0.0125]], [cx, 0.0, -0.0865], 64, 12)
+    side_clamp("peq_mount", -0.03, 0.03)
     for k in range(6):
-        d.bbox("peq_adjuster_%d" % k, [0.0295, 0.012 + 0.003 * (k % 2), -0.06 + k * 0.006], [0.0315, 0.016 + 0.003 * (k % 2), -0.056 + k * 0.006], 0.0003) if hi else None
-    d.stamp("peq_body", "AN/PEQ-2A", 0.0302, 1, 0.0, -0.016, 0.004)
+        d.bbox("peq_adjuster_%d" % k, [0.0255, 0.012 + 0.003 * (k % 2), -0.06 + k * 0.006], [0.0272, 0.016 + 0.003 * (k % 2), -0.056 + k * 0.006], 0.0003) if hi else None
+    d.stamp("peq_body", "AN/PEQ-2A", 0.026, 1, 0.0, -0.016, 0.004)
     mats = {"peq_body": POLY, "peq_emitter_0": POLY, "peq_emitter_1": POLY, "peq_lens_0": GLASS, "peq_lens_1": GLASS, "peq_mode_switch": RUB, "peq_battery_cap": POLY, "peq_mount": ANOD}
 
 elif name == "rail_flashlight":
-    # 32 mm bezel, 126 mm light, its axis 30 mm out from the rail; offset mount.
-    ax = [0.030, 0.0, -0.02]
+    # 32 mm bezel, 126 mm light on an offset mount: the light's axis 20 mm out
+    # from the rail face and 32 mm to its side, so on the top rail it sits
+    # beside the sight lines, and on a side rail it hangs below the rail.
+    ax = [0.020, -0.032, -0.02]
     prof = [[0, 0], [0.012, 0], [0.0125, 0.004], [0.0125, 0.08], [0.0145, 0.088], [0.016, 0.1], [0.016, 0.126], [0, 0.126]]
     d.lathe("light_body", prof, ax, 128, 16)
     if hi:
@@ -229,48 +263,135 @@ elif name == "rail_flashlight":
             d.part("light_grip_ring_%d" % k, None, "light_body")
     d.lathe("light_tailcap", [[0, 0], [0.0122, 0], [0.0122, 0.008], [0.0095, 0.011], [0, 0.011]], [ax[0], ax[1], ax[2] - 0.011], 64, 12)
     lens("light_lens", [ax[0], ax[1], ax[2] + 0.1262], 0.0145)
-    d.prism_xy("light_mount", [[0.0, -0.012], [0.004, -0.012], [0.02, -0.006], [0.02, 0.006], [0.004, 0.012], [0.0, 0.012]], 0.04, z0=-0.0, bevel=0.0012, seg=3)
+    side_clamp("light_mount", 0.0, 0.04)
+    # The arm from the clamp plate down to the ring round the light.
+    d.prism_xy("light_arm", [[0.0, 0.0132], [0.006, 0.0132], [0.006, -0.008], [0.0215, -0.0185], [0.0185, -0.0225], [0.0, -0.0125]], 0.03, z0=0.005, bevel=0.0012, seg=3)
     d.lathe("light_ring", [[0.0125, 0], [0.0145, 0], [0.0145, 0.012], [0.0125, 0.012]], [ax[0], ax[1], 0.014], 96, 14, closed=True)
-    knob("light_mount_knob", [0.0, 0.017, 0.02], "y", 0.006, 0.006)
-    mats = {"light_body": ANOD, "light_tailcap": RUB, "light_lens": GLASS, "light_mount": ANOD, "light_ring": ANOD}
+    knob("light_mount_knob", [0.0042, 0.0132, 0.02], "y", 0.0055, 0.006)
+    mats = {"light_body": ANOD, "light_tailcap": RUB, "light_lens": GLASS, "light_mount": ANOD, "light_arm": ANOD, "light_ring": ANOD}
+
+elif name == "sight_front":
+    # Folding front back-up iron sight, folded: it serves rail_top (+x up from
+    # the rail), at the front of the top rail just behind the front sight base.
+    # Folded it stands 12 mm over the rail, under every sight line; the fixed
+    # front sight base is the deployed front sight.
+    z0, z1 = 0.052, 0.084
+    side_clamp("fbuis_clamp", z0, z1)
+    d.bbox("fbuis_base", [0.0012, -0.0105, z0], [0.0075, 0.0105, z1], 0.0008)
+    d.cyl("fbuis_hinge", 0.0024, 0.021, [0.0085, -0.0105, 0.079], axis="y", seg_hi=32, seg_lo=10)
+    d.bbox("fbuis_leaf", [0.0075, -0.0075, 0.03], [0.0105, 0.0075, 0.079], 0.0006)
+    for side in (1, -1):
+        d.bbox("fbuis_ear_%d" % side, [0.0075, side * 0.0052 - 0.0012, 0.026], [0.0122, side * 0.0052 + 0.0012, 0.044], 0.0004)
+    d.bbox("fbuis_post", [0.0098, -0.0009, 0.029], [0.0115, 0.0009, 0.043], 0.0002)
+    d.cyl("fbuis_button", 0.003, 0.002, [0.0045, 0.0105, 0.068], axis="y", seg_hi=24)
+    mats = {"fbuis_clamp": ANOD, "fbuis_base": ANOD, "fbuis_hinge": PARK, "fbuis_leaf": ANOD, "fbuis_ear_1": ANOD, "fbuis_ear_-1": ANOD, "fbuis_post": PARK, "fbuis_button": PARK}
 
 elif name in ("mag_stanag_30", "mag_pmag_40"):
-    # Side outline traced on the photograph (30-round), origin at the top of the well.
+    # Side outline on the photograph (30-round), origin at the magazine socket.
+    # The top runs up inside the magwell to the seat, 3 mm under the magwell's
+    # top (photograph y 156), for every magazine: the same depth, the catch
+    # notch on the left side round the mag catch's axis (the button centre,
+    # photograph (407, 176)). Hidden inside the well; the visible outline
+    # below the well is the photograph's.
     ox, oy, oz = 0.0, 0.0129, 0.09
-    trace = [(414, 220), (499, 220), (502, 262), (509, 302), (521, 346), (524, 364), (520, 370), (446, 372), (440, 368), (430, 322), (421, 278), (415, 240)]
+    trace = [(403, 156), (497, 156), (499, 220), (502, 262), (509, 302), (521, 346), (524, 364), (520, 370), (446, 372), (440, 368), (430, 322), (421, 278), (415, 240), (413, 226), (412.5, 210), (410, 198), (405, 176), (403.5, 162)]
+    FRONT = list(range(1, 7))            # top front .. bottom front corner
+    REAR = [0, 17, 16, 15, 14, 13, 12, 11, 10, 9]   # rear top (in the well) .. rear bottom
     pts = [[round(Z(x) - oz, 5), round(Y(y) - oy, 5)] for x, y in trace]
+    y0 = Y(236) - oy  # under the magwell's mouth: only the magazine below it changes
     if name == "mag_pmag_40":
-        # 54 mm longer with more curve: stretch the lower part and bend it forward.
-        pts = [[z + (0.022 * ((-y) / 0.2) ** 2 if y < -0.03 else 0.0), y * (1.0 + 0.054 / 0.147) if y < -0.02 else y] for z, y in pts]
+        # 54 mm longer (Magpul MAG233: 2-1/8 in) and more curve: stretch below the mouth and bend forward.
+        span = y0 - (Y(372) - oy)
+        stretch = (span + 0.054) / span
+        pts = [[z + (0.020 * ((y0 - y) / (span * stretch)) ** 2 if y < y0 else 0.0), y0 + (y - y0) * stretch if y < y0 else y] for z, y in pts]
         pts = [[round(z, 5), round(y, 5)] for z, y in pts]
     wide = 0.0225 if name == "mag_stanag_30" else 0.0245
     body = "mag_body"
-    d.prism(body, pts, wide, bevel=0.0012 if name == "mag_stanag_30" else 0.003, seg=3)
-    if hi:
-        # Two raised ribs down each side, following the front edge's curve.
-        for side in (1, -1):
-            for k, f in enumerate((0.35, 0.62)):
-                rib = []
-                top, bot = pts[0], pts[6]
-                for t in [i / 10 for i in range(11)]:
-                    zz = pts[0][0] + (pts[1][0] - pts[0][0]) * f + (bot[0] - top[0]) * t * 0.8
-                    yy = top[1] + (bot[1] - top[1]) * t * 0.95 - 0.004
-                    rib.append([round(zz, 5), round(yy, 5)])
-                strip = rib + [[z + 0.0035, y] for z, y in reversed(rib)]
-                d.prism("mag_rib_%d_%d" % (side, k), strip, 0.0012, x=side * (wide / 2 + 0.0004), bevel=0.0004, seg=2)
-                d.part("mag_rib_%d_%d" % (side, k), None, body)
-    # Floor plate.
-    bz = [p for p in pts if p[1] <= min(q[1] for q in pts) + 0.004]
-    z0f, z1f = min(p[0] for p in bz) - 0.003, max(p[0] for p in bz) + 0.003
+    # The master's side faces sink 1 mm (wkit prism sink) so the ribs,
+    # panels and bars standing on them are the surface the bake finds.
+    SINK = 0.001
+    d.prism(body, pts, wide, bevel=0.0012 if name == "mag_stanag_30" else 0.003, seg=3, sink=SINK)
+    face = wide / 2 - SINK  # the master's side face
+
+    def edge(idx, y):
+        """z of the outline chain idx (top to bottom) at height y."""
+        chain = [pts[i] for i in idx]
+        for (za, ya), (zb, yb) in zip(chain, chain[1:]):
+            if yb <= y <= ya:
+                return za + (zb - za) * (ya - y) / (ya - yb) if ya != yb else za
+        return chain[0][0] if y > chain[0][1] else chain[-1][0]
+
     yb = min(p[1] for p in pts)
+    vis_top, vis_bot = Y(222) - oy, yb + 0.006  # the visible side panel, mouth to floorplate
+
+    def strip(f0, f1, w, ya, yb_, n=14):
+        """A band down the side panel that follows the curve: its centre at
+        fraction f (from the front) of the panel's width at each height, f
+        going from f0 at the top to f1 at the bottom, w wide."""
+        left, right = [], []
+        for i in range(n + 1):
+            t = i / n
+            yy = ya + (yb_ - ya) * t
+            f = f0 + (f1 - f0) * (yy - vis_top) / (vis_bot - vis_top)
+            zf, zr = edge(FRONT, yy), edge(REAR, yy)
+            zc = zf + (zr - zf) * f
+            left.append([round(zc + w / 2, 5), round(yy, 5)])
+            right.append([round(zc - w / 2, 5), round(yy, 5)])
+        return left + right[::-1]
+
+    def panel_width(yy):
+        return edge(FRONT, yy) - edge(REAR, yy)
+
+    if name == "mag_stanag_30":
+        # USGI aluminium magazine (references/usgi_30rd_*): two ribs pressed
+        # out of each side panel, the length of the body, following its curve;
+        # centres at 0.33 and 0.61 of the panel's width from the front at the
+        # top, 0.37 and 0.67 at the bottom; 6.5 mm wide, 0.9 mm proud.
+        if hi:
+            for side in (1, -1):
+                for k, (f0, f1) in enumerate(((0.33, 0.37), (0.61, 0.67))):
+                    rib = "mag_rib_%d_%d" % (side, k)
+                    d.prism(rib, strip(f0, f1, 0.0065, Y(205) - oy, vis_bot), 0.0009, x=side * (face + 0.00045), bevel=0.0004, seg=3)
+                    d.part(rib, None, body)
+    else:
+        # PMAG-style polymer magazine (references/pmag_cereghino_2000.jpg): a
+        # round-count window near the rear (centre 0.83 of the width from the
+        # front), square panels down the middle (centre 0.52, 0.40 of the
+        # width), and a row of grip bars along the front (centre 0.13).
+        L = vis_top - vis_bot
+        if hi:
+            for side in (1, -1):
+                xo = side * (face + 0.0002)
+                w_win = 0.13 * panel_width(vis_top - 0.25 * L)
+                d.prism("mag_window_%d" % side, strip(0.83, 0.83, w_win, vis_top - 0.08 * L, vis_top - 0.62 * L), 0.0004, x=xo, bevel=0.00015, seg=2)
+                for k in range(4):
+                    ya = vis_top - (0.10 + 0.21 * k) * L
+                    size = 0.40 * panel_width(ya)
+                    d.prism("mag_panel_%d_%d" % (side, k), strip(0.52, 0.52, size, ya, ya - min(size, 0.19 * L), 4), 0.0005, x=side * (face + 0.00025), bevel=0.0002, seg=2)
+                    d.part("mag_panel_%d_%d" % (side, k), None, body)
+                for k in range(8):
+                    ya = vis_top - (0.04 + 0.12 * k) * L
+                    bar = "mag_bar_%d_%d" % (side, k)
+                    d.prism(bar, strip(0.13, 0.13, 0.12 * panel_width(ya), ya, ya - 0.095 * L, 3), 0.0008, x=side * (face + 0.0004), bevel=0.0003, seg=2)
+                    d.part(bar, None, body)
+        mats["mag_window_1"] = GLASS
+        mats["mag_window_-1"] = GLASS
+    # Floor plate, the catch notch, and (master only, inside the well) the feed lips and the follower.
+    bz = [p for p in pts if p[1] <= yb + 0.004]
+    z0f, z1f = min(p[0] for p in bz) - 0.003, max(p[0] for p in bz) + 0.003
     d.bbox("mag_floorplate", [-wide / 2 - 0.001, yb - 0.0005, z0f], [wide / 2 + 0.001, yb + 0.005, z1f], 0.0008)
-    d.bbox("mag_follower", [-0.008, -0.004, pts[0][0] + 0.004], [0.008, 0.0005, pts[1][0] - 0.004], 0.0006)
+    ytop = pts[0][1]
+    d.box("mag_catch_notch", [wide / 2 - 0.0012, Y(178.5) - oy, Z(405.5) - oz], [wide / 2 + 0.0002, Y(173.5) - oy, Z(415) - oz])
+    if hi:
+        for side in (1, -1):
+            d.bbox("mag_feed_lip_%d" % side, [min(side * 0.0068, side * (wide / 2)), ytop - 0.0016, Z(404) - oz], [max(side * 0.0068, side * (wide / 2)), ytop, Z(452) - oz], 0.0003)
+        d.bbox("mag_follower", [-0.0075, ytop - 0.0075, Z(408) - oz], [0.0075, ytop - 0.0035, Z(494) - oz], 0.0006)
     if name == "mag_stanag_30":
         # USGI magazines are aluminium under a matte dry-film coat: paint, not bare anodising.
-        mats = {body: PAINT, "mag_floorplate": PAINT, "mag_follower": "polymer_tan"}
+        mats.update({body: PAINT, "mag_floorplate": PAINT, "mag_follower": "polymer_tan", "mag_catch_notch": PAINT})
     else:
-        mats = {body: POLY, "mag_floorplate": POLY, "mag_follower": "polymer_tan"}
-        d.stamp(body, "40 RND", wide / 2 + 0.0002, 1, pts[0][0] + 0.03, -0.09, 0.005)
+        mats.update({body: POLY, "mag_floorplate": POLY, "mag_follower": "polymer_tan", "mag_catch_notch": POLY})
+        d.stamp(body, "40 RND", face + 0.0002, 1, edge(FRONT, Y(300) - oy) - 0.012, Y(330) - oy, 0.005)
 else:
     raise SystemExit("unknown attachment " + name)
 
