@@ -120,12 +120,18 @@ FINGERS = ["thumb", "index", "middle", "ring", "pinky"]
 # region -> (skin parts it is cut from, garments that cover it, slots whose
 # option hides it).
 COVER_REACH = 0.05
+# One garment and one slot per region: an option hides only the skin its own
+# garment covers, so a slot turned off shows that skin again (a region shared
+# by the coat and the trousers stayed hidden with the coat off).
 COVER = {
-    "torso_cover": (["body"], ["coat", "trousers"], ["top", "bottom"]),
+    "torso_cover_coat": (["body"], ["coat"], ["top"]),
+    "torso_cover_trousers": (["body"], ["trousers"], ["bottom"]),
     "arm_cover_l": (["arm_l"], ["coat"], ["top"]),
     "arm_cover_r": (["arm_r"], ["coat"], ["top"]),
-    "leg_cover_l": (["leg_l"], ["trousers", "boots"], ["bottom", "boots"]),
-    "leg_cover_r": (["leg_r"], ["trousers", "boots"], ["bottom", "boots"]),
+    "leg_cover_l": (["leg_l"], ["trousers"], ["bottom"]),
+    "leg_cover_r": (["leg_r"], ["trousers"], ["bottom"]),
+    "leg_cover_boots_l": (["leg_l"], ["boots"], ["boots"]),
+    "leg_cover_boots_r": (["leg_r"], ["boots"], ["boots"]),
     # Cloth under cloth and kit, by the same rule: the layer under is not
     # drawn where the one over it covers it.
     "trousers_under_coat": (["trousers"], ["coat"], ["top"]),
@@ -241,7 +247,7 @@ def prep(args):
     if missing:
         sys.exit(f"{len(missing)} body vertices have no weight in {args.bound}")
     # A document bound before (run.sh --write) binds again from the same start.
-    mesh["parts"] = [p for p in mesh["parts"] if p["name"] not in ("knee_pad_l", "knee_pad_r", *COVER)]
+    mesh["parts"] = [p for p in mesh["parts"] if p["name"] not in ("knee_pad_l", "knee_pad_r", *COVER, *OLD_COVER)]
     # Bone correctives were sculpted on the old weights: drop them (run.sh
     # records shapes/*.json again after the weights). Slot shapes stay.
     mesh["correctives"] = [c for c in mesh.get("correctives", []) if "bone" not in c]
@@ -275,7 +281,7 @@ def prep(args):
     for slot in mesh["slots"]:
         if slot["name"] in hides:
             opt = next(o for o in slot["options"] if o["name"] == slot.get("default"))
-            keep = [h for h in (opt.get("hides") or []) if h not in COVER]
+            keep = [h for h in (opt.get("hides") or []) if h not in COVER and h not in OLD_COVER]
             c = {"command": "set_option_effects", "slot": slot["name"], "option": opt["name"], "hides": keep + hides[slot["name"]]}
             if opt.get("shapes"):
                 c["shapes"] = opt["shapes"]
@@ -348,18 +354,27 @@ def cover_regions(mesh, parts, under, pos):
                 covered.add(v)
         out[name] = covered
     # One ring at the edge stays drawn: drop covered vertices next to skin
-    # that no region covers (the hands, feet and forearms hidden by S2 count
-    # as covered).
-    s2 = set().union(*(under(r) for r in ("hands", "feet", "forearm_l", "forearm_r")))
+    # that the same slot does not hide (the hands, feet and forearms hidden
+    # by S2 count for their own slot). Another slot's cover does not count:
+    # that slot can be off.
     for name, covered in out.items():
+        slots = set(COVER[name][2])
+        s2 = set().union(*(under(r) for r, slot in S2_SLOT.items() if slot in slots and r in parts))
         host = set().union(*(under(p) for p in COVER[name][0]))
         if host <= body:
-            host, every = body, set().union(s2, *(c for n, c in out.items() if set().union(*(under(p) for p in COVER[n][0])) <= body))
+            host, every = body, set().union(s2, *(c for n, c in out.items() if set(COVER[n][2]) == slots and set().union(*(under(p) for p in COVER[n][0])) <= body))
         else:
-            every = set().union(*(c for n, c in out.items() if COVER[n][0] == COVER[name][0]))
+            every = set().union(*(c for n, c in out.items() if COVER[n][0] == COVER[name][0] and set(COVER[n][2]) == slots))
         edge = {v for v in covered if any(u in host and u not in every for u in nbrs.get(v, ()))}
         out[name] = sorted(covered - edge)
     return out
+
+
+# The S2 hides (skin cut out under gloves, boots and long sleeves) and the slot
+# whose option hides each.
+S2_SLOT = {"hands": "gloves", "feet": "boots", "forearm_l": "top", "forearm_r": "top"}
+# Region names of earlier binds, removed when a bound document binds again.
+OLD_COVER = ("torso_cover",)
 
 
 def centre(ids, pos):
