@@ -36,6 +36,8 @@ fn rich_mesh() -> Mesh {
     }
     let _ = mesh.set_part_material("upper", Some(genos_meshkernel::MaterialRef::Name("multicam_fabric".to_owned())));
     let _ = mesh.set_part_material("lower", Some(genos_meshkernel::MaterialRef::Recipe(genos_assets::AssetRef::path("assets/materials/rubber.recipe"))));
+    // A part texture is its own map set in the viewer: both formats keep it.
+    mesh.part_textures.insert("upper".to_owned(), "assets/built/soldier/tex/uniform_albedo.png".to_owned());
 
     let _ = mesh.add_bone("root", None, [0.0, 0.0, 0.0], Some([0.0, 0.5, 0.0]));
     let _ = mesh.add_bone("head", Some("root"), [0.0, 0.5, 0.0], Some([0.0, 1.0, 0.0]));

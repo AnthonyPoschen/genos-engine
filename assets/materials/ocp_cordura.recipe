@@ -1,7 +1,7 @@
 {
   "format": "genos-material-recipe",
   "version": 1,
-  "description": "500D Cordura nylon printed in the generated OCP-style camouflage, for plate carriers, pouches and packs: a coarse basket weave with a slight sheen, stiffer and a little darker than the uniform. Tintable.",
+  "description": "500D Cordura nylon printed in the generated OCP-style camouflage, for plate carriers, pouches and packs: a coarse basket weave with a slight sheen, stiffer and a little darker than the uniform. MOLLE rows (25 mm webbing every 38 mm, bar tacks) on the upright faces (features). Tintable.",
   "base_color": [0.3231, 0.2705, 0.1714],
   "roughness": 0.78,
   "metallic": 0,
@@ -17,6 +17,9 @@
       { "color": [0.0497, 0.0529, 0.0296], "scale": 0.007, "coverage": 0.03, "warp": 1.5, "stretch": [0.7, 1.4, 0.7] }
     ]
   },
+  "features": [
+    { "pattern": "molle", "scale": 0.0381, "strength": 0.8, "relief": 0.7 }
+  ],
   "wear_color": [0.4621, 0.4072, 0.2874],
   "wear_roughness": 0.85,
   "wear_metallic": 0,

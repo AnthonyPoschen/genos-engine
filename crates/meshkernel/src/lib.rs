@@ -182,6 +182,12 @@ pub struct Mesh {
     /// Base-colour image (PNG or JPEG path) a placed document draws through
     /// its UVs (`set_texture`). `None` draws the part colours.
     pub texture: Option<String>,
+    /// A base-colour image per part (`set_texture` with `part`): the faces
+    /// of that part and of its child parts draw it through their UVs, with
+    /// the normal and ORM maps found beside it, in place of `texture`. A
+    /// child part's own entry wins over its parent's. The key is the part
+    /// name.
+    pub part_textures: BTreeMap<String, String>,
     /// The asset key, skeleton, clip sets and own actions (ADR 0047).
     pub links: links::Links,
     /// The ceilings an edit must stay under (`set_mesh_settings`). Not saved.
@@ -224,6 +230,7 @@ impl Mesh {
             && self.regions == other.regions
             && self.feature_lines == other.feature_lines
             && self.texture == other.texture
+            && self.part_textures == other.part_textures
             && self.links == other.links
             && self.settings == other.settings
             && self.next_vertex == other.next_vertex
@@ -269,6 +276,7 @@ impl Mesh {
             feature_lines: BTreeSet::new(),
             subject: None,
             texture: None,
+            part_textures: BTreeMap::new(),
             links: links::Links::default(),
             settings: settings::MeshSettings::default(),
             sculpt_index: sculpt_index::IndexCache::default(),

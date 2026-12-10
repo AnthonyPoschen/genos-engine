@@ -1,0 +1,233 @@
+{
+ "atlas_size": 2048,
+ "atlases": [
+  "skin",
+  "uniform",
+  "tops",
+  "kit",
+  "gear"
+ ],
+ "atlas_roots": {
+  "body": "skin",
+  "hair": "skin",
+  "trousers": "uniform",
+  "combat_shirt": "uniform",
+  "blouse": "tops",
+  "tshirt": "tops",
+  "armour": "kit",
+  "back": "kit",
+  "belt": "kit",
+  "holster": "kit",
+  "pouch_admin": "kit",
+  "pouch_dump": "kit",
+  "pouch_front_c": "kit",
+  "pouch_front_l": "kit",
+  "pouch_front_r": "kit",
+  "pouch_side_l": "kit",
+  "pouch_side_r": "kit",
+  "boots": "gear",
+  "gloves": "gear",
+  "helmet": "gear",
+  "eyewear": "gear",
+  "knee_pads": "gear"
+ },
+ "orphan_atlas": "skin",
+ "orphan_group": "body",
+ "density_weights": {
+  "eyeball_l": 1.6,
+  "eyeball_r": 1.6,
+  "head": 1.6,
+  "hand_l": 1.25,
+  "hand_r": 1.25,
+  "arm_l": 0.9,
+  "arm_r": 0.9,
+  "arm_cover_blouse_l": 0.9,
+  "arm_cover_blouse_r": 0.9,
+  "hair": 0.8,
+  "body": 0.35,
+  "scalp": 0.5
+ },
+ "hidden_weight": 0.5,
+ "uv_groups": {
+  "merge_into": {
+   "eyeball_l": "eyeball_l",
+   "eyeball_r": "eyeball_r",
+   "head": "head",
+   "hand_l": "hand_l",
+   "hand_r": "hand_r",
+   "body": "body"
+  },
+  "hide_regions": []
+ },
+ "pack_gap_px": 6,
+ "part_materials": {
+  "body": "skin",
+  "eyeball_l": "eye_sclera",
+  "eyeball_r": "eye_sclera",
+  "helmet_shell": "helmet_cover",
+  "sole_l": "boot_sole",
+  "sole_r": "boot_sole"
+ },
+ "runs": [
+  {
+   "name": "skin",
+   "atlas": "skin",
+   "low": [
+    "body",
+    "hair"
+   ],
+   "high": [
+    "body",
+    "hair"
+   ]
+  },
+  {
+   "name": "uniform",
+   "atlas": "uniform",
+   "low": [
+    "trousers",
+    "combat_shirt"
+   ],
+   "high": "worn:combat_shirt"
+  },
+  {
+   "name": "blouse",
+   "atlas": "tops",
+   "low": [
+    "blouse"
+   ],
+   "high": "worn:blouse"
+  },
+  {
+   "name": "tshirt",
+   "atlas": "tops",
+   "low": [
+    "tshirt"
+   ],
+   "high": "worn:tshirt"
+  },
+  {
+   "name": "kit",
+   "atlas": "kit",
+   "low": [
+    "armour",
+    "back",
+    "belt",
+    "holster",
+    "pouch_admin",
+    "pouch_dump",
+    "pouch_front_c",
+    "pouch_front_l",
+    "pouch_front_r",
+    "pouch_side_l",
+    "pouch_side_r"
+   ],
+   "high": "worn:combat_shirt"
+  },
+  {
+   "name": "gear",
+   "atlas": "gear",
+   "low": [
+    "boots",
+    "gloves",
+    "helmet",
+    "eyewear",
+    "knee_pads"
+   ],
+   "high": "worn:combat_shirt"
+  }
+ ],
+ "tops": [
+  "tshirt",
+  "combat_shirt",
+  "blouse"
+ ],
+ "bake": {
+  "cage_offset": 0.003,
+  "max_distance": 0.006,
+  "ao_radius": 0.12,
+  "ao_samples": 32,
+  "padding": 6
+ },
+ "layers": {
+  "normal_v_sign": 1.0,
+  "stitch": {
+   "atlases": [
+    "uniform",
+    "tops",
+    "kit",
+    "gear"
+   ],
+   "inset_mm": 4.0,
+   "pitch_mm": 4.0,
+   "groove_mm": 1.5,
+   "groove_depth_mm": 0.45,
+   "thread_mm": 0.9,
+   "thread_height_mm": 0.25,
+   "groove_darken": 0.18,
+   "thread_lighten": 0.25
+  },
+  "ground_dirt": {
+   "atlases": [
+    "uniform",
+    "tops",
+    "gear"
+   ],
+   "height_m": 0.55,
+   "knee_y": 0.49,
+   "knee_r_m": 0.07,
+   "knee": 0.6,
+   "amount": 0.35,
+   "blotch_m": 0.05,
+   "color": [
+    0.085,
+    0.066,
+    0.045
+   ]
+  },
+  "face": {
+   "lips_soften_px": 2.0,
+   "lips_mult": [
+    0.78,
+    0.55,
+    0.52
+   ],
+   "lips_roughness_drop": 0.12,
+   "brow_lift_m": 0.018,
+   "brow_half_m": 0.006,
+   "brow_strength": 0.85,
+   "brow_color": [
+    0.035,
+    0.024,
+    0.016
+   ],
+   "stubble": 0.22,
+   "stubble_color": [
+    0.09,
+    0.075,
+    0.07
+   ],
+   "flush": 0.35,
+   "flush_mult": [
+    1.08,
+    0.86,
+    0.84
+   ]
+  },
+  "iris": {
+   "iris_r": 0.42,
+   "pupil_r": 0.17,
+   "color": [
+    0.12,
+    0.07,
+    0.035
+   ]
+  }
+ },
+ "orphan_part": "body",
+ "bare_with": [
+  "body",
+  "hair"
+ ],
+ "bare_rings": 3
+}

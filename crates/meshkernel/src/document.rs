@@ -491,8 +491,11 @@ fn run<'a>(
             read(mesh)
         }
         "set_texture" => {
-            only(command, &["command", "path"])?;
-            set_texture(mesh, command.get("path"))?
+            only(command, &["command", "path", "part"])?;
+            match command.get("part").filter(|v| !v.is_null()) {
+                Some(part) => set_part_texture(mesh, part.as_str().ok_or("part is a part name")?, command.get("path"))?,
+                None => set_texture(mesh, command.get("path"))?,
+            }
         }
         "add_feature" => {
             only(
@@ -994,6 +997,34 @@ fn set_texture(mesh: &mut Mesh, path: Option<&Value>) -> Result<Value, String> {
     ]))
 }
 
+/// `set_texture` with `part`: that part's faces (and its child parts')
+/// draw this image, and the normal and ORM maps beside it.
+fn set_part_texture(mesh: &mut Mesh, part: &str, path: Option<&Value>) -> Result<Value, String> {
+    if !mesh.parts.contains_key(part) {
+        return Err(format!("{part} is not a part"));
+    }
+    let Some(path) = path.filter(|v| !matches!(v, Value::Null)) else {
+        mesh.part_textures.remove(part);
+        return Ok(object([("part", string(part.to_owned())), ("texture", Value::Null)]));
+    };
+    let path = path.as_str().ok_or("path is a PNG or JPEG file, or null to clear it")?;
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    let image = genos_load::decode_image(&bytes).map_err(|e| format!("{path} is not a PNG or JPEG: {e:?}"))?;
+    mesh.part_textures.insert(part.to_owned(), path.to_owned());
+    let faces = mesh.face_part_textures();
+    let drawn: Vec<u64> = faces.iter().filter(|(_, p)| p.as_str() == path).map(|(f, _)| *f).collect();
+    let unmapped = drawn.iter().filter(|f| !mesh.model.uvs.contains_key(f)).count();
+    Ok(object([
+        ("part", string(part.to_owned())),
+        ("texture", string(path.to_owned())),
+        ("width", size(usize::try_from(image.width).unwrap_or(usize::MAX))),
+        ("height", size(usize::try_from(image.height).unwrap_or(usize::MAX))),
+        ("faces", size(drawn.len())),
+        // A face draws its part's texture only when every corner has a UV.
+        ("unmapped_faces", size(unmapped)),
+    ]))
+}
+
 fn describe(mesh: &Mesh) -> Value {
     let found = topology::check(&mesh.model);
     let failures: Vec<Value> = found.failures().into_iter().map(string).collect();
@@ -1005,6 +1036,7 @@ fn describe(mesh: &Mesh) -> Value {
         ("failures", array(failures)),
         ("parts", size(mesh.parts.len())),
         ("texture", mesh.texture.clone().map_or(Value::Null, string)),
+        ("part_textures", Value::Object(mesh.part_textures.iter().map(|(k, v)| (k.clone(), string(v.clone()))).collect())),
     ])
 }
 

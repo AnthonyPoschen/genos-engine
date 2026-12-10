@@ -93,6 +93,7 @@ These targets use about 53 % of the atlas. Packing at 70 % leaves room. If a par
 - Seams go where the clothing has real seams, and on the inside of the limbs and the back of the head (`head_back` preset).
 - Mirror nothing in UV space. The OCP pattern and the wear must not repeat left to right.
 - Each slot option keeps its own UV island set in the shared atlas, so a slot change needs no rebake.
+- Review pass (2026-12-11, before the sculpt): the low cages carry UVs and five 2048 atlases baked from the recipes, one per part group (`skin`, `uniform`, `tops`, `kit`, `gear`; `set_texture` with `part` on each root part), in `assets/built/soldier/tex/`. The bare `body_cage.gmesh` has its own skin atlas. `tools/character/soldier_tex/run.sh` makes them again; the S5 bake replaces them.
 
 ## Materials
 
@@ -114,7 +115,8 @@ Each part names one material recipe (`set_part_material`). The material stream m
 | `mesh_fabric` | Vent and liner panels | yes | Open mesh. |
 | `suede_coyote` | Boot uppers | yes | Rough-out leather. |
 | `boot_nylon` | Boot side panels | yes | |
-| `rubber` | Boot soles, eye-pro nose pad | no | Vibram-like black-brown. |
+| `rubber` | Eye-pro nose pad | no | Black-brown. |
+| `boot_sole` | Boot soles | no | `rubber` with moulded lugs and side ribs (`features: lug_tread`). |
 | `glove_leather` | Glove palms | yes | Goatskin. |
 | `glove_fabric` | Glove backs, knuckle pads | yes | Stretch nylon. |
 | `polymer_tan` | Buckles, NVG mount base, side rails | yes | Flat dark earth. |

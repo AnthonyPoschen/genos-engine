@@ -34,10 +34,15 @@ pub enum Pattern {
     LoopPile,
     Hair,
     OrangePeel,
+    /// MOLLE rows: horizontal webbing bands with bar tacks, on the
+    /// upright faces only (the period is the row pitch).
+    Molle,
+    /// Boot sole lugs on the faces that look down, ribs on the sole's sides.
+    LugTread,
 }
 
 impl Pattern {
-    pub const ALL: [Pattern; 18] = [
+    pub const ALL: [Pattern; 20] = [
         Pattern::None,
         Pattern::FabricWeave,
         Pattern::NylonWebbing,
@@ -56,6 +61,8 @@ impl Pattern {
         Pattern::LoopPile,
         Pattern::Hair,
         Pattern::OrangePeel,
+        Pattern::Molle,
+        Pattern::LugTread,
     ];
 
     #[must_use]
@@ -79,6 +86,8 @@ impl Pattern {
             Pattern::LoopPile => "loop_pile",
             Pattern::Hair => "hair",
             Pattern::OrangePeel => "orange_peel",
+            Pattern::Molle => "molle",
+            Pattern::LugTread => "lug_tread",
         }
     }
 
@@ -98,6 +107,8 @@ impl Pattern {
             Pattern::BasketWeave => 0.0025,
             Pattern::RibbedKnit => 0.0018,
             Pattern::LoopPile | Pattern::OrangePeel => 0.001,
+            Pattern::Molle => 0.0381,
+            Pattern::LugTread => 0.012,
         }
     }
 
@@ -242,11 +253,17 @@ pub struct Recipe {
     pub dirt_color: [f64; 3],
     pub camo: Option<Camo>,
     pub detail: Option<Detail>,
+    /// More pattern layers after `detail`, each at its own scale (MOLLE
+    /// rows, sole lugs). At most [`MAX_FEATURES`].
+    pub features: Vec<Detail>,
     pub tintable: bool,
     pub params: Vec<ParamDef>,
 }
 
-const FIELDS: [&str; 16] = [
+/// The most `features` a recipe has.
+pub const MAX_FEATURES: usize = 4;
+
+const FIELDS: [&str; 17] = [
     "format",
     "version",
     "key",
@@ -260,6 +277,7 @@ const FIELDS: [&str; 16] = [
     "dirt_color",
     "camo",
     "detail",
+    "features",
     "tintable",
     "params",
     "description",
@@ -281,6 +299,7 @@ impl Recipe {
             dirt_color: [0.1, 0.085, 0.07],
             camo: None,
             detail: None,
+            features: Vec::new(),
             tintable: false,
             params: builtin_params(Pattern::None),
         }
@@ -333,7 +352,17 @@ impl Recipe {
         };
         let detail = match doc.get("detail") {
             None | Some(Value::Null) => None,
-            Some(d) => Some(detail(d)?),
+            Some(d) => Some(parse_detail(d, "detail")?),
+        };
+        let features = match doc.get("features") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(v) => {
+                let list = v.as_array().ok_or("features: a list of {pattern, scale, strength, relief}")?;
+                if list.len() > MAX_FEATURES {
+                    return Err(format!("features: at most {MAX_FEATURES}"));
+                }
+                list.iter().enumerate().map(|(i, d)| parse_detail(d, &format!("features[{i}]"))).collect::<Result<Vec<_>, _>>()?
+            }
         };
         let tintable = match doc.get("tintable") {
             None | Some(Value::Null) => false,
@@ -362,6 +391,7 @@ impl Recipe {
             dirt_color: opt_color("dirt_color", [0.1, 0.085, 0.07])?,
             camo,
             detail,
+            features,
             tintable,
             params,
         })
@@ -426,8 +456,12 @@ impl Recipe {
                 pairs.push(("camo".to_owned(), object([("layers", array(rows.collect()))])));
             }
         }
+        let detail_json = |d: &Detail| object([("pattern", string(d.pattern.name())), ("scale", float(d.scale)), ("strength", float(d.strength)), ("relief", float(d.relief))]);
         if let Some(d) = &self.detail {
-            pairs.push(("detail".to_owned(), object([("pattern", string(d.pattern.name())), ("scale", float(d.scale)), ("strength", float(d.strength)), ("relief", float(d.relief))])));
+            pairs.push(("detail".to_owned(), detail_json(d)));
+        }
+        if !self.features.is_empty() {
+            pairs.push(("features".to_owned(), array(self.features.iter().map(detail_json).collect())));
         }
         Value::Object(pairs)
     }
@@ -543,25 +577,25 @@ fn camo_layer(value: &Value, at: &str) -> Result<CamoLayer, String> {
     Ok(CamoLayer { color, scale, coverage, warp, stretch })
 }
 
-fn detail(value: &Value) -> Result<Detail, String> {
+fn parse_detail(value: &Value, field: &str) -> Result<Detail, String> {
     let Value::Object(pairs) = value else {
-        return Err("detail: {pattern, scale, strength, relief}".into());
+        return Err(format!("{field}: {{pattern, scale, strength, relief}}"));
     };
     if let Some((name, _)) = pairs.iter().find(|(n, _)| !["pattern", "scale", "strength", "relief"].contains(&n.as_str())) {
-        return Err(format!("detail.{name}: a detail has pattern, scale, strength and relief"));
+        return Err(format!("{field}.{name}: a detail has pattern, scale, strength and relief"));
     }
-    let pattern = Pattern::parse(value.get("pattern").and_then(Value::as_str).ok_or("detail.pattern: a pattern name")?).map_err(|e| format!("detail.pattern: {e}"))?;
+    let pattern = Pattern::parse(value.get("pattern").and_then(Value::as_str).ok_or_else(|| format!("{field}.pattern: a pattern name"))?).map_err(|e| format!("{field}.pattern: {e}"))?;
     let scale = match value.get("scale") {
         None | Some(Value::Null) => pattern.default_scale(),
-        Some(v) => v.as_f64().filter(|s| (0.0002..=1.0).contains(s)).ok_or("detail.scale: metres, 0.0002 to 1")?,
+        Some(v) => v.as_f64().filter(|s| (0.0002..=1.0).contains(s)).ok_or_else(|| format!("{field}.scale: metres, 0.0002 to 1"))?,
     };
     let strength = match value.get("strength") {
         None | Some(Value::Null) => 0.5,
-        Some(v) => v.as_f64().filter(|s| (0.0..=2.0).contains(s)).ok_or("detail.strength: a number, 0 to 2")?,
+        Some(v) => v.as_f64().filter(|s| (0.0..=2.0).contains(s)).ok_or_else(|| format!("{field}.strength: a number, 0 to 2"))?,
     };
     let relief = match value.get("relief") {
         None | Some(Value::Null) => 0.0,
-        Some(v) => unit(v, "detail.relief")?,
+        Some(v) => unit(v, &format!("{field}.relief"))?,
     };
     Ok(Detail { pattern, scale, strength, relief })
 }

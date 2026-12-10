@@ -346,6 +346,13 @@ fn triangle_derivatives(
     if texcoords.len() != vertices.len() || vertices.len() < 3 {
         return None;
     }
+    // The finest footprint among up to DEMAND_SAMPLES triangles spread over
+    // the draw. The first triangle alone set the demand: on a character whose
+    // first triangle was low-density hidden skin, the face and the uniform
+    // stayed at a coarse mip, stretched into square blocks.
+    let triangles = vertices.len() / 3;
+    let stride = triangles.div_ceil(DEMAND_SAMPLES).max(1);
+    let mut best: Option<(f32, Derivatives)> = None;
     let mut index = 0;
     while index + 2 < vertices.len() {
         let p0 = project(
@@ -375,12 +382,26 @@ fn triangle_derivatives(
                 texcoords[index + 1],
                 texcoords[index + 2],
             ) {
-                return Some(deriv);
+                let rho = footprint(deriv);
+                if rho > 0.0 && best.as_ref().is_none_or(|(b, _)| rho < *b) {
+                    best = Some((rho, deriv));
+                }
             }
         }
-        index += 3;
+        index += 3 * stride;
     }
-    None
+    best.map(|(_, deriv)| deriv)
+}
+
+/// How many triangles of one draw the mip demand reads.
+const DEMAND_SAMPLES: usize = 4096;
+
+/// The longer of the two screen-axis UV steps: the texel footprint of one
+/// pixel, in UV units.
+fn footprint(d: Derivatives) -> f32 {
+    let x = d.dudx.hypot(d.dvdx);
+    let y = d.dudy.hypot(d.dvdy);
+    if x.is_finite() && y.is_finite() { x.max(y) } else { 0.0 }
 }
 
 fn screen_derivatives(
@@ -556,6 +577,20 @@ mod tests {
         assert_eq!(deriv.dvdy.to_bits(), 0.1f32.to_bits());
         assert_eq!(deriv.dvdx.to_bits(), 0.0f32.to_bits());
         assert_eq!(deriv.dudy.to_bits(), 0.0f32.to_bits());
+    }
+
+    #[test]
+    fn the_demand_is_the_finest_triangle_not_the_first() {
+        // Two triangles of the same screen size: the first covers a whole
+        // UV unit (coarse), the second a hundredth of one (fine).
+        let vertices = [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 0.5, 0.0]];
+        let texcoords = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.01, 0.0], [0.0, 0.01]];
+        let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let none = Derivatives { dudx: 0.0, dvdx: 0.0, dudy: 0.0, dvdy: 0.0 };
+        let deriv = triangle_derivatives(&vertices, &texcoords, &identity, 100, 100, &identity).unwrap_or(none);
+        let coarse = triangle_derivatives(&vertices[..3], &texcoords[..3], &identity, 100, 100, &identity).unwrap_or(none);
+        assert!(footprint(deriv) > 0.0, "both triangles project");
+        assert!(footprint(deriv) * 50.0 < footprint(coarse), "the fine triangle sets the demand: {} against {}", footprint(deriv), footprint(coarse));
     }
 
     #[test]
