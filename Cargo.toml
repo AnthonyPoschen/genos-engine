@@ -55,6 +55,7 @@ members = [
     "debug/ui",
     "debug/editor",
     "debug/mesh-kernel",
+    "debug/character",
 ]
 
 [workspace.lints.rust]

@@ -132,6 +132,11 @@ impl Under {
         Under { bvh: TriBvh::build(tris), normals }
     }
 
+    /// How far along `dir` from `origin` the surface is, within `reach`.
+    pub(crate) fn ray(&self, origin: V3, dir: V3, reach: f64) -> Option<f64> {
+        self.bvh.ray_hit(origin, dir, reach).map(|h| h.t)
+    }
+
     /// The nearest point within `reach`, the face's outward normal there,
     /// and the height of `p` over the surface along it.
     pub(crate) fn nearest(&self, p: V3, reach: f64) -> Option<(V3, V3, f64)> {
@@ -422,10 +427,10 @@ impl Mesh {
     }
 }
 
-type M3 = [[f64; 3]; 3];
+pub(crate) type M3 = [[f64; 3]; 3];
 const IDENTITY: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-fn rotate(m: &M3, p: V3) -> V3 {
+pub(crate) fn rotate(m: &M3, p: V3) -> V3 {
     [0, 1, 2].map(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2])
 }
 
@@ -447,7 +452,14 @@ fn rigid_fit(from: &[V3], to: &[V3]) -> (M3, V3) {
             }
         }
     }
-    let [[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]] = s;
+    let r = best_rotation(&s);
+    (r, sub(cb, rotate(&r, ca)))
+}
+
+/// The rotation `R` that best turns the `a` of a covariance `Σ a bᵀ` onto
+/// its `b` (Horn's quaternion method).
+pub(crate) fn best_rotation(s: &M3) -> M3 {
+    let [[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]] = *s;
     let n = [
         [xx + yy + zz, yz - zy, zx - xz, xy - yx],
         [yz - zy, xx - yy - zz, xy + yx, zx + xz],
@@ -455,12 +467,11 @@ fn rigid_fit(from: &[V3], to: &[V3]) -> (M3, V3) {
         [xy - yx, zx + xz, yz + zy, -xx - yy + zz],
     ];
     let [w, x, y, z] = largest_eigenvector(n);
-    let r = [
+    [
         [w * w + x * x - y * y - z * z, 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
         [2.0 * (x * y + w * z), w * w - x * x + y * y - z * z, 2.0 * (y * z - w * x)],
         [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), w * w - x * x - y * y + z * z],
-    ];
-    (r, sub(cb, rotate(&r, ca)))
+    ]
 }
 
 /// The unit eigenvector of the largest eigenvalue of a symmetric 4x4 (Jacobi).

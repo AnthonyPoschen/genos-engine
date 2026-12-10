@@ -2051,7 +2051,7 @@ fn into_part(mesh: &mut Mesh, command: &Value, change: &Change) -> Result<(), St
 /// directory. A check by clip then sees the clips the character plays. The
 /// document's own clip wins a name. Returns the copy, how many sets were read,
 /// and what could not be read.
-fn with_clip_sets(mesh: &Mesh) -> (Mesh, usize, Vec<String>) {
+pub(crate) fn with_clip_sets(mesh: &Mesh) -> (Mesh, usize, Vec<String>) {
     let mut paths: Vec<String> = mesh.links.clip_sets.iter().map(|r| r.path.clone()).collect();
     let mut slots: Vec<&crate::layers::Slot> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));

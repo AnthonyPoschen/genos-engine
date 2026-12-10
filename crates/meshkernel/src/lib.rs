@@ -114,6 +114,7 @@ pub mod import_parts;
 pub mod views;
 pub mod warp_scope;
 pub mod voxel_remesh;
+pub mod wear_checks;
 mod unwrap;
 mod vec3;
 
