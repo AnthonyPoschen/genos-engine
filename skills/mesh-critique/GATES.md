@@ -54,6 +54,8 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 
 - **Contact:** every pouch, panel, holster, strap and helmet item sits on its mount. Straps wrap the webbing, belt loops go round the belt, rail clamps sit on the rail, and the NVG mount is fixed to the shell.
 - **Cloth volume:** the low mesh already carries the garment's silhouette: ease over the body, a collar, cuffs, trouser volume, cargo pockets, and a boot shaft and sole. A skin-tight suit is a fault.
+- **Inflated top:** a top 20 to 30 mm off the skin all round reads as a jumper full of air. Measure the ease (gap to the layer under it) by region: torso 8 to 15 mm, sleeve 5 to 8 mm for a loose blouse, 2 to 4 mm for a T-shirt or a combat shirt.
+- **Gear floats with the top off:** with the top slot `none`, every vest, belt and pouch must come down onto the body (fit shapes per top, `humanoid/SLOTS.md`). Run the contact column of the combination gate with each top, not only the default.
 - **Slot off:** turn each clothing slot off in the viewer. The skin under it must come back. On the soldier the torso skin was on both the coat and the trousers, and the whole leg on the boots, so the body was gone with the coat and trousers off.
 - **Openings:** look up each sleeve from the hand, up each trouser leg and down the collar. An open tube with hidden skin inside reads as a missing limb. Close the cuff on the wrist with an inner hem band, and keep skin drawn inside (`humanoid/SLOTS.md`, `openings.py check`).
 - **Eyewear:** the lens wraps along the brow curve, and the glasses rest on the nose bridge, with the arms over the ears. A flat rectangle is a fault.
