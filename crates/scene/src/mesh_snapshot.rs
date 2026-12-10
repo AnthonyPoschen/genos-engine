@@ -202,6 +202,10 @@ impl SnapshotSlot {
     }
 }
 
+/// The clip a document with an animator (`set_anim`) lists first. It has no
+/// length: the animator plays on from time 0 for as long as it plays.
+pub const ANIMATOR_CLIP: &str = "animator";
+
 /// One animation clip by name and length.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SnapshotClip {

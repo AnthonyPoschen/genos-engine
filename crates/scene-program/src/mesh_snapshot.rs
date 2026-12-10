@@ -59,7 +59,7 @@ fn test_ground(kind: &str, a: f32, b: f32) -> Option<genos_scene::animator::Grou
 }
 
 /// The clip name the viewer lists for a document's animator (`.anim`).
-pub const ANIMATOR_CLIP: &str = "animator";
+pub use genos_scene::ANIMATOR_CLIP;
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
