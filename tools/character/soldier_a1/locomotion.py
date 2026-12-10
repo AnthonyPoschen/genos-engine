@@ -636,6 +636,13 @@ AIM_SOURCE = "assets/test/anims/test_humanoid_locomotion.clips"
 # The pistol's isosceles stance is square.
 AIM_STANCE_YAW = -32.0
 PISTOL_STANCE_YAW = -4.0
+# The aim walk's hips: turned with the aim stance.
+AIM_WALK_YAW = AIM_STANCE_YAW
+# More aim walk samples: next to the forward and back ones the hips' turn puts
+# a diagonal step beside a side-step (the blend at 22.5 degrees slid 2.6 cm).
+AIM_EXTRA = {"l22": 22.5, "r22": -22.5, "l157": 157.5, "r157": -157.5}
+AIM_WALK_SPEED = 0.8  # of the walk's speed: shorter steps keep the pelvis drop of the square walk (at 1.0 it dropped 17 cm)
+AIM_WALK_CYCLE = 0.8  # of the sample's cycle: quicker, shorter steps (at 0.85 to 1.1 a side-step slid 1.02 to 1.09 cm a contact)
 
 
 def aim_idle_clip(b, name="aim_idle", stance_yaw=AIM_STANCE_YAW, **legs):
@@ -705,6 +712,17 @@ def main():
             sign = 1 if angle >= 0 else -1
             pair, cycle = more + [0.0, None][len(more):]
             add(direc, f"{gait}_{d}", gait, angle, sign * yaw, chest=sign * chest, speed=v, turn=turn, pair=pair, cycle=cycle)
+    # The aim walk (A3 round 4): the walk with the hips at AIM_WALK_YAW in every direction
+    # (as in aim_idle: the aimed chest holds the blade), so the waist
+    # keeps its twist under 20 degrees (the square walk's hips twisted it 49).
+    for d, angle in list(DIRECTIONS.items()) + list(EXTRA["walk"].items()) + list(AIM_EXTRA.items()):
+        # The step (speed, foot turn, cycle) of the walk sample nearest the movement's angle to the hips.
+        rel = abs((angle - AIM_WALK_YAW + 180.0) % 360.0 - 180.0)
+        v, yaw, chest, turn, *more = PLAN["walk"][min(PLAN["walk"], key=lambda k: abs(k - rel))]
+        sign = 1 if angle >= 0 else -1
+        pair, cycle = more + [0.0, None][len(more):]
+        cycle = (cycle or GAITS["walk"]["T"]) * AIM_WALK_CYCLE
+        add(direc, f"aim_walk_{d}", "walk", angle, AIM_WALK_YAW, chest=sign * chest, speed=v * AIM_WALK_SPEED, turn=turn, pair=pair, cycle=cycle)
     walk_f = next(c for c in direc if c["name"] == "walk_f")
     run_f = next(c for c in direc if c["name"] == "run_f")
     loco.append(dict(walk_f, name="walk"))

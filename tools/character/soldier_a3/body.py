@@ -35,35 +35,55 @@ MAG_POUCH_L = MAG_POUCH_SOCKET + np.array([0.0, 0.03, 0.0])
 # plate's face at z 0.21 there, the skin at 0.158; the pocket point is 1.8 cm
 # inside the skin), m.
 CARRIER_FRONT = 0.07
-# The carrier and its pouches as boxes on `chest` at rest (min, max, layer),
-# from the dressed cage on soldier-v2-s3b ef17b633 (each part's bounds). The
-# arm is a capsule along each bone, its radius by share of the bone: the
-# coat's sleeve ("sleeve": 5th percentile of the coat's distance from the
-# bone at rest, then the glove past the cuff) or the arm itself ("skin": the
-# body's median distance). The sleeve clears the carrier's sides (the side
-# pouches and the cummerbund, where the arms hang); the arm clears its
-# front and back (a loose sleeve may rest on the plates and the front
-# pouches, an arm may not go through them). The front pouches are where the
-# left hand goes in a reload.
+# The butt's place by what is worn (A3 round 4): the character's
+# `shoulder_pocket_r` socket, which the outermost worn layer that gives one
+# overrides: the skin pocket, or a point on the coat's or the plate
+# carrier's face over it, toward the collarbone (soldier-v2-s3b ef17b633: the faces slope back
+# going up; the skin's 1.5 cm up (where the pad's low half sits); the coat's 3 cm in, 3.5 up,
+# 3.5 out; the carrier's 4 cm in, 4.5 up, 5 out).
+# Each is POCKET_R moved (inboard +X, up, forward) at rest on `clavicle_r`. The carry's
+# butt rests on the same face lower down (CARRY_AHEAD: the face 3 cm under
+# the pocket, 1.5 cm off it).
+WEAR_POCKET = {"body": (0.0, 0.015, 0.0), "coat": (0.03, 0.035, 0.035), "carrier": (0.04, 0.045, 0.05)}
+CARRY_AHEAD = {"body": 0.015, "coat": 0.055, "carrier": CARRIER_FRONT + 0.015}
+
+
+def pocket_of(wear):
+    """The `shoulder_pocket_r` (rest, on `clavicle_r`) when `wear` is the outermost layer that gives one."""
+    inboard, up, out = WEAR_POCKET[wear]
+    return POCKET_R + np.array([inboard, up, out])
+# The carrier and its pouches as boxes on `chest` at rest (min, max, layer,
+# rule), from the dressed cage on soldier-v2-s3b ef17b633 (each part's
+# bounds). The arm is a capsule along each bone, its radius by share of the
+# bone: the coat's sleeve ("sleeve": 5th percentile of the coat's distance
+# from the bone at rest, then the glove past the cuff) or the arm itself
+# ("skin": the body's median distance). Two rules (A3 round 4, lead review):
+# "clear": at least CLEAR_MIN between them: the side pouches (where the arm
+# swings past) by the sleeve, the plates' edges and the back by the arm.
+# "contact": a soldier's sleeve rubs the front pouches and the cummerbund in
+# a low ready; the sleeve may press into them by at most CONTACT_MAX. The
+# front pouches are where the left hand goes in a reload.
 KIT = {
-    "pouch_side_l": ((0.179, 1.08, -0.046), (0.272, 1.219, 0.081), "sleeve"),
-    "pouch_side_r": ((-0.275, 1.071, -0.025), (-0.19, 1.23, 0.058), "sleeve"),
-    "side_panel_l": ((0.168, 1.065, -0.045), (0.222, 1.235, 0.085), "sleeve"),
-    "side_panel_r": ((-0.221, 1.065, -0.045), (-0.168, 1.235, 0.085), "sleeve"),
-    "plate_front": ((-0.149, 1.094, 0.147), (0.149, 1.39, 0.238), "skin"),
-    "pouch_front_l": ((0.042, 1.124, 0.18), (0.136, 1.261, 0.274), "skin"),
-    "pouch_front_c": ((-0.04, 1.126, 0.209), (0.04, 1.261, 0.283), "skin"),
-    "pouch_front_r": ((-0.136, 1.124, 0.181), (-0.042, 1.261, 0.274), "skin"),
-    "pouch_admin": ((-0.1, 1.265, 0.219), (0.1, 1.352, 0.267), "skin"),
-    "plate_back": ((-0.15, 1.098, -0.16), (0.15, 1.423, -0.07), "skin"),
-    "back": ((-0.11, 1.117, -0.212), (0.11, 1.378, -0.104), "skin"),
+    "pouch_side_l": ((0.179, 1.08, -0.046), (0.272, 1.219, 0.081), "sleeve", "clear"),
+    "pouch_side_r": ((-0.275, 1.071, -0.025), (-0.19, 1.23, 0.058), "sleeve", "clear"),
+    "side_panel_l": ((0.168, 1.065, -0.045), (0.222, 1.235, 0.085), "sleeve", "contact"),
+    "side_panel_r": ((-0.221, 1.065, -0.045), (-0.168, 1.235, 0.085), "sleeve", "contact"),
+    "plate_front": ((-0.149, 1.094, 0.147), (0.149, 1.39, 0.238), "skin", "clear"),
+    "pouch_front_l": ((0.042, 1.124, 0.18), (0.136, 1.261, 0.274), "sleeve", "contact"),
+    "pouch_front_c": ((-0.04, 1.126, 0.209), (0.04, 1.261, 0.283), "sleeve", "contact"),
+    "pouch_front_r": ((-0.136, 1.124, 0.181), (-0.042, 1.261, 0.274), "sleeve", "contact"),
+    "pouch_admin": ((-0.1, 1.265, 0.219), (0.1, 1.352, 0.267), "sleeve", "contact"),
+    "plate_back": ((-0.15, 1.098, -0.16), (0.15, 1.423, -0.07), "skin", "clear"),
+    "back": ((-0.11, 1.117, -0.212), (0.11, 1.378, -0.104), "skin", "clear"),
 }
 FRONT_POUCHES = ("pouch_front_l", "pouch_front_c", "pouch_front_r", "pouch_admin")
 RADIUS = {
     "sleeve": {"upper_arm": ((0.0, 0.067), (0.3, 0.085), (1.0, 0.068)), "forearm": ((0.0, 0.07), (0.5, 0.065), (0.88, 0.059), (0.9, 0.03), (1.0, 0.03))},
     "skin": {"upper_arm": ((0.0, 0.053), (1.0, 0.053)), "forearm": ((0.0, 0.04), (0.9, 0.035), (1.0, 0.03))},
 }
-CLEAR_MIN = 0.01  # the sleeve at least this far from the kit, m
+CLEAR_MIN = 0.01  # a "clear" box: the sleeve or the arm at least this far from it, m
+CONTACT_MAX = 0.005  # a "contact" box: the sleeve at most this far into it, m
+NEED = {"clear": CLEAR_MIN, "contact": -CONTACT_MAX}
 ARMHOLE = 0.25  # the upper arm's share at the carrier's armhole (not checked)
 TWIST_MAX = 12.0  # spine on the pelvis, chest on the spine: twist about the bone, degrees
 WAIST_MAX = 20.0  # the chest's twist on the pelvis, degrees
@@ -73,8 +93,15 @@ WAIST_MAX = 20.0  # the chest's twist on the pelvis, degrees
 # (standing, the butt sits high: its top is level with the top of the shoulder), and the stock as a box.
 SIGHT_Y = 0.112
 EYE_Z = -0.09
-BUTT = np.array([0.0, -0.01, -0.305])
-STOCK = (np.array([-0.016, -0.066, -0.31]), np.array([0.016, 0.067, -0.142]))
+# The stock's position (A3 round 4): the mesh has the stock 4 cm out on the
+# buffer tube (the butt pad at -0.305, the tube's end at -0.262). Shouldered
+# on a plate carrier the soldier collapses it by STOCK_IN (two of the M4's
+# 1.65 cm positions); the clips hold the butt and the comb there. The weapons
+# stream owns the stock: m4_rifle.json needs this stock position (a slot
+# option or a joint) so the pad does not show STOCK_IN inside the vest.
+STOCK_IN = 0.033
+BUTT = np.array([0.0, -0.01, -0.305 + STOCK_IN])
+STOCK = (np.array([-0.016, -0.066, -0.31 + STOCK_IN]), np.array([0.016, 0.067, -0.142 + STOCK_IN]))
 # The support hand in the rifle's frame (the A2 aim pose's, which fits the
 # handguard): Euler degrees.
 SUPPORT_L = (79.89, -54.98, -167.24)
@@ -343,11 +370,12 @@ def _box_distance(points, lo, hi):
 
 
 def clearance(sk, w, skip=()):
-    """The arm's clearance from the carrier and its pouches (m; < 0 is
-    through): each arm bone a capsule (RADIUS, by the box's layer) from its head to the
-    next bone's head, against each KIT box on the chest. `skip` holds
-    (bone, box) pairs not checked (the left forearm and the front pouches in a
-    reload). Returns {(bone, box): clearance}."""
+    """The arm's margin over each kit box's rule (m; < 0 fails): each arm
+    bone a capsule (RADIUS, by the box's layer) from its head to the next
+    bone's head, against each KIT box on the chest, its clearance less NEED
+    of the box's rule (a "contact" box lets the sleeve CONTACT_MAX in).
+    `skip` holds (bone, box) pairs not checked (the left forearm and the
+    front pouches in a reload). Returns {(bone, box): margin}."""
     out = {}
     r, t = w["chest"]
     for side in "lr":
@@ -359,9 +387,9 @@ def clearance(sk, w, skip=()):
             share = np.linspace(ARMHOLE if bone.startswith("upper") else 0.0, 1.0, n)
             line = (share[:, None] * (q - p) + p - t) @ r
             radius = {k: np.interp(share, *np.array(v[bone.rsplit("_", 1)[0]]).T) for k, v in RADIUS.items()}
-            for box, (lo, hi, layer) in KIT.items():
+            for box, (lo, hi, layer, rule) in KIT.items():
                 if (bone, box) not in skip:
-                    out[(bone, box)] = float((_box_distance(line, lo, hi) - radius[layer]).min())
+                    out[(bone, box)] = float((_box_distance(line, lo, hi) - radius[layer]).min()) - NEED[rule]
     return out
 
 
