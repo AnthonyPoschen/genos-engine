@@ -59,7 +59,7 @@ fn test_ground(kind: &str, a: f32, b: f32) -> Option<genos_scene::animator::Grou
 }
 
 /// The clip name the viewer lists for a document's animator (`.anim`).
-pub const ANIMATOR_CLIP: &str = "animator";
+pub use genos_scene::ANIMATOR_CLIP;
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -600,15 +600,21 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             let mut animator = Animator::bind(def, &joints, &groups, genos_scene::AnimationSettings::preset(genos_scene::AnimQuality::High))?;
             animator.set_skeleton(shared.rig.skeleton.clone());
             // The sockets with what the character wears: the outermost worn layer that gives one wins.
+            // A surface socket is skinned by its anchor's bones, at its worn rest place.
             for socket in &genos_meshkernel::layers::resolved_sockets(mesh, &shared.worn) {
-                let Some(name) = socket.bone.as_deref() else { continue };
-                let (Some(&slot), Some(bone)) = (shared.rig.slot.get(name), mesh.model.bones.iter().find(|b| b.name == name)) else { continue };
-                let offset = genos_scene::Vec3::new(
-                    genos_math::f32_from_f64(socket.position[0] - bone.position[0]),
-                    genos_math::f32_from_f64(socket.position[1] - bone.position[1]),
-                    genos_math::f32_from_f64(socket.position[2] - bone.position[2]),
-                );
-                animator.set_socket(&socket.name, slot, offset);
+                let bones: Vec<(String, f64)> = match &socket.surface {
+                    Some(anchor) => genos_meshkernel::surface_socket::binding(mesh, anchor),
+                    None => socket.bone.iter().map(|b| (b.clone(), 1.0)).collect(),
+                };
+                let binding: Vec<(usize, genos_scene::Vec3, f32)> = bones
+                    .iter()
+                    .filter_map(|(name, w)| {
+                        let (&slot, bone) = (shared.rig.slot.get(name)?, mesh.model.bones.iter().find(|b| &b.name == name)?);
+                        let at = |k: usize| genos_math::f32_from_f64(socket.position[k] - bone.position[k]);
+                        Some((slot, genos_scene::Vec3::new(at(0), at(1), at(2)), genos_math::f32_from_f64(*w)))
+                    })
+                    .collect();
+                animator.set_socket_skinned(&socket.name, binding);
             }
             // The clips' named curves (the feet's plant curves), by the clip's place in the source.
             for (clip, curve, keys) in crate::rig_bridge::clip_curves(mesh, &root, &shared.worn) {

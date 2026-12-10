@@ -432,7 +432,7 @@ pub struct Animator {
     /// (bone slot and offset from its rest head, in the rest frame), the last miss of each IK.
     skeleton: Option<crate::pose::Skeleton>,
     chains: Vec<Option<[usize; 3]>>,
-    sockets: BTreeMap<String, (usize, genos_math::Vec3)>,
+    sockets: BTreeMap<String, Vec<(usize, genos_math::Vec3, f32)>>,
     world: Vec<(genos_math::Quat, genos_math::Vec3)>,
     ik_miss: Vec<f32>,
     /// Each IK's current weight.
@@ -671,13 +671,23 @@ impl Animator {
                 *weight = fade.step(target, ik.blend_in, ik.blend_out, step, ik.ease);
                 let given: f32 = ik.yield_to.iter().filter_map(|n| self.def.layers.iter().position(|l| &l.name == n)).map(|i| 1.0 - self.layers.get(i).map_or(0.0, |r| r.weight)).product();
                 let weight = *weight * given;
-                let (Some(Some(chain)), Some((bone, offset))) = (self.chains.get(index), self.sockets.get(&ik.target)) else { continue };
+                let (Some(Some(chain)), Some(binding)) = (self.chains.get(index), self.sockets.get(&ik.target)) else { continue };
                 if weight <= 0.0 {
                     continue;
                 }
                 crate::ik::world(skeleton, &self.pose, &mut self.world);
-                let Some((q, t)) = self.world.get(*bone).copied() else { continue };
-                let target = t + q.rotate(*offset);
+                // A surface socket is skinned by several bones, as its anchor is.
+                let mut target = genos_math::Vec3::new(0.0, 0.0, 0.0);
+                let mut total = 0.0;
+                for (bone, offset, w) in binding {
+                    let Some((q, t)) = self.world.get(*bone).copied() else { continue };
+                    target += (t + q.rotate(*offset)) * *w;
+                    total += *w;
+                }
+                if total <= 0.0 {
+                    continue;
+                }
+                let target = target * (1.0 / total);
                 // An arm's elbow passes down when the arm is nearly straight.
                 self.ik_miss[index] = crate::ik::two_bone_toward(skeleton, &mut self.pose, *chain, target, weight, genos_math::Vec3::new(0.0, -1.0, 0.0), &mut self.world);
             }
@@ -742,15 +752,35 @@ impl Animator {
         self.skeleton = Some(skeleton);
     }
 
-    /// Socket `name` as the host set it: its bone slot and its offset from the bone's rest head.
+    /// Socket `name` as the host set it: its bone slot and its offset from
+    /// the bone's rest head (for a skinned socket, its heaviest bone's).
     #[must_use]
     pub fn socket(&self, name: &str) -> Option<(usize, genos_math::Vec3)> {
-        self.sockets.get(name).copied()
+        self.sockets.get(name).and_then(|b| b.first()).map(|(bone, offset, _)| (*bone, *offset))
+    }
+
+    /// Socket `name` as the host set it: each bone slot, the offset from its
+    /// rest head in the rest frame, and its weight.
+    #[must_use]
+    pub fn socket_binding(&self, name: &str) -> Option<&[(usize, genos_math::Vec3, f32)]> {
+        self.sockets.get(name).map(Vec::as_slice)
     }
 
     /// Place socket `name` on joint slot `bone`, `offset` from its rest head in the rest frame.
     pub fn set_socket(&mut self, name: &str, bone: usize, offset: genos_math::Vec3) {
-        self.sockets.insert(name.to_owned(), (bone, offset));
+        self.sockets.insert(name.to_owned(), vec![(bone, offset, 1.0)]);
+    }
+
+    /// Place socket `name` on several bones, as a surface socket's anchor is
+    /// skinned: each joint slot, the offset from its rest head in the rest
+    /// frame, and its weight, heaviest first. The target is the weighted
+    /// mean of where each bone carries its offset. An empty list removes it.
+    pub fn set_socket_skinned(&mut self, name: &str, binding: Vec<(usize, genos_math::Vec3, f32)>) {
+        if binding.is_empty() {
+            self.sockets.remove(name);
+        } else {
+            self.sockets.insert(name.to_owned(), binding);
+        }
     }
 
     /// The ground the feet stand on; `None` is flat ground at the clip's floor.

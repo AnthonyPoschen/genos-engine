@@ -2086,7 +2086,7 @@ impl Tools {
                 self.attach_next = Some(packet);
                 Ok(step)
             }
-            n if n.starts_with("mesh_") || n.starts_with("editor_asset") => {
+            n if n.starts_with("mesh_") || n.starts_with("editor_a") => {
                 let aspect = ctx.renderer.width() as f32 / ctx.renderer.height().max(1) as f32;
                 match ctx.host.scene_command(name, args.0, ctx.camera, aspect) {
                     Some(result) => {

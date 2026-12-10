@@ -59,7 +59,9 @@ A sine-wave swing of the thigh and shin slides the feet: the soldier's gate meas
 
 ## The animator
 
-A humanoid `.anim` plays a humanoid (the production one is being rebuilt; the test fixture `assets/test/anims/test_humanoid.anim` shows the format and drives the engine tests): `speed` blends `idle`, `walk`, `run` and `sprint`; the `aim`, `reload` and `fire` layers play over the `upper_body` bone group. Set its parameters with `editor_anim_params {document, params}` and watch the clip `animator` in the mesh viewer; `editor_anim_state` shows each layer's weight. A new upper-body action is a new layer with its own parameter, not a new full-body clip.
+A humanoid `.anim` plays a humanoid (the test fixture `assets/test/anims/test_humanoid.anim` shows the format and drives the engine tests): `speed` blends `idle`, `walk`, `run` and `sprint`; the `aim`, `reload` and `fire` layers play over the `upper_body` bone group. Set its parameters with `editor_anim_params {document, params}` and watch the clip `animator` in the mesh viewer; `editor_anim_state` shows each layer's weight. A new upper-body action is a new layer with its own parameter, not a new full-body clip.
+
+Link each character that a person opens, not only the test mannequin. The dressed soldier had a skeleton and no animator, and the viewer showed no animation. A character needs: `set_anim`; `set_clip_sets` (its own sets); a `weapon` slot whose `mesh` options each list the weapon's clip set; the skin's `shoulder_pocket_r` socket; and on each worn layer that moves the butt (coat, plate carrier), an option with its own `sockets` and aim set. `set_slot` replaces the whole slot: send the option's `parts` and `hides` again. Then open it in the viewer, play `animator` and move the sliders (`editor/tests/dressed_soldier_viewer.rs` does this for the soldier).
 
 ## Upper-body clips
 

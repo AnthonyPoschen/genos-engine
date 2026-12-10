@@ -433,7 +433,7 @@ impl Editor {
             }
             Some(name) => {
                 let found = viewer.snapshot.clips.iter().find(|c| c.name == name).ok_or_else(|| format!("{} has no clip {name}", viewer.doc))?;
-                viewer.time = if found.duration > 0.0 { time.rem_euclid(found.duration) } else { 0.0 };
+                viewer.time = clip_time(name, found.duration, time);
                 viewer.clip = Some(name.to_owned());
                 viewer.playing = playing;
                 viewer.last_tick = None;
@@ -466,8 +466,9 @@ impl Editor {
         let now = std::time::Instant::now();
         let step = viewer.last_tick.map_or(0.0, |then| now.duration_since(then).as_secs_f32().min(LONGEST_STEP));
         viewer.last_tick = Some(now);
-        let duration = viewer.clip.as_ref().and_then(|clip| viewer.snapshot.clips.iter().find(|c| &c.name == clip)).map_or(0.0, |c| c.duration);
-        viewer.time = if duration > 0.0 { (viewer.time + step).rem_euclid(duration) } else { 0.0 };
+        let Some(clip) = viewer.clip.clone() else { return };
+        let duration = viewer.snapshot.clips.iter().find(|c| c.name == clip).map_or(0.0, |c| c.duration);
+        viewer.time = clip_time(&clip, duration, viewer.time + step);
         if let Err(err) = self.pose_now() {
             if let Some(viewer) = self.viewer.as_mut() {
                 viewer.error = Some(err);
@@ -597,5 +598,17 @@ impl Editor {
             }
         }
         Ok(())
+    }
+}
+
+/// A clip's time at `time` seconds: a clip with a length loops, a pose clip
+/// stays at 0, and the animator plays on with no end.
+fn clip_time(clip: &str, duration: f32, time: f32) -> f32 {
+    if clip == genos_scene::ANIMATOR_CLIP {
+        time.max(0.0)
+    } else if duration > 0.0 {
+        time.rem_euclid(duration)
+    } else {
+        0.0
     }
 }

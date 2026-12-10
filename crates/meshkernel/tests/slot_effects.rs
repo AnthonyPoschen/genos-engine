@@ -17,7 +17,7 @@ fn dressed(vest: [f64; 3]) -> Mesh {
     let added = mesh.append(&outer);
     assert!(mesh.add_part("shirt", None, &shirt, &[]).is_ok());
     assert!(mesh.add_part("vest", None, &added.added_vertices, &[]).is_ok());
-    let slot = |name: &str, order: u32, part: &str| Slot { name: name.into(), order, optional: false, options: vec![SlotOption::part(part)], active: Some(part.into()) };
+    let slot = |name: &str, order: u32, part: &str| Slot { name: name.into(), order, optional: false, options: vec![SlotOption::part(part)], active: Some(part.into()), none: None };
     assert!(mesh.set_slot(slot("torso_inner", 1, "shirt")).is_ok());
     assert!(mesh.set_slot(slot("torso_outer", 3, "vest")).is_ok());
     mesh

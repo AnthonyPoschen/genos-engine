@@ -1729,7 +1729,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             reply
         }
         "set_slot" => {
-            only(command, &["command", "name", "order", "optional", "default", "options", "alternatives", "active"])?;
+            only(command, &["command", "name", "order", "optional", "default", "options", "alternatives", "active", "none"])?;
             mesh.set_slot(crate::layers::Slot::from_json(command)?)?;
             slots_json(mesh)
         }
@@ -1750,13 +1750,14 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
             slots_json(mesh)
         }
         "set_option_effects" => {
-            only(command, &["command", "slot", "option", "hides", "shapes"])?;
+            only(command, &["command", "slot", "option", "hides", "shapes", "sockets"])?;
             let hides = command.get("hides").map(|h| crate::layers::hides_from(Some(h))).transpose()?;
             let shapes = command.get("shapes").map(|s| crate::layers::shapes_from(Some(s))).transpose()?;
-            if hides.is_none() && shapes.is_none() {
-                return Err("set_option_effects needs hides, shapes or both".into());
+            let sockets = command.get("sockets").map(|s| crate::links::sockets_on(Some(mesh), Some(s))).transpose()?;
+            if hides.is_none() && shapes.is_none() && sockets.is_none() {
+                return Err("set_option_effects needs hides, shapes, sockets or some of them".into());
             }
-            mesh.set_option_effects(text(command, "slot")?, text(command, "option")?, hides, shapes)?;
+            mesh.set_option_effects_with(text(command, "slot")?, text(command, "option")?, hides, shapes, sockets)?;
             slots_json(mesh)
         }
         "worn" => {
@@ -1814,7 +1815,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
 }
 
 /// `wear`: slot name to option name (`none` for no option), over the active options.
-fn wear_choices(command: &Value) -> Result<std::collections::BTreeMap<String, String>, String> {
+pub(super) fn wear_choices(command: &Value) -> Result<std::collections::BTreeMap<String, String>, String> {
     match command.get("wear") {
         None | Some(Value::Null) => Ok(std::collections::BTreeMap::new()),
         Some(Value::Object(pairs)) => pairs
@@ -1827,7 +1828,7 @@ fn wear_choices(command: &Value) -> Result<std::collections::BTreeMap<String, St
 
 /// What the equipped options do: per region its hidden face count, the
 /// weight of each slot shape, and the slot shapes no option drives.
-fn worn_json(mesh: &Mesh, choices: &std::collections::BTreeMap<String, String>) -> Value {
+pub(super) fn worn_json(mesh: &Mesh, choices: &std::collections::BTreeMap<String, String>) -> Value {
     let regions = mesh.hidden_regions(choices);
     let weights = mesh.shape_weights(choices);
     let hidden: usize = regions.values().map(Vec::len).sum();
@@ -1965,7 +1966,7 @@ fn into_part(mesh: &mut Mesh, command: &Value, change: &Change) -> Result<(), St
 /// directory. A check by clip then sees the clips the character plays. The
 /// document's own clip wins a name. Returns the copy, how many sets were read,
 /// and what could not be read.
-fn with_clip_sets(mesh: &Mesh) -> (Mesh, usize, Vec<String>) {
+pub(crate) fn with_clip_sets(mesh: &Mesh) -> (Mesh, usize, Vec<String>) {
     let mut paths: Vec<String> = mesh.links.clip_sets.iter().map(|r| r.path.clone()).collect();
     let mut slots: Vec<&crate::layers::Slot> = mesh.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));

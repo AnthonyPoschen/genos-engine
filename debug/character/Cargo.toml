@@ -1,0 +1,17 @@
+[package]
+name = "genos-character-debug"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "genos-character-gate"
+path = "src/main.rs"
+
+[dependencies]
+genos-docstore = { path = "../../crates/docstore" }
+genos-json = { path = "../../crates/json" }
+genos-meshkernel = { path = "../../crates/meshkernel" }

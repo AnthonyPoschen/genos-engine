@@ -39,6 +39,18 @@ Weights of one shape from two options add and stop at 1. Different shapes add th
 
 Use the standard names: `ear_tuck`, `hair_flat`, `cuff_tight`, `collar_tight`, `sock_tight`.
 
+## Make tops and fit gear to them
+
+Read this when a top slot has several options (none, T-shirt, shirt, blouse) and gear (a vest, a carrier) goes over each. The record is `docs/systems/character-fit.md`.
+
+1. Make a tight top as a skin-offset module: duplicate the body's torso and arm faces (`select_duplicate`), push them out 2 to 4 mm along the normals (`select_shrink_fatten`), and keep the body's weights. It follows the body in every pose. Hide the skin under it (`hides`), as for any garment.
+2. Fit the gear once per top: `fit_to_layer` with `parts: ["vest"]`, `under: [every top part, "body"]` and `option: {slot: "top", option: "tshirt"}`. An under part the configuration does not wear is left out, so one `under` list serves every top. Use `option: "none"` for the bare body: the shape is `vest_fit_bare`, driven by the top slot's `none`. Give `rigid` for plates and pouches; they move whole with the vest under them. Read the reply: `max_gap` at most `gap` + 1 mm and `min_height` at least `gap`.
+3. Check each fit: `contact_check` with `parts: ["vest"]`, `except: [the pouches]` and `wear: {top: ...}`. `inside` must be 0.
+4. Put pouch and pocket sockets on the gear's surface, not on a bone: `set_socket` with `surface: {near: [x, y, z], part: "vest", offset: [0, 0, 0.004]}`, or the same in an option's `sockets` (`set_option_effects`). The socket follows each fit shape and the skinned vest. Read `sockets` with `wear` to see where it lands.
+5. Run the gate on every combination before you commit: `genos-character-gate --doc D --slot top=none,tshirt,shirt,blouse --slot vest=vest,none --contact vest:tshirt,shirt,blouse,body --except <pouches> --gate` (`debug/character/README.md`).
+
+A fit is one configuration. Fit again after the top or the vest changes; a second fit replaces the shape.
+
 ## Check
 
 - `layer_check` judges the mesh as the active options wear it: shapes on, hidden regions out. Its reply has `worn`. Run it with each option active (`set_active`), not only the default.

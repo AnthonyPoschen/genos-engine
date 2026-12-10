@@ -26,6 +26,8 @@ mod retopo;
 mod rig;
 mod sculpt;
 mod select;
+mod fit;
+pub(crate) use select::with_clip_sets;
 pub use bake::{bake_maps_in_store, bake_maps_with_high};
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
 use inspect::*;
@@ -601,6 +603,9 @@ fn subdivide_cmd(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
 )]
 fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
     if let Some(reply) = rig::run(mesh, name, command)? {
+        return Ok(Some(reply));
+    }
+    if let Some(reply) = fit::run_fit(mesh, name, command)? {
         return Ok(Some(reply));
     }
     if let Some(reply) = run_clips(mesh, name, command)? {

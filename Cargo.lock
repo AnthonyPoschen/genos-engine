@@ -254,6 +254,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-character-debug"
+version = "0.1.0"
+dependencies = [
+ "genos-docstore",
+ "genos-json",
+ "genos-meshkernel",
+]
+
+[[package]]
 name = "genos-cook"
 version = "0.1.0"
 dependencies = [
