@@ -2,7 +2,7 @@
 
 Date of this catalog: 2026-10-14.
 
-Rules live in config, not in review comments. `./scripts/lint.sh` runs all of them. A new crate opts in with `[lints] workspace = true`, which every crate in this workspace already does.
+Rules live in config, not in review comments. `./scripts/lint.sh` runs all of them. The `lint` job runs on every pull request. Which other CI jobs a pull request runs (an art-only change runs lint only) is in [docs/ci/affected.md](ci/affected.md). A new crate opts in with `[lints] workspace = true`, which every crate in this workspace already does.
 
 Counts below are unique source locations from `cargo clippy --workspace --all-targets` on 2026-10-14 (a lib and its unit tests are not counted twice). The tree still contains those sites. Each site sits under a `#[expect]` or `#[cfg_attr(test, expect)]` with a `reason`, so the check is on and new files are not covered by the old expects. Removing an expect is the cleanup. Do not add a new expect to silence a new site.
 

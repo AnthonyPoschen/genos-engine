@@ -1,11 +1,47 @@
 name: window-macos
 
+# push is only the long-lived bases. A pull-request branch already runs this
+# workflow on pull_request; a push of the same sha would start it again.
 on:
   pull_request:
   push:
+    branches:
+      - master
+      - lighting-v3
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the older run. Pushes to
+# master are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
+  # scripts/ci-affected.py (docs/ci/affected.md). The jobs below run only
+  # when the change reaches genos-window or genos-input, or when the script
+  # says "everything" (a push, a CI file, Cargo.lock, an unknown path). Not a
+  # required check. An empty output runs the jobs: they test `!= 'false'`.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      window: ${{ steps.affected.outputs.window }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: affected
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci-affected.py --event "$EVENT" --base "$BASE" --head "$HEAD" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
   smoke:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.window != 'false' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
