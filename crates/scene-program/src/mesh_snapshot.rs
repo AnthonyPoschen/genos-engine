@@ -288,7 +288,7 @@ fn dress(
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     for slot in slots {
         let mut regions = slot.all_parts();
-        for region in slot.options.iter().flat_map(|o| o.hides.iter()) {
+        for region in slot.options.iter().chain(slot.none.iter()).flat_map(|o| o.hides.iter()) {
             if !regions.contains(region) {
                 regions.push(region.clone());
             }
@@ -312,6 +312,8 @@ fn dress(
             option_hides: slot.options.iter().map(|o| o.hides.clone()).collect(),
             option_shapes: slot.options.iter().map(|o| o.shapes.iter().map(|(s, w)| (s.clone(), narrow_one(*w))).collect()).collect(),
             option_notes: vec![String::new(); slot.options.len()],
+            none_hides: slot.none.as_ref().map(|n| n.hides.clone()).unwrap_or_default(),
+            none_shapes: slot.none.as_ref().map(|n| n.shapes.iter().map(|(s, w)| (s.clone(), narrow_one(*w))).collect()).unwrap_or_default(),
         });
     }
     // A native document is the only model in its snapshot: vertex `i` in id order is position `i`.

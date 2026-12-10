@@ -71,16 +71,31 @@ fn a_slot_switched_off_shows_the_faces_its_option_hid_and_each_hidden_face_is_un
     assert!(snapshot.faces.len() >= at.len(), "the document's faces come first, then the held weapon's: {} against {}", snapshot.faces.len(), at.len());
     let part_faces = |parts: &[String]| -> BTreeSet<u32> { parts.iter().flat_map(|p| snapshot.part_faces.get(p).into_iter().flatten().copied()).collect() };
 
-    // The kernel and the viewer agree with each slot off.
+    // The parts of options a slot does not wear are not drawn either way (the
+    // top's other options); only regions are compared.
+    let unworn: BTreeSet<u32> = snapshot
+        .slots
+        .iter()
+        .flat_map(|s| s.options.iter().zip(&s.option_parts).filter(|(o, _)| s.active.as_ref() != Some(*o)).flat_map(|(_, parts)| part_faces(parts)))
+        .collect();
+
+    // The kernel and the viewer agree with each slot off, on the hidden
+    // regions and on the slot shapes (a slot's `none` effects too).
     let mut failures = Vec::new();
     for slot in &snapshot.slots {
         let own = part_faces(&slot.option_parts.concat());
-        let kernel: BTreeSet<u32> = mesh.hidden_faces(&BTreeMap::from([(slot.name.clone(), "none".to_owned())])).iter().filter_map(|f| at.get(f).copied()).filter(|f| !own.contains(f)).collect();
-        let (viewer, _) = snapshot.worn(&BTreeMap::new(), &BTreeSet::from([slot.name.clone()]));
+        let off = BTreeMap::from([(slot.name.clone(), "none".to_owned())]);
+        let kernel: BTreeSet<u32> = mesh.hidden_faces(&off).iter().filter_map(|f| at.get(f).copied()).filter(|f| !own.contains(f) && !unworn.contains(f)).collect();
+        let (viewer, weights) = snapshot.worn(&BTreeMap::new(), &BTreeSet::from([slot.name.clone()]));
         // The held weapon's faces come after the document's; its attachment options hide some of them.
-        let viewer: BTreeSet<u32> = viewer.into_iter().filter(|f| !own.contains(f) && idx(*f) < at.len()).collect();
+        let viewer: BTreeSet<u32> = viewer.into_iter().filter(|f| !own.contains(f) && !unworn.contains(f) && idx(*f) < at.len()).collect();
         if kernel != viewer {
             failures.push(format!("{} off: kernel hides {} faces, the viewer {}", slot.name, kernel.len(), viewer.len()));
+        }
+        let kernel_shapes: BTreeSet<String> = mesh.shape_weights(&off).into_iter().filter(|(_, w)| *w > 0.0).map(|(n, _)| n).collect();
+        let viewer_shapes: BTreeSet<String> = weights.into_iter().filter(|(_, w)| *w > 0.0).map(|(n, _)| n).collect();
+        if kernel_shapes != viewer_shapes {
+            failures.push(format!("{} off: kernel shapes {kernel_shapes:?}, the viewer {viewer_shapes:?}", slot.name));
         }
     }
 
@@ -126,7 +141,7 @@ fn a_slot_switched_off_shows_the_faces_its_option_hid_and_each_hidden_face_is_un
             })
             .collect();
         for region in hides {
-            let faces = part_faces(std::slice::from_ref(region));
+            let faces: BTreeSet<u32> = part_faces(std::slice::from_ref(region)).into_iter().filter(|f| !unworn.contains(f)).collect();
             let bare = faces
                 .iter()
                 .filter(|f| {

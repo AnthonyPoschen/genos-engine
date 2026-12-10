@@ -174,6 +174,10 @@ pub struct SnapshotSlot {
     /// Why each option is not drawn in full (a mesh file that does not
     /// load, a missing socket), beside `options`; empty when it is.
     pub option_notes: Vec<String>,
+    /// What the slot does while it wears nothing (`none`): the regions it
+    /// hides and the slot shapes it drives (a vest fitted to the bare body).
+    pub none_hides: Vec<String>,
+    pub none_shapes: Vec<(String, f32)>,
 }
 
 impl SnapshotSlot {
@@ -339,8 +343,9 @@ impl MeshSnapshot {
     /// draw (the parts of options not worn and of slots switched off, and
     /// the regions the worn options hide) and the slot shape weights.
     /// `wearing` overrides a slot's active option (an unknown name keeps
-    /// the active one); a slot in `off` wears nothing, so its hides and
-    /// shapes do not apply.
+    /// the active one, `none` wears nothing); a slot in `off` wears nothing,
+    /// so its options' hides and shapes do not apply, and its `none` hides
+    /// and shapes do.
     #[must_use]
     pub fn worn(
         &self,
@@ -350,15 +355,25 @@ impl MeshSnapshot {
         let mut hidden = std::collections::BTreeSet::new();
         let mut weights: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
         for slot in &self.slots {
-            let option = wearing.get(&slot.name).filter(|option| slot.options.contains(option)).or(slot.active.as_ref());
-            let slot_off = off.contains(&slot.name);
+            let bare = wearing.get(&slot.name).is_some_and(|o| o == "none");
+            let option = if bare { None } else { wearing.get(&slot.name).filter(|option| slot.options.contains(option)).or(slot.active.as_ref()) };
+            let slot_off = off.contains(&slot.name) || bare;
             let worn = option.map_or(&[][..], |option| slot.parts_of(option));
             for part in slot.option_parts.iter().flatten() {
                 if slot_off || !worn.contains(part) {
                     hidden.extend(self.part_faces.get(part).into_iter().flatten().copied());
                 }
             }
-            let Some(option) = option.filter(|_| !slot_off) else { continue };
+            let Some(option) = option.filter(|_| !slot_off) else {
+                for region in &slot.none_hides {
+                    hidden.extend(self.part_faces.get(region).into_iter().flatten().copied());
+                }
+                for (shape, w) in &slot.none_shapes {
+                    let total = weights.entry(shape.clone()).or_insert(0.0);
+                    *total = (*total + w).min(1.0);
+                }
+                continue;
+            };
             for region in slot.hides_of(option) {
                 hidden.extend(self.part_faces.get(region).into_iter().flatten().copied());
             }
