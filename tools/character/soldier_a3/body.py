@@ -44,7 +44,12 @@ CARRIER_FRONT = 0.07
 # Each is POCKET_R moved (inboard +X, up, forward) at rest on `clavicle_r`. The carry's
 # butt rests on the same face lower down (CARRY_AHEAD: the face 3 cm under
 # the pocket, 1.5 cm off it).
-WEAR_POCKET = {"body": (0.0, 0.015, 0.0), "coat": (0.03, 0.035, 0.035), "carrier": (0.04, 0.045, 0.05)}
+# A7: the dressed soldier's own sockets (assets/source/soldier/dressed_cage.gmesh
+# at bd016c9f: the skin's, the default top's (combat_shirt; the tshirt is within
+# 0.4 cm) and the default armour's (msv)). The tops stage moved them 4 to 4.5 cm
+# inboard; the round 4 numbers left the editor's aim butt 2.7 cm off the worn
+# pocket (aim_stance_gates).
+WEAR_POCKET = {"body": (0.0395, 0.0323, 0.0118), "coat": (0.0398, 0.0338, 0.0142), "carrier": (0.0451, 0.0343, 0.0256)}
 CARRY_AHEAD = {"body": 0.015, "coat": 0.055, "carrier": CARRIER_FRONT + 0.015}
 
 
@@ -375,6 +380,75 @@ def twists(sk, w):
     neck = sk.head("head") - sk.head("neck")
     return {"spine": _twist(w["pelvis"][0], w["spine"][0], spine), "chest": _twist(w["spine"][0], w["chest"][0], chest),
             "waist": _twist(w["pelvis"][0], w["chest"][0], chest), "neck": _twist(w["chest"][0], w["neck"][0], neck)}
+
+
+# The bladed rifle stance (A7, from the user's three reference photos). One
+# definition, used by upper.py and the engine gate (`stance` in
+# crates/scene-program/src/mesh_snapshot_gates.rs).
+LATERAL_MAX = 3.0        # the spine's and the chest's side bend, summed, degrees
+HEAD_ROLL_MAX = 10.0     # the head's roll from level in the world, degrees
+LEAN_MAX = 10.0          # the torso's forward lean (the pelvis to C7, from rest), degrees
+SHOULDER_LINE = (20.0, 35.0)  # the shoulder line's turn from square, the left shoulder forward, degrees
+FRONT_FOOT_MAX = 15.0    # the front (left) foot from the target line, degrees
+REAR_FOOT = (35.0, 55.0)  # the rear (right) foot turned out from the target line, degrees
+STAGGER = (0.20, 0.40)   # the left ankle ahead of the right along the target line, m
+WIDTH = (0.25, 0.40)     # the ankles apart across the target line, m
+KNEE_SOFT = (5.0, 30.0)  # each knee's bend in the stance, degrees
+ELBOW_DROP = (0.03, 0.20)  # the right elbow under the right shoulder joint, m
+ELBOW_OUT = 0.02         # and at least this far out of it, in the chest's frame, m
+
+
+def _heading(v):
+    return float(np.degrees(np.arctan2(v[0], v[2])))
+
+
+def _wrap(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+def stance(sk, w, aim_yaw=0.0):
+    """The rifle stance's numbers (degrees, metres) in the frame of the aim
+    heading `aim_yaw` (degrees, + left): `lateral` the spine's side bend on
+    the pelvis plus the chest's on the spine (each the bone's rest direction
+    in its parent's frame, + toward the left), `head_roll` the head's roll
+    from level (+ the right ear down), `lean` the forward lean of the line
+    from the pelvis to the neck joint (C7) from its rest lean, in the aim's
+    vertical plane, `shoulders` the line between the shoulder joints turned
+    from square (+ the left shoulder forward), `front_foot` the left foot's
+    heading (ankle to ball) from the aim (+ left), `rear_foot` the right
+    foot's turn out (+ to the right), `stagger` the left ankle ahead of the
+    right, `width` the ankles apart across the aim, `knee_l`, `knee_r` the
+    knees' bend, `elbow_drop` the right elbow under the right shoulder joint
+    and `elbow_out` out of it (to the right in the chest's frame)."""
+    fwd = np.array([np.sin(np.radians(aim_yaw)), 0.0, np.cos(np.radians(aim_yaw))])
+    lat = np.array([fwd[2], 0.0, -fwd[0]])
+
+    def at(b):
+        return point(sk, w, b, sk.head(b))
+
+    def side(parent, child, axis):
+        return _turn(w[parent][0].T @ w[child][0] @ axis, axis, 0, 1)
+
+    spine = sk.head("chest") - sk.head("spine")
+    chest = sk.bones["chest"]["tail"] - sk.head("chest")
+    lateral = side("pelvis", "spine", spine) + side("spine", "chest", chest)
+    ear = w["head"][0] @ np.array([1.0, 0.0, 0.0])
+    torso, torso0 = at("neck") - at("pelvis"), sk.head("neck") - sk.head("pelvis")
+    lean = float(np.degrees(np.arctan2(torso @ fwd, torso[1]) - np.arctan2(torso0[2], torso0[1])))
+    s = at("upper_arm_l") - at("upper_arm_r")
+    feet = {x: (at(f"foot_{x}"), _heading(at(f"toes_{x}") - at(f"foot_{x}"))) for x in "lr"}
+    apart = feet["l"][0] - feet["r"][0]
+
+    def knee(x):
+        a, b = at(f"shin_{x}") - at(f"thigh_{x}"), at(f"foot_{x}") - at(f"shin_{x}")
+        return float(np.degrees(np.arccos(np.clip(a @ b / np.linalg.norm(a) / np.linalg.norm(b), -1.0, 1.0))))
+
+    return {"lateral": float(lateral), "head_roll": float(np.degrees(np.arcsin(np.clip(ear[1], -1.0, 1.0)))), "lean": lean,
+            "shoulders": float(np.degrees(np.arctan2(s @ fwd, s @ lat))),
+            "front_foot": _wrap(feet["l"][1] - aim_yaw), "rear_foot": _wrap(aim_yaw - feet["r"][1]),
+            "stagger": float(apart @ fwd), "width": float(apart @ lat), "knee_l": knee("l"), "knee_r": knee("r"),
+            "elbow_drop": float(at("upper_arm_r")[1] - at("forearm_r")[1]),
+            "elbow_out": float(-(w["chest"][0].T @ (at("forearm_r") - at("upper_arm_r")))[0])}
 
 
 def _box_distance(points, lo, hi):

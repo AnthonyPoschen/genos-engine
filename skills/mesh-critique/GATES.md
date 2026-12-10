@@ -78,6 +78,11 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 - **Texture sampling:** square texel blocks in a close-up mean the renderer is not filtering. Fix it in the engine, because a game shows the same blocks.
 - **Metallic:** metallic is 0 or 1, with at most a one-texel edge. Half-metal patches read chalky.
 
+### Poses and animation
+
+- **Aim leans toward the gun:** a rifle aim must keep the torso upright and bladed: the spine and the chest bent at most 3° to the side (summed), the head rolled at most 10°, the torso leaned at most 10° forward (from the hips), the shoulder line 20 to 35° (the left shoulder forward), and staggered, planted feet. The soldier's aim bent the torso 14.5° toward the stock and rolled the head 18.5° while every twist, butt and eye gate passed. Measure the side bend and the head roll, not only the twist.
+- **A stale copy of a socket:** a script that keeps its own copy of an asset's socket (`body.py` `WEAR_POCKET`) goes stale when the asset changes. The tops stage moved the shoulder pockets 4 cm inboard, and the editor's aim put the butt 2.7 cm off the worn pocket while the script's gate said 0.5 cm. Measure on the asset (the engine gate), and print the asset's commit with the copy.
+
 ## 5. Report
 
 - Write the fault list from `SKILL.md` (region, fault, severity, edit), worst first.

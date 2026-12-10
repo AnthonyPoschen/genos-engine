@@ -1046,6 +1046,10 @@ mod held_weapon_gates;
 mod held_carry_gates;
 
 #[cfg(test)]
+#[path = "aim_stance_gates.rs"]
+mod aim_stance_gates;
+
+#[cfg(test)]
 mod tests {
     #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
     use super::*;
