@@ -325,12 +325,12 @@ fn run() -> Result<i32, String> {
     Ok(code)
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     match run() {
-        Ok(code) => std::process::exit(code),
+        Ok(code) => std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(e) => {
             eprintln!("genos-weapons: {e}");
-            std::process::exit(2);
+            std::process::ExitCode::from(2)
         }
     }
 }
