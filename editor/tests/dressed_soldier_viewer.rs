@@ -37,12 +37,19 @@ fn click(editor: &mut Editor, at: [f32; 2]) {
     input(editor, at, false, 0.0);
 }
 
-/// Draw frames for `seconds` of real time, so a playing clip moves on.
+/// The simulated frame step: a debug build paints slowly, so the clip
+/// moves on by frames of `DT`, not by real time.
+const DT: f32 = 1.0 / 30.0;
+
+/// Play `seconds` of simulated frames of `DT`, then paint once.
 fn play(editor: &mut Editor, seconds: f32) {
-    let start = std::time::Instant::now();
-    while start.elapsed().as_secs_f32() < seconds {
-        let _ = editor.paint();
+    let frames = (seconds / DT).round();
+    let mut done = 0.0;
+    while done < frames {
+        editor.advance_viewer(DT);
+        done += 1.0;
     }
+    let _ = editor.paint();
 }
 
 /// Scroll the drawer down until a row with `label` shows.
