@@ -5,11 +5,12 @@
 //! (predicted fire), keeps them until the server confirms a tick, then puts
 //! the server's state back and applies the inputs after that tick again.
 
+use crate::hands::{self, HandKind, HandSet};
 use crate::mechanism::Mechanism;
-use crate::state::{Action, Bolt, Chamber, Current, Event, Outcome, WeaponState};
+use crate::state::{Action, Bolt, Chamber, Current, Event, HandAction, Outcome, WeaponState};
 
 /// Bytes in one encoded state.
-pub const STATE_BYTES: usize = 17;
+pub const STATE_BYTES: usize = 23;
 
 fn chamber_byte(c: Chamber) -> u8 {
     match c {
@@ -31,7 +32,8 @@ fn chamber_of(b: u8) -> Result<Chamber, String> {
 const ACTIONS: [Action; 6] = [Action::Fire, Action::DryFire, Action::Rack, Action::MagOut, Action::MagIn, Action::BoltCatchRelease];
 
 /// The state as bytes: the magazine, chamber, bolt, selector, flags, the
-/// current action and its start tick, and the shot count.
+/// current action and its start tick, the shot count, and the hand action
+/// (kind, start tick, flags).
 #[must_use]
 pub fn encode(s: &WeaponState) -> [u8; STATE_BYTES] {
     let mut out = [0u8; STATE_BYTES];
@@ -50,6 +52,14 @@ pub fn encode(s: &WeaponState) -> [u8; STATE_BYTES] {
         }
     }
     out[13..17].copy_from_slice(&s.shots.to_le_bytes());
+    match s.hand {
+        None => out[17] = u8::MAX,
+        Some(h) => {
+            out[17] = HandKind::ALL.iter().position(|k| *k == h.kind).and_then(|i| u8::try_from(i).ok()).unwrap_or(u8::MAX);
+            out[18..22].copy_from_slice(&h.start.to_le_bytes());
+            out[22] = u8::from(h.had_mag) | (u8::from(h.then_rack) << 1);
+        }
+    }
     out
 }
 
@@ -80,6 +90,16 @@ pub fn decode(b: &[u8; STATE_BYTES]) -> Result<WeaponState, String> {
         trigger_reset: b[5] & 2 != 0,
         current,
         shots: u32::from_le_bytes([b[13], b[14], b[15], b[16]]),
+        hand: if b[17] == u8::MAX {
+            None
+        } else {
+            Some(HandAction {
+                kind: *HandKind::ALL.get(usize::from(b[17])).ok_or_else(|| format!("hand byte {}", b[17]))?,
+                start: u32::from_le_bytes([b[18], b[19], b[20], b[21]]),
+                had_mag: b[22] & 1 != 0,
+                then_rack: b[22] & 2 != 0,
+            })
+        },
     })
 }
 
@@ -97,31 +117,42 @@ pub struct Predictor {
     /// Inputs after the confirmed tick, oldest first.
     pub pending: Vec<(u32, Event)>,
     pub predicted: WeaponState,
+    /// The last tick the prediction stepped to.
+    pub now: u32,
 }
 
 impl Predictor {
     #[must_use]
     pub fn new(state: WeaponState, tick: u32) -> Self {
-        Predictor { confirmed: state, confirmed_tick: tick, pending: Vec::new(), predicted: state }
+        Predictor { confirmed: state, confirmed_tick: tick, pending: Vec::new(), predicted: state, now: tick }
     }
 
-    /// Apply a local input now, and keep it for reconciliation.
+    /// Apply a local input at `tick` now (before that tick's markers), and
+    /// keep it for reconciliation.
     pub fn input(&mut self, mech: &Mechanism, tick: u32, event: Event) -> Outcome {
         self.pending.push((tick, event));
         self.predicted.apply(mech, event, tick)
     }
 
-    /// The server's state at `tick` arrived: start from it and apply the
-    /// inputs after it again. Returns true when the prediction was wrong.
-    pub fn reconcile(&mut self, mech: &Mechanism, server: WeaponState, tick: u32) -> bool {
+    /// Step the prediction to `tick`: the hand action's events at its
+    /// clip's markers ([`hands::advance`]).
+    pub fn advance(&mut self, mech: &Mechanism, set: &HandSet, tick: u32) -> Vec<(u32, Event, Outcome)> {
+        let out = hands::advance(&mut self.predicted, mech, set, self.now, tick);
+        self.now = self.now.max(tick);
+        out
+    }
+
+    /// The server's state after `tick` arrived: start from it and step to
+    /// the prediction's tick again with the inputs after it
+    /// ([`hands::run`]). Returns true when the prediction was wrong.
+    pub fn reconcile(&mut self, mech: &Mechanism, set: &HandSet, server: WeaponState, tick: u32) -> bool {
         let before = self.predicted;
         self.confirmed = server;
         self.confirmed_tick = tick;
         self.pending.retain(|(t, _)| *t > tick);
         let mut s = server;
-        for (t, e) in &self.pending {
-            s.apply(mech, *e, *t);
-        }
+        let to = self.pending.iter().map(|(t, _)| *t).fold(self.now.max(tick), u32::max);
+        hands::run(&mut s, mech, set, tick, to, &self.pending);
         self.predicted = s;
         before != s
     }

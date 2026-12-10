@@ -399,10 +399,11 @@ impl AnimatorDef {
 /// for, keep the clip's time, end the play at the clip's end. True while
 /// the layer should hold its weight (until `blend_out` before the end).
 fn one_shot(def: &LayerDef, run: &mut LayerRun, source: &PoseSource<'_>, tick: u32) -> bool {
-    if let Some(state) = run.queued.take() {
-        run.character.restart(tick);
+    if let Some((state, back)) = run.queued.take() {
+        let start = tick.saturating_sub(back);
+        run.character.restart(start);
         run.character.state = state;
-        run.playing = Some((state, tick));
+        run.playing = Some((state, start));
     }
     let Some((state, start)) = run.playing else { return false };
     let duration = def.graph.states.get(usize::from(state)).and_then(crate::animation::AnimState::clip).and_then(|c| source.clips.get(usize::from(c))).map_or(0.0, |c| c.duration);
@@ -426,8 +427,9 @@ struct LayerRun {
     /// Five sampled poses for an aim offset: the reference and four corners.
     scratch: Vec<Vec<[f32; 10]>>,
     /// A one-shot layer: the state the host asked for, played from the next
-    /// tick; the state playing, its start tick, and its time on the last tick.
-    queued: Option<u16>,
+    /// tick (and the ticks it started before that one); the state playing,
+    /// its start tick, and its time on the last tick.
+    queued: Option<(u16, u32)>,
     playing: Option<(u16, u32)>,
     play_time: f32,
 }
@@ -463,6 +465,9 @@ pub struct Animator {
     skeleton: Option<crate::pose::Skeleton>,
     chains: Vec<Option<[usize; 3]>>,
     sockets: BTreeMap<String, Vec<(usize, genos_math::Vec3, f32)>>,
+    /// A socket's turn for the end joint of the IK that reaches it: the bone
+    /// slot, the turn in that bone's frame, and how far the end turns to it.
+    socket_turns: BTreeMap<String, (usize, genos_math::Quat, f32)>,
     world: Vec<(genos_math::Quat, genos_math::Vec3)>,
     ik_miss: Vec<f32>,
     /// Each IK's current weight.
@@ -548,6 +553,7 @@ impl Animator {
                 Some([slot(&ik.chain[0])?, slot(&ik.chain[1])?, slot(&ik.chain[2])?])
             }).collect(),
             sockets: BTreeMap::new(),
+            socket_turns: BTreeMap::new(),
             world: Vec::with_capacity(joints.len()),
             ik_miss: vec![f32::NAN; def.ik.len()],
             ik_weight: def.ik.iter().map(|ik| if ik.blend_in > 0.0 { 0.0 } else { 1.0 }).collect(),
@@ -724,6 +730,12 @@ impl Animator {
                 let target = target * (1.0 / total);
                 // An arm's elbow passes down when the arm is nearly straight.
                 self.ik_miss[index] = crate::ik::two_bone_toward(skeleton, &mut self.pose, *chain, target, weight, genos_math::Vec3::new(0.0, -1.0, 0.0), &mut self.world);
+                // A socket with a turn: the end joint turns toward it by the IK's weight.
+                if let Some((bone, turn, share)) = self.socket_turns.get(&ik.target).copied() {
+                    if let Some((q, _)) = self.world.get(bone).copied() {
+                        crate::ik::turn_end(skeleton, &mut self.pose, chain[2], crate::ik::mul(q, turn).normalize(), weight * share.clamp(0.0, 1.0), &mut self.world);
+                    }
+                }
             }
         }
     }
@@ -777,11 +789,23 @@ impl Animator {
     /// # Errors
     /// No one-shot layer has that name, or it has no such state.
     pub fn play(&mut self, layer: &str, state: &str) -> Result<(), String> {
+        self.play_from(layer, state, 0.0)
+    }
+
+    /// [`Animator::play`], the clip started `seconds` before the next tick
+    /// (a replicated action that started before this client saw it). The
+    /// layer still blends in from that tick.
+    ///
+    /// # Errors
+    /// As [`Animator::play`].
+    pub fn play_from(&mut self, layer: &str, state: &str, seconds: f32) -> Result<(), String> {
         let index = self.def.layers.iter().position(|l| l.name == layer && l.one_shot).ok_or_else(|| format!("no one-shot layer {layer}"))?;
         let states = &self.def.layers[index].graph.states;
         let at = states.iter().position(|s| s.name == state).and_then(|i| u16::try_from(i).ok()).ok_or_else(|| format!("layer {layer} has no state {state}; it has {}", states.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")))?;
+        let back = (seconds.max(0.0) * f32::from(u16::try_from(crate::animation::SIM_HZ).unwrap_or(60))).round();
+        let back = if back >= 1.0 { format!("{back:.0}").parse().unwrap_or(0) } else { 0 };
         if let Some(run) = self.layers.get_mut(index) {
-            run.queued = Some(at);
+            run.queued = Some((at, back));
         }
         Ok(())
     }
@@ -837,6 +861,20 @@ impl Animator {
     /// Place socket `name` on joint slot `bone`, `offset` from its rest head in the rest frame.
     pub fn set_socket(&mut self, name: &str, bone: usize, offset: genos_math::Vec3) {
         self.sockets.insert(name.to_owned(), vec![(bone, offset, 1.0)]);
+    }
+
+    /// Turn the end joint of the IK that reaches socket `name` toward
+    /// `turn` in joint slot `bone`'s frame, by `share` of the IK's weight
+    /// (the IK otherwise keeps the end joint's turn); `None` removes it.
+    pub fn set_socket_turn(&mut self, name: &str, turn: Option<(usize, genos_math::Quat, f32)>) {
+        match turn {
+            Some(t) => {
+                self.socket_turns.insert(name.to_owned(), t);
+            }
+            None => {
+                self.socket_turns.remove(name);
+            }
+        }
     }
 
     /// Place socket `name` on several bones, as a surface socket's anchor is

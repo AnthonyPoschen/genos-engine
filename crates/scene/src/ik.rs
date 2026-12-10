@@ -138,3 +138,16 @@ pub fn two_bone_toward(skeleton: &Skeleton, pose: &mut [JointTransform], chain: 
     world(skeleton, pose, frames);
     len(frames[end].1 - target)
 }
+
+/// Turn the end joint of a chain toward the world turn `want` by `weight`
+/// (0 keeps its turn, 1 takes `want`); its position does not move.
+pub fn turn_end(skeleton: &Skeleton, pose: &mut [JointTransform], end: usize, want: Quat, weight: f32, frames: &mut Vec<(Quat, Vec3)>) {
+    if end >= pose.len() || weight <= 0.0 {
+        return;
+    }
+    world(skeleton, pose, frames);
+    let parent = skeleton.joints()[end].parent.map_or(Quat::IDENTITY, |p| frames[p.as_usize()].0);
+    let turned = frames[end].0.slerp(want, weight.min(1.0));
+    pose[end].rotation = mul(conj(parent), turned).normalize();
+    world(skeleton, pose, frames);
+}

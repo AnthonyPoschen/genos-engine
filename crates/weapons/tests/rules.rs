@@ -2,6 +2,7 @@
 //! repository's two weapons.
 
 use genos_weapons::state::{Action, Bolt, Chamber, Event, Outcome, Refusal, WeaponState};
+use genos_weapons::hands::HandSet;
 use genos_weapons::{casing, gates, motion, net, Mechanism, Role};
 
 fn weapon(name: &str) -> Mechanism {
@@ -205,7 +206,7 @@ fn a_predicted_shot_is_reconciled_to_the_server_state() {
     // the shot is refused there (busy), so the prediction was wrong.
     server.apply(&m, Event::MagOut, 5);
     server.apply(&m, Event::Fire, 10);
-    let wrong = client.reconcile(&m, server, 10);
+    let wrong = client.reconcile(&m, &HandSet::default(), server, 10);
     assert!(wrong);
     assert_eq!(client.predicted, server);
     assert_eq!(client.pending.len(), 0);
@@ -213,7 +214,7 @@ fn a_predicted_shot_is_reconciled_to_the_server_state() {
     client.input(&m, 300, Event::MagIn(30));
     let mut confirmed = server;
     confirmed.apply(&m, Event::TriggerRelease, 200);
-    client.reconcile(&m, confirmed, 200);
+    client.reconcile(&m, &HandSet::default(), confirmed, 200);
     assert_eq!(client.predicted.mag, Some(30));
 }
 

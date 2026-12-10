@@ -32,10 +32,10 @@ use genos_scene::animator::Animator;
 use genos_scene::attach::Frame;
 use genos_scene::{Quat, Vec3};
 use genos_weapons::casing::{self, Casing};
-use genos_weapons::hands::{self, HandClip, HandKind};
+use genos_weapons::hands::{self, HandClip, HandKind, HandSet};
 use genos_weapons::motion::{self, HandTiming, Rigid};
 use genos_weapons::state::{Bolt, Chamber, Event, Outcome, WeaponState};
-use genos_weapons::{Action, Mechanism, Role};
+use genos_weapons::{Action, HandAction, Mechanism, Role};
 
 /// The animator's one-shot layer that plays the human action clips.
 pub const ACTION_LAYER: &str = "action";
@@ -102,25 +102,14 @@ fn socket_rigid(s: &genos_meshkernel::links::Socket) -> Rigid {
     Rigid { rot: [q[1], q[2], q[3], q[0]], trans: s.position }
 }
 
+/// The turn `a` after the turn `b`.
+fn qmul(a: Quat, b: Quat) -> Quat {
+    Frame::new(a, Vec3::ZERO).then(Frame::new(b, Vec3::ZERO)).rotation
+}
+
 /// Compose two rigid transforms: `a` after `b`.
 fn then(a: Rigid, b: Rigid) -> Rigid {
     rigid_of(frame_of(a).then(frame_of(b)))
-}
-
-/// A hand action playing.
-#[derive(Clone, Debug)]
-struct Playing {
-    kind: HandKind,
-    clip: HandClip,
-    /// The weapon clock when the clip started.
-    start: f64,
-    events: Vec<(f64, Event)>,
-    next: usize,
-    carried: bool,
-    /// Started between ticks: the clip's time 0 is the next tick's.
-    fresh: bool,
-    /// A magazine was in when it started: with none, there is nothing to strip.
-    had_mag: bool,
 }
 
 /// One probe line per tick of a hand action: what the action hand reaches
@@ -133,9 +122,35 @@ pub struct Reaching {
     pub hold: f64,
     /// The wrist target in the weapon's frame (m).
     pub target: Option<[f64; 3]>,
+    /// The hand's turn the IK turns it to, in the weapon's frame (`[x, y, z, w]`).
+    pub turn: Option<[f64; 4]>,
 }
 
+/// A magazine an empty change let fall from the hand.
+#[derive(Clone, Copy, Debug)]
+struct Dropped {
+    /// The change's start tick: one drop per change.
+    key: u32,
+    /// The magazine's frame when the hand let it go (model space).
+    from: Frame,
+    /// Its fall, of the magazine bone's head.
+    fall: Casing,
+}
+
+/// Seconds a dropped magazine lies on the ground before it goes.
+pub const DROP_SECONDS: f64 = 4.0;
+/// The height (m) of the dropped magazine's tracked point when it rests on the ground.
+const DROP_REST: f64 = 0.02;
+/// Seeds a live round's throw apart from the casings'.
+const ROUND_SEED: u32 = 0x5EED_0001;
+
 /// A held weapon with a mechanism, on one character.
+///
+/// Everything it draws comes from its [`WeaponState`] and the clock: the
+/// hand action (its clip, the reach, the hand's turn), the parts, the
+/// recoil, the casings, a live round a rack throws and a dropped magazine.
+/// So a remote client that sets the replicated state each tick
+/// ([`HeldWeapon::receive`]) draws the same arm and parts as the owner.
 #[derive(Clone, Debug)]
 pub struct HeldWeapon {
     pub mech: Mechanism,
@@ -147,28 +162,52 @@ pub struct HeldWeapon {
     pub local: Frame,
     /// The animator slot of the action hand.
     pub hand: Option<usize>,
+    /// The character's joint slots by name (the pouch's bone).
+    pub slots: BTreeMap<String, usize>,
     sockets: Vec<WeaponSocket>,
     clips: BTreeMap<String, HandClip>,
-    playing: Option<Playing>,
-    /// Inside `pre_tick` (after the clock moved): a start's time 0 is this tick's.
-    ticking: bool,
-    /// The rest of a reload plan.
-    plan: Vec<HandKind>,
-    /// The magazine's frame in the hand's frame while the hand carries it.
-    carry: Option<Frame>,
-    carry_pending: bool,
-    pub casings: Vec<Casing>,
-    flash: Option<f64>,
-    /// Shots started this tick, for their casings: (shot count, weapon seconds).
-    fired: Vec<(u32, f64)>,
-    fire_until: f64,
-    fire_on: bool,
+    set: HandSet,
+    /// The weapon tick the state was last stepped to.
+    last_tick: u32,
+    /// Local inputs for the next tick (a hand action starts on it).
+    requests: Vec<Event>,
     /// Deferred events (a burst): weapon tick and event.
     queue: Vec<(u32, Event)>,
+    /// The state comes from outside (a server): `pre_tick` does not step it.
+    replica: bool,
+    /// The hand action the animator was told to play: kind and start tick.
+    shown: Option<(HandKind, u32)>,
+    /// The magazine's frame in the hand's frame, keyed by the change's start
+    /// tick: the old one from the grab, the new one from the pouch.
+    carry_old: Option<(u32, Frame)>,
+    carry_new: Option<(u32, Frame)>,
+    dropped: Option<Dropped>,
+    /// The magazine bone's head in the weapon's frame.
+    mag_head: [f64; 3],
+    /// Casings by shot count.
+    pub casings: Vec<(u32, Casing)>,
+    /// The live round the last rack threw out, by the rack's start tick.
+    pub round: Option<(u32, Casing)>,
+    fire_on: bool,
     /// Parts held at a value (the drawer's sliders).
     pub overrides: Vec<(Role, f64)>,
     pub reaching: Reaching,
     pub log: Vec<String>,
+}
+
+fn smoothstep(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+fn v3(p: [f64; 3]) -> Vec3 {
+    let f = genos_math::f32_from_f64;
+    Vec3::new(f(p[0]), f(p[1]), f(p[2]))
+}
+
+fn quat(q: [f64; 4]) -> Quat {
+    let f = genos_math::f32_from_f64;
+    Quat::new(f(q[0]), f(q[1]), f(q[2]), f(q[3]))
 }
 
 impl HeldWeapon {
@@ -177,45 +216,73 @@ impl HeldWeapon {
     #[must_use]
     pub fn new(mech: Mechanism, doc: &Mesh, joint: usize, local: Frame, hand: Option<usize>, clips: BTreeMap<String, HandClip>) -> HeldWeapon {
         let sockets = doc.links.sockets.iter().map(|s| WeaponSocket { name: s.name.clone(), bone: s.bone.clone(), frame: socket_rigid(s) }).collect();
+        let mag_head = mech.rig(Role::Magazine).and_then(|r| doc.model.bones.iter().find(|b| b.name == r.bone)).map_or(mech.park, |b| b.position);
         HeldWeapon {
             state: WeaponState::loaded(&mech),
+            set: HandSet::resolve(&mech.hands, &clips),
             mech,
             now: 0.0,
             joint,
             local,
             hand,
+            slots: BTreeMap::new(),
             sockets,
             clips,
-            playing: None,
-            ticking: false,
-            plan: Vec::new(),
-            carry: None,
-            carry_pending: false,
-            casings: Vec::new(),
-            flash: None,
-            fired: Vec::new(),
-            fire_until: 0.0,
-            fire_on: false,
+            last_tick: 0,
+            requests: Vec::new(),
             queue: Vec::new(),
+            replica: false,
+            shown: None,
+            carry_old: None,
+            carry_new: None,
+            dropped: None,
+            mag_head,
+            casings: Vec::new(),
+            round: None,
+            fire_on: false,
             overrides: Vec::new(),
             reaching: Reaching::default(),
             log: Vec::new(),
         }
     }
 
+    /// The character's joint slots by name: the pouch a magazine change
+    /// draws from is on one of them.
+    #[must_use]
+    pub fn with_slots(mut self, slots: BTreeMap<String, usize>) -> HeldWeapon {
+        self.slots = slots;
+        self
+    }
+
+    fn secs(&self, tick: u32) -> f64 {
+        f64::from(tick) / f64::from(self.mech.tick_hz)
+    }
+
+    /// The hand action playing (from the state), its clip and its clip time.
+    fn playing(&self) -> Option<(HandAction, HandClip, f64)> {
+        let h = self.state.hand?;
+        let clip = self.set.get(h.kind)?.clone();
+        Some((h, clip, self.now - self.secs(h.start)))
+    }
+
     /// The hand action playing, and its clip time.
     #[must_use]
     pub fn action(&self) -> Option<(HandKind, &str, f64)> {
-        self.playing.as_ref().map(|p| (p.kind, p.clip.name.as_str(), self.now - p.start))
+        let h = self.state.hand?;
+        let clip = self.set.get(h.kind)?;
+        Some((h.kind, clip.name.as_str(), self.now - self.secs(h.start)))
     }
 
     /// The rack's timing from the playing clip's markers.
     #[must_use]
     pub fn timing(&self) -> Option<HandTiming> {
-        let p = self.playing.as_ref()?;
-        let t = hands::timing(p.kind, &p.clip)?;
-        // The rack event fired at the grab marker: the timing counts from there.
-        Some(t)
+        hands::timing_of(&self.state, &self.set)
+    }
+
+    /// The clip of each hand action kind this weapon plays.
+    #[must_use]
+    pub fn hand_set(&self) -> &HandSet {
+        &self.set
     }
 
     /// Every rigged role's value now.
@@ -243,9 +310,6 @@ impl HeldWeapon {
 
     fn apply(&mut self, event: Event, tick: u32) -> Outcome {
         let out = self.state.apply(&self.mech, event, tick);
-        if out == Outcome::Started(Action::Fire) {
-            self.fired.push((self.state.shots, f64::from(tick) / f64::from(self.mech.tick_hz)));
-        }
         self.note(format!("{event:?} -> {out:?}"));
         out
     }
@@ -281,15 +345,22 @@ impl HeldWeapon {
         Some(self.socket_now(&self.values(), socket)?.apply(wrist))
     }
 
-    /// Start hand action `kind` on `animator` now.
+    /// The grip socket's frame now for grip purpose `grip`, in the weapon's frame.
+    #[must_use]
+    pub fn grip_frame(&self, grip: &str) -> Option<Rigid> {
+        let socket = self.mech.hands.socket(grip)?;
+        self.socket_now(&self.values(), socket)
+    }
+
+    /// Start hand action `kind` on the next tick: the state takes it
+    /// (`Event::Hand`) and the animator plays its clip from that tick.
     ///
     /// # Errors
     /// A hand action or a weapon action is playing, the weapon names no clip
-    /// for the kind (or the animator does not have it), the clip lacks a
+    /// for the kind (or the clip sets do not have it), the clip lacks a
     /// marker, or the state refuses it (a release with the bolt forward).
-    pub fn start(&mut self, kind: HandKind, animator: &mut Animator) -> Result<String, String> {
-        // A plan's next action starts on the tick the last one ends: the layer may still be playing its last tick.
-        if self.playing.is_some() || (animator.busy(ACTION_LAYER) && !self.ticking) {
+    pub fn start(&mut self, kind: HandKind) -> Result<String, String> {
+        if self.state.hand.is_some() || self.requests.iter().any(|e| matches!(e, Event::Hand(..))) {
             return Err("busy: a hand action is playing".into());
         }
         if self.state.busy(&self.mech, self.tick()) {
@@ -302,27 +373,26 @@ impl HeldWeapon {
             _ => {}
         }
         let name = self.mech.hands.clip(kind).ok_or_else(|| format!("{} names no clip for {} (hands.clips)", self.mech.name, kind.name()))?.to_owned();
-        let clip = self.clips.get(&name).cloned().ok_or_else(|| format!("no clip {name} with an action object in the character's clip sets"))?;
-        let events = hands::events(kind, &clip, self.mech.capacity)?;
-        animator.play(ACTION_LAYER, &name)?;
-        self.note(format!("hand {} ({name})", kind.name()));
-        self.playing = Some(Playing { kind, clip, start: self.now, events, next: 0, carried: false, fresh: !self.ticking, had_mag: self.state.mag.is_some() });
+        let clip = self.set.get(kind).ok_or_else(|| format!("no clip {name} with an action object in the character's clip sets"))?;
+        hands::events(kind, clip, self.mech.capacity)?;
+        self.requests.push(Event::Hand(kind, false));
         Ok(name)
     }
 
-    /// Start the reload the state needs ([`hands::reload_plan`]); the rest of
-    /// the plan plays after it.
+    /// Start the reload the state needs ([`hands::reload_plan`]); a rack
+    /// after a change starts on the tick the change ends.
     ///
     /// # Errors
     /// As [`HeldWeapon::start`].
-    pub fn reload(&mut self, animator: &mut Animator) -> Result<String, String> {
-        let mut plan = hands::reload_plan(&self.state);
-        if plan.is_empty() {
-            return Err("nothing to reload".into());
+    pub fn reload(&mut self) -> Result<String, String> {
+        let plan = hands::reload_plan(&self.state);
+        let first = *plan.first().ok_or("nothing to reload")?;
+        let name = self.start(first)?;
+        if plan.get(1) == Some(&HandKind::Rack) {
+            if let Some(Event::Hand(_, then_rack)) = self.requests.last_mut() {
+                *then_rack = true;
+            }
         }
-        let first = plan.remove(0);
-        let name = self.start(first, animator)?;
-        self.plan = plan;
         Ok(name)
     }
 
@@ -332,7 +402,7 @@ impl HeldWeapon {
         let cycle = self.mech.ticks(self.mech.cycle.seconds) + 1;
         let auto = self.mech.detents.get(usize::from(self.state.selector)).is_some_and(|d| d.auto);
         let gap = if auto { self.mech.tick_at(60.0 / self.mech.cycle.rate_rpm.max(1.0)).max(cycle) } else { self.mech.tick_at(0.15).max(cycle + 1) };
-        if self.playing.is_some() {
+        if self.state.hand.is_some() {
             return Outcome::Refused(genos_weapons::state::Refusal::Busy);
         }
         let out = self.apply(Event::Fire, tick);
@@ -348,54 +418,72 @@ impl HeldWeapon {
         out
     }
 
-    /// Step one animator tick of `dt` seconds, before the animator's tick.
+    /// The server's state for this tick (a remote client, or the owner's
+    /// reconciled prediction): from now on `pre_tick` draws this state and
+    /// does not step it.
+    pub fn receive(&mut self, state: WeaponState) {
+        self.state = state;
+        self.replica = true;
+    }
+
+    /// Step one animator tick of `dt` seconds, before the animator's tick:
+    /// the inputs and the hand action's events up to this tick (unless the
+    /// state comes from a server), then what the animator draws from the
+    /// state: the action clip, the hand's IK target and turn, the recoil.
     pub fn pre_tick(&mut self, animator: &mut Animator, dt: f64) {
         self.now += dt.max(0.0);
-        self.ticking = true;
         let tick = self.tick();
-        self.queue.sort_by_key(|(t, _)| *t);
-        while self.queue.first().is_some_and(|(t, _)| *t <= tick) {
-            let (t, e) = self.queue.remove(0);
-            self.apply(e, t);
+        if !self.replica {
+            let mut inputs = Vec::new();
+            self.queue.retain(|(t, e)| {
+                let due = *t <= tick;
+                if due {
+                    inputs.push((*t, *e));
+                }
+                !due
+            });
+            inputs.extend(std::mem::take(&mut self.requests).into_iter().map(|e| (tick, e)));
+            for (_, event, out) in hands::run(&mut self.state, &self.mech, &self.set, self.last_tick, tick, &inputs) {
+                self.note(format!("{event:?} -> {out:?}"));
+            }
         }
-        let mut finished = false;
-        if let Some(mut p) = self.playing.take() {
-            if std::mem::take(&mut p.fresh) {
-                // The animator plays the clip from this tick: the clip's time 0.
-                p.start = self.now;
+        self.last_tick = tick;
+        self.present(animator);
+    }
+
+    /// What the animator draws from the state now.
+    fn present(&mut self, animator: &mut Animator) {
+        let want = self.state.hand.map(|h| (h.kind, h.start));
+        if want != self.shown {
+            self.shown = want;
+            if let Some(h) = self.state.hand {
+                if let Some(name) = self.mech.hands.clip(h.kind).map(str::to_owned) {
+                    // A state seen after its start plays the clip from where it is.
+                    let back = genos_math::f32_from_f64(self.now - self.secs(h.start));
+                    match animator.play_from(ACTION_LAYER, &name, back) {
+                        Ok(()) => self.note(format!("hand {} ({name})", h.kind.name())),
+                        Err(e) => self.note(format!("hand {}: {e}", h.kind.name())),
+                    }
+                }
             }
-            let t = self.now - p.start;
-            while let Some(&(at, event)) = p.events.get(p.next).filter(|(at, _)| *at <= t + 1e-9) {
-                let tick = self.mech.tick_at(p.start + at);
-                self.apply(event, tick);
-                p.next += 1;
-            }
-            let carried = p.clip.carries(t);
-            if carried && !p.carried && p.had_mag {
-                self.carry_pending = true;
-            } else if !carried && p.carried {
-                self.carry = None;
-            }
-            p.carried = carried;
-            finished = t >= p.clip.duration;
-            self.playing = Some(p);
         }
         self.reaching = Reaching::default();
-        if let Some(p) = self.playing.as_ref() {
-            let t = self.now - p.start;
+        if let Some((h, clip, t)) = self.playing() {
             // Each window's target; past its `off` the hand has let go, so its
             // target stays where the grip was then (the part springs on alone).
             let mut sum = [0.0; 3];
             let (mut total, mut best) = (0.0, (0.0, None));
-            let strip_end = p.clip.marker("pull").unwrap_or(0.0);
-            for (r, w) in p.clip.reaches_at(t) {
-                if r.grip == "magazine" && !p.had_mag && r.off <= strip_end {
+            let mut turn: Option<(Quat, f32)> = None;
+            let strip_end = clip.marker("pull").unwrap_or(0.0);
+            for (r, w) in clip.reaches_at(t) {
+                if r.grip == "magazine" && !h.had_mag && r.off <= strip_end {
                     continue;
                 }
-                let at = if t > r.off { p.start + r.off } else { self.now };
+                let at = if t > r.off { self.secs(h.start) + r.off } else { self.now };
                 let Some(socket) = self.mech.hands.socket(&r.grip) else { continue };
                 let values = motion::role_values_timed(&self.mech, &self.state, at, &self.overrides, self.timing());
-                let Some(target) = self.socket_now(&values, socket).map(|s| s.apply(r.wrist)) else { continue };
+                let Some(frame) = self.socket_now(&values, socket) else { continue };
+                let target = frame.apply(r.wrist);
                 for k in 0..3 {
                     sum[k] += target[k] * w;
                 }
@@ -403,36 +491,34 @@ impl HeldWeapon {
                 if w > best.0 {
                     best = (w, Some(r.grip.clone()));
                 }
+                if let Some(q) = r.hand {
+                    // The socket's rest turn: a lever the hand presses (a turn role) does not turn the hand.
+                    let rest = self.sockets.iter().find(|s| s.name == socket).map_or(frame.rot, |s| s.frame.rot);
+                    let q = qmul(quat(rest), quat(q));
+                    let w = genos_math::f32_from_f64(w);
+                    turn = Some(match turn {
+                        None => (q, w),
+                        Some((acc, sum_w)) => (acc.slerp(q, w / (sum_w + w)), sum_w + w),
+                    });
+                }
             }
             if total > 0.0 {
                 let target = sum.map(|c| c / total);
-                let f = genos_math::f32_from_f64;
-                animator.set_socket(GRIP_TARGET, self.joint, self.local.point(Vec3::new(f(target[0]), f(target[1]), f(target[2]))));
-                self.reaching = Reaching { grip: best.1, weight: total.min(1.0), hold: best.0, target: Some(target) };
+                animator.set_socket(GRIP_TARGET, self.joint, self.local.point(v3(target)));
+                let turn64 = turn.map(|(q, _)| [f64::from(q.x), f64::from(q.y), f64::from(q.z), f64::from(q.w)]);
+                self.reaching = Reaching { grip: best.1, weight: total.min(1.0), hold: best.0, target: Some(target), turn: turn64 };
+            }
+            // The turn stays where the last window left it while the IK lets go (as the target does).
+            if let Some((q, _)) = turn {
+                animator.set_socket_turn(GRIP_TARGET, Some((self.joint, qmul(self.local.rotation, q).normalize(), 1.0)));
             }
         }
         let _ = animator.set(REACH, genos_math::f32_from_f64(self.reaching.weight));
-        if finished {
-            self.playing = None;
-            self.carry = None;
-            self.carry_pending = false;
-            if !self.plan.is_empty() {
-                let next = self.plan.remove(0);
-                if let Err(e) = self.start(next, animator) {
-                    self.note(format!("hand {}: {e}", next.name()));
-                    self.plan.clear();
-                }
-            }
-        }
-        if !self.fired.is_empty() {
-            self.fire_until = self.now + FIRE_HOLD;
-        }
-        let firing = self.now < self.fire_until;
+        let firing = self.state.current.is_some_and(|c| c.action == Action::Fire && (0.0..FIRE_HOLD).contains(&(self.now - self.secs(c.start))));
         if firing != self.fire_on {
             let _ = animator.set(FIRE_PARAM, if firing { 1.0 } else { 0.0 });
             self.fire_on = firing;
         }
-        self.ticking = false;
     }
 
     /// The weapon's frame in model space, from the joints' model-space frames.
@@ -442,69 +528,168 @@ impl HeldWeapon {
         Some(Frame { rotation, translation }.then(self.local))
     }
 
+    fn hand_frame(&self, frames: &[(Quat, Vec3)]) -> Option<Frame> {
+        self.hand.and_then(|h| frames.get(h).copied()).map(|(rotation, translation)| Frame { rotation, translation })
+    }
+
+    /// The pouch a magazine out of the weapon and out of the hand sits in
+    /// (model space): the playing clip's, else the tactical change's.
+    #[must_use]
+    pub fn pouch(&self, frames: &[(Quat, Vec3)]) -> Option<Frame> {
+        let stow = self.playing().and_then(|(_, c, _)| c.stow).or_else(|| self.set.get(HandKind::MagTactical).and_then(|c| c.stow.clone()))?;
+        let (q, t) = frames.get(*self.slots.get(&stow.bone)?).copied()?;
+        Some(Frame { rotation: q, translation: t }.then(Frame::new(quat(stow.rot), v3(stow.trans))))
+    }
+
     /// After the animator's tick, with its model-space joint frames: the
-    /// magazine goes into the hand, a shot's casing leaves the port.
+    /// magazines go into the hand (the old one at the grab, the new one at
+    /// the pouch) and an empty change lets the old one fall; a shot's casing
+    /// and a live round a rack clears leave the port.
     pub fn post_tick(&mut self, frames: &[(Quat, Vec3)]) {
         let Some(world) = self.world(frames) else { return };
         let values = self.values();
-        if std::mem::take(&mut self.carry_pending) {
-            if let (Some(hand), Some(rig)) = (self.hand.and_then(|h| frames.get(h).copied()), self.mech.rig(Role::Magazine)) {
-                let mag = world.then(frame_of(self.role_rigid(&values, &rig.bone.clone())));
-                self.carry = Some(Frame { rotation: hand.0, translation: hand.1 }.inverse().then(mag));
+        let hand = self.hand_frame(frames);
+        let seated = self.mech.rig(Role::Magazine).map(|rig| world.then(frame_of(self.role_rigid(&values, &rig.bone))));
+        if let Some((h, clip, t)) = self.playing() {
+            if h.had_mag && clip.carries(t) && self.carry_old.map(|c| c.0) != Some(h.start) {
+                if let (Some(hand), Some(mag)) = (hand, seated) {
+                    self.carry_old = Some((h.start, hand.inverse().then(mag)));
+                }
+            }
+            let draws = !h.had_mag || h.kind == HandKind::MagEmpty;
+            if let (Some(at), true) = (clip.marker("stow"), draws) {
+                if t >= at && clip.carries(t) && self.carry_new.map(|c| c.0) != Some(h.start) {
+                    if let (Some(hand), Some(pouch)) = (hand, self.pouch(frames)) {
+                        self.carry_new = Some((h.start, hand.inverse().then(pouch)));
+                    }
+                }
+            }
+            if let (HandKind::MagEmpty, true, Some(at), Some(hand)) = (h.kind, h.had_mag, clip.marker("drop"), hand) {
+                if let Some((_, carry)) = self.carry_old.filter(|c| c.0 == h.start && t >= at && self.dropped.map(|d| d.key) != Some(h.start)) {
+                    let from = hand.then(carry);
+                    let p = from.point(v3(self.mag_head));
+                    let side = rigid_of(world).turn([0.25, 0.0, 0.1]);
+                    let axis = rigid_of(world).turn([0.0, 0.0, 1.0]);
+                    let fall = Casing { spawn: self.now, pos: [f64::from(p.x), f64::from(p.y), f64::from(p.z)], vel: [side[0], -0.3, side[2]], spin: 3.0, axis, lifetime: DROP_SECONDS, restitution: 0.2 };
+                    self.dropped = Some(Dropped { key: h.start, from, fall });
+                }
             }
         }
         let port_name = self.mech.ejection.socket.clone();
         let port = self.socket_now(&values, &port_name).map_or(self.mech.park, |r| r.trans);
         let w = rigid_of(world);
-        for (shot, at) in std::mem::take(&mut self.fired) {
-            let c = casing::spawn(&self.mech, port, shot, at + self.mech.cycle.seconds * self.mech.cycle.eject_at);
-            self.casings.push(Casing { pos: w.apply(c.pos), vel: w.turn(c.vel), axis: w.turn(c.axis), ..c });
-            if self.casings.len() > CASINGS {
-                self.casings.remove(0);
+        let place = |c: Casing| Casing { pos: w.apply(c.pos), vel: w.turn(c.vel), axis: w.turn(c.axis), ..c };
+        if let Some(c) = self.state.current.filter(|c| c.action == Action::Fire) {
+            let shot = self.state.shots;
+            let spawn = self.secs(c.start) + self.mech.cycle.seconds * self.mech.cycle.eject_at;
+            if !self.casings.iter().any(|(s, k)| *s == shot && (k.spawn - spawn).abs() < 1e-9) {
+                self.casings.retain(|(s, _)| *s != shot);
+                self.casings.push((shot, place(casing::spawn(&self.mech, port, shot, spawn))));
+                if self.casings.len() > CASINGS {
+                    self.casings.remove(0);
+                }
             }
-            self.flash = Some(at);
         }
+        // A shot the server refused takes its casing back.
+        let shots = self.state.shots;
+        self.casings.retain(|(s, _)| *s <= shots);
+        if let Some(c) = self.state.current.filter(|c| c.action == Action::Rack && c.ejected == Chamber::Loaded) {
+            if self.round.map(|r| r.0) != Some(c.start) {
+                let pull = self.timing().map_or(self.mech.durations.rack * 0.4, |t| t.pull);
+                self.round = Some((c.start, place(casing::spawn(&self.mech, port, c.start ^ ROUND_SEED, self.secs(c.start) + pull))));
+            }
+        }
+    }
+
+    /// The main magazine's frame (the one the weapon holds, the hand takes
+    /// out and an empty change drops) and the spare's (the one the hand
+    /// draws from the pouch), in model space. Where both are in the same
+    /// place they are one magazine to the eye.
+    fn magazines(&self, frames: &[(Quat, Vec3)], world: Frame, values: &[(Role, f64)]) -> Option<(Frame, Frame)> {
+        let rig = self.mech.rig(Role::Magazine)?;
+        let seated = world.then(frame_of(self.role_rigid(values, &rig.bone)));
+        let hand = self.hand_frame(frames);
+        let held = self.playing().and_then(|(h, clip, t)| {
+            let (_, to) = clip.carry?;
+            if !clip.carries(t) {
+                return None;
+            }
+            let new = self.carry_new.filter(|c| c.0 == h.start && clip.marker("stow").is_some_and(|at| t >= at));
+            let dropped = h.kind == HandKind::MagEmpty && clip.marker("drop").is_some_and(|at| t >= at);
+            let old = self.carry_old.filter(|c| c.0 == h.start && !dropped);
+            let f = hand?.then(new.or(old)?.1);
+            let x = genos_math::f32_from_f64(smoothstep((t - (to - CARRY_BLEND)) / CARRY_BLEND));
+            Some(Frame::new(f.rotation.slerp(seated.rotation, x), f.translation + (seated.translation - f.translation) * x))
+        });
+        let falling = self.dropped.and_then(|d| {
+            let at = casing::at(&d.fall, DROP_REST, self.now)?;
+            let p0 = v3(d.fall.pos);
+            let turn = Quat::from_axis_angle(v3(d.fall.axis), genos_math::f32_from_f64(at.angle));
+            Some(Frame::new(Quat::IDENTITY, v3(at.pos)).then(Frame::new(turn, Vec3::ZERO)).then(Frame::new(Quat::IDENTITY, Vec3::ZERO - p0)).then(d.from))
+        });
+        let rest = if self.state.mag.is_none() { self.pouch(frames).unwrap_or(seated) } else { seated };
+        Some((falling.or(held).unwrap_or(rest), held.unwrap_or(rest)))
     }
 
     /// Each role bone's frame in model space (the weapon's frame, moved by
     /// the role), from the joints' model-space frames. The magazine rides
-    /// the hand while the hand carries it, and over the carry's last
-    /// [`CARRY_BLEND`] seconds it eases onto its place in the weapon.
+    /// the hand while the hand carries it (over the carry's last
+    /// [`CARRY_BLEND`] seconds it eases onto its place in the weapon), sits
+    /// in the pouch while it is out, and falls when an empty change drops it.
     #[must_use]
     pub fn part_frames(&self, frames: &[(Quat, Vec3)]) -> Vec<(String, Frame)> {
         let Some(world) = self.world(frames) else { return Vec::new() };
         let values = self.values();
-        let hand = self.hand.and_then(|h| frames.get(h).copied());
-        let seated = self.playing.as_ref().and_then(|p| p.clip.carry.map(|(_, to)| (self.now - p.start - (to - CARRY_BLEND)) / CARRY_BLEND)).map_or(0.0, |x| {
-            let x = x.clamp(0.0, 1.0);
-            x * x * (3.0 - 2.0 * x)
-        });
+        let mags = self.magazines(frames, world, &values);
         self.mech
             .roles
             .iter()
-            .map(|rig| {
-                let mut f = world.then(frame_of(self.role_rigid(&values, &rig.bone)));
-                if let (Role::Magazine, Some(carry), Some((q, t))) = (rig.role, self.carry, hand) {
-                    let held = Frame { rotation: q, translation: t }.then(carry);
-                    let w = genos_math::f32_from_f64(seated);
-                    f = Frame::new(held.rotation.slerp(f.rotation, w), held.translation + (f.translation - held.translation) * w);
-                }
-                (rig.bone.clone(), f)
+            .map(|rig| match (rig.role, mags) {
+                (Role::Magazine, Some((main, _))) => (rig.bone.clone(), main),
+                _ => (rig.bone.clone(), world.then(frame_of(self.role_rigid(&values, &rig.bone)))),
             })
             .collect()
+    }
+
+    /// The spare magazine's frame in model space: with the main one but when
+    /// the hand draws it from the pouch while the main one falls.
+    #[must_use]
+    pub fn spare_frame(&self, frames: &[(Quat, Vec3)]) -> Option<Frame> {
+        let world = self.world(frames)?;
+        self.magazines(frames, world, &self.values()).map(|(_, spare)| spare)
+    }
+
+    /// The magazine bone's head in the weapon's frame (a point on the magazine).
+    #[must_use]
+    pub fn mag_point(&self) -> [f64; 3] {
+        self.mag_head
+    }
+
+    /// The dropped magazine falls or lies on the ground now.
+    #[must_use]
+    pub fn dropping(&self) -> bool {
+        self.dropped.is_some_and(|d| casing::at(&d.fall, DROP_REST, self.now).is_some())
     }
 
     /// The live casings now: index and the transform that moves a casing
     /// built at `park` (model space) to where it is.
     #[must_use]
     pub fn casing_frames(&self, park: [f64; 3]) -> Vec<(usize, Frame)> {
-        self.casings.iter().enumerate().filter_map(|(k, c)| casing::at(c, 0.0, self.now).map(|at| (k, frame_of(casing::transform(c, &at, park))))).collect()
+        self.casings.iter().enumerate().filter_map(|(k, (_, c))| casing::at(c, 0.0, self.now).map(|at| (k, frame_of(casing::transform(c, &at, park))))).collect()
+    }
+
+    /// The live round in the air or on the ground: the transform that moves
+    /// a round built at `park` (model space) to where it is.
+    #[must_use]
+    pub fn round_frame(&self, park: [f64; 3]) -> Option<Frame> {
+        let (_, c) = self.round?;
+        casing::at(&c, 0.0, self.now).map(|at| frame_of(casing::transform(&c, &at, park)))
     }
 
     /// The muzzle flash shows now.
     #[must_use]
     pub fn flashing(&self) -> bool {
-        self.flash.is_some_and(|t| (0.0..FLASH_SECONDS).contains(&(self.now - t)))
+        self.state.current.is_some_and(|c| c.action == Action::Fire && (0.0..FLASH_SECONDS).contains(&(self.now - self.secs(c.start))))
     }
 
     /// The muzzle socket's point in the weapon's frame.
@@ -517,14 +702,13 @@ impl HeldWeapon {
     /// Back to a loaded weapon at rest, nothing playing.
     pub fn reset(&mut self) {
         self.state = WeaponState::loaded(&self.mech);
-        self.playing = None;
-        self.plan.clear();
-        self.carry = None;
-        self.carry_pending = false;
-        self.casings.clear();
-        self.flash = None;
-        self.fired.clear();
+        self.requests.clear();
         self.queue.clear();
+        self.carry_old = None;
+        self.carry_new = None;
+        self.dropped = None;
+        self.casings.clear();
+        self.round = None;
         self.overrides.clear();
     }
 
@@ -552,7 +736,14 @@ impl HeldWeapon {
             ("reach", object([("grip", self.reaching.grip.clone().map_or(Value::Null, string)), ("weight", float((self.reaching.weight * 1e4).round() / 1e4))])),
             ("shots", int(i64::from(s.shots))),
             ("time", float(self.now)),
-            ("casings", int(i64::try_from(self.casings.iter().filter(|c| casing::at(c, 0.0, self.now).is_some()).count()).unwrap_or(0))),
+            ("casings", int(i64::try_from(self.casings.iter().filter(|(_, c)| casing::at(c, 0.0, self.now).is_some()).count()).unwrap_or(0))),
+            ("round", flag(self.round.is_some_and(|(_, c)| casing::at(&c, 0.0, self.now).is_some()))),
+            ("dropped_mag", flag(self.dropping())),
+            ("replicated", string(genos_weapons::net::encode(s).iter().fold(String::new(), |mut hex, b| {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{b:02x}");
+                hex
+            }))),
             ("actions", array(["fire", "empty", "reload", "rack", "release", "selector", "reset"].into_iter().map(string).collect())),
             (
                 "roles",
@@ -614,6 +805,11 @@ pub enum ExtraKind {
     Casing(usize, [f64; 3]),
     /// The muzzle-flash marker, built at the park point.
     Flash([f64; 3]),
+    /// The live round a rack clears, built at the park point.
+    Round([f64; 3]),
+    /// The spare magazine (the role bone it copies): the one the hand draws
+    /// from the pouch while an empty change drops the old one.
+    Spare(String),
 }
 
 #[derive(Default)]
@@ -625,6 +821,8 @@ struct Run {
     parts: Vec<(String, Frame)>,
     casings: Vec<(usize, Frame)>,
     flash: Option<Frame>,
+    round: Option<Frame>,
+    spare: Option<Frame>,
     /// The weapon's frame in model space after the last pose.
     world: Option<Frame>,
 }
@@ -650,6 +848,7 @@ pub fn mechanism_for(root: &Path, key: &str) -> Option<Mechanism> {
 
 const BRASS: [f32; 3] = [0.72, 0.52, 0.2];
 const FLASH_COLOUR: [f32; 3] = [1.0, 0.78, 0.3];
+const COPPER: [f32; 3] = [0.72, 0.36, 0.2];
 
 /// Add a held weapon's joints to the character's snapshot: one per role bone
 /// of its document (at the bone's rest head), then the pooled casings and the
@@ -707,7 +906,36 @@ pub fn dress_weapon(snapshot: &mut genos_scene::MeshSnapshot, mech: &Mechanism, 
     .collect();
     let shape = vec![vec![0, 1, 2, 3], vec![3, 2, 1, 0], vec![4, 5, 6, 7], vec![7, 6, 5, 4]];
     append_shape(snapshot, joint, &verts, &shape, FLASH_COLOUR, set, faces);
+    // The live round: the case and a bullet ahead of it along the bore.
+    let round = Extra { slot: slot.to_owned(), option: option.to_owned(), kind: ExtraKind::Round(park), holder: usize::from(holder), rest: place };
+    let joint = add(snapshot, round, v3(park));
+    let ring: Vec<[f64; 2]> = (0..8).map(|i| (std::f64::consts::TAU * f64::from(i) / 8.0).sin_cos()).map(|(s, c)| [c * radius, s * radius]).collect();
+    let mut verts = Vec::new();
+    for z in [-len * 0.5, len * 0.5] {
+        verts.extend(ring.iter().map(|r| place.point(v3([park[0] + r[0], park[1] + r[1], park[2] + z]))));
+    }
+    let mut shape: Vec<Vec<usize>> = (0..8).map(|i| vec![i, (i + 1) % 8, 8 + (i + 1) % 8, 8 + i]).collect();
+    shape.push((0..8).rev().collect());
+    append_shape(snapshot, joint, &verts, &shape, BRASS, set, faces);
+    let mut tip: Vec<Vec3> = ring.iter().map(|r| place.point(v3([park[0] + r[0] * 0.8, park[1] + r[1] * 0.8, park[2] + len * 0.5]))).collect();
+    tip.push(place.point(v3([park[0], park[1], park[2] + len * 0.5 + len * 0.55])));
+    let shape: Vec<Vec<usize>> = (0..8).map(|i| vec![i, (i + 1) % 8, 8]).collect();
+    append_shape(snapshot, joint, &tip, &shape, COPPER, set, faces);
     joints
+}
+
+/// Add the spare magazine's joint (a copy of role bone `bone`, at its rest
+/// head) for a held weapon; the caller appends the magazine's faces on it.
+#[must_use]
+#[expect(clippy::too_many_arguments, reason = "the snapshot, the weapon and where it sits, as dress_weapon; one call site")]
+pub fn add_spare(snapshot: &mut genos_scene::MeshSnapshot, doc: &Mesh, bone: &str, slot: &str, option: &str, holder: u16, place: Frame, extra: &mut Vec<Extra>) -> u16 {
+    let at = doc.model.bones.iter().find(|b| b.name == bone).map_or([0.0; 3], |b| b.position);
+    let f = genos_math::f32_from_f64;
+    let head = place.point(Vec3::new(f(at[0]), f(at[1]), f(at[2])));
+    let joint = Extra { slot: slot.to_owned(), option: option.to_owned(), kind: ExtraKind::Spare(bone.to_owned()), holder: usize::from(holder), rest: place };
+    snapshot.bones.push(genos_scene::SnapshotBone { name: extra_name(&joint), head: [head.x, head.y, head.z], tail: None, parent: None });
+    extra.push(joint);
+    u16::try_from(snapshot.bones.len() - 1).unwrap_or(u16::MAX)
 }
 
 /// Append a shape (vertices in the snapshot's rest frame) skinned whole to `joint`.
@@ -749,7 +977,7 @@ pub fn begin(name: &str, mesh: &Mesh, rig: &crate::rig_bridge::Rig, worn: &BTree
         let mechanism = mechanism_for(&root, &key)?;
         let joint = *rig.slot.get(&held.bone)?;
         let clips = crate::rig_bridge::clip_actions(mesh, &root, worn);
-        Some((held.option.clone(), HeldWeapon::new(mechanism, &held.mesh, joint, held.attachment.local, rig.slot.get(ACTION_HAND).copied(), clips)))
+        Some((held.option.clone(), HeldWeapon::new(mechanism, &held.mesh, joint, held.attachment.local, rig.slot.get(ACTION_HAND).copied(), clips).with_slots(rig.slot.clone())))
     });
     let mut all = runs();
     let run = all.entry(name.to_owned()).or_default();
@@ -766,8 +994,8 @@ pub fn pre_tick(name: &str, animator: &mut Animator, dt: f64) {
     let Some((_, weapon)) = run.weapon.as_mut() else { return };
     for command in std::mem::take(&mut run.pending) {
         let outcome = match command {
-            Command::Hand(kind) => weapon.start(kind, animator).map(|c| format!("started {c}")),
-            Command::Reload => weapon.reload(animator).map(|c| format!("started {c}")),
+            Command::Hand(kind) => weapon.start(kind).map(|c| format!("started {c}")),
+            Command::Reload => weapon.reload().map(|c| format!("started {c}")),
             Command::Fire(n) => Ok(format!("{:?}", weapon.fire(n))),
             Command::Empty => {
                 if weapon.state.mag.is_some() {
@@ -818,13 +1046,16 @@ pub fn settle(name: &str, frames: &[(Quat, Vec3)]) {
     let Some(run) = all.get_mut(name) else { return };
     let Some((option, weapon)) = run.weapon.as_ref() else { return };
     run.parts = weapon.part_frames(frames);
+    run.spare = weapon.spare_frame(frames);
     run.world = weapon.world(frames);
     let rest = run.extra.iter().find(|e| &e.option == option).map(|e| e.rest);
     run.casings.clear();
     run.flash = None;
+    run.round = None;
     if let (Some(rest), Some(world)) = (rest, weapon.world(frames)) {
         let park = rigid_of(rest).apply(weapon.mech.park);
         run.casings = weapon.casing_frames(park);
+        run.round = weapon.round_frame(park);
         if weapon.flashing() {
             let m = weapon.muzzle();
             let p = weapon.mech.park;
@@ -853,6 +1084,8 @@ pub fn extend_pose(name: &str, pose: &mut genos_scene::SnapshotPose, driven: boo
             ExtraKind::Role(bone) if mine => run.parts.iter().find(|(b, _)| b == bone).map(|(_, f)| f.then(e.rest.inverse())),
             ExtraKind::Casing(k, _) if mine => run.casings.iter().find(|(i, _)| i == k).map(|(_, f)| *f),
             ExtraKind::Flash(_) if mine => run.flash,
+            ExtraKind::Round(_) if mine => run.round,
+            ExtraKind::Spare(_) if mine => run.spare.map(|f| f.then(e.rest.inverse())),
             _ => None,
         };
         let f = moved.unwrap_or(hold);
@@ -871,6 +1104,8 @@ pub fn extra_name(e: &Extra) -> String {
         ExtraKind::Role(bone) => format!("{}/{}:{bone}", e.slot, e.option),
         ExtraKind::Casing(k, _) => format!("{}/{}:casing_{k}", e.slot, e.option),
         ExtraKind::Flash(_) => format!("{}/{}:muzzle_flash", e.slot, e.option),
+        ExtraKind::Round(_) => format!("{}/{}:live_round", e.slot, e.option),
+        ExtraKind::Spare(bone) => format!("{}/{}:{bone}_spare", e.slot, e.option),
     }
 }
 

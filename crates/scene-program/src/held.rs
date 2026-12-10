@@ -322,13 +322,21 @@ pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, name: &str, doc: &Mesh, r
                     // A weapon a mechanism drives: a joint per role bone, the pooled casings and the flash.
                     let mech = joint.and(held.mesh.links.key.as_ref()).and_then(|k| crate::held_weapon::mechanism_for(root, k.as_str()));
                     let mut bone_joints = BTreeMap::new();
-                    if let (Some(mech), Some(holder)) = (mech, joint) {
-                        bone_joints = crate::held_weapon::dress_weapon(snapshot, &mech, &held.mesh, &slot.name, &option.name, holder, held.local, &mut extra, &mut faces);
+                    if let (Some(mech), Some(holder)) = (mech.as_ref(), joint) {
+                        bone_joints = crate::held_weapon::dress_weapon(snapshot, mech, &held.mesh, &slot.name, &option.name, holder, held.local, &mut extra, &mut faces);
                     }
+                    let magazine = mech.as_ref().and_then(|m| m.rig(genos_weapons::Role::Magazine)).map(|r| r.bone.clone());
                     for attached in attachments(&held.mesh, &held.path, root, HOLD_DEPTH - 1, &mut notes) {
                         // An attachment held at a socket on a role bone (the magazine) moves with that role.
-                        let on = held.mesh.links.sockets.iter().find(|s| s.name == attached.slot).and_then(|s| s.bone.as_ref()).and_then(|b| bone_joints.get(b)).copied();
-                        append(snapshot, &attached.mesh, &root.join(&attached.path), held.local.then(attached.local), on.or(joint), &BTreeMap::new(), &mut faces);
+                        let bone = held.mesh.links.sockets.iter().find(|s| s.name == attached.slot).and_then(|s| s.bone.clone());
+                        let on = bone.as_ref().and_then(|b| bone_joints.get(b)).copied();
+                        let file = root.join(&attached.path);
+                        append(snapshot, &attached.mesh, &file, held.local.then(attached.local), on.or(joint), &BTreeMap::new(), &mut faces);
+                        // The magazine has a spare: the one the hand draws from the pouch while an empty change drops the old one.
+                        if let (Some(b), Some(holder), true) = (bone.as_ref(), joint, on.is_some() && bone == magazine) {
+                            let spare = crate::held_weapon::add_spare(snapshot, &held.mesh, b, &slot.name, &option.name, holder, held.local, &mut extra);
+                            append(snapshot, &attached.mesh, &file, held.local.then(attached.local), Some(spare), &BTreeMap::new(), &mut faces);
+                        }
                     }
                     append(snapshot, &held.mesh, &root.join(&held.path), held.local, joint, &bone_joints, &mut faces);
                     drawn += 1;

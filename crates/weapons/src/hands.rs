@@ -16,10 +16,13 @@
 //! The weapon events of an action come from the markers, by rule
 //! ([`events`]); which reload to play comes from the state ([`reload_plan`]).
 
+use std::collections::BTreeMap;
+
 use genos_json::Value;
 
+use crate::mechanism::Mechanism;
 use crate::motion::HandTiming;
-use crate::state::{Bolt, Chamber, Event, WeaponState};
+use crate::state::{Bolt, Chamber, Event, Outcome, WeaponState};
 
 /// An action type a hand plays on a weapon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -79,6 +82,22 @@ pub struct Reach {
     /// The wrist in the grip socket's frame (m): the hand's own offset from
     /// the point it holds.
     pub wrist: [f64; 3],
+    /// The hand's turn in the grip socket's frame (`[x, y, z, w]`, from the
+    /// rest hand): the IK turns the hand to it by the window's weight, so a
+    /// grip turned on another weapon turns the hand with it.
+    pub hand: Option<[f64; 4]>,
+}
+
+/// Where a magazine that is out of the weapon and out of the hand sits: in
+/// the pouch, on a bone of the character.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stow {
+    /// The character's bone that carries the pouch.
+    pub bone: String,
+    /// The magazine role's transform in that bone's frame: translation (m)
+    /// and turn (`[x, y, z, w]`, from the rest bone).
+    pub trans: [f64; 3],
+    pub rot: [f64; 4],
 }
 
 /// The `action` object of a human clip.
@@ -90,6 +109,8 @@ pub struct HandClip {
     pub reach: Vec<Reach>,
     /// Seconds in the clip between which the hand carries the magazine.
     pub carry: Option<(f64, f64)>,
+    /// The pouch the magazines come from and go to (a magazine change).
+    pub stow: Option<Stow>,
 }
 
 fn smooth(x: f64) -> f64 {
@@ -137,13 +158,30 @@ impl HandClip {
                 Some([x, y, z]) => [x.as_f64().unwrap_or(0.0), y.as_f64().unwrap_or(0.0), z.as_f64().unwrap_or(0.0)],
                 Some(_) => return Err(at(format!("reach {grip}: wrist is [x, y, z]"))),
             };
-            reach.push(Reach { grip, start, on, off, end, wrist });
+            let hand = match r.get("hand").and_then(Value::as_array) {
+                None => None,
+                Some([x, y, z, w]) => Some([x.as_f64().unwrap_or(0.0), y.as_f64().unwrap_or(0.0), z.as_f64().unwrap_or(0.0), w.as_f64().unwrap_or(1.0)]),
+                Some(_) => return Err(at(format!("reach {grip}: hand is [x, y, z, w]"))),
+            };
+            reach.push(Reach { grip, start, on, off, end, wrist, hand });
         }
         let carry = match action.get("carry") {
             None | Some(Value::Null) => None,
             Some(c) => Some((seconds(c, "from", &markers).map_err(|e| at(format!("carry: {e}")))?, seconds(c, "to", &markers).map_err(|e| at(format!("carry: {e}")))?)),
         };
-        Ok(HandClip { name: name.to_owned(), duration, markers, reach, carry })
+        let stow = match action.get("stow") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let nums = |k: &str, n: usize| -> Result<Vec<f64>, String> {
+                    let l = v.get(k).and_then(Value::as_array).filter(|l| l.len() == n).ok_or_else(|| at(format!("stow.{k} is {n} numbers")))?;
+                    Ok(l.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
+                };
+                let (t, r) = (nums("trans", 3)?, nums("rot", 4)?);
+                let bone = v.get("bone").and_then(Value::as_str).ok_or_else(|| at("stow.bone is a bone name".into()))?.to_owned();
+                Some(Stow { bone, trans: [t[0], t[1], t[2]], rot: [r[0], r[1], r[2], r[3]] })
+            }
+        };
+        Ok(HandClip { name: name.to_owned(), duration, markers, reach, carry, stow })
     }
 
     /// The time of marker `name`.
@@ -275,4 +313,89 @@ impl Hands {
     pub fn socket(&self, grip: &str) -> Option<&str> {
         self.grips.iter().find(|(g, _)| g == grip).map(|(_, s)| s.as_str())
     }
+}
+
+/// The human clip of each action kind one weapon plays, resolved from its
+/// `hands` map and the character's clip sets: what a server, the owner and a
+/// remote client step a hand action with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HandSet {
+    pub clips: Vec<(HandKind, HandClip)>,
+}
+
+impl HandSet {
+    /// Each kind `hands` names a clip for that `clips` has.
+    #[must_use]
+    pub fn resolve(hands: &Hands, clips: &BTreeMap<String, HandClip>) -> HandSet {
+        HandSet { clips: hands.clips.iter().filter_map(|(k, name)| clips.get(name).map(|c| (*k, c.clone()))).collect() }
+    }
+
+    /// The clip that plays `kind`.
+    #[must_use]
+    pub fn get(&self, kind: HandKind) -> Option<&HandClip> {
+        self.clips.iter().find(|(k, _)| *k == kind).map(|(_, c)| c)
+    }
+}
+
+/// Step the hand action in `state` from after tick `from` to tick `to`:
+/// each event at a marker of its clip whose tick is in `(from, to]`, in
+/// order; at the clip's end the action ends, and a reload plan's rack
+/// starts on that tick. Every client that has the state and the clip set
+/// gets the same events. Returns each event with its tick and outcome.
+pub fn advance(state: &mut WeaponState, mech: &Mechanism, set: &HandSet, from: u32, to: u32) -> Vec<(u32, Event, Outcome)> {
+    let mut out = Vec::new();
+    // A reload plan is two actions at most: a rack after a change.
+    for _ in 0..3 {
+        let Some(h) = state.hand else { break };
+        let Some(clip) = set.get(h.kind) else {
+            state.hand = None;
+            break;
+        };
+        for (at, event) in events(h.kind, clip, mech.capacity).unwrap_or_default() {
+            let t = h.start.saturating_add(mech.tick_at(at));
+            if t > from && t <= to {
+                out.push((t, event, state.apply(mech, event, t)));
+            }
+        }
+        let end = h.start.saturating_add(mech.tick_at(clip.duration));
+        if end > to {
+            break;
+        }
+        state.hand = None;
+        if !h.then_rack {
+            break;
+        }
+        let event = Event::Hand(HandKind::Rack, false);
+        out.push((end, event, state.apply(mech, event, end)));
+    }
+    out
+}
+
+/// The rack's timing of the hand action in `state` ([`timing`]): what the
+/// motion of the pulled part needs, from the replicated state alone.
+#[must_use]
+pub fn timing_of(state: &WeaponState, set: &HandSet) -> Option<HandTiming> {
+    let h = state.hand?;
+    timing(h.kind, set.get(h.kind)?)
+}
+
+/// Apply `inputs` (tick, event) in tick order with the hand action stepped
+/// between them ([`advance`]), from after tick `from` to tick `to`. An
+/// input at tick `t` goes before the markers at `t`. The server, the
+/// owner's prediction and its reconcile all step a weapon this way.
+pub fn run(state: &mut WeaponState, mech: &Mechanism, set: &HandSet, from: u32, to: u32, inputs: &[(u32, Event)]) -> Vec<(u32, Event, Outcome)> {
+    let mut sorted = inputs.to_vec();
+    sorted.sort_by_key(|(t, _)| *t);
+    let mut cursor = from;
+    let mut out = Vec::new();
+    for (t, event) in sorted.into_iter().filter(|(t, _)| *t <= to) {
+        let before = t.saturating_sub(1);
+        if before > cursor {
+            out.extend(advance(state, mech, set, cursor, before));
+            cursor = before;
+        }
+        out.push((t, event, state.apply(mech, event, t)));
+    }
+    out.extend(advance(state, mech, set, cursor, to));
+    out
 }
