@@ -1,5 +1,5 @@
 //! Clean 100%-quad anatomical adult male head template (~22 cm chin-to-crown,
-//! facing `+Z`, centered on `X = 0`, 24-vertex circular neck ring at `Y = 0`).
+//! facing `+Z`, centered on `X = 0`, 28-vertex circular neck ring at `Y = 0`).
 
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
@@ -11,180 +11,162 @@ use crate::templates::{
 use crate::vec3::{add, length, scale, sub, unit, V3};
 use crate::Mesh;
 
-const COLS: usize = 7; // c = 0 (front midline) ..= 6 (back midline)
+// c = 0 (front midline), 1 (inner), 2 (mid eye), 3 (lateral orbit), 4 (temple
+// and cheek side), 5 (side: ear front), 6 (back side), 7 (back midline).
+const COLS: usize = 8;
 const ROWS: usize = 15; // r = 0 (neck base) ..= 14 (crown perimeter)
 
 const NECK_CENTER_Z: f64 = -0.015;
 const NECK_RADIUS: f64 = 0.052;
 
-/// Upper head control rows (`r = 2..=14`) on the `+X` half-head in metres.
-const UPPER_HEAD_GRID: [[V3; COLS]; ROWS - 2] = [
-    // r = 2: upper neck / submental throat crease
-    [
-        [0.000, 0.032, 0.044],
-        [0.022, 0.033, 0.038],
-        [0.040, 0.036, 0.020],
-        [0.048, 0.042, -0.006],
-        [0.048, 0.046, -0.036],
-        [0.034, 0.050, -0.060],
-        [0.000, 0.052, -0.070],
-    ],
-    // r = 3: jawline bottom / chin bottom (menton) / skull base
-    [
-        [0.000, 0.025, 0.083],
-        [0.019, 0.028, 0.077],
-        [0.038, 0.039, 0.057],
-        [0.054, 0.058, 0.022],
-        [0.060, 0.068, -0.018],
-        [0.048, 0.072, -0.058],
-        [0.000, 0.074, -0.075],
-    ],
-    // r = 4: chin front / mandibular body & gonion / lower occiput
-    [
-        [0.000, 0.037, 0.096],
-        [0.020, 0.039, 0.089],
-        [0.040, 0.051, 0.068],
-        [0.057, 0.070, 0.032],
-        [0.067, 0.082, -0.012],
-        [0.056, 0.089, -0.062],
-        [0.000, 0.092, -0.084],
-    ],
-    // r = 5: mentolabial crease (bottom of mouth window) / hollow cheek / nape
-    [
-        [0.000, 0.052, 0.092],
-        [0.020, 0.054, 0.087],
-        [0.039, 0.064, 0.072],
-        [0.059, 0.083, 0.036],
-        [0.070, 0.094, -0.010],
-        [0.062, 0.105, -0.064],
-        [0.000, 0.111, -0.092],
-    ],
-    // r = 6: mouth line / mid cheek / lower ear / occiput
-    [
-        [0.000, 0.072, 0.097],
-        [0.020, 0.072, 0.091],
-        [0.041, 0.077, 0.076],
-        [0.061, 0.095, 0.041],
-        [0.073, 0.100, -0.004],
-        [0.068, 0.118, -0.058],
-        [0.000, 0.132, -0.099],
-    ],
-    // r = 7: subnasale (top of mouth window, nose base) / malar / mid ear / occiput peak
-    [
-        [0.000, 0.093, 0.099],
-        [0.018, 0.097, 0.096],
-        [0.041, 0.098, 0.080],
-        [0.064, 0.110, 0.044],
-        [0.075, 0.118, -0.004],
-        [0.071, 0.136, -0.058],
-        [0.000, 0.153, -0.100],
-    ],
-    // r = 8: nose tip & alar wing / cheekbone prominence / upper ear / upper occiput
-    [
-        [0.000, 0.106, 0.121],
-        [0.016, 0.105, 0.102],
-        [0.040, 0.110, 0.086],
-        [0.066, 0.119, 0.050],
-        [0.076, 0.139, -0.004],
-        [0.072, 0.158, -0.058],
-        [0.000, 0.174, -0.098],
-    ],
-    // r = 9: mid nose bridge / infraorbital rim (bottom of eye window) / zygomatic temple
-    [
-        [0.000, 0.120, 0.110],
-        [0.012, 0.118, 0.098],
-        [0.032, 0.118, 0.091],
-        [0.055, 0.122, 0.072],
-        [0.076, 0.151, 0.008],
-        [0.072, 0.178, -0.055],
-        [0.000, 0.193, -0.093],
-    ],
-    // r = 10: nasion / eye equator / lateral orbit / temple / parietal
-    [
-        [0.000, 0.135, 0.099],
-        [0.012, 0.131, 0.094],
-        [0.032, 0.132, 0.090],
-        [0.056, 0.134, 0.073],
-        [0.077, 0.164, 0.014],
-        [0.071, 0.196, -0.050],
-        [0.000, 0.211, -0.084],
-    ],
-    // r = 11: glabella / supraorbital brow ridge (top of eye window) / lateral brow
-    [
-        [0.000, 0.151, 0.106],
-        [0.015, 0.152, 0.104],
-        [0.033, 0.154, 0.101],
-        [0.055, 0.152, 0.081],
-        [0.077, 0.180, 0.020],
-        [0.068, 0.212, -0.044],
-        [0.000, 0.225, -0.073],
-    ],
-    // r = 12: mid forehead / frontal boss / upper parietal
-    [
-        [0.000, 0.177, 0.100],
-        [0.022, 0.177, 0.098],
-        [0.046, 0.178, 0.088],
-        [0.067, 0.182, 0.062],
-        [0.075, 0.199, 0.014],
-        [0.062, 0.224, -0.039],
-        [0.000, 0.235, -0.060],
-    ],
-    // r = 13: upper forehead / hairline / full parietal dome
-    [
-        [0.000, 0.203, 0.086],
-        [0.024, 0.203, 0.083],
-        [0.048, 0.205, 0.070],
-        [0.065, 0.210, 0.044],
-        [0.068, 0.219, 0.004],
-        [0.052, 0.232, -0.034],
-        [0.000, 0.241, -0.048],
-    ],
-    // r = 14: crown perimeter ring (smooth dome peaking at Y=0.246)
-    [
-        [0.000, 0.226, 0.060],
-        [0.024, 0.226, 0.056],
-        [0.043, 0.229, 0.040],
-        [0.053, 0.235, 0.014],
-        [0.050, 0.239, -0.016],
-        [0.034, 0.241, -0.034],
-        [0.000, 0.243, -0.034],
-    ],
-];
+/// The cage's control points (metres, the `+X` half), written by the head
+/// design script (`tools/character/head_template/design.py`) from the
+/// reference photographs and the measurements in `assets/source/head/`.
+const CAGE_JSON: &str = include_str!("head_cage.json");
+
+/// The cage points read from [`CAGE_JSON`].
+struct CageData {
+    /// Row `r = 1`, between the neck ring and the jaw.
+    neck: [V3; COLS],
+    /// Rows `r = 2..=14` of the half-head grid, 8 columns each.
+    grid: [[V3; COLS]; ROWS - 2],
+    /// The eye's five rings from the orbit inward (crease, lid fold, lid
+    /// front, lid margin, the tuck behind the lids) and the tuck's centre.
+    eye: [[V3; 8]; 5],
+    eye_cap: V3,
+    /// The eyeball: centre and radius.
+    ball: (V3, f64),
+    mouth: [[V3; 7]; 4],
+    mouth_m: [V3; 2],
+    nose_rim: [V3; 4],
+    nose_cav: [V3; 4],
+    crown: [V3; 4],
+    /// The ear (see `add_ear`).
+    ear: EarData,
+}
+
+/// The ear's cage, laid out by the design script from a traced side view of a
+/// real ear: the 12-vertex attachment, the 24-vertex loops from the back of
+/// the ear over the rim to the concha, the 12-vertex concha floor and its
+/// centre, how free the ear stands at each of the 24 spokes, the loop that
+/// carries the rim's UV cut, and the spoke of the UV slit into the concha.
+/// Two 12-vertex skin rows lie
+/// between the head grid's ear hole and the attachment (`ear_skin_mid`, then
+/// `ear_skin_fillet`).
+struct EarData {
+    mid: [V3; 12],
+    fillet: [V3; 12],
+    attach: [V3; 12],
+    rings: Vec<[V3; 24]>,
+    floor: [V3; 12],
+    centre: V3,
+    free: [f64; 24],
+    rim_ring: usize,
+    slit: usize,
+}
+
+fn read_ear(v: &genos_json::Value) -> Result<EarData, String> {
+    let rings = v.get("ear_rings").and_then(genos_json::Value::as_array).ok_or("head cage: no ear_rings")?;
+    let rings = rings
+        .iter()
+        .map(|r| point_list::<24>(r.as_array().ok_or("head cage: an ear ring is not a list")?, "ear_rings"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let index = |key: &str| -> Result<usize, String> {
+        let n = v.get(key).and_then(genos_json::Value::as_f64).ok_or_else(|| format!("head cage: no {key}"))?;
+        let k = format!("{n:.0}").parse::<usize>().map_err(|e| format!("head cage: {key}: {e}"))?;
+        Ok(k)
+    };
+    let ear = EarData {
+        mid: read_points(v, "ear_skin_mid")?,
+        fillet: read_points(v, "ear_skin_fillet")?,
+        attach: read_points(v, "ear_attach")?,
+        floor: read_points(v, "ear_floor")?,
+        centre: read_points::<1>(v, "ear_centre")?[0],
+        free: read_numbers(v, "ear_free")?,
+        rim_ring: index("ear_rim_ring")?,
+        slit: index("ear_slit")?,
+        rings,
+    };
+    if ear.rings.len() < 2 || ear.rim_ring >= ear.rings.len() || ear.slit >= 24 || !ear.slit.is_multiple_of(4) {
+        return Err("head cage: the ear's rings, rim ring or slit spoke are out of range".into());
+    }
+    Ok(ear)
+}
+
+fn point_list<const N: usize>(list: &[genos_json::Value], key: &str) -> Result<[V3; N], String> {
+    if list.len() != N {
+        return Err(format!("head cage: {key} has {} points, not {N}", list.len()));
+    }
+    let mut out = [[0.0; 3]; N];
+    for (slot, p) in out.iter_mut().zip(list) {
+        let n: Vec<f64> = p.as_array().map_or_default(|a| a.iter().filter_map(genos_json::Value::as_f64).collect());
+        let [x, y, z] = n[..] else { return Err(format!("head cage: a point in {key} is not [x, y, z]")) };
+        *slot = [x, y, z];
+    }
+    Ok(out)
+}
+
+fn read_points<const N: usize>(v: &genos_json::Value, key: &str) -> Result<[V3; N], String> {
+    let list = v.get(key).and_then(genos_json::Value::as_array).ok_or_else(|| format!("head cage: no {key}"))?;
+    point_list(list, key)
+}
+
+fn read_numbers<const N: usize>(v: &genos_json::Value, key: &str) -> Result<[f64; N], String> {
+    let n: Vec<f64> = v.get(key).and_then(genos_json::Value::as_array).map_or_default(|a| a.iter().filter_map(genos_json::Value::as_f64).collect());
+    n.try_into().map_err(|_| format!("head cage: {key} is not {N} numbers"))
+}
+
+fn cage_data() -> Result<CageData, String> {
+    let v = genos_json::parse(CAGE_JSON)?;
+    let rows = v.get("grid").and_then(genos_json::Value::as_array).ok_or("head cage: no grid")?;
+    if rows.len() != ROWS - 2 {
+        return Err(format!("head cage: grid has {} rows, not {}", rows.len(), ROWS - 2));
+    }
+    let mut grid = [[[0.0; 3]; COLS]; ROWS - 2];
+    for (r, row) in rows.iter().enumerate() {
+        grid[r] = point_list::<COLS>(row.as_array().ok_or("head cage: a grid row is not a list")?, "grid")?;
+    }
+    let ball = read_numbers::<4>(&v, "eyeball")?;
+    Ok(CageData {
+        neck: read_points(&v, "neck_r1")?,
+        grid,
+        eye: [read_points(&v, "eye_r1")?, read_points(&v, "eye_r2")?, read_points(&v, "eye_r3")?, read_points(&v, "eye_r4")?, read_points(&v, "eye_r5")?],
+        eye_cap: read_points::<1>(&v, "eye_cap")?[0],
+        ball: ([ball[0], ball[1], ball[2]], ball[3]),
+        mouth: [read_points(&v, "mouth_r1")?, read_points(&v, "mouth_r2")?, read_points(&v, "mouth_r3")?, read_points(&v, "mouth_r4")?],
+        mouth_m: read_points(&v, "mouth_m")?,
+        nose_rim: read_points(&v, "nose_rim")?,
+        nose_cav: read_points(&v, "nose_cav")?,
+        crown: read_points(&v, "crown")?,
+        ear: read_ear(&v)?,
+    })
+}
 
 /// Coarse half-head (`+X`) control grid coordinates `[x, y, z]` in metres.
-fn base_grid_positions() -> [[V3; COLS]; ROWS] {
+fn base_grid_positions(data: &CageData) -> [[V3; COLS]; ROWS] {
     let neck_pt = |c: usize, y: f64, radius: f64, cz: f64| -> V3 {
-        let theta = PI * crate::reference::count(c) / 6.0;
-        let x = if c == 0 || c == 6 {
+        let theta = PI * crate::reference::count(c) / crate::reference::count(COLS - 1);
+        let x = if c == 0 || c == COLS - 1 {
             0.0
         } else {
             radius * theta.sin()
         };
         [x, y, cz + radius * theta.cos()]
     };
-    let mid_neck: [(f64, f64, f64); COLS] = [
-        (0.018, 0.050, -0.014),
-        (0.018, 0.050, -0.014),
-        (0.018, 0.050, -0.014),
-        (0.019, 0.050, -0.014),
-        (0.020, 0.051, -0.015),
-        (0.022, 0.052, -0.016),
-        (0.024, 0.053, -0.017),
-    ];
     let mut grid = [[[0.0; 3]; COLS]; ROWS];
-    for c in 0..COLS {
-        grid[0][c] = neck_pt(c, 0.000, NECK_RADIUS, NECK_CENTER_Z);
-        let (y, rad, cz) = mid_neck[c];
-        grid[1][c] = neck_pt(c, y, rad, cz);
+    for (c, slot) in grid[0].iter_mut().enumerate() {
+        *slot = neck_pt(c, 0.000, NECK_RADIUS, NECK_CENTER_Z);
     }
-    grid[2..].copy_from_slice(&UPPER_HEAD_GRID);
+    grid[1] = data.neck;
+    grid[2..].copy_from_slice(&data.grid);
     grid
 }
 
 /// Build the clean quad head template.
 pub(super) fn build(closed: bool) -> Result<Mesh, String> {
+    let data = cage_data()?;
     let mut cage = QuadCage::new();
-    let pos = base_grid_positions();
+    let pos = base_grid_positions(&data);
 
     // Create base half-head grid vertices (skip interior centers of eye & mouth windows).
     let mut g = [[0u64; COLS]; ROWS];
@@ -198,10 +180,10 @@ pub(super) fn build(closed: bool) -> Result<Mesh, String> {
             if r == 0 {
                 cage.tag("neck_ring", id);
             }
-            if r >= 12 || (r >= 9 && c >= 4) || (r >= 6 && c >= 5) {
+            if r >= 12 || (r >= 9 && c >= 5) || (r >= 6 && c >= 6) {
                 cage.tag("scalp", id);
             }
-            if (r == 3 || r == 4) && c <= 3 {
+            if (r == 3 || r == 4) && c <= 4 {
                 cage.tag("jaw", id);
             }
             if (7..=10).contains(&r) && c <= 1 {
@@ -216,7 +198,7 @@ pub(super) fn build(closed: bool) -> Result<Mesh, String> {
             let in_eye = (1..3).contains(&c) && (9..11).contains(&r);
             let in_mouth = c < 2 && (5..7).contains(&r);
             let in_nostril = c == 0 && r == 7;
-            let in_ear = c == 4 && (6..8).contains(&r);
+            let in_ear = c == 5 && (6..8).contains(&r);
             if in_eye || in_mouth || in_nostril || in_ear {
                 continue;
             }
@@ -225,66 +207,72 @@ pub(super) fn build(closed: bool) -> Result<Mesh, String> {
     }
 
     // 1. Concentric eye socket & eyelid loops (+X is character's LEFT eye -> eye_l_rim).
-    add_eye_inset(&mut cage, &g);
+    add_eye_inset(&mut cage, &g, &data);
 
     // 2. Concentric mouth & lip loops (philtrum, Cupid's bow, parting line, mentolabial).
-    add_mouth_inset(&mut cage, &g);
+    add_mouth_inset(&mut cage, &g, &data);
 
     // 3. Nostril wing & underside cavity inset.
-    add_nostril_inset(&mut cage, &g);
+    add_nostril_inset(&mut cage, &g, &data);
 
-    // 4. Sculpted ear helix & concha bowl inset.
-    add_ear_inset(&mut cage, &g);
+    // 4. The ear: helix, antihelix, tragus, concha, standing off the skull.
+    add_ear(&mut cage, &g, &data.ear);
 
     // 5. Pure-quad crown cap (1x4 on +X -> 2x4 symmetric dome, smooth profile!).
-    let t2 = cage.vert([0.0, 0.239, 0.034]);
-    let t3 = cage.vert([0.0, 0.246, 0.006]);
-    let t4 = cage.vert([0.0, 0.245, -0.018]);
-    cage.tag_many("scalp", &[t2, t3, t4]);
+    let [t2, t3, t4, t5] = data.crown.map(|p| cage.vert(p));
+    cage.tag_many("scalp", &[t2, t3, t4, t5]);
     cage.quad(g[14][0], g[14][1], g[14][2], t2);
     cage.quad(t2, g[14][2], g[14][3], t3);
     cage.quad(t3, g[14][3], g[14][4], t4);
-    cage.quad(t4, g[14][4], g[14][5], g[14][6]);
+    cage.quad(t4, g[14][4], g[14][5], t5);
+    cage.quad(t5, g[14][5], g[14][6], g[14][7]);
 
     // 6. Optional pure-quad neck cap (closed = true), gently domed so dihedral < 85 deg.
     if closed {
-        let b2 = cage.vert([0.0, -0.010, NECK_CENTER_Z + 0.024]);
-        let b3 = cage.vert([0.0, -0.012, NECK_CENTER_Z]);
-        let b4 = cage.vert([0.0, -0.010, NECK_CENTER_Z - 0.024]);
+        let b2 = cage.vert([0.0, -0.010, NECK_CENTER_Z + 0.026]);
+        let b3 = cage.vert([0.0, -0.012, NECK_CENTER_Z + 0.009]);
+        let b4 = cage.vert([0.0, -0.012, NECK_CENTER_Z - 0.009]);
+        let b5 = cage.vert([0.0, -0.010, NECK_CENTER_Z - 0.026]);
         cage.quad(b2, g[0][2], g[0][1], g[0][0]);
         cage.quad(b3, g[0][3], g[0][2], b2);
         cage.quad(b4, g[0][4], g[0][3], b3);
-        cage.quad(g[0][6], g[0][5], g[0][4], b4);
+        cage.quad(b5, g[0][5], g[0][4], b4);
+        cage.quad(g[0][7], g[0][6], g[0][5], b5);
     }
 
-    // Subtle anatomical semi-sharp creases along nose bridge and jaw line.
+    // Subtle anatomical semi-sharp creases along the nose bridge.
     cage.crease(g[8][0], g[9][0], 0.22);
     cage.crease(g[9][0], g[10][0], 0.18);
-    cage.crease(g[3][0], g[3][1], 0.18);
-    cage.crease(g[3][1], g[3][2], 0.22);
-    cage.crease(g[3][2], g[3][3], 0.22);
+    // No jawline crease: a semi-sharp crease on the row under the jaw left a
+    // smear along the jaw side of every head built on the template.
 
     let crown_v = t3;
     let chin_v = g[3][0];
     let left_cheek_v = g[8][3];
 
     // Mirror +X half -> full symmetric head (`eye_l_rim` mirrors to `eye_r_rim`).
-    cage.mirror_x_symmetric(&[("eye_l_rim", "eye_r_rim")]);
+    cage.mirror_x_symmetric(&[("eye_l_rim", "eye_r_rim"), ("eye_l_margin", "eye_r_margin"), ("eye_l_tuck", "eye_r_tuck"), ("nostril_l", "nostril_r"), ("ear_l", "ear_r"), ("ear_root_l", "ear_root_r"), ("ear_rim_l", "ear_rim_r"), ("ear_slit_l", "ear_slit_r"), ("ear_skin_l", "ear_skin_r")]);
 
     let mut mesh = cage.finalize_subdiv("head")?;
     ensure_outward_winding(&mut mesh);
 
-    refine_head_geometry(&mut mesh, closed);
+    refine_head_geometry(&mut mesh, closed, data.ball);
     sync_groups_from_parts(&mut mesh);
 
     // Single-island LSCM UV unwrap with seam ONLY down the back of the scalp (never on face!).
     unwrap_head_single_island(&mut mesh, closed, crown_v, chin_v, left_cheek_v)?;
 
+    add_eyeballs(&mut mesh, data.ball)?;
+
     Ok(mesh)
 }
 
-/// 4 concentric 8-vertex rings + 4-quad spherical cornea dome inside the eye window.
-fn add_eye_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
+/// The eye: five 8-vertex rings inside the eye window, from the orbit in: the
+/// upper lid crease (and the lower lid's cheek edge), the lid fold over the
+/// eyeball, the lid's front edge, the lid margin (the opening), and a tuck
+/// that turns back into the socket behind the eyeball, closed by four quads
+/// round a centre point. The eyeball is a separate sphere (`eyeball`).
+fn add_eye_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS], data: &CageData) {
     let outer: [u64; 8] = [
         g[9][1],  // 0: bottom-inner (tear trough)
         g[9][2],  // 1: bottom-mid (lower orbit)
@@ -295,98 +283,107 @@ fn add_eye_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
         g[11][1], // 6: top-inner (inner brow)
         g[10][1], // 7: inner-mid (medial wall)
     ];
-    // Ring 1: orbital hollow & upper lid crease (supratarsal fold)
-    let r1_pos: [V3; 8] = [
-        [0.017, 0.123, 0.091],
-        [0.032, 0.122, 0.091],
-        [0.047, 0.124, 0.081],
-        [0.051, 0.132, 0.076],
-        [0.047, 0.143, 0.084],
-        [0.031, 0.144, 0.093],
-        [0.017, 0.141, 0.092],
-        [0.014, 0.131, 0.090],
-    ];
-    // Ring 2: crisp almond eyelid margin (`eye_l_rim`)
-    let r2_pos: [V3; 8] = [
-        [0.023, 0.127, 0.092],
-        [0.032, 0.125, 0.094],
-        [0.041, 0.127, 0.088],
-        [0.047, 0.132, 0.082],
-        [0.040, 0.137, 0.091],
-        [0.031, 0.139, 0.096],
-        [0.023, 0.137, 0.094],
-        [0.017, 0.130, 0.090],
-    ];
-    // Ring 3: inner eyelid waterline (thickness step wrapping smoothly to eyeball)
-    let r3_pos: [V3; 8] = [
-        [0.024, 0.128, 0.091],
-        [0.032, 0.127, 0.092],
-        [0.040, 0.128, 0.088],
-        [0.044, 0.132, 0.083],
-        [0.039, 0.136, 0.090],
-        [0.031, 0.137, 0.093],
-        [0.024, 0.136, 0.091],
-        [0.019, 0.130, 0.089],
-    ];
-    // Ring 4: eyeball sclera/iris perimeter seated neatly on eyeball sphere (R=0.012)
-    let eye_c: V3 = [0.032, 0.132, 0.082];
-    let eye_r = 0.012;
-    let project_ball = |p: V3| -> V3 {
-        let d = sub(p, eye_c);
-        add(eye_c, scale(unit(d).unwrap_or([0.0, 0.0, 1.0]), eye_r))
-    };
-    let r4_pos: [V3; 8] = [
-        project_ball([0.026, 0.129, 0.092]),
-        project_ball([0.032, 0.128, 0.093]),
-        project_ball([0.038, 0.129, 0.091]),
-        project_ball([0.041, 0.132, 0.089]),
-        project_ball([0.038, 0.135, 0.091]),
-        project_ball([0.032, 0.136, 0.093]),
-        project_ball([0.026, 0.135, 0.092]),
-        project_ball([0.023, 0.131, 0.090]),
-    ];
-
-    let mk = |cage: &mut QuadCage, pts: &[V3; 8]| -> [u64; 8] {
-        let mut out = [0u64; 8];
-        for i in 0..8 {
-            out[i] = cage.vert(pts[i]);
-        }
-        out
-    };
-    let r1 = mk(cage, &r1_pos);
-    let r2 = mk(cage, &r2_pos);
-    let r3 = mk(cage, &r3_pos);
-    let r4 = mk(cage, &r4_pos);
-    let pupil = cage.vert(project_ball([0.032, 0.132, 0.095]));
-
-    cage.tag_many("eye_l_rim", &r1);
-    cage.tag_many("eye_l_rim", &r2);
-    cage.tag_many("eye_l_rim", &r3);
-
-    cage.crease_loop(&r2, true, 0.50);
-    cage.crease_loop(&r3, true, 0.30);
-    cage.crease(r1[4], r1[5], 0.28);
-    cage.crease(r1[5], r1[6], 0.28);
-
+    let rings: Vec<[u64; 8]> = data.eye.iter().map(|ring| ring.map(|p| cage.vert(p))).collect();
+    let cap = cage.vert(data.eye_cap);
+    for ring in &rings {
+        cage.tag_many("eye_l_rim", ring);
+    }
+    // the lid margin: the opening the eyeball shows through
+    cage.tag_many("eye_l_margin", &rings[3]);
+    // the lids, the tuck behind the eyeball and its cap: a UV island of its
+    // own, cut along the crease ring (the upper lid crease); in the head's
+    // island the socket stretched its faces up to 130 times
+    cage.tag_many("eye_l_tuck", &rings[0]);
+    cage.tag("eye_l_rim", cap);
+    // the upper lid crease, the lid's front edge and the margin
+    for k in [4usize, 5, 6] {
+        cage.crease(rings[0][k], rings[0][(k + 1) % 8], 0.35);
+    }
+    cage.crease_loop(&rings[2], true, 0.35);
+    cage.crease_loop(&rings[3], true, 0.6);
     let bridge = |cage: &mut QuadCage, a: &[u64; 8], b: &[u64; 8]| {
         for i in 0..8 {
             let j = (i + 1) % 8;
             cage.quad(a[i], a[j], b[j], b[i]);
         }
     };
-    bridge(cage, &outer, &r1);
-    bridge(cage, &r1, &r2);
-    bridge(cage, &r2, &r3);
-    bridge(cage, &r3, &r4);
+    bridge(cage, &outer, &rings[0]);
+    for pair in rings.windows(2) {
+        bridge(cage, &pair[0], &pair[1]);
+    }
+    let last = rings[4];
+    for i in 0..4 {
+        cage.quad(last[2 * i], last[2 * i + 1], last[(2 * i + 2) % 8], cap);
+    }
+}
 
-    cage.quad(r4[0], r4[1], r4[2], pupil);
-    cage.quad(r4[2], r4[3], r4[4], pupil);
-    cage.quad(r4[4], r4[5], r4[6], pupil);
-    cage.quad(r4[6], r4[7], r4[0], pupil);
+/// The eyeballs: spheres in the sockets, behind the lids, each its own part and UV island.
+fn add_eyeballs(mesh: &mut Mesh, ball: (V3, f64)) -> Result<(), String> {
+    for (part, sign) in [("eyeball_l", 1.0), ("eyeball_r", -1.0)] {
+        let (c, r) = ball;
+        let sphere = eyeball([sign * c[0], c[1], c[2]], r, 8);
+        let added = mesh.append(&sphere);
+        mesh.add_part(part, Some("head"), &added.added_vertices, &[])?;
+    }
+    sync_groups_from_parts(mesh);
+    Ok(())
+}
+
+/// A quad sphere (a cube's six faces, `n` by `n` quads each, pushed onto the
+/// sphere), with each cube face its own square in the UV atlas.
+fn eyeball(centre: V3, radius: f64, cells: u32) -> Mesh {
+    let mut mesh = Mesh::new();
+    // (normal, u, v) with u x v = normal, so every face winds outward
+    let faces: [(V3, V3, V3); 6] = [
+        ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+        ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+        ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+        ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ([0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+    ];
+    let steps = f64::from(cells);
+    let mut ids: Vec<([i32; 3], u64)> = Vec::new();
+    let mut vert = |mesh: &mut Mesh, p: V3| -> u64 {
+        // a cube-edge point shared by two faces is one vertex
+        let key = p.map(|c| crate::retopo::geom::iround(c * 1.0e5));
+        if let Some((_, id)) = ids.iter().find(|(k, _)| *k == key) {
+            return *id;
+        }
+        let dir = unit(p).unwrap_or([0.0, 0.0, 1.0]);
+        // the cornea: a clear dome over the iris, about 1 mm proud of the
+        // sphere at its centre and meeting it at the limbus (35 degrees off the axis)
+        let rim = 35.0_f64.to_radians().cos();
+        let dome = ((dir[2] - rim) / (1.0 - rim)).max(0.0);
+        let id = mesh.add_vertex(add(centre, scale(dir, radius + 0.001 * dome.sqrt() * dome)));
+        ids.push((key, id));
+        id
+    };
+    for (f, (nrm, axis_u, axis_v)) in faces.iter().enumerate() {
+        let tile = crate::reference::count(f);
+        let (col, row) = (tile % 3.0, (tile / 3.0).floor());
+        for i in 0..cells {
+            for j in 0..cells {
+                let mut vs = Vec::new();
+                let mut uvs = std::collections::BTreeMap::new();
+                for (ci, cj) in [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)] {
+                    let (fs, ft) = (f64::from(ci) / steps, f64::from(cj) / steps);
+                    // equal angles across each cube face, so the quads are near square on the sphere
+                    let (ta, tb) = (((2.0 * fs - 1.0) * std::f64::consts::FRAC_PI_4).tan(), ((2.0 * ft - 1.0) * std::f64::consts::FRAC_PI_4).tan());
+                    let id = vert(&mut mesh, add(*nrm, add(scale(*axis_u, ta), scale(*axis_v, tb))));
+                    vs.push(id);
+                    uvs.insert(id, [(col + 0.95 - 0.9 * fs) / 3.0, (row + 0.05 + 0.9 * ft) / 3.0]);
+                }
+                let face = mesh.push_face(vs);
+                mesh.model.uvs.insert(face, uvs);
+            }
+        }
+    }
+    mesh
 }
 
 /// 4 concentric U-chains (+X half -> closed 12-vert rings on mirror) + smooth 4-quad mouth slit.
-fn add_mouth_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
+fn add_mouth_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS], data: &CageData) {
     let outer: [u64; 7] = [
         g[5][0], // 0: mentolabial center (X=0)
         g[5][1], // 1: lower lip side
@@ -396,46 +393,7 @@ fn add_mouth_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
         g[7][1], // 5: upper lip wing
         g[7][0], // 6: subnasale / philtrum top (X=0)
     ];
-    // Ring 1: perioral / philtrum & mentolabial contour
-    let r1_pos: [V3; 7] = [
-        [0.000, 0.056, 0.095],
-        [0.015, 0.058, 0.092],
-        [0.030, 0.064, 0.082],
-        [0.034, 0.072, 0.080],
-        [0.030, 0.082, 0.083],
-        [0.014, 0.087, 0.096],
-        [0.000, 0.088, 0.098],
-    ];
-    // Ring 2: vermilion border (Cupid's bow peak at idx 5, subtle tubercle dip at idx 6)
-    let r2_pos: [V3; 7] = [
-        [0.000, 0.061, 0.099],
-        [0.012, 0.063, 0.096],
-        [0.022, 0.068, 0.088],
-        [0.027, 0.072, 0.084],
-        [0.021, 0.077, 0.090],
-        [0.009, 0.081, 0.101],
-        [0.000, 0.079, 0.101],
-    ];
-    // Ring 3: fuller upper & lower lip roll
-    let r3_pos: [V3; 7] = [
-        [0.000, 0.065, 0.1025],
-        [0.011, 0.066, 0.0995],
-        [0.020, 0.070, 0.090],
-        [0.026, 0.072, 0.084],
-        [0.019, 0.076, 0.093],
-        [0.009, 0.0785, 0.1045],
-        [0.000, 0.0775, 0.1045],
-    ];
-    // Ring 4: crisp lip parting crease (smooth dihedral < 85 deg -> 0 folds!)
-    let r4_pos: [V3; 7] = [
-        [0.000, 0.070, 0.099],
-        [0.010, 0.070, 0.096],
-        [0.018, 0.071, 0.089],
-        [0.024, 0.072, 0.084],
-        [0.018, 0.073, 0.089],
-        [0.010, 0.074, 0.097],
-        [0.000, 0.074, 0.099],
-    ];
+    let [r1_pos, r2_pos, r3_pos, r4_pos] = data.mouth;
 
     let mk = |cage: &mut QuadCage, pts: &[V3; 7]| -> [u64; 7] {
         let mut out = [0u64; 7];
@@ -449,8 +407,7 @@ fn add_mouth_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
     let r3 = mk(cage, &r3_pos);
     let r4 = mk(cage, &r4_pos);
     // Gentle recessed mouth parting center (clean shadow line without folding >100 deg).
-    let m0 = cage.vert([0.000, 0.072, 0.097]);
-    let m1 = cage.vert([0.012, 0.072, 0.094]);
+    let [m0, m1] = data.mouth_m.map(|p| cage.vert(p));
 
     cage.tag_many("lips", &r2);
     cage.tag_many("lips", &r3);
@@ -459,6 +416,11 @@ fn add_mouth_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
 
     cage.crease_loop(&r4, false, 0.40);
     cage.crease_loop(&r2, false, 0.25);
+    // the philtral column: a soft ridge from the cupid's bow peak up to the nose
+    cage.crease(r1[5], r2[5], 0.6);
+    // and the philtral groove between the columns, down the midline
+    cage.crease(outer[6], r1[6], 0.5);
+    cage.crease(r1[6], r2[6], 0.5);
 
     let bridge = |cage: &mut QuadCage, a: &[u64; 7], b: &[u64; 7]| {
         for i in 0..6 {
@@ -477,22 +439,11 @@ fn add_mouth_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
 }
 
 /// Nostril ala wing and gently recessed underside nostril dimple (0 folds!).
-fn add_nostril_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
+fn add_nostril_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS], data: &CageData) {
     let outer = [g[7][0], g[7][1], g[8][1], g[8][0]];
-    // Ring 1: subtle sculpted alar wing & columella base
-    let rim = [
-        cage.vert([0.004, 0.095, 0.104]), // inner-bottom (columella)
-        cage.vert([0.016, 0.097, 0.102]), // outer-bottom (alar base)
-        cage.vert([0.015, 0.103, 0.108]), // outer-top (alar arch)
-        cage.vert([0.004, 0.103, 0.115]), // inner-top (tip underside)
-    ];
-    // Gently recessed nostril underside (smooth slope -> crisp AO without >100 deg fold)
-    let cav = [
-        cage.vert([0.006, 0.097, 0.105]),
-        cage.vert([0.012, 0.098, 0.103]),
-        cage.vert([0.011, 0.101, 0.106]),
-        cage.vert([0.006, 0.100, 0.110]),
-    ];
+    let rim = data.nose_rim.map(|p| cage.vert(p));
+    let cav = data.nose_cav.map(|p| cage.vert(p));
+    cage.tag_many("nostril_l", &cav);
     cage.tag_many("nose", &rim);
     cage.tag_many("nose", &cav);
     cage.crease_loop(&rim, true, 0.30);
@@ -504,83 +455,122 @@ fn add_nostril_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
     cage.quad(cav[0], cav[1], cav[2], cav[3]);
 }
 
-/// Clean sculpted anatomical ear helix & concha bowl on the side of the head.
-fn add_ear_inset(cage: &mut QuadCage, g: &[[u64; COLS]; ROWS]) {
-    let outer: [u64; 6] = [
-        g[6][4], // 0: earlobe front
-        g[6][5], // 1: earlobe back
-        g[7][5], // 2: mid-back helix
-        g[8][5], // 3: upper-back helix
-        g[8][4], // 4: upper-front root
-        g[7][4], // 5: tragus front
+/// The ear: a pinna that stands off the side of the head, built on the head
+/// grid's 6-vertex ear hole (character's left, +X; the mirror makes the right).
+///
+/// From the hole outward: two skin rings (12 vertices) and the ear's
+/// attachment (12), then the ear's own loops (24 vertices, one per spoke from
+/// the cavum to the outline): the back of the concha wall, the back of the
+/// scapha and the back of the helix; the helix edge, crest and inner lip; the
+/// scapha, antihelix and fossa loops; the concha rim and wall; then the
+/// concha floor (12) round a centre. The outer loops follow the helix, the
+/// middle ones the antihelix, the inner ones the concha (real ear topology,
+/// not rings round a funnel). The 12-to-24 steps are pentagons; the
+/// subdivision makes them quads.
+fn add_ear(cage: &mut QuadCage, grid: &[[u64; COLS]; ROWS], ear: &EarData) {
+    let root: [u64; 6] = [
+        grid[6][5], // 0: lobe front
+        grid[6][6], // 1: lobe back
+        grid[7][6], // 2: mid back
+        grid[8][6], // 3: upper back
+        grid[8][5], // 4: upper front
+        grid[7][5], // 5: tragus front
     ];
-    let r1_pos: [V3; 6] = [
-        [0.075, 0.102, -0.008],
-        [0.078, 0.104, -0.024],
-        [0.082, 0.121, -0.032],
-        [0.081, 0.139, -0.026],
-        [0.077, 0.141, -0.009],
-        [0.076, 0.121, -0.005],
-    ];
-    let r2_pos: [V3; 6] = [
-        [0.078, 0.103, -0.012],
-        [0.082, 0.106, -0.022],
-        [0.085, 0.122, -0.029],
-        [0.084, 0.137, -0.024],
-        [0.080, 0.138, -0.013],
-        [0.078, 0.121, -0.009],
-    ];
-    let r3_pos: [V3; 6] = [
-        [0.076, 0.108, -0.014],
-        [0.078, 0.110, -0.020],
-        [0.079, 0.122, -0.024],
-        [0.079, 0.132, -0.021],
-        [0.078, 0.132, -0.015],
-        [0.076, 0.121, -0.012],
-    ];
-    let mk = |cage: &mut QuadCage, pts: &[V3; 6]| -> [u64; 6] {
-        let mut out = [0u64; 6];
-        for i in 0..6 {
-            out[i] = cage.vert(pts[i]);
+    let attach = ear.attach.map(|p| cage.vert(p));
+    let mid = ear.mid.map(|p| cage.vert(p));
+    cage.tag_many("ear_root_l", &mid);
+    let fillet = ear.fillet.map(|p| cage.vert(p));
+    let rings: Vec<[u64; 24]> = ear.rings.iter().map(|r| r.map(|p| cage.vert(p))).collect();
+    let floor = ear.floor.map(|p| cage.vert(p));
+    let centre = cage.vert(ear.centre);
+    // a UV cut along the free helix edge opens the ear like a book, and a slit
+    // from the rim at the back down into the concha floor lets the cup flatten
+    let rim = &rings[ear.rim_ring];
+    let free_rim: Vec<u64> = (0..24).filter(|&k| ear.free[k] > 0.5).map(|k| rim[k]).collect();
+    cage.tag_many("ear_rim_l", &free_rim);
+    let mut slit: Vec<u64> = rings[ear.rim_ring..].iter().map(|r| r[ear.slit]).collect();
+    slit.extend([floor[ear.slit / 2], centre]);
+    cage.tag_many("ear_slit_l", &slit);
+    // the ear part: the free ear and its rim; on the attached front the loops
+    // behind the rim lie on the cheek and stay skin. The first three front loops
+    // there are in the ear but also in `ear_skin_l`, which the head's smoothing
+    // does not lock, so the cheek runs into the tragus and the crus (locked,
+    // they left a ring round the ear's front root)
+    let rim_ring = ear.rim_ring;
+    let mut all: Vec<u64> = (0..12).filter(|&i| ear.free[2 * i] > 0.0).map(|i| attach[i]).collect();
+    let mut blend: Vec<u64> = Vec::new();
+    for (j, ring) in rings.iter().enumerate() {
+        all.extend((0..24).filter(|&k| j >= rim_ring || ear.free[k] > 0.0).map(|k| ring[k]));
+        if (rim_ring..rim_ring + 6).contains(&j) {
+            blend.extend((0..24).filter(|&k| ear.free[k] <= 0.0).map(|k| ring[k]));
         }
-        out
-    };
-    let r1 = mk(cage, &r1_pos);
-    let r2 = mk(cage, &r2_pos);
-    let r3 = mk(cage, &r3_pos);
-    cage.crease_loop(&r2, true, 0.28);
-
+    }
+    cage.tag_many("ear_skin_l", &blend);
+    all.extend(floor);
+    all.push(centre);
+    cage.tag_many("ear_l", &all);
+    // skin: the hole to the first ring (pentagons), ring to ring
     for i in 0..6 {
         let j = (i + 1) % 6;
-        cage.quad(outer[i], outer[j], r1[j], r1[i]);
-        cage.quad(r1[i], r1[j], r2[j], r2[i]);
-        cage.quad(r2[i], r2[j], r3[j], r3[i]);
+        cage.mesh.push_face(vec![root[i], root[j], mid[(2 * j) % 12], mid[2 * i + 1], mid[2 * i]]);
     }
-    cage.quad(r3[0], r3[1], r3[2], r3[5]);
-    cage.quad(r3[5], r3[2], r3[3], r3[4]);
+    for (prev, next) in [(&mid, &fillet), (&fillet, &attach)] {
+        for k in 0..12 {
+            let l = (k + 1) % 12;
+            cage.quad(prev[k], prev[l], next[l], next[k]);
+        }
+    }
+    // the attachment (12) to the first ear loop (24), loop to loop, the last
+    // loop to the floor (12), the floor to its centre
+    for i in 0..12 {
+        let j = (i + 1) % 12;
+        cage.mesh.push_face(vec![attach[i], attach[j], rings[0][(2 * j) % 24], rings[0][2 * i + 1], rings[0][2 * i]]);
+    }
+    for pair in rings.windows(2) {
+        for k in 0..24 {
+            let l = (k + 1) % 24;
+            cage.quad(pair[0][k], pair[0][l], pair[1][l], pair[1][k]);
+        }
+    }
+    let last = &rings[rings.len() - 1];
+    for i in 0..12 {
+        let j = (i + 1) % 12;
+        cage.mesh.push_face(vec![last[2 * i], last[2 * i + 1], last[(2 * i + 2) % 24], floor[j], floor[i]]);
+    }
+    for i in 0..6 {
+        cage.quad(floor[2 * i], floor[2 * i + 1], floor[(2 * i + 2) % 12], centre);
+    }
 }
 
 /// Post-subdivision cleanup: exact circular 24-vert neck ring at Y = 0, exact
 /// bilateral X-symmetry, and gentle Taubin smoothing on broad skin areas only.
-fn refine_head_geometry(mesh: &mut Mesh, closed: bool) {
+fn refine_head_geometry(mesh: &mut Mesh, closed: bool, ball: (V3, f64)) {
     let mut locked = BTreeSet::new();
-    for part_name in ["eye_l_rim", "eye_r_rim", "lips", "nose", "neck_ring"] {
+    for part_name in ["eye_l_rim", "eye_r_rim", "lips", "nose", "nostril_l", "nostril_r", "neck_ring", "ear_l", "ear_r"] {
         if let Some(part) = mesh.parts.get(part_name) {
             locked.extend(part.vertices.iter().copied());
         }
     }
     for (&id, &p) in &mesh.model.vertices {
-        if p[0].abs() < 1e-6 || p[0].abs() > 0.077 || (closed && p[1].abs() < 1e-4) {
+        // The ear is locked by its parts (above). A box lock round it also took
+        // skin, and the smoothed skin next to the box left a ridge (the face
+        // smear, then a line forward from the top of the new ear).
+        if p[0].abs() < 1e-6 || p[1] < 0.015 || (closed && p[1].abs() < 1e-4) {
             locked.insert(id);
         }
-        if (p[0].abs() - 0.032).abs() < 0.013
-            && (p[1] - 0.132).abs() < 0.011
-            && p[2] > 0.078
-        {
+        let (c, r) = ball;
+        if (p[0].abs() - c[0]).abs() < r + 0.001 && (p[1] - c[1]).abs() < r && p[2] > c[2] {
             locked.insert(id);
         }
     }
-    taubin_smooth_unlocked(mesh, &locked, 2, 0.25, -0.26);
+    for part_name in ["ear_skin_l", "ear_skin_r"] {
+        if let Some(part) = mesh.parts.get(part_name) {
+            for v in &part.vertices {
+                locked.remove(v);
+            }
+        }
+    }
+    taubin_smooth_unlocked(mesh, &locked, 30, 0.25, -0.26);
 
     if let Some(neck) = mesh.parts.get("neck_ring").cloned() {
         for v in neck.vertices {
@@ -629,6 +619,22 @@ fn unwrap_head_single_island(
             }
         }
     }
+    // Each ear is its own UV island, cut round its root in the skin, and cut
+    // along its free helix rim: in the head island the standing ear stretched
+    // its faces up to 68 times.
+    for root_part in ["ear_root_l", "ear_root_r", "ear_rim_l", "ear_rim_r", "ear_slit_l", "ear_slit_r", "eye_l_tuck", "eye_r_tuck"] {
+        // the part holds the ring's vertices after the subdivision (the cage
+        // ring and its edge points): its edges are the ring
+        let Some(ring) = mesh.parts.get(root_part).map(|p| p.vertices.clone()) else { continue };
+        for corners in mesh.model.faces.values() {
+            for i in 0..corners.len() {
+                let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+                if ring.contains(&a) && ring.contains(&b) {
+                    seam_edges.push([a.min(b), a.max(b)]);
+                }
+            }
+        }
+    }
     seam_edges.sort_unstable();
     seam_edges.dedup();
     mesh.mark_seams(&seam_edges, true)?;
@@ -648,3 +654,4 @@ fn unwrap_head_single_island(
     orient_single_island_uv(mesh, crown_v, chin_v, left_cheek_v, right_cheek_v, 0.03);
     Ok(())
 }
+

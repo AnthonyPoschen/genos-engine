@@ -89,6 +89,20 @@ impl Mesh {
     /// # Errors
     /// A face does not exist.
     pub fn islands(&self, faces: &[u64]) -> Result<Vec<Vec<u64>>, String> {
+        self.seam_cut_groups(faces, true)
+    }
+
+    /// The connected pieces of `faces` (empty means every face): groups of
+    /// faces that meet across any edge, seam or not. A UV seam does not cut
+    /// a shell here, so a skin with UV islands is still one piece.
+    ///
+    /// # Errors
+    /// A face does not exist.
+    pub fn connected_pieces(&self, faces: &[u64]) -> Result<Vec<Vec<u64>>, String> {
+        self.seam_cut_groups(faces, false)
+    }
+
+    fn seam_cut_groups(&self, faces: &[u64], cut_at_seams: bool) -> Result<Vec<Vec<u64>>, String> {
         let ids: Vec<u64> = if faces.is_empty() { self.model.faces.keys().copied().collect() } else { faces.to_vec() };
         let mut parent: BTreeMap<u64, u64> = BTreeMap::new();
         for &id in &ids {
@@ -103,7 +117,7 @@ impl Mesh {
             }
         }
         for (e, sharing) in &across {
-            if self.seams.contains(e) {
+            if cut_at_seams && self.seams.contains(e) {
                 continue;
             }
             for &other in &sharing[1..] {

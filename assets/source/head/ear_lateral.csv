@@ -1,0 +1,99 @@
+# The ear's side-view outline and its landmarks, traced by hand on a 100 px grid over
+# references/ear_lateral_right_ccbysa.jpg (a right ear seen from the right; the face is
+# to the right, +x). Columns: kind, name, x, y in photo pixels (x right, y down).
+# kind "outline": the ear's silhouette, in order round the ear from the top, over the back,
+# under the lobe and up the attached front edge. kind "mark": an anatomical landmark
+# (Gray's fig. 904 names). The checks use these only after a scale to the ear's length,
+# so the photo's scale and the ear's lean do not matter.
+kind,name,x,y
+outline,,850,280
+outline,,740,295
+outline,,640,330
+outline,,540,400
+outline,,460,480
+outline,,390,600
+outline,,330,780
+outline,,290,1000
+outline,,285,1200
+outline,,310,1400
+outline,,365,1600
+outline,,450,1790
+outline,,560,1960
+outline,,680,2100
+outline,,800,2230
+outline,,920,2330
+outline,,1040,2400
+outline,,1150,2420
+outline,,1250,2380
+outline,,1320,2280
+outline,,1360,2150
+outline,,1360,2000
+outline,,1330,1880
+outline,,1280,1760
+outline,,1300,1650
+outline,,1330,1500
+outline,,1330,1350
+outline,,1300,1200
+outline,,1260,1050
+outline,,1250,900
+outline,,1230,750
+outline,,1190,560
+outline,,1130,390
+outline,,1050,320
+outline,,950,290
+mark,scapha,480,1200
+mark,antihelix,630,1300
+mark,antihelix_low,750,1650
+mark,fork,600,750
+mark,superior_crus,720,520
+mark,inferior_crus,850,760
+mark,fossa,960,580
+mark,cymba,950,920
+mark,helix_crus,1000,1050
+mark,cavum,1100,1350
+mark,tragus,1280,1450
+mark,antitragus,950,1750
+mark,intertragic_notch,1150,1780
+mark,lobe,1100,2150
+mark,incisura_anterior,1240,1230
+# kind "concha": the rim of the concha bowl (cymba and cavum), round from the top front.
+# kind "line": the crest of a ridge, in order: the antihelix from the antitragus up to the
+# fork and on as the superior crus; the inferior crus from the fork forward; the helix
+# crus from the helix root back into the concha.
+concha,,1143,779
+concha,,1004,814
+concha,,866,831
+concha,,745,883
+concha,,675,1004
+concha,,641,1143
+concha,,658,1281
+concha,,693,1420
+concha,,745,1558
+concha,,831,1662
+concha,,952,1697
+concha,,1143,1732
+concha,,1260,1640
+concha,,1290,1480
+concha,,1280,1340
+concha,,1240,1210
+concha,,1215,1040
+concha,,1177,900
+line,antihelix,952,1749
+line,antihelix,745,1652
+line,antihelix,641,1454
+line,antihelix,610,1299
+line,antihelix,590,1108
+line,antihelix,585,935
+line,antihelix,596,751
+line,antihelix,641,623
+line,antihelix,690,560
+line,antihelix,725,515
+line,inferior_crus,596,751
+line,inferior_crus,700,775
+line,inferior_crus,850,770
+line,inferior_crus,1000,785
+line,inferior_crus,1120,800
+line,helix_crus,1215,940
+line,helix_crus,1140,990
+line,helix_crus,1040,1020
+line,helix_crus,930,1050

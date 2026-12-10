@@ -34,5 +34,6 @@ Surface detail belongs to one subject at one age. A person's wrinkles, bags and 
 
 - `reference_set` with `name`, `view` (`front` or `side`), `path`, `crop: [x, y, w, h]`, `tolerance` (try 60 on chroma green, 14 to 24 on a plain backdrop), `open` (pixels of guide line to drop), `source` and `licence`. The reply gives the cut figure's width, height and filled pixels.
 - Check `height` against what you expect. Views cut from one sheet should be within a few pixels of each other.
+- Check `filled` against `width × height`. A standing figure fills about 20 to 35 % of a tight crop. On old engraved plates (Richer, Gray) the paper texture is as dark as the shading, and the cut filled 67 % of the crop at `tolerance` 20 and the outline held the backdrop: `reference_score` then gave an IoU of 0.53 on a body inside every landmark range. Do not gate on that IoU. Measure widths and depths at landmark heights instead (see `humanoid/MESH.md`), or make a clean mask image first.
 - `reference_check` lists views from one sheet whose heights disagree, and a neck landmark that disagrees across views. Fix the crop or regenerate before you score.
 - Score the bare primitive once and look at the overlap PNG. Holes or a straight cut edge in the grey mean the reference is wrong, not the mesh.
