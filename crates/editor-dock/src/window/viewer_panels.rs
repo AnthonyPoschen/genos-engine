@@ -106,8 +106,26 @@ fn weapon_rows(s: &Value, rows: &mut Vec<DrawerRow>) {
     if let Some(outcome) = s.get("outcome").and_then(Value::as_str) {
         rows.push(row(format!("last: {outcome}"), false, None));
     }
-    for (action, label) in [("fire", "Fire"), ("empty", "Empty"), ("mag_out", "Mag out"), ("mag_in", "Mag in"), ("rack", "Rack"), ("bolt_catch", "Bolt catch"), ("selector", "Selector"), ("reset", "Reset")] {
-        rows.push(row(format!("  > {label}"), false, Some(RowAction::Weapon(action.to_owned()))));
+    if let Some(hand) = s.get("hand").filter(|h| !h.is_null()) {
+        let kind = hand.get("kind").and_then(Value::as_str).unwrap_or("-");
+        let clip = hand.get("clip").and_then(Value::as_str).unwrap_or("-");
+        rows.push(row(format!("hand {kind} ({clip}) {:.2} s", hand.get("time").and_then(Value::as_f64).unwrap_or(0.0)), false, None));
+    }
+    // A held weapon (on a character) lists its own actions: the hands play reload, rack and release.
+    let listed: Vec<String> = s.get("actions").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    let defaults = ["fire", "empty", "mag_out", "mag_in", "rack", "bolt_catch", "selector", "reset"];
+    let actions: Vec<String> = if listed.is_empty() { defaults.iter().map(|a| (*a).to_owned()).collect() } else { listed };
+    for action in actions {
+        let label = match action.as_str() {
+            "mag_out" => "Mag out".to_owned(),
+            "mag_in" => "Mag in".to_owned(),
+            "bolt_catch" => "Bolt catch".to_owned(),
+            other => {
+                let mut c = other.chars();
+                c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+            }
+        };
+        rows.push(row(format!("  > {label}"), false, Some(RowAction::Weapon(action))));
     }
     rows.push(row("Parts".into(), false, None));
     let bits = |v: f64| u32::from_ne_bytes(super::px(v).unwrap_or(0.0).to_ne_bytes());
@@ -388,18 +406,25 @@ impl Editor {
         let source = self.mesh_source.ok_or("this program has no mesh documents")?;
         let doc = self.viewer.as_ref().ok_or("the viewer is not open")?.doc.clone();
         let state = (source.weapon)(&doc, args)?;
-        self.weapon_playing()?;
+        // A held weapon plays on the character's animator, a weapon document on its weapon clip.
+        let clip = state.get("clip").and_then(Value::as_str).unwrap_or(WEAPON_CLIP).to_owned();
+        self.weapon_playing_clip(&clip)?;
         Ok(state)
     }
 
     /// Play the weapon clip unless it is already playing.
     fn weapon_playing(&mut self) -> Result<(), String> {
+        self.weapon_playing_clip(WEAPON_CLIP)
+    }
+
+    /// Play `clip` (the weapon clip, or a character's animator) unless it is already playing.
+    fn weapon_playing_clip(&mut self, clip: &str) -> Result<(), String> {
         let viewer = self.viewer.as_ref().ok_or("the viewer is not open")?;
-        if viewer.clip.as_deref() == Some(WEAPON_CLIP) && viewer.playing {
+        if viewer.clip.as_deref() == Some(clip) && viewer.playing {
             return Ok(());
         }
-        let time = if viewer.clip.as_deref() == Some(WEAPON_CLIP) { viewer.time } else { 0.0 };
-        self.pose_by(Some(WEAPON_CLIP), time, true)
+        let time = if viewer.clip.as_deref() == Some(clip) { viewer.time } else { 0.0 };
+        self.pose_by(Some(clip), time, true)
     }
 
     /// Show `part` in slot `slot` in the picture.

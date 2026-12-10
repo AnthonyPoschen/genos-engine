@@ -283,7 +283,11 @@ fn outcome_name(o: Outcome) -> String {
 /// No mechanism drives `name`, or the action, part or detent is unknown.
 pub fn command(name: &str, args: &Value) -> Result<Value, String> {
     let mut all = views();
-    let view = all.get_mut(name).ok_or_else(|| format!("{name} has no weapon mechanism (no assets/weapons/*.weapon names its key)"))?;
+    let Some(view) = all.get_mut(name) else {
+        drop(all);
+        // A character: the weapon it holds.
+        return crate::held_weapon::command(name, args);
+    };
     let tick = view.mech.tick_at(view.now);
     let cycle = view.mech.ticks(view.mech.cycle.seconds) + 1;
     let mut outcome = None;

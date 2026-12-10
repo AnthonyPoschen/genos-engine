@@ -365,6 +365,31 @@ pub fn clip_curves(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, 
     out
 }
 
+/// The `action` objects of the human action clips in `mesh`'s clip sets
+/// (`rack_handle`, `mag_change_empty`, ...), by clip name; the first clip of
+/// a name wins, as with the clips. A clip whose `action` does not read is
+/// left out.
+#[must_use]
+pub fn clip_actions(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> BTreeMap<String, genos_weapons::hands::HandClip> {
+    use genos_mcp::json::Value;
+    let mut out = BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for path in clip_set_paths(mesh, root, worn) {
+        let Ok(doc) = std::fs::read_to_string(root.join(&path)).map_err(|e| e.to_string()).and_then(|t| genos_mcp::json::parse(&t)) else { continue };
+        for clip in doc.get("clips").and_then(Value::as_array).map_or(&[][..], |l| l) {
+            let Some(name) = clip.get("name").and_then(Value::as_str) else { continue };
+            if !seen.insert(name.to_owned()) {
+                continue;
+            }
+            let (Some(action), Some(duration)) = (clip.get("action"), clip.get("duration").and_then(Value::as_f64)) else { continue };
+            if let Ok(hand) = genos_weapons::hands::HandClip::from_json(name, duration, action) {
+                out.insert(name.to_owned(), hand);
+            }
+        }
+    }
+    out
+}
+
 /// As [`shared_clips`], with `worn` (slot to option) in place of the
 /// document's active option where it names one: the viewer's choice.
 #[must_use]
