@@ -43,6 +43,8 @@ grep -E "FAIL|of .* fail" "$OUT/measure_body.txt" | tail -5
 echo "== torso_profile"
 python3 -I tools/character/torso_profile.py "$OUT/body.json" 2>&1 | tail -3
 if [ $WRITE = 1 ]; then
-  $M "$OUT/body.json" "{\"command\":\"save\",\"path\":\"$PWD/assets/source/soldier/body_cage.gmesh\"}"
+  # mesh_do saves a document only under its own name: save body.gmesh, then copy it over the asset.
+  $M "$OUT/body.json" "{\"command\":\"save\",\"path\":\"$PWD/$OUT/body.gmesh\"}" > /dev/null
+  cp "$OUT/body.gmesh" assets/source/soldier/body_cage.gmesh
   echo "written: assets/source/soldier/body_cage.gmesh (run genos-assets check)"
 fi

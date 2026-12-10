@@ -24,6 +24,9 @@ Steps:
    the nearest skin vertex, so the collar follows the neck and the
    shoulders. A fall point that comes within CARRIER_CLEAR of the carrier
    is drawn up (shorter fall there), so the collar never goes under it.
+5. The belt and the carrier are fitted to the new blouse again
+   (`belt_fit_blouse`, `armour_fit_blouse`), the pouches step out of them,
+   and a blouse vertex still inside the carrier goes in under it.
 """
 import argparse
 import json
@@ -428,6 +431,14 @@ def main():
                      {"command": "set_part_material", "name": "collar", "material": "ocp_fabric"},
                      {"command": "save", "path": g0}])
     print("import", {k: r[0].get(k) for k in ("part", "unweighted")})
+    # The belt and the carrier fit the new blouse again (soldier_tops/fit.py), then the pouches step out of them.
+    mesh_do(g0, [{"command": "save", "path": j0}])
+    dd = Doc(load(j0))
+    mags = sorted(dd.under("pouch_front_l") | dd.under("pouch_front_c") | dd.under("pouch_front_r"))
+    rep = fit.mesh_do(g0, [{"command": "add_part", "name": "front_mags", "vertices": mags}, fit.fit_cmd("belt", "blouse"), fit.fit_cmd("armour", "blouse"),
+                           {"command": "remove_part", "name": "front_mags"}])[1:3]
+    print("refit", [fit.short(x) for x in rep])
+    fit.seat(g0, j0, "blouse", "_fit_blouse")
     print("seat", seat(g0, j0))
     if os.path.abspath(g0) != os.path.abspath(a.out):
         subprocess.run(["cp", g0, a.out], check=True)

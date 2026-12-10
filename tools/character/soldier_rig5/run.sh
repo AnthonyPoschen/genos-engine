@@ -1,7 +1,7 @@
 #!/bin/sh
 # Soldier rig round 5: the blouse's neckline and collar, the shoulder pocket
-# offset, the waist weight field and the carrier cloth weights, on the
-# dressed soldier.
+# place, the waist weight field, the carrier cloth weights and the head
+# template's ear-root fix, on the dressed soldier.
 #
 # Usage (from the repository root, after
 # `cargo build --release -p genos-meshkernel --example mesh_do`):
@@ -30,11 +30,13 @@ MESH_DO=target/release/examples/mesh_do
 mkdir -p "$OUT"
 python3 -I $T/blouse_collar.py "$FROM" "$OUT/rig5.gmesh" --work "$OUT"
 $MESH_DO "$OUT/rig5.gmesh" "{\"command\":\"save\",\"path\":\"$OUT/rig5.json\"}" --no-save > /dev/null
-python3 -I $T/pockets.py "$OUT/rig5.json"
 python3 -I $T/smooth_field.py "$OUT/rig5.json" --region waist
 python3 -I $T/smooth_parts.py "$OUT/rig5.json" --parts armour --hold plate_front,plate_back --passes 15 --drop-arms
 $MESH_DO "$OUT/rig5.json" "{\"command\":\"save\",\"path\":\"$OUT/rig5.gmesh\"}" --no-save > /dev/null
-if [ "$WRITE" = 1 ]; then cp "$OUT/rig5.gmesh" assets/source/soldier/dressed_cage.gmesh; fi
+python3 -I $T/pockets.py "$OUT/rig5.gmesh"
+# The head template's ear-root fix (#567), as soldier_s1/85_head_ear_root_refit.sh gives the body.
+python3 -I $T/head_refit.py "$OUT/rig5.gmesh" "$OUT/dressed.gmesh" --work "$OUT/head"
+if [ "$WRITE" = 1 ]; then cp "$OUT/dressed.gmesh" assets/source/soldier/dressed_cage.gmesh; fi
 # The JSON copies hold the document's key; genos-assets check reports duplicated keys.
 rm -f "$OUT"/*.json "$OUT"/*.history.json
-echo "dressed: $OUT/rig5.gmesh"
+echo "dressed: $OUT/dressed.gmesh"
