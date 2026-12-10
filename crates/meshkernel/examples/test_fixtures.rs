@@ -236,8 +236,9 @@ fn rifle_attachments(out: &Path) -> Result<Vec<(String, String, String)>, String
             doc.add(&primitive, at, rotate, part, Some(material))?;
         }
         if slot == "foregrip" {
-            // The support wrist on the grip, as on the M4's vertical grip: the off hand's IK target when it is fitted.
-            doc.run(r#"{"command":"set_socket","name":"foregrip_l","position":[0.071,-0.0572,-0.028]}"#)?;
+            // The off hand's IK target when it is fitted: 1 cm behind the rifle's own foregrip_l, so a test sees which one wins.
+            // The M4 vertical grip's socket (0.071, -0.0572, -0.028) is 6 mm past the test mannequin's reach.
+            doc.run(r#"{"command":"set_socket","name":"foregrip_l","position":[0.0423,-0.061,-0.083]}"#)?;
         }
         let file = dir.join(format!("test_{slot}.json"));
         let key = doc.save(&file)?;
