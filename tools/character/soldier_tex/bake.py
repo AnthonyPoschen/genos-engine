@@ -174,6 +174,28 @@ def main():
                 f.unlink(missing_ok=True)
 
     hidden = np.array([bool(p) and any("_under_" in n for n in doc.ancestors(p)) for p in owners])
+    # The share of the bare bake per face: 1 in a hidden region and the
+    # face rings round it that the outer layer still covers (its edge
+    # overlaps the region), fading out over the last rings, so the worn
+    # contact shade outside meets it with no step.
+    by_vertex = defaultdict(list)
+    for k, f in enumerate(doc.faces):
+        for v in f:
+            by_vertex[v].append(k)
+    ring = np.where(hidden, 0, 99)
+    frontier = list(np.nonzero(hidden)[0])
+    rings = cfg["bare_rings"]
+    for step in range(1, rings + 1):
+        nxt = []
+        for k in frontier:
+            for v in doc.faces[k]:
+                for j in by_vertex[v]:
+                    if ring[j] > step:
+                        ring[j] = step
+                        nxt.append(j)
+        frontier = nxt
+    bare_share = np.clip((rings + 1 - ring) / 2.0, 0.0, 1.0)
+    hidden = bare_share > 0
     run_faces = {}
     bare_runs = set()
     for run in cfg["runs"]:
@@ -229,17 +251,17 @@ def main():
         normal = np.zeros((size, size, 3), np.uint8)
         orm = np.zeros((size, size, 3), np.uint8)
         tint = np.zeros((size, size, 4), np.uint8)
-        under = hidden[np.maximum(owner_f, 0)]
+        share = bare_share[np.maximum(owner_f, 0)][..., None]
         for i, r in enumerate(runs):
-            names = [(r["name"], (pick == i) & ~under if r["name"] in bare_runs else pick == i)]
+            sel = pick == i
+            o = out / "runs" / r["name"] / "out"
+            maps = [load_rgb(o / f"{r['name']}_{k}.png") for k in ("albedo", "normal", "orm")]
+            tint[sel] = load_rgba(o / f"{r['name']}_tint_mask.png")[sel]
             if r["name"] in bare_runs:
-                names.append((r["name"] + "_bare", (pick == i) & under))
-            for name, sel in names:
-                o = out / "runs" / name / "out"
-                albedo[sel] = load_rgb(o / f"{name}_albedo.png")[sel]
-                normal[sel] = load_rgb(o / f"{name}_normal.png")[sel]
-                orm[sel] = load_rgb(o / f"{name}_orm.png")[sel]
-                tint[sel] = load_rgba(o / f"{name}_tint_mask.png")[sel]
+                ob = out / "runs" / (r["name"] + "_bare") / "out"
+                bare = [load_rgb(ob / f"{r['name']}_bare_{k}.png") for k in ("albedo", "normal", "orm")]
+                maps = [np.round(m * (1 - share) + bm * share).astype(np.uint8) for m, bm in zip(maps, bare)]
+            albedo[sel], normal[sel], orm[sel] = maps[0][sel], maps[1][sel], maps[2][sel]
             legend[r["name"]] = json.loads((out / "runs" / r["name"] / "out" / f"{r['name']}_materials.json").read_text())
 
         lin = srgb_to_lin(albedo.astype(np.float64))
