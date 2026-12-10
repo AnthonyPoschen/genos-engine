@@ -34,9 +34,11 @@ slide back and let go), `bolt_catch_press` and `slide_release` (press the
 held-open part's release), `mag_change_tactical` (a magazine change with a
 round chambered) and `mag_change_empty` (the same, then the bolt catch or
 slide release). Each has an `action` object: markers (grab, pull, release,
-seat, press), reach windows (the grip the left hand's IK holds: `handle`,
-`magazine`, `release`, and the wrist's offset in that grip socket's frame),
-and the magazine's carry. The weapon maps each grip to its own socket
+seat, press; a magazine change adds drop and stow), reach windows (the grip
+the left hand's IK holds: `handle`, `magazine`, `release`, the wrist's offset
+and the hand's turn in that grip socket's frame), the magazine's carry, and
+the pouch (`stow`: the magazine's frame on the chest bone while the hand is
+at the pouch). The weapon maps each grip to its own socket
 (`hands` in its .weapon file), so the IK puts the hand on any weapon's grab
 socket of that kind; the clip's own arm goes to the reference weapon's
 socket, so on the reference the IK changes little.
@@ -56,11 +58,13 @@ from body import (MAG_POUCH_L, SUPPORT_L, UPPER, Pose, Skeleton, Weapon, first_k
 from upper import PISTOL_SUPPORT, POLE_R, clip_from, existing_key, fix_gimbal, foregrip_target, reload_clip, smooth  # noqa: E402
 
 STEP = 1 / 120
+# The last frames each clip was built from, by name (probes read them).
+LAST = {}
 
 # The wrist in each grip socket's frame (m), as the hand holds that grip.
 WRIST = {
     "rifle": {"handle": (0.08, 0.04, 0.01), "release": (0.03, -0.03, -0.04), "magazine": (0.07, -0.08, 0.04)},
-    "pistol": {"handle": (0.05, -0.02, -0.06), "release": (0.03, -0.03, -0.04), "magazine": (0.035, -0.12, -0.02)},
+    "pistol": {"handle": (0.055, 0.045, -0.03), "release": (0.03, -0.03, -0.04), "magazine": (0.035, -0.12, -0.02)},
 }
 
 # How the left hand lies on each grip, in the weapon's frame (+x its left,
@@ -73,8 +77,12 @@ GRIP = {
     # Fingers round the magazine's front to the right, palm on its front face.
     "magazine": ((-1.0, -0.2, 0.0), (0.0, 0.0, -1.0)),
 }
-# The pistol slide: pinched at its rear serrations from the left and behind, the fingers over the top (an overhand grip turns the palm over: 170 degrees from the support grip, too fast for the clip).
-PISTOL_GRIP = dict(GRIP, handle=((-0.4, 0.6, 0.7), (-0.6, 0.3, -0.7)))
+# The pistol slide: an overhand rack. The palm comes over the top of the
+# slide's rear serrations, the fingers down its right side, the heel of the
+# hand on its left (the palm turns about 170 degrees from the support grip).
+PISTOL_GRIP = dict(GRIP, handle=((-1.0, -0.45, -0.1), (0.0, -1.0, 0.1)))
+# On the way over, the elbow swings out to the left.
+PISTOL_POLE_OVER = (1.0, -0.45, 0.1)
 
 
 def hand_turn(sk, fingers, palm):
@@ -147,11 +155,27 @@ def aim_from(sk, clip):
     return p
 
 
-def build(sk, aim, weapon, mech, kind, plan, duration, action, ws_turn, ws_off, pole_r, pole_l, name):
+def frame_of(r, t):
+    """A point map (rotation, translation) as the engine's frame of a bone: its turn and its head."""
+    return np.asarray(r, float), np.asarray(t, float)
+
+
+def compose(a, b):
+    return a[0] @ b[0], a[0] @ b[1] + a[1]
+
+
+def inverse(a):
+    return a[0].T, -a[0].T @ a[1]
+
+
+def build(sk, aim, weapon, mech, kind, plan, duration, action, ws_turn, ws_off, pole_r, pole_l, name, stow=None):
     """Key the clip: per time the weapon's share toward the workspace, the
-    left wrist's target (a weapon point, a chest point, or a grip track) and
-    the hand's turn (in the weapon's frame), each eased between plan rows.
-    Returns the clip and the largest wrist miss."""
+    left wrist's target (a weapon point, a chest point, or a grip track),
+    the hand's turn (in the weapon's frame) and the left elbow's pole (a
+    plan row's optional fifth item), each eased between plan rows.
+    `stow` (grab, pouch times) writes the pouch into the action: the
+    magazine's frame on the chest while the hand is at the pouch, carried
+    as the hand took it at the grab. Returns the clip and the largest wrist miss."""
     w = aim.world()
     r0, at0 = weapon_frame(sk, w, weapon)
     origin0 = at0(np.zeros(3))
@@ -161,6 +185,8 @@ def build(sk, aim, weapon, mech, kind, plan, duration, action, ws_turn, ws_off, 
     head_up = look((0, 0, 1.0))
     frames, misses = [], []
     times = np.round(np.arange(0.0, duration + 1e-6, STEP), 4)
+    probe = {}
+    twists = {}
     for t in times:
         i = max(j for j in range(len(plan)) if plan[j][0] <= t + 1e-9)
         a, b = plan[i], plan[min(i + 1, len(plan) - 1)]
@@ -182,18 +208,69 @@ def build(sk, aim, weapon, mech, kind, plan, duration, action, ws_turn, ws_off, 
             q = spec[1](t) if callable(spec[1]) else spec[1]
             return at(q)
         target = where(a[2]) + (where(b[2]) - where(a[2])) * s
-        hand = quat_slerp(rr @ a[3], rr @ b[3], s)
-        ml, _ = solve_arm(sk, p, "l", target, hand, pole_l)
+
+        def at_t(v):
+            return v(t) if callable(v) else v
+        hand = quat_slerp(rr @ at_t(a[3]), rr @ at_t(b[3]), s)
+        pa = np.asarray(at_t(a[4]) if len(a) > 4 else pole_l, float)
+        pb = np.asarray(at_t(b[4]) if len(b) > 4 else pole_l, float)
+        ml, _ = solve_arm(sk, p, "l", target, hand, pa + (pb - pa) * s, twists=twists)
         misses.append(max(mr, ml))
         frames.append((float(t), p))
+        if stow is not None:
+            wf = p.world()
+            # The engine's frame of a bone: its turn and its head's position.
+            hand_f = frame_of(wf["hand_l"][0], sk.point(wf, "hand_l", sk.head("hand_l")))
+            if "carry" not in probe and t >= stow[0] - 1e-9:
+                r_w, at_w = weapon_frame(sk, wf, weapon)
+                probe["carry"] = compose(inverse(hand_f), frame_of(r_w, at_w(np.zeros(3))))
+            if "stow" not in probe and t >= stow[1] - 1e-9 and "carry" in probe:
+                chest_f = frame_of(wf["chest"][0], sk.point(wf, "chest", sk.head("chest")))
+                probe["stow"] = compose(inverse(chest_f), compose(hand_f, probe["carry"]))
     fix_gimbal(sk, frames)
+    LAST[name] = frames
     clip = clip_from(name, [(t, p.keys()) for t, p in frames], duration, spine=[(t, aim.layer["spine"]) for t, _ in frames], pelvis=aim.world()["pelvis"][0])
     clip["action"] = action
+    if "stow" in probe:
+        from scipy.spatial.transform import Rotation
+        r, tr = probe["stow"]
+        clip["action"]["stow"] = {"bone": "chest", "trans": [round(float(x), 5) for x in tr], "rot": [round(float(x), 6) for x in Rotation.from_matrix(r).as_quat()]}
     return clip, max(misses)
 
 
-def reach(grip, start, on, off, end, wrist):
-    return {"grip": grip, "start": round(start, 4), "on": round(on, 4), "off": round(off, 4), "end": round(end, 4), "wrist": [round(x, 4) for x in wrist]}
+def via(t0, t1, p0, pc, p1, r0, rm, r1, pole0, pole1):
+    """One eased move from t0 to t1 that passes a via turn: the point on a
+    quadratic curve (p0, control pc, p1, weapon frame), the turn by slerp
+    r0 to rm then rm to r1 split by their angles (so the turn's speed does
+    not step at the via), the pole straight. Plan rows at t0 and t1 that
+    both carry these follow the curve."""
+    from scipy.spatial.transform import Rotation
+    a1 = np.linalg.norm(Rotation.from_matrix(rm @ r0.T).as_rotvec())
+    a2 = np.linalg.norm(Rotation.from_matrix(r1 @ rm.T).as_rotvec())
+    split = a1 / max(a1 + a2, 1e-9)
+
+    def u(t):
+        return smooth((t - t0) / (t1 - t0))
+
+    def point_at(t):
+        x = u(t)
+        return (1 - x) ** 2 * np.asarray(p0, float) + 2 * x * (1 - x) * np.asarray(pc, float) + x ** 2 * np.asarray(p1, float)
+
+    def turn_at(t):
+        x = u(t)
+        return quat_slerp(r0, rm, x / split) if x < split else quat_slerp(rm, r1, (x - split) / max(1 - split, 1e-9))
+
+    def pole_at(t):
+        x = u(t)
+        return np.asarray(pole0, float) + (np.asarray(pole1, float) - np.asarray(pole0, float)) * x
+    return ("rifle", point_at), turn_at, pole_at
+
+
+def reach(grip, start, on, off, end, wrist, hand=None):
+    out = {"grip": grip, "start": round(start, 4), "on": round(on, 4), "off": round(off, 4), "end": round(end, 4), "wrist": [round(x, 4) for x in wrist]}
+    if hand is not None:
+        out["hand"] = [round(float(x), 6) for x in hand]
+    return out
 
 
 def clips_for(sk, aim, weapon, mech, kind, pole_r, pole_l, back=0.0):
@@ -203,6 +280,9 @@ def clips_for(sk, aim, weapon, mech, kind, pole_r, pole_l, back=0.0):
     support = rot(SUPPORT_L) if kind == "rifle" else rot(PISTOL_SUPPORT)
     grips = GRIP if kind == "rifle" else PISTOL_GRIP
     turn = {g: hand_turn(sk, *grips[g]) for g in grips}
+    from scipy.spatial.transform import Rotation
+    # The hand's turn in each grip socket's frame: the IK turns the hand to it on any weapon.
+    hq = {g: Rotation.from_matrix(rot(mech.sockets[mech.grips[g]].get("rotation", [0, 0, 0])).T @ turn[g]).as_quat() for g in grips}
     mag_out = mech.data["durations"]["mag_out"]
     mag_in = mech.data["durations"]["mag_in"]
     if kind == "rifle":
@@ -224,17 +304,42 @@ def clips_for(sk, aim, weapon, mech, kind, pole_r, pole_l, back=0.0):
     # The pistol comes back to the chest: its rack and release take longer (the arms move further).
     k = 1.0 if kind == "rifle" else 1.3
     g, pl, rl = 0.50 * k, 0.70 * k, 0.78 * k
+    rack_end = 1.45 * k
+    if kind == "pistol":
+        # The overhand roll needs a longer reach in and out (each joint's turn speed changes by at most 2 degrees a tick).
+        g, pl, rl, rack_end = 0.86, 1.06, 1.16, 2.25
     pull = track("handle", lambda t: smooth((t - g) / (pl - g)))
-    plan = [
-        (0.0, 0.0, fg, support),
-        (0.36 * k, 1.0, ("rifle", mech.target("handle", np.array(wr["handle"]) + [0.03, 0.04, 0.0])), turn["handle"]),
-        (g, 1.0, pull, turn["handle"]),
-        (pl, 1.0, pull, turn["handle"]),
-        (rl, 1.0, pull, turn["handle"]),
-        (1.45 * k, 0.0, fg, support),
-    ]
-    action = {"markers": {"grab": round(g, 4), "pull": round(pl, 4), "release": round(rl, 4)}, "reach": [reach("handle", 0.10, g, rl, rl + 0.45, wr["handle"])]}
-    out[names["rack"]] = build(sk, aim, weapon, mech, kind, plan, round(1.45 * k, 4), action, ws_rack, off_rack, pole_r, pole_l, names["rack"])
+    if kind == "rifle":
+        plan = [
+            (0.0, 0.0, fg, support),
+            (0.36 * k, 1.0, ("rifle", mech.target("handle", np.array(wr["handle"]) + [0.03, 0.04, 0.0])), turn["handle"]),
+            (g, 1.0, pull, turn["handle"]),
+            (pl, 1.0, pull, turn["handle"]),
+            (rl, 1.0, pull, turn["handle"]),
+            (1.45 * k, 0.0, fg, support),
+        ]
+    else:
+        # Overhand: the hand rolls about 170 degrees to palm down over the
+        # slide while the elbow swings out and the wrist passes outside the
+        # slide (a curved path): one eased move, the forearm's roll unwrapped
+        # and eased into its limit (solve_arm's `twists`); back the same way.
+        over = quat_slerp(support, turn["handle"], 0.5)
+        fg_p = np.asarray(fg[1], float)
+        grab_p = mech.target("handle", wr["handle"])
+        side_p = mech.target("handle", np.array(wr["handle"]) + [0.08, 0.03, -0.02])
+        gone_p = mech.target("handle", wr["handle"], 1.0)
+        reach_in = via(0.0, g, fg_p, side_p, grab_p, support, over, turn["handle"], pole_l, PISTOL_POLE_OVER)
+        back_out = via(rl, rack_end, gone_p, mech.target("handle", np.array(wr["handle"]) + [0.09, 0.06, -0.04]), fg_p, turn["handle"], over, support, PISTOL_POLE_OVER, pole_l)
+        plan = [
+            (0.0, 0.0, *reach_in),
+            (g, 1.0, *reach_in),
+            (g, 1.0, pull, turn["handle"], PISTOL_POLE_OVER),
+            (pl, 1.0, pull, turn["handle"], PISTOL_POLE_OVER),
+            (rl, 1.0, *back_out),
+            (rack_end, 0.0, *back_out),
+        ]
+    action = {"markers": {"grab": round(g, 4), "pull": round(pl, 4), "release": round(rl, 4)}, "reach": [reach("handle", 0.10, g, rl, rl + 0.45 * (rack_end / 1.45) ** 0.5, wr["handle"], hq["handle"])]}
+    out[names["rack"]] = build(sk, aim, weapon, mech, kind, plan, round(rack_end, 4), action, ws_rack, off_rack, pole_r, pole_l, names["rack"])
     # Release: press the held-open part's release with the left hand.
     g, pl, rl = 0.52 * k, 0.52 * k + 0.08, 0.52 * k + 0.14
     plan = [
@@ -245,7 +350,7 @@ def clips_for(sk, aim, weapon, mech, kind, pole_r, pole_l, back=0.0):
         (rl, 1.0, ("rifle", mech.target("release", wr["release"], 1.0)), turn["release"]),
         (rl + 0.46 * k, 0.0, fg, support),
     ]
-    action = {"markers": {"grab": round(g, 4), "pull": round(pl, 4), "release": round(rl, 4)}, "reach": [reach("release", 0.05, g, rl, rl + 0.3, wr["release"])]}
+    action = {"markers": {"grab": round(g, 4), "pull": round(pl, 4), "release": round(rl, 4)}, "reach": [reach("release", 0.05, g, rl, rl + 0.3, wr["release"], hq["release"])]}
     out[names["release"]] = build(sk, aim, weapon, mech, kind, plan, round(rl + 0.46 * k, 4), action, ws_rel, off_rel, pole_r, pole_l, names["release"])
     # Magazine changes: the hand rides the magazine out (the mechanism's drop), carries it to the pouch and back, seats it.
     for empty in (False, True):
@@ -267,8 +372,11 @@ def clips_for(sk, aim, weapon, mech, kind, pole_r, pole_l, back=0.0):
             (seat, 1.0, up, turn["magazine"]),
             (held, 1.0, up, turn["magazine"]),
         ]
-        markers = {"grab": g, "pull": round(pl, 4), "seat": seat}
-        reaches = [reach("magazine", 0.10, g, g, g + 0.25, wr["magazine"]), reach("magazine", 1.55, 1.83, held, held + 0.25, wr["magazine"])]
+        # The hand is at the pouch from 1.30 to 1.38 s; an empty change lets the old magazine fall once it is clear of the well.
+        markers = {"grab": g, "pull": round(pl, 4), "seat": seat, "stow": 1.34}
+        if empty:
+            markers["drop"] = round(pl + 0.08, 4)
+        reaches = [reach("magazine", 0.10, g, g, g + 0.25, wr["magazine"], hq["magazine"]), reach("magazine", 1.55, 1.83, held, held + 0.25, wr["magazine"], hq["magazine"])]
         if empty:
             press = held + 0.55
             plan += [
@@ -277,18 +385,18 @@ def clips_for(sk, aim, weapon, mech, kind, pole_r, pole_l, back=0.0):
                 (press, 1.0, ("rifle", mech.target("release", wr["release"], 1.0)), turn["release"]),
                 (press + 0.06, 1.0, ("rifle", mech.target("release", wr["release"], 1.0)), turn["release"]),
             ]
-            end = press + 0.5
+            end = press + 0.75
             markers.update({"press": round(press, 4), "release": round(press + 0.06, 4)})
             # The hand slides from the magazine to the release: the two windows cross over the same time, so their weights sum to 1.
             reaches[1]["end"] = round(press - 0.08, 4)
-            reaches.append(reach("release", held, press - 0.08, press + 0.06, press + 0.30, wr["release"]))
+            reaches.append(reach("release", held, press - 0.08, press + 0.06, press + 0.40, wr["release"], hq["release"]))
         else:
             end = held + 0.45
             markers["release"] = round(held, 4)
         plan.append((end, 0.0, fg, support))
         action = {"markers": {k: round(v, 4) for k, v in markers.items()}, "reach": reaches, "carry": {"from": "grab", "to": round(held, 4)}}
         name = "mag_change_empty" if empty else "mag_change_tactical"
-        out[name] = build(sk, aim, weapon, mech, kind, plan, round(end, 4), action, ws_mag, off_mag, pole_r, pole_l, name)
+        out[name] = build(sk, aim, weapon, mech, kind, plan, round(end, 4), action, ws_mag, off_mag, pole_r, pole_l, name, stow=(g, 1.34))
     return out
 
 
