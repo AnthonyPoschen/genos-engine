@@ -61,11 +61,15 @@ def graph() -> "ci.Graph":
 REFS = {
     "examples/stress/scenes/room.rhai": {"genos-lighting"},
     "docs/systems/lighting/ref.png": {"genos-stress"},
+    "assets/test/meshes": {"genos-meshkernel"},
 }
 
 
-def run(*paths: str, event: str = "pull_request") -> dict:
-    return ci.render(ci.classify(list(paths), graph(), REFS, event))
+def run(*paths: str, event: str = "pull_request", lfs: frozenset[str] = frozenset()) -> dict:
+    return ci.render(ci.classify(list(paths), graph(), REFS, event, set(lfs)))
+
+
+HEAVY = ("unit_tests", "gpu_integrity", "noise_gate", "gate_knockout", "window")
 
 
 class Mapping(unittest.TestCase):
@@ -136,12 +140,50 @@ class Mapping(unittest.TestCase):
         self.assertEqual(out["affected_crates"], "none")
 
 
+class Art(unittest.TestCase):
+    """CI checks out without LFS, so an LFS file is a pointer to every job."""
+
+    def test_an_art_and_docs_diff_needs_lint_only(self):
+        art = frozenset({"assets/meshes/soldier/soldier.gmesh", "assets/meshes/soldier/albedo.png"})
+        out = run(*sorted(art), "asset-registry.jsonl", "docs/systems/soldier.md",
+                  "skills/humanoid/SKILL.md", "tools/character/fit.py", "genos-debug/soldier/x.png",
+                  "assets/source/soldier/credits.md", lfs=art)
+        self.assertEqual(out["full"], "false")
+        self.assertEqual(out["affected_crates"], "none")
+        self.assertEqual(out["clippy_packages"], "none")
+        for job in HEAVY:
+            self.assertEqual(out[job], "false", job)
+
+    def test_an_lfs_file_a_crate_names_still_runs_that_crate(self):
+        mesh = "assets/test/meshes/test_rifle.json"
+        out = run(mesh, lfs=frozenset({mesh}))
+        self.assertIn("genos-meshkernel", out["affected_crates"].split())
+        self.assertEqual(out["unit_tests"], "true")
+
+    def test_a_text_asset_outside_lfs_runs_everything(self):
+        # A recipe or clip set is real text in CI; a test can read it.
+        out = run("assets/materials/new.recipe", lfs=frozenset({"assets/meshes/a.gmesh"}))
+        self.assertEqual(out["full"], "true")
+
+    def test_lfs_outside_assets_is_not_art(self):
+        out = run("mystery/big.bin", lfs=frozenset({"mystery/big.bin"}))
+        self.assertEqual(out["full"], "true")
+
+
+class Window(unittest.TestCase):
+    def test_window_or_input_runs_the_window_workflows(self):
+        self.assertEqual(run("crates/window/src/lib.rs")["window"], "true")
+
+    def test_a_render_change_skips_the_window_workflows(self):
+        self.assertEqual(run("crates/render/src/lib.rs")["window"], "false")
+
+
 class FailSafe(unittest.TestCase):
     def assert_everything(self, out: dict):
         self.assertEqual(out["full"], "true")
         self.assertEqual(out["affected_crates"], "all")
         self.assertEqual(out["clippy_packages"], "all")
-        for job in ("unit_tests", "gpu_integrity", "noise_gate", "gate_knockout"):
+        for job in HEAVY:
             self.assertEqual(out[job], "true", job)
 
     def test_ci_files_run_everything(self):
@@ -155,7 +197,7 @@ class FailSafe(unittest.TestCase):
 
     def test_lockfile_manifest_toolchain_assets_run_everything(self):
         for path in ("Cargo.lock", "Cargo.toml", "clippy.toml", "deny.toml", "Makefile",
-                     "rust-toolchain.toml", "assets/built/sponza/sponza.bin"):
+                     "rust-toolchain.toml", ".gitattributes"):
             with self.subTest(path=path):
                 self.assert_everything(run(path))
 
@@ -284,6 +326,24 @@ class MergeBase(unittest.TestCase):
 
 
 class RealWorkspace(unittest.TestCase):
+    def test_git_decides_which_assets_are_lfs(self):
+        lfs = ci.lfs_paths(
+            ["assets/meshes/x/body.gmesh", "assets/meshes/x/albedo.png", "assets/materials/x.recipe",
+             "assets/test/anims/x.clips"], ROOT,
+        )
+        self.assertEqual(lfs, {"assets/meshes/x/body.gmesh", "assets/meshes/x/albedo.png"})
+
+    def test_an_unnamed_lfs_mesh_is_lint_only_end_to_end(self):
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "ci-affected.py"), "--files", "-"],
+            input="assets/ci-affected-probe/body.gmesh\nskills/humanoid/SKILL.md\n",
+            text=True, capture_output=True, check=True,
+        )
+        out = dict(line.split("=", 1) for line in proc.stdout.splitlines())
+        self.assertEqual(out["full"], "false", out)
+        self.assertEqual(out["affected_crates"], "none")
+        self.assertEqual(out["noise_gate"], "false")
+
     def test_runs_against_this_checkout(self):
         proc = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "ci-affected.py"), "--files", "-"],

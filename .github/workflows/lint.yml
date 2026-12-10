@@ -24,8 +24,8 @@ concurrency:
 jobs:
   # Decide what this change needs (scripts/ci-affected.py). Pull requests run
   # only the crates and jobs the diff against the merge base reaches. Pushes,
-  # workflow or CI-script changes, Cargo.lock, assets and unknown paths run
-  # everything. An empty or missing output also means "run it": every `if`
+  # workflow or CI-script changes, Cargo.lock and unknown paths run
+  # everything. LFS art that no crate names is lint-only (docs/ci/affected.md). An empty or missing output also means "run it": every `if`
   # below tests `!= 'false'`, so a failed classifier cannot skip a gate.
   changes:
     runs-on: ubuntu-latest

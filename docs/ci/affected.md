@@ -1,8 +1,8 @@
 # Change-aware CI
 
 `scripts/ci-affected.py` decides what a pull request needs. The `changes` job
-in `lint.yml` and `gate-knockout.yml` runs it, and every other job reads its
-outputs.
+in `lint.yml`, `gate-knockout.yml` and the three `window-*.yml` workflows runs
+it, and every other job reads its outputs.
 
 ## How it decides
 
@@ -16,8 +16,41 @@ outputs.
 3. The crates widen to their reverse dependency closure from `cargo metadata`,
    so a change to `genos-json` runs everything that depends on it.
 4. Jobs run when a root crate is in that set: `gpu-integrity` and
-   `gate-knockout` (genos-render, genos-stress), `noise-gate` (genos-stress).
-   Clippy and `cargo test` run for the affected crates only.
+   `gate-knockout` (genos-render, genos-stress), `noise-gate` (genos-stress),
+   and the `window-macos`, `window-win32` and `window-x11` jobs (genos-window,
+   genos-input). Clippy and `cargo test` run for the affected crates only.
+
+## Art, docs and skills
+
+CI checks out without Git LFS. Every job sees an LFS file only as its pointer
+text, and a test that reads art skips on a pointer. Thus an art change cannot
+change the result of a cargo test or a GPU gate. These paths are lint-only:
+
+- a file under `assets/` that git marks `filter=lfs` (`git check-attr`), when
+  no crate names it in source;
+- `asset-registry.jsonl` (tests write their own registries);
+- `docs/`, `skills/`, `*.md`, `tools/` scripts that are not a crate, and
+  `genos-debug/`.
+
+The `lint` job runs on every pull request. It runs `genos-assets check` on the
+registry and the asset references, the term and doc lints, and the script
+self-tests.
+
+These asset paths still run tests:
+
+- An LFS file that a crate names in source (a path literal, or a folder such as
+  `assets/meshes`) runs that crate and its dependents. A test can check that
+  the file exists.
+- A non-LFS file under `assets/` (a `.recipe`, `.clips`, `.anim`,
+  `.skeleton`, a build script) is real text in CI, and a test can read it. It
+  maps to the crates that name it. If no crate names it, everything runs.
+- A change to `.gitattributes` runs everything, because it decides what is LFS.
+
+For an art and docs only pull request, `unit-tests` and `gpu-integrity` skip
+at job level, `noise-gate` and `gate-knockout` run one echo step, and the
+`window-*` jobs skip. Before this rule, any `assets/` path ran the full suite:
+three unit-test shards, `gpu-integrity`, `noise-gate`, `gate-knockout` and the
+four window jobs.
 
 ## Unit-test shards
 
@@ -50,8 +83,9 @@ commands only). It needs `cargo-nextest`.
 
 Any push (master, lighting-v3), a change to `.github/`, `.config/`, `scripts/ci-*`,
 `scripts/vk-validation-gate.py`, `Cargo.lock`, the root `Cargo.toml`,
-`clippy.toml`, `deny.toml`, `Makefile`, the toolchain files, `assets/`, any path
-the script cannot place, an empty diff, and any error inside the script. A
+`clippy.toml`, `deny.toml`, `Makefile`, the toolchain files, `.gitattributes`,
+any path the script cannot place, an empty diff, and any error inside the
+script. A
 missing or empty output from the `changes` job also means "run it": every
 condition tests `!= 'false'`.
 
@@ -64,20 +98,33 @@ run on every pull request.
 `lint` and `noise-gate` always run, so the required names always report. When
 `noise-gate` does not apply it runs one echo step on a GitHub-hosted runner
 instead of a house runner. `gate-knockout` does the same. `unit-tests`,
-`gpu-integrity` and `quit-gap` skip at job level.
+`gpu-integrity` and `quit-gap` skip at job level. The `window-*` jobs are not
+required checks and skip at job level.
 
 `ci-summary` always runs. It fails when a job failed or was cancelled, or was
 skipped without the path logic saying "unaffected". Adding it as a required
 check is a branch protection change for the owner to make.
 
-## Concurrency
+## Triggers and concurrency
 
-Both workflows cancel a superseded run for the same pull request. Pushes to
-master and lighting-v3 are never cancelled.
+`lint.yml`, `gate-knockout.yml` and the `window-*.yml` workflows run on
+`pull_request`, and on `push` only to master and lighting-v3. A push to a
+topic branch with an open pull request runs them once (the `pull_request`
+run), not twice. A push to a topic branch without a pull request runs none
+of them. Open a pull request (a draft is enough) to get CI on a branch.
+
+Each workflow cancels a superseded run for the same pull request. Pushes to
+master are never cancelled.
+
+The `window-*` workflows use the `changes` job, not `on.paths`. A `paths`
+filter does not see past the first 300 changed files of a pull request, and a
+skipped workflow does not tell why. The classifier sees every file and keeps
+the fail-safe rules above.
 
 ## Tests
 
 `scripts/tests/test_ci_affected.py` runs in `lint.sh`. It covers a mesh-only
 change, a shader change, a CI-file change, a shared-crate change, doc and
-lint-config changes, unknown paths, pushes, classifier errors, the
-merge-base diff, and the shard plan of `scripts/ci-unit-tests.sh`.
+lint-config changes, art-only and text-asset changes, the window jobs,
+unknown paths, pushes, classifier errors, the merge-base diff, and the shard
+plan of `scripts/ci-unit-tests.sh`.
