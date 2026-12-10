@@ -1,4 +1,6 @@
-//! The mesh viewer's drawers: Meshes (open a document, open or saved), Slots
+//! The mesh viewer's drawers: Meshes (open a document, open or saved), Weapon
+//! (a document a `.weapon` mechanism drives: its state, the actions, a slider
+//! per moving part; the same commands as `viewer_view` `weapon`), Slots
 //! (show or hide a clothing slot, pick the alternative it shows), Clips
 //! (pose the picture by a clip, playing or held) and Versions (the open
 //! document's checkpoints; a press takes the document back to one).
@@ -20,6 +22,7 @@ pub(super) enum Drawer {
     Meshes,
     Slots,
     Clips,
+    Weapon,
     Versions,
 }
 
@@ -29,6 +32,7 @@ impl Drawer {
             Self::Meshes => "meshes",
             Self::Slots => "slots",
             Self::Clips => "clips",
+            Self::Weapon => "weapon",
             Self::Versions => "versions",
         }
     }
@@ -38,6 +42,7 @@ impl Drawer {
             "meshes" => Some(Self::Meshes),
             "slots" => Some(Self::Slots),
             "clips" => Some(Self::Clips),
+            "weapon" => Some(Self::Weapon),
             "versions" => Some(Self::Versions),
             _ => None,
         }
@@ -55,6 +60,10 @@ pub(super) enum RowAction {
     Checkpoint(String),
     /// An animator parameter's slider: its name, min and max.
     Param(String, u32, u32),
+    /// A weapon action (`fire`, `empty`, `mag_out`, ...).
+    Weapon(String),
+    /// A weapon part's slider: its role, min and max.
+    WeaponPart(String, u32, u32),
 }
 
 /// One drawer row: its text, whether it is the current choice, and its action
@@ -82,6 +91,59 @@ pub(super) fn slider_track(rect: genos_ui::Rect) -> genos_ui::Rect {
     genos_ui::Rect { x: rect.x + rect.w * 0.5, y: rect.y, w: rect.w * 0.5 - 6.0, h: rect.h }
 }
 
+/// The clip a weapon document plays its mechanism by.
+const WEAPON_CLIP: &str = "weapon";
+
+/// The Weapon drawer's rows from the weapon's state: the state, the actions,
+/// and a slider per moving part.
+fn weapon_rows(s: &Value, rows: &mut Vec<DrawerRow>) {
+    let text = |k: &str| s.get(k).and_then(Value::as_str).unwrap_or("-").to_owned();
+    let mag = s.get("mag").and_then(Value::as_i64).map_or_else(|| "out".to_owned(), |n| n.to_string());
+    let capacity = s.get("capacity").and_then(Value::as_i64).unwrap_or(0);
+    rows.push(row(format!("{}  mag {mag}/{capacity}", text("weapon")), false, None));
+    rows.push(row(format!("chamber {}  bolt {}", text("chamber"), text("bolt")), false, None));
+    rows.push(row(format!("selector {}  reload {}", text("selector"), text("reload")), false, None));
+    if let Some(outcome) = s.get("outcome").and_then(Value::as_str) {
+        rows.push(row(format!("last: {outcome}"), false, None));
+    }
+    if let Some(hand) = s.get("hand").filter(|h| !h.is_null()) {
+        let kind = hand.get("kind").and_then(Value::as_str).unwrap_or("-");
+        let clip = hand.get("clip").and_then(Value::as_str).unwrap_or("-");
+        rows.push(row(format!("hand {kind} ({clip}) {:.2} s", hand.get("time").and_then(Value::as_f64).unwrap_or(0.0)), false, None));
+    }
+    // A held weapon (on a character) lists its own actions: the hands play reload, rack and release.
+    let listed: Vec<String> = s.get("actions").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+    let defaults = ["fire", "empty", "mag_out", "mag_in", "rack", "bolt_catch", "selector", "reset"];
+    let actions: Vec<String> = if listed.is_empty() { defaults.iter().map(|a| (*a).to_owned()).collect() } else { listed };
+    for action in actions {
+        let label = match action.as_str() {
+            "mag_out" => "Mag out".to_owned(),
+            "mag_in" => "Mag in".to_owned(),
+            "bolt_catch" => "Bolt catch".to_owned(),
+            other => {
+                let mut c = other.chars();
+                c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+            }
+        };
+        rows.push(row(format!("  > {label}"), false, Some(RowAction::Weapon(action))));
+    }
+    rows.push(row("Parts".into(), false, None));
+    let bits = |v: f64| u32::from_ne_bytes(super::px(v).unwrap_or(0.0).to_ne_bytes());
+    for r in s.get("roles").and_then(Value::as_array).unwrap_or(&[]) {
+        let name = r.get("role").and_then(Value::as_str).unwrap_or("?").to_owned();
+        let (v, lo, hi) = (r.get("value").and_then(Value::as_f64).unwrap_or(0.0), r.get("min").and_then(Value::as_f64).unwrap_or(0.0), r.get("max").and_then(Value::as_f64).unwrap_or(1.0));
+        let unit = r.get("unit").and_then(Value::as_str).unwrap_or("");
+        let held = if r.get("held").and_then(Value::as_bool) == Some(true) { " *" } else { "" };
+        let shown = if unit == "m" { format!("{:.1} mm", v * 1000.0) } else { format!("{v:.1} deg") };
+        let mut line = row(format!("  {name} {shown}{held}"), held == " *", Some(RowAction::WeaponPart(name, bits(lo), bits(hi))));
+        let span = hi - lo;
+        let share = if span.abs() > 1e-12 { (v - lo) / span } else { 0.0 };
+        line.slider = Some(millionths(super::px(share).unwrap_or(0.0)));
+        rows.push(line);
+    }
+    rows.push(row("  > Let parts go".into(), false, Some(RowAction::Weapon("clear_parts".into()))));
+}
+
 /// The longest step one frame of playback takes, seconds: a stall does not jump the clip.
 const LONGEST_STEP: f32 = 0.1;
 
@@ -90,26 +152,7 @@ impl Viewer {
     /// options not shown, hide the regions the shown options hide, put their
     /// slot shapes on the rest pose, and pose by the clip.
     pub(super) fn reshow(&mut self) {
-        let mut hidden = std::collections::BTreeSet::new();
-        let mut weights: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
-        for slot in &self.snapshot.slots {
-            let wearing = self.wearing.get(&slot.name).filter(|option| slot.options.contains(option)).or(slot.active.as_ref());
-            let slot_off = self.hidden_slots.contains(&slot.name);
-            let worn = wearing.map_or(&[][..], |option| slot.parts_of(option));
-            for part in slot.option_parts.iter().flatten() {
-                if slot_off || !worn.contains(part) {
-                    hidden.extend(self.snapshot.part_faces.get(part).into_iter().flatten().copied());
-                }
-            }
-            let Some(option) = wearing.filter(|_| !slot_off) else { continue };
-            for region in slot.hides_of(option) {
-                hidden.extend(self.snapshot.part_faces.get(region).into_iter().flatten().copied());
-            }
-            for (shape, w) in slot.shapes_of(option) {
-                let total = weights.entry(shape.clone()).or_insert(0.0);
-                *total = (*total + w).min(1.0);
-            }
-        }
+        let (hidden, weights) = self.snapshot.worn(&self.wearing, &self.hidden_slots);
         self.worn_rest = self.snapshot.worn_positions(&weights);
         let keep = |at: usize| u32::try_from(at).is_ok_and(|at| !hidden.contains(&at));
         let pose = self.clip.as_ref().and(self.pose.as_ref());
@@ -240,6 +283,14 @@ impl Editor {
                     rows.push(line);
                 }
             }
+            Some(Drawer::Weapon) => {
+                let state = self.mesh_source.map(|source| (source.weapon)(&viewer.doc, &genos_json::Value::Object(Vec::new())));
+                match state {
+                    Some(Ok(s)) => weapon_rows(&s, &mut rows),
+                    Some(Err(err)) => rows.push(row(err, false, None)),
+                    None => rows.push(row("no mesh documents".into(), false, None)),
+                }
+            }
             Some(Drawer::Versions) => {
                 if viewer.snapshot.checkpoints.is_empty() {
                     rows.push(row(format!("{}: no checkpoints", viewer.doc), false, None));
@@ -291,11 +342,22 @@ impl Editor {
     /// A press or drag at `x` on drawer row `index`: when it is an animator
     /// parameter's row, set the value from where along its slider the pointer is.
     pub(super) fn drawer_slide(&mut self, index: usize, rect: genos_ui::Rect, x: f32) -> bool {
-        let Some(RowAction::Param(name, lo, hi)) = self.drawer_rows().into_iter().nth(index).and_then(|row| row.action) else { return false };
+        let action = self.drawer_rows().into_iter().nth(index).and_then(|row| row.action);
         let (Some(source), Some(viewer)) = (self.mesh_source, self.viewer.as_ref()) else { return false };
-        let (lo, hi) = (f32::from_ne_bytes(lo.to_ne_bytes()), f32::from_ne_bytes(hi.to_ne_bytes()));
+        let float = |bits: u32| f32::from_ne_bytes(bits.to_ne_bytes());
         let share = crate::widgets::share_at(slider_track(rect), x);
-        let _ = (source.anim)(&viewer.doc, Some((&name, lo + share * (hi - lo))));
+        match action {
+            Some(RowAction::Param(name, lo, hi)) => {
+                let _ = (source.anim)(&viewer.doc, Some((&name, float(lo) + share * (float(hi) - float(lo)))));
+            }
+            Some(RowAction::WeaponPart(role, lo, hi)) => {
+                let value = f64::from(float(lo) + share * (float(hi) - float(lo)));
+                let doc = viewer.doc.clone();
+                let _ = (source.weapon)(&doc, &object([("part", string(role)), ("value", genos_json::float(value))]));
+                let _ = self.weapon_playing();
+            }
+            _ => return false,
+        }
         true
     }
 
@@ -315,7 +377,8 @@ impl Editor {
             }
             RowAction::Wear { slot, part } => self.wear(&slot, &part),
             RowAction::Checkpoint(name) => self.go_to_checkpoint(&name),
-            RowAction::Param(..) => Ok(()),
+            RowAction::Param(..) | RowAction::WeaponPart(..) => Ok(()),
+            RowAction::Weapon(action) => self.weapon_action(&object([("action", string(action))])).map(|_| ()),
             RowAction::Clip(None) => self.pose_by(None, 0.0, false),
             RowAction::Clip(Some(name)) => {
                 let viewer = self.viewer.as_ref().ok_or("the viewer is not open")?;
@@ -335,6 +398,33 @@ impl Editor {
         let source = self.mesh_source.ok_or("this program has no mesh documents")?;
         let doc = self.viewer.as_ref().ok_or("the viewer is not open")?.doc.clone();
         (source.checkpoint)(&doc, name)
+    }
+
+    /// Run a weapon action on the shown document and play the weapon clip,
+    /// so the mechanism moves; replies with the weapon's state.
+    pub(super) fn weapon_action(&mut self, args: &Value) -> Result<Value, String> {
+        let source = self.mesh_source.ok_or("this program has no mesh documents")?;
+        let doc = self.viewer.as_ref().ok_or("the viewer is not open")?.doc.clone();
+        let state = (source.weapon)(&doc, args)?;
+        // A held weapon plays on the character's animator, a weapon document on its weapon clip.
+        let clip = state.get("clip").and_then(Value::as_str).unwrap_or(WEAPON_CLIP).to_owned();
+        self.weapon_playing_clip(&clip)?;
+        Ok(state)
+    }
+
+    /// Play the weapon clip unless it is already playing.
+    fn weapon_playing(&mut self) -> Result<(), String> {
+        self.weapon_playing_clip(WEAPON_CLIP)
+    }
+
+    /// Play `clip` (the weapon clip, or a character's animator) unless it is already playing.
+    fn weapon_playing_clip(&mut self, clip: &str) -> Result<(), String> {
+        let viewer = self.viewer.as_ref().ok_or("the viewer is not open")?;
+        if viewer.clip.as_deref() == Some(clip) && viewer.playing {
+            return Ok(());
+        }
+        let time = if viewer.clip.as_deref() == Some(clip) { viewer.time } else { 0.0 };
+        self.pose_by(Some(clip), time, true)
     }
 
     /// Show `part` in slot `slot` in the picture.
@@ -368,7 +458,7 @@ impl Editor {
             }
             Some(name) => {
                 let found = viewer.snapshot.clips.iter().find(|c| c.name == name).ok_or_else(|| format!("{} has no clip {name}", viewer.doc))?;
-                viewer.time = if found.duration > 0.0 { time.rem_euclid(found.duration) } else { 0.0 };
+                viewer.time = clip_time(name, found.duration, time);
                 viewer.clip = Some(name.to_owned());
                 viewer.playing = playing;
                 viewer.last_tick = None;
@@ -401,8 +491,23 @@ impl Editor {
         let now = std::time::Instant::now();
         let step = viewer.last_tick.map_or(0.0, |then| now.duration_since(then).as_secs_f32().min(LONGEST_STEP));
         viewer.last_tick = Some(now);
-        let duration = viewer.clip.as_ref().and_then(|clip| viewer.snapshot.clips.iter().find(|c| &c.name == clip)).map_or(0.0, |c| c.duration);
-        viewer.time = if duration > 0.0 { (viewer.time + step).rem_euclid(duration) } else { 0.0 };
+        self.step_clip(step);
+    }
+
+    /// Move a playing clip on by `seconds` of simulated time: a scripted
+    /// frame step that does not depend on how fast frames paint. The next
+    /// painted frame counts real time from this call.
+    pub fn advance_viewer(&mut self, seconds: f32) {
+        let Some(viewer) = self.viewer.as_mut().filter(|viewer| viewer.playing) else { return };
+        viewer.last_tick = Some(std::time::Instant::now());
+        self.step_clip(seconds.max(0.0));
+    }
+
+    fn step_clip(&mut self, step: f32) {
+        let Some(viewer) = self.viewer.as_mut() else { return };
+        let Some(clip) = viewer.clip.clone() else { return };
+        let duration = viewer.snapshot.clips.iter().find(|c| c.name == clip).map_or(0.0, |c| c.duration);
+        viewer.time = clip_time(&clip, duration, viewer.time + step);
         if let Err(err) = self.pose_now() {
             if let Some(viewer) = self.viewer.as_mut() {
                 viewer.error = Some(err);
@@ -510,6 +615,9 @@ impl Editor {
                 self.wear(slot, part.as_str().ok_or("wear is {slot: part}")?)?;
             }
         }
+        if let Some(args) = value.get("weapon") {
+            self.weapon_action(args)?;
+        }
         if let Some(point) = value.get("checkpoint") {
             self.go_to_checkpoint(point.as_str().ok_or("checkpoint is a checkpoint name")?)?;
         }
@@ -529,5 +637,17 @@ impl Editor {
             }
         }
         Ok(())
+    }
+}
+
+/// A clip's time at `time` seconds: a clip with a length loops, a pose clip
+/// stays at 0, and the animator plays on with no end.
+fn clip_time(clip: &str, duration: f32, time: f32) -> f32 {
+    if clip == genos_scene::ANIMATOR_CLIP {
+        time.max(0.0)
+    } else if duration > 0.0 {
+        time.rem_euclid(duration)
+    } else {
+        0.0
     }
 }

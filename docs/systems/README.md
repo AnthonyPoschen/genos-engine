@@ -24,6 +24,7 @@ Each record uses these headings:
 - [Math](math.md) owns positions, directions, matrices, quaternions, the headless exposure curves, and the proposed bloom chain.
 - [Physics](physics.md) owns the collision step, including mass, friction, springs, capsule, box, and mesh shapes, and the fracture hot-swap. The next pipeline is [physics/plan.md](physics/plan.md).
 - [Fracture](fracture.md) owns the offline Voronoi cook and the `.gfract` asset. The step does not cook.
+- [Weapons](weapons.md) owns the weapon rigs (a bone per standard role), the `.weapon` mechanism data, the replicable weapon state model, the firing cycle and the cosmetic casings. Debug binary: `debug/weapons`.
 - [Scene](scene.md) owns the camera, the scripted layout, the coordinate frame, and the agent endpoint.
 - [Renderer](renderer.md) owns the Vulkan draw, the world, and culling.
 - [UI](ui.md) owns layout, pointer hits, the lighting panel, and the editor dock prototype ([ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md)).
@@ -43,6 +44,7 @@ Each record uses these headings:
 - [Asset browser](asset-browser.md) is the project's assets as one list: by type, with a used-in-scene filter and thumbnails, agent-queryable as `editor_asset_list`.
 - [Mesh kernel](mesh-kernel.md) is the native modelling kernel, primitives, extrude, inset, loop cut, mirror, weld and delete over stable ids, UV projections and skin weights, each reporting what it changed, as the library `genos-meshkernel`.
 - [Asset references](asset-references.md) are the paths with a key fallback between assets, the uses and used-by graph, shared skeletons, clip sets, variants, and slots ([ADR 0047](../adr/0047-asset-references-are-paths-with-a-key-fallback.md), proposed). The library is `genos-assets`, the CLI `genos-assets`, and the MCP commands `editor_asset_refs`, `editor_asset_check` and `editor_asset_actions`.
+- [Character fit](character-fit.md): surface sockets, fit shapes (`fit_to_layer`), the contact check and the slot-combination gate (`debug/character`).
 - [Slot hides and slot shapes](slot-hides-and-shapes.md): what an equipped slot option does to the wearer: the regions it hides and the shapes it drives, in the checks, the viewer and the skinned draw.
 - [Mesh asset](mesh-asset.md) is the bundled mesh asset: parts, levels of detail, material slots, rig, clips and collision shapes in one document an agent edits, with checks, as the library `genos-meshasset`.
 - [Material recipes](material-recipes.md) are the `.recipe` files a mesh part names, and the mesh build's material pass: base colour, ORM, material ID and tint mask maps, with build-time parameters and a runtime tint.

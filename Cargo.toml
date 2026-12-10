@@ -39,6 +39,8 @@ members = [
     "crates/audio",
     "crates/audio-check",
     "crates/fog-check",
+    "crates/weapons",
+    "debug/weapons",
     "examples/camera",
     "examples/stress",
     "debug/scene-lib",
@@ -55,6 +57,7 @@ members = [
     "debug/ui",
     "debug/editor",
     "debug/mesh-kernel",
+    "debug/character",
 ]
 
 [workspace.lints.rust]

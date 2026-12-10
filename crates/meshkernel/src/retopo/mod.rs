@@ -12,7 +12,7 @@
 
 mod extract;
 mod field;
-mod geom;
+pub(crate) mod geom;
 mod strip;
 mod surf;
 

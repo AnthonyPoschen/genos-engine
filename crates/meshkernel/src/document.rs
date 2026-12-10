@@ -26,6 +26,8 @@ mod retopo;
 mod rig;
 mod sculpt;
 mod select;
+mod fit;
+pub(crate) use select::with_clip_sets;
 pub use bake::{bake_maps_in_store, bake_maps_with_high};
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
 use inspect::*;
@@ -325,9 +327,17 @@ fn add_primitive(mesh: &mut Mesh, command: &Value) -> Result<Value, String> {
     if let Some(part) = command.get("part").and_then(Value::as_str) {
         mesh.add_part(part, None, &vertices, &faces)?;
     }
-    mesh.selection.vertices = vertices.iter().copied().collect();
-    mesh.selection.edges.clear();
-    mesh.selection.faces = faces.iter().copied().collect();
+    // Select the new primitive in whatever mode the selection is in: in edge
+    // mode an empty edge set left nothing selected for the next transform.
+    let mut edges = std::collections::BTreeSet::new();
+    for face in &faces {
+        let corners = mesh.face(*face)?.clone();
+        for (i, &a) in corners.iter().enumerate() {
+            let b = corners[(i + 1) % corners.len()];
+            edges.insert([a.min(b), a.max(b)]);
+        }
+    }
+    mesh.apply_selection(crate::select::SetOp::Set, vertices.iter().copied().collect(), edges, faces.iter().copied().collect());
     Ok(object([("vertices", size(vertices.len())), ("faces", size(faces.len()))]))
 }
 
@@ -595,6 +605,9 @@ fn run_surface(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Va
     if let Some(reply) = rig::run(mesh, name, command)? {
         return Ok(Some(reply));
     }
+    if let Some(reply) = fit::run_fit(mesh, name, command)? {
+        return Ok(Some(reply));
+    }
     if let Some(reply) = run_clips(mesh, name, command)? {
         return Ok(Some(reply));
     }
@@ -846,8 +859,8 @@ fn parse_tracks(command: &Value) -> Result<Vec<crate::Track>, String> {
             let keys = keys
                 .iter()
                 .map(|key| {
-                    let time = key.get("time").and_then(Value::as_f64).ok_or("each key is {time, rotation}")?;
-                    Ok(crate::Key { time, rotation: vec3(key, "rotation", [0.0; 3])? })
+                    let time = key.get("time").and_then(Value::as_f64).ok_or("each key is {time, rotation, offset?}")?;
+                    Ok(crate::Key { time, rotation: vec3(key, "rotation", [0.0; 3])?, offset: crate::clip::offset_of(key)? })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             Ok(crate::Track { bone: bone.to_owned(), keys })

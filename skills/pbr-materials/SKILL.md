@@ -40,6 +40,7 @@ The library is in `assets/materials/`. "Light base" means a 0.45 to 0.8 grey mea
 | `glass_lens` | Optic and light lenses. Opaque in the renderer. |
 | `brass` | Cases and fittings. Metal. |
 | `ocp_fabric` | Uniform (jacket, trousers, cap). Generated OCP-style camo on ripstop. Tintable. |
+| `cotton_jersey` | T-shirts and the torso of a combat shirt. Matte fine knit. Light base, default tan 499. |
 | `ocp_cordura` | Plate carrier, pouches, packs. The same camo on 500D basket weave. Tintable. |
 | `helmet_cover` | The camo cover on a helmet shell. Tintable. |
 | `coyote_cordura` | Plain pouches, holsters, belt panels. Light base, default coyote 498. |

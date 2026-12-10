@@ -830,6 +830,7 @@ const fn kind_tag(kind: Kind) -> &'static str {
         Kind::ClipSet => "[C]",
         Kind::Animator => "[N]",
         Kind::MaterialRecipe => "[P]",
+        Kind::Weapon => "[W]",
     }
 }
 
@@ -887,7 +888,7 @@ fn build_inspector_lines(root: &Path, asset: &Asset) -> Vec<Line> {
                 lines.push(Line::new("Format", ext.to_ascii_uppercase()));
             }
         }
-        Kind::Scene | Kind::Material | Kind::Sound | Kind::Script | Kind::Source | Kind::Skeleton | Kind::ClipSet | Kind::Animator | Kind::MaterialRecipe => {
+        Kind::Scene | Kind::Material | Kind::Sound | Kind::Script | Kind::Source | Kind::Skeleton | Kind::ClipSet | Kind::Animator | Kind::MaterialRecipe | Kind::Weapon => {
             if let Some(ext) = full.extension().and_then(|e| e.to_str()) {
                 lines.push(Line::new("Format", ext.to_ascii_uppercase()));
             }

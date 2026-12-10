@@ -1,0 +1,189 @@
+{
+ "format": "genos-weapon",
+ "version": 1,
+ "key": "a7c3e9015b2d4f68",
+ "name": "test side-handle rifle",
+ "mesh": {
+  "path": "assets/test/meshes/test_side_rifle.json",
+  "key": "51de0a11e5f1c4e7"
+ },
+ "tick_hz": 240,
+ "park": [
+  0,
+  0,
+  -0.1
+ ],
+ "capacity": 30,
+ "cycles": "bolt_carrier",
+ "pulls": "charging_handle",
+ "lock_value": 0.064,
+ "roles": [
+  {
+   "role": "charging_handle",
+   "parts": [
+    "side_handle_stem",
+    "side_handle_knob"
+   ],
+   "motion": "slide",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "pivot": [
+    0.031,
+    0.041,
+    0.115
+   ],
+   "travel": [
+    0,
+    0.08
+   ]
+  },
+  {
+   "role": "bolt_carrier",
+   "parts": [],
+   "motion": "slide",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "pivot": [
+    0,
+    0.044,
+    0.06
+   ],
+   "travel": [
+    0,
+    0.08
+   ],
+   "follows": {
+    "role": "charging_handle",
+    "map": [
+     [
+      0,
+      0
+     ],
+     [
+      0.08,
+      0.08
+     ]
+    ]
+   }
+  },
+  {
+   "role": "magazine",
+   "parts": [],
+   "motion": "slide",
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "pivot": [
+    0,
+    0.0129,
+    0.09
+   ],
+   "travel": [
+    0,
+    0.15
+   ]
+  },
+  {
+   "role": "bolt_catch",
+   "parts": [
+    "bolt_catch"
+   ],
+   "motion": "turn",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "pivot": [
+    0.017,
+    0.0255,
+    0.0519
+   ],
+   "travel": [
+    -8,
+    0
+   ],
+   "rest": 0
+  }
+ ],
+ "detents": [
+  {
+   "name": "safe",
+   "value": 0,
+   "safe": true
+  },
+  {
+   "name": "semi",
+   "value": 90
+  }
+ ],
+ "cycle": {
+  "seconds": 0.065,
+  "rate_rpm": 800,
+  "back": 0.4,
+  "dwell": 0.48,
+  "eject_at": 0.3
+ },
+ "durations": {
+  "rack": 0.45,
+  "mag_out": 0.35,
+  "mag_in": 0.3,
+  "release": 0.12
+ },
+ "ejection": {
+  "socket": "ejection_port",
+  "direction": [
+   -0.9,
+   0.3,
+   -0.3
+  ],
+  "spread_deg": 10,
+  "speed": [
+   3.0,
+   5.0
+  ],
+  "spin": [
+   30,
+   80
+  ],
+  "restitution": 0.35,
+  "lifetime": 2.0,
+  "length": 0.045,
+  "radius": 0.0048
+ },
+ "sockets": {
+  "muzzle": "muzzle",
+  "ejection_port": "ejection_port",
+  "mag_well": "magazine",
+  "charging_handle_grab": "charging_handle_grab",
+  "bolt_catch_button": "bolt_catch_button"
+ },
+ "actions": [
+  "fire",
+  "mag_out",
+  "mag_in",
+  "rack",
+  "bolt_catch_release"
+ ],
+ "hands": {
+  "clips": {
+   "rack": "rack_handle",
+   "release": "bolt_catch_press",
+   "mag_tactical": "mag_change_tactical",
+   "mag_empty": "mag_change_empty"
+  },
+  "grips": {
+   "handle": "charging_handle_grab",
+   "release": "bolt_catch_button",
+   "magazine": "magazine"
+  }
+ }
+}

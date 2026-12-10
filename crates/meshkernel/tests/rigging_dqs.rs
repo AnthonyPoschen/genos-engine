@@ -335,10 +335,12 @@ fn corrective_shape_mcp_command_clips_undo_and_save_roundtrip() {
                 Key {
                     time: 0.0,
                     rotation: [0.0, 0.0, 0.0],
+                    offset: [0.0; 3],
                 },
                 Key {
                     time: 1.0,
                     rotation: [0.0, 0.0, 90.0],
+                    offset: [0.0; 3],
                 },
             ],
         }],
@@ -500,4 +502,33 @@ fn bone_heat_weights_solidified_double_walled_garment_over_body() {
         upper_chest > upper_spine && (upper_chest + upper_spine - 1.0).abs() < 1e-6,
         "upper outer garment weights must partition cleanly between chest ({upper_chest:.4}) and spine ({upper_spine:.4})"
     );
+}
+
+#[test]
+fn a_bone_corrective_recorded_from_a_checkpoint_moves_only_the_bent_pose() {
+    use genos_docstore::Editable;
+    let mut mesh = primitives::cuboid([1.0, 2.0, 1.0]).unwrap_or_default();
+    let _ = mesh.add_bone("hip", None, [0.0, -1.0, 0.0], Some([0.0, 0.0, 0.0]));
+    let _ = mesh.add_bone("spine", Some("hip"), [0.0, 0.0, 0.0], Some([0.0, 1.0, 0.0]));
+    let _ = mesh.auto_weights(&[], 2);
+    let keys = vec![Key { time: 0.0, rotation: [0.0, 0.0, 0.0], offset: [0.0; 3] }, Key { time: 1.0, rotation: [0.0, 0.0, 90.0], offset: [0.0; 3] }];
+    let _ = mesh.set_clip("bend", 1.0, vec![Track { bone: "spine".into(), keys }]);
+    let target = *mesh.model.vertices.keys().next().unwrap_or(&1);
+    let rest_before = mesh.model.vertices[&target];
+    let bent_before = mesh.sample_clip("bend", 1.0, false).unwrap_or_default().vertices[&target];
+    assert!(mesh.checkpoint("before_bend_fix", "", None).is_ok());
+    if let Some(p) = mesh.model.vertices.get_mut(&target) {
+        p[1] += 0.25;
+    }
+    let reply = mesh
+        .run(&json(r#"{"command":"add_corrective_shape","name":"bend_fix","bone":"spine","axis":"z","trigger_deg":90,"falloff_deg":45,"base":"before_bend_fix"}"#))
+        .map(|r| r.1);
+    assert_eq!(reply.as_ref().ok().and_then(|r| r.get("vertices")).and_then(Value::as_u64), Some(1), "{reply:?}");
+    assert_eq!(mesh.model.vertices[&target], rest_before, "the rest pose goes back to the checkpoint");
+    let rest_now = mesh.sample_clip("bend", 0.0, false).unwrap_or_default().vertices[&target];
+    let bent_now = mesh.sample_clip("bend", 1.0, false).unwrap_or_default().vertices[&target];
+    assert!((0..3).all(|k| (rest_now[k] - rest_before[k]).abs() < 1e-12), "no change at rest: {rest_now:?}");
+    assert!(((bent_now[1] - bent_before[1]) - 0.25).abs() < 1e-9, "the full offset at the trigger: {bent_now:?} {bent_before:?}");
+    let both = mesh.run(&json(r#"{"command":"add_corrective_shape","name":"x","bone":"spine","axis":"z","trigger_deg":90,"base":"before_bend_fix","deltas":{}}"#));
+    assert!(both.is_err_and(|e| e.contains("not both")));
 }

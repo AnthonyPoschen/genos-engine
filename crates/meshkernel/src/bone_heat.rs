@@ -332,19 +332,48 @@ fn closest_on_bone(p: V3, segs: &[(V3, V3)]) -> (f64, V3) {
     (best_d, best_q)
 }
 
+/// A mirror-invariant key for a point: |x|, then y, then z.
+fn mirror_key(p: V3) -> (f64, f64, f64) {
+    (p[0].abs(), p[1], p[2])
+}
+
+/// The corner triples a face is cut into, in its own winding. A quad is cut
+/// along its shorter diagonal (a tie goes to the diagonal whose end has the
+/// smaller `mirror_key`), so the cut depends on the geometry, not on the
+/// corner the face starts at: a face and its mirror image are cut alike, and
+/// a mirrored mesh gets mirrored weights. A fan from corner 0 cut the two
+/// sides of the soldier body along different diagonals (every mirrored face
+/// starts at another corner after `symmetrize`), and the left elbow kept 2 %
+/// less volume than the right. Other faces fan from corner 0.
+fn face_triangles(corners: &[u64], at: impl Fn(u64) -> Option<V3>) -> Vec<[usize; 3]> {
+    if corners.len() == 4 {
+        if let (Some(a), Some(b), Some(c), Some(d)) = (at(corners[0]), at(corners[1]), at(corners[2]), at(corners[3])) {
+            let (l02, l13) = (length(sub(c, a)), length(sub(d, b)));
+            let tol = 1e-12 * (l02 + l13);
+            let use_13 = if (l02 - l13).abs() > tol {
+                l13 < l02
+            } else {
+                let k02 = if mirror_key(a) < mirror_key(c) { mirror_key(a) } else { mirror_key(c) };
+                let k13 = if mirror_key(b) < mirror_key(d) { mirror_key(b) } else { mirror_key(d) };
+                k13 < k02
+            };
+            return if use_13 { vec![[1, 2, 3], [1, 3, 0]] } else { vec![[0, 1, 2], [0, 2, 3]] };
+        }
+    }
+    (1..corners.len().saturating_sub(1)).map(|k| [0, k, k + 1]).collect()
+}
+
 fn collect_component_triangles(mesh: &Mesh, comp_set: &BTreeSet<u64>) -> Vec<Tri> {
     let mut tris = Vec::new();
     for corners in mesh.model.faces.values() {
         if corners.len() < 3 || !corners.iter().all(|v| comp_set.contains(v)) {
             continue;
         }
-        let Some(&p0) = mesh.model.vertices.get(&corners[0]) else {
-            continue;
-        };
-        for k in 1..corners.len() - 1 {
-            let (Some(&p1), Some(&p2)) = (
-                mesh.model.vertices.get(&corners[k]),
-                mesh.model.vertices.get(&corners[k + 1]),
+        for [i0, i1, i2] in face_triangles(corners, |v| mesh.model.vertices.get(&v).copied()) {
+            let (Some(&p0), Some(&p1), Some(&p2)) = (
+                mesh.model.vertices.get(&corners[i0]),
+                mesh.model.vertices.get(&corners[i1]),
+                mesh.model.vertices.get(&corners[i2]),
             ) else {
                 continue;
             };
@@ -371,7 +400,7 @@ fn collect_component_triangles(mesh: &Mesh, comp_set: &BTreeSet<u64>) -> Vec<Tri
                 [0.0; 3]
             };
             tris.push(Tri {
-                verts: [corners[0], corners[k], corners[k + 1]],
+                verts: [corners[i0], corners[i1], corners[i2]],
                 p: [p0, p1, p2],
                 normal,
                 min,
@@ -471,11 +500,9 @@ fn build_component_laplacian(mesh: &Mesh, comp: &[u64]) -> ComponentLaplacian {
         if corners.len() < 3 {
             continue;
         }
-        let Some(&i0) = index.get(&corners[0]) else {
-            continue;
-        };
-        for k in 1..corners.len() - 1 {
-            let (Some(&i1), Some(&i2)) = (index.get(&corners[k]), index.get(&corners[k + 1])) else {
+        let at = |v: u64| index.get(&v).map(|&i| positions[i]);
+        for [c0, c1, c2] in face_triangles(corners, at) {
+            let (Some(&i0), Some(&i1), Some(&i2)) = (index.get(&corners[c0]), index.get(&corners[c1]), index.get(&corners[c2])) else {
                 continue;
             };
             let (p0, p1, p2) = (positions[i0], positions[i1], positions[i2]);
@@ -546,7 +573,15 @@ fn finalize_vertex_weights(
         }
     }
     kept.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
-    kept.truncate(count);
+    if kept.len() > count && count > 0 {
+        // Bones tied at the cut (a centre-line vertex between `arm_l` and
+        // `arm_r`) all go: keeping one by name would weight a centre-line
+        // vertex to one side, and the mirrored rig would not match.
+        let edge = kept[count].0;
+        let tol = edge.abs() * 1e-9 + 1e-15;
+        let strictly_above = kept.iter().take_while(|(w, _)| *w > edge + tol).count();
+        kept.truncate(if (kept[count - 1].0 - edge).abs() <= tol && strictly_above > 0 { strictly_above } else { count });
+    }
     let total: f64 = kept.iter().map(|(w, _)| *w).sum();
     let denom = if total > 1e-18 { total } else { 1.0 };
     kept.into_iter()

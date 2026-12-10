@@ -36,7 +36,10 @@ else:
     d.prism("slide", slide, SW, bevel=0.0)
 # Ejection port with the barrel hood showing on the right.
 d.bbox("barrel_hood", [-0.0105, 0.004, -0.018], [0.0105, SY1 + 0.0003, 0.026], 0.0008)
-d.lathe("barrel", [[0, 0], [0.0068, 0], [0.0068, 0.004], [0.0045, 0.0048], [0.0045, 0.006], [0, 0.006]], [0, 0, ZF - 0.0045], 64, 12)
+# The barrel runs from the hood to the crown: hidden in the slide at rest, it
+# shows when the slide runs back (weapon rig).
+BL = ZF + 0.0015 - 0.025
+d.lathe("barrel", [[0, 0], [0.0068, 0], [0.0068, BL - 0.002], [0.0045, BL - 0.0012], [0.0045, BL], [0, BL]], [0, 0, 0.025], 64, 12)
 # Sights: a notch rear sight and a post front sight, dovetailed.
 d.prism("rear_sight", [[-0.081, SY1], [-0.068, SY1], [-0.069, SY1 + 0.0072], [-0.079, SY1 + 0.0072]], 0.022, bevel=0.0008, seg=2)
 d.prism("front_sight", [[0.108, SY1], [0.116, SY1], [0.115, SY1 + 0.0055], [0.109, SY1 + 0.0055]], 0.0045, bevel=0.0006, seg=2)
@@ -99,7 +102,7 @@ for part in list(d.parts):
         d.part(part, "brass")
     else:
         d.part(part, "parkerized_steel")
-for name, pos in (("grip_r", [0, -0.05, -0.035]), ("foregrip_l", [0.105, -0.005, -0.03]), ("muzzle", [0, 0, 0.12]), ("sight", [0, 0.026, -0.062])):
+for name, pos in (("grip_r", [0, -0.05, -0.035]), ("foregrip_l", [0.055, -0.095, -0.045]), ("muzzle", [0, 0, 0.12]), ("sight", [0, 0.026, -0.062])):
     d.cmds.append({"command": "set_socket", "name": name, "position": pos})
 n = d.write(out)
 print("pistol", lod, n, "commands,", len(d.parts), "parts")

@@ -1,0 +1,1205 @@
+#!/usr/bin/env python3
+"""The soldier's production upper-body clips (soldier v2 A3).
+
+Usage (from the repository root):
+  python3 -I tools/character/soldier_a3/upper.py [--write] [--out DIR] [--rifle PATH] [--pistol PATH]
+      [--body GMESH] [--mesh-do PATH] [--skeleton PATH] [--skin GMESH]
+      [--fit-pistol-grip] [--fit-pistol-support] [--wear body|coat|carrier]
+
+--write     write the clip sets under assets/anims (default: under DIR)
+--out DIR   work folder (default ./genos-debug/soldier/a3/clips)
+--rifle     the rifle document (default assets/meshes/m4_rifle.json)
+--pistol    the pistol document (default assets/meshes/pistol.json)
+--body      the soldier body, for the face points of the cheek weld
+            (default assets/source/soldier/body_cage.gmesh)
+--mesh-do   the mesh_do binary that exports the body
+            (default target/release/examples/mesh_do)
+--skeleton  the rig (default assets/rigs/humanoid.skeleton)
+--skin      the bound body for the shoulder hump gate
+            (default genos-debug/soldier/a3/render/bound.gmesh)
+--fit-pistol-grip     print the pistol's grip_r turn that keeps the right
+                      wrist straightest, and stop
+--fit-pistol-support  print the support hand's turn on the pistol
+                      (PISTOL_SUPPORT) that keeps the left wrist
+                      straightest, and stop
+--wear      the outermost worn layer that gives `shoulder_pocket_r`
+            (body.py WEAR_POCKET; default body). body writes the sets
+            below; coat and carrier write only humanoid_<wear>.clips,
+            that layer's option set: `aim_idle`, `carry`, `carry_aim`,
+            `carry_crouch`, `regrip`, the aim grid, `fire` and `reload`
+            with the butt on its pocket. Run carrier and coat before body
+            (they read A1's aim_idle before body's write).
+
+It reads A1's `aim_idle` (the bladed rifle stance, the hips 32 degrees to
+the right) and `aim_idle_square` (the pistol's square stance) from
+assets/anims/humanoid_locomotion.clips: run locomotion.py --write first.
+
+It writes:
+  humanoid_locomotion.clips  `aim_idle` (upper body replaced; the legs are
+                             A1's), `carry`, `carry_aim` (the carry with the
+                             spine square, under the aim), `carry_crouch`
+                             and `regrip` (rifle)
+  humanoid_directional.clips A1's `aim_walk_*` with the aim's upper body
+  humanoid_aim.clips         `aim_c` and the 8 poses 45 degrees round it
+  humanoid_combat.clips      `fire` (recoil and return) and `reload`
+  humanoid_hands.clips       `relaxed_l`, `relaxed_r`, `fist_l`, `fist_r`
+  humanoid_m4.clips          `grip_r`, `support_l` (the handguard), and the
+                             foregrip options' `support_l_vertical`,
+                             `support_l_angled`
+  humanoid_pistol.clips      the pistol option's set: `grip_r`, `support_l`,
+                             `carry`, `regrip`, `aim_idle`, `aim_c` and its
+                             grid, `fire`
+
+The aim: the rifle's sight line goes through the right eye with the eye 9 cm
+behind the grip, the butt's upper half in the shoulder pocket, the head
+upright (its forward axis on the aim, so the animator's look leaves it), and
+the cheek on the stock. A least-squares solve finds the chest, neck, head
+cant and right clavicle. The hips take most of the chest's blade (the
+stance), the spine and the chest share the rest. The aim grid's yaw turns
+the hips over the planted feet (the legs re-solved) and the waist up to
+WAIST_GOAL of twist; its low row bends the hips and the knees. The carry is
+the low ready of TC 3-22.9 (figure 6-5): chest upright with a slight lean,
+the butt on the plate carrier under the pocket, the muzzle 35 degrees down,
+the head up, the elbows as low as the carrier's pouches let them be; the
+crouched carry keeps the muzzle 35 degrees down. Gates on the dressed
+soldier's kit (body.py KIT): the torso's twist (`twists`) and the arms'
+clearance (`clearance`). It prints each gate (PASS or FAIL) and a summary.
+"""
+import argparse
+import json
+import os
+import secrets
+import subprocess
+import sys
+
+import numpy as np
+from scipy.optimize import least_squares
+from scipy.spatial.transform import Rotation
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from body import (MASK, CARRIER_FRONT, CARRY_AHEAD, WEAR_POCKET, pocket_of, CLEAR_MIN, CONTACT_MAX, FRONT_POUCHES, KIT, NEED, TWIST_MAX, WAIST_MAX, clearance, solve_leg, twists, SOCKET, UPPER, BUTT, elbow_bend, EYE_R, EYE_Z, MAG_POUCH_L, PISTOL_SIGHT, POCKET_R, SIGHT_Y, STOCK, SUPPORT_L, Pose, Skeleton, Weapon,  # noqa: E402
+                  aim_dir, angle, first_keys, hold, look, matrix_euler, point, posture, rot, solve_arm, weapon_frame)
+import skin as skin_mod  # noqa: E402
+
+LEAN = 20.0       # chest forward lean in the aim (model space), degrees
+BLADE = -34.0     # chest yaw in the aim (to the right: the bladed stance; round 4: over the hips' 32 for every worn layer, so the grid's waist stays in 20)
+HIP = 8.0         # the aim stance's hip bend: the pelvis turns forward, the thighs keep their turn
+SPINE_LEAN = 14.0  # the aim stance's spine lean in the model (between the hips and the chest)
+HIP_DOWN = 25.0   # more hip bend at the grid's low row (aim 45 degrees down)
+HIP_UP = 16.0     # the top row: the hips tilt back (the chest pitched up over a level pelvis twisted the waist 23 at up-left)
+KNEE_DROP = 0.04  # the low row: the pelvis lower (the knees bend), m
+SIT_BACK = 0.03   # and further back, m
+TRUNK_SHARE = (0.4, 1.0)  # the aim grid's yaw: the waist's share to the right and to the left (the hips take the rest)
+CARRY_CHEST = -12.0  # the carry's chest yaw over the square hips (round 3: -22 twisted the waist 27 walking)
+CARRY_SPINE = -20.0  # the carry's spine key (the layer takes 30 %: the spine turns about half the chest's yaw)
+HIP_MAX = 34.0  # the grid's hip turn over planted feet at most (degrees; past it the feet step: a turn in place; the corners need 33)
+WAIST_GOAL = 17.0  # the waist's twist the grid's yaw may reach, degrees (gate WAIST_MAX)
+# The cheek's place along the stock and the butt's height in the pocket are
+# solved inside these ranges (TC 3-22.9: the butt is high enough in the
+# shoulder for an upright head; each firer finds the cheek's place).
+EYE_Z_RANGE = (-0.21, -0.08)   # the eye along the bore from the rifle's origin (m; round 4: the butt on the vest puts the cheek further back on the stock)
+INBOARD = 0.001  # the butt at most this far inboard of the pocket (m; round 4: none, the worn layer's socket is where it sits)
+BUTT_UP = 0.06    # the butt's middle at most this far over the pocket (m; the pad is 0.13 high: the pocket stays on its face)
+HEAD_TILT = 10.0  # the head's forward tilt from upright at most (degrees)
+POLE_R = (-0.35, -1.0, -0.25)   # right elbow: down, out a little, back
+POLE_L = (0.15, -1.0, 0.1)      # left elbow: down under the handguard
+WRIST_MAX = 45.0  # a held weapon's grip keeps the shooting wrist within this bend, degrees
+# The pistol's magazine base (the baseplate's middle) in its frame.
+PISTOL_MAG = np.array([0.0, -0.128, -0.066])
+# The support hand's turn in the pistol's frame (`--fit-pistol-support`: the left
+# wrist straightest in the aim and the carry, its wrist on `foregrip_l`).
+PISTOL_SUPPORT = (-0.97, -47.48, -157.42)
+# The aim's posture limits (TC 3-22.9 figure 6-7: the head nearly upright, the
+# rifle brought up to the eye, the chest not folded).
+NECK_MAX = 20.0      # the neck's forward bend from the chest, degrees
+CLAVICLE_MAX = 12.0  # the right clavicle's forward (or back) turn, degrees
+CLAVICLE_UP_MAX = 10.0  # the right clavicle's turn up (a shrug), degrees
+SHOULDER_TOP = 0.065  # the right shoulder's skin top at least this far under the eye, m
+FOLD_MAX = 35.0      # the chest's forward bend from the pelvis at every grid pose, degrees
+FAILS = []
+# Full-body poses for the renders: name -> [(time, Pose)].
+PREVIEW = {}
+
+
+def preview_set(sk):
+    from body import full_keys
+    clips = []
+    for name, frames in PREVIEW.items():
+        tracks = {}
+        dur = max(t for t, _ in frames) or 1.0
+        for t, p in frames:
+            eul, off = full_keys(p)
+            for b, e in eul.items():
+                k = {"time": round(t, 4), "rotation": [round(float(v), 4) for v in e]}
+                if b in off:
+                    k["offset"] = [round(float(v), 5) for v in off[b]]
+                tracks.setdefault(b, []).append(k)
+        if len(frames) == 1:
+            for b in tracks:
+                tracks[b].append(dict(tracks[b][0], time=1.0))
+        clips.append({"name": name, "duration": dur, "tracks": [{"bone": b, "keys": k} for b, k in tracks.items()]})
+    return {"format": "genos-clip-set", "version": 1, "clips": clips}
+
+
+def gate(ok, text):
+    print(("PASS " if ok else "FAIL ") + text)
+    if not ok:
+        FAILS.append(text)
+
+
+SK = None
+WEAR = "body"  # the outermost worn layer that gives `shoulder_pocket_r` (--wear)
+
+
+def twist_gate(name, w):
+    """The torso's twist in a pose: spine and chest each at most TWIST_MAX on
+    their parent, the chest at most WAIST_MAX on the pelvis."""
+    t = twists(SK, w)
+    gate(max(abs(t["spine"]), abs(t["chest"])) <= TWIST_MAX and abs(t["waist"]) <= WAIST_MAX,
+         f"{name}: twist spine {t['spine']:+.1f} chest {t['chest']:+.1f} deg (at most {TWIST_MAX:.0f}), waist {t['waist']:+.1f} (at most {WAIST_MAX:.0f}); neck {t['neck']:+.1f}")
+    return t
+
+
+def clear_gate(name, worst):
+    """The arms against the kit: `worst` is ((bone, box), the margin over the
+    box's rule in metres): a "clear" box at least CLEAR_MIN away, a "contact"
+    box (the front pouches, the cummerbund) the sleeve at most CONTACT_MAX in."""
+    (bone, box), c = worst
+    rule = KIT[box][3]
+    raw = c + NEED[rule]
+    limit = f"at least {CLEAR_MIN * 100:.0f}" if rule == "clear" else f"contact, at most {CONTACT_MAX * 1000:.0f} mm in"
+    if WEAR != "carrier":
+        # The kit's boxes still keep the elbows where they clear a carrier, but none is worn here.
+        print(f"INFO {name}: arm {raw * 100:+.1f} cm from the carrier's boxes ({bone} to {box}); no carrier worn ({WEAR}), not gated")
+        return
+    gate(c >= 0.0, f"{name}: arm {raw * 100:+.1f} cm from the kit ({bone} to {box}, {rule}: {limit}; margin {c * 100:+.1f})")
+
+
+def worst_clear(sk, w, skip=()):
+    return min(clearance(sk, w, skip).items(), key=lambda kv: kv[1])
+
+
+def face_points(body, mesh_do, work):
+    path = os.path.join(work, "face_points.json")
+    if os.path.exists(path):
+        return np.array(json.load(open(path)))
+    os.makedirs(work, exist_ok=True)
+    tmp = os.path.join(work, "face.gmesh")
+    subprocess.run(["cp", body, tmp], check=True)
+    subprocess.run([mesh_do, tmp, json.dumps([{"command": "save", "path": os.path.join(work, "face.json")}])], check=True, capture_output=True)
+    doc = json.load(open(os.path.join(work, "face.json")))["mesh"]
+    v = {x[0]: x[1:4] for x in doc["vertices"]}
+    ids = [i for p in doc["parts"] if p["name"] in ("head", "jaw") for i in p["vertices"]]
+    pts = np.array([v[i] for i in ids])
+    keep = pts[(pts[:, 0] < 0.01) & (pts[:, 1] > 1.55) & (pts[:, 1] < 1.69) & (pts[:, 2] > 0.0)]
+    json.dump(np.round(keep, 5).tolist(), open(path, "w"))
+    for f in ("face.gmesh", "face.json", "face.json.history.json"):
+        if os.path.exists(os.path.join(work, f)):
+            os.remove(os.path.join(work, f))
+    return keep
+
+
+def stock_gap(face_world, r_rifle, at0):
+    """Signed distance (m) from the face to the stock box: < 0 is into the stock."""
+    q = (face_world - at0) @ r_rifle  # rifle-frame points, at0 = the rifle's origin in the world
+    lo, hi = STOCK
+    out = np.maximum(np.maximum(lo - q, q - hi), 0.0)
+    outside = np.linalg.norm(out, axis=1)
+    inside = np.min(np.minimum(q - lo, hi - q), axis=1)
+    d = np.where(np.all((q > lo) & (q < hi), axis=1), -inside, outside)
+    return float(d.min())
+
+
+def base_pose(sk, clip, weapon_key, cancel=False):
+    r, o = first_keys(clip)
+    p = Pose(sk, r, o, weapon_key)
+    if cancel:
+        # The aim stance turns the pelvis; the spine turns back, so the chest's base is square.
+        w = sk.pose({b: r.get(b, (0, 0, 0)) for b in sk.order}, o)
+        p.base["spine"] = w["pelvis"][0].T
+    return p
+
+
+def place(sk, pose, weapon, r_frame, at, q, left_q, r_left, pole_r=POLE_R, pole_l=POLE_L):
+    """Both hands on the weapon: its frame `r_frame` with point `q` at `at`; the left wrist on `left_q`."""
+    r_h, wrist = hold(sk, pose, pose.world(), weapon, r_frame, at, q)
+    miss_r, bend_r = solve_arm(sk, pose, "r", wrist, r_h, pole_r)
+    w = pose.world()
+    rr, at_ = weapon_frame(sk, w, weapon)
+    target = at_(left_q)
+    miss_l, bend_l = solve_arm(sk, pose, "l", target, rr @ r_left, pole_l)
+    return miss_r, miss_l, bend_r, bend_l
+
+
+def hinge(r_pelvis, r_thighs, deg):
+    """The hip bend: the pelvis turned `deg` forward about its own x, each thigh turned back so it keeps its turn."""
+    h = rot((deg, 0.0, 0.0))
+    return r_pelvis @ h, [h.T @ t for t in r_thighs]
+
+
+def yaw_of(r):
+    """The heading (degrees, + left) of a turn's forward axis."""
+    f = r @ np.array([0.0, 0.0, 1.0])
+    return float(np.degrees(np.arctan2(f[0], f[2])))
+
+
+def stance_base(sk, clip, weapon_key, chest_yaw=None):
+    """The aim stance: the clip's first key with the hip bend, and the spine at
+    SPINE_LEAN in the model, turned half way from the hips' heading to
+    `chest_yaw` (the stance's own hips when None), so the spine and the chest
+    share the waist's twist. The layer keys the same spine (the aim layer's
+    30 % spine blend then changes nothing)."""
+    p = base_pose(sk, clip, weapon_key)
+    p.base = dict(p.base)
+    p.base["pelvis"], (p.base["thigh_l"], p.base["thigh_r"]) = hinge(p.base["pelvis"], [p.base["thigh_l"], p.base["thigh_r"]], HIP)
+    w = sk.pose({b: matrix_euler(m) for b, m in p.base.items()}, p.off)
+    hips = yaw_of(w["pelvis"][0])
+    yaw = hips if chest_yaw is None else hips + 0.5 * (chest_yaw - hips)
+    p.base["spine"] = w["pelvis"][0].T @ rot((0.0, yaw, 0.0)) @ rot((SPINE_LEAN, 0.0, 0.0))
+    p.layer["spine"] = p.base["spine"]
+    return p
+
+
+def solve_aim(sk, base, rifle, face, skin=None, d=(0, 0, 1.0)):
+    """The rifle aim along `d` by least squares: the chest, the neck, the head's
+    cant and tilt, the right clavicle, the cheek's place along the stock and the
+    butt's height in the pocket, inside the posture limits (NECK_MAX,
+    CLAVICLE_MAX, CLAVICLE_UP_MAX, HEAD_TILT, SHOULDER_TOP)."""
+    d = np.asarray(d, float)
+    r_rifle = look(d)
+
+    def build(x):
+        p = base.copy()
+        p.chest = rot((x[0], x[1], x[2]))
+        p.layer["neck"] = rot((x[3], x[4], x[5]))
+        p.layer["clavicle_r"] = rot((0.0, x[7], x[8]))
+        p.layer["clavicle_l"] = rot((0.0, -6.0, 0.0))
+        w = p.world()
+        p.set_world(w, "head", look(d, roll=x[6]) @ rot((x[9], 0.0, 0.0)))
+        w = p.world()
+        eye = point(sk, w, "head", EYE_R)
+        origin = eye - r_rifle @ np.array([0.0, SIGHT_Y, x[10]])
+        return p, w, eye, origin
+
+    def resid(x):
+        p, w, eye, origin = build(x)
+        butt = origin + r_rifle @ (BUTT + np.array([0.0, x[11], 0.0]))
+        pocket = point(sk, w, "clavicle_r", pocket_of(WEAR)) + w["chest"][0] @ np.array([x[12], 0.0, 0.0])
+        hw = w["head"]
+        fw = face @ hw[0].T + hw[1]
+        gap = stock_gap(fw, r_rifle, origin)
+        pos = posture(sk, w)
+        r = list((butt - pocket) / 0.004)
+        r += [(x[0] - LEAN) / 4, (x[1] - BLADE) / 1, x[2] / 6, x[3] / 15, x[4] / 15, x[5] / 15, x[6] / 8, x[7] / 12, x[8] / 12, x[9] / 10,
+              (x[10] + 0.11) / 0.3, x[11] / 0.04, x[12] / 0.03]
+        r.append((gap + 0.008) / 0.004)
+        r += [max(0.0, pos["neck"] - NECK_MAX + 0.5) / 0.2, max(0.0, abs(pos["clavicle_r"]) - CLAVICLE_MAX + 0.5) / 0.2,
+              max(0.0, pos["clavicle_r_up"] - CLAVICLE_UP_MAX + 0.5) / 0.2]
+        if skin is not None:
+            r.append(max(0.0, SHOULDER_TOP + 0.003 - skin_mod.shoulder_top(skin, sk, w)) / 0.002)
+        return r
+
+    lo = [-10, BLADE - 5, -20, -30, -30, -30, -20, -30, -30, 0.0, EYE_Z_RANGE[0], -BUTT_UP, 0.0]
+    hi = [40, 10, 20, 30, 30, 30, 20, 30, 30, HEAD_TILT + 1e-6, EYE_Z_RANGE[1], 0.0, INBOARD]
+    # Starts with the cheek forward and back on the stock: one alone fell in a square-chest minimum.
+    sol = min((least_squares(resid, np.array([LEAN, BLADE, 0, 5, 0, 0, 0, 0, 0, 0.0, z, -0.02, 0.0]), diff_step=1e-3, bounds=(lo, hi)) for z in (-0.11, -0.15, -0.18)),
+              key=lambda s: s.cost)
+    p, w, eye, origin = build(sol.x)
+    butt = origin + r_rifle @ (BUTT + np.array([0.0, sol.x[11], 0.0]))
+    pocket = point(sk, w, "clavicle_r", pocket_of(WEAR)) + w["chest"][0] @ np.array([sol.x[12], 0.0, 0.0])
+    fw = face @ w["head"][0].T + w["head"][1]
+    gap = stock_gap(fw, r_rifle, origin)
+    info = {"x": np.round(sol.x[:10], 2).tolist(), "eye_z": float(sol.x[10]), "butt_up": float(-sol.x[11]),
+            "butt_miss": float(np.linalg.norm(butt - pocket)), "cheek": gap, "inboard": float(sol.x[12])}
+    left = rifle.sockets["foregrip_l"]
+    m = place(sk, p, rifle, r_rifle, origin, np.zeros(3), left, rot(SUPPORT_L))
+    info.update(miss_r=m[0], miss_l=m[1], wrist_r=m[2], wrist_l=m[3])
+    return p, info
+
+
+def clear_pole(sk, pose, side, pole, margin=0.003, skip=()):
+    """Re-solve one arm (its wrist and hand turn kept) with the elbow turned
+    round the shoulder-wrist line: the lowest elbow whose arm clears the kit
+    (`clearance`) by `margin`, the clearest when none does. The pose's own
+    elbow (from `pole`) stays when it clears. Returns the pole used and the
+    clearance."""
+    w = pose.world()
+    hd = f"hand_{side}"
+    wrist = point(sk, w, hd, sk.head(hd))
+    r_hand = w[hd][0]
+    s = point(sk, w, f"upper_arm_{side}", sk.head(f"upper_arm_{side}"))
+    axis = (wrist - s) / np.linalg.norm(wrist - s)
+    clear, low = None, None
+    for a in np.arange(-180.0, 180.0, 5.0):
+        q = Rotation.from_rotvec(np.radians(a) * axis).as_matrix() @ np.asarray(pole, float)
+        trial = pose.copy()
+        solve_arm(sk, trial, side, wrist, r_hand, q)
+        tw = trial.world()
+        c = min(v for (b, k), v in clearance(sk, tw, skip).items() if b.endswith(side))
+        # Low and in: the elbow's height plus half its reach out past the shoulder.
+        e = (point(sk, tw, f"forearm_{side}", sk.head(f"forearm_{side}")) - s) @ tw["chest"][0]
+        y = e[1] + 0.5 * abs(e[0]) + 0.002 * abs(a) / 5.0
+        if clear is None or c > clear[1]:
+            clear = (q, c)
+        if c >= margin and (a == 0.0 or low is None or y < low[2]) and not (low is not None and low[3] == 0.0):
+            low = (q, c, y, a)
+    best = low[:2] if low is not None else clear
+    solve_arm(sk, pose, side, wrist, r_hand, best[0])
+    return best
+
+
+def carry_pose(sk, base, rifle, down=40.0, inward=12.0, below=0.03, ahead=None, chest_yaw=CARRY_CHEST, out=0.05, clav_l=-55.0, chest_lean=5.0, spine_yaw=0.0,
+               pole_r=(0.15, -1.0, -0.6), pole_l=(0.1, -1.0, 0.0)):
+    """The low ready: chest upright (lean 5), head up, the butt on the plate
+    carrier's front just under the pocket, muzzle `down` degrees, the elbows
+    as low as the carrier and its pouches let them be (`clear_pole`)."""
+    p = base.copy()
+    p.chest = rot((chest_lean, chest_yaw, 0.0))
+    if spine_yaw:
+        # The spine takes about half the chest's turn (the layer blends it 30 % toward this key).
+        p.layer["spine"] = rot((0.0, spine_yaw, 0.0))
+    p.layer["neck"] = rot((-2.0, 4.0, 0.0))
+    p.layer["clavicle_r"] = rot((0.0, 4.0, -3.0))
+    p.layer["clavicle_l"] = rot((0.0, clav_l, 0.0))
+    w = p.world()
+    p.set_world(w, "head", look((0, 0, 1.0)))
+    w = p.world()
+    r_rifle = look(aim_dir(inward, -down))
+    # The butt rests on the outermost worn layer's face (WEAR), under the pocket.
+    ahead = CARRY_AHEAD[WEAR] if ahead is None else ahead
+    pocket = point(sk, w, "clavicle_r", POCKET_R) + np.array([0.0, -below, 0.0]) + w["chest"][0] @ np.array([-out, 0.0, ahead])
+    origin = pocket - r_rifle @ BUTT
+    m = place(sk, p, rifle, r_rifle, origin, np.zeros(3), rifle.sockets["foregrip_l"], rot(SUPPORT_L), pole_r=pole_r, pole_l=pole_l)
+    if WEAR == "carrier":
+        # Only the carrier stands out from the body: elsewhere the arms keep their poles (the bare-body low ready).
+        clear_pole(sk, p, "r", pole_r)
+        clear_pole(sk, p, "l", pole_l)
+    return p, {"miss_r": m[0], "miss_l": m[1], "wrist_r": m[2], "wrist_l": m[3]}
+
+
+def crouch_carry_pose(sk, base, rifle, chest_yaw=CARRY_CHEST, **kw):
+    """The low ready, crouched: the carry layer's anchor gives way to the
+    crouch, so the chest is the crouch's (its lean, the carry's yaw) and the
+    arms hold the muzzle `down` (35) degrees in the world, not 35 more than
+    the lean. Returns the pose, the hold info and the clip's chest key: the
+    layer blends the chest 70 % toward its key over the crouch's own, so the
+    key is past the wanted turn by that share."""
+    p = base.copy()
+    loc = p.locals()
+    w = p._fk(loc)
+    lean = float(np.degrees(np.arcsin(-(w["chest"][0] @ [0, 0, 1])[1])))
+    want = rot((lean, chest_yaw, 0.0))
+    held, info = carry_pose(sk, base, rifle, chest_lean=lean, chest_yaw=chest_yaw, **kw)
+    local_b = loc["chest"]
+    local_t = w["spine"][0].T @ want
+    key = local_b @ Rotation.from_rotvec(Rotation.from_matrix(local_b.T @ local_t).as_rotvec() / MASK["chest"]).as_matrix()
+    return held, info, key, lean
+
+
+def grid_pose(sk, center, yaw, pitch, spine_share=0.5):
+    """The aim turned by (yaw, pitch) about the chest; the spine takes `spine_share` of the turn."""
+    turn = rot((0, yaw, 0)) @ rot((-pitch, 0, 0))
+    rv = Rotation.from_matrix(turn).as_rotvec()
+    s = Rotation.from_rotvec(rv * spine_share).as_matrix()
+    p = center.copy()
+    p.chest = turn @ center.chest
+    return p, s
+
+
+def grid_clip(sk, center, name, yaw, pitch, spine_share=0.5):
+    """An aim offset pose as the engine plays it: each key is added (local,
+    after the base) to the aim stance under the aim layer. The yaw: the hips
+    turn over the planted feet (the legs re-solved, the feet fixed) and the
+    waist (spine and chest) takes TRUNK_SHARE of the yaw, its twist at most
+    WAIST_GOAL. The low row bends the hips by up to HIP_DOWN about the aim's
+    pitch axis and the knees (the pelvis KNEE_DROP lower and SIT_BACK back).
+    The spine takes `spine_share` of what is left and the chest the rest, so
+    the chest's model turn is the aim turned by (yaw, pitch). Returns the clip
+    and the composed world pose."""
+    loc = center.locals()
+    w0 = center._fk(loc)
+    loc["chest"] = w0["spine"][0].T @ center.chest
+    w0 = center._fk(loc)
+    waist0 = twists(sk, w0)["waist"]
+    goal = float(np.clip(waist0 + TRUNK_SHARE[yaw > 0] * yaw, -WAIST_GOAL, WAIST_GOAL))
+
+    def miss(hip_yaw):
+        return twists(sk, _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw)[1])["waist"] - goal
+    # The hips' turn toward + (left) lowers the waist's twist: bisect.
+    lo, hi = yaw - 60.0, yaw + 60.0
+    for _ in range(30):
+        mid = (lo + hi) / 2
+        if miss(mid) > 0:
+            lo = mid
+        else:
+            hi = mid
+    # Past HIP_MAX of the hips' heading over planted feet a turn in place
+    # takes over (the animator rule): the waist takes the rest. The heading
+    # has the low row's hip bend in it too, so step the root's turn back.
+    hip_yaw = (lo + hi) / 2
+    pelvis0 = yaw_of(center.world()["pelvis"][0])
+    for _ in range(4):
+        heading = yaw_of(_grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw)[1]["pelvis"][0]) - pelvis0
+        if abs(heading) <= HIP_MAX:
+            break
+        hip_yaw -= heading - np.sign(heading) * (HIP_MAX - 0.01)
+    return _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw)
+
+
+def _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw):
+    turn = rot((0, yaw, 0)) @ rot((-pitch, 0, 0))
+    target = turn @ center.chest
+    h = HIP_DOWN * max(0.0, -pitch) / 45.0 - HIP_UP * max(0.0, pitch) / 45.0
+    loc = center.locals()
+    w0 = center._fk(loc)
+    loc["chest"] = w0["spine"][0].T @ center.chest
+    w0 = center._fk(loc)
+    # The low row: the hips bend, the knees bend and the pelvis sits back.
+    low = max(0.0, -pitch) / 45.0
+    out = dict(loc)
+    off = dict(center.off)
+    r_root = w0["root"][0]
+    # The hip turn on the root: the root's turn is the same in every base, so
+    # a walking aim turns as the stance does (a turn keyed on the pelvis is
+    # in the stance pelvis's frame, 32 degrees and a hip bend off the walk's:
+    # the walking aim missed by 2.2 degrees). The bend on the pelvis, about
+    # the aim's pitch axis.
+    out["root"] = rot((0.0, hip_yaw, 0.0)) @ r_root
+    pel_w = rot((0.0, yaw, 0.0)) @ rot((h, 0.0, 0.0)) @ rot((0.0, hip_yaw - yaw, 0.0)) @ w0["pelvis"][0]
+    out["pelvis"] = out["root"].T @ pel_w
+    if low > 0:
+        off["pelvis"] = np.asarray(off.get("pelvis", np.zeros(3)), float) + np.array([0.0, -KNEE_DROP, -SIT_BACK]) * low
+    for s in "lr":
+        knee = point(sk, w0, f"shin_{s}", sk.head(f"shin_{s}"))
+        ankle = point(sk, w0, f"foot_{s}", sk.head(f"foot_{s}"))
+        solve_leg(sk, out, off, s, ankle, w0[f"foot_{s}"][0], knee + (w0["pelvis"][0] @ np.array([0.0, 0.0, 0.2])))
+    keys = {b: loc[b].T @ out[b] for b in ("root", "pelvis", "thigh_l", "thigh_r", "shin_l", "shin_r", "foot_l", "foot_r")}
+    w = sk.pose({b: matrix_euler(m) for b, m in out.items()}, off)
+    # The spine: its model turn moves `spine_share` of the way from the stance's to the chest's target turn (less the hips').
+    sw0 = w0["spine"][0]
+    hips = w["pelvis"][0] @ w0["pelvis"][0].T
+    left = Rotation.from_matrix(target @ center.chest.T @ hips.T)
+    sw = Rotation.from_rotvec(left.as_rotvec() * spine_share).as_matrix() @ hips @ sw0
+    keys["spine"] = loc["spine"].T @ (w["pelvis"][0].T @ sw)
+    out["spine"] = loc["spine"] @ keys["spine"]
+    w = sk.pose({b: matrix_euler(m) for b, m in out.items()}, off)
+    keys["chest"] = loc["chest"].T @ (w["spine"][0].T @ target)
+    out["chest"] = loc["chest"] @ keys["chest"]
+    w = sk.pose({b: matrix_euler(m) for b, m in out.items()}, off)
+    # The clip: the centre's keys (as `aim_c`, with the stance's spine) each turned by its difference; the engine adds the difference from `aim_c`.
+    clip = clip_from(name, [(0.0, center.keys())], 0, spine=[(0.0, center.layer["spine"])], pelvis=center.world()["pelvis"][0])
+    for t in clip["tracks"]:
+        if t["bone"] in keys:
+            t["keys"][0]["rotation"] = [round(float(v), 4) for v in matrix_euler(rot(t["keys"][0]["rotation"]) @ keys.pop(t["bone"]))]
+    clip["tracks"] += [{"bone": b, "keys": [{"time": 0.0, "rotation": [round(float(v), 4) for v in matrix_euler(k)]}]} for b, k in keys.items()]
+    if low > 0:
+        # The offset adds (the reference has no pelvis track).
+        pk = next(t for t in clip["tracks"] if t["bone"] == "pelvis")["keys"][0]
+        pk["offset"] = [round(float(v), 5) for v in np.array([0.0, -KNEE_DROP, -SIT_BACK]) * low]
+    return clip, w
+
+
+def clip_from(name, keyframes, duration, spine=None, pelvis=None):
+    """`keyframes`: [(time, Pose.keys())]; `spine`: optional [(time, matrix)];
+    `pelvis`: an optional constant matrix. With them the clip keys the stance
+    the layer plays over (the masks leave those bones to the base) and its
+    chest key is local under them: the chest's local key and the anchor's
+    model turn then agree, and a layer's blend turns nothing on the way (the
+    fire layer twisted the chest 9 degrees for a tick at each end when its
+    chest key was the model turn over a turned pelvis)."""
+    tracks = {}
+    for t, keys in keyframes:
+        for b, e in keys.items():
+            tracks.setdefault(b, []).append({"time": round(t, 4), "rotation": [round(float(v), 4) for v in e]})
+    if spine:
+        tracks["spine"] = [{"time": round(t, 4), "rotation": [round(float(v), 4) for v in matrix_euler(m)]} for t, m in spine]
+        p = np.eye(3) if pelvis is None else pelvis
+        if pelvis is not None:
+            tracks["pelvis"] = [{"time": k["time"], "rotation": [round(float(v), 4) for v in matrix_euler(pelvis)]} for k in tracks["spine"]]
+        # The chest key is local: under the pelvis's and the spine's turn.
+        sp = dict((round(t, 4), m) for t, m in spine)
+        for k in tracks["chest"]:
+            k["rotation"] = [round(float(v), 4) for v in matrix_euler((p @ sp[k["time"]]).T @ rot(k["rotation"]))]
+    for keys in tracks.values():
+        unwrap(keys)
+    return {"name": name, "duration": duration, "tracks": [{"bone": b, "keys": k} for b, k in tracks.items()]}
+
+
+def unwrap(keys):
+    """Each key's Euler angles as the equivalent triple nearest the key before:
+    the kernel interpolates each angle linearly, so a jump to the other triple
+    (x + 180, 180 - y, z + 180) or across 360 turns the bone the long way."""
+    prev = None
+    for k in keys:
+        x, y, z = k["rotation"]
+        if prev is not None:
+            best = None
+            for cand in ((x, y, z), (x + 180.0, 180.0 - y, z + 180.0)):
+                c = [v + 360.0 * round((p - v) / 360.0) for v, p in zip(cand, prev)]
+                d = sum((a - b) ** 2 for a, b in zip(c, prev))
+                if best is None or d < best[0]:
+                    best = (d, c)
+            x, y, z = best[1]
+            k["rotation"] = [round(float(v), 4) for v in (x, y, z)]
+        prev = k["rotation"]
+
+
+def eye_line(sk, pose, weapon, sight):
+    """The right eye's distance (m) from the sight line, and its place along the bore from the sight point."""
+    w = pose.world()
+    r, at = weapon_frame(sk, w, weapon)
+    eye = point(sk, w, "head", EYE_R)
+    o = at(sight)
+    d = r @ np.array([0.0, 0.0, 1.0])
+    v = eye - o
+    along = float(v @ d)
+    return float(np.linalg.norm(v - d * along)), along
+
+
+def lerp_pose(sk, a, b, t):
+    """Each layer key slerped from `a` to `b` (chest by its model turn)."""
+    from body import quat_slerp
+    p = a.copy()
+    p.chest = quat_slerp(a.chest, b.chest, t)
+    for k in set(a.layer) | set(b.layer):
+        p.layer[k] = quat_slerp(a.layer.get(k, np.eye(3)), b.layer.get(k, np.eye(3)), t)
+    return p
+
+
+def smooth(x):
+    x = min(max(x, 0.0), 1.0)
+    return x * x * (3 - 2 * x)
+
+
+def reload_clip(sk, aim, rifle, step=1 / 120, name="reload", mag=None, ws_turn=(20.0, -35.0), ws_off=(0.03, -0.12, 0.10), support=None,
+                scale=1.0, seat=(0.04, 0.02, 0.02), pole_r=POLE_R, pole_l=POLE_L, strip=(0.14, -0.14, 0.04)):
+    """The magazine change (2.2 s times `scale`): the weapon comes off the
+    aim into the workspace (`ws_turn`: muzzle down and cant, degrees;
+    `ws_off`: the move in the chest's frame), canted so the magazine well
+    faces the left hand; the left hand strips the magazine (at `mag` in the
+    weapon's frame), goes to the pouch, brings a new one, seats it, hits the
+    bolt or slide catch (`seat`), and goes back to the support grip as the
+    weapon returns."""
+    w = aim.world()
+    r0, at0 = weapon_frame(sk, w, rifle)
+    origin0 = at0(np.zeros(3))
+    chest0 = w["chest"]
+    # The workspace, in the chest's frame: muzzle down, canted to the right, the butt (the arms) off the aim.
+    r_ws = r0 @ rot((ws_turn[0], 0.0, 0.0)) @ rot((0.0, 0.0, ws_turn[1]))
+    origin_ws = origin0 + chest0[0] @ np.array(ws_off)
+    support = rot(SUPPORT_L) if support is None else support
+    # The hand keeps the support turn (in the canted rifle's frame) at the pouch: a turn to a world grip pose spun it 10 degrees a tick.
+    mag = rifle.sockets["magazine"] if mag is None else np.asarray(mag, float)
+    # (time, rifle share toward the workspace, left wrist: ("rifle", point) or ("chest", point), hand turn: ("rifle"|"world", matrix))
+    plan = [
+        (0.0, 0.0, ("rifle", rifle.sockets["foregrip_l"]), ("rifle", support)),
+        (0.35, 1.0, ("rifle", mag + np.array([0.05, -0.08, 0.0])), ("rifle", support @ rot((0, 0, 40)))),
+        (0.55, 1.0, ("rifle", mag + np.array(strip)), ("rifle", support @ rot((0, 0, 40)))),
+        (0.9, 1.0, ("chest", MAG_POUCH_L), ("rifle", support @ rot((0, 0, 40)))),
+        (1.05, 1.0, ("chest", MAG_POUCH_L), ("rifle", support @ rot((0, 0, 40)))),
+        (1.45, 1.0, ("rifle", mag + np.array(strip) + np.array([-0.01, 0.02, 0.0])), ("rifle", support @ rot((0, 0, 40)))),
+        (1.65, 1.0, ("rifle", mag + np.array([0.05, -0.09, 0.0])), ("rifle", support @ rot((0, 0, 40)))),
+        (1.85, 1.0, ("rifle", np.array(seat)), ("rifle", support)),
+        (2.2, 0.0, ("rifle", rifle.sockets["foregrip_l"]), ("rifle", support)),
+    ]
+    plan = [(t * scale, *rest) for t, *rest in plan]
+    end = 2.2 * scale
+    head_up = look((0, 0, 1.0))
+    frames, pouch_miss, misses = [], [], []
+    times = np.round(np.arange(0.0, end + 1e-6, step), 4)
+    for t in times:
+        i = max(j for j in range(len(plan)) if plan[j][0] <= t + 1e-9)
+        a, b = plan[i], plan[min(i + 1, len(plan) - 1)]
+        s = smooth((t - a[0]) / (b[0] - a[0])) if b[0] > a[0] else 0.0
+        share = a[1] + (b[1] - a[1]) * s
+        from body import quat_slerp
+        p = aim.copy()
+        r_frame = quat_slerp(r0, r_ws, share)
+        org = origin0 + (origin_ws - origin0) * share
+        # The head leaves the stock and stays up while the rifle is down.
+        w = p.world()
+        p.set_world(w, "head", quat_slerp(w["head"][0], head_up, share))
+        r_h, wrist = hold(sk, p, p.world(), rifle, r_frame, org, np.zeros(3))
+        mr, _ = solve_arm(sk, p, "r", wrist, r_h, pole_r)
+        w = p.world()
+        rr, at = weapon_frame(sk, w, rifle)
+
+        def where(spec):
+            return at(spec[1]) if spec[0] == "rifle" else point(sk, w, "chest", spec[1])
+
+        def turn(spec):
+            return rr @ spec[1] if spec[0] == "rifle" else w["chest"][0] @ spec[1]
+        target = where(a[2]) + (where(b[2]) - where(a[2])) * s
+        hand = quat_slerp(turn(a[3]), turn(b[3]), s)
+        ml, _ = solve_arm(sk, p, "l", target, hand, pole_l)
+        misses.append(max(mr, ml))
+        if 0.89 * scale <= t <= 1.06 * scale:
+            w = p.world()
+            pouch_miss.append(float(np.linalg.norm(point(sk, w, "hand_l", sk.head("hand_l")) - point(sk, w, "chest", MAG_POUCH_L))))
+        frames.append((float(t), p))
+        PREVIEW.setdefault(name if name != "reload" or rifle.sockets.get("magazine") is not None else name, []).append((float(t), p))
+    fix_gimbal(sk, frames)
+    frames = [(t, p.keys()) for t, p in frames]
+    return clip_from("reload", frames, end, spine=[(t, aim.layer["spine"]) for t, _ in frames], pelvis=aim.world()["pelvis"][0]), min(pouch_miss), max(misses)
+
+
+def fix_gimbal(sk, frames, near=80.0, width=0.08):
+    """Keep each upper arm's key at most `near` degrees about y (the mesh
+    kernel blends Euler keys, and an arm passing within a degree of 90 there
+    blended 0.6 mm off the engine between keys): roll the upper arm about its
+    own length by a bump round the times it comes close, and the forearm back
+    (the forearm's head is on that line, so the elbow, the forearm and the hand
+    keep their place). `frames`: [(time, Pose)], changed in place."""
+    for side in "lr":
+        ua, fa = f"upper_arm_{side}", f"forearm_{side}"
+        axis = sk.head(fa) - sk.head(ua)
+        axis /= np.linalg.norm(axis)
+        near_t = [t for t, p in frames if abs(matrix_euler(p.layer[ua])[1]) > near]
+        if not near_t:
+            continue
+        bump = np.array([max(np.exp(-((t - c) / width) ** 2) for c in near_t) for t, _ in frames])
+        base = [(p.layer[ua], p.layer[fa]) for _, p in frames]
+        def apply(deg):
+            worst = 0.0
+            for (t, p), b, (u0, f0) in zip(frames, bump, base):
+                roll = Rotation.from_rotvec(np.radians(deg * b) * axis).as_matrix()
+                p.layer[ua], p.layer[fa] = u0 @ roll, roll.T @ f0
+                worst = max(worst, abs(matrix_euler(p.layer[ua])[1]))
+            return worst
+        # The smallest roll that keeps the arm off 90 about y; the best one when none does.
+        tried = []
+        for deg in (8.0, -8.0, 15.0, -15.0, 25.0, -25.0, 35.0, -35.0, 45.0, -45.0, 60.0, -60.0, 80.0, -80.0):
+            tried.append((apply(deg), abs(deg), deg))
+            if tried[-1][0] <= near:
+                break
+        else:
+            apply(min(tried)[2])
+
+
+def fire_clip(sk, aim, name="fire", kick=3.0, back=1.0, duration=0.25):
+    """Recoil and return: the chest turns `kick` degrees up and `back` to the
+    right about its head in 0.03 s, and eases back to the aim by `duration`."""
+    frames = []
+    times = [0.0, 0.03, 0.06, 0.1, 0.15, 0.2, duration]
+    shape = [0.0, 1.0, 0.75, 0.42, 0.16, 0.04, 0.0]
+    for t, a in zip(times, shape):
+        p = aim.copy()
+        p.chest = rot((-kick * a, -back * a, 0.0)) @ aim.chest
+        frames.append((t, p.keys()))
+        PREVIEW.setdefault(name, []).append((t, p))
+    return clip_from(name, frames, duration, spine=[(t, aim.layer["spine"]) for t, _ in frames], pelvis=aim.world()["pelvis"][0])
+
+
+def regrip_clip(sk, relaxed, carry, rifle, name="regrip", duration=0.45, step=1 / 240):
+    """From the relaxed arms (the rifle in the right hand, the left arm down) to the carry."""
+    frames = []
+    w_c = carry.world()
+    r_c, at_c = weapon_frame(sk, w_c, rifle)
+    for t in np.round(np.arange(0.0, duration + 1e-6, step), 4):
+        s = smooth(t / duration)
+        p = lerp_pose(sk, relaxed, carry, s)
+        # The left hand comes to the handguard by 80 % of the time.
+        s_l = smooth(t / (0.8 * duration))
+        p.layer["upper_arm_l"] = lerp_pose(sk, relaxed, carry, s_l).layer["upper_arm_l"]
+        p.layer["forearm_l"] = lerp_pose(sk, relaxed, carry, s_l).layer["forearm_l"]
+        p.layer["hand_l"] = lerp_pose(sk, relaxed, carry, s_l).layer["hand_l"]
+        frames.append((float(t), p))
+    fix_gimbal(sk, frames)
+    spine = [(t, p.layer["spine"]) for t, p in frames] if "spine" in carry.layer else None
+    return clip_from(name, [(t, p.keys()) for t, p in frames], duration, spine=spine)
+
+
+def relaxed_pose(sk, base, weapon_key):
+    """The base's own arms as a layer pose (idle arms, rifle in the right hand)."""
+    p = base.copy()
+    for b in ("neck", "head", "clavicle_l", "clavicle_r", "upper_arm_l", "upper_arm_r", "upper_arm_twist_l", "upper_arm_twist_r",
+              "forearm_l", "forearm_r", "forearm_twist_l", "forearm_twist_r", "hand_l", "hand_r"):
+        p.layer[b] = base.base[b]
+    p.layer["weapon"] = rot(weapon_key)
+    w = p.world()
+    # The chest's model turn as the base has it.
+    loc = p.locals()
+    p.chest = w["spine"][0] @ loc["chest"]
+    return p
+
+
+def scaled(clip, name, share):
+    """A hand pose with each key's turn scaled by `share` (axis-angle)."""
+    tracks = []
+    for t in clip["tracks"]:
+        keys = []
+        for k in t["keys"]:
+            rv = Rotation.from_matrix(rot(k["rotation"])).as_rotvec() * share
+            keys.append({"time": k["time"], "rotation": [round(float(v), 4) for v in matrix_euler(Rotation.from_rotvec(rv).as_matrix())]})
+        tracks.append({"bone": t["bone"], "keys": keys})
+    return {"name": name, "duration": clip.get("duration", 0), "tracks": tracks}
+
+
+def mix(a, b, name, share_b, bones=None):
+    """`a` with the bones in `bones` (default all) slerped toward `b` by `share_b`."""
+    from body import quat_slerp
+    kb = {t["bone"]: t["keys"][0]["rotation"] for t in b["tracks"]}
+    tracks = []
+    for t in a["tracks"]:
+        e = t["keys"][0]["rotation"]
+        if t["bone"] in kb and (bones is None or t["bone"] in bones):
+            e = matrix_euler(quat_slerp(rot(e), rot(kb[t["bone"]]), share_b))
+        tracks.append({"bone": t["bone"], "keys": [{"time": 0, "rotation": [round(float(v), 4) for v in e]}]})
+    return {"name": name, "duration": 0, "tracks": tracks}
+
+
+def pistol_aim(sk, base, pistol):
+    """Isosceles: chest square with a lean, head up, arms out, the sight line through the right eye."""
+    p = base.copy()
+    p.chest = rot((10.0, 0.0, 0.0))
+    p.layer["neck"] = rot((4.0, 0.0, 0.0))
+    p.layer["clavicle_r"] = rot((0.0, 10.0, 0.0))
+    p.layer["clavicle_l"] = rot((0.0, -16.0, 0.0))
+    w = p.world()
+    p.set_world(w, "head", look((0, 0, 1.0)))
+    w = p.world()
+    eye = point(sk, w, "head", EYE_R)
+    r_frame = look((0, 0, 1.0))
+    shoulder = point(sk, w, "upper_arm_r", sk.head("upper_arm_r"))
+    shoulder_l = point(sk, w, "upper_arm_l", sk.head("upper_arm_l"))
+    reach = np.linalg.norm(sk.head("forearm_r") - sk.head("upper_arm_r")) + np.linalg.norm(sk.head("hand_r") - sk.head("forearm_r"))
+    lo, hi = 0.2, 0.9
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        origin = eye + np.array([0, 0, mid]) - r_frame @ PISTOL_SIGHT
+        _, wrist = hold(sk, p, w, pistol, r_frame, origin, np.zeros(3))
+        left = origin + r_frame @ pistol.sockets["foregrip_l"]
+        # The support arm keeps a bend (the off-hand IK reaches it while walking).
+        if np.linalg.norm(wrist - shoulder) > 0.97 * reach or np.linalg.norm(left - shoulder_l) > 0.92 * reach:
+            hi = mid
+        else:
+            lo = mid
+    origin = eye + np.array([0, 0, lo]) - r_frame @ PISTOL_SIGHT
+    m = place(sk, p, pistol, r_frame, origin, np.zeros(3), pistol.sockets["foregrip_l"], rot(PISTOL_SUPPORT), pole_r=(-0.6, -1.0, 0.0), pole_l=(0.6, -1.0, 0.0))
+    return p, {"miss_r": m[0], "miss_l": m[1], "wrist_r": m[2], "wrist_l": m[3], "eye_to_sight": lo}
+
+
+def pistol_carry(sk, base, pistol):
+    """Compressed ready: the pistol at the chest, both hands, muzzle 45 degrees down and forward."""
+    p = base.copy()
+    p.chest = rot((5.0, 0.0, 0.0))
+    p.layer["clavicle_r"] = rot((0.0, 4.0, 0.0))
+    p.layer["clavicle_l"] = rot((0.0, -4.0, 0.0))
+    w = p.world()
+    p.set_world(w, "head", look((0, 0, 1.0)))
+    w = p.world()
+    r_frame = look(aim_dir(0.0, -15.0))
+    at = point(sk, w, "chest", np.array([-0.02, 1.22, 0.30]))
+    m = place(sk, p, pistol, r_frame, at, pistol.grip, pistol.sockets["foregrip_l"], rot(PISTOL_SUPPORT), pole_r=(-0.5, -1.0, -0.3), pole_l=(0.5, -1.0, -0.3))
+    return p, {"miss_r": m[0], "miss_l": m[1], "wrist_r": m[2], "wrist_l": m[3]}
+
+
+def hinged(track, clip):
+    """A pelvis or thigh track of the aim stance with the hip bend (HIP) at every key."""
+    if track["bone"] not in ("pelvis", "thigh_l", "thigh_r"):
+        return track
+    pel = {k["time"]: rot(k["rotation"]) for k in next(t for t in clip["tracks"] if t["bone"] == "pelvis")["keys"]}
+    keys = []
+    for k in track["keys"]:
+        r = rot(k["rotation"])
+        if track["bone"] == "pelvis":
+            r = hinge(r, [], HIP)[0]
+        else:
+            r = hinge(pel[k["time"]], [r], HIP)[1][0]
+        keys.append(dict(k, rotation=[round(float(v), 4) for v in matrix_euler(r)]))
+    unwrap(keys)
+    return dict(track, keys=keys)
+
+
+def stance_clip(src, pose, name, bend=True):
+    """A stance clip: `src`'s legs (with the hip bend when `bend`: a walk keeps its own, or its feet slide), and `pose`'s spine and
+    upper body (the chest keyed in the spine's frame, so the stance alone
+    shows the aim's chest)."""
+    keys = pose.keys()
+    kept = [hinged(t, src) if bend else t for t in src["tracks"] if t["bone"] not in keys and t["bone"] != "spine"]
+    w = pose.world()
+    keys["chest"] = matrix_euler(w["spine"][0].T @ pose.chest)
+    keys["spine"] = matrix_euler(pose.layer["spine"])
+    upper = []
+    for b, e in keys.items():
+        k = {"time": 0.0, "rotation": [round(float(v), 4) for v in e]}
+        upper.append({"bone": b, "keys": [k, dict(k, time=src["duration"])]})
+    return dict(src, name=name, tracks=kept + upper)
+
+
+def walk_twist(sk, clip, chest):
+    """The worst torso twist over a walking stance clip's keys with the chest
+    held at `chest` in the root's frame (the aim layer's anchor)."""
+    tracks = {t["bone"]: t["keys"] for t in clip["tracks"]}
+    worst = {"spine": 0.0, "chest": 0.0, "waist": 0.0}
+    for i in range(len(tracks["pelvis"])):
+        w = sk.pose({b: k[min(i, len(k) - 1)]["rotation"] for b, k in tracks.items()},
+                    {b: k[min(i, len(k) - 1)]["offset"] for b, k in tracks.items() if "offset" in k[min(i, len(k) - 1)]})
+        w["chest"] = (chest, w["chest"][1])
+        t = twists(sk, w)
+        for k in worst:
+            worst[k] = t[k] if abs(t[k]) > abs(worst[k]) else worst[k]
+    return worst
+
+
+def composed(center, clip):
+    """A Pose that is `center` with the additive grid `clip` added (for the previews)."""
+    loc = center.locals()
+    w = center._fk(loc)
+    loc["chest"] = w["spine"][0].T @ center.chest
+    ref = {t["bone"]: rot(t["keys"][0]["rotation"]) for t in clip_from("aim_c", [(0.0, center.keys())], 0, spine=[(0.0, center.layer["spine"])], pelvis=center.world()["pelvis"][0])["tracks"]}
+    for t in clip["tracks"]:
+        loc[t["bone"]] = loc[t["bone"]] @ ref.get(t["bone"], np.eye(3)).T @ rot(t["keys"][0]["rotation"])
+    q = center.copy()
+    q.base = dict(loc)
+    q.layer = {b: loc[b] for b in ("spine",) + UPPER if b != "chest"}
+    q.chest = center._fk(loc)["chest"][0]
+    q.off = dict(center.off)
+    for t in clip["tracks"]:
+        if "offset" in t["keys"][0]:
+            q.off[t["bone"]] = np.asarray(q.off.get(t["bone"], np.zeros(3)), float) + t["keys"][0]["offset"]
+    return q
+
+
+def foregrip_target(rifle_path):
+    """The default foregrip option's name and its foregrip_l in the rifle's frame (its origin on the rifle's `foregrip` socket), or None."""
+    doc = json.load(open(rifle_path))
+    slot = next((x for x in doc["mesh"].get("slots") or [] if x["name"] == "foregrip"), None)
+    option = next((o for o in (slot or {}).get("options", []) if o["name"] == (slot or {}).get("default")), None)
+    if option is None or "mesh" not in option:
+        return None
+    att = json.load(open(option["mesh"]["path"]))
+    at = next((x["position"] for x in att["sockets"] if x["name"] == "foregrip_l"), None)
+    if at is None:
+        return None
+    sock = next(x["position"] for x in doc["sockets"] if x["name"] == "foregrip")
+    return option["name"], np.array(sock, float) + np.array(at, float)
+
+
+def fit_grip(sk, base, carry_base, pistol):
+    """The pistol's grip_r turn (Euler degrees) that keeps the right wrist
+    straightest in the aim and the carry: the hand holds a pistol grip at
+    another angle than a rifle's."""
+    def resid(g):
+        pistol.grip_rot = np.array(g, float)
+        pistol.rs = rot(SOCKET[3:]) @ rot(pistol.grip_rot).T
+        a = pistol_aim(sk, base, pistol)[1]
+        c = pistol_carry(sk, carry_base, pistol)[1]
+        return [a["wrist_r"] / 10, c["wrist_r"] / 10, a["wrist_l"] / 30, c["wrist_l"] / 30] + [x / 60 for x in g]
+    sol = least_squares(resid, np.zeros(3), diff_step=1e-2)
+    resid(sol.x)
+    return np.round(sol.x, 2)
+
+
+def fit_support(sk, base, carry_base, pistol):
+    """The support hand's turn in the pistol's frame (Euler degrees) that
+    keeps the left wrist straightest in the aim and the carry."""
+    global PISTOL_SUPPORT
+    start = rot(PISTOL_SUPPORT)
+
+    def resid(d):
+        global PISTOL_SUPPORT
+        PISTOL_SUPPORT = tuple(matrix_euler(start @ rot(d)))
+        a = pistol_aim(sk, base, pistol)[1]
+        c = pistol_carry(sk, carry_base, pistol)[1]
+        return [a["wrist_l"] / 10, c["wrist_l"] / 10] + [x / 90 for x in d]
+    sol = least_squares(resid, np.zeros(3), diff_step=1e-2)
+    resid(sol.x)
+    return np.round(PISTOL_SUPPORT, 2)
+
+
+def existing_key(path):
+    try:
+        return json.load(open(path))["key"]
+    except (OSError, KeyError, ValueError):
+        return secrets.token_hex(8)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--write", action="store_true")
+    ap.add_argument("--out", default="genos-debug/soldier/a3/clips")
+    ap.add_argument("--rifle", default="assets/meshes/m4_rifle.json")
+    ap.add_argument("--pistol", default="assets/meshes/pistol.json")
+    ap.add_argument("--body", default="assets/source/soldier/body_cage.gmesh")
+    ap.add_argument("--mesh-do", default="target/release/examples/mesh_do")
+    ap.add_argument("--skeleton", default="assets/rigs/humanoid.skeleton")
+    ap.add_argument("--skin", default="genos-debug/soldier/a3/render/bound.gmesh")
+    ap.add_argument("--fit-pistol-grip", action="store_true")
+    ap.add_argument("--fit-pistol-support", action="store_true")
+    ap.add_argument("--wear", choices=sorted(WEAR_POCKET), default="body",
+                    help="the outermost worn layer that gives the shoulder pocket; body writes the character's own sets, coat and carrier write humanoid_<wear>.clips (that option's set)")
+    args = ap.parse_args()
+    global SK, WEAR
+    WEAR = args.wear
+    sk = SK = Skeleton(args.skeleton)
+    rifle, pistol = Weapon(args.rifle), Weapon(args.pistol)
+    # The left wrist goes where the default foregrip's foregrip_l puts it (held.rs: the attachment's socket wins).
+    fitted = foregrip_target(args.rifle)
+    if fitted is not None:
+        print(f"rifle: the left wrist on the {fitted[0]} foregrip's foregrip_l {np.round(fitted[1], 4).tolist()} "
+              f"({np.linalg.norm(fitted[1] - rifle.sockets['foregrip_l']) * 100:.1f} cm from the handguard's)")
+        handguard_l = rifle.sockets["foregrip_l"].copy()
+        rifle.sockets["foregrip_l"] = fitted[1]
+    face = face_points(args.body, args.mesh_do, os.path.join(args.out, "work"))
+    skin = skin_mod.load(args.skin, args.mesh_do, os.path.join(args.out, "work")) if os.path.exists(args.skin) else None
+    loco_path = "assets/anims/humanoid_locomotion.clips"
+    loco = json.load(open(loco_path))
+    clips = {c["name"]: c for c in loco["clips"]}
+    weapon_key = first_keys(clips["idle"])[0]["weapon"]
+
+    # The rifle aim.
+    guard = os.path.join(args.out, "aim_idle_pelvis.json")
+    if os.path.exists(guard) and json.load(open(guard)) == next(t for t in clips["aim_idle"]["tracks"] if t["bone"] == "pelvis")["keys"][:3]:
+        print("FAIL aim_idle already has this script's hip bend: run tools/character/soldier_a1/locomotion.py --write first")
+        return 1
+    if "aim_idle_square" not in clips:
+        print("FAIL no aim_idle_square (the pistol's stance): run tools/character/soldier_a1/locomotion.py --write first")
+        return 1
+    aim_base = stance_base(sk, clips["aim_idle"], weapon_key)
+    aim, info = solve_aim(sk, aim_base, rifle, face, skin)
+    # The spine takes half of the waist's turn: solve again over it (the spine moves the chest's place a little).
+    aim_base = stance_base(sk, clips["aim_idle"], weapon_key, chest_yaw=yaw_of(aim.chest))
+    aim, info = solve_aim(sk, aim_base, rifle, face, skin)
+    # The right elbow out of the carrier's front (the left arm clears it already).
+    aim_clear = clear_pole(sk, aim, "r", POLE_R) if WEAR == "carrier" else (np.asarray(POLE_R, float), None)
+    tw = twists(sk, aim.world())
+    print(f"aim stance: hips {yaw_of(aim.world()['pelvis'][0]):.1f}, chest {yaw_of(aim.chest):.1f} deg heading; twist spine {tw['spine']:+.1f} chest {tw['chest']:+.1f} waist {tw['waist']:+.1f} neck {tw['neck']:+.1f}")
+    dist, along = eye_line(sk, aim, rifle, np.array([0.0, SIGHT_Y, 0.0]))
+    print(f"aim: chest/neck/cant/clavicle/tilt {info['x']}; cheek {-info['eye_z'] * 100:.1f} cm behind the rifle's origin, butt middle {info['butt_up'] * 100:.1f} cm over the pocket; wrists miss r {info['miss_r'] * 100:.2f} l {info['miss_l'] * 100:.2f} cm, bend r {info['wrist_r']:.0f} l {info['wrist_l']:.0f} deg")
+    gate(dist < 0.01, f"aim_c: eye {dist * 100:.2f} cm from the sight line, {-along * 100:.1f} cm behind the grip")
+    gate(info["butt_miss"] < 0.01, f"aim_c: butt {info['butt_miss'] * 100:.2f} cm from the shoulder pocket")
+    gate(-0.016 <= info["cheek"] <= 0.005, f"aim_c: cheek weld, face {info['cheek'] * 100:+.2f} cm from the stock (- is pressed in)")
+    gate(max(info["miss_r"], info["miss_l"]) < 0.005, "aim_c: both wrists on the rifle")
+    pos = posture(sk, aim.world())
+    gate(pos["neck"] <= NECK_MAX, f"aim_c: neck bends {pos['neck']:.1f} deg forward (at most {NECK_MAX:.0f})")
+    gate(abs(pos["clavicle_r"]) <= CLAVICLE_MAX, f"aim_c: right clavicle {pos['clavicle_r']:+.1f} deg forward (- is back; at most {CLAVICLE_MAX:.0f} either way)")
+    gate(pos["clavicle_r_up"] <= CLAVICLE_UP_MAX, f"aim_c: right clavicle {pos['clavicle_r_up']:+.1f} deg up (at most {CLAVICLE_UP_MAX:.0f})")
+    if skin is None:
+        print(f"UNSURE aim_c: no bound body at {args.skin} for the shoulder hump gate")
+    else:
+        top = skin_mod.shoulder_top(skin, sk, aim.world())
+        gate(top >= SHOULDER_TOP, f"aim_c: right shoulder skin top {top * 100:.1f} cm under the eye (at least {SHOULDER_TOP * 100:.1f}: no hump)")
+    PREVIEW["aim_c"] = [(0.0, aim)]
+
+    # The carry.
+    carry_base = base_pose(sk, clips["idle"], weapon_key)
+    carry, cinfo = carry_pose(sk, carry_base, rifle, spine_yaw=CARRY_SPINE)
+    w = carry.world()
+    rr, at = weapon_frame(sk, w, rifle)
+    muzzle = np.degrees(np.arcsin(-(rr @ [0, 0, 1])[1]))
+    pocket = point(sk, w, "clavicle_r", POCKET_R)
+    butt = at(BUTT)
+    chest_lean = np.degrees(np.arcsin(-(w["chest"][0] @ [0, 0, 1])[1]))
+    head_pitch = np.degrees(np.arcsin(-(w["head"][0] @ [0, 0, 1])[1]))
+    elbows = [point(sk, w, f"forearm_{s}", sk.head(f"forearm_{s}")) for s in "rl"]
+    gate(30 <= muzzle <= 45, f"carry: muzzle {muzzle:.1f} deg down")
+    ahead = (w["chest"][0].T @ (butt - pocket))[2]
+    gate(0.0 <= pocket[1] - butt[1] <= 0.05 and abs(ahead - CARRY_AHEAD[WEAR]) < 0.01, f"carry: butt {(pocket[1] - butt[1]) * 100:.1f} cm under the pocket, {ahead * 100:+.1f} cm ahead of the skin (on the {WEAR}: {CARRY_AHEAD[WEAR] * 100:.1f})")
+    gate(0 <= chest_lean <= 12, f"carry: chest lean {chest_lean:.1f} deg forward")
+    gate(abs(head_pitch) <= 5, f"carry: head pitch {head_pitch:.1f} deg (looking forward)")
+    gate(max(cinfo["miss_r"], cinfo["miss_l"]) < 0.005, f"carry: wrists on the rifle (r {cinfo['miss_r'] * 100:.2f}, l {cinfo['miss_l'] * 100:.2f} cm); wrist bend r {cinfo['wrist_r']:.0f} l {cinfo['wrist_l']:.0f} deg")
+    bend_l = elbow_bend(sk, carry, "l")
+    gate(bend_l >= 20, f"carry: left elbow bent {bend_l:.0f} deg (at least 20: a straight arm leaves the off-hand IK no bend plane)")
+    PREVIEW["carry"] = [(0.0, carry)]
+    clear_gate("carry", worst_clear(sk, w))
+    twist_gate("carry", w)
+    print("carry clearance: " + ", ".join(f"{b}/{k} {c * 100:+.1f}" for (b, k), c in sorted(clearance(sk, w).items(), key=lambda kv: kv[1])[:6]))
+    if os.environ.get("A3_DEBUG"):
+        for lab, pose in (("carry", carry), ("aim", aim)):
+            ww = pose.world()
+            print(lab, {b: np.round((point(sk, ww, b, sk.head(b)) - ww["chest"][1]) @ ww["chest"][0], 3).tolist() for b in ("upper_arm_r", "forearm_r", "hand_r", "upper_arm_l", "forearm_l", "hand_l")})
+    print(f"carry: elbows r x {elbows[0][0]:+.3f} l x {elbows[1][0]:+.3f} m (shoulders at -/+0.207), heights {elbows[0][1]:.2f} {elbows[1][1]:.2f}")
+    # The crouched carry: its own clip, the muzzle 35 degrees down in the world.
+    crouch, crinfo, crouch_key, crouch_lean = crouch_carry_pose(sk, base_pose(sk, clips["crouch_idle"], weapon_key), rifle)
+    w = crouch.world()
+    rr, _ = weapon_frame(sk, w, rifle)
+    cmuzzle = np.degrees(np.arcsin(-(rr @ [0, 0, 1])[1]))
+    gate(30 <= cmuzzle <= 45, f"carry_crouch: muzzle {cmuzzle:.1f} deg down (the chest leans {crouch_lean:.1f} with the crouch)")
+    gate(max(crinfo["miss_r"], crinfo["miss_l"]) < 0.005 and elbow_bend(sk, crouch, "l") >= 20,
+         f"carry_crouch: wrists r {crinfo['miss_r'] * 100:.2f} l {crinfo['miss_l'] * 100:.2f} cm, left elbow bent {elbow_bend(sk, crouch, 'l'):.0f} deg")
+    clear_gate("carry_crouch", worst_clear(sk, w))
+    PREVIEW["carry_crouch"] = [(0.0, crouch)]
+
+    # The aim grid.
+    grid = {}
+    for name, (yaw, pitch) in {"aim_c": (0, 0), "aim_u": (0, 45), "aim_d": (0, -45), "aim_l": (45, 0), "aim_r": (-45, 0),
+                               "aim_ul": (45, 45), "aim_ur": (-45, 45), "aim_dl": (45, -45), "aim_dr": (-45, -45)}.items():
+        clip, wp = grid_clip(sk, aim, name, yaw, pitch)
+        # The check, on the pose the engine composes: the rifle's bore on the aim, the eye on the sight line, the chest not folded.
+        rr, at = weapon_frame(sk, wp, rifle)
+        err = np.degrees(np.arccos(np.clip(rr @ [0, 0, 1] @ aim_dir(yaw, pitch), -1, 1)))
+        eye = point(sk, wp, "head", EYE_R)
+        v = eye - at(np.array([0.0, SIGHT_Y, 0.0]))
+        dist = float(np.linalg.norm(v - (rr @ [0, 0, 1]) * (v @ (rr @ [0, 0, 1]))))
+        gate(err < 1.0 and dist < 0.01, f"{name}: bore {err:.2f} deg off the aim, eye {dist * 100:.2f} cm from the sight line")
+        fold = posture(sk, wp)["fold"]
+        gate(fold <= FOLD_MAX, f"{name}: chest {fold:.1f} deg forward of the pelvis (at most {FOLD_MAX:.0f})")
+        feet = max(np.linalg.norm(point(sk, wp, f"foot_{s}", sk.head(f"foot_{s}")) - point(sk, aim.world(), f"foot_{s}", sk.head(f"foot_{s}"))) for s in "lr")
+        hips = yaw_of(wp["pelvis"][0]) - yaw_of(aim.world()["pelvis"][0])
+        gate(feet < 0.005 and abs(hips) <= HIP_MAX + 0.05, f"{name}: hips turn {hips:+.1f} deg over the planted feet (at most {HIP_MAX:.0f}; ankles move {feet * 100:.2f} cm)")
+        twist_gate(name, wp)
+        grid[name] = clip
+        if name in ("aim_ul", "aim_dr", "aim_d"):
+            PREVIEW[name] = [(0.0, composed(aim, clip))]
+
+    # Fire, reload, re-grip.
+    fire = fire_clip(sk, aim)
+    reload, pouch, reload_miss = reload_clip(sk, aim, rifle, step=1 / 240, pole_r=aim_clear[0], pole_l=(0.4, -1.0, 0.6))
+    PREVIEW["reload_rifle"] = PREVIEW.pop("reload")
+    gate(pouch <= 0.01, f"reload: left wrist {pouch * 100:.2f} cm from the magazine pouch")
+    gate(reload_miss < 0.01, f"reload: hands on their targets within {reload_miss * 100:.2f} cm")
+    for label, frames in (("fire", PREVIEW["fire"]), ("reload", PREVIEW["reload_rifle"])):
+        ws = [p.world() for _, p in frames]
+        worst = max((twists(sk, w) for w in ws), key=lambda t: max(abs(t["spine"]), abs(t["chest"]), abs(t["waist"]) * TWIST_MAX / WAIST_MAX))
+        gate(max(abs(worst["spine"]), abs(worst["chest"])) <= TWIST_MAX and abs(worst["waist"]) <= WAIST_MAX,
+             f"{label}: twist at most spine {worst['spine']:+.1f} chest {worst['chest']:+.1f} waist {worst['waist']:+.1f} deg")
+    # The left hand takes a magazine from the front pouch: its forearm may meet those pouches.
+    skip = {("forearm_l", b) for b in FRONT_POUCHES} | {("forearm_l", "plate_front")}
+    clear_gate("reload", min((worst_clear(sk, p.world(), skip) for _, p in PREVIEW["reload_rifle"]), key=lambda kv: kv[1]))
+    clear_gate("aim_c (reference)", worst_clear(sk, aim.world()))
+    relaxed = relaxed_pose(sk, carry_base, weapon_key)
+    regrip = regrip_clip(sk, relaxed, carry, rifle)
+
+    # aim_idle: A1's legs, the new upper body, the spine square over the turned pelvis.
+    aim_idle = clips["aim_idle"]
+    aim_idle = stance_clip(aim_idle, aim, "aim_idle")
+    # The aim walk: A1's aim_walk_* legs (the hips turned with the stance), the aim's upper body.
+    direc = json.load(open("assets/anims/humanoid_directional.clips"))
+    aim_walks = {c["name"]: c for c in direc["clips"] if c["name"].startswith("aim_walk_")}
+    if not aim_walks:
+        print("FAIL no aim_walk_* clips: run tools/character/soldier_a1/locomotion.py --write first")
+        return 1
+    direc["clips"] = [stance_clip(c, aim, c["name"], bend=False) if c["name"] in aim_walks else c for c in direc["clips"]]
+    walk_worst = max(((n, walk_twist(sk, c, aim.chest)) for n, c in ((c["name"], c) for c in direc["clips"] if c["name"] in aim_walks)),
+                     key=lambda kv: abs(kv[1]["waist"]))
+    t = walk_worst[1]
+    gate(max(abs(t["spine"]), abs(t["chest"])) <= TWIST_MAX and abs(t["waist"]) <= WAIST_MAX,
+         f"aim walk (worst {walk_worst[0]}): the aimed chest over the walking hips, twist spine {t['spine']:+.1f} chest {t['chest']:+.1f} (at most {TWIST_MAX:.0f}), waist {t['waist']:+.1f} (at most {WAIST_MAX:.0f})")
+
+    def layer_clip(name, pose, duration=1.0):
+        spine = [(0.0, pose.layer["spine"]), (duration, pose.layer["spine"])] if "spine" in pose.layer else None
+        c = clip_from(name, [(0.0, pose.keys()), (duration, pose.keys())], duration, spine=spine)
+        return c
+
+    carry_clip = layer_clip("carry", carry)
+    # Under the aim the carry keeps the spine square: the aim layer blends the spine only 30 %, so the carry's spine key would stay 21 % in the aim.
+    square = carry.copy()
+    square.layer.pop("spine", None)
+    carry_aim_clip = layer_clip("carry_aim", square)
+    crouch_clip = layer_clip("carry_crouch", crouch)
+    for t in crouch_clip["tracks"]:
+        if t["bone"] == "chest":
+            for k in t["keys"]:
+                k["rotation"] = [round(float(v), 4) for v in matrix_euler(crouch_key)]
+
+    # Hands: the test fixture's curls are the source (made per ANIMATION.md, "Hand poses").
+    th = {c["name"]: c for c in json.load(open("assets/test/anims/test_humanoid_hands.clips"))["clips"]}
+    tr = {c["name"]: c for c in json.load(open("assets/test/anims/test_humanoid_rifle.clips"))["clips"]}
+    tp = {c["name"]: c for c in json.load(open("assets/test/anims/test_humanoid_pistol.clips"))["clips"]}
+    hands = [dict(th[n], name=n) for n in ("relaxed_l", "relaxed_r", "fist_l", "fist_r")]
+    support = dict(tr["support_l"], name="support_l")
+    m4 = [dict(tr["grip_r"], name="grip_r"), support]
+    # A fitted foregrip's own set: its support hand pose, played in place of the handguard's.
+    m4_vertical = [mix(support, th["fist_l"], "support_l", 0.85)]
+    m4_angled = [mix(support, th["fist_l"], "support_l", 0.35)]
+
+    if WEAR != "body":
+        # A worn layer's own set: its option lists it, and the outermost worn set's clips come first.
+        crouch_set = [c for c in (carry_clip, carry_aim_clip, crouch_clip, regrip)]
+        clips_out = [aim_idle, *crouch_set, *grid.values(), fire, reload]
+        folder = "assets/anims" if args.write else args.out
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"humanoid_{WEAR}.clips")
+        doc = {"format": "genos-clip-set", "version": 1, "key": existing_key(os.path.join("assets/anims", f"humanoid_{WEAR}.clips")),
+               "skeleton": {"path": "assets/rigs/humanoid.skeleton", "key": sk.key}, "clips": clips_out}
+        with open(path, "w") as fh:
+            json.dump(doc, fh, separators=(",", ":"))
+        print(f"wrote {path}")
+        os.makedirs(args.out, exist_ok=True)
+        json.dump(preview_set(sk), open(os.path.join(args.out, f"preview_{WEAR}.clips"), "w"), separators=(",", ":"))
+        print(f"SUMMARY {'PASS' if not FAILS else 'FAIL'}: {len(FAILS)} gate(s) failed")
+        return 1 if FAILS else 0
+
+    # The pistol set.
+    # Isosceles: the pistol's own square stance (its feet and hips face the target).
+    pa_base = stance_base(sk, clips["aim_idle_square"], weapon_key, chest_yaw=0.0)
+    if args.fit_pistol_support:
+        print(f"pistol support turn {fit_support(sk, pa_base, carry_base, pistol).tolist()}")
+        return 0
+    if args.fit_pistol_grip:
+        print(f"pistol grip_r rotation {fit_grip(sk, pa_base, carry_base, pistol).tolist()}")
+        return 0
+    paim, pinfo = pistol_aim(sk, pa_base, pistol)
+    dist, along = eye_line(sk, paim, pistol, PISTOL_SIGHT)
+    gate(dist < 0.01, f"pistol aim: eye {dist * 100:.2f} cm from the sight line, {-along * 100:.0f} cm behind the rear sight")
+    gate(max(pinfo["miss_r"], pinfo["miss_l"]) < 0.01, f"pistol aim: wrists r {pinfo['miss_r'] * 100:.2f} l {pinfo['miss_l'] * 100:.2f} cm; bend r {pinfo['wrist_r']:.0f} l {pinfo['wrist_l']:.0f}")
+    PREVIEW["pistol_aim"] = [(0.0, paim)]
+    ww = paim.world()
+    rr, at = weapon_frame(sk, ww, pistol)
+    held = [rr.T @ (point(sk, ww, f"hand_{s}", sk.head(f"hand_{s}")) - at(np.zeros(3))) for s in "rl"]
+    gate(np.linalg.norm(held[0] - held[1]) <= 0.14 and held[1][1] < -0.05,
+         f"pistol aim: support wrist {np.linalg.norm(held[0] - held[1]) * 100:.1f} cm from the firing wrist (at most 14), {-held[1][1] * 100:.1f} cm under the bore (at least 5)")
+    if os.environ.get("A3_DEBUG"):
+        ww = paim.world()
+        rr, at = weapon_frame(sk, ww, pistol)
+        o = at(np.zeros(3))
+        print("pistol aim, hands in the pistol frame:", {b: np.round(rr.T @ (point(sk, ww, b, sk.head(b)) - o), 3).tolist() for b in ("hand_r", "hand_l", "forearm_l")}, "eye", np.round(rr.T @ (point(sk, ww, "head", EYE_R) - o), 3).tolist())
+    pcarry, pcinfo = pistol_carry(sk, carry_base, pistol)
+    PREVIEW["pistol_carry"] = [(0.0, pcarry)]
+    gate(max(pcinfo["miss_r"], pcinfo["miss_l"]) < 0.01, f"pistol carry: wrists r {pcinfo['miss_r'] * 100:.2f} l {pcinfo['miss_l'] * 100:.2f} cm; bend r {pcinfo['wrist_r']:.0f} l {pcinfo['wrist_l']:.0f}")
+    pgrid = []
+    for name, (yaw, pitch) in {"aim_c": (0, 0), "aim_u": (0, 45), "aim_d": (0, -45), "aim_l": (45, 0), "aim_r": (-45, 0),
+                               "aim_ul": (45, 45), "aim_ur": (-45, 45), "aim_dl": (45, -45), "aim_dr": (-45, -45)}.items():
+        pclip, pw = grid_clip(sk, paim, name, yaw, pitch)
+        twist_gate(f"pistol {name}", pw)
+        pgrid.append(pclip)
+    pistol_set = [dict(tp["grip_r"], name="grip_r"), dict(tp["support_l"], name="support_l"), layer_clip("carry", pcarry), layer_clip("carry_aim", pcarry),
+                  regrip_clip(sk, relaxed, pcarry, pistol), stance_clip(clips["aim_idle_square"], paim, "aim_idle"), *pgrid,
+                  fire_clip(sk, paim, kick=5.0, back=0.5, duration=0.22)]
+    # The pistol walks aimed on the square walk (its stance is square): the walk_* legs, the pistol aim's upper body.
+    pistol_set += [stance_clip(c, paim, "aim_" + c["name"], bend=False) for c in direc["clips"] if "aim_" + c["name"] in aim_walks]
+    # The pistol's reload: the pistol comes back to the chest, muzzle forward and canted, the left hand to the pouch.
+    preload, ppouch, pmiss = reload_clip(sk, paim, pistol, mag=PISTOL_MAG, ws_turn=(-10.0, -25.0), ws_off=(0.0, -0.10, -0.24),
+                                         support=rot(PISTOL_SUPPORT), scale=0.8, seat=(0.03, -0.02, 0.0),
+                                         pole_r=(-0.6, -1.0, 0.0), pole_l=(0.6, -1.0, 0.0))
+    PREVIEW["pistol_reload"] = PREVIEW.pop("reload")
+    gate(ppouch <= 0.01, f"pistol reload: left wrist {ppouch * 100:.2f} cm from the magazine pouch")
+    gate(pmiss < 0.01, f"pistol reload: hands on their targets within {pmiss * 100:.2f} cm")
+    pistol_set.append(preload)
+    gate(pinfo["wrist_r"] <= WRIST_MAX and pcinfo["wrist_r"] <= WRIST_MAX, f"pistol: right wrist bend aim {pinfo['wrist_r']:.0f}, carry {pcinfo['wrist_r']:.0f} deg (at most {WRIST_MAX:.0f}; the pistol's grip_r turn {pistol.grip_rot.tolist()})")
+
+    # Write.
+    loco["clips"] = [c for c in loco["clips"] if c["name"] not in ("aim_idle", "aim_idle_square", "carry", "carry_aim", "carry_crouch", "regrip")] + [aim_idle, carry_clip, carry_aim_clip, crouch_clip, regrip]
+    skel = {"path": "assets/rigs/humanoid.skeleton", "key": sk.key}
+    sets = {
+        "humanoid_locomotion.clips": loco["clips"],
+        "humanoid_directional.clips": direc["clips"],
+        "humanoid_aim.clips": list(grid.values()),
+        "humanoid_combat.clips": [fire, reload],
+        "humanoid_hands.clips": hands,
+        "humanoid_m4.clips": m4,
+        "humanoid_m4_vertical.clips": m4_vertical,
+        "humanoid_m4_angled.clips": m4_angled,
+        "humanoid_pistol.clips": pistol_set,
+    }
+    folder = "assets/anims" if args.write else args.out
+    os.makedirs(folder, exist_ok=True)
+    for name, cl in sets.items():
+        key = existing_key(os.path.join("assets/anims", name))
+        doc = {"format": "genos-clip-set", "version": 1, "key": key, "skeleton": skel, "clips": cl}
+        with open(os.path.join(folder, name), "w") as fh:
+            json.dump(doc, fh, separators=(",", ":"))
+    print(f"wrote {len(sets)} clip sets to {folder}")
+    if args.write:
+        json.dump(next(t for t in aim_idle["tracks"] if t["bone"] == "pelvis")["keys"][:3], open(guard, "w"))
+    os.makedirs(args.out, exist_ok=True)
+    json.dump(preview_set(sk), open(os.path.join(args.out, "preview.clips"), "w"), separators=(",", ":"))
+    print(f"wrote {os.path.join(args.out, 'preview.clips')}")
+    print(f"SUMMARY {'PASS' if not FAILS else 'FAIL'}: {len(FAILS)} gate(s) failed")
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

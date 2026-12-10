@@ -1,0 +1,14 @@
+# Front outline of the cheeks and the jaw of the primary photograph
+# (references/side_front_tilghman_1919_nara_292119.jpg, the right half), traced by hand on an auto-contrast crop with a 25 px grid,
+# below the ear lobes, where the outline is the face and not the hair or the ears.
+# Full-photo pixels: pupils at row 668 (240 px apart), chin bottom (gnathion) at row
+# 1165, midline column 2145. v = (row - 668) / 497 is a fraction of the pupil-to-chin
+# height; u = half of (right - left) / 240 is a fraction of the interpupillary breadth.
+# Rows under v 0.85 are left out: there the jaw line lies inside the neck's outline.
+v,u
+0.366,1.054
+0.467,1.017
+0.567,0.992
+0.668,0.963
+0.769,0.917
+0.819,0.867

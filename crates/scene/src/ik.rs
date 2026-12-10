@@ -66,10 +66,28 @@ pub fn world(skeleton: &Skeleton, pose: &[JointTransform], out: &mut Vec<(Quat, 
     }
 }
 
+/// The middle joint's offset from the root-to-target line (m) under which the
+/// bend plane leans toward a downward hint (see [`two_bone`]).
+pub const BEND_SOFT: f32 = 0.04;
+
+/// The last stretch of a hinted chain's reach (m) over which it straightens
+/// softly (see [`two_bone_toward`]).
+pub const REACH_SOFT: f32 = 0.06;
+
 /// Move `chain` (root, middle, end joint slots) so the end joint reaches
 /// `target` (world), as far as the bones reach, blended by `weight` (0 to 1).
 /// Returns the distance left from the end joint to the target.
 pub fn two_bone(skeleton: &Skeleton, pose: &mut [JointTransform], chain: [usize; 3], target: Vec3, weight: f32, frames: &mut Vec<(Quat, Vec3)>) -> f32 {
+    two_bone_toward(skeleton, pose, chain, target, weight, Vec3::new(0.0, 0.0, 0.0), frames)
+}
+
+/// [`two_bone`] with a bend hint (a world direction, or zero for none): the
+/// middle joint's offset from the root-to-target line sets the bend plane,
+/// and a nearly straight limb has almost no offset, so its direction swings
+/// with small pose changes (a carry's straight support arm turned the IK
+/// elbow 10 degrees in a tick). Under [`BEND_SOFT`] the offset leans toward
+/// the hint, continuously; an arm passes down.
+pub fn two_bone_toward(skeleton: &Skeleton, pose: &mut [JointTransform], chain: [usize; 3], target: Vec3, weight: f32, hint: Vec3, frames: &mut Vec<(Quat, Vec3)>) -> f32 {
     let [root, mid, end] = chain;
     if root >= pose.len() || mid >= pose.len() || end >= pose.len() {
         return f32::INFINITY;
@@ -78,10 +96,24 @@ pub fn two_bone(skeleton: &Skeleton, pose: &mut [JointTransform], chain: [usize;
     let (pa, pb, pc) = (frames[root].1, frames[mid].1, frames[end].1);
     let (l1, l2) = (len(pb - pa), len(pc - pb));
     let to_target = target - pa;
-    let reach = len(to_target).clamp(1e-4, (l1 + l2) * 0.9999);
+    // With a hint (an arm), the reach is soft near full extension: the arm
+    // straightens toward a target leaving its reach at a falling rate, not at
+    // the target's speed (a released rifle took the support arm straight at
+    // 12 degrees a tick). It is exact as far as the pose's own reach (a
+    // pistol's arms authored out straight), and without a hint (a leg on the
+    // ground).
+    let full = (l1 + l2) * 0.9999;
+    let wanted = len(to_target);
+    let soft_from = (full - REACH_SOFT).max(len(pc - pa).min(full));
+    let span = full - soft_from;
+    let reach = if len(hint) > 0.0 && wanted > soft_from && span > 1e-6 { soft_from + span * (1.0 - (-(wanted - soft_from) / span).exp()) } else { wanted };
+    let reach = reach.clamp(1e-4, full);
     let toward = to_target * (1.0 / len(to_target).max(1e-9));
-    // The bend plane: the elbow's current offset from the root-to-target line.
+    // The bend plane: the elbow's current offset from the root-to-target line, leaning to the hint when it is small.
     let off = (pb - pa) - toward * dot(pb - pa, toward);
+    let lean = hint - toward * dot(hint, toward);
+    let lean = if len(lean) > 1e-6 { lean * (1.0 / len(lean)) } else { lean };
+    let off = off + lean * (BEND_SOFT - len(off)).max(0.0);
     let bend = if len(off) > 1e-6 { off * (1.0 / len(off)) } else { Vec3::new(0.0, -1.0, 0.0) };
     let cos_a = ((l1 * l1 + reach * reach - l2 * l2) / (2.0 * l1 * reach)).clamp(-1.0, 1.0);
     let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
@@ -105,4 +137,17 @@ pub fn two_bone(skeleton: &Skeleton, pose: &mut [JointTransform], chain: [usize;
     pose[end].rotation = mul(conj(parent_rot(end, frames)), keep).normalize();
     world(skeleton, pose, frames);
     len(frames[end].1 - target)
+}
+
+/// Turn the end joint of a chain toward the world turn `want` by `weight`
+/// (0 keeps its turn, 1 takes `want`); its position does not move.
+pub fn turn_end(skeleton: &Skeleton, pose: &mut [JointTransform], end: usize, want: Quat, weight: f32, frames: &mut Vec<(Quat, Vec3)>) {
+    if end >= pose.len() || weight <= 0.0 {
+        return;
+    }
+    world(skeleton, pose, frames);
+    let parent = skeleton.joints()[end].parent.map_or(Quat::IDENTITY, |p| frames[p.as_usize()].0);
+    let turned = frames[end].0.slerp(want, weight.min(1.0));
+    pose[end].rotation = mul(conj(parent), turned).normalize();
+    world(skeleton, pose, frames);
 }

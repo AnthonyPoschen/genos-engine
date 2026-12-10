@@ -74,6 +74,8 @@ fn snapshot(name: &str) -> Result<MeshSnapshot, String> {
             option_hides: vec![Vec::new(), Vec::new(), vec!["side".into()]],
             option_shapes: vec![Vec::new(), Vec::new(), vec![("lift".into(), 1.0)]],
             option_notes: vec![String::new(), String::new(), "assets/meshes/visor.json does not load".into()],
+            none_hides: Vec::new(),
+            none_shapes: Vec::new(),
         }],
         part_faces: [("lid".to_owned(), vec![0]), ("cap".to_owned(), if at >= 2 { vec![1] } else { Vec::new() }), ("side".to_owned(), if at >= 2 { vec![2] } else { Vec::new() })].into_iter().collect(),
         slot_shapes: [("lift".to_owned(), vec![(0, [0.0, 0.5, 0.0])])].into_iter().collect(),
@@ -122,7 +124,11 @@ fn checkpoint(name: &str, point: &str) -> Result<(), String> {
     Ok(())
 }
 
-const SOURCE: MeshSource = MeshSource { names, revision, snapshot, pose, files, open_file, checkpoint, anim, wear };
+fn weapon(_: &str, _: &genos_json::Value) -> Result<genos_json::Value, String> {
+    Err("no weapon".into())
+}
+
+const SOURCE: MeshSource = MeshSource { names, revision, snapshot, pose, files, open_file, checkpoint, anim, wear, weapon };
 
 /// The fake source has no held meshes; choosing an option changes nothing it
 /// poses. It knows the documents it names.

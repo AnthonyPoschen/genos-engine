@@ -44,6 +44,8 @@ static SHARED: std::sync::Mutex<BTreeMap<String, Shared>> = std::sync::Mutex::ne
 static ANIM_PARAMS: std::sync::Mutex<BTreeMap<String, BTreeMap<String, f32>>> = std::sync::Mutex::new(BTreeMap::new());
 /// The viewer's test ground per document (animation plan stage 6): kind and its sizes.
 static ANIM_GROUND: std::sync::Mutex<BTreeMap<String, (String, f32, f32)>> = std::sync::Mutex::new(BTreeMap::new());
+/// The yaw (degrees, + left) the viewer turned each document's body by after its turns in place.
+static BODY_YAW: std::sync::Mutex<BTreeMap<String, f32>> = std::sync::Mutex::new(BTreeMap::new());
 
 /// The test ground: `flat`; `slope` rising forward (+z) by `a` degrees;
 /// `step` of height `a` under the left side (+x); `stairs` of rise `a` and run `b` going forward.
@@ -57,7 +59,7 @@ fn test_ground(kind: &str, a: f32, b: f32) -> Option<genos_scene::animator::Grou
 }
 
 /// The clip name the viewer lists for a document's animator (`.anim`).
-pub const ANIMATOR_CLIP: &str = "animator";
+pub use genos_scene::ANIMATOR_CLIP;
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -114,7 +116,8 @@ pub fn view_snapshot(name: &str) -> Result<MeshSnapshot, String> {
         let faces = add(&mut snapshot, &mesh.model, &mesh.seams());
         let file_anchor = lock(&OPENED_FILES).get(name).cloned();
         dress(&mut snapshot, mesh, &faces, file_anchor.as_deref());
-        let (held, problems) = crate::held::dress(&mut snapshot, mesh, &genos_scene_lib::repo_root());
+        let (held, problems) = crate::held::dress(&mut snapshot, name, mesh, &genos_scene_lib::repo_root());
+        crate::weapon_view::dress(&mut snapshot, name, mesh, &genos_scene_lib::repo_root());
         snapshot.checks = checks(&[(mesh.model.clone(), Vec::new())]);
         if held > 0 || !problems.is_empty() {
             let detail = if problems.is_empty() { format!("{held} held by socket") } else { problems.join("; ") };
@@ -286,7 +289,7 @@ fn dress(
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     for slot in slots {
         let mut regions = slot.all_parts();
-        for region in slot.options.iter().flat_map(|o| o.hides.iter()) {
+        for region in slot.options.iter().chain(slot.none.iter()).flat_map(|o| o.hides.iter()) {
             if !regions.contains(region) {
                 regions.push(region.clone());
             }
@@ -310,6 +313,8 @@ fn dress(
             option_hides: slot.options.iter().map(|o| o.hides.clone()).collect(),
             option_shapes: slot.options.iter().map(|o| o.shapes.iter().map(|(s, w)| (s.clone(), narrow_one(*w))).collect()).collect(),
             option_notes: vec![String::new(); slot.options.len()],
+            none_hides: slot.none.as_ref().map(|n| n.hides.clone()).unwrap_or_default(),
+            none_shapes: slot.none.as_ref().map(|n| n.shapes.iter().map(|(s, w)| (s.clone(), narrow_one(*w))).collect()).unwrap_or_default(),
         });
     }
     // A native document is the only model in its snapshot: vertex `i` in id order is position `i`.
@@ -596,15 +601,22 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             let joints: Vec<String> = shared.rig.skeleton.joints().iter().map(|j| j.name.clone()).collect();
             let mut animator = Animator::bind(def, &joints, &groups, genos_scene::AnimationSettings::preset(genos_scene::AnimQuality::High))?;
             animator.set_skeleton(shared.rig.skeleton.clone());
-            for socket in &mesh.links.sockets {
-                let Some(name) = socket.bone.as_deref() else { continue };
-                let (Some(&slot), Some(bone)) = (shared.rig.slot.get(name), mesh.model.bones.iter().find(|b| b.name == name)) else { continue };
-                let offset = genos_scene::Vec3::new(
-                    genos_math::f32_from_f64(socket.position[0] - bone.position[0]),
-                    genos_math::f32_from_f64(socket.position[1] - bone.position[1]),
-                    genos_math::f32_from_f64(socket.position[2] - bone.position[2]),
-                );
-                animator.set_socket(&socket.name, slot, offset);
+            // The sockets with what the character wears: the outermost worn layer that gives one wins.
+            // A surface socket is skinned by its anchor's bones, at its worn rest place.
+            for socket in &genos_meshkernel::layers::resolved_sockets(mesh, &shared.worn) {
+                let bones: Vec<(String, f64)> = match &socket.surface {
+                    Some(anchor) => genos_meshkernel::surface_socket::binding(mesh, anchor),
+                    None => socket.bone.iter().map(|b| (b.clone(), 1.0)).collect(),
+                };
+                let binding: Vec<(usize, genos_scene::Vec3, f32)> = bones
+                    .iter()
+                    .filter_map(|(name, w)| {
+                        let (&slot, bone) = (shared.rig.slot.get(name)?, mesh.model.bones.iter().find(|b| &b.name == name)?);
+                        let at = |k: usize| genos_math::f32_from_f64(socket.position[k] - bone.position[k]);
+                        Some((slot, genos_scene::Vec3::new(at(0), at(1), at(2)), genos_math::f32_from_f64(*w)))
+                    })
+                    .collect();
+                animator.set_socket_skinned(&socket.name, binding);
             }
             // The clips' named curves (the feet's plant curves), by the clip's place in the source.
             for (clip, curve, keys) in crate::rig_bridge::clip_curves(mesh, &root, &shared.worn) {
@@ -627,6 +639,10 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             }
             Ok((animator, 0))
         })();
+        if built.is_ok() {
+            // The held weapon's mechanism and hand actions start over with the animator.
+            crate::held_weapon::begin(&shared.name, mesh, &shared.rig, &shared.worn);
+        }
         shared.animator = Some(built);
     }
     let source = genos_scene::PoseSource { clips: &shared.all, rest_t: &shared.rest.0, rest_r: &shared.rest.1, rest_s: &shared.rest.2 };
@@ -642,11 +658,47 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             animator.set_frame_dt(genos_math::f32_from_f64(f64::from(moved) / f64::from(genos_scene::SIM_HZ)));
             // Catch up at most ten seconds of ticks in one call.
             let from = if restart { 0 } else { *last + 1 };
+            if restart {
+                lock(&BODY_YAW).remove(&shared.name);
+            }
+            let held = crate::held_weapon::driven(&shared.name);
+            let step = 1.0 / f64::from(genos_scene::SIM_HZ);
+            let mut frames = Vec::new();
             for tick in from.max(target.saturating_sub(600))..=target {
+                if held {
+                    crate::held_weapon::pre_tick(&shared.name, animator, step);
+                }
                 let _ = animator.tick(&source, genos_scene::AnimFrame { tick, distance_m: 1.0 });
+                if held {
+                    genos_scene::ik::world(&shared.rig.skeleton, animator.pose(), &mut frames);
+                    crate::held_weapon::post_tick(&shared.name, &frames);
+                }
+                // The viewer is the host of a turn in place: it turns the body by the
+                // finished turn's yaw and lowers the yaw error by as much.
+                let yaw = animator.take_turn();
+                if yaw != 0.0 {
+                    *lock(&BODY_YAW).entry(shared.name.clone()).or_default() += yaw;
+                    if let Some(turn) = &animator.def.turn {
+                        let name = animator.def.params[turn.angle].clone();
+                        let error = animator.params[turn.angle] - yaw;
+                        lock(&ANIM_PARAMS).entry(shared.name.clone()).or_default().insert(name.clone(), error);
+                        let _ = animator.set(&name, error);
+                    }
+                }
             }
             *last = target;
-            Ok(animator.pose().to_vec())
+            let mut pose = animator.pose().to_vec();
+            let yaw = lock(&BODY_YAW).get(&shared.name).copied().unwrap_or(0.0);
+            if let (true, Some(root)) = (yaw != 0.0, pose.first_mut()) {
+                let turn = genos_math::Quat::from_axis_angle(genos_math::Vec3::new(0.0, 1.0, 0.0), yaw.to_radians());
+                let turned = genos_scene::attach::Frame::new(turn, genos_math::Vec3::ZERO).then(genos_scene::attach::Frame::new(root.rotation, root.translation));
+                (root.rotation, root.translation) = (turned.rotation, turned.translation);
+            }
+            if held {
+                genos_scene::ik::world(&shared.rig.skeleton, &pose, &mut frames);
+                crate::held_weapon::settle(&shared.name, &frames);
+            }
+            Ok(pose)
         }
         Some(Err(e)) => Err(e.clone()),
         None => Err("no animator".into()),
@@ -763,7 +815,9 @@ fn shared_pose(name: &str, revision: u64, mesh: &genos_meshkernel::Mesh, clip: &
             parent: bone.parent.as_ref().and_then(|p| mesh.model.bones.iter().position(|other| &other.name == p)).map(index),
         })
         .collect();
-    Ok(SnapshotPose { positions: Vec::new(), bones, bone_dual_quats: palette.dual_quats })
+    let mut out = SnapshotPose { positions: Vec::new(), bones, bone_dual_quats: palette.dual_quats };
+    crate::held_weapon::extend_pose(name, &mut out, clip == ANIMATOR_CLIP);
+    Ok(out)
 }
 
 /// The open native document `name` posed by `clip` at `time` seconds (the
@@ -775,6 +829,9 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
     let native = lock(&NATIVE);
     let store = native.as_ref().filter(|store| store.holds(name)).ok_or_else(|| format!("{name} is not an open native mesh: only those play clips"))?;
     let mesh = store.value(name)?;
+    if clip == crate::weapon_view::CLIP && !mesh.clips().iter().any(|c| c.name == clip) {
+        return crate::weapon_view::pose(name, time);
+    }
     if clip == ANIMATOR_CLIP || !mesh.clips().iter().any(|c| c.name == clip) {
         return shared_pose(name, store.revision(name)?, mesh, clip, time);
     }
@@ -800,7 +857,9 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
                 }
             })
             .collect();
-        return Ok(SnapshotPose { positions: Vec::new(), bones, bone_dual_quats });
+        let mut out = SnapshotPose { positions: Vec::new(), bones, bone_dual_quats };
+        crate::held_weapon::extend_pose(name, &mut out, false);
+        return Ok(out);
     }
     let posed = mesh.sample_clip_worn(clip, f64::from(time), true, &crate::held::wearing(name))?;
     let positions = mesh.model.vertices.iter().map(|(id, rest)| narrow(posed.vertices.get(id).copied().unwrap_or(*rest))).collect();
@@ -942,6 +1001,18 @@ fn checks(models: &[(Model, Vec<[u64; 2]>)]) -> Vec<SnapshotCheck> {
 }
 
 #[cfg(test)]
+#[path = "mesh_snapshot_gates.rs"]
+mod gates;
+
+#[cfg(test)]
+#[path = "mesh_snapshot_slot_hides.rs"]
+mod slot_hides;
+
+#[cfg(test)]
+#[path = "held_weapon_gates.rs"]
+mod held_weapon_gates;
+
+#[cfg(test)]
 mod tests {
     #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
     use super::*;
@@ -1076,6 +1147,48 @@ mod tests {
             }
             let lift_l = left.iter().map(|(l, _, _, _)| l[1]).fold(f32::NEG_INFINITY, f32::max) - left.iter().map(|(l, _, _, _)| l[1]).fold(f32::INFINITY, f32::min);
             assert!(lift_l > 0.02, "{label} left: the left foot lifts to step ({lift_l} m)");
+        }
+    }
+
+    #[test]
+    fn a_turn_and_a_half_of_the_movement_angle_through_the_seam_jerks_no_foot_more_than_a_straight_cycle() {
+        let file = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
+        if std::fs::read_to_string(&file).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let name = "snapshot-mannequin-turn";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{}}}}"#)).expect("open");
+        ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{{"command":"load","path":"{}"}}}}"#, file.display())).expect("load");
+        // The largest second difference of a bone head over ticks (m per tick per tick):
+        // a jump in the blend shows as a spike well over what the cycle itself has.
+        let jerk = |speed: f32, turning: bool| {
+            anim_params(name, &BTreeMap::from([("speed".to_owned(), speed), ("move_angle".to_owned(), 0.0), ("aiming".to_owned(), 0.0), ("feet".to_owned(), 0.0)])).expect("params");
+            let _ = view_pose(name, ANIMATOR_CLIP, 0.0).expect("start over");
+            let mut heads: Vec<Vec<[f32; 3]>> = Vec::new();
+            for tick in 1..=720_u16 {
+                if turning {
+                    // A turn and a half over 12 s, through the -180/180 seam.
+                    let angle = (f32::from(tick) * 0.75 + 180.0).rem_euclid(360.0) - 180.0;
+                    anim_params(name, &BTreeMap::from([("move_angle".to_owned(), angle)])).expect("angle");
+                }
+                let pose = view_pose(name, ANIMATOR_CLIP, f32::from(tick) / 60.0).expect("pose");
+                let at = |b: &str| pose.bones.iter().find(|x| x.name == b).map(|x| x.head).expect(b);
+                heads.push(["foot_l", "foot_r", "pelvis", "hand_l", "hand_r"].map(at).to_vec());
+            }
+            let mut worst = 0.0_f32;
+            for w in heads.windows(3) {
+                for b in 0..w[0].len() {
+                    let d = (0..3).map(|k| (w[2][b][k] - 2.0 * w[1][b][k] + w[0][b][k]).powi(2)).sum::<f32>().sqrt();
+                    worst = worst.max(d);
+                }
+            }
+            worst
+        };
+        for speed in [1.4_f32, 3.8] {
+            let straight = jerk(speed, false);
+            let turning = jerk(speed, true);
+            assert!(turning <= 1.5 * straight + 0.01, "at {speed} m/s a full turn of move_angle jerks a bone head {turning} m/tick² against {straight} going straight");
         }
     }
 

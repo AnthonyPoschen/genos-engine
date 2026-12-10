@@ -14,12 +14,19 @@ use crate::Mesh;
 /// a weapon with no rig. `weapon` on a character is where a weapon's `grip_r`
 /// goes, turned so the weapon's axes take the socket's; a weapon's
 /// `foregrip_l` is where off-hand IK puts the left wrist.
+///
+/// A surface socket (`surface`) is anchored to the mesh surface instead: it
+/// follows the skinned and shaped surface ([`crate::surface_socket`]). Its
+/// `position` and `bone` are then derived (the rest position and the bone
+/// that skins the anchor most) and saved too, so an older reader still finds
+/// the socket where it is at rest.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Socket {
     pub name: String,
     pub bone: Option<String>,
     pub position: [f64; 3],
     pub rotation: [f64; 3],
+    pub surface: Option<crate::surface_socket::SurfaceAnchor>,
 }
 
 impl Socket {
@@ -34,6 +41,9 @@ impl Socket {
         pairs.push(("position".to_owned(), numbers(self.position)));
         if self.rotation.iter().any(|c| c.abs() > 0.0) {
             pairs.push(("rotation".to_owned(), numbers(self.rotation)));
+        }
+        if let Some(surface) = &self.surface {
+            pairs.push(("surface".to_owned(), surface.to_json()));
         }
         Value::Object(pairs)
     }
@@ -231,12 +241,12 @@ pub(crate) fn command(mesh: &mut Mesh, command: &Value) -> Result<Value, String>
             }
         }
         "set_socket" => {
-            only(command, &["command", "name", "bone", "position", "rotation"])?;
+            only(command, &["command", "name", "bone", "position", "rotation", "surface"])?;
             let mut fields = command.clone();
             if let Value::Object(pairs) = &mut fields {
                 pairs.retain(|(k, _)| k != "command");
             }
-            let socket = sockets_from(Some(&array(vec![fields])))?.remove(0);
+            let socket = mesh.anchored_socket(sockets_on(Some(mesh), Some(&array(vec![fields])))?.remove(0))?;
             if let Some(bone) = socket.bone.as_ref().filter(|bone| !mesh.model.bones.iter().any(|b| &b.name == *bone)) {
                 return Err(format!("no bone named {bone}; leave bone out for a socket in the document's frame"));
             }
@@ -266,7 +276,50 @@ pub(crate) fn command(mesh: &mut Mesh, command: &Value) -> Result<Value, String>
     Ok(reply(mesh))
 }
 
-fn sockets_from(value: Option<&Value>) -> Result<Vec<Socket>, String> {
+impl Mesh {
+    /// `socket` checked and placed on its surface anchor at rest: a `near`
+    /// anchor becomes the nearest face and its weights, and a surface socket
+    /// takes its rest position and bone from the anchor. A socket with no
+    /// anchor is returned as it is.
+    ///
+    /// # Errors
+    /// The anchor names no vertex or face of this mesh, or has no frame.
+    pub fn anchored_socket(&self, socket: Socket) -> Result<Socket, String> {
+        let Some(anchor) = &socket.surface else { return Ok(socket) };
+        if let Some(problem) = anchor.problem(self) {
+            return Err(format!("socket {}: {problem}", socket.name));
+        }
+        crate::surface_socket::place(self, &socket, &self.model.vertices).ok_or_else(|| format!("socket {}: the surface there has no frame (a lone vertex or a flat face)", socket.name))
+    }
+}
+
+/// A socket's `surface`: `{vertex}`, `{face, bary}`, or `{near: [x, y, z],
+/// part}` (the nearest face of `part`, or of the mesh, read by
+/// [`Mesh::anchored_socket`]), each with an optional `offset`.
+fn surface_from(mesh: Option<&Mesh>, name: &str, value: &Value) -> Result<crate::surface_socket::SurfaceAnchor, String> {
+    if let Some(near) = value.get("near") {
+        let mesh = mesh.ok_or_else(|| format!("socket {name}: near is for set_socket only; a saved socket names a vertex or a face"))?;
+        let n: Vec<f64> = near.as_array().map_or(&[][..], |l| l).iter().filter_map(Value::as_f64).collect();
+        let [x, y, z] = n[..] else { return Err(format!("socket {name}: near is [x, y, z]")) };
+        if let Value::Object(pairs) = value {
+            if let Some((key, _)) = pairs.iter().find(|(k, _)| !["near", "part", "offset"].contains(&k.as_str())) {
+                return Err(format!("socket {name}: a near anchor takes near, part and offset, not {key}"));
+            }
+        }
+        let part = value.get("part").and_then(Value::as_str);
+        let at = crate::surface_socket::nearest_anchor(mesh, part, [x, y, z]).map_err(|e| format!("socket {name}: {e}"))?;
+        let anchor = crate::surface_socket::SurfaceAnchor { at, offset: crate::surface_socket::offset_from(value).map_err(|e| format!("socket {name}: {e}"))? };
+        return Ok(anchor);
+    }
+    crate::surface_socket::SurfaceAnchor::from_json(value).map_err(|e| format!("socket {name}: {e}"))
+}
+
+pub(crate) fn sockets_from(value: Option<&Value>) -> Result<Vec<Socket>, String> {
+    sockets_on(None, value)
+}
+
+/// As [`sockets_from`], with `mesh` to read a `near` surface anchor against.
+pub(crate) fn sockets_on(mesh: Option<&Mesh>, value: Option<&Value>) -> Result<Vec<Socket>, String> {
     let Some(list) = value.filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
     list.as_array()
         .ok_or("sockets is a list")?
@@ -277,13 +330,16 @@ fn sockets_from(value: Option<&Value>) -> Result<Vec<Socket>, String> {
                 None | Some(Value::Null) => None,
                 Some(b) => Some(b.as_str().filter(|b| !b.is_empty()).ok_or_else(|| format!("socket {name}: bone is a bone name"))?.to_owned()),
             };
+            let surface = s.get("surface").filter(|v| !v.is_null()).map(|v| surface_from(mesh, &name, v)).transpose()?;
             let three = |field: &str, default: Option<[f64; 3]>| -> Result<[f64; 3], String> {
-                let Some(p) = s.get(field).filter(|v| !v.is_null()) else { return default.ok_or_else(|| format!("socket {name} needs {field} [x, y, z]")) };
+                let Some(p) = s.get(field).filter(|v| !v.is_null()) else { return default.ok_or_else(|| format!("socket {name} needs {field} [x, y, z], or a surface anchor")) };
                 let p = p.as_array().filter(|p| p.len() == 3).ok_or_else(|| format!("socket {name}: {field} is [x, y, z]"))?;
                 let at = |i: usize| p[i].as_f64().filter(|v| v.is_finite()).ok_or_else(|| format!("socket {name}: {field} is three numbers"));
                 Ok([at(0)?, at(1)?, at(2)?])
             };
-            Ok(Socket { bone, position: three("position", None)?, rotation: three("rotation", Some([0.0; 3]))?, name })
+            // A surface socket's position is derived; it is saved for older readers.
+            let position = three("position", surface.is_some().then_some([0.0; 3]))?;
+            Ok(Socket { bone, position, rotation: three("rotation", Some([0.0; 3]))?, surface, name })
         })
         .collect()
 }

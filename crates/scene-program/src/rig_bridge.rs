@@ -182,8 +182,20 @@ impl Rig {
                 previous = Some(q);
                 values.extend([narrow(q[1]), narrow(q[2]), narrow(q[3]), narrow(q[0])]);
             }
+            let index = u16::try_from(joint).map_err(|_| "too many bones for the pose runtime".to_owned())?;
+            if track.moves() {
+                // A key's offset moves the head in the parent's frame: the
+                // joint's rest translation plus the offset.
+                let parent_head = self.parents[joint].map_or([0.0; 3], |p| self.heads[p]);
+                let mut moved = Vec::with_capacity(times.len() * 3);
+                for &time in &times {
+                    let offset = genos_meshkernel::clip::offset_at(&track.keys, time);
+                    moved.extend((0..3).map(|k| narrow(self.heads[joint][k] - parent_head[k] + offset[k])));
+                }
+                channels.push(Channel { joint: index, path: ChannelPath::Translation, interpolation: Interpolation::Linear, times: times.iter().map(|t| narrow(*t)).collect(), values: moved });
+            }
             channels.push(Channel {
-                joint: u16::try_from(joint).map_err(|_| "too many bones for the pose runtime".to_owned())?,
+                joint: index,
                 path: ChannelPath::Rotation,
                 interpolation: Interpolation::Linear,
                 times: times.iter().map(|t| narrow(*t)).collect(),
@@ -279,7 +291,7 @@ pub fn kernel_clip(value: &genos_mcp::json::Value) -> Result<genos_meshkernel::c
             let time = key.get("time").and_then(Value::as_f64).ok_or_else(|| format!("clip {name}: a key needs a time"))?;
             let r = key.get("rotation").and_then(Value::as_array).filter(|r| r.len() == 3).ok_or_else(|| format!("clip {name}: a key needs rotation [x, y, z] degrees"))?;
             let at = |i: usize| r[i].as_f64().ok_or_else(|| format!("clip {name}: a rotation is three numbers"));
-            keys.push(Key { time, rotation: [at(0)?, at(1)?, at(2)?] });
+            keys.push(Key { time, rotation: [at(0)?, at(1)?, at(2)?], offset: genos_meshkernel::clip::offset_of(key)? });
         }
         tracks.push(Track { bone, keys });
     }
@@ -294,19 +306,40 @@ pub fn shared_clips(mesh: &Mesh, root: &std::path::Path) -> (Vec<(String, genos_
     shared_clips_worn(mesh, root, &BTreeMap::new())
 }
 
-/// The clip sets `mesh` plays from: its own, then each slot's option (the
-/// one in `worn`, else the active one), slots by order then name.
-fn clip_set_paths(mesh: &Mesh, worn: &BTreeMap<String, String>) -> Vec<String> {
-    let mut sets: Vec<String> = mesh.links.clip_sets.iter().map(|r| r.path.clone()).collect();
+/// The clip sets `mesh` plays from: each slot's option (the one in `worn`,
+/// else the active one), the outermost slot first (by order, then name),
+/// then its own. The first clip of a name wins, so a worn weapon's set
+/// replaces the character's clips of the same name (the pistol's `carry`
+/// and `aim_c` over the rifle's), and a plate carrier's aim (the butt on its
+/// face) the coat's and the body's, as with the sockets
+/// (`genos_meshkernel::layers::resolved_sockets`). An
+/// option that shows another mesh (a held weapon) puts that mesh's own slots'
+/// active options' sets (its fitted foregrip's `support_l`) before its own.
+fn clip_set_paths(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> Vec<String> {
+    let mut sets: Vec<String> = Vec::new();
     let mut slots: Vec<_> = mesh.slots.values().collect();
-    slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
+    slots.sort_by(|a, b| (b.order, &b.name).cmp(&(a.order, &a.name)));
     for slot in slots {
-        let chosen = worn.get(&slot.name).filter(|o| slot.option(o).is_some()).map(String::as_str);
+        // `none` takes an optional slot's option off.
+        let chosen = worn.get(&slot.name).filter(|o| slot.option(o).is_some() || o.as_str() == "none").map(String::as_str);
         if let Some(option) = chosen.or(slot.active.as_deref()).and_then(|a| slot.option(a)) {
+            if let genos_meshkernel::layers::Target::Mesh(reference) = &option.target {
+                if let Ok(held) = std::fs::read_to_string(root.join(&reference.path)).map_err(|e| e.to_string()).and_then(|t| Mesh::load_text(&t)) {
+                    sets.extend(attachment_sets(&held));
+                }
+            }
             sets.extend(option.clip_sets.iter().map(|r| r.path.clone()));
         }
     }
+    sets.extend(mesh.links.clip_sets.iter().map(|r| r.path.clone()));
     sets
+}
+
+/// The clip sets of the active option of each of `held`'s slots, slots by order then name.
+fn attachment_sets(held: &Mesh) -> Vec<String> {
+    let mut slots: Vec<_> = held.slots.values().collect();
+    slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
+    slots.iter().filter_map(|slot| slot.active.as_deref().and_then(|a| slot.option(a))).flat_map(|o| o.clip_sets.iter().map(|r| r.path.clone())).collect()
 }
 
 /// A clip's named curve: the clip's name, the curve's name, and `(time, value)` keys.
@@ -319,7 +352,7 @@ pub type NamedCurve = (String, String, Vec<(f32, f32)>);
 pub fn clip_curves(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> Vec<NamedCurve> {
     use genos_mcp::json::Value;
     let mut out = Vec::new();
-    for path in clip_set_paths(mesh, worn) {
+    for path in clip_set_paths(mesh, root, worn) {
         let Ok(doc) = std::fs::read_to_string(root.join(&path)).map_err(|e| e.to_string()).and_then(|t| genos_mcp::json::parse(&t)) else { continue };
         for clip in doc.get("clips").and_then(Value::as_array).map_or(&[][..], |l| l) {
             let (Some(name), Some(Value::Object(curves))) = (clip.get("name").and_then(Value::as_str), clip.get("curves")) else { continue };
@@ -332,11 +365,36 @@ pub fn clip_curves(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, 
     out
 }
 
+/// The `action` objects of the human action clips in `mesh`'s clip sets
+/// (`rack_handle`, `mag_change_empty`, ...), by clip name; the first clip of
+/// a name wins, as with the clips. A clip whose `action` does not read is
+/// left out.
+#[must_use]
+pub fn clip_actions(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> BTreeMap<String, genos_weapons::hands::HandClip> {
+    use genos_mcp::json::Value;
+    let mut out = BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for path in clip_set_paths(mesh, root, worn) {
+        let Ok(doc) = std::fs::read_to_string(root.join(&path)).map_err(|e| e.to_string()).and_then(|t| genos_mcp::json::parse(&t)) else { continue };
+        for clip in doc.get("clips").and_then(Value::as_array).map_or(&[][..], |l| l) {
+            let Some(name) = clip.get("name").and_then(Value::as_str) else { continue };
+            if !seen.insert(name.to_owned()) {
+                continue;
+            }
+            let (Some(action), Some(duration)) = (clip.get("action"), clip.get("duration").and_then(Value::as_f64)) else { continue };
+            if let Ok(hand) = genos_weapons::hands::HandClip::from_json(name, duration, action) {
+                out.insert(name.to_owned(), hand);
+            }
+        }
+    }
+    out
+}
+
 /// As [`shared_clips`], with `worn` (slot to option) in place of the
 /// document's active option where it names one: the viewer's choice.
 #[must_use]
 pub fn shared_clips_worn(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<String, String>) -> (Vec<(String, genos_meshkernel::clip::Clip)>, Vec<String>) {
-    let sets = clip_set_paths(mesh, worn);
+    let sets = clip_set_paths(mesh, root, worn);
     let mut out = Vec::new();
     let mut problems = Vec::new();
     for path in sets {
@@ -360,6 +418,22 @@ pub fn shared_clips_worn(mesh: &Mesh, root: &std::path::Path, worn: &BTreeMap<St
 #[expect(clippy::expect_used, reason = "tests fail by panicking")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_weapons_fitted_attachment_brings_its_clip_sets_before_the_weapons() {
+        let Some(mut mesh) = mannequin() else { return };
+        let slot = mesh.slots.get_mut("weapon").expect("a weapon slot");
+        let option = slot.options.iter_mut().find(|o| o.name == "test_rifle").expect("the rifle option");
+        option.target = genos_meshkernel::layers::Target::Mesh(genos_assets::AssetRef { path: "assets/meshes/m4_rifle.json".to_owned(), key: None });
+        let root = genos_scene_lib::repo_root();
+        if std::fs::read_to_string(root.join("assets/meshes/m4_rifle.json")).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+            return;
+        }
+        let sets = clip_set_paths(&mesh, &root, &BTreeMap::new());
+        let fitted = sets.iter().position(|p| p == "assets/anims/humanoid_m4_vertical.clips").expect("the vertical foregrip's set");
+        let own = sets.iter().position(|p| p == "assets/test/anims/test_humanoid_rifle.clips").expect("the option's own set");
+        assert!(fitted < own, "the fitted foregrip's support_l wins: {sets:?}");
+    }
 
     fn mannequin() -> Option<Mesh> {
         let path = genos_scene_lib::repo_root().join("assets/test/meshes/test_mannequin.json");
@@ -431,6 +505,25 @@ mod tests {
             }
         }
         assert!(checked > 50, "the mannequin's clips have keys to check: {checked}");
+    }
+
+    #[test]
+    fn a_moved_pelvis_matches_the_mesh_kernel_at_and_between_keys() {
+        let Some(mut mesh) = mannequin() else {
+            return;
+        };
+        let key = |time: f64, rotation: [f64; 3], offset: [f64; 3]| genos_meshkernel::clip::Key { time, rotation, offset };
+        let tracks = vec![
+            genos_meshkernel::clip::Track { bone: "root".into(), keys: vec![key(0.0, [0.0, 0.0, 0.0], [0.0; 3]), key(1.0, [0.0, 30.0, 0.0], [0.0; 3])] },
+            genos_meshkernel::clip::Track { bone: "pelvis".into(), keys: vec![key(0.0, [0.0; 3], [0.0; 3]), key(0.5, [5.0, -10.0, 4.0], [0.02, -0.05, 0.1]), key(1.0, [0.0; 3], [0.0; 3])] },
+            genos_meshkernel::clip::Track { bone: "thigh_l".into(), keys: vec![key(0.0, [-30.0, 0.0, 0.0], [0.0; 3]), key(1.0, [20.0, 0.0, 0.0], [0.0; 3])] },
+        ];
+        mesh.set_clip("bob", 1.0, tracks).expect("clip");
+        let rig = Rig::from_mesh(&mesh).expect("rig");
+        for time in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let gap = worst(&rig, &mesh, "bob", time);
+            assert!(gap < 1e-4, "bob@{time}: a bone head is {gap} m from the mesh kernel's");
+        }
     }
 
     #[test]

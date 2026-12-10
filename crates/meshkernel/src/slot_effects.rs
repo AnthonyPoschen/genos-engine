@@ -66,10 +66,7 @@ impl Mesh {
     /// The option each slot has equipped: its active option, or the one
     /// `choices` names for it (`none` clears it).
     fn equipped<'a>(&'a self, choices: &'a BTreeMap<String, String>) -> impl Iterator<Item = &'a SlotOption> + 'a {
-        self.slots.values().filter_map(move |slot| {
-            let name = choices.get(&slot.name).or(slot.active.as_ref())?;
-            slot.option(name)
-        })
+        self.slots.values().filter_map(move |slot| slot.worn_option(choices.get(&slot.name).or(slot.active.as_ref()).map(String::as_str)))
     }
 
     /// The weight of each slot shape the equipped options drive (`choices`
@@ -150,16 +147,32 @@ impl Mesh {
     /// Unknown slot or option, a region that is not a part, or a shape that
     /// is not a slot shape. Nothing changes then.
     pub fn set_option_effects(&mut self, slot: &str, option: &str, hides: Option<Vec<String>>, shapes: Option<BTreeMap<String, f64>>) -> Result<(), String> {
+        self.set_option_effects_with(slot, option, hides, shapes, None)
+    }
+
+    /// As [`Mesh::set_option_effects`], with `sockets` that replace the
+    /// option's sockets when given (surface anchors placed at rest).
+    ///
+    /// # Errors
+    /// As [`Mesh::set_option_effects`], or a socket's anchor does not fit.
+    pub fn set_option_effects_with(&mut self, slot: &str, option: &str, hides: Option<Vec<String>>, shapes: Option<BTreeMap<String, f64>>, sockets: Option<Vec<crate::links::Socket>>) -> Result<(), String> {
         let found = self.slots.get(slot).ok_or_else(|| format!("no slot named {slot}"))?;
-        let mut changed = found.option(option).ok_or_else(|| format!("{option} is not an option of slot {slot}"))?.clone();
+        let mut changed = if option == "none" {
+            found.none.clone().unwrap_or_else(SlotOption::none)
+        } else {
+            found.option(option).ok_or_else(|| format!("{option} is not an option of slot {slot}; none sets what the slot does with nothing on"))?.clone()
+        };
         if let Some(hides) = hides {
             changed.hides = hides;
         }
         if let Some(shapes) = shapes {
             changed.shapes = shapes;
         }
+        if let Some(sockets) = sockets {
+            changed.sockets = sockets.into_iter().map(|s| self.anchored_socket(s)).collect::<Result<_, _>>()?;
+        }
         self.check_option_effects(slot, &changed)?;
-        if let Some(target) = self.slots.get_mut(slot).and_then(|s| s.options.iter_mut().find(|o| o.name == option)) {
+        if let Some(target) = self.slots.get_mut(slot).and_then(|s| s.option_mut(option)) {
             *target = changed;
         }
         Ok(())
@@ -173,6 +186,18 @@ impl Mesh {
     /// No checkpoint `base`, the vertices differ from `base` (the topology
     /// changed), or nothing moved.
     pub fn record_slot_shape(&mut self, name: &str, base: &str) -> Result<Recorded, String> {
+        self.record_corrective(name, base, Driver::Slots)
+    }
+
+    /// Record corrective shape `name` with `driver` from a sculpt, as
+    /// [`Self::record_slot_shape`]. For a bone driver the offsets are in the
+    /// rest frame of the driver bone's parent: sculpt the fix in the rest
+    /// pose with the parent's turn taken out.
+    ///
+    /// # Errors
+    /// No checkpoint `base`, the vertices differ from `base` (the topology
+    /// changed), or nothing moved.
+    pub fn record_corrective(&mut self, name: &str, base: &str, driver: Driver) -> Result<Recorded, String> {
         let before = self
             .checkpoints
             .get(base)
@@ -184,7 +209,7 @@ impl Mesh {
         let added = self.model.vertices.keys().filter(|v| !then.contains_key(v)).count();
         let removed = then.keys().filter(|v| !self.model.vertices.contains_key(v)).count();
         if added + removed > 0 {
-            return Err(format!("the vertices changed since {base} ({added} added, {removed} removed); a slot shape moves the same vertices, so sculpt without adding or deleting"));
+            return Err(format!("the vertices changed since {base} ({added} added, {removed} removed); a corrective shape moves the same vertices, so sculpt without adding or deleting"));
         }
         let mut deltas = BTreeMap::new();
         let mut max_offset = 0.0_f64;
@@ -200,7 +225,7 @@ impl Mesh {
             return Err(format!("nothing moved since {base}; sculpt the shape first"));
         }
         let vertices = deltas.len();
-        self.add_corrective_shape(CorrectiveShape { name: name.to_owned(), driver: Driver::Slots, deltas })?;
+        self.add_corrective_shape(CorrectiveShape { name: name.to_owned(), driver, deltas })?;
         for (id, p) in then {
             self.model.vertices.insert(*id, *p);
         }

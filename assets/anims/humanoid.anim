@@ -1,0 +1,740 @@
+{
+ "format": "genos-anim",
+ "version": 1,
+ "key": "7efe60b4918c3dfb",
+ "skeleton": {
+  "path": "assets/rigs/humanoid.skeleton",
+  "key": "d1f9da7d3c1c4db2"
+ },
+ "params": [
+  {
+   "name": "speed",
+   "default": 0,
+   "min": 0,
+   "max": 6.5
+  },
+  {
+   "name": "move_angle",
+   "default": 0,
+   "min": -180,
+   "max": 180
+  },
+  {
+   "name": "crouch",
+   "default": 0,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "aiming",
+   "default": 0,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "firing",
+   "default": 0,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "reloading",
+   "default": 0,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "aim_pitch",
+   "default": 0,
+   "min": -45,
+   "max": 45
+  },
+  {
+   "name": "aim_yaw",
+   "default": 0,
+   "min": -45,
+   "max": 45
+  },
+  {
+   "name": "grip",
+   "default": 1,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "hold",
+   "default": 1,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "feet",
+   "default": 1,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "look",
+   "default": 1,
+   "min": 0,
+   "max": 1
+  },
+  {
+   "name": "turn",
+   "default": 0,
+   "min": -180,
+   "max": 180
+  },
+  {
+   "name": "reach",
+   "default": 0,
+   "min": 0,
+   "max": 1
+  }
+ ],
+ "base": {
+  "directional": {
+   "angle": "move_angle",
+   "speed": "speed",
+   "samples": [
+    [
+     0,
+     0,
+     "idle"
+    ],
+    [
+     0,
+     1.4,
+     "walk_f"
+    ],
+    [
+     45,
+     1.1,
+     "walk_fl"
+    ],
+    [
+     90,
+     0.8,
+     "walk_l"
+    ],
+    [
+     135,
+     1.1,
+     "walk_bl"
+    ],
+    [
+     180,
+     1.4,
+     "walk_b"
+    ],
+    [
+     -135,
+     1.1,
+     "walk_br"
+    ],
+    [
+     -90,
+     0.8,
+     "walk_r"
+    ],
+    [
+     -45,
+     1.1,
+     "walk_fr"
+    ],
+    [
+     67.5,
+     0.95,
+     "walk_l67"
+    ],
+    [
+     112.5,
+     0.95,
+     "walk_l112"
+    ],
+    [
+     -112.5,
+     0.95,
+     "walk_r112"
+    ],
+    [
+     -67.5,
+     0.95,
+     "walk_r67"
+    ],
+    [
+     0,
+     3.8,
+     "run_f"
+    ],
+    [
+     45,
+     3.0,
+     "run_fl"
+    ],
+    [
+     90,
+     2.4,
+     "run_l"
+    ],
+    [
+     135,
+     3.0,
+     "run_bl"
+    ],
+    [
+     180,
+     3.8,
+     "run_b"
+    ],
+    [
+     -135,
+     3.0,
+     "run_br"
+    ],
+    [
+     -90,
+     2.4,
+     "run_r"
+    ],
+    [
+     -45,
+     3.0,
+     "run_fr"
+    ],
+    [
+     67.5,
+     2.7,
+     "run_l67"
+    ],
+    [
+     112.5,
+     2.6,
+     "run_l112"
+    ],
+    [
+     -112.5,
+     2.6,
+     "run_r112"
+    ],
+    [
+     -67.5,
+     2.7,
+     "run_r67"
+    ],
+    [
+     0,
+     6.0,
+     "sprint"
+    ]
+   ],
+   "stances": [
+    {
+     "name": "aim",
+     "weight": "aiming",
+     "blend_in": 0.25,
+     "blend_out": 0.25,
+     "ease": "smooth",
+     "samples": [
+      [
+       0,
+       0,
+       "aim_idle"
+      ],
+      [
+       0,
+       0.88,
+       "aim_walk_f"
+      ],
+      [
+       45,
+       0.76,
+       "aim_walk_fl"
+      ],
+      [
+       90,
+       0.76,
+       "aim_walk_l"
+      ],
+      [
+       135,
+       1.1201,
+       "aim_walk_bl"
+      ],
+      [
+       180,
+       0.88,
+       "aim_walk_b"
+      ],
+      [
+       -135,
+       0.76,
+       "aim_walk_br"
+      ],
+      [
+       -90,
+       0.76,
+       "aim_walk_r"
+      ],
+      [
+       -45,
+       1.1201,
+       "aim_walk_fr"
+      ],
+      [
+       67.5,
+       0.64,
+       "aim_walk_l67"
+      ],
+      [
+       112.5,
+       0.88,
+       "aim_walk_l112"
+      ],
+      [
+       -112.5,
+       0.64,
+       "aim_walk_r112"
+      ],
+      [
+       -67.5,
+       0.88,
+       "aim_walk_r67"
+      ],
+      [
+       22.5,
+       0.88,
+       "aim_walk_l22"
+      ],
+      [
+       -22.5,
+       1.12,
+       "aim_walk_r22"
+      ],
+      [
+       157.5,
+       1.12,
+       "aim_walk_l157"
+      ],
+      [
+       -157.5,
+       0.88,
+       "aim_walk_r157"
+      ]
+     ]
+    },
+    {
+     "name": "crouch",
+     "weight": "crouch",
+     "blend_in": 0.45,
+     "blend_out": 0.45,
+     "samples": [
+      [
+       0,
+       0,
+       "crouch_idle"
+      ],
+      [
+       0,
+       1.0,
+       "crouch_walk_f"
+      ],
+      [
+       45,
+       0.8,
+       "crouch_walk_fl"
+      ],
+      [
+       90,
+       0.45,
+       "crouch_walk_l"
+      ],
+      [
+       135,
+       0.8,
+       "crouch_walk_bl"
+      ],
+      [
+       180,
+       1.0,
+       "crouch_walk_b"
+      ],
+      [
+       -135,
+       0.8,
+       "crouch_walk_br"
+      ],
+      [
+       -90,
+       0.45,
+       "crouch_walk_r"
+      ],
+      [
+       -45,
+       0.8,
+       "crouch_walk_fr"
+      ],
+      [
+       67.5,
+       0.62,
+       "crouch_walk_l67"
+      ],
+      [
+       112.5,
+       0.6,
+       "crouch_walk_l112"
+      ],
+      [
+       -112.5,
+       0.6,
+       "crouch_walk_r112"
+      ],
+      [
+       -67.5,
+       0.62,
+       "crouch_walk_r67"
+      ]
+     ]
+    }
+   ]
+  }
+ },
+ "turn": {
+  "angle": "turn",
+  "speed": "speed",
+  "threshold": 70,
+  "still": 0.1,
+  "left": "turn_l_90",
+  "right": "turn_r_90",
+  "yaw": 90,
+  "blend_in": 0.15
+ },
+ "layers": [
+  {
+   "name": "carry",
+   "mask": "upper_body",
+   "mode": "override",
+   "weight": "hold",
+   "blend_in": 0.3,
+   "blend_out": 0.3,
+   "restart": true,
+   "graph": {
+    "states": [
+     {
+      "name": "regrip",
+      "clip": "regrip"
+     },
+     {
+      "name": "carry",
+      "clip": "carry"
+     },
+     {
+      "name": "carry_aim",
+      "clip": "carry_aim"
+     },
+     {
+      "name": "carry_crouch",
+      "clip": "carry_crouch"
+     }
+    ],
+    "transitions": [
+     {
+      "from": "regrip",
+      "to": "carry_crouch",
+      "after": 0.45,
+      "when": "crouch >= 0.5"
+     },
+     {
+      "from": "regrip",
+      "to": "carry_aim",
+      "after": 0.45,
+      "when": "aiming >= 0.5"
+     },
+     {
+      "from": "regrip",
+      "to": "carry",
+      "after": 0.45
+     },
+     {
+      "from": "carry",
+      "to": "carry_crouch",
+      "when": "crouch >= 0.5",
+      "duration": 0.6
+     },
+     {
+      "from": "carry",
+      "to": "carry_aim",
+      "when": "aiming >= 0.5",
+      "duration": 0.25
+     },
+     {
+      "from": "carry_aim",
+      "to": "carry_crouch",
+      "when": "crouch >= 0.5",
+      "duration": 0.6
+     },
+     {
+      "from": "carry_aim",
+      "to": "carry",
+      "when": "aiming < 0.5",
+      "duration": 0.25
+     },
+     {
+      "from": "carry_crouch",
+      "to": "carry",
+      "when": "crouch < 0.5",
+      "duration": 0.6
+     }
+    ]
+   },
+   "ease": "smooth",
+   "anchor": "chest",
+   "anchor_yield": [
+    "crouch"
+   ]
+  },
+  {
+   "name": "aim",
+   "mask": "upper_body",
+   "mode": "override",
+   "weight": "aiming",
+   "blend_in": 0.25,
+   "blend_out": 0.25,
+   "restart": false,
+   "graph": {
+    "states": [
+     {
+      "name": "aim",
+      "clip": "aim_c"
+     }
+    ]
+   },
+   "ease": "smooth",
+   "anchor": "chest"
+  },
+  {
+   "name": "reload",
+   "mask": "upper_body_chest",
+   "mode": "override",
+   "weight": "reloading",
+   "blend_in": 0.15,
+   "blend_out": 0.25,
+   "restart": true,
+   "graph": {
+    "states": [
+     {
+      "name": "reload",
+      "clip": "reload"
+     }
+    ]
+   },
+   "ease": "smooth",
+   "anchor": "chest"
+  },
+  {
+   "name": "action",
+   "mask": "upper_body_chest",
+   "mode": "override",
+   "weight": 1,
+   "one_shot": true,
+   "blend_in": 0.3,
+   "blend_out": 0.3,
+   "ease": "smooth",
+   "anchor": "chest",
+   "graph": {
+    "states": [
+     {
+      "name": "rack_handle",
+      "clip": "rack_handle"
+     },
+     {
+      "name": "rack_slide",
+      "clip": "rack_slide"
+     },
+     {
+      "name": "bolt_catch_press",
+      "clip": "bolt_catch_press"
+     },
+     {
+      "name": "slide_release",
+      "clip": "slide_release"
+     },
+     {
+      "name": "mag_change_tactical",
+      "clip": "mag_change_tactical"
+     },
+     {
+      "name": "mag_change_empty",
+      "clip": "mag_change_empty"
+     }
+    ]
+   }
+  },
+  {
+   "name": "fire",
+   "mask": "upper_body_chest",
+   "mode": "override",
+   "weight": "firing",
+   "blend_in": 0.05,
+   "blend_out": 0.15,
+   "restart": true,
+   "graph": {
+    "states": [
+     {
+      "name": "fire",
+      "clip": "fire"
+     }
+    ]
+   },
+   "ease": "smooth",
+   "anchor": "chest"
+  },
+  {
+   "name": "aim_offset",
+   "mode": "additive",
+   "weight": "aiming",
+   "blend_in": 0.25,
+   "blend_out": 0.25,
+   "ease": "smooth",
+   "aim": {
+    "pitch": "aim_pitch",
+    "yaw": "aim_yaw",
+    "pitch_steps": [
+     -45.0,
+     0,
+     45.0
+    ],
+    "yaw_steps": [
+     -45.0,
+     0,
+     45.0
+    ],
+    "reference": "aim_c",
+    "clips": [
+     [
+      "aim_dr",
+      "aim_d",
+      "aim_dl"
+     ],
+     [
+      "aim_r",
+      "aim_c",
+      "aim_l"
+     ],
+     [
+      "aim_ur",
+      "aim_u",
+      "aim_ul"
+     ]
+    ]
+   }
+  },
+  {
+   "name": "hand_r",
+   "mask": "hand_r",
+   "mode": "override",
+   "weight": "grip",
+   "blend_in": 0.1,
+   "blend_out": 0.2,
+   "restart": false,
+   "graph": {
+    "states": [
+     {
+      "name": "hand_r",
+      "clip": "grip_r"
+     }
+    ]
+   }
+  },
+  {
+   "name": "hand_l",
+   "mask": "hand_l",
+   "mode": "override",
+   "weight": "grip",
+   "blend_in": 0.1,
+   "blend_out": 0.2,
+   "restart": false,
+   "graph": {
+    "states": [
+     {
+      "name": "hand_l",
+      "clip": "support_l"
+     }
+    ]
+   }
+  }
+ ],
+ "ik": [
+  {
+   "name": "off_hand",
+   "chain": [
+    "upper_arm_l",
+    "forearm_l",
+    "hand_l"
+   ],
+   "target": "foregrip_l",
+   "weight": "hold",
+   "blend_in": 0.45,
+   "blend_out": 0.3,
+   "ease": "smooth",
+   "yield_to": [
+    "reload",
+    "action"
+   ]
+  },
+  {
+   "name": "action_hand",
+   "chain": [
+    "upper_arm_l",
+    "forearm_l",
+    "hand_l"
+   ],
+   "target": "action_grip",
+   "weight": "reach",
+   "blend_in": 0,
+   "blend_out": 0
+  }
+ ],
+ "feet": {
+  "pelvis": "pelvis",
+  "legs": [
+   [
+    "thigh_l",
+    "shin_l",
+    "foot_l"
+   ],
+   [
+    "thigh_r",
+    "shin_r",
+    "foot_r"
+   ]
+  ],
+  "weight": "feet",
+  "plant": [
+   "foot_l_plant",
+   "foot_r_plant"
+  ],
+  "ease": 0.12,
+  "align": true
+ },
+ "look": {
+  "bones": [
+   {
+    "bone": "neck",
+    "share": 0.4,
+    "limit": 30
+   },
+   {
+    "bone": "head",
+    "share": 1.0,
+    "limit": 50
+   }
+  ],
+  "yaw": "aim_yaw",
+  "pitch": "aim_pitch",
+  "weight": "look",
+  "yield_to": [
+   "aim"
+  ]
+ }
+}

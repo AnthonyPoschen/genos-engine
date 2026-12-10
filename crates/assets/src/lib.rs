@@ -60,11 +60,14 @@ pub enum Kind {
     Animator,
     /// A material recipe the mesh build bakes (`.recipe`).
     MaterialRecipe,
+    /// A weapon's mechanism data: the rig roles, travel, actions and sockets
+    /// of one mesh document (`.weapon`).
+    Weapon,
 }
 
 impl Kind {
     /// Every kind, in the order the list groups them.
-    pub const ALL: [Kind; 12] = [
+    pub const ALL: [Kind; 13] = [
         Kind::Model,
         Kind::Mesh,
         Kind::Source,
@@ -74,6 +77,7 @@ impl Kind {
         Kind::Texture,
         Kind::Material,
         Kind::MaterialRecipe,
+        Kind::Weapon,
         Kind::Sound,
         Kind::Scene,
         Kind::Script,
@@ -95,6 +99,7 @@ impl Kind {
             Kind::ClipSet => "clip_set",
             Kind::Animator => "animator",
             Kind::MaterialRecipe => "material_recipe",
+            Kind::Weapon => "weapon",
         }
     }
 
@@ -127,6 +132,7 @@ impl Kind {
             "clips" => Some(Kind::ClipSet),
             "anim" => Some(Kind::Animator),
             "recipe" => Some(Kind::MaterialRecipe),
+            "weapon" => Some(Kind::Weapon),
             "wav" | "ogg" => Some(Kind::Sound),
             SCENE => Some(Kind::Scene),
             "rhai" => Some(Kind::Script),
@@ -296,8 +302,22 @@ fn json_kind(path: &Path) -> Option<Kind> {
     if name.to_ascii_lowercase().ends_with(".history.json") {
         return None;
     }
-    let head: String = key::head_text(path).ok()?.chars().filter(|c| !c.is_whitespace()).collect();
+    let text = key::head_text(path).ok()?;
+    // A clone without Git LFS bytes (CI) holds a pointer here. Under the
+    // folders whose JSON `.gitattributes` stores in LFS, that JSON is always a
+    // mesh document, so the pointer still names its kind.
+    if text.starts_with(registry::LFS_POINTER) {
+        return lfs_mesh_folder(path).then_some(Kind::Mesh);
+    }
+    let head: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     head.contains("\"format\":\"genos-mesh-document\"").then_some(Kind::Mesh)
+}
+
+/// Whether `path` is under a folder whose JSON is stored in Git LFS as mesh
+/// documents (`assets/meshes/**`, `assets/test/meshes/**`; see `.gitattributes`).
+fn lfs_mesh_folder(path: &Path) -> bool {
+    let text = path.to_string_lossy().replace('\\', "/");
+    text.contains("assets/meshes/") || text.contains("assets/test/meshes/")
 }
 
 /// Whether `path` is a saved native `genos-mesh-document`.
@@ -308,7 +328,7 @@ fn is_mesh_document(path: &Path) -> bool {
 /// Whether the kind is a JSON document that keeps its key in its own `"key"` field.
 #[must_use]
 pub fn holds_own_key(kind: Kind, path: &Path) -> bool {
-    matches!(kind, Kind::Mesh | Kind::Skeleton | Kind::ClipSet | Kind::Animator | Kind::MaterialRecipe) && path.is_file() && !is_binary_mesh(path)
+    matches!(kind, Kind::Mesh | Kind::Skeleton | Kind::ClipSet | Kind::Animator | Kind::MaterialRecipe | Kind::Weapon) && path.is_file() && !is_binary_mesh(path)
 }
 
 /// Whether `path` is a binary mesh document (`.gmesh`). Its key is on its

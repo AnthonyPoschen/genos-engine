@@ -17,7 +17,7 @@ const HELP: &str = "\
 test_fixtures: build the engine's test fixture meshes with kernel commands.
 
 USAGE:
-  test_fixtures [--out <dir>] [--skeleton <path>]
+  test_fixtures [--out <dir>] [--skeleton <path>] [--weapon-socket x,y,z,rx,ry,rz]
 
 OPTIONS:
   --out <dir>         Folder for the meshes (default: assets/test/meshes).
@@ -26,6 +26,13 @@ OPTIONS:
   --skeleton <path>   The test skeleton the mannequin copies its bones from
                       and links to (default:
                       assets/test/rigs/test_humanoid.skeleton).
+  --weapon-socket x,y,z,rx,ry,rz
+                      The mannequin's weapon socket on the weapon bone:
+                      position (m) and Euler degrees (default: the test
+                      skeleton's, -0.62259,0.92494,0.04306,22,16,0). Give it
+                      with a --skeleton whose right hand is elsewhere, such
+                      as assets/rigs/humanoid.skeleton (its socket is in
+                      tools/character/soldier_s3a/fit_skeleton.py's output).
   -h, --help          Show this help text and exit.
 
 Run it from the repository root: the documents link to the test skeleton,
@@ -37,6 +44,12 @@ keeps its key.
 const MATERIALS: &str = "assets/test/materials";
 const ANIM: &str ="assets/test/anims/test_humanoid.anim";
 const CLIP_SETS: [&str; 5] = ["hands", "locomotion", "combat", "aim", "directional"];
+/// The skin shoulder pocket from the right clavicle's head (the soldier's
+/// `POCKET_R` 1.5 cm up, `tools/character/soldier_a3/body.py`), and how far a
+/// worn coat's and plate carrier's faces put it, (inboard, up, forward) (`WEAR_POCKET`).
+const POCKET_FROM_CLAVICLE: [f64; 3] = [-0.125, -0.03, 0.004];
+const COAT_OUT: [f64; 3] = [0.03, 0.035, 0.035];
+const CARRIER_OUT: [f64; 3] = [0.04, 0.045, 0.05];
 const RIFLE_CLIPS: &str = "assets/test/anims/test_humanoid_rifle.clips";
 const PISTOL_CLIPS: &str = "assets/test/anims/test_humanoid_pistol.clips";
 
@@ -47,10 +60,19 @@ const WEAPON_SOCKET: ([f64; 3], [f64; 3]) = ([-0.62259, 0.92494, 0.04306], [22.0
 struct Args {
     out: PathBuf,
     skeleton: String,
+    weapon_socket: ([f64; 3], [f64; 3]),
+}
+
+fn socket(text: &str) -> Result<([f64; 3], [f64; 3]), String> {
+    let n: Vec<f64> = text.split(',').map(|s| s.trim().parse::<f64>().map_err(|_| format!("--weapon-socket: {s} is not a number"))).collect::<Result<_, _>>()?;
+    match n[..] {
+        [x, y, z, rx, ry, rz] => Ok(([x, y, z], [rx, ry, rz])),
+        _ => Err("--weapon-socket is six numbers: x,y,z,rx,ry,rz".into()),
+    }
 }
 
 fn parse(raw: &[String]) -> Result<Option<Args>, String> {
-    let mut args = Args { out: PathBuf::from("assets/test/meshes"), skeleton: "assets/test/rigs/test_humanoid.skeleton".to_owned() };
+    let mut args = Args { out: PathBuf::from("assets/test/meshes"), skeleton: "assets/test/rigs/test_humanoid.skeleton".to_owned(), weapon_socket: WEAPON_SOCKET };
     let mut it = raw.iter();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().cloned().ok_or_else(|| format!("{flag} needs a value"));
@@ -58,6 +80,7 @@ fn parse(raw: &[String]) -> Result<Option<Args>, String> {
             "-h" | "--help" => return Ok(None),
             "--out" => args.out = PathBuf::from(value("--out")?),
             "--skeleton" => args.skeleton = value("--skeleton")?,
+            "--weapon-socket" => args.weapon_socket = socket(&value("--weapon-socket")?)?,
             other => return Err(format!("unknown argument {other}; run with --help")),
         }
     }
@@ -212,6 +235,11 @@ fn rifle_attachments(out: &Path) -> Result<Vec<(String, String, String)>, String
         for (primitive, at, rotate, part, material) in parts {
             doc.add(&primitive, at, rotate, part, Some(material))?;
         }
+        if slot == "foregrip" {
+            // The off hand's IK target when it is fitted: 1 cm behind the rifle's own foregrip_l, so a test sees which one wins.
+            // The M4 vertical grip's socket (0.071, -0.0572, -0.028) is 6 mm past the test mannequin's reach.
+            doc.run(r#"{"command":"set_socket","name":"foregrip_l","position":[0.0423,-0.061,-0.083]}"#)?;
+        }
         let file = dir.join(format!("test_{slot}.json"));
         let key = doc.save(&file)?;
         made.push((slot.to_owned(), file.display().to_string(), key));
@@ -270,10 +298,12 @@ fn pistol(out: &Path) -> Result<(String, String), String> {
     doc.add(&cuboid([0.022, 0.02, 0.15]), [0.0, -0.012, 0.035], none, "test_frame", Some("test_dielectric"))?;
     doc.add(&cuboid([0.028, 0.1, 0.045]), [0.0, -0.06, -0.04], [-22.0, 0.0, 0.0], "test_grip", Some("test_dielectric"))?;
     doc.add(&cylinder(0.005, 0.02, 16), [0.0, 0.012, 0.13], [90.0, 0.0, 0.0], "test_barrel", Some("test_metal"))?;
-    let sockets: [(&str, [f64; 3]); 4] = [("grip_r", [0.0, -0.05, -0.035]), ("foregrip_l", [0.105, -0.005, -0.03]), ("muzzle", [0.0, 0.0, 0.12]), ("sight", [0.0, 0.026, -0.062])];
+    let sockets: [(&str, [f64; 3]); 4] = [("grip_r", [0.0, -0.05, -0.035]), ("foregrip_l", [0.055, -0.095, -0.045]), ("muzzle", [0.0, 0.0, 0.12]), ("sight", [0.0, 0.026, -0.062])];
     for (name, at) in sockets {
         doc.run(&format!(r#"{{"command":"set_socket","name":"{name}","position":{}}}"#, v(at)))?;
     }
+    // The pistol sits in the hand at its own angle (the production pistol's, from upper.py --fit-pistol-grip).
+    doc.run(r#"{"command":"set_socket","name":"grip_r","position":[0,-0.05,-0.035],"rotation":[-31.51,53.91,-17.56]}"#)?;
     let file = out.join("test_pistol.json");
     let key = doc.save(&file)?;
     Ok((file.display().to_string(), key))
@@ -392,7 +422,21 @@ fn mannequin(args: &Args, rifle: &(String, String), pistol: &(String, String)) -
     doc.run(r#"{"command":"add_part","name":"body"}"#)?;
     doc.run(r#"{"command":"set_part_color","name":"body","color":[0.55,0.56,0.6]}"#)?;
     doc.run(r#"{"command":"set_slot","name":"body","order":0,"optional":false,"default":"body","options":[{"name":"body","parts":["body"]}]}"#)?;
-    let (wpos, wrot) = WEAPON_SOCKET;
+    // The rifle's butt goes on `shoulder_pocket_r`: the skin pocket on the
+    // right clavicle, which a worn coat and plate carrier each move out to
+    // their face (the outermost worn one wins). They show no parts here and
+    // are off by default; each brings its own aim set when worn.
+    let clavicle = bone("clavicle_r")?.head;
+    let pocket = |out: [f64; 3]| [clavicle[0] + POCKET_FROM_CLAVICLE[0] + out[0], clavicle[1] + POCKET_FROM_CLAVICLE[1] + out[1], clavicle[2] + POCKET_FROM_CLAVICLE[2] + out[2]];
+    doc.run(&format!(r#"{{"command":"set_socket","name":"shoulder_pocket_r","bone":"clavicle_r","position":{}}}"#, v(pocket([0.0; 3]))))?;
+    for (slot, order, out) in [("coat", 1, COAT_OUT), ("carrier", 3, CARRIER_OUT)] {
+        doc.run(&format!(
+            r#"{{"command":"set_slot","name":"{slot}","order":{order},"optional":true,"options":[{{"name":"test_{slot}","parts":[],"clip_sets":[{}],"sockets":[{{"name":"shoulder_pocket_r","bone":"clavicle_r","position":{}}}]}}]}}"#,
+            reference(&format!("assets/test/anims/test_humanoid_{slot}.clips"))?,
+            v(pocket(out))
+        ))?;
+    }
+    let (wpos, wrot) = args.weapon_socket;
     doc.run(&format!(r#"{{"command":"set_socket","name":"weapon","bone":"weapon","position":{},"rotation":{}}}"#, v(wpos), v(wrot)))?;
     doc.run(&format!(
         r#"{{"command":"set_slot","name":"weapon","order":9,"optional":false,"default":"test_rifle","options":[{{"name":"test_rifle","mesh":{{"path":"{}","key":"{}"}},"clip_sets":[{}]}},{{"name":"test_pistol","mesh":{{"path":"{}","key":"{}"}},"clip_sets":[{}]}}]}}"#,

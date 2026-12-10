@@ -124,6 +124,16 @@ fn held_by(socket: &Socket, held: &Mesh) -> Frame {
     frame(socket).then(grip.inverse())
 }
 
+/// Where `held` sits when `character` holds it in slot `slot` by the one
+/// rule: the holding bone's name and the held mesh's frame on that bone.
+#[must_use]
+pub fn hold_on(character: &Mesh, slot: &str, held: &Mesh) -> Option<(String, Frame)> {
+    let socket = holder_socket(character, slot)?;
+    let bone = socket.bone.as_ref().and_then(|b| character.model.bones.iter().find(|x| &x.name == b))?;
+    let bone_rest = Frame::new(Quat::IDENTITY, vec3(bone.position));
+    Some((bone.name.clone(), bone_rest.inverse().then(held_by(&socket, held))))
+}
+
 /// The mesh document at `path` under `root`.
 fn read(root: &Path, path: &str) -> Result<Mesh, String> {
     std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string()).and_then(|t| Mesh::load_text(&t))
@@ -136,17 +146,24 @@ struct Hold {
     local: Frame,
 }
 
+/// The holder's socket `name` with what it wears (its active options), a
+/// surface socket placed on its worn rest surface and on the bone that skins
+/// its anchor most ([`genos_meshkernel::layers::resolved_sockets`]).
+fn holder_socket(holder: &Mesh, name: &str) -> Option<Socket> {
+    genos_meshkernel::layers::resolved_sockets(holder, &std::collections::BTreeMap::new()).into_iter().find(|s| s.name == name)
+}
+
 /// Option `option` of `holder`'s slot `slot`, read from `root` and placed in
 /// `holder`'s frame by the one rule: its grip (or origin) on `holder`'s
 /// socket named for the slot. `None` when the option does not show a mesh;
 /// an error when there is no such socket or the file does not load.
 fn hold(holder: &Mesh, slot: &str, option: &SlotOption, root: &Path) -> Option<Result<Hold, String>> {
     let Target::Mesh(reference) = &option.target else { return None };
-    let Some(socket) = holder.links.sockets.iter().find(|s| s.name == slot) else {
+    let Some(socket) = holder_socket(holder, slot) else {
         return Some(Err(format!("no socket named {slot} to hold {}", reference.path)));
     };
     Some(match read(root, &reference.path) {
-        Ok(mesh) => Ok(Hold { path: reference.path.clone(), local: held_by(socket, &mesh), mesh }),
+        Ok(mesh) => Ok(Hold { path: reference.path.clone(), local: held_by(&socket, &mesh), mesh }),
         Err(e) => Err(format!("{} does not load: {e}", reference.path)),
     })
 }
@@ -187,6 +204,9 @@ fn holds_meshes(mesh: &Mesh) -> bool {
 pub fn worn(name: &str, mesh: &Mesh, slot: &str) -> Option<String> {
     let chosen = lock(&WEARING).get(name).and_then(|w| w.get(slot)).cloned();
     let known = mesh.slots.get(slot)?;
+    if chosen.as_deref() == Some("none") && known.optional {
+        return None;
+    }
     chosen.filter(|o| known.option(o).is_some()).or_else(|| known.active.clone())
 }
 
@@ -197,7 +217,9 @@ pub fn wearing(name: &str) -> BTreeMap<String, String> {
 }
 
 /// Show `option` in `slot` of document `name` in the viewer: the drawn
-/// weapon, its hand poses and its IK targets. The document is not edited.
+/// weapon, its hand poses, its IK targets and the sockets and clip sets its
+/// option gives; `none` takes an optional slot's option off. The document
+/// is not edited.
 ///
 /// # Errors
 /// A native document by that name is not open, or it has no such slot or option.
@@ -206,7 +228,8 @@ pub fn view_wear(name: &str, slot: &str, option: &str) -> Result<(), String> {
     let store = native.as_ref().filter(|s| s.holds(name)).ok_or_else(|| format!("{name} is not an open native mesh"))?;
     let mesh = store.value(name)?;
     let known = mesh.slots.get(slot).ok_or_else(|| format!("{name} has no slot {slot}"))?;
-    if known.option(option).is_none() {
+    // `none` takes an optional slot's option off (a plate carrier, a coat).
+    if known.option(option).is_none() && !(option == "none" && known.optional) {
         return Err(format!("slot {slot} has no option {option}; it has {}", known.options.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
     lock(&WEARING).entry(name.to_owned()).or_default().insert(slot.to_owned(), option.to_owned());
@@ -227,7 +250,7 @@ pub fn held_meshes(character: &Mesh, root: &Path) -> (Vec<Held>, Vec<String>) {
         for option in &slot.options {
             let Target::Mesh(reference) = &option.target else { continue };
             let what = format!("slot {} option {}", slot.name, option.name);
-            let Some(socket) = character.links.sockets.iter().find(|s| s.name == slot.name) else {
+            let Some(socket) = holder_socket(character, &slot.name) else {
                 problems.push(format!("{what}: the character has no {} socket to hold it", slot.name));
                 continue;
             };
@@ -247,7 +270,7 @@ pub fn held_meshes(character: &Mesh, root: &Path) -> (Vec<Held>, Vec<String>) {
                 continue;
             }
             let bone_rest = Frame::new(Quat::IDENTITY, vec3(bone.position));
-            let local = bone_rest.inverse().then(held_by(socket, &mesh));
+            let local = bone_rest.inverse().then(held_by(&socket, &mesh));
             held.push(Held {
                 slot: slot.name.clone(),
                 option: option.name.clone(),
@@ -279,9 +302,10 @@ pub fn part_key(slot: &str, option: &str) -> String {
 /// in the slot drawer, so the drawer switches them; an option that cannot
 /// be drawn gets a note there. Returns how many options are drawn, and what
 /// could not be read.
-pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, doc: &Mesh, root: &Path) -> (usize, Vec<String>) {
+pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, name: &str, doc: &Mesh, root: &Path) -> (usize, Vec<String>) {
     let mut drawn = 0;
     let mut problems = Vec::new();
+    let mut extra = Vec::new();
     let mut slots: Vec<_> = doc.slots.values().collect();
     slots.sort_by(|a, b| (a.order, &a.name).cmp(&(b.order, &b.name)));
     for slot in slots {
@@ -292,12 +316,29 @@ pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, doc: &Mesh, root: &Path) 
                 None => continue,
                 Some(Err(e)) => notes.push(e),
                 Some(Ok(held)) => {
-                    let bone = doc.links.sockets.iter().find(|s| s.name == slot.name).and_then(|s| s.bone.as_ref());
+                    let socket = holder_socket(doc, &slot.name);
+                    let bone = socket.as_ref().and_then(|s| s.bone.as_ref());
                     let joint = bone.and_then(|b| doc.model.bones.iter().position(|x| &x.name == b)).and_then(|i| u16::try_from(i).ok());
-                    for attached in attachments(&held.mesh, &held.path, root, HOLD_DEPTH - 1, &mut notes) {
-                        append(snapshot, &attached.mesh, &root.join(&attached.path), held.local.then(attached.local), joint, &mut faces);
+                    // A weapon a mechanism drives: a joint per role bone, the pooled casings and the flash.
+                    let mech = joint.and(held.mesh.links.key.as_ref()).and_then(|k| crate::held_weapon::mechanism_for(root, k.as_str()));
+                    let mut bone_joints = BTreeMap::new();
+                    if let (Some(mech), Some(holder)) = (mech.as_ref(), joint) {
+                        bone_joints = crate::held_weapon::dress_weapon(snapshot, mech, &held.mesh, &slot.name, &option.name, holder, held.local, &mut extra, &mut faces);
                     }
-                    append(snapshot, &held.mesh, &root.join(&held.path), held.local, joint, &mut faces);
+                    let magazine = mech.as_ref().and_then(|m| m.rig(genos_weapons::Role::Magazine)).map(|r| r.bone.clone());
+                    for attached in attachments(&held.mesh, &held.path, root, HOLD_DEPTH - 1, &mut notes) {
+                        // An attachment held at a socket on a role bone (the magazine) moves with that role.
+                        let bone = held.mesh.links.sockets.iter().find(|s| s.name == attached.slot).and_then(|s| s.bone.clone());
+                        let on = bone.as_ref().and_then(|b| bone_joints.get(b)).copied();
+                        let file = root.join(&attached.path);
+                        append(snapshot, &attached.mesh, &file, held.local.then(attached.local), on.or(joint), &BTreeMap::new(), &mut faces);
+                        // The magazine has a spare: the one the hand draws from the pouch while an empty change drops the old one.
+                        if let (Some(b), Some(holder), true) = (bone.as_ref(), joint, on.is_some() && bone == magazine) {
+                            let spare = crate::held_weapon::add_spare(snapshot, &held.mesh, b, &slot.name, &option.name, holder, held.local, &mut extra);
+                            append(snapshot, &attached.mesh, &file, held.local.then(attached.local), Some(spare), &BTreeMap::new(), &mut faces);
+                        }
+                    }
+                    append(snapshot, &held.mesh, &root.join(&held.path), held.local, joint, &bone_joints, &mut faces);
                     drawn += 1;
                 }
             }
@@ -316,17 +357,20 @@ pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, doc: &Mesh, root: &Path) 
             problems.extend(notes.into_iter().map(|n| format!("slot {} option {}: {n}", slot.name, option.name)));
         }
     }
+    crate::held_weapon::set_extra(name, extra);
     (drawn, problems)
 }
 
 /// Append `mesh` (the document at `file`) placed by `place`, skinned whole
-/// to bone `joint` or fixed, with its part colours, and with its own maps
-/// and UVs when it has maps and every face has UVs; push its face indices to
-/// `faces`.
-fn append(snapshot: &mut genos_scene::MeshSnapshot, mesh: &Mesh, file: &Path, place: Frame, joint: Option<u16>, faces: &mut Vec<u32>) {
+/// to bone `joint` or fixed (a vertex bound most to a bone in `bones`, a
+/// held weapon's role bone, takes that joint), with its part colours, and
+/// with its own maps and UVs when it has maps and every face has UVs; push
+/// its face indices to `faces`.
+fn append(snapshot: &mut genos_scene::MeshSnapshot, mesh: &Mesh, file: &Path, place: Frame, joint: Option<u16>, bones: &BTreeMap<String, u16>, faces: &mut Vec<u32>) {
     let mut at = BTreeMap::new();
     for (id, p) in &mesh.model.vertices {
         let moved = place.point(vec3(*p));
+        let joint = mesh.model.weights.get(id).and_then(|w| w.iter().max_by(|a, b| a.weight.total_cmp(&b.weight))).and_then(|w| bones.get(&w.bone)).copied().or(joint);
         at.insert(*id, u32::try_from(snapshot.positions.len()).unwrap_or(u32::MAX));
         snapshot.positions.push([moved.x, moved.y, moved.z]);
         snapshot.weights.push(joint.map(|j| (u32::from(j), 1.0)));
@@ -475,10 +519,11 @@ pub(crate) mod tests {
         assert!(problems.is_empty(), "{problems:?}");
         let weapon = rifle.bones.iter().position(|b| b.name == "weapon").expect("weapon bone");
         let one = held.iter().find(|h| h.option == "test_rifle").expect("the rifle");
-        let fore = one.mesh.links.sockets.iter().find(|s| s.name == "foregrip_l").expect("a foregrip");
-        let at = one.rest().point(vec3(fore.position));
+        // The fitted foregrip's foregrip_l wins over the rifle's own (the handguard's).
+        let fore = one.attachments.iter().find(|a| a.slot == "foregrip").and_then(|a| a.mesh.links.sockets.iter().find(|s| s.name == "foregrip_l").map(|s| a.local.point(vec3(s.position)))).expect("the fitted foregrip's foregrip_l");
+        let at = one.rest().point(fore);
         let target = skin(&rifle, weapon, [at.x, at.y, at.z]);
-        assert!(gap(head(&rifle, "hand_l"), target) < 1e-3, "the left wrist is on the rifle's own foregrip socket");
+        assert!(gap(head(&rifle, "hand_l"), target) < 1e-3, "the left wrist is on the fitted foregrip's foregrip_l");
         assert_eq!(one.attachments.len(), 5, "the rifle holds its default optic, muzzle, foregrip, rail and magazine");
         // The bore points where the weapon bone points; the aim test holds that bone on the aim.
         let muzzle = one.mesh.links.sockets.iter().find(|s| s.name == "muzzle").expect("a muzzle");
@@ -501,8 +546,14 @@ pub(crate) mod tests {
         assert!(moved > 0.05, "the off hand goes to the pistol's foregrip, {moved} m from the rifle's");
         let tip = |pose: &SnapshotPose| pose.bones.iter().find(|b| b.name == "ring_3_r").and_then(|b| b.tail).expect("ring fingertip");
         assert!(gap(tip(&rifle), tip(&pistol)) > 0.002, "the right hand takes the pistol grip: {} m", gap(tip(&rifle), tip(&pistol)));
+        // Aiming, each weapon has its own stance (the rifle's bladed, the
+        // pistol's square); carrying, the legs do not change with the weapon.
+        let carry = [("speed", 1.4), ("aiming", 0.0), ("hold", 1.0), ("grip", 1.0)];
+        let (pistol_carry, _) = posed(name, &carry, 1.1);
+        view_wear(name, "weapon", "test_rifle").expect("wear the rifle");
+        let (rifle_carry, _) = posed(name, &carry, 1.1);
         for bone in ["thigh_l", "shin_r", "spine"] {
-            assert_eq!(head(&rifle, bone), head(&pistol, bone), "{bone} does not change with the weapon");
+            assert_eq!(head(&rifle_carry, bone), head(&pistol_carry, bone), "{bone} does not change with the weapon");
         }
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
     }

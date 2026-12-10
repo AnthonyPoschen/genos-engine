@@ -241,12 +241,26 @@ pub struct AnimState {
     node: Node,
 }
 
+impl AnimState {
+    /// The clip a single-clip state plays; `None` for a blend.
+    #[must_use]
+    pub fn clip(&self) -> Option<u16> {
+        match self.node {
+            Node::Clip(c) => Some(c),
+            Node::Blend1D { .. } | Node::Blend2D { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Transition {
     from: u16,
     to: u16,
     duration: f32,
     when: Predicate,
+    /// Seconds in the `from` state before the transition may start (0: at once).
+    /// A one-shot state (a re-grip) hands over to the next state when its clip ends.
+    after: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -445,7 +459,9 @@ fn consider_transition(graph: &AnimGraph, character: &mut AnimCharacter, tick_in
         return;
     }
     let Some(next) = graph.transitions.iter().find(|transition| {
-        transition.from == character.state && transition.when.holds(&character.params)
+        transition.from == character.state
+            && transition.when.holds(&character.params)
+            && (transition.after <= 0.0 || pose_time(tick_index.saturating_sub(character.entered_tick)) >= transition.after)
     }) else {
         return;
     };
@@ -1242,11 +1258,13 @@ fn transition_from(value: &Value, states: &[AnimState], names: &Names) -> Result
     )?;
     let duration = f32_of(value.get("duration").and_then(Value::as_f64).unwrap_or(0.0));
     let when = Predicate::compile_with(value.get("when").and_then(Value::as_str).unwrap_or(""), names)?;
+    let after = f32_of(value.get("after").and_then(Value::as_f64).unwrap_or(0.0)).max(0.0);
     Ok(Transition {
         from,
         to,
         duration,
         when,
+        after,
     })
 }
 

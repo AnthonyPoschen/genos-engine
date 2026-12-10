@@ -4,7 +4,7 @@
 //! these functions. A kind with no references (a texture, a sound, a folder
 //! asset) returns none.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use genos_json::Value;
@@ -27,6 +27,9 @@ pub struct MeshFacts {
     pub parts: Vec<String>,
     /// The corrective shapes driven by slot options.
     pub slot_shapes: Vec<String>,
+    /// Each surface socket's anchor that names no vertex or face of the
+    /// mesh, or gives a face the wrong count of weights: where, and why.
+    pub bad_anchors: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,6 +59,14 @@ pub enum Facts {
     Mesh(MeshFacts),
     Skeleton(Skeleton),
     ClipSet(ClipSet),
+    Weapon(WeaponFacts),
+}
+
+/// A weapon document's mesh and the bones its rig adds to that mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeaponFacts {
+    pub mesh: AssetRef,
+    pub bones: Vec<String>,
 }
 
 /// What one asset holds.
@@ -103,6 +114,7 @@ pub fn extract(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracte
         Kind::Script => text(&file).map(|t| out.edges = script(&t, &asset.path, known)),
         Kind::Material => text(&file).map(|t| out.edges = material(&t, &asset.path)),
         Kind::MaterialRecipe => text(&file).and_then(|t| crate::recipe::Recipe::parse(&t)).map(|_| ()),
+        Kind::Weapon => json(&file).and_then(|v| weapon(&v, &mut out)),
         Kind::Model if is_ext(&asset.path, "gltf") => json(&file).map(|v| out.edges = gltf(&v, &asset.path)),
         Kind::Model | Kind::Mesh | Kind::Texture | Kind::Source | Kind::Sound => Ok(()),
     };
@@ -122,6 +134,25 @@ fn text(file: &Path) -> Result<String, String> {
 
 fn json(file: &Path) -> Result<Value, String> {
     genos_json::parse(&text(file)?)
+}
+
+/// A weapon document's reference: the mesh document its rig drives.
+fn weapon(doc: &Value, out: &mut Extracted) -> Result<(), String> {
+    if doc.get("format").and_then(Value::as_str) != Some("genos-weapon") {
+        return Err("a weapon document has format genos-weapon".into());
+    }
+    let mesh = doc.get("mesh").ok_or("a weapon document names its mesh")?;
+    let target = AssetRef::from_json(mesh).map_err(|e| format!("mesh: {e}"))?;
+    out.edges.push(Edge::new("mesh", target.clone()).expecting(&[Kind::Mesh]));
+    let bones = doc
+        .get("roles")
+        .and_then(Value::as_array)
+        .map_or(&[][..], |l| l)
+        .iter()
+        .filter_map(|r| r.get("bone").or_else(|| r.get("role")).and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    out.facts = Facts::Weapon(WeaponFacts { mesh: target, bones });
+    Ok(())
 }
 
 /// A mesh document's references: the skeleton, the clip sets, the own
@@ -184,8 +215,59 @@ fn mesh(doc: &Value, out: &mut Extracted) -> Result<(), String> {
         let parsed = slot_facts(slot, &mut out.edges)?;
         facts.slots.push(parsed);
     }
+    facts.bad_anchors = bad_anchors(doc, body);
     out.facts = Facts::Mesh(facts);
     Ok(())
+}
+
+/// The surface sockets of the document and of its slot options (and their
+/// `none`) whose anchor does not fit the mesh. Reads the ids only when a
+/// socket has a surface anchor.
+fn bad_anchors(doc: &Value, body: &Value) -> Vec<(String, String)> {
+    let list = |v: Option<&Value>| v.and_then(Value::as_array).map_or(&[][..], |l| l).to_vec();
+    let mut sockets: Vec<(String, Value)> = list(doc.get("sockets")).into_iter().map(|s| ("sockets".to_owned(), s)).collect();
+    for slot in list(body.get("slots")) {
+        let slot_name = slot.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+        for option in list(slot.get("options")) {
+            let option_name = option.get("name").and_then(Value::as_str).unwrap_or_default();
+            sockets.extend(list(option.get("sockets")).into_iter().map(|s| (format!("slots[{slot_name}].options[{option_name}].sockets"), s)));
+        }
+        if let Some(none) = slot.get("none") {
+            sockets.extend(list(none.get("sockets")).into_iter().map(|s| (format!("slots[{slot_name}].none.sockets"), s)));
+        }
+    }
+    sockets.retain(|(_, s)| s.get("surface").is_some_and(|v| !v.is_null()));
+    if sockets.is_empty() {
+        return Vec::new();
+    }
+    let ids = |key: &str| -> BTreeMap<u64, usize> {
+        list(body.get(key)).iter().filter_map(|e| {
+            let e = e.as_array()?;
+            let id = e.first()?.as_u64()?;
+            let corners = e.get(1).and_then(Value::as_array).map_or(0, <[Value]>::len);
+            Some((id, corners))
+        }).collect()
+    };
+    let (vertices, faces) = (ids("vertices"), ids("faces"));
+    let mut out = Vec::new();
+    for (at, socket) in sockets {
+        let name = socket.get("name").and_then(Value::as_str).unwrap_or_default();
+        let Some(surface) = socket.get("surface") else { continue };
+        let problem = match (surface.get("vertex").and_then(Value::as_u64), surface.get("face").and_then(Value::as_u64)) {
+            (Some(v), None) => (!vertices.contains_key(&v)).then(|| format!("socket {name} is anchored to vertex {v}, which the mesh has not got")),
+            (None, Some(f)) => {
+                let weights = surface.get("bary").and_then(Value::as_array).map_or(0, <[Value]>::len);
+                match faces.get(&f) {
+                    None => Some(format!("socket {name} is anchored to face {f}, which the mesh has not got")),
+                    Some(n) if *n != weights => Some(format!("socket {name}: face {f} has {n} corners and bary has {weights} weights")),
+                    Some(_) => None,
+                }
+            }
+            _ => Some(format!("socket {name}: a surface anchor names a vertex or a face")),
+        };
+        out.extend(problem.map(|p| (format!("{at}[{name}].surface"), p)));
+    }
+    out
 }
 
 /// One slot: the new `options` form, or the old `alternatives` and `active`.
@@ -217,6 +299,15 @@ fn slot_facts(slot: &Value, edges: &mut Vec<Edge>) -> Result<SlotFacts, String> 
                 _ => Vec::new(),
             };
             facts.options.push(OptionFacts { name: option_name, clip_sets, hides, shapes });
+        }
+        // What the slot does with nothing on is checked as an option named none.
+        if let Some(none) = slot.get("none").filter(|v| !v.is_null()) {
+            let hides = none.get("hides").and_then(Value::as_array).map_or(&[][..], |l| l).iter().filter_map(Value::as_str).map(str::to_owned).collect();
+            let shapes = match none.get("shapes") {
+                Some(Value::Object(pairs)) => pairs.iter().map(|(k, w)| (k.clone(), w.as_f64().unwrap_or(0.0))).collect(),
+                _ => Vec::new(),
+            };
+            facts.options.push(OptionFacts { name: "none".to_owned(), clip_sets: Vec::new(), hides, shapes });
         }
     } else {
         for part in slot.get("alternatives").and_then(Value::as_array).map_or(&[][..], |l| l).iter().filter_map(Value::as_str) {

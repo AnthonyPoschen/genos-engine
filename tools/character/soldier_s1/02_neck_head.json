@@ -1,0 +1,2 @@
+[{"command":"select","mode":"face","by":"box","min":[-0.075,1.455,-0.092],"max":[0.075,1.6,0.092]},{"command":"select_extrude","direction":[0,1,0],"distance":0.03},{"command":"select_scale","factor":[0.78,1,0.66]},{"command":"select_move","delta":[0,0,-0.008]},{"command":"add_template","kind":"head","part":"head","at":[0,1.535,0.0]},
+{"command":"select","mode":"face","by":"box","min":[-0.1,1.485,-0.1],"max":[0.1,1.495,0.1]},{"command":"select_delete"},{"command":"select","mode":"edge","by":"boundary"},{"command":"loop_bridge","segments":3}]

@@ -27,6 +27,7 @@ genos-meshasset = { path = "../meshasset", optional = true }
 genos-meshcheck = { path = "../meshcheck", optional = true }
 genos-meshkernel = { path = "../meshkernel", optional = true }
 genos-workbench = { path = "../workbench", optional = true }
+genos-weapons = { path = "../weapons", optional = true }
 
 [features]
 # The mesh viewer (mesh-workbench workspaces): the mesh scene, its tools and
@@ -34,4 +35,4 @@ genos-workbench = { path = "../workbench", optional = true }
 # of that program alone (`cargo build -p genos-lighting`, `make stress`) has
 # no mesh viewer in it. A build of the whole workspace has it in both: Cargo
 # gives one set of features to a crate that two programs share.
-mesh = ["dep:genos-workbench", "dep:genos-assets", "dep:genos-docstore", "dep:genos-meshasset", "dep:genos-meshcheck", "dep:genos-meshkernel"]
+mesh = ["dep:genos-workbench", "dep:genos-assets", "dep:genos-docstore", "dep:genos-meshasset", "dep:genos-meshcheck", "dep:genos-meshkernel", "dep:genos-weapons"]

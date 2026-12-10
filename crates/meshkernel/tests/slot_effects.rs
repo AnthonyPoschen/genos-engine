@@ -17,7 +17,7 @@ fn dressed(vest: [f64; 3]) -> Mesh {
     let added = mesh.append(&outer);
     assert!(mesh.add_part("shirt", None, &shirt, &[]).is_ok());
     assert!(mesh.add_part("vest", None, &added.added_vertices, &[]).is_ok());
-    let slot = |name: &str, order: u32, part: &str| Slot { name: name.into(), order, optional: false, options: vec![SlotOption::part(part)], active: Some(part.into()) };
+    let slot = |name: &str, order: u32, part: &str| Slot { name: name.into(), order, optional: false, options: vec![SlotOption::part(part)], active: Some(part.into()), none: None };
     assert!(mesh.set_slot(slot("torso_inner", 1, "shirt")).is_ok());
     assert!(mesh.set_slot(slot("torso_outer", 3, "vest")).is_ok());
     mesh
@@ -175,4 +175,28 @@ fn draw_groups_put_each_region_in_one_run() {
     assert_eq!(hidden.len(), 1);
     assert_eq!(hidden[0][1] - hidden[0][0], 6, "the shirt's six faces");
     assert_eq!(mesh.draw_groups(), groups, "the same order every time");
+}
+
+#[test]
+fn a_worn_render_draws_only_the_active_option() {
+    // A slot with two options side by side: the left cube and the right cube.
+    let mut mesh = primitives::cuboid([1.0, 1.0, 1.0]).unwrap_or_default();
+    let left: Vec<u64> = mesh.model.vertices.keys().copied().collect();
+    let mut right_piece = primitives::cuboid([1.0, 1.0, 1.0]).unwrap_or_default();
+    for p in right_piece.model.vertices.values_mut() {
+        p[0] += 3.0;
+    }
+    let right = mesh.append(&right_piece).added_vertices;
+    assert!(mesh.add_part("left", None, &left, &[]).is_ok());
+    assert!(mesh.add_part("right", None, &right, &[]).is_ok());
+    let slot = Slot { name: "top".into(), order: 1, optional: true, options: vec![SlotOption::part("left"), SlotOption::part("right")], active: Some("left".into()), none: None };
+    assert!(mesh.set_slot(slot).is_ok());
+    let png = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("worn_render.png");
+    let render = |mesh: &mut Mesh| {
+        let command = format!(r#"{{"command":"render_view","size":64,"center":[3,0,0],"extent":1.5,"png":"{}","worn":true}}"#, png.display());
+        run(mesh, &command).ok().and_then(|r| r.get("covered").and_then(Value::as_u64)).unwrap_or(0)
+    };
+    assert_eq!(render(&mut mesh), 0, "the right cube is not worn, so the view on it is empty");
+    assert!(mesh.set_active("top", "right").is_ok());
+    assert!(render(&mut mesh) > 100, "worn, the right cube fills the view");
 }

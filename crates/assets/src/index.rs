@@ -123,7 +123,7 @@ fn stamp(file: &Path) -> Option<Stamp> {
 /// Whether the kind's references depend only on its own bytes (not on the
 /// list of known paths), so a cached read stays right.
 fn cacheable(kind: Kind) -> bool {
-    matches!(kind, Kind::Mesh | Kind::Model | Kind::Skeleton | Kind::ClipSet | Kind::Animator | Kind::MaterialRecipe)
+    matches!(kind, Kind::Mesh | Kind::Model | Kind::Skeleton | Kind::ClipSet | Kind::Animator | Kind::MaterialRecipe | Kind::Weapon)
 }
 
 fn extract_cached(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracted {
@@ -549,13 +549,16 @@ impl Index {
                 let skeleton = self.resolved_path(&set.skeleton);
                 self.variant_findings(asset, &set.actions, &set.clip_names(), skeleton.as_deref(), out);
             }
-            Facts::Skeleton(_) | Facts::None => {}
+            Facts::Skeleton(_) | Facts::Weapon(_) | Facts::None => {}
         }
     }
 
     fn mesh_findings(&self, asset: &str, mesh: &MeshFacts, out: &mut Vec<Finding>) {
         let skeleton_path = mesh.skeleton.as_ref().and_then(|s| self.resolved_path(s));
         let mut sets: Vec<(String, &AssetRef)> = mesh.clip_sets.iter().enumerate().map(|(i, s)| (format!("clip_sets[{i}]"), s)).collect();
+        for (at, problem) in &mesh.bad_anchors {
+            out.push(finding("socket_anchor_unknown", Severity::Error, asset, Some(at.clone()), problem.clone()));
+        }
         for slot in &mesh.slots {
             for option in &slot.options {
                 sets.extend(option.clip_sets.iter().enumerate().map(|(i, s)| (format!("slots[{}].options[{}].clip_sets[{i}]", slot.name, option.name), s)));
@@ -585,8 +588,17 @@ impl Index {
                 }
             }
         }
+        // A weapon's rig bones (a `.weapon` that names this mesh) are the
+        // weapon's own, not the skeleton's.
+        let rig: BTreeSet<&str> = self
+            .nodes
+            .values()
+            .filter_map(|n| if let Facts::Weapon(w) = &n.extracted.facts { Some(w) } else { None })
+            .filter(|w| self.resolved_path(&w.mesh).as_deref() == Some(asset))
+            .flat_map(|w| w.bones.iter().map(String::as_str))
+            .collect();
         if let Some(skeleton) = mesh.skeleton.as_ref().and_then(|s| self.skeleton_of(s)) {
-            for bone in mesh.bones.iter().filter(|b| !skeleton.has_bone(b)) {
+            for bone in mesh.bones.iter().filter(|b| !skeleton.has_bone(b) && !rig.contains(b.as_str())) {
                 out.push(finding("bone_not_in_skeleton", Severity::Error, asset, Some("bones".into()), format!("bone {bone} is not on the skeleton")));
             }
         }

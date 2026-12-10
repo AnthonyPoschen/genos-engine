@@ -14,7 +14,8 @@ These scripts are the replayable record of the weapon meshes. Each one writes a 
 | `mag_ref_check.py NAME MASTER` | The magazine side-panel detail (ribs, window, panels, bars) against the reference photographs. |
 | `iou.py DOC PREFIX` | The silhouette score against the primary photograph, with real openings kept and with openings filled. |
 | `assemble.py DOC LOD OPTION...` | Imports attachments at their sockets into a scratch document. |
-| `install.py ROOT` | Copies the built meshes and maps to `assets/meshes/` with the keys and slot table in `keys.json`. |
+| `install.py ROOT` | Copies the built meshes and maps to `assets/meshes/` with the keys and slot table in `keys.json`, then runs `rig.py` for each weapon that has a mechanism. |
+| `rig.py WEAPON DOC` | Gives DOC the weapon rig of the mechanism `assets/weapons/<name>.weapon`: a bone per role under `weapon`, each role's parts bound to it (`lock_part_bone`), and the mechanism sockets (ejection port, grabs, buttons) on their bones. |
 
 `LOD` is `hi` (the master: bevels with segments, 96 to 128 lathe segments, teeth, vents, knurling, markings, screws) or `lo` (the game mesh: the same outlines, the master bevels of 0.8 mm or more in 2 or 3 steps, half the lathe segments, real vents, slots and flutes, and UVs from a box projection packed at one texel density).
 
