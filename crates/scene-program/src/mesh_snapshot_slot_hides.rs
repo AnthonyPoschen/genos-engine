@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{view_open_file, view_snapshot};
 
 const PATH: &str = "assets/source/soldier/dressed_cage.gmesh";
-/// Metres along a corner normal within which the hiding garment must be (`bind.py` COVER_REACH plus a margin).
+/// Metres along a corner normal within which the hiding garment must be (`bind.py` `COVER_REACH` plus a margin).
 const REACH: f32 = 0.06;
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -37,20 +37,20 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 /// Distance along `d` from `o` to triangle `t`, when it is hit.
-fn ray_triangle(o: [f32; 3], d: [f32; 3], t: [[f32; 3]; 3]) -> Option<f32> {
-    let (e1, e2) = (sub(t[1], t[0]), sub(t[2], t[0]));
-    let h = cross(d, e2);
-    let a = dot(e1, h);
-    if a.abs() < 1e-12 {
+fn ray_triangle(origin: [f32; 3], dir: [f32; 3], tri: [[f32; 3]; 3]) -> Option<f32> {
+    let (edge1, edge2) = (sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+    let across = cross(dir, edge2);
+    let det = dot(edge1, across);
+    if det.abs() < 1e-12 {
         return None;
     }
-    let f = 1.0 / a;
-    let s = sub(o, t[0]);
-    let u = f * dot(s, h);
-    let q = cross(s, e1);
-    let v = f * dot(d, q);
-    let at = f * dot(e2, q);
-    (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && at > 0.0).then_some(at)
+    let inv = 1.0 / det;
+    let from = sub(origin, tri[0]);
+    let bary_u = inv * dot(from, across);
+    let up = cross(from, edge1);
+    let bary_v = inv * dot(dir, up);
+    let at = inv * dot(edge2, up);
+    (bary_u >= 0.0 && bary_v >= 0.0 && bary_u + bary_v <= 1.0 && at > 0.0).then_some(at)
 }
 
 fn idx(at: u32) -> usize {
@@ -151,4 +151,28 @@ fn a_slot_switched_off_shows_the_faces_its_option_hid_and_each_hidden_face_is_un
     }
     let _ = crate::mesh_documents::run(None, "mesh_doc_close", &genos_mcp::json::parse(&format!(r#"{{"name":"{name}"}}"#)).expect("json"));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The M4 (`assets/meshes/m4_rifle.json`) opened in the viewer draws the
+/// active option of each of its mesh slots, with no note (#554).
+#[test]
+fn the_m4_rifle_opened_in_the_viewer_draws_each_attachment() {
+    let path = "assets/meshes/m4_rifle.json";
+    if std::fs::read_to_string(genos_scene_lib::repo_root().join(path)).map_or(true, |t| t.starts_with("version https://git-lfs")) {
+        return;
+    }
+    let name = view_open_file(path).expect("the rifle opens");
+    let snapshot = view_snapshot(&name).expect("snapshot");
+    let mut drawn = Vec::new();
+    for slot in &snapshot.slots {
+        let Some(option) = slot.active.as_deref() else { continue };
+        let faces: usize = slot.parts_of(option).iter().map(|p| snapshot.part_faces.get(p).map_or(0, Vec::len)).sum();
+        assert_eq!(slot.note_of(option), "", "{}: {option}", slot.name);
+        if faces > 0 {
+            drawn.push(slot.name.clone());
+        }
+    }
+    let _ = crate::mesh_documents::run(None, "mesh_doc_close", &genos_mcp::json::parse(&format!(r#"{{"name":"{name}"}}"#)).expect("json"));
+    eprintln!("m4_rifle: attachments drawn in {}", drawn.join(", "));
+    assert!(drawn.len() >= 3, "the rifle's attachments are drawn: {drawn:?}");
 }
