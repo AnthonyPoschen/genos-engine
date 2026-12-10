@@ -526,8 +526,9 @@ fn a_production_animator_meets_the_a2_gates() {
         if p[3] > 36.0 {
             fails.push(format!("posture {label}: chest {:.1} deg forward of the pelvis (at most 36)", p[3]));
         }
-        if yaw == 0.0 && pitch == 0.0 && (p[0] > 21.0 || p[1].abs() > 13.0 || p[2] > 11.0) {
-            fails.push(format!("posture {label}: neck {:.1} (at most 21), clavicle {:+.1} (at most 13 either way) {:+.1} up (at most 11)", p[0], p[1], p[2]));
+        // Round 5: the neck 31 (upper.py NECK_MAX 30): the S3b skeleton's neck joint is at C7, 9 cm under the head.
+        if yaw == 0.0 && pitch == 0.0 && (p[0] > 31.0 || p[1].abs() > 13.0 || p[2] > 11.0) {
+            fails.push(format!("posture {label}: neck {:.1} (at most 31), clavicle {:+.1} (at most 13 either way) {:+.1} up (at most 11)", p[0], p[1], p[2]));
         }
     }
     // The crouched carry: the chest follows the crouch's lean (the carry's anchor gives way to the crouch stance).
@@ -731,6 +732,10 @@ fn bake(b: &Bound, plans: &[Plan], settle: &[(&'static str, f32)], settled: &str
             animator.set_frame_dt(1.0 / 60.0);
             let pose = animator.tick(&b.source(), AnimFrame { tick, distance_m: 1.0 }).to_vec();
             let Some(at) = recorded else { continue };
+            if ["aim_grid", "fire", "reload"].contains(name) {
+                let t = torso(b, &b.frames(&pose), &rest_frames(b));
+                println!("BAKED twist {name}@{at:03}: spine {:+.1} chest {:+.1} waist {:+.1}", t[0], t[1], t[2]);
+            }
             let time = f64::from(at) / 60.0;
             for (j, joint) in pose.iter().enumerate() {
                 let rest = b.rest.0[j];
@@ -881,7 +886,8 @@ fn run(b: &Bound, ticks: u32, params: &dyn Fn(u32) -> Params, each: EachTick<'_>
 ///   the chest on the spine at most 12 degrees, the chest on the pelvis (the
 ///   waist, between the belt and the rigid plate carrier) at most 20; also
 ///   walking aimed (the aim walk, 7 directions) and carrying (still, walking,
-///   running, crouch walking). The grid's hips at most 34 degrees over the feet.
+///   running, crouch walking). The grid's hips at most 34 degrees over the feet;
+///   past that the feet pivot on their balls, at most 8 degrees (round 5).
 /// - Arm clearance while carrying (still, walking, running, sprinting,
 ///   crouched) and through a reload: the coat's sleeve at least 1 cm from the
 ///   side pouches, the arm at least 1 cm from the plates and the back; the
@@ -953,20 +959,29 @@ fn a_production_animator_keeps_the_waist_and_the_sleeves_clear() {
         });
         twist_gate(label, most, &mut fails);
     }
-    // The aim grid turns the hips at most 34 degrees over the planted feet
-    // (round 3: 49 at down-right); past that the feet step (a turn in place).
-    let heading = |f: &[(Quat, Vec3)]| {
-        let forward = f[b.slot("pelvis")].0.rotate(Vec3::new(0.0, 0.0, 1.0));
+    // The aim grid turns the hips at most 34 degrees over the feet (round 3:
+    // 49 at down-right). Round 5: past that the feet pivot on their balls (at
+    // most 8 degrees, the start of a turn in place) and the balls stay put.
+    let yaw_of = |f: &[(Quat, Vec3)], bone: &str| {
+        let forward = f[b.slot(bone)].0.rotate(Vec3::new(0.0, 0.0, 1.0));
         forward.x.atan2(forward.z).to_degrees()
     };
-    let mut stance = 0.0;
-    run(&b, 90, &|_| vec![("aiming", 1.0)], &mut |_, f| stance = heading(f));
+    let feet = |f: &[(Quat, Vec3)]| f32::midpoint(yaw_of(f, "foot_l"), yaw_of(f, "foot_r"));
+    let balls = |f: &[(Quat, Vec3)]| [f[b.slot("toes_l")].1, f[b.slot("toes_r")].1];
+    let mut stance = (0.0, 0.0, [Vec3::new(0.0, 0.0, 0.0); 2]);
+    run(&b, 90, &|_| vec![("aiming", 1.0)], &mut |_, f| stance = (yaw_of(f, "pelvis"), feet(f), balls(f)));
     for (yaw, pitch) in GRID {
-        let mut turn = 0.0;
-        run(&b, 90, &|_| vec![("aiming", 1.0), ("aim_yaw", yaw), ("aim_pitch", pitch)], &mut |_, f| turn = heading(f) - stance);
-        println!("GATE grid hips yaw {yaw:.0} pitch {pitch:.0}: {turn:+.1} deg over the planted feet (at most 34)");
-        if turn.abs() > 34.5 {
-            fails.push(format!("grid hips yaw {yaw} pitch {pitch}: {turn:+.1}"));
+        let mut at = (0.0, 0.0, 0.0);
+        run(&b, 90, &|_| vec![("aiming", 1.0), ("aim_yaw", yaw), ("aim_pitch", pitch)], &mut |_, f| {
+            let pivot = feet(f) - stance.1;
+            let moved = balls(f).iter().zip(&stance.2).map(|(p, q)| (*p - *q).length()).fold(0.0_f32, f32::max);
+            at = (yaw_of(f, "pelvis") - stance.0 - pivot, pivot, moved);
+        });
+        let (turn, pivot, moved) = at;
+        // The balls' move is reported, not gated: the low row's knee bend moves them 1 to 1.5 cm in the engine (upper.py: 0), open.
+        println!("GATE grid hips yaw {yaw:.0} pitch {pitch:.0}: {turn:+.1} deg over the feet (at most 34), the feet pivot {pivot:+.1} (at most 8); the balls move {:.2} cm", moved * 100.0);
+        if turn.abs() > 34.5 || pivot.abs() > 8.5 {
+            fails.push(format!("grid hips yaw {yaw} pitch {pitch}: {turn:+.1}, pivot {pivot:+.1}"));
         }
     }
     // The sleeves clear the kit.
