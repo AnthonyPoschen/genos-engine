@@ -78,11 +78,11 @@ fn soldier(option: &str) -> Option<(Bound, HeldWeapon)> {
     anim_params(&name, &BTreeMap::new()).expect("params");
     let _ = view_pose(&name, ANIMATOR_CLIP, 0.0).expect("build the animator");
     let weapon = crate::held_weapon::snapshot(&name).expect("a held weapon with a mechanism");
+    // The native store first, then the shared rigs: the order view_pose takes them in (the other order deadlocks a parallel test).
+    let mesh = lock(&crate::mesh_documents::tools::NATIVE).as_ref()?.value(&name).ok()?.clone();
     let cache = lock(&SHARED);
     let shared = cache.get(&name)?;
     let Some(Ok((animator, _))) = &shared.animator else { return None };
-    let native = lock(&crate::mesh_documents::tools::NATIVE);
-    let mesh = native.as_ref()?.value(&name).ok()?.clone();
     Some((Bound { animator: animator.clone(), clips: shared.all.clone(), rest: shared.rest.clone(), skeleton: shared.rig.skeleton.clone(), mesh }, weapon))
 }
 
