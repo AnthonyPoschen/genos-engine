@@ -13,6 +13,24 @@ pub struct SnapshotBone {
     pub parent: Option<u32>,
 }
 
+/// A bone-driven corrective shape as the viewer applies it after skinning:
+/// the driver bone's turn about `axis` (from its parent, in the rest frame)
+/// sets the weight, and each offset turns with the parent's skinning.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnapshotCorrective {
+    /// Index of the driver bone in [`MeshSnapshot::bones`].
+    pub bone: u32,
+    /// Index of the driver's parent, or `None` for a root driver.
+    pub parent: Option<u32>,
+    pub axis: [f32; 3],
+    /// The full weight angle; a negative angle triggers on the other turn.
+    pub trigger_deg: f32,
+    /// The weight rises (smoothstep) over this many degrees up to the trigger.
+    pub falloff_deg: f32,
+    /// Offsets in the rest frame of the driver's parent: (index into `positions`, offset).
+    pub deltas: Vec<(u32, [f32; 3])>,
+}
+
 /// One check and what it found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotCheck {
@@ -279,6 +297,8 @@ pub struct MeshSnapshot {
     pub bone_dual_quats: Vec<[[f32; 4]; 2]>,
     /// True when the mesh has pose-space corrective blendshapes requiring CPU vertex poses.
     pub has_correctives: bool,
+    /// The bone-driven corrective shapes, applied after skinning on the CPU.
+    pub bone_correctives: Vec<SnapshotCorrective>,
     pub checks: Vec<SnapshotCheck>,
     /// Per face, its part's colour (linear), or `None` for the plain material.
     /// Empty, or one per face.
@@ -566,6 +586,32 @@ impl MeshSnapshot {
         }
     }
 
+    /// Add the bone-driven corrective shapes to skinned positions `dst`, as
+    /// the mesh kernel does (`apply_correctives`): the weight is the driver's
+    /// turn from its parent about the shape's axis, and each offset turns by
+    /// the parent's skinning rotation. `dqs` is the pose's bone palette.
+    pub fn apply_bone_correctives(correctives: &[SnapshotCorrective], dqs: &[[[f32; 4]; 2]], dst: &mut [[f32; 3]]) {
+        let real = |at: Option<u32>| -> [f32; 4] {
+            at.and_then(|at| usize::try_from(at).ok()).and_then(|at| dqs.get(at)).map_or([0.0, 0.0, 0.0, 1.0], |dq| dq[0])
+        };
+        for shape in correctives {
+            let parent = real(shape.parent);
+            let local = quat_mul(quat_conj(parent), real(Some(shape.bone)));
+            let weight = corrective_weight(shape, local);
+            if weight <= 1e-6 {
+                continue;
+            }
+            for &(at, delta) in &shape.deltas {
+                if let Some(p) = usize::try_from(at).ok().and_then(|at| dst.get_mut(at)) {
+                    let offset = quat_rotate(parent, delta);
+                    for k in 0..3 {
+                        p[k] += weight * offset[k];
+                    }
+                }
+            }
+        }
+    }
+
     /// The unique edges of the faces, as index pairs with the lower first.
     #[must_use]
     pub fn edges(&self) -> Vec<[u32; 2]> {
@@ -578,4 +624,48 @@ impl MeshSnapshot {
         }
         seen.into_iter().collect()
     }
+}
+
+/// `[x, y, z, w]` quaternion product `a * b`.
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn quat_conj(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+/// `v` turned by the unit quaternion `q` (`[x, y, z, w]`).
+fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let p = quat_mul(quat_mul(q, [v[0], v[1], v[2], 0.0]), quat_conj(q));
+    [p[0], p[1], p[2]]
+}
+
+/// The kernel's corrective weight: the signed turn about the axis (twice the
+/// atan of the axis projection over w), smoothstepped up to the trigger.
+fn corrective_weight(shape: &SnapshotCorrective, local: [f32; 4]) -> f32 {
+    let a = shape.axis;
+    let len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    if len <= 1e-9 || !shape.trigger_deg.is_finite() || shape.trigger_deg.abs() <= 1e-9 {
+        return 0.0;
+    }
+    let norm = (local[0] * local[0] + local[1] * local[1] + local[2] * local[2] + local[3] * local[3]).sqrt().max(1e-12);
+    let mut q = local.map(|c| c / norm);
+    if q[3] < 0.0 {
+        q = q.map(|c| -c);
+    }
+    let proj = (q[0] * a[0] + q[1] * a[1] + q[2] * a[2]) / len;
+    let angle = (2.0 * proj.atan2(q[3])).to_degrees();
+    let (signed, target) = if shape.trigger_deg < 0.0 { (-angle, -shape.trigger_deg) } else { (angle, shape.trigger_deg) };
+    let falloff = shape.falloff_deg.abs();
+    if falloff <= 1e-9 {
+        return if signed >= target - 1e-6 { 1.0 } else { 0.0 };
+    }
+    let u = ((signed - (target - falloff)) / falloff).clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
 }

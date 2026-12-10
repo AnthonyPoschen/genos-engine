@@ -13,7 +13,7 @@ use genos_meshasset::Map;
 use genos_meshcheck::Model;
 use crate::placed::{narrow, narrow_one};
 use genos_scene::{
-    discover_sibling_maps, MeshSnapshot, SnapshotBone, SnapshotCheck, SnapshotCheckpoint,
+    discover_sibling_maps, MeshSnapshot, SnapshotBone, SnapshotCheck, SnapshotCheckpoint, SnapshotCorrective,
     SnapshotClip, SnapshotPose, SnapshotSlot, SnapshotTexture,
 };
 
@@ -221,6 +221,26 @@ fn add(snapshot: &mut MeshSnapshot, model: &Model, seams: &[[u64; 2]]) -> BTreeM
         .enumerate()
         .map(|(i, b)| (b.name.as_str(), first_bone + i))
         .collect();
+    for shape in &model.correctives {
+        let Some(driver) = shape.bone() else { continue };
+        let Some(&bone) = bone_idx.get(driver.bone.as_str()) else { continue };
+        let parent = model
+            .bones
+            .iter()
+            .find(|b| b.name == driver.bone)
+            .and_then(|b| b.parent.as_deref())
+            .and_then(|p| bone_idx.get(p))
+            .map(|&p| index(p));
+        let deltas = shape.deltas.iter().filter_map(|(id, d)| at.get(id).map(|&slot| (slot, narrow(*d)))).collect();
+        snapshot.bone_correctives.push(SnapshotCorrective {
+            bone: index(bone),
+            parent,
+            axis: narrow(driver.axis),
+            trigger_deg: narrow_one(driver.trigger_deg),
+            falloff_deg: narrow_one(driver.falloff_deg),
+            deltas,
+        });
+    }
     for (vertex, influences) in &model.weights {
         let Some(slot) = at.get(vertex).map(|found| *found as usize).filter(|found| *found >= base) else {
             continue;
@@ -1393,6 +1413,54 @@ mod tests {
         assert!(view_names().iter().all(|n| n != "missing"), "a file that does not load leaves nothing open");
         let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_viewers_cpu_pose_adds_the_bone_correctives_as_the_kernel_does() {
+        let name = "snapshot-correctives";
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
+        ask("mesh_doc_open", &format!(r#"{{"name":"{name}","native":{{"primitive":{{"kind":"cuboid","size":[1,1,1]}}}}}}"#)).expect("open");
+        let run = |command: &str| ask("mesh_doc_command", &format!(r#"{{"name":"{name}","command":{command}}}"#)).expect(command);
+        run(r#"{"command":"add_bone","name":"root","position":[0,-0.5,0],"tail":[0,0,0]}"#);
+        run(r#"{"command":"add_bone","name":"top","parent":"root","position":[0,0,0],"tail":[0,0.5,0]}"#);
+        run(r#"{"command":"auto_weights"}"#);
+        // The parent turns too, so the offset must turn with it and the weight must read the child's own turn. The clip loops: sample before its end.
+        run(r#"{"command":"set_clip","name":"bend","duration":1,"tracks":[{"bone":"root","keys":[{"time":0,"rotation":[0,0,0]},{"time":1,"rotation":[0,40,0]}]},{"bone":"top","keys":[{"time":0,"rotation":[0,0,0]},{"time":1,"rotation":[0,0,80]}]}]}"#);
+        let snapshot = view_snapshot(name).expect("snapshot");
+        let top = snapshot.positions.iter().position(|p| p[1] > 0.0).expect("a top corner");
+        let id = {
+            let native = lock(&NATIVE);
+            let mesh = native.as_ref().and_then(|store| store.value(name).ok()).expect("open");
+            *mesh.model.vertices.keys().nth(top).expect("id")
+        };
+        run(&format!(r#"{{"command":"add_corrective_shape","name":"fix","bone":"top","axis":"z","trigger_deg":90,"falloff_deg":90,"deltas":{{"{id}":[0.1,0.2,0.05]}}}}"#));
+        let snapshot = view_snapshot(name).expect("snapshot");
+        assert_eq!(snapshot.bone_correctives.len(), 1);
+        for time in [0.0_f32, 0.5, 0.95] {
+            let kernel = view_pose(name, "bend", time).expect("kernel pose");
+            let dqs: Vec<[[f32; 4]; 2]> = {
+                let native = lock(&NATIVE);
+                let mesh = native.as_ref().and_then(|store| store.value(name).ok()).expect("open");
+                let palette = mesh.sample_clip_palette("bend", f64::from(time), true).expect("palette");
+                palette.dual_quats.into_iter().map(|[r, d]| [r.map(narrow_one), d.map(narrow_one)]).collect()
+            };
+            let mut skinned = Vec::new();
+            MeshSnapshot::skin_positions_cpu(&snapshot.positions, &snapshot.skin_influences, &dqs, &mut skinned);
+            let plain = skinned.clone();
+            MeshSnapshot::apply_bone_correctives(&snapshot.bone_correctives, &dqs, &mut skinned);
+            for (at, (viewer, kernel)) in skinned.iter().zip(&kernel.positions).enumerate() {
+                for k in 0..3 {
+                    assert!((viewer[k] - kernel[k]).abs() < 1e-4, "t {time} vertex {at}: viewer {viewer:?} kernel {kernel:?}");
+                }
+            }
+            let moved = (0..3).map(|k| (skinned[top][k] - plain[top][k]).powi(2)).sum::<f32>().sqrt();
+            if time > 0.9 {
+                assert!(moved > 0.1, "the corrective moves the corner at full bend ({moved})");
+            } else if time < 0.1 {
+                assert!(moved < 1e-6, "no corrective at rest ({moved})");
+            }
+        }
+        let _ = ask("mesh_doc_close", &format!(r#"{{"name":"{name}"}}"#));
     }
 
     #[test]
