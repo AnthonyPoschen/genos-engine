@@ -364,3 +364,18 @@ const PRINTABLE: [(InputCode, char, char); 40] = [
     (InputCode::key_left_bracket, '[', '{'),
     (InputCode::key_right_bracket, ']', '}'),
 ];
+
+/// The character a printable key pressed this frame types, with Shift. The
+/// same table a [`crate::Kind::TextField`] types with, for a text box outside
+/// a panel. `None` while Control is held.
+#[must_use]
+pub fn typed_char(input: &InputSystem) -> Option<char> {
+    if control(input) {
+        return None;
+    }
+    let shift = shifted(input);
+    PRINTABLE
+        .iter()
+        .find(|(code, _, _)| input.keyboard.pressed(*code))
+        .map(|(_, plain, shifted_ch)| if shift { *shifted_ch } else { *plain })
+}

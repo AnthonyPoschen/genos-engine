@@ -44,6 +44,18 @@ A panel in `crates/scene-program/src/asset_panel.rs`, hidden until asked for: Co
 
 While the search is being typed the letters are the search's and not the mesh viewer's note.
 
+## The docked Assets panel in genos-editor
+
+The Assets leaf of `genos-editor` (`crates/editor-dock/src/window/assets_pane.rs`, the tree in `assets_tree.rs`) shows the same `Library` as a folder tree.
+
+- Filter bar: All, Mesh, Tex, Scn and Ref (scan again). The kind filter and the search work together.
+- Search box: click it and type. The match is fuzzy: the letters of the search in order in the path (spaces are ignored). A word start, a run of letters, and a hit in the file name score more; a gap and a long path score less. Every folder with a hit opens, and siblings are ranked by score. Backspace removes a letter. Escape clears the search, and a second Escape gives the keys back to the editor. The box shows the matches and the total.
+- Tree: a folder row has an arrow, its name and the count of its assets that pass the filter and the search. A folder that holds only one folder shows as one row (`assets/textures`). A click opens or closes a folder. The open folders stay for the session; the top folders start open. During a search, a folder closed by hand stays closed until the search changes.
+- Keys while the panel has focus (a click in it): Up and Down walk the rows and select an asset; Right opens a folder, then steps into it; Left closes it, then steps out; Enter opens or closes a folder and opens an asset as a double click does. Letters type into the search. The editor's letter keys (F, P, W, E, R, Delete) and the arrow walk do not act until a click outside the panel. Undo, Redo and Duplicate still act.
+- A long name is cut in the middle with `..` and keeps its extension. The two lines at the bottom show the full path of the row under the pointer, or else of the selection.
+- The leaf is at least 384 pixels wide while the window has room (never more than half the top band).
+- `editor_asset_tree` (MCP, and `drive` with `do: asset_tree`): `kind` (`all` or one kind), `search`, `expand` and `collapse` (folder keys), `select` (an asset path; its folders open), `offset`, `limit` (default 200). The reply has `kind`, `search`, `focus`, `total`, `matches`, `rows_total`, `open`, `selected`, `cursor`, `min_width`, and the rows (`depth`, `key`, `label`, `kind` or `folder`, `count`, `open`, `score`) that the panel paints. `inspect` has the same state in short as `assets`.
+
 ## Not yet
 
 - Thumbnails for models, meshes and sources (they need a render from the engine's renderer on a GPU), and for `.gtex`.

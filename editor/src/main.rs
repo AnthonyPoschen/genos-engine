@@ -159,6 +159,20 @@ fn keys(input: &InputSystem) -> Vec<EditorKey> {
             }
         }
     }
+    // Typing and list keys: only a focused text box or list reads them.
+    out.extend(genos_ui::typed_char(input).map(EditorKey::Char));
+    for (code, action) in [
+        (InputCode::key_backspace, EditorKey::Backspace),
+        (InputCode::key_enter, EditorKey::Enter),
+        (InputCode::key_up, EditorKey::Up),
+        (InputCode::key_down, EditorKey::Down),
+        (InputCode::key_left, EditorKey::Left),
+        (InputCode::key_right, EditorKey::Right),
+    ] {
+        if key(code) {
+            out.push(action);
+        }
+    }
     out
 }
 
@@ -481,6 +495,7 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     session.rig.editor.set_viewport([f32_of(session.size.0), f32_of(session.size.1)]);
     apply_selects(&mut session.rig.editor);
     apply_viewer_calls(&mut session.rig.editor);
+    apply_asset_tree_calls(&mut session.rig.editor);
     let gated = session.focus.gate(&frame);
     session.input.begin_frame();
     window.write_devices(&mut session.input, &gated);
@@ -648,6 +663,13 @@ fn apply_selects(editor: &mut Editor) {
 fn apply_viewer_calls(editor: &mut Editor) {
     for pending in genos_mcp::command::take_named(&["editor_viewer"]) {
         genos_mcp::command::reply(pending.id, editor.viewer_call(&pending.args));
+    }
+}
+
+/// Live MCP `editor_asset_tree` calls: set the docked Assets panel, then reply with its rows.
+fn apply_asset_tree_calls(editor: &mut Editor) {
+    for pending in genos_mcp::command::take_named(&["editor_asset_tree"]) {
+        genos_mcp::command::reply(pending.id, editor.asset_tree_call(&pending.args));
     }
 }
 
