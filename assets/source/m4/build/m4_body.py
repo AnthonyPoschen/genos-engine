@@ -19,7 +19,27 @@ hi = d.hi
 BORE = 0.044
 
 # ---- upper receiver (anodised) -----------------------------------------------
-d.prism("upper_receiver", zy([(262, 101), (515, 101), (517, 104), (517, 150), (513, 153), (266, 153), (262, 149)]), 0.027, bevel=0.0012, sink=0.0004)
+# The core is 23 mm wide (x -0.0095 to 0.0135); the right 4 mm is a wall built
+# round the ejection port (photograph px z 416 to 510, y 116 to 136), so the
+# port is a real opening and the bolt carrier shows in it (weapon rig).
+d.prism("upper_receiver", zy([(262, 101), (515, 101), (517, 104), (517, 150), (513, 153), (266, 153), (262, 149)]), 0.023, x=0.002, bevel=0.0012, sink=0.0004)
+PORT = (416, 510, 116, 136)
+for name, outline in [
+        ("upper_receiver_wall_top", [(262, 101), (515, 101), (517, 104), (517, PORT[2]), (262, PORT[2])]),
+        ("upper_receiver_wall_bottom", [(262, PORT[3]), (517, PORT[3]), (517, 150), (513, 153), (266, 153), (262, 149)]),
+        ("upper_receiver_wall_rear", [(262, PORT[2]), (PORT[0], PORT[2]), (PORT[0], PORT[3]), (262, PORT[3])]),
+        ("upper_receiver_wall_front", [(PORT[1], PORT[2]), (517, PORT[2]), (517, PORT[3]), (PORT[1], PORT[3])])]:
+    # No bevel: the seams between the pieces stay flush. Behind the port the
+    # wall is a 0.8 mm skin over a slot the carrier runs back into.
+    if name == "upper_receiver_wall_rear":
+        d.prism(name, zy(outline), 0.0008, x=-0.0131)
+    else:
+        d.prism(name, zy(outline), 0.004, x=-0.0115)
+# Bolt carrier: the side the port shows, inside the right wall's channel. It
+# runs back 80 mm (64 mm held open) inside the wall; the bolt head leads it.
+d.bbox("bolt_carrier", [-0.0125, Y(PORT[3]) + 0.0006, Z(PORT[0]) + 0.0005], [-0.0097, Y(PORT[2]) - 0.0006, Z(PORT[1]) - 0.016], 0.0008)
+d.bbox("bolt_head", [-0.0121, Y(PORT[3]) + 0.0035, Z(PORT[1]) - 0.016], [-0.0097, Y(PORT[2]) - 0.0035, Z(PORT[1]) - 0.0006], 0.0008)
+d.part("bolt_head", None, "bolt_carrier")
 # The forward assist housing and the brass deflector bulge on the right (-x).
 d.lathe("forward_assist_housing", [[0, 0], [0.0068, 0], [0.0072, 0.002], [0.0072, 0.024], [0.0066, 0.027], [0, 0.027]], [-0.0118, Y(121), Z(368)], 64, 10)
 d.prism("brass_deflector", zy([(372, 104), (398, 104), (404, 122), (398, 140), (372, 140)]), 0.006, x=-0.0158, bevel=0.0012)
@@ -36,9 +56,11 @@ d.prism_xy("top_rail", [[-0.0078, rail_y0], [0.0078, rail_y0], [0.0078, 0.0731],
 tooth = [[-0.0106, 0.0728], [-0.0078, 0.0728], [-0.0078, 0.0715], [0.0078, 0.0715], [0.0078, 0.0728], [0.0106, 0.0728], [0.0098, 0.0758], [-0.0098, 0.0758]]
 d.prism_xy("top_rail_teeth", tooth, 0.00477, z0=-0.0649, bevel=0.0008, seg=2)
 d.array_last(19, [0, 0, 0.01])
-# Charging handle at the rear of the rail, with its latch.
-d.bbox("charging_handle", [-0.021, 0.0603, -0.0748], [0.021, 0.0676, -0.0676], 0.0008)
-d.bbox("charging_handle_latch", [0.004, 0.0603, -0.0752], [0.0215, 0.0685, -0.071], 0.0006)
+# Charging handle at the rear of the rail, with its latch. It rides over the
+# end plate and the castle nut (bottom 0.3 mm over the end plate's top): the
+# weapon rig's gate found the first one 3 mm inside the end plate.
+d.bbox("charging_handle", [-0.021, 0.0635, -0.0748], [0.021, 0.0708, -0.0676], 0.0008)
+d.bbox("charging_handle_latch", [0.004, 0.0635, -0.0752], [0.0215, 0.0717, -0.071], 0.0006)
 
 # ---- lower receiver (anodised) -------------------------------------------------
 lower = [(263, 152), (500, 152), (500, 160), (264, 160)]
@@ -143,14 +165,15 @@ d.lathe("end_plate", [[0.0146, 0], [0.0192, 0], [0.0192, 0.003], [0.0146, 0.003]
 d.cyl("sling_loop", 0.0024, 0.03, [-0.015, BORE - 0.024, -0.0725], axis="x", seg_hi=24) if hi else None
 
 # ---- stock (polymer) ------------------------------------------------------------
-stock = [(29, 110), (34, 104), (236, 106), (240, 112), (240, 165), (200, 165), (200, 193), (145, 201), (100, 215), (98, 230), (52, 266), (42, 271), (33, 268), (30, 250)]
+# The top front dips 5 mm for 2 cm: the charging handle pulled 80 mm clears it.
+stock = [(29, 110), (34, 104), (212, 106), (219, 113), (240, 113), (240, 165), (200, 165), (200, 193), (145, 201), (100, 215), (98, 230), (52, 266), (42, 271), (33, 268), (30, 250)]
 d.prism("stock", zy(stock, STOCK_SHIFT), 0.0290, bevel=0.003, seg=4)
 # Side flutes: the outer skin is panels with real gaps where the slots are.
 rows = [(133, 141), (143, 151)]
 cols = [(40, 78), (78, 116), (116, 154), (154, 192), (192, 226)]
 for side in (1, -1):
     xs = side * 0.0163
-    d.prism("stock_skin_top_%d" % side, zy([(34, 106), (236, 107), (238, 133), (34, 133)], STOCK_SHIFT), 0.0034, x=xs, bevel=0.0012, seg=3)
+    d.prism("stock_skin_top_%d" % side, zy([(34, 106), (212, 107), (219, 114), (238, 114), (238, 133), (34, 133)], STOCK_SHIFT), 0.0034, x=xs, bevel=0.0012, seg=3)
     d.prism("stock_skin_low_%d" % side, zy([(34, 153), (238, 153), (238, 165), (200, 165), (200, 193), (145, 201), (100, 215), (98, 230), (52, 266), (42, 270), (34, 266)], STOCK_SHIFT), 0.0034, x=xs, bevel=0.0012, seg=3)
     d.prism("stock_skin_mid_%d" % side, zy([(34, 141), (238, 141), (238, 143), (34, 143)], STOCK_SHIFT), 0.0034, x=xs, bevel=0.0004, seg=2)
     for (c0, c1) in cols:
@@ -255,7 +278,8 @@ park = "parkerized_steel"
 poly = "polymer_black"
 mats = {
     "markings": "stamped_marking",
-    "upper_receiver": anod, "forward_assist_housing": anod, "brass_deflector": anod, "top_rail": anod, "top_rail_teeth": anod,
+    "upper_receiver": anod, "upper_receiver_wall_top": anod, "upper_receiver_wall_bottom": anod, "upper_receiver_wall_rear": anod,
+    "upper_receiver_wall_front": anod, "bolt_carrier": park, "forward_assist_housing": anod, "brass_deflector": anod, "top_rail": anod, "top_rail_teeth": anod,
     "lower_receiver": anod, "magwell": anod, "receiver_boss": anod, "trigger_guard": anod, "buffer_tube": anod, "buffer_tube_key": anod,
     "handguard": anod, "ras_rail_top": anod, "ras_rail_bottom": anod, "ras_rail_left": anod, "ras_rail_right": anod,
     "ras_rail_top_teeth": anod, "ras_rail_bottom_teeth": anod, "ras_rail_left_teeth": anod, "ras_rail_right_teeth": anod,

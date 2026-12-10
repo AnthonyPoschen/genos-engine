@@ -1,0 +1,42 @@
+{
+  "format": "genos-weapon",
+  "version": 1,
+  "key": "a83f15d26c07b4e9",
+  "name": "M17-class pistol",
+  "mesh": {"path": "assets/meshes/pistol.json", "key": "7f42954aae14279e"},
+  "tick_hz": 240,
+  "park": [0, -0.07, -0.06],
+  "capacity": 17,
+  "cycles": "slide",
+  "pulls": "slide",
+  "lock_value": 0.031,
+  "roles": [
+    {"role": "slide", "parts": ["slide", "rear_sight", "front_sight"], "motion": "slide", "axis": [0, 0, -1], "pivot": [0, 0.004, 0.0], "travel": [0, 0.035],
+     "clear_of": ["frame", "thumb_safety_1", "thumb_safety_-1", "slide_catch", "takedown_lever"]},
+    {"role": "barrel", "parts": ["barrel", "barrel_hood"], "motion": "turn", "axis": [-1, 0, 0], "pivot": [0, -0.004, 0.105], "travel": [0, 2.5],
+     "follows": {"role": "slide", "map": [[0, 0], [0.003, 0], [0.008, 2.5]]}},
+    {"role": "trigger", "parts": ["trigger"], "motion": "turn", "axis": [1, 0, 0], "pivot": [0, -0.022, 0.022], "travel": [0, 14],
+     "clear_of": ["trigger_guard"]},
+    {"role": "magazine", "parts": ["mag_baseplate"], "motion": "slide", "axis": [0, -0.951, -0.309], "pivot": [0, -0.127, -0.066], "travel": [0, 0.12]},
+    {"role": "mag_release", "parts": ["mag_release"], "motion": "slide", "axis": [-1, 0, 0], "pivot": [0.0169, -0.035, -0.022], "travel": [0, 0.0015]},
+    {"role": "bolt_catch", "parts": ["slide_catch"], "motion": "turn", "axis": [1, 0, 0], "pivot": [0.0166, -0.0115, 0.026], "travel": [0, 6]},
+    {"role": "selector", "parts": ["thumb_safety_1", "thumb_safety_-1"], "motion": "turn", "axis": [1, 0, 0], "pivot": [0, -0.014, -0.049], "travel": [0, 20]}
+  ],
+  "detents": [
+    {"name": "safe", "value": 20, "safe": true},
+    {"name": "fire", "value": 0}
+  ],
+  "cycle": {"seconds": 0.05, "rate_rpm": 0, "back": 0.4, "dwell": 0.46, "eject_at": 0.3},
+  "durations": {"rack": 0.4, "mag_out": 0.3, "mag_in": 0.3, "release": 0.1},
+  "ejection": {"socket": "ejection_port", "direction": [-0.7, 0.7, -0.15], "spread_deg": 12, "speed": [2.5, 4.0], "spin": [30, 70], "restitution": 0.35, "lifetime": 2.0, "length": 0.019, "radius": 0.0049},
+  "sockets": {
+    "muzzle": "muzzle",
+    "ejection_port": "ejection_port",
+    "mag_well": "magazine",
+    "slide_grab": "slide_grab",
+    "bolt_catch_button": "bolt_catch_button",
+    "mag_release_button": "mag_release_button"
+  },
+  "actions": ["fire", "mag_out", "mag_in", "rack", "bolt_catch_release", "selector"],
+  "face": {"eye": [0, 0.03, -0.65], "cheek": [0, -0.02, -0.66], "clearance": 0.15}
+}

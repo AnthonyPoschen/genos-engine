@@ -62,3 +62,10 @@ subprocess.run([mesh_do, rifle, json.dumps(slots)], check=True, stdout=subproces
 # A save through mesh_do keeps the key in the file; check it.
 assert json.load(open(rifle))["key"] == key_of("assets/meshes/m4_rifle.json")
 print("slots set on the rifle")
+
+# The weapon rigs: role bones, parts bound to them, and the mechanism sockets
+# (rig.py, from assets/weapons/<name>.weapon).
+for src, name, dest in items:
+    weapon = os.path.join(root, "assets/weapons/%s.weapon" % name)
+    if os.path.exists(weapon) and os.path.exists(os.path.join(root, dest)):
+        subprocess.run([sys.executable, os.path.join(here, "rig.py"), weapon, os.path.join(root, dest)], check=True)
