@@ -122,7 +122,11 @@ fn checkpoint(name: &str, point: &str) -> Result<(), String> {
     Ok(())
 }
 
-const SOURCE: MeshSource = MeshSource { names, revision, snapshot, pose, files, open_file, checkpoint, anim, wear };
+fn weapon(_: &str, _: &genos_json::Value) -> Result<genos_json::Value, String> {
+    Err("no weapon".into())
+}
+
+const SOURCE: MeshSource = MeshSource { names, revision, snapshot, pose, files, open_file, checkpoint, anim, wear, weapon };
 
 /// The fake source has no held meshes; choosing an option changes nothing it
 /// poses. It knows the documents it names.

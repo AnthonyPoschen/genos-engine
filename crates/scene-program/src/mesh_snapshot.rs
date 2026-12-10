@@ -117,6 +117,7 @@ pub fn view_snapshot(name: &str) -> Result<MeshSnapshot, String> {
         let file_anchor = lock(&OPENED_FILES).get(name).cloned();
         dress(&mut snapshot, mesh, &faces, file_anchor.as_deref());
         let (held, problems) = crate::held::dress(&mut snapshot, mesh, &genos_scene_lib::repo_root());
+        crate::weapon_view::dress(&mut snapshot, name, mesh, &genos_scene_lib::repo_root());
         snapshot.checks = checks(&[(mesh.model.clone(), Vec::new())]);
         if held > 0 || !problems.is_empty() {
             let detail = if problems.is_empty() { format!("{held} held by socket") } else { problems.join("; ") };
@@ -800,6 +801,9 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
     let native = lock(&NATIVE);
     let store = native.as_ref().filter(|store| store.holds(name)).ok_or_else(|| format!("{name} is not an open native mesh: only those play clips"))?;
     let mesh = store.value(name)?;
+    if clip == crate::weapon_view::CLIP && !mesh.clips().iter().any(|c| c.name == clip) {
+        return crate::weapon_view::pose(name, time);
+    }
     if clip == ANIMATOR_CLIP || !mesh.clips().iter().any(|c| c.name == clip) {
         return shared_pose(name, store.revision(name)?, mesh, clip, time);
     }

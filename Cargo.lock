@@ -618,6 +618,7 @@ dependencies = [
  "genos-scene-lib",
  "genos-stress",
  "genos-ui",
+ "genos-weapons",
  "genos-window",
  "genos-workbench",
 ]

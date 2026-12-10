@@ -56,6 +56,9 @@ pub struct MeshSource {
     /// Show an option in a slot (document, slot, option) without editing the
     /// document, so a held weapon's hand poses and IK targets play.
     pub wear: fn(&str, &str, &str) -> Result<(), String>,
+    /// Run a weapon action on a document a `.weapon` mechanism drives (or
+    /// read its state with `{}`); replies with the weapon's state.
+    pub weapon: fn(&str, &genos_json::Value) -> Result<genos_json::Value, String>,
 }
 
 /// Frames the panel's edge shows amber after a change lands.
@@ -419,7 +422,7 @@ impl Layout {
         let y = content.y + MARGIN;
         let (mut buttons, x) = button_row(&[("close", "Close")], content.x + content.w - MARGIN, y, false);
         let (extra, x) = button_row(
-            &[("checks", "Checks"), ("view", "View"), ("bones", "Bones"), ("wire", "Wire"), ("solid", "Solid"), ("clips", "Clips"), ("slots", "Slots"), ("versions", "Versions"), ("meshes", "Meshes")],
+            &[("checks", "Checks"), ("view", "View"), ("bones", "Bones"), ("wire", "Wire"), ("solid", "Solid"), ("clips", "Clips"), ("weapon", "Weapon"), ("slots", "Slots"), ("versions", "Versions"), ("meshes", "Meshes")],
             x,
             y,
             false,
@@ -699,7 +702,7 @@ impl Editor {
             "view" => viewer.more = !viewer.more,
             "checks" => viewer.checks_open = !viewer.checks_open,
             "fit" => viewer.fit(),
-            "meshes" | "slots" | "clips" | "versions" => return self.toggle_drawer(id),
+            "meshes" | "slots" | "clips" | "weapon" | "versions" => return self.toggle_drawer(id),
             "close" => {
                 self.close_viewer();
                 return Ok(());
@@ -784,6 +787,7 @@ impl Editor {
             ("shown_faces", count(viewer.shown.faces.len())),
             ("shown_centre", array(viewer.shown.bounds().0.iter().map(|c| number(f64::from(*c))).collect())),
             ("drawer", viewer.drawer.map_or(Value::Null, |d| string(d.name()))),
+            ("weapon", self.mesh_source.and_then(|source| (source.weapon)(&viewer.doc, &Value::Object(Vec::new())).ok()).unwrap_or(Value::Null)),
             ("slots", self.slots_json()),
             ("clips", array(snapshot.clips.iter().map(|c| object([("name", string(c.name.clone())), ("duration", number(f64::from(c.duration)))])).collect())),
             ("checkpoints", array(snapshot.checkpoints.iter().map(|c| object([("name", string(c.name.clone())), ("note", string(c.note.clone())), ("current", flag(c.current)), ("kept", flag(c.kept))])).collect())),

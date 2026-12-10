@@ -302,6 +302,7 @@ const MESH_SOURCE: genos_editor_dock::MeshSource = genos_editor_dock::MeshSource
     checkpoint: genos_scene_program::mesh_view_checkpoint,
     anim: genos_scene_program::mesh_view_anim,
     wear: genos_scene_program::mesh_view_wear,
+    weapon: genos_scene_program::mesh_view_weapon,
 };
 
 fn run() -> Result<i32, String> {

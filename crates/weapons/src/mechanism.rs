@@ -214,6 +214,9 @@ pub struct Mechanism {
     pub sockets: Vec<(String, String)>,
     pub actions: Vec<String>,
     pub face: Option<Face>,
+    /// A point inside a solid part where a viewer parks unused casings and
+    /// the flash marker (a skinned vertex cannot be hidden).
+    pub park: [f64; 3],
 }
 
 fn num(v: &Value, key: &str) -> Result<f64, String> {
@@ -427,6 +430,7 @@ impl Mechanism {
             sockets,
             actions: names(doc, "actions"),
             face,
+            park: if doc.get("park").is_some() { vec3(doc, "park")? } else { [0.0; 3] },
         })
     }
 
