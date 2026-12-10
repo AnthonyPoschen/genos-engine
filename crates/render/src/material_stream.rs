@@ -586,8 +586,10 @@ mod tests {
         let vertices = [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.0, 0.5, 0.0]];
         let texcoords = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.01, 0.0], [0.0, 0.01]];
         let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-        let deriv = triangle_derivatives(&vertices, &texcoords, &identity, 100, 100, &identity).expect("both triangles project");
-        let coarse = triangle_derivatives(&vertices[..3], &texcoords[..3], &identity, 100, 100, &identity).expect("the first triangle projects");
+        let none = Derivatives { dudx: 0.0, dvdx: 0.0, dudy: 0.0, dvdy: 0.0 };
+        let deriv = triangle_derivatives(&vertices, &texcoords, &identity, 100, 100, &identity).unwrap_or(none);
+        let coarse = triangle_derivatives(&vertices[..3], &texcoords[..3], &identity, 100, 100, &identity).unwrap_or(none);
+        assert!(footprint(deriv) > 0.0, "both triangles project");
         assert!(footprint(deriv) * 50.0 < footprint(coarse), "the fine triangle sets the demand: {} against {}", footprint(deriv), footprint(coarse));
     }
 

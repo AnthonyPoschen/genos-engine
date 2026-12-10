@@ -828,7 +828,7 @@ fn pattern(kind: Pattern, at: V3, normal: V3, scale: f64) -> f64 {
 /// surface: MOLLE rows run level on the upright faces, and sole lugs are
 /// on the faces that look down.
 fn oriented_pattern(kind: Pattern, at: V3, normal: V3, scale: f64) -> Option<f64> {
-    let (x, y, z) = (at[0] / scale, at[1] / scale, at[2] / scale);
+    let (across, up, depth) = (at[0] / scale, at[1] / scale, at[2] / scale);
     Some(match kind {
         Pattern::Molle => {
             // Webbing 25 mm wide in rows 38 mm apart, bar tacks every
@@ -840,27 +840,27 @@ fn oriented_pattern(kind: Pattern, at: V3, normal: V3, scale: f64) -> Option<f64
             if upright <= 0.0 || sum <= 1.0e-9 {
                 return Some(0.0);
             }
-            let row = |u: f64| {
-                let f = y.rem_euclid(1.0);
-                let web = smoothstep(0.0, 0.05, f) * (1.0 - smoothstep(0.61, 0.66, f));
-                let c = (u.rem_euclid(1.0) - 0.5).abs();
-                let tack = 1.0 - smoothstep(0.025, 0.045, c);
+            let row = |along: f64| {
+                let phase = up.rem_euclid(1.0);
+                let web = smoothstep(0.0, 0.05, phase) * (1.0 - smoothstep(0.61, 0.66, phase));
+                let off_tack = (along.rem_euclid(1.0) - 0.5).abs();
+                let tack = 1.0 - smoothstep(0.025, 0.045, off_tack);
                 2.0 * web - 1.0 + 0.35 * web * tack
             };
-            upright * (wx * row(z) + wz * row(x)) / sum
+            upright * (wx * row(depth) + wz * row(across)) / sum
         }
         Pattern::LugTread => {
             // Lugs: blocks with grooves, each row shifted half a block, on
             // faces that look down; level ribs on the sole's sides.
             let down = (-normal[1]).max(0.0).powi(2);
             let side = 1.0 - normal[1].abs();
-            let shift = if (z.floor() * 0.5).fract().abs() < 0.25 { 0.0 } else { 0.5 };
-            let (du, dv) = ((x + shift).rem_euclid(1.0) - 0.5, z.rem_euclid(1.0) - 0.5);
+            let shift = if (depth.floor() * 0.5).fract().abs() < 0.25 { 0.0 } else { 0.5 };
+            let (du, dv) = ((across + shift).rem_euclid(1.0) - 0.5, depth.rem_euclid(1.0) - 0.5);
             let lug = 1.0 - 2.0 * smoothstep(0.30, 0.36, du.abs().max(dv.abs() * 0.8));
-            let rib = (2.0 * std::f64::consts::PI * y * 2.5).sin();
+            let rib = (2.0 * std::f64::consts::PI * up * 2.5).sin();
             down * lug + side * 0.6 * rib
         }
-        _ => return None,
+        Pattern::None | Pattern::FabricWeave | Pattern::NylonWebbing | Pattern::PolymerGrain | Pattern::Stipple | Pattern::Knurling | Pattern::BrushedMetal | Pattern::Parkerized | Pattern::Rubber | Pattern::Leather | Pattern::Skin | Pattern::Ripstop | Pattern::BasketWeave | Pattern::MeshFabric | Pattern::RibbedKnit | Pattern::LoopPile | Pattern::Hair | Pattern::OrangePeel => return None,
     })
 }
 

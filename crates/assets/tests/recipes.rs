@@ -176,7 +176,7 @@ fn features_add_pattern_layers_and_round_trip() {
     assert_eq!(recipe.features[1].pattern, Pattern::LugTread);
     assert!((recipe.features[1].scale - Pattern::LugTread.default_scale()).abs() < 1e-12, "a feature's scale defaults to its pattern's");
     assert_eq!(Recipe::from_json(&recipe.to_json()).expect("round trip"), recipe);
-    let five = format!(r#"{{"format":"genos-material-recipe","base_color":[0,0,0],"roughness":0.5,"metallic":0,"features":[{}]}}"#, vec![r#"{"pattern":"molle"}"#; MAX_FEATURES + 1].join(","));
+    let five = format!(r#"{{"format":"genos-material-recipe","base_color":[0,0,0],"roughness":0.5,"metallic":0,"features":[{}]}}"#, [r#"{"pattern":"molle"}"#; MAX_FEATURES + 1].join(","));
     assert!(error_of(&five).contains("features: at most"), "{}", error_of(&five));
     let bad = text.replace("\"relief\":0.4", "\"relief\":1.4");
     assert!(error_of(&bad).contains("features[0].relief"), "{}", error_of(&bad));

@@ -307,10 +307,8 @@ impl Mesh {
         let mut ranked: Vec<(&Part, usize, Option<String>)> = self.parts.values().map(|p| (p, depth(&p.name), inherited(&p.name))).collect();
         ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.cmp(&b.0.name)));
         for (id, corners) in &self.model.faces {
-            if let Some((_, _, texture)) = ranked.iter().find(|(p, _, _)| corners.iter().all(|v| p.vertices.contains(v))) {
-                if let Some(t) = texture {
-                    out.insert(*id, t.clone());
-                }
+            if let Some((_, _, Some(t))) = ranked.iter().find(|(p, _, _)| corners.iter().all(|v| p.vertices.contains(v))) {
+                out.insert(*id, t.clone());
             }
         }
         out
