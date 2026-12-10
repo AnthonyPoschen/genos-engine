@@ -312,7 +312,8 @@ def clips_for(sk, aim, weapon, mech, kind, pole_r, pole_l, back=0.0):
     if kind == "rifle":
         plan = [
             (0.0, 0.0, fg, support),
-            (0.36 * k, 1.0, ("rifle", mech.target("handle", np.array(wr["handle"]) + [0.03, 0.04, 0.0])), turn["handle"]),
+            # Round 5: 0.40 s in (0.36 put the fingertips at 2.00 deg/tick of turn speed change, the limit).
+            (0.40 * k, 1.0, ("rifle", mech.target("handle", np.array(wr["handle"]) + [0.03, 0.04, 0.0])), turn["handle"]),
             (g, 1.0, pull, turn["handle"]),
             (pl, 1.0, pull, turn["handle"]),
             (rl, 1.0, pull, turn["handle"]),

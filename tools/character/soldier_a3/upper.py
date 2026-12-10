@@ -83,10 +83,10 @@ from body import (MASK, CARRIER_FRONT, CARRY_AHEAD, WEAR_POCKET, pocket_of, CLEA
 import skin as skin_mod  # noqa: E402
 
 LEAN = 20.0       # chest forward lean in the aim (model space), degrees
-BLADE = -34.0     # chest yaw in the aim (to the right: the bladed stance; round 4: over the hips' 32 for every worn layer, so the grid's waist stays in 20)
+BLADE = -36.0     # chest yaw in the aim (to the right: the bladed stance; round 5: 4 over the hips' 32, with the S3b skeleton's chest bone the grid's corners share the waist's 20 with the feet's pivot)
 HIP = 8.0         # the aim stance's hip bend: the pelvis turns forward, the thighs keep their turn
 SPINE_LEAN = 14.0  # the aim stance's spine lean in the model (between the hips and the chest)
-HIP_DOWN = 25.0   # more hip bend at the grid's low row (aim 45 degrees down)
+HIP_DOWN = 30.0   # more hip bend at the grid's low row (aim 45 degrees down; round 5: 25 left the down-right waist at 21)
 HIP_UP = 16.0     # the top row: the hips tilt back (the chest pitched up over a level pelvis twisted the waist 23 at up-left)
 KNEE_DROP = 0.04  # the low row: the pelvis lower (the knees bend), m
 SIT_BACK = 0.03   # and further back, m
@@ -94,14 +94,15 @@ TRUNK_SHARE = (0.4, 1.0)  # the aim grid's yaw: the waist's share to the right a
 CARRY_CHEST = -12.0  # the carry's chest yaw over the square hips (round 3: -22 twisted the waist 27 walking)
 CARRY_SPINE = -20.0  # the carry's spine key (the layer takes 30 %: the spine turns about half the chest's yaw)
 HIP_MAX = 34.0  # the grid's hip turn over planted feet at most (degrees; past it the feet step: a turn in place; the corners need 33)
+FOOT_PIVOT_MAX = 8.0  # past HIP_MAX the grid's corners pivot the feet on their balls at most this far (degrees; round 5: the up-left corner needs 6 to 8 with the plate carrier)
 WAIST_GOAL = 17.0  # the waist's twist the grid's yaw may reach, degrees (gate WAIST_MAX)
 # The cheek's place along the stock and the butt's height in the pocket are
 # solved inside these ranges (TC 3-22.9: the butt is high enough in the
 # shoulder for an upright head; each firer finds the cheek's place).
-EYE_Z_RANGE = (-0.21, -0.08)   # the eye along the bore from the rifle's origin (m; round 4: the butt on the vest puts the cheek further back on the stock)
+EYE_Z_RANGE = (-0.21, -0.06)   # the eye along the bore from the rifle's origin (m; round 4: the butt on the vest puts the cheek further back on the stock; round 5: the body alone wants it 7 cm, -0.08 held it)
 INBOARD = 0.001  # the butt at most this far inboard of the pocket (m; round 4: none, the worn layer's socket is where it sits)
 BUTT_UP = 0.06    # the butt's middle at most this far over the pocket (m; the pad is 0.13 high: the pocket stays on its face)
-HEAD_TILT = 10.0  # the head's forward tilt from upright at most (degrees)
+HEAD_TILT = 12.0  # the head's forward tilt from upright at most (degrees; round 5: 10 with the neck at C7 left the butt 1.1 cm off the pocket)
 POLE_R = (-0.35, -1.0, -0.25)   # right elbow: down, out a little, back
 POLE_L = (0.15, -1.0, 0.1)      # left elbow: down under the handguard
 WRIST_MAX = 45.0  # a held weapon's grip keeps the shooting wrist within this bend, degrees
@@ -112,7 +113,8 @@ PISTOL_MAG = np.array([0.0, -0.128, -0.066])
 PISTOL_SUPPORT = (-0.97, -47.48, -157.42)
 # The aim's posture limits (TC 3-22.9 figure 6-7: the head nearly upright, the
 # rifle brought up to the eye, the chest not folded).
-NECK_MAX = 20.0      # the neck's forward bend from the chest, degrees
+NECK_MAX = 30.0      # the neck's forward bend from the chest, degrees (round 5: the S3b skeleton put the neck joint at C7, 9 cm under the head, and leaning 11 back at rest: 20 left the head off the stock)
+NECK_ROLL_MAX = 40.0  # the neck's side bend toward the stock at most, degrees (the cervical spine bends about 45; round 4: 30 with the longer neck)
 CLAVICLE_MAX = 12.0  # the right clavicle's forward (or back) turn, degrees
 CLAVICLE_UP_MAX = 10.0  # the right clavicle's turn up (a shrug), degrees
 SHOULDER_TOP = 0.065  # the right shoulder's skin top at least this far under the eye, m
@@ -290,7 +292,7 @@ def solve_aim(sk, base, rifle, face, skin=None, d=(0, 0, 1.0)):
         fw = face @ hw[0].T + hw[1]
         gap = stock_gap(fw, r_rifle, origin)
         pos = posture(sk, w)
-        r = list((butt - pocket) / 0.004)
+        r = list((butt - pocket) / 0.002)  # round 5: 4 mm let the neck at C7 leave the butt 1.1 to 1.3 cm off
         r += [(x[0] - LEAN) / 4, (x[1] - BLADE) / 1, x[2] / 6, x[3] / 15, x[4] / 15, x[5] / 15, x[6] / 8, x[7] / 12, x[8] / 12, x[9] / 10,
               (x[10] + 0.11) / 0.3, x[11] / 0.04, x[12] / 0.03]
         r.append((gap + 0.008) / 0.004)
@@ -300,8 +302,8 @@ def solve_aim(sk, base, rifle, face, skin=None, d=(0, 0, 1.0)):
             r.append(max(0.0, SHOULDER_TOP + 0.003 - skin_mod.shoulder_top(skin, sk, w)) / 0.002)
         return r
 
-    lo = [-10, BLADE - 5, -20, -30, -30, -30, -20, -30, -30, 0.0, EYE_Z_RANGE[0], -BUTT_UP, 0.0]
-    hi = [40, 10, 20, 30, 30, 30, 20, 30, 30, HEAD_TILT + 1e-6, EYE_Z_RANGE[1], 0.0, INBOARD]
+    lo = [-10, BLADE - 5, -20, -30, -30, -NECK_ROLL_MAX, -20, -30, -30, 0.0, EYE_Z_RANGE[0], -BUTT_UP, 0.0]
+    hi = [40, 10, 20, 30, 30, NECK_ROLL_MAX, 20, 30, 30, HEAD_TILT + 1e-6, EYE_Z_RANGE[1], 0.0, INBOARD]
     # Starts with the cheek forward and back on the stock: one alone fell in a square-chest minimum.
     sol = min((least_squares(resid, np.array([LEAN, BLADE, 0, 5, 0, 0, 0, 0, 0, 0.0, z, -0.02, 0.0]), diff_step=1e-3, bounds=(lo, hi)) for z in (-0.11, -0.15, -0.18)),
               key=lambda s: s.cost)
@@ -436,18 +438,49 @@ def grid_clip(sk, center, name, yaw, pitch, spine_share=0.5):
             hi = mid
     # Past HIP_MAX of the hips' heading over planted feet a turn in place
     # takes over (the animator rule): the waist takes the rest. The heading
-    # has the low row's hip bend in it too, so step the root's turn back.
+    # has the low row's hip bend in it too, so bisect the root's turn back to
+    # the cap (round 4 stepped it back by the excess: the down-right corner
+    # stopped 0.9 degrees short and its waist took them).
     hip_yaw = (lo + hi) / 2
     pelvis0 = yaw_of(center.world()["pelvis"][0])
-    for _ in range(4):
-        heading = yaw_of(_grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw)[1]["pelvis"][0]) - pelvis0
-        if abs(heading) <= HIP_MAX:
-            break
-        hip_yaw -= heading - np.sign(heading) * (HIP_MAX - 0.01)
-    return _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw)
+
+    def heading(h):
+        return yaw_of(_grid_pose(sk, center, name, yaw, pitch, spine_share, h)[1]["pelvis"][0]) - pelvis0
+    # Round 5: past the cap the feet pivot on their balls (FOOT_PIVOT_MAX at
+    # most), so the hips turn on over the feet's new heading; the waist takes
+    # what is left.
+    pivot = 0.0
+    if abs(heading(hip_yaw)) > HIP_MAX:
+        side = np.sign(heading(hip_yaw))
+        pivot = float(side * min(abs(heading(hip_yaw)) - HIP_MAX, FOOT_PIVOT_MAX))
+        cap = side * (HIP_MAX - 0.01) + pivot
+        near, far = 0.0, hip_yaw
+        for _ in range(30):
+            mid = (near + far) / 2
+            if abs(heading(mid)) > abs(cap):
+                far = mid
+            else:
+                near = mid
+        hip_yaw = near
+    # The spine and the chest share the waist's twist evenly: the spine's
+    # share of the turn that keeps the larger of their twists least (the
+    # waist does not change with it). A fixed half put 15 degrees on the
+    # spine and 6 on the chest at the cross corners (up-right, down-left).
+    def larger(share):
+        t = twists(sk, _grid_pose(sk, center, name, yaw, pitch, share, hip_yaw, pivot)[1])
+        return max(abs(t["spine"]), abs(t["chest"]))
+    lo, hi = 0.15, 0.85
+    for _ in range(24):
+        a, b = lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618
+        if larger(a) <= larger(b):
+            hi = b
+        else:
+            lo = a
+    best = min(((lo + hi) / 2, spine_share), key=larger)
+    return _grid_pose(sk, center, name, yaw, pitch, best, hip_yaw, pivot)
 
 
-def _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw):
+def _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw, pivot=0.0):
     turn = rot((0, yaw, 0)) @ rot((-pitch, 0, 0))
     target = turn @ center.chest
     h = HIP_DOWN * max(0.0, -pitch) / 45.0 - HIP_UP * max(0.0, pitch) / 45.0
@@ -470,10 +503,16 @@ def _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw):
     out["pelvis"] = out["root"].T @ pel_w
     if low > 0:
         off["pelvis"] = np.asarray(off.get("pelvis", np.zeros(3)), float) + np.array([0.0, -KNEE_DROP, -SIT_BACK]) * low
+    # Past the hips' cap the feet pivot on their balls by `pivot` (the start
+    # of a turn in place): each ankle turns about its ball, the ball stays.
+    r_pivot = rot((0.0, pivot, 0.0))
     for s in "lr":
         knee = point(sk, w0, f"shin_{s}", sk.head(f"shin_{s}"))
         ankle = point(sk, w0, f"foot_{s}", sk.head(f"foot_{s}"))
-        solve_leg(sk, out, off, s, ankle, w0[f"foot_{s}"][0], knee + (w0["pelvis"][0] @ np.array([0.0, 0.0, 0.2])))
+        ball = point(sk, w0, f"toes_{s}", sk.head(f"toes_{s}"))
+        ankle = ball + r_pivot @ (ankle - ball)
+        knee = ball + r_pivot @ (knee - ball)
+        solve_leg(sk, out, off, s, ankle, r_pivot @ w0[f"foot_{s}"][0], knee + (w0["pelvis"][0] @ np.array([0.0, 0.0, 0.2])))
     keys = {b: loc[b].T @ out[b] for b in ("root", "pelvis", "thigh_l", "thigh_r", "shin_l", "shin_r", "foot_l", "foot_r")}
     w = sk.pose({b: matrix_euler(m) for b, m in out.items()}, off)
     # The spine: its model turn moves `spine_share` of the way from the stance's to the chest's target turn (less the hips').
@@ -1036,9 +1075,12 @@ def main():
         gate(err < 1.0 and dist < 0.01, f"{name}: bore {err:.2f} deg off the aim, eye {dist * 100:.2f} cm from the sight line")
         fold = posture(sk, wp)["fold"]
         gate(fold <= FOLD_MAX, f"{name}: chest {fold:.1f} deg forward of the pelvis (at most {FOLD_MAX:.0f})")
-        feet = max(np.linalg.norm(point(sk, wp, f"foot_{s}", sk.head(f"foot_{s}")) - point(sk, aim.world(), f"foot_{s}", sk.head(f"foot_{s}"))) for s in "lr")
-        hips = yaw_of(wp["pelvis"][0]) - yaw_of(aim.world()["pelvis"][0])
-        gate(feet < 0.005 and abs(hips) <= HIP_MAX + 0.05, f"{name}: hips turn {hips:+.1f} deg over the planted feet (at most {HIP_MAX:.0f}; ankles move {feet * 100:.2f} cm)")
+        # The balls stay planted; the feet may pivot on them (FOOT_PIVOT_MAX); the hips turn over the feet's heading.
+        feet = max(np.linalg.norm(point(sk, wp, f"toes_{s}", sk.head(f"toes_{s}")) - point(sk, aim.world(), f"toes_{s}", sk.head(f"toes_{s}"))) for s in "lr")
+        pivot = np.mean([yaw_of(wp[f"foot_{s}"][0]) - yaw_of(aim.world()[f"foot_{s}"][0]) for s in "lr"])
+        hips = yaw_of(wp["pelvis"][0]) - yaw_of(aim.world()["pelvis"][0]) - pivot
+        gate(feet < 0.005 and abs(hips) <= HIP_MAX + 0.05 and abs(pivot) <= FOOT_PIVOT_MAX + 0.05,
+             f"{name}: hips turn {hips:+.1f} deg over the feet (at most {HIP_MAX:.0f}), the feet pivot {pivot:+.1f} on their balls (at most {FOOT_PIVOT_MAX:.0f}; balls move {feet * 100:.2f} cm)")
         twist_gate(name, wp)
         grid[name] = clip
         if name in ("aim_ul", "aim_dr", "aim_d"):
@@ -1046,7 +1088,7 @@ def main():
 
     # Fire, reload, re-grip.
     fire = fire_clip(sk, aim)
-    reload, pouch, reload_miss = reload_clip(sk, aim, rifle, step=1 / 240, pole_r=aim_clear[0], pole_l=(0.4, -1.0, 0.6))
+    reload, pouch, reload_miss = reload_clip(sk, aim, rifle, step=1 / 360, pole_r=aim_clear[0], pole_l=(0.4, -1.0, 0.6))
     PREVIEW["reload_rifle"] = PREVIEW.pop("reload")
     gate(pouch <= 0.01, f"reload: left wrist {pouch * 100:.2f} cm from the magazine pouch")
     gate(reload_miss < 0.01, f"reload: hands on their targets within {reload_miss * 100:.2f} cm")
