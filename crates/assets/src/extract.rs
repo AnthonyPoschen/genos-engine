@@ -56,6 +56,14 @@ pub enum Facts {
     Mesh(MeshFacts),
     Skeleton(Skeleton),
     ClipSet(ClipSet),
+    Weapon(WeaponFacts),
+}
+
+/// A weapon document's mesh and the bones its rig adds to that mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeaponFacts {
+    pub mesh: AssetRef,
+    pub bones: Vec<String>,
 }
 
 /// What one asset holds.
@@ -132,7 +140,15 @@ fn weapon(doc: &Value, out: &mut Extracted) -> Result<(), String> {
     }
     let mesh = doc.get("mesh").ok_or("a weapon document names its mesh")?;
     let target = AssetRef::from_json(mesh).map_err(|e| format!("mesh: {e}"))?;
-    out.edges.push(Edge::new("mesh", target).expecting(&[Kind::Mesh]));
+    out.edges.push(Edge::new("mesh", target.clone()).expecting(&[Kind::Mesh]));
+    let bones = doc
+        .get("roles")
+        .and_then(Value::as_array)
+        .map_or(&[][..], |l| l)
+        .iter()
+        .filter_map(|r| r.get("bone").or_else(|| r.get("role")).and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    out.facts = Facts::Weapon(WeaponFacts { mesh: target, bones });
     Ok(())
 }
 
