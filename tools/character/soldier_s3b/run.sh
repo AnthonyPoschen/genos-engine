@@ -49,6 +49,11 @@ python3 -I $T/bind.py prep "$OUT/dressed.json" "$OUT/fit/bound.json" assets/rigs
 $MESH_DO "$OUT/dressed.json" "$OUT/bind_steps.json" > "$OUT/bind_reply.json"
 python3 -I $T/bind.py rules "$OUT/dressed.json" $BEND $RULE
 python3 -I $T/bind.py report "$OUT/dressed.json" || true
+# Close the cuffs, collar, hems, boot and glove tops on the layer under them,
+# rebuild the cover hides around the openings, and check the sight lines.
+python3 -I $T/openings.py close "$OUT/dressed.json"
+python3 -I $T/openings.py cover "$OUT/dressed.json"
+python3 -I $T/openings.py check "$OUT/dressed.json" || true
 $MESH_DO "$OUT/dressed.json" "{\"command\":\"save\",\"path\":\"$OUT/dressed.gmesh\"}" --no-save > /dev/null
 if [ "$SHAPES" = 1 ]; then
 	# One bone corrective per fault, sculpted by hand from the posed checks.

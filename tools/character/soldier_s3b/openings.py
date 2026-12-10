@@ -12,7 +12,9 @@ close  tapers the last loops of each opening in OPENINGS onto the layer under
        it (GAP_IN to the lining, GAP_IN + THICK to the shell, blended over
        BLEND along the limb), blends those vertices' weights toward the layer
        under them, and adds an inner hem band (a lip THICK inside the edge and
-       a lining BAND long, faced inward). It edits DOC.json.
+       a lining up to BAND long, faced inward; part hem_<opening>). An opening
+       in BAND_ONLY gets only the band. A closed opening is not tapered again
+       (its band takes its edge's weights again). It edits DOC.json.
 cover  rebuilds the cover regions (bind.py COVER, one garment and one slot
        each), keeps skin and cloth drawn inside each limb opening for DEPTH x
        its diameter along the limb, then un-hides every hidden face a sight
@@ -31,7 +33,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bind import COVER, OLD_COVER, S2_SLOT, cover_regions, elbow_crease, parts_of  # noqa: E402
+from bind import COVER, OLD_COVER, S2_SLOT, cover_regions, elbow_crease, parts_of, swap, twins  # noqa: E402
 
 # name -> (garment, rest centre of its edge loop, layers under it, close it).
 # Inner layers close first: the cuff closes on the closed glove top, the boot
@@ -49,10 +51,10 @@ OPENINGS = {
     "coat_hem": ("coat", (0.0, 0.985, 0.02), ["trousers", "body"], False),
     "waist": ("trousers", (0.0, 1.1, 0.036), ["body"], False),
 }
-GAP_IN = 0.0025  # lining to the layer under it (OCP cuff tab tightened: 2-3 mm)
-THICK = 0.0025  # shell to lining
+GAP_IN = 0.003  # lining to the layer under it (OCP cuff tab tightened: 2-3 mm)
+THICK = 0.003  # shell to lining
 BLEND = 0.06  # the taper fades out this far up the limb
-BLEND_OF = {"collar": 0.03}  # the collar closes on the neck; the shoulders keep their ease
+BAND_ONLY = {"collar"}  # the stand collar keeps its shape (a taper onto the neck, which is not round and widens into the shoulders, put skin through it); it gets the hem band only
 BAND = 0.02  # inner hem band length
 DEPTH = 1.5  # skin kept drawn inside a limb opening, in opening diameters
 LIMB = 0.16  # an opening narrower than this is a limb opening
@@ -60,6 +62,7 @@ VIEW_DIST = (0.08, 0.2, 0.4)
 VIEW_TILT = (0.0, 25.0, 50.0, 70.0)
 VIEW_TURN = 12
 LOCAL = 0.45  # faces within this of an opening's centre block or show
+SEAM_REACH = 0.15  # a region takes the ring of a neighbour region its own garment is over within this
 PAIRS = [("top", "bottom"), ("top", "gloves"), ("bottom", "boots"), ("top", "armour")]
 
 
@@ -224,6 +227,7 @@ def close(args):
         for k in range(len(c)):
             face_of_edge[(c[k], c[(k + 1) % len(c)])] = f
     report = []
+    touched = set()  # vertices whose weights close set
     for name, (garment, centre, inner, closes) in OPENINGS.items():
         if not closes:
             continue
@@ -234,7 +238,8 @@ def close(args):
         near = {f for f in inner_f if np.linalg.norm(doc.pos[doc.faces[f][0]] - c) < 0.3}
         # The taper: garment vertices within BLEND of the edge, along the axis.
         # Only this limb's tube: within 1.2 radii (plus 2 cm) of the axis.
-        blend = BLEND_OF.get(name, BLEND)
+        blend = BLEND
+        gap_in = GAP_IN
         ids = [v for v in u if -0.04 <= (doc.pos[v] - c) @ axis <= blend and np.linalg.norm((doc.pos[v] - c) - ((doc.pos[v] - c) @ axis) * axis) < 0.6 * dia0 + 0.02]
         radial = []
         for v in ids:
@@ -251,7 +256,7 @@ def close(args):
         w_all = 1 - x_all * x_all * (3 - 2 * x_all)
         # The full shrink where a ray meets the layer under; a vertex whose ray
         # misses takes its nearest neighbours' (a vertex left out stood out as a tab).
-        full = np.where(np.isfinite(gap), np.maximum(0.0, gap - GAP_IN - THICK), np.nan)
+        full = np.where(np.isfinite(gap), np.maximum(0.0, gap - gap_in - THICK), np.nan)
         hit = np.isfinite(full)
         if hit.any() and not hit.all():
             pts = np.array([doc.pos[v] for v in ids])
@@ -269,16 +274,22 @@ def close(args):
             _, nn = cKDTree(np.array([doc.pos[ids[k]] for k in edge_at])).query(np.array([doc.pos[ids[k]] for k in np.nonzero(beyond)[0]]))
             full[beyond] = full[edge_at[np.atleast_1d(nn)]]
             gap = np.where(beyond, np.inf, gap)
+        if name in BAND_ONLY:
+            w_all = np.zeros_like(w_all)
         for v, r, g, w, sh in zip(ids, radial, gap, w_all, full):
             if w <= 0:
                 continue
             if np.isfinite(g):
-                sh = min(sh, max(0.0, g - GAP_IN - THICK))
+                sh = min(sh, max(0.0, g - gap_in - THICK))
             shrink = sh * w
             if shrink > 1e-5 and not band:
                 doc.pos[v] = doc.pos[v] - r * shrink
                 moved += 1
             # The cuff rides the layer under it: weights blend toward that layer's.
+            # A glove keeps its own (bind.py gives each finger's cloth its finger;
+            # the nearest skin at the wrist can be the thumb).
+            if garment == "gloves":
+                continue
             near_w = weights[inner_v[tree.query(doc.pos[v])[1]]]
             mix = {b: (1 - w) * x_ + 0 for b, x_ in weights[v].items()}
             for b, x_ in near_w.items():
@@ -286,6 +297,7 @@ def close(args):
             top = sorted(mix.items(), key=lambda kv: -kv[1])[:4]
             tot = sum(x_ for _, x_ in top)
             weights[v] = {b: x_ / tot for b, x_ in top}
+            touched.add(v)
         if band:
             # Closed before (a bind again): each band vertex takes the weights of the nearest edge vertex.
             edge_ids = list(loop)
@@ -303,18 +315,31 @@ def close(args):
             r = r - (r @ axis) * axis
             r /= np.linalg.norm(r) + 1e-12
             pts.append((doc.pos[a] - r * THICK + axis * 0.001, doc.pos[a] - r * THICK + axis * BAND, r))
-        # Keep the lining off the layer under it.
-        ends = np.array([p[1] for p in pts])
-        rs = np.array([p[2] for p in pts])
-        g_end = first_along(doc, ends, -rs, near, dia0)
+        # Keep the lining GAP_IN off the layer under it: where that layer
+        # widens inside the opening (the neck into the shoulders), the band
+        # is shortened until it fits inside the edge.
+        near_tri, _ = triangles(doc, near)
         for k, a in enumerate(loop):
             lp, ep, r = pts[k]
-            if np.isfinite(g_end[k]) and g_end[k] < GAP_IN:
-                ep = ep + r * (GAP_IN - g_end[k])
+            edge_r = (doc.pos[a] - c) - ((doc.pos[a] - c) @ axis) * axis
+            room = np.linalg.norm(edge_r) - THICK
+            fitted = []
+            for want in (0.001, BAND):
+                s = want
+                while True:
+                    o = c + axis * ((doc.pos[a] - c) @ axis + s)
+                    rr, tt, _ = ray_hits(o[None], r[None], near_tri) if len(near_tri) else (np.array([]), np.array([]), None)
+                    inner_r = tt[tt < room + 0.01].max() if np.any(tt < room + 0.01) else 0.0
+                    if inner_r + gap_in <= room or s <= 0.0015:
+                        fitted.append(o + r * max(room, inner_r + gap_in) if s <= 0.0015 else o + r * room)
+                        break
+                    s *= 0.6
+            lp, ep = fitted
             for store, p in ((lip, lp), (end, ep)):
                 store[a] = new_v
                 doc.pos[new_v] = p
                 weights[new_v] = dict(weights[a])
+                touched.add(new_v)
                 new_v += 1
         src = {lip[a]: a for a in loop} | {end[a]: a for a in loop}
         for k in range(n):
@@ -344,6 +369,18 @@ def close(args):
         loop_p = np.array([doc.pos[v] for v in loop])
         dia1 = 2 * np.linalg.norm(loop_p - loop_p.mean(0), axis=1).mean()
         report.append(f"{name}: {moved} vertices tapered, edge diameter {dia0 * 1000:.0f} -> {dia1 * 1000:.0f} mm, band {2 * n} vertices")
+    # The x-mirror (bind.py rules): the nearest-layer blend picked each side's
+    # neighbour on its own, so the right twin takes the left's weights, sides swapped.
+    m["vertices"] = [[v, *map(float, p)] for v, p in sorted(doc.pos.items())]
+    for p in m["parts"]:
+        if p["name"].startswith("hem_"):
+            doc.parts[p["name"]] = set(p["vertices"])
+    garments = sorted({o[0] for o in OPENINGS.values()})
+    kit = sorted(set().union(*(set(doc.parts[g]) | {v for p in m["parts"] if p.get("parent") == g for v in p["vertices"]} for g in garments)))
+    pairs, _ = twins(m, doc.pos, kit)
+    for v, t in pairs:
+        if t != v and (v in touched or t in touched):
+            weights[t] = {swap(b): x_ for b, x_ in weights[v].items()}
     m["weights"] = [[v, sorted(w.items(), key=lambda kv: -kv[1])] for v, w in sorted(weights.items())]
     m["next_vertex"], m["next_face"] = new_v, new_f
     doc.save()
@@ -429,8 +466,9 @@ def seen_hidden(doc, hits, off):
     return out
 
 
-def regions_of_option(doc):
-    return {r: s["name"] for s in doc.m["slots"] for r in (doc.slot_option(s).get("hides") or [])}
+def outfit_slots(doc):
+    """The slots a person can turn off: every slot but the one that wears the body."""
+    return [s["name"] for s in doc.m["slots"] if "body" not in (doc.slot_option(s).get("parts") or [])]
 
 
 def cover(args):
@@ -450,6 +488,35 @@ def cover(args):
             regions[r] = set(doc.parts[r])
     region_slot = {n: COVER[n][2][0] for n in regions if n in COVER} | {r: s for r, s in S2_SLOT.items() if r in regions}
     garment_slot = {p: s["name"] for s in m["slots"] for p in (doc.slot_option(s).get("parts") or [])}
+    # 1b. Seams: a face with corners in two regions of the same host is hidden
+    # by neither (the waist between the coat's and the trousers' cover showed
+    # skin through the armour). A region takes the ring of the other region
+    # beside it when its own garment is over that ring within SEAM_REACH.
+    normal = {}
+    for c in doc.faces.values():
+        p = [doc.pos[v] for v in c]
+        n = sum(np.cross(p[k] - p[0], p[k + 1] - p[0]) for k in range(1, len(c) - 1))
+        for v in c:
+            normal[v] = normal.get(v, 0) + n
+    seams = 0
+    body_ids = doc.under("body")
+    for a in [n for n in regions if n in COVER]:
+        garment = COVER[a][1][0]
+        ring = set()
+        for b in regions:
+            same_host = b in COVER and COVER[b][0] == COVER[a][0]
+            both_skin = (regions[a] | regions[b]) <= body_ids
+            if b == a or not (same_host or both_skin):
+                continue
+            ring |= {v for v in regions[b] - regions[a] if any(w in regions[a] for w in nb.get(v, ()))}
+        ring = sorted(ring)
+        if not ring:
+            continue
+        dirs = np.array([normal[v] / (np.linalg.norm(normal[v]) + 1e-30) for v in ring])
+        reach = first_along(doc, [doc.pos[v] for v in ring], dirs, doc.part_faces(garment), SEAM_REACH)
+        add = {v for v, t in zip(ring, reach) if np.isfinite(t)}
+        regions[a] |= add
+        seams += len(add)
     # 2. Depth: inside a limb opening, the slot's regions stay drawn for DEPTH x its diameter.
     kept = {}
     for name, (garment, centre, _, _) in OPENINGS.items():
@@ -475,15 +542,22 @@ def cover(args):
     # 3. Sight lines: un-hide every hidden face a line meets first.
     write_regions(doc, regions)
     hits = opening_hits(doc, nb)
-    slots = [s["name"] for s in m["slots"]]
+    slots = outfit_slots(doc)
     shown = 0
-    for rounds in range(4):
+    body = doc.under("body")
+    skin = {n for n, ids in regions.items() if ids <= body or n in S2_SLOT}
+    for rounds in range(4 if args.sight != "none" else 0):
         changed = 0
         for off in [()] + [(s,) for s in slots] + PAIRS:
+            # Only the regions this outfit hides: a slot that is off hides nothing,
+            # so its regions keep their faces for the outfits that wear it.
+            worn = {r for s in m["slots"] if s["name"] not in off for r in (doc.slot_option(s).get("hides") or [])}
             for name, (bad, _) in seen_hidden(doc, hits, set(off)).items():
                 for f in bad:
                     corners = set(doc.faces[f])
                     for rname, ids in regions.items():
+                        if rname not in worn or (args.sight == "skin" and rname not in skin):
+                            continue
                         if corners <= ids:
                             ids -= corners
                             changed += 1
@@ -494,7 +568,7 @@ def cover(args):
             break
     doc.save()
     print("depth kept (opening: diameter mm, vertices): " + ", ".join(f"{k} {v[0]} {v[1]}" for k, v in kept.items()))
-    print(f"sight lines un-hid {shown} region faces")
+    print(f"seams: {seams} vertices joined a neighbour region; sight lines un-hid {shown} region faces")
     print("regions: " + ", ".join(f"{n} {len(v)}" for n, v in sorted(regions.items())))
 
 
@@ -528,7 +602,7 @@ def check(args):
     doc = Doc(args.doc)
     nb = doc.neighbours()
     hits = opening_hits(doc, nb)
-    slots = [s["name"] for s in doc.m["slots"]]
+    slots = outfit_slots(doc)
     configs = [()] + [(s,) for s in slots] + PAIRS
     total, rows = 0, {}
     for off in configs:
@@ -556,6 +630,7 @@ def main():
     a = sub.add_parser("cover")
     a.add_argument("doc")
     a.add_argument("--skeleton", default="assets/rigs/humanoid.skeleton")
+    a.add_argument("--sight", choices=["all", "skin", "none"], default="all", help="which regions the sight lines un-hide (default all)")
     a = sub.add_parser("check")
     a.add_argument("doc")
     a.add_argument("--out")
