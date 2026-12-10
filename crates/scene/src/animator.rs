@@ -76,6 +76,11 @@ pub struct LayerDef {
     pub anchor_yield: Vec<String>,
     /// Start the layer's graph over each time its weight leaves zero.
     pub restart: bool,
+    /// An action layer: the host plays one of its states once
+    /// ([`Animator::play`]). Its weight rises over `blend_in` from the play,
+    /// falls over `blend_out` before the state's clip ends, and is 0 between
+    /// plays; `weight` scales it.
+    pub one_shot: bool,
     pub graph: AnimGraph,
     /// An aim offset in place of the graph.
     pub aim: Option<AimDef>,
@@ -351,6 +356,7 @@ impl AnimatorDef {
                 anchor: l.get("anchor").and_then(Value::as_str).map(str::to_owned),
                 anchor_yield: l.get("anchor_yield").and_then(Value::as_array).map_or(&[][..], |a| a).iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| format!("layer {name}: anchor_yield is a list of stance names"))).collect::<Result<Vec<_>, _>>()?,
                 restart: l.get("restart").and_then(Value::as_bool).unwrap_or(false),
+                one_shot: l.get("one_shot").and_then(Value::as_bool).unwrap_or(false),
                 graph,
                 aim,
                 name,
@@ -389,6 +395,25 @@ impl AnimatorDef {
     }
 }
 
+/// Step a one-shot layer's play on `tick`: start the state the host asked
+/// for, keep the clip's time, end the play at the clip's end. True while
+/// the layer should hold its weight (until `blend_out` before the end).
+fn one_shot(def: &LayerDef, run: &mut LayerRun, source: &PoseSource<'_>, tick: u32) -> bool {
+    if let Some(state) = run.queued.take() {
+        run.character.restart(tick);
+        run.character.state = state;
+        run.playing = Some((state, tick));
+    }
+    let Some((state, start)) = run.playing else { return false };
+    let duration = def.graph.states.get(usize::from(state)).and_then(crate::animation::AnimState::clip).and_then(|c| source.clips.get(usize::from(c))).map_or(0.0, |c| c.duration);
+    run.play_time = crate::animation::pose_time(tick.saturating_sub(start));
+    if run.play_time >= duration {
+        run.playing = None;
+        return false;
+    }
+    run.play_time + def.blend_out < duration
+}
+
 #[derive(Clone, Debug)]
 struct LayerRun {
     character: AnimCharacter,
@@ -400,6 +425,11 @@ struct LayerRun {
     pose: Vec<JointTransform>,
     /// Five sampled poses for an aim offset: the reference and four corners.
     scratch: Vec<Vec<[f32; 10]>>,
+    /// A one-shot layer: the state the host asked for, played from the next
+    /// tick; the state playing, its start tick, and its time on the last tick.
+    queued: Option<u16>,
+    playing: Option<(u16, u32)>,
+    play_time: f32,
 }
 
 /// One character's base graph and layers. [`Animator::bind`] allocates;
@@ -490,7 +520,7 @@ impl Animator {
             };
             let scratch = if layer.aim.is_some() { vec![vec![[0.0; 10]; joints.len()]; 5] } else { Vec::new() };
             let anchor = layer.anchor.as_ref().map(|a| joints.iter().position(|j| j == a).ok_or_else(|| format!("layer {}: the skeleton has no bone {a}", layer.name))).transpose()?;
-            layers.push(LayerRun { character: make(def.params.len()), weight: 0.0, fade: Fade::new(0.0), anchor, mask, pose: vec![JointTransform::IDENTITY; joints.len()], scratch });
+            layers.push(LayerRun { character: make(def.params.len()), weight: 0.0, fade: Fade::new(0.0), anchor, mask, pose: vec![JointTransform::IDENTITY; joints.len()], scratch, queued: None, playing: None, play_time: 0.0 });
         }
         let look = def.look.as_ref().map_or_else(|| Ok(Vec::new()), |l| l.bones.iter().map(|(b, _, _)| joints.iter().position(|j| j == b).ok_or_else(|| format!("look: the skeleton has no bone {b}"))).collect::<Result<Vec<usize>, String>>())?;
         // The base sample set and each stance's; none without directional locomotion.
@@ -626,11 +656,15 @@ impl Animator {
         self.turn_in_place(source, step);
         for (index, run) in self.layers.iter_mut().enumerate() {
             let def = &self.def.layers[index];
-            let target = match &def.weight {
+            let mut target = match &def.weight {
                 Weight::Fixed(w) => *w,
                 Weight::Param(i) => self.params.get(*i).copied().unwrap_or(0.0).clamp(0.0, 1.0),
             };
-            if run.weight <= 0.0 && target > 0.0 && def.restart {
+            if def.one_shot {
+                if !one_shot(def, run, source, frame.tick) {
+                    target = 0.0;
+                }
+            } else if run.weight <= 0.0 && target > 0.0 && def.restart {
                 run.character.restart(frame.tick);
             }
             run.weight = run.fade.step(target, def.blend_in, def.blend_out, step, def.ease);
@@ -733,6 +767,40 @@ impl Animator {
             let next = JointTransform::from_parts([v[0], v[1], v[2]], [v[3], v[4], v[5], v[6]], [v[7], v[8], v[9]]);
             *slot = JointTransform { translation: slot.translation + (next.translation - slot.translation) * w, rotation: slot.rotation.slerp(next.rotation, w), scale: slot.scale + (next.scale - slot.scale) * w };
         }
+    }
+
+    /// Play state `state` of the one-shot layer `layer` once, from the next
+    /// tick: the layer blends in, plays the state's clip from its start, and
+    /// blends out before the clip ends. A play while another plays starts the
+    /// new one at once.
+    ///
+    /// # Errors
+    /// No one-shot layer has that name, or it has no such state.
+    pub fn play(&mut self, layer: &str, state: &str) -> Result<(), String> {
+        let index = self.def.layers.iter().position(|l| l.name == layer && l.one_shot).ok_or_else(|| format!("no one-shot layer {layer}"))?;
+        let states = &self.def.layers[index].graph.states;
+        let at = states.iter().position(|s| s.name == state).and_then(|i| u16::try_from(i).ok()).ok_or_else(|| format!("layer {layer} has no state {state}; it has {}", states.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")))?;
+        if let Some(run) = self.layers.get_mut(index) {
+            run.queued = Some(at);
+        }
+        Ok(())
+    }
+
+    /// The state the one-shot layer `layer` plays, its clip and its time
+    /// (seconds since it started, on the last tick); `None` between plays.
+    #[must_use]
+    pub fn playing(&self, layer: &str) -> Option<(String, u16, f32)> {
+        let index = self.def.layers.iter().position(|l| l.name == layer)?;
+        let run = self.layers.get(index)?;
+        let (state, _) = run.playing?;
+        let s = self.def.layers[index].graph.states.get(usize::from(state))?;
+        Some((s.name.clone(), s.clip()?, run.play_time))
+    }
+
+    /// A play of `layer` is asked for or plays.
+    #[must_use]
+    pub fn busy(&self, layer: &str) -> bool {
+        self.def.layers.iter().position(|l| l.name == layer).and_then(|i| self.layers.get(i)).is_some_and(|r| r.queued.is_some() || r.playing.is_some())
     }
 
     /// The yaw (degrees, + left) the turns in place finished since the last

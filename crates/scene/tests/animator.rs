@@ -438,3 +438,40 @@ fn a_turn_in_place_plays_once_past_the_threshold_and_gives_the_host_its_yaw() {
     }
     assert!(animator.turning().is_none() && animator.take_turn() == 0.0, "moving stops a turn, and it gives no yaw");
 }
+
+const ACTION_DOC: &str = r#"{"format":"genos-anim","version":1,
+  "params":[{"name":"speed","default":1}],
+  "base":{"states":[{"name":"walk","clip":"walk"}]},
+  "layers":[{"name":"action","mask":"upper_body","mode":"override","weight":1,"one_shot":true,"blend_in":0.25,"blend_out":0.25,"ease":"smooth",
+             "graph":{"states":[{"name":"rack","clip":"fire"}]}}]}"#;
+
+#[test]
+fn a_one_shot_layer_plays_its_state_once_when_asked_and_blends_out_before_the_clip_ends() {
+    let clips = ["walk", "fire"].map(str::to_owned);
+    let def = AnimatorDef::parse(ACTION_DOC, &clips).expect("parse");
+    let mut a = Animator::bind(def, &names(), &groups(), AnimationSettings::preset(AnimQuality::High)).expect("bind");
+    let source = Source::new();
+    let weight = |a: &Animator| a.layer_weights()[0].1;
+    for tick in 0..30 {
+        let _ = a.tick(&source.get(), frame(tick));
+    }
+    assert!(weight(&a) <= 0.0 && a.playing("action").is_none(), "nothing plays until asked");
+    assert!(a.play("action", "nope").is_err() && a.play("walk", "rack").is_err());
+    a.play("action", "rack").expect("play");
+    assert!(a.busy("action"));
+    let _ = a.tick(&source.get(), frame(30));
+    let (state, _, time) = a.playing("action").expect("playing");
+    assert_eq!((state.as_str(), time), ("rack", 0.0), "the clip starts on the tick of the call's next tick");
+    let mut peak = 0.0_f32;
+    let mut ended = None;
+    for tick in 31..120 {
+        let _ = a.tick(&source.get(), frame(tick));
+        peak = peak.max(weight(&a));
+        if ended.is_none() && a.playing("action").is_none() {
+            ended = Some(tick);
+        }
+    }
+    assert!((peak - 1.0).abs() < 1e-6, "full weight in the middle");
+    assert_eq!(ended, Some(90), "it ends when the one-second clip does");
+    assert!(weight(&a) <= 0.0 && !a.busy("action"), "and stays off");
+}
