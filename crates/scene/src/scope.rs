@@ -7,14 +7,14 @@
 
 use crate::EngineSettings;
 
-/// How much of the lens the display pass draws.
+/// How the lens reconstructs the magnified image (ADR 0052).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScopeQuality {
-    /// One nearest sample per lens pixel: no distortion, no colour fringe, no
-    /// blur outside the eyepiece. The GTX 1060 tier.
+    /// A bicubic (Catmull-Rom) sample of the 1x frame per lens pixel, and no
+    /// colour fringe. No history. The GTX 1060 tier.
     Low,
-    /// Bilinear samples with the optic's edge distortion, a colour fringe and
-    /// a blurred periphery.
+    /// The bicubic sample, a colour fringe, and (with `temporal`) a lens
+    /// history that adds jittered frames while the view is steady.
     High,
 }
 
@@ -42,10 +42,17 @@ impl ScopeQuality {
 
 /// The lens effects a person or a game can turn.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "each switch is its own settings key and debug-menu knob")]
 pub struct ScopeSettings {
-    /// Off: a magnified optic does not zoom and no lens is drawn.
+    /// Off: no lens is drawn; the optic is its mesh.
     pub enabled: bool,
     pub quality: ScopeQuality,
+    /// At high quality: jitter the frame by a sub-pixel step and add the
+    /// frames into a lens history while the view is steady.
+    pub temporal: bool,
+    /// The reticle's parallax against a target away from the optic's
+    /// parallax-free distance, from the eye's offset and the depth.
+    pub parallax: bool,
     /// Scale of the optic's own edge distortion, 0 to 2.
     pub distortion: f32,
     /// Scale of the colour fringe at the lens edge, 0 to 2.
@@ -56,8 +63,12 @@ pub struct ScopeSettings {
     /// The illuminated reticle's brightness, 0 (etched black only) to 1.
     pub reticle_brightness: f32,
     /// How much the world outside the eyepiece is dimmed (and, at high
-    /// quality, blurred), 0 to 1.
+    /// quality, blurred), 0 to 1. The world there is 1x; 0 shows it as it is.
     pub periphery: f32,
+    /// Dirt on the glass: a faint haze in patches, 0 to 1.
+    pub dirt: f32,
+    /// The coating's coloured reflection at the glass edge, 0 to 1.
+    pub coating: f32,
 }
 
 impl Default for ScopeSettings {
@@ -65,16 +76,21 @@ impl Default for ScopeSettings {
         Self {
             enabled: true,
             quality: ScopeQuality::High,
+            temporal: true,
+            parallax: true,
             distortion: 1.0,
             fringe: 1.0,
             exit_pupil: true,
             reticle_brightness: 0.7,
-            periphery: 0.6,
+            periphery: 0.0,
+            dirt: 0.3,
+            coating: 0.5,
         }
     }
 }
 
-const KEYS: [&str; 7] = ["enabled", "quality", "distortion", "fringe", "exit_pupil", "reticle_brightness", "periphery"];
+const KEYS: [&str; 11] =
+    ["enabled", "quality", "temporal", "parallax", "distortion", "fringe", "exit_pupil", "reticle_brightness", "periphery", "dirt", "coating"];
 
 fn on_off(value: bool) -> &'static str {
     if value {
@@ -111,14 +127,18 @@ impl ScopeSettings {
     #[must_use]
     pub fn to_text(&self) -> String {
         format!(
-            "enabled={}\nquality={}\ndistortion={:?}\nfringe={:?}\nexit_pupil={}\nreticle_brightness={:?}\nperiphery={:?}\n",
+            "enabled={}\nquality={}\ntemporal={}\nparallax={}\ndistortion={:?}\nfringe={:?}\nexit_pupil={}\nreticle_brightness={:?}\nperiphery={:?}\ndirt={:?}\ncoating={:?}\n",
             on_off(self.enabled),
             self.quality.name(),
+            on_off(self.temporal),
+            on_off(self.parallax),
             self.distortion,
             self.fringe,
             on_off(self.exit_pupil),
             self.reticle_brightness,
-            self.periphery
+            self.periphery,
+            self.dirt,
+            self.coating
         )
     }
 
@@ -143,11 +163,15 @@ impl ScopeSettings {
         match key {
             "enabled" => self.enabled = switch(key, value)?,
             "quality" => self.quality = ScopeQuality::parse(value)?,
+            "temporal" => self.temporal = switch(key, value)?,
+            "parallax" => self.parallax = switch(key, value)?,
             "distortion" => self.distortion = ranged(key, value, 2.0)?,
             "fringe" => self.fringe = ranged(key, value, 2.0)?,
             "exit_pupil" => self.exit_pupil = switch(key, value)?,
             "reticle_brightness" => self.reticle_brightness = ranged(key, value, 1.0)?,
             "periphery" => self.periphery = ranged(key, value, 1.0)?,
+            "dirt" => self.dirt = ranged(key, value, 1.0)?,
+            "coating" => self.coating = ranged(key, value, 1.0)?,
             _ => return Err(format!("no scope setting {key}; keys are {}", KEYS.join(", "))),
         }
         Ok(())
@@ -179,6 +203,8 @@ mod tests {
         s.set_key("quality", "low").expect("valid");
         s.set_key("periphery", "0.25").expect("valid");
         s.set_key("exit_pupil", "off").expect("valid");
+        s.set_key("temporal", "off").expect("valid");
+        s.set_key("dirt", "0.5").expect("valid");
         let back = ScopeSettings::parse(&s.to_text()).expect("valid");
         assert_eq!(back, s);
         assert!(s.set_key("distortion", "3").is_err());

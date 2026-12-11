@@ -312,6 +312,8 @@ pub struct Renderer {
     slow_fence: Option<Duration>,
     /// The optic the eye looks through this frame (`scope.rs`); none draws no lens.
     scope: Option<crate::scope::ScopeView>,
+    /// The lens history's jitter and camera (`scope::LensHistory`).
+    lens_history: crate::scope::LensHistory,
     /// Each draw's own demand on its streamed atlas, last frame ([`Self::stream_probe`]).
     stream_parts: Vec<crate::material_stream::PartDemand>,
 }
@@ -347,6 +349,7 @@ impl Renderer {
                 },
                 slow_fence: None,
                 scope: None,
+                lens_history: crate::scope::LensHistory::default(),
                 stream_parts: Vec::new(),
             },
             permit,
@@ -1062,11 +1065,17 @@ impl Renderer {
         // after a power step with no bounce at all, a pop below both levels.
         self.gpu.sync_materials(world)?;
         let aspect = self.width as f32 / self.height.max(1) as f32;
-        let matrix = view_proj(camera, aspect);
+        let mut fresh = false;
+        if self.scope.as_ref().is_some_and(crate::scope::ScopeView::temporal) {
+            fresh = self.gpu.ensure_lens_history()?;
+        }
+        let ready = self.gpu.lens_history_ready();
+        let lens = self.lens_history.advance(self.scope.as_ref().filter(|_| ready), camera, (self.width, self.height), fresh);
+        let matrix = crate::scope::jitter_view_proj(view_proj(camera, aspect), camera, lens.jitter, self.width, self.height);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
         if let Some(view) = &self.scope {
             self.gpu.scope_portal = view.portal_words(camera);
-            self.gpu.scope_lens = view.lens_words(camera.view_tan, aspect);
+            self.gpu.scope_lens = view.lens_words(camera.view_tan, aspect, &lens);
         } else {
             self.gpu.scope_portal = [0; crate::scope::PORTAL_WORDS];
             self.gpu.scope_lens = [0; crate::scope::LENS_WORDS];
@@ -1505,9 +1514,10 @@ impl Renderer {
 
     /// Picture filter for the next draw. The renderer starts at `Off`.
     /// The optic the eye looks through from the next draw (`docs/systems/scopes.md`).
-    /// `None` draws no lens. The caller sets the camera's tangent to
-    /// [`crate::scope::ScopeView::render_tan`] and squeezes the weapon with
-    /// [`crate::scope::viewmodel_pose`]. The lens adds no render target.
+    /// `None` draws no lens. The frame stays at 1x
+    /// ([`crate::scope::ScopeView::render_tan`]); the weapon goes through
+    /// [`crate::scope::viewmodel_pose`] (the near plane). The lens adds no
+    /// render image; at high quality it makes one lens history buffer.
     pub fn set_scope(&mut self, view: Option<crate::scope::ScopeView>) {
         self.scope = view;
     }
@@ -2129,6 +2139,10 @@ struct Gpu {
     scope_portal: [u32; crate::scope::PORTAL_WORDS],
     /// The scope lens's display-pass push words for this frame (`scope_lens.glsl`).
     scope_lens: [u32; crate::scope::LENS_WORDS],
+    /// The lens history (`scope_gpu.rs`): a storage buffer, made on first use.
+    lens_hist: Buffer,
+    /// Only under the `scope_one_view` knockout: a lens image.
+    lens_knock: Image,
     /// That flight stored the scene depth image for a later sample.
     particle_depth_retained: [bool; 2],
     /// This frame's scene pass stores depth instead of discarding it.
@@ -3049,6 +3063,8 @@ impl Gpu {
                 particle_view_proj: [[0.0; 16]; 2],
                 scope_portal: [0; crate::scope::PORTAL_WORDS],
                 scope_lens: [0; crate::scope::LENS_WORDS],
+                lens_hist: Buffer::empty(),
+                lens_knock: Image::empty(),
                 particle_depth_retained: [false, false],
                 store_scene_depth: false,
                 particle_cpu_fence: false,
@@ -10554,6 +10570,7 @@ fn tick_delta(start: u64, end: u64, bits: u32) -> u64 {
 }
 
 include!("aa_gpu.rs");
+include!("scope_gpu.rs");
 include!("lighting_gpu.rs");
 include!("cone_gpu.rs");
 include!("reflections_frame.rs");
