@@ -14,6 +14,7 @@ pub mod knobs;
 pub mod noise_gate;
 pub mod png;
 pub mod reference;
+mod scope_tools;
 pub mod script;
 pub mod tools;
 mod value;

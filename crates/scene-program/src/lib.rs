@@ -392,6 +392,7 @@ mod mesh_snapshot;
 pub mod rig_bridge;
 #[cfg(feature = "mesh")]
 pub mod held;
+mod scope_knobs;
 #[cfg(feature = "mesh")]
 pub mod held_weapon;
 #[cfg(feature = "mesh")]
@@ -2191,7 +2192,7 @@ impl Host for App {
             Show::Stress(stage) => Host::knobs(stage),
             Show::Still(world) => {
                 let mut knobs = lighting_knobs(&world.scene.lighting);
-                knobs.extend(scope_knobs(&world.scene.scope));
+                knobs.extend(scope_knobs::knobs(&world.scene.scope));
                 knobs.extend(fog_knobs(&world.scene.fog));
                 knobs.extend(particle_knobs(&world.scene.particles));
                 #[cfg(feature = "mesh")]
@@ -2479,12 +2480,7 @@ impl Host for App {
 
     fn set_knob(&mut self, name: &str, value: f64) -> Result<(), String> {
         if let Some(key) = name.strip_prefix("scope_") {
-            let text = match key {
-                "enabled" | "exit_pupil" => (if value >= 0.5 { "on" } else { "off" }).to_owned(),
-                "quality" => (if value >= 0.5 { "high" } else { "low" }).to_owned(),
-                _ => format!("{value}"),
-            };
-            return Host::scene(self).scope.set_key(key, &text);
+            return Host::scene(self).scope.set_key(key, &scope_knobs::value_text(key, value));
         }
         #[cfg(feature = "mesh")]
         if name == "mesh_note" {
@@ -5977,16 +5973,3 @@ mod tests {
 #[cfg(test)]
 mod fps_overlay;
 
-/// The weapon optic settings as debug-menu rows (`docs/systems/scopes.md`):
-/// each calls `ScopeSettings::set_key` through `set_knob`.
-fn scope_knobs(s: &genos_scene::ScopeSettings) -> Vec<Knob> {
-    vec![
-        Knob::switch("scope_enabled", "Scope lens", s.enabled),
-        Knob::choice("scope_quality", "Scope quality", usize::from(s.quality == genos_scene::ScopeQuality::High), &["low", "high"]),
-        Knob::number("scope_distortion", "Scope distortion", f64::from(s.distortion), (0.0, 2.0), 0.1, "x"),
-        Knob::number("scope_fringe", "Scope colour fringe", f64::from(s.fringe), (0.0, 2.0), 0.1, "x"),
-        Knob::switch("scope_exit_pupil", "Scope shadow", s.exit_pupil),
-        Knob::number("scope_reticle_brightness", "Reticle brightness", f64::from(s.reticle_brightness), (0.0, 1.0), 0.05, ""),
-        Knob::number("scope_periphery", "Scope periphery", f64::from(s.periphery), (0.0, 1.0), 0.05, ""),
-    ]
-}

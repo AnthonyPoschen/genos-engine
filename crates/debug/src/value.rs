@@ -144,6 +144,24 @@ impl Args<'_> {
     }
 }
 
+/// A JSON value as the text a settings `set_key` reads: text as is, a bool
+/// as on/off, a number in its shortest form.
+pub fn fps_value_text(value: &Value) -> Result<String, String> {
+    if let Some(text) = value.as_str() {
+        return Ok(text.to_string());
+    }
+    if let Some(on) = value.as_bool() {
+        return Ok(if on { "on".into() } else { "off".into() });
+    }
+    if let Some(n) = value.as_f64() {
+        if n.fract() == 0.0 && n.abs() < 1.0e15 {
+            return Ok(format!("{n:.0}"));
+        }
+        return Ok(format!("{n:?}"));
+    }
+    Err("an fps counter value is a string, number, or bool".into())
+}
+
 #[cfg(test)]
 mod only_tests {
     use super::*;
@@ -157,3 +175,4 @@ mod only_tests {
         assert!(matches!(&got, Err(e) if e.contains("roughnes")), "{got:?}");
     }
 }
+

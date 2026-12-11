@@ -79,7 +79,7 @@ use genos_scene::{
 use crate::image::{Flicker, Image, Region};
 use crate::knobs::{CheckpointPose, Host, Knob, LoadPace};
 use crate::reference::{self, RefSetup, Reference};
-use crate::value::{list, num, obj, text, vec3, Args};
+use crate::value::{fps_value_text, list, num, obj, text, vec3, Args};
 
 /// Scene seconds per frame when time runs on a fixed step.
 pub const DEFAULT_STEP: f32 = 1.0 / 60.0;
@@ -1916,11 +1916,7 @@ impl Tools {
             "get_fps_counter" => {
                 reply(fps_counter_value(&ctx.host.scene().fps_counter.effective()))
             }
-            "get_scope_settings" => reply(scope_value(&ctx.host.scene().scope, ctx.renderer.scope())),
-            "set_scope_settings" => {
-                apply_scope_update(&mut ctx.host.scene().scope, args.0)?;
-                reply(scope_value(&ctx.host.scene().scope, ctx.renderer.scope()))
-            }
+            "get_scope_settings" | "set_scope_settings" => reply(crate::scope_tools::run(name, &mut ctx.host.scene().scope, ctx.renderer, args.0)?),
             "get_reflection_settings" => {
                 reply(reflection_value(&ctx.host.scene().reflections.effective()))
             }
@@ -3299,56 +3295,6 @@ fn fog_stats_value(scene: &Scene, renderer: &Renderer) -> Value {
     ])
 }
 
-/// The scope settings and, while the eye looks through an optic, what the
-/// renderer draws: the magnification, the camera's tangent, the reticle's
-/// place and the lens push size (`docs/systems/scopes.md`).
-fn scope_value(settings: &genos_scene::ScopeSettings, view: Option<&genos_render::scope::ScopeView>) -> Value {
-    let view_value = view.map_or(Value::Null, |v| {
-        let r = v.reticle_at();
-        obj(vec![
-            ("kind", text(format!("{:?}", v.optic.kind))),
-            ("magnification", num(f64::from(v.magnification()))),
-            ("base_tan", num(f64::from(v.base_tan))),
-            ("render_tan", num(f64::from(v.render_tan()))),
-            ("lens_eye_m", list(v.pose.lens.iter().map(|c| num(f64::from(*c))).collect())),
-            ("reticle_tan", list(r.iter().map(|c| num(f64::from(*c))).collect())),
-            ("lens_push_bytes", num(f64::from(genos_render::scope::LENS_BYTES + genos_render::scope::PORTAL_BYTES))),
-            ("render_targets", num(0.0)),
-        ])
-    });
-    obj(vec![
-        ("text", text(settings.to_text())),
-        ("enabled", Value::Bool(settings.enabled)),
-        ("quality", text(settings.quality.name())),
-        ("view", view_value),
-    ])
-}
-
-fn apply_scope_update(settings: &mut genos_scene::ScopeSettings, args: &Value) -> Result<(), String> {
-    let Value::Object(pairs) = args else {
-        return Err("scope settings are an object".into());
-    };
-    if let Some(body) = args.get("text").and_then(|v| v.as_str()) {
-        for line in body.split(|c| c == '\n' || c == ';') {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let Some((key, value)) = line.split_once('=') else {
-                return Err(format!("scope line needs key=value, got {line}"));
-            };
-            settings.set_key(key.trim(), value)?;
-        }
-    }
-    for (key, value) in pairs {
-        if key == "text" {
-            continue;
-        }
-        settings.set_key(key, &fps_value_text(value)?)?;
-    }
-    Ok(())
-}
-
 fn fps_counter_value(settings: &FpsCounterSettings) -> Value {
     obj(vec![
         ("text", text(settings.to_text())),
@@ -3445,21 +3391,6 @@ fn apply_fps_update(settings: &mut FpsCounterSettings, args: &Value) -> Result<(
     Ok(())
 }
 
-fn fps_value_text(value: &Value) -> Result<String, String> {
-    if let Some(text) = value.as_str() {
-        return Ok(text.to_string());
-    }
-    if let Some(on) = value.as_bool() {
-        return Ok(if on { "on".into() } else { "off".into() });
-    }
-    if let Some(n) = value.as_f64() {
-        if n.fract() == 0.0 && n.abs() < 1.0e15 {
-            return Ok(format!("{}", n as i64));
-        }
-        return Ok(format!("{n:?}"));
-    }
-    Err("an fps counter value is a string, number, or bool".into())
-}
 
 fn apply_debug_update(settings: &mut DebugSettings, args: &Value) -> Result<(), String> {
     let Value::Object(pairs) = args else {

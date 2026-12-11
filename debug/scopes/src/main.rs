@@ -335,25 +335,22 @@ fn run(args: &Args, broken: Break) -> Result<Report, String> {
     Ok(rep)
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let code = match args() {
         Ok(None) => 0,
-        Ok(Some(a)) => match go(&a) {
-            Ok(code) => code,
-            Err(e) => {
-                eprintln!("genos-scopes: {e}");
-                2
-            }
-        },
+        Ok(Some(a)) => go(&a).unwrap_or_else(|e| {
+            eprintln!("genos-scopes: {e}");
+            2
+        }),
         Err(e) => {
             eprintln!("genos-scopes: {e}");
             2
         }
     };
-    std::process::exit(code);
+    std::process::ExitCode::from(code)
 }
 
-fn go(a: &Args) -> Result<i32, String> {
+fn go(a: &Args) -> Result<u8, String> {
     let mut out = Vec::new();
     let mut code = 0;
     if a.gates {
