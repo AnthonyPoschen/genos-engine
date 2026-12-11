@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "94d274d1be5fecba",
+  "name": "red_dot",
+  "role": "attachment",
+  "description": "Aimpoint CompM2 (M68 CCO) 1x red dot sight on a quick-detach mount.",
+  "tags": ["red_dot", "cco", "m68", "1x", "reflex"],
+  "category": "optic",
+  "family": "optics",
+  "files": [{"path": "assets/meshes/m4/optic_red_dot.json", "key": "434443b46733c327"}, {"path": "assets/meshes/m4/optic_red_dot_albedo.png", "key": "ac9d6d7c5e4d84ee"}, {"path": "assets/meshes/m4/optic_red_dot_normal.png", "key": "35bb0fa2776a4182"}, {"path": "assets/meshes/m4/optic_red_dot_orm.png", "key": "b905fe0b94cda6b3"}, {"path": "assets/meshes/m4/optic_red_dot_tint_mask.png", "key": "0b86314e4a097386"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 4, "height_over_bore_mm": 61}]
+}

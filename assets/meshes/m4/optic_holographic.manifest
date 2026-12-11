@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "f695f93d9f4c597d",
+  "name": "holographic",
+  "role": "attachment",
+  "description": "EOTech-style holographic weapon sight, 1x, with a rail clamp.",
+  "tags": ["holo", "eotech", "1x", "reflex"],
+  "category": "optic",
+  "family": "optics",
+  "files": [{"path": "assets/meshes/m4/optic_holographic.json", "key": "810316ddaec0dae9"}, {"path": "assets/meshes/m4/optic_holographic_albedo.png", "key": "528f27ea69115f42"}, {"path": "assets/meshes/m4/optic_holographic_normal.png", "key": "0141ecf01373da58"}, {"path": "assets/meshes/m4/optic_holographic_orm.png", "key": "714a0f808248ba6c"}, {"path": "assets/meshes/m4/optic_holographic_tint_mask.png", "key": "b885df571ceb7667"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 5}]
+}

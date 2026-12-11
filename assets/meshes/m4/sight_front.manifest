@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "6d5bc9bcc55fffc9",
+  "name": "front_sight",
+  "role": "attachment",
+  "description": "Folding front sight for the front of a top rail; folds under every sight line.",
+  "tags": ["iron", "front_sight", "folding"],
+  "category": "sight",
+  "family": "sights",
+  "files": [{"path": "assets/meshes/m4/sight_front.json", "key": "e5c7897bf0e03a6f"}, {"path": "assets/meshes/m4/sight_front_albedo.png", "key": "8944766eb1e0b06c"}, {"path": "assets/meshes/m4/sight_front_normal.png", "key": "6c60f6079dc09dd3"}, {"path": "assets/meshes/m4/sight_front_orm.png", "key": "6c2e00fe57a3f732"}, {"path": "assets/meshes/m4/sight_front_tint_mask.png", "key": "877fa7196594a24d"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 3}]
+}

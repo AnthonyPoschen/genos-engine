@@ -30,6 +30,7 @@ This repository has one context. There is no `CONTEXT-MAP.md`.
     ├── systems/
     │   ├── README.md
     │   ├── input.md
+    │   ├── asset-organization.md
     │   ├── window.md
     │   ├── scene.md
     │   ├── math.md

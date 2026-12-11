@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "f8840e1020f2b34e",
+  "name": "iron_sights",
+  "role": "attachment",
+  "description": "Rear flip-up back-up iron sight (BUIS), raised, for the flat-top rail.",
+  "tags": ["iron", "buis", "rear_sight"],
+  "category": "sight",
+  "family": "sights",
+  "files": [{"path": "assets/meshes/m4/optic_iron.json", "key": "ffc169416a165fe0"}, {"path": "assets/meshes/m4/optic_iron_albedo.png", "key": "2ef4b1e9c33f9d49"}, {"path": "assets/meshes/m4/optic_iron_normal.png", "key": "fd884176c65be82c"}, {"path": "assets/meshes/m4/optic_iron_orm.png", "key": "80001c4e2ce055a4"}, {"path": "assets/meshes/m4/optic_iron_tint_mask.png", "key": "477b647efa28db0e"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 3, "height_over_bore_mm": 66}]
+}

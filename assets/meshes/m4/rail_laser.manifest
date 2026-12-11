@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "36fac54c471caf12",
+  "name": "laser_box",
+  "role": "attachment",
+  "description": "AN/PEQ-2A style aiming laser box with its rail clamp; needs a whole rail.",
+  "tags": ["peq", "ir", "aiming_laser"],
+  "category": "laser",
+  "family": "lasers",
+  "files": [{"path": "assets/meshes/m4/rail_laser.json", "key": "736fd46a8a3cf75c"}, {"path": "assets/meshes/m4/rail_laser_albedo.png", "key": "c1e7a4c2f04282da"}, {"path": "assets/meshes/m4/rail_laser_normal.png", "key": "04191d32e2a1b2d8"}, {"path": "assets/meshes/m4/rail_laser_orm.png", "key": "4274a0259ce97e3e"}, {"path": "assets/meshes/m4/rail_laser_tint_mask.png", "key": "189521298aa75ad5"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 16}]
+}
