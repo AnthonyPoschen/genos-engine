@@ -1,29 +1,36 @@
-//! `genos-scopes`: the scopes debug binary. Headless: it reads a weapon's
-//! optic data and its mesh documents' sight lines and runs the optics gates
-//! (no GPU). The picture gates are `crates/render/tests/scope_picture.rs`.
-//! See `debug/scopes/README.md` and `docs/systems/scopes.md`.
+//! `genos-scopes`: the scopes debug binary. It reads a weapon's optic data
+//! and its mesh documents' sight lines and runs the optics gates (no GPU).
+//! `--picture` runs the lens probes on a GPU (`picture.rs`). The picture
+//! gates are `crates/render/tests/scope_picture.rs`. See
+//! `debug/scopes/README.md` and `docs/systems/scopes.md` (ADR 0052).
+
+mod picture;
 
 use std::path::{Path, PathBuf};
 
 use genos_json::Value;
-use genos_render::scope::{LensOptic, LensPose, ReticleShape, ScopeKind, ScopeView, LENS_BYTES, PORTAL_BYTES};
+use genos_render::scope::{LensFrame, LensOptic, LensPose, ReticleShape, ScopeKind, ScopeView, LENS_BYTES, PORTAL_BYTES};
 use genos_scene::ScopeSettings;
 use genos_weapons::mechanism::Mechanism;
 use genos_weapons::optic::{Bore, Optic, OpticKind, SightFrame, MOA};
 
-const HELP: &str = "genos-scopes: the scopes debug binary (headless, no GPU)
+const HELP: &str = "genos-scopes: the scopes debug binary (headless; --picture needs a GPU)
 
 USAGE:
-  genos-scopes [--weapon FILE] [--gates] [--calibrate] [--root DIR] [--out DIR]
+  genos-scopes [--weapon FILE] [--gates] [--calibrate] [--picture] [--root DIR] [--out DIR]
 
 ARGUMENTS:
   --weapon FILE   the .weapon document; default assets/weapons/m4_rifle.weapon
   --gates         run every gate on every optic option of every sight; one line
                   each; exit 1 on a failure
   --calibrate     break each gate on purpose and check that it fails (CAUGHT)
+  --picture       the lens probes on a GPU (a Wayland display and Vulkan):
+                  magnification in and outside the lens, sharpness steady and
+                  moving, the scope shadow against the model, the lens cost;
+                  frames as PPM in OUT
   --root DIR      where asset paths start; default the current folder
-  --out DIR       where the report goes (OUT/scopes_report.txt); default
-                  ./genos-debug/scopes
+  --out DIR       where the report and the frames go (OUT/scopes_report.txt);
+                  default ./genos-debug/scopes
   --help          this text
 
 No environment variable mirrors these arguments.
@@ -37,6 +44,7 @@ struct Args {
     weapon: PathBuf,
     gates: bool,
     calibrate: bool,
+    picture: bool,
     root: PathBuf,
     out: PathBuf,
 }
@@ -46,6 +54,7 @@ fn args() -> Result<Option<Args>, String> {
         weapon: PathBuf::from("assets/weapons/m4_rifle.weapon"),
         gates: false,
         calibrate: false,
+        picture: false,
         root: PathBuf::from("."),
         out: PathBuf::from("genos-debug/scopes"),
     };
@@ -58,6 +67,7 @@ fn args() -> Result<Option<Args>, String> {
             "--out" => a.out = PathBuf::from(value("--out")?),
             "--gates" => a.gates = true,
             "--calibrate" => a.calibrate = true,
+            "--picture" => a.picture = true,
             "--help" | "-h" => {
                 print!("{HELP}");
                 return Ok(None);
@@ -65,7 +75,7 @@ fn args() -> Result<Option<Args>, String> {
             other => return Err(format!("unknown argument {other}\n{HELP}")),
         }
     }
-    if !a.gates && !a.calibrate {
+    if !a.gates && !a.calibrate && !a.picture {
         a.gates = true;
     }
     Ok(Some(a))
@@ -178,6 +188,7 @@ fn lens_optic(o: &Optic) -> Option<LensOptic> {
         etched: o.reticle.etched,
         tint: o.tint.map(f),
         distortion: f(o.distortion),
+        parallax_free: f(o.parallax_free_m),
     })
 }
 
@@ -189,8 +200,8 @@ enum Break {
     ZeroOnTheLine,
     /// The reflex dot is a point on the glass.
     DotOnTheGlass,
-    /// The camera is not zoomed (the lens upscales the 1x frame).
-    NoZoom,
+    /// The whole camera zooms (ADR 0051), not the lens.
+    CameraZoom,
     /// An optic option has no data.
     DropData,
 }
@@ -262,7 +273,7 @@ fn run(args: &Args, broken: Break) -> Result<Report, String> {
     rep.gate(
         "no_pip",
         true,
-        &format!("the lens is {} push bytes (lens {LENS_BYTES} + portal {PORTAL_BYTES}); ScopeView holds no camera and the renderer makes no target for it (scope_picture.rs asserts the device bytes and images)", LENS_BYTES + PORTAL_BYTES),
+        &format!("the lens is {} push bytes (lens {LENS_BYTES} + portal {PORTAL_BYTES}) and one history buffer; ScopeView holds no camera and the renderer makes no image for it (scope_picture.rs the_lens_makes_no_render_image)", LENS_BYTES + PORTAL_BYTES),
     );
     for sight in &mech.sights {
         for (option, path, frame) in sight_options(&args.root, &weapon_doc, &sight.slot, &sight.socket) {
@@ -299,14 +310,28 @@ fn run(args: &Args, broken: Break) -> Result<Report, String> {
             rep.gate(&format!("{what} zero"), zero_err <= ZERO_LIMIT_MOA, &format!("reticle {zero_err:.4} MOA from the bore's point at {} m (limit {ZERO_LIMIT_MOA})", optic.zero_m));
             match optic.kind {
                 OpticKind::Magnified => {
-                    // magnification: the zoomed camera over the 1x one.
-                    let tan = if broken == Break::NoZoom { view.base_tan } else { view.render_tan() };
-                    let shown = f64::from(view.base_tan / tan);
-                    let residual = f64::from(view.magnification()) / shown;
+                    // magnification: the frame stays 1x; the lens magnifies it.
+                    let tan = if broken == Break::CameraZoom { view.base_tan / view.magnification() } else { view.render_tan() };
+                    let camera_zoom = f64::from(view.base_tan / tan);
+                    let words = view.lens_words(tan, 4.0 / 3.0, &LensFrame::default());
+                    let lens = f64::from(f32::from_bits(words[2]));
                     rep.gate(
                         &format!("{what} magnification"),
-                        (shown - optic.magnification).abs() <= 1e-4 && (residual - 1.0).abs() <= 1e-4,
-                        &format!("camera zoom {shown:.4}x for {}x; lens residual {residual:.4} (1 = no upscale)", optic.magnification),
+                        (camera_zoom - 1.0).abs() <= 1e-4 && (lens - optic.magnification).abs() <= 1e-4,
+                        &format!("camera zoom {camera_zoom:.4}x (1 = the frame at 1x); lens {lens:.4}x for {}x", optic.magnification),
+                    );
+                    // parallax: the target against the reticle for an eye off the axis.
+                    let table: Vec<String> = [0.001, 0.002, 0.004]
+                        .iter()
+                        .map(|e| {
+                            let at = [50.0, 100.0, 300.0].map(|d| optic.magnified_parallax(*e, d).abs() / MOA);
+                            format!("eye {:.0} mm: {:.2}/{:.2}/{:.2}", e * 1000.0, at[0], at[1], at[2])
+                        })
+                        .collect();
+                    rep.gate(
+                        &format!("{what} parallax_probe"),
+                        optic.magnified_parallax(0.004, optic.parallax_free_m).abs() < 1e-12,
+                        &format!("MOA (true) at 50/100/300 m, sharp at {} m: {}", optic.parallax_free_m, table.join("; ")),
                     );
                     // exit pupil: full on the axis at the eye relief; dark past it.
                     let exit = optic.exit_pupil_mm * 0.5e-3;
@@ -367,7 +392,7 @@ fn go(a: &Args) -> Result<u8, String> {
         for (name, broken) in [
             ("zero on the sight line", Break::ZeroOnTheLine),
             ("dot on the glass", Break::DotOnTheGlass),
-            ("no camera zoom", Break::NoZoom),
+            ("the whole camera zooms", Break::CameraZoom),
             ("magnified optic data dropped", Break::DropData),
         ] {
             let rep = run(a, broken)?;
@@ -377,6 +402,12 @@ fn go(a: &Args) -> Result<u8, String> {
                 code = 1;
             }
         }
+    }
+    if a.picture {
+        let mut lines = Vec::new();
+        std::fs::create_dir_all(&a.out).map_err(|e| e.to_string())?;
+        picture::probes(&a.out, &mut lines)?;
+        out.extend(lines);
     }
     for l in &out {
         println!("{l}");

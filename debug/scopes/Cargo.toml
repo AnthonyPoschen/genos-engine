@@ -17,3 +17,4 @@ genos-math = { path = "../../crates/math" }
 genos-render = { path = "../../crates/render" }
 genos-scene = { path = "../../crates/scene" }
 genos-weapons = { path = "../../crates/weapons" }
+genos-window = { path = "../../crates/window" }
