@@ -18,7 +18,15 @@
 //!   not more than 1.5 cm inside it;
 //! - the right index finger indexed: straight, along the receiver, its tip above the
 //!   trigger's pivot;
-//! - no arm bone inside the carrier's kit boxes (`super::gates::KIT`).
+//! - no arm bone inside the carrier's kit boxes (`super::gates::KIT`);
+//! - A8 (the user: "the carry pose just shoves the shoulder bones forward
+//!   instead of twisting the body; the gun should be against the vest, not
+//!   floating"): both clavicles at most 15 degrees forward and 10 up, the
+//!   chest turned 10 to 25 degrees to the right of the root, the neck in its
+//!   range and its skin stretch reported (`STRETCH` lines)
+//!   (`super::body_rom`), and the stock and the receiver on the worn
+//!   armour: at least one point within 0.5 cm, within 1 cm over `CONTACT_LENGTH` along the
+//!   bore, pressed in at most 3 mm.
 //!
 //! A one-handed weapon (the pistol) rides in the right hand at the side on
 //! the shared idle, walk and run: the right wrist within 1 cm of `grip_r`,
@@ -31,6 +39,7 @@ use genos_mcp::json::{array, float, object, string, Value};
 use genos_scene::{AnimFrame, Quat, Vec3};
 use genos_weapons::Role;
 
+use super::body_rom::{clavicle, clavicles_line, neck, report_stretch, worse_pair, Neck, Probe, ALONG, PRESS_MAX, TOUCH};
 use super::gates::{interp, ARMHOLE, KIT, SKIN_FORE, SKIN_UPPER, SLEEVE_FORE, SLEEVE_UPPER};
 use super::held_weapon_gates::{soldier_as, Bound};
 use crate::held_weapon::HeldWeapon;
@@ -46,6 +55,12 @@ const PISTOL_DOWN: f32 = 55.0;
 /// The index finger: its two joints within this bend (degrees), along the receiver within `FINGER_ALONG`.
 const FINGER_BEND: f32 = 25.0;
 const FINGER_ALONG: f32 = 35.0;
+/// The chest's turn to the right of the root in the two-handed carry (degrees).
+const CHEST_RIGHT: (f32, f32) = (10.0, 25.0);
+/// The stock and the receiver touch the vest over at least this length along the bore (m).
+const CONTACT_LENGTH: f64 = 0.08;
+/// The ticks of a state the skin and the vest contact are measured at.
+const PROBE_TICKS: [u32; 2] = [0, 30];
 
 /// One state: label, move angle, speed, crouch.
 const STATES: [(&str, f32, f32, f32); 4] = [("idle", 0.0, 0.0, 0.0), ("walk", 0.0, 1.4, 0.0), ("run", 0.0, 3.8, 0.0), ("crouch walk", 0.0, 1.0, 1.0)];
@@ -68,6 +83,13 @@ struct Worst {
     arm: (f32, String),
     /// The settled weights of the two-handed `carry` and the one-handed `side_carry` layers.
     layers: (f32, f32),
+    neck: Neck,
+    clavicles: [(f32, f32); 2],
+    /// The chest's turn to the right of the root (degrees), least and most.
+    chest_right: (f32, f32),
+    stretch: (f64, f64),
+    /// The rifle on the vest: the least signed gap (m), the least touching length (m).
+    vest: (f64, f64),
 }
 
 fn deg(a: Vec3, b: Vec3) -> f32 {
@@ -129,6 +151,12 @@ fn measure(name: &str, option: &str, two: bool) -> Option<Measured> {
     let fingers = [bound.slot("index_1_r"), bound.slot("index_2_r"), bound.slot("index_3_r")];
     let trigger = weapon.mech.rig(Role::Trigger).map(|r| v3(r.pivot));
     let (butt, grip_r) = weapon_points(&bound, option);
+    let gun_points: Vec<[f64; 3]> = {
+        let root = genos_scene_lib::repo_root();
+        let held = crate::held::held_meshes(&bound.mesh, &root).0.into_iter().find(|h| h.option == option).expect("the held weapon's mesh");
+        held.mesh.model.vertices.values().copied().collect()
+    };
+    let mut probe = Probe::new(&bound);
     let names: Vec<String> = bound.skeleton.joints().iter().map(|j| j.name.clone()).collect();
     let rest_frames = {
         let rest: Vec<genos_scene::JointTransform> = bound.rest.0.iter().zip(&bound.rest.1).zip(&bound.rest.2).map(|((at, turn), size)| genos_scene::JointTransform::from_parts(*at, *turn, *size)).collect();
@@ -148,7 +176,7 @@ fn measure(name: &str, option: &str, two: bool) -> Option<Measured> {
         for (k, x) in [("move_angle", angle), ("speed", speed), ("crouch", crouch)] {
             animator.set(k, x).expect(k);
         }
-        let mut worst = Worst { pitch: (f32::INFINITY, f32::NEG_INFINITY), yaw: (f32::INFINITY, f32::NEG_INFINITY), butt_y: (f32::INFINITY, f32::NEG_INFINITY), butt_front: (f32::INFINITY, f32::NEG_INFINITY), butt_x: f32::NEG_INFINITY, finger_over: f32::INFINITY, arm: (f32::INFINITY, String::new()), ..Worst::default() };
+        let mut worst = Worst { pitch: (f32::INFINITY, f32::NEG_INFINITY), yaw: (f32::INFINITY, f32::NEG_INFINITY), butt_y: (f32::INFINITY, f32::NEG_INFINITY), butt_front: (f32::INFINITY, f32::NEG_INFINITY), butt_x: f32::NEG_INFINITY, finger_over: f32::INFINITY, arm: (f32::INFINITY, String::new()), clavicles: [(0.0, f32::NEG_INFINITY); 2], chest_right: (f32::INFINITY, f32::NEG_INFINITY), vest: (f64::INFINITY, f64::INFINITY), ..Worst::default() };
         let mut frames = Vec::new();
         let mut keys: Vec<Vec<Value>> = vec![Vec::new(); names.len()];
         for tick in 0..SETTLE + RECORD {
@@ -200,6 +228,29 @@ fn measure(name: &str, option: &str, two: bool) -> Option<Measured> {
             if clear.0 < worst.arm.0 {
                 worst.arm = clear;
             }
+            worst.neck = worst.neck.worst(neck(&bound, &frames, &rest_frames));
+            worst.clavicles = [worse_pair(worst.clavicles[0], clavicle(&bound, &frames, &rest_frames, "l")), worse_pair(worst.clavicles[1], clavicle(&bound, &frames, &rest_frames, "r"))];
+            let c = bound.slot("chest");
+            let ahead = conj(root).rotate(frames[c].0.rotate(conj(rest_frames[c].0).rotate(Vec3::new(0.0, 0.0, 1.0))));
+            let right = -ahead.x.atan2(ahead.z).to_degrees();
+            worst.chest_right = (worst.chest_right.0.min(right), worst.chest_right.1.max(right));
+            if PROBE_TICKS.contains(&at) {
+                let posed = probe.posed(&pose);
+                let now = probe.neck_stretch(&posed);
+                worst.stretch = (worst.stretch.0.max(now.0), worst.stretch.1.max(now.1));
+                if two {
+                    let f = |v: f32| f64::from(v);
+                    let contact = probe.contact(&posed, &gun_points, |p| {
+                        let w = gun.point(v3(p));
+                        [f(w.x), f(w.y), f(w.z)]
+                    });
+                    worst.vest = (worst.vest.0.min(contact.gap), worst.vest.1.min(contact.length));
+                    if at == 0 {
+                        let bins: Vec<String> = contact.bins.iter().map(|g| format!("{g:+.1}")).collect();
+                        println!("INFO {option} {label} rifle to vest (cm, each 4 cm from the butt): {}", bins.join(" "));
+                    }
+                }
+            }
             for (j, joint) in pose.iter().enumerate() {
                 let rest = bound.rest.0[j];
                 let turn_deg = super::gates::euler(joint.rotation);
@@ -244,7 +295,13 @@ fn the_held_weapon_is_carried_two_handed_low_or_one_handed_at_the_side() {
             let want = if two { (1.0, 0.0) } else { (0.0, 1.0) };
             gate(&mut fails, (w.layers.0 - want.0).abs() < 1e-3 && (w.layers.1 - want.1).abs() < 1e-3, format!("{p}: carry layer {:.2}, side_carry layer {:.2} (the weapon's hands.carry wants {:.0} and {:.0})", w.layers.0, w.layers.1, want.0, want.1));
             gate(&mut fails, w.arm.0 >= 0.0, format!("{p}: arm clearance {:+.1} cm ({}; at least 0)", w.arm.0 * 100.0, w.arm.1));
+            gate(&mut fails, w.neck.ok(), format!("{p}: worst {}", w.neck.line()));
+            report_stretch(&format!("{p}, worst"), w.stretch);
             if two {
+                let (ok, line) = clavicles_line(w.clavicles);
+                gate(&mut fails, ok, format!("{p}: worst {line}"));
+                gate(&mut fails, w.chest_right.0 >= CHEST_RIGHT.0 && w.chest_right.1 <= CHEST_RIGHT.1, format!("{p}: chest turned {:.1} to {:.1} deg right of the root ({} to {})", w.chest_right.0, w.chest_right.1, CHEST_RIGHT.0, CHEST_RIGHT.1));
+                gate(&mut fails, w.vest.0 <= TOUCH && w.vest.0 >= -PRESS_MAX && w.vest.1 >= CONTACT_LENGTH, format!("{p}: rifle on the vest: least gap {:+.2} cm (at most {:.1}, at least {:+.1}), within {:.0} cm of it over {:.1} cm (at least {:.0})", w.vest.0 * 100.0, TOUCH * 100.0, -PRESS_MAX * 100.0, ALONG * 100.0, w.vest.1 * 100.0, CONTACT_LENGTH * 100.0));
                 gate(&mut fails, w.wrist_l <= HAND_MISS, format!("{p}: left wrist {:.2} cm from foregrip_l (at most 1)", w.wrist_l * 100.0));
                 gate(&mut fails, w.pitch.0 >= PITCH.0 && w.pitch.1 <= PITCH.1, format!("{p}: muzzle {:.1} to {:.1} deg down ({} to {})", w.pitch.0, w.pitch.1, PITCH.0, PITCH.1));
                 gate(&mut fails, w.yaw.0 >= YAW.0 && w.yaw.1 <= YAW.1, format!("{p}: muzzle {:.1} to {:.1} deg across to the left ({} to {})", w.yaw.0, w.yaw.1, YAW.0, YAW.1));
