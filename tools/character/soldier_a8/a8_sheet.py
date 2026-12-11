@@ -2,7 +2,7 @@
 """The soldier's neck, aim and carry before and after (soldier A8), as labelled sheets at most 768 px wide.
 
 Usage (from the repository root):
-  python3 -I tools/character/soldier_a8/a8_sheet.py --kind aim|carry --row LABEL=CLIPS[:LOG] [--row ...] --out PNG
+  python3 -I tools/character/soldier_a8/a8_sheet.py --kind aim|carry|look --row LABEL=CLIPS[:LOG] [--row ...] --out PNG
       [--work DIR] [--mesh-do PATH]
 
 --kind     aim: the posed clips `the_rifle_aim_is_bladed_upright_and_planted`
@@ -12,7 +12,9 @@ Usage (from the repository root):
            corners. carry: the clips `the_held_weapon_is_carried_two_handed_low_or_one_handed_at_the_side`
            writes (genos-debug/soldier/a6/editor_carry.clips); per row the
            rifle carry standing and walking, each from the front, the side
-           and the top
+           and the top. look (skel3): the neck close up from the side and
+           the front, ahead, turned left and right, up and down
+           (tools/character/soldier_skel3/look_clips.py writes the clips)
 --row      one row: its label, the clips, and optionally that run's gate log
            (the label then carries the row's measured numbers)
 --out      the sheet (PNG)
@@ -50,6 +52,9 @@ VIEWS = {
               ("m4_rifle_idle", 0.0, "idle top", 0.0, 80.0, BODY, 0),
               ("m4_rifle_walk", 0.25, "walk front", 0.0, 8.0, BODY, 1), ("m4_rifle_walk", 0.25, "walk side", -90.0, 8.0, BODY, 1),
               ("m4_rifle_walk", 0.25, "walk top", 0.0, 80.0, BODY, 1)],
+    # skel3: the head turn and the look up and down (tools/character/soldier_skel3/look_clips.py), the neck close up.
+    "look": [(c, 0.0, f"{c[5:]} side", -90.0, 5.0, NECK, 0) for c in ("look_ahead", "look_left", "look_right", "look_up", "look_down")]
+    + [(c, 0.0, f"{c[5:]} front", 0.0, 5.0, NECK, 1) for c in ("look_ahead", "look_left", "look_right", "look_up", "look_down")],
 }
 
 
