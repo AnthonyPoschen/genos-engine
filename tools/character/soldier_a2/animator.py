@@ -129,7 +129,8 @@ def main():
                {"name": "action_hand", "chain": ["upper_arm_l", "forearm_l", "hand_l"], "target": "action_grip", "weight": "reach", "blend_in": 0, "blend_out": 0}],
         "feet": {"pelvis": "pelvis", "legs": [["thigh_l", "shin_l", "foot_l"], ["thigh_r", "shin_r", "foot_r"]], "weight": "feet",
                  "plant": ["foot_l_plant", "foot_r_plant"], "ease": 0.12, "align": True},
-        "look": {"bones": [{"bone": "neck", "share": 0.4, "limit": 30}, {"bone": "head", "share": 1.0, "limit": 50}], "yaw": "aim_yaw", "pitch": "aim_pitch", "weight": "look", "yield_to": ["aim"]},
+        # The look spreads its turn over the neck and the head by the skeleton's head_turn share rule, each bone inside its limit.
+        "look": {"chain": "head_turn", "yaw": "aim_yaw", "pitch": "aim_pitch", "weight": "look", "yield_to": ["aim"]},
     }
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     with open(args.out, "w") as fh:

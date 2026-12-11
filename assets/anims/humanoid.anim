@@ -741,18 +741,7 @@
   "align": true
  },
  "look": {
-  "bones": [
-   {
-    "bone": "neck",
-    "share": 0.4,
-    "limit": 30
-   },
-   {
-    "bone": "head",
-    "share": 1.0,
-    "limit": 50
-   }
-  ],
+  "chain": "head_turn",
   "yaw": "aim_yaw",
   "pitch": "aim_pitch",
   "weight": "look",

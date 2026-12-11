@@ -451,31 +451,72 @@ def stance(sk, w, aim_yaw=0.0):
             "elbow_out": float(-(w["chest"][0].T @ (at("forearm_r") - at("upper_arm_r")))[0])}
 
 
-# The neck's and the clavicles' natural range (A8, the user: "the neck is
-# stretched wildly so the head is aligned"; "the carry shoves the shoulder
-# bones forward"). One definition, used by upper.py and the engine gates
-# (crates/scene-program/src/body_rom_gates.rs). Move the body, not the neck.
-# The joint limits in ONE place: an interim for today's single neck bone. The
-# next skeleton (neck_1/neck_2, spine_1/spine_2/chest) stores per-bone limits
-# in the skeleton file; replace this dict with those.
-ROM = {
-    "neck_flex": 20.0,     # the head's forward (or back) swing on the chest from rest, degrees
-    "neck_side": 10.0,     # its side swing, degrees
-    "neck_twist": 15.0,    # its twist about the rest neck, degrees
-    "clavicle_fwd": 15.0,  # each clavicle forward (protraction) or back, degrees
-    "clavicle_up": 10.0,   # each clavicle up (elevation), degrees
-}
-NECK_FLEX_MAX, NECK_SIDE_MAX, NECK_TWIST_MAX = ROM["neck_flex"], ROM["neck_side"], ROM["neck_twist"]
-CLAVICLE_FWD_MAX, CLAVICLE_UP_MAX = ROM["clavicle_fwd"], ROM["clavicle_up"]
+# The joint limits and the share rules are the skeleton's
+# (assets/rigs/humanoid.skeleton, each bone's `limit` and the `shares`;
+# tools/character/joint_limits.py reads them as the engine does). Nothing
+# here keeps a copy: the clip generators and the engine gates
+# (crates/scene-program/src/body_rom_gates.rs) read the same file.
+sys.path.insert(0, os.path.join(HERE, ".."))
+import joint_limits as jl  # noqa: E402
+
+LIMITS = jl.Skeleton.load(os.path.join(HERE, "..", "..", "..", "assets", "rigs", "humanoid.skeleton"))
+NECK_BONES = ("neck_1", "neck_2", "head")
+JOINT_SLACK = 0.05  # degrees: a joint is past its limit beyond this
+
+
+def chain_range(rule):
+    """The turn a share rule's chain can take on each axis ({flex, side,
+    twist}: (least, most) degrees) with every bone inside its limit."""
+    r = LIMITS.share(rule)
+    out = {}
+    for k in ("flex", "side", "twist"):
+        lo, hi = -180.0, 180.0
+        for i, b in enumerate(r["bones"]):
+            p, lim = r[k][i], LIMITS.limit(b)
+            if p > 0 and lim:
+                lo, hi = max(lo, lim[k][0] / p), min(hi, lim[k][1] / p)
+        out[k] = (lo, hi)
+    return out
+
+
+NECK = chain_range("head_turn")
+# The head's turn on the chest the solvers may ask (the smaller end of each
+# range: the chain's flex is asymmetric, extension to flexion).
+NECK_FLEX_MAX = min(-NECK["flex"][0], NECK["flex"][1])
+NECK_SIDE_MAX = min(-NECK["side"][0], NECK["side"][1])
+NECK_TWIST_MAX = min(-NECK["twist"][0], NECK["twist"][1])
+# The clavicle's protraction and elevation the solvers may ask (its limit's side and flex ends).
+_CL = LIMITS.limit("clavicle_l")
+CLAVICLE_FWD_MAX = min(-_CL["side"][0], _CL["side"][1])
+CLAVICLE_UP_MAX = _CL["flex"][1]
+
+
+def local_quat(sk, w, bone):
+    """`bone`'s local turn (its parent's world turn inverse times its own) as (w, x, y, z)."""
+    parent = sk.real[bone]["parent"]
+    r = w[parent][0].T @ w[bone][0] if parent else w[bone][0]
+    return jl.qfrom_matrix(r)
+
+
+def past_limits(sk, w, bones=None):
+    """How far each limited bone of the world pose `w` is past its skeleton
+    limit (degrees), the bones past JOINT_SLACK only: {bone: degrees}."""
+    out = {}
+    for b in bones or sk.real_order:
+        if LIMITS.limit(b) and b in w:
+            e = LIMITS.excess(b, local_quat(sk, w, b))
+            if e > JOINT_SLACK:
+                out[b] = e
+    return out
 
 
 def neck_rom(sk, w):
     """The head's turn on the chest from rest (degrees): `twist` about the
-    rest neck (the neck joint to the head joint, + to the left), and the
-    swing's parts: `flexion` (+ forward) and `side` (+ the top of the head to
-    the right). Each part is the worse of the head's turn and the neck
-    bone's own (an S-curve, the neck bent one way and the head back, stretches
-    the skin while the head's sum stays small)."""
+    rest neck (C7 to C1, + to the left), and the swing's parts: `flexion`
+    (+ forward) and `side` (+ the top of the head to the right). Each part
+    is the worse of the head's turn and the neck's (neck_2's world turn on
+    the chest: an S-curve, the neck bent one way and the head back,
+    stretches the skin while the head's sum stays small)."""
     a, b = _on_chest(sk, w, "head"), _on_chest(sk, w, "neck")
     return {k: a[k] if abs(a[k]) >= abs(b[k]) else b[k] for k in a}
 
@@ -508,16 +549,19 @@ def clavicles(sk, w):
     return out
 
 
-def rom_ok(n, c):
-    """The neck and both clavicles inside their range."""
-    return (abs(n["flexion"]) <= NECK_FLEX_MAX and abs(n["side"]) <= NECK_SIDE_MAX and abs(n["twist"]) <= NECK_TWIST_MAX
-            and max(abs(c["fwd_l"]), abs(c["fwd_r"])) <= CLAVICLE_FWD_MAX and max(c["up_l"], c["up_r"]) <= CLAVICLE_UP_MAX)
+def rom_ok(n, c, past=None):
+    """The neck chain and both clavicles inside their range (`past`, from
+    `past_limits`: every bone inside its skeleton limit)."""
+    inside = lambda v, r: r[0] - JOINT_SLACK <= v <= r[1] + JOINT_SLACK  # noqa: E731
+    return (inside(n["flexion"], NECK["flex"]) and inside(n["side"], NECK["side"]) and inside(n["twist"], NECK["twist"])
+            and max(abs(c["fwd_l"]), abs(c["fwd_r"])) <= CLAVICLE_FWD_MAX and max(c["up_l"], c["up_r"]) <= CLAVICLE_UP_MAX and not past)
 
 
-def rom_text(n, c):
-    return (f"neck flexion {n['flexion']:+.1f} side {n['side']:+.1f} twist {n['twist']:+.1f} deg "
-            f"({NECK_FLEX_MAX:.0f}/{NECK_SIDE_MAX:.0f}/{NECK_TWIST_MAX:.0f}); clavicles fwd l {c['fwd_l']:+.1f} r {c['fwd_r']:+.1f} "
-            f"up l {c['up_l']:+.1f} r {c['up_r']:+.1f} ({CLAVICLE_FWD_MAX:.0f}/{CLAVICLE_UP_MAX:.0f})")
+def rom_text(n, c, past=None):
+    r = lambda k: f"{NECK[k][0]:.0f} to {NECK[k][1]:.0f}"  # noqa: E731
+    return (f"neck flexion {n['flexion']:+.1f} ({r('flex')}) side {n['side']:+.1f} ({r('side')}) twist {n['twist']:+.1f} ({r('twist')}) deg; "
+            f"clavicles fwd l {c['fwd_l']:+.1f} r {c['fwd_r']:+.1f} up l {c['up_l']:+.1f} r {c['up_r']:+.1f} ({CLAVICLE_FWD_MAX:.0f}/{CLAVICLE_UP_MAX:.0f})"
+            + (f"; past the skeleton limits: {', '.join(f'{b} {e:.1f}' for b, e in past.items())}" if past else ""))
 
 
 def _box_distance(points, lo, hi):

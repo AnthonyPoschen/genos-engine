@@ -122,7 +122,9 @@ The animator plays a turn clip once when the body's yaw error (`turn`) passes th
 
 ## The head
 
-The `.anim` `look` turns the neck and the head toward `aim_yaw` and `aim_pitch`, each a share of what is left and at most its limit (the soldier: neck 40 % up to 30 degrees, head the rest up to 50). Do not key a head turn into a locomotion clip to face the aim: the look does it for every clip, and a keyed turn adds to it.
+The `.anim` `look` turns the neck and the head toward `aim_yaw` and `aim_pitch`. With `"chain": "head_turn"` it spreads the turn over `neck_1`, `neck_2` and `head` by the skeleton's share rule, and each bone stays inside its skeleton limit; the head takes what a bone at its limit leaves ([RIG.md](RIG.md), "Joint limits and share rules"). The older form (`bones`, each a share and a limit in the `.anim`) still loads.
+
+The clip generators key one `spine` and one `neck` (`tools/character/soldier_a1/rig.py` `VIRTUAL`): the skeleton's share rule splits each key into the two bones, and `tools/character/soldier_skel2/clipsets.py` turns the clip sets from one form to the other (`regen.sh` merges first and splits after). `body.py` reads the joint limits and share rules from the skeleton; do not keep a range in a script. A head turn on the chest is split by `head_turn` (`upper.py` `neck_keys`). Do not key a head turn into a locomotion clip to face the aim: the look does it for every clip, and a keyed turn adds to it.
 
 ## Check the feet on uneven ground
 

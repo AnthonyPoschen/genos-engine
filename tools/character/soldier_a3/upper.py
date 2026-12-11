@@ -85,9 +85,15 @@ sys.path.insert(0, HERE)
 from body import (MASK, CARRIER_FRONT, CARRY_AHEAD, WEAR_POCKET, pocket_of, CLEAR_MIN, CONTACT_MAX, FRONT_POUCHES, KIT, NEED, TWIST_MAX, WAIST_MAX, clearance, solve_leg, twists, SOCKET, UPPER, BUTT, elbow_bend, EYE_R, EYE_Z, MAG_POUCH_L, PISTOL_SIGHT, POCKET_R, SIGHT_Y, STOCK, SUPPORT_L, Pose, Skeleton, Weapon,  # noqa: E402
                   aim_dir, angle, first_keys, hold, look, matrix_euler, point, posture, rot, solve_arm, weapon_frame,
                   stance, LATERAL_MAX, HEAD_ROLL_MAX, LEAN_MAX, SHOULDER_LINE, FRONT_FOOT_MAX, REAR_FOOT, STAGGER, WIDTH, KNEE_SOFT, ELBOW_DROP, ELBOW_OUT,
-                  neck_rom, clavicles, rom_ok, rom_text, NECK_FLEX_MAX, NECK_SIDE_MAX, NECK_TWIST_MAX, CLAVICLE_FWD_MAX, CLAVICLE_UP_MAX)
+                  neck_rom, clavicles, rom_ok, rom_text, past_limits, LIMITS, jl, NECK, NECK_FLEX_MAX, NECK_SIDE_MAX, NECK_TWIST_MAX, CLAVICLE_FWD_MAX, CLAVICLE_UP_MAX)
 import skin as skin_mod  # noqa: E402
 
+# The aim's shoulder posture (A8: "the carry shoves the shoulder bones
+# forward"): a style goal for the solver, well inside the clavicle's joint
+# limit (the skeleton's: protraction 25, elevation 45).
+AIM_CLAVICLE_FWD = 15.0
+AIM_CLAVICLE_UP = 10.0
+TORSO = ("spine_1", "spine_2", "chest")
 LEAN = 8.0        # chest forward lean in the aim (model space), degrees (A7: 20 with a 40 degree neck roll leaned the torso toward the gun; the lean is the hips')
 BLADE = -27.0     # chest yaw in the aim, a start (A7: the solve turns the chest to SHOULDER_AIM; round 5 held it at -36, the shoulder line 42)
 HEAD_FACE = 0.1  # the head faces the aim: the scale of its turn off it (radians) in the aim solve (A8: at 0.35 the head turned 36 degrees right of the target to put the eye over the stock)
@@ -102,7 +108,7 @@ KNEE_DROP_UP = 0.02  # the top row: the pelvis this much lower (A7: the hips til
 # A8: the rifle grid's steep rows use the body (the user: a 46 degree bend at the hips aimed down, 25 to 30 back aimed up).
 LEAN_DOWN_MAX = 25.0   # aimed 45 down: the torso's lean at most this far forward (body.py `stance` lean)
 LEAN_BACK_MAX = 10.0   # aimed 45 up: at most this far back
-STEEP_K_MIN = 1.0      # the chest's share of the pitch on the steep rows (1: the upper body rigid on the chest; below 1 the rest is the rifle's turn in the shoulder, solved again by solve_aim: with one neck bone it missed the pocket by 6 to 9 cm, so it waits for the split neck)
+STEEP_K_MIN = 1.0      # skel2 retried 0.5 (the rifle turns in the shoulder over the split neck): the butt missed the pocket by 1.9 to 9.1 cm and the right wrist went 11 to 16 deg past its limit, so the rows stay rigid on the chest; the chest's share of the pitch on the steep rows (1: the upper body rigid on the chest; below 1 the rest is the rifle's turn in the shoulder, solved again by solve_aim: with one neck bone it missed the pocket by 6 to 9 cm, so it waits for the split neck)
 STEEP_HIP_DOWN = 8.0   # the hips' bend aimed 45 down (the knees bend instead)
 STEEP_HIP_UP = 6.0     # the hips' tilt back aimed 45 up
 STEEP_KNEE_DROP = 0.08  # aimed down the pelvis this much lower: a partial crouch, m
@@ -202,6 +208,8 @@ def stance_gate(name, w, yaw=0.0, lean=True, centre=False):
     s = stance(SK, w, yaw)
     if centre:
         print(f"INFO {name} stance: " + ", ".join(f"{k} {v:+.3f}" if k in ("stagger", "width") else f"{k} {v:+.1f}" for k, v in s.items()))
+        face = w["head"][0] @ np.array([0.0, 0.0, 1.0])
+        print(f"INFO {name} head: faces {np.degrees(np.arctan2(face[0], face[2])) - yaw:+.1f} deg off the aim heading (+ left), {np.degrees(np.arcsin(np.clip(face[1], -1, 1))):+.1f} up")
     gate(abs(s["lateral"]) <= LATERAL_MAX, f"{name}: spine and chest side bend {s['lateral']:+.1f} deg summed (at most {LATERAL_MAX:.0f})")
     gate(abs(s["head_roll"]) <= HEAD_ROLL_MAX, f"{name}: head roll {s['head_roll']:+.1f} deg (at most {HEAD_ROLL_MAX:.0f})")
     if lean:
@@ -224,8 +232,8 @@ def stance_gate(name, w, yaw=0.0, lean=True, centre=False):
 
 def rom_gate(name, w):
     """The neck's and the clavicles' range (body.py `neck_rom`, `clavicles`)."""
-    n, c = neck_rom(SK, w), clavicles(SK, w)
-    gate(rom_ok(n, c), f"{name}: {rom_text(n, c)}")
+    n, c, past = neck_rom(SK, w), clavicles(SK, w), past_limits(SK, w)
+    gate(rom_ok(n, c, past), f"{name}: {rom_text(n, c, past)}")
     return n, c
 
 
@@ -332,16 +340,15 @@ def stance_base(sk, clip, weapon_key, chest_yaw=None):
 def neck_keys(sk, flex, side, twist):
     """The neck's and the head's local turns for the head's turn on the chest
     (body.py `neck_rom`): the swing (`flex` forward about x, `side` about the
-    axis across the rest neck) after the `twist` about the rest neck, split
-    evenly between the two bones (the cervical spine bends along its length)."""
-    a = sk.head("head") - sk.head("neck")
-    a = a / np.linalg.norm(a)
-    z = np.array([0.0, 0.0, 1.0]) - a[2] * a
-    z /= np.linalg.norm(z)
-    swing = Rotation.from_rotvec(np.radians(flex) * np.array([1.0, 0.0, 0.0]) + np.radians(side) * z)
-    d = swing * Rotation.from_rotvec(np.radians(twist) * a)
-    half = Rotation.from_rotvec(d.as_rotvec() / 2.0)
-    return half.as_matrix(), (half.inv() * d).as_matrix()
+    axis across the rest neck) after the `twist` about the rest neck (C7 to
+    C1), split by the skeleton's head_turn share rule: the neck (neck_1 and
+    neck_2, rig.py splits it again) takes their parts, the head the rest."""
+    axes = jl.axes_of(sk.head("head") - sk.head("neck"))
+    rule = LIMITS.share("head_turn")
+    turn = {"flex": flex, "side": side, "twist": twist}
+    d = jl.qmatrix(jl.compose(turn, axes))
+    neck = jl.qmatrix(jl.compose({k: turn[k] * (rule[k][0] + rule[k][1]) for k in turn}, axes))
+    return neck, neck.T @ d
 
 
 def solve_aim(sk, base, rifle, face, skin=None, d=(0, 0, 1.0), chest=None, lean=(-LEAN_MAX, LEAN_MAX), start=None):
@@ -393,15 +400,18 @@ def solve_aim(sk, base, rifle, face, skin=None, d=(0, 0, 1.0), chest=None, lean=
         n, c = neck_rom(sk, w), clavicles(sk, w)
         r += [max(0.0, abs(n["flexion"]) - NECK_FLEX_MAX + lim) / 0.2, max(0.0, abs(n["side"]) - NECK_SIDE_MAX + lim) / 0.2,
               max(0.0, abs(n["twist"]) - NECK_TWIST_MAX + lim) / 0.2]
-        r += [max(0.0, abs(c[k]) - CLAVICLE_FWD_MAX + lim) / 0.2 for k in ("fwd_l", "fwd_r")]
-        r += [max(0.0, c[k] - CLAVICLE_UP_MAX + lim) / 0.2 for k in ("up_l", "up_r")]
+        # Every neck bone and the right clavicle inside its skeleton limit.
+        past = past_limits(sk, w, ("neck_1", "neck_2", "head", "clavicle_r", "clavicle_l"))
+        r += [past.get(b, 0.0) / 0.2 for b in ("neck_1", "neck_2", "head", "clavicle_r", "clavicle_l")]
+        r += [max(0.0, abs(c[k]) - AIM_CLAVICLE_FWD + lim) / 0.2 for k in ("fwd_l", "fwd_r")]
+        r += [max(0.0, c[k] - AIM_CLAVICLE_UP + lim) / 0.2 for k in ("up_l", "up_r")]
         if skin is not None:
             r.append(max(0.0, SHOULDER_TOP + 0.003 - skin_mod.shoulder_top(skin, sk, w)) / 0.002)
         return r
 
     fl, sd, tw = NECK_FLEX_MAX - lim, NECK_SIDE_MAX - lim, NECK_TWIST_MAX - lim
-    lo = [-10, BLADE - 15, -20, -fl, -sd, -tw, lim - CLAVICLE_FWD_MAX, -CLAVICLE_UP_MAX, EYE_Z_RANGE[0], -BUTT_UP, 0.0, -CANT_MAX]
-    hi = [40, 10, 20, fl, sd, tw, CLAVICLE_FWD_MAX - lim, 10.0, EYE_Z_RANGE[1], 0.0, INBOARD, CANT_MAX]
+    lo = [-10, BLADE - 15, -20, -fl, -sd, -tw, lim - AIM_CLAVICLE_FWD, -AIM_CLAVICLE_UP, EYE_Z_RANGE[0], -BUTT_UP, 0.0, -CANT_MAX]
+    hi = [40, 10, 20, fl, sd, tw, AIM_CLAVICLE_FWD - lim, AIM_CLAVICLE_UP, EYE_Z_RANGE[1], 0.0, INBOARD, CANT_MAX]
     starts = [np.array([LEAN, BLADE, 0, 8.0, 0.0, tw * 0.8, 0, 0, z, -0.02, 0.0, 0.0]) for z in (-0.11, -0.15, -0.18)]
     if start is not None:
         # Over a fixed chest (the steep rows): the centre's answer and the head flexed or extended from it.
@@ -620,12 +630,13 @@ def grid_clip(sk, center, name, yaw, pitch, spine_share=0.5, upper=None):
                 max(0.0, abs(hips) - HIP_MAX + 0.3) / 0.1, pivot / 4.0, (s["head_roll"] - roll0) / 6.0,
                 max(0.0, posture(sk, w)["fold"] - fold_max + 2.0) / 0.2, max(0.0, -posture(sk, w)["fold"] - (ARCH_STEEP if steep else ARCH_MAX)) / 0.2, max(0.0, balls - 0.003) / 0.0005,
                 # A8: the torso's lean band on the steep rows; the chest takes as much of the pitch as it allows.
-                (max(0.0, s["lean"] - LEAN_DOWN_MAX + 2.0) if steep else 0.0) / 0.2, (max(0.0, -LEAN_BACK_MAX + 1.0 - s["lean"]) if steep else 0.0) / 0.2, (k - 1.0) / 0.5, (hb - h0) / 20.0]
+                (max(0.0, s["lean"] - LEAN_DOWN_MAX + 2.0) if steep else 0.0) / 0.2, (max(0.0, -LEAN_BACK_MAX + 1.0 - s["lean"]) if steep else 0.0) / 0.2, (k - 1.0) / 0.5, (hb - h0) / 20.0] + \
+            [past_limits(sk, w, TORSO).get(b, 0.0) / 0.2 for b in TORSO]
     best = None
     k_lo = min(STEEP_K_MIN, 1.0 - 1e-6) if steep else 1.0 - 1e-6
     h0 = STEEP_HIP_DOWN * max(0.0, -pitch) / 45.0 - STEEP_HIP_UP * max(0.0, pitch) / 45.0
     hb_lo, hb_hi = (STEEP_HIP_RANGE if steep else (h0 - 1e-6, h0 + 1e-6))
-    lo_b, hi_b = [yaw - 70.0, -FOOT_PIVOT_MAX, -30.0, 0.15, k_lo, hb_lo], [yaw + 70.0, FOOT_PIVOT_MAX, 30.0, 0.85, 1.0, hb_hi]
+    lo_b, hi_b = [yaw - 70.0, -FOOT_PIVOT_MAX, -30.0, 0.15, k_lo, hb_lo], [yaw + 70.0, FOOT_PIVOT_MAX, 30.0, 0.95, 1.0, hb_hi]
     for start in ((yaw, 0.0, 0.0, spine_share, 1.0, h0), (0.6 * yaw, 0.0, 0.0, spine_share, 0.7 if steep else 1.0, h0)):
         sol = least_squares(resid, np.clip(np.array(start, float), np.add(lo_b, 1e-7), np.subtract(hi_b, 1e-7)), diff_step=1e-3, bounds=(lo_b, hi_b))
         if best is None or sol.cost < best.cost:
@@ -1336,7 +1347,7 @@ def main():
         bend, roll, lean = max(abs(s["lateral"]) for s in st), max(abs(s["head_roll"]) for s in st), max(s["lean"] for s in st)
         gate(bend <= LATERAL_MAX and roll <= HEAD_ROLL_MAX and lean <= LEAN_MAX,
              f"{label}: at most side bend {bend:.1f} (at most {LATERAL_MAX:.0f}), head roll {roll:.1f} (at most {HEAD_ROLL_MAX:.0f}), torso lean {lean:+.1f} deg (at most {LEAN_MAX:.0f})")
-        roms = [(neck_rom(sk, w), clavicles(sk, w)) for w in ws]
+        roms = [(neck_rom(sk, w), clavicles(sk, w), past_limits(sk, w)) for w in ws]
         bad = [r for r in roms if not rom_ok(*r)]
         worst_rom = bad[0] if bad else max(roms, key=lambda r: abs(r[0]["side"]) + abs(r[0]["twist"]) + abs(r[0]["flexion"]))
         gate(not bad, f"{label}: {len(bad)} of {len(roms)} frames out of range; worst {rom_text(*worst_rom)}")

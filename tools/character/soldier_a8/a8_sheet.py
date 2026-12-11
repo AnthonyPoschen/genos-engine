@@ -19,6 +19,7 @@ Usage (from the repository root):
 --work     work folder for the armed copy and the frames (default
            ./genos-debug/soldier/a8/render)
 --mesh-do  the mesh_do binary (default target/release/examples/mesh_do)
+--soldier  the dressed soldier to pose (default assets/source/soldier/dressed_cage.gmesh)
 """
 import argparse
 import json
@@ -31,6 +32,7 @@ from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "soldier_a6"))
+import carry_sheet  # noqa: E402
 from carry_sheet import armed  # noqa: E402
 
 WIDTH, LABEL = 768, 12
@@ -74,7 +76,9 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--work", default="genos-debug/soldier/a8/render")
     ap.add_argument("--mesh-do", default="target/release/examples/mesh_do")
+    ap.add_argument("--soldier", default=carry_sheet.SOLDIER, help="the dressed soldier to pose (default the asset; a before row can take an older copy)")
     args = ap.parse_args()
+    carry_sheet.SOLDIER = args.soldier
     os.makedirs(args.work, exist_ok=True)
     body = armed(args.mesh_do, args.work, "m4_rifle")
     views = VIEWS[args.kind]
