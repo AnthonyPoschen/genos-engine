@@ -45,17 +45,17 @@ The order is the dependency order. A phase starts when the phases it needs have 
 
 | Phase | Name | Needs | New debug binary | Issue |
 |---|---|---|---|---|
-| W0 | Core networking | — | `debug/networking` | (pending) |
-| W1 | 64-bit world positions | — | extends `debug/physics`, adds `debug/world` | (pending) |
-| W2 | Stream cells and shared residency | W1 | `debug/world` | (pending) |
-| W3 | GPU-driven culling, instancing, LOD | W2 | `debug/geometry` | (pending) |
-| W4 | View distance and far stand-ins | W3 | `debug/geometry` | (pending) |
-| W5 | Terrain | W2, W3 | `debug/terrain` | (pending) |
-| W6 | Large-scale lighting | W4, W5 | `debug/lighting` | (pending) |
-| W7 | Foliage and wind | W3, W5 | `debug/foliage` | (pending) |
-| W8 | Physics, navigation, and audio at scale | W2, W5 | `debug/physics`, `debug/navigation`, `debug/audio` | (pending) |
-| W9 | Editor world tools | W5, W7 | `debug/editor` | (pending) |
-| W10 | Water, roads, and weather hooks | W2, W5 | — (data only) | (pending) |
+| W0 | Core networking | — | `debug/networking` | [#578](https://github.com/AnthonyPoschen/genos-engine/issues/578) |
+| W1 | 64-bit world positions | — | extends `debug/physics`, adds `debug/world` | [#579](https://github.com/AnthonyPoschen/genos-engine/issues/579) |
+| W2 | Stream cells and shared residency | W1 | `debug/world` | [#580](https://github.com/AnthonyPoschen/genos-engine/issues/580) |
+| W3 | GPU-driven culling, instancing, LOD | W2 | `debug/geometry` | [#581](https://github.com/AnthonyPoschen/genos-engine/issues/581) |
+| W4 | View distance and far stand-ins | W3 | `debug/geometry` | [#582](https://github.com/AnthonyPoschen/genos-engine/issues/582) |
+| W5 | Terrain | W2, W3 | `debug/terrain` | [#583](https://github.com/AnthonyPoschen/genos-engine/issues/583) |
+| W6 | Large-scale lighting | W4, W5 | `debug/lighting` | [#584](https://github.com/AnthonyPoschen/genos-engine/issues/584) |
+| W7 | Foliage and wind | W3, W5 | `debug/foliage` | [#585](https://github.com/AnthonyPoschen/genos-engine/issues/585) |
+| W8 | Physics, navigation, and audio at scale | W2, W5 | `debug/physics`, `debug/navigation`, `debug/audio` | [#586](https://github.com/AnthonyPoschen/genos-engine/issues/586) |
+| W9 | Editor world tools | W5, W7 | `debug/editor` | [#587](https://github.com/AnthonyPoschen/genos-engine/issues/587) |
+| W10 | Water, roads, and weather hooks | W2, W5 | — (data only) | [#588](https://github.com/AnthonyPoschen/genos-engine/issues/588) |
 
 Each phase below has the same parts: goal, systems, networking (the five lines), debug binary and probes, settings, exit tests, and risks. Exit tests marked *owner* run on zanven-pc (RTX 4070) or the GTX 1060-class floor. Lavapipe checks correctness only.
 
