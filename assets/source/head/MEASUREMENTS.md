@@ -91,3 +91,24 @@ The other checks (helix rim over the top and back, no rim on the lobe, scapha gr
 | Front outline, mean / largest | 3 / 6 mm | the cheek and jaw half-width at six heights (fractions of pupil-to-chin), widths as fractions of the interpupillary breadth |
 
 The side outline's largest gap is reported, not gated: 6.8 mm at the subnasale (the nose's underside meets the lip lower and further forward in the photo). The cage has one midline edge from the subnasale to the tip, so this goes to the S4 sculpt.
+
+## Jaw, chin and neck (soldier face stage, 2026-12-11)
+
+The gate is `tools/character/soldier_face2/jaw_gate.py DOC [--offset X Y Z]`. It reads the body skin after one subdivision, in the head template's frame. The user saw a "fat chin": the head looked soft and dull, not like a fit soldier. Every check below failed on that head (the 2026-12-11 asset) except the guards, which it already had right.
+
+| Measure | Gate | 2026-12-11 head | After | Source |
+|---|---|---|---|---|
+| Submental fullness (the pad between the chin and the throat, out of the chord from gnathion to the cervical point, 25 to 90 % of the way) | 1.5 mm or less | 2.0 | 0.9 | Ellenbogen and Karlin 1980 (a straight submental line, no submental fat) |
+| Submental drop (gnathion over the cervical point) | 0 to 12 mm | 19.6 | 7.7 | primary photo: 5.7 mm (25 px at 4.35 px/mm) |
+| Lower border of the mandible, convex turn in 10 mm (radial section at 35 deg round a vertical axis 3 cm behind the head's origin) | 30 deg or more | 11.6 | 37.4 | Ellenbogen and Karlin 1980 (a distinct inferior mandibular border) |
+| Mandibular angle, convex turn in 10 mm (radial section at 62 deg) | 20 deg or more | 4.5 (no border) | 26.2 | Ellenbogen and Karlin 1980 (the angle visible under the ear) |
+| Mandibular plane (gnathion to the gonial turn, over the horizontal) | 12 to 35 deg | none (no gonial turn) | 18.6 | cephalometric FH to mandibular plane 25 +-5 deg (bone) |
+| Neck breadth over bigonial breadth (the neck ring under; the jaw 3 cm over gnathion; guard) | 0.85 to 1.10 | 1.09 | 1.01 | primary photo front: 0.86; a muscular neck about as wide as the jaw |
+| Cervicomental angle (guard) | 80 to 125 deg | 92.1 | 81.2 | Ellenbogen and Karlin 1980: 105 to 120 with the head level; the primary photo reads about 130 with the head bent down |
+| Neck circumference square to the neck axis (tilted 15 deg), front at y -0.025 (guard) | 375 to 425 mm | 380 | 376 | ANSUR II neck circumference, men 1.76 to 1.80 m: 399.1 +-25.2 (913 men; `ANSUR_II_MALE_Public.csv`) |
+| Hollow over the sternal notch between the sternocleidomastoid heads (guard) | 2 mm or more | 3.9 | 4.1 | Ellenbogen and Karlin 1980 (the anterior border of the sternocleidomastoid visible) |
+
+- E. Ellenbogen and J. V. Karlin, "Visual criteria for success in restoring the youthful neck", *Plast Reconstr Surg* 66(6):826-837, 1980: a distinct inferior mandibular border, a subhyoid depression, a visible thyroid cartilage bulge, a visible anterior border of the sternocleidomastoid, and a cervicomental angle of 105 to 120 deg. Not read again for this work; these are the common textbook values.
+- Farkas lower face width (go-go) 97.1 +-5.8 mm (North American White men, as tabled by Jagadish Chandra et al. 2012, above). The gate's bigonial box (3 cm over gnathion, z -2 to 1.5 cm) reads 119 before and 123 after: it takes the masseter and the ramus, so it is wider than the Farkas value. The broad jaw is kept on purpose.
+- The neck/jaw ratio and the submental drop are read from the primary photograph (`references/side_front_tilghman_1919_nara_292119.jpg`): the side view's jaw border runs level from the chin to the throat (rows 1190 to 1215 at columns 1055 to 850), and in the front view the neck at row 1220 is 0.86 of the jaw's breadth at the angle.
+- The cervicomental angle depends on the head's pitch. The soldier's neck leans forward and the photo's head is bent down, so the angle is a guard only.
