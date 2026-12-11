@@ -626,7 +626,10 @@ Role: SCHED · Literature: A-SVGF gradient check · More detail: [../systems/lig
 
 ### Large world (proposed, world plan W6)
 
-These terms are proposed by the [world plan](../systems/world/plan.md). Nothing here is built. A **stream cell** (256 m, `CONTEXT.md`) is the streaming unit. It is not a world cell of the cache.
+These terms are proposed by the [world plan](../systems/world/plan.md). Nothing here is built.
+
+**World cell (streaming)** vs **world cell (lighting cache)**: two systems share the word, by decision (Anthony, 11 Dec 2026). A world cell (streaming) is a 256 m square of the world grid that loads and unloads as a unit ([ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md), `CONTEXT.md`). A world cell (lighting cache) is the cache cell defined above (25 cm and up). In lighting text, always write the qualifier when the streaming cell is meant.
+Role: TOOL · Literature: Unreal World Partition grid cell (streaming) · More detail: [world-streaming.md](../systems/world-streaming.md)
 
 **Lighting reach** (proposed): the distance from the eye to which the near tier (level-0 voxels, the finest world cells, ReSTIR direct, the mesh SDF tracer) serves a pixel. About 64 m today.
 Role: SCHED · Literature: Lumen max trace distance; DDGI volume extent · More detail: [world plan W6](../systems/world/plan.md#w6-large-scale-lighting)
@@ -637,16 +640,16 @@ Role: SCHED · Literature: GIBS screen-relative size (§1.6, deviates: discrete 
 **Band blend** (proposed): the distance over which two neighbouring distance bands are mixed by a weight that depends only on the pixel's distance, so a band edge shows no seam.
 Role: OUT · Literature: — (same rule as the footprint-level blend of the per-frame cascades) · More detail: [per-frame-cascades.md](../systems/lighting/per-frame-cascades.md)
 
-**Far field** (proposed): the light a pixel past the lighting reach gets: coarse cache levels per stream cell (B1, B2), the far sky fill (B3), sun visibility through the far shadow field and the terrain horizon map.
+**Far field** (proposed): the light a pixel past the lighting reach gets: coarse cache levels per world cell (streaming) (B1, B2), the far sky fill (B3), sun visibility through the far shadow field and the terrain horizon map.
 Role: OUT · Literature: Lumen far field; DDGI coarse cascades (camera-centred, rejected here) · More detail: [large-world-lighting.md](research/large-world-lighting.md)
 
-**Far shadow field** (proposed): a coarse signed distance field per stream cell, cooked from the cell's static meshes and world-anchored. A sun ray that leaves the near mesh SDFs continues in it.
+**Far shadow field** (proposed): a coarse signed distance field per world cell (streaming), cooked from the cell's static meshes and world-anchored. A sun ray that leaves the near mesh SDFs continues in it.
 Role: VIS · Literature: UE distance field shadows on the global SDF (deviates: per-cell bricks, not a camera clipmap); Lumen far field · More detail: [large-world-lighting.md](research/large-world-lighting.md)
 
 **Terrain horizon map** (proposed): for each terrain sample, the horizon elevation in a fixed set of directions. It gives sun visibility and sky visibility against the terrain without rays.
 Role: VIS · Literature: Max 1988 horizon mapping; Timonen and Westerholm 2010 · More detail: [large-world-lighting.md](research/large-world-lighting.md)
 
-**Far sky fill** (proposed): the indirect light of the farthest band: baked terrain irradiance and sky visibility per stream cell, weighted by the current sun and the sky-view LUT, plus one ground bounce. It costs no rays.
+**Far sky fill** (proposed): the indirect light of the farthest band: a cooked basis per world cell (streaming) of terrain irradiance over a set of sun directions, plus sky visibility and one ground bounce, interpolated for the current sun every frame. The sun always moves, so no time of day is baked. It costs no rays.
 Role: STORE · Literature: baked irradiance / PRT for static far terrain; no Lumen equivalent · More detail: [large-world-lighting.md](research/large-world-lighting.md)
 
 **Transmittance LUT** (proposed): a 2D table of atmosphere transmittance by height and view zenith, rebuilt when the atmosphere changes.
@@ -655,8 +658,11 @@ Role: STORE · Literature: Hillaire 2020 §4; Bruneton and Neyret 2008 · More d
 **Multi-scattering LUT** (proposed): a 2D table of the higher-order scattering term by height and sun zenith.
 Role: STORE · Literature: Hillaire 2020 §5 · More detail: [large-world-lighting.md](research/large-world-lighting.md)
 
-**Sky-view LUT** (proposed): the sky radiance around the eye for the current sun, the value that fills `Scene::sky` and that a GI miss reads.
+**Sky-view LUT** (proposed): the sky radiance around the eye for the current sun, the value that fills `Scene::sky` and that a GI miss reads. It is rebuilt every frame, because the sun always moves.
 Role: SAMPLE · Literature: Hillaire 2020 §5; GIBS/DDGI/Lumen sky on miss · More detail: [large-world-lighting.md](research/large-world-lighting.md)
+
+**Sun staleness** (proposed): how many degrees the sun has moved since a cache entry's sun visibility was last traced. Each distance band has a tolerance θ_b from the tuning loop. The relight count per frame is `entries × ω × dt / θ_b`, so a moving sun costs a steady trickle bounded by its angular speed ω.
+Role: SCHED · Literature: — (extends the sun band) · More detail: [world plan W6](../systems/world/plan.md#w6-large-scale-lighting)
 
 **Aerial perspective volume** (proposed): a coarse camera froxel volume of atmosphere in-scatter and transmittance to about 32 km, applied by compose. It is separate from the fog froxel grid and does not count the same medium twice.
 Role: OUT · Literature: Hillaire 2020 §5 · More detail: [large-world-lighting.md](research/large-world-lighting.md)

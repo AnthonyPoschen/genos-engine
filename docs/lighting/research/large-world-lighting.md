@@ -6,6 +6,7 @@ The problem: keep the GI accuracy, use less compute per frame than today, and li
 
 ## Rules checked for every row
 
+- **The sun always moves.** No row may assume a still sun or bake one time of day (Anthony, 11 Dec 2026).
 - **Pre-fill.** A newly seen far pixel has a value on the frame it appears. The B3 baked fill gives that value with no rays.
 - **No whole-frame reuse.** Every band runs the every-frame cheap check. A far band refreshes a share per frame, not a held frame.
 - **Repeatable references.** The tuning loop uses fixed viewpoints, fixed exposure, a fine-everywhere picture, and the path-traced reference.
@@ -16,14 +17,14 @@ The problem: keep the GI accuracy, use less compute per frame than today, and li
 | Technique part | Role | Our term | Verdict |
 |---|---|---|---|
 | GIBS screen-relative surfel size (§1.6) | STORE | cache cell size, cache level | extend: discrete levels per distance band, tuned by measurement |
-| GIBS trapezoid acceleration grid (§1.7) | STORE | acceleration grid (proposed) | extend: keyed per stream cell for B2 |
+| GIBS trapezoid acceleration grid (§1.7) | STORE | acceleration grid (proposed) | extend: keyed per world cell (streaming) for B2 |
 | Lumen world radiance cache (far rays) | STORE | world radiance cache (WRC), world cells | extend: more levels and a band per level, same hash |
 | DDGI cascaded probe volumes, camera-centred | STORE | — | no-equivalent: rejected, camera-centred volumes change stored light ([ADR 0012](../../adr/0012-gi.md)) |
 | DDGI probe relocation and visibility moments | VIS | visibility / leak test | new, later: only if B1 leaks through thin walls in the loop |
-| Lumen "far field" (HLOD traced past the near scene) | STORE | far shadow field (proposed) | new: a coarse SDF per stream cell, world-anchored |
+| Lumen "far field" (HLOD traced past the near scene) | STORE | far shadow field (proposed) | new: a coarse SDF per world cell (streaming), world-anchored |
 | Amortised probe update (DDGI rolling update; Lumen surface cache budget) | SCHED | work cap, priority, refresh frames per band | extend: rolling stride per band |
-| Change-driven invalidation | SCHED | wake, change record, smart wake | extend: a stream cell load and a terrain edit are change records at the band's level |
-| Precomputed irradiance for static far terrain (baked light maps, PRT) | STORE | far sky fill (proposed) | new: baked per stream cell for a set of sun angles; no rays |
+| Change-driven invalidation | SCHED | wake, change record, smart wake | extend: a world cell (streaming) load and a terrain edit are change records at the band's level |
+| Precomputed irradiance for static far terrain (baked light maps, PRT) | STORE | far sky fill (proposed) | new: a basis per world cell (streaming) over sun directions, interpolated every frame; no rays |
 
 ## Shadows
 
@@ -41,11 +42,12 @@ The problem: keep the GI accuracy, use less compute per frame than today, and li
 |---|---|---|---|
 | Hillaire 2020 transmittance LUT | STORE | transmittance LUT (proposed) | new |
 | Hillaire 2020 multi-scattering LUT | STORE | multi-scattering LUT (proposed) | new |
-| Hillaire 2020 sky-view LUT | SAMPLE | sky light, sky-view LUT (proposed) | extend: fills `Scene::sky`, the value a miss reads |
+| Hillaire 2020 sky-view LUT | SAMPLE | sky light, sky-view LUT (proposed) | extend: fills `Scene::sky`, the value a miss reads; rebuilt every frame |
 | Hillaire 2020 aerial perspective froxel volume | OUT | aerial perspective volume (proposed) | new: coarse, separate from the fog froxel grid |
 | Hillaire 2015 froxel fog | OUT | froxel grid, height fog | equivalent (ADR 0018) |
 | Bruneton and Neyret 2008 precomputed scattering | STORE | — | no-equivalent: replaced by Hillaire 2020 |
-| Time of day | TOOL / SCHED | sun clock, sun band | extend: per-band rules for a moving sun |
+| Time of day, continuous (the sun always moves) | TOOL / SCHED | sun clock, sun band, sun staleness (proposed) | extend: a per-band relight trickle of `entries × ω × dt / θ_b`; sun share applied every frame; visibility and bounce time-sliced |
+| Sun-angle basis for static far light (precomputed transfer over sun directions) | STORE | far sky fill (proposed) | new: a cooked basis interpolated per frame, never one baked time |
 
 ## Sources
 
