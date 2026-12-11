@@ -361,3 +361,37 @@ fn group_info_reports_regular_grid_aspect_and_a_known_dent() {
     assert!((number(&quality, "inside_offset_max") - depth).abs() < 1e-12, "surface_quality group should echo the same dent {quality:?}");
     assert!(quality.get("aspect_p50").is_some(), "surface_quality group should echo aspect {quality:?}");
 }
+
+#[test]
+fn an_edit_that_only_touches_locked_vertices_is_refused_naming_the_groups() {
+    // Before: select_move on a fully locked selection replied ok with
+    // locked_held and changed nothing, which reads as an edit that was made.
+    let lock_top = r#"{"command":"group","op":"lock","names":["top"]}"#;
+    let select_bottom = r#"{"command":"select","by":"box","min":[-1,-1,-1],"max":[1,0,1]}"#;
+    let select_top = r#"{"command":"select","by":"box","min":[-1,0.15,-1],"max":[1,1,1]}"#;
+    let mut docs = sphere();
+    run(&mut docs, TOP).ok();
+    run(&mut docs, lock_top).ok();
+    run(&mut docs, r#"{"command":"select_mode","mode":"vertex"}"#).ok();
+    let before = mesh(&docs);
+
+    // Held: the selection is all outside the lock, and the move is refused by name.
+    run(&mut docs, select_bottom).ok();
+    for edit in [
+        r#"{"command":"select_move","delta":[0,0.1,0]}"#,
+        r#"{"command":"brush_stroke","kind":"inflate","path":[[0,-0.5,0]],"radius":0.1,"strength":0.05,"on_surface":false}"#,
+    ] {
+        let Err(e) = run(&mut docs, edit) else { panic!("a fully locked edit replied ok: {edit}") };
+        assert!(e.contains("top") && e.contains("locked"), "the refusal names the group: {e}");
+        assert_eq!(bits(&before), bits(&mesh(&docs)), "a refused edit changes nothing: {edit}");
+    }
+
+    // Not refused: the same edit inside the group, and a whole-mesh edit that moves
+    // some vertices inside the group and holds the rest (reported as locked_held).
+    run(&mut docs, select_top).ok();
+    let inside = run(&mut docs, r#"{"command":"select_move","delta":[0,0.05,0]}"#);
+    assert!(inside.is_ok(), "an edit inside the group is not refused: {inside:?}");
+    run(&mut docs, r#"{"command":"select","by":"all"}"#).ok();
+    let reply = run(&mut docs, r#"{"command":"select_move","delta":[0,0.01,0]}"#).unwrap_or(Value::Null);
+    assert!(reply.get("locked_held").is_some(), "a partly held edit still reports what was held: {reply:?}");
+}

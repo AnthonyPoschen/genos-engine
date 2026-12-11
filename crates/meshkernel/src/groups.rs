@@ -872,6 +872,22 @@ impl Mesh {
         Ok(held)
     }
 
+    /// The refusal for an edit whose every move was held by the lock: the
+    /// command ran, but nothing it changed is outside the locked vertices, so
+    /// a reply of `ok` would read as an edit that was made.
+    #[must_use]
+    pub fn fully_held_refusal(&self, named: &[String], held: usize) -> String {
+        let by = if named.is_empty() {
+            "the live mirror (its derived half is not editable)".to_owned()
+        } else {
+            format!("the group lock ({})", named.join(", "))
+        };
+        format!(
+            "refused: every vertex this edit moves is locked ({held} vertices held by {by}) and nothing was changed; \
+             select vertices inside the active groups, name them with in_groups, or unlock first (group op unlock)"
+        )
+    }
+
     /// Put vertices created since `before` into each named group at weight 1,
     /// so a remesh or subdivide inside a lock does not freeze its own new verts.
     pub fn admit_new_vertices(&mut self, before: &Mesh, names: &[String]) {
