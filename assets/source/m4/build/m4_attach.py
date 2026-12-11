@@ -146,6 +146,91 @@ elif name == "optic_holographic":
     d.prism("holo_lever", [[-0.01, 0.004], [0.03, 0.006], [0.03, 0.011], [-0.01, 0.01]], 0.003, x=0.0215, bevel=0.0006, seg=2)
     mats = {"holo_base": ANOD, "holo_battery": ANOD, "holo_hood_1": ANOD, "holo_hood_-1": ANOD, "holo_hood_top": ANOD, "holo_window_frame": ANOD, "holo_window": GLASS, "holo_clamp": ANOD, "holo_lever": PARK}
 
+elif name == "optic_mini_reflex":
+    # A generic open-emitter micro reflex sight (no maker's shape): a low box
+    # body 45 x 26 x 30 mm on a flat Picatinny clamp with one cross-bolt, a
+    # thin rectangular hood round one window that leans 12 degrees forward,
+    # open at the back, the emitter at the rear of the base, and two
+    # brightness buttons on the right side. Amber-coated window, red dot.
+    rail_clamp("mrs_clamp", -0.0225, 0.0225, height=0.006, width=0.026)
+    # The cross-bolt lies in the rail slot under the socket (slots at 2.5 mm
+    # + 10 mm k on the M4's rails and on the offset mount's rail).
+    d.cyl("mrs_cross_bolt", 0.0013, 0.031, [-0.0155, -0.0012, 0.0025], axis="x", seg_hi=24, seg_lo=8)
+    for side in (1, -1):
+        d.cyl("mrs_cross_bolt_head_%d" % side, 0.0028, 0.0014, [side * 0.0132, -0.0012, 0.0025], axis="x" if side > 0 else "-x", seg_hi=24, seg_lo=8)
+    d.bbox("mrs_body", [-0.0125, 0.006, -0.0225], [0.0125, 0.0155, 0.0225], 0.002)
+    LENS_Y, LENS_Z, TILT = 0.0228, 0.008, 12.0
+    t = math.radians(TILT)
+
+    def tilted(part, size, v, w):
+        """A box in the window's frame (v up the window, w along its normal), tilted forward."""
+        c = [0.0, LENS_Y + v * math.cos(t) - w * math.sin(t), LENS_Z + v * math.sin(t) + w * math.cos(t)]
+        d._add(part, {"kind": "cuboid", "size": size}, c, [TILT, 0, 0])
+
+    # The hood: two posts and a top bar round a 20 x 13 mm window, on the body.
+    for side in (1, -1):
+        d._add("mrs_hood", {"kind": "cuboid", "size": [0.0025, 0.0165, 0.0055]}, [side * 0.01125, LENS_Y - 0.0002, LENS_Z + 0.0003], [TILT, 0, 0])
+    tilted("mrs_hood", [0.025, 0.0025, 0.0055], 0.0080, 0.0)
+    tilted("mrs_lens", [0.0201, 0.0150, 0.0010], 0.0, 0.0)
+    # The red dot on the back of the window, where the emitter puts it.
+    tilted("mrs_dot", [0.0011, 0.0011, 0.0003], 0.0, -0.00065)
+    d.bbox("mrs_emitter", [-0.0035, 0.0155, -0.0200], [0.0035, 0.0185, -0.0130], 0.0006)
+    for k, zz in enumerate((-0.0100, 0.0040)):
+        d.cyl("mrs_button_%d" % k, 0.0024, 0.0013, [-0.0125, 0.0108, zz], axis="-x", seg_hi=24, seg_lo=8)
+    mats = {"mrs_clamp": ANOD, "mrs_body": ANOD, "mrs_hood": ANOD, "mrs_lens": "lens_amber", "mrs_dot": "reticle_red", "mrs_emitter": GLASS,
+            "mrs_button_0": RUB, "mrs_button_1": RUB, "mrs_cross_bolt": PARK, "mrs_cross_bolt_head_1": PARK, "mrs_cross_bolt_head_-1": PARK}
+
+elif name == "offset_mount":
+    # A 45 degree offset mount: a clamp on the rifle's top rail (one
+    # cross-bolt in a slot) and an arm that holds a short Picatinny section
+    # turned 45 degrees about the bore to the right (-x). Its socket
+    # `offset_optic` is on the canted rail's teeth top, +y out of the rail
+    # (rotation [0, 0, 45]); an optic sits on it as on the top rail.
+    rail_clamp("om_clamp", -0.014, 0.030, height=0.008, width=0.026)
+    d.cyl("om_cross_bolt", 0.0013, 0.031, [-0.0155, -0.0012, 0.0025], axis="x", seg_hi=24, seg_lo=8)
+    for side in (1, -1):
+        d.cyl("om_cross_bolt_head_%d" % side, 0.0028, 0.0014, [side * 0.0132, -0.0012, 0.0025], axis="x" if side > 0 else "-x", seg_hi=24, seg_lo=8)
+    P = (-0.0355, 0.0235)
+    c45 = math.sqrt(0.5)
+
+    def cant(u, v):
+        """The canted rail's frame (u across, v out of the rail) to the mount's x, y."""
+        return [round(P[0] + u * c45 - v * c45, 6), round(P[1] + u * c45 + v * c45, 6)]
+
+    def ccw(poly):
+        area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(poly, poly[1:] + poly[:1]))
+        return poly if area > 0 else poly[::-1]
+
+    # The arm: from the clamp's top to under the canted rail, kept out of the
+    # top optic's view (21.5 mm about its axis, 34 mm over the rail).
+    arm = [[0.010, 0.0035], [-0.013, 0.0035], cant(-0.012, -0.012), cant(-0.012, -0.0055), cant(0.012, -0.0055), [-0.013, 0.014], [0.010, 0.009]]
+    d.prism_xy("om_arm", ccw(arm), 0.044, z0=-0.014, bevel=0.0008, seg=2)
+    core = [cant(u, v) for u, v in [[-0.0078, -0.0055], [0.0078, -0.0055], [0.0078, -0.0027], [-0.0078, -0.0027]]]
+    d.prism_xy("om_rail", ccw(core), 0.0665, z0=-0.0235, bevel=0.0004, seg=2)
+    tooth = [[-0.0106, -0.003], [-0.0078, -0.003], [-0.0078, -0.0043], [0.0078, -0.0043], [0.0078, -0.003], [0.0106, -0.003], [0.0098, 0.0], [-0.0098, 0.0]]
+    d.prism_xy("om_rail_teeth", ccw([cant(u, v) for u, v in tooth]), 0.00477, z0=-0.014885, bevel=0.0008, seg=2)
+    d.array_last(5, [0, 0, 0.01])
+    d.cmds.append({"command": "set_socket", "name": "offset_optic", "position": [P[0], P[1], 0.0], "rotation": [0, 0, 45]})
+    mats = {"om_clamp": ANOD, "om_arm": ANOD, "om_rail": ANOD, "om_rail_teeth": ANOD, "om_cross_bolt": PARK}
+
+elif name == "riser_mount":
+    # A low riser for a micro reflex on the top rail: a clamp, a block and a
+    # Picatinny section 14.5 mm over the rifle's rail (teeth top). Its socket
+    # `riser_optic` is on the teeth top. It lifts the dot's line clear of a
+    # light or laser on the handguard's top rail.
+    H = 0.0145
+    rail_clamp("rm_clamp", -0.022, 0.022, height=0.006, width=0.026)
+    d.cyl("rm_cross_bolt", 0.0013, 0.031, [-0.0155, -0.0012, 0.0025], axis="x", seg_hi=24, seg_lo=8)
+    for side in (1, -1):
+        d.cyl("rm_cross_bolt_head_%d" % side, 0.0028, 0.0014, [side * 0.0132, -0.0012, 0.0025], axis="x" if side > 0 else "-x", seg_hi=24, seg_lo=8)
+    d.bbox("rm_block", [-0.012, 0.0055, -0.022], [0.012, H - 0.0054, 0.022], 0.0012)
+    d.prism_xy("rm_rail", [[-0.0078, H - 0.0055], [0.0078, H - 0.0055], [0.0078, H - 0.0027], [-0.0078, H - 0.0027]], 0.044, z0=-0.022, bevel=0.0004, seg=2)
+    tooth = [[-0.0106, H - 0.003], [-0.0078, H - 0.003], [-0.0078, H - 0.0043], [0.0078, H - 0.0043], [0.0078, H - 0.003], [0.0106, H - 0.003], [0.0098, H], [-0.0098, H]]
+    d.prism_xy("rm_rail_teeth", tooth, 0.00477, z0=-0.014885, bevel=0.0008, seg=2)
+    d.array_last(3, [0, 0, 0.01])
+    d.cmds.append({"command": "set_socket", "name": "riser_optic", "position": [0.0, H, 0.0]})
+    mats = {"rm_clamp": ANOD, "rm_block": ANOD, "rm_rail": ANOD, "rm_rail_teeth": ANOD, "rm_cross_bolt": PARK}
+
 elif name == "optic_iron":
     # Rear BUIS, raised: base 32 mm long, aperture 34 mm over the rail, at rifle z -0.05.
     z0 = -0.10
@@ -382,10 +467,26 @@ elif name in ("mag_stanag_30", "mag_pmag_40"):
     d.bbox("mag_floorplate", [-wide / 2 - 0.001, yb - 0.0005, z0f], [wide / 2 + 0.001, yb + 0.005, z1f], 0.0008)
     ytop = pts[0][1]
     d.box("mag_catch_notch", [wide / 2 - 0.0012, Y(178.5) - oy, Z(405.5) - oz], [wide / 2 + 0.0002, Y(173.5) - oy, Z(415) - oz])
-    if hi:
-        for side in (1, -1):
-            d.bbox("mag_feed_lip_%d" % side, [min(side * 0.0068, side * (wide / 2)), ytop - 0.0016, Z(404) - oz], [max(side * 0.0068, side * (wide / 2)), ytop, Z(452) - oz], 0.0003)
-        d.bbox("mag_follower", [-0.0075, ytop - 0.0075, Z(408) - oz], [0.0075, ytop - 0.0035, Z(494) - oz], 0.0006)
+    # The feed lips (both levels: they show through the rifle's ejection
+    # port with the bolt locked back): a narrow open box 17 mm wide on the
+    # body's top (the seat) that rises 6.9 mm into the upper's floor opening,
+    # to 2.6 mm under the bolt carrier, the lips turned in over its rear half,
+    # and the follower at the top as on an empty magazine. A separate part:
+    # the seat is the body's top.
+    lip_top = ytop + 0.0069
+    hw, wall = 0.0085, 0.001
+    zr, zf = Z(406) - oz, Z(494) - oz
+    for side in (1, -1):
+        d.box("mag_feed_lips", [min(side * (hw - wall), side * hw), ytop, zr], [max(side * (hw - wall), side * hw), lip_top, zf])
+        d.box("mag_feed_lips", [min(side * 0.0052, side * (hw - wall)), lip_top - 0.001, zr], [max(side * 0.0052, side * (hw - wall)), lip_top, Z(452) - oz])
+    for z0w, z1w in ((zr, zr + wall), (zf - wall, zf)):
+        d.box("mag_feed_lips", [-(hw - wall), ytop, z0w], [hw - wall, lip_top, z1w])
+    # The follower: a tan moulding with a raised step on its left half, up under the lips.
+    fw = hw - wall - 0.0003
+    fy = lip_top - 0.0022
+    d.box("mag_follower", [-fw, ytop, zr + wall + 0.0003], [fw, fy, zf - wall - 0.0003])
+    d.box("mag_follower", [0.0005, fy, zr + wall + 0.0003], [fw, fy + 0.001, Z(440) - oz])
+    mats["mag_feed_lips"] = PAINT if name == "mag_stanag_30" else POLY
     if name == "mag_stanag_30":
         # USGI magazines are aluminium under a matte dry-film coat: paint, not bare anodising.
         mats.update({body: PAINT, "mag_floorplate": PAINT, "mag_follower": "polymer_tan", "mag_catch_notch": PAINT})

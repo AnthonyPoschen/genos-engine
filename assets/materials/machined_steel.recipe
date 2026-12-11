@@ -1,0 +1,16 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Bare machined steel for small working faces that are not coated or that use polishes (a bolt face, an extractor, a cam pin): a bright grey metal with fine machining lines and a little dirt in the cavities.",
+  "base_color": [0.3800, 0.3850, 0.3900],
+  "roughness": 0.32,
+  "metallic": 1,
+  "pattern": "brushed_metal",
+  "dirt_color": [0.0437, 0.0343, 0.0242],
+  "params": [
+    { "name": "wear", "default": 0, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.4, "min": 0, "max": 1 },
+    { "name": "pattern_strength", "default": 0.3, "min": 0, "max": 1 },
+    { "name": "roughness_variation", "default": 0.2, "min": 0, "max": 1 }
+  ]
+}

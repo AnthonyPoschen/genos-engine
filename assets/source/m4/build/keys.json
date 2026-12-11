@@ -111,6 +111,14 @@
        "key": "ffc169416a165fe0"
       },
       "clip_sets": []
+     },
+     {
+      "name": "mini_reflex",
+      "mesh": {
+       "path": "assets/meshes/m4/riser_mini_reflex.json",
+       "key": "2e7fb6505e0d1af5"
+      },
+      "clip_sets": []
      }
     ]
    },
@@ -193,6 +201,30 @@
       "clip_sets": []
      }
     ]
+   },
+   {
+    "name": "optic_offset",
+    "order": 8,
+    "optional": true,
+    "default": "mini_reflex",
+    "options": [
+     {
+      "name": "mini_reflex",
+      "mesh": {
+       "path": "assets/meshes/m4/offset_mount_reflex.json",
+       "key": "0e60b69b504b5485"
+      },
+      "clip_sets": []
+     },
+     {
+      "name": "red_dot",
+      "mesh": {
+       "path": "assets/meshes/m4/offset_mount_red_dot.json",
+       "key": "f36ab8a74b48bcc4"
+      },
+      "clip_sets": []
+     }
+    ]
    }
   ]
  },
@@ -237,5 +269,17 @@
  },
  "assets/meshes/m4/sight_front.json": {
   "key": "e5c7897bf0e03a6f"
+ },
+ "assets/meshes/m4/optic_mini_reflex.json": {
+  "key": "86e1a7205a06278f"
+ },
+ "assets/meshes/m4/offset_mount_reflex.json": {
+  "key": "0e60b69b504b5485"
+ },
+ "assets/meshes/m4/offset_mount_red_dot.json": {
+  "key": "f36ab8a74b48bcc4"
+ },
+ "assets/meshes/m4/riser_mini_reflex.json": {
+  "key": "2e7fb6505e0d1af5"
  }
 }

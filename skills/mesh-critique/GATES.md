@@ -73,6 +73,7 @@ The soldier rebuild of 8–9 Dec 2026 is the source. Each numeric gate passed wh
 - **Budget:** spend most of the face budget on the silhouette (bevels, round tubes, the stock profile). A mesh at a quarter of its budget that reads boxy is a fault.
 - **Wear:** wear sits on high and handled edges only. Chalky outlines on every edge are a fault. Anodised aluminium wears to grey-silver, not white.
 - **Markings:** stamped text is a recessed engraving with dirt. It must not wear bright. Proud letters on a face that coincides with the game mesh do not bake at all (the bake takes the nearest surface).
+- **A solid wall behind an opening:** an ejection port, a vent or a window that shows a flat dark face 4 mm in reads as paint, not as an opening. With the bolt locked back the M4's port showed a black wall, so an empty rifle did not look empty. Cast rays through the opening in each state of the mechanism and require the depth and the part the eye must see (`port_view`).
 - **Controls:** a trigger whose finger face is convex is backwards. Put each control (magazine release, bolt catch, selector) where the photograph shows it.
 - **Options float:** every slot option sits on its mount: magazines at one seat depth with the catch notch at the catch, clamps on the rail, a suppressor on the barrel. Gate each option on its socket, not only the default.
 - **Texture sampling:** square texel blocks in a close-up mean the renderer is not filtering. Fix it in the engine, because a game shows the same blocks.
