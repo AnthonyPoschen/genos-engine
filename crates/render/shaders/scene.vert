@@ -17,9 +17,12 @@ layout(location = 4) out vec2 v_uv;
 layout(location = 5) flat out vec4 v_atlas;
 layout(location = 6) flat out vec4 v_normal_atlas;
 layout(location = 7) flat out float v_cutoff;
+layout(location = 8) flat out uint v_mat;
 // The depth pass (gpu.rs make_depth_pipeline) and the shading pass draw the same
 // shapes; both must land on the same depth.
 invariant gl_Position;
+// Below this determinant the model matrix has no inverse: normals keep mat3(model).
+const float SINGULAR_DET = 1.0e-12;
 layout(push_constant) uniform Push {
     mat4 view_proj;
 } pc;
@@ -32,7 +35,11 @@ void main() {
     vec3 local_normal = in_normal;
     skin_dqs(item.ids.z, item.ids.w, in_joints, in_weights, local_pos, local_normal);
     vec4 world = item.model * vec4(local_pos, 1.0);
-    vec3 spun = mat3(item.model) * local_normal;
+    // The inverse transpose: a weapon squeezed for a zoomed optic (scope.rs
+    // viewmodel_pose) keeps its true normals.
+    mat3 linear = mat3(item.model);
+    mat3 normal_matrix = abs(determinant(linear)) > SINGULAR_DET ? transpose(inverse(linear)) : linear;
+    vec3 spun = normal_matrix * local_normal;
     float len = length(spun);
     gl_Position = pc.view_proj * world;
     v_pos = world.xyz;
@@ -43,4 +50,5 @@ void main() {
     v_atlas = item.atlas;
     v_normal_atlas = item.normal_atlas;
     v_cutoff = item.extra.x;
+    v_mat = floatBitsToUint(item.extra.w);
 }

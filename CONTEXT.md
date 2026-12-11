@@ -193,7 +193,7 @@ A force on the space payload. Throttle times max force along the chassis-frame d
 _Avoid_: Rocket body, orbit
 
 **Wide position**:
-The `f64` metres of an orbit's integration state, and of the world origin subtracted from it. The chassis pose is that position minus the origin, stored as `f32`. Math positions stay `f32`.
+The `f64` metres of an orbit's integration state, and of the world origin subtracted from it. The chassis pose is that position minus the origin, stored as `f32`. "Math positions stay `f32`" is superseded by ADR 0048 (accepted by Anthony 2026-12-11): world positions are `f64` **World positions**.
 _Avoid_: f32 position, double vector
 
 **Orbit**:
@@ -314,11 +314,35 @@ _Avoid_: GUID, UUID, asset id
 
 **Asset registry**:
 `asset-registry.jsonl` at the project root: one line per asset with its key, path, content hash, size, and created and updated times. A line whose file is gone and unmatched is lost.
-_Avoid_: Asset database, manifest, meta file
+_Avoid_: Asset database, meta file
 
 **Asset reference**:
 A path plus an asset key, with the field that holds it. The path is primary. The key is the fallback when the path finds no file.
 _Avoid_: Link, dependency
+
+**Logical asset**:
+One thing a person or an agent looks for (a weapon, an optic, a material), with its companion files folded under its main file. The catalogue, the search and the Assets panel list logical assets, not files.
+_Avoid_: Asset group, bundle
+
+**Companion file**:
+A file that belongs to a main file and is not looked for on its own: a baked map (`<main>_albedo.png`), a material legend (`<main>_materials.json`), a `.weapon` rig, a manifest.
+_Avoid_: Sidecar, child asset
+
+**Family**:
+A folder that holds what is unique to one thing: `assets/weapons/<name>/`, `assets/characters/<name>/`.
+_Avoid_: Package, bundle
+
+**Library**:
+A folder of things that several families share or a player swaps: `assets/attachments/<category>/`, `assets/magazines/`, `assets/clothing/`, `assets/materials/`.
+_Avoid_: Shared folder, common
+
+**Manifest**:
+A `.manifest` document at the root of a family or library item: its role, one-line description, tags, files, and the mounts it provides or its slots accept.
+_Avoid_: Meta file, descriptor
+
+**Mount standard**:
+A named physical interface (`picatinny`, `thread_1_2x28`, `stanag_well`, `humanoid_body`) with parameters. A slot accepts one; an item provides one. Fit is a match of standards plus per-weapon overrides, not a list of parts.
+_Avoid_: Compatibility list, adapter
 
 **Skeleton**:
 A `.skeleton` document: bones and a bind pose that meshes share. A mesh names one.
@@ -351,6 +375,14 @@ _Avoid_: Cull, mask
 **Slot shape**:
 A corrective shape driven by equipped slot options, not by a bone angle. An option names the shape and a weight. Its offsets go on the rest positions before skinning, for example `ear_tuck` under a helmet.
 _Avoid_: Morph target, blendshape (for this driver)
+
+**Scope portal**:
+The hole a magnified optic's lens makes in the weapon: the weapon's surfaces past the lens plane, inside the cone from the eye through the lens, are not drawn, so the zoomed world shows there. It is not a second camera.
+_Avoid_: Picture-in-picture, render target, scope texture
+
+**Exit pupil**:
+The small disc behind a magnified optic, at its eye relief, through which all its light leaves. An eye off it or too far from it sees the scope shadow.
+_Avoid_: Eye box (for the shader term)
 
 **Socket**:
 A named frame on a mesh document: a position and a rotation in the rest pose, on a bone or in the document's own frame. A character's `weapon` socket holds a weapon. A weapon's `grip_r` socket goes to it, and the weapon's `foregrip_l` socket is an IK target for the other hand.
@@ -519,3 +551,51 @@ _Avoid_: Spline, steering path
 **Navigation intent**:
 The replicated goal and the next corner. A player runtime follows it and does not search.
 _Avoid_: Path blob, flow field
+
+**World position** (proposed, ADR 0048):
+A position in `f64` metres from the map's south-west corner at sea level. The scene, physics bodies, the server, and scripts store it. The GPU never sees it.
+_Avoid_: Double vector, absolute position
+
+**Camera-relative position** (proposed, ADR 0048):
+A world position minus the camera's world position, narrowed to `f32`. It is what the GPU receives.
+_Avoid_: View position, local position
+
+**World cell** (streaming; ADR 0049, 256 m accepted by Anthony 2026-12-11):
+One square of the world grid, 256 m by default, that loads and unloads as a unit. It owns the objects whose pivot is in it. The lighting cache also has a "world cell" (a cache cell, 25 cm and up). Two systems share the word by decision. In lighting text, write "world cell (streaming)" or "world cell (lighting cache)".
+_Avoid_: Stream cell, chunk, tile, sector
+
+**Asset handle** (proposed, ADR 0049):
+A counted reference to one resident asset. A clone adds one to the count. A drop removes one.
+_Avoid_: Asset pointer, resource handle
+
+**Residency cache** (proposed, ADR 0049):
+The resident assets whose count is zero. They stay loaded until a budget needs their bytes.
+_Avoid_: Garbage list, unload queue
+
+**Far stand-in** (proposed, ADR 0049):
+A merged, simplified mesh with a baked material that draws in place of a group of far world cells.
+_Avoid_: HLOD actor, proxy
+
+**Terrain layer** (proposed):
+One PBR material that the terrain blends by weight. Rules and painted overrides give the weights.
+_Avoid_: Splat, texture layer
+
+**Biome** (proposed):
+A named rule set for an area: terrain layers, foliage scatter, wind exposure, and an audio reverb preset.
+_Avoid_: Zone, region
+
+**Wind field** (proposed):
+The world-anchored grid of wind velocity around the camera that moves foliage.
+_Avoid_: Wind zone, wind volume
+
+**Server** (proposed, core-networking plan):
+The runtime process that is the only writer of replicated state. It can be headless.
+_Avoid_: Authority runtime, host
+
+**Client** (proposed, core-networking plan):
+A runtime process that a player uses. It predicts its owned body and interpolates the rest.
+_Avoid_: Player runtime, peer
+
+**Interest** (proposed, core-networking plan):
+The set of `NetId`s a connection may receive. It follows the world cells near the connection's view body.
+_Avoid_: Relevancy (that is the asset set), scope

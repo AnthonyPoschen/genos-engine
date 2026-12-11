@@ -186,8 +186,10 @@ mod particle_pass;
 mod pass_sync;
 mod skinning;
 mod stage;
+mod stream_probe;
 mod traffic;
 
+pub use stream_probe::{StreamPartProbe, StreamProbe, StreamTextureProbe};
 pub use traffic::VkTraffic;
 
 #[path = "debug_view.rs"]
@@ -308,6 +310,12 @@ pub struct Renderer {
     /// Real fences signal immediately on lavapipe. This wait is the slow fence
     /// the harness uses so a blocked drain still fails the 100 ms budget.
     slow_fence: Option<Duration>,
+    /// The optic the eye looks through this frame (`scope.rs`); none draws no lens.
+    scope: Option<crate::scope::ScopeView>,
+    /// The lens history's jitter and camera (`scope::LensHistory`).
+    lens_history: crate::scope::LensHistory,
+    /// Each draw's own demand on its streamed atlas, last frame ([`Self::stream_probe`]).
+    stream_parts: Vec<crate::material_stream::PartDemand>,
 }
 
 impl Renderer {
@@ -340,6 +348,9 @@ impl Renderer {
                     ..debug_view::DebugState::default()
                 },
                 slow_fence: None,
+                scope: None,
+                lens_history: crate::scope::LensHistory::default(),
+                stream_parts: Vec::new(),
             },
             permit,
         ))
@@ -1054,8 +1065,21 @@ impl Renderer {
         // after a power step with no bounce at all, a pop below both levels.
         self.gpu.sync_materials(world)?;
         let aspect = self.width as f32 / self.height.max(1) as f32;
-        let matrix = view_proj(camera, aspect);
+        let mut fresh = false;
+        if self.scope.as_ref().is_some_and(crate::scope::ScopeView::temporal) {
+            fresh = self.gpu.ensure_lens_history()?;
+        }
+        let ready = self.gpu.lens_history_ready();
+        let lens = self.lens_history.advance(self.scope.as_ref().filter(|_| ready), camera, (self.width, self.height), fresh);
+        let matrix = crate::scope::jitter_view_proj(view_proj(camera, aspect), camera, lens.jitter, self.width, self.height);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
+        if let Some(view) = &self.scope {
+            self.gpu.scope_portal = view.portal_words(camera);
+            self.gpu.scope_lens = view.lens_words(camera.view_tan, aspect, &lens);
+        } else {
+            self.gpu.scope_portal = [0; crate::scope::PORTAL_WORDS];
+            self.gpu.scope_lens = [0; crate::scope::LENS_WORDS];
+        }
         self.memory.begin_frame();
         self.shapes.begin_frame();
         let pack = pack::pack_frame(world, &matrix, eye, &mut self.memory);
@@ -1070,9 +1094,10 @@ impl Renderer {
         }
         let overlay_verts = self.overlay_verts.clone();
         self.wire_on = wireframe;
-        let views =
+        let demand =
             crate::material_stream::frame_views(world, camera, self.width, self.height, &matrix);
-        self.gpu.tick_materials(self.memory.accounted(), &views)?;
+        self.gpu.tick_materials(self.memory.accounted(), &demand.views)?;
+        self.stream_parts = demand.parts;
         self.fund_stream_pages()?;
         self.gpu.submit_transfer()?;
         let overlay_count = overlay_verts.len() as u32;
@@ -1488,6 +1513,21 @@ impl Renderer {
     }
 
     /// Picture filter for the next draw. The renderer starts at `Off`.
+    /// The optic the eye looks through from the next draw (`docs/systems/scopes.md`).
+    /// `None` draws no lens. The frame stays at 1x
+    /// ([`crate::scope::ScopeView::render_tan`]); the weapon goes through
+    /// [`crate::scope::viewmodel_pose`] (the near plane). The lens adds no
+    /// render image; at high quality it makes one lens history buffer.
+    pub fn set_scope(&mut self, view: Option<crate::scope::ScopeView>) {
+        self.scope = view;
+    }
+
+    /// The optic set by [`Self::set_scope`].
+    #[must_use]
+    pub fn scope(&self) -> Option<&crate::scope::ScopeView> {
+        self.scope.as_ref()
+    }
+
     pub fn set_antialias(&mut self, mode: Antialias) {
         self.gpu.antialias = mode;
     }
@@ -2095,6 +2135,14 @@ struct Gpu {
     particle_stamps_pending: [bool; 2],
     /// View-projection used by the flight that stored scene depth.
     particle_view_proj: [[f32; 16]; 2],
+    /// The scope portal's fragment push words for this frame (`scope_portal.glsl`).
+    scope_portal: [u32; crate::scope::PORTAL_WORDS],
+    /// The scope lens's display-pass push words for this frame (`scope_lens.glsl`).
+    scope_lens: [u32; crate::scope::LENS_WORDS],
+    /// The lens history (`scope_gpu.rs`): a storage buffer, made on first use.
+    lens_hist: Buffer,
+    /// Only under the `scope_one_view` knockout: a lens image.
+    lens_knock: Image,
     /// That flight stored the scene depth image for a later sample.
     particle_depth_retained: [bool; 2],
     /// This frame's scene pass stores depth instead of discarding it.
@@ -3013,6 +3061,10 @@ impl Gpu {
                 particle_query_ready: [false, false],
                 particle_stamps_pending: [false, false],
                 particle_view_proj: [[0.0; 16]; 2],
+                scope_portal: [0; crate::scope::PORTAL_WORDS],
+                scope_lens: [0; crate::scope::LENS_WORDS],
+                lens_hist: Buffer::empty(),
+                lens_knock: Image::empty(),
                 particle_depth_retained: [false, false],
                 store_scene_depth: false,
                 particle_cpu_fence: false,
@@ -6766,11 +6818,20 @@ impl Gpu {
             push_count: u32,
             push: *const Range,
         }
-        let range = Range {
-            stage: 1,
-            offset: 0,
-            size: 64,
-        };
+        // The vertex stage's view_proj, then the fragment stage's scope portal
+        // (scope_portal.glsl, `crate::scope::PORTAL_BYTES`).
+        let ranges = [
+            Range {
+                stage: 1,
+                offset: 0,
+                size: 64,
+            },
+            Range {
+                stage: 16,
+                offset: 64,
+                size: crate::scope::PORTAL_BYTES,
+            },
+        ];
         let sets = [self.desc_layout];
         let info = Info {
             s_type: 30,
@@ -6778,8 +6839,8 @@ impl Gpu {
             flags: 0,
             set_count: 1,
             sets: sets.as_ptr() as *const c_void,
-            push_count: 1,
-            push: &range,
+            push_count: 2,
+            push: ranges.as_ptr(),
         };
         let mut layout = std::ptr::null_mut();
         unsafe {
@@ -8463,7 +8524,7 @@ impl Gpu {
         if block_texel(self.sampled_format[slot]) {
             self.copy_same_size(page.image, atlas, page.width, page.height, level);
         } else {
-            self.blit_nearest(
+            self.blit_stretch(
                 page.image,
                 atlas,
                 page.width,
@@ -8755,7 +8816,9 @@ impl Gpu {
         }
     }
 
-    fn blit_nearest(
+    /// Stretch a resident page over the whole sampled image. Linear filtering:
+    /// a nearest stretch drew a coarse mip as square blocks.
+    fn blit_stretch(
         &self,
         src: Handle,
         dst: Handle,
@@ -8764,6 +8827,7 @@ impl Gpu {
         dst_w: u32,
         dst_h: u32,
     ) {
+        let filter = u32::from(crate::gate::guard(crate::gate::ATLAS_LINEAR_STRETCH));
         #[repr(C)]
         #[derive(Clone, Copy)]
         struct Layers {
@@ -8820,7 +8884,7 @@ impl Gpu {
                 7,
                 1,
                 &blit as *const Blit as *const u8,
-                0,
+                filter,
             );
         }
     }
@@ -10506,6 +10570,7 @@ fn tick_delta(start: u64, end: u64, bits: u32) -> u64 {
 }
 
 include!("aa_gpu.rs");
+include!("scope_gpu.rs");
 include!("lighting_gpu.rs");
 include!("cone_gpu.rs");
 include!("reflections_frame.rs");

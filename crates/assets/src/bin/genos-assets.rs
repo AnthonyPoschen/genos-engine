@@ -7,6 +7,12 @@
 //! genos-assets key PATH... [--new] [--root DIR]
 //! genos-assets sync [--prune] [--root DIR]
 //! genos-assets forget PATH|KEY [--root DIR]
+//! genos-assets catalogue [--json] [--root DIR]
+//! genos-assets search [QUERY...] [--role R] [--family F] [--mount M] [--slot S] [--limit N] [--json]
+//! genos-assets related PATH|KEY|NAME [--json]
+//! genos-assets fits WEAPON [SLOT] | fits --attachment ITEM [--json]
+//! genos-assets new KIND NAME --description TEXT [--role R] [--category C] [--tags A,B]
+//!     [--mount ID[,param=value]...]... [--slot NAME=ID[,param=value]...]... [--force]
 //! ```
 //!
 //! The arguments are the only input. There is no environment variable.
@@ -15,6 +21,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use genos_assets::catalogue::{self, Catalogue, Filter, NewItem};
+use genos_assets::manifest::Slot;
+use genos_assets::mount::{Amount, Mount};
 use genos_assets::{registry, report, Index, Severity};
 
 const HELP: &str = "genos-assets: the project's asset references (ADR 0047)
@@ -46,6 +55,35 @@ usage:
   genos-assets forget PATH|KEY
       Drop one registry line, for an asset deleted on purpose.
 
+logical assets (docs/systems/asset-organization.md):
+  genos-assets catalogue [--json]
+      What exists: logical assets by role and by family, with counts, the
+      roles and the mount standards. Call it before you make anything.
+  genos-assets search [QUERY...] [--role R] [--family F] [--mount M] [--slot S] [--limit N] [--json]
+      Logical assets ranked by name, tags, role, category, family, slots,
+      mounts, description, material names and path. Every word must match;
+      synonyms count (scope is optic, gun is weapon, mag is magazine). With
+      no hit it prints close names and exits 1. --slot S keeps assets with
+      slot S or that fit a slot S. --limit N (default 20).
+  genos-assets related PATH|KEY|NAME [--json]
+      One logical asset: its companion files, what it uses, what uses it,
+      its family, and the slots it fits or the items that fit its slots.
+  genos-assets fits WEAPON [SLOT] [--json]
+  genos-assets fits --attachment ITEM [--json]
+      Mount matching: every item judged against the weapon's slots (one
+      slot, or all), or every weapon slot the item fits, with the reason
+      for each refusal and the mesh document option that equips it.
+  genos-assets new KIND NAME --description TEXT [--role R] [--category C] [--tags A,B]
+                   [--mount ID[,param=value]...]... [--slot NAME=ID[,param=value]...]... [--force]
+      Make a family or library item: the folder (assets/weapons/NAME,
+      assets/attachments/<category>/NAME, ...), NAME.manifest, a CREDITS.md
+      stub and the manifest's registry line. KIND is character, weapon,
+      attachment, magazine, clothing, kit, prop, material or animation_set.
+      --mount is a mount the item provides; --slot is a slot it has and the
+      mount that slot accepts (categories=optic|sight limits the slot).
+      It refuses a name, or a close name of the same role, that exists, and
+      prints the similar assets; --force makes it anyway.
+
 every command:
   --root DIR   the project root (default: the current directory)
   -h, --help   this text
@@ -70,7 +108,11 @@ struct Args {
     /// The switches given: `--used-by`, `--weak`, `--json`, `--fix`, `--notes`, `--new`, `--prune`.
     switches: Vec<&'static str>,
     depth: usize,
-    slots: BTreeMap<String, String>,
+    /// Every `--slot` value as given: SLOT=OPTION for actions, a name for search, NAME=MOUNT for new.
+    slots: Vec<String>,
+    /// The named values: --role, --family, --description, --category, --tags, --attachment, --limit.
+    named: BTreeMap<&'static str, String>,
+    mounts: Vec<String>,
     root: Option<PathBuf>,
 }
 
@@ -87,13 +129,16 @@ fn parse() -> Result<Option<Args>, String> {
             "--notes" => args.switches.push("--notes"),
             "--new" => args.switches.push("--new"),
             "--prune" => args.switches.push("--prune"),
+            "--force" => args.switches.push("--force"),
+            "--mount" => args.mounts.push(list.next().ok_or("--mount takes ID[,param=value]...")?),
+            name if NAMED.contains(&name) => {
+                let key = NAMED.iter().copied().find(|k| *k == name).unwrap_or("--role");
+                let value = list.next().ok_or_else(|| format!("{name} takes a value"))?;
+                args.named.insert(key, value);
+            }
             "--depth" => args.depth = list.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0).ok_or("--depth takes a whole number above 0")?,
             "--root" => args.root = Some(PathBuf::from(list.next().ok_or("--root takes a folder")?)),
-            "--slot" => {
-                let pair = list.next().ok_or("--slot takes SLOT=OPTION")?;
-                let (slot, option) = pair.split_once('=').ok_or("--slot takes SLOT=OPTION")?;
-                args.slots.insert(slot.to_owned(), option.to_owned());
-            }
+            "--slot" => args.slots.push(list.next().ok_or("--slot takes a value; see --help")?),
             flag if flag.starts_with('-') => return Err(format!("unknown argument {flag}; see --help")),
             word if args.command.is_empty() => word.clone_into(&mut args.command),
             path => args.paths.push(path.trim_end_matches('/').to_owned()),
@@ -105,9 +150,15 @@ fn parse() -> Result<Option<Args>, String> {
     Ok(Some(args))
 }
 
+const NAMED: [&str; 7] = ["--role", "--family", "--description", "--category", "--tags", "--attachment", "--limit"];
+
 impl Args {
     fn has(&self, switch: &str) -> bool {
         self.switches.contains(&switch)
+    }
+
+    fn named(&self, name: &str) -> Option<&str> {
+        self.named.get(name).map(String::as_str)
     }
 }
 
@@ -186,22 +237,7 @@ fn run() -> Result<ExitCode, String> {
             }
             Ok(if found.iter().any(|f| f.severity == Severity::Error) { ExitCode::FAILURE } else { ExitCode::SUCCESS })
         }
-        "actions" => {
-            let path = one(&args)?;
-            let resolved = index.actions(path, &args.slots)?;
-            if args.has("--json") {
-                println!("{}", genos_json::encode(&report::actions(path, &resolved)));
-            } else {
-                for (slot, option) in &resolved.active {
-                    println!("slot {slot}: {}", option.as_deref().unwrap_or("none"));
-                }
-                for action in &resolved.actions {
-                    let variants: Vec<String> = action.variants.iter().map(|v| format!("{} ({})", v.variant.name, v.source.label())).collect();
-                    println!("action {}: {}", action.name, variants.join(", "));
-                }
-            }
-            Ok(ExitCode::SUCCESS)
-        }
+        "actions" => actions_cmd(&args, &index),
         "key" => {
             if args.paths.is_empty() {
                 return Err("key takes one or more PATHs".into());
@@ -228,6 +264,205 @@ fn run() -> Result<ExitCode, String> {
             println!("forgot {} key {}", gone.path, gone.key);
             Ok(ExitCode::SUCCESS)
         }
-        other => Err(format!("unknown command {other}; the commands are refs, check, actions, key, sync and forget")),
+        "catalogue" | "search" | "related" | "fits" | "new" => logical(&args, &root, &index),
+        other => Err(format!("unknown command {other}; the commands are refs, check, actions, key, sync, forget, catalogue, search, related, fits and new")),
     }
+}
+
+fn print_json(value: &genos_json::Value) {
+    println!("{}", genos_json::encode(value));
+}
+
+/// The logical-asset commands: catalogue, search, related, fits and new.
+fn logical(args: &Args, root: &std::path::Path, index: &Index) -> Result<ExitCode, String> {
+    let cat = Catalogue::build(index);
+    match args.command.as_str() {
+        "catalogue" => {
+            catalogue_cmd(args, &cat);
+            Ok(ExitCode::SUCCESS)
+        }
+        "search" => search_cmd(args, &cat),
+        "related" => {
+            let at = cat.find(one(args)?)?;
+            let r = cat.related(index, at);
+            if args.has("--json") {
+                print_json(&cat.related_json(&r));
+                return Ok(ExitCode::SUCCESS);
+            }
+            println!("{}", cat.hit_line(at));
+            let members = &cat.assets()[at].members;
+            if !members.is_empty() {
+                println!("files: {}", members.join(", "));
+            }
+            for (label, list) in [("uses", &r.uses), ("used by", &r.used_by), ("family", &r.family)] {
+                if !list.is_empty() {
+                    println!("{label}:");
+                    for &i in list {
+                        println!("  {}", cat.hit_line(i));
+                    }
+                }
+            }
+            if !r.fits.is_empty() {
+                println!("fits:");
+                for f in &r.fits {
+                    println!("  {}", cat.fit_line(f, true));
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "fits" => fits_cmd(args, &cat),
+        _ => new_cmd(args, root, &cat),
+    }
+}
+
+fn catalogue_cmd(args: &Args, cat: &Catalogue) {
+    if args.has("--json") {
+        print_json(&cat.summary_json());
+        return;
+    }
+    let s = cat.summary();
+    println!("{} logical assets ({} described) over {} files", s.assets, s.described, s.files);
+    println!("by role (described/all):");
+    for (role, n, d) in &s.roles {
+        let names: Vec<&str> = cat.assets().iter().filter(|l| &l.role == role && l.described).map(|l| l.name.as_str()).collect();
+        let more = if names.len() > 12 { format!(" and {} more", names.len() - 12) } else { String::new() };
+        let shown = if names.is_empty() { String::new() } else { format!("  {}{more}", names[..names.len().min(12)].join(", ")) };
+        println!("  {role:<14} {d}/{n}{shown}");
+    }
+    println!("families with more than one asset:");
+    for (family, n) in s.families.iter().filter(|(_, n)| *n > 1) {
+        println!("  {family:<22} {n}");
+    }
+    println!("mount standards: {}", genos_assets::mount::ids());
+}
+
+fn search_cmd(args: &Args, cat: &Catalogue) -> Result<ExitCode, String> {
+    let filter = Filter {
+        role: args.named("--role").map(str::to_owned),
+        family: args.named("--family").map(str::to_owned),
+        mount: args.mounts.first().cloned(),
+        slot: args.slots.first().cloned(),
+    };
+    let limit = args.named("--limit").map_or(Ok(20), str::parse::<usize>).map_err(|_| "--limit takes a whole number")?;
+    let query = args.paths.join(" ");
+    let hits = cat.search(&query, &filter);
+    let suggestions = if hits.is_empty() { cat.suggest(&query) } else { Vec::new() };
+    if args.has("--json") {
+        let rows = hits.iter().take(limit).map(|h| cat.brief_json(h.at)).collect();
+        print_json(&genos_json::object([
+            ("query", genos_json::string(query)),
+            ("total", genos_json::int(i64::try_from(hits.len()).unwrap_or(i64::MAX))),
+            ("results", genos_json::array(rows)),
+            ("suggestions", genos_json::array(suggestions.into_iter().map(genos_json::string).collect())),
+        ]));
+    } else {
+        for h in hits.iter().take(limit) {
+            println!("{}", cat.hit_line(h.at));
+        }
+        let shown = if hits.len() > limit { format!(", {limit} shown") } else { String::new() };
+        println!("{} found{shown}", hits.len());
+        if !suggestions.is_empty() {
+            println!("close words: {}", suggestions.join(", "));
+        }
+    }
+    Ok(if hits.is_empty() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+}
+
+fn fits_cmd(args: &Args, cat: &Catalogue) -> Result<ExitCode, String> {
+    let fits = if let Some(item) = args.named("--attachment") {
+        cat.fits_item(cat.find(item)?)
+    } else {
+        let (weapon, slot) = match args.paths.as_slice() {
+            [w] => (w, None),
+            [w, s] => (w, Some(s.as_str())),
+            _ => return Err("fits takes WEAPON [SLOT], or --attachment ITEM".into()),
+        };
+        let at = cat.find(weapon)?;
+        let names: Vec<String> = match slot {
+            Some(s) => vec![s.to_owned()],
+            None => cat.assets()[at].slots.iter().map(|s| s.name.clone()).collect(),
+        };
+        if names.is_empty() {
+            return Err(format!("{} declares no slots; its manifest lists them", cat.assets()[at].name));
+        }
+        let mut all = Vec::new();
+        for n in &names {
+            all.extend(cat.fits_slot(at, n)?);
+        }
+        all
+    };
+    if args.has("--json") {
+        print_json(&genos_json::array(fits.iter().map(|f| cat.fit_json(f)).collect()));
+    } else {
+        for f in &fits {
+            println!("{}", cat.fit_line(f, true));
+        }
+        println!("{} fit, {} do not", fits.iter().filter(|f| f.fits).count(), fits.iter().filter(|f| !f.fits).count());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn new_cmd(args: &Args, root: &std::path::Path, cat: &Catalogue) -> Result<ExitCode, String> {
+    let [kind, name] = args.paths.as_slice() else {
+        return Err("new takes KIND NAME; see --help".into());
+    };
+    let mut slots = Vec::new();
+    for text in &args.slots {
+        let (slot, mount) = text.split_once('=').ok_or("--slot takes NAME=ID[,param=value]...")?;
+        let mut m = Mount::parse(mount)?;
+        let categories = m.params.remove("categories").map(|c| match c {
+            Amount::Text(t) => t.split('|').map(str::to_owned).collect(),
+            Amount::Number(n) => vec![n.to_string()],
+        });
+        slots.push(Slot { name: slot.to_owned(), accepts: vec![m], categories: categories.unwrap_or_default(), ..Slot::default() });
+    }
+    let item = NewItem {
+        kind: kind.clone(),
+        name: name.clone(),
+        role: args.named("--role").map(str::to_owned),
+        description: args.named("--description").unwrap_or_default().to_owned(),
+        tags: args.named("--tags").map_or_else(Vec::new, |t| t.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned).collect()),
+        category: args.named("--category").map(str::to_owned),
+        provides: args.mounts.iter().map(|m| Mount::parse(m)).collect::<Result<_, _>>()?,
+        slots,
+    };
+    let role = item.role.clone().unwrap_or_else(|| kind.clone());
+    let similar = cat.similar(name, &role);
+    if !similar.is_empty() {
+        println!("similar assets that exist:");
+        for (at, _) in &similar {
+            println!("  {}", cat.hit_line(*at));
+        }
+    }
+    if similar.iter().any(|(_, blocking)| *blocking) && !args.has("--force") {
+        println!("not made: reuse one of these, or give --force to make {name} anyway");
+        return Ok(ExitCode::FAILURE);
+    }
+    for file in catalogue::scaffold(root, &item, &registry::now())? {
+        println!("wrote {file}");
+    }
+    println!("next: put the files in that folder, list them in the manifest's files (main file first), then run genos-assets sync and genos-assets check");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn actions_cmd(args: &Args, index: &Index) -> Result<ExitCode, String> {
+    let path = one(args)?;
+    let mut slots = BTreeMap::new();
+    for pair in &args.slots {
+        let (slot, option) = pair.split_once('=').ok_or("--slot takes SLOT=OPTION")?;
+        slots.insert(slot.to_owned(), option.to_owned());
+    }
+    let resolved = index.actions(path, &slots)?;
+    if args.has("--json") {
+        println!("{}", genos_json::encode(&report::actions(path, &resolved)));
+    } else {
+        for (slot, option) in &resolved.active {
+            println!("slot {slot}: {}", option.as_deref().unwrap_or("none"));
+        }
+        for action in &resolved.actions {
+            let variants: Vec<String> = action.variants.iter().map(|v| format!("{} ({})", v.variant.name, v.source.label())).collect();
+            println!("action {}: {}", action.name, variants.join(", "));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }

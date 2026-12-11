@@ -14,7 +14,12 @@
        "path": "assets/meshes/m4/foregrip_vertical.json",
        "key": "b8b979717eb2fa62"
       },
-      "clip_sets": []
+      "clip_sets": [
+       {
+        "path": "assets/anims/humanoid_m4_vertical.clips",
+        "key": "452911a403f7e4da"
+       }
+      ]
      },
      {
       "name": "angled",
@@ -22,7 +27,12 @@
        "path": "assets/meshes/m4/foregrip_angled.json",
        "key": "ef87a532b5d1f0cf"
       },
-      "clip_sets": []
+      "clip_sets": [
+       {
+        "path": "assets/anims/humanoid_m4_angled.clips",
+        "key": "ac7cdcff39fcfc2c"
+       }
+      ]
      }
     ]
    },

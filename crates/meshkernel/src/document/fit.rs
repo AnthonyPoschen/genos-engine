@@ -3,7 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "handlers share the parent's helpers")]
 use super::*;
-use super::select::{wear_choices, worn_json};
+use super::view::{wear_choices, worn_json};
 
 pub(super) fn run_fit(mesh: &mut Mesh, name: &str, command: &Value) -> Result<Option<Value>, String> {
     Ok(Some(match name {

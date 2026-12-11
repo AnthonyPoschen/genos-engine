@@ -39,10 +39,18 @@ pub enum Pattern {
     Molle,
     /// Boot sole lugs on the faces that look down, ribs on the sole's sides.
     LugTread,
+    /// Solid wood: growth rings round an axis along +Z (the grain runs along
+    /// a weapon's length), fibre streaks along it (the period is the ring
+    /// spacing).
+    WoodGrain,
+    /// Laminated wood: plies stacked along X (glued veneers parallel to a
+    /// stock's sides), each ply a little lighter or darker; a curved face
+    /// cuts them into contour stripes (the period is the ply thickness).
+    WoodLaminate,
 }
 
 impl Pattern {
-    pub const ALL: [Pattern; 20] = [
+    pub const ALL: [Pattern; 22] = [
         Pattern::None,
         Pattern::FabricWeave,
         Pattern::NylonWebbing,
@@ -63,6 +71,8 @@ impl Pattern {
         Pattern::OrangePeel,
         Pattern::Molle,
         Pattern::LugTread,
+        Pattern::WoodGrain,
+        Pattern::WoodLaminate,
     ];
 
     #[must_use]
@@ -88,6 +98,8 @@ impl Pattern {
             Pattern::OrangePeel => "orange_peel",
             Pattern::Molle => "molle",
             Pattern::LugTread => "lug_tread",
+            Pattern::WoodGrain => "wood_grain",
+            Pattern::WoodLaminate => "wood_laminate",
         }
     }
 
@@ -97,8 +109,8 @@ impl Pattern {
         match self {
             Pattern::None => 0.01,
             Pattern::FabricWeave => 0.0012,
-            Pattern::NylonWebbing | Pattern::Rubber => 0.002,
-            Pattern::PolymerGrain | Pattern::Knurling | Pattern::Skin => 0.0015,
+            Pattern::NylonWebbing | Pattern::Rubber | Pattern::WoodGrain => 0.002,
+            Pattern::PolymerGrain | Pattern::Knurling | Pattern::Skin | Pattern::WoodLaminate => 0.0015,
             Pattern::Stipple | Pattern::MeshFabric => 0.003,
             Pattern::BrushedMetal => 0.0008,
             Pattern::Parkerized | Pattern::Hair => 0.0006,

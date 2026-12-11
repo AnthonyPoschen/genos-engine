@@ -66,7 +66,7 @@ fn project() -> PathBuf {
 
 fn bake_ridge(root: &Path, wear: f64) -> MaterialMaps {
     let mesh = ridge();
-    let opts = MaterialOptions { root: root.to_path_buf(), materials_dir: "mats".to_owned(), params: vec![("coated".to_owned(), "wear".to_owned(), ParamValue::Scalar(wear))] };
+    let opts = MaterialOptions { root: root.to_path_buf(), materials_dir: "mats".to_owned(), params: vec![("coated".to_owned(), "wear".to_owned(), ParamValue::Scalar(wear))], finish_layers: false };
     let bake = BakeOptions { size: SIZE, ao_samples: 4, padding: 2, ..BakeOptions::default() };
     bake_material_maps(&mesh, &mesh, &bake, &opts).expect("the bake runs").1
 }
@@ -160,7 +160,7 @@ fn a_tint_changes_the_tintable_polymer_visibly() {
     assert!(mesh.set_part_material("ridge", Some(MaterialRef::Name("test_tintable".to_owned()))).is_ok());
     let bake = |tint: [f64; 3]| {
         let params = vec![("test_tintable".to_owned(), "tint".to_owned(), ParamValue::Color(tint)), ("test_tintable".to_owned(), "wear".to_owned(), ParamValue::Scalar(0.0))];
-        let opts = MaterialOptions { root: root.clone(), materials_dir: "assets/test/materials".to_owned(), params };
+        let opts = MaterialOptions { root: root.clone(), materials_dir: "assets/test/materials".to_owned(), params, finish_layers: false };
         let maps = bake_material_maps(&mesh, &mesh, &BakeOptions { size: 64, ao_samples: 2, padding: 1, ..BakeOptions::default() }, &opts).expect("the bake runs").1;
         let texel = 32 * 64 + 16;
         [0, 1, 2].map(|c| i32::from(maps.albedo_rgb[texel * 3 + c]))
@@ -201,7 +201,7 @@ fn a_texel_takes_its_own_parts_surface_not_the_next_parts() {
     // lines of the other material and its normal inside an island.
     let root = project();
     let mesh = two_boxes();
-    let opts = MaterialOptions { root: root.clone(), materials_dir: "mats".to_owned(), params: Vec::new() };
+    let opts = MaterialOptions { root: root.clone(), materials_dir: "mats".to_owned(), params: Vec::new(), finish_layers: false };
     let bake = BakeOptions { size: 256, ao_samples: 2, padding: 4, ..BakeOptions::default() };
     let (result, maps) = bake_material_maps(&mesh, &mesh, &bake, &opts).expect("the bake runs");
     let coated = maps.slots.iter().find(|s| s.name == "coated").map_or(u16::MAX, |s| s.index);
@@ -257,7 +257,7 @@ fn worn_plate_texels(block: &str) -> usize {
     let root = project();
     let (low, high) = plate_and_block(block);
     // Wear 0.5: edge wear only (over 0.5 noise patches join on open faces).
-    let opts = MaterialOptions { root: root.clone(), materials_dir: "mats".to_owned(), params: vec![("coated".to_owned(), "wear".to_owned(), ParamValue::Scalar(0.5))] };
+    let opts = MaterialOptions { root: root.clone(), materials_dir: "mats".to_owned(), params: vec![("coated".to_owned(), "wear".to_owned(), ParamValue::Scalar(0.5))], finish_layers: false };
     let bake = BakeOptions { size: SIZE, ao_samples: 2, padding: 2, ..BakeOptions::default() };
     let maps = bake_material_maps(&low, &high, &bake, &opts).expect("the bake runs").1;
     let coated = maps.slots.iter().find(|s| s.name == "coated").map_or(u16::MAX, |s| s.index);
@@ -273,4 +273,50 @@ fn a_material_with_no_wear_adds_no_edges_to_the_wear_round_it() {
     let clean = worn_plate_texels("plain");
     assert!(ring > 20, "a worn block wears the plate round it: {ring} texels");
     assert_eq!(clean, 0, "a block of a material with no wear adds no wear to the plate");
+}
+
+fn rgba(rgb: &[u8]) -> Vec<u8> {
+    rgb.chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect()
+}
+
+/// The share of covered texels whose metallic (ORM blue) differs by more than half.
+fn metallic_mismatch(a: &[u8], b: &[u8], covered: &[u8]) -> f64 {
+    let (mut n, mut bad) = (0_u32, 0_u32);
+    for ((pa, pb), f) in a.chunks(4).zip(b.chunks(3)).zip(covered.chunks(4)) {
+        if f[3] == 0 {
+            continue;
+        }
+        n += 1;
+        if pa[2].abs_diff(pb[2]) > 127 {
+            bad += 1;
+        }
+    }
+    f64::from(bad) / f64::from(n.max(1))
+}
+
+#[test]
+fn a_runtime_wear_composed_from_the_finish_layers_matches_a_bake_at_that_wear() {
+    let root = project();
+    let mesh = ridge();
+    let opts = MaterialOptions { root: root.clone(), materials_dir: "mats".to_owned(), params: Vec::new(), finish_layers: true };
+    let bake = BakeOptions { size: SIZE, ao_samples: 4, padding: 2, ..BakeOptions::default() };
+    let maps = bake_material_maps(&mesh, &mesh, &bake, &opts).expect("the bake runs").1;
+    let layers = maps.finish.as_ref().expect("finish layers");
+    let legend = genos_json::encode(&maps.legend());
+    let materials = genos_meshkernel::finish::legend_materials(&legend).expect("the legend reads");
+    let (clean_albedo, clean_orm) = (rgba(&layers.albedo_rgb), rgba(&layers.orm_rgb));
+    let compose = |wear: f64| genos_meshkernel::finish::compose(&clean_albedo, &clean_orm, &layers.finish_rgba, &materials, wear, 0.0).expect("compose").1;
+    let mut worn_shares = Vec::new();
+    for wear in [0.25, 0.6, 1.0] {
+        let direct = bake_ridge(&root, wear);
+        let miss = metallic_mismatch(&compose(wear), &direct.orm_rgb, &layers.finish_rgba);
+        assert!(miss < 0.02, "wear {wear}: {miss:.3} of the texels differ from a bake at that wear");
+        worn_shares.push(compose(wear).chunks(4).zip(layers.finish_rgba.chunks(4)).filter(|(o, f)| f[3] > 0 && o[2] > 127).count());
+    }
+    assert!(worn_shares.windows(2).all(|w| w[0] < w[1]), "more wear bares more texels: {worn_shares:?}");
+    // Calibration: the check sees a wrong wear.
+    let wrong = metallic_mismatch(&compose(0.25), &bake_ridge(&root, 1.0).orm_rgb, &layers.finish_rgba);
+    assert!(wrong > 0.02, "a compose at 0.25 against a bake at 1.0 differs ({wrong:.3})");
+    // No wear is the clean bake: nothing bare.
+    assert_eq!(compose(0.0), clean_orm);
 }

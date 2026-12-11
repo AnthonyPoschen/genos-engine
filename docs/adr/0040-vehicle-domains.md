@@ -29,6 +29,8 @@ Anthony's scope for this decision: ground, aircraft, and space are first-class. 
 6. Two payloads may be set together only in the landing stage: aircraft plus wheeled ground. Force order is aircraft, then space, then ground. Space combined with either other payload is outside this proposal.
 7. Sea is not decided. The representation, if a later ADR accepts it, is buoyancy from displaced volume plus quadratic water drag, both applied to the chassis body. It is not a ground variant and it has no wheels. This ADR does not add the field.
 8. The first code, after acceptance, lands as separate stages. G1, A1, and S1 each have a fixture and none of them requires the other. T1 waits until G1 and A1 are both in the tree. S2 is the plan's orbit. Its wide position is the orbit state in this crate, not a `genos-math` vector. A wide position for every body stays out. Sea has no stage.
+
+   **Superseded in part** by [ADR 0048](0048-64-bit-world-positions-camera-relative-rendering.md) (accepted by Anthony 2026-12-11): every world position becomes `f64`, so "a wide position for every body stays out" no longer holds. The rest of this decision stands.
 9. An empty vehicle list leaves `step` as it is. `World::new` stays a const function. A later step of a world with no vehicles still does not allocate.
 
 ## Types

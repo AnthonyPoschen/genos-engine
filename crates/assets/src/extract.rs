@@ -60,6 +60,7 @@ pub enum Facts {
     Skeleton(Skeleton),
     ClipSet(ClipSet),
     Weapon(WeaponFacts),
+    Manifest(crate::manifest::Manifest),
 }
 
 /// A weapon document's mesh and the bones its rig adds to that mesh.
@@ -115,6 +116,15 @@ pub fn extract(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracte
         Kind::Material => text(&file).map(|t| out.edges = material(&t, &asset.path)),
         Kind::MaterialRecipe => text(&file).and_then(|t| crate::recipe::Recipe::parse(&t)).map(|_| ()),
         Kind::Weapon => json(&file).and_then(|v| weapon(&v, &mut out)),
+        Kind::Manifest => json(&file).and_then(|v| crate::manifest::Manifest::from_json(&v)).map(|m| {
+            for (i, item) in m.items.iter().enumerate() {
+                for (j, f) in item.files.iter().enumerate() {
+                    let field = if m.library.is_some() { format!("items[{i}].files[{j}]") } else { format!("files[{j}]") };
+                    out.edges.push(Edge::new(field, f.clone()));
+                }
+            }
+            out.facts = Facts::Manifest(m);
+        }),
         Kind::Model if is_ext(&asset.path, "gltf") => json(&file).map(|v| out.edges = gltf(&v, &asset.path)),
         Kind::Model | Kind::Mesh | Kind::Texture | Kind::Source | Kind::Sound => Ok(()),
     };

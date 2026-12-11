@@ -26,6 +26,7 @@ mod objects;
 mod particles;
 mod pose;
 mod reflections;
+mod scope;
 pub mod saved;
 mod scene_store;
 mod script;
@@ -53,6 +54,7 @@ pub use fog::{
     FogVolume,
 };
 pub use fps_counter::{parse_enabled, parse_rate, FpsCli, FpsCounterSettings};
+pub use scope::{ScopeQuality, ScopeSettings};
 pub use genos_ecs::SceneHandle;
 pub use genos_math::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 pub use hdr::{

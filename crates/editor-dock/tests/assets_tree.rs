@@ -50,6 +50,9 @@ fn pane(name: &str) -> Pane {
     let mut editor = Editor::new();
     editor.set_assets_root(&dir);
     editor.set_viewport(VIEW);
+    // These tests drive the tree itself, so the maps stay rows of their own
+    // (the panel folds companion files by default; assets_pane's own test covers that).
+    editor.asset_tree_call(&genos_json::parse(r#"{"companions":true}"#).expect("json")).expect("companions");
     let inspect = genos_json::parse(&editor.inspect()).expect("inspect");
     let leaf = inspect
         .get("leaves")

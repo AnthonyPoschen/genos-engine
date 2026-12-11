@@ -11,10 +11,12 @@ pub use genos_fog_ref as fog_ref;
 pub mod gi_metrics;
 pub mod image;
 pub mod knobs;
+mod material_stats;
 pub mod noise_gate;
 pub mod png;
 pub mod reference;
 pub mod script;
+mod settings_update;
 pub mod tools;
 mod value;
 

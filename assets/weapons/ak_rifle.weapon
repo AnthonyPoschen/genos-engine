@@ -1,0 +1,319 @@
+{
+ "format": "genos-weapon",
+ "version": 1,
+ "key": "75bb9d7b1f979845",
+ "name": "AKM",
+ "mesh": {
+  "path": "assets/meshes/ak_rifle.json",
+  "key": "377a2b0cb5a4e02f"
+ },
+ "tick_hz": 240,
+ "park": [
+  0,
+  -0.08,
+  0.03
+ ],
+ "capacity": 30,
+ "cycles": "bolt_carrier",
+ "pulls": "bolt_carrier",
+ "lock_value": 0.098,
+ "hold_open": false,
+ "finish": {
+  "wear": 0.25,
+  "dirt": 0.45
+ },
+ "roles": [
+  {
+   "role": "bolt_carrier",
+   "parts": [
+    "bolt_carrier"
+   ],
+   "motion": "slide",
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "pivot": [
+    0,
+    0,
+    0.16
+   ],
+   "travel": [
+    0,
+    0.098
+   ],
+   "clear_of": [
+    "receiver",
+    "receiver_wall_low",
+    "receiver_wall_rear",
+    "receiver_wall_front",
+    "receiver_floor",
+    "receiver_bore",
+    "rear_trunnion",
+    "front_trunnion",
+    "barrel_extension",
+    "dust_cover",
+    "dust_cover_rear",
+    "rear_sight_block",
+    "selector_lever",
+    "selector_tab",
+    "selector_hub"
+   ]
+  },
+  {
+   "role": "trigger",
+   "parts": [
+    "trigger"
+   ],
+   "motion": "turn",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "pivot": [
+    0,
+    -0.024,
+    0.0895
+   ],
+   "travel": [
+    0,
+    12
+   ],
+   "clear_of": [
+    "trigger_guard"
+   ]
+  },
+  {
+   "role": "magazine",
+   "parts": [],
+   "motion": "turn",
+   "axis": [
+    -1,
+    0,
+    0
+   ],
+   "pivot": [
+    0,
+    -0.025,
+    0.205
+   ],
+   "travel": [
+    0,
+    30
+   ]
+  },
+  {
+   "role": "mag_release",
+   "parts": [
+    "mag_catch"
+   ],
+   "motion": "turn",
+   "axis": [
+    -1,
+    0,
+    0
+   ],
+   "pivot": [
+    0,
+    -0.031,
+    0.133
+   ],
+   "travel": [
+    0,
+    10
+   ],
+   "clear_of": [
+    "trigger_guard"
+   ]
+  },
+  {
+   "role": "selector",
+   "parts": [
+    "selector_lever"
+   ],
+   "motion": "turn",
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "pivot": [
+    -0.0155,
+    -0.0032,
+    0.0604
+   ],
+   "travel": [
+    0,
+    16
+   ]
+  }
+ ],
+ "detents": [
+  {
+   "name": "safe",
+   "value": 0,
+   "safe": true
+  },
+  {
+   "name": "auto",
+   "value": 8,
+   "auto": true
+  },
+  {
+   "name": "semi",
+   "value": 16
+  }
+ ],
+ "cycle": {
+  "seconds": 0.1,
+  "rate_rpm": 600,
+  "back": 0.4,
+  "dwell": 0.5,
+  "eject_at": 0.3
+ },
+ "durations": {
+  "rack": 0.5,
+  "mag_out": 0.4,
+  "mag_in": 0.35,
+  "release": 0.12
+ },
+ "ejection": {
+  "socket": "ejection_port",
+  "direction": [
+   -0.82,
+   0.32,
+   0.25
+  ],
+  "spread_deg": 12,
+  "speed": [
+   4.0,
+   7.0
+  ],
+  "spin": [
+   30,
+   80
+  ],
+  "restitution": 0.35,
+  "lifetime": 2.0,
+  "length": 0.0387,
+  "radius": 0.0057
+ },
+ "sockets": {
+  "muzzle": "muzzle",
+  "ejection_port": "ejection_port",
+  "mag_well": "magazine",
+  "charging_handle_grab": "charging_handle_grab",
+  "mag_release_button": "mag_release_button"
+ },
+ "actions": [
+  "fire",
+  "mag_out",
+  "mag_in",
+  "rack",
+  "selector"
+ ],
+ "hands": {
+  "carry": "two_hands",
+  "clips": {
+   "rack": "rack_handle",
+   "mag_tactical": "mag_change_tactical",
+   "mag_empty": "mag_change_empty"
+  },
+  "grips": {
+   "handle": "charging_handle_grab",
+   "magazine": "magazine",
+   "release": "mag_release_button"
+  }
+ },
+ "face": {
+  "eye": [
+   0,
+   0.052,
+   -0.06
+  ],
+  "cheek": [
+   0.015,
+   0.012,
+   -0.09
+  ],
+  "clearance": 0.08
+ },
+ "sights": [
+  {
+   "name": "iron",
+   "slot": "rear_sight",
+   "socket": "sight_line",
+   "roll_deg": 0
+  },
+  {
+   "name": "primary",
+   "slot": "optic",
+   "socket": "sight_line",
+   "roll_deg": 0
+  }
+ ],
+ "optics": [
+  {
+   "name": "pso1",
+   "docs": [
+    "assets/meshes/ak/optic_pso1.json"
+   ],
+   "kind": "magnified",
+   "magnification": 4.0,
+   "eye_relief": 0.08,
+   "exit_pupil_mm": 6.0,
+   "field_of_view_deg": 6.0,
+   "lens_half": [
+    0.0145,
+    0.0145
+   ],
+   "cut": [
+    -0.001,
+    1000000.0
+   ],
+   "reticle": {
+    "shape": "chevron",
+    "size_moa": 12.0,
+    "color": [
+     1.0,
+     0.2,
+     0.08
+    ],
+    "illumination": 0.6,
+    "etched": true
+   },
+   "zero_m": 100.0,
+   "parallax_free_m": 100.0,
+   "focal_plane": "first",
+   "tint": [
+    0.98,
+    0.97,
+    0.93
+   ],
+   "distortion": 0.03
+  },
+  {
+   "name": "iron",
+   "docs": [
+    "assets/meshes/ak/rear_sight.json"
+   ],
+   "kind": "iron",
+   "eye_relief": 0.28,
+   "lens_half": [
+    0.0,
+    0.0
+   ],
+   "cut": [
+    0.0,
+    0.0
+   ],
+   "reticle": {
+    "shape": "dot",
+    "size_moa": 0.0,
+    "illumination": 0.0
+   }
+  }
+ ]
+}

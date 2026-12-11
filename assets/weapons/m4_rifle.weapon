@@ -50,7 +50,14 @@
   },
   "face": {"eye": [0, 0.112, -0.18], "cheek": [0.015, 0.072, -0.2], "clearance": 0.08},
   "sights": [
-    {"name": "primary", "slot": "optic", "socket": "sight_line", "eye_relief": 0.08, "roll_deg": 0},
-    {"name": "offset", "slot": "optic_offset", "socket": "sight_line", "eye_relief": 0.08, "roll_deg": -45}
+    {"name": "primary", "slot": "optic", "socket": "sight_line", "roll_deg": 0},
+    {"name": "offset", "slot": "optic_offset", "socket": "sight_line", "roll_deg": -45}
+  ],
+  "optics": [
+    {"name": "acog", "docs": ["assets/meshes/m4/optic_acog.json"], "kind": "magnified", "magnification": 4.0, "eye_relief": 0.038, "exit_pupil_mm": 8.0, "field_of_view_deg": 7.0, "lens_half": [0.0155, 0.0155], "cut": [-0.001, 1000000.0], "reticle": {"shape": "chevron", "size_moa": 14.0, "color": [1.0, 0.12, 0.06], "illumination": 1.0, "etched": true}, "zero_m": 100.0, "parallax_free_m": 100.0, "focal_plane": "first", "tint": [0.97, 0.99, 1.0], "distortion": 0.04},
+    {"name": "red_dot", "docs": ["assets/meshes/m4/optic_red_dot.json", "assets/meshes/m4/offset_mount_red_dot.json"], "kind": "reflex", "eye_relief": 0.08, "lens_half": [0.0172, 0.0172], "cut": [-0.001, 0.132], "reticle": {"shape": "dot", "size_moa": 2.0, "color": [1.0, 0.05, 0.03], "illumination": 1.0}, "zero_m": 50.0, "parallax_free_m": 50.0, "tint": [0.97, 0.96, 0.92]},
+    {"name": "mini_reflex", "docs": ["assets/meshes/m4/optic_mini_reflex.json", "assets/meshes/m4/riser_mini_reflex.json", "assets/meshes/m4/offset_mount_reflex.json"], "kind": "reflex", "eye_relief": 0.08, "lens_half": [0.01, 0.0074], "cut": [-0.004, 0.004], "reticle": {"shape": "dot", "size_moa": 3.25, "color": [1.0, 0.06, 0.04], "illumination": 1.0}, "zero_m": 50.0, "parallax_free_m": 50.0, "tint": [0.97, 0.95, 0.88]},
+    {"name": "holographic", "docs": ["assets/meshes/m4/optic_holographic.json"], "kind": "holographic", "eye_relief": 0.08, "lens_half": [0.0165, 0.0135], "cut": [-0.002, 0.002], "reticle": {"shape": "ring_dot", "size_moa": 68.0, "color": [1.0, 0.08, 0.05], "illumination": 1.0}, "zero_m": 50.0, "parallax_free_m": 50.0, "tint": [0.95, 0.97, 0.95]},
+    {"name": "iron", "docs": ["assets/meshes/m4/optic_iron.json"], "kind": "iron", "eye_relief": 0.08, "lens_half": [0.0, 0.0], "cut": [0.0, 0.0], "reticle": {"shape": "dot", "size_moa": 0.0, "illumination": 0.0}}
   ]
 }

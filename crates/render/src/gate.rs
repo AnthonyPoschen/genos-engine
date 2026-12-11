@@ -70,6 +70,50 @@ pub const CONE_SPECULAR: &str = "cone_specular";
 /// volume boundary pops the presented frame.
 pub const CONE_CLIP_STABLE: &str = "cone_clip_stable";
 
+/// A magnified optic is a screen-space lens: the frame is rendered once at
+/// 1x and the lens magnifies it (`scope::ScopeView::render_tan`, ADR 0052).
+///
+/// Knocking this out brings back the zoom of the whole camera (ADR 0051): the
+/// chart in the lens is still 4x, but the chart outside the lens is 4x too.
+pub const SCOPE_SCREEN_LENS: &str = "scope_screen_lens";
+
+/// The exit pupil of a magnified optic vignettes the image (the scope shadow).
+///
+/// Knocking this out passes all light for any eye place: an off-axis eye
+/// sees no crescent.
+pub const SCOPE_EXIT_PUPIL: &str = "scope_exit_pupil";
+
+/// A magnified lens accumulates jittered frames while the view is steady.
+///
+/// Knocking this out shows one reconstructed frame (bicubic only): the
+/// magnified edge stays four pixels wide.
+pub const SCOPE_LENS_ACCUMULATES: &str = "scope_lens_accumulates";
+
+/// The lens uses no render image: its history is a storage buffer.
+///
+/// Knocking this out creates a lens image, as a picture-in-picture target
+/// would.
+pub const SCOPE_ONE_VIEW: &str = "scope_one_view";
+
+/// A reflex sight's dot is drawn in the direction of its parallax-free point.
+///
+/// Knocking this out draws the dot where it is on the glass: it moves on the
+/// target when the eye moves in the window.
+pub const RETICLE_AT_INFINITY: &str = "reticle_at_infinity";
+
+/// A shared material atlas streams the mip its finest visible draw needs.
+///
+/// Knocking this out lets the nearest visible draw set the demand, as before:
+/// a near draw with large texels holds the atlas at a coarse mip, and a
+/// farther draw with fine texels on the same atlas draws as square blocks.
+pub const ATLAS_FINEST_DRAW: &str = "atlas_finest_draw";
+
+/// The stretch of a resident atlas mip into the sampled image filters linearly.
+///
+/// Knocking this out stretches it with nearest filtering, as before: a coarse
+/// resident mip draws as square blocks.
+pub const ATLAS_LINEAR_STRETCH: &str = "atlas_linear_stretch";
+
 /// True when the named production guard is in force.
 #[must_use]
 #[inline]
@@ -122,6 +166,11 @@ mod tests {
         assert!(super::guard(super::CONE_LAMP_FOLLOW));
         assert!(super::guard(super::CONE_SPECULAR));
         assert!(super::guard(super::CONE_CLIP_STABLE));
+        assert!(super::guard(super::SCOPE_SCREEN_LENS));
+        assert!(super::guard(super::SCOPE_EXIT_PUPIL));
+        assert!(super::guard(super::SCOPE_LENS_ACCUMULATES));
+        assert!(super::guard(super::SCOPE_ONE_VIEW));
+        assert!(super::guard(super::RETICLE_AT_INFINITY));
         assert!(super::guard("unknown_guard"));
     }
 }

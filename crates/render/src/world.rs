@@ -140,6 +140,9 @@ pub const MAT_NORMAL_ROUGH: u32 = 4;
 pub const MAT_FLAT_NORMAL: u32 = 8;
 /// glTF PBR surface: albedo already carries physical diffuse reflectance (`1 / pi` BRDF).
 pub const MAT_PBR: u32 = 16;
+/// A weapon or an attachment the firer holds: a scope's portal cuts it
+/// (`scope_portal.glsl`).
+pub const MAT_VIEWMODEL: u32 = 32;
 
 /// A rectangle in a [`MaterialAtlas`], in texels. `w == 0` means no texture.
 #[derive(Clone, Copy, Debug, Default)]

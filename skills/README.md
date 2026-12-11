@@ -6,7 +6,7 @@ The repository root is the plugin root, so the same folder installs in Claude Co
 
 | Skill | Use it when |
 |---|---|
-| `genos-engine` | **Always first.** Any work with the Genos Engine. It routes to the skills below. |
+| `genos-engine` | **Always first.** Any work with the Genos Engine. It routes to the skills below; its `LAYOUT.md` says where a project's assets go and how to describe them. |
 | `mesh-editing` | Any session that edits a mesh through `mesh.doc_*`. Load it first. |
 | `humanoid` | Building, rigging, weighting or animating a humanoid character. Load it with the mesh skills; it routes to `MESH.md`, `RIG.md` and `ANIMATION.md`. |
 | `pbr-materials` | Assigning materials to mesh parts, tuning material recipes, baking and reading the PBR maps, or setting runtime tints. |

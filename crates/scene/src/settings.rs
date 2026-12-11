@@ -35,6 +35,20 @@ impl EngineSettings for genos_jobs::JobSettings {
     }
 }
 
+impl EngineSettings for genos_net::NetSettings {
+    fn to_text(&self) -> String {
+        genos_net::NetSettings::to_text(self)
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        genos_net::NetSettings::parse(text)
+    }
+
+    fn set_key(&mut self, key: &str, value: &str) -> Result<(), String> {
+        genos_net::NetSettings::set_key(self, key, value)
+    }
+}
+
 impl EngineSettings for crate::LightingSettings {
     fn to_text(&self) -> String {
         crate::LightingSettings::to_text(self)

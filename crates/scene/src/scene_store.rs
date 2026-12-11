@@ -47,6 +47,7 @@ impl Scene {
             full_compares: 0,
             rhai_calls: 0,
             jobs: genos_jobs::JobSettings::low(),
+            net: genos_net::NetSettings::default(),
             poses: crate::types::PoseCache::new(),
             ceiling: None,
             sky: None,
@@ -54,6 +55,7 @@ impl Scene {
             sun_clock: crate::SunClock::default(),
             debug: DebugSettings::default(),
             fps_counter: FpsCounterSettings::default(),
+            scope: crate::ScopeSettings::default(),
             animation: crate::animation::AnimationSettings::preset(crate::animation::AnimQuality::High),
             menu: MenuSettings::default(),
             event_loop: EventLoopSettings::default(),
@@ -90,6 +92,7 @@ impl Scene {
         scene.lighting.clone_from(&self.lighting);
         scene.debug.clone_from(&self.debug);
         scene.fps_counter = self.fps_counter;
+        scene.scope = self.scope;
         scene.menu.clone_from(&self.menu);
         scene.event_loop = self.event_loop;
         scene.reflections = self.reflections;
@@ -97,6 +100,7 @@ impl Scene {
         scene.fog.clone_from(&self.fog);
         scene.particles.clone_from(&self.particles);
         scene.jobs = self.jobs;
+        scene.net.clone_from(&self.net);
         scene
     }
 
@@ -496,6 +500,7 @@ impl PartialEq for Scene {
             && self.sun_clock == other.sun_clock
             && self.debug == other.debug
             && self.fps_counter == other.fps_counter
+            && self.scope == other.scope
             && self.menu == other.menu
             && self.event_loop == other.event_loop
             && self.reflections == other.reflections
@@ -503,6 +508,7 @@ impl PartialEq for Scene {
             && self.fog == other.fog
             && self.particles == other.particles
             && self.jobs == other.jobs
+            && self.net == other.net
             && self.walls().eq(other.walls())
             && self.solids().eq(other.solids())
             && self.lights().eq(other.lights())
@@ -537,6 +543,7 @@ impl std::fmt::Debug for Scene {
             .field("lighting", &self.lighting)
             .field("debug", &self.debug)
             .field("fps_counter", &self.fps_counter)
+            .field("scope", &self.scope)
             .field("menu", &self.menu)
             .field("event_loop", &self.event_loop)
             .field("reflections", &self.reflections)
@@ -544,6 +551,7 @@ impl std::fmt::Debug for Scene {
             .field("fog", &self.fog)
             .field("particles", &self.particles)
             .field("jobs", &self.jobs)
+            .field("net", &self.net)
             .finish()
     }
 }

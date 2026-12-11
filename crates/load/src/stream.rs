@@ -249,6 +249,28 @@ impl Streamer {
             .map_or(0, |tex| u32::try_from(tex.levels.len()).unwrap_or(0))
     }
 
+    /// The mip the last step wanted for the texture (0 is full detail).
+    #[must_use]
+    pub fn demand(&self, index: usize) -> Option<u32> {
+        self.textures.get(index).map(|tex| tex.demand)
+    }
+
+    /// The mip one draw's `derivatives` alone would want for the texture,
+    /// with the streamer's bias and quality floor. The probe's per-part number.
+    #[must_use]
+    pub fn wanted_for(&self, index: usize, derivatives: Derivatives) -> Option<u32> {
+        let tex = self.textures.get(index)?;
+        let levels = u32::try_from(tex.levels.len()).unwrap_or(0);
+        Some(wanted_mip(
+            tex.width,
+            tex.height,
+            derivatives,
+            self.bias,
+            self.quality_floor,
+            levels,
+        ))
+    }
+
     /// True when the mip is sampled. An in-flight page is not.
     #[must_use]
     pub fn is_resident(&self, index: usize, level: u32) -> bool {

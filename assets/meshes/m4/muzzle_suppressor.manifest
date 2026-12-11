@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "161daf75f649ef81",
+  "name": "suppressor",
+  "role": "attachment",
+  "description": "Sound suppressor for 5.56 mm on a 1/2-28 thread.",
+  "tags": ["silencer", "can", "suppressor"],
+  "category": "muzzle",
+  "family": "muzzle",
+  "files": [{"path": "assets/meshes/m4/muzzle_suppressor.json", "key": "3416dcec4bb8ddbd"}, {"path": "assets/meshes/m4/muzzle_suppressor_albedo.png", "key": "8b97c5f87a4fa6d0"}, {"path": "assets/meshes/m4/muzzle_suppressor_normal.png", "key": "b61f25d51c2e9cb2"}, {"path": "assets/meshes/m4/muzzle_suppressor_orm.png", "key": "c0f61e14607e2b7f"}, {"path": "assets/meshes/m4/muzzle_suppressor_tint_mask.png", "key": "fc5729745e882ea6"}],
+  "provides": [{"mount": "thread_1_2x28"}]
+}

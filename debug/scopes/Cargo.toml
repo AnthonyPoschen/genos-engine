@@ -1,0 +1,20 @@
+[package]
+name = "genos-scopes-debug"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "genos-scopes"
+path = "src/main.rs"
+
+[dependencies]
+genos-json = { path = "../../crates/json" }
+genos-math = { path = "../../crates/math" }
+genos-render = { path = "../../crates/render" }
+genos-scene = { path = "../../crates/scene" }
+genos-weapons = { path = "../../crates/weapons" }
+genos-window = { path = "../../crates/window" }

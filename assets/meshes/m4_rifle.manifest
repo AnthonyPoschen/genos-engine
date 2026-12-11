@@ -1,0 +1,12 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "63c59c73b4880e2c",
+  "name": "m4",
+  "role": "weapon",
+  "description": "M4A1 carbine (5.56x45): body, rig, slots and baked PBR maps; flat-top receiver rail and KAC RAS quad rail are Picatinny.",
+  "tags": ["rifle", "carbine", "m4a1", "ar15", "5.56x45", "assault_rifle"],
+  "family": "m4",
+  "files": [{"path": "assets/meshes/m4_rifle.json", "key": "14c129b980af9cd4"}, {"path": "assets/meshes/m4_rifle_albedo.png", "key": "8d55cef7d191df02"}, {"path": "assets/meshes/m4_rifle_normal.png", "key": "d708c7f810e93355"}, {"path": "assets/meshes/m4_rifle_orm.png", "key": "678d71c812490414"}, {"path": "assets/meshes/m4_rifle_tint_mask.png", "key": "c2a4cbd0149eeba0"}, {"path": "assets/weapons/m4_rifle.weapon", "key": "5be1a7c0f4d29e81"}],
+  "slots": [{"name": "optic", "accepts": [{"mount": "picatinny", "rail_slots": 12}], "categories": ["optic", "sight"]}, {"name": "optic_offset", "accepts": [{"mount": "picatinny", "rail_slots": 5}], "categories": ["mount"]}, {"name": "rail_top", "accepts": [{"mount": "picatinny", "rail_slots": 11}], "categories": ["laser", "light", "sight"]}, {"name": "rail_side", "accepts": [{"mount": "picatinny", "rail_slots": 16}], "categories": ["laser", "light"]}, {"name": "rail_side_r", "accepts": [{"mount": "picatinny", "rail_slots": 16}], "categories": ["laser", "light"]}, {"name": "foregrip", "accepts": [{"mount": "picatinny", "rail_slots": 16}], "categories": ["grip"]}, {"name": "muzzle", "accepts": [{"mount": "thread_1_2x28"}], "categories": ["muzzle"]}, {"name": "magazine", "accepts": [{"mount": "stanag_well", "caliber": "5.56x45"}]}]
+}

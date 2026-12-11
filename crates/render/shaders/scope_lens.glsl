@@ -1,0 +1,496 @@
+// The lens of a weapon optic: a screen-space lens in the display pass
+// (docs/systems/scopes.md, ADR 0052, scope.rs lens_words). The world is
+// rendered once at 1x. Each lens pixel traces the eye's ray through a simple
+// model of the optic and reads the 1x frame (colour and depth) in the
+// refracted direction. There is no second view and no lens image: the lens
+// history is a storage buffer (binding 21), two halves, one per frame parity.
+//
+// Apparent direction q: the pixel's tangent under the 1x projection, from the
+// optic's axis (the camera's forward). The true direction is q / M, then the
+// reticle's parallax for the eye's offset and the depth.
+//   s0: base tangent, aspect, magnification, the frame's camera tangent
+//   s1: reticle centre (tangent), reticle size (tangent), flags
+//   s2: halves (lens centre, lens half size, field stop and distortion, eye x y m)
+//   s3: halves (eye past the eye relief and exit pupil radius m, fringe and
+//       parallax-free distance m, reticle rgb, tint r)
+//   s4: halves (tint g b, coating and history cap, jitter px, history shift px)
+// Flags: bits 0-1 mode (1 magnified, 2 reflex), 2-3 reticle shape, 4 etched,
+// 5 high, 6 temporal, 7 history valid, 8 parity, 9 parallax, 10 jittered,
+// 11 steady, 16-23 periphery, 24-31 dirt (0..255).
+#ifndef SCOPE_LENS_GLSL
+#define SCOPE_LENS_GLSL
+
+layout(std430, set = 0, binding = 21) buffer ScopeHistory {
+    uvec2 cells[];
+} scope_hist;
+
+const float SCOPE_SOFT_PX = 1.0;
+const float SCOPE_WORLD_FROM = 1.5;
+const float SCOPE_BLUR_PX = 6.0;
+const float SCOPE_RING_DARK = 0.02;
+const float SCOPE_EDGE_FALL = 0.15;
+const float SCOPE_LINE = 0.11;
+// The lit reticle's light over the exposed image (display-referred, before the curve).
+const float SCOPE_RETICLE_GAIN = 1.5;
+// The thinnest reticle line, in pixels.
+const float SCOPE_MIN_LINE_PX = 1.5;
+const float SCOPE_HALF = 0.5;
+const float SCOPE_TWO = 2.0;
+const float SCOPE_THREE = 3.0;
+// Guards against a zero divisor.
+const float SCOPE_TINY = 1.0e-6;
+const float SCOPE_TINIER = 1.0e-12;
+const float SCOPE_FAR = 1.0e9;
+// The dot's glow: its strength and its fall in pixels.
+const float SCOPE_GLOW = 0.35;
+const float SCOPE_GLOW_PX = 1.5;
+// The chevron, in reticle sizes: the arm's drop, the stem's top and foot, the
+// stadia's first drop, spacing, half width, shrink per stadia, and the thin line.
+const float SCOPE_ARM_DROP = 0.55;
+const float SCOPE_STEM_TOP = 0.9;
+const float SCOPE_STEM_FOOT = 3.0;
+const float SCOPE_STADIA_TOP = 1.5;
+const float SCOPE_STADIA_STEP = 0.6;
+const float SCOPE_STADIA_HALF = 0.35;
+const float SCOPE_STADIA_SHRINK = 0.25;
+const float SCOPE_THIN = 0.35;
+const float SCOPE_THIN_MIN_PX = 0.75;
+// The holographic ring: the dot is 1/68 and the line 1/90 of the 68 MOA ring.
+const float SCOPE_RING_DOT = 68.0;
+const float SCOPE_RING_LINE = 90.0;
+// Blur taps outside the eyepiece (the pixel and four neighbours), and the dimming.
+const float SCOPE_BLUR_TAPS = 5.0;
+const float SCOPE_PERIPHERY_DIM = 0.7;
+// The colour fringe's spread at the field stop, and the etched line's darkness.
+const float SCOPE_FRINGE = 0.004;
+const float SCOPE_ETCH_DARK = 0.92;
+// Radius of the eye's own pupil (metres): it softens the exit pupil's edge.
+const float SCOPE_EYE_PUPIL = 0.002;
+// Catmull-Rom's tension.
+const float SCOPE_CR = 0.5;
+// The history: a jittered sample's Gaussian width in lens pixels, the weight
+// at which the history replaces the bicubic sample, and the 8-bit fractions.
+const float SCOPE_SIGMA_LENS_PX = 0.3;
+const float SCOPE_SHOW_WEIGHT = 0.5;
+const float SCOPE_BYTE = 255.0;
+// A sample outside the frame fades out over this many pixels.
+const float SCOPE_EDGE_FADE_PX = 8.0;
+// The glass: dirt pattern scales, its threshold, haze and dimming; the
+// coating's reflection colour, gain, and where it starts (lens radius).
+const float SCOPE_DIRT_COARSE = 5.0;
+const float SCOPE_DIRT_FINE = 13.0;
+const float SCOPE_DIRT_MIX = 0.35;
+const float SCOPE_DIRT_FROM = 0.55;
+const float SCOPE_DIRT_TO = 0.85;
+const float SCOPE_DIRT_HAZE = 0.06;
+const float SCOPE_DIRT_DIM = 0.12;
+const vec3 SCOPE_COAT_RGB = vec3(0.35, 0.6, 0.45);
+const float SCOPE_COAT_GAIN = 0.08;
+const float SCOPE_COAT_FROM = 0.5;
+const vec3 SCOPE_LUMA = vec3(0.2126, 0.7152, 0.0722);
+const vec2 SCOPE_HASH_K = vec2(127.1, 311.7);
+const float SCOPE_HASH_SCALE = 43758.5453;
+
+const uint SCOPE_MODE_MAGNIFIED = 1u;
+const uint SCOPE_MODE_REFLEX = 2u;
+const uint SCOPE_SHAPE_DOT = 1u;
+const uint SCOPE_SHAPE_CHEVRON = 2u;
+const uint SCOPE_F_ETCHED = 16u;
+const uint SCOPE_F_HIGH = 32u;
+const uint SCOPE_F_TEMPORAL = 64u;
+const uint SCOPE_F_VALID = 128u;
+const uint SCOPE_F_PARITY = 256u;
+const uint SCOPE_F_PARALLAX = 512u;
+const uint SCOPE_F_JITTERED = 1024u;
+const uint SCOPE_F_STEADY = 2048u;
+// How far a steady view's history moves toward the samples' range in one
+// frame. A line thinner than a 1x pixel is missed by some jittered frames;
+// a full clamp then wipes it out of the history.
+const float SCOPE_STEADY_CLAMP = 0.1;
+
+struct ScopeLens {
+    uint mode;
+    uint shape;
+    uint flags;
+    float base_tan;
+    float aspect;
+    float mag;
+    float camera_tan;
+    vec2 reticle;
+    float size;
+    vec2 centre;
+    vec2 half_size;
+    float field;
+    float distortion;
+    vec2 eye;
+    float dz;
+    float exit_r;
+    float fringe;
+    float parallax_free;
+    vec3 reticle_rgb;
+    vec3 tint;
+    float coating;
+    float keep;
+    vec2 jitter;
+    vec2 shift;
+    float periphery;
+    float dirt;
+};
+
+ScopeLens scope_lens_read(uvec4 s0, uvec4 s1, uvec4 s2, uvec4 s3, uvec4 s4) {
+    ScopeLens l;
+    l.base_tan = uintBitsToFloat(s0.x);
+    l.aspect = uintBitsToFloat(s0.y);
+    l.mag = uintBitsToFloat(s0.z);
+    l.camera_tan = uintBitsToFloat(s0.w);
+    l.reticle = uintBitsToFloat(s1.xy);
+    l.size = uintBitsToFloat(s1.z);
+    l.flags = s1.w;
+    l.mode = l.flags & 3u;
+    l.shape = (l.flags >> 2u) & 3u;
+    l.periphery = float((l.flags >> 16u) & 255u) / SCOPE_BYTE;
+    l.dirt = float(l.flags >> 24u) / SCOPE_BYTE;
+    l.centre = unpackHalf2x16(s2.x);
+    l.half_size = unpackHalf2x16(s2.y);
+    vec2 a = unpackHalf2x16(s2.z);
+    l.field = a.x;
+    l.distortion = a.y;
+    l.eye = unpackHalf2x16(s2.w);
+    vec2 b = unpackHalf2x16(s3.x);
+    l.dz = b.x;
+    l.exit_r = b.y;
+    vec2 c = unpackHalf2x16(s3.y);
+    l.fringe = c.x;
+    l.parallax_free = c.y;
+    vec2 d = unpackHalf2x16(s3.z);
+    vec2 e = unpackHalf2x16(s3.w);
+    l.reticle_rgb = vec3(d, e.x);
+    vec2 f = unpackHalf2x16(s4.x);
+    l.tint = vec3(e.y, f);
+    vec2 g = unpackHalf2x16(s4.y);
+    l.coating = g.x;
+    l.keep = g.y;
+    l.jitter = unpackHalf2x16(s4.z);
+    l.shift = unpackHalf2x16(s4.w);
+    return l;
+}
+
+bool scope_on(ScopeLens l, uint flag) {
+    return (l.flags & flag) != 0u;
+}
+
+// Tangent of one pixel's height under the 1x projection.
+float scope_px(ScopeLens l, uvec2 dims) {
+    return SCOPE_TWO * l.base_tan / float(dims.y);
+}
+
+vec2 scope_apparent(ScopeLens l, vec2 pixel, uvec2 dims) {
+    vec2 ndc = vec2(pixel.x / float(dims.x) * SCOPE_TWO - 1.0, 1.0 - pixel.y / float(dims.y) * SCOPE_TWO);
+    return vec2(ndc.x * l.base_tan * l.aspect, ndc.y * l.base_tan);
+}
+
+// The pixel (continuous, un-jittered) where the frame holds true direction t.
+vec2 scope_pixel_of(ScopeLens l, vec2 t, uvec2 dims) {
+    vec2 ndc = t / (l.camera_tan * vec2(l.aspect, 1.0));
+    return vec2((ndc.x + 1.0) * SCOPE_HALF * float(dims.x), (1.0 - ndc.y) * SCOPE_HALF * float(dims.y));
+}
+
+vec4 scope_fetch4(ivec2 p, uvec2 dims) {
+    p = clamp(p, ivec2(0), ivec2(dims) - 1);
+    return scene_load(uint(p.y) * dims.x + uint(p.x));
+}
+
+vec3 scope_fetch(ivec2 p, uvec2 dims) {
+    return scope_fetch4(p, dims).rgb;
+}
+
+// The jittered frame's pixel that holds un-jittered position `at`.
+ivec2 scope_nearest(ScopeLens l, vec2 at) {
+    return ivec2(floor(at + l.jitter));
+}
+
+vec3 scope_bilinear(ScopeLens l, vec2 at, uvec2 dims) {
+    vec2 t = at + l.jitter - SCOPE_HALF;
+    ivec2 i = ivec2(floor(t));
+    vec2 f = t - vec2(i);
+    vec3 a = mix(scope_fetch(i, dims), scope_fetch(i + ivec2(1, 0), dims), f.x);
+    vec3 b = mix(scope_fetch(i + ivec2(0, 1), dims), scope_fetch(i + ivec2(1, 1), dims), f.x);
+    return mix(a, b, f.y);
+}
+
+vec4 scope_cr_weights(float f) {
+    float f2 = f * f;
+    float f3 = f2 * f;
+    return SCOPE_CR * vec4(
+        -f3 + SCOPE_TWO * f2 - f,
+        SCOPE_THREE * f3 - (SCOPE_TWO + SCOPE_THREE) * f2 + SCOPE_TWO,
+        -SCOPE_THREE * f3 + (SCOPE_TWO + SCOPE_TWO) * f2 + f,
+        f3 - f2);
+}
+
+// Catmull-Rom over 4 x 4 pixels of the jittered frame at un-jittered `at`,
+// clamped to its four nearest pixels so a bright edge does not ring.
+vec3 scope_cubic(ScopeLens l, vec2 at, uvec2 dims) {
+    vec2 t = at + l.jitter - SCOPE_HALF;
+    ivec2 i = ivec2(floor(t));
+    vec2 f = t - vec2(i);
+    vec4 wx = scope_cr_weights(f.x);
+    vec4 wy = scope_cr_weights(f.y);
+    vec3 sum = vec3(0.0);
+    vec3 lo = vec3(SCOPE_FAR);
+    vec3 hi = vec3(-SCOPE_FAR);
+    for (int y = 0; y < 4; y++) {
+        vec3 row = vec3(0.0);
+        for (int x = 0; x < 4; x++) {
+            vec3 v = scope_fetch(i + ivec2(x - 1, y - 1), dims);
+            row += wx[x] * v;
+            if ((x == 1 || x == 2) && (y == 1 || y == 2)) {
+                lo = min(lo, v);
+                hi = max(hi, v);
+            }
+        }
+        sum += wy[y] * row;
+    }
+    return clamp(sum, lo, hi);
+}
+
+vec4 scope_hist_load(uint cell) {
+    uvec2 w = scope_hist.cells[cell];
+    return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
+}
+
+// The lens history at lens pixel `p`: this frame's jittered samples near the
+// source point `at`, each weighted by its distance (a Gaussian half a lens
+// pixel wide), added to the last frame's history (moved by the camera's turn,
+// clamped to the samples' range). Shown over the bicubic `fallback` as its
+// weight grows.
+vec3 scope_accumulate(ScopeLens l, uvec2 p, uvec2 dims, vec2 at, vec3 fallback) {
+    vec2 t = at + l.jitter;
+    ivec2 c = ivec2(floor(t));
+    float sigma = SCOPE_SIGMA_LENS_PX / max(l.mag, 1.0);
+    float k = SCOPE_HALF / (sigma * sigma);
+    vec3 sum = vec3(0.0);
+    float wsum = 0.0;
+    vec3 lo = vec3(SCOPE_FAR);
+    vec3 hi = vec3(-SCOPE_FAR);
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            ivec2 i = c + ivec2(x, y);
+            vec3 v = scope_fetch(i, dims);
+            vec2 d = vec2(i) + SCOPE_HALF - t;
+            float w = exp(-dot(d, d) * k);
+            sum += w * v;
+            wsum += w;
+            lo = min(lo, v);
+            hi = max(hi, v);
+        }
+    }
+    uint pixels = dims.x * dims.y;
+    bool odd = scope_on(l, SCOPE_F_PARITY);
+    uint write_at = (odd ? pixels : 0u) + p.y * dims.x + p.x;
+    uint read_base = odd ? 0u : pixels;
+    vec4 h = vec4(0.0);
+    if (scope_on(l, SCOPE_F_VALID)) {
+        vec2 from = vec2(p) + l.shift;
+        ivec2 b = ivec2(floor(from));
+        vec2 f = from - vec2(b);
+        float hw = 0.0;
+        for (int y = 0; y < 2; y++) {
+            for (int x = 0; x < 2; x++) {
+                ivec2 q = b + ivec2(x, y);
+                if (q.x < 0 || q.y < 0 || q.x >= int(dims.x) || q.y >= int(dims.y)) {
+                    continue;
+                }
+                float w = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);
+                h += w * scope_hist_load(read_base + uint(q.y) * dims.x + uint(q.x));
+                hw += w;
+            }
+        }
+        h = hw > 0.0 ? h / hw : vec4(0.0);
+    }
+    vec3 past = mix(h.rgb, clamp(h.rgb, lo, hi), scope_on(l, SCOPE_F_STEADY) ? SCOPE_STEADY_CLAMP : 1.0);
+    float kept = min(h.a, l.keep);
+    float total = kept + wsum;
+    vec3 acc = total > SCOPE_TINY ? (past * kept + sum) / total : fallback;
+    scope_hist.cells[write_at] = uvec2(packHalf2x16(finite_half2(acc.rg)), packHalf2x16(finite_half2(vec2(acc.b, total))));
+    return mix(fallback, acc, clamp(total / SCOPE_SHOW_WEIGHT, 0.0, 1.0));
+}
+
+float scope_segment(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a;
+    vec2 ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), SCOPE_TINIER), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+// Coverage of the reticle at apparent direction q (0..1), one-pixel soft.
+float scope_reticle(ScopeLens l, vec2 q, float px) {
+    vec2 p = q - l.reticle;
+    float s = l.size;
+    float line = max(s * SCOPE_LINE, SCOPE_MIN_LINE_PX * px);
+    float d = SCOPE_FAR;
+    if (l.shape == SCOPE_SHAPE_DOT) {
+        // A lit dot reads at least three pixels across, with a faint glow.
+        float r = max(SCOPE_HALF * s, SCOPE_MIN_LINE_PX * px);
+        float glow = SCOPE_GLOW * exp(-max(length(p) - r, 0.0) / (SCOPE_GLOW_PX * px));
+        return max(clamp(SCOPE_HALF - (length(p) - r) / px, 0.0, 1.0), glow);
+    } else if (l.shape == SCOPE_SHAPE_CHEVRON) {
+        // Inverted V: the tip is the aim point, the arms run down and out.
+        vec2 left = vec2(-SCOPE_HALF * s, -SCOPE_ARM_DROP * s);
+        vec2 right = vec2(SCOPE_HALF * s, -SCOPE_ARM_DROP * s);
+        d = min(scope_segment(p, vec2(0.0), left), scope_segment(p, vec2(0.0), right)) - SCOPE_HALF * line;
+        // The bullet-drop stem and its stadia, thinner.
+        float thin = max(SCOPE_THIN * line, px * SCOPE_THIN_MIN_PX);
+        d = min(d, scope_segment(p, vec2(0.0, -SCOPE_STEM_TOP * s), vec2(0.0, -SCOPE_STEM_FOOT * s)) - SCOPE_HALF * thin);
+        for (int i = 0; i < 3; i++) {
+            float y = -SCOPE_STADIA_TOP * s - SCOPE_STADIA_STEP * s * float(i);
+            float w = SCOPE_STADIA_HALF * s * (1.0 - SCOPE_STADIA_SHRINK * float(i));
+            d = min(d, scope_segment(p, vec2(-w, y), vec2(w, y)) - SCOPE_HALF * thin);
+        }
+    } else {
+        float dot_r = max(s / SCOPE_RING_DOT, px);
+        float ring = abs(length(p) - SCOPE_HALF * s) - max(s / SCOPE_RING_LINE, SCOPE_HALF * px);
+        d = min(length(p) - dot_r, ring);
+    }
+    return clamp(SCOPE_HALF - d / px, 0.0, 1.0);
+}
+
+// Light through the exit pupil: the overlap of the eye's pupil with the
+// optic's exit pupil where the ray at q crosses its plane.
+float scope_pupil(ScopeLens l, vec2 q) {
+    if (!(l.exit_r > 0.0)) {
+        return 1.0;
+    }
+    vec2 at = l.eye + l.dz * q;
+    float gap = length(at);
+    return clamp((l.exit_r + SCOPE_EYE_PUPIL - gap) / (SCOPE_TWO * SCOPE_EYE_PUPIL), 0.0, 1.0);
+}
+
+float scope_hash(vec2 c) {
+    return fract(sin(dot(c, SCOPE_HASH_K)) * SCOPE_HASH_SCALE);
+}
+
+float scope_noise(vec2 x) {
+    vec2 i = floor(x);
+    vec2 f = x - i;
+    f = f * f * (SCOPE_THREE - SCOPE_TWO * f);
+    float a = mix(scope_hash(i), scope_hash(i + vec2(1.0, 0.0)), f.x);
+    float b = mix(scope_hash(i + vec2(0.0, 1.0)), scope_hash(i + vec2(1.0, 1.0)), f.x);
+    return mix(a, b, f.y);
+}
+
+// The glass over `image`: dirt (a haze in patches) and the coating's
+// coloured reflection toward the edge. `lens` is the place on the glass
+// (1 at its rim), `light` the 1x scene there.
+vec3 scope_glass(ScopeLens l, vec3 image, vec2 lens, vec3 light) {
+    float lum = dot(light, SCOPE_LUMA);
+    if (l.dirt > 0.0) {
+        float n = mix(scope_noise(lens * SCOPE_DIRT_COARSE), scope_noise(lens * SCOPE_DIRT_FINE), SCOPE_DIRT_MIX);
+        float m = smoothstep(SCOPE_DIRT_FROM, SCOPE_DIRT_TO, n) * l.dirt;
+        image = image * (1.0 - SCOPE_DIRT_DIM * m) + SCOPE_DIRT_HAZE * m * lum;
+    }
+    float r = length(lens);
+    image += l.coating * SCOPE_COAT_GAIN * lum * smoothstep(SCOPE_COAT_FROM, 1.0, r) * SCOPE_COAT_RGB;
+    return image;
+}
+
+// The magnified image at apparent direction q: the true direction, the
+// reticle's parallax from the depth, the frame's pixel there, and the fades
+// for a point outside the frame or on the weapon.
+vec3 scope_magnified(ScopeLens l, uvec2 p, uvec2 dims, vec2 q, float r) {
+    vec2 t = q * (1.0 + l.distortion * r * r) / l.mag;
+    if (scope_on(l, SCOPE_F_PARALLAX) && l.parallax_free > 0.0) {
+        // The eye's offset at the exit pupil is M times larger at the
+        // objective; the target at depth D moves against the reticle (which
+        // is sharp at the parallax-free distance P) by M e (1/P - 1/D). The
+        // camera already sees from e, so the frame direction takes e (M - 1) / D.
+        t -= l.mag * l.eye / l.parallax_free;
+        float depth = scope_fetch4(scope_nearest(l, scope_pixel_of(l, t, dims)), dims).a;
+        if (depth > SCOPE_WORLD_FROM) {
+            t += l.eye * (l.mag - 1.0) / depth;
+        }
+    }
+    vec2 at = scope_pixel_of(l, t, dims);
+    vec2 over = max(-at, at - vec2(dims));
+    float inside_frame = clamp(1.0 - max(over.x, over.y) / SCOPE_EDGE_FADE_PX, 0.0, 1.0);
+    at = clamp(at, vec2(0.0), vec2(dims));
+    vec3 c = scope_cubic(l, at, dims);
+    if (scope_on(l, SCOPE_F_TEMPORAL)) {
+        c = scope_accumulate(l, p, dims, at, c);
+    }
+    if (scope_on(l, SCOPE_F_HIGH) && l.fringe > 0.0) {
+        // The red and blue images move apart by the fringe: add the move,
+        // so the sharp image keeps its detail.
+        float f = SCOPE_FRINGE * l.fringe * r * r;
+        vec3 here = scope_bilinear(l, at, dims);
+        c.r += scope_bilinear(l, scope_pixel_of(l, t * (1.0 + f), dims), dims).r - here.r;
+        c.b += scope_bilinear(l, scope_pixel_of(l, t * (1.0 - f), dims), dims).b - here.b;
+        c = max(c, vec3(0.0));
+    }
+    // The weapon in front of the eye is not in the optic's view: fade it.
+    float near = scope_fetch4(scope_nearest(l, at), dims).a < SCOPE_WORLD_FROM ? 1.0 : 0.0;
+    return c * inside_frame * mix(1.0, SCOPE_RING_DARK, near);
+}
+
+// The lens over `scene` at `pixel`. `post` receives the reticle's light,
+// added after the exposure so its brightness does not follow the meter.
+vec3 scope_apply(ScopeLens l, uvec2 p, uvec2 dims, vec3 scene, float dist, out vec3 post) {
+    post = vec3(0.0);
+    if (l.mode == 0u) {
+        return scene;
+    }
+    // The frame was jittered for the lens history: show the rest at its place.
+    vec3 base = scope_on(l, SCOPE_F_JITTERED) ? scope_cubic(l, vec2(p) + SCOPE_HALF, dims) : scene;
+    float px = scope_px(l, dims);
+    vec2 q = scope_apparent(l, vec2(p) + SCOPE_HALF, dims);
+    vec2 from_lens = (q - l.centre) / max(l.half_size, vec2(SCOPE_TINY));
+    float lens_r = length(from_lens);
+    float soft = px / max(min(l.half_size.x, l.half_size.y), SCOPE_TINY) * SCOPE_SOFT_PX;
+    float inside = clamp((1.0 - lens_r) / soft + SCOPE_HALF, 0.0, 1.0);
+    vec3 outside = base;
+    if (dist > SCOPE_WORLD_FROM && l.periphery > 0.0) {
+        if (scope_on(l, SCOPE_F_HIGH)) {
+            vec3 sum = base;
+            for (int i = 0; i < 4; i++) {
+                vec2 o = vec2(i == 0 ? 1.0 : (i == 1 ? -1.0 : 0.0), i == 2 ? 1.0 : (i == 3 ? -1.0 : 0.0));
+                sum += scope_fetch(ivec2(p) + ivec2(o * SCOPE_BLUR_PX), dims);
+            }
+            outside = mix(base, sum / SCOPE_BLUR_TAPS, l.periphery);
+        }
+        outside *= 1.0 - SCOPE_PERIPHERY_DIM * l.periphery;
+    }
+    if (inside <= 0.0) {
+        return outside;
+    }
+    vec3 image;
+    float cover = scope_reticle(l, q, px);
+    float etched = scope_on(l, SCOPE_F_ETCHED) ? 1.0 : 0.0;
+    if (l.mode == SCOPE_MODE_MAGNIFIED) {
+        // The field stop is centred on the axis; light passes the exit pupil.
+        float r = length(q) / max(l.field, SCOPE_TINY);
+        float field = clamp((1.0 - r) * l.field / px + SCOPE_HALF, 0.0, 1.0);
+        image = field > 0.0 ? scope_magnified(l, p, dims, q, r) : vec3(0.0);
+        float edge = 1.0 - SCOPE_EDGE_FALL * r * r * r * r;
+        float pupil = scope_pupil(l, q);
+        image *= l.tint * edge * pupil;
+        image = scope_glass(l, image, from_lens, base);
+        image *= 1.0 - etched * cover * SCOPE_ETCH_DARK;
+        image = mix(base * SCOPE_RING_DARK, image, field);
+        post = l.reticle_rgb * cover * field * pupil;
+    } else {
+        // Reflex: 1x through the window, bent slightly at its edge; the dot
+        // at its parallax-free point.
+        if (l.distortion != 0.0) {
+            vec2 w = l.centre + (q - l.centre) * (1.0 + l.distortion * lens_r * lens_r);
+            image = scope_cubic(l, scope_pixel_of(l, w, dims), dims);
+        } else {
+            image = base;
+        }
+        image = scope_glass(l, image * l.tint, from_lens, base);
+        post = l.reticle_rgb * cover;
+    }
+    post *= inside * SCOPE_RETICLE_GAIN;
+    return mix(outside, image, inside);
+}
+
+#endif

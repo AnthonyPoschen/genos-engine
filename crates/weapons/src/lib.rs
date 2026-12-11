@@ -15,11 +15,13 @@
 
 pub mod casing;
 pub mod doc;
+pub mod finish;
 pub mod gates;
 pub mod hands;
 pub mod mechanism;
 pub mod motion;
 pub mod net;
+pub mod optic;
 pub mod port;
 pub mod state;
 

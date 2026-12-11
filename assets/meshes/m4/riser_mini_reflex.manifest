@@ -1,0 +1,14 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "a68319505a3b97da",
+  "name": "riser_mini_reflex",
+  "role": "attachment",
+  "description": "A riser mount with a mini reflex sight on top: an optic for the receiver rail.",
+  "tags": ["riser", "mini_reflex", "red_dot", "1x"],
+  "category": "optic",
+  "family": "optics",
+  "files": [{"path": "assets/meshes/m4/riser_mini_reflex.json", "key": "2e7fb6505e0d1af5"}, {"path": "assets/meshes/m4/riser_mini_reflex_albedo.png", "key": "b791fdd5bb7efa78"}, {"path": "assets/meshes/m4/riser_mini_reflex_normal.png", "key": "f2f0dc16553bb77b"}, {"path": "assets/meshes/m4/riser_mini_reflex_orm.png", "key": "f602fd2d1d3d3622"}, {"path": "assets/meshes/m4/riser_mini_reflex_tint_mask.png", "key": "2f78a85b731e03d5"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 4}],
+  "slots": [{"name": "riser_optic", "accepts": [{"mount": "rmr_footprint"}], "categories": ["optic"]}]
+}

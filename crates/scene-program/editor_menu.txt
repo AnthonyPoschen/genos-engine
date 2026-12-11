@@ -19,6 +19,17 @@ Features | - | - | open | reflections_enabled
 Features | - | - | open | reflection_water
 Features | - | - | open | bloom
 Features | - | - | open | fog_on
+Features | scope | Scope | closed | scope_enabled
+Features | scope | Scope | closed | scope_quality
+Features | scope | Scope | closed | scope_temporal
+Features | scope | Scope | closed | scope_parallax
+Features | scope | Scope | closed | scope_distortion
+Features | scope | Scope | closed | scope_fringe
+Features | scope | Scope | closed | scope_exit_pupil
+Features | scope | Scope | closed | scope_reticle_brightness
+Features | scope | Scope | closed | scope_periphery
+Features | scope | Scope | closed | scope_dirt
+Features | scope | Scope | closed | scope_coating
 Perf | - | - | open | fps
 Perf | - | - | open | stall
 Perf | - | - | open | gi_passes

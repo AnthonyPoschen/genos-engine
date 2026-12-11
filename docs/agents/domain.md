@@ -30,10 +30,19 @@ This repository has one context. There is no `CONTEXT-MAP.md`.
     ├── systems/
     │   ├── README.md
     │   ├── input.md
+    │   ├── asset-organization.md
     │   ├── window.md
     │   ├── scene.md
     │   ├── math.md
     │   ├── physics.md
+    │   ├── core-networking/
+    │   │   └── plan.md
+    │   ├── world/
+    │   │   └── plan.md
+    │   ├── world-streaming.md
+    │   ├── terrain.md
+    │   ├── foliage.md
+    │   ├── world-audio-occlusion.md
     │   ├── fracture.md
     │   ├── physics/
     │   │   └── plan.md

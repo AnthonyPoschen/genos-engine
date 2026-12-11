@@ -1,0 +1,991 @@
+{
+ "photo": "references/side_akm_right_armemuseum_pd.jpg",
+ "photo_size_px": [
+  2050,
+  650
+ ],
+ "px_per_mm": 2.2011,
+ "scale_from": "overall length 880 mm (AKM, fixed stock), butt plate x=59 to brake lip x=1996",
+ "origin_px": [
+  579,
+  175
+ ],
+ "bore_y_px": 175,
+ "muzzle_right": true,
+ "frame": "z forward along the bore, z=0 at the receiver rear face; y up, y=0 on the bore axis; mm",
+ "points": {
+  "butt_plate_rear_top": {
+   "px": [
+    72,
+    184
+   ],
+   "zy_mm": [
+    -230.3,
+    -4.1
+   ]
+  },
+  "butt_plate_rear_bottom": {
+   "px": [
+    61,
+    385
+   ],
+   "zy_mm": [
+    -235.3,
+    -95.4
+   ]
+  },
+  "butt_plate_rear_extreme": {
+   "px": [
+    59,
+    370
+   ],
+   "zy_mm": [
+    -236.2,
+    -88.6
+   ],
+   "note": "OAL reference end"
+  },
+  "stock_top_at_receiver": {
+   "px": [
+    579,
+    162
+   ],
+   "zy_mm": [
+    0.0,
+    5.9
+   ]
+  },
+  "stock_bottom_at_receiver": {
+   "px": [
+    579,
+    257
+   ],
+   "zy_mm": [
+    0.0,
+    -37.3
+   ]
+  },
+  "stock_sling_swivel_rear": {
+   "px": [
+    150,
+    352
+   ],
+   "zy_mm": [
+    -194.9,
+    -80.4
+   ],
+   "note": "stock bottom swivel plate, rear end"
+  },
+  "stock_sling_swivel_front": {
+   "px": [
+    228,
+    352
+   ],
+   "zy_mm": [
+    -159.5,
+    -80.4
+   ],
+   "note": "stock bottom swivel plate, front end"
+  },
+  "stock_sling_swivel_loop_centre": {
+   "px": [
+    195,
+    360
+   ],
+   "zy_mm": [
+    -174.5,
+    -84.0
+   ]
+  },
+  "receiver_rear_top": {
+   "px": [
+    579,
+    160
+   ],
+   "zy_mm": [
+    0.0,
+    6.8
+   ],
+   "note": "receiver side wall top at the rear (below the cover)"
+  },
+  "receiver_rear_bottom": {
+   "px": [
+    579,
+    242
+   ],
+   "zy_mm": [
+    0.0,
+    -30.4
+   ]
+  },
+  "receiver_rear_tang_bottom": {
+   "px": [
+    595,
+    262
+   ],
+   "zy_mm": [
+    7.3,
+    -39.5
+   ],
+   "note": "lower tang under the stock"
+  },
+  "receiver_front_top": {
+   "px": [
+    1138,
+    140
+   ],
+   "zy_mm": [
+    254.0,
+    15.9
+   ],
+   "note": "front trunnion end, at lower handguard rear"
+  },
+  "receiver_front_bottom": {
+   "px": [
+    1138,
+    238
+   ],
+   "zy_mm": [
+    254.0,
+    -28.6
+   ]
+  },
+  "receiver_bottom_line_mid": {
+   "px": [
+    850,
+    240
+   ],
+   "zy_mm": [
+    123.1,
+    -29.5
+   ],
+   "note": "bottom line between grip and magwell"
+  },
+  "dust_cover_rear_curve": {
+   "px": [
+    610,
+    118
+   ],
+   "zy_mm": [
+    14.1,
+    25.9
+   ],
+   "note": "rear end of the cover where it turns down"
+  },
+  "dust_cover_top_rear": {
+   "px": [
+    630,
+    100
+   ],
+   "zy_mm": [
+    23.2,
+    34.1
+   ]
+  },
+  "dust_cover_top_front": {
+   "px": [
+    1075,
+    100
+   ],
+   "zy_mm": [
+    225.3,
+    34.1
+   ],
+   "note": "cover ends at the rear sight block"
+  },
+  "rear_sight_block_rear": {
+   "px": [
+    1075,
+    100
+   ],
+   "zy_mm": [
+    225.3,
+    34.1
+   ]
+  },
+  "rear_sight_block_front": {
+   "px": [
+    1238,
+    100
+   ],
+   "zy_mm": [
+    299.4,
+    34.1
+   ],
+   "note": "front of block, at the upper handguard ring"
+  },
+  "rear_sight_base_top": {
+   "px": [
+    1200,
+    75
+   ],
+   "zy_mm": [
+    282.1,
+    45.4
+   ]
+  },
+  "rear_sight_leaf_hinge": {
+   "px": [
+    1217,
+    87
+   ],
+   "zy_mm": [
+    289.9,
+    40.0
+   ],
+   "note": "leaf pivot (front of leaf)"
+  },
+  "rear_sight_slider": {
+   "px": [
+    1189,
+    77
+   ],
+   "zy_mm": [
+    277.1,
+    44.5
+   ],
+   "note": "slider with catch, as photographed"
+  },
+  "rear_sight_notch_top": {
+   "px": [
+    1080,
+    68
+   ],
+   "zy_mm": [
+    227.6,
+    48.6
+   ],
+   "note": "rear end of leaf; notch"
+  },
+  "ejection_port_rear": {
+   "px": [
+    930,
+    136
+   ],
+   "zy_mm": [
+    159.5,
+    17.7
+   ]
+  },
+  "ejection_port_front": {
+   "px": [
+    1072,
+    136
+   ],
+   "zy_mm": [
+    224.0,
+    17.7
+   ]
+  },
+  "ejection_port_top": {
+   "px": [
+    1000,
+    115
+   ],
+   "zy_mm": [
+    191.3,
+    27.3
+   ]
+  },
+  "ejection_port_bottom": {
+   "px": [
+    1000,
+    157
+   ],
+   "zy_mm": [
+    191.3,
+    8.2
+   ]
+  },
+  "charging_handle_centre": {
+   "px": [
+    1085,
+    133
+   ],
+   "zy_mm": [
+    229.9,
+    19.1
+   ],
+   "note": "knob seen end-on; knob extends 1072-1095 x, 117-155 y"
+  },
+  "selector_pivot": {
+   "px": [
+    712,
+    182
+   ],
+   "zy_mm": [
+    60.4,
+    -3.2
+   ]
+  },
+  "selector_tip": {
+   "px": [
+    925,
+    145
+   ],
+   "zy_mm": [
+    157.2,
+    13.6
+   ],
+   "note": "lever fully up (safe); +-5 px"
+  },
+  "magwell_rear": {
+   "px": [
+    900,
+    236
+   ],
+   "zy_mm": [
+    145.8,
+    -27.7
+   ],
+   "note": "mag catch housing behind it at x 850-890"
+  },
+  "magwell_front": {
+   "px": [
+    1036,
+    236
+   ],
+   "zy_mm": [
+    207.6,
+    -27.7
+   ]
+  },
+  "mag_catch_paddle_tip": {
+   "px": [
+    872,
+    327
+   ],
+   "zy_mm": [
+    133.1,
+    -69.1
+   ]
+  },
+  "mag_back_top": {
+   "px": [
+    902,
+    236
+   ],
+   "zy_mm": [
+    146.7,
+    -27.7
+   ]
+  },
+  "mag_back_260": {
+   "px": [
+    910,
+    260
+   ],
+   "zy_mm": [
+    150.4,
+    -38.6
+   ]
+  },
+  "mag_back_310": {
+   "px": [
+    922,
+    310
+   ],
+   "zy_mm": [
+    155.8,
+    -61.3
+   ]
+  },
+  "mag_back_360": {
+   "px": [
+    932,
+    360
+   ],
+   "zy_mm": [
+    160.4,
+    -84.0
+   ]
+  },
+  "mag_back_410": {
+   "px": [
+    952,
+    410
+   ],
+   "zy_mm": [
+    169.5,
+    -106.8
+   ]
+  },
+  "mag_back_460": {
+   "px": [
+    980,
+    460
+   ],
+   "zy_mm": [
+    182.2,
+    -129.5
+   ]
+  },
+  "mag_back_510": {
+   "px": [
+    1010,
+    510
+   ],
+   "zy_mm": [
+    195.8,
+    -152.2
+   ]
+  },
+  "mag_back_550": {
+   "px": [
+    1040,
+    550
+   ],
+   "zy_mm": [
+    209.4,
+    -170.4
+   ]
+  },
+  "mag_back_585": {
+   "px": [
+    1080,
+    585
+   ],
+   "zy_mm": [
+    227.6,
+    -186.3
+   ]
+  },
+  "mag_bottom_back": {
+   "px": [
+    1132,
+    605
+   ],
+   "zy_mm": [
+    251.2,
+    -195.4
+   ],
+   "note": "floor plate rear corner"
+  },
+  "mag_front_top": {
+   "px": [
+    1035,
+    236
+   ],
+   "zy_mm": [
+    207.2,
+    -27.7
+   ]
+  },
+  "mag_front_260": {
+   "px": [
+    1025,
+    260
+   ],
+   "zy_mm": [
+    202.6,
+    -38.6
+   ],
+   "note": "front lug step"
+  },
+  "mag_front_310": {
+   "px": [
+    1050,
+    310
+   ],
+   "zy_mm": [
+    214.0,
+    -61.3
+   ]
+  },
+  "mag_front_360": {
+   "px": [
+    1075,
+    360
+   ],
+   "zy_mm": [
+    225.3,
+    -84.0
+   ]
+  },
+  "mag_front_410": {
+   "px": [
+    1110,
+    410
+   ],
+   "zy_mm": [
+    241.2,
+    -106.8
+   ]
+  },
+  "mag_front_450": {
+   "px": [
+    1145,
+    450
+   ],
+   "zy_mm": [
+    257.1,
+    -124.9
+   ]
+  },
+  "mag_front_480": {
+   "px": [
+    1180,
+    480
+   ],
+   "zy_mm": [
+    273.0,
+    -138.6
+   ]
+  },
+  "mag_bottom_front": {
+   "px": [
+    1210,
+    500
+   ],
+   "zy_mm": [
+    286.7,
+    -147.7
+   ],
+   "note": "floor plate front corner"
+  },
+  "grip_top_back": {
+   "px": [
+    610,
+    252
+   ],
+   "zy_mm": [
+    14.1,
+    -35.0
+   ]
+  },
+  "grip_top_front": {
+   "px": [
+    730,
+    245
+   ],
+   "zy_mm": [
+    68.6,
+    -31.8
+   ]
+  },
+  "grip_back_mid": {
+   "px": [
+    585,
+    405
+   ],
+   "zy_mm": [
+    2.7,
+    -104.5
+   ]
+  },
+  "grip_bottom_back": {
+   "px": [
+    582,
+    445
+   ],
+   "zy_mm": [
+    1.4,
+    -122.7
+   ]
+  },
+  "grip_bottom_lowest": {
+   "px": [
+    645,
+    470
+   ],
+   "zy_mm": [
+    30.0,
+    -134.0
+   ]
+  },
+  "grip_bottom_front": {
+   "px": [
+    665,
+    465
+   ],
+   "zy_mm": [
+    39.1,
+    -131.8
+   ]
+  },
+  "trigger_guard_rear_top": {
+   "px": [
+    727,
+    242
+   ],
+   "zy_mm": [
+    67.2,
+    -30.4
+   ]
+  },
+  "trigger_guard_rear_bottom": {
+   "px": [
+    750,
+    322
+   ],
+   "zy_mm": [
+    77.7,
+    -66.8
+   ]
+  },
+  "trigger_guard_front_bottom": {
+   "px": [
+    845,
+    322
+   ],
+   "zy_mm": [
+    120.8,
+    -66.8
+   ]
+  },
+  "trigger_guard_front_top": {
+   "px": [
+    852,
+    252
+   ],
+   "zy_mm": [
+    124.0,
+    -35.0
+   ],
+   "note": "meets the mag catch housing"
+  },
+  "trigger_top": {
+   "px": [
+    777,
+    251
+   ],
+   "zy_mm": [
+    90.0,
+    -34.5
+   ]
+  },
+  "trigger_face_mid": {
+   "px": [
+    766,
+    275
+   ],
+   "zy_mm": [
+    85.0,
+    -45.4
+   ]
+  },
+  "trigger_tip": {
+   "px": [
+    792,
+    302
+   ],
+   "zy_mm": [
+    96.8,
+    -57.7
+   ]
+  },
+  "lower_handguard_rear_top": {
+   "px": [
+    1140,
+    140
+   ],
+   "zy_mm": [
+    254.9,
+    15.9
+   ]
+  },
+  "lower_handguard_rear_bottom": {
+   "px": [
+    1140,
+    240
+   ],
+   "zy_mm": [
+    254.9,
+    -29.5
+   ]
+  },
+  "lower_handguard_bottom_lowest": {
+   "px": [
+    1200,
+    247
+   ],
+   "zy_mm": [
+    282.1,
+    -32.7
+   ]
+  },
+  "lower_handguard_front_top": {
+   "px": [
+    1470,
+    142
+   ],
+   "zy_mm": [
+    404.8,
+    15.0
+   ]
+  },
+  "lower_handguard_front_bottom": {
+   "px": [
+    1470,
+    220
+   ],
+   "zy_mm": [
+    404.8,
+    -20.4
+   ]
+  },
+  "handguard_front_band_front": {
+   "px": [
+    1485,
+    181
+   ],
+   "zy_mm": [
+    411.6,
+    -2.7
+   ],
+   "note": "front retainer band 1470-1485"
+  },
+  "upper_handguard_rear": {
+   "px": [
+    1238,
+    117
+   ],
+   "zy_mm": [
+    299.4,
+    26.4
+   ],
+   "note": "metal ring; wood starts at x 1252"
+  },
+  "upper_handguard_front": {
+   "px": [
+    1470,
+    117
+   ],
+   "zy_mm": [
+    404.8,
+    26.4
+   ],
+   "note": "wood ends; band to 1485"
+  },
+  "upper_handguard_top": {
+   "px": [
+    1360,
+    91
+   ],
+   "zy_mm": [
+    354.8,
+    38.2
+   ]
+  },
+  "upper_handguard_bottom": {
+   "px": [
+    1360,
+    142
+   ],
+   "zy_mm": [
+    354.8,
+    15.0
+   ]
+  },
+  "gas_tube_top": {
+   "px": [
+    1540,
+    105
+   ],
+   "zy_mm": [
+    436.6,
+    31.8
+   ],
+   "note": "exposed tube with vent slots x 1500-1581"
+  },
+  "gas_block_rear_top": {
+   "px": [
+    1601,
+    104
+   ],
+   "zy_mm": [
+    464.3,
+    32.3
+   ]
+  },
+  "gas_block_front_top": {
+   "px": [
+    1653,
+    104
+   ],
+   "zy_mm": [
+    487.9,
+    32.3
+   ]
+  },
+  "gas_block_front_face_top": {
+   "px": [
+    1714,
+    157
+   ],
+   "zy_mm": [
+    515.6,
+    8.2
+   ],
+   "note": "front face slopes down 1653,104 -> 1714,157"
+  },
+  "gas_block_bottom_front": {
+   "px": [
+    1714,
+    211
+   ],
+   "zy_mm": [
+    515.6,
+    -16.4
+   ],
+   "note": "incl. the lug / front sling loop under the block"
+  },
+  "gas_block_bottom_rear": {
+   "px": [
+    1655,
+    211
+   ],
+   "zy_mm": [
+    488.8,
+    -16.4
+   ]
+  },
+  "barrel_top_mid": {
+   "px": [
+    1800,
+    158
+   ],
+   "zy_mm": [
+    554.7,
+    7.7
+   ]
+  },
+  "barrel_bottom_mid": {
+   "px": [
+    1800,
+    190
+   ],
+   "zy_mm": [
+    554.7,
+    -6.8
+   ]
+  },
+  "cleaning_rod_mid": {
+   "px": [
+    1800,
+    202
+   ],
+   "zy_mm": [
+    554.7,
+    -12.3
+   ],
+   "note": "under the barrel, y 198-207"
+  },
+  "cleaning_rod_tip": {
+   "px": [
+    1915,
+    205
+   ],
+   "zy_mm": [
+    607.0,
+    -13.6
+   ],
+   "note": "ends in the front sight base"
+  },
+  "front_sight_base_rear_bottom": {
+   "px": [
+    1872,
+    200
+   ],
+   "zy_mm": [
+    587.4,
+    -11.4
+   ]
+  },
+  "front_sight_base_front": {
+   "px": [
+    1925,
+    175
+   ],
+   "zy_mm": [
+    611.5,
+    0.0
+   ]
+  },
+  "front_sight_hood_rear_top": {
+   "px": [
+    1890,
+    68
+   ],
+   "zy_mm": [
+    595.6,
+    48.6
+   ]
+  },
+  "front_sight_hood_front_top": {
+   "px": [
+    1919,
+    68
+   ],
+   "zy_mm": [
+    608.8,
+    48.6
+   ]
+  },
+  "front_sight_hood_top": {
+   "px": [
+    1903,
+    67
+   ],
+   "zy_mm": [
+    601.5,
+    49.1
+   ]
+  },
+  "front_sight_post_tip": {
+   "px": [
+    1903,
+    76
+   ],
+   "zy_mm": [
+    601.5,
+    45.0
+   ],
+   "note": "ESTIMATE: post hidden by the hood"
+  },
+  "front_sight_side_window": {
+   "px": [
+    1899,
+    134
+   ],
+   "zy_mm": [
+    599.7,
+    18.6
+   ],
+   "note": "access hole x 1884-1914, y 122-146"
+  },
+  "muzzle_brake_rear": {
+   "px": [
+    1925,
+    175
+   ],
+   "zy_mm": [
+    611.5,
+    0.0
+   ],
+   "note": "collar ring 1925-1935"
+  },
+  "muzzle_brake_top_front": {
+   "px": [
+    1963,
+    159
+   ],
+   "zy_mm": [
+    628.8,
+    7.3
+   ],
+   "note": "slant cut begins"
+  },
+  "muzzle_brake_end": {
+   "px": [
+    1996,
+    189
+   ],
+   "zy_mm": [
+    643.8,
+    -6.4
+   ],
+   "note": "lower lip, foremost point"
+  }
+ }
+}

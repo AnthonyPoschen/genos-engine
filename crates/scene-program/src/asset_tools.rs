@@ -6,9 +6,18 @@
 //! workspaces, source assets, scenes, sounds, scripts), by type, with a filter
 //! for what a scene uses. It is read from disk on each call, so an asset an
 //! agent has just written is in it. The record is `docs/systems/asset-browser.md`.
+//!
+//! `editor_assets_catalogue`, `editor_assets_search` and `editor_assets_related`
+//! are the logical assets of `docs/systems/asset-organization.md`: the same
+//! catalogue as `genos-assets catalogue`, `search`, `related` and `fits`.
 
-use genos_assets::{report, Index, Kind, Library, Query, Severity};
+use genos_assets::catalogue::Filter;
+use genos_assets::{report, Catalogue, Index, Kind, Library, Query, Severity};
 use genos_mcp::json::{self, Value};
+
+const SEARCH_ARGS: [&str; 7] = ["query", "role", "family", "mount", "slot", "offset", "limit"];
+const RELATED_ARGS: [&str; 2] = ["target", "slot"];
+const DEFAULT_SEARCH_LIMIT: usize = 20;
 
 const LIST_ARGS: [&str; 5] = ["kind", "query", "scene", "offset", "limit"];
 const THUMB_ARGS: [&str; 2] = ["path", "edge"];
@@ -59,6 +68,9 @@ pub fn run(tool: &str, args: &Value, current: &str) -> Option<Result<Value, Stri
         "editor_asset_refs" => Some(refs(&Index::build(&root), args)),
         "editor_asset_check" => Some(check(&Index::build(&root), args)),
         "editor_asset_actions" => Some(actions(&Index::build(&root), args)),
+        "editor_assets_catalogue" => Some(only(tool, args, &[]).map(|()| Catalogue::build(&Index::build(&root)).summary_json())),
+        "editor_assets_search" => Some(search(&Catalogue::build(&Index::build(&root)), args)),
+        "editor_assets_related" => Some(related(&Index::build(&root), args)),
         "editor_anim_params" | "editor_anim_state" => Some(anim(tool, args)),
         "editor_anim_limits" => Some(limits(args)),
         "editor_anim_limit_edit" => Some(limit_edit(args)),
@@ -135,6 +147,41 @@ fn check(index: &Index, args: &Value) -> Result<Value, String> {
     let notes = flag(args, "notes")?;
     let found: Vec<_> = index.check(path.as_deref())?.into_iter().filter(|f| notes || f.severity != Severity::Note).collect();
     Ok(report::findings(&found))
+}
+
+/// `editor_assets_search`: ranked logical assets, with close words on a miss.
+fn search(cat: &Catalogue, args: &Value) -> Result<Value, String> {
+    only("editor_assets_search", args, &SEARCH_ARGS)?;
+    let filter = Filter { role: text(args, "role")?, family: text(args, "family")?, mount: text(args, "mount")?, slot: text(args, "slot")? };
+    let query = text(args, "query")?.unwrap_or_default();
+    let hits = cat.search(&query, &filter);
+    let limit = count(args, "limit")?.unwrap_or(DEFAULT_SEARCH_LIMIT).min(MAX_LIMIT);
+    let results = hits.iter().skip(count(args, "offset")?.unwrap_or(0)).take(limit).map(|h| cat.brief_json(h.at)).collect();
+    let suggestions = if hits.is_empty() { cat.suggest(&query) } else { Vec::new() };
+    Ok(json::object([
+        ("query", json::string(query)),
+        ("total", number(hits.len())),
+        ("results", json::array(results)),
+        ("suggestions", json::array(suggestions.into_iter().map(json::string).collect())),
+    ]))
+}
+
+/// `editor_assets_related`: one logical asset, its graph neighbours, its
+/// family and its fits; with `slot`, every item judged against that slot.
+fn related(index: &Index, args: &Value) -> Result<Value, String> {
+    only("editor_assets_related", args, &RELATED_ARGS)?;
+    let cat = Catalogue::build(index);
+    let target = text(args, "target")?.ok_or("editor_assets_related needs target: a path, a key or a name from editor_assets_search")?;
+    let at = cat.find(&target)?;
+    let mut reply = cat.related_json(&cat.related(index, at));
+    if let Some(slot) = text(args, "slot")? {
+        let fits = cat.fits_slot(at, &slot)?;
+        if let Value::Object(pairs) = &mut reply {
+            pairs.retain(|(k, _)| k != "fits");
+            pairs.push(("fits".to_owned(), json::array(fits.iter().map(|f| cat.fit_json(f)).collect())));
+        }
+    }
+    Ok(reply)
 }
 
 fn actions(index: &Index, args: &Value) -> Result<Value, String> {
@@ -308,6 +355,27 @@ mod tests {
             assert!(actions.get("actions").and_then(Value::as_array).is_some());
         }
         assert!(call("editor_asset_actions", r#"{"path":"assets/built/sponza/sponza.gltf"}"#).expect_err("model").contains("actions belong to a mesh document"));
+    }
+
+    #[test]
+    fn the_logical_asset_tools_describe_search_and_match_mounts() {
+        let summary = call("editor_assets_catalogue", "{}").expect("catalogue");
+        let roles = summary.get("roles").and_then(Value::as_array).expect("roles");
+        let weapons = roles.iter().find(|r| r.get("role").and_then(Value::as_str) == Some("weapon")).expect("weapons");
+        assert!(weapons.get("described").and_then(Value::as_u64) >= Some(1), "{weapons:?}");
+        assert!(summary.get("mounts").and_then(Value::as_array).is_some_and(|m| m.iter().any(|s| s.get("mount").and_then(Value::as_str) == Some("picatinny"))));
+        let found = call("editor_assets_search", r#"{"query":"scope","role":"attachment"}"#).expect("search");
+        let first = found.get("results").and_then(Value::as_array).and_then(|r| r.first()).expect("a hit");
+        assert_eq!(first.get("name").and_then(Value::as_str), Some("acog"), "{found:?}");
+        let missed = call("editor_assets_search", r#"{"query":"scoep"}"#).expect("miss");
+        assert_eq!(missed.get("total").and_then(Value::as_u64), Some(0));
+        assert!(missed.get("suggestions").and_then(Value::as_array).is_some_and(|s| s.iter().any(|w| w.as_str() == Some("scope"))), "{missed:?}");
+        let rail = call("editor_assets_related", r#"{"target":"m4","slot":"rail_top"}"#).expect("related");
+        let fits = rail.get("fits").and_then(Value::as_array).expect("fits");
+        let laser = fits.iter().find(|f| f.get("item").and_then(Value::as_str) == Some("laser_box")).expect("laser box judged");
+        assert_eq!(laser.get("fits").and_then(Value::as_bool), Some(false), "{laser:?}");
+        assert!(call("editor_assets_related", r#"{"target":"m4","slot":"barrel"}"#).expect_err("slot").contains("no described slot barrel"));
+        assert!(call("editor_assets_search", r#"{"qeury":"x"}"#).expect_err("field").contains("no field qeury"));
     }
 
     #[test]

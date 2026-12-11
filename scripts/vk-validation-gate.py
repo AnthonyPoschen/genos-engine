@@ -43,6 +43,30 @@ def cargo_profile_args() -> list[str]:
     return []
 
 
+
+def layer_manifest() -> str | None:
+    """The path of the Khronos validation layer manifest the loader will find, or None.
+
+    VK_INSTANCE_LAYERS names a layer the loader cannot find without an error, so a
+    machine with no layer installed would grade every run as clean.
+    """
+    dirs: list[str] = []
+    for var in ("VK_LAYER_PATH", "VK_ADD_LAYER_PATH"):
+        dirs += [d for d in os.environ.get(var, "").split(os.pathsep) if d]
+    data = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(os.pathsep)
+    home = os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+    for base in [home, *data, "/etc"]:
+        dirs.append(os.path.join(base, "vulkan", "explicit_layer.d"))
+    for d in dirs:
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        for name in names:
+            if name.lower().startswith("vklayer_khronos_validation") and name.endswith(".json"):
+                return os.path.join(d, name)
+    return None
+
 def run(cmd: list[str]) -> str:
     env = dict(os.environ, VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation")
     print("+", " ".join(cmd), flush=True)
@@ -71,6 +95,15 @@ def main() -> int:
     if args:
         text = "".join(Path(p).read_text(errors="replace") for p in args)
     else:
+        manifest = layer_manifest()
+        if manifest is None:
+            print(
+                "FAIL: the Khronos validation layer is not installed, so no run can be graded. "
+                "Install it (vulkan-validation-layers) or point VK_ADD_LAYER_PATH at its explicit_layer.d.",
+                file=sys.stderr,
+            )
+            return 1
+        print(f"validation layer: {manifest}", flush=True)
         # Full destroy: the quit path otherwise leaves VkDevice alive, and the
         # validation layer reports object leaks from vkDestroyInstance.
         profile = cargo_profile_args()
@@ -118,6 +151,22 @@ def main() -> int:
                 "genos-render",
                 "--test",
                 "skinned_regions",
+                "--",
+                "--test-threads=1",
+            ]
+        )
+        # The scope: the portal push range in the raster, the lens words in
+        # the display pass, a squeezed viewmodel (docs/systems/scopes.md).
+        text += run(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                *profile,
+                "-p",
+                "genos-render",
+                "--test",
+                "scope_picture",
                 "--",
                 "--test-threads=1",
             ]

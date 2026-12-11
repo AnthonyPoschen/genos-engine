@@ -19,6 +19,7 @@ use genos_scene::{Camera, Scene};
 use genos_scene_program::{LiveScene, Program};
 
 mod docs;
+mod viewer_ads;
 mod viewer_world;
 use genos_window::{extent_changed, FocusGate, Window};
 
@@ -40,6 +41,10 @@ genos-editor: the scene editor
   --viewer-gpu      draw the mesh viewer with the full GPU path (lit maps, ambient
                     specular) on a software device too (lavapipe review renders);
                     by default only a hardware GPU draws it
+  --scope K=V[,K=V] weapon optic settings at launch (repeatable): enabled, quality,
+                    distortion, fringe, exit_pupil, reticle_brightness, periphery
+                    (docs/systems/scopes.md; MCP set_scope_settings edits the same
+                    value; no environment mirror)
   --out DIR         where --frames writes editor.png (default ./genos-debug/editor)
   --help            this text
 ";
@@ -53,6 +58,8 @@ struct Options {
     out: PathBuf,
     scene: String,
     drive: Vec<String>,
+    /// `--scope` key=value pairs, applied to the scene's `ScopeSettings`.
+    scope: Vec<(String, String)>,
     presses: Vec<[f32; 2]>,
 }
 
@@ -66,6 +73,7 @@ fn options() -> Result<Option<Options>, String> {
         out: PathBuf::from("genos-debug").join("editor"),
         scene: DEFAULT_SCENE.to_string(),
         drive: Vec::new(),
+        scope: Vec::new(),
         presses: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
@@ -92,6 +100,13 @@ fn options() -> Result<Option<Options>, String> {
             }
             "--scene" => opts.scene = value("--scene")?,
             "--drive" => opts.drive.push(value("--drive")?),
+            "--scope" => {
+                for pair in value("--scope")?.split(',').filter(|p| !p.trim().is_empty()) {
+                    let (key, val) = pair.split_once('=').ok_or("--scope is KEY=VALUE[,KEY=VALUE]")?;
+                    genos_scene::ScopeSettings::default().set_key(key.trim(), val.trim())?;
+                    opts.scope.push((key.trim().to_owned(), val.trim().to_owned()));
+                }
+            }
             "--press" => {
                 let text = value("--press")?;
                 let (x, y) = text.split_once(',').ok_or("--press is X,Y")?;
@@ -230,6 +245,8 @@ struct Rig {
     viewer_gpu: bool,
     /// Persistent GPU world and camera for the full-screen mesh viewer.
     viewer_world: viewer_world::ViewerWorld,
+    /// The last aim report printed (`viewer_ads`), so a still aim prints once.
+    ads_report: Option<String>,
 }
 
 impl Rig {
@@ -356,6 +373,9 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
     let viewer_gpu = opts.viewer_gpu || renderer.gpu_kind() == GpuKind::Hardware;
     let mut camera = Camera::opening();
     live.opening_view(&mut camera)?;
+    for (key, val) in &opts.scope {
+        genos_debug::Host::scene(live.host()).scope.set_key(key, val)?;
+    }
     let mut editor = Editor::new();
     editor.set_viewer_gpu(viewer_gpu);
     editor.set_mesh_source(MESH_SOURCE);
@@ -389,6 +409,7 @@ fn start(opts: &Options) -> Result<Option<Session>, String> {
         motion: None,
         viewer_gpu,
         viewer_world: viewer_world::ViewerWorld::new(),
+        ads_report: None,
     };
     rig.reconcile();
     Ok(Some(Session {
@@ -533,6 +554,9 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     if last {
         write_shot(&opts.out, renderer, pixels.as_deref())?;
         println!("genos-editor frames={}", session.drawn);
+        for line in renderer.stream_probe().lines() {
+            println!("{line}");
+        }
         session.server = None;
         return Ok(Some(0));
     }
@@ -559,6 +583,15 @@ fn draw_frame(
     let pixels = if let Some(state) = rig.editor.viewer_state() {
         if rig.viewer_gpu {
             rig.viewer_world.sync(&state);
+            let settings = rig.live.scene().scope;
+            let (scope, report) = rig.viewer_world.aim(&state, &settings);
+            renderer.set_scope(scope);
+            if let Some(line) = report {
+                if rig.ads_report.as_deref() != Some(line.as_str()) {
+                    eprintln!("genos-editor: {line}");
+                    rig.ads_report = Some(line);
+                }
+            }
             renderer.set_antialias(Antialias::Fxaa);
             renderer.draw_with_overlay(
                 rig.viewer_world.world(),
@@ -568,6 +601,7 @@ fn draw_frame(
                 false,
             )?
         } else {
+            renderer.set_scope(None);
             renderer.set_antialias(Antialias::Off);
             renderer.draw_with_overlay(
                 rig.viewer_world.backdrop(),
@@ -578,6 +612,7 @@ fn draw_frame(
             )?
         }
     } else {
+        renderer.set_scope(None);
         renderer.set_antialias(Antialias::Off);
         renderer.draw_with_overlay(rig.live.world(), &rig.camera, overlay, want, false)?
     };

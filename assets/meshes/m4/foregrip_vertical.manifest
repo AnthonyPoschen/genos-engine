@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "3cba3ed26634c39c",
+  "name": "foregrip_vertical",
+  "role": "attachment",
+  "description": "Vertical foregrip for a bottom Picatinny rail.",
+  "tags": ["vfg", "vertical_grip", "foregrip"],
+  "category": "grip",
+  "family": "grips",
+  "files": [{"path": "assets/meshes/m4/foregrip_vertical.json", "key": "b8b979717eb2fa62"}, {"path": "assets/meshes/m4/foregrip_vertical_albedo.png", "key": "04241c0bcd3144a2"}, {"path": "assets/meshes/m4/foregrip_vertical_normal.png", "key": "4d21d44442e9e11e"}, {"path": "assets/meshes/m4/foregrip_vertical_orm.png", "key": "9cd71e238ad000fc"}, {"path": "assets/meshes/m4/foregrip_vertical_tint_mask.png", "key": "f5258e7cc7b07d11"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 4}]
+}

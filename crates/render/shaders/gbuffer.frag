@@ -30,6 +30,7 @@ layout(location = 0) out vec4 out_color;
 #include "lighting_pack.glsl"
 #include "material_atlas.glsl"
 #include "gbuffer_layout.glsl"
+#include "scope_portal.glsl"
 
 const float kSnormToSigned = 2.0;
 const float kSignedToSnorm = 0.5;
@@ -52,6 +53,9 @@ vec3 material_perturb(vec3 n, vec3 pos, vec2 uv, vec3 mapped) {
 }
 
 void main() {
+    if (scope_portal_cuts(v_pos, v_mat)) {
+        discard;
+    }
     // Particle cards and unlit quads stay out of the G-buffer. A textured
     // surface (uv.x >= 0) used to discard here; it now samples the atlas.
     if (v_shade < 0.5 || v_shade > 1.5) {
