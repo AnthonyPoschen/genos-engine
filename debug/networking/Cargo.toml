@@ -1,0 +1,18 @@
+[package]
+name = "genos-net-view"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "genos-net-view"
+path = "src/main.rs"
+
+[dependencies]
+genos-json = { path = "../../crates/json" }
+genos-mcp = { path = "../../crates/mcp" }
+genos-net = { path = "../../crates/net" }
+genos-scene = { path = "../../crates/scene" }

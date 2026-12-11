@@ -284,6 +284,7 @@ dependencies = [
  "genos-gpuref",
  "genos-load",
  "genos-mcp",
+ "genos-net",
  "genos-render",
  "genos-scene",
  "genos-window",
@@ -533,6 +534,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "genos-net-view"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+ "genos-mcp",
+ "genos-net",
+ "genos-scene",
+]
+
+[[package]]
 name = "genos-particles"
 version = "0.1.0"
 dependencies = [
@@ -604,6 +615,7 @@ dependencies = [
  "genos-json",
  "genos-load",
  "genos-math",
+ "genos-net",
  "genos-physics",
  "rhai",
 ]
@@ -629,6 +641,7 @@ dependencies = [
  "genos-meshasset",
  "genos-meshcheck",
  "genos-meshkernel",
+ "genos-net",
  "genos-render",
  "genos-scene",
  "genos-scene-lib",
