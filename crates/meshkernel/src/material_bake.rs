@@ -27,28 +27,28 @@ use crate::Mesh;
 /// Most tintable materials one tint mask holds (its R, G, B and A channels).
 pub const MASK_CHANNELS: usize = 4;
 /// The size of an edge wear chip, in metres.
-const CHIP_M: f64 = 0.006;
+pub(crate) const CHIP_M: f64 = 0.006;
 /// The size of a dirt and roughness blotch, in metres.
-const MOTTLE_M: f64 = 0.02;
+pub(crate) const MOTTLE_M: f64 = 0.02;
 /// The wear ball radius at wear 0 and the growth to wear 1, in metres: wear
 /// `w` reads the surface's turning in a ball of `WEAR_REACH_M + w * WEAR_GROW_M`.
-const WEAR_REACH_M: f64 = 0.0005;
-const WEAR_GROW_M: f64 = 0.0055;
+pub(crate) const WEAR_REACH_M: f64 = 0.0005;
+pub(crate) const WEAR_GROW_M: f64 = 0.0055;
 /// How many times wider the ball is that tells an edge from an even curve.
-const WEAR_WIDE: f64 = 3.0;
+pub(crate) const WEAR_WIDE: f64 = 3.0;
 /// The least wear ball radius, in texels, so a coarse bake still draws an edge.
-const WEAR_REACH_TEXELS: f64 = 2.0;
+pub(crate) const WEAR_REACH_TEXELS: f64 = 2.0;
 /// The convex turning (radians) inside the wear ball where bare edge starts,
 /// at wear 0, and how much wear 1 lowers it. A sharp 90 degree edge turns
 /// pi / 2: at the default wear only the chips where the noise is high pass;
 /// at wear 1 the whole edge and its bevel do. One 22.5 degree facet of a
 /// cylinder stays under it.
-const WEAR_TURN: f64 = 1.6;
-const WEAR_TURN_DROP: f64 = 1.1;
+pub(crate) const WEAR_TURN: f64 = 1.6;
+pub(crate) const WEAR_TURN_DROP: f64 = 1.1;
 /// The ball radius dirt reads concave turning in, metres.
-const DIRT_REACH_M: f64 = 0.006;
+pub(crate) const DIRT_REACH_M: f64 = 0.006;
 /// The patch size of the face wear that wear over 0.5 adds, metres.
-const FACE_WEAR_M: f64 = 0.025;
+pub(crate) const FACE_WEAR_M: f64 = 0.025;
 /// Dirt at or over this share clears metallic: dirt is a dielectric film.
 const DIRT_CLEARS_METAL: f64 = 0.5;
 /// The pattern's height, as a share of its period, at relief 1. A sine
@@ -67,11 +67,16 @@ pub struct MaterialOptions {
     pub materials_dir: String,
     /// `(material, parameter, value)`: a material by its legend name.
     pub params: Vec<(String, String, ParamValue)>,
+    /// Also bake the finish layers ([`FinishLayers`]): the maps with no wear
+    /// and no dirt, and per texel the wear at which it turns bare and its
+    /// dirt cavity, so a runtime `wear` and `dirt` value can be composed
+    /// without a new bake (`crate::finish`).
+    pub finish_layers: bool,
 }
 
 impl Default for MaterialOptions {
     fn default() -> Self {
-        Self { root: PathBuf::from("."), materials_dir: "assets/materials".to_owned(), params: Vec::new() }
+        Self { root: PathBuf::from("."), materials_dir: "assets/materials".to_owned(), params: Vec::new(), finish_layers: false }
     }
 }
 
@@ -138,6 +143,21 @@ pub struct SlotReport {
     pub texels: usize,
     pub metallic: f64,
     pub values: Values,
+    /// What wear and dirt turn the material into, for the finish layers.
+    pub finish: crate::finish::FinishMaterial,
+}
+
+/// The finish layers of one bake (`--finish-layers`), each `size * size` texels.
+#[derive(Clone, Debug)]
+pub struct FinishLayers {
+    /// sRGB base colour with no wear and no dirt, 3 bytes a texel.
+    pub albedo_rgb: Vec<u8>,
+    /// ORM with no wear and no dirt, 3 bytes a texel.
+    pub orm_rgb: Vec<u8>,
+    /// 4 bytes a texel: R the wear at which the texel turns bare (0 to 254
+    /// for 0 to 1, 255 never), G the dirt cavity (0 to 1), B the material
+    /// index, A 255 where a texel is covered.
+    pub finish_rgba: Vec<u8>,
 }
 
 /// The material maps of one bake, each `size * size` texels.
@@ -156,6 +176,8 @@ pub struct MaterialMaps {
     pub ids: Vec<u16>,
     pub slots: Vec<SlotReport>,
     pub elapsed_ms: u64,
+    /// The finish layers, when [`MaterialOptions::finish_layers`] asked for them.
+    pub finish: Option<FinishLayers>,
 }
 
 impl MaterialMaps {
@@ -173,6 +195,7 @@ impl MaterialMaps {
                 ("metallic", genos_json::float(s.metallic)),
                 ("tintable", json_bool(s.mask_channel.is_some())),
                 ("params", s.values.to_json()),
+                ("finish", s.finish.to_json()),
             ])
         });
         object([("format", string("genos-material-legend")), ("size", int(i64::try_from(self.size).unwrap_or(i64::MAX))), ("materials", array(rows.collect()))])
@@ -295,7 +318,7 @@ fn plain_slot(name: String, source: Source, color: [f64; 3]) -> MaterialSlot {
 /// See [`resolve_slots`] and [`crate::bake_maps::bake_maps`].
 pub fn bake_material_maps(low: &Mesh, high: &Mesh, bake: &BakeOptions, opts: &MaterialOptions) -> Result<(BakeResult, MaterialMaps), String> {
     let (slots, high_map, low_map) = resolve_slots(low, high, opts)?;
-    bake_with_slots(low, high, bake, &slots, &high_map, &low_map)
+    bake_slots(low, high, bake, &slots, &high_map, &low_map, opts.finish_layers)
 }
 
 /// [`bake_material_maps`] with materials already resolved.
@@ -303,6 +326,11 @@ pub fn bake_material_maps(low: &Mesh, high: &Mesh, bake: &BakeOptions, opts: &Ma
 /// # Errors
 /// See [`crate::bake_maps::bake_maps`].
 pub fn bake_with_slots(low: &Mesh, high: &Mesh, bake: &BakeOptions, slots: &[MaterialSlot], high_map: &BTreeMap<u64, u16>, low_map: &BTreeMap<u64, u16>) -> Result<(BakeResult, MaterialMaps), String> {
+    bake_slots(low, high, bake, slots, high_map, low_map, false)
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn bake_slots(low: &Mesh, high: &Mesh, bake: &BakeOptions, slots: &[MaterialSlot], high_map: &BTreeMap<u64, u16>, low_map: &BTreeMap<u64, u16>, finish_layers: bool) -> Result<(BakeResult, MaterialMaps), String> {
     let mut baked = bake_internal(low, high, bake, Some(FaceMaterials { high: high_map, low: low_map }))?;
     let start = Instant::now();
     let size = baked.result.size;
@@ -312,7 +340,7 @@ pub fn bake_with_slots(low: &Mesh, high: &Mesh, bake: &BakeOptions, slots: &[Mat
     let mut albedo_rgb = vec![0_u8; texels * 3];
     let mut orm_rgb = vec![0_u8; texels * 3];
     let mut tint_rgba = vec![0_u8; texels * 4];
-    let worn = slots.iter().any(|s| s.values.wear > 0.0 || s.values.dirt > 0.0);
+    let worn = finish_layers || slots.iter().any(|s| s.values.wear > 0.0 || s.values.dirt > 0.0);
     let field = if worn { EdgeField::build(high, WEAR_REACH_M + WEAR_GROW_M) } else { EdgeField::build(&Mesh::new(), 1.0) };
     // A material with no wear (a marking, a lens, skin) adds no edges to the
     // wear of the surface round it: stamped letters wore a bright halo into
@@ -324,6 +352,26 @@ pub fn bake_with_slots(low: &Mesh, high: &Mesh, bake: &BakeOptions, slots: &[Mat
     let mut normal_rgb = std::mem::take(&mut baked.result.normal_rgb);
     let input = ShadeInput { samples: &baked.samples, ids: &baked.ids, hits: &baked.hits, baked: &baked.result, field: &field, wear: &wear };
     shade_parallel(&input, slots, &channels, Outputs { albedo: &mut albedo_rgb, orm: &mut orm_rgb, tint: &mut tint_rgba, normal: &mut normal_rgb });
+    let mut finish = if finish_layers {
+        // The clean maps: the same texels shaded with no wear and no dirt.
+        let clean_slots: Vec<MaterialSlot> = slots
+            .iter()
+            .cloned()
+            .map(|mut s| {
+                s.values.wear = 0.0;
+                s.values.dirt = 0.0;
+                s
+            })
+            .collect();
+        let (mut clean_albedo, mut clean_orm) = (vec![0_u8; texels * 3], vec![0_u8; texels * 3]);
+        let (mut scratch_tint, mut scratch_normal) = (vec![0_u8; texels * 4], normal_rgb.clone());
+        shade_parallel(&input, &clean_slots, &channels, Outputs { albedo: &mut clean_albedo, orm: &mut clean_orm, tint: &mut scratch_tint, normal: &mut scratch_normal });
+        let field_of_wear = wear_edges.as_ref().unwrap_or(&field);
+        let finish_rgba = crate::finish_bake::finish_map(&baked.samples, &baked.ids, &baked.hits, &baked.result, slots, field_of_wear, &field);
+        Some(FinishLayers { albedo_rgb: clean_albedo, orm_rgb: clean_orm, finish_rgba })
+    } else {
+        None
+    };
 
     let mut counts = vec![0_usize; slots.len()];
     for (sample, id) in baked.samples.iter().zip(&baked.ids) {
@@ -342,6 +390,11 @@ pub fn bake_with_slots(low: &Mesh, high: &Mesh, bake: &BakeOptions, slots: &[Mat
     copy_from(&source, &mut albedo_rgb, 3);
     copy_from(&source, &mut orm_rgb, 3);
     copy_from(&source, &mut tint_rgba, 4);
+    if let Some(f) = finish.as_mut() {
+        copy_from(&source, &mut f.albedo_rgb, 3);
+        copy_from(&source, &mut f.orm_rgb, 3);
+        copy_from(&source, &mut f.finish_rgba, 4);
+    }
     if slots.iter().any(MaterialSlot::has_relief) {
         copy_from(&source, &mut normal_rgb, 3);
     }
@@ -369,10 +422,27 @@ pub fn bake_with_slots(low: &Mesh, high: &Mesh, bake: &BakeOptions, slots: &[Mat
             texels: counts[i],
             metallic: s.recipe.metallic,
             values: s.values,
+            finish: finish_material(s),
         })
         .collect();
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    Ok((baked.result, MaterialMaps { size, albedo_rgb, orm_rgb, id_rgb, tint_rgba, ids, slots: reports, elapsed_ms }))
+    Ok((baked.result, MaterialMaps { size, albedo_rgb, orm_rgb, id_rgb, tint_rgba, ids, slots: reports, elapsed_ms, finish }))
+}
+
+/// What wear and dirt do to a slot's material: its recipe's bare and dirt
+/// values, and whether the recipe wears or gets dirty at all (its default is
+/// over 0: markings, lenses and skin stay clean under a weapon's finish).
+fn finish_material(slot: &MaterialSlot) -> crate::finish::FinishMaterial {
+    let r = &slot.recipe;
+    let defaults = r.values(&[]).unwrap_or(slot.values);
+    crate::finish::FinishMaterial {
+        wears: defaults.wear > 0.0,
+        dirties: defaults.dirt > 0.0,
+        wear_color: r.wear_color,
+        wear_roughness: r.wear_roughness,
+        wear_metallic: r.wear_metallic,
+        dirt_color: r.dirt_color,
+    }
 }
 
 fn fill_neutral(albedo: &mut [u8], orm: &mut [u8]) {
@@ -547,7 +617,7 @@ fn tilt_normal(px: &mut [u8], slope: [f64; 2]) {
 }
 
 /// A material's noise position: the point, moved by a per-material offset.
-fn seeded(index: usize, p: V3) -> V3 {
+pub(crate) fn seeded(index: usize, p: V3) -> V3 {
     let seed = usize_to_f64(index) * 17.31;
     [p[0] + seed, p[1] + seed * 0.5, p[2] - seed]
 }
@@ -556,7 +626,7 @@ fn seeded(index: usize, p: V3) -> V3 {
 /// the convex turning near `p` (edges only: a flat face has none), broken up
 /// by chip noise and less where AO is low. Over wear 0.5, noise patches on
 /// the open faces join it.
-fn wear_field(index: usize, wear: f64, p: V3, ao: f64, texel: f64, field: &EdgeField) -> f64 {
+pub(crate) fn wear_field(index: usize, wear: f64, p: V3, ao: f64, texel: f64, field: &EdgeField) -> f64 {
     let at = seeded(index, p);
     let reach = (WEAR_REACH_M + WEAR_GROW_M * wear).max(WEAR_REACH_TEXELS * texel);
     // An edge is turning that is local: what the ball holds over a third of
@@ -889,7 +959,7 @@ fn oriented_pattern(kind: Pattern, at: V3, normal: V3, scale: f64) -> Option<f64
             let rib = (2.0 * std::f64::consts::PI * up * 2.5).sin();
             down * lug + side * 0.6 * rib
         }
-        Pattern::None | Pattern::FabricWeave | Pattern::NylonWebbing | Pattern::PolymerGrain | Pattern::Stipple | Pattern::Knurling | Pattern::BrushedMetal | Pattern::Parkerized | Pattern::Rubber | Pattern::Leather | Pattern::Skin | Pattern::Ripstop | Pattern::BasketWeave | Pattern::MeshFabric | Pattern::RibbedKnit | Pattern::LoopPile | Pattern::Hair | Pattern::OrangePeel => return None,
+        Pattern::None | Pattern::FabricWeave | Pattern::NylonWebbing | Pattern::PolymerGrain | Pattern::Stipple | Pattern::Knurling | Pattern::BrushedMetal | Pattern::Parkerized | Pattern::Rubber | Pattern::Leather | Pattern::Skin | Pattern::Ripstop | Pattern::BasketWeave | Pattern::MeshFabric | Pattern::RibbedKnit | Pattern::LoopPile | Pattern::Hair | Pattern::OrangePeel | Pattern::WoodGrain | Pattern::WoodLaminate => return None,
     })
 }
 
@@ -905,6 +975,23 @@ fn solid_pattern(kind: Pattern, grain: V3) -> Option<f64> {
         // Strands run along y: the noise changes fast across them and slowly along them.
         Pattern::Hair => 0.7 * noise3([grain[0], grain[1] * 0.03, grain[2]]) + 0.3 * noise3([grain[0] * 2.3, grain[1] * 0.07, grain[2] * 2.3]),
         Pattern::OrangePeel => 0.8 * noise3(grain) + 0.2 * noise3(scale3(grain, 2.3)),
+        Pattern::WoodGrain => {
+            // Rings round an axis along z, off the part's centre, warped
+            // slowly along the length; fine fibres stretched along z.
+            let warp = 0.6 * noise3([grain[0] * 0.15, grain[1] * 0.15, grain[2] * 0.02]);
+            let r = ((grain[0] + 31.0).powi(2) + (grain[1] + 17.0).powi(2)).sqrt() + warp;
+            let ring = r.rem_euclid(1.0);
+            let late = smoothstep(0.55, 0.8, ring) * (1.0 - smoothstep(0.9, 1.0, ring));
+            0.75 * (2.0 * late - 1.0) + 0.25 * noise3([grain[0] * 6.0, grain[1] * 6.0, grain[2] * 0.25])
+        }
+        Pattern::WoodLaminate => {
+            // Plies along x, wavy along y and z; each ply its own shade.
+            let x = grain[0] + 0.35 * noise3([grain[1] * 0.05, grain[2] * 0.03, 3.5]);
+            let ply = x.floor();
+            let shade = if (ply * 0.5).fract().abs() < 0.25 { -0.7 } else { 0.55 };
+            let edge = (x - ply - 0.5).abs() * 2.0;
+            shade + 0.25 * (2.0 * hash3(ply, 3.0, 9.0) - 1.0) - 0.2 * smoothstep(0.85, 1.0, edge) + 0.1 * noise3([grain[0] * 4.0, grain[1] * 4.0, grain[2] * 0.2])
+        }
         Pattern::None | Pattern::FabricWeave | Pattern::NylonWebbing | Pattern::Stipple | Pattern::Knurling | Pattern::BrushedMetal | Pattern::Skin | Pattern::Ripstop | Pattern::BasketWeave | Pattern::MeshFabric | Pattern::RibbedKnit | Pattern::Molle | Pattern::LugTread => return None,
     })
 }
@@ -947,7 +1034,7 @@ fn planar_pattern(kind: Pattern, u: f64, v: f64, grain: V3) -> f64 {
             1.6 * smoothstep(0.26, 0.34, (du * du + dv * dv).sqrt()) - 1.0
         }
         Pattern::RibbedKnit => 0.75 * (2.0 * (PI * u).sin().abs() - 1.0) + 0.25 * (2.0 * PI * (v * 2.0 + 0.5 * u.rem_euclid(1.0))).sin(),
-        Pattern::None | Pattern::PolymerGrain | Pattern::Parkerized | Pattern::Rubber | Pattern::Leather | Pattern::LoopPile | Pattern::Hair | Pattern::OrangePeel | Pattern::Molle | Pattern::LugTread => 0.0,
+        Pattern::None | Pattern::PolymerGrain | Pattern::Parkerized | Pattern::Rubber | Pattern::Leather | Pattern::LoopPile | Pattern::Hair | Pattern::OrangePeel | Pattern::Molle | Pattern::LugTread | Pattern::WoodGrain | Pattern::WoodLaminate => 0.0,
     }
 }
 
@@ -988,7 +1075,7 @@ fn cell_gap(p: V3) -> f64 {
     f2 - f1
 }
 
-fn scale3(p: V3, k: f64) -> V3 {
+pub(crate) fn scale3(p: V3, k: f64) -> V3 {
     [p[0] * k, p[1] * k, p[2] * k]
 }
 
@@ -1006,7 +1093,7 @@ fn hash3(x: f64, y: f64, z: f64) -> f64 {
 }
 
 /// Smooth value noise, -1 to 1.
-fn noise3(p: V3) -> f64 {
+pub(crate) fn noise3(p: V3) -> f64 {
     let base = p.map(f64::floor);
     let f = [0, 1, 2].map(|k| {
         let t = p[k] - base[k];
@@ -1030,7 +1117,7 @@ fn mix3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
 }
 
-fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+pub(crate) fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -1058,6 +1145,12 @@ pub fn write_outputs(dir: &Path, name: &str, maps: &MaterialMaps) -> Result<Mate
         tint_mask: file("tint_mask", "png"),
         legend: file("materials", "json"),
     };
+    if let Some(finish) = &maps.finish {
+        crate::build_asset::write_png(&file("albedo_clean", "png"), &finish.albedo_rgb, maps.size)?;
+        crate::build_asset::write_png(&file("orm_clean", "png"), &finish.orm_rgb, maps.size)?;
+        let path = file("finish", "png");
+        std::fs::write(&path, crate::raster::png_rgba(&finish.finish_rgba, maps.size, maps.size)).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    }
     crate::build_asset::write_png(&files.albedo, &maps.albedo_rgb, maps.size)?;
     crate::build_asset::write_png(&files.orm, &maps.orm_rgb, maps.size)?;
     crate::build_asset::write_png(&files.material_id, &maps.id_rgb, maps.size)?;

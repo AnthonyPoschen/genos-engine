@@ -52,7 +52,7 @@ fn bake_on(shape: fn() -> Mesh, recipe: &str) -> (BakeResult, MaterialMaps) {
     let mut high = shape();
     assert!(high.add_part("cloth", None, &[], &[1]).is_ok());
     assert!(high.set_part_material("cloth", Some(MaterialRef::Name("cloth".to_owned()))).is_ok());
-    let opts = MaterialOptions { root: root.clone(), materials_dir: "mats".to_owned(), params: Vec::new() };
+    let opts = MaterialOptions { root: root.clone(), materials_dir: "mats".to_owned(), params: Vec::new(), finish_layers: false };
     let out = bake_material_maps(&shape(), &high, &BakeOptions { size: 256, ao_samples: 4, padding: 2, ..BakeOptions::default() }, &opts).expect("the bake runs");
     let _ = std::fs::remove_dir_all(&root);
     out

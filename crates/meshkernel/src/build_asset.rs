@@ -386,7 +386,11 @@ fn ensure_uvs(mesh: &mut Mesh) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn write_png(path: &Path, rgb: &[u8], size: usize) -> Result<(), String> {
+/// Write an RGB image (`size` x `size`) as a PNG.
+///
+/// # Errors
+/// The file cannot be written.
+pub fn write_png(path: &Path, rgb: &[u8], size: usize) -> Result<(), String> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)
             .map_err(|e| format!("could not make {}: {e}", dir.display()))?;

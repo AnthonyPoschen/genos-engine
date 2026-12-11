@@ -190,6 +190,7 @@ fn run() -> Result<(), String> {
             root: PathBuf::from("."),
             materials_dir: args.materials.clone(),
             params: args.params.iter().map(|p| MaterialOptions::parse_param(p)).collect::<Result<_, _>>()?,
+            finish_layers: false,
         },
     };
     let built = build_game_mesh(&req)?;

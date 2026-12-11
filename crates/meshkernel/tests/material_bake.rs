@@ -65,7 +65,7 @@ fn bake(root: &Path, params: Vec<(String, String, ParamValue)>) -> MaterialMaps 
     // material comes from the face its ray hits on the high mesh.
     let high = with_parts(two_quads());
     let low = two_quads();
-    let opts = MaterialOptions { root: root.to_path_buf(), materials_dir: "mats".to_owned(), params };
+    let opts = MaterialOptions { root: root.to_path_buf(), materials_dir: "mats".to_owned(), params, finish_layers: false };
     let bake = BakeOptions { size: 64, ao_samples: 4, padding: 2, ..BakeOptions::default() };
     bake_material_maps(&low, &high, &bake, &opts).expect("the bake runs").1
 }
@@ -158,7 +158,7 @@ fn a_parameter_change_changes_only_its_materials_texels() {
         &two_quads(),
         &with_parts(two_quads()),
         &BakeOptions { size: 16, ..BakeOptions::default() },
-        &MaterialOptions { root: root.clone(), materials_dir: "mats".to_owned(), params: vec![("rubber".to_owned(), "wear".to_owned(), ParamValue::Scalar(2.0))] },
+        &MaterialOptions { root: root.clone(), materials_dir: "mats".to_owned(), params: vec![("rubber".to_owned(), "wear".to_owned(), ParamValue::Scalar(2.0))], finish_layers: false },
     );
     assert!(refused.as_ref().err().is_some_and(|e| e.contains("--param rubber.wear: 2 is outside 0 to 1")), "{:?}", refused.err());
     let _ = std::fs::remove_dir_all(&root);
@@ -169,7 +169,7 @@ fn a_missing_recipe_names_the_part_and_the_path() {
     let root = project();
     let mut high = with_parts(two_quads());
     assert!(high.set_part_material("left", Some(MaterialRef::Name("velvet".to_owned()))).is_ok());
-    let got = bake_material_maps(&two_quads(), &high, &BakeOptions { size: 16, ..BakeOptions::default() }, &MaterialOptions { root: root.clone(), materials_dir: "mats".to_owned(), params: Vec::new() });
+    let got = bake_material_maps(&two_quads(), &high, &BakeOptions { size: 16, ..BakeOptions::default() }, &MaterialOptions { root: root.clone(), materials_dir: "mats".to_owned(), params: Vec::new(), finish_layers: false });
     let err = got.err().unwrap_or_default();
     assert!(err.contains("part left: material velvet: mats/velvet.recipe"), "{err}");
     let _ = std::fs::remove_dir_all(&root);

@@ -60,6 +60,10 @@ OPTIONS:
   --param <m>.<p>=<value>   Override material parameter <p> of material <m> (its legend
                             name) for this build: a number, or r,g,b for tint. Repeat it
                             for more. Out-of-range values are refused.
+  --finish-layers           Also write the finish layers for a runtime wear and dirt value
+                            (a weapon's finish): <name>_albedo_clean.png and
+                            <name>_orm_clean.png (no wear, no dirt) and <name>_finish.png
+                            (R wear threshold, G dirt cavity, B material index, A coverage).
   -h, --help                Show this help text and exit.
 
 PRECEDENCE:
@@ -85,6 +89,7 @@ struct CliArgs {
     miss_map: bool,
     materials: Option<String>,
     params: Vec<String>,
+    finish_layers: bool,
 }
 
 fn parse_args(args: &[String]) -> Result<CliArgs, String> {
@@ -116,6 +121,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             "--target-faces" => parsed.target_faces = Some(next_val(&mut idx, "--target-faces")?),
             "--format" => parsed.format = Some(next_val(&mut idx, "--format")?),
             "--miss-map" => parsed.miss_map = true,
+            "--finish-layers" => parsed.finish_layers = true,
             "--materials" => parsed.materials = Some(next_val(&mut idx, "--materials")?),
             "--param" => parsed.params.push(next_val(&mut idx, "--param")?),
             other if other.starts_with('-') => {
@@ -249,6 +255,7 @@ fn run() -> Result<(), String> {
             root: PathBuf::from("."),
             materials_dir: with_env(cli.materials, "GENOS_MESH_MATERIALS").unwrap_or_else(|| "assets/materials".to_owned()),
             params: cli.params.iter().map(|p| MaterialOptions::parse_param(p).map_err(|e| format!("--param {e}"))).collect::<Result<_, _>>()?,
+            finish_layers: cli.finish_layers,
         },
     };
 
