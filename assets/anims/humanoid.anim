@@ -571,6 +571,10 @@
       "clip": "rack_handle"
      },
      {
+      "name": "charge_handle_r",
+      "clip": "charge_handle_r"
+     },
+     {
       "name": "rack_slide",
       "clip": "rack_slide"
      },

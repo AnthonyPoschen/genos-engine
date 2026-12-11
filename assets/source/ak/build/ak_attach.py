@@ -17,7 +17,7 @@ receiver's bottom line); a muzzle device's is the brake's rear face (z
 import math
 import sys
 
-from akkit import BAKE, BLUED, Doc, GLASS, LAM, MACH, NOTCH, PAINT, PLAIN, REC_HALF, RUB, SEAT, m, mm, socket, xy
+from akkit import BAKE, BLUED, Doc, FOREGRIP_L, GLASS, LAM, MACH, NOTCH, PAINT, PLAIN, REC_HALF, RUB, SEAT, m, mm, socket, xy
 
 name, lod, out = sys.argv[1], sys.argv[2], sys.argv[3]
 d = Doc(lod)
@@ -86,7 +86,7 @@ def handguard(wood):
                 d.prism("upper_handguard_flutes", mm([(310.0, y0), (396.0, y0), (396.0, y0 + 2.2), (310.0, y0 + 2.2)]), m(0.8), x=s * m(14.7 if k == 0 else 13.6))
         d.part("upper_handguard_flutes", None, "upper_handguard")
     mats.update({"lower_handguard": wood, "upper_handguard": wood, "upper_handguard_ring": BLUED})
-    socket(d, "foregrip_l", [42.0, -93.0, 330.0], bone=None)
+    socket(d, "foregrip_l", list(FOREGRIP_L), bone=None)
 
 
 # ---- rear sight -------------------------------------------------------------------------------------------------
