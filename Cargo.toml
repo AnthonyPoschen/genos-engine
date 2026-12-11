@@ -40,6 +40,7 @@ members = [
     "crates/audio-check",
     "crates/fog-check",
     "crates/weapons",
+    "crates/net",
     "debug/weapons",
     "examples/camera",
     "examples/stress",

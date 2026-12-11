@@ -1,0 +1,12 @@
+[package]
+name = "genos-net"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Server-authoritative networking: tick, NetId, InputFrame, NetPos, snapshot delta codec, link, prediction, interpolation"
+
+[lints]
+workspace = true
+
+[dependencies]
+genos-ecs = { path = "../ecs" }
