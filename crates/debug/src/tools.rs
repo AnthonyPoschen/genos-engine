@@ -70,7 +70,7 @@ use genos_load::MaterialSettings;
 use genos_mcp::json::Value;
 use genos_render::{DebugView, MaterialStats, Renderer, SceneRead, ScreenRect, ViewMode};
 use genos_scene::{
-    Camera, DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, HdrSettings, Light,
+    Camera, DebugSettings, FogSettings, FpsCounterSettings, HdrSettings, Light,
     LightingPreset, LightingSettings, MenuSettings, OutputMode, ParticleSettings, ReflectionSettings,
     Scene, Vec3,
     PITCH_LIMIT,
@@ -79,6 +79,7 @@ use genos_scene::{
 use crate::image::{Flicker, Image, Region};
 use crate::knobs::{CheckpointPose, Host, Knob, LoadPace};
 use crate::reference::{self, RefSetup, Reference};
+use crate::settings_update::{apply_event_loop_update, apply_net_update, event_loop_value, net_value};
 use crate::value::{list, num, obj, text, vec3, Args};
 
 /// Scene seconds per frame when time runs on a fixed step.
@@ -1928,10 +1929,15 @@ impl Tools {
                 apply_fps_update(&mut ctx.host.scene().fps_counter, args.0)?;
                 reply(fps_counter_value(&ctx.host.scene().fps_counter.effective()))
             }
-            "get_event_loop" => reply(event_loop_value(&ctx.host.scene().event_loop)),
+            "get_net_settings" => reply(net_value(&ctx.host.scene().net)),
+            "set_net_settings" => {
+                apply_net_update(&mut ctx.host.scene().net, args.0)?;
+                reply(net_value(&ctx.host.scene().net))
+            }
+            "get_event_loop" => reply(event_loop_value(ctx.host.scene().event_loop)),
             "set_event_loop" => {
                 apply_event_loop_update(&mut ctx.host.scene().event_loop, args.0)?;
-                reply(event_loop_value(&ctx.host.scene().event_loop))
+                reply(event_loop_value(ctx.host.scene().event_loop))
             }
             "get_hdr_settings" => {
                 let settings = ctx.host.scene().hdr.effective()?;
@@ -2956,51 +2962,6 @@ fn lighting_value_text(value: &Value) -> Result<String, String> {
         return Ok(parts.join(","));
     }
     Err("a lighting value is a string, number, bool, or list".into())
-}
-
-fn event_loop_value(settings: &EventLoopSettings) -> Value {
-    obj(vec![
-        ("text", text(settings.to_text())),
-        ("longest_stall_ms", num(settings.longest_stall_ms)),
-    ])
-}
-
-fn apply_event_loop_update(settings: &mut EventLoopSettings, args: &Value) -> Result<(), String> {
-    let Value::Object(pairs) = args else {
-        return Err("event-loop settings are an object".into());
-    };
-    if let Some(body) = args.get("text").and_then(|v| v.as_str()) {
-        for line in body.split(|c| c == '\n' || c == ';') {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let Some((key, value)) = line.split_once('=') else {
-                return Err(format!("event-loop line needs key=value, got {line}"));
-            };
-            settings.set_key(key, value)?;
-        }
-    }
-    for (key, value) in pairs {
-        if key == "text" {
-            continue;
-        }
-        settings.set_key(key, &event_loop_value_text(value)?)?;
-    }
-    Ok(())
-}
-
-fn event_loop_value_text(value: &Value) -> Result<String, String> {
-    if let Some(text) = value.as_str() {
-        return Ok(text.to_string());
-    }
-    if let Some(n) = value.as_f64() {
-        if n.fract() == 0.0 && n.abs() < 1.0e15 {
-            return Ok(format!("{n:.0}"));
-        }
-        return Ok(format!("{n:?}"));
-    }
-    Err("an event-loop value is a string or a number".into())
 }
 
 fn reflection_stats_value(grade: Option<&genos_render::ReflectionGrade>) -> Value {

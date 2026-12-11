@@ -16,6 +16,7 @@ genos-load = { path = "../load" }
 genos-math = { path = "../math" }
 genos-mcp = { path = "../mcp" }
 genos-render = { path = "../render" }
+genos-net = { path = "../net" }
 genos-scene = { path = "../scene" }
 genos-scene-lib = { path = "../../debug/scene-lib" }
 genos-stress = { path = "../../examples/stress" }
