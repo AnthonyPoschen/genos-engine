@@ -519,3 +519,51 @@ _Avoid_: Spline, steering path
 **Navigation intent**:
 The replicated goal and the next corner. A player runtime follows it and does not search.
 _Avoid_: Path blob, flow field
+
+**World position** (proposed, ADR 0048):
+A position in `f64` metres from the map's south-west corner at sea level. The scene, physics bodies, the server, and scripts store it. The GPU never sees it.
+_Avoid_: Double vector, absolute position
+
+**Camera-relative position** (proposed, ADR 0048):
+A world position minus the camera's world position, narrowed to `f32`. It is what the GPU receives.
+_Avoid_: View position, local position
+
+**Stream cell** (proposed, ADR 0049):
+One square of the world grid, 256 m by default, that loads and unloads as a unit. It owns the objects whose pivot is in it. It is not a world cell of the lighting cache.
+_Avoid_: World cell, chunk, tile, sector
+
+**Asset handle** (proposed, ADR 0049):
+A counted reference to one resident asset. A clone adds one to the count. A drop removes one.
+_Avoid_: Asset pointer, resource handle
+
+**Residency cache** (proposed, ADR 0049):
+The resident assets whose count is zero. They stay loaded until a budget needs their bytes.
+_Avoid_: Garbage list, unload queue
+
+**Far stand-in** (proposed, ADR 0049):
+A merged, simplified mesh with a baked material that draws in place of a group of far stream cells.
+_Avoid_: HLOD actor, proxy
+
+**Terrain layer** (proposed):
+One PBR material that the terrain blends by weight. Rules and painted overrides give the weights.
+_Avoid_: Splat, texture layer
+
+**Biome** (proposed):
+A named rule set for an area: terrain layers, foliage scatter, wind exposure, and an audio reverb preset.
+_Avoid_: Zone, region
+
+**Wind field** (proposed):
+The world-anchored grid of wind velocity around the camera that moves foliage.
+_Avoid_: Wind zone, wind volume
+
+**Server** (proposed, core-networking plan):
+The runtime process that is the only writer of replicated state. It can be headless.
+_Avoid_: Authority runtime, host
+
+**Client** (proposed, core-networking plan):
+A runtime process that a player uses. It predicts its owned body and interpolates the rest.
+_Avoid_: Player runtime, peer
+
+**Interest** (proposed, core-networking plan):
+The set of `NetId`s a connection may receive. It follows the stream cells near the connection's view body.
+_Avoid_: Relevancy (that is the asset set), scope

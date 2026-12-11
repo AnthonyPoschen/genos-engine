@@ -34,6 +34,14 @@ This repository has one context. There is no `CONTEXT-MAP.md`.
     │   ├── scene.md
     │   ├── math.md
     │   ├── physics.md
+    │   ├── core-networking/
+    │   │   └── plan.md
+    │   ├── world/
+    │   │   └── plan.md
+    │   ├── world-streaming.md
+    │   ├── terrain.md
+    │   ├── foliage.md
+    │   ├── world-audio-occlusion.md
     │   ├── fracture.md
     │   ├── physics/
     │   │   └── plan.md
