@@ -1,0 +1,54 @@
+{
+ "note": "OCP (Scorpion W2) reference photographs for camo_check.py. US Government works (public domain). camo_check.py fetch downloads them into genos-debug; they are not stored in the repository. Credits: assets/source/soldier/CREDITS.md.",
+ "palette_note": "lab: sampled from the four acu patches (k-means, 12 clusters in CIELAB with L at half weight, after the white balance to the backdrop at albedo 0.8), grouped into the seven OCP colours by hand; shadows in folds join the dark colours. The shade names are from MIL-DTL-44436 (Cream 524 ground, six printed colours); no public document gives their numbers.",
+ "colors": [
+  {"name": "dark_brown", "spec": "Dark Brown 530", "lab": [27, 5, 10]},
+  {"name": "dark_green", "spec": "Dark Green 528", "lab": [36, -3, 17]},
+  {"name": "brown", "spec": "Brown 529", "lab": [49, 4, 22]},
+  {"name": "olive", "spec": "Olive 527", "lab": [50, -9.5, 21]},
+  {"name": "tan", "spec": "Tan 525", "lab": [55, -3, 21]},
+  {"name": "pale_green", "spec": "Pale Green 526", "lab": [67.5, -5.5, 23]},
+  {"name": "cream", "spec": "Cream 524", "lab": [75.4, -1.9, 16.1]}
+ ],
+ "sources": [
+  {
+   "id": "acu",
+   "file": "ArmyacuOCP.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:ArmyacuOCP.jpg",
+   "download": "https://upload.wikimedia.org/wikipedia/commons/f/fc/ArmyacuOCP.jpg",
+   "credit": "U.S. Army",
+   "licence": "Public domain (work of the U.S. Army)",
+   "what": "Soldier in the OCP Army Combat Uniform, studio, neutral backdrop, 1080 x 1440. Figure about 1400 px for about 178 cm: 7.8 px/cm on the cloth.",
+   "white": [224, 217, 215],
+   "white_albedo": 0.8
+  },
+  {
+   "id": "secaf",
+   "file": "OCP_Pattern_SECAF_visit_cropped.jpeg",
+   "page": "https://commons.wikimedia.org/wiki/File:OCP_Pattern_(SECAF_visit_(cropped)).jpeg",
+   "download": "https://upload.wikimedia.org/wikipedia/commons/e/e1/OCP_Pattern_%28SECAF_visit_%28cropped%29%29.jpeg",
+   "credit": "U.S. Space Force photo by Senior Airman Zoe Thacker (DoD ID 200518-F-AO460-1008)",
+   "licence": "Public domain (work of the U.S. Air Force / U.S. Space Force)",
+   "what": "Close crop of an OCP uniform outdoors: shape and colour detail, scale and orientation unknown."
+  },
+  {
+   "id": "sw2",
+   "file": "Scorpion_W2_OCP_swatch.png",
+   "page": "https://commons.wikimedia.org/wiki/File:Scorpion_W2,_Operational_Camouflage_Pattern_(OCP)_swatch.png",
+   "download": "https://upload.wikimedia.org/wikipedia/commons/9/9c/Scorpion_W2%2C_Operational_Camouflage_Pattern_%28OCP%29_swatch.png",
+   "credit": "U.S. Army",
+   "licence": "Public domain (work of the U.S. Army, per the Commons file page)",
+   "what": "Small photograph of an OCP cloth swatch, 330 x 268: colour shares only."
+  }
+ ],
+ "patches": [
+  {"source": "acu", "box": [405, 420, 515, 640], "palette": true, "scale_known": true, "px_per_cm": 7.8, "weight": 1.0, "where": "chest, left of the placket"},
+  {"source": "acu", "box": [500, 900, 595, 1150], "palette": true, "scale_known": true, "px_per_cm": 7.8, "weight": 1.0, "where": "left thigh"},
+  {"source": "acu", "box": [570, 440, 650, 640], "palette": true, "scale_known": false, "px_per_cm": 7.8, "weight": 1.0, "where": "chest, right of the placket; colour shares only (the placket and pocket seams are vertical edges that are not the print)"},
+  {"source": "acu", "box": [305, 420, 350, 600], "palette": true, "scale_known": true, "px_per_cm": 7.8, "weight": 1.0, "where": "right upper arm"},
+  {"source": "acu", "box": [400, 880, 470, 1150], "scale_known": true, "px_per_cm": 7.8, "weight": 1.0, "where": "right thigh"},
+  {"source": "acu", "box": [420, 640, 540, 740], "scale_known": true, "px_per_cm": 7.8, "weight": 1.0, "where": "lower front of the blouse"},
+  {"source": "secaf", "box": [200, 150, 1210, 1000], "exposure_match": true, "weight": 0, "where": "middle of the crop; review only (outdoor light, colour cast)"},
+  {"source": "sw2", "box": [10, 10, 320, 258], "exposure_match": true, "weight": 0, "where": "the swatch; review only (green cast)"}
+ ]
+}

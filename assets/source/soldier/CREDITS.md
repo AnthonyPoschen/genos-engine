@@ -93,3 +93,13 @@ All values are the 50th percentile of U.S. Army males in the ANSUR II working da
 | Tragion-top of head | 13.1 cm | (82), p. 208 |
 | Thigh circumference | 62.4 cm | (78), p. 199 |
 | Calf circumference | 39.2 cm | (21), p. 85 |
+
+## Camouflage print (OCP, Scorpion W2)
+
+The OCP print on `ocp_fabric`, `ocp_cordura` and `helmet_cover` is generated (`camo.layers`), not copied or traced. The layer colours, shares, shape widths and orientation are measured from the photographs below by `tools/character/soldier_tex/camo_check.py` (config `camo_refs.json`, numbers `camo_reference.json`). `camo_check.py fetch` downloads them into `./genos-debug/soldier/camo/refs`; they are not stored in this repository. We did not use MultiCam artwork or any commercial texture. The seven shade names (Cream 524, Tan 525, Pale Green 526, Olive 527, Dark Green 528, Brown 529, Dark Brown 530) are from MIL-DTL-44436; no public document gives their colour values, so the values are sampled from the photographs.
+
+| File | Used for | Source | Licence | Author / credit |
+|---|---|---|---|---|
+| `ArmyacuOCP.jpg` (also `references/front_ocp_acu_uniform_no_armour.jpg`) | Palette, colour shares, shape widths and orientation: six patches on the blouse, sleeve and trousers, 7.8 px/cm (the figure is about 1400 px for about 178 cm). Studio light; white balance to the backdrop at albedo 0.8. | https://commons.wikimedia.org/wiki/File:ArmyacuOCP.jpg | Public domain (PD-USGov, U.S. Army) | U.S. Army |
+| `OCP_Pattern_SECAF_visit_cropped.jpeg` | Review only: close detail of the shapes. Outdoor light with a colour cast; scale and orientation unknown. | https://commons.wikimedia.org/wiki/File:OCP_Pattern_(SECAF_visit_(cropped)).jpeg | Public domain (PD-USGov, U.S. Air Force / U.S. Space Force) | U.S. Space Force photo by Senior Airman Zoe Thacker (200518-F-AO460-1008) |
+| `Scorpion_W2_OCP_swatch.png` | Review only: a small cloth swatch (330 x 268). Green cast. | https://commons.wikimedia.org/wiki/File:Scorpion_W2,_Operational_Camouflage_Pattern_(OCP)_swatch.png | Public domain (U.S. Army, per the Commons file page) | U.S. Army |
