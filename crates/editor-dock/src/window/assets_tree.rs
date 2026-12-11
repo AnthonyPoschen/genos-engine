@@ -51,15 +51,22 @@ struct Node {
 /// hit are shown, `open` lists the ones closed by hand (the rest are open),
 /// and siblings are ranked by score.
 pub(crate) fn build(entries: &[Asset], filter: Option<Kind>, query: &str, open: &BTreeSet<String>) -> Tree {
+    build_with(entries, filter, query, open, &BTreeMap::new())
+}
+
+/// [`build`], where `hits` adds assets the catalogue search found (by
+/// description, tags or a synonym) with their score, beside the fuzzy path match.
+pub(crate) fn build_with(entries: &[Asset], filter: Option<Kind>, query: &str, open: &BTreeSet<String>, hits: &BTreeMap<String, i32>) -> Tree {
     let query = query.trim().to_ascii_lowercase();
     let searching = !query.is_empty();
     let mut root = Node::default();
     let mut matches = 0usize;
     for asset in entries.iter().filter(|asset| filter.is_none_or(|kind| asset.kind == kind)) {
         let score = if searching {
-            match fuzzy(&query, &asset.path) {
-                Some(score) => score,
-                None => continue,
+            match (fuzzy(&query, &asset.path), hits.get(&asset.path)) {
+                (Some(a), Some(b)) => a.max(*b),
+                (Some(score), None) | (None, Some(&score)) => score,
+                (None, None) => continue,
             }
         } else {
             0
