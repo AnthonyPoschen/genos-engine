@@ -188,6 +188,22 @@ pub struct Face {
     pub clearance: f64,
 }
 
+/// A sight the firer can aim through. Its line runs through the socket
+/// `socket` of the option worn in `slot` (a nested option's socket for an
+/// offset mount), along the weapon's +z (parallel to the bore).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sight {
+    pub name: String,
+    pub slot: String,
+    pub socket: String,
+    /// The eye's distance behind the socket on the line (metres).
+    pub eye_relief: f64,
+    /// The weapon's turn about its +z (the bore) that brings this sight
+    /// upright, in degrees: -45 turns the top to the firer's left and brings
+    /// a sight on the right 45 degree offset mount up to the eye.
+    pub roll_deg: f64,
+}
+
 /// One weapon's mechanism data.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mechanism {
@@ -214,6 +230,8 @@ pub struct Mechanism {
     pub sockets: Vec<(String, String)>,
     pub actions: Vec<String>,
     pub face: Option<Face>,
+    /// The sights, primary first.
+    pub sights: Vec<Sight>,
     /// A point inside a solid part where a viewer parks unused casings and
     /// the flash marker (a skinned vertex cannot be hidden).
     pub park: [f64; 3],
@@ -230,6 +248,24 @@ fn num_or(v: &Value, key: &str, default: f64) -> Result<f64, String> {
         None | Some(Value::Null) => Ok(default),
         Some(x) => x.as_f64().ok_or_else(|| format!("{key} is a number")),
     }
+}
+
+/// The `sights` list of a mechanism document (none when absent).
+fn sights(doc: &Value) -> Result<Vec<Sight>, String> {
+    doc.get("sights")
+        .and_then(Value::as_array)
+        .map_or(&[][..], |l| l)
+        .iter()
+        .map(|s| {
+            Ok(Sight {
+                name: text(s, "name")?,
+                slot: text(s, "slot")?,
+                socket: text(s, "socket")?,
+                eye_relief: num(s, "eye_relief")?,
+                roll_deg: num_or(s, "roll_deg", 0.0)?,
+            })
+        })
+        .collect()
 }
 
 fn text(v: &Value, key: &str) -> Result<String, String> {
@@ -430,6 +466,7 @@ impl Mechanism {
             sockets,
             actions: names(doc, "actions"),
             face,
+            sights: sights(doc).map_err(|e| format!("sights: {e}"))?,
             park: if doc.get("park").is_some() { vec3(doc, "park")? } else { [0.0; 3] },
             hands: crate::hands::Hands::from_json(doc.get("hands")).map_err(|e| format!("hands: {e}"))?,
         })
