@@ -121,7 +121,26 @@ filter does not see past the first 300 changed files of a pull request, and a
 skipped workflow does not tell why. The classifier sees every file and keeps
 the fail-safe rules above.
 
+## macOS runner capacity
+
+The macOS arm64 hosted runners are sometimes short of capacity. GitHub then
+cancels the `smoke` job of `window-macos` after about 15 minutes. The job has
+no runner, no steps and no log, and the check run has the annotation "The job
+was not acquired by Runner of type hosted" (issue #595). The test did not run.
+
+`window-macos-rerun.yml` runs on `workflow_run`. It calls
+`scripts/ci-rerun-unacquired.py`, which starts the failed and cancelled jobs
+again only when a job was not acquired and no job failed on a runner. It stops
+after attempt 4. `workflow_run` uses the copy of the file on master.
+
+A hang in a test is a different failure. Each `smoke` step has its own
+`timeout-minutes`, and `cocoa_smoke` has a watchdog that prints the stage that
+did not finish. Both fail the step and keep the log.
+
 ## Tests
+
+`scripts/tests/test_ci_rerun_unacquired.py` runs in `lint.sh`. It covers the
+rerun decision.
 
 `scripts/tests/test_ci_affected.py` runs in `lint.sh`. It covers a mesh-only
 change, a shader change, a CI-file change, a shared-crate change, doc and
