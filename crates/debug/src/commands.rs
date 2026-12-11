@@ -443,7 +443,7 @@ fn material_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "get_material_stats",
-            "Streamer counters for the frame in force: committed, budget, refused, evictions, thrash, holes, rate, stream_ms. budget is the texture target. rate is the bytes the last step admitted. stream_ms is the base frame time that step saw.",
+            "Streamer counters for the frame in force: committed, budget, refused, evictions, thrash, holes, rate, stream_ms. budget is the texture target. rate is the bytes the last step admitted. stream_ms is the base frame time that step saw. textures and finest_resident count the chains and the first one's finest resident mip. stream is the texture streaming probe: one texture_stream line per atlas (wanted, resident and shown mip; 0 is full detail), then one texture_stream_part line per draw (the mip that draw alone wants).",
         ),
     ]
 }

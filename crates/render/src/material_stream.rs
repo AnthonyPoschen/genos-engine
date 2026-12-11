@@ -114,7 +114,31 @@ pub fn texture_index(color: bool, normal: bool, want_color: bool) -> Option<usiz
     }
 }
 
-/// One view per registered atlas. The nearest visible draw wins.
+/// One draw's own mip demand on one streamed texture: the per-part probe.
+#[derive(Clone, Copy, Debug)]
+pub struct PartDemand {
+    /// The streamer's texture index.
+    pub texture: usize,
+    /// The world object that draws through it.
+    pub object: usize,
+    pub visible: bool,
+    pub derivatives: Option<Derivatives>,
+}
+
+/// The frame's views and each draw's own demand on them.
+pub struct FrameDemand {
+    /// One view per registered atlas. The finest visible draw wins.
+    pub views: Vec<TextureView>,
+    pub parts: Vec<PartDemand>,
+}
+
+/// One view per registered atlas, and the demand of every draw on it.
+///
+/// Every draw that reads an atlas shares its one resident mip, so the view
+/// carries the finest footprint of all the visible draws, not that of the
+/// nearest. The nearest draw used to win: on the soldier the five part maps
+/// share one colour atlas, and from the front a near part with large texels
+/// held the whole atlas at a coarse mip, which the stretch drew as blocks.
 #[must_use]
 pub fn frame_views(
     world: &World,
@@ -122,31 +146,52 @@ pub fn frame_views(
     width: u32,
     height: u32,
     view_proj: &[f32; 16],
-) -> Vec<TextureView> {
+) -> FrameDemand {
     let color = atlas_live(&world.color_atlas);
     let normal = atlas_live(&world.normal_atlas);
-    let mut views = Vec::new();
+    let mut out = FrameDemand {
+        views: Vec::new(),
+        parts: Vec::new(),
+    };
+    let frame = Frame {
+        world,
+        camera,
+        width,
+        height,
+        view_proj,
+    };
     if let Some(index) = texture_index(color, normal, true) {
-        views.push(atlas_view(
-            world, camera, width, height, view_proj, index, true,
-        ));
+        let view = atlas_view(&frame, index, true, &mut out.parts);
+        out.views.push(view);
     }
     if let Some(index) = texture_index(color, normal, false) {
-        views.push(atlas_view(
-            world, camera, width, height, view_proj, index, false,
-        ));
+        let view = atlas_view(&frame, index, false, &mut out.parts);
+        out.views.push(view);
     }
-    let mut index = views.len();
+    let mut index = out.views.len();
     for streamed in &world.stream_textures {
         if !atlas_live(&streamed.atlas) {
             continue;
         }
-        views.push(streamed_view(
-            world, camera, width, height, view_proj, index, streamed,
-        ));
+        let view = streamed_view(world, camera, width, height, view_proj, index, streamed);
+        out.parts.push(PartDemand {
+            texture: index,
+            object: streamed.object,
+            visible: view.visible,
+            derivatives: view.derivatives,
+        });
+        out.views.push(view);
         index += 1;
     }
-    views
+    out
+}
+
+struct Frame<'a> {
+    world: &'a World,
+    camera: &'a Camera,
+    width: u32,
+    height: u32,
+    view_proj: &'a [f32; 16],
 }
 
 fn streamed_view(
@@ -210,65 +255,76 @@ fn atlas_live(atlas: &crate::world::MaterialAtlas) -> bool {
 }
 
 fn atlas_view(
-    world: &World,
-    camera: &Camera,
-    width: u32,
-    height: u32,
-    view_proj: &[f32; 16],
+    frame: &Frame<'_>,
     index: usize,
     color: bool,
+    parts: &mut Vec<PartDemand>,
 ) -> TextureView {
-    let eye = [camera.position.x, camera.position.y, camera.position.z];
-    let atlas_w = if color {
-        world.color_atlas.width
+    let world = frame.world;
+    let camera = frame.camera;
+    let atlas = if color {
+        &world.color_atlas
     } else {
-        world.normal_atlas.width
-    };
-    let atlas_h = if color {
-        world.color_atlas.height
-    } else {
-        world.normal_atlas.height
+        &world.normal_atlas
     };
     let ctx = ViewCtx {
         surfaces: &world.surfaces,
-        eye,
-        width,
-        height,
-        view_proj,
+        eye: [camera.position.x, camera.position.y, camera.position.z],
+        width: frame.width,
+        height: frame.height,
+        view_proj: frame.view_proj,
         color,
-        atlas_w,
-        atlas_h,
+        atlas_w: atlas.width,
+        atlas_h: atlas.height,
     };
-    let mut best: Option<Hit> = None;
-    for object in &world.objects {
-        let Some(hit) = object_hit(object, &ctx) else {
+    let mut view = TextureView {
+        index,
+        distance: 1.0e6,
+        visible: false,
+        derivatives: None,
+    };
+    for (object, item) in world.objects.iter().enumerate() {
+        let Some(hit) = object_hit(item, &ctx) else {
             continue;
         };
-        let replace = match &best {
-            None => true,
-            Some(so_far) => match (hit.visible, so_far.visible) {
-                (true, false) => true,
-                (false, true) => false,
-                _ => hit.distance < so_far.distance,
-            },
-        };
-        if replace {
-            best = Some(hit);
-        }
-    }
-    match best {
-        Some(hit) => TextureView {
-            index,
-            distance: hit.distance,
+        parts.push(PartDemand {
+            texture: index,
+            object,
             visible: hit.visible,
             derivatives: hit.derivatives,
-        },
-        None => TextureView {
-            index,
-            distance: 1.0e6,
-            visible: false,
-            derivatives: None,
-        },
+        });
+        merge_hit(&mut view, &hit);
+    }
+    view
+}
+
+/// Fold one draw into an atlas view. A visible draw beats a hidden one. The
+/// view keeps the nearest distance and the finest footprint of its draws.
+fn merge_hit(view: &mut TextureView, hit: &Hit) {
+    if hit.visible != view.visible {
+        if hit.visible {
+            view.visible = true;
+            view.distance = hit.distance;
+            view.derivatives = hit.derivatives;
+        }
+        return;
+    }
+    if !crate::gate::guard(crate::gate::ATLAS_FINEST_DRAW) {
+        if hit.distance < view.distance {
+            view.distance = hit.distance;
+            view.derivatives = hit.derivatives;
+        }
+        return;
+    }
+    view.distance = view.distance.min(hit.distance);
+    let Some(deriv) = hit.derivatives else {
+        return;
+    };
+    let finer = view
+        .derivatives
+        .is_none_or(|so_far| footprint(deriv) < footprint(so_far));
+    if footprint(deriv) > 0.0 && finer {
+        view.derivatives = Some(deriv);
     }
 }
 

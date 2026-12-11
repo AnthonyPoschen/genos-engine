@@ -61,7 +61,7 @@ pub use fog_pass::{
     FOG_SKIP_EXTINCTION, FOG_SKIP_SHADOW, YAW_FRAMES,
 };
 pub use gate::{
-    guard as gate_guard, BOUNCE_IN_COMPOSE, CACHE_FILL, CONE_CLIP_STABLE, CONE_FIELD_SEAT, CONE_LAMP_FOLLOW, CONE_SPECULAR, CONE_TABLE_CAP, DIRECT_IN_COMPOSE, LAMP_DISC,
+    guard as gate_guard, ATLAS_FINEST_DRAW, ATLAS_LINEAR_STRETCH, BOUNCE_IN_COMPOSE, CACHE_FILL, CONE_CLIP_STABLE, CONE_FIELD_SEAT, CONE_LAMP_FOLLOW, CONE_SPECULAR, CONE_TABLE_CAP, DIRECT_IN_COMPOSE, LAMP_DISC,
     MOVING_LAMP_WALL,
 };
 pub use genos_bake as bake;
@@ -73,7 +73,8 @@ pub use gpu::{
     DebugView, DirectSample, DrawProfile, GiSample, GpuKind, LampPickCounts, LampReport,
     LampShadeGate, LightingAtrousStats,
     LightingChangeHead, LightingSunStats, MaterialStats, Renderer, ScreenLine, ScreenRect,
-    SettleStats, UnfilledControl, UnfilledStats, ViewMode, VkTraffic,
+    SettleStats, StreamPartProbe, StreamProbe, StreamTextureProbe, UnfilledControl, UnfilledStats,
+    ViewMode, VkTraffic,
 };
 pub use hdr_output::{
     aces2_rec709, agx_display_linear, agx_rec709, bloom_commute_error, bloom_downsample,

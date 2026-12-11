@@ -186,8 +186,10 @@ mod particle_pass;
 mod pass_sync;
 mod skinning;
 mod stage;
+mod stream_probe;
 mod traffic;
 
+pub use stream_probe::{StreamPartProbe, StreamProbe, StreamTextureProbe};
 pub use traffic::VkTraffic;
 
 #[path = "debug_view.rs"]
@@ -308,6 +310,8 @@ pub struct Renderer {
     /// Real fences signal immediately on lavapipe. This wait is the slow fence
     /// the harness uses so a blocked drain still fails the 100 ms budget.
     slow_fence: Option<Duration>,
+    /// Each draw's own demand on its streamed atlas, last frame ([`Self::stream_probe`]).
+    stream_parts: Vec<crate::material_stream::PartDemand>,
 }
 
 impl Renderer {
@@ -340,6 +344,7 @@ impl Renderer {
                     ..debug_view::DebugState::default()
                 },
                 slow_fence: None,
+                stream_parts: Vec::new(),
             },
             permit,
         ))
@@ -1070,9 +1075,10 @@ impl Renderer {
         }
         let overlay_verts = self.overlay_verts.clone();
         self.wire_on = wireframe;
-        let views =
+        let demand =
             crate::material_stream::frame_views(world, camera, self.width, self.height, &matrix);
-        self.gpu.tick_materials(self.memory.accounted(), &views)?;
+        self.gpu.tick_materials(self.memory.accounted(), &demand.views)?;
+        self.stream_parts = demand.parts;
         self.fund_stream_pages()?;
         self.gpu.submit_transfer()?;
         let overlay_count = overlay_verts.len() as u32;
@@ -8463,7 +8469,7 @@ impl Gpu {
         if block_texel(self.sampled_format[slot]) {
             self.copy_same_size(page.image, atlas, page.width, page.height, level);
         } else {
-            self.blit_nearest(
+            self.blit_stretch(
                 page.image,
                 atlas,
                 page.width,
@@ -8755,7 +8761,9 @@ impl Gpu {
         }
     }
 
-    fn blit_nearest(
+    /// Stretch a resident page over the whole sampled image. Linear filtering:
+    /// a nearest stretch drew a coarse mip as square blocks.
+    fn blit_stretch(
         &self,
         src: Handle,
         dst: Handle,
@@ -8764,6 +8772,7 @@ impl Gpu {
         dst_w: u32,
         dst_h: u32,
     ) {
+        let filter = u32::from(crate::gate::guard(crate::gate::ATLAS_LINEAR_STRETCH));
         #[repr(C)]
         #[derive(Clone, Copy)]
         struct Layers {
@@ -8820,7 +8829,7 @@ impl Gpu {
                 7,
                 1,
                 &blit as *const Blit as *const u8,
-                0,
+                filter,
             );
         }
     }

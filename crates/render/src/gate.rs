@@ -70,6 +70,19 @@ pub const CONE_SPECULAR: &str = "cone_specular";
 /// volume boundary pops the presented frame.
 pub const CONE_CLIP_STABLE: &str = "cone_clip_stable";
 
+/// A shared material atlas streams the mip its finest visible draw needs.
+///
+/// Knocking this out lets the nearest visible draw set the demand, as before:
+/// a near draw with large texels holds the atlas at a coarse mip, and a
+/// farther draw with fine texels on the same atlas draws as square blocks.
+pub const ATLAS_FINEST_DRAW: &str = "atlas_finest_draw";
+
+/// The stretch of a resident atlas mip into the sampled image filters linearly.
+///
+/// Knocking this out stretches it with nearest filtering, as before: a coarse
+/// resident mip draws as square blocks.
+pub const ATLAS_LINEAR_STRETCH: &str = "atlas_linear_stretch";
+
 /// True when the named production guard is in force.
 #[must_use]
 #[inline]
