@@ -50,6 +50,18 @@ impl JointAxes {
         let f = f.normalize();
         Self { twist: t, flex: f, side: f.cross(t) }
     }
+
+    /// The flex and side axes turned about the twist axis by `degrees`
+    /// (right hand): a limb joint's flex axis on its anatomical flexion axis.
+    #[must_use]
+    pub fn rolled(self, degrees: f32) -> Self {
+        if degrees == 0.0 {
+            return self;
+        }
+        let (s, c) = degrees.to_radians().sin_cos();
+        let flex = (self.flex * c + self.side * s).normalize();
+        Self { twist: self.twist, flex, side: flex.cross(self.twist) }
+    }
 }
 
 /// A turn split into its three angles, degrees.
@@ -139,9 +151,11 @@ impl LimitShape {
 }
 
 /// A joint's range of motion, degrees, each range `[least, most]` with 0 inside.
+/// `roll` turns the flex and side axes about the twist axis ([`JointAxes::rolled`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct JointLimit {
     pub shape: LimitShape,
+    pub roll: f32,
     pub flex: [f32; 2],
     pub side: [f32; 2],
     pub twist: [f32; 2],
@@ -155,6 +169,9 @@ impl JointLimit {
     /// # Errors
     /// A range is not finite, does not hold 0, or is wider than -180 to 180.
     pub fn check(&self) -> Result<(), String> {
+        if !self.roll.is_finite() || self.roll.abs() > 180.0 {
+            return Err(format!("roll {} must lie within -180 to 180", self.roll));
+        }
         for (name, r) in [("flex", self.flex), ("side", self.side), ("twist", self.twist)] {
             if !(r[0].is_finite() && r[1].is_finite()) || r[0] > 0.0 || r[1] < 0.0 || r[0] < -180.0 || r[1] > 180.0 {
                 return Err(format!("{name} range {} to {} must hold 0 and lie within -180 to 180", r[0], r[1]));
@@ -315,7 +332,7 @@ mod tests {
 
     #[test]
     fn a_box_clamps_each_angle_and_a_cone_pulls_the_swing_in() {
-        let boxed = JointLimit { shape: LimitShape::Box, flex: [-10.0, 40.0], side: [-20.0, 20.0], twist: [-30.0, 30.0] };
+        let boxed = JointLimit { shape: LimitShape::Box, roll: 0.0, flex: [-10.0, 40.0], side: [-20.0, 20.0], twist: [-30.0, 30.0] };
         let c = boxed.clamp(JointTurn { flex: 60.0, side: -5.0, twist: -50.0 });
         assert_eq!(c, JointTurn { flex: 40.0, side: -5.0, twist: -30.0 });
         assert!(close(boxed.excess(JointTurn { flex: 60.0, side: -5.0, twist: -50.0 }), 20.0));
@@ -340,8 +357,19 @@ mod tests {
     }
 
     #[test]
+    fn a_roll_turns_the_flex_axis_about_the_bone() {
+        // A bone hanging down: unrolled, + flex is about +X; rolled 180, about -X.
+        let axes = JointAxes::of(Vec3::new(0.0, -1.0, 0.0));
+        let forward = Quat::from_axis_angle(Vec3::new(-1.0, 0.0, 0.0), 30f32.to_radians());
+        assert!(close(decompose(forward, axes).flex, -30.0));
+        assert!(close(decompose(forward, axes.rolled(180.0)).flex, 30.0));
+        let quarter = axes.rolled(90.0);
+        assert!(close(quarter.flex.dot(axes.side).abs(), 1.0) && close(quarter.side.dot(axes.flex).abs(), 1.0));
+    }
+
+    #[test]
     fn a_range_must_hold_rest() {
-        let bad = JointLimit { shape: LimitShape::Box, flex: [5.0, 40.0], side: [-1.0, 1.0], twist: [-1.0, 1.0] };
+        let bad = JointLimit { shape: LimitShape::Box, roll: 0.0, flex: [5.0, 40.0], side: [-1.0, 1.0], twist: [-1.0, 1.0] };
         assert!(bad.check().is_err());
     }
 }

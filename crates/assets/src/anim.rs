@@ -281,6 +281,10 @@ fn limit_from(bone: &str, value: &Value) -> Result<JointLimit, String> {
     let shape = LimitShape::parse(value.get("shape").and_then(Value::as_str).unwrap_or("box")).map_err(|e| format!("bone {bone}: {e}"))?;
     let limit = JointLimit {
         shape,
+        roll: match value.get("roll") {
+            None | Some(Value::Null) => 0.0,
+            Some(r) => r.as_f64().map(genos_math::f32_from_f64).ok_or_else(|| format!("bone {bone}: roll is degrees"))?,
+        },
         flex: range(value.get("flex"), "flex").map_err(|e| format!("bone {bone}: {e}"))?,
         side: range(value.get("side"), "side").map_err(|e| format!("bone {bone}: {e}"))?,
         twist: range(value.get("twist"), "twist").map_err(|e| format!("bone {bone}: {e}"))?,
@@ -294,7 +298,7 @@ fn range_json(r: [f32; 2]) -> Value {
 }
 
 fn limit_json(limit: &JointLimit) -> Value {
-    object([("shape", string(limit.shape.name())), ("flex", range_json(limit.flex)), ("side", range_json(limit.side)), ("twist", range_json(limit.twist))])
+    object([("shape", string(limit.shape.name())), ("roll", float(f64::from(limit.roll))), ("flex", range_json(limit.flex)), ("side", range_json(limit.side)), ("twist", range_json(limit.twist))])
 }
 
 fn parts(value: Option<&Value>, rule: &str, axis: &str) -> Result<Vec<f32>, String> {
@@ -433,12 +437,13 @@ impl Skeleton {
     }
 
     /// The swing-twist axes of `bone`: its rest direction from head to tail
-    /// (+Y when it has no tail).
+    /// (+Y when it has no tail), turned by its limit's roll.
     #[must_use]
     pub fn axes(&self, bone: &str) -> Option<genos_math::joint_limit::JointAxes> {
         let b = self.bone(bone)?;
         let d = b.tail.map_or([0.0, 1.0, 0.0], |t| [t[0] - b.position[0], t[1] - b.position[1], t[2] - b.position[2]]);
-        Some(genos_math::joint_limit::JointAxes::of(genos_math::Vec3::new(genos_math::f32_from_f64(d[0]), genos_math::f32_from_f64(d[1]), genos_math::f32_from_f64(d[2]))))
+        let roll = b.limit.map_or(0.0, |l| l.roll);
+        Some(genos_math::joint_limit::JointAxes::of(genos_math::Vec3::new(genos_math::f32_from_f64(d[0]), genos_math::f32_from_f64(d[1]), genos_math::f32_from_f64(d[2]))).rolled(roll))
     }
 
     /// The share rule named `name`.
@@ -463,6 +468,10 @@ pub struct ClipInfo {
     pub bones: Vec<String>,
     /// Each rotation key: the bone, the time, and the Euler degrees (X, Y, Z).
     pub turns: Vec<(String, f64, [f64; 3])>,
+    /// Bones keyed in model space, not on their parent (`model_space`: an
+    /// anchored layer's anchor bone); their keys are not joint turns, so the
+    /// limit check skips them.
+    pub model_space: Vec<String>,
 }
 
 impl ClipInfo {
@@ -488,7 +497,9 @@ impl ClipInfo {
                 }
             }
         }
-        Ok(ClipInfo { name, duration, bones, turns })
+        let model_space = value.get("model_space").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+        turns.retain(|(bone, _, _)| !model_space.contains(bone));
+        Ok(ClipInfo { name, duration, bones, turns, model_space })
     }
 }
 
