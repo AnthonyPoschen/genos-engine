@@ -451,6 +451,75 @@ def stance(sk, w, aim_yaw=0.0):
             "elbow_out": float(-(w["chest"][0].T @ (at("forearm_r") - at("upper_arm_r")))[0])}
 
 
+# The neck's and the clavicles' natural range (A8, the user: "the neck is
+# stretched wildly so the head is aligned"; "the carry shoves the shoulder
+# bones forward"). One definition, used by upper.py and the engine gates
+# (crates/scene-program/src/body_rom_gates.rs). Move the body, not the neck.
+# The joint limits in ONE place: an interim for today's single neck bone. The
+# next skeleton (neck_1/neck_2, spine_1/spine_2/chest) stores per-bone limits
+# in the skeleton file; replace this dict with those.
+ROM = {
+    "neck_flex": 20.0,     # the head's forward (or back) swing on the chest from rest, degrees
+    "neck_side": 10.0,     # its side swing, degrees
+    "neck_twist": 15.0,    # its twist about the rest neck, degrees
+    "clavicle_fwd": 15.0,  # each clavicle forward (protraction) or back, degrees
+    "clavicle_up": 10.0,   # each clavicle up (elevation), degrees
+}
+NECK_FLEX_MAX, NECK_SIDE_MAX, NECK_TWIST_MAX = ROM["neck_flex"], ROM["neck_side"], ROM["neck_twist"]
+CLAVICLE_FWD_MAX, CLAVICLE_UP_MAX = ROM["clavicle_fwd"], ROM["clavicle_up"]
+
+
+def neck_rom(sk, w):
+    """The head's turn on the chest from rest (degrees): `twist` about the
+    rest neck (the neck joint to the head joint, + to the left), and the
+    swing's parts: `flexion` (+ forward) and `side` (+ the top of the head to
+    the right). Each part is the worse of the head's turn and the neck
+    bone's own (an S-curve, the neck bent one way and the head back, stretches
+    the skin while the head's sum stays small)."""
+    a, b = _on_chest(sk, w, "head"), _on_chest(sk, w, "neck")
+    return {k: a[k] if abs(a[k]) >= abs(b[k]) else b[k] for k in a}
+
+
+def _on_chest(sk, w, bone):
+    d = Rotation.from_matrix(w["chest"][0].T @ w[bone][0]).as_quat()
+    if d[3] < 0:
+        d = -d
+    a = sk.head("head") - sk.head("neck")
+    a = a / np.linalg.norm(a)
+    along = float(d[:3] @ a)
+    t = np.array([*(a * along), d[3]])
+    t /= max(np.linalg.norm(t), 1e-12)
+    s = (Rotation.from_quat(d) * Rotation.from_quat(t).inv()).as_rotvec()
+    return {"flexion": float(np.degrees(s[0])), "side": float(np.degrees(s[2])), "twist": float(np.degrees(2.0 * np.arctan2(along, d[3])))}
+
+
+def clavicles(sk, w):
+    """Each clavicle's turn in the chest's frame (degrees): `fwd_l`, `fwd_r`
+    (protraction +) and `up_l`, `up_r` (elevation +), from the shoulder
+    joint's place about the clavicle's root."""
+    rc = w["chest"][0]
+    out = {}
+    for s, flip in (("l", 1.0), ("r", -1.0)):
+        f = np.array([flip, 1.0, 1.0])
+        d = rc.T @ (point(sk, w, f"upper_arm_{s}", sk.head(f"upper_arm_{s}")) - point(sk, w, f"clavicle_{s}", sk.head(f"clavicle_{s}"))) * f
+        d0 = (sk.head(f"upper_arm_{s}") - sk.head(f"clavicle_{s}")) * f
+        out[f"fwd_{s}"] = _turn(d, d0, 2, 0)
+        out[f"up_{s}"] = _turn(d, d0, 1, 0)
+    return out
+
+
+def rom_ok(n, c):
+    """The neck and both clavicles inside their range."""
+    return (abs(n["flexion"]) <= NECK_FLEX_MAX and abs(n["side"]) <= NECK_SIDE_MAX and abs(n["twist"]) <= NECK_TWIST_MAX
+            and max(abs(c["fwd_l"]), abs(c["fwd_r"])) <= CLAVICLE_FWD_MAX and max(c["up_l"], c["up_r"]) <= CLAVICLE_UP_MAX)
+
+
+def rom_text(n, c):
+    return (f"neck flexion {n['flexion']:+.1f} side {n['side']:+.1f} twist {n['twist']:+.1f} deg "
+            f"({NECK_FLEX_MAX:.0f}/{NECK_SIDE_MAX:.0f}/{NECK_TWIST_MAX:.0f}); clavicles fwd l {c['fwd_l']:+.1f} r {c['fwd_r']:+.1f} "
+            f"up l {c['up_l']:+.1f} r {c['up_r']:+.1f} ({CLAVICLE_FWD_MAX:.0f}/{CLAVICLE_UP_MAX:.0f})")
+
+
 def _box_distance(points, lo, hi):
     """The distance from each point to the box (0 inside)."""
     return np.linalg.norm(np.maximum(np.maximum(np.asarray(lo) - points, points - np.asarray(hi)), 0.0), axis=1)

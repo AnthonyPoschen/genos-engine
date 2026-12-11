@@ -42,6 +42,8 @@ No environment variable mirrors these arguments.
 | `lock_open` | a loaded weapon fires exactly its capacity, locks open on the last shot only; with no magazine it closes | a state model whose bolt never locks |
 | `reloads` | tactical: ready after the magazine; empty: refused until the bolt catch or a rack, then ready | a magazine that chambers a round |
 | `casings` | 64 casings leave toward -x (the right) and keep the face clearance from the eye and the cheek | a casing thrown straight back; a casing thrown left |
+| `port_view` | rays from the right through the ejection-port socket see: at rest the cover; bolt forward and the cover open the bolt carrier group; bolt locked back on an empty magazine the empty receiver (the ray through the port centre reaches 15 mm or more past the port), the chamber (a ray from 6 mm over the port to the `barrel_extension`'s rear face hits it) and the follower of the mesh's default magazine (a ray from the same point to the follower's top hits it). The mesh from before the hollow receiver fails: a wall 4.6 mm behind the port, no chamber, no follower | the cover never opens; the bolt locks forward |
+| `port_casings` | 64 casings keep their radius clear of the open cover over their first 50 ms | casings thrown down into the cover |
 | `rig` | every role bone, rig part and mechanism socket is in the mesh | (a missing bone fails by name) |
 
 The full cycle: one round in the magazine and one chambered; fire, fire the last round, magazine out, a full magazine in, bolt catch, rack, then each selector detent.

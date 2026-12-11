@@ -372,9 +372,23 @@ pub fn casings(mech: &Mechanism, doc: &MeshDoc, shots: u32) -> Gate {
 /// Every gate on the mechanism and its mesh.
 #[must_use]
 pub fn all(mech: &Mechanism, doc: &MeshDoc) -> Vec<Gate> {
+    all_with(mech, doc, None)
+}
+
+/// Every gate, with the magazine the weapon holds (for the port view's follower).
+#[must_use]
+pub fn all_with(mech: &Mechanism, doc: &MeshDoc, magazine: Option<crate::port::Placed<'_>>) -> Vec<Gate> {
     let (start, events, end) = full_cycle(mech);
     let samples = run(mech, start, &events, end);
-    let mut out = vec![travel(mech, &samples), intersections(mech, doc, &samples), lock_open(mech), reloads(mech), casings(mech, doc, 64)];
+    let mut out = vec![
+        travel(mech, &samples),
+        intersections(mech, doc, &samples),
+        lock_open(mech),
+        reloads(mech),
+        casings(mech, doc, 64),
+        crate::port::port_view(mech, doc, magazine),
+        crate::port::port_casings(mech, doc, 64),
+    ];
     let mut missing: Vec<String> = mech.roles.iter().filter(|r| !doc.bones.iter().any(|b| b.0 == r.bone)).map(|r| r.bone.clone()).collect();
     missing.extend(mech.sockets.iter().filter(|(_, s)| doc.socket(s).is_none()).map(|(p, s)| format!("socket {s} ({p})")));
     let unbound: Vec<String> = mech.roles.iter().flat_map(|r| r.parts.iter().filter(|p| !doc.parts.contains_key(*p)).cloned()).collect();

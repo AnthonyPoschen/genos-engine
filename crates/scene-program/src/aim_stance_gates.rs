@@ -29,12 +29,23 @@
 //!   knees bent 5 to 30 degrees, the right elbow 3 to 20 cm under the
 //!   shoulder joint and at least 2 cm out of it, and the ankles and balls
 //!   planted (each moves at most 0.5 cm over two seconds).
+//!
+//! A8 (the user: "the neck is stretched wildly so the head is aligned"):
+//! the body brings the rifle to the head, not the head to the rifle. At
+//! every grid pose and through the shot and the reload: the neck (the head
+//! on the chest, `super::body_rom`) flexes at most 20 degrees, bends at most
+//! 10 to the side and twists at most 15 (an interim for the one neck bone;
+//! the skin and collar stretch is reported, `STRETCH` lines); both clavicles
+//! turn at most 15 degrees forward and 10 up. The steep rows use the body:
+//! aimed 45 down the torso leans at most 25 degrees forward (the knees
+//! bend), aimed 45 up at most 10 back.
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
 use genos_mcp::json::{array, float, object, string, Value};
 use genos_scene::attach::Frame;
 use genos_scene::{AnimFrame, JointTransform, Quat, Vec3};
 
+use super::body_rom::{clavicle, clavicles_line, neck, worse_pair, Neck, Probe};
 use super::held_weapon_gates::{soldier_as, Bound};
 
 /// The aim grid (yaw left, pitch up, degrees) and each pose's clip name.
@@ -54,6 +65,9 @@ const PLANTED_TICKS: u32 = 120;
 const LATERAL_MAX: f32 = 3.0;
 const HEAD_ROLL_MAX: f32 = 10.0;
 const LEAN_MAX: f32 = 10.0;
+/// The steep rows' torso lean: aimed down at most this far forward, aimed up at most `LEAN_BACK_MAX` back.
+const LEAN_DOWN_MAX: f32 = 25.0;
+const LEAN_BACK_MAX: f32 = 10.0;
 const WAIST_MAX: f32 = 20.0;
 const SHOULDER_LINE: (f32, f32) = (20.0, 35.0);
 const FRONT_FOOT_MAX: f32 = 15.0;
@@ -203,6 +217,9 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
     let names: Vec<String> = b.skeleton.joints().iter().map(|j| j.name.clone()).collect();
     let mut fails = Vec::new();
     let mut clips = Vec::new();
+    let mut probe = Probe::new(&b);
+    let at_rest = probe.posed(&rest_pose);
+    println!("INFO probe at rest: neck skin and collar stretch {:?} (1 each)", probe.neck_stretch(&at_rest));
     for (name, yaw, pitch) in GRID {
         let mut animator = b.animator.clone();
         for (k, v) in [("aiming", 1.0), ("hold", 1.0), ("aim_yaw", yaw), ("aim_pitch", pitch)] {
@@ -236,9 +253,18 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
         gate(&mut fails, s.head_roll.abs() <= HEAD_ROLL_MAX, format!("{p}: head roll {:+.1} deg (at most {HEAD_ROLL_MAX})", s.head_roll));
         if pitch.abs() < f32::EPSILON {
             gate(&mut fails, s.lean <= LEAN_MAX, format!("{p}: torso lean {:+.1} deg forward (at most {LEAN_MAX})", s.lean));
+        } else if pitch < 0.0 {
+            gate(&mut fails, s.lean <= LEAN_DOWN_MAX, format!("{p}: torso lean {:+.1} deg forward aimed down (at most {LEAN_DOWN_MAX}: the knees bend)", s.lean));
         } else {
-            println!("INFO {p}: torso lean {:+.1} deg forward (not gated off the middle row)", s.lean);
+            gate(&mut fails, s.lean >= -LEAN_BACK_MAX, format!("{p}: torso lean {:+.1} deg aimed up (at most {LEAN_BACK_MAX} back)", s.lean));
         }
+        let n = neck(&b, &frames, &rest);
+        gate(&mut fails, n.ok(), format!("{p}: {}", n.line()));
+        let (ok, line) = clavicles_line([clavicle(&b, &frames, &rest, "l"), clavicle(&b, &frames, &rest, "r")]);
+        gate(&mut fails, ok, format!("{p}: {line}"));
+        let posed = probe.posed(&pose);
+        let stretch = probe.neck_stretch(&posed);
+        super::body_rom::report_stretch(&p, stretch);
         gate(&mut fails, s.waist.abs() <= WAIST_MAX, format!("{p}: waist twist {:+.1} deg (at most {WAIST_MAX})", s.waist));
         gate(&mut fails, butt <= BUTT_MISS && eye <= EYE_MISS && off <= BORE_MAX, format!("{p}: butt {:.2} cm from the worn shoulder pocket, eye {:.2} cm from the sight line (at most 1 each), bore {off:.2} deg off the aim", butt * 100.0, eye * 100.0));
         if name == "aim_c" {
@@ -260,6 +286,7 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
         }
         let mut frames = Vec::new();
         let (mut side, mut roll, mut lean, mut waist) = (0.0_f32, 0.0_f32, f32::NEG_INFINITY, 0.0_f32);
+        let (mut worst_neck, mut clav, mut stretch) = (Neck::default(), [(0.0_f32, f32::NEG_INFINITY); 2], (0.0_f64, 0.0_f64));
         for tick in 0..SETTLE + ticks + 40 {
             animator.set(param, if (SETTLE..SETTLE + ticks).contains(&tick) { 1.0 } else { 0.0 }).expect(param);
             animator.set_frame_dt(1.0 / 60.0);
@@ -268,9 +295,20 @@ fn the_rifle_aim_is_bladed_upright_and_planted() {
                 genos_scene::ik::world(&b.skeleton, &pose, &mut frames);
                 let s = stance(&b, &frames, &rest, 0.0);
                 (side, roll, lean, waist) = (side.max(s.lateral.abs()), roll.max(s.head_roll.abs()), lean.max(s.lean), waist.max(s.waist.abs()));
+                worst_neck = worst_neck.worst(neck(&b, &frames, &rest));
+                clav = [worse_pair(clav[0], clavicle(&b, &frames, &rest, "l")), worse_pair(clav[1], clavicle(&b, &frames, &rest, "r"))];
+                if (tick - SETTLE).is_multiple_of(6) {
+                    let posed = probe.posed(&pose);
+                    let now = probe.neck_stretch(&posed);
+                    stretch = (stretch.0.max(now.0), stretch.1.max(now.1));
+                }
             }
         }
         gate(&mut fails, side <= LATERAL_MAX && roll <= HEAD_ROLL_MAX && lean <= LEAN_MAX && waist <= WAIST_MAX, format!("m4 {label}: at most side bend {side:.1} (at most {LATERAL_MAX}), head roll {roll:.1} (at most {HEAD_ROLL_MAX}), torso lean {lean:+.1} (at most {LEAN_MAX}), waist {waist:.1} deg (at most {WAIST_MAX})"));
+        gate(&mut fails, worst_neck.ok(), format!("m4 {label}: worst {}", worst_neck.line()));
+        let (ok, line) = clavicles_line(clav);
+        gate(&mut fails, ok, format!("m4 {label}: worst {line}"));
+        super::body_rom::report_stretch(&format!("m4 {label}, worst"), stretch);
     }
     let doc = object([("format", string("genos-clip-set")), ("version", genos_mcp::json::int(1)), ("clips", array(clips))]);
     let dir = genos_scene_lib::repo_root().join("genos-debug/soldier/a7");
