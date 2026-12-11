@@ -12,24 +12,18 @@ Genos Engine is a game engine and a Linux editor. An agent works through the edi
 - Start the editor: `genos-editor` (MCP on `http://127.0.0.1:8765/mcp`, `--mcp-port` changes it). In the engine repository, `make editor` does the same.
 - Add the server to your agent's MCP config as `genos-editor` (HTTP). If the tools do not answer, the editor is not running; ask the user to start it. Do not open windows or move the pointer on the user's desktop yourself.
 - Command-line tools work with no editor running:
-  - `genos-assets` - the asset index: `refs`, `check`, `actions`, `key`, `sync`, `forget`.
+  - `genos-assets` - the asset index: `catalogue`, `search`, `related`, `fits`, `new`, `refs`, `check`, `actions`, `key`, `sync`, `forget`.
   - `genos-mesh-build` - bakes a high-poly master onto a game mesh with PBR maps.
 - Output files (renders, bakes, dumps) go under `./genos-debug/<kind>/` in the current directory unless you pass `--out`.
 
 ## A project's assets
 
-```text
-assets/source/<name>/     originals, references and CREDITS.md (licence, author, URL per file)
-assets/built/<name>/      engine-ready output (game meshes, baked maps, build_report.json)
-assets/meshes/            mesh documents (.json) and binary meshes (.gmesh)
-assets/rigs/              skeletons (.skeleton)
-assets/anims/             clip sets (.clips) and animators (.anim)
-assets/materials/         material recipes (.recipe)
-asset-registry.jsonl      key, path, created and updated for every asset
-```
+Assets are organised by thing, not by file type. A **family** folder holds what is unique to one thing (`assets/weapons/<name>/`, `assets/characters/<name>/`). A **library** holds what things share (`assets/attachments/<category>/<name>/`, `assets/magazines/`, `assets/clothing/`, `assets/materials/`). Each item has a **manifest** that gives its role, one-line description, files and mounts. Companion files (maps, material legend, rig) fold under their main file.
 
+- Call `genos-assets catalogue` (MCP `editor.assets_catalogue`) before you create anything, then `search` for it. Reuse instead of duplicating.
+- Before you make, place or move an asset, read `LAYOUT.md` in this folder: where each kind goes, `genos-assets new`, the manifest, mount standards and `fits`, and how to make something shared.
 - An asset reference is a path with a key fallback. After you add, move or rename an asset, run `genos-assets sync`, then `genos-assets check`. It must report 0 findings.
-- `genos-assets refs <path>` lists what an asset uses and what uses it. Read it before you change or delete a shared asset (a skeleton, a clip set, a recipe).
+- `genos-assets related <name>` (MCP `editor.assets_related`) lists an asset's files, what it uses, what uses it, and what it fits. Read it before you change or delete a shared asset (a skeleton, a clip set, a recipe, an attachment).
 - Use only licence-safe references and sources, and record each in the asset's `CREDITS.md`.
 
 ## Load the skill for the task

@@ -7,6 +7,8 @@ description: Use when you model a firearm, a weapon attachment, or other machine
 
 The M4A1 (`assets/meshes/m4_rifle.json`, attachments in `assets/meshes/m4/`) and the M17-class pistol (`assets/meshes/pistol.json`) are the worked examples, built by the scripts in `assets/source/m4/build/`. The M4 references and dimension sheet are in `assets/source/m4/`, the pistol's in `assets/source/pistol/`. Read the `DIMENSIONS.md` before you start a weapon.
 
+Place a new weapon in its family folder (`assets/weapons/<name>/`: only what is unique to it) and each attachment or magazine in its library (`assets/attachments/<category>/<name>/`, `assets/magazines/<name>/`), even when one weapon uses it today. Give each a manifest: an attachment provides a mount standard and its footprint, a weapon slot accepts one; check them with `genos-assets fits`. Run `genos-assets catalogue` and `search` first: reuse an optic or magazine that exists. `genos-engine/LAYOUT.md` has the steps. The M4 files still sit in the old type folders; `assets/meshes/m4_rifle.manifest` is the worked example of slots and mounts.
+
 The engine's test rifle (`assets/test/meshes/test_rifle.json`, one attachment per slot in `assets/test/meshes/test_rifle/`) and test pistol (`assets/test/meshes/test_pistol.json`) show the document format: the frame, the `weapon` bone, the sockets, and the slots with `mesh` options. They are test fixtures for the held-weapon tests, not game art. `crates/meshkernel/examples/test_fixtures.rs` builds them.
 
 ## References

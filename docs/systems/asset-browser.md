@@ -18,6 +18,8 @@ An agent or a person needs to see what the project holds without opening folders
 | `sound` | A sound | `.wav`, `.ogg` |
 | `scene` | A scene file | `.scene` |
 | `script` | A Rhai script | `.rhai` |
+| `weapon` | A weapon's mechanism data | `.weapon` |
+| `manifest` | What a family or library item is for, its files and its mounts ([asset organization](asset-organization.md)) | `.manifest` |
 
 The walk covers `assets/` and `debug/scenes/`, plus saved `genos-mesh-document` `.json` files under `genos-debug/` (without adding scratch render PNGs). Hidden folders, `target`, `node_modules` and `sessions` are skipped. A path is from the project root, with `/` between parts.
 
@@ -48,7 +50,7 @@ While the search is being typed the letters are the search's and not the mesh vi
 
 The Assets leaf of `genos-editor` (`crates/editor-dock/src/window/assets_pane.rs`, the tree in `assets_tree.rs`) shows the same `Library` as a folder tree.
 
-- Filter bar: All, Mesh, Tex, Scn and Ref (scan again). The kind filter and the search work together.
+- Filter bar: All, Mesh, Tex, Scn, Role (steps through the roles), +F (show companion files) and Ref (scan again). Rows are logical assets: a companion file (a map, a material legend, a `.weapon` rig, a manifest) folds under its main file until +F shows it ([asset organization](asset-organization.md)). The search also takes the catalogue's hits (description, tags, synonyms), and the foot shows the row's role and description. The kind filter and the search work together.
 - Search box: click it and type. The match is fuzzy: the letters of the search in order in the path (spaces are ignored). A word start, a run of letters, and a hit in the file name score more; a gap and a long path score less. Every folder with a hit opens, and siblings are ranked by score. Backspace removes a letter. Escape clears the search, and a second Escape gives the keys back to the editor. The box shows the matches and the total.
 - Tree: a folder row has an arrow, its name and the count of its assets that pass the filter and the search. A folder that holds only one folder shows as one row (`assets/textures`). A click opens or closes a folder. The open folders stay for the session; the top folders start open. During a search, a folder closed by hand stays closed until the search changes.
 - Keys while the panel has focus (a click in it): Up and Down walk the rows and select an asset; Right opens a folder, then steps into it; Left closes it, then steps out; Enter opens or closes a folder and opens an asset as a double click does. Letters type into the search. The editor's letter keys (F, P, W, E, R, Delete) and the arrow walk do not act until a click outside the panel. Undo, Redo and Duplicate still act.

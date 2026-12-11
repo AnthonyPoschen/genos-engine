@@ -314,11 +314,35 @@ _Avoid_: GUID, UUID, asset id
 
 **Asset registry**:
 `asset-registry.jsonl` at the project root: one line per asset with its key, path, content hash, size, and created and updated times. A line whose file is gone and unmatched is lost.
-_Avoid_: Asset database, manifest, meta file
+_Avoid_: Asset database, meta file
 
 **Asset reference**:
 A path plus an asset key, with the field that holds it. The path is primary. The key is the fallback when the path finds no file.
 _Avoid_: Link, dependency
+
+**Logical asset**:
+One thing a person or an agent looks for (a weapon, an optic, a material), with its companion files folded under its main file. The catalogue, the search and the Assets panel list logical assets, not files.
+_Avoid_: Asset group, bundle
+
+**Companion file**:
+A file that belongs to a main file and is not looked for on its own: a baked map (`<main>_albedo.png`), a material legend (`<main>_materials.json`), a `.weapon` rig, a manifest.
+_Avoid_: Sidecar, child asset
+
+**Family**:
+A folder that holds what is unique to one thing: `assets/weapons/<name>/`, `assets/characters/<name>/`.
+_Avoid_: Package, bundle
+
+**Library**:
+A folder of things that several families share or a player swaps: `assets/attachments/<category>/`, `assets/magazines/`, `assets/clothing/`, `assets/materials/`.
+_Avoid_: Shared folder, common
+
+**Manifest**:
+A `.manifest` document at the root of a family or library item: its role, one-line description, tags, files, and the mounts it provides or its slots accept.
+_Avoid_: Meta file, descriptor
+
+**Mount standard**:
+A named physical interface (`picatinny`, `thread_1_2x28`, `stanag_well`, `humanoid_body`) with parameters. A slot accepts one; an item provides one. Fit is a match of standards plus per-weapon overrides, not a list of parts.
+_Avoid_: Compatibility list, adapter
 
 **Skeleton**:
 A `.skeleton` document: bones and a bind pose that meshes share. A mesh names one.

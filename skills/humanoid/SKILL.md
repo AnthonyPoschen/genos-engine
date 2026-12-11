@@ -17,6 +17,8 @@ A humanoid is common enough to have its own rules. The generic mesh skills (`mes
 | Making or editing clips: cycles, strafes, upper-body actions, aim poses, hand poses, turn in place | [ANIMATION.md](ANIMATION.md) |
 | Making an option hide part of the body (boots, gloves, a helmet) or reshape it (`ear_tuck`, `cuff_tight`), fitting gear to each top (`fit_to_layer`), surface sockets on gear | [SLOTS.md](SLOTS.md) |
 
+Put the character in its family folder (`assets/characters/<name>/`) and shared clothing and kit in their libraries (`assets/clothing/<name>/`, `assets/kit/<name>/`), each with a manifest; clothing provides `humanoid_body` with its `body`. Run `genos-assets catalogue` first and reuse what exists; `genos-engine/LAYOUT.md` has the steps.
+
 Each step ends with the stage gates in [mesh-critique/GATES.md](../mesh-critique/GATES.md). A numeric gate alone is not enough: on the first soldier rebuild every number passed while the face band, the high elbow, the flat ears and the hovering kit were plain in the renders.
 
 Read the earlier steps' files once before a later step: a rig on a body that fails the bare-body gate, or a clip on a rig that breaks the standard names, costs more to fix than to avoid.
