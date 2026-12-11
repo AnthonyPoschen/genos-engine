@@ -232,6 +232,9 @@ pub struct Mechanism {
     pub face: Option<Face>,
     /// The sights, primary first.
     pub sights: Vec<Sight>,
+    /// The optics the sights look through, each with the mesh documents
+    /// that carry it (`crate::optic`).
+    pub optics: Vec<crate::optic::Optic>,
     /// A point inside a solid part where a viewer parks unused casings and
     /// the flash marker (a skinned vertex cannot be hidden).
     pub park: [f64; 3],
@@ -466,7 +469,7 @@ impl Mechanism {
             sockets,
             actions: names(doc, "actions"),
             face,
-            sights: sights(doc).map_err(|e| format!("sights: {e}"))?,
+            sights: sights(doc).map_err(|e| format!("sights: {e}"))?, optics: crate::optic::optics(doc).map_err(|e| format!("optics: {e}"))?,
             park: if doc.get("park").is_some() { vec3(doc, "park")? } else { [0.0; 3] },
             hands: crate::hands::Hands::from_json(doc.get("hands")).map_err(|e| format!("hands: {e}"))?,
         })
@@ -476,6 +479,13 @@ impl Mechanism {
     #[must_use]
     pub fn rig(&self, role: Role) -> Option<&RoleRig> {
         self.roles.iter().find(|r| r.role == role)
+    }
+
+    /// The optic carried by the mesh document at `path` (an optic, or a
+    /// mount or riser that holds one).
+    #[must_use]
+    pub fn optic_for(&self, path: &str) -> Option<&crate::optic::Optic> {
+        self.optics.iter().find(|o| o.docs.iter().any(|d| d == path))
     }
 
     /// The socket name that serves `purpose`.
