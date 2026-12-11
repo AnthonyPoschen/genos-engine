@@ -1147,8 +1147,8 @@ impl Gpu {
                 ),
                 "lighting pipeline layout",
             )?;
-            // 3 sets × 21 storage bindings (1-4 and 15: the cone-traced cascades).
-            let size = Size { kind: 7, count: 63 };
+            // 3 sets × one storage buffer per binding of the layout.
+            let size = Size { kind: 7, count: 3 * set_info.count };
             let pool = PoolInfo {
                 s_type: 33,
                 next: std::ptr::null(),
