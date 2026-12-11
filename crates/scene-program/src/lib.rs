@@ -1219,6 +1219,8 @@ fn run() -> Result<i32, String> {
             }
         }
         let fps_now = app.scene().fps_counter.effective();
+        #[cfg(feature = "mesh")]
+        mesh_snapshot::set_animation_settings(app.scene().animation);
         fps_overlay.note(
             fps_now.enabled,
             fps_now.rate_hz,

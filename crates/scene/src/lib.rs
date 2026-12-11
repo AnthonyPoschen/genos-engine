@@ -5,6 +5,7 @@
 
 mod animation;
 pub mod ik;
+pub mod limits;
 pub mod attach;
 pub mod animator;
 pub mod fade;

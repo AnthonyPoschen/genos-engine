@@ -418,7 +418,7 @@ fn animation_specs() -> Vec<CommandSpec> {
     vec![
         spec(
             "get_animation_settings",
-            "The animation settings text: max_skinned, update_rate_far_hz, far_distance_m, dqs, ik. Low is 32, 15 Hz, 25 m, dqs off, ik off. The value lives on the character component. genos-animation --settings prints the Low row. Clip bytes are anim.clip_mb and are not in the 64 MB skin budget.",
+            "The animation settings text: max_skinned, update_rate_far_hz, far_distance_m, dqs, ik, limits. limits on pulls each joint inside its skeleton range of motion after the layers, the look and the IK; off keeps the asked pose (editor_anim_state still lists the joints past their limits). Low is 32, 15 Hz, 25 m, dqs off, ik off. The value lives on the character component. genos-animation --settings prints the Low row. Clip bytes are anim.clip_mb and are not in the 64 MB skin budget.",
         ),
         spec(
             "anim.pose",
@@ -426,7 +426,7 @@ fn animation_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "set_animation_settings",
-            "Partial animation update. Keys are max_skinned, update_rate_far_hz, far_distance_m, dqs, and ik, with or without the animation. prefix. genos-animation --set key=value checks one knob and prints the text. The character keeps the value. Locomotion params are local. This command does not send a pose.",
+            "Partial animation update. Keys are max_skinned, update_rate_far_hz, far_distance_m, dqs, ik, and limits (on or off: the joint-limit clamp), with or without the animation. prefix. genos-animation --set key=value checks one knob and prints the text. The character keeps the value. Locomotion params are local. This command does not send a pose.",
         ),
     ]
 }

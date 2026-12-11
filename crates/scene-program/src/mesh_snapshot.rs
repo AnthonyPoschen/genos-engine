@@ -44,6 +44,19 @@ static SHARED: std::sync::Mutex<BTreeMap<String, Shared>> = std::sync::Mutex::ne
 static ANIM_PARAMS: std::sync::Mutex<BTreeMap<String, BTreeMap<String, f32>>> = std::sync::Mutex::new(BTreeMap::new());
 /// The viewer's test ground per document (animation plan stage 6): kind and its sizes.
 static ANIM_GROUND: std::sync::Mutex<BTreeMap<String, (String, f32, f32)>> = std::sync::Mutex::new(BTreeMap::new());
+/// The program's animation settings (`Scene.animation`), copied in each frame; the animators read the joint-limit clamp from it.
+static ANIM_SETTINGS: std::sync::Mutex<Option<genos_scene::AnimationSettings>> = std::sync::Mutex::new(None);
+
+/// Copy the program's animation settings for the viewer's animators.
+pub fn set_animation_settings(settings: genos_scene::AnimationSettings) {
+    *lock(&ANIM_SETTINGS) = Some(settings);
+}
+
+/// The animation settings the viewer's animators use: the program's, or the High row.
+fn animation_settings() -> genos_scene::AnimationSettings {
+    lock(&ANIM_SETTINGS).unwrap_or_else(|| genos_scene::AnimationSettings::preset(genos_scene::AnimQuality::High))
+}
+
 /// The yaw (degrees, + left) the viewer turned each document's body by after its turns in place.
 static BODY_YAW: std::sync::Mutex<BTreeMap<String, f32>> = std::sync::Mutex::new(BTreeMap::new());
 
@@ -664,16 +677,21 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             let text = std::fs::read_to_string(root.join(&anim.path)).map_err(|e| format!("{}: {e}", anim.path))?;
             let names: Vec<String> = shared.all.iter().map(|c| c.name.clone()).collect();
             let def = AnimatorDef::parse(&text, &names).map_err(|e| format!("{}: {e}", anim.path))?;
-            let groups = match &mesh.links.skeleton {
+            let skeleton = match &mesh.links.skeleton {
                 Some(sk) => {
                     let text = std::fs::read_to_string(root.join(&sk.path)).map_err(|e| format!("{}: {e}", sk.path))?;
-                    genos_assets::anim::Skeleton::from_json(&genos_mcp::json::parse(&text)?)?.groups
+                    Some(genos_assets::anim::Skeleton::from_json(&genos_mcp::json::parse(&text)?)?)
                 }
-                None => BTreeMap::new(),
+                None => None,
             };
+            let groups = skeleton.as_ref().map(|s| s.groups.clone()).unwrap_or_default();
             let joints: Vec<String> = shared.rig.skeleton.joints().iter().map(|j| j.name.clone()).collect();
-            let mut animator = Animator::bind(def, &joints, &groups, genos_scene::AnimationSettings::preset(genos_scene::AnimQuality::High))?;
+            let mut animator = Animator::bind(def, &joints, &groups, animation_settings())?;
             animator.set_skeleton(shared.rig.skeleton.clone());
+            // The skeleton's ranges of motion and share rules: the clamp, the look's chain and the probe.
+            if let Some(skeleton) = &skeleton {
+                animator.set_limits(crate::rig_bridge::limits_of(skeleton, &joints));
+            }
             // The sockets with what the character wears: the outermost worn layer that gives one wins.
             // A surface socket is skinned by its anchor's bones, at its worn rest place.
             for socket in &genos_meshkernel::layers::resolved_sockets(mesh, &shared.worn) {
@@ -735,6 +753,7 @@ fn animator_pose(shared: &mut Shared, mesh: &genos_meshkernel::Mesh, time: f32) 
             }
             let ground = lock(&ANIM_GROUND).get(&shared.name).and_then(|(k, a, b)| test_ground(k, *a, *b));
             animator.set_ground(ground);
+            animator.set_clamp(animation_settings().limits);
             // The viewer's frame time: how far its clock moved since the last pose.
             let moved = if restart { 0 } else { target.saturating_sub(*last) };
             animator.set_frame_dt(genos_math::f32_from_f64(f64::from(moved) / f64::from(genos_scene::SIM_HZ)));
@@ -838,6 +857,12 @@ pub fn anim_params(name: &str, set: &BTreeMap<String, f32>) -> Result<genos_mcp:
     let params = animator.def.params.iter().map(|p| (p.clone(), float(f64::from(set.get(p).copied().unwrap_or_else(|| animator.params[animator.def.params.iter().position(|q| q == p).unwrap_or(0)]))))).collect();
     let layers = animator.layer_weights().into_iter().map(|(n, w, t)| object([("name", string(n)), ("weight", float(f64::from(w))), ("target", float(f64::from(t)))])).collect();
     let states = animator.states().into_iter().map(|(l, s)| object([("layer", string(l)), ("state", string(s))])).collect();
+    let joints: Vec<String> = cache.get(name).map(|c| c.rig.skeleton.joints().iter().map(|j| j.name.clone()).collect()).unwrap_or_default();
+    let past = animator
+        .past_limits(&joints)
+        .into_iter()
+        .map(|p| object([("bone", string(p.bone)), ("asked_deg", float(f64::from(p.asked))), ("kept_deg", float(f64::from(p.kept)))]))
+        .collect();
     let ik = animator.ik_misses().into_iter().map(|(n, m)| object([("name", string(n)), ("miss_m", if m.is_finite() { float(f64::from(m)) } else { Value::Null })])).collect();
     Ok(object([
         ("document", string(name)),
@@ -847,6 +872,8 @@ pub fn anim_params(name: &str, set: &BTreeMap<String, f32>) -> Result<genos_mcp:
         ("layers", array(layers)),
         ("states", array(states)),
         ("ik", array(ik)),
+        ("past_limits", array(past)),
+        ("limits_clamp", Value::Bool(animation_settings().limits)),
         ("feet", {
             let (drop, misses) = animator.feet_state();
             object([("pelvis_offset_m", float(f64::from(drop))), ("miss_m", array(misses.into_iter().map(|m| if m.is_finite() { float(f64::from(m)) } else { Value::Null }).collect())), ("plant", array(animator.plants().iter().map(|p| float(f64::from(*p))).collect()))])
