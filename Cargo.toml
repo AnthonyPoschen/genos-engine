@@ -41,6 +41,7 @@ members = [
     "crates/fog-check",
     "crates/weapons",
     "debug/scopes",
+    "crates/net",
     "debug/weapons",
     "examples/camera",
     "examples/stress",
@@ -59,6 +60,7 @@ members = [
     "debug/editor",
     "debug/mesh-kernel",
     "debug/character",
+    "debug/networking",
 ]
 
 [workspace.lints.rust]

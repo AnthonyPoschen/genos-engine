@@ -244,6 +244,9 @@ pub struct Scene {
     /// Scheduler knobs. The client default is [`genos_jobs::JobSettings::low`].
     /// A headless server sets [`genos_jobs::JobSettings::server`].
     pub jobs: genos_jobs::JobSettings,
+    /// Networking knobs (`docs/systems/networking.md`). `get_net_settings`,
+    /// `set_net_settings`, and the debug menu's Net rows read and write it.
+    pub net: genos_net::NetSettings,
     /// World pose of each draw-list row. Filled when the store clock or the
     /// floor position changes, then read by index.
     pub(crate) poses: PoseCache,

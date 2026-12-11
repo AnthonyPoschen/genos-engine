@@ -8,6 +8,8 @@
 use genos_mcp::command::CommandSpec;
 use genos_mcp::json;
 
+#[path = "commands_net.rs"]
+mod net;
 #[path = "commands_scope.rs"]
 mod scope;
 
@@ -92,6 +94,7 @@ pub fn public_names() -> Vec<(String, String)> {
 pub fn specs() -> Vec<CommandSpec> {
     let mut specs = plain_specs();
     specs.extend(scope::specs());
+    specs.extend(net::specs());
     specs.extend(genos_mcp::inspect::command_specs());
     specs.extend(asset_specs());
     specs.extend(mesh_document_specs());
@@ -436,6 +439,7 @@ fn animation_specs() -> Vec<CommandSpec> {
         ),
     ]
 }
+
 
 fn material_specs() -> Vec<CommandSpec> {
     vec![

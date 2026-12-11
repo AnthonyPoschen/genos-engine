@@ -8,7 +8,7 @@ A game can place a point, aim a direction, and turn that direction. The camera a
 
 ## Intent
 
-Components are `f32`. Y is up. The ground is the XZ plane. Matrices are column-major. `A * B` applies `B` first.
+Components are `f32`. World positions are the exception: they become `f64` (`WorldPos`) under [ADR 0048](../adr/0048-64-bit-world-positions-camera-relative-rendering.md), accepted by Anthony 2026-12-11 and not built yet. Y is up. The ground is the XZ plane. Matrices are column-major. `A * B` applies `B` first.
 
 Quaternion slerp takes the short arc when the dot product is negative. A zero vector normalizes to zero. The values are `Copy`. The operations do not allocate.
 
@@ -36,7 +36,7 @@ The display pass calls `genos_math::tonemap` for EV100, exposure, the Karis weig
 
 ## Limits
 
-Positions, directions, and rotations stay `f32`. This crate does not build the Vulkan projection. The camera owns that matrix. Lighting probes and mesh vertices stay raw floats.
+Directions and rotations stay `f32`. "Positions stay `f32`" is superseded by [ADR 0048](../adr/0048-64-bit-world-positions-camera-relative-rendering.md) (accepted by Anthony 2026-12-11): world positions become `f64`, and the GPU receives camera-relative `f32`. Until world plan phase W1 lands, the code still stores `f32` positions. This crate does not build the Vulkan projection. The camera owns that matrix. Lighting probes and mesh vertices stay raw floats.
 
 The medium closed forms are `f64` so the grade matches the analytic expression. The renderer calls the `f32` wrappers. A horizontal height-fog ray is `|cos θ| < 1e-4` (`HEIGHT_FOG_HORIZONTAL_COS`).
 
@@ -57,3 +57,4 @@ The closed forms are pure. Vectors are pure. The bloom chain is pure. Nothing he
 - [ADR 0007](../adr/0007-native-calls-go-to-the-system-and-vulkan.md) keeps engine math in this repository.
 - [ADR 0027](../adr/0027-hdr-presets-and-headless-curves.md) puts the scalar HDR curves here.
 - [ADR 0028](../adr/0028-bloom.md) (proposed) puts the energy-conserving bloom reference here and leaves the renderer on ADR 0015.
+- [ADR 0048](../adr/0048-64-bit-world-positions-camera-relative-rendering.md) (accepted by Anthony 2026-12-11, not built) makes world positions `f64`.

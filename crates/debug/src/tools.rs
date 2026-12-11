@@ -73,15 +73,16 @@ use genos_scene::{Camera, Light, LightingPreset, LightingSettings, Scene, Vec3, 
 use crate::image::{Flicker, Image, Region};
 use crate::knobs::{CheckpointPose, Host, Knob, LoadPace};
 use crate::reference::{self, RefSetup, Reference};
+use crate::settings_update::{apply_event_loop_update, apply_net_update, event_loop_value, net_value};
 use crate::value::{list, num, obj, text, vec3, Args};
 
 mod present;
 mod settings;
 use present::{capture_at, diff_value, frames_reply, read_this_draw, settle_on_present, shots_on_present};
 use settings::{
-    apply_animation_update, apply_debug_update, apply_event_loop_update, apply_fog_update, apply_fps_update,
+    apply_animation_update, apply_debug_update, apply_fog_update, apply_fps_update,
     apply_hdr_update, apply_lighting_update, apply_material_update, apply_menu_update, apply_particle_update,
-    apply_reflection_update, event_loop_value, fog_settings_value, fog_stats_value, fps_counter_value, hdr_value,
+    apply_reflection_update, fog_settings_value, fog_stats_value, fps_counter_value, hdr_value,
     lighting_report, menu_value, particle_settings_value, particle_stats_value, reflection_stats_value,
     reflection_value,
 };
@@ -1921,10 +1922,15 @@ impl Tools {
                 apply_fps_update(&mut ctx.host.scene().fps_counter, args.0)?;
                 reply(fps_counter_value(&ctx.host.scene().fps_counter.effective()))
             }
-            "get_event_loop" => reply(event_loop_value(&ctx.host.scene().event_loop)),
+            "get_net_settings" => reply(net_value(&ctx.host.scene().net)),
+            "set_net_settings" => {
+                apply_net_update(&mut ctx.host.scene().net, args.0)?;
+                reply(net_value(&ctx.host.scene().net))
+            }
+            "get_event_loop" => reply(event_loop_value(ctx.host.scene().event_loop)),
             "set_event_loop" => {
                 apply_event_loop_update(&mut ctx.host.scene().event_loop, args.0)?;
-                reply(event_loop_value(&ctx.host.scene().event_loop))
+                reply(event_loop_value(ctx.host.scene().event_loop))
             }
             "get_hdr_settings" => {
                 let settings = ctx.host.scene().hdr.effective()?;

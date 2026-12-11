@@ -5,7 +5,7 @@ use genos_load::MaterialSettings;
 use genos_mcp::json::Value;
 use genos_render::Renderer;
 use genos_scene::{
-    DebugSettings, EventLoopSettings, FogSettings, FpsCounterSettings, HdrSettings, LightingSettings,
+    DebugSettings, FogSettings, FpsCounterSettings, HdrSettings, LightingSettings,
     MenuSettings, OutputMode, ParticleSettings, ReflectionSettings, Scene,
 };
 
@@ -60,50 +60,8 @@ pub(super) fn lighting_value_text(value: &Value) -> Result<String, String> {
     Err("a lighting value is a string, number, bool, or list".into())
 }
 
-pub(super) fn event_loop_value(settings: &EventLoopSettings) -> Value {
-    obj(vec![
-        ("text", text(settings.to_text())),
-        ("longest_stall_ms", num(settings.longest_stall_ms)),
-    ])
-}
 
-pub(super) fn apply_event_loop_update(settings: &mut EventLoopSettings, args: &Value) -> Result<(), String> {
-    let Value::Object(pairs) = args else {
-        return Err("event-loop settings are an object".into());
-    };
-    if let Some(body) = args.get("text").and_then(|v| v.as_str()) {
-        for line in body.split(|c| c == '\n' || c == ';') {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let Some((key, value)) = line.split_once('=') else {
-                return Err(format!("event-loop line needs key=value, got {line}"));
-            };
-            settings.set_key(key, value)?;
-        }
-    }
-    for (key, value) in pairs {
-        if key == "text" {
-            continue;
-        }
-        settings.set_key(key, &event_loop_value_text(value)?)?;
-    }
-    Ok(())
-}
 
-pub(super) fn event_loop_value_text(value: &Value) -> Result<String, String> {
-    if let Some(text) = value.as_str() {
-        return Ok(text.to_string());
-    }
-    if let Some(n) = value.as_f64() {
-        if n.fract() == 0.0 && n.abs() < 1.0e15 {
-            return Ok(format!("{n:.0}"));
-        }
-        return Ok(format!("{n:?}"));
-    }
-    Err("an event-loop value is a string or a number".into())
-}
 
 pub(super) fn reflection_stats_value(grade: Option<&genos_render::ReflectionGrade>) -> Value {
     let ran = grade.is_some_and(|grade| grade.ran);

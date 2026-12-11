@@ -415,6 +415,7 @@ mod menu_layout;
 #[cfg(test)]
 mod editor_menu;
 mod panel_actions;
+mod rows;
 mod session;
 #[cfg(feature = "mesh")]
 mod mesh_view;
@@ -424,6 +425,7 @@ pub use mesh_view::{read_catalogue, set_out_dir as set_mesh_out_dir, CommandDoc,
 pub use live_scene::{LiveScene, PanelModel};
 pub use mesh_documents::{JournalEntry, MeshDocuments, OpenMeshDocuments};
 use panel_actions::{apply_actions, PanelCtx};
+use rows::{net_row, net_slider, number_row};
 use menu_layout::{editor_layout, load_menu_layout, menu_folds, section_id, strip_id, tab_id, MenuFold, MenuLine};
 /// Ordered grades and numeric knobs. An on/off switch is not in this list.
 const SLIDER_KNOBS: &[&str] = &[
@@ -3706,6 +3708,7 @@ fn setting_piece(
             dropdown: None,
             checks: Vec::new(),
         })),
+        name if name.starts_with("net_") => net_row(&app.scene_ref().net, name).map(Piece::Row),
         "menu_wheel" => {
             focus_row("Wheel focus", ID_MENU_WHEEL, menu_settings(app).wheel).map(Piece::Row)
         }
@@ -4396,23 +4399,6 @@ fn hdr_of(app: &App) -> genos_scene::HdrSettings {
     }
 }
 
-fn number_row(label: &str, id: u32, value: f64, min: f64, max: f64, step: f64) -> PanelRow {
-    PanelRow {
-        label: label.into(),
-        buttons: Vec::new(),
-        slider: Some(PanelSlider::range(
-            id,
-            value,
-            min,
-            max,
-            step,
-            format!("{value:.3}"),
-        )),
-        dropdown: None,
-        checks: Vec::new(),
-    }
-}
-
 fn exposure_index(mode: genos_scene::ExposureMode) -> f64 {
     match mode {
         genos_scene::ExposureMode::Auto => 0.0,
@@ -4445,6 +4431,8 @@ fn slide(app: &mut App, id: u32, value: f64) -> Result<(), String> {
             .set_key("rate_hz", &format!("{value}"))?;
     } else if let Some(key) = reflection_slider_key(id) {
         app.scene().reflections.set_key(key, &format!("{value}"))?;
+    } else if let Some((key, value)) = net_slider(id, value) {
+        app.scene().net.set_key(key, &value)?;
     } else if id == ID_HDR_EV {
         app.scene().hdr.set_key("ev100", &format!("{value}"))?;
     } else if id == ID_HDR_COMP {

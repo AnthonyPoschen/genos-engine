@@ -26,6 +26,7 @@ Each record uses these headings:
 - [Fracture](fracture.md) owns the offline Voronoi cook and the `.gfract` asset. The step does not cook.
 - [Scopes](scopes.md) owns the optic data, the aim-down-sights eye and the lens pass: a magnified optic zooms the one camera, the weapon keeps its size, the lens is a hole in the weapon and a pass on the frame, a reflex dot is drawn at its parallax-free distance. No picture-in-picture. Debug binary: `debug/scopes`.
 - [Weapons](weapons.md) owns the weapon rigs (a bone per standard role), the `.weapon` mechanism data, the replicable weapon state model, the firing cycle and the cosmetic casings. Debug binary: `debug/weapons`.
+- [Networking](networking.md) owns the tick, `NetId`, `InputFrame`, `NetPos`, the snapshot delta codec, the datagram, the seeded link, owned-body prediction, and interpolation (steps N1 to N7 of the [core-networking plan](core-networking/plan.md)). Debug binary: `debug/networking`.
 - [Scene](scene.md) owns the camera, the scripted layout, the coordinate frame, and the agent endpoint.
 - [Renderer](renderer.md) owns the Vulkan draw, the world, and culling.
 - [UI](ui.md) owns layout, pointer hits, the lighting panel, and the editor dock prototype ([ADR 0045](../adr/0045-editor-shell-stays-on-genos-ui.md)).
@@ -52,11 +53,18 @@ Each record uses these headings:
 - [Audio](audio.md) owns playback, Doppler, stereo image, and direct-path transmission. The plan for one mix and device-output-only writes is [audio-design.md](audio-design.md) ([ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md), accepted).
 - [Scripting](scripting.md) owns Rhai for games and mods.
 - [Debugging](debugging.md) owns the shared debug scaffolding, the per-system binaries under `debug/<system>/`, the probes, the commands, the scripts, the captures, and the ground-truth reference.
+- [World streaming](world-streaming.md) owns the world cells, the shared reference-counted residency, the residency cache, the budgets, and the load priority (design stub, [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md), proposed).
+- [Terrain](terrain.md) owns the streamed heightfield, its LOD, its layer materials, rules and biomes, the heightfield collider input, and the sculpt and erosion commands (design stub).
+- [Foliage and wind](foliage.md) owns tree and grass instancing, the wind field, and the tree bone step (design stub).
+- [World audio occlusion](world-audio-occlusion.md) owns muffling through walls and terrain, air absorption, and the outdoor reverb choice (design stub).
 - [Editor gizmos](editor/gizmos.md) own the virtual objects on a selection: translate, rotate, scale, and a component handle such as a vision range. They are not placed in the game world ([ADR 0046](../adr/0046-editor-gizmos.md), proposed).
 
 ## Plans
 
 These are plans. They are not system records. A step edits the matching record when it changes a goal, an intent, a game use, or a limit.
+
+- [Core networking](core-networking/plan.md): the server and clients, the tick, `NetId`, `InputFrame`, snapshots, interest by world cell, prediction of the owned body, and the headless server. Proposed 11 Dec 2026. Every other plan reads it first.
+- [World plan](world/plan.md): a 16 km × 16 km streamed world in phases W0 to W10: 64-bit positions, world cells, GPU-driven rendering, view distance, terrain, large-scale lighting by distance bands, foliage and wind, physics, navigation and audio at scale, editor world tools, and water, road and weather hooks ([ADR 0048](../adr/0048-64-bit-world-positions-camera-relative-rendering.md), [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md), [ADR 0050](../adr/0050-gpu-driven-rendering.md), proposed).
 
 - [Humanoid animation](animation/plan.md): layers with per-bone masks, an aim offset, 8-direction locomotion with phase sync and warping, finger bones and hand poses, weapon sockets with off-hand IK, and foot IK, built on the pose runtime and the shared humanoid skeleton. Decided 8 Dec 2026; stages 0 to 6.
 - [Job system](job-system.md): a fiber-free work-stealing pool, serial when the server or a replay needs one order. Accepted ([ADR 0031](../adr/0031-job-system.md)). The crate is `genos-jobs`. The camera loop does not call it yet.
