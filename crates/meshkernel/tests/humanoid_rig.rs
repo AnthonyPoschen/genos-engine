@@ -136,7 +136,11 @@ fn rings(mesh: &Mesh, part: &str, count: usize) -> Vec<Vec<u64>> {
 #[test]
 fn the_humanoid_skeleton_has_the_standard_bones_and_is_an_exact_mirror() {
     let (bones, doc) = skeleton();
-    assert_eq!(bones.len(), 57, "24 body bones, 30 finger bones, 2 toe bones and weapon");
+    assert_eq!(bones.len(), 59, "26 body bones (the neck and the spine split in two), 30 finger bones, 2 toe bones and weapon");
+    let names_of: BTreeSet<&str> = bones.iter().map(|b| b.name.as_str()).collect();
+    for split in ["spine_1", "spine_2", "neck_1", "neck_2"] {
+        assert!(names_of.contains(split), "{split}");
+    }
     let names: BTreeSet<&str> = bones.iter().map(|b| b.name.as_str()).collect();
     for stem in ["clavicle", "upper_arm", "upper_arm_twist", "forearm", "forearm_twist", "hand", "thigh", "shin", "foot", "toes"] {
         for side in ["l", "r"] {

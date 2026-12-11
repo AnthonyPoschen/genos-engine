@@ -12,10 +12,12 @@ The production skeleton, clip sets and characters are being rebuilt from a clean
 |---|---|---|
 | `root` | none | On the floor, under the pelvis. It carries the whole body. |
 | `pelvis` | `root` | On the centre line, above the hip joints and below the top of the sacrum (the soldier: 5 cm above the hip joints, 2 cm behind them). |
-| `spine` | `pelvis` | At L3, the small of the back. |
-| `chest` | `spine` | At T7, behind the sternum. |
-| `neck` | `chest` | At C7, the base of the neck. |
-| `head` | `neck` | At C1, under the skull, behind the ear line. |
+| `spine_1` | `pelvis` | At L3, the small of the back (the lumbar spine). |
+| `spine_2` | `spine_1` | At the T12/L1 disc (the lower thoracic spine): on the line from L3 to T7, 2.5 lumbar levels of 4.0 cm above L3 and 5.5 thoracic levels of 2.6 cm below T7 (the soldier: 1.166 m). |
+| `chest` | `spine_2` | At T7, behind the sternum. |
+| `neck_1` | `chest` | At C7, the base of the neck (C7 to C4). |
+| `neck_2` | `neck_1` | At the C3/C4 disc (C3 to C1): 4 of the 6.5 cervical levels from C7 to C1 (the soldier: 1.587 m). |
+| `head` | `neck_2` | At C1, under the skull, behind the ear line. |
 | `clavicle_l` / `_r` | `chest` | At the sternoclavicular joint, beside the top of the sternum. |
 | `upper_arm_l` / `_r` | `clavicle_*` | At the centre of the shoulder ball (glenohumeral joint), not at the top of the deltoid. |
 | `upper_arm_twist_l` / `_r` | `upper_arm_*` | Halfway along the upper arm. |
@@ -32,7 +34,7 @@ The production skeleton, clip sets and characters are being rebuilt from a clean
 | `foot_l` / `_r` | `shin_*` | At the centre of the ankle, between the two malleoli. |
 | `toes_l` / `_r` | `foot_*` | At the ball of the foot. |
 
-That is 24 body bones (with `root`), 30 finger bones (5 digits, 3 bones each, per hand) and 2 toe bones, plus the `weapon` bone: 57 in all. (Before 2026-12-08 this line said 25 body bones; the table has 24.) `assets/rigs/humanoid.skeleton` (the soldier v2 rig), the test skeleton and the test mannequin have all of them.
+That is 26 body bones (with `root`), 30 finger bones (5 digits, 3 bones each, per hand) and 2 toe bones, plus the `weapon` bone: 59 in all. (Before 2026-12-11 the spine and the neck were one bone each, 57 in all: one neck bone warped the neck skin 3.9 times in a real head turn, and the aim's torso twist had nowhere to go but the waist.) The test skeleton keeps one `spine` and one `neck`. `assets/rigs/humanoid.skeleton` (the soldier v2 rig), the test skeleton and the test mannequin have all of them.
 - **Place finger joints at the template's knuckle rings, not by length.** On a body built from the quad hand template (one subdivision), count rings out from each finger part's root ring by edge steps: PIP at ring 12 and DIP at ring 18 (the template's dorsal crease rings), the end bone's tail at ring 24. Put the MCP at ring 1, under the knuckle bump on the palm's last row (the metacarpal head); the template's MCP crease ring (4) is 1.5 cm out on the proximal phalanx. Thumb: MCP at ring 6, IP at ring 14, and the CMC 4.6 cm back from the MCP along the line from the thumb part's root ring (inside the thenar mass). The old rule (joints at 0, 45 and 75 % of the finger part's principal axis) fails on curled fingers: the axis of a curled finger is not the finger. `tools/character/soldier_s3a/fit_skeleton.py` does this.
 - **Bones have no roll.** A genos bone is a head, a tail and a parent: its rest frame is the world's axes, and a clip key is world-axis Euler degrees (X, then Y, then Z) about the bone's head, composed down the hierarchy. There is no roll to set or keep consistent. What makes mirrored clips work is an exact mirror: each `_r` bone's head and tail are its `_l` twin's with x negated; then swapping `_l` and `_r` and negating the Y and Z angles ([ANIMATION.md](ANIMATION.md)) gives the mirrored pose. Fit one side and mirror it; do not fit both sides.
 - **Look at the joints.** `render_view {bones: true}` (or a list of bone names) draws the bones over the render through the skin, posed by `clip` and `time` when given: `_l` blue, `_r` red, the rest yellow; a stretch behind the skin is half strength. Render front, side, the hands with `part: hand_l` (so the other hand does not hide the palm), the shoulder, the head, the hips and the feet.
@@ -55,12 +57,22 @@ The shared skeleton holds these groups (plan stage 1). A layer names a group as 
 
 | Group | Weights |
 |---|---|
-| `upper_body` | `spine` 0.3, `chest` 0.7, `neck`, `head`, both clavicles, arms, twists, hands and fingers 1.0 |
-| `lower_body` | `root`, `pelvis`, legs, feet, toes 1.0; `spine` 0.7, `chest` 0.3 |
+| `upper_body` | `spine_1` and `spine_2` 0.3, `chest` 0.7, `neck_1`, `neck_2`, `head`, both clavicles, arms, twists, hands and fingers 1.0 |
+| `lower_body` | `root`, `pelvis`, legs, feet, toes 1.0; `spine_1` and `spine_2` 0.7, `chest` 0.3 |
 | `hand_l`, `hand_r` | that hand's 15 finger bones 1.0 (not `hand_*` itself) |
-| `head` | `neck` 0.5, `head` 1.0 |
+| `head` | `neck_1` and `neck_2` 0.5, `head` 1.0 |
 
-The weights fade up the spine so an upper-body layer does not crease the waist.
+The weights fade up the spine so an upper-body layer does not crease the waist. Each split bone keeps the one bone's weight, so a layer blends `spine_1` and `spine_2` as the clip generators blend the one `spine` they key.
+
+## Joint limits and share rules
+
+Every bone of `assets/rigs/humanoid.skeleton` has a `limit`, and the skeleton has `shares`. The engine reads them (`genos_math::joint_limit`, the animator's clamp, `genos-assets check`), and so do the clip generators (`tools/character/joint_limits.py`) and the engine gates (`body_rom_gates.rs`). Do not keep a copy of a range in a script or a gate.
+
+- **The angles.** A bone has no roll, so a joint's turn is split about the bone's rest direction (head to tail) into a twist and a swing. The swing is read on the flex axis (the world X axis made square to the bone) and the side axis (flex x bone). For the spine, the neck and the head: + flex is forward, + side takes the top to the character's right, + twist turns the face to the left (the signs of a clip key's X, Z and Y). A limb joint's `roll` turns the flex axis onto its anatomical flexion: + flex is then flexion (the leg forward at the hip, the heel back at the knee, the toes down at the ankle, the fingers to the palm). The right side is the mirror of the left.
+- **Box or cone.** A `box` limits flex, side and twist each on its own range (the spine, the neck, the head, the clavicle). A `cone` limits the swing inside the ellipse whose four half-axes are the range ends, and the twist on its own (the shoulder, the hip). The forearm, hand, finger, shin, foot and toe bones are cones as wide as the joint's largest clinical range, with the arm bones' twist open: the clip generators' IK turns each bone the least way and the roll rides on the bone, so a hinge box clamps poses that look right (a forearm key carries up to 180 degrees of twist).
+- **The values** come from clinical norms (docs/systems/animation.md, "Joint limits", has the table and the sources). `tools/character/soldier_skel2/skeleton.py` writes them; edit the table there and run it with `--write`, or edit one bone with the viewer's limit editor or MCP.
+- **Share rules.** `head_turn` (`neck_1`, `neck_2`, `head`) and `torso_turn` (`spine_1`, `spine_2`, `chest`) give each bone's part of a turn asked of the chain, per axis. The look (`"look": {"chain": "head_turn"}`) spreads the head's turn by it, each bone inside its limit; the clip generators split the one `spine` and `neck` they key by the rule's parts.
+- **Check.** `genos-assets check` reports a clip key past its bone's limit (`clip_past_limit`; a clip's `model_space` bones, an anchored layer's anchor, are skipped). The animator clamps to the limits after the layers, the look and the IK (`set_animation_settings {limits: off}` turns the clamp off) and lists the joints past them (`editor_anim_state` `past_limits`, asked and kept degrees). The aim and carry gates fail on any joint the clips ask past its limit.
 
 ## Weights
 
@@ -72,6 +84,7 @@ The weights fade up the spine so an upper-body layer does not crease the waist.
 - **Fingers.** Bone heat gives a finger up to 37 % of a neighbour finger's bones (the soldier body). Limiting `auto_weights` to the hand vertices does not stop it: heat still sees every bone. Keep each finger part's vertices on that finger's three bones and `hand_*` only, and renormalize; the palm keeps what heat gave it.
 - **A mirrored body gets mirrored weights.** Bone heat used to fan each quad from its first corner; `symmetrize` starts every mirrored face at another corner, so the two sides were cut along different diagonals and the soldier's left elbow kept 95.2 % of its volume against the right's 97.3 %. Since 2026-12-09 bone heat cuts a quad along its shorter diagonal and drops bones tied at the 4-influence cut (a centre-line vertex between `arm_l` and `arm_r`): both sides now match within 1e-6 and keep 96.4 %. If the two sides of a rig ever measure differently, check the weights against their mirror before anything else.
 - **Keep each limb on its side, and the arm off the waist.** Heat gave the inner thigh up to 20 % of the other thigh, and the upper arm and the clavicle weight on the torso down to the waist: a shoulder raise pulled the flanks up into wings. Drop the other side's bones from every arm, hand and leg vertex; on the torso, fade the arm chain out over 10 cm from the arm's root ring and the clavicle out over 10 cm below the armpit, giving the freed weight to the spine bones. `tools/character/soldier_s3a/weight_rules.py` applies these rules, the toe rule, rigid eyes and ears, and the skull rule after `auto_weights`; `weights_report.py` checks them, and that each vertex has the weights of its x-mirror within 1e-6.
+- **Split a bone by its place along it.** When one bone becomes two (the neck into `neck_1` and `neck_2`, the spine into `spine_1` and `spine_2`), give each vertex's old weight to the upper bone by a smoothstep of its place along the old bone across the new joint (1.5 cm each side at the neck, 4 cm at the spine) and the rest to the lower bone. That keeps every other weight, shape and socket, and it is mirror exact. Move each bone corrective to the bone that takes most of its axis in the share rule, its trigger and falloff scaled by that bone's part (`tools/character/soldier_skel2/reweight.py`).
 - **The skull does not bend.** Put the ears on `head` alone, like the eyes, and fade `neck` out of the head part over 3 cm above C1 (up to the ear canal). Heat gave the ears 30 % `neck`. Find the ear canal at the deepest floor of the concha (the ear vertices nearest the skull), not at the mean of the ear: the helix pulls the mean 1 cm back. When the head template changes after the bind (the ear-root fold fix, #567), swap it in the bound document too and put back what the swap loses: `tools/character/soldier_rig5/head_refit.py` bridges only the new neck ring (a dressed document has every garment edge open), gives each new vertex the nearest old head vertex's weights with this rule, and records `ear_tuck` again. Sockets on the `head` bone stay.
 - **Pose the extremes and measure.** `tools/character/soldier_s3a/pose_check.py` keys shoulder raise (arm horizontal), elbow 120, forearm twist 90 (hand 90, forearm twist bone 45), deep squat and fist on the left, mirrors them, and measures the closed volume of a band of skin rings round each joint and each ring's area, posed over rest (the old P3 gate: under 5 % loss). The soldier with the knee axis just behind the kneecap lost 12 to 14 % of the knee in a deep squat; at half the knee's depth it lost 1 to 3 %.
 - **Toes.** Move part of each vertex's `foot_*` weight to `toes_*` by how far forward of the ball of the foot it is: none 2.5 cm behind the toe bone's head, all of it 2.5 cm in front, a smoothstep between. Do the same to the body and the boots, so the boot bends with the foot inside it. A boot sole that does not reach the ball of the foot stays on `foot_*`.
