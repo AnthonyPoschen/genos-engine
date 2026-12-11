@@ -21,6 +21,8 @@ layout(location = 8) flat out uint v_mat;
 // The depth pass (gpu.rs make_depth_pipeline) and the shading pass draw the same
 // shapes; both must land on the same depth.
 invariant gl_Position;
+// Below this determinant the model matrix has no inverse: normals keep mat3(model).
+const float SINGULAR_DET = 1.0e-12;
 layout(push_constant) uniform Push {
     mat4 view_proj;
 } pc;
@@ -36,7 +38,7 @@ void main() {
     // The inverse transpose: a weapon squeezed for a zoomed optic (scope.rs
     // viewmodel_pose) keeps its true normals.
     mat3 linear = mat3(item.model);
-    mat3 normal_matrix = abs(determinant(linear)) > 1.0e-12 ? transpose(inverse(linear)) : linear;
+    mat3 normal_matrix = abs(determinant(linear)) > SINGULAR_DET ? transpose(inverse(linear)) : linear;
     vec3 spun = normal_matrix * local_normal;
     float len = length(spun);
     gl_Position = pc.view_proj * world;

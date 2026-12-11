@@ -49,7 +49,7 @@ Sources, read on 11 Dec 2026. CONFIRMED is what a source says. INFERENCE is ours
 | `genos-scopes --gates` | the reticle within 0.001 MOA of the bore at the zero for all 7 optic options; reflex parallax 0.0000 MOA at 50 m (0.64 to 1.26 MOA at 200 m with the eye at the window's edge); calibrations CAUGHT |
 | Entering ADS | the first zoomed frame against the settled one: mean 0.011 codes, worst 2 |
 | The lens adds | 0 bytes of device memory, 0 images (86 874 464 bytes with and without) |
-| The display pass | 1.02 ms bare, 1.86 ms through the ACOG on lavapipe (a CPU: not a GPU's time). The pass reads 1 (low) or 3 (high, fringe) bilinear samples a lens pixel and 5 taps for the blurred periphery |
+| The display pass | 0.76 to 1.02 ms bare, 1.23 to 1.86 ms through the ACOG on lavapipe over two runs (a CPU: not a GPU's time). The pass reads 1 (low) or 3 (high, fringe) bilinear samples a lens pixel and 5 taps for the blurred periphery |
 
 ## Game use
 

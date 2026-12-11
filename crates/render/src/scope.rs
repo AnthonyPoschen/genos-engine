@@ -19,6 +19,8 @@ pub const PORTAL_BYTES: u32 = 64;
 pub const LENS_WORDS: usize = 20;
 /// Bytes of [`LENS_WORDS`].
 pub const LENS_BYTES: u32 = 80;
+/// The lighting layout's push range: the passes' 48 bytes, then the lens.
+pub const DISPLAY_PUSH_BYTES: u32 = 48 + LENS_BYTES;
 
 /// The eyepiece stays this far past the eye after the squeeze, past the
 /// camera's near plane.

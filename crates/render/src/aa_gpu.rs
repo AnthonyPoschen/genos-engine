@@ -701,8 +701,14 @@ impl Gpu {
         self.scope_portal
     }
 
-    /// This frame's scope lens words (zero: no lens).
-    pub(crate) fn scope_lens_words(&self) -> [u32; crate::scope::LENS_WORDS] {
-        self.scope_lens
+    /// The display pass's push: the lighting's 12 words, then the scope lens
+    /// (`scope_lens.glsl`). The lighting layout's range is `DISPLAY_PUSH_BYTES`.
+    pub(crate) fn push_display_words(&self, pc: [u32; 12]) {
+        let mut words = [0u32; 12 + crate::scope::LENS_WORDS];
+        words[..12].copy_from_slice(&pc);
+        words[12..].copy_from_slice(&self.scope_lens);
+        unsafe {
+            (self.fns.cmd_push)(self.cmd, self.lighting.layout, 0x20, 0, crate::scope::DISPLAY_PUSH_BYTES, words.as_ptr().cast::<c_void>());
+        }
     }
 }
