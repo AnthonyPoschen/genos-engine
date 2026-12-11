@@ -113,6 +113,21 @@ impl Mesh {
         Ok(skin_pose_moved_from(&self.model, &rest, &rotations, &offsets))
     }
 
+    /// The keyed turns of `name` at `time` seconds (Euler degrees X then Y
+    /// then Z per bone; a bone with no track is at rest), with the time held
+    /// or wrapped as [`Mesh::sample_clip`] does.
+    ///
+    /// # Errors
+    /// There is no clip of that name, or `time` is not finite.
+    pub fn clip_turns(&self, name: &str, time: f64, wrap: bool) -> Result<BTreeMap<String, [f64; 3]>, String> {
+        if !time.is_finite() {
+            return Err("the sample time is a finite number of seconds".into());
+        }
+        let clip = self.clips.get(name).ok_or_else(|| format!("there is no clip {name:?}"))?;
+        let (rotations, _) = clip.pose_at(sample_time(time, clip.duration, wrap));
+        Ok(rotations.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    }
+
     /// Sample `name` at `time` seconds and return only the per-bone dual quaternions
     /// and posed bone endpoints for GPU skinning (0 vertex iterations).
     ///

@@ -389,6 +389,8 @@ mod mesh_documents;
 #[cfg(feature = "mesh")]
 mod mesh_snapshot;
 #[cfg(feature = "mesh")]
+mod limit_view;
+#[cfg(feature = "mesh")]
 pub mod rig_bridge;
 #[cfg(feature = "mesh")]
 pub mod held;
@@ -442,6 +444,14 @@ const SLIDER_KNOBS: &[&str] = &[
     "mesh_statistics",
     "mesh_state",
     "mesh_command_filter",
+    // The joint-limit sliders (limit_view.rs).
+    "limit_roll",
+    "limit_flex_lo",
+    "limit_flex_hi",
+    "limit_side_lo",
+    "limit_side_hi",
+    "limit_twist_lo",
+    "limit_twist_hi",
 ];
 /// Unordered choices. A long list of scenes uses the same dropdown.
 const DROP_KNOBS: &[&str] = &[
@@ -457,6 +467,9 @@ const DROP_KNOBS: &[&str] = &[
     "mesh_clip",
     "mesh_session",
     "mesh_workspace",
+    // The joint-limit choices (limit_view.rs).
+    "limit_bone",
+    "limit_shape",
 ];
 const VIEWS: [&str; 9] = [
     "full", "direct", "bounce", "albedo", "normal", "depth", "variance", "path", "voxels",
@@ -2196,6 +2209,8 @@ impl Host for App {
                 knobs.extend(fog_knobs(&world.scene.fog));
                 knobs.extend(particle_knobs(&world.scene.particles));
                 #[cfg(feature = "mesh")]
+                knobs.extend(limit_view::knobs(world.scene.animation.limits));
+                #[cfg(feature = "mesh")]
                 if let Some(view) = &self.mesh {
                     let at = mesh_view::PICK_MODES
                         .iter()
@@ -2479,6 +2494,16 @@ impl Host for App {
     }
 
     fn set_knob(&mut self, name: &str, value: f64) -> Result<(), String> {
+        #[cfg(feature = "mesh")]
+        if name == "limit_clamp" {
+            self.scene().animation.set_key("limits", if value >= 0.5 { "on" } else { "off" })?;
+            mesh_snapshot::set_animation_settings(self.scene().animation);
+            return Ok(());
+        }
+        #[cfg(feature = "mesh")]
+        if let Some(done) = limit_view::set_knob(name, value) {
+            return done;
+        }
         #[cfg(feature = "mesh")]
         if name == "mesh_note" {
             return Err("mesh_note is read-only: type it with T in the window, or set it with mesh_selection".into());

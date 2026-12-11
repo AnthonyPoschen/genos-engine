@@ -97,7 +97,7 @@ fn pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, String> {
     }
     let lift = |p: [f32; 3]| [p[0], p[1] + time, p[2]];
     let bones = rest.bones.into_iter().map(|bone| SnapshotBone { head: lift(bone.head), tail: bone.tail.map(lift), ..bone }).collect();
-    Ok(SnapshotPose { positions: rest.positions.iter().copied().map(lift).collect(), bones, bone_dual_quats: Vec::new() })
+    Ok(SnapshotPose { positions: rest.positions.iter().copied().map(lift).collect(), bones, bone_dual_quats: Vec::new(), limit_lines: Vec::new() })
 }
 
 fn files() -> Vec<String> {

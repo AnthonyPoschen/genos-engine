@@ -42,6 +42,7 @@ pub mod junk;
 pub mod landmarks;
 pub mod lid;
 pub mod layers;
+pub mod limit_draw;
 pub mod links;
 mod local_subdivide;
 pub mod loop_profile;

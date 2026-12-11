@@ -31,7 +31,7 @@ struct Body {
 }
 
 fn vertical(flex: f32, twist: f32) -> (JointLimit, JointAxes) {
-    (JointLimit { shape: LimitShape::Box, flex: [-flex, flex], side: [-flex, flex], twist: [-twist, twist] }, JointAxes::of(Vec3::new(0.0, 1.0, 0.0)))
+    (JointLimit { shape: LimitShape::Box, roll: 0.0, flex: [-flex, flex], side: [-flex, flex], twist: [-twist, twist] }, JointAxes::of(Vec3::new(0.0, 1.0, 0.0)))
 }
 
 impl Body {

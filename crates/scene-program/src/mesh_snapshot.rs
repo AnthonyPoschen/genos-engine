@@ -53,7 +53,7 @@ pub fn set_animation_settings(settings: genos_scene::AnimationSettings) {
 }
 
 /// The animation settings the viewer's animators use: the program's, or the High row.
-fn animation_settings() -> genos_scene::AnimationSettings {
+pub(crate) fn animation_settings() -> genos_scene::AnimationSettings {
     lock(&ANIM_SETTINGS).unwrap_or_else(|| genos_scene::AnimationSettings::preset(genos_scene::AnimQuality::High))
 }
 
@@ -97,7 +97,8 @@ pub fn view_names() -> Vec<String> {
 /// The revision of the open document `name`, or `None` when none is open by that name.
 #[must_use]
 pub fn view_revision(name: &str) -> Option<u64> {
-    let native = lock(&NATIVE).as_ref().filter(|store| store.holds(name)).map(|store| store.revision(name).ok());
+    // A change to the joint-limit draw or to a skeleton's limits reads the document again.
+    let native = lock(&NATIVE).as_ref().filter(|store| store.holds(name)).map(|store| store.revision(name).ok().map(|r| r.wrapping_add(crate::limit_view::epoch())));
     if let Some(found) = native {
         return found;
     }
@@ -124,8 +125,10 @@ pub fn view_snapshot(name: &str) -> Result<MeshSnapshot, String> {
         let native = lock(&NATIVE);
         let store = native.as_ref().ok_or("no native store")?;
         snapshot.kind = "native".into();
-        snapshot.revision = store.revision(name)?;
+        snapshot.revision = store.revision(name)?.wrapping_add(crate::limit_view::epoch());
         let mesh = store.value(name)?;
+        let rest = BTreeMap::new();
+        snapshot.limit_lines = crate::limit_view::lines_for(name, mesh, &genos_meshkernel::limit_draw::mesh_joints(mesh, &rest, &rest));
         let faces = add(&mut snapshot, &mesh.model, &mesh.seams());
         let file_anchor = lock(&OPENED_FILES).get(name).cloned();
         dress(&mut snapshot, mesh, &faces, file_anchor.as_deref());
@@ -912,6 +915,7 @@ fn shared_pose(name: &str, revision: u64, mesh: &genos_meshkernel::Mesh, clip: &
         shared.rig.sample(found, at)?
     };
     let palette = shared.rig.palette(&pose)?;
+    let limit_lines = crate::limit_view::lines_for(name, mesh, &crate::limit_view::joints_from_palette(mesh, &palette.dual_quats, &palette.heads));
     let bones = mesh
         .model
         .bones
@@ -924,7 +928,7 @@ fn shared_pose(name: &str, revision: u64, mesh: &genos_meshkernel::Mesh, clip: &
             parent: bone.parent.as_ref().and_then(|p| mesh.model.bones.iter().position(|other| &other.name == p)).map(index),
         })
         .collect();
-    let mut out = SnapshotPose { positions: Vec::new(), bones, bone_dual_quats: palette.dual_quats };
+    let mut out = SnapshotPose { positions: Vec::new(), bones, bone_dual_quats: palette.dual_quats, limit_lines };
     crate::held_weapon::extend_pose(name, &mut out, clip == ANIMATOR_CLIP);
     Ok(out)
 }
@@ -946,6 +950,7 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
     }
     if !mesh.model.has_bone_correctives() && !mesh.model.bones.is_empty() {
         let palette = mesh.sample_clip_palette(clip, f64::from(time), true)?;
+        let limit_lines = limit_lines(name, mesh, clip, time, &palette.bones.iter().map(|(n, b)| (n.clone(), b.position)).collect());
         let bone_dual_quats = palette
             .dual_quats
             .into_iter()
@@ -966,7 +971,7 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
                 }
             })
             .collect();
-        let mut out = SnapshotPose { positions: Vec::new(), bones, bone_dual_quats };
+        let mut out = SnapshotPose { positions: Vec::new(), bones, bone_dual_quats, limit_lines };
         crate::held_weapon::extend_pose(name, &mut out, false);
         return Ok(out);
     }
@@ -987,7 +992,25 @@ pub fn view_pose(name: &str, clip: &str, time: f32) -> Result<SnapshotPose, Stri
             }
         })
         .collect();
-    Ok(SnapshotPose { positions, bones, bone_dual_quats: Vec::new() })
+    let limit_lines = limit_lines(name, mesh, clip, time, &posed.bones.iter().map(|(n, b)| (n.clone(), b.position)).collect());
+    Ok(SnapshotPose { positions, bones, bone_dual_quats: Vec::new(), limit_lines })
+}
+
+/// The joint-limit lines of a document's own clip `clip` at `time`, with the posed `heads`.
+fn limit_lines(name: &str, mesh: &genos_meshkernel::Mesh, clip: &str, time: f32, heads: &BTreeMap<String, [f64; 3]>) -> Vec<genos_scene::SnapshotLimitLine> {
+    if !crate::limit_view::wanted(name) {
+        return Vec::new();
+    }
+    let turns = mesh.clip_turns(clip, f64::from(time), true).unwrap_or_default();
+    crate::limit_view::lines_for(name, mesh, &genos_meshkernel::limit_draw::mesh_joints(mesh, &turns, heads))
+}
+
+/// Start every viewer animator over: a skeleton's limits changed, and the
+/// clamp reads them when the animator is built.
+pub(crate) fn restart_animators() {
+    for shared in lock(&SHARED).values_mut() {
+        shared.animator = None;
+    }
 }
 
 /// Where saved mesh documents are looked for, under the repository root.

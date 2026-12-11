@@ -1582,6 +1582,7 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                     "command", "yaw", "pitch", "center", "extent", "frame", "size", "png",
                     "normals", "radius", "light", "shading", "curvature_range", "light_dir",
                     "wire", "groups", "clip", "time", "part", "hide_slots", "worn", "hard_edges", "bones",
+                    "limits", "skeleton",
                 ],
             )?;
             // The bones to draw, posed by the clip when one is given.
@@ -1604,6 +1605,8 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                     all.into_iter().filter(|(n, _, _)| names.contains(&n.as_str())).collect()
                 }
             };
+            // The joint limits to draw: each bone's swing range, twist arc and current direction.
+            let limit_draws = limit_lines(mesh, command)?;
             let view = view_copy(mesh, command)?;
             let mesh: &Mesh = view.as_ref().unwrap_or(mesh);
             let yaw = number(command, "yaw", 0.0)?;
@@ -1688,6 +1691,12 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 let shaded = rendered.shaded.clone();
                 Mesh::draw_bones(&camera, pixels, &shaded, &drawn_bones, &mut rendered.rgb);
             }
+            let limit_pixels = if limit_draws.is_empty() {
+                0
+            } else {
+                let shaded = rendered.shaded.clone();
+                Mesh::draw_limits(&camera, pixels, &shaded, &limit_draws, &mut rendered.rgb)
+            };
             let mut legend: Vec<Value> = Vec::new();
             if let Some(shown) = command.get("groups") {
                 let names: Vec<String> = match shown {
@@ -1721,6 +1730,12 @@ pub(super) fn run_select(mesh: &mut Mesh, name: &str, command: &Value) -> Result
                 ("curvature_range", rendered.range.map_or(Value::Null, float)),
                 ("bones", size(drawn_bones.len())),
             ]);
+            if !limit_draws.is_empty() {
+                if let Value::Object(pairs) = &mut reply {
+                    pairs.push(("limit_pixels".into(), size(limit_pixels)));
+                    pairs.push(("limits".into(), array(limit_draws.iter().map(limit_json).collect())));
+                }
+            }
             if !legend.is_empty() {
                 if let Value::Object(pairs) = &mut reply {
                     pairs.push(("legend".into(), array(legend)));
@@ -2016,4 +2031,47 @@ pub(crate) fn with_clip_sets(mesh: &Mesh) -> (Mesh, usize, Vec<String>) {
         }
     }
     (copy, read, problems)
+}
+
+/// The `limits` of a `render_view` command (bone names, or `all` for every
+/// limited bone), posed by its `clip` and `time`. The skeleton is the
+/// `skeleton` path, else the document's linked skeleton.
+fn limit_lines(mesh: &Mesh, command: &Value) -> Result<Vec<crate::limit_draw::LimitDraw>, String> {
+    let names: Vec<String> = match command.get("limits") {
+        None | Some(Value::Null | Value::Bool(false)) => return Ok(Vec::new()),
+        Some(Value::Bool(true)) => vec!["all".to_owned()],
+        Some(Value::String(one)) => vec![one.clone()],
+        Some(Value::Array(list)) => list.iter().map(|v| v.as_str().map(str::to_owned).ok_or("limits is a list of bone names, or all")).collect::<Result<_, _>>()?,
+        Some(_) => return Err("limits is a list of bone names, or all".into()),
+    };
+    let path = match command.get("skeleton").and_then(Value::as_str) {
+        Some(path) => path.to_owned(),
+        None => mesh.links.skeleton.as_ref().map(|s| s.path.clone()).ok_or("limits needs a skeleton: the document links none (give skeleton, a path)")?,
+    };
+    let skeleton = crate::limit_draw::read_skeleton(&path)?;
+    let chosen = crate::limit_draw::chosen(&skeleton, &names)?;
+    if let Some(missing) = chosen.iter().find(|n| !mesh.model.bones.iter().any(|b| &b.name == *n)) {
+        return Err(format!("limits names {missing}, which is not a bone of the document"));
+    }
+    let (turns, heads) = match command.get("clip").and_then(Value::as_str) {
+        Some(clip) => {
+            let time = number(command, "time", 0.0)?;
+            let heads = mesh.sample_clip(clip, time, true)?.bones.into_iter().map(|(n, b)| (n, b.position)).collect();
+            (mesh.clip_turns(clip, time, true)?, heads)
+        }
+        None => (std::collections::BTreeMap::new(), std::collections::BTreeMap::new()),
+    };
+    let joints = crate::limit_draw::mesh_joints(mesh, &turns, &heads);
+    Ok(crate::limit_draw::draws(&skeleton, &joints, &chosen))
+}
+
+fn limit_json(d: &crate::limit_draw::LimitDraw) -> Value {
+    object([
+        ("bone", string(d.bone.clone())),
+        ("flex", float(f64::from(d.turn.flex))),
+        ("side", float(f64::from(d.turn.side))),
+        ("twist", float(f64::from(d.turn.twist))),
+        ("excess", float(f64::from(d.excess))),
+        ("past", genos_json::bool(d.past())),
+    ])
 }

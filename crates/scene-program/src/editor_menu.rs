@@ -1,4 +1,5 @@
-//! The editor's Game and scene panel keeps 16 controls. The lighting program
+//! The editor's Game and scene panel keeps 16 controls, and a Limits tab of
+//! ten joint-limit controls for the mesh viewer. The lighting program
 //! keeps all of menu.txt. Nothing the editor drops may become unreachable:
 //! each one still has an MCP command.
 
@@ -80,12 +81,12 @@ fn takes_key(scene: &mut Scene, command: &str, key: &str) -> bool {
 }
 
 #[test]
-fn the_editor_panel_keeps_sixteen_controls_on_three_tabs() {
+fn the_editor_panel_keeps_sixteen_controls_on_three_tabs_and_the_limits_tab() {
     let layout = editor_layout().expect("editor layout");
-    assert_eq!(layout.len(), 16, "{layout:?}");
+    assert_eq!(layout.len(), 26, "{layout:?}");
     let mut tabs: Vec<&str> = layout.iter().filter_map(|line| line.tab.as_deref()).collect();
     tabs.dedup();
-    assert_eq!(tabs, ["Scene", "Features", "Perf"]);
+    assert_eq!(tabs, ["Scene", "Features", "Perf", "Limits"]);
 }
 
 #[test]
