@@ -1,0 +1,8 @@
+# name	viewer_view JSON (yaw and pitch in radians; the character faces +Z)
+face_front	{"target":[0,1.6,0.07],"yaw":0,"pitch":0.03,"distance":0.42,"hide_slots":["helmet","eyewear"]}
+face_34	{"target":[0,1.6,0.06],"yaw":0.7854,"pitch":0.03,"distance":0.42,"hide_slots":["helmet","eyewear"]}
+face_side	{"target":[0,1.6,0.07],"yaw":1.5708,"pitch":0.0,"distance":0.42,"hide_slots":["helmet","eyewear"]}
+face_low_side	{"target":[0,1.58,0.06],"yaw":1.2,"pitch":-0.35,"distance":0.40,"hide_slots":["helmet","eyewear"]}
+neck	{"target":[0,1.52,0.03],"yaw":0.55,"pitch":0.0,"distance":0.34,"hide_slots":["helmet","eyewear"]}
+helmet_34	{"target":[0,1.63,0.05],"yaw":0.6,"pitch":0.03,"distance":0.5}
+full_helmet	{"target":[0,0.92,0],"yaw":0.45,"pitch":0.05,"distance":2.1}
