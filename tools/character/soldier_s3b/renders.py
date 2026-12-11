@@ -6,7 +6,7 @@ Usage (from the repository root, after posed_check.py --clips-only):
   python3 -I tools/character/soldier_s3b/renders.py DOC.gmesh SHEET.png
       [--clips genos-debug/soldier/s3b/posed/pose_clips.json]
       [--views NAME:POSE:YAW:CX,CY,CZ:EXTENT ...] [--cols 4] [--tile 192]
-      [--mesh-do target/release/examples/mesh_do]
+      [--mesh-do target/release/examples/mesh_do] [--test-aim CLIPS]
 
 Without --views it renders the full figure at a three-quarter view in eight
 poses (rest, shoulder raise, arms overhead, elbow 140, hip flexion 90, crouch,
@@ -39,11 +39,13 @@ def main():
     ap.add_argument("--cols", type=int, default=4)
     ap.add_argument("--tile", type=int, default=192)
     ap.add_argument("--mesh-do", default="target/release/examples/mesh_do")
+    ap.add_argument("--test-aim", default="assets/test/anims/test_humanoid_aim.clips", help="more pose clips; \"\" for none (skel3: the test aim set still keys the one neck bone)")
     args = ap.parse_args()
     clips = json.load(open(args.clips))
     cmds = clips["normal"] + clips["extreme"] + clips.get("production", [])
     # The aim clips (aim_c, aim_d, aim_dl, ...) are poses too.
-    cmds += [dict(c, command="set_clip") for c in json.load(open("assets/test/anims/test_humanoid_aim.clips"))["clips"]]
+    if args.test_aim:
+        cmds += [dict(c, command="set_clip") for c in json.load(open(args.test_aim))["clips"]]
     views = []
     if args.views:
         for v in args.views:
