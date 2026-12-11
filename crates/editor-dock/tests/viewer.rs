@@ -124,8 +124,19 @@ fn checkpoint(name: &str, point: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn weapon(_: &str, _: &genos_json::Value) -> Result<genos_json::Value, String> {
-    Err("no weapon".into())
+/// The fake weapon's wear, in thousandths: the Weapon drawer's finish slider sets it.
+static WEAR: AtomicU32 = AtomicU32::new(350);
+
+/// Only "box" holds a weapon: a state with a finish, and `wear` sets it.
+fn weapon(doc: &str, args: &genos_json::Value) -> Result<genos_json::Value, String> {
+    if doc != "box" {
+        return Err("no weapon".into());
+    }
+    if let Some(w) = args.get("wear").and_then(genos_json::Value::as_f64) {
+        WEAR.store(format!("{:.0}", (w * 1000.0).clamp(0.0, 1000.0)).parse().unwrap_or(0), Ordering::SeqCst);
+    }
+    let wear = f64::from(WEAR.load(Ordering::SeqCst)) / 1000.0;
+    genos_json::parse(&format!(r#"{{"weapon":"gun","mag":30,"capacity":30,"chamber":"loaded","bolt":"forward","selector":"safe","reload":"none","roles":[],"finish":{{"wear":{wear},"dirt":0.4,"source":"set"}}}}"#))
 }
 
 const SOURCE: MeshSource = MeshSource { names, revision, snapshot, pose, files, open_file, checkpoint, anim, wear, weapon };
@@ -186,6 +197,23 @@ fn the_clips_drawer_slides_an_animator_parameter_by_where_it_is_pressed() {
     assert!(further > at_start + 0.5, "pressed further along it is higher: {further}");
     let label = editor.viewer_row_pixel(&format!("speed {further:.2}"));
     assert!(label.is_some(), "the row shows the value");
+}
+
+#[test]
+fn the_weapon_drawer_slides_the_finish_wear_by_where_it_is_pressed() {
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    editor.drive(r#"{"do":"viewer_view","drawer":"weapon"}"#).expect("drawer");
+    let row = editor.viewer_row_pixel("wear 0.35").expect("the finish's wear row shows the value");
+    assert!(editor.viewer_row_pixel("Finish (set)").is_some(), "the finish heading names where the values come from");
+    click(&mut editor, [row[0] + 120.0, row[1]], 0);
+    let wear = f64::from(WEAR.load(Ordering::SeqCst)) / 1000.0;
+    assert!(wear > 0.5, "pressed far along the slider the wear goes up: {wear}");
+    click(&mut editor, [row[0] - 40.0, row[1]], 0);
+    let lower = f64::from(WEAR.load(Ordering::SeqCst)) / 1000.0;
+    assert!(lower < wear, "pressed nearer its start it goes down: {lower}");
 }
 
 fn editor() -> Editor {

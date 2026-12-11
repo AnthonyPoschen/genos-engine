@@ -54,7 +54,7 @@ fn debug_rows_match_the_editor_menu_file() {
     let editor = Editor::new();
     let flat: Vec<String> = pages.iter().flat_map(|(_, rows)| rows.clone()).collect();
     assert_eq!(editor.debug_settings(), flat);
-    assert_eq!(flat.len(), 33, "the Game and scene panel keeps 16 controls, the 7 Scope rows, and 10 on the Limits tab");
+    assert_eq!(flat.len(), 37, "the Game and scene panel keeps 16 controls, the 11 Scope rows, and 10 on the Limits tab");
     assert_eq!(
         editor.page_titles(),
         pages

@@ -8,6 +8,8 @@
 use genos_mcp::command::CommandSpec;
 use genos_mcp::json;
 
+#[path = "commands_assets.rs"]
+mod assets;
 #[path = "commands_net.rs"]
 mod net;
 #[path = "commands_scope.rs"]
@@ -96,7 +98,7 @@ pub fn specs() -> Vec<CommandSpec> {
     specs.extend(scope::specs());
     specs.extend(net::specs());
     specs.extend(genos_mcp::inspect::command_specs());
-    specs.extend(asset_specs());
+    specs.extend(assets::specs());
     specs.extend(mesh_document_specs());
     specs.push(spec(
         "list_commands",
@@ -118,18 +120,14 @@ pub fn specs() -> Vec<CommandSpec> {
 /// mesh-workbench's, which publishes no schema for them (`mesh_help` reads
 /// them).
 pub fn tool_schema(name: &str) -> Option<json::Value> {
+    if let Some(text) = assets::schema(name) {
+        return json::parse(text).ok();
+    }
     let text = match name {
-        "editor_asset_list" => r#"{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["model","mesh","source","skeleton","clip_set","animator","texture","material","material_recipe","sound","scene","script"],"description":"Only this kind."},"query":{"type":"string","description":"Only paths containing this text, any case."},"scene":{"type":"string","description":"Only what this scene uses: a scene name, or current for the open scene."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":1000,"description":"Default 100."}}}"#,
-        "editor_asset_panel" => r#"{"type":"object","additionalProperties":false,"properties":{"open":{"type":"boolean","description":"Show or hide the asset window."},"kind":{"type":"string","enum":["all","model","mesh","source","skeleton","clip_set","animator","texture","material","material_recipe","sound","scene","script"]},"search":{"type":"string","description":"The search text; empty clears it."},"used_in_scene":{"type":"boolean","description":"Only what the open scene uses."},"choose":{"type":"string","description":"An asset path to select and preview; empty clears it."}}}"#,
-        "editor_asset_tree" => r#"{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","description":"all, or one kind name as editor_asset_list gives it."},"search":{"type":"string","description":"Fuzzy search: the letters in order in the path. Empty clears it."},"expand":{"type":"array","items":{"type":"string"},"description":"Folder keys to open."},"collapse":{"type":"array","items":{"type":"string"},"description":"Folder keys to close."},"select":{"type":"string","description":"An asset path to select; its folders open."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":0,"description":"Rows in the reply. Default 200."}}}"#,
-        "editor_asset_refs" => r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"An asset path from editor_asset_list."},"direction":{"type":"string","enum":["uses","used_by"],"description":"uses (default): what the asset refers to. used_by: what refers to it."},"depth":{"type":"integer","minimum":1,"maximum":16,"description":"Steps to follow. Default 1."},"weak":{"type":"boolean","description":"Add paths found in script strings. Default false."}},"required":["path"]}"#,
-        "editor_asset_check" => r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"One asset; omit it for the project."},"notes":{"type":"boolean","description":"Add notes (references with no key, unused assets). Default false."}}}"#,
-        "editor_asset_actions" => r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"A saved mesh document path."},"slots":{"type":"object","additionalProperties":{"type":"string"},"description":"Slot name to option name; none clears an optional slot. A slot left out uses its default."}},"required":["path"]}"#,
         "editor_anim_params" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open mesh document with an animator (set_anim)."},"params":{"type":"object","additionalProperties":{"type":"number"},"description":"Parameter name to value, for example speed, aiming, firing, reloading. They hold until changed."},"ground":{"type":"object","description":"The viewer's test ground under the feet: kind flat, slope (degrees, rising forward), step (height, under the left side) or stairs (height, run).","properties":{"kind":{"type":"string","enum":["flat","slope","step","stairs"]},"degrees":{"type":"number"},"height":{"type":"number"},"run":{"type":"number"}},"required":["kind"]}},"required":["document"]}"#,
         "editor_anim_state" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open mesh document with an animator."}},"required":["document"]}"#,
         "editor_anim_limits" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open native mesh document that links a skeleton."},"bones":{"type":"array","items":{"type":"string"},"description":"The bones whose limits the viewer draws: names of bones with a limit, or [\"all\"]. An empty list stops the draw. Omit it to read only."}},"required":["document"]}"#,
         "editor_anim_limit_edit" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open native mesh document; its linked skeleton is edited."},"skeleton":{"type":"string","description":"A skeleton file path from the repository root, in place of document."},"bone":{"type":"string","description":"The bone whose limit changes."},"shape":{"type":"string","enum":["box","cone"]},"roll":{"type":"number","description":"Degrees, -180 to 180: the flex and side axes turned about the bone."},"flex":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2,"description":"[least, most] degrees; the range holds 0."},"side":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2,"description":"[least, most] degrees; the range holds 0."},"twist":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2,"description":"[least, most] degrees; the range holds 0."},"remove":{"type":"boolean","description":"Take the bone's limit away."}},"required":["bone"]}"#,
-        "editor_asset_thumbnail" => r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"A png or jpg texture path from editor_asset_list."},"edge":{"type":"integer","minimum":1,"maximum":256,"description":"The longer side in pixels. Default 64."}},"required":["path"]}"#,
         // No declared fields left a client to guess, and one sent the vectors as strings.
         "camera" => r#"{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"Where the eye is, metres."},"yaw":{"type":"number","description":"Degrees."},"pitch":{"type":"number","description":"Degrees."},"look_at":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"A point to face; sets yaw and pitch."},"path":{"type":"array","items":{"type":"array","items":{"type":"number"},"minItems":5,"maxItems":5},"description":"[[x, y, z, yaw, pitch], ...] flown over frames."},"frames":{"type":"integer","minimum":1,"description":"Frames the path takes. Default 60."}}}"#,
         "mesh_docs" => r#"{"type":"object","additionalProperties":false,"properties":{}}"#,
@@ -454,56 +452,6 @@ fn material_specs() -> Vec<CommandSpec> {
         spec(
             "get_material_stats",
             "Streamer counters for the frame in force: committed, budget, refused, evictions, thrash, holes, rate, stream_ms. budget is the texture target. rate is the bytes the last step admitted. stream_ms is the base frame time that step saw. textures and finest_resident count the chains and the first one's finest resident mip. stream is the texture streaming probe: one texture_stream line per atlas (wanted, resident and shown mip; 0 is full detail), then one texture_stream_part line per draw (the mip that draw alone wants).",
-        ),
-    ]
-}
-
-/// The asset browser's tools.
-fn asset_specs() -> Vec<CommandSpec> {
-    vec![
-        spec(
-            "editor_asset_list",
-            "The project's assets as one list: path, kind and size. Kinds are model, mesh (a mesh-workbench workspace), source (an agent-editable source asset), skeleton, clip_set, animator, texture, material, sound, scene and script. kind and query narrow it; scene (a name, or current) keeps only what that scene uses: everything it reaches through the reference graph (editor_asset_refs). total counts every match; offset and limit page it; counts gives each kind's size. Read from disk on each call. Works in genos-mesh.",
-        ),
-        spec(
-            "editor_asset_panel",
-            "The asset window, a panel opened on demand (Control, Shift and A in the window). Sets what is given and replies with the panel's state: open, kind (all or one kind), search, used_in_scene, chosen. choose selects an asset by path and previews it if it is a png or jpg texture. The window lists the same assets as editor_asset_list.",
-        ),
-        spec(
-            "editor_asset_tree",
-            "The docked Assets panel of genos-editor: a folder tree with a kind filter and a fuzzy search. Sets what is given, then replies with kind, search, focus, total, matches, rows_total, open (folder keys), selected, cursor, min_width and a page of rows (depth, key, label, kind or folder, count, open, score). A search opens every folder with a hit and ranks siblings by score.",
-        ),
-        spec(
-            "editor_asset_refs",
-            "The reference graph (ADR 0047): what an asset refers to (direction uses) or what refers to it (used_by), depth steps out (default 1, at most 16). Each link names the field that holds it (texture, skeleton, clip_sets[0], slots[weapon].options[m4].mesh, images[3].uri, line 3 gltf), the path and key as written, where it resolved, the resolved kind, and how: ok, ref_no_key, ref_key_mismatch, ref_moved (the path is gone and the key found it), ref_key_ambiguous or ref_missing. weak adds paths in script strings. Read from disk on each call.",
-        ),
-        spec(
-            "editor_asset_check",
-            "The reference checks for one asset (path) or the project: missing, moved and mismatched references, wrong kinds, duplicate keys, registry lines whose file moved (registry_moved) or is lost (asset_lost: its last path, hash and time, to trace in git history), assets with no registry line (a note), cycles, skeleton mismatches between a mesh, its clip sets and the clip sets their variants name, variants naming an unknown clip, bones not on the skeleton, slot defaults, and unreadable assets. Each finding has a code, a severity (error, warning, note), the asset, the field and a sentence; notes only with notes true. genos-assets check runs the same checks.",
-        ),
-        spec(
-            "editor_asset_actions",
-            "The actions a saved mesh document can play (ADR 0047): its clip sets in order, then the clip sets of each slot's active option, then its own clips and actions; a later action of the same name replaces an earlier one, or with mode extend adds its variants. slots picks options (slot to option; none clears an optional slot). Each variant names its source (clip_set:<path>, slot:<slot>/<option>:<path>, own), weight and tags, and each action lists what it replaced.",
-        ),
-        spec(
-            "editor_anim_params",
-            "Set the animator parameters of an open mesh document (animation plan stage 1): the .anim its set_anim names plays when the viewer shows the clip named animator. params holds until changed. The reply has every parameter, each layer's weight and target weight (a layer reaches its target over its blend_in or blend_out), the state of the base graph and each layer, each IK's miss, and the feet's pelvis drop and ankle misses on the test ground ground sets; playing false until the viewer has played the animator once.",
-        ),
-        spec(
-            "editor_anim_state",
-            "Read the animator of an open mesh document: its parameters, each layer's weight and target, each graph's state, each IK's miss, and the feet (pelvis drop, each ankle's miss, each leg's plant share), as editor_anim_params replies.",
-        ),
-        spec(
-            "editor_anim_limits",
-            "Choose the bones whose joint limits the mesh viewer draws on an open document (bones: names, or all; an empty list stops it), and read them. For each bone the viewer draws the swing range's rim and spokes from the head (cyan), the twist range as an arc round the bone (magenta) with the current twist (orange), and the bone's current direction (white, red when the pose is past the limit). The reply has the skeleton path, each chosen bone's limit (shape, roll, flex, side, twist), its turn and excess in the last drawn frame (null before a frame is drawn), every limited bone, the bone the menu edits and the clamp (Scene.animation.limits). The debug menu's Limits tab chooses and edits the same bone.",
-        ),
-        spec(
-            "editor_anim_limit_edit",
-            "Edit one bone's joint limit in a skeleton file: the skeleton the open document links (document), or a skeleton path (skeleton). shape, roll, flex, side and twist change only the fields given; a bone with no limit starts from a box of -30 to 30 degrees; remove takes the limit away. Each range must hold 0 and lie within -180 to 180 (JointLimit check), else nothing is written. The file is written with its key, the viewer reads it again and its animators start over so the clamp uses the new ranges. The reply has the new limit, and the bone's turn, excess and past in the last drawn frame (null when it was not drawn).",
-        ),
-        spec(
-            "editor_asset_thumbnail",
-            "A small picture of a texture asset: writes a PNG at most edge pixels on its longer side (default 64, at most 256) and replies with its file, width and height. Only png and jpg textures; another asset is refused by name.",
         ),
     ]
 }

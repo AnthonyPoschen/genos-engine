@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "15419a3c8414e0f4",
+  "name": "a2_flash_hider",
+  "role": "attachment",
+  "description": "A2 birdcage flash hider, 5.56 mm, 1/2-28 thread; closed bottom.",
+  "tags": ["flash_hider", "birdcage", "a2", "compensator"],
+  "category": "muzzle",
+  "family": "muzzle",
+  "files": [{"path": "assets/meshes/m4/muzzle_flash_hider.json", "key": "03bccf0a3976dee7"}, {"path": "assets/meshes/m4/muzzle_flash_hider_albedo.png", "key": "a6c3226bf8c88986"}, {"path": "assets/meshes/m4/muzzle_flash_hider_normal.png", "key": "2c34fdc88c8a61c9"}, {"path": "assets/meshes/m4/muzzle_flash_hider_orm.png", "key": "c891fa906c0b941a"}, {"path": "assets/meshes/m4/muzzle_flash_hider_tint_mask.png", "key": "da26c0a1f9d0e421"}],
+  "provides": [{"mount": "thread_1_2x28", "max_diameter_mm": 22.4}]
+}

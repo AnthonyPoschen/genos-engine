@@ -126,7 +126,7 @@ fn stamp(file: &Path) -> Option<Stamp> {
 /// Whether the kind's references depend only on its own bytes (not on the
 /// list of known paths), so a cached read stays right.
 fn cacheable(kind: Kind) -> bool {
-    matches!(kind, Kind::Mesh | Kind::Model | Kind::Skeleton | Kind::ClipSet | Kind::Animator | Kind::MaterialRecipe | Kind::Weapon)
+    matches!(kind, Kind::Mesh | Kind::Model | Kind::Skeleton | Kind::ClipSet | Kind::Animator | Kind::MaterialRecipe | Kind::Weapon | Kind::Manifest)
 }
 
 fn extract_cached(root: &Path, asset: &Asset, known: &BTreeSet<String>) -> Extracted {
@@ -328,6 +328,26 @@ impl Index {
         }
     }
 
+    /// Every indexed asset, by path.
+    pub fn assets(&self) -> impl Iterator<Item = &Asset> {
+        self.nodes.values().map(|n| &n.asset)
+    }
+
+    /// What the index read inside the asset at `path`.
+    pub(crate) fn facts_at(&self, path: &str) -> Option<&Facts> {
+        self.nodes.get(path).map(|n| &n.extracted.facts)
+    }
+
+    /// The direct, strong references held by the asset at `path`.
+    pub(crate) fn links_from(&self, path: &str) -> impl Iterator<Item = &Link> {
+        self.outgoing.get(path).map_or(&[][..], Vec::as_slice).iter().map(|&i| &self.links[i]).filter(|l| !l.weak)
+    }
+
+    /// The direct, strong references that lead to `path`.
+    pub(crate) fn links_to(&self, path: &str) -> impl Iterator<Item = &Link> {
+        self.incoming.get(path).map_or(&[][..], Vec::as_slice).iter().map(|&i| &self.links[i]).filter(|l| !l.weak)
+    }
+
     fn known(&self, path: &str) -> Result<(), String> {
         if self.exists(path) {
             Ok(())
@@ -439,10 +459,11 @@ impl Index {
             out.push(finding("asset_unregistered", Severity::Note, asset, None, "no registry line; genos-assets sync gives it a key".into()));
         }
         out.extend(self.cycles().into_iter().filter(|f| wanted(&f.asset)));
+        out.extend(crate::Catalogue::build(self).findings().into_iter().filter(|f| wanted(&f.asset)));
         for (asset, node) in self.nodes.iter().filter(|(p, _)| wanted(p)) {
             self.facts_findings(asset, &node.extracted.facts, &mut out);
             let used = self.incoming.get(asset).is_some_and(|links| links.iter().any(|&i| !self.links[i].weak));
-            if !used && !matches!(node.asset.kind, Kind::Scene | Kind::Script) {
+            if !used && !matches!(node.asset.kind, Kind::Scene | Kind::Script | Kind::Manifest) {
                 out.push(finding("asset_unused", Severity::Note, asset, None, "no asset refers to this one".into()));
             }
         }
@@ -565,7 +586,7 @@ impl Index {
                 let skeleton = self.resolved_path(&set.skeleton);
                 self.variant_findings(asset, &set.actions, &set.clip_names(), skeleton.as_deref(), out);
             }
-            Facts::Skeleton(_) | Facts::Weapon(_) | Facts::None => {}
+            Facts::Skeleton(_) | Facts::Weapon(_) | Facts::Manifest(_) | Facts::None => {}
         }
     }
 

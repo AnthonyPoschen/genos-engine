@@ -1,0 +1,11 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "41eb8f8ea61072ad",
+  "name": "pistol",
+  "role": "weapon",
+  "description": "M17-class 9 mm service pistol: body, rig and baked PBR maps; no attachment slots yet.",
+  "tags": ["handgun", "sidearm", "m17", "9mm"],
+  "family": "pistol",
+  "files": [{"path": "assets/meshes/pistol.json", "key": "7f42954aae14279e"}, {"path": "assets/meshes/pistol_albedo.png", "key": "807c771c73a457d3"}, {"path": "assets/meshes/pistol_normal.png", "key": "9dfe2dcf3d1f9bc1"}, {"path": "assets/meshes/pistol_orm.png", "key": "7ed7835999b8729d"}, {"path": "assets/meshes/pistol_tint_mask.png", "key": "07bc3426ba1b8945"}, {"path": "assets/weapons/pistol.weapon", "key": "a83f15d26c07b4e9"}]
+}

@@ -38,6 +38,26 @@ impl OpticKind {
     }
 }
 
+/// Where a magnified optic's reticle sits (ADR 0052). A first-focal-plane
+/// reticle grows with the magnification; a second-focal-plane reticle keeps
+/// its apparent size. For a fixed-power optic (the ACOG) both draw the same;
+/// the data records which one the real sight is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocalPlane {
+    First,
+    Second,
+}
+
+impl FocalPlane {
+    fn parse(name: Option<&str>) -> Result<Self, String> {
+        match name {
+            None | Some("first") => Ok(Self::First),
+            Some("second") => Ok(Self::Second),
+            Some(other) => Err(format!("focal_plane is first or second, got {other}")),
+        }
+    }
+}
+
 /// The reticle: a shape in the image's angles.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reticle {
@@ -74,8 +94,11 @@ pub struct Optic {
     pub reticle: Reticle,
     /// The distance at which the reticle crosses the bore's line.
     pub zero_m: f64,
-    /// A reflex sight's parallax-free distance.
+    /// The distance with no parallax between the reticle and the target: a
+    /// reflex sight's dot, a magnified optic's focus (default 50 m).
     pub parallax_free_m: f64,
+    /// A magnified optic's reticle plane (default first).
+    pub focal_plane: FocalPlane,
     pub tint: [f64; 3],
     pub distortion: f64,
 }
@@ -152,6 +175,7 @@ impl Optic {
             reticle,
             zero_m: num(v, "zero_m", Some(100.0)).map_err(at)?,
             parallax_free_m: num(v, "parallax_free_m", Some(50.0)).map_err(at)?,
+            focal_plane: FocalPlane::parse(v.get("focal_plane").and_then(Value::as_str)).map_err(at)?,
             tint: triple(v, "tint", [1.0; 3]).map_err(at)?,
             distortion: num(v, "distortion", Some(0.0)).map_err(at)?,
             name,
@@ -171,6 +195,19 @@ impl Optic {
                 add(sight.origin, scale(dir, self.parallax_free_m))
             }
         }
+    }
+
+    /// A magnified optic's reticle parallax (radians, true angle): how far a
+    /// target at `distance` m moves against the reticle when the eye is
+    /// `offset` m off the axis at the exit pupil. The offset is M times larger
+    /// at the objective; the reticle is sharp at `parallax_free_m`. 0 for a
+    /// reflex sight (see [`Self::parallax`]).
+    #[must_use]
+    pub fn magnified_parallax(&self, offset: f64, distance: f64) -> f64 {
+        if self.kind != OpticKind::Magnified || distance.is_nan() || distance <= 0.0 || self.parallax_free_m.is_nan() || self.parallax_free_m <= 0.0 {
+            return 0.0;
+        }
+        self.magnification * offset * (1.0 / self.parallax_free_m - 1.0 / distance)
     }
 
     /// The angle (radians) between the reticle's direction from `eye` and the

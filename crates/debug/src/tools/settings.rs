@@ -581,8 +581,9 @@ pub(super) fn apply_lighting_update(settings: &mut LightingSettings, args: &Valu
 // The weapon optic settings (`docs/systems/scopes.md`): MCP get_scope_settings, set_scope_settings.
 
 /// The scope settings and, while the eye looks through an optic, what the
-/// renderer draws: the magnification, the camera's tangent, the reticle's
-/// place and the lens push size (`docs/systems/scopes.md`).
+/// renderer draws: the magnification, the camera's tangent (the 1x tangent:
+/// the lens magnifies the frame), the reticle's place, the lens push size and
+/// whether the lens keeps a history (`docs/systems/scopes.md`, ADR 0052).
 pub(super) fn scope_value(settings: &genos_scene::ScopeSettings, view: Option<&genos_render::scope::ScopeView>) -> Value {
     let view_value = view.map_or(Value::Null, |v| {
         let r = v.reticle_at();
@@ -594,6 +595,7 @@ pub(super) fn scope_value(settings: &genos_scene::ScopeSettings, view: Option<&g
             ("lens_eye_m", list(v.pose.lens.iter().map(|c| num(f64::from(*c))).collect())),
             ("reticle_tan", list(r.iter().map(|c| num(f64::from(*c))).collect())),
             ("lens_push_bytes", num(f64::from(genos_render::scope::LENS_BYTES + genos_render::scope::PORTAL_BYTES))),
+            ("lens_history", Value::Bool(v.temporal())),
             ("render_targets", num(0.0)),
         ])
     });

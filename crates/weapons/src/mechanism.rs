@@ -224,6 +224,13 @@ pub struct Mechanism {
     pub pulls: Role,
     /// The cycling role's value while it is held open on an empty magazine.
     pub lock_value: f64,
+    /// The last shot holds the bolt open (a bolt catch or slide stop). An
+    /// AK-pattern rifle has none (`"hold_open": false`): its bolt closes on
+    /// an empty chamber, and an empty reload is a magazine, then a rack.
+    pub hold_open: bool,
+    /// The finish a new instance of this weapon takes (`finish`: wear and
+    /// dirt, 0 to 1); `None` draws the maps as baked.
+    pub finish: Option<crate::finish::Finish>,
     pub detents: Vec<Detent>,
     pub cycle: Cycle,
     pub durations: Durations,
@@ -464,6 +471,7 @@ impl Mechanism {
             cycles,
             pulls,
             lock_value,
+            hold_open: doc.get("hold_open").and_then(Value::as_bool).unwrap_or(true), finish: crate::finish::Finish::from_json(doc.get("finish")).map_err(|e| format!("finish: {e}"))?,
             detents,
             cycle,
             durations,
@@ -472,8 +480,7 @@ impl Mechanism {
             actions: names(doc, "actions"),
             face,
             sights: sights(doc).map_err(|e| format!("sights: {e}"))?, optics: crate::optic::optics(doc).map_err(|e| format!("optics: {e}"))?,
-            park: if doc.get("park").is_some() { vec3(doc, "park")? } else { [0.0; 3] },
-            hands: crate::hands::Hands::from_json(doc.get("hands")).map_err(|e| format!("hands: {e}"))?,
+            park: if doc.get("park").is_some() { vec3(doc, "park")? } else { [0.0; 3] }, hands: crate::hands::Hands::from_json(doc.get("hands")).map_err(|e| format!("hands: {e}"))?,
         })
     }
 

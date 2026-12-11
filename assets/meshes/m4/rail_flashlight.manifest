@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "a5177bba3d022b58",
+  "name": "flashlight",
+  "role": "attachment",
+  "description": "Weapon light (32 mm bezel) on an offset rail mount.",
+  "tags": ["torch", "weapon_light", "flashlight"],
+  "category": "light",
+  "family": "lights",
+  "files": [{"path": "assets/meshes/m4/rail_flashlight.json", "key": "780aafc47af7030d"}, {"path": "assets/meshes/m4/rail_flashlight_albedo.png", "key": "e5cea5fc10902047"}, {"path": "assets/meshes/m4/rail_flashlight_normal.png", "key": "1976dc33ebacfa91"}, {"path": "assets/meshes/m4/rail_flashlight_orm.png", "key": "3456cf08b5a03ec9"}, {"path": "assets/meshes/m4/rail_flashlight_tint_mask.png", "key": "51869a705e935ded"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 3}]
+}

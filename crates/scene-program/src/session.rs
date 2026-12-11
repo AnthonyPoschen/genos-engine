@@ -62,6 +62,8 @@ impl Session {
             ("menu", scene.menu.to_text()),
             ("jobs", scene.jobs.to_text()),
             ("net", scene.net.to_text()),
+            #[cfg(feature = "mesh")]
+            ("weapon_finish", crate::weapon_finish::to_text()),
         ];
         Self {
             scene: name.to_string(),
@@ -141,6 +143,8 @@ impl Session {
                 "menu" => overlay(&mut scene.menu, section, lines),
                 "jobs" => overlay(&mut scene.jobs, section, lines),
                 "net" => overlay(&mut scene.net, section, lines),
+                #[cfg(feature = "mesh")]
+                "weapon_finish" => crate::weapon_finish::restore(lines),
                 _ => {}
             }
         }

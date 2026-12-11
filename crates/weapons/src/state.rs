@@ -287,7 +287,7 @@ impl WeaponState {
                 self.shots = self.shots.wrapping_add(1);
                 self.port_open = true;
                 self.chamber = Chamber::Spent;
-                self.feed(true);
+                self.feed(mech.hold_open);
                 self.start(Action::Fire, tick, false, Chamber::Spent)
             }
             Event::MagOut => {
@@ -311,7 +311,7 @@ impl WeaponState {
                 let ejected = self.chamber;
                 self.port_open = true;
                 self.chamber = Chamber::Empty;
-                self.feed(true);
+                self.feed(mech.hold_open);
                 self.start(Action::Rack, tick, from_locked, ejected)
             }
             Event::BoltCatchRelease => {

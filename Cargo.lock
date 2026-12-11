@@ -664,6 +664,7 @@ dependencies = [
  "genos-render",
  "genos-scene",
  "genos-weapons",
+ "genos-window",
 ]
 
 [[package]]

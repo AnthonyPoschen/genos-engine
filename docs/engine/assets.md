@@ -10,6 +10,8 @@ assets/built/<name>/     engine-ready files, when conversion is not cheap
 assets/test/             engine test fixtures, not game art
 ```
 
+Game art is organised by thing: a family folder per weapon or character, libraries for shared attachments, magazines, clothing and materials, and a manifest on each item. That layout, the manifest and the mount standards are in [asset organization](../systems/asset-organization.md).
+
 ## Test fixtures
 
 Engine tests that need a real asset read it from `assets/test/`, never from production art. Production art can then be deleted or rebuilt without breaking a test. Every fixture name starts with `test_`, so nobody takes it for game art. Do not reference a fixture from a game scene or a production asset.

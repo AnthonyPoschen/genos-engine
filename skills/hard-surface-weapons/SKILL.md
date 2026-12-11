@@ -7,6 +7,8 @@ description: Use when you model a firearm, a weapon attachment, or other machine
 
 The M4A1 (`assets/meshes/m4_rifle.json`, attachments in `assets/meshes/m4/`) and the M17-class pistol (`assets/meshes/pistol.json`) are the worked examples, built by the scripts in `assets/source/m4/build/`. The M4 references and dimension sheet are in `assets/source/m4/`, the pistol's in `assets/source/pistol/`. Read the `DIMENSIONS.md` before you start a weapon.
 
+Place a new weapon in its family folder (`assets/weapons/<name>/`: only what is unique to it) and each attachment or magazine in its library (`assets/attachments/<category>/<name>/`, `assets/magazines/<name>/`), even when one weapon uses it today. Give each a manifest: an attachment provides a mount standard and its footprint, a weapon slot accepts one; check them with `genos-assets fits`. Run `genos-assets catalogue` and `search` first: reuse an optic or magazine that exists. `genos-engine/LAYOUT.md` has the steps. The M4 files still sit in the old type folders; `assets/meshes/m4_rifle.manifest` is the worked example of slots and mounts.
+
 The engine's test rifle (`assets/test/meshes/test_rifle.json`, one attachment per slot in `assets/test/meshes/test_rifle/`) and test pistol (`assets/test/meshes/test_pistol.json`) show the document format: the frame, the `weapon` bone, the sockets, and the slots with `mesh` options. They are test fixtures for the held-weapon tests, not game art. `crates/meshkernel/examples/test_fixtures.rs` builds them.
 
 ## References
@@ -108,14 +110,26 @@ A weapon that moves has a rig in its mesh document and a mechanism file beside i
 - The muzzle flash is a lit marker for 30 ms: the renderer has no emissive or particle path for a skinned character yet (issue #568).
 - Look at the mechanism: `genos-weapons --dump` gives the bone transforms per tick, and a copy of the document posed by those transforms, drawn with `render_view hard_edges: 40`, gives clay pictures at any tick. In the viewer, open the Weapon drawer, or send `viewer_view` `{weapon: {action: fire}, clip: weapon, time: T, play: false}` and step `time` to hold frames of the cycle.
 
+## A second rifle: the AK
+
+`assets/source/ak/` is the second worked example (an AKM-pattern rifle: `akkit.py` frame, `ak_body.py`, `ak_attach.py`, `bake_all.py`, `install.py`, `fit_check.py`, `overlay.py`, `clay.py`). It reuses `wkit.Doc` and `rig.py`.
+
+- Take the scale from a published length when there is no rail: the AK's 880 mm overall length gave 2.2011 px/mm on the primary photograph, and the sight radius (374 mm against 378 mm published) checks it. Record the landmarks as JSON (`references/landmarks.json`) and build from them in millimetres.
+- Author an attachment in the body's frame when it is easiest (stocks, handguards, the rear sight leaf, the optic): the slot's socket is then at the origin. A magazine's origin is its seat, a muzzle device's is the thread's shoulder.
+- A prism cap of a concave outline fans across the notch: the AK's first dust cover had a face across its recess, and the carrier crossed it (the intersection gate found it at the cap, `probe_cross.py`-style edge piercing). Build a concave section from convex pieces.
+- A rifle with no bolt hold-open sets `"hold_open": false`: the gates then expect the bolt forward on an empty chamber after the last shot and an empty reload that needs a rack.
+- The iron sight of a rifle with no optic rail is a slot too (`rear_sight`, one option: the leaf with its `sight_line` at the notch), so the `sights` list can name it.
+- Bake with `--finish-layers` and the `.weapon` `finish` as the build `--param` values (`bake_all.py`), so the baked maps are the default finish and the sliders compose from the layers.
+
 ## Optics and aiming down a sight
 
-A sight that the firer looks through is a lens, not a solid colour. The record is `docs/systems/scopes.md`.
+A sight that the firer looks through is a lens, not a solid colour. The world is rendered once at 1x; a magnified optic is a screen-space lens that traces the eye through the optic's data (ADR 0052). The record is `docs/systems/scopes.md`.
 
-- Give each optic an entry in the `.weapon` `optics` list: `name`, `docs` (the optic's document and every mount or riser that holds it), `kind` (`magnified`, `reflex`, `holographic`, `iron`), `magnification`, `eye_relief`, `exit_pupil_mm`, `field_of_view_deg` (true field), `lens_half` (the lens or window half size at the `sight_line` socket), `cut` (the depths along the line where the weapon is cut away: the optic's inside for a magnified optic, a thin slab round the glass for a reflex sight), `reticle` (`shape` `chevron`, `dot` or `ring_dot`, `size_moa`, `color`, `illumination`, `etched`), `zero_m`, `parallax_free_m`, `tint`, `distortion`. Use the maker's data: the ACOG TA31 is 4x32, 7 degree field, 38 mm eye relief, 8 mm exit pupil. The optic's `eye_relief` is the one source: leave it off the `sights` entry, and give iron sights an `iron` entry.
+- Give each optic an entry in the `.weapon` `optics` list: `name`, `docs` (the optic's document and every mount or riser that holds it), `kind` (`magnified`, `reflex`, `holographic`, `iron`), `magnification`, `eye_relief`, `exit_pupil_mm`, `field_of_view_deg` (true field), `lens_half` (the lens or window half size at the `sight_line` socket), `cut` (the depths along the line where the weapon is cut away: the optic's inside for a magnified optic, a thin slab round the glass for a reflex sight), `reticle` (`shape` `chevron`, `dot` or `ring_dot`, `size_moa`, `color`, `illumination`, `etched`), `zero_m`, `parallax_free_m` (a magnified optic's focus distance: the ACOG is 100 m), `focal_plane` (`first` or `second`), `tint`, `distortion`. Use the maker's data: the ACOG TA31 is 4x32, 7 degree field, 38 mm eye relief, 8 mm exit pupil. The optic's `eye_relief` is the one source: leave it off the `sights` entry, and give iron sights an `iron` entry.
 - Put `sight_line` on the lens centre (the ocular lens of a magnified optic, the window of a reflex sight). Do not paint a reticle on the glass for the picture: the lens pass draws it in the image's angles. A painted dot on the glass moves on the target when the head moves (the `reticle_at_infinity` knockout shows it).
 - Look through it: `viewer_view {"ads": {"sight": "primary", "chart": 100}}` (or `"offset"`), `"eye": [right, up, back]` in mm for an off-axis eye, `{"ads": null}` to leave. `genos-editor --scope enabled=off` draws the old solid optic for a before picture.
-- Run `genos-scopes --gates --calibrate`: the reticle on the bore's point at the zero, the reflex parallax over the window, the camera zoom and the exit pupil, for every optic option of every sight.
+- Run `genos-scopes --gates --calibrate`: the reticle on the bore's point at the zero, the reflex parallax over the window, the frame at 1x with the lens at the optic's magnification, the exit pupil and the reticle parallax table, for every optic option of every sight. `genos-scopes --picture` (headless Weston) measures the lens on a GPU.
+- The lens samples the 1x frame, so a magnified optic shows no more detail than the 1x frame holds; a steady aim sharpens edges over about one second (the lens history). Judge the picture after a steady aim.
 
 ## Working without the editor
 

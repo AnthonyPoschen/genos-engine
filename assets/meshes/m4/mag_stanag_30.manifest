@@ -1,0 +1,12 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "aea91de18d39f5f6",
+  "name": "stanag_30",
+  "role": "magazine",
+  "description": "USGI 30-round aluminium STANAG magazine, 5.56x45.",
+  "tags": ["usgi", "30_round", "aluminium"],
+  "family": "magazines",
+  "files": [{"path": "assets/meshes/m4/mag_stanag_30.json", "key": "a1aa3128eacd3378"}, {"path": "assets/meshes/m4/mag_stanag_30_albedo.png", "key": "1399266ed8753656"}, {"path": "assets/meshes/m4/mag_stanag_30_normal.png", "key": "19294057f57421fb"}, {"path": "assets/meshes/m4/mag_stanag_30_orm.png", "key": "a2343d9b430bd411"}, {"path": "assets/meshes/m4/mag_stanag_30_tint_mask.png", "key": "4f34ba78b0c58573"}],
+  "provides": [{"mount": "stanag_well", "caliber": "5.56x45", "rounds": 30}]
+}

@@ -28,7 +28,8 @@ An agent or a person can see, for each asset, the assets it uses and the assets 
   - `index.rs`: `Index::build`, `resolve`, `uses`, `used_by`, `reach`, `check`, `actions`, `ensure_key`, `sync`, `forget`, `fix`.
   - `anim.rs`: `Skeleton`, `ClipSet`, `ClipInfo`, `Action`, `Variant`, `ClipSource`, `resolve`, `clip_layer`, `pick`.
   - `report.rs`: the JSON replies and text lines the MCP commands and the CLI share.
-  - `bin/genos-assets.rs`: `refs`, `check`, `actions`, `key`, `sync`, `forget`.
+  - `bin/genos-assets.rs`: `refs`, `check`, `actions`, `key`, `sync`, `forget`, and the logical-asset commands of [asset organization](asset-organization.md).
+  - `manifest.rs`, `mount.rs`, `catalogue.rs`: manifests (their `files` are references), mount standards, logical assets ([asset organization](asset-organization.md)).
 - `crates/meshkernel`: `layers.rs` (`Slot`, `SlotOption`, `Target`), `links.rs` (`Links`: key, skeleton, clip sets, own actions, texture key; `repair_refs`; the link commands), `save.rs` (the saved form).
 - `crates/scene-program/src/asset_tools.rs`: `editor_asset_refs`, `editor_asset_check`, `editor_asset_actions`.
 - `crates/editor-dock/src/window/assets_pane.rs`: the Inspector's **Key**, **Uses** and **Used by** rows; `selection.rs`: `AssetKind::Asset` opens a row by selecting its asset.

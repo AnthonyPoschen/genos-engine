@@ -1058,7 +1058,7 @@ impl Gpu {
             count: u32,
             bindings: *const Binding,
         }
-        let bindings: Vec<Binding> = [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        let bindings: Vec<Binding> = [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
             .iter()
             .map(|&b| Binding {
                 binding: b,
@@ -1147,8 +1147,8 @@ impl Gpu {
                 ),
                 "lighting pipeline layout",
             )?;
-            // 3 sets × 21 storage bindings (1-4 and 15: the cone-traced cascades).
-            let size = Size { kind: 7, count: 63 };
+            // 3 sets × one storage buffer per binding of the layout.
+            let size = Size { kind: 7, count: 3 * set_info.count };
             let pool = PoolInfo {
                 s_type: 33,
                 next: std::ptr::null(),
@@ -1543,6 +1543,7 @@ impl Gpu {
         self.wait_all_inflight()?;
         self.wait_lighting_world();
         self.poll_lighting_world();
+        self.drop_lens_history();
         let (w, h) = (self.extent_w.max(1), self.extent_h.max(1));
         let settings = self.lighting.settings.clone();
         let tile = if settings.probes.tile == 0 {
@@ -1866,6 +1867,7 @@ impl Gpu {
                 (12, self.lighting.lamp_res.buffer),
                 (19, self.lighting.restir_buf.buffer),
                 (20, self.bound_or_standin(&self.lighting.area_mean)),
+                (21, self.bound_or_standin(&self.lens_hist)),
                 (1, self.bound_or_standin(&self.cone.table)),
                 (2, self.bound_or_standin(&self.cone.fine)),
                 (3, self.bound_or_standin(&self.cone.records)),
@@ -5626,6 +5628,7 @@ impl Gpu {
             }
         }
         // The world command buffer is freed with the compute command pool.
+        self.drop_lens_history();
         let mut gbuf = std::mem::replace(&mut self.lighting.gbuf, Buffer::empty());
         let mut work = std::mem::replace(&mut self.lighting.work, Buffer::empty());
         let mut out = std::mem::replace(&mut self.lighting.out, Buffer::empty());

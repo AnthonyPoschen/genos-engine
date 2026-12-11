@@ -17,8 +17,11 @@ tests=(
   "cone_stability:a_moved_lamp_lights_from_its_new_place_in_the_next_frame:${CONE_LAMP_GUARD:-cone_lamp_follow}"
   "cone_stability:a_clip_volume_swap_keeps_the_presented_frame_steady:${CONE_CLIP_STABLE_GUARD:-cone_clip_stable}"
   "cone_specular:a_metal_shows_what_it_reflects:${CONE_SPECULAR_GUARD:-cone_specular}"
-  "scope_picture:the_acog_magnifies_four_times_and_stays_sharp:${SCOPE_ZOOM_GUARD:-scope_true_zoom}"
+  "scope_picture:the_acog_magnifies_four_times_and_the_rest_stays_at_1x:${SCOPE_LENS_GUARD:-scope_screen_lens}"
+  "scope_picture:an_off_axis_eye_sees_the_crescent_where_the_optics_put_it:${SCOPE_PUPIL_GUARD:-scope_exit_pupil}"
   "scope_picture:the_reflex_dot_stays_on_the_target_when_the_eye_moves:${RETICLE_GUARD:-reticle_at_infinity}"
+  "scope_picture:a_steady_view_through_the_lens_is_sharp_after_accumulation:${SCOPE_HISTORY_GUARD:-scope_lens_accumulates}"
+  "scope_picture:the_lens_makes_no_render_image:${SCOPE_ONE_VIEW_GUARD:-scope_one_view}"
   "atlas_stream:a_far_fine_draw_is_sharp_beside_a_near_coarse_one:${ATLAS_FINEST_GUARD:-atlas_finest_draw}"
   "atlas_stream:a_coarse_resident_mip_draws_a_ramp_not_a_step:${ATLAS_STRETCH_GUARD:-atlas_linear_stretch}"
 )

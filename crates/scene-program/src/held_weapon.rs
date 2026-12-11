@@ -193,6 +193,10 @@ pub struct HeldWeapon {
     pub overrides: Vec<(Role, f64)>,
     pub reaching: Reaching,
     pub log: Vec<String>,
+    /// The instance's finish (wear and dirt): two bytes a game sends with
+    /// the instance when it spawns ([`genos_weapons::finish::Finish::encode`]);
+    /// the `.weapon` `finish` at first, `None` to draw the maps as baked.
+    pub finish: Option<genos_weapons::finish::Finish>,
 }
 
 fn smoothstep(x: f64) -> f64 {
@@ -243,7 +247,15 @@ impl HeldWeapon {
             overrides: Vec::new(),
             reaching: Reaching::default(),
             log: Vec::new(),
+            finish: None,
         }
+        .finished()
+    }
+
+    /// The weapon with its mechanism's default finish.
+    fn finished(mut self) -> HeldWeapon {
+        self.finish = self.mech.finish;
+        self
     }
 
     /// The character's joint slots by name: the pouch a magazine change
@@ -1120,6 +1132,16 @@ pub fn extra_name(e: &Extra) -> String {
 /// first), or the action or part is unknown.
 pub fn command(name: &str, args: &Value) -> Result<Value, String> {
     let mut all = runs();
+    let default = all.get(name).and_then(|r| r.weapon.as_ref()).and_then(|(_, w)| w.mech.finish);
+    if crate::weapon_finish::command(name, args, default)? {
+        if let Some((_, w)) = all.get_mut(name).and_then(|r| r.weapon.as_mut()) {
+            w.finish = crate::weapon_finish::get(name).or(default);
+        }
+        if args.get("action").is_none() && args.get("part").is_none() && all.get(name).is_none_or(|r| r.weapon.is_none()) {
+            // A character not yet playing: the finish is drawn all the same.
+            return Ok(genos_mcp::json::object([("finish", crate::weapon_finish::json(name, default))]));
+        }
+    }
     let run = all.get_mut(name).filter(|r| r.weapon.is_some()).ok_or_else(|| format!("{name} has no weapon mechanism (no assets/weapons/*.weapon names its key), and holds none (play the animator clip with a weapon worn)"))?;
     let mut outcome = None;
     if let Some(action) = args.get("action").and_then(Value::as_str) {
@@ -1163,7 +1185,14 @@ pub fn command(name: &str, args: &Value) -> Result<Value, String> {
         weapon.overrides.clear();
     }
     let reply = weapon.state_json(outcome);
-    Ok(with_world(reply, weapon, run.world))
+    Ok(with_finish(with_world(reply, weapon, run.world), name, weapon.mech.finish))
+}
+
+/// The reply with the weapon's `finish` ([`crate::weapon_finish::json`]).
+fn with_finish(reply: Value, name: &str, default: Option<genos_weapons::finish::Finish>) -> Value {
+    let Value::Object(mut pairs) = reply else { return reply };
+    pairs.push(("finish".to_owned(), crate::weapon_finish::json(name, default)));
+    Value::Object(pairs)
 }
 
 /// The reply with where the weapon is (model space, after the last pose):
@@ -1183,7 +1212,7 @@ fn with_world(reply: Value, weapon: &HeldWeapon, world: Option<Frame>) -> Value 
 /// The held weapon's state for the viewer's reply, when `name` holds one.
 #[must_use]
 pub fn state(name: &str) -> Option<Value> {
-    runs().get(name).and_then(|r| r.weapon.as_ref().map(|(_, w)| with_world(w.state_json(None), w, r.world)))
+    runs().get(name).and_then(|r| r.weapon.as_ref().map(|(_, w)| with_finish(with_world(w.state_json(None), w, r.world), name, w.mech.finish)))
 }
 
 /// A clone of the held weapon of `name`, for probes and tests.

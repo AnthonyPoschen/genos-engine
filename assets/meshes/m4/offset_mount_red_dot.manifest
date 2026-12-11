@@ -1,0 +1,14 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "230c9ddc2528a1e1",
+  "name": "offset_mount_red_dot",
+  "role": "attachment",
+  "description": "45 degree offset mount that carries a red dot beside the main optic.",
+  "tags": ["offset", "45_degree", "canted", "red_dot"],
+  "category": "mount",
+  "family": "mounts",
+  "files": [{"path": "assets/meshes/m4/offset_mount_red_dot.json", "key": "f36ab8a74b48bcc4"}, {"path": "assets/meshes/m4/offset_mount_red_dot_albedo.png", "key": "fcb55e9ff4c3727d"}, {"path": "assets/meshes/m4/offset_mount_red_dot_normal.png", "key": "4e01972bf03bf87e"}, {"path": "assets/meshes/m4/offset_mount_red_dot_orm.png", "key": "175fcc53b11ea964"}, {"path": "assets/meshes/m4/offset_mount_red_dot_tint_mask.png", "key": "e65cba604ba1b88c"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 5}],
+  "slots": [{"name": "offset_optic", "accepts": [{"mount": "rmr_footprint"}, {"mount": "picatinny", "rail_slots": 4}], "categories": ["optic"], "exclude": ["acog", "holographic"]}]
+}

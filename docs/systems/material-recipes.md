@@ -132,6 +132,19 @@ Limits of runtime tint:
 - Four tintable materials per mesh. A fifth tintable material gets no channel; the legend says so.
 - The tint is per asset slot, applied when the colour image loads. A change uploads the colour image again. There is no per-instance or per-draw tint on the GPU yet; that needs a material parameter in the G-buffer shade.
 
+## Finish layers (a weapon's wear and dirt at run time)
+
+A weapon has one `wear` and one `dirt` value (0 to 1) that change every part material at once, without a new bake (`docs/systems/weapons.md`).
+
+- `genos-mesh-build --finish-layers` also writes `<name>_albedo_clean.png` and `<name>_orm_clean.png` (the same texels shaded with no wear and no dirt) and `<name>_finish.png`: R is the wear at which the texel turns bare (byte `k` is wear `k / 254`; 255 is never), G is the dirt cavity (the value the bake multiplies by `dirt`), B is the material index, A is 255 where a texel is covered. The legend row of each material gets `finish`: `wears` and `dirties` (its recipe default is over 0), `wear_color`, `wear_roughness`, `wear_metallic` and `dirt_color`.
+- The threshold reads the edge turning at wear 0.1, 0.4 and 1.0 (the wear ball grows with wear) and interpolates between them, then finds the first of 254 steps where the wear field is over 0. This adds four edge-field reads a texel: the M4's 2048 attachments took 90 s for the material pass (it was about 1 s).
+- `genos_meshkernel::finish::compose(clean colour, clean ORM, finish, materials, wear, dirt)` gives the colour and ORM images: a texel whose threshold is at or under `wear` takes the bare values; dirt `dirt × cavity` mixes in as the bake does, and over it a light dust film (`0.4 × dirt²`, more in the recesses) that the bake does not have, so dirt 1 reads dusty at a distance. Every material that wears takes `wear`, and every one that gets dirty takes `dirt` (markings, lenses and bare machined steel stay clean). The edge wear is not antialiased.
+- Probe: `cargo run --release -p genos-meshkernel --example finish_compose -- STEM WEAR DIRT [--out OUT] [--compare]` composes one map set; `--compare` gives the share of texels that differ from the baked maps (run it at the finish the bake used, with dirt 0: the dust film is the runtime's only). The AK body at wear 0.35, dirt 0.4 before the film: 1.2 % of the texels differ in roughness or metallic, 2.4 % in colour (edge antialiasing and the interpolated turning). `crates/meshkernel/tests/material_wear.rs` checks that a compose matches a bake at wear 0.25, 0.6 and 1 within 2 % of the texels, that more wear bares more texels, and that a compose at the wrong wear fails the check.
+
+## Wood
+
+`wood_grain` (growth rings round an axis along +z, fibres along it; the period is the ring spacing) and `wood_laminate` (plies stacked along +x, as veneers glued parallel to a stock's sides, each ply a little lighter or darker; a curved face cuts them into contour stripes; the period is the ply thickness) are solid patterns. They read the part's position, so a part must lie along +z (a weapon's length). The recipes are `wood_laminate` and `wood_plain`.
+
 ## Code
 
 - `crates/assets/src/recipe.rs`: `Recipe`, `ParamDef`, `Pattern`, `Recipe::parse`, `Recipe::values`. `Kind::MaterialRecipe` in `lib.rs`; a recipe has no references.
@@ -141,6 +154,7 @@ Limits of runtime tint:
 - `crates/meshkernel/src/material_bake.rs`: the material pass, the patterns and the outputs.
 - `crates/meshkernel/src/bake_maps.rs`: the ray hit carries the face material.
 - `crates/meshasset/src/tint.rs`: `apply_tint`.
+- `crates/meshkernel/src/finish_bake.rs` (the finish map), `crates/meshkernel/src/finish.rs` (`compose`, `legend_materials`), `crates/meshkernel/examples/finish_compose.rs`.
 - `assets/materials/*.recipe`: the library (30 recipes: weapon finishes and the soldier set named in `assets/source/soldier/SPEC.md`). `genos-debug` review renders: `material_swatches --shape all` and `genos-editor --headless --viewer-gpu`.
 - `assets/test/materials/*.recipe`: the test fixtures (`test_metal`, `test_dielectric`, `test_coated`, `test_tintable`) that `crates/assets/tests/recipes.rs` and `crates/meshkernel/tests/material_wear.rs` read. Not game art.
 

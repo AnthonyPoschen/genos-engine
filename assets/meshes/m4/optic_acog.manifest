@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "6c817b8d29b22bea",
+  "name": "acog",
+  "role": "attachment",
+  "description": "Trijicon ACOG TA31 (M150 RCO) 4x prismatic sight on a flat-top mount.",
+  "tags": ["scope", "rco", "4x", "magnified"],
+  "category": "optic",
+  "family": "optics",
+  "files": [{"path": "assets/meshes/m4/optic_acog.json", "key": "91776b51d5f53da2"}, {"path": "assets/meshes/m4/optic_acog_albedo.png", "key": "b53b9bc1475d2b05"}, {"path": "assets/meshes/m4/optic_acog_normal.png", "key": "1f656cbc078839a4"}, {"path": "assets/meshes/m4/optic_acog_orm.png", "key": "69828cce684b65c3"}, {"path": "assets/meshes/m4/optic_acog_tint_mask.png", "key": "0bb6d4e019062c8d"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 4, "height_over_bore_mm": 64}]
+}

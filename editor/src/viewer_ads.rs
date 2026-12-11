@@ -52,6 +52,7 @@ fn lens_optic(o: &Optic) -> Option<LensOptic> {
         etched: o.reticle.etched,
         tint: o.tint.map(f),
         distortion: f(o.distortion),
+        parallax_free: f(o.parallax_free_m),
     })
 }
 

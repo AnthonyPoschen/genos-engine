@@ -1,0 +1,12 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "4b6902217bc8bf0e",
+  "name": "pmag_40",
+  "role": "magazine",
+  "description": "Polymer 40-round STANAG magazine (PMAG style), 5.56x45.",
+  "tags": ["pmag", "40_round", "polymer"],
+  "family": "magazines",
+  "files": [{"path": "assets/meshes/m4/mag_pmag_40.json", "key": "13d1fc6d3981a330"}, {"path": "assets/meshes/m4/mag_pmag_40_albedo.png", "key": "38e2ca8469b6cff3"}, {"path": "assets/meshes/m4/mag_pmag_40_normal.png", "key": "509182d09a99f2ef"}, {"path": "assets/meshes/m4/mag_pmag_40_orm.png", "key": "28e936a39321bc0d"}, {"path": "assets/meshes/m4/mag_pmag_40_tint_mask.png", "key": "a84a9160b47c8342"}],
+  "provides": [{"mount": "stanag_well", "caliber": "5.56x45", "rounds": 40}]
+}

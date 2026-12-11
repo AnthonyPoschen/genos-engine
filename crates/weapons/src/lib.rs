@@ -15,6 +15,7 @@
 
 pub mod casing;
 pub mod doc;
+pub mod finish;
 pub mod gates;
 pub mod hands;
 pub mod mechanism;

@@ -12,9 +12,9 @@ layout(push_constant) uniform Push {
     uvec4 params;
     uvec4 lamp;
     // The weapon optic's lens (scope_lens.glsl, scope.rs lens_words).
-    vec4 s0;
-    vec4 s1;
-    vec4 s2;
+    uvec4 s0;
+    uvec4 s1;
+    uvec4 s2;
     uvec4 s3;
     uvec4 s4;
 } pc;

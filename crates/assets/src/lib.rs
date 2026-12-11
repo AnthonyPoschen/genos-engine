@@ -13,14 +13,18 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 pub mod anim;
+pub mod catalogue;
 mod extract;
 pub mod index;
 pub mod key;
+pub mod manifest;
+pub mod mount;
 pub mod recipe;
 pub mod reference;
 pub mod registry;
 pub mod report;
 
+pub use catalogue::Catalogue;
 pub use index::{Finding, Index, Link, MeshActions, Resolution, Severity};
 pub use key::Key;
 pub use reference::{AssetRef, Edge};
@@ -63,11 +67,13 @@ pub enum Kind {
     /// A weapon's mechanism data: the rig roles, travel, actions and sockets
     /// of one mesh document (`.weapon`).
     Weapon,
+    /// What a family or library item is for, its files and its mounts (`.manifest`).
+    Manifest,
 }
 
 impl Kind {
     /// Every kind, in the order the list groups them.
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 14] = [
         Kind::Model,
         Kind::Mesh,
         Kind::Source,
@@ -78,6 +84,7 @@ impl Kind {
         Kind::Material,
         Kind::MaterialRecipe,
         Kind::Weapon,
+        Kind::Manifest,
         Kind::Sound,
         Kind::Scene,
         Kind::Script,
@@ -100,6 +107,7 @@ impl Kind {
             Kind::Animator => "animator",
             Kind::MaterialRecipe => "material_recipe",
             Kind::Weapon => "weapon",
+            Kind::Manifest => "manifest",
         }
     }
 
@@ -133,6 +141,7 @@ impl Kind {
             "anim" => Some(Kind::Animator),
             "recipe" => Some(Kind::MaterialRecipe),
             "weapon" => Some(Kind::Weapon),
+            manifest::EXTENSION => Some(Kind::Manifest),
             "wav" | "ogg" => Some(Kind::Sound),
             SCENE => Some(Kind::Scene),
             "rhai" => Some(Kind::Script),
@@ -328,7 +337,7 @@ fn is_mesh_document(path: &Path) -> bool {
 /// Whether the kind is a JSON document that keeps its key in its own `"key"` field.
 #[must_use]
 pub fn holds_own_key(kind: Kind, path: &Path) -> bool {
-    matches!(kind, Kind::Mesh | Kind::Skeleton | Kind::ClipSet | Kind::Animator | Kind::MaterialRecipe | Kind::Weapon) && path.is_file() && !is_binary_mesh(path)
+    matches!(kind, Kind::Mesh | Kind::Skeleton | Kind::ClipSet | Kind::Animator | Kind::MaterialRecipe | Kind::Weapon | Kind::Manifest) && path.is_file() && !is_binary_mesh(path)
 }
 
 /// Whether `path` is a binary mesh document (`.gmesh`). Its key is on its

@@ -1,0 +1,196 @@
+{
+ "assets/meshes/ak_rifle.json": {
+  "key": "377a2b0cb5a4e02f",
+  "slots": [
+   {
+    "name": "stock",
+    "order": 1,
+    "optional": false,
+    "default": "laminated",
+    "options": [
+     {
+      "name": "laminated",
+      "mesh": {
+       "path": "assets/meshes/ak/stock_laminated.json",
+       "key": "5f9d106a224c3d85"
+      },
+      "provides": "ak_rear_trunnion_tang"
+     },
+     {
+      "name": "plain",
+      "mesh": {
+       "path": "assets/meshes/ak/stock_plain.json",
+       "key": "faa06e7167ac9c74"
+      },
+      "provides": "ak_rear_trunnion_tang"
+     },
+     {
+      "name": "underfolder",
+      "mesh": {
+       "path": "assets/meshes/ak/stock_underfolder.json",
+       "key": "e23b802ee45ec8d5"
+      },
+      "provides": "ak_rear_trunnion_tang"
+     }
+    ],
+    "accepts": "ak_rear_trunnion_tang"
+   },
+   {
+    "name": "handguard",
+    "order": 2,
+    "optional": false,
+    "default": "laminated",
+    "options": [
+     {
+      "name": "laminated",
+      "mesh": {
+       "path": "assets/meshes/ak/handguard_laminated.json",
+       "key": "7f4ca7234e7bb66f"
+      },
+      "provides": "ak_handguard_retainers"
+     },
+     {
+      "name": "plain",
+      "mesh": {
+       "path": "assets/meshes/ak/handguard_plain.json",
+       "key": "3f8de359ce67783e"
+      },
+      "provides": "ak_handguard_retainers"
+     }
+    ],
+    "accepts": "ak_handguard_retainers"
+   },
+   {
+    "name": "rear_sight",
+    "order": 3,
+    "optional": false,
+    "default": "leaf",
+    "options": [
+     {
+      "name": "leaf",
+      "mesh": {
+       "path": "assets/meshes/ak/rear_sight.json",
+       "key": "32715c3ab7e2b02b"
+      },
+      "provides": "ak_rear_sight_base"
+     }
+    ],
+    "accepts": "ak_rear_sight_base"
+   },
+   {
+    "name": "magazine",
+    "order": 4,
+    "optional": false,
+    "default": "steel_30",
+    "options": [
+     {
+      "name": "steel_30",
+      "mesh": {
+       "path": "assets/meshes/ak/mag_steel_30.json",
+       "key": "ae302fbc1c5e09d4"
+      },
+      "provides": "ak_762x39_magazine_well"
+     },
+     {
+      "name": "bakelite_30",
+      "mesh": {
+       "path": "assets/meshes/ak/mag_bakelite_30.json",
+       "key": "3f3478b488cfb95d"
+      },
+      "provides": "ak_762x39_magazine_well"
+     },
+     {
+      "name": "rpk_40",
+      "mesh": {
+       "path": "assets/meshes/ak/mag_rpk_40.json",
+       "key": "fe0693da8a01b6b3"
+      },
+      "provides": "ak_762x39_magazine_well"
+     }
+    ],
+    "accepts": "ak_762x39_magazine_well"
+   },
+   {
+    "name": "muzzle",
+    "order": 5,
+    "optional": true,
+    "default": "brake",
+    "options": [
+     {
+      "name": "brake",
+      "mesh": {
+       "path": "assets/meshes/ak/muzzle_brake.json",
+       "key": "a3d215f1633a9d9f"
+      },
+      "provides": "thread_14x1_lh"
+     },
+     {
+      "name": "thread_protector",
+      "mesh": {
+       "path": "assets/meshes/ak/muzzle_thread_protector.json",
+       "key": "8c1a64a0d30678b5"
+      },
+      "provides": "thread_14x1_lh"
+     }
+    ],
+    "accepts": "thread_14x1_lh"
+   },
+   {
+    "name": "optic",
+    "order": 6,
+    "optional": true,
+    "default": null,
+    "options": [
+     {
+      "name": "pso1",
+      "mesh": {
+       "path": "assets/meshes/ak/optic_pso1.json",
+       "key": "f301ff04f30a0b10"
+      },
+      "provides": "ak_side_dovetail"
+     }
+    ],
+    "accepts": "ak_side_dovetail"
+   }
+  ]
+ },
+ "assets/meshes/ak/stock_laminated.json": {
+  "key": "5f9d106a224c3d85"
+ },
+ "assets/meshes/ak/stock_plain.json": {
+  "key": "faa06e7167ac9c74"
+ },
+ "assets/meshes/ak/stock_underfolder.json": {
+  "key": "e23b802ee45ec8d5"
+ },
+ "assets/meshes/ak/handguard_laminated.json": {
+  "key": "7f4ca7234e7bb66f"
+ },
+ "assets/meshes/ak/handguard_plain.json": {
+  "key": "3f8de359ce67783e"
+ },
+ "assets/meshes/ak/rear_sight.json": {
+  "key": "32715c3ab7e2b02b"
+ },
+ "assets/meshes/ak/mag_steel_30.json": {
+  "key": "ae302fbc1c5e09d4"
+ },
+ "assets/meshes/ak/mag_bakelite_30.json": {
+  "key": "3f3478b488cfb95d"
+ },
+ "assets/meshes/ak/mag_rpk_40.json": {
+  "key": "fe0693da8a01b6b3"
+ },
+ "assets/meshes/ak/muzzle_brake.json": {
+  "key": "a3d215f1633a9d9f"
+ },
+ "assets/meshes/ak/muzzle_thread_protector.json": {
+  "key": "8c1a64a0d30678b5"
+ },
+ "assets/meshes/ak/optic_pso1.json": {
+  "key": "f301ff04f30a0b10"
+ },
+ "assets/weapons/ak_rifle.weapon": {
+  "key": "75bb9d7b1f979845"
+ }
+}

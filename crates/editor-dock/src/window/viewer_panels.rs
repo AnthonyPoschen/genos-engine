@@ -64,6 +64,8 @@ pub(super) enum RowAction {
     Weapon(String),
     /// A weapon part's slider: its role, min and max.
     WeaponPart(String, u32, u32),
+    /// The weapon's finish slider: `wear` or `dirt`, 0 to 1.
+    Finish(String),
 }
 
 /// One drawer row: its text, whether it is the current choice, and its action
@@ -142,6 +144,17 @@ fn weapon_rows(s: &Value, rows: &mut Vec<DrawerRow>) {
         rows.push(line);
     }
     rows.push(row("  > Let parts go".into(), false, Some(RowAction::Weapon("clear_parts".into()))));
+    // The finish: wear and dirt drive every part material of the weapon at once.
+    let finish = s.get("finish");
+    let source = finish.and_then(|f| f.get("source")).and_then(Value::as_str).unwrap_or("baked");
+    rows.push(row(format!("Finish ({source})"), false, None));
+    for key in ["wear", "dirt"] {
+        let value = finish.and_then(|f| f.get(key)).and_then(Value::as_f64);
+        let shown = value.map_or_else(|| "as baked".to_owned(), |v| format!("{v:.2}"));
+        let mut line = row(format!("  {key} {shown}"), source == "set", Some(RowAction::Finish(key.to_owned())));
+        line.slider = Some(millionths(super::px(value.unwrap_or(0.0)).unwrap_or(0.0)));
+        rows.push(line);
+    }
 }
 
 /// The longest step one frame of playback takes, seconds: a stall does not jump the clip.
@@ -359,6 +372,10 @@ impl Editor {
                 let _ = (source.weapon)(&doc, &object([("part", string(role)), ("value", genos_json::float(value))]));
                 let _ = self.weapon_playing();
             }
+            Some(RowAction::Finish(key)) => {
+                let doc = viewer.doc.clone();
+                let _ = (source.weapon)(&doc, &genos_json::Value::Object(vec![(key, genos_json::float(f64::from(share)))]));
+            }
             _ => return false,
         }
         true
@@ -380,7 +397,7 @@ impl Editor {
             }
             RowAction::Wear { slot, part } => self.wear(&slot, &part),
             RowAction::Checkpoint(name) => self.go_to_checkpoint(&name),
-            RowAction::Param(..) | RowAction::WeaponPart(..) => Ok(()),
+            RowAction::Param(..) | RowAction::WeaponPart(..) | RowAction::Finish(..) => Ok(()),
             RowAction::Weapon(action) => self.weapon_action(&object([("action", string(action))])).map(|_| ()),
             RowAction::Clip(None) => self.pose_by(None, 0.0, false),
             RowAction::Clip(Some(name)) => {

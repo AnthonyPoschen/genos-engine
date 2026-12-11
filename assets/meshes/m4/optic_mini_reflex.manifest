@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "57fa334e8efb36a7",
+  "name": "mini_reflex",
+  "role": "attachment",
+  "description": "Mini reflex sight body; it sits on a riser or an offset mount, not on a rail by itself.",
+  "tags": ["red_dot", "rmr", "1x", "reflex"],
+  "category": "optic",
+  "family": "optics",
+  "files": [{"path": "assets/meshes/m4/optic_mini_reflex.json", "key": "86e1a7205a06278f"}, {"path": "assets/meshes/m4/optic_mini_reflex_albedo.png", "key": "75df9e0f41e98d00"}, {"path": "assets/meshes/m4/optic_mini_reflex_normal.png", "key": "50b68582a1622d83"}, {"path": "assets/meshes/m4/optic_mini_reflex_orm.png", "key": "99321a08817840ac"}, {"path": "assets/meshes/m4/optic_mini_reflex_tint_mask.png", "key": "071f92326c322616"}],
+  "provides": [{"mount": "rmr_footprint"}]
+}
