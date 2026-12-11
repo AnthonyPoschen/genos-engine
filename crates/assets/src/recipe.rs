@@ -243,6 +243,7 @@ pub enum CamoShape {
 }
 
 impl CamoShape {
+    #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             CamoShape::Blob => "blob",

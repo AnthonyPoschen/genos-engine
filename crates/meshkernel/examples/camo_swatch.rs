@@ -50,7 +50,7 @@ fn parse(raw: &[String]) -> Result<Option<Args>, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
-            "--materials" => args.materials = it.next().cloned().ok_or("--materials needs a value")?,
+            "--materials" => it.next().ok_or("--materials needs a value")?.clone_into(&mut args.materials),
             "--out" => args.out = PathBuf::from(it.next().ok_or("--out needs a value")?),
             "--width" => args.width = number("--width", it.next())?,
             "--height" => args.height = number("--height", it.next())?,
@@ -61,7 +61,7 @@ fn parse(raw: &[String]) -> Result<Option<Args>, String> {
                 args.origin = <[f64; 3]>::try_from(parts.as_slice()).map_err(|_| "--origin is x,y,z in metres")?;
             }
             other if other.starts_with('-') => return Err(format!("unknown option {other}; run with --help")),
-            other => args.name = other.to_owned(),
+            other => other.clone_into(&mut args.name),
         }
     }
     if args.name.is_empty() {
@@ -103,20 +103,20 @@ fn run() -> Result<(), String> {
     let path = format!("{}/{}.recipe", args.materials, args.name);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
     let recipe = Recipe::parse(&text).map_err(|e| format!("{path}: {e}"))?;
-    let (w, h) = (pixels(args.width, args.px_per_cm)?, pixels(args.height, args.px_per_cm)?);
+    let (wide, high) = (pixels(args.width, args.px_per_cm)?, pixels(args.height, args.px_per_cm)?);
     let step = 0.01 / args.px_per_cm;
-    let mut rgba = vec![255_u8; w * h * 4];
+    let mut rgba = vec![255_u8; wide * high * 4];
     let mut fy = 0.0_f64;
-    for row in 0..h {
+    for row in 0..high {
         // Row 0 is the top of the cloth.
         let y = args.origin[1] + (args.height * 0.01) - (fy + 0.5) * step;
         let mut fx = 0.0_f64;
-        for col in 0..w {
+        for col in 0..wide {
             let x = args.origin[0] + (fx + 0.5) * step;
-            let c = camo_base(&recipe, [x, y, args.origin[2]]);
-            let at = (row * w + col) * 4;
+            let color = camo_base(&recipe, [x, y, args.origin[2]]);
+            let at = (row * wide + col) * 4;
             for k in 0..3 {
-                rgba[at + k] = srgb8(c[k]);
+                rgba[at + k] = srgb8(color[k]);
             }
             fx += 1.0;
         }
@@ -124,17 +124,17 @@ fn run() -> Result<(), String> {
     }
     std::fs::create_dir_all(&args.out).map_err(|e| format!("{}: {e}", args.out.display()))?;
     let png = args.out.join(format!("{}_swatch.png", args.name));
-    std::fs::write(&png, png_rgba(&rgba, w, h)).map_err(|e| format!("{}: {e}", png.display()))?;
+    std::fs::write(&png, png_rgba(&rgba, wide, high)).map_err(|e| format!("{}: {e}", png.display()))?;
     let mut colors = vec![recipe.base_color];
     match &recipe.camo {
         Some(Camo::Layers(layers)) => colors.extend(layers.iter().map(|l| l.color)),
-        Some(Camo::Bands { colors: bands, .. }) => colors = bands.clone(),
+        Some(Camo::Bands { colors: bands, .. }) => colors.clone_from(bands),
         None => {}
     }
     let list: Vec<String> = colors.iter().map(|c| format!("[{}, {}, {}]", c[0], c[1], c[2])).collect();
     let json = args.out.join(format!("{}_colors.json", args.name));
     std::fs::write(&json, format!("[{}]\n", list.join(", "))).map_err(|e| format!("{}: {e}", json.display()))?;
-    println!("{} ({w} x {h} px, {} px/cm)\n{}", png.display(), args.px_per_cm, json.display());
+    println!("{} ({wide} x {high} px, {} px/cm)\n{}", png.display(), args.px_per_cm, json.display());
     Ok(())
 }
 

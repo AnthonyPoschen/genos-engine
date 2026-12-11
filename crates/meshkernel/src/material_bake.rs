@@ -752,6 +752,7 @@ const CAMO_TABLE_WARP: f64 = 0.6;
 /// The base colour a recipe's camo gives at `at` (metres, before the
 /// per-material seed), with no tint, weave shade, wear or dirt: what a flat
 /// swatch of the print shows. A recipe with no camo gives its `base_color`.
+#[must_use]
 pub fn camo_base(recipe: &Recipe, at: V3) -> [f64; 3] {
     match &recipe.camo {
         None => recipe.base_color,
@@ -770,8 +771,8 @@ fn camo_layers(base: [f64; 3], layers: &[CamoLayer], at: V3) -> [f64; 3] {
         let band = layer.shape == CamoShape::Band;
         let t = camo_threshold(layer.coverage, band);
         let n = if band { camo_band(q, layer.warp) } else { camo_field(q, layer.warp) };
-        let e = (layer.edge * CAMO_SPREAD).max(1.0e-6);
-        color = mix3(color, layer.color, smoothstep(t - e, t + e, n));
+        let soft = (layer.edge * CAMO_SPREAD).max(1.0e-6);
+        color = mix3(color, layer.color, smoothstep(t - soft, t + soft, n));
     }
     color
 }
