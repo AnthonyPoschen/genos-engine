@@ -5,6 +5,9 @@
 # and fog_on: one checkbox each, for the Features tab.
 # Every setting left out here is still set by an MCP command; the test in
 # editor_menu.rs lists each one with its command.
+# The Limits tab edits the joint limit of one bone of the document the mesh
+# viewer shows (limit_view.rs); editor_anim_limits and editor_anim_limit_edit
+# do the same over MCP. Its rows show only when that document links a skeleton.
 Scene | - | - | open | scene
 Scene | - | - | open | checkpoint
 Scene | - | - | open | view
@@ -21,3 +24,13 @@ Perf | - | - | open | stall
 Perf | - | - | open | gi_passes
 Perf | - | - | open | gi_work
 Perf | - | - | open | fog_ms
+Limits | - | - | open | limit_clamp
+Limits | - | - | open | limit_bone
+Limits | - | - | open | limit_shape
+Limits | - | - | open | limit_roll
+Limits | - | - | open | limit_flex_lo
+Limits | - | - | open | limit_flex_hi
+Limits | - | - | open | limit_side_lo
+Limits | - | - | open | limit_side_hi
+Limits | - | - | open | limit_twist_lo
+Limits | - | - | open | limit_twist_hi

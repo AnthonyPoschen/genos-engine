@@ -5,6 +5,7 @@
 
 mod animation;
 pub mod ik;
+pub mod limits;
 pub mod attach;
 pub mod animator;
 pub mod fade;
@@ -94,7 +95,7 @@ pub use reflections::{
 pub use edit::{is_sun, sun_angles, sun_direction, EditError};
 pub use mesh_snapshot::{
     discover_sibling_maps, MeshSnapshot, SiblingMaps, SnapshotBone, SnapshotCheck,
-    SnapshotCheckpoint, SnapshotClip, SnapshotCorrective, ANIMATOR_CLIP, SnapshotMaps, SnapshotPose, SnapshotSlot, SnapshotTexture,
+    SnapshotCheckpoint, SnapshotClip, SnapshotCorrective, SnapshotLimitLine, ANIMATOR_CLIP, SnapshotMaps, SnapshotPose, SnapshotSlot, SnapshotTexture,
 };
 pub use sun::{solar_angles, SunClock};
 pub use live_script::eval;

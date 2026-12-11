@@ -54,6 +54,7 @@ impl Scene {
             sun_clock: crate::SunClock::default(),
             debug: DebugSettings::default(),
             fps_counter: FpsCounterSettings::default(),
+            animation: crate::animation::AnimationSettings::preset(crate::animation::AnimQuality::High),
             menu: MenuSettings::default(),
             event_loop: EventLoopSettings::default(),
             reflections: ReflectionSettings::default(),

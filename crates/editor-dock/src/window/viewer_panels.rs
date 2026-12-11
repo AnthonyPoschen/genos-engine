@@ -176,6 +176,7 @@ impl Viewer {
             if pose.bones.len() == self.shown.bones.len() {
                 self.shown.bones.clone_from(&pose.bones);
             }
+            self.shown.limit_lines.clone_from(&pose.limit_lines);
             if pose.bone_dual_quats.len() == self.shown.bones.len() && !pose.bone_dual_quats.is_empty() {
                 self.shown.bone_dual_quats.clone_from(&pose.bone_dual_quats);
             } else {
@@ -188,6 +189,7 @@ impl Viewer {
             self.shown.bone_dual_quats.clear();
             self.shown.positions.clone_from(&self.worn_rest);
             self.shown.bones.clone_from(&self.snapshot.bones);
+            self.shown.limit_lines.clone_from(&self.snapshot.limit_lines);
         }
         self.look += 1;
         if self.shown.bone_dual_quats.is_empty() {

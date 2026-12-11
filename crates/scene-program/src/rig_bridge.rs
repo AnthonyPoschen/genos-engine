@@ -46,6 +46,12 @@ pub fn euler_quat(degrees: [f64; 3]) -> Q {
     q_mul(q_mul([cz, 0.0, 0.0, sz], [cy, 0.0, sy, 0.0]), [cx, sx, 0.0, 0.0])
 }
 
+/// The animator's joint limits for `joints` (slot order) from the shared skeleton's ranges and share rules.
+#[must_use]
+pub fn limits_of(skeleton: &genos_assets::anim::Skeleton, joints: &[String]) -> genos_scene::limits::Limits {
+    genos_scene::limits::Limits::bind(joints, |name| Some((skeleton.bone(name)?.limit?, skeleton.axes(name)?)), &skeleton.shares)
+}
+
 fn narrow(value: f64) -> f32 {
     genos_math::f32_from_f64(value)
 }

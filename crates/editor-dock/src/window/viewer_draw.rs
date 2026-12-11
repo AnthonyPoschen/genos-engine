@@ -55,6 +55,12 @@ impl Editor {
                 .map(|dash| Stroke { a: dash.a, b: dash.b, width: dash.width, color: dash.color })
                 .collect();
         }
+        // The joint limits an agent or the Limits tab chose, over the bones.
+        bone_strokes.extend(
+            super::viewer_bones::limit_strokes(&viewer.shown, &picture, layout.area)
+                .into_iter()
+                .map(|line| Stroke { a: line.a, b: line.b, width: line.width, color: line.color }),
+        );
         let viewer = &*viewer;
         let mut rects = Vec::new();
         paint_frame(&mut rects, viewer, &layout, &shaded, &bone_paints, !gpu);

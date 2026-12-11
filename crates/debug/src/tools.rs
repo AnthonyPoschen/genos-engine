@@ -1992,6 +1992,11 @@ impl Tools {
                 reply(fog_settings_value(&ctx.host.scene().fog))
             }
             "get_fog_stats" => reply(fog_stats_value(ctx.host.scene(), ctx.renderer)),
+            "get_animation_settings" => reply(obj(vec![("text", text(genos_scene::EngineSettings::to_text(&ctx.host.scene().animation)))])),
+            "set_animation_settings" => {
+                apply_animation_update(&mut ctx.host.scene().animation, args.0)?;
+                reply(obj(vec![("text", text(genos_scene::EngineSettings::to_text(&ctx.host.scene().animation)))]))
+            }
             "get_menu_settings" => reply(menu_value(&ctx.host.scene().menu.effective())),
             "set_menu_settings" => {
                 apply_menu_update(&mut ctx.host.scene().menu, args.0)?;
@@ -3350,6 +3355,30 @@ fn menu_value_text(value: &Value) -> Result<String, String> {
         return Ok(format!("{n:?}"));
     }
     Err("a menu value is a string, number, bool, or list".into())
+}
+
+/// `set_animation_settings`: `text` (key=value lines) and then each other key, through `set_key`.
+fn apply_animation_update(settings: &mut genos_scene::AnimationSettings, args: &Value) -> Result<(), String> {
+    let Value::Object(pairs) = args else {
+        return Err("animation settings are an object".into());
+    };
+    let mut next = *settings;
+    if let Some(body) = args.get("text").and_then(|v| v.as_str()) {
+        for line in body.split(|c| c == '\n' || c == ';').map(str::trim).filter(|l| !l.is_empty()) {
+            let (key, value) = line.split_once('=').ok_or_else(|| format!("animation line needs key=value, got {line}"))?;
+            next.set_key(key, value)?;
+        }
+    }
+    for (key, value) in pairs.iter().filter(|(k, _)| k != "text") {
+        let value = match value {
+            Value::Bool(on) => if *on { "on".to_owned() } else { "off".to_owned() },
+            Value::String(s) => s.clone(),
+            other => other.as_f64().map(|n| n.to_string()).ok_or_else(|| format!("{key}: a number, a string or true/false"))?,
+        };
+        next.set_key(key, &value)?;
+    }
+    *settings = next;
+    Ok(())
 }
 
 fn apply_fps_update(settings: &mut FpsCounterSettings, args: &Value) -> Result<(), String> {

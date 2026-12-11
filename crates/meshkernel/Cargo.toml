@@ -13,6 +13,7 @@ genos-assets = { path = "../assets" }
 genos-json = { path = "../json" }
 genos-load = { path = "../load" }
 genos-meshcheck = { path = "../meshcheck" }
+genos-math = { path = "../math" }
 
 [[bin]]
 name = "genos-mesh-build"

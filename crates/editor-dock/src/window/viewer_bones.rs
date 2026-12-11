@@ -476,6 +476,20 @@ fn clip(mut a: [f32; 2], mut b: [f32; 2], area: Rect) -> Option<([f32; 2], [f32;
     Some((a, b))
 }
 
+/// The joint-limit lines of `snapshot` (`editor_anim_limits`), two pixels wide, cut to `area`.
+pub(super) fn limit_strokes(snapshot: &MeshSnapshot, picture: &Picture, area: Rect) -> Vec<StrokeKind> {
+    snapshot
+        .limit_lines
+        .iter()
+        .filter_map(|line| {
+            let a = picture.project(Vec3::new(line.a[0], line.a[1], line.a[2]))?;
+            let b = picture.project(Vec3::new(line.b[0], line.b[1], line.b[2]))?;
+            let (a, b) = clip([area.x + a.x, area.y + a.y], [area.x + b.x, area.y + b.y], area)?;
+            Some(StrokeKind { a, b, width: 2.0, color: line.colour })
+        })
+        .collect()
+}
+
 /// Midpoint of a bone in window pixels, for its name.
 pub(super) fn label_at(bone: &genos_scene::SnapshotBone, picture: &Picture, area: Rect) -> Option<[f32; 2]> {
     let (head, tail) = point(bone);
@@ -506,6 +520,20 @@ mod tests {
             ],
             ..MeshSnapshot::default()
         }
+    }
+
+    #[test]
+    fn a_limit_line_becomes_a_stroke_in_its_colour_through_the_picture() {
+        let picture = picture();
+        let area = Rect { x: 10.0, y: 20.0, w: 80.0, h: 80.0 };
+        let line = genos_scene::SnapshotLimitLine { a: [0.0, 0.0, 0.0], b: [0.0, 0.5, 0.0], colour: [0.0, 0.9, 0.9] };
+        let snapshot = MeshSnapshot { limit_lines: vec![line], ..arm() };
+        let strokes = limit_strokes(&snapshot, &picture, area);
+        assert_eq!(strokes.len(), 1);
+        let (a, b) = (picture.project(Vec3::new(0.0, 0.0, 0.0)).unwrap(), picture.project(Vec3::new(0.0, 0.5, 0.0)).unwrap());
+        assert!((strokes[0].a[0] - (area.x + a.x)).abs() < 1.0e-3 && (strokes[0].b[1] - (area.y + b.y)).abs() < 1.0e-3);
+        assert_eq!(strokes[0].color, [0.0, 0.9, 0.9]);
+        assert!(limit_strokes(&arm(), &picture, area).is_empty());
     }
 
     #[test]
