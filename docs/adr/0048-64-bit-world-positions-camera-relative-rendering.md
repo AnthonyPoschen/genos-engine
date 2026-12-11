@@ -1,6 +1,6 @@
 # 0048: 64-bit world positions and camera-relative rendering
 
-Status: **Proposed** (11 Dec 2026). Anthony Poschen reviews this before it is accepted. This file does not accept itself. Plan: [world plan](../systems/world/plan.md) phase W1.
+Status: **Proposed** (11 Dec 2026) until this PR merges. **Accepted by Anthony 2026-12-11**: decisions 1 to 4 and 6, including the supersession of [Math](../systems/math.md)'s "positions stay `f32`" and [ADR 0040](0040-vehicle-domains.md) decision 8. Decision 5 (the wire) was rejected as first written (`i32` millimetres) and is rewritten below as Anthony asked: the client holds exactly the server's position. Plan: [world plan](../systems/world/plan.md) phase W1.
 
 ## Context
 
@@ -27,12 +27,12 @@ The server must also simulate players who are far apart. One process cannot keep
 
 ## Decision
 
-1. **World positions are `f64`.** The scene, the ECS root transform, physics body positions, the server, the stream cell index, and Rhai (whose float is already `f64`) store a world position as `f64` metres. The new type is `WorldPos` (`DVec3` in `genos-math`). Rotations, scales, velocities, local offsets, mesh vertices, and GPU data stay `f32`.
-2. **The GPU sees camera-relative `f32`.** The CPU computes each translation as `(object_world - camera_world)` in `f64`, then narrows it to `f32`. The view matrix has no translation. A GPU-driven instance stores its stream cell index (integers) and an `f32` offset inside the cell. The cull shader computes `(cell - camera_cell) * cell_size` exactly in integers and then adds the two small `f32` offsets ([ADR 0050](0050-gpu-driven-rendering.md)).
-3. **Lighting keys stay world-anchored.** The renderer uploads the camera's integer stream cell and its `f32` offset inside that cell. A shader rebuilds an integer world-cell coordinate from those values and the camera-relative position. The cache key is the same for every camera position. "Stored light does not depend on the camera" ([ADR 0012](0012-gi.md)) stays true.
-4. **Physics stores `f64` positions and solves in a local frame.** A body's position is `WorldPos`. The broadphase uses `f32` bounds relative to the body's stream cell. The narrowphase and the solver for a pair, or for an island, work in `f32` relative to an anchor (the first body's position). The integrator adds an `f32` displacement to the `f64` position. This is the Jolt double-precision layout. `World::shift_origin` stays for the orbit fixture and becomes a no-op for the world.
-5. **The wire stays absolute `i32` millimetres** ([core-networking plan](../systems/core-networking/plan.md)). ±2 147 km covers the map. The server quantizes its `f64` position.
-6. **The world origin is the map's south-west corner at sea level.** Positions in the map are positive on X and Z. This keeps the stream cell index non-negative.
+1. **World positions are `f64`.** The scene, the ECS root transform, physics body positions, the server, the world cell index, and Rhai (whose float is already `f64`) store a world position as `f64` metres. The new type is `WorldPos` (`DVec3` in `genos-math`). Rotations, scales, velocities, local offsets, mesh vertices, and GPU data stay `f32`.
+2. **The GPU sees camera-relative `f32`.** The CPU computes each translation as `(object_world - camera_world)` in `f64`, then narrows it to `f32`. The view matrix has no translation. A GPU-driven instance stores its world cell index (integers) and an `f32` offset inside the cell. The cull shader computes `(cell - camera_cell) * cell_size` exactly in integers and then adds the two small `f32` offsets ([ADR 0050](0050-gpu-driven-rendering.md)).
+3. **Lighting keys stay world-anchored.** The renderer uploads the camera's integer world cell and its `f32` offset inside that cell. A shader rebuilds an integer world-cell coordinate from those values and the camera-relative position. The cache key is the same for every camera position. "Stored light does not depend on the camera" ([ADR 0012](0012-gi.md)) stays true.
+4. **Physics stores `f64` positions and solves in a local frame.** A body's position is `WorldPos`. The broadphase uses `f32` bounds relative to the body's world cell. The narrowphase and the solver for a pair, or for an island, work in `f32` relative to an anchor (the first body's position). The integrator adds an `f32` displacement to the `f64` position. This is the Jolt double-precision layout. `World::shift_origin` stays for the orbit fixture and becomes a no-op for the world.
+5. **The wire is lossless.** A replicated position lies on a fixed-point grid of 2⁻¹⁶ m (15.3 µm). The server snaps each replicated body's `f64` position to that grid at the end of every tick. Every multiple of 2⁻¹⁶ below 2³⁷ m is exact in `f64`, so the grid value and the `f64` value are the same bits. The wire carries the world cell index and the fixed-point offset in that cell, delta-encoded against the snapshot the client acknowledged ([core-networking plan](../systems/core-networking/plan.md), Positions on the wire). The client rebuilds the same `f64` bits. Server and client hold bit-identical positions, so nothing drifts or jitters between them. Rotations and velocities are snapped to their wire grids the same way.
+6. **The world origin is the map's south-west corner at sea level.** Positions in the map are positive on X and Z. This keeps the world cell index non-negative.
 
 ## Origin rebasing, evaluated
 
@@ -59,8 +59,9 @@ The decision is `f64`. Rebasing stays inside physics only for the orbit fixture,
 ## Consequences
 
 - `genos-math` adds `DVec3` and the narrowing helpers. [Math](../systems/math.md) says "Positions stay `f32`". This ADR changes that rule for world positions. Directions and local positions stay `f32`.
-- **Conflict, named.** [ADR 0040](0040-vehicle-domains.md) decision 8 says "A wide position for every body stays out", and `CONTEXT.md` says "Math positions stay `f32`" under **Wide position**. This ADR proposes to supersede those clauses. The orbit's `WidePos` becomes a `WorldPos`. ADR 0040 changes only if this ADR is accepted.
-- The physics plan's wire table stores millimetres "relative to `World::origin`". With the origin fixed at the map corner, that value is absolute. The table does not change.
+- **Superseded (accepted by Anthony 2026-12-11).** [ADR 0040](0040-vehicle-domains.md) decision 8 ("A wide position for every body stays out"), [Math](../systems/math.md) ("positions stay `f32`"), and the `CONTEXT.md` **Wide position** clause "Math positions stay `f32`". Each file carries a note that points here. The orbit's `WidePos` becomes a `WorldPos`.
+- The physics plan's wire table (millimetres relative to `World::origin`, `i32`) is replaced by the lossless cell-and-offset form of decision 5. The core-networking plan wins on wire names.
+- The snap to 2⁻¹⁶ m costs at most 7.6 µm per tick per axis, by round-to-nearest. A body at 0.05 m/s moves 54 grid steps per tick, so slow motion survives.
 - The render upload changes from a world matrix per object to a camera-relative matrix per object. `CAMERA_FAR` becomes a setting ([ADR 0050](0050-gpu-driven-rendering.md), world plan W4).
 - Save files and scene files write `f64` text. Old `f32` files parse without a change.
 
@@ -69,14 +70,14 @@ The decision is `f64`. Rebasing stays inside physics only for the orbit fixture,
 - A unit cube at (16 000, 50, 16 000) seen from 1 m away, with the camera moving 1 mm per frame for 600 frames: the clip-space position of each corner changes monotonically, and the deviation from the `f64` reference is < 1 µm in eye space.
 - A box that slides at 0.05 m/s on a plane at (16 000, 0, 16 000) for 10 s ends within 1 µm of the same box at (0, 0, 0).
 - A surface at 16 km gives the same 6.25 cm cache key from 1 000 random camera positions within 200 m.
-- A pose at (16 000, 0, 16 000) quantizes to the wire and back with an error ≤ 0.5 mm.
+- A snapped pose at (16 000.123, 7.5, 15 999.9) goes to the wire and back with the same `f64` bits, and 10 000 ticks of a moving body on a server and a client that reads only the snapshots end with identical bits.
 
 ## Networking
 
-- Replicated state: the quantized `f64` position (absolute `i32` millimetres). No origin message for the world.
+- Replicated state: the snapped `f64` position as a world cell index plus a 2⁻¹⁶ m fixed-point offset, delta-encoded. No origin message for the world.
 - Authority: the server's `f64` position.
-- Prediction / rollback: the owned body predicts in `f64`. Replay restores `f64` from the quantized snapshot.
-- Determinism: same-process `f64` and `f32` math is deterministic. Cross-machine peers compare quantized values.
+- Prediction / rollback: the owned body predicts in `f64`, snapped like the server. Replay restores the exact server bits from the snapshot.
+- Determinism: same-process `f64` and `f32` math is deterministic. Cross-machine peers hold the server's bits for every replicated position; a predicted owned body is compared bit for bit after the snap.
 - Headless server: `f64` positions, no GPU narrowing.
 
 ## References
