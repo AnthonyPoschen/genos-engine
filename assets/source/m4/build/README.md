@@ -6,7 +6,7 @@ These scripts are the replayable record of the weapon meshes. Each one writes a 
 |---|---|
 | `wkit.py` | The kit: prisms, lathes, bevelled boxes, rail teeth arrays, knurling and stippling, stamped markings, screw heads, and the game-mesh UV commands. It also holds the photograph-to-rifle frame (1.256 px/mm). |
 | `m4_body.py LOD OUT [photo]` | The rifle body. `photo` puts the stock one position in, as on the primary photograph, for the silhouette score. |
-| `m4_attach.py NAME LOD OUT` | One attachment: `optic_acog`, `optic_red_dot`, `optic_holographic`, `optic_iron`, `muzzle_flash_hider`, `muzzle_suppressor`, `foregrip_vertical`, `foregrip_angled`, `rail_laser`, `rail_flashlight`, `sight_front`, `mag_stanag_30`, `mag_pmag_40`, `optic_mini_reflex` (a generic open-emitter micro reflex sight), `offset_mount` (the 45 degree offset mount). |
+| `m4_attach.py NAME LOD OUT` | One attachment: `optic_acog`, `optic_red_dot`, `optic_holographic`, `optic_iron`, `muzzle_flash_hider`, `muzzle_suppressor`, `foregrip_vertical`, `foregrip_angled`, `rail_laser` (the full size laser, side rails), `rail_laser_compact` (the top rail laser), `rail_flashlight`, `sight_front`, `mag_stanag_30`, `mag_pmag_40`, `optic_mini_reflex` (a generic open-emitter micro reflex sight), `offset_mount` (the 45 degree offset mount). |
 | `pistol.py LOD OUT` | The M17-class pistol ([../../pistol/DIMENSIONS.md](../../pistol/DIMENSIONS.md)). |
 | `build.sh DOC CMDS` | Runs a list into a fresh document, in chunks of 1000 (`mesh_do` takes at most 1024 commands a call). |
 | `bake.sh NAME HI LO SIZE LEVELS OUT [MEM] [ARGS]` | Builds both documents, subdivides the master `LEVELS` times with `crease_angle: 30`, and runs `genos-mesh-build`. Holds the shared heavy-run lock. |

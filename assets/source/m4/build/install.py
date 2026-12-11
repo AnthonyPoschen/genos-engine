@@ -21,7 +21,7 @@ mesh_do = os.path.join(root, "target/release/examples/mesh_do")
 old = json.load(open(os.path.join(here, "keys.json")))
 
 ATT = ["optic_acog", "optic_red_dot", "optic_holographic", "optic_iron", "muzzle_flash_hider", "muzzle_suppressor",
-       "foregrip_vertical", "foregrip_angled", "rail_laser", "rail_flashlight", "sight_front", "mag_stanag_30", "mag_pmag_40",
+       "foregrip_vertical", "foregrip_angled", "rail_laser", "rail_laser_compact", "rail_flashlight", "sight_front", "mag_stanag_30", "mag_pmag_40",
        "optic_mini_reflex"]
 items = [("m4/built", "m4_rifle", "assets/meshes/m4_rifle.json"), ("pistol/built", "pistol", "assets/meshes/pistol.json")]
 items += [("att/built/%s" % a, a, "assets/meshes/m4/%s.json" % a) for a in ATT]

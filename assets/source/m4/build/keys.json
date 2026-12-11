@@ -155,8 +155,8 @@
      {
       "name": "laser",
       "mesh": {
-       "path": "assets/meshes/m4/rail_laser.json",
-       "key": "736fd46a8a3cf75c"
+       "path": "assets/meshes/m4/rail_laser_compact.json",
+       "key": "af26d3f2396412df"
       },
       "clip_sets": []
      },
@@ -281,5 +281,8 @@
  },
  "assets/meshes/m4/riser_mini_reflex.json": {
   "key": "2e7fb6505e0d1af5"
+ },
+ "assets/meshes/m4/rail_laser_compact.json": {
+  "key": "af26d3f2396412df"
  }
 }

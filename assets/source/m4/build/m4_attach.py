@@ -320,8 +320,8 @@ elif name == "foregrip_angled":
 
 elif name == "rail_laser":
     # AN/PEQ-2A style: 165 x 50 x 26.5 mm with its clamp, +x out from the rail.
-    # The same document serves rail_side, rail_side_r and rail_top: on the top
-    # rail its 26.5 mm height stays 3 mm under the red dot's axis.
+    # The same document serves rail_side and rail_side_r. It is too long for
+    # rail_top next to the offset mount: rail_top uses rail_laser_compact.
     cx = 0.0135
     d.prism("peq_body", [[-0.074, -0.025], [0.063, -0.025], [0.074, -0.012], [0.074, 0.02], [0.065, 0.025], [-0.074, 0.025]], 0.025, x=cx, bevel=0.003, seg=4)
     for k, (yy, r) in enumerate(((0.011, 0.0085), (-0.008, 0.0105))):
@@ -334,6 +334,26 @@ elif name == "rail_laser":
         d.bbox("peq_adjuster_%d" % k, [0.0255, 0.012 + 0.003 * (k % 2), -0.06 + k * 0.006], [0.0272, 0.016 + 0.003 * (k % 2), -0.056 + k * 0.006], 0.0003) if hi else None
     d.stamp("peq_body", "AN/PEQ-2A", 0.026, 1, 0.0, -0.016, 0.004)
     mats = {"peq_body": POLY, "peq_emitter_0": POLY, "peq_emitter_1": POLY, "peq_lens_0": GLASS, "peq_lens_1": GLASS, "peq_mode_switch": RUB, "peq_battery_cap": POLY, "peq_mount": ANOD}
+
+elif name == "rail_laser_compact":
+    # A generic compact aiming laser for the handguard's top rail (slot
+    # rail_top): 85 x 42 x 22 mm, +x out from the rail, the body all forward
+    # of the origin. On the top rail socket it holds rail slots 8 to 11 and
+    # its body runs from 0 to 85 mm ahead of the socket: clear of the 45
+    # degree offset mount on rail slots 0 to 4 and 5 mm behind the front
+    # sight base. The full size laser (rail_laser, 165 mm) needs the whole
+    # top rail; it stays on the side rails.
+    cx = 0.012
+    d.prism("cl_body", [[0.0, -0.021], [0.073, -0.021], [0.082, -0.012], [0.082, 0.017], [0.078, 0.021], [0.0, 0.021]], 0.022, x=cx, bevel=0.0025, seg=4)
+    for k, (yy, r) in enumerate(((0.009, 0.0065), (-0.008, 0.0075))):
+        d.lathe("cl_emitter_%d" % k, [[0, 0], [r, 0], [r, 0.007], [r - 0.001, 0.008], [0, 0.008]], [cx, yy, 0.076], 64, 12)
+        lens("cl_lens_%d" % k, [cx, yy, 0.0842], r - 0.0015)
+    knob("cl_mode_switch", [cx, 0.021, 0.012], "y", 0.0075, 0.006)
+    d.lathe("cl_battery_cap", [[0, 0], [0.0085, 0], [0.0085, 0.005], [0.0072, 0.006], [0, 0.006]], [cx, -0.027, 0.034], 64, 12, axis="y")
+    side_clamp("cl_mount", 0.020, 0.050)
+    for k in range(4):
+        d.bbox("cl_adjuster_%d" % k, [0.0225, 0.010 + 0.003 * (k % 2), 0.056 + k * 0.005], [0.0238, 0.013 + 0.003 * (k % 2), 0.059 + k * 0.005], 0.0003) if hi else None
+    mats = {"cl_body": POLY, "cl_emitter_0": POLY, "cl_emitter_1": POLY, "cl_lens_0": GLASS, "cl_lens_1": GLASS, "cl_mode_switch": RUB, "cl_battery_cap": POLY, "cl_mount": ANOD}
 
 elif name == "rail_flashlight":
     # 32 mm bezel, 126 mm light on an offset mount: the light's axis 20 mm out
