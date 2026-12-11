@@ -220,7 +220,7 @@ def build(sk, aim, weapon, mech, kind, plan, duration, action, ws_turn, ws_off, 
         hand = quat_slerp(rr @ at_t(a[3]), rr @ at_t(b[3]), s)
         pa = np.asarray(at_t(a[4]) if len(a) > 4 else pole_l, float)
         pb = np.asarray(at_t(b[4]) if len(b) > 4 else pole_l, float)
-        ml, _ = solve_arm(sk, p, "l", target, hand, pa + (pb - pa) * s, twists=twists)
+        ml, _ = solve_arm(sk, p, "l", target, hand, pa + (pb - pa) * s, twists=twists, clamp_hand=True)
         misses.append(max(mr, ml))
         frames.append((float(t), p))
         if stow is not None:

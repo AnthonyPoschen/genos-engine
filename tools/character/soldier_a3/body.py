@@ -192,6 +192,8 @@ class Pose:
             lay = self.layer.get(b, np.eye(3)) if b != "chest" else self.chest
             m = MASK.get(b, 1.0)
             out[b] = lay if m >= 1.0 else quat_slerp(out[b], lay, m)
+        if "neck_curve" in self.layer:  # skel3: the neck chain's curve (rig.py CURVE), a pseudo key
+            out["neck_curve"] = self.layer["neck_curve"]
         return out
 
     def world(self):
@@ -216,6 +218,8 @@ class Pose:
         for b in UPPER:
             if b != "chest":
                 out[b] = matrix_euler(self.layer.get(b, np.eye(3)))
+        if "neck_curve" in self.layer:
+            out["neck_curve"] = matrix_euler(self.layer["neck_curve"])
         return out
 
 
@@ -245,14 +249,19 @@ def weapon_frame(sk, w, weapon):
     return r, at
 
 
-def solve_arm(sk, pose, side, wrist, r_hand, pole, twists=None):
+CLAMPED = {}  # skel3: the most degrees `solve_arm(clamp_hand=True)` turned each hand back inside its limit
+
+
+def solve_arm(sk, pose, side, wrist, r_hand, pole, twists=None, clamp_hand=False):
     """Key the arm so its wrist lands on `wrist` with the hand's world turn
     `r_hand`: the elbow toward `pole` (a direction) from the shoulder-wrist
     line, the elbow a hinge, the forearm's roll taking the hand's twist.
     `twists` (a dict, optional) keeps each side's last twist: the twist is
     taken on the turn nearest it, so a hand that rolls past 180 degrees from
     the forearm does not flip the forearm, and the roll eases into its
-    110 degree limit past 80 (the pistol's overhand rack).
+    110 degree limit past 80 (the pistol's overhand rack). `clamp_hand`:
+    the hand's key is held inside its skeleton limit (the hand's turn gives
+    way; CLAMPED keeps the most degrees).
     Returns the wrist miss (m) and the wrist's bend (degrees)."""
     ua, fa, hd, cl = f"upper_arm_{side}", f"forearm_{side}", f"hand_{side}", f"clavicle_{side}"
     w = pose.world()
@@ -306,6 +315,12 @@ def solve_arm(sk, pose, side, wrist, r_hand, pole, twists=None):
     pose.layer[ua] = w[cl][0].T @ r_ua
     pose.layer[fa] = r_ua.T @ r_fa
     pose.layer[hd] = r_fa.T @ r_hand
+    if clamp_hand:
+        # skel3: a reach (the pouch, a press) keeps the hand inside its limit; its turn gives way.
+        q = jl.qfrom_matrix(pose.layer[hd])
+        if LIMITS.excess(hd, q) > 0.0:
+            CLAMPED[hd] = max(CLAMPED.get(hd, 0.0), LIMITS.excess(hd, q))
+            pose.layer[hd] = jl.qmatrix(LIMITS.clamp(hd, q))
     w2 = pose.world()
     miss = float(np.linalg.norm(point(sk, w2, hd, sk.head(hd)) - wrist))
     return miss, wrist_bend(sk, pose, side)
