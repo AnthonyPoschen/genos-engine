@@ -210,7 +210,7 @@ fn a_far_fine_draw_is_sharp_beside_a_near_coarse_one() {
 /// The card shows a black left half and a white right half, held at mip 4
 /// (8 texels across) by a mip bias. Mip 4 keeps the edge on a texel border,
 /// so a nearest stretch draws a step one or two pixels wide; a linear stretch
-/// draws a ramp about one coarse texel (16 atlas texels) wide.
+/// draws a ramp about one texel of that mip (16 atlas texels) wide.
 #[test]
 fn a_coarse_resident_mip_draws_a_ramp_not_a_step() {
     let (_gpu, mut owner) = open();
