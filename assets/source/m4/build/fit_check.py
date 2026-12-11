@@ -16,9 +16,13 @@ the M4 gates that read the installed game meshes and maps.
             0.5 mm of the rifle, and at least half the face within 2 mm.
   collide   Every pair of options in different slots (and each with the
             rifle's own sight line): no two placed options come within 1 mm
-            (rail items, optics, grips, muzzle devices), and no rail item
-            enters any optic's line of sight (a 2 mm radius about the axis,
-            from the optic's front to the muzzle).
+            (rail items, optics, grips, muzzle devices; the offset mount
+            and every top-rail item together), and no rail item enters any
+            optic's or offset sight's line of sight (a 2 mm radius about the
+            axis, from the sight's front to the muzzle). Top rail sections:
+            each option of optic_offset and rail_top holds its own 10 mm rail
+            slots on the handguard's top rail, inside the rail, and no option
+            pair of the two slots holds a common rail slot.
   offset    Every sight a mount holds in its own slot (the riser's, the
             offset mount's): its clamp on the mount's rail. Then the 45 degree offset sight (slot optic_offset, its mount and
             the sight the mount holds in its own slot offset_optic): the
@@ -30,6 +34,8 @@ the M4 gates that read the installed game meshes and maps.
             muzzle), the charging handle's 80 mm stroke and the hands (40 mm
             from each grip socket). --break offset_roll|offset_pitch moves
             the sight off on purpose (calibration: the check must fail).
+            --break shared_rail puts the offset mount on the rail_top
+            socket (calibration: collide and top rail sections must fail).
   sights    Every sight in the .weapon file: each option of its slot (the
             sight an offset mount holds) has the socket the sight names.
   markings  The fire selector markings (SAFE, SEMI, AUTO) are recessed
@@ -60,7 +66,7 @@ ap.add_argument("--rifle", default="assets/meshes/m4_rifle.json", help="rifle do
 ap.add_argument("--docs", help="check unbaked documents in this folder instead (m4_rifle.json and each option by file name; slots from keys.json); the markings check needs the installed maps")
 ap.add_argument("--only", default="trigger,seat,collide,offset,sights,markings", help="comma list of checks to run")
 ap.add_argument("--weapon", default="assets/weapons/m4_rifle.weapon", help="the mechanism file with the sights, from the root")
-ap.add_argument("--break", dest="brk", default="", help="calibration: offset_roll (3 degrees more cant) or offset_pitch (3 mrad up) on the offset sight")
+ap.add_argument("--break", dest="brk", default="", help="calibration: offset_roll (3 degrees more cant) or offset_pitch (3 mrad up) on the offset sight; shared_rail puts the offset mount on the rail_top socket (the collide check must fail)")
 args = ap.parse_args()
 ROOT = args.root
 ONLY = set(args.only.split(","))
@@ -186,9 +192,9 @@ if "trigger" in ONLY:
 
 # ---- seat and collisions ---------------------------------------------------------
 MOUNT = {"optic": (1, -1), "optic_offset": (1, -1), "rail_top": (0, -1), "rail_side": (0, -1), "rail_side_r": (0, -1), "muzzle": (2, -1), "foregrip": (1, 1), "magazine": None}
-# Slots that share one stretch of rail: a game equips one or the other (the
-# offset mount and a top-rail light or laser both take the handguard's top rail).
-EXCLUSIVE = {frozenset(("optic_offset", "rail_top"))}
+# The slots on the handguard's top rail. Each has its own rail section, so a
+# game can equip one option of each at the same time.
+TOP_RAIL_SLOTS = ("optic_offset", "rail_top")
 placed = {}
 if ONLY & {"seat", "collide", "offset"}:
     near = rifle.P[:, 2] > -0.12  # the front half: receivers, handguard, barrel
@@ -202,6 +208,9 @@ if ONLY & {"seat", "collide", "offset"}:
                 report("seat " + label, False, "the rifle has no socket named %s" % slot["name"])
                 continue
             doc = Doc(option_path(opt["mesh"]["path"]))
+            if args.brk == "shared_rail" and slot["name"] == "optic_offset":
+                # Calibration: the offset mount back on the rail_top section.
+                socket = dict(socket, position=rifle.sockets["rail_top"]["position"])
             P, R = place(doc, socket)
             placed[label] = (slot["name"], opt, doc, P, R)
             # The option's own slots (an offset mount's sight): its default, on its socket.
@@ -298,12 +307,8 @@ if "collide" in ONLY:
     worst = []
     bad = 0
     pairs = 0
-    skipped = 0
     for a, b in itertools.combinations(sorted(placed), 2):
         if placed[a][0] == placed[b][0] or "magazine" in (placed[a][0], placed[b][0]):
-            continue
-        if frozenset((placed[a][0], placed[b][0])) in EXCLUSIVE:
-            skipped += 1
             continue
         pairs += 1
         d, _ = trees[b].query(surf[a], distance_upper_bound=0.01)
@@ -311,27 +316,61 @@ if "collide" in ONLY:
         if m < 0.001:
             bad += 1
             worst.append("%s + %s %.1f mm" % (a, b, m * 1e3))
-    report("collide options", bad == 0, "%d pairs in different slots, %d closer than 1 mm%s; %d pairs of exclusive slots not checked" % (pairs, bad, (": " + "; ".join(worst[:8])) if worst else "", skipped))
+    report("collide options", bad == 0, "%d pairs in different slots (every slot with every slot), %d closer than 1 mm%s" % (pairs, bad, (": " + "; ".join(worst[:8])) if worst else ""))
+    # Top rail sections: what each option of a top-rail slot holds on the
+    # handguard's top rail (its points within 3 mm over the teeth, over the
+    # rail's width), as 10 mm rail slots (MIL-STD-1913 pitch) from the rail's
+    # rear end. Options of different slots must hold no common rail slot.
+    rail = rifle.part_points("ras_rail_top_teeth")
+    rz0, rz1, rtop = rail[:, 2].min(), rail[:, 2].max(), rail[:, 1].max()
+    held = {}
+    for k, (slot, opt, doc, P, R) in placed.items():
+        if slot not in TOP_RAIL_SLOTS or "/" in k:
+            continue
+        S = surf[k]
+        foot = S[(S[:, 1] <= rtop + 0.003) & (np.abs(S[:, 0]) <= 0.0125) & (S[:, 2] >= rz0 - 0.01) & (S[:, 2] <= rz1 + 0.01)]
+        if not len(foot):
+            report("rail section " + k, False, "nothing on the top rail")
+            continue
+        f0, f1 = foot[:, 2].min(), foot[:, 2].max()
+        cells = set(range(int(math.floor((f0 - rz0) / 0.01)), int(math.floor((f1 - rz0) / 0.01)) + 1))
+        held[k] = (slot, cells)
+        report("rail section " + k, f0 >= rz0 - 0.0005 and f1 <= rz1 + 0.0005, "on the rail z %.1f..%.1f mm, rail slots %d..%d (rail z %.1f..%.1f mm, slots 0..%d)" % (f0 * 1e3, f1 * 1e3, min(cells), max(cells), rz0 * 1e3, rz1 * 1e3, int((rz1 - rz0) / 0.01)))
+    shared = []
+    npairs = 0
+    closest = None
+    for a, b in itertools.combinations(sorted(held), 2):
+        if held[a][0] == held[b][0]:
+            continue
+        npairs += 1
+        common = held[a][1] & held[b][1]
+        if common:
+            shared.append("%s + %s share slots %s" % (a, b, sorted(common)))
+        # The pair's closest approach, with the sights the options hold.
+        gap = min(trees[y].query(surf[x])[0].min() for x in placed if x.split("/")[0] == a for y in placed if y.split("/")[0] == b)
+        closest = min(closest, (gap, a, b)) if closest else (gap, a, b)
+    report("top rail sections", npairs > 0 and not shared, "%d option pairs of %s, %s%s" % (npairs, " and ".join(TOP_RAIL_SLOTS), ("; ".join(shared[:6])) if shared else "no rail slot held twice",
+           "; closest pair %s + %s %.1f mm" % (closest[1], closest[2], closest[0] * 1e3) if closest else ""))
     # Sight lines: each optic's axis from its front to the muzzle.
     lines = []
     for k, (slot, opt, doc, P, R) in placed.items():
-        if slot != "optic":
+        if slot not in ("optic", "optic_offset"):
             continue
         glass = [n for n in doc.parts if "lens" in n or "window" in n or "aperture" in n]
         if not glass:
-            continue  # a mount (a riser): the sight it holds has the line
+            continue  # a mount (a riser, the offset mount): the sight it holds has the line
         G = np.vstack([doc.part_points(n, P) for n in glass])
-        lines.append((k, G[:, 1].mean(), P[:, 2].max()))
+        lines.append((k, G[:, 0].mean(), G[:, 1].mean(), P[:, 2].max()))
     blocked = []
     for k, (slot, opt, doc, P, R) in placed.items():
         if not slot.startswith("rail"):
             continue
         S = surf[k]
-        for name, ay, z0 in lines:
-            hit = S[(S[:, 2] > z0) & (S[:, 2] < 0.526) & (np.hypot(S[:, 0], S[:, 1] - ay) < 0.002)]
+        for name, ax, ay, z0 in lines:
+            hit = S[(S[:, 2] > z0) & (S[:, 2] < 0.526) & (np.hypot(S[:, 0] - ax, S[:, 1] - ay) < 0.002)]
             if len(hit):
-                blocked.append("%s blocks %s (axis y %.1f mm, item top %.1f mm)" % (k, name, ay * 1e3, S[:, 1].max() * 1e3))
-    report("sight lines", not blocked, "%d rail options x %d optics%s" % (sum(1 for v in placed.values() if v[0].startswith("rail")), len(lines), (": " + "; ".join(blocked[:8])) if blocked else ", none blocked"))
+                blocked.append("%s blocks %s (axis x %.1f y %.1f mm, item top %.1f mm)" % (k, name, ax * 1e3, ay * 1e3, S[:, 1].max() * 1e3))
+    report("sight lines", not blocked, "%d rail options x %d sights (top optics and the offset sights)%s" % (sum(1 for v in placed.values() if v[0].startswith("rail")), len(lines), (": " + "; ".join(blocked[:8])) if blocked else ", none blocked"))
 
 # ---- offset sight ---------------------------------------------------------------
 if "offset" in ONLY:
@@ -380,8 +419,6 @@ if "offset" in ONLY:
             S = np.vstack([samples(P, doc.tris, 0.0008), samples(MP, mdoc.tris, 0.0008)])
             near = []
             for ok_, (oslot, oopt, odoc, OP, _) in others.items():
-                if frozenset(("optic_offset", oslot)) in EXCLUSIVE:
-                    continue
                 dd, _ = cKDTree(samples(OP, odoc.tris, 0.0008)).query(S, distance_upper_bound=0.01)
                 if dd.min() < 0.001:
                     near.append("%s %.1f mm" % (ok_, dd.min() * 1e3))
