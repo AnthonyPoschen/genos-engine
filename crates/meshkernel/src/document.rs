@@ -26,8 +26,9 @@ mod retopo;
 mod rig;
 mod sculpt;
 mod select;
+mod view;
 mod fit;
-pub(crate) use select::with_clip_sets;
+pub(crate) use view::with_clip_sets;
 pub use bake::{bake_maps_in_store, bake_maps_with_high};
 #[allow(clippy::wildcard_imports, reason = "handlers are split by responsibility only")]
 use inspect::*;

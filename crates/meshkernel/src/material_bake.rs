@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use std::sync::OnceLock;
 
-use genos_assets::recipe::{Camo, CamoLayer, MaterialRef, ParamValue, Pattern, Recipe, Values};
+use genos_assets::recipe::{Camo, CamoLayer, CamoShape, MaterialRef, ParamValue, Pattern, Recipe, Values};
 use genos_json::{array, bool as json_bool, int, object, string, Value};
 
 use crate::bake_maps::{bake_internal, floor_clamped, to_u8, usize_to_f64, BakeOptions, BakeResult, FaceMaterials, LowSample, NO_MATERIAL};
@@ -693,11 +693,7 @@ fn shade_texel(slot: &MaterialSlot, index: usize, sample: &LowSample, hit: V3, a
     // Wear chips and dirt blotches have their own sizes, not the pattern's.
     let mottle = noise3(scale3(at, 1.0 / MOTTLE_M));
 
-    let base = match &r.camo {
-        None => r.base_color,
-        Some(Camo::Bands { colors, scale }) => camo_color(colors, at, *scale),
-        Some(Camo::Layers(layers)) => camo_layers(r.base_color, layers, at),
-    };
+    let base = camo_base(r, at);
     let mut albedo = [0, 1, 2].map(|c| (base[c] * shade * v.tint[c]).clamp(0.0, 1.0));
     let mut roughness = (r.roughness + v.roughness_variation * (0.15 * grain + 0.1 * mottle)).clamp(0.02, 1.0);
     let mut metallic = r.metallic;
@@ -745,10 +741,25 @@ fn camo_color(colors: &[[f64; 3]], at: V3, scale: f64) -> [f64; 3] {
 
 /// How many samples of the camo field set the coverage thresholds.
 const CAMO_SAMPLES: usize = 16_384;
-/// Half the width of a camo shape's soft edge, in field units (the field's spread is about 0.25).
-const CAMO_EDGE: f64 = 0.01;
+/// The camo field's spread (about one standard deviation): a layer's `edge`
+/// of 1 makes its soft edge this wide on each side of the outline.
+const CAMO_SPREAD: f64 = 0.25;
+/// How much a band's second field thickens it into lobes and breaks it.
+const CAMO_BAND_LOBE: f64 = 0.3;
 /// The warp the coverage thresholds are measured at.
 const CAMO_TABLE_WARP: f64 = 0.6;
+
+/// The base colour a recipe's camo gives at `at` (metres, before the
+/// per-material seed), with no tint, weave shade, wear or dirt: what a flat
+/// swatch of the print shows. A recipe with no camo gives its `base_color`.
+#[must_use]
+pub fn camo_base(recipe: &Recipe, at: V3) -> [f64; 3] {
+    match &recipe.camo {
+        None => recipe.base_color,
+        Some(Camo::Bands { colors, scale }) => camo_color(colors, at, *scale),
+        Some(Camo::Layers(layers)) => camo_layers(recipe.base_color, layers, at),
+    }
+}
 
 /// A layered camo: each layer's shapes painted over the colour so far.
 fn camo_layers(base: [f64; 3], layers: &[CamoLayer], at: V3) -> [f64; 3] {
@@ -757,9 +768,11 @@ fn camo_layers(base: [f64; 3], layers: &[CamoLayer], at: V3) -> [f64; 3] {
         let shift = usize_to_f64(i) * 37.13;
         let s = layer.stretch;
         let q = [at[0] / (layer.scale * s[0]) + shift, at[1] / (layer.scale * s[1]) - shift * 0.7, at[2] / (layer.scale * s[2]) + shift * 1.3];
-        let t = camo_threshold(layer.coverage);
-        let n = camo_field(q, layer.warp);
-        color = mix3(color, layer.color, smoothstep(t - CAMO_EDGE, t + CAMO_EDGE, n));
+        let band = layer.shape == CamoShape::Band;
+        let t = camo_threshold(layer.coverage, band);
+        let n = if band { camo_band(q, layer.warp) } else { camo_field(q, layer.warp) };
+        let soft = (layer.edge * CAMO_SPREAD).max(1.0e-6);
+        color = mix3(color, layer.color, smoothstep(t - soft, t + soft, n));
     }
     color
 }
@@ -773,26 +786,42 @@ fn camo_field(q: V3, warp: f64) -> f64 {
     0.6 * noise3(p) + 0.28 * noise3(scale3(p, 2.2)) + 0.12 * noise3(scale3(p, 4.7))
 }
 
-/// The field value above which a layer covers about `coverage` of the surface.
-fn camo_threshold(coverage: f64) -> f64 {
+/// A band field: the strip along the blob field's middle contour, made
+/// thicker and broken by a second field, so the shapes are short hooked
+/// strokes with lobes (as on OCP's dark brown), not endless lines.
+fn camo_band(q: V3, warp: f64) -> f64 {
+    let lobe = camo_field([q[0] * 0.8 + 11.3, q[1] * 0.8 - 7.9, q[2] * 0.8 + 3.1], warp);
+    -camo_field(q, warp).abs() + CAMO_BAND_LOBE * lobe
+}
+
+/// The field value above which a layer covers about `coverage` of the
+/// surface: of the field, or for a band of minus its size.
+fn camo_threshold(coverage: f64, band: bool) -> f64 {
     static TABLE: OnceLock<Vec<f64>> = OnceLock::new();
+    static BAND: OnceLock<Vec<f64>> = OnceLock::new();
     if coverage <= 0.0 {
         return f64::INFINITY;
     }
     if coverage >= 1.0 {
         return f64::NEG_INFINITY;
     }
-    let table = TABLE.get_or_init(|| {
+    let build = |band: bool| {
         let mut v: Vec<f64> = (0..CAMO_SAMPLES)
             .map(|i| {
                 let f = usize_to_f64(i);
                 let spread = |k: f64| (f * k).fract() * 400.0;
-                camo_field([spread(0.618_033_988_7), spread(0.754_877_666_2), spread(0.569_840_290_9)], CAMO_TABLE_WARP)
+                let q = [spread(0.618_033_988_7), spread(0.754_877_666_2), spread(0.569_840_290_9)];
+                if band {
+                    camo_band(q, CAMO_TABLE_WARP)
+                } else {
+                    camo_field(q, CAMO_TABLE_WARP)
+                }
             })
             .collect();
         v.sort_by(f64::total_cmp);
         v
-    });
+    };
+    let table = if band { BAND.get_or_init(|| build(true)) } else { TABLE.get_or_init(|| build(false)) };
     let last = table.len() - 1;
     table[floor_clamped((1.0 - coverage) * usize_to_f64(last), last)]
 }

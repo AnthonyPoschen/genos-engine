@@ -554,6 +554,9 @@ fn pump(opts: &Options, session: &mut Session) -> Result<Option<i32>, String> {
     if last {
         write_shot(&opts.out, renderer, pixels.as_deref())?;
         println!("genos-editor frames={}", session.drawn);
+        for line in renderer.stream_probe().lines() {
+            println!("{line}");
+        }
         session.server = None;
         return Ok(Some(0));
     }

@@ -1,0 +1,7 @@
+# name	viewer_view JSON (yaw and pitch in radians; the character faces +Z). The camo review: the full figure and close-ups at about 30 cm.
+full_front	{"target":[0,0.9,0],"yaw":0,"pitch":0.05,"distance":2.1}
+full_34	{"target":[0,0.9,0],"yaw":0.7854,"pitch":0.08,"distance":2.1}
+full_back	{"target":[0,0.9,0],"yaw":3.1416,"pitch":0.05,"distance":2.1}
+sleeve	{"target":[0.3,1.32,0.02],"yaw":0.2,"pitch":0.05,"distance":0.3}
+trouser	{"target":[0.1,0.68,0.09],"yaw":0.25,"pitch":0.0,"distance":0.3}
+helmet	{"target":[0,1.8,0.03],"yaw":0.5,"pitch":0.25,"distance":0.3}

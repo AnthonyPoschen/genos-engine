@@ -520,6 +520,7 @@ dependencies = [
  "genos-docstore",
  "genos-json",
  "genos-load",
+ "genos-math",
  "genos-meshcheck",
 ]
 

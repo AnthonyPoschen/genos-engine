@@ -83,6 +83,19 @@ pub const SCOPE_TRUE_ZOOM: &str = "scope_true_zoom";
 /// target when the eye moves in the window.
 pub const RETICLE_AT_INFINITY: &str = "reticle_at_infinity";
 
+/// A shared material atlas streams the mip its finest visible draw needs.
+///
+/// Knocking this out lets the nearest visible draw set the demand, as before:
+/// a near draw with large texels holds the atlas at a coarse mip, and a
+/// farther draw with fine texels on the same atlas draws as square blocks.
+pub const ATLAS_FINEST_DRAW: &str = "atlas_finest_draw";
+
+/// The stretch of a resident atlas mip into the sampled image filters linearly.
+///
+/// Knocking this out stretches it with nearest filtering, as before: a coarse
+/// resident mip draws as square blocks.
+pub const ATLAS_LINEAR_STRETCH: &str = "atlas_linear_stretch";
+
 /// True when the named production guard is in force.
 #[must_use]
 #[inline]

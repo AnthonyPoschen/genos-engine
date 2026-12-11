@@ -8,6 +8,7 @@
 
 pub mod bloom;
 pub mod brdf;
+pub mod joint_limit;
 mod mat;
 mod media;
 pub mod optics;

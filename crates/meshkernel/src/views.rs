@@ -462,6 +462,42 @@ impl Mesh {
         }
     }
 
+    /// Draw joint-limit lines ([`crate::limit_draw`]) over `rgb`, two pixels
+    /// wide, each in its part's colour; a stretch behind the skin at half
+    /// strength, as [`Mesh::draw_bones`] does. Returns the pixels painted.
+    pub fn draw_limits(camera: &Camera, size: usize, shaded: &Shaded, draws: &[crate::limit_draw::LimitDraw], rgb: &mut [u8]) -> usize {
+        let (right, up, toward) = camera.axes();
+        let half = count(size) / 2.0;
+        let project = |p: genos_math::Vec3| {
+            let d = sub([f64::from(p.x), f64::from(p.y), f64::from(p.z)], camera.center);
+            [half + dot(d, right) / camera.extent * half, half - dot(d, up) / camera.extent * half, dot(d, toward)]
+        };
+        let slack = 2.5 * camera.extent / half;
+        let mut painted = 0;
+        for d in draws {
+            for (from, to, part) in &d.lines {
+                let colour = part.colour(d.past());
+                let (a, b) = (project(*from), project(*to));
+                let steps = (b[0] - a[0]).abs().max((b[1] - a[1]).abs()).ceil().clamp(1.0, 4096.0);
+                for s in 0..=cell(steps, 4097).unwrap_or(1) {
+                    let f = count(s) / steps;
+                    let at = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+                    for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                        let (Some(col), Some(row)) = (cell(at[0] + dx, size), cell(at[1] + dy, size)) else { continue };
+                        let i = row * size + col;
+                        let hidden = shaded.covered[i] && at[2] + slack < shaded.depth[i];
+                        for (k, c) in colour.iter().enumerate() {
+                            let old = f64::from(rgb[i * 3 + k]);
+                            rgb[i * 3 + k] = if hidden { byte(0.5 * old + 0.5 * f64::from(*c)) } else { *c };
+                        }
+                        painted += 1;
+                    }
+                }
+            }
+        }
+        painted
+    }
+
     /// Render from `region`'s camera with the region's reference photo over
     /// it, the photo's outline in yellow, its landmarks as green crosses and
     /// `marks` (mesh landmarks, world points) as magenta crosses joined to

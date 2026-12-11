@@ -265,6 +265,10 @@ pub struct Scene {
     pub fps_counter: FpsCounterSettings,
     /// Weapon optic lens effects (`docs/systems/scopes.md`).
     pub scope: crate::ScopeSettings,
+    /// Animation knobs (`AnimationSettings`): the skin budget, DQS, IK and
+    /// the joint-limit clamp. `get_animation_settings` and
+    /// `set_animation_settings` read and write it; the editor's animator reads it each frame.
+    pub animation: crate::animation::AnimationSettings,
     /// Debug menu. Shown until `--menu hidden`, the hide control, or MCP
     /// sets `visible` to hidden. `tab` is the open page. `collapsed` lists
     /// the folded section keys.

@@ -8,8 +8,6 @@
 # touches only baseline files, an owner line above the entry, and the label
 # baseline-growth-approved.
 compose-spirv-ceiling 248000
-# owner: Engine — editor and MCP landings (#337, #342, #354, #355 and related) grew it after the 06eaa5a7 snapshot; re-measured at master aa86e173
-crates/debug/src/tools.rs 174968
 # owner: lighting agent — lighting motion-stability (#352) grew it after this snapshot; re-measured at master 06eaa5a7
 crates/render/shaders/cone_common.glsl 112107
 crates/render/shaders/lighting_cache.glsl 339837
@@ -18,7 +16,7 @@ crates/render/src/gpu.rs 401716
 crates/render/src/gpu/particle_pass.rs 109132
 crates/render/src/lighting_gpu.rs 328059
 # owner: Engine — editor and scene-program landings after the lighting re-measure at 06eaa5a7; re-measured at master aa86e173
-crates/scene-program/src/lib.rs 242713
+crates/scene-program/src/lib.rs 205128
 # owner: Engine — editor and scene-program landings after the lighting re-measure at 06eaa5a7; re-measured at master aa86e173
 crates/scene-program/src/mesh_view.rs 226871
 crates/scene/src/lighting.rs 111972

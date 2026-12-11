@@ -227,7 +227,7 @@ pub fn pose(name: &str, time: f32) -> Result<SnapshotPose, String> {
             [f32s(q), f32s(d)]
         })
         .collect();
-    Ok(SnapshotPose { positions: Vec::new(), bones: Vec::new(), bone_dual_quats })
+    Ok(SnapshotPose { positions: Vec::new(), bones: Vec::new(), bone_dual_quats, limit_lines: Vec::new() })
 }
 
 fn chamber_name(c: Chamber) -> &'static str {

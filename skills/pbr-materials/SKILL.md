@@ -40,7 +40,7 @@ The library is in `assets/materials/`. "Light base" means a 0.45 to 0.8 grey mea
 | `boot_sole` | Boot soles: `rubber` with lugs on the faces that look down and ribs on the sides (`features: lug_tread`). |
 | `glass_lens` | Optic and light lenses. Opaque in the renderer. |
 | `brass` | Cases and fittings. Metal. |
-| `ocp_fabric` | Uniform (jacket, trousers, cap). Generated OCP-style camo on ripstop. Tintable. |
+| `ocp_fabric` | Uniform (jacket, trousers, cap). OCP (Scorpion W2) print generated from measured reference statistics, on ripstop. Tintable. |
 | `cotton_jersey` | T-shirts and the torso of a combat shirt. Matte fine knit. Light base, default tan 499. |
 | `ocp_cordura` | Plate carrier, pouches, packs. The same camo on 500D basket weave, with MOLLE rows on the upright faces (`features`). Tintable. |
 | `helmet_cover` | The camo cover on a helmet shell. Tintable. |
@@ -83,7 +83,8 @@ Two recipe fields add detail without a parameter:
 
 - `detail: {pattern, scale, strength, relief}` is a second pattern at its own scale: a ripstop grid (5 mm) over a 1 mm weave, a pebble under a nap.
 - `features: [{pattern, scale, strength, relief}, ...]` adds up to four more layers the same way. `molle` (rows 38 mm apart, level along +Y, on upright faces only) and `lug_tread` (on faces that look down) are laid out by the world's up axis, so they need the mesh in its rest pose with +Y up.
-- `camo: {layers: [{color, scale, coverage, warp, stretch}, ...]}` paints up to eight layers of organic shapes over `base_color`, first layer first. `coverage` is the share each layer covers before later layers paint over it, so the final share of an early layer is less. Big soft fields first (scale 0.06 to 0.1 m), small dark twigs last (about 0.01 m, `stretch` `[0.6, 1.8, 0.6]` for vertical bits).
+- `camo: {layers: [{color, scale, coverage, warp, stretch, edge, shape}, ...]}` paints up to eight layers of organic shapes over `base_color`, first layer first. `coverage` is the share each layer covers before later layers paint over it, so the final share of an early layer is less. `edge` (default 0.04) softens the outline; 0.15 gives a gradient between two fields. `shape: "band"` paints hooked strokes instead of blobs (OCP's dark brown). `stretch` above 1 on x and z makes shapes wider than tall.
+- To match a real print, measure it: `camo_swatch <recipe>` draws the print flat, and `camo_check.py check` compares it with the reference numbers (shares within 5 points, shape widths within 40 %, orientation within 0.08). See `tools/character/soldier_tex/camo_check.py --help`. The OCP reference (blouse and trousers, 7.8 px/cm): shapes 1.3 to 2.1 cm wide, a little wider than tall (orientation -0.12), not vertical twigs.
 
 For one build, override without editing the file:
 

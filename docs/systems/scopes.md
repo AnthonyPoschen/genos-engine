@@ -85,7 +85,7 @@ The editor viewer: `viewer_view {"ads": {"sight": "primary" | "offset", "eye": [
 | The cost of the lens | `scope_picture.rs` `the_lens_pass_time_is_measured`: the display pass's GPU time (`Renderer::hdr_ms`) with and without the ACOG |
 | What the renderer draws now | MCP `get_scope_settings` `view` (magnification, tangents, the lens and reticle place); the editor prints one `ads ...` line per aim |
 
-Tunables: `ScopeSettings` on `Scene` (`enabled`, `quality`, `distortion`, `fringe`, `exit_pupil`, `reticle_brightness`, `periphery`): MCP `get_scope_settings` / `set_scope_settings`, the debug menu's Scope rows (`scope_*` knobs), and `genos-editor --scope KEY=VALUE` at launch (no environment mirror). And the optic data in the `.weapon`.
+Tunables: `ScopeSettings` on `Scene` (`enabled`, `quality`, `distortion`, `fringe`, `exit_pupil`, `reticle_brightness`, `periphery`): MCP `get_scope_settings` / `set_scope_settings`, the debug menu's Scope fold (`scope_*` knobs: the editor's Features tab, the lighting menu's Output tab), and `genos-editor --scope KEY=VALUE` at launch (no environment mirror). And the optic data in the `.weapon`.
 
 ## Limits
 

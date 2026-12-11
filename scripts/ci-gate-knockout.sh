@@ -19,6 +19,8 @@ tests=(
   "cone_specular:a_metal_shows_what_it_reflects:${CONE_SPECULAR_GUARD:-cone_specular}"
   "scope_picture:the_acog_magnifies_four_times_and_stays_sharp:${SCOPE_ZOOM_GUARD:-scope_true_zoom}"
   "scope_picture:the_reflex_dot_stays_on_the_target_when_the_eye_moves:${RETICLE_GUARD:-reticle_at_infinity}"
+  "atlas_stream:a_far_fine_draw_is_sharp_beside_a_near_coarse_one:${ATLAS_FINEST_GUARD:-atlas_finest_draw}"
+  "atlas_stream:a_coarse_resident_mip_draws_a_ramp_not_a_step:${ATLAS_STRETCH_GUARD:-atlas_linear_stretch}"
 )
 
 # The knockout feature must stay test-only, and it is never a default.
@@ -47,6 +49,7 @@ cargo test -p genos-render --test penumbra the_penumbra_is_in_the_presented_fram
 cargo test -p genos-render --test cone_stability -- --test-threads=1 --nocapture
 cargo test -p genos-render --test cone_specular -- --test-threads=1 --nocapture
 cargo test -p genos-render --test scope_picture -- --test-threads=1 --nocapture
+cargo test -p genos-render --test atlas_stream -- --test-threads=1 --nocapture
 
 for entry in "${tests[@]}"; do
   binary=${entry%%:*}

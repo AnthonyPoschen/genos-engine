@@ -1,6 +1,9 @@
-//! The weapon optic settings in the debug menu (`docs/systems/scopes.md`).
+//! Engine settings as debug-menu rows: the weapon optic (`docs/systems/scopes.md`)
+//! and the reflection sliders' keys.
 
 use genos_debug::Knob;
+
+use crate::{ID_REFL_MIRROR, ID_REFL_RAYS, ID_REFL_ROUGH, ID_REFL_SHORE, ID_REFL_VIEWS};
 
 /// The weapon optic settings as debug-menu rows (`docs/systems/scopes.md`):
 /// each calls `ScopeSettings::set_key` through `set_knob`.
@@ -22,5 +25,17 @@ pub(crate) fn value_text(key: &str, value: f64) -> String {
         "enabled" | "exit_pupil" => (if value >= 0.5 { "on" } else { "off" }).to_owned(),
         "quality" => (if value >= 0.5 { "high" } else { "low" }).to_owned(),
         _ => format!("{value}"),
+    }
+}
+
+/// The reflection setting a debug-menu slider edits.
+pub(crate) fn reflection_slider_key(id: u32) -> Option<&'static str> {
+    match id {
+        ID_REFL_ROUGH => Some("rough_cutoff"),
+        ID_REFL_MIRROR => Some("mirror_cutoff"),
+        ID_REFL_VIEWS => Some("mirror_views"),
+        ID_REFL_RAYS => Some("rays"),
+        ID_REFL_SHORE => Some("shore_cap"),
+        _ => None,
     }
 }
