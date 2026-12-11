@@ -11,7 +11,8 @@
 # --write  write assets/anims (without it the upper-body sets go to --out only)
 #
 # The generators key one spine and one neck bone (tools/character/soldier_a1/rig.py,
-# VIRTUAL): clipsets.py merges the sets first and splits them after.
+# VIRTUAL): clipsets.py merges the sets first and splits them after (skel3: the split
+# solves each chain by its share rule inside the limits, rig.py solve_chain).
 set -e
 SKIN=genos-debug/soldier/skel2/w/out/bound.gmesh
 OUT=genos-debug/soldier/skel2/regen

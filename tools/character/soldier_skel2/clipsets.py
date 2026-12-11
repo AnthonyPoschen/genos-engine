@@ -6,12 +6,15 @@ turns the humanoid clip sets from one form to the other, in place.
 
 merge  the split bones' tracks become one-bone tracks (the generators' form):
        the key is the first bone's turn times the second's
-split  one-bone tracks become the split bones' tracks (the engine's form):
-       the skeleton's share rule part of the turn on the first bone, what is
-       left on the second (tools/character/soldier_a1/rig.py `Skeleton.split`)
+split  one-bone tracks become the real bones' tracks (the engine's form):
+       the one bone and the bone on it (chest, head) are solved as one
+       chain by the skeleton's share rule inside each bone's limit
+       (tools/character/soldier_a1/rig.py `Skeleton.solve_chain`, skel3);
+       a `neck_curve` pseudo track bends the neck chain and is taken out
 
-FILES default to assets/anims/humanoid*.clips. A split after a merge gives
-the same keys back (to the 4 decimals the files keep).
+FILES default to assets/anims/humanoid*.clips. A split after a merge keeps
+each chain's whole turn (the chest's and the head's world turn); the parts
+on the bones follow the share rule, not the keys the file had.
 """
 import argparse
 import glob
