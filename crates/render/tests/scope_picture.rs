@@ -291,7 +291,7 @@ fn the_acog_magnifies_four_times_and_stays_sharp() {
         renderer.device_bytes()
     );
     dump("acog_gate.ppm", &frame);
-    assert!((ratio - 4.0).abs() <= 0.1, "the chart through the ACOG is {ratio:.3} times its naked width, not 4.0 +- 0.1");
+    assert!((ratio - 4.0).abs() <= 0.1, "the chart through the ACOG is {ratio:.3} times its naked width, not 4.0 +- 0.1 (guard scope_true_zoom)");
     assert!(scoped_edge <= 1.5, "the chart's edge through the ACOG rises over {scoped_edge:.2} px: an upscale, not a rasterized edge (guard scope_true_zoom)");
     assert!(hi1 > 0.8 * hi0, "the chart is not seen through the optic's body (portal): peak {hi1:.1} against {hi0:.1}");
     assert_eq!(renderer.device_bytes(), bytes_naked, "the lens allocated device memory: a render target");
