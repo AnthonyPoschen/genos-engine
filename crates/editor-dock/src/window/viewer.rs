@@ -124,6 +124,51 @@ pub struct ViewerState<'a> {
     pub solid: bool,
     pub material: PreviewMaterial,
     pub channel: ViewChannel,
+    /// Aiming down a sight (`docs/systems/scopes.md`): the editor puts the eye
+    /// on the sight's line and draws the optic's lens.
+    pub ads: Option<&'a AdsView>,
+}
+
+/// An aim through one of the weapon's sights, set by `viewer_view {"ads": ...}`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AdsView {
+    /// The `.weapon` sight: `primary` or `offset`.
+    pub sight: String,
+    /// The eye's offset from the optic's eye point, millimetres: right, up, back.
+    pub eye_mm: [f32; 3],
+    /// A test chart this many metres down the sight line; none draws no chart.
+    pub chart_m: Option<f32>,
+    /// The camera's vertical field of view at 1x, degrees.
+    pub fov_deg: f32,
+}
+
+impl AdsView {
+    /// `{"sight": "primary", "eye": [x, y, z] mm, "chart": metres, "fov": degrees}`.
+    ///
+    /// # Errors
+    /// A field of the wrong type.
+    pub fn from_json(value: &genos_json::Value) -> Result<Self, String> {
+        let sight = value.get("sight").map_or(Ok("primary"), |v| v.as_str().ok_or("ads sight is text"))?.to_owned();
+        let mut eye_mm = [0.0f32; 3];
+        if let Some(eye) = value.get("eye") {
+            let list = eye.as_array().ok_or("ads eye is [right, up, back] in mm")?;
+            if list.len() != 3 {
+                return Err("ads eye is [right, up, back] in mm".into());
+            }
+            for (o, v) in eye_mm.iter_mut().zip(list) {
+                *o = super::px(v.as_f64().ok_or("ads eye is three numbers")?)?;
+            }
+        }
+        let chart_m = match value.get("chart") {
+            None | Some(genos_json::Value::Null) => None,
+            Some(v) => Some(super::px(v.as_f64().ok_or("ads chart is metres")?)?.max(1.0)),
+        };
+        let fov_deg = match value.get("fov") {
+            None | Some(genos_json::Value::Null) => 60.0,
+            Some(v) => super::px(v.as_f64().ok_or("ads fov is degrees")?)?.clamp(10.0, 120.0),
+        };
+        Ok(Self { sight, eye_mm, chart_m, fov_deg })
+    }
 }
 
 /// The four overlays.
@@ -188,6 +233,8 @@ pub(super) struct Viewer {
     pub material: PreviewMaterial,
     /// Which PBR / diagnostic channel is displayed.
     pub channel: ViewChannel,
+    /// Aiming down a sight; none is the orbit view.
+    pub ads: Option<AdsView>,
     /// The last fill: what it was made for, its rectangles, the pixels it covers, and its depth.
     shaded: Option<Shaded>,
     /// The last key drawn by the GPU path, for counting redraws.
@@ -265,6 +312,7 @@ impl Viewer {
             solid: true,
             material: PreviewMaterial::default(),
             channel: ViewChannel::Lit,
+            ads: None,
             shaded: None,
             gpu_key: None,
             renders: 0,
@@ -558,6 +606,7 @@ impl Editor {
             solid: viewer.solid,
             material: viewer.material,
             channel: viewer.channel,
+            ads: viewer.ads.as_ref(),
         })
     }
 
@@ -750,6 +799,7 @@ impl Editor {
             ("seams", count(snapshot.seams.len())),
             ("fullscreen", flag(true)),
             ("renderer", string(if self.viewer_gpu { "gpu" } else { "cpu" })),
+            ("ads", viewer.ads.as_ref().map_or(genos_json::Value::Null, |a| string(format!("{} eye {:?} mm chart {:?} m fov {} deg", a.sight, a.eye_mm, a.chart_m, a.fov_deg)))),
             ("solid", flag(viewer.solid)),
             ("channel", string(viewer.channel.name())),
             ("renders", int(i64::from(viewer.renders))),
@@ -855,6 +905,11 @@ impl Editor {
         let viewer = self.viewer.as_mut().ok_or("the viewer is not open")?;
         if flag("fit") == Some(true) {
             viewer.fit();
+        }
+        match value.get("ads") {
+            None => {}
+            Some(genos_json::Value::Null) => viewer.ads = None,
+            Some(ads) => viewer.ads = Some(AdsView::from_json(ads)?),
         }
         let switches = [
             (&mut viewer.overlays.wire, "wire"),

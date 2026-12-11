@@ -14,7 +14,7 @@ use std::time::SystemTime;
 use genos_editor_dock::{OrbitCamera, PreviewMaterial, ViewChannel, ViewerState};
 use genos_render::{
     BoneDualQuat, Bounds, DrawKind, Object, Surface, World, MAT_ALPHA_METAL, MAT_BASE,
-    MAT_FLAT_NORMAL, MAT_NORMAL_ROUGH, MAT_PBR,
+    MAT_FLAT_NORMAL, MAT_NORMAL_ROUGH, MAT_PBR, MAT_VIEWMODEL,
 };
 use genos_scene::{
     discover_sibling_maps, AmbientMode, Camera, DisplayTransform, ExposureMode, Floor, HdrSettings,
@@ -23,6 +23,8 @@ use genos_scene::{
 };
 
 const STUDIO_SKY: [f32; 3] = [0.011, 0.013, 0.016];
+/// The sky while aiming down a sight (`viewer_ads`).
+const ADS_SKY: [f32; 3] = [0.30, 0.38, 0.50];
 /// cos 55°: `genos_meshkernel::shade::HARD_EDGE_DEGREES`, the hard-edge rule the
 /// mesh bake and the game draw share, so a baked normal map lights as baked.
 const SMOOTH_COS: f32 = 0.573_576_45;
@@ -117,6 +119,15 @@ pub(crate) struct ViewerWorld {
     backdrop: World,
     camera: Camera,
     textures: BTreeMap<String, CachedTexture>,
+    /// The weapon is placed for an aim (`viewer_ads`); leaving rebuilds it.
+    aimed: bool,
+}
+
+/// The chart's flat colour: it marks the chart's objects for removal.
+const CHART_MARK: [f32; 3] = [0.123, 0.456, 0.789];
+
+fn is_chart(object: &Object) -> bool {
+    matches!(&object.kind, DrawKind::Mesh { color, .. } if *color == CHART_MARK)
 }
 
 impl ViewerWorld {
@@ -130,7 +141,65 @@ impl ViewerWorld {
             backdrop: empty_backdrop_world(),
             camera: Camera::opening(),
             textures: BTreeMap::new(),
+            aimed: false,
         }
+    }
+
+    /// Aim through the sight `state.ads` names, after [`Self::sync`]: the
+    /// camera at the eye, the weapon placed and squeezed round it, the test
+    /// chart, and the optic's lens for the renderer. Returns the lens and a
+    /// report line (or the reason it could not aim).
+    pub(crate) fn aim(&mut self, state: &ViewerState<'_>, settings: &genos_scene::ScopeSettings) -> (Option<genos_render::scope::ScopeView>, Option<String>) {
+        self.world.objects.retain(|o| !is_chart(o));
+        let Some(ads) = state.ads.filter(|_| state.solid) else {
+            if self.aimed {
+                self.aimed = false;
+                self.material_key = None;
+            }
+            return (None, None);
+        };
+        let eye = crate::viewer_ads::ADS_EYE;
+        self.camera.set_pose(Vec3::new(eye[0], eye[1], eye[2]), 0.0, 0.0);
+        let aim = match crate::viewer_ads::resolve(state.doc, ads, settings, &self.camera) {
+            Ok(aim) => aim,
+            Err(e) => return (None, Some(format!("ads: {e}"))),
+        };
+        self.aimed = true;
+        // A daylight sky behind the chart, so the lens's image, its field stop
+        // and the scope shadow read against it. Leaving rebuilds the studio.
+        self.world.scene.sky = Some(Sky { color: ADS_SKY });
+        self.camera.view_tan = aim.camera_tan;
+        let squeeze = aim.scope.as_ref().map_or((1.0, 1.0), |s| s.squeeze(aim.camera_tan));
+        let pose = genos_render::scope::viewmodel_pose(aim.place, &self.camera, squeeze);
+        for object in self.world.objects.iter_mut().skip(1) {
+            match &mut object.kind {
+                DrawKind::Mesh { pose: p, .. } | DrawKind::SkinnedMesh { pose: p, .. } => *p = pose,
+                DrawKind::Fixed(_) | DrawKind::Particles { .. } | DrawKind::Shader { .. } => {}
+            }
+            object.bounds = Bounds { center: [eye[0], eye[1], eye[2]], half: [4.0; 3] };
+        }
+        for surface in &mut self.world.surfaces {
+            surface.material_flags |= MAT_VIEWMODEL;
+        }
+        if let Some((centre, right, up, half)) = aim.chart {
+            let (vertices, colors) = crate::viewer_ads::chart_mesh(centre, right, up, half);
+            self.world.objects.push(Object {
+                hidden: false,
+                affects_light: false,
+                bounds: Bounds { center: [centre.x, centre.y, centre.z], half: [half * 2.0; 3] },
+                kind: DrawKind::Mesh {
+                    vertices,
+                    normals: Vec::new(),
+                    texcoords: Vec::new(),
+                    color: CHART_MARK,
+                    colors,
+                    pose: genos_render::identity_pose(),
+                    emission: [0.0; 3],
+                    surface: None,
+                },
+            });
+        }
+        (aim.scope, Some(aim.report))
     }
 
     /// Empty world with no geometry or lighting passes, used when the CPU
@@ -1236,6 +1305,7 @@ mod tests {
             solid: true,
             material: PreviewMaterial { base: [0.8, 0.2, 0.2], metallic: 0.9, roughness: 0.0 },
             channel: ViewChannel::Lit,
+            ads: None,
         };
         vw.sync(&state);
         assert_eq!(vw.world().objects.len(), 2);
@@ -1304,6 +1374,7 @@ mod tests {
             solid: true,
             material: PreviewMaterial::default(),
             channel: ViewChannel::Lit,
+            ads: None,
         };
         vw.sync(&state);
         let DrawKind::Mesh { surface, .. } = &vw.world().objects[1].kind else {
@@ -1364,6 +1435,7 @@ mod tests {
             solid: true,
             material: PreviewMaterial::default(),
             channel: ViewChannel::Lit,
+            ads: None,
         });
         let DrawKind::Mesh { surface, .. } = &vw.world().objects[1].kind else {
             panic!("expected mesh draw");
@@ -1399,6 +1471,7 @@ mod tests {
             solid: true,
             material: PreviewMaterial::default(),
             channel: ViewChannel::Lit,
+            ads: None,
         });
         let prev_color_key = vw.world().color_atlas.key;
         let prev_normal_key = vw.world().normal_atlas.key;
@@ -1414,6 +1487,7 @@ mod tests {
             solid: true,
             material: PreviewMaterial::default(),
             channel: ViewChannel::Lit,
+            ads: None,
         });
         assert_eq!(vw.world().color_atlas.key, prev_color_key);
         assert_eq!(vw.world().normal_atlas.key, prev_normal_key);
@@ -1445,6 +1519,7 @@ mod tests {
             solid: true,
             material: PreviewMaterial::default(),
             channel: ViewChannel::Lit,
+            ads: None,
         });
         let DrawKind::SkinnedMesh { vertices, skin, .. } = &vw.world().objects[1].kind else {
             panic!("expected GPU-skinned draw");
@@ -1467,6 +1542,7 @@ mod tests {
             solid: true,
             material: PreviewMaterial::default(),
             channel: ViewChannel::Lit,
+            ads: None,
         });
         let DrawKind::SkinnedMesh { vertices: after_verts, .. } = &vw.world().objects[1].kind else {
             panic!("expected GPU-skinned draw");

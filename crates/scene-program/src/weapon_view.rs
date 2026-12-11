@@ -64,6 +64,20 @@ fn mechanism_for(root: &Path, key: &str) -> Option<Mechanism> {
     paths.into_iter().find_map(|p| Mechanism::parse(&std::fs::read_to_string(&p).ok()?).ok().filter(|m| m.mesh_key.as_deref() == Some(key)))
 }
 
+/// The mechanism that drives the open native document `name`.
+///
+/// # Errors
+/// The document is not open, has no key, or no `.weapon` under `root` names it.
+pub fn mechanism_named(name: &str, root: &Path) -> Result<Mechanism, String> {
+    let key = {
+        let native = crate::mesh_documents::tools::NATIVE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let store = native.as_ref().filter(|s| s.holds(name)).ok_or_else(|| format!("{name} is not an open native mesh"))?;
+        let mesh = store.value(name)?;
+        mesh.links.key.as_ref().map(|k| k.as_str().to_owned()).ok_or_else(|| format!("{name} has no key"))?
+    };
+    mechanism_for(root, &key).ok_or_else(|| format!("no .weapon under {}/assets/weapons drives {name}", root.display()))
+}
+
 fn socket_at(mesh: &genos_meshkernel::Mesh, name: Option<&str>) -> Option<[f64; 3]> {
     let name = name?;
     mesh.links.sockets.iter().find(|s| s.name == name).map(|s| s.position)

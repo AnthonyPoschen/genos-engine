@@ -210,6 +210,36 @@ pub fn worn(name: &str, mesh: &Mesh, slot: &str) -> Option<String> {
     chosen.filter(|o| known.option(o).is_some()).or_else(|| known.active.clone())
 }
 
+/// The frame of socket `socket` on the option worn in `slot` of the open
+/// native document `name` (the viewer's choice, else the active option), in
+/// that document's frame, and the worn option's document path. The sight
+/// line of an optic or of a mount that holds one (`docs/systems/scopes.md`).
+///
+/// # Errors
+/// The document is not open, nothing is worn in the slot, the option shows no
+/// mesh or does not load, or it has no such socket.
+pub fn worn_socket(name: &str, slot: &str, socket: &str, root: &Path) -> Result<(String, Frame), String> {
+    let native = lock(&crate::mesh_documents::tools::NATIVE);
+    let store = native.as_ref().filter(|s| s.holds(name)).ok_or_else(|| format!("{name} is not an open native mesh"))?;
+    let mesh = store.value(name)?;
+    let option_name = worn(name, mesh, slot).ok_or_else(|| format!("{name}: nothing is worn in slot {slot}"))?;
+    let option = mesh.slots.get(slot).and_then(|s| s.option(&option_name)).ok_or_else(|| format!("{name}: slot {slot} has no option {option_name}"))?;
+    let held = hold(mesh, slot, option, root).ok_or_else(|| format!("{name}: option {option_name} of {slot} shows no mesh"))??;
+    let at = held.mesh.links.sockets.iter().find(|s| s.name == socket).ok_or_else(|| format!("{}: no socket {socket}", held.path))?;
+    Ok((held.path, held.local.then(frame(at))))
+}
+
+/// A socket of the open native document `name`, in its own frame.
+///
+/// # Errors
+/// The document is not open or has no such socket.
+pub fn own_socket(name: &str, socket: &str) -> Result<Frame, String> {
+    let native = lock(&crate::mesh_documents::tools::NATIVE);
+    let store = native.as_ref().filter(|s| s.holds(name)).ok_or_else(|| format!("{name} is not an open native mesh"))?;
+    let mesh = store.value(name)?;
+    mesh.links.sockets.iter().find(|s| s.name == socket).map(frame).ok_or_else(|| format!("{name}: no socket {socket}"))
+}
+
 /// What the viewer shows in each slot of document `name` that it has chosen.
 #[must_use]
 pub fn wearing(name: &str) -> BTreeMap<String, String> {
