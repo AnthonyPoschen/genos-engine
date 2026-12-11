@@ -40,6 +40,9 @@ ARGUMENTS:
                   OUT/<name>_hand_<KIND>.jsonl
   --clips FILE    the clip set that holds the weapon's human clips (`action` objects),
                   for --hand (the soldier's: assets/anims/humanoid_combat.clips)
+
+The gates read the default option of the mesh's `magazine` slot (from --root) for
+the port view: with the bolt locked back the follower shows through the port.
 ";
 
 struct Options {
@@ -305,6 +308,20 @@ fn calibrate(mech: &Mechanism, doc: &MeshDoc) -> bool {
     let mut m = mech.clone();
     m.ejection.direction[0] = -m.ejection.direction[0];
     cases.push(("casing thrown left".into(), gates::casings(&m, doc, 16)));
+    // Port view: the cover never opens, and the bolt does not lock back.
+    let mut m = mech.clone();
+    if let Some(rig) = m.roles.iter_mut().find(|r| r.role == Role::EjectionPortCover) {
+        rig.travel = [rig.rest, rig.rest];
+        cases.push(("cover never opens".into(), genos_weapons::port::port_view(&m, doc, None)));
+    }
+    let mut m = mech.clone();
+    m.lock_value = 0.0;
+    cases.push(("bolt locks forward".into(), genos_weapons::port::port_view(&m, doc, None)));
+    // Port casings: thrown down into the open cover.
+    let mut m = mech.clone();
+    m.ejection.direction = [-0.5, -0.85, 0.0];
+    m.ejection.spread_deg = 0.0;
+    cases.push(("casing thrown down".into(), genos_weapons::port::port_casings(&m, doc, 16)));
     let mut ok = true;
     for (what, g) in &cases {
         println!("{} {:<14} broken: {what}: {}", if g.ok { "NOT CAUGHT" } else { "CAUGHT" }, g.name, g.detail);
@@ -382,12 +399,29 @@ fn hand(mech: &Mechanism, opts: &Options, kind: &str) -> Result<(PathBuf, bool),
     Ok((file, ok))
 }
 
+/// The default magazine option of the mesh document `text`, read from
+/// `root`, and its origin in the weapon frame (the `magazine` socket).
+fn magazine(text: &str, root: &Path) -> Option<(MeshDoc, [f64; 3])> {
+    let doc = genos_json::parse(text).ok()?;
+    let slot = doc.get("mesh")?.get("slots")?.as_array()?.iter().find(|s| s.get("name").and_then(Value::as_str) == Some("magazine"))?;
+    let default = slot.get("default").and_then(Value::as_str)?;
+    let option = slot.get("options")?.as_array()?.iter().find(|o| o.get("name").and_then(Value::as_str) == Some(default))?;
+    let path = option.get("mesh")?.get("path")?.as_str()?;
+    let mag = MeshDoc::parse(&read(&root.join(path)).ok()?).ok()?;
+    let at = doc.get("sockets")?.as_array()?.iter().find(|s| s.get("name").and_then(Value::as_str) == Some("magazine"))?.get("position")?.as_array()?.iter().filter_map(Value::as_f64).collect::<Vec<_>>();
+    Some((mag, [*at.first()?, *at.get(1)?, *at.get(2)?]))
+}
+
 fn run() -> Result<i32, String> {
     let Some(opts) = options()? else { return Ok(0) };
     let mech = Mechanism::parse(&read(&opts.weapon)?).map_err(|e| format!("{}: {e}", opts.weapon.display()))?;
     let mesh_path = opts.mesh.clone().unwrap_or_else(|| opts.root.join(&mech.mesh_path));
+    let mut held_mag = None;
     let doc = match read(&mesh_path) {
-        Ok(text) => Some(MeshDoc::parse(&text).map_err(|e| format!("{}: {e}", mesh_path.display()))?),
+        Ok(text) => {
+            held_mag = magazine(&text, &opts.root);
+            Some(MeshDoc::parse(&text).map_err(|e| format!("{}: {e}", mesh_path.display()))?)
+        }
         Err(e) if opts.gates || opts.calibrate => return Err(e),
         Err(_) => None,
     };
@@ -404,7 +438,7 @@ fn run() -> Result<i32, String> {
         println!("pose per tick: {}", path.display());
     }
     if let Some(doc) = &doc {
-        if opts.gates && !print_gates(&gates::all(&mech, doc)) {
+        if opts.gates && !print_gates(&gates::all_with(&mech, doc, held_mag.as_ref().map(|(m, at)| (m, *at)))) {
             code = 1;
         }
         if opts.calibrate && !calibrate(&mech, doc) {

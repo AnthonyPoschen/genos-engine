@@ -1,0 +1,16 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "The inside of an anodised receiver as the eye sees it through a port: a dark grey, matte oxide over machined aluminium, lighter than the outside's dyed black so the cavity reads as a space and not as a flat black face. Some dirt and carbon.",
+  "base_color": [0.0700, 0.0700, 0.0740],
+  "roughness": 0.6,
+  "metallic": 0,
+  "pattern": "brushed_metal",
+  "dirt_color": [0.0300, 0.0260, 0.0220],
+  "params": [
+    { "name": "wear", "default": 0, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.45, "min": 0, "max": 1 },
+    { "name": "pattern_strength", "default": 0.3, "min": 0, "max": 1 },
+    { "name": "roughness_variation", "default": 0.3, "min": 0, "max": 1 }
+  ]
+}

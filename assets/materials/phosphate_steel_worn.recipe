@@ -1,0 +1,19 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Manganese-phosphate steel on a part that slides in use (a bolt carrier): the matte dark grey coating of parkerized_steel, worn through to bright steel on its bearing surfaces and edges at the default. Wear shows grey steel, which is metal.",
+  "base_color": [0.0300, 0.0310, 0.0300],
+  "roughness": 0.66,
+  "metallic": 0,
+  "pattern": "parkerized",
+  "wear_color": [0.4200, 0.4250, 0.4300],
+  "wear_roughness": 0.25,
+  "wear_metallic": 1,
+  "dirt_color": [0.0437, 0.0343, 0.0242],
+  "params": [
+    { "name": "wear", "default": 0.55, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0.35, "min": 0, "max": 1 },
+    { "name": "pattern_strength", "default": 0.5, "min": 0, "max": 1 },
+    { "name": "relief", "default": 0.25, "min": 0, "max": 1 }
+  ]
+}

@@ -16,7 +16,7 @@ for i in range(0, len(cmds), 1000):
 ' "$cmds" "$doc"
 t0=$(date +%s)
 for chunk in "$doc".chunk*; do
-  systemd-run --user --wait -q -P -p MemoryMax="${mem}G" --working-directory="$PWD" -- "$bin" "$doc" "$chunk" >"$doc.log" 2>&1 || { tail -c 800 "$doc.log"; exit 1; }
+  systemd-run --user --wait -q -P -p MemoryMax="${mem}G" -p Nice=19 -p IOSchedulingClass=idle --working-directory="$PWD" -- "$bin" "$doc" "$chunk" >"$doc.log" 2>&1 || { tail -c 800 "$doc.log"; exit 1; }
 done
 rm -f "$doc".chunk*
 t1=$(date +%s)

@@ -15,10 +15,10 @@ mkdir -p "$src"
 bash "$here/build.sh" "$src/master.json" "$hi" "$mem" | tail -2
 bash "$here/build.sh" "$src/cage.json" "$lo" "$mem" | tail -1
 t0=$(date +%s)
-flock "$lock" systemd-run --user --wait -q -P -p MemoryMax="${mem}G" --working-directory="$PWD" -- \
+flock "$lock" systemd-run --user --wait -q -P -p MemoryMax="${mem}G" -p Nice=19 -p IOSchedulingClass=idle --working-directory="$PWD" -- \
   "$root/target/release/examples/mesh_do" "$src/master.json" "[{\"command\":\"subdivide\",\"levels\":$levels,\"crease_angle\":30}]" >"$src/subdivide.log" 2>&1 || { tail -c 600 "$src/subdivide.log"; exit 1; }
 t1=$(date +%s)
-flock "$lock" systemd-run --user --wait -q -P -p MemoryMax="${mem}G" --working-directory="$PWD" -- \
+flock "$lock" systemd-run --user --wait -q -P -p MemoryMax="${mem}G" -p Nice=19 -p IOSchedulingClass=idle --working-directory="$PWD" -- \
   "$root/target/release/genos-mesh-build" --size "$size" --format json --name "$name" --materials "$root/assets/materials" --source "$src" --out "$out" $extra >"$out/build.log" 2>&1 || { tail -c 600 "$out/build.log"; exit 1; }
 t2=$(date +%s)
 python3 -c '

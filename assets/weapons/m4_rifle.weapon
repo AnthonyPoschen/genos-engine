@@ -15,7 +15,7 @@
      "clear_of": ["upper_receiver", "top_rail", "receiver_boss", "end_plate", "castle_nut", "buffer_tube", "stock", "stock_skin_top_1", "stock_skin_top_-1"]},
     {"role": "bolt_carrier", "parts": ["bolt_carrier"], "motion": "slide", "axis": [0, 0, -1], "pivot": [0, 0.044, 0.06], "travel": [0, 0.08],
      "follows": {"role": "charging_handle", "map": [[0, 0], [0.08, 0.08]]},
-     "clear_of": ["upper_receiver", "upper_receiver_wall_top", "upper_receiver_wall_bottom", "upper_receiver_wall_front", "upper_receiver_wall_rear", "ejection_port_cover", "brass_deflector"]},
+     "clear_of": ["upper_receiver", "upper_receiver_wall_top", "upper_receiver_wall_bottom", "upper_receiver_wall_front", "upper_receiver_wall_rear", "ejection_port_cover", "brass_deflector", "upper_receiver_bore", "barrel_extension", "forward_assist_housing", "forward_assist", "receiver_boss"]},
     {"role": "trigger", "parts": ["trigger"], "motion": "turn", "axis": [1, 0, 0], "pivot": [0, 0.0028, 0.0367], "travel": [0, 12],
      "clear_of": ["trigger_guard"]},
     {"role": "hammer", "parts": [], "motion": "turn", "axis": [1, 0, 0], "pivot": [0, 0.0052, 0.0145], "travel": [0, 60]},
@@ -23,8 +23,8 @@
     {"role": "mag_release", "parts": ["mag_release"], "motion": "slide", "axis": [1, 0, 0], "pivot": [-0.0166, 0.0092, 0.0503], "travel": [0, 0.002]},
     {"role": "bolt_catch", "parts": ["bolt_catch"], "motion": "turn", "axis": [1, 0, 0], "pivot": [0.017, 0.0255, 0.0519], "travel": [-8, 0], "rest": 0},
     {"role": "selector", "parts": ["selector", "selector_lever"], "motion": "turn", "axis": [-1, 0, 0], "pivot": [0.0136, 0.0116, -0.0206], "travel": [0, 180]},
-    {"role": "ejection_port_cover", "parts": ["ejection_port_cover", "port_cover_ridge", "port_cover_latch"], "motion": "turn", "axis": [0, 0, 1], "pivot": [-0.0141, 0.0387, 0.095], "travel": [0, 150],
-     "clear_of": ["upper_receiver", "magwell", "lower_receiver"]}
+    {"role": "ejection_port_cover", "parts": ["ejection_port_cover", "port_cover_ridge", "port_cover_latch"], "motion": "turn", "axis": [0, 0, 1], "pivot": [-0.015, 0.0387, 0.095], "travel": [0, 150],
+     "clear_of": ["upper_receiver", "upper_receiver_wall_bottom", "magwell", "lower_receiver", "mag_release_fence_top"]}
   ],
   "detents": [
     {"name": "safe", "value": 0, "safe": true},
@@ -48,5 +48,9 @@
     "clips": {"rack": "rack_handle", "release": "bolt_catch_press", "mag_tactical": "mag_change_tactical", "mag_empty": "mag_change_empty"},
     "grips": {"handle": "charging_handle_grab", "release": "bolt_catch_button", "magazine": "magazine"}
   },
-  "face": {"eye": [0, 0.112, -0.18], "cheek": [0.015, 0.072, -0.2], "clearance": 0.08}
+  "face": {"eye": [0, 0.112, -0.18], "cheek": [0.015, 0.072, -0.2], "clearance": 0.08},
+  "sights": [
+    {"name": "primary", "slot": "optic", "socket": "sight_line", "eye_relief": 0.08, "roll_deg": 0},
+    {"name": "offset", "slot": "optic_offset", "socket": "sight_line", "eye_relief": 0.08, "roll_deg": -45}
+  ]
 }
