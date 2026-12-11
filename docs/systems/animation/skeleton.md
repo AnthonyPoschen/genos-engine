@@ -60,6 +60,14 @@ Sources: Youdas et al. 1992, Phys Ther 72(11):770-780 (method; the age table was
 
 Each part is about the bone's share of the chain's range, so the bones meet their limits together. The head turn's twist is close to the 40 / 35 / 25 asked for the upper neck, the lower neck and the head; C1-C2 (half the neck's rotation) is shared by `neck_2` and `head`. The chain then turns at most: head 70 back, 57 forward, 44 to the side, 73 each way; torso 33 back, 80 forward, 30 to the side, 40 each way.
 
+### The clip generators use the rule (skel3, 2026-12-11)
+
+The clip generators key one `spine` and one `neck`, with `chest` and `head` on them. `tools/character/soldier_a1/rig.py` `solve_chain` reads the product of the one bone's key and the top bone's key as the chain's whole turn. It puts that turn on the three real bones by the share rule, each bone at least 0.25 degrees inside its limit. A part that one bone cannot take goes to the other bones of the chain, each by its free range. The last bone takes what is left, so the product of the three keys is the whole turn and the chest (the aim layer's anchor) and the head turn as the generator asked. What the chain cannot take is left off; the solve returns it and the generator moves the hips, the knees or the feet instead (the run's diagonals turn the hips 26 degrees, not 30, because the run's swing asked 2.6 degrees more than the torso's 40 of twist). `pose()` uses the same solve, so the generators' own gates read the pose the engine plays. Skel2 split only the one bone, by a fixed ratio of the two lower bones' parts: the spine took about half of a torso turn (the rule gives the chest 63 % of a twist), and 70 clip keys were past a limit.
+
+A pseudo key `neck_curve` (flex, side) bends `neck_1` one way and `neck_2` and `head` back by the same amount (each by its share), so the head moves and does not turn: the lower neck forward, the upper neck and the head back up. The aim solve uses it to put the eye on the sight with the face toward the target. Only the generators' one-bone form has it; the split takes it out.
+
+`tools/character/soldier_skel3/limit_probe.py` reads every key of every humanoid clip set against its limit, the anchored chest too (`genos-assets check` skips a `model_space` bone).
+
 ## Networking
 
 - Replicated state: none new. The limits are asset data on every peer.
