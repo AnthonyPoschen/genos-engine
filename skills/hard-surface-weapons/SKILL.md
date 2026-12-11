@@ -108,6 +108,15 @@ A weapon that moves has a rig in its mesh document and a mechanism file beside i
 - The muzzle flash is a lit marker for 30 ms: the renderer has no emissive or particle path for a skinned character yet (issue #568).
 - Look at the mechanism: `genos-weapons --dump` gives the bone transforms per tick, and a copy of the document posed by those transforms, drawn with `render_view hard_edges: 40`, gives clay pictures at any tick. In the viewer, open the Weapon drawer, or send `viewer_view` `{weapon: {action: fire}, clip: weapon, time: T, play: false}` and step `time` to hold frames of the cycle.
 
+## Optics and aiming down a sight
+
+A sight that the firer looks through is a lens, not a solid colour. The record is `docs/systems/scopes.md`.
+
+- Give each optic an entry in the `.weapon` `optics` list: `name`, `docs` (the optic's document and every mount or riser that holds it), `kind` (`magnified`, `reflex`, `holographic`, `iron`), `magnification`, `eye_relief`, `exit_pupil_mm`, `field_of_view_deg` (true field), `lens_half` (the lens or window half size at the `sight_line` socket), `cut` (the depths along the line where the weapon is cut away: the optic's inside for a magnified optic, a thin slab round the glass for a reflex sight), `reticle` (`shape` `chevron`, `dot` or `ring_dot`, `size_moa`, `color`, `illumination`, `etched`), `zero_m`, `parallax_free_m`, `tint`, `distortion`. Use the maker's data: the ACOG TA31 is 4x32, 7 degree field, 38 mm eye relief, 8 mm exit pupil.
+- Put `sight_line` on the lens centre (the ocular lens of a magnified optic, the window of a reflex sight). Do not paint a reticle on the glass for the picture: the lens pass draws it in the image's angles. A painted dot on the glass moves on the target when the head moves (the `reticle_at_infinity` knockout shows it).
+- Look through it: `viewer_view {"ads": {"sight": "primary", "chart": 100}}` (or `"offset"`), `"eye": [right, up, back]` in mm for an off-axis eye, `{"ads": null}` to leave. `genos-editor --scope enabled=off` draws the old solid optic for a before picture.
+- Run `genos-scopes --gates --calibrate`: the reticle on the bore's point at the zero, the reflex parallax over the window, the camera zoom and the exit pupil, for every optic option of every sight.
+
 ## Working without the editor
 
 - `cargo run -p genos-meshkernel --example mesh_do -- DOC.json COMMANDS` runs one command or a list on a saved document and saves it back. Use it when the MCP server is not running.
