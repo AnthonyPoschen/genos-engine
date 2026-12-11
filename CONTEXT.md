@@ -352,6 +352,14 @@ _Avoid_: Cull, mask
 A corrective shape driven by equipped slot options, not by a bone angle. An option names the shape and a weight. Its offsets go on the rest positions before skinning, for example `ear_tuck` under a helmet.
 _Avoid_: Morph target, blendshape (for this driver)
 
+**Scope portal**:
+The hole a magnified optic's lens makes in the weapon: the weapon's surfaces past the lens plane, inside the cone from the eye through the lens, are not drawn, so the zoomed world shows there. It is not a second camera.
+_Avoid_: Picture-in-picture, render target, scope texture
+
+**Exit pupil**:
+The small disc behind a magnified optic, at its eye relief, through which all its light leaves. An eye off it or too far from it sees the scope shadow.
+_Avoid_: Eye box (for the shader term)
+
 **Socket**:
 A named frame on a mesh document: a position and a rotation in the rest pose, on a bone or in the document's own frame. A character's `weapon` socket holds a weapon. A weapon's `grip_r` socket goes to it, and the weapon's `foregrip_l` socket is an IK target for the other hand.
 _Avoid_: Slot, attachment point, port
