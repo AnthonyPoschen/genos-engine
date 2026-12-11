@@ -1,14 +1,14 @@
 # World streaming
 
-Status: design stub (11 Dec 2026). Nothing is built. Plan: [world plan](world/plan.md) phase W2. Decision: [ADR 0049](../adr/0049-stream-cells-and-shared-ref-counted-residency.md) (proposed).
+Status: design stub (11 Dec 2026). Nothing is built. Plan: [world plan](world/plan.md) phase W2. 256 m cells and the shared name "world cell" were accepted by Anthony on 11 Dec 2026. Decision: [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md) (proposed).
 
 ## Goal
 
-A game can ship a 16 km × 16 km world that loads and unloads in stream cells as the camera, or each player on a server, moves. No frame waits on a load. Each asset is resident once, however many cells use it.
+A game can ship a 16 km × 16 km world that loads and unloads in world cells as the camera, or each player on a server, moves. No frame waits on a load. Each asset is resident once, however many cells use it.
 
 ## Intent
 
-- The world is a grid of square **stream cells** (256 m by default). A cell owns the objects whose pivot is in it. A cell's bounds grow to hold those objects.
+- The world is a grid of square **world cells** (256 m by default). A cell owns the objects whose pivot is in it. A cell's bounds grow to hold those objects.
 - Residency is keyed by `AssetId`. One `AssetId` has one resident copy. A cell holds `AssetHandle`s; the count decides when an asset is unused.
 - An unused asset stays in the **residency cache** until a budget needs its bytes. A referenced asset is never evicted.
 - A cell moves through `Unloaded → Requested → Loading → Sim → Render`. Priority is distance to the nearest viewpoint, with a velocity look-ahead and the view cone. A cell leaves a stage only outside the radius plus the hysteresis and after the minimum resident time.
@@ -26,11 +26,11 @@ Planned: `World::open(path)`, `World::set_viewpoints(&[WorldPos])`, `World::pin_
 
 ## Limits
 
-Everything. The cell file format, the archive layout, and the teleport loading state are open. Texture pages (#77) and cluster pages stream inside a resident asset by the camera; they are not replaced.
+Everything. The cell file format and the archive layout are open. A teleport shows a loading state until the cells inside the render radius are ready (accepted by Anthony 2026-12-11). Texture pages (#77) and cluster pages stream inside a resident asset by the camera; they are not replaced.
 
 ## Networking
 
-- Replicated state: none. Interest by stream cell is the core-networking plan's. Relevancy is the asset plan's.
+- Replicated state: none. Interest by world cell is the core-networking plan's. Relevancy is the asset plan's.
 - Authority: the server decides interest. Each peer decides its own residency.
 - Prediction / rollback: none. A rollback does not unload.
 - Determinism: the request order is a pure function of its inputs, ties broken by cell index.
@@ -38,7 +38,7 @@ Everything. The cell file format, the archive layout, and the teleport loading s
 
 ## Decisions
 
-- [ADR 0049](../adr/0049-stream-cells-and-shared-ref-counted-residency.md) (proposed): stream cells and shared, reference-counted residency.
+- [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md) (proposed): world cells and shared, reference-counted residency.
 - [ADR 0048](../adr/0048-64-bit-world-positions-camera-relative-rendering.md) (proposed): `f64` world positions; the cell index is integer.
 - [ADR 0020](../adr/0020-asset-pipeline-import-cook-stream.md) and [ADR 0035](../adr/0035-cooked-package-runtime-load.md): the cook and the async load.
 - [ADR 0031](../adr/0031-job-system.md): Slack decode jobs.

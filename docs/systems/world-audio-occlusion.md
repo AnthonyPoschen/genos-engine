@@ -9,7 +9,7 @@ A sound in a 16 km world is muffled by the walls and the hills between it and th
 ## Intent
 
 - The mix in `genos-audio` stays the one DSP. This system computes gains, cutoffs, and the reverb choice on the frame thread. The callback does not cast.
-- **Walls.** The direct path keeps the audio design's transmission (`exp(-absorption * thickness)`) and its per-wall one-pole cutoff, at most four crossings. Occluders are resident per stream cell.
+- **Walls.** The direct path keeps the audio design's transmission (`exp(-absorption * thickness)`) and its per-wall one-pole cutoff, at most four crossings. Occluders are resident per world cell.
 - **Terrain.** A segment test against the terrain heightfield and its horizon map. A blocked path adds a terrain loss and a low cutoff. A path over a ridge keeps a diffraction term from the ridge height.
 - **Distance.** Air absorption by frequency (ISO 9613-1) as a distance-dependent cutoff, beside the existing distance gain.
 - **Reverb.** Reverb zones stay for rooms. Outdoors, the listener's openness (sky visibility) and the biome's reverb preset choose the tail.
@@ -25,7 +25,7 @@ Planned: nothing new for a game that plays sounds. `AudioSettings` keys `terrain
 
 ## Limits
 
-Everything. Open: diffraction around building corners and portal paths across stream cells.
+Everything. Open: diffraction around building corners and portal paths across world cells.
 
 ## Networking
 
@@ -38,4 +38,4 @@ Everything. Open: diffraction around building corners and portal paths across st
 ## Decisions
 
 - [ADR 0041](../adr/0041-one-audio-mix-device-outputs-only.md): one mix, device outputs only.
-- [ADR 0049](../adr/0049-stream-cells-and-shared-ref-counted-residency.md) (proposed): occluders stream with cells.
+- [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md) (proposed): occluders stream with cells.

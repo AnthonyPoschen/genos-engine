@@ -193,7 +193,7 @@ A force on the space payload. Throttle times max force along the chassis-frame d
 _Avoid_: Rocket body, orbit
 
 **Wide position**:
-The `f64` metres of an orbit's integration state, and of the world origin subtracted from it. The chassis pose is that position minus the origin, stored as `f32`. Math positions stay `f32`.
+The `f64` metres of an orbit's integration state, and of the world origin subtracted from it. The chassis pose is that position minus the origin, stored as `f32`. "Math positions stay `f32`" is superseded by ADR 0048 (accepted by Anthony 2026-12-11): world positions are `f64` **World positions**.
 _Avoid_: f32 position, double vector
 
 **Orbit**:
@@ -528,9 +528,9 @@ _Avoid_: Double vector, absolute position
 A world position minus the camera's world position, narrowed to `f32`. It is what the GPU receives.
 _Avoid_: View position, local position
 
-**Stream cell** (proposed, ADR 0049):
-One square of the world grid, 256 m by default, that loads and unloads as a unit. It owns the objects whose pivot is in it. It is not a world cell of the lighting cache.
-_Avoid_: World cell, chunk, tile, sector
+**World cell** (streaming; ADR 0049, 256 m accepted by Anthony 2026-12-11):
+One square of the world grid, 256 m by default, that loads and unloads as a unit. It owns the objects whose pivot is in it. The lighting cache also has a "world cell" (a cache cell, 25 cm and up). Two systems share the word by decision. In lighting text, write "world cell (streaming)" or "world cell (lighting cache)".
+_Avoid_: Stream cell, chunk, tile, sector
 
 **Asset handle** (proposed, ADR 0049):
 A counted reference to one resident asset. A clone adds one to the count. A drop removes one.
@@ -541,7 +541,7 @@ The resident assets whose count is zero. They stay loaded until a budget needs t
 _Avoid_: Garbage list, unload queue
 
 **Far stand-in** (proposed, ADR 0049):
-A merged, simplified mesh with a baked material that draws in place of a group of far stream cells.
+A merged, simplified mesh with a baked material that draws in place of a group of far world cells.
 _Avoid_: HLOD actor, proxy
 
 **Terrain layer** (proposed):
@@ -565,5 +565,5 @@ A runtime process that a player uses. It predicts its owned body and interpolate
 _Avoid_: Player runtime, peer
 
 **Interest** (proposed, core-networking plan):
-The set of `NetId`s a connection may receive. It follows the stream cells near the connection's view body.
+The set of `NetId`s a connection may receive. It follows the world cells near the connection's view body.
 _Avoid_: Relevancy (that is the asset set), scope

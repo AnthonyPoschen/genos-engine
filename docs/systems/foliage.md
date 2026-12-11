@@ -8,7 +8,7 @@ A game can fill a 16 km world with trees and grass. Trees sway branch by branch,
 
 ## Intent
 
-- Trees are GPU instances placed by biome scatter rules in the cook. They are stream cell content.
+- Trees are GPU instances placed by biome scatter rules in the cook. They are world cell content.
 - Grass is not stored. A compute pass makes grass instances per visible terrain tile from density and layer weights, with a stable seed per tile.
 - The **wind field** is a world-anchored 3D grid of wind velocity around the camera: the global wind (direction, speed, gust noise) plus local emitters. It steps by real frame `dt`.
 - A near tree has up to 32 bones. Each bone is a damped angular spring driven by the wind sample at the bone, parent to child. A mid-distance tree updates its bones less often. A far tree is an octahedral impostor with a vertex sway.
@@ -39,5 +39,5 @@ Everything. Open: leaf overdraw cost, tree destruction, and bending under bodies
 ## Decisions
 
 - [ADR 0050](../adr/0050-gpu-driven-rendering.md) (proposed): instancing, bins, impostors.
-- [ADR 0049](../adr/0049-stream-cells-and-shared-ref-counted-residency.md) (proposed): tree instances are cell content.
+- [ADR 0049](../adr/0049-world-cells-and-shared-ref-counted-residency.md) (proposed): tree instances are cell content.
 - [ADR 0012](../adr/0012-gi.md): the tracer and its rest-pose deviation.
