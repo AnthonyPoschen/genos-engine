@@ -97,7 +97,7 @@ There is no GPU on the cloud image. Vulkan is lavapipe (`VK_ICD_FILENAMES` / `VK
 
 A new lighting or render picture gate uses the presented-frame helper in `crates/render/tests/gate_presented.rs` (it must read the presented image or a counter from it) and is added to `scripts/ci-gate-knockout.sh`. That script must stay green: the gate passes with its production guard on, and goes red when `GENOS_KNOCKOUT` removes that guard. Named guards live in `crates/render/src/gate.rs`.
 
-Vulkan validation: `scripts/vk-validation-gate.py` runs (genos-camera for 60 frames, then the gpu_frame suite) on lavapipe with `VK_LAYER_KHRONOS_validation`; any validation error fails it. CI runs it as the `vk-validation` job; run it locally before pushing a render change. Only device-limit VUIDs that cannot fire on the minimum spec go in `lint/vk-device-limits.txt`; API misuse is fixed, never listed.
+Vulkan validation: `scripts/vk-validation-gate.py` runs (genos-camera for 60 frames, then the gpu_frame suite) on lavapipe with `VK_LAYER_KHRONOS_validation`; any validation error fails it. CI runs it as the `vk-validation` job; run it locally before pushing a render change. The gate fails when it cannot find the Khronos validation layer, because a run without the layer reports nothing; on a machine without a system install, point `VK_ADD_LAYER_PATH` at a layer's `explicit_layer.d`. Only device-limit VUIDs that cannot fire on the minimum spec go in `lint/vk-device-limits.txt`; API misuse is fixed, never listed.
 
 `make verify` runs `examples/stress/scripts/smoke.rhai`. On lavapipe, `wait_settled` can hit its frame cap while the script checks still pass.
 
