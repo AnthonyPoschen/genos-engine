@@ -1,0 +1,14 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "The red aiming dot that the emitter of a reflex sight puts on its window: a saturated bright red. Held meshes have no emissive path yet (issue #568), so it is a bright surface colour.",
+  "base_color": [0.8500, 0.0200, 0.0150],
+  "roughness": 0.2,
+  "metallic": 0,
+  "pattern": "none",
+  "dirt_color": [0.0685, 0.0545, 0.0369],
+  "params": [
+    { "name": "wear", "default": 0, "min": 0, "max": 1 },
+    { "name": "dirt", "default": 0, "min": 0, "max": 1 }
+  ]
+}

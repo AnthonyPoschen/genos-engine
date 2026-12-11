@@ -1,0 +1,24 @@
+{
+  "offset": [0.0, 1.535, 0.0599],
+  "skip": ["eyeball", "ear_", "eyewear", "nose_pads", "temple_", "helmet_shell", "rail_", "nvg_", "counterweight", "hair"],
+  "follow": [],
+  "region": [[0.0, -0.075, -0.09], [0.12, 0.175, 0.13]],
+  "smooth": 1,
+  "max_reach": 0.05,
+  "terms": [
+    {"name": "chin pad", "kind": "blob", "center": [0.0, 0.026, 0.090], "sigma": [0.012, 0.008, 0.010], "dir": [0.0, 0.0, -1.0], "mm": 2.5},
+    {"name": "submental", "kind": "lift_to_line", "from": [0.072, 0.016], "to": [0.030, 0.012], "depth": 0.045, "x": [0.03, 0.055], "mm": 0},
+    {"name": "chin sides", "kind": "blob", "center": [0.026, 0.030, 0.080], "sigma": [0.008, 0.010, 0.010], "mm": 1.5},
+    {"name": "chin underside", "kind": "blob", "center": [0.0, 0.010, 0.066], "sigma": [0.015, 0.005, 0.006], "dir": [0.0, 1.0, 0.0], "mm": 1.5},
+    {"name": "chin corner", "kind": "blob", "center": [0.0, 0.014, 0.082], "sigma": [0.012, 0.004, 0.005], "dir": [0.0, -0.6, 0.8], "mm": 1.5},
+    {"name": "jaw edge", "kind": "jaw_edge", "axis_z": -0.03, "gn_y": 0.0175, "border": [[0, 0], [20, 5], [35, 13], [50, 24], [62, 34], [72, 42]], "theta": [8, 18, 68, 80], "out": [5.0, 0, 6], "in": [6.0, -13, 5], "mm": 0},
+    {"name": "retromandibular hollow", "kind": "blob", "center": [0.054, 0.060, -0.026], "sigma": [0.012, 0.014, 0.010], "mm": 5.0},
+    {"name": "cheek hollow", "kind": "blob", "center": [0.050, 0.075, 0.052], "sigma": [0.013, 0.012, 0.013], "mm": 3.5},
+    {"name": "neck sides", "kind": "neck_sides", "dir": "medial", "y": [-0.065, -0.045, -0.030, -0.015, 0.0, 0.015], "profile": [0.0, 3.0, 4.0, 3.0, 2.0, 0.0], "x": [0.03, 0.05], "z": [-0.075, 0.04], "mm": 1.0},
+    {"name": "sternocleidomastoid", "kind": "line", "from": [0.050, 0.072, -0.040], "to": [0.020, -0.072, 0.058], "span": [0.15, 0.95], "fade": 0.1, "sigma": 0.008, "mm": -2.0},
+    {"name": "sternal notch", "kind": "blob", "center": [0.0, -0.070, 0.062], "sigma": [0.010, 0.012, 0.012], "mm": 2.5},
+    {"name": "thyroid", "kind": "blob", "center": [0.0, -0.014, 0.045], "sigma": [0.007, 0.009, 0.008], "mm": -2.0},
+    {"name": "brow ridge", "kind": "blob", "center": [0.030, 0.158, 0.090], "sigma": [0.015, 0.006, 0.010], "mm": -1.2},
+    {"name": "glabella", "kind": "blob", "center": [0.0, 0.160, 0.100], "sigma": [0.010, 0.006, 0.008], "mm": -0.8}
+  ]
+}

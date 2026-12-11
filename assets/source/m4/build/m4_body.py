@@ -19,33 +19,93 @@ hi = d.hi
 BORE = 0.044
 
 # ---- upper receiver (anodised) -----------------------------------------------
-# The core is 23 mm wide (x -0.0095 to 0.0135); the right 4 mm is a wall built
-# round the ejection port (photograph px z 416 to 510, y 116 to 136), so the
-# port is a real opening and the bolt carrier shows in it (weapon rig).
-d.prism("upper_receiver", zy([(262, 101), (515, 101), (517, 104), (517, 150), (513, 153), (266, 153), (262, 149)]), 0.023, x=0.002, bevel=0.0012, sink=0.0004)
+# A hollow receiver: a channel (x -9.5 to 9.5 mm, y 33.5 to 57.5 mm) runs the
+# length of the upper for the bolt carrier group. The left wall carries the
+# outline (and the M4 marking), slabs close the top and the floor, and the
+# right wall is pieces round the ejection port (photograph px z 416 to 510,
+# y 116 to 136). The floor is open over the magazine (z 47.9 to 122 mm), so
+# the follower shows through the port with the bolt locked back.
+UPPER = [(262, 101), (515, 101), (517, 104), (517, 150), (513, 153), (266, 153), (262, 149)]
+CH_X = 0.0095
+CH_TOP, CH_BOT = 115.3, 145.5  # photograph y of the channel's roof (57.5 mm) and floor (33.5 mm)
+OPEN_Z = (Z(404), 0.122)        # the floor opening over the magazine, to the barrel extension
+
+
+def px_z(z):
+    return 1004.5 - (0.526 - z) * 1256.0
+
+
+# The channel is lined with a 1 mm skin (upper_receiver_bore, receiver_interior):
+# the inside reads as a dark grey space through the port, not a black face.
+SKIN = 0.001
+SKIN_PX = SKIN * 1256.0
+IN = CH_X + SKIN  # the left wall's outer piece starts here
+d.prism("upper_receiver", zy(UPPER), 0.0135 - IN, x=(0.0135 + IN) / 2, bevel=0.001, sink=0.0004)
+# Top and floor slabs reach the outer piece (x -9.5 to 10.5 mm) and stop at the skin.
+d.prism("upper_receiver", zy([(262, 101), (515, 101), (517, 104), (517, CH_TOP - SKIN_PX), (262, CH_TOP - SKIN_PX)]), IN + CH_X, x=(IN - CH_X) / 2)
+zo0, zo1 = px_z(OPEN_Z[0]), px_z(OPEN_Z[1])
+d.prism("upper_receiver", zy([(262, CH_BOT + SKIN_PX), (zo0, CH_BOT + SKIN_PX), (zo0, 153), (266, 153), (262, 149)]), IN + CH_X, x=(IN - CH_X) / 2)
+d.prism("upper_receiver", zy([(zo1, CH_BOT + SKIN_PX), (517, CH_BOT + SKIN_PX), (517, 150), (513, 153), (zo1, 153)]), IN + CH_X, x=(IN - CH_X) / 2)
+# Over the magazine opening the left wall's inner strip under the skin.
+d.prism("upper_receiver", zy([(zo0, CH_BOT + SKIN_PX), (zo1, CH_BOT + SKIN_PX), (zo1, 153), (zo0, 153)]), SKIN, x=CH_X + SKIN / 2)
+y_top, y_bot = Y(CH_TOP), Y(CH_BOT)
+d.box("upper_receiver_bore", [CH_X, y_bot - SKIN, Z(262)], [IN, y_top + SKIN, Z(517)])
+d.box("upper_receiver_bore", [-CH_X, y_top, Z(262)], [CH_X, y_top + SKIN, Z(517)])
+d.box("upper_receiver_bore", [-CH_X, y_bot - SKIN, Z(262)], [CH_X, y_bot, OPEN_Z[0]])
+d.box("upper_receiver_bore", [-CH_X, y_bot - SKIN, OPEN_Z[1]], [CH_X, y_bot, Z(517)])
 PORT = (416, 510, 116, 136)
 for name, outline in [
         ("upper_receiver_wall_top", [(262, 101), (515, 101), (517, 104), (517, PORT[2]), (262, PORT[2])]),
         ("upper_receiver_wall_bottom", [(262, PORT[3]), (517, PORT[3]), (517, 150), (513, 153), (266, 153), (262, 149)]),
         ("upper_receiver_wall_rear", [(262, PORT[2]), (PORT[0], PORT[2]), (PORT[0], PORT[3]), (262, PORT[3])]),
         ("upper_receiver_wall_front", [(PORT[1], PORT[2]), (517, PORT[2]), (517, PORT[3]), (PORT[1], PORT[3])])]:
-    # No bevel: the seams between the pieces stay flush. Behind the port the
-    # wall is a 0.8 mm skin over a slot the carrier runs back into.
-    if name == "upper_receiver_wall_rear":
-        d.prism(name, zy(outline), 0.0008, x=-0.0131)
-    else:
-        d.prism(name, zy(outline), 0.004, x=-0.0115)
-# Bolt carrier: the side the port shows, inside the right wall's channel. It
-# runs back 80 mm (64 mm held open) inside the wall; the bolt head leads it.
-d.bbox("bolt_carrier", [-0.0125, Y(PORT[3]) + 0.0006, Z(PORT[0]) + 0.0005], [-0.0097, Y(PORT[2]) - 0.0006, Z(PORT[1]) - 0.016], 0.0008)
-d.bbox("bolt_head", [-0.0121, Y(PORT[3]) + 0.0035, Z(PORT[1]) - 0.016], [-0.0097, Y(PORT[2]) - 0.0035, Z(PORT[1]) - 0.0006], 0.0008)
-d.part("bolt_head", None, "bolt_carrier")
+    # No bevel: the seams between the pieces stay flush.
+    d.prism(name, zy(outline), 0.004, x=-(CH_X + 0.002))
+# The barrel extension in the front of the channel: its rear face holds the
+# chamber mouth and eight locking lugs (the bolt's seven lugs and the
+# extractor pass between them). The rear face is 7 mm behind the port's
+# front edge, so the chamber shows through the port.
+EXT_Z = 0.1255
+d.lathe("barrel_extension", [[0, 0.009], [0.0047, 0.009], [0.0047, 0.0012], [0.0054, 0], [0.0093, 0], [0.0093, 0.0095], [0, 0.0095]], [0, BORE, EXT_Z], 64, 16)
+for k in range(8):
+    a = math.radians(22.5 + 45 * k)
+    rc = 0.0074
+    d._add("barrel_extension_lugs", {"kind": "cuboid", "size": [0.0032, 0.002, 0.0035]}, [rc * math.cos(a), BORE + rc * math.sin(a), EXT_Z - 0.00175], [0, 0, 22.5 + 45 * k])
+d.part("barrel_extension_lugs", "machined_steel", "barrel_extension")
+# The bolt carrier group (the weapon rig's bolt_carrier role): a round
+# carrier (r 9.4 mm) with the gas key on top and a cam-pin window, the bolt
+# out of its nose with the extractor on the right (-x), and the bolt face
+# 0.2 mm behind the chamber mouth at rest. Locked back (64 mm) the bolt face
+# is at the port's rear edge and the chamber and the follower show.
+CAR_Z0, CAR_Z1 = 0.030, 0.104
+
+
+def car(h):
+    return [[0, 0], [0.0089, 0], [0.0094, 0.0005], [0.0094, h - 0.0005], [0.0089, h], [0, h]]
+
+
+d.lathe("bolt_carrier", car(0.0885 - CAR_Z0), [0, BORE, CAR_Z0], 64, 16)
+d.lathe("bolt_carrier", car(CAR_Z1 - 0.0975), [0, BORE, 0.0975], 64, 16)
+d.bbox("gas_key", [-0.0032, BORE + 0.0086, 0.040], [0.0032, BORE + 0.0128, 0.080], 0.0006)
+d.part("gas_key", None, "bolt_carrier")
+d.cyl("bolt", 0.0057, 0.1250 - 0.086, [0, BORE, 0.086], seg_hi=48, seg_lo=12)
+d.part("bolt", None, "bolt_carrier")
+d.lathe("bolt_face", [[0, 0], [0.0057, 0], [0.0057, 0.0001], [0.0052, 0.0003], [0.0019, 0.0003], [0.0019, 0.0001], [0, 0.0001]], [0, BORE, 0.1250], 48, 12)
+d.part("bolt_face", "machined_steel", "bolt_carrier")
+d.cyl("cam_pin", 0.0024, 0.0100, [0, BORE, 0.0930], axis="y", seg_hi=24, seg_lo=8)
+d.part("cam_pin", "machined_steel", "bolt_carrier")
+d.box("extractor", [-0.0066, BORE - 0.001, 0.1040], [-0.0054, BORE + 0.001, 0.1236])
+d.box("extractor", [-0.0066, BORE - 0.001, 0.1236], [-0.0049, BORE + 0.001, 0.1253])
+d.part("extractor", "machined_steel", "bolt_carrier")
+# The dust cover's hinge rod along the bottom of the port.
+d.cyl("port_cover_hinge", 0.0009, Z(515) - Z(412), [-0.015, Y(139), Z(412)], seg_hi=16, seg_lo=6)
 # The forward assist housing and the brass deflector bulge on the right (-x).
-d.lathe("forward_assist_housing", [[0, 0], [0.0068, 0], [0.0072, 0.002], [0.0072, 0.024], [0.0066, 0.027], [0, 0.027]], [-0.0118, Y(121), Z(368)], 64, 10)
+# Its axis is 15.5 mm right of the bore: the housing stays out of the carrier's channel.
+d.lathe("forward_assist_housing", [[0, 0], [0.0056, 0], [0.006, 0.002], [0.006, 0.024], [0.0054, 0.027], [0, 0.027]], [-0.0155, Y(121), Z(368)], 64, 10)
 d.prism("brass_deflector", zy([(372, 104), (398, 104), (404, 122), (398, 140), (372, 140)]), 0.006, x=-0.0158, bevel=0.0012)
 # Forward assist plunger: a round button with a grooved rim.
-d.lathe("forward_assist", [[0, 0], [0.0052, 0], [0.0055, 0.0008], [0.0055, 0.004], [0.0049, 0.0045], [0.0049, 0.0052], [0.0054, 0.0057], [0.0054, 0.0085], [0.0045, 0.0092], [0, 0.0094]],
-        [-0.0118, Y(121), Z(368) - 0.0094], 64, 10)
+d.lathe("forward_assist", [[0, 0], [0.0042, 0], [0.0045, 0.0008], [0.0045, 0.004], [0.004, 0.0045], [0.004, 0.0052], [0.0044, 0.0057], [0.0044, 0.0085], [0.0036, 0.0092], [0, 0.0094]],
+        [-0.0155, Y(121), Z(368) - 0.0094], 64, 10)
 # Ejection port cover: a thin plate on the right side with a ridge and a latch.
 d.prism("ejection_port_cover", zy([(412, 113), (513, 113), (515, 116), (515, 139), (412, 139)]), 0.0012, x=-0.0141, bevel=0.0004, seg=2)
 d.prism("port_cover_ridge", zy([(415, 118), (510, 118), (510, 121), (415, 121)]), 0.0008, x=-0.0151, bevel=0.0002, seg=2)
@@ -65,7 +125,14 @@ d.bbox("charging_handle_latch", [0.004, 0.0635, -0.0752], [0.0215, 0.0717, -0.07
 # ---- lower receiver (anodised) -------------------------------------------------
 lower = [(263, 152), (500, 152), (500, 160), (264, 160)]
 d.prism("lower_receiver", zy([(263, 152), (412, 152), (412, 200), (335, 200), (290, 197), (282, 192), (270, 184), (264, 172)]), 0.025, bevel=0.001, sink=0.0004)
-d.prism("magwell", zy([(412, 152), (500, 152), (502, 158), (502, 212), (505, 214), (500, 219), (412, 232)]), 0.031, bevel=0.0012, sink=0.0004)
+# The magwell is open at the top: a pocket (x +-12.5 mm, 9 mm deep) over the
+# magazine, so its follower shows through the upper's floor and the port.
+d.prism("magwell", zy([(412, 163), (502, 163), (502, 212), (505, 214), (500, 219), (412, 232)]), 0.031, bevel=0.0012, sink=0.0004)
+for side in (1, -1):
+    d.prism("magwell_wall_%d" % side, zy([(412, 152), (500, 152), (502, 158), (502, 163), (412, 163)]), 0.003, x=side * 0.014)
+    d.part("magwell_wall_%d" % side, None, "magwell")
+d.prism("magwell_wall_front", zy([(498, 152), (500, 152), (502, 158), (502, 163), (498, 163)]), 0.025)
+d.part("magwell_wall_front", None, "magwell")
 # Buffer-tube boss and the receiver's rear tang.
 d.lathe("receiver_boss", [[0, 0], [0.0175, 0], [0.0175, 0.008], [0, 0.008]], [0, BORE, Z(262) - 0.002], 64, 12)
 # Trigger guard: bottom bar, front and rear posts.
@@ -278,8 +345,8 @@ park = "parkerized_steel"
 poly = "polymer_black"
 mats = {
     "markings": "stamped_marking",
-    "upper_receiver": anod, "upper_receiver_wall_top": anod, "upper_receiver_wall_bottom": anod, "upper_receiver_wall_rear": anod,
-    "upper_receiver_wall_front": anod, "bolt_carrier": park, "forward_assist_housing": anod, "brass_deflector": anod, "top_rail": anod, "top_rail_teeth": anod,
+    "upper_receiver": anod, "upper_receiver_bore": "receiver_interior", "upper_receiver_wall_top": anod, "upper_receiver_wall_bottom": anod, "upper_receiver_wall_rear": anod,
+    "upper_receiver_wall_front": anod, "bolt_carrier": "phosphate_steel_worn", "barrel_extension": park, "port_cover_hinge": park, "forward_assist_housing": anod, "brass_deflector": anod, "top_rail": anod, "top_rail_teeth": anod,
     "lower_receiver": anod, "magwell": anod, "receiver_boss": anod, "trigger_guard": anod, "buffer_tube": anod, "buffer_tube_key": anod,
     "handguard": anod, "ras_rail_top": anod, "ras_rail_bottom": anod, "ras_rail_left": anod, "ras_rail_right": anod,
     "ras_rail_top_teeth": anod, "ras_rail_bottom_teeth": anod, "ras_rail_left_teeth": anod, "ras_rail_right_teeth": anod,
@@ -306,7 +373,7 @@ d.cmds += [
     {"command": "add_bone", "name": "weapon", "position": [0, -0.03, -0.03], "tail": [0, -0.03, 0.1]},
 ]
 for name, pos in [("optic", [0, 0.0758, 0.05]), ("muzzle", [0, BORE, 0.4795]), ("foregrip", [0, 0.0122, 0.255]), ("rail_side", [0.0318, BORE, 0.27]),
-                  ("magazine", [0, 0.0129, 0.09]), ("grip_r", [0, -0.059, -0.042]), ("foregrip_l", [0.0423, -0.0488, 0.182])]:
+                  ("magazine", [0, 0.0129, 0.09]), ("optic_offset", [0, 0.076, 0.178]), ("grip_r", [0, -0.059, -0.042]), ("foregrip_l", [0.0423, -0.0488, 0.182])]:
     d.cmds.append({"command": "set_socket", "name": name, "bone": "weapon", "position": pos})
 # Rail items author +x out from the rail face. The top rail turns them so +x
 # is up (forward of every optic's footprint, under every sight line); the

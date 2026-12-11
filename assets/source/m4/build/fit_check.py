@@ -19,6 +19,19 @@ the M4 gates that read the installed game meshes and maps.
             (rail items, optics, grips, muzzle devices), and no rail item
             enters any optic's line of sight (a 2 mm radius about the axis,
             from the optic's front to the muzzle).
+  offset    Every sight a mount holds in its own slot (the riser's, the
+            offset mount's): its clamp on the mount's rail. Then the 45 degree offset sight (slot optic_offset, its mount and
+            the sight the mount holds in its own slot offset_optic): the
+            sight's clamp on the mount's canted rail (nearest 0.5 mm, both
+            ends within 1 mm); its line parallel to the bore within 1 mrad and
+            turned 45 +- 1 degrees to the right; the .weapon sight's
+            roll_deg turns it upright; clear of every optic option (1 mm and
+            the top optic's view, its objective radius about its axis to the
+            muzzle), the charging handle's 80 mm stroke and the hands (40 mm
+            from each grip socket). --break offset_roll|offset_pitch moves
+            the sight off on purpose (calibration: the check must fail).
+  sights    Every sight in the .weapon file: each option of its slot (the
+            sight an offset mount holds) has the socket the sight names.
   markings  The fire selector markings (SAFE, SEMI, AUTO) are recessed
             engravings in the baked maps: integrating the baked normal along
             each word gives a groove at least 0.15 mm deep where the albedo
@@ -45,7 +58,9 @@ ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDe
 ap.add_argument("--root", default=os.path.abspath(os.path.join(here, "../../../..")), help="repository root (default: this checkout)")
 ap.add_argument("--rifle", default="assets/meshes/m4_rifle.json", help="rifle document, from the root")
 ap.add_argument("--docs", help="check unbaked documents in this folder instead (m4_rifle.json and each option by file name; slots from keys.json); the markings check needs the installed maps")
-ap.add_argument("--only", default="trigger,seat,collide,markings", help="comma list of checks to run")
+ap.add_argument("--only", default="trigger,seat,collide,offset,sights,markings", help="comma list of checks to run")
+ap.add_argument("--weapon", default="assets/weapons/m4_rifle.weapon", help="the mechanism file with the sights, from the root")
+ap.add_argument("--break", dest="brk", default="", help="calibration: offset_roll (3 degrees more cant) or offset_pitch (3 mrad up) on the offset sight")
 args = ap.parse_args()
 ROOT = args.root
 ONLY = set(args.only.split(","))
@@ -170,9 +185,12 @@ if "trigger" in ONLY:
     report("trigger", ok, "finger face concave by %.2f mm (need >= 0.5), tip %.2f mm forward of the deepest point (need > 1), finger push %.0f deg off rearward (need <= 20)" % (concave * 1000, tip_fwd * 1000, off))
 
 # ---- seat and collisions ---------------------------------------------------------
-MOUNT = {"optic": (1, -1), "rail_top": (0, -1), "rail_side": (0, -1), "rail_side_r": (0, -1), "muzzle": (2, -1), "foregrip": (1, 1), "magazine": None}
+MOUNT = {"optic": (1, -1), "optic_offset": (1, -1), "rail_top": (0, -1), "rail_side": (0, -1), "rail_side_r": (0, -1), "muzzle": (2, -1), "foregrip": (1, 1), "magazine": None}
+# Slots that share one stretch of rail: a game equips one or the other (the
+# offset mount and a top-rail light or laser both take the handguard's top rail).
+EXCLUSIVE = {frozenset(("optic_offset", "rail_top"))}
 placed = {}
-if ONLY & {"seat", "collide"}:
+if ONLY & {"seat", "collide", "offset"}:
     near = rifle.P[:, 2] > -0.12  # the front half: receivers, handguard, barrel
     rifle_pts = samples(rifle.P, rifle.tris[near[rifle.tris].all(axis=1)])
     rifle_tree = cKDTree(rifle_pts)
@@ -186,6 +204,21 @@ if ONLY & {"seat", "collide"}:
             doc = Doc(option_path(opt["mesh"]["path"]))
             P, R = place(doc, socket)
             placed[label] = (slot["name"], opt, doc, P, R)
+            # The option's own slots (an offset mount's sight): its default, on its socket.
+            for inner in doc.slots:
+                sock = doc.sockets.get(inner["name"])
+                held = next((o for o in inner["options"] if o["name"] == inner.get("default")), None)
+                if sock is None or held is None:
+                    continue
+                sub = Doc(option_path(held["mesh"]["path"]))
+                rdeg = list(sock.get("rotation", [0, 0, 0]))
+                if args.brk == "offset_roll":
+                    rdeg[2] += 3.0
+                if args.brk == "offset_pitch":
+                    rdeg[0] -= math.degrees(0.003)
+                Ri = rot(rdeg)
+                Pi = (sub.P @ Ri.T + np.array(sock["position"])) @ R.T + np.array(socket["position"])
+                placed[label + "/" + held["name"]] = (slot["name"], held, sub, Pi, R @ Ri)
 
 if "seat" in ONLY:
     mw = rifle.part_points("magwell")
@@ -194,6 +227,8 @@ if "seat" in ONLY:
     catch_z, catch_y = rel[:, 2].mean(), rel[:, 1].mean()
     # The magwell's lower edge in side view: lowest magwell point per column.
     for label, (slot, opt, doc, P, R) in placed.items():
+        if "/" in label:
+            continue  # a sight an option holds: the offset check seats it on its mount
         if slot == "magazine":
             body = [n for n in doc.parts if n.endswith("_body")]
             top = (doc.part_points(body[0], P) if body else P)[:, 1].max()
@@ -263,8 +298,12 @@ if "collide" in ONLY:
     worst = []
     bad = 0
     pairs = 0
+    skipped = 0
     for a, b in itertools.combinations(sorted(placed), 2):
         if placed[a][0] == placed[b][0] or "magazine" in (placed[a][0], placed[b][0]):
+            continue
+        if frozenset((placed[a][0], placed[b][0])) in EXCLUSIVE:
+            skipped += 1
             continue
         pairs += 1
         d, _ = trees[b].query(surf[a], distance_upper_bound=0.01)
@@ -272,16 +311,17 @@ if "collide" in ONLY:
         if m < 0.001:
             bad += 1
             worst.append("%s + %s %.1f mm" % (a, b, m * 1e3))
-    report("collide options", bad == 0, "%d pairs in different slots, %d closer than 1 mm%s" % (pairs, bad, (": " + "; ".join(worst[:8])) if worst else ""))
+    report("collide options", bad == 0, "%d pairs in different slots, %d closer than 1 mm%s; %d pairs of exclusive slots not checked" % (pairs, bad, (": " + "; ".join(worst[:8])) if worst else "", skipped))
     # Sight lines: each optic's axis from its front to the muzzle.
     lines = []
     for k, (slot, opt, doc, P, R) in placed.items():
         if slot != "optic":
             continue
         glass = [n for n in doc.parts if "lens" in n or "window" in n or "aperture" in n]
-        G = np.vstack([doc.part_points(n, P) for n in glass]) if glass else P
-        axis_y = G[:, 1].mean() if glass else P[:, 1].max()
-        lines.append((k, axis_y, P[:, 2].max()))
+        if not glass:
+            continue  # a mount (a riser): the sight it holds has the line
+        G = np.vstack([doc.part_points(n, P) for n in glass])
+        lines.append((k, G[:, 1].mean(), P[:, 2].max()))
     blocked = []
     for k, (slot, opt, doc, P, R) in placed.items():
         if not slot.startswith("rail"):
@@ -292,6 +332,90 @@ if "collide" in ONLY:
             if len(hit):
                 blocked.append("%s blocks %s (axis y %.1f mm, item top %.1f mm)" % (k, name, ay * 1e3, S[:, 1].max() * 1e3))
     report("sight lines", not blocked, "%d rail options x %d optics%s" % (sum(1 for v in placed.values() if v[0].startswith("rail")), len(lines), (": " + "; ".join(blocked[:8])) if blocked else ", none blocked"))
+
+# ---- offset sight ---------------------------------------------------------------
+if "offset" in ONLY:
+    mounts = {k: v for k, v in placed.items() if v[0] == "optic_offset" and "/" not in k}
+    if not mounts:
+        report("offset", False, "the rifle has no optic_offset option")
+    sights_ = []
+    try:
+        sights_ = json.load(open(os.path.join(ROOT, args.weapon))).get("sights", [])
+    except OSError:
+        pass
+    roll_want = next((sg.get("roll_deg", 0) for sg in sights_ if sg.get("slot") == "optic_offset"), None)
+    others = {k: v for k, v in placed.items() if v[0] != "optic_offset" and v[0] != "magazine"}
+    top_optics = {k: v for k, v in placed.items() if v[0] == "optic"}
+    handle = np.vstack([rifle.part_points(n) for n in ("charging_handle", "charging_handle_latch") if n in rifle.parts])
+    stroke = np.vstack([handle - np.array([0, 0, dz]) for dz in np.linspace(0, 0.08, 17)])
+    grips = [np.array(rifle.sockets[n]["position"]) for n in ("grip_r", "foregrip_l") if n in rifle.sockets]
+    for k, (slot, opt, doc, P, R) in placed.items():
+        if "/" in k:
+            mlabel = k.split("/")[0]
+            _, _, mdoc, MP, MR = placed[mlabel]
+            # Seat on the canted rail: the sight's clamp face (its least y in its own frame) on the mount.
+            mtree = cKDTree(samples(MP, mdoc.tris, 0.0003))
+            mount = set()
+            for n in doc.parts:
+                if any(w in n for w in ("clamp", "jaw")):
+                    mount |= doc.part_vertices(n)
+            cand = np.array([i in mount for i in sorted(doc.v)])
+            local = doc.P[:, 1]
+            on = cand & (local <= local[cand].min() + 0.001)
+            ftris = doc.tris[on[doc.tris].all(axis=1)]
+            face = samples(P, ftris, 0.0003) if len(ftris) else P[on]
+            d, _ = mtree.query(face)
+            zf = doc.P[on][:, 2] if not len(ftris) else None
+            q = face[:, 2]
+            ends = d[q <= np.quantile(q, 0.25)].min() <= 0.001 and d[q >= np.quantile(q, 0.75)].min() <= 0.001
+            report("mount seat " + k, d.min() <= 0.0005 and ends, "clamp face on the mount's rail: nearest %.2f mm (need <= 0.5), both ends within 1 mm %s" % (d.min() * 1e3, "yes" if ends else "NO"))
+            if mlabel not in mounts:
+                continue
+            fwd, up = R @ np.array([0, 0, 1.0]), R @ np.array([0, 1.0, 0])
+            off = math.atan2(math.hypot(fwd[0], fwd[1]), fwd[2])
+            cant = math.degrees(math.atan2(-up[0], up[1]))
+            upright = None if roll_want is None else math.degrees(math.atan2(-up[0], up[1])) + roll_want
+            report("offset line " + k, off <= 0.001 and abs(cant - 45) <= 1 and upright is not None and abs(upright) <= 1,
+                   "line %.2f mrad off the bore (need <= 1), turned %.2f deg to the right (need 45 +- 1), the .weapon roll_deg %s leaves %.2f deg" % (off * 1e3, cant, roll_want, upright if upright is not None else float("nan")))
+            S = np.vstack([samples(P, doc.tris, 0.0008), samples(MP, mdoc.tris, 0.0008)])
+            near = []
+            for ok_, (oslot, oopt, odoc, OP, _) in others.items():
+                if frozenset(("optic_offset", oslot)) in EXCLUSIVE:
+                    continue
+                dd, _ = cKDTree(samples(OP, odoc.tris, 0.0008)).query(S, distance_upper_bound=0.01)
+                if dd.min() < 0.001:
+                    near.append("%s %.1f mm" % (ok_, dd.min() * 1e3))
+            report("offset clear " + k, not near, "%d other options, none within 1 mm%s" % (len(others), (": " + "; ".join(near[:6])) if near else ""))
+            # The top optics' view: their objective (the front lens radius) about the axis, from the front lens to the muzzle.
+            blocked = []
+            for ok_, (oslot, oopt, odoc, OP, _) in top_optics.items():
+                lens = [n for n in odoc.parts if "lens_front" in n or "window" in n or "aperture" in n]
+                if not lens:
+                    continue
+                L = np.vstack([odoc.part_points(n, OP) for n in lens])
+                ay, r = L[:, 1].mean(), max(0.003, 0.5 * (L[:, 1].max() - L[:, 1].min()))
+                inside = S[(S[:, 2] > L[:, 2].max()) & (np.hypot(S[:, 0] - L[:, 0].mean(), S[:, 1] - ay) < r)]
+                if len(inside):
+                    blocked.append("%s (r %.1f mm)" % (ok_, r * 1e3))
+            report("offset view " + k, not blocked, "outside the view of %d top optics%s" % (len(top_optics), (": blocks " + "; ".join(blocked)) if blocked else ""))
+            dh = cKDTree(stroke).query(S)[0].min()
+            dg = min(np.linalg.norm(S - g, axis=1).min() for g in grips) if grips else 1.0
+            report("offset hands " + k, dh >= 0.001 and dg >= 0.04, "%.1f mm from the charging handle's stroke (need >= 1), %.0f mm from the nearest grip socket (need >= 40)" % (dh * 1e3, dg * 1e3))
+
+# ---- sights ---------------------------------------------------------------------
+if "sights" in ONLY:
+    sights_ = json.load(open(os.path.join(ROOT, args.weapon))).get("sights", [])
+    for sg in sights_:
+        slot = next((sl for sl in rifle.slots if sl["name"] == sg["slot"]), None)
+        missing = []
+        if slot is None:
+            missing.append("no slot %s" % sg["slot"])
+        else:
+            for opt in slot["options"]:
+                doc = Doc(option_path(opt["mesh"]["path"]))
+                if sg["socket"] not in doc.sockets:
+                    missing.append(opt["name"])
+        report("sight " + sg["name"], not missing, "%s: every option has the socket %s%s" % (sg["slot"], sg["socket"], (": missing in " + ", ".join(missing)) if missing else ""))
 
 # ---- markings -------------------------------------------------------------------
 if "markings" in ONLY:
