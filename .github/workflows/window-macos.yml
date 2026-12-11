@@ -43,10 +43,22 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.window != 'false' }}
     runs-on: macos-latest
+    # A job that no runner takes is cancelled after about 15 minutes, before
+    # these limits start (issue #595; window-macos-rerun.yml starts it again).
+    # The limits below stop a hang in a test, so the step fails with its log.
+    timeout-minutes: 30
+    env:
+      RUST_BACKTRACE: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Cocoa window and GameController
-        run: |
-          cargo test -p genos-window -p genos-input --lib -- --test-threads=1
-          cargo test -p genos-window --test cocoa_smoke
+      - name: Build tests
+        timeout-minutes: 15
+        run: cargo test -p genos-window -p genos-input --no-run
+      - name: Window and input library tests
+        timeout-minutes: 5
+        run: cargo test -p genos-window -p genos-input --lib -- --test-threads=1 --nocapture
+      # cocoa_smoke has a watchdog: it prints the stage that did not finish.
+      - name: Cocoa window smoke
+        timeout-minutes: 5
+        run: cargo test -p genos-window --test cocoa_smoke
