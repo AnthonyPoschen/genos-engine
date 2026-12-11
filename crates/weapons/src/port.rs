@@ -219,39 +219,54 @@ fn port_at(mech: &Mechanism, doc: &MeshDoc) -> Option<[f64; 3]> {
 /// (a ray through the port centre reaches [`EMPTY_DEPTH`] past the port),
 /// the chamber (a ray to the [`CHAMBER_PART`]'s rear face hits it) and, with
 /// a magazine, its follower (a ray from over the port to the follower's top
-/// hits the magazine). A weapon with no cover role or no cycled part is not
+/// hits the magazine). A weapon with no cover (an AK-pattern rifle) sees the
+/// bolt carrier group at rest, and with no hold-open the bolt is held back
+/// at its full travel (by the hand). A weapon with no cycled part is not
 /// checked.
 #[expect(clippy::many_single_char_names, reason = "vector algebra in its usual letters")]
 #[must_use]
 pub fn port_view(mech: &Mechanism, doc: &MeshDoc, magazine: Option<Placed<'_>>) -> Gate {
     let name = "port_view";
-    let (Some(cover), Some(cyc)) = (mech.rig(Role::EjectionPortCover), mech.rig(mech.cycles)) else {
-        return Gate { name: name.into(), ok: true, detail: "n/a: no ejection port cover".into() };
+    let Some(cyc) = mech.rig(mech.cycles) else {
+        return Gate { name: name.into(), ok: true, detail: "n/a: no cycled part".into() };
     };
+    let cover = mech.rig(Role::EjectionPortCover);
     let Some(p) = port_at(mech, doc) else {
         return Gate { name: name.into(), ok: false, detail: format!("no socket {}", mech.ejection.socket) };
     };
-    let open = motion::full(cover);
-    let cover_family = family(doc, cover.parts.first().map_or("", String::as_str));
     let bcg = cyc.parts.iter().map(|q| family(doc, q)).collect::<Vec<_>>();
     let right = [1.0, 0.0, 0.0];
     let from = |q: [f64; 3]| [q[0] - 0.05, q[1], q[2]];
     let mut fails = Vec::new();
     let mut notes = Vec::new();
-    // At rest: the cover.
+    let opened: Vec<(Role, f64)> = cover.map(|c| (Role::EjectionPortCover, motion::full(c))).into_iter().collect();
     let rest = scene(mech, doc, &values_with(mech, &[]), magazine);
-    match first(&rest, from(p), right) {
-        Some((_, f)) if f == cover_family => notes.push("rest: cover".to_owned()),
-        other => fails.push(format!("rest: sees {:?}, not the cover", other.map(|h| h.1))),
+    if let Some(cover) = cover {
+        // At rest: the cover; then bolt forward, cover open: the bolt carrier group.
+        let cover_family = family(doc, cover.parts.first().map_or("", String::as_str));
+        match first(&rest, from(p), right) {
+            Some((_, f)) if f == cover_family => notes.push("rest: cover".to_owned()),
+            other => fails.push(format!("rest: sees {:?}, not the cover", other.map(|h| h.1))),
+        }
+        let fwd = scene(mech, doc, &values_with(mech, &opened), magazine);
+        match first(&fwd, from(p), right) {
+            Some((h, f)) if bcg.iter().any(|b| b == f) => notes.push(format!("forward: {f} at {:.1} mm", (h - 0.05) * 1e3)),
+            other => fails.push(format!("forward: sees {:?}, not the bolt carrier group", other.map(|h| h.1))),
+        }
+    } else {
+        // No cover (an AK's port is always open): at rest the bolt carrier group closes it.
+        match first(&rest, from(p), right) {
+            Some((h, f)) if bcg.iter().any(|b| b == f) => notes.push(format!("rest: {f} at {:.1} mm", (h - 0.05) * 1e3)),
+            other => fails.push(format!("rest: sees {:?}, not the bolt carrier group", other.map(|h| h.1))),
+        }
     }
-    // Bolt forward, cover open: the bolt carrier group.
-    let fwd = scene(mech, doc, &values_with(mech, &[(Role::EjectionPortCover, open)]), magazine);
-    match first(&fwd, from(p), right) {
-        Some((h, f)) if bcg.iter().any(|b| b == f) => notes.push(format!("forward: {f} at {:.1} mm", (h - 0.05) * 1e3)),
-        other => fails.push(format!("forward: sees {:?}, not the bolt carrier group", other.map(|h| h.1))),
-    }
-    // Locked back on an empty magazine.
-    let locked = scene(mech, doc, &values_with(mech, &[(Role::EjectionPortCover, open), (mech.cycles, mech.lock_value), (Role::BoltCatch, mech.rig(Role::BoltCatch).map_or(0.0, motion::full))]), magazine);
+    // Back on an empty magazine: held open by the catch, or (no hold-open)
+    // held at full travel by the hand.
+    let back = if mech.hold_open { mech.lock_value } else { motion::full(cyc) };
+    let mut held = opened.clone();
+    held.push((mech.cycles, back));
+    held.push((Role::BoltCatch, mech.rig(Role::BoltCatch).map_or(0.0, motion::full)));
+    let locked = scene(mech, doc, &values_with(mech, &held), magazine);
     match first(&locked, from(p), right) {
         Some((h, f)) if h - 0.05 >= EMPTY_DEPTH => notes.push(format!("locked: {f} at {:.1} mm", (h - 0.05) * 1e3)),
         Some((h, f)) => fails.push(format!("locked: {f} at {:.1} mm (need >= {:.0})", (h - 0.05) * 1e3, EMPTY_DEPTH * 1e3)),

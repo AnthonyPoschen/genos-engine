@@ -279,15 +279,29 @@ fn calibrate(mech: &Mechanism, doc: &MeshDoc) -> bool {
         let (s, e, end) = gates::full_cycle(&m);
         cases.push((format!("{} pulled down", m.pulls.name()), gates::intersections(&m, doc, &gates::run(&m, s, &e, end))));
     }
-    // Lock open: a state model whose bolt never locks.
-    cases.push((
-        "bolt never locks".into(),
-        gates::lock_open_with(mech, &mut |s, m, e, t| {
-            let o = s.apply(m, e, t);
-            s.bolt = Bolt::Forward;
-            o
-        }),
-    ));
+    // Lock open: a state model whose bolt never locks (with a hold-open),
+    // or that locks on an empty magazine (with none, an AK).
+    if mech.hold_open {
+        cases.push((
+            "bolt never locks".into(),
+            gates::lock_open_with(mech, &mut |s, m, e, t| {
+                let o = s.apply(m, e, t);
+                s.bolt = Bolt::Forward;
+                o
+            }),
+        ));
+    } else {
+        cases.push((
+            "bolt locks open with no hold-open".into(),
+            gates::lock_open_with(mech, &mut |s, m, e, t| {
+                let o = s.apply(m, e, t);
+                if s.mag == Some(0) && s.chamber == genos_weapons::Chamber::Empty {
+                    s.bolt = Bolt::LockedBack;
+                }
+                o
+            }),
+        ));
+    }
     // Reloads: a magazine that chambers a round when it goes in.
     cases.push((
         "magazine chambers a round".into(),
@@ -314,14 +328,25 @@ fn calibrate(mech: &Mechanism, doc: &MeshDoc) -> bool {
         rig.travel = [rig.rest, rig.rest];
         cases.push(("cover never opens".into(), genos_weapons::port::port_view(&m, doc, None)));
     }
+    // The bolt held forward where the port view wants it back: by the
+    // lock value, or (no hold-open) by the cycled part's travel.
     let mut m = mech.clone();
     m.lock_value = 0.0;
+    if !m.hold_open {
+        if let Some(r) = m.roles.iter_mut().find(|r| r.role == m.cycles) {
+            r.travel[1] = 0.0;
+        }
+    }
     cases.push(("bolt locks forward".into(), genos_weapons::port::port_view(&m, doc, None)));
-    // Port casings: thrown down into the open cover.
-    let mut m = mech.clone();
-    m.ejection.direction = [-0.5, -0.85, 0.0];
-    m.ejection.spread_deg = 0.0;
-    cases.push(("casing thrown down".into(), genos_weapons::port::port_casings(&m, doc, 16)));
+    // Port casings: thrown down into the open cover (a weapon with a cover).
+    if mech.rig(Role::EjectionPortCover).is_some() {
+        let mut m = mech.clone();
+        m.ejection.direction = [-0.5, -0.85, 0.0];
+        m.ejection.spread_deg = 0.0;
+        cases.push(("casing thrown down".into(), genos_weapons::port::port_casings(&m, doc, 16)));
+    } else {
+        println!("n/a        port_casings   no ejection port cover: nothing to break");
+    }
     let mut ok = true;
     for (what, g) in &cases {
         println!("{} {:<14} broken: {what}: {}", if g.ok { "NOT CAUGHT" } else { "CAUGHT" }, g.name, g.detail);

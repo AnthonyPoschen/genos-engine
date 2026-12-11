@@ -259,9 +259,14 @@ pub fn lock_open_with(mech: &Mechanism, step: &mut Step<'_>) -> Gate {
             break;
         }
         shots += 1;
-        let last = before == 1;
+        // With no hold-open (an AK) the bolt never stays back: the last
+        // shot closes it on an empty chamber.
+        let last = before == 1 && mech.hold_open;
         if (s.bolt == Bolt::LockedBack) != last {
             return gate("lock_open", false, format!("shot {shots} with {before} rounds left the bolt {:?}", s.bolt));
+        }
+        if before == 1 && !mech.hold_open && s.chamber != Chamber::Empty {
+            return gate("lock_open", false, format!("the last shot left the chamber {:?}, not empty", s.chamber));
         }
         if shots > u32::from(mech.capacity) + 1 {
             return gate("lock_open", false, "fired more rounds than the weapon holds".into());
@@ -278,6 +283,9 @@ pub fn lock_open_with(mech: &Mechanism, step: &mut Step<'_>) -> Gate {
     step(&mut bare, mech, Event::Fire, after);
     if bare.bolt != Bolt::Forward || bare.chamber != Chamber::Empty {
         return gate("lock_open", false, "the last round with no magazine locked the bolt open".into());
+    }
+    if !mech.hold_open {
+        return gate("lock_open", true, format!("{shots} shots, no hold-open: the bolt closed on an empty chamber after shot {shots}; no magazine: closed"));
     }
     gate("lock_open", true, format!("{shots} shots, locked open on shot {shots} only; no magazine: closed"))
 }
@@ -308,6 +316,9 @@ pub fn reloads_with(mech: &Mechanism, step: &mut Step<'_>) -> Gate {
     s.mag = Some(0);
     step(&mut s, mech, Event::Fire, 0);
     let mut t = wait(mech.cycle.seconds);
+    if !mech.hold_open {
+        return empty_reload_by_rack(mech, step, s, t);
+    }
     if s.bolt != Bolt::LockedBack || s.reload_kind() != "empty" {
         return gate("reloads", false, "the last round did not leave an empty reload".into());
     }
@@ -327,6 +338,34 @@ pub fn reloads_with(mech: &Mechanism, step: &mut Step<'_>) -> Gate {
         return gate("reloads", false, format!("after the bolt catch {s:?}, after a rack {by_rack:?}"));
     }
     gate("reloads", true, "tactical: ready after the magazine; empty: refused until the bolt catch or a rack, then ready".into())
+}
+
+/// The empty reload of a weapon with no hold-open: the last shot leaves the
+/// bolt forward on an empty chamber (`rack`); a new magazine does not
+/// chamber a round (the trigger only dry fires) until a rack.
+fn empty_reload_by_rack(mech: &Mechanism, step: &mut Step<'_>, mut s: WeaponState, mut t: u32) -> Gate {
+    let wait = |a: f64| mech.ticks(a) + 1;
+    if s.bolt != Bolt::Forward || s.chamber != Chamber::Empty || s.reload_kind() != "rack" {
+        return gate("reloads", false, format!("the last round (no hold-open) left {s:?}, not the bolt forward on an empty chamber"));
+    }
+    step(&mut s, mech, Event::TriggerRelease, t);
+    step(&mut s, mech, Event::MagOut, t);
+    t += wait(mech.durations.mag_out);
+    step(&mut s, mech, Event::MagIn(mech.capacity), t);
+    t += wait(mech.durations.mag_in);
+    if step(&mut s, mech, Event::Fire, t) != Outcome::Started(crate::state::Action::DryFire) {
+        return gate("reloads", false, "a new magazine chambered a round with no rack".into());
+    }
+    step(&mut s, mech, Event::TriggerRelease, t);
+    t += wait(0.03);
+    step(&mut s, mech, Event::Rack, t);
+    if !(s.chamber == Chamber::Loaded && s.bolt == Bolt::Forward && s.mag == Some(mech.capacity - 1)) {
+        return gate("reloads", false, format!("after the rack {s:?}"));
+    }
+    if crate::hands::reload_plan(&WeaponState { mag: Some(0), chamber: Chamber::Empty, ..WeaponState::loaded(mech) }) != [crate::hands::HandKind::MagTactical, crate::hands::HandKind::Rack] {
+        return gate("reloads", false, "the empty reload plan is not a magazine change and a rack".into());
+    }
+    gate("reloads", true, "tactical: ready after the magazine; empty (no hold-open): dry fire until a rack, then ready; plan: magazine, rack".into())
 }
 
 /// The port socket's position in the weapon frame at `values`.
