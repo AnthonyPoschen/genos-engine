@@ -225,7 +225,35 @@ pub struct CamoLayer {
     pub warp: f64,
     /// The shape size along x, y and z as a multiple of `scale`: `[1, 2, 1]` makes shapes twice as tall as wide.
     pub stretch: [f64; 3],
+    /// How soft the outline is, 0 to 1: 0 is a printed edge; near 1 the
+    /// colour fades over most of a shape (a gradient between two fields).
+    pub edge: f64,
+    /// Filled blobs, or bands along the blob outlines (hooked strokes).
+    pub shape: CamoShape,
 }
+
+/// The kind of shape a camo layer paints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CamoShape {
+    /// Filled organic shapes (the default).
+    Blob,
+    /// Curved strokes: the strip along a blob field's middle contour, so the
+    /// shapes are hooks, rings and branches of about even width.
+    Band,
+}
+
+impl CamoShape {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            CamoShape::Blob => "blob",
+            CamoShape::Band => "band",
+        }
+    }
+}
+
+/// The default [`CamoLayer::edge`]: a printed edge, about one texel wide.
+pub const CAMO_HARD_EDGE: f64 = 0.04;
 
 /// A second detail pattern at its own scale, over the main pattern.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -451,7 +479,7 @@ impl Recipe {
             Some(Camo::Bands { colors, scale }) => pairs.push(("camo".to_owned(), object([("colors", array(colors.iter().map(|k| color_json(*k)).collect())), ("scale", float(*scale))]))),
             Some(Camo::Layers(layers)) => {
                 let rows = layers.iter().map(|l| {
-                    object([("color", color_json(l.color)), ("scale", float(l.scale)), ("coverage", float(l.coverage)), ("warp", float(l.warp)), ("stretch", array(l.stretch.iter().map(|v| float(*v)).collect()))])
+                    object([("color", color_json(l.color)), ("scale", float(l.scale)), ("coverage", float(l.coverage)), ("warp", float(l.warp)), ("stretch", array(l.stretch.iter().map(|v| float(*v)).collect())), ("edge", float(l.edge)), ("shape", string(l.shape.name()))])
                 });
                 pairs.push(("camo".to_owned(), object([("layers", array(rows.collect()))])));
             }
@@ -553,8 +581,8 @@ fn camo_layer(value: &Value, at: &str) -> Result<CamoLayer, String> {
     let Value::Object(pairs) = value else {
         return Err(format!("{at}: a layer is {{color, scale, coverage, warp, stretch}}"));
     };
-    if let Some((name, _)) = pairs.iter().find(|(n, _)| !["color", "scale", "coverage", "warp", "stretch"].contains(&n.as_str())) {
-        return Err(format!("{at}.{name}: a layer has color, scale, coverage, warp and stretch"));
+    if let Some((name, _)) = pairs.iter().find(|(n, _)| !["color", "scale", "coverage", "warp", "stretch", "edge", "shape"].contains(&n.as_str())) {
+        return Err(format!("{at}.{name}: a layer has color, scale, coverage, warp, stretch, edge and shape"));
     }
     let color = color(value.get("color").ok_or_else(|| format!("{at}.color: a layer needs a colour"))?, &format!("{at}.color"))?;
     let scale = metres(value.get("scale"), &format!("{at}.scale"))?;
@@ -574,7 +602,19 @@ fn camo_layer(value: &Value, at: &str) -> Result<CamoLayer, String> {
             out
         }
     };
-    Ok(CamoLayer { color, scale, coverage, warp, stretch })
+    let edge = match value.get("edge") {
+        None | Some(Value::Null) => CAMO_HARD_EDGE,
+        Some(v) => v.as_f64().filter(|e| (0.0..=1.0).contains(e)).ok_or_else(|| format!("{at}.edge: a number, 0 to 1"))?,
+    };
+    let shape = match value.get("shape") {
+        None | Some(Value::Null) => CamoShape::Blob,
+        Some(v) => match v.as_str() {
+            Some("blob") => CamoShape::Blob,
+            Some("band") => CamoShape::Band,
+            _ => return Err(format!("{at}.shape: blob or band")),
+        },
+    };
+    Ok(CamoLayer { color, scale, coverage, warp, stretch, edge, shape })
 }
 
 fn parse_detail(value: &Value, field: &str) -> Result<Detail, String> {

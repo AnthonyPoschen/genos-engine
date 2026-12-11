@@ -1,0 +1,170 @@
+{
+ "note": "Measured by camo_check.py reference from the patches in camo_refs.json. Colours are linear albedo after the white balance to the backdrop (white_albedo).",
+ "colors": [
+  {
+   "name": "dark_brown",
+   "lab": [
+    27.0,
+    5.0,
+    10.0
+   ],
+   "linear": [
+    0.0737,
+    0.0462,
+    0.0305
+   ],
+   "srgb": [
+    77,
+    61,
+    49
+   ]
+  },
+  {
+   "name": "dark_green",
+   "lab": [
+    36.0,
+    -3.0,
+    17.0
+   ],
+   "linear": [
+    0.102,
+    0.0915,
+    0.0414
+   ],
+   "srgb": [
+    90,
+    85,
+    57
+   ]
+  },
+  {
+   "name": "brown",
+   "lab": [
+    49.0,
+    4.0,
+    22.0
+   ],
+   "linear": [
+    0.2454,
+    0.1651,
+    0.079
+   ],
+   "srgb": [
+    136,
+    113,
+    79
+   ]
+  },
+  {
+   "name": "olive",
+   "lab": [
+    50.0,
+    -9.5,
+    21.0
+   ],
+   "linear": [
+    0.175,
+    0.1968,
+    0.0862
+   ],
+   "srgb": [
+    116,
+    123,
+    83
+   ]
+  },
+  {
+   "name": "tan",
+   "lab": [
+    55.0,
+    -3.0,
+    21.0
+   ],
+   "linear": [
+    0.2624,
+    0.231,
+    0.1151
+   ],
+   "srgb": [
+    140,
+    132,
+    95
+   ]
+  },
+  {
+   "name": "pale_green",
+   "lab": [
+    67.5,
+    -5.5,
+    23.0
+   ],
+   "linear": [
+    0.4035,
+    0.3817,
+    0.1974
+   ],
+   "srgb": [
+    170,
+    166,
+    123
+   ]
+  },
+  {
+   "name": "cream",
+   "lab": [
+    75.4,
+    -1.9,
+    16.1
+   ],
+   "linear": [
+    0.5409,
+    0.4896,
+    0.3333
+   ],
+   "srgb": [
+    194,
+    186,
+    156
+   ]
+  }
+ ],
+ "coverage": {
+  "dark_brown": 0.1233,
+  "dark_green": 0.1217,
+  "brown": 0.1429,
+  "olive": 0.1168,
+  "tan": 0.185,
+  "pale_green": 0.1844,
+  "cream": 0.1259
+ },
+ "coverage_spread": {
+  "dark_brown": 0.0547,
+  "dark_green": 0.0665,
+  "brown": 0.1119,
+  "olive": 0.0484,
+  "tan": 0.0723,
+  "pale_green": 0.1009,
+  "cream": 0.0715
+ },
+ "blob_cm": {
+  "dark_brown": 1.67,
+  "dark_green": 1.31,
+  "brown": 2.08,
+  "olive": 1.51,
+  "tan": 1.41,
+  "pale_green": 2.13,
+  "cream": 1.67
+ },
+ "blobs_per_dm2": {
+  "dark_brown": 3.8,
+  "dark_green": 6.7,
+  "brown": 3.3,
+  "olive": 4.9,
+  "tan": 8.8,
+  "pale_green": 4.7,
+  "cream": 3.6
+ },
+ "orientation": -0.115,
+ "orientation_spread": 0.071,
+ "px_per_cm": 7.8
+}
