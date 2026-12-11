@@ -391,9 +391,9 @@ fn a_skeleton_keeps_its_limits_and_shares_and_a_clip_key_past_a_limit_is_an_erro
     let found: Vec<String> = Index::build(&root).check(Some("assets/anims/locomotion.clips")).expect("check").into_iter().filter(|f| f.code == "clip_past_limit").map(|f| f.message).collect();
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("bone chest is 15.0 degrees past"), "{found:?}");
-    // The same key in model space (an anchored layer's anchor) is not a joint turn.
+    // The same key on an anchored layer's anchor (`model_space`) is still the anchor's turn on its parent in the clip's pose: checked too.
     write(&root, "assets/anims/locomotion.clips", &format!(r#"{{"format":"genos-clip-set","version":1,"key":"{LOCOMOTION}","skeleton":{},"clips":[{{"name":"walk","duration":1,"model_space":["chest"],"tracks":[{{"bone":"chest","keys":[{{"time":0.5,"rotation":[55,0,0]}}]}}]}},{{"name":"idle","duration":2,"tracks":[]}},{{"name":"death_a","duration":1,"tracks":[]}},{{"name":"death_b","duration":1,"tracks":[]}}]}}"#, r("assets/rigs/humanoid.skeleton", SKELETON)));
-    assert!(!Index::build(&root).check(Some("assets/anims/locomotion.clips")).expect("check").iter().any(|f| f.code == "clip_past_limit"));
+    assert!(Index::build(&root).check(Some("assets/anims/locomotion.clips")).expect("check").iter().any(|f| f.code == "clip_past_limit" && f.message.contains("bone chest is 15.0 degrees past")));
     // A limit that does not hold rest, or a share whose parts do not sum to 1 or that is not root first, makes the skeleton unreadable.
     for bad in [r#""limit":{"flex":[5,40]}"#, r#""limit":{"shape":"ball"}"#] {
         let text = format!(r#"{{"format":"genos-skeleton","version":1,"key":"{SKELETON}","bones":[{{"name":"root","parent":null,"position":[0,0,0],{bad}}}]}}"#);
