@@ -369,3 +369,37 @@ fn a_surface_socket_on_a_missing_vertex_or_face_is_an_error_and_a_none_shape_is_
     assert!(!found.iter().any(|c| c.contains("sockets[ok]")), "{found:?}");
     assert!(found.contains(&"slot_shape_unknown assets/meshes/vested.json slots[top].options[none].shapes".to_owned()), "the none shapes are checked: {found:?}");
 }
+
+#[test]
+fn a_skeleton_keeps_its_limits_and_shares_and_a_clip_key_past_a_limit_is_an_error() {
+    let root = project("limits");
+    let bones = r#"[{"name":"root","parent":null,"position":[0,0,0]},
+        {"name":"chest","parent":"root","position":[0,1,0],"tail":[0,1.2,0],"limit":{"shape":"box","flex":[-20,40],"side":[-25,25],"twist":[-30,30]}},
+        {"name":"head","parent":"chest","position":[0,1.2,0],"tail":[0,1.4,0],"limit":{"shape":"cone","flex":[-30,30],"side":[-20,20],"twist":[-40,40]}}]"#;
+    let text = format!(r#"{{"format":"genos-skeleton","version":1,"key":"{SKELETON}","bones":{bones},"shares":[{{"name":"look","bones":["chest","head"],"flex":[0.4,0.6],"side":[0.5,0.5],"twist":[0.3,0.7]}}]}}"#);
+    write(&root, "assets/rigs/humanoid.skeleton", &text);
+    let skeleton = genos_assets::anim::Skeleton::from_json(&genos_json::parse(&text).expect("json")).expect("skeleton");
+    let again = genos_assets::anim::Skeleton::from_json(&skeleton.to_json()).expect("round trip");
+    assert_eq!(again, skeleton);
+    assert_eq!(skeleton.bone("chest").and_then(|b| b.limit).map(|l| l.flex), Some([-20.0, 40.0]));
+    assert_eq!(skeleton.share("look").map(|r| r.twist.clone()), Some(vec![0.3, 0.7]));
+    // The old file, with no limits and no shares, still loads.
+    let old = r#"{"format":"genos-skeleton","version":1,"bones":[{"name":"root","parent":null,"position":[0,0,0]}]}"#;
+    assert_eq!(genos_assets::anim::Skeleton::from_json(&genos_json::parse(old).expect("json")).expect("old").shares.len(), 0);
+    // A clip whose chest key bends 55 forward (15 past) and whose other keys are inside.
+    write(&root, "assets/anims/locomotion.clips", &format!(r#"{{"format":"genos-clip-set","version":1,"key":"{LOCOMOTION}","skeleton":{},"clips":[{{"name":"walk","duration":1,"tracks":[{{"bone":"chest","keys":[{{"time":0,"rotation":[10,5,0]}},{{"time":0.5,"rotation":[55,0,0]}}]}},{{"bone":"head","keys":[{{"time":0,"rotation":[20,0,10]}}]}}]}},{{"name":"idle","duration":2,"tracks":[]}},{{"name":"death_a","duration":1,"tracks":[]}},{{"name":"death_b","duration":1,"tracks":[]}}]}}"#, r("assets/rigs/humanoid.skeleton", SKELETON)));
+    let found: Vec<String> = Index::build(&root).check(Some("assets/anims/locomotion.clips")).expect("check").into_iter().filter(|f| f.code == "clip_past_limit").map(|f| f.message).collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("bone chest is 15.0 degrees past"), "{found:?}");
+    // A limit that does not hold rest, or a share whose parts do not sum to 1 or that is not root first, makes the skeleton unreadable.
+    for bad in [r#""limit":{"flex":[5,40]}"#, r#""limit":{"shape":"ball"}"#] {
+        let text = format!(r#"{{"format":"genos-skeleton","version":1,"key":"{SKELETON}","bones":[{{"name":"root","parent":null,"position":[0,0,0],{bad}}}]}}"#);
+        write(&root, "assets/rigs/humanoid.skeleton", &text);
+        assert!(codes(&Index::build(&root), Some("assets/rigs/humanoid.skeleton")).iter().any(|c| c.starts_with("asset_unreadable")), "{bad}");
+    }
+    for share in [r#"["chest","head"],"flex":[0.4,0.4]"#, r#"["head","chest"],"flex":[0.5,0.5]"#] {
+        let text = format!(r#"{{"format":"genos-skeleton","version":1,"key":"{SKELETON}","bones":{bones},"shares":[{{"name":"look","bones":{share},"side":[0.5,0.5],"twist":[0.3,0.7]}}]}}"#);
+        write(&root, "assets/rigs/humanoid.skeleton", &text);
+        assert!(codes(&Index::build(&root), Some("assets/rigs/humanoid.skeleton")).iter().any(|c| c.starts_with("asset_unreadable")), "{share}");
+    }
+}

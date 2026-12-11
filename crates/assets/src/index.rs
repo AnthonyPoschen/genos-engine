@@ -19,6 +19,9 @@ use crate::registry::{self, Entry, Registry};
 use crate::reference::AssetRef;
 use crate::{holds_own_key, Asset, Kind, Library};
 
+/// A clip key may pass its bone's limit by this much (degrees: the Euler round trip).
+const LIMIT_SLACK_DEG: f32 = 0.05;
+
 /// How bad a finding is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -543,6 +546,19 @@ impl Index {
                     for clip in &set.clips {
                         for bone in clip.bones.iter().filter(|b| !skeleton.has_bone(b)) {
                             out.push(finding("bone_not_in_skeleton", Severity::Error, asset, Some(format!("clips[{}]", clip.name)), format!("bone {bone} is not on {}", set.skeleton.path)));
+                        }
+                        // A key past its bone's range of motion: the worst key of each bone.
+                        let mut worst: std::collections::BTreeMap<&str, (f32, f64)> = std::collections::BTreeMap::new();
+                        for (bone, time, euler) in &clip.turns {
+                            if let Some(excess) = skeleton.key_excess(bone, *euler).filter(|e| *e > LIMIT_SLACK_DEG) {
+                                let w = worst.entry(bone.as_str()).or_insert((0.0, 0.0));
+                                if excess > w.0 {
+                                    *w = (excess, *time);
+                                }
+                            }
+                        }
+                        for (bone, (excess, time)) in worst {
+                            out.push(finding("clip_past_limit", Severity::Error, asset, Some(format!("clips[{}]", clip.name)), format!("bone {bone} is {excess:.1} degrees past its limit on {} at {time:.3} s", set.skeleton.path)));
                         }
                     }
                 }
