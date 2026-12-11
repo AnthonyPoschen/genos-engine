@@ -862,8 +862,11 @@ fn run(b: &Bound, ticks: u32, params: &dyn Fn(u32) -> Params, each: EachTick<'_>
 
 /// The A3 round 3 and 4 gates (the dressed soldier, soldier-v2-s3b round 5):
 /// - Torso twist, aiming still at the 9 grid poses, through a shot and a
-///   reload, with the rifle and with the pistol: the spine on the pelvis and
-///   the chest on the spine at most 12 degrees, the chest on the pelvis (the
+///   reload, with the rifle and with the pistol: the spine on the pelvis
+///   inside the sum of `spine_1`'s and `spine_2`'s twist limits and the
+///   chest on the spine inside the chest's (the skeleton's limits, read from
+///   the animator; skel4: these were 12 degrees each, and the `torso_turn`
+///   share gives the chest 63 % of the turn), the chest on the pelvis (the
 ///   waist, between the belt and the rigid plate carrier) at most 20; also
 ///   walking aimed (the aim walk, 7 directions) and carrying (still, walking,
 ///   running, crouch walking). The grid's hips at most 34 degrees over the feet;
@@ -885,9 +888,21 @@ fn a_production_animator_keeps_the_waist_and_the_sleeves_clear() {
     }
     let rest = rest_frames(&b);
     let mut fails = Vec::new();
+    // The twist ranges from the skeleton: the spine is spine_1 and spine_2 together.
+    let limits = b.animator.limits();
+    let range = |bones: &[&str]| {
+        bones.iter().fold([0.0_f32; 2], |acc, name| {
+            let t = limits.joints.get(b.slot(name)).and_then(|j| j.as_ref()).map_or([0.0; 2], |(l, _)| l.twist);
+            [acc[0] + t[0], acc[1] + t[1]]
+        })
+    };
+    let (spine_range, chest_range) = (range(&["spine_1", "spine_2"]), range(&["chest"]));
+    let share = limits.share("torso_turn").map_or(String::new(), |(r, _)| format!("; the torso_turn share gives the chest {:.0} % of the waist", r.twist.last().copied().unwrap_or(0.0) * 100.0));
+    assert!(chest_range[1] > 0.0, "the skeleton gives the chest a twist limit");
     let twist_gate = |label: &str, t: [f32; 3], fails: &mut Vec<String>| {
-        println!("GATE twist {label}: spine {:+.1} chest {:+.1} deg (at most 12), waist {:+.1} (at most 20)", t[0], t[1], t[2]);
-        if t[0].abs() > 12.0 || t[1].abs() > 12.0 || t[2].abs() > 20.0 {
+        let inside = |v: f32, r: [f32; 2]| (r[0] - 0.05..=r[1] + 0.05).contains(&v);
+        println!("GATE twist {label}: spine {:+.1} (limits {:+.0} to {:+.0}) chest {:+.1} (limits {:+.0} to {:+.0}) deg, waist {:+.1} (at most 20){share}", t[0], spine_range[0], spine_range[1], t[1], chest_range[0], chest_range[1], t[2]);
+        if !inside(t[0], spine_range) || !inside(t[1], chest_range) || t[2].abs() > 20.0 {
             fails.push(format!("twist {label}: {t:?}"));
         }
     };

@@ -743,6 +743,12 @@ impl Animator {
         self.limits = limits;
     }
 
+    /// The joint limits and share rules it holds the pose inside.
+    #[must_use]
+    pub fn limits(&self) -> &crate::limits::Limits {
+        &self.limits
+    }
+
     /// Pull the pose inside the limits (on), or only report (off): `AnimationSettings::limits`.
     pub fn set_clamp(&mut self, on: bool) {
         self.clamp = on;
