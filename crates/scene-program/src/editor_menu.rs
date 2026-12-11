@@ -105,7 +105,7 @@ fn every_control_the_editor_dropped_still_has_an_mcp_path() {
     let dropped: Vec<&(String, String)> =
         all.iter().filter(|(tab, setting)| !KEPT.contains(&(tab.as_str(), setting.as_str()))).collect();
     assert_eq!(all.len() - dropped.len(), KEPT.len(), "a kept row is not in menu.txt");
-    assert_eq!(dropped.len(), 69, "the dropped set changed: {dropped:?}");
+    assert_eq!(dropped.len(), 76, "the dropped set changed: {dropped:?}");
 
     let mut unreachable = Vec::new();
     for (tab, setting) in dropped {
