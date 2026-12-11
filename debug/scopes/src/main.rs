@@ -275,6 +275,8 @@ fn run(args: &Args, broken: Break) -> Result<Report, String> {
                 }
             };
             let line = SightFrame { origin: frame.t, axis: frame.axis(2), up: frame.axis(1) };
+            let relief = mech.eye_relief(sight, &path);
+            rep.gate(&format!("{what} eye_relief"), relief.is_some(), &format!("{relief:?} m from {}", if mech.optic_for(&path).is_some() { "the fitted optic" } else { "the sight" }));
             let Some(optic) = mech.optic_for(&path) else {
                 let iron = path.contains("iron");
                 rep.gate(&format!("{what} data"), iron, &format!("{path}: {}", if iron { "iron sights, no lens" } else { "no optics entry lists this document" }));

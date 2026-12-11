@@ -196,8 +196,10 @@ pub struct Sight {
     pub name: String,
     pub slot: String,
     pub socket: String,
-    /// The eye's distance behind the socket on the line (metres).
-    pub eye_relief: f64,
+    /// The eye's distance behind the socket on the line (metres), for a worn
+    /// option that has no optic data. The fitted optic's own `eye_relief`
+    /// is the one source when it has data ([`Mechanism::eye_relief`]).
+    pub eye_relief: Option<f64>,
     /// The weapon's turn about its +z (the bore) that brings this sight
     /// upright, in degrees: -45 turns the top to the firer's left and brings
     /// a sight on the right 45 degree offset mount up to the eye.
@@ -264,7 +266,7 @@ fn sights(doc: &Value) -> Result<Vec<Sight>, String> {
                 name: text(s, "name")?,
                 slot: text(s, "slot")?,
                 socket: text(s, "socket")?,
-                eye_relief: num(s, "eye_relief")?,
+                eye_relief: s.get("eye_relief").and_then(Value::as_f64),
                 roll_deg: num_or(s, "roll_deg", 0.0)?,
             })
         })
@@ -486,6 +488,13 @@ impl Mechanism {
     #[must_use]
     pub fn optic_for(&self, path: &str) -> Option<&crate::optic::Optic> {
         self.optics.iter().find(|o| o.docs.iter().any(|d| d == path))
+    }
+
+    /// The eye relief of `sight` with the option at `worn` (a mesh document
+    /// path) fitted: that optic's, else the sight's own.
+    #[must_use]
+    pub fn eye_relief(&self, sight: &Sight, worn: &str) -> Option<f64> {
+        self.optic_for(worn).map(|o| o.eye_relief).or(sight.eye_relief)
     }
 
     /// The socket name that serves `purpose`.

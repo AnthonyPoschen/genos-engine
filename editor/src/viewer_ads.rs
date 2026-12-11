@@ -80,7 +80,7 @@ pub(crate) fn resolve(doc: &str, ads: &AdsView, settings: &ScopeSettings, camera
     let muzzle_name = mech.socket("muzzle").unwrap_or("muzzle");
     let muzzle = genos_scene_program::held::own_socket(doc, muzzle_name).map_or([0.0, 0.0, 0.5], |m| v3(m.translation));
     let bore = Bore { muzzle, dir: [0.0, 0.0, 1.0] };
-    let relief = optic.map_or(sight.eye_relief, |o| o.eye_relief);
+    let relief = mech.eye_relief(sight, &path).ok_or_else(|| format!("{path}: no optic data and sight {} has no eye_relief", sight.name))?;
     let offset = ads.eye_mm.map(|v| f64::from(v) / 1000.0);
     let eye = line.eye(relief, offset);
     let base_tan = (ads.fov_deg.to_radians() * 0.5).tan();
