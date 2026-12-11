@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "7917102318ee13e4",
+  "name": "foregrip_angled",
+  "role": "attachment",
+  "description": "Angled foregrip (AFG style) for a bottom Picatinny rail.",
+  "tags": ["afg", "angled_grip", "foregrip"],
+  "category": "grip",
+  "family": "grips",
+  "files": [{"path": "assets/meshes/m4/foregrip_angled.json", "key": "ef87a532b5d1f0cf"}, {"path": "assets/meshes/m4/foregrip_angled_albedo.png", "key": "bb39e6add2a49090"}, {"path": "assets/meshes/m4/foregrip_angled_normal.png", "key": "0cd0137e16e77997"}, {"path": "assets/meshes/m4/foregrip_angled_orm.png", "key": "796014bac51f4dc1"}, {"path": "assets/meshes/m4/foregrip_angled_tint_mask.png", "key": "922702360936bb18"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 6}]
+}

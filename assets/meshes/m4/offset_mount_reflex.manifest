@@ -1,0 +1,14 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "0f2b9ab4f984ca8a",
+  "name": "offset_mount_reflex",
+  "role": "attachment",
+  "description": "45 degree offset mount that carries a mini reflex sight beside the main optic.",
+  "tags": ["offset", "45_degree", "canted", "mini_reflex"],
+  "category": "mount",
+  "family": "mounts",
+  "files": [{"path": "assets/meshes/m4/offset_mount_reflex.json", "key": "0e60b69b504b5485"}, {"path": "assets/meshes/m4/offset_mount_reflex_albedo.png", "key": "3505c6ba7d3b73b8"}, {"path": "assets/meshes/m4/offset_mount_reflex_normal.png", "key": "8a740f321d30a69f"}, {"path": "assets/meshes/m4/offset_mount_reflex_orm.png", "key": "f0b9686df36f145e"}, {"path": "assets/meshes/m4/offset_mount_reflex_tint_mask.png", "key": "345a2594ce8a6621"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 5}],
+  "slots": [{"name": "offset_optic", "accepts": [{"mount": "rmr_footprint"}, {"mount": "picatinny", "rail_slots": 4}], "categories": ["optic"], "exclude": ["acog", "holographic"]}]
+}

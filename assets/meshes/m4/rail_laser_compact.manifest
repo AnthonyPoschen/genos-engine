@@ -1,0 +1,13 @@
+{
+  "format": "genos-asset-manifest",
+  "version": 1,
+  "key": "6c520f6e7c81d4bb",
+  "name": "laser_compact",
+  "role": "attachment",
+  "description": "Compact aiming laser with its clamp, for a short top rail section.",
+  "tags": ["laser", "compact", "aiming_laser"],
+  "category": "laser",
+  "family": "lasers",
+  "files": [{"path": "assets/meshes/m4/rail_laser_compact.json", "key": "af26d3f2396412df"}, {"path": "assets/meshes/m4/rail_laser_compact_albedo.png", "key": "23119646642d418b"}, {"path": "assets/meshes/m4/rail_laser_compact_normal.png", "key": "9ea168222f4cd657"}, {"path": "assets/meshes/m4/rail_laser_compact_orm.png", "key": "ba74bc31f35b06cb"}, {"path": "assets/meshes/m4/rail_laser_compact_tint_mask.png", "key": "d75d48491a75826f"}],
+  "provides": [{"mount": "picatinny", "rail_slots": 4}]
+}
