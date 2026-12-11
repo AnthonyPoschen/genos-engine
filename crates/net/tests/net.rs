@@ -186,6 +186,8 @@ fn a_notice_arrives_once_under_20_percent_loss() {
         seed: 9,
     };
     let mut there = MemLink::new(config);
+    // The first packet carries every notice. Losing it must not count as an ack.
+    there.drop_next(1);
     let mut back = MemLink::new(LinkConfig { seed: 10, ..config });
     let mut a = Endpoint::new(3);
     let mut b = Endpoint::new(3);
@@ -214,11 +216,12 @@ fn a_notice_arrives_once_under_20_percent_loss() {
 }
 
 fn lossy(latency: f64, jitter: f64, loss: f64) -> NetSettings {
-    let mut s = NetSettings::default();
-    s.link_latency_ms = latency;
-    s.link_jitter_ms = jitter;
-    s.link_loss_pct = loss;
-    s
+    NetSettings {
+        link_latency_ms: latency,
+        link_jitter_ms: jitter,
+        link_loss_pct: loss,
+        ..NetSettings::default()
+    }
 }
 
 /// N5: each packet carries the last 4 input frames, so one lost packet

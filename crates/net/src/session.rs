@@ -773,11 +773,15 @@ impl Client {
         }
     }
 
+    /// Ticks the command tick runs ahead of the newest snapshot (plus the
+    /// ticks since it arrived): the snapshot's age on the way down, the
+    /// input's trip up, twice the jitter, one packet interval (so one lost
+    /// packet's inputs still arrive in time in the next one), and one tick.
     fn lead_ticks(&self, snapshot_every: u32) -> u32 {
         let s = self.endpoint.stats();
-        let one_way = s.rtt_ms * 0.5 + 2.0 * s.jitter_ms;
-        let ticks = crate::f64_to_i64((one_way * f64::from(SIM_HZ) / 1000.0).ceil());
-        u32::try_from(ticks.max(0)).unwrap_or(0) + snapshot_every + 2
+        let ms = s.rtt_ms + 2.0 * s.jitter_ms;
+        let ticks = crate::f64_to_i64((ms * f64::from(SIM_HZ) / 1000.0).ceil());
+        u32::try_from(ticks.max(0)).unwrap_or(0) + snapshot_every + 1
     }
 
     fn run_ticks(&mut self, snapshot_every: u32) {
@@ -1051,7 +1055,7 @@ impl Session {
             .copied()
             .collect();
         let mut held = 0;
-        let mut taken = 0;
+        let mut taken = 0u32;
         for id in ids {
             if let Some(s) = interp::sample(&client.views, id, t) {
                 taken += 1;
@@ -1060,9 +1064,9 @@ impl Session {
                 }
             }
         }
-        client.stats.interp_samples += taken;
+        client.stats.interp_samples += u64::from(taken);
         client.stats.interp_held += held;
-        client.stats.render_delay_sum += f64::from(server.tick) - t;
+        client.stats.render_delay_sum += (f64::from(server.tick) - t) * f64::from(taken);
     }
 
     /// FNV-1a of every server body now.

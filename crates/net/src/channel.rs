@@ -1,7 +1,7 @@
 //! The datagram: header, acks, and reliable ordered notices.
 //!
 //! Header, 12 bytes: protocol version `u16`, connection `u16`, packet
-//! sequence `u16`, acknowledged sequence `u16`, and an ack bit field `u32` of
+//! sequence `u16`, acknowledged sequence `u16` (0 is "none yet"; sequences skip 0), and an ack bit field `u32` of
 //! the 32 packets before it. Then a notice block (count `u8`; each notice is
 //! id `u16`, length `u16`, bytes) and the unreliable payload (snapshot parts or
 //! input frames). A notice is resent until a packet that carried it is acked.
@@ -89,7 +89,7 @@ impl Endpoint {
     pub const fn new(connection: u16) -> Self {
         Self {
             connection,
-            next_seq: 0,
+            next_seq: 1,
             newest_in: None,
             in_bits: 0,
             sent: VecDeque::new(),
@@ -154,7 +154,7 @@ impl Endpoint {
         out.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
         out.extend_from_slice(&self.connection.to_le_bytes());
         let seq = self.next_seq;
-        self.next_seq = self.next_seq.wrapping_add(1);
+        self.next_seq = self.next_seq.wrapping_add(1).max(1);
         out.extend_from_slice(&seq.to_le_bytes());
         out.extend_from_slice(&self.newest_in.unwrap_or(0).to_le_bytes());
         let bits = if self.newest_in.is_some() {
@@ -268,7 +268,9 @@ impl Endpoint {
         if duplicate {
             self.stats.duplicates += 1;
         }
-        self.apply_acks(now_us, ack, bits);
+        if ack != 0 {
+            self.apply_acks(now_us, ack, bits);
+        }
         let mut rest = bytes.get(HEADER_BYTES..).unwrap_or(&[]);
         let count = *rest.first().ok_or("datagram has no notice block")?;
         rest = rest.get(1..).unwrap_or(&[]);
