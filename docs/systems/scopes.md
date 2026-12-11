@@ -1,6 +1,6 @@
 # Scopes
 
-The scopes system draws what the eye sees through a weapon optic: a magnified optic (the ACOG 4x), a reflex sight (the red dot, the mini reflex) and a holographic sight. It owns the optic data, the aim-down-sights (ADS) eye, the lens pass and its gates. The code is `crates/render/src/scope.rs` (the render half), `crates/weapons/src/optic.rs` (the data and the optics math), the editor viewer's ADS mode (`editor/src/viewer_ads.rs`) and the debug binary `debug/scopes` (`genos-scopes`). The decision is [ADR 0048](../adr/0048-scopes-zoom-the-one-camera.md).
+The scopes system draws what the eye sees through a weapon optic: a magnified optic (the ACOG 4x), a reflex sight (the red dot, the mini reflex) and a holographic sight. It owns the optic data, the aim-down-sights (ADS) eye, the lens pass and its gates. The code is `crates/render/src/scope.rs` (the render half), `crates/weapons/src/optic.rs` (the data and the optics math), the editor viewer's ADS mode (`editor/src/viewer_ads.rs`) and the debug binary `debug/scopes` (`genos-scopes`). The decision is [ADR 0051](../adr/0051-scopes-zoom-the-one-camera.md).
 
 ## Goal
 
@@ -37,7 +37,7 @@ Sources, read on 11 Dec 2026. CONFIRMED is what a source says. INFERENCE is ours
 - Optics: an afocal telescope maps an apparent angle to a true angle divided by the magnification; the exit pupil is the objective diameter divided by the magnification and sits at the eye relief. The Trijicon TA31 (the ACOG on the M4) is 4x32: 7.0 degree true field, 38 mm (1.5 in) eye relief, 8 mm exit pupil, a red chevron lit by fibre optic and tritium (published manufacturer data).
 - Temporal history: no primary game source was found for a zoom and TAA. This engine has no TAA. Its light caches are in world space; ReSTIR DI reprojects with the previous frame's camera, tangent included.
 
-**Options compared** (the table is in ADR 0048): picture-in-picture (refused), a screen-space magnification of the presented frame (a 4x upscale: the gate's knockout), and the chosen zoom of the one camera with the lens drawn on that frame.
+**Options compared** (the table is in ADR 0051): picture-in-picture (refused), a screen-space magnification of the presented frame (a 4x upscale: the gate's knockout), and the chosen zoom of the one camera with the lens drawn on that frame.
 
 ## Numbers (11 Dec 2026, lavapipe, 640x480)
 
@@ -98,4 +98,4 @@ Tunables: `ScopeSettings` on `Scene` (`enabled`, `quality`, `distortion`, `fring
 
 ## Decisions
 
-- [ADR 0048](../adr/0048-scopes-zoom-the-one-camera.md): the one camera zooms; the lens is a pass on that frame; no picture-in-picture.
+- [ADR 0051](../adr/0051-scopes-zoom-the-one-camera.md): the one camera zooms; the lens is a pass on that frame; no picture-in-picture.

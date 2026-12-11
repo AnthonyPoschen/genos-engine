@@ -1,4 +1,4 @@
-//! Weapon optics on the one camera's frame (`docs/systems/scopes.md`, ADR 0048).
+//! Weapon optics on the one camera's frame (`docs/systems/scopes.md`, ADR 0051).
 //!
 //! A magnified optic zooms the one camera: [`ScopeView::render_tan`] is the
 //! base view tangent over the magnification. The weapon keeps its 1x size

@@ -1,4 +1,4 @@
-# 0048: A magnified optic zooms the one camera; the lens is a pass on that frame
+# 0051: A magnified optic zooms the one camera; the lens is a pass on that frame
 
 Status: **Proposed** (11 Dec 2026). Anthony Poschen reviews this before it is accepted. This file does not accept itself.
 
