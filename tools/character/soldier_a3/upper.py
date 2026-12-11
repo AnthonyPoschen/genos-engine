@@ -97,18 +97,20 @@ AIM_CLAVICLE_UP = 10.0
 # limits and the cheek further back on the stock: at 15 / 10 and -0.21 the butt missed the pocket by 2.8 to 7 cm.
 STEEP_CLAVICLE_FWD = 24.0
 STEEP_CLAVICLE_UP = 30.0
-STEEP_EYE_Z_MIN = -0.245
-STEEP_BUTT_UP = 0.055  # BUTT_UP, the pad's top (0.064 put the pocket 0.9 cm under the pad: the engine gate clamps it onto -0.066 to 0.065 of the rifle's origin)
-STEEP_SHOULDER_TOP = 0.03  # aimed down the cheek comes down the stock toward the shoulder: at 0.065 the butt missed the pocket by 3 to 4 cm
+STEEP_EYE_Z_MIN = -0.275  # skel4: -0.245 held the cheek forward and the butt 2.3 cm off the pocket aimed down
+STEEP_BUTT_UP = 0.064  # skel4: the pocket under the pad's top (0.065); BUTT_UP, the pad's top (0.064 put the pocket 0.9 cm under the pad: the engine gate clamps it onto -0.066 to 0.065 of the rifle's origin)
+STEEP_UP_SHOULDER_TOP = 0.03  # aimed up (skel3's value; skel4 r1: 0 there put the butt 1.5 cm off)
+STEEP_SHOULDER_TOP = 0.0  # skel4: aimed down the head comes over the shoulder (0.03 held the shoulder 1.7 cm under the pocket the butt needs); aimed down the cheek comes down the stock toward the shoulder: at 0.065 the butt missed the pocket by 3 to 4 cm
 STEEP_CANT = 15.0  # aimed up the pocket sat 3 cm outboard of the butt at 8
 TORSO = ("spine_1", "spine_2", "chest")
 LEGS = ("thigh_l", "thigh_r", "shin_l", "shin_r", "foot_l", "foot_r")  # skel3: the grid keeps the re-solved legs inside their limits too
 LEAN = 8.0        # chest forward lean in the aim (model space), degrees (A7: 20 with a 40 degree neck roll leaned the torso toward the gun; the lean is the hips')
 BLADE = -27.0     # chest yaw in the aim, a start (A7: the solve turns the chest to SHOULDER_AIM; round 5 held it at -36, the shoulder line 42)
+FACE_YAW_BAND = 0.25  # skel4: degrees per unit of the hard band past HEAD_YAW_GOAL
 HEAD_YAW_GOAL = 10.0  # skel3: the face's heading at most this far off the target's (aim_c was 27 with the eye on the sight)
 FACE_PITCH_FREE = 12.0  # skel3: the face's pitch may differ from the aim's this much free (the eyes look up or down in their sockets)
 NECK_CURVE_MAX = 10.0  # skel3: the neck's forward curve (rig.py CURVE) at most this far each way, degrees (20 stretched the steep rows' neck skin 1.65)
-NECK_CURVE_SIDE_MAX = 0.01  # and to the side: none (the solver needs a band) (14 and 20 stretched the aim's neck skin 1.24 to 1.38; the face's heading gives way instead)
+NECK_CURVE_SIDE_MAX = 14.0  # skel4, the lead: the face's heading wins (within HEAD_YAW_GOAL with the side curve); the neck correctives (tools/character/soldier_skel4/neck_correctives.py) take the skin's stretch
 RELOAD_LOOK_TWIST = 12.0  # skel3: the reload's head turn toward the target at most this (degrees)
 HEAD_FACE = 0.1  # the head faces the aim: the scale of its turn off it (radians) in the aim solve (A8: at 0.35 the head turned 36 degrees right of the target to put the eye over the stock)
 SHOULDER_AIM = 30.0  # the shoulder line's turn the solve aims for, left forward (gate body.py SHOULDER_LINE 20 to 35)
@@ -120,13 +122,13 @@ KNEE_DROP = 0.04  # the low row: the pelvis lower (the knees bend), m
 SIT_BACK = 0.03   # and further back, m
 KNEE_DROP_UP = 0.02  # the top row: the pelvis this much lower (A7: the hips tilted back lifted a planted ball 0.8 to 1.6 cm at up-left), m
 # A8: the rifle grid's steep rows use the body (the user: a 46 degree bend at the hips aimed down, 25 to 30 back aimed up).
-LEAN_DOWN_MAX = 25.0   # aimed 45 down: the torso's lean at most this far forward (body.py `stance` lean)
+LEAN_DOWN_MAX = 35.0   # skel4: aimed 45 down the knees bend into a crouch (STEEP_KNEE_DROP) and the straight back leans from the hips at most this far forward (body.py `stance` lean; 25 standing)
 LEAN_BACK_MAX = 10.0   # aimed 45 up: at most this far back
 STEEP_K_MIN = 0.2      # skel3: the back stays straight (FOLD_STEEP, ARCH_STEEP), so the chest takes only what the hips' lean gives it and the rifle turns in the shoulder over the neck chain's curve (rig.py CURVE). skel2 kept 1.0 after a retry at 0.5 (the rifle turns in the shoulder over the split neck): the butt missed the pocket by 1.9 to 9.1 cm and the right wrist went 11 to 16 deg past its limit, so the rows stay rigid on the chest; the chest's share of the pitch on the steep rows (1: the upper body rigid on the chest; below 1 the rest is the rifle's turn in the shoulder, solved again by solve_aim: with one neck bone it missed the pocket by 6 to 9 cm, so it waits for the split neck)
 STEEP_HIP_DOWN = 8.0   # the hips' bend aimed 45 down (the knees bend instead)
 STEEP_HIP_UP = 6.0     # the hips' tilt back aimed 45 up
-STEEP_KNEE_DROP = 0.10  # aimed down the pelvis this much lower: a partial crouch, m (skel3: 0.08 with a rounded back)
-STEEP_SIT_BACK = 0.04   # and back, m
+STEEP_KNEE_DROP = 0.20  # skel4: aimed down the pelvis this much lower, a crouch (skel3: 0.10, 0.08 with a rounded back), m
+STEEP_SIT_BACK = 0.08   # and back, m (skel3 0.04)
 STEEP_HIP_RANGE = (-15.0, 40.0)  # the steep rows' hip bend the grid's least squares may choose (+ forward: aimed down the hips hinge)
 FOLD_STEEP = 12.0      # skel3, the user: "move the body, not the neck or the back": aimed down the chest at most this far forward of the pelvis (a straight back; the hips hinge, the knees bend). A8 let the back round 65
 ARCH_STEEP = 10.0      # skel3: aimed up the chest arches at most this far back of the pelvis; the arms and the rifle take the rest (A8 60)
@@ -414,6 +416,9 @@ def solve_aim(sk, base, rifle, face, skin=None, d=(0, 0, 1.0), chest=None, lean=
         f = w["head"][0] @ np.array([0.0, 0.0, 1.0])
         yaw_off = (float(np.degrees(np.arctan2(f[0], f[2]))) - aim_yaw + 180.0) % 360.0 - 180.0
         pitch_off = float(np.degrees(np.arcsin(np.clip(f[1], -1.0, 1.0)))) - aim_pitch
+        # skel4: the face within HEAD_YAW_GOAL of the target is a hard band (the lead: a larger head turn is fine, the neck correctives take the stretch).
+        if not fixed:  # the centre and side rows; on the steep rows (r1: the up rows' butt went 0.5 -> 1.5 cm) the soft term below
+            r.append(max(0.0, abs(yaw_off) - HEAD_YAW_GOAL + 0.5) / FACE_YAW_BAND)
         r += [np.radians(yaw_off) / HEAD_FACE,
               np.radians(max(0.0, abs(pitch_off) - FACE_PITCH_FREE)) / HEAD_FACE, x[12] / 6.0, x[13] / 6.0]  # skel3: the curve only as far as it must go (20 and 14 stretched the neck skin 1.36)
         r.append((gap + 0.008) / 0.004)
@@ -431,7 +436,7 @@ def solve_aim(sk, base, rifle, face, skin=None, d=(0, 0, 1.0), chest=None, lean=
         r += [max(0.0, abs(c[k]) - cl_fwd + lim) / 0.2 for k in ("fwd_l", "fwd_r")]
         r += [max(0.0, c[k] - cl_up + lim) / 0.2 for k in ("up_l", "up_r")]
         if skin is not None:
-            r.append(max(0.0, (STEEP_SHOULDER_TOP if fixed else SHOULDER_TOP) + 0.003 - skin_mod.shoulder_top(skin, sk, w)) / 0.002)
+            r.append(max(0.0, ((STEEP_SHOULDER_TOP if aim_pitch < 0 else STEEP_UP_SHOULDER_TOP) if fixed else SHOULDER_TOP) + 0.003 - skin_mod.shoulder_top(skin, sk, w)) / 0.002)
         return r
 
     fl, sd, tw = NECK_FLEX_MAX - lim, NECK_SIDE_MAX - lim, NECK_TWIST_MAX - lim
@@ -575,7 +580,7 @@ def carry_pose(sk, base, rifle, down=CARRY_DOWN, across=CARRY_ACROSS, butt_drop=
     if WEAR == "carrier":
         # Only the carrier stands out from the body: elsewhere the arms keep their poles (the bare-body low ready).
         clear_pole(sk, p, "r", pole_r)
-        clear_pole(sk, p, "l", pole_l, margin=0.012)  # A8: on the engine's path the left forearm sits 1.5 cm nearer the kit than here (0.003: 0.6 cm into the plate's clear zone; 0.012: 0.8 cm into the front pouch)
+        clear_pole(sk, p, "l", pole_l, margin=0.016)  # skel4: 0.012 left the engine's still carry 0.3 cm past the front pouch's contact. A8: on the engine's path the left forearm sits 1.5 cm nearer the kit than here (0.003: 0.6 cm into the plate's clear zone; 0.012: 0.8 cm into the front pouch)
     return p, {"miss_r": m[0], "miss_l": m[1], "wrist_r": m[2], "wrist_l": m[3]}
 
 

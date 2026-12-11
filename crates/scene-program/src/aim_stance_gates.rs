@@ -67,8 +67,10 @@ const PLANTED_TICKS: u32 = 120;
 const LATERAL_MAX: f32 = 3.0;
 const HEAD_ROLL_MAX: f32 = 10.0;
 const LEAN_MAX: f32 = 10.0;
-/// The steep rows' torso lean: aimed down at most this far forward, aimed up at most `LEAN_BACK_MAX` back.
-const LEAN_DOWN_MAX: f32 = 25.0;
+/// The steep rows' torso lean: aimed down at most this far forward (skel4: the
+/// knees bend into a crouch, the pelvis 20 cm lower, and the straight back
+/// leans from the hips; 25 standing), aimed up at most `LEAN_BACK_MAX` back.
+const LEAN_DOWN_MAX: f32 = 35.0;
 const LEAN_BACK_MAX: f32 = 10.0;
 const WAIST_MAX: f32 = 20.0;
 const SHOULDER_LINE: (f32, f32) = (20.0, 35.0);
