@@ -256,6 +256,17 @@ pub struct SnapshotPose {
     pub positions: Vec<[f32; 3]>,
     pub bones: Vec<SnapshotBone>,
     pub bone_dual_quats: Vec<[[f32; 4]; 2]>,
+    /// The joint-limit draw of the bones chosen for it, in this pose.
+    pub limit_lines: Vec<SnapshotLimitLine>,
+}
+
+/// One segment of a joint-limit draw (a bone's swing range, twist arc or
+/// current direction), world metres, with its colour (linear 0 to 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SnapshotLimitLine {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub colour: [f32; 3],
 }
 
 /// One set of PBR maps: the document's own, or a held mesh's own.
@@ -330,6 +341,8 @@ pub struct MeshSnapshot {
     pub slot_shapes: std::collections::BTreeMap<String, Vec<(u32, [f32; 3])>>,
     pub clips: Vec<SnapshotClip>,
     pub checkpoints: Vec<SnapshotCheckpoint>,
+    /// The joint-limit draw of the bones chosen for it, at rest or in the shown pose.
+    pub limit_lines: Vec<SnapshotLimitLine>,
 }
 
 impl MeshSnapshot {
@@ -521,6 +534,7 @@ impl MeshSnapshot {
             } else {
                 out.bone_dual_quats.clear();
             }
+            out.limit_lines.clone_from(&pose.limit_lines);
         } else {
             out.bone_dual_quats.clear();
         }

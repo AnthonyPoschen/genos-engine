@@ -122,6 +122,22 @@ def main() -> int:
                 "--test-threads=1",
             ]
         )
+        # The scope: the portal push range in the raster, the lens words in
+        # the display pass, a squeezed viewmodel (docs/systems/scopes.md).
+        text += run(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                *profile,
+                "-p",
+                "genos-render",
+                "--test",
+                "scope_picture",
+                "--",
+                "--test-threads=1",
+            ]
+        )
     found = errors(text)
     allow = allowed()
     for vuid, n in sorted(found.items()):

@@ -60,7 +60,9 @@ fn the_m4_names_an_offset_sight_turned_to_the_left() {
     let m = m4();
     let offset = m.sights.iter().find(|s| s.name == "offset").map(|s| (s.slot.as_str(), s.roll_deg));
     assert_eq!(offset, Some(("optic_offset", -45.0)));
-    let text = std::fs::read_to_string(format!("{}/../../assets/weapons/m4_rifle.weapon", env!("CARGO_MANIFEST_DIR"))).unwrap_or_default();
-    let err = Mechanism::parse(&text.replacen("\"eye_relief\": 0.08, ", "", 1)).err().unwrap_or_default();
-    assert!(err.contains("sights: eye_relief"), "{err}");
+    // One source for the eye relief: the fitted optic's (the ACOG's 38 mm).
+    let primary = m.sights.iter().find(|s| s.name == "primary").cloned().unwrap_or_else(|| m.sights[0].clone());
+    assert_eq!(primary.eye_relief, None, "the sight repeats an eye relief its optics give");
+    assert_eq!(m.eye_relief(&primary, "assets/meshes/m4/optic_acog.json"), Some(0.038));
+    assert_eq!(m.eye_relief(&primary, "assets/meshes/m4/optic_iron.json"), Some(0.08));
 }

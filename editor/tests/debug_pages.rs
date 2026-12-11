@@ -187,7 +187,7 @@ fn every_control_of_the_menu_is_on_a_page() {
         unreachable!("matched a strip");
     };
     let titles: Vec<String> = strip.tabs.iter().map(|tab| tab.title.clone()).collect();
-    assert_eq!(titles, ["Scene", "Features", "Perf"], "the editor panel has three tabs");
+    assert_eq!(titles, ["Scene", "Features", "Perf", "Limits"], "the editor panel has three tabs and the limits tab");
     let mut missing = Vec::new();
     for tab in &strip.tabs {
         let at = rig.find(&tab.title, None).centre();

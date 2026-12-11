@@ -60,6 +60,8 @@ pub fn run(tool: &str, args: &Value, current: &str) -> Option<Result<Value, Stri
         "editor_asset_check" => Some(check(&Index::build(&root), args)),
         "editor_asset_actions" => Some(actions(&Index::build(&root), args)),
         "editor_anim_params" | "editor_anim_state" => Some(anim(tool, args)),
+        "editor_anim_limits" => Some(limits(args)),
+        "editor_anim_limit_edit" => Some(limit_edit(args)),
         _ => None,
     }
 }
@@ -178,6 +180,45 @@ fn anim(tool: &str, args: &Value) -> Result<Value, String> {
         crate::mesh_snapshot::anim_ground(&document, kind, genos_math::f32_from_f64(a), genos_math::f32_from_f64(b))?;
     }
     crate::mesh_snapshot::anim_params(&document, &set)
+}
+
+fn limits(args: &Value) -> Result<Value, String> {
+    only("editor_anim_limits", args, &["document", "bones"])?;
+    let document = text(args, "document")?.ok_or("editor_anim_limits needs document: an open mesh document")?;
+    let bones = match args.get("bones") {
+        None => None,
+        Some(Value::String(one)) => Some(vec![one.clone()]),
+        Some(Value::Array(list)) => Some(list.iter().map(|v| v.as_str().map(str::to_owned).ok_or("bones is a list of bone names, or all")).collect::<Result<_, _>>()?),
+        Some(_) => return Err("bones is a list of bone names, or all".into()),
+    };
+    crate::limit_view::choose(&document, bones, crate::mesh_snapshot::animation_settings().limits)
+}
+
+fn range(args: &Value, key: &str) -> Result<Option<[f32; 2]>, String> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Value::Array(pair)) => match pair.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>().as_deref() {
+            Some([lo, hi]) => Ok(Some([genos_math::f32_from_f64(*lo), genos_math::f32_from_f64(*hi)])),
+            _ => Err(format!("{key} is [least, most], degrees")),
+        },
+        Some(_) => Err(format!("{key} is [least, most], degrees")),
+    }
+}
+
+fn limit_edit(args: &Value) -> Result<Value, String> {
+    only("editor_anim_limit_edit", args, &["document", "skeleton", "bone", "shape", "roll", "flex", "side", "twist", "remove"])?;
+    let bone = text(args, "bone")?.ok_or("editor_anim_limit_edit needs bone")?;
+    let shape = text(args, "shape")?.map(|s| genos_assets::anim::LimitShape::parse(&s)).transpose()?;
+    let roll = match args.get("roll") {
+        None => None,
+        Some(v) => Some(v.as_f64().map(genos_math::f32_from_f64).ok_or("roll is a number of degrees")?),
+    };
+    let remove = match args.get("remove") {
+        None => false,
+        Some(v) => v.as_bool().ok_or("remove is true or false")?,
+    };
+    let edit = crate::limit_view::Edit { shape, roll, flex: range(args, "flex")?, side: range(args, "side")?, twist: range(args, "twist")?, remove };
+    crate::limit_view::edit(text(args, "document")?.as_deref(), text(args, "skeleton")?.as_deref(), &bone, &edit)
 }
 
 fn panel(args: &Value) -> Result<Value, String> {

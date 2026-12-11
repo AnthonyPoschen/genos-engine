@@ -322,12 +322,14 @@ dependencies = [
  "genos-input",
  "genos-json",
  "genos-load",
+ "genos-math",
  "genos-mcp",
  "genos-meshbench",
  "genos-render",
  "genos-scene",
  "genos-scene-program",
  "genos-ui",
+ "genos-weapons",
  "genos-window",
  "genos-workbench",
 ]
@@ -519,6 +521,7 @@ dependencies = [
  "genos-docstore",
  "genos-json",
  "genos-load",
+ "genos-math",
  "genos-meshcheck",
 ]
 
@@ -650,6 +653,17 @@ dependencies = [
  "genos-weapons",
  "genos-window",
  "genos-workbench",
+]
+
+[[package]]
+name = "genos-scopes-debug"
+version = "0.1.0"
+dependencies = [
+ "genos-json",
+ "genos-math",
+ "genos-render",
+ "genos-scene",
+ "genos-weapons",
 ]
 
 [[package]]

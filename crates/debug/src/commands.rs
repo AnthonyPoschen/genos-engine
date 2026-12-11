@@ -8,7 +8,12 @@
 use genos_mcp::command::CommandSpec;
 use genos_mcp::json;
 
-fn spec(name: &str, description: &str) -> CommandSpec {
+#[path = "commands_net.rs"]
+mod net;
+#[path = "commands_scope.rs"]
+mod scope;
+
+pub(crate) fn spec(name: &str, description: &str) -> CommandSpec {
     CommandSpec {
         name: name.into(),
         description: description.into(),
@@ -44,7 +49,7 @@ pub fn section_of(name: &str) -> &'static str {
         || name.starts_with("editor_asset")
         || name.starts_with("editor_anim")
         || name == "editor_viewer"
-        || has(&["debug_settings", "fps_counter", "event_loop", "menu_settings", "list_commands"])
+        || has(&["debug_settings", "fps_counter", "event_loop", "menu_settings", "list_commands", "scope_settings"])
         || name == "knobs"
     {
         "editor"
@@ -88,7 +93,8 @@ pub fn public_names() -> Vec<(String, String)> {
 /// tool list still reads in groups.
 pub fn specs() -> Vec<CommandSpec> {
     let mut specs = plain_specs();
-    specs.extend(net_specs());
+    specs.extend(scope::specs());
+    specs.extend(net::specs());
     specs.extend(genos_mcp::inspect::command_specs());
     specs.extend(asset_specs());
     specs.extend(mesh_document_specs());
@@ -121,6 +127,8 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
         "editor_asset_actions" => r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"A saved mesh document path."},"slots":{"type":"object","additionalProperties":{"type":"string"},"description":"Slot name to option name; none clears an optional slot. A slot left out uses its default."}},"required":["path"]}"#,
         "editor_anim_params" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open mesh document with an animator (set_anim)."},"params":{"type":"object","additionalProperties":{"type":"number"},"description":"Parameter name to value, for example speed, aiming, firing, reloading. They hold until changed."},"ground":{"type":"object","description":"The viewer's test ground under the feet: kind flat, slope (degrees, rising forward), step (height, under the left side) or stairs (height, run).","properties":{"kind":{"type":"string","enum":["flat","slope","step","stairs"]},"degrees":{"type":"number"},"height":{"type":"number"},"run":{"type":"number"}},"required":["kind"]}},"required":["document"]}"#,
         "editor_anim_state" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open mesh document with an animator."}},"required":["document"]}"#,
+        "editor_anim_limits" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open native mesh document that links a skeleton."},"bones":{"type":"array","items":{"type":"string"},"description":"The bones whose limits the viewer draws: names of bones with a limit, or [\"all\"]. An empty list stops the draw. Omit it to read only."}},"required":["document"]}"#,
+        "editor_anim_limit_edit" => r#"{"type":"object","additionalProperties":false,"properties":{"document":{"type":"string","description":"An open native mesh document; its linked skeleton is edited."},"skeleton":{"type":"string","description":"A skeleton file path from the repository root, in place of document."},"bone":{"type":"string","description":"The bone whose limit changes."},"shape":{"type":"string","enum":["box","cone"]},"roll":{"type":"number","description":"Degrees, -180 to 180: the flex and side axes turned about the bone."},"flex":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2,"description":"[least, most] degrees; the range holds 0."},"side":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2,"description":"[least, most] degrees; the range holds 0."},"twist":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2,"description":"[least, most] degrees; the range holds 0."},"remove":{"type":"boolean","description":"Take the bone's limit away."}},"required":["bone"]}"#,
         "editor_asset_thumbnail" => r#"{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string","description":"A png or jpg texture path from editor_asset_list."},"edge":{"type":"integer","minimum":1,"maximum":256,"description":"The longer side in pixels. Default 64."}},"required":["path"]}"#,
         // No declared fields left a client to guess, and one sent the vectors as strings.
         "camera" => r#"{"type":"object","properties":{"position":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"Where the eye is, metres."},"yaw":{"type":"number","description":"Degrees."},"pitch":{"type":"number","description":"Degrees."},"look_at":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3,"description":"A point to face; sets yaw and pitch."},"path":{"type":"array","items":{"type":"array","items":{"type":"number"},"minItems":5,"maxItems":5},"description":"[[x, y, z, yaw, pitch], ...] flown over frames."},"frames":{"type":"integer","minimum":1,"description":"Frames the path takes. Default 60."}}}"#,
@@ -419,7 +427,7 @@ fn animation_specs() -> Vec<CommandSpec> {
     vec![
         spec(
             "get_animation_settings",
-            "The animation settings text: max_skinned, update_rate_far_hz, far_distance_m, dqs, ik. Low is 32, 15 Hz, 25 m, dqs off, ik off. The value lives on the character component. genos-animation --settings prints the Low row. Clip bytes are anim.clip_mb and are not in the 64 MB skin budget.",
+            "The animation settings text: max_skinned, update_rate_far_hz, far_distance_m, dqs, ik, limits. limits on pulls each joint inside its skeleton range of motion after the layers, the look and the IK; off keeps the asked pose (editor_anim_state still lists the joints past their limits). Low is 32, 15 Hz, 25 m, dqs off, ik off. The value lives on the character component. genos-animation --settings prints the Low row. Clip bytes are anim.clip_mb and are not in the 64 MB skin budget.",
         ),
         spec(
             "anim.pose",
@@ -427,23 +435,11 @@ fn animation_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "set_animation_settings",
-            "Partial animation update. Keys are max_skinned, update_rate_far_hz, far_distance_m, dqs, and ik, with or without the animation. prefix. genos-animation --set key=value checks one knob and prints the text. The character keeps the value. Locomotion params are local. This command does not send a pose.",
+            "Partial animation update. Keys are max_skinned, update_rate_far_hz, far_distance_m, dqs, ik, and limits (on or off: the joint-limit clamp), with or without the animation. prefix. genos-animation --set key=value checks one knob and prints the text. The character keeps the value. Locomotion params are local. This command does not send a pose.",
         ),
     ]
 }
 
-fn net_specs() -> Vec<CommandSpec> {
-    vec![
-        spec(
-            "get_net_settings",
-            "The networking settings on the scene (text form): snapshot_every, interp_ticks, snapshot_bytes, input_redundancy, delta, interest_radius_m, sim_radius_m, relevancy_hold_ticks, link_latency_ms, link_jitter_ms, link_loss_pct, link_seed, max_players, max_relevant, relay, session_token. Also snapshot_hz and interp_ms. genos-net-view runs a session with the same keys and has net_metrics, net_dump, net_snapshot, and net_restore.",
-        ),
-        spec(
-            "set_net_settings",
-            "Partial networking update. Keys match the settings text, with or without the net. prefix. A text field overlays key=value lines. A refused key leaves every key unchanged.",
-        ),
-    ]
-}
 
 fn material_specs() -> Vec<CommandSpec> {
     vec![
@@ -457,7 +453,7 @@ fn material_specs() -> Vec<CommandSpec> {
         ),
         spec(
             "get_material_stats",
-            "Streamer counters for the frame in force: committed, budget, refused, evictions, thrash, holes, rate, stream_ms. budget is the texture target. rate is the bytes the last step admitted. stream_ms is the base frame time that step saw.",
+            "Streamer counters for the frame in force: committed, budget, refused, evictions, thrash, holes, rate, stream_ms. budget is the texture target. rate is the bytes the last step admitted. stream_ms is the base frame time that step saw. textures and finest_resident count the chains and the first one's finest resident mip. stream is the texture streaming probe: one texture_stream line per atlas (wanted, resident and shown mip; 0 is full detail), then one texture_stream_part line per draw (the mip that draw alone wants).",
         ),
     ]
 }
@@ -496,6 +492,14 @@ fn asset_specs() -> Vec<CommandSpec> {
         spec(
             "editor_anim_state",
             "Read the animator of an open mesh document: its parameters, each layer's weight and target, each graph's state, each IK's miss, and the feet (pelvis drop, each ankle's miss, each leg's plant share), as editor_anim_params replies.",
+        ),
+        spec(
+            "editor_anim_limits",
+            "Choose the bones whose joint limits the mesh viewer draws on an open document (bones: names, or all; an empty list stops it), and read them. For each bone the viewer draws the swing range's rim and spokes from the head (cyan), the twist range as an arc round the bone (magenta) with the current twist (orange), and the bone's current direction (white, red when the pose is past the limit). The reply has the skeleton path, each chosen bone's limit (shape, roll, flex, side, twist), its turn and excess in the last drawn frame (null before a frame is drawn), every limited bone, the bone the menu edits and the clamp (Scene.animation.limits). The debug menu's Limits tab chooses and edits the same bone.",
+        ),
+        spec(
+            "editor_anim_limit_edit",
+            "Edit one bone's joint limit in a skeleton file: the skeleton the open document links (document), or a skeleton path (skeleton). shape, roll, flex, side and twist change only the fields given; a bone with no limit starts from a box of -30 to 30 degrees; remove takes the limit away. Each range must hold 0 and lie within -180 to 180 (JointLimit check), else nothing is written. The file is written with its key, the viewer reads it again and its animators start over so the clamp uses the new ranges. The reply has the new limit, and the bone's turn, excess and past in the last drawn frame (null when it was not drawn).",
         ),
         spec(
             "editor_asset_thumbnail",

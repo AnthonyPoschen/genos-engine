@@ -387,6 +387,16 @@ impl Gpu {
                     64,
                     view.as_ptr() as *const c_void,
                 );
+                // A mirror view cuts no scope portal.
+                let portal = [0u32; crate::scope::PORTAL_WORDS];
+                (self.fns.cmd_push)(
+                    self.cmd,
+                    self.layout,
+                    16,
+                    64,
+                    crate::scope::PORTAL_BYTES,
+                    portal.as_ptr() as *const c_void,
+                );
             }
             self.set_viewport(self.extent_w, self.extent_h);
             self.set_scissor(0, 0, self.extent_w, self.extent_h);

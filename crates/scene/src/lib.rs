@@ -5,6 +5,7 @@
 
 mod animation;
 pub mod ik;
+pub mod limits;
 pub mod attach;
 pub mod animator;
 pub mod fade;
@@ -25,6 +26,7 @@ mod objects;
 mod particles;
 mod pose;
 mod reflections;
+mod scope;
 pub mod saved;
 mod scene_store;
 mod script;
@@ -52,6 +54,7 @@ pub use fog::{
     FogVolume,
 };
 pub use fps_counter::{parse_enabled, parse_rate, FpsCli, FpsCounterSettings};
+pub use scope::{ScopeQuality, ScopeSettings};
 pub use genos_ecs::SceneHandle;
 pub use genos_math::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 pub use hdr::{
@@ -94,7 +97,7 @@ pub use reflections::{
 pub use edit::{is_sun, sun_angles, sun_direction, EditError};
 pub use mesh_snapshot::{
     discover_sibling_maps, MeshSnapshot, SiblingMaps, SnapshotBone, SnapshotCheck,
-    SnapshotCheckpoint, SnapshotClip, SnapshotCorrective, ANIMATOR_CLIP, SnapshotMaps, SnapshotPose, SnapshotSlot, SnapshotTexture,
+    SnapshotCheckpoint, SnapshotClip, SnapshotCorrective, SnapshotLimitLine, ANIMATOR_CLIP, SnapshotMaps, SnapshotPose, SnapshotSlot, SnapshotTexture,
 };
 pub use sun::{solar_angles, SunClock};
 pub use live_script::eval;

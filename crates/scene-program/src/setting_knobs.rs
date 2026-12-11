@@ -1,0 +1,41 @@
+//! Engine settings as debug-menu rows: the weapon optic (`docs/systems/scopes.md`)
+//! and the reflection sliders' keys.
+
+use genos_debug::Knob;
+
+use crate::{ID_REFL_MIRROR, ID_REFL_RAYS, ID_REFL_ROUGH, ID_REFL_SHORE, ID_REFL_VIEWS};
+
+/// The weapon optic settings as debug-menu rows (`docs/systems/scopes.md`):
+/// each calls `ScopeSettings::set_key` through `set_knob`.
+pub(crate) fn knobs(s: &genos_scene::ScopeSettings) -> Vec<Knob> {
+    vec![
+        Knob::switch("scope_enabled", "Scope lens", s.enabled),
+        Knob::choice("scope_quality", "Scope quality", usize::from(s.quality == genos_scene::ScopeQuality::High), &["low", "high"]),
+        Knob::number("scope_distortion", "Scope distortion", f64::from(s.distortion), (0.0, 2.0), 0.1, "x"),
+        Knob::number("scope_fringe", "Scope colour fringe", f64::from(s.fringe), (0.0, 2.0), 0.1, "x"),
+        Knob::switch("scope_exit_pupil", "Scope shadow", s.exit_pupil),
+        Knob::number("scope_reticle_brightness", "Reticle brightness", f64::from(s.reticle_brightness), (0.0, 1.0), 0.05, ""),
+        Knob::number("scope_periphery", "Scope periphery", f64::from(s.periphery), (0.0, 1.0), 0.05, ""),
+    ]
+}
+
+/// A knob's number as the text `ScopeSettings::set_key` reads.
+pub(crate) fn value_text(key: &str, value: f64) -> String {
+    match key {
+        "enabled" | "exit_pupil" => (if value >= 0.5 { "on" } else { "off" }).to_owned(),
+        "quality" => (if value >= 0.5 { "high" } else { "low" }).to_owned(),
+        _ => format!("{value}"),
+    }
+}
+
+/// The reflection setting a debug-menu slider edits.
+pub(crate) fn reflection_slider_key(id: u32) -> Option<&'static str> {
+    match id {
+        ID_REFL_ROUGH => Some("rough_cutoff"),
+        ID_REFL_MIRROR => Some("mirror_cutoff"),
+        ID_REFL_VIEWS => Some("mirror_views"),
+        ID_REFL_RAYS => Some("rays"),
+        ID_REFL_SHORE => Some("shore_cap"),
+        _ => None,
+    }
+}

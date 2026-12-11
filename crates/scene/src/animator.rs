@@ -178,6 +178,9 @@ pub struct FeetDef {
     pub align: bool,
 }
 
+/// A joint is reported past its limit beyond this (degrees).
+pub const LIMIT_REPORT_DEG: f32 = 0.05;
+
 /// How far the directional phase may run faster or slower than its samples' own rate to match the speed.
 const PHASE_WARP: f32 = 1.3;
 
@@ -187,6 +190,10 @@ const PHASE_WARP: f32 = 1.3;
 #[derive(Clone, Debug, PartialEq)]
 pub struct LookDef {
     pub bones: Vec<(String, f32, f32)>,
+    /// A share rule of the skeleton (`chain`): the look's turn spreads over
+    /// its bones by the rule's parts, each bone kept inside its limit. When
+    /// the skeleton has the rule, it is used in place of `bones`.
+    pub chain: Option<String>,
     pub yaw: usize,
     pub pitch: usize,
     pub weight: Weight,
@@ -260,14 +267,19 @@ fn look_from(value: &Value, params: &[String]) -> Result<LookDef, String> {
         params.iter().position(|p| p == name).ok_or_else(|| format!("unknown parameter {name}"))
     };
     let mut bones = Vec::new();
-    for b in value.get("bones").and_then(Value::as_array).ok_or("bones is a list of {bone, share, limit}")? {
+    let chain = value.get("chain").map(|c| c.as_str().map(str::to_owned).ok_or("chain names a share rule of the skeleton")).transpose()?;
+    let listed = match value.get("bones") {
+        None if chain.is_some() => &[][..],
+        other => other.and_then(Value::as_array).ok_or("bones is a list of {bone, share, limit}")?,
+    };
+    for b in listed {
         let bone = b.get("bone").and_then(Value::as_str).ok_or("each look bone names its bone")?.to_owned();
         let share = finite(b.get("share"), 1.0, "share")?.clamp(0.0, 1.0);
         let limit = finite(b.get("limit"), 45.0, "limit")?.max(0.0);
         bones.push((bone, share, limit));
     }
     let yield_to = value.get("yield_to").and_then(Value::as_array).map_or(&[][..], |l| l).iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| "yield_to is a list of layer names".to_owned())).collect::<Result<Vec<_>, _>>()?;
-    Ok(LookDef { bones, yaw: param("yaw")?, pitch: param("pitch")?, weight: weight_from(value.get("weight"), params, "look")?, yield_to })
+    Ok(LookDef { bones, chain, yaw: param("yaw")?, pitch: param("pitch")?, weight: weight_from(value.get("weight"), params, "look")?, yield_to })
 }
 
 /// The look's `yield_to` names layers and each layer's `anchor_yield` names stances.
@@ -488,6 +500,13 @@ pub struct Animator {
     curves: Vec<Curve>,
     /// The look bones' slots.
     look: Vec<usize>,
+    /// The skeleton's joint limits and share rules, whether the pose is
+    /// pulled inside them, and on the last tick each joint's largest excess
+    /// as asked (by the layers, the look and the IK) and as kept.
+    limits: crate::limits::Limits,
+    clamp: bool,
+    asked: Vec<f32>,
+    kept: Vec<f32>,
 }
 
 impl std::fmt::Debug for Animator {
@@ -572,6 +591,10 @@ impl Animator {
             frame_dt: 0.0,
             curves: Vec::new(),
             look,
+            limits: crate::limits::Limits::default(),
+            clamp: settings.limits,
+            asked: vec![0.0; joints.len()],
+            kept: vec![0.0; joints.len()],
             def,
         })
     }
@@ -692,10 +715,49 @@ impl Animator {
                 hold_anchor(skeleton, &mut self.pose, &run.pose, slot, run.weight * (1.0 - self.turn_weight) * given, &mut self.world);
             }
         }
+        self.asked.iter_mut().for_each(|a| *a = 0.0);
+        self.hold_limits(None);
         self.look_at();
         self.place_feet(source);
         self.reach(step);
+        if let Some(skeleton) = &self.skeleton {
+            self.kept = self.limits.excess(skeleton, &self.pose);
+        }
         &self.pose
+    }
+
+    /// Record how far joints are past their limits (all, or only `slots`) and pull them in when the clamp is on.
+    fn hold_limits(&mut self, slots: Option<&[usize]>) {
+        let Some(skeleton) = &self.skeleton else { return };
+        if self.limits.is_empty() {
+            return;
+        }
+        let all: Vec<usize> = (0..self.pose.len()).collect();
+        for &slot in slots.unwrap_or(&all) {
+            hold(&self.limits, self.clamp, skeleton, &mut self.pose, &mut self.asked, slot);
+        }
+    }
+
+    /// The skeleton's joint limits and share rules (`limits::Limits::bind`).
+    pub fn set_limits(&mut self, limits: crate::limits::Limits) {
+        self.limits = limits;
+    }
+
+    /// Pull the pose inside the limits (on), or only report (off): `AnimationSettings::limits`.
+    pub fn set_clamp(&mut self, on: bool) {
+        self.clamp = on;
+    }
+
+    /// The joints past their limits on the last tick: as the layers, the look
+    /// and the IK asked, and as kept (0 with the clamp on). `joints` names the slots.
+    #[must_use]
+    pub fn past_limits(&self, joints: &[String]) -> Vec<crate::limits::PastLimit> {
+        joints
+            .iter()
+            .zip(self.asked.iter().zip(&self.kept))
+            .filter(|(_, (a, k))| **a > LIMIT_REPORT_DEG || **k > LIMIT_REPORT_DEG)
+            .map(|(bone, (a, k))| crate::limits::PastLimit { bone: bone.clone(), asked: *a, kept: *k })
+            .collect()
     }
 
     /// The IK chains after the layers, each at its eased weight times what the layers it yields to leave.
@@ -734,6 +796,18 @@ impl Animator {
                 if let Some((bone, turn, share)) = self.socket_turns.get(&ik.target).copied() {
                     if let Some((q, _)) = self.world.get(bone).copied() {
                         crate::ik::turn_end(skeleton, &mut self.pose, chain[2], crate::ik::mul(q, turn).normalize(), weight * share.clamp(0.0, 1.0), &mut self.world);
+                    }
+                }
+                // The chain inside its limits; the miss is then what is left after the clamp.
+                if !self.limits.is_empty() {
+                    for &slot in chain {
+                        hold(&self.limits, self.clamp, skeleton, &mut self.pose, &mut self.asked, slot);
+                    }
+                    if self.clamp {
+                        crate::ik::world(skeleton, &self.pose, &mut self.world);
+                        if let Some((_, end)) = self.world.get(chain[2]).copied() {
+                            self.ik_miss[index] = (end - target).length();
+                        }
                     }
                 }
             }
@@ -983,10 +1057,29 @@ impl Animator {
         };
         let given: f32 = def.yield_to.iter().filter_map(|n| self.def.layers.iter().position(|l| &l.name == n)).map(|i| 1.0 - self.layers.get(i).map_or(0.0, |r| r.weight)).product();
         let weight = weight * given;
-        let (Some(&last), true) = (self.look.last(), weight > 0.0) else { return };
+        if weight <= 0.0 {
+            return;
+        }
         let (yaw, pitch) = (self.params.get(def.yaw).copied().unwrap_or(0.0), self.params.get(def.pitch).copied().unwrap_or(0.0));
         let turn = crate::ik::mul(genos_math::Quat::from_axis_angle(genos_math::Vec3::new(0.0, 1.0, 0.0), yaw.to_radians()), genos_math::Quat::from_axis_angle(genos_math::Vec3::new(-1.0, 0.0, 0.0), pitch.to_radians()));
         let want = turn.rotate(genos_math::Vec3::new(0.0, 0.0, 1.0));
+        if let Some((rule, slots)) = def.chain.as_deref().and_then(|c| self.limits.share(c)).cloned() {
+            let Some(&end) = slots.last() else { return };
+            for (index, &slot) in slots.iter().enumerate() {
+                crate::ik::world(skeleton, &self.pose, &mut self.world);
+                let Some((head, _)) = self.world.get(end).copied() else { return };
+                let full = crate::ik::between(head.rotate(genos_math::Vec3::new(0.0, 0.0, 1.0)), want);
+                let parent = skeleton.joints().get(slot).and_then(|j| j.parent).and_then(|p| self.world.get(p.as_usize())).map_or(genos_math::Quat::IDENTITY, |w| w.0);
+                let axes = self.limits.joints.get(slot).copied().flatten().map_or_else(|| genos_math::joint_limit::JointAxes::of(genos_math::Vec3::new(0.0, 1.0, 0.0)), |(_, a)| a);
+                let part = genos_math::Quat::IDENTITY.slerp(crate::limits::share_part(&rule, index, axes, parent, full), weight);
+                if let Some(joint) = self.pose.get_mut(slot) {
+                    joint.rotation = crate::ik::mul(part, joint.rotation).normalize();
+                }
+                hold(&self.limits, self.clamp, skeleton, &mut self.pose, &mut self.asked, slot);
+            }
+            return;
+        }
+        let Some(&last) = self.look.last() else { return };
         for (slot, (_, share, limit)) in self.look.iter().zip(&def.bones) {
             crate::ik::world(skeleton, &self.pose, &mut self.world);
             let Some((head, _)) = self.world.get(last).copied() else { return };
@@ -997,6 +1090,7 @@ impl Animator {
             let step = (angle * share).min(limit.to_radians());
             let part = if angle > 1e-6 { genos_math::Quat::IDENTITY.slerp(full, (step / angle) * weight) } else { genos_math::Quat::IDENTITY };
             turn_in_world(skeleton, &mut self.pose, &self.world, *slot, part);
+            hold(&self.limits, self.clamp, skeleton, &mut self.pose, &mut self.asked, *slot);
         }
     }
 
@@ -1359,6 +1453,14 @@ fn hold_anchor(skeleton: &crate::pose::Skeleton, pose: &mut [JointTransform], la
     let target = now.slerp(want, weight.min(1.0));
     if let Some(joint) = pose.get_mut(slot) {
         joint.rotation = crate::ik::mul(crate::ik::conj(parent), target).normalize();
+    }
+}
+
+/// Record how far joint `slot` is past its limit in `asked` and, with `clamp`, pull it in.
+fn hold(limits: &crate::limits::Limits, clamp: bool, skeleton: &crate::pose::Skeleton, pose: &mut [JointTransform], asked: &mut [f32], slot: usize) {
+    let past = if clamp { limits.clamp_joint(skeleton, pose, slot) } else { limits.joint_excess(skeleton, pose, slot) };
+    if let Some(a) = asked.get_mut(slot) {
+        *a = a.max(past);
     }
 }
 

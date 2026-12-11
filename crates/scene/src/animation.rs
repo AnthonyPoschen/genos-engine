@@ -44,6 +44,10 @@ pub struct AnimationSettings {
     pub far_distance_m: f32,
     pub dqs: bool,
     pub ik: bool,
+    /// Pull each joint inside its skeleton range of motion after the layers,
+    /// the look and the IK (on by default). Off, the animator still reports
+    /// the joints past their limits and keeps the pose the clips asked for.
+    pub limits: bool,
 }
 
 impl AnimationSettings {
@@ -57,6 +61,7 @@ impl AnimationSettings {
                 far_distance_m: 25.0,
                 dqs: false,
                 ik: false,
+                limits: true,
             },
             AnimQuality::Medium => Self {
                 max_skinned: 96,
@@ -64,6 +69,7 @@ impl AnimationSettings {
                 far_distance_m: 25.0,
                 dqs: false,
                 ik: true,
+                limits: true,
             },
             AnimQuality::High => Self {
                 max_skinned: 256,
@@ -71,6 +77,7 @@ impl AnimationSettings {
                 far_distance_m: 25.0,
                 dqs: false,
                 ik: true,
+                limits: true,
             },
         }
     }
@@ -91,12 +98,13 @@ impl AnimationSettings {
     #[must_use]
     pub fn to_text(&self) -> String {
         format!(
-            "max_skinned={}\nupdate_rate_far_hz={}\nfar_distance_m={}\ndqs={}\nik={}",
+            "max_skinned={}\nupdate_rate_far_hz={}\nfar_distance_m={}\ndqs={}\nik={}\nlimits={}",
             self.max_skinned,
             self.update_rate_far_hz,
             self.far_distance_m,
             on_off(self.dqs),
             on_off(self.ik),
+            on_off(self.limits),
         )
     }
 
@@ -134,6 +142,7 @@ impl AnimationSettings {
             }
             "dqs" | "animation.dqs" => self.dqs = parse_switch(value, "dqs")?,
             "ik" | "animation.ik" => self.ik = parse_switch(value, "ik")?,
+            "limits" | "animation.limits" => self.limits = parse_switch(value, "limits")?,
             other => return Err(format!("unknown animation setting {other}")),
         }
         Ok(())

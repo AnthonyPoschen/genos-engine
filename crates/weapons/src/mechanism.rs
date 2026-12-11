@@ -196,8 +196,10 @@ pub struct Sight {
     pub name: String,
     pub slot: String,
     pub socket: String,
-    /// The eye's distance behind the socket on the line (metres).
-    pub eye_relief: f64,
+    /// The eye's distance behind the socket on the line (metres), for a worn
+    /// option that has no optic data. The fitted optic's own `eye_relief`
+    /// is the one source when it has data ([`Mechanism::eye_relief`]).
+    pub eye_relief: Option<f64>,
     /// The weapon's turn about its +z (the bore) that brings this sight
     /// upright, in degrees: -45 turns the top to the firer's left and brings
     /// a sight on the right 45 degree offset mount up to the eye.
@@ -232,6 +234,9 @@ pub struct Mechanism {
     pub face: Option<Face>,
     /// The sights, primary first.
     pub sights: Vec<Sight>,
+    /// The optics the sights look through, each with the mesh documents
+    /// that carry it (`crate::optic`).
+    pub optics: Vec<crate::optic::Optic>,
     /// A point inside a solid part where a viewer parks unused casings and
     /// the flash marker (a skinned vertex cannot be hidden).
     pub park: [f64; 3],
@@ -261,7 +266,7 @@ fn sights(doc: &Value) -> Result<Vec<Sight>, String> {
                 name: text(s, "name")?,
                 slot: text(s, "slot")?,
                 socket: text(s, "socket")?,
-                eye_relief: num(s, "eye_relief")?,
+                eye_relief: s.get("eye_relief").and_then(Value::as_f64),
                 roll_deg: num_or(s, "roll_deg", 0.0)?,
             })
         })
@@ -466,7 +471,7 @@ impl Mechanism {
             sockets,
             actions: names(doc, "actions"),
             face,
-            sights: sights(doc).map_err(|e| format!("sights: {e}"))?,
+            sights: sights(doc).map_err(|e| format!("sights: {e}"))?, optics: crate::optic::optics(doc).map_err(|e| format!("optics: {e}"))?,
             park: if doc.get("park").is_some() { vec3(doc, "park")? } else { [0.0; 3] },
             hands: crate::hands::Hands::from_json(doc.get("hands")).map_err(|e| format!("hands: {e}"))?,
         })
@@ -476,6 +481,20 @@ impl Mechanism {
     #[must_use]
     pub fn rig(&self, role: Role) -> Option<&RoleRig> {
         self.roles.iter().find(|r| r.role == role)
+    }
+
+    /// The optic carried by the mesh document at `path` (an optic, or a
+    /// mount or riser that holds one).
+    #[must_use]
+    pub fn optic_for(&self, path: &str) -> Option<&crate::optic::Optic> {
+        self.optics.iter().find(|o| o.docs.iter().any(|d| d == path))
+    }
+
+    /// The eye relief of `sight` with the option at `worn` (a mesh document
+    /// path) fitted: that optic's, else the sight's own.
+    #[must_use]
+    pub fn eye_relief(&self, sight: &Sight, worn: &str) -> Option<f64> {
+        self.optic_for(worn).map(|o| o.eye_relief).or(sight.eye_relief)
     }
 
     /// The socket name that serves `purpose`.

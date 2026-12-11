@@ -54,7 +54,7 @@ fn debug_rows_match_the_editor_menu_file() {
     let editor = Editor::new();
     let flat: Vec<String> = pages.iter().flat_map(|(_, rows)| rows.clone()).collect();
     assert_eq!(editor.debug_settings(), flat);
-    assert_eq!(flat.len(), 16, "the Game and scene panel keeps 16 controls");
+    assert_eq!(flat.len(), 33, "the Game and scene panel keeps 16 controls, the 7 Scope rows, and 10 on the Limits tab");
     assert_eq!(
         editor.page_titles(),
         pages
@@ -62,7 +62,7 @@ fn debug_rows_match_the_editor_menu_file() {
             .map(|(title, _)| title.clone())
             .collect::<Vec<_>>()
     );
-    assert_eq!(editor.page_titles(), ["Scene", "Features", "Perf"]);
+    assert_eq!(editor.page_titles(), ["Scene", "Features", "Perf", "Limits"]);
     let scene = pages.iter().find(|page| page.0 == "Scene").expect("Scene");
     assert_eq!(
         scene.1,

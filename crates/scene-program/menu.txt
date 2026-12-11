@@ -103,6 +103,13 @@ Output | - | - | open | hdr_bloom
 Output | - | - | open | hdr_bloom_levels
 Output | - | - | open | hdr_output
 Output | - | - | open | hdr_save
+Output | scope | Scope | closed | scope_enabled
+Output | scope | Scope | closed | scope_quality
+Output | scope | Scope | closed | scope_distortion
+Output | scope | Scope | closed | scope_fringe
+Output | scope | Scope | closed | scope_exit_pupil
+Output | scope | Scope | closed | scope_reticle_brightness
+Output | scope | Scope | closed | scope_periphery
 Fog | - | - | open | lighting_preset
 Fog | - | - | open | enabled
 Fog | - | - | open | density

@@ -88,7 +88,7 @@ const LAYERED: &str = r#"{
   "pattern": "fabric_weave",
   "detail": {"pattern": "ripstop", "scale": 0.005, "strength": 0.3, "relief": 0.4},
   "camo": {"layers": [{"color": [0.2, 0.22, 0.12], "scale": 0.08, "coverage": 0.4, "warp": 0.9, "stretch": [1, 1.5, 1]},
-                      {"color": [0.05, 0.04, 0.03], "scale": 0.01, "coverage": 0.05}]},
+                      {"color": [0.05, 0.04, 0.03], "scale": 0.01, "coverage": 0.05, "edge": 0.3, "shape": "band"}]},
   "params": [{"name": "relief", "default": 0.3}]
 }"#;
 
@@ -105,6 +105,8 @@ fn a_layered_camo_and_a_second_detail_read_and_round_trip() {
     assert_eq!(layers[0].stretch, [1.0, 1.5, 1.0]);
     assert!((layers[1].warp - 0.6).abs() < 1e-12, "warp defaults to 0.6");
     assert_eq!(layers[1].stretch, [1.0; 3]);
+    assert_eq!((layers[0].edge, layers[0].shape), (genos_assets::recipe::CAMO_HARD_EDGE, genos_assets::recipe::CamoShape::Blob), "a printed blob by default");
+    assert_eq!((layers[1].edge, layers[1].shape), (0.3, genos_assets::recipe::CamoShape::Band));
     assert_eq!(recipe.detail, Some(Detail { pattern: Pattern::Ripstop, scale: 0.005, strength: 0.3, relief: 0.4 }));
     assert!((recipe.values(&[]).expect("values").relief - 0.3).abs() < 1e-12);
     assert_eq!(Recipe::from_json(&recipe.to_json()).expect("round trip"), recipe);
@@ -112,6 +114,8 @@ fn a_layered_camo_and_a_second_detail_read_and_round_trip() {
         (LAYERED.replace("\"coverage\": 0.4", "\"coverage\": 1.4"), "camo.layers[0].coverage: 1.4 is outside 0 to 1"),
         (LAYERED.replace("\"warp\": 0.9", "\"warp\": 3"), "camo.layers[0].warp: a number, 0 to 2"),
         (LAYERED.replace("[1, 1.5, 1]", "[1, 1.5]"), "camo.layers[0].stretch:"),
+        (LAYERED.replace("\"edge\": 0.3", "\"edge\": 2"), "camo.layers[1].edge: a number, 0 to 1"),
+        (LAYERED.replace("\"band\"", "\"twig\""), "camo.layers[1].shape: blob or band"),
         (LAYERED.replace("\"camo\": {\"layers\"", "\"camo\": {\"scale\": 1, \"layers\""), "camo.scale: a layered camo has only layers"),
         (LAYERED.replace("\"pattern\": \"ripstop\"", "\"pattern\": \"tweed\""), "detail.pattern: \"tweed\" is not a pattern"),
         (LAYERED.replace("\"strength\": 0.3", "\"strength\": 3"), "detail.strength: a number, 0 to 2"),

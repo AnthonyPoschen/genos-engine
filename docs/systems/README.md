@@ -24,6 +24,7 @@ Each record uses these headings:
 - [Math](math.md) owns positions, directions, matrices, quaternions, the headless exposure curves, and the proposed bloom chain.
 - [Physics](physics.md) owns the collision step, including mass, friction, springs, capsule, box, and mesh shapes, and the fracture hot-swap. The next pipeline is [physics/plan.md](physics/plan.md).
 - [Fracture](fracture.md) owns the offline Voronoi cook and the `.gfract` asset. The step does not cook.
+- [Scopes](scopes.md) owns the optic data, the aim-down-sights eye and the lens pass: a magnified optic zooms the one camera, the weapon keeps its size, the lens is a hole in the weapon and a pass on the frame, a reflex dot is drawn at its parallax-free distance. No picture-in-picture. Debug binary: `debug/scopes`.
 - [Weapons](weapons.md) owns the weapon rigs (a bone per standard role), the `.weapon` mechanism data, the replicable weapon state model, the firing cycle and the cosmetic casings. Debug binary: `debug/weapons`.
 - [Networking](networking.md) owns the tick, `NetId`, `InputFrame`, `NetPos`, the snapshot delta codec, the datagram, the seeded link, owned-body prediction, and interpolation (steps N1 to N7 of the [core-networking plan](core-networking/plan.md)). Debug binary: `debug/networking`.
 - [Scene](scene.md) owns the camera, the scripted layout, the coordinate frame, and the agent endpoint.

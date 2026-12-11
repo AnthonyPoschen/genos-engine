@@ -1,4 +1,6 @@
-//! The editor's Game and scene panel keeps 16 controls. The lighting program
+//! The editor's Game and scene panel keeps 16 controls, a Scope fold of the
+//! seven weapon-optic rows, and a Limits tab of ten joint-limit controls for
+//! the mesh viewer. The lighting program
 //! keeps all of menu.txt. Nothing the editor drops may become unreachable:
 //! each one still has an MCP command.
 
@@ -82,12 +84,13 @@ fn takes_key(scene: &mut Scene, command: &str, key: &str) -> bool {
 }
 
 #[test]
-fn the_editor_panel_keeps_sixteen_controls_on_three_tabs() {
+fn the_editor_panel_keeps_sixteen_controls_on_three_tabs_and_the_limits_tab() {
     let layout = editor_layout().expect("editor layout");
-    assert_eq!(layout.len(), 16, "{layout:?}");
+    // 16 kept controls, the 7 weapon-optic rows in a Scope fold, 10 limits.
+    assert_eq!(layout.len(), 33, "{layout:?}");
     let mut tabs: Vec<&str> = layout.iter().filter_map(|line| line.tab.as_deref()).collect();
     tabs.dedup();
-    assert_eq!(tabs, ["Scene", "Features", "Perf"]);
+    assert_eq!(tabs, ["Scene", "Features", "Perf", "Limits"]);
 }
 
 #[test]
@@ -102,7 +105,7 @@ fn every_control_the_editor_dropped_still_has_an_mcp_path() {
     let dropped: Vec<&(String, String)> =
         all.iter().filter(|(tab, setting)| !KEPT.contains(&(tab.as_str(), setting.as_str()))).collect();
     assert_eq!(all.len() - dropped.len(), KEPT.len(), "a kept row is not in menu.txt");
-    assert_eq!(dropped.len(), 69, "the dropped set changed: {dropped:?}");
+    assert_eq!(dropped.len(), 76, "the dropped set changed: {dropped:?}");
 
     let mut unreachable = Vec::new();
     for (tab, setting) in dropped {

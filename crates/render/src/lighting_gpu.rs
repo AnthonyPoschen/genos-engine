@@ -1127,7 +1127,7 @@ impl Gpu {
             let push = Range {
                 stage: 0x20,
                 offset: 0,
-                size: LIGHTING_PC_BYTES,
+                size: crate::scope::DISPLAY_PUSH_BYTES,
             };
             let layout = LayoutInfo {
                 s_type: 30,
@@ -5329,14 +5329,7 @@ impl Gpu {
             }
             unsafe {
                 (self.fns.cmd_bind_pipe)(self.cmd, 1, self.lighting.agx_pipe);
-                (self.fns.cmd_push)(
-                    self.cmd,
-                    self.lighting.layout,
-                    0x20,
-                    0,
-                    LIGHTING_PC_BYTES,
-                    pc.as_ptr() as *const c_void,
-                );
+                self.push_display_words(pc);
                 (self.fns.cmd_dispatch)(
                     self.cmd,
                     w.div_ceil(8).max(1),

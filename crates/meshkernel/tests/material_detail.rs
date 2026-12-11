@@ -97,6 +97,13 @@ fn a_camo_layer_covers_about_its_share_and_a_later_layer_paints_over_it() {
     let (_, over) = bake(&recipe(0.0, two));
     let red = over.albedo_rgb.chunks(3).zip(&over.ids).filter(|(_, id)| **id != u16::MAX && **id != 0).filter(|(c, _)| c[0] > 128 && c[1] < 64).count();
     assert!(red * 10 > covered.len() * 9, "the second layer, over all of it, hides the first: {red} of {}", covered.len());
+    // A band layer (hooked strokes) also covers about its share.
+    let band = r#","camo":{"layers":[{"color":[1,1,1],"scale":0.01,"coverage":0.15,"shape":"band"}]}"#;
+    let (_, strokes) = bake(&recipe(0.0, band));
+    let all: Vec<&[u8]> = strokes.albedo_rgb.chunks(3).zip(&strokes.ids).filter(|(_, id)| **id != u16::MAX && **id != 0).map(|(c, _)| c).collect();
+    let lit = all.iter().filter(|c| c[0] > 128).count();
+    let share = f64::from(u32::try_from(lit).unwrap_or(0)) / f64::from(u32::try_from(all.len().max(1)).unwrap_or(1));
+    assert!((0.07..=0.25).contains(&share), "band coverage 0.15 covers {share}");
 }
 
 #[test]

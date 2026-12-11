@@ -9,6 +9,7 @@
 //! [`pick`] for one with a seed.
 
 use genos_json::{array, float, object, string, Value};
+pub use genos_math::joint_limit::{JointLimit, LimitShape, ShareRule};
 
 use crate::key::Key;
 use crate::reference::{AssetRef, Edge};
@@ -240,15 +241,105 @@ pub struct Bone {
     pub parent: Option<String>,
     pub position: [f64; 3],
     pub tail: Option<[f64; 3]>,
+    /// The joint's range of motion in the bone's rest frame, when it has one
+    /// (`genos_math::joint_limit`: flex, side and twist, degrees, a box or a cone).
+    pub limit: Option<JointLimit>,
 }
 
-/// A skeleton shared by meshes: the bones, the bind pose, and the bone
-/// groups that layer masks name (group to bone to weight, 0 to 1).
+/// A skeleton shared by meshes: the bones, the bind pose, the bone
+/// groups that layer masks name (group to bone to weight, 0 to 1), and the
+/// share rules (how a turn asked of a chain spreads over its bones).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Skeleton {
     pub key: Option<Key>,
     pub bones: Vec<Bone>,
     pub groups: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f32>>,
+    pub shares: Vec<ShareRule>,
+}
+
+fn quat_mul(a: genos_math::Quat, b: genos_math::Quat) -> genos_math::Quat {
+    genos_math::Quat::new(
+        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    )
+}
+
+fn range(value: Option<&Value>, what: &str) -> Result<[f32; 2], String> {
+    match value.and_then(Value::as_array) {
+        None => Ok([-180.0, 180.0]),
+        Some([lo, hi]) => {
+            let n = |v: &Value| v.as_f64().map(genos_math::f32_from_f64).ok_or_else(|| format!("{what} is two numbers, degrees"));
+            Ok([n(lo)?, n(hi)?])
+        }
+        Some(_) => Err(format!("{what} is two numbers, degrees")),
+    }
+}
+
+fn limit_from(bone: &str, value: &Value) -> Result<JointLimit, String> {
+    let shape = LimitShape::parse(value.get("shape").and_then(Value::as_str).unwrap_or("box")).map_err(|e| format!("bone {bone}: {e}"))?;
+    let limit = JointLimit {
+        shape,
+        roll: match value.get("roll") {
+            None | Some(Value::Null) => 0.0,
+            Some(r) => r.as_f64().map(genos_math::f32_from_f64).ok_or_else(|| format!("bone {bone}: roll is degrees"))?,
+        },
+        flex: range(value.get("flex"), "flex").map_err(|e| format!("bone {bone}: {e}"))?,
+        side: range(value.get("side"), "side").map_err(|e| format!("bone {bone}: {e}"))?,
+        twist: range(value.get("twist"), "twist").map_err(|e| format!("bone {bone}: {e}"))?,
+    };
+    limit.check().map_err(|e| format!("bone {bone}: limit {e}"))?;
+    Ok(limit)
+}
+
+fn range_json(r: [f32; 2]) -> Value {
+    array(r.iter().map(|v| float(f64::from(*v))).collect())
+}
+
+fn limit_json(limit: &JointLimit) -> Value {
+    object([("shape", string(limit.shape.name())), ("roll", float(f64::from(limit.roll))), ("flex", range_json(limit.flex)), ("side", range_json(limit.side)), ("twist", range_json(limit.twist))])
+}
+
+fn parts(value: Option<&Value>, rule: &str, axis: &str) -> Result<Vec<f32>, String> {
+    value
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("share {rule}: {axis} is a list of parts"))?
+        .iter()
+        .map(|v| v.as_f64().map(genos_math::f32_from_f64).ok_or_else(|| format!("share {rule}: {axis} is a list of numbers")))
+        .collect()
+}
+
+fn share_from(value: &Value, bones: &[Bone]) -> Result<ShareRule, String> {
+    let name = value.get("name").and_then(Value::as_str).ok_or("a share rule needs a name")?.to_owned();
+    let names: Vec<String> = value
+        .get("bones")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("share {name}: bones is a list of bone names, root first"))?
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| format!("share {name}: bones is a list of names")))
+        .collect::<Result<_, _>>()?;
+    let rule = ShareRule { flex: parts(value.get("flex"), &name, "flex")?, side: parts(value.get("side"), &name, "side")?, twist: parts(value.get("twist"), &name, "twist")?, bones: names, name };
+    rule.check()?;
+    // Root first, each bone the child of the one before.
+    for (i, bone) in rule.bones.iter().enumerate() {
+        let found = bones.iter().find(|b| &b.name == bone).ok_or_else(|| format!("share {}: bone {bone} is not on the skeleton", rule.name))?;
+        if i > 0 && found.parent.as_deref() != Some(rule.bones[i - 1].as_str()) {
+            return Err(format!("share {}: {bone} is not the child of {}", rule.name, rule.bones[i - 1]));
+        }
+    }
+    Ok(rule)
+}
+
+fn share_json(rule: &ShareRule) -> Value {
+    let list = |p: &[f32]| array(p.iter().map(|v| float(f64::from(*v))).collect());
+    object([
+        ("name", string(rule.name.clone())),
+        ("bones", array(rule.bones.iter().cloned().map(string).collect())),
+        ("flex", list(&rule.flex)),
+        ("side", list(&rule.side)),
+        ("twist", list(&rule.twist)),
+    ])
 }
 
 fn point(value: &Value) -> Result<[f64; 3], String> {
@@ -278,6 +369,7 @@ impl Skeleton {
                     parent: b.get("parent").and_then(Value::as_str).map(str::to_owned),
                     position: point(b.get("position").ok_or("a bone needs a position")?)?,
                     tail: b.get("tail").filter(|t| !t.is_null()).map(point).transpose()?,
+                    limit: b.get("limit").filter(|l| !l.is_null()).map(|l| limit_from(b.get("name").and_then(Value::as_str).unwrap_or("?"), l)).transpose()?,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -296,7 +388,12 @@ impl Skeleton {
                 groups.insert(group.clone(), bones_of);
             }
         }
-        Ok(Skeleton { key, bones, groups })
+        let shares = match value.get("shares") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(list)) => list.iter().map(|r| share_from(r, &bones)).collect::<Result<Vec<_>, String>>()?,
+            Some(_) => return Err("shares is a list of share rules".into()),
+        };
+        Ok(Skeleton { key, bones, groups, shares })
     }
 
     #[must_use]
@@ -305,16 +402,54 @@ impl Skeleton {
             .bones
             .iter()
             .map(|b| {
-                object([
+                let mut fields = vec![
                     ("name", string(b.name.clone())),
                     ("parent", b.parent.clone().map_or(Value::Null, string)),
                     ("position", point_json(b.position)),
                     ("tail", b.tail.map_or(Value::Null, point_json)),
-                ])
+                ];
+                if let Some(limit) = &b.limit {
+                    fields.push(("limit", limit_json(limit)));
+                }
+                Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
             })
             .collect();
         let groups = Value::Object(self.groups.iter().map(|(g, w)| (g.clone(), Value::Object(w.iter().map(|(b, x)| (b.clone(), float(f64::from(*x)))).collect()))).collect());
-        object([("format", string(SKELETON_FORMAT)), ("version", genos_json::int(VERSION)), ("key", key_pair(self.key.as_ref())), ("bones", array(bones)), ("groups", groups)])
+        object([("format", string(SKELETON_FORMAT)), ("version", genos_json::int(VERSION)), ("key", key_pair(self.key.as_ref())), ("bones", array(bones)), ("groups", groups), ("shares", array(self.shares.iter().map(share_json).collect()))])
+    }
+
+    /// The bone named `name`.
+    #[must_use]
+    pub fn bone(&self, name: &str) -> Option<&Bone> {
+        self.bones.iter().find(|b| b.name == name)
+    }
+
+    /// How far a clip key's turn of `bone` (Euler degrees X, Y, Z, applied
+    /// Z after Y after X, as the mesh kernel keys them) is past the bone's
+    /// limit, degrees; `None` when the bone has no limit.
+    #[must_use]
+    pub fn key_excess(&self, bone: &str, euler: [f64; 3]) -> Option<f32> {
+        let b = self.bone(bone)?;
+        let limit = b.limit?;
+        let axis = |d: f64, v: genos_math::Vec3| genos_math::Quat::from_axis_angle(v, genos_math::f32_from_f64(d.to_radians()));
+        let q = quat_mul(quat_mul(axis(euler[2], genos_math::Vec3::new(0.0, 0.0, 1.0)), axis(euler[1], genos_math::Vec3::new(0.0, 1.0, 0.0))), axis(euler[0], genos_math::Vec3::new(1.0, 0.0, 0.0)));
+        Some(limit.excess(genos_math::joint_limit::decompose(q, self.axes(bone)?)))
+    }
+
+    /// The swing-twist axes of `bone`: its rest direction from head to tail
+    /// (+Y when it has no tail), turned by its limit's roll.
+    #[must_use]
+    pub fn axes(&self, bone: &str) -> Option<genos_math::joint_limit::JointAxes> {
+        let b = self.bone(bone)?;
+        let d = b.tail.map_or([0.0, 1.0, 0.0], |t| [t[0] - b.position[0], t[1] - b.position[1], t[2] - b.position[2]]);
+        let roll = b.limit.map_or(0.0, |l| l.roll);
+        Some(genos_math::joint_limit::JointAxes::of(genos_math::Vec3::new(genos_math::f32_from_f64(d[0]), genos_math::f32_from_f64(d[1]), genos_math::f32_from_f64(d[2]))).rolled(roll))
+    }
+
+    /// The share rule named `name`.
+    #[must_use]
+    pub fn share(&self, name: &str) -> Option<&ShareRule> {
+        self.shares.iter().find(|r| r.name == name)
     }
 
     #[must_use]
@@ -331,6 +466,12 @@ pub struct ClipInfo {
     pub duration: f64,
     /// The bones the tracks key.
     pub bones: Vec<String>,
+    /// Each rotation key: the bone, the time, and the Euler degrees (X, Y, Z).
+    pub turns: Vec<(String, f64, [f64; 3])>,
+    /// Bones keyed in model space, not on their parent (`model_space`: an
+    /// anchored layer's anchor bone); their keys are not joint turns, so the
+    /// limit check skips them.
+    pub model_space: Vec<String>,
 }
 
 impl ClipInfo {
@@ -347,8 +488,18 @@ impl ClipInfo {
             .ok_or_else(|| format!("clip {name} needs tracks: a list"))?
             .iter()
             .map(|t| t.get("bone").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| format!("clip {name}: a track needs a bone")))
-            .collect::<Result<_, _>>()?;
-        Ok(ClipInfo { name, duration, bones })
+            .collect::<Result<Vec<String>, _>>()?;
+        let mut turns = Vec::new();
+        for (track, bone) in value.get("tracks").and_then(Value::as_array).into_iter().flatten().zip(&bones) {
+            for key in track.get("keys").and_then(Value::as_array).into_iter().flatten() {
+                if let Some(r) = key.get("rotation").filter(|r| !r.is_null()) {
+                    turns.push((bone.clone(), key.get("time").and_then(Value::as_f64).unwrap_or(0.0), point(r).map_err(|e| format!("clip {name}: bone {bone}: rotation: {e}"))?));
+                }
+            }
+        }
+        let model_space = value.get("model_space").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+        turns.retain(|(bone, _, _)| !model_space.contains(bone));
+        Ok(ClipInfo { name, duration, bones, turns, model_space })
     }
 }
 

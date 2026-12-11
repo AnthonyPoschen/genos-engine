@@ -1,20 +1,19 @@
 {
   "format": "genos-material-recipe",
   "version": 1,
-  "description": "500D Cordura nylon printed in the generated OCP-style camouflage, for plate carriers, pouches and packs: a coarse basket weave with a slight sheen, stiffer and a little darker than the uniform. MOLLE rows (25 mm webbing every 38 mm, bar tacks) on the upright faces (features). Tintable.",
-  "base_color": [0.3231, 0.2705, 0.1714],
+  "description": "500D Cordura nylon in the OCP (Scorpion W2) print (the same generated layers as ocp_fabric), for plate carriers, pouches and packs: a coarse basket weave with a slight sheen, stiffer than the uniform. MOLLE rows (25 mm webbing every 38 mm, bar tacks) on the upright faces (features). Tintable.",
+  "base_color": [0.2624, 0.231, 0.1151],
   "roughness": 0.78,
   "metallic": 0,
   "pattern": "basket_weave",
   "camo": {
     "layers": [
-      { "color": [0.2086, 0.2159, 0.1301], "scale": 0.1, "coverage": 0.5, "warp": 0.9, "stretch": [1.0, 1.5, 1.0] },
-      { "color": [0.3916, 0.3372, 0.2159], "scale": 0.06, "coverage": 0.18, "warp": 1.0, "stretch": [1.0, 1.3, 1.0] },
-      { "color": [0.147, 0.1441, 0.0762], "scale": 0.05, "coverage": 0.16, "warp": 1.1, "stretch": [1.0, 1.4, 1.0] },
-      { "color": [0.1746, 0.1095, 0.063], "scale": 0.04, "coverage": 0.12, "warp": 1.2, "stretch": [1.0, 1.3, 1.0] },
-      { "color": [0.5395, 0.4621, 0.3005], "scale": 0.02, "coverage": 0.05, "warp": 1.2, "stretch": [1.0, 1.2, 1.0] },
-      { "color": [0.0685, 0.0467, 0.0273], "scale": 0.008, "coverage": 0.07, "warp": 1.5, "stretch": [0.6, 1.8, 0.6] },
-      { "color": [0.0497, 0.0529, 0.0296], "scale": 0.007, "coverage": 0.03, "warp": 1.5, "stretch": [0.7, 1.4, 0.7] }
+      { "color": [0.4035, 0.3817, 0.1974], "scale": 0.035, "coverage": 0.52, "warp": 1.0, "stretch": [1.3, 1.0, 1.3], "edge": 0.15 },
+      { "color": [0.175, 0.1968, 0.0862], "scale": 0.035, "coverage": 0.27, "warp": 1.1, "stretch": [1.4, 1.0, 1.4] },
+      { "color": [0.2454, 0.1651, 0.079], "scale": 0.045, "coverage": 0.21, "warp": 1.1, "stretch": [1.15, 1.0, 1.15] },
+      { "color": [0.5409, 0.4896, 0.3333], "scale": 0.025, "coverage": 0.16, "warp": 1.3, "stretch": [2.1, 1.0, 2.1] },
+      { "color": [0.102, 0.0915, 0.0414], "scale": 0.027, "coverage": 0.09, "warp": 1.2, "stretch": [1.0, 1.0, 1.0] },
+      { "color": [0.0737, 0.0462, 0.0305], "scale": 0.04, "coverage": 0.11, "warp": 1.3, "stretch": [1.4, 1.0, 1.4], "shape": "band" }
     ]
   },
   "features": [
