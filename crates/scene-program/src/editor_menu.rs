@@ -61,6 +61,7 @@ fn route(tab: &str, setting: &str, knobs: &[String]) -> Path {
         _ if setting.starts_with("hdr_") => Path::Key("set_hdr_settings", setting["hdr_".len()..].into()),
         _ if tab == "Reflections" => Path::Key("set_reflection_settings", setting.into()),
         _ if tab == "Fog" => Path::Key("set_fog_settings", setting.into()),
+        _ if setting.starts_with("net_") => Path::Key("set_net_settings", setting["net_".len()..].into()),
         _ => Path::Key("set_lighting_settings", setting.into()),
     }
 }
@@ -73,6 +74,7 @@ fn takes_key(scene: &mut Scene, command: &str, key: &str) -> bool {
         "set_reflection_settings" => scene.reflections.set_key(key, ""),
         "set_fog_settings" => scene.fog.set_key(key, ""),
         "set_menu_settings" => scene.menu.set_key(key, ""),
+        "set_net_settings" => scene.net.set_key(key, ""),
         "set_lighting_settings" => scene.lighting.set_key(key, ""),
         _ => return false,
     };
@@ -100,7 +102,7 @@ fn every_control_the_editor_dropped_still_has_an_mcp_path() {
     let dropped: Vec<&(String, String)> =
         all.iter().filter(|(tab, setting)| !KEPT.contains(&(tab.as_str(), setting.as_str()))).collect();
     assert_eq!(all.len() - dropped.len(), KEPT.len(), "a kept row is not in menu.txt");
-    assert_eq!(dropped.len(), 62, "the dropped set changed: {dropped:?}");
+    assert_eq!(dropped.len(), 69, "the dropped set changed: {dropped:?}");
 
     let mut unreachable = Vec::new();
     for (tab, setting) in dropped {

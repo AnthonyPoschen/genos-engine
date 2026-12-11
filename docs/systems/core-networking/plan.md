@@ -2,6 +2,8 @@
 
 Status: **proposed** (11 Dec 2026). Anthony answered the plan questions on 11 Dec 2026: lossless positions on the wire, 30 Hz snapshots, 128 players per server, dedicated and peer-to-peer, and the open PR #14 decisions can wait. This is a plan. It is not a system record. Anthony Poschen reviews it before any networking code. The commit that adds the first networking crate writes `docs/systems/networking.md` from this plan.
 
+Progress: N1 to N7, the byte budget of N9, the UDP socket of N10, and the `debug/networking` harness of N12 are in `genos-net` and `genos-net-view`. The record, the measured bandwidth, and the departures from this plan are in [Networking](../networking.md).
+
 Every other system plan reads this file first. [The systems index](../README.md) says so, and when a name here differs from another plan, this file wins.
 
 ## Goal

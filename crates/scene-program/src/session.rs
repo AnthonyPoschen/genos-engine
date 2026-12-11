@@ -60,6 +60,7 @@ impl Session {
             ("fps_counter", scene.fps_counter.to_text()),
             ("menu", scene.menu.to_text()),
             ("jobs", scene.jobs.to_text()),
+            ("net", scene.net.to_text()),
         ];
         Self {
             scene: name.to_string(),
@@ -137,6 +138,7 @@ impl Session {
                 "fps_counter" => overlay(&mut scene.fps_counter, section, lines),
                 "menu" => overlay(&mut scene.menu, section, lines),
                 "jobs" => overlay(&mut scene.jobs, section, lines),
+                "net" => overlay(&mut scene.net, section, lines),
                 _ => {}
             }
         }

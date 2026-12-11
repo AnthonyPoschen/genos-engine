@@ -15,6 +15,7 @@ pub mod noise_gate;
 pub mod png;
 pub mod reference;
 pub mod script;
+mod settings_update;
 pub mod tools;
 mod value;
 

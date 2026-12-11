@@ -75,6 +75,13 @@ Perf | - | - | open | gi_passes
 Perf | - | - | open | gi_work
 Perf | - | - | open | menu_wheel
 Perf | - | - | open | menu_keys
+Perf | net | Net | closed | net_snapshot_every
+Perf | net | Net | closed | net_interp_ticks
+Perf | net | Net | closed | net_snapshot_bytes
+Perf | net | Net | closed | net_input_redundancy
+Perf | net | Net | closed | net_link_latency_ms
+Perf | net | Net | closed | net_link_jitter_ms
+Perf | net | Net | closed | net_link_loss_pct
 Output | - | - | open | hdr_exposure_mode
 Output | - | - | open | hdr_ev100
 Output | - | - | open | hdr_compensation

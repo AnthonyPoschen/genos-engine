@@ -88,6 +88,7 @@ pub fn public_names() -> Vec<(String, String)> {
 /// tool list still reads in groups.
 pub fn specs() -> Vec<CommandSpec> {
     let mut specs = plain_specs();
+    specs.extend(net_specs());
     specs.extend(genos_mcp::inspect::command_specs());
     specs.extend(asset_specs());
     specs.extend(mesh_document_specs());
@@ -427,6 +428,19 @@ fn animation_specs() -> Vec<CommandSpec> {
         spec(
             "set_animation_settings",
             "Partial animation update. Keys are max_skinned, update_rate_far_hz, far_distance_m, dqs, and ik, with or without the animation. prefix. genos-animation --set key=value checks one knob and prints the text. The character keeps the value. Locomotion params are local. This command does not send a pose.",
+        ),
+    ]
+}
+
+fn net_specs() -> Vec<CommandSpec> {
+    vec![
+        spec(
+            "get_net_settings",
+            "The networking settings on the scene (text form): snapshot_every, interp_ticks, snapshot_bytes, input_redundancy, delta, interest_radius_m, sim_radius_m, relevancy_hold_ticks, link_latency_ms, link_jitter_ms, link_loss_pct, link_seed, max_players, max_relevant, relay, session_token. Also snapshot_hz and interp_ms. genos-net-view runs a session with the same keys and has net_metrics, net_dump, net_snapshot, and net_restore.",
+        ),
+        spec(
+            "set_net_settings",
+            "Partial networking update. Keys match the settings text, with or without the net. prefix. A text field overlays key=value lines. A refused key leaves every key unchanged.",
         ),
     ]
 }

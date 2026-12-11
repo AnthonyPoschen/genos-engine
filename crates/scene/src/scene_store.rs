@@ -47,6 +47,7 @@ impl Scene {
             full_compares: 0,
             rhai_calls: 0,
             jobs: genos_jobs::JobSettings::low(),
+            net: genos_net::NetSettings::default(),
             poses: crate::types::PoseCache::new(),
             ceiling: None,
             sky: None,
@@ -96,6 +97,7 @@ impl Scene {
         scene.fog.clone_from(&self.fog);
         scene.particles.clone_from(&self.particles);
         scene.jobs = self.jobs;
+        scene.net.clone_from(&self.net);
         scene
     }
 
@@ -502,6 +504,7 @@ impl PartialEq for Scene {
             && self.fog == other.fog
             && self.particles == other.particles
             && self.jobs == other.jobs
+            && self.net == other.net
             && self.walls().eq(other.walls())
             && self.solids().eq(other.solids())
             && self.lights().eq(other.lights())
@@ -543,6 +546,7 @@ impl std::fmt::Debug for Scene {
             .field("fog", &self.fog)
             .field("particles", &self.particles)
             .field("jobs", &self.jobs)
+            .field("net", &self.net)
             .finish()
     }
 }
