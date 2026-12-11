@@ -2,7 +2,7 @@
 //! only the values they change.
 //!
 //! A select keeps the selection as it was. A brush stroke under a group lock,
-//! a live mirror or a `within` scope does what the whole-copy path
+//! a live mirror or an `in_groups` scope does what the whole-copy path
 //! (`Mesh::run_heavy`) does, in the same order, but reads only the vertices
 //! the stroke wrote, so its cost follows the brush:
 //!
@@ -94,7 +94,7 @@ impl Scope {
     }
 }
 
-/// What may move: the active groups, the command's `within` groups and the
+/// What may move: the active groups, the command's `in_groups` groups and the
 /// live mirror's kept half, as `Mesh::run_heavy` works them out.
 struct Weights {
     active: Option<Scope>,
@@ -161,7 +161,7 @@ fn follow(mesh: &mut Mesh, moves: &[(u64, V3, V3)]) {
     mesh.sculpt_index = cache;
 }
 
-/// A brush stroke under a group lock, a live mirror or `within`.
+/// A brush stroke under a group lock, a live mirror or `in_groups`.
 fn scoped_stroke<'a>(
     mesh: &mut Mesh,
     command: &Value,
@@ -187,7 +187,7 @@ fn scoped_stroke<'a>(
     let partners = mirrors.first().map(|m| (*m, mesh.mirror_partners(m.axis, m.tolerance)));
     let mut plain = command.clone();
     if let Value::Object(pairs) = &mut plain {
-        pairs.retain(|(k, _)| k != "within");
+        pairs.retain(|(k, _)| k != "in_groups");
     }
     mesh.begin_command_log();
     let ran = run(mesh, &plain, lookup).and_then(|(label, mut reply)| {

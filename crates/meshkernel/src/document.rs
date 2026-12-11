@@ -107,7 +107,7 @@ impl Editable for Mesh {
     }
 
     /// A brush stroke without `refine` (which adds vertices), also under a
-    /// group lock, a live mirror or `within`; and, without `within`, a
+    /// group lock, a live mirror or `in_groups`; and, without `in_groups`, a
     /// select, `select_mode`, `selection_save`, `selection_load`, `save` and
     /// the settings and multires reads. (Under a lock or a live mirror the
     /// last four change no vertex, so the lock has nothing to hold.)
@@ -115,7 +115,7 @@ impl Editable for Mesh {
         let Some(name) = command.get("command").and_then(Value::as_str) else {
             return false;
         };
-        let no_scope = command.get("within").is_none();
+        let no_scope = command.get("in_groups").is_none();
         match name {
             "brush_stroke" => command.get("refine").is_none(),
             _ => no_scope && (light::SELECTING.contains(&name) || LIGHT.contains(&name)),
@@ -166,9 +166,9 @@ impl Mesh {
             command.get("command").and_then(Value::as_str),
             Some("group" | "save" | "load" | "bake_maps" | "build_game_mesh")
         ) && !stitching;
-        // `within` as a group name or list of names is the per-command lock.
-        // `unwrap_uvs` already uses `within` as an object of limits (or false);
-        // those values are left on the command and are not a group scope.
+        // `in_groups`, a group name or list of names, is the per-command lock.
+        // It is its own key and is the only one removed below, so a command's
+        // own parameters (`unwrap_uvs` `within`) reach it unchanged.
         let within = groups::group_scope(command)?;
         let mut weights = if self.active_groups.is_empty() { None } else { Some(self.group_union(&self.active_groups)?) };
         if let Some(names) = &within {
@@ -201,7 +201,7 @@ impl Mesh {
         };
         let mut plain = command.clone();
         if let Value::Object(pairs) = &mut plain {
-            pairs.retain(|(k, _)| k != "within");
+            pairs.retain(|(k, _)| k != "in_groups");
         }
         let before = self.clone();
         let outcome = run(self, &plain, lookup).and_then(|mut reply| {
