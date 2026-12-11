@@ -1103,6 +1103,10 @@ mod held_carry_gates;
 mod aim_stance_gates;
 
 #[cfg(test)]
+#[path = "body_rom_gates.rs"]
+mod body_rom;
+
+#[cfg(test)]
 mod tests {
     #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
     use super::*;
