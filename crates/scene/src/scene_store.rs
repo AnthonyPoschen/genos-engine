@@ -54,6 +54,7 @@ impl Scene {
             sun_clock: crate::SunClock::default(),
             debug: DebugSettings::default(),
             fps_counter: FpsCounterSettings::default(),
+            scope: crate::ScopeSettings::default(),
             menu: MenuSettings::default(),
             event_loop: EventLoopSettings::default(),
             reflections: ReflectionSettings::default(),
@@ -89,6 +90,7 @@ impl Scene {
         scene.lighting.clone_from(&self.lighting);
         scene.debug.clone_from(&self.debug);
         scene.fps_counter = self.fps_counter;
+        scene.scope = self.scope;
         scene.menu.clone_from(&self.menu);
         scene.event_loop = self.event_loop;
         scene.reflections = self.reflections;
@@ -495,6 +497,7 @@ impl PartialEq for Scene {
             && self.sun_clock == other.sun_clock
             && self.debug == other.debug
             && self.fps_counter == other.fps_counter
+            && self.scope == other.scope
             && self.menu == other.menu
             && self.event_loop == other.event_loop
             && self.reflections == other.reflections
@@ -536,6 +539,7 @@ impl std::fmt::Debug for Scene {
             .field("lighting", &self.lighting)
             .field("debug", &self.debug)
             .field("fps_counter", &self.fps_counter)
+            .field("scope", &self.scope)
             .field("menu", &self.menu)
             .field("event_loop", &self.event_loop)
             .field("reflections", &self.reflections)

@@ -263,6 +263,8 @@ pub struct Scene {
     /// Frame-rate overlay. Off until something turns it on. The readout
     /// averages one window of `1 / rate_hz` seconds. The default rate is 4 Hz.
     pub fps_counter: FpsCounterSettings,
+    /// Weapon optic lens effects (`docs/systems/scopes.md`).
+    pub scope: crate::ScopeSettings,
     /// Debug menu. Shown until `--menu hidden`, the hide control, or MCP
     /// sets `visible` to hidden. `tab` is the open page. `collapsed` lists
     /// the folded section keys.

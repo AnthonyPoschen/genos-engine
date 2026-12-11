@@ -44,7 +44,7 @@ pub fn section_of(name: &str) -> &'static str {
         || name.starts_with("editor_asset")
         || name.starts_with("editor_anim")
         || name == "editor_viewer"
-        || has(&["debug_settings", "fps_counter", "event_loop", "menu_settings", "list_commands"])
+        || has(&["debug_settings", "fps_counter", "event_loop", "menu_settings", "list_commands", "scope_settings"])
         || name == "knobs"
     {
         "editor"
@@ -88,6 +88,7 @@ pub fn public_names() -> Vec<(String, String)> {
 /// tool list still reads in groups.
 pub fn specs() -> Vec<CommandSpec> {
     let mut specs = plain_specs();
+    specs.extend(scope_specs());
     specs.extend(genos_mcp::inspect::command_specs());
     specs.extend(asset_specs());
     specs.extend(mesh_document_specs());
@@ -142,6 +143,20 @@ pub fn tool_schema(name: &str) -> Option<json::Value> {
         _ => return None,
     };
     json::parse(text).ok()
+}
+
+/// The weapon optic settings (`docs/systems/scopes.md`).
+fn scope_specs() -> Vec<CommandSpec> {
+    vec![
+        spec(
+            "get_scope_settings",
+            "The weapon optic settings (text form): enabled, quality (low or high), distortion and fringe (0 to 2), exit_pupil (on/off), reticle_brightness and periphery (0 to 1); and view, what the renderer draws while the eye looks through an optic (kind, magnification, base_tan, render_tan, lens_eye_m, reticle_tan, lens_push_bytes, render_targets 0). docs/systems/scopes.md.",
+        ),
+        spec(
+            "set_scope_settings",
+            "Partial weapon optic update. Keys are enabled, quality, distortion, fringe, exit_pupil, reticle_brightness, periphery. A text field overlays key=value lines. Writes the scene. genos-editor --scope KEY=VALUE sets the same value at launch.",
+        ),
+    ]
 }
 
 fn plain_specs() -> Vec<CommandSpec> {
