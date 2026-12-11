@@ -1,6 +1,6 @@
 # 0051: A magnified optic zooms the one camera; the lens is a pass on that frame
 
-Status: **Proposed** (11 Dec 2026). Anthony Poschen reviews this before it is accepted. This file does not accept itself.
+Status: **Superseded** by [ADR 0052](0052-scopes-are-a-screen-space-lens.md) (12 Dec 2026, the user's decision: a screen-space lens on the one 1x frame, with the off-axis effects traced through the optic). Decisions 3 (the portal), 5 (the optic data), 6 and 7 stay; decisions 1, 2 and 4 are replaced. The camera zoom stays only as the `scope_screen_lens` knockout.
 
 The living note is [`docs/systems/scopes.md`](../systems/scopes.md). It has the research, the sources and the numbers.
 
