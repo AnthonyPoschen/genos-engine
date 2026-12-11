@@ -396,6 +396,7 @@ impl Viewer {
     fn replace(&mut self, snapshot: MeshSnapshot) {
         let (_, radius) = snapshot.bounds();
         let grew = radius > self.radius * 1.2 + 0.05;
+        let larger = radius > self.radius * 1.05;
         self.snapshot = snapshot;
         if self.clip.as_ref().is_some_and(|clip| !self.snapshot.clips.iter().any(|c| &c.name == clip)) {
             self.clip = None;
@@ -408,8 +409,10 @@ impl Viewer {
             // The document was empty or small when the view opened; the agent has
             // since built the mesh. Fit the new bounds and keep the orbit.
             self.fit();
-        } else {
+        } else if larger {
             // Pull back if the new mesh no longer fits; leave the orbit where it is.
+            // A new revision of the same size (a weapon's finish, a material)
+            // keeps a close-up where it is.
             self.camera.distance = self.camera.distance.max(fit_distance(radius));
         }
         self.resolve_selected();

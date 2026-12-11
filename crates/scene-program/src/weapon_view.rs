@@ -302,6 +302,7 @@ pub fn command(name: &str, args: &Value) -> Result<Value, String> {
         // A character: the weapon it holds.
         return crate::held_weapon::command(name, args);
     };
+    crate::weapon_finish::command(name, args, view.mech.finish)?;
     let tick = view.mech.tick_at(view.now);
     let cycle = view.mech.ticks(view.mech.cycle.seconds) + 1;
     let mut outcome = None;
@@ -376,5 +377,8 @@ pub fn command(name: &str, args: &Value) -> Result<Value, String> {
     if args.get("clear_parts").and_then(Value::as_bool) == Some(true) {
         view.overrides.clear();
     }
-    Ok(state_json(view, outcome))
+    let reply = state_json(view, outcome);
+    let Value::Object(mut pairs) = reply else { return Ok(reply) };
+    pairs.push(("finish".to_owned(), crate::weapon_finish::json(name, view.mech.finish)));
+    Ok(Value::Object(pairs))
 }

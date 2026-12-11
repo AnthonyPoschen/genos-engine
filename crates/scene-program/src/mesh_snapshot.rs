@@ -98,7 +98,7 @@ pub fn view_names() -> Vec<String> {
 #[must_use]
 pub fn view_revision(name: &str) -> Option<u64> {
     // A change to the joint-limit draw or to a skeleton's limits reads the document again.
-    let native = lock(&NATIVE).as_ref().filter(|store| store.holds(name)).map(|store| store.revision(name).ok().map(|r| r.wrapping_add(crate::limit_view::epoch())));
+    let native = lock(&NATIVE).as_ref().filter(|store| store.holds(name)).map(|store| store.revision(name).ok().map(|r| r.wrapping_add(crate::limit_view::epoch()).wrapping_add(crate::weapon_finish::epoch())));
     if let Some(found) = native {
         return found;
     }
@@ -125,7 +125,8 @@ pub fn view_snapshot(name: &str) -> Result<MeshSnapshot, String> {
         let native = lock(&NATIVE);
         let store = native.as_ref().ok_or("no native store")?;
         snapshot.kind = "native".into();
-        snapshot.revision = store.revision(name)?.wrapping_add(crate::limit_view::epoch());
+        snapshot.revision = store.revision(name)?.wrapping_add(crate::limit_view::epoch()).wrapping_add(crate::weapon_finish::epoch());
+        let _finish = crate::weapon_finish::scope(name);
         let mesh = store.value(name)?;
         let rest = BTreeMap::new();
         snapshot.limit_lines = crate::limit_view::lines_for(name, mesh, &genos_meshkernel::limit_draw::mesh_joints(mesh, &rest, &rest));
@@ -558,6 +559,10 @@ pub(crate) fn maps_beside(document: &Path, texture: Option<&str>, longest: u32) 
     let siblings = discover_sibling_maps(document);
     let albedo = texture.map(|t| document.parent().map_or_else(|| PathBuf::from(t), |dir| dir.join(t))).filter(|p| p.is_file()).or(siblings.albedo);
     let orm = siblings.orm.as_deref().and_then(at);
+    if let Some((colour, roughness, metallic)) = albedo.as_deref().and_then(|a| crate::weapon_finish::maps(a, longest)) {
+        let ao_map = orm.as_deref().map(|o| extract_channel(o, 0));
+        return genos_scene::SnapshotMaps { texture: Some(colour), normal_map: siblings.normal.as_deref().and_then(at), ao_map, roughness_map: Some(roughness), metallic_map: Some(metallic) };
+    }
     genos_scene::SnapshotMaps {
         texture: albedo.as_deref().and_then(at),
         normal_map: siblings.normal.as_deref().and_then(at),
@@ -578,7 +583,7 @@ fn fill_missing_siblings(snapshot: &mut MeshSnapshot, file_anchor: Option<&Path>
     for anchor in anchors {
         let siblings = discover_sibling_maps(&anchor);
         if snapshot.texture.is_none() {
-            if let Some(path) = siblings.albedo {
+            if let Some(path) = &siblings.albedo {
                 snapshot.texture = texture(&path.to_string_lossy());
             }
         }
@@ -602,6 +607,9 @@ fn fill_missing_siblings(snapshot: &mut MeshSnapshot, file_anchor: Option<&Path>
                 snapshot.metallic_map = texture(&path.to_string_lossy());
             }
         }
+        if let Some((colour, roughness, metallic)) = siblings.albedo.as_deref().and_then(|a| crate::weapon_finish::maps(a, VIEW_TEXTURE)) {
+            (snapshot.texture, snapshot.roughness_map, snapshot.metallic_map) = (Some(colour), Some(roughness), Some(metallic));
+        }
         if let Some(orm) = siblings.orm.and_then(|path| texture(&path.to_string_lossy())) {
             if snapshot.ao_map.is_none() {
                 snapshot.ao_map = Some(extract_channel(&orm, 0));
@@ -624,6 +632,10 @@ fn texture(path: &str) -> Option<Arc<SnapshotTexture>> {
 }
 
 /// The decoded image at `path`, halved until its longest side is at most `longest`.
+pub(crate) fn texture_at(path: &str, longest: u32) -> Option<Arc<SnapshotTexture>> {
+    texture_within(path, longest)
+}
+
 fn texture_within(path: &str, longest: u32) -> Option<Arc<SnapshotTexture>> {
     static KEPT: std::sync::Mutex<TextureCache> = std::sync::Mutex::new(BTreeMap::new());
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
