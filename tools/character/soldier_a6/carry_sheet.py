@@ -29,7 +29,8 @@ from PIL import Image, ImageDraw
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLACE = os.path.join(HERE, "..", "soldier_a2", "place_rifle.py")
 SOLDIER = "assets/source/soldier/dressed_cage.gmesh"
-WEAPONS = {"m4_rifle": ("assets/meshes/m4_rifle.json", ["foregrip", "optic", "magazine", "muzzle"]), "pistol": ("assets/meshes/pistol.json", [])}
+WEAPONS = {"m4_rifle": ("assets/meshes/m4_rifle.json", ["foregrip", "optic", "magazine", "muzzle"]), "pistol": ("assets/meshes/pistol.json", []),
+           "ak_rifle": ("assets/meshes/ak_rifle.json", ["stock", "handguard", "rear_sight", "magazine", "muzzle"])}
 CELL, LABEL = 150, 14
 
 
