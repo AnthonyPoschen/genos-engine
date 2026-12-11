@@ -120,7 +120,7 @@ impl Neck {
         Neck { flexion: pick(self.flexion, other.flexion), side: pick(self.side, other.side), twist: pick(self.twist, other.twist) }
     }
 
-    /// Inside the head_turn chain's range (the skeleton's limits over its share rule).
+    /// Inside the `head_turn` chain's range (the skeleton's limits over its share rule).
     pub(super) fn ok(self) -> bool {
         let [f, s, t] = chain_range("head_turn");
         let inside = |v: f32, r: [f32; 2]| v >= r[0] - LIMIT_SLACK && v <= r[1] + LIMIT_SLACK;
