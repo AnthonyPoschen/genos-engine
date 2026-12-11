@@ -1,0 +1,51 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Blued (black oxide) steel: AK-pattern barrels, gas blocks, sights, muzzle devices, pins and steel magazines. A thin dark blue-black oxide on steel, so it is metal with a soft sheen. Wear rubs the oxide off high and handled edges to bright grey steel; dirt is brown-black grime and oil in the recesses.",
+  "base_color": [
+    0.032,
+    0.034,
+    0.042
+  ],
+  "roughness": 0.5,
+  "metallic": 1,
+  "pattern": "brushed_metal",
+  "wear_color": [
+    0.46,
+    0.46,
+    0.47
+  ],
+  "wear_roughness": 0.24,
+  "wear_metallic": 1,
+  "dirt_color": [
+    0.045,
+    0.035,
+    0.024
+  ],
+  "params": [
+    {
+      "name": "wear",
+      "default": 0.2,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "name": "dirt",
+      "default": 0.3,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "name": "pattern_strength",
+      "default": 0.45,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "name": "roughness_variation",
+      "default": 0.45,
+      "min": 0,
+      "max": 1
+    }
+  ]
+}

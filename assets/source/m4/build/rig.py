@@ -21,6 +21,14 @@ SOCKETS = {
         ("bolt_catch_button", "bolt_catch", [0.0175, 0.009, 0.05]),
         ("mag_release_button", "mag_release", [-0.0187, 0.0092, 0.0503]),
     ],
+    # The AK: the charging handle is on the carrier's right (its grab turned
+    # so +Y points out of the right side), the magazine catch under the receiver.
+    "ak_rifle": [
+        ("magazine", "magazine", None),
+        ("ejection_port", "weapon", [-0.0155, 0.00275, 0.197]),
+        ("charging_handle_grab", "bolt_carrier", [-0.03, 0.0175, 0.231], [0, 0, 90]),
+        ("mag_release_button", "mag_release", [0, -0.066, 0.134]),
+    ],
     "pistol": [
         ("magazine", "magazine", [0, -0.03, -0.045]),
         ("ejection_port", "weapon", [-0.008, 0.0185, 0.004]),
@@ -54,11 +62,13 @@ def commands(weapon_path, doc_path):
                 raise SystemExit("%s: part %s is not in %s" % (r["role"], p, doc_path))
             cmds.append({"command": "lock_part_bone", "part": p, "bone": bone, "descendants": True})
     old = {s["name"]: s for s in doc.get("sockets", [])}
-    for sock, bone, pos in SOCKETS[name]:
+    for sock, bone, pos, *turn in SOCKETS[name]:
         if pos is None:
             pos = old[sock]["position"]
         c = {"command": "set_socket", "name": sock, "bone": bone, "position": pos}
-        if sock in old and "rotation" in old[sock]:
+        if turn:
+            c["rotation"] = turn[0]
+        elif sock in old and "rotation" in old[sock]:
             c["rotation"] = old[sock]["rotation"]
         cmds.append(c)
     # Sockets that had no bone (the pistol) ride on the weapon bone.

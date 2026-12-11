@@ -1,0 +1,51 @@
+{
+  "format": "genos-material-recipe",
+  "version": 1,
+  "description": "Glass-filled phenolic resin (bakelite): red-brown AK-pattern pistol grips and magazines. A deep plum-brown, moulded with a satin sheen. Wear polishes edges to a lighter orange-brown (not metal); dirt is dark grime.",
+  "base_color": [
+    0.12,
+    0.035,
+    0.022
+  ],
+  "roughness": 0.38,
+  "metallic": 0,
+  "pattern": "polymer_grain",
+  "wear_color": [
+    0.32,
+    0.11,
+    0.05
+  ],
+  "wear_roughness": 0.3,
+  "wear_metallic": 0,
+  "dirt_color": [
+    0.05,
+    0.035,
+    0.022
+  ],
+  "params": [
+    {
+      "name": "wear",
+      "default": 0.2,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "name": "dirt",
+      "default": 0.25,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "name": "pattern_strength",
+      "default": 0.3,
+      "min": 0,
+      "max": 1
+    },
+    {
+      "name": "relief",
+      "default": 0.08,
+      "min": 0,
+      "max": 1
+    }
+  ]
+}
