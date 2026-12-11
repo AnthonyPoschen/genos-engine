@@ -34,12 +34,14 @@
 //! arm out of the kit (the left arm is the shared cycle's).
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
+use std::collections::BTreeMap;
+
 use genos_scene::attach::Frame;
 use genos_mcp::json::{array, float, object, string, Value};
 use genos_scene::{AnimFrame, Quat, Vec3};
 use genos_weapons::Role;
 
-use super::body_rom::{clavicle, clavicles_line, neck, report_stretch, worse_pair, Neck, Probe, ALONG, PRESS_MAX, TOUCH};
+use super::body_rom::{clavicle, clavicles_line, limits_line, neck, note_limits, stretch_line, worse_pair, Neck, Probe, ALONG, PRESS_MAX, TOUCH};
 use super::gates::{interp, ARMHOLE, KIT, SKIN_FORE, SKIN_UPPER, SLEEVE_FORE, SLEEVE_UPPER};
 use super::held_weapon_gates::{soldier_as, Bound};
 use crate::held_weapon::HeldWeapon;
@@ -85,6 +87,8 @@ struct Worst {
     layers: (f32, f32),
     neck: Neck,
     clavicles: [(f32, f32); 2],
+    /// Each joint's worst excess past its skeleton limit, as the clips asked (degrees).
+    past: BTreeMap<String, f32>,
     /// The chest's turn to the right of the root (degrees), least and most.
     chest_right: (f32, f32),
     stretch: (f64, f64),
@@ -182,6 +186,7 @@ fn measure(name: &str, option: &str, two: bool) -> Option<Measured> {
         for tick in 0..SETTLE + RECORD {
             animator.set_frame_dt(1.0 / 60.0);
             let pose = animator.tick(&bound.source(), AnimFrame { tick, distance_m: 1.0 }).to_vec();
+            note_limits(&animator, &names, &mut worst.past);
             let Some(at) = tick.checked_sub(SETTLE) else { continue };
             genos_scene::ik::world(&bound.skeleton, &pose, &mut frames);
             let gun: Frame = weapon.world(&frames).expect("the weapon's frame");
@@ -296,7 +301,10 @@ fn the_held_weapon_is_carried_two_handed_low_or_one_handed_at_the_side() {
             gate(&mut fails, (w.layers.0 - want.0).abs() < 1e-3 && (w.layers.1 - want.1).abs() < 1e-3, format!("{p}: carry layer {:.2}, side_carry layer {:.2} (the weapon's hands.carry wants {:.0} and {:.0})", w.layers.0, w.layers.1, want.0, want.1));
             gate(&mut fails, w.arm.0 >= 0.0, format!("{p}: arm clearance {:+.1} cm ({}; at least 0)", w.arm.0 * 100.0, w.arm.1));
             gate(&mut fails, w.neck.ok(), format!("{p}: worst {}", w.neck.line()));
-            report_stretch(&format!("{p}, worst"), w.stretch);
+            let (ok, line) = stretch_line(&format!("{p}, worst"), w.stretch);
+            gate(&mut fails, ok, line);
+            let (ok, line) = limits_line(&w.past);
+            gate(&mut fails, ok, format!("{p}: {line}"));
             if two {
                 let (ok, line) = clavicles_line(w.clavicles);
                 gate(&mut fails, ok, format!("{p}: worst {line}"));

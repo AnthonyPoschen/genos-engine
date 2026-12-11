@@ -364,7 +364,7 @@ fn posture(b: &Bound, frames: &[(Quat, Vec3)]) -> [f32; 4] {
     let chest = frames[b.slot("chest")].0;
     let inv = Quat::new(-chest.x, -chest.y, -chest.z, chest.w);
     let turn = |d: Vec3, d0: Vec3, a: fn(Vec3) -> f32, f: fn(Vec3) -> f32| (a(d).atan2(f(d)) - a(d0).atan2(f(d0))).to_degrees();
-    let ((neck_at, neck_rest), (head_at, head_rest)) = (head("neck"), head("head"));
+    let ((neck_at, neck_rest), (head_at, head_rest)) = (head("neck_1"), head("head"));
     let neck = turn(inv.rotate(head_at - neck_at), head_rest - neck_rest, |v| v.z, |v| v.y);
     let ((clavicle_at, clavicle_rest), (arm_at, arm_rest)) = (head("clavicle_r"), head("upper_arm_r"));
     let (span, span_rest) = (inv.rotate(arm_at - clavicle_at), arm_rest - clavicle_rest);
@@ -801,8 +801,9 @@ fn twist(parent: Quat, child: Quat, axis: Vec3) -> f32 {
 /// The torso's twist (degrees): the spine on the pelvis, the chest on the
 /// spine, and the waist (the chest on the pelvis), each about its bone.
 fn torso(b: &Bound, frames: &[(Quat, Vec3)], rest: &[(Quat, Vec3)]) -> [f32; 3] {
-    let (pelvis, spine, chest, neck) = (b.slot("pelvis"), b.slot("spine"), b.slot("chest"), b.slot("neck"));
-    let spine_axis = rest[chest].1 - rest[spine].1;
+    // The spine is spine_1 and spine_2: its turn on the pelvis is spine_2's world turn, about the line from spine_1's joint to the chest's.
+    let (pelvis, spine, chest, neck) = (b.slot("pelvis"), b.slot("spine_2"), b.slot("chest"), b.slot("neck_1"));
+    let spine_axis = rest[chest].1 - rest[b.slot("spine_1")].1;
     let chest_axis = rest[neck].1 - rest[chest].1;
     [
         twist(frames[pelvis].0, frames[spine].0, spine_axis),

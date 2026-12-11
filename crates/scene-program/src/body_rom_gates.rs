@@ -1,9 +1,11 @@
 //! The body's range of motion and contact on the dressed soldier (soldier
 //! A8), shared by the aim and the carry gates. One definition each, the
-//! same as `tools/character/soldier_a3/body.py` (`neck_rom`, `clavicles`):
+//! same as `tools/character/soldier_a3/body.py` (`neck_rom`, `clavicles`);
+//! the ranges are the shared skeleton's joint limits and share rules
+//! (`assets/rigs/humanoid.skeleton`), not constants here:
 //!
 //! - the neck: the head's turn on the chest from rest, split into a twist
-//!   about the rest neck (the neck joint to the head joint) and a swing,
+//!   about the rest neck (C7, `neck_1`'s joint, to C1, the head's) and a swing,
 //!   the swing's forward part (flexion, + forward) and its side part;
 //! - each clavicle: the shoulder joint's turn about the clavicle's root in
 //!   the chest's frame, forward (protraction) and up (elevation);
@@ -27,14 +29,59 @@ use genos_scene::{JointTransform, Quat, Vec3};
 
 use super::held_weapon_gates::Bound;
 
-pub(super) const NECK_FLEX_MAX: f32 = 20.0;
-pub(super) const NECK_SIDE_MAX: f32 = 10.0;
-pub(super) const NECK_TWIST_MAX: f32 = 15.0;
+/// The neck skin's and the collar's longest posed edge over its rest length (soldier skeleton round 2: a gate).
 pub(super) const NECK_STRETCH_MAX: f64 = 1.15;
-pub(super) const CLAVICLE_FWD_MAX: f32 = 15.0;
-pub(super) const CLAVICLE_UP_MAX: f32 = 10.0;
-/// A vertex is on the neck when the `neck` bone has at least this weight.
+/// A vertex is on the neck when `neck_1` and `neck_2` have at least this weight together.
 const NECK_WEIGHT: f64 = 0.1;
+/// A joint is past its limit beyond this (degrees).
+const LIMIT_SLACK: f32 = 0.05;
+
+/// The shared skeleton: its joint limits and share rules are the gates' ranges.
+pub(super) fn skeleton() -> &'static genos_assets::anim::Skeleton {
+    static SKELETON: std::sync::OnceLock<genos_assets::anim::Skeleton> = std::sync::OnceLock::new();
+    SKELETON.get_or_init(|| {
+        let path = genos_scene_lib::repo_root().join("assets/rigs/humanoid.skeleton");
+        let text = std::fs::read_to_string(&path).expect("the shared skeleton");
+        genos_assets::anim::Skeleton::from_json(&genos_mcp::json::parse(&text).expect("skeleton json")).expect("the shared skeleton parses")
+    })
+}
+
+/// The turn a share rule's chain can take on each axis (flex, side, twist: least and most degrees) with every bone inside its limit.
+pub(super) fn chain_range(rule: &str) -> [[f32; 2]; 3] {
+    let sk = skeleton();
+    let r = sk.share(rule).expect("the share rule");
+    let mut out = [[-180.0_f32, 180.0]; 3];
+    for (i, bone) in r.bones.iter().enumerate() {
+        let Some(limit) = sk.bone(bone).and_then(|b| b.limit) else { continue };
+        for (k, (parts, range)) in [(&r.flex, limit.flex), (&r.side, limit.side), (&r.twist, limit.twist)].into_iter().enumerate() {
+            let p = parts[i];
+            if p > 0.0 {
+                out[k] = [out[k][0].max(range[0] / p), out[k][1].min(range[1] / p)];
+            }
+        }
+    }
+    out
+}
+
+/// The clavicle's protraction and elevation ends (its limit's side and flex ends).
+fn clavicle_max() -> (f32, f32) {
+    let limit = skeleton().bone("clavicle_l").and_then(|b| b.limit).expect("a clavicle limit");
+    ((-limit.side[0]).min(limit.side[1]), limit.flex[1])
+}
+
+/// The worst excess of each joint the animator was asked past its limit (degrees), kept across ticks.
+pub(super) fn note_limits(animator: &genos_scene::animator::Animator, names: &[String], worst: &mut BTreeMap<String, f32>) {
+    for p in animator.past_limits(names) {
+        let w = worst.entry(p.bone).or_insert(0.0);
+        *w = w.max(p.asked);
+    }
+}
+
+/// Every joint inside its skeleton limit, and the line for a gate.
+pub(super) fn limits_line(worst: &BTreeMap<String, f32>) -> (bool, String) {
+    let past: Vec<String> = worst.iter().filter(|(_, e)| **e > LIMIT_SLACK).map(|(b, e)| format!("{b} {e:.1}")).collect();
+    (past.is_empty(), if past.is_empty() { "every joint inside its skeleton limit".into() } else { format!("joints past their skeleton limits (deg): {}", past.join(", ")) })
+}
 /// The rifle touches the vest where it is within this of it (m).
 pub(super) const TOUCH: f64 = 0.005;
 /// The stock and the receiver lie along the vest where they are within this of it (m): a straight rifle on curved pouches.
@@ -73,14 +120,18 @@ impl Neck {
         Neck { flexion: pick(self.flexion, other.flexion), side: pick(self.side, other.side), twist: pick(self.twist, other.twist) }
     }
 
+    /// Inside the head_turn chain's range (the skeleton's limits over its share rule).
     pub(super) fn ok(self) -> bool {
-        self.flexion.abs() <= NECK_FLEX_MAX && self.side.abs() <= NECK_SIDE_MAX && self.twist.abs() <= NECK_TWIST_MAX
+        let [f, s, t] = chain_range("head_turn");
+        let inside = |v: f32, r: [f32; 2]| v >= r[0] - LIMIT_SLACK && v <= r[1] + LIMIT_SLACK;
+        inside(self.flexion, f) && inside(self.side, s) && inside(self.twist, t)
     }
 
     pub(super) fn line(self) -> String {
+        let [f, s, t] = chain_range("head_turn");
         format!(
-            "neck flexion {:+.1} (at most {NECK_FLEX_MAX}), side bend {:+.1} (at most {NECK_SIDE_MAX}), twist {:+.1} deg (at most {NECK_TWIST_MAX})",
-            self.flexion, self.side, self.twist
+            "neck flexion {:+.1} ({:.0} to {:.0}), side bend {:+.1} ({:.0} to {:.0}), twist {:+.1} deg ({:.0} to {:.0})",
+            self.flexion, f[0], f[1], self.side, s[0], s[1], self.twist, t[0], t[1]
         )
     }
 }
@@ -90,7 +141,7 @@ impl Neck {
 /// (an S-curve, the neck bent one way and the head back the other, stretches
 /// the skin while the head's sum looks small: A7 bent the neck bone 45 to the side).
 pub(super) fn neck(b: &Bound, frames: &[(Quat, Vec3)], rest: &[(Quat, Vec3)]) -> Neck {
-    turn_on_chest(b, frames, rest, "head").worst(turn_on_chest(b, frames, rest, "neck"))
+    turn_on_chest(b, frames, rest, "head").worst(turn_on_chest(b, frames, rest, "neck_2"))
 }
 
 #[expect(clippy::many_single_char_names, reason = "quaternion and frame algebra reads best in its usual letters")]
@@ -103,7 +154,7 @@ fn turn_on_chest(b: &Bound, frames: &[(Quat, Vec3)], rest: &[(Quat, Vec3)], bone
     if d.w < 0.0 {
         d = Quat::new(-d.x, -d.y, -d.z, -d.w);
     }
-    let axis = (rest[b.slot("head")].1 - rest[b.slot("neck")].1).normalize();
+    let axis = (rest[b.slot("head")].1 - rest[b.slot("neck_1")].1).normalize();
     let along = d.x * axis.x + d.y * axis.y + d.z * axis.z;
     let twist = 2.0 * along.atan2(d.w);
     let t = Quat::new(axis.x * along, axis.y * along, axis.z * along, d.w);
@@ -130,11 +181,9 @@ pub(super) fn clavicle(b: &Bound, frames: &[(Quat, Vec3)], rest: &[(Quat, Vec3)]
 
 /// Both clavicles within their range, and the line for a gate.
 pub(super) fn clavicles_line(worst: [(f32, f32); 2]) -> (bool, String) {
-    let ok = worst.iter().all(|(f, u)| f.abs() <= CLAVICLE_FWD_MAX && *u <= CLAVICLE_UP_MAX);
-    (ok, format!(
-        "clavicles forward l {:+.1} r {:+.1} (at most {CLAVICLE_FWD_MAX}), up l {:+.1} r {:+.1} deg (at most {CLAVICLE_UP_MAX})",
-        worst[0].0, worst[1].0, worst[0].1, worst[1].1
-    ))
+    let (fwd, up) = clavicle_max();
+    let ok = worst.iter().all(|(f, u)| f.abs() <= fwd && *u <= up);
+    (ok, format!("clavicles forward l {:+.1} r {:+.1} (at most {fwd}), up l {:+.1} r {:+.1} deg (at most {up})", worst[0].0, worst[1].0, worst[0].1, worst[1].1))
 }
 
 /// The larger-magnitude of each part.
@@ -226,7 +275,7 @@ impl Probe {
             .model
             .weights
             .iter()
-            .filter(|(_, w)| w.iter().any(|i| i.bone == "neck" && i.weight >= NECK_WEIGHT))
+            .filter(|(_, w)| w.iter().filter(|i| i.bone == "neck_1" || i.bone == "neck_2").map(|i| i.weight).sum::<f64>() >= NECK_WEIGHT)
             .map(|(v, _)| *v)
             .collect();
         let slot_vertices = |names: &[&str]| -> BTreeSet<u64> {
@@ -347,12 +396,10 @@ impl Probe {
     }
 }
 
-/// The neck's skin and collar stretch, reported. Interim: with today's one
-/// neck bone a natural head turn stretches the skin under the chin 1.2 to 2
-/// times (the pistol's shared walk and crouch, which no aim key moves); the
-/// split neck (`neck_1`, `neck_2`) comes next and this becomes a gate at
-/// `NECK_STRETCH_MAX` then.
-pub(super) fn report_stretch(label: &str, s: (f64, f64)) {
-    let over = if s.0 <= NECK_STRETCH_MAX && s.1 <= NECK_STRETCH_MAX { "within" } else { "OVER" };
-    println!("STRETCH {label}: neck skin {:.3}, collar {:.3} x rest ({over} {NECK_STRETCH_MAX}; reported until the neck is split)", s.0, s.1);
+/// The neck's skin and collar stretch: a gate at `NECK_STRETCH_MAX` since
+/// the neck is split (`neck_1`, `neck_2`). Printed as a `STRETCH` line too.
+pub(super) fn stretch_line(label: &str, s: (f64, f64)) -> (bool, String) {
+    let ok = s.0 <= NECK_STRETCH_MAX && s.1 <= NECK_STRETCH_MAX;
+    println!("STRETCH {label}: neck skin {:.3}, collar {:.3} x rest ({} {NECK_STRETCH_MAX})", s.0, s.1, if ok { "within" } else { "OVER" });
+    (ok, format!("{label}: neck skin stretch {:.3}, collar {:.3} x rest (at most {NECK_STRETCH_MAX})", s.0, s.1))
 }
