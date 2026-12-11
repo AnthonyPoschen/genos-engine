@@ -308,6 +308,8 @@ pub struct Renderer {
     /// Real fences signal immediately on lavapipe. This wait is the slow fence
     /// the harness uses so a blocked drain still fails the 100 ms budget.
     slow_fence: Option<Duration>,
+    /// The optic the eye looks through this frame (`scope.rs`); none draws no lens.
+    scope: Option<crate::scope::ScopeView>,
 }
 
 impl Renderer {
@@ -340,6 +342,7 @@ impl Renderer {
                     ..debug_view::DebugState::default()
                 },
                 slow_fence: None,
+                scope: None,
             },
             permit,
         ))
@@ -1056,6 +1059,13 @@ impl Renderer {
         let aspect = self.width as f32 / self.height.max(1) as f32;
         let matrix = view_proj(camera, aspect);
         let eye = [camera.position.x, camera.position.y, camera.position.z];
+        if let Some(view) = &self.scope {
+            self.gpu.scope_portal = view.portal_words(camera);
+            self.gpu.scope_lens = view.lens_words(camera.view_tan, aspect);
+        } else {
+            self.gpu.scope_portal = [0; crate::scope::PORTAL_WORDS];
+            self.gpu.scope_lens = [0; crate::scope::LENS_WORDS];
+        }
         self.memory.begin_frame();
         self.shapes.begin_frame();
         let pack = pack::pack_frame(world, &matrix, eye, &mut self.memory);
@@ -1488,6 +1498,20 @@ impl Renderer {
     }
 
     /// Picture filter for the next draw. The renderer starts at `Off`.
+    /// The optic the eye looks through from the next draw (`docs/systems/scopes.md`).
+    /// `None` draws no lens. The caller sets the camera's tangent to
+    /// [`crate::scope::ScopeView::render_tan`] and squeezes the weapon with
+    /// [`crate::scope::viewmodel_pose`]. The lens adds no render target.
+    pub fn set_scope(&mut self, view: Option<crate::scope::ScopeView>) {
+        self.scope = view;
+    }
+
+    /// The optic set by [`Self::set_scope`].
+    #[must_use]
+    pub fn scope(&self) -> Option<&crate::scope::ScopeView> {
+        self.scope.as_ref()
+    }
+
     pub fn set_antialias(&mut self, mode: Antialias) {
         self.gpu.antialias = mode;
     }
@@ -2095,6 +2119,10 @@ struct Gpu {
     particle_stamps_pending: [bool; 2],
     /// View-projection used by the flight that stored scene depth.
     particle_view_proj: [[f32; 16]; 2],
+    /// The scope portal's fragment push words for this frame (`scope_portal.glsl`).
+    scope_portal: [u32; crate::scope::PORTAL_WORDS],
+    /// The scope lens's display-pass push words for this frame (`scope_lens.glsl`).
+    scope_lens: [u32; crate::scope::LENS_WORDS],
     /// That flight stored the scene depth image for a later sample.
     particle_depth_retained: [bool; 2],
     /// This frame's scene pass stores depth instead of discarding it.
@@ -3013,6 +3041,8 @@ impl Gpu {
                 particle_query_ready: [false, false],
                 particle_stamps_pending: [false, false],
                 particle_view_proj: [[0.0; 16]; 2],
+                scope_portal: [0; crate::scope::PORTAL_WORDS],
+                scope_lens: [0; crate::scope::LENS_WORDS],
                 particle_depth_retained: [false, false],
                 store_scene_depth: false,
                 particle_cpu_fence: false,
@@ -6766,11 +6796,20 @@ impl Gpu {
             push_count: u32,
             push: *const Range,
         }
-        let range = Range {
-            stage: 1,
-            offset: 0,
-            size: 64,
-        };
+        // The vertex stage's view_proj, then the fragment stage's scope portal
+        // (scope_portal.glsl, `crate::scope::PORTAL_BYTES`).
+        let ranges = [
+            Range {
+                stage: 1,
+                offset: 0,
+                size: 64,
+            },
+            Range {
+                stage: 16,
+                offset: 64,
+                size: crate::scope::PORTAL_BYTES,
+            },
+        ];
         let sets = [self.desc_layout];
         let info = Info {
             s_type: 30,
@@ -6778,8 +6817,8 @@ impl Gpu {
             flags: 0,
             set_count: 1,
             sets: sets.as_ptr() as *const c_void,
-            push_count: 1,
-            push: &range,
+            push_count: 2,
+            push: ranges.as_ptr(),
         };
         let mut layout = std::ptr::null_mut();
         unsafe {

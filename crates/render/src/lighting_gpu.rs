@@ -1124,10 +1124,11 @@ impl Gpu {
                 "lighting descriptor layout",
             )?;
             let sets = [self.lighting.desc_layout];
+            // The display pass reads the scope lens after the shared words.
             let push = Range {
                 stage: 0x20,
                 offset: 0,
-                size: LIGHTING_PC_BYTES,
+                size: LIGHTING_PC_BYTES + crate::scope::LENS_BYTES,
             };
             let layout = LayoutInfo {
                 s_type: 30,
@@ -5329,13 +5330,17 @@ impl Gpu {
             }
             unsafe {
                 (self.fns.cmd_bind_pipe)(self.cmd, 1, self.lighting.agx_pipe);
+                let lens = self.scope_lens_words();
+                let mut agx_pc = [0u32; 12 + crate::scope::LENS_WORDS];
+                agx_pc[..12].copy_from_slice(&pc);
+                agx_pc[12..].copy_from_slice(&lens);
                 (self.fns.cmd_push)(
                     self.cmd,
                     self.lighting.layout,
                     0x20,
                     0,
-                    LIGHTING_PC_BYTES,
-                    pc.as_ptr() as *const c_void,
+                    LIGHTING_PC_BYTES + crate::scope::LENS_BYTES,
+                    agx_pc.as_ptr() as *const c_void,
                 );
                 (self.fns.cmd_dispatch)(
                     self.cmd,

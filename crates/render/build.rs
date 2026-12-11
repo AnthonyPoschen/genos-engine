@@ -345,6 +345,8 @@ fn rerun_shader_pieces() {
         "hdr_meter.comp",
         "hdr_display.glsl",
         "hdr_agx.comp",
+        "scope_lens.glsl",
+        "scope_portal.glsl",
         "transmit.comp",
         "fxaa.comp",
         "particles.comp",

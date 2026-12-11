@@ -11,11 +11,16 @@ layout(location = 4) in vec2 v_uv;
 layout(location = 5) flat in vec4 v_atlas;
 layout(location = 6) flat in vec4 v_normal_atlas;
 layout(location = 7) flat in float v_cutoff;
+layout(location = 8) flat in uint v_mat;
 layout(location = 0) out vec4 out_color;
 
 #include "material_atlas.glsl"
+#include "scope_portal.glsl"
 
 void main() {
+    if (scope_portal_cuts(v_pos, v_mat)) {
+        discard;
+    }
     if (v_cutoff > 0.0 && v_uv.x >= 0.0) {
         vec4 texel = material_fetch(v_atlas, v_uv);
         if (texel.a < v_cutoff) {

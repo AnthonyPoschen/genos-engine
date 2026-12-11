@@ -27,6 +27,7 @@ mod reflections;
 mod reflections_grade;
 mod restir_live;
 mod scene_mesh;
+pub mod scope;
 mod shown_age;
 mod trace;
 mod unfilled;
@@ -62,7 +63,7 @@ pub use fog_pass::{
 };
 pub use gate::{
     guard as gate_guard, BOUNCE_IN_COMPOSE, CACHE_FILL, CONE_CLIP_STABLE, CONE_FIELD_SEAT, CONE_LAMP_FOLLOW, CONE_SPECULAR, CONE_TABLE_CAP, DIRECT_IN_COMPOSE, LAMP_DISC,
-    MOVING_LAMP_WALL,
+    MOVING_LAMP_WALL, RETICLE_AT_INFINITY, SCOPE_TRUE_ZOOM,
 };
 pub use genos_bake as bake;
 pub use genos_scene::{EngineSettings, LightingPreset, LightingSettings};
@@ -129,7 +130,7 @@ pub use world::{
     DrawKind, FixedPart,
     MaterialAtlas, Object, ParticleFrame, ParticleImage, Reflector, ReflectorKind, ShadePlane,
     ShaderSpace, StreamedTexture, Surface, World, MAT_ALPHA_METAL, MAT_BASE, MAT_FLAT_NORMAL,
-    MAT_NORMAL_ROUGH, MAT_PBR,
+    MAT_NORMAL_ROUGH, MAT_PBR, MAT_VIEWMODEL,
 };
 
 /// `GENOS_SCENE_DELTA=1`: print each frame's resident scene update (S70C).

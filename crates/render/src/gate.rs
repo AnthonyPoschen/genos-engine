@@ -70,6 +70,19 @@ pub const CONE_SPECULAR: &str = "cone_specular";
 /// volume boundary pops the presented frame.
 pub const CONE_CLIP_STABLE: &str = "cone_clip_stable";
 
+/// A magnified optic zooms the one camera (`scope::ScopeView::render_tan`).
+///
+/// Knocking this out leaves the camera at 1x and magnifies the presented
+/// frame on the lens in screen space: the chart is still 4x, but its edges
+/// are four pixels wide.
+pub const SCOPE_TRUE_ZOOM: &str = "scope_true_zoom";
+
+/// A reflex sight's dot is drawn in the direction of its parallax-free point.
+///
+/// Knocking this out draws the dot where it is on the glass: it moves on the
+/// target when the eye moves in the window.
+pub const RETICLE_AT_INFINITY: &str = "reticle_at_infinity";
+
 /// True when the named production guard is in force.
 #[must_use]
 #[inline]
@@ -122,6 +135,8 @@ mod tests {
         assert!(super::guard(super::CONE_LAMP_FOLLOW));
         assert!(super::guard(super::CONE_SPECULAR));
         assert!(super::guard(super::CONE_CLIP_STABLE));
+        assert!(super::guard(super::SCOPE_TRUE_ZOOM));
+        assert!(super::guard(super::RETICLE_AT_INFINITY));
         assert!(super::guard("unknown_guard"));
     }
 }

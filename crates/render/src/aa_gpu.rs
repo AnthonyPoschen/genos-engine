@@ -392,6 +392,15 @@ impl Gpu {
                 64,
                 matrix.as_ptr() as *const c_void,
             );
+            let portal = self.scope_portal_words();
+            (self.fns.cmd_push)(
+                self.cmd,
+                self.layout,
+                16,
+                64,
+                crate::scope::PORTAL_BYTES,
+                portal.as_ptr() as *const c_void,
+            );
             let mut bound = std::ptr::null_mut();
             if depth_first {
                 // The opaque shapes' depth first: the shading pass then runs once per
@@ -683,5 +692,17 @@ impl Gpu {
                 );
             }
         }
+    }
+}
+
+impl Gpu {
+    /// This frame's scope portal words (zero: no cut).
+    pub(crate) fn scope_portal_words(&self) -> [u32; crate::scope::PORTAL_WORDS] {
+        self.scope_portal
+    }
+
+    /// This frame's scope lens words (zero: no lens).
+    pub(crate) fn scope_lens_words(&self) -> [u32; crate::scope::LENS_WORDS] {
+        self.scope_lens
     }
 }
