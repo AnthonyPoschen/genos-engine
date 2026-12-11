@@ -108,6 +108,17 @@ A weapon that moves has a rig in its mesh document and a mechanism file beside i
 - The muzzle flash is a lit marker for 30 ms: the renderer has no emissive or particle path for a skinned character yet (issue #568).
 - Look at the mechanism: `genos-weapons --dump` gives the bone transforms per tick, and a copy of the document posed by those transforms, drawn with `render_view hard_edges: 40`, gives clay pictures at any tick. In the viewer, open the Weapon drawer, or send `viewer_view` `{weapon: {action: fire}, clip: weapon, time: T, play: false}` and step `time` to hold frames of the cycle.
 
+## A second rifle: the AK
+
+`assets/source/ak/` is the second worked example (an AKM-pattern rifle: `akkit.py` frame, `ak_body.py`, `ak_attach.py`, `bake_all.py`, `install.py`, `fit_check.py`, `overlay.py`, `clay.py`). It reuses `wkit.Doc` and `rig.py`.
+
+- Take the scale from a published length when there is no rail: the AK's 880 mm overall length gave 2.2011 px/mm on the primary photograph, and the sight radius (374 mm against 378 mm published) checks it. Record the landmarks as JSON (`references/landmarks.json`) and build from them in millimetres.
+- Author an attachment in the body's frame when it is easiest (stocks, handguards, the rear sight leaf, the optic): the slot's socket is then at the origin. A magazine's origin is its seat, a muzzle device's is the thread's shoulder.
+- A prism cap of a concave outline fans across the notch: the AK's first dust cover had a face across its recess, and the carrier crossed it (the intersection gate found it at the cap, `probe_cross.py`-style edge piercing). Build a concave section from convex pieces.
+- A rifle with no bolt hold-open sets `"hold_open": false`: the gates then expect the bolt forward on an empty chamber after the last shot and an empty reload that needs a rack.
+- The iron sight of a rifle with no optic rail is a slot too (`rear_sight`, one option: the leaf with its `sight_line` at the notch), so the `sights` list can name it.
+- Bake with `--finish-layers` and the `.weapon` `finish` as the build `--param` values (`bake_all.py`), so the baked maps are the default finish and the sliders compose from the layers.
+
 ## Optics and aiming down a sight
 
 A sight that the firer looks through is a lens, not a solid colour. The world is rendered once at 1x; a magnified optic is a screen-space lens that traces the eye through the optic's data (ADR 0052). The record is `docs/systems/scopes.md`.

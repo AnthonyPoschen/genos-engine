@@ -57,6 +57,9 @@ The library is in `assets/materials/`. "Light base" means a 0.45 to 0.8 grey mea
 | `skin` | Hands, faces. Light base; set the tone with `tint` (examples in the recipe). |
 | `hair_short` | Hair cards and short hair caps. Strands along +y. Light base, default dark brown. |
 | `eye_sclera`, `eye_iris`, `eye_cornea`, `teeth` | Eyes and mouth. The iris takes its colour from `tint`. The renderer draws the cornea opaque: keep it out of the game mesh, or it hides the iris. |
+| `blued_steel` | AK-pattern barrels, sights, muzzle devices, steel magazines. Dark blue-black oxide on steel (metal); wear shows bright steel. |
+| `wood_laminate`, `wood_plain` | AK-pattern furniture: laminated birch (plies along x: contour stripes on curved faces) or solid wood (rings round +z). Wear rubs the finish off to light raw wood. |
+| `bakelite` | Red-brown phenolic grips and magazines. |
 | `lens_clear`, `lens_smoke` | Eyewear lenses. Opaque in the renderer. |
 
 The camo is generated (`camo.layers`), not a copy of the OCP artwork. Do not import a camouflage texture; tune the layers.
@@ -154,6 +157,10 @@ A game recolours a tintable material without a new bake:
 - A tint multiplies the baked colour. White changes nothing. A tint cannot make a dark material light. For a coloured part use a tintable recipe with a light base (as `test_tintable`), not a black one.
 - Only the first four recipes with `tintable: true` get a channel. Worn edges are out of the mask, so the tint does not cover bare metal.
 - The tint applies when the colour image loads. There is no per-instance GPU tint yet.
+
+## 6. A weapon's finish at run time
+
+A weapon's `wear` and `dirt` (0 to 1) change all its materials at once with no new bake. Bake with `genos-mesh-build --finish-layers`: it also writes `<name>_albedo_clean.png`, `<name>_orm_clean.png` and `<name>_finish.png`. The viewer composes the maps from them (`viewer_view {weapon: {wear, dirt}}`). Check a bake with `finish_compose STEM WEAR DIRT --compare` at the values it was baked at. The material pass is about four times slower with the layers. See `docs/systems/material-recipes.md`.
 
 ## Review
 
