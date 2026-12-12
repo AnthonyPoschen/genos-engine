@@ -117,6 +117,22 @@ genos-editor --headless --viewer-gpu --size 560x640 --frames 40 --mcp-port 0 --o
 - `target` is the orbit centre (column `i` is at x = 0.2 × i); `distance` down to 0.03 gives a macro of the sphere, where the weave and the relief show.
 - Look at each material at two distances. At game distance a camo must read as the pattern; at macro distance the threads and pebbles must read as the material, not as lines or noise.
 
+### Check wood grain on two cuts
+
+Bake each recipe separately so both boxes occupy the same position and material slot.
+
+```sh
+for recipe in wood_plain wood_laminate; do
+  cargo run --release -p genos-meshkernel --example material_swatches -- \
+    --out "genos-debug/material-bake/$recipe" --size 1024 --box 0.08 "$recipe"
+done
+```
+
+1. Open each `built/swatches.json` in the viewer. Centre the box at `[0,0,0]` with distance `0.16` and pitch `0`.
+2. Compare `albedo` at yaw `0` (end grain) and `1.5708` (side grain). Check whether fibres remain visible between the rings or within each veneer. Even stripes on the end and a blank side can both come from the pattern.
+3. If the rings look straight, read the material index in `swatches_materials.json`. Check where `material_bake.rs` applies `seeded`. A 17.31 m offset per slot moved the first recipe's ring centre about 19.5 m from the sample. A local centre restored the arcs in an isolated calculation, but the side still showed regular bands.
+4. Compare `roughness`, `normal` and `lit` at the same angles and at a grazing angle. If stripes appear in albedo, changing gloss alone leaves them in place. Verify the final result on the asset at its actual texel density.
+
 ## 4. Read the maps
 
 `genos-mesh-build` writes these beside the mesh:
@@ -164,7 +180,11 @@ A weapon's `wear` and `dirt` (0 to 1) change all its materials at once with no n
 
 ## Review
 
+Before judging a lit screenshot, read MCP `render.get_material_stats`. In each `texture_stream` line wait for `shown` to reach `wanted` or a finer level (smaller number). Check colour and normal separately after a slot or view change. A dressed character showed a black, shiny surface while the normal atlas was still at mip 13. A fixed frame count or the first atlas alone can miss this.
+
 Judge materials only in lit renders through the real renderer with the environment light on, then run the stage gates in [mesh-critique/GATES.md](../mesh-critique/GATES.md) (wear, markings, texture sampling, metallic).
+
+When a finish slider seems stuck, test three distinct values in sequence at one fixed view. Save the reported values and the same crop of the surface each time. Exclude the slider itself from the crop. A moving thumb can hide stale texture pixels in a whole-frame comparison. If the second change fails, check how the viewer identifies generated maps of the same size. To check pointer input separately, run `cargo test -p genos-editor-dock --test viewer a_finish_drag`.
 
 ## Do not
 
