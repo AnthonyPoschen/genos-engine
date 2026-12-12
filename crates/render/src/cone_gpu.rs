@@ -1460,7 +1460,9 @@ impl Gpu {
                 map_push[3] = 4;
                 self.cone_dispatch(16, map_push, (1, 1));
                 compute_ind(self);
-                self.cone_dispatch_indirect(17, push(0), CONE_IND_MAP_TRACE_AT);
+                let mut trace_push = push(0);
+                trace_push[3] = u32::from(crate::gate::guard(crate::gate::CONE_DRAG_SHADOW));
+                self.cone_dispatch_indirect(17, trace_push, CONE_IND_MAP_TRACE_AT);
                 compute(self);
                 self.cone.maps_new = false;
             }

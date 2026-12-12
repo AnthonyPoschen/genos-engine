@@ -24,7 +24,7 @@
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World};
+use genos_render::{Renderer, World, CONE_DRAG_SHADOW};
 use genos_scene::{Camera, Floor, Light, LightingPreset, LightingSettings, Scene, Shape, Solid, Vec3, Wall};
 use genos_window::Window;
 
@@ -368,4 +368,25 @@ fn a_moving_lamp_keeps_its_near_shadow_edge() {
         old_grade.near,
         kept_grade.near
     );
+}
+
+/// A gizmo drag often leaves an unchanged draw between updates. Every new
+/// position then had to fade from the coarsest map, even with budget left.
+#[test]
+fn a_lamp_drag_after_a_pause_uses_the_current_shadow() {
+    let case = Case { label: "drag", rays: 21, near: 0.0, tiles: 1024 };
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut world = World::from_scene(scene(&case));
+    resident(window, renderer, &world);
+    let _ = settle(window, renderer, &world);
+    lamp_at(&mut world, FRAMES);
+    let first = luma(&draw(window, renderer, &world));
+    let parked = luma(&settle(window, renderer, &world));
+    let (edge, _) = band(&parked);
+    assert!(edge.iter().filter(|&&on| on).count() > 1000, "missing reference edge");
+    let error = mean_over(&edge, &first, &parked);
+    eprintln!("first frame after a pause: {error:.2} codes off the parked edge");
+    assert!(error < 5.0, "the first shadow is {error:.2} codes off (guard {CONE_DRAG_SHADOW})");
 }

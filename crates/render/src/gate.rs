@@ -54,6 +54,9 @@ pub const CONE_FIELD_SEAT: &str = "cone_field_seat";
 /// that moves leaves its light where it was.
 pub const CONE_LAMP_FOLLOW: &str = "cone_lamp_follow";
 
+/// Use the current lamp map immediately when a drag resumes after a pause.
+pub const CONE_DRAG_SHADOW: &str = "cone_drag_shadow";
+
 /// The cone-traced cascades give a metal its specular light: the sun's and
 /// the lamps' highlights and the specular cone (`cone_cascades.specular`).
 ///
@@ -168,6 +171,7 @@ mod tests {
         assert!(super::guard(super::CONE_TABLE_CAP));
         assert!(super::guard(super::CONE_FIELD_SEAT));
         assert!(super::guard(super::CONE_LAMP_FOLLOW));
+        assert!(super::guard(super::CONE_DRAG_SHADOW));
         assert!(super::guard(super::CONE_SPECULAR));
         assert!(super::guard(super::CONE_CLIP_STABLE));
         assert!(super::guard(super::SCOPE_SCREEN_LENS));
