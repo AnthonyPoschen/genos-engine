@@ -31,7 +31,7 @@ crates/lighting-ref/src/report.rs 1
 crates/load-check/tests/consumer.rs 3
 crates/load/src/bin.rs 1
 crates/load/src/gltf.rs 16
-crates/load/src/inflate.rs 10
+crates/load/src/inflate.rs 9
 crates/load/src/jpeg.rs 23
 crates/load/src/mesh.rs 3
 crates/load/src/mips.rs 1
