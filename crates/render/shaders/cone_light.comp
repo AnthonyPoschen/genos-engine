@@ -151,6 +151,7 @@ bool carried(int level, vec3 seat, int face, vec3 n, bool in_frustum, bool in_wo
     vec3 eye = vec3(uintBitsToFloat(cwork.w[CONE_PREV_EYE]), uintBitsToFloat(cwork.w[CONE_PREV_EYE + 1u]), uintBitsToFloat(cwork.w[CONE_PREV_EYE + 2u]));
     bool world_only = cone_world_layer_on() && cone_clip_stable_on();
     float t_far = 0.0;
+    float weight = 1.0;
     int cand[4];
     if (world_only) {
         if (!in_world_far) {
@@ -165,6 +166,17 @@ bool carried(int level, vec3 seat, int face, vec3 n, bool in_frustum, bool in_wo
         }
         vec3 away = abs(seat - eye);
         float dist = max(away.x, max(away.y, away.z));
+        // The world pass tests cell centres. A face can lose its probe
+        // half a cell before the nominal reach. Fade only the probe term,
+        // using the continuous face position and the same eye as the keys.
+        // dims.w = 2 restores the hard edge for the knockout test.
+        if (pc.dims.w != 2u) {
+            float limit = CONE_WORLD_FAR_REACH - CONE_HALF * cone_size(CONE_WORLD_FAR);
+            weight = 1.0 - smoothstep(limit - CONE_WORLD_BLEND, limit, dist);
+            if (weight <= 0.0) {
+                return true;
+            }
+        }
         float near_limit = CONE_WORLD_NEAR_REACH - CONE_WORLD_NEAR_PAD * cone_size(CONE_WORLD_NEAR);
         t_far = clamp((dist - (near_limit - CONE_WORLD_BLEND)) / CONE_WORLD_BLEND, 0.0, 1.0);
     } else {
@@ -217,7 +229,7 @@ bool carried(int level, vec3 seat, int face, vec3 n, bool in_frustum, bool in_wo
             irr_near = tmp;
         } else {
             has_far = ok;
-            irr_far = tmp;
+            irr_far = tmp * weight;
         }
     }
     if (!world_only) {
@@ -388,7 +400,7 @@ vec3 target_light_at(int level, ivec3 cell, int face, vec3 seat, vec3 albedo, fl
         // sun at once, or it stayed black until a probe reached it, and
         // popped lit as the camera came near (Anthony, 25 Nov 2026).
         // The world layer's own test (cone_world.comp): the middle of the
-        // 4 m voxel that holds the face, so a face holds only where a world
+        // 2 m voxel that holds the face, so a face holds only where a world
         // probe will come for it.
         float wide = cone_size(CONE_WORLD_FAR);
         vec3 away = abs((floor(inside / wide) + CONE_HALF) * wide - scene.eye.xyz);
