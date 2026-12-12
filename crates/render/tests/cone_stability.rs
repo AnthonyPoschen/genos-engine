@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_field_seat`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
+//! `cone_field_seat`, `cone_first_frame`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_FIELD_SEAT, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WORLD_FADE};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_FIELD_SEAT, CONE_FIRST_FRAME, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WORLD_FADE};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -66,6 +66,22 @@ fn camera(yaw: f32) -> Camera {
     let mut camera = Camera::opening();
     camera.set_pose(Vec3::new(0.0, 1.4, 3.0), yaw, -0.25);
     camera
+}
+
+#[test]
+fn the_lamp_lights_the_wall_on_the_first_presented_frame() {
+    let (_gpu, mut owner) = open();
+    let mut wall = scene();
+    wall.floor.color = [0.0; 3];
+    let world = World::from_scene(wall);
+    let frame = PresentedFrame::from_draw(&mut owner.window, &mut owner.device, &world, &camera(0.0));
+    let luma = frame.luma();
+    let lit = luma.iter().filter(|&&value| value > 16.0).count();
+    eprintln!("first frame: {lit} of {} pixels lit", luma.len());
+    assert!(
+        lit > luma.len() / 10,
+        "only {lit} pixels lit by the lamp on the first frame (guard {CONE_FIRST_FRAME})"
+    );
 }
 
 fn draw(window: &mut Window, renderer: &mut Renderer, world: &World, camera: &Camera) -> PresentedFrame {

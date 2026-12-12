@@ -138,6 +138,7 @@ E-numbered entries (E01-E25) come from the Engine chat and cover work with no S-
 
 | ID | Date | Idea | Result | Commit / patch |
 |---|---|---|---|---|
+| [START](experiments/START-first-frame.md) | 2026-12-13 | Trace direct light until the first cone field is available | First presented frame lit in both wall replays. Indirect light still builds up. | `lighting/first-frame` |
 | [BRICK](experiments/BRICK-lookup.md) | 2026-12-12 | Page the voxel field’s brick table on large sparse levels and preserve fine cells at the corners of the map | Prototype. 211 → 50 MiB in the sparse scene. Fine lighting restored at 8 km. Mixed frame times. Shadow sort shortcut rejected. | `c9736a8f`, `23b7a3a0` |
 | [FRAME](experiments/FRAME-cost.md) | 2026-12-12 | Pack coarse bricks, skip unused distance reads and narrow the shadow edge search | Moving lamps improved. Five-sample shortcuts and alternating upper cones failed image checks. Includes a sparse 16 km extent test. | `29cf0692`, `6b835717`, `3c8b2ca8` |
 | [HYBRID](experiments/HYBRID-distant-lamps.md) | 2026-12-12 | Transfer distant lamps to probe rays or cone emitters | Rejected for visible shadow and brightness errors. Moving lights got cheaper, parked lights did not reliably improve. | `bc02aff1`, `11a64c87` |
