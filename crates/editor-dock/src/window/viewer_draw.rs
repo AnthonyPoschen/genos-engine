@@ -8,6 +8,7 @@ use genos_gizmo::{Picture, Pixel, Stroke};
 use genos_ui::{Paint, Rect};
 
 use super::viewer::{Layout, Viewer, FRESH_FRAMES};
+use super::viewer_checks::Status;
 use super::{Editor, Vec3};
 use crate::widgets::{fill, text, BUTTON, DIM, FIELD, HOT, PANEL, ROW_H, SELECT, TEXT, TITLE};
 
@@ -22,8 +23,7 @@ const BUDGET: usize = 9000;
 impl Editor {
     /// The full-screen view's rectangles and strokes, or nothing when it is closed.
     pub(super) fn paint_viewer(&mut self, content: Rect) -> (Vec<Paint>, Vec<Stroke>) {
-        self.refresh_viewer();
-        let documents = self.mesh_source.map_or(0, |source| (source.names)().len());
+        let documents = self.mesh_names().len();
         let drawer_rows = self.drawer_rows();
         let gpu = self.viewer_gpu;
         let Some(viewer) = self.viewer.as_mut() else { return (Vec::new(), Vec::new()) };
@@ -65,6 +65,15 @@ impl Editor {
         let mut rects = Vec::new();
         paint_frame(&mut rects, viewer, &layout, &shaded, &bone_paints, !gpu);
         paint_drawer(&mut rects, &layout, &drawer_rows);
+        if let Some(status) = self.mesh_load.status() {
+            let line = Rect { x: content.x, y: content.y + content.h - 26.0, w: content.w, h: 26.0 };
+            fill(&mut rects, line, PANEL);
+            text(&mut rects, &status, line.x + 12.0, line.y + 4.0, if self.mesh_load.error.is_some() { BAD } else { AMBER }, line.w - 24.0);
+        } else {
+            let snapshot = &viewer.snapshot;
+            let counts = format!("{} v  {} f  {} bones", snapshot.positions.len(), snapshot.faces.len(), snapshot.bones.len());
+            text(&mut rects, &counts, content.x + 12.0, content.y + content.h - 22.0, DIM, content.w * 0.5);
+        }
         let mut strokes = if viewer.error.is_none() || !viewer.shown.positions.is_empty() { mesh_strokes(viewer, layout.area) } else { Vec::new() };
         strokes.extend(bone_strokes);
         (rects, strokes)
@@ -107,13 +116,18 @@ fn paint_frame(rects: &mut Vec<Paint>, viewer: &Viewer, layout: &Layout, shaded:
         text(rects, label, rect.x + 6.0, rect.y + 2.0, TEXT, rect.w - 4.0);
     }
     tooltip(rects, viewer, layout);
-    let counts = format!("{} v  {} f  {} bones", snapshot.positions.len(), snapshot.faces.len(), snapshot.bones.len());
-    text(rects, &counts, layout.area.x + 12.0, layout.area.y + layout.area.h - 22.0, DIM, layout.area.w * 0.5);
     if layout.checks.w > 0.0 {
         fill(rects, layout.checks, PANEL);
         let mut y = layout.checks.y + 4.0;
-        if snapshot.checks.is_empty() {
-            text(rects, "no checks ran", layout.checks.x + 8.0, y + 2.0, DIM, layout.checks.w - 16.0);
+        let status = match &viewer.checks {
+            Status::Deferred | Status::Running => Some(("Checking mesh...", AMBER)),
+            Status::Failed(reason) => Some((reason.as_str(), BAD)),
+            Status::Ready if snapshot.checks.is_empty() => Some(("no checks ran", DIM)),
+            Status::Ready => None,
+        };
+        if let Some((message, color)) = status {
+            text(rects, message, layout.checks.x + 8.0, y + 2.0, color, layout.checks.w - 16.0);
+            y += ROW_H;
         }
         for check in &snapshot.checks {
             let (mark, color) = if check.ok { ("ok ", OK) } else { ("BAD", BAD) };

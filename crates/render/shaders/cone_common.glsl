@@ -1,4 +1,4 @@
-// The cone-traced cascades (experimental, lighting key `cone_cascades`):
+// Cone-traced cascades (lighting key `cone_cascades`):
 // the voxel field (crates/render/src/cone_field.rs), the cone march, the
 // direction bins, the probe hash and the work buffer's layout. Every cone
 // pass includes lighting_common.glsl first, then this.
@@ -317,8 +317,8 @@ const uint CONE_HASH_SCREEN = 9u;
 // The world layer (cone_world.comp): probes on the surfaces about the eye that
 // no pixel covers, so the light pass has light for what the camera does not
 // see. Off screen is far coarser than on it (Anthony, 25 Nov 2026: the world
-// layer must cost a fraction of the screen's): 2 m voxels within 8 m of the
-// eye, 4 m ones out to 16 m; traced on CONE_WORLD_CASCADES cascades (the far
+// layer must cost a fraction of the screen's): 1 m voxels within 12 m of the
+// eye, 2 m ones out to 24 m; traced on CONE_WORLD_CASCADES cascades (the far
 // field taken from the sky), and a CONE_WORLD_SHARE of them each frame.
 const int CONE_WORLD_NEAR = 6;
 const float CONE_WORLD_NEAR_REACH = 12.0;

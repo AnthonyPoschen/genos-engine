@@ -17,14 +17,17 @@
 //!   atlas at a coarse mip. A black and white edge must draw as a ramp, not a
 //!   step (guard `atlas_linear_stretch`).
 
+#[path = "common/card.rs"]
+mod card;
 mod common;
 
+use card::{card, empty_world};
 use common::PresentedFrame;
 use genos_render::{
-    identity_pose, Bounds, DebugView, DrawKind, Object, Renderer, ViewMode, World,
+    DebugView, Renderer, ViewMode, World,
     ATLAS_FINEST_DRAW, ATLAS_LINEAR_STRETCH,
 };
-use genos_scene::{Camera, Floor, Scene, Vec3};
+use genos_scene::Camera;
 use genos_window::Window;
 
 /// Window size. The picture is graded in these pixels.
@@ -59,23 +62,6 @@ fn open() -> (
     )
 }
 
-fn empty_world() -> World {
-    let mut scene = Scene::from_lists(
-        Floor {
-            position: Vec3::new(0.0, -50.0, 0.0),
-            half_x: 0.5,
-            half_z: 0.5,
-            color: [0.0, 0.0, 0.0],
-        },
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    );
-    scene.ceiling = None;
-    scene.sky = None;
-    World::from_scene(scene)
-}
-
 /// A square image: `texel(x, y)` is true for white, false for black.
 fn image(texel: impl Fn(u32, u32) -> bool) -> Vec<u8> {
     let mut rgba = Vec::new();
@@ -86,46 +72,6 @@ fn image(texel: impl Fn(u32, u32) -> bool) -> Vec<u8> {
         }
     }
     rgba
-}
-
-/// A card facing the eye, centred at `(x, y)` on the plane `z`, `span` metres
-/// on a side, its UVs spanning `uv` of its image. `bounds_z` is where the
-/// streamer measures its distance from.
-fn card(surface: usize, x: f32, y: f32, z: f32, span: f32, uv: f32) -> Object {
-    let half = span * 0.5;
-    let (left, right, low, top) = (x - half, x + half, y - half, y + half);
-    Object {
-        hidden: false,
-        affects_light: false,
-        bounds: Bounds {
-            center: [x, y, z],
-            half: [half, half, 0.01],
-        },
-        kind: DrawKind::Mesh {
-            vertices: vec![
-                [left, low, z],
-                [right, low, z],
-                [right, top, z],
-                [left, low, z],
-                [right, top, z],
-                [left, top, z],
-            ],
-            normals: Vec::new(),
-            texcoords: vec![
-                [0.0, uv],
-                [uv, uv],
-                [uv, 0.0],
-                [0.0, uv],
-                [uv, 0.0],
-                [0.0, 0.0],
-            ],
-            color: [1.0, 1.0, 1.0],
-            colors: Vec::new(),
-            pose: identity_pose(),
-            emission: [0.0; 3],
-            surface: Some(surface),
-        },
-    }
 }
 
 fn eye_height(camera: &Camera) -> f32 {

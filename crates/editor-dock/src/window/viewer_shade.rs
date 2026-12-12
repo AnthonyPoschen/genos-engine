@@ -25,20 +25,7 @@ const LEVELS: f32 = 47.0;
 const BACKGROUND: [f32; 3] = [0.10, 0.10, 0.11];
 const PI: f32 = std::f32::consts::PI;
 
-/// The surface the preview draws every face with.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PreviewMaterial {
-    /// Linear base colour.
-    pub base: [f32; 3],
-    pub metallic: f32,
-    pub roughness: f32,
-}
-
-impl Default for PreviewMaterial {
-    fn default() -> Self {
-        Self { base: [0.72, 0.74, 0.78], metallic: 0.0, roughness: 0.6 }
-    }
-}
+pub use genos_scene::PreviewMaterial;
 
 /// The finished picture, as quantised colours row by row.
 pub(super) struct Image {

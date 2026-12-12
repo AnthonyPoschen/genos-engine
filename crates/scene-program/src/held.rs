@@ -333,6 +333,10 @@ pub fn part_key(slot: &str, option: &str) -> String {
 /// be drawn gets a note there. Returns how many options are drawn, and what
 /// could not be read.
 pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, name: &str, doc: &Mesh, root: &Path) -> (usize, Vec<String>) {
+    dress_options(snapshot, Some(name), doc, root)
+}
+
+pub(crate) fn dress_options(snapshot: &mut genos_scene::MeshSnapshot, editor: Option<&str>, doc: &Mesh, root: &Path) -> (usize, Vec<String>) {
     let mut drawn = 0;
     let mut problems = Vec::new();
     let mut extra = Vec::new();
@@ -387,7 +391,9 @@ pub fn dress(snapshot: &mut genos_scene::MeshSnapshot, name: &str, doc: &Mesh, r
             problems.extend(notes.into_iter().map(|n| format!("slot {} option {}: {n}", slot.name, option.name)));
         }
     }
-    crate::held_weapon::set_extra(name, extra);
+    if let Some(name) = editor {
+        crate::held_weapon::set_extra(name, extra);
+    }
     (drawn, problems)
 }
 

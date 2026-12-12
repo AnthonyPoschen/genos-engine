@@ -84,8 +84,7 @@ const CONE_PROBE_SLACK: u64 = 6;
 const CONE_CASCADE_SHARE: u64 = 3;
 const CONE_MIN_CAP: u64 = 64;
 /// Cascade-0 room for the world layer's probes (`cone_world.comp`): one a
-/// surface face at 2 m within 8 m of the eye and 4 m within 16 m;
-/// Sponza has about 7,500 such faces on screen or off.
+/// surface face at 1 m within 12 m of the eye and 2 m within 24 m.
 const CONE_WORLD_CAP: u64 = 16_384;
 /// Header words cleared each frame; the layout follows them.
 const CONE_CLEARED: u64 = 64;
@@ -159,11 +158,10 @@ const CONE_KEEP_WINDOW: f32 = 0.1;
 /// Frames after any light or sky change during which kept cones are bypassed
 /// (`period = 1`) and all world-layer probes refresh each frame so multi-bounce
 /// light settles in a few frames instead of waiting on cached cones or
-/// quarter-rate world turns.
+/// one-in-eight world turns.
 const CONE_LIGHT_FLUSH_FRAMES: u32 = 4;
 /// Threads the light pass runs a fine brick and a coarse brick.
 const CONE_BRICK_VOXELS: u64 = 512;
-const CONE_PADDED_VOXELS: u64 = 1000;
 const CONE_APRON_VOXELS: u64 = 488;
 const CONE_IND_PROBES_AT: u64 = 188;
 const CONE_IND_CONES_AT: u64 = 203;
@@ -968,9 +966,11 @@ impl Gpu {
         }
         if self.cone.pipes[0].is_null() && self.lighting.ready {
             let codes: [&[u8]; CONE_PIPES] = [CONE_INSERT_SPV, CONE_COMPACT_SPV, CONE_CHAIN_SPV, CONE_TRACE_SPV, CONE_WEIGHTS_SPV, CONE_MERGE_SPV, CONE_SHADE_SPV, CONE_LAMPS_SPV, CONE_SPREAD_SPV, CONE_LIGHT_SPV, CONE_WORLD_SPV, CONE_SUN_SPV, CONE_RESOLVE_SPV, CONE_FILL_SPV, CONE_TARGETS_SPV, CONE_LAMP_SPV, CONE_MAP_LIST_SPV, CONE_MAP_TRACE_SPV, CONE_SPECULAR_SPV];
-            for (k, code) in codes.iter().enumerate() {
-                self.cone.pipes[k] = self.make_compute_pipe(code, self.lighting.layout, CONE_PIPE_NAMES[k])?;
+            let mut batch = compute_batch::Batch::new(self);
+            for ((target, name), code) in self.cone.pipes.iter_mut().zip(CONE_PIPE_NAMES).zip(codes) {
+                batch.add(target, name, code, None);
             }
+            block(|| batch.compile(&mut self.pipeline_times))?;
         }
         Ok(())
     }
@@ -1307,6 +1307,9 @@ impl Gpu {
         self.cone.lit_at = Some(now);
         self.cone.fresh = false;
         let mut light_push = push(0);
+        if !crate::gate::guard(crate::gate::CONE_WORLD_FADE) {
+            light_push[3] = 2;
+        }
         light_push[11] = toward.to_bits();
         // The frame's count for the sun shares' turns; bit 31 marches every
         // face (a new field), bit 30 this frame's share of them (a sun
@@ -1393,7 +1396,7 @@ impl Gpu {
         self.cone.light_flush = self.cone.light_flush.saturating_sub(1);
         self.cone.frames = self.cone.frames.wrapping_add(1);
         if cone.world_layer {
-            self.cone_dispatch(10, world_push, line(coarse_bricks * CONE_PADDED_VOXELS));
+            self.cone_dispatch(10, world_push, line(coarse_bricks * CONE_BRICK_VOXELS));
             compute(self);
         }
         self.cone_stamp(4);
@@ -1458,7 +1461,9 @@ impl Gpu {
                 map_push[3] = 4;
                 self.cone_dispatch(16, map_push, (1, 1));
                 compute_ind(self);
-                self.cone_dispatch_indirect(17, push(0), CONE_IND_MAP_TRACE_AT);
+                let mut trace_push = push(0);
+                trace_push[3] = u32::from(crate::gate::guard(crate::gate::CONE_DRAG_SHADOW));
+                self.cone_dispatch_indirect(17, trace_push, CONE_IND_MAP_TRACE_AT);
                 compute(self);
                 self.cone.maps_new = false;
             }

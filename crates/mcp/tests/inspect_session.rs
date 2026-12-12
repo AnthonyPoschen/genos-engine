@@ -516,7 +516,7 @@ fn check_picture(client: &Client) {
     );
     assert_eq!(
         image.get("data").and_then(Value::as_str),
-        Some(inspect::base64(PNG_1X1).as_str())
+        Some("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
     );
     let meta = object_of(&picture);
     assert_eq!(meta.get("width").and_then(Value::as_u64), Some(1));
@@ -527,4 +527,11 @@ fn check_picture(client: &Client) {
         .and_then(Value::as_str)
         .is_some_and(|text| text.contains("entity-id")));
     shot.join().expect("shot");
+}
+
+#[test]
+fn screenshot_base64_preserves_both_padded_tails() {
+    // The final two bytes of the PNG checksum, with either padding length.
+    assert_eq!(inspect::base64(&[0x82]), "gg==");
+    assert_eq!(inspect::base64(&[0x60, 0x82]), "YII=");
 }

@@ -167,7 +167,6 @@
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::os::raw::c_char;
-use std::path::PathBuf;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -180,10 +179,13 @@ use crate::world::World;
 
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 
+mod compute_batch;
 mod fog;
 mod media_check;
+mod opening;
 mod particle_pass;
 mod pass_sync;
+mod pipeline_cache;
 mod skinning;
 mod stage;
 mod stream_probe;
@@ -325,7 +327,23 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<(Self, genos_window::ShutdownPermit), String> {
-        let gpu = Gpu::open(display, surface, width, height)?;
+        Self::open_with_overlay(display, surface, width, height, &[])
+    }
+
+    /// Present an initial set of screen rectangles before compiling lighting.
+    /// This transient presentation does not advance scene history or frame counters.
+    /// An empty slice preserves the normal clear on launch.
+    ///
+    /// # Errors
+    /// Returns the device, swapchain or pipeline error that prevented startup.
+    pub fn open_with_overlay(
+        display: *mut c_void,
+        surface: *mut c_void,
+        width: u32,
+        height: u32,
+        overlay: &[ScreenRect],
+    ) -> Result<(Self, genos_window::ShutdownPermit), String> {
+        let gpu = Gpu::open(display, surface, width, height, overlay)?;
         let width = gpu.extent_w;
         let height = gpu.extent_h;
         let unfilled = gpu.unfilled;
@@ -1040,6 +1058,9 @@ impl Renderer {
         let began = Instant::now();
         let result = self.draw_frame(world, camera, overlay, readback, wireframe);
         self.gpu.draw_ms = Some(began.elapsed().as_secs_f32() * 1000.0);
+        if result.is_ok() {
+            self.gpu.checkpoint_pipeline_cache();
+        }
         result
     }
 
@@ -1714,7 +1735,7 @@ impl Renderer {
         self.gpu.lighting_sun_stats()
     }
 
-    /// How long each pipeline took to build, in build order.
+    /// Individual pipeline durations in registration order. Parallel jobs overlap.
     pub fn pipeline_times(&self) -> Vec<(String, Duration)> {
         self.gpu.pipeline_times.clone()
     }
@@ -2079,6 +2100,7 @@ struct Gpu {
     pipeline_times: Vec<(String, Duration)>,
     /// Driver pipeline cache, persisted across launches.
     pipeline_cache: Handle,
+    pipeline_cache_disk: pipeline_cache::DiskCache,
     desc_layout: Handle,
     desc_pool: Handle,
     /// Raster set of the frame being recorded: `raster_sets[flight]`.
@@ -2540,6 +2562,7 @@ impl Gpu {
         wl_surface: *mut c_void,
         width: u32,
         height: u32,
+        opening: &[ScreenRect],
     ) -> Result<Self, String> {
         unsafe {
             let get_instance = load_instance_proc()?;
@@ -3025,6 +3048,7 @@ impl Gpu {
                 depth_equal_only: false,
                 pipeline_times: Vec::new(),
                 pipeline_cache: std::ptr::null_mut(),
+                pipeline_cache_disk: pipeline_cache::DiskCache::from_properties(&prop_bytes),
                 desc_layout: std::ptr::null_mut(),
                 desc_pool: std::ptr::null_mut(),
                 desc_set: std::ptr::null_mut(),
@@ -3180,13 +3204,14 @@ impl Gpu {
             let swap = Instant::now();
             gpu.recreate(width, height)?;
             note_startup("swapchain", swap);
-            // The window is already mapped. Present a dark frame before the
-            // lighting pipelines compile, so the surface is not left blank.
-            let clear = Instant::now();
-            gpu.present_loading_frame()?;
-            note_startup("first present (clear)", clear);
+            if opening.is_empty() {
+                gpu.present_opening(&[])?;
+            }
             let pipes = Instant::now();
             gpu.create_startup_pipelines()?;
+            if !opening.is_empty() {
+                gpu.present_opening(opening)?;
+            }
             block(|| gpu.make_lighting())?;
             note_startup("pipelines", pipes);
             // Before the scene exists. Otherwise a potato launch still builds
@@ -3377,98 +3402,10 @@ impl Gpu {
             );
         }
         eprintln!(
-            "genos-startup pipeline total: {:.1} ms ({} pipes)",
+            "genos-startup pipeline total: {:.1} ms ({} pipes, overlapping worker times)",
             total.as_secs_f64() * 1000.0,
             self.pipeline_times.len()
         );
-    }
-
-    fn create_pipeline_cache(&mut self) -> Result<(), String> {
-        let path = pipeline_cache_path();
-        let bytes = std::fs::read(&path).ok();
-        let initial_len = bytes.as_ref().map_or(0, Vec::len);
-        #[repr(C)]
-        struct Info {
-            s_type: i32,
-            next: *const c_void,
-            flags: u32,
-            size: usize,
-            data: *const c_void,
-        }
-        let info = Info {
-            s_type: 17,
-            next: std::ptr::null(),
-            flags: 0,
-            size: initial_len,
-            data: bytes
-                .as_ref()
-                .map_or(std::ptr::null(), |b| b.as_ptr().cast()),
-        };
-        unsafe {
-            check(
-                (self.fns.create_pipeline_cache)(
-                    self.device,
-                    &info as *const Info as *const u8,
-                    std::ptr::null(),
-                    &mut self.pipeline_cache,
-                ),
-                "pipeline cache",
-            )?;
-        }
-        if initial_len == 0 {
-            eprintln!("genos-startup pipeline cache: new {}", path.display());
-        } else {
-            eprintln!(
-                "genos-startup pipeline cache: loaded {initial_len} B from {}",
-                path.display()
-            );
-        }
-        Ok(())
-    }
-
-    fn save_pipeline_cache(&self) {
-        if self.pipeline_cache.is_null() || self.device.is_null() {
-            return;
-        }
-        let path = pipeline_cache_path();
-        let mut size = 0usize;
-        unsafe {
-            if (self.fns.get_pipeline_cache_data)(
-                self.device,
-                self.pipeline_cache,
-                &mut size,
-                std::ptr::null_mut(),
-            ) != VK_SUCCESS
-                || size == 0
-            {
-                return;
-            }
-        }
-        let mut data = vec![0u8; size];
-        let mut got = size;
-        unsafe {
-            if (self.fns.get_pipeline_cache_data)(
-                self.device,
-                self.pipeline_cache,
-                &mut got,
-                data.as_mut_ptr(),
-            ) != VK_SUCCESS
-            {
-                return;
-            }
-        }
-        data.truncate(got);
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = path.with_extension("bin.tmp");
-        if std::fs::write(&tmp, &data).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
-            eprintln!(
-                "genos-startup pipeline cache: saved {} B to {}",
-                data.len(),
-                path.display()
-            );
-        }
     }
 
     fn destroy_pipeline_cache(&mut self) {
@@ -3483,105 +3420,6 @@ impl Gpu {
             );
         }
         self.pipeline_cache = std::ptr::null_mut();
-    }
-
-    /// Present a dark frame as soon as the swapchain exists, before the lighting
-    /// pipelines compile. The window is already mapped, and those compiles are
-    /// the wait after a shader change. This is not a counted game frame.
-    fn present_loading_frame(&mut self) -> Result<(), String> {
-        if self.cmd.is_null() || self.swapchain.is_null() || self.render_done.is_null() {
-            return Ok(());
-        }
-        if self.flight_live[self.flight] {
-            self.wait_fence(self.fence, "loading present wait")?;
-            self.flight_live[self.flight] = false;
-        }
-        let (acquire, index) = self.acquire_index();
-        if acquire == OUT_OF_DATE {
-            return Ok(());
-        }
-        if acquire != VK_SUCCESS && acquire != SUBOPTIMAL {
-            return Err(format!("acquire failed: {acquire}"));
-        }
-        let Some(&swap) = self.swap_images.get(index as usize) else {
-            return Err("swapchain image missing".into());
-        };
-        let fences = [self.fence];
-        unsafe {
-            check(
-                (self.fns.reset_fences)(self.device, 1, fences.as_ptr()),
-                "reset fence",
-            )?;
-            check((self.fns.reset_cmd)(self.cmd, 0), "reset cmd")?;
-            self.begin_reused(self.cmd)?;
-            self.image_barrier(swap, 0, 7, 0x1, 0x1000, 0, 0x1000);
-            let color = [0.04f32, 0.04, 0.05, 1.0];
-            #[repr(C)]
-            struct Range {
-                aspect: u32,
-                mip: u32,
-                levels: u32,
-                layer: u32,
-                layers: u32,
-            }
-            let range = Range {
-                aspect: 1,
-                mip: 0,
-                levels: 1,
-                layer: 0,
-                layers: 1,
-            };
-            (self.fns.cmd_clear_color)(
-                self.cmd,
-                swap,
-                7,
-                color.as_ptr().cast(),
-                1,
-                &range as *const Range as *const u8,
-            );
-            self.image_barrier(swap, 7, 1000001002, 0x1000, 0x2000, 0x1000, 0);
-            check((self.fns.end_cmd)(self.cmd), "end cmd")?;
-            #[repr(C)]
-            struct Submit {
-                s_type: i32,
-                next: *const c_void,
-                wait_count: u32,
-                waits: *const Handle,
-                stages: *const u32,
-                cmd_count: u32,
-                cmds: *const Handle,
-                signal_count: u32,
-                signals: *const Handle,
-            }
-            let wait_sem = [self.image_ready];
-            let wait_stage = [0x1000u32];
-            let signal_sem = [self.render_done];
-            let cmd = [self.cmd];
-            let submit = Submit {
-                s_type: 4,
-                next: std::ptr::null(),
-                wait_count: 1,
-                waits: wait_sem.as_ptr(),
-                stages: wait_stage.as_ptr(),
-                cmd_count: 1,
-                cmds: cmd.as_ptr(),
-                signal_count: 1,
-                signals: signal_sem.as_ptr(),
-            };
-            check(
-                (self.fns.queue_submit)(
-                    self.queue,
-                    1,
-                    &submit as *const Submit as *const u8,
-                    self.fence,
-                ),
-                "loading present submit",
-            )?;
-        }
-        self.present_index = index;
-        let _ = self.queue_present()?;
-        self.wait_fence(self.fence, "loading present")?;
-        Ok(())
     }
 
     fn recreate(&mut self, width: u32, height: u32) -> Result<(), String> {
@@ -7483,34 +7321,7 @@ impl Gpu {
     }
 
     fn shader(&self, code: &[u8]) -> Result<Handle, String> {
-        #[repr(C)]
-        struct Info {
-            s_type: i32,
-            next: *const c_void,
-            flags: u32,
-            size: usize,
-            code: *const u32,
-        }
-        let info = Info {
-            s_type: 16,
-            next: std::ptr::null(),
-            flags: 0,
-            size: code.len(),
-            code: code.as_ptr() as *const u32,
-        };
-        let mut module = std::ptr::null_mut();
-        unsafe {
-            check(
-                (self.fns.create_shader)(
-                    self.device,
-                    &info as *const Info as *const u8,
-                    std::ptr::null(),
-                    &mut module,
-                ),
-                "shader",
-            )?;
-        }
-        Ok(module)
+        compute_batch::Compiler::new(self).shader(code)
     }
 
     fn make_image(
@@ -10954,12 +10765,6 @@ fn note_startup(name: &str, start: Instant) {
 
 /// Driver pipeline cache file. Lives under ./genos-debug so the renderer
 /// does not read the environment to choose a path.
-fn pipeline_cache_path() -> PathBuf {
-    PathBuf::from("genos-debug")
-        .join("pipeline-cache")
-        .join("vk-pipeline-cache.bin")
-}
-
 fn teardown_phase(name: &str, f: impl FnOnce()) {
     let start = Instant::now();
     f();

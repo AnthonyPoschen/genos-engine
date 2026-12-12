@@ -48,6 +48,8 @@ While the search is being typed the letters are the search's and not the mesh vi
 
 ## The docked Assets panel in genos-editor
 
+The inspector uses the reference index built during the last panel scan. Use Ref to see changes made on disk. Double-click, Enter and Open in viewer start a [background mesh open](mesh-workbench.md#the-editors-mesh-viewer). The viewport shows the requested path or any error.
+
 The Assets leaf of `genos-editor` (`crates/editor-dock/src/window/assets_pane.rs`, the tree in `assets_tree.rs`) shows the same `Library` as a folder tree.
 
 - Filter bar: All, Mesh, Tex, Scn, Role (steps through the roles), +F (show companion files) and Ref (scan again). Rows are logical assets: a companion file (a map, a material legend, a `.weapon` rig, a manifest) folds under its main file until +F shows it ([asset organization](asset-organization.md)). The search also takes the catalogue's hits (description, tags, synonyms), and the foot shows the row's role and description. The kind filter and the search work together.

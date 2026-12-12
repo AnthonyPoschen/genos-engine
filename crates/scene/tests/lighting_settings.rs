@@ -142,12 +142,15 @@ fn quality_presets_use_cone_cascades_and_fallback_stays_direct() {
     assert!(low.cone.enabled);
     assert_eq!(low.cone.probe_px, 24);
     assert_eq!(low.cone.count, 3);
+    assert_eq!(low.cone.shade_scale, 4);
+    assert!(low.cone.bounce && low.cone.world_layer);
     assert!(!low.cone.specular);
 
     let medium = LightingSettings::preset(LightingPreset::Medium);
     assert!(medium.cone.enabled);
     assert_eq!(medium.cone.probe_px, 16);
     assert_eq!(medium.cone.count, 4);
+    assert_eq!(medium.cone.shade_scale, 2);
     assert!(medium.cone.specular);
 
     let high = LightingSettings::default();
@@ -156,6 +159,7 @@ fn quality_presets_use_cone_cascades_and_fallback_stays_direct() {
     assert_eq!(high.cone.probe_px, 12);
     assert_eq!(high.cone.theta, 2);
     assert_eq!(high.cone.count, 5);
+    assert_eq!(high.cone.shade_scale, 2);
     assert!(high.cone.specular);
     assert!(high.cone.world_layer);
     assert!(!high.gi.enabled);

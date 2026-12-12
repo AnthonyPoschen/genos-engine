@@ -269,11 +269,23 @@ still run. The process exits 0 when every scene that drew met its own floor.
 a saved setup are not in this binary yet.
 
 On a box without a GPU this runs on lavapipe under a headless Weston
-(`XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY`). The first run after a shader change spends
-minutes compiling pipelines. The window presents a dark frame as soon as the
-swapchain exists, then those pipelines compile. A `VkPipelineCache` is stored at
-`./genos-debug/pipeline-cache/vk-pipeline-cache.bin`. Startup steps print
-`genos-startup` lines to stderr.
+(`XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY`). The scene runner presents a clear
+frame before compilation. The [editor shows its opening dock](editor/README.md#startup).
+The `genos-startup` lines on stderr distinguish renderer startup from the
+first scene. Compare elapsed times across launches. Individual compile
+durations overlap.
+
+The renderer saves the opening scene's Vulkan pipelines after the first
+successful draw and checks for additions at shutdown. The file lives at
+`./genos-debug/pipeline-cache/vk-pipeline-cache-<vendor>-<device>-<uuid>.bin`.
+The vendor and device IDs and the pipeline cache UUID come from the device.
+A driver with a different UUID gets its own file. Compatible data from the
+old `vk-pipeline-cache.bin` migrates on first use. The renderer ignores
+incompatible or header-only data and retries with an empty cache if the
+driver rejects an older blob. Writes use a staging file and atomic rename.
+For a cold-cache comparison, launch from a separate working directory and
+keep the same scene, assets and driver. Run again from that directory to
+measure reuse. The `--out` flag selects the debug artifacts independently.
 
 Scripted verdicts (`docs/VERIFY.md`) judge a repeat of the same picture or
 frame time. They print one PASS, FAIL, UNSURE, or ERROR line and leave the evidence

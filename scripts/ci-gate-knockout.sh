@@ -10,11 +10,14 @@ cd "$root"
 tests=(
   "gate_presented:the_direct_light_is_in_the_presented_frame:${DIRECT_GUARD:-direct_in_compose}"
   "gate_presented:the_bounce_adds_light_to_the_presented_frame:${BOUNCE_GUARD:-bounce_in_compose}"
+  "gate_presented:the_runtime_finish_changes_the_presented_surface:${FINISH_GUARD:-runtime_finish}"
   "restir_moving_grain:a_moving_point_lamp_does_not_grain_a_flat_wall:${WALL_GUARD:-moving_lamp_wall}"
   "penumbra:the_penumbra_is_in_the_presented_frame:${DISC_GUARD:-lamp_disc}"
   "cone_stability:the_cone_cascades_drop_nothing_and_turn_back_to_the_same_frame:${CONE_CAP_GUARD:-cone_table_cap}"
   "cone_stability:a_turn_of_the_head_does_not_move_a_cone_probe:${CONE_SEAT_GUARD:-cone_field_seat}"
   "cone_stability:a_moved_lamp_lights_from_its_new_place_in_the_next_frame:${CONE_LAMP_GUARD:-cone_lamp_follow}"
+  "cone_moving_shadow:a_lamp_drag_after_a_pause_uses_the_current_shadow:${CONE_DRAG_GUARD:-cone_drag_shadow}"
+  "cone_stability:leaving_the_world_layer_does_not_switch_off_a_wall_at_once:${CONE_WORLD_FADE_GUARD:-cone_world_fade}"
   "cone_stability:a_clip_volume_swap_keeps_the_presented_frame_steady:${CONE_CLIP_STABLE_GUARD:-cone_clip_stable}"
   "cone_specular:a_metal_shows_what_it_reflects:${CONE_SPECULAR_GUARD:-cone_specular}"
   "scope_picture:the_acog_magnifies_four_times_and_the_rest_stays_at_1x:${SCOPE_LENS_GUARD:-scope_screen_lens}"
@@ -50,6 +53,7 @@ cargo test -p genos-render --test gate_presented -- --test-threads=1 --nocapture
 cargo test -p genos-render --test restir_moving_grain -- --test-threads=1 --nocapture
 cargo test -p genos-render --test penumbra the_penumbra_is_in_the_presented_frame -- --test-threads=1 --exact --nocapture
 cargo test -p genos-render --test cone_stability -- --test-threads=1 --nocapture
+cargo test -p genos-render --test cone_moving_shadow a_lamp_drag_after_a_pause_uses_the_current_shadow -- --exact --nocapture
 cargo test -p genos-render --test cone_specular -- --test-threads=1 --nocapture
 cargo test -p genos-render --test scope_picture -- --test-threads=1 --nocapture
 cargo test -p genos-render --test atlas_stream -- --test-threads=1 --nocapture

@@ -988,6 +988,9 @@ impl LightingSettings {
                 s.cone.probe_px = 24;
                 s.cone.count = 3;
                 s.cone.finest_probe = 0.25;
+                // Gather indirect light once per 4x4 block. The resolve
+                // still shades lamps per pixel and fills unmatched surfaces.
+                s.cone.shade_scale = 4;
                 s.cone.lamp_map_tiles = 256;
                 s.cone.moving_rays = MOVING_RAYS_MIN;
                 s.cone.specular = false;

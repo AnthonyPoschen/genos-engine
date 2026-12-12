@@ -126,11 +126,15 @@ fn checkpoint(name: &str, point: &str) -> Result<(), String> {
 
 /// The fake weapon's wear, in thousandths: the Weapon drawer's finish slider sets it.
 static WEAR: AtomicU32 = AtomicU32::new(350);
+static FINISH_WRITES: AtomicU32 = AtomicU32::new(0);
 
 /// Only "box" holds a weapon: a state with a finish, and `wear` sets it.
 fn weapon(doc: &str, args: &genos_json::Value) -> Result<genos_json::Value, String> {
     if doc != "box" {
         return Err("no weapon".into());
+    }
+    if args.get("wear").is_some() || args.get("dirt").is_some() {
+        FINISH_WRITES.fetch_add(1, Ordering::SeqCst);
     }
     if let Some(w) = args.get("wear").and_then(genos_json::Value::as_f64) {
         WEAR.store(format!("{:.0}", (w * 1000.0).clamp(0.0, 1000.0)).parse().unwrap_or(0), Ordering::SeqCst);
@@ -202,6 +206,7 @@ fn the_clips_drawer_slides_an_animator_parameter_by_where_it_is_pressed() {
 #[test]
 fn the_weapon_drawer_slides_the_finish_wear_by_where_it_is_pressed() {
     let _turn = turn();
+    WEAR.store(350, Ordering::SeqCst);
     REVISION.store(1, Ordering::SeqCst);
     let mut editor = editor();
     editor.open_viewer("box").expect("open");
@@ -214,6 +219,30 @@ fn the_weapon_drawer_slides_the_finish_wear_by_where_it_is_pressed() {
     click(&mut editor, [row[0] - 40.0, row[1]], 0);
     let lower = f64::from(WEAR.load(Ordering::SeqCst)) / 1000.0;
     assert!(lower < wear, "pressed nearer its start it goes down: {lower}");
+}
+
+#[test]
+fn a_finish_drag_tracks_the_original_slider_and_sends_each_change_once() {
+    let _turn = turn();
+    let mut editor = editor();
+    editor.open_viewer("box").expect("open");
+    editor.drive(r#"{"do":"viewer_view","drawer":"weapon"}"#).expect("drawer");
+    let [start, y] = editor.viewer_row_pixel("wear ").expect("wear");
+    let other_y = editor.viewer_row_pixel("dirt ").expect("dirt")[1];
+    FINISH_WRITES.store(0, Ordering::SeqCst);
+    for tick in 0..5 {
+        frame(&mut editor, [start, y], true, tick * 16);
+    }
+    assert_eq!(FINISH_WRITES.load(Ordering::SeqCst), 1, "holding still must not reapply a finish");
+    frame(&mut editor, [start + 80.0, other_y], true, 80);
+    frame(&mut editor, [start + 80.01, other_y], true, 88);
+    let live = WEAR.load(Ordering::SeqCst);
+    assert_eq!(FINISH_WRITES.load(Ordering::SeqCst), 2, "one value step despite subpixel movement");
+    assert!(live > 0 && live < 1000, "the first slider still moves while crossing another row");
+    frame(&mut editor, [VIEW[0] - 1.0, other_y], false, 96);
+    assert_eq!(WEAR.load(Ordering::SeqCst), 1000, "release outside the track clamps to the end");
+    frame(&mut editor, [start, y], false, 112);
+    assert_eq!(FINISH_WRITES.load(Ordering::SeqCst), 3);
 }
 
 fn editor() -> Editor {
@@ -246,6 +275,7 @@ fn a_mesh_backed_object_has_an_open_mesh_button_and_a_cooked_one_does_not() {
     assert_eq!(viewer(&editor).get("open").and_then(genos_json::Value::as_bool), Some(false));
     frame(&mut editor, at, true, 0);
     frame(&mut editor, at, false, 30);
+    finish_open(&mut editor);
     assert_eq!(editor.viewer_document(), Some("box"));
     let state = viewer(&editor);
     assert_eq!(state.get("doc").and_then(genos_json::Value::as_str), Some("box"));
@@ -277,6 +307,98 @@ fn the_panel_draws_strokes_for_each_overlay_and_lists_the_checks() {
     let checks = state.get("checks").and_then(genos_json::Value::as_array).expect("checks");
     assert_eq!(checks.len(), 2);
     assert_eq!(checks[0].get("ok").and_then(genos_json::Value::as_bool), Some(false));
+}
+
+fn finish_checks(editor: &mut Editor) -> genos_json::Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let _ = editor.paint();
+        let state = viewer(editor);
+        if text_of(&state, "checks_status").as_deref() != Some("pending") {
+            return state;
+        }
+        assert!(std::time::Instant::now() < deadline, "mesh checks did not finish");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn mesh_checks_wait_for_the_drawer_and_discard_an_old_revision() {
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+
+    static GATE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = Mutex::new(None);
+    static RUNS: AtomicU32 = AtomicU32::new(0);
+    fn check(name: &str, revision: u64) -> Result<Vec<SnapshotCheck>, String> {
+        RUNS.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(name, "box");
+        if revision == 1 {
+            let (started, release) = GATE.lock().expect("gate").take().expect("one request");
+            started.send(()).expect("start");
+            release.recv_timeout(Duration::from_secs(5)).map_err(|error| error.to_string())?;
+        }
+        Ok(vec![SnapshotCheck { name: "topology".into(), ok: false, detail: format!("revision {revision}") }])
+    }
+
+    let _turn = turn();
+    REVISION.store(1, Ordering::SeqCst);
+    let mut editor = editor();
+    editor.set_viewer_gpu(true);
+    editor.set_mesh_checks(check);
+    editor.open_viewer("box").expect("open");
+    let _ = editor.paint();
+    assert_eq!(text_of(&viewer(&editor), "checks_status").as_deref(), Some("deferred"));
+    assert_eq!(RUNS.load(Ordering::SeqCst), 0);
+    let (begin, started) = mpsc::channel();
+    let (release, block) = mpsc::channel();
+    *GATE.lock().expect("gate") = Some((begin, block));
+    click(&mut editor, [VIEW[0] - 112.0, 18.0], 0);
+    let _ = editor.paint();
+    started.recv_timeout(Duration::from_secs(5)).expect("drawer requests checks");
+    REVISION.store(2, Ordering::SeqCst);
+    assert!(!editor.paint().rects.is_empty());
+    assert_eq!(text_of(&viewer(&editor), "checks_status").as_deref(), Some("pending"));
+    release.send(()).expect("release old check");
+    let state = finish_checks(&mut editor);
+    assert_eq!(text_of(&state, "checks_status").as_deref(), Some("ready"));
+    let rows = state.get("checks").and_then(genos_json::Value::as_array).expect("checks");
+    assert_eq!(rows.len(), 2, "preserve immediate rows without duplicates");
+    assert_eq!(text_of(&rows[0], "detail").as_deref(), Some("revision 2"));
+    assert_eq!(rows[0].get("ok").and_then(genos_json::Value::as_bool), Some(false));
+    assert_eq!(text_of(&rows[1], "name").as_deref(), Some("skin"));
+    for open in [false, true] {
+        editor.drive(&format!(r#"{{"do":"viewer_view","checks":{open}}}"#)).expect("toggle");
+        let _ = finish_checks(&mut editor);
+    }
+    assert_eq!(RUNS.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn viewer_reports_checker_errors_and_leaves_non_native_checks_alone() {
+    let _turn = turn();
+    let mut editor = editor();
+    editor.set_mesh_source(MeshSource {
+        snapshot: |name| {
+            let mut data = snapshot(name)?;
+            if name == "other" {
+                data.kind = "asset".into();
+            }
+            Ok(data)
+        },
+        ..SOURCE
+    });
+    editor.set_mesh_checks(|_, _| Err("mesh unavailable".into()));
+    let show = genos_json::parse(r#"{"do":"viewer_view","checks":true}"#).expect("request");
+    editor.open_viewer("box").expect("open");
+    let reply = editor.viewer_call(&show).expect("show");
+    assert_eq!(text_of(&reply, "checks_status").as_deref(), Some("pending"));
+    let failed = finish_checks(&mut editor);
+    assert_eq!(text_of(&failed, "checks_status").as_deref(), Some("error"));
+    assert_eq!(text_of(&failed, "checks_error").as_deref(), Some("mesh unavailable"));
+    editor.open_viewer("other").expect("open");
+    let reply = editor.viewer_call(&show).expect("show");
+    assert_eq!(text_of(&reply, "checks_status").as_deref(), Some("ready"));
+    assert_eq!(reply.get("checks_error"), Some(&genos_json::Value::Null));
 }
 
 #[test]
@@ -582,6 +704,21 @@ fn the_clips_drawer_plays_a_clip_and_a_held_time_poses_the_picture() {
 }
 
 #[test]
+fn the_meshes_toolbar_reopens_the_document_without_waiting_for_its_snapshot() {
+    let _turn = turn();
+    let mut editor = editor();
+    editor.prepare_mesh_on_open(|_| std::thread::current().id());
+    let viewport = editor.paint().viewport;
+    click(&mut editor, [viewport.x + 150.0, viewport.y - 10.0], 0);
+    assert_eq!(text_of(&viewer(&editor), "loading").as_deref(), Some("box"));
+    assert!(editor.viewer_row_pixel("saved/later.json").is_some());
+    finish_open(&mut editor);
+    assert_eq!(editor.viewer_document(), Some("box"));
+    assert_ne!(editor.take_prepared_mesh::<std::thread::ThreadId>().expect("prepared"), std::thread::current().id());
+    assert_eq!(text_of(&viewer(&editor), "drawer").as_deref(), Some("meshes"));
+}
+
+#[test]
 fn the_meshes_drawer_lists_open_and_saved_documents_and_opens_a_saved_one() {
     let _turn = turn();
     LATER.store(false, Ordering::SeqCst);
@@ -593,6 +730,7 @@ fn the_meshes_drawer_lists_open_and_saved_documents_and_opens_a_saved_one() {
     assert!(rows.iter().any(|r| r.trim() == "box") && rows.iter().any(|r| r.contains("saved/later.json")), "{rows:?}");
     let row = editor.viewer_row_pixel("saved/later.json").expect("the saved row");
     click(&mut editor, row, 0);
+    finish_open(&mut editor);
     assert_eq!(editor.viewer_document(), Some("later"));
     assert_eq!(text_of(&viewer(&editor), "drawer").as_deref(), Some("meshes"), "the drawer stays open on the next mesh");
 }
@@ -709,4 +847,80 @@ fn channel_inspection_modes_switch_via_editor_viewer_and_keep_overlays_intact() 
     assert!(call(&mut editor, r#"{"channel":"curvatures"}"#).is_err(), "unknown channel rejected");
     assert_eq!(text_of(&viewer(&editor), "channel").as_deref(), Some("normal"));
     REVISION.store(1, Ordering::SeqCst);
+}
+
+fn finish_open(editor: &mut Editor) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while text_of(&viewer(editor), "loading").is_some() {
+        assert!(std::time::Instant::now() < deadline, "mesh worker did not finish");
+        let _ = editor.paint();
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn pending_open_paints_the_previous_view_and_takes_only_the_latest_choice() {
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+
+    static STORE: Mutex<()> = Mutex::new(());
+    static GATE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = Mutex::new(None);
+
+    fn slow_snapshot(doc: &str) -> Result<MeshSnapshot, String> {
+        if doc == "later" {
+            let _store = STORE.lock().expect("fake document store");
+            let (loading, release) = GATE.lock().expect("test control").take().expect("one request");
+            loading.send(()).expect("notify");
+            release.recv_timeout(Duration::from_secs(5)).expect("frame ran during load");
+        }
+        snapshot(doc)
+    }
+    fn cached_names() -> Vec<String> {
+        assert!(STORE.try_lock().is_ok(), "the drawer should use its cached names");
+        names()
+    }
+    fn check_revision(doc: &str) -> Option<u64> {
+        assert!(STORE.try_lock().is_ok(), "the frame cannot wait for the document store");
+        revision(doc)
+    }
+
+    let _turn = turn();
+    let mut editor = editor();
+    editor.set_viewer_gpu(true);
+    editor.set_mesh_source(MeshSource { snapshot: slow_snapshot, names: cached_names, revision: check_revision, ..SOURCE });
+    editor.open_browser().expect("browse");
+    let (loading, started) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    *GATE.lock().expect("test control") = Some((loading, resume));
+    let row = editor.viewer_row_pixel("saved/later.json").expect("file");
+    click(&mut editor, row, 0);
+    started.recv_timeout(Duration::from_secs(5)).expect("loading");
+    assert!(!editor.paint().rects.is_empty());
+    assert_eq!(text_of(&viewer(&editor), "loading").as_deref(), Some("saved/later.json"));
+    assert_eq!(editor.viewer_document(), Some("box"));
+    let other = editor.viewer_row_pixel("other").expect("document");
+    click(&mut editor, other, 100);
+    release.send(()).expect("finish old request");
+    finish_open(&mut editor);
+    assert_eq!(editor.viewer_document(), Some("other"));
+}
+
+#[test]
+fn a_failed_open_keeps_the_old_view_and_escape_cancels_the_next_open() {
+    let _turn = turn();
+    let mut editor = editor();
+    editor.set_mesh_source(MeshSource { open_file: |_| Err("bad file".into()), ..SOURCE });
+    editor.open_browser().expect("browse");
+    let row = editor.viewer_row_pixel("saved/later.json").expect("file");
+    click(&mut editor, row, 0);
+    finish_open(&mut editor);
+    assert_eq!(editor.viewer_document(), Some("box"));
+    assert!(text_of(&viewer(&editor), "load_error").is_some_and(|error| error.contains("bad file")));
+    let other = editor.viewer_row_pixel("other").expect("document");
+    click(&mut editor, other, 100);
+    assert!(text_of(&viewer(&editor), "load_error").is_none());
+    editor.input(&EditorInput { keys: vec![EditorKey::Clear], ..EditorInput::default() }).expect("cancel");
+    assert!(text_of(&viewer(&editor), "loading").is_none());
+    let _ = editor.paint();
+    assert!(!editor.viewer_open());
 }

@@ -52,6 +52,56 @@ vec3 material_perturb(vec3 n, vec3 pos, vec2 uv, vec3 mapped) {
     return normalize(t / lt * tn.x + b / lb * tn.y + n * tn.z);
 }
 
+// See finish.rs. The baked tile remains available when the override is
+// cleared. A material change only updates the instance's packed controls.
+vec4 finish_tile(float column) {
+    vec4 rect = v_atlas;
+    rect.x += column * rect.z;
+    vec4 t = material_fetch(rect, v_uv);
+    return vec4(material_linear(t.r), material_linear(t.g), material_linear(t.b), t.a);
+}
+
+void apply_finish(inout vec3 base, inout float rough, inout float metal) {
+    const float byte_max = 255.0;
+    const float last_wear_threshold = 254.0; // 255 never wears.
+    const float wear_epsilon = 1e-5;
+    const float clean_column = 1.0;
+    const float worn_column = 2.0;
+    const float dirt_column = 3.0;
+    const float cavity_gain = 1.6;
+    const float film_strength = 0.4;
+    const float film_base = 0.6;
+    const float film_cavity = 0.4;
+    const float dirt_opacity = 0.85;
+    const vec3 film_color = vec3(0.16, 0.13, 0.095);
+    const float dirt_roughness = 0.6;
+    const float dirt_metal_cutoff = 0.5;
+    const float film_metal_cutoff = 0.25;
+    float wear = float((v_mat >> 8u) & 255u) / byte_max;
+    float dirt = float((v_mat >> 16u) & 255u) / byte_max;
+    vec4 rect = v_normal_atlas;
+    rect.x += rect.z;
+    vec4 params = material_normal_fetch(rect, v_uv);
+    float threshold = round(params.r * byte_max);
+    bool bare = threshold > 0.0 && threshold <= wear * last_wear_threshold + wear_epsilon;
+    vec4 layer = finish_tile(bare ? worn_column : clean_column);
+    base = v_albedo * layer.rgb;
+    metal = layer.a;
+    rough = bare ? params.b : params.g;
+    dirt *= params.a;
+    if (dirt > 0.0) {
+        vec4 grime = finish_tile(dirt_column);
+        float d = smoothstep(0.0, 1.0, grime.a * dirt * cavity_gain);
+        float film = film_strength * dirt * dirt * (film_base + film_cavity * grime.a);
+        base = mix(base, grime.rgb, d * dirt_opacity);
+        base = mix(base, film_color, film);
+        rough = mix(mix(rough, 1.0, d * dirt_roughness), 1.0, film);
+        if (d >= dirt_metal_cutoff || film >= film_metal_cutoff) {
+            metal = 0.0;
+        }
+    }
+}
+
 void main() {
     if (scope_portal_cuts(v_pos, v_mat)) {
         discard;
@@ -119,6 +169,12 @@ void main() {
                 }
                 if (want_rough) {
                     rough = norm_tex.a;
+                }
+                if ((v_mat & 64u) != 0u) {
+                    if ((v_mat & 128u) != 0u) {
+                        apply_finish(albedo, rough, metal);
+                    }
+                    albedo *= norm_tex.b;
                 }
             }
         }

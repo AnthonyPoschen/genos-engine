@@ -199,10 +199,10 @@ impl Editor {
         }
         if open.kind == AssetKind::Mesh {
             if let Some(doc) = open.asset.strip_prefix(DOCUMENT_SOURCE) {
-                return self.open_viewer(doc);
+                return self.request_mesh(super::viewer_load::Target::Document(doc.to_owned()));
             }
             if !open.asset.is_empty() && !open.asset.contains(':') && self.mesh_source.is_some() {
-                return self.open_file(&open.asset);
+                return self.request_mesh(super::viewer_load::Target::File(open.asset));
             }
         }
         let message = format!(

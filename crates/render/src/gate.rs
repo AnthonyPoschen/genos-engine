@@ -54,6 +54,12 @@ pub const CONE_FIELD_SEAT: &str = "cone_field_seat";
 /// that moves leaves its light where it was.
 pub const CONE_LAMP_FOLLOW: &str = "cone_lamp_follow";
 
+/// Use the current lamp map immediately when a drag resumes after a pause.
+pub const CONE_DRAG_SHADOW: &str = "cone_drag_shadow";
+
+/// Fade indirect light as faces leave the world layer.
+pub const CONE_WORLD_FADE: &str = "cone_world_fade";
+
 /// The cone-traced cascades give a metal its specular light: the sun's and
 /// the lamps' highlights and the specular cone (`cone_cascades.specular`).
 ///
@@ -114,6 +120,10 @@ pub const ATLAS_FINEST_DRAW: &str = "atlas_finest_draw";
 /// resident mip draws as square blocks.
 pub const ATLAS_LINEAR_STRETCH: &str = "atlas_linear_stretch";
 
+/// Apply wear and dirt to a surface at draw time. Knocking this out leaves
+/// the baked appearance in place for every setting.
+pub const RUNTIME_FINISH: &str = "runtime_finish";
+
 /// True when the named production guard is in force.
 #[must_use]
 #[inline]
@@ -164,6 +174,8 @@ mod tests {
         assert!(super::guard(super::CONE_TABLE_CAP));
         assert!(super::guard(super::CONE_FIELD_SEAT));
         assert!(super::guard(super::CONE_LAMP_FOLLOW));
+        assert!(super::guard(super::CONE_DRAG_SHADOW));
+        assert!(super::guard(super::CONE_WORLD_FADE));
         assert!(super::guard(super::CONE_SPECULAR));
         assert!(super::guard(super::CONE_CLIP_STABLE));
         assert!(super::guard(super::SCOPE_SCREEN_LENS));
@@ -171,6 +183,7 @@ mod tests {
         assert!(super::guard(super::SCOPE_LENS_ACCUMULATES));
         assert!(super::guard(super::SCOPE_ONE_VIEW));
         assert!(super::guard(super::RETICLE_AT_INFINITY));
+        assert!(super::guard(super::RUNTIME_FINISH));
         assert!(super::guard("unknown_guard"));
     }
 }

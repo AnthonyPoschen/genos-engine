@@ -129,48 +129,41 @@ fn pipeline_limit() -> Duration {
 
 #[test]
 fn lighting_pipelines_build_quickly() {
-    let (_gpu, owner) = open();
-    let renderer = &*owner.device;
+    let (_gpu, mut owner) = open();
+    let renderer = &mut *owner.device;
+    let startup = renderer.pipeline_times();
+    let built = |name: &str| startup.iter().any(|(pipeline, _)| pipeline == name);
+    // Direct waits for the first dispatch, sun compose for a small sun step.
+    assert!(!built("lighting sun compose") && !built("lighting direct"));
+    assert_eq!(startup.iter().filter(|(name, _)| name.starts_with("lighting")).count(), 9);
+    assert_eq!(built("cascade-pub"), renderer.lighting_settings().allocates_cache());
+
+    // Switch from the launch configuration to the full cache, then back
+    // and on again. A pipeline needed by the scene must be built exactly once.
+    let world = shipped_hall();
+    let camera = Camera::opening();
+    let initial = renderer.lighting_settings();
+    let mut full = initial.clone();
+    full.cone.enabled = false;
+    full.direct.enabled = true;
+    full.restir_di = false;
+    full.gi.enabled = true;
+    full.bounce.count = 1;
+    full.world_cache.enabled = true;
+    for settings in [full.clone(), initial, full] {
+        renderer.set_lighting_settings(settings);
+        let _ = owner.window.pump();
+        renderer.draw(&world, &camera, false).expect("draw after changing lighting");
+    }
     let times = renderer.pipeline_times();
-    let lighting: Vec<_> = times
-        .iter()
-        .filter(|(name, _)| name.starts_with("lighting"))
-        .collect();
-    assert!(
-        lighting
-            .iter()
-            .all(|(name, _)| *name != "lighting sun compose"),
-        "the sun compose is built on the first small step, not at startup: {times:?}"
-    );
-    // Nine names in LIGHTING_PASS_NAMES, plus "lighting gbuffer".
-    // "atrous-plain" and "screen-denoise" are timed, and "compose-maint" and
-    // "sh-drain" are too, but those names do not start with "lighting".
-    // "lighting sun compose" is built on the first small sun step and is
-    // excluded above. The frozen count is 10.
-    assert_eq!(
-        lighting.len(),
-        10,
-        "nine compute pipelines plus the gbuffer; atrous-plain and screen-denoise are not prefixed lighting: {times:?}"
-    );
-    let screen = times
-        .iter()
-        .find(|(name, _)| name == "screen-denoise")
-        .expect("screen-denoise pipeline");
+    for wanted in ["lighting direct", "cascade-pub", "cascade-l0-shade", "cascade-upper-shade", "reach"] {
+        assert_eq!(times.iter().filter(|(name, _)| name == wanted).count(), 1, "{wanted}: {times:?}");
+    }
     let limit = pipeline_limit();
     for (name, took) in &times {
         eprintln!("pipeline {name}: {:.3} s", took.as_secs_f64());
+        assert!(*took < limit, "{name} took {took:?} to build (limit {limit:?})");
     }
-    for (name, took) in lighting {
-        assert!(
-            *took < limit,
-            "{name} took {took:?} to build (limit {limit:?})"
-        );
-    }
-    assert!(
-        screen.1 < limit,
-        "screen-denoise took {:?} to build (limit {limit:?})",
-        screen.1
-    );
 }
 
 #[test]

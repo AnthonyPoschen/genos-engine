@@ -11,7 +11,7 @@ A person, or an agent, opens a scene in the dock, selects an object, and sees wh
 - The engine does not depend on this crate. `genos-editor-dock` depends on `genos-scene` and `genos-ui`. A `cargo metadata` check fails when a crate under `crates/` that is not itself an editor crate names an editor crate. `deny.toml` bans `genos-editor-dock` except as a dependency of `genos-editor-debug` and `genos-editor`.
 - The dock tree is `genos_ui::dock::editor_tree`. This crate names the leaves Viewport, Selection, and Debug. There is no hierarchy panel: a person picks in the viewport, and an agent selects by name. Parent and child links stay in the scene and move together; only an agent reparents.
 - The editor is agent first: the mouse looks, picks and nudges, and an agent authors. The selection panel is read only. It is a bill of materials for the primary selected object: what it is, its mesh, materials and textures, lights, rig and clips, and problems. A row that names an asset can be opened with a double click. The panel and the agent's `bill` read one description, so they never tell different stories. There is no number field: an exact value is a request to an agent.
-- Opening an asset is a request, `Open { kind, asset }`. The kind picks the viewer. The editor has no viewer for any kind yet, so a double click reports it and nothing opens. A viewer for each kind of asset, the mesh first, plugs in at `Editor::take_opens`.
+- Opening an asset is a request, `Open { kind, asset }`. The kind picks the viewer. The dock handles mesh requests through its [interactive mesh loader](../mesh-workbench.md#the-editors-mesh-viewer). Other requests reach the host through `Editor::take_opens`.
 - A selection is a set of scene handles. The panel shows the primary. Shift or Control click in the viewport toggles a handle in or out of the set. A click on empty viewport space, or Escape, clears the set. `P` selects the parent of the selection.
 - A viewport pick hits the nearest wall, square solid, circle solid, light, or model. A model is its world bounding box. A gizmo drag writes the pose, and undo restores it.
 - A menu label has no explanatory sentence. A tab label is one line and never breaks inside a word. No command is bound only to F1–F12.
@@ -30,10 +30,11 @@ A person, or an agent, opens a scene in the dock, selects an object, and sees wh
 - The Selection panel scrolls with the wheel. A double click on the Mesh row asks for the mesh view.
 - The Debug pages open on the `room` scene. `--scene` picks another. A change of scene, or of a setting, goes through the same settings code the lighting program uses, and a new scene becomes the editor's document.
 - MCP serves on 8765 (`--mcp-port`, else `GENOS_MCP_PORT`). The debug tools run each frame, so the scene edit tools and `screenshot` work; an agent's edit is adopted by the dock.
+- A mesh viewer slider follows the pointer until release, even outside its row. The editor sends each changed value immediately and clamps the last position to the track. Holding still sends no repeat edits. Wear and dirt each have 256 steps. Check the row values through `editor.viewer` and the drag behavior with `cargo test -p genos-editor-dock --test viewer a_finish_drag`.
 - `--frames N --headless --out DIR` writes `DIR/editor.png` and quits. `--drive JSON` runs an editor command once the scene is open. `--press X,Y` sends a left click at that window pixel; the pointer stays there between clicks so a dropdown list is not closed by a jump. On the Fog page, Enabled is fog, not reflections.
 - `--viewer-gpu` draws the mesh viewer with the full GPU path (the baked maps, lit, with ambient specular) on a software device too. Without it only a hardware GPU draws that path, and lavapipe gets the simpler CPU picture. Use it for headless review renders of baked materials: `genos-editor --headless --viewer-gpu --frames 40 --drive {"do":"open_file",...} --drive {"do":"viewer_view","target":[x,y,z],"distance":d}`.
 
-The mesh viewer is the package's other binary, `genos-mesh` (`make mesh`).
+The separate `genos-mesh` binary (`make mesh`) opens mesh-workbench workspaces.
 
 ## Code
 
@@ -86,7 +87,34 @@ ADR 0045 keeps the shell on `genos-ui`. ADR 0047 (proposed, on the design branch
 - Determinism: the same `drive` text on the same scene writes the same `inspect` text.
 - Headless server: a server links no editor crate. `genos-editor-debug --check` draws no window.
 
+## Startup
+
+The editor builds the dock from the opening scene and presents its panels
+with a viewport status message before compiling the lighting pipelines.
+This first picture is static. Input and MCP become available as the editor
+finishes initialization. The window continues answering compositor pings
+during compilation. The opening picture consumes no frame from `--frames`
+and advances no simulation or camera history.
+
+For startup measurements launch the release editor with the same scene,
+resolution, compositor and GPU. Record the [pipeline cache](../debugging.md)
+hit or miss and compare `genos-startup editor renderer ready` and
+`genos-startup editor first scene` on stderr. Both times start at editor
+initialization. The latter includes any pipelines requested on first draw.
+The `first present (dock)` line measures the presentation operation alone.
+Use compositor timestamps for window-to-dock latency. Check the first
+visible panels on the compositor because the final PNG only shows the
+completed frame.
+
 ## Probes
+
+In the GPU viewer, opening a native file reports import issues immediately. Request the full authoring report by opening Checks or sending `editor.viewer` with `{"do":"viewer_view","checks":true}`. Poll `editor.viewer` until `checks_status` is `ready` before judging the `checks` rows. A `deferred` value means validation has not started, `pending` means queued or running and `error` includes `checks_error`. Close and reopen Checks to retry. A closed or replaced document discards a late result. Software snapshots retain synchronous validation.
+
+For performance comparisons use the [native load probes](../asset-loading.md#native-mesh-loading-in-the-scene-runner) alongside the interactive test.
+
+To reproduce a slow interactive open, start a private editor at 1280×720 with `--drive '{"do":"asset_tree","search":"dressed_cage"}' --press 140,100 --press 140,100`. Check the row first if the layout changes. Observe the interval between presented frames and check `editor.viewer` while `loading` names the soldier. A drive that opens the file directly waits by design and bypasses the browser. The earlier dock-only test passed while building the host's hidden Limits tab waited on the mesh worker. Exercise both `cargo test -p genos-scene-program --features mesh the_limits_panel_keeps_drawing` and `cargo test -p genos-editor-dock --test viewer the_meshes_toolbar`.
+
+A private Weston session with the default headless renderer can reject hardware presentation. On the RTX 4070, `weston --backend=headless --renderer=gl` in a private runtime directory exposed the buffer formats the driver needed. Verify the GPU in the log. Keep the same driver for before and after measurements and distinguish the first visible frame from the editor's launch time.
 
 | Failure | What it means | Probe |
 |---|---|---|

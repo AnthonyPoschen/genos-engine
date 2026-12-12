@@ -9,6 +9,8 @@ Genos Engine is a game engine and a Linux editor. An agent works through the edi
 
 ## Connect
 
+For a direct HTTP client, send JSON-RPC `initialize` first and reuse the returned `Mcp-Session-Id` header on later calls, including `tools/list`. An HTTP 400 without this header can mean a live server with no session. Read `editor.viewer` without arguments to see the current document, slots, overlays and clip before changing a view. In the engine repository, [record clips in a private editor](../../docs/systems/animation.md#record-and-inspect-a-viewer-clip) to leave a person's view intact.
+
 - Start the editor: `genos-editor` (MCP on `http://127.0.0.1:8765/mcp`, `--mcp-port` changes it). In the engine repository, `make editor` does the same.
 - Add the server to your agent's MCP config as `genos-editor` (HTTP). If the tools do not answer, the editor is not running; ask the user to start it. Do not open windows or move the pointer on the user's desktop yourself.
 - Command-line tools work with no editor running:
@@ -44,6 +46,16 @@ Assets are organised by thing, not by file type. A **family** folder holds what 
 1. Run the stage gates in `mesh-critique/GATES.md`: a check must fail on a fault you can see before you trust it, and you look at the renders yourself at grazing angles.
 2. Run `genos-assets check` (0 findings).
 3. Run `session-retro`.
+
+## Reproduce a viewer stall
+
+For a slow launch, time the first visible panels and the first rendered scene separately. Capture the initial surface from the compositor. A final screenshot can hide a blank startup. Use the [editor startup probes](../../docs/systems/editor/README.md#startup) on the same GPU with a fresh working directory and a second launch there. Preserve the user's existing cache.
+
+Test the same click that caused the stall. In the engine repository use the [interactive browser probe](../../docs/systems/editor/README.md#probes) in a private editor. Record the largest gap between frames from the click through the first visible mesh, separately from total load time. A scripted file open or a dock test alone can miss a host panel waiting on the document store.
+
+For a native mesh, measure first open, repeat open and resident game spawn separately. Start each first-load probe in a new process so a warm texture cache cannot hide work. Use the [release probes](../../docs/systems/asset-loading.md#native-mesh-loading-in-the-scene-runner) in the engine repository. Report CPU preparation separately from presentation. In a scene runner capture verify that the scene finished loading before the shot. A fixed frame count includes the loading screen.
+
+For a quality review in the GPU viewer, request `editor.viewer` with `{"do":"viewer_view","checks":true}`. Poll until `checks_status` is `ready` and inspect each row. An empty list during `deferred` or `pending` gives no verdict. On `error`, read `checks_error`.
 
 ## Work efficiently
 

@@ -93,6 +93,7 @@ pub(crate) struct AssetsPane {
     inspect_cache: Option<(String, Vec<Line>)>,
     /// The logical assets of the scan, built on refresh.
     catalogue: Option<Catalogue>,
+    index: Option<Index>,
     /// Show companion files as rows of their own.
     companions: bool,
     /// Only rows whose logical asset has this role.
@@ -129,6 +130,7 @@ impl AssetsPane {
             last_content: None,
             inspect_cache: None,
             catalogue: None,
+            index: None,
             companions: false,
             role: None,
         }
@@ -205,7 +207,9 @@ impl AssetsPane {
         self.loaded = true;
         let library = Library::scan(&self.root);
         self.entries = library.assets().to_vec();
-        self.catalogue = Some(Catalogue::build(&Index::from_library(&library)));
+        let index = Index::from_library(&library);
+        self.catalogue = Some(Catalogue::build(&index));
+        self.index = Some(index);
         self.tree = None;
         if first {
             // The top folders start open.
@@ -215,7 +219,7 @@ impl AssetsPane {
         }
         if let Some(sel) = self.selected.clone() {
             if let Some(asset) = self.entries.iter().find(|entry| entry.path == sel).cloned() {
-                let lines = build_inspector_lines(&self.root, &asset, self.catalogue.as_ref());
+                let lines = build_inspector_lines(&self.root, &asset, self.catalogue.as_ref(), self.index.as_ref());
                 self.inspect_cache = Some((sel, lines));
             } else {
                 self.selected = None;
@@ -255,7 +259,7 @@ impl AssetsPane {
             .find(|entry| entry.path == path)
             .cloned()
             .ok_or_else(|| format!("no asset called {path}"))?;
-        let lines = build_inspector_lines(&self.root, &asset, self.catalogue.as_ref());
+        let lines = build_inspector_lines(&self.root, &asset, self.catalogue.as_ref(), self.index.as_ref());
         self.selected = Some(asset.path.clone());
         self.inspect_cache = Some((asset.path.clone(), lines));
         self.cursor = Some(asset.path.clone());
@@ -549,9 +553,11 @@ impl AssetsPane {
         let Some(asset) = self.entries.iter().find(|entry| entry.path == path).cloned() else {
             return PressOutcome::Handled;
         };
-        let lines = build_inspector_lines(&self.root, &asset, self.catalogue.as_ref());
-        self.selected = Some(asset.path.clone());
-        self.inspect_cache = Some((asset.path.clone(), lines));
+        if self.selected.as_deref() != Some(path) {
+            let lines = build_inspector_lines(&self.root, &asset, self.catalogue.as_ref(), self.index.as_ref());
+            self.selected = Some(asset.path.clone());
+            self.inspect_cache = Some((asset.path.clone(), lines));
+        }
         if open && matches!(asset.kind, Kind::Mesh | Kind::Model) {
             return PressOutcome::OpenMesh(asset.path);
         }
@@ -888,7 +894,7 @@ impl Editor {
                 self.selection = None;
                 self.extra.clear();
                 self.live.reset_panel();
-                self.open_file(&path)
+                self.request_mesh(super::viewer_load::Target::File(path))
             }
         }
     }
@@ -979,7 +985,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn build_inspector_lines(root: &Path, asset: &Asset, cat: Option<&Catalogue>) -> Vec<Line> {
+fn build_inspector_lines(root: &Path, asset: &Asset, cat: Option<&Catalogue>, index: Option<&Index>) -> Vec<Line> {
     let mut lines = vec![
         Line::new("Asset", short_name(&asset.path)),
         Line::new("Kind", asset.kind.name()),
@@ -1034,7 +1040,9 @@ fn build_inspector_lines(root: &Path, asset: &Asset, cat: Option<&Catalogue>) ->
             }
         }
     }
-    append_references(root, asset, &mut lines);
+    if let Some(index) = index {
+        append_references(index, asset, &mut lines);
+    }
     lines
 }
 
@@ -1043,8 +1051,7 @@ const MAX_REFERENCE_ROWS: usize = 24;
 
 /// The asset's key, what it uses and what uses it (ADR 0047). Each row names
 /// the field that holds the reference; opening a row selects that asset.
-fn append_references(root: &Path, asset: &Asset, lines: &mut Vec<Line>) {
-    let index = genos_assets::Index::build(root);
+fn append_references(index: &Index, asset: &Asset, lines: &mut Vec<Line>) {
     lines.push(Line::new("Key", index.key(&asset.path).map_or_else(|| "none".to_owned(), ToString::to_string)));
     for (label, used_by) in [("Uses", false), ("Used by", true)] {
         let found = if used_by { index.used_by(&asset.path, 1, false) } else { index.uses(&asset.path, 1, false) }.unwrap_or_default();

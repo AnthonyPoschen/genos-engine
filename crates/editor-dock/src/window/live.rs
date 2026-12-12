@@ -310,6 +310,7 @@ impl Editor {
 
     /// Open `scene` as a new document: no selection, no undo history.
     pub fn open_scene(&mut self, scene: genos_scene::Scene) {
+        self.mesh_load.cancel();
         self.scene = scene;
         self.names.clear();
         self.selection = None;
@@ -685,6 +686,10 @@ impl Editor {
             let window = view_rect(self.viewport);
             return self.viewer_input(window, input, dx, dy, pressed).map(|_| ());
         }
+        if input.keys.contains(&EditorKey::Clear) && self.mesh_load.status().is_some() {
+            self.mesh_load.cancel();
+            return Ok(());
+        }
         self.keys(&input.keys)?;
         // The arrows walk the Assets tree while it has focus, not the camera.
         let walk = if self.assets.focused() { [0.0; 3] } else { input.walk };
@@ -950,7 +955,7 @@ impl Editor {
             "rotate" => self.live.gizmos.set_mode(Mode::Rotate),
             "scale" => self.live.gizmos.set_mode(Mode::Scale),
             "sun" => self.select_sun()?,
-            "meshes" => self.open_browser()?,
+            "meshes" => self.open_mesh_drawer(true)?,
             other => self.run(other)?,
         }
         Ok(())
@@ -1129,10 +1134,12 @@ impl Editor {
                         fill(&mut rects, rect, if on { SELECT } else { BUTTON });
                         text(&mut rects, label, rect.x + 6.0, rect.y + 1.0, TEXT, rect.w);
                     }
-                    if !self.note.is_empty() {
+                    let status = self.mesh_load.status();
+                    let note = status.as_deref().unwrap_or(&self.note);
+                    if !note.is_empty() {
                         let strip = Rect { x: leaf.content.x, y: leaf.content.y + leaf.content.h - 18.0, w: leaf.content.w, h: 18.0 };
                         fill(&mut rects, strip, TITLE);
-                        text(&mut rects, &self.note, strip.x + 6.0, strip.y + 2.0, TEXT, strip.w - 12.0);
+                        text(&mut rects, note, strip.x + 6.0, strip.y + 2.0, TEXT, strip.w - 12.0);
                     }
                 }
             }

@@ -2,11 +2,14 @@
 """Author the soldier v2 locomotion clip sets (plan docs/plans/soldier-v2.md A1).
 
 Usage (from the repository root):
-  python3 -I tools/character/soldier_a1/locomotion.py [--skeleton PATH] [--out DIR] [--write]
+  python3 -I tools/character/soldier_a1/locomotion.py [--skeleton PATH] [--out DIR] [--walks-only | --crouch-only] [--write]
 
 --skeleton PATH  the shared skeleton (default assets/rigs/humanoid.skeleton)
 --out DIR        where the clip sets go without --write
                  (default ./genos-debug/soldier/a1/clips)
+--walks-only     regenerate just the free walk cycles on the production rig,
+                 preserving the installed sets and all later authoring passes
+--crouch-only    regenerate just the crouch walk cycles on the production rig
 --write          write assets/anims/humanoid_locomotion.clips and
                  assets/anims/humanoid_directional.clips (each keeps its key)
 
@@ -17,6 +20,10 @@ a C1 curve between lift and contact; the pelvis drops (an `offset` key) as far
 as the planted legs need to reach, with the knee never straight; two-bone IK
 gives the thigh, shin and foot keys. Phase 0 is the left foot's contact in
 every cycle; the right foot's is half a cycle later.
+
+Free hands use the project's own relaxed and fist poses in
+assets/anims/humanoid_hands.clips. Eight samples per cycle interpolate
+the finger rotations with a slight delay from knuckle to fingertip.
 """
 import argparse
 import json
@@ -47,8 +54,8 @@ GAITS = {
                 yaw=8, list=5, tilt=4, sway=0.008, lean=8, arm=34, elbow=82, elbow_swing=14, arm_out=12, width=0.07),
     "sprint": dict(v=6.0, T=0.56, duty=0.27, prog=3, ext=20, rate=120, window=(0.0, 0.98), reach_from=0.8, kick=True, prof=(0.8, 0.5), backward_swing=dict(prof=(0.5, 0.5), reach_until=0.25), n=28, hs=4, s1=0.08, s2=0.34, to=52, lift=0.24, skew=(1.1, 1.2), cap=0.0, flex=22,
                    yaw=10, list=4, tilt=6, sway=0.005, lean=14, arm=48, elbow=90, elbow_swing=18, arm_out=10, width=0.065),
-    "crouch_walk": dict(v=1.0, T=1.20, duty=0.66, n=36, hs=10, s1=0.14, s2=0.32, to=40, lift=0.06, skew=(1.6, 1.8), ankle_up=45.0, cap=-0.16, flex=0, back=0.12,
-                        yaw=4, list=3, tilt=16, sway=0.02, lean=18, arm=12, elbow=42, elbow_swing=10, arm_out=12, width=0.11),
+    "crouch_walk": dict(v=0.8, T=1.50, duty=0.66, n=36, hs=10, s1=0.14, s2=0.32, to=40, lift=0.06, skew=(1.6, 1.8), ankle_up=44.9, cap=-0.16, flex=0, back=0.12,
+                        yaw=4, list=3, tilt=16, sway=0.02, lean=18, arm_bias=14, arm=4, elbow=70, elbow_swing=3, arm_out=12, width=0.11),
 }
 
 # name suffix: move angle (+ is the character's left, +X), pelvis yaw toward the movement
@@ -81,7 +88,8 @@ EXTRA = {
 PLAN = {
     "walk": {0: (1.4, 0, 0, 0.5), 45: (1.1, 25, 0, 0.5), 67.5: (0.95, 15, 0, 0.3, 0.0, 0.9), 112.5: (0.95, -12, 0, 0.0, 0.0, 0.7), 90: (0.8, 0, 0, 0.15, 0.0, 0.55), 135: (1.1, -25, 0, 0.5), 180: (1.4, 0, 0, 0.5)},
     "run": {0: (3.8, 0, 0, 0.5), 45: (3.0, 26, 0, 0.5), 67.5: (2.7, 25, 0, 0.3, 0.4), 112.5: (2.6, -12, 0, 0.0, 0.6), 90: (2.4, 0, 0, 0.15, 0.85), 135: (3.0, -26, 0, 0.5), 180: (3.8, 0, 0, 0.5)},
-    "crouch_walk": {0: (1.0, 0, 0, 0.5), 45: (0.8, 20, 0, 0.5), 67.5: (0.62, 10, 0, 0.0, 0.0, 0.8), 112.5: (0.6, -12, 0, 0.0, 0.0, 1.0), 90: (0.45, 0, 0, 0.0), 135: (0.8, -25, 0, 0.0), 180: (1.0, 0, 0, 0.5)},
+    # Four fifths of the pace with the same planted stride, including the short side steps.
+    "crouch_walk": {0: (0.8, 0, 0, 0.5), 45: (0.64, 20, 0, 0.5), 67.5: (0.496, 10, 0, 0.0, 0.0, 1.0), 112.5: (0.48, -12, 0, 0.0, 0.0, 1.25), 90: (0.36, 0, 0, 0.0), 135: (0.64, -25, 0, 0.0), 180: (0.8, 0, 0, 0.5)},
 }
 
 
@@ -300,6 +308,14 @@ class Builder:
         g["pair"] = pair
         a = np.radians(angle)
         g["m"] = np.array([np.sin(a), 0.0, np.cos(a)])
+        if gait == "walk" and name.startswith("walk_"):
+            g.update(sway=0.016, list=3.0, early_drop=True)
+            # Clear both thighs on forward diagonals, just the trailing
+            # hand going back. Fade to zero at the cardinal steps.
+            if 90 < abs(angle) < 180:
+                g["arm_clearance"] = 3.0 * np.sin(2 * a)
+            elif 0 < abs(angle) < 90:
+                g["arm_out"] += 2.5 * abs(np.sin(2 * a))
         g["psi0"] = psi0
         g["chest"] = chest
         hip_fwd = ry(psi0) @ np.array([0, 0, 1.0])
@@ -353,7 +369,22 @@ class Builder:
             width += (GAP - narrow) / 2
             g["base"] = {s: width * s * hip_lat + stagger * s * hip_fwd for s in (1, -1)}
         g["narrow"] = narrow if g["v"] > 0 else None
-        y = lowpass(ymax, g.get("harmonics", 6))
+        # Following each peak of the reach limit as support changes
+        # used to give the head a second bounce on each step.
+        # Keep stride asymmetry and step cadence, then fit the smooth curve
+        # under every reach limit before solving the knees and foot plants.
+        if gait == "walk" and name.startswith("walk_"):
+            y = lowpass(ymax, 2)
+            # Limit acceleration on faster side steps (height scales with T²).
+            span = 0.032 * min(1.0, g["T"] ** 2)
+            y = y.mean() + (y - y.mean()) * min(1.0, span / max(np.ptp(y), 1e-8))
+            # Small compensatory nod towards a virtual point ahead during
+            # brisk walking. The existing neck split shares the rotation.
+            response = smooth((g["v"] - 1.1) / 0.3)
+            for f, dy in zip(frames, y - y.mean()):
+                f["nod"] = response * np.degrees(np.arctan2(dy, 1.4))
+        else:
+            y = lowpass(ymax, g.get("harmonics", 6))
         y -= max(0.0, float(np.max(y - ymax)))
         for f, yi in zip(frames, y):
             f["off"] = f["off"] + np.array([0, yi, 0])
@@ -373,6 +404,11 @@ class Builder:
             f = {"t": t}
             f["psi"] = psi0 - g["yaw"] * cs * np.cos(w * t)
             f["list"] = g["list"] * np.cos(w * (t - t_ml))
+            if g.get("early_drop"):
+                # The swing side dips early and recovers before the hips
+                # finish transferring weight. Keep both contacts level.
+                phase = w * t
+                f["list"] = g["list"] * np.sin(phase + 0.5 * np.sin(phase) ** 2)
             f["tilt"] = g["tilt"] + 1.5 * np.cos(2 * w * t) * (g["v"] > 0)
             if idle is not None:
                 f["psi"] = psi0 + g["yaw"] * np.sin(w * t)
@@ -425,7 +461,7 @@ class Builder:
             rc = ry(g["chest"] - 0.45 * (f["psi"] - psi0)) @ rz(-0.5 * f["list"]) @ rx(g["lean"] + 0.5 * np.cos(2 * w * t) * (g["v"] > 0))
             if idle is not None:
                 rc = ry(-0.6 * (f["psi"] - psi0)) @ rx(g["lean"] + g.get("breath", 0.0) * np.sin(w * t * g.get("breaths", 1)))
-            rh = rx(0.3 * g["lean"])
+            rh = rx(0.3 * g["lean"] + f.get("nod", 0.0))
             if "chest_yaw" in f:  # a turn in place: the head and chest lead the hips
                 rc = ry(f["chest_yaw"]) @ rx(g["lean"] + g.get("breath", 0.0) * np.sin(w * t))
                 rh = ry(f["head_yaw"]) @ rh
@@ -439,8 +475,9 @@ class Builder:
             for s in (1, -1):
                 sn = "l" if s > 0 else "r"
                 swing = -s * g["arm"] * cs * np.cos(w * t) if idle is None else g["arm"] + 1.5 * np.sin(w * t + s)
-                out = np.radians(g["arm_out"])
-                want = rx(-swing) @ np.array([s * np.sin(out), -np.cos(out), 0.0])
+                out = np.radians(g["arm_out"] + max(0, s * g.get("arm_clearance", 0)))
+                # The crouch keeps the forearms lifted even at mid-swing.
+                want = rx(-swing - g.get("arm_bias", 0.0)) @ np.array([s * np.sin(out), -np.cos(out), 0.0])
                 rest = self.ua_dir * np.array([s, 1, 1])
                 rua = rc @ between(rest, want)
                 elbow = g["elbow"] + g["elbow_swing"] * (swing / g["arm"] if g["arm"] else 0.0)
@@ -693,16 +730,53 @@ def existing_key(path):
         return secrets.token_hex(8)
 
 
+def free_fingers(clip, poses):
+    """Curl slightly behind each arm swing, with the smaller fingers trailing."""
+    name = clip["name"]
+    if name.startswith(("run", "sprint")):
+        curl, swing = 0.20, 0.060
+    elif name.startswith(("walk", "crouch_walk")):
+        curl, swing = 0.055, 0.040
+    elif name in ("idle", "crouch_idle", "turn_l_90", "turn_r_90"):
+        curl, swing = 0.04, 0.014
+    else:
+        return
+
+    # The arms reverse on back steps. A side step retains a small pulse
+    # with the weight transfer even where the arm swing passes through zero.
+    x, _, z = clip.get("velocity", [0, 0, 0])
+    forward = z / np.hypot(x, z) if x or z else 1.0
+    for side, sign in (("l", -1), ("r", 1)):
+        for bone, relaxed in poses["relaxed_" + side].items():
+            digit, joint, _ = bone.split("_")
+            order = {"thumb": 0, "index": 0, "middle": 1, "ring": 2, "pinky": 3}[digit]
+            delay = 0.025 + 0.012 * order + 0.008 * (int(joint) - 1)
+            delta = poses["fist_" + side][bone] - relaxed
+            keys = []
+            for i in range(8):
+                phase = 2 * np.pi * (i / 8 - delay)
+                pulse = forward * np.cos(phase) + 0.45 * (1 - abs(forward)) * np.sin(phase)
+                weight = curl + 0.021 * order + sign * swing * pulse
+                keys.append(fmt({"time": round(clip["duration"] * i / 8, 5), "rotation": relaxed + weight * delta}))
+            keys.append(dict(keys[0], time=clip["duration"]))
+            clip["tracks"].append({"bone": bone, "keys": keys})
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--skeleton", default="assets/rigs/humanoid.skeleton")
     ap.add_argument("--out", default="genos-debug/soldier/a1/clips")
+    partial = ap.add_mutually_exclusive_group()
+    partial.add_argument("--walks-only", action="store_true")
+    partial.add_argument("--crouch-only", action="store_true")
     ap.add_argument("--write", action="store_true")
     args = ap.parse_args()
     sk = Skeleton(args.skeleton)
     b = Builder(sk)
     loco, direc = [], []
     report = []
+    hands = json.load(open("assets/anims/humanoid_hands.clips"))
+    poses = {c["name"]: {t["bone"]: np.array(t["keys"][0]["rotation"]) for t in c["tracks"]} for c in hands["clips"]}
 
     def add(dest, name, *a, **kw):
         add_made(dest, name, b.clip(name, *a, **kw))
@@ -710,9 +784,45 @@ def main():
     def add_made(dest, name, made):
         clip, st = made
         clip["curves"] = plant_curves(sk, clip)
+        free_fingers(clip, poses)
         dest.append(clip)
         plant = np.mean([v for _, v in clip["curves"]["foot_l_plant"][:-1]])
         report.append(f"{name:16s} ankle miss {st['miss'] * 100:5.2f} cm  knee in contact >= {st['knee_contact_min']:5.1f} deg  pelvis y {st['pelvis_y'][0]:+.3f}..{st['pelvis_y'][1]:+.3f} m  swing short {st.get('short', 0) * 100:4.1f} cm  left planted {plant * 100:3.0f} %" + (f"  {st['v']:.2f} m/s, feet {st['narrow'] * 100:+.1f} cm apart at the narrowest" if st.get("narrow") is not None else ""))
+
+    def add_directions(gait):
+        for d, angle in list(DIRECTIONS.items()) + list(EXTRA.get(gait, {}).items()):
+            v, yaw, chest, turn, *more = PLAN[gait][abs(angle)]
+            sign = 1 if angle >= 0 else -1
+            pair, cycle = more + [0.0, None][len(more):]
+            add(direc, f"{gait}_{d}", gait, angle, sign * yaw, chest=sign * chest, speed=v, turn=turn, pair=pair, cycle=cycle)
+
+    if args.walks_only or args.crouch_only:
+        gait = "crouch_walk" if args.crouch_only else "walk"
+        add_directions(gait)
+        walks = {c["name"]: sk.split_clip(c) for c in direc}
+        walks[gait] = dict(walks[f"{gait}_f"], name=gait)
+        output = "assets/anims" if args.write else args.out
+        sets = {}
+        for filename in ("humanoid_locomotion.clips", "humanoid_directional.clips"):
+            with open(os.path.join("assets/anims", filename)) as source:
+                doc = json.load(source)
+            if doc["skeleton"]["key"] != sk.key:
+                ap.error(f"{filename} belongs to a different skeleton")
+            for i, clip in enumerate(doc["clips"]):
+                if clip["name"] in walks:
+                    doc["clips"][i] = walks.pop(clip["name"])
+            sets[filename] = doc
+        if walks:
+            ap.error(f"missing installed walks: {', '.join(walks)}")
+        print("\n".join(report))
+        os.makedirs(output, exist_ok=True)
+        for filename, doc in sets.items():
+            path = os.path.join(output, filename)
+            with open(path + ".tmp", "w") as fh:
+                json.dump(doc, fh, separators=(",", ":"))
+            os.replace(path + ".tmp", path)
+            print(f"wrote {path}")
+        return
 
     add(loco, "idle", None, 0, 0, idle=IDLES["idle"])
     add(loco, "crouch_idle", None, 0, 0, idle=IDLES["crouch_idle"])
@@ -721,11 +831,7 @@ def main():
     add_made(loco, "turn_l_90", turn_clip(b, "turn_l_90", 90.0, IDLES["idle"]))
     add_made(loco, "turn_r_90", turn_clip(b, "turn_r_90", -90.0, IDLES["idle"]))
     for gait in ("walk", "run", "crouch_walk"):
-        for d, angle in list(DIRECTIONS.items()) + list(EXTRA.get(gait, {}).items()):
-            v, yaw, chest, turn, *more = PLAN[gait][abs(angle)]
-            sign = 1 if angle >= 0 else -1
-            pair, cycle = more + [0.0, None][len(more):]
-            add(direc, f"{gait}_{d}", gait, angle, sign * yaw, chest=sign * chest, speed=v, turn=turn, pair=pair, cycle=cycle)
+        add_directions(gait)
     # The aim walk (A3 round 4): the walk with the hips at AIM_WALK_YAW in every direction
     # (as in aim_idle: the aimed chest holds the blade), so the waist
     # keeps its twist under 20 degrees (the square walk's hips twisted it 49).

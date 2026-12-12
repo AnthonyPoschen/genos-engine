@@ -946,8 +946,8 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn push_base64(out: &mut String, table: &[u8; 64], chunk: u32, count: u32) {
-    for shift in (0..count).rev() {
+fn push_base64(out: &mut String, table: &[u8; 64], chunk: u32, count: usize) {
+    for shift in (0..4).rev().take(count) {
         let index = usize::try_from((chunk >> (6 * shift)) & 63).unwrap_or(0);
         out.push(char::from(table[index]));
     }

@@ -112,9 +112,8 @@ genos-lighting — lighting scenes, checkpoints, and the debug picture
                          scenes). Paths inside a scene file are under the
                          repository. GENOS_SCENES applies only when this is
                          omitted
-  --mesh-workspace DIR   mesh-workbench workspace a mesh scene opens, in place
-                         of the one its scene file names. GENOS_MESH_WORKSPACE
-                         applies only when this is omitted
+  --mesh-workspace PATH  mesh-workbench directory or a native .gmesh to spawn.
+                         Overrides GENOS_MESH_WORKSPACE and the scene path
   --session on|off       keep the session: the scene shown, the camera's place
                          and the scene's settings are written to
                          <out>/session/<program>.txt while the program runs
@@ -407,7 +406,12 @@ pub mod weapon_finish;
 #[cfg(feature = "mesh")]
 pub use weapon_view::command as mesh_view_weapon;
 #[cfg(feature = "mesh")]
+pub mod finish_maps;
+#[cfg(feature = "mesh")]
+pub mod native_mesh;
+#[cfg(feature = "mesh")]
 pub use mesh_snapshot::{
+    gpu_checks as mesh_gpu_checks, gpu_revision as mesh_gpu_revision, gpu_snapshot as mesh_gpu_snapshot,
     view_anim as mesh_view_anim, view_checkpoint as mesh_view_checkpoint, view_files as mesh_view_files, view_names as mesh_view_names, view_open_file as mesh_view_open_file, view_pose as mesh_view_pose, view_revision as mesh_view_revision,
     view_snapshot as mesh_view_snapshot,
 };
@@ -1586,10 +1590,7 @@ fn mesh_workspace_dir(root: &Path, named: &str) -> PathBuf {
     }
 }
 
-/// A mesh-workbench workspace as a world: every object a raster mesh, standing
-/// on a ground plane. The mesh is lifted so its lowest point is on the ground.
-/// It has no baked distance field, so it does not block or bounce light.
-/// A mesh scene's show. Without the `mesh` feature there is no mesh viewer.
+/// A workspace drawn over a ground plane, without a baked distance field.
 #[cfg(feature = "mesh")]
 fn mesh_show(root: &Path, workspace: &str, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lamp]) -> Result<Show, String> {
     Ok(Show::Still(mesh_world(&mesh_workspace_dir(root, workspace), sun, sky, lamps)?))
@@ -1602,6 +1603,13 @@ fn mesh_show(_root: &Path, workspace: &str, _sun: Option<&Sun>, _sky: Option<[f3
 
 #[cfg(feature = "mesh")]
 fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lamp]) -> Result<World, String> {
+    if native_mesh::is_native(dir) {
+        let scene = native_mesh::stage::mesh_stage([0.0; 3], [0.0; 3], MESH_GROUND_MIN, sun, sky, lamps);
+        let mut game = native_mesh::NativeScene::new(World::from_scene(scene));
+        game.preload(dir)?;
+        game.spawn(dir, native_mesh::Transform::IDENTITY)?;
+        return Ok(game.into_world());
+    }
     let workspace = mesh_view::load_shown(dir)?;
     let lift = -workspace.min[1];
     let inspection = mesh_view::inspection(&workspace, lift);
@@ -1609,47 +1617,7 @@ fn mesh_world(dir: &Path, sun: Option<&Sun>, sky: Option<[f32; 3]>, lamps: &[Lam
         .map(|axis| workspace.max[axis] - workspace.min[axis])
         .fold(0.0f32, f32::max);
     let reach = (size * MESH_GROUND_SCALE).max(MESH_GROUND_MIN);
-    let mut scene = {
-        let mut __scene = Scene::from_lists(
-            Floor {
-                position: Vec3::new(
-                    f32::midpoint(workspace.min[0], workspace.max[0]),
-                    0.0,
-                    f32::midpoint(workspace.min[2], workspace.max[2]),
-                ),
-                half_x: reach,
-                half_z: reach,
-                color: MESH_GROUND_COLOR,
-            },
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
-        __scene.ceiling = None;
-        __scene.sky = sky.map(|color| Sky { color });
-        __scene.lighting = genos_scene::LightingSettings::default();
-        __scene.debug = DebugSettings::default();
-        __scene.fps_counter = FpsCounterSettings::default();
-        __scene.event_loop = EventLoopSettings::default();
-        __scene.reflections = ReflectionSettings::default();
-        __scene.hdr = genos_scene::HdrSettings::legacy_bytes();
-        __scene.fog = FogSettings::default();
-        __scene.particles = ParticleSettings::default();
-        __scene.menu = MenuSettings::default();
-        __scene
-    };
-    if let Some(sun) = sun {
-        scene.push_light(sun_light(sun));
-        // The web viewer lights a mesh with a key light and two weaker ones
-        // from the other sides, so no face is black. The scene's sun is the
-        // key; these are the other two, at the web viewer's strengths.
-        for (direction, share) in MESH_FILL_LIGHTS {
-            scene.push_light(sun_light(&Sun { direction, color: sun.color.map(|channel| channel * share) }));
-        }
-    }
-    for lamp in lamps {
-        scene.push_light(point_light(lamp));
-    }
+    let mut scene = native_mesh::stage::mesh_stage(workspace.min, workspace.max, reach, sun, sky, lamps);
     genos_mcp::inspect::attach_mesh(&mut scene, &inspection);
     genos_mcp::inspect::publish_mesh(&inspection);
     let mut world = World::from_scene(scene);
@@ -1806,13 +1774,16 @@ impl App {
         if self.load.is_some() {
             return;
         }
-        let Kind::Mesh { workspace, .. } = &self.entry().kind else {
+        let dir = match &self.entry().kind {
+            Kind::Mesh { workspace, .. } => Some(mesh_workspace_dir(&self.root, workspace)),
+            _ => None,
+        };
+        let Some(dir) = dir.filter(|p| !native_mesh::is_native(p)) else {
             self.mesh = None;
             self.mesh_overlay = None;
             self.mesh_sky = None;
             return;
         };
-        let dir = mesh_workspace_dir(&self.root, workspace);
         let now = Instant::now();
         if let Some(watch) = &self.mesh {
             if watch.dir == dir && !watch.rebuild && now.duration_since(watch.looked).as_secs_f32() < MESH_POLL_SECONDS {

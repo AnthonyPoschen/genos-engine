@@ -53,7 +53,7 @@ A sine-wave swing of the thigh and shin slides the feet: the soldier's gate meas
 ## Body mechanics a viewer reads
 
 - Arms swing opposite to the legs; the swing is larger in a run.
-- The pelvis drops on the passing leg and rises at the stride's end; the head stays steadier than the hips.
+- Review [hip roll and side travel](../../docs/systems/animation.md#pelvis-motion-in-a-free-walk) separately in a stationary front view. On the free walk, keep the belt level at heel contact, let the swing side dip early and let the weight transfer continue towards the planted foot. The old belt rolled late and travelled 44 mm despite passing foot and head checks. Watch the gloves past the hips on both diagonals after retiming the roll.
 - The heel strikes first and the foot rolls to the toe; the knee is never locked straight in contact.
 - Weight shifts over the planted foot. A turn starts in the eyes and head, then the chest, then the hips and feet.
 
@@ -132,6 +132,10 @@ The clip generators key one `spine` and one `neck` (`tools/character/soldier_a1/
 
 ## Review every clip
 
+For a motion review, capture a clean loop and the same loop with bones. In the engine repository, use [the editor video harness](../../docs/systems/animation.md#record-and-inspect-a-viewer-clip). First play the raw clip. Then record the animator, read its layer weights and compare the same phases. A hidden slot can still leave its pose override active. Inspect a gloved close-up at both arm reversals and where the hand passes the hip. Use a second angle before diagnosing penetration from a silhouette.
+
+For an engine A/B comparison, changing the working directory can still load the same shared clips. The editor resolves them from the compiled `genos_scene_lib::repo_root()`. Point a scratch document's clip references at the saved baseline explicitly. Verify clip hashes and compare the pixels at a phase where the pose changed before labelling any image.
+
 - `render_view {clip, time}` at every key. Hands and weapon can be metres apart with no warning.
 - `layer_check {poses: clips, summary: true}`: clothing must not cross the body at any key.
 - Play the loop in the mesh viewer (`editor_viewer` with `clip`). Watch the seam and the feet.
@@ -139,6 +143,10 @@ The clip generators key one `spine` and one `neck` (`tools/character/soldier_a1/
 - After stage 3, play the blend space through a full turn of `move_angle` and watch for crossed legs. The mannequin test `a_turn_and_a_half_of_the_movement_angle_through_the_seam_jerks_no_foot_more_than_a_straight_cycle` checks the jump.
 
 ## Locomotion gates
+
+When changing stride duration, [update the animator speeds](../../docs/systems/animation.md#free-crouch-walk) with the clips. Compare the same elapsed time to see pace and the same gait phase to see pose changes. In a crouch, measure both wrists against the higher knee before testing glove contact. Sample upright and idle blends too. A clear wrist can still leave fingers crossing the clothing.
+
+For a free walk, [regenerate just the walks](../../docs/systems/animation.md#head-motion-in-a-free-walk) with `--walks-only`. Inspect a full stride from a fixed camera with the floor in frame. Compare a close crop of the crown in the same view before and after. A fixed head angle can hide abrupt changes in height. Check the head in root space and the helmet in the rendered frames, including the transition back to frame zero. Recheck dressed hands and foot contact whenever pelvis height changes.
 
 `tools/character/soldier_a1/check_locomotion.py` samples the clips as the kernel does and prints PASS or FAIL per clip: slide (each sole point within 5 mm of the floor moves under 1 cm in the ground's frame per contact), speed (the planted sweep matches `velocity` within 5 %), seam (pose and velocity), phase (markers, cycle lengths, real contacts within 3 %), limits (knee, hip, ankle, toes, spine twist, elbow, arm), legs (thigh, shin and foot capsules apart), smooth (a knee, ankle or toe tip changes velocity by at most 6 m/s at a key), cross (the feet stay 6 cm apart across the hips) and, for `turn_*` clips, turn (starts at idle, ends with the hips and feet turned by the name's angle). `--calibrate` runs five naive clips (a sine walk, an open loop, crossed thighs with the knees bent backward, the walk with one key that bends the knees 40 degrees more, and a turn that spins the hips 80 degrees with the feet riding along); every gate must fail on one. The first A1 clips fail `smooth` (sprint 9.7 m/s, run 6.3) and `cross` (walk_l -14.6 cm). **Two kinds of motion, two gates.** A locomotion sweep (the movement angle, the speed, the crouch, the aim's pitch and yaw, a turn) must not jump: each joint changes by at most 2 degrees a tick from the same tick with the parameters of the tick before. A layer transition (a step of `aiming`, `hold` or `reloading`) moves bones fast on purpose, so the 2 degree limit does not apply; it must not have a velocity discontinuity: against the run without the step, the largest change of a joint's velocity in one tick is at most 0.35 of the largest velocity (a linear blend has 1.0, a smooth one over n ticks about 4/n). `crates/scene-program/src/mesh_snapshot_gates.rs` runs both, the sight line (the eye within 1 cm of the rifle's sight line while aiming, standing and walking), the reload's pouch (1 cm) and the recoil's return (0.5 degrees at the clip's end).
 

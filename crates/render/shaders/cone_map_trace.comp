@@ -1,6 +1,6 @@
 #version 450
 // Cone-traced cascades: the lamp maps' rays (cone_common.glsl, Lamp maps).
-// A thread a cell of a listed tile (cone_map_list.comp): sixteen rays from
+// A thread a cell of a listed tile (cone_map_list.comp): up to 21 rays from
 // the lamp through the old path's tracer (trace_ray: the analytic shapes
 // and the mesh distance fields). Where they meet two surfaces, more rays
 // find the line in the cell where the near one's silhouette runs
@@ -16,6 +16,8 @@ layout(local_size_x = 64) in;
 const uint CONE_MAP_LIST_LAMP = 16u;
 const uint CONE_MAP_LIST_TILE = 0xffffu;
 const uint CONE_MAP_TILE_CELLS = CONE_MAP_TILE * CONE_MAP_TILE;
+const uint CORNER_SIDE = CONE_MAP_TILE + 1u;
+shared float corner_depth[CORNER_SIDE * CORNER_SIDE];
 // The rays of a cell: one at each corner, then the rest spread
 // inside. A straight silhouette that crosses a cell parts its corners, so
 // the corner rays find every such cell, and two cells side by side agree
@@ -149,7 +151,6 @@ void main() {
     if (gl_LocalInvocationID.x == 0u) {
         tile_refine = 0u;
     }
-    barrier();
     uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
     uint entry = i / CONE_MAP_TILE_CELLS;
     uint word = i % CONE_MAP_TILE_CELLS;
@@ -167,10 +168,19 @@ void main() {
     uint tiles = CONE_MAP_TILES_SIDE << uint(level);
     ivec2 tile = ivec2(within % tiles, within / tiles);
     map_side = int(CONE_MAP_SIDE << uint(level));
-    map_cell = tile * int(CONE_MAP_TILE) + ivec2(int(word % CONE_MAP_TILE), int(word / CONE_MAP_TILE));
+    ivec2 local = ivec2(int(word % CONE_MAP_TILE), int(word / CONE_MAP_TILE));
+    map_cell = tile * int(CONE_MAP_TILE) + local;
     map_lamp = scene_lamp(lamp);
     map_lift = cone_size(CONE_FINEST);
     map_reach = map_lamp.color.w > 0.0 ? map_lamp.color.w : CONE_REACH;
+    // One workgroup owns a whole tile. Trace its 9x9 lattice once instead
+    // of tracing four identical corners per interior vertex. Coordinates
+    // are integral, so each cell gets exactly the same ray as before.
+    for (uint v = word; v < CORNER_SIDE * CORNER_SIDE; v += CONE_MAP_TILE_CELLS) {
+        corner_depth[v] = map_ray(vec2(v % CORNER_SIDE, v / CORNER_SIDE) - vec2(local));
+    }
+    barrier();
+    uint corner = uint(local.y) * CORNER_SIDE + uint(local.x);
     // A lamp on the move (it moved this frame or the last): four corners plus
     // a centre ray (so concave 90-degree creases are detected instead of fit as
     // a zero-error plane), and the silhouette found once. Its tiles are traced
@@ -201,7 +211,9 @@ void main() {
             places[k] = (vec2(j % CONE_MAP_GRID, j / CONE_MAP_GRID)
                 + (vec2((j * 5) % CONE_MAP_INSIDE, (j * 11) % CONE_MAP_INSIDE) + CONE_HALF) / float(CONE_MAP_INSIDE)) / float(CONE_MAP_GRID);
         }
-        depths[k] = map_ray(places[k]);
+        depths[k] = k < CONE_MAP_CORNERS
+            ? corner_depth[corner + uint(k & 1) + uint(k >> 1) * CORNER_SIDE]
+            : map_ray(places[k]);
         near = min(near, depths[k]);
         far = max(far, depths[k]);
         // Kept in order, nearest first.
@@ -421,7 +433,7 @@ void main() {
     cwork.w[out_at] = packed;
     cwork.w[out_at + 1u] = two ? packHalf2x16(vec2(map_far_least, sorted[rays - 1])) : one_more;
     if (two) {
-        tile_refine = 1u;
+        atomicOr(tile_refine, 1u);
     }
     barrier();
     if (word == 0u) {
@@ -430,7 +442,13 @@ void main() {
         // Kept current: traced at this version before, or traced last frame.
         bool kept = cwork.w[at] != 0u && (cwork.w[at] == version || cwork.w[at + 4u] + 1u == frame);
         cwork.w[at] = version;
-        if (!kept) {
+        // A paused drag leaves a gap between traces. Restarting the fade
+        // then gives every fresh edge zero weight, even with all levels
+        // ready. Only refinements of a stationary lamp need to fade in.
+        // dims.w is zero only for the cone_drag_shadow knockout.
+        if (moving && pc.dims.w != 0u) {
+            cwork.w[at + 1u] = cwork.w[CONE_MAP_HEAD + 2u] - uint(CONE_MAP_FADE_MS);
+        } else if (!kept) {
             cwork.w[at + 1u] = cwork.w[CONE_MAP_HEAD + 2u];
         }
         cwork.w[at + 3u] = (cheap ? 0u : cwork.w[CONE_MAP_HEAD + 4u]) | (tile_refine != 0u ? CONE_MAP_TILE_REFINE_BIT : 0u);

@@ -6,12 +6,12 @@
 //! (`docs/systems/lighting/cone-traced-cascades-plan.md`, section 18).
 //! A lamp's light follows it in the frame it moves.
 //! `scripts/ci-gate-knockout.sh` knocks out `cone_table_cap`,
-//! `cone_field_seat`, `cone_lamp_follow` and `cone_clip_stable` and these go red.
+//! `cone_field_seat`, `cone_lamp_follow`, `cone_clip_stable` and `cone_world_fade` and these go red.
 
 mod common;
 
 use common::PresentedFrame;
-use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_FIELD_SEAT, CONE_LAMP_FOLLOW, CONE_TABLE_CAP};
+use genos_render::{Renderer, World, CONE_CLIP_STABLE, CONE_FIELD_SEAT, CONE_LAMP_FOLLOW, CONE_TABLE_CAP, CONE_WORLD_FADE};
 use genos_scene::{Camera, Floor, LightingPreset, LightingSettings, Light, Scene, Vec3, Wall};
 use genos_window::Window;
 
@@ -344,4 +344,31 @@ fn a_clip_volume_swap_keeps_the_presented_frame_steady() {
         jumped <= 16,
         "{jumped} presented pixels jumped by >= 12 codes across a clip-volume swap (max {max_delta}) (guard {CONE_CLIP_STABLE})"
     );
+}
+
+/// The Room floor's probes sit in cells centred at y=-1. Crossing y=23
+/// drops that row from the 24 m world layer. Keep exposure fixed.
+#[test]
+fn leaving_the_world_layer_does_not_switch_off_a_wall_at_once() {
+    let (_gpu, mut owner) = open();
+    let window = &mut *owner.window;
+    let renderer = &mut *owner.device;
+    let mut room = genos_scene::load_str(include_str!("../../../examples/stress/scenes/room.rhai")).expect("room");
+    room.light_mut(0).position = Vec3::new(7.345, 1.391, 6.0);
+    room.hdr = genos_scene::HdrSettings::legacy_bytes();
+    room.lighting = LightingSettings::preset(LightingPreset::High);
+    let world = World::from_scene(room);
+    let mut eye = camera(0.0);
+    eye.set_pose(Vec3::new(-4.0, 22.99, -17.0), 2.944, -0.97528);
+    resident(window, renderer, &world, &eye);
+    let before = draw(window, renderer, &world, &eye);
+    eye.set_pose(Vec3::new(-4.0, 23.01, -17.0), 2.944, -0.97528);
+    let after = draw(window, renderer, &world, &eye);
+    for frame in [&before, &after] {
+        let lit = frame.pixels.as_chunks::<4>().0.iter().filter(|p| p[..3].iter().any(|&c| c > 8)).count();
+        assert!(lit > 100, "missing lit room at the world layer edge");
+    }
+    let changed = far_apart(&before, &after);
+    eprintln!("world layer exit: {changed} pixels changed by more than one code");
+    assert!(changed < 60, "{changed} pixels changed at the world layer edge (guard {CONE_WORLD_FADE})");
 }

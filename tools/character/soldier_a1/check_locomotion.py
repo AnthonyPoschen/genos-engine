@@ -2,21 +2,27 @@
 """Gates for the soldier v2 locomotion clip sets (plan docs/plans/soldier-v2.md A1).
 
 Usage (from the repository root):
-  python3 -I tools/character/soldier_a1/check_locomotion.py [CLIPS ...] [--skeleton PATH] [--out FILE] [--calibrate]
+  python3 -I tools/character/soldier_a1/check_locomotion.py [CLIPS ...] [--skeleton PATH] [--out FILE] [--calibrate | --fingers]
 
 CLIPS        clip sets to check (default assets/anims/humanoid_locomotion.clips
              and assets/anims/humanoid_directional.clips)
 --skeleton   the shared skeleton (default assets/rigs/humanoid.skeleton)
 --out FILE   the full report as JSON (default ./genos-debug/soldier/a1/gates.json)
+--fingers    only check fingertip travel in unarmed locomotion at 32 phases
 --calibrate  check naive clips instead (a sine-wave walk with no plant, the
              same walk with an open loop, one with crossed thighs and knees bent
              backward, the walk with one key that bends the knees 40 degrees
              more, and a turn that spins the hips 80 degrees with the feet
-             riding along); every gate must FAIL on one of them
+             riding along). The walks include a frozen head and a double
+             rise within one step, with the old wide and late hip sway.
+             Each gate must fail on a faulty input.
 
 The clips are sampled the way the mesh kernel samples them (linear in each
 Euler angle between keys, `offset` linear) at 240 samples a second:
 
+  head    free walk height, vertical speed and bob above step frequency
+  pelvis  free walk side travel, roll at contact and timing of each hip drop
+  crouch  crouched elbow bend, wrist clearance over both knees and wrist swing
   slide   each sole point (heel, ball, toe tip) on the floor (under 5 mm)
           moves under 1 cm in the ground's frame (the root moves at the clip's
           `velocity`), per contact; and a foot is on the floor at least 25 %
@@ -40,6 +46,8 @@ Euler angle between keys, `offset` linear) at 240 samples a second:
   smooth  no kink in a leg: the velocity of a knee, ankle or toe tip changes
           by at most 6 m/s at a key (the first A1 sprint changed 9.7 at the
           knee where the swing foot hit the IK's reach, the run 6.3 to 6.9)
+  fingers each free fingertip moves relative to the palm over a cycle
+          (at least 1 mm, 0.5 mm for thumbs, at most 25 mm)
   cross   the feet never cross: across the hips (thigh heads) the left heel,
           ankle and toe tip stay at least 6 cm left of the right ones; a
           soldier side-steps with the hips forward and the feet apart
@@ -135,6 +143,83 @@ def limits(sk, clip, plants):
     return worst
 
 
+def free_hands(clip):
+    return clip["name"].startswith(("idle", "crouch_idle", "turn_", "walk", "crouch_walk", "run", "sprint"))
+
+
+def finger_gate(sk, clip):
+    """Measure in the hand frame so a rigid hand on a swinging arm fails."""
+    poses = [world(sk, clip, i * clip["duration"] / 32) for i in range(32)]
+    travel = {}
+    for side in "lr":
+        for digit in ("thumb", "index", "middle", "ring", "pinky"):
+            bone = f"{digit}_3_{side}"
+            tip = sk.bones[bone]["tail"]
+            points = []
+            for w in poses:
+                r, t = w[f"hand_{side}"]
+                points.append(r.T @ (sk.point(w, bone, tip) - t))
+            # The widest pair of samples, in mm.
+            p = np.array(points)
+            travel[bone] = 1000 * np.linalg.norm(p[:, None] - p, axis=2).max()
+    bad = [b for b, d in travel.items() if not (0.5 if b.startswith("thumb") else 1) <= d <= 25]
+    detail = f"tip span in palm frame {min(travel.values()):.2f}..{max(travel.values()):.2f} mm"
+    return not bad, detail + (f", out of range: {', '.join(bad)}" if bad else "")
+
+
+def head_gate(sk, poses, duration, forward):
+    """Measure in the root frame, including the step across the loop seam."""
+    y = np.array([sk.point(w, "head", sk.head("head"))[1] for w in poses])
+    span = np.ptp(y)
+    peak = np.max(np.abs(np.roll(y, -1) - y)) * len(y) / duration
+    # A stride includes two steps. Preserve asymmetry and measure the
+    # remaining motion independently of where the clip starts.
+    spectrum = np.fft.rfft(y)
+    spectrum[:3] = 0
+    residual = np.sqrt(np.mean(np.fft.irfft(spectrum, n=len(y)) ** 2))
+    low = 0.022 if forward else 0.003
+    ok = low <= span <= 0.042 and peak <= 0.31 and residual <= 0.0015
+    return ok, (f"head travel {span * 1000:.1f} mm, peak {peak:.3f} m/s, "
+                f"above step frequency {residual * 1000:.2f} mm RMS")
+
+
+def pelvis_gate(sk, poses):
+    """Resolve translation along the mean hip axis, even on diagonals."""
+    n = len(poses)
+    centre = np.array([sk.point(w, "pelvis", sk.head("pelvis")) for w in poses])
+    axis = np.array([w["pelvis"][0][:, 0] for w in poses])
+    side = axis.mean(axis=0)
+    side[1] = 0
+    shift = centre @ side / max(np.linalg.norm(side), 1e-8)
+    travel = np.ptp(shift) * 1000
+    roll = np.degrees(np.arcsin(np.clip(axis[:, 1], -1, 1)))
+    span = np.ptp(roll)
+    contact = max(abs(roll[0]), abs(roll[n // 2]))
+    left, right = roll.argmax() / n, roll.argmin() / n
+    ok = (20 <= travel <= 38 and 4 <= span <= 7 and contact <= 1
+          and 0.10 <= left <= 0.24 and 0.60 <= right <= 0.74)
+    return ok, (f"side travel {travel:.1f} mm, roll {span:.1f} deg, "
+                f"at contact up to {contact:.1f} deg, peaks at {left:.2f}/{right:.2f}")
+
+
+def crouch_gate(sk, poses):
+    """Measure the free arms, including a raised knee on the opposite side."""
+    def joint(name):
+        return np.array([sk.point(w, name, sk.head(name)) for w in poses])
+
+    knee = np.maximum(joint("shin_l")[:, 1], joint("shin_r")[:, 1])
+    bends = []
+    clearance, swing = np.inf, 0.0
+    for side in "lr":
+        shoulder, elbow, wrist = (joint(f"{bone}_{side}") for bone in ("upper_arm", "forearm", "hand"))
+        bends.extend(angle(a, b) for a, b in zip(elbow - shoulder, wrist - elbow))
+        clearance = min(clearance, np.min(wrist[:, 1] - knee))
+        swing = max(swing, np.ptp(wrist[:, 2]))
+    ok = 60 <= min(bends) and max(bends) <= 100 and clearance >= 0.22 and swing <= 0.12
+    return ok, (f"elbow bend {min(bends):.1f}..{max(bends):.1f} deg, wrist above knees "
+                f"{clearance * 1000:.0f} mm, fore-aft span {swing * 1000:.0f} mm")
+
+
 def check_clip(sk, clip, gait_of):
     T = clip["duration"]
     vel = np.array(clip.get("velocity", [0.0, 0.0, 0.0]))
@@ -143,6 +228,13 @@ def check_clip(sk, clip, gait_of):
     ts = np.arange(n) * T / n
     poses = [world(sk, clip, t) for t in ts]
     res = {}
+    if clip["name"] == "walk" or clip["name"].startswith(("walk_", "naive_walk")):
+        res["head"] = head_gate(sk, poses, T, clip["name"] in ("walk", "walk_f"))
+        res["pelvis"] = pelvis_gate(sk, poses)
+    if clip["name"].startswith(("crouch_walk", "naive_walk")):
+        res["crouch"] = crouch_gate(sk, poses)
+    if free_hands(clip):
+        res["fingers"] = finger_gate(sk, clip)
     curves = clip.get("curves", {})
 
     def plant_fn(s):
@@ -334,6 +426,16 @@ def naive(sk, open_loop=False, crossed=False, snap=False):
             flex = -15 if crossed else 20 * (1 - np.cos(a + 1.2)) + (40 if snap and i == 10 else 0)  # snap: one key bends the knee 40 more
             keys[f"shin_{s}"].append({"time": t, "rotation": [flex, 0, 0]})
         tracks += [{"bone": b, "keys": k} for b, k in keys.items()]
+    if not (open_loop or crossed or snap):
+        # Plausible overall height and speed but two crests per step. The
+        # other naive walks have a fixed head and test the lower bound.
+        keys = []
+        for i in range(n + 1):
+            phase = 4 * np.pi * i / n
+            height = -0.013 * np.cos(phase) - 0.004 * np.cos(2 * phase)
+            sway = np.cos(2 * np.pi * (i / n - 0.31))
+            keys.append({"time": i * T / n, "rotation": [0, 0, 4 * sway], "offset": [0.022 * sway, height, 0]})
+        tracks.append({"bone": "pelvis", "keys": keys})
     return {"name": "naive_walk" + ("_open" if open_loop else "") + ("_crossed" if crossed else "") + ("_snap" if snap else ""), "duration": T, "tracks": tracks, "velocity": [0, 0, 1.4],
             "markers": {"foot_l_down": [0.0], "foot_r_down": [T / 2]}}
 
@@ -343,17 +445,28 @@ def main():
     ap.add_argument("clips", nargs="*", default=["assets/anims/humanoid_locomotion.clips", "assets/anims/humanoid_directional.clips"])
     ap.add_argument("--skeleton", default="assets/rigs/humanoid.skeleton")
     ap.add_argument("--out", default="genos-debug/soldier/a1/gates.json")
-    ap.add_argument("--calibrate", action="store_true")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--calibrate", action="store_true")
+    mode.add_argument("--fingers", action="store_true")
     args = ap.parse_args()
+    for path in [args.skeleton, *args.clips]:
+        print(f"{path} mtime {os.path.getmtime(path)}")
     sk = Skeleton(args.skeleton)
     given = [c for p in args.clips for c in json.load(open(p))["clips"]]
     idle = next((c for c in given if c["name"] == "idle"), None)
     clips = [naive(sk), naive(sk, open_loop=True), naive(sk, crossed=True), naive(sk, snap=True)] + ([naive_turn(idle)] if idle else []) if args.calibrate else given
+    if args.fingers:
+        clips = [c for c in clips if free_hands(c)]
+        if not clips:
+            ap.error("--fingers found no unarmed locomotion clips")
     gait_of = lambda c: c["name"].rsplit("_", 1)[0] if c["name"].split("_")[-1] in ("f", "fl", "l", "bl", "b", "br", "r", "fr") else c["name"]  # noqa: E731
     report, failed, passed_naive = {}, 0, []
     for c in clips:
-        res = check_clip(sk, c, gait_of)
-        if c["name"].startswith("turn_"):
+        if args.fingers:
+            res = {"fingers": finger_gate(sk, c)}
+        else:
+            res = check_clip(sk, c, gait_of)
+        if not args.fingers and c["name"].startswith("turn_"):
             res["turn"] = turn_gate(sk, c, idle) if idle else (False, "no idle clip to compare with")
         report[c["name"]] = {k: {"pass": bool(v[0]), "detail": v[1]} for k, v in res.items()}
         for gate, (ok, detail) in res.items():
@@ -372,7 +485,7 @@ def main():
                     "naive_walk:smooth", "naive_walk_open:smooth", "naive_walk_crossed:smooth", "turn_l_90:smooth",
                     "naive_walk_snap:seam", "naive_walk_snap:limits", "naive_walk_snap:legs", "naive_walk_snap:cross"}
         wrong = [p for p in passed_naive if p not in expected]
-        print(("CALIBRATION FAIL: gates passed a naive clip: " + ", ".join(wrong)) if wrong else "CALIBRATION PASS: every gate refuses a naive clip (slide, speed, phase: the sine walk; seam: the open loop; limits, legs, cross: the crossed walk; slide, turn: a turn that spins the hips 80 degrees with the feet riding along; smooth: the walk with one key that bends the knees 40 degrees more)")
+        print(("CALIBRATION FAIL: gates passed a naive clip: " + ", ".join(wrong)) if wrong else "CALIBRATION PASS: every gate refuses a naive clip (crouch: straight elbows; pelvis: wide late sway or fixed hips; head: double rise or frozen height; slide, speed, phase: the sine walk; seam: the open loop; limits, legs, cross: the crossed walk; slide, turn: a turn that spins the hips 80 degrees with the feet riding along; smooth: the walk with one key that bends the knees 40 degrees more)")
         sys.exit(1 if wrong else 0)
     print(f"{'PASS' if failed == 0 else 'FAIL'}: {failed} failing gates over {len(clips)} clips; report {args.out}")
     sys.exit(1 if failed else 0)

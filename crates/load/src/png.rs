@@ -170,7 +170,7 @@ pub(crate) fn decode_png(data: &[u8]) -> Result<Image, LoadError> {
     }
     let samples = unfilter(&raw, height as usize, row_bytes, channels)?;
     let pixels = expand(
-        &samples,
+        samples,
         color_type,
         palette.as_deref(),
         transparency.as_deref(),
@@ -208,41 +208,50 @@ fn unfilter(
     row_bytes: usize,
     channels: usize,
 ) -> Result<Vec<u8>, LoadError> {
-    let mut previous = vec![0u8; row_bytes];
+    let zero = vec![0u8; row_bytes];
     let mut samples = Vec::with_capacity(height * row_bytes);
-    let mut at = 0usize;
-    for _ in 0..height {
-        let filter = *raw.get(at).ok_or(LoadError::Truncated)?;
-        at += 1;
-        let row = raw.get(at..at + row_bytes).ok_or(LoadError::Truncated)?;
-        at += row_bytes;
-        let mut reconstructed = row.to_vec();
-        for x in 0..row_bytes {
-            let left = if x >= channels {
-                reconstructed[x - channels]
-            } else {
-                0
-            };
-            let up = previous[x];
-            let up_left = if x >= channels {
-                previous[x - channels]
-            } else {
-                0
-            };
-            let predicted = match filter {
-                0 => 0,
-                1 => left,
-                2 => up,
-                3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
-                4 => paeth(left, up, up_left),
-                _ => return Err(LoadError::Unrecognized),
-            };
-            reconstructed[x] = reconstructed[x].wrapping_add(predicted);
+    for scan in raw.chunks_exact(row_bytes + 1) {
+        let start = samples.len();
+        samples.extend_from_slice(&scan[1..]);
+        let (prior, row) = samples.split_at_mut(start);
+        let up = if start == 0 {
+            &zero[..]
+        } else {
+            &prior[start - row_bytes..]
+        };
+        match scan[0] {
+            0 => {}
+            1 => {
+                for i in channels..row_bytes {
+                    row[i] = row[i].wrapping_add(row[i - channels]);
+                }
+            }
+            2 => add_up(row, up),
+            3 => {
+                for i in 0..row_bytes {
+                    let left = if i < channels { 0 } else { row[i - channels] };
+                    let mean = ((u16::from(left) + u16::from(up[i])) / 2) as u8;
+                    row[i] = row[i].wrapping_add(mean);
+                }
+            }
+            4 => {
+                // Paeth with both left predictors zero selects the byte above.
+                add_up(&mut row[..channels], &up[..channels]);
+                for i in channels..row_bytes {
+                    let predicted = paeth(row[i - channels], up[i], up[i - channels]);
+                    row[i] = row[i].wrapping_add(predicted);
+                }
+            }
+            _ => return Err(LoadError::Unrecognized),
         }
-        previous.copy_from_slice(&reconstructed);
-        samples.extend_from_slice(&reconstructed);
     }
     Ok(samples)
+}
+
+fn add_up(row: &mut [u8], up: &[u8]) {
+    for (value, above) in row.iter_mut().zip(up) {
+        *value = value.wrapping_add(*above);
+    }
 }
 
 fn paeth(left: u8, up: u8, up_left: u8) -> u8 {
@@ -263,12 +272,19 @@ fn paeth(left: u8, up: u8, up_left: u8) -> u8 {
 }
 
 fn expand(
-    samples: &[u8],
+    samples: Vec<u8>,
     color_type: u8,
     palette: Option<&[[u8; 3]]>,
     transparency: Option<&[u8]>,
 ) -> Result<Vec<u8>, LoadError> {
-    let mut pixels = Vec::with_capacity(samples.len().saturating_mul(4));
+    let channels = channels_of(color_type);
+    if samples.len() % channels != 0 {
+        return Err(LoadError::Unrecognized);
+    }
+    if color_type == 6 {
+        return Ok(samples);
+    }
+    let mut pixels = Vec::with_capacity(samples.len() / channels * 4);
     match color_type {
         0 => {
             let transparent = match transparency {
@@ -276,7 +292,7 @@ fn expand(
                 Some(_) => return Err(LoadError::Unrecognized),
                 None => None,
             };
-            for &gray in samples {
+            for &gray in &samples {
                 let alpha = if transparent == Some(gray) { 0 } else { 255 };
                 pixels.extend_from_slice(&[gray, gray, gray, alpha]);
             }
@@ -291,9 +307,6 @@ fn expand(
                 Some(_) => return Err(LoadError::Unrecognized),
                 None => None,
             };
-            if samples.len() % 3 != 0 {
-                return Err(LoadError::Unrecognized);
-            }
             for pixel in samples.chunks(3) {
                 let alpha = if key == Some((pixel[0], pixel[1], pixel[2])) {
                     0
@@ -306,7 +319,7 @@ fn expand(
         3 => {
             let colors = palette.ok_or(LoadError::Unrecognized)?;
             let alphas = transparency.unwrap_or(&[]);
-            for &index in samples {
+            for &index in &samples {
                 let color = colors
                     .get(usize::from(index))
                     .ok_or(LoadError::Unrecognized)?;
@@ -315,19 +328,11 @@ fn expand(
             }
         }
         4 => {
-            if samples.len() % 2 != 0 {
-                return Err(LoadError::Unrecognized);
-            }
             for pixel in samples.chunks(2) {
                 pixels.extend_from_slice(&[pixel[0], pixel[0], pixel[0], pixel[1]]);
             }
         }
-        6 => pixels.extend_from_slice(samples),
         _ => return Err(LoadError::Unrecognized),
-    }
-    let channels = channels_of(color_type);
-    if channels == 0 || samples.len() % channels != 0 {
-        return Err(LoadError::Unrecognized);
     }
     if pixels.len() != samples.len() / channels * 4 {
         return Err(LoadError::Unrecognized);
@@ -358,4 +363,30 @@ fn png_crc(kind: &[u8; 4], body: &[u8]) -> u32 {
         }
     }
     !crc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unfilter;
+    use crate::error::LoadError;
+
+    #[test]
+    fn the_previous_rgb_row_and_the_first_pixel_of_each_filter_are_preserved() {
+        let raw = [
+            4, 10, 20, 30, 1, 2, 3, // first Paeth row adds the left pixel
+            2, 1, 2, 3, 255, 254, 253, // Up wraps each channel independently
+            3, 0, 0, 0, 1, 2, 3, // Average uses 0 as the missing left pixel
+            1, 1, 2, 3, 4, 5, 6, // Sub ignores the preceding row
+            0, 255, 0, 1, 2, 3, 4,
+        ];
+        let pixels = [
+            10, 20, 30, 11, 22, 33, 11, 22, 33, 10, 20, 30, 5, 11, 16, 8, 17, 26, 1, 2, 3, 5, 7, 9,
+            255, 0, 1, 2, 3, 4,
+        ];
+        assert_eq!(unfilter(&raw, 5, 6, 3), Ok(pixels.to_vec()));
+        assert_eq!(
+            unfilter(&[5, 1, 2, 3], 1, 3, 3),
+            Err(LoadError::Unrecognized)
+        );
+    }
 }

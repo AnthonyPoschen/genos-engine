@@ -111,3 +111,81 @@ Probes: a name that is not a bone, a bone without a limit and a missing skeleton
 1. Graph format: RON/JSON data + Rhai conditions (recommended) vs pure Rhai?
 2. Server evaluates gameplay bones only (recommended) vs full skeletons?
 3. Priority of IK vs state machine (physics foot IK depends on IK).
+
+## Record and inspect a viewer clip
+
+Build with `cargo build --release -p genos-editor`. From the repository root on Linux, with Weston, lavapipe, Pillow and FFmpeg with libx264 installed, run
+
+```sh
+python3 tools/character/clip_video.py assets/source/soldier/dressed_cage.gmesh \
+  --clip walk_f --fps 24 --frames 48 --debug --view '{"hide_slots":["weapon"]}'
+```
+
+The tool launches one private headless editor on a private Weston socket. It uses the editor's MCP viewer and presented screenshots. It leaves the desktop editor alone. On a shared machine run it at low priority in a memory limited scope (the dressed model fits in 7 GiB here). The editor log, `clean.mp4` (544 × 560, viewer bars cropped), `frames.json` and optional `debug.mp4` go together under a new run directory. Intermediate PNGs are temporary.
+
+| Argument | Meaning |
+|---|---|
+| `mesh` | Path to a document the viewer opens |
+| `--clip NAME` | Required. A raw clip wraps at its duration. `animator` advances the graph from the initial state |
+| `--params JSON` | Constant animator parameters, for example `'{"speed":1.5,"hold":0,"grip":0}'` for a free walk. Only with `--clip animator` |
+| `--view JSON` | Viewer fields `target`, `distance`, `yaw`, `pitch` (radians for angles), `wear` and `hide_slots`. Defaults frame an upright humanoid |
+| `--start S` | First requested time in seconds, default 0. For a stateful graph record from zero and inspect the later frames |
+| `--fps N`, `--frames N` | Samples per second (1–60, default 24) and sample count (1–240, default 24) |
+| `--debug` | Add a second video with bones, frame index and viewer time. No extra animation step |
+| `--editor PATH` | Executable, default `target/release/genos-editor` |
+| `--out DIR` | Parent of the new run, default `./genos-debug/animation` |
+
+Read the first frame's texture probe in `frames.json`. The recorder waits for each atlas's shown mip to reach the wanted level before recording. If that takes over 120 seconds the error names the outstanding levels. A fixed number of warm-up shots gave black gloss on a dressed character. Inspect mid-clip changes separately if the camera sees new surfaces. A command rejected by the editor dispatch queue is retried up to three times. Check `editor.log` for launch failures and the JSON for time wrap, slot choices and per-frame animator state. Exercise the timing and overlay check with `python3 tools/character/test_clip_video.py`.
+
+### Head motion in a free walk
+
+A stride contains two steps. [Hirasaki et al.](https://pubmed.ncbi.nlm.nih.gov/10442403/) observed changes in compensating head pitch with speed. [Moore et al.](https://pubmed.ncbi.nlm.nih.gov/11710456/) measured vertical head motion at step frequency, about 2 Hz at a brisk walk. These observations guide the timing. The distances and limits below are art choices for this character.
+
+The maximum height at which the planted legs can reach the floor has small peaks as support changes. Following each peak produced a second bounce during a single step. Keep the stride and step components of that height curve, cap its excursion at 32 mm for a one-second cycle and scale it down for faster cycles. Lower the whole path until every plant is reachable, then solve the legs. The brisk forward walk adds about 1.3° of head pitch over the cycle, dipping slightly as the body rises.
+
+Run from the repository root with NumPy and SciPy installed.
+
+```sh
+python3 -I tools/character/soldier_a1/locomotion.py --walks-only --out target/walk
+python3 -I tools/character/soldier_a1/check_locomotion.py target/walk/*.clips --out genos-debug/animation/walk.json
+python3 -I tools/character/soldier_a1/check_locomotion.py --calibrate
+```
+
+`--walks-only` rebuilds the twelve free walk directions plus the forward alias, splits the spine and neck tracks and replaces those clips in copies of the installed sets. Omit `--out DIR` for `genos-debug/soldier/a1/clips`. `--skeleton PATH` selects the matching rig. After review, `--walks-only --write` installs the sets. A full generation without `--walks-only` produces intermediate tracks for the older multi-stage pipeline and can overwrite subsequent edits when used with `--write`.
+
+The head check samples the joint in root space at 240 Hz, including the loop seam. It requires 22–42 mm of travel forward or 3–42 mm for other directions, peak vertical speed at most 0.31 m/s and at most 1.5 mm RMS remaining above step frequency. The old forward clip had 49.4 mm, 0.665 m/s and 7.53 mm RMS. Calibration includes a double rise with plausible range and speed and a stationary head. Compare matched clean renders and the animator separately. The test measures raw clips and leaves camera motion, layer weights and gear clearance to other checks.
+
+### Pelvis motion in a free walk
+
+Side travel and hip roll have different timing. In a [review of pelvic motion during walking](https://pmc.ncbi.nlm.nih.gov/articles/PMC5545133/), the hips were approximately level at contact and the opposite hip dipped within the first fifth of the stride. The character previously reached maximum roll and side travel together, 31% into the stride. The revised roll peaks at 18%, while the weight transfer continues to mid-stance. The forward walk keeps 10° of turning across the stride.
+
+The [walk check above](#head-motion-in-a-free-walk) reports the range of pelvis travel along the mean left-right hip axis, even on diagonals. It measures roll from the elevation of that axis. For this character, the chosen bounds are 20–38 mm of total side travel, 4–7° of total roll, at most 1° of roll at contact and a dip 10–24% of a stride after each foot lands. They describe the intended animation style. The previous 44 mm of travel and 8° of late roll failed on all 13 free walks. Calibration also rejects a stationary pelvis.
+
+### Free crouch walk
+
+The forward sample covers 1.2 m in 1.5 s at 0.8 m/s. Each direction keeps its stride length and takes 25% longer than the earlier version. Elbows stay bent, the forearms sit higher and the hands move a little to balance each step. A host that requests a higher speed can still increase playback cadence.
+
+```sh
+python3 -I tools/character/soldier_a1/locomotion.py --crouch-only --out target/crouch-review
+cp --remove-destination assets/anims/humanoid.anim target/crouch-review/
+python3 -I tools/character/soldier_a2/animator.py --clips target/crouch-review --out target/crouch-review/humanoid.anim
+python3 -I tools/character/soldier_a1/check_locomotion.py target/crouch-review/*.clips --out genos-debug/animation/crouch.json
+```
+
+`--crouch-only` replaces twelve directions and the forward alias in copies of the installed sets. It takes the same rig and output options as `--walks-only`. Seed the output animator with the existing key before regenerating its sample speeds. Review the three files together before installing them and syncing the registry.
+
+The crouch check uses 60–100° of elbow bend, at least 220 mm of wrist height above the higher knee and at most 120 mm of fore-aft wrist travel in the root frame. These bounds target this character's free walk. Run the dressed glove check separately and inspect blends into and out of the crouch.
+
+### Free hands
+
+The locomotion generator blends the shared relaxed and fist poses at eight phases plus a closing key. The curl and swing depend on gait and the fingers have different delays. The hand override layers can replace these tracks. Hiding a slot changes visibility, leaving layer weights intact.
+
+`python3 -I tools/character/soldier_a1/check_locomotion.py --fingers --out genos-debug/animation/fingers.json` checks just the ordinary free-hand clips at 32 phases. The other options are clip set paths (default locomotion and directional), `--skeleton PATH` for the shared rig, or `--calibrate` for the deliberately faulty cycles. The report measures the widest fingertip separation over time in each palm's frame. The art checks use 0.5–25 mm for thumbs and 1–25 mm for other digits. All 44 original clips failed with zero travel. Check glove and kit intersections in the dressed viewer separately.
+
+### Glove clearance
+
+Build `cargo build --release -p genos-meshkernel --example mesh_do` and run `python3 -I tools/character/soldier_a1/check_gloves.py` with NumPy and SciPy. The positional arguments are clip set paths (default locomotion and directional). Use `--only walk_bl walk_l112 walk_br walk_r112 --samples 48` for a closer look at the backward diagonals. The default is all free-hand clips at 24 phases each.
+
+This check exports a temporary copy of the dressed soldier, skins the glove, trouser, belt, thigh and pouch triangles with the split skeleton and tests triangle edges against the opposite mesh in both directions. It reports the clip, phase, time and crossed part. On the original clips, the right glove crossed the thigh kit at 0.9167 s of `walk_bl` and 0.6708 s of `walk_l112`. The generator gives the trailing arm up to three more degrees of clearance on backward diagonals, fading to zero at cardinal directions. Earlier hip roll brought the hands into the trousers and thigh kit in three forward diagonals. Up to 2.5° more arm clearance on the forward diagonals keeps the hands clear. Check this at 120 phases, since a 24-phase sweep can miss it.
+
+The check samples the raw cage with linear blending. It can miss a crossing between phases, coplanar contact, full containment, self-intersection, alternate outfits and changes from corrective shapes or animator layers. Compare a second camera angle and the regular viewer before closing a fault.

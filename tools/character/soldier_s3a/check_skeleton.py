@@ -167,7 +167,7 @@ def main():
         "shin": np.linalg.norm(P("foot_l") - P("shin_l")),
         "foot_length": toe_tip - heel,
         "clavicle": np.linalg.norm(P("upper_arm_l") - P("clavicle_l")),
-        "neck": np.linalg.norm(P("head") - P("neck")),
+        "neck": np.linalg.norm(P("head") - P("neck_1" if "neck_1" in bones else "neck")),
     }
     report["lengths"] = {}
     bad = []

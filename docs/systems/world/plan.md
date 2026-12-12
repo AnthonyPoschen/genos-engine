@@ -190,7 +190,7 @@ Each phase below has the same parts: goal, systems, networking (the five lines),
 
 ### W6. Large-scale lighting
 
-This phase is the centre of the plan. It has the hardest constraint.
+The [Room replay](../lighting/experiments/ROOM-lamp-drag.md) measures the current cone-traced cascades. Their world layer reaches 24 m along each axis. Its outer fade addresses a local discontinuity. The distance bands below remain proposals for streamed terrain.
 
 **The problem.** The near GI was never extended past about 64 m, because it was already hard to make it fast near the camera. This phase must do three things together: keep the GI accuracy, use **less** compute per frame than today, and light the **full 16 km** map. A design that buys distance with more rays per frame fails this phase. **And the sun is always moving** (Anthony, 11 Dec 2026): the time of day is real and continuous. No band may assume a still sun, and no result may bake one time of day. The work a moving sun causes must be a steady, budgeted trickle, bounded by the sun's angular speed.
 
