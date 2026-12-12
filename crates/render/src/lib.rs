@@ -4,6 +4,7 @@ mod cache_probe;
 mod cascade;
 pub mod cone_field;
 mod cooked_load;
+mod finish;
 mod fog;
 mod fog_budget;
 mod fog_pass;
@@ -35,6 +36,7 @@ mod wire;
 mod world;
 
 pub use aa::Antialias;
+pub use gltf_draw::SurfaceBatch;
 pub use budget::{FrameMemory, ImageAdmit};
 pub use cache_probe::{offer_origin, CacheQuery, StoredCell};
 pub use cascade::{CascadeTimes, Level0Voxel};
@@ -61,9 +63,10 @@ pub use fog_pass::{
     FogPointLamp, FOG_F2_REFERENCE, FOG_FLIP_G, FOG_IGNORE_SPHERE, FOG_LINEAR_SLICE,
     FOG_SKIP_EXTINCTION, FOG_SKIP_SHADOW, YAW_FRAMES,
 };
+pub use finish::FinishTexel;
 pub use gate::{
     guard as gate_guard, ATLAS_FINEST_DRAW, ATLAS_LINEAR_STRETCH, BOUNCE_IN_COMPOSE, CACHE_FILL, CONE_CLIP_STABLE, CONE_FIELD_SEAT, CONE_LAMP_FOLLOW, CONE_SPECULAR, CONE_TABLE_CAP, DIRECT_IN_COMPOSE, LAMP_DISC,
-    MOVING_LAMP_WALL, RETICLE_AT_INFINITY, SCOPE_EXIT_PUPIL, SCOPE_LENS_ACCUMULATES, SCOPE_ONE_VIEW, SCOPE_SCREEN_LENS,
+    MOVING_LAMP_WALL, RETICLE_AT_INFINITY, RUNTIME_FINISH, SCOPE_EXIT_PUPIL, SCOPE_LENS_ACCUMULATES, SCOPE_ONE_VIEW, SCOPE_SCREEN_LENS,
 };
 pub use genos_bake as bake;
 pub use genos_scene::{EngineSettings, LightingPreset, LightingSettings};

@@ -52,6 +52,41 @@ vec3 material_perturb(vec3 n, vec3 pos, vec2 uv, vec3 mapped) {
     return normalize(t / lt * tn.x + b / lb * tn.y + n * tn.z);
 }
 
+// See finish.rs. The baked tile remains available when the override is
+// cleared. A material change only updates the instance's packed controls.
+vec4 finish_tile(float column) {
+    vec4 rect = v_atlas;
+    rect.x += column * rect.z;
+    vec4 t = material_fetch(rect, v_uv);
+    return vec4(material_linear(t.r), material_linear(t.g), material_linear(t.b), t.a);
+}
+
+void apply_finish(inout vec3 base, inout float rough, inout float metal) {
+    float wear = float((v_mat >> 8u) & 255u) / 255.0;
+    float dirt = float((v_mat >> 16u) & 255u) / 255.0;
+    vec4 rect = v_normal_atlas;
+    rect.x += rect.z;
+    vec4 params = material_normal_fetch(rect, v_uv);
+    float threshold = round(params.r * 255.0);
+    bool bare = threshold > 0.0 && threshold <= wear * 254.0 + 1e-5;
+    vec4 layer = finish_tile(bare ? 2.0 : 1.0);
+    base = v_albedo * layer.rgb;
+    metal = layer.a;
+    rough = bare ? params.b : params.g;
+    dirt *= params.a;
+    if (dirt > 0.0) {
+        vec4 grime = finish_tile(3.0);
+        float d = smoothstep(0.0, 1.0, grime.a * dirt * 1.6);
+        float film = 0.4 * dirt * dirt * (0.6 + 0.4 * grime.a);
+        base = mix(base, grime.rgb, d * 0.85);
+        base = mix(base, vec3(0.16, 0.13, 0.095), film);
+        rough = mix(mix(rough, 1.0, d * 0.6), 1.0, film);
+        if (d >= 0.5 || film >= 0.25) {
+            metal = 0.0;
+        }
+    }
+}
+
 void main() {
     if (scope_portal_cuts(v_pos, v_mat)) {
         discard;
@@ -119,6 +154,12 @@ void main() {
                 }
                 if (want_rough) {
                     rough = norm_tex.a;
+                }
+                if ((v_mat & 64u) != 0u) {
+                    if ((v_mat & 128u) != 0u) {
+                        apply_finish(albedo, rough, metal);
+                    }
+                    albedo *= norm_tex.b;
                 }
             }
         }

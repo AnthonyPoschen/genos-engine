@@ -132,6 +132,10 @@ Limits of runtime tint:
 - Four tintable materials per mesh. A fifth tintable material gets no channel; the legend says so.
 - The tint is per asset slot, applied when the colour image loads. A change uploads the colour image again. There is no per-instance or per-draw tint on the GPU yet; that needs a material parameter in the G-buffer shade.
 
+## Resident finishes
+
+The [renderer](renderer.md#runtime-surface-finish) accepts finish layers for any opaque material. The GPU viewer loads the clean maps, index mask and legend once for each lit map set. Its document revision excludes live finish changes. The CPU preview uses the reference composition below. Missing siblings fall back to the ordinary baked draw. Diagnostic channels display source maps.
+
 ## Finish layers (a weapon's wear and dirt at run time)
 
 A weapon has one `wear` and one `dirt` value (0 to 1) that change every part material at once, without a new bake (`docs/systems/weapons.md`).

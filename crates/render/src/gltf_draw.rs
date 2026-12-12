@@ -89,30 +89,94 @@ use crate::world::{
     MAT_BASE, MAT_FLAT_NORMAL, MAT_NORMAL_ROUGH, MAT_PBR,
 };
 
+/// Materials and objects being added to one world. Atlas keys are final
+/// only after [`World::batch_surfaces`] returns, so the atlases stay private.
+pub struct SurfaceBatch<'a> {
+    pub objects: &'a mut Vec<Object>,
+    pub surfaces: &'a mut Vec<Surface>,
+    color: &'a mut MaterialAtlas,
+    normal: &'a mut MaterialAtlas,
+    initial_color_height: u32,
+    initial_normal_height: u32,
+}
+
+impl Drop for SurfaceBatch<'_> {
+    fn drop(&mut self) {
+        // Every successful append starts a new row. A rejected image or
+        // a plain material leaves the corresponding hash untouched.
+        if self.color.height != self.initial_color_height {
+            self.color.rehash();
+        }
+        if self.normal.height != self.initial_normal_height {
+            self.normal.rehash();
+        }
+    }
+}
+
+type RgbaImage = (u32, u32, Vec<u8>);
+
+fn accepts(atlas: &MaterialAtlas, (w, h, rgba): &RgbaImage) -> bool {
+    let pixels = u64::from(*w) * u64::from(*h);
+    atlas.block_format == 0 && pixels > 0
+        && pixels.checked_mul(4).and_then(|n| usize::try_from(n).ok()) == Some(rgba.len())
+}
+
+impl SurfaceBatch<'_> {
+    /// Batched form of [`World::add_color_surface`].
+    pub fn add_color_surface(&mut self, width: u32, height: u32, rgba: Vec<u8>) -> Option<usize> {
+        self.add_pbr_surface((width, height, rgba), None, 0.9, 0.0, MAT_BASE)
+    }
+
+    /// Batched form of [`World::add_pbr_surface`].
+    pub fn add_pbr_surface(
+        &mut self,
+        color: RgbaImage,
+        normal_rough: Option<RgbaImage>,
+        roughness: f32,
+        metallic: f32,
+        material_flags: u32,
+    ) -> Option<usize> {
+        // Validate both images before reserving space in either atlas.
+        if !accepts(self.color, &color) || normal_rough.as_ref().is_some_and(|n| !accepts(self.normal, n)) {
+            return None;
+        }
+        let color = Shelf::append(self.color, color);
+        let normal = normal_rough.map_or([0; 4], |image| Shelf::append(self.normal, image));
+        self.surfaces.push(Surface {
+            color,
+            normal,
+            cutoff: 0.0,
+            two_sided: false,
+            roughness,
+            metallic,
+            material_flags,
+        });
+        Some(self.surfaces.len() - 1)
+    }
+}
+
 impl World {
+    /// Append a set of materials, hashing each changed atlas once at the
+    /// end. The rectangles and indices match individual additions. Returns
+    /// the closure's result. Completed additions remain on early return.
+    pub fn batch_surfaces<T>(&mut self, build: impl FnOnce(&mut SurfaceBatch<'_>) -> T) -> T {
+        build(&mut SurfaceBatch {
+            objects: &mut self.objects,
+            surfaces: &mut self.surfaces,
+            initial_color_height: self.color_atlas.height,
+            initial_normal_height: self.normal_atlas.height,
+            color: &mut self.color_atlas,
+            normal: &mut self.normal_atlas,
+        })
+    }
+
     /// Put an RGBA8 image (`width * height * 4` bytes, top row first) in the
     /// colour atlas and add a base-colour surface that samples it through a
     /// mesh's texture coordinates. Returns the surface index for
     /// [`DrawKind::Mesh`]'s `surface`, or `None` when the image is empty or
     /// the atlas holds block-compressed pages, which the shelf cannot extend.
     pub fn add_color_surface(&mut self, width: u32, height: u32, rgba: Vec<u8>) -> Option<usize> {
-        let bytes = usize::try_from(u64::from(width) * u64::from(height) * 4).ok()?;
-        if width == 0 || height == 0 || rgba.len() != bytes || self.color_atlas.block_format != 0 {
-            return None;
-        }
-        let mut atlas = Shelf::from_atlas(&self.color_atlas);
-        let rect = place_image(&mut atlas, Some((width, height, rgba)));
-        self.color_atlas = atlas.finish();
-        self.surfaces.push(Surface {
-            color: rect,
-            normal: [0; 4],
-            cutoff: 0.0,
-            two_sided: false,
-            roughness: 0.9,
-            metallic: 0.0,
-            material_flags: MAT_BASE,
-        });
-        Some(self.surfaces.len() - 1)
+        self.batch_surfaces(|batch| batch.add_color_surface(width, height, rgba))
     }
 
     /// Put an RGBA8 colour image (`width * height * 4` bytes, top row first) in
@@ -126,36 +190,7 @@ impl World {
         metallic: f32,
         material_flags: u32,
     ) -> Option<usize> {
-        let (cw, ch, crgba) = color;
-        let cbytes = usize::try_from(u64::from(cw) * u64::from(ch) * 4).ok()?;
-        if cw == 0 || ch == 0 || crgba.len() != cbytes || self.color_atlas.block_format != 0 {
-            return None;
-        }
-        let mut color_shelf = Shelf::from_atlas(&self.color_atlas);
-        let color_rect = place_image(&mut color_shelf, Some((cw, ch, crgba)));
-        let normal_rect = if let Some((nw, nh, nrgba)) = normal_rough {
-            let nbytes = usize::try_from(u64::from(nw) * u64::from(nh) * 4).ok()?;
-            if nw == 0 || nh == 0 || nrgba.len() != nbytes || self.normal_atlas.block_format != 0 {
-                return None;
-            }
-            let mut normal_shelf = Shelf::from_atlas(&self.normal_atlas);
-            let rect = place_image(&mut normal_shelf, Some((nw, nh, nrgba)));
-            self.normal_atlas = normal_shelf.finish();
-            rect
-        } else {
-            [0; 4]
-        };
-        self.color_atlas = color_shelf.finish();
-        self.surfaces.push(Surface {
-            color: color_rect,
-            normal: normal_rect,
-            cutoff: 0.0,
-            two_sided: false,
-            roughness,
-            metallic,
-            material_flags,
-        });
-        Some(self.surfaces.len() - 1)
+        self.batch_surfaces(|batch| batch.add_pbr_surface(color, normal_rough, roughness, metallic, material_flags))
     }
 
     /// Add every mesh instance of `scene`, placed by `place` (column-major, applied
@@ -478,6 +513,29 @@ impl Shelf {
         }
     }
 
+    fn append(atlas: &mut MaterialAtlas, image: RgbaImage) -> [u32; 4] {
+        let mut shelf = Self::new();
+        if atlas.width > 0 && atlas.height > 0 {
+            if atlas.width >= SHELF_WIDTH {
+                shelf.width = atlas.width;
+                shelf.height = atlas.height;
+                shelf.rgba = std::mem::take(&mut atlas.rgba);
+            } else {
+                // An externally supplied compact atlas has a smaller stride.
+                shelf.place(atlas.width, atlas.height);
+                shelf.blit(0, 0, atlas.width, atlas.height, &atlas.rgba);
+                shelf.x = 0;
+                shelf.row_h = 0;
+            }
+            shelf.y = atlas.height;
+        }
+        let rect = place_image(&mut shelf, Some(image));
+        atlas.width = shelf.width;
+        atlas.height = shelf.height;
+        atlas.rgba = shelf.rgba;
+        rect
+    }
+
     fn from_atlas(atlas: &MaterialAtlas) -> Self {
         if atlas.width == 0 || atlas.height == 0 {
             return Self::new();
@@ -740,7 +798,7 @@ fn linear_to_srgb_u8(v: f32) -> u8 {
     quantize_u8(s)
 }
 
-fn quantize_u8(s: f32) -> u8 {
+pub(crate) fn quantize_u8(s: f32) -> u8 {
     (s.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
@@ -1179,6 +1237,77 @@ mod tests {
         assert_eq!(px(0), [255, 0, 0, 255]);
         assert_eq!(px(1), [0, 0, 255, 128]);
         assert_ne!(world.color_atlas.key, 0);
+    }
+
+    #[test]
+    fn surface_batch_reuses_rows_and_hashes_the_final_pixels() {
+        let mut world = empty_world();
+        let row = usize::try_from(SHELF_WIDTH).unwrap() * 4;
+        let _ = world.add_color_surface(1, 1, vec![41; 4]);
+        world.color_atlas.rgba.reserve(row * 2);
+        let storage = world.color_atlas.rgba.as_ptr();
+        let previous_key = world.color_atlas.key;
+        let texel = crate::FinishTexel {
+            baked: [5; 4],
+            clean: [6; 4],
+            worn: [7; 4],
+            dirt: [8; 4],
+            normal: [9; 4],
+            params: [10; 4],
+        };
+        let index = world.batch_surfaces(|batch| {
+            assert_eq!(batch.add_pbr_surface(
+                (2, 1, vec![3; 8]), Some((1, 1, vec![4; 4])), 0.8, 0.2, MAT_PBR
+            ), Some(1));
+            let last = batch.add_finish_surface(1, 1, &[texel]);
+            assert_eq!(batch.color.key, previous_key);
+            assert_eq!(batch.normal.key, 0);
+            last
+        });
+        assert_eq!(index, Some(2));
+        assert_eq!(world.color_atlas.rgba.as_ptr(), storage);
+        assert_eq!(world.surfaces[1].color, [0, 1, 2, 1]);
+        assert_eq!(world.surfaces[1].material_flags, MAT_PBR);
+        assert_eq!(world.surfaces[2].color, [0, 2, 1, 1]);
+        assert_eq!(world.surfaces[2].normal, [0, 1, 1, 1]);
+        assert!(world.surfaces[2].set_finish(Some([0.25, 0.75])));
+        let mut color = vec![0; row * 3];
+        color[..4].fill(41);
+        color[row..row + 8].fill(3);
+        color[2 * row..2 * row + 16].copy_from_slice(&[[5; 4], [6; 4], [7; 4], [8; 4]].concat());
+        let mut normal = vec![0; row * 2];
+        normal[..4].fill(4);
+        normal[row..row + 8].copy_from_slice(&[[9; 4], [10; 4]].concat());
+        for (atlas, height, bytes) in [(&world.color_atlas, 3, color), (&world.normal_atlas, 2, normal)] {
+            assert!(atlas.rgba == bytes);
+            assert_eq!(atlas.key, MaterialAtlas::from_rgba(SHELF_WIDTH, height, bytes).key);
+        }
+    }
+
+    #[test]
+    fn surface_batch_keeps_prior_rows_when_widening_a_compact_atlas() {
+        let mut world = empty_world();
+        world.color_atlas = MaterialAtlas::from_rgba(1, 2, vec![101, 102, 103, 104, 5, 6, 7, 8]);
+        let index = world.add_color_surface(1, 1, vec![9; 4]).unwrap();
+        let stride = usize::try_from(SHELF_WIDTH).unwrap() * 4;
+        assert_eq!(world.surfaces[index].color, [0, 2, 1, 1]);
+        assert_eq!(&world.color_atlas.rgba[stride..stride + 4], &[5, 6, 7, 8]);
+        assert_eq!(&world.color_atlas.rgba[2 * stride..2 * stride + 4], &[9; 4]);
+    }
+
+    #[test]
+    fn surface_batch_rejects_a_bad_normal_before_appending_colour() {
+        let mut world = empty_world();
+        world.batch_surfaces(|batch| {
+            assert_eq!(batch.add_color_surface(1, 1, vec![13; 4]), Some(0));
+            assert_eq!(batch.add_pbr_surface(
+                (1, 1, vec![17; 4]), Some((2, 1, vec![0; 4])), 0.8, 0.2, MAT_PBR
+            ), None);
+        });
+        assert_eq!(world.surfaces.len(), 1);
+        assert_eq!(world.color_atlas.height, 1);
+        assert_ne!(world.color_atlas.key, 0);
+        assert_eq!(world.normal_atlas.key, 0);
     }
 
     #[test]
