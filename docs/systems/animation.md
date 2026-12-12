@@ -111,3 +111,28 @@ Probes: a name that is not a bone, a bone without a limit and a missing skeleton
 1. Graph format: RON/JSON data + Rhai conditions (recommended) vs pure Rhai?
 2. Server evaluates gameplay bones only (recommended) vs full skeletons?
 3. Priority of IK vs state machine (physics foot IK depends on IK).
+
+## Record and inspect a viewer clip
+
+Build with `cargo build --release -p genos-editor`. From the repository root on Linux, with Weston, lavapipe, Pillow and FFmpeg with libx264 installed, run
+
+```sh
+python3 tools/character/clip_video.py assets/source/soldier/dressed_cage.gmesh \
+  --clip walk_f --fps 24 --frames 48 --debug --view '{"hide_slots":["weapon"]}'
+```
+
+The tool launches one private headless editor on a private Weston socket. It uses the editor's MCP viewer and presented screenshots. It leaves the desktop editor alone. On a shared machine run it at low priority in a memory limited scope (the dressed model fits in 7 GiB here). The editor log, `clean.mp4` (544 × 560, viewer bars cropped), `frames.json` and optional `debug.mp4` go together under a new run directory. Intermediate PNGs are temporary.
+
+| Argument | Meaning |
+|---|---|
+| `mesh` | Path to a document the viewer opens |
+| `--clip NAME` | Required. A raw clip wraps at its duration. `animator` advances the graph from the initial state |
+| `--params JSON` | Constant animator parameters, for example `'{"speed":1.5,"hold":0,"grip":0}'` for a free walk. Only with `--clip animator` |
+| `--view JSON` | Viewer fields `target`, `distance`, `yaw`, `pitch` (radians for angles), `wear` and `hide_slots`. Defaults frame an upright humanoid |
+| `--start S` | First requested time in seconds, default 0. For a stateful graph record from zero and inspect the later frames |
+| `--fps N`, `--frames N` | Samples per second (1–60, default 24) and sample count (1–240, default 24) |
+| `--debug` | Add a second video with bones, frame index and viewer time. No extra animation step |
+| `--editor PATH` | Executable, default `target/release/genos-editor` |
+| `--out DIR` | Parent of the new run, default `./genos-debug/animation` |
+
+Read the first frame's texture probe in `frames.json`. The recorder waits for each atlas's shown mip to reach the wanted level before recording. If that takes over 120 seconds the error names the outstanding levels. A fixed number of warm-up shots gave black gloss on a dressed character. Inspect mid-clip changes separately if the camera sees new surfaces. A command rejected by the editor dispatch queue is retried up to three times. Check `editor.log` for launch failures and the JSON for time wrap, slot choices and per-frame animator state. Exercise the timing and overlay check with `python3 tools/character/test_clip_video.py`.
