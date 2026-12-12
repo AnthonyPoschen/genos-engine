@@ -66,6 +66,26 @@ To check the geometry independently of prediction, start a fresh replay at z = �
 | −16 | 0 | 414 | 203 → 42 | 0.00004 |
 | −10 | 6,414 | 484 | 211 → 50 | 0.00009 |
 
+![Three settled camera stops with the dense and paged tables and a difference view](img/brick-camera.png)
+
+## Separate startup from wall motion
+
+On the RTX 4070, three release runs of `cargo test --release -p genos-render --test gpu_frame -- --test-threads=1` failed 15, 16 and 16 of 19 checks with the original renderer and 14, 14 and 13 with the paged build. Twelve cases failed in all six runs. The original renderer passed the camera spin on all three runs while the paged renderer failed it on all three. The small step passed all three times on the original and failed twice with paging. More passes alone do not identify better lighting. A black sample compared with another black sample can satisfy a stability check.
+
+To investigate, take the first pose from `a_camera_spin_does_not_recolor_the_wall` and `a_small_step_does_not_flash_a_wall` in `gpu_frame.rs`. In a local diagnostic, draw it using `PresentedFrame::from_draw` and save the first frame, the first frame with `renderer.cone_field_fine()`, and the frame after another 300 ms of drawing. Then run the original movement and assertions. No shipping test or threshold changed.
+
+Both first frames were black. At 1280 × 720, fine data became resident at frame 44 for the spin and 29 for the step in this run. With the hold, the spin changed by at most 1.12 codes per channel (limit 4) and the step by 0.44 summed codes (limit 12). These results isolate a startup effect in two tests. They do not excuse a black first frame, establish how the editor presents loading, or explain the other failures. Keep first-frame visibility and motion after loading as separate checks.
+
+![Wall spin and step before the field arrives, on arrival and after the hold](img/brick-readiness.png)
+
+## Rejected shadow tile change
+
+Run `cargo test --release -p genos-render --test cone_moving_shadow -- --ignored --nocapture` on the RTX 4070. The sweep moves a lamp 5 cm per frame over 12 steps. It compares the presented direct shadow with the lamp settled at each position, with bounce and sun off. The temporary change in `cone_map_parent_wants_refine` skipped an ancestor when its lamp version differed and its last trace was more than one frame old. The idea was to prevent an old flat tile from hiding a newly visible edge.
+
+At 21 rays, 8 m near distance and a 1,024 tile budget, the mean absolute near-edge error stayed at 0.30 luma levels. The frame-to-frame change in that error was 0.54 for both. The count of tiles listed over the move went from 2,790 to 3,013 (+8%). The extra work gave no measurable improvement here. The trial was removed.
+
+![Parked reference, production motion and the rejected trial at steps 3 and 11](img/brick-parent.png)
+
 ## Reproduce
 
 The workspace build passed. All 208 renderer library tests and 53 debug library tests passed, with one debug test ignored. The debug library ran in release mode. The RTX 4070 run of `cone_moving_shadow`, `cone_stability`, `cone_specular`, `shader_defines` and `shader_loops` passed 13 checks with one measurement ignored.
