@@ -2,7 +2,7 @@
 
 12 December 2026 · `lighting/sparse-lookup` · control `e6ee0672`
 
-**Status.** The original storage result is measured. The prototype build, regression tests, GPU timings and visual checks are pending. The shared desktop runner deferred the first test below its 10 GiB start threshold. The sizes in the checks below are acceptance criteria.
+**Measured prototype.** Keep the sparse table for its memory saving. It reduced the field from 211 to 50 MiB and retained all 484 coarse bricks. The corner fix restored missing fine records. The GPU timing results are mixed. See [measurements](#gpu-measurements) and [remaining image differences](#image-checks).
 
 ## Two different failures
 
@@ -16,7 +16,59 @@ The brick table maps a brick coordinate to a storage slot. It never stores light
 
 Each directory word covers 8 × 8 × 8 brick positions. An occupied page contains 512 words. The directory stores its absolute word offset within the table. An absent page and a hole in an occupied page both return the existing empty marker. The spare fourth dimension word in the GPU header holds the directory width, zero for a direct level. Clipping, brick ordering, borders, cone directions, per-frame lighting updates and shadow samples stay the same. An occupied page costs a dependent GPU read. The extra branch also reaches small scenes, so measure both.
 
+## GPU measurements
+
+On an RTX 4070 at 1920 × 1080 High, the four buffers took **50 MiB** in the sparse scene, down from **211 MiB** with the direct table. Five levels used pages and the table itself took 1,405,480 bytes. Both builds held 214,766 points, 14,873 voxels, 484 coarse bricks, 125 fine bricks and 6,414 fine records. Room stayed at 33 MiB with 324 coarse bricks and zero paged levels. At the end of each window the probe and lamp drop counters were zero. The buffer sums exclude other allocations, staging and overlapping replacement fields.
+
+Each entry below gives mean / p95 whole GPU frame time in ms across two 120-frame runs. [Individual timings and stages](BRICK-lookup.csv) include the first still window separately. Compare the parked window for settled work. The sparse sequence ran dense, paged, paged, dense. Room ran base, dense, paged, then in reverse. Base is `02ec25d1` before [FRAME](FRAME-cost.md), dense is `e6ee0672` and paged is `70f7f189`. All three used the same private timestamp and capture instrumentation, fixed exposure and five cascades. Capture runs are separate from timing.
+
+| Scene and build | Crossing | Distant | Parked |
+|---|---:|---:|---:|
+| Room, base | 4.94 / 5.90 | 4.87 / 5.87 | 3.09 / 3.56 |
+| Room, dense | 4.37 / 5.13 | 4.30 / 5.05 | 3.05 / 3.65 |
+| Room, paged binary on direct levels | 4.34 / 5.01 | 4.23 / 5.04 | 3.08 / 3.82 |
+| 16 km, dense | 4.41 / 5.13 | 4.25 / 4.95 | 3.07 / 3.63 |
+| 16 km, paged | 4.47 / 5.22 | 4.32 / 5.15 | 3.09 / 3.65 |
+
+Keep paging for its space saving. The sparse crossing spent 0.57 → 0.51 ms tracing cones, 0.115 ms lighting the field in both builds and 1.10 → 1.17 ms tracing shadow tiles. The whole frame took 0.05 ms longer on average. The distance result varied between runs. The earlier 0.30 ms parked Room increase did not repeat in the mean, though the parked p95 was higher. The main Room savings during motion came from FRAME. Shadow tiles went from 1.51 to 1.13 ms and cones from 0.68 to 0.54 ms before paging. These are desktop GPU times. The small differences need more runs to separate them from desktop activity.
+
+## Corner replay
+
+Move every Room object, wall, floor, lamp and camera by (+8,000, 0, −8,000) m. Keep the other three corner markers and put the fourth marker at the origin. The eye is now at (8,000, 6, −8,010). At this corner the dense build reported **zero** fine bricks and records. The new build restored 125 fine bricks and all 6,414 fine records, with 484 coarse bricks and a 1,397,288 byte table. The corner counts and the ray test establish coverage. A similar-looking beauty pass alone would miss this error.
+
+## Image checks
+
+The [frame comparisons](BRICK-images.csv) use the FRAME path and 8-bit luma. Each pass captured 102 consecutive frames. Align steps 9–101 by the lamp’s path. Check individual 16 × 16 blocks as well as the frame average. Steps 13–72 cover motion and 93–101 cover the end of the hold.
+
+- `span` and `corner` compare dense and paged builds at the same location. During motion the mean absolute differences were 0.008 and 0.013 luma levels respectively. The percentage of pixels differing by more than eight levels rounded to 0.0000% in every moving frame. The red cube’s long shadow and the blue cylinder’s rounded shadow match at step 65.
+- The largest change after stopping in `span` covered 0.155% of the frame at step 86, on the left wall. A repeat of the same paged binary (`repeat`) reached 0.176% at step 85. These peaks coincide with stationary tiles fading in on a wall clock. Both builds show mottling near the back wall and a jagged shadow across the floor.
+- `translation` compares the paged camera at the origin with the translated scene. At step 65 the blue cylinder’s contact edge differs. At step 97 the floor near the back wall changes brightness and the sawtooth edge shifts. Over steps 93–101, 1.248% of pixels differed by more than eight levels. The same comparison before the change (`old_translation`) measured 1.250%. Restoring fine records does not resolve this variation with world position. The two layouts have different distant markers, and this check cannot isolate precision, sampling or shadow fitting as the cause.
+
+## Rejected shadow shortcut
+
+The `gap` trial kept all 21 rays and the same plane fit. It deferred sorting depths until the farthest minus nearest depth exceeded `cone_map_apart(near)`. A smaller range cannot contain a qualifying gap because the threshold increases with depth. It used the existing farthest depth when writing the far surface.
+
+Use the second paged controls (c and d) for this comparison. Run control, trial, trial, control on the sparse scene, then reverse the order in Room. The crossing shadow stage cost 1.154 → 1.104 ms in the sparse scene but 1.090 → 1.162 ms in Room. Whole-frame means changed 4.523 → 4.364 and 4.344 → 4.429 ms respectively. The moving image difference from paged was 0.004 luma levels. The saving did not repeat across scenes, so the shader still sorts every cell.
+
+## Moving geometry and camera
+
+On the 16 km layout, keep the lamp at (0, 3, −5). Move solid 0 from x = −2 to +2 and back over 120 frames. Take 240 GPU samples per run in dense, paged, paged, dense order. The object windows averaged 3.79 → 3.92 ms, with p95 at 4.72 → 5.08 ms. Shadow tile time was 0.616 → 0.625 ms. The lighting field excludes the moving solid and both builds reported 14,703 voxels. There is no demonstrated speedup for moving objects.
+
+The subsequent `camera` rows are diagnostic only. After resetting solid 0, its last sampled position differed across runs. The eye moved between z = −6 and −16 at y = 6 and the resident field also differed. Do not use those rows as a performance comparison.
+
+Repeat with a fresh scene, no object edits, and a camera path from z = −10 to −16, −6, −16, −6 and back to −10 in 600 frames. Both builds returned to 6,414 fine records and 484 coarse bricks. Samples in motion differed. The renderer predicts a clip centre up to two metres ahead based on measured build time. Near z = −16 the eye is outside the floor, whose nearest edge is z = −7.96. A 16 m clip centred on that eye misses the floor. Zero fine records there have a different interpretation from zero records at the matching corner view.
+
+To check the geometry independently of prediction, start a fresh replay at z = −10 and jump to each stop below with no solid edits. Keep the lamp fixed at the starting position. Wait 240 frames and another 0.7 seconds, capture four frames and compare the fourth. Dense and paged matched all counts. The maximum difference at any pixel was one 8-bit luma level. These checks cover the stops. They do not establish identical lighting between stops.
+
+| Eye z (m) | Fine records | Coarse bricks | Dense → paged MiB | Mean absolute luma error |
+|---|---:|---:|---:|---:|
+| −6 | 13,020 | 535 | 217 → 56 | 0.00088 |
+| −16 | 0 | 414 | 203 → 42 | 0.00004 |
+| −10 | 6,414 | 484 | 211 → 50 | 0.00009 |
+
 ## Reproduce
+
+The workspace build passed. All 208 renderer library tests and 53 debug library tests passed, with one debug test ignored. The debug library ran in release mode. The RTX 4070 run of `cone_moving_shadow`, `cone_stability`, `cone_specular`, `shader_defines` and `shader_loops` passed 13 checks with one measurement ignored.
 
 Run the following renderer library checks separately or run the whole library suite.
 
@@ -28,7 +80,7 @@ cargo test -p genos-render --lib field_fits_in_one_upload
 
 The first check puts a small floor under the eye at the origin, at the two opposite signed corners and at (16,000 m, 16,000 m) for the south-west origin. A ray must hit the floor in each fine level, and its field seat must be local. The second checks brick addresses with a negative origin, a partly filled last page, missing bricks, missing pages and adjacent bricks on each side of a page boundary. The upload checks cover both Room and the four distant solids. The sparse case requires all 484 coarse bricks, a table buffer below 2 MiB including metadata and a complete field within one 64 MiB upload budget.
 
-For GPU comparison use the [FRAME replay](FRAME-cost.md#replay-and-checks) in Room and its 16 km variant. Generate the second fixture locally from Room in a clean worktree. Run each binary with the same files.
+For GPU comparison use the [FRAME replay](FRAME-cost.md#replay-and-checks) in Room and its 16 km variant. Generate the second fixture locally from Room in a clean worktree. Use the same files in each build’s worktree. A binary can resolve the catalog from its build checkout even when launched in another directory.
 
 ```sh
 mkdir -p genos-debug/cost

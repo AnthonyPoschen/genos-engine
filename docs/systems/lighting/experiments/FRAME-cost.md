@@ -50,7 +50,7 @@ A second look at the same 120 parked frames separates the cone timestamps from t
 | plain | 3.145 | 1.886 | 0.578 | 0.828 |
 | together | 3.152 | 1.905 | 0.593 | 0.816 |
 
-Of the 0.300 ms increase, 0.181 ms came after the last cone timestamp and 0.117 ms fell inside the cone interval. The median cone interval went from 1.724 to 1.768 ms. The timestamps locate the change but cannot distinguish a shader regression from competing GPU work. Recheck the two binaries in both orders before attributing an idle slowdown to brick packing.
+Of the 0.300 ms increase, 0.181 ms came after the last cone timestamp and 0.117 ms fell inside the cone interval. The median cone interval went from 1.724 to 1.768 ms. The timestamps locate the change but cannot distinguish a shader regression from competing GPU work. The [repeat in both orders](BRICK-lookup.md#gpu-measurements) measured 3.09 → 3.05 ms for these two builds. The mean slowdown did not repeat.
 
 ## What the images showed
 
