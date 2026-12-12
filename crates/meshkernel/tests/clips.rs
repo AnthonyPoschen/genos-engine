@@ -1,5 +1,7 @@
 //! Clip keyframes and sampling over a rig, through the same skinning as the pose check.
 
+mod common;
+
 use genos_json::{parse, Value};
 use genos_meshkernel::document::{starting_mesh, Documents};
 use genos_meshkernel::{primitives, Key, Mesh, Track};
@@ -223,7 +225,7 @@ fn render_view_draws_the_bones_posed_by_the_clip_through_the_skin() {
     docs.open("box", rigged_box()).ok();
     let wave = r#"{"command":"set_clip","name":"wave","duration":1,"tracks":[{"bone":"spine","keys":[{"time":0,"rotation":[0,0,0]},{"time":1,"rotation":[0,0,90]}]}]}"#;
     assert!(docs.execute("box", "agent", &json(wave), None).is_ok());
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let dir = common::unique_temp_dir();
     let (rest, posed) = (dir.join("bones_rest.png"), dir.join("bones_posed.png"));
     let mut render = |png: &std::path::Path, extra: &str| {
         let text = format!(r#"{{"command":"render_view","yaw":0,"center":[0,0,0],"extent":2,"size":128,"png":"{}","bones":true{extra}}}"#, png.display());

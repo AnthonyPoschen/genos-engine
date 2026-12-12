@@ -20,6 +20,9 @@
 //!   5×4 level is the worst fixture at 24.4 dB: two blocks of nearly all
 //!   distinct colours.
 
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
 use std::path::{Path, PathBuf};
 
 use genos_cook::ktx2::{BlockFormat, Ktx2};
@@ -38,13 +41,6 @@ fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../load/fixtures")
         .join(name)
-}
-
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("genos-tex-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 /// Decode one level to RGBA8 (BC5 gives R, G, 0, 255), cropped to `w`×`h`.
@@ -218,7 +214,7 @@ fn gltf_textures_take_the_space_of_their_slot_and_round_trip() {
 
 #[test]
 fn unchanged_input_is_not_rebuilt_and_a_changed_image_is() {
-    let dir = temp("incremental");
+    let dir = scratch::unique_temp_dir();
     let src = dir.join("src");
     std::fs::create_dir_all(&src).unwrap();
     for f in ["materials.gltf", "quad.png"] {
@@ -250,7 +246,7 @@ fn unchanged_input_is_not_rebuilt_and_a_changed_image_is() {
 fn damaged_record_is_refused() {
     let doc = import_file(fixture("materials.gltf")).unwrap();
     let bytes = encode_textures(&cook_textures(&doc).unwrap());
-    let dir = temp("damaged");
+    let dir = scratch::unique_temp_dir();
     let path = dir.join("x.gtex");
     for at in [0, 5, bytes.len() / 2, bytes.len() - 1] {
         let mut bad = bytes.clone();

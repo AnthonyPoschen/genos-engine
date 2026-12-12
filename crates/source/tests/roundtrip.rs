@@ -2,7 +2,10 @@
 
 #![expect(clippy::expect_used, reason = "a failed test assertion is the failure")]
 
-use std::path::{Path, PathBuf};
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
+use std::path::Path;
 use std::process::Command;
 
 use genos_load::{
@@ -14,13 +17,6 @@ use genos_source::{
     apply_edit, encode_files, from_import, from_scene, from_triangles, read_dir, to_import,
     to_scene, write_dir, Edit, MapSlot, SourceAsset, TEXT_VERTEX_MAX,
 };
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("genos-source-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("scratch");
-    dir
-}
 
 fn files_of(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
@@ -84,7 +80,7 @@ fn cube_gltf_round_trips_to_the_cook_input() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../load/fixtures/cube.gltf");
     let doc = import_file(&path).expect("cube");
     let asset = from_import(&doc).expect("source");
-    let dir = scratch("cube");
+    let dir = scratch::unique_temp_dir();
     stable(&asset, &dir);
     let scene = doc.scene.expect("scene");
     assert_scene(&to_scene(&asset).expect("scene"), &scene);
@@ -312,7 +308,7 @@ fn rig_clips_and_pbr_slots_round_trip() {
         .slots
         .iter()
         .any(|slot| slot.slot == MapSlot::Occlusion && slot.scale.to_bits() == 0.8f32.to_bits()));
-    let dir = scratch("rig");
+    let dir = scratch::unique_temp_dir();
     stable(&asset, &dir);
     assert!(dir.join("weights/m0.gwgt").is_file());
     assert!(dir.join("clips/c0.clip").is_file());
@@ -327,7 +323,7 @@ fn rig_clips_and_pbr_slots_round_trip() {
 #[test]
 fn a_directory_written_with_the_older_g_extensions_still_reads() {
     let asset = from_scene(&skinned_scene()).expect("source");
-    let dir = scratch("old-extensions");
+    let dir = scratch::unique_temp_dir();
     stable(&asset, &dir);
     let written = read_dir(&dir).expect("read with the current names");
     let mut manifest = std::fs::read_to_string(dir.join("asset.gsrc")).expect("manifest");
@@ -372,7 +368,7 @@ fn a_large_primitive_is_a_hashed_buffer() {
         ..GltfScene::default()
     };
     let asset = from_scene(&scene).expect("source");
-    let dir = scratch("cloud");
+    let dir = scratch::unique_temp_dir();
     stable(&asset, &dir);
     assert!(dir.join("buffers/m0_p0.bin").is_file());
     assert!(!dir.join("weights/m0.gwgt").exists());
@@ -420,7 +416,7 @@ fn set_position_changes_one_vertex() {
     let back = to_scene(&asset).expect("scene");
     assert_eq!(back.meshes[0].primitives[0].positions[1], [2.0, 3.0, 4.0]);
     assert_eq!(back.meshes[0].primitives[0].positions[0], [0.0, 0.0, 0.0]);
-    let dir = scratch("edit");
+    let dir = scratch::unique_temp_dir();
     stable(&asset, &dir);
 }
 
@@ -446,7 +442,7 @@ fn every_material_names_the_four_pbr_slots() {
         ..GltfScene::default()
     };
     let asset = from_scene(&scene).expect("source");
-    let dir = scratch("factors");
+    let dir = scratch::unique_temp_dir();
     write_dir(&dir, &asset).expect("write");
     let text = std::fs::read_to_string(dir.join("materials/mat0.pbr")).expect("gpbr");
     for line in [

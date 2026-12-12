@@ -7,6 +7,9 @@
 //! triangle counts, the Lipschitz object-space error bound, locked borders,
 //! selector hysteresis, and a planted selector that drops the depth term.
 
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
 use genos_bake::{BakeMode, BakeSettings};
 use genos_cook::{cook, encode, lod_chain, LOD_COVER_STOP_M};
 use genos_load::{select_lod, GltfMesh, GltfScene, ImportDoc, LodView, Primitive, LOD_HYSTERESIS};
@@ -504,9 +507,7 @@ fn projected(error_m: f32, depth_m: f32, fov_y_rad: f32) -> f32 {
 
 #[test]
 fn two_cooks_of_the_same_mesh_are_the_same_bytes() {
-    let dir = std::env::temp_dir().join(format!("genos-lod-det-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = scratch::unique_temp_dir();
     let doc = grid_doc(wavy(16));
     let s = settings(&dir);
     let first = cook(&doc, &s).unwrap();
@@ -522,7 +523,6 @@ fn two_cooks_of_the_same_mesh_are_the_same_bytes() {
         assert_eq!(a.error_m.to_bits(), b.error_m.to_bits());
         assert_eq!(level_tris(a), level_tris(b));
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Open n×n sheet: 4n boundary vertices, corners once. A locked border cannot

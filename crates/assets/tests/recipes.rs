@@ -2,6 +2,9 @@
 //! ranges, and a mesh part's recipe is a reference the index lists both ways.
 #![expect(clippy::expect_used, reason = "tests fail by panicking")]
 
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
 use std::path::Path;
 
 use genos_assets::recipe::{ParamValue, Pattern, Recipe};
@@ -135,8 +138,7 @@ fn write(root: &Path, path: &str, text: &str) {
 
 #[test]
 fn a_part_material_reference_is_listed_as_uses_and_used_by() {
-    let root = std::env::temp_dir().join(format!("genos-recipes-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = scratch::unique_temp_dir();
     write(&root, "assets/materials/polymer.recipe", GOOD);
     write(
         &root,
@@ -151,7 +153,6 @@ fn a_part_material_reference_is_listed_as_uses_and_used_by() {
     assert_eq!(users, vec![("assets/meshes/rifle.json".to_owned(), "parts[stock].material".to_owned())]);
     let fields: Vec<String> = index.uses("assets/meshes/rifle.json", 1, false).expect("uses").into_iter().map(|l| l.field).collect();
     assert_eq!(fields, vec!["parts[stock].material".to_owned()], "a material name is not a file reference");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

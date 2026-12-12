@@ -5,8 +5,9 @@
 
 #![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+#[path = "../../tests/scratch.rs"]
+mod scratch;
+
 use std::time::{Duration, Instant};
 
 use genos_editor_dock::{DebugEvent, DebugWidget, Editor, EditorInput};
@@ -14,17 +15,8 @@ use genos_scene::Camera;
 use genos_scene_program::LiveScene;
 use genos_ui::PanelBlock;
 
-static OUT: AtomicU64 = AtomicU64::new(0);
-
 /// The scene dropdown's id in the program's menu.
 const ID_SCENE: u32 = 2000;
-
-fn out_dir() -> PathBuf {
-    // Each test gets its own menu tab file; a shared directory races when
-    // two tests run together.
-    let n = OUT.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("genos-debug-pages-{}-{n}", std::process::id()))
-}
 
 struct Rig {
     editor: Editor,
@@ -35,7 +27,7 @@ struct Rig {
 
 impl Rig {
     fn open() -> Self {
-        Self::open_in(&out_dir())
+        Self::open_in(&scratch::unique_temp_dir())
     }
 
     fn open_in(out: &std::path::Path) -> Self {
@@ -246,7 +238,7 @@ fn collect_ids(blocks: &[PanelBlock], out: &mut Vec<u32>) {
 
 #[test]
 fn the_open_page_is_kept_for_the_next_run() {
-    let out = out_dir();
+    let out = scratch::unique_temp_dir();
     {
         let mut rig = Rig::open_in(&out);
         let at = rig.find("Perf", None).centre();
@@ -292,7 +284,7 @@ fn debug_next_opens_the_next_live_page() {
 
 #[test]
 fn a_tab_the_editor_no_longer_has_opens_the_first_page() {
-    let out = out_dir();
+    let out = scratch::unique_temp_dir();
     std::fs::create_dir_all(out.join("menu")).expect("menu dir");
     std::fs::write(out.join("menu").join("tab.txt"), "Pipeline\n").expect("old tab");
     let mut rig = Rig::open_in(&out);

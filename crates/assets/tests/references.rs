@@ -2,6 +2,9 @@
 //! by, the checks, the repairs, and action resolution, on a scratch project.
 #![expect(clippy::expect_used, reason = "tests fail by panicking")]
 
+#[path = "../../../tests/scratch.rs"]
+mod scratch;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -33,9 +36,8 @@ const T1: &str = "2026-12-09T00:00:00Z";
 /// a rifle mesh, a hero mesh that opts in to locomotion and wears the rifle in
 /// an optional slot, its texture (registered with a known key), and a scene,
 /// all registered.
-fn project(name: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!("genos-refs-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn project() -> PathBuf {
+    let root = scratch::unique_temp_dir();
     write(&root, "assets/rigs/humanoid.skeleton", &format!(r#"{{"format":"genos-skeleton","version":1,"key":"{SKELETON}","bones":[{{"name":"root","parent":null,"position":[0,0,0]}},{{"name":"chest","parent":"root","position":[0,1,0]}}]}}"#));
     write(&root, "assets/rigs/creature.skeleton", &format!(r#"{{"format":"genos-skeleton","version":1,"key":"{CREATURE_SKELETON}","bones":[{{"name":"spine","parent":null,"position":[0,0,0]}}]}}"#));
     write(
@@ -87,7 +89,7 @@ fn codes(index: &Index, path: Option<&str>) -> Vec<String> {
 
 #[test]
 fn a_texture_lists_the_meshes_that_use_it_and_a_mesh_lists_its_references() {
-    let root = project("both-ways");
+    let root = project();
     let index = Index::build(&root);
     assert_eq!(codes(&index, None), Vec::<String>::new(), "a clean project has no errors or warnings");
     let texture_users: Vec<(String, String)> = index.used_by("assets/tex/hero.png", 1, false).expect("used by").into_iter().map(|l| (l.from, l.field)).collect();
@@ -113,7 +115,7 @@ fn a_texture_lists_the_meshes_that_use_it_and_a_mesh_lists_its_references() {
 
 #[test]
 fn a_moved_texture_is_found_by_its_content_and_the_fix_writes_the_new_path() {
-    let root = project("moved");
+    let root = project();
     std::fs::create_dir_all(root.join("assets/textures")).expect("dir");
     std::fs::rename(root.join("assets/tex/hero.png"), root.join("assets/textures/hero.png")).expect("move");
     let index = Index::build(&root);
@@ -136,7 +138,7 @@ fn a_moved_texture_is_found_by_its_content_and_the_fix_writes_the_new_path() {
 
 #[test]
 fn a_file_that_moved_and_changed_is_lost_with_its_last_path_until_found_or_forgotten() {
-    let root = project("lost");
+    let root = project();
     std::fs::remove_file(root.join("assets/tex/hero.png")).expect("remove");
     write(&root, "assets/textures/hero_v2.png", "hero-png, repainted");
     let index = Index::build(&root);
@@ -162,7 +164,7 @@ fn a_file_that_moved_and_changed_is_lost_with_its_last_path_until_found_or_forgo
 
 #[test]
 fn the_path_wins_over_the_key_and_a_lost_key_is_missing_or_ambiguous() {
-    let root = project("rows");
+    let root = project();
     let index = Index::build(&root);
     let other = Key::parse("bbbbbbbbbbbbbbbb").expect("key");
     // A file at the path with another key: the path wins.
@@ -191,7 +193,7 @@ fn the_path_wins_over_the_key_and_a_lost_key_is_missing_or_ambiguous() {
 
 #[test]
 fn a_sync_records_changed_and_moved_documents_and_prunes_what_nothing_names() {
-    let root = project("sync");
+    let root = project();
     let index = Index::build(&root);
     assert_eq!(index.sync(false, T1).expect("sync again"), Vec::new(), "an up-to-date registry has nothing to do");
     let scene = index.registry().by_path("debug/scenes/yard.scene").cloned().expect("scene line");
@@ -225,7 +227,7 @@ fn a_timestamp_is_utc_to_the_second() {
 }
 #[test]
 fn the_checks_name_a_wrong_kind_a_skeleton_mismatch_and_a_bone_off_the_skeleton() {
-    let root = project("checks");
+    let root = project();
     write(
         &root,
         "assets/meshes/beast.json",
@@ -257,7 +259,7 @@ fn the_checks_name_a_wrong_kind_a_skeleton_mismatch_and_a_bone_off_the_skeleton(
 
 #[test]
 fn a_mesh_gets_its_clip_sets_then_its_slot_options_then_its_own_actions() {
-    let root = project("actions");
+    let root = project();
     let index = Index::build(&root);
     let worn = index.actions("assets/meshes/hero.json", &BTreeMap::new()).expect("actions");
     assert_eq!(worn.active, vec![("body".to_owned(), Some("body".to_owned())), ("weapon".to_owned(), Some("rifle".to_owned()))]);
@@ -279,7 +281,7 @@ fn a_mesh_gets_its_clip_sets_then_its_slot_options_then_its_own_actions() {
 
 #[test]
 fn pick_is_the_same_for_one_seed_follows_the_weights_and_keeps_to_the_tags() {
-    let root = project("pick");
+    let root = project();
     let worn = Index::build(&root).actions("assets/meshes/hero.json", &BTreeMap::new()).expect("actions");
     let death = worn.actions.iter().find(|a| a.name == "death").expect("death");
     let first: Vec<String> = (0..64).map(|seed| pick(death, seed, &[]).expect("a variant").variant.name.clone()).collect();
@@ -309,7 +311,7 @@ fn a_key_is_sixteen_hex_digits_and_a_document_head_takes_one() {
     let other = Key::parse("0123456789abcdef").expect("key");
     let replaced = genos_assets::key::set_json_key(&with, &other).expect("replace");
     assert_eq!(genos_assets::key::json_head_key(&replaced).expect("read"), Some(other));
-    let root = project("keys");
+    let root = project();
     write(&root, "assets/anims/extra.clips", &format!(r#"{{"format":"genos-clip-set","version":1,"skeleton":{},"clips":[]}}"#, r("assets/rigs/humanoid.skeleton", SKELETON)));
     let index = Index::build(&root);
     let minted = index.ensure_key("assets/anims/extra.clips", false).expect("ensure");
@@ -325,7 +327,7 @@ fn a_key_is_sixteen_hex_digits_and_a_document_head_takes_one() {
 
 #[test]
 fn a_git_lfs_pointer_is_a_note_and_not_an_unreadable_asset() {
-    let root = project("pointer");
+    let root = project();
     write(&root, "assets/models/statue.gltf", "version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 12\n");
     let index = Index::build(&root);
     let found: Vec<(String, genos_assets::Severity)> = index.check(Some("assets/models/statue.gltf")).expect("check").into_iter().map(|f| (f.code.to_owned(), f.severity)).collect();
@@ -335,7 +337,7 @@ fn a_git_lfs_pointer_is_a_note_and_not_an_unreadable_asset() {
 
 #[test]
 fn a_slot_option_hiding_a_missing_part_or_driving_a_missing_slot_shape_is_an_error_and_refs_lists_both() {
-    let root = project("slot-effects");
+    let root = project();
     write(
         &root,
         "assets/meshes/trooper.json",
@@ -356,7 +358,7 @@ fn a_slot_option_hiding_a_missing_part_or_driving_a_missing_slot_shape_is_an_err
 
 #[test]
 fn a_surface_socket_on_a_missing_vertex_or_face_is_an_error_and_a_none_shape_is_checked() {
-    let root = project("socket-anchors");
+    let root = project();
     write(
         &root,
         "assets/meshes/vested.json",
@@ -372,7 +374,7 @@ fn a_surface_socket_on_a_missing_vertex_or_face_is_an_error_and_a_none_shape_is_
 
 #[test]
 fn a_skeleton_keeps_its_limits_and_shares_and_a_clip_key_past_a_limit_is_an_error() {
-    let root = project("limits");
+    let root = project();
     let bones = r#"[{"name":"root","parent":null,"position":[0,0,0]},
         {"name":"chest","parent":"root","position":[0,1,0],"tail":[0,1.2,0],"limit":{"shape":"box","flex":[-20,40],"side":[-25,25],"twist":[-30,30]}},
         {"name":"head","parent":"chest","position":[0,1.2,0],"tail":[0,1.4,0],"limit":{"shape":"cone","flex":[-30,30],"side":[-20,20],"twist":[-40,40]}}]"#;

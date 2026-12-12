@@ -1,6 +1,8 @@
 //! Slot hides and slot shapes: what an equipped option does to the wearer
 //! (`docs/systems/slot-hides-and-shapes.md`).
 
+mod common;
+
 use std::collections::BTreeMap;
 
 use genos_docstore::Editable;
@@ -191,7 +193,7 @@ fn a_worn_render_draws_only_the_active_option() {
     assert!(mesh.add_part("right", None, &right, &[]).is_ok());
     let slot = Slot { name: "top".into(), order: 1, optional: true, options: vec![SlotOption::part("left"), SlotOption::part("right")], active: Some("left".into()), none: None };
     assert!(mesh.set_slot(slot).is_ok());
-    let png = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("worn_render.png");
+    let png = common::unique_temp_dir().join("worn_render.png");
     let render = |mesh: &mut Mesh| {
         let command = format!(r#"{{"command":"render_view","size":64,"center":[3,0,0],"extent":1.5,"png":"{}","worn":true}}"#, png.display());
         run(mesh, &command).ok().and_then(|r| r.get("covered").and_then(Value::as_u64)).unwrap_or(0)

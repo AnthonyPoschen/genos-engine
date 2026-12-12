@@ -1,18 +1,41 @@
 //! Test files must not share temp paths: the tests run in parallel.
 
+#![expect(clippy::expect_used, reason = "a test aborts when a fixture fails")]
+
 mod common;
 
 #[test]
-fn every_call_gets_its_own_directory_even_across_threads() {
-    let mut seen: Vec<std::path::PathBuf> = (0..8)
-        .map(|_| std::thread::spawn(common::unique_temp_dir))
-        .filter_map(|h| h.join().ok())
+fn parallel_workers_get_distinct_directories_and_leave_no_files() {
+    let workers: Vec<_> = (0..8)
+        .map(|_| std::thread::spawn(|| {
+            let dirs = [common::unique_temp_dir(), common::unique_temp_dir()];
+            for dir in &dirs {
+                assert!(dir.is_dir());
+                assert!(std::fs::create_dir(dir.join("nested")).is_ok());
+                assert!(std::fs::write(dir.join("nested/history.json"), b"history").is_ok());
+            }
+            dirs
+        }))
         .collect();
-    seen.push(common::unique_temp_dir());
-    seen.push(common::unique_temp_dir());
-    let distinct: std::collections::BTreeSet<_> = seen.iter().collect();
-    assert_eq!(distinct.len(), seen.len());
-    assert!(seen.iter().all(|d| d.is_dir()));
+    let mut seen = std::collections::BTreeSet::new();
+    for worker in workers {
+        for dir in worker.join().expect("fixture worker") {
+            assert!(!dir.exists(), "left scratch files at {}", dir.display());
+            assert!(seen.insert(dir), "a scratch directory was reused");
+        }
+    }
+}
+
+#[test]
+fn unwinding_a_worker_removes_its_scratch_files() {
+    let worker = std::thread::spawn(|| {
+        let dir = common::unique_temp_dir();
+        std::fs::write(dir.join("partial"), b"incomplete").expect("write fixture");
+        std::panic::resume_unwind(Box::new(dir));
+    });
+    let failure = worker.join().expect_err("worker should unwind");
+    let dir = failure.downcast::<std::path::PathBuf>().expect("unwound with fixture path");
+    assert!(!dir.exists(), "failed test left {}", dir.display());
 }
 
 #[test]
@@ -24,7 +47,7 @@ fn no_test_file_builds_a_temp_path_by_hand() {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "rs")
             && path.file_name().is_some_and(|n| n != "temp_paths.rs")
-            && std::fs::read_to_string(&path).unwrap_or_default().contains(&needle)
+            && std::fs::read_to_string(&path).is_ok_and(|s| s.contains(&needle) || s.contains("CARGO_TARGET_TMPDIR"))
         {
             offenders.push(path.display().to_string());
         }
