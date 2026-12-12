@@ -656,7 +656,7 @@ def grid_clip(sk, center, name, yaw, pitch, spine_share=0.5, upper=None):
 
     def resid(v):
         hip_yaw, pivot, phi, share, k, hb = v
-        w = _grid_pose(sk, center, name, yaw, pitch, share, hip_yaw, pivot, phi, k=k, steep=steep, hip_bend=hb if steep else None)[1]
+        clip_v, w = _grid_pose(sk, center, name, yaw, pitch, share, hip_yaw, pivot, phi, k=k, steep=steep, hip_bend=hb if steep else None)
         fold_max = FOLD_STEEP if steep and pitch < 0 else FOLD_MAX
         t, s = twists(sk, w), stance(sk, w, yaw)
         hips = yaw_of(w["pelvis"][0]) - pelvis0 - pivot
@@ -670,7 +670,8 @@ def grid_clip(sk, center, name, yaw, pitch, spine_share=0.5, upper=None):
                 (max(0.0, s["lean"] - LEAN_DOWN_MAX + 2.0) if steep else 0.0) / 0.2, (max(0.0, -LEAN_BACK_MAX + 1.0 - s["lean"]) if steep else 0.0) / 0.2, (k - 1.0) / 0.5, (hb - h0) / 20.0,
                 # skel3: the body first: the hips take the lean to the band's end before the rifle turns in the shoulder.
                 ((s["lean"] - (LEAN_DOWN_MAX - 1.0 if pitch < 0 else 1.0 - LEAN_BACK_MAX)) / 1.0 if steep else 0.0)] + \
-            [past_limits(sk, w, TORSO + LEGS).get(b, 0.0) / 0.02 for b in TORSO + LEGS]
+            [past_limits(sk, w, TORSO + LEGS).get(b, 0.0) / 0.02 for b in TORSO + LEGS] + \
+            [key_past(clip_v, b) / 0.02 for b in LEGS]  # skel4: the stored leg keys (added over the stance) inside the limits too: genos-assets checks them
     best = None
     k_lo = min(STEEP_K_MIN, 1.0 - 1e-6) if steep else 1.0 - 1e-6
     h0 = STEEP_HIP_DOWN * max(0.0, -pitch) / 45.0 - STEEP_HIP_UP * max(0.0, pitch) / 45.0
@@ -683,6 +684,14 @@ def grid_clip(sk, center, name, yaw, pitch, spine_share=0.5, upper=None):
     hip_yaw, pivot, phi, share, k, hb = best.x
     print(f"INFO {name}: chest takes {k:.2f} of the pitch, hips bend {hb:+.1f} deg" if steep else f"INFO {name}: square grid pose")
     return _grid_pose(sk, center, name, yaw, pitch, share, hip_yaw, pivot, phi, k=k, steep=steep, upper=upper if steep and k < 0.995 else None, hip_bend=hb if steep else None)
+
+
+def key_past(clip, bone):
+    """How far `clip`'s key of `bone` (its first) is past the bone's limit, degrees (0 when it has none)."""
+    for t in clip["tracks"]:
+        if t["bone"] == bone and LIMITS.limit(bone):
+            return max(0.0, LIMITS.excess(bone, jl.qeuler(t["keys"][0]["rotation"])) - 0.02)
+    return 0.0
 
 
 def _grid_pose(sk, center, name, yaw, pitch, spine_share, hip_yaw, pivot=0.0, phi=0.0, k=1.0, steep=False, upper=None, hip_bend=None):

@@ -1,8 +1,8 @@
 {"format":"genos-asset-registry","version":1}
 {"key":"7efe60b4918c3dfb","path":"assets/anims/humanoid.anim","sha256":"d3e788b35ef8bc7f7b00cb81730e4489c3ffb12e65c7f068af72c7b7ab75af03","bytes":10463,"created":"2026-12-09T19:44:07Z","updated":"2026-12-11T19:57:05Z"}
-{"key":"6b35f129c445b347","path":"assets/anims/humanoid_aim.clips","sha256":"d5a1f6f6fcea98a895fe661c0c92a3d49b2f500e2fc4c4069823216b91d6f0f6","bytes":19495,"created":"2026-12-09T20:36:57Z","updated":"2026-12-11T23:07:02Z"}
-{"key":"c7224f892be056bb","path":"assets/anims/humanoid_carrier.clips","sha256":"8e3e5695032e6ee7a4a85088a65708a2f9d865b4789353e6fed99a078daad889","bytes":2225225,"created":"2026-12-10T09:39:28Z","updated":"2026-12-11T23:07:02Z"}
-{"key":"208a2d06cc2ce8af","path":"assets/anims/humanoid_coat.clips","sha256":"0035edfcd9467e75e173ccd5aeb898b99462b08def6a219027252fca3e50967d","bytes":2221967,"created":"2026-12-10T09:39:28Z","updated":"2026-12-11T23:07:02Z"}
+{"key":"6b35f129c445b347","path":"assets/anims/humanoid_aim.clips","sha256":"6b3d87ba050738fb07c4a29ac57416ecd041392f0bff1a6580e4a305ecbf9046","bytes":19492,"created":"2026-12-09T20:36:57Z","updated":"2026-12-12T00:03:59Z"}
+{"key":"c7224f892be056bb","path":"assets/anims/humanoid_carrier.clips","sha256":"53a96c999ac35c3f65c5ea83ed0cdb4444047db49a74e64db13ea5e89e11a48b","bytes":2225220,"created":"2026-12-10T09:39:28Z","updated":"2026-12-12T00:03:59Z"}
+{"key":"208a2d06cc2ce8af","path":"assets/anims/humanoid_coat.clips","sha256":"5bdc0e89a3a9a6196576d3fcece27d5e95f235eaf499231435ea38b2820b090f","bytes":2221981,"created":"2026-12-10T09:39:28Z","updated":"2026-12-12T00:03:59Z"}
 {"key":"fa38b4324f5c516a","path":"assets/anims/humanoid_combat.clips","sha256":"1f97fdc4476b3b21c5a257cd75f76e533b6557c57aa1b97ef27b6e85d019cdc5","bytes":2452126,"created":"2026-12-09T20:36:57Z","updated":"2026-12-11T23:07:02Z"}
 {"key":"04f422c1f6da40fa","path":"assets/anims/humanoid_directional.clips","sha256":"4ec27353a907355aeaaddf810d44813f97a999f0f55accc20d35a0bb34512d92","bytes":2783070,"created":"2026-12-09T19:44:07Z","updated":"2026-12-11T23:07:02Z"}
 {"key":"b98739970983ed3d","path":"assets/anims/humanoid_hands.clips","sha256":"e2d2cfdea0a6b9bfa4e0ccddfd778c05abd7876250f494d592df40cf239c0dd7","bytes":4964,"created":"2026-12-09T20:36:57Z","updated":"2026-12-09T20:36:57Z"}
