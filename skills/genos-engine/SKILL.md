@@ -9,6 +9,8 @@ Genos Engine is a game engine and a Linux editor. An agent works through the edi
 
 ## Connect
 
+For a direct HTTP client, send JSON-RPC `initialize` first and reuse the returned `Mcp-Session-Id` header on later calls, including `tools/list`. An HTTP 400 without this header can mean a live server with no session. Read `editor.viewer` without arguments to see the current document, slots, overlays and clip before changing a view. In the engine repository, [record clips in a private editor](../../docs/systems/animation.md#record-and-inspect-a-viewer-clip) to leave a person's view intact.
+
 - Start the editor: `genos-editor` (MCP on `http://127.0.0.1:8765/mcp`, `--mcp-port` changes it). In the engine repository, `make editor` does the same.
 - Add the server to your agent's MCP config as `genos-editor` (HTTP). If the tools do not answer, the editor is not running; ask the user to start it. Do not open windows or move the pointer on the user's desktop yourself.
 - Command-line tools work with no editor running:

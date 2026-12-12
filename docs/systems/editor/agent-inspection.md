@@ -37,6 +37,8 @@ The handles `floor`, `wall:<n>`, `solid:<n>` and `light:<n>` are still the edit 
 
 ## Limits
 
+The `screenshot` image carries the PNG in standard base64. A bad final checksum in the inline image with a valid on-disk PNG can mean the encoder dropped high bits from a partial group. `cargo test -p genos-mcp --test inspect_session` checks both padding lengths and the full screenshot against known encodings. The [clip review tool](../animation.md#record-and-inspect-a-viewer-clip) uses these images.
+
 `scene.set_transform` writes translation, rotation, and scale. A model row stores all three. A solid stores translation as position, yaw from the quaternion about +Y, size from scale X, and height from scale Y. The floor stores translation and scale X/Z as half extents. A light stores translation.
 
 `scene.set_material` writes `path` on a named slot of a model, and `metallic`, `roughness`, and `base_color` on that material. On a solid or the floor, `base_color` writes the paint. A request that names a solid or the floor and does not include `base_color` returns an error that the row stores `base_color` only. A wall or a light returns an error that it stores no material. `scene.spawn` loads a glTF file and returns the first new id. `scene.delete` refuses the floor.
