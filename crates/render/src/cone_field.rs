@@ -935,7 +935,7 @@ impl FieldVoxels {
         self.cells
             .iter()
             .filter(|((l, cell), _)| {
-                *l == level && (0..3).all(|a| ((f32::from(i16::try_from(cell[a].clamp(-32_768, 32_767)).unwrap_or(0)) + 0.5) * size - eye[a]).abs() <= half)
+                *l == level && (0..3).all(|a| (cell_low(cell[a], size) + 0.5 * size - eye[a]).abs() <= half)
             })
             .map(|(_, v)| v.area.iter().filter(|a| **a > 0.0).count())
             .sum()
@@ -1218,7 +1218,7 @@ fn coarse_voxel(field: &mut ConeField, i: usize, voxel: &Voxel) {
 
 /// A fine voxel's record, appended to `out` ([`FINE_RECORD`] words).
 fn fine_record(out: &mut Vec<u32>, voxel: &Voxel, cell: [i32; 3], size: f32) {
-    let low = cell.map(|c| f32::from(i16::try_from(c.clamp(-32_768, 32_767)).unwrap_or(0)) * size);
+    let low = cell.map(|c| cell_low(c, size));
     for d in 0..6 {
         let l = voxel.light[d];
         out.push(pack_half2(l[0], l[1]));
@@ -1317,7 +1317,12 @@ pub fn seat_word_of(mean: V3, cell: [i32; 3], size: f32) -> u32 {
 }
 
 fn cell_low(c: i32, size: f32) -> f32 {
-    f32::from(i16::try_from(c.clamp(-32_768, 32_767)).unwrap_or(0)) * size
+    // A 6.25 cm cell at 8 km has index 128,000. Both halves fit exactly
+    // in f32. Sign-extend only the high half to preserve negative indices.
+    let [lo0, lo1, hi0, hi1] = c.to_le_bytes();
+    let high = f32::from(i16::from_le_bytes([hi0, hi1]));
+    let low = f32::from(u16::from_le_bytes([lo0, lo1]));
+    (high * 65_536.0 + low) * size
 }
 
 fn seat_word(voxel: &Voxel, cell: [i32; 3], size: f32) -> u32 {
@@ -1509,6 +1514,30 @@ mod tests {
                 assert_eq!(coarse[k].0, 0, "level {level}: the coarse build holds clip voxels");
             } else {
                 assert!((coarse[k].1 - want).abs() <= 1e-3 * want, "level {level}: coarse area {}", coarse[k].1);
+            }
+        }
+    }
+
+    #[test]
+    fn fine_field_blocks_a_ray_at_the_corners_of_a_16km_map() {
+        for (x, z) in [(0.0, 0.0), (-8000.0, 8000.0), (8000.0, -8000.0), (16_000.0, 16_000.0)] {
+            let scene = genos_scene::Scene::from_lists(
+                genos_scene::Floor { position: genos_scene::Vec3::new(x, 0.0, z), half_x: 1.0, half_z: 1.0, color: [0.8; 3] },
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
+            let eye = [x + 0.343_75, 0.5, z + 0.156_25];
+            let field = FieldVoxels::around_eye(&scene, None, eye, true).brick();
+            for level in FIELD_FINEST..=PLANE_COARSEST {
+                let (blocked, hits) = field.sun_blocked(eye, [0.0, -1.0, 0.0], level, 1.0);
+                assert!(blocked > 0.99, "floor at {x}, level {level}: {blocked}");
+                let (_, hit_level, cell, _, _) = hits[0];
+                assert_eq!(hit_level, level);
+                let at = field.record(level, cell).expect("fine floor record");
+                let size = voxel_size(level);
+                let point = seat_point(field.fine_voxels[at + FINE_SEAT], cell, size).expect("floor seat");
+                assert!((point[0] - eye[0]).abs() < size && (point[2] - eye[2]).abs() < size, "{eye:?} vs {point:?}");
             }
         }
     }
