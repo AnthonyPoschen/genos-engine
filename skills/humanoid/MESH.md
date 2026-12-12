@@ -59,9 +59,9 @@ Every region must read as human anatomy in grey clay with no texture and no clot
 
 Do not add a single clothing slot, weapon, or bone until the bare body passes ALL three checks:
 
-1. **Automated skin gate:** Run:
+1. **Automated skin gate.** Inspect the document's parts first. List only intentionally detached anatomy in `separate`. A missing name stops the check before it can report skin faults. For `assets/source/soldier/body_cage.gmesh`, use
    ```json
-   {"command": "evaluate", "body": "body", "separate": ["eyeball_l", "eyeball_r", "iris_l", "iris_r", "hair"]}
+   {"command": "evaluate", "body": "body", "separate": ["eyeball_l", "eyeball_r"]}
    ```
    Require:
    - `body.skin_islands == 1` (zero detached arms, deltoids, legs, hands, or fingers),
