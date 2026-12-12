@@ -132,6 +132,12 @@ Limits of runtime tint:
 - Four tintable materials per mesh. A fifth tintable material gets no channel; the legend says so.
 - The tint is per asset slot, applied when the colour image loads. A change uploads the colour image again. There is no per-instance or per-draw tint on the GPU yet; that needs a material parameter in the G-buffer shade.
 
+## Modular clothing
+
+The soldier's kit atlas has separate carrier and accessory passes in `tools/character/soldier_tex/config.json`. The carrier master includes the belt and inner clothing. A removable pouch or pack must be absent from that master, including the bare pass. The webbing layer uses rest-space millimetres to continue the tape across UV cuts and slot hide boundaries. Its controls are linear colour, row pitch, row width, loop pitch, strap width and relief. The relief affects the normal map. It adds no physical loops or sockets.
+
+Run `python3 -I tools/character/soldier_tex/probe.py DOC.json assets/built/soldier/tex kit --prefix soldier_ --check-mounts` on a fresh export of the dressed document. The prefix selects installed file names. The check requires a nonempty set of optional mounting regions and mean AO over 0.1 on every region, including its inward faces. Omit the prefix for a bake work directory. Compare loaded and empty panels visually to catch partial shadows.
+
 ## Resident finishes
 
 The [renderer](renderer.md#runtime-surface-finish) accepts finish layers for any opaque material. The GPU viewer loads the clean maps, index mask and legend once for each lit map set. Its document revision excludes live finish changes. The CPU preview uses the reference composition below. Missing siblings fall back to the ordinary baked draw. Diagnostic channels display source maps.

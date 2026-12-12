@@ -9,8 +9,8 @@ in config `runs`, this writes a low cage (the run's faces, with their UVs)
 and a high master (the parts worn together: the run's top and every other
 slot's default; or the listed roots), and runs genos-mesh-build on them:
 the recipes give base colour, roughness, metallic and the pattern relief;
-the AO is cast against the high master, so a pouch darkens the carrier
-under it and a strap the cloth it crosses. The runs of one atlas are
+the AO is cast against the high master. The carrier and belt have their
+own master without removable packs or pouches. The runs of one atlas are
 merged by the faces each run owns. Then the map layers in config `layers`
 go on top (garment seams and stitches, lips, brows, irises, ground dirt).
 The hidden regions of a run (parts named *_under_*) come from a second,
@@ -120,6 +120,40 @@ def value_noise(p, seed=0.0):
                 w = (u[:, 0] if dx else 1 - u[:, 0]) * (u[:, 1] if dy else 1 - u[:, 1]) * (u[:, 2] if dz else 1 - u[:, 2])
                 out = out + w * h(i[:, 0] + dx, i[:, 1] + dy, i[:, 2] + dz)
     return out
+
+
+def webbing(points, roots, cfg, base):
+    """Continuous tape across UV and hide-region boundaries in soldier rest space."""
+    x, y, z = (points * 1000).T
+    x = np.abs(x)
+    belt = roots == "belt"
+    # Signed distances in mm, positive inside the tape. The two shoulder
+    # bands bridge the top row and follow the shoulder towards the neck.
+    ax = 89 - 12 * smoothstep(1400, 1490, y)
+    strap = np.minimum(cfg["strap_width_mm"] / 2 - abs(x - ax), y - 1342)
+    pitch = cfg["row_pitch_mm"]
+    row = cfg["row_width_mm"] / 2 - abs((y - 1100) % pitch - pitch / 2)
+    panel = np.minimum(139 - x, np.minimum(y - 1100, 1400 - y))
+    row = np.minimum(row, panel)
+    # The belt has a narrow central strap over a darker padded backing.
+    keeper = np.minimum(12 - abs(x - 87), 39 - abs(y - 1017))
+    dist = np.where(belt, np.maximum(keeper, 24 - abs(y - 1017)), np.maximum(row, strap))
+    tape = smoothstep(-1.0, 1.0, dist)
+    edge = np.exp(-((dist + 1.0) / 1.6) ** 2)
+    seam = np.exp(-((dist - 3.0) / 0.85) ** 2)
+    # Recessed vertical bar tacks at the boundaries of individual loops.
+    loop = cfg["loop_pitch_mm"]
+    tack = np.exp(-((x % loop - loop / 2) / 1.6) ** 2)
+    tack *= (~belt) & (strap < 0) & (row > 0)
+    fold = np.where(belt, keeper, strap)
+    binding = smoothstep(-1, 1, fold)
+    thread = 0.5 + 0.5 * np.sin(np.where(binding > 0, y + z, x) * (2 * np.pi / 4))
+    fabric = np.asarray(cfg["color"]) * (0.95 + 0.10 * thread)[:, None]
+    backing = base * np.where(belt, 0.46, 0.84)[:, None]
+    color = backing + (fabric - backing) * (0.83 * tape)[:, None]
+    color *= (1 - 0.48 * edge - 0.34 * tack + 0.26 * seam * thread - 0.20 * binding)[:, None]
+    relief = tape * (1 - 0.7 * tack) + 0.48 * binding - 0.2 * seam
+    return color, relief * cfg["relief_mm"] / 1000
 
 
 def main():
@@ -273,6 +307,12 @@ def main():
         N = nrm[ys, xs].astype(np.float64)
         F = owner[ys, xs]
         part_of = np.array([owners[k] or "" for k in range(len(doc.faces))], dtype=object)
+
+        if atlas == "kit" and "webbing" in L:
+            root = np.asarray(roots)[F]
+            sel = (root == "armour") | (root == "belt")
+            idx = ys[sel], xs[sel]
+            lin[idx], height[idx] = webbing(P[sel], root[sel], L["webbing"], lin[idx])
 
         # 2a. Garment seams and stitches along construction edges.
         st = L["stitch"]
