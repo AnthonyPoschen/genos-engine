@@ -62,26 +62,41 @@ vec4 finish_tile(float column) {
 }
 
 void apply_finish(inout vec3 base, inout float rough, inout float metal) {
-    float wear = float((v_mat >> 8u) & 255u) / 255.0;
-    float dirt = float((v_mat >> 16u) & 255u) / 255.0;
+    const float byte_max = 255.0;
+    const float last_wear_threshold = 254.0; // 255 never wears.
+    const float wear_epsilon = 1e-5;
+    const float clean_column = 1.0;
+    const float worn_column = 2.0;
+    const float dirt_column = 3.0;
+    const float cavity_gain = 1.6;
+    const float film_strength = 0.4;
+    const float film_base = 0.6;
+    const float film_cavity = 0.4;
+    const float dirt_opacity = 0.85;
+    const vec3 film_color = vec3(0.16, 0.13, 0.095);
+    const float dirt_roughness = 0.6;
+    const float dirt_metal_cutoff = 0.5;
+    const float film_metal_cutoff = 0.25;
+    float wear = float((v_mat >> 8u) & 255u) / byte_max;
+    float dirt = float((v_mat >> 16u) & 255u) / byte_max;
     vec4 rect = v_normal_atlas;
     rect.x += rect.z;
     vec4 params = material_normal_fetch(rect, v_uv);
-    float threshold = round(params.r * 255.0);
-    bool bare = threshold > 0.0 && threshold <= wear * 254.0 + 1e-5;
-    vec4 layer = finish_tile(bare ? 2.0 : 1.0);
+    float threshold = round(params.r * byte_max);
+    bool bare = threshold > 0.0 && threshold <= wear * last_wear_threshold + wear_epsilon;
+    vec4 layer = finish_tile(bare ? worn_column : clean_column);
     base = v_albedo * layer.rgb;
     metal = layer.a;
     rough = bare ? params.b : params.g;
     dirt *= params.a;
     if (dirt > 0.0) {
-        vec4 grime = finish_tile(3.0);
-        float d = smoothstep(0.0, 1.0, grime.a * dirt * 1.6);
-        float film = 0.4 * dirt * dirt * (0.6 + 0.4 * grime.a);
-        base = mix(base, grime.rgb, d * 0.85);
-        base = mix(base, vec3(0.16, 0.13, 0.095), film);
-        rough = mix(mix(rough, 1.0, d * 0.6), 1.0, film);
-        if (d >= 0.5 || film >= 0.25) {
+        vec4 grime = finish_tile(dirt_column);
+        float d = smoothstep(0.0, 1.0, grime.a * dirt * cavity_gain);
+        float film = film_strength * dirt * dirt * (film_base + film_cavity * grime.a);
+        base = mix(base, grime.rgb, d * dirt_opacity);
+        base = mix(base, film_color, film);
+        rough = mix(mix(rough, 1.0, d * dirt_roughness), 1.0, film);
+        if (d >= dirt_metal_cutoff || film >= film_metal_cutoff) {
             metal = 0.0;
         }
     }
